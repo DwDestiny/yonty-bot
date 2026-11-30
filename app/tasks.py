@@ -696,7 +696,7 @@ def budget_basis(role, model):
 def checkpoint_text(t, cost, text=""):
     nb = round(max(cost * 1.5, cost + 5))
     return (f"结论：到检查点（已用 {cost} 美元当量，派活时估的是 {t.get('budget')}：{t.get('budget_why', '')}）。"
-            f"停在这里，分支和会话都留着。\n要接着干：主控写 [任务指令] {ref(t)} 继续，预算加到 {nb}；人直接回 {ref(t)} 继续。\n\n{text}").strip()
+            f"停在这里，分支和会话都留着。\n要接着干：主控用 tasks.py instruct --task {ref(t)}，正文写“继续，预算加到 {nb}”；人直接回 {ref(t)} 继续。\n\n{text}").strip()
 
 # ---------- 团队：roles/*.md 是角色模板；每件事有一个负责人（项目 × 事，不分聊天），档案由服务写，会话可以换 ----------
 ROLES_DIR = os.path.join(ROOT, "roles")
@@ -1078,7 +1078,7 @@ def parse_directive(text):
     head, ds = parse_directives(text)
     return (head, ds[0]) if ds else (text, None)
 
-DISPATCH_END = re.compile(r"^\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|/?方案|停|继续|不是我的|不回)(?:\s[^\]]*)?\]")
+DISPATCH_END = re.compile(r"^\u2063OP:|^\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|/?方案|停|继续|不是我的|不回)(?:\s[^\]]*)?\]")
 
 SWALLOWED = re.compile(r"^\s*\[(?:任务指令|处置|改验证|取消任务|改依赖|挂起)\]\s*[^\s#:：]+#\d+|^\s*\[撤方案\]\s*\S+")   # 没写 [/派活] 时，后面的标记会被当成任务书的字
 
@@ -2720,6 +2720,16 @@ def box_ask(t, req):
     if not a.get("ok"): sys.exit(f"没办成：{a.get('msg')}")
     return a.get("msg") or "办成了"
 
+STDIN_WAIT = 3
+
+def stdin_text(wait=None):
+    """读标准输入。忘了写 <<'EOF' 时，智能体的 Bash 里标准输入开着却没人写，直接读会一直卡到超时：等几秒没有就当空的。"""
+    import select
+    if sys.stdin is None or sys.stdin.isatty(): return ""
+    try: ready = select.select([sys.stdin], [], [], STDIN_WAIT if wait is None else wait)[0]
+    except (ValueError, OSError): ready = [sys.stdin]   # 不是能 select 的（比如测试里换成了 StringIO）
+    return sys.stdin.read() if ready else ""
+
 def op_cli(name, argv):
     """操作表里的命令：参数照表解析，先问 bridge（按来访进程认身份），沙箱里走发件箱，bridge 不在时本地认任务单元。
     输出一行 JSON 回执，没办成退出码 1。"""
@@ -2735,12 +2745,12 @@ def op_cli(name, argv):
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k, v in vars(a).items() if v is not None}
-    if o.get("stdin") and "text" not in req and not sys.stdin.isatty(): req["text"] = sys.stdin.read()
+    if o.get("stdin") and "text" not in req: req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
     r = ask_bridge(dict(req, op=name))
     if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""))
-    if name == "quiet": return out(False, "服务没在跑，没收下。")
+    if "chat" in o["who"]: return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = outbox.request(tdir(t["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
@@ -2798,10 +2808,10 @@ def cli(cmd, argv):
         _mod("actions").cli(_me(), argv)
     elif cmd == "help":
         print(ops.help_text(argv[0] if argv else None))
-    elif cmd in ("handback", "ask", "progress", "quiet"):
+    elif cmd in ops.OPS:
         sys.exit(op_cli(cmd, argv))
     elif cmd == "do":   # 办事的标记块从标准输入交给服务，这一轮收尾时执行（3.21）
-        r = ask_bridge({"op": "do", "text": sys.stdin.read()})
+        r = ask_bridge({"op": "do", "text": stdin_text()})
         if r is None: sys.exit("服务没在跑，没收下。")
         if r.get("err"): sys.exit(r["err"])
         print(r.get("ok", ""))
@@ -2811,7 +2821,7 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and sys.argv[1] in ("inbox", "send", "res", "act", "do", "help", "handback", "ask", "progress", "quiet"):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "send", "res", "act", "do", "help") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     elif len(sys.argv) in (2, 3) and sys.argv[1] == "diag":
         diag(sys.argv[2] if len(sys.argv) == 3 else "")

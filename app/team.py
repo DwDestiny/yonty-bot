@@ -5,7 +5,7 @@ Output: 方案登记和闸门结论、看板文字、哪些任务先别开
 Pos:    bridge.py 用。结构：主控（唯一跟主人说话）→ 项目经理（定版本、派负责人、验收）→ 负责人（一个版本一个，从头做到尾；独立检查、换机器换工具的块另开，评审另派）。
         项目类的活一个版本一个方案、一个合并请求。3.19 以前登记的老方案（没有 lead）照老规矩：开发任务并行，各改各的文件，收口合到一起。看板按任务状态生成，不靠模型回忆
 """
-import importlib.util, json, os, re, subprocess, threading, time
+import importlib.util, json, os, re, secrets, subprocess, threading, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "team3.json")
@@ -46,7 +46,7 @@ def workflow(c=None):
 
 # ---------- 回复里的标记 ----------
 # 一个块到下一个标记行为止。[派活] 另用 tasks.DISPATCH_END：任务书里可以举 [任务指令] 的例子。
-END = re.compile(r"^\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\]")
+END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
 DROP = re.compile(r"^\s*\[撤方案\][ \t]*(.*)$")
 REASON = re.compile(r"^\s*理由\s*[:：]\s*(.*)$")
 SILENT = re.compile(r"^\s*\[不回\][\s。.!！~～]*$")
@@ -79,9 +79,45 @@ def blocks(text, name):
         (cur[1] if cur is not None else keep).append(l)
     return "\n".join(keep).strip(), [(a, "\n".join(b).strip()) for a, b in out]
 
+# ---------- 命令交来的记录（tasks.py 的办事命令，3.24） ----------
+# 一条记录一行：前缀带本进程启动时随机生成的标签，后面是 JSON。模型写不出这个标签，所以只有服务从收件格拼进来的才认；
+# 各处解析先认记录、按字段办，不再从文字里猜。前缀用 U+2063（不是空白，strip 去不掉）。
+REC_MARK = "\u2063OP:"
+REC_TAG = REC_MARK + secrets.token_hex(8) + " "
+
+def rec_line(r): return REC_TAG + json.dumps(r, ensure_ascii=False)
+
+def rec_of(line):
+    """这一行是服务拼进来的记录就返回它，否则 None。"""
+    if not (line or "").startswith(REC_TAG): return None
+    try: r = json.loads(line[len(REC_TAG):])
+    except ValueError: return None
+    return r if isinstance(r, dict) else None
+
+def rec_take(text, ops):
+    """取出文字里指定操作的记录。返回 (去掉这些记录的文字, [记录])。"""
+    keep, out = [], []
+    for l in (text or "").split("\n"):
+        r = rec_of(l)
+        if r is not None and r.get("op") in ops: out.append(r)
+        else: keep.append(l)
+    return "\n".join(keep), out
+
+class RecBody(str):
+    """命令交来的指令正文：原因、发版只看字段（rec），不再从正文里认。拼接后变回普通字符串，正文里也带着这两行，照老规矩认。"""
+    rec = None
+
+def rec_body(r):
+    body = (r.get("text") or "").strip()
+    tail = [f"原因: {r['reason']}"] if r.get("reason") else []
+    if r.get("release"): tail.append(f"发版: {r['release']}")
+    b = RecBody("\n".join([body] + tail).strip()); b.rec = r
+    return b
+
 def visible(text):
     """要发给人的话：去掉内部标记行和块。返回空串就是不用发。正文里提到、代码块里写着的不动。"""
     keep, skip, fence, why = [], False, False, False
+    text = "\n".join(l for l in (text or "").split("\n") if not l.startswith(REC_MARK))   # 命令交来的记录从不给人看
     for l in (text or "").split("\n"):
         if FENCE.match(l) and not skip: fence = not fence
         if fence: keep.append(l); continue
@@ -144,7 +180,9 @@ RELEASE_HOW = "负责人只认正文里单独一行 发版: 发到哪一步（�
 
 def asks_release(body):
     """指令要发版：有一行“发版:”，或明说发版的动作，而且这一小句里没有不、别（“先不要打 v3.21.0 标签和发 Release”不算）。
-    返回认出来的那段，不要发版返回空串（3.19.7）。"""
+    返回认出来的那段，不要发版返回空串（3.19.7）。命令交来的只看 --release 字段（3.24）。"""
+    r = getattr(body, "rec", None)
+    if r is not None: return f"发版: {r['release']}" if r.get("release") else ""
     body = body or ""
     m = RELEASE_LINE.search(body)
     if m: return m.group(0).strip()
@@ -200,7 +238,7 @@ def lead_task(tk, project, name, pool=None):
     xs = [t for t in (pool if pool is not None else tk.all_tasks()) if ld and t.get("project") == project and t.get("plan") == name and t["title"] == ld and t["status"] not in DEAD]
     return max(xs, key=lambda t: t["id"]) if xs else None
 
-NEXT = "返修、发版也不另列任务，到时候用 [任务指令] 叫负责人接着做（返修写 原因: 评审必修；发版要主人点过头，那一轮正文单独写一行 发版: 发到哪一步，再写 原因: 下一步）"   # 一个负责人的版本没有单列的发版任务（3.19.4）
+NEXT = "返修、发版也不另列任务，到时候用 tasks.py instruct 叫负责人接着做（返修加 --reason 评审必修；发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）"   # 一个负责人的版本没有单列的发版任务（3.19.4）
 ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、自测、跑全量、建合并请求都归它，要大量读的它在自己会话里开子代理，同一件事的几个阶段、几个方向都算它的。"
             "真要另开的只有两种，第四栏写“检查：理由”（" + KINDS["检查"] + "）或“独立：理由”（" + KINDS["独立"] + "）；评审照写。不派收口：负责人自己合、自己建合并请求。" + NEXT)
 
@@ -224,9 +262,9 @@ def save_plan(project, name, body, tk=None, c=None):
         if new != cut: drop.add(i); cut = new
     left = [x.strip() for x in re.split(r"[,，、;；]+", cut) if x.strip()]
     if left: return f"要去掉的“{'、'.join(left)}”不在方案“{name}”的任务单里（有：{'、'.join(old.get('items') or [])}），标题要一样"
-    if drop & set(sent): return f"“{'、'.join(i for i in sent if i in drop)}”已经派出去了，从任务单里去不掉：不做了先用 [取消任务]，再发一次"
+    if drop & set(sent): return f"“{'、'.join(i for i in sent if i in drop)}”已经派出去了，从任务单里去不掉：不做了先用 tasks.py task --do 取消任务，再发一次"
     need = [(t, x) for t in mine if t["status"] not in ("done", "failed", "lost") for x in t.get("deps") or [] if x in drop]
-    if need: return f"“{need[0][1]}”还有 {tk.ref(need[0][0])} 等着它，去不掉：先用 [取消任务] 收掉它，改好依赖再派"
+    if need: return f"“{need[0][1]}”还有 {tk.ref(need[0][0])} 等着它，去不掉：先用 tasks.py task --do 取消任务 收掉它，改好依赖再派"
     had = [i for i in old.get("items") or [] if i not in drop]
     if set(had) - set(items):   # 没列全：往里补
         items = had + [i for i in items if i not in had]
@@ -248,7 +286,7 @@ def save_plan(project, name, body, tk=None, c=None):
             heads.append(i)
         if lead and heads:
             lt = next((tk.ref(t) for t in sorted(mine, key=lambda t: -t["id"]) if t["title"] == lead), "") if tk else ""
-            return (f"这个版本的负责人是“{lead}”{lt}：新需求点交给它，已经派出去的用 [任务指令] {lt or '短名#N'} 补（正文加一行 原因: 需求变），还没派的写进它的任务书。"
+            return (f"这个版本的负责人是“{lead}”{lt}：新需求点交给它，已经派出去的用 tasks.py instruct --task {lt or '短名#N'} --reason 需求变 补，还没派的写进它的任务书。"
                     f"“{'、'.join(heads)[:120]}”要是检查或互不相干的块，第四栏写“检查：理由”或“独立：理由”再发；" + NEXT)
         if not lead:
             if not heads:
@@ -341,7 +379,7 @@ def plan_check(tk, project, name, body, c=None):
     if same and not why:
         if "lead" not in plans[same]: return f"版本 {ver} 已经有方案“{same}”：这个版本的活（返修、预发、发版也算）都写进它的任务单，再发一次 [方案] {same}；要做下一个版本就换版本号"
         ld, lt = plans[same]["lead"], (lead_task(tk, project, same) if tk else None)   # 一个负责人的版本：写进任务单会被当成第二个负责人退回（3.19.4）
-        how = f"用 [任务指令] {tk.ref(lt)} 叫它接着做（正文加一行 原因: X；发版要主人点过头，那一轮正文单独写一行 发版: 发到哪一步，再写 原因: 下一步）" if lt else "它还没派，写进它的任务书"
+        how = f"用 tasks.py instruct --task {tk.ref(lt)} --reason X 叫它接着做（发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）" if lt else "它还没派，写进它的任务书"
         return (f"版本 {ver} 已经有方案“{same}”，这个版本的活都归它的负责人“{ld}”：返修、发版不另列任务，{how}；"
                 f"要跟负责人分开的检查、互不相干的块加进 [方案] {same}，第四栏写理由；要做下一个版本就换版本号")
     s = "" if why else shipped(repo_of(tk, project), ver)
@@ -351,7 +389,7 @@ def plan_check(tk, project, name, body, c=None):
     o = op[-1][1]
     v, lt = plans[o].get("version"), lead_task(tk, project, o)
     return (f"{project} 的方案“{o}”{f'（版本 {v}）' if v else ''}还没做完，同一个项目一次只做一个版本：新需求点交给它的负责人"
-            + (f" {tk.ref(lt)}，用 [任务指令] {tk.ref(lt)} 补（正文加一行 原因: 需求变）" if lt else f"“{plans[o]['lead']}”，写进它的任务书再派")
+            + (f" {tk.ref(lt)}，用 tasks.py instruct --task {tk.ref(lt)} --reason 需求变 补" if lt else f"“{plans[o]['lead']}”，写进它的任务书再派")
             + f"；是检查、互不相干的块，就加进 [方案] {o}，第四栏写理由。一个任务就做完的小活写“版本: {ADHOC}”；真要另开一个版本（线上急修、互不相干的仓库）写一行“另开: 理由”")
 
 def drop_plan(tk, project, name, why, who, key=""):

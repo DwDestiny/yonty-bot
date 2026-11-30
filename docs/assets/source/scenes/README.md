@@ -24,7 +24,7 @@
 | 斗嘴 | 这份信任，3 秒就超时了。 | 模型回复，旁听时插话 | `app/rules/base.md` 的“群聊旁听” |
 | 斗嘴 | 好，改回 30 秒……（等你批的那条） | 第一句是模型回复，从“归到”起是固定格式 | `app/bridge.py` 的 `dispatch_one`、`thing_line` |
 | 斗嘴 | 批了，shop#31 排上了。 | 固定格式 | `app/bridge.py` 的 `task_approve` |
-| 干活 | 好，转给 shop 的项目经理排进这一版。 | 模型回复 | `app/rules/base.md`：主人的活写 `[转交]`，交给项目经理 |
+| 干活 | 好，转给 shop 的项目经理排进这一版。 | 模型回复 | `app/rules/base.md`：主人的活用 `tasks.py handoff` 交给项目经理 |
 | 干活 | 【shop】……派了 shop#32 …… | “【shop】”和“派了……”一句是固定格式，中间是项目经理的模型回复 | `app/bridge.py`：群里项目经理的话前面加“【项目名】”直接发出；“派了……”来自 `dispatch_one` |
 | 干活 | 返回 409…… | 模型回复 | 无 |
 | 干活 | 下单页的“仅剩 N 件”做好了…… | 模型回复，服务把它引用派活的那条消息发出 | `app/bridge.py` 的 `task_say` |

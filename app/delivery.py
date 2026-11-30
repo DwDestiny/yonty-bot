@@ -139,7 +139,7 @@ def parse_marks(text):
         if m:
             cur = [m.group(1), m.group(2), [], None]; out.append(cur); continue
         if cur is not None:
-            if re.match(r"^\s*\[[^\]\s][^\]]*\]", l):
+            if l.startswith("\u2063OP:") or re.match(r"^\s*\[[^\]\s][^\]]*\]", l):   # 命令交来的记录行也断开
                 cur = None
                 if l.strip() != "[/投递]": keep.append(l)
                 continue
@@ -235,7 +235,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
                 upstream, why = False, "这一轮不是主人触发的，主人派的任务只收留言"
             else: why = tk.steer_block(t2, full, tk.T.get("relay_max") or 10) if upstream else ""
             if upstream and not why and t2.get("lead") and (w := tk._mod_team().asks_release(full)):   # 发版的指令只走 [任务指令]，那里分得清主人这一轮说没说话（3.19.8）
-                why = f"要发版（{w}）：发版的指令写 [任务指令] {tk.ref(t2)}，在主人点过头的那一轮发，正文单独一行 发版: 发到哪一步"
+                why = f"要发版（{w}）：发版的指令用 tasks.py instruct --task {tk.ref(t2)} --release 发到哪一步，在主人点过头的那一轮交"
             if why: upstream = False
             n = tk.inbox_add(t2["id"], sender["label"], bool(sender.get("owner")) and upstream, full,
                              kind="指令" if upstream else "留言", src=sender, upper=upstream)
@@ -246,7 +246,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
                 if t2["status"] in ("waiting", "done", "failed", "lost"): tk.update(t2["id"], status="approved")
             rec["status"] = "sent"
             receipt = f"已进 {tk.ref(t2)} 的收件箱（i{n}）" + ("。" if upstream else (
-                f"，按留言（{why}）。" if why else "，按留言：命令行投的不算指令，要下指令在回复里写 [任务指令] 短名#N 内容。"))
+                f"，按留言（{why}）。" if why else "，按留言：命令行投的不算指令，要下指令用 tasks.py instruct --task 短名#N。"))
         elif tg["to"] == "事":
             ok = tk.thing_note(tg["project"], tg["thing"], sender["label"], full)
             rec["status"] = "sent"

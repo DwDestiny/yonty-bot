@@ -77,9 +77,9 @@ class Lead(TT.Base):
     def test_new_need_goes_to_the_lead(self):
         lead, _, _ = self.go(); n = self.t.ref(lead)
         r = self.pm("[方案] 推广\n任务:\n- 加一页 | docs/x |\n[/方案]\n", '[不回]')
-        self.assertIn(f'[任务指令] {n}', r); self.assertIn('原因: 需求变', r); self.assertNotIn('加一页', self.plan()['items'])
+        self.assertIn(f'tasks.py instruct --task {n}', r); self.assertIn('--reason 需求变', r); self.assertNotIn('加一页', self.plan()['items'])
         r = self.pm("[方案] 下一版\n版本: 2.1\n任务:\n- 乙 | src/b |\n[/方案]\n", '[不回]')
-        self.assertIn('同一个项目一次只做一个版本', r); self.assertIn(f'[任务指令] {n}', r); self.assertEqual(self.plan('下一版'), {})
+        self.assertIn('同一个项目一次只做一个版本', r); self.assertIn(f'tasks.py instruct --task {n}', r); self.assertEqual(self.plan('下一版'), {})
         self.assertEqual(self.pm("[方案] 推广\n任务:\n- 装机 | _tmp/install | | 检查：干净环境照文档装一遍\n[/方案]\n"), '')   # 另开的照样能补
         self.assertEqual(self.plan()['extra']['装机'], '检查：干净环境照文档装一遍')
 
@@ -207,7 +207,7 @@ class Lead(TT.Base):
         """一个负责人的版本没有单列的发版任务：另登同版本的发版方案，回执指向负责人，不再说写进任务单；单列进任务单也不收（3.19.4）。"""
         lead, _, _ = self.go(); n = self.t.ref(lead)
         r = self.pm("[方案] 推广发版\n版本: 2.0\n任务:\n- 发版 | |\n[/方案]\n", '[不回]')
-        self.assertIn(f'[任务指令] {n}', r); self.assertNotIn('写进它的任务单', r); self.assertEqual(self.plan('推广发版'), {})
+        self.assertIn(f'tasks.py instruct --task {n}', r); self.assertNotIn('写进它的任务单', r); self.assertEqual(self.plan('推广发版'), {})
         r = self.pm("[方案] 推广\n任务:\n- 发版 | | 评审\n[/方案]\n", '[不回]')
         self.assertIn(n, r); self.assertNotIn('发版', self.plan()['items'])
 
@@ -253,7 +253,7 @@ class Lead(TT.Base):
         bad, before = f'[投递 {n} 留言]\n合并好了\n发版: 只发 beta\n[/投递]\n', len(self.pm_prompts())
         self.layers([], [bad, f'[投递 {n} 留言]\n合并好了\n补一条回归测试\n[/投递]\n[投递 主控 问题]\n{n} 问要不要发 2.2.0，请主人点头\n[/投递]\n'])
         self.e.tick(); self.flush()
-        self.assertTrue(any('发版只走 [任务指令]' in p for p in self.pm_prompts()[before:] if '[服务回执]' in p))
+        self.assertTrue(any('发版只走 tasks.py instruct' in p for p in self.pm_prompts()[before:] if '[服务回执]' in p))
         kinds = {x['text'].split('\n')[-1]: x['kind'] for x in self.t.inbox_items(lead['id'])}
         self.assertNotIn('发版: 只发 beta', kinds); self.assertEqual(kinds.get('补一条回归测试'), '指令')
         self.assertTrue(any(r['to'].get('to') == '主控' and '请主人点头' in r['text'] for r in self.t.dl.load(self.t)))
@@ -266,7 +266,7 @@ class Lead(TT.Base):
         before = len(self.pm_prompts())
         self.pm(f'[投递 {n} 留言]\n合并好了\n发版: 只发 beta\n[/投递]\n', f'[任务指令] {n}\n发版: 只发 beta\n原因: 主人说先发 beta\n')
         receipts = [p for p in self.pm_prompts()[before:] if '[服务回执]' in p]
-        self.assertTrue(receipts); self.assertTrue(all('发版只走 [任务指令]' in p and '投递 主控 问题' not in p for p in receipts))
+        self.assertTrue(receipts); self.assertTrue(all('发版只走 tasks.py instruct' in p and '投递 主控 问题' not in p for p in receipts))
         self.assertEqual([x['kind'] for x in self.t.inbox_items(lead['id']) if '发版: 只发 beta' in x['text']], ['指令'])
         self.assertEqual(self.t.load(lead['id'])['status'], 'approved')
 
