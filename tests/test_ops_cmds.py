@@ -44,6 +44,13 @@ class Cmds(TT.Base):
             return text
         self.e.respond = respond
 
+    def tearDown(self):
+        """服务的记录标签从不外露：发出去的话、给模型的提示里都不能有。"""
+        mark = self.b.team.REC_MARK
+        self.assertFalse([c for *_, c in self.e.sent if mark in str(c)])
+        self.assertFalse([s['prompt'][:200] for s in self.e.streams if mark in s['prompt']])
+        super().tearDown() if hasattr(super(), 'tearDown') else None
+
     def receipts(self): return [json.loads(r.stdout.strip().splitlines()[-1]) for r in self.outs]
     def handed(self): return [x for x in self.pm_prompts() if '[主控转交]' in x]
 
@@ -171,6 +178,13 @@ class Cmds(TT.Base):
         self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
         bad = [{'op': 'stop'}]
         self.assertFalse(self.b.box_rec(os.getpid(), bad)[0])
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
+
+    def test_unused_slot_dropped_when_bash_returns(self):
+        """主代理跑了 instruct --help（到不了服务）：这次 Bash 的结果回来后名额作废，后到的命令（比如子代理的）不收。"""
+        tok = self.b.box_open('p2p:oc_p', None); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.b.box_expect(tok, {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'python3 tasks.py instruct --help'}}]}})
+        self.b.box_expect(tok, {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1', 'content': '用法'}]}})
         ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
 
     def test_old_do_receipt_only_for_converted_marks(self):

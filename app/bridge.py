@@ -317,7 +317,7 @@ def box_open(key, idem):
     tok, f = uuid.uuid4().hex, _box_file(idem)
     old = load(f, {}).get("blocks") or [] if f else []
     d = load(f, {}) if f else {}
-    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "quiet": bool(d.get("quiet"))}
+    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet"))}
     return tok
 
 def box_sweep(now=None):
@@ -336,14 +336,27 @@ def box_sweep(now=None):
         except OSError: pass
 
 def box_expect(tok, o):
-    """流里主代理的一条 assistant 消息：数一数里面有几个 tasks.py do 的 Bash 调用。"""
+    """流里主代理的消息：assistant 里的 Bash 调用写了几次办事命令，就给这次调用记几个名额；这次调用的结果回来了（user 里的 tool_result），
+    没用掉的名额作废：--help、参数写错、heredoc 里引用的命令文字都到不了服务，留着会让子代理钻空子。"""
     if not tok or o.get("parent_tool_use_id"): return
     c = (o.get("message") or {}).get("content")
-    n = sum(len(DO_CMD.findall(str((x.get("input") or {}).get("command") or ""))) for x in c
-            if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") == "Bash") if isinstance(c, list) else 0
-    if n:
-        with BOX_LOCK:
-            if tok in BOXES: BOXES[tok]["expect"] += n
+    if not isinstance(c, list): return
+    add = {x.get("id") or uuid.uuid4().hex: len(DO_CMD.findall(str((x.get("input") or {}).get("command") or ""))) for x in c
+           if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") == "Bash"} if o.get("type", "assistant") == "assistant" else {}
+    done = [x.get("tool_use_id") for x in c if isinstance(x, dict) and x.get("type") == "tool_result"] if o.get("type") == "user" else []
+    with BOX_LOCK:
+        b = BOXES.get(tok)
+        if not b: return
+        b["slots"].update({k: n for k, n in add.items() if n})
+        for k in done: b["slots"].pop(k, None)
+        b["expect"] = sum(b["slots"].values())
+
+def _use_slot(b):
+    """占掉一个名额（在 BOX_LOCK 里调）。先来的 Bash 调用先用。"""
+    for k, n in b["slots"].items():
+        if n > 0:
+            b["slots"][k] = n - 1; b["expect"] = sum(b["slots"].values()); return True
+    return False
 
 def box_take(tok):
     """收尾：取出这一轮收下的块和要不要不回话，删掉落盘的那份。"""
@@ -368,8 +381,8 @@ def box_quiet(pid):
             b = BOXES.get(tok)
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮照旧：不插话就只输出 [不回]。"
-            if b["expect"] > 0:
-                b["expect"] -= 1; b["quiet"] = True
+            if _use_slot(b):
+                b["quiet"] = True
                 f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": True}
                 break
         time.sleep(0.1)
@@ -400,8 +413,7 @@ def box_put(pid, text):
         with BOX_LOCK:
             b = BOXES.get(tok)
             if not b: return False, "这一轮已经收尾了，没收下。"
-            if b["expect"] > 0:
-                b["expect"] -= 1
+            if _use_slot(b):
                 if text in b["blocks"]: return True, "这几块已经收下过了，不再收一遍。"   # 同一轮重跑时又交了一次
                 b["blocks"].append(text)
                 f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}
@@ -440,8 +452,7 @@ def box_rec(pid, recs):
             b = BOXES.get(tok)
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮不办事，只决定插不插话。"
-            if b["expect"] > 0:
-                b["expect"] -= 1   # 先占掉这一次：没收下的也算用过，免得留给子代理
+            if _use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in map(rec_check, recs) if x), "")
                 if e: return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
@@ -620,6 +631,7 @@ def stream_claude(cmd, prompt, env, on_extra=None):
             elif hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
                 if st["said"].strip(): st["hooked"].append(st["said"])
                 st["said"] = ""
+            elif o.get("type") == "user": box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
             elif o.get("type") == "assistant":
                 said = "" if o.get("parent_tool_use_id") else said_text(o)   # 子代理的话不算主控说的
                 box_expect(box, o)

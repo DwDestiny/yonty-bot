@@ -71,7 +71,7 @@ class DoTest(TT.Base):
     def test_blocks_survive_rerun_of_same_turn(self):
         """收下的块落盘：这一轮没跑完（额度、重启）重跑同一个 idem 时还在，跑完就删。"""
         tok = self.b.box_open('p2p:oc_p', 'om_rerun')
-        with self.b.BOX_LOCK: self.b.BOXES[tok]['expect'] = 1
+        self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': "python3 tasks.py do <<'EOF'"}}]}})
         self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok}); self.addCleanup(self.b.ungrant, os.getpid())
         self.assertTrue(self.b.box_put(os.getpid(), '[转交] proj\n做')[0])
         with self.b.BOX_LOCK: self.b.BOXES.pop(tok)   # 这一轮断了
