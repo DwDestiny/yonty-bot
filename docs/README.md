@@ -1,6 +1,6 @@
 # Yonty Bot 文档索引
 
-> 3.22.0 · 2026-11-30 · 维护：Yonty Bot contributors
+> 3.23.0 · 2026-11-30 · 维护：Yonty Bot contributors
 
 **English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Most pages are written in Chinese. The English entry point is the [English README](../README.en.md).
 

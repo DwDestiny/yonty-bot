@@ -62,6 +62,8 @@ if mode == 'late-fetch' and n == 1:
     r = subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'inbox', 'i1'], capture_output=True, text=True)
     open(os.path.join(state, 'fetched.txt'), 'w').write(r.stdout + r.stderr)
     text = '[收到 i1] 已按追加要求改完'
+if mode != 'no-handback':   # 3.23：结局用 tasks.py handback 交
+    subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)
 p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
 p({'type': 'system', 'subtype': 'init'})
 p({'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)})
@@ -352,7 +354,7 @@ class InboxTest(unittest.TestCase):
         prompt = json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
         for w in ('tasks.py inbox', '[收到', '[存疑', '材料', 'tasks.py send', '[投递'):
             self.assertIn(w, prompt, f'首条提示缺 {w}')
-        self.assertRegex(prompt, r'\[提问\][^\n]*项目经理|项目经理[^\n]*\[提问\]')
+        self.assertRegex(prompt, r'tasks\.py ask[^\n]*项目经理|项目经理[^\n]*tasks\.py ask')
 
     def test_not_done_while_instruction_unfetched(self):
         """4.6.6：这一轮结束时还有没取的指令，不收“完成”，带着它续跑；最多续跑 2 次，再没取按失败交回。"""
