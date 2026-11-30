@@ -16,7 +16,7 @@
 | `UPGRADE.json` | 发布说明：低于哪版升级要等任务跑完、哪些版本有人工步骤 | 是 |
 | `scripts/` | `scaffold.py` 生成或升级实例；`ids.sh` 查飞书 ID；`device-wrapper.sh` 装在设备上的命令入口，拒绝运行 claude | 是 |
 | `scripts/ci/` | CI 的测试分法：`sandbox-tests.txt`（要起沙箱、放 GitHub 自带机器跑的测试编号）、`split_tests.py`（核对分法、分两边跑）。说明见 [docs/ci.md](docs/ci.md) | 是 |
-| `docs/` | 文档，入口 [docs/README.md](docs/README.md) 按上手、场景、原理、参考、排障分类：上手（`quickstart.md`、`setup.md`、`guide.md`）、场景（`usage.md`、`tasks.md`、`schedules.md`、`workflow.md`、`wecom.md`）、原理（`architecture.md`、`boundary.md`、`cache.md`）、参考（`config.md`、`releasing.md`、`ci.md`）、排障（`troubleshooting.md`）。`archive/` 放已实现的方案（`plan-2.0.md` 原路径是跳转页）。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
+| `docs/` | 文档，入口 [docs/README.md](docs/README.md) 按上手、场景、原理、参考、排障分类：上手（`quickstart.md`、`setup.md`、`guide.md`）、场景（`usage.md`、`tasks.md`、`schedules.md`、`workflow.md`、`wecom.md`）、原理（`architecture.md`、`boundary.md`、`cache.md`）、参考（`config.md`、`releasing.md`、`ci.md`）、排障（`troubleshooting.md`）。`plan-protocol.md` 是下一步的方案（结构化调用）；`archive/` 放已实现的方案（`plan-2.0.md` 原路径是跳转页）。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
 | `docs/assets/` | README 和文档的图片：主视觉和示意图（生成的插画，`hero/`、`diagrams/`）、截图（`screenshots/`）、群聊场景（摆拍，`scenes/`），以及生成图和场景图的记录（`source/generated/`、`source/scenes/`）。单个不超过 5 MB，合计不超过 15 MB，更大走 Release 附件。见 [docs/assets/README.md](docs/assets/README.md) | 是 |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | 更新日志；协作指南；安全问题怎么报；行为准则 | 是 |
 | `.github/` | `workflows/ci.yml`（唯一的 CI 工作流）、议题和合并请求模板 | 是 |
@@ -38,6 +38,6 @@
 
 - 不提交任何实例数据：真实的用户名、群和用户 ID、应用凭证、云端环境 ID、私人路径。`tests/` 里有扫描，提交前跑 `python3 -m unittest discover tests`。
 - 改任务状态只能经过 `tasks.update`，它按 `TRANSITIONS` 表校验，不在表里的转换报错。`_force` 只给测试造场景用。
-- 写进提示词的规矩，能改成代码或钩子硬拦的就不要只写在提示词里。
+- 写进提示词的规矩，能改成代码或钩子硬拦的就不要只写在提示词里。这条只管 bot 自己的规矩（身份、权限、任务状态、投递）。每个人干活的办法（怎么定版本、怎么拆、怎么验收）不写进 bot 的提示词和代码，放进可替换的工作流 skill，见 [docs/workflow.md](docs/workflow.md)。
 - 新增、移动、改名文件后，按 L3 → L2 → L1 更新目录地图。
 - 旧的 feishu-claude-bot skill 停在 3.2.2，只修 bug；新功能只进本仓库。

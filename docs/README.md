@@ -29,6 +29,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [architecture.md](architecture.md) | 分层、团队（一件事一个负责人）、消息路由、决策点、路线 |
+| [plan-protocol.md](plan-protocol.md) | 方案（未实现）：智能体和服务之间改用结构化调用 |
 | [boundary.md](boundary.md) | 人设、身份、私密资料，守则、权限和钩子三层防线 |
 | [cache.md](cache.md) | 缓存的原理、验证、排查和花费预期 |
 
