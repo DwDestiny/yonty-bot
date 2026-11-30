@@ -4,7 +4,8 @@ Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。内置工作流本身的规矩见 test_one_lead、test_team
 """
-import json, os, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_team as TT
@@ -80,12 +81,49 @@ class Custom(Flow):
 
 
 class Missing(Flow):
-    WF = '/nonexistent/workflow-skill'
+    """装好以后 skill 被挪走了：项目经理照样干活，说明里写明读不到。"""
+    WF = '{skill}'
 
     def test_says_it_is_missing_and_keeps_working(self):
+        self.b.TEAM['workflow'] = '/nonexistent/workflow-skill'
         p = self.first_pm_prompt()
         self.assertIn('读不到工作流', p); self.assertNotIn('接到新活，按顺序做', p)
         self.assertEqual(self.pm(NOVER + bare(self.e.repo, '改按钮')), '')
+
+
+class Guards(Flow):
+    WF = '{skill}'
+
+    def hook(self, path, private):
+        env = dict(self.e.env, FCB_CONFIG=os.path.join(self.e.inst, 'config.json'), FCB_PRIVATE='1' if private else '0')
+        inp = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': path, 'old_string': 'a', 'new_string': 'b'}})
+        return subprocess.run([sys.executable, os.path.join(self.e.inst, 'hooks', 'private_guard.py')], input=inp, capture_output=True, text=True, env=env).returncode
+
+    def test_hook_blocks_edits_to_the_skill_even_in_owner_dm(self):
+        f = os.path.join(self.skill, 'SKILL.md')
+        self.assertEqual((self.hook(f, False), self.hook(f, True)), (2, 2))
+        self.assertEqual(self.hook(os.path.join(self.e.work, 'proj', 'x.py'), False), 0)   # 别的文件不管
+
+    def test_scaffold_refuses_a_missing_skill(self):
+        cf = os.path.join(self.e.inst, 'config.json')
+        with open(cf, encoding='utf-8') as f: cfg = json.load(f)
+        cfg['team']['workflow'] = '/nonexistent/workflow-skill'
+        with open(cf, 'w', encoding='utf-8') as f: json.dump(cfg, f, ensure_ascii=False)
+        r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.e.inst), '--no-npm'], capture_output=True, text=True, env=self.e.env)
+        self.assertNotEqual(r.returncode, 0); self.assertIn('team.workflow', r.stdout + r.stderr)
+
+    def test_review_rounds_and_shipped_versions_not_checked(self):
+        tm, c = self.b.team, self.b.TEAM
+        self.assertEqual(self.pm("[方案] 推广\n版本: 1.0\n任务:\n- 文档 | docs |\n- 评审 | | 文档\n- 评审二 | | 文档\n- 评审三 | | 文档\n[/方案]\n"), '')
+        two = [{'id': 90 + i, 'project': 'proj', 'plan': '推广', 'role': '评审', 'title': f'评审{i}', 'status': 'done'} for i in range(2)]
+        tk = mock.Mock(all_tasks=lambda: two, resolve=lambda s, pool=None: (None, []), ACTIVE=self.t.ACTIVE)
+        d = {'plan': '推广', 'title': '评审三', 'role': '评审', 'deps': []}
+        self.assertEqual(tm.gate(tk, 'proj', dict(d), c), '')
+        self.assertIn('评审过 2 轮', tm.gate(tk, 'proj', dict(d), dict(c, workflow='')))   # 换回内置的就拦
+        with mock.patch.object(tm, 'shipped', lambda repo, v: '版本 1.0 已经发过'), mock.patch.object(tm, 'plan_open', lambda *a: True):
+            dev = {'plan': '推广', 'title': '文档', 'role': '开发', 'files': ['docs'], 'verify': 'true', 'repo': str(self.e.repo), 'deps': []}
+            self.assertEqual(tm.gate(tk, 'proj', dict(dev), c), '')
+            self.assertIn('已经发过', tm.gate(tk, 'proj', dict(dev), dict(c, workflow='')))
 
 
 class OldRole(Flow):

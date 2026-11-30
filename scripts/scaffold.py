@@ -127,6 +127,10 @@ if DO_NPM and not shutil.which("npm"):
         DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
     else: ERRORS.append("启用了企微，但没找到 npm：装好 Node 18+ 再跑；或加 --no-npm 先生成，之后自己装依赖")
 if not os.access(INST, os.W_OK | os.X_OK): ERRORS.append(f"实例目录 {INST} 没有写权限")
+_wfv = str((CFG.get("team") or {}).get("workflow") or "").strip()
+if _wfv and _wfv != "版本负责人":   # 用户自己的工作流：读不到就别装，免得项目经理没有工作流、内置检查又关着
+    _wff = os.path.expanduser(_wfv) if _wfv.endswith(".md") else os.path.join(os.path.expanduser(_wfv), "SKILL.md")
+    if not os.path.isfile(_wff): bad("team.workflow", f"指的 {_wff} 不存在：写成工作流 skill 的目录（里面有 SKILL.md）或 .md 文件的路径，用内置的就删掉这一项")
 if ERRORS: die(*dict.fromkeys(ERRORS))
 
 def write_atomic(path, text):
