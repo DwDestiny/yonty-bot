@@ -713,7 +713,7 @@ def roles():
         out[name] = {"name": name, "model": meta.get("模型", "").lower(), "effort": meta.get("思考", "").lower(),
                      "resume": meta.get("续接", "是") != "否", "when": meta.get("适合", ""),
                      "no_advisor": [x for x in re.split(r"[\s,，]+", meta.get("不带顾问", "").lower()) if x],
-                     "deny": [x for x in re.split(r"[\s,，]+", meta.get("禁用工具", "")) if x],
+                     "deny": [x for x in re.split(r"[\s,，]+", meta.get("禁用工具", "")) if x], "workflow": meta.get("工作流", ""),
                      "body": (m.group(2) if m else txt).strip()}
     return out
 

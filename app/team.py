@@ -10,7 +10,7 @@ import importlib.util, json, os, re, subprocess, threading, time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "team3.json")
 LK = threading.RLock()
-DEFAULTS = {"strict": True, "max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
+DEFAULTS = {"strict": True, "max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
 def brief_part(brief, h):
     """任务书里“h:”这一段有没有内容：同一行，或者到下一个小标题之前。"""
     heads = "|".join(BRIEF_HEADS)
@@ -20,6 +20,29 @@ def brief_part(brief, h):
 BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界": "失败、空、重复、并发、旧数据、别的入口要怎么处理", "验收": "能判断对错的条目，走查要写环境、账号、数据", "交回": "要哪些证据"}
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
+
+# ---------- 工作流：项目经理怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
+# 接口（标记、字段、服务退回什么）在 roles/项目经理.md，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
+WF_DIR = os.path.join(ROOT, "workflows")
+BUILTIN_WF = "版本负责人"
+
+def builtin_wf(c):
+    """用的是不是内置工作流：team.workflow 不写或写内置的名字。只有内置的才开它自己的检查（版本、任务书几段、评审轮数）。"""
+    return (str((c or {}).get("workflow") or "").strip() or BUILTIN_WF) == BUILTIN_WF
+
+def workflow(c=None):
+    """项目经理照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
+    返回 {name, body, builtin, path}，读不到时 body 为空、多一个 error。"""
+    v, on = str((c or {}).get("workflow") or "").strip(), builtin_wf(c)
+    p = os.path.join(WF_DIR, BUILTIN_WF) if on else os.path.expanduser(v)
+    f = p if p.endswith(".md") else os.path.join(p, "SKILL.md")
+    try:
+        with open(f, encoding="utf-8") as fh: txt = fh.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return {"name": v or BUILTIN_WF, "body": "", "builtin": on, "path": f, "error": f"读不到工作流 {f}（{getattr(e, 'strerror', None) or type(e).__name__}）"}
+    m = re.match(r"---\n(.*?)\n---\n?(.*)", txt, re.S)
+    meta = dict(re.findall(r"^(\w+)[ \t]*:[ \t]*(.*)$", m.group(1), re.M)) if m else {}
+    return {"name": meta.get("name", "").strip() or os.path.basename(os.path.dirname(f)), "body": (m.group(2) if m else txt).strip(), "builtin": on, "path": f}
 
 # ---------- 回复里的标记 ----------
 # 一个块到下一个标记行为止。[派活] 另用 tasks.DISPATCH_END：任务书里可以举 [任务指令] 的例子。
@@ -290,8 +313,9 @@ def plan_open(tk, project, name):
     if not set(p.get("items") or ()) - {t["title"] for t in ts if t["status"] == "done"}: return False
     return any(t["status"] in tk.ACTIVE + ("pending",) for t in ts) or time.time() - max([p.get("at") or 0] + [t.get("updated") or 0 for t in ts]) < 86400
 
-def plan_check(tk, project, name, body):
-    """登记新方案前：写没写版本、是不是又另起了一个。返回不放行的原因，空串放行。"""
+def plan_check(tk, project, name, body, c=None):
+    """登记新方案前：写没写版本、是不是又另起了一个。返回不放行的原因，空串放行。这些都是内置工作流的规矩，换了工作流不查。"""
+    if not builtin_wf(c): return ""
     name, plans = name.strip(), {n: p for n, p in ((load().get("plans") or {}).get(project) or {}).items() if not p.get("dropped")}   # 撤掉的不占版本、不挡新方案；同名重登照新方案查
     ver, why, small = version_of(body), _line(body, "另开", 600), [x for x in titles(body) if "评审" not in x]
     if name in plans:   # 重发已有的方案就是往里补；收口过的方案名不拿来做新版本，临时的不变成版本、版本的不变成临时
@@ -369,7 +393,7 @@ def gate(tk, project, d, c):
     if not p: return f"没有登记过方案“{d['plan']}”：先写 [方案] {d['plan']}"
     if p.get("dropped"): return f"方案“{d['plan']}”已撤（{p['dropped'].get('why', '')[:80]}），不派；要接着做就重新登记 [方案] {d['plan']}"
     v = p.get("version") or ""
-    if v != ADHOC and not _line(p.get("text"), "另开", 600) and plan_open(tk, project, d["plan"]) and (s := shipped(d.get("repo") or repo_of(tk, project), v)):   # 收口过的不查：版本号改不了，评审复核、返修照派（3.19.3）
+    if builtin_wf(c) and v != ADHOC and not _line(p.get("text"), "另开", 600) and plan_open(tk, project, d["plan"]) and (s := shipped(d.get("repo") or repo_of(tk, project), v)):   # 收口过的不查：版本号改不了，评审复核、返修照派（3.19.3）
         return f"{s}：方案“{d['plan']}”先改成一个没发过、比它新的版本号（重发 [方案] {d['plan']}，正文写“版本: x.y.z”），再派；真要用这个版本号，方案里写一行“另开: 理由”"
     if d.get("swallowed"): return f"“{d['title']}”的任务书里有一行“{d['swallowed']}”，没写 [/派活]，分不清是任务书的字还是要执行的标记：任务书结尾单独一行写 [/派活]，要执行的标记写在它后面"
     raw, got = d.get("deps_raw") or "", []
@@ -384,10 +408,10 @@ def gate(tk, project, d, c):
     mine = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == d["plan"]]
     if any(t["title"] == d["title"] and t["status"] not in ("cancelled", "rejected", "expired", "failed") for t in mine): return f"“{d['title']}”已经派过了"
     if len([t for t in mine if t["status"] not in DEAD]) >= c["max_tasks"] * 3: return f"方案“{d['plan']}”已经派了 {len(mine)} 个任务，先把这个版本收尾，剩下的放下一个版本"
-    if d.get("role") == "评审" and not d.get("review_ok"):   # 一轮全面看、一轮复核必修就够；再多是花钱磨，要人定
+    if builtin_wf(c) and d.get("role") == "评审" and not d.get("review_ok"):   # 一轮全面看、一轮复核必修就够；再多是花钱磨，要人定
         n = sum(t.get("role") == "评审" and t["status"] not in DEAD + ("failed", "lost") for t in mine)
         if n >= c["max_reviews"]: return f"方案“{d['plan']}”已经评审过 {n} 轮，不自动开下一轮：剩下的必修项自己核对修没修好就收，拿不准写 [投递 主控 问题] 请主人定；主人同意再审，派活里加一行“再审: 主人同意”"
-    if c["brief_check"] and d.get("role") in ("开发", "排查") and not d.get("closing"):   # 2026-11-24 逐条看过 28 次返工：约四成主要是任务书没核实、没列边界、没给验收办法
+    if builtin_wf(c) and c["brief_check"] and d.get("role") in ("开发", "排查") and not d.get("closing"):   # 2026-11-24 逐条看过 28 次返工：约四成主要是任务书没核实、没列边界、没给验收办法
         miss = [h for h in BRIEF_HEADS if not brief_part(d.get("brief"), h)]
         if miss: return f"“{d['title']}”的任务书缺“{'、'.join(miss)}”：各写一行开头，内容写实。{'；'.join(h + '＝' + BRIEF_HEADS[h] for h in miss)}"
     if d.get("role") == "开发" and not d.get("verify") and not d.get("verify_said"): return f"“{d['title']}”没写“验证:”：写一条能判断做没做成的命令，实在没有写 无"
