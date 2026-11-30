@@ -259,7 +259,8 @@ class HandbackEndTest(unittest.TestCase):
         from test_accept_flow import FAKE_CLAUDE
         self.e = Inst(self)
         (self.e.bin / 'claude').write_text(FAKE_CLAUDE.replace("text = '做完了'", "text = os.environ.get('FAKE_TEXT') or '做完了'"))
-        os.environ['FAKE_MODE'] = 'plain'
+        os.environ['FAKE_MODE'] = 'no-handback'   # 这一组测的是旧写法：从文字里认结论（3.23 起是过渡期的兜底）
+        self.addCleanup(os.environ.__setitem__, 'FAKE_MODE', 'plain')
         self.addCleanup(os.environ.pop, 'FAKE_TEXT', None)
 
     def go(self, text, **kw):
