@@ -177,6 +177,25 @@ class OutboxTest(Box):
         self.t.update(self.run_['id'], turn=2); self.run_ = self.t.load(self.run_['id'])
         r = self.guard('devcli list'); self.assertEqual(r.returncode, 2); self.assertIn('占着', r.stderr)
 
+    def test_handback_through_outbox(self):
+        """定时运行在沙箱里交回结局（3.23）：写进发件箱，服务在箱外按任务记录收下。"""
+        self.serve()
+        r = self.box(self.tp('handback', '--verdict', 'done', '--text', '定时跑完了'))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertTrue(json.loads(r.stdout.strip().splitlines()[-1])['ok'])
+        hb = self.t.handback_take(self.run_['id'])
+        self.assertEqual((hb['verdict'], hb['text']), ('done', '定时跑完了'))
+        with open(self.d / 'outbox.jsonl', 'a') as f: f.write(json.dumps({'op': 'handback', 'verdict': 'shipped', 'rid': 'd' * 32}) + '\n')   # 绕过命令直接写
+        self.t.outbox_drain(self.run_['id'])
+        self.assertFalse(json.loads((self.d / 'outbox.ack.jsonl').read_text().splitlines()[-1])['ok'])
+
+    def test_scheduled_run_without_verify_ends_done(self):
+        """没有验证命令的定时运行：假 Claude 在沙箱里用命令交回，整轮按 done 收尾，不被退回。"""
+        os.environ['FAKE_MODE'] = 'plain'
+        self.t.run(self.run_['id'])
+        t = self.t.load(self.run_['id'])
+        self.assertEqual(t['status'], 'done', self.t.events(self.run_['id']))
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), 1, '交上了就不退回')
+
     def test_lease_scope_checked_outside(self):
         sc = Path(self.run_['scope']); sc.write_text(json.dumps(dict(self.scope, devices=[])))
         with open(self.d / 'outbox.jsonl', 'a') as f: f.write(json.dumps({'op': 'lease', 'device': 'testbox', 'rid': 'c' * 32}) + '\n')   # 绕过钩子直接写发件箱

@@ -340,7 +340,7 @@ class AmbientTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT)
         (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'feishu_tasks.py', 'retro.py'):
+        for f in ('bridge.py', 'tasks.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py'):
             (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         spec = importlib.util.spec_from_file_location('fcb_bridge_test', inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec)
@@ -579,12 +579,12 @@ class TaskTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg['team'] = {'strict': False}
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(cls.work),
-                   tasks={'enabled': True, 'root': str(base / 'tasks'), 'max_running': 1, 'approval_hours': 24, 'heartbeat_min': 30},
+                   tasks={'enabled': True, 'root': str(base / 'tasks'), 'max_running': 1, 'approval_hours': 24, 'heartbeat_min': 30, 'identity_fallback': True},   # 假 Claude 跑 tasks.py handback：测试进程不在任务单元里，按环境变量认
                    private={'paths': [str(cls.work / 'secret')]})
         cfg['channels']['wecom'].update(enabled=True, owner_userid='boss')
         cfg['ambient']['enabled'] = False
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'upgrade.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'feishu_tasks.py', 'retro.py'):
+        for f in ('bridge.py', 'tasks.py', 'upgrade.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py'):
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         shutil.copytree(TEMPLATES / 'roles', cls.inst / 'roles')
         gh = cls.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
@@ -1109,6 +1109,8 @@ class TaskTest(unittest.TestCase):
                         'p({"type": "assistant", "parent_tool_use_id": None, "message": {"content": ['
                         '{"type": "text", "text": "[进展] 计划定了"},'
                         '{"type": "tool_use", "name": "TodoWrite", "input": {"todos": [{"content": "写代码", "status": "in_progress"}]}}]}})\n'
+                        'import subprocess\n'
+                        'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", "done"], input="做完了，分支已推送", text=True)\n'
                         'p({"type": "result", "result": "[进展] 收尾\\n做完了，分支已推送", "is_error": False, "total_cost_usd": 0.5})\n')
         fake.chmod(0o755)
         n = self.t.create(title='x', repo=str(self.repo), brief='b', status='running', turn=1, model='sonnet', effort='high',
@@ -1167,6 +1169,7 @@ class TaskTest(unittest.TestCase):
                 'if "[验证失败]" in prompt and os.environ.get("FIXABLE") == "1": open("ok.txt", "w").write("ok")\n'
                 'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.2 * n}), flush=True)\n')
 
+    HB = 'import subprocess\nhb = lambda v, s: subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", v], input=s, text=True, capture_output=True)\n'   # 假 Claude 交回结局（3.23）
     FAKE_ACCEPT = ('prompt = sys.stdin.read()\n'
                    'if prompt.startswith("[验收"):\n'
                    '    os.makedirs("tests", exist_ok=True); open("tests/test_acc.sh", "w").write("test -f feature.txt\\n")\n'
@@ -1175,6 +1178,7 @@ class TaskTest(unittest.TestCase):
                    'if "[验证失败]" in prompt: os.system("git checkout -q -- tests/test_acc.sh")\n'
                    'else: open("tests/test_acc.sh", "w").write("true\\n")   # 第一轮偷偷把验收测试改成永远通过\n'
                    'if not os.environ.get("NOFEATURE"): open("feature.txt", "w").write("ok")\n'
+                   + HB + 'hb("done", "做完了")\n'
                    'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1}))\n')
 
     def test_independent_acceptance_locks_tests(self):
@@ -1206,7 +1210,8 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(tm['status'], 'failed'); self.assertIn('验收命令没通过', self.t.events(m)[-1]['text'])
         self.assertEqual(tm['verify'], 'true'); self.assertEqual(tm['accept_cmd'], 'sh tests/test_acc.sh')
         # 验收没写出测试：分支退回原样，照常开工
-        empty = self.fake_bin('prompt = sys.stdin.read()\nif not prompt.startswith("[验收"): open("feature.txt", "w").write("ok")\n'
+        empty = self.fake_bin('prompt = sys.stdin.read()\nif not prompt.startswith("[验收"): open("feature.txt", "w").write("ok")\n' + self.HB +
+                              'if not prompt.startswith("[验收"): hb("done", "好")\n'
                               'print(json.dumps({"type": "result", "result": "好", "is_error": False, "total_cost_usd": 0.1}))\n')
         k = self.new_task(accept=True)
         self.run_with(empty, k)
@@ -1349,7 +1354,7 @@ class TaskTest(unittest.TestCase):
         self.t.update(n, checkpoint=True)
         self.t.inbox_add(n, '小王', True, '继续')                       # 人亲自说继续：自动加预算
         self.assertEqual(self.t.load(n)['budget'], 30)
-        done = self.fake_bin('sys.stdin.read()\nprint(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 3, "session_id": "y"}))\n')
+        done = self.fake_bin('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\nprint(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 3, "session_id": "y"}))\n')
         m = self.new_task(budget=1, budget_why='测试')                  # 做完了只是超了估计：照常完成，注明超了
         self.run_with(done, m)
         self.assertEqual(self.t.load(m)['status'], 'done'); self.assertIn('超过派活时的估计', self.t.events(m)[-1]['text'])
@@ -1377,7 +1382,7 @@ class TaskTest(unittest.TestCase):
         rs = self.t.roles(); self.assertEqual({n: rs[n]['model'] for n in ('产品', '需求', '开发', '排查', '验收', '评审')}, {'产品': 'sonnet', '需求': 'sonnet', '开发': 'sonnet', '排查': 'sonnet', '验收': 'sonnet', '评审': 'opus'})   # 2026-11-25 主人定
 
     def test_sibling_forks_warm_session_and_keeps_notes(self):
-        body = ('sys.stdin.read()\nopen("args", "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
+        body = ('sys.stdin.read()\nopen("args", "a").write(json.dumps(sys.argv[1:]) + "\\n")\n' + self.HB + 'hb("done", "做完了")\n'
                 'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
                 'print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 50000}}}))\n'
                 'print(json.dumps({"type": "result", "result": "做完了\\n[交接]\\n入口在 app.py", "is_error": False, "total_cost_usd": 1,'
@@ -1412,7 +1417,7 @@ class TaskTest(unittest.TestCase):
     def test_one_owner_per_thing_with_record(self):
         notes = ('做完了\\n[交接]\\n现状：登录走 OAuth\\n入口 auth.py\\n待办：刷新令牌\\n决定：不用 cookie，因为要跨域\\n'
                  '约定：接口都返回 JSON\\n通知 支付：用户 ID 改成字符串了\\n坑：测试要先起 redis')
-        body = ('sys.stdin.read()\nsid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+        body = ('sys.stdin.read()\nsid = sys.argv[sys.argv.index("--session-id") + 1]\n' + self.HB + 'hb("done", "做完了")\n'
                 'print(json.dumps({"type": "result", "result": "' + notes + '", "is_error": False, "total_cost_usd": 1, "session_id": sid}))\n')
         bindir = self.fake_bin(body)
         self.t.T['sibling_warm_min'] = 55

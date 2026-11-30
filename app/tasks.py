@@ -52,7 +52,7 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate")
+fsio, outbox, res, dl, agents, gate, ops = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops")
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
 
@@ -887,6 +887,50 @@ def handback_verdict(text, readonly=False):
     if readonly: return "done"   # 评审的“不通过”是评审结果，评审这件活本身做完了
     return "failed" if re.search(r"FAIL|失败|没过|未通过|不通过", line, re.I) else "done"
 
+# ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/plan-protocol.md 第 1 步） ----------
+TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
+HB_VERDICT = {"done": "done", "blocked": "failed", "failed": "failed", "question": "ask"}
+HB_HEAD = {"blocked": "结论：BLOCKED（任务交回：卡住了）", "failed": "结论：FAIL（任务交回：做不成）"}
+
+def task_op(t, name, req):
+    """任务请服务办的事。t 是认出来的本任务（按任务单元或发件箱认，不看请求里的字段）。返回回执文字，不该做的抛 ValueError。"""
+    err = ops.check(name, req)
+    if err: raise ValueError(err)
+    if name not in ("handback", "ask", "progress"): raise ValueError(f"{name} 不在任务里用")
+    if not t or t.get("status") != "running": raise ValueError("任务不在跑：交回、提问、进展只在任务自己的这一轮里用")
+    text = str(req.get("text") or "").strip()
+    if name == "progress":
+        event(t["id"], "progress", cut(text, 500)); return "转发了"
+    rec = {"verdict": "question" if name == "ask" else req["verdict"], "text": text[:20000],
+           "evidence": [str(x)[:300] for x in (req.get("evidence") or [])][:10], "turn": t.get("turn"), "at": time.time()}
+    fsio.write(os.path.join(tdir(t["id"]), "handback.json"), json.dumps(rec, ensure_ascii=False))
+    return ("收下了，一轮只算最后一次。写完回复就结束这一轮，服务按这个结局收尾。" if name == "handback"
+            else "收下了。结束这一轮等回复。")
+
+def handback_take(tid, clear_only=False):
+    """取出这一轮交回的结局（取完删掉）；轮次对不上的是上一轮剩下的，不算。clear_only：开新一轮前清掉旧的。"""
+    f = os.path.join(tdir(tid), "handback.json")
+    try:
+        with open(f, encoding="utf-8") as fh: rec = json.load(fh)
+    except (OSError, ValueError): rec = None
+    try: os.unlink(f)
+    except OSError: pass
+    if clear_only or not isinstance(rec, dict) or rec.get("verdict") not in HB_VERDICT: return None
+    return rec if str(rec.get("turn")) == str((load(tid) or {}).get("turn")) else None
+
+def handback_text(rec, text):
+    """交回的结局拼成给派活人看的话：结论行（卡住、做不成时）、交回的总结（没写就用最后一条回复）、证据。"""
+    body = (rec.get("text") or "").strip() or text
+    if rec["verdict"] == "question" and text and _flat(rec.get("text") or "") not in _flat(text): body = f"{body}\n\n{text}"
+    ev = rec.get("evidence") or []
+    return "\n\n".join(x for x in (HB_HEAD.get(rec["verdict"], ""), body, ("证据：" + "、".join(ev)) if ev else "") if x)
+
+def _flat(s): return re.sub(r"\s+", "", s or "")
+
+def hb_nudge():
+    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：{ops.usage('handback', TASKS_CMD)}\n"
+            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要项目经理答的事改用：{ops.usage('ask', TASKS_CMD)}。交完再写一句总结结束这一轮。")
+
 def all_siblings():
     out = []
     for proj in (sorted(os.listdir(TEAM)) if os.path.isdir(TEAM) else []):
@@ -1439,6 +1483,8 @@ def _outbox_do(t, r):
         _to_ok(t, r.get("to", ""))
         return dl.submit(_me(), me, r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, r.get("reply"),
                          {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+    if op in ("handback", "ask", "progress"):
+        return task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
     if op == "fetched":
         if not inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
         return "记下了"
@@ -1802,7 +1848,7 @@ def run_accept(tid):
                            + (f"（验收还动了这些已有文件，没锁，你看着办：{'、'.join(other[:8])}）\n" if other else "")
                            + f"这些测试文件不许改、不许删；验证时服务会查，改了就退回"
                            + (f"，还会单独跑验收命令 {acmd}" if acmd else "") + "。"
-                           f"觉得测试本身写错了，用 [提问] 说明哪条、为什么，等{OWNER_NAME}或主控回“放开验收测试”。\n"
+                           f"觉得测试本身写错了，用 tasks.py ask 说明哪条、为什么，等{OWNER_NAME}或主控回“放开验收测试”。\n"
                            f"验收的说明：\n{cut(text.strip(), 1500, True)}\n")
     update(tid, **kv)
 
@@ -1816,9 +1862,9 @@ def accept_note(t):
             + ran + (t.get("accept_precheck") or ""))
 
 def verify_line(t):
-    if not t.get("verify"): return ("- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。\n"
-                                    "- 任务书要的结果没拿到（没做成、没测成、前置没满足停下）：最后一条第一行写“结论: BLOCKED 原因”，不要只在正文里说；没写服务会记成完成，等它的任务就会开工。")
-    return (f"- 验证命令：{t['verify']}。结束前自己先跑通。你说做完后，服务会在工作树里再跑一遍，"
+    hb = f"- 交回：每一轮结束前用 Bash 跑 `{ops.usage('handback', TASKS_CMD)}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n"
+    if not t.get("verify"): return (hb + "- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。不交回结局，服务没法判断做没做成，会按没做成算，等它的任务不开工。")
+    return (hb + f"- 验证命令：{t['verify']}。结束前自己先跑通。你交回 done 后，服务会在工作树里再跑一遍，"
             f"没过会把输出退回给你返工（最多 {T['verify_retries']} 次），再不过就按失败交回。")
 
 def first_prompt(t, base, forked=False):
@@ -1845,9 +1891,9 @@ def first_prompt(t, base, forked=False):
 
 这是后台任务，没人盯着，做完再说话：
 - 先用待办工具列计划。
-- 进展汇报：单独起一行写“[进展] 一句话”，会转发到派活人所在的{src}。什么时候报，按守则“长任务”一节的汇报规矩。
+- 进展汇报：`{ops.usage('progress', TASKS_CMD)}`，马上转发到派活人所在的{src}。什么时候报，按守则“长任务”一节的汇报规矩。
 - 这件事以前的活可能是别人在别的聊天里派的。进展、提问和最后的总结可能原样发到{src}（主控没接上时），所以只说这次任务本身，不提以前从别处听来的事。
-- 要人答的事（方案二选一、需求说不清），把问题和你的建议写清楚，单独起一行“[提问] 一句话问题”，然后结束这一轮等回复。[提问] 只问项目经理能答的事；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
+- 要人答的事（方案二选一、需求说不清）：`{ops.usage('ask', TASKS_CMD)}`，问题和你的建议写清楚，然后结束这一轮等回复。提问只问项目经理能答的事；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
 - 投递：话交给谁自己选：`python3 {os.path.join(ROOT, 'tasks.py')} send --to <主人|派活人|聊天|主控|项目经理|短名#N> --kind <授权|花钱|方向|动作|进展|节点|完成|问题|留言> --text "…"`，或在回复里单独起一行“[投递 目标 类别]”、下面写正文。主人只收授权、花钱、方向；聊天只收进展；类别不对服务会改投并在回执里说。命令的输出就是回执。
 - 做完：提交到 {t['branch']}；仓库有远端就推送这个分支{mr_note(t, base)}。不合并、不推主干、不发版。
 - 最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么。按守则的说话风格，简短。
@@ -1893,7 +1939,7 @@ def plan_note(t):
                "同一件事的几个阶段、几个方向都是你的活，不拆给别人。另开的检查、独立块做完，项目经理会把结论或分支交给你合；评审提的必修项也退回给你接着改。"
                "要主人定的事攒到一起问：能自己定的先定，写进交回；真要主人定的，攒齐了一次写清背景、选项和你的建议，不做完一小块就问一次。")
         if by_owner(t): own += (f"合并以后的发版也归你，这是“不发版”的唯一例外。只照两种指令发：正文里单独一行“发版: …”的，发到它写明的那一步；"
-                                f"标着“（{OWNER_NAME}本人）”的，是{OWNER_NAME}亲自发的。别的指令提到发版也不发，用 [提问] 问项目经理。发的时候照仓库的发版规矩。")   # 同事派的发不了版（钩子拦），不写（3.19.5、3.19.7）
+                                f"标着“（{OWNER_NAME}本人）”的，是{OWNER_NAME}亲自发的。别的指令提到发版也不发，用 tasks.py ask 问项目经理。发的时候照仓库的发版规矩。")   # 同事派的发不了版（钩子拦），不写（3.19.5、3.19.7）
     elif t.get("wait_all"):
         ex = [y for y in _mod_team().plan_tasks(t, _me().all_tasks()).values() if not y.get("lead") and y.get("role") != "评审" and y.get("branch")]
         own = ("你只评审，不改文件，不建合并请求。看的是负责人的分支，它就是这个版本的合并请求。"
@@ -1903,14 +1949,14 @@ def plan_note(t):
     elif t.get("adhoc"):
         own = f"这件小活就你一个人做完：只改这些文件：{'、'.join(t.get('files') or [])}，跑跟改动有关的检查，自己建这一个合并请求。不走收口；任务书写的验收就是全部，不另加检查。"
     elif t.get("extra"):
-        own = (f"这是这个版本另开的任务（{t['extra']}），只改这些文件：{'、'.join(t.get('files') or [])}；要动范围外的文件，先用 [提问] 找项目经理。"
+        own = (f"这是这个版本另开的任务（{t['extra']}），只改这些文件：{'、'.join(t.get('files') or [])}；要动范围外的文件，先用 tasks.py ask 找项目经理。"
                "只跑跟它有关的检查；提交并推送分支，不建合并请求，由负责人合进这个版本的合并请求。任务书写的验收就是全部；别的地方有问题，写进交回。")
     else:
-        own = (f"你只做“{t['title']}”这一个小任务，只改这些文件：{'、'.join(t.get('files') or [])}。别的任务同时在改别的文件；要动范围外的文件，先用 [提问] 找项目经理。"
+        own = (f"你只做“{t['title']}”这一个小任务，只改这些文件：{'、'.join(t.get('files') or [])}。别的任务同时在改别的文件；要动范围外的文件，先用 tasks.py ask 找项目经理。"
                "只跑跟改动有关的检查，不跑全量测试；提交并推送分支，不建合并请求，收口任务统一建。任务书写的验收就是全部：不另加检查、评审和复核轮；别的地方有问题，写进交回。")
     if t.get("closing") or t.get("lead"):   # 别的版本先发了，或者版本号记成了发过的：先别写版本号，问项目经理（3.19.2）
         s = _mod_team().shipped(t.get("repo"), (_mod_team().plan_of(t.get("project"), t["plan"]) or {}).get("version") or "")
-        if s: own += f"注意：{s}。先别写版本号和更新日志，用 [提问] 问项目经理用哪个版本号。"
+        if s: own += f"注意：{s}。先别写版本号和更新日志，用 tasks.py ask 问项目经理用哪个版本号。"
     return (f"\n这是方案“{t['plan']}”里的一个任务。整份方案（给你看上下文，不是都让你做）：\n{t.get('plan_text') or ''}\n"
             + (f"开工先把这些分支合进来：{'、'.join('git merge --no-edit ' + x for x in br)}。\n" if br else "") + own + "\n")
 
@@ -1982,7 +2028,7 @@ def run(tid):
                 last = next((e["text"] for e in reversed(events(tid)) if e["kind"] == "done"), "")
                 prompt, resume = escalate(tid, why, "", last) + "\n\n" + prompt, False
                 update(tid, bump=None, redone=0)
-        late = 0
+        late, hb_asked = 0, False
         while True:
             t = load(tid)
             ag = agent_of(t)
@@ -1996,6 +2042,7 @@ def run(tid):
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{box_why(t)}。按失败交回，不降级成只写在提示里")
             cmd, stdin = ag.command(_me(), t, prompt, resume, fork, box)
+            handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(_me(), t), None
             final, tools_n, last_u = None, t.get("tools", 0), {}
             with fsio.opened(os.path.join(tdir(tid), "stream.log")) as raw:
@@ -2079,6 +2126,8 @@ def run(tid):
             if "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
                 update(tid, status="waiting", checkpoint=True); event(tid, "question", checkpoint_text(load(tid), cost, text))
                 return
+            hb = handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
+            if hb: text = handback_text(hb, text)
             if cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
             unf = inbox_unfetched(tid, "指令")
             if unf:   # 收尾时还有没取的指令：不收“完成”，只带编号提示续跑（正文由任务自己取），最多 2 次
@@ -2093,8 +2142,19 @@ def run(tid):
             rc = role_check(load(tid))
             if rc: note += "\n\n" + rc
             if (load(tid) or {}).get("status") == "cancelled": return   # 跑完这一轮之前被取消了
-            verdict = handback_verdict(text, "Edit" in (roles().get(load(tid).get("role") or "", {}).get("deny") or []))
             cur = load(tid)
+            if hb:   # 按字段算，不再从文字里认
+                verdict = HB_VERDICT[hb["verdict"]]
+            else:   # 旧写法（过渡期照认）：从最后一条回复里认“结论:”“[提问]”
+                verdict = handback_verdict(text, "Edit" in (roles().get(cur.get("role") or "", {}).get("deny") or []))
+                if verdict is None and re.search(r"^\s*\[提问\]", text, re.M):
+                    verdict, text = "ask", re.sub(r"^\s*\[提问\]\s*", "", text, flags=re.M).strip()
+                if verdict: decide("旧写法交回", task=tid, why=verdict)
+                elif not final.get("is_error") and not ag.boxed and not cur.get("verify"):   # 没结论、也没有验证命令兜底：退回一次让它交
+                    if not hb_asked:
+                        hb_asked, prompt, resume = True, hb_nudge(), True
+                        continue
+                    verdict = "missing"
             can_up, up = (cur.get("auto_model") or cur.get("auto_up")) and bool(next_tier(cur)), escalate
             if ag.boxed: can_up, up = True, hand_over   # 便宜的智能体只给一次机会，不过就换 Claude
             if verdict == "failed" and can_up and (cur.get("verify_round") or ag.boxed):   # 便宜模型认输：换贵的再来一次
@@ -2103,9 +2163,13 @@ def run(tid):
             if verdict == "failed":   # 写了按失败交回：结束，交回主控，不占着这件事
                 update(tid, status="failed", verify_round=0); event(tid, "failed", text + note)
                 return
-            if verdict is None and re.search(r"^\s*\[提问\]", text, re.M):
+            if verdict == "missing":   # 退回过一次还是没交：不算做完，等它的任务不开工
+                update(tid, status="failed", verify_round=0)
+                event(tid, "failed", f"结论：BLOCKED（任务没交回结局，退回一次还是没交；服务没法判断做没做成）\n\n任务最后的回复：\n{text}{note}")
+                return
+            if verdict == "ask":
                 update(tid, status="waiting")
-                event(tid, "question", re.sub(r"^\s*\[提问\]\s*", "", text, flags=re.M).strip() + note)
+                event(tid, "question", text + note)
             elif final.get("is_error"):
                 update(tid, status="failed"); event(tid, "failed", (text or final.get("subtype", "")) + note)
             else:
@@ -2116,7 +2180,7 @@ def run(tid):
                 elif t.get("verify"):   # 验证闸门：服务自己跑派活时定的命令，任务说“做完了”不算数
                     bad = accept_tampered(t)
                     vr = Verdict(False, f"验收测试被改了：{'、'.join(bad)}。用 git checkout {t['accept_commit'][:10]} -- 这些文件 改回去；"
-                                        "觉得测试写错了就用 [提问] 说明") if bad else run_verify(t)
+                                        "觉得测试写错了就用 tasks.py ask 说明") if bad else run_verify(t)
                     ac = t.get("accept_cmd") if t.get("accept_files") and not t.get("accept_unlocked") else ""
                     if vr[0] and ac and ac != t["verify"]:   # 验证命令不一定跑得到验收测试：单独再跑一遍
                         vr = run_verify(t, ac)
@@ -2142,7 +2206,7 @@ def run(tid):
                     if not ok and rnd < T["verify_retries"] and not same:
                         update(tid, verify_round=rnd + 1)
                         prompt, resume = (f"[验证失败] 派活时定的验证命令没通过（第 {rnd + 1} 次退回）：{t['verify']}\n"
-                                          f"输出末尾：\n{out}\n\n修好再结束这一轮。修不了就写清原因，写“按失败交回”结束这一轮。"), True
+                                          f"输出末尾：\n{out}\n\n修好再交回 done、结束这一轮。修不了就写清原因，交回 failed 结束这一轮。"), True
                         continue
                     if not ok:
                         update(tid, status="failed", verify_round=0)
@@ -2656,6 +2720,37 @@ def box_ask(t, req):
     if not a.get("ok"): sys.exit(f"没办成：{a.get('msg')}")
     return a.get("msg") or "办成了"
 
+def op_cli(name, argv):
+    """操作表里的命令：参数照表解析，先问 bridge（按来访进程认身份），沙箱里走发件箱，bridge 不在时本地认任务单元。
+    输出一行 JSON 回执，没办成退出码 1。"""
+    import argparse
+    o = ops.OPS[name]
+    ap = argparse.ArgumentParser(prog=f"tasks.py {name}", description=o["help"])
+    for k, a in o["args"].items():
+        ap.add_argument("--" + k, required=bool(a.get("required")), help=a["help"],
+                        **({"choices": a["choices"]} if a.get("choices") else {}), **({"action": "append"} if a.get("list") else {}))
+    if o.get("stdin"): ap.add_argument("--text", help=o["stdin"])
+    def out(ok, msg, hint=""):
+        print(ops.receipt(ok, name, msg, hint), flush=True); return 0 if ok else 1
+    try: a = ap.parse_args(argv)
+    except SystemExit: return out(False, "参数不对", ops.usage(name))
+    req = {k: v for k, v in vars(a).items() if v is not None}
+    if o.get("stdin") and "text" not in req and not sys.stdin.isatty(): req["text"] = sys.stdin.read()
+    err = ops.check(name, req)
+    if err: return out(False, err, ops.usage(name))
+    r = ask_bridge(dict(req, op=name))
+    if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""))
+    if name == "quiet": return out(False, "服务没在跑，没收下。")
+    t = box_task()
+    if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
+        a2 = outbox.request(tdir(t["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
+        if a2 is None: return out(False, "写进发件箱了，但还没等到服务的回执。别重复提交，过一会儿再看。")
+        return out(bool(a2.get("ok")), a2.get("msg") or "")
+    me = whoami()
+    if not me or me.get("type") not in ("task", "schedule"): return out(False, f"认不出调用方：tasks.py {name} 只在任务里用，环境变量不算数。")
+    try: return out(True, task_op(load(int(me["task"])), name, req))
+    except ValueError as e: return out(False, str(e))
+
 def cli(cmd, argv):
     if cmd == "inbox":
         me = whoami()
@@ -2701,6 +2796,10 @@ def cli(cmd, argv):
         print(res.line(res.snapshot(ROOT), run_, q, ql))
     elif cmd == "act":
         _mod("actions").cli(_me(), argv)
+    elif cmd == "help":
+        print(ops.help_text(argv[0] if argv else None))
+    elif cmd in ("handback", "ask", "progress", "quiet"):
+        sys.exit(op_cli(cmd, argv))
     elif cmd == "do":   # 办事的标记块从标准输入交给服务，这一轮收尾时执行（3.21）
         r = ask_bridge({"op": "do", "text": sys.stdin.read()})
         if r is None: sys.exit("服务没在跑，没收下。")
@@ -2712,7 +2811,7 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and sys.argv[1] in ("inbox", "send", "res", "act", "do"):
+    elif len(sys.argv) >= 2 and sys.argv[1] in ("inbox", "send", "res", "act", "do", "help", "handback", "ask", "progress", "quiet"):
         cli(sys.argv[1], sys.argv[2:])
     elif len(sys.argv) in (2, 3) and sys.argv[1] == "diag":
         diag(sys.argv[2] if len(sys.argv) == 3 else "")

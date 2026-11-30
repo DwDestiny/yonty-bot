@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 3.22.0 · 2026-11-30 · MIT · [中文](README.md) | English
+> 3.23.0 · 2026-11-30 · MIT · [中文](README.md) | English
 
 **Give Claude Code work from a Feishu/Lark or WeCom group chat.** A project manager gives each job to one lead agent, and the lead does the whole job on its own branch in the background. The service re-runs your verify command and reports PASS only if the command passes.
 

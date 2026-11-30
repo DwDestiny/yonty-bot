@@ -304,7 +304,7 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+do\b")
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet)\b")
 NOT_MINE = re.compile(r"^\s*\[不是我的\]", re.M)   # 项目经理退回这条消息：照旧写在回复第一行，服务按开头认
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
@@ -316,7 +316,8 @@ def box_open(key, idem):
     box_sweep()
     tok, f = uuid.uuid4().hex, _box_file(idem)
     old = load(f, {}).get("blocks") or [] if f else []
-    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0}
+    d = load(f, {}) if f else {}
+    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "quiet": bool(d.get("quiet"))}
     return tok
 
 def box_sweep(now=None):
@@ -345,14 +346,36 @@ def box_expect(tok, o):
             if tok in BOXES: BOXES[tok]["expect"] += n
 
 def box_take(tok):
-    """收尾：取出这一轮收下的块，删掉落盘的那份。"""
+    """收尾：取出这一轮收下的块和要不要不回话，删掉落盘的那份。"""
     with BOX_LOCK: b = BOXES.pop(tok, None)
-    if not b: return []
+    if not b: return [], False
     f = _box_file(b["idem"])
     if f:
         try: os.unlink(f)
         except FileNotFoundError: pass
-    return b["blocks"]
+    return b["blocks"], b.get("quiet", False)
+
+def box_peek(tok):
+    with BOX_LOCK: b = BOXES.get(tok) or {}
+    return bool(b.get("blocks")), bool(b.get("quiet"))
+
+def box_quiet(pid):
+    """套接字收到 tasks.py quiet：这一轮不回话。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
+    tok = box_of(pid) if pid else None
+    if not tok: return False, "认不出是哪一轮：tasks.py quiet 只在聊天、项目经理、投递、任务回报这几种会话里用。"
+    for _ in range(max(1, int(BOX_WAIT * 10))):
+        with BOX_LOCK:
+            b = BOXES.get(tok)
+            if not b: return False, "这一轮已经收尾了，没收下。"
+            if b["key"].startswith("amb:"): return False, "旁听这一轮照旧：不插话就只输出 [不回]。"
+            if b["expect"] > 0:
+                b["expect"] -= 1; b["quiet"] = True
+                f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": True}
+                break
+        time.sleep(0.1)
+    else: return False, "没收下：只收主会话自己用 Bash 跑的 tasks.py quiet，子代理、后台命令交不进来。"
+    if f: os.makedirs(BOX_DIR, exist_ok=True); save(f, data)
+    return True, "记下了：这一轮不回话，回复留空。要是还有话要跟人说，照常写出来，写了就照发。"
 
 def box_of(pid):
     """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。"""
@@ -381,7 +404,7 @@ def box_put(pid, text):
                 b["expect"] -= 1
                 if text in b["blocks"]: return True, "这几块已经收下过了，不再收一遍。"   # 同一轮重跑时又交了一次
                 b["blocks"].append(text)
-                f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"])}
+                f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}
                 break
         time.sleep(0.1)
     else: return False, "没收下：只收主会话自己用 Bash 跑的 tasks.py do，子代理、后台命令交不进来。"
@@ -453,6 +476,14 @@ def ident_serve(conn):
         if req.get("op") == "whoami": out = {"sender": me}
         elif req.get("op") == "do":
             ok, msg = box_put(pid, str(req.get("text") or ""))
+            out = {"ok": msg} if ok else {"err": msg}
+        elif req.get("op") in ("handback", "ask", "progress"):   # 任务的交回、提问、进展：按任务单元认是哪个任务
+            if not me or me.get("type") not in ("task", "schedule"): out = {"err": f"认不出调用方：tasks.py {req.get('op')} 只在任务里用。"}
+            else:
+                try: out = {"ok": tasks.task_op(tasks.load(int(me["task"])), req["op"], {k: v for k, v in req.items() if k != "op"})}
+                except ValueError as e: out = {"err": str(e)}
+        elif req.get("op") == "quiet":
+            ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "send":
             if not me: out = {"err": "认不出调用方：命令行只在任务或聊天会话里用，环境变量不算数。"}
@@ -658,6 +689,9 @@ MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记�
                "cd " + ROOT + " && python3 tasks.py do <<'EOF'（下一行起照原格式写块，最后一行写 EOF）。回复只写给人的话，会原样发出。"
                "前面已经用 tasks.py do 交过的不要再交。重写整条回复。")
 
+EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
+               + " quiet，回复留空。")
+
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
     """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""
     tok = None if key.startswith("amb:") else box_open(key, idem)   # 旁听只决定插不插话，不办事
@@ -670,13 +704,21 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
             except QuotaOut: raise
             except Exception: log.exception("marks nudge failed"); again = None   # 退回那一轮没成：照老路执行原来的回复
             if again is not None: text = again
+        if text is not None and not text.strip() and tok and box_peek(tok) == (False, False):   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
+            tasks.decide("回执退回", session=key, why="回复是空的，也没跑 tasks.py quiet")
+            try: again = run_claude_once(key, s, EMPTY_NUDGE, owner, private, chat_id, True, None, layer, hop, box=tok)
+            except QuotaOut: raise
+            except Exception: log.exception("empty nudge failed"); again = None
+            if again is not None: text = again
     except BaseException:
         with BOX_LOCK: BOXES.pop(tok, None)   # 落盘的留着：同一轮重跑时带上
         raise
     if text is None:
         with BOX_LOCK: BOXES.pop(tok, None)
         return None
-    return with_blocks(text, box_take(tok))
+    blocks, quiet = box_take(tok)
+    if quiet and not text.strip(): text = "[不回]"
+    return with_blocks(text, blocks)
 
 def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None, box=None):
     """跑一轮聊天会话，返回最后一个结果。这一轮中途的结果（起了后台任务时）交给 on_extra。
@@ -2317,10 +2359,10 @@ def _delivery_turn(ev):
     prompt = (pm_head(pm, key, s) if pm else "") + "\n\n".join(
         f"[投递 来自 {r['from'].get('label', r['from'].get('ref'))} · {r['kind']}{' · 要回复' if r.get('need') else ''}]\n{r['text']}"
         for r in batch) + (f"\n（你的回复会发到 {tasks.ref(t)} 派活的那个聊天；完成、失败要对派活人汇报）" if t and rec["kind"] in ("完成", "问题") else "") \
-        + (f"\n（要给 {fr.get('ref')} 下指令就用 tasks.py do 交 [任务指令] {fr.get('ref')} 内容；tasks.py send 发给任务的只算留言。不用回就只输出 [不回]）"
-           if fr.get("task") else f"\n（你的回复会发给{fr.get('label')}；还要问主人就用 tasks.py send --to {reply_target(fr)} …；不用回就只输出 [不回]）"
-           if im else f"\n（你的回复会发给{OWNER_NAME}，用你自己的话说清楚；要项目经理接着办就用 tasks.py do 交 [转交] {fr.get('project')}；没有要说的只输出 [不回]）"
-           if rec.get("src_im") and not pm else f"\n（要回它就用 tasks.py send --to {reply_target(fr)} …；不用回就只输出 [不回]）") + tip
+        + (f"\n（要给 {fr.get('ref')} 下指令就用 tasks.py do 交 [任务指令] {fr.get('ref')} 内容；tasks.py send 发给任务的只算留言。不用回就跑 tasks.py quiet，回复留空）"
+           if fr.get("task") else f"\n（你的回复会发给{fr.get('label')}；还要问主人就用 tasks.py send --to {reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）"
+           if im else f"\n（你的回复会发给{OWNER_NAME}，用你自己的话说清楚；要项目经理接着办就用 tasks.py do 交 [转交] {fr.get('project')}；没有要说的就跑 tasks.py quiet，回复留空）"
+           if rec.get("src_im") and not pm else f"\n（要回它就用 tasks.py send --to {reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）") + tip
     if fol:
         prompt += f"\n（这一轮可以接着派活，只限{OWNER_NAME}交代过的方案里列明的任务；也可以用 tasks.py do 交 [任务指令] 让这些任务补做，不加预算、不改验收。新任务、改预算、正式发布要{OWNER_NAME}点头：用 tasks.py do 交 [投递 主控 问题]。）"
     if go_on: FOLLOW_NOW[key] = fr["project"]
