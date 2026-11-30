@@ -350,7 +350,7 @@ class FollowPlanTest(Base):
         self.t.dl.submit(self.t, self.t.dl.task_sender(self.t, t), '主控', '问题', '怎么办')
         for _ in range(2):
             st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        self.assertTrue(any('[服务回执]' in s['prompt'] and '不能 [转交]' in s['prompt'] for s in self.e.streams)); self.assertIn('CTRL-不转了', self.e.out())
+        self.assertTrue(any('[服务回执]' in s['prompt'] and '不能转交' in s['prompt'] for s in self.e.streams)); self.assertIn('CTRL-不转了', self.e.out())
 
     def test_pm_cannot_pass_it_to_another_project(self):
         self.b.tasks.dl.submit(self.t, self.t.dl.pm_sender('other', 'proj:other:p2p:oc_p', False), '项目经理 proj', '留言', '你派', 1, False,

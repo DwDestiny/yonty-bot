@@ -168,7 +168,7 @@ class RelayTest(Base):
         while time.time() < end and 'overdue' not in self.kinds(t): time.sleep(0.1)   # 先写等处置的标记、后写事件：等事件，机器忙时不抢跑
         self.e.tick(); th.join(20)
         s = self.e.streams[0]
-        self.assertEqual(s['env'].get('FCB_LAYER'), 'pm'); self.assertIn(f"[处置] {self.t.ref(t)} 继续等", s['prompt']); self.assertIn('sleep 60', s['prompt'])
+        self.assertEqual(s['env'].get('FCB_LAYER'), 'pm'); self.assertIn(f"tasks.py task --do 处置 --task {self.t.ref(t)} --arg \"继续等", s['prompt']); self.assertIn('sleep 60', s['prompt'])
         self.assertEqual(out[0].kind, 'infra'); self.assertIn('卡死', out[0][1])
         log = self.t.load(t['id'])['verify_log']; self.assertNotIn(str(self.t.STORE), log); self.assertTrue(os.path.exists(log))   # state 里会话读不到
 
@@ -510,7 +510,7 @@ class LoopTest(Base):
         me = {'type': 'ctrl', 'key': 'p2p:x'}
         self.assertEqual(self.b.use_handover(me, '项目经理 p'), '')
         self.b.FOLLOW_NOW['p2p:x'] = 'p'; self.addCleanup(self.b.FOLLOW_NOW.clear)
-        self.assertIn('[转交] p', self.b.use_handover(me, '项目经理 p')); self.assertEqual(self.b.use_handover(me, '项目经理 q'), ''); self.assertEqual(self.b.use_handover(me, '主人'), '')
+        self.assertIn('tasks.py handoff --project p', self.b.use_handover(me, '项目经理 p')); self.assertEqual(self.b.use_handover(me, '项目经理 q'), ''); self.assertEqual(self.b.use_handover(me, '主人'), '')
 
     def test_manager_to_own_task_not_stopped_by_hops(self):
         dl = self.t.dl; t = self.plan('实测'); s = dl.pm_sender(t['project'], f"proj:{t['project']}:p2p:oc_p", True)

@@ -32,6 +32,7 @@ def parse_block(text):
     m = re.search(r"^\s*\[定时\]\s*$", text or "", re.M)
     if not m: return text, None
     block = text[m.end():]
+    if (r := block.find("\n\u2063OP:")) >= 0: block = block[:r]   # 命令交来的记录行不进任务书
     bm = re.search(r"^\s*任务书\s*[:：]\s*", block, re.M)
     head = block[:bm.start()] if bm else block
     f = {k.strip(): v.strip() for k, v in re.findall(r"^\s*([^\s:：]+)\s*[:：]\s*(.*)$", head, re.M)}

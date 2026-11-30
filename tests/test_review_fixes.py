@@ -39,7 +39,7 @@ class AuthTest(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.t.load(t['id'])['budget'], 10)
         self.assertEqual([x['kind'] for x in self.inbox(t)], ['留言'])
-        self.assertIn('[任务指令]', r.stdout)
+        self.assertIn('tasks.py instruct', r.stdout)
 
     def test_task_without_task_id_cannot_act_as_controller(self):
         t = self.task(budget=10, accept_files=['tests/x.py'], checkpoint=True, status='waiting')

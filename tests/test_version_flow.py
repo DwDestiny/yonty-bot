@@ -47,7 +47,7 @@ class Version(TT.Base):
         p = self.b.team.plan_of('proj', '整改'); self.assertNotIn('先定底座', p['text']); self.assertEqual((p['items'], p['version']), (['甲', '乙', '丙', '收口', '丁'], '1.0'))
         its = lambda: self.b.team.plan_of('proj', '整改')['items']
         self.assertEqual(self.pm("[方案] 整改\n去掉: 乙\n任务:\n- 戊 | src/e |\n[/方案]\n"), ''); self.assertEqual(its(), ['甲', '丙', '收口', '丁', '戊'])
-        self.assertIn('[取消任务]', self.pm("[方案] 整改\n去掉: 甲、丙\n[/方案]\n", '[不回]')); self.assertEqual(its(), ['甲', '丙', '收口', '丁', '戊'])   # 甲派出去了：退回，不是悄悄留着
+        self.assertIn('--do 取消任务', self.pm("[方案] 整改\n去掉: 甲、丙\n[/方案]\n", '[不回]')); self.assertEqual(its(), ['甲', '丙', '收口', '丁', '戊'])   # 甲派出去了：退回，不是悄悄留着
         self.assertIn('“没有的”不在方案', self.pm("[方案] 整改\n去掉: 丙、没有的\n[/方案]\n", '[不回]')); self.assertIn('丙', its())
         self.assertEqual(self.pm("[方案] 整改\n去掉: 丙\n[/方案]\n"), ''); self.assertEqual(its(), ['甲', '收口', '丁', '戊'])   # 只写去掉、不列任务也行
 

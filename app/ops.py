@@ -3,11 +3,14 @@
 
 Input:  tasks.py 的命令行参数、bridge 套接字和定时运行发件箱收到的请求（dict）
 Output: OPS 表；check() 校验请求、返回错误文字；usage()、help_text() 给提示词和 tasks.py help；receipt() 是命令输出的 JSON 回执
-Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/plan-protocol.md；这一版登记任务的交回、提问、进展，聊天的不回话
+Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/plan-protocol.md；登记了任务的交回、提问、进展，聊天的不回话、转交、任务指令、管任务去留、撤方案、停工复工和 batch（BOX 里的交进这一轮收件格）
 """
 import json
 
 VERDICTS = ("done", "blocked", "failed")
+REASONS = ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
+CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起")
+BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume")   # 聊天这几种会话交进这一轮收件格、收尾时执行的
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、项目经理、投递、任务回报这几种会话的主代理
 OPS = {
@@ -24,6 +27,35 @@ OPS = {
     "progress": {
         "who": ("task",), "args": {"text": {"required": True, "help": "一句话进展"}},
         "help": "进展汇报，马上转发到派活人所在的聊天。",
+    },
+    "instruct": {
+        "who": ("chat",), "stdin": "给任务的话（照原样转进它的收件箱）",
+        "args": {"task": {"required": True, "help": "短名#N"},
+                 "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据：做错、没做全、交回不实算没做好，其余不算"},
+                 "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"}},
+        "help": "给任务下指令（原来的 [任务指令]）。正文里不要单独起一行写“原因:”“发版:”，写成参数。",
+    },
+    "task": {
+        "who": ("chat",),
+        "args": {"do": {"choices": CTL, "required": True, "help": "处置：继续等 N｜重跑｜按失败收 理由｜没达成 理由；改验证：新命令；取消任务：原因；改依赖：标题、标题（没有写 无）；挂起：等什么"},
+                 "task": {"required": True, "help": "短名#N"}, "arg": {"help": "动作后面的内容，一行"}, "why": {"help": "理由（改验证要写）"}},
+        "help": "管任务的去留（原来的 [处置] [改验证] [取消任务] [改依赖] [挂起]）。",
+    },
+    "drop-plan": {
+        "who": ("chat",), "args": {"name": {"required": True, "help": "方案名称"}, "why": {"required": True, "help": "为什么撤"},
+                                   "project": {"help": "项目短名（主控写；项目经理不写）"}},
+        "help": "撤掉整个方案（原来的 [撤方案]）。还有没完的任务会退回，先收掉。",
+    },
+    "handoff": {
+        "who": ("chat",), "stdin": "你的理解、主人已定的事和边界（服务会带上主人的原话）",
+        "args": {"project": {"required": True, "help": "项目短名；还没有任务的新仓库写路径"}},
+        "help": "把这条消息交给项目的项目经理（原来的 [转交]）。",
+    },
+    "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "停工（原来的 [停]），只有主人的话能停。"},
+    "resume": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "复工（原来的 [继续]），只有主人亲口说的那一轮能复工。"},
+    "batch": {
+        "who": ("chat",), "stdin": "JSON 数组，每项是一条命令：{\"op\": \"instruct\", \"task\": \"短名#N\", \"text\": \"…\"}，字段跟单条命令的参数同名",
+        "args": {}, "help": "一次交好几条命令。一条不对整批都不收。",
     },
     "quiet": {
         "who": ("chat",), "args": {},
@@ -67,6 +99,7 @@ def check(name, req):
         if v is not None and a.get("choices") and v not in a["choices"]: return f"--{k} 只能是 {'、'.join(a['choices'])}"
         if a.get("list") and v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)): return f"--{k} 要是一组文字"
         if not a.get("list") and v is not None and not isinstance(v, str): return f"--{k} 要是文字"
+        if isinstance(v, str) and ("\n" in v or "\r" in v): return f"--{k} 只能写一行，多行的内容从标准输入交"
     extra = set(req) - set(o["args"]) - {"op", "text", "rid"}
     if extra: return f"{name} 不认识这些字段：{'、'.join(sorted(extra))}"
     return ""
