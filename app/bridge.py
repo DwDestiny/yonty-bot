@@ -689,8 +689,8 @@ MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记�
                "cd " + ROOT + " && python3 tasks.py do <<'EOF'（下一行起照原格式写块，最后一行写 EOF）。回复只写给人的话，会原样发出。"
                "前面已经用 tasks.py do 交过的不要再交。重写整条回复。")
 
-EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 cd " + ROOT
-               + " && python3 tasks.py quiet，回复留空。")
+EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
+               + " quiet，回复留空。")
 
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
     """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""

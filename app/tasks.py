@@ -888,6 +888,7 @@ def handback_verdict(text, readonly=False):
     return "failed" if re.search(r"FAIL|失败|没过|未通过|不通过", line, re.I) else "done"
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/plan-protocol.md 第 1 步） ----------
+TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
 HB_VERDICT = {"done": "done", "blocked": "failed", "failed": "failed", "question": "ask"}
 HB_HEAD = {"blocked": "结论：BLOCKED（任务交回：卡住了）", "failed": "结论：FAIL（任务交回：做不成）"}
 
@@ -927,8 +928,8 @@ def handback_text(rec, text):
 def _flat(s): return re.sub(r"\s+", "", s or "")
 
 def hb_nudge():
-    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：cd {ROOT} && {ops.usage('handback')}\n"
-            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要项目经理答的事改用：{ops.usage('ask')}。交完再写一句总结结束这一轮。")
+    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：{ops.usage('handback', TASKS_CMD)}\n"
+            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要项目经理答的事改用：{ops.usage('ask', TASKS_CMD)}。交完再写一句总结结束这一轮。")
 
 def all_siblings():
     out = []
@@ -1861,7 +1862,7 @@ def accept_note(t):
             + ran + (t.get("accept_precheck") or ""))
 
 def verify_line(t):
-    hb = f"- 交回：每一轮结束前用 Bash 跑 `cd {ROOT} && {ops.usage('handback')}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n"
+    hb = f"- 交回：每一轮结束前用 Bash 跑 `{ops.usage('handback', TASKS_CMD)}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n"
     if not t.get("verify"): return (hb + "- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。不交回结局，服务没法判断做没做成，会按没做成算，等它的任务不开工。")
     return (hb + f"- 验证命令：{t['verify']}。结束前自己先跑通。你交回 done 后，服务会在工作树里再跑一遍，"
             f"没过会把输出退回给你返工（最多 {T['verify_retries']} 次），再不过就按失败交回。")
@@ -1890,9 +1891,9 @@ def first_prompt(t, base, forked=False):
 
 这是后台任务，没人盯着，做完再说话：
 - 先用待办工具列计划。
-- 进展汇报：`cd {ROOT} && {ops.usage('progress')}`，马上转发到派活人所在的{src}。什么时候报，按守则“长任务”一节的汇报规矩。
+- 进展汇报：`{ops.usage('progress', TASKS_CMD)}`，马上转发到派活人所在的{src}。什么时候报，按守则“长任务”一节的汇报规矩。
 - 这件事以前的活可能是别人在别的聊天里派的。进展、提问和最后的总结可能原样发到{src}（主控没接上时），所以只说这次任务本身，不提以前从别处听来的事。
-- 要人答的事（方案二选一、需求说不清）：`cd {ROOT} && {ops.usage('ask')}`，问题和你的建议写清楚，然后结束这一轮等回复。提问只问项目经理能答的事；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
+- 要人答的事（方案二选一、需求说不清）：`{ops.usage('ask', TASKS_CMD)}`，问题和你的建议写清楚，然后结束这一轮等回复。提问只问项目经理能答的事；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
 - 投递：话交给谁自己选：`python3 {os.path.join(ROOT, 'tasks.py')} send --to <主人|派活人|聊天|主控|项目经理|短名#N> --kind <授权|花钱|方向|动作|进展|节点|完成|问题|留言> --text "…"`，或在回复里单独起一行“[投递 目标 类别]”、下面写正文。主人只收授权、花钱、方向；聊天只收进展；类别不对服务会改投并在回执里说。命令的输出就是回执。
 - 做完：提交到 {t['branch']}；仓库有远端就推送这个分支{mr_note(t, base)}。不合并、不推主干、不发版。
 - 最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么。按守则的说话风格，简短。

@@ -132,8 +132,46 @@ class TaskHandback(unittest.TestCase):
         for op in ('handback', 'ask', 'progress', 'quiet'): self.assertIn(f'tasks.py {op}', r.stdout)
         t, _ = self.run_plan([{'cli': [HB('done', 'x')]}])
         p = self.prompt(0)
-        for u in (self.e.t.ops.usage('handback'), self.e.t.ops.usage('ask'), self.e.t.ops.usage('progress')): self.assertIn(u, p)
+        for op in ('handback', 'ask', 'progress'): self.assertIn(self.e.t.ops.usage(op, self.e.t.TASKS_CMD), p)
         self.assertNotIn('[提问]', p); self.assertNotIn('[进展]', p)
+        self.assertNotIn('cd ' + str(self.e.t.ROOT), p, '提示里不让任务 cd 出工作树')
+
+
+class OverSocket(unittest.TestCase):
+    """生产上走的路：bridge 的套接字按来访进程认是哪个任务，不看环境变量。"""
+
+    def setUp(self):
+        self.e = AF.Inst(self, cfg_patch=lambda c: c['tasks'].update(identity_fallback=False))
+        srv = self.e.b.ident_start(); self.addCleanup(srv.close)
+        self.x = self.e.task()
+        self.addCleanup(self.e.b.ungrant, os.getpid())
+
+    def call(self, *args, stdin=''):
+        import subprocess
+        return subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *args], input=stdin, capture_output=True, text=True,
+                              env=self.e.clean_env(), timeout=60)
+
+    def test_task_process_hands_back_over_socket(self):
+        self.e.b.grant(os.getpid(), {'task': self.x['id']})
+        r = self.call('handback', '--verdict', 'blocked', '--evidence', 'logs/a.log', stdin='端口被占')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertTrue(json.loads(r.stdout)['ok'])
+        hb = self.e.t.handback_take(self.x['id'])
+        self.assertEqual((hb['verdict'], hb['text'], hb['evidence']), ('blocked', '端口被占', ['logs/a.log']))
+        r = self.call('progress', '--text', '过半了')
+        self.assertEqual(r.returncode, 0, r.stdout); self.assertEqual(self.e.t.events(self.x['id'])[-1]['text'], '过半了')
+
+    def test_chat_session_cannot_hand_back_for_a_task(self):
+        self.e.b.grant(os.getpid(), {'key': 'p2p:oc_p'})
+        r = self.call('handback', '--verdict', 'done', stdin='x')
+        self.assertEqual(r.returncode, 1); self.assertIn('只在任务里用', json.loads(r.stdout)['error'])
+        self.assertIsNone(self.e.t.handback_take(self.x['id']))
+
+    def test_unknown_caller_is_refused_even_with_task_env(self):
+        import subprocess
+        env = dict(self.e.clean_env(), FCB_TASK_ID=str(self.x['id']))
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'handback', '--verdict', 'done'], input='x',
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout); self.assertIsNone(self.e.t.handback_take(self.x['id']))
 
 
 class ChatQuiet(TT.Base):
