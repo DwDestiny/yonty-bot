@@ -2034,6 +2034,7 @@ def _mod(name):
 devices, sch, acts, team = _mod("devices"), _mod("scheduler"), _mod("actions"), _mod("team")
 updates, dm, retro = _mod("updates"), _mod("decide"), _mod("retro")
 TEAM = team.conf(CFG)
+if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
 STRICT = TASKS_ON and TEAM["strict"]   # 3.0：主控是唯一跟主人说话的，项目里的活经项目经理按版本派（3.19 起一个版本一个负责人；老方案拆小并行）
 ROUTING = dict({"sticky_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
 POSTED_FILE, BIND_FILE = os.path.join(ROOT, "state", "posted.json"), os.path.join(ROOT, "state", "bindings.json")
@@ -2150,18 +2151,25 @@ def answer(ev, rid):
     reply(ev, f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
           f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。", in_topic(ev))
 
-def pm_intro(project, key=""):
+def pm_body():
+    """项目经理的角色说明：接口（roles/项目经理.md）后面接工作流的正文。写了“工作流: 另读”的才接：3.22 以前、主人改过的那份自己带着工作流，照原样用。"""
     r = tasks.roles().get("项目经理") or {}
+    body = r.get("body", "")
+    if r.get("workflow") != "另读": return body
+    w = team.workflow(TEAM)
+    return body + f"\n\n## 工作流：{w['name']}\n\n" + (w["body"] or f"（{w.get('error')}。照上面的标记办事，怎么拆、怎么验收拿不准的，写 [投递 主控 问题]。）")
+
+def pm_intro(project, key=""):
     ts = sorted((t for t in tasks.all_tasks() if t.get("project") == project), key=lambda t: t["id"])
     rec = tasks.record_text(ts[-1]) if ts and not STRICT else ""
     h = team.last_handoff(key) if key else ""
     if h: rec += f"\n你上一个会话留的交接：\n{h}"
     if ts: rec += f"\n仓库：{ts[-1]['repo']}"
-    return (f"[项目经理 {project}] 你是项目 {project} 的项目经理。\n{r.get('body', '')}\n" + (f"\n项目档案：\n{rec}\n" if rec else "") + "\n---\n")
+    return (f"[项目经理 {project}] 你是项目 {project} 的项目经理。\n{pm_body()}\n" + (f"\n项目档案：\n{rec}\n" if rec else "") + "\n---\n")
 
 def pm_head(project, key, s):
     """项目经理这一轮开头带的角色说明：新会话带整份；说明改过的（升级），老会话再带一次，免得照旧规矩办。跑成了才算带过。"""
-    sig = hashlib.sha1(((tasks.roles().get("项目经理") or {}).get("body") or "").encode()).hexdigest()[:10]
+    sig = hashlib.sha1(pm_body().encode()).hexdigest()[:10]   # 角色说明或工作流改了（升级、换工作流），老会话再带一次
     with lock: s["team"] = 3
     if s["started"] and s.get("pm_intro") == sig: return ""
     with lock: s["pm_next"] = sig
@@ -2177,7 +2185,7 @@ def pm_notes(project, key, text, vouch=False):
     text = "\n".join([text] + [b for a, b in bs if a and b]).strip()   # [看板] 只占一行，后面的话不吞
     text, ps = team.blocks(text, "方案")
     for a, b in ps:
-        e = team.plan_check(tasks._me(), project, a, b) or team.save_plan(project, a, b, tasks._me(), TEAM)
+        e = team.plan_check(tasks._me(), project, a, b, TEAM) or team.save_plan(project, a, b, tasks._me(), TEAM)
         if e: errs.append(e)
         elif vouch: team.vouch_plan(project, a.strip(), b)
     lines, names = text.split("\n"), {a.strip() for a, _ in ps}

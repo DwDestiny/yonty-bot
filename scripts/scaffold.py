@@ -127,6 +127,10 @@ if DO_NPM and not shutil.which("npm"):
         DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
     else: ERRORS.append("启用了企微，但没找到 npm：装好 Node 18+ 再跑；或加 --no-npm 先生成，之后自己装依赖")
 if not os.access(INST, os.W_OK | os.X_OK): ERRORS.append(f"实例目录 {INST} 没有写权限")
+_wfv = str((CFG.get("team") or {}).get("workflow") or "").strip()
+if _wfv and _wfv != "版本负责人":   # 用户自己的工作流：读不到就别装，免得项目经理没有工作流、内置检查又关着
+    _wff = os.path.expanduser(_wfv) if _wfv.endswith(".md") else os.path.join(os.path.expanduser(_wfv), "SKILL.md")
+    if not os.path.isfile(_wff): bad("team.workflow", f"指的 {_wff} 不存在：写成工作流 skill 的目录（里面有 SKILL.md）或 .md 文件的路径，用内置的就删掉这一项")
 if ERRORS: die(*dict.fromkeys(ERRORS))
 
 def write_atomic(path, text):
@@ -211,6 +215,7 @@ def build_release():
     os.makedirs(os.path.join(d, "hooks", "git"))
     for f in CODE: shutil.copy(os.path.join(T, f), os.path.join(d, f))
     for f in HOOKS: shutil.copy(os.path.join(T, "hooks", f), os.path.join(d, "hooks", f))
+    shutil.copytree(os.path.join(T, "workflows"), os.path.join(d, "workflows"))   # 内置工作流跟代码一起按版本放，回滚时一起回去
     # git 钩子分发器：机器人会话把 core.hooksPath 指到 hooks/git（主人的指到 hooks/git-owner），pre-push 查密钥，非主人触发的还只放行 bot/ 分支
     gh = os.path.join(d, "hooks", "git")
     for f in ("fcb-githook", "fcb-forward"):
@@ -226,7 +231,7 @@ RELEASE = build_release()
 try: _prev = os.path.basename(os.readlink(os.path.join(INST, "current")))
 except OSError: _prev = ""
 swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
-for f in CODE + ("hooks",):
+for f in CODE + ("hooks", "workflows"):
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
@@ -326,7 +331,7 @@ else:
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "feishu_tasks.py", "retro.py", "actions/**", "yonty-bot.json", "hooks/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "feishu_tasks.py", "retro.py", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -341,6 +346,11 @@ deny += [f"Bash(systemctl --user stop {SLUG}:*)", f"Bash(launchctl unload:*)"]
 for p in CFG.get("credential_paths", []):   # 代码平台凭据：Read 工具也不能读，Bash 由 git_guard 拦
     p = X(p).rstrip("/")
     deny += [f"Read({p})", f"Read({p}/**)", f"Edit({p})", f"Edit({p}/**)"]
+_wf = str((CFG.get("team") or {}).get("workflow") or "").strip()
+if _wf and _wf != "版本负责人":   # 用户自己的工作流 skill 会进项目经理的提示词：机器人会话一律不能改它，要改主人在终端里改
+    _wf = X(_wf).rstrip("/")
+    _wf = os.path.dirname(_wf) if _wf.endswith(".md") else _wf
+    deny += [f"Edit({_wf})", f"Edit({_wf}/**)"]
 deny += CFG.get("deny_extra", [])
 # Claude Code 权限规则里，文件路径以单个 / 开头是相对项目根，绝对路径要写成 //（实测：Read(/abs) 拦不住，Read(//abs) 能拦）
 deny = [re.sub(r"^(Read|Edit|Write)\(/(?!/)", r"\1(//", r) for r in deny]
