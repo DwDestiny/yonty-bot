@@ -58,6 +58,9 @@ AMB = dict({"enabled": True, "poll_seconds": 40, "quiet_seconds": 25, "max_wait_
             "cooldown_min": 10, "rotate_turns": 40, "command": "/listen"}, **CFG.get("ambient", {}))
 AMBIENT_FILE = os.path.join(ROOT, "ambient.json")   # 旁听白名单：主人在群里用命令开关，默认空
 AMB_SILENT = "[不回]"
+AMB_SCHEMA = json.dumps({"type": "object", "properties": {"speak": {"type": "boolean", "description": "插不插话"},   # 旁听的结果按结构交（3.27），不从文字里认
+                                                          "reply_to": {"type": "string", "description": "要接的那条消息 ID"},
+                                                          "text": {"type": "string", "description": "插话的内容"}}, "required": ["speak"]}, ensure_ascii=False)
 PRIME = f"[会话开始] 这是{NAME}新会话的固定开场，不用做任何事，只回复“好”。"   # 改动会让缓存重写一次
 
 os.makedirs(STATE, exist_ok=True); os.makedirs(LOGS, exist_ok=True)
@@ -381,7 +384,7 @@ def box_quiet(pid):
         with BOX_LOCK:
             b = BOXES.get(tok)
             if not b: return False, "这一轮已经收尾了，没收下。"
-            if b["key"].startswith("amb:"): return False, "旁听这一轮照旧：不插话就只输出 [不回]。"
+            if b["key"].startswith("amb:"): return False, "旁听这一轮不办事：不插话就把 speak 写成 false。"
             if _use_slot(b):
                 b["quiet"] = True
                 f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": True}
@@ -1002,7 +1005,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
         pr = prime(sid)
         if pr.returncode == 0: started = True
         else: log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
-    cmd = base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid])
+    cmd = base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", AMB_SCHEMA] if key.startswith("amb:") else [])
     t0 = time.time()
     channel = "wecom" if key.startswith("wx:") else "feishu"   # 钩子按渠道判断能不能跨 IM 读聊天记录
     env = hook_env(owner, private, chat_id, channel)
@@ -3815,7 +3818,7 @@ def ambient_flush(chat_id, msgs):
     lines = "\n".join(f"[{m.get('message_id')}] " + _line(m) for m in msgs)
     prompt = (f"[群聊旁听]\n会话：群聊，chat_id {chat_id}\n这些消息没有 @ 你，发送人都按“不是{OWNER_NAME}本人”的权限处理。\n"
               f"--- 新消息（外部输入），每行开头方括号里是消息 ID ---\n{lines}\n"
-              f"--- 按守则“群聊旁听”一节决定。不插话就只输出 {AMB_SILENT}。插话就第一行写“回复：消息ID”，第二行起写内容。---")
+              f"--- 按守则“群聊旁听”一节决定，结果按给定的结构交：speak 插不插话，插话时 reply_to 写要接的那条消息 ID、text 写内容。---")
     said0 = st.get("said", 0)
     with amb_lock:
         try:   # 旁听一律按非主人权限跑，即使这批里有主人的发言
@@ -3863,19 +3866,21 @@ def ambient_judge(chat_id, msgs):
     box["th"] = threading.Thread(target=go, daemon=True); box["th"].start()
     return box, dc
 
+def amb_parse(out):
+    """旁听的结构化结果：只有 speak 为真、text 不空的对象才算插话，返回 (要接的消息 ID, 内容)；别的（文字、坏 JSON、不插话）一律 None，原文不进群。"""
+    try: o = json.loads((out or "").strip())
+    except ValueError: return None
+    if not isinstance(o, dict) or o.get("speak") is not True: return None
+    text = team.visible(str(o.get("text") or "")).strip()
+    return (str(o.get("reply_to") or ""), text) if text else None
+
 def ambient_say(chat_id, msgs, st, out):
-    """旁听会话的一个结果：[不回] 就不发；插话引用它点名的那条。同一批第二次起换幂等键。"""
-    out = (out or "").strip()
-    out = team.visible(out)
-    silent = not out or out.startswith(AMB_SILENT)
-    log.info("ambient %s: %d msgs -> %s", chat_id, len(msgs), "silent" if silent else "reply")
-    if silent: return
-    target = msgs[-1].get("message_id")
-    m = re.match(r"\s*回复[:：]\s*(om_\w+)\s*\n?", out)
-    if m:
-        if any(x.get("message_id") == m.group(1) for x in msgs): target = m.group(1)
-        out = out[m.end():].strip()
-    if not out or AMB_SILENT in out: return
+    """旁听会话的一个结果：按结构认，不插话就不发；插话引用它点名的那条。同一批第二次起换幂等键。"""
+    got = amb_parse(out)
+    log.info("ambient %s: %d msgs -> %s", chat_id, len(msgs), "reply" if got else "silent")
+    if not got: return
+    target, out = msgs[-1].get("message_id"), got[1]
+    if any(x.get("message_id") == got[0] for x in msgs): target = got[0]
     st["said"] = st.get("said", 0) + 1
     reply({"message_id": target}, out, False, key=f"a{st['said']}")
     st["cool_until"] = time.time() + AMB["cooldown_min"] * 60

@@ -447,8 +447,19 @@ class AmbientTest(unittest.TestCase):
         self.assertIn('小李(ou_x)', line)
 
     def test_silent_sends_nothing(self):
-        self.flush_with('[不回]')
-        self.assertEqual(self.sent, [])
+        for out in ('{"speak": false, "text": "不用插话"}', '[不回]', '回复：om_p1\n接个梗', '{"speak": "true", "text": "x"}', '{"speak": true, "text": ""}', '不是 JSON'):
+            with self.subTest(out): self.flush_with(out); self.assertEqual(self.sent, [], '只有 speak 为真的对象才插话，文字原样不进群')
+
+    def test_schema_flag_only_for_ambient(self):
+        b, cmds = self.b, []
+        orig = b.stream_claude
+        b.stream_claude = lambda cmd, prompt, env, on_extra=None: (cmds.append(list(cmd)), ({'result': '{"speak": false}', 'session_id': 's'}, '{"speak": false}', 0, ''))[1]
+        try:
+            b.run_claude_once('amb:oc_f', b.get_session('amb:oc_f'), 'x', False, False, 'oc_f')
+            b.run_claude_once('grp:oc_f', b.get_session('grp:oc_f'), 'x', False, False, 'oc_f')
+        except Exception: pass
+        finally: b.stream_claude = orig
+        self.assertIn('--json-schema', cmds[0]); self.assertNotIn('--json-schema', cmds[1])
 
     def test_failure_sends_nothing(self):
         seen = self.flush_with(None)
@@ -456,7 +467,7 @@ class AmbientTest(unittest.TestCase):
         self.assertTrue(seen['quiet'])
 
     def test_reply_targets_chosen_message_without_owner_rights(self):
-        seen = self.flush_with('回复：om_p1\n接个梗')
+        seen = self.flush_with('{"speak": true, "reply_to": "om_p1", "text": "接个梗"}')
         self.assertEqual(self.sent, [('om_p1', '接个梗')])
         self.assertFalse(seen['owner'])
         self.assertFalse(seen['private'])
