@@ -16,7 +16,6 @@ OWNER_CATS = ("授权", "花钱", "方向")
 NEED_REPLY = ("授权", "花钱", "方向", "动作", "问题")
 DEFAULTS = {"max_hops": 3, "owner_max_chars": 300, "other_max_chars": 2000, "dedup_min": 30, "progress_gap_min": 10,
             "progress_max": 5, "owner_per_10min": 4, "owner_per_hour": 12, "pingpong_max": 3, "pingpong_min": 10, "merge_s": 120}
-MARK = re.compile(r"^\s*\[投递\s+(.+?)\s+(\S+?)\]\s*$")
 TARGETS = "主人、派活人、聊天、主控、项目经理 短名、短名#N、事 项目/事名、记录"
 
 
@@ -130,24 +129,6 @@ def head(rec):
     return f"[{rec['from']['ref']} · {rec['kind']} · q{rec['q']}]" if rec.get("q") else f"[{rec['from']['ref']} · {rec['kind']}]"
 
 
-def parse_marks(text):
-    """拆出 [投递 目标 类别] 段：头一行之后到下一个方括号标记行或结尾是正文；可写一行“等回复: 否”。
-    返回 (去掉投递段的文字, [(目标, 类别, 正文, 要不要回复或 None)])。"""
-    out, keep, cur = [], [], None
-    for l in (text or "").split("\n"):
-        m = MARK.match(l)
-        if m:
-            cur = [m.group(1), m.group(2), [], None]; out.append(cur); continue
-        if cur is not None:
-            if l.startswith("\u2063OP:") or re.match(r"^\s*\[[^\]\s][^\]]*\]", l):   # 命令交来的记录行也断开
-                cur = None
-                if l.strip() != "[/投递]": keep.append(l)
-                continue
-            mm = re.match(r"^\s*等回复\s*[:：]\s*(否|是)\s*$", l)
-            if mm: cur[3] = mm.group(1) == "是"; continue
-            cur[2].append(l); continue
-        if l.strip() != "[/投递]": keep.append(l)
-    return "\n".join(keep).strip(), [(a, b, "\n".join(c).strip(), d) for a, b, c, d in out if "\n".join(c).strip()]
 
 
 def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, trusted=False):

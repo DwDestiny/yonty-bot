@@ -10,6 +10,8 @@ import threading
 import time
 import types
 import unittest
+
+import legacy_marks
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,7 +83,7 @@ class FullAnswerTest(Base):
 
     def test_verify_command_not_cut(self):
         cmd = 'true ' + ' && true' * 80 + ' && echo END'
-        _, d = self.t.parse_directive(f"好\n[派活]\n仓库: {self.e.repo}\n标题: x\n验证: {cmd}\n任务书:\n做")
+        _, d = legacy_marks.parse_directive(self.b, f"好\n[派活]\n仓库: {self.e.repo}\n标题: x\n验证: {cmd}\n任务书:\n做")
         self.assertEqual(d['verify'], cmd)
 
 

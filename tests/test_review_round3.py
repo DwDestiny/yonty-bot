@@ -164,28 +164,36 @@ class CommandLineHasNoOwnerTest(unittest.TestCase):
         self.tickd()
         self.assertEqual(len([x for x in self.dl.load(self.tk) if x['text'] == 'MARK-1']), 1, '只投一次')
 
-    def svc(self, first, **ev):
+    def svc(self, calls, **ev):
+        """主控这一轮真的跑 tasks.py 命令（走套接字），回执收进 self.outs。"""
+        srv = self.b.ident_start(); self.addCleanup(srv.close); self.addCleanup(self.b.ungrant, os.getpid())
+        self.b.BOX_WAIT = 0.5; self.outs = getattr(self, 'outs', [])
         def respond(p, env, cmd):
-            return '查到了，正常。' if '[服务命令结果]' in p else first
+            tok = env.get('FCB_BOX')
+            self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+            self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': ' && '.join('python3 tasks.py ' + ' '.join(c) for c in calls)}}]}})
+            for c in calls:
+                r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *c], capture_output=True, text=True, env=self.e.clean_env(), timeout=60)
+                self.outs.append(r.stdout + r.stderr)
+            self.b.ungrant(os.getpid())
+            return '我看看。'
         self.e.respond = respond
         self.b.dispatch(self.e.ev('看下额度', **ev)); self.e.drain()
 
     def test_service_command_in_owner_chat(self):
         t = self.e.task(title='DIAG-ME')
-        self.svc(f'我看看。\n[服务命令] diag {self.t.ref(t)}')
-        back = [s for s in self.e.streams if '[服务命令结果]' in s['prompt']]
-        self.assertEqual(len(back), 1); self.assertIn(self.t.ref(t), back[0]['prompt']); self.assertIn('--resume', back[0]['cmd'])
-        self.assertIn('查到了，正常。', self.e.out()); self.assertIn('我看看。', self.e.out()); self.assertNotIn('[服务命令]', self.e.out())
-        self.svc('[服务命令] act fix --n 3')
+        self.svc([['diag', self.t.ref(t)]])
+        self.assertIn(self.t.ref(t), self.outs[-1]); self.assertNotIn('只在', self.outs[-1])
+        self.assertIn('我看看。', self.e.out())
+        self.svc([['act', 'fix', '--n', '3']])
         self.assertTrue((self.e.inst / 'ran.txt').exists(), '主人私聊里由服务直接跑修补类动作')
-        self.assertIn('FIXED', [s for s in self.e.streams if '[服务命令结果]' in s['prompt']][-1]['prompt'])
+        self.assertIn('FIXED', self.outs[-1])
 
     def test_service_command_elsewhere_is_refused(self):
         for ev in ({'sender': 'ou_mate', 'chat': 'oc_m'}, {'chat': 'oc_g', 'chat_type': 'group'}):
-            n = len(self.e.streams)
-            self.svc('[服务命令] act fix\n好的', **ev)
-            self.assertFalse([s for s in self.e.streams[n:] if '[服务命令结果]' in s['prompt']], ev)
-        self.assertFalse((self.e.inst / 'ran.txt').exists()); self.assertIn('只在主人私聊里', self.e.out())
+            self.svc([['act', 'fix'], ['diag']], **ev)
+            self.assertIn('诊断只在', self.outs[-1], ev)
+        self.assertFalse((self.e.inst / 'ran.txt').exists(), self.outs)
 
     def test_mr_command_line_needs_bot_branch(self):
         env = {k: v for k, v in self.e.clean_env().items() if not k.startswith('FCB_OWNER')}

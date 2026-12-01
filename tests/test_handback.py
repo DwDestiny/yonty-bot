@@ -1,4 +1,4 @@
-"""任务的交回、提问、进展走命令（docs/plan-protocol.md 第 1 步）：结局按字段算，没交回不算做完；聊天的不回话用 tasks.py quiet。
+"""任务的交回、提问、进展走命令（docs/archive/plan-protocol.md 第 1 步）：结局按字段算，没交回不算做完；聊天的不回话用 tasks.py quiet。
 
 Input:  test_accept_flow 的临时实例（假 Claude 按计划跑 tasks.py 命令）、test_team 的临时实例（聊天轮）
 Output: unittest 结果
@@ -83,13 +83,18 @@ class TaskHandback(unittest.TestCase):
         t, ev = self.run_plan([{'text': '做完了'}, {'cli': [HB('done', '补交：做完了')], 'text': '交了'}])
         self.assertEqual((t['status'], self.calls()), ('done', 2), ev)
 
-    def test_old_text_verdict_still_works_without_nudge(self):
-        """过渡期：旧会话照旧写“结论:”，照认，不多跑一轮，决策日志记一条。"""
-        t, ev = self.run_plan([{'text': '结论: BLOCKED 前置没满足\n没跑起来'}])
-        self.assertEqual((t['status'], self.calls()), ('failed', 1), ev)
-        self.assertIn('旧写法交回', self.decisions())
-        t, ev = self.run_plan([{'text': '[提问] 用哪个端口？'}])
-        self.assertEqual(t['status'], 'waiting')
+    def test_old_text_verdict_is_sent_back_once(self):
+        """3.27：旧会话照旧写“结论:”，不认，退回一次让它用命令交；交了照命令算。"""
+        t, ev = self.run_plan([{'text': '结论: BLOCKED 前置没满足\n没跑起来'}, {'cli': [HB('blocked', '前置没满足')], 'text': '交了'}])
+        self.assertEqual((t['status'], self.calls()), ('failed', 2), ev)
+        self.assertIn('写在文字里的这些服务不执行', self.prompt(1)); self.assertIn('tasks.py handback', self.prompt(1))
+        self.assertIn('前置没满足', ev[-1]['text'])
+
+    def test_old_text_question_twice_is_not_a_question(self):
+        """3.27：退回以后还只写 [提问]：不当提问挂起等答复，按没交回结局收尾。"""
+        t, ev = self.run_plan([{'text': '[提问] 用哪个端口？'}, {'text': '[提问] 用哪个端口？'}])
+        self.assertEqual(self.calls(), 2)
+        self.assertNotEqual(t['status'], 'waiting', ev); self.assertNotIn('question', [e['kind'] for e in ev])
 
     def test_verify_command_decides_when_no_handback(self):
         """定了验证命令的，没交回也不退回：服务复跑的验证就是结局。"""

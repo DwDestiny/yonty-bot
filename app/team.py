@@ -45,7 +45,7 @@ def workflow(c=None):
     return {"name": meta.get("name", "").strip() or os.path.basename(os.path.dirname(f)), "body": (m.group(2) if m else txt).strip(), "builtin": on, "path": f}
 
 # ---------- 回复里的标记 ----------
-# 一个块到下一个标记行为止。[派活] 另用 tasks.DISPATCH_END：任务书里可以举 [任务指令] 的例子。
+# 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
 END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
 DROP = re.compile(r"^\s*\[撤方案\][ \t]*(.*)$")
 REASON = re.compile(r"^\s*理由\s*[:：]\s*(.*)$")
@@ -76,26 +76,9 @@ def plan_body(r):
     return "\n".join(head + [(r.get("text") or "").strip()]).strip()
 
 def blocks(text, name):
-    """拆出 [name] 开头的块。返回 (剩下的文字, [(头一行标记后面的字, 正文)])。命令交来的同类记录排在前面。"""
-    recs = []
-    if name in REC_BLOCK: text, recs = rec_take(text, {REC_BLOCK[name]})
-    rest, old = _blocks(text, name)
-    return rest, [rec_block(r) for r in recs] + old
-
-def _blocks(text, name):
-    head = re.compile(r"^\s*\[" + re.escape(name) + r"\][ \t]*(.*)$")
-    keep, out, cur, fence, lines = [], [], None, False, (text or "").split("\n")
-    code = fenced(lines)
-    for n, l in enumerate(lines):
-        if FENCE.match(l) and cur is None: fence = not fence
-        m = None if fence else head.match(l)
-        if m: cur = (m.group(1).strip(), []); out.append(cur); continue
-        if cur is not None and END.match(l) and not (n in code and DROP.match(l)):   # 块里举例的 [撤方案] 不断开，免得漏到外面被执行
-           
-            cur = None
-            if l.strip() == f"[/{name}]": continue
-        (cur[1] if cur is not None else keep).append(l)
-    return "\n".join(keep).strip(), [(a, "\n".join(b).strip()) for a, b in out]
+    """拆出命令交来的 [name] 那种记录（方案、看板、交接）。返回 (剩下的文字, [(头一行的字, 正文)])。"""
+    text, recs = rec_take(text, {REC_BLOCK[name]})
+    return text.strip(), [rec_block(r) for r in recs]
 
 # ---------- 命令交来的记录（tasks.py 的办事命令，3.24） ----------
 # 一条记录一行：前缀带本进程启动时随机生成的标签，后面是 JSON。模型写不出这个标签，所以只有服务从收件格拼进来的才认；
@@ -129,6 +112,8 @@ def rec_body(r):
     body = (r.get("text") or "").strip()
     tail = [f"原因: {r['reason']}"] if r.get("reason") else []
     if r.get("release"): tail.append(f"发版: {r['release']}")
+    if r.get("budget"): tail.append(f"预算加到 {str(r['budget']).strip().lstrip('$')}")   # 服务按字段写的，下游照这两句认（正文里写的已经退回过）
+    if r.get("unlock-accept"): tail.append("放开验收测试")
     b = RecBody("\n".join([body] + tail).strip()); b.rec = r
     return b
 
@@ -451,7 +436,6 @@ def gate(tk, project, d, c):
     v = p.get("version") or ""
     if builtin_wf(c) and v != ADHOC and not _line(p.get("text"), "另开", 600) and plan_open(tk, project, d["plan"]) and (s := shipped(d.get("repo") or repo_of(tk, project), v)):   # 收口过的不查：版本号改不了，评审复核、返修照派（3.19.3）
         return f"{s}：方案“{d['plan']}”先改成一个没发过、比它新的版本号（重交 tasks.py plan --name {d['plan']} --version x.y.z），再派；真要用这个版本号，方案加 --another 理由"
-    if d.get("swallowed"): return f"“{d['title']}”的任务书里有一行“{d['swallowed']}”，没写 [/派活]，分不清是任务书的字还是要执行的标记：任务书结尾单独一行写 [/派活]，要执行的标记写在它后面"
     raw, got = d.get("deps_raw") or "", []
     for it in sorted((i for i in p["items"] if re.search(r"[,，、;；]", i)), key=len, reverse=True):   # 标题里带顿号、逗号的先整条认出来，再拆剩下的
         if it in raw: got.append(it); raw = raw.replace(it, "、")

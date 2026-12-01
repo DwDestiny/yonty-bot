@@ -309,7 +309,6 @@ BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
 DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
-NOT_MINE = re.compile(r"^\s*\[不是我的\]", re.M)   # 项目经理退回这条消息：照旧写在回复第一行，服务按开头认
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 def _box_file(idem):
@@ -319,10 +318,19 @@ def box_open(key, idem, svc=False, aud=""):
     """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。"""
     box_sweep()
     tok, f = uuid.uuid4().hex, _box_file(idem)
-    old = load(f, {}).get("blocks") or [] if f else []
     d = load(f, {}) if f else {}
-    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud}
+    old = d.get("blocks") or []
+    olds = [x for x in old if not isinstance(x, dict)]   # 3.24–3.26 用 tasks.py do 交的文字块：不执行，这一轮开头告诉会话改用命令重交
+    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": [x for x in old if isinstance(x, dict)], "olds": olds, "expect": 0, "slots": {},
+                                 "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud}
     return tok
+
+def box_olds(tok):
+    """这一轮重跑时带出来的老写法文字块（只取一次）。"""
+    with BOX_LOCK:
+        b = BOXES.get(tok) or {}
+        olds, b["olds"] = b.get("olds") or [], []
+    return olds
 
 def box_sweep(now=None):
     """落盘一天还没执行的块（超时、投递重送放弃的那一轮）：删掉，记一条决策日志。一小时最多扫一次。"""
@@ -366,6 +374,7 @@ def box_take(tok):
     """收尾：取出这一轮收下的块和要不要不回话，删掉落盘的那份。"""
     with BOX_LOCK: b = BOXES.pop(tok, None)
     if not b: return [], False
+    if b.get("used"): service_told(b["used"])   # 这一轮跑完了：act 的结果已经在回执里交代过，同一个会话再要就是新的一次
     f = _box_file(b["idem"])
     if f:
         try: os.unlink(f)
@@ -403,37 +412,15 @@ def box_of(pid):
     return None
 
 def box_put(pid, text):
-    """套接字收到 tasks.py do 的输入。返回 (成没成, 给模型看的话)。"""
-    tok = box_of(pid) if pid else None
-    if not tok: return False, "认不出是哪一轮：tasks.py do 只在聊天、项目经理、投递、任务回报这几种会话里用。"
-    text = (text or "").strip()
-    if not text: return False, "输入是空的：把标记块从标准输入交进来（tasks.py do <<'EOF' … EOF）。"
-    if SVC_LINE.search(text): return False, "[服务命令] 改成直接跑命令：tasks.py diag、tasks.py act、tasks.py mr。"
-    if NOT_MINE.search(text): return False, "[不是我的] 改用 tasks.py not-mine --why 理由，回复留空。"
-    with BOX_LOCK: amb = (BOXES.get(tok) or {}).get("key", "").startswith("amb:")
-    if amb: return False, "旁听这一轮不办事，只决定插不插话。"
-    if not any(team.END.match(l) for l in text.split("\n")): return False, "输入里没有标记块（[转交]、[派活]、[任务指令] 这些）。给人的话直接写在回复里。"
-    for _ in range(max(1, int(BOX_WAIT * 10))):   # 流里的 tool_use 比命令真跑起来早一点（实测约 0.7 秒）；读流的线程可能还没读到，等一会儿
-        with BOX_LOCK:
-            b = BOXES.get(tok)
-            if not b: return False, "这一轮已经收尾了，没收下。"
-            if _use_slot(b):
-                if text in b["blocks"]: return True, "这几块已经收下过了，不再收一遍。"   # 同一轮重跑时又交了一次
-                b["blocks"].append(text)
-                f, data = _box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}
-                break
-        time.sleep(0.1)
-    else: return False, "没收下：只收主会话自己用 Bash 跑的 tasks.py do，子代理、后台命令交不进来。"
-    if f: os.makedirs(BOX_DIR, exist_ok=True); save(f, data)
-    old = dict.fromkeys(OLD_CMD.findall(text))
-    if not old: return True, "收下了。这一轮你写完回复后服务执行；没办成会退回给你，那时再用 tasks.py do 交改好的块。回复里不要再写这些块，也不要先说已经办成。"
-    tasks.decide("旧写法办事", session=b["key"], why="用 tasks.py do 交了 " + "、".join(f"[{x}]" for x in old), text=text[:200])   # 过渡期照收，看还剩多少（3.24）
-    return True, ("收下了。这一轮你写完回复后服务执行；没办成会退回给你。" + "、".join(f"[{x}]" for x in old) + " 以后改用命令交（"
-                  + "、".join(dict.fromkeys(OLD_CMD_NEW[x] for x in old)) + "，python3 " + os.path.join(ROOT, "tasks.py") + " help 看用法），这个写法下个版本不收了。回复里不要再写这些块，也不要先说已经办成。")
+    """套接字收到 tasks.py do（3.21–3.26 交标记块的写法）：3.27 起不收，回执写清每种块换成哪条命令。返回 (False, 给模型看的话)。"""
+    old = dict.fromkeys(OLD_CMD.findall(text or ""))
+    how = "、".join(f"[{x}] 用 {OLD_CMD_NEW[x]}" for x in old) or "转交用 handoff，派活用 dispatch，任务指令用 instruct"
+    return False, f"tasks.py do 不收了（3.27）：标记块改用命令交，{how}（{TASKS_CMD} help 看全部）。回复只写给人的话。"
 
-OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|处理掉|投递)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
+OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|处理掉|投递|不是我的|服务命令)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
 OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "继续": "resume", "撤方案": "drop-plan", **{k: "task" for k in ("处置", "改验证", "取消任务", "改依赖", "挂起")},
-               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "处理掉": "dismiss", "投递": "send"}
+               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "处理掉": "dismiss", "投递": "send",
+               "不是我的": "not-mine", "服务命令": "diag、act、mr"}
 TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能跑
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版)\s*[:：]", re.M)
 
@@ -445,6 +432,8 @@ def rec_check(r):
     if e: return e
     if op == "instruct" and REC_ONLY_LINE.search(r.get("text") or ""): return "正文里单独起一行写了“原因:”或“发版:”：写成 --reason、--release 参数"
     if op == "instruct" and not (r.get("text") or "").strip(): return "指令正文是空的：从标准输入交"
+    if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or "放开验收" in (r.get("text") or "")): return "正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数"
+    if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return "--budget 只写美元数字"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
     if op == "plan":
@@ -526,20 +515,19 @@ def box_rec(pid, recs):
     return True, f"收下了 {len(new)} 条。这一轮你写完回复后服务执行；没办成会退回给你，那时改好重新交。回复里不要说已经办成，也不要再写成标记块。"
 
 def with_blocks(text, blocks):
-    """回复拼上收下的块：有话时话在前、块在后，块吞不到话；没话（空或 [不回]）时块在前、[不回] 收尾。命令交来的记录拼成一行一条。"""
-    if not blocks: return text
-    recs, olds = [b for b in blocks if isinstance(b, dict)], [b for b in blocks if not isinstance(b, dict)]
-    body = "\n\n".join(["\n".join(team.rec_line(b) for b in recs)] * bool(recs) + olds)   # 记录排在老写法的块前面：[定时] 这类块一直取到结尾，排后面会被吞进去
+    """回复拼上收下的记录（一行一条）：有话时话在前、记录在后；没话（空或 [不回]）时记录在前、[不回] 收尾。"""
+    recs = [b for b in blocks or [] if isinstance(b, dict)]
+    if not recs: return text
+    body = "\n".join(team.rec_line(b) for b in recs)
     if text is None or not text.strip() or team.SILENT.match(text.strip()): return body + "\n[不回]"
     if text.strip().startswith("[不回]"): return body + "\n" + text.strip()   # [不回] 开头又写了几句：照静默拼
     return text.rstrip() + "\n\n" + body
 
 # ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递、处理掉、不是我的） ----------
 def directives(text):
-    """[派活]：命令交来的（dispatch）按字段，老写法的块照旧解析。返回 (剩下的文字, [字段 dict])。"""
+    """派活：命令交来的（dispatch）按字段。返回 (剩下的文字, [字段 dict])。"""
     rest, recs = team.rec_take(text or "", {"dispatch"})
-    head, ds = tasks.parse_directives(rest)
-    return head, [tasks.directive_of(r) for r in recs] + ds
+    return rest.strip(), [tasks.directive_of(r) for r in recs]
 
 def directive1(text):
     head, ds = directives(text)
@@ -549,7 +537,7 @@ SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title"
                 "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作"}
 
 def sched_block(text):
-    """一个定时任务：命令交来的（schedule）先，按字段；没有再看老写法的 [定时] 块。返回 (剩下的文字, 字段 dict 或 None)。"""
+    """一个定时任务：命令交来的（schedule），按字段。返回 (剩下的文字, 字段 dict 或 None)。"""
     lines = (text or "").split("\n")
     for i, l in enumerate(lines):
         r = team.rec_of(l)
@@ -557,37 +545,33 @@ def sched_block(text):
             f = {v: str(r[k]).strip() for k, v in SCHED_FIELDS.items() if r.get(k)}
             f["任务书"] = (r.get("text") or "").strip()
             return "\n".join(lines[:i] + lines[i + 1:]).strip(), f
-    return sch.parse_block(text)
+    return text, None
 
 def drop_marks(text):
-    """投递：项目经理这一轮用 tasks.py send 交的（send）和老写法的 [投递 目标 类别]。返回 (剩下的文字, [(目标, 类别, 正文, 要不要回复)])。"""
+    """投递：项目经理这一轮用 tasks.py send 交的（send）。返回 (剩下的文字, [(目标, 类别, 正文, 要不要回复)])。"""
     rest, recs = team.rec_take(text or "", {"send"})
-    rest, marks = tasks.dl.parse_marks(rest)
-    return rest, [(r["to"], r["kind"], (r.get("text") or "").strip(), None if r.get("reply") is None else r["reply"] in (True, "是")) for r in recs] + marks
+    return rest.strip(), [(r["to"], r["kind"], (r.get("text") or "").strip(), None if r.get("reply") is None else r["reply"] in (True, "是")) for r in recs]
 
 def absorbed_of(text):
-    """项目经理把这条回报处理掉了：命令交来的（dismiss）或老写法的 [处理掉] 理由。返回理由（可能是空串），没有返回 None。"""
+    """项目经理把这条回报处理掉了（dismiss）。返回理由（可能是空串），没有返回 None。"""
     r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "dismiss"), None)
-    if r: return (r.get("why") or "").strip()
-    m = ABSORB_RE.search(text or "")
-    return m.group(1).strip() if m else None
+    return (r.get("why") or "").strip() if r else None
 
-def strip_absorb(text): return ABSORB_RE.sub("", team.rec_take(text or "", {"dismiss"})[0])
+def strip_absorb(text): return team.rec_take(text or "", {"dismiss"})[0]
 
 def not_mine(text):
-    """项目经理退回这条消息：命令交来的（not-mine）或回复开头写 [不是我的]。返回理由（可能是空串），不是返回 None。"""
+    """项目经理退回这条消息（not-mine）。返回理由（可能是空串），不是返回 None。"""
     r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "not-mine"), None)
-    if r: return (r.get("why") or "").strip()
-    return (text or "").strip()[len("[不是我的]"):].strip()[:200] if (text or "").strip().startswith("[不是我的]") else None
+    return (r.get("why") or "").strip() if r else None
 
 def reply_marks(text):
-    """回复里还写着的标记行（代码块里的不算，[不回]、收尾行不算）：老会话照旧把标记写进回复时用。"""
+    """回复里还写着的老写法标记行（代码块里的不算，[不回]、收尾行不算）。3.27 起这些都不执行：退回一次，还写就去掉、告诉对方没办。"""
     lines = (text or "").split("\n")
     code = team.fenced(lines)
     out = []
     for i, l in enumerate(lines):
-        if i in code or team.SILENT.match(l) or NOT_MINE.match(l) or re.match(r"^\s*\[/", l): continue
-        m = team.END.match(l) or re.match(r"^\s*\[(投递[^\]]*|定时|派活)\]", l)
+        if i in code or team.SILENT.match(l) or re.match(r"^\s*\[/", l) or team.REC_MARK in l: continue   # 冒充的记录行：不认、不退回（去掉不发），也不在回执里引用
+        m = team.END.match(l) or re.match(r"^\s*\[(投递[^\]]*|定时|派活|服务命令)\]", l)
         if m: out.append(l.strip()[:40])
     return out
 
@@ -852,27 +836,25 @@ def prime(sid):
     return subprocess.run(base_cmd() + ["--session-id", sid], input=PRIME, capture_output=True, text=True,
                           timeout=300, cwd=WORKDIR, env=hook_env(False, False, ""))
 
-SVC_LINE = re.compile(r"^[ \t]*\[服务命令\][ \t]*(.*?)[ \t]*$\n?", re.M)
-
 def service_run(line):
-    """主控在主人私聊那一轮写的 [服务命令]：服务在 bridge 里执行，返回结果文字。主人权限来自触发这一轮的 IM 消息或任务回报，不看进程身份。"""
+    """主控在主人私聊那一轮跑的 tasks.py diag、act、mr：服务在 bridge 里执行，返回结果文字。主人权限来自触发这一轮的 IM 消息或任务回报，不看进程身份。"""
     name, _, rest = line.partition(" ")
     try:
         argv = shlex.split(rest)
         if name == "diag": return tasks.diag_text(rest.strip())
         if name == "mr": return tasks.create_mr(argv, owner=True)
         if name == "act":
-            if not argv: return "用法：[服务命令] act <动作名> [--参数 值 ...]"
+            if not argv: return "用法：tasks.py act <动作名> [--参数 值 ...]"
             me = {"type": "ctrl", "ref": "主控", "label": "主控", "key": "p2p:" + OWNER_OPEN_ID, "owner": True, "hop": 0}
             return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
-        return f"不认识的服务命令 {name}：只有 diag、mr、act。"
+        return f"不认识的命令 {name}：只有 diag、mr、act。"
     except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"
     except Exception as e: return f"没办成：{e or type(e).__name__}"
 
 SVC_FILE, SVC_LOCK = os.path.join(ROOT, "state", "service_acts.json"), threading.Lock()
 
 def service_once(line, sess, turn, used):
-    """[服务命令] act 只执行一次：键是这一轮的幂等键加命令加第几次。同一轮重跑（投递重送、服务重启）拿上次的结果；
+    """act 只执行一次：键是这一轮的幂等键加命令加第几次。同一轮重跑（投递重送、服务重启）拿上次的结果；
     上次执行了、但接着跑没成（超时、报错），同一个会话半小时内再写同一条，也拿上次的结果，交代过以后再写才算新的一次。
     先记“开始”再执行：执行到一半服务停了，不知道成没成，不重跑。used 收这一轮用到的键。"""
     if line.partition(" ")[0] != "act": return service_run(line)
@@ -923,33 +905,41 @@ def service_unfinished():
             if k in st: st[k]["noted"] = True
         save(SVC_FILE, st)
 
-def service_marks(text):
-    """(去掉 [服务命令] 行的文字, [命令])。"""
-    return SVC_LINE.sub("", text or "").strip() if SVC_LINE.search(text or "") else text, SVC_LINE.findall(text or "")
-
-MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。标记块不再写进回复，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
+MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
                + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，"
-               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag。"
+               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag，动作用 act，合并请求用 mr。"
                "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
 
 EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
                + " quiet，回复留空。")
 
+OLDS_NOTE = ("[服务回执] 这一轮上次没跑完。上次用 tasks.py do 交的这些块没执行（3.27 起不收标记块）：\n{}\n要办的改用命令重新交"
+             "（" + TASKS_CMD + " help 看全部），再接着回下面这条。\n\n")
+
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
-    """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""
+    """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
+    回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
     tok = None if key.startswith("amb:") else box_open(key, idem, bool(owner and private and not layer),   # 旁听只决定插不插话，不办事
                                                        f"{OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
     g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
     if g: prompt = g + prompt
+    olds = box_olds(tok) if tok else []
+    if olds:
+        tasks.decide("老写法没执行", session=key, why=f"重跑时带出 {len(olds)} 块 tasks.py do 交的文字块，退回改用命令", text="；".join(olds)[:300])
+        prompt = OLDS_NOTE.format("\n\n".join(olds)[:3000]) + prompt
     try:
         text = _run_claude(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, idem, tok)
         bad = reply_marks(text) if text and not key.startswith("amb:") else []
-        if bad:   # 老会话照旧把标记写进回复：退回一次改用命令；还写，就照老路执行，不丢
+        if bad:   # 老会话照旧把标记写进回复：退回一次改用命令
             tasks.decide("回执退回", session=key, why="回复里写了标记行：" + "、".join(bad)[:200])
             try: again = run_claude_once(key, s, MARKS_NUDGE.format("、".join(bad[:3])), owner, private, chat_id, True, None, layer, hop, box=tok)
             except QuotaOut: raise
-            except Exception: log.exception("marks nudge failed"); again = None   # 退回那一轮没成：照老路执行原来的回复
+            except Exception: log.exception("marks nudge failed"); again = None
             if again is not None: text = again
+            bad = reply_marks(text) if text else []
+            if bad:   # 还写：标记和块去掉，不执行；告诉对方哪些没办，不让人以为办成了
+                tasks.decide("老写法没执行", session=key, why="退回一次还写着：" + "、".join(bad)[:200])
+                text = (team.visible(text) + f"\n\n（回复里写了 {'、'.join(bad[:3])} 这类标记，3.27 起写在文字里的不执行，这些没办。）").strip()
         if text is not None and not text.strip() and tok and box_peek(tok) == (False, False):   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
             tasks.decide("回执退回", session=key, why="回复是空的，也没跑 tasks.py quiet")
             try: again = run_claude_once(key, s, EMPTY_NUDGE, owner, private, chat_id, True, None, layer, hop, box=tok)
@@ -967,36 +957,8 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
     return with_blocks(text, blocks)
 
 def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None, box=None):
-    """跑一轮聊天会话，返回最后一个结果。这一轮中途的结果（起了后台任务时）交给 on_extra。
-    回复里的 [服务命令] 只在主人私聊那一轮生效：服务执行，结果接着喂给同一个会话（最多两次），几段回复合在一起返回。
-    idem：这一轮的幂等键（消息、投递、任务回报），同一轮重跑时 [服务命令] act 不执行第二次。"""
-    svc, out, turn, used = [], on_extra, idem or uuid.uuid4().hex, {}
-    def extra(x):
-        x, c = service_marks(x); svc.extend(c)
-        if out and x.strip(): out(x)
-    text = run_claude_once(key, s, prompt, owner, private, chat_id, quiet, extra if on_extra else None, layer, hop, box=box)
-    parts = []
-    for i in range(3):
-        head, c = service_marks(text); svc.extend(c)
-        if not svc: return text if not parts else "\n\n".join(x for x in parts + [head] if (x or "").strip())
-        todo, svc[:] = list(svc), []
-        if not (owner and private and not layer) or i == 2:
-            why = "只在主人私聊里由主控用" if i < 2 else "一轮最多接着跑两次"
-            tasks.decide("服务命令没执行", session=key, why=why, text="；".join(todo)[:300])
-            return "\n\n".join(x for x in parts + [head, f"（服务命令没执行：{why}。）"] if (x or "").strip())
-        res = "\n\n".join(f"$ {x}\n{service_once(x, key, turn, used)}" for x in todo)
-        tasks.decide("服务命令", session=key, text="；".join(todo)[:300])
-        parts.append(head)
-        try:
-            text = run_claude_once(key, s, f"[服务命令结果]\n{res}\n\n（接着回。前面写过的话已经留着，会跟这一段拼在一起发出去，别重复。）",
-                                   owner, private, chat_id, True, extra if on_extra else None, layer, hop, box=box)
-        except QuotaOut: text = None
-        except Exception as e:
-            log.exception("service command follow-up failed"); text = None
-            if isinstance(e, subprocess.TimeoutExpired):
-                with lock: sessions.pop(key, None); save(SESS_FILE, sessions)
-        if text is None: return "\n\n".join(x for x in parts + [res] if (x or "").strip())   # 接着跑没成：结果原样给人，不丢
-        service_told(used)
+    """跑一轮聊天会话，返回最后一个结果。这一轮中途的结果（起了后台任务时）交给 on_extra。"""
+    return run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box=box)
 
 def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, box=None):
     if any(x[2] for x in tasks.quota_over()): raise QuotaOut()
@@ -1244,16 +1206,13 @@ def hold_project(p, on):
     return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(n)}" if n else "") + "。"
 
 def hold_marks(ev, result):
-    """主控替主人写的 [停] 项目、[继续] 项目（或 tasks.py stop / resume）：服务直接执行。"""
-    if not re.search(r"^\s*\[(?:停|继续)\]", result or "", re.M) and not any((team.rec_of(l) or {}).get("op") in ("stop", "resume") for l in (result or "").split("\n")): return result
+    """主控替主人交的 tasks.py stop / resume：服务直接执行。"""
+    if not any((team.rec_of(l) or {}).get("op") in ("stop", "resume") for l in (result or "").split("\n")): return result
     out = []
     for l in result.split("\n"):
         r = team.rec_of(l)
-        if r is not None and r.get("op") in ("stop", "resume"): what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
-        else:
-            m = re.match(r"^\s*\[(停|继续)\]\s*(\S+)\s*$", l)
-            if not m: out.append(l); continue
-            what, p0 = m.group(1), m.group(2)
+        if r is None or r.get("op") not in ("stop", "resume"): out.append(l); continue
+        what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
         if ev.get("pm") or (what == "继续" and ev.get("idem")): out.append(f"（{what} {p0} 没执行：停工、复工要{OWNER_NAME}亲口说，由主控交。）"); continue
         if not is_owner(ev): out.append("（停工、复工只有主人能定，没执行。）"); continue
         ps = sorted(projects()) if p0 in ("全部", "所有") else [p0]
@@ -2485,12 +2444,6 @@ def pm_notes(project, key, text, vouch=False):
     for i in [i for i, l in enumerate(lines) if (r := team.rec_of(l)) and r.get("op") == "drop-plan" and (r.get("name") or "").strip() in names][::-1]:
         errs.append(f"撤方案 {team.rec_of(lines[i])['name']}：同一条回复里又登记又撤，没撤；只留一个"); del lines[i]
     text = "\n".join(lines).strip()
-    lines = text.split("\n")
-    code = team.fenced(lines)
-    for i in [i for i, l in enumerate(lines) if i not in code and (m := team.DROP.match(l)) and m.group(1).strip() in names][::-1]:   # 分不清先后，不猜
-        errs.append(f"{lines[i].strip()}：同一条回复里又登记又撤，没撤；只留一个")
-        del lines[i:i + 1 + bool(i + 1 < len(lines) and team.REASON.match(lines[i + 1]))]
-        text = "\n".join(lines).strip()
     return text, errs
 
 def pm_marks(project, key, owner, text, hop=0, about=None, idem=None, src=None, follow=False):
@@ -2533,11 +2486,8 @@ def handover(ev, result, errs=None):
     if ev.get("deliver") or ev.get("pm"):
         if items: (errs.extend if errs is not None else bad.extend)([f"转交 {p} 没成：这一轮不能转交" for p, _ in items])
         return result if not bad else (result + "\n\n" + "\n".join(f"（{x}。）" for x in bad)).strip()
-    rest, hs = team.blocks(result, "转交") if re.search(r"^\s*\[转交\]", result, re.M) else (result, [])
-    if not items and not hs: return result
-    for head, body in hs:
-        mm = re.match(r"^(\S+?)(?:\s+|[:：]|$)(.*)$", head, re.S)
-        items.append((mm.group(1) if mm else "", re.sub(r"^\s*备注\s*[:：]?\s*", "", "\n".join(x for x in ((mm.group(2) if mm else ""), body) if x)).strip()))
+    rest = result
+    if not items: return result
     for proj, memo in items:
         if ev.get("no_handover") or not ev.get("message_id"): bad.append(f"转交 {proj} 没成：这一轮不能再转交"); continue
         if not proj: bad.append("转交没成：[转交] 后面要写项目短名"); continue
@@ -2675,15 +2625,13 @@ def _delivery_turn(ev):
         if result.strip(): task_say(t, (f"【{pm}】" if pm else "") + result, f"dlr{rec['id']}")   # 跟投递本身的引用（dl 开头加编号）分开
 
 def pending_marks(result):
-    """回复里要执行才算数的标记：[派活]、[任务指令]、[转交]、[定时]。返回名字列表。"""
-    out = ["[派活]"] if directive1(result)[1] else []
-    out += ["[任务指令]"] if [s for s, _ in split_taskcmds(directive1(result)[0]) if s is not None] else []
-    out += ["[转交]"] if take_handoffs(result)[1] else []
-    recs = [r for l in (result or "").split("\n") if (r := team.rec_of(l))]
-    out += [f"[{m}]" for m in dict.fromkeys(re.findall(r"^\s*\[(处置|改验证|取消任务|改依赖|挂起|撤方案)\]", result or "", re.M)
-                                             + [r["do"] if r["op"] == "task" else "撤方案" for r in recs if r.get("op") in ("task", "drop-plan")])]
-    out += [f"[{'停' if r['op'] == 'stop' else '继续'}]" for r in recs if r.get("op") in ("stop", "resume")]
-    return out + (["[定时]"] if sched_block(result)[1] else [])
+    """回复里要执行才算数的命令记录：派活、任务指令、转交、定时、管任务、停工复工。返回名字列表。"""
+    names, out = {"dispatch": "[派活]", "instruct": "[任务指令]", "handoff": "[转交]", "schedule": "[定时]", "stop": "[停]", "resume": "[继续]", "drop-plan": "[撤方案]"}, []
+    for l in (result or "").split("\n"):
+        r = team.rec_of(l)
+        n = (f"[{r['do']}]" if r.get("op") == "task" else names.get(r.get("op"))) if r else None
+        if n and n not in out: out.append(n)
+    return out
 
 def follow_ok(src):
     return bool(src and is_owner(src) and src.get("chat_type") == "p2p" and src.get("message_id"))
@@ -2701,15 +2649,9 @@ def follow_src(batch, t):
     return out
 
 def take_handoffs(result):
-    """拆出这一轮的转交：命令交来的记录和老写法的 [转交] 块。返回 (剩下的文字, [(项目, 备注, 原样放回去的写法)])。"""
+    """拆出这一轮命令交来的转交。返回 (剩下的文字, [(项目, 备注, 原样放回去的记录行)])。"""
     rest, recs = team.rec_take(result or "", {"handoff"})
-    out = [(r["project"].strip(), (r.get("text") or "").strip(), team.rec_line(r)) for r in recs]
-    if re.search(r"^\s*\[转交\]", rest, re.M):
-        rest, hs = team.blocks(rest, "转交")
-        for a, b in hs:
-            mm = re.match(r"^(\S+?)(?:\s+|[:：]|$)(.*)$", a, re.S)
-            out.append((mm.group(1) if mm else "", "\n".join(x for x in ((mm.group(2) if mm else ""), b) if x).strip(), f"[转交] {a}\n{b}\n[/任务指令]"))
-    return rest, out
+    return rest, [(r["project"].strip(), (r.get("text") or "").strip(), team.rec_line(r)) for r in recs]
 
 def follow_marks(src, project, key, hop, result, idem):
     """主控交的转交（命令或 [转交] 块）本项目：服务签名转给项目经理接着派。项目经理那一轮不带主人权限，派活只认方案里列明的。别的项目的照原来的路。"""
@@ -3206,39 +3148,14 @@ NOT_REDO = re.compile(r"^\s*原因\s*[:：]\s*(?:任务书漏|评审必修|CI没
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
 RELAY_HEAD = {"done": "完成", "question": "有提问", "failed": "失败", "lost": "中断", "blocked": "上游没成", "nudge": "要处理", "overdue": "超时，等处置", "overdue2": "超时，等处置"}
 RELAY_MAX = int((CFG.get("tasks") or {}).get("relay_max") or 10)   # 防没人看着时智能体之间无限返工：每个任务最多自动多跑这么多轮，主人说句话就重新数
-# [任务指令] 短名#N 内容：从这一行起，取到下一个 [任务指令]、[派活]、[不回]、[/任务指令] 或回复结束，整段原样转。
-# 冒号后面换行也行。给人看的话写在指令前面；非要写在后面，就先单独一行 [/任务指令] 收尾。[派活] 起到结尾都是派活块，不拆。
-TASKCMD_HEAD = re.compile(r"^\s*\[任务指令\]\s*([^\s#:：]*#\d+)\s*[:：]?[ \t]*(.*)$")
-TASKCMD_STOP = re.compile(r"^\u2063OP:|^\s*\[(?:任务指令|派活|转交|看板|交接|处理掉|投递[^\]]*|方案|停|继续|不回|/任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)\]")
-TASKCMD_END = re.compile(r"^\s*\[/任务指令\]\s*$")
-DISPATCH_LINE = re.compile(r"^\s*\[派活\]\s*$")
-FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})\w*\s*$")
 relaying = set()                  # (任务号, 事件序号)：已排进会话队列，还没处理完
 
 def split_taskcmds(text):
-    """把回复拆成 [(None, 正文行)] 和 [(编号, 指令内容)]，顺序不变。"""
-    out, lines, i = [], text.split("\n"), 0
-    while i < len(lines):
-        r = team.rec_of(lines[i])
-        if r is not None:   # 命令交来的：编号、正文、原因、发版都按字段
-            out.append((r["task"], team.rec_body(r)) if r.get("op") == "instruct" else (None, lines[i])); i += 1
-            continue
-        if DISPATCH_LINE.match(lines[i]):
-            j = i + 1   # 派活块到 [/派活] 或别的标记为止，后面的 [任务指令] 照认；块里的 [任务指令] 是任务书的字
-            while j < len(lines) and not (tasks.DISPATCH_END.match(lines[j]) and not DISPATCH_LINE.match(lines[j])): j += 1
-            out.append((None, "\n".join(lines[i:j]))); i = j
-            if i < len(lines): out.append((None, lines[i])); i += 1
-            continue
-        m = TASKCMD_HEAD.match(lines[i])
-        if not m:
-            out.append((None, lines[i])); i += 1; continue
-        body, i = ([m.group(2)] if m.group(2).strip() else []), i + 1
-        while i < len(lines) and not TASKCMD_STOP.match(lines[i]):
-            body.append(lines[i]); i += 1
-        if i < len(lines) and TASKCMD_END.match(lines[i]): i += 1
-        while body and (not body[-1].strip() or FENCE_LINE.match(body[-1])): body.pop()   # 尾巴上的空行、代码块围栏不算
-        while body and not body[0].strip(): body.pop(0)
-        out.append((m.group(1), "\n".join(body).rstrip()))
+    """把回复拆成 [(None, 正文行)] 和 [(编号, 指令内容)]，顺序不变。只认命令交来的 instruct。"""
+    out = []
+    for l in (text or "").split("\n"):
+        r = team.rec_of(l)
+        out.append((r["task"], team.rec_body(r)) if r is not None and r.get("op") == "instruct" else (None, l))
     return out
 
 def apply_taskcmds(text, fn):
@@ -3248,9 +3165,6 @@ def apply_taskcmds(text, fn):
         r = body if s is None else fn(s, body)
         if s is None or r: parts.append(r)
     return "\n".join(parts)
-
-# 上级直接管任务的标记，一行一个：[处置] 短名#N 继续等 30｜重跑｜按失败收 理由；[改验证] 短名#N 命令（下一行 理由：…）；[取消任务] 短名#N 原因；[改依赖] 短名#N 标题、短名#N｜无
-CTL_HEAD = re.compile(r"^\s*\[(处置|改验证|取消任务|改依赖|挂起)\]\s*([^\s#:：]*#\d+)\s*[:：]?[ \t]*(.*)$")
 
 def ctl_drop(arg, why, who, pm, own, told, idem):
     """[撤方案]：项目经理写名称，只撤自己项目的；主控写 项目短名 名称。只认主人身份的一轮。返回 (没办成的原因, 要说的话)。"""
@@ -3274,42 +3188,20 @@ def ctl_drop(arg, why, who, pm, own, told, idem):
     return "", say
 
 def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm=""):
-    """执行回复里的管理标记，返回 (剩下的文字, 没办成的说明)。只认代码块、派活块外面的。pool：这一轮能管的任务；pm：只能管这个项目；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
-    if not text or not any(CTL_HEAD.match(l) or team.DROP.match(l) or (team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
-    keep, bad, lines, i, fence, block, n = [], [], text.split("\n"), 0, False, False, 0
-    code = team.fenced(lines)
-    while i < len(lines):
-        l = lines[i]; i += 1
+    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；pm：只能管这个项目；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
+    if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
+    keep, bad, n = [], [], 0
+    for l in text.split("\n"):
         rec = team.rec_of(l)
-        if rec is not None and rec.get("op") == "drop-plan":   # 命令交来的撤方案：名称、理由按字段
+        if rec is None or rec.get("op") not in ("task", "drop-plan"): keep.append(l); continue
+        if rec["op"] == "drop-plan":   # 名称、理由按字段
             arg = f"{rec['project']} {rec['name']}" if rec.get("project") and not (pm or plan_pm) else rec["name"]
-            try: e, say = ctl_drop(arg, rec.get("why", "").strip(), who, pm or plan_pm, own, told, idem)
+            try: e, say = ctl_drop(arg, (rec.get("why") or "").strip(), who, pm or plan_pm, own, told, idem)
             except Exception as x: log.exception("plan drop failed"); e, say = f"出错了（{type(x).__name__}）", ""
             if e: bad.append(f"撤方案 {rec['name']}：{e}，没撤")
             if say: keep.append(f"（{say}。）")
             continue
-        if rec is not None and rec.get("op") == "task":
-            what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
-        elif rec is not None: keep.append(l); continue
-        else:
-            what = None
-        if what is None and FENCE_LINE.match(l): fence = not fence
-        if what is None and DISPATCH_LINE.match(l): block = True
-        elif what is None and block and tasks.DISPATCH_END.match(l): block = False
-        m = None if what is not None or fence or block or i - 1 in code else team.DROP.match(l)
-        if m:
-            r, name = team.REASON.match(lines[i]) if i < len(lines) else None, m.group(1).strip()
-            if r: i += 1
-            try: e, say = ctl_drop(name, r.group(1).strip() if r else "", who, pm or plan_pm, own, told, idem)
-            except Exception as x: log.exception("plan drop failed"); e, say = f"出错了（{type(x).__name__}）", ""
-            if e: bad.append(f"[撤方案] {name}：{e}，没撤")
-            if say: keep.append(f"（{say}。）")
-            continue
-        if what is None:
-            m = None if fence or block else CTL_HEAD.match(l)
-            if not m: keep.append(l); continue
-            what, s, arg, why = m.group(1), m.group(2), m.group(3).strip().strip(BT), ""
-            if what == "改验证" and i < len(lines) and re.match(r"^\s*理由\s*[:：]", lines[i]): why = re.sub(r"^\s*理由\s*[:：]\s*", "", lines[i]).strip(); i += 1
+        what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
         if what == "改验证" and not (pm or own): bad.append(f"[改验证] {s}：只有项目经理和{OWNER_NAME}能换，没办"); continue
         t, cands = tasks.resolve(s, [x for x in pool if not pm or x.get("project") == pm])
@@ -3535,7 +3427,6 @@ PM_RELAY_TAIL = ("--- 你是这个项目的项目经理，这条回报先到你�
                  "补建合并请求、修补动作）。然后二选一：要让主控知道，用 tasks.py send --to 主控 --kind 完成（提问你定不了就 --kind 问题），"
                  "标准输入写结论行和合并请求链接；要主控先合并、部署才能往下走的，这一轮就把后面的任务写进这个版本的方案（tasks.py plan 重交同名的），主控办完转回来时只能派登记过的；不用上交，用 tasks.py dismiss --why 理由。两样都没交，服务替你投一条完成给主控。"
                  "其余文字只进运行记录，不发给任何人 ---")
-ABSORB_RE = re.compile(r"^\s*\[处理掉\]\s*(.*)$", re.M)
 MR_RE = re.compile(r"https?://\S+?/(?:pull|merge_requests|change)s?/\d+")
 
 def pm_relay(ev):

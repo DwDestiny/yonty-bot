@@ -20,19 +20,6 @@ import test_accept_flow as A  # noqa: E402
 APP = Path(__file__).resolve().parents[1] / 'app'
 
 
-class VerdictTest(unittest.TestCase):
-    """第 9 项：结论里“失败 0 个”“修好了之前失败的测试”不算失败。"""
-
-    def test_zero_and_fixed_failures(self):
-        e = Inst(self); v = e.t.handback_verdict
-        for text, want in (('结论：失败 0 个', 'done'), ('结论：PASS，修好了之前失败的测试', 'done'), ('结论：修好了之前失败的测试', 'done'),
-                           ('结论：原来失败的 3 个现在都过了', 'done'), ('结论：失败：0', 'done'), ('结论：失败 10 个', 'failed'),
-                           ('结论：失败 2 个', 'failed'), ('结论：修了一半，还有 1 个失败', 'failed'), ('结论：0 失败', 'done'),
-                           ('结论：3 个失败', 'failed'), ('结论：没有失败', 'done'), ('结论：不通过', 'failed'),
-                           ('结论：修复后仍有 2 个失败', 'failed'), ('结论：之前的 3 个失败还在', 'failed'), ('结论：修好 2 个剩 1 个失败', 'failed'),
-                           ('结论：修复后有 2 个失败', 'failed'), ('结论：之前失败的用例没修好', 'failed')):
-            self.assertEqual(v(text), want, text)
-
 
 class MaxRunTest(unittest.TestCase):
     """第 11 项：schedules.max_run_min 从 started 算，续跑的轮次加起来也不能超。"""

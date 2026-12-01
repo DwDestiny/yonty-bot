@@ -9,6 +9,7 @@ import importlib.util, os, sys, time, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
+import legacy_marks
 
 
 def block(repo, title, files='', deps='', closing=False, plan='整改', brief='做'):
@@ -228,8 +229,8 @@ class GateTest(Base):
         self.assertEqual([t['title'] for t in self.new()], ['甲'])
 
     def fake_run(self, key, s, prompt, *a, on_extra=None, **k):
-        if on_extra: on_extra(PLAN + block(self.e.repo, '甲', 'src/a'))
-        return '[不回]'
+        if on_extra: on_extra('先登记方案、派甲。')   # 中间那次 result 的话照发
+        return legacy_marks.lines(self.b, PLAN + block(self.e.repo, '甲', 'src/a') + '\n[不回]', True)
 
 class LostDispatchTest(Base):
     LEGACY = True   # 老方案：几个开发任务并行、收口
@@ -386,13 +387,15 @@ class FollowPlanTest(Base):
 
     def test_follow_steer_limits(self):
         for text, kv, why in (('[任务指令] N 预算加到 50', {}, '预算'), ('[任务指令] N 放开验收测试', {}, '验收'), ('[任务指令] N 再测', {'checkpoint': True}, '检查点'),
-                              ('[任务指令] N 再测', {'title': '发 stable'}, '正式发布'), ('[任务指令] N 合并好了，推 stable', {'lead': True}, '发版'), ('[任务指令] N 合并好了，照发版规矩打 v2.0.0 标签、发 Release\n原因: 下一步', {'lead': True}, '发版'), ('[任务指令] N 合并好了\n发版: 照 docs/releasing.md 走完\n原因: 下一步', {'lead': True}, '发版'), ('[任务指令] N 再测', {'plan': ''}, '方案任务'), ('[任务指令] N 再测', {'project': 'other'}, '方案任务'),
+                              ('[任务指令] N 再测', {'title': '发 stable'}, '正式发布'), ('[任务指令] N 合并好了\n发版: 照 docs/releasing.md 走完\n原因: 下一步', {'lead': True}, '发版'), ('[任务指令] N 再测', {'plan': ''}, '方案任务'), ('[任务指令] N 再测', {'project': 'other'}, '方案任务'),
                               ('[任务指令] N 再测', {'origin': {'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'm'}}, '方案任务')):
             with self.subTest(text + why):
                 self.setUp(); t, errs = self.follow(text, **kv)
                 self.assertTrue(errs and why in errs[0], errs); self.assertEqual(t['status'], 'done')
         self.setUp(); self.follow(''); self.t.update(self.jid, status='approved'); self.t.update(self.jid, status='running'); t, errs = self.follow('[任务指令] N 再测', status='waiting'); self.assertIn('等答复', errs[0])
         self.setUp(); self.follow(''); self.b.team.set_held('proj', True); t, errs = self.follow('[任务指令] N 再测'); self.assertIn('停工', errs[0])
+        self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，推 stable\n原因: 下一步', lead=True)   # 正文提发版不算（3.24 起只认 --release）：照转，负责人不凭正文发版
+        self.assertEqual(errs, [])
         self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，补一条回归测试\n原因: 下一步', lead=True)   # 主人没说话的这一轮，负责人的发版指令不转（3.19.5），别的照转
         self.assertEqual(errs, []); self.assertIn(t['status'], ('approved', 'running'))
         self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，照发版规矩打 v2.0.0 标签、发 Release\n原因: 下一步')   # 老方案的任务照老规矩（3.19.6）
@@ -415,8 +418,6 @@ class FollowPlanTest(Base):
         self.assertEqual(errs, []); self.assertEqual(open(os.path.join(self.t.tdir(t['id']), 'inbox.jsonl')).read().count('再测'), 1)
 
     def test_sync_details(self):
-        self.assertEqual(self.t.dl.parse_marks('[投递 主控 问题]\n要点头\n\n[/投递]')[0], '')
-        self.assertEqual(self.t.dl.parse_marks('[投递 主控 问题]\n要点头\n[看板] x\n[/投递]')[0], '[看板] x')
         self.assertEqual(self.t.hook_env(True, True, 'c')['TZ'], 'Asia/Shanghai')
         self.follow(''); self.t.update(self.jid, status='approved', turn=0)
         open(os.path.join(self.t.tdir(self.jid), 'events.jsonl'), 'w').close()
@@ -535,13 +536,6 @@ class VisibleTest(Base):
         self.layers(['[不回]'], []); ev = self.e.ev('嗯', chat='u1', channel='wecom'); self.b.handle(ev)
         self.assertTrue(any(a == 'reply' and c for a, _, c in self.e.sent))
 
-
-class ParseTest(Base):
-    def test_taskcmd_after_dispatch(self):
-        text = '[派活]\n仓库: x\n任务书:\nA\n[任务指令] a#1 示例\n[/派活]\n[任务指令] proj#1 去做'
-        parts = self.b.split_taskcmds(text)
-        self.assertEqual([p for p in parts if p[0]], [('proj#1', '去做')])
-        self.assertIn('[任务指令] a#1 示例', self.t.parse_directives(text)[1][0]['brief'])
 
 
 class KilledCostTest(Base):

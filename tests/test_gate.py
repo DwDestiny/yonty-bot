@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_accept_flow as A  # noqa: E402
+import legacy_marks  # noqa: E402
 
 APP = Path(__file__).resolve().parents[1] / 'app'
 
@@ -392,15 +393,6 @@ class LoopTest(Base):
         self.assertEqual(self.t.load(a['id'])['status'], 'done')
         self.pm(f"[任务指令] {self.t.ref(a)} 原因: 需求变\n主人要换颜色", a, 'd3'); self.assertEqual(self.t.load(a['id'])['status'], 'approved')
 
-    def test_mark_after_dispatch_is_not_swallowed(self):
-        s = "[派活]\n标题: 甲\n任务书:\n做\n[任务指令] 是标记名，讲解用\n\n[任务指令] proj#24 光效以新任务为准\n[/任务指令]"
-        self.b.team.save_plan('proj', 'Z', '任务:\n- 甲 | a |\n')
-        d = lambda x: dict(self.t.parse_directives(x)[1][0], plan='Z', files=['a'], role='产品')
-        self.assertIn('[/派活]', self.b.team.gate(self.t, 'proj', d(s), self.b.TEAM))          # 没收尾：退回，不悄悄吞掉
-        ok = s.replace('\n\n[任务指令] proj', '\n[/派活]\n[任务指令] proj')
-        self.assertEqual(self.b.team.gate(self.t, 'proj', d(ok), self.b.TEAM), '')
-        self.assertEqual([x for x in self.b.split_taskcmds(ok) if x[0]], [('proj#24', '光效以新任务为准')])
-
     def test_title_with_separator_resolves_as_dependency(self):
         self.b.team.save_plan('proj', 'Q', '任务:\n- 定位、竞品与证据 | a |\n- 架构 | b | 定位、竞品与证据\n')
         d = {'plan': 'Q', 'title': '架构', 'files': ['b'], 'deps': ['定位', '竞品与证据'], 'deps_raw': '定位、竞品与证据', 'role': '产品'}
@@ -462,7 +454,7 @@ class LoopTest(Base):
 
     def relay(self, t, reply):
         self.seen(t); self.t.event(t['id'], 'nudge', '没人回'); idx = len(self.t.events(t['id'])) - 1
-        self.b.run_claude = lambda *a, **k: reply
+        self.b.run_claude = lambda *a, **k: legacy_marks.lines(self.b, reply, True)
         self.b.pm_relay({'task': t['id'], 'idx': idx, 'event': self.t.events(t['id'])[idx], 'pm': t['project']})
 
     def test_absorbed_with_reason_counts_as_hold_but_waiting_for_owner_does_not(self):
@@ -485,7 +477,7 @@ class LoopTest(Base):
         said = []; b.task_say = lambda x, text, key: said.append(text) or 'om'
         t.admit = lambda xs: xs; t.alive = lambda x: True
         launched = []; t.launch = lambda i: (launched.append(t.load(i)['title']), t.update(i, status='running', turn=(t.load(i).get('turn') or 0) + 1, launched=time.time()))
-        replies = []; b.run_claude = lambda *a, **k: replies.pop(0) if replies else '[处理掉] 没事'
+        replies = []; b.run_claude = lambda *a, **k: legacy_marks.lines(b, replies.pop(0) if replies else '[处理掉] 没事', True)
         b.enqueue = lambda key, ev: b.pm_relay(ev) if ev.get('pm') else None
         a, x, c = self.plan('打包'), self.plan('实测', ['打包'], status='approved'), self.plan('发版', ['打包', '实测'], status='approved')
         for y in (a, x, c): n[y['title']] = t.ref(y)
@@ -516,10 +508,6 @@ class LoopTest(Base):
         dl = self.t.dl; t = self.plan('实测'); s = dl.pm_sender(t['project'], f"proj:{t['project']}:p2p:oc_p", True)
         out = dl.submit(self.t, s, self.t.ref(t), '留言', '补测三项', 5, None, None, trusted=True)
         self.assertIn('收件箱', out); self.assertEqual(self.t.inbox_items(t['id'])[-1]['kind'], '指令')
-
-    def test_handback_result_blocked(self):
-        self.assertEqual(self.t.handback_verdict('停下交回。\n\n**结果：BLOCKED**'), 'failed')
-        self.assertIsNone(self.t.handback_verdict('结果：2 条通过'))
 
     def test_effort_only_is_capped(self):
         with mock.patch.object(self.t, 'roles', lambda: {'验收': {'model': 'sonnet'}}):

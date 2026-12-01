@@ -99,20 +99,17 @@ class DropPlanTest(Base):
         self.assertEqual([r[1] for r in self.b.ftask_plan([f])], ['不做了'])
 
     def test_not_executed_elsewhere(self):
+        """3.27：写在文字里的 [撤方案] 一律不执行；命令记录缺理由、名字对不上、别的项目经理、非主人派的、命令行叫起来的也不执行。"""
         self.plan(); ok = '[撤方案] 改版\n理由：x'
-        for text in (f'{TICK}\n{ok}\n{TICK}', f'{TICK}text 例子\n{ok}\n{TICK}', f'[派活]\n任务书:\n{ok}\n[/派活]', f'正文提到 {ok}', '[撤方案] 改版', '[撤方案] 改版\n\n理由：', '[撤方案]\n理由：x', '[撤方案] 别的\n理由：x', '[撤方案] 改\n理由：x'):
-            self.drop(text); self.assertFalse(self.gone(), text)
+        for text in (ok, f'{TICK}\n{ok}\n{TICK}', f'正文提到 {ok}'):
+            self.b.relay_followups.raw(self.seed, text, 'proj 的项目经理', idem='t' + text[:3], pm='proj'); self.assertFalse(self.gone(), text)
+        rec = lambda **r: self.b.team.rec_line(dict({'op': 'drop-plan'}, **r))
+        for r in (rec(name='改版'), rec(name='别的', why='x'), rec(name='改', why='x')):
+            self.drop(r); self.assertFalse(self.gone(), r)
         self.drop(ok, pm='other'); self.assertFalse(self.gone())
         self.drop(ok, t=self.run_task(status='done', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})); self.assertFalse(self.gone())
         self.b.relay_followups(self.seed, ok, '经理', idem='c', cli=True, pm='proj'); self.assertFalse(self.gone())
         self.drop(ok); self.assertTrue(self.gone())
-
-    def test_fenced_example_inside_other_blocks(self):
-        self.plan()
-        rest, _ = self.b.pm_notes('proj', 'k', f'[交接]\n写法：\n{TICK}\n[撤方案] 改版\n理由：x\n{TICK}\n完')
-        self.drop(rest); self.assertFalse(self.gone())
-        rest, _ = self.b.pm_notes('proj', 'k', '[交接]\n现状\n[撤方案] 改版\n理由：x')   # 块外面的照认
-        self.drop(rest); self.assertTrue(self.gone())
 
     def test_errors_tell_the_manager(self):
         self.plan()
@@ -177,13 +174,10 @@ class DropPlanTest(Base):
         self.plan(); self.b.team.vouch_plan('proj', '改版'); self.drop('[撤方案] 改版\n理由：x'); self.plan()
         self.assertEqual(self.b.team.vouched('proj', '改版'), [])
 
-    def test_marks_hidden_and_stop_other_blocks(self):
+    def test_marks_hidden(self):
+        """写在回复里的 [撤方案] 不执行，也不给人看。"""
         b, x = self.b, '[撤方案] proj 改版\n理由：x'
         self.assertEqual(b.team.visible('好\n' + x + '\n完'), '好\n完')
-        self.assertEqual(b.split_taskcmds('[任务指令] proj#1 做\n' + x)[0], ('proj#1', '做'))
-        self.assertIn('[撤方案]', b.pending_marks(x))
-        self.assertEqual(b.team.blocks('[转交] proj\n备注\n' + x, '转交')[1], [('proj', '备注')])
-        self.assertTrue(self.t.parse_directives('[派活]\n标题: 甲\n任务书:\n做\n' + x)[1][0]['swallowed'])
 
     def test_held_project_can_drop_and_old_state_reads(self):
         self.plan(); self.b.team.set_held('proj', True); self.drop('[撤方案] 改版\n理由：x'); self.assertTrue(self.gone())

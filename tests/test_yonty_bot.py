@@ -16,6 +16,8 @@ import time
 import unittest
 from pathlib import Path
 
+import legacy_marks
+
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
@@ -604,7 +606,7 @@ class TaskTest(unittest.TestCase):
         os.symlink('fcb-githook', gh / 'pre-push')
         spec = importlib.util.spec_from_file_location('fcb_bridge_task_test', cls.inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
-        cls.b, cls.t = b, b.tasks
+        cls.b, cls.t = legacy_marks.install(b), b.tasks
         cls.sent, cls.wx = [], []
         b.reply = lambda ev, text, in_thread, key=None: cls.sent.append((ev.get('message_id'), text, key)) or 'om_out'
         b.wecom_send = lambda cmd: cls.wx.append(cmd)
@@ -640,19 +642,15 @@ class TaskTest(unittest.TestCase):
         return f"我准备这么干。\n\n[派活]\n仓库: {repo or self.repo}\n标题: {title}\n任务书:\n目标：加个功能\n验收：测试通过"
 
     def test_parse_directive(self):
-        head, d = self.t.parse_directive(self.directive())
+        head, d = legacy_marks.parse_directive(self.b, self.directive())
         self.assertEqual(head, '我准备这么干。')
         self.assertEqual((d['title'], d['repo']), ('加个功能', str(self.repo)))
         self.assertIn('验收：测试通过', d['brief'])
-        self.assertEqual(self.t.parse_directive('普通回复')[1], None)
-        fenced = "我准备这么干。\n\n```\n[派活]\n仓库: ~/work/x\n标题: 修\n任务书:\n改 bug\n```"
-        head, d = self.t.parse_directive(fenced)                # Claude 照抄守则里的代码块围栏
-        self.assertEqual(head, '我准备这么干。')
-        self.assertEqual(d['brief'], '改 bug')
+        self.assertEqual(legacy_marks.parse_directive(self.b, '普通回复')[1], None)
         self.assertEqual((d['model'], d['effort']), ('', ''))   # 没写就走默认
 
     def test_parse_model_and_effort(self):
-        pd = lambda m, e: self.t.parse_directive(f"x\n[派活]\n仓库: ~/w\n标题: t\n模型: {m}\n思考: {e}\n任务书:\n模型: opus\n正文")[1]
+        pd = lambda m, e: legacy_marks.parse_directive(self.b, f"x\n[派活]\n仓库: ~/w\n标题: t\n模型: {m}\n思考: {e}\n任务书:\n模型: opus\n正文")[1]
         d = pd('Sonnet', 'medium（需求清楚）')
         self.assertEqual((d['model'], d['effort']), ('sonnet', 'medium'))
         self.assertEqual(d['brief'], '模型: opus\n正文')                    # 任务书里的同名行不当字段
@@ -775,7 +773,7 @@ class TaskTest(unittest.TestCase):
         queued, prompts = [], []
         oq, orc, ol = self.b.enqueue, self.b.run_claude, self.t.launch
         self.b.enqueue = lambda key, ev: queued.append((key, ev))
-        self.b.run_claude = lambda key, s, prompt, owner, private, chat_id, quiet=False, **k: prompts.append((key, prompt, owner, private)) or claude_out
+        self.b.run_claude = lambda key, s, prompt, owner, private, chat_id, quiet=False, **k: prompts.append((key, prompt, owner, private)) or legacy_marks.lines(self.b, claude_out)
         self.t.launch = lambda tid: None
         try:
             self.b.task_tick(); self.b.task_tick()
@@ -1117,12 +1115,12 @@ class TaskTest(unittest.TestCase):
                         'open("argv.json", "w").write(json.dumps(sys.argv[1:]))\n'
                         'p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)\n'
                         'p({"type": "system", "subtype": "init"})\n'
-                        'p({"type": "assistant", "parent_tool_use_id": None, "message": {"content": ['
-                        '{"type": "text", "text": "[进展] 计划定了"},'
-                        '{"type": "tool_use", "name": "TodoWrite", "input": {"todos": [{"content": "写代码", "status": "in_progress"}]}}]}})\n'
                         'import subprocess\n'
+                        'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "progress", "--text", "计划定了"], text=True)\n'
+                        'p({"type": "assistant", "parent_tool_use_id": None, "message": {"content": ['
+                        '{"type": "tool_use", "name": "TodoWrite", "input": {"todos": [{"content": "写代码", "status": "in_progress"}]}}]}})\n'
                         'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", "done"], input="做完了，分支已推送", text=True)\n'
-                        'p({"type": "result", "result": "[进展] 收尾\\n做完了，分支已推送", "is_error": False, "total_cost_usd": 0.5})\n')
+                        'p({"type": "result", "result": "做完了，分支已推送", "is_error": False, "total_cost_usd": 0.5})\n')
         fake.chmod(0o755)
         n = self.t.create(title='x', repo=str(self.repo), brief='b', status='running', turn=1, model='sonnet', effort='high',
                           requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True},
@@ -1169,9 +1167,9 @@ class TaskTest(unittest.TestCase):
         return self.t.create(**base)['id']
 
     def test_parse_verify_and_exec(self):
-        d = self.t.parse_directive("x\n[派活]\n仓库: ~/w\n标题: t\n验证: npm test\n执行: 云端\n任务书:\n验证: 不算\n")[1]
+        d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n验证: npm test\n执行: 云端\n任务书:\n验证: 不算\n")[1]
         self.assertEqual((d['verify'], d['exec']), ('npm test', 'cloud'))
-        d = self.t.parse_directive("x\n[派活]\n仓库: ~/w\n标题: t\n验证: 无\n执行: 本机 / 云端 选一个\n任务书:\nb\n")[1]
+        d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n验证: 无\n执行: 本机 / 云端 选一个\n任务书:\nb\n")[1]
         self.assertEqual((d['verify'], d['exec']), ('', ''))   # 照抄模板等于没写
 
     FAKE_FIX = ('prompt = sys.stdin.read()\n'
@@ -1180,11 +1178,14 @@ class TaskTest(unittest.TestCase):
                 'if "[验证失败]" in prompt and os.environ.get("FIXABLE") == "1": open("ok.txt", "w").write("ok")\n'
                 'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.2 * n}), flush=True)\n')
 
-    HB = 'import subprocess\nhb = lambda v, s: subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", v], input=s, text=True, capture_output=True)\n'   # 假 Claude 交回结局（3.23）
+    HB = ('import subprocess\nhb = lambda v, s: subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", v], input=s, text=True, capture_output=True)\n'   # 假 Claude 交回结局（3.23）
+          'ho = lambda s: subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handover"], input=s, text=True, capture_output=True)\n')   # 交接（3.25）
     FAKE_ACCEPT = ('prompt = sys.stdin.read()\n'
                    'if prompt.startswith("[验收"):\n'
+                   '    assert "--json-schema" in sys.argv, "验收会话按结构交结果"\n'
                    '    os.makedirs("tests", exist_ok=True); open("tests/test_acc.sh", "w").write("test -f feature.txt\\n")\n'
-                   '    print(json.dumps({"type": "result", "result": "测了 feature\\n[验收命令] sh tests/test_acc.sh", "is_error": False, "total_cost_usd": 0.5})); sys.exit(0)\n'
+                   '    so = {"summary": "测了 feature", "command": "sh tests/test_acc.sh"}\n'
+                   '    print(json.dumps({"type": "result", "result": json.dumps(so), "structured_output": so, "is_error": False, "total_cost_usd": 0.5})); sys.exit(0)\n'
                    'open("prompts.log", "a").write(prompt + "\\n=====\\n")\n'
                    'if "[验证失败]" in prompt: os.system("git checkout -q -- tests/test_acc.sh")\n'
                    'else: open("tests/test_acc.sh", "w").write("true\\n")   # 第一轮偷偷把验收测试改成永远通过\n'
@@ -1194,10 +1195,10 @@ class TaskTest(unittest.TestCase):
 
     def test_independent_acceptance_locks_tests(self):
         bindir = self.fake_bin(self.FAKE_ACCEPT)
-        _, d = self.t.parse_directive('好\n[派活]\n仓库: ~/x\n标题: t\n验收: 独立\n任务书:\n做')
+        _, d = legacy_marks.parse_directive(self.b, '好\n[派活]\n仓库: ~/x\n标题: t\n验收: 独立\n任务书:\n做')
         self.assertTrue(d['accept'])
         for v in ('<独立 / 不写>', '不要', '不是', '要独立验收就写 独立，不要就不写这行'):
-            self.assertFalse(self.t.parse_directive(f'好\n[派活]\n仓库: ~/x\n标题: t\n验收: {v}\n任务书:\n做')[1]['accept'], v)
+            self.assertFalse(legacy_marks.parse_directive(self.b, f'好\n[派活]\n仓库: ~/x\n标题: t\n验收: {v}\n任务书:\n做')[1]['accept'], v)
         n = self.new_task(accept=True)
         self.run_with(bindir, n)
         t = self.t.load(n)
@@ -1264,7 +1265,7 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.t.next_tier({'model': 'haiku', 'effort': 'low'}), {'model': 'sonnet', 'effort': 'medium'})
         self.assertEqual(pm('评审', 'x', '')['model'], '')                 # 角色模板的默认
         self.assertEqual(pm('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})
-        d = self.t.parse_directive("x\n[派活]\n仓库: ~/w\n标题: t\n模型: opus（主人指定）\n任务书:\nb\n")[1]
+        d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n模型: opus（主人指定）\n任务书:\nb\n")[1]
         self.assertEqual((d['model'], d['forced']), ('opus', True))
 
     FAKE_UP = ('prompt = sys.stdin.read()\n'
@@ -1384,9 +1385,9 @@ class TaskTest(unittest.TestCase):
         rs = self.t.roles()
         self.assertTrue({'产品', '需求', '开发', '排查', '评审', '杂活', '验收'} <= set(rs))
         self.assertIn('Edit', rs['评审']['deny']); self.assertFalse(rs['评审']['resume'])
-        d = self.t.parse_directive("x\n[派活]\n仓库: ~/w\n标题: t\n角色: 产品\n预算: 12（同类方案活一般 8 左右）\n任务书:\nb\n")[1]
+        d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n角色: 产品\n预算: 12（同类方案活一般 8 左右）\n任务书:\nb\n")[1]
         self.assertEqual((d['role'], d['budget']), ('产品', 12.0)); self.assertIn('8 左右', d['budget_why'])
-        d = self.t.parse_directive("x\n[派活]\n仓库: ~/w\n标题: t\n角色: 从下面的角色里选一个\n预算: 估这个活要多少\n任务书:\nb\n")[1]
+        d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n角色: 从下面的角色里选一个\n预算: 估这个活要多少\n任务书:\nb\n")[1]
         self.assertEqual((d['role'], d['budget']), ('', 0))
         t = self.t.load(self.new_task(role='产品'))                    # 角色带默认模型
         self.assertEqual((t['model'], t['effort']), ('sonnet', 'high'))
@@ -1396,7 +1397,8 @@ class TaskTest(unittest.TestCase):
         body = ('sys.stdin.read()\nopen("args", "a").write(json.dumps(sys.argv[1:]) + "\\n")\n' + self.HB + 'hb("done", "做完了")\n'
                 'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
                 'print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 50000}}}))\n'
-                'print(json.dumps({"type": "result", "result": "做完了\\n[交接]\\n入口在 app.py", "is_error": False, "total_cost_usd": 1,'
+                'ho("入口在 app.py")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1,'
                 ' "session_id": sid, "usage": {"input_tokens": 99, "cache_read_input_tokens": 999999}}))\n')
         bindir = self.fake_bin(body)
         self.t.T['sibling_warm_min'] = 55
@@ -1426,10 +1428,10 @@ class TaskTest(unittest.TestCase):
         self.assertIn('主线', self.b.team_view())
 
     def test_one_owner_per_thing_with_record(self):
-        notes = ('做完了\\n[交接]\\n现状：登录走 OAuth\\n入口 auth.py\\n待办：刷新令牌\\n决定：不用 cookie，因为要跨域\\n'
+        notes = ('现状：登录走 OAuth\\n入口 auth.py\\n待办：刷新令牌\\n决定：不用 cookie，因为要跨域\\n'
                  '约定：接口都返回 JSON\\n通知 支付：用户 ID 改成字符串了\\n坑：测试要先起 redis')
-        body = ('sys.stdin.read()\nsid = sys.argv[sys.argv.index("--session-id") + 1]\n' + self.HB + 'hb("done", "做完了")\n'
-                'print(json.dumps({"type": "result", "result": "' + notes + '", "is_error": False, "total_cost_usd": 1, "session_id": sid}))\n')
+        body = ('sys.stdin.read()\nsid = sys.argv[sys.argv.index("--session-id") + 1]\n' + self.HB + 'hb("done", "做完了")\nho("' + notes + '")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1, "session_id": sid}))\n')
         bindir = self.fake_bin(body)
         self.t.T['sibling_warm_min'] = 55
         self.addCleanup(self.t.T.__setitem__, 'sibling_warm_min', 0)
@@ -1516,9 +1518,9 @@ class TaskTest(unittest.TestCase):
         finally:
             self.b.tasks.launch = orig; self.b.RELAY_ON = True
         # 派活解析
-        _, d = self.t.parse_directive('好\n[派活]\n仓库: ~/x\n标题: t\n事情: 支付对账\n任务书:\n做')
+        _, d = legacy_marks.parse_directive(self.b, '好\n[派活]\n仓库: ~/x\n标题: t\n事情: 支付对账\n任务书:\n做')
         self.assertEqual(d['thing'], '支付对账')
-        _, d = self.t.parse_directive('好\n[派活]\n仓库: ~/x\n标题: t\n事情: <这活属于哪件事，不写就归到项目主线>\n任务书:\n做')
+        _, d = legacy_marks.parse_directive(self.b, '好\n[派活]\n仓库: ~/x\n标题: t\n事情: <这活属于哪件事，不写就归到项目主线>\n任务书:\n做')
         self.assertEqual(d['thing'], '')
 
     def test_state_edges(self):

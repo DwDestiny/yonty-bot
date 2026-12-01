@@ -1,4 +1,4 @@
-"""办事走命令（docs/plan-protocol.md 第 2 步第一段）：转交、任务指令、管任务的去留、撤方案、停工复工。
+"""办事走命令（docs/archive/plan-protocol.md 第 2 步第一段）：转交、任务指令、管任务的去留、撤方案、停工复工。
 命令经套接字交进这一轮的收件格，收尾时按字段办，不从文字里认；文字写的旧标记过渡期照办。
 
 Input:  test_team 的临时实例（team.strict 打开），假 Claude 在一轮里真的跑 tasks.py 命令（子进程、走套接字）
@@ -181,13 +181,24 @@ class Cmds(Harness):
         for j in self.b.sch.load_jobs() if hasattr(self.b.sch, 'load_jobs') else []: self.assertNotIn('OP:', json.dumps(j, ensure_ascii=False))
         self.assertNotIn('OP:', self.said())
 
-    def test_records_end_old_blocks_in_every_parser(self):
-        rec = self.b.team.rec_line({'op': 'stop', 'project': 'proj'})
-        self.assertNotIn('OP:', json.dumps(self.t.parse_directive(f'[派活]\n标题: a\n任务书:\n做\n{rec}')[1], ensure_ascii=False))
-        self.assertIn(rec, self.t.parse_directive(f'[派活]\n标题: a\n任务书:\n做\n{rec}')[0])
-        self.assertNotIn('OP:', self.b.tasks.dl.parse_marks(f'[投递 主控 节点]\n好了\n{rec}')[1][0][2])
-        self.assertNotIn('OP:', self.b.team.blocks(f'[交接]\n现状\n{rec}', '交接')[1][0][1])
-        self.assertNotIn('OP:', ''.join(b for _, b in self.b.split_taskcmds(f'[任务指令] proj#1 改\n{rec}') if _ is not None))
+    def test_instruct_budget_and_unlock_only_as_args(self):
+        """3.27：加预算、放开验收只认 --budget、--unlock-accept；写在正文里的退回，参数写成别的也退回。服务按参数写进指令。"""
+        c = lambda **r: self.b.rec_check(dict({'op': 'instruct', 'task': 'proj#1'}, **r))
+        self.assertIn('--budget', c(text='预算加到 50，接着做'))
+        self.assertIn('--unlock-accept', c(text='放开验收测试'))
+        self.assertIn('美元数字', c(text='接着做', budget='五十'))
+        self.assertFalse(c(text='接着做', budget='50', **{'unlock-accept': True}))
+        body = self.b.team.rec_body({'op': 'instruct', 'task': 'proj#1', 'text': '接着做', 'budget': '50', 'unlock-accept': True})
+        self.assertIn('预算加到 50', body); self.assertIn('放开验收', body)
+
+    def test_accept_result_only_from_structure(self):
+        """独立验收的结果按 --json-schema 交的结构认；文字里的 [验收命令] 不认，坏了只当说明。"""
+        a = self.t.accept_out
+        self.assertEqual(a({'result': 'x', 'structured_output': {'summary': '测了', 'command': ' sh t.sh '}}), ('测了', 'sh t.sh'))
+        self.assertEqual(a({'result': json.dumps({'summary': '测了', 'command': 'sh t.sh'})}), ('测了', 'sh t.sh'))
+        self.assertEqual(a({'result': '测了\n[验收命令] sh t.sh'}), ('测了\n[验收命令] sh t.sh', ''))
+        self.assertEqual(a({'result': '[1, 2]'}), ('[1, 2]', ''))
+        self.assertEqual(a(None), ('', ''))
 
     def test_rejected_command_still_uses_its_slot(self):
         """没收下的命令也占掉这一次：留下的空位不能给子代理用。"""
@@ -203,13 +214,6 @@ class Cmds(Harness):
         self.b.box_expect(tok, {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'python3 tasks.py instruct --help'}}]}})
         self.b.box_expect(tok, {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1', 'content': '用法'}]}})
         ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
-
-    def test_old_do_receipt_only_for_converted_marks(self):
-        tok = self.b.box_open('p2p:oc_p', None); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
-        self.b.box_expect(tok, bash("python3 tasks.py do <<'EOF'"))
-        ok, msg = self.b.box_put(os.getpid(), '这一行不是标记\n[不回]'); self.assertTrue(ok, msg); self.assertNotIn('下个版本不收', msg)
-        self.b.box_expect(tok, bash("python3 tasks.py do <<'EOF'"))
-        ok, msg = self.b.box_put(os.getpid(), '[停] proj'); self.assertTrue(ok, msg); self.assertIn('stop', msg); self.assertIn('下个版本不收', msg)
 
     # ---------- 主人没说话的那几轮：任务回报、项目经理的投递、主控转回来的 ----------
     def test_release_held_when_owner_silent(self):

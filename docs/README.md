@@ -29,7 +29,6 @@
 | 文档 | 一句话 |
 |---|---|
 | [architecture.md](architecture.md) | 分层、团队（一件事一个负责人）、消息路由、决策点、路线 |
-| [plan-protocol.md](plan-protocol.md) | 方案（未实现）：智能体和服务之间改用结构化调用 |
 | [boundary.md](boundary.md) | 人设、身份、私密资料，守则、权限和钩子三层防线 |
 | [cache.md](cache.md) | 缓存的原理、验证、排查和花费预期 |
 
@@ -46,6 +45,7 @@
 | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | 社区行为准则 |
 | [AGENTS.md](AGENTS.md) | 本目录的成员清单和维护规则（给智能体看） |
 | [archive/plan-2.0.md](archive/plan-2.0.md) | 2.0 方案归档（已实现）；原路径 `plan-2.0.md` 是跳转页 |
+| [archive/plan-protocol.md](archive/plan-protocol.md) | 结构化调用方案归档（3.23–3.27 已实现）；原路径 `plan-protocol.md` 是跳转页 |
 | [assets/README.md](assets/README.md) | 图片、示意图和源文件放哪里、大小限制、图注规矩 |
 
 ## 排障

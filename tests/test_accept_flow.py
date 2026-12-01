@@ -38,6 +38,9 @@ import unittest
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import legacy_marks  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
@@ -150,7 +153,7 @@ class Inst:
     def start(self):
         spec = importlib.util.spec_from_file_location('fcb_acc_' + uuid.uuid4().hex[:8], self.inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
-        self.b, self.t = b, b.tasks
+        self.b, self.t = legacy_marks.install(b), b.tasks
 
         def reply(ev, text, in_thread, key=None):
             self.n_out += 1; self.sent.append(('reply', ev.get('message_id'), text)); self.out_ids[text] = f'om_out{self.n_out}'
@@ -183,15 +186,14 @@ class Inst:
 
     # ---- 辅助 ----
     def do_marks(self, text, env):
-        """假模型按 3.21 的规矩办事：回复里从第一个标记行起的部分改用 tasks.py do 交，回复只留前面给人的话。
+        """假模型按命令办事：脚本里照老写法写的标记（[派活]、[转交] 这些）由 legacy_marks 翻成命令记录交进这一轮的收件格，回复只留给人的话。
         old_style=True 时照旧写在回复里（测老会话的退回）。"""
         box = self.b.BOXES.get(env.get('FCB_BOX'))
         if self.old_style or not box or not text: return text
-        lines = text.split('\n'); code = self.b.team.fenced(lines)
-        i = next((i for i, l in enumerate(lines) if i not in code and self.b.reply_marks(l)), None)
-        if i is None: return text
-        box['blocks'].append('\n'.join(lines[i:]).strip())
-        return '\n'.join(lines[:i]).strip()
+        head, recs = legacy_marks.translate(text, env.get('FCB_LAYER') == 'pm', self.b)
+        if not recs: return text
+        with self.b.BOX_LOCK: box['blocks'].extend(r for r in recs if r not in box['blocks'])
+        return head
 
     def ev(self, text, sender=OWNER, chat='oc_p', chat_type='p2p', channel='feishu'):
         return {'channel': channel, 'sender_id': sender, 'sender_type': 'user', 'chat_id': chat, 'chat_type': chat_type,

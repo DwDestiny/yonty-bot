@@ -1,4 +1,4 @@
-"""办事的标记块走 tasks.py do，回复原样发（3.21）：块拼在回复后面交给原来的管线，回复不会再被块吞掉。
+"""办事的命令交进这一轮的收件格，回复原样发（3.21 起）：记录拼在回复后面交给管线，回复不会被吞掉。3.27 起老写法（写进回复的标记、tasks.py do 交的块）一律不执行。
 
 Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
 Output: unittest 结果
@@ -8,20 +8,21 @@ import json, os, subprocess, sys, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_team as TT
+import legacy_marks
 
 DO = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': "python3 tasks.py do <<'EOF'\n[转交] proj\nEOF"}}]}}
 
 
 class DoTest(TT.Base):
     def turns(self, ctrl, pm=()):
-        """ctrl、pm：依次要回的 (回复, [用 tasks.py do 交的块])，用完回 [不回]。"""
+        """ctrl、pm：依次要回的 (回复, [交的块，照老写法写，翻成命令记录交进收件格])，用完回 [不回]。"""
         c, p = list(ctrl), list(pm)
         def respond(prompt, env, cmd):
             q = p if env.get('FCB_LAYER') == 'pm' else c
             text, blocks = q.pop(0) if q else ('[不回]', [])
             box = self.b.BOXES.get(env.get('FCB_BOX'))
             self.assertIsNotNone(box, '每一轮都有收件格')
-            box['blocks'].extend(blocks)
+            for x in blocks: box['blocks'].extend(legacy_marks.translate(x, env.get('FCB_LAYER') == 'pm', self.b)[1])
             return text
         self.e.respond = respond
 
@@ -50,16 +51,17 @@ class DoTest(TT.Base):
         self.e.old_style = True
         self.turns([('[转交] proj\n做\n\n好的', []), ('好的，转了', ['[转交] proj\n做'])])
         self.say('交给 proj')
-        self.assertTrue(any('标记块不再写进回复' in s['prompt'] for s in self.e.streams))
+        self.assertTrue(any('3.27 起写在回复里的标记一律不执行' in s['prompt'] for s in self.e.streams))
         self.assertEqual(len(self.handed()), 1); self.assertIn('好的，转了', self.said()); self.assertNotIn('[转交]', self.said())
 
-    def test_old_style_twice_still_runs(self):
-        """退回以后还写在回复里：照老路执行，不丢。"""
+    def test_old_style_twice_is_not_run_and_person_is_told(self):
+        """退回以后还写在回复里：不执行（3.27），标记和块不给人看，回复末尾写明没办，不让人以为转了。"""
         self.e.old_style = True
-        self.turns([('好的\n[转交] proj\n做', []), ('好的\n[转交] proj\n做', [])])
+        self.turns([('好的\n[转交] proj\n做 OLD-9', []), ('好的，转了\n[转交] proj\n做 OLD-9', [])])
         self.say('交给 proj')
-        self.assertEqual(len(self.handed()), 1)
-
+        self.assertEqual(self.handed(), [])
+        said = self.said()
+        self.assertIn('这些没办', said); self.assertNotIn('OLD-9', said); self.assertNotIn('[转交] proj', said.split('（')[0])
     def test_silent_reply_with_blocks(self):
         """回复是 [不回]：块照样执行，什么都不发。"""
         self.turns([('[不回]', ['[转交] proj\n做'])])
@@ -68,18 +70,22 @@ class DoTest(TT.Base):
         self.assertEqual(len(self.handed()), 1)
         self.assertEqual(len([s for s in self.e.sent if s[0] == 'reply']), n)
 
-    def test_blocks_survive_rerun_of_same_turn(self):
-        """收下的块落盘：这一轮没跑完（额度、重启）重跑同一个 idem 时还在，跑完就删。"""
-        tok = self.b.box_open('p2p:oc_p', 'om_rerun')
-        self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': "python3 tasks.py do <<'EOF'"}}]}})
-        self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok}); self.addCleanup(self.b.ungrant, os.getpid())
-        self.assertTrue(self.b.box_put(os.getpid(), '[转交] proj\n做')[0])
-        with self.b.BOX_LOCK: self.b.BOXES.pop(tok)   # 这一轮断了
-        f = Path(self.b._box_file('om_rerun')); self.assertTrue(f.exists())
-        self.e.respond = lambda p, env, cmd: '好'
+    def test_old_turn_marks_file_reloads_without_running(self):
+        """3.24–3.26 落盘的收件格（tasks.py do 交的文字块）：新代码重跑同一轮时不执行，这一轮开头告诉会话改用命令重交；改交了照办。"""
+        f = Path(self.b._box_file('om_rerun')); f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({'key': 'p2p:oc_p', 'blocks': ['[转交] proj\n做 OLD-RERUN'], 'quiet': False}, ensure_ascii=False))
+        seen = []
+        def respond(p, env, cmd):
+            seen.append(p)
+            box = self.b.BOXES.get(env.get('FCB_BOX'))
+            box['blocks'].append({'op': 'handoff', 'project': 'proj', 'text': '做 NEW-RERUN'})
+            return '好，转了'
+        self.e.respond = respond
         s = self.b.get_session('p2p:oc_p')
         out = self.b.run_claude('p2p:oc_p', s, 'x', True, True, 'oc_p', quiet=True, idem='om_rerun')
-        self.assertEqual(out, '好\n\n[转交] proj\n做'); self.assertFalse(f.exists())
+        self.assertIn('上次用 tasks.py do 交的这些块没执行', seen[0]); self.assertIn('OLD-RERUN', seen[0])
+        self.assertNotIn('OLD-RERUN', out); self.assertIn('NEW-RERUN', out); self.assertFalse(f.exists())
+        self.assertEqual(self.b.team.rec_of(out.split('\n')[-1])['op'], 'handoff')
 
 
     def test_pm_not_mine_with_words_goes_back(self):
@@ -98,8 +104,8 @@ if "[主控转交]" in prompt:
     say({"type": "result", "subtype": "success", "result": "[不回]", "session_id": "s-pm", "usage": {}}); sys.exit()
 if "--max-turns" in sys.argv and sys.argv[sys.argv.index("--max-turns") + 1] == "4":
     say({"type": "result", "subtype": "success", "result": "接着交代完了。", "session_id": "s-e2e", "usage": {}}); sys.exit()
-say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "cd x && python3 tasks.py do <<'EOF'"}}]}})
-r = subprocess.run([sys.executable, sys.argv[2], "do"], input="[转交] proj\\n做 E2E-7", capture_output=True, text=True)
+say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "cd x && python3 tasks.py handoff --project proj <<'EOF'"}}]}})
+r = subprocess.run([sys.executable, sys.argv[2], "handoff", "--project", "proj"], input="做 E2E-7", capture_output=True, text=True)
 say({"type": "user", "message": {"content": [{"type": "tool_result", "content": r.stdout + r.stderr}]}})
 if sys.argv[3] == "max":
     say({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "s-e2e"})
@@ -109,7 +115,7 @@ else:
 
 
 class RealStreamTest(TT.Base):
-    """真的读流、真的登记、子进程真的跑 tasks.py do 走套接字：一条主人私聊从收到消息到转交、回复。"""
+    """真的读流、真的登记、子进程真的跑 tasks.py handoff 走套接字：一条主人私聊从收到消息到转交、回复。"""
 
     def go(self, mode):
         srv = self.b.ident_start(); self.addCleanup(srv.close)
@@ -134,43 +140,19 @@ class RealStreamTest(TT.Base):
         self.assertIn('接着交代完了。', self.said())
 
 
-class BoxAuthTest(TT.Base):
-    """只收主会话自己用 Bash 跑的 tasks.py do：流里先看到它的调用，套接字才收一次。"""
+class OldDoTest(TT.Base):
+    """tasks.py do（3.21–3.26 交标记块的写法）3.27 起不收：回执写清每种块换成哪条命令，收件格里什么都没进。"""
 
-    def setUp(self):
-        super().setUp()
-        self.b.BOX_WAIT = 0.2
-        self.tok = self.b.box_open('p2p:oc_p', None)
-        self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': self.tok}); self.addCleanup(self.b.ungrant, os.getpid())
-
-    def blocks(self): return self.b.BOXES[self.tok]['blocks']
-
-    def test_needs_the_call_in_the_stream(self):
-        self.assertFalse(self.b.box_put(os.getpid(), '[转交] proj\n做')[0])     # 流里没有这次调用：后台进程、别的程序
-        self.b.box_expect(self.tok, dict(DO, parent_tool_use_id='toolu_sub'))     # 子代理的调用不算
-        self.assertFalse(self.b.box_put(os.getpid(), '[转交] proj\n做')[0])
-        self.b.box_expect(self.tok, DO)
-        self.assertTrue(self.b.box_put(os.getpid(), '[转交] proj\n做')[0])
-        self.assertFalse(self.b.box_put(os.getpid(), '[转交] proj\n再交一次')[0])   # 一次调用只收一次
-        self.assertEqual(self.blocks(), ['[转交] proj\n做'])
-
-    def test_rejects(self):
-        for _ in range(3): self.b.box_expect(self.tok, DO)
-        for text, why in [('[服务命令] diag', '服务命令'), ('只是一句话', '没有标记块'), ('', '空')]:
-            ok, msg = self.b.box_put(os.getpid(), text)
-            self.assertFalse(ok); self.assertIn(why, msg)
-        self.assertEqual(self.blocks(), [])
-        amb = self.b.box_open('amb:oc_g', None); self.b.box_expect(amb, DO)
-        self.b.grant(os.getpid(), {'key': 'amb:oc_g', 'box': amb})
-        self.assertIn('旁听', self.b.box_put(os.getpid(), '[转交] proj\n做')[1])
-
-    def test_cli_over_socket(self):
+    def test_do_refused_over_socket_with_the_command_to_use(self):
         srv = self.b.ident_start(); self.addCleanup(srv.close)
-        self.b.box_expect(self.tok, DO)
-        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'do'], input='[转交] proj\n带 `反引号` 和 $HOME',
+        tok = self.b.box_open('p2p:oc_p', None)
+        self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok}); self.addCleanup(self.b.ungrant, os.getpid())
+        self.b.box_expect(tok, DO)
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'do'], input='[转交] proj\n做\n[服务命令] diag',
                            capture_output=True, text=True, env=self.e.clean_env(), timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('收下了', r.stdout)
-        self.assertEqual(self.blocks(), ['[转交] proj\n带 `反引号` 和 $HOME'])   # 正文原样，不经 shell
+        self.assertNotIn('收下了', r.stdout)
+        for w in ('不收了', '[转交] 用 handoff', '[服务命令] 用 diag'): self.assertIn(w, r.stdout + r.stderr)
+        self.assertEqual(self.b.BOXES[tok]['blocks'], [])
 
 
 if __name__ == '__main__':
