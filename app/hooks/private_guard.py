@@ -62,7 +62,8 @@ for r in SCOPE_READ:
     text = re.sub(re.escape(r) + r"(?=/|\s|$|['\"])", "<范围内>", text)
 
 def block(msg):
-    sys.stderr.write("机器人红线：" + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。\n"); sys.exit(2)
+    sys.stderr.write("机器人红线：" + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 " + os.path.join(inst or ".", "tasks.py")
+                     + " grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n"); sys.exit(2)
 
 # 实例自己的运行态和主人私聊里收到的附件，一律按私密处理
 extra = [re.escape(os.path.join(inst, d)) for d in ("state", "logs", "inbox/private")] if inst else []

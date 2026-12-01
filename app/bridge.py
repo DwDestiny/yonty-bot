@@ -305,20 +305,20 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|act|mr|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 NOT_MINE = re.compile(r"^\s*\[不是我的\]", re.M)   # 项目经理退回这条消息：照旧写在回复第一行，服务按开头认
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 def _box_file(idem):
     return os.path.join(BOX_DIR, hashlib.sha1(idem.encode()).hexdigest()[:20] + ".json") if idem else None
 
-def box_open(key, idem, svc=False):
+def box_open(key, idem, svc=False, aud=""):
     """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。"""
     box_sweep()
     tok, f = uuid.uuid4().hex, _box_file(idem)
     old = load(f, {}).get("blocks") or [] if f else []
     d = load(f, {}) if f else {}
-    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet")), "svc": svc, "used": {}}
+    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud}
     return tok
 
 def box_sweep(now=None):
@@ -621,6 +621,53 @@ def use_handover(me, to):
     if not p or not to.strip().startswith("项目经理") or (to.split()[1:] and to.split()[1] != p): return ""
     return f"没送。命令行留言叫起来的那一轮，{p} 的项目经理派不了活、也不能给任务下指令。改用 {TASKS_CMD} handoff --project {p}，这段话从标准输入交。"
 
+def grant_now(pid, me, req):
+    """tasks.py grant：申请读权限，当场发给主人（#70）。聊天、项目经理那一轮占这次 Bash 的名额；任务按任务单元认。"""
+    req = {k: v for k, v in req.items() if k != "op"}
+    e = tasks.ops.check("grant", req)
+    if e: return {"err": e}
+    tok = box_of(pid) if pid else None
+    if tok:
+        with BOX_LOCK:
+            b = dict(BOXES.get(tok) or {})
+            ok = bool(b) and _use_slot(BOXES[tok])
+        if not ok: return {"err": "没收下：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
+        if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事。"}
+        if not me: return {"err": "认不出调用方。"}
+        pm = b["key"].split(":")[1] if b["key"].startswith("proj:") else ""
+        who = f"{pm} 的项目经理" if pm else "主控"
+        where = f"{b.get('aud') or '这个'}会话里的{who}" + ("" if b.get("aud") == f"{OWNER_NAME}私聊" else "（那里的人看得到它之后说的话）")
+        to = {"key": b["key"], "label": who, "sender": dict(me, key=b["key"]), "pm": pm}   # 叫醒按这一轮的会话键找回来
+    elif me and me.get("type") == "task":
+        t = tasks.load(int(me["task"]))
+        if not t or t["status"] != "running": return {"err": "任务不在跑。"}
+        rq = t.get("requester") or {}
+        where = f"任务 {tasks.ref(t)} 的收件箱（{rq.get('name') or '某人'}派的" + ("" if rq.get("owner") else "，不是你派的") + "）"
+        to = {"task": t["id"], "label": tasks.ref(t)}
+    else: return {"err": "认不出调用方：tasks.py grant 只在聊天、项目经理那一轮和任务里用；定时运行能读什么由建它的人定。"}
+    try: gid, text, receipt = grants.request(tasks._me(), me, req, to, where)
+    except ValueError as x: return {"err": str(x)}
+    ch, res = owner_post("feishu" if FEISHU_ON else "wecom", text, "grant-" + gid)   # 直接私聊主人：投递给主人的会截短、会进摘要，/approve 那一行就看不到了
+    if not ch or res is False:
+        grants.unsent(tasks._me(), gid)
+        return {"err": f"申请没发到{OWNER_NAME}的私聊（渠道没配好或发送失败），作废了，过一会儿再申请。"}
+    return {"ok": receipt}
+
+def grant_decide(gid, yes):
+    """主人 /approve gN、/reject gN：服务替它读（或不读），叫醒申请的那个会话或任务。"""
+    tk = tasks._me()
+    msg, x = grants.approve(tk, gid, yes)
+    if not x: return msg
+    to = x["to"]
+    if to.get("task"):
+        t = tasks.load(to["task"])
+        if t and t["status"] == "waiting": tasks.update(t["id"], status="approved")   # 停在提问等它：接着跑
+    else:
+        try: tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), f"项目经理 {to['pm']}" if to.get("pm") else "主控", "授权",
+                             f"{OWNER_NAME}{'批' if yes else '没批'}了读取申请 {gid}，" + ("内容放在你这个会话里了（这一轮或上一轮开头）。" if yes else "说明在这一轮或上一轮开头。"), None, False, {"via": "grant"}, trusted=True)
+        except ValueError as e: log.warning("grant wake %s: %s", gid, e)
+    return msg
+
 def send_now(me, req):
     """tasks.py send 当场送（任务、主控那一轮）：按来访进程认身份，不带主人身份；投给任务的按留言进收件箱。"""
     if not me: return {"err": "认不出调用方：命令行只在任务或聊天会话里用，环境变量不算数。"}
@@ -659,6 +706,7 @@ def ident_serve(conn):
         elif req.get("op") == "quiet":
             ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
+        elif req.get("op") == "grant": out = grant_now(pid, me, req)
         elif req.get("op") in ("diag", "cleanup"):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else box_now(pid, req["op"], req)
@@ -886,7 +934,10 @@ EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出�
 
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
     """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""
-    tok = None if key.startswith("amb:") else box_open(key, idem, bool(owner and private and not layer))   # 旁听只决定插不插话，不办事
+    tok = None if key.startswith("amb:") else box_open(key, idem, bool(owner and private and not layer),   # 旁听只决定插不插话，不办事
+                                                       f"{OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
+    g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
+    if g: prompt = g + prompt
     try:
         text = _run_claude(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, idem, tok)
         bad = reply_marks(text) if text and not key.startswith("amb:") else []
@@ -2271,7 +2322,7 @@ def _mod(name):
     m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
 
 devices, sch, acts, team = _mod("devices"), _mod("scheduler"), _mod("actions"), _mod("team")
-updates, dm, retro = _mod("updates"), _mod("decide"), _mod("retro")
+updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
 STRICT = TASKS_ON and TEAM["strict"]   # 3.0：主控是唯一跟主人说话的，项目里的活经项目经理按版本派（3.19 起一个版本一个负责人；老方案拆小并行）
@@ -3123,6 +3174,8 @@ def v2_command(ev, text, owner):
     if text == "/schedules": return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text)
     if m: return sch.command(tasks._me(), m.group(1), m.group(2), owner)
+    m = re.match(r"^/(approve|reject)\s+(g\d+)\s*$", text)
+    if m: return grant_decide(m.group(2), m.group(1) == "approve") if owner else "读权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "动作只有主人能批。"
     m = re.match(r"^/why\s+(\S+)$", text)

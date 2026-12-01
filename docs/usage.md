@@ -238,6 +238,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/task cancel 短名#N` | 你、派活人 | 取消，分支留着 |
 | `短名#N 内容` | 你、派活人 | 补充或回答 |
 | `/approve`、`/reject 短名#N` | 你 | 批不批同事的活 |
+| `/approve`、`/reject gN` | 你 | 批不批智能体读被拦资料的申请：批了服务替它读，内容交给申请的那个会话 |
 | `/why 短名#N` | 你 | 为什么排队或改投 |
 | `/stop [短名]`、`/resume [短名]` | 你 | 停工、复工 |
 | `/listen on｜off｜status` | 你（飞书群里 @ 它） | 旁听开关 |

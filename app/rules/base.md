@@ -54,6 +54,7 @@
 | 给人或别的会话留话 | `tasks.py send --to 目标 --kind 类别`，标准输入写要说的话 |
 | 删已合并任务的工作树和分支 | `tasks.py cleanup --task 短名#N`，结果在回执里 |
 | 诊断（只在{{OWNER}}私聊） | `tasks.py diag [--task 短名#N]`，结果在回执里 |
+| 读被拦的资料 | `tasks.py grant --read 绝对路径 --why 做什么用`：申请发给{{OWNER}}，批了服务替你读，内容在下一轮开头 |
 | 一次交好几条 | `tasks.py batch`，标准输入写 JSON 数组，每项 `{"op": "命令", 参数名: 值, "text": 标准输入}` |
 
 多行内容从标准输入交，用带引号的 `<<'EOF'`，反引号和 `$` 原样交过去：
