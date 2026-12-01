@@ -1,9 +1,10 @@
-"""PR #6 第四轮复审：答复会话请求的身份（第 1 项）、[服务命令] act 的幂等（第 3 项）、任务请求的答复先写收件箱（第 6 项）、设备钩子的长度上限（第 8 项）。
+"""PR #6 第四轮复审：答复会话请求的身份（第 1 项）、act 的幂等（第 3 项，3.27 起是 tasks.py act，原来的 [服务命令] act）、任务请求的答复先写收件箱（第 6 项）、设备钩子的长度上限（第 8 项）。
 Input: test_accept_flow.Inst 生成的临时实例
 Output: unittest 结果
 Pos: 每条在 734fe80 上都挂（写明“对照”的除外）；沙箱和发件箱在 test_review_round4_box.py
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -30,10 +31,31 @@ class Base(unittest.TestCase):
         f = self.e.inst / 'ran.txt'
         return f.read_text().count('RAN') if f.exists() else 0
 
+    def with_socket(self):
+        srv = self.b.ident_start(); self.addCleanup(srv.close); self.addCleanup(self.b.ungrant, os.getpid())
+        self.b.BOX_WAIT = 0.5; self.outs = []
+
+    def cmds(self, env, calls, recs=()):
+        """假模型在这一轮里真的跑 tasks.py 命令（走套接字，一次 Bash 里连着写）；recs 是交进收件格的记录。"""
+        tok = env.get('FCB_BOX')
+        self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+        self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': ' && '.join('python3 tasks.py ' + ' '.join(c) for c in calls)}}]}})
+        for c in calls:
+            r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *c], capture_output=True, text=True, env=self.e.clean_env(), timeout=60)
+            self.outs.append(r.stdout + r.stderr)
+        self.b.ungrant(os.getpid())
+        with self.b.BOX_LOCK: self.b.BOXES[tok]['blocks'].extend(recs)
+
 
 class AnswerIdentityTest(Base):
     """第 1 项：只有主人自己的私聊会话发的请求、又在同一个私聊里答复的，那一轮才带主人身份和私密。"""
-    EVIL = '[服务命令] act fix\n[服务命令] diag\n收到 OUT-1\n[派活]\n仓库: %s\n标题: 答复派的\n任务书:\n做 X\n'
+    def setUp(self):
+        super().setUp(); self.with_socket()
+
+    def evil(self, env):
+        """答复那一轮里请服务办事：跑动作、诊断，派活。"""
+        self.cmds(env, [['act', 'fix'], ['diag']], [{'op': 'dispatch', 'repo': str(self.e.repo), 'title': '答复派的', 'text': '做 X'}])
+        return '收到 OUT-1'
 
     def ask(self, key, pm=None, text='能不能改', kind='授权'):
         me = {'type': 'pm', 'project': pm, 'ref': pm, 'label': f'{pm} 的项目经理'} if pm else {'type': 'ctrl', 'ref': '主控', 'label': '主控'}
@@ -44,7 +66,7 @@ class AnswerIdentityTest(Base):
         return rec
 
     def go(self, key, pm=None, ev=None, text='可以 ANS-1'):
-        self.e.respond = lambda p, env, cmd: self.EVIL % self.e.repo if '回复了你的' in p else '好'
+        self.e.respond = lambda p, env, cmd: self.evil(env) if '回复了你的' in p else '好'
         rec = self.ask(key, pm)
         self.sent0 = len(self.e.sent)
         ev = self.e.ev(f"{self.dl.qid(rec['from'], rec['q'])} {text}", **(ev or {}))
@@ -57,8 +79,8 @@ class AnswerIdentityTest(Base):
 
     def denied(self, turn):
         self.assertEqual((turn['env']['FCB_OWNER'], turn['env']['FCB_PRIVATE']), ('0', '0'))
-        self.assertEqual(self.ran(), 0, '[服务命令] act 没执行')
-        self.assertFalse([s for s in self.e.streams if '[服务命令结果]' in s['prompt']], '[服务命令] diag 没执行')
+        self.assertEqual(self.ran(), 0, 'act 没按主人身份执行')
+        self.assertTrue(any('诊断只在' in o for o in self.outs), self.outs)
         new = [x for x in self.t.all_tasks() if x['title'] == '答复派的']
         self.assertTrue(all(x['status'] == 'pending' and not x['requester']['owner'] for x in new), '[派活] 不免批')
 
@@ -115,7 +137,7 @@ class AnswerIdentityTest(Base):
 
     def test_request_not_written_by_service_is_not_owner(self):
         """请求本身的签名对不上（手写的、服务重启前写的）：分不清是不是主人私聊会话发的，答复照送，不带主人身份。"""
-        self.e.respond = lambda p, env, cmd: self.EVIL % self.e.repo if '回复了你的' in p else '好'
+        self.e.respond = lambda p, env, cmd: self.evil(env) if '回复了你的' in p else '好'
         rec = self.ask('p2p:oc_p')
         self.dl.update(self.tk, rec['id'], **{'from': dict(rec['from'], label='改过')})
         self.b.dispatch(self.e.ev(f"主控.q{rec['q']} 可以 ANS-1")); self.e.drain(); self.tickd()
@@ -128,12 +150,15 @@ class AnswerIdentityTest(Base):
         def stream(cmd, prompt, env, on_extra=None):
             if '回复了你的' in prompt: calls.append((env['FCB_OWNER'], env['FCB_PRIVATE']))
             if len(calls) == 1 and '回复了你的' in prompt: return {'is_error': True, 'result': 'API Error: 529', 'session_id': 's', 'usage': {}}, 'API Error: 529', 0, ''
-            return {'result': '[服务命令] act fix\nOUT-2', 'session_id': 's', 'usage': {}}, '[服务命令] act fix\nOUT-2', 0, ''
+            self.cmds(env, [['act', 'fix']])   # 同事会话那一轮跑动作：照命令行的规矩，不按主人身份
+            return {'result': 'OUT-2', 'session_id': 's', 'usage': {}}, 'OUT-2', 0, ''
+        self.with_socket()
         rec = self.ask('p2p:oc_mate')
         self.b.stream_claude = stream
         self.b.answer(self.e.ev('可以'), rec['id']); self.e.drain()
         for _ in range(3): self.tickd()
         self.assertEqual(calls, [('0', '0'), ('0', '0')]); self.assertEqual(self.ran(), 0)
+        self.assertTrue(self.outs and all('已提交审批' in o for o in self.outs), self.outs)   # 同事那边的动作走审批，不当场跑
         self.assertIn('OUT-2', self.e.out())
 
     def test_restart_does_not_leak_private_session_into_group(self):
@@ -199,68 +224,63 @@ class TaskAnswerTest(Base):
 
 
 class ServiceActOnceTest(Base):
-    """第 3 项：[服务命令] act 按这一轮的幂等键只执行一次，结果不丢。"""
+    """第 3 项：主人私聊那一轮的 tasks.py act 按这一轮的幂等键只执行一次，结果在回执里，不丢。"""
+
+    def setUp(self):
+        super().setUp(); self.with_socket()
+
+    def acting(self, n=1, reply='好'):
+        def respond(p, env, cmd):
+            self.cmds(env, [['act', 'fix', '--n', '3']] * n)
+            return reply
+        return respond
 
     def test_redelivery_does_not_run_again(self):
         t = self.e.task(owner=True, status='waiting')
-        seen = []
-
-        def respond(p, env, cmd):
-            if '[服务命令结果]' in p: seen.append(p); return '好了'
-            return '[服务命令] act fix --n 3'
-        self.e.respond = respond
+        self.e.respond = self.acting()
         self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主控', '问题', 'Q-1')
         orig = self.b.task_say
         self.b.task_say = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('标已送之前出错')); self.tickd()
         self.b.task_say = orig; self.tickd()
-        self.assertEqual(len(seen), 2, '重送的那一轮照样拿到结果')
+        self.assertEqual(len(self.outs), 2, '重送的那一轮照样拿到结果')
         self.assertEqual(self.ran(), 1, '只执行一次')
-        self.assertTrue(all('FIXED-1' in p for p in seen), seen)
+        self.assertTrue(all('FIXED-1' in o for o in self.outs), self.outs)
 
     def test_two_acts_in_one_turn_both_run(self):
-        """对照：同一轮里真写了两次同样的命令，是两次。"""
-        self.e.respond = lambda p, env, cmd: '好' if '[服务命令结果]' in p else '[服务命令] act fix\n[服务命令] act fix'
+        """对照：同一轮里真跑了两次同样的命令，是两次。"""
+        self.e.respond = self.acting(2)
         self.b.dispatch(self.e.ev('跑两次')); self.e.drain()
         self.assertEqual(self.ran(), 2)
         self.b.dispatch(self.e.ev('再跑')); self.e.drain()
         self.assertEqual(self.ran(), 4, '新的一条消息照样跑')
 
-    def timeout_in_followup(self):
+    def test_failed_turn_retry_does_not_rerun_but_finished_turn_does(self):
+        """act 跑了、这一轮没跑完（超时）：同一个会话半小时内再要，拿上次的结果不重跑；这一轮跑完了（结果交代过）再要，就是新的一次。"""
+        real = self.b.stream_claude
         def stream(cmd, prompt, env, on_extra=None):
-            if '[服务命令结果]' in prompt: raise subprocess.TimeoutExpired(cmd, 1)
-            return {'result': '先跑\n[服务命令] act fix', 'session_id': 's', 'usage': {}}, '先跑\n[服务命令] act fix', 0, ''
+            self.cmds(env, [['act', 'fix', '--n', '3']]); raise subprocess.TimeoutExpired(cmd, 1)
         self.b.stream_claude = stream
-
-    def test_private_timeout_keeps_result_and_retry_does_not_rerun(self):
-        orig = self.b.stream_claude
-        self.timeout_in_followup()
         self.b.dispatch(self.e.ev('修一下')); self.e.drain()
+        self.b.stream_claude = real
         self.assertEqual(self.ran(), 1)
-        self.assertIn('FIXED-1', self.e.out(), '执行过的结果不丢')
-        self.b.stream_claude = orig
-        self.e.respond = lambda p, env, cmd: '看到结果了' if '[服务命令结果]' in p else '[服务命令] act fix'
+        self.e.respond = self.acting(1, '看到结果了')
         self.b.dispatch(self.e.ev('刚才超时了，再来')); self.e.drain()
-        self.assertEqual(self.ran(), 1, '上次执行过、没能接着回的，重试不再跑')
-        back = [s['prompt'] for s in self.e.streams if '[服务命令结果]' in s['prompt']]
-        self.assertIn('FIXED-1', back[-1])
+        self.assertEqual(self.ran(), 1, '上次执行过、这一轮没跑完的，重试不再跑')
+        self.assertIn('FIXED-1', self.outs[-1]); self.assertIn('已经执行过', self.outs[-1])
         self.b.dispatch(self.e.ev('再跑一次')); self.e.drain()
         self.assertEqual(self.ran(), 2, '结果交代过以后再要，就是新的一次')
 
     def test_crash_while_running_is_not_rerun(self):
-        ev = self.e.ev('修一下')
         orig = self.b.acts.execute
-        self.e.respond = lambda p, env, cmd: '好' if '[服务命令结果]' in p else '[服务命令] act fix'
 
         class Crash(BaseException): pass
         def boom(*a): orig(*a); raise Crash('服务停了')
         self.b.acts.execute = boom
-        try: self.b.handle(ev)
-        except Crash: pass
+        with self.assertRaises(Crash): self.b.service_once('act fix', 'p2p:oc_p', 'om_same', {})
         self.b.acts.execute = orig
         self.assertEqual(self.ran(), 1)
-        self.b.handle(ev); self.e.drain()
+        self.assertIn('没有重跑', self.b.service_once('act fix', 'p2p:oc_p', 'om_same', {}))
         self.assertEqual(self.ran(), 1, '执行到一半服务停了，不知道成没成：不重跑，说清楚')
-        self.assertIn('没有重跑', [s['prompt'] for s in self.e.streams if '[服务命令结果]' in s['prompt']][-1])
 
 
 class DeviceLengthTest(Base):

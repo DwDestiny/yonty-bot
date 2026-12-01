@@ -212,8 +212,8 @@ class Lead(TT.Base):
         self.assertIn(n, r); self.assertNotIn('发版', self.plan()['items'])
 
     def test_release_needs_the_line_and_the_owner(self):
-        """负责人只认“发版:”那一行（3.19.7）。任务回报那一轮主人没说过话：带这一行的、明说发版的不转，项目经理收到提醒；只提到发版说明、
-        打标签功能、说先不要发的照转。主人说过话的那一轮：明说发版却没写这一行的退回让补，补上了照转。主控、项目经理转的不标主人本人。"""
+        """负责人只认“发版:”那一行（3.19.7），命令交来的只看 --release 字段（3.24）。任务回报那一轮主人没说过话：带 --release 的不转，项目经理收到提醒；
+        正文里提到发版、打标签的照转（负责人不凭正文发版）。主人说过话的那一轮：带 --release 的照转。主控、项目经理转的不标主人本人。"""
         self.assertEqual(self.pm("[方案] 修\n版本: 2.2.0\n任务:\n- 主 | src |\n- 评审 | | 主\n[/方案]\n" + block(self.e.repo, '主', 'src', plan='修')), '')
         self.e.tick(); lead = self.by('主'); n = self.t.ref(lead)
         self.t.update(lead['id'], status='done'); self.t.event(lead['id'], 'done', '结论：PASS\n合并请求 https://example.com/pr/1')
@@ -225,12 +225,11 @@ class Lead(TT.Base):
                          f'[任务指令] {n} 合并以后打 v2.2.0 标签、发 Release\n原因: 下一步\n[/任务指令]\n'
                          f'[任务指令] {n} 补 2.2.0 的发版说明，客户列表打标签的弹窗溢出也修了；先不要打 v2.2.0 标签和发 Release\n原因: 没做全\n[/任务指令]\n'])
         self.e.tick(); self.flush()
-        self.assertNotIn('规矩走完', box()); self.assertNotIn('合并以后打', box()); self.assertIn('补 2.2.0 的发版说明', box())
+        self.assertNotIn('规矩走完', box()); self.assertIn('合并以后打', box()); self.assertIn('补 2.2.0 的发版说明', box())
+        self.assertNotIn('发版:', box(), '正文里提发版不算授权：收件箱里没有发版那一行')
         self.assertTrue(any('要发版' in str(e) and '没转' in str(e) for e in self.t.events(lead['id'])))
-        r = self.pm(f'[任务指令] {n} 主人点过头了：打 v2.2.0 标签、发 Release\n原因: 下一步\n[/任务指令]\n',
-                    f'[任务指令] {n} 主人点过头了\n发版: 打 v2.2.0 标签、发 Release\n原因: 下一步\n[/任务指令]\n')
-        self.assertIn('发版: 发到哪一步', r)
-        self.assertEqual(box().count('打 v2.2.0 标签、发 Release'), 1); self.assertIn('发版: 打 v2.2.0', box())
+        self.pm(f'[任务指令] {n} 主人点过头了\n发版: 打 v2.2.0 标签、发 Release\n原因: 下一步\n[/任务指令]\n')
+        self.assertIn('发版: 打 v2.2.0', box())
         self.assertIn(self.t.load(lead['id'])['status'], ('approved', 'running'))
         self.assertNotIn('本人', self.t.format_inbox(self.t.inbox_items(lead['id'])))
 

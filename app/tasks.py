@@ -869,27 +869,10 @@ def thing_busy(t):
                                            "还要它接着干就回答它的问题；不要了就取消。")
     return busy
 
-# 结论里不算失败的说法：“0 失败”“失败 0 个”“没有失败”；“修好了之前失败的测试”“原来失败的现在过了”说的是修好的东西
-ZERO_FAIL = re.compile(r"(?:0|零|无|没有|没)\s*(?:个|项|条|处)?\s*(?:失败|FAIL\w*)|(?:失败|FAIL\w*)\s*[:：=]?\s*(?:0|零)(?!\d)\s*(?:个|项|条|处)?", re.I)
-_GAP = r"[^，。；,;仍还剩没未不有]*?"   # “修复后仍有 2 个失败”“修好 2 个剩 1 个失败”不算修好的
-FIXED_FAIL = re.compile(rf"(?:(?:修好|修复|修掉|修了|解决|改好|处理掉|搞定)了?|之前|原来|原先|以前|先前|此前|上次){_GAP}(?:失败|FAIL\w*)(?![^，。；,;]*[仍还没未不])", re.I)
-
-def handback_verdict(text, readonly=False):
-    """交回内容自己写了结局的，按它结束，不留在等回复：写了“按失败交回”或结论是失败、卡住 → failed；结论是通过、完成 → done。
-    没写结论返回 None。"""
-    if re.search(r"(?<![不别没])按失败交回", text or ""): return "failed"
-    if re.search(r"^[\s*#>]*结果\s*\**\s*[:：][\s*]*BLOCKED", text or "", re.M): return "failed"
-    m = re.search(r"^[\s*#>]*结论\s*\**\s*[:：]\s*(.+)$", text or "", re.M)
-    if not m: return None
-    line = ZERO_FAIL.sub("", m.group(1))
-    line = FIXED_FAIL.sub("", line)
-    if re.search(r"BLOCKED|做不了|卡住|放弃", line, re.I): return "failed"
-    if readonly: return "done"   # 评审的“不通过”是评审结果，评审这件活本身做完了
-    return "failed" if re.search(r"FAIL|失败|没过|未通过|不通过", line, re.I) else "done"
-
-# ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/plan-protocol.md 第 1 步） ----------
+# ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
 HB_VERDICT = {"done": "done", "blocked": "failed", "failed": "failed", "question": "ask"}
+
 HB_HEAD = {"blocked": "结论：BLOCKED（任务交回：卡住了）", "failed": "结论：FAIL（任务交回：做不成）"}
 
 def task_op(t, name, req):
@@ -947,6 +930,27 @@ def handback_text(rec, text):
     return "\n\n".join(x for x in (HB_HEAD.get(rec["verdict"], ""), body, ("证据：" + "、".join(ev)) if ev else "") if x)
 
 def _flat(s): return re.sub(r"\s+", "", s or "")
+
+OLD_TASK = re.compile(r"^[\s*#>]*(?:\[(提问|交接|投递)(?:\s[^\]]*)?\]|(结论)\s*\**\s*[:：])", re.M)
+
+def old_marks(tid, text, handed):
+    """任务回复里还写着的老写法（3.24 以前教的 [提问]、[交接]、[投递]、结论:）：3.27 起不执行。用命令交过同一样的不算。返回名字列表。"""
+    try:
+        with open(os.path.join(tdir(tid), "handback.json"), encoding="utf-8") as f: hb = json.load(f)
+        hb = hb if isinstance(hb, dict) and str(hb.get("turn")) == str((load(tid) or {}).get("turn")) else None
+    except (OSError, ValueError): hb = None
+    out = []
+    for m in OLD_TASK.finditer(text or ""):
+        w = m.group(1) or m.group(2)
+        if (w in ("结论", "提问") and hb) or (w == "交接" and handed) or w in out: continue
+        out.append(w)
+    return out
+
+def old_nudge(olds):
+    how = {"提问": f"要项目经理答的事：{ops.usage('ask', TASKS_CMD)}", "交接": f"交接：{ops.usage('handover', TASKS_CMD)}",
+           "投递": f"给人发消息：{ops.usage('send', TASKS_CMD)}", "结论": f"结局：{ops.usage('handback', TASKS_CMD)}"}
+    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（用 Bash 跑）：\n"
+            + "\n".join("- " + how[w] for w in olds) + "\n交完再写一句总结结束这一轮。")
 
 def hb_nudge():
     return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：{ops.usage('handback', TASKS_CMD)}\n"
@@ -1059,12 +1063,6 @@ def compact_task(tid):
     finally:   # 成没成都记一次：这个闲置期不再试
         update(tid, compacting=0, compacted=time.time())
 
-def split_handoff(text):
-    """把回复末尾的 [交接] 段收走（存进团队笔记），剩下的给派活人看。"""
-    m = re.search(r"^\s*\[交接\]\s*$", text, re.M) or re.search(r"^\s*\[交接\]", text, re.M)
-    if not m: return text, ""
-    return text[:m.start()].rstrip(), re.sub(r"^\s*\[交接\]\s*", "", text[m.start():]).strip()
-
 def cpu_ns(t):
     """任务单元累计用了多少 CPU（纳秒）。长时间编译、跑测试时工具调用不更新，但 CPU 在涨，不算卡住。"""
     if not t.get("unit"): return None
@@ -1094,68 +1092,6 @@ def check_repo(path):
         return None, "不是 git 仓库（长任务要在独立分支上干）"
     return os.path.realpath(r.stdout.strip()), None
 
-def parse_directive(text):
-    """从回复里拆出 [派活] 块。返回 (去掉块的回复, {"repo","title","brief"} 或 None)。"""
-    head, ds = parse_directives(text)
-    return (head, ds[0]) if ds else (text, None)
-
-DISPATCH_END = re.compile(r"^\u2063OP:|^\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|/?方案|停|继续|不是我的|不回)(?:\s[^\]]*)?\]")
-
-SWALLOWED = re.compile(r"^\s*\[(?:任务指令|处置|改验证|取消任务|改依赖|挂起)\]\s*[^\s#:：]+#\d+|^\s*\[撤方案\]\s*\S+")   # 没写 [/派活] 时，后面的标记会被当成任务书的字
-
-def parse_directives(text):
-    """一条回复里的全部 [派活] 块。每块到下一个标记行或 [/派活] 为止。返回 (去掉块的回复, [字段 dict])。"""
-    keep, raw, cur, ended = [], [], None, set()
-    for l in (text or "").split("\n"):
-        if re.match(r"^\s*\[派活\]\s*$", l): cur = []; raw.append(cur); continue
-        if cur is not None and DISPATCH_END.match(l):
-            if re.match(r"^\s*\[/派活\]\s*$", l): ended.add(len(raw) - 1); cur = None; continue
-            cur = None
-        (cur if cur is not None else keep).append(l)
-    if not raw: return text, []
-    fence = re.compile(r"^\s*(`{3,}|~{3,})\w*\s*$")
-    hl = "\n".join(keep).rstrip().splitlines()
-    if sum(bool(fence.match(l)) for l in hl) % 2:   # 围栏把派活块包起来的：剩下的单个围栏去掉
-        for i in range(len(hl) - 1, -1, -1):
-            if fence.match(hl[i]): hl.pop(i); break
-    while hl and fence.match(hl[-1]) and len(hl) > 1 and fence.match(hl[-2]): hl.pop(); hl.pop()
-    return "\n".join(hl).rstrip(), [dict(_directive("\n".join(b)), swallowed="" if i in ended else next((m.group(0).strip() for l in b for m in [SWALLOWED.match(l)] if m), "")) for i, b in enumerate(raw)]
-
-def _directive(block):
-    block = "\n" + block
-    fence = re.compile(r"^\s*(`{3,}|~{3,})\w*\s*$")   # 守则里的格式写在代码块里，Claude 常把围栏一起抄出来
-    block = "\n".join(l for l in block.splitlines() if not fence.match(l))
-    bm = re.search(r"^\s*任务书\s*[:：]\s*", block, re.M)
-    fields = block[:bm.start()] if bm else block   # 字段只认任务书之前的，任务书正文里的“模型:”不算
-    def field(name):
-        mm = re.search(r"^\s*" + name + r"\s*[:：]\s*(.*)$", fields, re.M)
-        return mm.group(1).strip() if mm else ""
-    brief = block[bm.end():].strip() if bm else ""
-    def pick(v, ok):   # 正好写了一个合法值才算；照抄“haiku / sonnet / opus”这种就当没写
-        hit = {w for w in re.split(r"[\s,，/（()）]+", v.lower()) if w in ok}
-        return hit.pop() if len(hit) == 1 else ""
-    target = field("目标分支").split()[0] if field("目标分支") else ""
-    if not re.fullmatch(r"[\w./-]{1,100}", target) or ".." in target: target = ""
-    verify = field("验证")
-    if verify in ("无", "没有", "不用", "-", "—") or verify.startswith("<") or "命令，" in verify: verify = ""   # 没写或照抄了模板
-    ex = field("执行")
-    ex = "cloud" if ("云" in ex and "本机" not in ex) else ""
-    rv = field("角色")
-    hit = [n for n in roles() if n in rv]
-    role = hit[0] if len(hit) == 1 else ""   # 照抄“产品 / 开发 / …”这种就当没写
-    av = field("验收")
-    accept = av.strip() == "独立"   # 只认正好写“独立”；照抄模板、“不要”“不是”都算没写
-    bv = field("预算")
-    bm2 = re.match(r"\s*(\d+(?:\.\d+)?)\s*[（(,，:：]?\s*(.*?)[）)]?\s*$", bv)
-    budget = float(bm2.group(1)) if bm2 and float(bm2.group(1)) > 0 else 0
-    lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v) if x.strip() and x.strip() not in ("无", "没有", "-")]
-    return {"plan": field("方案"), "files": [x for v in lst(field("文件")) for x in v.split()], "deps": lst(field("依赖")), "deps_raw": field("依赖"), "draft": "看方向" in field("交付"), "closing": field("收口") == "是", "review_ok": "主人同意" in field("再审"),
-            "repo": field("仓库"), "title": field("标题")[:80] or "未命名任务", "brief": brief,
-                  "agent": agents.ALIAS.get(field("智能体").lower(), ""), "model": pick(field("模型"), MODELS), "forced": "主人指定" in field("模型"), "effort": pick(field("思考"), EFFORTS), "target": target,
-                  "mem_est": res.parse_mem(field("资源"))[0], "mem_why": res.parse_mem(field("资源"))[1], "release": field("放行")[:40],
-                  "verify": verify, "verify_said": bool(field("验证")), "exec": ex, "role": role, "budget": budget, "thing": thing_name(field("事情")), "accept": accept, "craft": craft_of(field("画面")),
-                  "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}
-
 def directive_of(r):
     """命令交来的派活（tasks.py dispatch，3.25）：字段全按参数，不从文字里认，跟 _directive 出一样的 dict。"""
     lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and x.strip() not in ("无", "没有", "-")]
@@ -1172,7 +1108,7 @@ def directive_of(r):
             "release": "立即" if r.get("now") else "", "verify": "" if verify in ("无", "没有", "不用", "-", "—") else verify, "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in roles() else "",
             "budget": budget, "thing": thing_name(r.get("thing") or ""), "accept": bool(r.get("accept")), "craft": craft_of(r.get("craft") or ""),
-            "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else ""), "swallowed": ""}
+            "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}
 
 def model_label(t):
     """给人看的模型说明，没指定就是默认。"""
@@ -1842,7 +1778,7 @@ def run_accept(tid):
     prompt = (f"[验收 {ref(t)}] {t['title']}\n仓库：{t['repo']}。你在它的工作树 {wt} 里，分支 {t['branch']}（基于 {t.get('base')}）。\n"
               + (f"派活时定的验证命令：{t['verify']}。\n" if t.get("verify") else "")
               + f"\n你的角色：{r['name']}。\n{r['body']}\n\n任务书：\n{t['brief']}")
-    cmd = session_cmd(a) + ["--output-format", "stream-json", "--verbose", "--session-id", sid,
+    cmd = session_cmd(a) + ["--output-format", "stream-json", "--verbose", "--session-id", sid, "--json-schema", ACCEPT_SCHEMA,
                             "--max-budget-usd", f"{max(0.5, (t.get('budget') or T['budget_default']) * 0.3):.2f}"]
     o = t["origin"]
     env = hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel", "feishu"), tid)
@@ -1872,9 +1808,7 @@ def run_accept(tid):
     rng = (t["accept_from"], head)
     added = [l for l in git(wt, "diff", "--name-only", "--diff-filter=A", *rng).stdout.splitlines() if l.strip()]   # 只锁新增的测试文件
     other = [l for l in git(wt, "diff", "--name-only", "--diff-filter=a", *rng).stdout.splitlines() if l.strip()]
-    text = (final or {}).get("result") or ""
-    m = re.search(r"^\s*\[验收命令\]\s*(.+)$", text, re.M)
-    acmd = m.group(1).strip() if m else ""
+    text, acmd = accept_out(final)
     if not added or not final or final.get("is_error"):
         git(wt, "reset", "--hard", "-q", t["accept_from"]); git(wt, "clean", "-fdq")   # 半截的验收不留在分支上
         return give_up("验收没写出新的测试文件" if final else "验收会话异常退出")
@@ -1891,6 +1825,19 @@ def run_accept(tid):
                            f"觉得测试本身写错了，用 tasks.py ask 说明哪条、为什么，等{OWNER_NAME}或主控回“放开验收测试”。\n"
                            f"验收的说明：\n{cut(text.strip(), 1500, True)}\n")
     update(tid, **kv)
+
+ACCEPT_SCHEMA = json.dumps({"type": "object", "properties": {"summary": {"type": "string", "description": "写给负责人：测了哪些、对接口做了哪些假设"},
+                                                         "command": {"type": "string", "description": "跑这些新测试的命令（在工作树里跑）"}},
+                           "required": ["summary"]}, ensure_ascii=False)   # 验收会话的结果按结构交（3.27），验收命令不从文字里认
+
+def accept_out(final):
+    """验收会话的结果：(给负责人的说明, 验收命令)。结构化结果坏了就只当说明，不认命令。"""
+    so = (final or {}).get("structured_output")
+    if not isinstance(so, dict):
+        try: so = json.loads((final or {}).get("result") or "")
+        except ValueError: so = None
+    if not isinstance(so, dict): return (final or {}).get("result") or "", ""
+    return str(so.get("summary") or ""), str(so.get("command") or "").strip()
 
 def accept_note(t):
     if not t.get("accept"): return ""
@@ -2072,7 +2019,7 @@ def run(tid):
                 last = next((e["text"] for e in reversed(events(tid)) if e["kind"] == "done"), "")
                 prompt, resume = escalate(tid, why, "", last) + "\n\n" + prompt, False
                 update(tid, bump=None, redone=0)
-        late, hb_asked = 0, False
+        late, hb_asked, old_asked = 0, False, False
         while True:
             t = load(tid)
             ag = agent_of(t)
@@ -2103,11 +2050,7 @@ def run(tid):
                         if obj.get("parent_tool_use_id") is None and (obj.get("message") or {}).get("usage"):
                             last_u = obj["message"]["usage"]   # 最后一次调用的输入 = 现在的上下文大小（result 里的 usage 是整轮累计）
                         for b in (obj.get("message") or {}).get("content") or []:
-                            if b.get("type") == "text" and obj.get("parent_tool_use_id") is None:
-                                for l in b.get("text", "").splitlines():
-                                    m = re.match(r"\s*\[进展\]\s*(.+)", l)
-                                    if m: event(tid, "progress", m.group(1).strip())
-                            elif b.get("type") == "tool_use":
+                            if b.get("type") == "tool_use":
                                 tools_n += 1
                                 kv = {"tools": tools_n, "last_tool": b.get("name"), "last_tool_at": time.time()}
                                 if b.get("name") == "TodoWrite":
@@ -2146,13 +2089,8 @@ def run(tid):
                 if total > prev: spend_add(tid, total - prev); update(tid, _touch=False, cost=round(total, 3))
                 quota_park(tid); return
             text = final.get("result") or ""
-            text = "\n".join(l for l in text.splitlines() if not re.match(r"\s*\[进展\]", l)).strip()
-            text, notes = split_handoff(text)
-            notes = handover_take(tid) or notes   # 命令交的交接（3.25）优先；老会话照旧写在回复末尾的照收
+            notes = handover_take(tid)   # 交接只认命令交的（3.27）
             inbox_acks(tid, text)
-            text, marks = dl.parse_marks(text)
-            for to, kind, body, need in marks:   # 跟进展、提问一样由服务从输出里解析，交给 bridge 按任务记录的身份投（marks_drain）
-                _append(tid, "marks.jsonl", {"to": to, "kind": kind, "text": body, "reply": need})
             pk = own_peak(load(tid).get("unit"))
             if pk > (load(tid).get("mem_peak") or 0): update(tid, mem_peak=pk)
             u = last_u or ((final.get("usage") or {}).get("iterations") or [{}])[-1]
@@ -2171,6 +2109,15 @@ def run(tid):
             if "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
                 update(tid, status="waiting", checkpoint=True); event(tid, "question", checkpoint_text(load(tid), cost, text))
                 return
+            olds = old_marks(tid, text, notes)
+            if olds and not old_asked:   # 老写法（3.24 以前教的）：不执行，退回一次让它改用命令重交
+                old_asked, prompt, resume = True, old_nudge(olds), True
+                hb_asked = hb_asked or bool({"结论", "提问"} & set(olds))   # 退回里已经说了交回，不再另退一次
+                decide("回执退回", task=tid, why="任务回复里写了老写法：" + "、".join(olds))
+                continue
+            if olds:
+                decide("老写法没执行", task=tid, why="退回一次还写着：" + "、".join(olds))
+                text += f"\n\n（任务回复里写了 {'、'.join(olds)} 这类老写法，3.27 起不执行，退回一次还是没改用命令。）"
             hb = handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
             if hb: text = handback_text(hb, text)
             if cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
@@ -2188,14 +2135,9 @@ def run(tid):
             if rc: note += "\n\n" + rc
             if (load(tid) or {}).get("status") == "cancelled": return   # 跑完这一轮之前被取消了
             cur = load(tid)
-            if hb:   # 按字段算，不再从文字里认
-                verdict = HB_VERDICT[hb["verdict"]]
-            else:   # 旧写法（过渡期照认）：从最后一条回复里认“结论:”“[提问]”
-                verdict = handback_verdict(text, "Edit" in (roles().get(cur.get("role") or "", {}).get("deny") or []))
-                if verdict is None and re.search(r"^\s*\[提问\]", text, re.M):
-                    verdict, text = "ask", re.sub(r"^\s*\[提问\]\s*", "", text, flags=re.M).strip()
-                if verdict: decide("旧写法交回", task=tid, why=verdict)
-                elif not final.get("is_error") and not ag.boxed and not cur.get("verify"):   # 没结论、也没有验证命令兜底：退回一次让它交
+            verdict = HB_VERDICT[hb["verdict"]] if hb else None   # 只按命令交的字段算，不从文字里认（3.27）
+            if not hb:
+                if not final.get("is_error") and not ag.boxed and not cur.get("verify"):   # 没交回、也没有验证命令兜底：退回一次让它交
                     if not hb_asked:
                         hb_asked, prompt, resume = True, hb_nudge(), True
                         continue

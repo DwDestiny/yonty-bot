@@ -23,6 +23,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+
+import legacy_marks
 import uuid
 from pathlib import Path
 
@@ -107,7 +109,7 @@ class Env:
         b.lark = lambda args, stdin=None, timeout=60: self.sent.append(('lark', stdin, None))
         b.sender_name = lambda i: {OWNER: '小王'}.get(i, '同事甲')
         b.tasks.T['sibling_warm_min'] = 0
-        self.b, self.t = b, b.tasks
+        self.b, self.t = legacy_marks.install(b), b.tasks
         for mod in (b.tasks, b):   # 迁移可以在加载时做，也可以放在名字以 migrate 开头的无参函数里；都得幂等
             for attr in dir(mod):
                 fn = getattr(mod, attr)
@@ -495,7 +497,7 @@ class MultilineDirectiveTest(NumberingBase):
                 '\n标题: 新活\n任务书:\n目标：做新活')
         got, out = self.relay(e, text)
         self.assertEqual([g['text'].strip() for g in got], ['先收尾\n再看一下日志'])
-        head, d = e.t.parse_directive(out)   # 派活块原样留给后面的 task_directive
+        head, d = legacy_marks.parse_directive(e.b, out)   # 派活块原样留给后面的 task_directive
         self.assertIsNotNone(d, out)
         self.assertEqual((d['title'], d['brief']), ('新活', '目标：做新活'))
 

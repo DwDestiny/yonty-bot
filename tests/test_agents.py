@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import unittest
 from pathlib import Path
 
@@ -29,7 +30,10 @@ CLI = textwrap.dedent('''
     p('session.updated', type='model_request_started', modelId=model)
     if prompt.startswith('[交接]'):
         print(json.dumps({'type': 'result', 'sessionId': 'sess_1', 'response': '摘要：做了一半', 'usage': {}}), flush=True); sys.exit()
-    p('model.streaming', kind='text_delta', delta='[进展] 计划'); p('model.streaming', kind='text_delta', delta='定了'); p('model.streaming', kind='text_end')
+    import re
+    tk = re.search(r'python3 (\\S+tasks\\.py) progress', prompt).group(1)
+    r = subprocess.run([sys.executable, tk, 'progress', '--text', '计划定了'], capture_output=True, text=True)
+    p('model.streaming', kind='text_delta', delta=r.stdout[:40]); p('model.streaming', kind='text_end')
     p('tool.updated', kind='scheduled', toolName='Bash', input={'command': 'ls'})
     if mode != 'nohook': open(os.environ['YB_HOOK_LOG'], 'a').write('PreToolUse Bash')
     p('tool.updated', kind='result')
@@ -60,7 +64,13 @@ class AgentTest(unittest.TestCase):
         os.environ['FCB_MODE'] = mode
         x = self.e.task(agent='zcode', agent_first='zcode', model='GLM-5.4', verify='test -f ok.txt', role='开发',
                         agent_back={'model': 'sonnet', 'effort': 'high'}, **kw)
-        self.t.run(x['id'])
+        stop = threading.Event()
+        def drain():   # 服务的 outbox_tick：沙箱里的 tasks.py 命令写进发件箱，箱外办
+            while not stop.wait(0.2):
+                if self.t.load(x['id']).get('scope'): self.t.outbox_drain(x['id'])
+        th = threading.Thread(target=drain, daemon=True); th.start()
+        try: self.t.run(x['id'])
+        finally: stop.set(); th.join()
         return self.t.load(x['id'])
 
     def test_runs_in_box_and_service_publishes(self):

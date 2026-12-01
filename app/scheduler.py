@@ -27,19 +27,6 @@ def fmt(ts, cfg): return datetime.fromtimestamp(ts, tz(cfg)).strftime("%m-%d %H:
 def split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x and x not in ("无", "-", "—")]
 
 
-def parse_block(text):
-    """拆出 [定时] 块。返回 (块前的文字, 字段 dict 或 None)。字段写法同 [派活]，任务书之后是正文。"""
-    m = re.search(r"^\s*\[定时\]\s*$", text or "", re.M)
-    if not m: return text, None
-    block = text[m.end():]
-    if (r := block.find("\n\u2063OP:")) >= 0: block = block[:r]   # 命令交来的记录行不进任务书
-    bm = re.search(r"^\s*任务书\s*[:：]\s*", block, re.M)
-    head = block[:bm.start()] if bm else block
-    f = {k.strip(): v.strip() for k, v in re.findall(r"^\s*([^\s:：]+)\s*[:：]\s*(.*)$", head, re.M)}
-    f["任务书"] = block[bm.end():].strip() if bm else ""
-    return text[:m.start()].rstrip(), f
-
-
 def dur(s):
     m = re.search(r"(\d+(?:\.\d+)?)\s*(分钟|小时|天)", s or "")
     return int(float(m.group(1)) * UNIT[m.group(2)]) if m else 0

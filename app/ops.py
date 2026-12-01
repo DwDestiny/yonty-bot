@@ -3,7 +3,7 @@
 
 Input:  tasks.py 的命令行参数、bridge 套接字和定时运行发件箱收到的请求（dict）
 Output: OPS 表；check() 校验请求、返回错误文字；usage()、help_text() 给提示词和 tasks.py help；receipt() 是命令输出的 JSON 回执
-Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
+Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/archive/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
 """
 import json
 
@@ -37,8 +37,10 @@ OPS = {
         "who": ("chat",), "stdin": "给任务的话（照原样转进它的收件箱）",
         "args": {"task": {"required": True, "help": "短名#N"},
                  "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据：做错、没做全、交回不实算没做好，其余不算"},
-                 "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"}},
-        "help": "给任务下指令（原来的 [任务指令]）。正文里不要单独起一行写“原因:”“发版:”，写成参数。",
+                 "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"},
+                 "budget": {"help": "把这个任务的预算加到多少美元（只有主人说过、或你有权定的时候写）"},
+                 "unlock-accept": {"flag": True, "help": "放开独立验收测试（验收测试确实写错了，主人或上级点过头）"}},
+        "help": "给任务下指令（原来的 [任务指令]）。正文里不要单独起一行写“原因:”“发版:”，也不要写“预算加到 N”“放开验收”，都写成参数。",
     },
     "task": {
         "who": ("chat",),

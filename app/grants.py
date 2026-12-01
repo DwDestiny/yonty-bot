@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""申请读权限（#70，docs/plan-protocol.md 第 4 节）：智能体读一个路径被拦，申请；主人批了由服务替它读，内容当材料交给申请的那个会话。
+"""申请读权限（#70，docs/archive/plan-protocol.md 第 4 节）：智能体读一个路径被拦，申请；主人批了由服务替它读，内容当材料交给申请的那个会话。
 会话本身的权限不放开，也不绕开 Claude Code 自己的分类器。
 
 Input:  tk 是调用方加载的 tasks 模块；sender 由 bridge 按来访进程认（主控、项目经理那一轮，或任务），不带主人身份

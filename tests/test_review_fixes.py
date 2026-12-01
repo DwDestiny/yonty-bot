@@ -285,35 +285,12 @@ class HandbackEndTest(unittest.TestCase):
         t.inbox_add(x['id'], '项目经理', True, 'REDO-去掉硬边', upper=True); t.run(x['id']); y = t.load(x['id'])
         self.assertEqual((y['status'], y['model'], y.get('bump'), y['redone']), ('done', 'opus', None, 0)); self.assertNotEqual(y['session_id'], old)
 
-    def test_fail_handback_ends_failed(self):
-        x, ev = self.go('[提问] 基线上的测试本来就挂，修不了，按失败交回')
-        self.assertEqual(x['status'], 'failed')
-        self.assertEqual(ev[-1], 'failed')
-
-    def test_conclusion_ends_task(self):
-        x, _ = self.go('结论：PASS，都改完了\n[提问] 要不要顺手把 README 也改了？')
-        self.assertEqual(x['status'], 'done')
-        x, _ = self.go('**结论**：BLOCKED，缺权限\n[提问] 谁能开一下权限？')
-        self.assertEqual(x['status'], 'failed')
-
-    def test_conclusion_negations(self):
-        v = self.e.t.handback_verdict
-        for text, want in (('结论：全部通过，0 失败', 'done'), ('结论：没有失败', 'done'), ('结论：3 个失败', 'failed'),
-                           ('结论：不通过', 'failed'), ('结论：BLOCKED', 'failed'), ('没写结论', None)):
-            self.assertEqual(v(text), want, text)
-        self.assertEqual(v('结论：不通过，有 2 处要改', readonly=True), 'done', '评审的“不通过”是评审结果')
-        self.assertEqual(v('结论：BLOCKED，看不到代码', readonly=True), 'failed')
-
     def test_irreversible_hook_blocks_new_forms(self):
         e = self.e; a = e.task(); e.t.inbox_add(a['id'], '主人', True, '先别发版')
         gate = lambda cmd: e.bash('irreversible_gate.py', cmd, FCB_TASK_ID=a['id']).returncode
         for c in ('git push origin v1.2.3', 'git push --follow-tags origin main', 'gh api repos/o/r/releases -X POST -f tag_name=v1'):
             self.assertEqual(gate(c), 2, c)
         self.assertEqual(gate('git push origin bot/x-1'), 0)
-
-    def test_plain_question_still_waits(self):
-        x, ev = self.go('[提问] 方案 A 还是 B？我建议 A')
-        self.assertEqual(x['status'], 'waiting'); self.assertEqual(ev[-1], 'question')
 
     def test_waiting_blocks_queue_only_for_a_while(self):
         t = self.e.t

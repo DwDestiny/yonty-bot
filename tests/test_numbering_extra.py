@@ -8,6 +8,8 @@ import importlib.util
 import shutil
 import subprocess
 import unittest
+
+import legacy_marks
 from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location('pn_accept_base', Path(__file__).with_name('test_project_numbering.py'))
@@ -46,7 +48,7 @@ class ExtraTest(pn.NumberingBase):
         text = e.directive('b', '新活', brief='目标：教主控写\n[任务指令] a#1 示例')
         out = e.b.chat_followups(e.ev('x'), text)
         self.assertEqual(got, [])
-        self.assertEqual(e.t.parse_directive(out)[1]['brief'], '目标：教主控写\n[任务指令] a#1 示例')
+        self.assertEqual(legacy_marks.parse_directive(e.b, out)[1]['brief'], '目标：教主控写\n[任务指令] a#1 示例')
 
     def test_chat_splits_directives_before_dispatching(self):
         """聊天里同时有多行指令和 [派活]：先拆指令，派活后接的说明不会被吞进指令。"""
@@ -54,7 +56,7 @@ class ExtraTest(pn.NumberingBase):
         e.dispatch('a', '甲一')
         got = e.spy_inbox()
         reply = '先这样。\n[任务指令] a#1 继续\n多一行\n\n' + e.directive('b', '新活').split('\n\n', 1)[1]
-        e.b.run_claude = lambda *a, **k: reply
+        e.b.run_claude = lambda *a, **k: legacy_marks.lines(e.b, reply)
         e.b.fetch_context = lambda ev, s: ([], None)
         e.b.react = e.b.unreact = lambda *a, **k: None
         e.b.handle(e.ev('派一下'))
