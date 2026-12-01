@@ -135,7 +135,7 @@ class CommandLineHasNoOwnerTest(unittest.TestCase):
         x = [x for x in self.dl.load(self.tk) if x['text'] == 'CLI-1'][0]
         self.assertFalse(x['from']['owner']); self.assertFalse(self.dl.vouched_owner(x))
         r = self.e.cli('diag', FCB_OWNER=1)
-        self.assertNotEqual(r.returncode, 0); self.assertIn('[服务命令] diag', r.stderr + r.stdout)
+        self.assertNotEqual(r.returncode, 0); self.assertIn('诊断由服务执行', r.stderr + r.stdout)
         r = self.e.cli('act', 'fix', FCB_OWNER=1)
         self.assertFalse((self.e.inst / 'ran.txt').exists(), '命令行不直接跑修补类动作'); self.assertIn('审批', r.stdout)
 
@@ -192,7 +192,7 @@ class CommandLineHasNoOwnerTest(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.e.repo), 'checkout', '-q', '-B', 'feature/x'], check=True, capture_output=True)
         srv = self.b.ident_start(); self.addCleanup(srv.close); self.grant(owner=True, private=True, key=f'p2p:{OWNER}')
         r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'mr', '--title', 'x', '--repo', str(self.e.repo)], env=env, capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 0); self.assertIn('bot/', r.stderr); self.assertIn('[服务命令] mr', r.stderr)
+        self.assertNotEqual(r.returncode, 0); self.assertIn('bot/', r.stderr); self.assertIn('tasks.py mr', r.stderr)
         with self.assertRaises(SystemExit) as c: self.t.create_mr(['--title', 'x', '--repo', str(self.e.repo)], owner=True)
         self.assertIn('远端还没有 feature/x', str(c.exception.code), '服务执行的不卡 bot/ 前缀')
 

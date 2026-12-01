@@ -277,8 +277,9 @@ def base_cmd(stream=False):
 
 # 聊天一轮最多走多少步（工具调用来回）。超了不硬停在半路：再给它几步，把剩下的活儿写成 [派活] 交给后台任务。
 CHAT_MAX_TURNS = int(CFG.get("chat_max_turns", 60) or 0)
-TURNS_NUDGE = (f"[系统] 这一轮已经用满 {CHAT_MAX_TURNS} 步，聊天里不再接着干。把做到哪、还剩什么写成 [派活] 块交给后台任务"
-               "（按守则的格式，任务书写全），再给发消息的人一两句说明。")
+TASKS_CMD_ = "python3 " + os.path.join(ROOT, "tasks.py")
+TURNS_NUDGE = (f"[系统] 这一轮已经用满 {CHAT_MAX_TURNS} 步，聊天里不再接着干。把做到哪、还剩什么用 " + TASKS_CMD_ + " dispatch 交给后台任务"
+               "（任务书从标准输入交、写全），再给发消息的人一两句说明。")
 
 hook_env = tasks.hook_env
 
@@ -304,20 +305,20 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|act|mr|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 NOT_MINE = re.compile(r"^\s*\[不是我的\]", re.M)   # 项目经理退回这条消息：照旧写在回复第一行，服务按开头认
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 def _box_file(idem):
     return os.path.join(BOX_DIR, hashlib.sha1(idem.encode()).hexdigest()[:20] + ".json") if idem else None
 
-def box_open(key, idem):
-    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。"""
+def box_open(key, idem, svc=False):
+    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。"""
     box_sweep()
     tok, f = uuid.uuid4().hex, _box_file(idem)
     old = load(f, {}).get("blocks") or [] if f else []
     d = load(f, {}) if f else {}
-    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet"))}
+    with BOX_LOCK: BOXES[tok] = {"key": key, "idem": idem, "blocks": list(old), "expect": 0, "slots": {}, "quiet": bool(d.get("quiet")), "svc": svc, "used": {}}
     return tok
 
 def box_sweep(now=None):
@@ -404,8 +405,8 @@ def box_put(pid, text):
     if not tok: return False, "认不出是哪一轮：tasks.py do 只在聊天、项目经理、投递、任务回报这几种会话里用。"
     text = (text or "").strip()
     if not text: return False, "输入是空的：把标记块从标准输入交进来（tasks.py do <<'EOF' … EOF）。"
-    if SVC_LINE.search(text): return False, "[服务命令] 不走这里，照旧单独一行写在回复里。"
-    if NOT_MINE.search(text): return False, "[不是我的] 不走这里，照旧写在回复第一行。"
+    if SVC_LINE.search(text): return False, "[服务命令] 改成直接跑命令：tasks.py diag、tasks.py act、tasks.py mr。"
+    if NOT_MINE.search(text): return False, "[不是我的] 改用 tasks.py not-mine --why 理由，回复留空。"
     with BOX_LOCK: amb = (BOXES.get(tok) or {}).get("key", "").startswith("amb:")
     if amb: return False, "旁听这一轮不办事，只决定插不插话。"
     if not any(team.END.match(l) for l in text.split("\n")): return False, "输入里没有标记块（[转交]、[派活]、[任务指令] 这些）。给人的话直接写在回复里。"
@@ -427,8 +428,9 @@ def box_put(pid, text):
     return True, ("收下了。这一轮你写完回复后服务执行；没办成会退回给你。" + "、".join(f"[{x}]" for x in old) + " 以后改用命令交（"
                   + "、".join(dict.fromkeys(OLD_CMD_NEW[x] for x in old)) + "，python3 " + os.path.join(ROOT, "tasks.py") + " help 看用法），这个写法下个版本不收了。回复里不要再写这些块，也不要先说已经办成。")
 
-OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案)\]", re.M)   # 3.24 起有命令的老标记
-OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "继续": "resume", "撤方案": "drop-plan", **{k: "task" for k in ("处置", "改验证", "取消任务", "改依赖", "挂起")}}
+OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|处理掉|投递)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
+OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "继续": "resume", "撤方案": "drop-plan", **{k: "task" for k in ("处置", "改验证", "取消任务", "改依赖", "挂起")},
+               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "处理掉": "dismiss", "投递": "send"}
 TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能跑
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版)\s*[:：]", re.M)
 
@@ -440,7 +442,61 @@ def rec_check(r):
     if e: return e
     if op == "instruct" and REC_ONLY_LINE.search(r.get("text") or ""): return "正文里单独起一行写了“原因:”或“发版:”：写成 --reason、--release 参数"
     if op == "instruct" and not (r.get("text") or "").strip(): return "指令正文是空的：从标准输入交"
+    if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
+        return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
+    if op == "plan":
+        if not (r.get("text") or "").strip() and not r.get("remove"): return "方案正文是空的：定性和任务单从标准输入交"
+        m = PLAN_ONLY_LINE.search(r.get("text") or "")
+        if m: return f"正文里单独起一行写了“{m.group(1)}:”：写成 --{PLAN_FIELD[m.group(1)]} 参数"
+    if op == "dispatch":
+        if r.get("model") and r["model"].strip().lower() not in tasks.MODELS: return f"--model 只能是 {'、'.join(tasks.MODELS)}"
+        if r.get("role") and r["role"].strip() not in tasks.roles(): return f"--role 只能是 {'、'.join(tasks.roles())}"
+        if r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?", r["budget"]): return "--budget 开头写美元数字"
+    if op == "plan" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", r["budget"]): return "--budget 只写美元数字"
     return ""
+
+PLAN_FIELD = {"版本": "version", "另开": "another", "预算": "budget", "去掉": "remove"}
+PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(版本|另开|预算|去掉)(?:\*\*)?\s*[:：]", re.M)   # 方案的这几项只认参数（3.25）
+
+def rec_layer(r, pm):
+    """这一轮能不能交这条：方案、看板、处理掉、不是我的只有项目经理交；转交、停工、复工只有主控交。"""
+    op = r.get("op")
+    if op in tasks.ops.PM_ONLY and not pm: return f"{op} 只有项目经理那一轮能交"
+    if op in tasks.ops.CTRL_ONLY and pm: return f"{op} 只有主控能交"
+    if op == "handover" and not pm: return "handover 只有项目经理那一轮能交"
+    if op == "send" and not pm: return "主控的 send 当场送，单独跑，不放进 batch"
+    return ""
+
+def box_now(pid, op, req):
+    """当场办的命令（diag、cleanup，主人私聊那一轮的 act、mr）：跟收件格一样只认主会话自己用 Bash 跑的那一次，办完结果直接回给它。
+    返回 (结果 dict)：{"ok": 文字} 或 {"err": 文字}；不是聊天会话的一轮返回 {"pass": True}（act、mr 照命令行的老规矩）。"""
+    tok = box_of(pid) if pid else None
+    if not tok:
+        if op in ("act", "mr"): return {"pass": True}
+        return {"err": {"diag": f"诊断由服务执行：只在{OWNER_NAME}私聊里由主控用（{OWNER_NAME}自己也可以发 /status）。",
+                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。"}.get(op, "认不出是哪一轮")}
+    for _ in range(max(1, int(BOX_WAIT * 10))):
+        with BOX_LOCK:
+            b = BOXES.get(tok)
+            if not b: return {"err": "这一轮已经收尾了，没办。"}
+            if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事，只决定插不插话。"}
+            if op in ("act", "mr") and not b.get("svc"): return {"pass": True}   # 别的会话：照命令行的老规矩（不带主人身份）
+            if op == "diag" and not b.get("svc"): return {"err": f"诊断只在{OWNER_NAME}私聊里由主控用。"}
+            if _use_slot(b): key, idem, used = b["key"], b["idem"], b["used"]; break
+        time.sleep(0.1)
+    else: return {"err": "没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
+    try:
+        if op == "cleanup":
+            t, cands = tasks.resolve(str(req.get("task") or ""))
+            if not t: return {"err": ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}
+            ok, msg = tasks.cleanup(t, key.split(":")[1] if key.startswith("proj:") else "")
+            return {"ok": msg} if ok else {"err": msg}
+        line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
+        tasks.decide("服务命令", session=key, text=line[:300])
+        return {"ok": service_once(line, key, idem or uuid.uuid4().hex, used)}
+    except Exception as x:
+        log.exception("box_now %s failed", op)
+        return {"err": f"出错了（{type(x).__name__}）"}
 
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
@@ -453,7 +509,8 @@ def box_rec(pid, recs):
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮不办事，只决定插不插话。"
             if _use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
-                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in map(rec_check, recs) if x), "")
+                pm = b["key"].startswith("proj:")
+                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (rec_layer(r, pm) or rec_check(r) for r in recs) if x), "")
                 if e: return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)
@@ -473,6 +530,52 @@ def with_blocks(text, blocks):
     if text is None or not text.strip() or team.SILENT.match(text.strip()): return body + "\n[不回]"
     if text.strip().startswith("[不回]"): return body + "\n" + text.strip()   # [不回] 开头又写了几句：照静默拼
     return text.rstrip() + "\n\n" + body
+
+# ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递、处理掉、不是我的） ----------
+def directives(text):
+    """[派活]：命令交来的（dispatch）按字段，老写法的块照旧解析。返回 (剩下的文字, [字段 dict])。"""
+    rest, recs = team.rec_take(text or "", {"dispatch"})
+    head, ds = tasks.parse_directives(rest)
+    return head, [tasks.directive_of(r) for r in recs] + ds
+
+def directive1(text):
+    head, ds = directives(text)
+    return (head, ds[0]) if ds else (text, None)
+
+SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title": "标题", "role": "角色", "model": "模型", "effort": "思考", "verify": "验证",
+                "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作"}
+
+def sched_block(text):
+    """一个定时任务：命令交来的（schedule）先，按字段；没有再看老写法的 [定时] 块。返回 (剩下的文字, 字段 dict 或 None)。"""
+    lines = (text or "").split("\n")
+    for i, l in enumerate(lines):
+        r = team.rec_of(l)
+        if r is not None and r.get("op") == "schedule":
+            f = {v: str(r[k]).strip() for k, v in SCHED_FIELDS.items() if r.get(k)}
+            f["任务书"] = (r.get("text") or "").strip()
+            return "\n".join(lines[:i] + lines[i + 1:]).strip(), f
+    return sch.parse_block(text)
+
+def drop_marks(text):
+    """投递：项目经理这一轮用 tasks.py send 交的（send）和老写法的 [投递 目标 类别]。返回 (剩下的文字, [(目标, 类别, 正文, 要不要回复)])。"""
+    rest, recs = team.rec_take(text or "", {"send"})
+    rest, marks = tasks.dl.parse_marks(rest)
+    return rest, [(r["to"], r["kind"], (r.get("text") or "").strip(), None if r.get("reply") is None else r["reply"] in (True, "是")) for r in recs] + marks
+
+def absorbed_of(text):
+    """项目经理把这条回报处理掉了：命令交来的（dismiss）或老写法的 [处理掉] 理由。返回理由（可能是空串），没有返回 None。"""
+    r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "dismiss"), None)
+    if r: return (r.get("why") or "").strip()
+    m = ABSORB_RE.search(text or "")
+    return m.group(1).strip() if m else None
+
+def strip_absorb(text): return ABSORB_RE.sub("", team.rec_take(text or "", {"dismiss"})[0])
+
+def not_mine(text):
+    """项目经理退回这条消息：命令交来的（not-mine）或回复开头写 [不是我的]。返回理由（可能是空串），不是返回 None。"""
+    r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "not-mine"), None)
+    if r: return (r.get("why") or "").strip()
+    return (text or "").strip()[len("[不是我的]"):].strip()[:200] if (text or "").strip().startswith("[不是我的]") else None
 
 def reply_marks(text):
     """回复里还写着的标记行（代码块里的不算，[不回]、收尾行不算）：老会话照旧把标记写进回复时用。"""
@@ -518,6 +621,22 @@ def use_handover(me, to):
     if not p or not to.strip().startswith("项目经理") or (to.split()[1:] and to.split()[1] != p): return ""
     return f"没送。命令行留言叫起来的那一轮，{p} 的项目经理派不了活、也不能给任务下指令。改用 {TASKS_CMD} handoff --project {p}，这段话从标准输入交。"
 
+def send_now(me, req):
+    """tasks.py send 当场送（任务、主控那一轮）：按来访进程认身份，不带主人身份；投给任务的按留言进收件箱。"""
+    if not me: return {"err": "认不出调用方：命令行只在任务或聊天会话里用，环境变量不算数。"}
+    e = tasks.ops.check("send", {k: v for k, v in req.items() if k != "op"})
+    if e: return {"err": e}
+    if me.get("type") in ("task", "schedule"):
+        try: return {"ok": tasks.task_op(tasks.load(int(me["task"])), "send", {k: v for k, v in req.items() if k != "op"})}
+        except ValueError as x: return {"err": str(x)}
+    stop = use_handover(me, str(req.get("to") or ""))
+    if stop: return {"err": stop}
+    if not str(req.get("text") or "").strip(): return {"err": "要说的话是空的：从标准输入交，或写 --text"}
+    rp = req.get("reply")
+    try: return {"ok": tasks.dl.submit(tasks._me(), me, str(req.get("to") or ""), str(req.get("kind") or ""), str(req.get("text") or ""), None,
+                                       None if rp is None else rp in (True, "是"), {"via": "cli"})}
+    except ValueError as x: return {"err": str(x)}
+
 def ident_serve(conn):
     try:
         conn.settimeout(10)
@@ -540,6 +659,22 @@ def ident_serve(conn):
         elif req.get("op") == "quiet":
             ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
+        elif req.get("op") in ("diag", "cleanup"):
+            e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
+            out = {"err": e} if e else box_now(pid, req["op"], req)
+        elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
+            line = str(req.get("line") or "")
+            out = box_now(pid, line.split(" ", 1)[0], {"line": line}) if line.split(" ", 1)[0] in ("act", "mr") else {"err": "不认识的请求"}
+        elif req.get("op") == "handover" and not (box_of(pid) if pid else None):   # 任务写交接：按任务单元认是哪个任务
+            if not me or me.get("type") not in ("task", "schedule"): out = {"err": "认不出调用方：tasks.py handover 只在项目经理那一轮和任务里用。"}
+            else:
+                try: out = {"ok": tasks.task_op(tasks.load(int(me["task"])), "handover", {k: v for k, v in req.items() if k != "op"})}
+                except ValueError as e: out = {"err": str(e)}
+        elif req.get("op") == "send" and not ((tok := box_of(pid) if pid else None) and BOXES.get(tok, {}).get("key", "").startswith("proj:")):
+            if tok:   # 主控那一轮当场送：占掉这次的名额，免得留给子代理
+                with BOX_LOCK:
+                    if BOXES.get(tok): _use_slot(BOXES[tok])
+            out = send_now(me, req)
         elif req.get("op") in tasks.ops.BOX or req.get("op") == "batch":
             if req.get("op") == "batch":
                 try: recs = json.loads(req.get("text") or "")
@@ -549,15 +684,6 @@ def ident_serve(conn):
             if recs is not None:
                 ok, msg = box_rec(pid, recs)
                 out = {"ok": msg} if ok else {"err": msg}
-        elif req.get("op") == "send":
-            if not me: out = {"err": "认不出调用方：命令行只在任务或聊天会话里用，环境变量不算数。"}
-            else:
-                stop = use_handover(me, str(req.get("to") or ""))
-                if stop: out = {"err": stop}
-                else:
-                  try: out = {"ok": tasks.dl.submit(tasks._me(), me, str(req.get("to") or ""), str(req.get("kind") or ""),
-                                                  str(req.get("text") or ""), None, req.get("reply"), {"via": "cli"})}
-                  except ValueError as e: out = {"err": str(e)}
         else: out = {"err": "不认识的请求"}
         conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
     except Exception: log.exception("ident request failed")
@@ -751,8 +877,8 @@ def service_marks(text):
     return SVC_LINE.sub("", text or "").strip() if SVC_LINE.search(text or "") else text, SVC_LINE.findall(text or "")
 
 MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。标记块不再写进回复，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
-               + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume；"
-               "派活、方案、定时、投递这些还没有命令的，照原格式用 Bash 交：cd " + ROOT + " && python3 tasks.py do <<'EOF'（下一行起写块，最后一行写 EOF）。"
+               + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，"
+               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag。"
                "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
 
 EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
@@ -760,7 +886,7 @@ EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出�
 
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
     """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""
-    tok = None if key.startswith("amb:") else box_open(key, idem)   # 旁听只决定插不插话，不办事
+    tok = None if key.startswith("amb:") else box_open(key, idem, bool(owner and private and not layer))   # 旁听只决定插不插话，不办事
     try:
         text = _run_claude(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, idem, tok)
         bad = reply_marks(text) if text and not key.startswith("amb:") else []
@@ -945,7 +1071,8 @@ def handle(ev):
             if STRICT: prompt = with_board(s, prompt, pm, owner and ev.get("chat_type") == "p2p" or bool(pm and owner))
             result = run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
                                 on_extra=lambda x: extras.append(x) if pm and STRICT else deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), **({"layer": pm} if pm else {}))
-            if pm and (result or "").strip().startswith("[不是我的]"):   # 项目经理退回：主控重新判断这条消息
+            if pm and (nm := not_mine(result)) is not None:   # 项目经理退回：主控重新判断这条消息
+                tasks.decide("不是我的", session=key, why=nm or "没写理由")
                 sticky.pop(session_key(ev), None)
                 enqueue(session_key(ev), dict(ev, pm=None, no_route=True)); result = ""
             elif pm and STRICT and (result or extras):
@@ -1011,7 +1138,7 @@ def with_retry(ev, key, result, redo, pm=None, follow=True):
         if i < 2:
             try: again = redo("[服务回执] 你上一条回复没发出去。\n没成的：\n" + "\n".join("- " + x for x in errs)
                               + ("\n已经办成的（不要再写）：\n" + "\n".join("- " + x for x in done) if done else "")
-                              + "\n没成的改好后用命令重新交（还没有命令的标记块用 tasks.py do 重新交），再重写整条回复；任务指令、停工、复工、定时还没执行，要的也重新交。没法办就照实说没办成。")
+                              + "\n没成的改好后用命令重新交，再重写整条回复；任务指令、停工、复工、定时还没执行，要的也重新交。没法办就照实说没办成。")
             except Exception: log.exception("receipt redo failed")
         if again is None:
             result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in errs)).strip(); break
@@ -1620,12 +1747,12 @@ def release_by_delivery(result, pm, spoke):
     """项目经理用 [投递 短名#N] 给本项目的负责人发版：投递按留言送（3.19.8），负责人不当指令；它要是在等答复，留言叫不醒它，就一直等着。
     退回重写（这时候投递还没发），发版只走 [任务指令]（3.19.9）。spoke：这一轮主人说过话。"""
     out = []
-    for to, _, body, _ in tasks.dl.parse_marks(result or "")[1]:
+    for to, _, body, _ in drop_marks(result or "")[1]:
         if not re.match(r"^[^\s#]*#\d+$", (to or "").strip()): continue
         t, _ = tasks.resolve(to.strip())
         if not (t and t.get("lead") and t.get("project") == pm) or not (w := team.asks_release(body)): continue
         how = (f"用 {TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步" if spoke else
-               f"这一轮{OWNER_NAME}没说过话，发版要{OWNER_NAME}点头：先写 [投递 主控 问题] 问{OWNER_NAME}，{OWNER_NAME}点过头的那一轮再用 {TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步")
+               f"这一轮{OWNER_NAME}没说过话，发版要{OWNER_NAME}点头：先用 {TASKS_CMD} send --to 主控 --kind 问题 问{OWNER_NAME}，{OWNER_NAME}点过头的那一轮再用 {TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步")
         out.append(f"给 {tasks.ref(t)} 的投递要发版（{w}）：投递按留言送，负责人不当指令，在等答复的也叫不醒。发版只走 tasks.py instruct，{how}；不是发版就换个说法")
     return out
 
@@ -1641,7 +1768,7 @@ def unmarked_release(ev, result):
 
 def task_directive(ev, result, errs=None, notes=None):
     """回复里的每个 [派活] 块建一个任务，把块换成排期或审批的说明。errs、notes 给了就把没成的、成了的分开写进去。"""
-    head, ds = tasks.parse_directives(result)
+    head, ds = directives(result)
     if not ds: return result
     out = [head]
     for i, d in enumerate(ds):
@@ -2269,7 +2396,7 @@ def pm_body():
     body = r.get("body", "")
     if r.get("workflow") != "另读": return body
     w = team.workflow(TEAM)
-    return body + f"\n\n## 工作流：{w['name']}\n\n" + (w["body"] or f"（{w.get('error')}。照上面的标记办事，怎么拆、怎么验收拿不准的，写 [投递 主控 问题]。）")
+    return body + f"\n\n## 工作流：{w['name']}\n\n" + (w["body"] or f"（{w.get('error')}。照上面的命令办事，怎么拆、怎么验收拿不准的，用 {TASKS_CMD} send --to 主控 --kind 问题 问。）")
 
 def pm_intro(project, key=""):
     ts = sorted((t for t in tasks.all_tasks() if t.get("project") == project), key=lambda t: t["id"])
@@ -2301,6 +2428,10 @@ def pm_notes(project, key, text, vouch=False):
         if e: errs.append(e)
         elif vouch: team.vouch_plan(project, a.strip(), b)
     lines, names = text.split("\n"), {a.strip() for a, _ in ps}
+    for i in [i for i, l in enumerate(lines) if (r := team.rec_of(l)) and r.get("op") == "drop-plan" and (r.get("name") or "").strip() in names][::-1]:
+        errs.append(f"撤方案 {team.rec_of(lines[i])['name']}：同一条回复里又登记又撤，没撤；只留一个"); del lines[i]
+    text = "\n".join(lines).strip()
+    lines = text.split("\n")
     code = team.fenced(lines)
     for i in [i for i, l in enumerate(lines) if i not in code and (m := team.DROP.match(l)) and m.group(1).strip() in names][::-1]:   # 分不清先后，不猜
         errs.append(f"{lines[i].strip()}：同一条回复里又登记又撤，没撤；只留一个")
@@ -2311,7 +2442,7 @@ def pm_notes(project, key, text, vouch=False):
 def pm_marks(project, key, owner, text, hop=0, about=None, idem=None, src=None, follow=False):
     """项目经理回复里的 [投递 目标 类别]、[方案]、[看板]、[交接]：hop 是这一轮被第几跳叫起来的；about 是这一轮在处理哪个任务的回报。"""
     if STRICT: text = pm_notes(project, key, text)[0]
-    text, marks = tasks.dl.parse_marks(text)
+    text, marks = drop_marks(text)
     for i, (to, kind, body, need) in enumerate(marks):
         extra = {**({"voice": True} if STRICT and base_key(key).startswith("p2p:") else {}), **({"src_im": src} if src else {}), **({"about": about} if about else {}), **({"follow": True} if follow and to == "主控" else {}), **({"idem": f"{idem}:{i}"} if idem else {})}
         t = tasks.resolve(to.strip())[0] if re.match(r"^[^\s#]*#\d+$", (to or "").strip()) else None
@@ -2376,17 +2507,20 @@ def handover(ev, result, errs=None):
     return rest.strip()
 
 def schedule_directive(ev, result):
-    head, f = sch.parse_block(result)
-    if not f: return result
-    owner = is_owner(ev)
+    """建定时任务：命令交来的可以有好几条，老写法的 [定时] 块一条回复一个。"""
+    owner, out = is_owner(ev), []
     creator = {"owner": owner, "private": owner and ev.get("chat_type") == "p2p", "name": sender_name(ev.get("sender_id", "")),
                "origin": {"channel": ev.get("channel", "feishu"), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
                           "message_id": ev.get("message_id", ""), "key": session_key(ev)}}
-    ok, msg = sch.create(tasks._me(), f, creator)
-    if ok and not owner:
-        sc = sch.all_()[-1] if sch.all_() else {}
-        owner_dm(ev.get("channel", "feishu"), f"{creator['name']} 建了一个定时任务，等你批：{msg}\n" + (sch.scope_text(sc) if sc else ""))
-    return (head + "\n\n" + msg).strip()
+    for _ in range(20):
+        head, f = sched_block(result)
+        if not f: break
+        ok, msg = sch.create(tasks._me(), f, creator)
+        if ok and not owner:
+            sc = sch.all_()[-1] if sch.all_() else {}
+            owner_dm(ev.get("channel", "feishu"), f"{creator['name']} 建了一个定时任务，等你批：{msg}\n" + (sch.scope_text(sc) if sc else ""))
+        result = head; out.append(msg)
+    return "\n\n".join([result] + out).strip() if out else result
 
 DL_INFLIGHT = set()   # 这个进程交给会话、还没处理完的投递；重启后不在这里的 handing 记录重新送
 
@@ -2438,7 +2572,7 @@ def _delivery_turn(ev):
            if im else f"\n（你的回复会发给{OWNER_NAME}，用你自己的话说清楚；要项目经理接着办就用 {TASKS_CMD} handoff --project {fr.get('project')}；没有要说的就跑 tasks.py quiet，回复留空）"
            if rec.get("src_im") and not pm else f"\n（要回它就用 tasks.py send --to {reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）") + tip
     if fol:
-        prompt += f"\n（这一轮可以接着派活，只限{OWNER_NAME}交代过的方案里列明的任务；也可以用 {TASKS_CMD} instruct 让这些任务补做，不加预算、不改验收。新任务、改预算、正式发布要{OWNER_NAME}点头：用 tasks.py do 交 [投递 主控 问题]。）"
+        prompt += f"\n（这一轮可以接着派活，只限{OWNER_NAME}交代过的方案里列明的任务；也可以用 {TASKS_CMD} instruct 让这些任务补做，不加预算、不改验收。新任务、改预算、正式发布要{OWNER_NAME}点头：用 {TASKS_CMD} send --to 主控 --kind 问题 问。）"
     if go_on: FOLLOW_NOW[key] = fr["project"]
     try:
         with sem: result = run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, layer=pm, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}")
@@ -2488,14 +2622,14 @@ def _delivery_turn(ev):
 
 def pending_marks(result):
     """回复里要执行才算数的标记：[派活]、[任务指令]、[转交]、[定时]。返回名字列表。"""
-    out = ["[派活]"] if tasks.parse_directive(result)[1] else []
-    out += ["[任务指令]"] if [s for s, _ in split_taskcmds(tasks.parse_directive(result)[0]) if s is not None] else []
+    out = ["[派活]"] if directive1(result)[1] else []
+    out += ["[任务指令]"] if [s for s, _ in split_taskcmds(directive1(result)[0]) if s is not None] else []
     out += ["[转交]"] if take_handoffs(result)[1] else []
     recs = [r for l in (result or "").split("\n") if (r := team.rec_of(l))]
     out += [f"[{m}]" for m in dict.fromkeys(re.findall(r"^\s*\[(处置|改验证|取消任务|改依赖|挂起|撤方案)\]", result or "", re.M)
                                              + [r["do"] if r["op"] == "task" else "撤方案" for r in recs if r.get("op") in ("task", "drop-plan")])]
     out += [f"[{'停' if r['op'] == 'stop' else '继续'}]" for r in recs if r.get("op") in ("stop", "resume")]
-    return out + (["[定时]"] if sch.parse_block(result)[1] else [])
+    return out + (["[定时]"] if sched_block(result)[1] else [])
 
 def follow_ok(src):
     return bool(src and is_owner(src) and src.get("chat_type") == "p2p" and src.get("message_id"))
@@ -2585,9 +2719,9 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
         again = None
         if i < 2:
             try: again = redo(f"[服务回执] 你上一条回复没发出去。没成的：{'；'.join(bad)}。" + (f"已经办成的（不要再写）：{'；'.join(done)}。" if done else "")
-                              + f"\n这一轮只能派{OWNER_NAME}交代过的方案里列明的任务、给{OWNER_NAME}派过的方案任务追加指令。重写整条回复：没成的改好后用 tasks.py do 重新交，改不了就不交，用 tasks.py do 交 [投递 主控 问题] 请{OWNER_NAME}点头，不要说已经派了。" if ev else
+                              + f"\n这一轮只能派{OWNER_NAME}交代过的方案里列明的任务、给{OWNER_NAME}派过的方案任务追加指令。重写整条回复：没成的改好后用命令重新交，改不了就不交，用 {TASKS_CMD} send --to 主控 --kind 问题 请{OWNER_NAME}点头，不要说已经派了。" if ev else
                               f"[服务回执] 你上一条回复没生效，一条都没发出去，也没登记。\n{'、'.join(bad)} 在这一轮执行不了：这一轮是留言叫起来的，不带派活人的身份。\n"
-                              f"重写整条回复，不交这些标记，也不要说已经派了。要接着派活，用 tasks.py do 交 [投递 主控 问题]，说清要派哪几条，请主控告诉{OWNER_NAME}；{OWNER_NAME}说继续，主控会 [转交] 给你，那一轮再派。[方案]、[看板]、[交接] 照样用 tasks.py do 交。")
+                              f"重写整条回复，不交这些命令，也不要说已经派了。要接着派活，用 {TASKS_CMD} send --to 主控 --kind 问题 说清要派哪几条，请主控告诉{OWNER_NAME}；{OWNER_NAME}说继续，主控会转交给你，那一轮再派。方案、看板、交接（plan、board、handover）照样能交。")
             except Exception: log.exception("receipt redo failed")
         if again is None: break
         result = again
@@ -2598,7 +2732,7 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
 
 def talk_only(result):
     """去掉 [派活]、[任务指令]、[转交]、[定时]，只留说的话。"""
-    head = tasks.parse_directive(sch.parse_block(result)[0])[0]
+    head = directive1(sched_block(result)[0])[0]
     head = "\n".join(b for s, b in split_taskcmds(head) if s is None)
     return team.visible(head)
 
@@ -2617,18 +2751,18 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
         if plan_pm: ctl_bad(t, [x for x in bad if x.startswith("[撤方案]")])
         if bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
     if hop >= mx:
-        if [s for s, _ in split_taskcmds(result) if s] or tasks.parse_directive(result)[1]:
+        if [s for s, _ in split_taskcmds(result) if s] or directive1(result)[1]:
             tasks.decide("超跳不转", task=tasks.ref(t), why=f"这一轮是第 {hop} 跳，到了上限 {mx}，里面的任务指令和派活不转")
-            result = "\n".join(b for s, b in split_taskcmds(tasks.parse_directive(result)[0]) if s is None)
+            result = "\n".join(b for s, b in split_taskcmds(directive1(result)[0]) if s is None)
             if owner_dm_task(t):
                 owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)} 这条流程停下了：转了 {hop} 次，里面的派活和指令没转出去。要接着就回“继续 {t.get('project')}”。")
         return result
     text = relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli, plan_pm=plan_pm)
-    if TASKS_ON and tasks.parse_directive(text)[1]:
+    if TASKS_ON and directive1(text)[1]:
         rev = relay_ev(t)
         if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=f"{tasks.ref(t)}（命令行投递）")
         if tasks.load(t["id"]).get("auto_follow", 0) >= RELAY_MAX:
-            text = tasks.parse_directive(text)[0] + f"\n\n（{tasks.ref(t)} 已经自动追加 {RELAY_MAX} 次，新活儿请人来派。）"
+            text = directive1(text)[0] + f"\n\n（{tasks.ref(t)} 已经自动追加 {RELAY_MAX} 次，新活儿请人来派。）"
         else:
             tasks.update(t["id"], auto_follow=tasks.load(t["id"]).get("auto_follow", 0) + 1)
             text = task_directive(dict(rev, idem=idem) if idem else rev, text)
@@ -3267,7 +3401,7 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
                 f"命令本身不对就 {TASKS_CMD} task --do 改验证 --task {r_} --arg \"新命令\" --why \"理由\"；整个任务不该做了 {TASKS_CMD} task --do 取消任务 --task {r_} --arg 原因。\n不处置它就一直跑，没人管会升级给主控 ---")
     elif e["kind"] == "blocked":
         tail = f"--- 定一个：让上游接着干（tasks.py instruct）、重新派上游、改依赖（{TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）、或取消（{TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）。要主人定就 [投递 主控 问题] ---"
-    elif e["kind"] == "nudge": tail = f"--- 能定的现在定（{TASKS_CMD} instruct 回答它）；真要等主人就 [投递 主控 问题] 说清等什么；已经在等主人的写 [处理掉] 等主人；有意先不回、在等别的任务或条件的，tasks.py task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
+    elif e["kind"] == "nudge": tail = f"--- 能定的现在定（{TASKS_CMD} instruct 回答它）；真要等主人就 {TASKS_CMD} send --to 主控 --kind 问题 说清等什么；已经在等主人的 {TASKS_CMD} dismiss --why 等主人；有意先不回、在等别的任务或条件的，tasks.py task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
     down = team.waiting_on(tasks._me(), t, tasks.all_tasks()) if e["kind"] in ("done", "failed", "lost") else []
     if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，或 {TASKS_CMD} instruct 让它接着干 ---\n" + tail
     brief = t["brief"] if len(t["brief"]) <= 1500 else t["brief"][:1500] + "……（后面省略）"
@@ -3342,8 +3476,8 @@ def task_relay(ev):
         relaying.discard((n, idx))
 
 PM_RELAY_TAIL = ("--- 你是这个项目的项目经理，这条回报先到你这里。能自己收尾的先办（tasks.py instruct 回答提问或让它接着干；做完了又叫它接着干的加 --reason X，X 从 " + "、".join(retro.CAUSES) + " 里选，复盘用；"
-                 "补建合并请求、修补动作）。然后二选一：要让主控知道，用 tasks.py do 交 [投递 主控 完成]（提问你定不了就 [投递 主控 问题]），"
-                 "下一行起写结论行和合并请求链接；要主控先合并、部署才能往下走的，这一轮就把后面的任务写进这个版本的 [方案]（重发同名的），主控办完转回来时只能派登记过的；不用上交，用 tasks.py do 交 [处理掉] 理由。两样都没写，服务替你投一条完成给主控。"
+                 "补建合并请求、修补动作）。然后二选一：要让主控知道，用 tasks.py send --to 主控 --kind 完成（提问你定不了就 --kind 问题），"
+                 "标准输入写结论行和合并请求链接；要主控先合并、部署才能往下走的，这一轮就把后面的任务写进这个版本的方案（tasks.py plan 重交同名的），主控办完转回来时只能派登记过的；不用上交，用 tasks.py dismiss --why 理由。两样都没交，服务替你投一条完成给主控。"
                  "其余文字只进运行记录，不发给任何人 ---")
 ABSORB_RE = re.compile(r"^\s*\[处理掉\]\s*(.*)$", re.M)
 MR_RE = re.compile(r"https?://\S+?/(?:pull|merge_requests|change)s?/\d+")
@@ -3378,16 +3512,16 @@ def pm_relay(ev):
             tasks.decide("回报退回主控", task=ref, why="项目经理这一轮没跑成")
             enqueue(okey, dict(ev, pm=None)); return
         note_briefed(key, n)
-        absorbed, began = ABSORB_RE.search(result), time.time()
+        absorbed, began = absorbed_of(result), time.time()
         if STRICT:
             redo = lambda note: run_claude(key, s, note, owner, owner and t["origin"]["chat_type"] == "p2p", t["origin"]["chat_id"], quiet=True, layer=pm, hop=hop)
             result = with_retry(dict(relay_ev(t), idem=f"pm{n}e{idx}", pm=pm, no_handover=True), key, result, redo, pm, follow=False)
-            absorbed = ABSORB_RE.search(result)
-        text = relay_followups(t, ABSORB_RE.sub("", result), f"{pm} 的项目经理（替{t['requester']['name']}）", idem=f"pm{n}e{idx}", pm=pm)
+            absorbed = absorbed_of(result)
+        text = relay_followups(t, strip_absorb(result), f"{pm} 的项目经理（替{t['requester']['name']}）", idem=f"pm{n}e{idx}", pm=pm)
         if STRICT: pass
-        elif TASKS_ON and tasks.parse_directive(text)[1]:
+        elif TASKS_ON and directive1(text)[1]:
             if tasks.load(n).get("auto_follow", 0) >= RELAY_MAX:
-                text = tasks.parse_directive(text)[0]; tasks.decide("没派", task=ref, why=f"已经自动追加 {RELAY_MAX} 次，新活要人来派")
+                text = directive1(text)[0]; tasks.decide("没派", task=ref, why=f"已经自动追加 {RELAY_MAX} 次，新活要人来派")
             else:
                 tasks.update(n, auto_follow=tasks.load(n).get("auto_follow", 0) + 1)
                 text = task_directive(dict(relay_ev(t), idem=f"pm{n}e{idx}"), text)
@@ -3395,13 +3529,13 @@ def pm_relay(ev):
         mine = [r for r in tasks.dl.load(tk) if r["id"] > last_rec and r["from"].get("type") == "pm" and r["from"].get("key") == key
                 and (r["to"]["to"] == "主控" or (e["kind"] == "question" and r["to"]["to"] == "主人"))]
         answered_q = len([x for x in tasks.inbox_items(n) if x["kind"] == "指令"]) > inbox0   # 留言叫不醒在等答复的任务，不算答了（3.19.9）
-        if t.get("plan") and not t.get("closing") and not t.get("lead") and e["kind"] == "done" and not absorbed and not mine:   # 负责人做完就是这个版本的合并请求好了，跟收口一样要上报
+        if t.get("plan") and not t.get("closing") and not t.get("lead") and e["kind"] == "done" and absorbed is None and not mine:   # 负责人做完就是这个版本的合并请求好了，跟收口一样要上报
             tasks.decide("项目经理处理掉", task=ref, why="方案里的小任务做完，看板上有，不逐个报")
         elif not mine and (tasks.load(n).get("cancelled_from") or team.left_over(tasks.load(n))): tasks.decide("项目经理处理掉", task=ref, why="任务取消了，或方案撤了")
         elif e["kind"] in OVERDUE or (e["kind"] == "nudge" and answered_q): pass
         elif e["kind"] in ("question", "nudge", "blocked") and not mine and ((tasks.load(n).get("hold") or {}).get("at") or 0) >= began: pass   # 挂起了，理由记着   # 没处置的到点升级给主控，不替它报完成
-        elif absorbed:
-            why = absorbed.group(1).strip()
+        elif absorbed is not None:
+            why = absorbed
             tasks.decide("项目经理处理掉", task=ref, why=why or "没写理由")
             if why and not mine and e["kind"] in ("question", "nudge") and tasks.load(n)["status"] == "waiting" and not re.search(r"(?<!不是)(?<!不用)等(?:主人|" + re.escape(OWNER_NAME) + ")", why):
                 hold_task(tasks.load(n), why, f"{pm} 的项目经理")   # 说了理由、有意不回：算挂起，不催，也不告诉主人“没人定”
@@ -3423,9 +3557,9 @@ def relay_text(t, e, result, rev, idem=None):
     """主控对一条任务回报的回复，加工成发回聊天的话。返回空串表示不发。"""
     n, ref = t["id"], tasks.ref(t)
     text = relay_followups(t, result, idem=idem)
-    if TASKS_ON and tasks.parse_directive(text)[1]:
+    if TASKS_ON and directive1(text)[1]:
         if tasks.load(n).get("auto_follow", 0) >= RELAY_MAX:
-            text = tasks.parse_directive(text)[0] + f"\n\n（{ref} 已经自动追加 {RELAY_MAX} 次，新活儿请人来派。）"
+            text = directive1(text)[0] + f"\n\n（{ref} 已经自动追加 {RELAY_MAX} 次，新活儿请人来派。）"
         else:
             tasks.update(n, auto_follow=tasks.load(n).get("auto_follow", 0) + 1)
             text = task_directive(dict(rev, idem=idem) if idem else rev, text)
@@ -3469,7 +3603,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", pl
             tasks.decide("指令去重", task=n, why=f"{key} 已经转过，这一轮是重送"); return ""
         if cli and (tasks.BUDGET_RE.search(body) or "放开验收" in body): return "（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）"
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
-            msg = (f"给 {n} 的指令要发版（{w}），没转：这一轮{OWNER_NAME}没说过话，发版要{OWNER_NAME}点头。先写 [投递 主控 问题] 问{OWNER_NAME}，"
+            msg = (f"给 {n} 的指令要发版（{w}），没转：这一轮{OWNER_NAME}没说过话，发版要{OWNER_NAME}点头。先用 {TASKS_CMD} send --to 主控 --kind 问题 问{OWNER_NAME}，"
                    f"{OWNER_NAME}点过头的那一轮再用 {TASKS_CMD} instruct --task {n} --release 发到哪一步；不是发版就去掉 --release 再交")
             if pm or plan_pm: ctl_bad(t, [msg])   # 项目经理这一轮的话没人看：叫它一次
             return f"（{msg}。）"
@@ -3482,7 +3616,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", pl
         if why: return f"（{why}）"
         redo = x["status"] == "done" and not NOT_REDO.search(body) and not tasks.BUDGET_RE.search(body) and not cli
         if pm and redo and x.get("draft") and x.get("redone"):
-            return f"（{n} 写了“交付: 看方向”，已经退过一次，不再磨：现在的样子用 [投递 主控 完成] 交给主人挑，毛病照实写。）"
+            return f"（{n} 写了“交付: 看方向”，已经退过一次，不再磨：现在的样子用 {TASKS_CMD} send --to 主控 --kind 完成 交给主人挑，毛病照实写。）"
         bump = {}
         if redo:
             bump["redone"] = (x.get("redone") or 0) + 1

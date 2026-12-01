@@ -38,11 +38,11 @@ class DoTest(TT.Base):
         self.assertIn('用模拟账号代替第二个账号', h[0]); self.assertNotIn('验收过了我再跟你说', h[0])
 
     def test_failed_block_comes_back_as_receipt(self):
-        """项目名写错：回复先不发，退回让它用 tasks.py do 重新交；改对了才发，说“已转”就是真转了。"""
+        """项目名写错：回复先不发，退回让它用命令重新交；改对了才发，说“已转”就是真转了。"""
         self.turns([('好，转了', ['[转交] Proj\n做']), ('好，转了', ['[转交] proj\n做'])])
         self.say('交给 proj')
         got = [s['prompt'] for s in self.e.streams if '[服务回执]' in s['prompt']]
-        self.assertEqual(len(got), 1); self.assertIn('没有项目 Proj', got[0]); self.assertIn('tasks.py do 重新交', got[0])
+        self.assertEqual(len(got), 1); self.assertIn('没有项目 Proj', got[0]); self.assertIn('用命令重新交', got[0])
         self.assertEqual(len(self.handed()), 1); self.assertIn('好，转了', self.said())
 
     def test_old_style_marks_in_reply_are_sent_back_once(self):

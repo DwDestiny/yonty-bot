@@ -313,7 +313,7 @@ class FollowPlanTest(Base):
         self.assertEqual(turn['env']['FCB_OWNER'], '0')                                    # 那一轮本身不带主人权限
 
     def test_unlisted_stable_budget_review_refused(self):
-        for title, extra, why in (('丁', '', '不在方案'), ('发 stable', '', '正式发布'), ('打包', '\n预算: 50', '预算'), ('打包', '\n再审: 主人同意', '主人同意')):
+        for title, extra, why in (('丁', '', '不在方案'), ('发 stable', '', '正式发布'), ('打包', '\n预算: 50', '预算'), ('打包', '\n再审: 主人同意', '--review-again')):
             with self.subTest(title + extra):
                 self.setUp()
                 self.start(['[转交] proj\n合好了'], [self.rel(title, extra), '[投递 主控 问题]\n要点头'])

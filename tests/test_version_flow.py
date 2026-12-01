@@ -29,7 +29,7 @@ class Version(TT.Base):
 
     def test_plan_needs_a_version(self):
         r = self.pm(self.plan('整改', ['甲', '收口'], '') + block(self.e.repo, '甲', 'src/a'), '[不回]')
-        self.assertIn('没写版本', r); self.assertIn('版本: 临时', r); self.assertEqual(self.new(), [])
+        self.assertIn('没写版本', r); self.assertIn('--version 临时', r); self.assertEqual(self.new(), [])
         self.assertEqual(self.pm(self.plan('整改', ['甲', '收口'], '**1.0**（设置页）') + block(self.e.repo, '甲', 'src/a')), '')
         self.assertEqual(self.b.team.plan_of('proj', '整改')['version'], '1.0')
 

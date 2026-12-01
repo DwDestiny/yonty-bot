@@ -117,7 +117,7 @@ class OutboxTest(Box):
         self.assertEqual([(x['from']['task'], x['from']['owner'], x.get('via')) for x in self.recs('OB-1')], [(self.run_['id'], False, 'cli')])
         for to in ('主人', '项目经理', '聊天', 'proj#1', '派活人'):
             r = self.box(self.tp('send', '--to', f"'{to}'", '--kind', '问题', '--text', 'OB-2'))
-            self.assertNotEqual(r.returncode, 0, to); self.assertIn('没办成', r.stderr)
+            self.assertNotEqual(r.returncode, 0, to); self.assertIn('"ok": false', r.stdout)
         self.assertFalse(self.recs('OB-2'))
         self.t._append(self.run_['id'], 'marks.jsonl', {'to': '主人', 'kind': '授权', 'text': 'MK-2', 'reply': None})
         self.t.marks_drain(self.run_['id']); self.assertFalse(self.recs('MK-2'), '输出里的 [投递] 也按范围')

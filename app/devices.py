@@ -293,7 +293,7 @@ def _task(tid):
 def who(env):
     """(占用者, 显示名, 是不是聊天, 能用的设备（None 是都能用）, 拒绝理由)。身份看任务记录和服务填的环境变量，不看命令文字。"""
     if env.get("FCB_LAYER") == "pm":
-        return None, "", False, None, "项目经理不操作设备：要用设备的活派成任务（[派活]）。"
+        return None, "", False, None, "项目经理不操作设备：要用设备的活派成任务（tasks.py dispatch）。"
     tid = env.get("FCB_TASK_ID")
     if tid:
         t = _task(tid) or {}
@@ -399,7 +399,7 @@ def acquire(d, holder, label, chat, allow, now, cfg):
     l["count"] = l.get("count", 0) + 1; l["last"] = now
     _write(name, l)
     if chat and (l["count"] > CHAT_MAX_CALLS or now - l["since"] > CHAT_MAX_S):
-        return 2, (f"聊天里一轮最多用设备 {CHAT_MAX_CALLS} 次、{CHAT_MAX_S // 60} 分钟。剩下的派成任务（[派活]），"
+        return 2, (f"聊天里一轮最多用设备 {CHAT_MAX_CALLS} 次、{CHAT_MAX_S // 60} 分钟。剩下的派成任务（tasks.py dispatch），"
                    "任务能独占设备、等人时不占资源。")
     return 0, ""
 
