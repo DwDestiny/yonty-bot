@@ -2569,7 +2569,7 @@ def merged_why(t):
     tip = (git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + b + "^{commit}").stdout.strip()
            or git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + b + "^{commit}").stdout.strip())
     if not tip: return ""   # 分支本地、远端都没了：只剩工作树要删
-    if "github.com" in git(repo, "config", "--get", "remote.origin.url").stdout:   # 写在配置里的原样地址（get-url 会按 insteadOf 改写）
+    if "github.com" in git(repo, "remote", "get-url", "origin").stdout:   # 跟 create_mr 一样认 GitHub
         try:
             r = subprocess.run(["gh", "pr", "list", "--head", b, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"],
                                cwd=repo, capture_output=True, text=True, timeout=60)

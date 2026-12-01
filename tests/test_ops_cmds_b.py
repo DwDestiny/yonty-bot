@@ -206,12 +206,14 @@ class Cleanup(OC.Harness):
         p.write_text('#!/bin/sh\ncat <<\'EOF\'\n' + json.dumps(prs) + '\nEOF\n'); p.chmod(0o755)
 
     def on_github(self):
-        """原样地址写成 GitHub，实际读写还是本地裸仓库（insteadOf）。"""
-        git('config', 'remote.origin.url', 'https://github.com/acme/proj.git', cwd=self.e.repo)
-        git('config', f'url.{self.bare}.insteadOf', 'https://github.com/acme/proj.git', cwd=self.e.repo)
+        """远端换成路径里带 github.com 的本地裸仓库：服务按 GitHub 查合并请求（gh 是假的）。"""
+        gh = self.e.base / 'github.com' / 'acme' / 'proj.git'
+        gh.parent.mkdir(parents=True); subprocess.run(['cp', '-r', str(self.bare), str(gh)], check=True)
+        git('remote', 'set-url', 'origin', str(gh), cwd=self.e.repo); self.bare = gh
 
-    def made(self, owner=True, merge='squash', status='done', extra_commit=False):
-        t = self.e.task(owner=owner, status='running')
+    def made(self, owner=True, merge='squash', status='done', extra_commit=False, wt=None, **kw):
+        t = self.e.task(owner=owner, status='running', **kw)
+        if wt: self.t.update(t['id'], worktree=str(wt)); t = self.t.load(t['id'])
         wt, br, repo = t['worktree'], t['branch'], self.e.repo
         os.makedirs(os.path.dirname(wt), exist_ok=True)
         git('worktree', 'add', '-q', '-b', br, wt, cwd=repo)
@@ -286,6 +288,30 @@ class Cleanup(OC.Harness):
         Path(t['worktree'], 'a.txt').write_text('改了没提交\n')
         r = self.clean(t)
         self.assertFalse(r['ok'], r); self.assertTrue(os.path.isdir(t['worktree']))
+
+    def test_non_bot_branch_kept(self):
+        t, _ = self.made(merge='merge')
+        self.t.update(t['id'], branch='feature/x')
+        r = self.clean(self.t.load(t['id']))
+        self.assertFalse(r['ok'], r); self.assertIn('bot/', r['error']); self.assertTrue(os.path.isdir(t['worktree']))
+
+    def test_worktree_outside_root_kept(self):
+        t, _ = self.made(merge='merge', wt=self.e.base / 'elsewhere' / 'wt')
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('不在', r['error']); self.assertTrue(os.path.isdir(t['worktree']))
+
+    def test_open_plan_kept(self):
+        """负责人做完、评审还没开工：版本没收尾，返修、发版还要用这条分支。"""
+        self.b.team.save_plan('proj', '修', '版本: 2.2.0\n任务:\n- 主 | src |\n- 评审 | | 主\n')
+        t, _ = self.made(merge='merge', plan='修', title='主', thing='修')
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('还开着', r['error']); self.assertEqual(self.gone(t), (False, False, False))
+
+    def test_live_task_on_branch_kept(self):
+        t, _ = self.made(merge='merge')
+        x = self.e.task(status='running', title='接着做'); self.t.update(x['id'], branch=t['branch'])   # 建任务时分支由服务起名，这里改成同一条
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('没完的任务', r['error']); self.assertEqual(self.gone(t), (False, False, False))
 
     def test_cleaned_task_cannot_resume(self):
         """清理过的任务再被叫起来：直接按失败收，不从旧起点重新切分支。"""
