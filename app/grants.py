@@ -14,7 +14,7 @@ NEVER_HOME = (".ssh", ".aws", ".gnupg", ".docker", ".kube", ".lark-cli", ".confi
               ".claude.json", ".local/share/keyrings", ".password-store")
 CLAUDE_OK = ("projects",)   # ~/.claude 下只有会话记录能申请；登录态、设置一律不给
 NEVER_SYS = ("/proc", "/sys", "/dev", "/run", "/boot", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssl/private")
-SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.kdbx$|^id_(rsa|ed25519|ecdsa|dsa)|credential|token|secret)", re.I)
+SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.kdbx$|^id_(rsa|ed25519|ecdsa|dsa)|credential|token|secret|_history$|^\.?history$|^\.viminfo$|^\.lesshst$)", re.I)
 
 
 def _sp(tk): return os.path.join(tk.ROOT, "state", "grants.json")
@@ -49,13 +49,23 @@ def never(tk, p):
     return ""
 
 
+def roots(tk):
+    """名单里的目录和文件（真实路径）：申请的目录不能把它们包在里面。"""
+    home = os.path.realpath(os.path.expanduser("~"))
+    cl = os.path.join(home, ".claude")
+    rs = [os.path.realpath(tk.ROOT)] + list(NEVER_SYS) + [os.path.join(home, d) for d in NEVER_HOME]
+    rs += [os.path.join(cl, n) for n in (os.listdir(cl) if os.path.isdir(cl) else []) if n not in CLAUDE_OK]
+    rs += [os.path.realpath(os.path.expanduser(c)) for c in list(tk.CFG.get("credential_paths") or []) + [getattr(tk, "CODEUP_TOKEN", "")] if c]
+    return rs
+
+
 def _who(x):
     return f"任务 {x['to']['label']}" if x["to"].get("task") else x["to"]["label"]
 
 
 def request(tk, sender, req, to, where):
-    """记一条申请，发给主人。to：{"task": 编号, "label"} 或 {"key": 会话键, "label", "sender": 投递用的发送方}；where：内容会交到哪儿（给主人看）。
-    不合规抛 ValueError（不发给主人）。返回给申请方的回执。"""
+    """记一条申请。to：{"task": 编号, "label"} 或 {"key": 会话键, "label", "sender": 投递用的发送方}；where：内容会交到哪儿（给主人看）。
+    不合规抛 ValueError（不记）。返回 (编号, 发给主人的全文, 给申请方的回执)：由调用方直接私聊主人，不走投递（投递给主人的会截短、会进摘要）。"""
     try: paths = shlex.split(str(req.get("read") or ""))
     except ValueError as e: raise ValueError(f"--read 看不懂：{e}")
     if not paths: raise ValueError("--read 要写路径，几个用空格分开")
@@ -76,6 +86,8 @@ def request(tk, sender, req, to, where):
         st = os.stat(rp)
         size = f"{st.st_size} 字节" if stat.S_ISREG(st.st_mode) else "目录" if stat.S_ISDIR(st.st_mode) else None
         if not size: raise ValueError(f"{p} 不是普通文件或目录")
+        inner = [r for r in roots(tk) if r != rp and _under(r, rp)]
+        if size == "目录" and inner: raise ValueError(f"{p} 里面有不能给的东西（比如 {inner[0]}），申请更具体的子目录或文件")
         real.append(rp); lines.append(f"- {rp}（{size}）" + (f"，申请时写的是 {p}" if rp != os.path.normpath(x) else ""))
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)
@@ -83,12 +95,20 @@ def request(tk, sender, req, to, where):
         gid = f"g{n}"
         xs.append({"id": gid, "paths": real, "why": why, "ttl": ttl, "by": sender.get("ref"), "to": to, "status": "pending", "ts": time.time()})
         _save(tk, xs)
-    text = (f"{sender.get('label') or sender.get('ref')} 申请读：\n" + "\n".join(lines) + f"\n用途：{why}\n读到的内容交给：{where}\n"
-            f"服务替它读，单个文件最多 {FILE_CAP // 1000} KB、合计 {TOTAL_CAP // 1000} KB。{ttl} 分钟内回 /approve {gid} 批准，/reject {gid} 不批。")
+    text = (f"【读权限申请 {gid}】{ttl} 分钟内回 /approve {gid} 批准，/reject {gid} 不批。\n{sender.get('label') or sender.get('ref')} 要读：\n" + "\n".join(lines)
+            + f"\n用途：{why}\n读到的内容交给：{where}\n服务替它读，单个文件最多 {FILE_CAP // 1000} KB、合计 {TOTAL_CAP // 1000} KB。")
     tk.decide("读权限申请", id=gid, by=sender.get("ref"), why=why, text="；".join(real)[:300])
-    tk.dl.submit(tk, dict(sender, owner=False), "主人", "授权", text, None, False, {"via": "grant"})
-    return (f"申请已发给主人，编号 {gid}，{ttl} 分钟内有效。批了以后服务替你读，内容在" + ("你的收件箱" if to.get("task") else "你这个会话的下一轮开头")
-            + "；没批、过期就拿不到，别换路去读。先做别的，不用等。")
+    return gid, text, (f"申请已发给主人，编号 {gid}，{ttl} 分钟内有效。批了以后服务替你读，内容在" + ("你的收件箱" if to.get("task") else "你这个会话的下一轮开头")
+                       + "；没批、过期就拿不到，别换路去读。先做别的，不用等。")
+
+
+def unsent(tk, gid):
+    """申请没发到主人那里：作废，免得之后被人用编号批。"""
+    with tk._Lock(_sp(tk) + ".lock"):
+        xs = _load(tk)
+        for x in xs:
+            if x["id"] == gid and x["status"] == "pending": x["status"] = "unsent"
+        _save(tk, xs)
 
 
 def _read_one(p, room):
@@ -165,18 +185,20 @@ def _put(tk, x, body):
     os.chmod(p, 0o600)
 
 
-def take(tk, key):
-    """聊天、项目经理会话这一轮开头：取走批了的材料（和不批的通知），拼在提示前面。没有返回空串。"""
+def take(tk, key, idem=None):
+    """聊天、项目经理会话这一轮开头：取走批了的材料（和不批的通知），拼在提示前面。没有返回空串。
+    idem：这一轮的幂等键。这一轮没跑成、同一个键重跑时再给一次；别的轮次不再给。"""
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)
-        hit = [x for x in xs if x["status"] in ("approved", "rejected") and not x.get("taken") and x["to"].get("key") == key]
+        hit = [x for x in xs if x["status"] in ("approved", "rejected", "given") and x["to"].get("key") == key
+               and (not x.get("taken") or (idem and x.get("taken_idem") == idem))]
         if not hit: return ""
         out = []
         for x in hit:
             try:
                 with open(os.path.join(_dir(tk), x["id"] + ".txt"), encoding="utf-8") as f: out.append(f.read())
             except OSError: out.append(f"[读权限 {x['id']}] 内容没找到，重新申请。")
-            x["taken"] = time.time()
+            x["taken"], x["taken_idem"] = time.time(), idem
             if x["status"] == "approved": x["status"] = "given"
         _save(tk, xs)
     return "\n\n".join(out) + "\n\n"

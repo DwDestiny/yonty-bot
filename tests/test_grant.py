@@ -22,7 +22,8 @@ class Grant(OC.Harness):
         return self.receipts()[-1]
 
     def to_owner(self):
-        return [r for r in self.t.dl.load(self.t) if r['kind'] == '授权' and r['to'].get('to') == '主人']
+        """直接私聊主人的申请（假 lark-cli 记下的全文）。"""
+        return [x for x in self.e.out().split('【读权限申请 ')[1:]]
 
     def prompts_with(self, s): return [x['prompt'] for x in self.e.streams if s in x['prompt']]
 
@@ -34,7 +35,7 @@ class Grant(OC.Harness):
         r = self.ask(self.f)
         self.assertTrue(r['ok'], r); self.assertIn('g1', r['msg'])
         req = self.to_owner(); self.assertEqual(len(req), 1)
-        self.assertIn(str(self.f.resolve()), req[0]['text']); self.assertIn('/approve g1', req[0]['text']); self.assertIn('小王私聊', req[0]['text'])
+        self.assertIn(str(self.f.resolve()), req[0]); self.assertIn('/approve g1', req[0]); self.assertIn('小王私聊', req[0])
         self.assertFalse(self.prompts_with('GRANT-CONTENT-7'), '没批之前拿不到')
         self.approve('g1')
         got = self.prompts_with('GRANT-CONTENT-7')
@@ -91,7 +92,7 @@ class Grant(OC.Harness):
     def test_colleague_group_request_goes_to_owner_content_to_that_group(self):
         r = self.ask(self.f, sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertTrue(r['ok'], r)
-        req = self.to_owner()[0]['text']
+        req = self.to_owner()[0]
         self.assertIn('群聊', req); self.assertIn('看得到', req)
         self.approve('g1', sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertFalse(self.prompts_with('GRANT-CONTENT-7'), '同事批不了')
@@ -107,7 +108,7 @@ class Grant(OC.Harness):
         r = self.run_cmd(['grant', '--read', str(self.f), '--why', '要看决定'])
         self.b.ungrant(os.getpid())
         out = json.loads(r.stdout.strip().splitlines()[-1]); self.assertTrue(out['ok'], out)
-        self.assertIn('不是你派的', self.to_owner()[0]['text'])
+        self.assertIn('不是你派的', self.to_owner()[0])
         self.t.update(t['id'], status='waiting')
         self.approve('g1')
         inbox = (self.e.inst / 'state' / 'tasks' / str(t['id']) / 'inbox.jsonl').read_text(encoding='utf-8')
@@ -115,6 +116,42 @@ class Grant(OC.Harness):
         x = [json.loads(l) for l in inbox.splitlines()][-1]
         self.assertFalse(x['owner'], '材料不带主人身份')
         self.assertEqual(self.t.load(t['id'])['status'], 'approved')
+
+    def test_long_request_reaches_owner_whole(self):
+        """十个长路径：申请全文直接私聊主人，不按投递的 300 字截，/approve 那一行在最前面。"""
+        d = self.notes / ('很长的目录名' * 8); d.mkdir()
+        fs = [d / f'文件{i:02d}-{"x" * 40}.md' for i in range(10)]
+        for f in fs: f.write_text('x')
+        self.turns([('好', [(['grant', '--read', ' '.join(str(f) for f in fs), '--why', '看看'], '')])])
+        self.say('看看')
+        self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
+        req = self.to_owner()[0]
+        self.assertTrue(req.startswith('g1】') and '/approve g1' in req.split('\n')[0])
+        for f in fs: self.assertIn(str(f), req)
+
+    def test_parent_of_never_list_refused(self):
+        for p in ('/', os.path.expanduser('~'), str(self.e.inst.parent)):
+            with self.subTest(p):
+                r = self.ask(p); self.assertFalse(r['ok'], r); self.assertIn('不能', r['error'])
+        (self.notes / '.bash_history').write_text('export TOKEN=abc')
+        self.assertTrue(self.b.grants.never(self.t._me(), str(self.notes / '.bash_history')))
+
+    def test_pm_turn_request_goes_back_to_pm_session(self):
+        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')]), ('[不回]', [])],
+                   [('', [(['grant', '--read', str(self.f), '--why', '看决定'], '')]), ('[不回]', [])])
+        self.say('开工')
+        self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
+        self.assertIn('proj 的项目经理', self.to_owner()[0])
+        self.approve('g1')
+        got = [x for x in self.e.streams if 'GRANT-CONTENT-7' in x['prompt']]
+        self.assertEqual(len(got), 1); self.assertEqual(got[0]['env'].get('FCB_LAYER'), 'pm')
+
+    def test_material_given_again_when_same_turn_reruns(self):
+        self.ask(self.f); self.approve('g1', yes=True)
+        G, tk = self.b.grants, self.t._me()
+        self.assertEqual(G.take(tk, 'p2p:oc_p', 'idem-x'), '', '已经在叫醒那一轮给过了')
+        x = json.loads((self.e.inst / 'state' / 'grants.json').read_text())[0]
+        self.assertIn('GRANT-CONTENT-7', G.take(tk, 'p2p:oc_p', x['taken_idem']), '同一轮重跑再给一次')
 
     def test_subagent_cannot_ask(self):
         """不是主会话自己跑的（没有名额）：不收。"""

@@ -645,8 +645,13 @@ def grant_now(pid, me, req):
         where = f"任务 {tasks.ref(t)} 的收件箱（{rq.get('name') or '某人'}派的" + ("" if rq.get("owner") else "，不是你派的") + "）"
         to = {"task": t["id"], "label": tasks.ref(t)}
     else: return {"err": "认不出调用方：tasks.py grant 只在聊天、项目经理那一轮和任务里用；定时运行能读什么由建它的人定。"}
-    try: return {"ok": grants.request(tasks._me(), me, req, to, where)}
+    try: gid, text, receipt = grants.request(tasks._me(), me, req, to, where)
     except ValueError as x: return {"err": str(x)}
+    ch, res = owner_post("feishu" if FEISHU_ON else "wecom", text, "grant-" + gid)   # 直接私聊主人：投递给主人的会截短、会进摘要，/approve 那一行就看不到了
+    if not ch or res is False:
+        grants.unsent(tasks._me(), gid)
+        return {"err": f"申请没发到{OWNER_NAME}的私聊（渠道没配好或发送失败），作废了，过一会儿再申请。"}
+    return {"ok": receipt}
 
 def grant_decide(gid, yes):
     """主人 /approve gN、/reject gN：服务替它读（或不读），叫醒申请的那个会话或任务。"""
@@ -659,7 +664,7 @@ def grant_decide(gid, yes):
         if t and t["status"] == "waiting": tasks.update(t["id"], status="approved")   # 停在提问等它：接着跑
     else:
         try: tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), f"项目经理 {to['pm']}" if to.get("pm") else "主控", "授权",
-                             f"{OWNER_NAME}{'批' if yes else '没批'}了读取申请 {gid}，" + ("内容在这一轮开头。" if yes else "这一轮开头有说明。"), None, False, {"via": "grant"}, trusted=True)
+                             f"{OWNER_NAME}{'批' if yes else '没批'}了读取申请 {gid}，" + ("内容放在你这个会话里了（这一轮或上一轮开头）。" if yes else "说明在这一轮或上一轮开头。"), None, False, {"via": "grant"}, trusted=True)
         except ValueError as e: log.warning("grant wake %s: %s", gid, e)
     return msg
 
@@ -931,7 +936,7 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
     """跑一轮，返回回复；这一轮用 tasks.py do 交来的标记块拼在回复后面，调用方照原来的管线执行。"""
     tok = None if key.startswith("amb:") else box_open(key, idem, bool(owner and private and not layer),   # 旁听只决定插不插话，不办事
                                                        f"{OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
-    g = "" if key.startswith("amb:") else grants.take(tasks._me(), key)   # 主人批了的读权限：材料拼在这一轮开头
+    g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
     if g: prompt = g + prompt
     try:
         text = _run_claude(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, idem, tok)
