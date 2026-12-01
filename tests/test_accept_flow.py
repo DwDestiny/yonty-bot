@@ -352,7 +352,7 @@ class InboxTest(unittest.TestCase):
         self.e.t.update(x['id'], status='running', turn=1)
         self.e.t.run(x['id'])
         prompt = json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
-        for w in ('tasks.py inbox', '[收到', '[存疑', '材料', 'tasks.py send', '[投递'):
+        for w in ('tasks.py inbox', '[收到', '[存疑', '材料', 'tasks.py send', '--kind'):
             self.assertIn(w, prompt, f'首条提示缺 {w}')
         self.assertRegex(prompt, r'tasks\.py ask[^\n]*项目经理|项目经理[^\n]*tasks\.py ask')
 

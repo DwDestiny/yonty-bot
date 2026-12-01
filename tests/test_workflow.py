@@ -73,7 +73,7 @@ class Custom(Flow):
     def test_bot_checks_stay(self):
         self.assertIn('不在方案', self.pm(NOVER + bare(self.e.repo, '改别的')))
         self.assertIn('没写“文件:”', self.pm(NOVER.replace('改按钮', '改按钮二') + bare(self.e.repo, '改按钮二', files='', plan='改按钮二')))
-        self.assertIn('没写“方案:”', self.pm(bare(self.e.repo, '改按钮', plan='')))
+        self.assertIn('没写 --plan', self.pm(bare(self.e.repo, '改按钮', plan='')))
 
     def test_bot_sessions_cannot_edit_it(self):
         with open(os.path.join(self.e.inst, 'claude-settings.json')) as f: deny = json.load(f)['permissions']['deny']

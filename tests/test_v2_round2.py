@@ -64,7 +64,7 @@ class PmRelayTest(Base):
         s = self.e.streams[-1]
         self.assertEqual(s['env'].get('FCB_LAYER'), 'pm')
         self.assertIn('[任务回报]', s['prompt'])
-        self.assertIn('[处理掉]', s['prompt'])
+        self.assertIn('tasks.py dismiss', s['prompt'])
 
     def test_absorbed_report_stays_with_pm(self):
         """项目经理写 [处理掉] 理由：不投给主控，理由进决策日志，聊天里不发东西。"""

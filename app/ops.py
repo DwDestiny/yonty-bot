@@ -3,14 +3,19 @@
 
 Input:  tasks.py 的命令行参数、bridge 套接字和定时运行发件箱收到的请求（dict）
 Output: OPS 表；check() 校验请求、返回错误文字；usage()、help_text() 给提示词和 tasks.py help；receipt() 是命令输出的 JSON 回执
-Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/plan-protocol.md；登记了任务的交回、提问、进展，聊天的不回话、转交、任务指令、管任务去留、撤方案、停工复工和 batch（BOX 里的交进这一轮收件格）
+Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
 """
 import json
 
 VERDICTS = ("done", "blocked", "failed")
 REASONS = ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
 CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起")
-BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume")   # 聊天这几种会话交进这一轮收件格、收尾时执行的
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
+BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
+       "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
+PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 只有项目经理那一轮能交
+CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、项目经理、投递、任务回报这几种会话的主代理
 OPS = {
@@ -53,6 +58,65 @@ OPS = {
     },
     "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "停工（原来的 [停]），只有主人的话能停。"},
     "resume": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "复工（原来的 [继续]），只有主人亲口说的那一轮能复工。"},
+    "plan": {
+        "who": ("chat",), "stdin": "方案正文：定性（做什么、给谁、做到什么程度）和任务单。任务单写一行“任务:”，下面一行一个任务：- 标题 | 文件 | 依赖 | 第四栏（只有另开的写）",
+        "args": {"name": {"required": True, "help": "方案名称；重发同名的就是往里补，任务单列全了就整份换新"},
+                 "version": {"help": "版本号 x.y.z（没有版本号写 日期-主题；一个任务就做完的小活写 临时）"},
+                 "another": {"help": "真要另开一个版本、补发旧版本或一天超过 3 个临时活时写理由"},
+                 "budget": {"help": "整个方案的预算，美元数字"},
+                 "remove": {"help": "不做了的任务标题，用顿号分开（已经派出去的去不掉，用 task --do 取消任务）"}},
+        "help": "登记或更新方案（原来的 [方案]）。版本、另开、预算、去掉写成参数，正文里不要再单独起一行写。",
+    },
+    "dispatch": {
+        "who": ("chat",), "stdin": "任务书（已核实、边界、验收这些写实）",
+        "args": {"title": {"required": True, "help": "任务标题；方案里的任务要跟任务单一字不差"},
+                 "repo": {"help": "仓库路径"}, "plan": {"help": "方案名称（派方案里的任务时写）"},
+                 "role": {"help": "角色：开发、排查、评审、产品、需求、验收、杂活"},
+                 "files": {"help": "它独占改的文件或目录，用逗号分开"}, "deps": {"help": "要等的任务标题，用顿号分开"},
+                 "verify": {"help": "判断做没做成的命令；实在没有写 无"},
+                 "model": {"help": "haiku、sonnet、opus；不写由服务定"}, "forced": {"flag": True, "help": "模型是主人指定的"},
+                 "effort": {"choices": EFFORTS, "help": "思考档"}, "agent": {"choices": ("claude", "zcode"), "help": "智能体，不写用 claude"},
+                 "target": {"help": "目标分支，不写用仓库默认分支"}, "mem": {"help": "资源估计，比如 4G 编译"},
+                 "budget": {"help": "检查点，美元数字，后面可跟估计的理由"}, "thing": {"help": "归到哪件事（接着某件事的档案和会话干）"},
+                 "craft": {"help": "画面活写参照和要的效果，从 opus 起步"}, "now": {"flag": True, "help": "不等内存余量，立即放行（只守底线）"},
+                 "cloud": {"flag": True, "help": "在云端执行"}, "accept": {"flag": True, "help": "独立验收：先由验收角色写测试，负责人不能改"},
+                 "draft": {"flag": True, "help": "只看方向：交一版给人挑，不算做完"}, "closing": {"flag": True, "help": "收口任务（老方案用）"},
+                 "review-again": {"flag": True, "help": "评审轮数到上限后主人同意再审一轮"}},
+        "help": "派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。",
+    },
+    "schedule": {
+        "who": ("chat",), "stdin": "任务书：每次运行要做什么、什么情况下发给谁",
+        "args": {"repo": {"required": True, "help": "仓库路径"},
+                 "when": {"required": True, "help": "时间表：每 30 分钟｜cron 0 9 * * *｜一次 2026-12-01 09:00｜自定 最短 10 分钟 最长 1 天"},
+                 "name": {"help": "名字"}, "title": {"help": "每次运行的任务标题"}, "role": {"help": "角色"},
+                 "model": {"help": "模型"}, "effort": {"choices": EFFORTS, "help": "思考档"}, "verify": {"help": "验证命令"},
+                 "probe": {"help": "探针命令：先跑它，输出没变就跳过这次"}, "probe-every": {"help": "探针多久跑一次，比如 2 分钟"},
+                 "to": {"help": "结果发给谁，默认主控"}, "read": {"help": "范围-读：沙箱里能读的路径，空格分开"},
+                 "tools": {"help": "范围-工具，默认 Read Grep Glob"}, "mcp": {"help": "范围-MCP"},
+                 "devices": {"help": "范围-设备（只有主人私聊能给）"}, "actions": {"help": "范围-动作"}},
+        "help": "建定时任务（原来的 [定时]）。",
+    },
+    "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
+    "handover": {
+        "who": ("chat", "task"), "stdin": "交接：按栏写 现状：、待办：、决定：、约定：、通知 某事：，其余算笔记",
+        "args": {}, "help": "写交接（原来的 [交接]）。下次可能是看不到这段对话的新会话接手，它只看这份。",
+    },
+    "dismiss": {"who": ("chat",), "args": {"why": {"required": True, "help": "为什么不用上交主控"}}, "help": "这条任务回报自己处理掉、不上交主控（原来的 [处理掉]），只有项目经理用。"},
+    "not-mine": {"who": ("chat",), "args": {"why": {"help": "为什么不归这个项目"}}, "help": "这条消息不归这个项目，退给主控重新判断（原来的 [不是我的]）。交了以后回复留空。"},
+    "send": {
+        "who": ("chat", "task"), "stdin": "要说的话",
+        "args": {"to": {"required": True, "help": "目标：主人、派活人、聊天、主控、项目经理 短名、短名#N、事 项目/事名、记录"},
+                 "kind": {"required": True, "choices": CATS, "help": "类别"}, "reply": {"choices": ("是", "否"), "help": "要不要回复（不写按类别定）"}},
+        "help": "投递一条消息（原来的 [投递 目标 类别]）。项目经理这一轮交的收尾时按项目经理的身份送；任务、主控交的当场送，投给任务的按留言进收件箱。",
+    },
+    "cleanup": {
+        "who": ("chat",), "args": {"task": {"required": True, "help": "短名#N"}},
+        "help": "删掉已合并任务的工作树和 bot/ 分支（本地和远端）。服务按任务记录删：主人派的、已完成或取消、分支已合进去、没有还要接着它干的任务才删。",
+    },
+    "diag": {
+        "who": ("chat",), "args": {"task": {"help": "看单个任务时写 短名#N"}}, "now": True,
+        "help": "诊断：额度、在跑的任务或单个任务的细节、最近的报错。只在主人私聊里由主控用，结果在回执里。",
+    },
     "batch": {
         "who": ("chat",), "stdin": "JSON 数组，每项是一条命令：{\"op\": \"instruct\", \"task\": \"短名#N\", \"text\": \"…\"}，字段跟单条命令的参数同名",
         "args": {}, "help": "一次交好几条命令。一条不对整批都不收。",
@@ -70,7 +134,7 @@ def usage(name, prog="python3 tasks.py"):
     parts = [prog, name]
     for k, a in o["args"].items():
         v = "|".join(a["choices"]) if a.get("choices") else "…"
-        s = f"--{k} {v}" if a.get("choices") else f'--{k} "{v}"'
+        s = f"--{k}" if a.get("flag") else f"--{k} {v}" if a.get("choices") else f'--{k} "{v}"'
         parts.append(s if a.get("required") else f"[{s}]" + (" …" if a.get("list") else ""))
     line = " ".join(parts)
     if o.get("stdin"): line += " <<'EOF'（下一行起写" + o["stdin"].split("（")[0] + "，最后一行写 EOF）"
@@ -96,6 +160,9 @@ def check(name, req):
     for k, a in o["args"].items():
         v = req.get(k)
         if a.get("required") and (v is None or v == "" or v == []): return f"{name} 少了 --{k}"
+        if a.get("flag"):
+            if v is not None and not isinstance(v, bool): return f"--{k} 不带值"
+            continue
         if v is not None and a.get("choices") and v not in a["choices"]: return f"--{k} 只能是 {'、'.join(a['choices'])}"
         if a.get("list") and v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)): return f"--{k} 要是一组文字"
         if not a.get("list") and v is not None and not isinstance(v, str): return f"--{k} 要是文字"

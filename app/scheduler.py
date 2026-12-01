@@ -392,7 +392,7 @@ def _after_run(tk, t, text=""):
 
 def list_text(tk):
     xs = [x for x in all_() if x["status"] != "stopped"]
-    if not xs: return "还没有定时任务。主控回复里写 [定时] 块就能建。"
+    if not xs: return "还没有定时任务。主控用 tasks.py schedule 就能建。"
     return "\n".join(f"{x['ref']}「{x['name']}」｜{x['when']}｜{LABEL.get(x['status'], x['status'])}｜下次 {fmt(x.get('next'), tk.CFG)}"
                      f"｜跑过 {x.get('runs', 0)} 次" for x in xs)
 

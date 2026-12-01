@@ -4,7 +4,7 @@ Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的）�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。3.19 以前登记的老方案（几个开发任务并行、收口）见 test_team、test_version_flow
 """
-import importlib.util, json, os, subprocess, sys, time, unittest
+import importlib.util, json, os, re, subprocess, sys, time, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
@@ -323,7 +323,7 @@ class Craft(TT.Base):
 
     def test_visual_line_parsed(self):
         cf = self.t.craft_of
-        with open(A.APP / 'roles' / '项目经理.md', encoding='utf-8') as f: tpl = next(l for l in f if l.startswith('画面:')).split(':', 1)[1]   # 照抄模板那一行不算写了
+        with open(A.APP / 'roles' / '项目经理.md', encoding='utf-8') as f: tpl = re.search(r'--craft "([^"]+)"', f.read()).group(1)   # 照抄角色文件里的示例不算写了
         old = '什么画面（界面、图、动效、视频这类要看质感的活才写这一行；只改文字、逻辑的不写）'   # 3.19 草稿里的模板，照抄的也不算
         self.assertEqual([cf(x) for x in ('', '不用', '否', '无', tpl, old, ' 首屏主视觉 ')], ['', '', '', '', '', '', '首屏主视觉'])
 

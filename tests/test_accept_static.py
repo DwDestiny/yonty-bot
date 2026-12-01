@@ -119,7 +119,7 @@ class FilesTest(unittest.TestCase):
         for k in ('模型', '思考', '禁用工具'):
             self.assertFalse(meta.get(k), f'项目经理的 {k} 必须不写：要和聊天会话共用前缀')
         self.assertGreater(len(m.group(2).strip()), 200, '工作要求在正文里')
-        for w in ('看板', '投递', '[交接]'):
+        for w in ('tasks.py board', 'tasks.py send', 'tasks.py handover'):
             self.assertIn(w, m.group(2), f'项目经理的工作要求里没提 {w}')
 
 
@@ -127,7 +127,7 @@ class RulesTemplateTest(unittest.TestCase):
     def test_base_rules_teach_controller_markers(self):
         """15.1、10.2：守则 base.md 加主控的写法 [转交] [定时]、放行、依赖。[转给]、[翻篇] 从没实现过，3.21 删了。"""
         base = read(APP / 'rules' / 'base.md')
-        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', '[定时]', '放行', '依赖', 'tasks.py do'):
+        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', '--now', '--deps', 'tasks.py batch'):
             self.assertIn(w, base, f'守则缺 {w}')
 
     def test_rules_do_not_carry_task_side_protocol(self):
@@ -264,7 +264,7 @@ class ScaffoldProductsTest(unittest.TestCase):
         """10.2：生成的 rules.md 里有主控的新写法，没有任务侧协议。"""
         rules = read(self.inst / 'rules.md')
         self.assertNotIn('{{', rules)
-        for w in ('tasks.py handoff', '[定时]', 'tasks.py do'):
+        for w in ('tasks.py handoff', 'tasks.py schedule', 'tasks.py batch'):
             self.assertIn(w, rules)
         self.assertNotIn('[下次]', rules)
 
