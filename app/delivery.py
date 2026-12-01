@@ -134,7 +134,7 @@ def head(rec):
 def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, trusted=False):
     """记一条投递，返回给发送方的回执。目标、类别不合法抛 ValueError。
     trusted：bridge 自己从回复里解析出的 [投递]（项目经理的回复、服务补投）。命令行 tasks.py send 投进来的不可信：
-    投给任务的一律按留言进收件箱，不动预算、不放开验收、不叫醒；要下指令得在回复里写 [任务指令]，走 relay_followups 的检查。
+    投给任务的一律按留言进收件箱，不动预算、不放开验收、不叫醒；要下指令得用 tasks.py instruct，走 relay_followups 的检查。
     hop：发送方这一轮是被第几跳叫起来的（不传就看 sender["hop"]），这条投递记成它加一。"""
     c = conf(tk.CFG)
     hop = (sender.get("hop") or 0) if hop is None else hop

@@ -150,12 +150,15 @@ class AnswerIdentityTest(Base):
         def stream(cmd, prompt, env, on_extra=None):
             if '回复了你的' in prompt: calls.append((env['FCB_OWNER'], env['FCB_PRIVATE']))
             if len(calls) == 1 and '回复了你的' in prompt: return {'is_error': True, 'result': 'API Error: 529', 'session_id': 's', 'usage': {}}, 'API Error: 529', 0, ''
-            return {'result': '[服务命令] act fix\nOUT-2', 'session_id': 's', 'usage': {}}, '[服务命令] act fix\nOUT-2', 0, ''
+            self.cmds(env, [['act', 'fix']])   # 同事会话那一轮跑动作：照命令行的规矩，不按主人身份
+            return {'result': 'OUT-2', 'session_id': 's', 'usage': {}}, 'OUT-2', 0, ''
+        self.with_socket()
         rec = self.ask('p2p:oc_mate')
         self.b.stream_claude = stream
         self.b.answer(self.e.ev('可以'), rec['id']); self.e.drain()
         for _ in range(3): self.tickd()
         self.assertEqual(calls, [('0', '0'), ('0', '0')]); self.assertEqual(self.ran(), 0)
+        self.assertTrue(self.outs and all('已提交审批' in o for o in self.outs), self.outs)   # 同事那边的动作走审批，不当场跑
         self.assertIn('OUT-2', self.e.out())
 
     def test_restart_does_not_leak_private_session_into_group(self):
