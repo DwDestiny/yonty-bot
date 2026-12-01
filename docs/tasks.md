@@ -1,6 +1,6 @@
 # 长任务
 
-> 版本 3.25.0 · 2026-12-01 · 维护：Yonty Bot
+> 版本 3.26.0 · 2026-12-01 · 维护：Yonty Bot
 
 活儿比较大时（预计十几分钟以上、要改不少代码），聊天里的 Claude 不在当前会话里直接干，而是派成后台任务：在独立的工作树和分支上跑，开工、进展、提问、结果都发回派活的那个会话。体验参考了 OpenClaw、Devin、Cursor 后台代理和 Claude Code in Slack：派活前先给一句计划，过程中只在关键节点说话，有问题就在原会话里问，做完给分支和草稿合并请求。
 
@@ -37,6 +37,7 @@
 | `/why 短名#N` | 主人 | 看放行或改投的理由（`state/decisions.jsonl`） |
 | `/schedules` | 主人 | 定时任务，见 [schedules.md](schedules.md) |
 | `/approve 短名#N.aK` | 主人 | 批准授权类动作（`tasks.py act` 提出的第 K 个） |
+| `/approve gN` / `/reject gN` | 主人 | 批不批读权限申请（`tasks.py grant`，见 boundary.md 5.1） |
 | `/team` | 主人 | 角色模板和各项目的事 |
 | `/quota`、`/quota zcode [短名#N]`、`/quota go` | 主人（私聊） | 额度状态；额度暂停时换 ZCode 接着干；把剩下的额度用完。见 6.3 |
 | `/stop [短名]`、`/resume [短名]` | 主人 | 停工：在跑的停在原地，排队的不开；复工接着干。不写短名就是全部。主人私聊里单发“停”“先停”等于 `/stop` |
