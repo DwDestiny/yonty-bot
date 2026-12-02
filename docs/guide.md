@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 3.27.0 · 2026-12-01 · 维护：Yonty Bot contributors
+> 3.28.0 · 2026-12-02 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -160,6 +160,7 @@
 
 ## 变更记录
 
+- 3.28.0（2026-12-02）撤回即中止和 `/cancel`：`bridge.ACTIVE` 登记人发的一轮，`cancel_turn` 杀进程组，`run_claude` 收到 `Cancelled` 把收件格和落盘那份一起作废，`handle` 的中止收尾不回复、收掉“思考中”；`recall`、`recall_loop` 订 `im.message.recalled_v1`；`cancel_cmd` 在 `dispatch` 里先于入队处理。企微无撤回事件。测试 `tests/test_cancel.py`。
 - 3.27.0（2026-12-01）删掉文字解析：`team.blocks` 只认记录行，`bridge` 的 `directives`、`split_taskcmds`、`apply_ctl`、`hold_marks`、`take_handoffs`、`pm_notes` 等只按记录办；`tasks.parse_directives`、`handback_verdict`、`delivery.parse_marks`、`scheduler.parse_block`、`[进展]` 流解析删了。`box_put`（`tasks.py do`）退回；落盘的老块进 `b["olds"]`，重跑那一轮开头拼 `OLDS_NOTE`。`run_claude` 见到 `reply_marks` 先退回一次（`MARKS_NUDGE`），还写就 `team.visible` 去掉、末尾补一句没办。任务那边 `old_marks`/`old_nudge` 退回一次，结局只看 `handback_take`。旁听加 `--json-schema AMB_SCHEMA`，`amb_parse` 只认 `speak` 为真的对象；验收会话加 `--json-schema ACCEPT_SCHEMA`，`accept_out` 取 `summary`、`command`。`instruct` 加 `--budget`、`--unlock-accept`，`rec_body` 写回“预算加到 N”“放开验收测试”。`box_close` 对用过的 act 调 `service_told`。测试里的老写法由 `tests/legacy_marks.py` 翻成记录（`install` 只翻测试文件里发起的调用）。
 - 3.26.0（2026-12-01）读权限申请：`app/grants.py` 管申请单（`state/grants.json`，内容放 `state/grants/`）。`tasks.py grant` 走 `ops.py`，`grants.request` 先按解开后的真实路径查 `never`（凭据、实例配置和运行态、`~/.claude` 除会话记录外、系统目录）再登记，申请直接私聊主人，不走投递。主人回 `/approve gN` 时 `approve` 才读（`read_all` 再查一遍 `never`，读时不跟软链接，有大小上限），内容交给申请的会话（下一轮开头）或任务（收件箱）；`take` 按幂等键只交一次。
 - 3.25.0（2026-12-01）剩下的标记改命令：`ops.py` 登记 plan、dispatch、schedule、board、handover、dismiss、not-mine、send、diag、cleanup。项目经理专用的在 `PM_ONLY`，主控专用的在 `CTRL_ONLY`。diag、cleanup 当场办；主人私聊那一轮的 `tasks.py mr`、`tasks.py act` 由 `box_now` 按主人身份当场办（别的会话照老规矩，不带主人身份），结果都在回执里；其余进收件格（`box_rec`），这一轮收尾时执行。方案、派活的开关改成参数，`rec_check` 退回正文里单独写的字段行。`tasks.cleanup` 按任务记录判断能不能删，`merged_why` 先问代码平台（squash 合并看合并请求的头提交），再看 git。
