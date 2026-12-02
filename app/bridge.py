@@ -1165,13 +1165,15 @@ def handle(ev):
         redo = None if ev.get("pm") else lambda note: run_claude(key, get_session(key), note, is_owner(ev), is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
         try: deliver(ev, key, result, in_thread, sent, redo)
         except QuotaOut: log.warning("redo skipped: quota out")
+        except Cancelled: return turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
     if ev.get("channel") != "wecom": unreact(ev["message_id"], rid)
     ACTIVE.pop(ev.get("message_id"), None); TL.act = None
 
-def turn_cancelled_end(ev, rid, why):
+def turn_cancelled_end(ev, rid, why, said=False):
     """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
     ACTIVE.pop(ev.get("message_id"), None); TL.act = None
-    if ev.get("channel") == "wecom": wecom_send({"op": "reply", "msgid": ev["message_id"], "content": "（这一轮已中止，没有回复。）"})
+    if ev.get("channel") == "wecom":
+        if not said: wecom_send({"op": "reply", "msgid": ev["message_id"], "content": "（这一轮已中止，没有回复。）"})
     elif rid: unreact(ev["message_id"], rid)
     tasks.decide("聊天中止", session=session_key(ev), why=f"{why}：{ev.get('message_id')}")
     return None
@@ -1278,10 +1280,12 @@ def worker(key, q):
             if quota_skip(ev): continue
             if ev.get("message_id") in RECALLED and pend_id(key, ev): continue   # 排队时被撤回：不跑，finally 把它记成处理完
             pend_mark(key, ev)
+            TL.act = None
             handle(ev)
         except QuotaOut: done = not quota_wait(key, ev)
         except Exception: log.exception("worker error")
         finally:
+            ACTIVE.pop(ev.get("message_id"), None); TL.act = None   # handle 中途冒出异常也不留着：不然下一轮（压缩、投递）一开头就被误杀
             if done: pend_mark(key, ev, True)
             with lock: following.get(key, set()).discard(ev.get("message_id"))
             q.task_done()
@@ -1336,7 +1340,8 @@ def dispatch(ev):
     except ValueError: pass
     key = session_key(ev)
     log.info("recv %s from %s in %s", mid, ev.get("sender_id"), key)
-    if CANCEL_RE.match(plain(ev)): return cancel_cmd(ev)   # 在进队列之前处理：排在被它中止的那一轮后面就没用了
+    m = CANCEL_RE.match(plain(ev))
+    if m and (cancel_cmd(ev, m.group(1) == "/cancel") or m.group(1) == "/cancel"): return   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
     try: r = route(ev)
     except Exception:
         log.exception("route failed"); r = None
@@ -1346,16 +1351,17 @@ def dispatch(ev):
 
 CANCEL_RE = re.compile(r"^(/cancel|算了)\s*[。.!！]?$")
 
-def cancel_cmd(ev):
+def cancel_cmd(ev, say=True):
     """/cancel、单发“算了”：中止发这条的人在这个会话里正在跑的那一轮。后台任务、项目经理会话、/stop 的状态都不动。"""
     hit = [a for a in list(ACTIVE.values()) if a["chat"] == ev.get("chat_id") and a["sender"] == ev.get("sender_id")]
     for a in hit: cancel_turn(a)
     tasks.decide("聊天中止", session=session_key(ev), why=f"/cancel：中止 {len(hit)} 轮")
-    reply(ev, "停了" if hit else "没有在跑的", in_topic(ev))
+    if hit or say: reply(ev, "停了" if hit else "没有在跑的", in_topic(ev))
+    return bool(hit)
 
 def recall(mid, kind=""):
     """撤回：排队的丢掉（队列里的在 worker 取到时跳过，盘上的这里删），正在跑的中止。不是本人撤的（群主、管理员代撤）、重复撤回、已经跑完的什么都不做。"""
-    if not mid or (kind and kind != "message_owner"): return
+    if not mid or kind != "message_owner": return
     with lock:
         if mid in RECALLED: return
         RECALLED.append(mid); del RECALLED[:-500]
@@ -1372,7 +1378,7 @@ def recall_loop(stopping):
         t0 = time.time()
         p = subprocess.Popen(["lark-cli", "event", "consume", "im.message.recalled_v1", "--as", "bot"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        recall_procs.append(p)
+        recall_procs[:] = [p]
         threading.Thread(target=lambda: [log.info("[lark recall] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
         for line in p.stdout:
             try: d = json.loads(line); d = d.get("event") or d
@@ -1601,7 +1607,7 @@ def help_text(ev, owner):
     group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
-    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
+    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行，没有在跑的一轮时它当普通消息）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)

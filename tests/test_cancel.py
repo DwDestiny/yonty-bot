@@ -75,7 +75,40 @@ class CancelTest(unittest.TestCase):
         self.say('你好'); self.wait(lambda: '好的' in self.replies())    # 下一条照常跑
 
     def test_cancel_nothing_running(self):
-        self.say('算了'); self.assertEqual(self.replies(), ['没有在跑的'])
+        self.say('/cancel'); self.assertEqual(self.replies(), ['没有在跑的'])
+
+    def test_suanle_without_running_is_normal_message(self):
+        self.say('算了'); self.wait(lambda: '好的' in self.replies())   # 当普通消息跑，不被吞
+        self.assertNotIn('没有在跑的', self.replies())
+
+    def test_suanle_cancels_running(self):
+        ev = self.say('SLOW 六'); self.wait(lambda: self.pidf.exists())
+        self.say('算了'); self.wait(lambda: ev['message_id'] not in self.b.ACTIVE)
+        self.assertEqual(self.replies(), ['停了'])
+
+    def test_recall_without_type_ignored(self):
+        ev = self.say('SLOW 七'); self.wait(lambda: self.pidf.exists())
+        self.b.recall(ev['message_id'], ''); self.assertIn(ev['message_id'], self.b.ACTIVE)
+        self.b.recall(ev['message_id'], 'message_owner'); self.wait(lambda: ev['message_id'] not in self.b.ACTIVE)
+
+    def test_cancel_during_redo_does_not_poison_next_turn(self):
+        """补发时重跑被撤回：Cancelled 不冲出 handle，ACTIVE、TL 都清；下一条（压缩）照常跑。"""
+        ev = self.e.ev('你好'); mid = ev['message_id']
+        def deliver(ev_, key, result, in_thread, sent, redo=None):
+            self.b.ACTIVE[mid]['cancel'] = True; raise self.b.Cancelled()
+        orig = self.b.deliver; self.b.deliver = deliver
+        self.b.dispatch(ev); self.wait(lambda: mid not in self.b.ACTIVE); self.e.drain()
+        self.assertEqual(self.replies(), []); self.assertIsNone(getattr(self.b.TL, 'act', None))
+        self.assertNotIn(f"p2p:oc_p|{mid}", self.b.pending)
+        self.b.deliver = orig; self.runs.clear()
+        self.say('下一条'); self.wait(lambda: '好的' in self.replies())   # 同一个 worker 的下一轮没被误杀
+
+    def test_wecom_said_no_extra_reply(self):
+        ev = self.e.ev('x', channel='wecom'); self.e.sent.clear()
+        self.b.turn_cancelled_end(ev, None, '中止', True)
+        self.assertEqual([x for x in self.e.sent if x[0] == 'wecom'], [])
+        self.b.turn_cancelled_end(ev, None, '中止', False)
+        self.assertEqual(len([x for x in self.e.sent if x[0] == 'wecom']), 1)
 
     def test_cancel_only_own_turn(self):
         ev = self.say('SLOW 甲', sender=A.OWNER)
@@ -101,7 +134,7 @@ class CancelTest(unittest.TestCase):
         self.assertIn(f"p2p:oc_p|{second['message_id']}", self.b.pending)
         self.b.recall(second['message_id'], 'message_owner')
         self.assertNotIn(f"p2p:oc_p|{second['message_id']}", self.b.pending)   # pending.json 里没了
-        self.b.recall(first['message_id'])
+        self.b.recall(first['message_id'], 'message_owner')
         self.wait(lambda: not self.b.pending)
         self.e.drain()
         self.assertEqual(len(self.runs), 1); self.assertEqual(self.replies(), [])   # 排队的没跑
