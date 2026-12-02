@@ -1,6 +1,6 @@
 # 结构化调用方案（已归档）
 
-> 状态：已实现（3.23.0–3.27.0）· 2026-12-01 · 维护：Yonty Bot contributors
+> 状态：已实现（3.23.0–3.28.0）· 2026-12-02 · 维护：Yonty Bot contributors
 
 智能体和服务之间改用结构化调用的方案已搬到 [archive/plan-protocol.md](archive/plan-protocol.md)。这个文件只做跳转，让旧链接不断。
 

@@ -90,6 +90,25 @@ seen = load(SEEN_FILE, [])
 names = {OWNER_OPEN_ID: OWNER_NAME}
 sem = threading.Semaphore(MAX_PARALLEL)
 
+class Cancelled(Exception):
+    """主人撤回了消息或发了 /cancel：这一轮中止，不回复，不补跑。"""
+
+ACTIVE = {}      # message_id -> {"chat","sender","cancel","p"}：正在跑的人发的一轮
+RECALLED = []    # 撤回过的消息 ID（撤回事件可能比消息先到）
+TL = threading.local()
+
+def cancel_turn(a):
+    """中止一轮：打标记，杀掉它的 claude 进程组（含子进程）。已经杀过或进程还没起都不报错。"""
+    a["cancel"] = True
+    p = a.get("p")
+    if p and p.poll() is None:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+
+def turn_cancelled():
+    a = getattr(TL, "act", None)
+    return bool(a and a.get("cancel"))
+
 class QuotaOut(Exception):
     """订阅额度用完了，这一轮没跑成。调用方留着原样，恢复后再跑，不当失败。"""
 workers = {}
@@ -751,8 +770,13 @@ def stream_claude(cmd, prompt, env, on_extra=None):
     否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。"""
     global inflight
     env = dict(env); box = env.pop("FCB_BOX", None)   # 这一轮的收件格（tasks.py do），不传给子进程
+    act = getattr(TL, "act", None)
+    if act and act.get("cancel"): raise Cancelled()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         cwd=WORKDIR, env=env)
+                         cwd=WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
+    if act:
+        act["p"] = p
+        if act.get("cancel"): cancel_turn(act)   # 起进程的瞬间被撤回
     # 命令行（tasks.py send/act）问 bridge 认出是哪个会话（不带主人身份）：登记只在本进程内存里，环境变量、文件都不算数
     grant(p.pid, {"key": env.get("FCB_SESSION_KEY", ""), "hop": int(env.get("FCB_HOP") or 0),
                               "layer": env.get("FCB_LAYER", ""), "project": env.get("FCB_PROJECT", ""), "box": box})
@@ -802,6 +826,8 @@ def stream_claude(cmd, prompt, env, on_extra=None):
     finally:
         ungrant(p.pid)
         with lock: inflight -= 1
+        if act: act["p"] = None
+    if act and act.get("cancel"): raise Cancelled()
     h = st["held"]
     return st["last"], (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
 
@@ -933,7 +959,7 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
         if bad:   # 老会话照旧把标记写进回复：退回一次改用命令
             tasks.decide("回执退回", session=key, why="回复里写了标记行：" + "、".join(bad)[:200])
             try: again = run_claude_once(key, s, MARKS_NUDGE.format("、".join(bad[:3])), owner, private, chat_id, True, None, layer, hop, box=tok)
-            except QuotaOut: raise
+            except (QuotaOut, Cancelled): raise
             except Exception: log.exception("marks nudge failed"); again = None
             if again is not None: text = again
             bad = reply_marks(text) if text else []
@@ -943,9 +969,16 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
         if text is not None and not text.strip() and tok and box_peek(tok) == (False, False):   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
             tasks.decide("回执退回", session=key, why="回复是空的，也没跑 tasks.py quiet")
             try: again = run_claude_once(key, s, EMPTY_NUDGE, owner, private, chat_id, True, None, layer, hop, box=tok)
-            except QuotaOut: raise
+            except (QuotaOut, Cancelled): raise
             except Exception: log.exception("empty nudge failed"); again = None
             if again is not None: text = again
+    except Cancelled:   # 中止：这一轮的收件格整格作废，落盘的也删，不留给下一轮当“上次没跑完”
+        with BOX_LOCK: b = BOXES.pop(tok, None)
+        f = _box_file(idem)
+        if f:
+            try: os.unlink(f)
+            except FileNotFoundError: pass
+        raise
     except BaseException:
         with BOX_LOCK: BOXES.pop(tok, None)   # 落盘的留着：同一轮重跑时带上
         raise
@@ -1065,8 +1098,13 @@ def handle(ev):
         c = AMB["command"]
         if cmd in (c, c + " on", c + " off", c + " status"):
             reply(ev, ambient_cmd(ev["chat_id"], cmd), in_thread); return
+    act = None
+    if ev.get("message_id") and pend_id(key, ev) and not key.startswith("amb:"):   # 人发的一轮：撤回和 /cancel 靠它找到这一轮
+        act = ACTIVE[ev["message_id"]] = {"chat": ev.get("chat_id"), "sender": ev.get("sender_id"), "cancel": ev["message_id"] in RECALLED, "p": None}
+    TL.act = act
+    if act and act["cancel"]: return turn_cancelled_end(ev, None, "撤回")
     rid = wecom_send({"op": "thinking", "msgid": ev["message_id"]}) if ev.get("channel") == "wecom" else react(ev["message_id"])
-    sent, stuck = [], False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
+    sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
         if any(x[2] for x in tasks.quota_over()): raise QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
         with sem:
@@ -1106,6 +1144,7 @@ def handle(ev):
                 result = pm_marks(pm, key, owner, result)
                 if result.strip(): result = f"【{pm}】" + result
     except QuotaOut: result, stuck = None, True
+    except Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:
         with lock: sessions.pop(key, None); save(SESS_FILE, sessions)
         result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
@@ -1113,17 +1152,29 @@ def handle(ev):
         log.exception("handle failed")
         result = f"出岔子了：{type(e).__name__}，请看日志。"
     if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
+    cancelled = cancelled or turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
+    if cancelled: return turn_cancelled_end(ev, rid, "中止")
     if stuck:
         if ev.get("channel") != "wecom": unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
             reply(ev, "Claude 额度用完了" + (f"，{tasks.bjtime('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+        ACTIVE.pop(ev.get("message_id"), None); TL.act = None
         raise QuotaOut()
     if result or (not sent and not ev.get("pm") and not ev.get("no_route")):
         redo = None if ev.get("pm") else lambda note: run_claude(key, get_session(key), note, is_owner(ev), is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
         try: deliver(ev, key, result, in_thread, sent, redo)
         except QuotaOut: log.warning("redo skipped: quota out")
     if ev.get("channel") != "wecom": unreact(ev["message_id"], rid)
+    ACTIVE.pop(ev.get("message_id"), None); TL.act = None
+
+def turn_cancelled_end(ev, rid, why):
+    """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
+    ACTIVE.pop(ev.get("message_id"), None); TL.act = None
+    if ev.get("channel") == "wecom": wecom_send({"op": "reply", "msgid": ev["message_id"], "content": "（这一轮已中止，没有回复。）"})
+    elif rid: unreact(ev["message_id"], rid)
+    tasks.decide("聊天中止", session=session_key(ev), why=f"{why}：{ev.get('message_id')}")
+    return None
 
 def run_marks(ev, result, steps):
     for what, fn in steps:
@@ -1225,6 +1276,7 @@ def worker(key, q):
         done = True
         try:
             if quota_skip(ev): continue
+            if ev.get("message_id") in RECALLED and pend_id(key, ev): continue   # 排队时被撤回：不跑，finally 把它记成处理完
             pend_mark(key, ev)
             handle(ev)
         except QuotaOut: done = not quota_wait(key, ev)
@@ -1274,6 +1326,7 @@ def dispatch(ev):
     if not should_handle(ev): return
     mid = ev.get("message_id")
     if not mid: return
+    if mid in RECALLED: return   # 撤回事件比消息先到
     with lock:
         if mid in seen: return
         seen.append(mid); del seen[:-500]; save(SEEN_FILE, seen)
@@ -1283,12 +1336,53 @@ def dispatch(ev):
     except ValueError: pass
     key = session_key(ev)
     log.info("recv %s from %s in %s", mid, ev.get("sender_id"), key)
+    if CANCEL_RE.match(plain(ev)): return cancel_cmd(ev)   # 在进队列之前处理：排在被它中止的那一轮后面就没用了
     try: r = route(ev)
     except Exception:
         log.exception("route failed"); r = None
     if r and r[0] == "answer": return answer(ev, r[1])
     if r and r[0] == "pm": return enqueue(r[2], dict(ev, pm=r[1], pm_key=r[2]))
     enqueue(key, ev)
+
+CANCEL_RE = re.compile(r"^(/cancel|算了)\s*[。.!！]?$")
+
+def cancel_cmd(ev):
+    """/cancel、单发“算了”：中止发这条的人在这个会话里正在跑的那一轮。后台任务、项目经理会话、/stop 的状态都不动。"""
+    hit = [a for a in list(ACTIVE.values()) if a["chat"] == ev.get("chat_id") and a["sender"] == ev.get("sender_id")]
+    for a in hit: cancel_turn(a)
+    tasks.decide("聊天中止", session=session_key(ev), why=f"/cancel：中止 {len(hit)} 轮")
+    reply(ev, "停了" if hit else "没有在跑的", in_topic(ev))
+
+def recall(mid, kind=""):
+    """撤回：排队的丢掉（队列里的在 worker 取到时跳过，盘上的这里删），正在跑的中止。不是本人撤的（群主、管理员代撤）、重复撤回、已经跑完的什么都不做。"""
+    if not mid or (kind and kind != "message_owner"): return
+    with lock:
+        if mid in RECALLED: return
+        RECALLED.append(mid); del RECALLED[:-500]
+        a = ACTIVE.get(mid)
+        for i in [i for i in pending if i.endswith("|" + mid)]:
+            if not a: pending.pop(i)
+        save(PEND_FILE, pending)
+    log.info("recalled %s%s", mid, "（在跑，中止）" if a else "")
+    if a: cancel_turn(a)
+
+def recall_loop(stopping):
+    """飞书撤回事件 im.message.recalled_v1：应用要在开放平台订阅并有权限才收得到；订不上时 lark-cli 很快退出，隔很久再试。"""
+    while not stopping.is_set():
+        t0 = time.time()
+        p = subprocess.Popen(["lark-cli", "event", "consume", "im.message.recalled_v1", "--as", "bot"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        recall_procs.append(p)
+        threading.Thread(target=lambda: [log.info("[lark recall] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
+        for line in p.stdout:
+            try: d = json.loads(line); d = d.get("event") or d
+            except ValueError: continue
+            try: recall(d.get("message_id"), d.get("recall_type") or "")
+            except Exception: log.exception("recall failed")
+        log.warning("lark-cli recall consume exited rc=%s", p.wait())
+        stopping.wait(10 if time.time() - t0 > 60 else 900)
+
+recall_procs = []
 
 def enqueue(key, ev):
     """同一会话的消息（含任务回报）排一个队，同一个 Claude 会话不会被两处同时 --resume。"""
@@ -1507,7 +1601,7 @@ def help_text(ev, owner):
     group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
-    group("聊天", ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
+    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
@@ -4108,11 +4202,11 @@ def main():
     stopping = threading.Event()
     def stop(*_):
         stopping.set(); STOPPING.set()
-        for p in (feishu_proc, wecom_proc, ftask_proc):   # SIGTERM，让子进程正常收尾；不要 kill -9
+        for p in [feishu_proc, wecom_proc, ftask_proc] + recall_procs:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     loops = []
-    if FEISHU_ON: loops.append(feishu_loop)
+    if FEISHU_ON: loops += [feishu_loop, recall_loop]
     if WECOM["enabled"]: loops.append(wecom_loop)
     if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
     if not loops: sys.exit("config.json 里没有启用任何渠道")
