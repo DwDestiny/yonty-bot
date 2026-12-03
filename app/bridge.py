@@ -293,10 +293,11 @@ def mark_seen(s, ids, ts=None):
         if ts: s["ctx_ts"] = ts
         save(SESS_FILE, sessions)
 
-def base_cmd(stream=False):
+def base_cmd(stream=False, layer=None):
     # 参数和后台任务共用一份。聊天一轮用流式输出：一轮里起了后台命令（Bash 后台、Monitor、Workflow），
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
-    return tasks.claude_args() + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
+    rules = tasks.rules_for(project=layer, pm=True) if layer else None   # 项目经理：带项目经理和这个项目的常驻提示词（#103）
+    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
 
 # 聊天一轮最多走多少步（工具调用来回）。超了不硬停在半路：再给它几步，把剩下的活儿写成 [派活] 交给后台任务。
 CHAT_MAX_TURNS = int(CFG.get("chat_max_turns", 60) or 0)
@@ -488,6 +489,7 @@ def box_now(pid, op, req):
         return {"err": {"diag": f"诊断由服务执行：只在{OWNER_NAME}私聊里由主控用（{OWNER_NAME}自己也可以发 /status）。",
                         "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。",
                         "watch": f"盯着的工作只在{OWNER_NAME}私聊里由主控挂。",
+                        "persona": f"常驻提示词只在{OWNER_NAME}私聊里由主控交。",
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。"}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(BOX_WAIT * 10))):
         with BOX_LOCK:
@@ -504,6 +506,10 @@ def box_now(pid, op, req):
             t, cands = tasks.resolve(str(req.get("task") or ""))
             if not t: return {"err": ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}
             ok, msg = tasks.cleanup(t, key.split(":")[1] if key.startswith("proj:") else "")
+            return {"ok": msg} if ok else {"err": msg}
+        if op == "persona":
+            if not svc: return {"err": f"常驻提示词只在{OWNER_NAME}私聊里由主控交。"}
+            ok, msg = tasks.persona_set(str(req.get("target") or ""), str(req.get("text") or ""), OWNER_NAME)
             return {"ok": msg} if ok else {"err": msg}
         if op == "watch":
             if not svc: return {"err": f"盯着的工作只在{OWNER_NAME}私聊里由主控挂。"}
@@ -724,7 +730,7 @@ def ident_serve(conn):
             ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = grant_now(pid, me, req)
-        elif req.get("op") in ("diag", "cleanup", "sched", "watch"):
+        elif req.get("op") in ("diag", "cleanup", "sched", "watch", "persona"):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
@@ -870,7 +876,7 @@ def with_hooked(o, hooked):
 
 def prime(sid, layer=None):
     """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。模型要跟后面的轮一致。"""
-    return subprocess.run(base_cmd() + chat_tier(layer) + ["--session-id", sid], input=PRIME, capture_output=True, text=True,
+    return subprocess.run(base_cmd(layer=layer) + chat_tier(layer) + ["--session-id", sid], input=PRIME, capture_output=True, text=True,
                           timeout=300, cwd=WORKDIR, env=hook_env(False, False, ""))
 
 def service_run(line):
@@ -1016,7 +1022,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
         pr = prime(sid, layer)
         if pr.returncode == 0: started = True
         else: log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
-    cmd = base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", AMB_SCHEMA] if key.startswith("amb:") else [])
+    cmd = base_cmd(stream=True, layer=layer) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", AMB_SCHEMA] if key.startswith("amb:") else [])
     t0 = time.time()
     channel = "wecom" if key.startswith("wx:") else "feishu"   # 钩子按渠道判断能不能跨 IM 读聊天记录
     env = hook_env(owner, private, chat_id, channel)
@@ -1034,7 +1040,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if tasks.quota_hit(out): raise QuotaOut()
     if out and out.get("subtype") == "error_max_turns" and not quiet:
         log.warning("claude %s hit max turns, asking it to hand off", key)
-        out, text, rc, tail = stream_claude(base_cmd(stream=True) + chat_tier(layer) + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
+        out, text, rc, tail = stream_claude(base_cmd(stream=True, layer=layer) + chat_tier(layer) + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
                                             TURNS_NUDGE, env, on_extra)
     if not out or (out.get("is_error") and not out.get("result")):
         log.error("claude failed: %s", tail[-1500:])
@@ -1079,7 +1085,7 @@ def compact_chat(key):
             if key.startswith("amb:"):
                 with lock: cur = sessions.get(key)
                 if cur is not s or s["id"] != sid or s.get("last", 0) != last: return
-            r = subprocess.run(base_cmd() + chat_tier(key.startswith("proj:")) + ["--resume", sid], input=tasks.COMPACT_KEEP, capture_output=True, text=True,
+            r = subprocess.run(base_cmd(layer=key.split(":")[1] if key.startswith("proj:") else None) + chat_tier(key.startswith("proj:")) + ["--resume", sid], input=tasks.COMPACT_KEEP, capture_output=True, text=True,
                                timeout=900, cwd=WORKDIR, env=hook_env(*(s.get("env") or [False, False, ""])))
         log.info("compact %s rc=%s ctx=%s", key, r.returncode, s.get("ctx"))
     finally:
@@ -1624,7 +1630,7 @@ def help_text(ev, owner):
         if ls: h.extend([name] + ls)
     group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", TASKS_ON), ("/task 短名#N", "一个任务做到哪了", TASKS_ON),
           ("/schedules", "定时任务", TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/resume", "复工", owner and TASKS_ON),
+    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
@@ -1658,6 +1664,10 @@ def service_command(ev):
     text, owner = plain(ev), is_owner(ev)
     private = ev.get("chat_type") == "p2p"
     if text == "/help": return help_text(ev, owner)
+    if text == "/persona":
+        if not owner: return f"这条只有{OWNER_NAME}能用。"
+        ls = tasks.persona_list()
+        return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（项目经理.md、角色/名字.md、项目/短名.md），也可以直接让我改。"
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{OWNER_NAME}能用。"
         return model_command(text[len("/model"):].split())

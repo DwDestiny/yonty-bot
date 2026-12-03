@@ -106,6 +106,11 @@ OPS = {
                  "ref": {"help": "短名#SN（list 不用写）"}, "why": {"help": "为什么"}},
         "help": "看和开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
     },
+    "persona": {
+        "who": ("chat",), "now": True, "stdin": "常驻提示词全文（空的就是删掉）",
+        "args": {"target": {"required": True, "help": "给谁：项目经理｜角色 名字｜项目 短名"}},
+        "help": "写主人定的常驻提示词（人设、长期要求）：服务开会话时自动带上，不靠智能体自己去读。只在主人私聊里由主控交，服务来写；智能体改不了这些文件。",
+    },
     "watch": {
         "who": ("chat",), "now": True,
         "args": {"do": {"choices": ("add", "stop", "list"), "required": True, "help": "add 挂一个盯着的工作；stop 停掉；list 列出"},

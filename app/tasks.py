@@ -70,9 +70,68 @@ if _cb and os.path.exists(os.path.join(_cb, "claude")) and _cb not in os.environ
     os.environ["PATH"] = _cb + os.pathsep + os.environ.get("PATH", "")
 
 # ---------- Claude 参数和钩子环境：聊天会话和任务会话共用，缓存前缀才一致 ----------
-def claude_args():
+# ---------- 常驻提示词（#103）：项目经理、角色、项目各一份，服务开会话时主动注入 ----------
+PROMPTS = os.path.join(ROOT, "prompts")   # 实例目录，智能体只读（scaffold 的 INST_LOCKED），主人改文件或让主控用 tasks.py persona 交给服务写
+PERSONA_KINDS = {"项目经理": "", "角色": "角色", "项目": "项目"}
+NAME_OK = re.compile(r"[\w\u4e00-\u9fff.-]{1,40}")
+
+def persona_path(kind, name=""):
+    if kind == "项目经理": return os.path.join(PROMPTS, "项目经理.md")
+    if kind not in ("角色", "项目") or not NAME_OK.fullmatch(name or "") or name.startswith("."): return None
+    return os.path.join(PROMPTS, kind, name + ".md")
+
+def persona_parts(project="", role="", pm=False):
+    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（项目经理、角色、项目），项目的最后、最具体。"""
+    out = []
+    for kind, name, on in (("项目经理", "", pm), ("角色", role, bool(role)), ("项目", project, bool(project))):
+        p = persona_path(kind, name) if on else None
+        body = ""
+        if p and os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f: body = f.read().strip()
+            except OSError: pass
+        if body: out.append((f"{kind}{'：' + name if name else ''}的常驻提示词（{OWNER_NAME}定的）", body))
+    return out
+
+def rules_for(project="", role="", pm=False):
+    """守则加上常驻提示词拼成的一份系统提示文件。内容一样就是同一个文件（按内容取名），缓存前缀稳定；没有提示词就用守则本身。"""
+    parts = persona_parts(project, role, pm)
+    if not parts: return RULES
+    try:
+        with open(RULES, encoding="utf-8") as f: base = f.read()
+    except OSError: base = ""
+    text = base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+    p = os.path.join(ROOT, "state", "prompts", hashlib.sha256(text.encode()).hexdigest()[:20] + ".md")
+    if not os.path.isfile(p): os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    return p
+
+def persona_set(target, text, who):
+    """写或删一份常驻提示词。target：“项目经理”“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
+    w = (target or "").split()
+    kind, name = (w[0] if w else ""), (w[1] if len(w) > 1 else "")
+    p = persona_path(kind, name)
+    if not p: return False, "写成 项目经理、角色 名字、项目 短名"
+    if text.strip():
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fsio.write(p, text.strip() + "\n"); decide("常驻提示词", why=f"{who} 改了 {target}（{len(text.strip())} 字）")
+        return True, f"{target} 的常驻提示词存好了，下一次开会话起带上（已经开着的会话不变，开新会话或任务换新会话才生效）。"
+    if os.path.isfile(p): os.remove(p); decide("常驻提示词", why=f"{who} 删了 {target}")
+    return True, f"{target} 的常驻提示词删了。"
+
+def persona_list():
+    out = []
+    for root, _, fs in os.walk(PROMPTS):
+        for f in sorted(fs):
+            if f.endswith(".md"):
+                rel = os.path.relpath(os.path.join(root, f), PROMPTS)[:-3].replace(os.sep, " ")
+                try: n = len(open(os.path.join(root, f), encoding="utf-8").read().strip())
+                except OSError: n = 0
+                out.append(f"{rel}（{n} 字）")
+    return out
+
+def claude_args(rules=None):
     cmd = ["claude", "-p", "--permission-mode", CFG.get("permission_mode", "auto"),
-           "--append-system-prompt-file", RULES, "--settings", SETTINGS,
+           "--append-system-prompt-file", rules or RULES, "--settings", SETTINGS,
            # 把 cwd、环境、git 状态挪出系统提示，系统提示前缀才能跨会话命中缓存
            "--exclude-dynamic-system-prompt-sections"]
     for d in CFG.get("add_dirs", []): cmd += ["--add-dir", X(d)]
@@ -1112,8 +1171,8 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     return ""
 
 def session_cmd(t):
-    """任务会话的固定参数：模型、思考档、角色禁用的工具。整个任务不变，续跑和压缩都用同一套，缓存前缀才一致。"""
-    cmd = claude_args()
+    """任务会话的固定参数：模型、思考档、角色禁用的工具、常驻提示词。整个任务不变，续跑和压缩都用同一套，缓存前缀才一致。"""
+    cmd = claude_args(rules_for(t.get("project") or "", t.get("role") or ""))
     if t.get("model"): cmd += ["--model", t["model"]]
     if t.get("effort"): cmd += ["--effort", t["effort"]]
     deny = roles().get(t.get("role") or "", {}).get("deny") or []
