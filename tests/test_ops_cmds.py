@@ -140,6 +140,25 @@ class Cmds(Harness):
         said = self.said()
         self.assertNotIn('[改依赖]', said); self.assertIn('这一步没做成', said)
 
+    def test_rewrite_does_not_redo_succeeded_command(self):
+        """#88：一条办成、一条没成，退回重写时两条都再交：办成的不再办，也不报“没做成”。"""
+        a = self.e.task(status='approved', title='甲'); b = self.e.task(status='done', title='乙')
+        ra, rb = (self.t.ref(self.t.load(i['id'])) for i in (a, b))
+        both = [(['task', '--do', '取消任务', '--task', ra, '--arg', '不做了'], ''), (['task', '--do', '改依赖', '--task', rb, '--arg', '无'], '')]
+        self.turns([('好了', both), ('甲取消了；乙已经做完，不用改依赖。', [both[0]])])
+        self.say('甲不做了，乙别等')
+        said = self.said()
+        self.assertEqual(self.t.load(a['id'])['status'], 'cancelled')
+        self.assertIn('甲取消了', said); self.assertNotIn('没做成', said)
+        redo = [s['prompt'] for s in self.e.streams if '[服务回执]' in s['prompt']]
+        self.assertTrue(redo and f'取消任务 {ra}' in redo[0], redo)
+
+    def test_moot_dispose_dropped_quietly(self):
+        a = self.e.task(status='running', title='甲'); ra = self.t.ref(self.t.load(a['id']))
+        self.turns([('好', [(['task', '--do', '处置', '--task', ra, '--arg', '继续等 30'], '')])])
+        self.say('甲再等等')
+        self.assertEqual(self.said().strip(), '好')
+
     def test_stop_and_chained_commands_in_one_bash(self):
         """一次 Bash 里连着跑两条：两条都收。"""
         self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj'], '先停')])])

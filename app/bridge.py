@@ -1199,7 +1199,7 @@ def process(ev, result):
 def with_retry(ev, key, result, redo, pm=None, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
-    ev, notes = dict(ev, handed=set(), made=0), []
+    ev, notes = dict(ev, handed=set(), made=0, ctl_done={}, ctl_try=-1), []
     for i in range(3):
         errs, ev["handed_before"] = [], frozenset(ev["handed"])
         if pm: result, e = pm_notes(pm, key, result, vouch=is_owner(ev) and ev.get("chat_type") == "p2p"); errs.extend(e)
@@ -1209,7 +1209,7 @@ def with_retry(ev, key, result, redo, pm=None, follow=True):
         if pm: errs.extend(release_by_delivery(result, pm, follow and is_owner(ev)))
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
-        done = notes + [f"转交 {p}" for p in sorted(ev["handed"])]
+        done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
             try: again = redo("[服务回执] 你上一条回复没发出去。\n没成的：\n" + "\n".join("- " + x for x in errs)
@@ -1853,7 +1853,7 @@ def ctl_turn(ev, result, errs):
     name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
     pool = [t for t in tasks.all_tasks() if can_see(t, ev) and can_steer(t, ev)]
     k = ev["ctl_try"] = ev.get("ctl_try", -1) + 1   # 重写后再交的命令换一个幂等键，不被当成重送跳过
-    result, bad = apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), ev.get("pm") or "", told=bool(ev.get("pm")), own=is_owner(ev))
+    result, bad = apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), ev.get("pm") or "", told=bool(ev.get("pm")), own=is_owner(ev), done=ev.setdefault("ctl_done", {}))
     errs.extend(ctl_human(x) for x in bad)
     return result
 
@@ -3321,7 +3321,7 @@ def ctl_human(x):
 def ctl_said(bad):
     return "\n".join(f"（{ctl_human(x)}。）" for x in bad)
 
-def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm=""):
+def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm="", done=None):
     """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；pm：只能管这个项目；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
     if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
     keep, bad, n = [], [], 0
@@ -3342,12 +3342,15 @@ def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm="")
         if not t: bad.append(f"[{what}] {s}：" + (ambiguous(s, cands) if len(cands) > 1 else "不归这边管") + "，没办"); continue
         key = f"{idem}:c{n}" if idem else ""
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
+        dk = (what, t["id"], arg)
+        if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
         try: e = {"处置": ctl_dispose, "改验证": ctl_verify, "取消任务": ctl_cancel, "改依赖": ctl_deps, "挂起": ctl_hold}[what](t, arg, why, who, told)
         except Exception as x: log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
         if e and any(e.startswith(q) for q in CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
         if e: bad.append(f"[{what}] {tasks.ref(t)}：{e}，没办"); continue
         tasks.decide(what, task=tasks.ref(t), why=f"{who}：{arg} {why}".strip()[:300])
+        if done is not None: done[dk] = f"{what} {tasks.ref(t)}" + (f" {arg}" if arg else "")
         if key: tasks.update(t["id"], _touch=False, ctl_seen=((tasks.load(t["id"]).get("ctl_seen") or []) + [key])[-40:])
     return "\n".join(keep).strip(), bad
 
@@ -3441,6 +3444,9 @@ def ctl_cancel(t, why, _, who, told):
 def ctl_deps(t, arg, _, who, told):
     if t["status"] not in ("approved", "pending", "waiting") or t.get("checkpoint"): return f"已经{tasks.LABEL.get(t['status'])}，依赖改不了"
     if not t.get("plan"): return "不是方案里的任务"
+    if t.get("wait_all"):   # #83：评审等的是这个版本的全部活，按任务单算，只有一个来源；换人接手用原标题重派，评审自动跟过去
+        ld = (team.plan_of(t.get("project"), t["plan"]) or {}).get("lead") or "负责人"
+        return f"评审等这个版本的全部活，依赖不单独改；负责人失败要换人接手，就用原来的标题“{ld}”重新派（tasks.py dispatch --plan {t['plan']} --title {ld}），评审会跟到新派的任务上"
     ds = [] if arg in ("无", "没有") else [x.strip() for x in re.split(r"[、,，]", arg) if x.strip()]
     if not ds and arg not in ("无", "没有"): return "写新的依赖，没有就写 无"
     p = team.plan_of(t.get("project"), t["plan"]) or {}
@@ -3459,7 +3465,7 @@ def ctl_deps(t, arg, _, who, told):
         tasks.dl.close_task(tasks._me(), t["id"], lambda r: r["kind"] not in tasks.dl.OWNER_CATS)
         tasks.update(t["id"], status="approved")
     gone = [x["id"] for x in tasks.all_tasks() if t.get("closing") and x.get("cancelled_from") and x.get("plan") == t["plan"] and x.get("project") == t.get("project")]
-    tasks.update(t["id"], deps=ds, deps_fixed=True, wait_why="", blocked_seen=[], **({"deps_ok": gone} if gone else {})); return ""   # #83：改过就只认这一份，不再按方案形状另算
+    tasks.update(t["id"], deps=ds, wait_why="", blocked_seen=[], **({"deps_ok": gone} if gone else {})); return ""
 
 def ctl_bad(t, bad):
     """项目经理的话没人看：没办成的标记再叫它一次，每个任务最多 3 次。"""

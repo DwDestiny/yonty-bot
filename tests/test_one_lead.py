@@ -114,19 +114,27 @@ class Lead(TT.Base):
         self.assertIn('git merge --no-edit ' + lead['branch'], q); self.assertNotIn('git merge --no-edit ' + film['branch'], q)
         self.assertIn(film['branch'], q)   # 另开的分支要已经合进负责人的分支，评审核对
 
-    def test_review_follows_changed_deps_when_lead_failed(self):
-        """#83：负责人失败、同方案里另一个任务接手做完，项目经理改评审的依赖到接手的任务上，评审就不再挡着，合的也是接手的分支。"""
+    def test_dispatch_with_verify_into_main_repo_refused(self):
+        """#94：项目经理派活时验证命令写了主仓绝对路径，派活退回，回执写明要改成的相对路径。"""
+        b = block(self.e.repo, '文档', 'docs', plan='推广').replace('验证: true', f'验证: test -s {self.e.repo}/docs/a.md')
+        r = self.pm(ONE + b, '[不回]')
+        self.assertIn('指向主仓目录', r); self.assertIn('docs/a.md', r); self.assertFalse([t for t in self.new() if t['title'] == '文档'])
+
+    def test_review_follows_lead_redispatched_after_failure(self):
+        """#83：负责人失败，用原标题重派接手；评审跟到接手的任务上，合的也是它的分支。评审上改依赖不生效，回执讲清怎么做。"""
         lead, scan, film = self.go(); self.e.tick()
         self.assertEqual(self.pm(rv(self.e.repo)), '')
         r = self.by('评审')
         for x in (scan, film): self.ok(x)
-        self.t.update(lead['id'], _force=True, status='failed', updated=time.time() - 600)
-        new = self.e.task(status='approved', title='文档重写', plan='推广', project='proj', thing='推广'); self.ok(new)
+        self.t.update(lead['id'], _force=True, status='failed')
         w = lambda: self.b.team.waits(self.t, self.t.load(r['id']), self.b.TEAM)
-        self.assertIn(self.t.ref(lead), w(), '负责人失败了，评审照方案形状等它')
-        e = self.b.ctl_deps(self.t.load(r['id']), self.t.ref(self.t.load(new['id'])), '', '项目经理', False)
-        self.assertEqual(e, '')
-        self.assertEqual(w(), '', '改过依赖就只认写下的那一份')
+        self.assertIn(self.t.ref(lead), w())
+        e = self.b.ctl_deps(self.t.load(r['id']), '无', '', '项目经理', False)
+        self.assertIn('用原来的标题“文档”重新派', e)
+        self.assertEqual(self.pm(block(self.e.repo, '文档', 'docs', plan='推广')), '')
+        new = self.by('文档'); self.assertNotEqual(new['id'], lead['id']); self.assertTrue(new.get('lead'))
+        self.assertIn(self.t.ref(new), w())
+        self.ok(new); self.assertEqual(w(), '')
         self.assertEqual([y['id'] for y in self.b.team.merge_list(self.t, self.t.load(r['id']))], [new['id']])
 
     def test_lead_done_goes_up_extra_done_absorbed(self):

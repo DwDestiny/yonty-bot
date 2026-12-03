@@ -476,7 +476,7 @@ def dep_tasks(tk, t, pool=None):
     pool = pool if pool is not None else tk.all_tasks()
     by, out = plan_tasks(t, pool), []
     for x in t.get("deps") or []: out.append((x, by.get(x) if x != t["title"] else None) if x in by else (x, tk.resolve(x, pool)[0]))
-    if (t.get("closing") or t.get("wait_all")) and not t.get("deps_fixed"):   # 改过依赖的只认写下的那一份（#83）。wait_all：一个负责人的版本里的评审，等齐负责人和另开的（不等别的评审），收口原来管的这件事归它
+    if t.get("closing") or t.get("wait_all"):   # wait_all：一个负责人的版本里的评审，等齐负责人和另开的（不等别的评审），收口原来管的这件事归它
         ok = t.get("deps_ok") or []   # 失败后取消、还没重派的也要等；[改依赖] 收口之后不等
         skip = lambda y: t.get("wait_all") and y.get("role") == "评审"
         lost = {y["title"] for y in pool if y.get("cancelled_from") and y["status"] in DEAD and y.get("plan") == t["plan"] and y.get("project") == t.get("project") and y["id"] not in ok and not skip(y)} - set(by) - set(t.get("deps") or [])
@@ -492,7 +492,7 @@ def dep_tasks(tk, t, pool=None):
 def merge_list(tk, t):
     """开工要先合进来的任务：依赖，加上同一方案里改过同一块文件、已经做完的。一个负责人的版本，评审只合负责人的分支（就是这个版本的合并请求），另开的合没合进去由评审核对。"""
     pool = tk.all_tasks()
-    if t.get("wait_all") and not t.get("deps_fixed"): return [y for y in [lead_task(tk, t.get("project"), t.get("plan"), pool)] if y]
+    if t.get("wait_all"): return [y for y in [lead_task(tk, t.get("project"), t.get("plan"), pool)] if y]
     out = [y for _, y in dep_tasks(tk, t, pool) if y]
     ids = {y["id"] for y in out} | {t["id"]}
     return out + [y for y in plan_tasks(t, pool).values() if y["id"] not in ids and y["status"] == "done" and overlap(t.get("files") or [], y.get("files") or [])]
