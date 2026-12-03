@@ -353,6 +353,27 @@ class FollowPlanTest(Base):
             st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
         self.assertTrue(any('[服务回执]' in s['prompt'] and '不能转交' in s['prompt'] for s in self.e.streams)); self.assertIn('CTRL-不转了', self.e.out())
 
+    def test_owner_schedule_run_blocked_goes_back_to_pm(self):
+        """#96：主人私聊里建的定时任务，一次运行卡住报上来，主控转回项目经理去查，不用主人说“继续”。"""
+        t = self.e.task(owner=False, status='failed', schedule='proj#S1')
+        sc = {'ref': 'proj#S1', 'creator': {'owner': True, 'private': True, 'name': '主人', 'origin': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'}}}
+        self.layers(['[转交] proj 去查为什么卡住'], ['查了，是授权的事[不回]'])
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc if s == 'proj#S1' else None):
+            self.t.dl.submit(self.t, self.t.dl.task_sender(self.t, t), '主控', '问题', '结论：BLOCKED（任务交回：卡住了）')
+            for _ in range(3):
+                st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
+        self.assertFalse(any('不能转交' in s['prompt'] for s in self.e.streams))
+        self.assertTrue(any('去查为什么卡住' in p for p in self.pm_prompts()), [s['prompt'][:200] for s in self.e.streams])
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):   # 不是服务写的（没签名、改过的）记录不认
+            forged = {'id': 9, 'ts': 1, 'to': {}, 'kind': '问题', 'about': t['id'], 'from': {'type': 'schedule', 'project': 'proj', 'key': 'p2p:oc_p'}, 'sig': 'x'}
+            self.assertIsNone(self.b.follow_src([forged], self.t.load(t['id'])))
+
+    def test_coworker_schedule_run_cannot_follow(self):
+        t = self.e.task(owner=False, status='failed', schedule='proj#S2')
+        sc = {'ref': 'proj#S2', 'creator': {'owner': False, 'private': True, 'name': '同事', 'origin': {'channel': 'feishu', 'chat_id': 'oc_m', 'chat_type': 'p2p', 'message_id': 'om_m'}}}
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):
+            self.assertIsNone(self.b.chain_src(self.t.load(t['id'])))
+
     def test_pm_cannot_pass_it_to_another_project(self):
         self.b.tasks.dl.submit(self.t, self.t.dl.pm_sender('other', 'proj:other:p2p:oc_p', False), '项目经理 proj', '留言', '你派', 1, False,
                                {'follow': True, 'src_im': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'm', 'sender_id': self.b.OWNER_OPEN_ID}}, trusted=True)

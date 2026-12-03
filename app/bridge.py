@@ -2758,15 +2758,34 @@ def pending_marks(result):
 def follow_ok(src):
     return bool(src and is_owner(src) and src.get("chat_type") == "p2p" and src.get("message_id"))
 
+def chain_src(t):
+    """这个任务的链条源头是不是主人私聊里交代的（#77、#96）。权限按源头认，不按这一轮是谁叫起来的。
+    是就返回主人那条私聊消息（当 ev 用），不是返回 None：主人私聊里派的任务，认派活那条；主人私聊里建的定时任务的一次运行，认建它的那条。
+    同事、群里、命令行起的链条什么也不给。"""
+    if not t: return None
+    if owner_dm_task(t): return relay_ev(t)
+    sc = sch.by_ref(t["schedule"]) if t.get("schedule") else None
+    cr = (sc or {}).get("creator") or {}
+    o = cr.get("origin") or {}
+    if not (cr.get("owner") and cr.get("private") and o.get("chat_type") == "p2p" and o.get("message_id") and o.get("chat_id")): return None
+    ch = o.get("channel", "feishu")
+    return {"channel": ch, "chat_id": o["chat_id"], "chat_type": "p2p", "message_id": o["message_id"],
+            "sender_id": WECOM["owner_userid"] if ch == "wecom" else OWNER_OPEN_ID, "sender_name": OWNER_NAME}
+
 def follow_src(batch, t):
-    """主控这一轮能不能让项目经理接着派：项目经理发来的、主人身份成立（或从那样的一轮传下来），来源是主人的私聊。返回来源消息。"""
+    """主控这一轮能不能让项目经理接着办：每一条都是服务自己写的（签名对得上），链条源头是主人的私聊。返回来源消息。
+    源头按任务认（chain_src）：主人交代的任务卡住、失败了，经项目经理或直接报上来，主控都能转回项目经理接着办（#96），
+    不用主人再说“继续”。项目经理那一轮照接着派的规矩：只派方案里列明的、不加预算、不改验收、不发版。"""
     out = None
     if not STRICT: return None
     for r in batch:   # 合成一轮的每一条都要成立
         t1 = tasks.load(r["about"]) if r.get("about") else t
-        if r["from"].get("type") != "pm" or not tasks.dl.follows(r) or not (t1 or r.get("follow")): return None   # 主人原话那条链转述的：[转交] 照原来的路，带主人身份
-        src = relay_ev(t1) if t1 else r.get("src_im")
-        if not follow_ok(src) or session_key(src) != base_key(r["from"].get("key")): return None
+        if r["from"].get("type") not in ("pm", "task", "schedule") or not tasks.dl.signed(r): return None
+        if t1: src = chain_src(t1)
+        elif r["from"].get("type") == "pm" and r.get("follow") and tasks.dl.follows(r): src = r.get("src_im")   # 接着派传下来的；主人原话那条链转述的（没有 follow）照原来的路，带主人身份
+        else: return None
+        if not follow_ok(src): return None
+        if r["from"].get("type") == "pm" and session_key(src) != base_key(r["from"].get("key")): return None
         out = src
     return out
 
@@ -2814,9 +2833,9 @@ def stray_handover(result, redo):
         tasks.decide("回执退回", why=f"这一轮的 [转交] {names} 没人执行")
         again = None
         if not i:
-            try: again = redo(f"[服务回执] 你上一条回复没发出去：这一轮不能转交（{names}）。重写整条回复，不交 tasks.py handoff，不要说已经转了；要项目经理接着办，请{OWNER_NAME}说一声“继续”。")
+            try: again = redo(f"[服务回执] 你上一条回复没发出去：这一轮不能转交（{names}）。这条链条不是{OWNER_NAME}私聊里交代的（同事、群里或命令行起的），或者转的不是这个任务的项目。重写整条回复，不交 tasks.py handoff，不要说已经转了；要接着办，把要{OWNER_NAME}定的事写清楚交给{OWNER_NAME}。")
             except Exception: log.exception("receipt redo failed")
-        if again is None: return f"{rest}\n\n（转交 {names} 没成，流程停在这里。要接着就说“继续”。）".strip()
+        if again is None: return f"{rest}\n\n（转交 {names} 没成：这条链条不是{OWNER_NAME}私聊里交代的，要{OWNER_NAME}发话才能接着办。）".strip()
         result = again
     return result
 
