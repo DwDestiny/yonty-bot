@@ -191,7 +191,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 时间一律按北京时间（`timezone`）。支持 cron、间隔、只跑一次。
 - 每个定时任务带自己的权限范围（读哪些目录、用哪些工具和命令），不会超过创建它的人。带读范围的运行要 `bwrap`，没装就不跑。
 - 连续失败 3 次自动暂停。
-- `/schedules` 看列表。创建、时间表、探针、权限范围和怎么停，见 [schedules.md](schedules.md)。
+- `/schedules` 看列表，单发 `/schedule` 还会附上用法。主控和项目经理能自己暂停、恢复、停掉这个聊天建的定时任务，不用你发命令。创建、时间表、探针、权限范围和怎么停，见 [schedules.md](schedules.md)。
 
 ## 10. 飞书任务同步
 

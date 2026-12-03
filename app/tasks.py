@@ -870,6 +870,13 @@ def thing_busy(t):
     return busy
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
+NO_VERIFY = ("无", "没有", "不用", "-", "—")
+
+def norm_verify(v):
+    """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。"""
+    v = (v or "").strip()
+    return "" if v in NO_VERIFY else v
+
 TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
 HB_VERDICT = {"done": "done", "blocked": "failed", "failed": "failed", "question": "ask"}
 
@@ -1105,7 +1112,7 @@ def directive_of(r):
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get((r.get("agent") or "").lower(), ""), "model": model if model in MODELS else "", "forced": bool(r.get("forced")),
             "effort": r.get("effort") if r.get("effort") in EFFORTS else "", "target": target, "mem_est": mem[0], "mem_why": mem[1],
-            "release": "立即" if r.get("now") else "", "verify": "" if verify in ("无", "没有", "不用", "-", "—") else verify, "verify_said": bool(verify),
+            "release": "立即" if r.get("now") else "", "verify": norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in roles() else "",
             "budget": budget, "thing": thing_name(r.get("thing") or ""), "accept": bool(r.get("accept")), "craft": craft_of(r.get("craft") or ""),
             "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}

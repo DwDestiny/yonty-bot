@@ -128,8 +128,38 @@ def by_ref(s):
     return next((x for x in all_() if x["ref"] == s or str(x["id"]) == s), None)
 
 
-def create(tk, f, creator):
-    """creator：{"owner", "private", "name", "origin", "requester"}。范围不能超过创建者（6.6）。返回 (ok, 给人看的文字)。"""
+LIVE = ("active", "paused", "proposed")   # 还算数的：同一个项目里名字不能重
+SCHED_VERBS = {"pause": "暂停", "resume": "恢复", "stop": "停掉", "approve": "批准"}
+USAGE = ("定时任务的命令：/schedules 看全部；/schedule pause|resume|stop|approve 短名#SN 暂停、恢复、停掉（删除）、批准。"
+         "主控和项目经理在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
+         "改内容用 tasks.py schedule --replace 短名#SN 整份重交。")
+
+
+def actor_of(creator):
+    """建、改定时任务的那一轮当作谁：主人本人说话的那一轮算主人当面；否则按会话键认是哪条链。"""
+    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", ""), "project": ""}
+
+
+def can_ctl(sc, actor, verb):
+    """谁能动这个定时任务（#89，主人 2026-12-03 定：常设授权给）。返回不能的原因，能就返回空串。
+    actor：{"owner_live": 主人本人在这一轮说话, "key": 会话键, "project": 项目经理那一轮的项目}。
+    主人当面什么都能办。别的轮次按定时任务的记录认：建它的那个聊天这条链（主控、它的项目经理、投递和任务回报那几轮）能办，
+    项目经理只管自己项目的；同事建的、还没批的，只有主人能批。同事、群、旁听、命令行、定时运行自己都不在这条链上。"""
+    if actor.get("owner_live"): return ""
+    key = actor.get("key") or ""
+    base = key.split(":", 2)[2] if key.startswith("proj:") and key.count(":") >= 2 else key
+    cr = sc.get("creator") or {}
+    home = (cr.get("origin") or {}).get("key") or ""
+    if not base or base != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
+    if actor.get("project") and actor["project"] != sc.get("project"): return f"{sc['ref']} 不是 {actor['project']} 的定时任务"
+    if verb in ("approve", "resume", "replace") and not cr.get("owner"): return f"{sc['ref']} 是同事建的，{SCHED_VERBS.get(verb, '改')}要主人本人来"
+    return ""
+
+
+def create(tk, f, creator, made=None):
+    """creator：{"owner", "private", "name", "origin", "requester"}。范围不能超过创建者（6.6）。返回 (ok, 给人看的文字)。
+    同一个项目里名字不能重（#91：每次想改就再建一个，一个项目攒了 6 个同时开工的日常运营任务）：重名的退回，改它写 替换: 短名#SN，
+    内容整份换掉，编号、跑过的次数不变，失败计数清零。made：传个列表进来，建好或改好的那条放进去。"""
     cfg = tk.CFG
     repo, err = tk.check_repo(f.get("仓库", ""))
     if err: return False, f"定时任务没建：{err}"
@@ -161,24 +191,39 @@ def create(tk, f, creator):
     os.makedirs(DIR, exist_ok=True)
     with tk._Lock(os.path.join(DIR, ".lock")):
         allx = all_()
-        sid = 1 + max([int(x.split(".")[0]) for x in os.listdir(DIR) if x.split(".")[0].isdigit()] or [0])   # 按文件名算：读不出来的也占着号
         proj = tk.project_of(repo, tk.all_tasks())
-        ref = f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
+        name, rep, old = f.get("名字") or f.get("标题") or "未命名", (f.get("替换") or "").strip(), None
+        if rep:
+            old = next((x for x in allx if x["ref"] == rep or str(x["id"]) == rep), None)
+            if not old: return False, f"定时任务没改：没有 {rep}。/schedules 看全部。"
+            if old["project"] != proj: return False, f"定时任务没改：{old['ref']} 是 {old['project']} 的，这次交的仓库在 {proj}。"
+            e = can_ctl(old, actor_of(creator), "replace")
+            if e: return False, f"定时任务没改：{e}。"
+        elif f.get("名字") or f.get("标题"):
+            dup = next((x for x in allx if x["project"] == proj and x["name"] == name and x["status"] in LIVE), None)
+            if dup:
+                return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{dup['when']}，{LABEL.get(dup['status'], dup['status'])}）。"
+                               f"要改它，加 --replace {dup['ref']} 重交，内容整份换成这次的；真要另建一个，换个名字。")
+        sid = old["id"] if old else 1 + max([int(x.split(".")[0]) for x in os.listdir(DIR) if x.split(".")[0].isdigit()] or [0])   # 按文件名算：读不出来的也占着号
+        ref = old["ref"] if old else f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
         scope = {"schedule": ref, "read": reads, "tools": split(f.get("范围-工具")) or ["Read", "Grep", "Glob"],
                  "mcp": mcp, "devices": devs, "actions": acts, "to": to}
         os.makedirs(os.path.join(DIR, str(sid)), exist_ok=True)
         fsio.write_json(os.path.join(DIR, str(sid), "scope.json"), scope, 1)
         nxt = spec["at"] if spec["kind"] == "once" else next_time(spec, time.time(), cfg)
-        sc = {"id": sid, "ref": ref, "project": proj, "name": f.get("名字") or f.get("标题") or "未命名", "repo": repo,
+        sc = {"id": sid, "ref": ref, "project": proj, "name": name, "repo": repo,
               "title": f.get("标题") or f.get("名字") or "定时任务", "brief": f.get("任务书", ""), "when": f.get("时间表"), "spec": spec,
               "next": nxt, "status": "active" if creator.get("owner") else "proposed", "role": f.get("角色", ""),
-              "model": f.get("模型", ""), "effort": f.get("思考", ""), "verify": f.get("验证", ""), "probe": f.get("探针", ""),
+              "model": f.get("模型", ""), "effort": f.get("思考", ""), "verify": tk.norm_verify(f.get("验证", "")), "probe": f.get("探针", ""),
               "probe_sig": probe_sig(f.get("探针", ""), repo), "probe_every": max(pe, 60) if pe else 0, "probe_next": 0,
               "to": scope["to"], "private": bool(secret),
-              "creator": creator, "created": time.time(), "fails": 0, "skips": 0, "missing": 0, "runs": 0}
+              "creator": creator, "created": time.time(), "fails": 0, "infra": 0, "skips": 0, "missing": 0, "runs": 0}
+        if old: sc.update(created=old.get("created") or sc["created"], runs=old.get("runs", 0), last_task=old.get("last_task"), last_run=old.get("last_run"),
+                          replaced=time.time())   # 创建者记成这次改的人：同事改的又要主人批，范围也是按这次的人核的
         save(sc)
-    tk.decide("建定时任务", schedule=ref, by=creator.get("name"), status=sc["status"])
-    return True, (f"定时任务 {ref}「{sc['name']}」建好了：{sc['when']}，下次 {fmt(nxt, cfg)}（{cfg.get('timezone') or 'Asia/Shanghai'}）。"
+    if made is not None: made.append(sc)
+    tk.decide("改定时任务" if old else "建定时任务", schedule=ref, by=creator.get("name"), status=sc["status"])
+    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {fmt(nxt, cfg)}（{cfg.get('timezone') or 'Asia/Shanghai'}）。"
                   + ("" if sc["status"] == "active" else f"同事建的，主人发 /schedule approve {ref} 批了才跑。"))
 
 
@@ -368,13 +413,29 @@ def _after_run(tk, t, text=""):
             want = min(want, spec["max"])
             spec["cur"] = want if want >= spec["cur"] else max(want, spec["cur"] // 2)
             sc["next"] = time.time() + spec["cur"]
-    sc["fails"] = 0 if ok else sc.get("fails", 0) + 1
-    if sc["fails"] >= int((tk.CFG.get("schedules") or {}).get("fail_pause", 3)):
+    # 结局分开记（#98）：没跑起来（infra：验证命令没跑完、智能体没起来、被上级按失败收）不算任务没做成，单独计数，原因写进提醒
+    infra = not ok and t.get("agent_out") == "infra"
+    sc["fails"] = 0 if ok else sc.get("fails", 0) + (0 if infra else 1)
+    sc["infra"] = 0 if ok else sc.get("infra", 0) + (1 if infra else 0)
+    lim = int((tk.CFG.get("schedules") or {}).get("fail_pause", 3))
+    if not ok and (sc["fails"] >= lim or sc["infra"] >= lim):
         sc["status"] = "paused"
-        alert = f"定时任务 {sc['ref']} 连着失败 {sc['fails']} 次，先暂停了。看 /task {tk.ref(t)}，修好后 /schedule resume {sc['ref']}。"
-        tk.decide("暂停", schedule=sc["ref"], why=f"连续失败 {sc['fails']} 次")
+        kind = "没跑起来" if sc["infra"] >= lim else "失败"
+        n = sc["infra"] if sc["infra"] >= lim else sc["fails"]
+        alert = (f"定时任务 {sc['ref']}「{sc['name']}」连着{kind} {n} 次，先暂停了。最后一次 {tk.ref(t)}：{why_of(text)}\n"
+                 f"修好后恢复：/schedule resume {sc['ref']}（主控、项目经理用 tasks.py sched --do resume --ref {sc['ref']}）。")
+        tk.decide("暂停", schedule=sc["ref"], why=f"连续{kind} {n} 次：{why_of(text)}"[:300])
     save(sc)
     return alert
+
+
+def why_of(text):
+    """一次运行的结局说成一句：取“结论：”那行括号里的原因，没有就取第一行。"""
+    s = (text or "").strip()
+    m = re.search(r"结论[:：][^\n（(]*[（(]([^）)\n]{1,160})[）)]", s)
+    if m: return m.group(1)
+    line = next((l.strip() for l in s.split("\n") if l.strip()), "")
+    return line[:160] or "没留下说明"
 
 
 def list_text(tk):
@@ -384,20 +445,26 @@ def list_text(tk):
                      f"｜跑过 {x.get('runs', 0)} 次" for x in xs)
 
 
-def command(tk, verb, s, owner):
-    with _lk(tk): return _command(tk, verb, s, owner)
+def command(tk, verb, s, owner, actor=None, why=""):
+    """开关一个定时任务。owner：主人本人发的 /schedule；actor：命令（tasks.py sched）那一轮是谁，见 can_ctl。返回 (成没成, 说明)。"""
+    with _lk(tk): return _command(tk, verb, s, owner, actor, why)
 
-def _command(tk, verb, s, owner):
+def _command(tk, verb, s, owner, actor=None, why=""):
     sc = by_ref(s)
-    if not sc: return f"没有定时任务 {s}。/schedules 看全部。"
-    if not owner: return "定时任务的开关只有主人能动。"
+    if not sc: return False, f"没有定时任务 {s}。/schedules 看全部。"
     st = {"pause": "paused", "resume": "active", "stop": "stopped", "approve": "active"}.get(verb)
-    if not st: return "用法：/schedule pause|resume|stop|approve 短名#SN"
+    if not st: return False, USAGE
+    e = can_ctl(sc, dict(actor or {}, owner_live=bool(owner)), verb)
+    if e: return False, e + "。"
+    if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
+    if sc["status"] == "done": return False, f"{sc['ref']} 是一次性的，已经跑完了。"
+    if sc["status"] == "proposed" and verb == "resume": return False, f"{sc['ref']} 还没批，批了才跑（approve）。"
     sc["status"] = st
-    if verb == "approve" and sc.get("probe"): sc["probe_sig"], sc["probe_bad"] = probe_sig(sc["probe"], sc["repo"]), 0   # 主人批的是现在的内容
+    if verb == "approve" and sc.get("probe"): sc["probe_sig"], sc["probe_bad"] = probe_sig(sc["probe"], sc["repo"]), 0   # 批的是现在的内容
+    if verb in ("approve", "resume"): sc.update(fails=0, infra=0, missing=0)   # #98：刚批、刚恢复就该从头算，不然失败一次就又停
     if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
-    save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st)
-    return f"{sc['ref']} 现在是：{LABEL[st]}。"
+    save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
+    return True, f"{sc['ref']}「{sc['name']}」现在是：{LABEL[st]}。"
 
 
 def watchdog():

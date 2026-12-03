@@ -21,6 +21,11 @@ owner = os.environ.get("FCB_OWNER") == "1"
 def block(msg):
     sys.stderr.write("机器人规则：" + msg + "\n"); sys.exit(2)
 
+# 拦凭据时说清楚：整条命令都没跑；拉代码不用碰令牌（2026-12-03：主控一条命令里夹了读凭据，整条被拦，就以为 Codeup 拉不了，叫主人自己去克隆）
+CRED_HINT = ("这一整条命令都没跑，里面别的命令要单独再跑。拉代码、看远端直接 git clone / git fetch / git ls-remote，"
+             "本机的 git 凭据助手会自动带令牌，不用读令牌；报 could not read Username 说明这个仓库所在的代码组没放行，"
+             "告诉主人是哪个仓库、哪个组，请主人放行。凭据文件也不能申请读（tasks.py grant 一律退回）。建合并请求用 python3 tasks.py mr。")
+
 # 代码平台凭据：谁触发的会话都不能直接读或拿去调接口（主人的令牌能合并、能删仓，同事任务拿到就越过了“只建草稿”）
 HOME = os.path.expanduser("~")
 try:
@@ -31,9 +36,9 @@ norm = re.sub(r"(?<![\w/])~(?=/)", HOME, cmd.replace("${HOME}", HOME).replace("$
 for p in cred:
     p = os.path.expanduser(p).rstrip("/")
     if p and p in norm:
-        block("不能直接读代码平台凭据。建合并请求用 python3 tasks.py mr（在任务工作树里跑）。")
+        block("不能直接读代码平台凭据。" + CRED_HINT)
 if re.search(r"git-credential-\S+\s+(get|fill)|\bgit\s+credential\b|credential\.helper\s*=|x-yunxiao-token|PRIVATE-TOKEN", cmd, re.I):
-    block("不能直接取用代码平台凭据。建合并请求用 python3 tasks.py mr（在任务工作树里跑）。")
+    block("不能直接取用代码平台凭据。" + CRED_HINT)
 
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)

@@ -104,7 +104,7 @@
 |---|---|---|
 | `[方案]` | `tasks.py plan --name 名称 --version x.y.z` | 项目经理 |
 | `[派活]` | `tasks.py dispatch --title 标题 …` | 主控、项目经理 |
-| `[定时]` | `tasks.py schedule --repo 仓库 --when 时间表 …`（见 schedules.md） | 主控 |
+| `[定时]` | `tasks.py schedule --repo 仓库 --when 时间表 --name 名字 …`，改已有的加 `--replace 短名#SN`（见 schedules.md） | 主控 |
 | `[看板]` | `tasks.py board --text 一句话` | 项目经理 |
 | `[交接]` | `tasks.py handover` | 项目经理、任务 |
 | `[处理掉]` | `tasks.py dismiss --why 理由` | 项目经理 |
@@ -112,6 +112,7 @@
 | `[投递 目标 类别]` | `tasks.py send --to 目标 --kind 类别` | 都用 |
 | `[服务命令] diag`、`act`、`mr` | `tasks.py diag [短名#N]`、`tasks.py act`、`tasks.py mr`，结果在回执里 | 主人私聊里的主控 |
 | （没有） | `tasks.py cleanup --task 短名#N`，见 2.5 | 主控、项目经理 |
+| （以前只有主人的 `/schedule`） | `tasks.py sched --do pause\|resume\|stop\|approve --ref 短名#SN`，当场办，见 schedules.md 第 7 节 | 主控、项目经理 |
 
 派活块的字段和参数对照：
 
