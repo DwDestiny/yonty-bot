@@ -8,7 +8,17 @@ Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/archive/plan
 import json
 
 VERDICTS = ("done", "blocked", "failed")
-REASONS = ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
+def _reasons():
+    """返工原因的选项跟复盘用同一份分类（retro.causes，#69）：在同一个目录的 retro.py 里。"""
+    import importlib.util, os
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "retro.py")
+    try:
+        s = importlib.util.spec_from_file_location("_retro_for_ops", p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+        return tuple(m.CAUSES)
+    except Exception:
+        return ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
+
+REASONS = _reasons()
 CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "换模型")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
@@ -36,7 +46,7 @@ OPS = {
     "instruct": {
         "who": ("chat",), "stdin": "给任务的话（照原样转进它的收件箱）",
         "args": {"task": {"required": True, "help": "短名#N"},
-                 "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据：做错、没做全、交回不实算没做好，其余不算"},
+                 "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据，从这几类里选：" + "、".join(REASONS)},
                  "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"},
                  "budget": {"help": "把这个任务的预算加到多少美元（只有主人说过、或你有权定的时候写）"},
                  "unlock-accept": {"flag": True, "help": "放开独立验收测试（验收测试确实写错了，主人或上级点过头）"}},

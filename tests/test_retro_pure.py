@@ -22,6 +22,27 @@ def ev(kind, ts): return {'kind': kind, 'ts': ts}
 def ins(ts, n=1, text='', who='主人', kind='指令'): return {'ts': ts, 'n': n, 'text': text, 'who': who, 'kind': kind}
 
 
+class CausesConfigTest(unittest.TestCase):
+    """#69：返工原因的分类可配置；内置默认不变，“下一步”总在；配置写坏了用内置。"""
+    def test_custom(self):
+        c = R.causes_from({'retro': {'causes': {'CI机器': 'CI 机器出毛病', '额度': '额度用完'}}})
+        self.assertEqual(list(c), ['CI机器', '额度', '下一步'])
+    def test_default_and_bad(self):
+        self.assertEqual(R.causes_from({}), R.DEFAULT_CAUSES)
+        for bad in ({'a b': 'x'}, {'x': 1}, [], {}):
+            self.assertEqual(R.causes_from({'retro': {'causes': bad}}), R.DEFAULT_CAUSES, bad)
+    def test_instance_config_drives_retro_and_ops(self):
+        import json, shutil
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('retro.py', 'ops.py'): shutil.copy(APP / n, Path(d) / n)
+            (Path(d) / 'config.json').write_text(json.dumps({'retro': {'causes': {'CI机器': 'CI 机器出毛病'}}}, ensure_ascii=False), encoding='utf-8')
+            def ld(n):
+                sp = importlib.util.spec_from_file_location('c_' + n, Path(d) / (n + '.py')); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+            r, o = ld('retro'), ld('ops')
+            self.assertEqual(r.cause_of('t1', {'n': 1, 'text': '原因：CI机器'}, {}), 'CI机器')
+            self.assertEqual(o.REASONS, ('CI机器', '下一步'))
+
+
 class CauseOfTest(unittest.TestCase):
     def test_fullwidth_colon(self): self.assertEqual(R.cause_of('t1', {'n': 1, 'text': '原因：做错\n改一下'}, {}), '做错')
     def test_halfwidth_colon(self): self.assertEqual(R.cause_of('t1', {'n': 1, 'text': '原因: 做错'}, {}), '做错')

@@ -169,11 +169,12 @@ class Round6CloseTest(Base):
         self.say_as(f'{self.t.ref(t)} 登录好了'); self.assertEqual(self.texts(t), ['登录好了']); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
     def test_round6_numbered_only_by_number(self):
-        """对照：带编号的，短名#N、任务结束都不关，按编号答才关；在等人的任务，没编号的也不关。"""
+        """对照：带编号的，短名#N 不关，按编号答才关；任务结束了就关（#65：没人等它的答复了，不挂在“要你处理”里）；在等人的任务，没编号的也不关。"""
         t = self.e.task(); rec = self.send(t, 'AUTH-1', '授权', '主人')
         self.say_as(f'{self.t.ref(t)} 先别动'); self.assertEqual(self.st(rec), 'open')
-        self.t.update(t['id'], status='failed'); self.tickd(); self.assertEqual(self.st(rec), 'open')
         self.say_as(f"{self.t.ref(t)}.q{rec['q']} 可以"); self.assertEqual(self.st(rec), 'answered')
+        t2 = self.e.task(); r3 = self.send(t2, 'AUTH-2', '授权', '主人')
+        self.t.update(t2['id'], status='failed'); self.tickd(); self.assertEqual(self.st(r3), 'expired')
         u = self.e.task(); r2 = self.send(u, 'ACT-等人'); self.t.update(u['id'], status='waiting'); self.tickd(); self.assertEqual(self.st(r2), 'open')
 
     def test_round6_only_this_task(self):

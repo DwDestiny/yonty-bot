@@ -1396,23 +1396,6 @@ def recall(mid, kind=""):
     log.info("recalled %s%s", mid, "（在跑，中止）" if a else "")
     if a: cancel_turn(a)
 
-def recall_loop(stopping):
-    """飞书撤回事件 im.message.recalled_v1：应用要在开放平台订阅并有权限才收得到；订不上时 lark-cli 很快退出，隔很久再试。"""
-    while not stopping.is_set():
-        t0 = time.time()
-        p = subprocess.Popen(["lark-cli", "event", "consume", "im.message.recalled_v1", "--as", "bot"],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        recall_procs[:] = [p]
-        threading.Thread(target=lambda: [log.info("[lark recall] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
-        for line in p.stdout:
-            try: d = json.loads(line); d = d.get("event") or d
-            except ValueError: continue
-            try: recall(d.get("message_id"), d.get("recall_type") or "")
-            except Exception: log.exception("recall failed")
-        log.warning("lark-cli recall consume exited rc=%s", p.wait())
-        stopping.wait(10 if time.time() - t0 > 60 else 900)
-
-recall_procs = []
 
 def enqueue(key, ev):
     """同一会话的消息（含任务回报）排一个队，同一个 Claude 会话不会被两处同时 --resume。"""
@@ -1633,7 +1616,7 @@ def help_text(ev, owner):
     group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
-    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
+    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
@@ -4381,11 +4364,11 @@ def main():
     stopping = threading.Event()
     def stop(*_):
         stopping.set(); STOPPING.set()
-        for p in [feishu_proc, wecom_proc, ftask_proc] + recall_procs:   # SIGTERM，让子进程正常收尾；不要 kill -9
+        for p in [feishu_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     loops = []
-    if FEISHU_ON: loops += [feishu_loop, recall_loop]
+    if FEISHU_ON: loops.append(feishu_loop)   # 飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
     if WECOM["enabled"]: loops.append(wecom_loop)
     if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
     if not loops: sys.exit("config.json 里没有启用任何渠道")

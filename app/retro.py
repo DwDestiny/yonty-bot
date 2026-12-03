@@ -9,10 +9,23 @@ import json, os, re, statistics, time
 from collections import Counter, defaultdict
 
 # 原因 -> 主要该看哪个环节
-CAUSES = {"任务书漏": "任务书没写清、没核实、漏了边界、验收办法或范围", "做错": "实现或判断有错", "没做全": "要求写了但没做完、没验完", "交回不实": "交回的话和事实不符、结果没交回来",
+DEFAULT_CAUSES = {"任务书漏": "任务书没写清、没核实、漏了边界、验收办法或范围", "做错": "实现或判断有错", "没做全": "要求写了但没做完、没验完", "交回不实": "交回的话和事实不符、结果没交回来",
           "评审必修": "评审查出要修的", "CI没过": "CI 或全量测试挂了", "环境": "机器、工具、权限、卡住停掉", "需求变": "人改了主意、放宽或追加了范围", "下一步": "不是返工：复核、合并、收尾等接着走的正常步骤"}
 NOT_REWORK = ("下一步",)
-LINE = re.compile(r"^\s*原因\s*[:：]\s*(" + "|".join(CAUSES) + r")", re.M)
+
+def causes_from(cfg):
+    """返工原因的分类（#69）：配置 retro.causes 写了就用它（{名字: 说明}），没写用内置的。“下一步”总在：它表示不是返工。"""
+    c = ((cfg or {}).get("retro") or {}).get("causes")
+    ok = isinstance(c, dict) and c and all(isinstance(k, str) and re.fullmatch(r"[\w\u4e00-\u9fff]{1,12}", k) and isinstance(v, str) for k, v in c.items())
+    return dict(c, **{"下一步": DEFAULT_CAUSES["下一步"]}) if ok else dict(DEFAULT_CAUSES)
+
+def _load_cfg():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError): return {}
+
+CAUSES = causes_from(_load_cfg())
+LINE = re.compile(r"^\s*原因\s*[:：]\s*(" + "|".join(map(re.escape, CAUSES)) + r")", re.M)
 DEFAULTS = {"enabled": False, "weekday": 6, "hour": 20, "days": 7, "min_tasks": 5}
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("retro") or {}))
 
@@ -61,7 +74,7 @@ def label_prompt(items, refs):
             + "\n\n".join(f"[{k}] {refs[t['id']]}（{t.get('role')}·{t.get('model')}）{t['title']}\n任务书：{(t.get('brief') or '')[:2500]}\n指令：{x[:700]}" for k, t, x in items))
 
 def parse_labels(text, keys):
-    return {k: c for k, c in re.findall(r"^\s*标\s+(\d+:\d+)\s+(" + "|".join(CAUSES) + r")\s*$", text or "", re.M) if k in set(keys)}
+    return {k: c for k, c in re.findall(r"^\s*标\s+(\d+:\d+)\s+(" + "|".join(map(re.escape, CAUSES)) + r")\s*$", text or "", re.M) if k in set(keys)}
 
 def pick(rows, labels, days, now=None):
     """最近 days 天结束的任务（定时任务不算）。返回 [(t, facts)]。"""
