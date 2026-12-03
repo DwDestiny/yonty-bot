@@ -3459,7 +3459,7 @@ def ctl_deps(t, arg, _, who, told):
         tasks.dl.close_task(tasks._me(), t["id"], lambda r: r["kind"] not in tasks.dl.OWNER_CATS)
         tasks.update(t["id"], status="approved")
     gone = [x["id"] for x in tasks.all_tasks() if t.get("closing") and x.get("cancelled_from") and x.get("plan") == t["plan"] and x.get("project") == t.get("project")]
-    tasks.update(t["id"], deps=ds, wait_why="", blocked_seen=[], **({"deps_ok": gone} if gone else {})); return ""
+    tasks.update(t["id"], deps=ds, deps_fixed=True, wait_why="", blocked_seen=[], **({"deps_ok": gone} if gone else {})); return ""   # #83：改过就只认这一份，不再按方案形状另算
 
 def ctl_bad(t, bad):
     """项目经理的话没人看：没办成的标记再叫它一次，每个任务最多 3 次。"""

@@ -114,6 +114,21 @@ class Lead(TT.Base):
         self.assertIn('git merge --no-edit ' + lead['branch'], q); self.assertNotIn('git merge --no-edit ' + film['branch'], q)
         self.assertIn(film['branch'], q)   # 另开的分支要已经合进负责人的分支，评审核对
 
+    def test_review_follows_changed_deps_when_lead_failed(self):
+        """#83：负责人失败、同方案里另一个任务接手做完，项目经理改评审的依赖到接手的任务上，评审就不再挡着，合的也是接手的分支。"""
+        lead, scan, film = self.go(); self.e.tick()
+        self.assertEqual(self.pm(rv(self.e.repo)), '')
+        r = self.by('评审')
+        for x in (scan, film): self.ok(x)
+        self.t.update(lead['id'], _force=True, status='failed', updated=time.time() - 600)
+        new = self.e.task(status='approved', title='文档重写', plan='推广', project='proj', thing='推广'); self.ok(new)
+        w = lambda: self.b.team.waits(self.t, self.t.load(r['id']), self.b.TEAM)
+        self.assertIn(self.t.ref(lead), w(), '负责人失败了，评审照方案形状等它')
+        e = self.b.ctl_deps(self.t.load(r['id']), self.t.ref(self.t.load(new['id'])), '', '项目经理', False)
+        self.assertEqual(e, '')
+        self.assertEqual(w(), '', '改过依赖就只认写下的那一份')
+        self.assertEqual([y['id'] for y in self.b.team.merge_list(self.t, self.t.load(r['id']))], [new['id']])
+
     def test_lead_done_goes_up_extra_done_absorbed(self):
         lead, scan, _ = self.go(); self.e.tick()
         for t in (scan, lead): self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')
