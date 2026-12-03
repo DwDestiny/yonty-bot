@@ -183,6 +183,17 @@ class Commands(OC.Harness):
         self.say('有哪些定时任务', sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertNotIn(ref, self.receipts()[-1]['msg'], '群里的同事看不到主人的定时任务')
 
+    def test_verify_into_main_repo_refused(self):
+        """#94：定时任务的验证写了主仓绝对路径，建的时候就退回。"""
+        f = fields(self.e.repo); f['验证'] = f"test -s {self.e.repo}/out.md"
+        ok, msg = self.b.sch.create(self.t._me(), f, owner_dm(self.e), [])
+        self.assertFalse(ok); self.assertIn('指向主仓目录', msg)
+
+    def test_change_verify_into_main_repo_refused(self):
+        t = self.e.task(owner=True, status='running', verify='true')
+        why = self.b.ctl_verify(self.t.load(t['id']), f"test -s {self.e.repo}/out.md", '换', '项目经理', False)
+        self.assertIn('指向主仓目录', why); self.assertEqual(self.t.load(t['id'])['verify'], 'true')
+
     def test_pause_without_ref_explains(self):
         self.made()
         self.turns([('好', [(['sched', '--do', 'pause'], '')])])

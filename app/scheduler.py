@@ -187,6 +187,8 @@ def create(tk, f, creator, made=None):
             over.append(f"探针提到的 {p} 不在仓库或范围-读里")
     pe = dur(f.get("探针频率") or "") if f.get("探针频率") else 0
     if f.get("探针频率") and not pe: return False, "定时任务没建：探针频率看不懂（写“2 分钟”“1 小时”）"
+    vo = tk.verify_outside(tk.norm_verify(f.get("验证", "")), repo)
+    if vo: return False, "定时任务没建：" + vo + "。"
     if over: return False, "定时任务没建：权限范围超出了创建者能给的。" + "；".join(over) + "。"
     os.makedirs(DIR, exist_ok=True)
     with tk._Lock(os.path.join(DIR, ".lock")):

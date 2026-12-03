@@ -1915,6 +1915,8 @@ def dispatch_block(ev, d):
         if err: return f"“{d['title']}”{err}"
         if pm != tasks.project_of(repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
+        vo = tasks.verify_outside(d.get("verify", ""), repo)
+        if vo: return f"“{d['title']}”{vo}"
         return team.gate(tasks._me(), pm, d, TEAM) or (team.follow_gate(pm, d) if ev.get("follow") else "")
     if is_owner(ev): return f"主控不派任务，用 {TASKS_CMD} handoff --project 项目短名（新仓库写路径），标准输入写你的理解和已定的事，由项目经理定版本、派负责人"
     return ""
@@ -1929,6 +1931,7 @@ def dispatch_one(ev, d):
     owner = is_owner(ev)
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
     if not err and not d["brief"]: err = "任务书是空的"
+    if not err: err = tasks.verify_outside(d.get("verify", ""), repo)   # #94：指向主仓的验证命令必然判失败，当场退回
     if err: return (head + f"\n\n（派活没成：{err}。）").strip()
     name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
     ex, cloud_note = d.get("exec", ""), ""
@@ -3384,8 +3387,8 @@ def ctl_verify(t, cmd, why, who, told):
     if not t.get("verify"): return "这个任务没有验证命令"
     if t["status"] not in tasks.ACTIVE + ("pending", "failed", "lost"): return f"已经{tasks.LABEL.get(t['status'])}"
     if not cmd or tasks.gate.NOOP_RE.match(cmd): return "换成的命令什么都不验"
-    g = tasks.guard_check(cmd, t)
-    if g: return f"命令被护栏拦下：{g}"
+    g = tasks.guard_check(cmd, t) or tasks.verify_outside(cmd, t.get("repo"))
+    if g: return f"命令被护栏拦下：{g}" if not g.startswith("验证命令里的") else g
     tasks.update(t["id"], verify=cmd, verify_was=t.get("verify_was") or t["verify"], verify_why=f"{who}：{why}")
     if tasks.load(t["id"]).get("gate"): tasks.update(t["id"], _touch=False, ctl={"act": "重跑", "why": f"换了验证命令（{why}）", "who": who, "ts": time.time()})
     return ""

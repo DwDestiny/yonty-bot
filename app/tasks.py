@@ -208,7 +208,8 @@ def escalate(tid, why, out, text):
     t = update(tid, **up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, verify_round=0, session_id=str(uuid.uuid4()), session_started=False,
                forked_from="", cost_base=-cost, takeover=note, **kw)
     decide("换模型接手", task=ref(t), why=why)
-    event(tid, "progress", f"{why}，换 {up['model']}（思考 {up['effort']}）接手。")
+    event(tid, "progress", f"{why}，换 {up['model']}（思考 {up['effort']}）接手。"
+          + (f"\n验证命令：{gate.mask(t.get('verify') or '', 200)}\n输出末尾：\n{cut(out or '', 800, True)}" if t.get("verify") else ""))   # #94：回执里看得到为什么没过
     return first_prompt(t, t.get("base", ""), False) + (t.get("accept_notice") or "")
 
 def hand_over(tid, why, out, text, ask=True):
@@ -871,6 +872,24 @@ def thing_busy(t):
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 NO_VERIFY = ("无", "没有", "不用", "-", "—")
+
+def verify_outside(cmd, repo):
+    """验证命令里指向主仓目录的绝对路径（#94）。任务在自己的工作树里干活，主仓里看不到它的产出，这种命令必然判失败。
+    返回说明，空串就是没问题。登记时就退回给发命令的人，服务不替它改写命令。"""
+    if not cmd or not repo: return ""
+    root = os.path.realpath(repo)
+    try: toks = shlex.split(cmd)
+    except ValueError: toks = cmd.split()
+    bad = []
+    for tok in toks:
+        for part in re.split(r"[=:]", tok):
+            if not part.startswith(("/", "~")): continue
+            p = os.path.realpath(os.path.expanduser(part))
+            if p == root or p.startswith(root + os.sep): bad.append((part, os.path.relpath(p, root)))
+    if not bad: return ""
+    part, rel = bad[0]
+    return (f"验证命令里的 {part} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。"
+            f"改成相对路径（这里是 {rel}）再交")
 
 def norm_verify(v):
     """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。"""
