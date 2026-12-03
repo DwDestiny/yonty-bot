@@ -106,6 +106,15 @@ OPS = {
                  "ref": {"help": "短名#SN（list 不用写）"}, "why": {"help": "为什么"}},
         "help": "看和开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
     },
+    "watch": {
+        "who": ("chat",), "now": True,
+        "args": {"do": {"choices": ("add", "stop", "list"), "required": True, "help": "add 挂一个盯着的工作；stop 停掉；list 列出"},
+                 "task": {"help": "add：接这件工作的任务 短名#N；stop：短名#W编号"},
+                 "source": {"help": "外部来源的名字（config.json 的 webhook.sources 里的）"},
+                 "match": {"help": "正文里含这几个字才算（不写就是这个来源来的都算）"},
+                 "note": {"help": "一句话：来了以后要它做什么"}},
+        "help": "盯着的工作：外部推送（GitHub、X、转发器）来了，服务验过签名，交给接这件工作的任务接着办，权限照它原来的。只在主人私聊里由主控挂。",
+    },
     "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
     "handover": {
         "who": ("chat", "task"), "stdin": "交接：按栏写 现状：、待办：、决定：、约定：、通知 某事：，其余算笔记",

@@ -487,6 +487,7 @@ def box_now(pid, op, req):
         if op in ("act", "mr"): return {"pass": True}
         return {"err": {"diag": f"诊断由服务执行：只在{OWNER_NAME}私聊里由主控用（{OWNER_NAME}自己也可以发 /status）。",
                         "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。",
+                        "watch": f"盯着的工作只在{OWNER_NAME}私聊里由主控挂。",
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。"}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(BOX_WAIT * 10))):
         with BOX_LOCK:
@@ -503,6 +504,10 @@ def box_now(pid, op, req):
             t, cands = tasks.resolve(str(req.get("task") or ""))
             if not t: return {"err": ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}
             ok, msg = tasks.cleanup(t, key.split(":")[1] if key.startswith("proj:") else "")
+            return {"ok": msg} if ok else {"err": msg}
+        if op == "watch":
+            if not svc: return {"err": f"盯着的工作只在{OWNER_NAME}私聊里由主控挂。"}
+            ok, msg = watch_command(str(req.get("do") or "add"), str(req.get("task") or ""), str(req.get("source") or ""), str(req.get("match") or ""), str(req.get("note") or ""))
             return {"ok": msg} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
@@ -719,7 +724,7 @@ def ident_serve(conn):
             ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = grant_now(pid, me, req)
-        elif req.get("op") in ("diag", "cleanup", "sched"):
+        elif req.get("op") in ("diag", "cleanup", "sched", "watch"):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
@@ -2439,6 +2444,58 @@ def _mod(name):
     m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
 
 devices, sch, acts, team = _mod("devices"), _mod("scheduler"), _mod("actions"), _mod("team")
+wh = _mod("webhook")
+WH = wh.conf(CFG)
+WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
+
+def hook_handle(name, method, headers, body, query):
+    """外部推送（#90）：验签、去重、限流，交给盯着这个来源的工作。返回 (状态码, 正文)。正文不回外部内容、不回原因细节。"""
+    src = WH["sources"].get(name)
+    if not src: return 404, "not found"
+    if not WH_GATE.rate_ok(name, int(src.get("rate_per_min") or WH["rate_per_min"])): return 429, "slow down"
+    r, x = wh.verify(src, method, headers, body, query, window=int(WH["window_s"]))
+    if r == "crc": return 200, x
+    if r == "bad":
+        tasks.decide("外部事件拒收", why=f"{name}：{x}"); return 401, "rejected"
+    if not WH_GATE.first(f"{name}:{x['delivery']}"): return 200, "duplicate"
+    text = body.decode("utf-8", errors="replace")
+    hs = wh.hits(ROOT, name, text)
+    if not hs: tasks.decide("外部事件没人盯", why=f"{name} 投递 {x['delivery']}"); return 200, "ok"
+    for w in hs:
+        try: watch_fire(w, name, x, body)
+        except Exception: log.exception("watch %s fire failed", w.get("ref"))
+    return 200, "ok"
+
+def watch_fire(w, name, info, body):
+    """盯着的工作来了：交给接这件工作的任务，权限照它原来的（按留言进收件箱，不带主人身份，事件不加权限）。"""
+    t = tasks.load(w["task"])
+    if not t or t["status"] in ("cancelled", "rejected", "expired"):
+        wh.set_status(ROOT, w["ref"], "stopped")
+        owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.LABEL.get(t['status'], t['status'])}，先停了这条。要接着盯，换个任务重挂。")
+        return
+    idem = f"wh:{info['delivery']}:{w['id']}"
+    if tasks.inbox_seen(t["id"], idem): return
+    tasks.inbox_add(t["id"], f"外部事件 {name}（{w['ref']}）", False, (f"盯着的工作：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body), kind="留言", idem=idem)
+    if t["status"] in ("done", "failed", "lost", "waiting"): tasks.update(t["id"], status="approved")
+    wh.fired(ROOT, w["id"])
+    tasks.decide("外部事件交给任务", task=tasks.ref(t), why=f"{w['ref']}：{name} 投递 {info['delivery']}")
+
+def watch_command(do, task="", source="", match="", note=""):
+    """盯着的工作：add（挂到一个任务上）、stop、list。只在主人私聊里办。返回 (成没成, 说明)。"""
+    if do == "list":
+        xs = wh.watches(ROOT)
+        if not xs: return True, "没有盯着的工作。"
+        return True, "\n".join(f"{x['ref']}｜{x['source']}" + (f"｜含“{x['match']}”" if x.get("match") else "") + f"｜交给 {tasks.ref(tasks.load(x['task']) or {'id': x['task']})}｜{'在盯' if x['status'] == 'active' else '停了'}｜来过 {x.get('fired', 0)} 次"
+                                for x in xs)
+    if do == "stop":
+        w = wh.set_status(ROOT, task, "stopped")
+        return (True, f"{w['ref']} 停了。") if w else (False, f"没有 {task}（--task 写 短名#W编号）")
+    if source not in WH["sources"]: return False, f"没有来源 {source}：config.json 的 webhook.sources 里有：{'、'.join(WH['sources']) or '（还没配）'}"
+    t, cands = tasks.resolve(task)
+    if not t: return False, ambiguous(task, cands) if len(cands) > 1 else f"没有 {task} 这个任务"
+    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.LABEL.get(t['status'])}"
+    w = wh.add(ROOT, t.get("project") or "w", source, t["id"], match, note, OWNER_NAME)
+    return True, f"{w['ref']} 挂上了：{source} 来了事件" + (f"（含“{match}”）" if match else "") + f"就交给 {tasks.ref(t)}，照它原来的权限办。" + ("" if WH.get("listen") else "注意：webhook.listen 还没配，服务没在收。")
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
@@ -4327,6 +4384,9 @@ def main():
         threading.Thread(target=ambient_loop, daemon=True).start()
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
+    if WH.get("listen") and WH["sources"]:
+        try: wh.serve(WH, hook_handle); log.info("webhook listening on %s (%s)", WH["listen"], "、".join(WH["sources"]))
+        except OSError: log.exception("webhook listen failed")
     ident_start()
     try:
         x = updates.recover()
