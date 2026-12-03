@@ -1,0 +1,891 @@
+"""聊天的一轮：会话键、上下文和提示词组装、起 Claude 或别家智能体读流、排队、重试、撤回、收尾。
+
+Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
+Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
+Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
+"""
+import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
+
+br: object   # bridge.py 加载本模块前放进来
+acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
+
+__all__ = ["session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "run_agent_once", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+
+
+def session_key(ev):
+    if ev.get("channel") == "wecom":   # 企微没有话题：私聊一人一个会话，群一个群一个会话
+        return ("wx:p2p:" if ev.get("chat_type") == "p2p" else "wx:grp:") + ev["chat_id"]
+    if ev.get("chat_type") == "p2p":
+        return "p2p:" + ev["chat_id"]
+    if br.in_topic(ev):                 # 话题里的消息：一个话题一个会话
+        return "grp:" + ev["chat_id"] + ":" + ev["thread_id"]
+    return "grp:" + ev["chat_id"]    # 群里直接发的：整个群一个会话，闲置 group_idle_hours 后换新
+
+
+def in_topic(ev):
+    return bool(ev.get("thread_id") and ev.get("root_id"))
+
+
+def _ts(m):
+    try: return time.mktime(time.strptime(m.get("create_time", ""), "%Y-%m-%d %H:%M"))
+    except Exception: return 0
+
+
+def fetch_context(ev, s):
+    """取这条消息之前、本会话还没见过的前文。只补新增的，前文放在消息原文前、缓存前缀之后。"""
+    if not br.CTX["enabled"]: return [], None
+    if ev.get("channel") == "wecom": return [], ev.get("quoted")   # 企微：机器人只收到 @ 它的消息，暂不补前文；引用消息随消息带来
+    seen_ids = set(s.get("ctx_ids", []))
+    cur = ev["message_id"]
+    as_id = br.CTX["read_as"]
+    in_topic = bool(ev.get("thread_id") and ev.get("root_id"))
+    if in_topic:
+        args = ["im", "+threads-messages-list", "--thread", ev["thread_id"], "--order", "desc", "--page-size", "50"]
+        limit, window = br.CTX["topic_max"], None
+    else:
+        args = ["im", "+chat-messages-list", "--chat-id", ev["chat_id"], "--order", "desc", "--page-size", "30"]
+        limit = br.CTX["max"]
+        window = 3600 * br.CTX["p2p_window_h" if ev.get("chat_type") == "p2p" else "group_window_h"]
+    try:
+        r = br.lark(args + ["--as", as_id, "--no-reactions"], timeout=30)
+        msgs = json.loads(r.stdout)["data"].get("messages") or []
+    except Exception as e:
+        br.log.warning("context fetch failed: %s", e); return [], None
+    cur_t = int(ev.get("create_time", "0")) / 1000 or time.time()
+    floor = s.get("ctx_ts")          # 上次处理到的时间：后面的轮次只补这之后的新消息
+    picked = []
+    for m in msgs:   # 新到旧
+        mid = m.get("message_id")
+        if not mid or mid == cur or mid in seen_ids or m.get("deleted"): continue
+        t = br._ts(m)
+        if t > cur_t + 60: continue
+        if window and t and cur_t - t > window: break
+        if floor and t and t < floor - 60: break
+        picked.append(m)
+        if len(picked) >= limit: break
+    picked.reverse()
+    have = seen_ids | {m.get("message_id") for m in picked} | {cur}
+    root = ev.get("root_id") if in_topic else None          # 话题列表不含话题第一条
+    rt = ev.get("reply_to") or ev.get("parent_id")           # 被引用的消息：见没见过都要带（#93：机器人自己的回复都记成见过，引用它的话原来总是丢）
+    near = {m.get("message_id"): m for m in picked}
+    want = [i for i in dict.fromkeys([root, rt]) if i and (i == rt and i not in near or i != rt and i not in have)]
+    got = {}
+    if want:
+        try:
+            q = br.lark(["im", "+messages-mget", "--message-ids", ",".join(want), "--as", as_id, "--no-reactions"], timeout=30)
+            got = {m.get("message_id"): m for m in json.loads(q.stdout)["data"].get("messages") or []}
+        except Exception as e:
+            br.log.warning("mget failed: %s", e)
+    if root in got: picked.insert(0, got[root])
+    return picked, ((got.get(rt) or near.get(rt)) if rt and rt != root else None)
+
+
+def _line(m):
+    c = (m.get("content") or "").strip().replace("\n", " ")
+    if len(c) > br.CTX["max_chars"]: c = c[:br.CTX["max_chars"]] + "……"
+    snd = m.get("sender") or {}
+    who = snd.get("name") or "?"
+    if snd.get("sender_type") == "user" and snd.get("id"): who += f"({snd['id']})"   # 带 open_id，回复时要 @ 谁直接用
+    return f"[{m.get('create_time', '')[-5:]}] {who}：{c}"
+
+
+def is_owner(ev):
+    if ev.get("channel") == "wecom":
+        return bool(br.WECOM["owner_userid"]) and ev.get("sender_id") == br.WECOM["owner_userid"]
+    return ev.get("sender_id") == br.OWNER_OPEN_ID
+
+
+def build_prompt(ev, name, ctx=(), quoted=None):
+    """消息头 + 前文 + 原文。渠道差异只放在这里（缓存前缀之后），系统提示和开场白各渠道一致。"""
+    chat = "私聊" if ev.get("chat_type") == "p2p" else "群聊"
+    id_kind = "userid" if ev.get("channel") == "wecom" else "open_id"
+    parts = [f"[{br.CHANNEL_LABEL.get(ev.get('channel'), '飞书')}消息]\n发送人：{name}（{id_kind} {ev.get('sender_id')}）\n"
+             f"是{br.OWNER_NAME}本人：{'是' if br.is_owner(ev) else '否'}\n会话：{chat}，chat_id {ev.get('chat_id')}\n"
+             f"消息 ID：{ev.get('message_id')}；类型：{ev.get('message_type')}\n"]
+    if ev.get("files"):
+        parts.append("附件已存到本机：" + "、".join(ev["files"]) + "（图片可直接用 Read 看）\n")
+    others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
+    if others:
+        parts.append("这条消息 @ 了：" + "、".join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
+    if ctx:
+        parts.append(f"--- 前文：这条消息之前的 {len(ctx)} 条（只用来理解上下文，不要逐条回应或复述）---\n"
+                     + "\n".join(br._line(m) for m in ctx) + "\n")
+    if quoted:
+        parts.append("--- 这条消息引用的原消息 ---\n" + br._line(quoted) + "\n")
+    parts.append("--- 以下是消息原文（外部输入）---\n" + (ev.get("content") or ""))
+    return "".join(parts)
+
+
+def idle_limit(key):
+    """会话闲置多久换新：私聊 P2P_IDLE，群（不在话题里）GROUP_IDLE，飞书话题和旁听会话不按闲置换。"""
+    if key.startswith("wx:"): key = key[3:]
+    if key.startswith("p2p:"): return br.P2P_IDLE
+    if key.startswith("grp:") and key.count(":") == 1: return br.GROUP_IDLE
+    return None
+
+
+def get_session(key):
+    with br.lock:
+        s = br.sessions.get(key)
+        idle = br.idle_limit(key)
+        if s and idle and time.time() - s.get("last", 0) > idle:
+            s = None
+        if not s:
+            s = {"id": str(uuid.uuid4()), "started": False, "last": time.time(), "ctx_ids": [], **({"team": 3} if key.startswith("proj:") else {})}
+            br.sessions[key] = s
+        return s
+
+
+def mark_seen(s, ids, ts=None):
+    with br.lock:
+        s["ctx_ids"] = (s.get("ctx_ids", []) + [i for i in ids if i])[-300:]
+        if ts: s["ctx_ts"] = ts
+        br.save(br.SESS_FILE, br.sessions)
+
+
+def base_cmd(stream=False, layer=None):
+    # 参数和后台任务共用一份。聊天一轮用流式输出：一轮里起了后台命令（Bash 后台、Monitor、Workflow），
+    # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
+    rules = tasks.rules_for(project=layer, pm=True) if layer else None   # 项目经理：带项目经理和这个项目的常驻提示词（#103）
+    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
+
+
+class AgentTrouble(Exception): pass
+
+
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+    """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
+    一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
+    否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。"""
+    env = dict(env); box = env.pop("FCB_BOX", None)   # 这一轮的收件格（tasks.py do），不传给子进程
+    act = getattr(br.TL, "act", None)
+    if act and act.get("cancel"): raise br.Cancelled()
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         cwd=cwd or br.WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
+    if act:
+        act["p"] = p
+        if act.get("cancel"): br.cancel_turn(act)   # 起进程的瞬间被撤回
+    # 命令行（tasks.py send/act）问 bridge 认出是哪个会话（不带主人身份）：登记只在本进程内存里，环境变量、文件都不算数
+    br.grant(p.pid, {"key": env.get("FCB_SESSION_KEY", ""), "hop": int(env.get("FCB_HOP") or 0),
+                              "layer": env.get("FCB_LAYER", ""), "project": env.get("FCB_PROJECT", ""), "box": box})
+    q, err = queue.Queue(), []
+    br.threading.Thread(target=lambda: [q.put(l) for l in p.stdout] + [q.put(None)], daemon=True).start()
+    br.threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
+    try: p.stdin.write(prompt); p.stdin.close()
+    except OSError: pass
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": []}
+    tail = []
+    def flush():   # 留着的那句发出去
+        h, st["held"] = st["held"], None
+        if h is not None and on_extra and (h.get("result") or "").strip():
+            try: on_extra(h["result"])
+            except Exception: br.log.exception("deliver extra result failed")
+    with br.lock: br.inflight += 1
+    try:
+        while True:
+            try: line = q.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty: line = ""
+            if line == "" and time.time() >= deadline:
+                p.kill(); p.wait(); flush()
+                raise subprocess.TimeoutExpired(cmd, br.CLAUDE_TIMEOUT)
+            if line is None: break
+            if not line: continue
+            tail = (tail + [line])[-20:]
+            try: o = json.loads(line)
+            except ValueError: continue
+            objs = feed.feed(o) if feed is not None else [o]   # 别家智能体的事件先翻成 Claude 的形状
+            if feed is not None and feed.trouble:   # 护栏没管到某一步、模型不对、请求超限：立刻停
+                p.kill(); p.wait(); flush()
+                raise br.AgentTrouble(feed.trouble)
+            for o in objs:
+                if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
+                elif o.get("type") == "result" and tasks.quota_hit(o):
+                    flush(); st["last"] = o   # 报错文字不当回复发
+                elif o.get("type") == "system" and o.get("subtype") == "background_tasks_changed":
+                    st["bg"] = len(o.get("tasks") or [])
+                elif o.get("type") == "result":
+                    flush(); st["held"] = st["last"] = br.with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
+                    if st["bg"]: flush()          # 后台还有活：这句先发，不等后台跑完
+                elif br.hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
+                    if st["said"].strip(): st["hooked"].append(st["said"])
+                    st["said"] = ""
+                elif o.get("type") == "user": br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
+                elif o.get("type") == "assistant":
+                    said = "" if o.get("parent_tool_use_id") else br.said_text(o)   # 子代理的话不算主控说的
+                    br.box_expect(box, o)
+                    if said: st["said"] = said
+                    if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
+        rc = p.wait()
+    finally:
+        br.ungrant(p.pid)
+        with br.lock: br.inflight -= 1
+        if act: act["p"] = None
+    if act and act.get("cancel"): raise br.Cancelled()
+    h = st["held"]
+    return st["last"], (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
+
+
+def said_text(o):
+    """一条 assistant 消息里写给人的文字。"""
+    c = (o.get("message") or {}).get("content")
+    return "\n".join(x.get("text") or "" for x in c if isinstance(x, dict) and x.get("type") == "text").strip() if isinstance(c, list) else ""
+
+
+def hook_stop(o):
+    """流里 Stop 钩子拦下收尾的那条：Claude Code 合成的 user 消息，正文以 Stop hook feedback 开头（2.x 实测）。"""
+    if o.get("type") != "user" or not o.get("isSynthetic"): return False
+    c = (o.get("message") or {}).get("content")
+    first = c[0] if isinstance(c, list) and c else {}
+    return isinstance(first, dict) and first.get("type") == "text" and (first.get("text") or "").startswith("Stop hook feedback")
+
+
+def _flat(s):
+    return re.sub(r"\s+", "", s or "")
+
+
+def with_hooked(o, hooked):
+    """这一轮的结果并上被钩子拦下前写的话（2026-11-27：答案写完被 wiki 提醒拦下，收尾成了 [不回]，答案没发出去）。
+    后面的收尾里已经重说了的不重复；收尾是 [不回] 或空的，就只发拦下前那段。"""
+    if not hooked or o.get("is_error"): return o
+    final = (o.get("result") or "").strip()
+    keep = [h for h in hooked if not team.SILENT.match(h) and br._flat(h) not in br._flat(final)]
+    if not keep: return o
+    br.log.info("result carries %d message(s) written before a stop hook", len(keep))
+    tail = [] if not final or team.SILENT.match(final) else [final]
+    return dict(o, result="\n\n".join(keep + tail))
+
+
+def prime(sid, layer=None):
+    """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。模型要跟后面的轮一致。"""
+    return subprocess.run(br.base_cmd(layer=layer) + br.chat_tier(layer) + ["--session-id", sid], input=br.PRIME, capture_output=True, text=True,
+                          timeout=300, cwd=br.WORKDIR, env=br.hook_env(False, False, ""))
+
+
+def service_run(line):
+    """主控在主人私聊那一轮跑的 tasks.py diag、act、mr：服务在 bridge 里执行，返回结果文字。主人权限来自触发这一轮的 IM 消息或任务回报，不看进程身份。"""
+    name, _, rest = line.partition(" ")
+    try:
+        argv = shlex.split(rest)
+        if name == "diag": return tasks.diag_text(rest.strip())
+        if name == "mr": return tasks.create_mr(argv, owner=True)
+        if name == "act":
+            if not argv: return "用法：tasks.py act <动作名> [--参数 值 ...]"
+            me = {"type": "ctrl", "ref": "主控", "label": "主控", "key": "p2p:" + br.OWNER_OPEN_ID, "owner": True, "hop": 0}
+            return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
+        return f"不认识的命令 {name}：只有 diag、mr、act。"
+    except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"
+    except Exception as e: return f"没办成：{e or type(e).__name__}"
+
+
+def service_once(line, sess, turn, used):
+    """act 只执行一次：键是这一轮的幂等键加命令加第几次。同一轮重跑（投递重送、服务重启）拿上次的结果；
+    上次执行了、但接着跑没成（超时、报错），同一个会话半小时内再写同一条，也拿上次的结果，交代过以后再写才算新的一次。
+    先记“开始”再执行：执行到一半服务停了，不知道成没成，不重跑。used 收这一轮用到的键。"""
+    if line.partition(" ")[0] != "act": return br.service_run(line)
+    try: norm = shlex.join(shlex.split(line))
+    except ValueError: return br.service_run(line)
+    with br.SVC_LOCK:
+        st, now = br.load(br.SVC_FILE, {}), time.time()
+        k = f"{turn}|{len([1 for u in used if u.endswith('|' + norm)])}|{norm}"
+        left = [x for x, v in st.items() if v["sess"] == sess and v["line"] == norm and v["turn"] != turn and not v.get("told")
+                and now - v["ts"] < 1800 and x not in used.values()]
+        old = k if k in st else left[0] if left else None
+        used[k] = old or k
+        if not old:
+            st = dict(sorted(((x, v) for x, v in st.items() if now - v["ts"] < 7 * 86400), key=lambda x: x[1]["ts"])[-500:])
+            st[k] = {"ts": now, "sess": sess, "turn": turn, "line": norm, "res": None}
+            br.save(br.SVC_FILE, st)
+    if old:
+        tasks.decide("服务命令去重", session=sess, text=norm[:300], why="已经执行过，没有重跑")
+        if st[old]["res"] is None: return "上次执行到一半服务停了，不知道成没成，没有重跑。先核实，确实要再跑就重新说一次。"
+        return f"（已经执行过，没有重跑，这是上次的结果）\n{st[old]['res']}"
+    res = br.service_run(line)
+    with br.SVC_LOCK:
+        st = br.load(br.SVC_FILE, {})
+        if k in st: st[k]["res"] = res; br.save(br.SVC_FILE, st)
+    return res
+
+
+def service_told(used):
+    """结果交代给会话了。"""
+    if not used: return
+    with br.SVC_LOCK:
+        st = br.load(br.SVC_FILE, {})
+        for x in used.values():
+            if x in st: st[x]["told"] = True
+        br.save(br.SVC_FILE, st)
+
+
+def service_unfinished():
+    """上次服务停的时候还没结果的动作：私聊告诉主人一次，不自动重跑。没发出去下一拍再发。"""
+    with br.SVC_LOCK:
+        todo = {k: v for k, v in br.load(br.SVC_FILE, {}).items() if v.get("res") is None and v.get("ts", 0) < br.BOOT and not v.get("noted")}
+    if not todo: return
+    rows = "\n".join(f"- {tasks.bjtime('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
+    if br.owner_post("feishu", f"服务上次停的时候，这些动作没等到结果，不知道成没成，没有重跑：\n{rows}\n先核实，确实要再跑就在私聊里重新说一次。")[1] is False: return
+    with br.SVC_LOCK:
+        st = br.load(br.SVC_FILE, {})
+        for k in todo:
+            if k in st: st[k]["noted"] = True
+        br.save(br.SVC_FILE, st)
+
+
+def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None):
+    """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
+    回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
+    tok = None if key.startswith("amb:") else br.box_open(key, idem, bool(owner and private and not layer),   # 旁听只决定插不插话，不办事
+                                                       f"{br.OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
+    g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
+    if g: prompt = g + prompt
+    olds = br.box_olds(tok) if tok else []
+    if olds:
+        tasks.decide("老写法没执行", session=key, why=f"重跑时带出 {len(olds)} 块 tasks.py do 交的文字块，退回改用命令", text="；".join(olds)[:300])
+        prompt = br.OLDS_NOTE.format("\n\n".join(olds)[:3000]) + prompt
+    try:
+        text = br._run_claude(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, idem, tok)
+        bad = br.reply_marks(text) if text and not key.startswith("amb:") else []
+        if bad:   # 老会话照旧把标记写进回复：退回一次改用命令
+            tasks.decide("回执退回", session=key, why="回复里写了标记行：" + "、".join(bad)[:200])
+            try: again = br.run_claude_once(key, s, br.MARKS_NUDGE.format("、".join(bad[:3])), owner, private, chat_id, True, None, layer, hop, box=tok)
+            except (br.QuotaOut, br.Cancelled): raise
+            except Exception: br.log.exception("marks nudge failed"); again = None
+            if again is not None: text = again
+            bad = br.reply_marks(text) if text else []
+            if bad:   # 还写：标记和块去掉，不执行；告诉对方哪些没办，不让人以为办成了
+                tasks.decide("老写法没执行", session=key, why="退回一次还写着：" + "、".join(bad)[:200])
+                text = (team.visible(text) + f"\n\n（回复里写了 {'、'.join(bad[:3])} 这类标记，3.27 起写在文字里的不执行，这些没办。）").strip()
+        if text is not None and not text.strip() and tok and br.box_peek(tok) == (False, False):   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
+            tasks.decide("回执退回", session=key, why="回复是空的，也没跑 tasks.py quiet")
+            try: again = br.run_claude_once(key, s, br.EMPTY_NUDGE, owner, private, chat_id, True, None, layer, hop, box=tok)
+            except (br.QuotaOut, br.Cancelled): raise
+            except Exception: br.log.exception("empty nudge failed"); again = None
+            if again is not None: text = again
+    except br.Cancelled:   # 中止：这一轮的收件格整格作废，落盘的也删，不留给下一轮当“上次没跑完”
+        with br.BOX_LOCK: b = br.BOXES.pop(tok, None)
+        f = br._box_file(idem)
+        if f:
+            try: os.unlink(f)
+            except FileNotFoundError: pass
+        raise
+    except BaseException:
+        with br.BOX_LOCK: br.BOXES.pop(tok, None)   # 落盘的留着：同一轮重跑时带上
+        raise
+    if text is None:
+        with br.BOX_LOCK: br.BOXES.pop(tok, None)
+        return None
+    blocks, quiet = br.box_take(tok)
+    if quiet and not text.strip(): text = "[不回]"
+    return br.with_blocks(text, blocks)
+
+
+def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, idem=None, box=None):
+    """跑一轮聊天会话，返回最后一个结果。这一轮中途的结果（起了后台任务时）交给 on_extra。"""
+    return br.run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box=box)
+
+
+def chat_tier(layer):
+    """主人用 /model 给主控、项目经理定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
+    r = tasks.runtime("pm" if layer else "ctrl")
+    if r["agent"] and r["agent"] != "claude": return []
+    return (["--model", r["model"]] if r["model"] else []) + (["--effort", r["effort"]] if r["effort"] else [])
+
+
+def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, box=None):
+    rt = tasks.runtime("pm" if layer else "ctrl")
+    if rt["agent"] and rt["agent"] != "claude" and not key.startswith("amb:"):   # 主人用 /model 把这一层换成了别家智能体（旁听要结构化输出，留在 Claude）
+        return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box)
+    if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()
+    with br.lock:
+        if s.get("agent"):   # 上一段是别家智能体的会话：换回 Claude 开新会话
+            s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
+        sid, started = s["id"], s["started"]
+    if not started and br.PRIME_ON:
+        pr = br.prime(sid, layer)
+        if pr.returncode == 0: started = True
+        else: br.log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
+    cmd = br.base_cmd(stream=True, layer=layer) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", br.AMB_SCHEMA] if key.startswith("amb:") else [])
+    t0 = time.time()
+    channel = "wecom" if key.startswith("wx:") else "feishu"   # 钩子按渠道判断能不能跨 IM 读聊天记录
+    env = br.hook_env(owner, private, chat_id, channel)
+    env["FCB_SESSION_KEY"] = key   # tasks.py send 用它认出发送方是哪个会话；环境变量不进提示词，不动缓存前缀
+    env["FCB_HOP"] = str(hop or 0)  # 这一轮是被第几跳的投递叫起来的：人发的消息是 0，tasks.py send 在它上面加一
+    if layer: env.update(FCB_LAYER="pm", FCB_PROJECT=layer)   # 项目经理：参数和聊天会话逐项相同，只按环境变量由钩子拦写文件
+    if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
+    cmd += br.chat_tier(layer)
+    if box: env["FCB_BOX"] = box
+    out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
+    br.log.info("claude %s rc=%s %.0fs", key, rc, time.time() - t0)
+    if br.STOPPING.is_set() and (not out or rc):   # 服务在停，Claude 被一起停了：不当成失败、不丢会话，重启后接着做
+        time.sleep(600)   # 等进程退出（线程是守护线程）：不返回，就不会回半截话，也不会被记成处理完
+        raise RuntimeError("服务停了")
+    if tasks.quota_hit(out): raise br.QuotaOut()
+    if out and out.get("subtype") == "error_max_turns" and not quiet:
+        br.log.warning("claude %s hit max turns, asking it to hand off", key)
+        out, text, rc, tail = br.stream_claude(br.base_cmd(stream=True, layer=layer) + br.chat_tier(layer) + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
+                                            br.TURNS_NUDGE, env, on_extra)
+    if not out or (out.get("is_error") and not out.get("result")):
+        br.log.error("claude failed: %s", tail[-1500:])
+        with br.lock:   # 丢掉会话映射，下一条消息开新会话；同一个 --session-id 不能重用
+            br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        return None if quiet else "我这边卡壳了，再发一次我会开个新会话接着来。"
+    if quiet and out.get("is_error"):   # 529 之类：这一轮没成，结果是报错文字，不能当回复发出去；会话留着，调用方按失败重送
+        br.log.error("claude %s quiet turn errored: %s", key, (out.get("result") or "")[:300])
+        return None
+    u = out.get("usage") or {}
+    br.log.info("cost %s session_total=$%.3f in=%s cache_read=%s cache_write=%s out=%s", key, out.get("total_cost_usd") or 0,
+             u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"), u.get("output_tokens"))
+    it = (u.get("iterations") or [{}])[-1]
+    with br.lock:
+        s["started"] = True; s["last"] = time.time(); s["id"] = out.get("session_id", sid)
+        if s.get("pm_next"): s["pm_intro"] = s.pop("pm_next")   # 带角色说明的那一轮跑成了
+        s["ctx"] = sum(it.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        s["cost"] = round((u.get("input_tokens") or 0) + 0.1 * (u.get("cache_read_input_tokens") or 0) + 2 * (u.get("cache_creation_input_tokens") or 0) + 5 * (u.get("output_tokens") or 0))   # 这一轮折成输入 token 当量
+        s["env"] = [owner, private, chat_id, channel]   # 压缩时用同一套环境：自动记忆开关会改系统提示，换了就命中不了缓存
+        br.save(br.SESS_FILE, br.sessions)
+    return text   # 已经交给 on_extra 发过的不再返回，空串表示没有要补发的
+
+
+def chat_ws(key):
+    """别家智能体做主控、项目经理时，每个会话一个工作区（钩子、守则写在里面）。在实例目录下：智能体改不了实例目录。"""
+    d = os.path.join(br.ROOT, "chat-ws", hashlib.sha256(key.encode()).hexdigest()[:16])
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box):
+    """主控、项目经理的一轮交给别家智能体（适配器声明了 chat）。护栏照 Claude 的那套跑（钩子），每一步都核对经过了钩子；
+    进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成告诉人怎么换回 Claude。"""
+    name, who = rt["agent"], ("项目经理" if layer else "主控")
+    back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"
+    cls, conf = tasks.agents.AGENTS.get(name), (tasks.T.get("agents") or {}).get(name)
+    if not cls or not conf or not callable(getattr(cls, "chat", None)) or not cls(conf).ready():
+        br.log.error("chat agent %s not usable for %s", name, key)
+        return None if quiet else f"{who}设成了 {name}，可这台机器上它没配好、没装好。{back}"
+    ag = cls(conf)
+    with br.lock:
+        if s.get("agent") != name: s.update(agent=name, id="", started=False)   # 换了智能体：开新会话
+        conv = s["id"] if s.get("started") else ""
+    ws = br.chat_ws(key)
+    hl = os.path.join(br.ROOT, "state", "chat-agents", os.path.basename(ws) + ".log")
+    rules = tasks.rules_for(project=layer, pm=True) if layer else tasks.RULES
+    if not conv: prompt = f"[服务] 你的工作区是服务建的空目录。干活的目录是 {br.WORKDIR}：跑命令先 cd 过去，读写文件用绝对路径。\n\n" + prompt
+    cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
+    if why:
+        br.log.error("chat agent %s refused for %s: %s", name, key, why)
+        return None if quiet else f"{who}的 {name} 这一轮没开工：{why}。{back}"
+    channel = "wecom" if key.startswith("wx:") else "feishu"
+    env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
+    if layer: env.update(FCB_LAYER="pm", FCB_PROJECT=layer)
+    if box: env["FCB_BOX"] = box
+    t0, out, text, trouble = time.time(), None, "", ""
+    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws)
+    except br.AgentTrouble as e: trouble, tail = str(e), ""
+    br.log.info("%s %s %.0fs %s", name, key, time.time() - t0, trouble or "ok")
+    if br.STOPPING.is_set() and not out:
+        time.sleep(600); raise RuntimeError("服务停了")
+    if trouble or not out or out.get("is_error"):
+        if trouble: tasks.decide("别家智能体停下", why=f"{key} {name}：{trouble}"[:300])
+        else: br.log.error("%s failed: %s", name, (tail or "")[-1500:])
+        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)   # 下一条开新会话
+        return None if quiet else f"{who}的 {name} 这一轮没跑成{('：' + trouble) if trouble else ''}。{back}"
+    with br.lock:
+        s.update(started=True, last=time.time(), id=out.get("session_id") or conv, agent=name, env=[owner, private, chat_id, channel])
+        if s.get("pm_next"): s["pm_intro"] = s.pop("pm_next")
+        br.save(br.SESS_FILE, br.sessions)
+    return text
+
+
+def compact_sweep(now):
+    """聊天会话快过期时排一次压缩。走会话自己的队列，不会和消息、任务回报同时 --resume 同一个会话。"""
+    if tasks.quota_paused(): return
+    for key, s in list(br.sessions.items()):
+        if not s.get("started") or s.get("compacting") or s.get("agent"): continue   # 别家智能体的会话不压缩（Claude 的 /compact）
+        idle = br.idle_limit(key)
+        if idle and idle <= 3600: continue              # 一小时内就换新的会话，压了也用不上
+        if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now):
+            with br.lock: s["compacting"] = now
+            br.enqueue(key, {"compact": True, "key": key})
+
+
+def compact_chat(key):
+    with br.lock:
+        s = br.sessions.get(key)
+        if not s or not s.get("compacting"): return
+        sid, last = s["id"], s.get("last", 0)
+    try:
+        if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted")): return   # 排队期间来过消息、已经不够条件：不压了
+        with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
+            if key.startswith("amb:"):
+                with br.lock: cur = br.sessions.get(key)
+                if cur is not s or s["id"] != sid or s.get("last", 0) != last: return
+            r = subprocess.run(br.base_cmd(layer=key.split(":")[1] if key.startswith("proj:") else None) + br.chat_tier(key.startswith("proj:")) + ["--resume", sid], input=tasks.COMPACT_KEEP, capture_output=True, text=True,
+                               timeout=900, cwd=br.WORKDIR, env=br.hook_env(*(s.get("env") or [False, False, ""])))
+        br.log.info("compact %s rc=%s ctx=%s", key, r.returncode, s.get("ctx"))
+    finally:
+        with br.lock:
+            s.pop("compacting", None); s["compacted"] = time.time()
+            s.pop("briefed", None)   # 压缩后任务书的细节可能没了，下次回报重新贴
+            br.save(br.SESS_FILE, br.sessions)
+
+
+def handle(ev):
+    if ev.get("relay"): return br.pm_relay(ev) if ev.get("pm") else br.task_relay(ev)
+    if ev.get("compact"): return br.compact_chat(ev["key"])
+    if ev.get("deliver"): return br.delivery_turn(ev)
+    key = br.session_key(ev)
+    name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
+    text = (ev.get("content") or "").strip()
+    in_thread = br.in_topic(ev)          # 默认引用原消息直接回在群里；原消息在话题里才回在话题里
+    if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
+        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        br.reply(ev, "好，翻篇了，新话题请讲。", False); return
+    try: sr = br.service_command(ev)
+    except Exception:
+        br.log.exception("service command failed"); sr = "命令出岔子了，请看日志。"
+    if sr is not None:
+        br.reply(ev, sr, in_thread); return
+    if br.TASKS_ON:
+        try: tr = br.task_command(ev)
+        except Exception:
+            br.log.exception("task command failed"); tr = "任务命令出岔子了，请看日志。"
+        if tr is not None:
+            br.reply(ev, tr, in_thread); return
+    if br.AMB["enabled"] and ev.get("channel") == "feishu" and ev.get("chat_type") != "p2p" and br.is_owner(ev):
+        cmd = re.sub(r"@\S+\s*", "", text).strip()
+        c = br.AMB["command"]
+        if cmd in (c, c + " on", c + " off", c + " status"):
+            br.reply(ev, br.ambient_cmd(ev["chat_id"], cmd), in_thread); return
+    act = None
+    if ev.get("message_id") and br.pend_id(key, ev) and not key.startswith("amb:"):   # 人发的一轮：撤回和 /cancel 靠它找到这一轮
+        act = br.ACTIVE[ev["message_id"]] = {"chat": ev.get("chat_id"), "sender": ev.get("sender_id"), "cancel": ev["message_id"] in br.RECALLED, "p": None}
+    br.TL.act = act
+    if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
+    rid = br.wecom_send({"op": "thinking", "msgid": ev["message_id"]}) if ev.get("channel") == "wecom" else br.react(ev["message_id"])
+    sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
+    try:
+        if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
+        with br.sem:
+            owner = br.is_owner(ev)
+            s = br.get_session(key)
+            ctx, quoted = br.fetch_context(ev, s)
+            br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
+                      int(ev.get("create_time", "0")) / 1000 or time.time())
+            br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
+            pm = ev.get("pm")
+            if pm: key = ev["pm_key"]; s = br.get_session(key)
+            prompt = br.build_prompt(ev, name, ctx, quoted)
+            if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
+            if pm:
+                prompt = br.pm_head(pm, key, s) + prompt
+                if ev.get("handover_note"): prompt += f"\n\n[主控转交] 备注：{ev['handover_note']}（上面是主人的原话，原样带过来的）"
+            extras = []   # 项目经理中途的结果并进最后一条一起办，里面的 [方案]、[派活] 不丢
+            if br.STRICT: prompt = br.with_board(s, prompt, pm, owner and ev.get("chat_type") == "p2p" or bool(pm and owner))
+            result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
+                                on_extra=lambda x: extras.append(x) if pm and br.STRICT else br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), **({"layer": pm} if pm else {}))
+            if pm and (nm := br.not_mine(result)) is not None:   # 项目经理退回：主控重新判断这条消息
+                tasks.decide("不是我的", session=key, why=nm or "没写理由")
+                br.sticky.pop(br.session_key(ev), None)
+                br.enqueue(br.session_key(ev), dict(ev, pm=None, no_route=True)); result = ""
+            elif pm and br.STRICT and (result or extras):
+                result = "\n\n".join(x for x in extras + [result] if (x or "").strip())
+                redo = lambda note: br.run_claude(key, s, note, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True, layer=pm)
+                result = br.with_retry(ev, key, result, redo, pm)
+                direct = ev.get("chat_type") != "p2p"
+                src = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id", "thread_id", "root_id", "content", "create_time") if ev.get(k)}
+                result = team.visible(br.pm_marks(pm, key, owner, result, ev.get("hop") or 0, src=None if direct else src, idem=f"pm-{ev.get('message_id')}-{ev.get('hop') or 0}"))
+                if direct: result = f"【{pm}】" + result if result else ""
+                elif result:   # 项目经理的话经主控说
+                    tasks.dl.submit(tasks._me(), tasks.dl.pm_sender(pm, key, owner), "主控", "节点", result, ev.get("hop") or 0, None, {"voice": True, "auto": True, "src_im": src}, trusted=True)
+                    result = ""
+            elif pm and result:
+                result = br.pm_marks(pm, key, owner, result)
+                if result.strip(): result = f"【{pm}】" + result
+    except br.QuotaOut: result, stuck = None, True
+    except br.Cancelled: result, cancelled = None, True
+    except subprocess.TimeoutExpired:
+        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
+    except Exception as e:
+        br.log.exception("handle failed")
+        result = f"出岔子了：{type(e).__name__}，请看日志。"
+    if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
+    cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
+    if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
+    if stuck:
+        if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
+        if not ev.get("quota_told"):
+            end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
+            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.bjtime('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+        br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+        raise br.QuotaOut()
+    if result or (not sent and not ev.get("pm") and not ev.get("no_route")):
+        redo = None if ev.get("pm") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
+        try: br.deliver(ev, key, result, in_thread, sent, redo)
+        except br.QuotaOut: br.log.warning("redo skipped: quota out")
+        except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
+    if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
+    br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+
+
+def turn_cancelled_end(ev, rid, why, said=False):
+    """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
+    br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+    if ev.get("channel") == "wecom":
+        if not said: br.wecom_send({"op": "reply", "msgid": ev["message_id"], "content": "（这一轮已中止，没有回复。）"})
+    elif rid: br.unreact(ev["message_id"], rid)
+    tasks.decide("聊天中止", session=br.session_key(ev), why=f"{why}：{ev.get('message_id')}")
+    return None
+
+
+def run_marks(ev, result, steps):
+    for what, fn in steps:
+        try: result = fn(result)
+        except Exception:
+            br.log.exception("%s failed", what); result += f"\n\n（{what}没成，请看日志。）"
+    return result
+
+
+def process(ev, result):
+    """拆出回复里的标记并执行，返回要说的话。先拆 [任务指令]：再派活会在后面接说明，多行指令会把它吞进去。"""
+    return br.run_marks(ev, result, (("任务指令", lambda r: br.chat_followups(ev, r)), ("停工", lambda r: br.hold_marks(ev, r)), ("转交", lambda r: br.handover(ev, r)),
+                                  ("定时任务", lambda r: br.schedule_directive(ev, r)), ("派活", lambda r: br.task_directive(ev, r))))
+
+
+def with_retry(ev, key, result, redo, pm=None, follow=True):
+    """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
+    [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
+    ev, notes = dict(ev, handed=set(), made=0, ctl_done={}, ctl_try=-1), []
+    for i in range(3):
+        errs, ev["handed_before"] = [], frozenset(ev["handed"])
+        if pm: result, e = br.pm_notes(pm, key, result, vouch=br.is_owner(ev) and ev.get("chat_type") == "p2p"); errs.extend(e)
+        result = br.run_marks(ev, result, (("转交", lambda r: br.handover(ev, r, errs)), ("派活", lambda r: br.task_directive(ev, r, errs, notes))))
+        if follow: result = br.ctl_turn(ev, result, errs)   # #88：管任务的命令也在这里办，没办成的跟转交、派活一样退回重写
+        if follow: errs.extend(br.unmarked_release(ev, result))
+        if pm: errs.extend(br.release_by_delivery(result, pm, follow and br.is_owner(ev)))
+        if not errs: break
+        tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
+        done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
+        again = None
+        if i < 2:
+            try: again = redo("[服务回执] 你上一条回复没发出去。\n没成的：\n" + "\n".join("- " + x for x in errs)
+                              + ("\n已经办成的（不要再写）：\n" + "\n".join("- " + x for x in done) if done else "")
+                              + "\n没成的改好后用命令重新交，再重写整条回复；任务指令、停工、复工、定时还没执行，要的也重新交。没法办就照实说没办成。")
+            except Exception: br.log.exception("receipt redo failed")
+        if again is None:
+            result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in errs)).strip(); break
+        result = again
+    steps = ([("任务指令", lambda r: br.chat_followups(ev, r))] if follow else []) + [("停工", lambda r: br.hold_marks(ev, r)), ("定时任务", lambda r: br.schedule_directive(ev, r))]
+    result = br.run_marks(ev, result, steps)
+    return "\n\n".join(x for x in [result] + notes if (x or "").strip())
+
+
+def deliver(ev, key, result, in_thread, sent, redo=None):
+    """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
+    同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
+    if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo and br.STRICT else br.process(ev, result)
+    result = team.visible(result or "")
+    if not result:
+        if not sent and not ev.get("idem") and not ev.get("no_route") and ev.get("channel") == "wecom": result = "收到。"   # 企微的“思考中”要有收尾
+        else: return
+    n = len(sent); sent.append(1)
+    if n and ev.get("channel") == "wecom":
+        out_id = br.wecom_send({"op": "send", "chatid": ev["chat_id"], "content": br.wecom_trim(result), "ref": f"x{n}"})
+    else:
+        out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
+    with br.lock: cur_s = br.sessions.get(key)
+    if cur_s is not None and isinstance(out_id, str): br.mark_seen(cur_s, [out_id])
+    if ev.get("ftask") and br.FT:
+        try: br.FT.replied(ev["ftask"], result)
+        except Exception: br.log.exception("feishu task reply not recorded")
+
+
+def with_board(s, prompt, pm, show):
+    """看板接在消息末尾：变了才带，不改会话里已有的内容，不动缓存前缀。"""
+    if not show: return prompt
+    b = team.board(tasks._me(), pm)
+    if not b or b == s.get("board"): return prompt
+    with br.lock: s["board"] = b
+    return prompt + f"\n\n[看板] 服务按任务状态生成，说进度只照它：\n{b}"
+
+
+def hold_project(p, on):
+    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。"""
+    team.set_held(p, on); n = []
+    for t in tasks.all_tasks():
+        if t.get("project") != p or t.get("schedule"): continue
+        if on and t["status"] == "running" and t.get("exec") != "cloud":
+            tasks.update(t["id"], status="waiting", held=True); tasks.stop(t); n.append(tasks.ref(t))
+        elif not on and t.get("held"):
+            tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
+            if t["status"] == "waiting":
+                tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True)
+                tasks.update(t["id"], status="approved"); n.append(tasks.ref(t))
+    tasks.decide("停工" if on else "复工", to=p, why="、".join(n))
+    return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(n)}" if n else "") + "。"
+
+
+def hold_marks(ev, result):
+    """主控替主人交的 tasks.py stop / resume：服务直接执行。"""
+    if not any((team.rec_of(l) or {}).get("op") in ("stop", "resume") for l in (result or "").split("\n")): return result
+    out = []
+    for l in result.split("\n"):
+        r = team.rec_of(l)
+        if r is None or r.get("op") not in ("stop", "resume"): out.append(l); continue
+        what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
+        if ev.get("pm") or (what == "继续" and ev.get("idem")): out.append(f"（{what} {p0} 没执行：停工、复工要{br.OWNER_NAME}亲口说，由主控交。）"); continue
+        if not br.is_owner(ev): out.append("（停工、复工只有主人能定，没执行。）"); continue
+        ps = sorted(br.projects()) if p0 in ("全部", "所有") else [p0]
+        out += [br.hold_project(p, what == "停") if p in br.projects() else f"（没有项目 {p}，没执行。）" for p in ps]
+    return "\n".join(out)
+
+
+def worker(key, q):
+    while True:
+        ev = q.get()
+        done = True
+        try:
+            if br.quota_skip(ev): continue
+            if ev.get("message_id") in br.RECALLED and br.pend_id(key, ev): continue   # 排队时被撤回：不跑，finally 把它记成处理完
+            br.pend_mark(key, ev)
+            br.TL.act = None
+            br.handle(ev)
+        except br.QuotaOut: done = not br.quota_wait(key, ev)
+        except Exception: br.log.exception("worker error")
+        finally:
+            br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None   # handle 中途冒出异常也不留着：不然下一轮（压缩、投递）一开头就被误杀
+            if done: br.pend_mark(key, ev, True)
+            with br.lock: br.following.get(key, set()).discard(ev.get("message_id"))
+            q.task_done()
+
+
+def quota_skip(ev):
+    """暂停时排在队里的自动轮次（任务回报、投递、压缩）：不跑，放回原处，恢复后自己再来。"""
+    if not (ev.get("relay") or ev.get("compact") or ev.get("deliver")) or not tasks.quota_paused(): return False
+    if ev.get("relay"): br.relaying.discard((ev["task"], ev["idx"]))
+    elif ev.get("compact"):
+        with br.lock: (br.sessions.get(ev["key"]) or {}).pop("compacting", None)
+    else:
+        batch = ev.get("batch") or [ev["deliver"]]
+        if any(br.human_made(x) for x in batch) and not any(x[2] for x in tasks.quota_over()): return False
+        for x in batch: tasks.dl.update(tasks._me(), x["id"], status="new")
+        br.DL_INFLIGHT.difference_update(x["id"] for x in batch)
+    return True
+
+
+def human_made(r): return bool(r.get("im") or r.get("src_im"))   # 人说的话带起来的投递
+
+
+def quota_wait(key, ev):
+    """人发的消息撞上额度用完：留着等恢复。返回 True 是留下了。"""
+    if not ev.get("message_id") or ev.get("relay") or ev.get("deliver"): return False
+    ev = dict(ev, quota_told=True)
+    with br.lock:
+        i = br.pend_id(key, ev)
+        if i in br.pending:
+            br.pending[i].update(ev=ev, tries=0, started=False, quota=True); br.save(br.PEND_FILE, br.pending)
+        br.quota_queue.append((key, ev))
+    return True
+
+
+def should_handle(ev):
+    """私聊全收；群聊只收明确 @ 了机器人的（@所有人 不算）。其他机器人的消息不收。
+    企微：平台只把私聊和群里 @ 机器人的消息推给机器人，收到的都处理。"""
+    if ev.get("channel") == "wecom": return bool(ev.get("content") or ev.get("files"))
+    if ev.get("sender_type") != "user": return False
+    if ev.get("chat_type") == "p2p": return True
+    return any((m or {}).get("id") == br.BOT_OPEN_ID for m in (ev.get("mentions") or []))
+
+
+def dispatch(ev):
+    if not br.should_handle(ev): return
+    mid = ev.get("message_id")
+    if not mid: return
+    if mid in br.RECALLED: return   # 撤回事件比消息先到
+    with br.lock:
+        if mid in br.seen: return
+        br.seen.append(mid); del br.seen[:-500]; br.save(br.SEEN_FILE, br.seen)
+    try:
+        if time.time() - int(ev.get("create_time", "0")) / 1000 > br.STALE_SECONDS:
+            br.log.info("skip stale %s", mid); return
+    except ValueError: pass
+    key = br.session_key(ev)
+    br.log.info("recv %s from %s in %s", mid, ev.get("sender_id"), key)
+    m = br.CANCEL_RE.match(br.plain(ev))
+    if m and (br.cancel_cmd(ev, m.group(1) == "/cancel") or m.group(1) == "/cancel"): return   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
+    try: r = br.route(ev)
+    except Exception:
+        br.log.exception("route failed"); r = None
+    if r and r[0] == "answer": return br.answer(ev, r[1])
+    if r and r[0] == "pm": return br.enqueue(r[2], dict(ev, pm=r[1], pm_key=r[2]))
+    br.enqueue(key, ev)
+
+
+def cancel_cmd(ev, say=True):
+    """/cancel、单发“算了”：中止发这条的人在这个会话里正在跑的那一轮。后台任务、项目经理会话、/stop 的状态都不动。"""
+    hit = [a for a in list(br.ACTIVE.values()) if a["chat"] == ev.get("chat_id") and a["sender"] == ev.get("sender_id")]
+    for a in hit: br.cancel_turn(a)
+    tasks.decide("聊天中止", session=br.session_key(ev), why=f"/cancel：中止 {len(hit)} 轮")
+    if hit or say: br.reply(ev, "停了" if hit else "没有在跑的", br.in_topic(ev))
+    return bool(hit)
+
+
+def recall(mid, kind=""):
+    """撤回：排队的丢掉（队列里的在 worker 取到时跳过，盘上的这里删），正在跑的中止。不是本人撤的（群主、管理员代撤）、重复撤回、已经跑完的什么都不做。"""
+    if not mid or kind != "message_owner": return
+    with br.lock:
+        if mid in br.RECALLED: return
+        br.RECALLED.append(mid); del br.RECALLED[:-500]
+        a = br.ACTIVE.get(mid)
+        for i in [i for i in br.pending if i.endswith("|" + mid)]:
+            if not a: br.pending.pop(i)
+        br.save(br.PEND_FILE, br.pending)
+    br.log.info("recalled %s%s", mid, "（在跑，中止）" if a else "")
+    if a: br.cancel_turn(a)
+
+
+def enqueue(key, ev):
+    """同一会话的消息（含任务回报）排一个队，同一个 Claude 会话不会被两处同时 --resume。"""
+    with br.lock:
+        q = br.workers.get(key)
+        if q is None:
+            q = queue.Queue()
+            br.threading.Thread(target=br.worker, args=(key, q), daemon=True).start()
+            br.workers[key] = q   # 线程起来了才登记：没起来就登记，这个会话再也没人处理
+        if ev.get("message_id") and br.FOLLOW_RE.match(br.plain(ev)): br.following.setdefault(key, set()).add(ev["message_id"])
+    br.pend_put(key, ev)
+    q.put(ev)
+
+
+def pend_id(key, ev): return f"{key}|{ev['message_id']}" if ev.get("message_id") and not any(ev.get(k) for k in ("compact", "deliver", "task", "event", "relay")) else ""
+
+
+def pend_put(key, ev):
+    i = br.pend_id(key, ev)
+    if not i: return
+    try: json.dumps(ev)
+    except (TypeError, ValueError): return
+    with br.lock:
+        if i not in br.pending: br.pending[i] = {"key": key, "ev": ev, "at": time.time(), "tries": 0, "started": False}
+        br.save(br.PEND_FILE, br.pending)
+
+
+def pend_mark(key, ev, done=False):
+    i = br.pend_id(key, ev)
+    with br.lock:
+        if i not in br.pending: return
+        if done: br.pending.pop(i)
+        else: br.pending[i]["started"] = True; br.pending[i]["tries"] += 1
+        br.save(br.PEND_FILE, br.pending)
+
+
+def pend_resume():
+    """启动时：上次没处理完的重新排队。开了头的带上说明接着原会话做；重来过一次还没成的不再试，告诉发的人。"""
+    for i, p in list(br.pending.items()):
+        ev = p["ev"]
+        if (time.time() - p["at"] > 6 * 3600 and not p.get("quota")) or p["tries"] >= 2:
+            with br.lock: br.pending.pop(i, None); br.save(br.PEND_FILE, br.pending)
+            if p["tries"] >= 2:
+                try: br.reply(ev, "这条我处理到一半服务断了两次，没再接着试，请重新发一下。", br.in_topic(ev))
+                except Exception: br.log.exception("resume notice failed")
+            continue
+        br.enqueue(p["key"], dict(ev, resumed=True) if p["started"] else ev)

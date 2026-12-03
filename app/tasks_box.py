@@ -1,0 +1,635 @@
+"""沙箱：定时运行、它的验证命令和探针共用的 bwrap 沙箱，私密路径和凭据怎么盖。
+
+Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
+Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
+Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
+"""
+import json, os, re, shlex, shutil, signal, subprocess, sys, time
+
+tk: object   # tasks.py 加载本模块前放进来
+dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑好、不再换的模块
+
+__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+
+
+def _rp(p): return os.path.realpath(tk.X(p))
+
+
+def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
+
+
+def _cover(p): return ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
+
+
+def _box_base(bw, hidden):
+    """整机只读；家目录、/tmp（tmux 之类的套接字）、/run/user（用户级 systemd 和 D-Bus，能借它在沙箱外跑命令）盖成空目录，docker.sock 盖掉。"""
+    a = [bw, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--new-session", "--unshare-pid"]
+    a += sum((["--tmpfs", d] for d in hidden), [])
+    return a + sum((["--ro-bind", "/dev/null", s] for s in sorted({os.path.realpath(x) for x in ("/run/docker.sock", "/var/run/docker.sock")})
+                    if os.path.exists(s)), [])
+
+
+class BoxTooBig(Exception):
+    """放回的目录太大，看不全里面有没有私密的。"""
+
+
+class BoxCantCover(Exception):
+    """放回的目录里有盖不住的私密软链接：args 是（目录, 原因）。"""
+
+
+def _fit(roots, must, reads, keep_cred=(), skip=()):
+    """算要盖掉的。太大看不全的、里面有盖不住的私密软链接的目录：必须有的（仓库、工作树、范围-读……）就按失败交回，可有可无的（PATH 里别的目录、sandbox_read）不放回。"""
+    roots = list(roots)
+    while True:
+        try: return roots, tk._private_cover(roots, reads, keep_cred, skip)
+        except (tk.BoxTooBig, tk.BoxCantCover) as e:
+            root, how = e.args[0], "收窄范围，或在实例配置里调大 tasks.walk_max"
+            why = f"{root} 超过 {tk.WALK_MAX} 个文件和目录（tasks.walk_max），看不全里面有没有私密的"
+            if isinstance(e, tk.BoxCantCover): why, how = e.args[1], "删掉这个软链接，或收窄范围"
+            if root in must: raise RuntimeError(f"{why}，没法放进沙箱：{how}") from None
+            tk.decide("沙箱不放回", path=root, why=why)
+            roots.remove(root)
+
+
+def _scope_reads(sc):
+    """范围-读：建的时候存的是解析过软链接的真实路径。现在解析出来对不上（软链接被换了），这条不放。"""
+    out = []
+    for r in sc.get("read") or []:
+        if os.path.exists(r) and os.path.realpath(r) == r: out.append(r)
+        else: tk.decide("范围-读不放", path=r, why="路径不在了，或解析出的真实路径和建的时候不一样（软链接被换过）")
+    return out
+
+
+def private_rules():
+    """config.json 的 private.paths 拆成（字面路径的真实路径，正则）。字面路径按存在的算，正则照样编进去（字面路径当正则也匹配自己）。"""
+    pats = [tk.X(p) for p in (tk.CFG.get("private") or {}).get("paths") or []]
+    rx = []
+    for p in pats:
+        try: rx.append(re.compile(p))
+        except re.error: pass
+    lits = [os.path.realpath(p) for p in pats if p.startswith("/") and os.path.lexists(p)]
+    return lits, rx
+
+
+def is_private(p, rules=None):
+    """这个真实路径是不是私密的：在字面私密路径下面，或者被私密正则匹配上。建定时任务的范围检查和沙箱盖哪些目录用同一套。"""
+    lits, rx = rules or tk.private_rules()
+    return tk._under(p, lits) or any(x.search(p) or x.search(p + "/") for x in rx)
+
+
+def link_hops(p, hops=40):
+    """软链接一环一环指到哪：每一环写的路径、真正走到的路径，最后一个是真实路径。绕圈的、断的走到哪算哪。
+    “链接目录加 ..”要先走进链接指的目录再往上，不能按字面消掉 ..；真实路径只从最开始那个链接算。"""
+    out, end = [], os.path.realpath(p)
+    while len(out) < hops:
+        try: to = os.path.join(os.path.dirname(p), os.readlink(p)).rstrip("/") or "/"
+        except OSError: break
+        d, name = os.path.split(to)
+        p = os.path.realpath(to) if name in ("", ".", "..") else os.path.join(os.path.realpath(d), name)
+        out += [os.path.normpath(to), p]
+    return [h for h in dict.fromkeys(out) if h != end] + [end]
+
+
+def named_private(p, rules=None):
+    """按写法（不解析软链接）看是不是私密的：自己和每一级上级里有软链接时，链接的名字、链上每一环也算。
+    先解析再看，私密名字的链接就看不出来了。"""
+    rules = rules or tk.private_rules()
+    p = os.path.normpath(os.path.abspath(p))
+    if tk.is_private(os.path.realpath(p), rules) or any(x.search(p) or x.search(p + "/") for x in rules[1]): return True
+    parts = p.split(os.sep)
+    for i in range(2, len(parts) + 1):
+        q = os.sep.join(parts[:i])
+        if os.path.islink(q) and any(tk.is_private(h, rules) for h in tk.link_hops(q)): return True
+    return False
+
+
+def _private_cover(roots, reads, keep_cred=(), skip=()):
+    """放回的目录里要盖掉的：私密路径（字面路径整机都盖；正则写的在放回的目录树里找）和凭据。
+    范围-读明确列的私密目录不盖；只列了私密目录下面的子目录，就盖整个目录、只绑回列的那个；列了父目录不算放开里面的私密子目录。
+    软链接：名字（或链上哪一环）算私密，就盖它的真实路径，从链接、从真实路径都看不到；断的没东西可看，不管；
+    真实路径里有沙箱少不了的（指向仓库自己、上级目录、实例目录、系统目录），盖了就没法跑，抛 BoxCantCover。
+    一个目录超过 tasks.walk_max 条、看不全，抛 BoxTooBig：看不全就不能说盖全了，不能放回。"""
+    lits, rx = rules = tk.private_rules()
+    open_ = [r for r in reads if tk.is_private(r, rules)]   # 范围-读明确列的私密目录
+    cover = set()
+    need = list(dict.fromkeys([*roots, tk.ROOT, os.path.realpath(sys.prefix), "/usr/lib", "/proc", "/dev", "/etc",
+                               *(tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d)]))
+    def add(p):
+        if not tk._under(p, open_): cover.add(p)
+    def add_link(q, root):
+        hops = [q] + tk.link_hops(q)
+        if not any(x.search(h) or x.search(h + "/") for h in hops if not tk._under(h, open_) for x in rx): return   # 放开的私密目录里面的链接，路径都带着私密名字，不算
+        p = hops[-1]
+        if p in reads or not os.path.exists(p) or tk._under(p, ["/proc", "/dev"]): return   # 明确列了落点的；断的、绕圈的；箱里的 /proc、/dev 是新挂的
+        hit = next((n for n in need if n not in reads and tk._under(n, [p])), None)
+        if not hit and tk._under(p, [tk.ROOT]) and not tk._under(p, roots): hit = p   # 实例目录里放回的就是沙箱要用的
+        if hit: raise tk.BoxCantCover(root, f"{q} 是私密名字的软链接，指向 {p}，盖掉它沙箱就没法跑（里面有 {hit}），盖不住")
+        add(p)
+    for p in lits:
+        if os.path.exists(p): add(p)
+    for root in dict.fromkeys(roots) if rx else ():
+        n, stack = 0, [root] if os.path.isdir(root) else []
+        while stack:   # node_modules、.venv、.git 也找：里面一样能放私密目录
+            try: es = list(os.scandir(stack.pop()))
+            except OSError: continue
+            n += 1
+            for e in es:
+                q = e.path
+                if e.is_symlink(): n += 1; add_link(q, root); continue
+                try: isdir = e.is_dir()
+                except OSError: isdir = False
+                if isdir:
+                    if q in skip: continue
+                    if any(x.search(q) or x.search(q + "/") for x in rx): add(q)
+                    else: stack.append(q)
+                else:
+                    n += 1
+                    if any(x.search(q) for x in rx): add(q)
+            if n > tk.WALK_MAX: raise tk.BoxTooBig(root)
+    for c in tk.CRED:
+        p = tk._rp(c)
+        if p in keep_cred or not os.path.lexists(p) or not tk._under(p, roots): continue
+        add(p)
+    # 先盖整个私密目录，再只绑回范围-读明确列的子目录。按深浅排：父目录先盖，绑回来的子目录里该盖的后盖
+    back = [r for r in dict.fromkeys(reads) if any(r != p and tk._under(r, [p]) for p in cover)]
+    steps = [(p.count(os.sep), p, tk._cover(p)) for p in cover] + [(r.count(os.sep), r, ["--ro-bind", r, r]) for r in back]
+    return sum((a for _, _, a in sorted(steps, key=lambda x: x[:2])), [])
+
+
+def transcript_dir(path):
+    """Claude 存这个工作目录会话记录的地方（Claude 配置目录的 projects 下，按路径把非字母数字换成横线）。"""
+    return os.path.join(tk._rp("~/.claude"), "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(path)))
+
+
+def _inst_files():
+    """沙箱里放回的实例文件（白名单）：新加的文件默认看不到，要放回就写进 INST_KEEP。"""
+    ps = [os.path.join(tk.ROOT, n) for n in sorted(os.listdir(tk.ROOT)) if n.endswith(".py")] + [os.path.join(tk.ROOT, n) for n in tk.INST_KEEP] + [tk.RULES]
+    return [p for p in ps if os.path.exists(p)]
+
+
+def box_config(t):
+    """给沙箱看的 config.json：去掉 webhook 各来源的 secret。没有密钥要去的返回 ""（放回原文件）。"""
+    try:
+        with open(tk.CFG_PATH, encoding="utf-8") as f: c = json.load(f)
+    except (OSError, ValueError): return ""
+    srcs = (c.get("webhook") or {}).get("sources") or {}
+    if not any(isinstance(s, dict) and "secret" in s for s in srcs.values()): return ""
+    for s in srcs.values():
+        if isinstance(s, dict): s.pop("secret", None)
+    p = os.path.join(tk.tdir(t["id"]), "config.box.json")
+    fsio.write(p, json.dumps(c, ensure_ascii=False, indent=1))
+    return p
+
+
+def box_files(t, no_claude=False):
+    """沙箱里可写的本任务文件：发件箱；~/.claude.json 的副本（Claude 会写它，写进副本，不碰真的）。锁文件也先建好，箱里要盖掉。"""
+    d = tk.tdir(t["id"])
+    fs = {n: os.path.join(d, n) for n in ("outbox.jsonl", "claude.json", ".lock", ".outbox.lock") if not (no_claude and n == "claude.json")}
+    for n, f in fs.items():
+        if n == "claude.json":
+            try:
+                with open(tk._rp("~/.claude.json"), encoding="utf-8") as fh: txt = fh.read()
+            except OSError: txt = "{}"
+            fsio.write(f, txt)
+        else: fsio.append(f, "")
+    return fs
+
+
+def sandbox(t):
+    """定时运行的沙箱，验证命令也在里面跑：整机只读，家目录、/tmp、/run/user 盖掉，只放回该看的（实例目录按白名单、仓库、
+    范围-读、PATH、Claude 自己），可写的只有工作树（独立的 clone）、本任务的发件箱、本任务自己的会话记录目录（加 ~/.claude.json 的副本）。
+    投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
+    不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。"""
+    if not t.get("scope"): return []
+    try: return tk._sandbox(t)
+    except (RuntimeError, OSError, ValueError) as e:
+        tk.BOX_WHY[t["id"]] = str(e); return None
+
+
+def box_why(t): return tk.BOX_WHY.get(t["id"]) or "本机没有 bwrap 或范围文件读不了"
+
+
+def _sandbox(t):
+    bw = shutil.which("bwrap")
+    if not bw: raise RuntimeError("本机没有 bwrap（apt install bubblewrap）")
+    try:
+        with open(t["scope"]) as f: sc = json.load(f)
+    except (OSError, ValueError): raise RuntimeError("范围文件读不了") from None
+    home, cdir = tk._rp("~"), tk._rp("~/.claude")
+    hidden = [d for d in (home, tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
+    reads = tk._scope_reads(sc)
+    wt, repo = tk._rp(t["worktree"]), tk._rp(t["repo"])
+    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    ag = tk.agent_of(t)
+    cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
+    ro = [repo, *(ag.reads() if ag.boxed else [cdir]), tk._rp("~/.gitconfig"), tk._rp("~/.config/git")] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
+         [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
+    ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and tk._under(p, hidden)]
+    covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
+    keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
+    ro = [p for p in keep if p in ro]
+    a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), [])
+    # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
+    inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
+    a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in tk._inst_files() + inside), [])
+    red = tk.box_config(t)
+    if red: a += ["--ro-bind", red, tk.CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
+    a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
+    st = os.path.join(tk.ROOT, "state")
+    fs = tk.box_files(t, ag.boxed)
+    a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(p)), [])
+    a += ["--bind", fs["outbox.jsonl"], fs["outbox.jsonl"]] + ([] if ag.boxed else ["--bind", fs["claude.json"], os.path.join(home, ".claude.json")])
+    a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
+    for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
+        w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
+    a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
+    if ag.boxed: return a + ag.binds(tk._me(), t) + ["--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
+    rf = tk.rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
+    if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
+    own = tk.transcript_dir(wt); os.makedirs(own, exist_ok=True)
+    prior = [tk.transcript_dir(x["worktree"]) for x in tk.all_tasks()
+             if x["id"] != t["id"] and x.get("schedule") == t.get("schedule") and x.get("worktree")]
+    a += sum((["--ro-bind", p, p] for p in dict.fromkeys(prior) if os.path.isdir(p)), [])   # 同一个定时任务之前的运行：分叉、续接要读
+    # 最后把盖在实例目录和 state 上的 tmpfs 变只读：放不进假的模块文件让钩子导入；箱里写状态直接报错，不会“写成了”其实没人看见
+    return a + ["--bind", own, own, "--remount-ro", st, "--remount-ro", tk.ROOT]
+
+
+def probe_box(scope_path, repo=None, files=()):
+    """探针的沙箱（方案 6.6“探针也在范围里”）：探针不经过钩子，所以默认什么都看不到，只放回该看的。
+    整机只读；家目录、/tmp、/run/user、docker.sock 盖掉；再只读放回范围里的目录、仓库、探针命令提到的文件和 PATH 里的目录；
+    放回的目录里的私密路径（字面和正则）、凭据和实例目录照样盖掉。读不到范围文件或没有 bwrap 返回 None。"""
+    bw = shutil.which("bwrap")
+    try:
+        with open(scope_path) as f: sc = json.load(f)
+    except Exception: return None
+    if not bw: return None
+    reads = tk._scope_reads(sc)
+    hidden = [d for d in (tk._rp("~"), tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
+    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
+    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path)
+            if os.path.exists(p) and tk._under(p, hidden)]
+    back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
+    return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + cover + ["--tmpfs", tk.ROOT]
+
+
+def _scope(t):
+    try:
+        with open(t.get("scope") or "") as f: return json.load(f)
+    except (OSError, ValueError): return {}
+
+
+def _to_ok(t, to):
+    """定时运行只能投给范围里的“发给”（和只进记录的）。"""
+    if not t.get("schedule"): return   # 沙箱里的普通任务：投给谁照普通任务的规矩
+    allow = tk._scope(t).get("to") or "主控"
+    s = {"project": t.get("project")}
+    if not dl.parse_target(to, s) or (to or "").strip() == "记录" or dl.parse_target(to, s) == dl.parse_target(allow, s): return
+    raise ValueError(f"这个定时任务只能投给 {allow}（范围里的“发给”），没送")
+
+
+def _outbox_do(t, r):
+    """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。"""
+    op, sc, me = r.get("op") or "send", tk._scope(t), dict(dl.task_sender(tk._me(), t), owner=False)
+    if op == "send":
+        tk._to_ok(t, r.get("to", ""))
+        rp = r.get("reply")
+        return dl.submit(tk._me(), me, r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
+                         {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+    if op in ("handback", "ask", "progress", "handover"):
+        return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
+    if op == "fetched":
+        if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
+        return "记下了"
+    if op == "act":
+        ok, msg = tk._mod("actions").request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [])
+        if not ok: raise ValueError(msg)
+        return msg
+    if op == "lease":
+        if t.get("status") != "running": raise ValueError("任务不在跑")
+        rc, msg = tk._mod("devices").take(t, r.get("device", ""), set(sc.get("devices") or []))
+        if rc: raise ValueError(msg)
+        return "租约给了"
+    raise ValueError(f"不认识的请求 {op}")
+
+
+def outbox_drain(tid, slow=None, budget=None):
+    """定时运行在沙箱里写不了状态：请求写进本任务的发件箱，服务在箱外校验、执行，把回执写进 outbox.ack.jsonl。
+    一行坏的只记它自己，不影响别的行。slow：执行动作可能要几分钟，bridge 传一个起线程的函数。
+    没传 slow 的（runner 收尾）等放了锁再在原地跑：动作可能要几分钟，不能拿着锁让 bridge 干等。
+    budget：这一批最多办几秒，没办完的留在发件箱里，下一次从没办的那行接着。返回处理了几行。"""
+    d, n, stop, t0, later = tk.tdir(tid), 0, False, time.time(), []
+    def offset():
+        try:
+            with open(os.path.join(d, "outbox.off")) as f: return int(f.read() or 0)
+        except (OSError, ValueError): return 0
+    try: size = os.lstat(os.path.join(d, "outbox.jsonl")).st_size
+    except OSError: return 0
+    if size == offset(): return 0   # 每一拍都来问：没有新行就不拿锁
+    try:
+        with tk._Lock(os.path.join(d, ".outbox.lock")):
+            off = offset()
+            rows, end = outbox.tail(os.path.join(d, "outbox.jsonl"), off)
+            done = outbox.handled(d)   # 办过的、认领了还在跑的
+            for line, pos in rows:
+                if budget and n and time.time() - t0 > budget: break
+                n += 1
+                r = {}
+                try:
+                    r = outbox.parse(line)
+                    rid, act = r.get("rid"), r.get("op") == "act"
+                    if rid and rid in done: continue
+                    if act and not tk._acting(tid, 1): stop = True; break
+                    if rid: done.add(rid)
+                    if rid and act:
+                        try: fsio.append(os.path.join(d, "outbox.claim"), rid + "\n")   # 先认领再跑：跑的时候服务重启了，重放也不跑第二次
+                        except OSError: tk._acting(tid, -1); raise
+                    if not act: tk._outbox_one(tid, r); continue
+                    fn = lambda r=r: tk._outbox_bg(tid, r)
+                    if not slow: later.append(fn); continue
+                    try: slow(fn)
+                    except RuntimeError as e:   # 线程起不来：没跑，计数还回去，回执说清楚
+                        tk._acting(tid, -1); tk._outbox_ack(tid, r, False, f"没跑：服务起不了线程（{e}），过一会儿再提交一次")
+                except ValueError as e:
+                    tk.decide("发件箱坏行", task=tid, why=str(e)[:200])
+                finally:
+                    if not stop: fsio.write(os.path.join(d, "outbox.off"), str(pos))
+            if end != off and not rows: fsio.write(os.path.join(d, "outbox.off"), str(end))
+    finally:
+        for fn in later: fn()   # 锁放了再跑
+    return n
+
+
+def _acting(tid, d):
+    """正在跑的动作数加减一；加的时候到了上限就不加，返回 False。"""
+    with tk.ACT_LOCK:
+        k = tk.ACTING.get(tid, 0)
+        if d > 0 and k >= tk.ACT_MAX: return False
+        tk.ACTING[tid] = max(0, k + d)
+        return True
+
+
+def _outbox_bg(tid, r):
+    try: tk._outbox_one(tid, r)
+    finally: tk._acting(tid, -1)
+
+
+def _outbox_one(tid, r):
+    try: ok, msg = True, tk._outbox_do(tk.load(tid), r)
+    except Exception as e: ok, msg = False, str(e)[:500] or type(e).__name__
+    tk._outbox_ack(tid, r, ok, msg)
+
+
+def _outbox_ack(tid, r, ok, msg):
+    if not ok: tk.decide("发件箱没办", task=tid, op=r.get("op"), why=msg)
+    if r.get("rid"): fsio.append(os.path.join(tk.tdir(tid), "outbox.ack.jsonl"),
+                                 json.dumps({"rid": r["rid"], "op": r.get("op"), "device": r.get("device"), "turn": (tk.load(tid) or {}).get("turn"),
+                                             "ok": ok, "msg": msg, "ts": time.time()}, ensure_ascii=False) + "\n")
+
+
+def marks_drain(tid):
+    """runner 从输出里解析出的 [投递]：按任务记录的身份投（bridge 进程里调，记录带签名）。返回投了几条。"""
+    t = tk.load(tid)
+    try:
+        if not t or os.lstat(os.path.join(tk.tdir(tid), "marks.jsonl")).st_size == (t.get("marks_off") or 0): return 0
+    except OSError: return 0
+    rows, _ = outbox.tail(os.path.join(tk.tdir(tid), "marks.jsonl"), t.get("marks_off") or 0)
+    for line, pos in rows:
+        try:
+            r = outbox.parse(line)
+            if t.get("schedule"): tk._to_ok(t, r.get("to", ""))
+            dl.submit(tk._me(), dl.task_sender(tk._me(), tk.load(tid)), r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, r.get("reply"),
+                      {"idem": f"mk{tid}-{pos}"})
+        except ValueError as e: tk.event(tid, "progress", f"投递没送出：{e}")
+        tk.update(tid, _touch=False, marks_off=pos)
+    return len(rows)
+
+
+def _freezer(t, on):
+    if t.get("unit"):
+        r = subprocess.run(["systemctl", "--user", "freeze" if on else "thaw", t["unit"]], capture_output=True, text=True)
+        return r.returncode == 0, (r.stderr or r.stdout).strip()[-200:]
+    try: os.killpg(t["pid"], signal.SIGSTOP if on else signal.SIGCONT); return True, ""
+    except (OSError, TypeError) as e: return False, str(e)
+
+
+def freeze_tick(now=None):
+    """紧急冻结（方案 5.4）：可用内存低于冻结线或内存压力过冻结线，冻结优先级最低的单元（先定时运行，再最晚开的任务）；
+    回到底线以上、压力回到压力线以下，按后冻先解解冻。一拍最多动一个，冻结和解冻都记理由。返回 [(冻结|解冻, 任务, 理由)]。"""
+    now, rc, snap = now or time.time(), res.conf(tk.T), res.snapshot()
+    ts = tk.all_tasks()
+    for x in ts:   # 冻着的时候被取消、结束了，不再算冻着
+        if x.get("frozen") and x["status"] != "running": tk.update(x["id"], _touch=False, frozen=None, frozen_why="")
+    run_ = [x for x in ts if x["status"] == "running" and x.get("exec") != "cloud" and (x.get("unit") or x.get("pid"))]
+    out = []
+    for x in [x for x in run_ if x.get("frozen") and now - x["frozen"] > rc["freeze_max_min"] * 60]:   # 冻太久没缓过来：停掉，按中断交回
+        m = int((now - x["frozen"]) // 60)
+        why = f"内存紧，冻了 {m} 分钟还没缓过来（超过 {rc['freeze_max_min']} 分钟），停掉了"
+        tk._freezer(x, False); tk.stop(x)
+        tk.update(x["id"], _touch=False, frozen=None, frozen_why="", status="lost")
+        tk.event(x["id"], "lost", why + "。会话和工作树都在，内存宽松了再让它接着干。")
+        tk.decide("冻太久停掉", task=tk.ref(x), why=why); out.append(("停掉", x, why))
+    if out: return out
+    hot, why = res.hot(snap, rc)
+    if hot:
+        cand = [x for x in run_ if not x.get("frozen")]
+        if not cand: return []
+        last = max([x for x in run_ if x.get("frozen")], key=lambda x: x["frozen"], default=None)
+        if last and (now - last["frozen"] < rc["freeze_settle_s"] or snap["avail"] > (last.get("frozen_avail") or 0) + 0.1 * res.GB):
+            return []   # 刚冻了一个：等内存信号反映出来（压力是 60 秒均值），没缓过来才冻下一个；在好转就不再冻
+        t = min(cand, key=lambda x: (0 if x.get("schedule") else 1, -(x.get("launched") or 0)))
+        why += "；冻结" + ("定时运行" if t.get("schedule") else "最晚开的任务") + "，保住服务"
+        ok, err = tk._freezer(t, True)
+        if not ok:
+            tk.decide("冻结失败", task=tk.ref(t), why=f"{why}；{err}"); return []
+        tk.update(t["id"], _touch=False, frozen=now, frozen_why=why, frozen_avail=snap["avail"])
+        tk.decide("冻结", task=tk.ref(t), why=why)
+        return [("冻结", t, why)]
+    frozen = sorted([x for x in run_ if x.get("frozen")], key=lambda x: x["frozen"])
+    if not frozen: return []
+    cool, why = res.cool(snap, rc)
+    t = frozen[-1]
+    if not cool or now - t["frozen"] < rc["thaw_after_s"]: return []
+    ok, err = tk._freezer(t, False)
+    if not ok:
+        tk.decide("解冻失败", task=tk.ref(t), why=f"{why}；{err}"); return []
+    why += f"，冻了 {max(1, int((now - t['frozen']) // 60))} 分钟"
+    tk.update(t["id"], _touch=False, frozen=None, frozen_why="", thawed=now)
+    tk.decide("解冻", task=tk.ref(t), why=why)
+    return [("解冻", t, why)]
+
+
+def unit_journal(t):
+    if not t.get("unit"): return ""
+    return subprocess.run(["journalctl", "--user", "-u", t["unit"], "-o", "cat", "-n", "40", "--no-pager"],
+                          capture_output=True, text=True).stdout
+
+
+def unit_result(t):
+    """后台单元为什么结束：(systemd 的结果，如 oom-kill / exit-code / signal，内存峰值)。单元用 --collect 跑，结束后只能翻日志。
+    OOMPolicy=continue 时只杀吃内存的那个进程，单元正常退出就没有 Failed 这行，不会误报。"""
+    out = tk.unit_journal(t)
+    if not out: return "", ""
+    res = re.findall(r"Failed with result '([\w-]+)'", out)
+    peak = re.findall(r"([\d.]+[KMGT]?) memory peak", out)
+    return (res[-1] if res else ""), (peak[-1] if peak else "")
+
+
+def lost_text(t):
+    res, peak = tk.unit_result(t)
+    if res == "oom-kill":
+        return (f"后台进程没了：内存用光，被系统杀掉（内存峰值 {peak or '未知'}）。多半是任务里跑的测试或构建失控，"
+                "接着干之前先查是哪条命令吃满了内存，别原样续跑。")
+    if res: return f"后台进程没了（systemd 结果：{res}" + (f"，内存峰值 {peak}" if peak else "") + "）"
+    return "后台进程没了（机器重启或被杀）"
+
+
+def alive(t):
+    if t.get("exec") == "cloud" and t.get("cloud"): return True   # 例程已建好，结果靠 cloud_poll 查分支，超时算中断
+    if t.get("unit"):
+        r = subprocess.run(["systemctl", "--user", "is-active", t["unit"]], capture_output=True, text=True)
+        return r.stdout.strip() in ("active", "activating", "reloading")
+    pid = t.get("pid")
+    if not pid: return False
+    try:   # 自己启动的子进程先回收，免得僵尸进程被当成活的
+        if os.waitpid(pid, os.WNOHANG) != (0, 0): return False
+    except ChildProcessError: pass
+    try: os.kill(pid, 0); return True
+    except OSError: return False
+
+
+def stop(t):
+    if t.get("unit"):
+        subprocess.run(["systemctl", "--user", "stop", t["unit"]], capture_output=True)
+    elif t.get("pid"):
+        try: os.killpg(t["pid"], signal.SIGTERM); os.killpg(t["pid"], signal.SIGCONT)   # 冻着的进程组收到 SIGCONT 才处理 SIGTERM
+        except OSError: pass
+    tk.charge_killed(t["id"])
+
+
+def charge_killed(tid):
+    """被停掉的那一轮没有 result，CLI 不报花费：按 stream.log 里最后一个 result 之后的用量估一笔，免得取消的任务白花不记账。
+    顾问的花费和没写完的输出不在里面，是下限。之后续接时 CLI 报的累计跟 cost 取大，不会重复算；累计里没含这一轮时会少记，不会多记。"""
+    try:
+        t = tk.load(tid) or {}
+        msgs, seen = {}, t.get("killed_ids") or []
+        with open(os.path.join(tk.tdir(tid), "stream.log"), encoding="utf-8", errors="replace") as f:
+            for l in f:
+                try: o = json.loads(l)
+                except ValueError: continue
+                if o.get("type") == "result": msgs = {}
+                m = o.get("message") if o.get("type") == "assistant" else None
+                if m and m.get("id") and m.get("usage"): msgs[m["id"]] = m
+        usd, ids = 0.0, []
+        for i, m in msgs.items():
+            p = next((v for k, v in tk.KILL_PRICE.items() if k in (m.get("model") or "")), None)
+            if not p or i in seen: continue
+            u, ids = m["usage"], ids + [i]
+            w5 = (u.get("cache_creation") or {}).get("ephemeral_5m_input_tokens") or 0
+            w1 = max(0, (u.get("cache_creation_input_tokens") or 0) - w5)
+            usd += ((u.get("input_tokens") or 0) * p[0] + (u.get("output_tokens") or 0) * p[1] + (u.get("cache_read_input_tokens") or 0) * p[2] + w1 * p[3] + w5 * p[4]) / 1e6
+        if not usd: return
+        tk.spend_add(tid, usd)
+        tk.update(tid, _touch=False, cost=round((t.get("cost") or 0) + usd, 3), killed_ids=(seen + ids)[-400:])
+    except FileNotFoundError: pass
+    except Exception as e: tk.decide("没跑完的一轮没记账", task=tid, why=f"{type(e).__name__}: {e}")
+
+
+def bjtime(fmt="%m-%d %H:%M", ts=None):
+    """按实例的 timezone（默认北京时间）格式化时间；服务器时区是 UTC 也不影响按天算的限额、给人看的时间。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.fromtimestamp(time.time() if ts is None else ts, ZoneInfo(tk.CFG.get("timezone") or "Asia/Shanghai")).strftime(fmt)
+
+
+def git(repo, *a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+
+
+def default_branch(repo, target=None):
+    """仓库的主干分支名，所有地方都从这里取（#85：原来 4 处各写一遍，兜底都写死 main）。
+    写了目标分支就用它；有远端读 origin/HEAD，再试 origin/main、origin/master；本地仓读主仓 HEAD 指向的分支，再读 init.defaultBranch。"""
+    if target: return target
+    if tk.git(repo, "remote").stdout.strip():
+        r = tk.git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        if r.returncode == 0 and r.stdout.strip(): return r.stdout.strip().split("/", 1)[-1]
+        for n in ("main", "master"):
+            if tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + n).returncode == 0: return n
+    r = tk.git(repo, "symbolic-ref", "--short", "HEAD")
+    if r.returncode == 0 and r.stdout.strip() and not r.stdout.strip().startswith("bot/"): return r.stdout.strip()
+    return tk.git(repo, "config", "init.defaultBranch").stdout.strip() or "main"
+
+
+def branch_ref(repo, name):
+    """主干的引用：远端有就用远端的，没有用本地的。"""
+    return ("refs/remotes/origin/" + name) if tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + name).returncode == 0 else "refs/heads/" + name
+
+
+def content_merged(repo, tip, target_ref):
+    """分支的改动是不是已经全在主干里：把分支合进主干，合出来的树跟主干一样就算合过（squash 合并、合并时分支落后于主干都认得出）。"""
+    r = tk.git(repo, "merge-tree", "--write-tree", target_ref, tip)
+    if r.returncode != 0: return False
+    tree = (r.stdout.split() or [""])[0]
+    return bool(tree) and tree == tk.git(repo, "rev-parse", target_ref + "^{tree}").stdout.strip()
+
+
+def start_ref(repo, base_branch="", target="", fetch=True):
+    """任务从哪切出来（#105）：写了开工基准就从它切（远端有用远端的，没推的本地分支也行）；没写就从合并目标切，没写目标用主干。
+    写的分支找不到就报错，不悄悄改从主干切。返回 (起点, 出错说明)。"""
+    remote = bool(tk.git(repo, "remote").stdout.strip())
+    if remote and fetch: tk.git(repo, "fetch", "--quiet", "origin")
+    has = lambda ref: tk.git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode == 0
+    if base_branch:
+        for ref in ((["origin/" + base_branch] if remote else []) + ["refs/heads/" + base_branch]):
+            if has(ref): return ref, ""
+        return "", f"开工基准分支 {base_branch} 远端和本地都没有"
+    if not remote: return "HEAD", ""
+    tg = tk.default_branch(repo, target)
+    if has("origin/" + tg): return "origin/" + tg, ""
+    if not target: return "HEAD", ""   # 什么都没写、远端也没有主干：照旧从当前 HEAD 切
+    return "", f"目标分支 {tg} 远端没有：写对分支名，或者用 --base 指定从哪个分支开工"
+
+
+def make_worktree(t):
+    """按 start_ref 定的起点切出任务分支；起点找不到就报错。"""
+    wt, repo = t["worktree"], t["repo"]
+    if os.path.isdir(wt): return t.get("base", "")
+    os.makedirs(os.path.dirname(wt), exist_ok=True)
+    base, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
+    if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
+    elif err: raise RuntimeError("建工作树失败：" + err)
+    if t.get("schedule") or tk.agent_of(t).boxed:
+        if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
+        sha = tk.git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
+        r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)
+        if r.returncode == 0: r = tk.git(wt, "checkout", "-q", "-b", t["branch"], sha)
+        if r.returncode != 0:
+            shutil.rmtree(wt, ignore_errors=True)
+            raise RuntimeError("建工作树失败：" + r.stderr.strip()[-300:])
+        # 远端分支和地址照主仓库的样子摆好（这时里面还没跑过任何任务）
+        tk.git(wt, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")
+        url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
+        if url: tk.git(wt, "remote", "set-url", "origin", url)
+        tk.update(t["id"], _touch=False, clone=True, base_sha=sha)
+        return base
+    r = tk.git(repo, "worktree", "add", "--quiet", "-b", t["branch"], wt, base)
+    if r.returncode != 0: raise RuntimeError("建工作树失败：" + r.stderr.strip()[-300:])
+    return base
+
+
+def clone_git(t, *a):
+    """在定时运行的工作树里跑 git：在沙箱里跑（读到的可能被改过，只当参考）。没有沙箱返回空。"""
+    box = tk.sandbox(t)
+    if not box: return ""
+    return subprocess.run(box + ["git", "-C", t["worktree"], *a], capture_output=True, text=True, env=tk.run_env(t)).stdout
+
+
+def clone_fetch(t):
+    """定时运行的分支拉回主仓库。返回出错原因，成功（或没有工作树）返回空。"""
+    if not t.get("clone") or not os.path.isdir(t.get("worktree") or ""): return ""
+    box = tk.sandbox(t)
+    if not box: return tk.box_why(t)
+    b = t["branch"]
+    r = subprocess.run(["git", *tk.GIT_SAFE, "-C", t["repo"], "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                        "--upload-pack", shlex.join(box + ["git", "upload-pack"]), t["worktree"], f"+refs/heads/{b}:refs/heads/{b}"],
+                       capture_output=True, text=True, env=tk.run_env(t))
+    return "" if r.returncode == 0 else r.stderr.strip()[-200:] or "fetch 失败"
