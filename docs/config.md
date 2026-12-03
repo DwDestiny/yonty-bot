@@ -1,5 +1,9 @@
 # config.json 字段
 
+> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+
+本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `name` | 必填 | 机器人在守则里的名字，建议和飞书应用名一致 |
@@ -40,6 +44,8 @@
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、项目经理和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
 | `tasks.verify_timeout_min` | `20` | 验证命令跑多久叫上级处置（不停；120 分钟没人管才停）。云端任务的复跑到点直接停 |
+| `webhook` | 关 | 外部事件入口：`listen`、`sources` 等，见下面“webhook”一节和 [webhook.md](webhook.md) |
+| `retro.causes` | 内置分类 | 返工原因的分类，见下面“retro.causes”一节 |
 | `retro` | 关 | 每周复盘：`enabled`、`weekday`（0 周一，默认 6 周日）、`hour`（默认 20）、`days`（默认 7）、`min_tasks`（默认 5，少于就不跑）。没标原因的返工让 sonnet 标，再让 opus 写分析私聊主人，两次都不带工具；只给建议，不改配置。`/retro [天数]` 看数据，不花钱 |
 | `feishu_tasks.board.retro` | `false` | 仪表盘表加返工字段，先在表里建好：思考、返工原因、一次过（文本），轮数、返工轮数、验证没过、提问次数、执行分钟（数字） |
 | `feishu_tasks.enabled` | `false` | 主人私聊派的活同步成飞书任务，也接主人在飞书任务里的指派。应用要开通机器人身份的 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`，并订阅 `task.task.update_user_access_v2`（长连接）。没开通每 10 分钟再试 |
@@ -91,3 +97,63 @@
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
+
+## webhook
+
+外部服务推事件进来用。不写 `listen`，或者 `sources` 是空的，服务不监听。改完重启服务。用法和安全边界见 [webhook.md](webhook.md)。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `webhook.listen` | 空 | 监听地址，写 `127.0.0.1:8787` 这样的“主机:端口”。只写 `:8787` 也只听本机。公网地址由主人用反向代理或隧道转进来，不要直接开在公网上 |
+| `webhook.sources` | `{}` | 来源表：`{"来源名": {"kind": …, "secret": …}}`。来源名是路径 `/hook/<来源名>` 的最后一段 |
+| `webhook.sources.<名>.kind` | `hmac` | 验法：`hmac`（服务自己的写法，给转发器用）、`github`、`x`。写了别的值，这个来源被忽略 |
+| `webhook.sources.<名>.secret` | 必填 | 这个来源的密钥。没写，这个来源被忽略。每个来源一把，不要共用 |
+| `webhook.sources.<名>.rate_per_min` | 同 `webhook.rate_per_min` | 这个来源每分钟最多收几次，超了回 429 |
+| `webhook.rate_per_min` | `60` | 各来源的默认限流 |
+| `webhook.window_s` | `300` | `hmac` 验法的时间窗：时间戳和服务器时间差超过这么多秒就拒收 |
+| `webhook.max_bytes` | `262144` | 正文上限（256 KB），超了回 413 |
+
+> **警告**：`secret` 是密钥。定时运行和 ZCode 的沙箱读得到 `config.json`，所以也读得到它，见 [webhook.md](webhook.md) 第 2 节。
+
+## retro.causes
+
+返工原因的分类。复盘（`/retro`、每周复盘）、项目经理的提示、`tasks.py instruct --reason` 的可选值都用这一份。不写就用内置的九类：任务书漏、做错、没做全、交回不实、评审必修、CI没过、环境、需求变、下一步。
+
+```json
+"retro": {"causes": {"任务书漏": "任务书没写清边界或验收办法", "做错": "实现或判断有错", "依赖变了": "上游接口或库改了"}}
+```
+
+- 写法是 `{名字: 说明}`。名字 1 到 12 个字，只用汉字、字母、数字、下划线；说明是一句话。
+- 写了就整份换掉内置的，不是追加。
+- “下一步”总会加上：它表示复核、合并、收尾这类正常的下一步，不算返工。别的分类都算返工。
+- 有一项写坏了（名字不合规、说明不是文字、整个不是对象），整份不用，退回内置分类，不报错。
+- 改完重启服务才生效。
+
+## prompts/：常驻提示词
+
+不在 `config.json` 里，是实例目录下的 `prompts/`。放主人给项目经理、角色、项目定的长期要求（人设、口吻、做事的偏好），服务开会话时主动带上，不靠智能体自己去读。它和上面表里的 `persona` 字段不是一回事：`persona` 选守则模板（工作分身或私人助理），常驻提示词是你另外写的长期要求。
+
+| 文件 | 给谁 |
+|---|---|
+| `prompts/项目经理.md` | 所有项目经理会话 |
+| `prompts/角色/<名字>.md` | 这个角色的任务（名字和任务的角色一致，例如 `开发`、`评审`） |
+| `prompts/项目/<短名>.md` | 这个项目的项目经理会话和任务 |
+
+- 服务把守则和对应的几份按固定顺序拼成一份（项目经理、角色、项目，项目的最后），存在 `state/prompts/<内容哈希>.md`，内容不变文件名就不变，缓存前缀稳定。一份都没有时只用守则。
+- 主控（跟你对话的那个会话）不带常驻提示词。
+- 智能体改不了这些文件（在权限拒绝表里）。你可以直接改文件，也可以在私聊里让主控改，见 [usage.md](usage.md) 第 15 节。
+- 改了以后，新开的会话才带上。已经开着的会话照旧，要生效就开新会话，或等任务换新会话。
+
+## state/runtime.json：主控、项目经理用的模型
+
+主人用 `/model` 给主控、项目经理定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"model": "opus", "effort": "xhigh"}, "pm": {"model": "sonnet"}}`。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+
+## app/deps.json：系统依赖清单
+
+代码仓里的 `app/deps.json` 列出服务要的系统命令，跟代码一起发版。每项有 `cmd`（命令名）、`why`（干什么用）、`install`（怎么装），可选 `os`（`linux` 或 `darwin`，只在这个系统上要）和 `if`（`feishu`：开了飞书才要）。现在的清单见 [setup.md](setup.md) 第 5 节。
+
+服务在三处用它：
+
+1. 启动时：缺的写进日志，私聊主人一条“这台机器缺系统依赖”。
+2. `/status`：缺的列在“要你处理”的第一条。
+3. `/upgrade`：拉到新版本后先查新版本的清单。缺了就不升，当前版本不动，回执写缺什么、怎么装。
