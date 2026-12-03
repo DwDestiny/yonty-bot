@@ -129,7 +129,7 @@ class CacheCheck(unittest.TestCase):
 
     def test_hint_points_to_existing_file(self):
         self.assertTrue((ROOT / 'docs' / 'cache.md').exists())
-        src = (ROOT / 'app' / 'bridge.py').read_text(encoding='utf-8')
+        src = ''.join(p.read_text(encoding='utf-8') for p in (ROOT / 'app').glob('bridge*.py'))   # 3.31 起 bridge 拆成多个文件
         self.assertNotIn('references/cache.md', src)
         code, out = self.check([cp('{"usage":{"cache_creation_input_tokens":9000}}'), cp(RESULT),
                                 cp('{"usage":{"cache_creation_input_tokens":9000}}'), cp(RESULT)], n=2)

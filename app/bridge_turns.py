@@ -472,6 +472,13 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
     if why:
         br.log.error("chat agent %s refused for %s: %s", name, key, why)
+        tasks.decide("别家智能体停下", why=f"{key} {name}：{why}"[:300])
+        if any(os.path.lexists(os.path.join(ws, n)) for n in tasks.agents.AGY_DOTDIRS):
+            # 工作区是服务自己的：被改过的整个挪开留证，下一轮重建、开新会话，不让这个聊天一直停着
+            bad = f"{ws}.bad-{int(time.time())}"
+            os.rename(ws, bad)
+            with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+            why += f"；工作区已挪到 {os.path.relpath(bad, br.ROOT)} 留着查，下一条消息换新工作区、开新会话"
         return None if quiet else f"{who}的 {name} 这一轮没开工：{why}。{back}"
     channel = "wecom" if key.startswith("wx:") else "feishu"
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))

@@ -25,10 +25,18 @@ e = lambda **k: print(json.dumps(k), flush=True)
 e(event="init", init={"model": model}, conversation_id=conv)
 if os.environ.get("FAKE_AGY_HOOK") != "skip":
     open(os.environ["YB_HOOK_LOG"], "a").write(f"AGY 2 {model}\n")   # 真 agy 是钩子写这一行
-e(event="step_update", step_update={"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "ls"}}})
-e(event="step_update", step_update={"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "ls"}}})
 msg = json.loads(line)["message"]["content"]
-text = "AGY-REPLY " + ("SECOND" if "--conversation" in a else "FIRST")
+cl = "ls"
+if "DO-HANDOFF" in msg and not os.environ.get("FCB_LAYER"):   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
+    cl = "python3 " + os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py") + " handoff --project proj"
+step = lambda st: e(event="step_update", step_update={"step_index": 2, "state": st, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": cl}}})
+step("ACTIVE")
+if cl != "ls":
+    import subprocess, time; time.sleep(0.5)
+    r = subprocess.run(cl.split(), input="主人要修登录页，边界：不碰后端", capture_output=True, text=True)
+    open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"ran": cl, "out": r.stdout + r.stderr}) + "\n")
+step("DONE")
+text = ("AGY-PM " if os.environ.get("FCB_LAYER") == "pm" else "AGY-REPLY ") + ("SECOND" if "--conversation" in a else "FIRST")
 e(event="step_update", step_update={"step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": text, "usage": {}})
 e(event="result", result={"conversation_id": conv, "status": "SUCCESS", "response": text})
 '''
@@ -44,7 +52,8 @@ class AgyChat(TT.Base):
         self.addCleanup(lambda: self.t.T['agents'].pop('agy', None))
         self.b.stream_claude = self.e.real_stream   # 别家智能体的轮走真的读流
 
-    def calls(self): return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
+    def calls(self): return [x for x in self.all() if 'argv' in x]
+    def all(self): return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
     def cmd(self, text): return self.b.service_command(self.e.ev(text))
 
     def test_ctrl_on_agy_end_to_end(self):
@@ -71,6 +80,25 @@ class AgyChat(TT.Base):
         cl = self.e.streams[n]['cmd']
         self.assertIn('--session-id', cl); self.assertNotIn('--resume', cl)   # 换回 Claude：开新会话
 
+    def test_ctrl_hands_off_and_pm_runs_on_agy(self):
+        """主控（agy）真的跑 tasks.py handoff，项目经理那一轮也在 agy 上跑：FCB_LAYER=pm，工作区另一个，守则是项目经理的。"""
+        srv = self.b.ident_start(); self.addCleanup(srv.close)
+        self.cmd('/model 主控 agy'); self.cmd('/model 项目经理 agy medium')
+        self.t.persona_set('项目经理', 'PERSONA-PM-ONLY', '小王')
+        self.say('DO-HANDOFF 登录页的事交给 proj')
+        ran = [x for x in self.all() if 'ran' in x]
+        self.assertTrue(ran and '"ok": true' in ran[0]['out'], (ran, self.all()))
+        pm = [c for c in self.calls() if c['layer'] == 'pm']
+        self.assertTrue(pm, self.calls())
+        self.assertIn('主人要修登录页', json.loads(pm[0]['stdin'])['message']['content'])
+        a = pm[0]['argv']; self.assertEqual(a[a.index('--effort') + 1], 'medium')
+        ctrl_ws = [c['cwd'] for c in self.calls() if c['layer'] == '']
+        self.assertNotEqual(pm[0]['cwd'], ctrl_ws[0])
+        rules = (Path(pm[0]['cwd']) / '.agents' / 'rules' / 'yonty-bot.md').read_text()
+        self.assertIn('PERSONA-PM-ONLY', rules)                     # 项目经理的常驻提示词进了它的守则
+        self.assertNotIn('PERSONA-PM-ONLY', (Path(ctrl_ws[0]) / '.agents' / 'rules' / 'yonty-bot.md').read_text())
+        self.assertIn('项目经理', json.loads(pm[0]['stdin'])['message']['content'])   # 角色说明跟 Claude 一样在提示里
+
     def test_unhooked_step_stops_and_says_how_to_switch_back(self):
         self.cmd('/model 主控 agy')
         os.environ['FAKE_AGY_HOOK'] = 'skip'; self.addCleanup(lambda: os.environ.pop('FAKE_AGY_HOOK', None))
@@ -85,6 +113,10 @@ class AgyChat(TT.Base):
         (ws / '.agents').mkdir(exist_ok=True); (ws / '.agents' / 'hooks.json').write_text('{"x": {"enabled": false}}')
         self.say('你好')
         self.assertIn('不是服务写的', self.said()); self.assertEqual(self.calls(), [])
+        self.assertTrue(list(ws.parent.glob(ws.name + '.bad-*')))          # 被改过的工作区挪开留证
+        self.say('再来')                                                     # 下一条换新工作区，照常跑
+        self.assertIn('AGY-REPLY FIRST', self.said())
+        self.assertNotIn('"x"', (ws / '.agents' / 'hooks.json').read_text())       # 新工作区里是服务写的钩子
 
     def test_ambient_claude_tier_unaffected(self):
         self.assertIn('下一轮生效', self.cmd('/model 主控 agy gemini-x high'))
