@@ -336,7 +336,7 @@ def agent_publish(t, text):
     if r.returncode: return f"分支没推上去：{r.stderr.strip()[-400:]}"
     if part(t): return f"服务已推送分支 {b}。"
     try:
-        tg = t.get("target") or (t["base"].split("/", 1)[1] if (t.get("base") or "").startswith("origin/") else "")
+        tg = t.get("target") or ("" if t.get("base_branch") else t["base"].split("/", 1)[1] if (t.get("base") or "").startswith("origin/") else "")   # 写了开工基准没写目标：合并请求指向默认分支
         return "服务已推送分支并建草稿合并请求：" + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else [])).strip()
     except (SystemExit, Exception) as e: return f"服务已推送分支 {b}，合并请求没建成：{str(e)[:200]}"
 
@@ -1104,6 +1104,58 @@ def role_check(t):
     bad = [p for s, p in rows if "Write" in deny or not s.startswith(("A", "??"))]
     return f"（角色检查：{t['role']}不该改已有文件，但这些有改动：{'、'.join(sorted(set(bad))[:8])}）" if bad else ""
 
+def _change_src(t):
+    """看改动用的 (在哪跑 git 的函数, 比较起点, 终点)：工作树在就看工作树（含没提交的），删了按分支看。看不了返回 None。"""
+    wt = t.get("worktree") or ""
+    if t.get("clone"):
+        if not os.path.isdir(wt) or not t.get("base_sha"): return None
+        return (lambda *a: clone_git(t, *a)), t["base_sha"], None   # 定时运行的 clone：git 只在沙箱里跑
+    run = lambda *a, at=None: git(at or t["repo"], *a).stdout
+    if os.path.isdir(wt):
+        mb = git(wt, "merge-base", t.get("base") or "HEAD", "HEAD").stdout.strip()
+        return (lambda *a: git(wt, *a).stdout), mb or (t.get("base") or "HEAD"), None
+    br = t.get("branch") or ""
+    if not br or git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + br).returncode: return None
+    mb = git(t["repo"], "merge-base", t.get("base") or "HEAD", br).stdout.strip()
+    return (lambda *a: run(*a)), mb, br
+
+def changes(t):
+    """任务改了哪些文件（#107）：[(状态, 路径, 增, 删)]，含没提交的、新建没提交的。看不了返回 None。"""
+    src = _change_src(t)
+    if not src: return None
+    g, a, b = src
+    rng = [a] + ([b] if b else [])
+    st = {}
+    for l in g("diff", "--name-status", "-M", *rng).splitlines():
+        p = l.split("\t")
+        if len(p) >= 2: st[p[-1]] = p[0][:1]
+    out = []
+    for l in g("diff", "--numstat", "-M", *rng).splitlines():
+        p = l.split("\t")
+        if len(p) < 3: continue
+        path = p[2].split(" => ")[-1].rstrip("}") if "=>" in p[2] else p[2]
+        out.append((st.get(path, "M"), path, p[0], p[1]))
+    if not b:
+        for l in g("status", "--porcelain", "--untracked-files=all").splitlines():
+            if l.startswith("?? "): out.append(("A", l[3:], "新", ""))
+    return out
+
+def change_diff(t, path, limit=3500):
+    """一个文件的改动（#107），太长截断。返回 (文字, 出错)。"""
+    src = _change_src(t)
+    if not src: return "", "工作树和分支都不在了，看不了"
+    g, a, b = src
+    if path not in {p for _, p, _, _ in changes(t) or []}: return "", f"{path} 没有改动（文件名照 /task diff 列的写）"
+    d = g("diff", "-M", a, *([b] if b else []), "--", path)
+    if not d.strip():   # 新建没提交的
+        wt = t.get("worktree") or ""
+        fp = os.path.realpath(os.path.join(wt, path))
+        if not fp.startswith(os.path.realpath(wt) + os.sep): return "", "路径不在工作树里"
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as f: d = "新文件（没提交）：\n" + "".join("+" + x for x in f.readlines()[:400])
+        except OSError: return "", f"读不了 {path}"
+    return (d if len(d) <= limit else d[:limit] + f"\n…（还有 {len(d) - limit} 字，完整的在终端看：cd {t.get('worktree') or t['repo']} && git diff）"), ""
+
 # ---------- 换智能体、模型、思考档（主人命令 /model，主控用 tasks.py retier） ----------
 RUNTIME_LAYERS = {"主控": "ctrl", "项目经理": "pm"}
 
@@ -1267,14 +1319,14 @@ def directive_of(r):
     lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and x.strip() not in ("无", "没有", "-")]
     bm2 = re.match(r"\s*(\d+(?:\.\d+)?)\s*[（(,，:：]?\s*(.*?)[）)]?\s*$", r.get("budget") or "")
     budget = float(bm2.group(1)) if bm2 and float(bm2.group(1)) > 0 else 0
-    target = (r.get("target") or "").strip()
-    if not re.fullmatch(r"[\w./-]{1,100}", target) or ".." in target: target = ""
+    br = lambda v: v if re.fullmatch(r"[\w./-]{1,100}", v) and ".." not in v else ""
+    target, base_branch = br((r.get("target") or "").strip()), br((r.get("base") or "").strip())
     verify, model, mem = (r.get("verify") or "").strip(), (r.get("model") or "").strip().lower(), res.parse_mem(r.get("mem") or "")
     return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get((r.get("agent") or "").lower(), ""), "model": model if model in MODELS else "", "forced": bool(r.get("forced")),
-            "effort": r.get("effort") if r.get("effort") in EFFORTS else "", "target": target, "mem_est": mem[0], "mem_why": mem[1],
+            "effort": r.get("effort") if r.get("effort") in EFFORTS else "", "target": target, "base_branch": base_branch, "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in roles() else "",
             "budget": budget, "thing": thing_name(r.get("thing") or ""), "accept": bool(r.get("accept")), "craft": craft_of(r.get("craft") or ""),
@@ -1907,16 +1959,29 @@ def content_merged(repo, tip, target_ref):
     tree = (r.stdout.split() or [""])[0]
     return bool(tree) and tree == git(repo, "rev-parse", target_ref + "^{tree}").stdout.strip()
 
+def start_ref(repo, base_branch="", target="", fetch=True):
+    """任务从哪切出来（#105）：写了开工基准就从它切（远端有用远端的，没推的本地分支也行）；没写就从合并目标切，没写目标用主干。
+    写的分支找不到就报错，不悄悄改从主干切。返回 (起点, 出错说明)。"""
+    remote = bool(git(repo, "remote").stdout.strip())
+    if remote and fetch: git(repo, "fetch", "--quiet", "origin")
+    has = lambda ref: git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode == 0
+    if base_branch:
+        for ref in ((["origin/" + base_branch] if remote else []) + ["refs/heads/" + base_branch]):
+            if has(ref): return ref, ""
+        return "", f"开工基准分支 {base_branch} 远端和本地都没有"
+    if not remote: return "HEAD", ""
+    tg = default_branch(repo, target)
+    if has("origin/" + tg): return "origin/" + tg, ""
+    if not target: return "HEAD", ""   # 什么都没写、远端也没有主干：照旧从当前 HEAD 切
+    return "", f"目标分支 {tg} 远端没有：写对分支名，或者用 --base 指定从哪个分支开工"
+
 def make_worktree(t):
-    """从远端默认分支的最新代码切出任务分支；没有远端就从当前 HEAD 切。"""
+    """按 start_ref 定的起点切出任务分支；起点找不到就报错。"""
     wt, repo = t["worktree"], t["repo"]
     if os.path.isdir(wt): return t.get("base", "")
     os.makedirs(os.path.dirname(wt), exist_ok=True)
-    base = "HEAD"
-    if git(repo, "remote").stdout.strip():
-        git(repo, "fetch", "--quiet", "origin")
-        for tg in dict.fromkeys([default_branch(repo, t.get("target")), default_branch(repo)]):   # 写的目标分支远端没有：退回主干
-            if git(repo, "rev-parse", "--verify", "--quiet", "origin/" + tg).returncode == 0: base = "origin/" + tg; break
+    base, err = start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
+    if err: raise RuntimeError("建工作树失败：" + err)
     if t.get("schedule") or agent_of(t).boxed:
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
@@ -2644,7 +2709,7 @@ def run_cloud(tid):
         head = git(repo, "ls-remote", "origin", "refs/heads/" + br).stdout.split()
         head = head[0] if head else ""
         if not t.get("session_started") or not head:
-            start = "origin/" + default_branch(repo, t.get("target"))
+            start = "origin/" + (t.get("base_branch") or default_branch(repo, t.get("target")))
             if t["turn"] == 1: event(tid, "start", "")
             prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)), cloud_mark(fence))
         else:   # 续做：例程跑完不能追加消息，新开一个例程，从分支头接着干
@@ -2796,7 +2861,7 @@ CODEUP_TOKEN = T.get("codeup_token", "~/.config/codeup/token")
 CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 
 def mr_cmd(t, base="", relay=False):
-    tg = t.get("target") or (base.split("/", 1)[1] if base.startswith("origin/") else "")
+    tg = t.get("target") or ("" if t.get("base_branch") else base.split("/", 1)[1] if base.startswith("origin/") else "")
     return (f"cd {t['repo']} && git push -u origin {t['branch']} && " if relay and t.get("clone") else "") + f"python3 {os.path.abspath(__file__)} mr --title '<标题>' --body-file <说明文件>" + (f" --target {tg}" if tg else "") + (f" --branch {t['branch']}" if relay and t.get("clone") else "")
 
 def _api(method, url, body=None):

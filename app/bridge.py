@@ -1582,7 +1582,8 @@ def task_line(t, who=False):
     st = tasks.LABEL.get(t["status"], t["status"]) + (f" {age_text(t)}" if t["status"] == "running" else "")
     g = tasks.gate_text(t, True)
     why = f"：{t['wait_why']}" if t["status"] == "approved" and t.get("wait_why") else f"：{g}" if g else ""
-    return f"{tasks.ref(t)} {st} · {short(t['title'])}" + why + (f"（{t['requester']['name']}）" if who else "")
+    br = f" · {BT}{t['branch']}{BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
+    return f"{tasks.ref(t)} {st} · {short(t['title'])}" + why + br + (f"（{t['requester']['name']}）" if who else "")
 
 def tasks_text(mine):
     """/tasks：要人处理的在前，再是在干的、排队的，最近完成的一行。"""
@@ -1636,6 +1637,20 @@ def find_task(s, pool):
     if t: return t, None
     return None, (ambiguous(s, cands) if len(cands) > 1 else "没有这个任务。")
 
+def diff_text(t, path=""):
+    """/task diff：没写文件列改动文件和增删行数，写了文件给这个文件的 diff。"""
+    n = tasks.ref(t)
+    if path:
+        d, err = tasks.change_diff(t, path)
+        return f"{n} {path}：{err}" if err else f"{n} {path} 的改动：\n{d}"
+    rows = tasks.changes(t)
+    if rows is None: return f"{n} 的工作树和分支都不在了，看不了改动。"
+    if not rows: return f"{n} 还没有改动（对比开工时的 {(t.get('base') or '').split('/', 1)[-1] or '起点'}）。"
+    lab = {"A": "新增", "M": "修改", "D": "删除", "R": "改名"}
+    body = [f"{lab.get(s, s)} {p}" + (f"（+{a} −{d}）" if a not in ("-", "新") and d != "" else "（新文件，没提交）" if a == "新" else "") for s, p, a, d in rows[:40]]
+    more = f"\n…还有 {len(rows) - 40} 个文件" if len(rows) > 40 else ""
+    return f"{n} 改了 {len(rows)} 个文件：\n" + "\n".join(body) + more + f"\n看某个文件：{BT}/task diff {n} 路径{BT}"
+
 def task_detail(t, owner, full=False):
     """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。"""
     n = tasks.ref(t)
@@ -1646,6 +1661,8 @@ def task_detail(t, owner, full=False):
     need = {"pending": f"要{OWNER_NAME}批：{BT}/approve {n}{BT} 或 {BT}/reject {n}{BT}", "waiting": f"等人答：回 {BT}{n} 你的意见{BT}",
             "failed": f"要接着干就回 {BT}{n} 继续{BT}", "lost": f"要接着干就回 {BT}{n} 继续{BT}"}.get(t["status"])
     if t.get("held"): need = f"停工中，{BT}/resume {t.get('project')}{BT} 复工"
+    wait = {"pending": f"等{OWNER_NAME}批", "waiting": f"等{t['requester']['name']}回答"}.get(t["status"])   # #106：卡在谁那儿
+    if wait and not t.get("held"): lines.append(wait)
     if need: lines.append(need)
     evs = tasks.events(t["id"])
     q = [e for e in evs if e["kind"] == "question"]
@@ -1656,9 +1673,15 @@ def task_detail(t, owner, full=False):
     prog = [e for e in evs if e["kind"] == "progress"]
     if prog: lines.append("最近进展：" + prog[-1]["text"])
     if owner and t.get("started"): lines.append(f"花费 {t.get('cost') or 0}，检查点 {t.get('budget')} 美元当量")
+    if t.get("branch"): lines.append(f"分支 {BT}{t['branch']}{BT}")
     if not full:
-        return "\n".join(lines + [f"{BT}/task info {n}{BT} 看分支、验证、收件箱"])
-    lines += [f"仓库 {BT}{t['repo']}{BT}", f"分支 {BT}{t['branch']}{BT}", f"{tasks.model_label(t)}，调用工具 {t.get('tools', 0)} 次"]
+        return "\n".join(lines + [f"{BT}/task info {n}{BT} 看仓库、工作树、基准、验证、收件箱；{BT}/task diff {n}{BT} 看改了哪些文件"])
+    wt = t.get("worktree") or ""
+    base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1] or "还没开工"
+    lines += [f"仓库 {BT}{t['repo']}{BT}",
+              f"从 {BT}{base}{BT} 切出，合并到 {BT}{t.get('target') or tasks.default_branch(t['repo'])}{BT}",
+              f"工作树 {BT}{wt}{BT}" + ("" if wt and os.path.isdir(wt) else "（不在了）" if t.get("session_started") or t.get("cleaned") else "（开工时建）"),
+              f"{tasks.model_label(t)}，调用工具 {t.get('tools', 0)} 次"]
     if t.get("legacy"): lines.append(f"升级前的 {t['legacy']} 号")
     if owner and t.get("budget_why"): lines.append(f"检查点依据：{t['budget_why']}")
     if owner and t.get("forked_from"): lines.append(f"接着“{t.get('thing') or tasks.MAIN_THING}”负责人上次的会话干")
@@ -1675,7 +1698,7 @@ def help_text(ev, owner):
     def group(name, *ls):
         ls = [f"· {BT}{a}{BT} {b}" for a, b, ok in ls if ok]
         if ls: h.extend([name] + ls)
-    group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", TASKS_ON), ("/task 短名#N", "一个任务做到哪了", TASKS_ON),
+    group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", TASKS_ON),
           ("/schedules", "定时任务", TASKS_ON))
     group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
@@ -1865,7 +1888,7 @@ def task_command(ev):
     """/tasks、/task …、/team、/approve、/reject、#N 补充。不是这些就返回 None，照常交给 Claude。"""
     text = plain(ev)
     owner = is_owner(ev)
-    usage = (f"用法：{BT}/task 短名#N{BT} 看详情，{BT}/task brief 短名#N{BT} 看任务书，{BT}/task cancel 短名#N{BT} 停掉"
+    usage = (f"用法：{BT}/task 短名#N{BT} 看详情，{BT}/task info 短名#N{BT} 看全，{BT}/task diff 短名#N [文件]{BT} 看改动，{BT}/task brief 短名#N{BT} 看任务书，{BT}/task cancel 短名#N{BT} 停掉"
              + (f"，{BT}/task clean 短名#N{BT} 删工作树" if owner else "") + "。只有一个项目有这个号时可以只写 #N。")
     v2 = v2_command(ev, text, owner)
     if v2 is not None: return v2
@@ -1874,6 +1897,10 @@ def task_command(ev):
         return tasks_text(mine)
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
+        if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
+            t, err = find_task(arg[1], [t for t in tasks.all_tasks() if can_see(t, ev)])
+            if not t: return err
+            return diff_text(t, " ".join(arg[2:]))
         if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
         t, err = find_task(arg[-1], [t for t in tasks.all_tasks() if can_see(t, ev)])
@@ -2054,6 +2081,7 @@ def dispatch_one(ev, d):
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
     if not err and not d["brief"]: err = "任务书是空的"
     if not err: err = tasks.verify_outside(d.get("verify", ""), repo)   # #94：指向主仓的验证命令必然判失败，当场退回
+    if not err and (d.get("base_branch") or d.get("target")) and d.get("exec") != "cloud": err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))[1]   # #105：写的分支找不到当场退回
     if err: return (head + f"\n\n（派活没成：{err}。）").strip()
     name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
     ex, cloud_note = d.get("exec", ""), ""
@@ -2086,7 +2114,7 @@ def dispatch_one(ev, d):
                      requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner},
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": in_topic(ev), "key": session_key(ev),
-                             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"])
+                             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
     if owner and ev.get("pm") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["pm"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
