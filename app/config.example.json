@@ -49,6 +49,14 @@
       "environment_id": "",
       "timeout_min": 180
     },
+    "agents": {
+      "agy": {
+        "model": "gemini-4-hydrogen-low",
+        "repos": [],
+        "roles": [],
+        "max_min": 60
+      }
+    },
     "project_alias": {},
     "resources": {
       "floor_gb": 1.5,

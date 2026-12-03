@@ -26,6 +26,7 @@
 | `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
+| `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下 |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -158,3 +159,21 @@
 1. 启动时：缺的写进日志，私聊主人一条“这台机器缺系统依赖”。
 2. `/status`：缺的列在“要你处理”的第一条。
 3. `/upgrade`：拉到新版本后先查新版本的清单。缺了就不升，当前版本不动，回执写缺什么、怎么装。
+
+## agy（Antigravity CLI）的边界
+
+按 Google Antigravity 官方条款只做允许的事。出处：[FAQ](https://antigravity.google/docs/faq)、[条款第 6 条](https://antigravity.google/terms)、[无头模式](https://antigravity.google/docs/cli/headless)，2026-12-03 读。
+
+- 服务是主人一个人的助理，用的是主人自己的账号做主人的工作，谁派的活都一样。
+- 只原样调用官方的 `agy -p`（官方允许“running the unmodified Antigravity CLI in headless mode (agy -p)”），不改 agy 本身。
+- 只用无头模式文档里列出的参数：`-p`、`--model`、`--output-format stream-json`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。
+- agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
+- 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
+- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。
+- 守则文件头写 `trigger: always_on`：不写的话 agy 不加载它（2026-12-03 实测）；单个规则文件超过 24 KB 会被 agy 截断（官方规则文档）。
+- 服务不动主人全局的 `~/.gemini` 配置，主人自己交互使用不受影响。
+- 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
+- 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下，交回 Claude。
+- 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
+- 服务只读 agy 的 stream-json 事件，用来展示进度、判断结果，不把 agy 当模型后端去驱动外部的智能体循环。
+- 只用主人一个账号，不轮换账号，不在多人之间共享、合用或转卖额度。
