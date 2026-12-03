@@ -13,9 +13,11 @@
 ## [3.30.0] - 2026-12-03 · **升级会等任务跑完**
 
 ### 新增
-- 外部事件入口和“盯着的工作”（#90、#102）：配置 `webhook.listen` 和 `webhook.sources` 后，服务在 `/hook/<来源>` 收事件，按来源验签（hmac、GitHub、X 三种），去重、限流、限大小。主人让某个任务“盯着”一个来源（`tasks.py watch`），事件到了就按留言交给接这件事的任务，用它原来的权限接着办；事件本身是数据，不带任何权限。见 [docs/webhook.md](docs/webhook.md)。
+- 外部事件入口和“盯着的工作”（#90、#102）：配置 `webhook.listen` 和 `webhook.sources`、把密钥写进实例的 `state/webhook-secrets.json` 后，服务在 `/hook/<来源>` 收事件，按来源验签（hmac、GitHub、X 三种），去重、限大小，验过签的才算限流名额。主人让某个任务“盯着”一个来源（`tasks.py watch`），事件到了就按留言交给接这件事的任务，用它原来的权限接着办；事件本身是数据，不带任何权限。见 [docs/webhook.md](docs/webhook.md)。
+- 执行层可选 Antigravity CLI（agy，#84）：按官方条款只原样调用 `agy -p`、只用无头模式文档里的参数、用主人本机自己的登录，护栏走官方的工作区钩子；谁派的活都能交给它，定时运行不交。配置 `tasks.agents.agy`，见 [docs/config.md](docs/config.md)。
+- `/usage`：各家智能体的剩余额度（#95）。
 - 常驻提示词（#103）：实例目录 `prompts/项目经理.md`、`prompts/角色/<角色>.md`、`prompts/项目/<短名>.md` 各写一份，开会话时由服务拼进守则主动带上，不靠智能体自己去读。主人用 `/persona` 改，智能体只读。
-- 换智能体、模型、思考档：主人发 `/model`，主控用 `tasks.py task --do 换模型`，分别换主控、项目经理和单个任务的；设置存在 `state/runtime.json`，重启不丢。
+- 换智能体、模型、思考档：主人发 `/model`，主控用 `tasks.py task --do 换模型`，分别换主控、项目经理和单个任务的；设置存在 `state/runtime.json`，重启不丢。换任务的智能体照派活时的边界查。主控、项目经理的对话轮暂时只能是 Claude（只换模型和思考档）：别家智能体的适配器要先证明护栏在对话目录里也生效，才开这一项。
 - 依赖清单 `app/deps.json`（#67）：`/upgrade` 先查新版本要的系统依赖（bwrap 等），缺了不升、当前版本不动，回执写缺什么、怎么装；启动时和 `/status` 也报缺的依赖。
 - `tasks.py sched --do list` 列出定时任务（#101）。
 - 返工原因分类可以自己定：配置 `retro.causes` 写 `{名字: 说明}`（#69）。
