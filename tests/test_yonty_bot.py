@@ -20,6 +20,13 @@ import legacy_marks
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / 'app'
+
+
+def scaffold_code():
+    """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
+    import ast
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 
@@ -342,7 +349,7 @@ class AmbientTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT)
         (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py', 'grants.py'):
+        for f in [x for x in scaffold_code() if x != 'upgrade.py']:
             (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         spec = importlib.util.spec_from_file_location('fcb_bridge_test', inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec)
@@ -597,7 +604,7 @@ class TaskTest(unittest.TestCase):
         cfg['channels']['wecom'].update(enabled=True, owner_userid='boss')
         cfg['ambient']['enabled'] = False
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'upgrade.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py', 'grants.py'):
+        for f in scaffold_code():   # 跟脚手架用同一份清单：新加的模块不会漏
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         shutil.copytree(TEMPLATES / 'roles', cls.inst / 'roles')
         gh = cls.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
@@ -982,7 +989,7 @@ class TaskTest(unittest.TestCase):
             for k, v in files.items():
                 p = pub / k
                 if v is None: p.unlink()
-                else: p.write_text(v)
+                else: p.parent.mkdir(parents=True, exist_ok=True); p.write_text(v)
             g('add', '-A', cwd=pub); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg, cwd=pub); g('push', '-q', cwd=pub)
         meta_f, f = self.inst / 'yonty-bot.json', Path(self.b.UPGRADE_FILE)
         (self.inst / 'gen.txt').write_text('1.0.0\n')
@@ -1010,6 +1017,11 @@ class TaskTest(unittest.TestCase):
             self.assertEqual(s['status'], 'failed'); self.assertIn('测试没过', s['detail'])
             self.assertEqual(g('rev-parse', 'HEAD'), a)                                  # 源码退回原来的提交
             self.assertEqual((self.inst / 'gen.txt').read_text(), '1.0.0\n'); self.assertEqual(restarts, [])   # 实例没动
+            push({'app/deps.json': '[{"cmd": "no-such-cmd-xyz", "why": "w", "install": "装它"}]'}, 'c0')   # 先查依赖，再跑测试   # #67：新版本要的依赖没有，不升
+            s = run()
+            self.assertEqual(s['status'], 'failed'); self.assertIn('no-such-cmd-xyz', s['detail']); self.assertIn('当前版本不动', s['detail'])
+            self.assertEqual(g('rev-parse', 'HEAD'), a); self.assertEqual(restarts, [])
+            push({'app/deps.json': None}, 'c1')
             push({'tests/test_x.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n'}, 'c')
             s = run()
             self.assertEqual((s['status'], s.get('to')), ('done', '1.1.0'), s)

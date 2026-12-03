@@ -1545,6 +1545,8 @@ def status_text(ev):
     run = [t for t in act if t["status"] == "running"]
     need = [f"{tasks.ref(t)} {'等你批' if t['status'] == 'pending' else '等回复'}：{short(t['title'])}" for t in act if t["status"] in ("waiting", "pending") and not t.get("held")]
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
+    miss = deps_missing()
+    if miss: need.insert(0, "缺系统依赖：" + upg.deps_text(miss))
     try: need += [f"{r['from'].get('ref') or r['from'].get('label')} 问你：{short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
                   and (not r["from"].get("task") or r["from"]["task"] in live_ids)][:5] if TASKS_ON else []   # #65：结束了的、停工项目的任务的提问不算要你处理
@@ -2438,6 +2440,14 @@ def _mod(name):
 
 devices, sch, acts, team = _mod("devices"), _mod("scheduler"), _mod("actions"), _mod("team")
 wh = _mod("webhook")
+upg = _mod("upgrade")
+
+def deps_missing():
+    """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。"""
+    try:
+        with open(os.path.join(ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
+    except (OSError, ValueError): return []
+    return upg.missing_deps(man, CFG)
 WH = wh.conf(CFG)
 WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
@@ -4387,6 +4397,10 @@ def main():
     except Exception: log.exception("updates not recovered")
     try: pend_resume()
     except Exception: log.exception("pending messages not resumed")
+    miss = deps_missing()
+    if miss:
+        log.warning("missing deps: %s", upg.deps_text(miss))
+        owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
     log.info("bridge started: %s v%s (%s)", NAME, META.get("version", "?"), "+".join(f.__name__.split("_")[0] for f in loops))
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass

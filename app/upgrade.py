@@ -10,7 +10,7 @@ Pos:    实例目录的 upgrade.py，由 scaffold.py 从 app/upgrade.py 复制
       → 重启服务 → 新服务写出 state/started.json 且版本对上就算好，否则用备份回滚。
 """
 from concurrent.futures import ThreadPoolExecutor
-import fcntl, json, os, subprocess, sys, tarfile, tempfile, time, uuid
+import fcntl, json, os, shutil, subprocess, sys, tarfile, tempfile, time, uuid
 
 INST = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(INST, "state")
@@ -75,6 +75,21 @@ def restore(target=""):
 
 def ver_tuple(v): return tuple(int(x) for x in (v or "0").split(".")[:3] if x.isdigit())
 
+def missing_deps(manifest, cfg, which=shutil.which, plat=None):
+    """依赖清单里这台机器上没有的（#67）。清单每项：cmd、why、install，可选 os（linux/darwin）、if（feishu：开了飞书才要）。"""
+    plat = plat or ("darwin" if sys.platform == "darwin" else "linux")
+    feishu = ((cfg.get("channels") or {}).get("feishu") or {}).get("enabled", True)
+    out = []
+    for r in manifest if isinstance(manifest, list) else []:
+        if not isinstance(r, dict) or not r.get("cmd"): continue
+        if r.get("os") and r["os"] != plat: continue
+        if r.get("if") == "feishu" and not feishu: continue
+        if not which(r["cmd"]): out.append(r)
+    return out
+
+def deps_text(miss):
+    return "；".join(f"{r['cmd']}（{r.get('why', '')}，装：{r.get('install', '')}）" for r in miss)
+
 def must_wait(src, cur):
     """这次要不要等任务跑完：实例还没有 releases（3.1 之前），或发布说明写了低于某版要等。"""
     info = load(os.path.join(src, "UPGRADE.json"), {})
@@ -111,6 +126,10 @@ def main():
             return put(status="failed", detail="本地 main 和远端分叉了，只做快进，不合并")
         git(src, "merge", "-q", "--ff-only", "origin/main")
     with open(os.path.join(src, "VERSION")) as f: ver = f.read().strip()
+    miss = missing_deps(load(os.path.join(src, "app", "deps.json"), []), load(os.path.join(INST, "config.json"), {}))   # 新版本要的系统依赖，缺了不升（#67）
+    if miss:
+        if old != new: git(src, "reset", "-q", "--hard", old)
+        return put(status="failed", detail=f"新版本 {ver} 要的系统依赖这台机器上没有，这次不升，当前版本不动：{deps_text(miss)}")
     put(stage="等别的全量测试跑完", to=ver, commit=new[:10])
     hf, end = os.fdopen(os.open(os.path.join(STATE, "heavy.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+"), time.time() + 2700
     while time.time() < end:   # 全机同时只有一份重测试，跟任务的验证闸门取同一把锁；等 45 分钟还没有就不等了

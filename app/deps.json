@@ -1,0 +1,30 @@
+[
+ {
+  "cmd": "git",
+  "why": "任务的工作树、分支和合并",
+  "install": "apt install git"
+ },
+ {
+  "cmd": "bwrap",
+  "why": "定时任务的读取范围、探针、别的智能体都在沙箱里跑",
+  "install": "apt install bubblewrap",
+  "os": "linux"
+ },
+ {
+  "cmd": "systemd-run",
+  "why": "后台任务单元",
+  "install": "系统自带的 systemd（用户服务要能用）",
+  "os": "linux"
+ },
+ {
+  "cmd": "claude",
+  "why": "Claude Code 命令行",
+  "install": "见 docs/setup.md"
+ },
+ {
+  "cmd": "lark-cli",
+  "why": "飞书收发消息",
+  "install": "见 docs/setup.md 的飞书一节",
+  "if": "feishu"
+ }
+]
