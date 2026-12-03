@@ -9,7 +9,7 @@ Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（�
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
 """
-import hashlib, json, os, re, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -135,11 +135,23 @@ TRANSITIONS = {
 class InvalidTransition(ValueError):
     pass
 
+class StaleTurn(RuntimeError):
+    """这个进程跑的是旧的一轮：服务已经开了新的一轮（#80）。旧轮的结果、事件一律不写。"""
+
+FENCE = {}   # 本进程正在跑的任务轮：{任务号: 轮次}。只有后台单元（run）里有
+
+def stale(tid, t=None):
+    """本进程跑的轮已经不是这个任务现在的轮了。"""
+    if tid not in FENCE: return False
+    t = t if t is not None else (load(tid) or {})
+    return t.get("turn") != FENCE[tid]
+
 def update(tid, _force=False, _touch=True, _from=None, **kv):
     """改任务字段。改 status 要符合 TRANSITIONS；_force 只给测试造场景用；_touch=False 不改 updated（迁移用）；_from 现在不是这个状态就不改、报错。"""
     with _Lock(os.path.join(tdir(tid), ".lock")):
         t = load(tid) or {}
         old, new = t.get("status"), kv.get("status")
+        if not _force and stale(tid, t): raise StaleTurn(f"{ref(t)} 现在是第 {t.get('turn')} 轮，这个进程跑的是第 {FENCE[tid]} 轮")
         if _from and old != _from: raise InvalidTransition(f"{ref(t)} 已经是 {old}，不是 {_from}")
         if not _force and new and old and new != old and new not in TRANSITIONS.get(old, set()):
             raise InvalidTransition(f"{ref(t)} 不能从 {old} 变成 {new}")
@@ -385,6 +397,7 @@ def cut(s, n, tail=False):
 def event(tid, kind, text="", **kv):
     """kind: start / progress / question / done / failed / lost，加上要上级处理的 overdue / overdue2（超时，等处置）、blocked（等的任务没成）、nudge（催一下）。
     bridge 按顺序发回原聊天或交给上级。quiet=True 的只记下来（上级自己改判的，不再回报一遍）。"""
+    if stale(tid): return   # 旧轮迟到的回报不发（#80）
     _append(tid, "events.jsonl", dict({"kind": kind, "text": text, "ts": time.time()}, **kv))
 
 def accepted(t):
@@ -1227,7 +1240,7 @@ def unit_name(t): return f"{SLUG}-task-{t['id']}-{t['turn']}"
 def launch(tid):
     """开一轮后台运行（首次开工、提问后续跑、完成后追加都算一轮）。"""
     t = load(tid)
-    t = update(tid, status="running", turn=t.get("turn", 0) + 1, launched=time.time(),
+    t = update(tid, status="running", turn=t.get("turn", 0) + 1, launched=time.time(), launching=True,   # 先记“正在启动”，单元起来再清（#80）
                started=t.get("started") or time.time(), verify_round=0)
     if platform.system() == "Linux" and shutil.which("systemd-run") and os.environ.get("FCB_TASK_LAUNCH") != "popen":
         env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HOME", "LANG", "USER") if k in os.environ]
@@ -1245,12 +1258,12 @@ def launch(tid):
         if r.returncode != 0:
             update(tid, status="failed"); event(tid, "failed", "后台单元没起来：" + (r.stderr or r.stdout)[-300:])
             return False
-        update(tid, unit=unit_name(t), pid=None, invocation=unit_show(unit_name(t)).get("InvocationID", ""))   # 认身份用：同名单元再起一个，编号就对不上
+        update(tid, unit=unit_name(t), pid=None, launching=False, invocation=unit_show(unit_name(t)).get("InvocationID", ""))   # 认身份用：同名单元再起一个，编号就对不上
     else:   # macOS 或没有 systemd：独立进程组，bridge 重启不受影响（机器重启会断，标成“中断”）
         log = fsio.opened(os.path.join(tdir(tid), "runner.log"))
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", str(tid)], cwd=ROOT,
                              stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-        update(tid, unit=None, pid=p.pid)
+        update(tid, unit=None, pid=p.pid, launching=False)
         if ON_LAUNCH: ON_LAUNCH(p.pid, tid)   # 没有单元：bridge 在内存里登记 runner，命令行沿父进程找到它
     return True
 
@@ -2089,7 +2102,17 @@ def agent_events(p, st, raw):
         if st.trouble and not stopped: p.terminate(); stopped = True   # 接着读完管道，不然对面写不完退不出去
 
 def run(tid):
-    """后台单元的入口：跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
+    """后台单元的入口。开工时记下自己是第几轮（#80）：服务要是已经开了新的一轮（旧单元没停干净、重启后重排），
+    这个进程后面写状态、写事件都会被拦下，旧结果不会盖掉新一轮。"""
+    t = load(tid)
+    FENCE[tid] = t.get("turn")
+    try: return _run(tid)
+    except StaleTurn as e:
+        decide("旧轮次丢弃", task=ref(t), why=str(e)[:300])
+    finally: FENCE.pop(tid, None)
+
+def _run(tid):
+    """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = load(tid)
     if t.get("exec") == "cloud": return run_cloud(tid)
     _mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
@@ -2481,7 +2504,13 @@ def cloud_ok(repo, owner):
     if not github_slug(repo): return "云端只能拉 GitHub 仓库"
     return None
 
-def cloud_prompt(t, start, extra=""):
+def cloud_mark(c):
+    """这一轮要求的收尾标记后缀（#80）。老任务（升级前开的例程）没有 nonce，只认老写法。"""
+    return f" turn={c['turn']} nonce={c['nonce']}" if c.get("nonce") else ""
+
+CLOUD_MARK = re.compile(r"(?m)^Cloud-Run: (done|stopped)(?: turn=(\d+) nonce=(\w+))?\s*$")
+
+def cloud_prompt(t, start, extra="", mark=""):
     v = t.get("verify")
     check = (f"- 验证命令（必须通过才算做完）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
     return (f"[长任务 {ref(t)}] {t['title']}（云端执行，没人盯着，做完再说话）\n"
@@ -2494,7 +2523,7 @@ def cloud_prompt(t, start, extra=""):
             "\n## 收尾（必须）\n"
             f"- 只推送 {t['branch']}。不开合并请求，不合并，不推其他分支。\n"
             "- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n"
-            "- 最后一次提交信息末尾单独一行写 Cloud-Run: done（做不下去写 Cloud-Run: stopped，并写原因和剩余工作），然后推送。\n"
+            f"- 最后一次提交信息末尾单独一行写 Cloud-Run: done{mark}（做不下去写 Cloud-Run: stopped{mark}，并写原因和剩余工作），这一行照抄，然后推送。\n"
             "- 没有可提交的改动时，用 git commit --allow-empty 带上这一行推送。\n")
 
 def cloud_launch(t, prompt):
@@ -2526,6 +2555,7 @@ def run_cloud(tid):
     c = t.get("cloud") or {}
     if c.get("since") and not c.get("closed"):   # 上一个例程还没交结果：不重复开（续做等它交了再开）
         update(tid, status="running"); return
+    fence = {"turn": t.get("turn") or 0, "nonce": secrets.token_hex(6)}   # 这一轮独有的收尾标记（#80）
     try:
         repo, br = t["repo"], t["branch"]
         git(repo, "fetch", "--quiet", "origin")
@@ -2534,14 +2564,14 @@ def run_cloud(tid):
         if not t.get("session_started") or not head:
             start = "origin/" + default_branch(repo, t.get("target"))
             if t["turn"] == 1: event(tid, "start", "")
-            prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)))
+            prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)), cloud_mark(fence))
         else:   # 续做：例程跑完不能追加消息，新开一个例程，从分支头接着干
             start = "origin/" + br
             prompt = cloud_prompt(t, start, f"这是续做：分支 {br} 上已有前面的提交（头是 {head[:10]}），在它上面接着改。\n"
-                                            + format_inbox(inbox_take(tid)))
+                                            + format_inbox(inbox_take(tid)), cloud_mark(fence))
         trig, sess = cloud_launch(t, prompt)
         update(tid, session_started=True, base=t.get("base") or start,
-               cloud={"trigger": trig, "session": sess, "after": head, "since": time.time()})
+               cloud={"trigger": trig, "session": sess, "after": head, "since": time.time(), **fence})
     except Exception as e:
         update(tid, status="failed"); event(tid, "failed", str(e)[-500:])
 
@@ -2567,10 +2597,14 @@ def _cloud_poll(tid):
         return False
     git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}")
     msg = git(repo, "log", "-1", "--format=%B", head).stdout
-    if "Cloud-Run: done" not in msg and "Cloud-Run: stopped" not in msg:
-        return False                                    # 中途推送，还没做完
+    m = CLOUD_MARK.search(msg)
+    if not m: return False                              # 中途推送，还没做完
+    if c.get("nonce") and (m.group(2) != str(c.get("turn")) or m.group(3) != c["nonce"]):   # 别的轮（旧例程迟到）的标记：不收尾（#80）
+        decide("旧轮次丢弃", task=ref(t), why=f"云端分支头 {head[:10]} 的收尾标记是 {m.group(0).strip()}，这一轮是 turn={c.get('turn')}")
+        update(tid, _touch=False, cloud=dict(c, after=head))
+        return False
     body = re.sub(r"(?m)^(Cloud-Run:.*|Co-Authored-By:.*)$", "", msg).strip()
-    if "Cloud-Run: stopped" in msg:
+    if m.group(1) == "stopped":
         update(tid, status="waiting", cloud=dict(c, after=head, closed=True))
         event(tid, "question", "云端做不下去，交回来了：\n" + cut(body, 2500, True))
         return True

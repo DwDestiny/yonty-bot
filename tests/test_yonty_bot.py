@@ -1742,6 +1742,47 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.t.load(n)['status'], 'done')
         self.assertIn('结论：PASS', self.t.events(n)[-1]['text'])
 
+    def test_cloud_stale_turn_marker_ignored(self):
+        """#80：旧例程迟到的收尾标记（别的轮次、别的随机串）不收尾；本轮的才收。"""
+        n = self.new_task(exec='cloud', session_started=True, turn=2, cloud={'trigger': 'trig', 'after': '', 'since': time.time(), 'turn': 2, 'nonce': 'abc123'})
+        t = self.t.load(n)
+        wt = Path(self.tmp.name) / ('cs' + str(n))
+        run = lambda *a: subprocess.run(['git', '-C', str(wt), *a], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', '-q', str(Path(self.tmp.name) / 'proj.git'), str(wt)], check=True)
+        run('config', 'user.email', 't@t'); run('config', 'user.name', 't')
+        run('checkout', '-qb', t['branch'])
+        for old in ('Cloud-Run: done', 'Cloud-Run: done turn=1 nonce=fff000'):
+            run('commit', '-q', '--allow-empty', '-m', f'old\n\n{old}'); run('push', '-q', 'origin', t['branch'])
+            self.assertFalse(self.t.cloud_poll(n), old)
+            self.assertEqual(self.t.load(n)['status'], 'running')
+        run('commit', '-q', '--allow-empty', '-m', 'new\n\n本轮做完\n\nCloud-Run: done turn=2 nonce=abc123'); run('push', '-q', 'origin', t['branch'])
+        self.assertTrue(self.t.cloud_poll(n)); self.assertEqual(self.t.load(n)['status'], 'done')
+        self.assertIn('turn=2 nonce=abc123', self.t.cloud_prompt(t, 'origin/main', '', self.t.cloud_mark(t['cloud'])))
+
+    def test_stale_local_turn_cannot_write(self):
+        """#80：后台进程跑的是第 1 轮，服务已经开了第 2 轮：旧进程写状态被拦、写事件不落。"""
+        n = self.new_task(turn=1, status='running')
+        self.t.FENCE[n] = 1
+        try:
+            self.t.update(n, _force=True, turn=2)
+            with self.assertRaises(self.t.StaleTurn): self.t.update(n, status='done')
+            before = len(self.t.events(n)); self.t.event(n, 'done', '旧结果'); self.assertEqual(len(self.t.events(n)), before)
+        finally: self.t.FENCE.pop(n, None)
+        self.assertEqual(self.t.load(n)['status'], 'running')
+
+    def test_launch_interrupted_requeues(self):
+        """#80：记了“正在启动”、单元没起来（服务半路重启），重新排队，不记成中断；最多两次。"""
+        n = self.new_task(status='running', launching=True, launched=time.time() - 60)
+        alive, self.t.alive = self.t.alive, lambda t: False
+        relay, self.b.RELAY_ON = self.b.RELAY_ON, False
+        try:
+            self.b.task_tick()
+            self.assertEqual(self.t.load(n)['status'], 'approved')
+            self.t.update(n, _force=True, status='running', launching=True, launched=time.time() - 60, relaunched=2)
+            self.b.task_tick()
+            self.assertEqual(self.t.load(n)['status'], 'lost')
+        finally: self.t.alive, self.b.RELAY_ON = alive, relay
+
     def test_chat_max_turns_hands_off(self):
         bindir = self.fake_bin('sys.stdin.read()\na = sys.argv\n'
                                'if a[a.index("--max-turns") + 1] != "4": print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "s1"}))\n'

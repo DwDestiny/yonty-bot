@@ -2363,8 +2363,12 @@ def task_tick():
             t = tasks.update(n, status="expired")
             task_say(t, f"{tasks.ref(t)} 等了 {tasks.T['approval_hours']} 小时没人批，作废了。", f"t{n}x")
         elif st == "running" and now - (t.get("launched") or now) > 20 and not tasks.alive(t):
-            if tasks.load(n)["status"] == "running":   # 进程没了，也没写结果
-                tasks.charge_killed(n); tasks.update(n, status="lost"); tasks.event(n, "lost", tasks.lost_text(t))
+            cur = tasks.load(n)
+            if cur["status"] == "running" and cur.get("launching") and (cur.get("relaunched") or 0) < 2:   # 记了“正在启动”、单元没起来（服务半路重启）：重新排队（#80）
+                tasks.update(n, status="approved", launching=False, relaunched=(cur.get("relaunched") or 0) + 1)
+                tasks.decide("启动中断重排", task=tasks.ref(cur), why="记了正在启动，单元没起来，重新排队")
+            elif cur["status"] == "running":   # 进程没了，也没写结果
+                tasks.charge_killed(n); tasks.update(n, status="lost", launching=False); tasks.event(n, "lost", tasks.lost_text(t))
         elif st == "running" and t.get("exec") == "cloud" and t.get("cloud"):
             if now - cloud_polled.get(n, 0) > CLOUD_POLL_S:   # 查分支头，不花 token
                 cloud_polled[n] = now
