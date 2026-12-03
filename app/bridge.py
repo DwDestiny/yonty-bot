@@ -2081,13 +2081,17 @@ def dispatch_one(ev, d):
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
     if not err and not d["brief"]: err = "任务书是空的"
     if not err: err = tasks.verify_outside(d.get("verify", ""), repo)   # #94：指向主仓的验证命令必然判失败，当场退回
-    if not err and (d.get("base_branch") or d.get("target")) and d.get("exec") != "cloud": err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))[1]   # #105：写的分支找不到当场退回
+    if not err: err = d.get("branch_err", "")
     if err: return (head + f"\n\n（派活没成：{err}。）").strip()
     name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
     ex, cloud_note = d.get("exec", ""), ""
     if ex == "cloud":
         why = tasks.cloud_ok(repo, owner) or ("独立验收只在本机做" if d.get("accept") else "")
         if why: ex, cloud_note = "", f"（云端跑不了：{why}，改在本机跑。）"
+    if d.get("base_branch") or d.get("target"):   # #105：写的分支找不到当场退回；云端只看得到远端分支
+        start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
+        if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
+        if err: return (head + f"\n\n（派活没成：{err}。）").strip()
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("pm") for x in tasks.all_tasks())
     pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and owner, d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
     if pm["auto_model"]: pm = task_judge(d, pm)

@@ -1126,15 +1126,13 @@ def changes(t):
     g, a, b = src
     rng = [a] + ([b] if b else [])
     st = {}
-    for l in g("diff", "--name-status", "-M", *rng).splitlines():
+    for l in g("diff", "--name-status", "--no-renames", *rng).splitlines():
         p = l.split("\t")
         if len(p) >= 2: st[p[-1]] = p[0][:1]
     out = []
-    for l in g("diff", "--numstat", "-M", *rng).splitlines():
-        p = l.split("\t")
-        if len(p) < 3: continue
-        path = p[2].split(" => ")[-1].rstrip("}") if "=>" in p[2] else p[2]
-        out.append((st.get(path, "M"), path, p[0], p[1]))
+    for l in g("diff", "--numstat", "--no-renames", *rng).splitlines():   # 改名按删一个、加一个列，路径不用解析 {a => b}
+        p = l.split("\t", 2)
+        if len(p) == 3: out.append((st.get(p[2], "M"), p[2], p[0], p[1]))
     if not b:
         for l in g("status", "--porcelain", "--untracked-files=all").splitlines():
             if l.startswith("?? "): out.append(("A", l[3:], "新", ""))
@@ -1146,11 +1144,15 @@ def change_diff(t, path, limit=3500):
     if not src: return "", "工作树和分支都不在了，看不了"
     g, a, b = src
     if path not in {p for _, p, _, _ in changes(t) or []}: return "", f"{path} 没有改动（文件名照 /task diff 列的写）"
-    d = g("diff", "-M", a, *([b] if b else []), "--", path)
+    wt = t.get("worktree") or ""
+    top = wt if os.path.isdir(wt) else t["repo"]
+    full = os.path.join(top, path)
+    fp = os.path.realpath(full)
+    if not fp.startswith(os.path.realpath(top) + os.sep): return "", "路径指到工作树外面了，不给看"
+    why = ("私密路径" if named_private(full) else "") or _mod("grants").never(_me(), fp) or ("名字像凭据" if _mod("grants").SECRET_NAME.search(os.path.basename(path)) else "")
+    if why: return "", f"这个文件不给看（{why}）"   # 服务替人读文件，跟智能体读一样守私密和凭据
+    d = g("diff", "--no-renames", a, *([b] if b else []), "--", path)
     if not d.strip():   # 新建没提交的
-        wt = t.get("worktree") or ""
-        fp = os.path.realpath(os.path.join(wt, path))
-        if not fp.startswith(os.path.realpath(wt) + os.sep): return "", "路径不在工作树里"
         try:
             with open(fp, encoding="utf-8", errors="replace") as f: d = "新文件（没提交）：\n" + "".join("+" + x for x in f.readlines()[:400])
         except OSError: return "", f"读不了 {path}"
@@ -1319,14 +1321,14 @@ def directive_of(r):
     lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and x.strip() not in ("无", "没有", "-")]
     bm2 = re.match(r"\s*(\d+(?:\.\d+)?)\s*[（(,，:：]?\s*(.*?)[）)]?\s*$", r.get("budget") or "")
     budget = float(bm2.group(1)) if bm2 and float(bm2.group(1)) > 0 else 0
-    br = lambda v: v if re.fullmatch(r"[\w./-]{1,100}", v) and ".." not in v else ""
-    target, base_branch = br((r.get("target") or "").strip()), br((r.get("base") or "").strip())
+    target, base_branch = (r.get("target") or "").strip(), (r.get("base") or "").strip()
+    bad = [v for v in (base_branch, target) if v and (not re.fullmatch(r"[\w./-]{1,100}", v) or ".." in v or v.startswith(("-", "/")))]
     verify, model, mem = (r.get("verify") or "").strip(), (r.get("model") or "").strip().lower(), res.parse_mem(r.get("mem") or "")
     return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get((r.get("agent") or "").lower(), ""), "model": model if model in MODELS else "", "forced": bool(r.get("forced")),
-            "effort": r.get("effort") if r.get("effort") in EFFORTS else "", "target": target, "base_branch": base_branch, "mem_est": mem[0], "mem_why": mem[1],
+            "effort": r.get("effort") if r.get("effort") in EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in roles() else "",
             "budget": budget, "thing": thing_name(r.get("thing") or ""), "accept": bool(r.get("accept")), "craft": craft_of(r.get("craft") or ""),
@@ -1981,7 +1983,8 @@ def make_worktree(t):
     if os.path.isdir(wt): return t.get("base", "")
     os.makedirs(os.path.dirname(wt), exist_ok=True)
     base, err = start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
-    if err: raise RuntimeError("建工作树失败：" + err)
+    if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
+    elif err: raise RuntimeError("建工作树失败：" + err)
     if t.get("schedule") or agent_of(t).boxed:
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()

@@ -45,7 +45,13 @@ class Branches(unittest.TestCase):
         for kw, why in (({'base': 'nope'}, '开工基准分支 nope'), ({'target': 'nope'}, '目标分支 nope 远端没有')):
             out = self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', **kw))
             self.assertIn('派活没成', out); self.assertIn(why, out)
+        self.assertIn('不合规矩', self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', target='-x')))   # 不合规矩的名字不悄悄当没写
+        self.t.cloud_ok = lambda *a: ''
+        self.assertIn('只在本机，云端看不到', self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', base='feat-x', cloud=True)))
         self.assertFalse([x for x in self.t.all_tasks() if x['title'] == '乙'])
+        t3 = self.e.task(title='戊', target='gone', status='approved', moved=True, base='origin/main')
+        self.t.make_worktree(t3)                                            # 换人接手：起点分支没了也照样从任务分支接着做
+        self.assertTrue(os.path.isdir(t3['worktree']))
         t2 = self.e.task(title='丙', target='gone', status='approved')
         with self.assertRaises(RuntimeError) as c: self.t.make_worktree(t2)                # 开工时分支没了：报错，不改从主干切
         self.assertIn('gone', str(c.exception))
@@ -72,6 +78,12 @@ class Branches(unittest.TestCase):
         self.assertIn('-x', d); self.assertIn('+changed', d)
         self.assertIn('hello', self.b.task_command(self.e.ev(f'/task diff {ref} new.txt')))
         self.assertIn('没有改动', self.b.task_command(self.e.ev(f'/task diff {ref} ../etc/passwd')))
+        open(os.path.join(wt, '.env'), 'w').write('KEY=sekrit\n')
+        self.assertIn('.env', self.b.task_command(self.e.ev(f'/task diff {ref}')))
+        out = self.b.task_command(self.e.ev(f'/task diff {ref} .env'))
+        self.assertIn('不给看', out); self.assertNotIn('sekrit', out)        # 服务替人读也守凭据
+        os.symlink('/etc/hostname', os.path.join(wt, 'ln.txt'))
+        self.assertIn('不给看', self.b.task_command(self.e.ev(f'/task diff {ref} ln.txt')))
         self.t.remove_worktree(self.t.load(t['id']))                       # 工作树删了：按分支看提交了的
         self.assertIn('新增 b.txt', self.b.task_command(self.e.ev(f'/task diff {ref}')))
 
