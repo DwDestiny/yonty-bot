@@ -9,7 +9,7 @@ import json
 
 VERDICTS = ("done", "blocked", "failed")
 REASONS = ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
-CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起")
+CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "换模型")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
@@ -44,9 +44,9 @@ OPS = {
     },
     "task": {
         "who": ("chat",),
-        "args": {"do": {"choices": CTL, "required": True, "help": "处置：继续等 N｜重跑｜按失败收 理由｜没达成 理由；改验证：新命令；取消任务：原因；改依赖：标题、标题（没有写 无）；挂起：等什么"},
+        "args": {"do": {"choices": CTL, "required": True, "help": "处置：继续等 N｜重跑｜按失败收 理由｜没达成 理由；改验证：新命令；取消任务：原因；改依赖：标题、标题（没有写 无）；挂起：等什么；换模型：智能体、模型、思考档，比如 opus xhigh、agy、默认"},
                  "task": {"required": True, "help": "短名#N"}, "arg": {"help": "动作后面的内容，一行"}, "why": {"help": "理由（改验证要写）"}},
-        "help": "管任务的去留（原来的 [处置] [改验证] [取消任务] [改依赖] [挂起]）。",
+        "help": "管任务的去留（原来的 [处置] [改验证] [取消任务] [改依赖] [挂起]），以及换它的智能体、模型、思考档（换模型）。",
     },
     "drop-plan": {
         "who": ("chat",), "args": {"name": {"required": True, "help": "方案名称"}, "why": {"required": True, "help": "为什么撤"},

@@ -863,9 +863,9 @@ def with_hooked(o, hooked):
     tail = [] if not final or team.SILENT.match(final) else [final]
     return dict(o, result="\n\n".join(keep + tail))
 
-def prime(sid):
-    """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。"""
-    return subprocess.run(base_cmd() + ["--session-id", sid], input=PRIME, capture_output=True, text=True,
+def prime(sid, layer=None):
+    """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。模型要跟后面的轮一致。"""
+    return subprocess.run(base_cmd() + chat_tier(layer) + ["--session-id", sid], input=PRIME, capture_output=True, text=True,
                           timeout=300, cwd=WORKDIR, env=hook_env(False, False, ""))
 
 def service_run(line):
@@ -999,11 +999,16 @@ def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=N
     """跑一轮聊天会话，返回最后一个结果。这一轮中途的结果（起了后台任务时）交给 on_extra。"""
     return run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box=box)
 
+def chat_tier(layer):
+    """主人用 /model 给主控、项目经理定的模型和思考档；没定就不加参数，用 Claude 的默认。"""
+    r = tasks.runtime("pm" if layer else "ctrl")
+    return (["--model", r["model"]] if r["model"] else []) + (["--effort", r["effort"]] if r["effort"] else [])
+
 def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, box=None):
     if any(x[2] for x in tasks.quota_over()): raise QuotaOut()
     with lock: sid, started = s["id"], s["started"]
     if not started and PRIME_ON:
-        pr = prime(sid)
+        pr = prime(sid, layer)
         if pr.returncode == 0: started = True
         else: log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
     cmd = base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", AMB_SCHEMA] if key.startswith("amb:") else [])
@@ -1014,6 +1019,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     env["FCB_HOP"] = str(hop or 0)  # 这一轮是被第几跳的投递叫起来的：人发的消息是 0，tasks.py send 在它上面加一
     if layer: env.update(FCB_LAYER="pm", FCB_PROJECT=layer)   # 项目经理：参数和聊天会话逐项相同，只按环境变量由钩子拦写文件
     if CHAT_MAX_TURNS: cmd += ["--max-turns", str(CHAT_MAX_TURNS)]
+    cmd += chat_tier(layer)
     if box: env["FCB_BOX"] = box
     out, text, rc, tail = stream_claude(cmd, prompt, env, on_extra)
     log.info("claude %s rc=%s %.0fs", key, rc, time.time() - t0)
@@ -1023,7 +1029,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if tasks.quota_hit(out): raise QuotaOut()
     if out and out.get("subtype") == "error_max_turns" and not quiet:
         log.warning("claude %s hit max turns, asking it to hand off", key)
-        out, text, rc, tail = stream_claude(base_cmd(stream=True) + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
+        out, text, rc, tail = stream_claude(base_cmd(stream=True) + chat_tier(layer) + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
                                             TURNS_NUDGE, env, on_extra)
     if not out or (out.get("is_error") and not out.get("result")):
         log.error("claude failed: %s", tail[-1500:])
@@ -1068,7 +1074,7 @@ def compact_chat(key):
             if key.startswith("amb:"):
                 with lock: cur = sessions.get(key)
                 if cur is not s or s["id"] != sid or s.get("last", 0) != last: return
-            r = subprocess.run(base_cmd() + ["--resume", sid], input=tasks.COMPACT_KEEP, capture_output=True, text=True,
+            r = subprocess.run(base_cmd() + chat_tier(key.startswith("proj:")) + ["--resume", sid], input=tasks.COMPACT_KEEP, capture_output=True, text=True,
                                timeout=900, cwd=WORKDIR, env=hook_env(*(s.get("env") or [False, False, ""])))
         log.info("compact %s rc=%s ctx=%s", key, r.returncode, s.get("ctx"))
     finally:
@@ -1613,7 +1619,7 @@ def help_text(ev, owner):
         if ls: h.extend([name] + ls)
     group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", TASKS_ON), ("/task 短名#N", "一个任务做到哪了", TASKS_ON),
           ("/schedules", "定时任务", TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/resume", "复工", owner and TASKS_ON),
+    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）；撤回消息也一样", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
@@ -1621,11 +1627,35 @@ def help_text(ev, owner):
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
 
+def model_command(args):
+    """/model：看或换主控、项目经理、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
+    if not args:
+        line = lambda n: (lambda r: f"{n}：{r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else ""))(tasks.runtime(tasks.RUNTIME_LAYERS[n]))
+        live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
+        return "\n".join([line("主控"), line("项目经理")] + (["在干的任务："] + live if live else [])
+                          + [f"换：{BT}/model 主控 opus xhigh{BT}、{BT}/model 项目经理 sonnet{BT}、{BT}/model 短名#N agy{BT}、{BT}/model 主控 默认{BT}"])
+    who, rest = args[0], args[1:]
+    kv, err = tasks.parse_tier(rest)
+    if err: return err
+    if who in tasks.RUNTIME_LAYERS:
+        ag = kv.get("agent")
+        if ag and ag != "claude" and not callable(getattr(tasks.agents.AGENTS.get(ag), "chat", None)):
+            return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+        r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], OWNER_NAME, "主人用 /model 换的", **kv)
+        return f"{who}换成 {r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else "") + "，下一轮生效。"
+    t, cands = tasks.resolve(who, tasks.all_tasks())
+    if not t: return ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控、项目经理，或任务的 短名#N"
+    e = ctl_retier(t, " ".join(rest), "主人用 /model 换的", OWNER_NAME, False)
+    return e or f"{tasks.ref(t)} 换成 {tasks.model_label(tasks.load(t['id']))}，下一轮生效。"
+
 def service_command(ev):
     """/help、/status、/upgrade：服务自己答，不经过 Claude，不花 token。不是这些就返回 None。"""
     text, owner = plain(ev), is_owner(ev)
     private = ev.get("chat_type") == "p2p"
     if text == "/help": return help_text(ev, owner)
+    if text == "/model" or text.startswith("/model "):
+        if not owner: return f"这条只有{OWNER_NAME}能用。"
+        return model_command(text[len("/model"):].split())
     qr = quota_command(ev, text)
     if qr is not None: return qr
     if re.match(r"^/(updates|decide|retro)(\s|$)", text):
@@ -3366,7 +3396,7 @@ def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm="",
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
-        try: e = {"处置": ctl_dispose, "改验证": ctl_verify, "取消任务": ctl_cancel, "改依赖": ctl_deps, "挂起": ctl_hold}[what](t, arg, why, who, told)
+        try: e = {"处置": ctl_dispose, "改验证": ctl_verify, "取消任务": ctl_cancel, "改依赖": ctl_deps, "挂起": ctl_hold, "换模型": ctl_retier}[what](t, arg, why, who, told)
         except Exception as x: log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
         if e and any(e.startswith(q) for q in CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
@@ -3429,6 +3459,14 @@ def ctl_dispose(t, arg, why, who, told):
     tasks.update(t["id"], status="waiting", stuck=None); tasks.stop(t)
     tasks.inbox_add(t["id"], who, True, "上一轮卡住被停了，接着干：先看工作树里做到哪，别再卡在同一步。" + (f"上级的说明：{why}" if why else ""), upper=True)
     tasks.update(t["id"], status="approved"); return ""
+
+def ctl_retier(t, arg, why, who, told):
+    """换任务的智能体、模型、思考档（主控、项目经理用；主人直接用 /model 短名#N …）。"""
+    kv, err = tasks.parse_tier(arg.split())
+    if err: return err
+    ag = kv.get("agent")
+    if ag and ag != "claude" and not (tasks.T.get("agents") or {}).get(ag): return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
+    return tasks.retier(t["id"], who, why or "上级换的", **kv)
 
 def ctl_verify(t, cmd, why, who, told):
     if not why: return "要在下一行写 理由：…"

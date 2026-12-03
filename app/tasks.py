@@ -1032,6 +1032,72 @@ def role_check(t):
     bad = [p for s, p in rows if "Write" in deny or not s.startswith(("A", "??"))]
     return f"（角色检查：{t['role']}不该改已有文件，但这些有改动：{'、'.join(sorted(set(bad))[:8])}）" if bad else ""
 
+# ---------- 换智能体、模型、思考档（主人命令 /model，主控用 tasks.py retier） ----------
+RUNTIME_LAYERS = {"主控": "ctrl", "项目经理": "pm"}
+
+def _runtime_path(): return os.path.join(ROOT, "state", "runtime.json")
+
+def runtime(layer):
+    """主控、项目经理现在用的 {agent, model, effort}；没设过的项是空串，按默认。"""
+    try:
+        with open(_runtime_path(), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    r = d.get(layer) if isinstance(d, dict) else None
+    r = r if isinstance(r, dict) else {}
+    return {k: str(r.get(k) or "") for k in ("agent", "model", "effort")}
+
+def parse_tier(words):
+    """“agy”“opus xhigh”“claude sonnet”“默认”这样的词，拆成 ({agent, model, effort} 里写到的, 错误)。"""
+    out = {}
+    for w in words:
+        lw = w.strip().lower()
+        if not lw: continue
+        if lw in ("默认", "default", "reset"): out = {"agent": "", "model": "", "effort": ""}; continue
+        if lw in EFFORTS: out["effort"] = lw; continue
+        ag = agents.ALIAS.get(lw)
+        if ag: out["agent"] = ag; continue
+        if re.fullmatch(r"[a-z0-9][a-z0-9.\-]{1,60}", lw): out["model"] = lw; continue
+        return None, f"看不懂“{w}”：写智能体（{'、'.join(sorted(set(agents.ALIAS.values())))}）、模型名或思考档（{'、'.join(EFFORTS)}），或者写 默认"
+    if not out: return None, "要写换成什么：智能体、模型、思考档，或者 默认"
+    ag = out.get("agent") or ""
+    if out.get("model") and (not ag or ag == "claude") and out["model"] not in MODELS and not out["model"].startswith("claude-"):
+        return None, f"Claude 的模型写 {'、'.join(MODELS)}，或完整的 claude- 开头的名字"
+    return out, ""
+
+def set_runtime(layer, who, why, **kv):
+    with _Lock(_runtime_path() + ".lock"):
+        try:
+            with open(_runtime_path(), encoding="utf-8") as f: d = json.load(f)
+        except (OSError, ValueError): d = {}
+        d = d if isinstance(d, dict) else {}
+        cur = dict(d.get(layer) or {}); cur.update(kv)
+        d[layer] = {k: v for k, v in cur.items() if v}
+        fsio.write_json(_runtime_path(), d, 1)
+    decide("换模型", why=f"{layer}：{json.dumps(kv, ensure_ascii=False)}（{who}：{why}）"[:300])
+    return runtime(layer)
+
+def retier(tid, who, why, agent=None, model=None, effort=None):
+    """换一个任务的智能体、模型、思考档。模型和思考档下一轮生效，接着同一个会话；换智能体开新会话，在同一个工作树、分支上接手。
+    返回空串就是办成了，不然是没办成的原因。"""
+    t = load(tid)
+    if not t: return "没有这个任务"
+    if t["status"] not in ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{LABEL.get(t['status'])}，不用换"
+    kv = {}
+    if model is not None: kv["model"] = model
+    if effort is not None: kv["effort"] = effort
+    new_ag = agent if agent is not None else None
+    if new_ag is not None and new_ag != (t.get("agent") or "claude"):
+        if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
+        note = (f"\n[换人接手] 这个任务原来由 {agent_of(t).label}（{t.get('model') or '默认模型'}）做，{who} 让换成你：{why}。"
+                "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
+        kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
+        if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
+    if not kv: return "要写换成什么"
+    update(tid, forced=True, **kv)
+    decide("换模型", task=ref(t), why=f"{who}：{why}；{json.dumps({k: v for k, v in kv.items() if k in ('agent', 'model', 'effort')}, ensure_ascii=False)}"[:300])
+    event(tid, "progress", f"{who} 把它换成 {model_label(load(tid))}：{why}", quiet=True)
+    return ""
+
 def session_cmd(t):
     """任务会话的固定参数：模型、思考档、角色禁用的工具。整个任务不变，续跑和压缩都用同一套，缓存前缀才一致。"""
     cmd = claude_args()

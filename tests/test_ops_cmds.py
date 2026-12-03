@@ -159,6 +159,12 @@ class Cmds(Harness):
         self.say('甲再等等')
         self.assertEqual(self.said().strip(), '好')
 
+    def test_ctrl_changes_task_model(self):
+        a = self.e.task(status='approved', title='甲', model='sonnet'); ra = self.t.ref(self.t.load(a['id']))
+        self.turns([('换了', [(['task', '--do', '换模型', '--task', ra, '--arg', 'opus xhigh', '--why', '活难'], '')])])
+        self.say('甲换个强点的')
+        x = self.t.load(a['id']); self.assertEqual((x['model'], x['effort']), ('opus', 'xhigh'))
+
     def test_stop_and_chained_commands_in_one_bash(self):
         """一次 Bash 里连着跑两条：两条都收。"""
         self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj'], '先停')])])
