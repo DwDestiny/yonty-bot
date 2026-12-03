@@ -8,6 +8,8 @@ import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as AF
 import test_team as TT
+import time
+from test_accept_flow import Inst  # noqa: E402
 
 # 假 Claude：第 n 次调用照 plan.json 的第 n 步跑 tasks.py 命令，再交一条回复
 FAKE = r'''#!/usr/bin/env python3
@@ -224,6 +226,60 @@ class ChatQuiet(TT.Base):
         self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'python3 tasks.py quiet'}}]}})
         self.assertTrue(self.b.box_quiet(os.getpid())[0])
         self.assertEqual(self.b.box_take(tok), ([], True))
+
+
+class HandbackEndTest(unittest.TestCase):
+    """第 12 项：只读角色不跑验证闸门；交回写了“按失败交回”或结论就结束，不留在等回复；等回复不无限挡同一件事的排队。"""
+
+    def setUp(self):
+        from test_accept_flow import FAKE_CLAUDE
+        self.e = Inst(self)
+        (self.e.bin / 'claude').write_text(FAKE_CLAUDE.replace("text = '做完了'", "text = os.environ.get('FAKE_TEXT') or '做完了'"))
+        os.environ['FAKE_MODE'] = 'no-handback'   # 这一组测的是旧写法：从文字里认结论（3.23 起是过渡期的兜底）
+        self.addCleanup(os.environ.__setitem__, 'FAKE_MODE', 'plain')
+        self.addCleanup(os.environ.pop, 'FAKE_TEXT', None)
+
+    def go(self, text, **kw):
+        os.environ['FAKE_TEXT'] = text
+        x = self.e.task(**kw); self.e.t.run(x['id'])
+        return self.e.t.load(x['id']), [e['kind'] for e in self.e.t.events(x['id'])]
+
+    def test_readonly_role_skips_verify(self):
+        x, ev = self.go('看完了，没问题', role='评审', verify='false')
+        self.assertEqual(x['status'], 'done', ev)
+        self.assertIn('只读角色', self.e.t.events(x['id'])[-1]['text'])
+
+    def test_product_with_commits_is_verified(self):
+        from unittest import mock
+        with mock.patch.object(self.e.t, 'committed', lambda t: True):
+            x, ev = self.go('写完了', role='产品', verify='false'); self.assertEqual(x['status'], 'failed', ev)
+            x, ev = self.go('写完了', role='产品', verify='true'); self.assertIn('PASS', self.e.t.events(x['id'])[-1]['text'])
+
+    def test_bump_hands_over_to_next_tier(self):
+        t = self.e.t; x, _ = self.go('做完了', model='sonnet', effort='medium', auto_model=True, verify='true')
+        old = x['session_id']; t.update(x['id'], _force=True, status='running', turn=2, bump='上级看过结果退回 2 次', redone=2, session_started=True)
+        t.inbox_add(x['id'], '项目经理', True, 'REDO-去掉硬边', upper=True); t.run(x['id']); y = t.load(x['id'])
+        self.assertEqual((y['status'], y['model'], y.get('bump'), y['redone']), ('done', 'opus', None, 0)); self.assertNotEqual(y['session_id'], old)
+
+    def test_irreversible_hook_blocks_new_forms(self):
+        e = self.e; a = e.task(); e.t.inbox_add(a['id'], '主人', True, '先别发版')
+        gate = lambda cmd: e.bash('irreversible_gate.py', cmd, FCB_TASK_ID=a['id']).returncode
+        for c in ('git push origin v1.2.3', 'git push --follow-tags origin main', 'gh api repos/o/r/releases -X POST -f tag_name=v1'):
+            self.assertEqual(gate(c), 2, c)
+        self.assertEqual(gate('git push origin bot/x-1'), 0)
+
+    def test_waiting_blocks_queue_only_for_a_while(self):
+        t = self.e.t
+        w = self.e.task(status='waiting'); q = self.e.task(status='approved')
+        self.assertTrue(t.thing_busy(t.load(q['id'])), '刚进等回复：排队的照旧等')
+        t.update(w['id'], _force=True, waiting_since=time.time() - (t.T['wait_block_min'] + 1) * 60)
+        self.assertFalse(t.thing_busy(t.load(q['id'])), '等太久：排队的先跑')
+        self.assertFalse(t.thing_busy(t.load(q['id'])))
+        nudges = [e for e in t.events(w['id']) if e['kind'] == 'question' and '提醒' in e['text']]
+        self.assertEqual(len(nudges), 1, '提醒主控一次，不刷屏')
+        r = self.e.task(status='running')
+        self.assertTrue(t.thing_busy(t.load(q['id'])), '在跑的照旧挡')
+
 
 
 if __name__ == '__main__':

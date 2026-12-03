@@ -38,7 +38,7 @@ python3 -m unittest discover tests
 
 ```bash
 python3 -m unittest tests.test_accept_static
-python3 -m unittest tests.test_yonty_bot.RepoDocsTest
+python3 -m unittest tests.test_repo_docs.RepoDocsTest
 ```
 
 - 测试不连 IM，不调真的 Claude。

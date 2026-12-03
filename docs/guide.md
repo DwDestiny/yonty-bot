@@ -155,7 +155,7 @@
 
 ## 维护
 
-新踩的坑写进“踩过的坑”表；改模板后跑仓库测试 `python3 tests/test_yonty_bot.py`，再用一个临时实例跑 `--cache-check`。
+新踩的坑写进“踩过的坑”表；改模板后跑仓库测试 `python3 -m unittest discover tests`，再用一个临时实例跑 `--cache-check`。
 - 发版：改动行为或模板时升版本号（新功能升次版本，修正升修订号）。版本号只写在根目录 `VERSION`，同步改两份 README 和本文开头的版本行，并在“变更记录”加一条，再打 `v<版本>` 标签、发 GitHub Release。
 
 ## 变更记录

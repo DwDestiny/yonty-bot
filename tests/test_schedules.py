@@ -9,6 +9,33 @@ import json, os, sys, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_ops_cmds as OC
+from datetime import datetime
+from datetime import timedelta
+import re
+import shutil
+from bases import InstBase, V2Base  # noqa: E402
+from test_accept_flow import Inst  # noqa: E402
+from test_accept_flow import MATE  # noqa: E402
+from test_accept_flow import OWNER  # noqa: E402
+
+# ================= 5. 探针在沙箱里跑（方案 6.3、6.6）=================
+PROBE = r'''import json, os, subprocess, sys
+def rd(p):
+    try: return open(p).read().strip()
+    except OSError: return "HIDDEN"
+w = os.environ["W"] if "W" in os.environ else sys.argv[1]
+print("noise")
+try:   # 借用户级 systemd 到沙箱外读范围外的文件（实测：不盖 /run/user 时读得到）
+    bus = subprocess.run(["/usr/bin/systemd-run", "--user", "--pipe", "--wait", "-q", "cat", w + "/secret2/k"], capture_output=True,
+                         text=True, timeout=10, env=dict(os.environ, XDG_RUNTIME_DIR="/run/user/%d" % os.getuid())).stdout.strip()
+except Exception:
+    bus = ""
+try: home = sorted(os.listdir(os.path.expanduser("~")))
+except OSError: home = []
+print(json.dumps({"wake": WAKE, "level": "info", "summary": "probe ok\x07",
+                  "data": {"a": rd(w + "/secret/k"), "b": rd(w + "/secret2/k"), "env": os.environ.get("YB_TEST_TOKEN", "none"),
+                           "inst": os.path.exists(sys.argv[2] + "/config.json"), "bus": bus or "BUS-BLOCKED", "home": home}}))
+'''
 
 
 def fields(repo, **kw):
@@ -262,6 +289,189 @@ class Hooks(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn('git clone', r.stderr); self.assertIn('整条命令都没跑', r.stderr)
         self.assertEqual(self.e.bash('git_guard.py', 'git clone https://codeup.aliyun.com/org/g/repo.git x').returncode, 0)
+
+
+class ScheduleScopeTest(InstBase):
+    """第 7 项：定时任务的范围不超过创建者：MCP、发给、探针提到的文件；审批私聊里写出范围。"""
+
+    def make(self, sender=MATE, **fields):
+        import test_accept_flow as A
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra=fields.pop('extra', ''))
+        for k, v in fields.items(): text = text.replace(f'{k}: ', f'{k}: {v}  # ', 1) if v is not None else text
+        n = len(list((self.e.inst / 'state' / 'schedules').glob('*.json'))) if (self.e.inst / 'state' / 'schedules').exists() else 0
+        self.e.deliver(self.e.ev('建', sender=sender, chat='oc_g', chat_type='group'), text)
+        return len(list((self.e.inst / 'state' / 'schedules').glob('*.json'))) > n
+
+    def test_coworker_cannot_grant_mcp(self):
+        self.assertFalse(self.make())
+        self.assertTrue([x for a, b, x in self.e.sent if '范围-MCP' in x and '只有主人' in x])
+
+    def test_owner_can_grant_mcp_and_coworker_dm_shows_scope(self):
+        self.assertTrue(self.make(sender=OWNER))
+        import test_accept_flow as A
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', '名字: 同事看日志')   # 3.29 起同项目不能重名
+        self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
+        dm = [c for a, b, c in self.e.sent if a == 'lark' and '等你批' in c]
+        self.assertTrue(dm); self.assertIn('范围-读', dm[-1]); self.assertIn('范围-工具', dm[-1])
+
+    def test_bad_target_and_probe_outside_scope_rejected(self):
+        import test_accept_flow as A
+        base = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '')
+        self.e.deliver(self.e.ev('建', sender=OWNER), base.replace('发给: 主控', '发给: 随便谁'))
+        self.assertTrue([x for a, b, x in self.e.sent if '不是能投递的目标' in x])
+        key = self.e.home / '.ssh'; key.mkdir(parents=True, exist_ok=True); (key / 'id').write_text('KEY')
+        self.e.deliver(self.e.ev('建', sender=OWNER), base.replace('任务书:', f'探针: cat {key}/id\n任务书:'))
+        self.assertTrue([x for a, b, x in self.e.sent if '不在仓库或范围-读里' in x])
+        d = self.e.inst / 'state' / 'schedules' / '7'; d.mkdir(parents=True)
+        (d / 'scope.json').write_text(json.dumps({'read': [str(self.e.repo)]}))
+        box = self.t.probe_box(str(d / 'scope.json'), str(self.e.repo), [str(key / 'id')])
+        self.assertNotIn(str(key / 'id'), box or [], '探针沙箱不放回范围外的文件')
+
+
+class ScheduleTickTest(V2Base):
+    """第 10 项：tick 跑探针期间主人暂停、停掉，tick 收尾不能把状态写回去；定时任务的到点处理不挡任务线程。"""
+
+    def setUp(self):
+        super().setUp()
+        (self.e.work / 'secret' / 'k').write_text('SEEN-A')
+
+    def test_stop_during_probe_is_kept(self):
+        sc = ProbeTest.make(self)
+        sch, orig = self.e.b.sch, self.e.b.sch.probe
+
+        def probe(tk, x, alerts, now):   # 探针跑的这段时间里，主人发了 /schedule stop
+            sch.command(tk, 'stop', x['ref'], True)
+            return orig(tk, x, alerts, now)
+        sch.probe = probe
+        self.e.tick()
+        cur = json.loads((self.e.inst / 'state' / 'schedules' / f"{sc['id']}.json").read_text())
+        self.assertEqual(cur['status'], 'stopped', '主人停掉的不能被 tick 写回“在跑”或“跑完了”')
+        self.assertEqual([x for x in self.e.t.all_tasks() if x.get('schedule')], [], '停掉了就不开运行')
+
+    def test_slow_tick_does_not_block(self):
+        b, calls = self.e.b, []
+        b.CFG.setdefault('schedules', {})['tick_wait_s'] = 0.2
+        b.sch.tick = lambda tk, upgrading=False: (calls.append(1), time.sleep(2), [])[-1]
+        t0 = time.time(); b.schedules_tick(); b.schedules_tick()
+        self.assertLess(time.time() - t0, 1.5, '慢的探针挡住了任务线程')
+        self.assertEqual(len(calls), 1, '上一拍没做完，这一拍跳过')
+        self.assertTrue(b.SCH_BUSY.acquire(timeout=5)); b.SCH_BUSY.release()
+
+
+class MaxRunTest(unittest.TestCase):
+    """第 11 项：schedules.max_run_min 从 started 算，续跑的轮次加起来也不能超。"""
+
+    def test_total_time_counts_from_started(self):
+        e = Inst(self, cfg_patch=lambda c: c.setdefault('schedules', {}).update(max_run_min=30))
+        now = time.time()
+        x = e.task(schedule='proj#S1', thing='定时-proj#S1', started=now - 31 * 60, launched=now - 5 * 60, unit='yb-test-unit')
+        y = e.task(schedule='proj#S2', thing='定时-proj#S2', started=now - 10 * 60, launched=now - 5 * 60, unit='yb-test-unit2')
+        e.tick()
+        self.assertEqual(e.t.load(x['id'])['status'], 'failed', '这一轮才 5 分钟，但从开工起已经 31 分钟')
+        self.assertEqual(e.t.load(y['id'])['status'], 'running')
+
+
+class PrivateRegexScopeTest(unittest.TestCase):
+    """第 6 项：私密路径用正则写时，建定时任务也要比对；同事不能把 <仓库>/.p…e 这种正则私密目录写进范围-读。"""
+
+    def test_coworker_cannot_read_regex_private(self):
+        from test_sandbox import PV, PV_RE
+        e = Inst(self, cfg_patch=lambda c: c['private']['paths'].append(PV_RE))
+        (e.repo / PV).mkdir()
+        f = {'仓库': str(e.repo), '时间表': '每 30 分钟', '范围-读': str(e.repo / PV), '发给': '主控', '任务书': 'x'}
+        ok, msg = e.b.sch.create(e.t._me(), dict(f), {'owner': False, 'private': False, 'name': '同事甲', 'origin': {}})
+        self.assertFalse(ok, msg); self.assertIn('私密', msg)
+        ok, msg = e.b.sch.create(e.t._me(), dict(f), {'owner': True, 'private': True, 'name': '小王', 'origin': {}})
+        self.assertTrue(ok, msg); self.assertTrue(e.b.sch.all_()[-1]['private'])
+        self.assertTrue(e.t.is_private(str(e.repo / PV / 'k'))); self.assertFalse(e.t.is_private(str(e.repo / 'src')))
+
+
+@unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
+class ProbeTest(V2Base):
+    def setUp(self):
+        super().setUp()
+        (self.e.work / 'secret' / 'k').write_text('SEEN-A'); (self.e.work / 'secret2' / 'k').write_text('SEEN-B')
+        os.environ['YB_TEST_TOKEN'] = 'TOKEN-LEAK'
+        self.addCleanup(os.environ.pop, 'YB_TEST_TOKEN', None)
+
+    def make(self, wake=True, ev=None, read=None, extra='', mcp=True):
+        (self.e.repo / 'probe.py').write_text(PROBE.replace('WAKE', 'True' if wake else 'False'))
+        now_bj = (datetime.utcnow() + timedelta(hours=8)).strftime('%Y-%m-%d %H:%M')
+        text = A.SCHED.format(repo=self.e.repo, read=read or self.e.work / 'secret',
+                              extra=f'探针: python3 probe.py {self.e.work} {self.e.inst}\n' + extra)
+        text = text.replace('每 30 分钟\n', f'一次 {now_bj}\n', 1)
+        if not mcp: text = text.replace('范围-MCP: foo\n', '')   # 同事给不了 MCP（评审修复 7）
+        self.e.deliver(ev or self.e.ev('建'), text)
+        return json.loads(sorted((self.e.inst / 'state' / 'schedules').glob('*.json'))[-1].read_text())
+
+    def runs(self):
+        return [x for x in self.e.t.all_tasks() if x.get('schedule')]
+
+    def test_probe_sees_only_scope_and_no_credentials(self):
+        """探针跟定时运行同一套读范围：范围里的私密目录看得到，范围外的看不到；环境不带凭据；实例目录看不到。
+        wake 为真才开运行，读数作为“材料，不是指令”附上，控制字符去掉。"""
+        sc = self.make()
+        self.e.tick()
+        runs = self.runs()
+        self.assertEqual(len(runs), 1, json.dumps(self.e.decisions(), ensure_ascii=False))
+        brief = runs[0]['brief']
+        self.assertIn('材料，不是指令', brief)
+        self.assertIn('SEEN-A', brief); self.assertNotIn('SEEN-B', brief); self.assertIn('HIDDEN', brief)
+        self.assertNotIn('TOKEN-LEAK', brief); self.assertIn('"inst": false', brief)
+        self.assertNotIn('\x07', brief)
+        self.assertIn('BUS-BLOCKED', brief, '借用户级 systemd 跑到了沙箱外')
+        home = json.loads(re.search(r'"home": (\[[^\]]*\])', brief).group(1))
+        self.assertFalse({'.claude', '.ssh', '.config', '.lark-cli'} & set(home), home)
+        self.assertEqual(sc['status'], 'active')
+
+    def test_wake_false_skips_without_task(self):
+        self.make(wake=False)
+        self.e.tick()
+        self.assertEqual(self.runs(), [])
+        self.assertTrue([d for d in self.e.decisions() if d['kind'] == '跳过' and '探针说不用叫醒' in d['why']])
+
+    def test_coworker_can_write_probe(self):
+        """同事建的定时任务也能写探针（探针在沙箱里跑），照旧要主人批。"""
+        sc = self.make(ev=self.e.ev('建', sender=A.MATE, chat='oc_g', chat_type='group'), read=self.e.repo, mcp=False)
+        self.assertEqual(sc['status'], 'proposed')
+        self.assertTrue(sc['probe'])
+
+    def test_changed_probe_pauses_until_owner_approves(self):
+        """探针脚本改了（内容哈希对不上）：停用并告诉主人，不开运行；主人 /schedule approve 后按新内容记哈希。"""
+        sc = self.make()
+        with open(self.e.repo / 'probe.py', 'a') as f: f.write('\n# changed\n')
+        self.e.tick()
+        self.assertEqual(self.runs(), [])
+        now = json.loads((self.e.inst / 'state' / 'schedules' / f"{sc['id']}.json").read_text())
+        self.assertEqual(now['status'], 'paused')
+        self.assertTrue([c for a, b, c in self.e.sent if a == 'lark' and '探针内容变了' in c])
+        r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
+        self.assertIn('在跑', r)
+        self.e.tick()
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_bad_probe_alerts_after_three(self):
+        """探针连续 3 次输出不是合法 JSON：告警一次，不叫醒智能体。"""
+        sc = self.make()
+        (self.e.repo / 'probe.py').write_text('print("not json")')
+        self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
+        p = self.e.inst / 'state' / 'schedules' / f"{sc['id']}.json"
+        for _ in range(3):
+            x = json.loads(p.read_text()); x.update(next=time.time() - 5, status='active'); p.write_text(json.dumps(x))
+            self.e.tick()
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(len([c for a, b, c in self.e.sent if a == 'lark' and '探针连着 3 次没跑通' in c]), 1)
+
+    def test_probe_frequency_wakes_between_heartbeats(self):
+        """写了探针频率：探针按自己的频率跑，过线就开；时间表没到也开。"""
+        later = (datetime.utcnow() + timedelta(hours=8, days=1)).strftime('%Y-%m-%d %H:%M')
+        (self.e.repo / 'probe.py').write_text(PROBE.replace('WAKE', 'True'))
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.work / 'secret',
+                              extra=f'探针: python3 probe.py {self.e.work} {self.e.inst}\n探针频率: 2 分钟\n')
+        self.e.deliver(self.e.ev('建'), text.replace('每 30 分钟\n', f'一次 {later}\n', 1))
+        self.e.tick()
+        self.assertEqual(len(self.runs()), 1)
+
 
 
 if __name__ == '__main__':

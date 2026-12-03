@@ -67,11 +67,11 @@
 
 ## 7. 没有 bwrap
 
-- 看到：带读范围的定时任务不跑，按失败交回，不降级（schedules.md）；跑 `tests/test_review_round*_box.py`、`tests/test_agents.py` 一类用例时，一片失败，输出写“本机没有 bwrap”。
+- 看到：带读范围的定时任务不跑，按失败交回，不降级（schedules.md）；跑 `tests/test_sandbox.py`、`tests/test_outbox.py`、`tests/test_agents.py` 一类用例时，一片失败，输出写“本机没有 bwrap”。
 - 为什么：读范围由 bwrap 沙箱落实。
 - 怎么办：`apt install bubblewrap`。Mac 没有 bwrap。
 - 3.30 起 Linux 上没有 bwrap 时，启动和 `/status` 会报缺依赖，`/upgrade` 在跑测试之前就停下、不升，见第 11 节。先装好 bwrap 再发 `/upgrade`。
-- 另：没有 systemd、journalctl 的环境里，`test_yonty_bot` 有 3 条测试会报错（找不到 systemctl、journalctl），不是代码问题；有 systemd 的机器上会不会过，没验证。
+- 另：没有 systemd、journalctl 的环境里，`test_tasks` 有 3 条测试会报错（找不到 systemctl、journalctl），不是代码问题；有 systemd 的机器上会不会过，没验证。
 
 ## 8. 改错 persona 后 rules.md 是空的
 

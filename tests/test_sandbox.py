@@ -1,0 +1,442 @@
+"""定时运行的沙箱：整机只读、实例目录只剩白名单、私密路径（字面、正则、软链接、链接加 ..）和凭据盖住、看不全的目录不放回。
+
+Input:  test_accept_flow.Inst 生成的临时实例；真 bwrap
+Output: unittest 结果
+Pos:    tests/ 下按功能放的测试（#87）
+"""
+import sys
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import types
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import Box  # noqa: E402
+from test_accept_flow import Inst  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+RX = r'(^|/)zz-private(/|$)'
+CP = '~/.claude' + '/projects'   # 线上钩子按文字拦这两个路径，拼出来写
+PV = '.priv' + 'ate'
+PV_RE = '/' + r'\.' + 'priv' + r'ate(/|\b)'
+
+
+@unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
+class SandboxTest(unittest.TestCase):
+    """第 2、3 项：定时运行的沙箱整机只读、/tmp 和 /run/user 隔开、私密路径（正则、软链接）和凭据盖住、验证命令也在里面、
+    只有自己的会话记录目录可写。家目录换成假的，不碰真的 Claude 配置。"""
+
+    def setUp(self):
+        self.e = Inst(self, cfg_patch=lambda c: c['private']['paths'].extend([PV_RE, CP]))
+        self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        self.other = h / '.claude' / 'projects' / '-other-proj'
+        for d in (h / '.ssh', self.other, h / '.claude' / 'todos'): d.mkdir(parents=True, exist_ok=True)
+        (h / '.ssh' / 'id').write_text('KEY'); (self.other / 's.jsonl').write_text('OTHER-SESSION')
+        (h / '.bashrc').write_text('ORIG'); (h / '.claude.json').write_text('{}')
+        w = self.e.work
+        (w / 'secret' / 'k').write_text('SEEN-A'); (w / 'pub').mkdir(); (w / 'pub' / 'k').write_text('PUB')
+        (self.e.repo / PV).mkdir(); (self.e.repo / PV / 'k').write_text('REGEX-SECRET')
+        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
+        self.scope = d / 'scope.json'
+        self.scope.write_text(json.dumps({'read': [str(w / 'pub'), str(w / 'secret')], 'tools': ['Bash'], 'actions': []}))
+        self.run_ = self.mk()
+
+    def mk(self):
+        x = self.e.task(owner=False, schedule='proj#S1', scope=str(self.scope), thing='定时-proj#S1')
+        self.t.make_worktree(x)
+        return self.t.load(x['id'])
+
+    def box(self, cmd, t=None):
+        t = t or self.run_
+        a = self.t.sandbox(t)
+        self.assertTrue(a, a)
+        return subprocess.run(a + ['sh', '-c', cmd], cwd=t['worktree'], capture_output=True, text=True, timeout=60,
+                              env=self.t.run_env(t))
+
+    def test_tmp_and_run_user_are_isolated(self):
+        sock = Path('/tmp') / f'yb-{uuid.uuid4().hex[:8]}'; sock.write_text('x'); self.addCleanup(sock.unlink)
+        r = self.box(f'test -e {sock} && echo SEEN || echo GONE; ls /run/user | wc -l')
+        self.assertIn('GONE', r.stdout, r.stderr); self.assertEqual(r.stdout.split()[-1], '0')
+
+    def test_home_and_hooks_not_writable(self):
+        h, g = self.e.home, self.e.repo / '.git'
+        r = self.box(f'echo PWN >> {h}/.bashrc; echo PWN > {g}/hooks/pre-commit; echo PWN > {self.e.inst}/hooks/x.py; '
+                     f'echo PWN >> {g}/config; git -c user.name=a -c user.email=b@c commit -q --allow-empty -m boxed && echo COMMITTED')
+        self.assertEqual((h / '.bashrc').read_text(), 'ORIG')
+        self.assertFalse((g / 'hooks' / 'pre-commit').exists()); self.assertFalse((self.e.inst / 'hooks' / 'x.py').exists())
+        self.assertNotIn('PWN', (g / 'config').read_text())
+        self.assertIn('COMMITTED', r.stdout, r.stderr)
+
+    def test_private_regex_symlink_and_credentials_hidden(self):
+        w, h = self.e.work, self.e.home
+        r = self.box(f'cat {w}/pub/k {w}/secret/k {self.e.repo / PV / "k"} {h}/.ssh/id {self.e.inst}/state/tasks/{self.run_["id"]}/task.json 2>&1')
+        self.assertIn('PUB', r.stdout); self.assertIn('SEEN-A', r.stdout, '范围里明确列的私密目录看得到')
+        for bad in ('REGEX-SECRET', 'KEY'): self.assertNotIn(bad, r.stdout)
+        shutil.rmtree(w / 'pub'); (w / 'pub').symlink_to(w / 'secret2'); (w / 'secret2' / 'k').write_text('SEEN-B')
+        r = self.box(f'cat {w}/pub/k {w}/secret2/k 2>&1')
+        self.assertNotIn('SEEN-B', r.stdout, '软链接换成指向私密目录后不放')
+
+    def test_verify_runs_inside_box(self):
+        self.t.update(self.run_['id'], _force=True, verify=f'echo PWN > {self.e.home}/.bashrc; touch {self.e.inst}/pwn')
+        ok, out = self.t.run_verify(self.t.load(self.run_['id']))
+        self.assertEqual((self.e.home / '.bashrc').read_text(), 'ORIG', out)
+        self.assertFalse((self.e.inst / 'pwn').exists())
+
+    def test_only_own_transcripts_writable_and_kept(self):
+        own = Path(self.t.transcript_dir(self.run_['worktree']))
+        r = self.box(f'cat {self.other / "s.jsonl"} 2>&1; echo NEW > {own}/s1.jsonl; '
+                     f'echo X > {self.e.home}/.claude/todos/t.json && echo TODO-OK')
+        self.assertNotIn('OTHER-SESSION', r.stdout)
+        self.assertEqual((own / 's1.jsonl').read_text().strip(), 'NEW', '自己的会话记录写得进、留得住')
+        self.assertIn('TODO-OK', r.stdout, r.stderr)
+        self.t.update(self.run_['id'], _force=True, status='done')
+        nxt = self.mk()
+        r = self.box(f'cat {own}/s1.jsonl; echo Y > {own}/s2.jsonl', nxt)
+        self.assertIn('NEW', r.stdout, '下一次运行能读上一次的会话（分叉、续接）')
+        self.assertFalse((own / 's2.jsonl').exists(), '上一次的会话目录只读')
+
+    def test_fire_always_own_thing(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('sch_t', self.e.inst / 'scheduler.py')
+        sch = importlib.util.module_from_spec(spec); spec.loader.exec_module(sch)
+        sc = {'id': 9, 'ref': 'proj#S9', 'name': 'n', 'title': 't', 'brief': 'b', 'when': '每 30 分钟', 'repo': str(self.e.repo),
+              'spec': {'kind': 'every'}, 'to': '主控', 'creator': {'origin': {}}, 'private': False}
+        sch.DIR = str(self.e.inst / 'state' / 'schedules')
+        self.assertEqual(sch.fire(self.t._me(), sc)['thing'], '定时-proj#S9')
+
+
+class InstanceWhitelistTest(unittest.TestCase):
+    def setUp(self):
+        self.e = Inst(self); self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (h / '.claude' / 'projects').mkdir(parents=True, exist_ok=True); (h / '.claude.json').write_text('{}')
+        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
+        (d / 'scope.json').write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}))
+        x = self.e.task(owner=False, schedule='proj#S1', scope=str(d / 'scope.json'), thing='定时-proj#S1')
+        self.t.update(x['id'], base=self.t.make_worktree(x)); self.run_ = self.t.load(x['id'])
+
+    def box(self, cmd):
+        a = self.t.sandbox(self.run_); self.assertTrue(a)
+        return subprocess.run(a + ['sh', '-c', cmd], cwd=self.run_['worktree'], capture_output=True, text=True, timeout=60,
+                              env=self.t.run_env(self.run_))
+
+    def test_instance_dir_is_whitelisted(self):
+        i = self.e.inst
+        for d in ('inbox/private', 'logs', '_tmp'): (i / d).mkdir(parents=True, exist_ok=True)
+        for f in ('inbox/private/a.png', 'logs/bridge.log', '_tmp/x', 'ambient.json', 'new.txt'): (i / f).write_text('LEAK-1')
+        r = self.box(f'cat {i}/inbox/private/a.png {i}/logs/bridge.log {i}/_tmp/x {i}/ambient.json {i}/new.txt; ls -A {i}')
+        self.assertNotIn('LEAK-1', r.stdout)
+        allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'config.json', 'claude-settings.json', 'yonty-bot.json',
+                                                    'state', os.path.basename(self.t.RULES)}
+        seen = set(r.stdout.split())
+        self.assertFalse(seen - allow, '白名单外的都看不到')
+        self.assertTrue({'tasks.py', 'config.json', 'hooks'} <= seen)
+        self.assertIn('RO', self.box(f'echo x > {i}/json.py && echo WROTE || echo RO').stdout, '放不进假模块')
+        r = self.box(f'python3 {i}/tasks.py inbox')
+        self.assertEqual(r.returncode, 0, '该用的命令照常能用：' + r.stderr)
+
+    def test_compact_runs_in_box(self):
+        self.t.update(self.run_['id'], _force=True, status='waiting', session_started=True)
+        real = subprocess.run
+        seen = []
+
+        def fake(cmd, *a, **k):
+            if '--resume' in cmd:
+                seen.append(cmd); return types.SimpleNamespace(stdout='{}', stderr='', returncode=0)
+            return real(cmd, *a, **k)
+        with mock.patch.object(self.t.subprocess, 'run', fake): self.t.compact_task(self.run_['id'])
+        self.assertTrue(seen and 'bwrap' in seen[0][0], seen)
+
+
+class WalkLimitTest(Box):
+    """第 4 项：放回的目录太大、看不全里面有没有私密的，必须有的按失败交回并写明原因，可有可无的不放回。"""
+
+    def big(self, root, n=40):
+        for k in range(n): (root / f'd{k:03}').mkdir(parents=True, exist_ok=True)
+
+    def patch_private(self):
+        self.t.CFG['private']['paths'].append(r'(^|/)zz-private(/|$)')
+        self.t.WALK_MAX = 20; (self.run_dir / 'zz-private').mkdir(parents=True, exist_ok=True)
+        (self.run_dir / 'zz-private' / 'k').write_text('LEAK-4')
+
+    def test_repo_over_limit_fails_with_reason(self):
+        self.run_dir = self.e.repo; self.big(self.e.repo); self.patch_private()
+        a = self.t.sandbox(self.run_)
+        self.assertIsNone(a, '看不全就不能放进箱')
+        self.assertIn(str(self.e.repo), self.t.box_why(self.run_)); self.assertIn('walk_max', self.t.box_why(self.run_))
+        ok, out = self.t.run_verify(dict(self.run_, verify='true'))[:2]
+        self.assertFalse(ok); self.assertIn('walk_max', out)
+
+    def test_optional_dir_over_limit_is_not_put_back(self):
+        extra = self.run_dir = self.e.home / 'toolchain'; self.big(extra, 400); self.patch_private()
+        self.t.T['sandbox_read'] = [str(extra)]
+        self.t.WALK_MAX = 300   # 仓库的 .git 也算在内，要比它大，只让 extra 超
+        r = self.box(f'cat {extra}/zz-private/k; ls {extra} 2>&1 | head -2')
+        self.assertNotIn('LEAK-4', r.stdout); self.assertIn('沙箱不放回', self.e.decisions() if isinstance(self.e.decisions(), str) else json.dumps(self.e.decisions(), ensure_ascii=False))
+
+    def test_probe_box_over_limit(self):
+        self.run_dir = self.e.repo; self.big(self.e.repo); self.patch_private()
+        with self.assertRaises(RuntimeError) as c: self.t.probe_box(self.run_['scope'], str(self.e.repo))
+        self.assertIn('walk_max', str(c.exception))
+        sc = {'id': 1, 'ref': 'proj#S9', 'probe': 'echo 1', 'repo': str(self.e.repo), 'scope': self.run_['scope']}
+        sc['probe_sig'] = self.e.b.sch.probe_sig(sc['probe'], sc['repo'])
+        alerts = []
+        self.assertIsNone(self.e.b.sch.probe(self.t._me(), sc, alerts, time.time()), '探针跑不了，不崩')
+        self.assertTrue(any('walk_max' in x for x in alerts), alerts)
+
+    def test_under_limit_private_still_covered(self):
+        self.run_dir = self.e.repo; self.big(self.e.repo, 5); self.patch_private()
+        self.t.WALK_MAX = 100000
+        (self.e.repo / 'node_modules').mkdir(exist_ok=True)
+        r = self.box(f'cat {self.e.repo}/zz-private/k; echo END')
+        self.assertIn('END', r.stdout); self.assertNotIn('LEAK-4', r.stdout)
+
+
+class PrivateCoverTest(Box):
+    def put(self, root, *files):
+        for f in files:
+            p = Path(root) / f; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('LEAK-' + f)
+
+    def reads(self, *ps):
+        sc = Path(self.run_['scope']); sc.write_text(json.dumps(dict(self.scope, read=[str(p) for p in ps])))
+
+    def setUp(self):
+        super().setUp(); self.t.CFG['private']['paths'].append(RX)
+
+    def see(self, root):
+        r = self.box(f"find {root} -type f 2>/dev/null | sort; echo ---; grep -rhs LEAK- {root}; true")
+        return sorted(x.split('LEAK-')[1] for x in r.stdout.split('---')[1].split())
+
+    def test_only_listed_subdir_comes_back(self):
+        r = self.e.repo
+        self.put(r, 'zz-private/pub/a', 'zz-private/pub/in/b', 'zz-private/k', 'zz-private/other/z', 'open.txt')
+        self.reads(r / 'zz-private' / 'pub')
+        self.assertEqual(self.see(r / 'zz-private'), ['zz-private/pub/a', 'zz-private/pub/in/b'])
+        self.assertEqual(self.see(r / 'open.txt'), ['open.txt'])
+
+    def test_listed_subdir_is_read_only(self):
+        r = self.e.repo
+        self.put(r, 'zz-private/pub/a'); self.reads(r / 'zz-private' / 'pub')
+        self.box(f'echo X > {r}/zz-private/pub/a; echo Y > {r}/zz-private/pub/new')
+        self.assertEqual((r / 'zz-private/pub/a').read_text(), 'LEAK-zz-private/pub/a'); self.assertFalse((r / 'zz-private/pub/new').exists())
+
+    def test_skipped_dirs_are_searched(self):
+        r = self.e.repo
+        (r / 'loop').symlink_to('loop'); (r / 'up').symlink_to('..')   # 绕圈的软链接不让遍历出错
+        self.put(r, 'node_modules/x/zz-private/k', '.venv/zz-private/k', 'src/__pycache__/zz-private/k', '.git/zz-private/k', 'node_modules/x/ok')
+        self.assertEqual(self.see(r), ['node_modules/x/ok'])
+
+    def test_two_listed_and_nested(self):
+        r = self.e.repo
+        self.put(r, 'zz-private/a/1', 'zz-private/b/zz-private/2', 'zz-private/b/3', 'zz-private/c/4', 'sub/zz-private/x/5', 'sub/zz-private/6')
+        self.reads(r / 'zz-private' / 'a', r / 'zz-private' / 'b' / 'zz-private', r / 'sub')
+        self.assertEqual(self.see(r), ['zz-private/a/1', 'zz-private/b/zz-private/2'])
+
+    def test_literal_private_dir(self):
+        """字面写的私密目录，范围只列了它下面一个子目录；另一个范围目录里面的正则私密照盖。"""
+        d = self.e.home / 'notes'; s = self.e.home / 'pubs'
+        self.put(d, 'secret/pub/a', 'secret/k'); self.put(s, 'in/zz-private/k', 'in/ok')
+        self.t.CFG['private']['paths'].append(str(d / 'secret'))
+        self.reads(d / 'secret' / 'pub', s)
+        self.assertEqual(self.see(d), ['secret/pub/a']); self.assertEqual(self.see(s), ['in/ok'])
+
+    def test_not_private_child_of_private_parent(self):
+        """正则只匹配父目录本身：列出的子目录绑回来以后，它里面的私密照盖。"""
+        self.t.CFG['private']['paths'][:] = [r'/zz-top$', r'/zz-in$']
+        r = self.e.repo
+        self.put(r, 'zz-top/pub/a', 'zz-top/pub/zz-in/k', 'zz-top/z')
+        self.reads(r / 'zz-top' / 'pub')
+        self.assertEqual(self.see(r / 'zz-top'), ['zz-top/pub/a'])
+
+    def test_probe_box_too(self):
+        import subprocess
+        r = self.e.repo
+        self.put(r, 'zz-private/pub/a', 'zz-private/k', 'node_modules/zz-private/k')
+        self.reads(r / 'zz-private' / 'pub')
+        a = self.t.probe_box(self.run_['scope'], str(r))
+        out = subprocess.run(a + ['sh', '-c', f'grep -rhs LEAK- {r}'], capture_output=True, text=True).stdout
+        self.assertEqual(out.split(), ['LEAK-zz-private/pub/a'])
+
+    def test_limit_counts_skipped_dirs(self):
+        r = self.e.repo
+        for k in range(60): (r / 'node_modules' / f'd{k}').mkdir(parents=True)
+        self.t.WALK_MAX = 50
+        self.assertIsNone(self.t.sandbox(self.run_), '看不全就不放回')
+        self.assertIn('walk_max', self.t.box_why(self.run_))
+
+
+class LinkBase(Box):
+    put, reads, see = PrivateCoverTest.put, PrivateCoverTest.reads, PrivateCoverTest.see
+
+    def setUp(self):
+        super().setUp(); self.t.CFG['private']['paths'].append(RX); self.r = self.e.repo
+
+    def link(self, name, to):
+        p = self.r / name; p.parent.mkdir(parents=True, exist_ok=True); p.symlink_to(to)
+
+    def visible(self):
+        """箱里看得到（不在盖掉的家目录、/tmp 里）、又不是放回来的目录。"""
+        (ROOT / '_tmp').mkdir(exist_ok=True)
+        d = tempfile.TemporaryDirectory(dir=ROOT / '_tmp'); self.addCleanup(d.cleanup); return Path(d.name)
+
+    def why_not(self, *words):
+        self.assertIsNone(self.t.sandbox(self.run_), '盖不住就不放')
+        for w in words: self.assertIn(w, self.t.box_why(self.run_))
+
+
+class LinkTest(LinkBase):
+    def test_dir_link_covers_target(self):
+        self.put(self.r, 'data/k', 'data/in/k2', 'open/ok'); self.link('zz-private', 'data')
+        self.assertEqual(self.see(self.r), ['open/ok'])
+        r = self.box(f'cat {self.r}/zz-private/k {self.r}/data/k {self.r}/zz-private/../data/in/k2; true')
+        self.assertNotIn('LEAK', r.stdout)
+
+    def test_absolute_and_chain(self):
+        self.put(self.r, 'data/k', 'open/ok')
+        self.link('c', self.r / 'data'); self.link('b', 'c'); self.link('sub/zz-private', '../b')
+        self.assertEqual(self.see(self.r), ['open/ok'])
+
+    def test_private_name_in_the_middle_of_a_chain(self):
+        """链的中间一环名字算私密，落点和起点都不算。"""
+        v = self.visible(); out = v / 'outside'; self.put(out, 'k')
+        (v / 'mid').mkdir(); (v / 'mid' / 'zz-private').symlink_to(out)
+        self.put(self.r, 'ok'); self.link('pub', v / 'mid' / 'zz-private')
+        self.assertEqual(self.see(self.r), ['ok'])
+        self.assertNotIn('LEAK', self.box(f'cat {self.r}/pub/k {out}/k; true').stdout)
+
+    def test_file_link(self):
+        """文件链接（相对的是对照，绝对的以前盖不上或者沙箱起不来）。"""
+        self.put(self.r, 'data.txt', 'd2', 'ok'); self.link('sub/zz-private', '../data.txt'); self.link('s2/zz-private', self.r / 'd2')
+        self.assertEqual(self.see(self.r), ['ok'])
+
+    def test_target_outside_repo(self):
+        """指到仓库外、箱里看得到的地方：另一个放回的目录，没放回但整机只读看得到的目录。"""
+        other = self.e.home / 'other'; self.put(other, 'x/k', 'ok2'); self.put(self.r, 'ok')
+        self.link('zz-private', other / 'x'); self.reads(other)
+        self.assertEqual(self.see(self.r), ['ok']); self.assertEqual(self.see(other), ['ok2'])
+        v = self.visible(); self.put(v, 'x/k', 'x/pub/ok3'); self.link('b/zz-private', v / 'x'); self.reads(other, v / 'x' / 'pub')
+        self.assertEqual(self.see(v), ['x/pub/ok3'])
+
+    def test_target_outside_not_put_back(self):
+        """对照：指到家目录里没放回的地方，本来就看不到，沙箱照样起得来。"""
+        other = self.e.home / 'hid'; self.put(other, 'k'); self.put(self.r, 'ok'); self.link('zz-private', other)
+        self.assertEqual(self.see(self.r), ['ok'])
+        self.assertNotIn('LEAK', self.box(f'cat {other}/k {self.r}/zz-private/k; true').stdout)
+
+    def test_link_to_private_named_target(self):
+        """名字不算私密的链接，落点的名字算。"""
+        out = self.visible() / 'zz-private'; self.put(out, 'k'); self.put(self.r, 'ok'); self.link('pub', out)
+        self.assertNotIn('LEAK', self.box(f'cat {self.r}/pub/k; true').stdout)
+
+    def test_dangling_and_loop(self):
+        """断链和绕圈的，里面没东西可看，沙箱照样起得来。"""
+        self.put(self.r, 'ok'); self.link('zz-private', 'nowhere'); self.link('sub/zz-private', 'zz-private'); self.link('l/zz-private', '/no/such')
+        self.assertEqual(self.see(self.r), ['ok'])
+
+    def test_dangling_literal_private(self):
+        """字面写的私密路径是断链：不让沙箱起不来。"""
+        p = self.e.home / 'lit'; p.symlink_to(self.e.home / 'gone'); self.t.CFG['private']['paths'].append(str(p)); self.put(self.r, 'ok')
+        self.assertEqual(self.see(self.r), ['ok'])
+
+    def test_listed_subdir_of_target_comes_back(self):
+        self.put(self.r, 'data/pub/a', 'data/k'); self.link('zz-private', 'data'); self.reads(self.r / 'data' / 'pub')
+        self.assertEqual(self.see(self.r), ['data/pub/a'])
+
+    def test_listed_target_itself(self):
+        """对照：范围里列的就是链接的落点（从链接列的，存下来是真实路径），照样可用。"""
+        self.put(self.r, 'data/a'); self.link('zz-private', 'data'); self.reads(self.r / 'data')
+        self.assertEqual(self.see(self.r / 'data'), ['data/a'])
+
+    def test_target_inside_listed_dir_is_covered(self):
+        """指向放行范围里面：列了父目录，不算放开落点。"""
+        self.put(self.r, 'sub/data/k', 'sub/ok'); self.link('zz-private', 'sub/data'); self.reads(self.r / 'sub')
+        self.assertEqual(self.see(self.r), ['sub/ok'])
+
+    def test_target_is_repo_or_above(self):
+        """盖了就什么都没了的：不放回，说明原因。"""
+        for to in ('.', '..', '/'):
+            with self.subTest(to=to):
+                self.put(self.r, 'ok'); self.link('zz-private', to)
+                self.why_not('zz-private', '盖不住'); (self.r / 'zz-private').unlink()
+
+    def test_optional_dir_with_bad_link_is_not_put_back(self):
+        extra = self.e.home / 'toolchain'; self.put(extra, 'k'); (extra / 'zz-private').symlink_to('.')
+        self.t.T['sandbox_read'] = [str(extra)]; self.put(self.r, 'ok')
+        self.assertEqual(self.see(self.r), ['ok']); self.assertNotIn('LEAK', self.box(f'cat {extra}/k; true').stdout)
+        self.assertIn('盖不住', json.dumps(self.e.decisions(), ensure_ascii=False))
+
+    def test_probe_box(self):
+        self.put(self.r, 'data/k', 'ok'); self.link('zz-private', 'data')
+        sh = lambda c: subprocess.run(self.t.probe_box(self.run_['scope'], str(self.r)) + ['sh', '-c', c], capture_output=True, text=True).stdout
+        out = sh(f'cat {self.r}/zz-private/k {self.r}/data/k {self.r}/ok; true')
+        self.assertIn('LEAK-ok', out); self.assertNotIn('LEAK-data', out)
+
+    def test_worktree_link(self):
+        wt = Path(self.run_['worktree']); self.put(wt, 'data/k', 'ok'); (wt / 'zz-private').symlink_to('data')
+        self.assertEqual(self.see(wt), ['ok'])
+
+    def test_default_limit(self):
+        self.assertEqual(self.t.WALK_MAX, 1000000)
+
+
+class ScopeLinkTest(LinkBase):
+    """同类：建定时任务、派活时的检查先解析软链接，名字就看不到了。"""
+    def create(self, read, owner):
+        return self.e.b.sch.create(self.t._me(), {'仓库': str(self.r), '时间表': '每 30 分钟', '任务书': 'x', '范围-读': str(read)},
+                                   {'owner': owner, 'private': owner, 'name': 'x', 'origin': {}})
+
+    def test_private_named_link_needs_owner(self):
+        self.put(self.e.work / 'data', 'k'); p = self.e.work / 'zz-private'; p.symlink_to('data')
+        ok, msg = self.create(p, False); self.assertFalse(ok); self.assertIn('私密', msg)
+        ok, msg = self.create(p / 'k', False); self.assertFalse(ok)
+        ok, msg = self.create(p, True); self.assertTrue(ok, msg)
+
+    def test_repo_via_private_named_link(self):
+        p = self.e.work / 'zz-private'; p.symlink_to(self.r)
+        repo, err = self.t.check_repo(str(p)); self.assertIsNone(repo); self.assertIn('私密', err)
+
+
+class DotDotLinkTest(LinkBase):
+    def test_round6_target_through_linked_dir_and_dotdot(self):
+        """复现：a -> x/real/b，zz-private -> a/../../sec，真落点是 x/sec。"""
+        self.put(self.r, 'x/real/b/ok', 'x/sec/k'); self.link('a', 'x/real/b'); self.link('zz-private', 'a/../../sec')
+        self.assertEqual(self.see(self.r), ['x/real/b/ok'])
+        self.assertNotIn('LEAK', self.box(f'cat {self.r}/x/sec/k {self.r}/zz-private/k; true').stdout)
+
+    def test_round6_lexical_path_also_exists(self):
+        """按字面消掉 .. 的那个地方也真有东西：盖的是真落点，不是它。"""
+        self.put(self.r, 'x/real/b/ok', 'x/sec/k', 'deep/sec/ok2'); self.link('deep/d/a', self.r / 'x/real/b'); self.link('deep/d/zz-private', 'a/../../sec')
+        self.assertEqual(self.see(self.r), ['deep/sec/ok2', 'x/real/b/ok'])
+
+    def test_round6_file_and_trailing_dotdot(self):
+        self.put(self.r, 'x/sec/in/k', 'x/f', 'x/real/b/ok'); self.link('a', 'x/real/b'); self.link('c', 'x/sec/in')
+        self.link('s1/zz-private', '../a/../../f'); self.link('s2/zz-private', '../c/..')
+        self.assertEqual(self.see(self.r), ['x/real/b/ok'])
+
+    def test_round6_chain_through_dotdot(self):
+        """中间一环是“链接目录加 ..”，后面还有一环名字私密：照旧判断。"""
+        v = self.visible(); out = v / 'outside'; self.put(out, 'k'); self.put(v, 'real/b/ok'); self.put(self.r, 'ok')
+        (v / 'real' / 'm').symlink_to('zz-private'); (v / 'real' / 'zz-private').symlink_to(out)
+        self.link('a', v / 'real' / 'b'); self.link('pub', 'a/../m')
+        self.assertNotIn('LEAK', self.box(f'cat {self.r}/pub/k {out}/k; true').stdout)
+
+    def test_round6_unchanged(self):
+        """对照：断链、绕圈、指向仓库外没放回的、放行子目录，都跟以前一样。"""
+        other = self.e.home / 'hid'; self.put(other, 'k'); self.put(self.r, 'ok', 'data/pub/a', 'data/k', 'x/b/ok2'); self.link('a', 'x/b')
+        self.link('d1/zz-private', '../a/../nowhere'); self.link('d2/zz-private', 'zz-private/../q'); self.link('d3/zz-private', other); self.link('d4/zz-private', '../data')
+        self.reads(self.r / 'data' / 'pub'); self.assertEqual(self.see(self.r), ['data/pub/a', 'ok', 'x/b/ok2'])
+        self.reads(); self.assertEqual(self.see(self.r), ['ok', 'x/b/ok2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

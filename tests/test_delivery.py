@@ -1,0 +1,274 @@
+"""投递：会话那一轮处理完才算已送、失败退回重送、限频和合并、跳数上限、投递轮的身份。
+
+Input:  test_accept_flow.Inst 生成的临时实例
+Output: unittest 结果
+Pos:    tests/ 下按功能放的测试（#87）
+"""
+import sys
+import os
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import V2Base, pm_or_ctrl  # noqa: E402
+from test_accept_flow import Inst  # noqa: E402
+
+
+class DeliveryPersistTest(unittest.TestCase):
+    """第 9 项：发给主控、项目经理的投递，会话那一轮处理完才标“已送”；交给会话后服务重启，下一拍重新送。"""
+
+    def test_restart_before_turn_redelivers(self):
+        e = Inst(self); t = e.task()
+        r = e.cli('send', '--to', '主控', '--kind', '留言', '--text', 'PERSIST-重启前的投递', FCB_TASK_ID=t['id'], FCB_OWNER=1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tk, dl = e.t._me(), e.t.dl
+        e.b.enqueue = lambda key, ev: None   # 交给会话的内存队列后进程就没了
+        e.b.delivery_tick()
+        rec = [x for x in dl.load(tk) if 'PERSIST' in x['text']][0]
+        self.assertEqual(rec['status'], 'handing', '没处理完不能标已送')
+        e.start()   # 服务重启：内存里的队列和在途记录都没了
+        st = dl.limits(tk); st['merge'] = {}; dl.limits_save(tk, st)   # 去掉合并等待，直接看下一拍
+        e.b.delivery_tick(); e.drain()
+        self.assertTrue([k for k, ev in e.enq if 'PERSIST' in ev], '重启后重新交给会话')
+        self.assertEqual(dl.find(tk, rec['id'])['status'], 'sent')
+
+
+class DeliveryRetryTest(unittest.TestCase):
+    """第 7、8 项：Claude 那一轮失败（没结果、is_error 带报错文字）时投递退回重送，最多 3 次；重送不重复派活。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.tk, self.dl = self.e.t._me(), self.e.t.dl
+
+    def send(self, tag, kind='留言'):
+        t = self.e.task()
+        self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主控', kind, tag)
+        return [x for x in self.dl.load(self.tk) if x['text'] == tag][0], t
+
+    def tickd(self):
+        st = self.dl.limits(self.tk); st['merge'] = {}; self.dl.limits_save(self.tk, st)
+        self.e.b.delivery_tick(); self.e.drain()
+
+    def test_failed_turn_goes_back_to_new(self):
+        for shape in ('none', '529'):
+            def stream(cmd, prompt, env, on_extra=None, shape=shape):
+                if shape == 'none': return None, '', 1, 'boom'
+                return {'is_error': True, 'result': 'API Error: 529 Overloaded', 'session_id': 's', 'usage': {}}, 'API Error: 529', 0, ''
+            self.e.b.stream_claude = stream
+            rec, _ = self.send(f'FAIL-{shape}')
+            self.tickd()
+            r = self.dl.find(self.tk, rec['id'])
+            self.assertEqual((r['status'], r.get('retried')), ('new', 1), shape)
+            self.assertFalse([x for x in self.e.sent if '529' in x[2]], '报错文字不能当回复发出去')
+            for _ in range(3): self.tickd()
+            r = self.dl.find(self.tk, rec['id'])
+            self.assertEqual((r['status'], r.get('retried')), ('dropped', 4), shape)
+
+    def test_redelivery_does_not_dispatch_twice(self):
+        e = self.e
+        e.respond = lambda p, env, cmd: f"派一个。\n\n[派活]\n仓库: {e.repo}\n标题: IDEM-修个东西\n任务书:\n做 X\n"
+        self.send('IDEM-问题', kind='问题')
+        orig = e.b.task_say
+        def crash(*a, **k): raise RuntimeError('派活之后、标已送之前出错')
+        e.b.task_say = crash
+        self.tickd()
+        self.assertEqual(len([x for x in e.t.all_tasks() if x['title'] == 'IDEM-修个东西']), 1)
+        e.b.task_say = orig
+        self.tickd()
+        self.assertEqual(len([x for x in e.t.all_tasks() if x['title'] == 'IDEM-修个东西']), 1, '重送的那一轮不再派一次')
+        self.assertIn('不重复派', e.out())
+
+
+# ================= 2. 防刷屏真的生效（方案 7.5）=================
+class RateLimitTest(V2Base):
+    def send(self, t, to, kind, text):
+        r = self.e.cli('send', '--to', to, '--kind', kind, '--text', text, FCB_TASK_ID=t['id'])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def posts(self, marker):
+        return [c for a, b, c in self.e.sent if marker in c]
+
+    def test_progress_gap_holds_latest_and_caps(self):
+        """进展两条之间至少 10 分钟：没到时间的留最新一条到点再发、旧的只进记录；一个任务最多 5 条。"""
+        t = self.task(chat='oc_g', chat_type='group')
+        for x in ('PG-1', 'PG-2', 'PG-3'): self.e.t.event(t['id'], 'progress', x)
+        self.e.tick()
+        self.assertEqual(len(self.posts('PG-1')), 1)
+        self.assertFalse(self.posts('PG-2')); self.assertFalse(self.posts('PG-3'))
+        st = self.e.t.dl.limits(self.tk)
+        st['progress'][f"task:{t['id']}"]['last'] -= 700
+        self.e.t.dl.limits_save(self.tk, st)
+        self.e.tick()
+        self.assertEqual(len(self.posts('PG-3')), 1); self.assertFalse(self.posts('PG-2'))
+        self.assertIn('进展合并', self.kinds())
+        st = self.e.t.dl.limits(self.tk)
+        st['progress'][f"task:{t['id']}"].update(n=5, last=0)
+        self.e.t.dl.limits_save(self.tk, st)
+        self.e.t.event(t['id'], 'progress', 'PG-6')
+        self.e.tick()
+        self.assertFalse(self.posts('PG-6'))
+        self.assertTrue([d for d in self.e.decisions() if d['kind'] == '进展限频' and '5 条' in d.get('why', '')])
+
+    def test_owner_dm_cap_digest_and_queue(self):
+        """落到主人私聊的每 10 分钟最多 4 条：超出的不用回复的进摘要、过了时间合成一条发；要回复的接着排队。"""
+        ts = [self.task(title=f't{i}') for i in range(6)]
+        for i, t in enumerate(ts[:5]): self.send(t, '派活人', '节点', f'NODE-{i}')
+        self.e.tick()
+        self.assertEqual(sum(len(self.posts(f'NODE-{i}')) for i in range(5)), 4)
+        self.assertEqual([r['status'] for r in self.recs()].count('digest'), 1)
+        self.send(ts[5], '主人', '授权', 'AUTH-排着')
+        self.e.tick()
+        self.assertFalse(self.posts('AUTH-排着'))
+        self.assertIn('限额排队', self.kinds())
+        self.limits(owner=[time.time() - 700] * 4)
+        self.e.tick()
+        dig = [c for a, b, c in self.e.sent if a == 'lark' and '攒了 1 条' in c]
+        self.assertEqual(len(dig), 1)
+        self.assertEqual(len(self.posts('AUTH-排着')), 1)
+
+    def test_same_sender_same_target_merged_into_one_turn(self):
+        """同一发送方发给同一目标的，离上次送不到 2 分钟就等着，到点合成一轮处理。"""
+        t = self.task()
+        self.send(t, '主控', '节点', 'M-1')
+        self.e.tick()
+        self.send(t, '主控', '节点', 'M-2'); self.send(t, '主控', '节点', 'M-3')
+        n = len(self.e.streams)
+        self.e.tick()
+        self.assertEqual(len(self.e.streams), n, '2 分钟内不该再跑一轮')
+        st = self.e.t.dl.limits(self.tk)
+        st['merge'] = {k: v - 200 for k, v in st['merge'].items()}
+        self.e.t.dl.limits_save(self.tk, st)
+        self.e.tick()
+        new = self.e.streams[n:]
+        self.assertEqual(len(new), 1)
+        self.assertIn('M-2', new[0]['prompt']); self.assertIn('M-3', new[0]['prompt'])
+        self.assertIn('合并', self.kinds())
+
+
+# ================= 3. 跳数（方案 7.5 第 5 条）=================
+class HopTest(V2Base):
+    def send(self, t, to, kind, text, **env):
+        r = self.e.cli('send', '--to', to, '--kind', kind, '--text', text, FCB_TASK_ID=t['id'], **env) if t else \
+            self.e.cli('send', '--to', to, '--kind', kind, '--text', text, **env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_hop_increments_and_blocks_over_max(self):
+        """每次投递跳数加一，收件的任务从这一跳接着数；第 4 跳超过上限 3，拦下交给主控并说明原因。"""
+        a, b, c, d, e5 = (self.task(title=f'h{i}') for i in range(5))
+        ref = self.e.t.ref
+        self.send(a, ref(b), '留言', 'H1'); self.send(b, ref(c), '留言', 'H2'); self.send(c, ref(d), '留言', 'H3')
+        self.assertEqual([r['hop'] for r in self.recs()], [1, 2, 3])
+        self.assertEqual(self.e.t.load(d['id'])['hop'], 3)
+        out = self.send(d, ref(e5), '留言', 'H4')
+        self.assertIn('第 4 跳', out); self.assertIn('上限 3', out)
+        last = self.recs()[-1]
+        self.assertEqual(last['to']['to'], '主控')
+        self.assertTrue([x for x in self.e.decisions() if x['kind'] == '改投' and '第 4 跳' in x['why']])
+        self.assertNotIn('H4', (self.e.inst / 'state' / 'tasks' / str(e5['id']) / 'inbox.jsonl').read_text(encoding='utf-8')
+                         if (self.e.inst / 'state' / 'tasks' / str(e5['id']) / 'inbox.jsonl').exists() else '')
+
+    def test_delivery_turn_carries_hop_and_session_send_continues(self):
+        """主控那一轮的环境里有 FCB_HOP；它在这一轮里再发的投递记成下一跳。"""
+        t = self.task()
+        self.send(t, '主控', '节点', 'HOP-节点')
+        self.e.tick()
+        turn = [s for s in self.e.streams if 'HOP-节点' in s['prompt']]
+        self.assertEqual(turn[-1]['env'].get('FCB_HOP'), '1')
+        self.send(None, self.e.t.ref(t), '留言', '回你', FCB_HOP=1, FCB_SESSION_KEY='p2p:oc_p')
+        self.assertEqual(self.recs()[-1]['hop'], 2)
+        self.assertEqual(self.e.t.load(t['id'])['hop'], 2)
+
+    def test_person_resets_hop(self):
+        """人亲自对任务发话，任务的跳数归零。"""
+        t = self.task(hop=3)
+        self.e.b.task_follow(self.e.ev('接着干'), self.e.t.load(t['id']), '接着干')
+        self.assertEqual(self.e.t.load(t['id'])['hop'], 0)
+
+    def test_ping_pong_stops_at_controller(self):
+        """同一对智能体 10 分钟内来回 3 次以后，第 4 次停下交给主控。"""
+        a, b = self.task(title='pa'), self.task(title='pb')
+        ref = self.e.t.ref
+        for i, (x, y) in enumerate([(a, b), (b, a), (a, b)]):
+            self.e.t.update(x['id'], hop=0)
+            self.send(x, ref(y), '留言', f'PP{i}')
+        self.e.t.update(b['id'], hop=0)
+        out = self.send(b, ref(a), '留言', 'PP3')
+        self.assertIn('来回 3 次', out)
+        self.assertEqual(self.recs()[-1]['to']['to'], '主控')
+
+
+# ================= 评审后补的：几条容易漏的路 =================
+class DeliveryTurnTest(V2Base):
+    def test_controller_turn_identity_from_record_not_session(self):
+        """群里主人刚说过话，同事派的任务的投递轮照样按同事的身份跑（FCB_OWNER=0）。"""
+        s = self.e.b.get_session('grp:oc_g'); s['env'] = [True, False, 'oc_g', 'feishu']
+        t = self.task(owner=False, chat='oc_g', chat_type='group')
+        self.send(t, '主控', '节点', 'ID-节点')
+        self.e.tick()
+        turn = [x for x in self.e.streams if 'ID-节点' in x['prompt']]
+        self.assertEqual(turn[-1]['env'].get('FCB_OWNER'), '0')
+
+    def send(self, t, to, kind, text, **env):
+        r = self.e.cli('send', '--to', to, '--kind', kind, '--text', text, FCB_TASK_ID=t['id'], **env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def inbox(self, t):
+        p = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'inbox.jsonl'
+        return p.read_text(encoding='utf-8') if p.exists() else ''
+
+    def test_controller_turn_at_hop_limit_does_not_forward(self):
+        """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、项目经理、主控能一直绕圈）。"""
+        t = self.task(hop=2)
+        ref = self.e.t.ref(t)
+        self.e.respond = lambda p, env, c: f'[任务指令] {ref} 再改一版'
+        self.send(t, '主控', '节点', 'LOOP-节点')
+        self.e.tick()
+        self.assertIn('超跳不转', self.kinds())
+        self.assertNotIn('再改一版', self.inbox(t))
+        dm = '\n'.join(str(x) for x in self.e.sent if '服务按上限停下' in str(x))   # #77：服务写的摘要，不叫主人回“继续”
+        self.assertIn(f'给 {ref} 的指令', dm); self.assertNotIn('继续', dm)
+
+    def test_controller_turn_forward_counts_auto_follow_and_hop(self):
+        """跳数没到上限：主控转的指令进任务收件箱，占一次自动追加，任务的跳数接着数。"""
+        t = self.task()
+        ref = self.e.t.ref(t)
+        self.e.respond = lambda p, env, c: f'[任务指令] {ref} 补个测试'
+        self.send(t, '主控', '节点', 'FWD-节点')
+        self.e.tick()
+        x = self.e.t.load(t['id'])
+        self.assertIn('补个测试', self.inbox(t))
+        self.assertEqual(x['auto_follow'], 1); self.assertEqual(x['hop'], 2)
+
+    def test_auto_completion_not_deduped(self):
+        """同一句结论的两次失败，防沉默补投两次都送到主控，不被 30 分钟去重吞掉。"""
+        self.e.respond = pm_or_ctrl('看过了。')
+        t = self.task(status='failed')
+        self.e.t.event(t['id'], 'failed', '结论：BLOCKED（测试挂了）')
+        self.e.tick()
+        self.e.t.event(t['id'], 'failed', '结论：BLOCKED（测试挂了）')
+        self.e.tick()
+        self.assertEqual(len([r for r in self.recs() if r['to']['to'] == '主控' and r.get('auto')]), 2)
+
+    def test_over_hop_to_people_not_rerouted(self):
+        """超过跳数上限只拦往智能体去的；找主人要授权照送主人。"""
+        t = self.task(hop=3)
+        out = self.send(t, '主人', '授权', 'AUTH-超跳也要送')
+        self.assertNotIn('拦下', out)
+        self.assertEqual(self.recs()[-1]['to']['to'], '主人')
+
+    def test_need_reply_not_merged_and_answer_resets_hop(self):
+        """要回复的每条单独发，各自能被引用回复；人回复后发送方任务的跳数归零。"""
+        t = self.task(hop=2)
+        self.send(t, '派活人', '动作', 'ACT-一'); self.send(t, '派活人', '动作', 'ACT-二')
+        self.e.tick()
+        msgs = [c for a, b, c in self.e.sent if 'ACT-' in c]
+        self.assertEqual(len(msgs), 2, msgs)
+        ev = self.e.ev('好，做吧'); ev['parent_id'] = self.e.out_ids[msgs[1]]
+        self.e.b.dispatch(ev); self.e.drain()
+        self.assertEqual(self.e.t.load(t['id'])['hop'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
