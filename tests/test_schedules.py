@@ -59,6 +59,14 @@ class Lifecycle(unittest.TestCase):
         ok, _, sc = self.make(名字='真验证', 验证='test -s out.txt')
         self.assertEqual(sc['verify'], 'test -s out.txt')
 
+    def test_old_record_with_none_verify_runs_without_command(self):
+        """3.29 以前建的定时任务记录里存着“无”：开跑时同样当没有验证命令。"""
+        _, _, sc = self.make()
+        sc = self.s.by_ref(sc['ref']); sc['verify'] = '无'; self.s.save(sc)
+        self.s.fire(self.tk, sc)
+        t = [x for x in self.e.t.all_tasks() if x.get('schedule') == sc['ref']][-1]
+        self.assertEqual(t.get('verify', ''), '')
+
     def test_resume_and_approve_reset_counts(self):
         """#98：暂停后恢复、批准，失败计数从头算；不清零的话失败一次就又停。"""
         _, _, sc = self.make()
