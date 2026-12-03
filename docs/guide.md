@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 3.29.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.29.1 · 2026-12-03 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -160,6 +160,7 @@
 
 ## 变更记录
 
+- 3.29.1（2026-12-03）`scheduler.fire` 建任务时也过 `tasks.norm_verify`：3.29.0 以前存下的“无”不再当命令跑。
 - 3.29.0（2026-12-03）定时任务的开关、改法和结局（#89 #92 #97 #98）：`scope_guard.control_cmd` 放行整条都是本实例 `tasks.py` 通道命令的 Bash；`scheduler.create` 同项目重名退回、`替换` 整份重交；`scheduler.can_ctl` 按记录里建它的会话键认链，`tasks.py sched` 经 `box_now` 当场办；`command` 恢复、批准清零计数；`_after_run` 按 `agent_out == "infra"` 分开计数，提醒写原因（`why_of`）；验证归一 `tasks.norm_verify`；`/schedule` 单发回用法；`git_guard` 拦凭据时提示直接 `git clone`。测试 `tests/test_schedules.py`。
 - 3.28.0（2026-12-02）撤回即中止和 `/cancel`：`bridge.ACTIVE` 登记人发的一轮，`cancel_turn` 杀进程组，`run_claude` 收到 `Cancelled` 把收件格和落盘那份一起作废，`handle` 的中止收尾不回复、收掉“思考中”；`recall`、`recall_loop` 订 `im.message.recalled_v1`；`cancel_cmd` 在 `dispatch` 里先于入队处理。企微无撤回事件。测试 `tests/test_cancel.py`。
 - 3.27.0（2026-12-01）删掉文字解析：`team.blocks` 只认记录行，`bridge` 的 `directives`、`split_taskcmds`、`apply_ctl`、`hold_marks`、`take_handoffs`、`pm_notes` 等只按记录办；`tasks.parse_directives`、`handback_verdict`、`delivery.parse_marks`、`scheduler.parse_block`、`[进展]` 流解析删了。`box_put`（`tasks.py do`）退回；落盘的老块进 `b["olds"]`，重跑那一轮开头拼 `OLDS_NOTE`。`run_claude` 见到 `reply_marks` 先退回一次（`MARKS_NUDGE`），还写就 `team.visible` 去掉、末尾补一句没办。任务那边 `old_marks`/`old_nudge` 退回一次，结局只看 `handback_take`。旁听加 `--json-schema AMB_SCHEMA`，`amb_parse` 只认 `speak` 为真的对象；验收会话加 `--json-schema ACCEPT_SCHEMA`，`accept_out` 取 `summary`、`command`。`instruct` 加 `--budget`、`--unlock-accept`，`rec_body` 写回“预算加到 N”“放开验收测试”。`box_close` 对用过的 act 调 `service_told`。测试里的老写法由 `tests/legacy_marks.py` 翻成记录（`install` 只翻测试文件里发起的调用）。
