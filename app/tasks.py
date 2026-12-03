@@ -1160,6 +1160,12 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     new_ag = agent if agent is not None else None
     if new_ag is not None and new_ag != (t.get("agent") or "claude"):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
+        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
+            cls = agents.AGENTS.get(new_ag)
+            conf = (T.get("agents") or {}).get(new_ag)
+            if not cls or not conf: return f"没配 {new_ag}"
+            why_not = agents.unfit(_me(), cls(conf), t, True, t.get("exec"))
+            if why_not: return f"不能换给 {new_ag}：{why_not}"
         note = (f"\n[换人接手] 这个任务原来由 {agent_of(t).label}（{t.get('model') or '默认模型'}）做，{who} 让换成你：{why}。"
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
         kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)

@@ -2944,11 +2944,12 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
         bad = [x for x in pending_marks(result) if not (ev and x in ("[派活]", "[任务指令]"))]
         if not bad and not ev: return result
         if not bad:   # 接着派：派活、追加指令按白名单放行，没过的退回；已经派出去的不重复（幂等键按方案和标题）
-            result, errs = pm_notes(pm, key, result) if STRICT else (result, [])   # 先登记这一轮交的方案（临时小活要先登记才能派，#77）
+            result, fresh, errs = adhoc_first(pm, result) if STRICT else (result, [], [])   # 临时小活要先登记方案才能派（#77）
             made = []
             left = follow_cmds(ev, task_directive(ev, result, errs, made), errs, made, idem)
             done += made
             if not errs: return "\n\n".join(x for x in [left] + done if x.strip())
+            for n in fresh: team.drop_plan(tasks._me(), pm, n, "接着派没派成，退回重写", "服务")   # 没派成：这次新登记的临时方案不留（重写时同名重登就恢复）
             bad = errs
         tasks.decide("回执退回", session=key, why=f"{'接着派' if ev else '这一轮没有来源消息'}，没执行：{'；'.join(bad)}"[:300])
         again = None
@@ -2964,6 +2965,23 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
     try: tasks.dl.submit(tasks._me(), tasks.dl.pm_sender(pm, key, False), "主控", "问题", tell, hop, False, {"auto": True, "idem": f"{idem}:lost"}, trusted=True)
     except ValueError as x: log.warning("lost dispatch notice rejected: %s", x)
     return talk_only(result)
+
+def adhoc_first(pm, text):
+    """接着派那一轮：先登记版本写“临时”的方案（派活要先有方案）；别的方案、看板、交接留在文字里，派成了照常落地，没派成不落地。
+    返回 (剩下的文字, 这次新登记的方案名, 出错)。"""
+    keep, fresh, errs = [], [], []
+    for line in text.split("\n"):
+        r = team.rec_of(line)
+        if r and r.get("op") == "plan":
+            a, b = team.rec_block(r)
+            if team.version_of(b) == team.ADHOC:
+                had = team.plan_of(pm, a)
+                e = team.plan_check(tasks._me(), pm, a, b, TEAM) or team.save_plan(pm, a, b, tasks._me(), TEAM)
+                if e: errs.append(e)
+                elif not had or had.get("dropped"): fresh.append(a)
+                continue
+        keep.append(line)
+    return "\n".join(keep), fresh, errs
 
 def talk_only(result):
     """去掉 [派活]、[任务指令]、[转交]、[定时]，只留说的话。"""

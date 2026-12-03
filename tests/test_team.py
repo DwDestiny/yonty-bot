@@ -329,6 +329,19 @@ class FollowPlanTest(Base):
         self.assertEqual(self.titles(), ['甲', '推送'], [p[-600:] for p in self.pm_prompts() if '[服务回执]' in p])
         self.assertFalse(any('[服务回执]' in p for p in self.pm_prompts()))
 
+    def test_adhoc_refused_dispatch_lands_nothing(self):
+        """#77 改法的边界：临时方案先登记，但派活被退回时，这次新登记的临时方案和看板都不落地；重写时重交同名方案不报错。"""
+        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
+        b = self.rel('推送', '\n预算: 50').replace('方案: 发版', '方案: 推 IndexNow')
+        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b + '[/派活]\n[看板] BOARD-MARK'] * 3)
+        self.assertEqual(self.titles(), ['甲'])
+        p = self.b.team.plan_of('proj', '推 IndexNow')
+        self.assertTrue(p is None or p.get('dropped'), p)
+        self.assertNotIn('BOARD-MARK', json.dumps(self.b.team.load().get('notes') or {}, ensure_ascii=False))
+        rec = [p for p in self.pm_prompts() if '[服务回执]' in p]
+        self.assertTrue(rec and all('预算' in p for p in rec), rec)                              # 退回的是预算，不是“方案已有”之类
+        self.assertFalse(any('临时活' in p for p in rec), rec)
+
     def test_plan_registered_in_follow_turn_does_not_count(self):
         self.start(['[转交] proj\n合好了'], [self.P2 + self.rel('打包'), self.P2 + '[投递 主控 问题]\n要点头'], plan='')
         self.assertEqual(self.titles(), ['甲'])

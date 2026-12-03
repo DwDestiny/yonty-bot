@@ -426,7 +426,7 @@ def report(tk, name="zcode"):
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]
-    return ("不上云端" if ex == "cloud" else "这个角色的活不接" if (d.get("role") or "") not in (z.conf.get("roles") or tk.AUTO_ROLES)
+    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope") else "这个角色的活不接" if (d.get("role") or "") not in (z.conf.get("roles") or tk.AUTO_ROLES)
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
             else "这个仓库不在试点里" if tk._real(d.get("repo")) not in repos else "本机没装好" if not z.ready() else "")
 

@@ -52,6 +52,16 @@ class ModelSwitch(TT.Base):
         self.assertEqual(self.t.retier(t['id'], '主控', 'x', effort='max'), '')
         self.assertEqual(self.t.load(t['id'])['effort'], 'max')
 
+    def test_switch_respects_agent_boundary(self):
+        """换智能体也按派活时的边界查：定时运行不交给不进沙箱的 agy，谁点名都不行。"""
+        self.t.T.setdefault('agents', {})['agy'] = {'model': 'm', 'repos': [str(self.e.repo)], 'bin': '/bin/true'}
+        self.addCleanup(lambda: self.t.T['agents'].pop('agy', None))
+        t = self.e.task(status='failed', schedule='proj#S1', verify='true')
+        self.assertIn('定时运行不接', self.t.retier(t['id'], '主人', 'x', agent='agy'))
+        self.assertEqual(self.t.load(t['id']).get('agent') or '', '')
+        u = self.e.task(status='failed', verify='true', role='开发')
+        self.assertNotIn('定时运行', self.t.retier(u['id'], '主人', 'x', agent='agy'))
+
 
 if __name__ == '__main__':
     unittest.main()
