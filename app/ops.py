@@ -101,10 +101,10 @@ OPS = {
     },
     "sched": {
         "who": ("chat",), "now": True,
-        "args": {"do": {"choices": ("pause", "resume", "stop", "approve"), "required": True,
-                        "help": "pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
-                 "ref": {"required": True, "help": "短名#SN"}, "why": {"help": "为什么"}},
-        "help": "开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
+        "args": {"do": {"choices": ("list", "pause", "resume", "stop", "approve"), "required": True,
+                        "help": "list 列出清单（编号、时间表、状态、下次、连续失败、验证，项目经理只看本项目的）；pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
+                 "ref": {"help": "短名#SN（list 不用写）"}, "why": {"help": "为什么"}},
+        "help": "看和开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
     },
     "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
     "handover": {

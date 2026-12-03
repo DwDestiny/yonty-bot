@@ -438,11 +438,18 @@ def why_of(text):
     return line[:160] or "没留下说明"
 
 
-def list_text(tk):
-    xs = [x for x in all_() if x["status"] != "stopped"]
-    if not xs: return "还没有定时任务。主控用 tasks.py schedule 就能建。"
-    return "\n".join(f"{x['ref']}「{x['name']}」｜{x['when']}｜{LABEL.get(x['status'], x['status'])}｜下次 {fmt(x.get('next'), tk.CFG)}"
-                     f"｜跑过 {x.get('runs', 0)} 次" for x in xs)
+def list_text(tk, project="", full=False, keep=None):
+    """定时任务清单。project：只列这个项目的（项目经理只看自己项目的）；full：给智能体看的，多带连续失败、验证命令（#101）；
+    keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。"""
+    xs = [x for x in all_() if x["status"] != "stopped" and (not project or x["ref"].split("#")[0] == project) and (keep is None or keep(x))]
+    if not xs: return (f"{project} 没有定时任务。" if project else "还没有定时任务。") + "主控用 tasks.py schedule 就能建。"
+    out = []
+    for x in xs:
+        s = (f"{x['ref']}「{x['name']}」｜{x['when']}｜{LABEL.get(x['status'], x['status'])}｜下次 {fmt(x.get('next'), tk.CFG)}"
+             f"｜跑过 {x.get('runs', 0)} 次")
+        if full: s += f"｜连续失败 {x.get('fails', 0)} 次｜验证：{x.get('verify') or '无'}"
+        out.append(s)
+    return "\n".join(out)
 
 
 def command(tk, verb, s, owner, actor=None, why=""):
@@ -450,6 +457,10 @@ def command(tk, verb, s, owner, actor=None, why=""):
     with _lk(tk): return _command(tk, verb, s, owner, actor, why)
 
 def _command(tk, verb, s, owner, actor=None, why=""):
+    if verb == "list":   # 看清单不改东西：主控看全部，项目经理只看自己项目的（#101）
+        a = dict(actor or {}, owner_live=bool(owner))
+        return True, list_text(tk, a.get("project", ""), full=True, keep=lambda x: not can_ctl(x, a, "pause"))
+    if not s: return False, "要写定时任务的编号：--ref 短名#SN（先用 --do list 看清单）"
     sc = by_ref(s)
     if not sc: return False, f"没有定时任务 {s}。/schedules 看全部。"
     st = {"pause": "paused", "resume": "active", "stop": "stopped", "approve": "active"}.get(verb)
