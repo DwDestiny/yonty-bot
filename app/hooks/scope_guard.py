@@ -5,7 +5,7 @@ Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_LAYER（pm
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
 """
-import json, os, sys
+import json, os, re, sys
 
 WRITE = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 ALWAYS = ("TodoWrite", "ToolSearch")
@@ -28,5 +28,47 @@ except Exception:
     block("定时任务的范围文件读不了，这一轮什么工具都不放。")
 if tool in ALWAYS or tool.startswith("mcp__") or tool in (sc.get("tools") or []):
     sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦
+
+
+# 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
+# 不然这一轮必然“没交回结局”判失败。只放一条单独的、本实例 tasks.py 的这几个子命令，标准输入只认引号包住结束标记的 heredoc（不展开），
+# 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
+CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "help")
+WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
+HEAD = re.compile(r"\s*(?:cd\s+(" + WORD + r")\s*&&\s*)?python3\s+(" + WORD + r")\s+(" + "|".join(CTRL_OPS) + r")((?:\s+" + WORD + r")*)"
+                  r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
+
+
+def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
+
+
+def _one(line, cwd):
+    """一行是不是一条本实例 tasks.py 的通道命令。是就返回 (heredoc 结束标记或 "", 是不是 <<-, 这行之后 shell 所在的目录)，不是返回 None。"""
+    m = HEAD.fullmatch(line)
+    if not m: return None
+    here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
+    base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd   # cd 之后的行在新目录里跑
+    p = os.path.expanduser(_unq(m.group(2)))
+    if os.path.basename(p) != "tasks.py" or os.path.realpath(os.path.join(base, p)) != os.path.realpath(os.path.join(here, "tasks.py")): return None
+    return m.group(7) or "", bool(m.group(5)), base
+
+
+def control_cmd(cmd, cwd):
+    """整条 Bash 只由通道命令组成（可以几条连着写，各带各的 heredoc；实测模型常把交回和交接写在同一次里）。"""
+    lines, i, n, cwd = (cmd or "").split("\n"), 0, 0, cwd or os.getcwd()
+    while i < len(lines):
+        if not lines[i].strip(): i += 1; continue
+        r = _one(lines[i], cwd)
+        if r is None: return False
+        (term, dash, cwd), n, i = r, n + 1, i + 1
+        if term:   # 跟 bash 一样：结束标记得独占一整行，只有 <<- 能在前面有制表符
+            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != term: i += 1
+            if i == len(lines): return False   # 没有结束标记：后面的都会被当成标准输入以外的东西，不认
+            i += 1
+    return n > 0
+
+
+if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
+    sys.exit(0)
 block(f"定时任务 {sc.get('schedule', '')} 的权限范围里没有 {tool}（范围-工具：{' '.join(sc.get('tools') or []) or '空'}）。"
-      "要加，请创建者改范围。")
+      "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")

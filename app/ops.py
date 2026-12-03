@@ -95,8 +95,16 @@ OPS = {
                  "probe": {"help": "探针命令：先跑它，输出没变就跳过这次"}, "probe-every": {"help": "探针多久跑一次，比如 2 分钟"},
                  "to": {"help": "结果发给谁，默认主控"}, "read": {"help": "范围-读：沙箱里能读的路径，空格分开"},
                  "tools": {"help": "范围-工具，默认 Read Grep Glob"}, "mcp": {"help": "范围-MCP"},
-                 "devices": {"help": "范围-设备（只有主人私聊能给）"}, "actions": {"help": "范围-动作"}},
-        "help": "建定时任务（原来的 [定时]）。",
+                 "devices": {"help": "范围-设备（只有主人私聊能给）"}, "actions": {"help": "范围-动作"},
+                 "replace": {"help": "改已有的定时任务：写它的编号 短名#SN，内容整份换成这次交的（编号不变）"}},
+        "help": "建定时任务（原来的 [定时]）。同一个项目里名字不能重：要改已有的，加 --replace 短名#SN 整份重交，别另建一个。",
+    },
+    "sched": {
+        "who": ("chat",), "now": True,
+        "args": {"do": {"choices": ("pause", "resume", "stop", "approve"), "required": True,
+                        "help": "pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
+                 "ref": {"required": True, "help": "短名#SN"}, "why": {"help": "为什么"}},
+        "help": "开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
     },
     "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
     "handover": {

@@ -199,7 +199,7 @@ class ScheduleScopeTest(Base):
     def test_owner_can_grant_mcp_and_coworker_dm_shows_scope(self):
         self.assertTrue(self.make(sender=OWNER))
         import test_accept_flow as A
-        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '')
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', '名字: 同事看日志')   # 3.29 起同项目不能重名
         self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
         dm = [c for a, b, c in self.e.sent if a == 'lark' and '等你批' in c]
         self.assertTrue(dm); self.assertIn('范围-读', dm[-1]); self.assertIn('范围-工具', dm[-1])

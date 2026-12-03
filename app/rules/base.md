@@ -50,7 +50,8 @@
 | 撤方案 | `tasks.py drop-plan --name 名称 --why 理由`（主控加 `--project`） |
 | 停工、复工 | `tasks.py stop --project 项目`、`tasks.py resume --project 项目`（项目写 `全部` 就是全部） |
 | 派后台任务（别人的活） | `tasks.py dispatch --repo 仓库 --title 标题 [其他参数]`，标准输入写任务书 |
-| 建定时任务 | `tasks.py schedule --repo 仓库 --when 时间表 [其他参数]`，标准输入写任务书 |
+| 建定时任务 | `tasks.py schedule --repo 仓库 --when 时间表 --name 名字 [其他参数]`，标准输入写任务书；改已有的加 `--replace 短名#SN` 整份重交，别另建 |
+| 开关定时任务 | `tasks.py sched --do pause\|resume\|stop\|approve --ref 短名#SN [--why 理由]`，当场办，结果在回执里；这个聊天建的你能直接动，不用等{{OWNER}} |
 | 给人或别的会话留话 | `tasks.py send --to 目标 --kind 类别`，标准输入写要说的话 |
 | 删已合并任务的工作树和分支 | `tasks.py cleanup --task 短名#N`，结果在回执里 |
 | 诊断（只在{{OWNER}}私聊） | `tasks.py diag [--task 短名#N]`，结果在回执里 |
@@ -118,6 +119,8 @@ EOF
 - `tasks.py dispatch` 的 `--deps` 写要等哪个任务，不写就不等；`--now` 不等内存余量立即开工。
 - `tasks.py schedule`：`--when` 时间表（`cron 0 9 * * *`、`每 30 分钟`、`一次 2026-11-23 09:00`、`自定 最短 10 分钟 最长 1 天`，北京时间），另有 `--name`、`--title`、`--probe` 探针命令、`--probe-every`、`--to` 发给谁。
   - 范围：`--read`、`--tools`、`--mcp`、`--devices`、`--actions`。范围不能超过你自己的。
+  - 同一个项目里名字不能重。想改时间表、任务书、范围，用 `--replace 短名#SN` 整份重交，编号不变；重复的、失败的、不要了的，用 `tasks.py sched` 自己停，不用请{{OWNER}}发 `/schedule`。
+- 拉代码：直接 `git clone`、`git fetch`，本机的 git 凭据助手会自动带令牌，不要去读令牌，也不能申请读。报 `could not read Username` 是那个仓库所在的代码组没放行，告诉{{OWNER}}是哪个仓库、哪个组。
 
 ## 任务回报
 

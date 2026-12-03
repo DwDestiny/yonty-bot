@@ -327,7 +327,7 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|sched|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 def _box_file(idem):
@@ -485,7 +485,8 @@ def box_now(pid, op, req):
     if not tok:
         if op in ("act", "mr"): return {"pass": True}
         return {"err": {"diag": f"诊断由服务执行：只在{OWNER_NAME}私聊里由主控用（{OWNER_NAME}自己也可以发 /status）。",
-                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。"}.get(op, "认不出是哪一轮")}
+                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。",
+                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。"}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(BOX_WAIT * 10))):
         with BOX_LOCK:
             b = BOXES.get(tok)
@@ -493,7 +494,7 @@ def box_now(pid, op, req):
             if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事，只决定插不插话。"}
             if op in ("act", "mr") and not b.get("svc"): return {"pass": True}   # 别的会话：照命令行的老规矩（不带主人身份）
             if op == "diag" and not b.get("svc"): return {"err": f"诊断只在{OWNER_NAME}私聊里由主控用。"}
-            if _use_slot(b): key, idem, used = b["key"], b["idem"], b["used"]; break
+            if _use_slot(b): key, idem, used, svc = b["key"], b["idem"], b["used"], bool(b.get("svc")); break
         time.sleep(0.1)
     else: return {"err": "没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
     try:
@@ -501,6 +502,10 @@ def box_now(pid, op, req):
             t, cands = tasks.resolve(str(req.get("task") or ""))
             if not t: return {"err": ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}
             ok, msg = tasks.cleanup(t, key.split(":")[1] if key.startswith("proj:") else "")
+            return {"ok": msg} if ok else {"err": msg}
+        if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
+            ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
+                                  {"key": key, "project": key.split(":")[1] if key.startswith("proj:") else ""}, str(req.get("why") or ""))
             return {"ok": msg} if ok else {"err": msg}
         line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
         tasks.decide("服务命令", session=key, text=line[:300])
@@ -553,7 +558,7 @@ def directive1(text):
     return (head, ds[0]) if ds else (text, None)
 
 SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title": "标题", "role": "角色", "model": "模型", "effort": "思考", "verify": "验证",
-                "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作"}
+                "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作", "replace": "替换"}
 
 def sched_block(text):
     """一个定时任务：命令交来的（schedule），按字段。返回 (剩下的文字, 字段 dict 或 None)。"""
@@ -713,7 +718,7 @@ def ident_serve(conn):
             ok, msg = box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = grant_now(pid, me, req)
-        elif req.get("op") in ("diag", "cleanup"):
+        elif req.get("op") in ("diag", "cleanup", "sched"):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
@@ -2619,9 +2624,10 @@ def schedule_directive(ev, result):
     for _ in range(20):
         head, f = sched_block(result)
         if not f: break
-        ok, msg = sch.create(tasks._me(), f, creator)
+        made = []
+        ok, msg = sch.create(tasks._me(), f, creator, made)
         if ok and not owner:
-            sc = sch.all_()[-1] if sch.all_() else {}
+            sc = made[-1] if made else {}
             owner_dm(ev.get("channel", "feishu"), f"{creator['name']} 建了一个定时任务，等你批：{msg}\n" + (sch.scope_text(sc) if sc else ""))
         result = head; out.append(msg)
     return "\n\n".join([result] + out).strip() if out else result
@@ -3218,7 +3224,8 @@ def v2_command(ev, text, owner):
         return "\n".join(hold_project(p, m.group(1) == "stop") if p in projects() else f"没有项目 {p}。" for p in ps)
     if text == "/schedules": return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text)
-    if m: return sch.command(tasks._me(), m.group(1), m.group(2), owner)
+    if m: return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": session_key(ev)})[1]
+    if re.match(r"^/schedule(\s|$)", text): return sch.list_text(tasks._me()) + "\n\n" + sch.USAGE   # #97：单发或写错，回列表和用法，不交给主控
     m = re.match(r"^/(approve|reject)\s+(g\d+)\s*$", text)
     if m: return grant_decide(m.group(2), m.group(1) == "approve") if owner else "读权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
