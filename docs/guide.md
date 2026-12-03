@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 3.29.1 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -160,6 +160,7 @@
 
 ## 变更记录
 
+- 3.31.0（2026-12-03）主控、项目经理能换成 agy，加 #105 #106 #107，拆模块（#86）、测试按功能重组（#87），按 CHANGELOG 3.31.0。实现位置：对话轮接口 `agents.Agy.chat`、`chat_env`、`chat_stream`，工作区 `_write_ws`、`_foreign`；`bridge_turns.run_agent_once` 跟 Claude 共用 `stream_claude`（`feed` 翻事件、`AgentTrouble` 停）；分支 `tasks.start_ref`、`make_worktree`；改动 `tasks_team.changes`、`change_diff`；拆分后的模块经 `br.`/`tk.` 现取全局名字，`bridge._bind`、`tasks._bind` 绑回；测试共用的基类在 `tests/bases.py`。
 - 3.30.0（2026-12-03）一个版本修完当时所有开着的 issue，按 CHANGELOG 3.30.0。实现位置：链条源头 `bridge.chain_src`、`follow_src`，临时小活 `team.follow_gate`；轮次隔离 `tasks.FENCE`、`StaleTurn`、`CLOUD_MARK`；外部事件 `app/webhook.py`、`bridge.hook_handle`、`watch_fire`；常驻提示词 `tasks.rules_for`（沙箱里单独放回拼好的那份）；换模型 `tasks.runtime`、`retier`、`bridge.model_command`；依赖清单 `app/deps.json`、`upgrade.missing_deps`；agy 适配器 `agents.Agy`（只用官方 `agy -p`）。
 - 3.29.1（2026-12-03）`scheduler.fire` 建任务时也过 `tasks.norm_verify`：3.29.0 以前存下的“无”不再当命令跑。
 - 3.29.0（2026-12-03）定时任务的开关、改法和结局（#89 #92 #97 #98）：`scope_guard.control_cmd` 放行整条都是本实例 `tasks.py` 通道命令的 Bash；`scheduler.create` 同项目重名退回、`替换` 整份重交；`scheduler.can_ctl` 按记录里建它的会话键认链，`tasks.py sched` 经 `box_now` 当场办；`command` 恢复、批准清零计数；`_after_run` 按 `agent_out == "infra"` 分开计数，提醒写原因（`why_of`）；验证归一 `tasks.norm_verify`；`/schedule` 单发回用法；`git_guard` 拦凭据时提示直接 `git clone`。测试 `tests/test_schedules.py`。

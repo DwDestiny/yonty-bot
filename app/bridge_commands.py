@@ -90,7 +90,7 @@ def task_line(t, who=False):
     g = tasks.gate_text(t, True)
     why = f"：{t['wait_why']}" if t["status"] == "approved" and t.get("wait_why") else f"：{g}" if g else ""
     bn = f" · {br.BT}{t['branch']}{br.BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
-    return f"{tasks.ref(t)} {st} · {br.short(t['title'])}" + why + bn + (f"（{t['requester']['name']}）" if who else "")
+    return f"{tasks.ref(t)} {st} · {br.short(t['title'], 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
 
 
 def tasks_text(mine):

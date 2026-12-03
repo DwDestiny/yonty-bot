@@ -1,6 +1,6 @@
 # 排障：看到什么、为什么、怎么办
 
-> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 按“看到什么 → 为什么 → 怎么办”排。依据是 2026-11-25 在无 systemd、无 bwrap 的干净沙箱里的安装实测，和对应的代码。没实测的：真实飞书和企微、真实 Claude 登录、真实 systemd 启动、Mac；这些地方写的是读代码得出的判断，会标明。搭建步骤见 [guide.md](guide.md)。
 
