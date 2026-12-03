@@ -2890,9 +2890,12 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
     if hop >= mx:
         if [s for s, _ in split_taskcmds(result) if s] or directive1(result)[1]:
             tasks.decide("超跳不转", task=tasks.ref(t), why=f"这一轮是第 {hop} 跳，到了上限 {mx}，里面的任务指令和派活不转")
+            d1 = directive1(result)[1]
+            held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
             result = "\n".join(b for s, b in split_taskcmds(directive1(result)[0]) if s is None)
-            if owner_dm_task(t):
-                owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)} 这条流程停下了：转了 {hop} 次，里面的派活和指令没转出去。要接着就回“继续 {t.get('project')}”。")
+            if owner_dm_task(t) or chain_src(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
+                owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
+                         f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result
     text = relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli, plan_pm=plan_pm)
     if TASKS_ON and directive1(text)[1]:

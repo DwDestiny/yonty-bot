@@ -452,6 +452,8 @@ class ReviewFixTest(Base):
         self.e.tick()
         self.assertIn('超跳不转', self.kinds())
         self.assertNotIn('再改一版', self.inbox(t))
+        dm = '\n'.join(str(x) for x in self.e.sent if '服务按上限停下' in str(x))   # #77：服务写的摘要，不叫主人回“继续”
+        self.assertIn(f'给 {ref} 的指令', dm); self.assertNotIn('继续', dm)
 
     def test_controller_turn_forward_counts_auto_follow_and_hop(self):
         """跳数没到上限：主控转的指令进任务收件箱，占一次自动追加，任务的跳数接着数。"""
