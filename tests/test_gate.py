@@ -405,7 +405,21 @@ class LoopTest(Base):
         st = lambda: [r['status'] for r in dl.load(self.t)]
         dl.update(self.t, dl.load(self.t)[0]['id'], status='open'); self.assertEqual(st(), ['open', 'queued'])
         dl.close_ended(self.t); self.assertEqual(st(), ['open', 'queued'])
-        self.finish(a); dl.close_ended(self.t); dl.release(self.t); self.assertEqual(st(), ['open', 'new'])
+        self.finish(a); dl.close_ended(self.t); dl.release(self.t); self.assertEqual(st(), ['expired', 'new'])
+
+    def test_ended_tasks_question_leaves_status(self):
+        """#65：任务结束了，它挂着的提问（带编号的也算）不再列在 /status 的“要你处理”里。"""
+        dl, a = self.t.dl, self.plan('表达', status='running')
+        s = {'type': 'task', 'task': a['id'], 'ref': self.t.ref(a), 'project': a['project'], 'key': 'p2p:oc_p', 'label': 'x', 'owner': False, 'hop': 0}
+        dl.submit(self.t, s, '主人', '方向', '甲还是乙', need_reply=True)
+        dl.update(self.t, dl.load(self.t)[0]['id'], status='open')
+        ev = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'sender_id': 'x'}
+        self.assertIn('甲还是乙', self.b.status_text(ev))
+        self.t.update(a['id'], held=True)
+        self.assertNotIn('甲还是乙', self.b.status_text(ev), '挂起、停工的任务的提问也不算要你处理')
+        self.t.update(a['id'], held=False)
+        self.finish(a); dl.close_ended(self.t)
+        self.assertNotIn('甲还是乙', self.b.status_text(ev))
 
     def test_plain_node_goes_to_owner_without_waking_controller(self):
         own = 'p2p:oc_p'   # 真实会话键是聊天 ID，不是 open_id

@@ -1543,8 +1543,10 @@ def status_text(ev):
     act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if TASKS_ON else []
     run = [t for t in act if t["status"] == "running"]
     need = [f"{tasks.ref(t)} {'等你批' if t['status'] == 'pending' else '等回复'}：{short(t['title'])}" for t in act if t["status"] in ("waiting", "pending") and not t.get("held")]
+    live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     try: need += [f"{r['from'].get('ref') or r['from'].get('label')} 问你：{short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())
-                  if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"][:5] if TASKS_ON else []
+                  if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
+                  and (not r["from"].get("task") or r["from"]["task"] in live_ids)][:5] if TASKS_ON else []   # #65：结束了的、停工项目的任务的提问不算要你处理
     except Exception: log.exception("open requests not listed")
     out = [f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need]
     out.append("在跑的任务：" + (f"{len(run)} 个" if run else "没有")); out += ["· " + task_line(t) for t in run]

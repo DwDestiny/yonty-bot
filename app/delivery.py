@@ -315,12 +315,15 @@ def close_all(tk, tid):
 def close_ended(tk):
     """任务结束了（完成、失败、中断、取消）：挂着的没编号请求关掉，不再把短话当成它的答复；取消的，没发出去的也不发了。
     结束以后才发出去的（最后一轮输出里的 [投递]）照样发，发完再关；要接着说发 短名#N。"""
-    ids = {r["from"]["task"] for r in load(tk) if r["status"] in ("open", "new") and not r.get("q") and r["from"].get("task")}
+    ids = {r["from"]["task"] for r in load(tk) if r["status"] in ("open", "new") and r["from"].get("task")}
     end = {i: t["status"] for i in ids for t in [tk.load(i)] if t and t["status"] not in tk.ACTIVE + ("pending",)}
     if not end: return
     with lock(tk):
         recs = load(tk)
         hit = [r for i, st in end.items() for r in _close(recs, i, ("open", "new") if st == "cancelled" else ("open",))]
+        for r in recs:   # #65：带编号的提问也关掉，不再挂在“要你处理”里；它的答复以后当普通消息给主控
+            if r["status"] == "open" and r.get("q") and r.get("need") and r["from"].get("task") in end:
+                r["status"], r["answered_at"] = "expired", time.time(); hit.append(r)
         if hit: save(tk, recs)
     for r in hit: tk.decide("请求关了", sender=r["from"]["ref"], category=r["kind"], why="任务已经" + tk.LABEL.get(end[r["from"]["task"]], "结束"))
 
