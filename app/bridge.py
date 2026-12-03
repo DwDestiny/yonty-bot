@@ -1615,13 +1615,25 @@ def help_text(ev, owner):
         if ls: h.extend([name] + ls)
     group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", TASKS_ON), ("/task 短名#N", "一个任务做到哪了", TASKS_ON),
           ("/schedules", "定时任务", TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and TASKS_ON),
+    group("管任务", ("短名#N 内容", "给任务补一句", TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and TASKS_ON),
           ("/approve 短名#N", "批，/reject 是不批", owner and TASKS_ON), ("/task cancel 短名#N", "取消", TASKS_ON), ("/task brief 短名#N", "看任务书", TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and TASKS_ON), ("/team", "角色和各项目的事", owner and TASKS_ON))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
+
+def usage_text():
+    """/usage：各家智能体的额度（#95）。Claude 用服务存的快照；配了的别家各自去查，查不到写原因。"""
+    ag, conf, out = tasks.agents, tasks.T.get("agents") or {}, []
+    for name, cls in ag.AGENTS.items():
+        if name != "claude" and not conf.get(name): continue
+        try: u = cls(conf.get(name)).usage(tasks)
+        except Exception as e: u = {"ok": False, "windows": [], "note": f"查的时候出错（{type(e).__name__}）"}
+        lab = getattr(cls, "label", name)
+        if not u.get("ok"): out.append(f"{lab}：{u.get('note') or '查不到'}"); continue
+        out.append(f"{lab}：" + "；".join(f"{w['name']} 剩 {round(w['left'] * 100)}%" + (f"（{time.strftime('%m-%d %H:%M', time.localtime(w['resets_at']))} 刷新）" if w.get("resets_at") else "") for w in u["windows"]))
+    return "\n".join(["各家额度："] + out)
 
 def model_command(args):
     """/model：看或换主控、项目经理、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
@@ -1656,6 +1668,9 @@ def service_command(ev):
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{OWNER_NAME}能用。"
         return model_command(text[len("/model"):].split())
+    if text == "/usage":
+        if not owner: return f"这条只有{OWNER_NAME}能用。"
+        return usage_text()
     qr = quota_command(ev, text)
     if qr is not None: return qr
     if re.match(r"^/(updates|decide|retro)(\s|$)", text):

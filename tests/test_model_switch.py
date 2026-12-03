@@ -52,6 +52,16 @@ class ModelSwitch(TT.Base):
         self.assertEqual(self.t.retier(t['id'], '主控', 'x', effort='max'), '')
         self.assertEqual(self.t.load(t['id'])['effort'], 'max')
 
+    def test_usage_lists_each_agent(self):
+        """/usage（#95）：Claude 读快照，配了的别家各自查；查不到的写原因，不报错。"""
+        fake = self.e.home / 'fake-agy'
+        fake.write_text('#!/bin/sh\nprintf "Gemini Pro\\tWeekly Limit\\t40%%\\t2030-01-01T00:00:00Z\\n"\n'); fake.chmod(0o755)
+        self.t.T.setdefault('agents', {}).update(agy={'model': 'm', 'bin': str(fake)}, zcode={'cmd': ['/bin/true']})
+        self.addCleanup(lambda: [self.t.T['agents'].pop(k, None) for k in ('agy', 'zcode')])
+        out = self.cmd('/usage')
+        self.assertIn('Claude Code：', out); self.assertIn('Antigravity：Gemini Pro 7 天 剩 40%', out); self.assertIn('ZCode：ZCode 没有查剩余额度的命令', out)
+        self.assertIn('只有', self.cmd('/usage', sender_id=A.MATE))
+
     def test_switch_respects_agent_boundary(self):
         """换智能体也按派活时的边界查：定时运行不交给不进沙箱的 agy，谁点名都不行。"""
         self.t.T.setdefault('agents', {})['agy'] = {'model': 'm', 'repos': [str(self.e.repo)], 'bin': '/bin/true'}
