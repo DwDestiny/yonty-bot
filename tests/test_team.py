@@ -321,6 +321,27 @@ class FollowPlanTest(Base):
                 self.assertEqual(self.titles(), ['甲'])
                 self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
 
+    def test_adhoc_job_registered_and_dispatched_in_follow_turn(self):
+        """#77：主人交代的链条里，主控转回来要加一件临时小活：项目经理当轮登记“临时”方案并派出去，不再来回打转。"""
+        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
+        b = self.rel('推送').replace('方案: 发版', '方案: 推 IndexNow')
+        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b])
+        self.assertEqual(self.titles(), ['甲', '推送'], [p[-600:] for p in self.pm_prompts() if '[服务回执]' in p])
+        self.assertFalse(any('[服务回执]' in p for p in self.pm_prompts()))
+
+    def test_adhoc_refused_dispatch_lands_nothing(self):
+        """#77 改法的边界：临时方案先登记，但派活被退回时，这次新登记的临时方案和看板都不落地；重写时重交同名方案不报错。"""
+        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
+        b = self.rel('推送', '\n预算: 50').replace('方案: 发版', '方案: 推 IndexNow')
+        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b + '[/派活]\n[看板] BOARD-MARK'] * 3)
+        self.assertEqual(self.titles(), ['甲'])
+        p = self.b.team.plan_of('proj', '推 IndexNow')
+        self.assertTrue(p is None or p.get('dropped'), p)
+        self.assertNotIn('BOARD-MARK', json.dumps(self.b.team.load().get('notes') or {}, ensure_ascii=False))
+        rec = [p for p in self.pm_prompts() if '[服务回执]' in p]
+        self.assertTrue(rec and all('预算' in p for p in rec), rec)                              # 退回的是预算，不是“方案已有”之类
+        self.assertFalse(any('临时活' in p for p in rec), rec)
+
     def test_plan_registered_in_follow_turn_does_not_count(self):
         self.start(['[转交] proj\n合好了'], [self.P2 + self.rel('打包'), self.P2 + '[投递 主控 问题]\n要点头'], plan='')
         self.assertEqual(self.titles(), ['甲'])
@@ -352,6 +373,27 @@ class FollowPlanTest(Base):
         for _ in range(2):
             st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
         self.assertTrue(any('[服务回执]' in s['prompt'] and '不能转交' in s['prompt'] for s in self.e.streams)); self.assertIn('CTRL-不转了', self.e.out())
+
+    def test_owner_schedule_run_blocked_goes_back_to_pm(self):
+        """#96：主人私聊里建的定时任务，一次运行卡住报上来，主控转回项目经理去查，不用主人说“继续”。"""
+        t = self.e.task(owner=False, status='failed', schedule='proj#S1')
+        sc = {'ref': 'proj#S1', 'creator': {'owner': True, 'private': True, 'name': '主人', 'origin': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'}}}
+        self.layers(['[转交] proj 去查为什么卡住'], ['查了，是授权的事[不回]'])
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc if s == 'proj#S1' else None):
+            self.t.dl.submit(self.t, self.t.dl.task_sender(self.t, t), '主控', '问题', '结论：BLOCKED（任务交回：卡住了）')
+            for _ in range(3):
+                st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
+        self.assertFalse(any('不能转交' in s['prompt'] for s in self.e.streams))
+        self.assertTrue(any('去查为什么卡住' in p for p in self.pm_prompts()), [s['prompt'][:200] for s in self.e.streams])
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):   # 不是服务写的（没签名、改过的）记录不认
+            forged = {'id': 9, 'ts': 1, 'to': {}, 'kind': '问题', 'about': t['id'], 'from': {'type': 'schedule', 'project': 'proj', 'key': 'p2p:oc_p'}, 'sig': 'x'}
+            self.assertIsNone(self.b.follow_src([forged], self.t.load(t['id'])))
+
+    def test_coworker_schedule_run_cannot_follow(self):
+        t = self.e.task(owner=False, status='failed', schedule='proj#S2')
+        sc = {'ref': 'proj#S2', 'creator': {'owner': False, 'private': True, 'name': '同事', 'origin': {'channel': 'feishu', 'chat_id': 'oc_m', 'chat_type': 'p2p', 'message_id': 'om_m'}}}
+        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):
+            self.assertIsNone(self.b.chain_src(self.t.load(t['id'])))
 
     def test_pm_cannot_pass_it_to_another_project(self):
         self.b.tasks.dl.submit(self.t, self.t.dl.pm_sender('other', 'proj:other:p2p:oc_p', False), '项目经理 proj', '留言', '你派', 1, False,

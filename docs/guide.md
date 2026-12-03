@@ -59,7 +59,7 @@
    - Node.js：下面三个 npm 包对 Node 版本要求不同（2026-11-25 用 `npm view` 查）：`@larksuite/cli` ≥16，`@wecom/cli` ≥18，`@anthropic-ai/claude-code` 2.1.332 声明 ≥22。三样都要装就直接用 22 或更新的。
    - Claude Code：`npm install -g @anthropic-ai/claude-code`，再运行 `claude` 登录。官方说明见 <https://code.claude.com/docs>。
    - lark-cli：`npm install -g @larksuite/cli`。装完用 `lark-cli --version` 确认。
-   - 要用到的可选依赖：`gh`（GitHub 建合并请求）、`bwrap`（`apt install bubblewrap`，带读范围的定时任务要）、systemd 用户服务（Linux 常驻）。Mac 没有 bwrap 和 systemd，看门狗和 `/upgrade` 在 Mac 上用不了；Mac 上任务怎么跑没有实测。
+   - 系统依赖：Linux 上 `bwrap`（`apt install bubblewrap`）和 systemd 用户服务必装，缺了 `/upgrade` 不升，清单见 `app/deps.json` 和 setup.md 第 5 节；可选 `gh`（GitHub 建合并请求）。Mac 没有 bwrap 和 systemd，看门狗和 `/upgrade` 在 Mac 上用不了；Mac 上任务怎么跑没有实测。
 1. 登录 lark-cli：`lark-cli config init`（新建应用加 `--new`），再 `lark-cli auth login`。登录要用户在浏览器点，按 setup.md 第 2 节把链接交给用户。
 2. 在飞书开发者后台给应用开机器人能力、加权限、订阅 `im.message.receive_v1`（长连接）、发布版本。清单见 setup.md 第 3 节。
 3. 建实例目录并复制样例配置：`mkdir -p <实例目录> && cp app/config.example.json <实例目录>/config.json`，例如 `<实例目录>` 写 `~/work/<机器人名>`。
@@ -160,6 +160,7 @@
 
 ## 变更记录
 
+- 3.30.0（2026-12-03）一个版本修完当时所有开着的 issue，按 CHANGELOG 3.30.0。实现位置：链条源头 `bridge.chain_src`、`follow_src`，临时小活 `team.follow_gate`；轮次隔离 `tasks.FENCE`、`StaleTurn`、`CLOUD_MARK`；外部事件 `app/webhook.py`、`bridge.hook_handle`、`watch_fire`；常驻提示词 `tasks.rules_for`（沙箱里单独放回拼好的那份）；换模型 `tasks.runtime`、`retier`、`bridge.model_command`；依赖清单 `app/deps.json`、`upgrade.missing_deps`；agy 适配器 `agents.Agy`（只用官方 `agy -p`）。
 - 3.29.1（2026-12-03）`scheduler.fire` 建任务时也过 `tasks.norm_verify`：3.29.0 以前存下的“无”不再当命令跑。
 - 3.29.0（2026-12-03）定时任务的开关、改法和结局（#89 #92 #97 #98）：`scope_guard.control_cmd` 放行整条都是本实例 `tasks.py` 通道命令的 Bash；`scheduler.create` 同项目重名退回、`替换` 整份重交；`scheduler.can_ctl` 按记录里建它的会话键认链，`tasks.py sched` 经 `box_now` 当场办；`command` 恢复、批准清零计数；`_after_run` 按 `agent_out == "infra"` 分开计数，提醒写原因（`why_of`）；验证归一 `tasks.norm_verify`；`/schedule` 单发回用法；`git_guard` 拦凭据时提示直接 `git clone`。测试 `tests/test_schedules.py`。
 - 3.28.0（2026-12-02）撤回即中止和 `/cancel`：`bridge.ACTIVE` 登记人发的一轮，`cancel_turn` 杀进程组，`run_claude` 收到 `Cancelled` 把收件格和落盘那份一起作废，`handle` 的中止收尾不回复、收掉“思考中”；`recall`、`recall_loop` 订 `im.message.recalled_v1`；`cancel_cmd` 在 `dispatch` 里先于入队处理。企微无撤回事件。测试 `tests/test_cancel.py`。

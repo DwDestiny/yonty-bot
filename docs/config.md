@@ -1,5 +1,9 @@
 # config.json 字段
 
+> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+
+本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `name` | 必填 | 机器人在守则里的名字，建议和飞书应用名一致 |
@@ -22,6 +26,7 @@
 | `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
+| `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下 |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -40,6 +45,8 @@
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、项目经理和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
 | `tasks.verify_timeout_min` | `20` | 验证命令跑多久叫上级处置（不停；120 分钟没人管才停）。云端任务的复跑到点直接停 |
+| `webhook` | 关 | 外部事件入口：`listen`、`sources` 等，见下面“webhook”一节和 [webhook.md](webhook.md) |
+| `retro.causes` | 内置分类 | 返工原因的分类，见下面“retro.causes”一节 |
 | `retro` | 关 | 每周复盘：`enabled`、`weekday`（0 周一，默认 6 周日）、`hour`（默认 20）、`days`（默认 7）、`min_tasks`（默认 5，少于就不跑）。没标原因的返工让 sonnet 标，再让 opus 写分析私聊主人，两次都不带工具；只给建议，不改配置。`/retro [天数]` 看数据，不花钱 |
 | `feishu_tasks.board.retro` | `false` | 仪表盘表加返工字段，先在表里建好：思考、返工原因、一次过（文本），轮数、返工轮数、验证没过、提问次数、执行分钟（数字） |
 | `feishu_tasks.enabled` | `false` | 主人私聊派的活同步成飞书任务，也接主人在飞书任务里的指派。应用要开通机器人身份的 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`，并订阅 `task.task.update_user_access_v2`（长连接）。没开通每 10 分钟再试 |
@@ -91,3 +98,82 @@
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
+
+## webhook
+
+外部服务推事件进来用。不写 `listen`，或者 `sources` 是空的，服务不监听。改完重启服务。用法和安全边界见 [webhook.md](webhook.md)。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `webhook.listen` | 空 | 监听地址，写 `127.0.0.1:8787` 这样的“主机:端口”。只写 `:8787` 也只听本机。公网地址由主人用反向代理或隧道转进来，不要直接开在公网上 |
+| `webhook.sources` | `{}` | 来源表：`{"来源名": {"kind": …, "secret": …}}`。来源名是路径 `/hook/<来源名>` 的最后一段 |
+| `webhook.sources.<名>.kind` | `hmac` | 验法：`hmac`（服务自己的写法，给转发器用）、`github`、`x`。写了别的值，这个来源被忽略 |
+| `webhook.sources.<名>.secret` | 空 | 老写法，不推荐：`config.json` 后台任务读得到。密钥写在实例的 `state/webhook-secrets.json`（`{"来源名": "密钥"}`），两处都有时用 state 里的。没有密钥的来源被忽略。每个来源一把，不要共用 |
+| `webhook.sources.<名>.rate_per_min` | 同 `webhook.rate_per_min` | 这个来源每分钟最多收几次，超了回 429 |
+| `webhook.rate_per_min` | `60` | 各来源的默认限流 |
+| `webhook.window_s` | `300` | `hmac` 验法的时间窗：时间戳和服务器时间差超过这么多秒就拒收 |
+| `webhook.max_bytes` | `262144` | 正文上限（256 KB），超了回 413 |
+
+> **警告**：密钥写在 `state/webhook-secrets.json`，不要写进 `config.json`，见 [webhook.md](webhook.md) 第 2 节。
+
+## retro.causes
+
+返工原因的分类。复盘（`/retro`、每周复盘）、项目经理的提示、`tasks.py instruct --reason` 的可选值都用这一份。不写就用内置的九类：任务书漏、做错、没做全、交回不实、评审必修、CI没过、环境、需求变、下一步。
+
+```json
+"retro": {"causes": {"任务书漏": "任务书没写清边界或验收办法", "做错": "实现或判断有错", "依赖变了": "上游接口或库改了"}}
+```
+
+- 写法是 `{名字: 说明}`。名字 1 到 12 个字，只用汉字、字母、数字、下划线；说明是一句话。
+- 写了就整份换掉内置的，不是追加。
+- “下一步”总会加上：它表示复核、合并、收尾这类正常的下一步，不算返工。别的分类都算返工。
+- 有一项写坏了（名字不合规、说明不是文字、整个不是对象），整份不用，退回内置分类，不报错。
+- 改完重启服务才生效。
+
+## prompts/：常驻提示词
+
+不在 `config.json` 里，是实例目录下的 `prompts/`。放主人给项目经理、角色、项目定的长期要求（人设、口吻、做事的偏好），服务开会话时主动带上，不靠智能体自己去读。它和上面表里的 `persona` 字段不是一回事：`persona` 选守则模板（工作分身或私人助理），常驻提示词是你另外写的长期要求。
+
+| 文件 | 给谁 |
+|---|---|
+| `prompts/项目经理.md` | 所有项目经理会话 |
+| `prompts/角色/<名字>.md` | 这个角色的任务（名字和任务的角色一致，例如 `开发`、`评审`） |
+| `prompts/项目/<短名>.md` | 这个项目的项目经理会话和任务 |
+
+- 服务把守则和对应的几份按固定顺序拼成一份（项目经理、角色、项目，项目的最后），存在 `state/prompts/<内容哈希>.md`，内容不变文件名就不变，缓存前缀稳定。一份都没有时只用守则。
+- 主控（跟你对话的那个会话）不带常驻提示词。
+- 智能体改不了这些文件（在权限拒绝表里）。你可以直接改文件，也可以在私聊里让主控改，见 [usage.md](usage.md) 第 15 节。
+- 改了以后，新开的会话才带上。已经开着的会话照旧，要生效就开新会话，或等任务换新会话。
+- 定时运行在沙箱里跑，`state/` 整个盖掉，只单独放回它要用的那一份拼好的文件，只读。
+
+## state/runtime.json：主控、项目经理用的模型
+
+主人用 `/model` 给主控、项目经理定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"model": "opus", "effort": "xhigh"}, "pm": {"model": "sonnet"}}`。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+
+## app/deps.json：系统依赖清单
+
+代码仓里的 `app/deps.json` 列出服务要的系统命令，跟代码一起发版。每项有 `cmd`（命令名）、`why`（干什么用）、`install`（怎么装），可选 `os`（`linux` 或 `darwin`，只在这个系统上要）和 `if`（`feishu`：开了飞书才要）。现在的清单见 [setup.md](setup.md) 第 5 节。
+
+服务在三处用它：
+
+1. 启动时：缺的写进日志，私聊主人一条“这台机器缺系统依赖”。
+2. `/status`：缺的列在“要你处理”的第一条。
+3. `/upgrade`：拉到新版本后先查新版本的清单。缺了就不升，当前版本不动，回执写缺什么、怎么装。
+
+## agy（Antigravity CLI）的边界
+
+按 Google Antigravity 官方条款只做允许的事。出处：[FAQ](https://antigravity.google/docs/faq)、[条款第 6 条](https://antigravity.google/terms)、[无头模式](https://antigravity.google/docs/cli/headless)，2026-12-03 读。
+
+- 服务是主人一个人的助理，用的是主人自己的账号做主人的工作，谁派的活都一样。
+- 只原样调用官方的 `agy -p`（官方允许“running the unmodified Antigravity CLI in headless mode (agy -p)”），不改 agy 本身。
+- 只用无头模式文档里列出的参数：`-p`、`--model`、`--output-format stream-json`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。
+- agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
+- 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
+- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。
+- 守则文件头写 `trigger: always_on`：不写的话 agy 不加载它（2026-12-03 实测）；单个规则文件超过 24 KB 会被 agy 截断（官方规则文档）。
+- 服务不动主人全局的 `~/.gemini` 配置，主人自己交互使用不受影响。
+- 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
+- 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下，交回 Claude。
+- 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
+- 服务只读 agy 的 stream-json 事件，用来展示进度、判断结果，不把 agy 当模型后端去驱动外部的智能体循环。
+- 只用主人一个账号，不轮换账号，不在多人之间共享、合用或转卖额度。

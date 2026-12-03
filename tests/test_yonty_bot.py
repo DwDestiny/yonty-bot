@@ -20,6 +20,13 @@ import legacy_marks
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / 'app'
+
+
+def scaffold_code():
+    """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
+    import ast
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 
@@ -342,7 +349,7 @@ class AmbientTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT)
         (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py', 'grants.py'):
+        for f in scaffold_code():
             (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         spec = importlib.util.spec_from_file_location('fcb_bridge_test', inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec)
@@ -597,7 +604,7 @@ class TaskTest(unittest.TestCase):
         cfg['channels']['wecom'].update(enabled=True, owner_userid='boss')
         cfg['ambient']['enabled'] = False
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        for f in ('bridge.py', 'tasks.py', 'upgrade.py', 'delivery.py', 'fsio.py', 'outbox.py', 'resources.py', 'devices.py', 'scheduler.py', 'actions.py', 'team.py', 'updates.py', 'decide.py', 'agents.py', 'gate.py', 'ops.py', 'feishu_tasks.py', 'retro.py', 'grants.py'):
+        for f in scaffold_code():   # 跟脚手架用同一份清单：新加的模块不会漏
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         shutil.copytree(TEMPLATES / 'roles', cls.inst / 'roles')
         gh = cls.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
@@ -867,8 +874,8 @@ class TaskTest(unittest.TestCase):
     def test_stop_hook_answer_reaches_chat(self):
         fake = self.fake_stream(self.hook_turn('[不回]'))
         ob, op = self.b.base_cmd, self.b.prime
-        self.b.base_cmd = lambda stream=False: list(fake)
-        self.b.prime = lambda sid: subprocess.CompletedProcess([], 0, '', '')
+        self.b.base_cmd = lambda stream=False, layer=None: list(fake)
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
         self.sent.clear()
         try: self.b.handle(self.ev('那家公司的登记地址是哪', chat='oc_hook', chat_type='p2p'))
         finally: self.b.base_cmd, self.b.prime = ob, op
@@ -895,8 +902,8 @@ class TaskTest(unittest.TestCase):
         res = {'type': 'result', 'subtype': 'success', 'result': '先报一声', 'session_id': 'sid-keep', 'usage': {}}
         fake = self.fake_stream([bg, res])                                  # 发完这句进程就没了，没有第二个结果
         ob, op = self.b.base_cmd, self.b.prime
-        self.b.base_cmd = lambda stream=False: list(fake)
-        self.b.prime = lambda sid: subprocess.CompletedProcess([], 0, '', '')
+        self.b.base_cmd = lambda stream=False, layer=None: list(fake)
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
         got = []
         try:
             s = self.b.get_session('p2p:oc_keep')
@@ -982,7 +989,7 @@ class TaskTest(unittest.TestCase):
             for k, v in files.items():
                 p = pub / k
                 if v is None: p.unlink()
-                else: p.write_text(v)
+                else: p.parent.mkdir(parents=True, exist_ok=True); p.write_text(v)
             g('add', '-A', cwd=pub); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg, cwd=pub); g('push', '-q', cwd=pub)
         meta_f, f = self.inst / 'yonty-bot.json', Path(self.b.UPGRADE_FILE)
         (self.inst / 'gen.txt').write_text('1.0.0\n')
@@ -1010,6 +1017,11 @@ class TaskTest(unittest.TestCase):
             self.assertEqual(s['status'], 'failed'); self.assertIn('测试没过', s['detail'])
             self.assertEqual(g('rev-parse', 'HEAD'), a)                                  # 源码退回原来的提交
             self.assertEqual((self.inst / 'gen.txt').read_text(), '1.0.0\n'); self.assertEqual(restarts, [])   # 实例没动
+            push({'app/deps.json': '[{"cmd": "no-such-cmd-xyz", "why": "w", "install": "装它"}]'}, 'c0')   # 先查依赖，再跑测试   # #67：新版本要的依赖没有，不升
+            s = run()
+            self.assertEqual(s['status'], 'failed'); self.assertIn('no-such-cmd-xyz', s['detail']); self.assertIn('当前版本不动', s['detail'])
+            self.assertEqual(g('rev-parse', 'HEAD'), a); self.assertEqual(restarts, [])
+            push({'app/deps.json': None}, 'c1')
             push({'tests/test_x.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n'}, 'c')
             s = run()
             self.assertEqual((s['status'], s.get('to')), ('done', '1.1.0'), s)
@@ -1741,6 +1753,47 @@ class TaskTest(unittest.TestCase):
         self.assertTrue(self.t.cloud_poll(n))
         self.assertEqual(self.t.load(n)['status'], 'done')
         self.assertIn('结论：PASS', self.t.events(n)[-1]['text'])
+
+    def test_cloud_stale_turn_marker_ignored(self):
+        """#80：旧例程迟到的收尾标记（别的轮次、别的随机串）不收尾；本轮的才收。"""
+        n = self.new_task(exec='cloud', session_started=True, turn=2, cloud={'trigger': 'trig', 'after': '', 'since': time.time(), 'turn': 2, 'nonce': 'abc123'})
+        t = self.t.load(n)
+        wt = Path(self.tmp.name) / ('cs' + str(n))
+        run = lambda *a: subprocess.run(['git', '-C', str(wt), *a], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', '-q', str(Path(self.tmp.name) / 'proj.git'), str(wt)], check=True)
+        run('config', 'user.email', 't@t'); run('config', 'user.name', 't')
+        run('checkout', '-qb', t['branch'])
+        for old in ('Cloud-Run: done', 'Cloud-Run: done turn=1 nonce=fff000'):
+            run('commit', '-q', '--allow-empty', '-m', f'old\n\n{old}'); run('push', '-q', 'origin', t['branch'])
+            self.assertFalse(self.t.cloud_poll(n), old)
+            self.assertEqual(self.t.load(n)['status'], 'running')
+        run('commit', '-q', '--allow-empty', '-m', 'new\n\n本轮做完\n\nCloud-Run: done turn=2 nonce=abc123'); run('push', '-q', 'origin', t['branch'])
+        self.assertTrue(self.t.cloud_poll(n)); self.assertEqual(self.t.load(n)['status'], 'done')
+        self.assertIn('turn=2 nonce=abc123', self.t.cloud_prompt(t, 'origin/main', '', self.t.cloud_mark(t['cloud'])))
+
+    def test_stale_local_turn_cannot_write(self):
+        """#80：后台进程跑的是第 1 轮，服务已经开了第 2 轮：旧进程写状态被拦、写事件不落。"""
+        n = self.new_task(turn=1, status='running')
+        self.t.FENCE[n] = 1
+        try:
+            self.t.update(n, _force=True, turn=2)
+            with self.assertRaises(self.t.StaleTurn): self.t.update(n, status='done')
+            before = len(self.t.events(n)); self.t.event(n, 'done', '旧结果'); self.assertEqual(len(self.t.events(n)), before)
+        finally: self.t.FENCE.pop(n, None)
+        self.assertEqual(self.t.load(n)['status'], 'running')
+
+    def test_launch_interrupted_requeues(self):
+        """#80：记了“正在启动”、单元没起来（服务半路重启），重新排队，不记成中断；最多两次。"""
+        n = self.new_task(status='running', launching=True, launched=time.time() - 60)
+        alive, self.t.alive = self.t.alive, lambda t: False
+        relay, self.b.RELAY_ON = self.b.RELAY_ON, False
+        try:
+            self.b.task_tick()
+            self.assertEqual(self.t.load(n)['status'], 'approved')
+            self.t.update(n, _force=True, status='running', launching=True, launched=time.time() - 60, relaunched=2)
+            self.b.task_tick()
+            self.assertEqual(self.t.load(n)['status'], 'lost')
+        finally: self.t.alive, self.b.RELAY_ON = alive, relay
 
     def test_chat_max_turns_hands_off(self):
         bindir = self.fake_bin('sys.stdin.read()\na = sys.argv\n'

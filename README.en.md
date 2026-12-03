@@ -110,7 +110,7 @@ Prepare an always-on machine (a Linux server is recommended), Claude Code and `l
 - **Node.js:** The three npm packages differ. `lark-cli` needs 16 or later, `wecom-cli` 18 or later, and the Claude Code npm package 22 or later. If you install all three, use 22 or newer.
 - **Python 3.9 or later, git**
 - **`gh` (optional):** Needed to open draft pull requests on GitHub.
-- **bwrap (optional):** Needed for scheduled tasks with a limited read scope, and for ZCode tasks.
+- **bwrap** (required on Linux, `apt install bubblewrap`): Needed for scheduled tasks with a limited read scope, and for ZCode tasks. On Linux, `/upgrade` refuses to upgrade without it.
 - **WeCom (optional):** `wecom-cli` 1.3.4 needs Node 18 or later. You scan a QR code to create a smart bot. One bot can have only one long connection. See [docs/wecom.md](docs/wecom.md).
 
 </details>

@@ -168,6 +168,39 @@ class Commands(OC.Harness):
         r = self.receipts()[-1]
         self.assertTrue(r['ok'], r); self.assertEqual(self.b.sch.by_ref(ref)['status'], 'active')
 
+    def test_lists_without_owner(self):
+        """#101：主控、项目经理自己能列出清单（带连续失败、验证命令），不用请主人发 /schedule；项目经理只看本项目的，群里看不到。"""
+        ref = self.made()
+        sc = self.b.sch.by_ref(ref); sc['fails'] = 2; self.b.sch.save(sc)
+        self.turns([('清单', [(['sched', '--do', 'list'], '')])])
+        self.say('定时任务都有哪些')
+        r = self.receipts()[-1]
+        self.assertTrue(r['ok'], r); self.assertIn(ref, r['msg']); self.assertIn('连续失败 2 次', r['msg'])
+        self.turns([OC_HANDOFF], [('看了', [(['sched', '--do', 'list'], '')])])
+        self.say('交给 proj')
+        self.assertIn(ref, self.receipts()[-1]['msg'], '本项目的项目经理看得到')
+        self.turns([('好', [(['sched', '--do', 'list'], '')])])
+        self.say('有哪些定时任务', sender=A.MATE, chat='oc_g', chat_type='group')
+        self.assertNotIn(ref, self.receipts()[-1]['msg'], '群里的同事看不到主人的定时任务')
+
+    def test_verify_into_main_repo_refused(self):
+        """#94：定时任务的验证写了主仓绝对路径，建的时候就退回。"""
+        f = fields(self.e.repo); f['验证'] = f"test -s {self.e.repo}/out.md"
+        ok, msg = self.b.sch.create(self.t._me(), f, owner_dm(self.e), [])
+        self.assertFalse(ok); self.assertIn('指向主仓目录', msg)
+
+    def test_change_verify_into_main_repo_refused(self):
+        t = self.e.task(owner=True, status='running', verify='true')
+        why = self.b.ctl_verify(self.t.load(t['id']), f"test -s {self.e.repo}/out.md", '换', '项目经理', False)
+        self.assertIn('指向主仓目录', why); self.assertEqual(self.t.load(t['id'])['verify'], 'true')
+
+    def test_pause_without_ref_explains(self):
+        self.made()
+        self.turns([('好', [(['sched', '--do', 'pause'], '')])])
+        self.say('停一下')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r); self.assertIn('--do list', r['error'])
+
     def test_colleague_group_refused(self):
         ref = self.made()
         self.turns([('好', [(['sched', '--do', 'stop', '--ref', ref], '')])])

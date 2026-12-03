@@ -114,6 +114,29 @@ class Lead(TT.Base):
         self.assertIn('git merge --no-edit ' + lead['branch'], q); self.assertNotIn('git merge --no-edit ' + film['branch'], q)
         self.assertIn(film['branch'], q)   # 另开的分支要已经合进负责人的分支，评审核对
 
+    def test_dispatch_with_verify_into_main_repo_refused(self):
+        """#94：项目经理派活时验证命令写了主仓绝对路径，派活退回，回执写明要改成的相对路径。"""
+        b = block(self.e.repo, '文档', 'docs', plan='推广').replace('验证: true', f'验证: test -s {self.e.repo}/docs/a.md')
+        r = self.pm(ONE + b, '[不回]')
+        self.assertIn('指向主仓目录', r); self.assertIn('docs/a.md', r); self.assertFalse([t for t in self.new() if t['title'] == '文档'])
+
+    def test_review_follows_lead_redispatched_after_failure(self):
+        """#83：负责人失败，用原标题重派接手；评审跟到接手的任务上，合的也是它的分支。评审上改依赖不生效，回执讲清怎么做。"""
+        lead, scan, film = self.go(); self.e.tick()
+        self.assertEqual(self.pm(rv(self.e.repo)), '')
+        r = self.by('评审')
+        for x in (scan, film): self.ok(x)
+        self.t.update(lead['id'], _force=True, status='failed')
+        w = lambda: self.b.team.waits(self.t, self.t.load(r['id']), self.b.TEAM)
+        self.assertIn(self.t.ref(lead), w())
+        e = self.b.ctl_deps(self.t.load(r['id']), '无', '', '项目经理', False)
+        self.assertIn('用原来的标题“文档”重新派', e)
+        self.assertEqual(self.pm(block(self.e.repo, '文档', 'docs', plan='推广')), '')
+        new = self.by('文档'); self.assertNotEqual(new['id'], lead['id']); self.assertTrue(new.get('lead'))
+        self.assertIn(self.t.ref(new), w())
+        self.ok(new); self.assertEqual(w(), '')
+        self.assertEqual([y['id'] for y in self.b.team.merge_list(self.t, self.t.load(r['id']))], [new['id']])
+
     def test_lead_done_goes_up_extra_done_absorbed(self):
         lead, scan, _ = self.go(); self.e.tick()
         for t in (scan, lead): self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')

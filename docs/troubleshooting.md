@@ -1,6 +1,6 @@
 # 排障：看到什么、为什么、怎么办
 
-> 3.18.0 · 2026-11-25 · 维护：Yonty Bot contributors
+> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 按“看到什么 → 为什么 → 怎么办”排。依据是 2026-11-25 在无 systemd、无 bwrap 的干净沙箱里的安装实测，和对应的代码。没实测的：真实飞书和企微、真实 Claude 登录、真实 systemd 启动、Mac；这些地方写的是读代码得出的判断，会标明。搭建步骤见 [guide.md](guide.md)。
 
@@ -70,7 +70,7 @@
 - 看到：带读范围的定时任务不跑，按失败交回，不降级（schedules.md）；跑 `tests/test_review_round*_box.py`、`tests/test_agents.py` 一类用例时，一片失败，输出写“本机没有 bwrap”。
 - 为什么：读范围由 bwrap 沙箱落实。
 - 怎么办：`apt install bubblewrap`。Mac 没有 bwrap。
-- 已知没修：机器上没有 bwrap 时，`/upgrade` 会因为这些测试不过而退回（实测前半是跑出来的，后半是读 `app/upgrade.py` 推的，没真跑过 `/upgrade`）。先装好 bwrap 再发 `/upgrade`。
+- 3.30 起 Linux 上没有 bwrap 时，启动和 `/status` 会报缺依赖，`/upgrade` 在跑测试之前就停下、不升，见第 11 节。先装好 bwrap 再发 `/upgrade`。
 - 另：没有 systemd、journalctl 的环境里，`test_yonty_bot` 有 3 条测试会报错（找不到 systemctl、journalctl），不是代码问题；有 systemd 的机器上会不会过，没验证。
 
 ## 8. 改错 persona 后 rules.md 是空的
@@ -88,3 +88,37 @@
 ## 9. 缓存检查出错
 
 `python3 bridge.py --cache-check 3` 出错会打印 `缓存检查没跑完：原因` 并以退出码 1 结束，原因分四种：没装或找不到 claude（第 1 节）、超过 300 秒没返回（单独跑一次 claude，看是不是卡在登录或网络）、claude 退出码非 0、输出不是 JSON（检查 claude 版本和 `base_cmd` 参数）。结论异常再读 [cache.md](cache.md)。
+
+## 10. 外部事件推不进来（webhook）
+
+先确认服务在收：日志里有 `webhook listening on <地址> (<来源名>)`。没有这一行，看 `webhook.listen` 有没有写、`webhook.sources` 是不是空的；有 `webhook listen failed`，多半是端口被占了，换一个端口。
+
+拒收的原因不回给对方，记在决策日志里：
+
+```bash
+grep 外部事件 <实例目录>/state/decisions.jsonl | tail
+```
+
+| 对方看到 | 为什么 | 怎么办 |
+|---|---|---|
+| 404 | 路径不是 `/hook/<来源名>` 这一种（多了一段、少了一段）；或者来源没配；或者来源被忽略了：缺 `secret`、`kind` 不是 `hmac`、`github`、`x` | 核对对方填的地址和 `webhook.sources` 的名字；补上 `secret`、改对 `kind`，重启服务 |
+| 413 | 正文超过 `webhook.max_bytes`（默认 256 KB） | 调大 `max_bytes`，或让对方少推一些字段。反向代理、隧道自己的上限也要一起调 |
+| 429 | 这个来源一分钟内超过 `rate_per_min` 次 | 调大这个来源的 `rate_per_min`；对方一般会重试 |
+| 401 | 验签没过。决策日志“外部事件拒收”写了是哪一种：签名不对、时间戳缺了或差太多、没有投递号、只收 POST、没有 `crc_token` | 签名不对：两边的密钥不一样，或签的不是同一份正文（先解析再序列化会变）。`hmac` 的时间差：对一下两边的时钟，差不能超过 `window_s`。没有投递号：`hmac` 要带 `X-Yonty-Delivery`，`github` 要带 `X-GitHub-Delivery` |
+| 200 `duplicate` | 这个投递号收过了 | 正常，是对方重发。自己测试时每次换一个投递号 |
+| 200 `ok`，任务没动静 | 没有一条盯着的工作命中：来源名不对、`match` 的字不在正文里，或那一条停了。决策日志记“外部事件没人盯” | 让主控跑 `tasks.py watch --do list` 看；命中了会记“外部事件交给任务” |
+
+用 [webhook.md](webhook.md) 第 3 节的 `curl` 在本机发一条，能分清是服务的问题还是代理、隧道的问题。
+
+## 11. 缺系统依赖
+
+- 看到：启动后私聊收到“这台机器缺系统依赖，相关功能会失败：…”；`/status` 的“要你处理”第一条是“缺系统依赖：…”；`/upgrade` 回“新版本 x.y.z 要的系统依赖这台机器上没有，这次不升，当前版本不动：…”。
+- 为什么：服务按 `app/deps.json` 查 PATH 里有没有这些命令。`/upgrade` 查的是新版本的清单，新版本多要了一样，旧版本照跑，但不升。
+- 怎么办：照提示里的“装：…”装上，清单见 [setup.md](setup.md) 第 5 节。装到后装的目录（如 `~/.local/bin`）的，重跑 `python3 scripts/scaffold.py <实例目录>` 更新服务的 PATH，再重启服务。`/status` 里这一条消失就好了，再发 `/upgrade`。
+
+## 12. 日志里的“旧轮次丢弃”“启动中断重排”
+
+- 看到：`/why 短名#N` 或 `state/decisions.jsonl` 里有“旧轮次丢弃”，原因写“现在是第 N 轮，这个进程跑的是第 M 轮”，或“云端分支头 … 的收尾标记是 …，这一轮是 turn=N”。
+- 为什么：一个任务的旧一轮还在跑或迟到了（服务重启、单元没停干净、云端例程交得晚），服务已经开了新一轮。旧一轮的结果和回报被丢掉，不盖掉新一轮。见 [tasks.md](tasks.md) 3.2 节。
+- 怎么办：一般不用管，看新一轮的结果。同一个任务反复出现，看 `systemctl --user list-units '<服务名>-task-*'` 有没有停不掉的旧单元。
+- “启动中断重排”：开一轮时服务半路重启、单元没起来，服务重新排队，最多 2 次。第 3 次还起不来，任务记中断，按第 4 节查服务和 systemd。

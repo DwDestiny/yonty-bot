@@ -108,7 +108,7 @@
 - **Node.js**：三个 npm 包要求不同，`lark-cli` 16 以上，`wecom-cli` 18 以上，Claude Code 的 npm 包 22 以上。都装就直接用 22 或更新的。
 - **Python 3.9 以上、git**
 - **`gh`（可选）**：在 GitHub 上建草稿合并请求要用。
-- **bwrap（可选）**：限定了读取范围的定时任务、ZCode 任务要用。
+- **bwrap**（Linux 必装，`apt install bubblewrap`）：限定了读取范围的定时任务、ZCode 任务要用；Linux 上缺了它 `/upgrade` 不升。
 - **企业微信（可选）**：`wecom-cli` 1.3.4 要 Node 18 以上。扫码建智能机器人，同一个机器人只能有一条长连接，见 [docs/wecom.md](docs/wecom.md)。
 
 </details>

@@ -1,6 +1,6 @@
 # Yonty Bot 文档索引
 
-> 3.23.0 · 2026-11-30 · 维护：Yonty Bot contributors
+> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 **English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Most pages are written in Chinese. The English entry point is the [English README](../README.en.md).
 
@@ -11,7 +11,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [quickstart.md](quickstart.md) | 从零搭起一个实例，跑通第一条消息 |
-| [setup.md](setup.md) | 安装：跑在服务器还是本机、飞书应用、后台配置 |
+| [setup.md](setup.md) | 安装：跑在服务器还是本机、飞书应用、后台配置、系统依赖 |
 | [guide.md](guide.md) | 搭建指南，给帮你安装的智能体看，含各版本升级说明 |
 
 ## 场景
@@ -23,6 +23,7 @@
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
 | [workflow.md](workflow.md) | 项目经理的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
 | [wecom.md](wecom.md) | 企业微信渠道怎么接 |
+| [webhook.md](webhook.md) | 外部事件和盯着的工作：配来源和密钥、三种验法、公网地址、Cloudflare Worker 转发、安全边界 |
 
 ## 原理
 
@@ -36,7 +37,7 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [config.md](config.md) | `config.json` 的全部字段 |
+| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json` |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：两台机器分着跑全量测试、页面检查、外部合并请求怎么验 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |
@@ -52,6 +53,6 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [troubleshooting.md](troubleshooting.md) | 按现象查原因：收不到消息、不回复、任务卡住、缓存不命中 |
+| [troubleshooting.md](troubleshooting.md) | 按现象查原因：收不到消息、不回复、任务卡住、缓存不命中、外部事件被拒、缺系统依赖 |
 
 规则：现行文档不移动（测试和外链指着它们）；新增、改名、删除文件后更新本页和 [AGENTS.md](AGENTS.md)。

@@ -1,5 +1,7 @@
 # 安装：运行位置、飞书应用、后台配置
 
+> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+
 ## 1. 跑在服务器还是本机
 
 | | 服务器（Linux VPS） | 本机（Mac 笔记本） |
@@ -58,3 +60,28 @@ lark-cli event consume im.message.receive_v1 --as bot --max-events 1 --timeout 6
 ```
 
 然后在飞书私聊机器人发一句话。预期：命令输出一行 JSON 后退出。收不到时依次查：事件是否订阅并发布、是否有别的进程在收（`ps aux | grep "event consume"`）、机器人是否在可用范围内。
+
+## 5. 系统依赖
+
+服务要的系统命令列在 `app/deps.json`。服务启动时、`/status`、`/upgrade` 都按它查，缺了会报，`/upgrade` 缺了不升（见 [config.md](config.md) 的“app/deps.json”一节）。3.30.0 的清单：
+
+| 命令 | 干什么用 | 怎么装 | 什么时候要 |
+|---|---|---|---|
+| `git` | 任务的工作树、分支和合并 | `apt install git` | 都要 |
+| `bwrap` | 定时任务的读取范围、探针、别的智能体（ZCode）都在沙箱里跑 | `apt install bubblewrap` | Linux |
+| `systemd-run` | 后台任务单元 | 系统自带的 systemd，用户服务要能用 | Linux |
+| `claude` | Claude Code 命令行 | `npm install -g @anthropic-ai/claude-code`，装好后登录（见 [troubleshooting.md](troubleshooting.md) 第 1 节） | 都要 |
+| `lark-cli` | 飞书收发消息 | `npm install -g @larksuite/cli`，再按本页第 2 节登录 | 开了飞书时 |
+
+在 Ubuntu 上一次装齐系统包：
+
+```bash
+sudo apt install git bubblewrap
+```
+
+看到什么算对：`git --version`、`bwrap --version`、`systemd-run --version` 都打印版本号。
+
+- 装完重跑 `python3 scripts/scaffold.py <实例目录>` 再重启服务，服务的 PATH 是 scaffold 生成时写进去的。
+- Ubuntu 24.04 默认不许普通用户建用户命名空间，`bwrap` 起不来时，见 [ci.md](ci.md) 里 `kernel.apparmor_restrict_unprivileged_userns` 那一段。
+- 清单里没有的可选命令：`gh`（GitHub 建合并请求）、Node 和 npm（企业微信网关、装 CLI）。
+- 要收外部事件（webhook），还要你自己提供一个公网地址（反向代理或隧道），见 [webhook.md](webhook.md) 第 4 节。

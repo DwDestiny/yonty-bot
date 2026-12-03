@@ -9,7 +9,7 @@ Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（�
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
 """
-import hashlib, json, os, re, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -70,9 +70,68 @@ if _cb and os.path.exists(os.path.join(_cb, "claude")) and _cb not in os.environ
     os.environ["PATH"] = _cb + os.pathsep + os.environ.get("PATH", "")
 
 # ---------- Claude 参数和钩子环境：聊天会话和任务会话共用，缓存前缀才一致 ----------
-def claude_args():
+# ---------- 常驻提示词（#103）：项目经理、角色、项目各一份，服务开会话时主动注入 ----------
+PROMPTS = os.path.join(ROOT, "prompts")   # 实例目录，智能体只读（scaffold 的 INST_LOCKED），主人改文件或让主控用 tasks.py persona 交给服务写
+PERSONA_KINDS = {"项目经理": "", "角色": "角色", "项目": "项目"}
+NAME_OK = re.compile(r"[\w\u4e00-\u9fff.-]{1,40}")
+
+def persona_path(kind, name=""):
+    if kind == "项目经理": return os.path.join(PROMPTS, "项目经理.md")
+    if kind not in ("角色", "项目") or not NAME_OK.fullmatch(name or "") or name.startswith("."): return None
+    return os.path.join(PROMPTS, kind, name + ".md")
+
+def persona_parts(project="", role="", pm=False):
+    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（项目经理、角色、项目），项目的最后、最具体。"""
+    out = []
+    for kind, name, on in (("项目经理", "", pm), ("角色", role, bool(role)), ("项目", project, bool(project))):
+        p = persona_path(kind, name) if on else None
+        body = ""
+        if p and os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f: body = f.read().strip()
+            except OSError: pass
+        if body: out.append((f"{kind}{'：' + name if name else ''}的常驻提示词（{OWNER_NAME}定的）", body))
+    return out
+
+def rules_for(project="", role="", pm=False):
+    """守则加上常驻提示词拼成的一份系统提示文件。内容一样就是同一个文件（按内容取名），缓存前缀稳定；没有提示词就用守则本身。"""
+    parts = persona_parts(project, role, pm)
+    if not parts: return RULES
+    try:
+        with open(RULES, encoding="utf-8") as f: base = f.read()
+    except OSError: base = ""
+    text = base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+    p = os.path.join(ROOT, "state", "prompts", hashlib.sha256(text.encode()).hexdigest()[:20] + ".md")
+    if not os.path.isfile(p): os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    return p
+
+def persona_set(target, text, who):
+    """写或删一份常驻提示词。target：“项目经理”“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
+    w = (target or "").split()
+    kind, name = (w[0] if w else ""), (w[1] if len(w) > 1 else "")
+    p = persona_path(kind, name)
+    if not p: return False, "写成 项目经理、角色 名字、项目 短名"
+    if text.strip():
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fsio.write(p, text.strip() + "\n"); decide("常驻提示词", why=f"{who} 改了 {target}（{len(text.strip())} 字）")
+        return True, f"{target} 的常驻提示词存好了，下一次开会话起带上（已经开着的会话不变，开新会话或任务换新会话才生效）。"
+    if os.path.isfile(p): os.remove(p); decide("常驻提示词", why=f"{who} 删了 {target}")
+    return True, f"{target} 的常驻提示词删了。"
+
+def persona_list():
+    out = []
+    for root, _, fs in os.walk(PROMPTS):
+        for f in sorted(fs):
+            if f.endswith(".md"):
+                rel = os.path.relpath(os.path.join(root, f), PROMPTS)[:-3].replace(os.sep, " ")
+                try: n = len(open(os.path.join(root, f), encoding="utf-8").read().strip())
+                except OSError: n = 0
+                out.append(f"{rel}（{n} 字）")
+    return out
+
+def claude_args(rules=None):
     cmd = ["claude", "-p", "--permission-mode", CFG.get("permission_mode", "auto"),
-           "--append-system-prompt-file", RULES, "--settings", SETTINGS,
+           "--append-system-prompt-file", rules or RULES, "--settings", SETTINGS,
            # 把 cwd、环境、git 状态挪出系统提示，系统提示前缀才能跨会话命中缓存
            "--exclude-dynamic-system-prompt-sections"]
     for d in CFG.get("add_dirs", []): cmd += ["--add-dir", X(d)]
@@ -135,11 +194,23 @@ TRANSITIONS = {
 class InvalidTransition(ValueError):
     pass
 
+class StaleTurn(RuntimeError):
+    """这个进程跑的是旧的一轮：服务已经开了新的一轮（#80）。旧轮的结果、事件一律不写。"""
+
+FENCE = {}   # 本进程正在跑的任务轮：{任务号: 轮次}。只有后台单元（run）里有
+
+def stale(tid, t=None):
+    """本进程跑的轮已经不是这个任务现在的轮了。"""
+    if tid not in FENCE: return False
+    t = t if t is not None else (load(tid) or {})
+    return t.get("turn") != FENCE[tid]
+
 def update(tid, _force=False, _touch=True, _from=None, **kv):
     """改任务字段。改 status 要符合 TRANSITIONS；_force 只给测试造场景用；_touch=False 不改 updated（迁移用）；_from 现在不是这个状态就不改、报错。"""
     with _Lock(os.path.join(tdir(tid), ".lock")):
         t = load(tid) or {}
         old, new = t.get("status"), kv.get("status")
+        if not _force and stale(tid, t): raise StaleTurn(f"{ref(t)} 现在是第 {t.get('turn')} 轮，这个进程跑的是第 {FENCE[tid]} 轮")
         if _from and old != _from: raise InvalidTransition(f"{ref(t)} 已经是 {old}，不是 {_from}")
         if not _force and new and old and new != old and new not in TRANSITIONS.get(old, set()):
             raise InvalidTransition(f"{ref(t)} 不能从 {old} 变成 {new}")
@@ -208,7 +279,8 @@ def escalate(tid, why, out, text):
     t = update(tid, **up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, verify_round=0, session_id=str(uuid.uuid4()), session_started=False,
                forked_from="", cost_base=-cost, takeover=note, **kw)
     decide("换模型接手", task=ref(t), why=why)
-    event(tid, "progress", f"{why}，换 {up['model']}（思考 {up['effort']}）接手。")
+    event(tid, "progress", f"{why}，换 {up['model']}（思考 {up['effort']}）接手。"
+          + (f"\n验证命令：{gate.mask(t.get('verify') or '', 200)}\n输出末尾：\n{cut(out or '', 800, True)}" if t.get("verify") else ""))   # #94：回执里看得到为什么没过
     return first_prompt(t, t.get("base", ""), False) + (t.get("accept_notice") or "")
 
 def hand_over(tid, why, out, text, ask=True):
@@ -384,6 +456,7 @@ def cut(s, n, tail=False):
 def event(tid, kind, text="", **kv):
     """kind: start / progress / question / done / failed / lost，加上要上级处理的 overdue / overdue2（超时，等处置）、blocked（等的任务没成）、nudge（催一下）。
     bridge 按顺序发回原聊天或交给上级。quiet=True 的只记下来（上级自己改判的，不再回报一遍）。"""
+    if stale(tid): return   # 旧轮迟到的回报不发（#80）
     _append(tid, "events.jsonl", dict({"kind": kind, "text": text, "ts": time.time()}, **kv))
 
 def accepted(t):
@@ -872,6 +945,24 @@ def thing_busy(t):
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 NO_VERIFY = ("无", "没有", "不用", "-", "—")
 
+def verify_outside(cmd, repo):
+    """验证命令里指向主仓目录的绝对路径（#94）。任务在自己的工作树里干活，主仓里看不到它的产出，这种命令必然判失败。
+    返回说明，空串就是没问题。登记时就退回给发命令的人，服务不替它改写命令。"""
+    if not cmd or not repo: return ""
+    root = os.path.realpath(repo)
+    try: toks = shlex.split(cmd)
+    except ValueError: toks = cmd.split()
+    bad = []
+    for tok in toks:
+        for part in re.split(r"[=:]", tok):
+            if not part.startswith(("/", "~")): continue
+            p = os.path.realpath(os.path.expanduser(part))
+            if p == root or p.startswith(root + os.sep): bad.append((part, os.path.relpath(p, root)))
+    if not bad: return ""
+    part, rel = bad[0]
+    return (f"验证命令里的 {part} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。"
+            f"改成相对路径（这里是 {rel}）再交")
+
 def norm_verify(v):
     """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。"""
     v = (v or "").strip()
@@ -1013,9 +1104,81 @@ def role_check(t):
     bad = [p for s, p in rows if "Write" in deny or not s.startswith(("A", "??"))]
     return f"（角色检查：{t['role']}不该改已有文件，但这些有改动：{'、'.join(sorted(set(bad))[:8])}）" if bad else ""
 
+# ---------- 换智能体、模型、思考档（主人命令 /model，主控用 tasks.py retier） ----------
+RUNTIME_LAYERS = {"主控": "ctrl", "项目经理": "pm"}
+
+def _runtime_path(): return os.path.join(ROOT, "state", "runtime.json")
+
+def runtime(layer):
+    """主控、项目经理现在用的 {agent, model, effort}；没设过的项是空串，按默认。"""
+    try:
+        with open(_runtime_path(), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    r = d.get(layer) if isinstance(d, dict) else None
+    r = r if isinstance(r, dict) else {}
+    return {k: str(r.get(k) or "") for k in ("agent", "model", "effort")}
+
+def parse_tier(words):
+    """“agy”“opus xhigh”“claude sonnet”“默认”这样的词，拆成 ({agent, model, effort} 里写到的, 错误)。"""
+    out = {}
+    for w in words:
+        lw = w.strip().lower()
+        if not lw: continue
+        if lw in ("默认", "default", "reset"): out = {"agent": "", "model": "", "effort": ""}; continue
+        if lw in EFFORTS: out["effort"] = lw; continue
+        ag = agents.ALIAS.get(lw)
+        if ag: out["agent"] = ag; continue
+        if re.fullmatch(r"[a-z0-9][a-z0-9.\-]{1,60}", lw): out["model"] = lw; continue
+        return None, f"看不懂“{w}”：写智能体（{'、'.join(sorted(set(agents.ALIAS.values())))}）、模型名或思考档（{'、'.join(EFFORTS)}），或者写 默认"
+    if not out: return None, "要写换成什么：智能体、模型、思考档，或者 默认"
+    ag = out.get("agent") or ""
+    if out.get("model") and (not ag or ag == "claude") and out["model"] not in MODELS and not out["model"].startswith("claude-"):
+        return None, f"Claude 的模型写 {'、'.join(MODELS)}，或完整的 claude- 开头的名字"
+    return out, ""
+
+def set_runtime(layer, who, why, **kv):
+    with _Lock(_runtime_path() + ".lock"):
+        try:
+            with open(_runtime_path(), encoding="utf-8") as f: d = json.load(f)
+        except (OSError, ValueError): d = {}
+        d = d if isinstance(d, dict) else {}
+        cur = dict(d.get(layer) or {}); cur.update(kv)
+        d[layer] = {k: v for k, v in cur.items() if v}
+        fsio.write_json(_runtime_path(), d, 1)
+    decide("换模型", why=f"{layer}：{json.dumps(kv, ensure_ascii=False)}（{who}：{why}）"[:300])
+    return runtime(layer)
+
+def retier(tid, who, why, agent=None, model=None, effort=None):
+    """换一个任务的智能体、模型、思考档。模型和思考档下一轮生效，接着同一个会话；换智能体开新会话，在同一个工作树、分支上接手。
+    返回空串就是办成了，不然是没办成的原因。"""
+    t = load(tid)
+    if not t: return "没有这个任务"
+    if t["status"] not in ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{LABEL.get(t['status'])}，不用换"
+    kv = {}
+    if model is not None: kv["model"] = model
+    if effort is not None: kv["effort"] = effort
+    new_ag = agent if agent is not None else None
+    if new_ag is not None and new_ag != (t.get("agent") or "claude"):
+        if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
+        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
+            cls = agents.AGENTS.get(new_ag)
+            conf = (T.get("agents") or {}).get(new_ag)
+            if not cls or not conf: return f"没配 {new_ag}"
+            why_not = agents.unfit(_me(), cls(conf), t, True, t.get("exec"))
+            if why_not: return f"不能换给 {new_ag}：{why_not}"
+        note = (f"\n[换人接手] 这个任务原来由 {agent_of(t).label}（{t.get('model') or '默认模型'}）做，{who} 让换成你：{why}。"
+                "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
+        kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
+        if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
+    if not kv: return "要写换成什么"
+    update(tid, forced=True, **kv)
+    decide("换模型", task=ref(t), why=f"{who}：{why}；{json.dumps({k: v for k, v in kv.items() if k in ('agent', 'model', 'effort')}, ensure_ascii=False)}"[:300])
+    event(tid, "progress", f"{who} 把它换成 {model_label(load(tid))}：{why}", quiet=True)
+    return ""
+
 def session_cmd(t):
-    """任务会话的固定参数：模型、思考档、角色禁用的工具。整个任务不变，续跑和压缩都用同一套，缓存前缀才一致。"""
-    cmd = claude_args()
+    """任务会话的固定参数：模型、思考档、角色禁用的工具、常驻提示词。整个任务不变，续跑和压缩都用同一套，缓存前缀才一致。"""
+    cmd = claude_args(rules_for(t.get("project") or "", t.get("role") or ""))
     if t.get("model"): cmd += ["--model", t["model"]]
     if t.get("effort"): cmd += ["--effort", t["effort"]]
     deny = roles().get(t.get("role") or "", {}).get("deny") or []
@@ -1142,7 +1305,7 @@ def unit_name(t): return f"{SLUG}-task-{t['id']}-{t['turn']}"
 def launch(tid):
     """开一轮后台运行（首次开工、提问后续跑、完成后追加都算一轮）。"""
     t = load(tid)
-    t = update(tid, status="running", turn=t.get("turn", 0) + 1, launched=time.time(),
+    t = update(tid, status="running", turn=t.get("turn", 0) + 1, launched=time.time(), launching=True,   # 先记“正在启动”，单元起来再清（#80）
                started=t.get("started") or time.time(), verify_round=0)
     if platform.system() == "Linux" and shutil.which("systemd-run") and os.environ.get("FCB_TASK_LAUNCH") != "popen":
         env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HOME", "LANG", "USER") if k in os.environ]
@@ -1160,12 +1323,12 @@ def launch(tid):
         if r.returncode != 0:
             update(tid, status="failed"); event(tid, "failed", "后台单元没起来：" + (r.stderr or r.stdout)[-300:])
             return False
-        update(tid, unit=unit_name(t), pid=None, invocation=unit_show(unit_name(t)).get("InvocationID", ""))   # 认身份用：同名单元再起一个，编号就对不上
+        update(tid, unit=unit_name(t), pid=None, launching=False, invocation=unit_show(unit_name(t)).get("InvocationID", ""))   # 认身份用：同名单元再起一个，编号就对不上
     else:   # macOS 或没有 systemd：独立进程组，bridge 重启不受影响（机器重启会断，标成“中断”）
         log = fsio.opened(os.path.join(tdir(tid), "runner.log"))
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", str(tid)], cwd=ROOT,
                              stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-        update(tid, unit=None, pid=p.pid)
+        update(tid, unit=None, pid=p.pid, launching=False)
         if ON_LAUNCH: ON_LAUNCH(p.pid, tid)   # 没有单元：bridge 在内存里登记 runner，命令行沿父进程找到它
     return True
 
@@ -1362,6 +1525,19 @@ def _inst_files():
     ps = [os.path.join(ROOT, n) for n in sorted(os.listdir(ROOT)) if n.endswith(".py")] + [os.path.join(ROOT, n) for n in INST_KEEP] + [RULES]
     return [p for p in ps if os.path.exists(p)]
 
+def box_config(t):
+    """给沙箱看的 config.json：去掉 webhook 各来源的 secret。没有密钥要去的返回 ""（放回原文件）。"""
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f: c = json.load(f)
+    except (OSError, ValueError): return ""
+    srcs = (c.get("webhook") or {}).get("sources") or {}
+    if not any(isinstance(s, dict) and "secret" in s for s in srcs.values()): return ""
+    for s in srcs.values():
+        if isinstance(s, dict): s.pop("secret", None)
+    p = os.path.join(tdir(t["id"]), "config.box.json")
+    fsio.write(p, json.dumps(c, ensure_ascii=False, indent=1))
+    return p
+
 def box_files(t, no_claude=False):
     """沙箱里可写的本任务文件：发件箱；~/.claude.json 的副本（Claude 会写它，写进副本，不碰真的）。锁文件也先建好，箱里要盖掉。"""
     d = tdir(t["id"])
@@ -1410,6 +1586,8 @@ def _sandbox(t):
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if _rp(ROOT) != repo else os.path.join(repo, ".git"), ) if _under(p, [_rp(ROOT)]) and os.path.exists(p)]
     a += ["--tmpfs", ROOT] + sum((["--ro-bind", p, p] for p in _inst_files() + inside), [])
+    red = box_config(t)
+    if red: a += ["--ro-bind", red, CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
     st = os.path.join(ROOT, "state")
     fs = box_files(t, ag.boxed)
@@ -1420,6 +1598,8 @@ def _sandbox(t):
         w = _rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
     if ag.boxed: return a + ag.binds(_me(), t) + ["--remount-ro", st, "--remount-ro", ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
+    rf = rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
+    if rf != RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = transcript_dir(wt); os.makedirs(own, exist_ok=True)
     prior = [transcript_dir(x["worktree"]) for x in all_tasks()
              if x["id"] != t["id"] and x.get("schedule") == t.get("schedule") and x.get("worktree")]
@@ -1703,6 +1883,30 @@ def bjtime(fmt="%m-%d %H:%M", ts=None):
 
 def git(repo, *a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
 
+def default_branch(repo, target=None):
+    """仓库的主干分支名，所有地方都从这里取（#85：原来 4 处各写一遍，兜底都写死 main）。
+    写了目标分支就用它；有远端读 origin/HEAD，再试 origin/main、origin/master；本地仓读主仓 HEAD 指向的分支，再读 init.defaultBranch。"""
+    if target: return target
+    if git(repo, "remote").stdout.strip():
+        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        if r.returncode == 0 and r.stdout.strip(): return r.stdout.strip().split("/", 1)[-1]
+        for n in ("main", "master"):
+            if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + n).returncode == 0: return n
+    r = git(repo, "symbolic-ref", "--short", "HEAD")
+    if r.returncode == 0 and r.stdout.strip() and not r.stdout.strip().startswith("bot/"): return r.stdout.strip()
+    return git(repo, "config", "init.defaultBranch").stdout.strip() or "main"
+
+def branch_ref(repo, name):
+    """主干的引用：远端有就用远端的，没有用本地的。"""
+    return ("refs/remotes/origin/" + name) if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + name).returncode == 0 else "refs/heads/" + name
+
+def content_merged(repo, tip, target_ref):
+    """分支的改动是不是已经全在主干里：把分支合进主干，合出来的树跟主干一样就算合过（squash 合并、合并时分支落后于主干都认得出）。"""
+    r = git(repo, "merge-tree", "--write-tree", target_ref, tip)
+    if r.returncode != 0: return False
+    tree = (r.stdout.split() or [""])[0]
+    return bool(tree) and tree == git(repo, "rev-parse", target_ref + "^{tree}").stdout.strip()
+
 def make_worktree(t):
     """从远端默认分支的最新代码切出任务分支；没有远端就从当前 HEAD 切。"""
     wt, repo = t["worktree"], t["repo"]
@@ -1711,11 +1915,8 @@ def make_worktree(t):
     base = "HEAD"
     if git(repo, "remote").stdout.strip():
         git(repo, "fetch", "--quiet", "origin")
-        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-        tg = t.get("target")
-        if tg and git(repo, "rev-parse", "--verify", "--quiet", "origin/" + tg).returncode == 0: base = "origin/" + tg
-        elif r.returncode == 0: base = r.stdout.strip()
-        elif git(repo, "rev-parse", "--verify", "--quiet", "origin/main").returncode == 0: base = "origin/main"
+        for tg in dict.fromkeys([default_branch(repo, t.get("target")), default_branch(repo)]):   # 写的目标分支远端没有：退回主干
+            if git(repo, "rev-parse", "--verify", "--quiet", "origin/" + tg).returncode == 0: base = "origin/" + tg; break
     if t.get("schedule") or agent_of(t).boxed:
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
@@ -1983,7 +2184,17 @@ def agent_events(p, st, raw):
         if st.trouble and not stopped: p.terminate(); stopped = True   # 接着读完管道，不然对面写不完退不出去
 
 def run(tid):
-    """后台单元的入口：跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
+    """后台单元的入口。开工时记下自己是第几轮（#80）：服务要是已经开了新的一轮（旧单元没停干净、重启后重排），
+    这个进程后面写状态、写事件都会被拦下，旧结果不会盖掉新一轮。"""
+    t = load(tid)
+    FENCE[tid] = t.get("turn")
+    try: return _run(tid)
+    except StaleTurn as e:
+        decide("旧轮次丢弃", task=ref(t), why=str(e)[:300])
+    finally: FENCE.pop(tid, None)
+
+def _run(tid):
+    """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = load(tid)
     if t.get("exec") == "cloud": return run_cloud(tid)
     _mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
@@ -2375,7 +2586,13 @@ def cloud_ok(repo, owner):
     if not github_slug(repo): return "云端只能拉 GitHub 仓库"
     return None
 
-def cloud_prompt(t, start, extra=""):
+def cloud_mark(c):
+    """这一轮要求的收尾标记后缀（#80）。老任务（升级前开的例程）没有 nonce，只认老写法。"""
+    return f" turn={c['turn']} nonce={c['nonce']}" if c.get("nonce") else ""
+
+CLOUD_MARK = re.compile(r"(?m)^Cloud-Run: (done|stopped)(?: turn=(\d+) nonce=(\w+))?\s*$")
+
+def cloud_prompt(t, start, extra="", mark=""):
     v = t.get("verify")
     check = (f"- 验证命令（必须通过才算做完）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
     return (f"[长任务 {ref(t)}] {t['title']}（云端执行，没人盯着，做完再说话）\n"
@@ -2388,7 +2605,7 @@ def cloud_prompt(t, start, extra=""):
             "\n## 收尾（必须）\n"
             f"- 只推送 {t['branch']}。不开合并请求，不合并，不推其他分支。\n"
             "- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n"
-            "- 最后一次提交信息末尾单独一行写 Cloud-Run: done（做不下去写 Cloud-Run: stopped，并写原因和剩余工作），然后推送。\n"
+            f"- 最后一次提交信息末尾单独一行写 Cloud-Run: done{mark}（做不下去写 Cloud-Run: stopped{mark}，并写原因和剩余工作），这一行照抄，然后推送。\n"
             "- 没有可提交的改动时，用 git commit --allow-empty 带上这一行推送。\n")
 
 def cloud_launch(t, prompt):
@@ -2420,24 +2637,23 @@ def run_cloud(tid):
     c = t.get("cloud") or {}
     if c.get("since") and not c.get("closed"):   # 上一个例程还没交结果：不重复开（续做等它交了再开）
         update(tid, status="running"); return
+    fence = {"turn": t.get("turn") or 0, "nonce": secrets.token_hex(6)}   # 这一轮独有的收尾标记（#80）
     try:
         repo, br = t["repo"], t["branch"]
         git(repo, "fetch", "--quiet", "origin")
         head = git(repo, "ls-remote", "origin", "refs/heads/" + br).stdout.split()
         head = head[0] if head else ""
         if not t.get("session_started") or not head:
-            tg = t.get("target")
-            r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-            start = "origin/" + tg if tg else (r.stdout.strip() if r.returncode == 0 else "origin/main")
+            start = "origin/" + default_branch(repo, t.get("target"))
             if t["turn"] == 1: event(tid, "start", "")
-            prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)))
+            prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)), cloud_mark(fence))
         else:   # 续做：例程跑完不能追加消息，新开一个例程，从分支头接着干
             start = "origin/" + br
             prompt = cloud_prompt(t, start, f"这是续做：分支 {br} 上已有前面的提交（头是 {head[:10]}），在它上面接着改。\n"
-                                            + format_inbox(inbox_take(tid)))
+                                            + format_inbox(inbox_take(tid)), cloud_mark(fence))
         trig, sess = cloud_launch(t, prompt)
         update(tid, session_started=True, base=t.get("base") or start,
-               cloud={"trigger": trig, "session": sess, "after": head, "since": time.time()})
+               cloud={"trigger": trig, "session": sess, "after": head, "since": time.time(), **fence})
     except Exception as e:
         update(tid, status="failed"); event(tid, "failed", str(e)[-500:])
 
@@ -2463,10 +2679,14 @@ def _cloud_poll(tid):
         return False
     git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}")
     msg = git(repo, "log", "-1", "--format=%B", head).stdout
-    if "Cloud-Run: done" not in msg and "Cloud-Run: stopped" not in msg:
-        return False                                    # 中途推送，还没做完
+    m = CLOUD_MARK.search(msg)
+    if not m: return False                              # 中途推送，还没做完
+    if c.get("nonce") and (m.group(2) != str(c.get("turn")) or m.group(3) != c["nonce"]):   # 别的轮（旧例程迟到）的标记：不收尾（#80）
+        decide("旧轮次丢弃", task=ref(t), why=f"云端分支头 {head[:10]} 的收尾标记是 {m.group(0).strip()}，这一轮是 turn={c.get('turn')}")
+        update(tid, _touch=False, cloud=dict(c, after=head))
+        return False
     body = re.sub(r"(?m)^(Cloud-Run:.*|Co-Authored-By:.*)$", "", msg).strip()
-    if "Cloud-Run: stopped" in msg:
+    if m.group(1) == "stopped":
         update(tid, status="waiting", cloud=dict(c, after=head, closed=True))
         event(tid, "question", "云端做不下去，交回来了：\n" + cut(body, 2500, True))
         return True
@@ -2527,13 +2747,11 @@ def merged_why(t):
         except (OSError, ValueError, subprocess.TimeoutExpired): prs = []
         if any(p.get("headRefOid") == tip for p in prs): return ""
         if prs: return "的合并请求合进去以后，分支上又有新提交"
-    tg = t.get("target")
-    if not tg:
-        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-        tg = r.stdout.strip().split("/", 1)[-1] if r.returncode == 0 else "main"
-    ref_ = "refs/remotes/origin/" + tg if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + tg).returncode == 0 else "refs/heads/" + tg
+    tg = default_branch(repo, t.get("target"))
+    ref_ = branch_ref(repo, tg)
     if git(repo, "merge-base", "--is-ancestor", tip, ref_).returncode == 0: return ""
-    return f"的分支 {b} 还没合进 {tg}（查过合并请求和提交记录）"
+    if content_merged(repo, tip, ref_): return ""   # squash 合并，没有合并请求可查的本地仓（#85）
+    return f"的分支 {b} 还没合进 {tg}（查过合并请求、提交记录和内容）"
 
 def cleanup(t, project=""):
     """删掉已合并任务的工作树、本地和远端的 bot/ 分支。权限按任务记录：主人派的才删，不看这一轮是谁（#68：主控处理项目经理投递那一轮不带主人身份）。

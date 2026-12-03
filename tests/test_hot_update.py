@@ -50,7 +50,8 @@ class ReleaseTest(Base):
         self.scaffold()
         self.assertTrue((i / 'hooks').is_symlink()); self.assertTrue((i / 'bridge.py').is_symlink())
         up = load_up(i)
-        self.assertFalse(up.must_wait(str(A.ROOT), '3.1.0')); self.assertTrue(up.must_wait(str(A.ROOT), '3.0.0'))
+        wb = json.loads((A.ROOT / 'UPGRADE.json').read_text())['wait_below']   # 有了 releases：只有低于 wait_below 的要等
+        self.assertFalse(up.must_wait(str(A.ROOT), wb)); self.assertTrue(up.must_wait(str(A.ROOT), '3.0.0'))
 
     def test_prune_never_removes_prev_and_guards_are_new_at_once(self):
         h = self.inst / 'hooks' / 'git_guard.py'; a = os.path.realpath(h)

@@ -28,7 +28,7 @@ class CancelTest(unittest.TestCase):
         self.e = A.Inst(self); self.b = self.e.b
         d = Path(self.e.base); (d / 'fake.py').write_text(FAKE); self.pidf = d / 'child.pid'
         os.environ['CHILD_PID'] = str(self.pidf); self.addCleanup(os.environ.pop, 'CHILD_PID', None)
-        self.b.base_cmd = lambda stream=False: [sys.executable, str(d / 'fake.py')]
+        self.b.base_cmd = lambda stream=False, layer=None: [sys.executable, str(d / 'fake.py')]
         self.runs = []
         real = self.e.real_stream
 

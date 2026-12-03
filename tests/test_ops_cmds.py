@@ -122,6 +122,49 @@ class Cmds(Harness):
         self.assertEqual(self.t.load(a['id'])['status'], 'cancelled')
         self.assertTrue(self.t.load(b['id']).get('hold'), self.said())
 
+    def test_failed_task_command_goes_back_for_rewrite(self):
+        """#88：管任务的命令没办成，回复先退回主控重写，不把“[改依赖] … 没办”贴给人。"""
+        a = self.e.task(status='done', title='甲'); ra = self.t.ref(self.t.load(a['id']))
+        self.turns([('已经改好依赖了', [(['task', '--do', '改依赖', '--task', ra, '--arg', '无'], '')]),
+                    ('甲已经做完了，不用再改依赖。', [])])
+        self.say('甲别等了')
+        said = self.said()
+        self.assertIn('甲已经做完了', said); self.assertNotIn('已经改好依赖了', said)
+        self.assertNotIn('[改依赖]', said); self.assertNotIn('没办', said)
+
+    def test_failed_task_command_human_words_when_no_rewrite_left(self):
+        a = self.e.task(status='done', title='甲'); ra = self.t.ref(self.t.load(a['id']))
+        cmd = (['task', '--do', '改依赖', '--task', ra, '--arg', '无'], '')
+        self.turns([('改好了', [cmd]), ('改好了', [cmd]), ('改好了', [cmd])])
+        self.say('甲别等了')
+        said = self.said()
+        self.assertNotIn('[改依赖]', said); self.assertIn('这一步没做成', said)
+
+    def test_rewrite_does_not_redo_succeeded_command(self):
+        """#88：一条办成、一条没成，退回重写时两条都再交：办成的不再办，也不报“没做成”。"""
+        a = self.e.task(status='approved', title='甲'); b = self.e.task(status='done', title='乙')
+        ra, rb = (self.t.ref(self.t.load(i['id'])) for i in (a, b))
+        both = [(['task', '--do', '取消任务', '--task', ra, '--arg', '不做了'], ''), (['task', '--do', '改依赖', '--task', rb, '--arg', '无'], '')]
+        self.turns([('好了', both), ('甲取消了；乙已经做完，不用改依赖。', [both[0]])])
+        self.say('甲不做了，乙别等')
+        said = self.said()
+        self.assertEqual(self.t.load(a['id'])['status'], 'cancelled')
+        self.assertIn('甲取消了', said); self.assertNotIn('没做成', said)
+        redo = [s['prompt'] for s in self.e.streams if '[服务回执]' in s['prompt']]
+        self.assertTrue(redo and f'取消任务 {ra}' in redo[0], redo)
+
+    def test_moot_dispose_dropped_quietly(self):
+        a = self.e.task(status='running', title='甲'); ra = self.t.ref(self.t.load(a['id']))
+        self.turns([('好', [(['task', '--do', '处置', '--task', ra, '--arg', '继续等 30'], '')])])
+        self.say('甲再等等')
+        self.assertEqual(self.said().strip(), '好')
+
+    def test_ctrl_changes_task_model(self):
+        a = self.e.task(status='approved', title='甲', model='sonnet'); ra = self.t.ref(self.t.load(a['id']))
+        self.turns([('换了', [(['task', '--do', '换模型', '--task', ra, '--arg', 'opus xhigh', '--why', '活难'], '')])])
+        self.say('甲换个强点的')
+        x = self.t.load(a['id']); self.assertEqual((x['model'], x['effort']), ('opus', 'xhigh'))
+
     def test_stop_and_chained_commands_in_one_bash(self):
         """一次 Bash 里连着跑两条：两条都收。"""
         self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj'], '先停')])])

@@ -253,13 +253,31 @@ class Cleanup(OC.Harness):
         r = self.clean(t)
         self.assertTrue(r['ok'], r); self.assertEqual(self.gone(t), (True, True, True))
 
-    def test_squash_without_merged_pr_kept(self):
-        """squash 过、平台上查不到合并请求：git 里看不出合没合，不删。"""
+    def test_squash_without_merged_pr_cleaned_by_content(self):
+        """squash 过、平台上查不到合并请求：分支的改动已经全在主干里（按内容认，#85），照样能删。"""
         self.on_github()
         t, _ = self.made()
         self.fake_gh([])
         r = self.clean(t)
-        self.assertFalse(r['ok'], r); self.assertIn('还没合进', r['error']); self.assertEqual(self.gone(t), (False, False, False))
+        self.assertTrue(r['ok'], r); self.assertEqual(self.gone(t), (True, True, True))
+
+    def test_local_master_squash_behind_cleaned(self):
+        """#85：本地仓、主干叫 master、没有远端；squash 合并时分支已经落后于主干，也认得出合过。"""
+        t, _ = self.made(merge='')
+        repo, br = self.e.repo, t['branch']
+        Path(repo, 'other.txt').write_text('主干上的别的改动\n'); git('add', 'other.txt', cwd=repo); git('commit', '-qm', 'other', cwd=repo)
+        git('merge', '--squash', br, cwd=repo); git('commit', '-qm', 'squash', cwd=repo)
+        git('remote', 'remove', 'origin', cwd=repo); git('branch', '-m', 'main', 'master', cwd=repo)
+        self.assertEqual(self.t.default_branch(str(repo)), 'master')
+        r = self.clean(t)
+        self.assertTrue(r['ok'], r); self.assertEqual(self.gone(t)[:2], (True, True))
+
+    def test_local_master_not_merged_kept(self):
+        t, _ = self.made(merge='')
+        repo = self.e.repo
+        git('remote', 'remove', 'origin', cwd=repo); git('branch', '-m', 'main', 'master', cwd=repo)
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('master', r['error']); self.assertEqual(self.gone(t)[:2], (False, False))
 
     def test_commits_after_merge_kept(self):
         self.on_github()

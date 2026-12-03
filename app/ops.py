@@ -8,8 +8,18 @@ Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/archive/plan
 import json
 
 VERDICTS = ("done", "blocked", "failed")
-REASONS = ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
-CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起")
+def _reasons():
+    """返工原因的选项跟复盘用同一份分类（retro.causes，#69）：在同一个目录的 retro.py 里。"""
+    import importlib.util, os
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "retro.py")
+    try:
+        s = importlib.util.spec_from_file_location("_retro_for_ops", p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+        return tuple(m.CAUSES)
+    except Exception:
+        return ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
+
+REASONS = _reasons()
+CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "换模型")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
@@ -36,7 +46,7 @@ OPS = {
     "instruct": {
         "who": ("chat",), "stdin": "给任务的话（照原样转进它的收件箱）",
         "args": {"task": {"required": True, "help": "短名#N"},
-                 "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据：做错、没做全、交回不实算没做好，其余不算"},
+                 "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据，从这几类里选：" + "、".join(REASONS)},
                  "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"},
                  "budget": {"help": "把这个任务的预算加到多少美元（只有主人说过、或你有权定的时候写）"},
                  "unlock-accept": {"flag": True, "help": "放开独立验收测试（验收测试确实写错了，主人或上级点过头）"}},
@@ -44,9 +54,9 @@ OPS = {
     },
     "task": {
         "who": ("chat",),
-        "args": {"do": {"choices": CTL, "required": True, "help": "处置：继续等 N｜重跑｜按失败收 理由｜没达成 理由；改验证：新命令；取消任务：原因；改依赖：标题、标题（没有写 无）；挂起：等什么"},
+        "args": {"do": {"choices": CTL, "required": True, "help": "处置：继续等 N｜重跑｜按失败收 理由｜没达成 理由；改验证：新命令；取消任务：原因；改依赖：标题、标题（没有写 无）；挂起：等什么；换模型：智能体、模型、思考档，比如 opus xhigh、agy、默认"},
                  "task": {"required": True, "help": "短名#N"}, "arg": {"help": "动作后面的内容，一行"}, "why": {"help": "理由（改验证要写）"}},
-        "help": "管任务的去留（原来的 [处置] [改验证] [取消任务] [改依赖] [挂起]）。",
+        "help": "管任务的去留（原来的 [处置] [改验证] [取消任务] [改依赖] [挂起]），以及换它的智能体、模型、思考档（换模型）。",
     },
     "drop-plan": {
         "who": ("chat",), "args": {"name": {"required": True, "help": "方案名称"}, "why": {"required": True, "help": "为什么撤"},
@@ -101,10 +111,24 @@ OPS = {
     },
     "sched": {
         "who": ("chat",), "now": True,
-        "args": {"do": {"choices": ("pause", "resume", "stop", "approve"), "required": True,
-                        "help": "pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
-                 "ref": {"required": True, "help": "短名#SN"}, "why": {"help": "为什么"}},
-        "help": "开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
+        "args": {"do": {"choices": ("list", "pause", "resume", "stop", "approve"), "required": True,
+                        "help": "list 列出清单（编号、时间表、状态、下次、连续失败、验证，项目经理只看本项目的）；pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
+                 "ref": {"help": "短名#SN（list 不用写）"}, "why": {"help": "为什么"}},
+        "help": "看和开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控、项目经理能动这个聊天建的定时任务（项目经理只管自己项目的）；同事建的只有主人能批。",
+    },
+    "persona": {
+        "who": ("chat",), "now": True, "stdin": "常驻提示词全文（空的就是删掉）",
+        "args": {"target": {"required": True, "help": "给谁：项目经理｜角色 名字｜项目 短名"}},
+        "help": "写主人定的常驻提示词（人设、长期要求）：服务开会话时自动带上，不靠智能体自己去读。只在主人私聊里由主控交，服务来写；智能体改不了这些文件。",
+    },
+    "watch": {
+        "who": ("chat",), "now": True,
+        "args": {"do": {"choices": ("add", "stop", "list"), "required": True, "help": "add 挂一个盯着的工作；stop 停掉；list 列出"},
+                 "task": {"help": "add：接这件工作的任务 短名#N；stop：短名#W编号"},
+                 "source": {"help": "外部来源的名字（config.json 的 webhook.sources 里的）"},
+                 "match": {"help": "正文里含这几个字才算（不写就是这个来源来的都算）"},
+                 "note": {"help": "一句话：来了以后要它做什么"}},
+        "help": "盯着的工作：外部推送（GitHub、X、转发器）来了，服务验过签名，交给接这件工作的任务接着办，权限照它原来的。只在主人私聊里由主控挂。",
     },
     "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
     "handover": {
