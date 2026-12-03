@@ -443,7 +443,7 @@ if not IS_MAC:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
 write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "service": SLUG,
                                     "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
-open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\n")
+open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:
         r = subprocess.run(NPM, cwd=INST, capture_output=True, text=True)

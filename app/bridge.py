@@ -781,7 +781,9 @@ def ident_start():
 
 inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零
 
-def stream_claude(cmd, prompt, env, on_extra=None):
+class AgentTrouble(Exception): pass
+
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
     否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。"""
@@ -790,7 +792,7 @@ def stream_claude(cmd, prompt, env, on_extra=None):
     act = getattr(TL, "act", None)
     if act and act.get("cancel"): raise Cancelled()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         cwd=WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
+                         cwd=cwd or WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
     if act:
         act["p"] = p
         if act.get("cancel"): cancel_turn(act)   # 起进程的瞬间被撤回
@@ -822,23 +824,28 @@ def stream_claude(cmd, prompt, env, on_extra=None):
             tail = (tail + [line])[-20:]
             try: o = json.loads(line)
             except ValueError: continue
-            if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
-            elif o.get("type") == "result" and tasks.quota_hit(o):
-                flush(); st["last"] = o   # 报错文字不当回复发
-            elif o.get("type") == "system" and o.get("subtype") == "background_tasks_changed":
-                st["bg"] = len(o.get("tasks") or [])
-            elif o.get("type") == "result":
-                flush(); st["held"] = st["last"] = with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
-                if st["bg"]: flush()          # 后台还有活：这句先发，不等后台跑完
-            elif hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
-                if st["said"].strip(): st["hooked"].append(st["said"])
-                st["said"] = ""
-            elif o.get("type") == "user": box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
-            elif o.get("type") == "assistant":
-                said = "" if o.get("parent_tool_use_id") else said_text(o)   # 子代理的话不算主控说的
-                box_expect(box, o)
-                if said: st["said"] = said
-                if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
+            objs = feed.feed(o) if feed is not None else [o]   # 别家智能体的事件先翻成 Claude 的形状
+            if feed is not None and feed.trouble:   # 护栏没管到某一步、模型不对、请求超限：立刻停
+                p.kill(); p.wait(); flush()
+                raise AgentTrouble(feed.trouble)
+            for o in objs:
+                if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
+                elif o.get("type") == "result" and tasks.quota_hit(o):
+                    flush(); st["last"] = o   # 报错文字不当回复发
+                elif o.get("type") == "system" and o.get("subtype") == "background_tasks_changed":
+                    st["bg"] = len(o.get("tasks") or [])
+                elif o.get("type") == "result":
+                    flush(); st["held"] = st["last"] = with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
+                    if st["bg"]: flush()          # 后台还有活：这句先发，不等后台跑完
+                elif hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
+                    if st["said"].strip(): st["hooked"].append(st["said"])
+                    st["said"] = ""
+                elif o.get("type") == "user": box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
+                elif o.get("type") == "assistant":
+                    said = "" if o.get("parent_tool_use_id") else said_text(o)   # 子代理的话不算主控说的
+                    box_expect(box, o)
+                    if said: st["said"] = said
+                    if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
         rc = p.wait()
     finally:
         ungrant(p.pid)
@@ -1011,13 +1018,20 @@ def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=N
     return run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box=box)
 
 def chat_tier(layer):
-    """主人用 /model 给主控、项目经理定的模型和思考档；没定就不加参数，用 Claude 的默认。"""
+    """主人用 /model 给主控、项目经理定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
     r = tasks.runtime("pm" if layer else "ctrl")
+    if r["agent"] and r["agent"] != "claude": return []
     return (["--model", r["model"]] if r["model"] else []) + (["--effort", r["effort"]] if r["effort"] else [])
 
 def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, layer=None, hop=0, box=None):
+    rt = tasks.runtime("pm" if layer else "ctrl")
+    if rt["agent"] and rt["agent"] != "claude" and not key.startswith("amb:"):   # 主人用 /model 把这一层换成了别家智能体（旁听要结构化输出，留在 Claude）
+        return run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box)
     if any(x[2] for x in tasks.quota_over()): raise QuotaOut()
-    with lock: sid, started = s["id"], s["started"]
+    with lock:
+        if s.get("agent"):   # 上一段是别家智能体的会话：换回 Claude 开新会话
+            s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
+        sid, started = s["id"], s["started"]
     if not started and PRIME_ON:
         pr = prime(sid, layer)
         if pr.returncode == 0: started = True
@@ -1063,11 +1077,59 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
         save(SESS_FILE, sessions)
     return text   # 已经交给 on_extra 发过的不再返回，空串表示没有要补发的
 
+def chat_ws(key):
+    """别家智能体做主控、项目经理时，每个会话一个工作区（钩子、守则写在里面）。在实例目录下：智能体改不了实例目录。"""
+    d = os.path.join(ROOT, "chat-ws", hashlib.sha256(key.encode()).hexdigest()[:16])
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, layer, hop, box):
+    """主控、项目经理的一轮交给别家智能体（适配器声明了 chat）。护栏照 Claude 的那套跑（钩子），每一步都核对经过了钩子；
+    进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成告诉人怎么换回 Claude。"""
+    name, who = rt["agent"], ("项目经理" if layer else "主控")
+    back = f"要换回 Claude，{OWNER_NAME}发 /model {who} claude。"
+    cls, conf = tasks.agents.AGENTS.get(name), (tasks.T.get("agents") or {}).get(name)
+    if not cls or not conf or not callable(getattr(cls, "chat", None)) or not cls(conf).ready():
+        log.error("chat agent %s not usable for %s", name, key)
+        return None if quiet else f"{who}设成了 {name}，可这台机器上它没配好、没装好。{back}"
+    ag = cls(conf)
+    with lock:
+        if s.get("agent") != name: s.update(agent=name, id="", started=False)   # 换了智能体：开新会话
+        conv = s["id"] if s.get("started") else ""
+    ws = chat_ws(key)
+    hl = os.path.join(ROOT, "state", "chat-agents", os.path.basename(ws) + ".log")
+    rules = tasks.rules_for(project=layer, pm=True) if layer else tasks.RULES
+    if not conv: prompt = f"[服务] 你的工作区是服务建的空目录。干活的目录是 {WORKDIR}：跑命令先 cd 过去，读写文件用绝对路径。\n\n" + prompt
+    cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
+    if why:
+        log.error("chat agent %s refused for %s: %s", name, key, why)
+        return None if quiet else f"{who}的 {name} 这一轮没开工：{why}。{back}"
+    channel = "wecom" if key.startswith("wx:") else "feishu"
+    env = dict(hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
+    if layer: env.update(FCB_LAYER="pm", FCB_PROJECT=layer)
+    if box: env["FCB_BOX"] = box
+    t0, out, text, trouble = time.time(), None, "", ""
+    try: out, text, rc, tail = stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, CHAT_MAX_TURNS or 200), cwd=ws)
+    except AgentTrouble as e: trouble, tail = str(e), ""
+    log.info("%s %s %.0fs %s", name, key, time.time() - t0, trouble or "ok")
+    if STOPPING.is_set() and not out:
+        time.sleep(600); raise RuntimeError("服务停了")
+    if trouble or not out or out.get("is_error"):
+        if trouble: tasks.decide("别家智能体停下", why=f"{key} {name}：{trouble}"[:300])
+        else: log.error("%s failed: %s", name, (tail or "")[-1500:])
+        with lock: sessions.pop(key, None); save(SESS_FILE, sessions)   # 下一条开新会话
+        return None if quiet else f"{who}的 {name} 这一轮没跑成{('：' + trouble) if trouble else ''}。{back}"
+    with lock:
+        s.update(started=True, last=time.time(), id=out.get("session_id") or conv, agent=name, env=[owner, private, chat_id, channel])
+        if s.get("pm_next"): s["pm_intro"] = s.pop("pm_next")
+        save(SESS_FILE, sessions)
+    return text
+
 def compact_sweep(now):
     """聊天会话快过期时排一次压缩。走会话自己的队列，不会和消息、任务回报同时 --resume 同一个会话。"""
     if tasks.quota_paused(): return
     for key, s in list(sessions.items()):
-        if not s.get("started") or s.get("compacting"): continue
+        if not s.get("started") or s.get("compacting") or s.get("agent"): continue   # 别家智能体的会话不压缩（Claude 的 /compact）
         idle = idle_limit(key)
         if idle and idle <= 3600: continue              # 一小时内就换新的会话，压了也用不上
         if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now):
@@ -1647,8 +1709,13 @@ def model_command(args):
     if err: return err
     if who in tasks.RUNTIME_LAYERS:
         ag = kv.get("agent")
-        if ag and ag != "claude" and not callable(getattr(tasks.agents.AGENTS.get(ag), "chat", None)):
-            return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+        if ag and ag != "claude":
+            cls, conf = tasks.agents.AGENTS.get(ag), (tasks.T.get("agents") or {}).get(ag)
+            if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+            if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
+            if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
+        cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
+        if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], OWNER_NAME, "主人用 /model 换的", **kv)
         return f"{who}换成 {r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else "") + "，下一轮生效。"
     t, cands = tasks.resolve(who, tasks.all_tasks())

@@ -245,23 +245,45 @@ class Agy:
                     with open(f, "rb") as fh: got[os.path.relpath(f, wt)] = hashlib.sha256(fh.read()).hexdigest()
         return got
 
-    def prepare(self, tk, t):
-        """开工前：工作树里已有的 agy 配置必须正好是服务上一轮写的，否则不开工（返回原因）。然后重写钩子和守则，加进 .git/info/exclude，不提交。"""
-        wt = t["worktree"]
-        now = self._files(wt)
+    def _foreign(self, ws):
+        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录。agy 会一并加载（实测会读上级仓库根的 .agents），同名钩子能关掉我们的。"""
+        ws = os.path.realpath(ws)
+        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        d = ws
+        while d != top and d.startswith(top + os.sep):
+            d = os.path.dirname(d)
+            for n in AGY_DOTDIRS:
+                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+        return ""
+
+    def _write_ws(self, tk, ws, rules_file, manifest):
+        """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
+        now = self._files(ws)
         try:
-            with open(self._manifest(tk, t)) as f: mine = json.load(f)
+            with open(manifest) as f: mine = json.load(f)
         except (OSError, ValueError): mine = {}
-        if now is None: return "工作树里 agy 的配置目录有软链接"
-        if now and now != mine: return "工作树里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-        a = os.path.join(wt, ".agents")
+        if now is None: return "工作区里 agy 的配置目录有软链接"
+        if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
+        up = self._foreign(ws)
+        if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
+        a = os.path.join(ws, ".agents")
         hook = {"matcher": "*", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} agy-hook", "timeout": 60}]}
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         try:
-            with open(tk.rules_for(t.get("project") or "", t.get("role") or ""), encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
+            with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
         except OSError: rules = ""
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), "---\ntrigger: always_on\n---\n" + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
+        os.makedirs(os.path.dirname(manifest), exist_ok=True)
+        tk.fsio.write(manifest, json.dumps(self._files(ws)))
+        return ""
+
+    def prepare(self, tk, t):
+        """开工前：查、写工作树里的 agy 配置（_write_ws），再把 .agents/ 加进 .git/info/exclude，不提交。"""
+        wt = t["worktree"]
+        why = self._write_ws(tk, wt, tk.rules_for(t.get("project") or "", t.get("role") or ""), self._manifest(tk, t))
+        if why: return why
         ex = tk.git(wt, "rev-parse", "--git-path", "info/exclude").stdout.strip()
         if not ex: return "工作树不是 git 仓库"
         ex = os.path.join(wt, ex) if not os.path.isabs(ex) else ex
@@ -297,13 +319,31 @@ class Agy:
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         self.refused = self.prepare(tk, t)
         if self.refused: return [sys.executable, "-c", ""], ""
-        if len(prompt.encode()) > 100000:   # 提示只能走命令行参数，单个参数有上限
-            pf = os.path.join(tk.tdir(t["id"]), "prompt.md"); tk.fsio.write(pf, prompt)
-            prompt = f"[长任务] 任务说明在 {pf}，先整份读完再开工，按它做。"
-        if prompt.startswith("-"): prompt = "\n" + prompt
-        cmd = [self.bin(), "-p", prompt, "--model", self.model(t), "--output-format", "stream-json", "--dangerously-skip-permissions", "--sandbox"]   # 放行交给钩子：每个工具调用都过实例的护栏
-        if resume: cmd += ["--conversation", t["session_id"]]
-        return cmd, ""
+        cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else "")
+        return cmd, self.stdin(prompt)
+
+    def _cmd(self, model, effort, conv):
+        """官方无头模式（antigravity.google/docs/cli/headless）的参数：提示走标准输入（--input-format stream-json），不进命令行，别的进程从 /proc 看不到。
+        放行交给钩子：每个工具调用都过实例的护栏。"""
+        cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model, "--dangerously-skip-permissions", "--sandbox"]
+        if effort in ("low", "medium", "high", "xhigh", "max"): cmd += ["--effort", effort]
+        if conv: cmd += ["--conversation", conv]
+        return cmd
+
+    @staticmethod
+    def stdin(prompt): return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+
+    def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
+        """主控、项目经理的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
+        why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
+        if why: return None, "", why
+        os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
+        return self._cmd(model or self.conf["model"], effort, conv), self.stdin(prompt), ""
+
+    def chat_env(self, model, hook_log):
+        return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
+
+    def chat_stream(self, model, hook_log, max_requests): return AgyStream(model or self.conf["model"], hook_log, max_requests)
 
     def stream(self, tk, t):
         st = AgyStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
@@ -369,8 +409,13 @@ class AgyStream:
                     self.buf = ""
             elif s.get("step_type") == "tool":
                 info = s.get("tool_info") or {}
-                if s.get("state") == "ACTIVE": out.append(self._msg([{"type": "tool_use", "name": s.get("tool_name"), "input": info.get("parameters") or {}}]))
-                elif s.get("state") in ("DONE", "ERROR"):   # 钩子记的模型得对（钩子拦下的那步也看）；真跑了的一步得经过我们的钩子
+                tid = f"agy-{s.get('step_index')}"
+                if s.get("state") == "ACTIVE":   # 翻成 Claude 的工具名和参数名：服务按 Bash 的 command 认办事命令（tasks.py do 的名额）
+                    name = AGY_TOOLS.get(s.get("tool_name") or "", s.get("tool_name"))
+                    keys = AGY_KEYS.get(name) or {}
+                    out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": {keys.get(k, k): v for k, v in (info.get("parameters") or {}).items()}}]))
+                elif s.get("state") in ("DONE", "ERROR"):
+                    out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 钩子记的模型得对（钩子拦下的那步也看）；真跑了的一步得经过我们的钩子
                     seen = self._hooked()
                     bad = [m for _, m in seen if m != self.model]
                     if bad: self.trouble = f"要的模型是 {self.model}，实际用了 {bad[0]}"
@@ -465,9 +510,9 @@ def summary(tk, t, box, env):
     """换人前让前一个智能体写交接摘要（它自己的会话，缓存还热）。写不出返回空，由服务按 git 记录补。"""
     ag = get(tk, t)
     try:
-        cmd, _ = ag.command(tk, t, "[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、"
+        cmd, stdin = ag.command(tk, t, "[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、"
                             "试过但没成的、还没做的、坑在哪。不超过 1500 字。", True, "", box)
-        r = subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300, input=stdin or "")
         st, got = ag.stream(tk, t), ""
         for l in r.stdout.splitlines():
             try: rows = st.feed(json.loads(l))

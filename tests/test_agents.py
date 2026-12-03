@@ -152,7 +152,7 @@ FAKE_AGY = textwrap.dedent('''
         sys.exit()
     open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'home': os.environ.get('HOME'), 'cwd': os.getcwd(),
         'status': subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True).stdout}) + '\\n')
-    prompt = a[a.index('-p') + 1]
+    prompt = json.loads(sys.stdin.readline())['message']['content']   # 官方 --input-format stream-json：提示从标准输入来
     mode, model = os.environ.get('FCB_MODE', 'ok').replace('hookmodel', 'ok'), os.environ.get('FCB_MODEL') or a[a.index('--model') + 1]
     cid = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv_1'
     def out(ev, **kw): print(json.dumps(dict(event=ev, **kw)), flush=True)
@@ -233,8 +233,8 @@ class AgyTest(unittest.TestCase):
         self.assertIn('计划定了', [e['text'] for e in self.t.events(t['id']) if e['kind'] == 'progress'])
         self.assertEqual(t['agent_usage'], {'requests': 2, 'input': 15, 'cached': 8, 'output': 5})
         c = self.calls()[0]
-        self.assertEqual(c['argv'][:2], ['-p', c['argv'][1]]); self.assertIn('--sandbox', c['argv'], '用官方的 --sandbox')
-        self.assertTrue(set(x for x in c['argv'] if x.startswith('--')) <= {'--model', '--output-format', '--conversation', '--dangerously-skip-permissions', '--sandbox'},
+        self.assertNotIn('-p', c['argv']); self.assertIn('--sandbox', c['argv'], '用官方的 --sandbox')   # 提示走标准输入，不进命令行
+        self.assertTrue(set(x for x in c['argv'] if x.startswith('--')) <= {'--input-format', '--model', '--effort', '--output-format', '--conversation', '--dangerously-skip-permissions', '--sandbox'},
                         '只用无头模式文档里列的参数')
         self.assertEqual(c['home'], str(self.e.home), '用主人原本的 HOME，不另造')
         self.assertEqual(c['status'], '', '服务写的 .agents 不出现在 git status 里（进了 info/exclude）')
