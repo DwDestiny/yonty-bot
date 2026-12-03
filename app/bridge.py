@@ -1582,8 +1582,8 @@ def task_line(t, who=False):
     st = tasks.LABEL.get(t["status"], t["status"]) + (f" {age_text(t)}" if t["status"] == "running" else "")
     g = tasks.gate_text(t, True)
     why = f"：{t['wait_why']}" if t["status"] == "approved" and t.get("wait_why") else f"：{g}" if g else ""
-    br = f" · {BT}{t['branch']}{BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
-    return f"{tasks.ref(t)} {st} · {short(t['title'])}" + why + br + (f"（{t['requester']['name']}）" if who else "")
+    bn = f" · {BT}{t['branch']}{BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
+    return f"{tasks.ref(t)} {st} · {short(t['title'])}" + why + bn + (f"（{t['requester']['name']}）" if who else "")
 
 def tasks_text(mine):
     """/tasks：要人处理的在前，再是在干的、排队的，最近完成的一行。"""
