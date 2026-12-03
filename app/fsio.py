@@ -29,9 +29,10 @@ def bump(path, key, seen=()):
     """只增不减的编号：取 max(计数文件里的, seen) + 1，先写盘再用。计数文件没了、坏了就从 seen 接着。调用方拿着锁。"""
     try:
         with open(path, encoding="utf-8") as f: st = json.load(f)
-        n = int(st.get(key) or 0)
-    except (OSError, ValueError, TypeError, AttributeError): st, n = None, 0
+    except (OSError, ValueError): st = None
     st = st if isinstance(st, dict) else {}
+    try: n = int(st.get(key) or 0)
+    except (ValueError, TypeError): n = 0   # 只有这个键坏了：别的键照旧留着，不归零
     st[key] = 1 + max([n, *seen])
     write_json(path, st)
     return st[key]

@@ -223,8 +223,9 @@ def fetch_context(ev, s):
     picked.reverse()
     have = seen_ids | {m.get("message_id") for m in picked} | {cur}
     root = ev.get("root_id") if in_topic else None          # 话题列表不含话题第一条
-    rt = ev.get("reply_to") or ev.get("parent_id")           # 被引用的消息
-    want = [i for i in dict.fromkeys([root, rt]) if i and i not in have]
+    rt = ev.get("reply_to") or ev.get("parent_id")           # 被引用的消息：见没见过都要带（#93：机器人自己的回复都记成见过，引用它的话原来总是丢）
+    near = {m.get("message_id"): m for m in picked}
+    want = [i for i in dict.fromkeys([root, rt]) if i and (i == rt and i not in near or i != rt and i not in have)]
     got = {}
     if want:
         try:
@@ -233,7 +234,7 @@ def fetch_context(ev, s):
         except Exception as e:
             log.warning("mget failed: %s", e)
     if root in got: picked.insert(0, got[root])
-    return picked, (got.get(rt) if rt != root else None)
+    return picked, ((got.get(rt) or near.get(rt)) if rt and rt != root else None)
 
 def _line(m):
     c = (m.get("content") or "").strip().replace("\n", " ")

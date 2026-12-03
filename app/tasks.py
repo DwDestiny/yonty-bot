@@ -1703,6 +1703,30 @@ def bjtime(fmt="%m-%d %H:%M", ts=None):
 
 def git(repo, *a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
 
+def default_branch(repo, target=None):
+    """仓库的主干分支名，所有地方都从这里取（#85：原来 4 处各写一遍，兜底都写死 main）。
+    写了目标分支就用它；有远端读 origin/HEAD，再试 origin/main、origin/master；本地仓读主仓 HEAD 指向的分支，再读 init.defaultBranch。"""
+    if target: return target
+    if git(repo, "remote").stdout.strip():
+        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        if r.returncode == 0 and r.stdout.strip(): return r.stdout.strip().split("/", 1)[-1]
+        for n in ("main", "master"):
+            if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + n).returncode == 0: return n
+    r = git(repo, "symbolic-ref", "--short", "HEAD")
+    if r.returncode == 0 and r.stdout.strip() and not r.stdout.strip().startswith("bot/"): return r.stdout.strip()
+    return git(repo, "config", "init.defaultBranch").stdout.strip() or "main"
+
+def branch_ref(repo, name):
+    """主干的引用：远端有就用远端的，没有用本地的。"""
+    return ("refs/remotes/origin/" + name) if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + name).returncode == 0 else "refs/heads/" + name
+
+def content_merged(repo, tip, target_ref):
+    """分支的改动是不是已经全在主干里：把分支合进主干，合出来的树跟主干一样就算合过（squash 合并、合并时分支落后于主干都认得出）。"""
+    r = git(repo, "merge-tree", "--write-tree", target_ref, tip)
+    if r.returncode != 0: return False
+    tree = (r.stdout.split() or [""])[0]
+    return bool(tree) and tree == git(repo, "rev-parse", target_ref + "^{tree}").stdout.strip()
+
 def make_worktree(t):
     """从远端默认分支的最新代码切出任务分支；没有远端就从当前 HEAD 切。"""
     wt, repo = t["worktree"], t["repo"]
@@ -1711,11 +1735,8 @@ def make_worktree(t):
     base = "HEAD"
     if git(repo, "remote").stdout.strip():
         git(repo, "fetch", "--quiet", "origin")
-        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-        tg = t.get("target")
-        if tg and git(repo, "rev-parse", "--verify", "--quiet", "origin/" + tg).returncode == 0: base = "origin/" + tg
-        elif r.returncode == 0: base = r.stdout.strip()
-        elif git(repo, "rev-parse", "--verify", "--quiet", "origin/main").returncode == 0: base = "origin/main"
+        for tg in dict.fromkeys([default_branch(repo, t.get("target")), default_branch(repo)]):   # 写的目标分支远端没有：退回主干
+            if git(repo, "rev-parse", "--verify", "--quiet", "origin/" + tg).returncode == 0: base = "origin/" + tg; break
     if t.get("schedule") or agent_of(t).boxed:
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
@@ -2426,9 +2447,7 @@ def run_cloud(tid):
         head = git(repo, "ls-remote", "origin", "refs/heads/" + br).stdout.split()
         head = head[0] if head else ""
         if not t.get("session_started") or not head:
-            tg = t.get("target")
-            r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-            start = "origin/" + tg if tg else (r.stdout.strip() if r.returncode == 0 else "origin/main")
+            start = "origin/" + default_branch(repo, t.get("target"))
             if t["turn"] == 1: event(tid, "start", "")
             prompt = cloud_prompt(t, start, format_inbox(inbox_take(tid)))
         else:   # 续做：例程跑完不能追加消息，新开一个例程，从分支头接着干
@@ -2527,13 +2546,11 @@ def merged_why(t):
         except (OSError, ValueError, subprocess.TimeoutExpired): prs = []
         if any(p.get("headRefOid") == tip for p in prs): return ""
         if prs: return "的合并请求合进去以后，分支上又有新提交"
-    tg = t.get("target")
-    if not tg:
-        r = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-        tg = r.stdout.strip().split("/", 1)[-1] if r.returncode == 0 else "main"
-    ref_ = "refs/remotes/origin/" + tg if git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + tg).returncode == 0 else "refs/heads/" + tg
+    tg = default_branch(repo, t.get("target"))
+    ref_ = branch_ref(repo, tg)
     if git(repo, "merge-base", "--is-ancestor", tip, ref_).returncode == 0: return ""
-    return f"的分支 {b} 还没合进 {tg}（查过合并请求和提交记录）"
+    if content_merged(repo, tip, ref_): return ""   # squash 合并，没有合并请求可查的本地仓（#85）
+    return f"的分支 {b} 还没合进 {tg}（查过合并请求、提交记录和内容）"
 
 def cleanup(t, project=""):
     """删掉已合并任务的工作树、本地和远端的 bot/ 分支。权限按任务记录：主人派的才删，不看这一轮是谁（#68：主控处理项目经理投递那一轮不带主人身份）。
