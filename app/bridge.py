@@ -2941,7 +2941,8 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
         bad = [x for x in pending_marks(result) if not (ev and x in ("[派活]", "[任务指令]"))]
         if not bad and not ev: return result
         if not bad:   # 接着派：派活、追加指令按白名单放行，没过的退回；已经派出去的不重复（幂等键按方案和标题）
-            errs, made = [], []
+            result, errs = pm_notes(pm, key, result) if STRICT else (result, [])   # 先登记这一轮交的方案（临时小活要先登记才能派，#77）
+            made = []
             left = follow_cmds(ev, task_directive(ev, result, errs, made), errs, made, idem)
             done += made
             if not errs: return "\n\n".join(x for x in [left] + done if x.strip())
@@ -2950,13 +2951,13 @@ def unrunnable(pm, key, hop, result, redo, idem, ev=None):
         again = None
         if i < 2:
             try: again = redo(f"[服务回执] 你上一条回复没发出去。没成的：{'；'.join(bad)}。" + (f"已经办成的（不要再写）：{'；'.join(done)}。" if done else "")
-                              + f"\n这一轮只能派{OWNER_NAME}交代过的方案里列明的任务、给{OWNER_NAME}派过的方案任务追加指令。重写整条回复：没成的改好后用命令重新交，改不了就不交，用 {TASKS_CMD} send --to 主控 --kind 问题 请{OWNER_NAME}点头，不要说已经派了。" if ev else
+                              + f"\n这一轮只能派{OWNER_NAME}交代过的方案里列明的任务、登记并派临时小活（tasks.py plan --version 临时）、给{OWNER_NAME}派过的方案任务追加指令。重写整条回复：没成的改好后用命令重新交，改不了就不交，用 {TASKS_CMD} send --to 主控 --kind 问题 请{OWNER_NAME}点头，不要说已经派了。" if ev else
                               f"[服务回执] 你上一条回复没生效，一条都没发出去，也没登记。\n{'、'.join(bad)} 在这一轮执行不了：这一轮是留言叫起来的，不带派活人的身份。\n"
-                              f"重写整条回复，不交这些命令，也不要说已经派了。要接着派活，用 {TASKS_CMD} send --to 主控 --kind 问题 说清要派哪几条，请主控告诉{OWNER_NAME}；{OWNER_NAME}说继续，主控会转交给你，那一轮再派。方案、看板、交接（plan、board、handover）照样能交。")
+                              f"重写整条回复，不交这些命令，也不要说已经派了。要接着派活，用 {TASKS_CMD} send --to 主控 --kind 问题 说清要派哪几条：{OWNER_NAME}交代的链条里，主控能直接转交给你，那一轮再派；别的链条要{OWNER_NAME}点头。方案、看板、交接（plan、board、handover）照样能交。")
             except Exception: log.exception("receipt redo failed")
         if again is None: break
         result = again
-    tell = f"{pm} 的项目经理要{'、'.join(bad)}，这一轮办不了，没有派出去，流程停在这里。{'已经派的：' + '；'.join(done) + '。' if done else ''}告诉{OWNER_NAME}：要接着就回“继续 {pm}”，你再 [转交]。"
+    tell = f"{pm} 的项目经理要{'、'.join(bad)}，这一轮办不了，没有派出去，流程停在这里。{'已经派的：' + '；'.join(done) + '。' if done else ''}{OWNER_NAME}交代的链条里，你能直接转交给它接着办；不是的，把要{OWNER_NAME}定的事写清楚问{OWNER_NAME}。"
     try: tasks.dl.submit(tasks._me(), tasks.dl.pm_sender(pm, key, False), "主控", "问题", tell, hop, False, {"auto": True, "idem": f"{idem}:lost"}, trusted=True)
     except ValueError as x: log.warning("lost dispatch notice rejected: %s", x)
     return talk_only(result)

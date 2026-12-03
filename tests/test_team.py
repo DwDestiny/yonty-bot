@@ -321,6 +321,14 @@ class FollowPlanTest(Base):
                 self.assertEqual(self.titles(), ['甲'])
                 self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
 
+    def test_adhoc_job_registered_and_dispatched_in_follow_turn(self):
+        """#77：主人交代的链条里，主控转回来要加一件临时小活：项目经理当轮登记“临时”方案并派出去，不再来回打转。"""
+        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
+        b = self.rel('推送').replace('方案: 发版', '方案: 推 IndexNow')
+        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b])
+        self.assertEqual(self.titles(), ['甲', '推送'], [p[-600:] for p in self.pm_prompts() if '[服务回执]' in p])
+        self.assertFalse(any('[服务回执]' in p for p in self.pm_prompts()))
+
     def test_plan_registered_in_follow_turn_does_not_count(self):
         self.start(['[转交] proj\n合好了'], [self.P2 + self.rel('打包'), self.P2 + '[投递 主控 问题]\n要点头'], plan='')
         self.assertEqual(self.titles(), ['甲'])
