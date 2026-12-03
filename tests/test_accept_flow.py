@@ -170,7 +170,7 @@ class Inst:
             return orig_enq(key, ev)
         b.enqueue = enq
 
-        def stream(cmd, prompt, env, on_extra=None):
+        def stream(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
             self.streams.append({'cmd': list(cmd), 'prompt': prompt, 'env': {k: v for k, v in env.items() if k.startswith('FCB')}})
             text = self.do_marks(self.respond(prompt, env, cmd), env)
             return {'result': text, 'session_id': 's-' + uuid.uuid4().hex[:6], 'usage': {}, 'total_cost_usd': 0}, text, 0, ''

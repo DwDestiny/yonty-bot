@@ -1,59 +1,21 @@
-"""PR #6 第三轮复审：定时沙箱不给共享状态可写，请求走发件箱、服务在箱外校验（第 2 项）；私密目录看不全就不放进箱（第 4 项）。
-Input: test_accept_flow.Inst 生成的临时实例；真 bwrap
+"""沙箱的发件箱：箱里的请求写进发件箱，服务在箱外校验、去重、分批办。
+
+Input:  test_accept_flow.Inst 生成的临时实例；真 bwrap
 Output: unittest 结果
-Pos: 箱里的命令用 box() 真跑；serve() 起一个线程当服务的投递那一拍
+Pos:    tests/ 下按功能放的测试（#87）
 """
+import unittest
+import sys
 import fcntl
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
-import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_accept_flow import Inst  # noqa: E402
-
-
-class Box(unittest.TestCase):
-    scope = {'read': [], 'tools': ['Bash'], 'actions': ['fix', 'ask'], 'devices': ['testbox'], 'to': '主控'}
-
-    def setUp(self):
-        self.e = Inst(self, cfg_patch=lambda c: c['tasks'].update(outbox_wait_s=6))
-        self.t, h = self.e.t, self.e.home
-        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
-        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
-        (h / '.claude' / 'projects').mkdir(parents=True, exist_ok=True); (h / '.claude.json').write_text('{}')
-        (self.e.inst / 'actions').mkdir(exist_ok=True)
-        for n, a in (('fix', {'script': 'echo RAN >> ran.txt', 'params': {}, 'category': '修补', 'coworker_ok': True}),
-                     ('ask', {'script': 'true', 'params': {'n': r'\d+'}, 'category': '授权'}), ('other', {'script': 'echo RAN >> ran.txt', 'category': '修补', 'coworker_ok': True})):
-            (self.e.inst / 'actions' / f'{n}.json').write_text(json.dumps(a), encoding='utf-8')
-        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
-        (d / 'scope.json').write_text(json.dumps(self.scope))
-        x = self.e.task(owner=False, schedule='proj#S1', scope=str(d / 'scope.json'), thing='定时-proj#S1')
-        self.t.update(x['id'], base=self.t.make_worktree(x), turn=1); self.run_ = self.t.load(x['id'])
-        self.d = Path(self.t.tdir(x['id']))
-
-    def box(self, cmd, timeout=90):
-        a = self.t.sandbox(self.run_); self.assertTrue(a, self.t.box_why(self.run_) if hasattr(self.t, 'box_why') else '')
-        return subprocess.run(a + ['sh', '-c', cmd], cwd=self.run_['worktree'], capture_output=True, text=True, timeout=timeout, env=self.t.run_env(self.run_))
-
-    def serve(self):
-        stop = threading.Event()
-        def loop():
-            while not stop.wait(0.2): self.t.outbox_drain(self.run_['id'])
-        th = threading.Thread(target=loop, daemon=True); th.start()
-        self.addCleanup(lambda: (stop.set(), th.join()))
-
-    def tp(self, *a): return f'python3 {self.e.inst}/tasks.py ' + ' '.join(a)
-
-    def recs(self, text=None): return [x for x in self.t.dl.load(self.t._me()) if text is None or x['text'] == text]
-
-    def actions(self):
-        f = self.e.inst / 'state' / 'actions.json'
-        return json.loads(f.read_text()) if f.exists() else []
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import Box  # noqa: E402
 
 
 class OutboxTest(Box):
@@ -225,48 +187,68 @@ class OutboxTest(Box):
         self.assertFalse(json.loads((self.d / 'outbox.ack.jsonl').read_text().splitlines()[-1])['ok'])
 
 
-class WalkLimitTest(Box):
-    """第 4 项：放回的目录太大、看不全里面有没有私密的，必须有的按失败交回并写明原因，可有可无的不放回。"""
+class OutboxBatchTest(Box):
+    def write(self, rows):
+        with open(self.d / 'outbox.jsonl', 'ab') as f: f.write(b''.join(json.dumps(r, ensure_ascii=False).encode() + b'\n' for r in rows))
 
-    def big(self, root, n=40):
-        for k in range(n): (root / f'd{k:03}').mkdir(parents=True, exist_ok=True)
+    def acks(self):
+        f = self.d / 'outbox.ack.jsonl'
+        return [json.loads(x) for x in f.read_text().split('\n') if x] if f.exists() else []
 
-    def patch_private(self):
-        self.t.CFG['private']['paths'].append(r'(^|/)zz-private(/|$)')
-        self.t.WALK_MAX = 20; (self.run_dir / 'zz-private').mkdir(parents=True, exist_ok=True)
-        (self.run_dir / 'zz-private' / 'k').write_text('LEAK-4')
+    def test_same_rid_act_runs_once(self):
+        row = {'op': 'act', 'name': 'fix', 'params': {}, 'rid': 'a' * 32}
+        self.write([row, row])
+        ths = []
+        def slow(fn): th = threading.Thread(target=fn); ths.append(th); th.start()
+        self.t.outbox_drain(self.run_['id'], slow=slow); [x.join() for x in ths]
+        self.assertEqual((self.e.inst / 'ran.txt').read_text().count('RAN'), 1)
+        with open(self.d / 'outbox.jsonl', 'w') as f: f.write(json.dumps(row) + '\n')   # 改短重放
+        self.t.outbox_drain(self.run_['id'], slow=slow); [x.join() for x in ths]
+        self.assertEqual((self.e.inst / 'ran.txt').read_text().count('RAN'), 1)
 
-    def test_repo_over_limit_fails_with_reason(self):
-        self.run_dir = self.e.repo; self.big(self.e.repo); self.patch_private()
-        a = self.t.sandbox(self.run_)
-        self.assertIsNone(a, '看不全就不能放进箱')
-        self.assertIn(str(self.e.repo), self.t.box_why(self.run_)); self.assertIn('walk_max', self.t.box_why(self.run_))
-        ok, out = self.t.run_verify(dict(self.run_, verify='true'))[:2]
-        self.assertFalse(ok); self.assertIn('walk_max', out)
+    def test_replay_before_ack_after_restart(self):
+        """动作还在跑服务就重启了，箱里把文件改短重放：不再跑第二次。"""
+        row = {'op': 'act', 'name': 'fix', 'params': {}, 'rid': 'b' * 32}
+        self.write([row, {'op': 'send', 'to': '记录', 'kind': '留言', 'text': '垫一行'}])
+        held = []
+        self.t.outbox_drain(self.run_['id'], slow=held.append)   # 认领了，还没跑完
+        self.e.start()   # 服务重启
+        with open(self.d / 'outbox.jsonl', 'w') as f: f.write(json.dumps(row) + '\n')
+        self.e.t.outbox_drain(self.run_['id'])
+        held[0]()
+        self.assertEqual((self.e.inst / 'ran.txt').read_text().count('RAN'), 1)
 
-    def test_optional_dir_over_limit_is_not_put_back(self):
-        extra = self.run_dir = self.e.home / 'toolchain'; self.big(extra, 400); self.patch_private()
-        self.t.T['sandbox_read'] = [str(extra)]
-        self.t.WALK_MAX = 300   # 仓库的 .git 也算在内，要比它大，只让 extra 超
-        r = self.box(f'cat {extra}/zz-private/k; ls {extra} 2>&1 | head -2')
-        self.assertNotIn('LEAK-4', r.stdout); self.assertIn('沙箱不放回', self.e.decisions() if isinstance(self.e.decisions(), str) else json.dumps(self.e.decisions(), ensure_ascii=False))
+    def test_flood_does_not_hold_delivery(self):
+        self.write([{'op': 'send', 'to': '主控', 'kind': '留言', 'text': f'FLOOD-{i}', 'rid': f'{i:032x}'} for i in range(3000)])
+        t2 = self.e.task(owner=True, title='别的')
+        self.t.dl.submit(self.t._me(), self.t.dl.task_sender(self.t._me(), t2), '主控', '问题', 'NORMAL-1')
+        t0 = time.time(); self.e.b.delivery_tick(); s = time.time() - t0
+        self.assertLess(s, 5, '一拍不被发件箱拖住')
+        self.addCleanup(lambda: (self.e.b.OUTBOX_BUSY.acquire(timeout=30), self.e.drain()))   # 等后台那一批办完再删临时目录
+        self.e.drain()
+        self.assertTrue([x for x in self.e.streams if 'NORMAL-1' in x['prompt']], '别的投递照送')
 
-    def test_probe_box_over_limit(self):
-        self.run_dir = self.e.repo; self.big(self.e.repo); self.patch_private()
-        with self.assertRaises(RuntimeError) as c: self.t.probe_box(self.run_['scope'], str(self.e.repo))
-        self.assertIn('walk_max', str(c.exception))
-        sc = {'id': 1, 'ref': 'proj#S9', 'probe': 'echo 1', 'repo': str(self.e.repo), 'scope': self.run_['scope']}
-        sc['probe_sig'] = self.e.b.sch.probe_sig(sc['probe'], sc['repo'])
-        alerts = []
-        self.assertIsNone(self.e.b.sch.probe(self.t._me(), sc, alerts, time.time()), '探针跑不了，不崩')
-        self.assertTrue(any('walk_max' in x for x in alerts), alerts)
+    def test_batches_lose_nothing(self):
+        n = 250
+        self.write([{'op': 'send', 'to': '记录', 'kind': '留言', 'text': f'R-{i}', 'rid': f'{i:032x}'} for i in range(n)])
+        end = time.time() + 60
+        while time.time() < end and len(self.acks()) < n: self.e.b.delivery_tick(); time.sleep(0.2)
+        self.assertEqual(len({a['rid'] for a in self.acks() if a['ok']}), n)
+        self.assertEqual(len(self.recs()), n)
 
-    def test_under_limit_private_still_covered(self):
-        self.run_dir = self.e.repo; self.big(self.e.repo, 5); self.patch_private()
-        self.t.WALK_MAX = 100000
-        (self.e.repo / 'node_modules').mkdir(exist_ok=True)
-        r = self.box(f'cat {self.e.repo}/zz-private/k; echo END')
-        self.assertIn('END', r.stdout); self.assertNotIn('LEAK-4', r.stdout)
+    def test_open_requests_survive_many_records(self):
+        """记录超过 2000 条时，只裁已经了结的，没送的、等回复的不丢。"""
+        self.t.dl.submit(self.t._me(), self.t.dl.task_sender(self.t._me(), self.e.task(owner=True)), '主控', '问题', 'OLD-OPEN')
+        recs = self.recs()
+        self.t.dl.save(self.t._me(), recs + [dict(recs[0], id=i + 10, text=f'n{i}') for i in range(2500)])
+        self.assertTrue(self.recs('OLD-OPEN')); self.assertEqual(len(self.recs()), 2501)
+        self.t.dl.save(self.t._me(), [dict(x, status='sent') for x in self.recs()])
+        self.assertEqual(len(self.recs()), 2000)
+
+    def test_rows_split_on_newline_only(self):
+        sep = '甲' + chr(0x2028) + '乙' + chr(0x85) + '丙' + chr(0x1e) + '丁'
+        (self.d / 'outbox.ack.jsonl').write_text(json.dumps({'rid': 'c' * 32, 'ok': True, 'msg': sep}, ensure_ascii=False) + '\n', encoding='utf-8')
+        self.assertEqual(self.t.outbox.acked(str(self.d), 'c' * 32)['msg'], sep)
 
 
 if __name__ == '__main__':

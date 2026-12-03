@@ -1,6 +1,6 @@
 # 怎么用：按场景
 
-> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 装好以后怎么跟它说话、它会做什么、什么情况下停下来等你。每个场景给一句可以直接复制的话，示例里的仓库和人名都是虚构的。还没装好，先看 [quickstart.md](quickstart.md)。
 
@@ -267,14 +267,18 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 /model 项目经理 sonnet
 /model demo-shop#3 opus high
 /model demo-shop#3 zcode
+/model 主控 agy
+/model 项目经理 agy gemini-4-hydrogen-low high
+/model 主控 claude
 /model 主控 默认
 ```
 
 - 只发 `/model`：列出主控、项目经理现在用的，和在干的任务各用什么。
-- 后面写“谁”和“换成什么”。谁：`主控`、`项目经理`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
+- 后面写“谁”和“换成什么”。谁：`主控`、`项目经理`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`、`agy`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
 - 对任务写 `默认`，服务把它当成换回 Claude，开新会话接手，任务在跑时会被拒。只想改模型，直接写模型名。
 - Claude 的模型写 `tasks.models` 里的别名（默认 haiku、sonnet、opus），或完整的 `claude-` 开头的名字。
-- 主控、项目经理：下一轮生效。设定存在 `state/runtime.json`。现在只能换模型和思考档；换成别的智能体要等适配层能跑对话轮，服务会直接说不行。
+- 主控、项目经理：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude 或 agy（3.31）；要先在 `tasks.agents` 里配好、本机装好，没配服务会直接说。换智能体开新会话，前面的对话不带过去。
+- 主控、项目经理用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你怎么换回 Claude。旁听一直用 Claude。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。
 - 任务：模型和思考档下一轮生效，接着同一个会话。换智能体开新会话，在同一个工作树和分支上接手，新会话先看 `git log`、`git diff`。任务正在跑时不能换智能体，等这一轮结束。换成的智能体要在 `tasks.agents` 里配过。
 - 主控、项目经理也能替你换任务的：`tasks.py task --do 换模型 --task 短名#N --arg "opus xhigh" --why 理由`。
 

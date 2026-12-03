@@ -1,0 +1,303 @@
+"""生成器：scaffold.py 生成和升级实例，守则、设置、钩子都在。
+
+Input:  scripts/scaffold.py 生成的临时实例
+Output: unittest 结果
+Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import BOT, OWNER, ROOT, TEMPLATES  # noqa: E402
+
+
+class ScaffoldTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.home = Path(cls.tmp.name) / 'home'
+        cls.inst = cls.home / 'bots' / 'demo'
+        cls.inst.mkdir(parents=True)
+        (cls.home / 'work').mkdir()
+        cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir='~/work',
+                   allow_extra=['Bash(gh release delete build-*)'])
+        (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        cls.env = dict(os.environ, HOME=str(cls.home))
+        cls.out = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(cls.inst)],
+                                 capture_output=True, text=True, env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_scaffold_succeeds(self):
+        self.assertEqual(self.out.returncode, 0, self.out.stderr)
+        for f in ['bridge.py', 'rules.md', 'claude-settings.json', 'hooks/lark_identity.py', 'hooks/private_guard.py',
+                  'hooks/wecom_guard.py']:
+            self.assertTrue((self.inst / f).exists(), f)
+
+    def test_rules_rendered(self):
+        rules = (self.inst / 'rules.md').read_text(encoding='utf-8')
+        self.assertNotIn('{{', rules)
+        self.assertIn('测试助理', rules)
+        self.assertIn(OWNER, rules)
+        self.assertIn('群聊旁听', rules)
+        v = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+        self.assertIn(f'Yonty Bot v{v} 生成', rules)
+
+    def test_rules_kept_on_rerun(self):
+        p = self.inst / 'rules.md'
+        orig = p.read_text(encoding='utf-8')
+        try:
+            p.write_text('自定义守则', encoding='utf-8')
+            subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst)],
+                           capture_output=True, text=True, env=self.env, check=True)
+            self.assertEqual(p.read_text(encoding='utf-8'), '自定义守则')
+        finally:
+            p.write_text(orig, encoding='utf-8')
+
+    def test_settings_wire_hooks_and_deny_instance(self):
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        cmds = [h['command'] for m in st['hooks']['PreToolUse'] for h in m['hooks']]
+        self.assertTrue(any('lark_identity.py' in c for c in cmds))
+        self.assertTrue(any('private_guard.py' in c for c in cmds))
+        self.assertTrue(any('wecom_guard.py' in c for c in cmds), '没启用企微也要挂：本机装了 wecom-cli，飞书会话也能调用')
+        self.assertIn(f'Read(/{self.home}/.config/wecom/**)', st['permissions']['deny'])
+        self.assertIn(f'Edit(/{self.inst}/bridge.py)', st['permissions']['deny'])
+        self.assertIn(f'Edit(/{self.inst}/hooks/**)', st['permissions']['deny'])
+        self.assertIn(f'Read(/{self.home}/.config/codeup/**)', st['permissions']['deny'])   # 代码平台凭据
+        self.assertFalse(any('rules.md' in r or r == f'Edit(/{self.inst}/**)' for r in st['permissions']['deny']),
+                         '守则不能进拒绝表，否则主人私聊里也改不了（拒绝规则压过一切）')
+        # 绝对路径必须写成 //，单个 / 在 Claude Code 里是相对项目根，规则形同虚设
+        for r in st['permissions']['deny']:
+            m = re.match(r'(Read|Edit|Write)\((.*)\)$', r)
+            if m and m.group(2).startswith('/'):
+                self.assertTrue(m.group(2).startswith('//'), r)
+
+    def test_rules_feishu_only_has_no_wecom_section(self):
+        rules = (self.inst / 'rules.md').read_text(encoding='utf-8')
+        self.assertNotIn('## 企业微信', rules)
+        self.assertIn('lark-cli im +messages-send --as bot --user-id ' + OWNER, rules)
+
+    def test_wecom_guard(self):
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        g = lambda env, c: self.bash('wecom_guard.py', env, c).returncode
+        self.assertEqual(g(o, 'wecom-cli mail list'), 2)
+        self.assertEqual(g(o, '$(which wecom-cli) doc get'), 2, '绕路调用也要拦')
+        self.assertEqual(g(o, 'wecom-cli contact search x'), 0)
+        self.assertEqual(g(o, "wecom-cli message aibot send --json '{}'"), 0)
+        self.assertEqual(g(m, 'wecom-cli mail list'), 0)
+        self.assertEqual(g(m, 'wecom-cli mail send --json x'), 2)
+        self.assertEqual(g(m, 'wecom-cli message send --chat-id x'), 2, '不以主人名义发企微消息')
+        self.assertEqual(g(m, 'cat ~/.config/wecom/credentials.enc'), 2)
+        self.assertEqual(g(m, 'wecom-cli auth show'), 2)
+        self.assertEqual(g(o, 'echo hi'), 0)
+        self.assertEqual(g(o, 'rg -n wecom ~/work/app'), 0, '代码里出现 wecom 字样不拦')
+        self.assertEqual(g(o, 'cat node_modules/@wecom/cli-linux-x64/bin/wecom mail'), 2)
+
+    def test_cross_im_read_switch(self):
+        cfgp = self.inst / 'config.json'
+        orig = cfgp.read_text(encoding='utf-8')
+        g = lambda tool, env, c: self.bash(tool, env, c).returncode
+        fs = {'FCB_OWNER': '1', 'FCB_CHANNEL': 'feishu'}
+        wx = {'FCB_OWNER': '1', 'FCB_CHANNEL': 'wecom'}
+        read_fs = 'lark-cli im +chat-messages-list --chat-id oc_x --as user'
+        read_wx = "wecom-cli chat messages list --json '{}'"
+        try:
+            self.assertEqual(g('wecom_guard.py', wx, read_wx), 0, '同渠道读自己的记录')
+            self.assertEqual(g('lark_identity.py', fs, read_fs), 0)
+            self.assertEqual(g('wecom_guard.py', fs, read_wx), 2, '默认关：飞书会话不能读企微记录')
+            self.assertEqual(g('lark_identity.py', wx, read_fs), 2, '默认关：企微会话不能读飞书记录')
+            self.assertEqual(g('lark_identity.py', wx, 'lark-cli im +messages-send --as bot --text hi'), 0, '机器人身份发消息不算跨读')
+            cfg = json.loads(orig); cfg['cross_im_read'] = True
+            cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            self.assertEqual(g('wecom_guard.py', fs, read_wx), 0)
+            self.assertEqual(g('lark_identity.py', wx, read_fs), 0)
+            self.assertEqual(g('wecom_guard.py', dict(fs, FCB_OWNER='0'), read_wx), 0, 'others=bot_read_im 时同事触发也能读')
+            self.assertEqual(g('wecom_guard.py', dict(fs, FCB_OWNER='0'), 'wecom-cli mail list'), 2)
+        finally:
+            cfgp.write_text(orig, encoding='utf-8')
+
+    def test_rejects_unfilled_config(self):
+        bad = self.home / 'bots' / 'bad'
+        bad.mkdir(parents=True, exist_ok=True)
+        (bad / 'config.json').write_text((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'), encoding='utf-8')
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(bad)],
+                           capture_output=True, text=True, env=self.env)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_bridge_compiles(self):
+        r = subprocess.run([sys.executable, '-m', 'py_compile', str(self.inst / 'bridge.py')], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    # 钩子
+    def hook(self, name, env, tool, ti):
+        e = dict(self.env, FCB_CONFIG=str(self.inst / 'config.json'), **env)
+        return subprocess.run([sys.executable, str(self.inst / 'hooks' / name)],
+                              input=json.dumps({'tool_name': tool, 'tool_input': ti}),
+                              capture_output=True, text=True, env=e)
+
+    def bash(self, name, env, cmd):
+        return self.hook(name, env, 'Bash', {'command': cmd})
+
+    def test_identity_others(self):
+        o = {'FCB_OWNER': '0'}
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --text hi').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli calendar +agenda').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli calendar +agenda --as bot').returncode, 0)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +chat-messages-list --chat-id x --as user').returncode, 0)
+
+    def test_identity_owner(self):
+        o = {'FCB_OWNER': '1'}
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli calendar +agenda').returncode, 0)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli api POST /open-apis/im/v1/messages --as user').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'echo x && lark-cli im +messages-reply --message-id m').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --as bot --text hi').returncode, 0)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +chat-search --as user -q x; lark-cli im +messages-send --help').returncode, 0)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --as user --text "see --help for usage"').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --text --help').returncode, 2)
+
+    def test_allow_extra_is_narrow_only(self):
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(st['permissions']['allow'], ['Bash(gh release delete build-*)'])   # 只给机器人放行，不碰用户级配置
+        for bad in ('Bash(*)', 'Bash', 'Bash(rm *)', 'Bash(git:*)'):
+            with tempfile.TemporaryDirectory() as d:
+                inst = Path(d) / 'b'; inst.mkdir()
+                cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8')); cfg['allow_extra'] = [bad]
+                (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+                r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                                   capture_output=True, text=True, env=dict(self.env, HOME=d))
+                self.assertNotEqual(r.returncode, 0, bad)
+                self.assertIn('太宽', r.stdout + r.stderr)
+                self.assertFalse((inst / 'claude-settings.json').exists(), bad)
+
+    def test_scaffold_merges_rules_template(self):
+        """模板改了：实例自己改的保留、新段落合进来；冲突整份不动且基线不前移；手工合完 --rules-done 记下。"""
+        with tempfile.TemporaryDirectory() as d:
+            src, inst = Path(d) / 'src', Path(d) / 'b'
+            inst.mkdir()
+            (Path(d) / 'work').mkdir()
+            for n in ('app', 'scripts'): shutil.copytree(ROOT / n, src / n)
+            shutil.copy(ROOT / 'VERSION', src / 'VERSION')
+            g = lambda *a: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a], cwd=src, check=True, capture_output=True, text=True).stdout.strip()
+            def commit(): g('add', '-A'); g('commit', '-qm', 'x'); return g('rev-parse', 'HEAD')
+            g('init', '-q', '-b', 'main')
+            base = src / 'app' / 'rules' / 'base.md'
+            text = base.read_text(encoding='utf-8'); c1 = commit()
+            shutil.copy(self.inst / 'config.json', inst / 'config.json')
+            def gen(*a):
+                r = subprocess.run([sys.executable, str(src / 'scripts' / 'scaffold.py'), str(inst), '--no-npm', *a],
+                                   capture_output=True, text=True, env=dict(self.env, HOME=d))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                return r.stdout
+            meta = lambda: json.loads((inst / 'yonty-bot.json').read_text())
+            gen(); rules = inst / json.loads((inst / 'config.json').read_text(encoding='utf-8')).get('rules_file', 'rules.md')
+            rules.write_text('主人加的一行\n' + rules.read_text(encoding='utf-8'), encoding='utf-8')
+            self.assertEqual(meta()['rules_commit'], c1)
+            # 老实例没有 rules_commit：按 commit 当基线
+            m = meta(); m.pop('rules_commit'); (inst / 'yonty-bot.json').write_text(json.dumps(m))
+            base.write_text(text + '\n- 模板新加：{{OWNER}}\n', encoding='utf-8'); c2 = commit()
+            out = gen(); got = rules.read_text(encoding='utf-8')
+            self.assertIn('已合并', out); self.assertTrue(got.startswith('主人加的一行\n'))
+            self.assertIn('- 模板新加：', got); self.assertNotIn('{{OWNER}}', got); self.assertEqual(meta()['rules_commit'], c2)
+            # 同一行两边都改：这处不动，别处照合（只合一遍），基线留在 c2
+            rules.write_text(got.replace('- 模板新加：', '- 实例改过：'), encoding='utf-8')
+            base.write_text(text.replace('## 任务回报', '## 新一节\n\n- 新内容\n\n## 任务回报') + '\n- 模板又改：{{OWNER}}\n', encoding='utf-8'); c3 = commit()
+            for _ in range(2):
+                self.assertIn('没合进', gen()); mine = rules.read_text(encoding='utf-8')
+                self.assertEqual((mine.count('## 新一节'), mine.count('## 任务回报')), (1, 1)); self.assertIn('- 实例改过：', mine); self.assertNotIn('- 模板又改：', mine)
+                self.assertEqual((meta()['rules_commit'], meta()['commit']), (c2, c3))
+            gen('--rules-done')
+            self.assertEqual(rules.read_text(encoding='utf-8'), mine); self.assertEqual(meta()['rules_commit'], c3)
+            # 基线取不到：不动
+            m = meta(); m['rules_commit'] = 'deadbeef'; (inst / 'yonty-bot.json').write_text(json.dumps(m))
+            self.assertIn('取不到', gen()); self.assertEqual(rules.read_text(encoding='utf-8'), mine)
+
+    def test_scaffold_writes_upgrade_meta(self):
+        meta = json.loads((self.inst / 'yonty-bot.json').read_text())   # /upgrade 靠它找源码仓库、用同样的参数重新生成
+        self.assertEqual((meta['source'], meta['version']), (str(ROOT), (ROOT / 'VERSION').read_text().strip()))
+        self.assertNotIn('--rules', meta['flags'])
+        self.assertTrue((self.inst / 'upgrade.py').exists())
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        self.assertIn(f"Edit(/{self.inst}/upgrade.py)", st['permissions']['deny'])
+
+    def test_command_guard(self):
+        cfg = Path(self.inst) / '_cg.json'
+        cfg.write_text(json.dumps({'command_guard': [   # 和实例里的写法一样：mcporter 默认只给主人，用户的 Mac 再收窄到主人私聊
+            {'match': r'\bmcporter\b', 'allow': ['owner', 'owner_task']},
+            {'match': r'\bmcporter\b.*\b(devmac|devfront)\b(?!-)', 'allow': ['owner_private'], 'why': '用户的 Mac 只给主人私聊用'}]}))
+        def run(cmd, **env):
+            e = dict({k: v for k, v in self.env.items() if not k.startswith('FCB')}, FCB_CONFIG=str(cfg), **{k: v for k, v in env.items()})   # 在任务里跑测试时不继承外面的 FCB_TASK_ID
+            return subprocess.run([sys.executable, str(self.inst / 'hooks' / 'command_guard.py')], capture_output=True, text=True,
+                                  input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': cmd}}), env=e)
+        mac, mini = "mcporter call devmac.js code='1'", "mcporter call devmac-mini.js code='1'"
+        try:
+            self.assertEqual(run(mac, FCB_OWNER='1', FCB_PRIVATE='1').returncode, 0)
+            r = run(mac, FCB_OWNER='1', FCB_PRIVATE='0')                           # 主人在群里也不行
+            self.assertEqual(r.returncode, 2); self.assertIn('只给主人私聊用', r.stderr); self.assertIn('不要再试', r.stderr)
+            self.assertEqual(run(mac, FCB_OWNER='1', FCB_PRIVATE='1', FCB_TASK_ID='3').returncode, 2)   # 任务不碰用户的 Mac
+            self.assertEqual(run(mini, FCB_OWNER='1', FCB_PRIVATE='0').returncode, 0)
+            self.assertEqual(run(mini, FCB_OWNER='1', FCB_PRIVATE='0', FCB_TASK_ID='3').returncode, 0)
+            self.assertEqual(run(mini, FCB_OWNER='0', FCB_PRIVATE='0').returncode, 2)
+            self.assertEqual(run(mini, FCB_OWNER='0', FCB_PRIVATE='0', FCB_TASK_ID='3').returncode, 2)
+            self.assertEqual(run('ls devmac.txt', FCB_OWNER='0', FCB_PRIVATE='0').returncode, 0)
+            self.assertEqual(run('mcporter config list', FCB_OWNER='0', FCB_PRIVATE='0').returncode, 2)   # 会打印 ssh 参数
+            self.assertEqual(run('npx mcporter daemon stop', FCB_OWNER='0', FCB_PRIVATE='0').returncode, 2)
+            self.assertEqual(run('mcporter call devfront.frontmost_app', FCB_OWNER='1', FCB_PRIVATE='0').returncode, 2)
+        finally: cfg.unlink()
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        self.assertTrue(any(m['matcher'] == 'Bash' and 'command_guard.py' in m['hooks'][0]['command'] for m in st['hooks']['PreToolUse']))
+
+    def test_mcp_guard(self):
+        mcp = lambda env: self.hook('mcp_guard.py', env, 'mcp__mini__run', {}).returncode
+        self.assertEqual(mcp({'FCB_OWNER': '0'}), 2)
+        self.assertEqual(mcp({'FCB_OWNER': '1'}), 0)
+        self.assertEqual(self.hook('mcp_guard.py', {'FCB_OWNER': '0'}, 'Read', {}).returncode, 0)
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        self.assertTrue(any(m['matcher'] == 'mcp__.*' and 'mcp_guard.py' in m['hooks'][0]['command'] for m in st['hooks']['PreToolUse']))
+
+    def test_private_paths(self):
+        p = {'FCB_PRIVATE': '0'}
+        self.assertEqual(self.hook('private_guard.py', p, 'Read', {'file_path': f'{self.home}/personal/a.md'}).returncode, 2)
+        self.assertEqual(self.bash('private_guard.py', p, 'cat ~/personal/a.md').returncode, 2)
+        self.assertEqual(self.bash('private_guard.py', p, 'cat $HOME/personal/a.md').returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', {'FCB_PRIVATE': '1'}, 'Read', {'file_path': f'{self.home}/personal/a.md'}).returncode, 0)
+        self.assertEqual(self.hook('private_guard.py', p, 'Read', {'file_path': f'{self.home}/work/a.py'}).returncode, 0)
+        self.assertEqual(self.hook('private_guard.py', p, 'Read', {'file_path': f'{self.inst}/inbox/private/x.png'}).returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', p, 'Read', {'file_path': f'{self.inst}/inbox/x.png'}).returncode, 0)
+        self.assertEqual(self.bash('private_guard.py', p, f'tail {self.inst}/logs/bridge.log').returncode, 2)
+
+    def test_instance_writes(self):
+        own, other = {'FCB_PRIVATE': '1'}, {'FCB_PRIVATE': '0'}
+        ed = lambda env, f: self.hook('private_guard.py', env, 'Edit', {'file_path': str(self.inst / f)}).returncode
+        self.assertEqual(ed(own, 'rules.md'), 0)            # 主人私聊能改守则
+        self.assertEqual(ed(other, 'rules.md'), 2)          # 别的场景不行
+        for f in ('bridge.py', 'tasks.py', 'hooks/git_guard.py', 'config.json', 'claude-settings.json', 'new.py'):
+            self.assertEqual(ed(own, f), 2, f)              # 代码和配置主人私聊也不行
+        self.assertEqual(ed(own, '_tmp/x.txt'), 0)
+        self.assertEqual(self.hook('private_guard.py', own, 'Write', {'file_path': str(self.inst / 'hooks' / '..' / 'bridge.py')}).returncode, 2)
+        self.assertEqual(ed(own, '../outside.txt'), 0)
+
+    def test_wiki_search_rewritten(self):
+        p = {'FCB_PRIVATE': '0'}
+        r = self.bash('private_guard.py', p, 'rg -l foo ~/notes/kb')
+        self.assertEqual(r.returncode, 0)
+        cmd = json.loads(r.stdout)['hookSpecificOutput']['updatedInput']['command']
+        self.assertIn("--glob '!**/people/**'", cmd)
+        r = self.bash('private_guard.py', p, f'grep -rl foo {self.home}/notes/kb/')
+        self.assertIn('--exclude-dir=people', json.loads(r.stdout)['hookSpecificOutput']['updatedInput']['command'])
+        self.assertEqual(self.bash('private_guard.py', p, 'find ~/notes/kb -name x').returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb'}).returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb/concepts'}).returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

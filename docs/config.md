@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
@@ -148,7 +148,7 @@
 
 ## state/runtime.json：主控、项目经理用的模型
 
-主人用 `/model` 给主控、项目经理定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"model": "opus", "effort": "xhigh"}, "pm": {"model": "sonnet"}}`。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+主人用 `/model` 给主控、项目经理定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"model": "opus", "effort": "xhigh"}, "pm": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
 
 ## app/deps.json：系统依赖清单
 
@@ -165,15 +165,16 @@
 按 Google Antigravity 官方条款只做允许的事。出处：[FAQ](https://antigravity.google/docs/faq)、[条款第 6 条](https://antigravity.google/terms)、[无头模式](https://antigravity.google/docs/cli/headless)，2026-12-03 读。
 
 - 服务是主人一个人的助理，用的是主人自己的账号做主人的工作，谁派的活都一样。
-- 只原样调用官方的 `agy -p`（官方允许“running the unmodified Antigravity CLI in headless mode (agy -p)”），不改 agy 本身。
-- 只用无头模式文档里列出的参数：`-p`、`--model`、`--output-format stream-json`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。
+- 只原样调用官方的无头模式（官方允许“running the unmodified Antigravity CLI in headless mode (agy -p)”），不改 agy 本身。
+- 提示按官方无头模式的流式输入给（3.31）：`--input-format stream-json --output-format stream-json`，标准输入写一行 `{"event":"user","message":{"content":…}}`。官方无头模式文档：“Use `--input-format stream-json` to maintain a single, continuous conversation process, feeding it prompts one by one on standard input (stdin).”，这种模式下“Any prompt passed through a command-line flag is dropped”，所以不再带 `-p`（2026-12-03 读）。
+- 只用无头模式文档里列出的参数：`--input-format stream-json`、`--output-format stream-json`、`--model`、`--effort`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。提示按官方的 stream-json 格式（`{"event":"user","message":{"content":"…"}}`）从标准输入给，不写进命令行，本机别的进程从进程表看不到（3.31 起，任务和对话轮都这样）。
 - agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
 - 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
-- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。
+- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。主控、项目经理用 agy 时（3.31），每个会话在实例目录 `chat-ws/<会话键的哈希>/` 有一个服务建的工作区，写法一样；钩子日志在 `state/chat-agents/`。agy 会从工作区一路往上读到 git 根目录的 `.agents`（2026-12-03 实测），上级目录里有别人的配置也不开工。
 - 守则文件头写 `trigger: always_on`：不写的话 agy 不加载它（2026-12-03 实测）；单个规则文件超过 24 KB 会被 agy 截断（官方规则文档）。
 - 服务不动主人全局的 `~/.gemini` 配置，主人自己交互使用不受影响。
 - 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
-- 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下，交回 Claude。
+- 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下：任务交回 Claude，对话轮这一轮不算，告诉主人怎么换回 Claude。
 - 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
 - 服务只读 agy 的 stream-json 事件，用来展示进度、判断结果，不把 agy 当模型后端去驱动外部的智能体循环。
 - 只用主人一个账号，不轮换账号，不在多人之间共享、合用或转卖额度。

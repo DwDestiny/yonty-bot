@@ -1,0 +1,228 @@
+"""测试共用的基类和小工具：几组测试共用的实例基类（带动作、假 lark、企微主人这些）、沙箱基类 Box、仓库路径和假的飞书 ID。
+
+Input:  test_accept_flow.Inst 生成的临时实例
+Output: 给测试文件继承的基类和常量，本身没有测试
+Pos:    tests/ 的共用部分（#87 从按评审轮次的文件里收拢）
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_accept_flow import Inst  # noqa: E402
+import test_accept_flow as A  # noqa: E402
+
+BODY = 'BODY-要不要花钱买证书'
+ROOT = Path(__file__).resolve().parents[1]
+def pm_or_ctrl(pm_text, ctrl_text='[不回]'):
+    """假 Claude：项目经理这一层回 pm_text，主控回 ctrl_text。"""
+    return lambda prompt, env, cmd: pm_text if env.get('FCB_LAYER') == 'pm' else ctrl_text
+TEMPLATES = ROOT / 'app'
+def scaffold_code():
+    """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
+    import ast
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
+OWNER = 'ou_' + '0' * 32
+BOT = 'ou_' + '1' * 32
+
+
+class InstBase(unittest.TestCase):
+    def setUp(self):
+        self.e = Inst(self)
+        self.t = self.e.t
+
+    def task(self, owner=True, **kw):
+        return self.e.task(owner=owner, **kw)
+
+    def inbox(self, t):
+        p = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'inbox.jsonl'
+        return [json.loads(l) for l in p.read_text(encoding='utf-8').splitlines()] if p.exists() else []
+
+
+class DeliveryBase(unittest.TestCase):
+    def setUp(self):
+        self.e = Inst(self); self.b, self.t, self.tk, self.dl = self.e.b, self.e.t, self.e.t._me(), self.e.t.dl
+        (self.e.inst / 'actions').mkdir(exist_ok=True)
+        (self.e.inst / 'actions' / 'fix.json').write_text(json.dumps(
+            {'script': 'echo RAN >> ran.txt; echo FIXED-$(wc -l < ran.txt)', 'params': {'n': r'\d+'}, 'category': '修补'}), encoding='utf-8')
+        self.b.WECOM = dict(self.b.WECOM, owner_userid='boss')
+
+    def tickd(self):
+        st = self.dl.limits(self.tk); st['merge'] = {}; self.dl.limits_save(self.tk, st)
+        self.b.delivery_tick(); self.e.drain()
+
+    def ran(self):
+        f = self.e.inst / 'ran.txt'
+        return f.read_text().count('RAN') if f.exists() else 0
+
+    def with_socket(self):
+        srv = self.b.ident_start(); self.addCleanup(srv.close); self.addCleanup(self.b.ungrant, os.getpid())
+        self.b.BOX_WAIT = 0.5; self.outs = []
+
+    def cmds(self, env, calls, recs=()):
+        """假模型在这一轮里真的跑 tasks.py 命令（走套接字，一次 Bash 里连着写）；recs 是交进收件格的记录。"""
+        tok = env.get('FCB_BOX')
+        self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+        self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': ' && '.join('python3 tasks.py ' + ' '.join(c) for c in calls)}}]}})
+        for c in calls:
+            r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *c], capture_output=True, text=True, env=self.e.clean_env(), timeout=60)
+            self.outs.append(r.stdout + r.stderr)
+        self.b.ungrant(os.getpid())
+        with self.b.BOX_LOCK: self.b.BOXES[tok]['blocks'].extend(recs)
+
+
+class LarkBase(DeliveryBase):
+    def setUp(self):
+        super().setUp(); self.n_lark, self.down = 0, False
+
+        def lark(args, stdin=None, timeout=60):
+            self.e.sent.append(('lark', json.dumps(args), stdin or ''))
+            if self.down: return types.SimpleNamespace(returncode=1, stdout='', stderr='boom')
+            if '+messages-send' not in args: return types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+            self.n_lark += 1
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': f'om_req{self.n_lark}'}}), stderr='')
+        self.lark = self.b.lark = lark
+
+    def sender(self, key, pm=None):
+        me = {'type': 'pm', 'project': pm, 'ref': pm, 'label': f'{pm} 的项目经理'} if pm else {'type': 'ctrl', 'ref': '主控', 'label': '主控'}
+        return dict(me, key=key, owner=False, hop=0)
+
+    def ask(self, key, text, pm=None, kind='授权'):
+        out = self.dl.submit(self.tk, self.sender(key, pm), '主人', kind, text, extra={'via': 'cli'})
+        self.tickd()
+        return [x for x in self.dl.load(self.tk) if x['text'] == text][-1], out
+
+    def st(self, rec): return self.dl.find(self.tk, rec['id'])['status']
+
+    def posted_id(self, rec):
+        hit = [k for k, v in self.b.posted.items() if v == rec['id']]
+        self.assertEqual(len(hit), 1, '发出去的请求记了消息 ID'); return hit[0]
+
+    def turns(self, mark): return [s for s in self.e.streams if mark in s['prompt']]
+
+
+class OriginBase(LarkBase):
+    def setUp(self):
+        super().setUp()
+        self.say = []   # 发到任务来源会话的（飞书引用回复）
+        orig = self.b.reply
+
+        def reply(ev, text, in_thread=False, key=None):
+            self.say.append((ev.get('message_id'), text))
+            return False if self.down else orig(ev, text, in_thread, key=key)
+        self.b.reply = reply
+
+    def wecom(self, feishu=False):
+        self.b.FEISHU_ON = feishu
+        self.b.WECOM = dict(self.b.WECOM, enabled=True, owner_userid='boss')
+
+    def mate(self, group=False, wecom=False, **kw):
+        if wecom:
+            kw.update(origin={'channel': 'wecom', 'chat_id': 'mate', 'chat_type': 'p2p', 'message_id': 'm1', 'key': 'wx:p2p:mate'},
+                      requester={'channel': 'wecom', 'id': 'mate', 'name': '同事甲', 'owner': False})
+        return self.e.task(owner=False, title='办证书', chat='oc_g' if group else 'oc_mate', chat_type='group' if group else 'p2p', **kw)
+
+    def put(self, t, text=BODY, kind='授权', need=None):
+        out = self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主人', kind, text, need_reply=need)
+        self.tickd()
+        return [x for x in self.dl.load(self.tk) if x['full'] == text][-1], out
+
+    def dms(self):
+        """发到主人私聊的：[(参数, 正文)]。"""
+        return [(json.loads(a), x) for k, a, x in self.e.sent if k == 'lark' and '+messages-send' in json.loads(a)]
+
+    def wx(self, chat): return [json.loads(x[2])['content'] for x in self.e.sent if x[0] == 'wecom' and json.loads(x[2]).get('chatid') == chat]
+
+    def inbox(self, t): return self.t.inbox_items(t['id'])
+
+    def says(self, mark): return [x for x in self.say if mark in x[1]]
+
+
+class RequestBase(OriginBase):
+    def send(self, t, text, kind='动作', to='派活人', need=None):
+        self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), to, kind, text, need_reply=need); self.tickd()
+        return [x for x in self.dl.load(self.tk) if x['full'] == text][-1]
+
+    def say_as(self, text, **kw):
+        ev = self.e.ev(text, **kw); self.b.dispatch(ev); self.e.drain(); return ev
+
+    def texts(self, t): return [x['text'] for x in self.inbox(t)]
+
+    def wx_task(self, owner=True, group=False):
+        who, chat = ('boss' if owner else 'mate'), 'g1' if group else ('boss' if owner else 'mate')
+        return self.e.task(owner=owner, title='企微活', origin={'channel': 'wecom', 'chat_id': chat, 'chat_type': 'group' if group else 'p2p',
+                           'message_id': 'm1', 'key': ('wx:grp:' if group else 'wx:p2p:') + chat},
+                           requester={'channel': 'wecom', 'id': who, 'name': who, 'owner': owner})
+
+    def sends(self, text): return [json.loads(x[2]) for x in self.e.sent if x[0] == 'wecom' and text in json.loads(x[2]).get('content', '')]
+
+    def bounce(self, ref, ok=False): self.b.wecom_sent({'type': 'sent', 'ref': ref, 'ok': ok, **({} if ok else {'error': '93006'})})
+
+
+class V2Base(unittest.TestCase):
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.tk = self.e.t._me()
+
+    def recs(self):
+        return self.e.t.dl.load(self.tk)
+
+    def task(self, **kw):
+        """2.0 的任务；在跑的带上开工时间，免得被当成卡住。"""
+        kw.setdefault('launched', time.time())
+        return self.e.task(v2=True, **kw)
+
+    def kinds(self):
+        return [d['kind'] for d in self.e.decisions()]
+
+    def limits(self, **kv):
+        st = self.e.t.dl.limits(self.tk)
+        st.update(kv)
+        self.e.t.dl.limits_save(self.tk, st)
+        return st
+
+
+class Box(unittest.TestCase):
+    scope = {'read': [], 'tools': ['Bash'], 'actions': ['fix', 'ask'], 'devices': ['testbox'], 'to': '主控'}
+
+    def setUp(self):
+        self.e = Inst(self, cfg_patch=lambda c: c['tasks'].update(outbox_wait_s=6))
+        self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (h / '.claude' / 'projects').mkdir(parents=True, exist_ok=True); (h / '.claude.json').write_text('{}')
+        (self.e.inst / 'actions').mkdir(exist_ok=True)
+        for n, a in (('fix', {'script': 'echo RAN >> ran.txt', 'params': {}, 'category': '修补', 'coworker_ok': True}),
+                     ('ask', {'script': 'true', 'params': {'n': r'\d+'}, 'category': '授权'}), ('other', {'script': 'echo RAN >> ran.txt', 'category': '修补', 'coworker_ok': True})):
+            (self.e.inst / 'actions' / f'{n}.json').write_text(json.dumps(a), encoding='utf-8')
+        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
+        (d / 'scope.json').write_text(json.dumps(self.scope))
+        x = self.e.task(owner=False, schedule='proj#S1', scope=str(d / 'scope.json'), thing='定时-proj#S1')
+        self.t.update(x['id'], base=self.t.make_worktree(x), turn=1); self.run_ = self.t.load(x['id'])
+        self.d = Path(self.t.tdir(x['id']))
+
+    def box(self, cmd, timeout=90):
+        a = self.t.sandbox(self.run_); self.assertTrue(a, self.t.box_why(self.run_) if hasattr(self.t, 'box_why') else '')
+        return subprocess.run(a + ['sh', '-c', cmd], cwd=self.run_['worktree'], capture_output=True, text=True, timeout=timeout, env=self.t.run_env(self.run_))
+
+    def serve(self):
+        stop = threading.Event()
+        def loop():
+            while not stop.wait(0.2): self.t.outbox_drain(self.run_['id'])
+        th = threading.Thread(target=loop, daemon=True); th.start()
+        self.addCleanup(lambda: (stop.set(), th.join()))
+
+    def tp(self, *a): return f'python3 {self.e.inst}/tasks.py ' + ' '.join(a)
+
+    def recs(self, text=None): return [x for x in self.t.dl.load(self.t._me()) if text is None or x['text'] == text]
+
+    def actions(self):
+        f = self.e.inst / 'state' / 'actions.json'
+        return json.loads(f.read_text()) if f.exists() else []

@@ -1,7 +1,8 @@
-"""PR #6 第二轮复审第 4 项：定时运行的工作树是独立 clone，沙箱里改不了主仓库，沙箱外不执行它 .git 里藏的命令。
-Input: test_accept_flow.Inst 生成的临时实例（真的 bwrap 和 git，假 Claude）
+"""定时运行的工作树是独立 clone：沙箱里改不了主仓库，沙箱外不执行它 .git 里藏的命令。
+
+Input:  test_accept_flow.Inst 生成的临时实例（真的 bwrap 和 git）
 Output: unittest 结果
-Pos: 分支拉回、主仓库 update-ref、种 fsmonitor/filter/钩子路径、软链接指向别的仓库、tasks.py mr 切主仓库的行为测试
+Pos:    tests/ 下按功能放的测试（#87）
 """
 import json
 import os
@@ -11,12 +12,10 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
 
 WHO = ['-c', 'user.name=a', '-c', 'user.email=b@c']
-
-
 def git(repo, *a):
     return subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True)
 

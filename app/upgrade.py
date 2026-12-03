@@ -16,7 +16,7 @@ INST = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(INST, "state")
 F = os.path.join(STATE, "upgrade.json")
 BACKUP = os.path.join(STATE, "upgrade-backup.tgz")
-SKIP = {"releases", "current", "state", "logs", "inbox", "node_modules", "_tmp", "__pycache__"}
+SKIP = {"releases", "current", "state", "logs", "inbox", "node_modules", "_tmp", "__pycache__", "chat-ws"}
 
 def load(p, d=None):
     try:

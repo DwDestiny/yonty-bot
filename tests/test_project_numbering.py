@@ -308,7 +308,7 @@ class ProjectNumberingTest(NumberingBase):
         prompt = e.b.relay_prompt(t, {'kind': 'done', 'text': '做完了'})
         self.assertIn('a#2', prompt); self.assertNoBare(prompt, '给主控的材料里')
         # 走完整的回报流程：主控回一句话，发到聊天里的那条要带 a#2。
-        # 2.0 的任务（v2）回报先到项目经理，见 test_v2_round2；这里测 1.x 留下来的任务走的老路
+        # 2.0 的任务（v2）回报先到项目经理，见 test_pm_relay；这里测 1.x 留下来的任务走的老路
         e.t.update(x['id'], _force=True, status='done', v2=False)
         e.t.event(x['id'], 'done', '做完了')
         queued = []
