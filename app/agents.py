@@ -206,8 +206,9 @@ def agy_hook(stdin, env=None):
 
 class Agy:
     """Google 的 Antigravity CLI（agy），用主人自己登录的 Google 账号额度。服务是主人一个人的助理，用主人自己的账号做主人的工作。
-    按官方条款（antigravity.google/docs/faq、/terms 第 6 条、/docs/cli/headless，2026-12-03 读）只做允许的事：原样调用 agy -p，
-    只用文档里有的参数（-p、--model、--output-format、--conversation、--dangerously-skip-permissions、--sandbox），用主人本机原本的 HOME 和
+    按官方条款（antigravity.google/docs/faq、/terms 第 6 条、/docs/cli/headless，2026-12-03 读）只做允许的事：原样调用官方的无头模式，
+    只用文档里有的参数（--input-format/--output-format stream-json、--model、--effort、--conversation、--dangerously-skip-permissions、--sandbox），
+    提示按官方 stream-json 格式从标准输入给（不进命令行，3.31）；用主人本机原本的 HOME 和
     agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只用官方的工作区钩子 .agents/hooks.json，不动主人全局的 ~/.gemini。输出只读 stream-json 事件做展示和判定。
     2026-12-03 本机实测：
     - 工作区钩子：任务工作树里的 .agents/hooks.json（加进 .git/info/exclude 也照样加载，工作区不在受信列表里也加载）PreToolUse 返回
