@@ -166,6 +166,7 @@
 
 - 服务是主人一个人的助理，用的是主人自己的账号做主人的工作，谁派的活都一样。
 - 只原样调用官方的无头模式（官方允许“running the unmodified Antigravity CLI in headless mode (agy -p)”），不改 agy 本身。
+- 提示按官方无头模式的流式输入给（3.31）：`--input-format stream-json --output-format stream-json`，标准输入写一行 `{"event":"user","message":{"content":…}}`。官方无头模式文档：“Use `--input-format stream-json` to maintain a single, continuous conversation process, feeding it prompts one by one on standard input (stdin).”，这种模式下“Any prompt passed through a command-line flag is dropped”，所以不再带 `-p`（2026-12-03 读）。
 - 只用无头模式文档里列出的参数：`--input-format stream-json`、`--output-format stream-json`、`--model`、`--effort`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。提示按官方的 stream-json 格式（`{"event":"user","message":{"content":"…"}}`）从标准输入给，不写进命令行，本机别的进程从进程表看不到（3.31 起，任务和对话轮都这样）。
 - agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
 - 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
