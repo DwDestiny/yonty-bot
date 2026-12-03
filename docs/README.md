@@ -11,7 +11,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [quickstart.md](quickstart.md) | 从零搭起一个实例，跑通第一条消息 |
-| [setup.md](setup.md) | 安装：跑在服务器还是本机、飞书应用、后台配置 |
+| [setup.md](setup.md) | 安装：跑在服务器还是本机、飞书应用、后台配置、系统依赖 |
 | [guide.md](guide.md) | 搭建指南，给帮你安装的智能体看，含各版本升级说明 |
 
 ## 场景
@@ -37,7 +37,7 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [config.md](config.md) | `config.json` 的全部字段 |
+| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json` |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：两台机器分着跑全量测试、页面检查、外部合并请求怎么验 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |

@@ -70,7 +70,7 @@ lark-cli event consume im.message.receive_v1 --as bot --max-events 1 --timeout 6
 | `git` | 任务的工作树、分支和合并 | `apt install git` | 都要 |
 | `bwrap` | 定时任务的读取范围、探针、别的智能体（ZCode）都在沙箱里跑 | `apt install bubblewrap` | Linux |
 | `systemd-run` | 后台任务单元 | 系统自带的 systemd，用户服务要能用 | Linux |
-| `claude` | Claude Code 命令行 | 见 [quickstart.md](quickstart.md) 和 [troubleshooting.md](troubleshooting.md) 第 1 节 | 都要 |
+| `claude` | Claude Code 命令行 | `npm install -g @anthropic-ai/claude-code`，装好后登录（见 [troubleshooting.md](troubleshooting.md) 第 1 节） | 都要 |
 | `lark-cli` | 飞书收发消息 | `npm install -g @larksuite/cli`，再按本页第 2 节登录 | 开了飞书时 |
 
 在 Ubuntu 上一次装齐系统包：
