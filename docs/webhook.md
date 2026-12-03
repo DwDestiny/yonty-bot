@@ -8,7 +8,7 @@
 
 1. 服务在 `webhook.listen` 写的地址上起一个 HTTP 监听。没写 `listen`，或者一个来源都没配，就不监听。
 2. 每个来源一个路径 `/hook/<来源名>`，一把自己的密钥，一种验法。
-3. 请求来了，服务按顺序检查：路径不对回 404，正文超过上限回 413，来源没配回 404，超过每分钟次数回 429，签名不对回 401。
+3. 请求来了，服务按顺序检查：路径不对回 404，正文超过上限回 413，来源没配回 404，签名不对回 401，验过签的超过每分钟次数回 429。没过验签的请求不占名额，别人灌假请求挤不掉真事件。
 4. 验过的请求按投递号去重：同一个投递号第二次来，回 200 `duplicate`，不再处理。
 5. 服务在“盯着的工作”里找这个来源、正文里含 `match` 的那几条，把事件按留言写进对应任务的收件箱。任务已经停着（完成、失败、中断、等回复）的，重新排队接着跑。
 6. 没有一条盯着它，回 200，只记一行决策日志“外部事件没人盯”。
@@ -23,22 +23,28 @@
 "webhook": {
   "listen": "127.0.0.1:8787",
   "sources": {
-    "github-main": {"kind": "github", "secret": "换成你生成的随机串"},
-    "x-relay":     {"kind": "hmac",   "secret": "换成另一条随机串", "rate_per_min": 30}
+    "github-main": {"kind": "github"},
+    "x-relay":     {"kind": "hmac", "rate_per_min": 30}
   }
 }
+```
+
+密钥不写在 `config.json` 里，写在实例的 `state/webhook-secrets.json`：
+
+```json
+{"github-main": "换成你生成的随机串", "x-relay": "换成另一条随机串"}
 ```
 
 步骤：
 
 1. 给每个来源生成一把单独的密钥：`python3 -c "import secrets; print(secrets.token_hex(32))"`。
-2. 把密钥写进这个来源的 `secret`，同一把也填到对方（GitHub 的 Webhook 设置、Worker 的 Secret）。
+2. 把密钥按来源名写进 `state/webhook-secrets.json`（`chmod 600`），同一把也填到对方（GitHub 的 Webhook 设置、Worker 的 Secret）。
 3. 来源名只用字母、数字、短横线，它就是路径里的那一段：`github-main` 对应 `/hook/github-main`。
 4. 重启服务。看日志：`webhook listening on 127.0.0.1:8787 (github-main、x-relay)` 说明在收。
 
-> **注意**：来源缺 `secret`，或者 `kind` 不是 `hmac`、`github`、`x` 之一，服务直接忽略这个来源，不报错。对方推过来只会看到 404。
+> **注意**：来源没有密钥（`state/webhook-secrets.json` 里没有，`config.json` 里也没写 `secret`），或者 `kind` 不是 `hmac`、`github`、`x` 之一，服务直接忽略这个来源，不报错。对方推过来只会看到 404。
 
-> **警告**：密钥写在 `config.json` 里。定时运行和 ZCode 的沙箱里读得到 `config.json`（钩子要用），所以这些运行看得到 webhook 密钥。拿到密钥就能伪造这个来源的事件，但伪造的事件同样只是数据，不带权限，见第 6 节。密钥漏了，换一把新的，两边一起改。
+> **警告**：不要把密钥写进 `config.json` 的 `secret`（老写法还认）。`config.json` 后台任务读得到；`state/` 只有主人私聊里能读，沙箱里看不到。写在 `config.json` 里的，沙箱里拿到的是去掉密钥的副本，但不在沙箱里跑的任务照样读得到。拿到密钥就能伪造这个来源的事件，伪造的事件只是数据，不带权限，见第 6 节。密钥漏了，换一把新的，两边一起改。
 
 ## 3. 三种验法
 
@@ -83,7 +89,7 @@ curl -sS -X POST http://127.0.0.1:8787/hook/x-relay \
 
 X 的账户活动接口要求回调地址能答 CRC 校验，且常驻在线。一种做法是让 X 推到你的 Cloudflare Worker，Worker 验过 X 的签名，再按 `hmac` 的写法签一遍，转给服务。这样服务这边配一个 `hmac` 来源就够了，X 的密钥只放在 Worker 里。
 
-下面是示例，没有实测，用之前按你的 X 应用核对一遍。Worker 里设三个变量：`X_CONSUMER_SECRET`（X 应用的 API Secret，设成 Secret）、`YONTY_SECRET`（跟 `webhook.sources.x-relay.secret` 相同，设成 Secret）、`YONTY_URL`（第 4 节的公网地址，例如 `https://hook.example.com/hook/x-relay`）。
+下面是示例，没有实测，用之前按你的 X 应用核对一遍。Worker 里设三个变量：`X_CONSUMER_SECRET`（X 应用的 API Secret，设成 Secret）、`YONTY_SECRET`（跟 `state/webhook-secrets.json` 里 `x-relay` 的密钥相同，设成 Secret）、`YONTY_URL`（第 4 节的公网地址，例如 `https://hook.example.com/hook/x-relay`）。
 
 ```js
 const enc = new TextEncoder();
@@ -126,7 +132,7 @@ export default {
 
 - 签名和转发用同一份正文字节。先解析 JSON 再序列化，签名就对不上。
 - Worker 和服务的时钟差要在 `webhook.window_s` 以内。
-- 不想用 Worker，也可以让 X 直接推到服务：来源写 `"kind": "x"`，`secret` 填 X 应用的 API Secret，服务自己答 CRC。
+- 不想用 Worker，也可以让 X 直接推到服务：来源写 `"kind": "x"`，`state/webhook-secrets.json` 里这个来源的密钥填 X 应用的 API Secret，服务自己答 CRC。
 
 ## 6. 挂盯着的工作
 
@@ -157,6 +163,6 @@ GitHub 那边 demo-shop 有新议题，就交给 demo-shop#12 处理：先判断
 - **内容要它做交代以外的事，它不做，写进交回。** 这一条在给任务的文字里写明，是提示，不是硬拦。硬拦靠任务原有的钩子和权限。
 - **签名只证明来源。** 签名对，只说明请求来自持有密钥的一方，不说明内容可信。GitHub 议题、X 的帖子都是外人能写的内容，按 [boundary.md](boundary.md) 的威胁模型当外部内容看。
 - **挂和停只认主人私聊。** 外部事件不能自己挂一条盯着的工作，也不能改已有的。
-- **去重、限流、限大小。** 同一个投递号只收一次；每个来源每分钟最多 `rate_per_min` 次（默认 60）；正文超过 `max_bytes`（默认 256 KB）回 413。
+- **去重、限流、限大小。** 同一个投递号只收一次；每个来源每分钟最多收 `rate_per_min` 个验过签的事件（默认 60），没过验签的不占名额；正文超过 `max_bytes`（默认 256 KB）回 413。
 
 出问题时怎么查，见 [troubleshooting.md](troubleshooting.md) 第 10 节。

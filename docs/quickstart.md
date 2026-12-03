@@ -28,7 +28,7 @@ node --version            # 三个 npm 包要求不同：lark-cli ≥16，wecom-
 claude --version          # Claude Code
 lark-cli --version        # 飞书命令行
 systemctl --user is-system-running   # Linux 上要有 systemd 用户服务
-bwrap --version           # 可选：带读范围的定时任务、ZCode 试点要
+bwrap --version           # Linux 必装（apt install bubblewrap）：缺了 /upgrade 不升
 gh --version              # 可选：GitHub 仓库建合并请求要
 ```
 

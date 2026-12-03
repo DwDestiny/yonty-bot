@@ -2449,18 +2449,20 @@ def deps_missing():
         with open(os.path.join(ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
     return upg.missing_deps(man, CFG)
-WH = wh.conf(CFG)
+WH = wh.conf(CFG, ROOT)
 WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 def hook_handle(name, method, headers, body, query):
     """外部推送（#90）：验签、去重、限流，交给盯着这个来源的工作。返回 (状态码, 正文)。正文不回外部内容、不回原因细节。"""
     src = WH["sources"].get(name)
     if not src: return 404, "not found"
-    if not WH_GATE.rate_ok(name, int(src.get("rate_per_min") or WH["rate_per_min"])): return 429, "slow down"
+    per = int(src.get("rate_per_min") or WH["rate_per_min"])
     r, x = wh.verify(src, method, headers, body, query, window=int(WH["window_s"]))
+    if r == "bad":   # 没过验签的不占正常事件的名额；拒收记录也限流，免得被灌满决策日志
+        if WH_GATE.rate_ok(name + ":bad", per): tasks.decide("外部事件拒收", why=f"{name}：{x}")
+        return 401, "rejected"
+    if not WH_GATE.rate_ok(name, per): return 429, "slow down"
     if r == "crc": return 200, x
-    if r == "bad":
-        tasks.decide("外部事件拒收", why=f"{name}：{x}"); return 401, "rejected"
     if not WH_GATE.first(f"{name}:{x['delivery']}"): return 200, "duplicate"
     text = body.decode("utf-8", errors="replace")
     hs = wh.hits(ROOT, name, text)

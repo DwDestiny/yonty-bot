@@ -57,6 +57,27 @@ class Box(unittest.TestCase):
 
 
 class OutboxTest(Box):
+    def test_persona_rules_readable_in_box(self):
+        """#103：项目有常驻提示词时，Claude 的守则文件在 state/prompts/ 下，箱里要读得到，不然定时运行起不来。"""
+        p = self.e.inst / 'prompts' / '项目' / 'proj.md'; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('PERSONA-MARK\n')
+        rf = self.t.rules_for(self.run_.get('project') or '', self.run_.get('role') or '')
+        self.assertIn('/state/prompts/', rf)
+        r = self.box(f'cat {rf}')
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('PERSONA-MARK', r.stdout)
+        (self.e.inst / 'state' / 'prompts' / 'other.md').write_text('x'); (self.e.inst / 'state' / 'zz.json').write_text('{}')
+        self.assertNotEqual(self.box(f'cat {self.e.inst}/state/prompts/other.md').returncode, 0)   # 只放回这一份，state 别的照样看不到
+        self.assertNotEqual(self.box(f'cat {self.e.inst}/state/zz.json').returncode, 0)
+
+    def test_webhook_secret_not_in_box(self):
+        """箱里能连本机端口：外部事件的密钥不能让箱里读到，别的配置照常。"""
+        f = self.e.inst / 'config.json'; c = json.loads(f.read_text(encoding='utf-8'))
+        c['webhook'] = {'listen': '127.0.0.1:0', 'sources': {'fwd': {'kind': 'hmac', 'secret': 'TOP-SECRET-XYZ'}}}
+        f.write_text(json.dumps(c, ensure_ascii=False), encoding='utf-8')
+        r = self.box(f'cat {f}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('TOP-SECRET-XYZ', r.stdout); self.assertIn('"fwd"', r.stdout)
+        self.assertIn('TOP-SECRET-XYZ', f.read_text(encoding='utf-8'))   # 真文件不动
+
     def test_only_outbox_is_writable(self):
         i = self.e.inst
         r = self.box(f'find {i} -writable 2>/dev/null; echo ---; for f in devices/x.json decisions.jsonl actions.json deliveries/records.json; do '

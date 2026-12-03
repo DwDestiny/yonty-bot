@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 import time
 import unittest
 import urllib.request
@@ -55,6 +56,15 @@ class Verify(unittest.TestCase):
         self.assertEqual((r, info["event"]), ("ok", "tweet_create_events"))
         self.assertEqual(W.verify(src, "POST", {}, body, {})[0], "bad")
 
+    def test_secret_from_state_file(self):
+        """密钥放实例 state/webhook-secrets.json（别的会话读不到），优先于 config.json 里的。"""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "state"))
+            with open(os.path.join(d, "state", "webhook-secrets.json"), "w") as f: json.dump({"a": "from-file"}, f)
+            c = W.conf({"webhook": {"sources": {"a": {"kind": "hmac"}, "b": {"kind": "hmac", "secret": "inline"}, "c": {"kind": "hmac"}}}}, d)
+            self.assertEqual(c["sources"]["a"]["secret"], "from-file"); self.assertEqual(c["sources"]["b"]["secret"], "inline")
+            self.assertNotIn("c", c["sources"])   # 没有密钥的来源不开
+
     def test_gate(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
@@ -91,6 +101,13 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.post(b'{"x":1}', secret="wrong")[0], 401)
         self.assertEqual(self.b.hook_handle("nope", "POST", {}, b"", {})[0], 404)
         self.assertEqual(self.t.inbox_items(t["id"]), []); self.assertEqual(self.t.load(t["id"])["status"], "done")
+
+    def test_forged_flood_does_not_eat_real_quota(self):
+        """没过验签的请求不占名额：被人灌假请求时，真事件照样收。"""
+        self.b.WH["sources"]["fwd"]["rate_per_min"] = 3
+        for i in range(10): self.assertEqual(self.post(b'{"x":1}', secret="wrong", did=f"f{i}")[0], 401)
+        self.assertEqual(self.post(b'{"x":1}', did="real")[0], 200)
+        self.assertEqual([self.post(b'{"x":1}', did=f"r{i}")[0] for i in range(3)], [200, 200, 429])   # 真事件照样限流
 
     def test_watch_on_cancelled_task_stops(self):
         t = self.e.task(owner=True, status="done")

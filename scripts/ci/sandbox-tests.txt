@@ -1,5 +1,5 @@
 # 要起沙箱的测试，一行一个完整编号，在 GitHub 自带的机器上跑；不在这里的归专用机。说明见 docs/ci.md。
-# 条数：70
+# 条数：72
 test_accept_flow.ScheduleTest.test_due_schedule_runs_as_scoped_ordinary_task
 test_agents.AgentTest.test_failed_verify_hands_over_with_summary
 test_agents.AgentTest.test_first_result_kept
@@ -27,6 +27,8 @@ test_review_round2_git.CloneTest.test_planted_config_never_runs_outside_box
 test_review_round2_git.CloneTest.test_role_check_still_sees_changes
 test_review_round2_git.CloneTest.test_symlinked_objects_and_ref_to_other_repo
 test_review_round3_box.OutboxTest.test_act_scope_checked_outside
+test_review_round3_box.OutboxTest.test_persona_rules_readable_in_box
+test_review_round3_box.OutboxTest.test_webhook_secret_not_in_box
 test_review_round3_box.OutboxTest.test_act_success_only_when_recorded
 test_review_round3_box.OutboxTest.test_box_cannot_hold_service_locks
 test_review_round3_box.OutboxTest.test_device_lease_through_outbox

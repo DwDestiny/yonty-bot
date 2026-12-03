@@ -24,9 +24,23 @@ KINDS = ("hmac", "github", "x")
 SEEN_MAX = 2000
 
 
-def conf(cfg):
+SECRETS = os.path.join("state", "webhook-secrets.json")   # {来源名: 密钥}：state/ 只有主人私聊里能读，沙箱里看不到
+
+
+def conf(cfg, root=""):
+    """来源的密钥先认实例 state/webhook-secrets.json，再认 config.json 里的 secret（config.json 别的会话读得到，不推荐）。"""
     c = dict(DEFAULTS, **((cfg or {}).get("webhook") or {}))
-    c["sources"] = {k: v for k, v in (c.get("sources") or {}).items() if isinstance(v, dict) and v.get("secret") and v.get("kind", "hmac") in KINDS}
+    sec = {}
+    if root:
+        try:
+            with open(os.path.join(root, SECRETS), encoding="utf-8") as f: sec = json.load(f)
+        except (OSError, ValueError): sec = {}
+    srcs = {}
+    for k, v in (c.get("sources") or {}).items():
+        if not isinstance(v, dict) or v.get("kind", "hmac") not in KINDS: continue
+        s = sec.get(k) if isinstance(sec, dict) and isinstance(sec.get(k), str) else v.get("secret")
+        if s: srcs[k] = {**v, "secret": s}
+    c["sources"] = srcs
     return c
 
 

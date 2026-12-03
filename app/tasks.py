@@ -1519,6 +1519,19 @@ def _inst_files():
     ps = [os.path.join(ROOT, n) for n in sorted(os.listdir(ROOT)) if n.endswith(".py")] + [os.path.join(ROOT, n) for n in INST_KEEP] + [RULES]
     return [p for p in ps if os.path.exists(p)]
 
+def box_config(t):
+    """给沙箱看的 config.json：去掉 webhook 各来源的 secret。没有密钥要去的返回 ""（放回原文件）。"""
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f: c = json.load(f)
+    except (OSError, ValueError): return ""
+    srcs = (c.get("webhook") or {}).get("sources") or {}
+    if not any(isinstance(s, dict) and "secret" in s for s in srcs.values()): return ""
+    for s in srcs.values():
+        if isinstance(s, dict): s.pop("secret", None)
+    p = os.path.join(tdir(t["id"]), "config.box.json")
+    fsio.write(p, json.dumps(c, ensure_ascii=False, indent=1))
+    return p
+
 def box_files(t, no_claude=False):
     """沙箱里可写的本任务文件：发件箱；~/.claude.json 的副本（Claude 会写它，写进副本，不碰真的）。锁文件也先建好，箱里要盖掉。"""
     d = tdir(t["id"])
@@ -1567,6 +1580,8 @@ def _sandbox(t):
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if _rp(ROOT) != repo else os.path.join(repo, ".git"), ) if _under(p, [_rp(ROOT)]) and os.path.exists(p)]
     a += ["--tmpfs", ROOT] + sum((["--ro-bind", p, p] for p in _inst_files() + inside), [])
+    red = box_config(t)
+    if red: a += ["--ro-bind", red, CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
     st = os.path.join(ROOT, "state")
     fs = box_files(t, ag.boxed)
@@ -1577,6 +1592,8 @@ def _sandbox(t):
         w = _rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
     if ag.boxed: return a + ag.binds(_me(), t) + ["--remount-ro", st, "--remount-ro", ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
+    rf = rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
+    if rf != RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = transcript_dir(wt); os.makedirs(own, exist_ok=True)
     prior = [transcript_dir(x["worktree"]) for x in all_tasks()
              if x["id"] != t["id"] and x.get("schedule") == t.get("schedule") and x.get("worktree")]

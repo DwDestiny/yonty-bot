@@ -108,13 +108,13 @@
 | `webhook.listen` | 空 | 监听地址，写 `127.0.0.1:8787` 这样的“主机:端口”。只写 `:8787` 也只听本机。公网地址由主人用反向代理或隧道转进来，不要直接开在公网上 |
 | `webhook.sources` | `{}` | 来源表：`{"来源名": {"kind": …, "secret": …}}`。来源名是路径 `/hook/<来源名>` 的最后一段 |
 | `webhook.sources.<名>.kind` | `hmac` | 验法：`hmac`（服务自己的写法，给转发器用）、`github`、`x`。写了别的值，这个来源被忽略 |
-| `webhook.sources.<名>.secret` | 必填 | 这个来源的密钥。没写，这个来源被忽略。每个来源一把，不要共用 |
+| `webhook.sources.<名>.secret` | 空 | 老写法，不推荐：`config.json` 后台任务读得到。密钥写在实例的 `state/webhook-secrets.json`（`{"来源名": "密钥"}`），两处都有时用 state 里的。没有密钥的来源被忽略。每个来源一把，不要共用 |
 | `webhook.sources.<名>.rate_per_min` | 同 `webhook.rate_per_min` | 这个来源每分钟最多收几次，超了回 429 |
 | `webhook.rate_per_min` | `60` | 各来源的默认限流 |
 | `webhook.window_s` | `300` | `hmac` 验法的时间窗：时间戳和服务器时间差超过这么多秒就拒收 |
 | `webhook.max_bytes` | `262144` | 正文上限（256 KB），超了回 413 |
 
-> **警告**：`secret` 是密钥。定时运行和 ZCode 的沙箱读得到 `config.json`，所以也读得到它，见 [webhook.md](webhook.md) 第 2 节。
+> **警告**：密钥写在 `state/webhook-secrets.json`，不要写进 `config.json`，见 [webhook.md](webhook.md) 第 2 节。
 
 ## retro.causes
 
@@ -144,7 +144,7 @@
 - 主控（跟你对话的那个会话）不带常驻提示词。
 - 智能体改不了这些文件（在权限拒绝表里）。你可以直接改文件，也可以在私聊里让主控改，见 [usage.md](usage.md) 第 15 节。
 - 改了以后，新开的会话才带上。已经开着的会话照旧，要生效就开新会话，或等任务换新会话。
-- 定时运行在沙箱里跑，沙箱只放回 `state/` 下本任务的目录，看不到拼好的 `state/prompts/`。3.30.0 没有专门处理这种情况，项目有常驻提示词时，先看一次这个项目的定时运行能不能正常开工。
+- 定时运行在沙箱里跑，`state/` 整个盖掉，只单独放回它要用的那一份拼好的文件，只读。
 
 ## state/runtime.json：主控、项目经理用的模型
 
