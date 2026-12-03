@@ -1204,6 +1204,7 @@ def with_retry(ev, key, result, redo, pm=None, follow=True):
         errs, ev["handed_before"] = [], frozenset(ev["handed"])
         if pm: result, e = pm_notes(pm, key, result, vouch=is_owner(ev) and ev.get("chat_type") == "p2p"); errs.extend(e)
         result = run_marks(ev, result, (("转交", lambda r: handover(ev, r, errs)), ("派活", lambda r: task_directive(ev, r, errs, notes))))
+        if follow: result = ctl_turn(ev, result, errs)   # #88：管任务的命令也在这里办，没办成的跟转交、派活一样退回重写
         if follow: errs.extend(unmarked_release(ev, result))
         if pm: errs.extend(release_by_delivery(result, pm, follow and is_owner(ev)))
         if not errs: break
@@ -1847,12 +1848,21 @@ def task_follow(ev, t, text, idem=None):
     tasks.update(tid, status="approved")   # 等回复、完成、失败、中断：排队接着跑同一个会话和工作树
     return f"收到，{n} 接着干。"
 
+def ctl_turn(ev, result, errs):
+    """聊天这一轮交的管任务命令（task、drop-plan）：当场办，没办成的放进 errs 退回重写。权限同 chat_followups。"""
+    name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
+    pool = [t for t in tasks.all_tasks() if can_see(t, ev) and can_steer(t, ev)]
+    k = ev["ctl_try"] = ev.get("ctl_try", -1) + 1   # 重写后再交的命令换一个幂等键，不被当成重送跳过
+    result, bad = apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), ev.get("pm") or "", told=bool(ev.get("pm")), own=is_owner(ev))
+    errs.extend(ctl_human(x) for x in bad)
+    return result
+
 def chat_followups(ev, result):
     """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。"""
     name = ev.get("sender_name") or sender_name(ev.get("sender_id", ""))
     pool, count = [t for t in tasks.all_tasks() if can_see(t, ev) and can_steer(t, ev)], {}
     result, bad = apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", ev.get("pm") or "", told=bool(ev.get("pm")), own=is_owner(ev))
-    if bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
+    if bad: result += "\n\n" + ctl_said(bad)
     def apply(s, body):
         t, cands = tasks.resolve(s, pool)
         if not t: return f"（{ambiguous(s, cands)}没转。）" if len(cands) > 1 else f"（{s} 不归这边管，没转。）"
@@ -2857,7 +2867,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
         ow = bool(t["requester"].get("owner"))
         result, bad = apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow, plan_pm=plan_pm)
         if plan_pm: ctl_bad(t, [x for x in bad if x.startswith("[撤方案]")])
-        if bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
+        if bad: result += "\n\n" + ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in split_taskcmds(result) if s] or directive1(result)[1]:
             tasks.decide("超跳不转", task=tasks.ref(t), why=f"这一轮是第 {hop} 跳，到了上限 {mx}，里面的任务指令和派活不转")
@@ -3300,6 +3310,17 @@ def ctl_drop(arg, why, who, pm, own, told, idem):
         except Exception: log.exception("plan drop not told")
     return "", say
 
+CTL_MOOT = ("没有在等处置的超时",)
+
+def ctl_human(x):
+    """管任务命令没办成的回执，换成人能看懂的一句（#88）：去掉 [处置] 这类内部写法和“没办”。"""
+    x = re.sub(r"^\[[^\]]+\]\s*", "", x.strip())
+    x = re.sub(r"，没(办|撤)$", "", x)
+    return x.replace("：", " ", 1) + "，这一步没做成"
+
+def ctl_said(bad):
+    return "\n".join(f"（{ctl_human(x)}。）" for x in bad)
+
 def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm=""):
     """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；pm：只能管这个项目；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
     if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
@@ -3323,6 +3344,8 @@ def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm="")
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         try: e = {"处置": ctl_dispose, "改验证": ctl_verify, "取消任务": ctl_cancel, "改依赖": ctl_deps, "挂起": ctl_hold}[what](t, arg, why, who, told)
         except Exception as x: log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
+        if e and any(e.startswith(q) for q in CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
+            tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
         if e: bad.append(f"[{what}] {tasks.ref(t)}：{e}，没办"); continue
         tasks.decide(what, task=tasks.ref(t), why=f"{who}：{arg} {why}".strip()[:300])
         if key: tasks.update(t["id"], _touch=False, ctl_seen=((tasks.load(t["id"]).get("ctl_seen") or []) + [key])[-40:])
@@ -3652,7 +3675,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", pl
     text, bad = apply_ctl(text, [] if cli else pool, who or f"主控（替{t['requester']['name']}）", idem or "", pm, told=bool(who), own=owner, plan_pm=plan_pm)
     if plan_pm: ctl_bad(t, [x for x in bad if x.startswith("[撤方案]")])   # 投递轮里项目经理的话没人看，没撤成的叫它一次
     if bad and pm: ctl_bad(t, bad)
-    elif bad: text += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
+    elif bad: text += "\n\n" + ctl_said(bad)
     count = {}
     def apply(s, body):
         x, cands = tasks.resolve(s, pool)
