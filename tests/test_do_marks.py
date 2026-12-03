@@ -123,8 +123,8 @@ class RealStreamTest(TT.Base):
         sc.write_text(SCRIPT)
         o = (self.b.stream_claude, self.b.base_cmd, self.b.prime)
         self.b.stream_claude = self.e.real_stream
-        self.b.base_cmd = lambda stream=False: [sys.executable, str(sc), str(log), str(self.e.inst / 'tasks.py'), mode]
-        self.b.prime = lambda sid: subprocess.CompletedProcess([], 0, '', '')
+        self.b.base_cmd = lambda stream=False, layer=None: [sys.executable, str(sc), str(log), str(self.e.inst / 'tasks.py'), mode]
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
         try: self.say('交给 proj 去做')
         finally: self.b.stream_claude, self.b.base_cmd, self.b.prime = o
         return [json.loads(l) for l in log.read_text().splitlines()]

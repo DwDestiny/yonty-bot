@@ -874,8 +874,8 @@ class TaskTest(unittest.TestCase):
     def test_stop_hook_answer_reaches_chat(self):
         fake = self.fake_stream(self.hook_turn('[不回]'))
         ob, op = self.b.base_cmd, self.b.prime
-        self.b.base_cmd = lambda stream=False: list(fake)
-        self.b.prime = lambda sid: subprocess.CompletedProcess([], 0, '', '')
+        self.b.base_cmd = lambda stream=False, layer=None: list(fake)
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
         self.sent.clear()
         try: self.b.handle(self.ev('那家公司的登记地址是哪', chat='oc_hook', chat_type='p2p'))
         finally: self.b.base_cmd, self.b.prime = ob, op
@@ -902,8 +902,8 @@ class TaskTest(unittest.TestCase):
         res = {'type': 'result', 'subtype': 'success', 'result': '先报一声', 'session_id': 'sid-keep', 'usage': {}}
         fake = self.fake_stream([bg, res])                                  # 发完这句进程就没了，没有第二个结果
         ob, op = self.b.base_cmd, self.b.prime
-        self.b.base_cmd = lambda stream=False: list(fake)
-        self.b.prime = lambda sid: subprocess.CompletedProcess([], 0, '', '')
+        self.b.base_cmd = lambda stream=False, layer=None: list(fake)
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
         got = []
         try:
             s = self.b.get_session('p2p:oc_keep')
