@@ -3,7 +3,7 @@
 
 Input:  tasks 模块（tk）、任务、提示；config.json 的 tasks.agents.<名字>
 Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Claude 的 stream-json 形状，env()、home()、binds() 给环境和沙箱用，usage() 查各家额度（统一形状）；
-        python3 agents.py agy-hook 是 agy 的钩子入口
+        python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
 import json, os, shutil, subprocess, sys
@@ -442,8 +442,462 @@ class AgyStream:
         except OSError: return []
 
 
-AGENTS = {a.name: a for a in (Claude, ZCode, Agy)}
-ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy"}
+# ---------- 共用：别家工具调用翻成 Claude 的，过实例的整套护栏 ----------
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _guard(tool, args, cwd, sid, env):
+    """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。"""
+    data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
+    r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=json.dumps(data), capture_output=True, text=True,
+                       timeout=55, cwd=cwd or None, env=dict(env))
+    if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
+    o = (json.loads(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
+    return True, "", o.get("updatedInput")
+
+
+def _abs(cwd, p): return os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(str(p))))
+
+
+def _under(p, d): return bool(d) and (p == d or p.startswith(d.rstrip(os.sep) + os.sep))
+
+
+def _hooked_ids(log, tag):
+    """钩子日志里 tag 开头的行：{调用号: 决定}。"""
+    try:
+        with open(log, encoding="utf-8") as f: return {l.split()[1]: l.split()[2] for l in f if l.startswith(tag + " ") and len(l.split()) >= 3}
+    except OSError: return {}
+
+
+# ---------- Pi（pi.dev，接便宜的第三方模型当力工） ----------
+# Pi 的内置工具 → Claude 的工具名；参数名 path → file_path。默认只给这四个（--tools），别的工具不在表里一律拦。
+PI_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit"}
+
+
+def pi_hook(stdin, env=None):
+    """Pi 的护栏扩展（hooks/pi_guard.mjs）每次工具调用跑这里：翻成 Claude 的调用交给实例护栏。返回 {"block", "reason", "input"}；出任何错都拦。"""
+    env = os.environ if env is None else env
+    no = lambda why: {"block": True, "reason": why}
+    try:
+        d = json.loads(stdin)
+        name, args, cid, cwd = d.get("tool") or "", dict(d.get("input") or {}), str(d.get("id") or "?"), d.get("cwd") or ""
+        dec = no("没跑完")
+        try:
+            tool = PI_TOOLS.get(name, "")
+            if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
+            if tool in (env.get("YB_PI_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            if tool == "Bash": cl = {"command": str(args.get("command") or "")}
+            else:
+                if not args.get("path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
+                fp = _abs(cwd, args["path"])
+                if tool != "Read" and any(_under(fp, os.path.realpath(x)) for x in (env.get("YB_PI_PROTECT") or "").split(":") if x):
+                    dec = no("Pi 自己的配置和会话目录不能改"); return dec
+                cl = {"file_path": fp}
+                if tool == "Write": cl["content"] = args.get("content") or ""
+                if tool == "Edit":
+                    eds = args.get("edits") if isinstance(args.get("edits"), list) else [args]
+                    cl.update(old_string="\n".join(str(e.get("oldText") or "") for e in eds if isinstance(e, dict)),
+                              new_string="\n".join(str(e.get("newText") or "") for e in eds if isinstance(e, dict)))
+            ok, why, upd = _guard(tool, cl, cwd, env.get("PI_SESSION_ID") or "", env)
+            if not ok: dec = no(why); return dec
+            if not upd: dec = {"block": False}; return dec
+            if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
+            dec = no("护栏改了参数，换不回 Pi 的写法"); return dec
+        finally:
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'}\n")   # 服务按调用号核对每一步都经过了这里
+    except Exception as e:
+        return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+
+
+class Pi:
+    """Pi 编程智能体（npm @earendil-works/pi-coding-agent，pi.dev），用主人配的第三方模型（OpenAI 兼容接口之类，按 token 付费）当力工。
+    Pi 没有权限确认，只能靠扩展拦（官方 docs/security.md：安全边界靠沙箱）。所以：
+    - 任务层整个 Pi 进程跑在服务的 bwrap 沙箱里（跟 ZCode 一样：独立 clone、看不到 Claude 的登录态和私密路径、服务替它推分支、失败换 Claude）。
+    - 每次工具调用由服务的扩展 hooks/pi_guard.mjs 交给实例护栏（tool_call 事件能拦，2026-12-04 实测：扩展抛错也按拦下）；
+      -ne 关掉别的扩展，--no-approve 不加载项目里的 .pi 配置，--no-mcp、-ns、-np 不加载 MCP、技能、模板，--tools 只给四个工具。
+    - 配置目录（--agent-dir，模型和提供方）每轮由服务重写，沙箱里只读；会话在任务自己的目录。按调用号核对每一步都经过了护栏，模型不对、超请求数就停。
+    配置：bin（pi 的 cli.js 或 .bin/pi）、model（provider/id）、providers（写进 models.json，key 用 "$变量名" 从 env 取）、env、env_file、repos、roles、max_min、max_requests。"""
+    name, label = "pi", "Pi"
+    boxed = True
+    fork = compact = budget = terminal = False
+
+    def __init__(self, conf=None): self.conf = conf or {}
+
+    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("pi") or "/nonexistent/pi"))
+
+    def node(self): return os.path.realpath(shutil.which("node") or "/nonexistent/node")
+
+    def argv0(self): return [self.node(), self.cli()] if self.cli().endswith((".js", ".mjs")) else [self.cli()]
+
+    def ready(self):
+        return bool(self.conf.get("model")) and bool(self.conf.get("providers")) and os.path.isfile(self.cli()) and \
+            (os.access(self.node(), os.X_OK) or not self.cli().endswith((".js", ".mjs"))) and bool(shutil.which("bwrap"))
+
+    def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
+
+    def home(self, tk, t): return os.path.join(tk.TASK_ROOT, "agents", str(t["id"]))
+
+    def hook_log(self, tk, t): return os.path.join(self.home(tk, t), "hooks.log")
+
+    def _agent_dir(self, tk, d, rules_file):
+        """Pi 的配置目录：models.json（主人配的提供方）、settings.json、守则。每轮重写。"""
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        tk.fsio.write(os.path.join(d, "models.json"), json.dumps({"providers": self.conf.get("providers") or {}}))
+        tk.fsio.write(os.path.join(d, "settings.json"), json.dumps({"defaultProjectTrust": "deny", "quietStartup": True}))
+        try:
+            with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
+        except OSError: rules = ""
+        tk.fsio.write(os.path.join(d, "rules.md"), rules)
+        return d
+
+    def reads(self):
+        """沙箱里只读放回的：pi 装在哪（整个 node_modules）、node 本身、配置里另写的。"""
+        out, c = [], self.cli()
+        while c != os.path.dirname(c) and os.path.basename(c) != "node_modules": c = os.path.dirname(c)
+        out.append(c if os.path.basename(c) == "node_modules" else os.path.dirname(self.cli()))
+        out.append(os.path.dirname(os.path.dirname(self.node())))
+        return out + [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
+
+    def binds(self, tk, t):
+        """会话目录可写；配置目录只读（Pi 改不了自己的模型和扩展）；共用的构建缓存可写。"""
+        h = self.home(tk, t); os.makedirs(os.path.join(h, "sessions"), mode=0o700, exist_ok=True); os.chmod(h, 0o700)
+        ad = self._agent_dir(tk, os.path.join(h, "agent"), tk.rules_for(t.get("project") or "", t.get("role") or ""))
+        if not os.path.exists(self.hook_log(tk, t)): tk.fsio.write(self.hook_log(tk, t), "")
+        a = ["--bind", h, h, "--ro-bind", ad, ad]
+        for p in self.conf.get("write") or []:
+            p = os.path.realpath(os.path.expanduser(p)); os.makedirs(p, exist_ok=True); a += ["--bind", p, p]
+        return a
+
+    def _env(self, hook_log, deny, protect):
+        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_PI_DENY": ",".join(deny), "YB_PI_PROTECT": ":".join(protect),
+             "YB_PY": sys.executable, "YB_AGENTS": os.path.abspath(__file__), "PI_OFFLINE": "1"}
+        ef = self.conf.get("env_file")
+        if ef:
+            try:
+                with open(os.path.expanduser(ef), encoding="utf-8") as f:
+                    for l in f:
+                        k, s, v = l.strip().partition("=")
+                        if s and k and not k.startswith("#"): e[k.replace("export ", "").strip()] = v.strip().strip('"').strip("'")
+            except OSError: pass
+        return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+
+    def env(self, tk, t):
+        g = lambda k, d: tk.git(t["repo"], "config", k).stdout.strip() or d
+        n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
+        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        h = self.home(tk, t)
+        return dict(self._env(self.hook_log(tk, t), deny, [os.path.join(h, "agent"), os.path.join(h, "sessions")]),
+                    GIT_AUTHOR_NAME=n, GIT_AUTHOR_EMAIL=m, GIT_COMMITTER_NAME=n, GIT_COMMITTER_EMAIL=m, HOME=h)
+
+    def _cmd(self, agent_dir, sessions, sid, model, effort):
+        cmd = self.argv0() + ["--mode", "json", "--agent-dir", agent_dir, "--session-dir", sessions, "--session-id", sid,
+                              "-ne", "-e", os.path.join(HERE, "hooks", "pi_guard.mjs"), "--no-approve", "--no-mcp", "-ns", "-np",
+                              "--tools", ",".join(PI_TOOLS), "--model", model, "--append-system-prompt", os.path.join(agent_dir, "rules.md")]
+        return cmd + (["--thinking", effort] if effort in ("low", "medium", "high", "xhigh", "max") else [])
+
+    def command(self, tk, t, prompt, resume, fork, box):
+        """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
+        if not box: raise RuntimeError(f"{self.label} 只在沙箱里跑，沙箱没搭成")
+        tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
+        h = self.home(tk, t)
+        return box + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or ""), prompt
+
+    def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
+        """主控、项目经理的一轮：不进沙箱（跟 agy 一样靠护栏），配置和会话放在钩子日志旁边（实例目录里，智能体改不了）。"""
+        import uuid
+        base = hook_log[:-4] + ".pi"
+        ad, ss = self._agent_dir(tk, os.path.join(base, "agent"), rules_file), os.path.join(base, "sessions")
+        os.makedirs(ss, mode=0o700, exist_ok=True); tk.fsio.write(hook_log, "")
+        return self._cmd(ad, ss, conv or str(uuid.uuid4()), model or self.conf["model"], effort), prompt, ""
+
+    def chat_env(self, model, hook_log): return self._env(hook_log, [], [hook_log[:-4] + ".pi"])
+
+    def chat_stream(self, model, hook_log, max_requests): return PiStream(model or self.conf["model"], hook_log, max_requests)
+
+    def stream(self, tk, t): return PiStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
+
+    def usage(self, tk): return _usage(self, note="Pi 用的是第三方模型，按 token 付费给提供方，没有额度窗口可查")
+
+
+class PiStream:
+    """pi --mode json 的事件 → Claude 的 stream-json 形状。trouble 非空就该停：模型不对、有一步工具没经过护栏、超了请求上限、模型报错。"""
+    quiet = True
+    def __init__(self, model, hook_log, max_requests):
+        self.model, self.hook_log, self.max = model, hook_log, max_requests
+        self.sid, self.last, self.trouble, self.requests = "", "", "", 0
+        self.usage = {"input": 0, "cached": 0, "output": 0}
+
+    def feed(self, o):
+        if not isinstance(o, dict): return []
+        typ, out = o.get("type"), []
+        if typ == "session":
+            self.sid = o.get("id") or self.sid
+            out.append({"type": "system", "subtype": "init", "session_id": self.sid})
+        elif typ == "message_end" and (o.get("message") or {}).get("role") == "assistant":
+            m = o["message"]
+            got = f"{m.get('provider')}/{m.get('model')}"
+            if self.model not in (got, m.get("model")): self.trouble = f"要的模型是 {self.model}，实际用了 {got}"
+            if m.get("stopReason") in ("error", "aborted"): self.trouble = self.trouble or f"Pi 报错：{str(m.get('errorMessage') or m.get('stopReason'))[:200]}"
+            self.requests += 1
+            if self.requests > self.max: self.trouble = f"模型请求超过 {self.max} 次"
+            u = m.get("usage") or {}
+            for k, n in (("input", "input"), ("cached", "cacheRead"), ("output", "output")): self.usage[k] += u.get(n) or 0
+            blocks = []
+            for b in m.get("content") or []:
+                if b.get("type") == "text" and (b.get("text") or "").strip(): blocks.append({"type": "text", "text": b["text"]})
+                elif b.get("type") == "toolCall":   # 翻成 Claude 的工具名：服务按 Bash 的 command 认办事命令
+                    a = b.get("arguments") or {}
+                    a = {("file_path" if k == "path" else k): v for k, v in a.items()} if isinstance(a, dict) else {}
+                    blocks.append({"type": "tool_use", "id": b.get("id"), "name": PI_TOOLS.get(b.get("name"), b.get("name")), "input": a})
+            txt = "".join(b["text"] for b in blocks if b["type"] == "text")
+            if txt: self.last = txt
+            out.append({"type": "assistant", "parent_tool_use_id": None,
+                        "message": {"content": blocks, "usage": {"input_tokens": u.get("input") or 0, "cache_read_input_tokens": u.get("cacheRead") or 0}}})
+        elif typ == "tool_execution_end":
+            cid = str(o.get("toolCallId"))
+            out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": cid}]}})
+            seen = _hooked_ids(self.hook_log, "PI")
+            if not o.get("isError") and seen.get(cid) != "ok":
+                self.trouble = f"护栏钩子没管到这一步（{o.get('toolName')}）" if seen else "护栏钩子一次都没触发"
+        elif typ == "agent_settled":
+            if o.get("aborted"): self.trouble = self.trouble or "Pi 中途停了"
+            elif not self.trouble:
+                out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
+                            "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests)})
+        return out
+
+
+# ---------- Devin（Cognition 的 Devin CLI，本机跑，走 ACP） ----------
+# Devin 钩子里的工具名 → Claude 的（参数名一样，只有 exec 是 Bash）。不在表里的一律拦，配置 tools 可以另外放行。
+DEVIN_TOOLS = {"exec": "Bash", "read": "Read", "edit": "Edit", "write": "Write"}
+DEVIN_IMPORTS = ("cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud")
+
+
+def devin_config(tk, d, model, rules_file):
+    """Devin 这一轮用的配置目录（XDG_CONFIG_HOME）：不导入别家工具的配置（主人的 ~/.claude、MCP、技能都不进来，2026-12-04 实测），
+    不开子智能体、不自动更新；每个工具调用先过服务的钩子；守则写成全局规则 AGENTS.md。返回 config.json 的路径。"""
+    c = os.path.join(d, "devin"); os.makedirs(c, mode=0o700, exist_ok=True)
+    hook = {"matcher": "", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} devin-hook", "timeout": 60}]}
+    cf = os.path.join(c, "config.json")
+    tk.fsio.write(cf, json.dumps({"agent": {"model": model}, "read_config_from": dict({k: False for k in DEVIN_IMPORTS}, agents_standard=True),
+                                  "subagents_enabled": False, "attribution": False, "auto_update": False, "notify": "never",
+                                  "hooks": {"PreToolUse": [hook]}}))
+    tk.fsio.write(os.path.join(c, "mcp_config.json"), json.dumps({"mcpServers": {}}))
+    try:
+        with open(rules_file, encoding="utf-8") as f: rules = f.read()
+    except OSError: rules = ""
+    tk.fsio.write(os.path.join(c, "AGENTS.md"), rules)
+    return cf
+
+
+def devin_hook(stdin, env=None):
+    """Devin 的 PreToolUse 钩子：翻成 Claude 的调用交给实例护栏。返回 (退出码, 标准输出)：2 是拦下（Devin 的钩子别的退出码、超时都是放行，所以出任何错都返回 2）。"""
+    env = os.environ if env is None else env
+    no = lambda why: (2, json.dumps({"decision": "block", "reason": why}, ensure_ascii=False))
+    try:
+        d = json.loads(stdin)
+        if d.get("hook_event_name") != "PreToolUse": return 0, ""
+        name, args, cid = d.get("tool_name") or "", dict(d.get("tool_input") or {}), str(d.get("tool_use_id") or "?")
+        cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
+        dec = no("没跑完")
+        try:
+            tool = DEVIN_TOOLS.get(name) or (name if name and name in (env.get("YB_DEVIN_TOOLS") or "").split(",") else "")
+            if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
+            if tool in (env.get("YB_DEVIN_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
+            if tool in ("Read", "Write", "Edit"):
+                if not args.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
+                fp = _abs(cwd, args["file_path"])
+                if any(_under(fp, o) for o in own): dec = no("Devin 自己的配置和登录目录不能碰"); return dec
+                args["file_path"] = fp
+            if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
+                dec = no("不能碰 Devin 的配置和登录凭据"); return dec
+            ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env)
+            if not ok: dec = no(why); return dec
+            if not upd: dec = (0, ""); return dec
+            if any(k not in args for k in upd): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
+            dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
+        finally:
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'}\n")
+    except Exception as e:
+        return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+
+
+def devin_acp(argv, stdin, stdout):
+    """服务和 devin acp 之间的小客户端（ACP 是双向的 JSON-RPC，服务读的是单向的流）：开会话或接着原来的会话、发提示、
+    权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。"""
+    import argparse, threading
+    a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--session", default="")
+    o = a.parse_args(argv)
+    prompt = stdin.read()
+    p = subprocess.Popen([o.bin, "--config", o.config, "acp", "--model", o.model], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=os.getcwd())
+    emit = lambda **k: (stdout.write(json.dumps(k, ensure_ascii=False) + "\n"), stdout.flush())
+    nid, lock = [0], threading.Lock()
+    def send(obj):
+        with lock: p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
+    replay = [True]
+    def call(method, params, on_update=None):
+        nid[0] += 1; i = nid[0]
+        send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
+        for line in p.stdout:
+            try: m = json.loads(line)
+            except ValueError: continue
+            if m.get("id") == i and "method" not in m: return m
+            if "method" in m and "id" in m:   # Devin 来问的
+                if m["method"] == "session/request_permission":
+                    opts = (m.get("params") or {}).get("options") or []
+                    pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
+                    send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
+                else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
+            elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
+        return {"error": {"message": "devin acp 没回话就退出了"}}
+    def update(u):
+        k = u.get("sessionUpdate")
+        if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text": emit(ev="text", text=u["content"].get("text") or "")
+        elif k == "tool_call":
+            emit(ev="tool", id=u.get("toolCallId"), name=((u.get("_meta") or {}).get("cognition.ai/inferenceToolName") or u.get("kind") or ""), input=u.get("rawInput") or {})
+        elif k == "tool_call_update" and u.get("status") in ("completed", "failed"): emit(ev="tool_done", id=u.get("toolCallId"), status=u["status"])
+    try:
+        r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
+        if "error" in r: return emit(ev="error", msg=f"初始化失败：{r['error'].get('message')}")
+        cwd = os.getcwd()
+        if o.session:
+            r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})   # 会话历史会重放一遍，不往外发
+            sid = o.session
+        else:
+            r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
+        if "error" in r or not sid: return emit(ev="error", msg=f"开会话失败：{(r.get('error') or {}).get('message') or r}"[:300])
+        opt = next((x for x in (r.get("result") or {}).get("configOptions") or [] if x.get("id") == "model"), {})
+        model = opt.get("currentValue") or ""
+        if o.session and model != o.model:   # 接着的会话按它存的模型开：换成要的
+            s = call("session/set_config_option", {"sessionId": sid, "configId": "model", "value": o.model})
+            if "error" not in s: model = o.model
+        emit(ev="init", sid=sid, model=model)
+        r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
+        if "error" in r: return emit(ev="error", msg=str(r["error"].get("message"))[:300])
+        res = r.get("result") or {}
+        emit(ev="result", stop=res.get("stopReason"), usage=res.get("usage") or {})
+    finally:
+        try: p.stdin.close()
+        except OSError: pass
+        try: p.terminate(); p.wait(10)
+        except Exception: p.kill()
+
+
+class Devin:
+    """Cognition 的 Devin CLI（devin acp，主人自己登录的 Devin 账号）。本机跑，不进 bwrap（要它自己的登录目录），跟 agy 一样靠钩子：
+    - 每轮服务写一份 Devin 配置（XDG_CONFIG_HOME 指过去，--config 指它）：不导入 Claude、Cursor 等别家配置和 MCP，不开子智能体，守则写成全局规则；
+      PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以钩子入口自己兜住一切错按拦下（exit 2），
+      并且按调用号核对每一个跑完的工具调用都经过了钩子，有一个没经过就停、换 Claude。2026-12-04 本机实测：exec、read、edit、write 都先过钩子，钩子拦下的不执行。
+    - 服务按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude）。
+    - 模型写 Devin 的模型 ID（devin models list），思考档写在模型名里；开会话后核对实际模型。云端会话（devin acp --cloud）这一版不接。
+    配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
+    name, label = "devin", "Devin"
+    boxed = True
+    fork = compact = budget = terminal = False
+
+    def __init__(self, conf=None): self.conf = conf or {}
+
+    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("devin") or "/nonexistent/devin"))
+
+    def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
+
+    def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
+
+    def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "devin-hooks.log")
+
+    def cfg_dir(self, tk, t): return os.path.join(tk.tdir(t["id"]), "devin-cfg")
+
+    def reads(self): return [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
+
+    def binds(self, tk, t):
+        a = []
+        for p in self.conf.get("write") or []:
+            p = os.path.realpath(os.path.expanduser(p)); os.makedirs(p, exist_ok=True); a += ["--bind", p, p]
+        return a
+
+    def _env(self, hook_log, cfg, deny):
+        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "XDG_CONFIG_HOME": cfg, "YB_DEVIN_DENY": ",".join(deny),
+             "YB_DEVIN_TOOLS": ",".join(self.conf.get("tools") or []), "DEVIN_PERMISSION_MODE": "accept-edits"}
+        return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+
+    def env(self, tk, t):
+        g = lambda k, d: tk.git(t["repo"], "config", k).stdout.strip() or d
+        n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
+        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        return dict(self._env(self.hook_log(tk, t), self.cfg_dir(tk, t), deny), GIT_AUTHOR_NAME=n, GIT_AUTHOR_EMAIL=m, GIT_COMMITTER_NAME=n, GIT_COMMITTER_EMAIL=m)
+
+    def _cmd(self, cfg, model, conv):
+        return [sys.executable, os.path.abspath(__file__), "devin-acp", "--bin", self.bin(), "--model", model, "--config", cfg] + (["--session", conv] if conv else [])
+
+    def command(self, tk, t, prompt, resume, fork, box):
+        """不套 bwrap（box 只给服务自己的验证和 git 用）。提示走标准输入。"""
+        tk.fsio.write(self.hook_log(tk, t), "")
+        cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for(t.get("project") or "", t.get("role") or ""))
+        return self._cmd(cf, self.model(t), t["session_id"] if resume else ""), prompt
+
+    def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
+        os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
+        cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
+        return self._cmd(cf, model or self.conf["model"], conv), prompt, ""
+
+    def chat_env(self, model, hook_log): return self._env(hook_log, hook_log[:-4] + ".devin", [])
+
+    def chat_stream(self, model, hook_log, max_requests): return DevinStream(model or self.conf["model"], hook_log, max_requests)
+
+    def stream(self, tk, t): return DevinStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
+
+    def usage(self, tk):
+        try: r = subprocess.run([self.bin(), "auth", "status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e: return _usage(self, note=f"devin auth status 没跑成（{type(e).__name__}）")
+        plan = next((l.split(":", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("Plan:")), "")
+        return _usage(self, note=(f"套餐 {plan}；" if plan else "") + "Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）")
+
+
+class DevinStream:
+    """devin-acp 小客户端出的事件 → Claude 的 stream-json 形状。trouble 非空就该停：模型不对、有一步工具没经过护栏、工具调用太多、Devin 报错。"""
+    quiet = False
+    def __init__(self, model, hook_log, max_requests):
+        self.model, self.hook_log, self.max = model, hook_log, max_requests
+        self.sid, self.buf, self.last, self.trouble, self.tools = "", "", "", "", 0
+
+    def _flush(self):
+        if not self.buf.strip(): self.buf = ""; return []
+        self.last, self.buf = self.buf, ""
+        return [{"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": self.last}]}}]
+
+    def feed(self, o):
+        if not isinstance(o, dict): return []
+        ev, out = o.get("ev"), []
+        if ev == "init":
+            self.sid = o.get("sid") or ""
+            if o.get("model") != self.model: self.trouble = f"要的模型是 {self.model}，实际用了 {o.get('model') or '认不出的模型'}"
+            out.append({"type": "system", "subtype": "init", "session_id": self.sid})
+        elif ev == "text": self.buf += o.get("text") or ""
+        elif ev == "tool":
+            out += self._flush(); self.tools += 1
+            if self.tools > self.max: self.trouble = f"工具调用超过 {self.max} 次"
+            out.append({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": o.get("id"), "name": DEVIN_TOOLS.get(o.get("name"), o.get("name")), "input": o.get("input") or {}}]}})
+        elif ev == "tool_done":
+            out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": o.get("id")}]}})
+            seen = _hooked_ids(self.hook_log, "DEVIN")
+            if o.get("status") == "completed" and seen.get(str(o.get("id"))) != "ok":
+                self.trouble = "护栏钩子没管到这一步" if seen else "护栏钩子一次都没触发"
+        elif ev == "error": self.trouble = f"Devin 报错：{o.get('msg')}"
+        elif ev == "result":
+            out += self._flush()
+            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests"): self.trouble = self.trouble or f"Devin 没正常结束（{o.get('stop')}）"
+            elif not self.trouble:
+                u = o.get("usage") or {}
+                au = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
+                out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
+                            "usage": {"iterations": [{"input_tokens": au["input"]}]}, "agent_usage": au})
+        return out
+
+
+AGENTS = {a.name: a for a in (Claude, ZCode, Agy, Pi, Devin)}
+ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy", "pi": "pi", "devin": "devin"}
 
 
 def get(tk, t):
@@ -526,3 +980,13 @@ def summary(tk, t, box, env):
 
 if __name__ == "__main__" and sys.argv[1:] == ["agy-hook"]:
     print(json.dumps(agy_hook(sys.stdin.read()), ensure_ascii=False))
+elif __name__ == "__main__" and sys.argv[1:] == ["pi-hook"]:
+    print(json.dumps(pi_hook(sys.stdin.read()), ensure_ascii=False))
+elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:
+    rc, o = 2, ""
+    try: rc, o = devin_hook(sys.stdin.read())
+    finally:
+        if o: print(o)
+        sys.stdout.flush(); os._exit(rc)
+elif __name__ == "__main__" and sys.argv[1:2] == ["devin-acp"]:
+    devin_acp(sys.argv[2:], sys.stdin, sys.stdout)

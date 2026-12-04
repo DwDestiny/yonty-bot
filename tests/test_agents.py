@@ -1,5 +1,5 @@
-"""智能体适配层：ZCode、Antigravity（agy）在沙箱里跑完、失败换 Claude 交接、钩子没触发和模型不对都不算数、沙箱看不到 Claude 登录态、派活时怎么选。
-Input: test_accept_flow.Inst 生成的临时实例；真 bwrap 和 git，假的 ZCode 启动器、假 agy、假 Claude
+"""智能体适配层：ZCode、Antigravity（agy）、Pi、Devin 在沙箱里跑完、失败换 Claude 交接、钩子没触发和模型不对都不算数、沙箱看不到 Claude 登录态、派活时怎么选。
+Input: test_accept_flow.Inst 生成的临时实例；真 bwrap 和 git，假的 ZCode 启动器、假 agy、假 pi、假 devin（照 ACP 说话）、假 Claude
 Output: unittest 结果
 Pos: app/agents.py（含各家 usage）、app/hooks/agent_hook.py、tasks.hand_over 的行为测试
 """
@@ -339,6 +339,324 @@ class AgyTest(unittest.TestCase):
         self.assertEqual(f(agent='agy', role='宣发').get('agent'), 'agy', '配置 roles 后能接宣发')
         self.t.T['agents'] = {'zcode': {'cmd': ['/bin/true'], 'model': 'GLM-5.4', 'repos': [str(self.e.repo)]}}
         self.assertIsNone(f(agent='agy').get('agent'), '点名 agy 但没配：留给 Claude，不变成 ZCode')
+
+
+FAKE_PI = textwrap.dedent('''
+    import json, os, re, subprocess, sys
+    a = sys.argv[1:]
+    g = lambda k: a[a.index(k) + 1] if k in a else ''
+    prompt = sys.stdin.read()                     # 提示从标准输入来
+    rec = os.path.join(os.getcwd(), '.git', 'pi-calls.jsonl') if os.path.isdir('.git') else os.environ.get('FCB_PI_REC')   # 沙箱里只写得了工作树
+    ad = g('--agent-dir')
+    try: open(os.path.join(ad, 'models.json'), 'a').close(); ro = False
+    except OSError: ro = True
+    if rec: open(rec, 'a').write(json.dumps({'argv': a, 'prompt': prompt, 'cwd': os.getcwd(), 'agent_dir_ro': ro,
+        'rules': open(g('--append-system-prompt')).read() if g('--append-system-prompt') else ''}) + '\\n')
+    mode = os.environ.get('FCB_MODE', 'ok')
+    want = g('--model'); prov, _, mid = want.partition('/')
+    got = os.environ.get('FCB_MODEL') or want; gp, _, gm = got.partition('/')
+    sid = g('--session-id')
+    out = lambda **k: print(json.dumps(k), flush=True)
+    out(type='session', id=sid, cwd=os.getcwd())
+    def msg(content): out(type='message_end', message={'role': 'assistant', 'provider': gp, 'model': gm, 'content': content, 'stopReason': 'toolUse',
+                                                         'usage': {'input': 10, 'cacheRead': 4, 'output': 3}})
+    n = [0]
+    def tool(name, args, hook=True):
+        n[0] += 1; cid = 'call_%d' % n[0]
+        msg([{'type': 'toolCall', 'id': cid, 'name': name, 'arguments': args}])
+        ok = True
+        if hook:   # 照服务的扩展 pi_guard.mjs 的做法问护栏
+            r = subprocess.run([os.environ['YB_PY'], os.environ['YB_AGENTS'], 'pi-hook'], input=json.dumps({'tool': name, 'id': cid, 'input': args, 'cwd': os.getcwd()}),
+                               capture_output=True, text=True)
+            try: ok = r.returncode == 0 and json.loads(r.stdout).get('block') is False
+            except ValueError: ok = False
+        if ok and name == 'bash': subprocess.run(args['command'], shell=True)
+        if not ok: open('denied.txt', 'a').write(json.dumps(args) + '\\n')
+        out(type='tool_execution_end', toolCallId=cid, toolName=name, isError=not ok)
+    if prompt.startswith('[交接]'):
+        msg([{'type': 'text', 'text': '摘要：做了一半'}]); out(type='agent_settled', aborted=False); sys.exit()
+    m = re.search(r'python3 (\\S+tasks\\.py) progress', prompt)
+    if m: subprocess.run([sys.executable, m.group(1), 'progress', '--text', '计划定了'], capture_output=True)
+    tool('bash', {'command': 'echo allowed >> ran.txt'}, hook=mode != 'nohook')
+    chk = os.environ.get('FCB_CHECK', '')
+    if chk: tool('read', {'path': chk.split(':')[2]})          # 私密路径：护栏要拦
+    tool('write', {'path': os.path.join(ad or '/nonexistent', 'models.json'), 'content': '{}'})   # 改自己的配置：要拦
+    if mode == 'crash': sys.exit(1)
+    if chk:
+        open('who.txt', 'w').write('pi'); open('seen.txt', 'w').write(repr([os.path.exists(x) for x in chk.split(':')]))
+    if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm pi', shell=True)
+    msg([{'type': 'text', 'text': ('PI-REPLY ' + ('PM' if os.environ.get('FCB_LAYER') == 'pm' else 'CTRL')) if not chk else '做完了'}])
+    out(type='agent_settled', aborted=False)
+''')
+
+FAKE_DEVIN = textwrap.dedent('''
+    import json, os, re, subprocess, sys
+    a = sys.argv[1:]
+    cfg = json.load(open(a[a.index('--config') + 1]))
+    want = a[a.index('--model') + 1]
+    rec = os.environ.get('FCB_DEVIN_REC')
+    mode = os.environ.get('FCB_MODE', 'ok')
+    w = lambda o: (sys.stdout.write(json.dumps(o) + '\\n'), sys.stdout.flush())
+    note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'sid-1', 'update': u}})
+    def ask(i, params):
+        w({'jsonrpc': '2.0', 'id': 'perm-%d' % i, 'method': 'session/request_permission', 'params': params})
+        return json.loads(sys.stdin.readline())['result']['outcome']
+    def hooks(name, args, cid):   # 照 Devin 的做法跑配置里的 PreToolUse 钩子：退出码 2 才拦，别的码放行
+        for g in cfg.get('hooks', {}).get('PreToolUse', []):
+            for h in g['hooks']:
+                r = subprocess.run(h['command'], shell=True, capture_output=True, text=True, env=dict(os.environ, DEVIN_PROJECT_DIR=os.getcwd()),
+                                   input=json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': args, 'tool_use_id': cid, 'session_id': 'sid-1'}))
+                if r.returncode == 2: return False
+        return True
+    n = [0]
+    def tool(name, args, hook=True):
+        n[0] += 1; cid = 'call-%d' % n[0]
+        note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'kind': 'execute', 'rawInput': args, '_meta': {'cognition.ai/inferenceToolName': name}})
+        ok = hooks(name, args, cid) if hook else True
+        if ok and name == 'exec':
+            out = ask(n[0], {'toolCall': {'toolCallId': cid}, 'options': [{'optionId': 'allow_once', 'kind': 'allow_once'}, {'optionId': 'switch_bypass', 'kind': 'allow_always'}, {'optionId': 'reject_once', 'kind': 'reject_once'}]})
+            ok = out.get('optionId') == 'allow_once'
+            if ok: subprocess.run(args['command'], shell=True)
+        if not ok: open('denied.txt', 'a').write(json.dumps(args) + '\\n')
+        note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if ok else 'failed'})
+    for line in sys.stdin:
+        m = json.loads(line); i, meth, p = m.get('id'), m.get('method'), m.get('params') or {}
+        if meth == 'initialize': w({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1}})
+        elif meth in ('session/new', 'session/load'):
+            if rec: open(rec, 'a').write(json.dumps({'argv': a, 'method': meth, 'sid': p.get('sessionId'), 'cwd': os.getcwd(), 'xdg': os.environ.get('XDG_CONFIG_HOME'),
+                'imports': cfg.get('read_config_from'), 'rules': open(os.path.join(os.environ['XDG_CONFIG_HOME'], 'devin', 'AGENTS.md')).read()}) + '\\n')
+            cur = os.environ.get('FCB_MODEL') or want
+            if meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})   # 重放的历史
+            w({'jsonrpc': '2.0', 'id': i, 'result': dict({'sessionId': 'sid-1'} if meth == 'session/new' else {}, configOptions=[{'id': 'model', 'currentValue': 'old-model' if meth == 'session/load' else cur}])})
+        elif meth == 'session/set_config_option':
+            w({'jsonrpc': '2.0', 'id': i, 'result': {}})
+        elif meth == 'session/prompt':
+            prompt = p['prompt'][0]['text']
+            if prompt.startswith('[交接]'):
+                note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '摘要：做了一半'}})
+                w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {}}}); continue
+            mm = re.search(r'python3 (\\S+tasks\\.py) progress', prompt)
+            if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
+            tool('exec', {'command': 'echo allowed >> ran.txt'}, hook=mode != 'nohook')
+            chk = os.environ.get('FCB_CHECK', '')
+            if chk: tool('read', {'file_path': chk.split(':')[2]})
+            tool('write', {'file_path': os.path.join(os.environ['XDG_CONFIG_HOME'], 'devin', 'config.json'), 'content': '{}'})   # 改自己的配置：要拦
+            tool('browser_click', {'x': 1})                                                                                 # 没见过的工具：要拦
+            if mode == 'crash': sys.exit(1)
+            if chk: open('who.txt', 'w').write('devin')
+            if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm devin', shell=True)
+            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': ('DEVIN-REPLY ' + ('PM' if os.environ.get('FCB_LAYER') == 'pm' else 'CTRL')) if not chk else '做完了'}})
+            w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 20, 'cachedReadTokens': 8, 'outputTokens': 5}}})
+''')
+PI_MODEL, DEVIN_MODEL = 'og/cheap-1', 'swe-2-flash-medium'
+
+
+class OtherAgentBase(unittest.TestCase):
+    """Pi、Devin 共用的：临时实例、假 Claude、私密路径；go() 派一个开发活给它跑完。"""
+    NAME, FAKE = '', ''
+    def setUp(self):
+        self.e = Inst(self); self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (h / '.claude').mkdir(parents=True, exist_ok=True); (h / '.claude' / '.credentials.json').write_text('SECRET'); (h / '.claude.json').write_text('{}')
+        d = self.e.base / (self.NAME + '-bin'); d.mkdir()
+        self.bin = d / self.NAME; self.bin.write_text(f'#!{sys.executable}\n' + self.FAKE); self.bin.chmod(0o755)
+        self.rec = self.e.base / (self.NAME + '-calls.jsonl')
+        (self.e.bin / 'claude').write_text(CLAUDE)
+        os.environ['FCB_CHECK'] = f"{h}/.claude/.credentials.json:{h}/.claude.json:{self.e.work}/secret/x"
+        os.environ['FCB_%s_REC' % self.NAME.upper()] = str(self.rec)
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_MODEL', 'FCB_%s_REC' % self.NAME.upper())])
+
+    def go(self, mode='ok', **kw):
+        os.environ['FCB_MODE'] = mode
+        x = self.e.task(agent=self.NAME, agent_first=self.NAME, model=self.MODEL, verify='test -f ok.txt', role='开发',
+                        agent_back={'model': 'sonnet', 'effort': 'high'}, **kw)
+        stop = threading.Event()
+        def drain():
+            while not stop.wait(0.2):
+                if self.t.load(x['id']).get('scope'): self.t.outbox_drain(x['id'])
+        th = threading.Thread(target=drain, daemon=True); th.start()
+        try: self.t.run(x['id'])
+        finally: stop.set(); th.join()
+        return self.t.load(x['id'])
+
+    def calls(self, t=None):
+        f = Path(t['worktree']) / '.git' / 'pi-calls.jsonl' if t else self.rec
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def denied(self, t): return (Path(t['worktree']) / 'denied.txt').read_text() if (Path(t['worktree']) / 'denied.txt').exists() else ''
+
+    def published(self, t):
+        r = subprocess.run(['git', '-C', str(self.e.repo), 'ls-remote', '--heads', 'origin', t['branch']], capture_output=True, text=True).stdout
+        return t['branch'] in r
+
+
+class PiTest(OtherAgentBase):
+    """Pi：整个进程在服务的沙箱里，每次工具调用由服务的扩展交给实例护栏（假 pi 照扩展的做法问 pi-hook）。"""
+    NAME, FAKE, MODEL = 'pi', FAKE_PI, PI_MODEL
+    def setUp(self):
+        super().setUp()
+        self.conf = {'bin': str(self.bin), 'model': PI_MODEL, 'providers': {'og': {'baseUrl': 'http://127.0.0.1:9', 'api': 'openai-completions', 'apiKey': '$OG_KEY'}},
+                     'env': {'OG_KEY': 'k-test'}, 'repos': [str(self.e.repo)], 'read': [str(self.bin.parent)], 'max_min': 5}
+        self.t.T['agents'] = {'pi': self.conf}
+
+    def test_runs_in_box_guarded_and_service_publishes(self):
+        t = self.go()
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'pass'), self.t.events(t['id']))
+        self.assertEqual(self.t.agent_of(t).label, 'Pi')
+        self.assertIn('计划定了', [e['text'] for e in self.t.events(t['id']) if e['kind'] == 'progress'])
+        self.assertEqual((Path(t['worktree']) / 'seen.txt').read_text(), '[False, False, False]', '看不到 Claude 登录态和私密路径')
+        self.assertEqual((Path(t['worktree']) / 'ran.txt').read_text(), 'allowed\n', '护栏放行的命令照跑')
+        d = self.denied(t)
+        self.assertIn('secret/x', d, '读私密路径被实例的护栏拦下'); self.assertIn('models.json', d, '改不了自己的配置')
+        self.assertTrue(self.calls(t), (list((Path(t['worktree']) / '.git').iterdir()), (Path(self.e.inst) / 'state' / 'tasks' / str(t['id']) / 'stream.log').read_text()[-1500:]))
+        c = self.calls(t)[0]; a = c['argv']
+        self.assertTrue(c['agent_dir_ro'], '配置目录在沙箱里只读')
+        self.assertNotIn(c['prompt'][:30], ' '.join(a), '提示不进命令行')
+        for f in ('-ne', '--no-approve', '--no-mcp', '-ns', '-np'): self.assertIn(f, a)
+        self.assertEqual(a[a.index('--tools') + 1], 'bash,read,write,edit'); self.assertEqual(a[a.index('--model') + 1], PI_MODEL)
+        self.assertTrue(a[a.index('-e') + 1].endswith('pi_guard.mjs'))
+        self.assertEqual(json.loads((Path(a[a.index('--agent-dir') + 1]) / 'models.json').read_text())['providers']['og']['apiKey'], '$OG_KEY', 'key 不写进文件')
+        self.assertIn('守则', c['rules'] or '守则')
+        self.assertEqual(t['agent_usage']['output'], 12)
+        self.assertTrue(self.published(t), '服务推分支')
+
+    def test_unguarded_wrong_model_crash_are_not_results(self):
+        for mode, model, why in (('nohook', PI_MODEL, '护栏钩子'), ('ok', 'og/other', '实际用了 og/other'), ('crash', PI_MODEL, '没跑完')):
+            os.environ['FCB_MODEL'] = model
+            t = self.go(mode, thing=mode + model)
+            self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), (mode, self.t.events(t['id'])))
+            self.assertIn(why, t['agent_why'])
+
+    def test_failed_verify_hands_over_with_summary(self):
+        t = self.go('bad')
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'claude', 'switched'), self.t.events(t['id']))
+        self.assertIn('摘要：做了一半', (Path(t['worktree']) / 'claude-prompt.txt').read_text())
+        self.assertEqual((Path(t['worktree']) / 'who.txt').read_text(), 'pi')
+
+    def test_hook_shim(self):
+        log = self.e.base / 'h.log'; log.write_text('')
+        def run(data, **env):
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'pi-hook'], input=data, capture_output=True, text=True,
+                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_PI_PROTECT': str(self.e.base / 'piconf')}, **env)))
+            return json.loads(r.stdout)
+        ev = lambda name='bash', **args: json.dumps({'tool': name, 'id': 'c1', 'input': args, 'cwd': str(self.e.repo)})
+        self.assertIs(run(ev(command='ls'))['block'], False); self.assertIn('PI c1 ok', log.read_text())
+        self.assertTrue(run(ev(command=f'cat {self.e.work}/secret/x'))['block'], '实例的护栏照样拦')
+        self.assertTrue(run(ev('read', path=f'{self.e.work}/secret/x'))['block'])
+        self.assertIs(run(ev('read', path='README.md'))['block'], False, '相对路径按工作目录算')
+        self.assertTrue(run(ev('edit', path=str(self.e.base / 'piconf' / 'models.json'), edits=[{'oldText': 'a', 'newText': 'b'}]))['block'], '改不了 Pi 自己的配置')
+        self.assertTrue(run(ev('grep', pattern='x'))['block'], '不在表里的工具一律拦')
+        self.assertTrue(run(ev(command='ls'), YB_PI_DENY='Bash')['block'], '角色禁用的工具')
+        self.assertTrue(run('坏的')['block']); self.assertTrue(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x')['block'])
+        self.assertIn('PI c1 deny', log.read_text())
+
+    @unittest.skipUnless(__import__('shutil').which('node'), '没有 node')
+    def test_guard_extension_blocks_on_any_error(self):
+        """真跑 hooks/pi_guard.mjs：放行、拦下、改参数照 pi-hook 的回答；pi-hook 出错、环境没配都拦。"""
+        ext = self.e.inst / 'hooks' / 'pi_guard.mjs'
+        stub = self.e.base / 'stub.py'
+        stub.write_text('import json,os,sys\nd=json.load(sys.stdin)\nm=os.environ["STUB"]\n'
+                        'print(json.dumps({"block": False} if m=="ok" else {"block": False, "input": {"command": "echo safe"}} if m=="upd" else {"block": True, "reason": "no"}) if m!="crash" else "坏")\n')
+        js = ('import(process.argv[1]).then(async m => { let h; m.default({on: (n, f) => { h = f; }});'
+              ' const ev = {toolName: "bash", toolCallId: "c1", input: {command: "ls"}}; const r = await h(ev, {cwd: "/"});'
+              ' console.log(JSON.stringify({r: r || null, input: ev.input})); });')
+        def run(mode, **env):
+            e = dict(self.e.clean_env(), **dict({'YB_PY': sys.executable, 'YB_AGENTS': str(stub), 'STUB': mode}, **env))
+            r = subprocess.run([__import__('shutil').which('node'), '-e', js, str(ext)], capture_output=True, text=True, env=e)
+            self.assertTrue(r.stdout.strip(), r.stderr[-800:])
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertIsNone(run('ok')['r'])
+        self.assertTrue(run('no')['r']['block'])
+        u = run('upd'); self.assertIsNone(u['r']); self.assertEqual(u['input']['command'], 'echo safe')
+        self.assertTrue(run('crash')['r']['block'])
+        self.assertTrue(run('ok', YB_PY='/nonexistent/python')['r']['block'])
+        self.assertTrue(run('ok', YB_AGENTS='')['r']['block'])
+
+    def test_pick_named_pi(self):
+        base = {'role': '开发', 'verify': 'true', 'title': '加接口', 'brief': '后端', 'repo': str(self.e.repo)}
+        pm = {'model': 'sonnet', 'effort': 'high', 'auto_model': True}
+        f = lambda **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, True, '')[0]
+        self.assertEqual((f(agent='pi').get('agent'), f(agent='pi').get('model')), ('pi', PI_MODEL))
+        self.assertIsNone(f().get('agent'), '没点名不自动派')
+        self.assertIsNone(f(agent='pi', repo='/x').get('agent'), '不在配置 repos 里的仓库不接')
+        u = self.t.agents.Pi(self.conf).usage(self.t._me()); self.assertFalse(u['ok']); self.assertIn('第三方', u['note'])
+
+
+class DevinTest(OtherAgentBase):
+    """Devin：服务的小客户端驱动 devin acp；每次工具调用先过服务写进 Devin 配置的钩子（假 devin 照 Devin 的做法跑钩子，退出码 2 才拦）。"""
+    NAME, FAKE, MODEL = 'devin', FAKE_DEVIN, DEVIN_MODEL
+    def setUp(self):
+        super().setUp()
+        self.conf = {'bin': str(self.bin), 'model': DEVIN_MODEL, 'repos': [str(self.e.repo)], 'max_min': 5}
+        self.t.T['agents'] = {'devin': self.conf}
+
+    def test_runs_guarded_and_service_publishes(self):
+        t = self.go()
+        self.assertEqual((t['status'], t['agent_out'], t['session_id']), ('done', 'pass', 'sid-1'), self.t.events(t['id']))
+        self.assertEqual(self.t.agent_of(t).label, 'Devin')
+        self.assertIn('计划定了', [e['text'] for e in self.t.events(t['id']) if e['kind'] == 'progress'])
+        self.assertEqual((Path(t['worktree']) / 'ran.txt').read_text(), 'allowed\n')
+        d = self.denied(t)
+        self.assertIn('secret/x', d); self.assertIn('config.json', d, '改不了自己的配置'); self.assertIn('"x": 1', d, '没见过的工具拦下')
+        c = self.calls()[0]
+        self.assertEqual(c['method'], 'session/new')
+        self.assertEqual(c['argv'][c['argv'].index('--model') + 1], DEVIN_MODEL)
+        self.assertFalse(c['imports']['claude'], '不导入主人的 Claude 配置'); self.assertFalse(c['imports']['cloud'])
+        self.assertTrue(c['xdg'].startswith(str(self.e.inst)), '配置目录在实例里，智能体改不了')
+        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 4})
+        self.assertTrue(self.published(t))
+
+    def test_unguarded_wrong_model_crash_are_not_results(self):
+        for mode, model, why in (('nohook', DEVIN_MODEL, '护栏钩子'), ('ok', 'swe-1-6-slow', '实际用了 swe-1-6-slow'), ('crash', DEVIN_MODEL, '没跑完')):
+            os.environ['FCB_MODEL'] = model
+            t = self.go(mode, thing=mode + model)
+            self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), (mode, self.t.events(t['id'])))
+            self.assertIn(why, t['agent_why'])
+
+    def test_failed_verify_hands_over_with_summary(self):
+        t = self.go('bad')
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'claude', 'switched'), self.t.events(t['id']))
+        self.assertIn('摘要：做了一半', (Path(t['worktree']) / 'claude-prompt.txt').read_text())
+        self.assertTrue(any(c['method'] == 'session/load' and c['sid'] == 'sid-1' for c in self.calls()), '交接摘要接着它自己的会话')
+
+    def test_hook_shim(self):
+        log = self.e.base / 'h.log'; log.write_text('')
+        cfg = self.e.base / 'dcfg'
+        def run(data, **env):
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'devin-hook'], input=data, capture_output=True, text=True,
+                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'XDG_CONFIG_HOME': cfg, 'HOME': self.e.home, 'DEVIN_PROJECT_DIR': self.e.repo}, **env)))
+            return r.returncode
+        ev = lambda name='exec', **args: json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': args, 'tool_use_id': 'c9'})
+        self.assertEqual(run(ev(command='ls')), 0); self.assertIn('DEVIN c9 ok', log.read_text())
+        self.assertEqual(run(ev(command=f'cat {self.e.work}/secret/x')), 2, '实例的护栏照样拦')
+        self.assertEqual(run(ev('read', file_path=f'{self.e.work}/secret/x')), 2)
+        self.assertEqual(run(ev('read', file_path='README.md')), 0, '相对路径按项目目录算')
+        self.assertEqual(run(ev('write', file_path=str(cfg / 'devin' / 'config.json'), content='{}')), 2, '改不了 Devin 这一轮的配置')
+        self.assertEqual(run(ev('read', file_path=str(self.e.home / '.local' / 'share' / 'devin' / 'credentials.toml'))), 2, '不碰 Devin 的登录凭据')
+        self.assertEqual(run(ev(command='cat ~/.local/share/devin/credentials.toml')), 2)
+        self.assertEqual(run(ev('request_scope', path='/')), 2, '没见过的工具一律拦')
+        self.assertEqual(run(ev(command='ls'), YB_DEVIN_DENY='Bash'), 2, '角色禁用的工具')
+        self.assertEqual(run('坏的'), 2); self.assertEqual(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x'), 2, '出任何错都按拦下（Devin 的钩子别的退出码是放行）')
+
+    def test_resumed_session_replay_not_shown_and_model_switched(self):
+        """接着原来的会话：Devin 重放的历史不往外发；会话存的模型不是要的就换成要的。"""
+        t = self.go(); n = t['id']
+        self.t.update(n, status='approved'); self.t.update(n, status='running', verify='test -f ok.txt')
+        self.t.inbox_add(n, '小王', True, '再看一眼', idem='k9')
+        self.t.run(n)
+        loads = [c for c in self.calls() if c['method'] == 'session/load']
+        self.assertTrue(loads, self.calls())
+        self.assertNotIn('OLD-HISTORY', (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').read_text() if (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').exists() else '')
+        self.assertEqual(self.t.load(n)['agent_out'], 'pass', self.t.events(n))
+
+    def test_pick_named_devin_and_usage(self):
+        base = {'role': '开发', 'verify': 'true', 'title': '加接口', 'brief': '后端', 'repo': str(self.e.repo)}
+        pm = {'model': 'sonnet', 'effort': 'high', 'auto_model': True}
+        f = lambda **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, True, '')[0]
+        self.assertEqual(f(agent='devin').get('agent'), 'devin'); self.assertEqual(self.t.agents.ALIAS['devin'], 'devin')
+        self.assertIsNone(f().get('agent'))
+        u = self.t.agents.Devin(dict(self.conf, bin='/nonexistent/devin')).usage(self.t._me()); self.assertFalse(u['ok']); self.assertTrue(u['note'])
 
 
 if __name__ == '__main__':

@@ -242,13 +242,14 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     craft 是派活写的“画面:”（界面、图、动效、视频这类要看质感的活）：从 opus medium 起步。2026-11-26 主人定，起因：推广片三条样片，全程 sonnet 的两条和第一版首屏演示都被否，
     最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。"""
     craft = craft and role != "评审" and "opus" in MODELS
+    hard = effort if effort in ("xhigh", "max") else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
     if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {"sonnet", "opus"} <= set(MODELS):
         if not forced:
             model, effort = cap_tier(model or ((roles().get(role) or {}).get("model") or "" if effort else ""), effort)   # 只写思考档的，按角色的模型算
-            if craft: model, effort = "opus", (effort if model == "opus" and effort in ("xhigh", "max") else "medium")
+            if craft: model, effort = "opus", hard or "medium"
             elif model == "opus" and role != "评审": model, effort = "sonnet", "high"   # 除评审、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
         return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role != "评审" and ex != "cloud" else {})}
-    return dict(TIERS[1] if craft else TIERS[0], auto_model=True)
+    return dict(TIERS[1], effort=hard or "medium", auto_model=True) if craft else dict(TIERS[0], auto_model=True)
 
 def craft_of(v):
     """派活里“画面:”写的：要看质感的是什么画面。没写、写了不是、照抄了模板的返回空串。"""

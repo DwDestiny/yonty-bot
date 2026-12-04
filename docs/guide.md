@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 3.32.0 · 2026-12-04 · 维护：Yonty Bot contributors
+> 3.33.0 · 2026-12-04 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -161,6 +161,7 @@
 
 ## 变更记录
 
+- 3.33.0（2026-12-04）按 CHANGELOG 3.33.0（#113）。实现位置：`agents.Pi`、`agents.Devin` 和各自的 Stream；共用 `agents._guard` 把一次工具调用翻成 Claude 的形状交给 `hooks/agent_hook.py`。Pi 的护栏在扩展 `hooks/pi_guard.mjs`（`tool_call` 事件，拦下返回 `{block: true}`），它调 `agents.py pi-hook`；Devin 的护栏是服务写进 Devin 配置的 PreToolUse 钩子 `agents.py devin-hook`，服务和 `devin acp` 之间的小客户端是 `agents.py devin-acp`（会话重放的历史不往外发；接着的会话按存的模型开，用 `session/set_config_option` 换成要的）。两家都按调用号在钩子日志里记 `PI`/`DEVIN <调用号> ok|deny`，Stream 核对跑完的调用都有 ok。坑：Devin 的钩子出错和超时是放行，入口必须自己兜住按 2 退出；Devin 默认会导入 `~/.claude` 的规则和 MCP，`read_config_from` 要全关；Pi 的 `--session-id` 对新 ID 直接新开（stderr 打一行提示）。#113：`pick_model` 画面活写明 xhigh、max 的照写的，没写或更低的从 opus medium 起步。
 - 3.32.0（2026-12-04）按 CHANGELOG 3.32.0（#109 #110）。实现位置：让路在 `bridge_turns.stream_claude`（`run_claude_once` 经环境变量 `FCB_YIELD` 传会话键，`stream_claude` 取走不传给子进程；只在出过结果、还有后台任务、一秒没有新输出时问 `someone_waiting`，它看整个队列里有没有 `pend_id` 认得的人发消息），停掉的说明记在会话的 `bg_cut`，下一轮拼 `CUT_NOTE`；杀进程树 `bridge.kill_tree`（按 /proc 先记下整棵树，`cancel_turn` 也用它）；逼出来的话认 `empty_push`，收件格已经 quiet 时把结果清空；超跳在 `delivery.submit` 一律进“记录”并在回执里交代，`follow_marks` 看回执补一句给人看的话。坑：Claude Code 2.1.334 的后台 Bash 是 setsid 起的，`killpg` 杀不到。
 - 3.31.0（2026-12-03）主控、项目经理能换成 agy，加 #105 #106 #107，拆模块（#86）、测试按功能重组（#87），按 CHANGELOG 3.31.0。实现位置：对话轮接口 `agents.Agy.chat`、`chat_env`、`chat_stream`，工作区 `_write_ws`、`_foreign`；`bridge_turns.run_agent_once` 跟 Claude 共用 `stream_claude`（`feed` 翻事件、`AgentTrouble` 停）；分支 `tasks.start_ref`、`make_worktree`；改动 `tasks_team.changes`、`change_diff`；拆分后的模块经 `br.`/`tk.` 现取全局名字，`bridge._bind`、`tasks._bind` 绑回；测试共用的基类在 `tests/bases.py`。
 - 3.30.0（2026-12-03）一个版本修完当时所有开着的 issue，按 CHANGELOG 3.30.0。实现位置：链条源头 `bridge.chain_src`、`follow_src`，临时小活 `team.follow_gate`；轮次隔离 `tasks.FENCE`、`StaleTurn`、`CLOUD_MARK`；外部事件 `app/webhook.py`、`bridge.hook_handle`、`watch_fire`；常驻提示词 `tasks.rules_for`（沙箱里单独放回拼好的那份）；换模型 `tasks.runtime`、`retier`、`bridge.model_command`；依赖清单 `app/deps.json`、`upgrade.missing_deps`；agy 适配器 `agents.Agy`（只用官方 `agy -p`）。
