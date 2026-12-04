@@ -516,7 +516,7 @@ def agent_events(p, st, raw):
     """读智能体的输出，翻成 Claude 的事件。适配层判出不对（st.trouble）就停掉进程，这一轮不算数。"""
     stopped = False
     for line in p.stdout:
-        if not (st.quiet and '"model.streaming"' in line): raw.write(line)   # 逐字的流不进日志
+        if not (st.quiet and getattr(st, "noise", '"model.streaming"') in line): raw.write(line)   # 逐字的流不进日志
         try: obj = json.loads(line)
         except Exception: continue
         for o in st.feed(obj):

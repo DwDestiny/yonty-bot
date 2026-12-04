@@ -57,15 +57,15 @@
         "max_min": 60
       },
       "pi": {
-        "bin": "~/.local/share/pi-agent/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-        "model": "og/deepseek/deepseek-v4.1-flash-ultrafast",
-        "env_file": "~/.config/opengateway.env",
+        "bin": "",
+        "model": "cheap/model-id",
+        "env_file": "",
         "providers": {
-          "og": {
-            "baseUrl": "https://apis.opengateway.ai/v1",
+          "cheap": {
+            "baseUrl": "https://api.example.com/v1",
             "api": "openai-completions",
-            "apiKey": "$OPENGATEWAY_API_KEY",
-            "models": [{"id": "deepseek/deepseek-v4.1-flash-ultrafast", "reasoning": true, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+            "apiKey": "$CHEAP_API_KEY",
+            "models": [{"id": "model-id", "reasoning": true, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
           }
         },
         "repos": [],

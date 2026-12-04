@@ -407,6 +407,7 @@ FAKE_DEVIN = textwrap.dedent('''
                 r = subprocess.run(h['command'], shell=True, capture_output=True, text=True, env=dict(os.environ, DEVIN_PROJECT_DIR=os.getcwd()),
                                    input=json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': args, 'tool_use_id': cid, 'session_id': 'sid-1'}))
                 if r.returncode == 2: return False
+                if r.stdout.strip(): args.update(json.loads(r.stdout).get('hookSpecificOutput', {}).get('updatedInput') or {})   # 照 Devin：updatedInput 并进参数
         return True
     n = [0]
     def tool(name, args, hook=True):
@@ -439,6 +440,7 @@ FAKE_DEVIN = textwrap.dedent('''
             if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
             tool('exec', {'command': 'echo allowed >> ran.txt'}, hook=mode != 'nohook')
             chk = os.environ.get('FCB_CHECK', '')
+            if chk: tool('exec', {'command': 'echo "[$XDG_CONFIG_HOME]" > .git/xdg.txt'})   # Devin 跑的命令看到的是主人原来的 XDG
             if chk: tool('read', {'file_path': chk.split(':')[2]})
             tool('write', {'file_path': os.path.join(os.environ['XDG_CONFIG_HOME'], 'devin', 'config.json'), 'content': '{}'})   # 改自己的配置：要拦
             tool('browser_click', {'x': 1})                                                                                 # 没见过的工具：要拦
@@ -511,7 +513,6 @@ class PiTest(OtherAgentBase):
         self.assertIn('secret/x', d, '读私密路径被实例的护栏拦下'); self.assertIn('models.json', d, '改不了自己的配置')
         self.assertTrue(self.calls(t), (list((Path(t['worktree']) / '.git').iterdir()), (Path(self.e.inst) / 'state' / 'tasks' / str(t['id']) / 'stream.log').read_text()[-1500:]))
         c = self.calls(t)[0]; a = c['argv']
-        self.assertTrue(c['agent_dir_ro'], '配置目录在沙箱里只读')
         self.assertNotIn(c['prompt'][:30], ' '.join(a), '提示不进命令行')
         for f in ('-ne', '--no-approve', '--no-mcp', '-ns', '-np'): self.assertIn(f, a)
         self.assertEqual(a[a.index('--tools') + 1], 'bash,read,write,edit'); self.assertEqual(a[a.index('--model') + 1], PI_MODEL)
@@ -519,6 +520,7 @@ class PiTest(OtherAgentBase):
         self.assertEqual(json.loads((Path(a[a.index('--agent-dir') + 1]) / 'models.json').read_text())['providers']['og']['apiKey'], '$OG_KEY', 'key 不写进文件')
         self.assertIn('守则', c['rules'] or '守则')
         self.assertEqual(t['agent_usage']['output'], 12)
+        self.assertNotEqual(self.t.run_env(t).get('HOME'), str(Path(self.t.TASK_ROOT) / 'agents' / str(t['id'])), 'HOME 只给 pi 进程，服务的 git 照常')
         self.assertTrue(self.published(t), '服务推分支')
 
     def test_unguarded_wrong_model_crash_are_not_results(self):
@@ -604,7 +606,9 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(c['argv'][c['argv'].index('--model') + 1], DEVIN_MODEL)
         self.assertFalse(c['imports']['claude'], '不导入主人的 Claude 配置'); self.assertFalse(c['imports']['cloud'])
         self.assertTrue(c['xdg'].startswith(str(self.e.inst)), '配置目录在实例里，智能体改不了')
-        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 4})
+        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 5})
+        self.assertEqual((Path(t['worktree']) / '.git' / 'xdg.txt').read_text().strip(), '[' + os.environ.get('XDG_CONFIG_HOME', '') + ']', '命令里换回主人原来的 XDG_CONFIG_HOME')
+        self.assertNotIn('XDG_CONFIG_HOME', self.t.run_env(t), '服务自己的 git、gh 不受 Devin 配置目录影响')
         self.assertTrue(self.published(t))
 
     def test_unguarded_wrong_model_crash_are_not_results(self):
@@ -635,7 +639,9 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(run(ev('write', file_path=str(cfg / 'devin' / 'config.json'), content='{}')), 2, '改不了 Devin 这一轮的配置')
         self.assertEqual(run(ev('read', file_path=str(self.e.home / '.local' / 'share' / 'devin' / 'credentials.toml'))), 2, '不碰 Devin 的登录凭据')
         self.assertEqual(run(ev(command='cat ~/.local/share/devin/credentials.toml')), 2)
-        self.assertEqual(run(ev('request_scope', path='/')), 2, '没见过的工具一律拦')
+        self.assertEqual(run(ev('request_scope', path=f'{self.e.work}/secret', scope='read')), 2, '申请工作区外的范围按读那个路径过护栏')
+        self.assertEqual(run(ev('request_scope', path=str(self.e.repo), scope='read')), 0)
+        self.assertEqual(run(ev('browser_click', x=1)), 2, '没见过的工具一律拦')
         self.assertEqual(run(ev(command='ls'), YB_DEVIN_DENY='Bash'), 2, '角色禁用的工具')
         self.assertEqual(run('坏的'), 2); self.assertEqual(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x'), 2, '出任何错都按拦下（Devin 的钩子别的退出码是放行）')
 
@@ -649,6 +655,27 @@ class DevinTest(OtherAgentBase):
         self.assertTrue(loads, self.calls())
         self.assertNotIn('OLD-HISTORY', (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').read_text() if (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').exists() else '')
         self.assertEqual(self.t.load(n)['agent_out'], 'pass', self.t.events(n))
+
+    def test_devin_dies_with_the_client(self):
+        """服务停这一轮（terminate 或 kill 小客户端）时 devin acp 跟着死，不留孤儿接着跑工具。"""
+        import signal, time
+        hang = self.e.base / 'hang'; hang.write_text(f'#!{sys.executable}\nimport os, sys, time\nopen(os.environ["PIDF"], "w").write(str(os.getpid()))\nsys.stdin.readline(); time.sleep(600)\n'); hang.chmod(0o755)
+        cfg = self.e.base / 'xc' / 'devin' / 'config.json'; cfg.parent.mkdir(parents=True); cfg.write_text('{}')
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            pidf = self.e.base / f'pid{sig}'
+            p = subprocess.Popen([sys.executable, str(self.e.inst / 'agents.py'), 'devin-acp', '--bin', str(hang), '--model', 'm', '--config', str(cfg), '--xdg', str(cfg.parent.parent)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, PIDF=str(pidf)))
+            p.stdin.write('hi'); p.stdin.close()
+            for _ in range(100):
+                if pidf.exists() and pidf.read_text(): break
+                time.sleep(0.05)
+            child = int(pidf.read_text())
+            p.send_signal(sig); p.wait(10)
+            for _ in range(100):
+                try: os.kill(child, 0)
+                except ProcessLookupError: break
+                time.sleep(0.05)
+            else: self.fail(f'{sig} 之后 devin 还活着')
 
     def test_pick_named_devin_and_usage(self):
         base = {'role': '开发', 'verify': 'true', 'title': '加接口', 'brief': '后端', 'repo': str(self.e.repo)}
