@@ -611,6 +611,18 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(self.t.run_env(t).get('XDG_CONFIG_HOME'), os.environ.get('XDG_CONFIG_HOME'), '服务自己的 git、gh 不受 Devin 配置目录影响')
         self.assertTrue(self.published(t))
 
+    def test_repo_devin_config_refused(self):
+        """仓库自带 .devin（它的钩子在本机直接跑、不过护栏）：不起 Devin，交回 Claude；主控的工作区里有也不开工。"""
+        (self.e.repo / '.devin').mkdir(); (self.e.repo / '.devin' / 'hooks.v1.json').write_text('{}')
+        subprocess.run('git add -A && git commit -qm devin && git push -q origin HEAD 2>/dev/null; true', shell=True, cwd=self.e.repo)
+        t = self.go()
+        self.assertEqual((t['agent'], t['agent_out']), ('claude', 'infra'), self.t.events(t['id']))
+        self.assertIn('不是服务写的 Devin 配置', t['agent_why'])
+        self.assertEqual(self.calls(), [], 'devin 一次都没起')
+        sub = self.e.repo / 'sub'; sub.mkdir()
+        cmd, _, why = self.t.agent_of(dict(t, agent='devin')).chat(self.t._me(), str(sub), 'hi', '', '', '', '', str(self.e.base / 'h' / 'x.log'))
+        self.assertIsNone(cmd); self.assertIn('.devin', why, '上级到仓库根的也算')
+
     def test_unguarded_wrong_model_crash_are_not_results(self):
         for mode, model, why in (('nohook', DEVIN_MODEL, '护栏钩子'), ('ok', 'swe-1-6-slow', '实际用了 swe-1-6-slow'), ('crash', DEVIN_MODEL, '没跑完')):
             os.environ['FCB_MODEL'] = model
