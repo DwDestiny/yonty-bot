@@ -281,7 +281,7 @@ def handover(ev, result, errs=None):
     rest = result
     if not items: return result
     for proj, memo in items:
-        if ev.get("no_handover") or not ev.get("message_id"): bad.append(f"转交 {proj} 没成：这一轮不能再转交"); continue
+        if ev.get("no_handover") or not ev.get("message_id"): bad.append(f"转交 {proj} 没成：这条链在智能体之间已经转了几次，服务停在这里防止来回转圈，tasks.py send 给它也送不到。要它接着办，在回复里告诉{br.OWNER_NAME}停在哪、要回什么，{br.OWNER_NAME}回了话再转交"); continue
         if not proj: bad.append("转交没成：[转交] 后面要写项目短名"); continue
         if proj not in br.projects() and ("/" in proj or proj.startswith("~")):   # 还没有任务的仓库：写路径
             repo, e = tasks.check_repo(proj)
@@ -478,8 +478,11 @@ def follow_marks(src, project, key, hop, result, idem):
     for i, (p, memo, raw) in enumerate(hs):
         if p != project: rest += "\n" + raw; continue   # 别的项目：留着，下面按没成退回
         body = memo or "办完了，按方案接着派。"
-        try: tasks.dl.submit(tasks._me(), {"type": "ctrl", "ref": "主控", "label": "主控", "key": key, "owner": False, "hop": hop}, f"项目经理 {project}", "留言", body, hop, False,
-                             {"voice": True, "follow": True, "src_im": src, "idem": f"{idem}:go{i}"}, trusted=True)
+        try:
+            r = tasks.dl.submit(tasks._me(), {"type": "ctrl", "ref": "主控", "label": "主控", "key": key, "owner": False, "hop": hop}, f"项目经理 {project}", "留言", body, hop, False,
+                                {"voice": True, "follow": True, "src_im": src, "idem": f"{idem}:go{i}"}, trusted=True)
+            if "只进了运行记录" in r:   # 超了跳数：这句给人看，流程停在哪、怎么接着走（#109：不再把给项目经理的原话转给主人）
+                rest += f"\n（{project} 的项目经理这次没叫起来：这件事在智能体之间转的次数到上限了，服务停在这里防止来回转圈。要接着办，回一句要它做什么。）"
         except ValueError as x: br.log.warning("follow rejected: %s", x); rest += f"\n（转交 {project} 没成：{x}。）"
     return rest.strip()
 

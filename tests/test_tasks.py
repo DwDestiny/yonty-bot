@@ -390,6 +390,93 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.b.sessions['p2p:oc_keep']['id'], 'sid-keep')   # 会话还在，没当成“卡壳”丢掉
         self.assertNotIn('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', self.b.hook_env(True, True, 'oc_x'))   # 后台命令照常能用
 
+    def bg_script(self, prompt_to=None, then_sleep=60):
+        """假 claude：起一个自开进程会话的后台命令（像 Claude Code 的后台 Bash），报一个后台任务、出一个结果，然后干等。"""
+        tag = uuid.uuid4().hex[:6]
+        pidf, p = Path(self.tmp.name) / f'bg_{tag}.pid', Path(self.tmp.name) / f'stream_{tag}.py'
+        evs = [{'type': 'system', 'subtype': 'background_tasks_changed', 'tasks': [{'description': '慢搜索'}]},
+               {'type': 'result', 'subtype': 'success', 'result': '结论在这', 'session_id': 's-bg', 'usage': {}}]
+        p.write_text('import json, subprocess, sys, time\n'
+                     f'x = sys.stdin.read()\nif {str(prompt_to)!r} != "None": open({str(prompt_to)!r}, "w").write(x)\n'
+                     f'c = subprocess.Popen(["sleep", "120"], start_new_session=True)\nopen({str(pidf)!r}, "w").write(str(c.pid))\n'
+                     f'for e in {evs!r}:\n    print(json.dumps(e), flush=True)\n'
+                     f'time.sleep({then_sleep})\n')
+        return [sys.executable, str(p)], pidf
+
+    @staticmethod
+    def alive(pid):
+        try: return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        except OSError: return False
+
+    def test_yield_stops_background_for_new_message(self):
+        """#110：回复已经发出、只剩后台命令在跑，同一会话来了新消息：连后台命令一起停掉，不再占着会话。"""
+        cmd, pidf = self.bg_script()
+        got, t0 = [], time.time()
+        out, text, _, _ = self.b.stream_claude(cmd, 'p', dict(os.environ), got.append, yield_to=lambda: True)
+        self.assertLess(time.time() - t0, 15)
+        self.assertEqual((got, text, out['yielded']), (['结论在这'], '', ['慢搜索']))
+        time.sleep(0.3)
+        self.assertFalse(self.alive(int(pidf.read_text())), '后台命令自开了进程会话，也要一起停掉，不留孤儿')
+
+    def test_no_yield_without_waiting_message_or_while_talking(self):
+        """对照：没人在等就照旧等后台跑完；后台回来、模型正接着说话时有人来，也不打断。"""
+        bg = lambda n: {'type': 'system', 'subtype': 'background_tasks_changed', 'tasks': [{'description': 'x'}] * n}
+        res = lambda x: {'type': 'result', 'subtype': 'success', 'result': x, 'session_id': 's'}
+        got = []
+        out, text, _, _ = self.b.stream_claude(self.fake_stream([bg(1), res('先说'), 'SLEEP', bg(0), res('跑完了')], delay=2), 'p', dict(os.environ), got.append, yield_to=lambda: False)
+        self.assertEqual((got, text, out.get('yielded')), (['先说'], '跑完了', None))
+        got.clear()
+        talk = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '后台回来了'}]}}
+        out, text, _, _ = self.b.stream_claude(self.fake_stream([bg(1), res('先说'), talk, 'SLEEP', bg(0), res('跑完了')], delay=2), 'p', dict(os.environ), got.append, yield_to=lambda: True)
+        self.assertEqual((got, text, out.get('yielded')), (['先说'], '跑完了', None))
+
+    def test_yield_frees_session_and_next_turn_is_told(self):
+        """#110 走 run_claude：队列里排着人发的消息就让路，不当空回复重跑；下一轮开头告诉模型哪些后台命令被停了。"""
+        import queue
+        key, prompt_f = 'p2p:oc_yield', Path(self.tmp.name) / 'yield_prompt.txt'
+        cmd, _ = self.bg_script()
+        ob, op = self.b.base_cmd, self.b.prime
+        self.b.prime = lambda sid, layer=None: subprocess.CompletedProcess([], 0, '', '')
+        q = queue.Queue(); q.put({'deliver': {'id': 1}, 'key': key})   # 排在前面的投递不算，后面人发的才算
+        q.put(self.ev('还在吗', chat='oc_yield', chat_type='p2p'))
+        self.b.workers[key] = q
+        got, t0 = [], time.time()
+        try:
+            self.b.base_cmd = lambda stream=False, layer=None: list(cmd)
+            s = self.b.get_session(key)
+            out = self.b.run_claude(key, s, 'x', True, True, 'oc_yield', on_extra=got.append)
+            self.assertLess(time.time() - t0, 15)
+            self.assertEqual(got, ['结论在这'])
+            self.assertEqual(self.b.team.visible(out).strip(), '', '要说的已经发了，不再补一条')
+            self.assertEqual(self.b.sessions[key].get('bg_cut'), ['慢搜索'])
+            nxt = Path(self.tmp.name) / 'yield_next.py'
+            nxt.write_text('import json, sys\n'
+                           f'open({str(prompt_f)!r}, "a").write(sys.stdin.read())\n'
+                           'print(json.dumps({"type": "result", "subtype": "success", "result": "好", "session_id": "s-bg", "usage": {}}), flush=True)\n')
+            self.b.base_cmd = lambda stream=False, layer=None: [sys.executable, str(nxt)]
+            q.queue.clear()
+            self.b.run_claude(key, s, '下一条', True, True, 'oc_yield', on_extra=got.append)
+            told = prompt_f.read_text()
+            self.assertIn('慢搜索', told); self.assertIn('服务把它们停了', told); self.assertIn('下一条', told)
+            self.assertNotIn('bg_cut', self.b.sessions[key])
+        finally:
+            self.b.base_cmd, self.b.prime = ob, op
+            self.b.workers.pop(key, None)
+
+    def test_pushed_reply_after_quiet_not_sent(self):
+        """Claude Code 逼出来的话（“[Your previous response had no visible output…]” 之后写的）：这一轮跑过 tasks.py quiet 就不发。"""
+        push = {'type': 'user', 'parent_tool_use_id': None, 'message': {'role': 'user', 'content': [
+            {'type': 'text', 'text': '[Your previous response had no visible output. Please continue and produce a user-visible response.]'}]}}
+        say = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '过时的提醒'}]}}
+        evs = [push, say, {'type': 'result', 'subtype': 'success', 'result': '过时的提醒', 'session_id': 's'}]
+        for quiet, want in ((True, ''), (False, '过时的提醒')):
+            tok = 'tok-' + uuid.uuid4().hex[:6]
+            with self.b.BOX_LOCK: self.b.BOXES[tok] = {'blocks': [], 'quiet': quiet, 'slots': {}}
+            try: _, text, _, _ = self.b.stream_claude(self.fake_stream(evs), 'p', dict(os.environ, FCB_BOX=tok), None)
+            finally:
+                with self.b.BOX_LOCK: self.b.BOXES.pop(tok, None)
+            self.assertEqual(text, want, f'quiet={quiet}')
+
     def test_relay_brief_only_once(self):
         n = self.relay_task('done', '做完了')
         prompts = self.run_relay(n, '做完了，链接在这。')

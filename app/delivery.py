@@ -168,10 +168,10 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     own = trusted and sender["type"] == "pm" and tg["to"] == "任务" and (tk.resolve(tg["ref"])[0] or {}).get("project") == sender.get("project")   # 项目经理管自己的任务：每个任务有自动追加上限，不再数跳数和来回
     if nh > lim_h and not own and tg["to"] in ("任务", "项目经理", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
         why = f"拦下：这是这条链的第 {nh} 跳，超过上限 {lim_h} 跳（delivery.max_hops）"
-        if sender["type"] == "ctrl" and tg["to"] == "项目经理" and (sender.get("key") or "").startswith("p2p:"):   # 没人会看运行记录，流程就断在这里：改发主人私聊
-            text = f"主控给 {tg.get('project')} 项目经理的留言没送到（转了 {nh} 次，到上限），流程停在这里：{text}\n要接着就回“继续 {tg.get('project')}”。"
-            reroute("主人", why + "，改发主人私聊，别再说已经交给项目经理")
-        elif sender["type"] == "ctrl": reroute("记录", why + "，主控发的只进运行记录")
+        if sender["type"] == "ctrl":   # 写给智能体的原话不转给主人（#109：主人收到写给项目经理的第三人称留言，看不懂）。退回主控，由它在这一轮的回复里用自己的话说
+            who = f"{tg.get('project')} 的项目经理" if tg["to"] == "项目经理" else (tg.get("ref") or tg["to"])
+            reroute("记录", why + f"，没送到{who}，只进了运行记录")
+            notes.append(f"{who}收不到这条，也不会被叫起来，别说已经交给它了。流程要它接着办的话，在这一轮的回复里用你自己的话告诉{getattr(tk, 'OWNER_NAME', '主人')}停在哪、要回什么（跳数、命令这些服务里的说法别写给人看）；人一说话就重新数跳数")
         elif tg["to"] != "主控": reroute("主控", why + "，停下交给主控")
         else: tk.decide("超跳", sender=sender["ref"], category=kind, why=why + "，本来就是给主控的，照送"); notes.append(why + "，照送主控")
     a, b = node(sender), node(tg, True)

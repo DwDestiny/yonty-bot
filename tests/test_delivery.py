@@ -251,6 +251,41 @@ class DeliveryTurnTest(V2Base):
         self.e.tick()
         self.assertEqual(len([r for r in self.recs() if r['to']['to'] == '主控' and r.get('auto')]), 2)
 
+    def test_ctrl_over_hop_to_pm_not_dumped_on_owner(self):
+        """#109：主控给项目经理的留言超了跳数：写给项目经理的原话不转给主人；回执告诉主控没送到、要它自己跟主人说。"""
+        me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}
+        r = self.e.t.dl.submit(self.tk, me, '项目经理 proj', '留言', 'PM-ONLY 授权好了，排期能做了')
+        self.assertIn('收不到', r); self.assertIn('用你自己的话', r); self.assertNotIn('已交给', r)
+        self.assertEqual(self.recs()[-1]['to']['to'], '记录')
+        self.e.tick()
+        self.assertNotIn('PM-ONLY', self.e.out())
+
+    def test_ctrl_over_hop_replay_owner_hears_ctrl_words(self):
+        """#109 那一晚的形状：项目经理在主人私聊里转来第 3 跳的节点，主控那一轮给项目经理留言被拦；主人收到的是主控自己的话，不是给项目经理的原话。"""
+        self.e = Inst(self, lambda c: c.__setitem__('team', {'strict': True})); self.tk = self.e.t._me()   # 正式实例开着 strict
+        src = self.e.ev('Buffer 授权好了吗')
+        pm = self.e.t.dl.pm_sender('proj', 'proj:proj:p2p:oc_p', True)
+        self.e.t.dl.submit(self.tk, pm, '主控', '节点', 'NODE-补跑已经交了', 2, None, {'voice': True, 'auto': True, 'src_im': src}, trusted=True)
+        got = []
+        def respond(prompt, env, cmd):
+            if 'NODE-补跑' not in prompt: return '收到'
+            me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': env['FCB_SESSION_KEY'], 'owner': False, 'hop': int(env['FCB_HOP'])}
+            got.append(self.e.b.send_now(me, {'to': '项目经理 proj', 'kind': '留言', 'text': 'PM-ONLY 主人已经授权过了'}))
+            return 'OWNER-SAYS 补跑交了；项目经理这次没叫起来，要接着排期就回我一句。'
+        self.e.respond = respond
+        self.limits(merge={}); self.e.b.delivery_tick(); self.e.drain()
+        self.assertTrue(got and '收不到' in str(got[0]), got)
+        out = self.e.out()
+        self.assertIn('OWNER-SAYS', out)
+        self.assertNotIn('PM-ONLY', out)
+
+    def test_follow_handoff_over_hop_tells_owner_in_plain_words(self):
+        """#109 的另一条路：主控办完事转回项目经理接着派（follow_marks），超了跳数：不悄悄丢，回复里用给人看的话说停在哪。"""
+        src = self.e.ev('接着派')
+        out = self.e.b.follow_marks(src, 'proj', 'p2p:oc_p', 6, '合好了。\n[转交] proj\nGO-ON 合好了，接着派', 'idem-x')   # 老写法由 legacy_marks 翻成命令记录
+        self.assertIn('项目经理这次没叫起来', out); self.assertNotIn('GO-ON', out)
+        self.assertEqual(self.recs()[-1]['to']['to'], '记录')
+
     def test_over_hop_to_people_not_rerouted(self):
         """超过跳数上限只拦往智能体去的；找主人要授权照送主人。"""
         t = self.task(hop=3)

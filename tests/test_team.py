@@ -255,10 +255,11 @@ class LostDispatchTest(Base):
         txt = json.dumps(self.t.dl.load(self.t), ensure_ascii=False)
         self.assertEqual(self.new(), []); self.assertNotIn('ALREADY', txt); self.assertIn('没有派出去', txt)
 
-    def test_hop_limit_tells_owner(self):
+    def test_hop_limit_tells_ctrl_not_owner(self):
+        """3.32（#109）起：超跳的留言不再把写给项目经理的原话转给主人；回执告诉主控没送到，由它在回复里自己跟主人说。"""
         out = self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}, '项目经理 proj', '留言', 'STAGED')
-        r = self.t.dl.load(self.t)[-1]; self.assertEqual(r['to']['to'], '主人'); self.assertIn('STAGED', r['text']); self.assertIn('没送到', r['text']); self.assertIn('主人私聊', out)
-        self.b.delivery_tick(); self.e.drain(); self.assertIn('STAGED', self.e.out())
+        r = self.t.dl.load(self.t)[-1]; self.assertEqual(r['to']['to'], '记录'); self.assertIn('没送到', out); self.assertIn('用你自己的话', out)
+        self.b.delivery_tick(); self.e.drain(); self.assertNotIn('STAGED', self.e.out())
 
     def test_stall_told_once(self):
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工')
