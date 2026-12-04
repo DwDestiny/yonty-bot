@@ -9,7 +9,7 @@ import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "run_agent_once", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["EMPTY_PUSH", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "run_agent_once", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -153,11 +153,16 @@ def base_cmd(stream=False, layer=None):
 class AgentTrouble(Exception): pass
 
 
-def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
-    否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。"""
+    否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。
+    yield_to：结果已经发出、只剩后台任务在跑时，它返回真（同一会话有人发来新消息）就连后台命令一起停掉这一轮，
+    最后一个结果里记上 yielded（停掉的后台任务说明），让出会话（#110）。
+    Claude Code 在空回复后会插一句“[Your previous response had no visible output…]”逼模型再说话：这一轮已经跑过 tasks.py quiet 的，逼出来的话不发。"""
     env = dict(env); box = env.pop("FCB_BOX", None)   # 这一轮的收件格（tasks.py do），不传给子进程
+    yk = env.pop("FCB_YIELD", None)
+    if yk and yield_to is None: yield_to = lambda: br.someone_waiting(yk)
     act = getattr(br.TL, "act", None)
     if act and act.get("cancel"): raise br.Cancelled()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -173,7 +178,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
     br.threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
     try: p.stdin.write(prompt); p.stdin.close()
     except OSError: pass
-    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": []}
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -183,12 +188,18 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
     with br.lock: br.inflight += 1
     try:
         while True:
-            try: line = q.get(timeout=max(0.1, deadline - time.time()))
+            wait = deadline - time.time()
+            if st["idle"] and yield_to: wait = min(wait, 1)   # 只剩后台任务：每秒看一眼有没有人在等
+            try: line = q.get(timeout=max(0.1, wait))
             except queue.Empty: line = ""
             if line == "" and time.time() >= deadline:
                 p.kill(); p.wait(); flush()
                 raise subprocess.TimeoutExpired(cmd, br.CLAUDE_TIMEOUT)
             if line is None: break
+            if line == "" and st["idle"] and st["bg"] and yield_to and yield_to():   # 一秒没动静才看：有新输出先读完，模型可能正接着说
+                br.kill_tree(p.pid); p.wait()
+                st["cut"] = st["bgd"] or ["后台任务"]
+                break
             if not line: continue
             tail = (tail + [line])[-20:]
             try: o = json.loads(line)
@@ -203,14 +214,19 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
                     flush(); st["last"] = o   # 报错文字不当回复发
                 elif o.get("type") == "system" and o.get("subtype") == "background_tasks_changed":
                     st["bg"] = len(o.get("tasks") or [])
+                    st["bgd"] = [br.short(x.get("description") or x.get("task_type") or "后台任务", 120) for x in o.get("tasks") or []]
                 elif o.get("type") == "result":
+                    if st["mute"]: o, st["mute"] = dict(o, result=""), False   # 说了不回又被命令行逼出来的话：不发
                     flush(); st["held"] = st["last"] = br.with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
-                    if st["bg"]: flush()          # 后台还有活：这句先发，不等后台跑完
+                    if st["bg"]: flush(); st["idle"] = True   # 后台还有活：这句先发，不等后台跑完
                 elif br.hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
-                elif o.get("type") == "user": br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
+                elif o.get("type") == "user":
+                    if box and not o.get("parent_tool_use_id") and br.empty_push(o) and br.box_peek(box)[1]: st["mute"] = True
+                    br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
                 elif o.get("type") == "assistant":
+                    if not o.get("parent_tool_use_id"): st["idle"] = False   # 又开了一轮（后台任务回来了）：不再是干等
                     said = "" if o.get("parent_tool_use_id") else br.said_text(o)   # 子代理的话不算主控说的
                     br.box_expect(box, o)
                     if said: st["said"] = said
@@ -222,7 +238,26 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
         if act: act["p"] = None
     if act and act.get("cancel"): raise br.Cancelled()
     h = st["held"]
-    return st["last"], (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
+    last = dict(st["last"], yielded=st["cut"]) if st["cut"] and st["last"] else st["last"]
+    return last, (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
+
+
+EMPTY_PUSH = "[Your previous response had no visible output"
+
+
+def empty_push(o):
+    """Claude Code 在 -p 模式下回复是空的时候自己插进来的那句催促（2026-12-04 实测，2.1.334）。"""
+    c = (o.get("message") or {}).get("content")
+    if isinstance(c, str): return c.startswith(EMPTY_PUSH)
+    return any(isinstance(b, dict) and b.get("type") == "text" and (b.get("text") or "").startswith(EMPTY_PUSH) for b in c or [])
+
+
+def someone_waiting(key):
+    """这个会话的队列里有没有人发来、还没撤回的消息（投递、任务回报、压缩不算：它们等得起）。整个队列都看，不只看排第一的。"""
+    q = br.workers.get(key)
+    if q is None: return False
+    with q.mutex: evs = list(q.queue)
+    return any(br.pend_id(key, ev) and ev.get("message_id") not in br.RECALLED for ev in evs)
 
 
 def said_text(o):
@@ -413,8 +448,17 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
     cmd += br.chat_tier(layer)
     if box: env["FCB_BOX"] = box
+    with br.lock: cut = s.pop("bg_cut", None)
+    if cut: prompt = br.CUT_NOTE.format("；".join(cut)) + prompt
+    env["FCB_YIELD"] = key   # 只剩后台任务时给这个会话的新消息让路；stream_claude 取走，不传给子进程（假 stream_claude 的签名不用改）
     out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
     br.log.info("claude %s rc=%s %.0fs", key, rc, time.time() - t0)
+    if out and out.get("yielded"):   # 结果已经发了，只剩后台命令：有人发来新消息，停掉让路（#110）
+        tasks.decide("让路", session=key, why=f"回复已发出，还在等 {len(out['yielded'])} 个后台任务；有新消息，连后台一起停了", text="；".join(out["yielded"])[:300])
+        with br.lock: s["bg_cut"] = out["yielded"]
+        if box:
+            with br.BOX_LOCK: br.BOXES.setdefault(box, {})["quiet"] = True   # 要说的已经发了：别当空回复退回重跑
+        rc = 0
     if br.STOPPING.is_set() and (not out or rc):   # 服务在停，Claude 被一起停了：不当成失败、不丢会话，重启后接着做
         time.sleep(600)   # 等进程退出（线程是守护线程）：不返回，就不会回半截话，也不会被记成处理完
         raise RuntimeError("服务停了")

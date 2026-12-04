@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.32.0 · 2026-12-04 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -110,6 +110,7 @@
 | 主人派一个 GitHub 仓库的活，写 `执行: 云端` | 开工消息写“云端执行”；本机没有新单元在跑；做完收到报告和草稿合并请求 |
 | `/task 短名#N`（主人） | 显示花费和上限、验证命令 |
 | 聊天里让它用后台命令等一个长命令，先回一句 | 先收到那一句，命令跑完再收到第二条（两条都到） |
+| 同上，收到第一句后马上再发一条消息 | 几秒内回新消息；后台命令被停掉（`ps` 里找不到），下一轮主控知道它被停了 |
 | 主人私聊发 `/status`、`/help`；同事发 `/status` | 主人马上收到额度、在跑的任务、最近报错和命令清单；同事被拒 |
 | 源码仓库 main 有新提交时，主人私聊发 `/upgrade` | 先回“开始升级”，测试过后回“马上重启”，重启后回“升级好了：旧 → 新”；`state/started.json` 是新版本 |
 | `grep cost logs/bridge.log` | 新会话首条 `cache_write` 在 2000 以内（守则刚改过的第一次除外） |
@@ -160,6 +161,7 @@
 
 ## 变更记录
 
+- 3.32.0（2026-12-04）按 CHANGELOG 3.32.0（#109 #110）。实现位置：让路在 `bridge_turns.stream_claude`（`run_claude_once` 经环境变量 `FCB_YIELD` 传会话键，`stream_claude` 取走不传给子进程；只在出过结果、还有后台任务、一秒没有新输出时问 `someone_waiting`，它看整个队列里有没有 `pend_id` 认得的人发消息），停掉的说明记在会话的 `bg_cut`，下一轮拼 `CUT_NOTE`；杀进程树 `bridge.kill_tree`（按 /proc 先记下整棵树，`cancel_turn` 也用它）；逼出来的话认 `empty_push`，收件格已经 quiet 时把结果清空；超跳在 `delivery.submit` 一律进“记录”并在回执里交代，`follow_marks` 看回执补一句给人看的话。坑：Claude Code 2.1.334 的后台 Bash 是 setsid 起的，`killpg` 杀不到。
 - 3.31.0（2026-12-03）主控、项目经理能换成 agy，加 #105 #106 #107，拆模块（#86）、测试按功能重组（#87），按 CHANGELOG 3.31.0。实现位置：对话轮接口 `agents.Agy.chat`、`chat_env`、`chat_stream`，工作区 `_write_ws`、`_foreign`；`bridge_turns.run_agent_once` 跟 Claude 共用 `stream_claude`（`feed` 翻事件、`AgentTrouble` 停）；分支 `tasks.start_ref`、`make_worktree`；改动 `tasks_team.changes`、`change_diff`；拆分后的模块经 `br.`/`tk.` 现取全局名字，`bridge._bind`、`tasks._bind` 绑回；测试共用的基类在 `tests/bases.py`。
 - 3.30.0（2026-12-03）一个版本修完当时所有开着的 issue，按 CHANGELOG 3.30.0。实现位置：链条源头 `bridge.chain_src`、`follow_src`，临时小活 `team.follow_gate`；轮次隔离 `tasks.FENCE`、`StaleTurn`、`CLOUD_MARK`；外部事件 `app/webhook.py`、`bridge.hook_handle`、`watch_fire`；常驻提示词 `tasks.rules_for`（沙箱里单独放回拼好的那份）；换模型 `tasks.runtime`、`retier`、`bridge.model_command`；依赖清单 `app/deps.json`、`upgrade.missing_deps`；agy 适配器 `agents.Agy`（只用官方 `agy -p`）。
 - 3.29.1（2026-12-03）`scheduler.fire` 建任务时也过 `tasks.norm_verify`：3.29.0 以前存下的“无”不再当命令跑。

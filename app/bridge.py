@@ -98,11 +98,30 @@ RECALLED = []    # 撤回过的消息 ID（撤回事件可能比消息先到）
 TL = threading.local()
 
 def cancel_turn(a):
-    """中止一轮：打标记，杀掉它的 claude 进程组（含子进程）。已经杀过或进程还没起都不报错。"""
+    """中止一轮：打标记，杀掉它的 claude 进程和所有后代。已经杀过或进程还没起都不报错。"""
     a["cancel"] = True
     p = a.get("p")
-    if p and p.poll() is None:
-        try: os.killpg(p.pid, signal.SIGKILL)
+    if p and p.poll() is None: kill_tree(p.pid)
+
+
+def kill_tree(pid):
+    """杀掉一个进程和它所有后代。后台 Bash 自己开了进程会话（setsid），只杀 claude 的进程组杀不到它，会留成孤儿接着跑（2026-12-04 实测）。
+    先按 /proc 记下整棵树再杀：claude 一死，后代就挂到 init 下面，再找就找不到了。服务自己的进程组不整组杀。"""
+    kids = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit(): continue
+        try:
+            with open(f"/proc/{d}/stat") as f: pp = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        kids.setdefault(pp, []).append(int(d))
+    tree, i = [pid], 0
+    while i < len(tree): tree += kids.get(tree[i], []); i += 1
+    mine = os.getpgid(0)
+    for x in tree:
+        try:
+            g = os.getpgid(x)
+            if g != mine: os.killpg(g, signal.SIGKILL)
+            else: os.kill(x, signal.SIGKILL)
         except (ProcessLookupError, PermissionError): pass
 
 def turn_cancelled():
@@ -187,6 +206,9 @@ MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记�
 
 EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
                + " quiet，回复留空。")
+
+CUT_NOTE = ("[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。"
+            "还要结果就重跑；要跑很久的派成任务，别在聊天里等。\n\n")
 
 OLDS_NOTE = ("[服务回执] 这一轮上次没跑完。上次用 tasks.py do 交的这些块没执行（3.27 起不收标记块）：\n{}\n要办的改用命令重新交"
              "（" + TASKS_CMD + " help 看全部），再接着回下面这条。\n\n")
