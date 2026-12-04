@@ -814,7 +814,19 @@ class Devin:
     boxed = True
     fork = compact = budget = terminal = False
 
-    def __init__(self, conf=None): self.conf = conf or {}
+    def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
+
+    @staticmethod
+    def foreign(ws):
+        """ws 本身和往上到仓库根的 .devin 目录：仓库自带的 Devin 配置（钩子、MCP）Devin 会照样加载，钩子在本机直接跑、不过护栏（2026-12-04 实测）。有就不开工。"""
+        ws = os.path.realpath(ws)
+        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        d = ws
+        while True:
+            if os.path.lexists(os.path.join(d, ".devin")): return os.path.join(d, ".devin")
+            if d == top or not d.startswith(top + os.sep): return ""
+            d = os.path.dirname(d)
 
     def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("devin") or "/nonexistent/devin"))
 
@@ -853,10 +865,15 @@ class Devin:
     def command(self, tk, t, prompt, resume, fork, box):
         """不套 bwrap（box 只给服务自己的验证和 git 用）。提示走标准输入。"""
         tk.fsio.write(self.hook_log(tk, t), "")
+        f = self.foreign(t["worktree"])
+        self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
+        if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for(t.get("project") or "", t.get("role") or ""))
         return self._cmd(cf, self.model(t), t["session_id"] if resume else ""), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
+        f = self.foreign(ws)
+        if f: return None, "", f"工作区里有不是服务写的 Devin 配置（{f}），它的钩子不过护栏，不起 Devin"
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
         return self._cmd(cf, model or self.conf["model"], conv), prompt, ""
@@ -865,7 +882,10 @@ class Devin:
 
     def chat_stream(self, model, hook_log, max_requests): return DevinStream(model or self.conf["model"], hook_log, max_requests)
 
-    def stream(self, tk, t): return DevinStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
+    def stream(self, tk, t):
+        st = DevinStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
+        st.trouble = self.refused
+        return st
 
     def usage(self, tk):
         try: r = subprocess.run([self.bin(), "auth", "status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
