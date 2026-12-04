@@ -55,6 +55,28 @@
         "repos": [],
         "roles": [],
         "max_min": 60
+      },
+      "pi": {
+        "bin": "",
+        "model": "cheap/model-id",
+        "env_file": "",
+        "providers": {
+          "cheap": {
+            "baseUrl": "https://api.example.com/v1",
+            "api": "openai-completions",
+            "apiKey": "$CHEAP_API_KEY",
+            "models": [{"id": "model-id", "reasoning": true, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+          }
+        },
+        "repos": [],
+        "roles": [],
+        "max_min": 60
+      },
+      "devin": {
+        "model": "swe-2-flash-medium",
+        "repos": [],
+        "roles": [],
+        "max_min": 60
       }
     },
     "project_alias": {},

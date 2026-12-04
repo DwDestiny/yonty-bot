@@ -841,6 +841,9 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.t.next_tier({'model': 'haiku', 'effort': 'low'}), {'model': 'sonnet', 'effort': 'medium'})
         self.assertEqual(pm('评审', 'x', '')['model'], '')                 # 角色模板的默认
         self.assertEqual(pm('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})
+        for a, want in ((('开发', 'npm test', '', '', 'xhigh'), ('opus', 'xhigh')), (('设计', '', '', '', 'xhigh'), ('opus', 'xhigh')), (('设计', '', '', 'sonnet', 'max'), ('opus', 'max')),
+                        (('开发', 'npm test', '', '', 'low'), ('opus', 'medium')), (('设计', '', '', 'opus', 'high'), ('opus', 'medium')), (('设计', '', '', '', ''), ('opus', 'medium'))):   # #113：画面活写了 xhigh、max 的照写的，没写或更低的从 opus medium 起步；opus 没有 high 档（cap_tier），写 high 也是 medium
+            r = pm(*a, craft='宣传片'); self.assertEqual((r['model'], r['effort']), want, a)
         d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n模型: opus（主人指定）\n任务书:\nb\n")[1]
         self.assertEqual((d['model'], d['forced']), ('opus', True))
 

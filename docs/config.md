@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.33.0 · 2026-12-04 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
@@ -27,6 +27,8 @@
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
 | `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下 |
+| `tasks.agents.pi` | 样例里 `repos` 为空（等于关着） | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`repos`、`roles`、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
+| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的 ID，思考档写在名字里，如 `swe-2-1-high`）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下 |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -178,3 +180,27 @@
 - 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
 - 服务只读 agy 的 stream-json 事件，用来展示进度、判断结果，不把 agy 当模型后端去驱动外部的智能体循环。
 - 只用主人一个账号，不轮换账号，不在多人之间共享、合用或转卖额度。
+
+## Pi 的边界（3.33）
+
+Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙箱（Pi npm 包 1.8.0 随附的 `docs/security.md`，2026-12-04 读）。
+
+- 任务里整个 Pi 进程跑在服务的 bwrap 沙箱里，跟 ZCode 一样：独立 clone，看不到 Claude 的登录态、凭据和私密目录，只能写工作树和它自己的会话目录；验证过了由服务推分支。
+- 每次工具调用由服务的扩展 `hooks/pi_guard.mjs` 交给实例护栏。扩展出错、护栏出错、超时都按拦下（2026-12-04 实测：Pi 的扩展抛错时工具不执行）。
+- 启动参数：`-ne` 只加载服务的扩展；`--no-approve` 不加载仓库里的 `.pi` 配置；`--no-mcp`、`-ns`、`-np` 不加载 MCP、技能、模板；`--tools bash,read,write,edit` 只给四个工具，别的工具名一律拦。
+- 配置目录（`--agent-dir`：`models.json`、守则）每轮由服务重写，文件工具改它由护栏拦（Pi 要在里面写锁文件，不能只读）；key 不写进文件，`models.json` 里写 `"$变量名"`，值从 `env` 或 `env_file` 进进程环境。
+- 服务按调用号核对：跑完的工具调用都要有护栏放行的记录；模型不是要的那个、请求次数超了，这一轮停下，任务交回 Claude。
+- 主控、项目经理用 Pi 时不进沙箱，跟 agy 一样只靠护栏；配置和会话放在实例目录 `state/chat-agents/` 下。
+- 代码和对话会发给 `providers` 里配的第三方模型服务。
+
+## Devin 的边界（3.33）
+
+用主人自己登录的 Devin CLI（`devin acp`，官方的 Agent Client Protocol 接口）。出处：[钩子](https://docs.devin.ai/cli/extensibility/hooks/overview.md)、[配置导入](https://docs.devin.ai/cli/reference/configuration/read-config-from.md)、[配置文件](https://docs.devin.ai/cli/reference/configuration/config-file.md)，2026-12-04 读。
+
+- 服务和 `devin acp` 之间是一个小客户端（`agents.py devin-acp`）：开会话或接着原来的会话、发提示、把 Devin 的通知翻成服务读的流。权限请求只答“允许这一次”，认不出的选项一律拒；真正的放行在钩子里。
+- 每轮服务写一份 Devin 配置（`XDG_CONFIG_HOME` 和 `--config` 指过去）：不导入 Claude、Cursor 等别家工具的配置和 MCP（主人的 `~/.claude` 不进来），不导入 Devin Cloud 的插件，不开子智能体，不自动更新，守则写成全局规则 `AGENTS.md`。2026-12-04 本机实测：主人配的 MCP 没有加载。
+- PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以钩子入口自己兜住一切错，按拦下（退出码 2）。钩子还拦：写这一轮的 Devin 配置目录、碰 Devin 的登录目录和凭据、不在表里的工具。2026-12-04 本机实测：命令、读、写、改文件都先过钩子，钩子拦下的不执行。
+- 服务按调用号核对每个跑完的工具调用都过了钩子；开会话后核对实际模型；有一项不对，这一轮停下，任务交回 Claude。
+- Devin 进程不进 bwrap（要它自己的登录目录），跟 agy 一样只靠护栏；服务的验证和 git 照样在沙箱里。
+- 云端会话（`devin acp --cloud`）这一版不接：代码会离开这台机器，要按仓库单独开，等主人定。
+- 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。

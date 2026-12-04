@@ -1,4 +1,4 @@
-"""主控、项目经理换成 agy（3.31）：服务给每个会话建工作区写钩子和守则，提示走标准输入，续接用 --conversation，
+"""主控、项目经理换成 agy（3.31）、Pi 和 Devin（3.33）：服务给每个会话建工作区写钩子和守则，提示走标准输入，续接用 --conversation，
 每一步都要经过护栏钩子，没经过就停、告诉主人怎么换回；旁听留在 Claude。
 
 Input:  test_team 的临时实例；一个假的 agy（按官方无头模式的 stream-json 出事件，记下命令行和标准输入）
@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_team as TT  # noqa: E402
+from test_agents import FAKE_PI, FAKE_DEVIN, PI_MODEL, DEVIN_MODEL  # noqa: E402
 
 FAKE_AGY = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
@@ -126,6 +127,56 @@ class AgyChat(TT.Base):
         self.t.T['agents'].pop('agy')
         self.assertIn('没配 agy', self.cmd('/model 主控 agy'))
         self.assertEqual(self.t.runtime('ctrl')['agent'], '')
+
+
+
+class OtherChat(TT.Base):
+    """主控、项目经理换成 Pi、Devin：不进沙箱，靠护栏；续接用同一个会话号；每一步都要经过护栏。"""
+    def setUp(self):
+        super().setUp()
+        d = self.e.home / 'fake-bin'; d.mkdir(exist_ok=True)
+        for n, src in (('pi', FAKE_PI), ('devin', FAKE_DEVIN)):
+            f = d / n; f.write_text(f'#!{sys.executable}\n' + src); f.chmod(0o755)
+        self.rec = {n: self.e.home / f'{n}.jsonl' for n in ('pi', 'devin')}
+        os.environ.update(FCB_PI_REC=str(self.rec['pi']), FCB_DEVIN_REC=str(self.rec['devin']))
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_PI_REC', 'FCB_DEVIN_REC', 'FCB_MODE')])
+        self.t.T.setdefault('agents', {}).update(pi={'bin': str(d / 'pi'), 'model': PI_MODEL, 'providers': {'og': {'baseUrl': 'http://127.0.0.1:9'}}},
+                                                 devin={'bin': str(d / 'devin'), 'model': DEVIN_MODEL})
+        self.addCleanup(lambda: [self.t.T['agents'].pop(k, None) for k in ('pi', 'devin')])
+        self.b.stream_claude = self.e.real_stream
+
+    def calls(self, n): return [json.loads(x) for x in self.rec[n].read_text().splitlines()] if self.rec[n].exists() else []
+    def cmd(self, text): return self.b.service_command(self.e.ev(text))
+
+    def test_ctrl_on_pi(self):
+        self.assertIn('下一轮生效', self.cmd('/model 主控 pi high'))
+        self.say('你好')
+        self.assertIn('PI-REPLY CTRL', self.said())
+        a = self.calls('pi')[-1]['argv']
+        self.assertEqual(a[a.index('--thinking') + 1], 'high'); self.assertNotIn('你好', ' '.join(a))
+        self.assertIn('你好', self.calls('pi')[-1]['prompt'])
+        self.assertIn('-e', a); self.assertIn('--no-approve', a)
+        sid = a[a.index('--session-id') + 1]
+        self.say('再说一句')
+        a2 = self.calls('pi')[-1]['argv']
+        self.assertEqual(a2[a2.index('--session-id') + 1], sid, '续接同一个会话')
+
+    def test_ctrl_on_devin_resumes(self):
+        self.assertIn('下一轮生效', self.cmd('/model 主控 devin'))
+        self.say('你好')
+        self.assertIn('DEVIN-REPLY CTRL', self.said())
+        self.say('再说一句')
+        out = self.said()
+        self.assertIn('DEVIN-REPLY CTRL', out); self.assertNotIn('OLD-HISTORY', out, '重放的历史不当回复')
+        self.assertEqual([c['method'] for c in self.calls('devin')], ['session/new', 'session/load'])
+        self.assertFalse(self.calls('devin')[0]['imports']['claude'])
+
+    def test_pm_on_devin_unhooked_step_stops(self):
+        self.cmd('/model 主控 devin')
+        os.environ['FCB_MODE'] = 'nohook'
+        self.say('你好')
+        out = self.said()
+        self.assertNotIn('DEVIN-REPLY', out); self.assertIn('护栏钩子', out); self.assertIn('/model 主控 claude', out)
 
 
 if __name__ == '__main__':
