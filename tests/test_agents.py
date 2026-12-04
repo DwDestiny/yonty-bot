@@ -608,7 +608,7 @@ class DevinTest(OtherAgentBase):
         self.assertTrue(c['xdg'].startswith(str(self.e.inst)), '配置目录在实例里，智能体改不了')
         self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 5})
         self.assertEqual((Path(t['worktree']) / '.git' / 'xdg.txt').read_text().strip(), '[' + os.environ.get('XDG_CONFIG_HOME', '') + ']', '命令里换回主人原来的 XDG_CONFIG_HOME')
-        self.assertNotIn('XDG_CONFIG_HOME', self.t.run_env(t), '服务自己的 git、gh 不受 Devin 配置目录影响')
+        self.assertEqual(self.t.run_env(t).get('XDG_CONFIG_HOME'), os.environ.get('XDG_CONFIG_HOME'), '服务自己的 git、gh 不受 Devin 配置目录影响')
         self.assertTrue(self.published(t))
 
     def test_unguarded_wrong_model_crash_are_not_results(self):
