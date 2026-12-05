@@ -210,18 +210,11 @@ def release_unmarked(x, body):
     if not (x.get("lead") and (x.get("requester") or {}).get("owner")) or RELEASE_LINE.search(body or ""): return ""
     return asks_release(body)
 
-def follow_gate(project, d):
-    """主人没亲口说话的接着派（上级成员或服务转回来的）：只派登记时带主人身份的方案里列明的任务。返回不放行的原因，空串放行。"""
-    if held(project): return f"{project} 停工中，不派"
-    adhoc = (plan_of(project, d["plan"]) or {}).get("version") == ADHOC   # 主人交代的链条里的临时小活：成员能自己登记、派（#77；一天的个数 plan_check 管）
-    if d["title"] not in vouched(project, d["plan"]) and not adhoc: return f"“{d['title']}”不在主人交代过的方案任务单里，也不是临时小活，要主人点头"
-    return follow_limits(d)
-
-def follow_limits(d):
-    """主人没亲口说话的派活，不管项目设没设闸门，正式发布、自定预算、强行重派都要主人点头。返回不放行的原因，空串放行。"""
+def limits(d):
+    """不是主人亲口发的派活（成员派的、同事派的），不管项目设没设闸门，正式发布、自定预算、强行重派都要主人点头。返回不放行的原因，空串放行。"""
     if LIVE_RELEASE.search(d["title"]): return f"“{d['title']}”是正式发布，要主人点头"
     if d.get("budget"): return f"“{d['title']}”写了预算：接着派不能自己定预算，去掉 --budget 按默认，要加预算找主人"
-    if d.get("review_ok") or d.get("forced"): return f"“{d['title']}”带了 --review-again 或 --forced：这一轮主人没说过话"
+    if d.get("review_ok") or d.get("forced"): return f"“{d['title']}”带了 --review-again 或 --forced：这是主人才能定的"
     return ""
 
 def plan_of(project, name): return ((load().get("plans") or {}).get(project) or {}).get(name)

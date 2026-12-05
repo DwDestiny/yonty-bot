@@ -29,7 +29,7 @@ def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 def _mac(rec):
     body = json.dumps([rec["id"], rec["ts"], rec["from"], rec["to"], rec["kind"], rec.get("text"), rec.get("full"),
-                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("follow"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc")],
+                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc")],
                       ensure_ascii=False, sort_keys=True)
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 
@@ -38,10 +38,6 @@ def signed(rec):
     """这条记录是本进程（bridge）写的，没被改过，也不是送完又改回来的。"""
     return bool(KEY and rec.get("sig") and rec["sig"] not in USED and hmac.compare_digest(str(rec["sig"]), _mac(rec)))
 
-
-def follows(rec):
-    """接着派的一环：bridge 自己写的（签名对得上），而且是主人身份成立的那一轮，或者从那一轮传下来的。"""
-    return signed(rec) and bool(rec["from"].get("owner") or rec.get("follow"))
 
 def vouched_owner(rec):
     """这条投递送的时候能不能带主人身份：发送方是主人，而且是 bridge 自己写的（签名对得上）。
@@ -206,7 +202,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
             if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return "".join(n + "；" for n in notes) + r
         else: reroute("主控", f"聊天只收进展，{kind}交给主控")
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
-    lim_h = c["max_hops"] * (2 if trusted and (extra or {}).get("follow") else 1)   # 主控按方案接着派：一来一回就两跳，放宽一倍
+    lim_h = c["max_hops"]
     if nh > lim_h and tg["to"] in ("任务", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
         why = f"拦下：这是这条链的第 {nh} 跳，超过上限 {lim_h} 跳（delivery.max_hops）"
         if sender["type"] == "ctrl":   # 写给智能体的原话不转给主人（#109：主人收到写给成员的第三人称留言，看不懂）。退回主控，由它在这一轮的回复里用自己的话说

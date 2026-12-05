@@ -501,8 +501,8 @@ def dispatch_block(ev, d):
         if wf is None:
             if team.held(proj): return f"{proj} 停工中，不派"
             if d.get("plan") and not (team.plan_of(proj, d["plan"]) or {}) or team.dropped(proj, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
-            return team.follow_limits(d) if ev.get("follow") else ""   # 没设闸门也守钱和发版：主人没亲口说话的派活不自定预算、不发版
-        return team.gate(tasks._me(), proj, d, wf) or (team.follow_gate(proj, d) if ev.get("follow") else "")
+            return "" if br.is_owner(ev) else team.limits(d)   # 没设闸门也守钱和发版：不是主人亲口发的派活（成员、同事）不自定预算、不发版
+        return team.gate(tasks._me(), proj, d, wf) or ("" if br.is_owner(ev) else team.limits(d))
     if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目短名），主人这条消息的原话送过去；要补背景写在标准输入里（不超过 300 字）"
     return ""
 
@@ -536,7 +536,7 @@ def dispatch_one(ev, d):
     how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
-    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型
+    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") and (owner or bool(mf.get("model")))) or (redo and (owner or bool(bym))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型（成员派的也听；强行指定模型成员派不了，task_cmd 已拒）
     if pm["auto_model"]: pm = br.task_judge(d, pm)
     if d["model"] and pm["model"] != d["model"]: cloud_note += f"（写的模型是 {d['model']}，实际用 {pm['model']}：这类活由服务定，验证或返工两次没过自动升档。）"
     if d.get("craft") and pm["model"] == "opus" and d["model"] != "opus": cloud_note += f"（画面活“{d['craft'][:30]}”，从 opus 起步。）"
@@ -567,7 +567,7 @@ def dispatch_one(ev, d):
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
-    if owner and ev.get("proj") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["proj"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
+    if owner and ev.get("proj") and d["plan"] and ev["chat_type"] == "p2p": team.vouch_plan(ev["proj"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
     if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过

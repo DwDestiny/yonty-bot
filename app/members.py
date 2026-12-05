@@ -1097,7 +1097,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
     if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(wm, d)), ""
     if caller and (plan or th):   # 成员派的方案任务、老写法：算它自己的活，不建别人名下的负责人
         out = dict({"thing": cm.get("line") or f"成员-{cm['name']}", "_how": "member"}, **_member_fields(cm, d))
-        if plan and not th: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
+        if plan: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定；负责人写了“事情:”就接着那件事）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
         return out, ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
     err = guard(tk, (cm or lead or {}).get("name") or OWNER_PARENT)

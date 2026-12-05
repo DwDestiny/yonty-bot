@@ -103,7 +103,7 @@ class Base(unittest.TestCase):
         return self.t.update(t['id'], _touch=False, worktree=str(self.e.repo), **{k: kw[k] for k in ('waiting_since', 'plan') if k in kw})
 
     def pm(self, text, t, idem='i'):
-        return self.b.relay_followups(t, text, '经理', idem=idem, pm=t['project'])
+        return self.b.relay_followups(t, text, '经理', idem=idem)
 
     def kinds(self, t): return [e['kind'] for e in self.t.events(t['id'])]
 

@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -435,25 +435,6 @@ def pending_marks(result):
     return out
 
 
-def follow_ok(src):
-    return bool(src and br.is_owner(src) and src.get("chat_type") == "p2p" and src.get("message_id"))
-
-
-def chain_src(t):
-    """这个任务的链条源头是不是主人私聊里交代的（#77、#96）。权限按源头认，不按这一轮是谁叫起来的。
-    是就返回主人那条私聊消息（当 ev 用），不是返回 None：主人私聊里派的任务，认派活那条；主人私聊里建的定时任务的一次运行，认建它的那条。
-    同事、群里、命令行起的链条什么也不给。"""
-    if not t: return None
-    if br.owner_dm_task(t): return br.relay_ev(t)
-    sc = sch.by_ref(t["schedule"]) if t.get("schedule") else None
-    cr = (sc or {}).get("creator") or {}
-    o = cr.get("origin") or {}
-    if not (cr.get("owner") and cr.get("private") and o.get("chat_type") == "p2p" and o.get("message_id") and o.get("chat_id")): return None
-    ch = o.get("channel", "feishu")
-    return {"channel": ch, "chat_id": o["chat_id"], "chat_type": "p2p", "message_id": o["message_id"],
-            "sender_id": br.WECOM["owner_userid"] if ch == "wecom" else br.OWNER_OPEN_ID, "sender_name": br.OWNER_NAME}
-
-
 def take_handoffs(result):
     """拆出这一轮命令交来的转交。返回 (剩下的文字, [(项目, 备注, 原样放回去的记录行)])。"""
     rest, recs = team.rec_take(result or "", {"handoff"})
@@ -487,7 +468,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             d1 = br.directive1(result)[1]
             held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in br.split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
             result = "\n".join(b for s, b in br.split_taskcmds(br.directive1(result)[0]) if s is None)
-            if br.owner_dm_task(t) or br.chain_src(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
+            if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
                 br.owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
                          f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result

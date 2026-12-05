@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "first_prompt", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -447,9 +447,23 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.plan_note(t)}
+{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}
 任务书：
 {t['brief']}{t.get('takeover', '')}"""
+
+
+def workflow_note(t):
+    """项目主负责人的任务带项目的工作流正文（5.0：项目设了 workflow 才有；内置的“版本负责人”或用户自己的 skill）。
+    不是主负责人的任务不带：下级只听上级的任务书。读不到工作流时写明，照样干活。"""
+    me, tm = tk._me(), tk._mod_team()
+    proj = t.get("project") or ""
+    lead = tk.members.lead_of(me, proj, t.get("repo") or "") if proj else None
+    if not lead or lead["name"] != t.get("member"): return ""
+    wf = tm.gate_conf(me, proj, tm.conf(tk.CFG))
+    if wf is None: return ""
+    w = tm.workflow(wf)
+    if w.get("error"): return f"\n## 工作流\n{w['error']}。没有工作流正文，你自己定怎么干，服务的规矩照旧。\n"
+    return f"\n## 工作流：{w['name']}\n{w['body']}\n"
 
 
 def part(t):
