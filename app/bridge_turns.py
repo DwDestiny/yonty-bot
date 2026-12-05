@@ -637,35 +637,11 @@ def handle(ev):
             br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
                       int(ev.get("create_time", "0")) / 1000 or time.time())
             br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
-            pm = ev.get("pm")
-            if pm: key = ev["pm_key"]; s = br.get_session(key)
             prompt = br.build_prompt(ev, name, ctx, quoted)
             if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
-            if pm:
-                prompt = br.pm_head(pm, key, s) + prompt
-                if ev.get("handover_note"): prompt += f"\n\n[主控转交] 备注：{ev['handover_note']}（上面是主人的原话，原样带过来的）"
-            extras = []   # 项目经理中途的结果并进最后一条一起办，里面的 [方案]、[派活] 不丢
-            if br.STRICT: prompt = br.with_board(s, prompt, pm, owner and ev.get("chat_type") == "p2p" or bool(pm and owner))
+            prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
             result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
-                                on_extra=lambda x: extras.append(x) if pm and br.STRICT else br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), **({"layer": pm} if pm else {}))
-            if pm and (nm := br.not_mine(result)) is not None:   # 项目经理退回：主控重新判断这条消息
-                tasks.decide("不是我的", session=key, why=nm or "没写理由")
-                br.sticky.pop(br.session_key(ev), None)
-                br.enqueue(br.session_key(ev), dict(ev, pm=None, no_route=True)); result = ""
-            elif pm and br.STRICT and (result or extras):
-                result = "\n\n".join(x for x in extras + [result] if (x or "").strip())
-                redo = lambda note: br.run_claude(key, s, note, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True, layer=pm)
-                result = br.with_retry(ev, key, result, redo, pm)
-                direct = ev.get("chat_type") != "p2p"
-                src = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id", "thread_id", "root_id", "content", "create_time") if ev.get(k)}
-                result = team.visible(br.pm_marks(pm, key, owner, result, ev.get("hop") or 0, src=None if direct else src, idem=f"pm-{ev.get('message_id')}-{ev.get('hop') or 0}"))
-                if direct: result = f"【{pm}】" + result if result else ""
-                elif result:   # 项目经理的话经主控说
-                    tasks.dl.submit(tasks._me(), tasks.dl.pm_sender(pm, key, owner), "主控", "节点", result, ev.get("hop") or 0, None, {"voice": True, "auto": True, "src_im": src}, trusted=True)
-                    result = ""
-            elif pm and result:
-                result = br.pm_marks(pm, key, owner, result)
-                if result.strip(): result = f"【{pm}】" + result
+                                on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"))
     except br.QuotaOut: result, stuck = None, True
     except br.Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:

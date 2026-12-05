@@ -619,9 +619,12 @@ def delivery_tick():
             k = br.base_key(fr.get("key")) or ("p2p:" + br.OWNER_OPEN_ID)
             if br.fyi(r, k): groups.setdefault(("fyi", fr["ref"], k), []).append(r); continue
             groups.setdefault(("sess", fr["ref"], k), []).append(r)
-        elif to == "项目经理":
-            k = br.pm_key(r["to"]["project"], br.base_key(fr.get("key")))
-            groups.setdefault(("sess", fr["ref"], k), []).append(r)
+        elif to == "项目经理":   # 5.0：没有项目经理会话了，投给项目经理的话交给项目主负责人成员（写进它的收件箱，它闲着就起一轮）
+            lead = tasks.members.lead_of(tk, r["to"].get("project") or "")
+            try: st = tasks.members.deliver(tk, lead["name"], r["full"], {"sender_name": fr.get("label") or fr.get("ref"), "owner": False}, kind="留言", who=fr.get("label") or fr.get("ref"), wake=True, idem=f"dl{r['id']}")[0] if lead else "gone"
+            except Exception: br.log.exception("lead delivery failed"); st = "error"
+            dl.update(tk, r["id"], status="sent" if st != "gone" and st != "error" else "dropped")
+            tasks.decide("投给项目经理改投负责人", sender=fr.get("ref"), to=(lead or {}).get("name") or "没有负责人", why=st)
     for g in [g for g in groups if g[0] == "fyi" and ("sess",) + g[1:] in groups]: groups[("sess",) + g[1:]] += groups.pop(g)   # 反正要叫醒：一起交给主控，由它一次说完
     st = dl.limits(tk)
     for g, rs in groups.items():

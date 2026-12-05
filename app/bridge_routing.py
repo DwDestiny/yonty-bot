@@ -126,7 +126,7 @@ def talk_load():
 
 def talk_get(key):
     """这个聊天正在跟哪个成员“对话中”（/talk 或卡片按钮设的）：返回成员名，没有或过期返回 None。只对主人私聊生效，调用方先判断。"""
-    e = talk_load().get(key)
+    e = br.talk_load().get(key)
     if not e: return None
     if time.time() - e.get("ts", 0) > br.TALK_MIN * 60 or not (m := tasks.members.get(tasks._me(), e.get("member"))) or m.get("status") != "active":
         br.talk_clear(key); return None
@@ -135,7 +135,7 @@ def talk_get(key):
 
 def talk_until(key):
     """对话中到什么时候过期（时间戳），没有返回 None。给 S5 的卡片写“几点过期”用。"""
-    e = talk_load().get(key)
+    e = br.talk_load().get(key)
     return e["ts"] + br.TALK_MIN * 60 if e and br.talk_get(key) else None
 
 
@@ -144,12 +144,12 @@ def talk_set(key, name, now=None):
     m = tasks.members.get(tasks._me(), name)
     if not m or m.get("status") != "active": return f"没有在岗的成员 {name}"
     if g := tasks.members.lead_gate(tasks._me(), m.get("repo") or "", m.get("project") or ""): return g
-    d = talk_load(); d[key] = {"member": name, "ts": now or time.time()}
+    d = br.talk_load(); d[key] = {"member": name, "ts": now or time.time()}
     br.save(br.TALK_FILE, d); return ""
 
 
 def talk_clear(key):
-    d = talk_load()
+    d = br.talk_load()
     if key in d: d.pop(key); br.save(br.TALK_FILE, d)
 
 
