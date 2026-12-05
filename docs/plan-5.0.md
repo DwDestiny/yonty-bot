@@ -184,7 +184,7 @@ S5：
 7. **成员续接会话。** Devin 成员和 agy 一样接着同一段会话（`session/load`，真机已通）；成员档案里的会话方式对 Devin 生效。文档里“Pi、Devin、ZCode 不续接”相应改成只有 Pi、ZCode。
 8. **不加按用量截停。** 免费模型不扣额度也不花钱，按 token 设上限只会打断正常的大活。失控的情况由现有的按时间（`max_min`）和按工具调用次数（`max_requests`）截停兜住；防花钱靠第 2 条的速度核对和模型核对。累计用量照第 6 条记下来，只用来看，不用来停。
 9. **查清真机上一处拦截**：任务按流程跑 `tasks.py grant` 申请读范围外文件时也被护栏拦了。查是测试实例的配置问题还是 Devin 路径上 `tasks.py` 命令过不了护栏；是后者就修，保证 Devin 任务能用 `tasks.py` 的各个命令（progress 真机上是通的）。
-10. **默认模型**：样例配置里 Devin 的 `model` 写 `swe-2-1-high`；文档写明免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
+10. **默认模型**：样例配置里 Devin 的 `model` 写 `swe-2-1-max`（主人 2026-12-05：免费范围内思考档开最大）；文档写明免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 
 不做：云端会话（`devin acp --cloud`，代码会离开本机，等主人定）；定时运行接 Devin；分叉、压缩、终端接手。
 
@@ -197,7 +197,7 @@ S5：
 ### 9.1 云端会话（默认关，按成员开）
 
 - 接法：官方的 `devin acp --cloud`（同一套 ACP）。2026-12-05 实测 `session/new` 返回的选项：`platform`（linux、macos、windows）、`devin_version`（云端的智能体档，例如 `devin-swe21-high`、`devin-2-5`）、`repos`（账号已接的 GitHub 仓库）、`org_id`、`persona_slug`。会话在发第一条提示前不建。
-- 配置：Devin 成员（或 `tasks.agents.devin`）加 `cloud`：`{"on": false, "platform": "linux", "version": "devin-swe21-high", "repos": [...允许上云的仓库...]}`。`on` 为假或仓库不在名单里，一律本机跑。成员档案里写明它在云端跑、在哪个平台。
+- 配置：Devin 成员（或 `tasks.agents.devin`）加 `cloud`：`{"on": false, "platform": "linux", "version": "devin-swe21-max", "repos": [...允许上云的仓库...]}`。`on` 为假或仓库不在名单里，一律本机跑。成员档案里写明它在云端跑、在哪个平台。
 - 代码怎么过去、怎么回来：云端机器自己从 GitHub 克隆（仓库要先在 Devin 后台接好），结果是分支或合并请求。服务不把本机工作树传上去；任务书里写清仓库和基线分支；云端做完后服务把那个分支拉回来，在本机沙箱里跑验证，再按现有流程收尾。
 - 护栏的差别要写进文档和成员档案：云端会话不过本机的钩子，实例的读写范围管不到它。所以只有主人列进 `repos` 的仓库能上云；带范围的任务、定时运行、涉及实例私密目录的活不上云。
 - 核对：开会话后核对 `platform`、`devin_version`、`repos` 三个选项的当前值和要的一致；`devin_version` 带 lightning 或不在配置允许的名单里就不开工（防花钱）。
@@ -207,5 +207,5 @@ S5：
 ### 9.2 自动评审
 
 - Devin 自带的 Devin Review 能自动评审 GitHub 合并请求，但不在免费范围里：官方文档写“首次评审起免费试用 14 天，之后按额度计”，自动评审每个合并请求默认最多花 5 美元的按需额度。所以不拿它当默认方案。
-- 本版做法：用 bot 自己的成员来评审，跑本机的免费模型。新增内置成员模板“评审”：Agent 用 Devin（`devin acp --agent-type review`，官方的只读评审智能体），模型 `swe-2-1-high`；触发器接 4.2 的 webhook 来源（GitHub 的 pull_request 事件：opened、synchronize、ready_for_review）；评审结果由服务用 `gh pr review --comment` 发到合并请求上（登记成动作，受动作白名单管）；同一个合并请求新的推送只评增量；草稿和机器人自己开的合并请求默认跳过。
+- 本版做法：用 bot 自己的成员来评审，跑本机的免费模型。新增内置成员模板“评审”：Agent 用 Devin（`devin acp --agent-type review`，官方的只读评审智能体），模型 `swe-2-1-max`；触发器接 4.2 的 webhook 来源（GitHub 的 pull_request 事件：opened、synchronize、ready_for_review）；评审结果由服务用 `gh pr review --comment` 发到合并请求上（登记成动作，受动作白名单管）；同一个合并请求新的推送只评增量；草稿和机器人自己开的合并请求默认跳过。
 - 仓库的 webhook 地址归项目自己配（见 webhook 边界），文档写清步骤。
