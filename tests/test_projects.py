@@ -414,6 +414,14 @@ class Migrate5Test(Base):
         self.assertEqual(up.restore_state('4.2.3', '5.0.0'), [])   # 备份用掉了，不会再还原一次
 
 
+class DocsTest(Base):
+    def test_project_page_reachable_and_skill_list_small(self):
+        self.assertIn('没有就不开工', self.M.docs(self.me, '项目'))   # 实例里读得到（scaffold 整个复制 docs-agent）
+        self.assertIn('项目', self.M.docs(self.me, ''))
+        self.assertLessEqual(len(self.t.skill_list().encode()), 600)
+        self.assertIn('- 项目：', self.t.skill_list())
+
+
 class ScheduleOwnerTest(unittest.TestCase):
     """每个任务都属于一个成员：没挂成员的老定时，跑出来的任务归它升级时建的成员，没有就归项目主负责人。"""
     setUp, make = S.Lifecycle.setUp, S.Lifecycle.make
@@ -454,6 +462,15 @@ class ProjectTurnTest(OC.Harness):
         self.assertFalse(rs[0]['ok']); self.assertIn('主人私聊', rs[0]['error'])
         self.assertTrue(rs[1]['ok'])   # 看可以
         self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
+
+    def test_assign_line_via_commands(self):
+        add = lambda n: (['member', '--do', 'add', '--name', n, '--repo', str(self.e.repo), '--intro', '干活的', '--objective', '做好'], '')
+        self.turns([('好', [add('Amy'), (['line', '--do', 'open', '--name', 'A', '--member', '负责人'], ''), (['line', '--do', 'assign', '--name', 'A', '--member', 'Amy'], ''),
+                            (['line', '--do', 'list'], '')])])
+        self.say('线 A 交给 Amy')
+        rs = self.receipts()[-4:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+        self.assertEqual(self.t.members.line_member(self.t._me(), str(self.e.repo), 'A')['name'], 'Amy')
 
     def test_task_cannot_call_project(self):
         r = self.b.box_now(0, 'project', {'do': 'set', 'project': 'proj', 'member': '负责人'})   # 认不出是聊天里的哪一轮（任务、定时运行）

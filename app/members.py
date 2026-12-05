@@ -6,8 +6,8 @@
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；docs/agent/*.md
-Output: 成员档案的读写，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；member、line、trigger 命令的执行
-Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新键，不改原来档案的文件名和定时记录，旧版本读得回去。设计见 docs/members.md
+Output: 成员档案的读写，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
+Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新键，不改原来档案的文件名和定时记录；5.0 迁移改了成员的上级（旧版本读到“主人”当找不到上级，只是不再下放权限），前先备份到 state/backup-5.0/。设计见 docs/members.md
 """
 import hashlib, json, os, re, time
 
@@ -857,7 +857,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
         if not s:
             have = [x["thing"] for x in lines(tk, repo=repo, open_only=True)]
             return None, (f"没有“{name}”这条线。这个项目开着的线：{'、'.join(have) or '没有'}。"
-                          f"一直要做的事先开线（tasks.py line --do open），一次就完的小活不写 --line，直接挂在项目下")
+                          f"一直要做的事先开线（tasks.py line --do open），一次就完的小活不写 --line，服务建临时成员接")
         if not s["line"].get("open"): return None, f"“{name}”这条线已经收了。要接着做就重新开（tasks.py line --do open --name {name}）"
         lm = get(tk, s["line"].get("member"))
         lm = lm if lm and lm.get("status") == "active" else None
@@ -916,7 +916,7 @@ def sweep_temp(tk, now=None):
 
 # ---------- 命令 ----------
 def command(tk, op, req, ctx):
-    """member、line、trigger 三个命令（当场办）。ctx：{"by", "project"（项目经理那一轮的项目）, "write"（能不能改）, "creator"}。返回 (ok, 文字)。"""
+    """member、line、trigger、project 四个命令（当场办）。ctx：{"by", "project"（项目经理那一轮的项目）, "write"（能不能改）, "creator"}。返回 (ok, 文字)。"""
     do = req.get("do") or "list"
     if op == "member":
         if do == "list": return True, listing(tk, ctx.get("project") or None)
