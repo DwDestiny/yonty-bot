@@ -320,6 +320,49 @@ class LeadChainTest(Base):
             self.assertFalse(self.t.quiet({'id': 9, 'turn': 1}, 1000)); self.assertFalse(self.t.quiet({'id': 9, 'turn': 1}, 1300)); self.assertTrue(self.t.quiet({'id': 9, 'turn': 1}, 1601))
 
 
+class LeadCmdTest(Base):
+    """原 test_team 里“主控转回来、项目经理接着派”那组测试的不变量，在 5.0 用主负责人成员的命令重新表达（闸门打开）。"""
+    LEGACY = True
+
+    def lead(self, *scripts):
+        self.layers(['[转交] proj 做'], list(scripts)); self.say('开工')
+
+    def test_partial_success_kept_not_repeated(self):
+        """原 test_partial_success_kept_not_repeated：同一个标题再派一次被拒（已经派过），已派出去的不动、不重复。"""
+        self.lead(PLAN + block(self.e.repo, '甲', 'src/a'))
+        self.rcpts.clear(); self.wake_lead(); self.e.as_lead(block(self.e.repo, '甲', 'src/a'))
+        self.assertEqual([t['title'] for t in self.new()], ['甲'])
+        self.assertTrue(any('已经派过' in r for r in self.rcpts), self.rcpts)
+
+    def test_instruct_same_rid_enters_the_inbox_once(self):
+        """原 test_follow_steer_idempotent：同一个请求号的指令只进一次收件箱。"""
+        self.lead(PLAN + block(self.e.repo, '甲', 'src/a')); self.e.tick(); a = self.by('甲'); self.wake_lead(); lt = self.e.lead_task()
+        m = self.t.members.of_task(self.t._me(), lt)
+        req = {'task': self.t.ref(a), 'text': '接着改', 'rid': 'r1'}
+        r1 = self.b.member_instruct(m, lt, dict(req)); r2 = self.b.member_instruct(m, lt, dict(req))
+        self.assertIn('ok', r1); self.assertIn('不重复', r2.get('ok', ''))
+        self.assertEqual(len([x for x in self.t.inbox_items(a['id']) if x['text'] == '接着改']), 1)
+
+    def test_non_owner_words_reach_the_lead_without_owner_identity(self):
+        """原 test_coworker_chain_cannot_follow：同事（非主人）的话送到主负责人，条目不带主人身份；它的指令也发不了版、加不了预算。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        st, t, _ = self.t.members.deliver(self.t, m['name'], '帮我看看', {'sender_name': '同事甲', 'sender_id': A.MATE, 'owner': False, 'message_id': 'om_mate1', 'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group'})
+        items = self.t.inbox_items(t['id']); self.assertEqual([x['owner'] for x in items if x['text'] == '帮我看看'], [False])
+        self.assertFalse(self.t.personal(self.t.load(t['id'])))   # 同事起的链：到不了主人权限
+        self.t.update(t['id'], status='running', turn=1)
+        a = self.e.task(title='乙', thing='乙', plan='x', member=m['name'], status='running')
+        for k, v in (('release', '只发 beta'), ('budget', '30'), ('unlock-accept', True)):
+            r = self.b.member_instruct(m, self.t.load(t['id']), {'task': self.t.ref(a), 'text': '做', k: v})
+            self.assertIn('err', r, k)
+
+    def test_handoff_same_message_goes_once(self):
+        """原 test_rewrite_does_not_repeat_handover：同一条消息重送（重写、重启）只进一次收件箱。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj'); ev = {'sender_name': '小王', 'sender_id': A.OWNER, 'owner': True, 'message_id': 'om_dup1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p'}
+        s1, t1, _ = self.t.members.deliver(self.t, m['name'], '开工', ev)
+        s2, t2, _ = self.t.members.deliver(self.t, m['name'], '开工', ev)
+        self.assertEqual(s2, 'dup'); self.assertEqual(len([x for x in self.t.inbox_items(t1['id']) if x['text'] == '开工']), 1)
+
+
 class HoldTest(Base):
     LEGACY = True   # 老方案：几个开发任务并行、收口
     def start(self):

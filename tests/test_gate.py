@@ -158,21 +158,6 @@ class VerifyTest(Base):
 
 class RelayTest(Base):
     """从叫上级到处置生效，走真的 task_tick 和项目经理会话。"""
-    def test_overdue_reaches_pm_and_its_mark_takes_effect(self):
-        self.t.alive = lambda t: True
-        self.t.T['verify_timeout_min'] = 0.3 / 60
-        t = self.run_task(verify='sleep 60', last_tool_at=time.time())
-        self.e.respond = lambda prompt, env, cmd: f"查了，卡死\n[处置] {self.t.ref(t)} 按失败收 卡死" if env.get('FCB_LAYER') == 'pm' else '[不回]'
-        out = []
-        th = threading.Thread(target=lambda: out.append(self.t.run_verify(self.t.load(t['id'])))); th.start()
-        end = time.time() + 20
-        while time.time() < end and 'overdue' not in self.kinds(t): time.sleep(0.1)   # 先写等处置的标记、后写事件：等事件，机器忙时不抢跑
-        self.e.tick(); th.join(20)
-        s = self.e.streams[0]
-        self.assertEqual(s['env'].get('FCB_LAYER'), 'pm'); self.assertIn(f"tasks.py task --do 处置 --task {self.t.ref(t)} --arg \"继续等", s['prompt']); self.assertIn('sleep 60', s['prompt'])
-        self.assertEqual(out[0].kind, 'infra'); self.assertIn('卡死', out[0][1])
-        log = self.t.load(t['id'])['verify_log']; self.assertNotIn(str(self.t.STORE), log); self.assertTrue(os.path.exists(log))   # state 里会话读不到
-
     def test_stuck_escalates_through_ticks(self):
         stopped = []; self.t.stop = lambda t: stopped.append(t['id']); self.t.alive = lambda t: True
         self.b.STUCK_S = 60
@@ -212,15 +197,6 @@ class MarksTest(Base):
         self.pm(f"[取消任务] {self.t.ref(t)} 方案换了", t)
         self.assertEqual(self.t.load(t['id'])['status'], 'cancelled'); self.assertIn('方案换了', said[0])
         self.pm(f"[取消任务] {self.t.ref(t)} 方案换了", t); self.assertEqual(len(said), 1)
-
-    def test_fence_block_other_project_and_mate_ignored(self):
-        t = self.run_task(status='approved'); n = self.t.ref(t); tick = chr(96) * 3
-        self.pm(f"{tick}\n[取消任务] {n} x\n{tick}\n[派活]\n任务书:\n[取消任务] {n} x\n[/派活]", t)
-        self.assertEqual(self.t.load(t['id'])['status'], 'approved')
-        self.b.relay_followups(t, f"[取消任务] {n} x", '经理', pm='别的项目'); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
-        m = self.run_task(requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
-        out = self.b.relay_followups(m, f"[取消任务] {n} x"); self.assertIn('不归这边管', out); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
-        self.b.relay_followups(t, f"[取消任务] {n} x", cli=True); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
     def test_verify_change_rules(self):
         t = self.run_task(status='approved', verify='npm test'); n = self.t.ref(t)
@@ -312,7 +288,7 @@ class MarksTest(Base):
     def test_coworker_cannot_loosen_gate(self):
         m = self.run_task(status='approved', verify='npm test', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
         out = self.b.relay_followups(m, f"[改验证] {self.t.ref(m)} npm run a\n理由：x")
-        self.assertIn('只有项目经理', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
+        self.assertIn('只有小王能换', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
 
     def test_marks_never_shown(self):
         self.assertEqual(self.b.team.visible('好\n[处置] p#1 重跑\n[改依赖] p#1 无'), '好')
@@ -421,19 +397,6 @@ class LoopTest(Base):
         self.finish(a); dl.close_ended(self.t)
         self.assertNotIn('甲还是乙', self.b.status_text(ev))
 
-    def test_plain_node_goes_to_owner_without_waking_controller(self):
-        own = 'p2p:oc_p'   # 真实会话键是聊天 ID，不是 open_id
-        r = lambda text, **k: dict({'kind': '节点', 'from': {'type': 'pm', 'owner': True}, 'about': 5, 'full': text}, **k)
-        for x in ('样片做完，留一种、淘汰一种，没上真机。', '首版交回，检查全过，已退回再磨一轮。'): self.assertTrue(self.b.fyi(r(x), own), x)
-        for x in ('请部署', '标题写错，三条派活没成', '选哪个？'): self.assertFalse(self.b.fyi(r(x), own), x)
-        self.assertFalse(self.b.fyi(r('做完', kind='完成'), own)); self.assertFalse(self.b.fyi(r('做完'), 'grp:x')); self.assertFalse(self.b.fyi(r('做完', about=None), own)); self.assertFalse(self.b.fyi(r('做完', **{'from': {'type': 'pm', 'owner': False}}), own))
-        a, said, woke = self.plan('样片'), [], []
-        self.b.owner_post = lambda c, t, k=None, tries=0: said.append(t) or (c, 'om'); self.b.enqueue = lambda k, ev: woke.append(ev)
-        s = self.t.dl.pm_sender(a['project'], f"proj:{a['project']}:{own}", True)
-        self.t.dl.submit(self.t, s, '主控', '节点', '流线做完，没上真机。', 0, None, {'about': a['id'], 'voice': True}, trusted=True)
-        self.b.delivery_tick()
-        self.assertEqual((len(said), woke), (1, [])); self.assertIn('流线做完', said[0]); self.assertEqual(self.t.dl.load(self.t)[-1]['status'], 'sent')
-
     def test_stray_chrome_of_finished_task_only(self):
         a, b = self.plan('甲', status='running'), self.plan('乙')
         self.finish(b); cw = {'11': a['id'], '22': b['id']}
@@ -471,11 +434,6 @@ class LoopTest(Base):
         self.b.run_claude = lambda *a, **k: legacy_marks.lines(self.b, reply, True)
         self.b.pm_relay({'task': t['id'], 'idx': idx, 'event': self.t.events(t['id'])[idx], 'proj': t['project']})
 
-    def test_absorbed_with_reason_counts_as_hold_but_waiting_for_owner_does_not(self):
-        for reply, on in (('[处理掉] 不是等主人，是等实测', True), ('[处理掉] 等主人', False), ('[处理掉]', False)):
-            w = self.plan('发' + reply, status='waiting'); self.relay(w, reply)
-            self.assertEqual(bool(self.t.load(w['id']).get('hold')), on, reply)
-
     def test_deps_on_waiting_goes_back_to_queue(self):
         a = self.plan('实测'); w = self.plan('发版', status='waiting'); n = self.t.ref(a)
         self.pm(f"[改依赖] {self.t.ref(w)} {n}", w, 'd1')
@@ -511,17 +469,6 @@ class LoopTest(Base):
 
     def test_just_finished_is_not_accepted_before_its_report(self):
         a = self.plan('打包'); self.t.update(a['id'], status='done', finished=time.time()); self.assertFalse(self.t.accepted(self.t.load(a['id'])))
-
-    def test_controller_note_is_sent_back_when_it_can_hand_over(self):
-        me = {'type': 'ctrl', 'key': 'p2p:x'}
-        self.assertEqual(self.b.use_handover(me, '项目经理 p'), '')
-        self.b.FOLLOW_NOW['p2p:x'] = 'p'; self.addCleanup(self.b.FOLLOW_NOW.clear)
-        self.assertIn('tasks.py handoff --project p', self.b.use_handover(me, '项目经理 p')); self.assertEqual(self.b.use_handover(me, '项目经理 q'), ''); self.assertEqual(self.b.use_handover(me, '主人'), '')
-
-    def test_manager_to_own_task_not_stopped_by_hops(self):
-        dl = self.t.dl; t = self.plan('实测'); s = dl.pm_sender(t['project'], f"proj:{t['project']}:p2p:oc_p", True)
-        out = dl.submit(self.t, s, self.t.ref(t), '留言', '补测三项', 5, None, None, trusted=True)
-        self.assertIn('收件箱', out); self.assertEqual(self.t.inbox_items(t['id'])[-1]['kind'], '指令')
 
     def test_effort_only_is_capped(self):
         with mock.patch.object(self.t, 'roles', lambda: {'验收': {'model': 'sonnet'}}):

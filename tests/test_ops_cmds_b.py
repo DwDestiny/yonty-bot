@@ -93,11 +93,21 @@ class Fields(LeadHarness):
         """batch 一次交方案和派活：JSON 里的字段跟参数同名。"""
         self.e.meminfo(64, 60)
         items = [{'op': 'plan', 'name': '修', 'version': '2.2.0', 'text': PLAN_BODY},
-                 {'op': 'dispatch', 'repo': str(self.e.repo), 'plan': '修', 'title': '主', 'files': 'src', 'role': '开发', 'verify': 'true', 'text': BRIEF, 'now': True}]
+                 {'op': 'dispatch', 'repo': str(self.e.repo), 'plan': '修', 'title': '主', 'files': 'src', 'role': '开发', 'verify': 'true', 'text': BRIEF}]
         self.turns([HANDOFF], [('好', [(['batch'], json.dumps(items, ensure_ascii=False))])])
         self.say('开工')
         self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
-        self.assertEqual(self.by('主').get('release'), '立即')
+        self.assertEqual(self.by('主')['plan'], '修')
+
+    def test_batch_stops_at_the_first_refusal_and_says_how_many_went(self):
+        """5.0：负责人（成员）任务里的 batch 一条条办，遇到办不成的就停，回执写前面办了几条；--now 只有主人能用。"""
+        self.e.meminfo(64, 60)
+        items = [{'op': 'plan', 'name': '修', 'version': '2.2.0', 'text': PLAN_BODY},
+                 {'op': 'dispatch', 'repo': str(self.e.repo), 'plan': '修', 'title': '主', 'files': 'src', 'role': '开发', 'verify': 'true', 'text': BRIEF, 'now': True}]
+        self.turns([HANDOFF], [('好', [(['batch'], json.dumps(items, ensure_ascii=False))])])
+        self.say('开工')
+        r = self.receipts()[-1]; self.assertFalse(r['ok']); self.assertIn('前 1 条已办', r['error']); self.assertIn('--now', r['error'])
+        self.assertTrue(self.b.team.plan_of('proj', '修')); self.assertEqual(self.new(), [])
 
     def test_flag_takes_no_value(self):
         items = [{'op': 'dispatch', 'title': '主', 'text': BRIEF, 'cloud': '是'}]
