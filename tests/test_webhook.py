@@ -218,7 +218,7 @@ class Managed(OC.Harness):
         self.assertTrue(r['ok'], r)
         x = self.t._mod('perms').get(self.t._me(), 'p1'); self.assertIn('tid-0001', '\n'.join(x['lines']))
         self.assertNotIn(tok, self.records())
-        self.assertIn('在起', self.allow('p1'))
+        self.assertIn('公网入口 hook.example.com', self.allow('p1'))   # 装没装 cloudflared 说法不同
         f = self.e.inst / 'state' / 'cloudflared-token'
         self.assertEqual(f.read_text(), tok); self.assertEqual(f.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.b.wh.managed(self.b.ROOT)['tunnel']['hostname'], 'hook.example.com')
