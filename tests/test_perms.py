@@ -225,5 +225,21 @@ class RuleTest(Base):
         self.assertEqual(self.P.ask(self.tk, '改配置', 't', [], ex, subject='Max', key='x', can_always=False)[0], 'pending')
 
 
+class ChainTest(Base):
+    """定时运行、触发器跑的任务：按源头认是不是主人这条链（#96 的规矩），不当成同事请求。"""
+    def test_owner_schedule_runs_safe_action_directly(self):
+        self.act('fix', script='echo FIX >> posted.txt', danger='')
+        sc = self.e.inst / 'scope.json'; sc.write_text(json.dumps({'actions': ['fix'], 'to': '主控'}))
+        sch = self.t._mod('scheduler')
+        for owner, ref in ((True, 'proj#S1'), (False, 'proj#S2')):
+            os.makedirs(sch.DIR, exist_ok=True)
+            sch.save({'id': int(ref[-1]), 'ref': ref, 'status': 'active', 'creator': {'owner': owner, 'name': 'x'}})
+            t = self.e.task(owner=False, schedule=ref, scope=str(sc), requester={'channel': 'feishu', 'id': 'schedule', 'name': ref, 'owner': False})
+            ok, msg = self.acts.request(self.tk, 'fix', {}, self.t.dl.task_sender(self.tk, t), scope=['fix'])
+            if owner: self.assertNotIn('权限请求', msg, ref)   # 主人建的：不危险的直接办
+            else: self.assertIn('同事请求', msg, ref)   # 同事建的：照问主人
+        self.assertEqual(self.lines(), ['FIX'])
+
+
 if __name__ == '__main__':
     unittest.main()

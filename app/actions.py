@@ -140,7 +140,14 @@ def who(tk, sender):
         t = tk.load(int(s["task"])) or {}
         m = t.get("member") or ""
         ag = ((tk.members.get(tk, m) or {}).get("agent") or "claude") if m else "claude"
-        return m, bool((t.get("requester") or {}).get("owner")), ag, {"task": t.get("id")}
+        rq = t.get("requester") or {}
+        chain = bool(rq.get("owner"))
+        if not chain and rq.get("id") == "schedule" and t.get("schedule"):   # 定时运行按建它的人认：主人建的算主人这条链（范围里的动作是主人给的）
+            sc = tk._mod("scheduler").by_ref(t["schedule"]) or {}
+            chain = bool((sc.get("creator") or {}).get("owner"))
+        elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):   # 成员的触发器：成员只能在主人私聊这条链上建
+            chain = True
+        return m, chain, ag, {"task": t.get("id")}
     if s.get("type") == "pm":
         return f"项目经理:{s.get('project') or s.get('ref')}", bool(s.get("owner")), "claude", {"sender": s, "pm": s.get("project") or s.get("ref")}
     return "主控", bool(s.get("owner")), "claude", {"sender": s, "pm": ""}
