@@ -119,7 +119,7 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 
 ## webhook
 
-外部服务推事件进来用。不写 `listen`，或者 `sources` 是空的，服务不监听。改完重启服务。用法和安全边界见 [webhook.md](webhook.md)。
+外部服务推事件进来用。不写 `listen`，或者 `sources` 是空的，服务不监听。改完重启服务。4.2 起主控可以用 `tasks.py hook` 提来源和公网入口，主人允许了由服务写进 `state/webhook-sources.json`，不用改这里，见 [webhook.md](webhook.md) 第 2、4 节。用法和安全边界见 [webhook.md](webhook.md)。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|

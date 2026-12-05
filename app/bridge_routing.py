@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import hashlib, json, os, re, time
+import hashlib, json, os, re, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "pm_key", "route", "can_answer", "close_requests", "own_private", "answer", "pm_body", "pm_intro", "pm_head", "pm_notes", "pm_marks", "parked_answer", "base_key", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "follow_src", "take_handoffs", "follow_marks", "follow_cmds", "stray_handover", "unrunnable", "adhoc_first", "talk_only", "reply_target", "turn_directives"]
+__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "pm_key", "route", "can_answer", "close_requests", "own_private", "answer", "pm_body", "pm_intro", "pm_head", "pm_notes", "pm_marks", "parked_answer", "base_key", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "follow_src", "take_handoffs", "follow_marks", "follow_cmds", "stray_handover", "unrunnable", "adhoc_first", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -81,7 +81,7 @@ def watch_command(do, task="", source="", match="", note=""):
     if do == "stop":
         w = wh.set_status(br.ROOT, task, "stopped")
         return (True, f"{w['ref']} 停了。") if w else (False, f"没有 {task}（--task 写 短名#W编号）")
-    if source not in br.WH["sources"]: return False, f"没有来源 {source}：config.json 的 webhook.sources 里有：{'、'.join(br.WH['sources']) or '（还没配）'}"
+    if source not in br.WH["sources"]: return False, f"没有来源 {source}：现在有 {'、'.join(br.WH['sources']) or '（还没有，用 tasks.py hook --do add 提）'}"
     t, cands = tasks.resolve(task)
     if not t: return False, br.ambiguous(task, cands) if len(cands) > 1 else f"没有 {task} 这个任务"
     if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.LABEL.get(t['status'])}"
@@ -629,3 +629,110 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
             tasks.update(t["id"], auto_follow=tasks.load(t["id"]).get("auto_follow", 0) + 1)
             text = br.task_directive(dict(rev, idem=idem) if idem else rev, text)
     return text
+
+
+# ---------- 4.2：外部事件来源由主控提、主人允许、服务来配（#112）。公网入口（隧道、Worker）是项目自己搭的，不归服务管 ----------
+def _hook_file(path, cap):
+    """主控交来的密钥、令牌文件：绝对路径、普通文件、不大；不在机器人目录和私密目录里。读出来去掉首尾空白。"""
+    raw = os.path.expanduser(str(path or ""))
+    if not os.path.isabs(raw): raise ValueError("要写绝对路径")
+    p = os.path.realpath(raw)
+    if p.startswith(os.path.realpath(br.ROOT) + os.sep) or tasks.named_private(p): raise ValueError("文件不能在机器人目录或私密目录里")
+    if not os.path.isfile(p) or os.path.getsize(p) > cap: raise ValueError(f"要是 {cap} 字节以内的普通文件")
+    with open(p, encoding="utf-8") as f: return f.read().strip()
+
+
+def _stage(text):
+    sid = uuid.uuid4().hex[:16]
+    wh._write_private(os.path.join(br.ROOT, wh.STAGED, sid), text)
+    return sid
+
+
+def hook_staged(sid, drop=False):
+    p = os.path.join(br.ROOT, wh.STAGED, re.sub(r"[^0-9a-f]", "", str(sid)))
+    try:
+        with open(p, encoding="utf-8") as f: s = f.read()
+    except OSError: s = None
+    if drop:
+        try: os.remove(p)
+        except OSError: pass
+    return s
+
+
+def _fp(s): return hashlib.sha256(s.encode()).hexdigest()[:12]
+
+
+def hook_reload():
+    """按 config.json 和服务管的来源重算 br.WH；该听没在听的，当场起监听（不用重启）。端口起不来抛 OSError。"""
+    br.WH = wh.conf(br.CFG, br.ROOT)
+    if br.WH.get("listen") and br.WH["sources"] and not br.WH_SRV:
+        br.WH_SRV = wh.serve(br.WH, br.hook_handle)
+        if br.WH_SRV: br.log.info("webhook listening on %s (%s)", br.WH["listen"], "、".join(br.WH["sources"]))
+    return br.WH_SRV
+
+
+
+def hook_command(do, req, by="主控"):
+    """tasks.py hook：list 看；add 提权限请求（改配置，主人允许了服务才配）；remove 当场办（只收不放）。返回 (成没成, 说明)。"""
+    tk, P, root = tasks._me(), tasks._mod("perms"), br.ROOT
+    m, cfg_src = wh.managed(root), (br.CFG.get("webhook") or {}).get("sources") or {}
+    name, why = str(req.get("name") or ""), str(req.get("why") or "").strip()
+    if do == "list":
+        out = []
+        for k in sorted(set(cfg_src) | set(m["sources"])):
+            v = cfg_src.get(k) or m["sources"].get(k) or {}
+            out.append(f"- {k}｜{v.get('kind', 'hmac')}｜{'config.json 里的' if k in cfg_src else '服务管的'}｜"
+                       + ("在收" if k in br.WH["sources"] and br.WH_SRV else "没在收（缺密钥或监听没起来）") + f"｜/hook/{k}")
+        out.append(f"本机监听：{br.WH.get('listen') or '没有'}" + ("，在听" if br.WH_SRV else "，没在听"))
+        return True, ("外部事件来源：\n" if len(out) > 2 else "还没有外部事件来源。\n") + "\n".join(out)
+    if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
+    if do == "add":
+        if not re.fullmatch(wh.NAME_RE, name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
+        if name in cfg_src or name in m["sources"] or name in wh.secrets_load(root): return False, f"来源 {name} 已经有了。要换密钥，先 --do remove 再加"
+        kind = str(req.get("kind") or "hmac")
+        if kind not in wh.KINDS: return False, f"--kind 只能是 {'、'.join(wh.KINDS)}"
+        try: rate = int(req.get("rate") or 60)
+        except ValueError: rate = 0
+        if not 1 <= rate <= 600: return False, "--rate 写每分钟最多收几次，1 到 600"
+        if not req.get("secret_file"): return False, "要 --secret-file：hmac、github 写你生成、同时填给对方的随机串；x 写 X 应用的 API Secret"
+        try: sec = _hook_file(req["secret_file"], 4096)
+        except ValueError as e: return False, f"密钥文件：{e}"
+        if re.search(r"\s", sec) or len(sec) < (16 if kind == "x" else 32):
+            return False, "密钥不能带空白；hmac、github 至少 32 个字符（python3 -c \"import secrets; print(secrets.token_hex(32))\"）"
+        sid = _stage(sec)
+        lines = [f"来源名：{name}（地址路径 /hook/{name}）", f"验法：{kind}" + ("（X 直推，服务自己答 CRC）" if kind == "x" else ""), f"每分钟最多收 {rate} 次",
+                 f"密钥：{by}交来的，指纹 {_fp(sec)}，只存服务的 state/，不进这条记录",
+                 f"本机监听：{br.WH.get('listen') or wh.DEFAULT_LISTEN}（只听本机）", f"用途：{why}",
+                 "外部事件只当材料，不带任何权限；要有人接，还要另挂 tasks.py watch 或成员的触发器。"]
+        st, pid = P.ask(tk, "改配置", f"{by} 要接外部事件来源 {name}", lines, {"type": "hook", "ref": sid, "spec": {"do": "add", "name": name, "kind": kind, "rate": rate}},
+                        subject="主控", can_always=False, by=by)
+        return True, f"交给{br.OWNER_NAME}了（权限请求 {pid}），允许了服务当场开始收，不用重启。密钥你那份留着填给对方。"
+    if do == "remove":
+        if name in cfg_src: return False, f"{name} 写在 config.json 里，只能{br.OWNER_NAME}自己改"
+        if name not in m["sources"]: return False, f"没有服务管的来源 {name}"
+        m["sources"].pop(name); wh.managed_save(root, m)
+        s = wh.secrets_load(root); s.pop(name, None); wh.secrets_save(root, s)
+        br.hook_reload(); tasks.decide("撤外部来源", name=name, by=by)
+        return True, f"来源 {name} 撤了，/hook/{name} 不再收。"
+    return False, "--do 只能是 list、add、remove"
+
+
+def hook_apply(sid, sp, pid):
+    """主人允许了：把等着的密钥落到 state/，当场生效。出错抛异常，请求退回等主人再定（密钥还留着）。"""
+    root, text = br.ROOT, br.hook_staged(sid)
+    if text is None: raise RuntimeError("交来的密钥不在了，让主控重新提")
+    m = wh.managed(root)
+    if sp["do"] == "add":
+        name = sp["name"]
+        if name in ((br.CFG.get("webhook") or {}).get("sources") or {}) or name in m["sources"] or name in wh.secrets_load(root):
+            br.hook_staged(sid, drop=True); return f"来源 {name} 在这期间已经有了，没动它。"
+        s0, m0 = wh.secrets_load(root), json.loads(json.dumps(m))
+        s = dict(s0, **{name: text}); wh.secrets_save(root, s)
+        m["sources"][name] = {"kind": sp["kind"], "rate_per_min": sp["rate"], "perm": pid, "at": time.time()}; wh.managed_save(root, m)
+        try: br.hook_reload()
+        except OSError:
+            wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
+        br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
+        return (f"来源 {name} 接上了：本机 {br.WH['listen']}/hook/{name} 在收。公网地址怎么转进来由项目自己搭；"
+                "要有人接，还要挂 tasks.py watch 或成员的触发器。")
+    raise ValueError(f"不认识的配置：{sp.get('do')}")

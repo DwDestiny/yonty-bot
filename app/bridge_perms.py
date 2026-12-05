@@ -58,8 +58,15 @@ def _ex_reg(tk, x, yes, why):
     return f"动作 {name} 登记好了。"
 
 
+def _ex_hook(tk, x, yes, why):
+    if not yes:
+        br.hook_staged(x["exec"]["ref"], drop=True)
+        return "没接这个外部来源。"
+    return br.hook_apply(x["exec"]["ref"], x["exec"]["spec"], x["id"])
+
+
 def perm_execs():
-    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "reg": _ex_reg}
+    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "reg": _ex_reg, "hook": _ex_hook}
 
 
 # ---------- 发给主人 ----------
