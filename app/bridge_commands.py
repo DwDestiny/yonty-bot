@@ -498,7 +498,8 @@ def task_directive(ev, result, errs=None, notes=None):
 
 def dispatch_block(ev, d):
     """3.0 的派活规矩。返回不放行的原因，空串放行。"""
-    pm = ev.get("pm")   # 成员任务派活（member_ev）才带项目；主人私聊里的主控没有项目
+    if not br.STRICT: return ""
+    pm = ev.get("pm")
     if pm:
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
@@ -550,7 +551,7 @@ def dispatch_one(ev, d):
     if pm["auto_model"]: pm = br.task_judge(d, pm)
     if d["model"] and pm["model"] != d["model"]: cloud_note += f"（写的模型是 {d['model']}，实际用 {pm['model']}：这类活由服务定，验证或返工两次没过自动升档。）"
     if d.get("craft") and pm["model"] == "opus" and d["model"] != "opus": cloud_note += f"（画面活“{d['craft'][:30]}”，从 opus 起步。）"
-    plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if br.TASKS_ON and ev.get("pm") and d.get("plan") else {}
+    plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if br.STRICT and ev.get("pm") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
@@ -558,7 +559,7 @@ def dispatch_one(ev, d):
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
         cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
     with team.LK if d["plan"] and ev.get("pm") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
-        if br.TASKS_ON and ev.get("pm") and team.dropped(ev["pm"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
+        if br.STRICT and ev.get("pm") and team.dropped(ev["pm"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
                      verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                      **({"member": mf["member"]} if mf.get("member") else {}),
@@ -569,7 +570,7 @@ def dispatch_one(ev, d):
                      **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
                      **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["pm"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
                          **({"adhoc": True} if (team.plan_of(ev["pm"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
-                        if br.TASKS_ON and ev.get("pm") else {}),
+                        if br.STRICT and ev.get("pm") else {}),
                      requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner, **({"member": bym} if bym else {})},
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
@@ -605,7 +606,7 @@ def dispatch_one(ev, d):
 def plan_thing(ev, d, plan=None):
     """方案任务归哪件事。一个负责人的版本：负责人的活是这个版本这件事（项目经理写了“事情:”就接着那件事，档案、会话跟着走），
     各轮评审共用一份档案（复核轮看得到第一轮的必修），另开的各是一件；老方案一个任务一件。"""
-    if not (br.TASKS_ON and ev.get("pm")): return d.get("thing", "")
+    if not (br.STRICT and ev.get("pm")): return d.get("thing", "")
     if "lead" in (plan or {}):
         if d["title"] == plan["lead"]: return d.get("thing") or d["plan"]
         if d.get("role") == "评审": return f"{d['plan']}·评审"
@@ -651,7 +652,7 @@ def heartbeat_text(t):
 
 def v2_command(ev, text, owner):
     m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text)
-    if br.TASKS_ON and owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
+    if br.STRICT and owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume
     if m:
         if not owner: return f"/{m.group(1)} 只有{br.OWNER_NAME}能用。"

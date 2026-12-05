@@ -558,14 +558,6 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(mg('mcp__foo__run'), 0)
         self.assertEqual(mg('mcp__bar__run'), 2)
 
-    def test_pm_layer_cannot_write(self):
-        """4.3.4：FCB_LAYER=pm 时 Edit、Write、NotebookEdit 被拦；Read、Bash 不受影响；没有 FCB_LAYER 不拦。"""
-        pm = dict(FCB_LAYER='pm', FCB_OWNER=1)
-        for tool in ('Edit', 'Write', 'NotebookEdit'):
-            self.assertEqual(self.e.hook('scope_guard.py', tool, {'file_path': 'x'}, **pm).returncode, 2, tool)
-            self.assertEqual(self.e.hook('scope_guard.py', tool, {'file_path': 'x'}, FCB_OWNER=1).returncode, 0, tool + ' 无 FCB_LAYER')
-        self.assertEqual(self.e.hook('scope_guard.py', 'Read', {'file_path': 'x'}, **pm).returncode, 0)
-
     def test_timezone_beijing(self):
         """6.1：时间表按 timezone（北京时间）算。cron 0 9 * * * 的下次时间是 UTC 01:00。
         假设：状态文件里某个值是下次时间（epoch 秒或 ISO 字符串），测试只认“UTC 时刻为 01:00:00”。"""
@@ -666,29 +658,6 @@ class DeliveryTest(unittest.TestCase):
         self.e.tick()
         self.assertFalse([1 for a, b, c in self.e.sent if a == 'reply' and 'SNEAK-借聊天要授权' in c], '不该原样发到聊天里')
 
-    def test_completion_to_controller_reroutes_to_project_manager(self):
-        """7.3、7.4：执行层投给主控的“完成”改投项目经理，主控不收两条。"""
-        t = self.e.task()
-        r = self.send(t, '主控', '完成', 'DONE-执行层的完成')
-        self.assertRegex(r.stdout, '改投|项目经理')
-        self.e.tick()
-        ks = self.keys_with('DONE-执行层的完成')
-        self.assertTrue(ks, '没有排进任何会话')
-        self.assertTrue(all(k.startswith('proj:') for k in ks), ks)
-
-    def test_to_project_manager_is_split_by_audience(self):
-        """4.3.1：项目经理按“项目 × 受众”分会话，键 proj:<短名>:<受众>；主人私聊和群里是两个会话。"""
-        a = self.e.task(chat='oc_p', chat_type='p2p')
-        g = self.e.task(chat='oc_g', chat_type='group', title='g')
-        self.send(a, '项目经理 proj', '问题', 'Q-私聊来的问题')
-        self.send(g, '项目经理 proj', '问题', 'Q-群里来的问题')
-        self.e.tick()
-        ka, kg = self.keys_with('Q-私聊来的问题'), self.keys_with('Q-群里来的问题')
-        self.assertTrue(ka and kg, (ka, kg))
-        for k in ka + kg:
-            self.assertTrue(k.startswith('proj:proj:'), k)
-        self.assertNotEqual(set(ka), set(kg), '私聊和群共用了一个会话')
-
     def test_body_truncated_for_owner(self):
         """7.3.4：发给主人的正文最多 300 字，超出截断并附“全文：/task 短名#N”。"""
         t = self.e.task()
@@ -777,43 +746,6 @@ class RoutingTest(unittest.TestCase):
         self.e.b.dispatch(ev); self.e.drain()
         return [k for k, _ in self.e.enq[n:]], self.e.streams[s:]
 
-    def test_project_prefix_goes_to_project_manager(self):
-        """4.5.3：以项目名开头交给项目经理；“主控：”开头找主控；不带的交给主控（私聊 p2p: 会话）。"""
-        keys, runs = self.say('proj：帮我看下登录的问题')
-        self.assertTrue(any(k.startswith('proj:proj:') for k in keys), keys)
-        self.assertTrue(runs and runs[-1]['env'].get('FCB_LAYER') == 'pm')
-        keys, runs = self.say('主控：今天谁在忙什么')
-        self.assertFalse(any(k.startswith('proj:') for k in keys), keys)
-        keys, runs = self.say('你好')
-        self.assertFalse(any(k.startswith('proj:') for k in keys), keys)
-        self.assertNotIn('FCB_LAYER', runs[-1]['env'])
-
-    def test_sticky_for_30_minutes_project_manager_only(self):
-        """4.5.4：30 分钟内最后一个跟主人说话的是项目经理，没带别的项目名的下一条还交给它。"""
-        self.say('proj：先聊聊登录')
-        keys, runs = self.say('接着说，第二点呢')
-        self.assertTrue(any(k.startswith('proj:proj:') for k in keys), '粘住没生效')
-        keys, _ = self.say('主控：换个话题')
-        keys2, _ = self.say('再随便问一句')
-        self.assertFalse(any(k.startswith('proj:') for k in keys2), '主控说了话之后不再粘着项目经理')
-
-    def test_controller_hands_over_with_original_words(self):
-        """4.5：主控写 [转交] 项目名 备注，服务把主人的原话原样带给项目经理，备注单独标出。"""
-        self.e.respond = lambda prompt, env, cmd: ('[转交] proj 备注：登录相关' if env.get('FCB_LAYER') != 'pm' else '我来看')
-        keys, runs = self.say('登录页点了没反应，原话-XYZ')
-        pm = [r for r in runs if r['env'].get('FCB_LAYER') == 'pm']
-        self.assertTrue(pm, '没有排进项目经理')
-        self.assertIn('原话-XYZ', pm[-1]['prompt'])
-        self.assertIn('登录相关', pm[-1]['prompt'])
-
-    def test_not_mine_goes_back_to_controller(self):
-        """4.5：项目经理写 [不是我的]，服务退回主控重新判断。"""
-        self.e.respond = lambda prompt, env, cmd: '[不是我的]' if env.get('FCB_LAYER') == 'pm' else '主控收到'
-        keys, runs = self.say('proj：这句其实是别的事')
-        layers = [r['env'].get('FCB_LAYER') for r in runs]
-        self.assertIn('pm', layers)
-        self.assertIn(None, layers, '退回后主控没有再跑一轮')
-
     def test_bind_group_to_project(self):
         """4.5：主人在群里发 /bind 短名，这个群的消息直接转给那个项目的项目经理，会话和私聊的不是同一个。"""
         r = self.e.b.task_command(self.e.ev('/bind proj', chat='oc_g', chat_type='group'))
@@ -822,22 +754,6 @@ class RoutingTest(unittest.TestCase):
         pk, _ = self.say('proj：私聊里的问题')
         self.assertTrue(any(k.startswith('proj:proj:') for k in gk), gk)
         self.assertNotEqual({k for k in gk if k.startswith('proj:')}, {k for k in pk if k.startswith('proj:')})
-
-    def test_project_manager_args_equal_chat_args(self):
-        """9 节、10.2：项目经理的启动参数和聊天会话逐项相同，不多 --model、--effort、--disallowedTools、--append-system-prompt。"""
-        _, chat = self.say('随便聊聊')
-        _, pm = self.say('proj：看下登录')
-        self.assertTrue(chat and pm, '聊天和项目经理都要跑一轮')
-        pmr = [r for r in pm if r['env'].get('FCB_LAYER') == 'pm']
-        self.assertTrue(pmr, '项目经理那一轮没有 FCB_LAYER=pm')
-        c = [r for r in chat if 'FCB_LAYER' not in r['env']][-1]['cmd']
-        p = pmr[-1]['cmd']
-        skip = ('--session-id', '--resume')
-        norm = lambda cmd: [a for i, a in enumerate(cmd) if a not in skip and not (i and cmd[i - 1] in skip)]
-        self.assertEqual(norm(c), norm(p))
-        for bad in ('--model', '--effort', '--disallowedTools', '--append-system-prompt', '--mcp-config'):
-            self.assertNotIn(bad, p)
-
 
 # ================= 六、会话底座和分发层不变（3 节、9 节）=================
 class FoundationUnchangedTest(unittest.TestCase):

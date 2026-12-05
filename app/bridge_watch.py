@@ -457,7 +457,7 @@ def task_tick():
             if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
         elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
         elif t["status"] == "approved" and not tasks.thing_busy(t, pool):
-            why = team.waits(tasks._me(), t, br.TEAM, pool)
+            why = team.waits(tasks._me(), t, br.TEAM, pool) if br.STRICT else ""
             if not why: cands.append(t)
             elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
             if why and t.get("plan") and not team.held(t.get("project")):
@@ -477,7 +477,7 @@ def task_tick():
             if alert: br.owner_dm(t["origin"].get("channel", "feishu"), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
-        if tasks.thing_busy(tasks.load(t["id"])) or (team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM)): continue
+        if tasks.thing_busy(tasks.load(t["id"])) or (br.STRICT and team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM)): continue
         if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
         br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
         tasks.launch(t["id"])
@@ -758,6 +758,7 @@ def stall_tick():
 
 def retro_rows():
     return [(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log")) for t in tasks.all_tasks()]
+    if not br.STRICT: return
 
 
 def retro_ask(prompt, model):
