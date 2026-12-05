@@ -71,20 +71,19 @@ if _cb and os.path.exists(os.path.join(_cb, "claude")) and _cb not in os.environ
     os.environ["PATH"] = _cb + os.pathsep + os.environ.get("PATH", "")
 
 # ---------- Claude 参数和钩子环境：聊天会话和任务会话共用，缓存前缀才一致 ----------
-# ---------- 常驻提示词（#103）：项目经理、角色、项目各一份，服务开会话时主动注入 ----------
+# ---------- 常驻提示词（#103）：角色、项目各一份，服务开会话时主动注入 ----------
 PROMPTS = os.path.join(ROOT, "prompts")   # 实例目录，智能体只读（scaffold 的 INST_LOCKED），主人改文件或让主控用 tasks.py persona 交给服务写
-PERSONA_KINDS = {"项目经理": "", "角色": "角色", "项目": "项目"}
+PERSONA_KINDS = {"角色": "角色", "项目": "项目"}
 NAME_OK = re.compile(r"[\w\u4e00-\u9fff.-]{1,40}")
 
 def persona_path(kind, name=""):
-    if kind == "项目经理": return os.path.join(PROMPTS, "项目经理.md")
     if kind not in ("角色", "项目") or not NAME_OK.fullmatch(name or "") or name.startswith("."): return None
     return os.path.join(PROMPTS, kind, name + ".md")
 
-def persona_parts(project="", role="", pm=False):
-    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（项目经理、角色、项目），项目的最后、最具体。"""
+def persona_parts(project="", role=""):
+    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（角色、项目），项目的最后、最具体。"""
     out = []
-    for kind, name, on in (("项目经理", "", pm), ("角色", role, bool(role)), ("项目", project, bool(project))):
+    for kind, name, on in (("角色", role, bool(role)), ("项目", project, bool(project))):
         p = persona_path(kind, name) if on else None
         body = ""
         if p and os.path.isfile(p):
@@ -97,12 +96,12 @@ def persona_parts(project="", role="", pm=False):
 RULES_TASK_MAX = 12 * 1024   # 任务和成员会话的系统提示超过这个只记一条决策，不拦（agy 另有 24KB 的硬限制，在 agents.py）
 SHARED_DEFAULT = ["隐私和安全", "安全底线"]
 
-def rules_for(project="", role="", pm=False, kind="chat", member="", profile=""):
+def rules_for(project="", role="", kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
-    kind="chat"：主控聊天和群聊旁听（含项目经理会话，S3 删），总览 + 实例守则全文 + 常驻提示词；
+    kind="chat"：主控聊天和群聊旁听，总览 + 实例守则全文 + 常驻提示词；
     kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
     if kind == "task": return _task_rules(project, role, member, profile)
-    parts = persona_parts(project, role, pm)
+    parts = persona_parts(project, role)
     ov = overview()
     if not parts and not ov: return RULES
     try:
@@ -196,11 +195,11 @@ def overview():
     return ""
 
 def persona_set(target, text, who):
-    """写或删一份常驻提示词。target：“项目经理”“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
+    """写或删一份常驻提示词。target：“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
     w = (target or "").split()
     kind, name = (w[0] if w else ""), (w[1] if len(w) > 1 else "")
     p = persona_path(kind, name)
-    if not p: return False, "写成 项目经理、角色 名字、项目 短名"
+    if not p: return False, "写成 角色 名字、项目 短名"
     if text.strip():
         os.makedirs(os.path.dirname(p), exist_ok=True)
         fsio.write(p, text.strip() + "\n"); decide("常驻提示词", why=f"{who} 改了 {target}（{len(text.strip())} 字）")

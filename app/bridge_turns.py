@@ -564,7 +564,7 @@ def compact_sweep(now):
         if not s.get("started") or s.get("compacting") or s.get("agent"): continue   # 别家智能体的会话不压缩（Claude 的 /compact）
         idle = br.idle_limit(key)
         if idle and idle <= 3600: continue              # 一小时内就换新的会话，压了也用不上
-        if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now, tasks.members.chat_compact(tasks._me(), key)):
+        if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now):
             with br.lock: s["compacting"] = now
             br.enqueue(key, {"compact": True, "key": key})
 
@@ -575,7 +575,7 @@ def compact_chat(key):
         if not s or not s.get("compacting"): return
         sid, last = s["id"], s.get("last", 0)
     try:
-        if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None, tasks.members.chat_compact(tasks._me(), key)): return   # 排队期间来过消息、已经不够条件：不压了
+        if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None): return   # 排队期间来过消息、已经不够条件：不压了
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):
                 with br.lock: cur = br.sessions.get(key)

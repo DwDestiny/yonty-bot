@@ -354,10 +354,6 @@ HOLD_REF = re.compile(r"[A-Za-z0-9_.-]+#\d+")
 HOLD_H = (1, 4, 12)   # 没写等哪个任务的（等合并、部署），1 小时先提醒一次；写了的有结果会叫，4 小时才提醒
 
 
-PM_RELAY_TAIL = ("--- 你是这个项目的项目经理，这条回报先到你这里。能自己收尾的先办（tasks.py instruct 回答提问或让它接着干；做完了又叫它接着干的加 --reason X，X 从 " + "、".join(retro.CAUSES) + " 里选，复盘用；"
-                 "补建合并请求、修补动作）。然后二选一：要让主控知道，用 tasks.py send --to 主控 --kind 完成（提问你定不了就 --kind 问题），"
-                 "标准输入写结论行和合并请求链接；要主控先合并、部署才能往下走的，这一轮就把后面的任务写进这个版本的方案（tasks.py plan 重交同名的），主控办完转回来时只能派登记过的；不用上交，用 tasks.py dismiss --why 理由。两样都没交，服务替你投一条完成给主控。"
-                 "其余文字只进运行记录，不发给任何人 ---")
 MR_RE = re.compile(r"https?://\S+?/(?:pull|merge_requests|change)s?/\d+")
 
 

@@ -52,8 +52,8 @@ class Layers(unittest.TestCase):
         self.assertEqual(self.decisions('守则超长'), [])
 
     def test_chat_and_ambient_use_chat_version(self):
-        """没写 kind 的调用（主控聊天、旁听、旧的项目经理会话）还是老的拼法，不会误走任务版。"""
-        for p in (self.t.rules_for(), self.t.rules_for(project='proj', pm=True)):
+        """没写 kind 的调用（主控聊天、旁听）还是老的拼法，不会误走任务版。"""
+        for p in (self.t.rules_for(), self.t.rules_for(project='proj')):
             self.assertTrue(read(p).startswith('# Yonty Bot 产品说明'))
         self.assertLess(len(read(self.t.rules_for()).encode()), 24 * 1024, '主控守则瘦身后，agy 当主控也装得下')
 

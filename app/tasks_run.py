@@ -114,7 +114,7 @@ def compact_min(c=None):
 
 
 def compact_due(ctx, last, compacted, now=None, c=None):
-    """c：换一套压缩设置（项目经理按协调成员的 token 设置，4.0）；不传用实例的 tasks.compact。"""
+    """c：换一套压缩设置；不传用实例的 tasks.compact。"""
     now = now or time.time()
     c = c or tk.T.get("compact") or {}
     lo, idle = tk.compact_min(c) if c.get("min_ctx") is None else c["min_ctx"], now - (last or now)
@@ -432,7 +432,7 @@ def first_prompt(t, base, forked=False):
 这是后台任务，没人盯着，做完再说话：
 - 进展汇报：`{ops.usage('progress', tk.TASKS_CMD)}`，马上转发到派活人所在的{src}。只在重大节点报，整个任务一两条（准则的“汇报”一节）。
 - 这件事以前的活可能是别人在别的聊天里派的。进展、提问和最后的总结可能原样发到{src}（主控没接上时），所以只说这次任务本身，不提以前从别处听来的事。
-- 要人答的事（方案二选一、需求说不清）：`{ops.usage('ask', tk.TASKS_CMD)}`，问题和你的建议写清楚，然后结束这一轮等回复。提问只问项目经理能答的事；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
+- 要人答的事（方案二选一、需求说不清）：`{ops.usage('ask', tk.TASKS_CMD)}`，问题和你的建议写清楚，然后结束这一轮等回复。提问只问你的上级能答的事（上级是成员就问它）；要主人授权、花钱、定方向的，用下面的投递发给主人。能自己定的不要问。
 - 投递：话交给谁自己选：`{ops.usage('send', tk.TASKS_CMD)}`，目标写 主人、派活人、聊天、上级、短名#N。主人只收授权、花钱、方向；聊天只收进展；类别不对服务会改投并在回执里说。命令的输出就是回执。
 - 做完：提交到 {t['branch']}；仓库有远端就推送这个分支{tk.mr_note(t, base)}。不合并、不推主干、不发版。
 - 最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么。简短，说事实。

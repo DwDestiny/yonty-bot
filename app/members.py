@@ -1032,19 +1032,6 @@ def after_compact(tk, t, ok):
     tk.decide("成员会话趁热压缩", member=t.get("member") or "", task=tk.ref(t), ok=ok)
 
 
-def chat_compact(tk, key):
-    """项目经理会话（proj:项目:…）的压缩设置：这个项目有带 token 设置的协调成员，就按它的（空闲 warm_min-5 分钟、上下文超过 cold_ctx 才压）；
-    没有返回 None，照实例的 tasks.compact。"""
-    if not key.startswith("proj:"): return None
-    proj = key.split(":")[1]
-    m = next((x for x in live(tk, proj) if x.get("template") == "协调" and x.get("token")), None)
-    if not m: return None
-    p, c = policy(tk, "claude", m), dict(tk.T.get("compact") or {})
-    if p.get("warm_min"): c["idle_min"] = max(5, int(p["warm_min"]) - 5)
-    if p.get("cold_ctx"): c["min_ctx"] = int(p["cold_ctx"])
-    return c
-
-
 def fire_coord(tk, m, text, ref):
     """“协调”模板成员身上的触发器（老实例留下的）：5.0 起没有项目经理会话，改投项目主负责人成员（写进它的收件箱，它闲着就起一轮）。返回 None。"""
     lead = lead_of(tk, m.get("project") or "")
