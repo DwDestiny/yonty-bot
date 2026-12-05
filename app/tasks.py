@@ -852,6 +852,8 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 # bridge 认：bridge 开 unix 套接字，用 SO_PEERCRED 拿来访进程号，沿父进程在它内存里的登记表里找（进程号加启动时间）
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
+MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board")
 
 def _stat(pid):
     try:

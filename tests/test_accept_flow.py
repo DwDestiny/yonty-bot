@@ -159,6 +159,11 @@ class Inst:
         """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
         return seed_lead(self.t, repo or self.repo, name)
 
+    def open_gate(self, project='proj', workflow='内置'):
+        """打开这个项目的派活闸门（5.0 默认不设；闸门的测试在夹具里显式打开）。workflow：内置、或自己的工作流路径。"""
+        d = self.t.members.pload(self.t._me()); d[project] = dict(d.get(project) or {}, workflow=workflow)
+        self.t.members.psave(self.t._me(), d)
+
     def restore(self):
         for k, v in self.saved.items():
             if v is None: os.environ.pop(k, None)

@@ -124,6 +124,60 @@ def children(tk, name):
     return [m["name"] for m in live(tk, (me or {}).get("project")) if m["name"] != name and parent_of(tk, m) == name]
 
 
+# ---------- 往下带团队（5.0 S4）：层数、下级数、总数的护栏，子树范围 ----------
+MAX_DEPTH, MAX_SUBS, MAX_TOTAL = 5, 8, 40   # config tasks.members.max_depth、max_subs、max_total 可改
+
+
+def limits(tk):
+    c = tk.T.get("members") or {}
+    return tuple(int(c.get(k) or d) for k, d in (("max_depth", MAX_DEPTH), ("max_subs", MAX_SUBS), ("max_total", MAX_TOTAL)))
+
+
+def depth(tk, m):
+    """成员在第几层：主负责人（上级是主人）是第 1 层。"""
+    n, seen = 1, set()
+    while m and m["name"] not in seen:
+        seen.add(m["name"]); p = parent_of(tk, m)
+        if p == OWNER_PARENT: break
+        m = get(tk, p); n += 1 if m else 0
+    return n
+
+
+def guard(tk, parent):
+    """建成员（命令建的、服务自建的临时成员和版本负责人）前的护栏：整个实例在岗总数、层数、上级名下在岗的下级数。返回退回的话，空串放行。"""
+    md, ms, mt = limits(tk)
+    if len(live(tk)) >= mt: return f"整个实例在岗的成员已经 {mt} 个（上限，config.json 的 tasks.members.max_total），先让用不上的退场"
+    p = get(tk, parent) if parent and parent != OWNER_PARENT else None
+    if p:
+        if depth(tk, p) + 1 > md: return f"团队最多 {md} 层：{p['name']} 已经在第 {depth(tk, p)} 层，不能再往下建（config.json 的 tasks.members.max_depth）"
+        if len(children(tk, p["name"])) >= ms: return f"{p['name']} 名下在岗的下级已经 {ms} 个（上限，config.json 的 tasks.members.max_subs），先让用不上的退场"
+    return ""
+
+
+def subtree(tk, name):
+    """name 的下级、下级的下级……（不含它自己）。"""
+    out, todo = [], [name]
+    while todo:
+        for c in children(tk, todo.pop()):
+            if c != name and c not in out: out.append(c); todo.append(c)
+    return out
+
+
+def in_scope(tk, caller, name, self_ok=False):
+    """成员 caller 能不能动 name：自己的子树里的（self_ok：加上它自己）。"""
+    return (self_ok and name == caller) or name in subtree(tk, caller)
+
+
+def can_lead(tk, m):
+    """能往下带团队的成员：项目主负责人，或名下有线。"""
+    return bool(m) and m.get("status") == "active" and (is_lead(tk, m) or bool(owned_lines(tk, m)))
+
+
+def tools_cap(tk, cm):
+    """caller 能给下级的工具上限：没带范围的成员按普通任务跑，不设限（None）；带范围的以它实际能用的为限。"""
+    return set(effective(tk, cm)["tools"]) if scoped(cm) else None
+
+
 def all_projects(tk):
     """项目全集：任务、成员、线、projects.json 里出现过的。"""
     out = {t.get("project") for t in tk.all_tasks()} | {m.get("project") for m in load(tk)["members"].values()} | set(pload(tk))
@@ -435,9 +489,21 @@ def add(tk, req, ctx):
     intro, goal = (req.get("intro") or req.get("about") or "").strip(), (req.get("objective") or "").strip()
     if not intro: return False, "缺 --intro：一句话介绍它是谁、管什么（旧参数 --about 同义）"
     if not goal: return False, "缺 --objective：它的行为目标，一句话（线的目标是另一个参数 --goal）"
+    caller = (ctx.get("caller") or "").strip()
+    cm = get(tk, caller) if caller else None
+    if caller:   # 成员往下带团队：只在自己的项目里建，上级就是它自己，工具不超过它的
+        if not can_lead(tk, cm): return False, f"{caller} 不是项目主负责人，名下也没有线，不能建下级"
+        if cm.get("project") != proj: return False, f"只能建自己项目（{cm.get('project')}）的成员"
+        if (req.get("parent") or "").strip() not in ("", caller): return False, f"{caller} 建的下级，上级就是它自己，不用写 --parent"
+        req = dict(req, parent=caller)
     par, err = _check_parent(tk, (req.get("parent") or "").strip(), proj, "")
     if err: return False, err
+    err = guard(tk, par)
+    if err: return False, err
     perms = _perms_of(req, tpl)
+    if cm:
+        perms, err = _cap_perms(tk, cm, perms, tpl)
+        if err: return False, err
     t = TEMPLATES[tpl]
     m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, "model": (req.get("model") or t["model"] or "").lower(),
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par,
@@ -458,6 +524,17 @@ def add(tk, req, ctx):
         st, pm = request(tk, get(tk, name), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += f"权限：{pm}。"
     return True, msg
+
+
+def _cap_perms(tk, cm, perms, tpl):
+    """成员建、改下级时的工具上限：caller 带范围，下级也得带范围，工具不超过它的；没带范围的 caller 不设限。返回 (权限, 错误)。"""
+    cap = tools_cap(tk, cm)
+    if cap is None: return perms, ""
+    if perms is None:
+        perms = {"read": [], "tools": [x for x in (TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"]) if x in cap] or ["Read"], "mcp": [], "devices": [], "actions": [], "to": "主控"}
+    over = [x for x in perms["tools"] if x not in cap]
+    if over: return None, f"下级的工具不能超过 {cm['name']} 的：{'、'.join(over)} 它自己用不了（它能用 {'、'.join(sorted(cap))}）"
+    return perms, ""
 
 
 def _check_parent(tk, par, proj, me):
@@ -505,6 +582,9 @@ def set_(tk, req, ctx):
     m = get(tk, name)
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{name} 不是 {ctx['project']} 的成员"
+    caller = (ctx.get("caller") or "").strip()
+    cm = get(tk, caller) if caller else None
+    if caller and not (can_lead(tk, cm) and in_scope(tk, caller, name)): return False, f"{name} 不是你的下级（只能改自己建的下级和它们的下级）"
     ch, notes = {}, []
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
@@ -524,6 +604,9 @@ def set_(tk, req, ctx):
     if perms is not None:
         old = m.get("perms") or {}
         perms = {k: (perms[k] if req.get(k) else old.get(k, perms[k])) for k in perms}
+        if cm:
+            perms, err = _cap_perms(tk, cm, perms, m.get("template") or "执行")
+            if err: return False, err
         ch["perms"] = perms
     for k, key, lim in (("intro", "intro", 200), ("about", "intro", 200), ("objective", "goal", 300), ("persona", "persona", 500), ("title", "title", 20)):
         if req.get(k) and (k != "about" or not req.get("intro")): ch[key] = req[k].strip()[:lim]
@@ -532,6 +615,10 @@ def set_(tk, req, ctx):
         par, err = _check_parent(tk, req["parent"].strip(), m.get("project"), name)
         if err: return False, err
         if is_lead(tk, m) and par != OWNER_PARENT: return False, f"{name} 是主负责人，上级只能是{OWNER_PARENT}（换负责人用 project --do set）"
+        if caller and not in_scope(tk, caller, par, self_ok=True): return False, f"新上级 {par} 不在你的团队里（只能是你自己或你的下级）"
+        if par != parent_of(tk, m):
+            err = guard(tk, par)
+            if err: return False, err
         ch["parent"] = par
     if not ch: return False, "没写要改什么"
     with _lock(tk):
@@ -549,6 +636,8 @@ def retire(tk, name, ctx, why=""):
     m = get(tk, name)
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{name} 不是 {ctx['project']} 的成员"
+    caller = (ctx.get("caller") or "").strip()
+    if caller and not (can_lead(tk, get(tk, caller)) and in_scope(tk, caller, name)): return False, f"{name} 不是你的下级（只能让自己建的下级和它们的下级退场）"
     if is_lead(tk, m): return False, f"{name} 是项目 {m.get('project')} 的主负责人，先用 tasks.py project --do set 换一个主负责人再退场"
     busy = [x for x in tk.all_tasks() if x["status"] in tk.ACTIVE + ("pending",)
             and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
@@ -650,6 +739,26 @@ def set_lead(tk, proj, repo, m, by=""):
     return f"项目 {proj} 的主负责人是 {m['name']} 了" + (f"（原来是 {old}）" if old and old != m["name"] else "") + (f"；{'、'.join(moved)} 转到它下面" if moved else "") + "。"
 
 
+def set_switches(tk, proj, sw, by=""):
+    """项目的开关（projects.json）：workflow 写了才设派活闸门（内置 或工作流的路径；写 无 关掉）；accept_agent 验收用哪个 Agent，takeover_agent 换人接手用哪个，不写是 claude。"""
+    bad = [k for k, v in sw.items() if k.endswith("_agent") and v and v not in tk.agents.AGENTS]
+    if bad: return f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
+    with _plock(tk):
+        p = pload(tk); e = dict(p.get(proj) or {})
+        for k, v in sw.items():
+            if v in ("", "无", "默认"): e.pop(k, None)
+            else: e[k] = v
+        p[proj] = e; psave(tk, p)
+    tk.decide("项目开关", project=proj, by=by, **{k: v for k, v in sw.items()})
+    return f"项目 {proj} 的开关：" + "、".join(f"{k}={v or '默认'}" for k, v in sw.items()) + "。"
+
+
+def pref_agent(tk, project, key):
+    """项目指定的 Agent（accept_agent 验收、takeover_agent 换人接手）；没指定读 config tasks.<key>，再没有是 claude。"""
+    v = (pload(tk).get(project) or {}).get(key) or tk.T.get(key) or "claude"
+    return v if v in tk.agents.AGENTS else "claude"
+
+
 def project_text(tk, proj):
     e, lead = pload(tk).get(proj) or {}, lead_of(tk, proj)
     ms = [m for m in live(tk, proj)]
@@ -667,14 +776,19 @@ def project_command(tk, req, ctx):
         ms = sorted(live(tk, proj), key=lambda m: (not is_lead(tk, m), m["name"]))
         return True, project_text(tk, proj) + "".join(f"\n  - {m['name']}（上级 {parent_of(tk, m)}）：{m.get('intro') or m.get('about') or ''}" for m in ms)
     if do != "set": return False, "--do 只能是 set、list、show"
-    if not ctx.get("write"): return False, "指定主负责人只在主人私聊这条链上做（主控、项目经理那一轮）"
+    if not ctx.get("write") or ctx.get("caller"): return False, "指定主负责人和项目的开关只在主人私聊这条链上做（主控、项目经理那一轮）"
     proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
     if err: return False, err
     if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只管自己项目（{ctx['project']}）"
+    sw = {k: (req.get(a) or "").strip() for k, a in (("workflow", "workflow"), ("accept_agent", "accept-agent"), ("takeover_agent", "takeover-agent")) if a in req}
+    if sw and not req.get("member"):   # 只改项目的开关
+        if not lead_of(tk, proj, repo): return False, lead_gate(tk, repo or "", proj)
+        return True, set_switches(tk, proj, sw, ctx.get("by", ""))
     m = get(tk, req.get("member"))
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {req.get('member')}：先 member --do add 建一个"
     if m.get("project") != proj and not (repo and _rp(m["repo"]) == _rp(repo)): return False, f"{m['name']} 是 {m.get('project')} 的成员，不是 {proj} 的"
-    return True, set_lead(tk, m.get("project") or proj, repo or m["repo"], m, ctx.get("by", ""))
+    msg = set_lead(tk, m.get("project") or proj, repo or m["repo"], m, ctx.get("by", ""))
+    return True, msg + (" " + set_switches(tk, proj, sw, ctx.get("by", "")) if sw else "")
 
 
 # ---------- 触发器 ----------
@@ -692,6 +806,17 @@ def trigger_add(tk, req, ctx, creator):
     m = get(tk, req.get("member"))
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {req.get('member')}"
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{m['name']} 不是 {ctx['project']} 的成员"
+    caller = (ctx.get("caller") or "").strip()
+    to_member = ""
+    if caller:   # 成员挂的触发器：只挂给自己和下级；结果只能发给自己或自己的上级（不绕过“下级的汇报只到上级”）
+        if not in_scope(tk, caller, m["name"], self_ok=True): return False, f"{m['name']} 不是你的下级：触发器只能挂给你自己或你的下级"
+        want = (req.get("to") or "").strip()
+        ups, x = [caller], get(tk, caller)
+        while x and parent_of(tk, x) != OWNER_PARENT and parent_of(tk, x) not in ups: ups.append(parent_of(tk, x)); x = get(tk, ups[-1])
+        if want and want not in ups + ([OWNER_PARENT] if parent_of(tk, get(tk, caller)) == OWNER_PARENT else []):
+            return False, f"成员挂的触发器，结果只能发给你自己或你的上级（{'、'.join(ups[1:] + ([OWNER_PARENT] if parent_of(tk, get(tk, caller)) == OWNER_PARENT else [])) or '没有'}），不能发给 {want}"
+        to_member = want if want in ups else ""
+        req = dict(req, to=want if want == OWNER_PARENT else "")   # 投递目标认不了成员名：先走成员自己的 to，目标成员记在记录里等回程接
     sess = req.get("session") or ("接着" if m.get("session") == "接着" else "新开")
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     if bool(req.get("when")) == bool(req.get("source")): return False, "写 --when（定时）或 --source（外部事件），二选一"
@@ -720,8 +845,9 @@ def trigger_add(tk, req, ctx, creator):
     ok, msg = sch.create(tk, {k: v for k, v in f.items() if v != ""}, dict(creator, owner=True, private=True), made)
     if not ok: return False, msg
     sc = made[-1]
-    sch.patch(tk, sc["id"], member=m["name"], session=sess)
-    tk.decide("挂触发器", member=m["name"], ref=sc["ref"], via="定时")
+    sch.patch(tk, sc["id"], member=m["name"], session=sess,
+              **({"creator": dict(creator, owner=False, private=False, name=caller, member=caller), "to_member": to_member} if caller else {}))   # 创建者记成员，不带主人身份
+    tk.decide("挂触发器", member=m["name"], ref=sc["ref"], via="定时", **({"by_member": caller} if caller else {}))
     return True, msg + f" 挂在 {m['name']} 身上，会话{sess}，权限照成员的。"
 
 
@@ -761,6 +887,7 @@ def lead_member(tk, t):
         return tk.update(t["id"], member=s["line"]["member"])
     base = re.sub(r"[\s#/\\:：,，、;；'\"]", "", name)[:16] or "版本"
     d = load(tk)
+    if guard(tk, (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT): return None   # 超过上限：不自建，任务没挂成员，由上级定
     mn = next(n for n in (base + "负责人", *(f"{base}负责人{i}" for i in range(2, 99))) if n[:20] not in d["members"])[:20]
     m = {"name": mn, "template": "执行", "role": t.get("role") or "开发", "agent": t.get("agent") or "claude", "model": t.get("model") or "", "effort": t.get("effort") or "",
          "repo": t["repo"], "project": t.get("project"), "line": name, "parent": (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT,
@@ -849,7 +976,7 @@ def _member_fields(m, d):
     return out
 
 
-def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
+def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
     """派活：项目没有主负责人不开工；写了 --line（或老的 --thing 正好是一条线）、--member 的交给对应成员；
     都没写的小活服务建一个临时成员（上级是主负责人，做完自动退场）。返回 (要并进任务的字段, 退回的原因)。
     字段里的 _how 说明是怎么定的：line、member、temp。plan：方案里的任务照老规矩，不建临时成员。"""
@@ -857,7 +984,11 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
     if gate: return None, gate
     proj = proj_of(tk, repo)
     lead = lead_of(tk, proj, repo)
+    cm = get(tk, caller) if caller else None   # 成员派的活：交给它自己或它的下级，临时成员挂在它下面
+    if caller and not (can_lead(tk, cm) and cm.get("project") == proj): return None, f"{caller} 不是 {proj} 的主负责人，名下也没有线，不能派活"
     want, name, th = (d.get("member") or "").strip(), (d.get("line") or "").strip(), d.get("thing") or ""
+    own = lambda n: not caller or in_scope(tk, caller, n or "", self_ok=True)
+    if caller and want and not own(want): return None, f"{want} 不是你的下级：只能交给你自己或你的下级"
     wm = None
     if want:
         wm = get(tk, want)
@@ -875,10 +1006,16 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
         lm = lm if lm and lm.get("status") == "active" else None
         if wm and (not lm or lm["name"] != wm["name"]):
             return None, f"“{name}”由 {lm['name'] if lm else '没人'} 负责，不是 {want}：要换人先 tasks.py line --do assign --name {name} --member {want}"
-        return dict({"thing": name, "_how": "line"}, **_member_fields(lm or lead, d)), ""   # 线没有在岗的负责人：算主负责人的
+        who = lm or lead   # 线没有在岗的负责人：算主负责人的
+        if not own((who or {}).get("name")): return None, f"“{name}”这条线由 {(who or {}).get('name') or '没人'} 负责，不在你的团队里：只能派给你自己或你的下级的线"
+        return dict({"thing": name, "_how": "line"}, **_member_fields(who, d)), ""
     if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(wm, d)), ""
+    if caller and (plan or th):   # 成员派的方案任务、老写法：算它自己的活，不建别人名下的负责人
+        return dict({"thing": cm.get("line") or f"成员-{cm['name']}", "_how": "member"}, **_member_fields(cm, d)), ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
-    tm = temp_member(tk, repo, proj, lead, d)
+    err = guard(tk, (cm or lead or {}).get("name") or OWNER_PARENT)
+    if err: return None, "不建临时成员：" + err
+    tm = temp_member(tk, repo, proj, cm or lead, d)
     return {"thing": f"成员-{tm['name']}", "_how": "temp", "member": tm["name"]}, ""
 
 
@@ -936,7 +1073,7 @@ def command(tk, op, req, ctx):
             m = get(tk, req.get("name"))
             return (True, show(tk, m)) if m else (False, f"没有叫 {req.get('name')} 的成员")
         if do == "templates": return True, "\n".join(f"- {k}：{v['about']}（角色 {v['role']}，会话{v['session']}）" for k, v in TEMPLATES.items())
-        if not ctx.get("write"): return False, "成员只由主人私聊这条链上的主控和项目经理建、改"
+        if not ctx.get("write"): return False, "成员只由主人私聊这条链上的主控、项目经理，或带团队的成员（项目主负责人、名下有线的）建、改"
         if do == "add": return add(tk, req, ctx)
         if do == "set": return set_(tk, req, ctx)
         if do == "retire": return retire(tk, req.get("name") or "", ctx, req.get("why") or "")
@@ -946,18 +1083,25 @@ def command(tk, op, req, ctx):
         if do == "list":
             ls = lines(tk, project=ctx.get("project") or None)
             return True, "\n".join(f"- {s['thing']}（{s['line'].get('project')} · {s['line'].get('kind')}线 · {'开着' if s['line'].get('open') else '收了'} · 负责 {s['line'].get('member') or '没人'}）" for s in ls) or "还没有线。"
-        if not ctx.get("write"): return False, "线只由主人私聊这条链上的主控和项目经理开、收"
+        if not ctx.get("write"): return False, "线只由主人私聊这条链上的主控、项目经理，或带团队的成员开、收"
+        caller = (ctx.get("caller") or "").strip()
+        cm = get(tk, caller) if caller else None
+        if caller and not can_lead(tk, cm): return False, f"{caller} 不是项目主负责人，名下也没有线，不能开线、收线"
+        mine = lambda n: not caller or is_lead(tk, cm) or in_scope(tk, caller, n or "", self_ok=True)   # 主负责人管整个项目；别的成员只管自己和下级的线
         name = (req.get("name") or "").strip()
         if not name or not NAME.fullmatch(name.replace(" ", "")): return False, "线的名字 1–20 个字"
         m = get(tk, req.get("member")) if req.get("member") else None
         if req.get("member") and (not m or m.get("status") != "active"): return False, f"没有在岗的成员 {req.get('member')}"
         if not repo and m: repo = m["repo"]
+        if not repo and caller: repo = cm["repo"]
         rp, err = tk.check_repo(repo)
         if err: return False, f"仓库不对：{err}"
         proj = proj_of(tk, rp)
         if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只开自己项目（{ctx['project']}）的线"
+        if caller and m and not in_scope(tk, caller, m["name"], self_ok=True): return False, f"{m['name']} 不是你的下级：线只能交给你自己或你的下级"
         if do == "open":
             kind = req.get("kind") or "常驻"
+            if caller and not m and not is_lead(tk, cm): return False, "要写 --member：线只能交给你自己或你的下级"
             if m:
                 if m["repo"] != rp: return False, f"{m['name']} 是 {m.get('project')} 的成员，不是 {proj} 的"
                 ok, msg = bind_line(tk, m, name, kind, req.get("goal") or "")
@@ -967,14 +1111,16 @@ def command(tk, op, req, ctx):
             return True, f"开了{kind}线“{name}”，还没有负责的成员：用 member --do add --line {name} 建一个，或派活时服务按任务起。"
         if do == "assign":
             if not name or not m: return False, "assign 要写 --name 线名 和 --member 成员"
+            if caller and not mine((line_get(tk, rp, name) or {}).get("line", {}).get("member")): return False, f"“{name}”这条线现在的负责人不在你的团队里，不能改"
             return assign_line(tk, rp, name, m)
         if do == "close":
+            if caller and not mine((line_get(tk, rp, name) or {}).get("line", {}).get("member")): return False, f"“{name}”这条线的负责人不在你的团队里，不能收"
             s = line_close(tk, rp, name, req.get("why") or "")
             if not s: return False, f"没有“{name}”这条线"
             mm = get(tk, s["line"].get("member"))
             note = ""
             if mm and is_lead(tk, mm): note = f"{mm['name']} 是项目主负责人，不退场。"
-            elif mm and mm.get("status") == "active" and mm.get("template") != "协调" and not [x for x in owned_lines(tk, mm) if x != name]:
+            elif mm and mm.get("status") == "active" and mm.get("template") != "协调" and mm["name"] != caller and not [x for x in owned_lines(tk, mm) if x != name]:
                 ok, note = retire(tk, mm["name"], {}, f"线“{name}”收了")
                 note = "" if ok else f"（{mm['name']} 没退场：{note}）"
                 if ok: note = f"{mm['name']} 跟着退场。"
@@ -988,11 +1134,15 @@ def command(tk, op, req, ctx):
             out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{w['status']}）" for w in tk._mod("webhook").watches(tk.ROOT)
                     if w.get("member") and (not ctx.get("project") or w.get("project") == ctx["project"])]
             return True, "\n".join(out) or "成员身上还没挂触发器。"
-        if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控和项目经理挂"
+        if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控、项目经理，或带团队的成员挂"
+        caller = (ctx.get("caller") or "").strip()
+        if caller and not can_lead(tk, get(tk, caller)): return False, f"{caller} 不是项目主负责人，名下也没有线，不能挂、停触发器"
         if do == "add": return trigger_add(tk, req, ctx, ctx.get("creator") or {})
         if do == "stop":
             ref = (req.get("ref") or "").strip()
             sc = next((x for x in _sched(tk) if x["ref"] == ref and x.get("member")), None)
+            wm = next((w.get("member") for w in tk._mod("webhook").watches(tk.ROOT) if w["ref"] == ref), "") if not sc else ""
+            if caller and not in_scope(tk, caller, (sc or {}).get("member") or wm or "", self_ok=True): return False, f"{ref} 挂的成员不在你的团队里，不能停"
             if sc:
                 if ctx.get("project") and sc.get("project") != ctx["project"]: return False, f"{ref} 不是 {ctx['project']} 的"
                 tk._mod("scheduler").patch(tk, sc["id"], status="stopped"); return True, f"{ref} 停了。"

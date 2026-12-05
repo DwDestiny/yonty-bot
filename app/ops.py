@@ -25,7 +25,7 @@ CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "�
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
 NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
-PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 只有项目经理那一轮能交
+PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 聊天里只有项目经理那一轮能交；成员的任务里 plan、board 项目主负责人（和名下有线的成员）也能用，当场办
 CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、项目经理、投递、任务回报这几种会话的主代理
@@ -45,13 +45,13 @@ OPS = {
         "help": "进展汇报，马上转发到派活人所在的聊天。",
     },
     "instruct": {
-        "who": ("chat",), "stdin": "给任务的话（照原样转进它的收件箱）",
+        "who": ("chat", "task"), "stdin": "给任务的话（照原样转进它的收件箱）",
         "args": {"task": {"required": True, "help": "短名#N"},
                  "reason": {"choices": REASONS, "help": "叫做完的任务接着干时写，是复盘的数据，从这几类里选：" + "、".join(REASONS)},
                  "release": {"help": "要负责人发版时写发到哪一步（比如 只发 beta）；不写就不是发版"},
                  "budget": {"help": "把这个任务的预算加到多少美元（只有主人说过、或你有权定的时候写）"},
                  "unlock-accept": {"flag": True, "help": "放开独立验收测试（验收测试确实写错了，主人或上级点过头）"}},
-        "help": "给任务下指令（原来的 [任务指令]）。正文里不要单独起一行写“原因:”“发版:”，也不要写“预算加到 N”“放开验收”，都写成参数。",
+        "help": "给任务下指令（原来的 [任务指令]）。正文里不要单独起一行写“原因:”“发版:”，也不要写“预算加到 N”“放开验收”，都写成参数。成员的任务里用：只能指挥自己和下级的任务（含自己派出去的），不能带 --release、--budget、--unlock-accept；署成员的名，不带主人身份。",
     },
     "task": {
         "who": ("chat",),
@@ -72,7 +72,7 @@ OPS = {
     "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "停工（原来的 [停]），只有主人的话能停。"},
     "resume": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "复工（原来的 [继续]），只有主人亲口说的那一轮能复工。"},
     "plan": {
-        "who": ("chat",), "stdin": "方案正文：定性（做什么、给谁、做到什么程度）和任务单。任务单写一行“任务:”，下面一行一个任务：- 标题 | 文件 | 依赖 | 第四栏（只有另开的写）",
+        "who": ("chat", "task"), "stdin": "方案正文：定性（做什么、给谁、做到什么程度）和任务单。任务单写一行“任务:”，下面一行一个任务：- 标题 | 文件 | 依赖 | 第四栏（只有另开的写）",
         "args": {"name": {"required": True, "help": "方案名称；重发同名的就是往里补，任务单列全了就整份换新"},
                  "version": {"help": "版本号 x.y.z（没有版本号写 日期-主题；一个任务就做完的小活写 临时）"},
                  "another": {"help": "真要另开一个版本、补发旧版本或一天超过 3 个临时活时写理由"},
@@ -81,7 +81,7 @@ OPS = {
         "help": "登记或更新方案（原来的 [方案]）。版本、另开、预算、去掉写成参数，正文里不要再单独起一行写。",
     },
     "dispatch": {
-        "who": ("chat",), "stdin": "任务书（已核实、边界、验收这些写实）",
+        "who": ("chat", "task"), "stdin": "任务书（已核实、边界、验收这些写实）",
         "args": {"title": {"required": True, "help": "任务标题；方案里的任务要跟任务单一字不差"},
                  "repo": {"help": "仓库路径"}, "plan": {"help": "方案名称（派方案里的任务时写）"},
                  "role": {"help": "角色：开发、排查、评审、产品、需求、验收、杂活"},
@@ -99,7 +99,7 @@ OPS = {
                  "cloud": {"flag": True, "help": "在云端执行"}, "accept": {"flag": True, "help": "独立验收：先由验收角色写测试，负责人不能改"},
                  "draft": {"flag": True, "help": "只看方向：交一版给人挑，不算做完"}, "closing": {"flag": True, "help": "收口任务（老方案用）"},
                  "review-again": {"flag": True, "help": "评审轮数到上限后主人同意再审一轮"}},
-        "help": "派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。",
+        "help": "派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。成员的任务里用：只派给自己或下级，不用主人批，不能上云端、不带发版；不写 --line 也不写 --member 的小活，服务建一个挂在你名下的临时成员；项目没设闸门（project --workflow）时不用先有方案。",
     },
     "schedule": {
         "who": ("chat",), "stdin": "任务书：每次运行要做什么、什么情况下发给谁",
@@ -147,7 +147,7 @@ OPS = {
         "help": "外部事件来源：add 发改配置的权限请求，主人允许了服务写配置、存密钥、当场开始收，不用重启；remove 当场办。公网地址（隧道、转发器）由项目自己搭，指到本机监听。只在主人私聊里由主控用。",
     },
     "member": {
-        "who": ("chat",), "now": True,
+        "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("add", "set", "retire", "list", "show", "templates"), "required": True,
                         "help": "add 建成员（要写 --intro 和 --objective）；set 改它的介绍、目标、设定、头衔、上级、Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉；主负责人先换人）；list 列出；show 看一个；templates 看模板"},
                  "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研", "协调"), "help": "模板，不写用 执行"},
@@ -164,10 +164,10 @@ OPS = {
                  "to": {"help": "触发器跑的结果默认发给谁，不写是 主控"},
                  "token": {"help": "token 设置，键=值 空格分开：warm_min max_ctx cold_ctx compact_window cache_ttl warm_compact"},
                  "why": {"help": "要项目外权限的理由（主人看着这一句批）"}, "about": {"help": "旧参数，同 --intro"}},
-        "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。只在主人私聊这条链上由主控、项目经理改。",
+        "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。主人私聊这条链上的主控、项目经理能改；项目主负责人和名下有线的成员在任务里能建下级（上级自动是自己，工具不超过自己的，最多 5 层、每人 8 个下级、全实例 40 个），只能改自己的下级。",
     },
     "line": {
-        "who": ("chat",), "now": True,
+        "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("open", "close", "assign", "list"), "required": True, "help": "open 开线；close 收线（负责的成员跟着退场，主负责人不退）；assign 把线交给另一个成员；list 列出"},
                  "name": {"help": "线的名字"}, "kind": {"choices": ("版本", "常驻"), "help": "版本：有做完的一天；常驻：一直做。不写是 常驻"},
                  "member": {"help": "负责的成员（一个成员只管一条线，项目主负责人例外）"}, "repo": {"help": "仓库路径（写了 --member 可以不写）"},
@@ -175,7 +175,7 @@ OPS = {
         "help": "线：一个负责人从头做到尾的一条工作。版本有结束的一天，常驻线没有。派活写 --line 交给这条线的成员。",
     },
     "trigger": {
-        "who": ("chat",), "now": True, "stdin": "每次来了要成员做什么（定时必填；外部事件可以不写）",
+        "who": ("chat", "task"), "now": True, "stdin": "每次来了要成员做什么（定时必填；外部事件可以不写）",
         "args": {"do": {"choices": ("add", "stop", "list"), "required": True, "help": "add 挂一个；stop 停掉；list 列出"},
                  "member": {"help": "挂给哪个成员"}, "when": {"help": "定时：每 30 分钟｜cron 0 9 * * *｜一次 2026-12-01 09:00｜自定 最短 10 分钟 最长 1 天"},
                  "source": {"help": "外部事件：来源名（config.json 的 webhook.sources 里的）"}, "match": {"help": "外部事件：正文含这几个字才算"},
@@ -186,16 +186,18 @@ OPS = {
         "help": "触发器：定时任务、外部事件挂在成员身上。来了按成员的身份和权限跑一次，触发器自己不带权限；协调成员（项目经理）收到的投进它的会话。",
     },
     "project": {
-        "who": ("chat",), "now": True,
+        "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("list", "set", "show"), "required": True, "help": "list 列出项目和它们的主负责人；show 看一个项目；set 指定主负责人"},
-                 "project": {"help": "项目短名；还没有任务的新仓库写路径"}, "member": {"help": "set：做主负责人的成员（在岗，是这个项目的）"}},
-        "help": "项目的主负责人：每个项目有一个，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set 只在主人私聊这条链上用。",
+                 "project": {"help": "项目短名；还没有任务的新仓库写路径"}, "member": {"help": "set：做主负责人的成员（在岗，是这个项目的）"},
+                 "workflow": {"help": "set：这个项目的派活闸门（方案、版本、任务书检查）。不写就不设闸门，负责人自己定怎么干；写 内置 用内置工作流，写路径用自己的工作流；写 无 关掉"},
+                 "accept-agent": {"help": "set：独立验收用哪个 Agent，不写是 claude"}, "takeover-agent": {"help": "set：换人接手用哪个 Agent，不写是 claude"}},
+        "help": "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set 只在主人私聊这条链上用；成员的任务里只能 list、show。",
     },
     "docs": {
         "who": ("chat", "task"), "now": True, "args": {"topic": {"help": "主题或命令名；不写列出全部"}},
         "help": "读 Yonty Bot 的产品说明：分主题的文档，或一条命令的参数和谁能调。派活、建成员、挂触发器前拿不准就先读。",
     },
-    "board": {"who": ("chat",), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
+    "board": {"who": ("chat", "task"), "args": {"text": {"required": True, "help": "一句话：这个项目现在的状况"}}, "help": "更新看板上这个项目的一句话（原来的 [看板]），只有项目经理用。"},
     "handover": {
         "who": ("chat", "task"), "stdin": "交接：按栏写 现状：、待办：、决定：、约定：、通知 某事：，其余算笔记",
         "args": {}, "help": "写交接（原来的 [交接]）。下次可能是看不到这段对话的新会话接手，它只看这份。",

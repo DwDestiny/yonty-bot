@@ -5,7 +5,7 @@ Input:  test_team 的临时实例（team.strict 打开），假 Claude 在一轮
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, subprocess, sys, unittest
+import json, os, socket, subprocess, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_team as TT
 from test_team import block
@@ -20,7 +20,8 @@ class Harness(TT.Base):
     """命令测试的底座：假 Claude 在一轮里真的跑 tasks.py 命令。本身没有测试，test_ops_cmds_b 也用它。"""
     def setUp(self):
         super().setUp()
-        srv = self.b.ident_start(); self.addCleanup(srv.close)
+        srv = self.b.ident_start()
+        self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))   # 只 close 叫不醒阻塞在 accept 里的老线程：后一个测试的命令会被前一个测试的服务线程接走
         self.addCleanup(self.b.ungrant, os.getpid())
         self.b.BOX_WAIT = 0.5
         self.outs = []

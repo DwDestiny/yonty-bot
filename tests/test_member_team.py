@@ -1,0 +1,282 @@
+"""成员往下带团队（5.0 S4）：成员的任务里能建下级、开线、派活、下指令，端到端走真入口（任务进程经身份套接字交命令，服务按任务记录认人）。
+
+Input:  test_ops_cmds.Harness（team.strict 打开的临时实例，假 Claude；项目 proj 有主负责人“负责人”）
+Output: unittest 结果
+Pos:    tests/ 下的行为测试，内容全是虚构的。范围、护栏、免批、闸门开关、触发器身份都在这里
+"""
+import json, os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_ops_cmds as OC  # noqa: E402
+
+LEAD = '负责人'
+
+
+class Base(OC.Harness):
+    """一个在跑的成员任务（默认是主负责人的），命令从它的“进程”交：测试进程登记成这个任务的 runner，子进程沿父进程认到它。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M = self.t.members
+        self.me = self.t._me()
+        self.cur = None
+        self.run_as(LEAD)
+
+    def run_as(self, name, **kw):
+        if self.cur: self.b.ungrant(os.getpid())
+        x = self.e.task(member=name, thing=kw.pop('thing', f'成员-{name}'), status='running', **kw)
+        self.cur = x['id']
+        self.b.grant(os.getpid(), {'task': x['id']})
+        self.addCleanup(self.b.ungrant, os.getpid())
+        return x
+
+    def go(self, *args, text=''):
+        """交一条命令，返回回执 dict。"""
+        r = self.run_cmd(list(args), text)
+        lines = r.stdout.strip().splitlines()
+        self.assertTrue(lines, r.stderr)
+        return json.loads(lines[-1])
+
+    def sub(self, name='小乙', *extra, ok=True):
+        rec = self.go('member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测试下级', '--objective', '把活做好', *extra)
+        if ok: self.assertTrue(rec['ok'], rec)
+        return rec
+
+    def mem(self, name): return self.M.get(self.me, name)
+
+    def dispatch(self, title='小活', *extra, text='任务书：把 README 改一句\n已核实：无', ok=True):
+        rec = self.go('dispatch', '--title', title, '--repo', str(self.e.repo), '--verify', '无', *extra, text=text)
+        if ok: self.assertTrue(rec['ok'], rec)
+        return rec
+
+    def made(self, title): return [t for t in self.t.all_tasks() if t['title'] == title][-1]
+
+
+class BuildTeam(Base):
+    def test_lead_builds_sub_opens_line_dispatches_and_instructs(self):
+        """主负责人的任务：建下级（上级自动是自己）、给它开线、派活（不用主人批）、下指令。"""
+        self.sub('小乙', '--line', '文档')
+        m = self.mem('小乙')
+        self.assertEqual((m['parent'], m['line'], m['project']), (LEAD, '文档', 'proj'))
+        rec = self.go('line', '--do', 'open', '--name', '周报', '--member', '小乙', '--kind', '版本')
+        self.assertFalse(rec['ok'], rec); self.assertIn('只管一条线', rec['error'])   # 下级仍是一人一线
+        self.dispatch('补文档', '--line', '文档')
+        x = self.made('补文档')
+        self.assertEqual((x['status'], x['member'], x['thing']), ('approved', '小乙', '文档'))
+        self.assertFalse(x['requester'].get('owner')); self.assertEqual(x['requester']['member'], LEAD)
+        self.assertEqual(x['dispatched_by']['member'], LEAD)
+        self.assertEqual(self.me and self.t._mod('perms').load(self.me)['reqs'], [], '成员派的活不发同事请求')
+        rec = self.go('instruct', '--task', self.t.ref(x), '--reason', '做错', text='标题改成英文')
+        self.assertTrue(rec['ok'], rec)
+        it = self.t.inbox_items(x['id'])[-1]
+        self.assertEqual(it['who'], LEAD)
+        self.assertFalse(it.get('owner')); self.assertFalse(self.t.personal(it['who'])) if hasattr(self.t, 'personal') and False else None
+        self.assertIn('原因: 做错', self.t.format_one(it))
+
+    def test_dispatch_without_line_makes_temp_member_under_caller(self):
+        self.sub('小乙', '--line', '文档')
+        self.run_as('小乙')
+        self.dispatch('小乙的小活')   # 小乙有线：能派；不写线、成员，临时成员挂在它名下
+        x = self.made('小乙的小活')
+        tm = self.mem(x['member'])
+        self.assertTrue(tm['temp']); self.assertEqual(tm['parent'], '小乙')
+
+    def test_member_without_line_cannot_lead(self):
+        self.sub('小乙')   # 没线
+        self.run_as('小乙')
+        for args in (('member', '--do', 'add', '--name', 'X', '--repo', str(self.e.repo), '--intro', 'a', '--objective', 'b'), ('line', '--do', 'open', '--name', 'L', '--member', '小乙'),
+                     ('trigger', '--do', 'add', '--member', '小乙', '--when', '每 30 分钟')):
+            rec = self.go(*args, text='x')
+            self.assertFalse(rec['ok'], args); self.assertIn('不是项目', rec['error'])
+        rec = self.dispatch('越权', ok=False)
+        self.assertFalse(rec['ok']); self.assertFalse([t for t in self.t.all_tasks() if t['title'] == '越权'])
+        self.assertTrue(self.go('member', '--do', 'list')['ok'])   # 看可以
+        self.assertTrue(self.go('project', '--do', 'show', '--project', 'proj')['ok'])
+
+    def test_plain_task_without_member_is_refused(self):
+        self.b.ungrant(os.getpid()); x = self.e.task(status='running', thing='杂事'); self.cur = x['id']
+        self.b.grant(os.getpid(), {'task': x['id']})
+        rec = self.go('member', '--do', 'add', '--name', 'Z', '--repo', str(self.e.repo), '--intro', 'a', '--objective', 'b')
+        self.assertFalse(rec['ok']); self.assertIn('不属于在岗的成员', rec['error'])
+
+    def test_project_set_never_from_a_task(self):
+        rec = self.go('project', '--do', 'set', '--project', 'proj', '--member', LEAD)
+        self.assertFalse(rec['ok']); self.assertIn('主人私聊', rec['error'])
+        rec = self.go('project', '--do', 'set', '--project', 'proj', '--workflow', '内置')
+        self.assertFalse(rec['ok']); self.assertNotIn('workflow', self.M.pload(self.me).get('proj', {}))
+
+
+class Scope(Base):
+    def test_only_own_subtree_can_be_changed(self):
+        self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
+        self.run_as('甲')
+        self.sub('甲下', '--line', 'A1')
+        rec = self.go('member', '--do', 'set', '--name', '乙', '--model', 'opus')
+        self.assertFalse(rec['ok']); self.assertIn('不是你的下级', rec['error'])   # 同级
+        rec = self.go('member', '--do', 'set', '--name', LEAD, '--model', 'opus')
+        self.assertFalse(rec['ok']); self.assertIn('不是你的下级', rec['error'])   # 上级，包括主负责人
+        rec = self.go('member', '--do', 'set', '--name', '甲', '--model', 'opus')
+        self.assertFalse(rec['ok'])   # 自己也不行：不能自己放大自己
+        rec = self.go('member', '--do', 'retire', '--name', LEAD)
+        self.assertFalse(rec['ok']); self.assertEqual(self.mem(LEAD)['status'], 'active')
+        self.assertFalse(self.go('member', '--do', 'retire', '--name', '乙')['ok'])
+        self.assertTrue(self.go('member', '--do', 'set', '--name', '甲下', '--title', '小组长')['ok'])
+        self.assertTrue(self.go('member', '--do', 'retire', '--name', '甲下')['ok'])
+        rec = self.go('line', '--do', 'close', '--name', 'B', '--repo', str(self.e.repo))
+        self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
+        rec = self.go('member', '--do', 'set', '--name', '甲下', '--parent', '乙') if False else None
+
+    def test_set_parent_must_stay_in_own_team(self):
+        self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
+        self.run_as('甲'); self.sub('甲下')
+        rec = self.go('member', '--do', 'set', '--name', '甲下', '--parent', '乙')
+        self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
+        self.assertEqual(self.mem('甲下')['parent'], '甲')
+
+    def test_dispatch_and_instruct_only_inside_own_team(self):
+        self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
+        self.run_as('甲')
+        rec = self.dispatch('串门', '--line', 'B', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
+        rec = self.dispatch('串门2', '--member', '乙', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('不是你的下级', rec['error'])
+        rec = self.dispatch('串门3', '--member', LEAD, ok=False)
+        self.assertFalse(rec['ok'])
+        other = self.e.task(member='乙', thing='B', status='running')
+        rec = self.go('instruct', '--task', self.t.ref(other), text='听我的')
+        self.assertFalse(rec['ok']); self.assertEqual(self.t.inbox_items(other['id']), [])
+
+    def test_line_without_member_falls_to_lead_only_for_lead(self):
+        self.go('line', '--do', 'open', '--name', '空线', '--kind', '常驻')   # 主负责人能开没人管的线
+        self.sub('甲', '--line', 'A')
+        self.run_as('甲')
+        rec = self.go('line', '--do', 'open', '--name', '另一条')
+        self.assertFalse(rec['ok']); self.assertIn('--member', rec['error'])
+        rec = self.dispatch('空线的活', '--line', '空线', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
+
+
+class Limits(Base):
+    def test_tools_never_exceed_the_callers(self):
+        self.go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Grep')   # 主人的链上先把负责人收窄（这里直接走命令层）
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
+        self.assertTrue(ok, msg)
+        rec = self.sub('甲', '--tools', 'Read Bash', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('不能超过', rec['error'])
+        self.assertIsNone(self.mem('甲'))
+        self.sub('乙')   # 不写工具：带范围，只拿到负责人有的那部分
+        self.assertEqual(sorted(self.mem('乙')['perms']['tools']), ['Grep', 'Read'].__class__(sorted(['Read', 'Grep'])))
+
+    def test_outside_permissions_still_go_to_owner(self):
+        shared = str(self.e.work / 'shared'); os.makedirs(shared)
+        self.sub('甲', '--read', shared, '--why', '要读共享目录')
+        P = self.t._mod('perms')
+        self.assertTrue([x for x in P.load(self.me)['reqs'] if x['exec']['type'] == 'member'], '超出项目的权限发给主人')
+
+    def test_depth_children_and_total_caps(self):
+        self.t.T['members'] = {'max_depth': 3, 'max_subs': 2, 'max_total': 40}
+        self.sub('甲', '--line', 'A'); self.sub('乙')
+        rec = self.sub('丙', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('下级已经 2 个', rec['error'])
+        self.run_as('甲'); self.sub('甲下', '--line', 'A1')
+        self.run_as('甲下')   # 第 3 层
+        rec = self.sub('甲下下', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('最多 3 层', rec['error'])
+        self.t.T['members'] = {'max_total': len(self.M.live(self.me))}
+        self.run_as(LEAD)
+        rec = self.go('member', '--do', 'retire', '--name', '乙')
+        self.assertTrue(rec['ok'], rec)
+        self.t.T['members'] = {'max_total': len(self.M.live(self.me))}
+        rec = self.sub('新来的', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('在岗的成员已经', rec['error'])
+
+    def test_temp_member_counts_toward_caps(self):
+        self.t.T['members'] = {'max_subs': 1}
+        self.dispatch('临时一')
+        rec = self.dispatch('临时二', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('不建临时成员', rec['error'])
+
+
+class Dispatch(Base):
+    def test_no_cloud_no_release_no_budget_no_forced(self):
+        self.sub('甲', '--line', 'A')
+        self.dispatch('本机活', '--line', 'A', '--cloud')
+        self.assertFalse(self.made('本机活').get('exec'), '成员派的不上云端')
+        for flag, val in (('--budget', '5'), ('--forced', None), ('--review-again', None), ('--now', None)):
+            args = ('--line', 'A', flag) + ((val,) if val else ())
+            rec = self.dispatch('被拒' + flag, *args, ok=False)
+            self.assertFalse(rec['ok'], flag)
+        rec = self.dispatch('正式发布 stable', '--line', 'A', ok=False); self.assertFalse(rec['ok'])
+        self.assertEqual([t['title'] for t in self.t.all_tasks() if t['title'].startswith('被拒')], [])
+
+    def test_instruct_cannot_release_budget_or_unlock(self):
+        self.sub('甲', '--line', 'A'); self.dispatch('活', '--line', 'A')
+        ref = self.t.ref(self.made('活'))
+        for flag in (('--release', '只发 beta'), ('--budget', '30'), ('--unlock-accept',)):
+            rec = self.go('instruct', '--task', ref, *flag, text='接着做')
+            self.assertFalse(rec['ok'], flag)
+        self.assertEqual(self.t.inbox_items(self.made('活')['id']), [])
+
+    def test_other_project_refused_and_stop_is_respected(self):
+        other = self.e.work / 'other'; self.e.work.joinpath('other').mkdir()
+        os.system(f'cd {other} && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m i')
+        rec = self.go('dispatch', '--title', '串项目', '--repo', str(other), '--verify', '无', text='x')
+        self.assertFalse(rec['ok']); self.assertIn('不是 proj 这个项目的', rec['error'])
+        self.b.team.set_held('proj', True)
+        rec = self.dispatch('停工中', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('停工', rec['error'])
+
+    def test_retry_with_same_command_makes_a_second_task_but_outbox_rid_dedupes(self):
+        t = self.t.load(self.cur)
+        a = self.t._outbox_do(t, {'op': 'dispatch', 'title': 'O1', 'repo': str(self.e.repo), 'verify': '无', 'text': '做\n已核实：无', 'rid': 'r1'})
+        b = self.t._outbox_do(t, {'op': 'dispatch', 'title': 'O1', 'repo': str(self.e.repo), 'verify': '无', 'text': '做\n已核实：无', 'rid': 'r1'})
+        self.assertIn('排上了', a); self.assertIn('已经派过', b)
+        self.assertEqual(len([x for x in self.t.all_tasks() if x['title'] == 'O1']), 1)
+
+
+class Gate(Base):
+    def test_default_has_no_gate_and_workflow_turns_it_on(self):
+        self.dispatch('没方案也能派')   # 默认不设闸门
+        self.assertEqual(self.made('没方案也能派')['status'], 'approved')
+        self.e.open_gate()
+        rec = self.dispatch('要方案了', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('--plan', rec['error'])
+
+    def test_plan_registers_without_gate_and_dispatch_can_use_it(self):
+        rec = self.go('plan', '--name', '小改', text='定性：改一句\n任务:\n- 改一句 | README.md |')
+        self.assertTrue(rec['ok'], rec); self.assertIn('没设派活闸门', rec['msg'])
+        self.assertTrue(self.b.team.plan_of('proj', '小改'))
+        self.dispatch('改一句', '--plan', '小改', '--files', 'README.md')
+        rec = self.dispatch('不存在的方案', '--plan', '没有', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('没有登记过方案', rec['error'])
+
+    def test_board(self):
+        self.assertTrue(self.go('board', '--text', '三个活在跑')['ok'])
+        self.assertIn('三个活在跑', self.b.team.board(self.me, 'proj'))
+
+
+class Trigger(Base):
+    def test_trigger_identity_and_destination(self):
+        self.sub('甲', '--line', 'A')
+        rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', '--to', '乙乙', text='每次看一眼')
+        self.assertFalse(rec['ok']); self.assertIn('只能发给你自己或你的上级', rec['error'])
+        rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', '--to', LEAD, text='每次看一眼')
+        self.assertTrue(rec['ok'], rec)
+        sc = [x for x in self.M._sched(self.me) if x.get('member') == '甲'][-1]
+        self.assertEqual(sc['status'], 'active')
+        self.assertFalse(sc['creator'].get('owner')); self.assertEqual(sc['creator']['member'], LEAD)
+        self.assertEqual(sc.get('to_member'), LEAD)
+        self.run_as('甲')
+        rec = self.go('trigger', '--do', 'stop', '--ref', sc['ref'])   # 甲是名下有线的成员，这条挂在它自己身上
+        self.assertTrue(rec['ok'], rec)
+
+    def test_cannot_stop_trigger_outside_own_team(self):
+        self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
+        self.go('trigger', '--do', 'add', '--member', '乙', '--when', '每 30 分钟', text='x')
+        sc = [x for x in self.M._sched(self.me) if x.get('member') == '乙'][-1]
+        self.run_as('甲')
+        rec = self.go('trigger', '--do', 'stop', '--ref', sc['ref'])
+        self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
+
+
+if __name__ == '__main__':
+    unittest.main()

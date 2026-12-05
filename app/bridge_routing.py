@@ -242,7 +242,7 @@ def pm_notes(project, key, text, vouch=False):
     text = "\n".join([text] + [b for a, b in bs if a and b]).strip()   # [看板] 只占一行，后面的话不吞
     text, ps = team.blocks(text, "方案")
     for a, b in ps:
-        e = team.plan_check(tasks._me(), project, a, b, br.TEAM) or team.save_plan(project, a, b, tasks._me(), br.TEAM)
+        e = team.register_plan(tasks._me(), project, a, b, br.TEAM)
         if e: errs.append(e)
         elif vouch: team.vouch_plan(project, a.strip(), b)
     lines, names = text.split("\n"), {a.strip() for a, _ in ps}
@@ -581,7 +581,7 @@ def adhoc_first(pm, text):
             a, b = team.rec_block(r)
             if team.version_of(b) == team.ADHOC:
                 had = team.plan_of(pm, a)
-                e = team.plan_check(tasks._me(), pm, a, b, br.TEAM) or team.save_plan(pm, a, b, tasks._me(), br.TEAM)
+                e = team.register_plan(tasks._me(), pm, a, b, br.TEAM)
                 if e: errs.append(e)
                 elif not had or had.get("dropped"): fresh.append(a)
                 continue

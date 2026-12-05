@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "absorbed_of", "strip_absorb", "not_mine", "reply_marks", "ident_of", "peer_pid", "use_handover", "grant_now", "grant_decide", "send_now", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "absorbed_of", "strip_absorb", "not_mine", "reply_marks", "ident_of", "peer_pid", "use_handover", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -175,7 +175,7 @@ def box_now(pid, op, req):
                         "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
-                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮里用（任务和定时运行不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
+                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -431,6 +431,98 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board")   # 成员的任务能交的办事命令（5.0 S4）
+READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
+
+
+def member_ev(m, t, idem=""):
+    """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带，dispatch_one 凭它免批。"""
+    o = t.get("origin") or {}
+    return {"channel": o.get("channel") or ("feishu" if br.FEISHU_ON else "wecom"), "chat_id": o.get("chat_id", ""), "chat_type": o.get("chat_type") or "p2p",
+            "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": m["name"], "pm": m.get("project") or "",
+            "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0}
+
+
+def member_instruct(m, t, req):
+    """成员给任务下指令：只能指挥自己和下级的任务（含自己派出去的）。署成员的名，不带主人身份；不能发版、加预算、放开验收。返回 {"ok"|"err"}。"""
+    tk, M = tasks._me(), tasks.members
+    for k, w in (("release", "发版要主人点头，成员不能写 --release"), ("budget", "预算只有主人和有权定的上级能加，成员不能写 --budget"), ("unlock-accept", "放开验收测试只有主人能定")):
+        if req.get(k): return {"err": w}
+    e = br.rec_check(dict(req, op="instruct"))
+    if e: return {"err": e}
+    mine = set(M.subtree(tk, m["name"])) | {m["name"]}
+    pool = [x for x in tasks.all_tasks() if x["id"] != t["id"] and (x.get("member") in mine or (x.get("requester") or {}).get("member") == m["name"])]
+    x, cands = tasks.resolve(str(req.get("task") or ""), pool)
+    if not x: return {"err": (br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"{req.get('task')} 不是你和你的下级的任务（只能指挥自己和下级的任务）") + "，没转"}
+    body = team.rec_body(dict(req, op="instruct"))
+    n, tid = tasks.ref(x), x["id"]
+    if x.get("lead") and (w := team.release_held(x, body)): return {"err": f"给 {n} 的指令要发版（{w}），没转：发版要{br.OWNER_NAME}点头，成员不能下"}
+    why = tasks.steer_block(x, body, br.RELAY_MAX)
+    if why: return {"err": why}
+    key = f"mi{t['id']}:{req.get('rid') or hashlib.sha1(str(body).encode()).hexdigest()[:10]}:{tid}"
+    if tasks.inbox_seen(tid, key): return {"ok": f"这条已经转给 {n} 了，不重复转。"}
+    tasks.inbox_add(tid, m["name"], False, body, upper=True, idem=key)
+    tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
+    tasks.decide("成员下指令", task=n, by=m["name"], why=str(body)[:200])
+    return {"ok": f"转给 {n} 了（署 {m['name']}，不带{br.OWNER_NAME}的身份）。"}
+
+
+def task_cmd(me, op, req):
+    """成员的任务交来的 member、line、trigger、project、dispatch、instruct、plan、board（5.0）：认人看任务记录里的成员，不看请求；当场办，不进收件格。
+    看（list、show）在岗成员都行；写要是项目主负责人或名下有线的成员。返回 {"ok": 文字} 或 {"err": 文字}。"""
+    tk, M = tasks._me(), tasks.members
+    t = tasks.load(int(me["task"])) if me and me.get("task") else None
+    if not t or t.get("status") != "running": return {"err": "任务不在跑：只有在跑的任务能用这条命令。"}
+    m = M.of_task(tk, t)
+    if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
+    req = {k: v for k, v in req.items() if k != "op"}
+    rid = req.pop("rid", None)
+    if (req.get("do") or "list") in READ_DO.get(op, ()):
+        ok, msg = M.command(tk, op, req, {"by": m["name"], "project": m.get("project") or "", "write": False, "caller": m["name"]})
+        return {"ok": msg} if ok else {"err": msg}
+    if not M.can_lead(tk, m): return {"err": f"{m['name']} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
+    try:
+        if op in ("member", "line", "trigger", "project"):
+            ctx = {"by": m["name"], "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
+                   "creator": {"owner": False, "private": False, "name": m["name"], "origin": t.get("origin") or {}}}
+            ok, msg = M.command(tk, op, req, ctx)
+            return {"ok": msg} if ok else {"err": msg}
+        if op == "instruct": return br.member_instruct(m, t, req)
+        if op == "board":
+            if not str(req.get("text") or "").strip(): return {"err": "看板的话是空的"}
+            team.note(m["project"], str(req["text"]).split("\n")[0]); return {"ok": f"{m['project']} 的看板更新了。"}
+        proj = m.get("project") or ""
+        if op == "plan":
+            e = br.rec_check(dict(req, op="plan"))
+            if e: return {"err": e}
+            a, b = team.rec_block(dict(req, op="plan"))
+            e = team.register_plan(tk, proj, a, b, br.TEAM)
+            return {"err": e} if e else {"ok": f"方案“{a}”登记好了：" + "、".join((team.plan_of(proj, a) or {}).get("items") or []) + ("" if team.gate_conf(tk, proj, br.TEAM) else "（这个项目没设派活闸门，派活不要求先有方案）")}
+        if op == "dispatch":
+            e = br.rec_check(dict(req, op="dispatch"))
+            if e: return {"err": e}
+            d = tasks.directive_of(dict(req, repo=req.get("repo") or m["repo"], op="dispatch"))
+            repo, err = tasks.check_repo(d["repo"])
+            if err: return {"err": f"“{d['title']}”{err}"}
+            if M.proj_of(tk, repo) != proj: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
+            if team.held(proj): return {"err": f"{proj} 停工中，不派"}
+            for k, w in (("budget", "不能自己定预算，按默认检查点"), ("forced", "不能指定模型：模型是主人才能定的"), ("review_ok", "--review-again 要主人同意"), ("release", "--now 只有主人能用")):
+                if d.get(k): return {"err": f"“{d['title']}”{w}"}
+            if team.LIVE_RELEASE.search(d["title"]): return {"err": f"“{d['title']}”是正式发布，要{br.OWNER_NAME}点头，成员派不了"}
+            with br.lock:
+                n = (tasks.load(t["id"]).get("dispatch_n") or 0) + 1
+                tasks.update(t["id"], _touch=False, dispatch_n=n)
+            ev = br.member_ev(m, t, f"ob{t['id']}-{rid}" if rid else f"mt{t['id']}:{n}")
+            bad = br.dispatch_block(ev, d)
+            if bad: return {"err": bad}
+            txt = br.dispatch_one(ev, d).strip()
+            return {"err": txt.strip("（）。")} if txt.startswith("（派活没成") else {"ok": txt}
+    except Exception as x:
+        br.log.exception("task_cmd %s failed", op)
+        return {"err": f"出错了（{type(x).__name__}）"}
+    return {"err": f"不认识 {op}"}
+
+
 def ident_serve(conn):
     try:
         conn.settimeout(10)
@@ -454,6 +546,9 @@ def ident_serve(conn):
             ok, msg = br.box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req)
+        elif req.get("op") in TASK_CMDS and me and me.get("type") in ("task", "schedule") and not (br.box_of(pid) if pid else None):   # 5.0：成员的任务办 member、dispatch 这些
+            e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
+            out = {"err": e} if e else br.task_cmd(me, req["op"], req)
         elif req.get("op") in tasks.ops.NOW:
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.box_now(pid, req["op"], req)

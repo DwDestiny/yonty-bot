@@ -299,6 +299,11 @@ def _outbox_do(t, r):
                          {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
     if op in ("handback", "ask", "progress", "handover"):
         return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
+    if op in tk.MEMBER_OPS:   # 5.0：成员的任务带着范围（沙箱里）经发件箱办 member、dispatch 这些：在服务进程里按任务记录认人
+        if not tk.MEMBER_CMD: raise ValueError("服务这边没接这类命令")
+        rr = tk.MEMBER_CMD(me, op, {k: v for k, v in r.items() if k != "op"})
+        if rr.get("err"): raise ValueError(rr["err"])
+        return rr.get("ok") or "办成了"
     if op == "fetched":
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
         return "记下了"

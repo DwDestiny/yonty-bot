@@ -507,7 +507,12 @@ def dispatch_block(ev, d):
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"
-        return team.gate(tasks._me(), pm, d, br.TEAM) or (team.follow_gate(pm, d) if ev.get("follow") else "")
+        wf = team.gate_conf(tasks._me(), pm, br.TEAM)   # 5.0：项目写了 workflow 才设闸门；默认不设，负责人自己定怎么干
+        if wf is None:
+            if team.held(pm): return f"{pm} 停工中，不派"
+            if d.get("plan") and not (team.plan_of(pm, d["plan"]) or {}) or team.dropped(pm, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
+            return ""
+        return team.gate(tasks._me(), pm, d, wf) or (team.follow_gate(pm, d) if ev.get("follow") else "")
     if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --project 项目短名（新仓库写路径），标准输入写你的理解和已定的事，由项目经理定版本、派负责人"
     return ""
 
@@ -534,7 +539,8 @@ def dispatch_one(ev, d):
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
         if err: return (head + f"\n\n（派活没成：{err}。）").strip()
-    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")))   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
+    bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
+    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
     how = mf.get("_how", "")
@@ -559,11 +565,12 @@ def dispatch_one(ev, d):
                      **({"craft": d["craft"]} if d.get("craft") else {}),
                      budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True,
                      mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
-                     status="approved" if owner else "pending", **({"idem": idem} if idem else {}),
+                     status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
+                     **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
                      **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["pm"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
                          **({"adhoc": True} if (team.plan_of(ev["pm"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
                         if br.STRICT and ev.get("pm") else {}),
-                     requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner},
+                     requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner, **({"member": bym} if bym else {})},
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
                              "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
@@ -579,8 +586,9 @@ def dispatch_one(ev, d):
     head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
     if d.get("thing") and not d.get("line") and how not in ("line", "member") and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
         head = (head + f"\n\n（--thing 是老写法：一直要做的事用 tasks.py line --do open 开线、派活写 --line；一次就完的不写。）").strip()
-    if t.get("plan") and owner: return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
+    if t.get("plan") and (owner or bym): return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
     head = (head + "\n\n" + br.thing_line(t)).strip()
+    if bym: return (head + f"\n\n排上了，任务 {n}（你派的，不用{br.OWNER_NAME}批；受预算检查点和并行上限管，不上云端）。").strip()
     if owner:
         return (head + f"\n\n排上了，任务 {n}。").strip()
     brief = d["brief"] if len(d["brief"]) <= 3000 else d["brief"][:3000] + f"\n……（后面还有 {len(d['brief']) - 3000} 字，{br.BT}/task brief {n}{br.BT} 看完整任务书）"

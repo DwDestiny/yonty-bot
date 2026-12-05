@@ -156,6 +156,7 @@ def ungrant(pid):
     with GRANTS_LOCK: GRANTS.pop(pid, None)
 
 tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
+tasks.MEMBER_CMD = lambda me, op, req: task_cmd(me, op, req)   # 带范围的成员任务经发件箱来（5.0）
 
 # ---------- tasks.py do：办事的标记块不写进回复，交给服务（3.21） ----------
 # 回复只写给人的话，原样发出；块在这一轮收尾时拼到回复后面，交给原来的管线执行（闸门、退回重写、去重都不变），

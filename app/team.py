@@ -44,6 +44,13 @@ def workflow(c=None):
     meta = dict(re.findall(r"^(\w+)[ \t]*:[ \t]*(.*)$", m.group(1), re.M)) if m else {}
     return {"name": meta.get("name", "").strip() or os.path.basename(os.path.dirname(f)), "body": (m.group(2) if m else txt).strip(), "builtin": on, "path": f}
 
+def gate_conf(tk, project, c):
+    """项目的派活闸门（5.0）：projects.json 里这个项目写了 workflow 才设闸门，没写（默认）就不设，负责人自己定怎么干。
+    返回给 gate、plan_check 用的配置；不设闸门返回 None。workflow 写 内置 或内置工作流的名字就是内置那套检查，写别的是用户自己的工作流。"""
+    wf = str((tk.members.pload(tk).get(project) or {}).get("workflow") or "").strip()
+    if not wf: return None
+    return dict(c or DEFAULTS, workflow="" if wf in ("内置", BUILTIN_WF) else wf)
+
 # ---------- 回复里的标记 ----------
 # 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
 END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
@@ -246,7 +253,12 @@ NEXT = "返修、发版也不另列任务，到时候用 tasks.py instruct 叫�
 ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、自测、跑全量、建合并请求都归它，要大量读的它在自己会话里开子代理，同一件事的几个阶段、几个方向都算它的。"
             "真要另开的只有两种，第四栏写“检查：理由”（" + KINDS["检查"] + "）或“独立：理由”（" + KINDS["独立"] + "）；评审照写。不派收口：负责人自己合、自己建合并请求。" + NEXT)
 
-def save_plan(project, name, body, tk=None, c=None):
+def register_plan(tk, project, name, body, c):
+    """登记方案：项目设了闸门（projects.json 的 workflow）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
+    g = gate_conf(tk, project, c)
+    return (plan_check(tk, project, name, body, g) if g else "") or save_plan(project, name, body, tk, g or c, loose=g is None)
+
+def save_plan(project, name, body, tk=None, c=None, loose=False):
     """[方案] 名称：登记任务单。一行一个任务，写 - 标题 | 文件 | 依赖。返回出错说明，空串就是登记好了。
     重发同名的：任务单列全了原来的，整份换成新的；没列全就是往里补，原来的任务和正文都留着。不做的写一行“去掉: 标题一、标题二”（已经派出去的去不掉，用 [取消任务]）。
     新登记的版本是一个负责人的（记下 lead）：任务单里一个不写第四栏的任务是负责人，评审照写，另开的第四栏写“检查：理由”“独立：理由”，一个版本最多 max_tasks 项（做完的也算，不含评审）。
@@ -279,6 +291,10 @@ def save_plan(project, name, body, tk=None, c=None):
     new, c = [i for i in items if i not in done], c or DEFAULTS
     ver = version_of(body) or old.get("version") or ""
     keep = {}
+    if loose:   # 项目没设闸门：只登记任务单，不查版本、负责人、个数这些工作流的规矩
+        _change(lambda st: st.setdefault("plans", {}).setdefault(project, {}).__setitem__(
+            name, {"items": items, "text": text[:PLAN_TEXT], "at": time.time(), "version": ver, **({"budget": b} if (b := budget_of(body) or old.get("budget")) else {})}))
+        return ""
     if ver != ADHOC and (not old or "lead" in old):   # 一个负责人的版本：新登记的都是；老方案照老规矩收完
         lead = old.get("lead") if old.get("lead") in items else ""
         extra, cols, heads = {k: v for k, v in (old.get("extra") or {}).items() if k in items}, dict(rows(body)), []
