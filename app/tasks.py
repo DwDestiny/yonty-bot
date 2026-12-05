@@ -471,7 +471,7 @@ def create(**fields):
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
         os.makedirs(tdir(n))
         existing = all_tasks()
-        proj = project_of(fields.get("repo") or "", existing)
+        proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
         num = next_num(proj, existing)
         fields.update(id=n, project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
                       branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))

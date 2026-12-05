@@ -301,7 +301,7 @@ def handover(ev, result, errs=None):
         if proj not in br.projects() and ("/" in proj or proj.startswith("~")):   # 还没有任务的仓库：写路径
             repo, e = tasks.check_repo(proj)
             if e: bad.append(f"转交 {proj} 没成：{e}"); continue
-            proj = tasks.project_of(repo)
+            proj = tasks.members.proj_of(tasks._me(), repo)
             memo += f"\n仓库：{repo}"
         elif proj not in br.projects(): bad.append(f"转交 {proj} 没成：没有项目 {proj}，有：{'、'.join(sorted(br.projects()))}；新仓库写路径"); continue
         if gate := tasks.members.lead_gate(tasks._me(), tasks.members.repo_of_project(tasks._me(), proj) or memo.rpartition("仓库：")[2].strip(), proj):   # 5.0：项目没有主负责人不转交

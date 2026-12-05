@@ -503,7 +503,7 @@ def dispatch_block(ev, d):
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
         if g := tasks.members.lead_gate(tasks._me(), repo): return f"“{d['title']}”：{g}"
-        if pm != tasks.project_of(repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
+        if pm != tasks.members.proj_of(tasks._me(), repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"

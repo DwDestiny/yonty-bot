@@ -74,6 +74,18 @@ def psave(tk, d):
     tk.fsio.write_json(_pp(tk), d, 1)
 
 
+def registered(tk):
+    """projects.json 和成员档案里登记过的 (项目短名, 仓库)：给 tasks.project_of 当“已占用的名字”，两个同名目录的仓库还没有任务时也分得开。"""
+    out = [{"project": k, "repo": v.get("repo")} for k, v in pload(tk).items() if v.get("repo")]
+    out += [{"project": m.get("project"), "repo": m.get("repo")} for m in load(tk)["members"].values() if m.get("project") and m.get("repo")]
+    return out
+
+
+def proj_of(tk, repo):
+    """仓库的项目短名：同 tasks.project_of，另外把成员和主负责人登记过的名字也算占用的（目录名相同的仓库第二个得 -2）。"""
+    return tk.project_of(repo, registered(tk) + tk.all_tasks())   # 任务的短名排后面：同一仓库以任务里写下的为准
+
+
 def lead_of(tk, project="", repo=""):
     """项目的主负责人（在岗的成员），没有返回 None。按短名找；找不到再按仓库路径对账（别名变了不丢）。"""
     p = pload(tk)
@@ -91,7 +103,7 @@ def is_lead(tk, m):
 
 def lead_gate(tk, repo, proj=""):
     """派活闸门：项目没有主负责人不开工，返回退回的话；有就是空串。"""
-    proj = proj or tk.project_of(repo, tk.all_tasks())
+    proj = proj or proj_of(tk, repo)
     if lead_of(tk, proj, repo): return ""
     return (f"项目 {proj} 还没有主负责人，不开工：先让{getattr(tk, 'OWNER_NAME', '主人')}指定负责人"
             f"（tasks.py project --do set --project {proj} --member 成员名；还没有成员先 member --do add）")
@@ -206,7 +218,7 @@ def line_open(tk, repo, name, kind, member="", goal="", by=""):
         s.update(project=proj, thing=name, goal=s.get("goal") or goal, updated=time.time())
         s.setdefault("tasks", [])
         s["line"] = dict(old, kind=kind, member=member or old.get("member", ""), open=True, repo=os.path.realpath(repo),
-                         project=tk.project_of(repo, tk.all_tasks()), opened=old.get("opened") or time.time(), by=old.get("by") or by,
+                         project=proj_of(tk, repo), opened=old.get("opened") or time.time(), by=old.get("by") or by,
                          **({"goal": goal} if goal else {}))
         tk._sib_write(p, s)
     return s
@@ -411,7 +423,7 @@ def add(tk, req, ctx):
     if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(TEMPLATES)}"
     repo, err = tk.check_repo(req.get("repo") or "")
     if err: return False, f"仓库不对：{err}"
-    proj = tk.project_of(repo, tk.all_tasks())
+    proj = proj_of(tk, repo)
     if ctx.get("project") and ctx["project"] != proj: return False, f"项目经理只建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, "Agent 只能是 claude、agy、pi、devin、zcode"
@@ -614,7 +626,7 @@ def _proj_of_req(tk, v):
     if "/" in v or v.startswith("~"):
         repo, err = tk.check_repo(v)
         if err: return "", "", f"仓库不对：{err}"
-        return tk.project_of(repo, tk.all_tasks()), repo, ""
+        return proj_of(tk, repo), repo, ""
     if v not in all_projects(tk): return "", "", f"没有项目 {v}，有：{'、'.join(all_projects(tk)) or '没有'}；新仓库写路径"
     return v, (pload(tk).get(v) or {}).get("repo") or next((m["repo"] for m in load(tk)["members"].values() if m.get("project") == v), ""), ""
 
@@ -843,7 +855,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
     字段里的 _how 说明是怎么定的：line、member、temp。plan：方案里的任务照老规矩，不建临时成员。"""
     gate = lead_gate(tk, repo)
     if gate: return None, gate
-    proj = tk.project_of(repo, tk.all_tasks())
+    proj = proj_of(tk, repo)
     lead = lead_of(tk, proj, repo)
     want, name, th = (d.get("member") or "").strip(), (d.get("line") or "").strip(), d.get("thing") or ""
     wm = None
@@ -942,7 +954,7 @@ def command(tk, op, req, ctx):
         if not repo and m: repo = m["repo"]
         rp, err = tk.check_repo(repo)
         if err: return False, f"仓库不对：{err}"
-        proj = tk.project_of(rp, tk.all_tasks())
+        proj = proj_of(tk, rp)
         if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只开自己项目（{ctx['project']}）的线"
         if do == "open":
             kind = req.get("kind") or "常驻"
@@ -1163,6 +1175,21 @@ def migrate5(tk):
                 if par in OLD_PARENTS or par == OWNER_PARENT or (d["members"].get(par) or {}).get("status") != "active":
                     x["parent"] = name
         save(tk, d)
+    # 2b. 协调成员（原来的项目经理会话的触发器）：触发器改挂主负责人，协调成员退场（它没有工具，只是个投递口；会话本身由 S3 处理）
+    sch, wh = tk._mod("scheduler"), tk._mod("webhook")
+    coords = [m for m in load(tk)["members"].values() if m.get("template") == "协调" and m.get("status") == "active" and (plan.get(m.get("project")) or ("",))[0]]
+    if coords:
+        wl = wh.watches(tk.ROOT)
+        for c in coords:
+            lead = plan[c["project"]][0]
+            for sc in sch.all_():
+                if sc.get("member") == c["name"]: sch.patch(tk, sc["id"], member=lead)
+            for w in wl:
+                if w.get("member") == c["name"]: w["member"] = lead
+            with _lock(tk):
+                d = load(tk); d["members"][c["name"]].update(status="retired", retired=time.time(), retire_why="5.0：并入项目主负责人，触发器改挂它"); save(tk, d)
+            did.append(f"协调成员 {c['name']} 的触发器改挂 {lead}，它退场")
+        wh._save(tk.ROOT, wl)
     # 3. 没挂成员的在途任务补成员：老定时归它升级时建的成员，其余是项目主负责人。档案不在这里存：下次开工按成员现渲染
     leg = {m["legacy_schedule"]: m["name"] for m in load(tk)["members"].values() if m.get("legacy_schedule") and m.get("status") == "active"}
     n = 0

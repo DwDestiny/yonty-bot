@@ -202,7 +202,7 @@ def create(tk, f, creator, made=None):
     os.makedirs(DIR, exist_ok=True)
     with tk._Lock(os.path.join(DIR, ".lock")):
         allx = all_()
-        proj = tk.project_of(repo, tk.all_tasks())
+        proj = tk.members.proj_of(tk, repo)
         name, rep, old = f.get("名字") or f.get("标题") or "未命名", (f.get("替换") or "").strip(), None
         if rep:
             old = next((x for x in allx if x["ref"] == rep or str(x["id"]) == rep), None)
@@ -267,7 +267,8 @@ def fire(tk, sc, extra=""):
         return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
                        extra={"verify": kw.get("verify") or "", "requester": req})
     owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
-    if owner_m: kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
+    if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
+    kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
 
 
@@ -371,6 +372,11 @@ def _run(tk, sc, now, alerts, rd=None):
         if sc["skips"] == 3: alerts.append(f"定时任务 {sc['ref']} 连着 3 次因为上一次没跑完被跳过，看看 {tk.ref(last)} 是不是卡住了。")
         return False
     t = fire(tk, sc, material(rd))
+    if t is False:   # 没有主负责人：不开工，第一次提醒主人，之后只记事件
+        sc["skips"] = sc.get("skips", 0) + 1
+        tk.decide("跳过", schedule=sc["ref"], why="项目没有主负责人，不开工")
+        if sc["skips"] == 1: alerts.append(f"定时任务 {sc['ref']} 到点了，但项目 {sc.get('project')} 还没有主负责人，没开工：先指定负责人（tasks.py project --do set）。")
+        return False
     if t is None:   # 挂在协调成员（项目经理）身上的：投进了它的会话，没有任务
         sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目经理"); return True
     sc.update(last_task=t["id"], skips=0, runs=sc.get("runs", 0) + 1, last_run=now)

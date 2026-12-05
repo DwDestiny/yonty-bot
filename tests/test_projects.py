@@ -158,6 +158,25 @@ class ProjectCmdTest(Base):
         self.assertEqual(e.t.members.lead_gate(me, str(e.repo)), '')
 
 
+class SameNameRepoTest(Base):
+    def test_two_dirs_with_one_name_keep_their_own_leads(self):
+        other = self.e.work / 'sub' / 'proj'
+        other.parent.mkdir(); A.git_repo(other, self.e.base / 'proj2.git')
+        self.assertEqual(self.M.proj_of(self.me, str(other)), 'proj-2')   # 两个仓库都还没有任务，登记过的短名也算占用
+        self.assertIn('proj-2', self.M.lead_gate(self.me, str(other)))   # 第二个仓库没有负责人，不开工（不借第一个的）
+        ok, msg = self.cmd('member', do='add', name='Bee', repo=str(other), intro='二号仓库的人', objective='做好')
+        self.assertTrue(ok, msg)
+        ok, msg = self.cmd('project', do='set', project=str(other), member='Bee')
+        self.assertTrue(ok, msg)
+        p = self.projects()
+        self.assertEqual((p['proj']['lead'], p['proj-2']['lead']), ('负责人', 'Bee'))   # 第二次 set 没有覆盖第一个
+        self.assertEqual(self.M.lead_of(self.me, 'proj', self.repo)['name'], '负责人')
+        self.assertEqual(self.M.lead_of(self.me, 'proj-2', str(other))['name'], 'Bee')
+        self.assertEqual(self.M.lead_gate(self.me, str(other)), '')
+        t = self.t.create(title='x', repo=str(other), brief='b', status='approved')   # 任务里写下的短名也一致
+        self.assertEqual(t['project'], 'proj-2')
+
+
 class MultiLineTest(Base):
     def test_lead_owns_many_lines_others_one(self):
         lead = '负责人'
@@ -384,6 +403,24 @@ class Migrate5Test(Base):
         self.assertFalse(load(done).get('member'))       # 做完的不动
         self.assertEqual(load(run)['updated'], run['updated'])   # 补成员不算动过
 
+    def test_coord_member_triggers_move_to_lead_and_it_retires(self):
+        self.e.task(status='done')
+        sch = self.e.b.sch
+        made = []
+        ok, msg = sch.create(self.t._me(), S.fields(self.e.repo), S.owner_dm(self.e), made)
+        self.assertTrue(ok, msg)
+        sc = made[-1]
+        wh = self.t._mod('webhook'); w = wh.add(self.t.ROOT, 'proj', 'github', 0, '', '看看', '测试', member='协调员', session='接着')
+        self.put(old_member('甲', self.repo, '主控'), old_member('协调员', self.repo, '主控', template='协调', role='项目经理'))
+        sch.patch(self.t._me(), sc['id'], member='协调员')
+        did = self.M.migrate5(self.me)
+        self.assertTrue(any('协调员' in x for x in did), did)
+        self.assertEqual(self.M.lead_of(self.me, 'proj')['name'], '甲')   # 协调成员不是候选：项目里只有甲
+        self.assertEqual(sch.by_ref(sc['ref'])['member'], '甲')
+        self.assertEqual([x['member'] for x in wh.watches(self.t.ROOT) if x['ref'] == w['ref']], ['甲'])
+        self.assertEqual(self.M.get(self.me, '协调员')['status'], 'retired')
+        self.assertEqual(self.M.migrate5(self.me), [])
+
     def test_project_without_repo_is_skipped(self):
         (self.e.inst / 'state' / 'sessions.json').write_text(json.dumps({'proj:ghost:p2p:oc_p': {'id': 's1'}}), encoding='utf-8')
         self.M.migrate5(self.me)   # 只有会话、没有仓库的项目拿不到仓库：不建负责人，也不报错
@@ -435,6 +472,20 @@ class ScheduleOwnerTest(unittest.TestCase):
         t = self.run_of(sc['ref'])
         self.assertEqual((t['member'], t['thing']), ('负责人', f"定时-{sc['ref']}"))   # 会话还是接着“定时-编号”那件事
         self.assertIn('负责人', t['profile'])
+
+    def test_no_lead_schedule_does_not_fire_until_lead_set(self):
+        _, _, sc = self.make()
+        pj = self.e.inst / 'state' / 'projects.json'
+        saved = pj.read_text(encoding='utf-8'); pj.unlink()   # 项目没有主负责人
+        alerts, rec = [], self.s.by_ref(sc['ref'])   # 同一条记录连着跑两拍（tick 里 skips 记在记录上）
+        self.assertFalse(self.s._run(self.tk, rec, time.time(), alerts))
+        self.assertEqual([x for x in self.e.t.all_tasks() if x.get('schedule') == sc['ref']], [])   # 没开工，也没起无成员的任务
+        self.assertEqual(len(alerts), 1); self.assertIn('主负责人', alerts[0])
+        self.assertFalse(self.s._run(self.tk, rec, time.time(), alerts))
+        self.assertEqual(len(alerts), 1)   # 提醒只一次
+        pj.write_text(saved, encoding='utf-8')
+        self.assertTrue(self.s._run(self.tk, rec, time.time(), alerts))
+        self.assertEqual(self.run_of(sc['ref'])['member'], '负责人')
 
     def test_legacy_member_owns_its_schedule_runs(self):
         _, _, sc = self.make()
