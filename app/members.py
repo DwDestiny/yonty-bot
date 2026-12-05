@@ -143,13 +143,24 @@ def depth(tk, m):
     return n
 
 
-def guard(tk, parent):
-    """建成员（命令建的、服务自建的临时成员和版本负责人）前的护栏：整个实例在岗总数、层数、上级名下在岗的下级数。返回退回的话，空串放行。"""
+def height(tk, name):
+    """name 往下还有几层（没有下级是 0）。"""
+    n, level, seen = 0, [name], {name}
+    while True:
+        level = [c for x in level for c in children(tk, x) if c not in seen]
+        if not level: return n
+        seen.update(level); n += 1
+
+
+def guard(tk, parent, move=None):
+    """建成员（命令建的、服务自建的临时成员和版本负责人）前的护栏：整个实例在岗总数、层数、上级名下在岗的下级数。返回退回的话，空串放行。
+    move：改上级时是被挪动的成员名，不新增人所以不查总数，层数按它带着的整棵子树算。"""
     md, ms, mt = limits(tk)
-    if len(live(tk)) >= mt: return f"整个实例在岗的成员已经 {mt} 个（上限，config.json 的 tasks.members.max_total），先让用不上的退场"
+    if not move and len(live(tk)) >= mt: return f"整个实例在岗的成员已经 {mt} 个（上限，config.json 的 tasks.members.max_total），先让用不上的退场"
     p = get(tk, parent) if parent and parent != OWNER_PARENT else None
     if p:
-        if depth(tk, p) + 1 > md: return f"团队最多 {md} 层：{p['name']} 已经在第 {depth(tk, p)} 层，不能再往下建（config.json 的 tasks.members.max_depth）"
+        below = (height(tk, move) if move else 0) + 1
+        if depth(tk, p) + below > md: return f"团队最多 {md} 层：{p['name']} 在第 {depth(tk, p)} 层，{'挪过去后' + move + '连同它的下级会到第 ' + str(depth(tk, p) + below) + ' 层' if move else '不能再往下建'}（config.json 的 tasks.members.max_depth）"
         if len(children(tk, p["name"])) >= ms: return f"{p['name']} 名下在岗的下级已经 {ms} 个（上限，config.json 的 tasks.members.max_subs），先让用不上的退场"
     return ""
 
@@ -617,7 +628,7 @@ def set_(tk, req, ctx):
         if is_lead(tk, m) and par != OWNER_PARENT: return False, f"{name} 是主负责人，上级只能是{OWNER_PARENT}（换负责人用 project --do set）"
         if caller and not in_scope(tk, caller, par, self_ok=True): return False, f"新上级 {par} 不在你的团队里（只能是你自己或你的下级）"
         if par != parent_of(tk, m):
-            err = guard(tk, par)
+            err = guard(tk, par, move=name)
             if err: return False, err
         ch["parent"] = par
     if not ch: return False, "没写要改什么"

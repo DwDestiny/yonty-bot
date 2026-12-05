@@ -129,7 +129,6 @@ class Scope(Base):
         self.assertTrue(self.go('member', '--do', 'retire', '--name', '甲下')['ok'])
         rec = self.go('line', '--do', 'close', '--name', 'B', '--repo', str(self.e.repo))
         self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
-        rec = self.go('member', '--do', 'set', '--name', '甲下', '--parent', '乙') if False else None
 
     def test_set_parent_must_stay_in_own_team(self):
         self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
@@ -163,14 +162,15 @@ class Scope(Base):
 
 class Limits(Base):
     def test_tools_never_exceed_the_callers(self):
-        self.go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Grep')   # 主人的链上先把负责人收窄（这里直接走命令层）
+        rec = self.go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Grep')   # 从任务里改自己：拒
+        self.assertFalse(rec['ok']); self.assertEqual(self.mem(LEAD)['perms'], None)
         ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
         self.assertTrue(ok, msg)
         rec = self.sub('甲', '--tools', 'Read Bash', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('不能超过', rec['error'])
         self.assertIsNone(self.mem('甲'))
         self.sub('乙')   # 不写工具：带范围，只拿到负责人有的那部分
-        self.assertEqual(sorted(self.mem('乙')['perms']['tools']), ['Grep', 'Read'].__class__(sorted(['Read', 'Grep'])))
+        self.assertEqual(sorted(self.mem('乙')['perms']['tools']), ['Grep', 'Read'])
 
     def test_outside_permissions_still_go_to_owner(self):
         shared = str(self.e.work / 'shared'); os.makedirs(shared)
@@ -194,6 +194,25 @@ class Limits(Base):
         self.t.T['members'] = {'max_total': len(self.M.live(self.me))}
         rec = self.sub('新来的', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('在岗的成员已经', rec['error'])
+
+    def test_moving_a_member_counts_its_whole_subtree(self):
+        """主负责人把带着下级的成员挪到深处：连同下级一起算层数，不能挤过上限。"""
+        self.t.T['members'] = {'max_depth': 3, 'max_subs': 8, 'max_total': 40}
+        self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B'); self.sub('丙', '--line', 'C')
+        self.run_as('乙'); self.sub('乙下')   # 乙下在第 3 层
+        self.run_as('丙'); self.sub('丙下')
+        self.run_as('甲'); self.sub('甲下')
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None}
+        # 丙（带一个下级）挪到甲（第 2 层）名下：丙自己到第 3 层，它的下级到第 4 层，超过 3 层
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': '丙', 'parent': '甲'}, ctx)
+        self.assertFalse(ok); self.assertIn('最多 3 层', msg); self.assertEqual(self.mem('丙')['parent'], LEAD)
+        # 对照：没有下级的成员挪到第 2 层的甲名下，层数够
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': '乙下', 'parent': '甲'}, ctx)
+        self.assertTrue(ok, msg); self.assertEqual(self.mem('乙下')['parent'], '甲')
+        # 实例满员时挪动不新增人，不该被总数拦
+        self.t.T['members'] = {'max_depth': 5, 'max_subs': 8, 'max_total': len(self.M.live(self.me))}
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': '乙下', 'parent': '丙'}, ctx)
+        self.assertTrue(ok, msg); self.assertEqual(self.mem('乙下')['parent'], '丙')
 
     def test_temp_member_counts_toward_caps(self):
         self.t.T['members'] = {'max_subs': 1}
