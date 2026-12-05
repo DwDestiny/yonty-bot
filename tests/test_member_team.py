@@ -16,6 +16,7 @@ class Base(OC.Harness):
 
     def setUp(self):
         super().setUp()
+        self.e.open_gate(workflow='')   # Harness 的底座把闸门打开了（测项目经理那套）；这里测默认：项目没设 workflow 就没有闸门
         self.M = self.t.members
         self.me = self.t._me()
         self.cur = None
@@ -102,7 +103,7 @@ class BuildTeam(Base):
         rec = self.go('project', '--do', 'set', '--project', 'proj', '--member', LEAD)
         self.assertFalse(rec['ok']); self.assertIn('主人私聊', rec['error'])
         rec = self.go('project', '--do', 'set', '--project', 'proj', '--workflow', '内置')
-        self.assertFalse(rec['ok']); self.assertNotIn('workflow', self.M.pload(self.me).get('proj', {}))
+        self.assertFalse(rec['ok']); self.assertFalse(self.M.pload(self.me).get('proj', {}).get('workflow'))
 
 
 class Scope(Base):

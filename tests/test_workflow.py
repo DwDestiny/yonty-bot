@@ -29,6 +29,7 @@ class Flow(TT.Base):
         with open(os.path.join(self.skill, 'SKILL.md'), 'w', encoding='utf-8') as f: f.write(MINI)
         wf = self.WF.replace('{skill}', self.skill) if self.WF else None
         self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True, **({'workflow': wf} if wf else {})}))
+        self.e.open_gate(workflow=wf or '内置')   # 5.0：闸门按项目开
         self.b, self.t = self.e.b, self.e.t
         self.seed = self.e.task(status='done'); self.t.update(self.seed['id'], posted=99)
 

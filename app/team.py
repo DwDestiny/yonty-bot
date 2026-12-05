@@ -256,7 +256,7 @@ ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、�
 def register_plan(tk, project, name, body, c):
     """登记方案：项目设了闸门（projects.json 的 workflow）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
     g = gate_conf(tk, project, c)
-    return (plan_check(tk, project, name, body, g) if g else "") or save_plan(project, name, body, tk, g or c, loose=g is None)
+    return (plan_check(tk, project, name, body, g) if g else "") or save_plan(project, name, body, tk, g or c, **({"loose": True} if g is None else {}))
 
 def save_plan(project, name, body, tk=None, c=None, loose=False):
     """[方案] 名称：登记任务单。一行一个任务，写 - 标题 | 文件 | 依赖。返回出错说明，空串就是登记好了。

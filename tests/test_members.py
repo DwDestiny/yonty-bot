@@ -445,10 +445,11 @@ class AuthorityTest(OC.Harness):
         r = self.receipts()[-1]
         self.assertTrue(r['ok'], r); m = self.t.members.get(self.t._me(), 'Pmx'); self.assertEqual((m['parent'], m['project']), ('负责人', 'proj'))   # 5.0：没写上级就是项目的主负责人，不再写“项目经理”
 
-    def test_task_and_scheduled_run_cannot_write(self):
+    def test_unknown_caller_cannot_write(self):
+        """5.0：认不出是哪一轮的进程（不是聊天一轮、也不是成员的任务）不能建成员；成员的任务能建下级见 test_member_team。"""
         r = self.run_cmd(['member', '--do', 'add', '--name', 'Self', '--repo', str(self.e.repo), '--read', '/etc'])
         rec = json.loads(r.stdout.strip().splitlines()[-1])
-        self.assertFalse(rec['ok']); self.assertIn('任务和定时运行不能建成员', rec['error'])
+        self.assertFalse(rec['ok']); self.assertIn('成员的任务里用', rec['error'])
         r = self.run_cmd(['trigger', '--do', 'add', '--member', 'Self', '--when', '每 30 分钟'], 'x')
         self.assertFalse(json.loads(r.stdout.strip().splitlines()[-1])['ok'])
 

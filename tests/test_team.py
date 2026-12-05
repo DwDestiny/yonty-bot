@@ -40,6 +40,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}))
+        self.e.open_gate()   # 5.0：派活闸门按项目开，默认不设；这里测的是闸门，显式打开
         self.b, self.t = self.e.b, self.e.t
         if self.LEGACY: legacy(self.b, self)
         self.seed = self.e.task(status='done')   # 有 proj 这个项目

@@ -94,6 +94,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.e = A.Inst(self); self.t, self.b = self.e.t, self.e.b
         self.b.TEAM['strict'] = True; self.b.STRICT = True
+        self.e.open_gate()   # 5.0：闸门按项目开，默认不设
         if self.LEGACY:
             import test_team; test_team.legacy(self.b, self)
 
