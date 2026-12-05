@@ -24,7 +24,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
-NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 只有项目经理那一轮能交
 CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
 
@@ -133,6 +133,19 @@ OPS = {
                  "match": {"help": "正文里含这几个字才算（不写就是这个来源来的都算）"},
                  "note": {"help": "一句话：来了以后要它做什么"}},
         "help": "盯着的工作：外部推送（GitHub、X、转发器）来了，服务验过签名，交给接这件工作的任务接着办，权限照它原来的。只在主人私聊里由主控挂。",
+    },
+    "hook": {
+        "who": ("chat",), "now": True,
+        "args": {"do": {"choices": ("list", "add", "remove", "tunnel", "untunnel"), "required": True,
+                        "help": "list 看来源和公网入口；add 接一个外部事件来源；remove 撤掉服务管的来源；tunnel 开公网入口（Cloudflare 隧道）；untunnel 关掉"},
+                 "name": {"help": "来源名：字母、数字、短横线，就是地址里 /hook/ 后面那一段"},
+                 "kind": {"choices": ("hmac", "github", "x"), "help": "验法，不写是 hmac"},
+                 "rate": {"help": "每分钟最多收几次，不写是 60"},
+                 "secret-file": {"help": "add：密钥文件的绝对路径（你生成、同时填给对方的那一串；x 是 X 应用的 API Secret）"},
+                 "hostname": {"help": "tunnel：公网域名，例 hook.example.com"},
+                 "token-file": {"help": "tunnel：Cloudflare 远程管理隧道令牌文件的绝对路径"},
+                 "why": {"help": "做什么用（主人看这个决定）"}},
+        "help": "外部事件来源和公网入口：add、tunnel 发改配置的权限请求，主人允许了服务写配置、存密钥、当场开始收，不用重启；remove、untunnel 当场办。只在主人私聊里由主控用。",
     },
     "member": {
         "who": ("chat",), "now": True,

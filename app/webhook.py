@@ -27,16 +27,56 @@ SEEN_MAX = 2000
 SECRETS = os.path.join("state", "webhook-secrets.json")   # {来源名: 密钥}：state/ 只有主人私聊里能读，沙箱里看不到
 
 
+MANAGED = os.path.join("state", "webhook-sources.json")   # 4.2：主控提、主人允许、服务写的来源和隧道 {"sources": {名: {kind, rate_per_min, ...}}, "tunnel": {...}}
+STAGED = os.path.join("state", "webhook-staged")   # 等主人定的密钥、隧道令牌，定了就挪走或删掉，不进权限请求的记录
+TUNNEL_TOKEN = os.path.join("state", "cloudflared-token")
+DEFAULT_LISTEN = "127.0.0.1:8787"   # 服务管的来源只听本机，公网进来靠隧道
+NAME_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,40}"
+
+
+def managed(root):
+    try:
+        with open(os.path.join(root, MANAGED), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    if not isinstance(d, dict): d = {}
+    d.setdefault("sources", {}); d.setdefault("tunnel", None)
+    return d
+
+
+def _write_private(path, text):
+    """只给本用户读写（0600），先写临时文件再换名。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
+    os.replace(tmp, path)
+
+
+def managed_save(root, d): _write_private(os.path.join(root, MANAGED), json.dumps(d, ensure_ascii=False, indent=1))
+
+
+def secrets_load(root):
+    try:
+        with open(os.path.join(root, SECRETS), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def secrets_save(root, d): _write_private(os.path.join(root, SECRETS), json.dumps(d, ensure_ascii=False, indent=1))
+
+
 def conf(cfg, root=""):
-    """来源的密钥先认实例 state/webhook-secrets.json，再认 config.json 里的 secret（config.json 别的会话读得到，不推荐）。"""
+    """来源的密钥先认实例 state/webhook-secrets.json，再认 config.json 里的 secret（config.json 别的会话读得到，不推荐）。
+    4.2 起再并上服务管的来源（state/webhook-sources.json，同名的以 config.json 为准）；有服务管的来源、config.json 没写 listen 的，听本机 8787。"""
     c = dict(DEFAULTS, **((cfg or {}).get("webhook") or {}))
-    sec = {}
-    if root:
-        try:
-            with open(os.path.join(root, SECRETS), encoding="utf-8") as f: sec = json.load(f)
-        except (OSError, ValueError): sec = {}
+    sec = secrets_load(root) if root else {}
+    m = managed(root) if root else {"sources": {}}
+    raw = dict(c.get("sources") or {})
+    for k, v in m["sources"].items():
+        if k not in raw and isinstance(v, dict): raw[k] = {x: v[x] for x in ("kind", "rate_per_min") if x in v}
+    if m["sources"] and not c.get("listen"): c["listen"] = DEFAULT_LISTEN
     srcs = {}
-    for k, v in (c.get("sources") or {}).items():
+    for k, v in raw.items():
         if not isinstance(v, dict) or v.get("kind", "hmac") not in KINDS: continue
         s = sec.get(k) if isinstance(sec, dict) and isinstance(sec.get(k), str) else v.get("secret")
         if s: srcs[k] = {**v, "secret": s}

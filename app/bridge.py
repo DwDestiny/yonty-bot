@@ -285,6 +285,8 @@ wh = _mod("webhook")
 upg = _mod("upgrade")
 
 WH = wh.conf(CFG, ROOT)
+WH_SRV = None   # 4.2：外部事件的监听；服务管的来源加上以后当场起（hook_reload）
+TUNNEL = {"up": 0, "kick": False}   # 4.2：cloudflared 隧道连上的时间；kick 让 tunnel_loop 停掉重连
 WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 
@@ -417,9 +419,9 @@ def main():
         except Exception: log.exception("members migrate failed")
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
-    if WH.get("listen") and WH["sources"]:
-        try: wh.serve(WH, hook_handle); log.info("webhook listening on %s (%s)", WH["listen"], "、".join(WH["sources"]))
-        except OSError: log.exception("webhook listen failed")
+    try: hook_reload()
+    except OSError: log.exception("webhook listen failed")
+    threading.Thread(target=tunnel_loop, args=(stopping,), daemon=True).start()
     ident_start()
     try:
         x = updates.recover()

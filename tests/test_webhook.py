@@ -19,6 +19,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
+import urllib.error  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("webhook_t", Path(__file__).resolve().parents[1] / "app" / "webhook.py")
 W = importlib.util.module_from_spec(spec); spec.loader.exec_module(W)
@@ -131,6 +133,122 @@ class Watch(unittest.TestCase):
             self.assertEqual(cm.exception.code, 413)
         finally: srv.shutdown(); srv.server_close()
         self.assertEqual(len(self.t.inbox_items(t["id"])), 1)
+
+
+class Managed(OC.Harness):
+    """4.2（#112）：外部事件来源和公网入口由主控在主人私聊里提，主人允许了服务来配，当场生效，不用上终端。"""
+    def setUp(self):
+        super().setUp()
+        self.b.CFG['webhook'] = {'listen': '127.0.0.1:0'}   # 测试用随机端口
+        self.b.WH_SRV = None; self.b.hook_reload()
+        self.addCleanup(self._close)
+        self.key = 'k' * 48
+        self.sf = self.e.work / 'hook.key'; self.sf.write_text(self.key + '\n')
+
+    def _close(self):
+        if self.b.WH_SRV: self.b.WH_SRV.shutdown(); self.b.WH_SRV.server_close()
+
+    def hook(self, *args, **kw):
+        self.turns([('好', [(['hook', *args], '')]), ('[不回]', [])])
+        self.say('配一下', **kw)
+        return self.receipts()[-1]
+
+    def allow(self, pid): return self.b.perm_command(self.e.ev(f'/allow {pid}'), f'/allow {pid}', True)
+
+    def post(self, name, body, secret, did):
+        port = self.b.WH_SRV.server_address[1]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/hook/{name}", data=body, headers=signed(secret, body, did=did), method="POST")
+        try: return urllib.request.urlopen(req, timeout=5).status
+        except urllib.error.HTTPError as e: return e.code
+
+    def records(self):
+        st = self.e.inst / 'state'
+        return '\n'.join(p.read_text(errors='replace') for p in (st / 'perms.json', st / 'decisions.jsonl') if p.exists()) + self.e.out()
+
+    def test_owner_turn_add_allow_then_live_without_restart(self):
+        r = self.hook('--do', 'add', '--name', 'fwd2', '--secret-file', str(self.sf), '--why', '回复 X 提及')
+        self.assertTrue(r['ok'], r); self.assertIn('权限请求 p1', r['msg'])
+        self.assertIsNone(self.b.WH_SRV, '没允许之前不听')
+        self.assertEqual(self.b.hook_handle('fwd2', 'POST', {}, b'', {})[0], 404)
+        self.assertFalse(self.t._mod('perms').get(self.t._me(), 'p1')['can_always'], '改配置不给总是允许')
+        self.assertIn('接上了', self.allow('p1'))
+        self.assertTrue(self.b.WH_SRV, '允许了当场起监听')
+        t = self.e.task(owner=True, status='done')
+        self.assertTrue(self.b.watch_command('add', self.t.ref(self.t.load(t['id'])), 'fwd2', '', '')[0])
+        self.assertEqual(self.post('fwd2', b'{"a":1}', self.key, 'm1'), 200)
+        self.assertEqual(self.post('fwd2', b'{"a":2}', 'wrong', 'm2'), 401)
+        self.assertEqual(len(self.t.inbox_items(t['id'])), 1)
+        self.assertNotIn(self.key, self.records(), '密钥不进请求记录、决策日志和发出去的消息')
+        sec = self.e.inst / 'state' / 'webhook-secrets.json'
+        self.assertEqual(json.loads(sec.read_text())['fwd2'], self.key); self.assertEqual(sec.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list((self.e.inst / 'state' / 'webhook-staged').iterdir()), [])
+        r = self.hook('--do', 'remove', '--name', 'fwd2')
+        self.assertTrue(r['ok'], r); self.assertEqual(self.b.hook_handle('fwd2', 'POST', {}, b'', {})[0], 404)
+
+    def test_only_owner_dm_and_guards(self):
+        r = self.hook('--do', 'add', '--name', 'g1', '--secret-file', str(self.sf), '--why', 'x', sender=A.MATE, chat='oc_g', chat_type='group')
+        self.assertFalse(r['ok'], r)
+        t = self.e.task(owner=True)
+        c = self.e.cli('hook', '--do', 'add', '--name', 'g1', '--secret-file', str(self.sf), '--why', 'x', FCB_TASK_ID=t['id'])
+        self.assertFalse(json.loads(c.stdout.strip().splitlines()[-1])['ok'])
+        self.b.CFG['webhook']['sources'] = {'cfgsrc': {'kind': 'hmac'}}
+        self.assertIn('已经有了', self.hook('--do', 'add', '--name', 'cfgsrc', '--secret-file', str(self.sf), '--why', 'x')['error'])
+        inside = self.e.inst / '_tmp' / 'k'; inside.parent.mkdir(exist_ok=True); inside.write_text(self.key)
+        self.assertIn('机器人目录', self.hook('--do', 'add', '--name', 'g2', '--secret-file', str(inside), '--why', 'x')['error'])
+        short = self.e.work / 'short'; short.write_text('abc')
+        self.assertIn('至少 32', self.hook('--do', 'add', '--name', 'g3', '--secret-file', str(short), '--why', 'x')['error'])
+        self.assertIn('config.json', self.hook('--do', 'remove', '--name', 'cfgsrc')['error'])
+        self.assertEqual(self.t._mod('perms').load(self.t._me())['reqs'], [])
+
+    def test_bind_failure_keeps_request_pending(self):
+        import socket
+        s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); self.addCleanup(s.close)
+        self.b.CFG['webhook'] = {'listen': f"127.0.0.1:{s.getsockname()[1]}"}; self.b.hook_reload()
+        self.hook('--do', 'add', '--name', 'fwd3', '--secret-file', str(self.sf), '--why', 'x')
+        self.assertIn('没办成', self.allow('p1'))
+        self.assertEqual(self.t._mod('perms').get(self.t._me(), 'p1')['status'], 'pending')
+        self.assertNotIn('fwd3', json.loads((self.e.inst / 'state' / 'webhook-secrets.json').read_text() if (self.e.inst / 'state' / 'webhook-secrets.json').exists() else '{}'))
+        self.assertNotIn('fwd3', self.b.WH['sources'])
+
+    def test_tunnel_token_staged_then_written_and_deny_drops(self):
+        import base64 as B
+        tok = B.b64encode(json.dumps({'a': 'acct1234abcd', 't': 'tid-0001', 's': 'c2VjcmV0'}).encode()).decode()
+        tf = self.e.work / 'tunnel.tok'; tf.write_text(tok)
+        r = self.hook('--do', 'tunnel', '--hostname', 'hook.example.com', '--token-file', str(tf), '--why', 'X 推事件')
+        self.assertTrue(r['ok'], r)
+        x = self.t._mod('perms').get(self.t._me(), 'p1'); self.assertIn('tid-0001', '\n'.join(x['lines']))
+        self.assertNotIn(tok, self.records())
+        self.assertIn('在起', self.allow('p1'))
+        f = self.e.inst / 'state' / 'cloudflared-token'
+        self.assertEqual(f.read_text(), tok); self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.b.wh.managed(self.b.ROOT)['tunnel']['hostname'], 'hook.example.com')
+        self.hook('--do', 'tunnel', '--hostname', 'hook2.example.com', '--token-file', str(tf), '--why', '换')
+        self.b.perm_command(self.e.ev('/deny p2'), '/deny p2', True)
+        self.assertEqual(list((self.e.inst / 'state' / 'webhook-staged').iterdir()), [], '拒了：等着的令牌删掉')
+        self.assertEqual(self.b.wh.managed(self.b.ROOT)['tunnel']['hostname'], 'hook.example.com')
+        self.assertTrue(self.hook('--do', 'untunnel')['ok']); self.assertFalse(f.exists())
+
+    def test_tunnel_loop_runs_cloudflared_with_token_file(self):
+        import threading
+        bindir = self.e.base / 'fakebin'; bindir.mkdir(exist_ok=True)
+        log = self.e.base / 'cf.args'
+        (bindir / 'cloudflared').write_text(f"#!/bin/sh\necho \"$@\" >> {log}\necho 'INF Registered tunnel connection' >&2\nexec sleep 30\n"); (bindir / 'cloudflared').chmod(0o755)
+        os.environ['PATH'] = f"{bindir}:{os.environ['PATH']}"; self.addCleanup(os.environ.__setitem__, 'PATH', os.environ['PATH'].split(':', 1)[1])
+        m = self.b.wh.managed(self.b.ROOT); m['tunnel'] = {'hostname': 'h.example.com', 'id': 't1'}; self.b.wh.managed_save(self.b.ROOT, m)
+        self.b.wh._write_private(str(self.e.inst / 'state' / 'cloudflared-token'), 'TOKEN-XYZ')
+        stop = threading.Event(); th = threading.Thread(target=self.b.tunnel_loop, args=(stop,), daemon=True); th.start()
+        self.addCleanup(lambda: (stop.set(), th.join(20)))
+        for _ in range(100):
+            if self.b.TUNNEL.get('up'): break
+            time.sleep(0.05)
+        self.assertTrue(self.b.TUNNEL.get('up'))
+        args = log.read_text()
+        self.assertIn('--token-file', args); self.assertNotIn('TOKEN-XYZ', args, '令牌不进命令行参数')
+        self.assertTrue(self.hook('--do', 'untunnel')['ok'])
+        for _ in range(200):
+            if not self.b.TUNNEL.get('up'): break
+            time.sleep(0.05)
+        self.assertFalse(self.b.TUNNEL.get('up'), '关了就停掉')
 
 
 if __name__ == "__main__":
