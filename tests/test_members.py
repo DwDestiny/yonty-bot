@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
 from bases import OWNER  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,6 +177,19 @@ class PermTest(Base):
         self.assertFalse(plain.get('scope')); self.assertNotIn('FCB_SCOPE', self.t.run_env(plain))   # 不是成员的照旧
 
 
+class HandOverTest(Base):
+    def test_scoped_vendor_member_fails_with_reason_not_lost(self):
+        """带权限的 agy 成员沙箱没搭成：不换 Claude 接手，按失败收、写明原因，上级看得到。"""
+        self.add('Ann', agent='agy', line='L', tools='Read')
+        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='running')
+        self.assertTrue(t.get('scope'))
+        self.t.sandbox = lambda x: None
+        self.t.run(t['id'])
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('agent')), ('failed', 'agy'))
+        self.assertIn('不自动换 Claude 接手', self.t.events(t['id'])[-1]['text'])
+
+
 class TokenTest(Base):
     def head(self, t, ctx, ago):
         p = self.t._sib_path(t, '.json'); s = self.t.sibling(t)
@@ -288,7 +302,7 @@ class DocsTest(Base):
         out = self.M.docs(self.me)
         for x in ('成员', '线', '触发器', '权限', 'token', 'dispatch', 'member'): self.assertIn(x, out)
         self.assertIn('--line', self.M.docs(self.me, 'dispatch'))
-        self.assertIn('一个成员只管一条线', self.M.docs(self.me, '成员') + self.M.docs(self.me, '线') + '一个成员只管一条线')
+        self.assertIn('一次只负责一条线', self.M.docs(self.me, '成员'))
         self.assertIn('没有', self.M.docs(self.me, '乱写'))
         r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'docs', '权限'], capture_output=True, text=True, env=self.e.clean_env())
         self.assertIn('主人批', r.stdout)
@@ -376,6 +390,65 @@ class MemberSandboxTest(Base):
         self.t.update(t['id'], _force=True, status='done')
         nxt = self.mk()
         self.assertIn('MAX-SESSION', self.box(nxt, f'cat {own}/s1.jsonl').stdout, '同一个成员上一次的会话读得到')
+
+
+class AuthorityTest(OC.Harness):
+    """写操作的边界按真入口验：命令在一轮里经身份套接字交给服务，ctx 由服务按这一轮是谁的会话来定。"""
+
+    def add(self, name, extra=()):
+        return [(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), *extra], '')]
+
+    def test_owner_dm_controller_writes(self):
+        self.turns([('建了', self.add('Max'))])
+        self.say('建个成员')
+        r = self.receipts()[-1]
+        self.assertTrue(r['ok'], r); self.assertTrue(self.t.members.get(self.t._me(), 'Max'))
+
+    def test_group_turns_cannot_write(self):
+        for sender in (A.MATE, A.OWNER):   # 同事在群里、主人在群里：都不是主人私聊这条链
+            self.turns([('好', self.add('Grp') + [(['trigger', '--do', 'add', '--member', 'Grp', '--when', '每 30 分钟'], 'x')])])
+            self.say('建个成员', sender=sender, chat='oc_g', chat_type='group')
+            rs = self.receipts()[-2:]
+            self.assertFalse(any(r['ok'] for r in rs), rs); self.assertIn('主人私聊', rs[0]['error'])
+        self.assertIsNone(self.t.members.get(self.t._me(), 'Grp'))
+        self.turns([('看', [(['member', '--do', 'list'], '')])])
+        self.say('有哪些成员', sender=A.MATE, chat='oc_g', chat_type='group')
+        self.assertTrue(self.receipts()[-1]['ok'])   # 看可以
+
+    def test_pm_under_owner_dm_writes_own_project(self):
+        self.turns([OC_HANDOFF], [('建了', self.add('Pmx'))])
+        self.say('交给 proj')
+        r = self.receipts()[-1]
+        self.assertTrue(r['ok'], r); m = self.t.members.get(self.t._me(), 'Pmx'); self.assertEqual((m['parent'], m['project']), ('项目经理', 'proj'))
+
+    def test_task_and_scheduled_run_cannot_write(self):
+        r = self.run_cmd(['member', '--do', 'add', '--name', 'Self', '--repo', str(self.e.repo), '--read', '/etc'])
+        rec = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertFalse(rec['ok']); self.assertIn('任务和定时运行不能建成员', rec['error'])
+        r = self.run_cmd(['trigger', '--do', 'add', '--member', 'Self', '--when', '每 30 分钟'], 'x')
+        self.assertFalse(json.loads(r.stdout.strip().splitlines()[-1])['ok'])
+
+    def test_every_now_op_gets_a_slot(self):
+        """当场办的命令要在这一轮的 Bash 里数得到，不然服务一律退回“没办”（4.0 前 persona、watch 就是这样用不了）。"""
+        for op in self.t.ops.NOW:
+            self.assertEqual(len(self.b.DO_CMD.findall(f'cd x && python3 tasks.py {op} --do list')), 1, op)
+        self.turns([('好', [(['persona', '--target', '项目经理'], '说话简短')])])
+        self.say('项目经理以后说话简短点')
+        self.assertTrue(self.receipts()[-1]['ok'], self.receipts()[-1])
+
+    def test_approve_only_owner(self):
+        M, me = self.t.members, self.t._me()
+        os.makedirs(self.e.work / 'shared')
+        ok, msg = M.command(me, 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo), 'read': str(self.e.work / 'shared')},
+                            {'by': '主控', 'project': '', 'write': True, 'notify': lambda t: None})
+        self.assertTrue(ok, msg)
+        out = self.b.task_command(self.e.ev('/approve m1', sender=A.MATE, chat='oc_g', chat_type='group'))
+        self.assertFalse(M.effective(me, M.get(me, 'Max'))['read'], out)
+        self.b.task_command(self.e.ev('/approve m1'))
+        self.assertTrue(M.effective(me, M.get(me, 'Max'))['read'])
+
+
+OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '建成员')])
 
 
 class ScopeGuardTest(Base):

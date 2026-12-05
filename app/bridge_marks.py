@@ -434,7 +434,7 @@ def ident_serve(conn):
             ok, msg = br.box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req)
-        elif req.get("op") in ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger"):
+        elif req.get("op") in tasks.ops.NOW:
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩

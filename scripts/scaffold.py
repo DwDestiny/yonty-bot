@@ -275,6 +275,12 @@ def find_block(lines, block):
     n = len(block)
     return [i for i in range(len(lines) - n + 1) if lines[i:i + n] == block] if n else []
 
+def rule_key(line):
+    """一条守则的条目名：“- 常用参数：……”里的“常用参数”。没有就 None。"""
+    m = re.match(r"\s*-\s+\**([^：:*\s][^：:]{1,15})\**[：:]", line)
+    return m.group(1) if m else None
+
+
 def merge_rules(base_commit):
     """把模板从 base_commit 到现在的改动逐处合进实例守则，返回 (新内容或 None, 没合进的清单或 None)。清单 None 表示基线取不到。
     守则一行一条，所以按整行对：原来那几行在实例里还在（只有一处）就换成新的；新增的放在原来的上一行或下一行旁边。
@@ -285,6 +291,7 @@ def merge_rules(base_commit):
     except Exception: return None, None
     with open(rules, encoding="utf-8") as f: mine = f.read().split("\n")
     out, left = list(mine), []
+    keys = {k for k in map(rule_key, mine) if k}
     for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if op == "equal": continue
         was, now = old[a:b], new[c:d]
@@ -296,6 +303,8 @@ def merge_rules(base_commit):
             if len(at) == 1: out[at[0]:at[0] + len(was)] = now; continue
             if op == "delete" and not any(l.strip() and l in out for l in was): continue   # 已经删了
         elif op == "insert":
+            if any(k and k in keys for k in map(rule_key, body)):   # 实例里已经有同名的一条（基线落后、以前手工合过的旧写法）：插进去就是新旧两条并存，列出来让人合
+                left.append(body[0][:60]); continue
             spot = None
             for k in (3, 2, 1):   # 上文或下文有一边能唯一对上就行，越长越先
                 up, down = old[max(0, a - k):a], old[a:a + k]

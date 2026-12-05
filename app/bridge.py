@@ -164,7 +164,7 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|sched|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|act|mr|grant|" + "|".join(tasks.ops.BOX + tasks.ops.NOW) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 

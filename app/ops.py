@@ -24,6 +24,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 只有项目经理那一轮能交
 CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
 
