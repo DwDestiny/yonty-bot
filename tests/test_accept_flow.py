@@ -802,7 +802,12 @@ class FoundationUnchangedTest(unittest.TestCase):
                    '--add-dir', '--strict-mcp-config'}
         self.assertTrue(set(flags(a)) <= allowed, set(flags(a)) - allowed)
         self.assertEqual(a[a.index('--append-system-prompt-file') + 1], str(self.e.inst / 'rules.md'))
-        self.assertEqual(self.e.b.base_cmd()[:len(a)], a)
+        # 4.0：聊天会话带的是守则前面加了产品说明内置一页的那份（内容一样就是同一个文件）
+        r = self.e.t.rules_for()
+        self.assertEqual(self.e.b.base_cmd()[:len(a)], self.e.t.claude_args(r))
+        text = Path(r).read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('# Yonty Bot 产品说明'), text[:80])
+        self.assertIn((self.e.inst / 'rules.md').read_text(encoding='utf-8').strip()[:200], text)
 
     def test_roles_defaults_unchanged_and_override_wins(self):
         """9 节、3 节：tasks.create 按角色补默认模型和思考档，[派活] 写了以它为准；新增的项目经理角色不影响别的角色。"""

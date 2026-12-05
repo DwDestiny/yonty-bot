@@ -137,7 +137,7 @@ class InstanceWhitelistTest(unittest.TestCase):
         r = self.box(f'cat {i}/inbox/private/a.png {i}/logs/bridge.log {i}/_tmp/x {i}/ambient.json {i}/new.txt; ls -A {i}')
         self.assertNotIn('LEAK-1', r.stdout)
         allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'config.json', 'claude-settings.json', 'yonty-bot.json',
-                                                    'state', os.path.basename(self.t.RULES)}
+                                                    'state', os.path.basename(self.t.RULES), 'docs-agent'}
         seen = set(r.stdout.split())
         self.assertFalse(seen - allow, '白名单外的都看不到')
         self.assertTrue({'tasks.py', 'config.json', 'hooks'} <= seen)

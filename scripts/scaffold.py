@@ -193,7 +193,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "deps.json")
 HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "pi_guard.mjs")
 
@@ -216,6 +216,7 @@ def build_release():
     for f in CODE: shutil.copy(os.path.join(T, f), os.path.join(d, f))
     for f in HOOKS: shutil.copy(os.path.join(T, "hooks", f), os.path.join(d, "hooks", f))
     shutil.copytree(os.path.join(T, "workflows"), os.path.join(d, "workflows"))   # 内置工作流跟代码一起按版本放，回滚时一起回去
+    shutil.copytree(os.path.join(T, "docs-agent"), os.path.join(d, "docs-agent"))   # 给智能体的产品说明（4.0），随版本走
     # git 钩子分发器：机器人会话把 core.hooksPath 指到 hooks/git（主人的指到 hooks/git-owner），pre-push 查密钥，非主人触发的还只放行 bot/ 分支
     gh = os.path.join(d, "hooks", "git")
     for f in ("fcb-githook", "fcb-forward"):
@@ -231,7 +232,7 @@ RELEASE = build_release()
 try: _prev = os.path.basename(os.readlink(os.path.join(INST, "current")))
 except OSError: _prev = ""
 swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
-for f in CODE + ("hooks", "workflows"):
+for f in CODE + ("hooks", "workflows", "docs-agent"):
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
@@ -274,6 +275,12 @@ def find_block(lines, block):
     n = len(block)
     return [i for i in range(len(lines) - n + 1) if lines[i:i + n] == block] if n else []
 
+def rule_key(line):
+    """一条守则的条目名：“- 常用参数：……”里的“常用参数”。没有就 None。"""
+    m = re.match(r"\s*-\s+\**([^：:*\s][^：:]{1,15})\**[：:]", line)
+    return m.group(1) if m else None
+
+
 def merge_rules(base_commit):
     """把模板从 base_commit 到现在的改动逐处合进实例守则，返回 (新内容或 None, 没合进的清单或 None)。清单 None 表示基线取不到。
     守则一行一条，所以按整行对：原来那几行在实例里还在（只有一处）就换成新的；新增的放在原来的上一行或下一行旁边。
@@ -284,6 +291,7 @@ def merge_rules(base_commit):
     except Exception: return None, None
     with open(rules, encoding="utf-8") as f: mine = f.read().split("\n")
     out, left = list(mine), []
+    keys = {k for k in map(rule_key, mine) if k}
     for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if op == "equal": continue
         was, now = old[a:b], new[c:d]
@@ -295,6 +303,8 @@ def merge_rules(base_commit):
             if len(at) == 1: out[at[0]:at[0] + len(was)] = now; continue
             if op == "delete" and not any(l.strip() and l in out for l in was): continue   # 已经删了
         elif op == "insert":
+            if any(k and k in keys for k in map(rule_key, body)):   # 实例里已经有同名的一条（基线落后、以前手工合过的旧写法）：插进去就是新旧两条并存，列出来让人合
+                left.append(body[0][:60]); continue
             spot = None
             for k in (3, 2, 1):   # 上文或下文有一边能唯一对上就行，越长越先
                 up, down = old[max(0, a - k):a], old[a:a + k]
@@ -331,7 +341,7 @@ else:
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "deps.json", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]

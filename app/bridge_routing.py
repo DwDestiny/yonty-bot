@@ -42,7 +42,22 @@ def hook_handle(name, method, headers, body, query):
 
 
 def watch_fire(w, name, info, body):
-    """盯着的工作来了：交给接这件工作的任务，权限照它原来的（按留言进收件箱，不带主人身份，事件不加权限）。"""
+    """盯着的工作来了：交给接这件工作的任务，权限照它原来的（按留言进收件箱，不带主人身份，事件不加权限）。
+    挂在成员身上的（4.0）：按成员的身份跑一次，会话接着它的线或新开；事件内容只是材料。"""
+    if w.get("member"):
+        mm = tasks.members; m = mm.get(tasks._me(), w["member"])
+        if not m or m.get("status") != "active":
+            wh.set_status(br.ROOT, w["ref"], "stopped")
+            br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {w['member']} 已经不在岗，先停了这条。"); return
+        idem = f"wh:{info['delivery']}:{w['id']}"
+        if any(x.get("idem") == idem for x in tasks.all_tasks()): return
+        body_t = (f"每次来了要做的：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body)
+        if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
+        else:
+            o = w.get("origin") or {"channel": "feishu" if br.FEISHU_ON else "wecom", "chat_id": "", "chat_type": "p2p", "message_id": "", "key": ""}
+            t = mm.fire(tasks._me(), m, f"{w['ref']} {name} 事件", body_t, o, session=w.get("session") or "", extra={"idem": idem})
+            tasks.decide("外部事件交给成员", task=tasks.ref(t), member=m["name"], why=f"{w['ref']}：{name} 投递 {info['delivery']}")
+        wh.fired(br.ROOT, w["id"]); return
     t = tasks.load(w["task"])
     if not t or t["status"] in ("cancelled", "rejected", "expired"):
         wh.set_status(br.ROOT, w["ref"], "stopped")

@@ -146,7 +146,7 @@ def mark_seen(s, ids, ts=None):
 def base_cmd(stream=False, layer=None):
     # 参数和后台任务共用一份。聊天一轮用流式输出：一轮里起了后台命令（Bash 后台、Monitor、Workflow），
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
-    rules = tasks.rules_for(project=layer, pm=True) if layer else None   # 项目经理：带项目经理和这个项目的常驻提示词（#103）
+    rules = tasks.rules_for(project=layer, pm=True) if layer else tasks.rules_for()   # 项目经理：带项目经理和这个项目的常驻提示词（#103）；都带产品说明的内置一页（4.0）
     return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
 
 
@@ -511,7 +511,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
         conv = s["id"] if s.get("started") else ""
     ws = br.chat_ws(key)
     hl = os.path.join(br.ROOT, "state", "chat-agents", os.path.basename(ws) + ".log")
-    rules = tasks.rules_for(project=layer, pm=True) if layer else tasks.RULES
+    rules = tasks.rules_for(project=layer, pm=True) if layer else tasks.rules_for()
     if not conv: prompt = f"[服务] 你的工作区是服务建的空目录。干活的目录是 {br.WORKDIR}：跑命令先 cd 过去，读写文件用绝对路径。\n\n" + prompt
     cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
     if why:
@@ -553,7 +553,7 @@ def compact_sweep(now):
         if not s.get("started") or s.get("compacting") or s.get("agent"): continue   # 别家智能体的会话不压缩（Claude 的 /compact）
         idle = br.idle_limit(key)
         if idle and idle <= 3600: continue              # 一小时内就换新的会话，压了也用不上
-        if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now):
+        if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now, tasks.members.chat_compact(tasks._me(), key)):
             with br.lock: s["compacting"] = now
             br.enqueue(key, {"compact": True, "key": key})
 
@@ -564,7 +564,7 @@ def compact_chat(key):
         if not s or not s.get("compacting"): return
         sid, last = s["id"], s.get("last", 0)
     try:
-        if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted")): return   # 排队期间来过消息、已经不够条件：不压了
+        if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None, tasks.members.chat_compact(tasks._me(), key)): return   # 排队期间来过消息、已经不够条件：不压了
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):
                 with br.lock: cur = br.sessions.get(key)

@@ -102,7 +102,8 @@ def sibling_save(t, ctx, notes, total=0):
         done = [x for x in (s.get("tasks") or []) if x != t["id"]][-19:] + [t["id"]]
         s.update(project=proj, thing=t.get("thing") or tk.MAIN_THING, tasks=done,
                  goal=s.get("goal") or t.get("title", ""), updated=time.time())
-        if tk.agent_of(t).fork and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型分（缓存按模型分），换模型的活不挤掉原来的头
+        ag = tk.agent_of(t)
+        if (ag.fork or getattr(ag, "cont", False)) and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型分（缓存按模型分），换模型的活不挤掉原来的头
             heads = s.get("heads") or {}
             heads[t.get("model") or ""] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"]}
             s.update(heads=heads, head=t["session_id"], ctx=ctx, model=t.get("model") or "", last_used=time.time())
@@ -315,14 +316,18 @@ def all_siblings():
 
 
 def sibling_fork(t):
-    """新任务能接着哪个会话分叉：同一件事，模型一样（缓存按模型分），上次用过不到 N 分钟（缓存还热），
-    上下文没超上限。分叉出的是新会话，原会话不动。不满足就新开会话，读这件事的档案。不管派活人是谁、从哪个聊天来。"""
+    """新任务能接着哪个会话：同一件事（线），模型一样（缓存按模型分），按 token 策略（tk members.keep_head）没凉、没超上限。
+    Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
+    成员按自己的策略：冷了上下文小也接着；“新开”的成员、触发器每次新开。不是成员的照原来的 55 分钟、15 万。"""
     if not tk.roles().get(t.get("role") or "", {}).get("resume", True): return ""
-    if not tk.agent_of(t).fork: return ""
+    ag = tk.agent_of(t)
+    if not (ag.fork or getattr(ag, "cont", False)): return ""
     h = tk.sibling_head(t)
     if not h.get("head"): return ""
-    if time.time() - h.get("last_used", 0) > tk.T["sibling_warm_min"] * 60: return ""
-    if (h.get("ctx") or 0) > tk.T["sibling_max_ctx"]: return ""
+    if tk.members.keep_head(tk._me(), t, h): return ""
+    if not ag.fork:   # 续接同一段对话：上一个用它的任务必须收完（同一件事同时只有一个在跑，thing_busy 管）
+        last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
+        return h["head"] if last and last["id"] != t["id"] and last.get("status") == "done" else ""
     for x in tk.all_tasks():
         if x.get("session_id") == h["head"] and x["id"] != t["id"]:
             if x.get("compacting"): return ""            # 正在压缩，缓存要重写

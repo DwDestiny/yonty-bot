@@ -164,7 +164,7 @@ tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|diag|cleanup|sched|act|mr|grant|" + "|".join(tasks.ops.BOX) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|act|mr|grant|" + "|".join(tasks.ops.BOX + tasks.ops.NOW) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 
@@ -407,6 +407,11 @@ def main():
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()
+    if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线（只加不改，做过就不再做）
+        try:
+            did = tasks.members.migrate(tasks._me())
+            if did: log.info("members migrated: %s", "；".join(did))
+        except Exception: log.exception("members migrate failed")
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     if WH.get("listen") and WH["sources"]:

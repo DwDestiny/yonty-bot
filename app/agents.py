@@ -220,6 +220,7 @@ class Agy:
     name, label = "agy", "Antigravity"
     boxed = True
     fork = compact = budget = terminal = False
+    cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -320,7 +321,7 @@ class Agy:
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         self.refused = self.prepare(tk, t)
         if self.refused: return [sys.executable, "-c", ""], ""
-        cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else "")
+        cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""))
         return cmd, self.stdin(prompt)
 
     def _cmd(self, model, effort, conv):
@@ -965,6 +966,8 @@ def report(tk, name="zcode"):
 
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
+    if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机装好、配了模型。定时、范围照接（读范围靠钩子按成员的范围文件核）
+        return "不上云端" if ex == "cloud" else "实例没配它" if not z.conf.get("model") else "本机没装好" if not z.ready() else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]
     return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope") else "这个角色的活不接" if (d.get("role") or "") not in (z.conf.get("roles") or tk.AUTO_ROLES)
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
@@ -982,6 +985,12 @@ def pick(tk, d, pm, owner, ex):
     没点名智能体时，前端、高风险、Jev 判风险不低的留给 Claude。"""
     import re
     want = d.get("agent") or ""
+    if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
+        z = AGENTS[want]((tk.T.get("agents") or {}).get(want))
+        why = unfit(tk, z, d, owner, ex)
+        if why: return {}, why
+        return {"agent": want, "agent_first": want, "model": d.get("agent_model") or z.conf["model"],
+                "effort": d.get("effort") or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
     z = AGENTS[name]((tk.T.get("agents") or {}).get(name))
     if want == "claude" or not z.conf: return {}, ""

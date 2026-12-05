@@ -244,7 +244,8 @@ def ftask_meta(ts, sub=False):
     mrs = list(dict.fromkeys(u for t in ts for e in tasks.events(t["id"]) if e["kind"] == "done" for u in br.MR_URL.findall(e["text"])))
     t0, mins_ = ts[0], int(((end or time.time()) - start) / 60) if start else 0
     plan = team.plan_of(t0.get("project"), t0["plan"]) if t0.get("plan") else None
-    lines = [f"项目：{t0.get('project')}" + (f"　方案：{t0['plan']}" if t0.get("plan") else ""), f"派活人：{t0['requester'].get('name')}",
+    who = list(dict.fromkeys(t["member"] for t in ts if t.get("member")))
+    lines = [f"项目：{t0.get('project')}" + (f"　方案：{t0['plan']}" if t0.get("plan") else "") + (f"　成员：{'、'.join(who)}" if who else ""), f"派活人：{t0['requester'].get('name')}",
              f"时间（北京时间）：" + (f"{br.cst(start)} 开始" if start else "还没开工") + (f"，{br.cst(end)} 结束，共 {mins_} 分钟" if end else "，还在进行" if start else ""),
              f"模型：{'、'.join(models)}", f"花费：{cost:.2f} 美元当量", f"仓库：{os.path.basename(t0.get('repo') or '')}　目标分支：{t0.get('target') or (t0.get('base') or '').split('/', 1)[-1] or '默认'}"]
     if mrs: lines.append("合并请求：" + " ".join(mrs[:5]))
@@ -252,7 +253,8 @@ def ftask_meta(ts, sub=False):
     body = (not sub and (plan or {}).get("text")) or t0.get("brief") or ""
     desc = "\n".join(lines) + ("\n\n" + br.short(body, 1200) if body else "")
     return {"start": start, "end": end, "desc": tasks.gate.SECRET_RE.sub(r"\1***", desc),
-            "custom": {"项目": t0.get("project") or "", "模型": "、".join(models), "花费（美元当量）": float(cost), "用时（分钟）": float(mins_), "任务数": f"{sum(t['status'] == 'done' for t in ts)}/{len(ts)}", "合并请求": " ".join(mrs[:5])}}
+            "custom": {"项目": t0.get("project") or "", "模型": "、".join(models), "花费（美元当量）": float(cost), "用时（分钟）": float(mins_), "任务数": f"{sum(t['status'] == 'done' for t in ts)}/{len(ts)}", "合并请求": " ".join(mrs[:5]),
+                       "成员": "、".join(dict.fromkeys(t["member"] for t in ts if t.get("member")))}}
 
 
 def ftask_plan(ts):

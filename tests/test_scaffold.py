@@ -217,6 +217,11 @@ class ScaffoldTest(unittest.TestCase):
                 self.assertEqual((meta()['rules_commit'], meta()['commit']), (c2, c3))
             gen('--rules-done')
             self.assertEqual(rules.read_text(encoding='utf-8'), mine); self.assertEqual(meta()['rules_commit'], c3)
+            # 基线落后、实例里已经手工合过同一条的旧写法：模板这次“新增”的那条不再插一份，列出来让人合
+            rules.write_text(mine + '\n- 键一：老写法\n', encoding='utf-8')
+            base.write_text(base.read_text(encoding='utf-8') + '\n- 键一：新写法\n', encoding='utf-8'); commit()
+            self.assertIn('- 键一：新写法', gen()); self.assertEqual(rules.read_text(encoding='utf-8').count('- 键一：'), 1)
+            mine = rules.read_text(encoding='utf-8')
             # 基线取不到：不动
             m = meta(); m['rules_commit'] = 'deadbeef'; (inst / 'yonty-bot.json').write_text(json.dumps(m))
             self.assertIn('取不到', gen()); self.assertEqual(rules.read_text(encoding='utf-8'), mine)

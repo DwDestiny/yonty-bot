@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 3.33.1 · 2026-12-04 · 维护：Yonty Bot contributors
+> 4.0.0 · 2026-12-05 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
@@ -100,6 +100,21 @@
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
+
+## 成员的 token 策略（4.0）
+
+写在 `tasks.agents.<名字>.token`（`<名字>` 是 claude、agy、pi、devin、zcode），改一个 Agent 的默认；成员自己的用 `tasks.py member --do set --token "键=值 ..."` 覆盖。只管成员的任务，不是成员的照旧按 `tasks.sibling_warm_min`、`tasks.sibling_max_ctx`。说明见 [members.md](members.md) 第 5 节。
+
+| 键 | Claude 默认 | 意思 |
+|---|---|---|
+| `warm_min` | 取 `tasks.sibling_warm_min`，默认 `55` | 上次用过多少分钟以内算缓存还热，接着用 |
+| `max_ctx` | 取 `tasks.sibling_max_ctx`，默认 `150000` | 上下文超过它就不接，带着档案新开 |
+| `cold_ctx` | `60000` | 缓存凉了，上下文不超过它的照样接着 |
+| `compact_window` | `400000` | 传给 Claude Code 的 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`，最小 `100000` |
+| `cache_ttl` | `1h` | 传给 Claude Code 的 `CLAUDE_CODE_PROMPT_CACHE_TTL`：`5m` 或 `1h` |
+| `warm_compact` | `true` | 线空闲快到缓存过期、上下文大于 `cold_ctx` 时，服务趁热压一次 |
+
+agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不续接。成员和审批记录在实例的 `state/members.json`。
 
 ## webhook
 
