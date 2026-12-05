@@ -266,6 +266,8 @@ def fire(tk, sc, extra=""):
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
         return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
                        extra={"verify": kw.get("verify") or "", "requester": req})
+    owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
+    if owner_m: kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
 
 

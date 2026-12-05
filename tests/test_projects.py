@@ -187,5 +187,102 @@ class MultiLineTest(Base):
         self.assertIn('Amy 跟着退场', msg)
 
 
+class DispatchTest(Base):
+    def d(self, title='小活', **kw):
+        return self.t.directive_of(dict({'title': title, 'repo': self.repo, 'text': '做一下', 'verify': '无'}, **kw))
+
+    def made(self, title):
+        return [x for x in self.t.all_tasks() if x['title'] == title][-1]
+
+    def test_no_lead_no_dispatch(self):
+        e = A.Inst(self, lead=False)
+        out = e.b.dispatch_one(e.ev('x'), e.t.directive_of({'title': '小活', 'repo': str(e.repo), 'text': '做', 'verify': '无'}))
+        self.assertIn('派活没成', out); self.assertIn('先让小王指定负责人', out)
+        self.assertEqual(e.t.all_tasks(), [])   # 没开工，也没留下临时成员
+        self.assertEqual(e.t.members.load(e.t._me())['members'], {})
+        e.seed_lead()
+        self.assertIn('排上了', e.b.dispatch_one(e.ev('x'), e.t.directive_of({'title': '小活', 'repo': str(e.repo), 'text': '做', 'verify': '无'})))
+
+    def test_plain_dispatch_makes_temp_member_under_lead(self):
+        out = self.b.dispatch_one(self.e.ev('x'), self.d('小活一'))
+        t = self.made('小活一')
+        m = self.M.get(self.me, t['member'])
+        self.assertEqual(t['member'], '临时-proj-1'); self.assertEqual(t['thing'], '成员-临时-proj-1')
+        self.assertTrue(m['temp']); self.assertEqual((m['parent'], m['project'], m['session']), ('负责人', 'proj', '新开'))
+        self.assertIn('临时成员 临时-proj-1', out); self.assertIn('负责人', out)
+        self.assertIn('临时-proj-1', t['profile']); self.assertIn('上级：负责人', t['profile'])   # 档案在建任务时存下
+        self.b.dispatch_one(self.e.ev('x'), self.d('小活二'))
+        self.assertEqual(self.made('小活二')['member'], '临时-proj-2')
+        self.assertEqual(self.M.load(self.me)['seq'], 0)   # 不占权限请求的编号
+
+    def test_long_project_name_keeps_temp_name_short(self):
+        e = A.Inst(self, lead=False)
+        long_repo = e.work / 'a-very-long-project-name-here'; A.git_repo(long_repo, e.base / 'l.git'); e.seed_lead(long_repo, '长负责人')
+        e.b.dispatch_one(e.ev('x'), e.t.directive_of({'title': '活', 'repo': str(long_repo), 'text': '做', 'verify': '无'}))
+        name = [x for x in e.t.all_tasks() if x['title'] == '活'][-1]['member']
+        self.assertLessEqual(len(name), 20); self.assertTrue(name.startswith('临时-a-very')); self.assertTrue(self.M.NAME.fullmatch(name))
+
+    def test_dispatch_to_named_member_and_checks(self):
+        self.add('Amy'); self.add('Kid', parent='Amy', line='K线')
+        self.b.dispatch_one(self.e.ev('x'), self.d('给Amy', member='Amy'))
+        t = self.made('给Amy')
+        self.assertEqual((t['member'], t['thing']), ('Amy', '成员-Amy'))
+        for kw, word in (({'member': '没这人'}, '没有在岗的成员'), ({'member': 'Amy', 'line': 'K线'}, 'line --do assign')):
+            out = self.b.dispatch_one(self.e.ev('x'), self.d('乱派', **kw))
+            self.assertIn('派活没成', out); self.assertIn(word, out)
+        self.assertFalse([x for x in self.t.all_tasks() if x['title'] == '乱派'])
+        self.b.dispatch_one(self.e.ev('x'), self.d('给K线', member='Kid', line='K线'))   # 线和成员对得上就行
+        self.assertEqual(self.made('给K线')['member'], 'Kid')
+        self.b.dispatch_one(self.e.ev('x'), self.d('只写线', line='K线'))
+        self.assertEqual(self.made('只写线')['member'], 'Kid')
+
+    def test_member_of_other_project_refused(self):
+        other = self.e.work / 'other'; A.git_repo(other, self.e.base / 'other.git'); self.e.seed_lead(other, '乙负责人')
+        out = self.b.dispatch_one(self.e.ev('x'), self.d('串了项目', member='乙负责人'))
+        self.assertIn('不是 proj 的', out)
+
+    def test_line_without_live_member_goes_to_lead(self):
+        self.cmd('line', do='open', name='无人线', repo=self.repo)
+        self.b.dispatch_one(self.e.ev('x'), self.d('线没人', line='无人线'))
+        t = self.made('线没人'); self.assertEqual((t['member'], t['thing']), ('负责人', '无人线'))
+
+    def test_old_thing_and_plan_tasks_keep_old_path(self):
+        out = self.b.dispatch_one(self.e.ev('x'), self.d('老写法', thing='杂事'))
+        self.assertIn('--thing 是老写法', out); self.assertFalse(self.made('老写法').get('member'))
+
+    def test_sweep_temp_members(self):
+        self.b.dispatch_one(self.e.ev('x'), self.d('一次活'))
+        t = self.made('一次活'); n = t['member']
+        now = time.time()
+        self.assertEqual(self.M.sweep_temp(self.me, now + 3600), [])   # 任务还在排队：不退
+        self.t.update(t['id'], _force=True, status='done')
+        self.assertEqual(self.M.sweep_temp(self.me, now + 60), [])      # 刚做完：给返工留 10 分钟
+        self.assertEqual(self.M.sweep_temp(self.me, time.time() + 700), [n])
+        self.assertEqual(self.M.get(self.me, n)['status'], 'retired')
+        self.assertEqual(self.M.sweep_temp(self.me, time.time() + 700), [])
+        self.M.sweep_temp(self.me, time.time() + 31 * 86400)             # 退场满 30 天的档案清掉
+        self.assertIsNone(self.M.get(self.me, n))
+        self.assertTrue(self.M.get(self.me, '负责人'))                    # 不是临时成员的不动
+
+    def test_directive_of_reads_member(self):
+        self.assertEqual(self.d('x', member='Amy')['member'], 'Amy')
+
+    def test_handover_to_project_without_lead_not_forwarded(self):
+        e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}), lead=False)
+        e.t.update(e.task(status='done')['id'], posted=99)
+        calls = []
+        def respond(prompt, env, cmd):
+            calls.append(env.get('FCB_LAYER'))
+            return '[转交] proj 做甲' if len(calls) == 1 else '没转成'
+        e.respond = respond
+        e.b.dispatch(e.ev('开工')); e.drain()
+        self.assertNotIn('pm', calls)   # 没有项目经理那一轮
+        self.assertTrue(any('[服务回执]' in s['prompt'] and '先让小王指定负责人' in s['prompt'] for s in e.streams))
+        e.seed_lead(); calls.clear(); e.streams.clear()
+        e.respond = lambda p, env, cmd: '[转交] proj 做甲' if env.get('FCB_LAYER') != 'pm' else '收到'
+        e.b.dispatch(e.ev('开工')); e.drain()
+        self.assertTrue([s for s in e.streams if s['env'].get('FCB_LAYER') == 'pm'])   # 有主负责人才转
+
+
 if __name__ == '__main__':
     unittest.main()

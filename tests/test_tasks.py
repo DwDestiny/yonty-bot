@@ -139,6 +139,8 @@ class TaskTest(unittest.TestCase):
         cls.repo = cls.work / 'proj'
         b.tasks.T['sibling_warm_min'] = 0   # 假 Claude 不懂分叉：默认不接兄弟会话，只在兄弟测试里打开
         cls.git_repo(cls.repo, base / 'proj.git')
+        import test_accept_flow as A
+        A.seed_lead(cls.t, cls.repo)   # 5.0：项目没有主负责人就不开工
 
     @staticmethod
     def git_repo(path, bare):

@@ -89,9 +89,9 @@ def is_lead(tk, m):
     return bool(m) and (lead_of(tk, m.get("project") or "", m.get("repo") or "") or {}).get("name") == m.get("name")
 
 
-def lead_gate(tk, repo):
+def lead_gate(tk, repo, proj=""):
     """派活闸门：项目没有主负责人不开工，返回退回的话；有就是空串。"""
-    proj = tk.project_of(repo, tk.all_tasks())
+    proj = proj or tk.project_of(repo, tk.all_tasks())
     if lead_of(tk, proj, repo): return ""
     return (f"项目 {proj} 还没有主负责人，不开工：先让{getattr(tk, 'OWNER_NAME', '主人')}指定负责人"
             f"（tasks.py project --do set --project {proj} --member 成员名；还没有成员先 member --do add）")
@@ -751,8 +751,9 @@ def lead_member(tk, t):
     d = load(tk)
     mn = next(n for n in (base + "负责人", *(f"{base}负责人{i}" for i in range(2, 99))) if n[:20] not in d["members"])[:20]
     m = {"name": mn, "template": "执行", "role": t.get("role") or "开发", "agent": t.get("agent") or "claude", "model": t.get("model") or "", "effort": t.get("effort") or "",
-         "repo": t["repo"], "project": t.get("project"), "line": name, "parent": "项目经理", "perms": None, "session": "接着", "token": {}, "status": "active",
-         "created": time.time(), "by": "服务（方案的负责人）", "about": f"方案“{t.get('plan')}”的负责人"}
+         "repo": t["repo"], "project": t.get("project"), "line": name, "parent": (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT,
+         "perms": None, "session": "接着", "token": {}, "status": "active", "created": time.time(), "by": "服务（方案的负责人）", "title": "版本负责人",
+         "intro": f"方案“{t.get('plan')}”的负责人", "goal": "把这个版本做完、验过、合并", "persona": "", "about": f"方案“{t.get('plan')}”的负责人"}
     with _lock(tk):
         d = load(tk)
         if mn in d["members"]: return None
@@ -819,29 +820,98 @@ def fire_coord(tk, m, text, ref):
     return None
 
 
-def dispatch_fields(tk, d, repo, ctx_project=""):
-    """派活写了 --line（或老的 --thing 正好是一条线）：找到线和它的成员，返回要并进任务的字段和退回的原因。"""
-    name = (d.get("line") or "").strip()
-    if not name:
-        th = d.get("thing") or ""
-        s = line_get(tk, repo, th) if th else None
-        if not s: return {}, ""
-        name = th
-    s = line_get(tk, repo, name)
-    if not s:
-        have = [x["thing"] for x in lines(tk, repo=repo, open_only=True)]
-        return None, (f"没有“{name}”这条线。这个项目开着的线：{'、'.join(have) or '没有'}。"
-                      f"一直要做的事先开线（tasks.py line --do open），一次就完的小活不写 --line，直接挂在项目下")
-    if not s["line"].get("open"): return None, f"“{name}”这条线已经收了。要接着做就重新开（tasks.py line --do open --name {name}）"
-    m = get(tk, s["line"].get("member"))
-    out = {"thing": name}
-    if m and m.get("status") == "active":
-        out["member"] = m["name"]
-        if not d.get("agent") and (m.get("agent") or "claude") != "claude": out.update(agent=m["agent"], agent_model=m.get("model") or "")
-        if not d.get("model") and m.get("model") and (m.get("agent") or "claude") == "claude": out["model"] = m["model"]
-        if not d.get("effort") and m.get("effort"): out["effort"] = m["effort"]
-        if not d.get("role") and m.get("role") and m["role"] != "项目经理": out["role"] = m["role"]
-    return out, ""
+def repo_of_project(tk, proj):
+    """项目短名对应的仓库：projects.json 记的，没有就取这个项目任何一个成员、任务的仓库。"""
+    r = (pload(tk).get(proj) or {}).get("repo")
+    return r or next((m["repo"] for m in load(tk)["members"].values() if m.get("project") == proj and m.get("repo")), "") \
+        or next((t["repo"] for t in tk.all_tasks() if t.get("project") == proj and t.get("repo")), "")
+
+
+def _member_fields(m, d):
+    """成员定的 Agent、模型、思考档、角色，并进任务（派活里写了的以派活为准）。"""
+    out = {"member": m["name"]}
+    if not d.get("agent") and (m.get("agent") or "claude") != "claude": out.update(agent=m["agent"], agent_model=m.get("model") or "")
+    if not d.get("model") and m.get("model") and (m.get("agent") or "claude") == "claude": out["model"] = m["model"]
+    if not d.get("effort") and m.get("effort"): out["effort"] = m["effort"]
+    if not d.get("role") and m.get("role") and m["role"] != "项目经理": out["role"] = m["role"]
+    return out
+
+
+def dispatch_fields(tk, d, repo, ctx_project="", plan=False):
+    """派活：项目没有主负责人不开工；写了 --line（或老的 --thing 正好是一条线）、--member 的交给对应成员；
+    都没写的小活服务建一个临时成员（上级是主负责人，做完自动退场）。返回 (要并进任务的字段, 退回的原因)。
+    字段里的 _how 说明是怎么定的：line、member、temp。plan：方案里的任务照老规矩，不建临时成员。"""
+    gate = lead_gate(tk, repo)
+    if gate: return None, gate
+    proj = tk.project_of(repo, tk.all_tasks())
+    lead = lead_of(tk, proj, repo)
+    want, name, th = (d.get("member") or "").strip(), (d.get("line") or "").strip(), d.get("thing") or ""
+    wm = None
+    if want:
+        wm = get(tk, want)
+        if not wm or wm.get("status") != "active": return None, f"没有在岗的成员 {want}（tasks.py member --do list 看）"
+        if wm.get("project") != proj: return None, f"{want} 是 {wm.get('project')} 的成员，不是 {proj} 的"
+    if not name and th and not want and line_get(tk, repo, th): name = th
+    if name:
+        s = line_get(tk, repo, name)
+        if not s:
+            have = [x["thing"] for x in lines(tk, repo=repo, open_only=True)]
+            return None, (f"没有“{name}”这条线。这个项目开着的线：{'、'.join(have) or '没有'}。"
+                          f"一直要做的事先开线（tasks.py line --do open），一次就完的小活不写 --line，直接挂在项目下")
+        if not s["line"].get("open"): return None, f"“{name}”这条线已经收了。要接着做就重新开（tasks.py line --do open --name {name}）"
+        lm = get(tk, s["line"].get("member"))
+        lm = lm if lm and lm.get("status") == "active" else None
+        if wm and (not lm or lm["name"] != wm["name"]):
+            return None, f"“{name}”由 {lm['name'] if lm else '没人'} 负责，不是 {want}：要换人先 tasks.py line --do assign --name {name} --member {want}"
+        return dict({"thing": name, "_how": "line"}, **_member_fields(lm or lead, d)), ""   # 线没有在岗的负责人：算主负责人的
+    if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(wm, d)), ""
+    if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
+    tm = temp_member(tk, repo, proj, lead, d)
+    return {"thing": f"成员-{tm['name']}", "_how": "temp", "member": tm["name"]}, ""
+
+
+# ---------- 临时成员（一次就完的小活） ----------
+TEMP_GRACE_S, TEMP_KEEP_S = 600, 30 * 86400
+
+
+def temp_member(tk, repo, proj, lead, d):
+    """建一个临时成员：名字 临时-<短名>-N（N 用自己的计数，不占权限请求的编号），上级是主负责人，会话每次新开。"""
+    with _lock(tk):
+        dd = load(tk)
+        while True:
+            dd["tmp_seq"] = dd.get("tmp_seq", 0) + 1
+            suffix = f"-{dd['tmp_seq']}"
+            name = "临时-" + proj[:20 - 3 - len(suffix)] + suffix
+            if name not in dd["members"]: break
+        title = (d.get("title") or "")[:30]
+        dd["members"][name] = {"name": name, "template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": _rp(repo), "project": proj, "line": "",
+                               "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": None, "session": "新开", "token": {}, "status": "active", "created": time.time(),
+                               "by": "服务（临时成员）", "temp": True, "title": "临时", "intro": f"临时成员，只做一件事：{title}", "goal": "把这件事做完交回，然后退场", "persona": "",
+                               "about": f"临时成员：{title}"}
+        save(tk, dd)
+    tk.decide("建成员", member=name, template="执行", agent="claude", by="服务（临时成员）")
+    return get(tk, name)
+
+
+def sweep_temp(tk, now=None):
+    """临时成员退场：名下没有在跑或待跑的任务，且最后一件任务动过之后满 10 分钟（给返工留余地）；退场满 30 天的档案清掉。返回退场的名字。"""
+    now, gone = now or time.time(), []
+    busy, last = set(), {}
+    for t in tk.all_tasks():
+        n = t.get("member")
+        if not n: continue
+        if t["status"] in tk.ACTIVE + ("pending",): busy.add(n)
+        last[n] = max(last.get(n, 0), t.get("updated") or t.get("created") or 0)
+    with _lock(tk):
+        d, ch = load(tk), False
+        for n, m in list(d["members"].items()):
+            if not m.get("temp"): continue
+            if m.get("status") == "active" and n not in busy and now - max(last.get(n, 0), m.get("created") or 0) >= TEMP_GRACE_S:
+                m.update(status="retired", retired=now, retire_why="一次活做完了"); gone.append(n); ch = True
+            elif m.get("status") == "retired" and now - (m.get("retired") or now) >= TEMP_KEEP_S: del d["members"][n]; ch = True
+        if ch: save(tk, d)
+    for n in gone: tk.decide("成员退场", member=n, why="临时成员，活做完了")
+    return gone
 
 
 # ---------- 命令 ----------

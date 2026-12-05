@@ -496,6 +496,9 @@ def task_loop(stopping):
         try:
             if br.TASKS_ON: br.task_tick()
         except Exception: br.log.exception("task tick failed")
+        try:
+            if br.TASKS_ON: tasks.members.sweep_temp(tasks._me())   # 5.0：临时成员的活做完 10 分钟后退场
+        except Exception: br.log.exception("temp member sweep failed")
         try: br.compact_sweep(time.time())
         except Exception: br.log.exception("compact sweep failed")
         try: br.upgrade_tick()

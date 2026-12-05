@@ -160,7 +160,7 @@ class GateTest(Base):
         self.assertTrue(any('[服务回执]' in s['prompt'] and 'nosuch' in s['prompt'] for s in self.e.streams))
 
     def test_two_handovers(self):
-        other = self.e.work / 'other'; A.git_repo(other, self.e.base / 'other.git')
+        other = self.e.work / 'other'; A.git_repo(other, self.e.base / 'other.git'); self.e.seed_lead(other, '负责人乙')
         self.layers(['[转交] proj 甲事\n[转交] ' + str(other) + ' 乙事'], ['收到', '收到'])
         self.say('开工')
         ps = '\n====\n'.join(self.pm_prompts()); self.assertIn('甲事', ps); self.assertIn('乙事', ps); self.assertIn('项目 other', ps)

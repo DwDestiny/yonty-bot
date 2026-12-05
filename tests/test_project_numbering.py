@@ -69,7 +69,7 @@ def git_repo(path, bare):
 class Env:
     """一个临时实例：配置、仓库、bridge/tasks 模块。start() 相当于重启一次服务。"""
 
-    def __init__(self, test, repos=('a', 'b'), cfg_patch=None, before_start=None):
+    def __init__(self, test, repos=('a', 'b'), cfg_patch=None, before_start=None, lead=True):
         self.test = test
         self.tmp = tempfile.TemporaryDirectory()
         test.addCleanup(self.tmp.cleanup)
@@ -100,6 +100,14 @@ class Env:
         self.sent = []
         if before_start: before_start(self)
         self.start()
+        if lead:
+            for n in self.repos: self.seed_lead(self.repos[n], f'负责人{n}')   # 5.0：每个项目都要有主负责人，不然不开工
+
+    def seed_lead(self, repo, name):
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        for do, kw in (('add', dict(name=name, repo=str(repo), intro='测试用的项目负责人', objective='把活安排下去')), ('set', dict(project=str(repo), member=name))):
+            ok, msg = self.t.members.command(self.t._me(), 'member' if do == 'add' else 'project', dict(kw, do=do), ctx)
+            assert ok, msg
 
     def start(self):
         spec = importlib.util.spec_from_file_location('fcb_pn_' + uuid.uuid4().hex[:8], self.inst / 'bridge.py')

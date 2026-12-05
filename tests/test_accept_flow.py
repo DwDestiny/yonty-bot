@@ -94,6 +94,16 @@ def size(v):
     return float(m.group(1)) * {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': GB, 'T': GB * 1024}[m.group(2)]
 
 
+def seed_lead(t, repo, name='负责人'):
+    """给 repo 所在的项目种一个主负责人（走真的 member add 和 project set）：5.0 起项目没有主负责人就不开工。t 是实例的 tasks 模块。"""
+    ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+    for op, kw in (('member', dict(do='add', name=name, repo=str(repo), intro='测试用的项目负责人', objective='把活安排下去')),
+                   ('project', dict(do='set', project=str(repo), member=name))):
+        ok, msg = t.members.command(t._me(), op, kw, ctx)
+        assert ok, msg
+    return name
+
+
 class Inst:
     """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli 都是假的。"""
 
@@ -147,13 +157,7 @@ class Inst:
 
     def seed_lead(self, repo=None, name='负责人'):
         """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
-        tk, M = self.t._me(), self.t.members
-        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
-        ok, msg = M.command(tk, 'member', dict(do='add', name=name, repo=str(repo or self.repo), intro='测试用的项目负责人', objective='把活安排下去'), ctx)
-        assert ok, msg
-        ok, msg = M.command(tk, 'project', dict(do='set', project=str(repo or self.repo), member=name), ctx)
-        assert ok, msg
-        return name
+        return seed_lead(self.t, repo or self.repo, name)
 
     def restore(self):
         for k, v in self.saved.items():

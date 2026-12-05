@@ -502,6 +502,7 @@ def dispatch_block(ev, d):
     if pm:
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
+        if g := tasks.members.lead_gate(tasks._me(), repo): return f"“{d['title']}”：{g}"
         if pm != tasks.project_of(repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
@@ -533,9 +534,10 @@ def dispatch_one(ev, d):
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
         if err: return (head + f"\n\n（派活没成：{err}。）").strip()
-    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo)   # 4.0：--line 交给线上的成员；写了不存在的线当场退回
+    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")))   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
+    how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("pm") for x in tasks.all_tasks())
     pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
@@ -545,7 +547,7 @@ def dispatch_one(ev, d):
     plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if br.STRICT and ev.get("pm") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
-    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") else {})), pm, owner, ex)
+    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
         cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
@@ -575,7 +577,7 @@ def dispatch_one(ev, d):
     n, tid, h = tasks.ref(t), t["id"], tasks.T["approval_hours"]
     br.log.info("task %s created by %s (%s): %s", n, ev.get("sender_id"), "owner" if owner else "pending", repo)
     head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
-    if d.get("thing") and not d.get("line") and not mf and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
+    if d.get("thing") and not d.get("line") and how not in ("line", "member") and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
         head = (head + f"\n\n（--thing 是老写法：一直要做的事用 tasks.py line --do open 开线、派活写 --line；一次就完的不写。）").strip()
     if t.get("plan") and owner: return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
     head = (head + "\n\n" + br.thing_line(t)).strip()
@@ -610,7 +612,10 @@ def thing_line(t):
     """派活后告诉人这活归到哪件事；新开的事列出已有的，归错了好改。
     事的名字可能是主人在私聊里起的，只在主人私聊里列别的事，群里和同事那边不列。"""
     name = t.get("thing") or tasks.MAIN_THING
-    if t.get("member"): return f"交给 {t['member']}（线“{name}”），接着它的会话和档案干。"
+    if t.get("member"):
+        m = tasks.members.get(tasks._me(), t["member"]) or {}
+        if m.get("temp"): return f"交给临时成员 {t['member']}（上级 {tasks.members.parent_of(tasks._me(), m)}），这件做完它就退场。"
+        return f"交给 {t['member']}（线“{name}”），接着它的会话和档案干。"
     others = [s["thing"] for s in tasks.things_of(t) if s["thing"] != name] if br.owner_dm_task(t) else []
     if not t.get("thing_new"): return f"归到“{name}”这件事。"
     return f"新开了一件事“{name}”。" + (f"这个项目已有：{'、'.join(others)}；归错了说一声。" if others else "")

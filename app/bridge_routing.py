@@ -111,7 +111,7 @@ def quoted_rec(ev):
 
 
 def projects():
-    return {t.get("project") for t in tasks.all_tasks()} | {x["project"] for x in sch.all_()} - {None, ""}
+    return ({t.get("project") for t in tasks.all_tasks()} | {x["project"] for x in sch.all_()} | set(tasks.members.all_projects(tasks._me()))) - {None, ""}
 
 
 def pm_key(project, key):
@@ -304,6 +304,8 @@ def handover(ev, result, errs=None):
             proj = tasks.project_of(repo)
             memo += f"\n仓库：{repo}"
         elif proj not in br.projects(): bad.append(f"转交 {proj} 没成：没有项目 {proj}，有：{'、'.join(sorted(br.projects()))}；新仓库写路径"); continue
+        if gate := tasks.members.lead_gate(tasks._me(), tasks.members.repo_of_project(tasks._me(), proj) or memo.rpartition("仓库：")[2].strip(), proj):   # 5.0：项目没有主负责人不转交
+            bad.append(f"转交 {proj} 没成：{gate}"); continue
         k = br.pm_key(proj, br.session_key(ev))
         if ev.get("idem"):   # 投递那一轮重送：转过的不再转
             if (ev["idem"], proj) in br.HANDED: continue

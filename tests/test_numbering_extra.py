@@ -70,6 +70,7 @@ class ExtraTest(pn.NumberingBase):
         other = e.work / 'x' / 'a'
         other.parent.mkdir()
         pn.git_repo(other, e.base / 'xa.git')
+        e.seed_lead(other.resolve(), '负责人x')
         self.assertIn('a#1', e.dispatch('a', '甲一'))
         self.assertIn('a-2#1', e.b.task_directive(e.ev('x'), e.directive(str(other.resolve()), '另一个甲')))
         self.assertRegex(e.by_title('另一个甲')['branch'], r'^bot/a-2-1-\d{4,8}$')
