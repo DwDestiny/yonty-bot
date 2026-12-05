@@ -310,6 +310,15 @@ class Gate(Base):
         rec = self.dispatch('要方案了', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('--plan', rec['error'])
 
+    def test_no_gate_still_guards_money_and_release_for_forwarded_dispatch(self):
+        """没设闸门：项目经理这条链上，主人没亲口说话的派活仍不能自定预算、强行重派、发正式版；主人在场的不受限。"""
+        d = lambda **kv: dict({'repo': str(self.e.repo), 'title': '小活', 'brief': '做', 'verify': '无', 'plan': ''}, **kv)
+        ev = lambda **kv: dict({'pm': 'proj', 'follow': True}, **kv)
+        self.assertEqual(self.b.dispatch_block(ev(), d()), '')
+        for kw, word in (({'budget': 5}, '预算'), ({'forced': True}, '--forced'), ({'title': '发布 1.0 正式版'}, '正式发布')):
+            self.assertIn(word, self.b.dispatch_block(ev(), d(**kw)), kw)
+            self.assertEqual(self.b.dispatch_block(ev(follow=False), d(**kw)), '', f'对照：主人说了话的链不受限 {kw}')
+
     def test_plan_registers_without_gate_and_dispatch_can_use_it(self):
         rec = self.go('plan', '--name', '小改', text='定性：改一句\n任务:\n- 改一句 | README.md |')
         self.assertTrue(rec['ok'], rec); self.assertIn('没设派活闸门', rec['msg'])

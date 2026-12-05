@@ -511,7 +511,7 @@ def dispatch_block(ev, d):
         if wf is None:
             if team.held(pm): return f"{pm} 停工中，不派"
             if d.get("plan") and not (team.plan_of(pm, d["plan"]) or {}) or team.dropped(pm, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
-            return ""
+            return team.follow_limits(d) if ev.get("follow") else ""   # 没设闸门也守钱和发版：主人没亲口说话的派活不自定预算、不发版
         return team.gate(tasks._me(), pm, d, wf) or (team.follow_gate(pm, d) if ev.get("follow") else "")
     if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --project 项目短名（新仓库写路径），标准输入写你的理解和已定的事，由项目经理定版本、派负责人"
     return ""
