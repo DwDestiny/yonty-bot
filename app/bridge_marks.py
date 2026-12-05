@@ -110,7 +110,7 @@ def box_quiet(pid):
         time.sleep(0.1)
     else: return False, "没收下：只收主会话自己用 Bash 跑的 tasks.py quiet，子代理、后台命令交不进来。"
     if f: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)
-    return True, "记下了：这一轮不回话，回复留空。要是还有话要跟人说，照常写出来，写了就照发。"
+    return True, "记下了：这一轮不回话，回复留空。之后写的字也不发（4.2.3 起）：要说话就别跑 quiet。"
 
 
 def box_of(pid):

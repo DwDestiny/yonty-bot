@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 4.2.2 · 2026-12-05 · 维护：Yonty Bot contributors
+> 4.2.3 · 2026-12-05 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -161,6 +161,7 @@
 
 ## 变更记录
 
+- 4.2.3（2026-12-05）按 CHANGELOG 4.2.3。`bridge_turns.run_claude` 收尾时 quiet 为真就把回复换成 `[不回]`，丢掉的字记进 `decide`；回执文字在 `bridge_marks.box_quiet`。
 - 4.2.2（2026-12-05）按 CHANGELOG 4.2.2（#127）。`agents.agy_tiered` 认模型名末尾的档位，`Agy._cmd` 只在模型名不带档位时加 `--effort`；`agy_model_ok` 是钩子和 `AgyStream` 共用的模型核对，要的不带档位时接受“它加一个档位”。
 - 4.2.1（2026-12-05）按 CHANGELOG 4.2.1。`hook_reload`：`conf` 标了 `auto_listen`（没写 `config.json` 的 listen）时默认端口绑不上就绑 `127.0.0.1:0`，实际端口写回 `state/webhook-sources.json` 的 `listen`；`card_handle` 给主人的回话按事件号去重。
 - 4.2.0（2026-12-05）按 CHANGELOG 4.2.0（#112）。实现位置：`app/webhook.py`（服务管的来源 `state/webhook-sources.json`，`conf` 并进 `config.json` 的来源；0600 写文件 `_write_private`）、`app/bridge_routing.py`（`hook_command` 提请求，密钥和令牌先放 `state/webhook-staged/`；`hook_apply` 是权限请求 `hook` 执行器调的，写好以后 `hook_reload` 当场起监听，起不来回滚并抛错让请求退回；公网入口不归服务，项目自己搭）。`ops.py` 加 `hook`（当场办，只收主人私聊那一轮）。
