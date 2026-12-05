@@ -44,8 +44,8 @@
 | `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
 | `updates.enabled` | `true` | 每天查新版；补丁版空闲时自动装，别的问主人。主人私聊 `/updates` 看和控制 |
 | `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic，`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
-| `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫项目经理处置，15 分钟没动静叫主控，120 分钟没人管才停；`0` 关闭 |
-| `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、项目经理和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
+| `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
+| `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
 | `tasks.verify_timeout_min` | `20` | 验证命令跑多久叫上级处置（不停；120 分钟没人管才停）。云端任务的复跑到点直接停 |
 | `webhook` | 关 | 外部事件入口：`listen`、`sources` 等，见下面“webhook”一节和 [webhook.md](webhook.md) |
@@ -96,8 +96,8 @@
 | `devices` | `[]` | 设备列表。每项 `name`、`match`（调用命令的正则，开头写 `^`；命令里任何一个词的位置都会试着匹配，套着、拆开的写法见 boundary.md）、`reset`、`release`、`idle_max_min`、`mcp`（这台设备的 MCP 服务器名，按它查参数）。模板为空，设备名是实例配置，见 boundary.md 4.1 |
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |
-| `routing` | `{"sticky_min": 30, "fast_path": {"max_chars": 20}}` | 路由：粘住项目经理的分钟数；短消息快速路径的字数上限。见 architecture.md |
-| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（项目经理照哪份工作流干活：不写用内置的“版本负责人”；写成你自己的 skill 目录或 `.md` 路径就换成它，`max_reviews`、`brief_check` 和版本那几条检查一起关掉，见 [workflow.md](workflow.md)） |
+| `routing` | `{"talk_min": 30, "fast_path": {"max_chars": 20}}` | 路由：“对话中”（`/talk 成员名`）多久没说话过期，分钟；短消息快速路径的字数上限。见 architecture.md、members.md |
+| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（项目主负责人照哪份工作流干活：不写用内置的“版本负责人”；写成你自己的 skill 目录或 `.md` 路径就换成它，`max_reviews`、`brief_check` 和版本那几条检查一起关掉，见 [workflow.md](workflow.md)） |
 | `tasks.resources.default_small_gb` | `2` | 方案里的任务没有同类历史时，开工估算按多少 G |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
@@ -149,7 +149,7 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 
 ## retro.causes
 
-返工原因的分类。复盘（`/retro`、每周复盘）、项目经理的提示、`tasks.py instruct --reason` 的可选值都用这一份。不写就用内置的九类：任务书漏、做错、没做全、交回不实、评审必修、CI没过、环境、需求变、下一步。
+返工原因的分类。复盘（`/retro`、每周复盘）、成员的提示、`tasks.py instruct --reason` 的可选值都用这一份。不写就用内置的九类：任务书漏、做错、没做全、交回不实、评审必修、CI没过、环境、需求变、下一步。
 
 ```json
 "retro": {"causes": {"任务书漏": "任务书没写清边界或验收办法", "做错": "实现或判断有错", "依赖变了": "上游接口或库改了"}}
@@ -163,23 +163,23 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 
 ## prompts/：常驻提示词
 
-不在 `config.json` 里，是实例目录下的 `prompts/`。放主人给项目经理、角色、项目定的长期要求（人设、口吻、做事的偏好），服务开会话时主动带上，不靠智能体自己去读。它和上面表里的 `persona` 字段不是一回事：`persona` 选守则模板（工作分身或私人助理），常驻提示词是你另外写的长期要求。
+不在 `config.json` 里，是实例目录下的 `prompts/`。放主人给角色、项目定的长期要求（人设、口吻、做事的偏好），服务开会话时主动带上，不靠智能体自己去读。它和上面表里的 `persona` 字段不是一回事：`persona` 选守则模板（工作分身或私人助理），常驻提示词是你另外写的长期要求。
 
 | 文件 | 给谁 |
 |---|---|
 | `prompts/角色/<名字>.md` | 这个角色的任务（名字和任务的角色一致，例如 `开发`、`评审`） |
 | `prompts/项目/<短名>.md` | 这个项目的任务和成员 |
 
-- 服务按会话种类拼成一份，存在 `state/prompts/<内容哈希>.md`，内容不变文件名就不变，缓存前缀稳定。主控聊天和群聊旁听：产品说明总览 + 守则全文 + 常驻提示词（项目经理、角色、项目，项目的最后）；成员和任务：系统准则（`app/docs-agent/准则.md`）+ 守则里 `rules.shared` 指定的节 + 成员档案 + 常驻提示词（角色、项目）+ 产品说明清单（主题名和一句话，正文用 `tasks.py docs` 读）。成员和任务不带总览和守则全文，所以汇报频率、做事偏好这类要它们守的，写在常驻提示词里（`tasks.py persona`）。
+- 服务按会话种类拼成一份，存在 `state/prompts/<内容哈希>.md`，内容不变文件名就不变，缓存前缀稳定。主控聊天和群聊旁听：产品说明总览 + 守则全文 + 常驻提示词（角色、项目，项目的最后）；成员和任务：系统准则（`app/docs-agent/准则.md`）+ 守则里 `rules.shared` 指定的节 + 成员档案 + 常驻提示词（角色、项目）+ 产品说明清单（主题名和一句话，正文用 `tasks.py docs` 读）。成员和任务不带总览和守则全文，所以汇报频率、做事偏好这类要它们守的，写在常驻提示词里（`tasks.py persona`）。
 - 成员和任务的这一份超过 12 KB，决策日志记一条“守则超长”，不拦；agy 的规则文件超过 24 KB，服务不开工（主控用 agy 也一样），原因写在回报里。
 - 主控（跟你对话的那个会话）和旁听不带角色、项目的常驻提示词。
 - 智能体改不了这些文件（在权限拒绝表里）。你可以直接改文件，也可以在私聊里让主控改，见 [usage.md](usage.md) 第 15 节。
 - 改了以后，新开的会话才带上。已经开着的会话照旧，要生效就开新会话，或等任务换新会话。
 - 定时运行在沙箱里跑，`state/` 整个盖掉，只单独放回它要用的那一份拼好的文件，只读。
 
-## state/runtime.json：主控、项目经理用的模型
+## state/runtime.json：主控用的模型
 
-主人用 `/model` 给主控、项目经理定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"model": "opus", "effort": "xhigh"}, "pm": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+主人用 `/model` 给主控定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。老文件里的 `pm` 键 5.0 起没人读，留着不影响。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
 
 ## app/deps.json：系统依赖清单
 
@@ -201,7 +201,7 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 - 只用无头模式文档里列出的参数：`--input-format stream-json`、`--output-format stream-json`、`--model`、`--effort`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`。提示按官方的 stream-json 格式（`{"event":"user","message":{"content":"…"}}`）从标准输入给，不写进命令行，本机别的进程从进程表看不到（3.31 起，任务和对话轮都这样）。
 - agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
 - 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
-- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。主控、项目经理用 agy 时（3.31），每个会话在实例目录 `chat-ws/<会话键的哈希>/` 有一个服务建的工作区，写法一样；钩子日志在 `state/chat-agents/`。agy 会从工作区一路往上读到 git 根目录的 `.agents`（2026-12-03 实测），上级目录里有别人的配置也不开工。
+- 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。主控用 agy 时（3.31），每个会话在实例目录 `chat-ws/<会话键的哈希>/` 有一个服务建的工作区，写法一样；钩子日志在 `state/chat-agents/`。agy 会从工作区一路往上读到 git 根目录的 `.agents`（2026-12-03 实测），上级目录里有别人的配置也不开工。
 - 守则文件头写 `trigger: always_on`：不写的话 agy 不加载它（2026-12-03 实测）；单个规则文件超过 24 KB 会被 agy 按字节截断（官方规则文档，2026-12-05 实测），所以超过 24 KB 服务拒绝开工，不让它带着被截的守则干活（5.0）。
 - 服务不动主人全局的 `~/.gemini` 配置，主人自己交互使用不受影响。
 - 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
@@ -219,7 +219,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 启动参数：`-ne` 只加载服务的扩展；`--no-approve` 不加载仓库里的 `.pi` 配置；`--no-mcp`、`-ns`、`-np` 不加载 MCP、技能、模板；`--tools bash,read,write,edit` 只给四个工具，别的工具名一律拦。
 - 配置目录（`--agent-dir`：`models.json`、守则）每轮由服务重写，文件工具改它由护栏拦（Pi 要在里面写锁文件，不能只读）；key 不写进文件，`models.json` 里写 `"$变量名"`，值从 `env` 或 `env_file` 进进程环境。
 - 服务按调用号核对：跑完的工具调用都要有护栏放行的记录；模型不是要的那个、请求次数超了，这一轮停下，任务交回 Claude。
-- 主控、项目经理用 Pi 时不进沙箱，跟 agy 一样只靠护栏；配置和会话放在实例目录 `state/chat-agents/` 下。
+- 主控用 Pi 时不进沙箱，跟 agy 一样只靠护栏；配置和会话放在实例目录 `state/chat-agents/` 下。
 - 代码和对话会发给 `providers` 里配的第三方模型服务。
 
 ## Devin 的边界（3.33）

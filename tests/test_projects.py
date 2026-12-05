@@ -291,20 +291,18 @@ class DispatchTest(Base):
         self.assertEqual(self.d('x', member='Amy')['member'], 'Amy')
 
     def test_handover_to_project_without_lead_not_forwarded(self):
-        e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}), lead=False)
+        e = A.Inst(self, lead=False)
         e.t.update(e.task(status='done')['id'], posted=99)
-        calls = []
-        def respond(prompt, env, cmd):
-            calls.append(env.get('FCB_LAYER'))
-            return '[转交] proj 做甲' if len(calls) == 1 else '没转成'
-        e.respond = respond
+        n = []
+        e.respond = lambda p, env, cmd: (n.append(1), '[转交] proj 做甲' if len(n) == 1 else '没转成')[1]
         e.b.dispatch(e.ev('开工')); e.drain()
-        self.assertNotIn('pm', calls)   # 没有项目经理那一轮
         self.assertTrue(any('[服务回执]' in s['prompt'] and '先让小王指定负责人' in s['prompt'] for s in e.streams))
-        e.seed_lead(); calls.clear(); e.streams.clear()
-        e.respond = lambda p, env, cmd: '[转交] proj 做甲' if env.get('FCB_LAYER') != 'pm' else '收到'
+        e.seed_lead(); e.streams.clear()
+        e.respond = lambda p, env, cmd: '[转交] proj 做甲'
         e.b.dispatch(e.ev('开工')); e.drain()
-        self.assertTrue([s for s in e.streams if s['env'].get('FCB_LAYER') == 'pm'])   # 有主负责人才转
+        self.assertFalse(any('先让小王指定负责人' in s['prompt'] for s in e.streams))   # 有了主负责人，转交办成
+        lead = [x for x in e.t.all_tasks() if x.get('member') == '负责人']
+        self.assertTrue(lead and any('开工' in m['text'] for m in e.t.inbox_items(lead[0]['id'])))   # 原话直达主负责人
 
 
 def old_member(name, repo, parent='主控', **kw):

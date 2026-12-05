@@ -262,7 +262,7 @@ class DeliveryTurnTest(V2Base):
 
     def test_ctrl_over_hop_replay_owner_hears_ctrl_words(self):
         """#109 那一晚的形状：项目经理在主人私聊里转来第 3 跳的节点，主控那一轮给项目经理留言被拦；主人收到的是主控自己的话，不是给项目经理的原话。"""
-        self.e = Inst(self, lambda c: c.__setitem__('team', {'strict': True})); self.tk = self.e.t._me()   # 正式实例开着 strict
+        self.e = Inst(self); self.tk = self.e.t._me()
         src = self.e.ev('Buffer 授权好了吗')
         pm = self.e.t.dl.pm_sender('proj', 'proj:proj:p2p:oc_p', True)
         self.e.t.dl.submit(self.tk, pm, '主控', '节点', 'NODE-补跑已经交了', 2, None, {'voice': True, 'auto': True, 'src_im': src}, trusted=True)

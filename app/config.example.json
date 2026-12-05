@@ -195,7 +195,7 @@
     "enabled": false
   },
   "routing": {
-    "sticky_min": 30,
+    "talk_min": 30,
     "fast_path": {
       "max_chars": 20
     }

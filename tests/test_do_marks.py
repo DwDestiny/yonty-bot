@@ -1,6 +1,6 @@
 """办事的命令交进这一轮的收件格，回复原样发（3.21 起）：记录拼在回复后面交给管线，回复不会被吞掉。3.27 起老写法（写进回复的标记、tasks.py do 交的块）一律不执行。
 
-Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。起因是 2026-11-28 那一轮：[转交] 把后面给主人的话当成备注带走了
 """

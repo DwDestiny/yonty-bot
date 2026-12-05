@@ -35,7 +35,7 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.stderr.write("机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n")
             sys.exit(2)
 
-# 用户自己的工作流 skill（team.workflow）会进项目经理的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
+# 用户自己的工作流 skill（team.workflow）会进成员和任务的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
 wf = str((full.get("team") or {}).get("workflow") or "").strip()
 if wf and wf != "版本负责人" and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     w = os.path.realpath(os.path.expanduser(wf))

@@ -14,7 +14,7 @@ HIT = {'type': 'result', 'subtype': 'success', 'is_error': True, 'api_error': 'u
 
 class QuotaPause(unittest.TestCase):
     def setUp(self):
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}))
+        self.e = A.Inst(self)
         self.b, self.t = self.e.b, self.e.t
         self.e.meminfo(64, 60)   # 放行不受这台机器当时的内存影响
         self.dms, self.stopped = [], []

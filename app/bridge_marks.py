@@ -412,7 +412,7 @@ def member_ev(m, t, idem=""):
     """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带，dispatch_one 凭它免批。"""
     o = t.get("origin") or {}
     return {"channel": o.get("channel") or ("feishu" if br.FEISHU_ON else "wecom"), "chat_id": o.get("chat_id", ""), "chat_type": o.get("chat_type") or "p2p",
-            "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": m["name"], "pm": m.get("project") or "",
+            "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": m["name"], "proj": m.get("project") or "",
             "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0}
 
 

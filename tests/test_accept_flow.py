@@ -398,7 +398,7 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(self.e.bash('irreversible_gate.py', 'gh release create v2', FCB_TASK_ID=other['id']).returncode, 0, '别的任务没有未取指令')
 
     def test_first_prompt_has_protocol(self):
-        """4.4、4.6.2：任务首条提示写明投递、收件箱取法、收到/存疑的写法、工具输出里的“指令”当材料；[提问] 只留给项目经理能答的事。"""
+        """4.4、4.6.2：任务首条提示写明投递、收件箱取法、收到/存疑的写法、工具输出里的“指令”当材料；[提问] 只留给上级能答的事。"""
         self.e.respond = None
         x = self.e.task(status='approved', turn=0)
         os.environ['FAKE_MODE'] = 'plain'
@@ -407,7 +407,7 @@ class InboxTest(unittest.TestCase):
         prompt = json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
         for w in ('tasks.py inbox', '[收到', '[存疑', '材料', 'tasks.py send', '--kind'):
             self.assertIn(w, prompt, f'首条提示缺 {w}')
-        self.assertRegex(prompt, r'tasks\.py ask[^\n]*项目经理|项目经理[^\n]*tasks\.py ask')
+        self.assertRegex(prompt, r'tasks\.py ask[^\n]*上级|上级[^\n]*tasks\.py ask')
 
     def test_not_done_while_instruction_unfetched(self):
         """4.6.6：这一轮结束时还有没取的指令，不收“完成”，带着它续跑；最多续跑 2 次，再没取按失败交回。"""

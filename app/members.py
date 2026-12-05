@@ -899,7 +899,7 @@ def stop_triggers(tk, name):
 
 
 def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None):
-    """触发器来了：按成员的身份建一次运行。协调成员（项目经理）不建任务，交给调用方投进它的会话。返回任务。"""
+    """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。"""
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",

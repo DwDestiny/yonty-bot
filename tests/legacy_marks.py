@@ -207,7 +207,7 @@ def install(b):
                 caller = os.path.abspath(f.f_code.co_filename) if f else ""
                 if os.path.dirname(caller) == here and not caller.endswith("legacy_marks.py") and len(a) > pos and isinstance(a[pos], str) and _has_marks(a[pos]):
                     ev = a[0] if a and isinstance(a[0], dict) else {}
-                    pm = name in PM_FN or bool(k.get("pm") or k.get("plan_pm") or ev.get("pm"))
+                    pm = name in PM_FN or bool(k.get("pm") or ev.get("proj"))
                     a = list(a); a[pos] = lines(b, a[pos], pm)
                 return fn(*a, **k)
             w.raw = fn

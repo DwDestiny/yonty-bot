@@ -1,7 +1,7 @@
 """办事走命令（docs/archive/plan-protocol.md 第 2 步第一段）：转交、任务指令、管任务的去留、撤方案、停工复工。
 命令经套接字交进这一轮的收件格，收尾时按字段办，不从文字里认；文字写的旧标记过渡期照办。
 
-Input:  test_team 的临时实例（team.strict 打开），假 Claude 在一轮里真的跑 tasks.py 命令（子进程、走套接字）
+Input:  test_team 的临时实例，假 Claude 在一轮里真的跑 tasks.py 命令（子进程、走套接字）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """

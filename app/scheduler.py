@@ -374,8 +374,8 @@ def _run(tk, sc, now, alerts, rd=None):
         tk.decide("跳过", schedule=sc["ref"], why="项目没有主负责人，不开工")
         if sc["skips"] == 1: alerts.append(f"定时任务 {sc['ref']} 到点了，但项目 {sc.get('project')} 还没有主负责人，没开工：先指定负责人（tasks.py project --do set）。")
         return False
-    if t is None:   # 挂在协调成员（项目经理）身上的：投进了它的会话，没有任务
-        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目经理"); return True
+    if t is None:   # 老“协调”成员身上的触发器：投给项目主负责人的会话，没有任务
+        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目主负责人"); return True
     sc.update(last_task=t["id"], skips=0, runs=sc.get("runs", 0) + 1, last_run=now)
     tk.decide("定时运行", schedule=sc["ref"], task=tk.ref(t), why="探针过线" if rd else "到点")
     return True

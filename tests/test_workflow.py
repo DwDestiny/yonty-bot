@@ -1,6 +1,6 @@
 """工作流可以换（3.22）：项目经理的接口在 roles/项目经理.md，怎么干活的正文和检查来自 team.workflow 指的 skill，不写用内置的“版本负责人”。
 
-Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。内置工作流本身的规矩见 test_one_lead、test_team
 """
@@ -28,7 +28,7 @@ class Flow(TT.Base):
         os.makedirs(self.skill)
         with open(os.path.join(self.skill, 'SKILL.md'), 'w', encoding='utf-8') as f: f.write(MINI)
         wf = self.WF.replace('{skill}', self.skill) if self.WF else None
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True, **({'workflow': wf} if wf else {})}))
+        self.e = A.Inst(self, lambda c: c.__setitem__('team', ({'workflow': wf} if wf else {})))
         self.e.open_gate(workflow=wf or '内置')   # 5.0：闸门按项目开
         self.b, self.t = self.e.b, self.e.t
         self.seed = self.e.task(status='done'); self.t.update(self.seed['id'], posted=99)

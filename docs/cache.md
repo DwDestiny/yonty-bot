@@ -56,9 +56,9 @@ python3 bridge.py --cache-check 3
 ## 6. 2.0 新机制和缓存（2026-11-22 实测）
 
 - 钩子配置不进缓存前缀。同一提示词，`--settings` 先用 1 个钩子、再用 5 个钩子（含 `matcher: "*"`），第二次 `cache_write` 0、`cache_read` 38583，和第一次的前缀完全一样（haiku，`claude -p --output-format json`）。所以 2.0 新加的 `device_guard`、`irreversible_gate`、`scope_guard` 和改过的 `task_inbox` 不会让缓存重写。
-- 项目经理、定时任务、投递都不加启动参数：项目经理和聊天会话参数逐项相同，层次只放在环境变量 `FCB_LAYER`、`FCB_PROJECT`、`FCB_SESSION_KEY`、`FCB_SCHEDULE`、`FCB_SCOPE` 里，由钩子拦（验收测试 `test_project_manager_args_equal_chat_args`、`test_due_schedule_runs_as_scoped_ordinary_task` 锁住）。
+- 定时任务、投递都不加启动参数：层次只放在环境变量 `FCB_CHAT`、`FCB_PROJECT`、`FCB_SESSION_KEY`、`FCB_SCHEDULE`、`FCB_SCOPE` 里，由钩子拦（验收测试 `test_due_schedule_runs_as_scoped_ordinary_task` 锁住）。
 - 定时任务的沙箱是 `bwrap` 包在 `claude` 外面，`claude` 自己的参数不变。
-- 一次性变化：守则（`rules.md`）变长，新会话首条会多写一次。项目经理的工作要求在首条消息里，不在前缀里。
+- 一次性变化：守则（`rules.md`）变长，新会话首条会多写一次。成员的工作要求在首条消息里，不在前缀里。
 - 端到端实测（2026-11-22，第二轮做完后）：用 scaffold 各生成一个假实例，`python3 bridge.py --cache-check 3`。
 
   | 实例 | 第 1 轮开场白（读/写） | 第 2、3 轮开场白 | 测试消息（读/写） |

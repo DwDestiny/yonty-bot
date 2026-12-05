@@ -1,6 +1,6 @@
 """一个版本一个负责人（3.19.0，2026-11-26 主人定）：登记、派活、评审等齐、上报、收口的活归负责人、画面活从 opus 起步。
 
-Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_team 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。3.19 以前登记的老方案（几个开发任务并行、收口）见 test_team、test_version_flow
 """

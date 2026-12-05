@@ -22,7 +22,7 @@
 | [members.md](members.md) | 成员、线和触发器（4.0）：一直要做的事交给有名字的成员，权限、会话、token 怎么定 |
 | [tasks.md](tasks.md) | 长任务：流程、命令、编号、权限、额度、团队与资源 |
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
-| [workflow.md](workflow.md) | 项目经理的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
+| [workflow.md](workflow.md) | 项目主负责人的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
 | [wecom.md](wecom.md) | 企业微信渠道怎么接 |
 | [webhook.md](webhook.md) | 外部事件和盯着的工作：配来源和密钥、三种验法、公网地址、Cloudflare Worker 转发、安全边界 |
 

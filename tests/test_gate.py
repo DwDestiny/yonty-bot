@@ -93,7 +93,6 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.e = A.Inst(self); self.t, self.b = self.e.t, self.e.b
-        self.b.TEAM['strict'] = True; self.b.STRICT = True
         self.e.open_gate()   # 5.0：闸门按项目开，默认不设
         if self.LEGACY:
             import test_team; test_team.legacy(self.b, self)
@@ -432,7 +431,7 @@ class LoopTest(Base):
         self.b.owner_post = lambda c, t, k=None, tries=0: said.append(t) or (c, 'om'); self.b.enqueue = lambda k, ev: woke.append(ev)
         s = self.t.dl.pm_sender(a['project'], f"proj:{a['project']}:{own}", True)
         self.t.dl.submit(self.t, s, '主控', '节点', '流线做完，没上真机。', 0, None, {'about': a['id'], 'voice': True}, trusted=True)
-        with mock.patch.object(self.b, 'STRICT', True): self.b.delivery_tick()
+        self.b.delivery_tick()
         self.assertEqual((len(said), woke), (1, [])); self.assertIn('流线做完', said[0]); self.assertEqual(self.t.dl.load(self.t)[-1]['status'], 'sent')
 
     def test_stray_chrome_of_finished_task_only(self):
@@ -470,7 +469,7 @@ class LoopTest(Base):
     def relay(self, t, reply):
         self.seen(t); self.t.event(t['id'], 'nudge', '没人回'); idx = len(self.t.events(t['id'])) - 1
         self.b.run_claude = lambda *a, **k: legacy_marks.lines(self.b, reply, True)
-        self.b.pm_relay({'task': t['id'], 'idx': idx, 'event': self.t.events(t['id'])[idx], 'pm': t['project']})
+        self.b.pm_relay({'task': t['id'], 'idx': idx, 'event': self.t.events(t['id'])[idx], 'proj': t['project']})
 
     def test_absorbed_with_reason_counts_as_hold_but_waiting_for_owner_does_not(self):
         for reply, on in (('[处理掉] 不是等主人，是等实测', True), ('[处理掉] 等主人', False), ('[处理掉]', False)):
@@ -493,7 +492,7 @@ class LoopTest(Base):
         t.admit = lambda xs: xs; t.alive = lambda x: True
         launched = []; t.launch = lambda i: (launched.append(t.load(i)['title']), t.update(i, status='running', turn=(t.load(i).get('turn') or 0) + 1, launched=time.time()))
         replies = []; b.run_claude = lambda *a, **k: legacy_marks.lines(b, replies.pop(0) if replies else '[处理掉] 没事', True)
-        b.enqueue = lambda key, ev: b.pm_relay(ev) if ev.get('pm') else None
+        b.enqueue = lambda key, ev: b.pm_relay(ev) if ev.get('proj') else None
         a, x, c = self.plan('打包'), self.plan('实测', ['打包'], status='approved'), self.plan('发版', ['打包', '实测'], status='approved')
         for y in (a, x, c): n[y['title']] = t.ref(y)
         def end(y, text): t.update(y['id'], status='done', finished=time.time() - 6); t.event(y['id'], 'done', text)

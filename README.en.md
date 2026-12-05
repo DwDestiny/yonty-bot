@@ -2,7 +2,7 @@
 
 > 4.2.3 · 2026-12-05 · MIT · [中文](README.md) | English
 
-**Give Claude Code work from a Feishu/Lark or WeCom group chat.** A project manager gives each job to one lead agent, and the lead does the whole job on its own branch in the background. The service re-runs your verify command and reports PASS only if the command passes.
+**Give Claude Code work from a Feishu/Lark or WeCom group chat.** The project lead (a standing team member) gives each job to one lead agent, and the lead does the whole job on its own branch in the background. The service re-runs your verify command and reports PASS only if the command passes.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
@@ -36,7 +36,7 @@ This is a real screenshot (an excerpt) from the author's own instance. The inter
 The steps from start to finish:
 
 1. You say what you want built, in a direct message or a group, with a verify command.
-2. The project manager reads the code, decides what this version covers and assigns one lead.
+2. Your words go to the project lead (a standing team member) unchanged. It reads the code, decides what this version covers, and does the work or splits it among other members.
 3. The lead works on its own branch in the background from start to finish: research, code, tests and a draft pull request.
 4. When the lead says it is done, the service re-runs the verify command and sends the task back in the background if it fails. Then a reviewer reads the diff, and fixes go back to the same lead.
 5. The re-run passes, so the result says PASS. The bot reports back in the chat where you gave the job, with a link to the draft pull request.
@@ -45,7 +45,7 @@ The steps from start to finish:
 
 **"Done" doesn't count.** For a task that has a verify command, the service runs that command again when the task says it is done. If it fails, the task goes back for rework, up to 2 times by default. If it still fails, the task comes back as BLOCKED. For a task without a verify command, the result says "no verify command set, not re-checked by the service".
 
-**One job in, one draft pull request out.** The project manager writes the plan, assigns a lead and accepts the results. It does not write code itself. A project job gets one plan, one lead and one pull request per version. When the lead must read a lot, it starts subagents in its own session instead of splitting the job into many tasks. Only independent checks, blocks that need another machine or toolset, and the review run as separate tasks. The pull request is a draft, and you decide whether to merge. See [docs/tasks.md](docs/tasks.md).
+**One job in, one draft pull request out.** The project lead sets the version, splits the work and accepts the results. A project job gets one plan, one lead and one pull request per version. When the lead must read a lot, it starts subagents in its own session instead of splitting the job into many tasks. Only independent checks, blocks that need another machine or toolset, and the review run as separate tasks. The pull request is a draft, and you decide whether to merge. See [docs/tasks.md](docs/tasks.md).
 
 **Use it together in a group.** A teammate @-mentions it with a code question. It looks and answers, with no approval from you. When a teammate wants a code change, it writes a task brief and waits for your approval before it starts. An approval that nobody gives expires after 24 hours by default. Who you are comes only from the sender ID that Feishu or WeCom provides. A message that claims "I'm the owner" counts for nothing.
 
@@ -144,10 +144,10 @@ The full manual install commands are in [docs/quickstart.md](docs/quickstart.md)
 
 You are the person who installed the bot, called the "owner" in the docs. The roles split the work like this:
 
-- **Coordinator:** the agent that talks with you and your teammates in chat. It answers questions and makes changes that take a few minutes. For a big job, it first asks for the goal, the scope and what counts as done, then hands the job and your original words to the project's project manager.
-- **Project manager:** reads the code, writes the plan, sets the version, assigns one lead and accepts the result. It does not write code.
+- **Coordinator:** the agent that talks with you and your teammates in chat. It answers questions and makes changes that take a few minutes. For a big job, it first asks for the goal, the scope and what counts as done, then hands your original words, unchanged, to the project's member with the handoff command.
+- **Member (project lead):** a standing agent with its own context, permissions and file. Your words reach it unchanged. It reads the code, sets the version, splits the work, accepts the result and can assign junior members. Use `/talk <member>` to talk to it directly.
 - **Lead:** works in the background in its own worktree on its own `bot/` branch, and takes one version from research to code to tests to a draft pull request.
-- **Review:** started by the project manager when the lead is done. It only reads the diff. Fixes go back to the same lead.
+- **Review:** started by the lead when the work is done. It only reads the diff. Fixes go back to the same lead.
 - **Independent checks:** checks kept apart from the writer, such as a secret scan, or a clean install that follows the docs. Each pushes its own branch, and the lead merges them in.
 - **The service:** ordinary code, not a model. It handles identity, queueing, the verify re-run and stops.
 
@@ -265,7 +265,7 @@ This covers only projects whose README was read on 2026-11-25. A feature missing
 - For several kinds of agents, several chat platforms or a web console, see [cc-connect](https://github.com/chenhg5/cc-connect). For a desktop workbench, see [emdash](https://github.com/generalaction/emdash).
 - For a Feishu bridge with one command and a QR scan, with lists of users, groups and admins, see [lark-coding-agent-bridge](https://github.com/zarazhangrui/lark-coding-agent-bridge). For per-call approval of tool use and an audit log, see [wardendeck](https://github.com/bocoboho/wardendeck).
 - For multi-agent division of work or review by another vendor's model, see [orcha](https://github.com/Ink-dark/orcha) and [cc-lark](https://github.com/yixin-1024/feishu-claude-code).
-- Yonty Bot covers the path from a chat request to verification: a project manager gives each version to one lead, work runs on isolated branches in the background, the service re-runs the command that was set when the job was given, and a draft pull request comes back.
+- Yonty Bot covers the path from a chat request to verification: the project lead gives each version to one lead, work runs on isolated branches in the background, the service re-runs the command that was set when the job was given, and a draft pull request comes back.
 
 ## Docs
 

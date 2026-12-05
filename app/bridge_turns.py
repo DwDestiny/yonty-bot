@@ -656,8 +656,8 @@ def handle(ev):
             br.reply(ev, "Claude 额度用完了" + (f"，{tasks.bjtime('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
         raise br.QuotaOut()
-    if result or (not sent and not ev.get("pm") and not ev.get("no_route")):
-        redo = None if ev.get("pm") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
+    if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
+        redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
         try: br.deliver(ev, key, result, in_thread, sent, redo)
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
@@ -770,7 +770,7 @@ def hold_marks(ev, result):
         r = team.rec_of(l)
         if r is None or r.get("op") not in ("stop", "resume"): out.append(l); continue
         what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
-        if ev.get("pm") or (what == "继续" and ev.get("idem")): out.append(f"（{what} {p0} 没执行：停工、复工要{br.OWNER_NAME}亲口说，由主控交。）"); continue
+        if ev.get("proj") or (what == "继续" and ev.get("idem")): out.append(f"（{what} {p0} 没执行：停工、复工要{br.OWNER_NAME}亲口说，由主控交。）"); continue
         if not br.is_owner(ev): out.append("（停工、复工只有主人能定，没执行。）"); continue
         ps = sorted(br.projects()) if p0 in ("全部", "所有") else [p0]
         out += [br.hold_project(p, what == "停") if p in br.projects() else f"（没有项目 {p}，没执行。）" for p in ps]

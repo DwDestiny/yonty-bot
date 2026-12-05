@@ -151,14 +151,16 @@ class DocsTest(unittest.TestCase):
         for k in ('timezone', 'devices', 'irreversible', 'delivery'):
             self.assertIn(k, cfgdoc, f'config.md 缺 {k}')
         boundary = read(ROOT / 'docs' / 'boundary.md')
-        for v in ('FCB_SCHEDULE', 'FCB_SCOPE', 'FCB_LAYER'):
+        for v in ('FCB_SCHEDULE', 'FCB_SCOPE', 'FCB_CHAT'):
             self.assertIn(v, boundary, f'boundary.md 缺 {v}')
+        self.assertNotIn('FCB_LAYER', boundary, 'boundary.md 还写着已删的 FCB_LAYER（项目经理那一轮）')
         self.assertNotRegex(read(ROOT / 'docs' / 'tasks.md'), r'有空位（`tasks\.max_running`', 'tasks.md §1 第 4 步还写着名额')
         arch = read(ROOT / 'docs' / 'architecture.md')
-        self.assertIn('项目经理', arch)
+        self.assertIn('成员', arch)
         self.assertIn('投递', arch)
-        self.assertIn('项目经理', read(ROOT / 'README.md'))
-        self.assertRegex(read(ROOT / 'README.en.md').lower(), r'project manager')
+        self.assertNotIn('proj:<短名>', arch, 'architecture.md 还写着项目经理会话键')
+        self.assertIn('/talk', read(ROOT / 'README.md'))
+        self.assertRegex(read(ROOT / 'README.en.md').lower(), r'/talk')
 
     def test_schedules_doc_and_directory_map(self):
         """15.2：docs/schedules.md 讲怎么建、怎么配权限范围、怎么看、怎么停；根 AGENTS.md 目录地图加新文件。"""

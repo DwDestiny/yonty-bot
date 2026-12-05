@@ -1,8 +1,8 @@
 """项目团队：方案、看板、停工，派活前的闸门，小任务之间的先后。
 
-Input:  state/team3.json（方案、看板备注、停工、项目经理交接）；tasks 模块（各函数的 tk 参数，读任务状态）
+Input:  state/team3.json（方案、看板备注、停工、旧交接）；tasks 模块（各函数的 tk 参数，读任务状态）
 Output: 方案登记和闸门结论、看板文字、哪些任务先别开
-Pos:    bridge.py 用。结构：主控（唯一跟主人说话）→ 项目经理（定版本、派负责人、验收）→ 负责人（一个版本一个，从头做到尾；独立检查、换机器换工具的块另开，评审另派）。
+Pos:    bridge.py 用。结构：主人 ⇄ 成员（项目主负责人定版本、拆活、验收；一个版本一个负责人，从头做到尾；独立检查、换机器换工具的块另开，评审另派）；主控只协调。
         项目类的活一个版本一个方案、一个合并请求。3.19 以前登记的老方案（没有 lead）照老规矩：开发任务并行，各改各的文件，收口合到一起。看板按任务状态生成，不靠模型回忆
 """
 import importlib.util, json, os, re, secrets, subprocess, threading, time
@@ -21,7 +21,7 @@ BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界":
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
 
-# ---------- 工作流：项目经理怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
+# ---------- 工作流：项目主负责人怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
 # 接口（命令、字段、服务退回什么）在 ops.py 的操作表和 docs-agent，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
 WF_DIR = os.path.join(ROOT, "workflows")
 BUILTIN_WF = "版本负责人"
@@ -31,7 +31,7 @@ def builtin_wf(c):
     return (str((c or {}).get("workflow") or "").strip() or BUILTIN_WF) == BUILTIN_WF
 
 def workflow(c=None):
-    """项目经理照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
+    """项目主负责人照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
     返回 {name, body, builtin, path}，读不到时 body 为空、多一个 error。"""
     v, on = str((c or {}).get("workflow") or "").strip(), builtin_wf(c)
     p = os.path.join(WF_DIR, BUILTIN_WF) if on else os.path.expanduser(v)
@@ -206,14 +206,14 @@ def release_held(x, body):
     return asks_release(body) if x.get("lead") else ""
 
 def release_unmarked(x, body):
-    """主人说过话的一轮：主控、项目经理写给主人派的负责人、明说要发版的指令，没写“发版:”那一行的退回补上（负责人只认这一行，3.19.7）。"""
+    """主人说过话的一轮：主控、上级成员写给主人派的负责人、明说要发版的指令，没写“发版:”那一行的退回补上（负责人只认这一行，3.19.7）。"""
     if not (x.get("lead") and (x.get("requester") or {}).get("owner")) or RELEASE_LINE.search(body or ""): return ""
     return asks_release(body)
 
 def follow_gate(project, d):
-    """项目经理接着派（主控办完事转回来的，主人没亲口说话）：只派登记时带主人身份的方案里列明的任务。返回不放行的原因，空串放行。"""
+    """主人没亲口说话的接着派（上级成员或服务转回来的）：只派登记时带主人身份的方案里列明的任务。返回不放行的原因，空串放行。"""
     if held(project): return f"{project} 停工中，不派"
-    adhoc = (plan_of(project, d["plan"]) or {}).get("version") == ADHOC   # 主人交代的链条里的临时小活：项目经理能自己登记、派（#77；一天的个数 plan_check 管）
+    adhoc = (plan_of(project, d["plan"]) or {}).get("version") == ADHOC   # 主人交代的链条里的临时小活：成员能自己登记、派（#77；一天的个数 plan_check 管）
     if d["title"] not in vouched(project, d["plan"]) and not adhoc: return f"“{d['title']}”不在主人交代过的方案任务单里，也不是临时小活，要主人点头"
     return follow_limits(d)
 
@@ -449,7 +449,7 @@ def overlap(a, b):
     return False
 
 def gate(tk, project, d, c):
-    """项目经理派活前的闸门。返回不放行的原因，空串就是放行。"""
+    """派活前的闸门。返回不放行的原因，空串就是放行。"""
     if not d.get("plan"): return f"“{d['title']}”没写 --plan：先用 tasks.py plan 登记任务单，再照着派"
     p = plan_of(project, d["plan"])
     if not p: return f"没有登记过方案“{d['plan']}”：先用 tasks.py plan --name {d['plan']} 登记"
@@ -561,7 +561,7 @@ def waits(tk, t, c, pool=None):
 
 # ---------- 看板 ----------
 def board(tk, project=None, limit=1800):
-    """按任务状态生成，主控和项目经理照它汇报。"""
+    """按任务状态生成，主控和项目主负责人照它汇报。"""
     st, now, by, pool = load(), time.time(), {}, tk.all_tasks()
     for t in pool:
         if t.get("schedule") or (project and t.get("project") != project) or t.get("cancelled_from") or left_over(t): continue

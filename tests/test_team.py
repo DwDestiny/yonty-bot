@@ -1,6 +1,6 @@
 """3.0 的组织规矩：主控唯一对话、项目经理按方案派活（这里多是 3.19 以前登记的老方案：拆小并行、收口；一个负责人的版本见 test_one_lead.py）、回执、看板、停工、内部标记不外露、额度写剩余。
 
-Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
     LEGACY = False   # True：这个类测的是 3.19 以前登记的老方案，见 legacy()
 
     def setUp(self):
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}))
+        self.e = A.Inst(self)
         self.e.open_gate()   # 5.0：派活闸门按项目开，默认不设；这里测的是闸门，显式打开
         self.b, self.t = self.e.b, self.e.t
         if self.LEGACY: legacy(self.b, self)
@@ -182,7 +182,7 @@ class GateTest(Base):
     def test_coworker_plan_task_asks_owner(self):
         ev = self.e.ev('做', sender=A.MATE, chat='oc_g', ctype='group') if 'ctype' in A.Inst.ev.__code__.co_varnames else dict(self.e.ev('做', sender=A.MATE, chat='oc_g'), chat_type='group')
         self.b.team.save_plan('proj', '整改', '任务:\n- 甲 | src/a |\n')
-        out = self.b.task_directive(dict(ev, pm='proj'), block(self.e.repo, '甲', 'src/a'))
+        out = self.b.task_directive(dict(ev, proj='proj'), block(self.e.repo, '甲', 'src/a'))
         self.assertEqual(self.by('甲')['status'], 'pending'); self.assertIn('权限请求', out)
 
     def fake_run(self, key, s, prompt, *a, on_extra=None, **k):
@@ -278,7 +278,7 @@ class FollowPlanTest(Base):
         if self.t.load(self.jid)['status'] == 'approved': self.t.update(self.jid, status='running')
         self.t.update(self.jid, **dict({'status': 'done'}, **kv)); t = self.t.load(self.jid)
         errs, made = [], []
-        ev = {'pm': 'proj', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'hop': 2, 'follow': True}
+        ev = {'proj': 'proj', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'hop': 2, 'follow': True}
         self.b.follow_cmds(ev, text.replace('N', self.t.ref(t)), errs, made, 'k'); return self.t.load(self.jid), errs
 
     def test_release_asks(self):
@@ -335,7 +335,7 @@ class HoldTest(Base):
         self.assertEqual(self.by('甲')['status'], 'running')
 
     def test_pm_cannot_hold(self):
-        ev = dict(self.e.ev('x'), pm='proj')
+        ev = dict(self.e.ev('x'), proj='proj')
         self.assertIn('没执行', self.b.hold_marks(ev, '[停] proj')); self.assertFalse(self.b.team.held('proj'))
 
     def test_coworker_cannot_stop(self):

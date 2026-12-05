@@ -474,7 +474,7 @@ def task_directive(ev, result, errs=None, notes=None):
     for i, d in enumerate(ds):
         # 重送去重的键：方案里的按标题认；别的按第几个办成的认，前一块没成时后面的不占它的键
         idem, i = ev.get("idem"), ev.get("made", i)
-        e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("pm") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
+        e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
         if bad and errs is not None: errs.append("派活没成：" + bad); continue
@@ -488,21 +488,21 @@ def task_directive(ev, result, errs=None, notes=None):
 
 def dispatch_block(ev, d):
     """3.0 的派活规矩。返回不放行的原因，空串放行。"""
-    pm = ev.get("pm")
-    if pm:
+    proj = ev.get("proj")
+    if proj:
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
         if g := tasks.members.lead_gate(tasks._me(), repo): return f"“{d['title']}”：{g}"
-        if pm != tasks.members.proj_of(tasks._me(), repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
+        if proj != tasks.members.proj_of(tasks._me(), repo): return f"“{d['title']}”的仓库不是 {proj} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"
-        wf = team.gate_conf(tasks._me(), pm, br.TEAM)   # 5.0：项目写了 workflow 才设闸门；默认不设，负责人自己定怎么干
+        wf = team.gate_conf(tasks._me(), proj, br.TEAM)   # 5.0：项目写了 workflow 才设闸门；默认不设，负责人自己定怎么干
         if wf is None:
-            if team.held(pm): return f"{pm} 停工中，不派"
-            if d.get("plan") and not (team.plan_of(pm, d["plan"]) or {}) or team.dropped(pm, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
+            if team.held(proj): return f"{proj} 停工中，不派"
+            if d.get("plan") and not (team.plan_of(proj, d["plan"]) or {}) or team.dropped(proj, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
             return team.follow_limits(d) if ev.get("follow") else ""   # 没设闸门也守钱和发版：主人没亲口说话的派活不自定预算、不发版
-        return team.gate(tasks._me(), pm, d, wf) or (team.follow_gate(pm, d) if ev.get("follow") else "")
+        return team.gate(tasks._me(), proj, d, wf) or (team.follow_gate(proj, d) if ev.get("follow") else "")
     if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目短名），主人这条消息的原话送过去；要补背景写在标准输入里（不超过 300 字）"
     return ""
 
@@ -535,20 +535,20 @@ def dispatch_one(ev, d):
     mf = mf or {}
     how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
-    redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("pm") for x in tasks.all_tasks())
-    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
+    redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
+    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型
     if pm["auto_model"]: pm = br.task_judge(d, pm)
     if d["model"] and pm["model"] != d["model"]: cloud_note += f"（写的模型是 {d['model']}，实际用 {pm['model']}：这类活由服务定，验证或返工两次没过自动升档。）"
     if d.get("craft") and pm["model"] == "opus" and d["model"] != "opus": cloud_note += f"（画面活“{d['craft'][:30]}”，从 opus 起步。）"
-    plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if ev.get("pm") and d.get("plan") else {}
+    plan = (team.plan_of(ev["proj"], d["plan"]) or {}) if ev.get("proj") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
         cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
-    with team.LK if d["plan"] and ev.get("pm") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
-        if ev.get("pm") and team.dropped(ev["pm"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
+    with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
+        if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
                      verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                      **({"member": mf["member"]} if mf.get("member") else {}),
@@ -557,9 +557,9 @@ def dispatch_one(ev, d):
                      mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
                      status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
                      **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
-                     **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["pm"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
-                         **({"adhoc": True} if (team.plan_of(ev["pm"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
-                        if ev.get("pm") else {}),
+                     **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["proj"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
+                         **({"adhoc": True} if (team.plan_of(ev["proj"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
+                        if ev.get("proj") else {}),
                      requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner, **({"member": bym} if bym else {})},
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
@@ -567,7 +567,7 @@ def dispatch_one(ev, d):
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
-    if owner and ev.get("pm") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["pm"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
+    if owner and ev.get("proj") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["proj"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
     if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过
@@ -593,9 +593,9 @@ def dispatch_one(ev, d):
 
 
 def plan_thing(ev, d, plan=None):
-    """方案任务归哪件事。一个负责人的版本：负责人的活是这个版本这件事（项目经理写了“事情:”就接着那件事，档案、会话跟着走），
+    """方案任务归哪件事。一个负责人的版本：负责人的活是这个版本这件事（负责人写了“事情:”就接着那件事，档案、会话跟着走），
     各轮评审共用一份档案（复核轮看得到第一轮的必修），另开的各是一件；老方案一个任务一件。"""
-    if not ev.get("pm"): return d.get("thing", "")
+    if not ev.get("proj"): return d.get("thing", "")
     if "lead" in (plan or {}):
         if d["title"] == plan["lead"]: return d.get("thing") or d["plan"]
         if d.get("role") == "评审": return f"{d['plan']}·评审"
