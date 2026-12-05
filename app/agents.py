@@ -176,7 +176,7 @@ def agy_hook(stdin, env=None):
         call = d.get("toolCall") or {}
         name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
         with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"AGY {d.get('stepIdx')} {d.get('modelName')}\n")   # 服务按步号核对每一步都经过了这里
-        if d.get("modelName") != env.get("YB_AGY_MODEL"): return no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}")
+        if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""): return no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}")
         tool = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
         if not tool: return no(f"{name} 不在放行的工具里")
         if tool in (env.get("YB_AGY_DENY") or "").split(","): return no(f"这个角色不能用 {tool}")
@@ -202,6 +202,20 @@ def agy_hook(stdin, env=None):
         return {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in o["updatedInput"].items()}}
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+
+
+AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
+
+
+def agy_tiered(m):
+    """agy 的模型名是不是自带思考档（agy models：gemini-4-neon-high、claude-opus-5-5-low）。"""
+    return (m or "").rpartition("-")[2] in AGY_TIERS
+
+
+def agy_model_ok(want, got):
+    """agy 实际用的模型对不对得上要的：一样的算；要的不带档位（gemini-4-neon），实际是它加一个档位（gemini-4-neon-high，--effort 定的）也算（#127）。"""
+    if got == want: return True
+    return bool(want) and not agy_tiered(want) and got.startswith(want + "-") and got[len(want) + 1:] in AGY_TIERS
 
 
 class Agy:
@@ -328,7 +342,7 @@ class Agy:
         """官方无头模式（antigravity.google/docs/cli/headless）的参数：提示走标准输入（--input-format stream-json），不进命令行，别的进程从 /proc 看不到。
         放行交给钩子：每个工具调用都过实例的护栏。"""
         cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model, "--dangerously-skip-permissions", "--sandbox"]
-        if effort in ("low", "medium", "high", "xhigh", "max"): cmd += ["--effort", effort]
+        if effort in AGY_TIERS and not agy_tiered(model): cmd += ["--effort", effort]   # 模型名自带档位的（gemini-4-neon-high）再加 --effort agy 拒收（#127）：以模型名为准
         if conv: cmd += ["--conversation", conv]
         return cmd
 
@@ -396,7 +410,7 @@ class AgyStream:
             self.sid = o.get("conversation_id") or self.sid
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
             got = (o.get("init") or {}).get("model")
-            if got != self.model: self.trouble = f"要的模型是 {self.model}，实际用了 {got}"
+            if not agy_model_ok(self.model, got or ""): self.trouble = f"要的模型是 {self.model}，实际用了 {got}"
         elif ev == "step_update":
             s = o.get("step_update") or {}
             if s.get("step_type") == "agent_response":
@@ -419,7 +433,7 @@ class AgyStream:
                 elif s.get("state") in ("DONE", "ERROR"):
                     out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 钩子记的模型得对（钩子拦下的那步也看）；真跑了的一步得经过我们的钩子
                     seen = self._hooked()
-                    bad = [m for _, m in seen if m != self.model]
+                    bad = [m for _, m in seen if not agy_model_ok(self.model, m or "")]
                     if bad: self.trouble = f"要的模型是 {self.model}，实际用了 {bad[0]}"
                     elif s.get("state") == "DONE" and str(s.get("step_index")) not in {i for i, _ in seen}:
                         self.trouble = "护栏钩子没管到第 %s 步（%s）" % (s.get("step_index"), s.get("tool_name")) if seen else "护栏钩子一次都没触发"
