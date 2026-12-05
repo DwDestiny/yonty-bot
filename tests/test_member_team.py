@@ -279,5 +279,32 @@ class Trigger(Base):
         self.assertFalse(rec['ok']); self.assertIn('不在你的团队里', rec['error'])
 
 
+class Switches(Base):
+    ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None}
+
+    def test_owner_chain_sets_project_switches(self):
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'workflow': '内置', 'accept-agent': 'agy'}, self.ctx)
+        self.assertTrue(ok, msg)
+        e = self.M.pload(self.me)['proj']
+        self.assertEqual((e['workflow'], e['accept_agent'], e['lead']), ('内置', 'agy', LEAD))   # 主负责人不动
+        self.assertEqual(self.M.pref_agent(self.me, 'proj', 'accept_agent'), 'agy')
+        self.assertTrue(self.b.team.gate_conf(self.me, 'proj', self.b.TEAM))
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'workflow': '无', 'accept-agent': '默认'}, self.ctx)
+        self.assertTrue(ok, msg)
+        self.assertIsNone(self.b.team.gate_conf(self.me, 'proj', self.b.TEAM))
+        self.assertEqual(self.M.pref_agent(self.me, 'proj', 'accept_agent'), 'claude')
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': '乱写'}, self.ctx)
+        self.assertFalse(ok); self.assertIn('只能是', msg)
+
+    def test_accept_agent_without_adapter_falls_back_to_claude_and_says_why(self):
+        self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
+        x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
+        self.t.make_worktree(x)
+        try: self.t.run_accept(x['id'])
+        except Exception: pass   # 假 Claude 不会写验收测试，后面怎么收尾不是这里要看的
+        ev = [e['text'] for e in self.t.events(x['id'])]
+        self.assertTrue(any('验收用 agy' in s and '用 Claude' in s for s in ev), ev)
+
+
 if __name__ == '__main__':
     unittest.main()

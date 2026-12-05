@@ -354,6 +354,19 @@ class Migrate5Test(Base):
         self.assertEqual((get('乙')['parent'], get('丙')['parent']), ('甲', '甲'))
         self.assertNotIn('proj负责人', self.M.load(self.me)['members'])
 
+    def test_open_plans_keep_the_gate_on_others_get_none(self):
+        """5.0 默认不设派活闸门：升级时还有没做完的方案的项目照旧开着内置的，别的项目不写。"""
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控', line='线甲'))
+        self.assertEqual(self.e.b.team.save_plan('proj', '老版本', '版本: 2.2.0\n任务:\n- 主 | src |', self.me), '')
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj'].get('workflow'), '内置')
+        d = self.projects(); d['proj'].pop('workflow'); self.M.psave(self.me, d)
+        self.e.b.team.drop_plan(self.me, 'proj', '老版本', '不做了', '测试')
+        d = self.M.load(self.me); d.pop('migrated5'); self.M.save(self.me, d)
+        self.M.migrate5(self.me)
+        self.assertNotIn('workflow', self.projects()['proj'])   # 方案撤了：没有没做完的，不开闸门
+
     def test_backup_idempotent_and_resumable(self):
         self.e.task(status='done')
         self.put(old_member('甲', self.repo, '主控'), old_member('乙', self.repo, '主控'))

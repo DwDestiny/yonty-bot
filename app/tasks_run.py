@@ -322,6 +322,10 @@ def run_accept(tid):
         tk.update(tid, accept_from=tk.git(wt, "rev-parse", "HEAD").stdout.strip())
     t = tk.load(tid)
     a = dict(t, role=tk.ACCEPT_ROLE, model=r.get("model") or t.get("model"), effort=r.get("effort") or t.get("effort"))
+    want = tk.members.pref_agent(tk._me(), t.get("project") or "", "accept_agent")   # 5.0：验收用哪个 Agent 记在项目上（projects.json 的 accept_agent）
+    if want != "claude":   # 验收要一次性、带结构化输出的调用，现在只有 Claude 的命令行有：没适配的回退 Claude，写明原因
+        tk.event(tid, "progress", f"项目设了验收用 {want}，它还没有一次性带结构化输出的验收入口，这次验收用 Claude。", quiet=True)
+        tk.decide("验收回退", task=tk.ref(t), why=f"accept_agent={want} 没适配，用 Claude")
     sid = str(uuid.uuid4())
     prompt = (f"[验收 {tk.ref(t)}] {t['title']}\n仓库：{t['repo']}。你在它的工作树 {wt} 里，分支 {t['branch']}（基于 {t.get('base')}）。\n"
               + (f"派活时定的验证命令：{t['verify']}。\n" if t.get("verify") else "")

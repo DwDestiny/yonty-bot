@@ -190,7 +190,7 @@ OPS = {
         "args": {"do": {"choices": ("list", "set", "show"), "required": True, "help": "list 列出项目和它们的主负责人；show 看一个项目；set 指定主负责人"},
                  "project": {"help": "项目短名；还没有任务的新仓库写路径"}, "member": {"help": "set：做主负责人的成员（在岗，是这个项目的）"},
                  "workflow": {"help": "set：这个项目的派活闸门（方案、版本、任务书检查）。不写就不设闸门，负责人自己定怎么干；写 内置 用内置工作流，写路径用自己的工作流；写 无 关掉"},
-                 "accept-agent": {"help": "set：独立验收用哪个 Agent，不写是 claude"}, "takeover-agent": {"help": "set：换人接手用哪个 Agent，不写是 claude"}},
+                 "accept-agent": {"help": "set：独立验收用哪个 Agent，不写是 claude（非 Claude 的验收入口还没适配，会回退 Claude 并写明）"}},
         "help": "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set 只在主人私聊这条链上用；成员的任务里只能 list、show。",
     },
     "docs": {

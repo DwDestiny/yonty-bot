@@ -703,6 +703,7 @@ def profile(tk, who):
     rows.append(f"管什么：{own}")
     rows.append(f"上级：{owner}（主人）" if par == OWNER_PARENT else f"上级：{par}")
     if kids: rows.append(f"下级：{'、'.join(kids[:10])}")
+    if can_lead(tk, m): rows.append("你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（不用主人批），instruct 给下级的任务下指令；只动你自己的下级。用法 tasks.py docs 成员")
     if m.get("inherited"): rows.append(f"接手时留下的看板和交接：\n{clip(m['inherited'], 400)}")
     return "\n".join(rows)
 
@@ -740,9 +741,9 @@ def set_lead(tk, proj, repo, m, by=""):
 
 
 def set_switches(tk, proj, sw, by=""):
-    """项目的开关（projects.json）：workflow 写了才设派活闸门（内置 或工作流的路径；写 无 关掉）；accept_agent 验收用哪个 Agent，takeover_agent 换人接手用哪个，不写是 claude。"""
-    bad = [k for k, v in sw.items() if k.endswith("_agent") and v and v not in tk.agents.AGENTS]
-    if bad: return f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
+    """项目的开关（projects.json）：workflow 写了才设派活闸门（内置 或工作流的路径；写 无 关掉）；accept_agent 验收用哪个 Agent（不写是 claude；没适配的回退 Claude 并在任务事件里写明）。"""
+    bad = [k for k, v in sw.items() if k.endswith("_agent") and v not in ("", "无", "默认") and v not in tk.agents.AGENTS]
+    if bad: return False, f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
     with _plock(tk):
         p = pload(tk); e = dict(p.get(proj) or {})
         for k, v in sw.items():
@@ -750,11 +751,11 @@ def set_switches(tk, proj, sw, by=""):
             else: e[k] = v
         p[proj] = e; psave(tk, p)
     tk.decide("项目开关", project=proj, by=by, **{k: v for k, v in sw.items()})
-    return f"项目 {proj} 的开关：" + "、".join(f"{k}={v or '默认'}" for k, v in sw.items()) + "。"
+    return True, f"项目 {proj} 的开关：" + "、".join(f"{k}={v or '默认'}" for k, v in sw.items()) + "。"
 
 
 def pref_agent(tk, project, key):
-    """项目指定的 Agent（accept_agent 验收、takeover_agent 换人接手）；没指定读 config tasks.<key>，再没有是 claude。"""
+    """项目指定的 Agent（accept_agent：独立验收用哪个）；没指定读 config tasks.<key>，再没有是 claude。"""
     v = (pload(tk).get(project) or {}).get(key) or tk.T.get(key) or "claude"
     return v if v in tk.agents.AGENTS else "claude"
 
@@ -780,15 +781,18 @@ def project_command(tk, req, ctx):
     proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
     if err: return False, err
     if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只管自己项目（{ctx['project']}）"
-    sw = {k: (req.get(a) or "").strip() for k, a in (("workflow", "workflow"), ("accept_agent", "accept-agent"), ("takeover_agent", "takeover-agent")) if a in req}
+    sw = {k: (req.get(a) or "").strip() for k, a in (("workflow", "workflow"), ("accept_agent", "accept-agent")) if a in req}
     if sw and not req.get("member"):   # 只改项目的开关
         if not lead_of(tk, proj, repo): return False, lead_gate(tk, repo or "", proj)
-        return True, set_switches(tk, proj, sw, ctx.get("by", ""))
+        return set_switches(tk, proj, sw, ctx.get("by", ""))
     m = get(tk, req.get("member"))
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {req.get('member')}：先 member --do add 建一个"
     if m.get("project") != proj and not (repo and _rp(m["repo"]) == _rp(repo)): return False, f"{m['name']} 是 {m.get('project')} 的成员，不是 {proj} 的"
+    if sw:
+        ok, msg = set_switches(tk, proj, sw, ctx.get("by", ""))
+        if not ok: return False, msg
     msg = set_lead(tk, m.get("project") or proj, repo or m["repo"], m, ctx.get("by", ""))
-    return True, msg + (" " + set_switches(tk, proj, sw, ctx.get("by", "")) if sw else "")
+    return True, msg + (" " + set_switches(tk, proj, sw, ctx.get("by", ""))[1] if sw else "")
 
 
 # ---------- 触发器 ----------
@@ -1309,6 +1313,9 @@ def migrate5(tk):
         p = pload(tk)
         for proj, (name, repo, new) in plan.items():
             if not (p.get(proj) or {}).get("lead") or not lead_of(tk, proj, repo): p[proj] = dict(p.get(proj) or {}, lead=name, repo=repo, by="升级（5.0）", at=time.time())
+            tm = tk._mod_team()   # 5.0 默认不设派活闸门；还有没做完的方案的项目照旧开着内置的，免得做到一半规矩变了
+            if "workflow" not in p[proj] and any(not x.get("dropped") and tm.plan_open(tk, proj, n) for n, x in ((tm.load().get("plans") or {}).get(proj) or {}).items()):
+                p[proj]["workflow"] = "内置"; did.append(f"项目 {proj} 还有没做完的方案，派活闸门照旧开着（内置工作流）")
         psave(tk, p)
     with _lock(tk):
         d = load(tk)
