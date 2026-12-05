@@ -49,7 +49,7 @@ def request(tdir, req, wait=30):
     """箱里用：写一条请求，等服务的回执。返回回执 {"ok", "msg"}，没等到返回 None（没记下，不能当成功）。"""
     rid = uuid.uuid4().hex
     fd = os.open(os.path.join(tdir, "outbox.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-    try: os.write(fd, ("\n" + json.dumps(dict(req, rid=rid), ensure_ascii=False) + "\n").encode())   # 先换行：前面就算有半行垃圾也不粘在一起
+    try: os.write(fd, ("\n" + json.dumps(dict(req, rid=rid, **({"ts": time.time(), "wait": wait} if req.get("op") == "act" else {})), ensure_ascii=False) + "\n").encode())   # 先换行：前面就算有半行垃圾也不粘在一起
     finally: os.close(fd)
     end = time.time() + wait
     while True:
@@ -83,7 +83,7 @@ def parse(line):
     try: r = json.loads(line.decode("utf-8"))
     except (ValueError, RecursionError): raise ValueError("不是 JSON")
     if not isinstance(r, dict): raise ValueError("不是对象")
-    for k in ("op", "to", "kind", "text", "name", "device", "rid"):
+    for k in ("op", "to", "kind", "text", "name", "device", "rid", "undo"):
         if k in r and not isinstance(r[k], str): raise ValueError(f"{k} 要是文字")
     if r.get("rid") and not re.fullmatch(r"[0-9a-f]{32}", r["rid"]): raise ValueError("rid 不对")
     if r.get("reply") not in (None, True, False): raise ValueError("reply 要是真假")

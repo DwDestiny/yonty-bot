@@ -193,7 +193,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json")
 HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "pi_guard.mjs")
 
@@ -342,7 +342,7 @@ else:
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -440,10 +440,11 @@ WantedBy=default.target
 # 动作目录：每个动作一个 json，以 _ 开头的是示例（方案第 8 节）
 os.makedirs(os.path.join(INST, "actions"), exist_ok=True)
 _ex = os.path.join(INST, "actions", "_example.json")
-if not os.path.exists(_ex):
-    with open(_ex, "w") as f:
-        json.dump({"script": "echo 清理 $ACT_TARGET", "params": {"target": "[\\w./-]{1,80}"}, "category": "修补", "coworker_ok": False,
-                   "undo": "", "why": "示例：复制成 名字.json 才算登记"}, f, ensure_ascii=False, indent=1)
+with open(_ex, "w") as f:   # 示例每次重写成当前格式（4.1 起 danger、daily、deny、undo）；真动作是不以 _ 开头的文件，不动
+    json.dump({"script": "echo 发布 $ACT_TEXT; echo UNDO_REF=示例编号", "params": {"text": "[\\s\\S]{1,280}"}, "danger": "对外",
+               "daily": 5, "daily_per": "member", "deny": {"text": ["保证收益", "内部数据"]},
+               "undo": {"script": "echo 撤回 $ACT_REF", "danger": "对外"},
+               "why": "示例：复制成 名字.json 才算登记。danger 留空是不危险的动作，主控这条链直接办；写了危险类别（花钱、对外、读私密、不可逆、改配置）要主人允许"}, f, ensure_ascii=False, indent=1)
 # 看门狗：用户级 systemd 定时器每 2 分钟看一眼 state/heartbeat，超过 300 秒（5 分钟）没更新就私聊主人（不靠 bridge 活着）。
 # 只写文件不启用（Mac 没有 systemd，不写）：systemctl --user link 这两个文件再 enable --now 定时器，见 docs/guide.md
 if not IS_MAC:

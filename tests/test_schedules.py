@@ -311,7 +311,7 @@ class ScheduleScopeTest(InstBase):
         import test_accept_flow as A
         text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', '名字: 同事看日志')   # 3.29 起同项目不能重名
         self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
-        dm = [c for a, b, c in self.e.sent if a == 'lark' and '等你批' in c]
+        dm = [c for a, b, c in self.e.sent if a == 'lark' and '【权限请求' in c]   # 4.1：同事建的定时任务走权限请求
         self.assertTrue(dm); self.assertIn('范围-读', dm[-1]); self.assertIn('范围-工具', dm[-1])
 
     def test_bad_target_and_probe_outside_scope_rejected(self):

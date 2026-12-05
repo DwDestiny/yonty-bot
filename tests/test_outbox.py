@@ -75,14 +75,14 @@ class OutboxTest(Box):
 
     def test_act_success_only_when_recorded(self):
         r = self.box(self.tp('act', 'ask', '--n', '3'))
-        self.assertNotEqual(r.returncode, 0, r.stdout); self.assertNotIn('已提交审批', r.stdout)
+        self.assertNotEqual(r.returncode, 0, r.stdout); self.assertNotIn('已提交权限请求', r.stdout)
         self.assertFalse(self.actions(), '没有服务在收，箱外没有记录，也不说成功')
         self.serve()
         until = time.time() + 10
         while time.time() < until and not self.actions(): time.sleep(0.2)
         self.assertEqual(len(self.actions()), 1, '服务起来后照样收到')
         r = self.box(self.tp('act', 'ask', '--n', '4'))
-        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('已提交审批', r.stdout)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('已提交权限请求', r.stdout)
         self.assertEqual([x['params'] for x in self.actions()], [{'n': '3'}, {'n': '4'}])
         self.assertTrue(all(x['task'] == self.run_['id'] for x in self.actions()))
 

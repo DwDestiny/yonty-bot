@@ -217,7 +217,7 @@ TRANSITIONS = {
     "done":      {"approved", "failed"},                                         # 追加要求
     "failed":    {"approved", "cancelled"},                            # 接着干，或不要了
     "lost":      {"approved", "cancelled"},                            # 进程没了，接着干，或不要了
-    "cancelled": set(), "rejected": set(), "expired": set(),
+    "cancelled": set(), "rejected": set(), "expired": {"approved"},   # 4.1：权限请求超时自动拒绝的，主人还能补批
 }
 
 class InvalidTransition(ValueError):

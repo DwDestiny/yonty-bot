@@ -208,7 +208,7 @@ class AnswerIdentityTest(DeliveryBase):
         self.b.answer(self.e.ev('可以'), rec['id']); self.e.drain()
         for _ in range(3): self.tickd()
         self.assertEqual(calls, [('0', '0'), ('0', '0')]); self.assertEqual(self.ran(), 0)
-        self.assertTrue(self.outs and all('已提交审批' in o for o in self.outs), self.outs)   # 同事那边的动作走审批，不当场跑
+        self.assertTrue(self.outs and all('已提交权限请求' in o for o in self.outs), self.outs)   # 同事那边的动作走审批，不当场跑
         self.assertIn('OUT-2', self.e.out())
 
     def test_restart_does_not_leak_private_session_into_group(self):

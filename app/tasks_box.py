@@ -303,7 +303,9 @@ def _outbox_do(t, r):
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
         return "记下了"
     if op == "act":
-        ok, msg = tk._mod("actions").request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [])
+        acts = tk._mod("actions")
+        if r.get("undo") is not None: ok, msg = acts.undo(tk._me(), r.get("undo") or "", me, sc.get("actions") or [])
+        else: ok, msg = acts.request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [])
         if not ok: raise ValueError(msg)
         return msg
     if op == "lease":
@@ -383,6 +385,11 @@ def _outbox_one(tid, r):
 
 def _outbox_ack(tid, r, ok, msg):
     if not ok: tk.decide("发件箱没办", task=tid, op=r.get("op"), why=msg)
+    try: late = r.get("op") == "act" and time.time() - float(r.get("ts") or time.time()) >= float(r.get("wait") or 60)
+    except (TypeError, ValueError): late = False
+    if late:   # #121：动作跑得比箱里等回执的时间长，箱里那边已经说“没等到”：结果另进收件箱，不丢
+        try: tk.inbox_add(tid, "服务", False, f"你之前提交的动作，当时没等到回执，现在办完了（{'办成' if ok else '没办成'}）：\n{msg}", kind="留言")
+        except Exception: pass
     if r.get("rid"): fsio.append(os.path.join(tk.tdir(tid), "outbox.ack.jsonl"),
                                  json.dumps({"rid": r["rid"], "op": r.get("op"), "device": r.get("device"), "turn": (tk.load(tid) or {}).get("turn"),
                                              "ok": ok, "msg": msg, "ts": time.time()}, ensure_ascii=False) + "\n")

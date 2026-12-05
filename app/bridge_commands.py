@@ -215,8 +215,10 @@ def help_text(ev, owner):
     group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
           ("/schedules", "定时任务", br.TASKS_ON))
     group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
-          ("/approve 短名#N", "批，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
+          ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON))
+    group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
+          ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and br.TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
@@ -267,7 +269,13 @@ def service_command(ev):
     """/help、/status、/upgrade：服务自己答，不经过 Claude，不花 token。不是这些就返回 None。"""
     text, owner = br.plain(ev), br.is_owner(ev)
     private = ev.get("chat_type") == "p2p"
-    if text == "/help": return br.help_text(ev, owner)
+    r = br.perm_command(ev, text, owner)   # 4.1：权限请求 /allow /always /deny /perms，/approve /reject 带 pN 和老编号的
+    if r is not None: return r
+    if text == "/help":
+        if private and br.cards_on():
+            try: br.card_send(br.help_card(owner), chat_id=ev.get("chat_id"))
+            except Exception: br.log.exception("help card failed")
+        return br.help_text(ev, owner)
     if text == "/persona":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         ls = tasks.persona_list()
@@ -379,6 +387,7 @@ def task_approve(ev, yes, s):
         if not t: return br.ambiguous(s, cands)
     if not t: return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
+    if t.get("perm"): return br.perm_decide(t["perm"], "once" if yes else "deny", br.OWNER_NAME)   # 4.1：走权限请求
     if t["status"] != "pending": return f"{n} 现在是“{tasks.LABEL.get(t['status'])}”，不用批。"
     if time.time() - t["created"] > br.APPROVAL_S:
         tasks.update(tid, status="expired"); return f"{n} 过期了，让对方重新提。"
@@ -578,13 +587,9 @@ def dispatch_one(ev, d):
             + ("独立验收：先由验收角色写测试，负责人不能改\n" if t.get("accept") else "")
             + f"归到：“{t.get('thing') or tasks.MAIN_THING}”" + ("（新开的事）" if t.get("thing_new") else "（已有的事，接着它的负责人干）")
             + f"\n任务书：\n{brief}")
-    if ev["chat_type"] != "p2p":
-        return (head + f"\n\n{br.owner_ref(ev['channel'])} {name} 想派个长任务，等你批：\n{snap}\n\n"
-                f"@我 回复 {br.BT}/approve {n}{br.BT} 开工，{br.BT}/reject {n}{br.BT} 作罢，{h} 小时内有效。").strip()
-    where = br.owner_dm(ev["channel"], f"{name}（{br.CHANNEL_LABEL[ev['channel']]}私聊）想派个长任务，等你批：\n{snap}\n\n"
-                                    f"回复 {br.BT}/approve {n}{br.BT} 开工，{br.BT}/reject {n}{br.BT} 作罢，{h} 小时内有效。")
-    tasks.update(tid, approval_where=where)
-    return (head + f"\n\n这活儿得{br.OWNER_NAME}批，我已经去问了，批了就开工（任务 {n}）。").strip()
+    st, pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
+    if st == "auto": return (head + f"\n\n{t.get('member')} 有{br.OWNER_NAME}的“总是允许”，排上了，任务 {n}。").strip()
+    return (head + f"\n\n这活儿得{br.OWNER_NAME}批，我已经去问了（权限请求 {pid}，{h} 小时内没人定就先挂起），批了就开工（任务 {n}）。").strip()
 
 
 def plan_thing(ev, d, plan=None):

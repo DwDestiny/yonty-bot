@@ -23,7 +23,7 @@ class Grant(OC.Harness):
 
     def to_owner(self):
         """直接私聊主人的申请（假 lark-cli 记下的全文）。"""
-        return [x for x in self.e.out().split('【读权限申请 ')[1:]]
+        return [x for x in self.e.out().split('【权限请求 ')[1:]]
 
     def prompts_with(self, s): return [x['prompt'] for x in self.e.streams if s in x['prompt']]
 
@@ -35,7 +35,7 @@ class Grant(OC.Harness):
         r = self.ask(self.f)
         self.assertTrue(r['ok'], r); self.assertIn('g1', r['msg'])
         req = self.to_owner(); self.assertEqual(len(req), 1)
-        self.assertIn(str(self.f.resolve()), req[0]); self.assertIn('/approve g1', req[0]); self.assertIn('小王私聊', req[0])
+        self.assertIn(str(self.f.resolve()), req[0]); self.assertIn('/allow p1', req[0]); self.assertIn('小王私聊', req[0])
         self.assertFalse(self.prompts_with('GRANT-CONTENT-7'), '没批之前拿不到')
         self.approve('g1')
         got = self.prompts_with('GRANT-CONTENT-7')
@@ -126,7 +126,7 @@ class Grant(OC.Harness):
         self.say('看看')
         self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
         req = self.to_owner()[0]
-        self.assertTrue(req.startswith('g1】') and '/approve g1' in req.split('\n')[0])
+        self.assertTrue(req.startswith('p1 · 读私密】') and '/allow p1' in req.split('\n')[1])
         for f in fs: self.assertIn(str(f), req)
 
     def test_parent_of_never_list_refused(self):

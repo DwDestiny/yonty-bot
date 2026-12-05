@@ -5,7 +5,8 @@
   "bot_open_id": "ou_机器人的open_id（scripts/ids.sh 查）",
   "channels": {
     "feishu": {
-      "enabled": true
+      "enabled": true,
+      "cards": true
     },
     "wecom": {
       "enabled": false,
