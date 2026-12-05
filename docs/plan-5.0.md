@@ -189,3 +189,23 @@ S5：
 不做：云端会话（`devin acp --cloud`，代码会离开本机，等主人定）；定时运行接 Devin；分叉、压缩、终端接手。
 
 测试：假 devin 照真机的形状回三个选项、对 `set_config_option` 的非法值报错、有 `todo_write`。新测试：带思考档的名字开工成功；思考档或速度对不上就停；续接时分别设三个选项；`todo_write` 放行而没见过的工具仍拦；成员第二个任务接着第一个的会话。真机回归由主控（我）做，不交给 Sonnet：Sonnet 不跑真 devin。
+
+## 9. S7 Devin 云端会话（可选）和自动评审（2026-12-05 主人要求加入本版）
+
+主人的话：云端会话做成可选项，要充分用上；云端有 Windows、macOS、显卡，CI 和渲染类的活可以放上去；另外要一个全自动的 GitHub 评审机器人。实测和文档摘要在 `_tmp/design/S7.md`。
+
+### 9.1 云端会话（默认关，按成员开）
+
+- 接法：官方的 `devin acp --cloud`（同一套 ACP）。2026-12-05 实测 `session/new` 返回的选项：`platform`（linux、macos、windows）、`devin_version`（云端的智能体档，例如 `devin-swe21-high`、`devin-2-5`）、`repos`（账号已接的 GitHub 仓库）、`org_id`、`persona_slug`。会话在发第一条提示前不建。
+- 配置：Devin 成员（或 `tasks.agents.devin`）加 `cloud`：`{"on": false, "platform": "linux", "version": "devin-swe21-high", "repos": [...允许上云的仓库...]}`。`on` 为假或仓库不在名单里，一律本机跑。成员档案里写明它在云端跑、在哪个平台。
+- 代码怎么过去、怎么回来：云端机器自己从 GitHub 克隆（仓库要先在 Devin 后台接好），结果是分支或合并请求。服务不把本机工作树传上去；任务书里写清仓库和基线分支；云端做完后服务把那个分支拉回来，在本机沙箱里跑验证，再按现有流程收尾。
+- 护栏的差别要写进文档和成员档案：云端会话不过本机的钩子，实例的读写范围管不到它。所以只有主人列进 `repos` 的仓库能上云；带范围的任务、定时运行、涉及实例私密目录的活不上云。
+- 核对：开会话后核对 `platform`、`devin_version`、`repos` 三个选项的当前值和要的一致；`devin_version` 带 lightning 或不在配置允许的名单里就不开工（防花钱）。
+- 用量：云端会话按动作和机器时间扣套餐额度（Windows 多约 9%，macOS 目前同 Linux），和本机免费模型不一样。任务事件里记这次用的是云端；`/usage` 说明云端会话占额度。
+- 这一版不做：显卡机器的选择（ACP 选项里没有，只在网页的机器选项里）、Outposts、Devin Bots、云端的 Free 模式（Pro 账号的 ACP 选项里没看到对应的档，等官方说明）。
+
+### 9.2 自动评审
+
+- Devin 自带的 Devin Review 能自动评审 GitHub 合并请求，但不在免费范围里：官方文档写“首次评审起免费试用 14 天，之后按额度计”，自动评审每个合并请求默认最多花 5 美元的按需额度。所以不拿它当默认方案。
+- 本版做法：用 bot 自己的成员来评审，跑本机的免费模型。新增内置成员模板“评审”：Agent 用 Devin（`devin acp --agent-type review`，官方的只读评审智能体），模型 `swe-2-1-high`；触发器接 4.2 的 webhook 来源（GitHub 的 pull_request 事件：opened、synchronize、ready_for_review）；评审结果由服务用 `gh pr review --comment` 发到合并请求上（登记成动作，受动作白名单管）；同一个合并请求新的推送只评增量；草稿和机器人自己开的合并请求默认跳过。
+- 仓库的 webhook 地址归项目自己配（见 webhook 边界），文档写清步骤。
