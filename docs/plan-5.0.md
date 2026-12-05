@@ -182,10 +182,10 @@ S5：
 5. **Devin 的日志不进任务流。** 真机上 `stream.log` 里大量 Devin 的 INFO 日志（stderr）。小客户端把 devin 的 stderr 写到任务目录的 `devin-stderr.log`，只在出错时把末尾几行带进错误信息。
 6. **用量要累计。** 核对 `agent_usage` 是整个任务的累计还是最后一次提示的；不是累计就改成累计（一个任务里多次提示、返工都算）。
 7. **成员续接会话。** Devin 成员和 agy 一样接着同一段会话（`session/load`，真机已通）；成员档案里的会话方式对 Devin 生效。文档里“Pi、Devin、ZCode 不续接”相应改成只有 Pi、ZCode。
-8. **按用量截停。** Devin 没有花费数字。加配置 `max_tokens`（一个任务累计输入加输出的上限，默认 3000 万），超过就停并交回，和按时间、按工具调用次数截停并列。
+8. **不加按用量截停。** 免费模型不扣额度也不花钱，按 token 设上限只会打断正常的大活。失控的情况由现有的按时间（`max_min`）和按工具调用次数（`max_requests`）截停兜住；防花钱靠第 2 条的速度核对和模型核对。累计用量照第 6 条记下来，只用来看，不用来停。
 9. **查清真机上一处拦截**：任务按流程跑 `tasks.py grant` 申请读范围外文件时也被护栏拦了。查是测试实例的配置问题还是 Devin 路径上 `tasks.py` 命令过不了护栏；是后者就修，保证 Devin 任务能用 `tasks.py` 的各个命令（progress 真机上是通的）。
 10. **默认模型**：样例配置里 Devin 的 `model` 写 `swe-2-1-high`；文档写明免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 
 不做：云端会话（`devin acp --cloud`，代码会离开本机，等主人定）；定时运行接 Devin；分叉、压缩、终端接手。
 
-测试：假 devin 照真机的形状回三个选项、对 `set_config_option` 的非法值报错、有 `todo_write`。新测试：带思考档的名字开工成功；思考档或速度对不上就停；续接时分别设三个选项；`todo_write` 放行而没见过的工具仍拦；`max_tokens` 到了就停；成员第二个任务接着第一个的会话。真机回归由主控（我）做，不交给 Sonnet：Sonnet 不跑真 devin。
+测试：假 devin 照真机的形状回三个选项、对 `set_config_option` 的非法值报错、有 `todo_write`。新测试：带思考档的名字开工成功；思考档或速度对不上就停；续接时分别设三个选项；`todo_write` 放行而没见过的工具仍拦；成员第二个任务接着第一个的会话。真机回归由主控（我）做，不交给 Sonnet：Sonnet 不跑真 devin。
