@@ -320,14 +320,39 @@ class Gate(Base):
         rec = self.dispatch('要方案了', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('--plan', rec['error'])
 
-    def test_no_gate_still_guards_money_and_release_for_forwarded_dispatch(self):
-        """没设闸门：项目经理这条链上，主人没亲口说话的派活仍不能自定预算、强行重派、发正式版；主人在场的不受限。"""
+    def test_no_gate_still_guards_money_and_release_for_member_dispatch(self):
+        """没设闸门：成员派的活（不是主人亲口发的）不能自定预算、强行指定模型、再审、发正式版；主人亲口发的不受限（规格 12.7，不靠任何标志）。"""
+        self.dispatch('小活')   # 对照：不碰这四样的照派
+        for extra, title, word in ((('--budget', '5'), '预算活', '预算'), (('--review-again',), '再审活', '--review-again'),
+                                   ((), '发布 1.0 正式版', '正式发布')):
+            rec = self.dispatch(title, *extra, ok=False)
+            self.assertFalse(rec['ok'], rec); self.assertIn(word, rec['error'], extra)
+            self.assertFalse([t for t in self.t.all_tasks() if t['title'] == title], '被拒的派活不落地')
         d = lambda **kv: dict({'repo': str(self.e.repo), 'title': '小活', 'brief': '做', 'verify': '无', 'plan': ''}, **kv)
-        ev = lambda **kv: dict({'proj': 'proj', 'follow': True}, **kv)
-        self.assertEqual(self.b.dispatch_block(ev(), d()), '')
-        for kw, word in (({'budget': 5}, '预算'), ({'forced': True}, '--forced'), ({'title': '发布 1.0 正式版'}, '正式发布')):
-            self.assertIn(word, self.b.dispatch_block(ev(), d(**kw)), kw)
-            self.assertEqual(self.b.dispatch_block(ev(follow=False), d(**kw)), '', f'对照：主人说了话的链不受限 {kw}')
+        owner = {'proj': 'proj', 'sender_id': self.b.OWNER_OPEN_ID}
+        for kw in ({'budget': 5}, {'forced': True}, {'review_ok': True}, {'title': '发布 1.0 正式版'}):
+            self.assertEqual(self.b.dispatch_block(owner, d(**kw)), '', f'对照：主人亲口发的不受限 {kw}')
+            self.assertNotEqual(self.b.dispatch_block({'proj': 'proj', 'sender_id': 'member:' + LEAD}, d(**kw)), '', f'成员派的受限 {kw}')
+
+    def test_gate_on_also_guards_money_and_release_for_member_dispatch(self):
+        """设了闸门的项目：方案登记了、任务在列，成员派活照样不能自定预算和发正式版（闸门管方案，钱和发版管主人点头）。"""
+        self.e.open_gate()
+        rec = self.go('plan', '--name', '小改', '--version', '临时', text='定性：改一句\n任务:\n- 改一句 | README.md |')
+        self.assertTrue(rec['ok'], rec)
+        self.dispatch('改一句', '--plan', '小改', '--files', 'README.md')   # 对照：合规的照派
+        rec = self.go('plan', '--name', '发版', '--version', '临时', text='定性：发版\n任务:\n- 发布 1.0 正式版 | README.md |')
+        self.assertTrue(rec['ok'], rec)
+        rec = self.dispatch('发布 1.0 正式版', '--plan', '发版', '--files', 'README.md', ok=False)
+        self.assertFalse(rec['ok'], rec); self.assertIn('正式发布', rec['error'])
+        self.go('plan', '--name', '小改二', '--version', '临时', text='定性：改一句\n任务:\n- 改二句 | README.md |')
+        rec = self.dispatch('改二句', '--plan', '小改二', '--files', 'README.md', '--budget', '5', ok=False)
+        self.assertFalse(rec['ok'], rec); self.assertIn('预算', rec['error'])
+        # 派活命令的校验之外，dispatch_block 本身也守（同事、群里发起的派活不走成员的校验）：闸门放行的方案任务，不是主人亲口发的照样不能自定预算
+        d = dict(repo=str(self.e.repo), title='改二句', brief='做\n已核实：无\n边界：无\n验收：无\n交回：无', verify='无', plan='小改二', files=['README.md'], deps=[], role='开发', model='', effort='')
+        member, owner = {'proj': 'proj', 'sender_id': 'member:' + LEAD}, {'proj': 'proj', 'sender_id': self.b.OWNER_OPEN_ID}
+        self.assertEqual(self.b.dispatch_block(member, dict(d)), '')
+        self.assertIn('预算', self.b.dispatch_block(member, dict(d, budget=5)))
+        self.assertEqual(self.b.dispatch_block(owner, dict(d, budget=5)), '', '对照：主人亲口发的不受限')
 
     def test_plan_registers_without_gate_and_dispatch_can_use_it(self):
         rec = self.go('plan', '--name', '小改', text='定性：改一句\n任务:\n- 改一句 | README.md |')

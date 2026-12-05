@@ -431,7 +431,15 @@ def member_instruct(m, t, req):
     n, tid = tasks.ref(x), x["id"]
     if x.get("lead") and (w := team.release_held(x, body)): return {"err": f"给 {n} 的指令要发版（{w}），没转：发版要{br.OWNER_NAME}点头，成员不能下"}
     why = tasks.steer_block(x, body, br.RELAY_MAX)
+    if why and "已经自动追加" in why:
+        if x["status"] == "done" and x.get("plan"): br.judge_unmet(x, m["name"], "还要它接着做，自动追加到上限了：" + br.short(body, 150))   # 做完的方案任务没人能再推它：不算做成，下游别往下走
+        if x.get("cap_told") != tid * 1000 + len(tasks.events(tid)):   # 没人能再自动推它了：马上告诉派活人，不闷在运行记录里
+            tasks.update(tid, _touch=False, cap_told=tid * 1000 + len(tasks.events(tid)))
+            try: br.task_say(x, f"{n} 自动追加到上限 {br.RELAY_MAX} 次，停在这里等你定：{x['title']}\n{m['name']}想让它做：{br.short(body, 200)}\n同意就回 {br.BT}{n} 继续{br.BT}，或直接说怎么做。", f"t{tid}cap{len(tasks.events(tid))}")
+            except Exception: br.log.exception("cap notice failed")
     if why: return {"err": why}
+    if x["status"] == "done" and x.get("draft") and x.get("redone") and not br.NOT_REDO.search(body):
+        return {"err": f"{n} 写了“交付: 看方向”，已经退过一次，不再磨：现在的样子用 {br.TASKS_CMD} send --to 主控 --kind 完成 交给主人挑，毛病照实写。没转"}
     if req.get("rid"): key = f"mi{t['id']}:{req['rid']}:{tid}"   # 发件箱重送同一个请求号：只转一次
     else:
         with br.lock:
