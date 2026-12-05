@@ -518,6 +518,7 @@ def run_env(t):
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
     elif t.get("member") and t.get("scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）
+    if t.get("chat"): env.update(FCB_CHAT="1")   # 5.0：对话的一轮不推分支、不建合并请求：钩子和 git 的推送钩子按它拦
     return env
 
 
@@ -778,7 +779,8 @@ def _run(tid):
                     text = "结论：没定验证命令，服务没复核" + tk.accept_note(t) + "\n\n" + text
                 if ag.boxed:
                     why = tk.clone_fetch(tk.load(tid))
-                    text += "\n\n" + (f"分支没拉回主仓库：{why}" if why else tk.agent_publish(tk.load(tid), text))
+                    pub = f"分支没拉回主仓库：{why}" if why else tk.agent_publish(tk.load(tid), text)
+                    if pub: text += "\n\n" + pub
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
                 tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + note, body=text, note=note)
             return

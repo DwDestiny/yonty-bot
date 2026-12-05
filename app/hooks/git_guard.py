@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """PreToolUse 钩子：限制 git 和 gh 能做什么。
 
-Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_OWNER（1 = 主人本人触发的会话或任务）
+Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_OWNER（1 = 主人本人触发的会话或任务）、FCB_CHAT（1 = 对话的一轮）
 Output: 违规时 exit 2，stderr 写原因（Claude 能看到）；否则 exit 0
 Pos:    机器人实例的硬限制，由 claude-settings.json 引用。推送的分支由 hooks/git/pre-push 在 ref 层面再拦一遍
 规则:
   - 所有人：不能绕过 git 钩子（--no-verify、改 core.hooksPath、GIT_CONFIG_*）；不能读 gh 的登录凭证；
     不能直接碰代码平台凭据（config.json 的 credential_paths、git 凭据助手、带令牌的接口请求头）。
     建合并请求走 python3 tasks.py mr，它在自己进程里读凭据、只建草稿。
+  - 对话的一轮（FCB_CHAT=1，成员被主人直接说话叫起来的 chat 任务，5.0）：不能推分支、不能建合并请求，主人也不例外。
   - 主人本人：不能强推或删除 main/master。
   - 其他人（含主人批准过的同事任务）：git push 不能强推、删分支、推标签、--mirror/--all；不能删工作树（worktree remove/prune）和本地分支；
     gh 只能建草稿合并请求、看合并请求/issue/CI、提 issue 和评论、只读的 gh api。合并、发版、改仓库设置一律不行。
@@ -17,6 +18,7 @@ import json, os, re, sys
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")
 owner = os.environ.get("FCB_OWNER") == "1"
+chat = os.environ.get("FCB_CHAT") == "1"
 
 def block(msg):
     sys.stderr.write("机器人规则：" + msg + "\n"); sys.exit(2)
@@ -39,6 +41,9 @@ for p in cred:
         block("不能直接读代码平台凭据。" + CRED_HINT)
 if re.search(r"git-credential-\S+\s+(get|fill)|\bgit\s+credential\b|credential\.helper\s*=|x-yunxiao-token|PRIVATE-TOKEN", cmd, re.I):
     block("不能直接取用代码平台凭据。" + CRED_HINT)
+
+if chat and re.search(r"\bgit\b[^|;&\n]*\bpush\b|\bgh\s+pr\s+(create|ready)\b|\btasks\.py\s+mr\b|\benv\s+(-\S*[iu]|--ignore-environment|--unset)|\bunset\s+\S*(GIT|FCB)", cmd):
+    block("这一轮是跟人说话（对话），不是交付：不能推分支、不能建合并请求，也不能改写运行环境绕开这条。要交付改动，请对方派一个任务。")
 
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)

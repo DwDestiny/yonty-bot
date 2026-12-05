@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json
 import os
+import subprocess
 import sys
 import time
 import types
@@ -135,6 +136,58 @@ class TalkCommandTest(DirectBase):
         h = self.b.help_text(self.e.ev('/help'), True)
         self.assertIn('/talk 成员名', h); self.assertIn('/back', h)
         self.assertTrue(all(len(l) <= 48 for l in h.split('\n')), '/help 每行不超过 48 个字符')
+
+
+class ChatTurnNoShipTest(DirectBase):
+    """对话的一轮（chat 任务）不能推分支、不能建合并请求：服务端硬拦（规格 12.5），不只写在提示词里。"""
+
+    def chat_task(self):
+        self.say('Max：现在几点了')
+        t = self.mine()[0]; self.assertTrue(t['chat'])
+        return self.t.load(t['id'])
+
+    def test_hook_blocks_push_and_mr_in_chat_turn_even_for_owner(self):
+        env = dict(FCB_CHAT='1', FCB_OWNER='1')
+        for c in ('git push origin bot/x', 'git -C /tmp/w push -u origin bot/x:bot/x', 'gh pr create --draft --title x', 'python3 tasks.py mr --title x',
+                  'env -u FCB_CHAT git push origin bot/x', 'cd w && git commit -m x && git push'):
+            r = self.e.bash('git_guard.py', c, **env)
+            self.assertEqual(r.returncode, 2, c); self.assertIn('对话', r.stderr, c)
+        self.assertEqual(self.e.bash('git_guard.py', 'git status', **env).returncode, 0, '查看照常')
+        self.assertEqual(self.e.bash('git_guard.py', 'git push origin bot/x', FCB_OWNER='1').returncode, 0, '不是对话的一轮：主人推 bot/ 分支照旧')
+
+    def test_run_env_marks_chat_task_only(self):
+        t = self.chat_task()
+        self.assertEqual(self.t.run_env(t).get('FCB_CHAT'), '1')
+        self.assertIsNone(self.t.run_env(dict(t, chat=False)).get('FCB_CHAT'))
+
+    def test_git_pre_push_hook_refuses_in_chat_turn(self):
+        hook = self.e.inst / 'hooks' / 'git' / 'pre-push'
+        self.assertTrue(hook.exists())
+        line = 'refs/heads/bot/x ' + '1' * 40 + ' refs/heads/bot/x ' + '0' * 40 + '\n'
+        r = subprocess.run([sys.executable, str(hook)], input=line, capture_output=True, text=True, cwd=self.repo, env=self.e.clean_env(FCB_CHAT='1', FCB_OWNER='1'))
+        self.assertEqual(r.returncode, 1); self.assertIn('对话', r.stderr)
+
+    def test_service_publish_skips_chat_task(self):
+        t = self.chat_task()
+        self.git('branch', t['branch'])   # 工作树分支就位
+        self.assertEqual(self.t.agent_publish(t, '答复'), '')
+        self.assertEqual(self.git('ls-remote', '--heads', 'origin', t['branch']), '', '远端不该有对话那一轮的分支')
+        self.assertIn('推', self.t.agent_publish(dict(t, chat=False), '答复'), '对照：不是对话的任务服务照旧推')
+        self.assertNotEqual(self.git('ls-remote', '--heads', 'origin', t['branch']), '')
+
+    def test_mr_command_refuses_chat_branch(self):
+        t = self.chat_task()
+        self.git('branch', t['branch'])
+        self.git('push', '-q', 'origin', t['branch'])   # 就算分支已经在远端
+        r = self.e.cli('mr', '--title', 'x', '--repo', self.repo, '--branch', t['branch'])
+        self.assertNotEqual(r.returncode, 0); self.assertIn('对话的一轮', r.stderr + r.stdout)
+
+    def test_prompt_tells_chat_turn_not_to_ship(self):
+        t = self.chat_task()
+        self.assertIn('不推送', self.t.mr_note(t, 'origin/main')); self.assertIn('不建合并请求', self.t.mr_note(t, 'origin/main'))
+
+    def git(self, *a):
+        return subprocess.run(['git', '-C', self.repo, *a], capture_output=True, text=True).stdout.strip()
 
 
 class MainLineTest(DirectBase):

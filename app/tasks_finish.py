@@ -243,6 +243,8 @@ def create_mr(argv, owner=False):
     if ct: cwd = ct["repo"]; a.branch = a.branch or ct["branch"]   # 定时运行的 clone 里不跑 git，到主仓库里用拉回来的分支
     branch = a.branch or tk.git(cwd, "branch", "--show-current").stdout.strip()
     if not branch: sys.exit("当前不在分支上")
+    if next((x for x in tk.all_tasks() if x.get("chat") and x.get("branch") == branch), None):
+        sys.exit("这个分支属于对话的一轮（跟人说话，不是交付），不建合并请求。要交付改动，请主人派一个任务。")   # 5.0：服务端硬拦，不只写在提示词里
     if not owner and not branch.startswith("bot/"):
         sys.exit(f"命令行只能从 bot/ 开头的分支建合并请求（当前 {branch}）。{tk.OWNER_NAME}要从别的分支建：在{tk.OWNER_NAME}私聊的那一轮由主控跑 tasks.py mr --repo <仓库> --branch {branch} --title '<标题>'，服务按{tk.OWNER_NAME}的身份建")
     if tk.git(cwd, "ls-remote", "--exit-code", "--heads", "origin", branch).returncode != 0:
