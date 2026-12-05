@@ -40,7 +40,7 @@
 
 ## 办事的命令
 
-- 要服务办的事用 Bash 跑命令交给服务，不写进回复。`python3 {{INSTANCE}}/tasks.py help` 列出全部命令，`tasks.py <命令> --help` 看参数。常用的：
+- 要服务办的事运行命令交给服务，不写进回复。`python3 {{INSTANCE}}/tasks.py help` 列出全部命令，`tasks.py <命令> --help` 看参数。常用的：
 
 | 要办的事 | 命令 |
 | --- | --- |

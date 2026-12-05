@@ -205,7 +205,7 @@ MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记�
                "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag，动作用 act，合并请求用 mr。"
                "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
 
-EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
+EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 " + os.path.join(ROOT, "tasks.py")
                + " quiet，回复留空。")
 
 CUT_NOTE = ("[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。"

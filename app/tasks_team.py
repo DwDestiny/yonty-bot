@@ -294,12 +294,12 @@ def old_marks(tid, text, handed):
 def old_nudge(olds):
     how = {"提问": f"要项目经理答的事：{ops.usage('ask', tk.TASKS_CMD)}", "交接": f"交接：{ops.usage('handover', tk.TASKS_CMD)}",
            "投递": f"给人发消息：{ops.usage('send', tk.TASKS_CMD)}", "结论": f"结局：{ops.usage('handback', tk.TASKS_CMD)}"}
-    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（用 Bash 跑）：\n"
+    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（运行）：\n"
             + "\n".join("- " + how[w] for w in olds) + "\n交完再写一句总结结束这一轮。")
 
 
 def hb_nudge():
-    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：{ops.usage('handback', tk.TASKS_CMD)}\n"
+    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。运行：{ops.usage('handback', tk.TASKS_CMD)}\n"
             f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要项目经理答的事改用：{ops.usage('ask', tk.TASKS_CMD)}。交完再写一句总结结束这一轮。")
 
 

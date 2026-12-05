@@ -203,6 +203,11 @@ class RoleWording(unittest.TestCase):
             self.assertIn('你的角色：' + role, p)
             for w in ('Edit、Write', 'Edit 工具'): self.assertNotIn(w, p, role + ' ' + w)
 
+    def test_server_nudges_to_task_sessions_name_no_tool(self):
+        """服务发给任务会话的提醒不点名 Bash：任务可能是 agy、Pi 跑的。"""
+        self.assertNotIn('Bash', self.t.hb_nudge())
+        self.assertNotIn('Bash', self.t.old_nudge(['结论', '交接']))
+
     def test_stored_profile_wins_over_rendering(self):
         """成员档案在任务建立时存进任务（S2），续跑、压缩用同一份；任务上有就不再现渲染。"""
         self.t.members.profile = lambda tk, name: '## 成员档案\n\n现渲染的'
