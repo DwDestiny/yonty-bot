@@ -153,7 +153,10 @@ FAKE_AGY = textwrap.dedent('''
     open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'home': os.environ.get('HOME'), 'cwd': os.getcwd(),
         'status': subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True).stdout}) + '\\n')
     prompt = json.loads(sys.stdin.readline())['message']['content']   # 官方 --input-format stream-json：提示从标准输入来
-    mode, model = os.environ.get('FCB_MODE', 'ok').replace('hookmodel', 'ok'), os.environ.get('FCB_MODEL') or a[a.index('--model') + 1]
+    m0, eff = a[a.index('--model') + 1], (a[a.index('--effort') + 1] if '--effort' in a else '')
+    if eff and m0.rpartition('-')[2] in ('low', 'medium', 'high', 'xhigh', 'max'):   # 真 agy：模型名自带档位又给 --effort，拒收（#127）
+        print('invalid model selection (--model "%s" --effort "%s")' % (m0, eff), file=sys.stderr); sys.exit(2)
+    mode, model = os.environ.get('FCB_MODE', 'ok').replace('hookmodel', 'ok'), os.environ.get('FCB_MODEL') or (m0 + '-' + eff if eff else m0)   # 不带档位的按 --effort 补上
     cid = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv_1'
     def out(ev, **kw): print(json.dumps(dict(event=ev, **kw)), flush=True)
     def step(i, typ, state, **kw): out('step_update', step_update=dict(conversation_id=cid, step_index=i, step_type=typ, state=state, **kw))
@@ -255,6 +258,18 @@ class AgyTest(unittest.TestCase):
             t = self.go(mode, thing=mode + model)
             self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), (mode, self.t.events(t['id'])))
             self.assertIn(why, t['agent_why'])
+
+    def test_tier_in_model_name_and_effort_do_not_clash(self):
+        """#127：模型名自带档位（gemini-4-hydrogen-low）时不再加 --effort；不带档位的（gemini-4-neon）加 --effort，agy 实际报 gemini-4-neon-high 也认。"""
+        t = self.go(effort='high')
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'pass'), self.t.events(t['id']))
+        self.assertNotIn('--effort', self.calls()[-1]['argv'])
+        os.environ['FCB_MODE'] = 'ok'
+        x = self.e.task(agent='agy', agent_first='agy', model='gemini-4-neon', effort='high', verify='test -f ok.txt', role='开发',
+                        agent_back={'model': 'sonnet', 'effort': 'high'}, thing='bare')
+        self.t.run(x['id']); t = self.t.load(x['id'])
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'pass'), self.t.events(t['id']))
+        a = self.calls()[-1]['argv']; self.assertEqual(a[a.index('--effort') + 1], 'high')
 
     def test_foreign_agents_config_refused(self):
         """仓库里本来就有 .agents 配置（同名钩子能关掉服务的）：不起 agy，交回 Claude。"""
