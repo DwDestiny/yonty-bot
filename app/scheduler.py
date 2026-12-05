@@ -110,6 +110,15 @@ def _load1(sid):
         with open(_p(sid)) as f: return json.load(f)
     except (OSError, ValueError): return None
 
+def patch(tk, sid, **kv):
+    """改一条定时记录的几个字段（成员触发器挂上、停掉用）。返回改后的记录，没有返回 None。"""
+    with _lk(tk):
+        cur = _load1(sid)
+        if not cur: return None
+        cur.update(kv); save(cur)
+        return cur
+
+
 def _merge_save(tk, before, sc):
     """tick 跑探针、开运行要一阵子，这期间主人可能暂停、停掉，after_run 也可能改过：按最新的文件合并，只写 tick 自己改过的字段；
     状态被别处改过的，以别处为准。"""
@@ -251,6 +260,12 @@ def fire(tk, sc, extra=""):
               effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
               scope=sp, verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = f"定时-{sc['ref']}"   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
+    mm = tk.members
+    m = mm.get(tk, sc.get("member")) if sc.get("member") else None
+    if m and m.get("status") == "active":   # 4.0：挂在成员身上的定时任务，按成员的身份、Agent、权限跑；会话接着成员的线，或每次新开
+        if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
+        return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
+                       extra={"verify": kw.get("verify") or "", "requester": req})
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
 
 
@@ -354,6 +369,8 @@ def _run(tk, sc, now, alerts, rd=None):
         if sc["skips"] == 3: alerts.append(f"定时任务 {sc['ref']} 连着 3 次因为上一次没跑完被跳过，看看 {tk.ref(last)} 是不是卡住了。")
         return False
     t = fire(tk, sc, material(rd))
+    if t is None:   # 挂在协调成员（项目经理）身上的：投进了它的会话，没有任务
+        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目经理"); return True
     sc.update(last_task=t["id"], skips=0, runs=sc.get("runs", 0) + 1, last_run=now)
     tk.decide("定时运行", schedule=sc["ref"], task=tk.ref(t), why="探针过线" if rd else "到点")
     return True

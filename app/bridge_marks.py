@@ -173,7 +173,8 @@ def box_now(pid, op, req):
                         "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。",
                         "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
-                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。"}.get(op, "认不出是哪一轮")}
+                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
+                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮里用（任务和定时运行不能建成员、开线、挂触发器）。" for x in ("member", "line", "trigger")}}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -181,7 +182,7 @@ def box_now(pid, op, req):
             if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事，只决定插不插话。"}
             if op in ("act", "mr") and not b.get("svc"): return {"pass": True}   # 别的会话：照命令行的老规矩（不带主人身份）
             if op == "diag" and not b.get("svc"): return {"err": f"诊断只在{br.OWNER_NAME}私聊里由主控用。"}
-            if br._use_slot(b): key, idem, used, svc = b["key"], b["idem"], b["used"], bool(b.get("svc")); break
+            if br._use_slot(b): key, idem, used, svc, aud = b["key"], b["idem"], b["used"], bool(b.get("svc")), b.get("aud") or ""; break
         time.sleep(0.1)
     else: return {"err": "没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
     try:
@@ -197,6 +198,15 @@ def box_now(pid, op, req):
         if op == "watch":
             if not svc: return {"err": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。"}
             ok, msg = br.watch_command(str(req.get("do") or "add"), str(req.get("task") or ""), str(req.get("source") or ""), str(req.get("match") or ""), str(req.get("note") or ""))
+            return {"ok": msg} if ok else {"err": msg}
+        if op in ("member", "line", "trigger"):   # 4.0：成员、线、触发器。主人私聊这条链（主控、它的项目经理）能改，别处只能看
+            proj = key.split(":")[1] if key.startswith("proj:") else ""
+            base = key.split(":", 2)[2] if proj and key.count(":") >= 2 else key
+            ch = "feishu" if br.FEISHU_ON else "wecom"
+            ctx = {"by": f"{proj} 的项目经理" if proj else "主控", "project": proj, "write": aud == f"{br.OWNER_NAME}私聊",
+                   "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
+                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": base, "chat_type": "p2p"}}}
+            ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
             return {"ok": msg} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
@@ -424,7 +434,7 @@ def ident_serve(conn):
             ok, msg = br.box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req)
-        elif req.get("op") in ("diag", "cleanup", "sched", "watch", "persona"):
+        elif req.get("op") in ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger"):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩

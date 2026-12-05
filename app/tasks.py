@@ -53,6 +53,7 @@ def _mod(name):
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
 fsio, outbox, res, dl, agents, gate, ops = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops")
+members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
 
@@ -96,14 +97,24 @@ def persona_parts(project="", role="", pm=False):
 def rules_for(project="", role="", pm=False):
     """守则加上常驻提示词拼成的一份系统提示文件。内容一样就是同一个文件（按内容取名），缓存前缀稳定；没有提示词就用守则本身。"""
     parts = persona_parts(project, role, pm)
-    if not parts: return RULES
+    ov = overview()
+    if not parts and not ov: return RULES
     try:
         with open(RULES, encoding="utf-8") as f: base = f.read()
     except OSError: base = ""
-    text = base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+    # 产品说明的内置一页放在最前面（4.0）：守则长，agy 的规则文件超过 24KB 会截断后面的
+    text = (ov.rstrip() + "\n\n" if ov else "") + base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
     p = os.path.join(ROOT, "state", "prompts", hashlib.sha256(text.encode()).hexdigest()[:20] + ".md")
     if not os.path.isfile(p): os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
     return p
+
+def overview():
+    """产品说明的内置一页（docs-agent/总览.md），每个会话都带。没有就是空串。"""
+    for d in (os.path.join(ROOT, "docs-agent"),):
+        try:
+            with open(os.path.join(d, "总览.md"), encoding="utf-8") as f: return f.read()
+        except OSError: pass
+    return ""
 
 def persona_set(target, text, who):
     """写或删一份常驻提示词。target：“项目经理”“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
@@ -287,6 +298,8 @@ def escalate(tid, why, out, text):
 def hand_over(tid, why, out, text, ask=True):
     """换智能体：前一个写压缩摘要（写不了就用 git 记录补），分支从它的沙箱里拉回来重开工作树，Claude 开新会话接手。返回新会话的首条提示。"""
     t = load(tid)
+    if t.get("member") and t.get("scope"):   # 成员的权限是按它的 Agent 批的：不换成别的 Agent 接手，交给上级定
+        raise RuntimeError(f"成员 {t['member']} 带着权限，不自动换 Claude 接手。{why}")
     note, started = "", t.get("session_started")
     if ask and started:
         box = sandbox(t)
@@ -349,7 +362,10 @@ def create(**fields):
     if not fields.get("budget"):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
-        fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") else resolve_thing(fields)
+        fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
+    if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
+        mm = members; m = mm.get(_me(), fields["member"])
+        if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
@@ -663,7 +679,7 @@ WALK_MAX = int(T.get("walk_max") or 1000000)
 BOX_WHY = {}   # 任务号 -> 沙箱为什么没搭成
 
 
-INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json")
+INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json", "docs-agent")
 
 
 ACTING, ACT_LOCK, ACT_MAX = {}, threading.Lock(), 4   # 任务号 -> 正在后台跑的动作数；到上限就先不往后读，下一拍再来
@@ -901,6 +917,9 @@ def cli(cmd, argv):
         if not svc_turn("act", argv): _mod("actions").cli(_me(), argv)
     elif cmd == "help":
         print(ops.help_text(argv[0] if argv else None))
+    elif cmd == "docs":   # 产品说明（4.0）：本地读，不经服务
+        w = [x for x in argv if not x.startswith("--")]
+        print(members.docs(_me(), (argv[argv.index("--topic") + 1] if "--topic" in argv[:-1] else w[0] if w else "")))
     elif cmd in ops.OPS:
         sys.exit(op_cli(cmd, argv))
     elif cmd == "do":   # 办事的标记块从标准输入交给服务，这一轮收尾时执行（3.21）
@@ -938,7 +957,7 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         if not svc_turn("mr", sys.argv[2:]): print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help") or sys.argv[1] in ops.OPS):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     else:
         sys.exit("用法：python3 tasks.py run <id>（由 bridge 启动）；python3 tasks.py mr --title T [--body-file F] [--target 分支]；"

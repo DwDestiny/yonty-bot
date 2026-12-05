@@ -149,12 +149,14 @@ def _save(root, xs):
 _WLOCK = threading.Lock()
 
 
-def add(root, project, source, task_id, match, note, by):
+def add(root, project, source, task_id, match, note, by, member="", session="", origin=None):
+    """挂一条盯着的工作：交给任务（task_id），或交给成员（member，4.0 起；来了按成员的身份跑一次，会话接着或新开）。"""
     with _WLOCK:
         xs = watches(root)
         n = max([x["id"] for x in xs] + [0]) + 1
         w = {"id": n, "ref": f"{project}#W{n}", "source": source, "match": match or "", "task": task_id, "note": note or "",
-             "by": by, "created": time.time(), "status": "active", "fired": 0, "last": 0}
+             "by": by, "created": time.time(), "status": "active", "fired": 0, "last": 0, "project": project,
+             **({"member": member, "session": session or "接着", "origin": origin or {}} if member else {})}
         _save(root, xs + [w])
         return w
 

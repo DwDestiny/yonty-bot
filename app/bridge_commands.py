@@ -524,22 +524,27 @@ def dispatch_one(ev, d):
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
         if err: return (head + f"\n\n（派活没成：{err}。）").strip()
+    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo)   # 4.0：--line 交给线上的成员；写了不存在的线当场退回
+    if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
+    mf = mf or {}
+    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("pm") for x in tasks.all_tasks())
-    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and owner, d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
+    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
     if pm["auto_model"]: pm = br.task_judge(d, pm)
     if d["model"] and pm["model"] != d["model"]: cloud_note += f"（写的模型是 {d['model']}，实际用 {pm['model']}：这类活由服务定，验证或返工两次没过自动升档。）"
     if d.get("craft") and pm["model"] == "opus" and d["model"] != "opus": cloud_note += f"（画面活“{d['craft'][:30]}”，从 opus 起步。）"
     plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if br.STRICT and ev.get("pm") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
-    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind), pm, owner, ex)
+    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") else {})), pm, owner, ex)
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
         cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
     with team.LK if d["plan"] and ev.get("pm") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
         if br.STRICT and ev.get("pm") and team.dropped(ev["pm"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
-                     verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
+                     verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
+                     **({"member": mf["member"]} if mf.get("member") else {}),
                      **({"craft": d["craft"]} if d.get("craft") else {}),
                      budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True,
                      mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
@@ -551,6 +556,9 @@ def dispatch_one(ev, d):
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
                              "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
+    if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
+        try: t = tasks.members.lead_member(tasks._me(), t) or t
+        except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
     if owner and ev.get("pm") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["pm"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
@@ -558,7 +566,9 @@ def dispatch_one(ev, d):
     n, tid, h = tasks.ref(t), t["id"], tasks.T["approval_hours"]
     br.log.info("task %s created by %s (%s): %s", n, ev.get("sender_id"), "owner" if owner else "pending", repo)
     head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
-    if t.get("plan") and owner: return (head + f"\n\n派了 {n} {t['title']}。").strip()
+    if d.get("thing") and not d.get("line") and not mf and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
+        head = (head + f"\n\n（--thing 是老写法：一直要做的事用 tasks.py line --do open 开线、派活写 --line；一次就完的不写。）").strip()
+    if t.get("plan") and owner: return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
     head = (head + "\n\n" + br.thing_line(t)).strip()
     if owner:
         return (head + f"\n\n排上了，任务 {n}。").strip()
@@ -595,6 +605,7 @@ def thing_line(t):
     """派活后告诉人这活归到哪件事；新开的事列出已有的，归错了好改。
     事的名字可能是主人在私聊里起的，只在主人私聊里列别的事，群里和同事那边不列。"""
     name = t.get("thing") or tasks.MAIN_THING
+    if t.get("member"): return f"交给 {t['member']}（线“{name}”），接着它的会话和档案干。"
     others = [s["thing"] for s in tasks.things_of(t) if s["thing"] != name] if br.owner_dm_task(t) else []
     if not t.get("thing_new"): return f"归到“{name}”这件事。"
     return f"新开了一件事“{name}”。" + (f"这个项目已有：{'、'.join(others)}；归错了说一声。" if others else "")
@@ -636,6 +647,8 @@ def v2_command(ev, text, owner):
     if re.match(r"^/schedule(\s|$)", text): return sch.list_text(tasks._me()) + "\n\n" + sch.USAGE   # #97：单发或写错，回列表和用法，不交给主控
     m = re.match(r"^/(approve|reject)\s+(g\d+)\s*$", text)
     if m: return br.grant_decide(m.group(2), m.group(1) == "approve") if owner else "读权限只有主人能批。"
+    m = re.match(r"^/(approve|reject)\s+(m\d+)\s*$", text)
+    if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "成员权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "动作只有主人能批。"
     m = re.match(r"^/why\s+(\S+)$", text)

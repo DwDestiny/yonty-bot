@@ -100,7 +100,8 @@ def advisor_env(t):
     """角色写了“不带顾问: 模型”时，这个模型跑的会话不带顾问工具（没写角色的按开发）。换了别的模型（如验证没过换 opus）就带上。
     顾问是全局设置，CLI 只有这个环境变量能按会话关。续跑和压缩都要用同一套，工具变了缓存前缀就变。"""
     off = tk.roles().get(t.get("role") or "开发", {}).get("no_advisor") or []
-    return {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if off and (t.get("model") or "") in off else {}
+    env = tk.members.claude_env(tk._me(), t) if t.get("member") else {}   # 成员的压缩窗口、缓存时长（4.0）：开工、续接、压缩同一套
+    return dict(env, **({"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if off and (t.get("model") or "") in off else {}))
 
 
 def compact_min(c=None):
@@ -112,19 +113,22 @@ def compact_min(c=None):
     return int((2 * p * keep + 20000) / max(2 * p - 0.1, 0.1))
 
 
-def compact_due(ctx, last, compacted, now=None):
+def compact_due(ctx, last, compacted, now=None, c=None):
+    """c：换一套压缩设置（项目经理按协调成员的 token 设置，4.0）；不传用实例的 tasks.compact。"""
     now = now or time.time()
-    c = tk.T.get("compact") or {}
+    c = c or tk.T.get("compact") or {}
     lo, idle = tk.compact_min(c) if c.get("min_ctx") is None else c["min_ctx"], now - (last or now)
     return bool(lo and last) and (ctx or 0) >= lo and c.get("idle_min", 50) * 60 <= idle < 3600 \
         and (compacted or 0) < last
 
 
-def compact_task(tid):
-    """压缩等人回话的任务会话。调用方先把 compacting 记成当前时间，launch 看到它会等压缩做完再开工。"""
+def compact_task(tid, head=False):
+    """压缩等人回话的任务会话。调用方先把 compacting 记成当前时间，launch 看到它会等压缩做完再开工。
+    head：成员线上的会话头（做完的任务，4.0 趁热压缩）：压完把线的档案里这个头的上下文改小、记成刚用过。"""
     t = tk.load(tid)
+    ok = False
     try:
-        if t["status"] not in ("waiting", "failed") or not t.get("session_started") or not tk.agent_of(t).compact: return
+        if t["status"] not in (("waiting", "failed", "done") if head else ("waiting", "failed")) or not t.get("session_started") or not tk.agent_of(t).compact: return
         cmd = tk.session_cmd(t) + ["--output-format", "json", "--resume", t["session_id"]]
         o = t["origin"]
         box = tk.sandbox(t)   # 定时运行的会话压缩也在沙箱里：Claude 一启动就会在工作树里跑 git、读项目设置
@@ -137,8 +141,10 @@ def compact_task(tid):
         extra = max(0.0, (out.get("total_cost_usd") or 0) - (t.get("cost_base") or 0) - (t.get("cost") or 0))
         if extra: tk.spend_add(tid, extra)
         tk.update(tid, cost_base=(t.get("cost_base") or 0) + extra, compact_cost=round(extra, 4))
+        ok = r.returncode == 0 and not out.get("is_error")
     finally:   # 成没成都记一次：这个闲置期不再试
         tk.update(tid, compacting=0, compacted=time.time())
+        if head: tk.members.after_compact(tk._me(), tk.load(tid), ok)
 
 
 def cpu_ns(t):
@@ -186,13 +192,13 @@ def directive_of(r):
             "effort": r.get("effort") if r.get("effort") in tk.EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": tk.norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in tk.roles() else "",
-            "budget": budget, "thing": tk.thing_name(r.get("thing") or ""), "accept": bool(r.get("accept")), "craft": tk.craft_of(r.get("craft") or ""),
+            "budget": budget, "thing": tk.thing_name(r.get("thing") or ""), "line": (r.get("line") or "").strip()[:40], "accept": bool(r.get("accept")), "craft": tk.craft_of(r.get("craft") or ""),
             "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}
 
 
 def model_label(t):
     """给人看的模型说明，没指定就是默认。"""
-    s = " · ".join(x for x in (t.get("role"), tk.agent_of(t).label if (t.get("agent") or "claude") != "claude" else "", t.get("model"), t.get("effort") and "思考 " + t["effort"]) if x) or "默认模型"
+    s = " · ".join(x for x in (t.get("member") and "成员 " + t["member"], t.get("role"), tk.agent_of(t).label if (t.get("agent") or "claude") != "claude" else "", t.get("model"), t.get("effort") and "思考 " + t["effort"]) if x) or "默认模型"
     return s + ("，云端执行" if t.get("exec") == "cloud" else "")
 
 
@@ -509,6 +515,7 @@ def run_env(t):
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel", "feishu"), t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
+    elif t.get("member") and t.get("scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）
     return env
 
 

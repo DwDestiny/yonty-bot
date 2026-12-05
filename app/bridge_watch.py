@@ -433,6 +433,12 @@ def task_tick():
     br.quota_check(now)
     try: br.plan_watch(now)
     except Exception: br.log.exception("plan watch failed")
+    if not paused:   # 4.0：成员线上的会话头趁热压缩（快到缓存过期、上下文大、手上没活）
+        try:
+            for tid in tasks.members.heads_due(tasks._me(), now):
+                tasks.update(tid, _touch=False, compacting=now)
+                br.threading.Thread(target=tasks.compact_task, args=(tid, True), daemon=True).start()
+        except Exception: br.log.exception("member compact check failed")
     for t in tasks.all_tasks():
         if t.get("compacting") and now - t["compacting"] < 1200: continue   # 正在压缩：压完再开工（超 20 分钟当它没了）
         try:

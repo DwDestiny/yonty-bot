@@ -1,6 +1,6 @@
 # Yonty Bot 文档索引
 
-> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 4.0.0 · 2026-12-05 · 维护：Yonty Bot contributors
 
 **English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Most pages are written in Chinese. The English entry point is the [English README](../README.en.md).
 
@@ -19,6 +19,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [usage.md](usage.md) | 日常怎么用：私聊、群聊、派活、看进度 |
+| [members.md](members.md) | 成员、线和触发器（4.0）：一直要做的事交给有名字的成员，权限、会话、token 怎么定 |
 | [tasks.md](tasks.md) | 长任务：流程、命令、编号、权限、额度、团队与资源 |
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
 | [workflow.md](workflow.md) | 项目经理的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |

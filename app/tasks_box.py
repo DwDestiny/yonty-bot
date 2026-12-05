@@ -247,9 +247,10 @@ def _sandbox(t):
     rf = tk.rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
     if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = tk.transcript_dir(wt); os.makedirs(own, exist_ok=True)
-    prior = [tk.transcript_dir(x["worktree"]) for x in tk.all_tasks()
-             if x["id"] != t["id"] and x.get("schedule") == t.get("schedule") and x.get("worktree")]
-    a += sum((["--ro-bind", p, p] for p in dict.fromkeys(prior) if os.path.isdir(p)), [])   # 同一个定时任务之前的运行：分叉、续接要读
+    same = lambda x: (t.get("schedule") and x.get("schedule") == t["schedule"]) or (t.get("member") and x.get("member") == t["member"]) \
+        or (t.get("schedule") and tk.sibling_key(x) == tk.sibling_key(t))
+    prior = [tk.transcript_dir(x["worktree"]) for x in tk.all_tasks() if x["id"] != t["id"] and x.get("worktree") and same(x)]
+    a += sum((["--ro-bind", p, p] for p in dict.fromkeys(prior) if os.path.isdir(p)), [])   # 同一个定时任务、同一个成员之前的运行：分叉、续接要读
     # 最后把盖在实例目录和 state 上的 tmpfs 变只读：放不进假的模块文件让钩子导入；箱里写状态直接报错，不会“写成了”其实没人看见
     return a + ["--bind", own, own, "--remount-ro", st, "--remount-ro", tk.ROOT]
 
@@ -597,7 +598,7 @@ def make_worktree(t):
     base, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
     if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
     elif err: raise RuntimeError("建工作树失败：" + err)
-    if t.get("schedule") or tk.agent_of(t).boxed:
+    if t.get("schedule") or t.get("scope") or tk.agent_of(t).boxed:   # 带范围的（定时运行、带权限的成员、别家 Agent）用独立 clone：沙箱里主仓库的 .git 是只读的
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = tk.git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
         r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)

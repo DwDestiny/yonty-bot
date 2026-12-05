@@ -407,6 +407,11 @@ def main():
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()
+    if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线（只加不改，做过就不再做）
+        try:
+            did = tasks.members.migrate(tasks._me())
+            if did: log.info("members migrated: %s", "；".join(did))
+        except Exception: log.exception("members migrate failed")
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     if WH.get("listen") and WH["sources"]:
