@@ -499,7 +499,7 @@ def _check_token(raw):
 
 
 def add(tk, req, ctx):
-    """建成员。ctx：{"by": 谁提的, "project": 项目经理那一轮的项目（主控是空）}。返回 (ok, 说明)。"""
+    """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
     if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
     if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
@@ -508,7 +508,7 @@ def add(tk, req, ctx):
     repo, err = tk.check_repo(req.get("repo") or "")
     if err: return False, f"仓库不对：{err}"
     proj = proj_of(tk, repo)
-    if ctx.get("project") and ctx["project"] != proj: return False, f"项目经理只建自己项目（{ctx['project']}）的成员"
+    if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, "Agent 只能是 claude、agy、pi、devin、zcode"
     if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}（config.json 的 tasks.agents.{ag}）"
@@ -811,7 +811,7 @@ def project_command(tk, req, ctx):
     if not ctx.get("write") or ctx.get("caller"): return False, "指定主负责人和项目的开关只在主人私聊这条链上做（主控那一轮）"
     proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
     if err: return False, err
-    if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只管自己项目（{ctx['project']}）"
+    if ctx.get("project") and proj != ctx["project"]: return False, f"只管自己项目（{ctx['project']}）"
     sw = {k: (req.get(a) or "").strip() for k, a in (("workflow", "workflow"), ("accept_agent", "accept-agent")) if a in req}
     if sw and not req.get("member"):   # 只改项目的开关
         if not lead_of(tk, proj, repo): return False, lead_gate(tk, repo or "", proj)
@@ -1152,7 +1152,7 @@ def sweep_temp(tk, now=None):
 
 # ---------- 命令 ----------
 def command(tk, op, req, ctx):
-    """member、line、trigger、project 四个命令（当场办）。ctx：{"by", "project"（项目经理那一轮的项目）, "write"（能不能改）, "creator"}。返回 (ok, 文字)。"""
+    """member、line、trigger、project 四个命令（当场办）。ctx：{"by", "project"（成员任务所在的项目，主控是空）, "write"（能不能改）, "creator"}。返回 (ok, 文字)。"""
     do = req.get("do") or "list"
     if op == "member":
         if do == "list": return True, listing(tk, ctx.get("project") or None)
@@ -1160,7 +1160,7 @@ def command(tk, op, req, ctx):
             m = get(tk, req.get("name"))
             return (True, show(tk, m)) if m else (False, f"没有叫 {req.get('name')} 的成员")
         if do == "templates": return True, "\n".join(f"- {k}：{v['about']}（角色 {v['role']}，会话{v['session']}）" for k, v in TEMPLATES.items())
-        if not ctx.get("write"): return False, "成员只由主人私聊这条链上的主控、项目经理，或带团队的成员（项目主负责人、名下有线的）建、改"
+        if not ctx.get("write"): return False, "成员只由主人私聊这条链上的主控，或带团队的成员（项目主负责人、名下有线的）建、改"
         if do == "add": return add(tk, req, ctx)
         if do == "set": return set_(tk, req, ctx)
         if do == "retire": return retire(tk, req.get("name") or "", ctx, req.get("why") or "")
@@ -1170,7 +1170,7 @@ def command(tk, op, req, ctx):
         if do == "list":
             ls = lines(tk, project=ctx.get("project") or None)
             return True, "\n".join(f"- {s['thing']}（{s['line'].get('project')} · {s['line'].get('kind')}线 · {'开着' if s['line'].get('open') else '收了'} · 负责 {s['line'].get('member') or '没人'}）" for s in ls) or "还没有线。"
-        if not ctx.get("write"): return False, "线只由主人私聊这条链上的主控、项目经理，或带团队的成员开、收"
+        if not ctx.get("write"): return False, "线只由主人私聊这条链上的主控，或带团队的成员开、收"
         caller = (ctx.get("caller") or "").strip()
         cm = get(tk, caller) if caller else None
         if caller and not can_lead(tk, cm): return False, f"{caller} 不是项目主负责人，名下也没有线，不能开线、收线"
@@ -1184,7 +1184,7 @@ def command(tk, op, req, ctx):
         rp, err = tk.check_repo(repo)
         if err: return False, f"仓库不对：{err}"
         proj = proj_of(tk, rp)
-        if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只开自己项目（{ctx['project']}）的线"
+        if ctx.get("project") and proj != ctx["project"]: return False, f"只能开自己项目（{ctx['project']}）的线"
         if caller and m and not in_scope(tk, caller, m["name"], self_ok=True): return False, f"{m['name']} 不是你的下级：线只能交给你自己或你的下级"
         if do == "open":
             kind = req.get("kind") or "常驻"
@@ -1221,7 +1221,7 @@ def command(tk, op, req, ctx):
             out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{w['status']}）" for w in tk._mod("webhook").watches(tk.ROOT)
                     if w.get("member") and (not ctx.get("project") or w.get("project") == ctx["project"])]
             return True, "\n".join(out) or "成员身上还没挂触发器。"
-        if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控、项目经理，或带团队的成员挂"
+        if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控，或带团队的成员挂"
         caller = (ctx.get("caller") or "").strip()
         if caller and not can_lead(tk, get(tk, caller)): return False, f"{caller} 不是项目主负责人，名下也没有线，不能挂、停触发器"
         if do == "add": return trigger_add(tk, req, ctx, ctx.get("creator") or {})
