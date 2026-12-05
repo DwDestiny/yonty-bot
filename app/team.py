@@ -520,12 +520,12 @@ def opened_on(tk, y, pool):
     return [t for t in pool if t["status"] in ("running", "waiting") and t.get("plan") and not t.get("hold") and t["id"] != y["id"]
             and t.get("project") == y.get("project") and any(d and d["id"] == y["id"] for _, d in dep_tasks(tk, t, pool))]
 
-def waits(tk, t, c):
-    """这个任务现在为什么先别开；空串就是可以开。"""
+def waits(tk, t, c, pool=None):
+    """这个任务现在为什么先别开；空串就是可以开。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
     if held(t.get("project")): return "项目停工"
     if t.get("hold"): return f"挂起：{t['hold']['why'][:80]}"
     if not t.get("plan"): return ""
-    pool = tk.all_tasks()
+    pool = tk.all_tasks() if pool is None else pool
     for x, y in dep_tasks(tk, t, pool):
         if not y: return f"等依赖“{x}”派出来"
         if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，项目经理还没收）" if y["status"] == "done" else "")

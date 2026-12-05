@@ -439,7 +439,8 @@ def task_tick():
                 tasks.update(tid, _touch=False, compacting=now)
                 br.threading.Thread(target=tasks.compact_task, args=(tid, True), daemon=True).start()
         except Exception: br.log.exception("member compact check failed")
-    for t in tasks.all_tasks():
+    pool = tasks.all_tasks()   # #119：下面判断排不排队、等不等依赖都用这一份，不再每个任务重读全部；真放行前再现读一次
+    for t in pool:
         if t.get("compacting") and now - t["compacting"] < 1200: continue   # 正在压缩：压完再开工（超 20 分钟当它没了）
         try:
             if (t["status"] in ("waiting", "failed") and t.get("exec") != "cloud" and not paused
@@ -453,8 +454,8 @@ def task_tick():
         if t["status"] == "approved" and paused and tasks.agent_of(t).name == "claude":
             if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
         elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
-        elif t["status"] == "approved" and not tasks.thing_busy(t):
-            why = team.waits(tasks._me(), t, br.TEAM) if br.STRICT else ""
+        elif t["status"] == "approved" and not tasks.thing_busy(t, pool):
+            why = team.waits(tasks._me(), t, br.TEAM, pool) if br.STRICT else ""
             if not why: cands.append(t)
             elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
             if why and t.get("plan") and not team.held(t.get("project")):
