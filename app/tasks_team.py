@@ -173,13 +173,13 @@ def resolve_thing(t):
     return (near[0], False) if len(near) == 1 else (name, True)
 
 
-def thing_busy(t):
+def thing_busy(t, pool=None):
     """同一件事同时只有一个负责人在写：已有任务在跑或停在提问（等回复后还要接着写），后来的排队。
     失败、中断、完成的不挡：失败的要人来定，不能让整件事一直卡着。等回复的最多挡 wait_block_min 分钟：
-    过了让排队的先跑，并给主控补一条提醒（每次进等回复只提醒一次）。"""
+    过了让排队的先跑，并给主控补一条提醒（每次进等回复只提醒一次）。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
     k, now, busy = tk.sibling_key(t), time.time(), False
-    for x in tk.all_tasks():
-        if x["id"] == t["id"] or tk.sibling_key(x) != k: continue
+    for x in tk.all_tasks() if pool is None else pool:
+        if x.get("status") not in ("running", "waiting") or x["id"] == t["id"] or tk.sibling_key(x) != k: continue   # 先按状态筛：算 sibling_key 要解析路径，做完的几百个不用算
         if x.get("status") == "running": busy = True
         elif x.get("status") == "waiting":
             since = x.get("waiting_since") or x.get("updated") or now

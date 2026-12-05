@@ -211,9 +211,12 @@ def ftask_result(t):
     return br.short(tasks.gate.SECRET_RE.sub(r"\1***", e[-1]), 600) if e else ""
 
 
-def ftask_unplanned(t):
+def ftask_unplanned(t, pool=None):
+    """方案里还有没派出去的活。pool 是这一轮已经读好的全部任务（#119：原来每条活重读一遍全部任务）。"""
     p = team.plan_of(t.get("project"), t["plan"]) if t.get("plan") else None
-    return bool(p) and not p.get("dropped") and any(not any(x.get("plan") == t["plan"] and x["title"] == i for x in tasks.all_tasks()) for i in p["items"])
+    if not p or p.get("dropped"): return False
+    have = {x["title"] for x in (tasks.all_tasks() if pool is None else pool) if x.get("plan") == t["plan"]}
+    return any(i not in have for i in p["items"])
 
 
 def ftask_text(t):
@@ -308,7 +311,9 @@ def board_tick():
 
 def ftask_tick():
     br.board_tick()
-    if br.FT: br.FT.tick(tasks.all_tasks(), lambda t: tasks.gate_text(t) or tasks.LABEL.get(t["status"], t["status"]), tasks.ref, br.ftask_result, br.ftask_unplanned,
+    if not br.FT: return
+    pool = tasks.all_tasks()
+    br.FT.tick(pool, lambda t: tasks.gate_text(t) or tasks.LABEL.get(t["status"], t["status"]), tasks.ref, br.ftask_result, lambda t: br.ftask_unplanned(t, pool),
                    br.owner_dm_task, br.ftask_text, lambda t: [e["text"] for e in tasks.events(t["id"]) if e["kind"] == "progress"], br.ftask_meta, br.ftask_plan, team.left_over)
 
 

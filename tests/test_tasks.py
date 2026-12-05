@@ -63,6 +63,46 @@ class TaskEdgeTest(unittest.TestCase):
         self.assertEqual(e.t.dl.progress_key(e.t._me(), e.task(schedule='proj#S1')), f"sched:proj#S1:{e.t.bjtime('%Y-%m-%d')}")
 
 
+class TaskLoadCacheTest(unittest.TestCase):
+    """#119：tasks.load 和 events 按文件状态缓存。别处写了要马上看得到，调用方改返回值不能带坏缓存。"""
+
+    def aged(self, p, s=10):
+        st = os.stat(p); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns - s * 10**9))
+
+    def test_external_writes_are_seen(self):
+        e = Inst(self); x = e.task(title='AAAA')
+        p = os.path.join(e.t.tdir(x['id']), 'task.json'); self.aged(p)
+        self.assertEqual(e.t.load(x['id'])['title'], 'AAAA')   # 旧文件：进缓存
+        mt = os.stat(p).st_mtime_ns
+        tmp = p + '.x'; Path(tmp).write_text(Path(p).read_text().replace('AAAA', 'BBBB')); os.utime(tmp, ns=(mt, mt)); os.replace(tmp, p)
+        self.assertEqual(e.t.load(x['id'])['title'], 'BBBB', '换了文件，修改时间和大小都一样也要看到')
+        with open(p, 'r+') as f: s = f.read().replace('BBBB', 'CCCC'); f.seek(0); f.write(s)
+        st = os.stat(p); self.assertEqual(e.t.load(x['id'])['title'], 'CCCC')
+        with open(p, 'r+') as f: s = f.read().replace('CCCC', 'DDDD'); f.seek(0); f.write(s)
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))   # 文件系统时间戳粗：同一时刻原地再写一次、大小不变，状态跟上次读时一模一样
+        self.assertEqual(e.t.load(x['id'])['title'], 'DDDD', '刚写过的文件不进缓存')
+
+    def test_caller_changes_do_not_leak(self):
+        e = Inst(self); x = e.task(title='AAAA')
+        self.aged(os.path.join(e.t.tdir(x['id']), 'task.json'))
+        e.t.load(x['id']); t = e.t.load(x['id']); t['status'] = 'done'; t['title'] = 'ZZZZ'   # 第二次读是缓存里的
+        self.assertEqual((e.t.load(x['id'])['status'], e.t.load(x['id'])['title']), (x['status'], 'AAAA'))
+        e.t.update(x['id'], _force=True, status='waiting')
+        self.assertEqual(e.t.load(x['id'])['status'], 'waiting')
+
+    def test_removed_task_and_new_events(self):
+        e = Inst(self); x = e.task()
+        e.t.event(x['id'], 'progress', 'p1'); self.aged(os.path.join(e.t.tdir(x['id']), 'events.jsonl'))
+        self.assertEqual([v['text'] for v in e.t.events(x['id'])], ['p1'])
+        e.t.events(x['id'])[0]['text'] = '改了'
+        self.assertEqual([v['text'] for v in e.t.events(x['id'])], ['p1'])
+        e.t.event(x['id'], 'progress', 'p2')
+        self.assertEqual([v['text'] for v in e.t.events(x['id'])], ['p1', 'p2'])
+        self.aged(os.path.join(e.t.tdir(x['id']), 'task.json')); e.t.load(x['id'])
+        shutil.rmtree(e.t.tdir(x['id']))
+        self.assertIsNone(e.t.load(x['id'])); self.assertEqual(e.t.events(x['id']), [])
+
+
 class TaskTest(unittest.TestCase):
     """长任务：派活、审批、补充指令、事件回报、后台运行（假 Claude）、git 护栏。不连 IM、不调真 Claude。"""
 

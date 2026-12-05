@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 4.0.1 · 2026-12-05 · MIT · 中文 | [English](README.en.md)
+> 4.0.2 · 2026-12-05 · MIT · 中文 | [English](README.en.md)
 
 **在飞书、企业微信群里给 Claude Code 派活。** 一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。
 

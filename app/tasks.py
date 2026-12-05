@@ -185,10 +185,28 @@ class _Lock:
 
 def tdir(tid): return os.path.join(STORE, str(tid))
 
+_LOADED = {}   # task.json 路径 -> ((inode, 修改时间, 大小), 解析好的任务)。#119：一轮巡检、一次飞书同步要把全部任务读好几遍，每遍都解析几 MB 的 JSON
+_LOAD_CHECK = os.environ.get("FCB_LOAD_CHECK") == "1"   # 测试用：缓存所有读过的，命中时核对缓存没被调用方原地改过
+
 def load(tid):
+    """读一个任务。文件没变就用上次解析好的，给一份浅拷贝：调用方改顶层字段不影响缓存；嵌套的字段一律经 update 整个换掉，不原地改。
+    只缓存修改时间已过去 2 秒以上的文件（跟 git 判断索引一样）：同一时刻里连写两次、大小又碰巧一样，也不会把旧内容当新的。"""
+    p = os.path.join(tdir(tid), "task.json")
+    try: st = os.stat(p)
+    except OSError: _LOADED.pop(p, None); return None
+    key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _LOADED.get(p)
+    if hit and hit[0] == key:
+        if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
+            with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
+            raise AssertionError(f"{p} 的缓存被调用方原地改了")
+        return dict(hit[1])
     try:
-        with open(os.path.join(tdir(tid), "task.json")) as f: return json.load(f)
+        with open(p) as f: t = json.load(f)
     except Exception: return None
+    if not isinstance(t, dict): return t
+    if _LOAD_CHECK or time.time() - st.st_mtime > 2: _LOADED[p] = (key, t, json.dumps(t, sort_keys=True) if _LOAD_CHECK else None)
+    else: _LOADED.pop(p, None)
+    return dict(t)
 
 # 任务状态机：允许的转换只在这里。所有改状态的地方都经过 update，不在表里的转换直接报错，不会悄悄写进去。
 TRANSITIONS = {
@@ -461,9 +479,22 @@ def _append(tid, name, obj):
         fsio.append(os.path.join(tdir(tid), name), json.dumps(obj, ensure_ascii=False) + "\n")
 
 def _read(tid, name):
+    """读 events.jsonl 这类一行一条的文件。跟 load 一样按文件状态缓存（#119：巡检每 5 秒把每个任务的回报读一遍），每条给浅拷贝。"""
+    p = os.path.join(tdir(tid), name)
+    try: st = os.stat(p)
+    except FileNotFoundError: _LOADED.pop(p, None); return []
+    key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _LOADED.get(p)
+    if hit and hit[0] == key:
+        if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
+            with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
+            raise AssertionError(f"{p} 的缓存被调用方原地改了")
+        return [dict(x) if isinstance(x, dict) else x for x in hit[1]]
     try:
-        with open(os.path.join(tdir(tid), name)) as f: return [json.loads(l) for l in f if l.strip()]
+        with open(p) as f: rows = [json.loads(l) for l in f if l.strip()]
     except FileNotFoundError: return []
+    if _LOAD_CHECK or time.time() - st.st_mtime > 2: _LOADED[p] = (key, rows, json.dumps(rows, sort_keys=True) if _LOAD_CHECK else None)
+    else: _LOADED.pop(p, None)
+    return [dict(x) if isinstance(x, dict) else x for x in rows]
 
 def cut(s, n, tail=False):
     """太长就截，截了在文字里写明（tail：留后面那段）。"""
