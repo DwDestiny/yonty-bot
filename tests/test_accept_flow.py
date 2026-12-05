@@ -97,7 +97,7 @@ def size(v):
 class Inst:
     """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli 都是假的。"""
 
-    def __init__(self, test, cfg_patch=None):
+    def __init__(self, test, cfg_patch=None, lead=True):
         self.test = test
         self.tmp = tempfile.TemporaryDirectory(); test.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
@@ -143,6 +143,17 @@ class Inst:
         self.old_style = False
         self.respond = lambda prompt, env, cmd: '收到'
         self.start()
+        if lead: self.seed_lead()   # 5.0：每个项目都要有主负责人，不然不开工；要测“没有”的传 lead=False
+
+    def seed_lead(self, repo=None, name='负责人'):
+        """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
+        tk, M = self.t._me(), self.t.members
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        ok, msg = M.command(tk, 'member', dict(do='add', name=name, repo=str(repo or self.repo), intro='测试用的项目负责人', objective='把活安排下去'), ctx)
+        assert ok, msg
+        ok, msg = M.command(tk, 'project', dict(do='set', project=str(repo or self.repo), member=name), ctx)
+        assert ok, msg
+        return name
 
     def restore(self):
         for k, v in self.saved.items():

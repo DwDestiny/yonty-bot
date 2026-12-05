@@ -460,6 +460,9 @@ def create(**fields):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
+    if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
+        try: fields["profile"] = members.profile(_me(), fields["member"])
+        except Exception: fields["profile"] = ""   # 档案渲染不出来不拦开工；_task_rules 没存的会现渲染
     if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
         mm = members; m = mm.get(_me(), fields["member"])
         if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)

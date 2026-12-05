@@ -24,7 +24,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
-NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 只有项目经理那一轮能交
 CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
 
@@ -92,7 +92,8 @@ OPS = {
                  "target": {"help": "合并目标分支（合并请求指向它），不写用仓库默认分支"},
                  "base": {"help": "开工基准分支：从它切出任务分支（比如另一个任务还没合并的分支），不写跟目标分支一样"}, "mem": {"help": "资源估计，比如 4G 编译"},
                  "budget": {"help": "检查点，美元数字，后面可跟估计的理由"},
-                 "line": {"help": "挂在哪条线（tasks.py line --do list 看）：交给这条线的负责成员，接着它的会话和档案干。一次就完的小活不写，挂在项目下"},
+                 "line": {"help": "挂在哪条线（tasks.py line --do list 看）：交给这条线的负责成员，接着它的会话和档案干。一次就完的小活不写，服务建临时成员"},
+                 "member": {"help": "交给这个成员（它的项目里的成员）：接着它的会话和档案干。不写 --line 也不写 --member 的小活，服务建一个临时成员，做完自动退场"},
                  "thing": {"help": "老写法（4.0 起改用 --line）：名字正好是一条线就交给那条线；不是线的照老规矩归事，回执提示改用 --line"},
                  "craft": {"help": "画面活写参照和要的效果，从 opus 起步"}, "now": {"flag": True, "help": "不等内存余量，立即放行（只守底线）"},
                  "cloud": {"flag": True, "help": "在云端执行"}, "accept": {"flag": True, "help": "独立验收：先由验收角色写测试，负责人不能改"},
@@ -148,25 +149,28 @@ OPS = {
     "member": {
         "who": ("chat",), "now": True,
         "args": {"do": {"choices": ("add", "set", "retire", "list", "show", "templates"), "required": True,
-                        "help": "add 建成员；set 改它的 Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉）；list 列出；show 看一个；templates 看模板"},
+                        "help": "add 建成员（要写 --intro 和 --objective）；set 改它的介绍、目标、设定、头衔、上级、Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉；主负责人先换人）；list 列出；show 看一个；templates 看模板"},
                  "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研", "协调"), "help": "模板，不写用 执行"},
                  "repo": {"help": "add：成员所在项目的仓库路径"}, "agent": {"choices": ("claude", "agy", "pi", "devin", "zcode"), "help": "Agent（harness），不写用 claude"},
                  "model": {"help": "模型"}, "effort": {"choices": EFFORTS, "help": "思考档"},
-                 "line": {"help": "add：顺手开一条线让它负责"}, "kind": {"choices": ("版本", "常驻"), "help": "线的类型，不写是 常驻"}, "goal": {"help": "线的目标，一句话"},
-                 "parent": {"help": "上级成员的名字（不写：主控建的上级是主控，项目经理建的是项目经理）"},
+                 "line": {"help": "add：顺手开一条线让它负责"}, "kind": {"choices": ("版本", "常驻"), "help": "线的类型，不写是 常驻"}, "goal": {"help": "线的目标，一句话（成员自己的行为目标是 --objective）"},
+                 "intro": {"help": "一句话介绍：它是谁、管什么（add 必填；旧参数 --about 同义）"},
+                 "objective": {"help": "行为目标，一句话：它要做成什么、什么算做好（add 必填）"},
+                 "persona": {"help": "设定：说话和做事的风格，可不写"}, "title": {"help": "头衔，显示用，可不写"},
+                 "parent": {"help": "上级：主人，或本项目在岗成员的名字。不写：项目有主负责人就是它，没有就是主人"},
                  "session": {"choices": ("接着", "新开"), "help": "接着：一直用同一段会话；新开：每次一个新会话"},
                  "read": {"help": "权限-读：项目外要读的路径，空格分开（超出项目的要主人批）"}, "tools": {"help": "权限-工具，空格分开，不写按模板"},
                  "mcp": {"help": "权限-MCP（要主人批）"}, "devices": {"help": "权限-设备（要主人批）"}, "actions": {"help": "权限-动作（要主人批）"},
                  "to": {"help": "触发器跑的结果默认发给谁，不写是 主控"},
                  "token": {"help": "token 设置，键=值 空格分开：warm_min max_ctx cold_ctx compact_window cache_ttl warm_compact"},
-                 "why": {"help": "要项目外权限的理由（主人看着这一句批）"}, "about": {"help": "一句话说明它负责什么"}},
-        "help": "成员：有名字的智能体，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。只在主人私聊这条链上由主控、项目经理改。",
+                 "why": {"help": "要项目外权限的理由（主人看着这一句批）"}, "about": {"help": "旧参数，同 --intro"}},
+        "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。只在主人私聊这条链上由主控、项目经理改。",
     },
     "line": {
         "who": ("chat",), "now": True,
-        "args": {"do": {"choices": ("open", "close", "list"), "required": True, "help": "open 开线；close 收线（负责的成员跟着退场）；list 列出"},
+        "args": {"do": {"choices": ("open", "close", "assign", "list"), "required": True, "help": "open 开线；close 收线（负责的成员跟着退场，主负责人不退）；assign 把线交给另一个成员；list 列出"},
                  "name": {"help": "线的名字"}, "kind": {"choices": ("版本", "常驻"), "help": "版本：有做完的一天；常驻：一直做。不写是 常驻"},
-                 "member": {"help": "负责的成员（一个成员只管一条线）"}, "repo": {"help": "仓库路径（写了 --member 可以不写）"},
+                 "member": {"help": "负责的成员（一个成员只管一条线，项目主负责人例外）"}, "repo": {"help": "仓库路径（写了 --member 可以不写）"},
                  "goal": {"help": "线的目标，一句话"}, "why": {"help": "收线的理由"}},
         "help": "线：一个负责人从头做到尾的一条工作。版本有结束的一天，常驻线没有。派活写 --line 交给这条线的成员。",
     },
@@ -180,6 +184,12 @@ OPS = {
                  "verify": {"help": "定时：验证命令"}, "probe": {"help": "定时：探针命令，输出没变就跳过"}, "probe-every": {"help": "探针多久跑一次"},
                  "ref": {"help": "stop：编号 短名#SN 或 短名#WN"}},
         "help": "触发器：定时任务、外部事件挂在成员身上。来了按成员的身份和权限跑一次，触发器自己不带权限；协调成员（项目经理）收到的投进它的会话。",
+    },
+    "project": {
+        "who": ("chat",), "now": True,
+        "args": {"do": {"choices": ("list", "set", "show"), "required": True, "help": "list 列出项目和它们的主负责人；show 看一个项目；set 指定主负责人"},
+                 "project": {"help": "项目短名；还没有任务的新仓库写路径"}, "member": {"help": "set：做主负责人的成员（在岗，是这个项目的）"}},
+        "help": "项目的主负责人：每个项目有一个，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set 只在主人私聊这条链上用。",
     },
     "docs": {
         "who": ("chat", "task"), "now": True, "args": {"topic": {"help": "主题或命令名；不写列出全部"}},

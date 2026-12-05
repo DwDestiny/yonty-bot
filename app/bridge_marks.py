@@ -175,7 +175,7 @@ def box_now(pid, op, req):
                         "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
-                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮里用（任务和定时运行不能建成员、开线、挂触发器）。" for x in ("member", "line", "trigger")}}.get(op, "认不出是哪一轮")}
+                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮里用（任务和定时运行不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -204,7 +204,7 @@ def box_now(pid, op, req):
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
-        if op in ("member", "line", "trigger"):   # 4.0：成员、线、触发器。主人私聊这条链（主控、它的项目经理）能改，别处只能看
+        if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链（主控、它的项目经理）能改，别处只能看
             proj = key.split(":")[1] if key.startswith("proj:") else ""
             base = key.split(":", 2)[2] if proj and key.count(":") >= 2 else key
             ch = "feishu" if br.FEISHU_ON else "wecom"

@@ -14,6 +14,7 @@ import hashlib, json, os, re, time
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
 SESSIONS = ("接着", "新开")
+GOAL_TODO = "（待补）"
 # 通用模板（参考各家 harness 内置的探查、执行这类子代理）：挂在现有角色上，给默认的档次、工具和会话方式
 TEMPLATES = {
     "探查": {"role": "排查", "model": "haiku", "effort": "low", "tools": ["Read", "Grep", "Glob"], "session": "新开",
@@ -49,6 +50,73 @@ def load(tk):
     except (OSError, ValueError): d = {}
     d.setdefault("members", {}); d.setdefault("approvals", []); d.setdefault("seq", 0)
     return d
+
+
+# ---------- 项目和主负责人（5.0）：state/projects.json  {项目短名: {"lead": 成员名, "repo": 路径, "workflow": 可选, "accept_agent": 可选}} ----------
+OLD_PARENTS = ("主控", "项目经理", "")   # 4.x 的上级写法：读到按项目主负责人算
+OWNER_PARENT = "主人"
+MAIN_FIELDS = (("intro", 200), ("goal", 300), ("persona", 500), ("title", 20))
+
+
+def _pp(tk): return os.path.join(tk.ROOT, "state", "projects.json")
+def _plock(tk): return tk._Lock(os.path.join(tk.ROOT, "state", ".projects.lock"))
+
+
+def pload(tk):
+    try:
+        with open(_pp(tk), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+
+
+def psave(tk, d):
+    os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
+    tk.fsio.write_json(_pp(tk), d, 1)
+
+
+def lead_of(tk, project="", repo=""):
+    """项目的主负责人（在岗的成员），没有返回 None。按短名找；找不到再按仓库路径对账（别名变了不丢）。"""
+    p = pload(tk)
+    e = p.get(project) if project else None
+    if not e and repo:
+        rr = _rp(repo)
+        e = next((v for v in p.values() if v.get("repo") and _rp(v["repo"]) == rr), None)
+    m = get(tk, (e or {}).get("lead"))
+    return m if m and m.get("status") == "active" else None
+
+
+def is_lead(tk, m):
+    return bool(m) and (lead_of(tk, m.get("project") or "", m.get("repo") or "") or {}).get("name") == m.get("name")
+
+
+def lead_gate(tk, repo):
+    """派活闸门：项目没有主负责人不开工，返回退回的话；有就是空串。"""
+    proj = tk.project_of(repo, tk.all_tasks())
+    if lead_of(tk, proj, repo): return ""
+    return (f"项目 {proj} 还没有主负责人，不开工：先让{getattr(tk, 'OWNER_NAME', '主人')}指定负责人"
+            f"（tasks.py project --do set --project {proj} --member 成员名；还没有成员先 member --do add）")
+
+
+def parent_of(tk, m):
+    """成员的上级：成员名或“主人”。写着旧值（主控、项目经理）或上级已退场的，按项目主负责人算；它自己就是主负责人时是“主人”。"""
+    p = (m.get("parent") or "").strip()
+    if p == OWNER_PARENT: return OWNER_PARENT
+    pm = get(tk, p) if p not in OLD_PARENTS else None
+    if pm and pm.get("status") == "active" and pm["name"] != m.get("name"): return pm["name"]
+    lead = lead_of(tk, m.get("project") or "", m.get("repo") or "")
+    return lead["name"] if lead and lead["name"] != m.get("name") else OWNER_PARENT
+
+
+def children(tk, name):
+    me = get(tk, name)
+    return [m["name"] for m in live(tk, (me or {}).get("project")) if m["name"] != name and parent_of(tk, m) == name]
+
+
+def all_projects(tk):
+    """项目全集：任务、成员、线、projects.json 里出现过的。"""
+    out = {t.get("project") for t in tk.all_tasks()} | {m.get("project") for m in load(tk)["members"].values()} | set(pload(tk))
+    out |= {(s.get("line") or {}).get("project") for s in lines(tk)}
+    return sorted(x for x in out if x)
 
 
 def save(tk, d):
@@ -163,6 +231,25 @@ def line_set_member(tk, repo, name, member):
         if s.get("line"): s["line"] = dict(s["line"], member=member); tk._sib_write(p, s)
 
 
+def assign_line(tk, repo, name, m):
+    """把一条开着的线交给成员。一个成员只管一条线，主负责人例外；原来的负责人（不是主负责人）不再管这条线。"""
+    s = line_get(tk, repo, name)
+    if not s: return False, f"没有“{name}”这条线"
+    if not s["line"].get("open"): return False, f"“{name}”这条线已经收了"
+    if m["repo"] != repo and _rp(m["repo"]) != _rp(repo): return False, f"{m['name']} 是 {m.get('project')} 的成员，不是这条线所在项目的"
+    lead = is_lead(tk, m)
+    if m.get("line") and m["line"] != name and not lead: return False, f"{m['name']} 已经负责“{m['line']}”，一个成员只管一条线（主负责人例外）"
+    old = get(tk, s["line"].get("member"))
+    line_set_member(tk, repo, name, m["name"])
+    with _lock(tk):
+        d = load(tk)
+        if old and old["name"] != m["name"] and d["members"][old["name"]].get("line") == name and not is_lead(tk, old): d["members"][old["name"]]["line"] = ""
+        if not (lead and d["members"][m["name"]].get("line")): d["members"][m["name"]]["line"] = name
+        save(tk, d)
+    tk.decide("线交给成员", line=name, member=m["name"], was=(old or {}).get("name", ""))
+    return True, f"线“{name}”交给 {m['name']} 了" + (f"（原来是 {old['name']}）" if old and old["name"] != m["name"] else "") + "。"
+
+
 def line_member(tk, repo, name):
     s = line_get(tk, repo, name)
     return get(tk, (s or {}).get("line", {}).get("member")) if s else None
@@ -244,7 +331,7 @@ def request(tk, m, want, why, by, notify=None):
     if _empty(extra): return "ok", "都在项目里，不用批"
     cur = approved(tk, m)
     if _covers(cur, extra): return "ok", "已获批的范围里"
-    par = get(tk, m.get("parent"))
+    par = get(tk, parent_of(tk, m))   # 旧值（主控、项目经理）按项目主负责人算；上级是主人的没有可下放的，走审批
     if par and par.get("status") == "active" and _covers(approved(tk, par), extra):
         with _lock(tk):
             d = load(tk); x = d["members"][m["name"]]
@@ -260,7 +347,7 @@ def request(tk, m, want, why, by, notify=None):
         d["approvals"] = [x for x in d["approvals"] if x["status"] == "pending"] + [x for x in d["approvals"] if x["status"] != "pending"][-200:]
         save(tk, d)
     ag = m.get("agent") or "claude"
-    lines = [f"成员：{m['name']}（{m.get('project')} · {m.get('template') or '无模板'} · 上级 {m.get('parent') or '主控'}）",
+    lines = [f"成员：{m['name']}（{m.get('project')} · {m.get('template') or '无模板'} · 上级 {parent_of(tk, m)}）",
              f"Agent：{tk.agents.AGENTS.get(ag).label if ag in tk.agents.AGENTS else ag}" + (f"。它读到的内容会发给 {VENDOR[ag]}" if ag in VENDOR else ""),
              "要的项目外权限："] + [f"- {k}：{'、'.join(v)}" for k, v in (("读", extra["read"]), ("MCP", extra["mcp"]), ("设备", extra["devices"]), ("动作", extra["actions"])) if v] \
         + [f"为什么：{why or '没写'}", f"提的人：{by}"]
@@ -333,13 +420,18 @@ def add(tk, req, ctx):
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     try: token = _check_token(req.get("token"))
     except ValueError as e: return False, str(e)
-    par = (req.get("parent") or "").strip()
-    if par and not get(tk, par): return False, f"没有叫 {par} 的上级成员"
+    intro, goal = (req.get("intro") or req.get("about") or "").strip(), (req.get("objective") or "").strip()
+    if not intro: return False, "缺 --intro：一句话介绍它是谁、管什么（旧参数 --about 同义）"
+    if not goal: return False, "缺 --objective：它的行为目标，一句话（线的目标是另一个参数 --goal）"
+    par, err = _check_parent(tk, (req.get("parent") or "").strip(), proj, "")
+    if err: return False, err
     perms = _perms_of(req, tpl)
     t = TEMPLATES[tpl]
     m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, "model": (req.get("model") or t["model"] or "").lower(),
-         "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par or ("项目经理" if ctx.get("project") else "主控"),
-         "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""), "about": (req.get("about") or "")[:200]}
+         "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par,
+         "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
+         "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
+         "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
     with _lock(tk):
         d = load(tk)
@@ -356,6 +448,23 @@ def add(tk, req, ctx):
     return True, msg
 
 
+def _check_parent(tk, par, proj, me):
+    """上级只能是“主人”或本项目在岗的成员名；不写：项目有主负责人就是它，没有就是主人。返回 (值, 错误)。me：改的是谁（不能挂在自己或自己的下级下面）。"""
+    lead = lead_of(tk, proj)
+    if not par: return (lead["name"] if lead and lead["name"] != me else OWNER_PARENT), ""
+    if par == OWNER_PARENT:
+        if lead and lead["name"] != me: return "", f"项目 {proj} 已经有主负责人 {lead['name']}，上级写成员名；只有主负责人的上级是主人（换主负责人用 project --do set）"
+        return par, ""
+    pm = get(tk, par)
+    if not pm or pm.get("status") != "active": return "", f"没有在岗的上级成员 {par}（上级写“主人”或成员名）"
+    if pm.get("project") != proj: return "", f"上级 {par} 是 {pm.get('project')} 的成员，不是 {proj} 的"
+    seen, x = set(), pm
+    while me and x and x["name"] not in seen:   # 不成环
+        if x["name"] == me: return "", f"{par} 是 {me} 自己或它的下级，不能做它的上级"
+        seen.add(x["name"]); x = get(tk, parent_of(tk, x)) if parent_of(tk, x) != OWNER_PARENT else None
+    return par, ""
+
+
 def _perms_of(req, tpl):
     """命令里写了任何权限字段，成员就带范围跑（沙箱和钩子按它守）；都没写就是“默认”：照原来的任务那样跑。"""
     keys = ("read", "tools", "mcp", "devices", "actions", "to")
@@ -366,13 +475,16 @@ def _perms_of(req, tpl):
 
 def bind_line(tk, m, line, kind, goal=""):
     if kind not in KINDS: return False, "线的类型只能是 版本 或 常驻"
-    if m.get("line") and m["line"] != line: return False, f"{m['name']} 已经负责“{m['line']}”，一个成员只管一条线"
+    lead = is_lead(tk, m)   # 主负责人管整个项目，可以开多条线；别的成员一个只管一条
+    if m.get("line") and m["line"] != line and not lead: return False, f"{m['name']} 已经负责“{m['line']}”，一个成员只管一条线（主负责人例外）"
     s = line_get(tk, m["repo"], line)
     if s and s["line"].get("member") and s["line"]["member"] != m["name"] and (get(tk, s["line"]["member"]) or {}).get("status") == "active":
         return False, f"“{line}”已经由 {s['line']['member']} 负责"
     line_open(tk, m["repo"], line, kind, m["name"], goal, m.get("by", ""))
     with _lock(tk):
-        d = load(tk); d["members"][m["name"]]["line"] = line; save(tk, d)
+        d = load(tk)
+        if not (lead and d["members"][m["name"]].get("line")): d["members"][m["name"]]["line"] = line   # 主负责人的第一条线记作主线，后面的不覆盖
+        save(tk, d)
     return True, f"负责{kind}线“{line}”。"
 
 
@@ -401,7 +513,14 @@ def set_(tk, req, ctx):
         old = m.get("perms") or {}
         perms = {k: (perms[k] if req.get(k) else old.get(k, perms[k])) for k in perms}
         ch["perms"] = perms
-    if req.get("about"): ch["about"] = req["about"][:200]
+    for k, key, lim in (("intro", "intro", 200), ("about", "intro", 200), ("objective", "goal", 300), ("persona", "persona", 500), ("title", "title", 20)):
+        if req.get(k) and (k != "about" or not req.get("intro")): ch[key] = req[k].strip()[:lim]
+    if "intro" in ch: ch["about"] = ch["intro"]
+    if req.get("parent"):
+        par, err = _check_parent(tk, req["parent"].strip(), m.get("project"), name)
+        if err: return False, err
+        if is_lead(tk, m) and par != OWNER_PARENT: return False, f"{name} 是主负责人，上级只能是{OWNER_PARENT}（换负责人用 project --do set）"
+        ch["parent"] = par
     if not ch: return False, "没写要改什么"
     with _lock(tk):
         d = load(tk); d["members"][name].update(ch); d["members"][name]["updated"] = time.time(); save(tk, d)
@@ -418,6 +537,7 @@ def retire(tk, name, ctx, why=""):
     m = get(tk, name)
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{name} 不是 {ctx['project']} 的成员"
+    if is_lead(tk, m): return False, f"{name} 是项目 {m.get('project')} 的主负责人，先用 tasks.py project --do set 换一个主负责人再退场"
     busy = [x for x in tk.all_tasks() if x["status"] in tk.ACTIVE + ("pending",)
             and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
     if busy: return False, f"{name} 还有没收的任务：{'、'.join(tk.ref(x) for x in busy)}。先收掉再退场"
@@ -439,17 +559,110 @@ def show(tk, m):
     perms = "默认（照普通任务跑）" if m.get("perms") is None else "；".join(f"{k} {'、'.join(v) if isinstance(v, list) else v}" for k, v in effective(tk, m).items() if v)
     trig = [f"{x['ref']} {x['when']}" for x in _sched(tk) if x.get("member") == m["name"] and x["status"] in ("active", "paused", "proposed")] + \
            [f"{w['ref']} {w['source']}" for w in tk._mod("webhook").watches(tk.ROOT) if w.get("member") == m["name"] and w["status"] == "active"]
-    return (f"{m['name']}（{m.get('status') == 'active' and '在岗' or '退场'}）：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 上级 {m.get('parent')}\n"
-            f"线：{m.get('line') or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
+    kids = children(tk, m["name"])
+    return (f"{m['name']}{'「' + m['title'] + '」' if m.get('title') else ''}（{m.get('status') == 'active' and '在岗' or '退场'}）：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 上级 {parent_of(tk, m)}"
+            + ("（项目主负责人）" if is_lead(tk, m) else "") + "\n"
+            f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n"
+            f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{'、'.join(kids) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
             f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
-            f"触发器：{'、'.join(trig) or '无'}" + (f"\n说明：{m['about']}" if m.get("about") else ""))
+            f"触发器：{'、'.join(trig) or '无'}")
 
 
 def listing(tk, project=None):
     ms = sorted(live(tk, project), key=lambda m: (m.get("project") or "", m["name"]))
     if not ms: return "还没有成员。" + (f"用 tasks.py member --do add 建" if True else "")
-    return "\n".join(f"- {m['name']}：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 线 {m.get('line') or '无'} · 会话{m.get('session')}"
-                     + (" · 带权限" if scoped(m) else "") for m in ms)
+    return "\n".join(f"- {m['name']}{'「' + m['title'] + '」' if m.get('title') else ''}：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 线 {'、'.join(owned_lines(tk, m)) or '无'} · 会话{m.get('session')}"
+                     + (" · 主负责人" if is_lead(tk, m) else "") + (" · 带权限" if scoped(m) else "") + (" · 目标待补" if todo_goal(m) else "") for m in ms)
+
+
+def todo_goal(m): return not (m.get("goal") or "").strip() or m["goal"].strip() == GOAL_TODO
+
+
+def owned_lines(tk, m):
+    """成员名下的线：线档案里 member 是它的（主负责人可以有多条）；4.x 没记到档案里的，用成员自己的 line。"""
+    out = [s["thing"] for s in lines(tk, repo=m.get("repo"), open_only=True) if (s.get("line") or {}).get("member") == m["name"]]
+    return out or ([m["line"]] if m.get("line") else [])
+
+
+# ---------- 成员档案（进它自己的系统提示，约 1KB，任务建立时存一份在 t["profile"]） ----------
+def profile(tk, who):
+    """成员档案渲染成一段：名字、头衔、介绍、设定、目标、管什么、上级、下级。不写 Agent 和模型（服务的话，不是成员的设定）。who：成员名或成员记录。"""
+    m = who if isinstance(who, dict) else get(tk, who)
+    if not m: return ""
+    owner = getattr(tk, "OWNER_NAME", "") or "主人"
+    par = parent_of(tk, m)
+    kids = children(tk, m["name"])
+    ls = owned_lines(tk, m)
+    clip = lambda s, n: (s or "").strip()[:n]
+    rows = [f"## 你是谁", f"名字：{m['name']}" + (f"（{clip(m.get('title'), 20)}）" if m.get("title") else ""),
+            f"介绍：{clip(m.get('intro') or m.get('about'), 200) or '（没写）'}"]
+    if m.get("persona"): rows.append(f"设定：{clip(m['persona'], 400)}")
+    rows.append(f"行为目标：{clip(m.get('goal'), 300) or GOAL_TODO}")
+    own = (f"项目 {m.get('project')} 的主负责人，管整个项目：开线、定谁来做、把线交给下级" if is_lead(tk, m) else f"项目 {m.get('project')}") + (f"；线：{'、'.join(ls[:6])}" if ls else "")
+    rows.append(f"管什么：{own}")
+    rows.append(f"上级：{owner}（主人）" if par == OWNER_PARENT else f"上级：{par}")
+    if kids: rows.append(f"下级：{'、'.join(kids[:10])}")
+    if m.get("inherited"): rows.append(f"接手时留下的看板和交接：\n{clip(m['inherited'], 400)}")
+    return "\n".join(rows)
+
+
+# ---------- 项目（5.0） ----------
+def _proj_of_req(tk, v):
+    """--project 写短名或仓库路径，返回 (短名, 仓库路径或空, 错误)。"""
+    v = (v or "").strip()
+    if not v: return "", "", "要写 --project 项目短名（新仓库写路径）"
+    if "/" in v or v.startswith("~"):
+        repo, err = tk.check_repo(v)
+        if err: return "", "", f"仓库不对：{err}"
+        return tk.project_of(repo, tk.all_tasks()), repo, ""
+    if v not in all_projects(tk): return "", "", f"没有项目 {v}，有：{'、'.join(all_projects(tk)) or '没有'}；新仓库写路径"
+    return v, (pload(tk).get(v) or {}).get("repo") or next((m["repo"] for m in load(tk)["members"].values() if m.get("project") == v), ""), ""
+
+
+def set_lead(tk, proj, repo, m, by=""):
+    """指定项目主负责人：它的上级是主人；项目里原来挂在旧负责人（或写着旧值、主人）下的在岗成员都转到它下面。返回说明。"""
+    with _lock(tk):
+        d = load(tk)
+        old = (pload(tk).get(proj) or {}).get("lead", "")
+        moved = []
+        for x in d["members"].values():
+            if x.get("project") != proj or x["name"] == m["name"] or x.get("status") != "active": continue
+            p = (x.get("parent") or "").strip()
+            if p in (old, OWNER_PARENT) or p in OLD_PARENTS or not (d["members"].get(p) or {}).get("status") == "active":
+                x["parent"] = m["name"]; moved.append(x["name"])
+        d["members"][m["name"]]["parent"] = OWNER_PARENT
+        save(tk, d)
+    with _plock(tk):
+        p = pload(tk); p[proj] = dict(p.get(proj) or {}, lead=m["name"], repo=m["repo"], by=by, at=time.time()); psave(tk, p)
+    tk.decide("指定主负责人", project=proj, member=m["name"], was=old, by=by)
+    return f"项目 {proj} 的主负责人是 {m['name']} 了" + (f"（原来是 {old}）" if old and old != m["name"] else "") + (f"；{'、'.join(moved)} 转到它下面" if moved else "") + "。"
+
+
+def project_text(tk, proj):
+    e, lead = pload(tk).get(proj) or {}, lead_of(tk, proj)
+    ms = [m for m in live(tk, proj)]
+    if not lead: return f"{proj}：没有主负责人（成员 {len(ms)} 个）。先指定：tasks.py project --do set --project {proj} --member 成员名"
+    return f"{proj}：主负责人 {lead['name']}" + (f"「{lead['title']}」" if lead.get("title") else "") + f"；成员 {len(ms)} 个；仓库 {e.get('repo') or lead.get('repo')}" \
+        + (f"；工作流 {e['workflow']}" if e.get("workflow") else "")
+
+
+def project_command(tk, req, ctx):
+    do = req.get("do") or "list"
+    if do == "list": return True, "\n".join(f"- {project_text(tk, p)}" for p in all_projects(tk) if not ctx.get("project") or p == ctx["project"]) or "还没有项目。"
+    if do == "show":
+        proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
+        if err: return False, err
+        ms = sorted(live(tk, proj), key=lambda m: (not is_lead(tk, m), m["name"]))
+        return True, project_text(tk, proj) + "".join(f"\n  - {m['name']}（上级 {parent_of(tk, m)}）：{m.get('intro') or m.get('about') or ''}" for m in ms)
+    if do != "set": return False, "--do 只能是 set、list、show"
+    if not ctx.get("write"): return False, "指定主负责人只在主人私聊这条链上做（主控、项目经理那一轮）"
+    proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
+    if err: return False, err
+    if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只管自己项目（{ctx['project']}）"
+    m = get(tk, req.get("member"))
+    if not m or m.get("status") != "active": return False, f"没有在岗的成员 {req.get('member')}：先 member --do add 建一个"
+    if m.get("project") != proj and not (repo and _rp(m["repo"]) == _rp(repo)): return False, f"{m['name']} 是 {m.get('project')} 的成员，不是 {proj} 的"
+    return True, set_lead(tk, m.get("project") or proj, repo or m["repo"], m, ctx.get("by", ""))
 
 
 # ---------- 触发器 ----------
@@ -670,17 +883,22 @@ def command(tk, op, req, ctx):
             if kind not in KINDS: return False, "线的类型只能是 版本 或 常驻"
             line_open(tk, rp, name, kind, "", req.get("goal") or "", ctx.get("by", ""))
             return True, f"开了{kind}线“{name}”，还没有负责的成员：用 member --do add --line {name} 建一个，或派活时服务按任务起。"
+        if do == "assign":
+            if not name or not m: return False, "assign 要写 --name 线名 和 --member 成员"
+            return assign_line(tk, rp, name, m)
         if do == "close":
             s = line_close(tk, rp, name, req.get("why") or "")
             if not s: return False, f"没有“{name}”这条线"
             mm = get(tk, s["line"].get("member"))
             note = ""
-            if mm and mm.get("status") == "active" and mm.get("template") != "协调":
+            if mm and is_lead(tk, mm): note = f"{mm['name']} 是项目主负责人，不退场。"
+            elif mm and mm.get("status") == "active" and mm.get("template") != "协调" and not [x for x in owned_lines(tk, mm) if x != name]:
                 ok, note = retire(tk, mm["name"], {}, f"线“{name}”收了")
                 note = "" if ok else f"（{mm['name']} 没退场：{note}）"
                 if ok: note = f"{mm['name']} 跟着退场。"
             return True, f"线“{name}”收了。" + note
-        return False, "--do 只能是 open、close、list"
+        return False, "--do 只能是 open、close、assign、list"
+    if op == "project": return project_command(tk, req, ctx)
     if op == "trigger":
         if do == "list":
             out = [f"- {x['ref']} 定时 {x['when']} → {x['member']}（{x.get('session') or '新开'}，{x['status']}）" for x in _sched(tk) if x.get("member")

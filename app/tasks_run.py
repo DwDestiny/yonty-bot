@@ -192,7 +192,7 @@ def directive_of(r):
             "effort": r.get("effort") if r.get("effort") in tk.EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": tk.norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in tk.roles() else "",
-            "budget": budget, "thing": tk.thing_name(r.get("thing") or ""), "line": (r.get("line") or "").strip()[:40], "accept": bool(r.get("accept")), "craft": tk.craft_of(r.get("craft") or ""),
+            "budget": budget, "thing": tk.thing_name(r.get("thing") or ""), "line": (r.get("line") or "").strip()[:40], "member": (r.get("member") or "").strip()[:20], "accept": bool(r.get("accept")), "craft": tk.craft_of(r.get("craft") or ""),
             "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}
 
 

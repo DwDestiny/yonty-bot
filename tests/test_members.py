@@ -47,6 +47,7 @@ class Base(unittest.TestCase):
         return self.M.command(self.me, op, req, ctx or self.ctx)
 
     def add(self, name='Max', **kw):
+        kw.setdefault('intro', '测试成员'); kw.setdefault('objective', '把活做好')
         ok, msg = self.cmd('member', do='add', name=name, repo=self.repo, **kw)
         self.assertTrue(ok, msg)
         return self.M.get(self.me, name)
@@ -58,24 +59,24 @@ class MemberTest(Base):
         self.assertEqual((m['template'], m['role'], m['line'], m['session'], m['project']), ('调研', '产品', 'X运营', '接着', 'proj'))
         self.assertIn('Max', self.cmd('member', do='list')[1])
         self.assertIn('常驻线', self.cmd('line', do='list')[1])
-        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo)
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y')
         self.assertFalse(ok); self.assertIn('已经有叫 Max', msg)
-        self.assertFalse(self.cmd('member', do='add', name='有 空格', repo=self.repo)[0])
-        self.assertFalse(self.cmd('member', do='add', name='Z', repo=self.repo, template='乱写')[0])
-        self.assertFalse(self.cmd('member', do='add', name='Z', repo=self.repo, agent='zcode')[0])   # 实例没配 zcode
+        self.assertFalse(self.cmd('member', do='add', name='有 空格', repo=self.repo, intro='x', objective='y')[0])
+        self.assertFalse(self.cmd('member', do='add', name='Z', repo=self.repo, template='乱写', intro='x', objective='y')[0])
+        self.assertFalse(self.cmd('member', do='add', name='Z', repo=self.repo, agent='zcode', intro='x', objective='y')[0])   # 实例没配 zcode
         self.assertIn('X运营', self.cmd('member', do='show', name='Max')[1])
         ok, msg = self.cmd('member', do='retire', name='Max', why='不要了')
         self.assertTrue(ok, msg)
         self.assertEqual(self.M.get(self.me, 'Max')['status'], 'retired')
-        self.assertFalse(self.cmd('member', do='add', name='Max', repo=self.repo)[0])   # 退场的也占着名字
+        self.assertFalse(self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y')[0])   # 退场的也占着名字
 
     def test_only_owner_chain_writes_and_pm_only_own_project(self):
         ro = dict(self.ctx, write=False)
-        ok, msg = self.cmd('member', ro, do='add', name='Max', repo=self.repo)
+        ok, msg = self.cmd('member', ro, do='add', name='Max', repo=self.repo, intro='x', objective='y')
         self.assertFalse(ok); self.assertIn('主人私聊', msg)
         self.assertTrue(self.cmd('member', ro, do='list')[0])   # 看可以
         pm = dict(self.ctx, project='别的项目', by='别的项目 的项目经理')
-        self.assertIn('只建自己项目', self.cmd('member', pm, do='add', name='Max', repo=self.repo)[1])
+        self.assertIn('只建自己项目', self.cmd('member', pm, do='add', name='Max', repo=self.repo, intro='x', objective='y')[1])
 
     def test_retire_refuses_while_busy(self):
         self.add('Max', line='L1')
@@ -160,7 +161,7 @@ class PermTest(Base):
         self.assertEqual(len(self.notes), n + 1)   # 超出上级的：再批
 
     def test_never_give_instance_dir(self):
-        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, read=str(self.e.inst))
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, read=str(self.e.inst), intro='x', objective='y')
         self.assertTrue(ok)
         self.assertIn('机器人自己的目录', msg)
         self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'], [])
@@ -419,7 +420,7 @@ class AuthorityTest(OC.Harness):
     """写操作的边界按真入口验：命令在一轮里经身份套接字交给服务，ctx 由服务按这一轮是谁的会话来定。"""
 
     def add(self, name, extra=()):
-        return [(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), *extra], '')]
+        return [(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测试成员', '--objective', '把活做好', *extra], '')]
 
     def test_owner_dm_controller_writes(self):
         self.turns([('建了', self.add('Max'))])
@@ -442,7 +443,7 @@ class AuthorityTest(OC.Harness):
         self.turns([OC_HANDOFF], [('建了', self.add('Pmx'))])
         self.say('交给 proj')
         r = self.receipts()[-1]
-        self.assertTrue(r['ok'], r); m = self.t.members.get(self.t._me(), 'Pmx'); self.assertEqual((m['parent'], m['project']), ('项目经理', 'proj'))
+        self.assertTrue(r['ok'], r); m = self.t.members.get(self.t._me(), 'Pmx'); self.assertEqual((m['parent'], m['project']), ('负责人', 'proj'))   # 5.0：没写上级就是项目的主负责人，不再写“项目经理”
 
     def test_task_and_scheduled_run_cannot_write(self):
         r = self.run_cmd(['member', '--do', 'add', '--name', 'Self', '--repo', str(self.e.repo), '--read', '/etc'])
@@ -462,7 +463,7 @@ class AuthorityTest(OC.Harness):
     def test_approve_only_owner(self):
         M, me = self.t.members, self.t._me()
         os.makedirs(self.e.work / 'shared')
-        ok, msg = M.command(me, 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo), 'read': str(self.e.work / 'shared')},
+        ok, msg = M.command(me, 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo), 'read': str(self.e.work / 'shared'), 'intro': 'x', 'objective': 'y'},
                             {'by': '主控', 'project': '', 'write': True, 'notify': lambda t: None})
         self.assertTrue(ok, msg)
         out = self.b.task_command(self.e.ev('/approve m1', sender=A.MATE, chat='oc_g', chat_type='group'))
