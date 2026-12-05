@@ -539,6 +539,7 @@ def add(tk, req, ctx):
 
 def _cap_perms(tk, cm, perms, tpl):
     """成员建、改下级时的工具上限：caller 带范围，下级也得带范围，工具不超过它的；没带范围的 caller 不设限。返回 (权限, 错误)。"""
+    if perms and (perms.get("to") or "主控") != "主控": return None, f"下级的结果只发给上级，不能直接发给 {perms['to']}（不写 --to，按默认往上交）"
     cap = tools_cap(tk, cm)
     if cap is None: return perms, ""
     if perms is None:
@@ -830,6 +831,8 @@ def trigger_add(tk, req, ctx, creator):
         while x and parent_of(tk, x) != OWNER_PARENT and parent_of(tk, x) not in ups: ups.append(parent_of(tk, x)); x = get(tk, ups[-1])
         if want and want not in ups + ([OWNER_PARENT] if parent_of(tk, get(tk, caller)) == OWNER_PARENT else []):
             return False, f"成员挂的触发器，结果只能发给你自己或你的上级（{'、'.join(ups[1:] + ([OWNER_PARENT] if parent_of(tk, get(tk, caller)) == OWNER_PARENT else [])) or '没有'}），不能发给 {want}"
+        dest = want or (effective(tk, m).get("to") or "主控")
+        if dest == OWNER_PARENT and parent_of(tk, m) != OWNER_PARENT: return False, f"{m['name']} 是下级，结果不能直接发给{OWNER_PARENT}：下级的汇报只到它的上级（--to 写你自己或你的上级）"
         to_member = want if want in ups else ""
         req = dict(req, to=want if want == OWNER_PARENT else "")   # 投递目标认不了成员名：先走成员自己的 to，目标成员记在记录里等回程接
     sess = req.get("session") or ("接着" if m.get("session") == "接着" else "新开")

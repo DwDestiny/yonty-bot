@@ -357,6 +357,21 @@ class Trigger(Base):
         rec = self.go('trigger', '--do', 'stop', '--ref', sc['ref'])   # 甲是名下有线的成员，这条挂在它自己身上
         self.assertTrue(rec['ok'], rec)
 
+    def test_subordinate_results_never_go_straight_to_owner(self):
+        """下级的汇报只到上级：成员建下级、改下级时不能写 --to 主人，给下级挂的触发器也不能直接发给主人；主负责人自己的可以。"""
+        rec = self.sub('甲', '--line', 'A', '--to', '主人', ok=False)
+        self.assertFalse(rec['ok']); self.assertIn('只发给上级', rec['error']); self.assertIsNone(self.mem('甲'))
+        self.sub('甲', '--line', 'A')
+        rec = self.go('member', '--do', 'set', '--name', '甲', '--to', '主人')
+        self.assertFalse(rec['ok']); self.assertIn('只发给上级', rec['error'])
+        rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', '--to', '主人', text='x')
+        self.assertFalse(rec['ok']); self.assertIn('下级', rec['error'])
+        d = self.M.load(self.me); d['members']['甲']['perms'] = dict(d['members']['甲']['perms'] or {'tools': ['Read']}, to='主人'); self.M.save(self.me, d)   # 老数据：下级的 to 已经是主人
+        rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', text='x')
+        self.assertFalse(rec['ok']); self.assertIn('下级', rec['error'])
+        rec = self.go('trigger', '--do', 'add', '--member', LEAD, '--when', '每 30 分钟', '--to', '主人', text='x')   # 对照：主负责人自己的结果可以发给主人
+        self.assertTrue(rec['ok'], rec)
+
     def test_cannot_stop_trigger_outside_own_team(self):
         self.sub('甲', '--line', 'A'); self.sub('乙', '--line', 'B')
         self.go('trigger', '--do', 'add', '--member', '乙', '--when', '每 30 分钟', text='x')
