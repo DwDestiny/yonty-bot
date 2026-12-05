@@ -738,7 +738,8 @@ def migrate(tk):
         if sc.get("member") or sc.get("status") not in ("active", "paused"): continue
         name = re.sub(r"[#\s]", "-", sc["ref"])[:20]
         if name in d["members"]: continue
-        try: sp = json.load(open(os.path.join(tk._mod("scheduler").DIR, str(sc["id"]), "scope.json")))
+        try:
+            with open(os.path.join(tk._mod("scheduler").DIR, str(sc["id"]), "scope.json"), encoding="utf-8") as f: sp = json.load(f)
         except Exception: sp = {}
         d["members"][name] = {"name": name, "template": "执行", "role": sc.get("role") or "", "agent": "claude", "model": sc.get("model") or "",
                               "effort": sc.get("effort") or "", "repo": sc["repo"], "project": sc["project"], "line": f"定时-{sc['ref']}", "parent": "主控",
@@ -755,13 +756,14 @@ def migrate(tk):
         try: line_open(tk, m["repo"], m["line"], "常驻", name, "", "升级")
         except Exception: pass
     try:
-        team = json.load(open(os.path.join(tk.ROOT, "state", "team3.json")))
+        with open(os.path.join(tk.ROOT, "state", "team3.json"), encoding="utf-8") as f: team = json.load(f)
     except Exception: team = {}
     for proj, plans in (team.get("plans") or {}).items():
         for pname, p in plans.items():
             if "lead" not in p or p.get("dropped") or p.get("closed"): continue
-            t = next((x for x in tk.all_tasks() if x.get("project") == proj and x.get("plan") == pname and x.get("lead")), None)
-            if not t: continue
+            ts = [x for x in tk.all_tasks() if x.get("project") == proj and x.get("plan") == pname]
+            t = next((x for x in ts if x.get("lead")), None)
+            if not t or not any(x["status"] in tk.ACTIVE + ("pending",) for x in ts): continue   # 做完的方案不开线：线的清单只列还在干的
             if not line_get(tk, t["repo"], t.get("thing") or pname):
                 line_open(tk, t["repo"], t.get("thing") or pname, "版本", "", "", "升级"); did.append(f"版本线 {proj}/{t.get('thing') or pname}")
     if did: tk.decide("4.0 迁移", why="；".join(did)[:500])

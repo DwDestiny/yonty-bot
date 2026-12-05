@@ -333,6 +333,13 @@ class MigrateTest(Base):
         self.assertEqual(t['thing'], f"定时-{sc['ref']}")
         self.assertNotIn('member', sch.by_ref(sc['ref']))   # 原来的定时记录不改：回滚到旧版本照样读
 
+    def test_only_unfinished_lead_plans_get_lines(self):
+        a = self.e.task(plan='在做', lead=True, thing='在做', status='running')
+        b = self.e.task(plan='做完', lead=True, thing='做完', status='done'); self.t.update(b['id'], status='done')
+        (self.e.inst / 'state' / 'team3.json').write_text(json.dumps({'plans': {'proj': {'在做': {'lead': a['title']}, '做完': {'lead': b['title']}}}}))
+        did = self.M.migrate(self.me)
+        self.assertEqual([x for x in did if '版本线' in x], ['版本线 proj/在做'])
+
 
 class MemberSandboxTest(Base):
     """带权限的成员，聊天派的活也在服务的沙箱里、用独立 clone 跑：只读得到项目、工作树和获批的路径；同一个成员上一次的会话记录读得到（接着用）。"""
