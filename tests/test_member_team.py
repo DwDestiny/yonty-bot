@@ -277,6 +277,23 @@ class Dispatch(Base):
         self.assertIn('不认识这些字段', str(cm.exception))
         self.assertIn('更新了', self.t._outbox_do(t, {'op': 'board', 'text': '一句话', 'rid': 'q2'}))
 
+    def test_real_outbox_file_drives_member_commands(self):
+        """带范围的成员任务在沙箱里写发件箱：服务读文件、认人、办事、写回执；坏行和同一请求号不影响别的。"""
+        d = self.t.tdir(self.cur)
+        row = {'op': 'dispatch', 'title': '箱里派的', 'repo': str(self.e.repo), 'verify': '无', 'text': '做\n已核实：无', 'rid': 'e' * 32}
+        rows = [{'op': 'member', 'do': 'add', 'name': '箱里建的', 'repo': str(self.e.repo), 'intro': '测试', 'objective': '做事', 'rid': 'f' * 32},
+                {'op': 'member', 'do': 'add', 'name': '越界的', 'zzz': 1, 'rid': 'a' * 32},
+                row, row, {'op': 'instruct', 'task': 'proj#99', 'text': '别人的', 'rid': 'b' * 32}]
+        with open(os.path.join(d, 'outbox.jsonl'), 'ab') as f: f.write(b''.join(json.dumps(r, ensure_ascii=False).encode() + b'\n' for r in rows))
+        self.t.outbox_drain(self.cur)
+        with open(os.path.join(d, 'outbox.ack.jsonl')) as f: acks = [json.loads(x) for x in f.read().split('\n') if x]
+        by = {a.get('rid'): a for a in acks}
+        self.assertTrue(by['f' * 32].get('ok'), acks); self.assertEqual(self.mem('箱里建的')['parent'], LEAD)
+        self.assertFalse(by['a' * 32]['ok']); self.assertIn('不认识这些字段', by['a' * 32]['msg']); self.assertIsNone(self.mem('越界的'))
+        self.assertTrue(by['e' * 32].get('ok')); self.assertEqual(len([x for x in self.t.all_tasks() if x['title'] == '箱里派的']), 1, '同一请求号只办一次')
+        self.assertEqual(self.made('箱里派的')['requester']['member'], LEAD)
+        self.assertFalse(by['b' * 32].get('ok'))
+
     def test_retry_with_same_command_makes_a_second_task_but_outbox_rid_dedupes(self):
         t = self.t.load(self.cur)
         a = self.t._outbox_do(t, {'op': 'dispatch', 'title': 'O1', 'repo': str(self.e.repo), 'verify': '无', 'text': '做\n已核实：无', 'rid': 'r1'})
