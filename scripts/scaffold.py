@@ -291,7 +291,8 @@ def merge_rules(base_commit):
     except Exception: return None, None
     with open(rules, encoding="utf-8") as f: mine = f.read().split("\n")
     out, left = list(mine), []
-    keys = {k for k in map(rule_key, mine) if k}
+    oldset = set(old)
+    keys = {k for k in map(rule_key, (l for l in mine if l not in oldset)) if k}   # 只看实例里模板旧版没有的行：模板自己的同名条目不算
     for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
         if op == "equal": continue
         was, now = old[a:b], new[c:d]

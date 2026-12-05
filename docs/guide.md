@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 4.0.0 · 2026-12-05 · 维护：Yonty Bot contributors
+> 4.0.1 · 2026-12-05 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -161,6 +161,7 @@
 
 ## 变更记录
 
+- 4.0.1（2026-12-05）按 CHANGELOG 4.0.1。`members._sched` 给每条定时记录补上它挂的成员：记录里没有 `member` 的，按成员的 `legacy_schedule` 认（迁移不改原记录），`trigger --do list`、`stop`、`stop_triggers`、`show` 都经它；`retire` 的“没收的任务”也算 `schedule == legacy_schedule` 的运行。`scaffold.merge_rules` 的条目名判断只看实例里模板旧版没有的行（4.0.0 连模板自己的行也算，模板新加的同名条目被误拦）。
 - 4.0.0（2026-12-05）成员、线和触发器，按 CHANGELOG 4.0.0，用法见 [members.md](members.md)。实现位置：`app/members.py`（存储 `state/members.json`，锁 `state/.members.lock`；线是事情档案 `state/team/<项目>/<名字>.json` 里的 `line` 键；成员的范围文件 `state/members/<名字>-<sha1 前 6 位>/scope.json`，定时的另写 `sched-<编号>.json`）。命令走操作表 `ops.OPS` 的 `member`、`line`、`trigger`、`docs`，经 `bridge_marks.box_now` 当场办，写操作只认主人私聊这条链（`aud == 主人私聊`）。派活 `dispatch --line` 由 `members.dispatch_fields` 解析，不存在或已收的线退回；老 `--thing` 名字正好是线的按线交。会话：`tasks_team.sibling_fork` 经 `members.keep_head` 判断接不接；agy 的 `cont`（不分叉、续同一个 `--conversation`），上一个头任务没收完不接；`members.claude_env` 给成员的 Claude 任务加 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`、`CLAUDE_CODE_PROMPT_CACHE_TTL`。趁热压缩：`bridge_watch` 的任务循环调 `members.heads_due`，`tasks.compact_task(tid, head=True)` 压完调 `after_compact`；项目经理会话按 `协调` 成员的 token 走 `members.chat_compact`。权限：带范围的成员任务一律用 clone 和沙箱（`make_worktree` 看 `scope`），非定时的经 `FCB_SCOPE` 让 `scope_guard` 限工具；外家 Agent 的范围文件带 `enforce_read`，`scope_guard` 对 Read/Grep/Glob/LS 核路径；`hand_over` 对成员带范围的任务抛错，不换 Claude。审批单经 `owner_post` 发主人私聊，`/approve mN`、`/reject mN` 由 `bridge_commands` 接。迁移：启动时 `members.migrate` 一次（`migrated` 标记），在跑和暂停的定时任务各建一个成员，还有 `ACTIVE` 或 `pending` 任务的负责人方案各开版本线，原定时记录不改。当场办的命令收成 `ops.NOW` 一份名单，`bridge.DO_CMD` 数名额、`ident` 分发都从它取：3.30 加的 `persona`、`watch` 没进 `DO_CMD`，这一轮数不到名额，服务一律回“没办”。产品说明：`app/docs-agent/`，`tasks.rules_for` 把 `总览.md` 拼在守则前面（所以每个实例都会在 `state/prompts` 生成拼好的一份），其余 `tasks.py docs 主题`。坑：`hash()` 每个进程不同，范围文件名要用 sha1；`decide()` 的 `kind` 是位置参数，别再传 `kind=`。
 - 3.33.1（2026-12-04）：`Devin.foreign` 从工作目录往上到仓库根找 `.devin`，有就不起 Devin（任务 `refused` 带进 Stream 的 trouble，换 Claude；对话层 `chat` 返回不开工的原因）。实测：仓库的 `.devin/hooks.v1.json` 会被 Devin 加载并在本机执行；它返回 approve 也盖不过服务钩子的拦下，但钩子本身不过护栏。另：Devin 跑的命令由钩子用 `updatedInput` 换回原来的 `XDG_CONFIG_HOME`，真 Devin 实测照用改过的命令，`gh auth status` 正常。
 - 3.33.0（2026-12-04）按 CHANGELOG 3.33.0（#113）。实现位置：`agents.Pi`、`agents.Devin` 和各自的 Stream；共用 `agents._guard` 把一次工具调用翻成 Claude 的形状交给 `hooks/agent_hook.py`。Pi 的护栏在扩展 `hooks/pi_guard.mjs`（`tool_call` 事件，拦下返回 `{block: true}`），它调 `agents.py pi-hook`；Devin 的护栏是服务写进 Devin 配置的 PreToolUse 钩子 `agents.py devin-hook`，服务和 `devin acp` 之间的小客户端是 `agents.py devin-acp`（会话重放的历史不往外发；接着的会话按存的模型开，用 `session/set_config_option` 换成要的）。两家都按调用号在钩子日志里记 `PI`/`DEVIN <调用号> ok|deny`，Stream 核对跑完的调用都有 ok。坑：Devin 的钩子出错和超时是放行，入口必须自己兜住按 2 退出；Devin 默认会导入 `~/.claude` 的规则和 MCP，`read_config_from` 要全关；Pi 的 `--session-id` 对新 ID 直接新开（stderr 打一行提示）。#113：`pick_model` 画面活写明 xhigh、max 的照写的，没写或更低的从 opus medium 起步。

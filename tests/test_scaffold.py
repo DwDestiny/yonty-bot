@@ -222,6 +222,11 @@ class ScaffoldTest(unittest.TestCase):
             base.write_text(base.read_text(encoding='utf-8') + '\n- 键一：新写法\n', encoding='utf-8'); commit()
             self.assertIn('- 键一：新写法', gen()); self.assertEqual(rules.read_text(encoding='utf-8').count('- 键一：'), 1)
             mine = rules.read_text(encoding='utf-8')
+            gen('--rules-done')
+            # 模板自己新增一条、跟模板里原有的条目同名：照常合进去，基线前移
+            base.write_text(base.read_text(encoding='utf-8').replace('## 任务回报', '- 常用参数：模板里另一条\n\n## 任务回报'), encoding='utf-8'); c5 = commit()
+            gen(); self.assertIn('- 常用参数：模板里另一条', rules.read_text(encoding='utf-8')); self.assertEqual(meta()['rules_commit'], c5)
+            mine = rules.read_text(encoding='utf-8')
             # 基线取不到：不动
             m = meta(); m['rules_commit'] = 'deadbeef'; (inst / 'yonty-bot.json').write_text(json.dumps(m))
             self.assertIn('取不到', gen()); self.assertEqual(rules.read_text(encoding='utf-8'), mine)
