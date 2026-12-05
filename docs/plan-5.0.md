@@ -166,3 +166,26 @@ S5：
 - 合成事件带 `reply_chat`，回话按聊天 ID 发，不依赖伪消息 ID。
 - “更多”里只放不带参数、可撤回的命令；带参数的和不可逆的（升级、停工、清理）不做按钮，白名单写死在代码里。
 - `/todo` 就是“等我处理”：和 `/status` 共用一个取数函数。成员卡片按项目分组，一张最多 12 人，超出改发文字。
+
+## 8. S6 Devin 适配（2026-12-05 真机核对后加入本版）
+
+主人买了 Devin Pro，要拿 Devin 当力工。2026-12-05 用真 Devin（3000.11.3，SWE-2.1）经适配层跑了一个真实任务，结果和要改的地方如下。实测记录在 `_tmp/design/S6.md`。
+
+接入方式不变：官方的 `devin acp`（官方文档 docs.devin.ai/cli/acp/ 下有 Zed、JetBrains、Xcode 三篇；命令行自己的 `devin -p` 也跑在 `devin acp` 子进程里）。不读它的凭据文件，不调未公开接口。
+
+要改的：
+
+1. **模型核对按三个选项核。** 现在的 ACP 把模型拆成三个会话选项：`model`（每个系列只有一个值，例如 SWE-2.1 是 `swe-2-1-medium`、SWE-2 是 `swe-2-high`）、`thought_level`（low、medium、high、xhigh、max）、`speed`（standard、ultrafast）。配置里写的仍是 `devin models list` 的名字（例如 `swe-2-1-high`、`swe-2-1-max-lightning`）。现状：服务拿 `model` 选项的当前值和配置的名字比字面，`swe-2-1-high` 被判成“模型不对”，任务直接换 Claude。改成：小客户端把三个选项的当前值都交出来；核对规则是系列相同、思考档相同、速度相同（名字带 `-lightning` 是 ultrafast，不带是 standard）。系列怎么从名字得出：去掉结尾的 `-lightning` 和思考档后缀，再和 `model` 选项各个值去掉思考档后缀后的结果比；对不上的名字不开工并说明。
+2. **速度核对是防花钱的。** ultrafast 不在免费范围里。要的是 standard 而实际是 ultrafast 时必须停。
+3. **接着原来的会话时**，`session/set_config_option` 要分别设 `model`（系列值）和 `thought_level`、`speed`，直接设 `swe-2-1-high` 会被拒（Invalid value）。
+4. **放行 Devin 的计划工具。** 真机上 `todo_write` 被护栏拦了（不在工具表里）。它只改 Devin 自己的待办，不碰文件：加进默认放行，不过文件护栏，但照样按调用号记账。别的没见过的工具照旧拦。
+5. **Devin 的日志不进任务流。** 真机上 `stream.log` 里大量 Devin 的 INFO 日志（stderr）。小客户端把 devin 的 stderr 写到任务目录的 `devin-stderr.log`，只在出错时把末尾几行带进错误信息。
+6. **用量要累计。** 核对 `agent_usage` 是整个任务的累计还是最后一次提示的；不是累计就改成累计（一个任务里多次提示、返工都算）。
+7. **成员续接会话。** Devin 成员和 agy 一样接着同一段会话（`session/load`，真机已通）；成员档案里的会话方式对 Devin 生效。文档里“Pi、Devin、ZCode 不续接”相应改成只有 Pi、ZCode。
+8. **按用量截停。** Devin 没有花费数字。加配置 `max_tokens`（一个任务累计输入加输出的上限，默认 3000 万），超过就停并交回，和按时间、按工具调用次数截停并列。
+9. **查清真机上一处拦截**：任务按流程跑 `tasks.py grant` 申请读范围外文件时也被护栏拦了。查是测试实例的配置问题还是 Devin 路径上 `tasks.py` 命令过不了护栏；是后者就修，保证 Devin 任务能用 `tasks.py` 的各个命令（progress 真机上是通的）。
+10. **默认模型**：样例配置里 Devin 的 `model` 写 `swe-2-1-high`；文档写明免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
+
+不做：云端会话（`devin acp --cloud`，代码会离开本机，等主人定）；定时运行接 Devin；分叉、压缩、终端接手。
+
+测试：假 devin 照真机的形状回三个选项、对 `set_config_option` 的非法值报错、有 `todo_write`。新测试：带思考档的名字开工成功；思考档或速度对不上就停；续接时分别设三个选项；`todo_write` 放行而没见过的工具仍拦；`max_tokens` 到了就停；成员第二个任务接着第一个的会话。真机回归由主控（我）做，不交给 Sonnet：Sonnet 不跑真 devin。
