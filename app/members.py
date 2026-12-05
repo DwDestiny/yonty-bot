@@ -504,7 +504,8 @@ def add(tk, req, ctx):
     if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
     if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
     tpl = (req.get("template") or "执行").strip()
-    if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(TEMPLATES)}"
+    if tpl == "协调": return False, "协调模板 5.0 取消了（项目经理会话没有了）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
+    if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(k for k in TEMPLATES if k != '协调')}"
     repo, err = tk.check_repo(req.get("repo") or "")
     if err: return False, f"仓库不对：{err}"
     proj = proj_of(tk, repo)
@@ -1159,7 +1160,7 @@ def command(tk, op, req, ctx):
         if do == "show":
             m = get(tk, req.get("name"))
             return (True, show(tk, m)) if m else (False, f"没有叫 {req.get('name')} 的成员")
-        if do == "templates": return True, "\n".join(f"- {k}：{v['about']}（角色 {v['role']}，会话{v['session']}）" for k, v in TEMPLATES.items())
+        if do == "templates": return True, "\n".join(f"- {k}：{v['about']}（角色 {v['role']}，会话{v['session']}）" for k, v in TEMPLATES.items() if k != "协调")
         if not ctx.get("write"): return False, "成员只由主人私聊这条链上的主控，或带团队的成员（项目主负责人、名下有线的）建、改"
         if do == "add": return add(tk, req, ctx)
         if do == "set": return set_(tk, req, ctx)

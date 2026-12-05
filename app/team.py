@@ -53,7 +53,7 @@ def gate_conf(tk, project, c):
 
 # ---------- 回复里的标记 ----------
 # 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
-END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
+END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|投递|定时|/?方案|停|继续|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
 DROP = re.compile(r"^\s*\[撤方案\][ \t]*(.*)$")
 REASON = re.compile(r"^\s*理由\s*[:：]\s*(.*)$")
 SILENT = re.compile(r"^\s*\[不回\][\s。.!！~～]*$")
@@ -134,7 +134,7 @@ def visible(text):
         if why and REASON.match(l): why = False; continue   # [撤方案] 的理由行跟着标记走
         why = bool(DROP.match(l))
         if why: skip = False; continue
-        if SILENT.match(l) or re.match(r"^\s*\[(?:看板|处理掉|不是我的|停|继续|处置|改验证|取消任务|改依赖|挂起)\]", l) or re.match(r"^\s*\[/(?:派活|方案|任务指令)\]\s*$", l): skip = False; continue
+        if SILENT.match(l) or re.match(r"^\s*\[(?:看板|停|继续|处置|改验证|取消任务|改依赖|挂起)\]", l) or re.match(r"^\s*\[/(?:派活|方案|任务指令)\]\s*$", l): skip = False; continue
         if re.match(r"^\s*\[(?:交接|方案|转交|投递[^\]]*)\]", l): skip = True; continue
         if skip and END.match(l): skip = False
         if not skip: keep.append(l)

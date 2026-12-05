@@ -149,7 +149,7 @@ OPS = {
         "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("add", "set", "retire", "list", "show", "templates"), "required": True,
                         "help": "add 建成员（要写 --intro 和 --objective）；set 改它的介绍、目标、设定、头衔、上级、Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉；主负责人先换人）；list 列出；show 看一个；templates 看模板"},
-                 "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研", "协调"), "help": "模板，不写用 执行"},
+                 "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研"), "help": "模板，不写用 执行"},
                  "repo": {"help": "add：成员所在项目的仓库路径"}, "agent": {"choices": ("claude", "agy", "pi", "devin", "zcode"), "help": "Agent（harness），不写用 claude"},
                  "model": {"help": "模型"}, "effort": {"choices": EFFORTS, "help": "思考档"},
                  "line": {"help": "add：顺手开一条线让它负责"}, "kind": {"choices": ("版本", "常驻"), "help": "线的类型，不写是 常驻"}, "goal": {"help": "线的目标，一句话（成员自己的行为目标是 --objective）"},

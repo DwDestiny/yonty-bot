@@ -359,7 +359,8 @@ class BoardTest(Base):
 class VisibleTest(Base):
     def test_silent_variants(self):
         v = self.b.team.visible
-        for x in ('[不回]', ' [不回] \n', '[不回]。', '[不回]\n[看板] x', '[处理掉] 小改'): self.assertEqual(v(x), '', x)
+        for x in ('[不回]', ' [不回] \n', '[不回]。', '[不回]\n[看板] x'): self.assertEqual(v(x), '', x)
+        self.assertEqual(v('[处理掉] 小改'), '[处理掉] 小改')   # 5.0：dismiss 命令已删，这个老标记不再认
         for x in ('守则里写的“[不回]”是内部标记', '用 `[不回]` 表示', '```\n[不回]\n```'): self.assertEqual(v(x), x)
         self.assertEqual(v('话\n[交接]\n现状：x'), '话')
 

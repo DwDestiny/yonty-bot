@@ -54,6 +54,12 @@ class Base(unittest.TestCase):
 
 
 class MemberTest(Base):
+    def test_coordinator_template_is_gone(self):
+        """5.0：协调模板跟着项目经理会话取消，新建退回；老实例里已有的由迁移处理。"""
+        ok, msg = self.cmd('member', do='add', name='经理', repo=self.repo, intro='测试成员', objective='把活做好', template='协调')
+        self.assertFalse(ok); self.assertIn('取消', msg)
+        self.assertIsNone(self.M.get(self.me, '经理'))
+
     def test_add_list_show_retire(self):
         m = self.add('Max', template='调研', line='X运营', kind='常驻')
         self.assertEqual((m['template'], m['role'], m['line'], m['session'], m['project']), ('调研', '产品', 'X运营', '接着', 'proj'))
