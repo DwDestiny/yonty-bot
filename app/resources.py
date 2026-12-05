@@ -136,7 +136,7 @@ def limits(est, snap, c):
 
 
 def line(snap, running=(), queued=(), quota=""):
-    """给主控和项目经理看的资源行（约 50 token）。running/queued：已经排好的说明文字。"""
+    """给主控看的资源行（约 50 token）。running/queued：已经排好的说明文字。"""
     s = f"资源：可用 {gb(snap['avail'])}/{gb(snap['total'])}，内存压力 {snap['mem_some']:.0f}%"
     if running: s += "；在跑 " + "、".join(running)
     if queued: s += "；排队 " + "、".join(queued)

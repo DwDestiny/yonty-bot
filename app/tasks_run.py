@@ -16,7 +16,7 @@ def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
 
 
 def runtime(layer):
-    """主控、项目经理现在用的 {agent, model, effort}；没设过的项是空串，按默认。"""
+    """主控现在用的 {agent, model, effort}；没设过的项是空串，按默认。"""
     try:
         with open(tk._runtime_path(), encoding="utf-8") as f: d = json.load(f)
     except (OSError, ValueError): d = {}
@@ -479,9 +479,9 @@ def plan_note(t):
         own = "你做收口：合好上面的分支，解决冲突，跑一次全量测试，只建这一个合并请求。"
     elif t.get("lead"):
         own = (f"这个版本由你一个人从头做到尾：调研、定性、写、自测、跑一次全量测试（仓库有 CI 的等 CI）、建这个版本的一个合并请求；版本号、更新日志照仓库的发版规矩写。"
-               f"改动范围：{'、'.join(t.get('files') or [])}。办法见 `tasks.py docs 版本负责人`。另开的检查、独立块做完，项目经理会把结论或分支交给你合；评审提的必修项也退回给你接着改。")
+               f"改动范围：{'、'.join(t.get('files') or [])}。办法见 `tasks.py docs 版本负责人`。另开的检查、独立块做完，项目主负责人会把结论或分支交给你合；评审提的必修项也退回给你接着改。")
         if tk.by_owner(t): own += (f"合并以后的发版也归你，这是“不发版”的唯一例外。只照两种指令发：正文里单独一行“发版: …”的，发到它写明的那一步；"
-                                f"标着“（{tk.OWNER_NAME}本人）”的，是{tk.OWNER_NAME}亲自发的。别的指令提到发版也不发，用 tasks.py ask 问项目经理。发的时候照仓库的发版规矩。")   # 同事派的发不了版（钩子拦），不写（3.19.5、3.19.7）
+                                f"标着“（{tk.OWNER_NAME}本人）”的，是{tk.OWNER_NAME}亲自发的。别的指令提到发版也不发，用 tasks.py ask 问你的上级。发的时候照仓库的发版规矩。")   # 同事派的发不了版（钩子拦），不写（3.19.5、3.19.7）
     elif t.get("wait_all"):
         ex = [y for y in tk._mod_team().plan_tasks(t, tk._me().all_tasks()).values() if not y.get("lead") and y.get("role") != "评审" and y.get("branch")]
         own = ("你只评审，不改文件，不建合并请求。看的是负责人的分支，它就是这个版本的合并请求。"
@@ -491,14 +491,14 @@ def plan_note(t):
     elif t.get("adhoc"):
         own = f"这件小活就你一个人做完：只改这些文件：{'、'.join(t.get('files') or [])}，跑跟改动有关的检查，自己建这一个合并请求。不走收口；任务书写的验收就是全部，不另加检查。"
     elif t.get("extra"):
-        own = (f"这是这个版本另开的任务（{t['extra']}），只改这些文件：{'、'.join(t.get('files') or [])}；要动范围外的文件，先用 tasks.py ask 找项目经理。"
+        own = (f"这是这个版本另开的任务（{t['extra']}），只改这些文件：{'、'.join(t.get('files') or [])}；要动范围外的文件，先用 tasks.py ask 找你的上级。"
                "只跑跟它有关的检查；提交并推送分支，不建合并请求，由负责人合进这个版本的合并请求。任务书写的验收就是全部；别的地方有问题，写进交回。")
     else:
-        own = (f"你只做“{t['title']}”这一个小任务，只改这些文件：{'、'.join(t.get('files') or [])}。别的任务同时在改别的文件；要动范围外的文件，先用 tasks.py ask 找项目经理。"
+        own = (f"你只做“{t['title']}”这一个小任务，只改这些文件：{'、'.join(t.get('files') or [])}。别的任务同时在改别的文件；要动范围外的文件，先用 tasks.py ask 找你的上级。"
                "只跑跟改动有关的检查，不跑全量测试；提交并推送分支，不建合并请求，收口任务统一建。任务书写的验收就是全部：不另加检查、评审和复核轮；别的地方有问题，写进交回。")
-    if t.get("closing") or t.get("lead"):   # 别的版本先发了，或者版本号记成了发过的：先别写版本号，问项目经理（3.19.2）
+    if t.get("closing") or t.get("lead"):   # 别的版本先发了，或者版本号记成了发过的：先别写版本号，问你的上级（3.19.2）
         s = tk._mod_team().shipped(t.get("repo"), (tk._mod_team().plan_of(t.get("project"), t["plan"]) or {}).get("version") or "")
-        if s: own += f"注意：{s}。先别写版本号和更新日志，用 tasks.py ask 问项目经理用哪个版本号。"
+        if s: own += f"注意：{s}。先别写版本号和更新日志，用 tasks.py ask 问你的上级用哪个版本号。"
     return (f"\n这是方案“{t['plan']}”里的一个任务。整份方案（给你看上下文，不是都让你做）：\n{t.get('plan_text') or ''}\n"
             + (f"开工先把这些分支合进来：{'、'.join('git merge --no-edit ' + x for x in br)}。\n" if br else "") + own + "\n")
 
@@ -653,7 +653,7 @@ def _run(tid):
                 total, prev = max(0.0, raw_total - (tk.load(tid).get("cost_base") or 0)), tk.load(tid).get("cost") or 0
                 if total > prev: tk.spend_add(tid, total - prev); tk.update(tid, _touch=False, cost=round(total, 3))
                 return
-            if ag.name == "claude" and tk.quota_hit(final):   # 撞了额度：会话里已有这一轮的提示，恢复后续接；不报失败，不叫项目经理、主控
+            if ag.name == "claude" and tk.quota_hit(final):   # 撞了额度：会话里已有这一轮的提示，恢复后续接；不报失败，不叫上级、主控
                 total, prev = max(0.0, raw_total - (tk.load(tid).get("cost_base") or 0)), tk.load(tid).get("cost") or 0
                 if total > prev: tk.spend_add(tid, total - prev); tk.update(tid, _touch=False, cost=round(total, 3))
                 tk.quota_park(tid); return

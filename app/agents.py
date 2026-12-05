@@ -365,7 +365,7 @@ class Agy:
     def stdin(prompt): return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
-        """主控、项目经理的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
+        """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
@@ -635,7 +635,7 @@ class Pi:
         return box + ["env", f"HOME={h}"] + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or ""), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
-        """主控、项目经理的一轮：不进沙箱（跟 agy 一样靠护栏），配置和会话放在钩子日志旁边（实例目录里，智能体改不了）。"""
+        """主控的一轮：不进沙箱（跟 agy 一样靠护栏），配置和会话放在钩子日志旁边（实例目录里，智能体改不了）。"""
         import uuid
         base = hook_log[:-4] + ".pi"
         ad, ss = self._agent_dir(tk, os.path.join(base, "agent"), rules_file), os.path.join(base, "sessions")

@@ -148,7 +148,7 @@ tasks.dl.KEY = secrets.token_bytes(32)   # 投递记录的签名钥匙，只在�
 GRANTS, GRANTS_LOCK = {}, threading.Lock()
 
 def grant(pid, info):
-    """登记 bridge 自己起的进程（聊天、项目经理那一轮的 claude；popen 起的任务 runner）。带启动时间，进程号复用了不认。"""
+    """登记 bridge 自己起的进程（聊天那一轮的 claude；popen 起的任务 runner）。带启动时间，进程号复用了不认。"""
     st = tasks._stat(pid)
     with GRANTS_LOCK: GRANTS[pid] = (st[19] if len(st) > 19 else "", dict(info))
 
@@ -275,7 +275,7 @@ NUDGE_S, TELL_S = 15 * 60, 30 * 60
 BOOT, SYNC_GAP_S, sync_last = time.time(), 20, {}
 
 
-# ---------- 2.0：路由、项目经理、投递、定时任务、设备、命令（方案第 4 至 8 节） ----------
+# ---------- 2.0：路由、投递、定时任务、设备、命令（方案第 4 至 8 节） ----------
 def _mod(name):
     sp = importlib.util.spec_from_file_location(f"fcb_{name}_" + uuid.uuid4().hex[:8], os.path.join(ROOT, name + ".py"))
     m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
@@ -291,7 +291,7 @@ WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
 TEAM = team.conf(CFG)
-if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
+if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
 ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
 TALK_MIN = int(ROUTING["talk_min"])   # 5.0：“对话中”多久没说话过期（分钟）
 MEMO_MAX = 300   # 5.0：主控给成员的协调留言最多多少字（主控不产出给成员的指令）
@@ -337,7 +337,7 @@ STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来
 
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
-OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先项目经理，没动静再主控
+OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
 NOT_REDO = re.compile(r"^\s*原因\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步)", re.M)   # 写了这些不算没做好；没写原因的按没做好算
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
 RELAY_HEAD = {"done": "完成", "question": "有提问", "failed": "失败", "lost": "中断", "blocked": "上游没成", "nudge": "要处理", "overdue": "超时，等处置", "overdue2": "超时，等处置"}

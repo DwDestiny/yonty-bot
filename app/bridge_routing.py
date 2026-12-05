@@ -1,4 +1,4 @@
-"""路由：消息给主控还是项目经理、外部事件入口、项目经理的轮、交接、投递轮、跟进。
+"""路由：消息给主控还是成员、外部事件入口、交接、投递轮、跟进。
 
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
@@ -362,7 +362,7 @@ def schedule_directive(ev, result):
 
 
 def delivery_turn(ev):
-    """投递排进主控或项目经理的会话：一轮处理完才标“已送”；中途服务重启或出错，记录停在 handing，下一拍重新送。"""
+    """投递排进主控的会话：一轮处理完才标“已送”；中途服务重启或出错，记录停在 handing，下一拍重新送。"""
     batch, ok, out = ev.get("batch") or [ev["deliver"]], False, False
     try:
         ok = br._delivery_turn(ev) is not False

@@ -140,7 +140,7 @@ def by_ref(s):
 LIVE = ("active", "paused", "proposed")   # 还算数的：同一个项目里名字不能重
 SCHED_VERBS = {"pause": "暂停", "resume": "恢复", "stop": "停掉", "approve": "批准"}
 USAGE = ("定时任务的命令：/schedules 看全部；/schedule pause|resume|stop|approve 短名#SN 暂停、恢复、停掉（删除）、批准。"
-         "主控和项目经理在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
+         "主控在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
          "改内容用 tasks.py schedule --replace 短名#SN 整份重交。")
 
 
@@ -447,7 +447,7 @@ def _after_run(tk, t, text=""):
         kind = "没跑起来" if sc["infra"] >= lim else "失败"
         n = sc["infra"] if sc["infra"] >= lim else sc["fails"]
         alert = (f"定时任务 {sc['ref']}「{sc['name']}」连着{kind} {n} 次，先暂停了。最后一次 {tk.ref(t)}：{why_of(text)}\n"
-                 f"修好后恢复：/schedule resume {sc['ref']}（主控、项目经理用 tasks.py sched --do resume --ref {sc['ref']}）。")
+                 f"修好后恢复：/schedule resume {sc['ref']}（主控用 tasks.py sched --do resume --ref {sc['ref']}）。")
         tk.decide("暂停", schedule=sc["ref"], why=f"连续{kind} {n} 次：{why_of(text)}"[:300])
     save(sc)
     return alert
@@ -463,7 +463,7 @@ def why_of(text):
 
 
 def list_text(tk, project="", full=False, keep=None):
-    """定时任务清单。project：只列这个项目的（项目经理只看自己项目的）；full：给智能体看的，多带连续失败、验证命令（#101）；
+    """定时任务清单。project：只列这个项目的；full：给智能体看的，多带连续失败、验证命令（#101）；
     keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。"""
     xs = [x for x in all_() if x["status"] != "stopped" and (not project or x["ref"].split("#")[0] == project) and (keep is None or keep(x))]
     if not xs: return (f"{project} 没有定时任务。" if project else "还没有定时任务。") + "主控用 tasks.py schedule 就能建。"
@@ -481,7 +481,7 @@ def command(tk, verb, s, owner, actor=None, why=""):
     with _lk(tk): return _command(tk, verb, s, owner, actor, why)
 
 def _command(tk, verb, s, owner, actor=None, why=""):
-    if verb == "list":   # 看清单不改东西：主控看全部，项目经理只看自己项目的（#101）
+    if verb == "list":   # 看清单不改东西：主控看全部（#101）
         a = dict(actor or {}, owner_live=bool(owner))
         return True, list_text(tk, "", full=True, keep=lambda x: not can_ctl(x, a, "pause"))
     if not s: return False, "要写定时任务的编号：--ref 短名#SN（先用 --do list 看清单）"

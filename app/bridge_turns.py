@@ -434,7 +434,7 @@ def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=N
 
 
 def chat_tier():
-    """主人用 /model 给主控、项目经理定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
+    """主人用 /model 给主控定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
     r = tasks.runtime("ctrl")
     if r["agent"] and r["agent"] != "claude": return []
     return (["--model", r["model"]] if r["model"] else []) + (["--effort", r["effort"]] if r["effort"] else [])
@@ -503,14 +503,14 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
 
 
 def chat_ws(key):
-    """别家智能体做主控、项目经理时，每个会话一个工作区（钩子、守则写在里面）。在实例目录下：智能体改不了实例目录。"""
+    """别家智能体做主控时，每个会话一个工作区（钩子、守则写在里面）。在实例目录下：智能体改不了实例目录。"""
     d = os.path.join(br.ROOT, "chat-ws", hashlib.sha256(key.encode()).hexdigest()[:16])
     os.makedirs(d, exist_ok=True)
     return d
 
 
 def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box):
-    """主控、项目经理的一轮交给别家智能体（适配器声明了 chat）。护栏照 Claude 的那套跑（钩子），每一步都核对经过了钩子；
+    """主控的一轮交给别家智能体（适配器声明了 chat）。护栏照 Claude 的那套跑（钩子），每一步都核对经过了钩子；
     进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成告诉人怎么换回 Claude。"""
     name, who = rt["agent"], "主控"
     back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"
@@ -859,7 +859,7 @@ def dispatch(ev):
 
 
 def cancel_cmd(ev, say=True):
-    """/cancel、单发“算了”：中止发这条的人在这个会话里正在跑的那一轮。后台任务、项目经理会话、/stop 的状态都不动。"""
+    """/cancel、单发“算了”：中止发这条的人在这个会话里正在跑的那一轮。后台任务、/stop 的状态都不动。"""
     hit = [a for a in list(br.ACTIVE.values()) if a["chat"] == ev.get("chat_id") and a["sender"] == ev.get("sender_id")]
     for a in hit: br.cancel_turn(a)
     tasks.decide("聊天中止", session=br.session_key(ev), why=f"/cancel：中止 {len(hit)} 轮")

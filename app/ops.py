@@ -27,7 +27,7 @@ BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "di
 NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 MEMBER_ONLY = ("plan", "board", "handover")   # 聊天里不能交：方案、看板、交接是项目主负责人（和名下有线的成员）在自己的任务里用的，当场办
 
-# who：谁能调。task 是长任务（含定时运行），chat 是聊天、项目经理、投递、任务回报这几种会话的主代理
+# who：谁能调。task 是长任务（含定时运行），chat 是聊天、投递、任务回报这几种会话的主代理
 OPS = {
     "handback": {
         "who": ("task",), "stdin": "交回的总结（给派活人看：做了什么、怎么验的、分支和合并请求、还剩什么）",
@@ -37,7 +37,7 @@ OPS = {
     },
     "ask": {
         "who": ("task",), "args": {"text": {"required": True, "help": "一句话问题，带上你的建议"}},
-        "help": "要项目经理答的事（方案二选一、需求说不清）。交了就结束这一轮等回复。要主人授权、花钱、定方向的用 send 发给主人。",
+        "help": "要上级答的事（方案二选一、需求说不清）。交了就结束这一轮等回复。要主人授权、花钱、定方向的用 send 发给主人。",
     },
     "progress": {
         "who": ("task",), "args": {"text": {"required": True, "help": "一句话进展"}},

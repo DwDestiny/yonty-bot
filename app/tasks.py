@@ -249,7 +249,7 @@ def hook_env(owner, private, chat_id, channel="feishu", task_id=None):
     if task_id is not None:
         env["FCB_TASK_ID"] = str(task_id)
     else:
-        env["TZ"] = CFG.get("timezone") or "Asia/Shanghai"   # 主控、项目经理说的时间是人的时间；任务不设，免得改了项目测试的时区
+        env["TZ"] = CFG.get("timezone") or "Asia/Shanghai"   # 主控说的时间是人的时间；任务不设，免得改了项目测试的时区
     env["MCP_CONNECTION_NONBLOCKING"] = "0"   # 等 MCP 连上再发第一个请求，工具列表才稳定（见上面 MCP 一节）
     return env
 
@@ -602,8 +602,8 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 BUDGET_RE = re.compile(r"预算\s*(?:加到|调到|改成|改为|提到|放到|到)\s*(\d+(?:\.\d+)?)")
 
 def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False):
-    """收件箱加一条。kind：指令（主人、主控、本项目的项目经理发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
-    upper：bridge 核过的上级（主控、项目经理替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
+    """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
+    upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。"""
     t = load(tid) or {}
     cost, budget = t.get("cost") or 0, t.get("budget") or T["budget_default"]
@@ -691,7 +691,7 @@ def inbox_hint(items, gate=False):
             + ("这一轮结束时它们还没取，所以不算做完：先取出来处理，再结束。" if gate else ""))
 
 def personal(x):
-    """主人亲手发的：主人发的，不是服务、主控、项目经理替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
+    """主人亲手发的：主人发的，不是服务、主控替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
     负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。"""
     return bool(x.get("owner")) and not x.get("upper") and not x.get("src") and "（替" not in (x.get("who") or "")
 
@@ -847,7 +847,7 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 
 
 # ---------- 任务和各层会话里用的子命令（方案 4.6、5.2、7.2、8 节） ----------
-# 命令行来的一律不带主人权限。身份只用来署名、找收件箱：任务按单元的 MainPID 加 InvocationID 认；聊天、项目经理和 popen 起的任务由
+# 命令行来的一律不带主人权限。身份只用来署名、找收件箱：任务按单元的 MainPID 加 InvocationID 认；聊天和 popen 起的任务由
 # bridge 认：bridge 开 unix 套接字，用 SO_PEERCRED 拿来访进程号，沿父进程在它内存里的登记表里找（进程号加启动时间）
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
@@ -949,7 +949,7 @@ def box_task():
 def box_ask(t, req):
     """沙箱里的请求：写进发件箱等回执。只有服务真的记下、办成了才算成功。"""
     a = outbox.request(tdir(t["id"]), req, float(T.get("outbox_wait_s", 60)))
-    if a is None: sys.exit("写进发件箱了，但还没等到服务的回执：不算办成。别重复提交，过一会儿看结果（收件箱、项目经理）再定。")
+    if a is None: sys.exit("写进发件箱了，但还没等到服务的回执：不算办成。别重复提交，过一会儿看结果（收件箱）再定。")
     if not a.get("ok"): sys.exit(f"没办成：{a.get('msg')}")
     return a.get("msg") or "办成了"
 

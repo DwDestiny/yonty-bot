@@ -9,7 +9,7 @@ import contextlib, json, os, re, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "release_by_delivery", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "v2_command"]
 
 
 def plain(ev):
@@ -214,7 +214,7 @@ def help_text(ev, owner):
         if ls: h.extend([name] + ls)
     group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
           ("/schedules", "定时任务", br.TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
+    group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
           ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON))
     group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
@@ -279,7 +279,7 @@ def service_command(ev):
     if text == "/persona":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         ls = tasks.persona_list()
-        return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（项目经理.md、角色/名字.md、项目/短名.md），也可以直接让我改。"
+        return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（角色/名字.md、项目/短名.md），也可以直接让我改。"
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         return br.model_command(text[len("/model"):].split())
@@ -453,20 +453,6 @@ def chat_followups(ev, result):
         r = br.task_follow(ev, t, body, key, note=True)
         return "" if r.startswith("收到") else f"（{r}）"
     return br.apply_taskcmds(result, apply).strip()
-
-
-def release_by_delivery(result, pm, spoke):
-    """项目经理用 [投递 短名#N] 给本项目的负责人发版：投递按留言送（3.19.8），负责人不当指令；它要是在等答复，留言叫不醒它，就一直等着。
-    退回重写（这时候投递还没发），发版只走 [任务指令]（3.19.9）。spoke：这一轮主人说过话。"""
-    out = []
-    for to, _, body, _ in br.drop_marks(result or "")[1]:
-        if not re.match(r"^[^\s#]*#\d+$", (to or "").strip()): continue
-        t, _ = tasks.resolve(to.strip())
-        if not (t and t.get("lead") and t.get("project") == pm) or not (w := team.asks_release(body)): continue
-        how = (f"用 {br.TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步" if spoke else
-               f"这一轮{br.OWNER_NAME}没说过话，发版要{br.OWNER_NAME}点头：先用 {br.TASKS_CMD} send --to 主控 --kind 问题 问{br.OWNER_NAME}，{br.OWNER_NAME}点过头的那一轮再用 {br.TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步")
-        out.append(f"给 {tasks.ref(t)} 的投递要发版（{w}）：投递按留言送，负责人不当指令，在等答复的也叫不醒。发版只走 tasks.py instruct，{how}；不是发版就换个说法")
-    return out
 
 
 def unmarked_release(ev, result):
@@ -688,5 +674,5 @@ def v2_command(ev, text, owner):
         if m.group(1) == "unbind": br.bindings.pop(ev.get("chat_id", ""), None); br.save(br.BIND_FILE, br.bindings); return "解绑了，这个群的消息回到主控。"
         if m.group(2) not in br.projects(): return f"没有项目 {m.group(2)}。"
         br.bindings[ev.get("chat_id", "")] = m.group(2); br.save(br.BIND_FILE, br.bindings)
-        return f"绑好了：这个群的消息直接交给 {m.group(2)} 的项目经理。/unbind 解绑。"
+        return f"绑好了：这个群的消息直接交给 {m.group(2)} 的主负责人。/unbind 解绑。"
     return None

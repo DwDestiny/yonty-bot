@@ -164,7 +164,7 @@ def plan_watch(now):
         live = [t for t in ts if t["status"] in tasks.ACTIVE]
         said = (team.plan_of(proj, name) or {}).get("budget")
         base = (tasks.T.get("quota_alert") or {}).get("plan_usd", 30)
-        line = min(said, 2 * base) if said and base else said or base   # 预算是项目经理写的，写多高都不能把提醒调没
+        line = min(said, 2 * base) if said and base else said or base   # 预算是上级写的，写多高都不能把提醒调没
         if not live or not line: continue
         cost = sum(t.get("cost") or 0 for t in ts)
         step, key = max([s for s in br.PLAN_STEPS if cost >= s * line], default=0), f"{proj}/{name}"
@@ -276,11 +276,11 @@ def quota_command(ev, text):
         try: why = tasks.to_agent(t["id"])
         except Exception as e: br.log.exception("switch agent failed"); why = f"出错 {type(e).__name__}"
         (bad if why else ok).append(tasks.ref(t) + (f"（{why}）" if why else ""))
-    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由项目经理收。"] if ok else []) + (["没换成：" + "、".join(bad)] if bad else []))
+    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + (["没换成：" + "、".join(bad)] if bad else []))
 
 
 def stuck_step(t, now):
-    """进程还在，但很久没有任何动作：先叫项目经理看，再叫主控，一直没人处置才停。"""
+    """进程还在，但很久没有任何动作：先叫它的上级看，再升一级，一直没人处置才停。"""
     s, n, idle = t.get("stuck") or {}, t["id"], int((now - br.last_activity(t)) / 60)
     if now < (s.get("until") or 0): return
     def ask(kind, **kv):
@@ -309,7 +309,7 @@ def wait_watch(t, now):
 
 
 def blocked_watch(t, pool):
-    """上游失败、取消了还在干等：叫项目经理定，同一个上游只叫一次（等它的几个任务合成一条）。"""
+    """上游失败、取消了还在干等：叫上级定，同一个上游只叫一次（等它的几个任务合成一条）。"""
     tk = tasks._me()
     new = [b for b in team.blockers(tk, t, pool) if b[0] not in (t.get("blocked_seen") or [])]
     if not new: return
@@ -686,13 +686,13 @@ def direct_out(r, now):
     tk, dl = tasks._me(), tasks.dl
     fr = r["from"]; name = fr["member"]; t = tasks.load(fr["tid"]) if fr.get("tid") else None
     m = tasks.members.get(tk, name) or {}
-    head = f"【{name}" + (f" · {m['title']}" if m.get("title") else "") + "】"
+    head = "" if r.get("svc") else f"【{name}" + (f" · {m['title']}" if m.get("title") else "") + "】"   # 服务自己的催办不署成员的名（12.2）
     dm = (not t) or bool(t["requester"].get("owner") and t["origin"].get("chat_type") == "p2p")
-    mine = [x for x in dl.load(tk) if x.get("direct") and x["from"].get("member") == name]
-    over = dm and len([x for x in mine if x["status"] in ("sent", "open") and now - (x.get("sent_at") or x["ts"]) < dl.DIRECT_WIN_S]) >= dl.DIRECT_MAX
+    mine = [x for x in dl.load(tk) if x.get("direct") and not x.get("svc") and x["from"].get("member") == name]
+    over = dm and not r.get("svc") and len([x for x in mine if x["status"] in ("sent", "open") and now - (x.get("sent_at") or x["ts"]) < dl.DIRECT_WIN_S]) >= dl.DIRECT_MAX
     rs = [x for x in mine if x["status"] == "new" and dl.signed(x)] if over else [r]
     if over: text = f"{head} 10 分钟内发得太多，后面 {len(rs)} 条合成一条：\n" + "\n".join("- " + br.short(x["full"], 80) for x in rs)
-    else: text = f"{head}\n{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
+    else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
         out = br.owner_post(t["origin"]["channel"] if t else "feishu", text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)

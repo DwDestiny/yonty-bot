@@ -29,7 +29,7 @@ def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 def _mac(rec):
     body = json.dumps([rec["id"], rec["ts"], rec["from"], rec["to"], rec["kind"], rec.get("text"), rec.get("full"),
-                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("follow"), rec.get("src_im"), rec.get("direct"), rec.get("note")],
+                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("follow"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc")],
                       ensure_ascii=False, sort_keys=True)
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 
@@ -135,9 +135,10 @@ def member_task(tk, sender):
     return (t, m) if m and m.get("status") == "active" else (None, None)
 
 
-def direct(tk, t, kind, text, note="", idem=""):
+def direct(tk, t, kind, text, note="", idem="", svc=False):
     """5.0：成员的话原样直达主人（或派活的聊天）：登记一条 direct 记录，bridge 签名，delivery_tick 照原文发。
     不改投、不截断、不去重、不合并。from 放成员不放任务（任务结束了也能引用回复）。正文是成员交回或 send 的正文，note 是服务自己的话，另起一行小字。
+    svc：服务自己的催办和提醒（规格 12.2）：正文是服务的话，发的时候不署成员的名，写明是哪个成员的哪个任务；不算成员的发言，不占 10 分钟 10 条的额度。
     没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
     if not KEY: return None
     name, r = t["member"], t["requester"]
@@ -146,7 +147,7 @@ def direct(tk, t, kind, text, note="", idem=""):
         recs = load(tk)
         if idem and any(x.get("idem") == idem for x in recs): return "这条已经送过，不再送。"
         rec = {"id": _next_id(tk, recs), "ts": time.time(), "from": sender, "to": {"to": "主人"}, "kind": kind, "text": text, "full": text, "hop": 1,
-               "need": kind in ("问题", "授权", "花钱", "方向"), "status": "new", "direct": True, "note": note or "", "idem": idem,
+               "need": kind in ("问题", "授权", "花钱", "方向"), "status": "new", "direct": True, "note": note or "", "idem": idem, **({"svc": True} if svc else {}),
                **({} if r.get("owner") else {"asker": {"id": r.get("id"), "channel": r.get("channel")}})}
         rec["sig"] = _mac(rec)
         recs.append(rec); save(tk, recs)

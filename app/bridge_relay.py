@@ -101,7 +101,7 @@ def judge_unmet(t, who, why):
 
 
 def hold_task(t, why, who):
-    """挂起；why 里写到的、还没结果的任务（短名#N）都有结果了会叫醒项目经理。"""
+    """挂起；why 里写到的、还没结果的任务（短名#N）都有结果了会叫醒上级。"""
     on = [y["id"] for y in (tasks.resolve(s, tasks.all_tasks())[0] for s in dict.fromkeys(br.HOLD_REF.findall(why))) if y and y["id"] != t["id"] and not br.settled(y)]
     tasks.set_hold(t["id"], why, who, on)
 
@@ -116,7 +116,7 @@ def ctl_hold(t, why, _, who, told):
 
 
 def hold_watch(t, now):
-    """挂起的任务：等的任务都有结果了叫醒项目经理一次；挂久了提醒两次，12 小时告诉派活人。"""
+    """挂起的任务：等的任务都有结果了叫醒上级一次；挂久了提醒两次，12 小时告诉派活人。"""
     n, h = t["id"], t["hold"]
     if t.get("held") or team.held(t.get("project")) or len(tasks.events(n)) > (t.get("posted") or 0): return
     ys = [tasks.load(i) for i in h.get("on") or []]
@@ -154,7 +154,7 @@ def ctl_dispose(t, arg, why, who, told):
 
 
 def ctl_retier(t, arg, why, who, told):
-    """换任务的智能体、模型、思考档（主控、项目经理用；主人直接用 /model 短名#N …）。"""
+    """换任务的智能体、模型、思考档（主控用；主人直接用 /model 短名#N …）。"""
     kv, err = tasks.parse_tier(arg.split())
     if err: return err
     ag = kv.get("agent")
@@ -236,7 +236,7 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
     """briefed：这个会话已经见过任务书（它自己派的，或回报过一次），不再重复贴，省得每次回报都多读一两千字。"""
     r, o = t["requester"], t["origin"]
     state = {"done": "完成", "question": "有提问，等回复", "failed": "失败", "lost": "中断（后台进程没了）",
-             "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，项目经理没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
+             "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，上级没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
     if e["kind"] in br.OVERDUE:
         r_ = tasks.ref(t)
         tail = ("--- 先查再定：看输出、看进程在不在动、跟上次比慢在哪，别凭感觉。然后跑一条：\n"
@@ -326,16 +326,16 @@ def member_say(t, e, idx):
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
     note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (f"，分支 {t['branch']}" if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
-    if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"
+    if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
     if dest == M.OWNER_PARENT:
-        r = tasks.dl.direct(tk, t, kind, body, note, idem)
+        r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{m['name']} 的任务 {body}", note, idem, svc=not own)
         if r is None: return False
         br.cc_note(m["name"], "→主人", body)
         return True
     if (M.get(tk, dest) or {}).get("status") != "active": return False
-    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）", wake=True, idem=idem)
+    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=(f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）" if own else f"服务（{m['name']} 的 {ref}）"), wake=True, idem=idem)
     if st == "gone": return False
     br.cc_note(m["name"], f"→{dest}", body)
     return True

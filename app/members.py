@@ -808,7 +808,7 @@ def project_command(tk, req, ctx):
         ms = sorted(live(tk, proj), key=lambda m: (not is_lead(tk, m), m["name"]))
         return True, project_text(tk, proj) + "".join(f"\n  - {m['name']}（上级 {parent_of(tk, m)}）：{m.get('intro') or m.get('about') or ''}" for m in ms)
     if do != "set": return False, "--do 只能是 set、list、show"
-    if not ctx.get("write") or ctx.get("caller"): return False, "指定主负责人和项目的开关只在主人私聊这条链上做（主控、项目经理那一轮）"
+    if not ctx.get("write") or ctx.get("caller"): return False, "指定主负责人和项目的开关只在主人私聊这条链上做（主控那一轮）"
     proj, repo, err = _proj_of_req(tk, req.get("project") or ctx.get("project") or "")
     if err: return False, err
     if ctx.get("project") and proj != ctx["project"]: return False, f"项目经理只管自己项目（{ctx['project']}）"
@@ -1259,7 +1259,7 @@ def docs(tk, what=""):
         return ("Yonty Bot 的产品说明。主题（tasks.py docs 主题）：" + "、".join(topics(tk)) +
                 "\n命令（tasks.py docs 命令名，参数和谁能调）：" + "、".join(ops.OPS) + "\n总览是内置的一页：聊天会话的守则里已带，任务会话用 tasks.py docs 总览 读；细节按主题读。")
     if what in ops.OPS:
-        who = {"task": "任务（含定时运行）", "chat": "聊天、项目经理、投递、任务回报这几种会话的主代理"}
+        who = {"task": "任务（含定时运行）", "chat": "聊天、投递、任务回报这几种会话的主代理"}
         return ops.help_text(what) + "\n谁能调：" + "、".join(who.get(w, w) for w in ops.OPS[what]["who"])
     p = os.path.join(docs_dir(tk), what + ".md")
     if os.path.isfile(p):
