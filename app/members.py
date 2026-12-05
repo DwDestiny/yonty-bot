@@ -420,7 +420,8 @@ def retire(tk, name, ctx, why=""):
     m = get(tk, name)
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{name} 不是 {ctx['project']} 的成员"
-    busy = [x for x in tk.all_tasks() if x.get("member") == name and x["status"] in tk.ACTIVE]
+    busy = [x for x in tk.all_tasks() if x["status"] in tk.ACTIVE + ("pending",)
+            and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
     if busy: return False, f"{name} 还有没收的任务：{'、'.join(tk.ref(x) for x in busy)}。先收掉再退场"
     with _lock(tk):
         d = load(tk); d["members"][name].update(status="retired", retired=time.time(), retire_why=why[:200]); save(tk, d)
@@ -455,8 +456,12 @@ def listing(tk, project=None):
 
 # ---------- 触发器 ----------
 def _sched(tk):
-    try: return tk._mod("scheduler").all_()
+    """全部定时任务，每条带上它挂在哪个成员（4.0 新挂的认记录里的 member；升级时从定时任务变来的成员认 legacy_schedule，原记录不改）。"""
+    try: scs = tk._mod("scheduler").all_()
     except Exception: return []
+    leg = {m["legacy_schedule"]: m["name"] for m in load(tk)["members"].values() if m.get("legacy_schedule")}
+    return [dict(sc, member=sc.get("member") or leg.get(sc.get("ref")) or "",
+                 session=sc.get("session") or ("接着" if not sc.get("member") and sc.get("ref") in leg else "")) for sc in scs]
 
 
 def trigger_add(tk, req, ctx, creator):

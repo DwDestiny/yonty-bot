@@ -347,6 +347,24 @@ class MigrateTest(Base):
         self.assertEqual(t['thing'], f"定时-{sc['ref']}")
         self.assertNotIn('member', sch.by_ref(sc['ref']))   # 原来的定时记录不改：回滚到旧版本照样读
 
+    def test_migrated_member_owns_its_old_schedule(self):
+        """升级变来的成员：清单里看得到原来的定时任务；原来的运行没收不能退场；退场时原来的定时任务一起停。"""
+        sch = self.t._mod('scheduler')
+        ok, msg = sch.create(self.me, {'仓库': self.repo, '时间表': '每 30 分钟', '名字': '日报', '任务书': '写日报'},
+                             {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p'}})
+        self.assertTrue(ok, msg)
+        sc = sch.all_()[-1]
+        self.M.migrate(self.me)
+        m = next(x for x in self.M.live(self.me) if x.get('legacy_schedule') == sc['ref'])
+        lst = self.cmd('trigger', do='list')[1]
+        self.assertIn(sc['ref'], lst); self.assertIn(m['name'], lst); self.assertIn('接着', lst)
+        run = sch.fire(self.me, sch.by_ref(sc['ref']))
+        ok, msg = self.cmd('member', do='retire', name=m['name'])
+        self.assertFalse(ok); self.assertIn(self.t.ref(run), msg)
+        self.t.update(run['id'], status='cancelled')
+        self.assertTrue(self.cmd('member', do='retire', name=m['name'])[0])
+        self.assertEqual(sch.by_ref(sc['ref'])['status'], 'stopped')
+
     def test_only_unfinished_lead_plans_get_lines(self):
         a = self.e.task(plan='在做', lead=True, thing='在做', status='running')
         b = self.e.task(plan='做完', lead=True, thing='做完', status='done'); self.t.update(b['id'], status='done')
