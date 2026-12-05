@@ -65,7 +65,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `tasks.py handoff --project 项目` | 交给项目的项目经理，备注从标准输入交，原样转过去 |
+| `tasks.py handoff --to 成员名`（或 `--project 项目`） | 把主人这条消息的原话直达成员（或项目主负责人）；标准输入是可选的协调留言，不超过 300 字 |
 | `tasks.py instruct --task 短名#N [--reason 原因] [--release 发到哪一步]` | 给任务下指令，正文从标准输入交 |
 | `tasks.py task --do 动作 --task 短名#N --arg 内容 [--why 理由]` | 处置、改验证、取消任务、改依赖、挂起、换模型（3.30）。没办成的退回重写，见 3.6 |
 | `tasks.py drop-plan --name 名称 --why 理由 [--project 项目]` | 撤方案 |

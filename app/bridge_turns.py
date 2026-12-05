@@ -595,7 +595,7 @@ def compact_chat(key):
 
 
 def handle(ev):
-    if ev.get("relay"): return br.pm_relay(ev) if ev.get("pm") else br.task_relay(ev)
+    if ev.get("relay"): return br.task_relay(ev)
     if ev.get("compact"): return br.compact_chat(ev["key"])
     if ev.get("deliver"): return br.delivery_turn(ev)
     key = br.session_key(ev)
