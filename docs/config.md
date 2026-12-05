@@ -103,6 +103,18 @@
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
 
+## 成员往下带团队的护栏（5.0）
+
+写在 `tasks.members`，管成员在任务里建下级（说明见 [members.md](members.md) 第 8 节）；`member add`、临时成员、版本负责人自动建成员都按它查。
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `tasks.members.max_depth` | `5` | 团队最多几层，项目主负责人是第 1 层 |
+| `tasks.members.max_subs` | `8` | 一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占） |
+| `tasks.members.max_total` | `40` | 整个实例在岗的成员最多几个 |
+
+派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）；`tasks.accept_agent` 是实例的缺省，不写是 claude。
+
 ## 成员的 token 策略（4.0）
 
 写在 `tasks.agents.<名字>.token`（`<名字>` 是 claude、agy、pi、devin、zcode），改一个 Agent 的默认；成员自己的用 `tasks.py member --do set --token "键=值 ..."` 覆盖。只管成员的任务，不是成员的照旧按 `tasks.sibling_warm_min`、`tasks.sibling_max_ctx`。说明见 [members.md](members.md) 第 5 节。
