@@ -1059,3 +1059,118 @@ def migrate(tk):
                 line_open(tk, t["repo"], t.get("thing") or pname, "版本", "", "", "升级"); did.append(f"版本线 {proj}/{t.get('thing') or pname}")
     if did: tk.decide("4.0 迁移", why="；".join(did)[:500])
     return did
+
+
+# ---------- 5.0 升级迁移 ----------
+BACKUP5 = "backup-5.0"
+
+
+def _backup5(tk):
+    """迁移前把成员、会话、团队状态备份到 state/backup-5.0/；已经有的不覆盖（重跑、回滚后再升都留着最早的原件）。"""
+    import shutil
+    bd = os.path.join(tk.ROOT, "state", BACKUP5)
+    os.makedirs(bd, exist_ok=True)
+    for n in ("members.json", "sessions.json", "team3.json"):
+        src, dst = os.path.join(tk.ROOT, "state", n), os.path.join(bd, n)
+        if os.path.isfile(src) and not os.path.exists(dst): shutil.copy2(src, dst)
+    return bd
+
+
+def _pm_leftovers(tk, proj):
+    """项目经理会话留下的看板和交接（team3.json 里）：写进主负责人的档案，换人接手时不白丢。"""
+    try:
+        with open(os.path.join(tk.ROOT, "state", "team3.json"), encoding="utf-8") as f: st = json.load(f)
+    except (OSError, ValueError): return ""
+    out = []
+    if (st.get("notes") or {}).get(proj): out.append(f"看板：{st['notes'][proj]}")
+    for k, v in sorted((st.get("handoff") or {}).items()):
+        if k.startswith(f"proj:{proj}:") and (v or "").strip(): out.append(f"交接：{v.strip()[-700:]}")
+    return "\n".join(out)[-1500:]
+
+
+def _projects5(tk):
+    """项目全集：任务、定时、会话（proj:项目:…）、成员里出现过的。返回 {短名: 仓库}，没有仓库的拿不到。"""
+    out = {}
+    for t in tk.all_tasks():
+        if t.get("project") and t.get("repo"): out.setdefault(t["project"], t["repo"])
+    try:
+        for sc in tk._mod("scheduler").all_():
+            if sc.get("project") and sc.get("repo"): out.setdefault(sc["project"], sc["repo"])
+    except Exception: pass
+    for m in load(tk)["members"].values():
+        if m.get("project") and m.get("repo"): out.setdefault(m["project"], m["repo"])
+    try:
+        with open(os.path.join(tk.ROOT, "state", "sessions.json"), encoding="utf-8") as f: ses = json.load(f)
+    except (OSError, ValueError): ses = {}
+    for k in ses:
+        if k.startswith("proj:") and k.count(":") >= 2: out.setdefault(k.split(":")[1], "")
+    return out
+
+
+def migrate5(tk):
+    """5.0：成员补介绍和目标；每个项目定一个主负责人（建 projects.json），其余成员的上级改成它；没挂成员的在途任务补上主负责人。
+    先备份；可重复执行（做到一半被杀，再跑接着做）。项目经理会话在这里不动，由 S3 的删除逻辑处理，看板和交接写进主负责人的档案。返回做了什么。"""
+    if load(tk).get("migrated5"): return []
+    did = []
+    _backup5(tk)
+    projs = _projects5(tk)
+    # 1. 成员补字段
+    with _lock(tk):
+        d, ch = load(tk), False
+        for m in d["members"].values():
+            if not (m.get("intro") or "").strip():
+                m["intro"] = (m.get("about") or "").strip()[:200] or (f"负责{m['line']}" if m.get("line") else f"{m.get('project')} 项目的成员"); ch = True
+            for k, v in (("goal", GOAL_TODO), ("persona", ""), ("title", "")):
+                if k not in m: m[k] = v; ch = True
+        if ch: save(tk, d)
+    # 2. 每个项目定主负责人（projects.json 先写，再改成员：做到一半重跑得到同一个结果）
+    plan = {}
+    for proj, repo in sorted(projs.items()):
+        d = load(tk)
+        ms = [m for m in d["members"].values() if m.get("project") == proj and m.get("status") == "active"]
+        repo = repo or next((m["repo"] for m in ms if m.get("repo")), "")
+        if not repo: continue
+        lead = lead_of(tk, proj, repo)
+        new = None
+        if not lead:
+            cands = [m for m in ms if (m.get("parent") or "").strip() in ("主控", "项目经理") and not m.get("legacy_schedule") and m.get("template") != "协调"]
+            if len(cands) == 1: lead = cands[0]
+            else:
+                base = re.sub(r"[\s#/\\:：,，、;；'\"]", "", proj)[:17] + "负责人"
+                name = next(n for n in (base, *(f"{base[:18]}{i}" for i in range(2, 99))) if n not in d["members"])
+                new = {"name": name, "template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": repo, "project": proj, "line": "", "parent": OWNER_PARENT,
+                       "perms": None, "session": "接着", "token": {}, "status": "active", "created": time.time(), "by": "升级（5.0）", "title": "项目负责人",
+                       "intro": f"{proj} 项目的负责人，原来项目经理会话里的事由它接手", "goal": "把项目里的事安排下去，做完向主人汇报", "persona": "", "about": f"{proj} 项目的负责人"}
+                lead = new
+        plan[proj] = (lead["name"], repo, new)
+    with _plock(tk):
+        p = pload(tk)
+        for proj, (name, repo, new) in plan.items():
+            if not (p.get(proj) or {}).get("lead") or not lead_of(tk, proj, repo): p[proj] = dict(p.get(proj) or {}, lead=name, repo=repo, by="升级（5.0）", at=time.time())
+        psave(tk, p)
+    with _lock(tk):
+        d = load(tk)
+        for proj, (name, repo, new) in plan.items():
+            if new and name not in d["members"]: d["members"][name] = new; did.append(f"项目 {proj} 建主负责人 {name}")
+            lead = d["members"][name]
+            if lead.get("parent") != OWNER_PARENT: lead["parent"] = OWNER_PARENT; did.append(f"项目 {proj} 的主负责人是 {name}")
+            if lead.get("title") in ("", None): lead["title"] = "项目负责人"
+            left = _pm_leftovers(tk, proj)
+            if left and not lead.get("inherited"): lead["inherited"] = left; did.append(f"{proj} 的看板和交接写进了 {name} 的档案")
+            for x in d["members"].values():
+                if x.get("project") != proj or x["name"] == name or x.get("status") != "active": continue
+                par = (x.get("parent") or "").strip()
+                if par in OLD_PARENTS or par == OWNER_PARENT or (d["members"].get(par) or {}).get("status") != "active":
+                    x["parent"] = name
+        save(tk, d)
+    # 3. 没挂成员的在途任务补成员：老定时归它升级时建的成员，其余是项目主负责人。档案不在这里存：下次开工按成员现渲染
+    leg = {m["legacy_schedule"]: m["name"] for m in load(tk)["members"].values() if m.get("legacy_schedule") and m.get("status") == "active"}
+    n = 0
+    for t in tk.all_tasks():
+        if t.get("member") or t["status"] not in tk.ACTIVE + ("pending",): continue
+        owner = leg.get(t.get("schedule") or "") or (plan.get(t.get("project")) or ("",))[0]
+        if owner: tk.update(t["id"], _touch=False, member=owner); n += 1
+    if n: did.append(f"{n} 个在途任务补上了成员")
+    d = load(tk); d["migrated5"] = time.time(); save(tk, d)
+    if did: tk.decide("5.0 迁移", why="；".join(did)[:500])
+    return did

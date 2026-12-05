@@ -11,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
+ROOT_APP = Path(__file__).resolve().parents[1] / 'app'
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 
@@ -282,6 +284,132 @@ class DispatchTest(Base):
         e.respond = lambda p, env, cmd: '[转交] proj 做甲' if env.get('FCB_LAYER') != 'pm' else '收到'
         e.b.dispatch(e.ev('开工')); e.drain()
         self.assertTrue([s for s in e.streams if s['env'].get('FCB_LAYER') == 'pm'])   # 有主负责人才转
+
+
+def old_member(name, repo, parent='主控', **kw):
+    """4.x 写下的成员记录：没有介绍和目标，上级是主控或项目经理。"""
+    m = {'name': name, 'template': '执行', 'role': '开发', 'agent': 'claude', 'model': '', 'effort': '', 'repo': repo, 'project': 'proj', 'line': '', 'parent': parent,
+         'perms': None, 'session': '接着', 'token': {}, 'status': 'active', 'created': 1.0, 'by': '主控', 'about': ''}
+    m.update(kw)
+    return m
+
+
+class Migrate5Test(Base):
+    lead = False
+
+    def put(self, *ms, **extra):
+        d = self.M.load(self.me)
+        for m in ms: d['members'][m['name']] = m
+        d.update(extra)
+        self.M.save(self.me, d)
+
+    def state(self, name): return self.e.inst / 'state' / name
+
+    def test_two_candidates_make_a_new_lead_and_everyone_moves_under_it(self):
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控', line='线甲', about='管甲线'), old_member('乙', self.repo, '项目经理'),
+                 old_member('定时-x', self.repo, '主控', legacy_schedule='proj#S1', about='4.0 升级时建的'),
+                 old_member('老协调', self.repo, '主控', template='协调'))
+        did = self.M.migrate5(self.me)
+        self.assertTrue(did)
+        get = lambda n: self.M.get(self.me, n)
+        self.assertEqual(self.projects()['proj']['lead'], 'proj负责人')
+        lead = get('proj负责人')
+        self.assertEqual((lead['parent'], lead['title'], lead['agent'], lead['status']), ('主人', '项目负责人', 'claude', 'active'))
+        self.assertEqual([get(n)['parent'] for n in ('甲', '乙', '定时-x', '老协调')], ['proj负责人'] * 4)
+        self.assertEqual((get('甲')['intro'], get('乙')['intro'], get('甲')['goal']), ('管甲线', 'proj 项目的成员', '（待补）'))   # 没有 about 也没有线的：写“项目的成员”
+        self.assertEqual(get('定时-x')['intro'], '4.0 升级时建的')
+        self.assertTrue(self.M.lead_of(self.me, 'proj'))
+        self.assertIn('目标待补', self.cmd('member', do='list')[1])
+
+    def test_exactly_one_candidate_is_promoted(self):
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控', line='线甲'), old_member('乙', self.repo, '项目经理'), old_member('丙', self.repo, '主控', legacy_schedule='proj#S2'))
+        d = self.M.load(self.me); d['members']['乙']['parent'] = '主人'; self.M.save(self.me, d)   # 乙已经是别人的上级位置：不算候选
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj']['lead'], '甲')
+        get = lambda n: self.M.get(self.me, n)
+        self.assertEqual((get('甲')['parent'], get('甲')['title'], get('甲')['line'], get('甲')['intro']), ('主人', '项目负责人', '线甲', '负责线甲'))   # 它原来的线不丢
+        self.assertEqual((get('乙')['parent'], get('丙')['parent']), ('甲', '甲'))
+        self.assertNotIn('proj负责人', self.M.load(self.me)['members'])
+
+    def test_backup_idempotent_and_resumable(self):
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控'), old_member('乙', self.repo, '主控'))
+        (self.e.inst / 'state' / 'sessions.json').write_text(json.dumps({'proj:proj:p2p:oc_p': {'id': 's1'}, 'p2p:oc_p': {'id': 's2'}}), encoding='utf-8')
+        before = self.state('members.json').read_text(encoding='utf-8')
+        self.M.migrate5(self.me)
+        bd = self.state('backup-5.0')
+        self.assertEqual((bd / 'members.json').read_text(encoding='utf-8'), before)   # 原件
+        self.assertTrue((bd / 'sessions.json').exists())
+        self.assertEqual(self.M.migrate5(self.me), [])   # 做过不再做
+        after = self.state('members.json').read_text(encoding='utf-8')
+        # 做到一半被杀：标记没写上，再跑一遍得到同一个结果，备份还是最早的原件
+        d = self.M.load(self.me); d.pop('migrated5'); self.M.save(self.me, d)
+        self.M.migrate5(self.me)
+        self.assertEqual((bd / 'members.json').read_text(encoding='utf-8'), before)
+        names = sorted(self.M.load(self.me)['members'])
+        self.assertEqual(names, sorted(['甲', '乙', 'proj负责人']))
+        self.assertEqual(self.projects()['proj']['lead'], 'proj负责人')
+        self.assertEqual(json.loads(self.state('sessions.json').read_text(encoding='utf-8')).keys(), {'proj:proj:p2p:oc_p', 'p2p:oc_p'})   # 会话不在这里丢，由取消项目经理会话那一块处理
+
+    def test_resume_after_projects_written_before_members(self):
+        """projects.json 先写、成员后改：中间被杀，再跑不会因为候选变了又建一个负责人。"""
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控'))
+        self.M.psave(self.me, {'proj': {'lead': '甲', 'repo': self.repo}})   # 上次写到这里
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj']['lead'], '甲')
+        self.assertEqual(self.M.get(self.me, '甲')['parent'], '主人')
+        self.assertEqual(sorted(self.M.load(self.me)['members']), ['甲'])
+
+    def test_pm_board_and_handoff_go_to_lead_profile(self):
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控'))
+        (self.e.inst / 'state' / 'team3.json').write_text(json.dumps({'notes': {'proj': '发版卡在评审'}, 'handoff': {'proj:proj:p2p:oc_p': '待办：等 CI'}}), encoding='utf-8')
+        self.M.migrate5(self.me)
+        p = self.M.profile(self.me, '甲')
+        self.assertIn('发版卡在评审', p); self.assertIn('等 CI', p)
+
+    def test_in_flight_tasks_get_a_member(self):
+        self.put(old_member('甲', self.repo, '主控'), old_member('定时-x', self.repo, '主控', legacy_schedule='proj#S1'))
+        run = self.e.task(status='running'); done = self.e.task(status='done'); sc = self.e.task(status='approved', schedule='proj#S1')
+        self.M.migrate5(self.me)
+        ld = self.M.lead_of(self.me, 'proj')['name']
+        load = lambda t: self.t.load(t['id'])
+        self.assertEqual(load(run)['member'], ld)
+        self.assertEqual(load(sc)['member'], '定时-x')   # 老定时归升级时按它建的成员
+        self.assertFalse(load(done).get('member'))       # 做完的不动
+        self.assertEqual(load(run)['updated'], run['updated'])   # 补成员不算动过
+
+    def test_project_without_repo_is_skipped(self):
+        (self.e.inst / 'state' / 'sessions.json').write_text(json.dumps({'proj:ghost:p2p:oc_p': {'id': 's1'}}), encoding='utf-8')
+        self.M.migrate5(self.me)   # 只有会话、没有仓库的项目拿不到仓库：不建负责人，也不报错
+        self.assertNotIn('ghost', self.projects())
+
+    def test_existing_lead_is_kept(self):
+        self.e.seed_lead()
+        self.put(old_member('丁', self.repo, '主控'))
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj']['lead'], '负责人')
+        self.assertEqual(self.M.get(self.me, '丁')['parent'], '负责人')
+
+    def test_rollback_restores_backup_only_across_5_0(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('up_t', ROOT_APP / 'upgrade.py'); up = importlib.util.module_from_spec(spec); spec.loader.exec_module(up)
+        st = self.e.inst / 'state'; up.STATE = str(st)
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控'))
+        before = (st / 'members.json').read_text(encoding='utf-8')
+        self.M.migrate5(self.me)
+        self.assertNotEqual((st / 'members.json').read_text(encoding='utf-8'), before)
+        self.assertEqual(up.restore_state('4.2.3', '4.3.0'), [])   # 没跨 5.0：不碰
+        self.assertEqual(up.restore_state('5.0.0', '5.1.0'), [])
+        self.assertTrue((st / 'backup-5.0').is_dir())
+        self.assertIn('members.json', up.restore_state('4.2.3', '5.0.0'))
+        self.assertEqual((st / 'members.json').read_text(encoding='utf-8'), before)   # 放回了原件
+        self.assertFalse((st / 'backup-5.0').exists()); self.assertFalse((st / 'projects.json').exists())
+        self.assertEqual(up.restore_state('4.2.3', '5.0.0'), [])   # 备份用掉了，不会再还原一次
 
 
 if __name__ == '__main__':
