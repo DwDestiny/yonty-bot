@@ -456,10 +456,9 @@ class ProjectTurnTest(OC.Harness):
         self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
 
     def test_task_cannot_call_project(self):
-        t = self.e.task(status='running', member='负责人', thing='成员-负责人')
-        with self.assertRaises(ValueError) as cm:   # 任务里不能指定主负责人：project 只给聊天那一轮用
-            self.t.task_op(t, 'project', {'do': 'set', 'project': 'proj', 'member': '负责人'})
-        self.assertIn('不在任务里用', str(cm.exception))
+        r = self.b.box_now(0, 'project', {'do': 'set', 'project': 'proj', 'member': '负责人'})   # 认不出是聊天里的哪一轮（任务、定时运行）
+        self.assertIn('指定主负责人', r['err'])
+        self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], '负责人')
 
 
 if __name__ == '__main__':
