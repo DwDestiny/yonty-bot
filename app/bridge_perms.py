@@ -76,7 +76,7 @@ def _btn(text, value, kind="default"):
 def perm_card(x, state=""):
     """权限请求的卡片。state：空是等你定；不然是定了以后的结果一行（按钮去掉；超时的留着按钮能补批）。"""
     tmpl = {"": "orange", "expired": "grey", "allowed": "green", "denied": "red"}.get(x["status"] if state else "", "blue")
-    body = [{"tag": "markdown", "content": "\n".join(x["lines"])[:2500] or " "}]
+    body = [{"tag": "markdown", "content": "\n".join(x["lines"]) or " "}]   # 不截：长的 perm_send 改发文字
     if state: body.append({"tag": "markdown", "content": f"**{state}**"})
     if not state or x["status"] == "expired":
         v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
@@ -111,7 +111,7 @@ def perm_send(x):
     """把一条请求发给主人：开了卡片发卡片，发不出去、没开的发文字。返回发没发出去。"""
     tk = br.tasks._me()
     ch = x.get("channel") or ("feishu" if br.FEISHU_ON else "wecom")   # 发到请求来的那个渠道上主人的私聊
-    if br.cards_on() and ch == "feishu":
+    if br.cards_on() and ch == "feishu" and len("\n".join(x["lines"])) <= 6000:   # 卡片放不下的发文字，主人要看得到全部
         nonce = secrets.token_hex(6)
         with P()._lock(tk):
             d = P().load(tk)

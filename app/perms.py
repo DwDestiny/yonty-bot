@@ -80,7 +80,7 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
     with _lock(tk):
         d = load(tk); d["seq"] += 1
         pid = f"p{d['seq']}"
-        d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(x)[:600] for x in lines][:20], "exec": exec_,
+        d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,
                           "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by,
                           "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False, **({"channel": channel} if channel else {})})
         save(tk, d)

@@ -180,5 +180,50 @@ class CardTest(Base):
         self.assertEqual((got[0]['sender_id'], got[0]['content'], got[0]['chat_type']), (MATE, '/tasks', 'p2p'))
 
 
+class EntryTest(Base):
+    """新命令从真的入口进（dispatch），服务当场回，不起模型的一轮。"""
+    def test_commands_answered_by_service(self):
+        self.act('post', script='echo POSTED >> posted.txt', danger='对外')
+        me = self.t.dl.task_sender(self.tk, self.e.task(owner=True, member='Max', thing='主线'))
+        for i in range(3): self.acts.request(self.tk, 'post', {}, me)
+        cases = [('/perms', {}), ('/allow p1', {}), ('/always p2', {}), ('/deny p3', {}),
+                 ('@_user_1 /perms', dict(chat='oc_g', chat_type='group'))]
+        for text, kw in cases:
+            n = len(self.e.sent)
+            self.b.dispatch(self.e.ev(text, **kw)); self.e.drain()
+            self.assertGreater(len(self.e.sent), n, text)
+        self.assertEqual(self.e.streams, [], '权限命令不起模型')
+        self.assertEqual([self.req(p)['status'] for p in ('p1', 'p2', 'p3')], ['allowed', 'allowed', 'denied'])
+        self.assertEqual(len(self.lines()), 2)
+        n = len(self.e.sent)
+        self.b.dispatch(self.e.ev('/allow p3', sender=MATE, chat='oc_m')); self.e.drain()
+        self.assertEqual(self.req('p3')['status'], 'denied'); self.assertEqual(len(self.lines()), 2)
+
+
+class LegacyTest(Base):
+    """4.1 以前就在等批的同事派活（没有权限请求）：/approve 照老路办，过期照老规矩。"""
+    def test_old_pending_task_still_approves_and_expires(self):
+        t = self.e.task(owner=False, status='pending')
+        self.assertIsNone(self.P.find(self.tk, 'task', t['id']))
+        r = self.b.task_command(self.e.ev(f'/approve {self.t.ref(t)}'))
+        self.assertIn('排上了', r); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
+        old = self.e.task(owner=False, status='pending'); self.t.update(old['id'], created=time.time() - 10 ** 6)
+        self.b.task_tick()
+        self.assertEqual(self.t.load(old['id'])['status'], 'expired')
+
+
+class RuleTest(Base):
+    def test_read_rule_covers_subpaths_same_agent_only(self):
+        ex = {'type': 'grant', 'ref': 'g1'}
+        st, pid = self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes', agent='claude')
+        self.P._finish(self.tk, pid, status='allowed', rule={'kind': '读私密', 'key': '/data/notes', 'agent': 'claude', 'pid': pid})
+        self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes/a.md\n/data/notes/b', agent='claude')[0], 'auto')
+        self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes2/a.md', agent='claude')[0], 'pending')
+        self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes/a.md\n/etc/x', agent='claude')[0], 'pending')
+        self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes/a.md', agent='agy')[0], 'pending', '换了 Agent 不算')
+        self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Kid', key='/data/notes/a.md', agent='claude')[0], 'pending', '别的成员不算')
+        self.assertEqual(self.P.ask(self.tk, '改配置', 't', [], ex, subject='Max', key='x', can_always=False)[0], 'pending')
+
+
 if __name__ == '__main__':
     unittest.main()

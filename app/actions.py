@@ -182,11 +182,13 @@ def request(tk, name, params, sender, scope=None, direct=False):
         aid = f"{by}.a{tk.fsio.bump(_sp(tk)[:-5] + '.seq.json', by, ns)}"   # 编号只增，不随裁剪变
         xs.append({"id": aid, "name": name, "params": params, "by": by, "subject": subject, "task": sender.get("task"), "status": "pending", "ts": time.time()})
         _save(tk, xs)
-    lines = [f"参数：{json.dumps(params, ensure_ascii=False)[:500]}", f"登记的说明：{a.get('why') or '没写'}"] \
+    pj = json.dumps(params, ensure_ascii=False)
+    if len(pj) > 1800: raise ValueError("参数太长，主人在请求里看不全，拆短了再提")   # 主人看到的要是要办的全部
+    lines = [f"参数：{pj}", f"登记的说明：{a.get('why') or '没写'}"] \
         + ([f"每天上限 {a['daily']} 次，今天已办 {used_today(tk, name, subject if a.get('daily_per') == 'member' else None)} 次"] if a.get("daily") else []) \
         + ([f"能撤回：{a['undo'].get('script', '')[:120]}"] if a.get("undo") else [])
     st, res = tk._mod("perms").ask(tk, kind, f"{sender.get('label') or by} 要做动作 {name}", lines, {"type": "act", "ref": aid},
-                                   subject=subject, key=name, to=to, agent=agent, by=by)
+                                   subject=subject, key=name, to=to, agent=agent, by=by, can_always=dg != "改配置")
     if st == "auto":
         return True, approve(tk, aid, True, "总是允许")
     return True, f"已提交权限请求 {res}（动作 {name}，{kind}），主人定了以后结果进{'你的收件箱' if to.get('task') else '这个会话'}。先做别的，不用等。"
@@ -219,12 +221,16 @@ def register(tk, name, spec, sender):
     if not chain or sender.get("task"): raise ValueError("动作登记只收主人私聊这条链上的主控、项目经理交的")
     spec = {k: spec[k] for k in ("script", "params", "danger", "deny", "daily", "daily_per", "undo", "why") if k in spec}
     old = get(tk, name)
-    lines = [("改登记（原来的会被替换）" if old else "新登记"), f"要跑的命令：{spec['script'][:400]}",
-             f"参数：{json.dumps(spec.get('params') or {}, ensure_ascii=False)[:300]}",
+    for k, v, cap in (("script", spec["script"], 1500), ("params", json.dumps(spec.get("params") or {}, ensure_ascii=False), 800),
+                      ("deny", json.dumps(spec.get("deny") or {}, ensure_ascii=False), 600), ("undo", (spec.get("undo") or {}).get("script", ""), 800),
+                      ("why", str(spec.get("why") or ""), 300)):
+        if len(v) > cap: raise ValueError(f"{k} 超过 {cap} 字，主人在请求里看不全。长的命令写成仓库里的脚本，登记里调它")
+    lines = [("改登记（原来的会被替换）" if old else "新登记"), f"要跑的命令：{spec['script']}",
+             f"参数：{json.dumps(spec.get('params') or {}, ensure_ascii=False)}",
              f"危险类别：{spec.get('danger') or '不危险（主控这条链直接办，不问你）'}"] \
-        + ([f"禁用内容：{json.dumps(spec['deny'], ensure_ascii=False)[:200]}"] if spec.get("deny") else []) \
+        + ([f"禁用内容：{json.dumps(spec['deny'], ensure_ascii=False)}"] if spec.get("deny") else []) \
         + ([f"每天上限：{spec['daily']} 次" + ("（按成员分开数）" if spec.get("daily_per") == "member" else "")] if spec.get("daily") else []) \
-        + ([f"撤回：{spec['undo']['script'][:200]}"] if spec.get("undo") else []) + [f"用途：{spec.get('why') or '没写'}"]
+        + ([f"撤回：{spec['undo']['script']}"] if spec.get("undo") else []) + [f"用途：{spec.get('why') or '没写'}"]
     st, pid = tk._mod("perms").ask(tk, "改配置", f"{sender.get('label') or subject} 要登记动作 {name}", lines,
                                    {"type": "reg", "ref": name, "spec": spec}, subject=subject, can_always=False, to=to, by=sender.get("ref") or subject)
     return f"登记交给主人了（权限请求 {pid}），允许了才生效。"
