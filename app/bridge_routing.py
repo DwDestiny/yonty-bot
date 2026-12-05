@@ -329,9 +329,9 @@ def schedule_directive(ev, result):
         if not f: break
         made = []
         ok, msg = sch.create(tasks._me(), f, creator, made)
-        if ok and not owner:
-            sc = made[-1] if made else {}
-            br.owner_dm(ev.get("channel", "feishu"), f"{creator['name']} 建了一个定时任务，等你批：{msg}\n" + (sch.scope_text(sc) if sc else ""))
+        if ok and not owner and made:   # 4.1：同事建的定时任务走权限请求
+            try: msg += f"（权限请求 {br.perm_sched_ask(made[-1], creator, msg)}）"
+            except Exception: br.log.exception("sched perm failed")
         result = head; out.append(msg)
     return "\n\n".join([result] + out).strip() if out else result
 

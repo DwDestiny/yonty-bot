@@ -30,6 +30,7 @@ X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
 FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
+CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
 WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **CHANNELS.get("wecom", {}))
 OWNER_OPEN_ID = CFG.get("owner_open_id", "")
 OWNER_NAME = CFG.get("owner_name", "主人")
@@ -407,6 +408,8 @@ def main():
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()
+    if FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
+        threading.Thread(target=card_loop, args=(stopping,), daemon=True).start()
     if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线（只加不改，做过就不再做）
         try:
             did = tasks.members.migrate(tasks._me())
@@ -458,6 +461,7 @@ _bind(_part("bridge_watch"))
 _bind(_part("bridge_routing"))
 _bind(_part("bridge_relay"))
 _bind(_part("bridge_ambient"))
+_bind(_part("bridge_perms"))
 
 
 if __name__ == "__main__":

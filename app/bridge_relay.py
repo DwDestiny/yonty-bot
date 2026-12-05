@@ -500,4 +500,6 @@ def task_loop(stopping):
         except Exception: br.log.exception("compact sweep failed")
         try: br.upgrade_tick()
         except Exception: br.log.exception("upgrade tick failed")
+        try: br.perm_tick()
+        except Exception: br.log.exception("perm tick failed")
         br.updates_kick()

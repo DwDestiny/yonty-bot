@@ -304,8 +304,20 @@ def service_run(line):
         if name == "diag": return tasks.diag_text(rest.strip())
         if name == "mr": return tasks.create_mr(argv, owner=True)
         if name == "act":
-            if not argv: return "用法：tasks.py act <动作名> [--参数 值 ...]"
+            if not argv: return "用法：tasks.py act <动作名> [--参数 值 ...]；tasks.py act --undo xN；tasks.py act --register 名字 --file 登记.json"
             me = {"type": "ctrl", "ref": "主控", "label": "主控", "key": "p2p:" + br.OWNER_OPEN_ID, "owner": True, "hop": 0}
+            if argv[0] == "--undo": return acts.undo(tasks._me(), argv[1] if len(argv) > 1 else "", me)[1]
+            if argv[0] == "--register":   # 4.1：登记动作是改配置的权限请求，主人允许了服务才写进 actions/
+                if len(argv) != 4 or argv[2] not in ("--file", "--spec"): return "用法：tasks.py act --register 名字 --file 登记.json（或 --spec 'JSON'）"
+                if argv[2] == "--file":
+                    p = os.path.realpath(os.path.expanduser(argv[3]))
+                    if tasks.named_private(p) or p.startswith(os.path.realpath(br.ROOT) + os.sep) or not os.path.isfile(p) or os.path.getsize(p) > 20000:
+                        return "登记文件要是 20KB 以内、不在机器人目录和私密目录里的普通文件"
+                    with open(p, encoding="utf-8") as f: raw = f.read()
+                else: raw = argv[3]
+                try: spec = json.loads(raw)
+                except ValueError as e: return f"登记不是 JSON：{e}"
+                return acts.register(tasks._me(), argv[1], spec, me)
             return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
         return f"不认识的命令 {name}：只有 diag、mr、act。"
     except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"

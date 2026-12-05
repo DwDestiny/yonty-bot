@@ -22,6 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Base(unittest.TestCase):
+    @property
+    def notes(self):
+        """4.1：成员项目外权限走权限请求，发给主人的是请求的文字版。"""
+        P = self.me._mod('perms')
+        return [P.text_of(self.me, x) for x in P.load(self.me)['reqs'] if x['exec']['type'] == 'member']
+
     def setUp(self):
         def patch(c):
             c['tasks'].setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium'}
@@ -32,10 +38,9 @@ class Base(unittest.TestCase):
         self.me = self.t._me()
         self.repo = str(self.e.repo)
         self.e.task(status='done')   # 有 proj 这个项目
-        self.notes = []
         self.shared = str(self.e.work / 'shared'); os.makedirs(self.shared)
         self.t.T['sibling_warm_min'] = 55
-        self.ctx = {'by': '主控', 'project': '', 'write': True, 'notify': self.notes.append,
+        self.ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
                     'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
 
     def cmd(self, op, ctx=None, **req):
@@ -125,8 +130,8 @@ class PermTest(Base):
         self.assertIn(os.path.realpath(inside), self.M.effective(self.me, m)['read'])
         out = self.shared
         ok, msg = self.cmd('member', do='set', name='Max', read=out, why='要看对照材料')
-        self.assertTrue(ok, msg); self.assertIn('审批', msg)
-        self.assertEqual(len(self.notes), 1); self.assertIn('/approve m1', self.notes[0]); self.assertIn('要看对照材料', self.notes[0])
+        self.assertTrue(ok, msg); self.assertIn('权限请求', msg)
+        self.assertEqual(len(self.notes), 1); self.assertIn('/allow p1', self.notes[0]); self.assertIn('m1', self.notes[0]); self.assertIn('要看对照材料', self.notes[0])
         self.assertNotIn(os.path.realpath(out), self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'])   # 没批之前不给
         self.assertIn('批了', self.M.approve(self.me, 'm1'))
         self.assertIn(os.path.realpath(out), self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'])
@@ -320,7 +325,7 @@ class DocsTest(Base):
         for f in sorted((ROOT / 'app' / 'docs-agent').glob('*.md')):
             for m in re.finditer(r"tasks\.py ([a-z-]+)((?:\s+--[a-z-]+(?:\s+(?!--)[^\s\x60]+)?)*)", f.read_text(encoding='utf-8')):
                 op = m.group(1)
-                if op in ('docs', 'help', 'inbox'): continue
+                if op in ('docs', 'help', 'inbox', 'act'): continue   # act 由服务单独办，参数是动作自己的
                 if op not in ops: bad.append(f'{f.name}: {op}'); continue
                 for flag in re.findall(r"--([a-z-]+)", m.group(2)):
                     if flag not in ops[op]['args'] and flag != 'text': bad.append(f'{f.name}: {op} --{flag}')

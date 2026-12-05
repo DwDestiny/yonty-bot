@@ -260,17 +260,14 @@ def request(tk, m, want, why, by, notify=None):
         d["approvals"] = [x for x in d["approvals"] if x["status"] == "pending"] + [x for x in d["approvals"] if x["status"] != "pending"][-200:]
         save(tk, d)
     ag = m.get("agent") or "claude"
-    lines = [f"【成员权限审批 {aid}】回 /approve {aid} 批准，/reject {aid} 不批。",
-             f"成员：{m['name']}（{m.get('project')} · {m.get('template') or '无模板'} · 上级 {m.get('parent') or '主控'}）",
+    lines = [f"成员：{m['name']}（{m.get('project')} · {m.get('template') or '无模板'} · 上级 {m.get('parent') or '主控'}）",
              f"Agent：{tk.agents.AGENTS.get(ag).label if ag in tk.agents.AGENTS else ag}" + (f"。它读到的内容会发给 {VENDOR[ag]}" if ag in VENDOR else ""),
              "要的项目外权限："] + [f"- {k}：{'、'.join(v)}" for k, v in (("读", extra["read"]), ("MCP", extra["mcp"]), ("设备", extra["devices"]), ("动作", extra["actions"])) if v] \
         + [f"为什么：{why or '没写'}", f"提的人：{by}"]
-    try:
-        if notify: notify("\n".join(lines))
-        else: tk.decide("成员审批没送到", id=aid, why="这一轮没有能私聊主人的通道")
-    except Exception as e: tk.decide("成员审批没送到", id=aid, why=type(e).__name__)
-    tk.decide("成员权限申请", id=aid, member=m["name"], by=by)
-    return "pending", f"超出项目的部分发给主人审批了（{aid}），批了才生效；没批之前成员只用项目内的权限"
+    st, pid = tk._mod("perms").ask(tk, "项目外权限", f"成员 {m['name']} 要项目外的权限（{aid}）", lines, {"type": "member", "ref": aid},
+                                   subject=m["name"], can_always=False, by=by)   # 批了本身就是长期的，没有“总是允许”
+    tk.decide("成员权限申请", id=aid, member=m["name"], by=by, perm=pid)
+    return "pending", f"超出项目的部分发给主人了（权限请求 {pid}），允许了才生效；之前成员只用项目内的权限"
 
 
 def _merge(a, extra, agent, by):
@@ -279,19 +276,20 @@ def _merge(a, extra, agent, by):
     return out
 
 
-def approve(tk, aid, yes=True):
-    """主人批或不批一条成员权限申请。返回给主人的话。"""
+def approve(tk, aid, yes=True, late=False, why=""):
+    """主人批或不批一条成员权限申请（经权限请求 pN）。返回给主人的话。late：超时自动拒绝以后补批。"""
     with _lock(tk):
         d = load(tk)
         x = next((a for a in d["approvals"] if a["id"] == aid), None)
         if not x: return f"没有 {aid} 这条申请。"
+        if late and yes and x["status"] == "expired": x["status"] = "pending"
         if x["status"] != "pending": return f"{aid} 已经{'批过了' if x['status'] == 'approved' else '处理过了'}。"
         m = d["members"].get(x["member"])
         if not m or m.get("status") != "active": x["status"] = "void"; save(tk, d); return f"{aid} 的成员 {x['member']} 已经不在了，作废。"
         if (m.get("agent") or "claude") != x.get("agent", "claude"):
             x["status"] = "void"; save(tk, d)
             return f"{aid} 申请时成员用的是 {x.get('agent')}，现在换成了 {m.get('agent')}，作废，要重新申请。"
-        x["status"] = "approved" if yes else "rejected"; x["done"] = time.time()
+        x["status"] = "approved" if yes else "expired" if why == "超时自动拒绝" else "rejected"; x["done"] = time.time()
         if yes: m["approved"] = _merge(approved(tk, m), x["want"], agent=m.get("agent") or "claude", by=f"主人批 {aid}")
         save(tk, d)
     tk.decide("成员权限审批", id=aid, member=x["member"], approved=yes)

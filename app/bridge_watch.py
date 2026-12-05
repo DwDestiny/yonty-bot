@@ -400,7 +400,7 @@ def task_tick():
             if not ok: br.log.error("task #%s event %s dropped after 20 tries", n, t.get("posted", 0))
             t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)   # 发完才记，重启后不丢不重
         st = t["status"]
-        if st == "pending" and now - t["created"] > br.APPROVAL_S:
+        if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
             t = tasks.update(n, status="expired")
             br.task_say(t, f"{tasks.ref(t)} 等了 {tasks.T['approval_hours']} 小时没人批，作废了。", f"t{n}x")
         elif st == "running" and now - (t.get("launched") or now) > 20 and not tasks.alive(t):

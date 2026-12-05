@@ -369,19 +369,34 @@ def grant_now(pid, me, req):
         where = f"任务 {tasks.ref(t)} 的收件箱（{rq.get('name') or '某人'}派的" + ("" if rq.get("owner") else "，不是你派的") + "）"
         to = {"task": t["id"], "label": tasks.ref(t)}
     else: return {"err": "认不出调用方：tasks.py grant 只在聊天、项目经理那一轮和任务里用；定时运行能读什么由建它的人定。"}
-    try: gid, text, receipt = grants.request(tasks._me(), me, req, to, where)
-    except ValueError as x: return {"err": str(x)}
-    ch, res = br.owner_post("feishu" if br.FEISHU_ON else "wecom", text, "grant-" + gid)   # 直接私聊主人：投递给主人的会截短、会进摘要，/approve 那一行就看不到了
-    if not ch or res is False:
-        grants.unsent(tasks._me(), gid)
-        return {"err": f"申请没发到{br.OWNER_NAME}的私聊（渠道没配好或发送失败），作废了，过一会儿再申请。"}
-    return {"ok": receipt}
-
-
-def grant_decide(gid, yes):
-    """主人 /approve gN、/reject gN：服务替它读（或不读），叫醒申请的那个会话或任务。"""
     tk = tasks._me()
-    msg, x = grants.approve(tk, gid, yes)
+    try: gid, text, receipt = grants.request(tk, me, req, to, where)
+    except ValueError as x: return {"err": str(x)}
+    g = next((y for y in grants._load(tk) if y["id"] == gid), {})
+    subject, _, agent, _ = br.acts.who(tk, me)
+    P = tasks._mod("perms")   # 4.1：读申请是“读私密”类的权限请求；主体有“总是允许”这些路径的直接给
+    st, pid = P.ask(tk, "读私密", f"{me.get('label') or me.get('ref')} 要读 {len(g.get('paths') or [])} 个路径（{gid}）", text.split("\n")[1:],
+                    {"type": "grant", "ref": gid}, subject=subject, key="\n".join(g.get("paths") or []), to=to, agent=agent,
+                    ttl_s=int(g.get("ttl") or 60) * 60, by=me.get("ref") or "")
+    if st == "auto":
+        br.grant_decide(gid, True, why="总是允许")
+        return {"ok": f"{br.OWNER_NAME}对这些路径设了“总是允许”，服务已经替你读好，内容在" + ("你的收件箱" if to.get("task") else "你这个会话的下一轮开头") + "。"}
+    x = P.get(tk, pid)
+    if not x or not br.perm_send(x):
+        grants.unsent(tk, gid)
+        with P._lock(tk):
+            d = P.load(tk)
+            for y in d["reqs"]:
+                if y["id"] == pid: y["status"] = "denied"; y["result"] = "没发到主人"
+            P.save(tk, d)
+        return {"err": f"申请没发到{br.OWNER_NAME}的私聊（渠道没配好或发送失败），作废了，过一会儿再申请。"}
+    return {"ok": receipt.replace("申请已发给主人，编号 " + gid, f"申请已发给主人（权限请求 {pid}，读申请 {gid}）")}
+
+
+def grant_decide(gid, yes, late=False, why=""):
+    """权限请求定了（4.1 起老的 /approve gN 也走这里）：服务替它读（或不读），叫醒申请的那个会话或任务。"""
+    tk = tasks._me()
+    msg, x = grants.approve(tk, gid, yes, late=late, why=why)
     if not x: return msg
     to = x["to"]
     if to.get("task"):

@@ -10,9 +10,8 @@
 2. Claude 跑 `tasks.py dispatch`，任务书从标准输入交，其余写成参数（3.25 起；字段和参数的对照见 2.4）。bridge 校验参数，检查仓库，建任务。模型和思考档由服务定（`pick_model`）：除评审（opus/medium）外都从 sonnet 起步，隐私和密钥靠推送前的扫描和合并前的评审拦（2026-11-25 主人定）。界面、图、动效、视频这类要看质感的活例外：派活时写 `--craft "什么画面"`，从 opus/medium 起步，做不成再升到 opus/xhigh；评审不受影响，jev 打分不改它，试点也不自动拿它（2026-11-26 主人定）。本机跑、有验证命令的开发活（含没写角色的）固定 sonnet/medium，会话写了也不听；别的角色听会话写的，没写用角色模板的默认，写 opus 的改成 sonnet/high（sonnet 最高 high）。验证两次没过、或被上级退回两次，升一档：sonnet → opus/medium → opus/xhigh（haiku 先升到 sonnet/medium）；云端跑的没有自动换人的机会。主人的话派的、写了 `--model opus --forced` 的照写的用，不自动升档；上一个判了没达成、重派的同名任务听项目经理写的。`decide.points.task: on` 时 jev 照常打分，分数只记录、给 ZCode 试点判风险，不定档。项目经理派开发活没写 `--verify` 会退回（可以写 无）。同一个会话里服务不自己换模型，免得缓存白写；主人或上级用“换模型”命令换的例外，下一轮生效（3.30，见 2.2）。验证两次没过（或返工后按失败交回），服务自动升一档：同一个工作树和分支，新会话，首条提示带上换人原因、最近的验证输出和要重新取的指令；到 opus/xhigh 为止。审批快照、开工消息和 `/task 短名#N` 都写明用的哪个。任务里派子代理也按子活儿挑模型。实测（2026-11-21）：haiku、sonnet、opus 在 `--permission-mode auto` 下都能正常跑命令，`--effort` 五档都接受。
 3. 审批：
    - 主人派的：直接排队。
-   - 同事在群里派的：bridge 在**同一个群**里 @ 主人，附任务书快照。主人在群里 @机器人 回 `/approve 短名#N` 或 `/reject 短名#N`。
-   - 同事私聊派的：bridge **私聊主人**（优先同一渠道）。主人私聊回 `/approve 短名#N`，bridge 回原会话告诉同事。
-   - 只认主人的发送人 ID。24 小时没人批自动作废（`tasks.approval_hours`）。
+   - 同事派的（群里或私聊）：bridge 给主人发一条“同事请求”类的权限请求（4.1，见 [boundary.md](boundary.md) 4.3），私聊主人，优先同一渠道，附任务书快照。主人回 `/allow pN` 或 `/approve 短名#N` 开工，`/deny pN` 或 `/reject 短名#N` 作罢；“总是允许”以后这位同事派给同一成员的活直接开工。
+   - 只认主人的发送人 ID。24 小时没人定自动拒绝，任务变成“过期”（`tasks.approval_hours`），7 天内主人还能补批。
 4. 开工：按资源放行（2.0 起，取代 `tasks.max_running`）。服务每 5 秒看内存余量和压力：预计可用 = 现在可用 − 在跑任务还会涨的部分 − 新任务的估计。低于底线 max(1.5G, 总内存 10%) 不开；单元总数上限 8。估计取 max(派活写的 `--mem`, 同类历史峰值)；没有历史时，开发、排查、验收按 4G，其余 1G。够了就用 `systemd-run --user` 起一个独立单元（macOS 用独立进程组）。每次放行和改投记进 `state/decisions.jsonl`，`/why 短名#N` 看理由。bridge 重启不影响任务。字段见 config.md 的 `tasks.resources`。
 5. 运行中：Claude 用待办工具列计划；重要节点跑 `tasks.py progress --text …`，bridge 马上转发。飞书 30 分钟没动静会发一次心跳（`tasks.heartbeat_min`），企微不发。
 6. 提问：Claude 跑 `tasks.py ask --text …` 并结束这一轮，任务变“等回复”。
@@ -38,7 +37,8 @@
 | `/bind 短名` / `/unbind` | 主人 | 把这个群绑到项目 / 解绑 |
 | `/why 短名#N` | 主人 | 看放行或改投的理由（`state/decisions.jsonl`） |
 | `/schedules` | 主人 | 定时任务，见 [schedules.md](schedules.md) |
-| `/approve 短名#N.aK` | 主人 | 批准授权类动作（`tasks.py act` 提出的第 K 个） |
+| `/approve 短名#N.aK` | 主人 | 批准要主人定的动作（`tasks.py act` 提出的第 K 个），等于 `/allow` 对应的权限请求 |
+| `/allow` `/always` `/deny pN`、`/perms` | 主人 | 权限请求，见 boundary.md 4.3 |
 | `/approve gN` / `/reject gN` | 主人 | 批不批读权限申请（`tasks.py grant`，见 boundary.md 5.1） |
 | `/team` | 主人 | 角色模板和各项目的事 |
 | `/quota`、`/quota zcode [短名#N]`、`/quota go` | 主人（私聊） | 额度状态；额度暂停时换 ZCode 接着干；把剩下的额度用完。见 6.3 |
@@ -59,7 +59,7 @@
 | `tasks.py progress --text …` | 进展，马上转发到派活人的聊天 |
 | `tasks.py help [操作]` | 操作表里每个命令的用法（`app/ops.py`）。这几个命令输出一行 JSON 回执：`{"ok": …, "msg" 或 "error", "hint"}`，没办成退出码 1 |
 | `tasks.py res` | 看资源余量和估计 |
-| `tasks.py act` | 提出动作（修补、授权、花钱、方向、禁止），见 boundary.md |
+| `tasks.py act` | 跑登记过的动作；`--undo xN` 撤回；`--register 名字 --file 登记.json` 提登记。见 boundary.md 4.3 |
 
 聊天会话（主控、项目经理、投递、任务回报）里办事用这些命令（3.24），收下的在这一轮回复写完后执行，没办成退回：
 

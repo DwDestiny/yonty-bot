@@ -151,23 +151,27 @@ def read_all(tk, paths):
     return "\n".join(parts)
 
 
-def approve(tk, gid, yes=True, now=None):
-    """主人批或不批。返回 (给主人的话, 申请记录或 None)；批了的内容已经存好、任务的已进收件箱，聊天会话的等 take()。"""
+def approve(tk, gid, yes=True, now=None, late=False, why=""):
+    """主人批或不批。返回 (给主人的话, 申请记录或 None)；批了的内容已经存好、任务的已进收件箱，聊天会话的等 take()。
+    late：权限请求超时自动拒绝以后主人补批（4.1）：这条记成 expired 的照样能批，不看 ttl。"""
     now = now or time.time()
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)
         x = next((x for x in xs if x["id"] == gid), None)
         if not x: return f"没有读权限申请 {gid}。", None
+        if late and yes and x["status"] in ("expired", "rejected") and x.get("timeout"): x.update(status="pending", ts=now, taken=False, taken_idem=None)   # 超时自动拒绝的，主人补批：内容要重新交
         if x["status"] != "pending": return f"{gid} 已经{ {'approved': '批过了', 'given': '批过、内容也交了', 'rejected': '不批了', 'expired': '过期了'}.get(x['status'], x['status'])}。", None
-        if now - x["ts"] > x["ttl"] * 60:
+        if now - x["ts"] > x["ttl"] * 60 and why != "超时自动拒绝":
             x["status"] = "expired"; _save(tk, xs)
             return f"{gid} 过期了（{x['ttl']} 分钟内有效），让它重新申请。", None
         x["status"] = "approved" if yes else "rejected"
         x["at"] = now
+        if why == "超时自动拒绝": x["timeout"] = True
         _save(tk, xs)
     tk.decide("读权限审批", id=gid, approved=yes, by=x["by"])
     if not yes:
-        body = f"主人没批读取申请 {gid}（{x['why']}）。别换路去读，按没有这份资料的路子接着干。"
+        body = (f"读取申请 {gid}（{x['why']}）超时没人定，自动拒绝并挂起；主人之后补批了会再叫你。别换路去读。" if why == "超时自动拒绝"
+                else f"主人没批读取申请 {gid}（{x['why']}）。别换路去读，按没有这份资料的路子接着干。")
         if x["to"].get("task"): tk.inbox_add(x["to"]["task"], tk.OWNER_NAME, False, body, kind="留言")
         else: _put(tk, x, body)
         return f"{gid} 不批，告诉 {_who(x)} 了。", x

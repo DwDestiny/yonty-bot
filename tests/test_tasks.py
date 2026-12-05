@@ -205,9 +205,9 @@ class TaskTest(unittest.TestCase):
     def test_group_colleague_needs_approval_in_group(self):
         ev = self.ev('x', sender='ou_mate')
         out = self.b.task_directive(ev, self.directive())
-        ref = re.search(r'/approve ([\w.-]+#\d+)', out).group(1)
+        ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         n = self.t.resolve(ref)[0]['id']
-        self.assertIn(f'<at user_id="{OWNER}">', out)      # 在原群里 @ 主人
+        self.assertRegex(out, r'权限请求 p\d+')      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人
         self.assertEqual(self.t.load(n)['status'], 'pending')
         self.assertIn('只有小王能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
         self.assertEqual(self.t.load(n)['status'], 'pending')
@@ -219,7 +219,7 @@ class TaskTest(unittest.TestCase):
         out = self.b.task_directive(ev, self.directive())
         n = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         self.assertEqual(self.wx[-1]['chatid'], 'boss')    # 私聊主人
-        self.assertIn(f'/approve {n}', self.wx[-1]['content'])
+        self.assertRegex(self.wx[-1]['content'], r'/allow p\d+'); self.assertIn(n, self.wx[-1]['content'])
         self.wx.clear()
         self.assertIn('排上了', self.b.task_command(self.ev(f'/approve {n}', sender='boss', chat='boss', chat_type='p2p', channel='wecom')))
         self.assertEqual(self.wx[-1]['chatid'], 'mate')    # 回原会话说一声

@@ -91,7 +91,7 @@ class AuthTest(InstBase):
         t = self.task(owner=False)
         r = self.e.cli('act', 'fix', FCB_TASK_ID=t['id'], FCB_OWNER=1)
         self.assertFalse((self.e.inst / 'ran.txt').exists(), r.stdout + r.stderr)
-        self.assertIn('审批', r.stdout)
+        self.assertIn('权限请求', r.stdout)   # 4.1：同事派的任务提的动作，不危险也要主人定
 
     def test_act_scope_from_record(self):
         (self.e.inst / 'actions').mkdir(exist_ok=True)
@@ -334,7 +334,7 @@ class CommandLineHasNoOwnerTest(unittest.TestCase):
         r = self.e.cli('diag', FCB_OWNER=1)
         self.assertNotEqual(r.returncode, 0); self.assertIn('诊断由服务执行', r.stderr + r.stdout)
         r = self.e.cli('act', 'fix', FCB_OWNER=1)
-        self.assertFalse((self.e.inst / 'ran.txt').exists(), '命令行不直接跑修补类动作'); self.assertIn('审批', r.stdout)
+        self.assertFalse((self.e.inst / 'ran.txt').exists(), '命令行不直接跑修补类动作'); self.assertIn('权限请求', r.stdout)
 
     def test_cli_delivery_turn_cannot_dispatch_or_raise_budget(self):
         t, other = self.e.task(owner=True, budget=10), self.e.task(owner=True, title='别的', status='waiting')

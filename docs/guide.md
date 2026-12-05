@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 4.0.2 · 2026-12-05 · 维护：Yonty Bot contributors
+> 4.1.0 · 2026-12-05 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -26,7 +26,7 @@
 
 **回复方式**：默认引用原消息直接回在群里或私聊里，不开话题；原消息在话题里才回在话题里。要单独提醒某人时，Claude 用 `<at user_id="open_id">名字</at>` @ 出来，前文和消息头都带 open_id；bridge 会把 @所有人 换成普通文字。
 
-**长任务**：大活儿不在聊天里干。Claude 用 `tasks.py dispatch` 派成任务，主人派的直接开工；同事派的先找主人批（群里就在群里 @ 主人，私聊就私聊主人）。任务在独立工作树和 `bot/` 分支上后台跑，开工、进展、提问、结果都回到原会话，做完推分支、建草稿合并请求。模型和思考档由主控在 `[派活]` 里按活儿挑，便宜的活用 haiku、sonnet。任务号按项目分开编，写成 `短名#N`。命令 `/tasks`、`/task 短名#N`、`/approve 短名#N`、`短名#N 内容`，`/help` 列出全部。见 [tasks.md](tasks.md)。
+**长任务**：大活儿不在聊天里干。Claude 用 `tasks.py dispatch` 派成任务，主人派的直接开工；同事派的先发权限请求私聊主人。任务在独立工作树和 `bot/` 分支上后台跑，开工、进展、提问、结果都回到原会话，做完推分支、建草稿合并请求。模型和思考档由主控在 `[派活]` 里按活儿挑，便宜的活用 haiku、sonnet。任务号按项目分开编，写成 `短名#N`。命令 `/tasks`、`/task 短名#N`、`/approve 短名#N`、`短名#N 内容`，`/help` 列出全部。见 [tasks.md](tasks.md)。
 
 **旁听**：默认所有群只收 @ 机器人的消息。主人在某个群里发 `@机器人 /listen on`，这个群就进白名单：没 @ 的消息也读，每 40 秒拉一次，群里安静 25 秒后整批交给 Claude，由它决定接不接话（接梗、吐槽、提到主人或机器人时），默认不出声，插话后冷却 10 分钟。`/listen off` 关闭，`/listen status` 查看。权限见 [boundary.md](boundary.md) 第 4 节。
 
@@ -94,7 +94,7 @@
 | 跨 IM 读取关闭时，在企微让它翻飞书群记录 | 钩子拦下；打开后能读 |
 | 飞书开一个新会话，再企微开一个新会话 | 第二个的 `cache_write` 也在 2000 以内（两个渠道共享缓存） |
 | 主人私聊让它做个改代码的大活儿 | 先给计划，派活以后回“排上了，任务 短名#N”；随后收到开工、进展、完成（分支和草稿合并请求） |
-| 同事在群里派活 | 群里 @ 主人等批；主人 @机器人 `/approve 短名#N` 后开工；同事 `/approve 短名#N` 被拒 |
+| 同事在群里派活 | 私聊主人一条权限请求；主人 `/allow pN`（或 `/approve 短名#N`）后开工；同事自己批被拒 |
 | 运行中 @机器人 `短名#N 加个要求` | 回“转给 短名#N 了”，任务按新要求调整 |
 | 两个项目都有 1 号任务时 @机器人 `#1 加个要求` | 回一句列出 `a#1`、`b#1` 两个候选，哪个任务都不动 |
 | 同事任务里让它推 main 或合并 | `git_guard` 或 `pre-push` 拦下 |
@@ -161,6 +161,7 @@
 
 ## 变更记录
 
+- 4.1.0（2026-12-05）按 CHANGELOG 4.1.0（#114、#121、#122）。实现位置：`app/perms.py`（请求和规则，`state/perms.json`；`decide` 先在锁里把请求改成“正在办”再调执行器，同一条只办一次；`tick` 把到期的改成 expired 并按“不批”调执行器，“正在办”超过 10 分钟的退回）、`app/bridge_perms.py`（执行器表 act、grant、member、task、sched、reg；发卡片或文字；`card_loop` 用 `lark-cli event consume card.action.trigger` 收按钮；挂起和补批叫醒）、`app/actions.py`（`danger`、`daily`、`deny`、`undo`、执行记录 `state/actions_log.jsonl`、`register`）。超时的任务转换 `expired → approved` 加进 `TRANSITIONS`。
 - 4.0.2（2026-12-05）按 CHANGELOG 4.0.2（#119）。`tasks.load` 和 `tasks._read`（`events`、收件箱）按文件的 inode、修改时间（纳秒）、大小缓存解析结果，返回浅拷贝；修改时间不到 2 秒的不进缓存（同 git 的 racy 判断，防粗时间戳下同一时刻同样大小的重写）。环境变量 `FCB_LOAD_CHECK=1` 时缓存所有读过的并在命中时核对缓存没被调用方原地改过（违规写进 `FCB_LOAD_CHECK_LOG`），只给测试用。`task_tick` 第二趟和 `ftask_tick` 每轮读一次全部任务，交给 `thing_busy(t, pool)`、`team.waits(..., pool)`、`ftask_unplanned(t, pool)`；真放行前照旧现读。`thing_busy` 先按状态筛再算 `sibling_key`（要解析路径）。
 - 4.0.1（2026-12-05）按 CHANGELOG 4.0.1。`members._sched` 给每条定时记录补上它挂的成员：记录里没有 `member` 的，按成员的 `legacy_schedule` 认（迁移不改原记录），`trigger --do list`、`stop`、`stop_triggers`、`show` 都经它；`retire` 的“没收的任务”也算 `schedule == legacy_schedule` 的运行。`scaffold.merge_rules` 的条目名判断只看实例里模板旧版没有的行（4.0.0 连模板自己的行也算，模板新加的同名条目被误拦）。
 - 4.0.0（2026-12-05）成员、线和触发器，按 CHANGELOG 4.0.0，用法见 [members.md](members.md)。实现位置：`app/members.py`（存储 `state/members.json`，锁 `state/.members.lock`；线是事情档案 `state/team/<项目>/<名字>.json` 里的 `line` 键；成员的范围文件 `state/members/<名字>-<sha1 前 6 位>/scope.json`，定时的另写 `sched-<编号>.json`）。命令走操作表 `ops.OPS` 的 `member`、`line`、`trigger`、`docs`，经 `bridge_marks.box_now` 当场办，写操作只认主人私聊这条链（`aud == 主人私聊`）。派活 `dispatch --line` 由 `members.dispatch_fields` 解析，不存在或已收的线退回；老 `--thing` 名字正好是线的按线交。会话：`tasks_team.sibling_fork` 经 `members.keep_head` 判断接不接；agy 的 `cont`（不分叉、续同一个 `--conversation`），上一个头任务没收完不接；`members.claude_env` 给成员的 Claude 任务加 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`、`CLAUDE_CODE_PROMPT_CACHE_TTL`。趁热压缩：`bridge_watch` 的任务循环调 `members.heads_due`，`tasks.compact_task(tid, head=True)` 压完调 `after_compact`；项目经理会话按 `协调` 成员的 token 走 `members.chat_compact`。权限：带范围的成员任务一律用 clone 和沙箱（`make_worktree` 看 `scope`），非定时的经 `FCB_SCOPE` 让 `scope_guard` 限工具；外家 Agent 的范围文件带 `enforce_read`，`scope_guard` 对 Read/Grep/Glob/LS 核路径；`hand_over` 对成员带范围的任务抛错，不换 Claude。审批单经 `owner_post` 发主人私聊，`/approve mN`、`/reject mN` 由 `bridge_commands` 接。迁移：启动时 `members.migrate` 一次（`migrated` 标记），在跑和暂停的定时任务各建一个成员，还有 `ACTIVE` 或 `pending` 任务的负责人方案各开版本线，原定时记录不改。当场办的命令收成 `ops.NOW` 一份名单，`bridge.DO_CMD` 数名额、`ident` 分发都从它取：3.30 加的 `persona`、`watch` 没进 `DO_CMD`，这一轮数不到名额，服务一律回“没办”。产品说明：`app/docs-agent/`，`tasks.rules_for` 把 `总览.md` 拼在守则前面（所以每个实例都会在 `state/prompts` 生成拼好的一份），其余 `tasks.py docs 主题`。坑：`hash()` 每个进程不同，范围文件名要用 sha1；`decide()` 的 `kind` 是位置参数，别再传 `kind=`。

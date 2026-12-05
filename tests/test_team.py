@@ -221,7 +221,7 @@ class GateTest(Base):
         ev = self.e.ev('做', sender=A.MATE, chat='oc_g', ctype='group') if 'ctype' in A.Inst.ev.__code__.co_varnames else dict(self.e.ev('做', sender=A.MATE, chat='oc_g'), chat_type='group')
         self.b.team.save_plan('proj', '整改', '任务:\n- 甲 | src/a |\n')
         out = self.b.task_directive(dict(ev, pm='proj'), block(self.e.repo, '甲', 'src/a'))
-        self.assertEqual(self.by('甲')['status'], 'pending'); self.assertIn('/approve', out)
+        self.assertEqual(self.by('甲')['status'], 'pending'); self.assertIn('权限请求', out)
 
     def test_interim_pm_result_is_not_lost(self):
         self.b.run_claude = self.fake_run
