@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as AF
 import test_team as TT
 import time
+from pathlib import Path
 from test_accept_flow import Inst  # noqa: E402
 
 # 假 Claude：第 n 次调用照 plan.json 的第 n 步跑 tasks.py 命令，再交一条回复
@@ -201,9 +202,13 @@ class ChatQuiet(TT.Base):
         self.assertTrue(self.b.team.SILENT.match(self.run_turn()))
         self.assertEqual(len(self.prompts), 1)
 
-    def test_quiet_but_words_are_still_sent(self):
-        self.respond_with(('其实还有一句', True))
-        self.assertEqual(self.run_turn(), '其实还有一句')
+    def test_quiet_wins_over_trailing_words(self):
+        """跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，写的字记进决策日志。"""
+        self.respond_with(('Nothing new for 主人 here.', True))
+        self.assertTrue(self.b.team.SILENT.match(self.run_turn()))
+        self.assertEqual(len(self.prompts), 1, '不当空回复退回')
+        log = self.b.tasks.DECISIONS
+        self.assertIn('Nothing new for', Path(log).read_text() if os.path.exists(log) else '')
 
     def test_empty_reply_without_quiet_is_sent_back_once(self):
         self.respond_with(('', False), ('补上的话', False))

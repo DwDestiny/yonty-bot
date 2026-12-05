@@ -421,7 +421,9 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
         with br.BOX_LOCK: br.BOXES.pop(tok, None)
         return None
     blocks, quiet = br.box_take(tok)
-    if quiet and not text.strip(): text = "[不回]"
+    if quiet and text.strip() and text.strip() != "[不回]":   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
+        tasks.decide("不回话那一轮写的字没发", session=key, text=text.strip()[:300])
+    if quiet: text = "[不回]"
     return br.with_blocks(text, blocks)
 
 
