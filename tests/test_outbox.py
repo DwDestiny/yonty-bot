@@ -22,7 +22,7 @@ class OutboxTest(Box):
     def test_persona_rules_readable_in_box(self):
         """#103：项目有常驻提示词时，Claude 的守则文件在 state/prompts/ 下，箱里要读得到，不然定时运行起不来。"""
         p = self.e.inst / 'prompts' / '项目' / 'proj.md'; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('PERSONA-MARK\n')
-        rf = self.t.rules_for(self.run_.get('project') or '', self.run_.get('role') or '')
+        rf = self.t.rules_for_task(self.run_)
         self.assertIn('/state/prompts/', rf)
         r = self.box(f'cat {rf}')
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('PERSONA-MARK', r.stdout)

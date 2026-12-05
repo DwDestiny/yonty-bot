@@ -95,7 +95,10 @@ class Lead(TT.Base):
     def test_lead_makes_the_request_extras_do_not(self):
         lead, scan, film = self.go(); self.e.tick()
         p = self.t.first_prompt(self.by('文档'), 'origin/main')
-        self.assertIn('从头做到尾', p); self.assertIn('开子代理', p); self.assertIn('建草稿合并请求', p); self.assertIn('攒到一起问', p)
+        self.assertIn('从头做到尾', p); self.assertIn('建草稿合并请求', p)
+        self.assertIn('tasks.py docs 版本负责人', p); self.assertNotIn('开子代理', p); self.assertNotIn('攒到一起问', p)   # 5.0：办法挪进产品说明“版本负责人”，首条提示只指路
+        how = self.t.members.docs(self.t._me(), '版本负责人')
+        self.assertIn('子任务', how); self.assertIn('攒到一起问', how); self.assertIn('不拆给别人', how)
         self.assertFalse(self.t.part(lead)); self.assertTrue(self.t.part(scan))
         q = self.t.first_prompt(self.by('片子'), 'origin/main')
         self.assertIn('由负责人合进这个版本的合并请求', q); self.assertNotIn('建草稿合并请求', q); self.assertNotIn('收口', q)

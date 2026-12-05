@@ -711,7 +711,7 @@ def docs_dir(tk):
 
 def topics(tk):
     d = docs_dir(tk)
-    return sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md")) if os.path.isdir(d) else []
+    return sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
 
 
 def docs(tk, what=""):
@@ -720,7 +720,7 @@ def docs(tk, what=""):
     ops = tk.ops
     if not what:
         return ("Yonty Bot 的产品说明。主题（tasks.py docs 主题）：" + "、".join(topics(tk)) +
-                "\n命令（tasks.py docs 命令名，参数和谁能调）：" + "、".join(ops.OPS) + "\n内置的一页在你的守则里（“产品说明”一节），细节按主题读。")
+                "\n命令（tasks.py docs 命令名，参数和谁能调）：" + "、".join(ops.OPS) + "\n总览是内置的一页：聊天会话的守则里已带，任务会话用 tasks.py docs 总览 读；细节按主题读。")
     if what in ops.OPS:
         who = {"task": "任务（含定时运行）", "chat": "聊天、项目经理、投递、任务回报这几种会话的主代理"}
         return ops.help_text(what) + "\n谁能调：" + "、".join(who.get(w, w) for w in ops.OPS[what]["who"])

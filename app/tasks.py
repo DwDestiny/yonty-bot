@@ -94,8 +94,14 @@ def persona_parts(project="", role="", pm=False):
         if body: out.append((f"{kind}{'：' + name if name else ''}的常驻提示词（{OWNER_NAME}定的）", body))
     return out
 
-def rules_for(project="", role="", pm=False):
-    """守则加上常驻提示词拼成的一份系统提示文件。内容一样就是同一个文件（按内容取名），缓存前缀稳定；没有提示词就用守则本身。"""
+RULES_TASK_MAX = 12 * 1024   # 任务和成员会话的系统提示超过这个只记一条决策，不拦（agy 另有 24KB 的硬限制，在 agents.py）
+SHARED_DEFAULT = ["隐私和安全", "安全底线"]
+
+def rules_for(project="", role="", pm=False, kind="chat", member=""):
+    """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
+    kind="chat"：主控聊天和群聊旁听（含项目经理会话，S3 删），总览 + 实例守则全文 + 常驻提示词；
+    kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
+    if kind == "task": return _task_rules(project, role, member)
     parts = persona_parts(project, role, pm)
     ov = overview()
     if not parts and not ov: return RULES
@@ -104,9 +110,82 @@ def rules_for(project="", role="", pm=False):
     except OSError: base = ""
     # 产品说明的内置一页放在最前面（4.0）：守则长，agy 的规则文件超过 24KB 会截断后面的
     text = (ov.rstrip() + "\n\n" if ov else "") + base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+    return _prompt_file(text)[0]
+
+def _prompt_file(text):
+    """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
     p = os.path.join(ROOT, "state", "prompts", hashlib.sha256(text.encode()).hexdigest()[:20] + ".md")
-    if not os.path.isfile(p): os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    fresh = not os.path.isfile(p)
+    if fresh: os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    return p, fresh
+
+def rules_for_task(t):
+    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。"""
+    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "")
+
+def _task_rules(project, role, member):
+    parts = [charter().strip()]
+    shared = shared_sections()
+    if shared: parts.append(shared)
+    prof = getattr(members, "profile", None)   # 成员档案（S2 实现）：没有就不带
+    prof = prof(_me(), member) if prof and member else ""
+    if prof and prof.strip(): parts.append(prof.strip())
+    parts += [f"## {h}\n\n{b}" for h, b in persona_parts(project, role)]
+    sl = skill_list()
+    if sl: parts.append(sl)
+    text = "\n\n".join(parts) + "\n"
+    p, fresh = _prompt_file(text)
+    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
+        if not shared: decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
+        if len(text.encode()) > RULES_TASK_MAX: decide("守则超长", why=f"任务会话的系统提示 {len(text.encode())} 字节，超过 {RULES_TASK_MAX}")
     return p
+
+def charter():
+    """系统准则（docs-agent/准则.md），所有会话都带；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
+    try:
+        with open(os.path.join(ROOT, "docs-agent", "准则.md"), encoding="utf-8") as f: s = f.read()
+    except OSError: return ""
+    return s.replace("{{OWNER}}", OWNER_NAME).replace("{{INSTANCE}}", ROOT)
+
+def shared_titles():
+    """实例守则里哪些 ## 节要带进成员和任务会话：config 的 rules.shared，没写用默认。"""
+    r = CFG.get("rules")
+    v = r.get("shared") if isinstance(r, dict) else None
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else list(SHARED_DEFAULT)
+
+def shared_sections():
+    """从实例守则里按 ## 标题抽出共享节，原样拼在一起；一节都没抽到就是空串。运行时抽，主人改了守则下一个会话就变。"""
+    want = shared_titles()
+    try:
+        with open(RULES, encoding="utf-8") as f: text = f.read()
+    except OSError: return ""
+    secs, cur = {}, None
+    for line in text.split("\n"):
+        if line.startswith("## "): cur = line[3:].strip(); secs.setdefault(cur, [line])
+        elif line.startswith("# ") and not line.startswith("## "): cur = None
+        elif cur is not None: secs[cur].append(line)
+    return "\n\n".join("\n".join(secs[w]).strip() for w in want if w in secs).strip()
+
+def docs_oneliner(path):
+    """一篇产品说明的一句话：标题后第一行 “> ” 开头的。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for i, line in enumerate(f):
+                if line.startswith("> "): return line[2:].strip()
+                if i > 6: break
+    except OSError: pass
+    return ""
+
+def skill_list():
+    """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读（不超过 600 字节）。没有 docs-agent 就是空串。"""
+    d = os.path.join(ROOT, "docs-agent")
+    names = [n for n in members.topics(_me())]
+    if not names: return ""
+    rows = []
+    for n in names:
+        one = docs_oneliner(os.path.join(d, n + ".md"))
+        rows.append(f"- {n}：{one}" if one else f"- {n}")
+    return "## 产品说明（按需读）\n\n`tasks.py docs 主题` 读正文：\n" + "\n".join(rows)
 
 def overview():
     """产品说明的内置一页（docs-agent/总览.md），每个会话都带。没有就是空串。"""

@@ -15,6 +15,12 @@
     }
   },
   "cross_im_read": false,
+  "rules": {
+    "shared": [
+      "隐私和安全",
+      "安全底线"
+    ]
+  },
   "webhook": {
     "listen": "",
     "sources": {}

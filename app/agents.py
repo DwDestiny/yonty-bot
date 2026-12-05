@@ -27,6 +27,12 @@ class Claude:
 
     def env(self, tk, t): return tk.advisor_env(t)
 
+    def tips(self):
+        """只有 Claude Code 才有的工具和拦截，给任务首条提示加几句；别家的 Agent 没有这些，不提。"""
+        return ["先用待办工具列计划。",
+                "派子代理时按子活儿挑模型：查找、汇总、机械改动用 haiku，常规编码和测试用 sonnet，难的设计和排查才用 opus。",
+                "读被拦的路径时，Claude Code 自己的权限拦截也一样走 `tasks.py grant` 申请，别换路去读。"]
+
     def stream(self, tk, t): return Passthrough()
 
     def usage(self, tk):
@@ -58,6 +64,8 @@ class ZCode:
 
     def __init__(self, conf=None): self.conf = conf or {}
 
+    def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
+
     def ready(self): return bool(self.conf.get("cmd")) and all(os.path.exists(x) for x in self.conf["cmd"] if x.startswith("/")) and bool(shutil.which("bwrap"))
 
     def home(self, tk, t): return os.path.join(tk.TASK_ROOT, "agents", str(t["id"]))
@@ -73,7 +81,7 @@ class ZCode:
             "features": {"mcp": False, "subagent": False, "memory": False, "skill": False}, "memory": {"use": False},
             "plugins": {"enabled": False}, "skills": {"enabled": False}, "hooks": {"enabled": True, "events": {e: hook for e in EVENTS}}}))
         try:
-            with open(tk.rules_for(t.get("project") or "", t.get("role") or ""), encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
+            with open(tk.rules_for_task(t), encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
         except OSError: rules = ""
         tk.fsio.write(os.path.join(h, ".zcode", "AGENTS.md"), rules)
         if not os.path.exists(self.hook_log(tk, t)): tk.fsio.write(self.hook_log(tk, t), "")
@@ -205,6 +213,8 @@ def agy_hook(stdin, env=None):
 
 
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
+AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
+AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
 
 
 def agy_tiered(m):
@@ -239,6 +249,8 @@ class Agy:
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
     def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("agy") or "/nonexistent/agy"))
+
+    def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
@@ -283,14 +295,17 @@ class Agy:
         if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
         up = self._foreign(ws)
         if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
+        try:
+            with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
+        except OSError: rules = ""
+        body = AGY_RULES_HEAD + rules
+        n = len(body.encode("utf-8"))
+        if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
         a = os.path.join(ws, ".agents")
         hook = {"matcher": "*", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} agy-hook", "timeout": 60}]}
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
-        try:
-            with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
-        except OSError: rules = ""
-        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), "---\ntrigger: always_on\n---\n" + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
+        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
         tk.fsio.write(manifest, json.dumps(self._files(ws)))
         return ""
@@ -298,7 +313,7 @@ class Agy:
     def prepare(self, tk, t):
         """开工前：查、写工作树里的 agy 配置（_write_ws），再把 .agents/ 加进 .git/info/exclude，不提交。"""
         wt = t["worktree"]
-        why = self._write_ws(tk, wt, tk.rules_for(t.get("project") or "", t.get("role") or ""), self._manifest(tk, t))
+        why = self._write_ws(tk, wt, tk.rules_for_task(t), self._manifest(tk, t))
         if why: return why
         ex = tk.git(wt, "rev-parse", "--git-path", "info/exclude").stdout.strip()
         if not ex: return "工作树不是 git 仓库"
@@ -538,6 +553,8 @@ class Pi:
 
     def __init__(self, conf=None): self.conf = conf or {}
 
+    def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
+
     def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("pi") or "/nonexistent/pi"))
 
     def node(self): return os.path.realpath(shutil.which("node") or "/nonexistent/node")
@@ -576,7 +593,7 @@ class Pi:
     def binds(self, tk, t):
         """会话目录、配置目录可写（Pi 要在配置目录里写锁和 auth.json，只读就起不来，2026-12-04 实测）；配置每轮由服务重写，文件工具改它由护栏拦；共用的构建缓存可写。"""
         h = self.home(tk, t); os.makedirs(os.path.join(h, "sessions"), mode=0o700, exist_ok=True); os.chmod(h, 0o700)
-        ad = self._agent_dir(tk, os.path.join(h, "agent"), tk.rules_for(t.get("project") or "", t.get("role") or ""))
+        ad = self._agent_dir(tk, os.path.join(h, "agent"), tk.rules_for_task(t))
         if not os.path.exists(self.hook_log(tk, t)): tk.fsio.write(self.hook_log(tk, t), "")
         a = ["--bind", h, h]
         for p in self.conf.get("write") or []:
@@ -843,6 +860,8 @@ class Devin:
             if d == top or not d.startswith(top + os.sep): return ""
             d = os.path.dirname(d)
 
+    def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
+
     def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("devin") or "/nonexistent/devin"))
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
@@ -883,7 +902,7 @@ class Devin:
         f = self.foreign(t["worktree"])
         self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
         if self.refused: return [sys.executable, "-c", ""], ""
-        cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for(t.get("project") or "", t.get("role") or ""))
+        cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
         return self._cmd(cf, self.model(t), t["session_id"] if resume else ""), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):

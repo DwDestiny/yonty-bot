@@ -244,7 +244,7 @@ def _sandbox(t):
         w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
     if ag.boxed: return a + ag.binds(tk._me(), t) + ["--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
-    rf = tk.rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
+    rf = tk.rules_for_task(t)   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
     if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = tk.transcript_dir(wt); os.makedirs(own, exist_ok=True)
     same = lambda x: (t.get("schedule") and x.get("schedule") == t["schedule"]) or (t.get("member") and x.get("member") == t["member"]) \
