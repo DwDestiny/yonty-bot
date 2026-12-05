@@ -580,7 +580,7 @@ def dispatch_one(ev, d):
     if owner and ev.get("pm") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["pm"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
-    br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴
+    if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过
     n, tid, h = tasks.ref(t), t["id"], tasks.T["approval_hours"]
     br.log.info("task %s created by %s (%s): %s", n, ev.get("sender_id"), "owner" if owner else "pending", repo)
     head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()

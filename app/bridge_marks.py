@@ -448,7 +448,7 @@ def member_instruct(m, t, req):
     tk, M = tasks._me(), tasks.members
     for k, w in (("release", "发版要主人点头，成员不能写 --release"), ("budget", "预算只有主人和有权定的上级能加，成员不能写 --budget"), ("unlock-accept", "放开验收测试只有主人能定")):
         if req.get(k): return {"err": w}
-    e = br.rec_check(dict(req, op="instruct"))
+    e = br.rec_check({k: v for k, v in dict(req, op="instruct").items() if k != "rid"})
     if e: return {"err": e}
     mine = set(M.subtree(tk, m["name"])) | {m["name"]}
     pool = [x for x in tasks.all_tasks() if x["id"] != t["id"] and (x.get("member") in mine or (x.get("requester") or {}).get("member") == m["name"])]
@@ -459,7 +459,11 @@ def member_instruct(m, t, req):
     if x.get("lead") and (w := team.release_held(x, body)): return {"err": f"给 {n} 的指令要发版（{w}），没转：发版要{br.OWNER_NAME}点头，成员不能下"}
     why = tasks.steer_block(x, body, br.RELAY_MAX)
     if why: return {"err": why}
-    key = f"mi{t['id']}:{req.get('rid') or hashlib.sha1(str(body).encode()).hexdigest()[:10]}:{tid}"
+    if req.get("rid"): key = f"mi{t['id']}:{req['rid']}:{tid}"   # 发件箱重送同一个请求号：只转一次
+    else:
+        with br.lock:
+            k = (tasks.load(t["id"]).get("instruct_n") or 0) + 1; tasks.update(t["id"], _touch=False, instruct_n=k)
+        key = f"mi{t['id']}:n{k}:{tid}"
     if tasks.inbox_seen(tid, key): return {"ok": f"这条已经转给 {n} 了，不重复转。"}
     tasks.inbox_add(tid, m["name"], False, body, upper=True, idem=key)
     tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
@@ -476,7 +480,9 @@ def task_cmd(me, op, req):
     m = M.of_task(tk, t)
     if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
     req = {k: v for k, v in req.items() if k != "op"}
-    rid = req.pop("rid", None)
+    e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
+    if e: return {"err": e}
+    rid = req.get("rid")
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": m["name"], "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}

@@ -70,7 +70,12 @@ class BuildTeam(Base):
         self.assertTrue(rec['ok'], rec)
         it = self.t.inbox_items(x['id'])[-1]
         self.assertEqual(it['who'], LEAD)
-        self.assertFalse(it.get('owner')); self.assertFalse(self.t.personal(it['who'])) if hasattr(self.t, 'personal') and False else None
+        self.assertIn('owner', it); self.assertFalse(it['owner']); self.assertTrue(it.get('upper'))
+        self.assertFalse(self.t.personal(it), '成员写的话不是主人亲手发的')
+        self.assertTrue(self.t.personal(dict(it, owner=True, upper=False)), '对照：同一条换成主人身份才算')
+        rec = self.go('instruct', '--task', self.t.ref(x), text='继续')
+        rec = self.go('instruct', '--task', self.t.ref(x), text='继续')   # 同样的话说两次：都转，不当成重送
+        self.assertEqual(len(self.t.inbox_items(x['id'])), 3)
         self.assertIn('原因: 做错', self.t.format_one(it))
 
     def test_dispatch_without_line_makes_temp_member_under_caller(self):
@@ -197,6 +202,27 @@ class Limits(Base):
         self.assertFalse(rec['ok']); self.assertIn('不建临时成员', rec['error'])
 
 
+class ScopedLead(Base):
+    def setUp(self):
+        super().setUp()
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
+        self.assertTrue(ok, msg)
+
+    def test_temp_member_of_a_scoped_lead_is_scoped_too(self):
+        self.dispatch('临时活')
+        tm = self.mem(self.made('临时活')['member'])
+        self.assertTrue(tm['temp']); self.assertIsNotNone(tm['perms'], '带范围的负责人建的临时成员也带范围')
+        self.assertTrue(set(tm['perms']['tools']) <= {'Read', 'Grep'})
+
+    def test_legacy_schedule_member_cannot_lead(self):
+        self.sub('定时甲', '--line', 'A')
+        d = self.M.load(self.me); d['members']['定时甲']['legacy_schedule'] = 'proj#S1'; self.M.save(self.me, d)
+        self.run_as('定时甲')
+        rec = self.go('member', '--do', 'add', '--name', 'X', '--repo', str(self.e.repo), '--intro', 'a', '--objective', 'b')
+        self.assertFalse(rec['ok']); self.assertIn('不是项目', rec['error'])
+        self.assertFalse(self.dispatch('越权', ok=False)['ok'])
+
+
 class Dispatch(Base):
     def test_no_cloud_no_release_no_budget_no_forced(self):
         self.sub('甲', '--line', 'A')
@@ -225,6 +251,12 @@ class Dispatch(Base):
         self.b.team.set_held('proj', True)
         rec = self.dispatch('停工中', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('停工', rec['error'])
+
+    def test_outbox_path_checks_fields_too(self):
+        t = self.t.load(self.cur)
+        with self.assertRaises(ValueError) as cm: self.t._outbox_do(t, {'op': 'board', 'text': '一句话', 'zzz': 'y', 'rid': 'q1'})
+        self.assertIn('不认识这些字段', str(cm.exception))
+        self.assertIn('更新了', self.t._outbox_do(t, {'op': 'board', 'text': '一句话', 'rid': 'q2'}))
 
     def test_retry_with_same_command_makes_a_second_task_but_outbox_rid_dedupes(self):
         t = self.t.load(self.cur)

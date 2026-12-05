@@ -170,7 +170,7 @@ def in_scope(tk, caller, name, self_ok=False):
 
 def can_lead(tk, m):
     """能往下带团队的成员：项目主负责人，或名下有线。"""
-    return bool(m) and m.get("status") == "active" and (is_lead(tk, m) or bool(owned_lines(tk, m)))
+    return bool(m) and m.get("status") == "active" and not m.get("legacy_schedule") and (is_lead(tk, m) or bool(owned_lines(tk, m)))   # 4.0 升级时从定时任务变来的成员没人盯着，不带团队
 
 
 def tools_cap(tk, cm):
@@ -1019,7 +1019,8 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
     err = guard(tk, (cm or lead or {}).get("name") or OWNER_PARENT)
     if err: return None, "不建临时成员：" + err
-    tm = temp_member(tk, repo, proj, cm or lead, d)
+    tperms = _cap_perms(tk, cm, None, "执行")[0] if cm and tools_cap(tk, cm) is not None else None   # 它带范围，临时成员也带范围、工具不超过它的
+    tm = temp_member(tk, repo, proj, cm or lead, d, tperms)
     return {"thing": f"成员-{tm['name']}", "_how": "temp", "member": tm["name"]}, ""
 
 
@@ -1027,7 +1028,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
 TEMP_GRACE_S, TEMP_KEEP_S = 600, 30 * 86400
 
 
-def temp_member(tk, repo, proj, lead, d):
+def temp_member(tk, repo, proj, lead, d, perms=None):
     """建一个临时成员：名字 临时-<短名>-N（N 用自己的计数，不占权限请求的编号），上级是主负责人，会话每次新开。"""
     with _lock(tk):
         dd = load(tk)
@@ -1038,7 +1039,7 @@ def temp_member(tk, repo, proj, lead, d):
             if name not in dd["members"]: break
         title = (d.get("title") or "")[:30]
         dd["members"][name] = {"name": name, "template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": _rp(repo), "project": proj, "line": "",
-                               "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": None, "session": "新开", "token": {}, "status": "active", "created": time.time(),
+                               "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": perms, "session": "新开", "token": {}, "status": "active", "created": time.time(),
                                "by": "服务（临时成员）", "temp": True, "title": "临时", "intro": f"临时成员，只做一件事：{title}", "goal": "把这件事做完交回，然后退场", "persona": "",
                                "about": f"临时成员：{title}"}
         save(tk, dd)
