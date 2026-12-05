@@ -382,7 +382,7 @@ class MemberSandboxTest(Base):
     def test_member_task_boxed_with_clone(self):
         t = self.mk()
         self.assertTrue(t.get('clone'), '带范围的成员任务用独立 clone，沙箱里主仓库的 .git 只读')
-        r = self.box(t, f"cat {self.shared}/k; cat {self.e.work}/other/k; cat {self.e.repo}/a.txt; echo hi > n.txt && git add n.txt && git commit -qm n && echo COMMIT-OK")
+        r = self.box(t, f"cat {self.shared}/k; cat {self.e.work}/other/k; cat {self.e.repo}/a.txt; echo hi > n.txt && git add n.txt && git -c user.name=t -c user.email=t@t commit -qm n && echo COMMIT-OK || echo COMMIT-RC=$? >&2")
         self.assertIn('SHARED-OK', r.stdout); self.assertNotIn('OTHER-LEAK', r.stdout)
         self.assertIn('COMMIT-OK', r.stdout, r.stderr)
         own = Path(self.t.transcript_dir(t['worktree'])); own.mkdir(parents=True, exist_ok=True)
