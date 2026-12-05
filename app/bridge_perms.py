@@ -149,7 +149,7 @@ def perm_hold(x):
         if t["status"] in ("waiting", "approved"): br.tasks.set_hold(t["id"], why, "服务")
         elif t["status"] == "running" and not told: br.tasks.inbox_add(t["id"], "服务", False, why + "。这件事先挂起，别换路去做，做别的部分。", kind="留言")
     elif to.get("sender") and not told:
-        try: br.tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), f"项目经理 {to['pm']}" if to.get("pm") else "主控", "授权",
+        try: br.tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), "主控", "授权",
                                 why + "。这件事先挂起，别换路去做。", None, False, {"via": "perm"}, trusted=True)
         except ValueError as e: br.log.warning("perm hold %s: %s", x["id"], e)
 

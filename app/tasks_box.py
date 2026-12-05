@@ -285,6 +285,8 @@ def _to_ok(t, to):
     if not t.get("schedule"): return   # 沙箱里的普通任务：投给谁照普通任务的规矩
     allow = tk._scope(t).get("to") or "主控"
     s = {"project": t.get("project")}
+    m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
+    if m and (a := tk.members.target_dest(tk._me(), m, allow)) and a == tk.members.target_dest(tk._me(), m, to): return   # 5.0：发给的“主控”“上级”“主人”按成员的上级换算，落到同一个收件人就放行
     if not dl.parse_target(to, s) or (to or "").strip() == "记录" or dl.parse_target(to, s) == dl.parse_target(allow, s): return
     raise ValueError(f"这个定时任务只能投给 {allow}（范围里的“发给”），没送")
 

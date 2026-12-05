@@ -411,8 +411,12 @@ def task_follow(ev, t, text, idem=None, note=False):
     if st == "pending": return f"{n} 还在等{br.OWNER_NAME}批。"
     if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.LABEL.get(st)}了，要做就重新提。"
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    if note: tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)   # 5.0：主控替人转的话降成留言：署主控的名、不带主人身份；主人自己发的 短名#N 内容 才原样直送
-    else: tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem)
+    if note:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
+        tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)
+        br.close_requests(ev, t)
+        if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
+        return f"{n} 已经{tasks.LABEL.get(st, st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说 {n} 加他的话，或由它的上级成员下指令。"
+    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem)
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算
@@ -428,7 +432,7 @@ def ctl_turn(ev, result, errs):
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     pool = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)]
     k = ev["ctl_try"] = ev.get("ctl_try", -1) + 1   # 重写后再交的命令换一个幂等键，不被当成重送跳过
-    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), "", told=False, own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}))
+    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), told=False, own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}))
     errs.extend(br.ctl_human(x) for x in bad)
     return result
 
@@ -437,7 +441,7 @@ def chat_followups(ev, result):
     """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {}
-    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", "", told=False, own=br.is_owner(ev))
+    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev))
     if bad: result += "\n\n" + br.ctl_said(bad)
     def apply(s, body):
         t, cands = tasks.resolve(s, pool)

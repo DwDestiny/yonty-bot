@@ -146,21 +146,18 @@ USAGE = ("定时任务的命令：/schedules 看全部；/schedule pause|resume|
 
 def actor_of(creator):
     """建、改定时任务的那一轮当作谁：主人本人说话的那一轮算主人当面；否则按会话键认是哪条链。"""
-    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", ""), "project": ""}
+    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", "")}
 
 
 def can_ctl(sc, actor, verb):
     """谁能动这个定时任务（#89，主人 2026-12-03 定：常设授权给）。返回不能的原因，能就返回空串。
-    actor：{"owner_live": 主人本人在这一轮说话, "key": 会话键, "project": 项目经理那一轮的项目}。
-    主人当面什么都能办。别的轮次按定时任务的记录认：建它的那个聊天这条链（主控、它的项目经理、投递和任务回报那几轮）能办，
-    项目经理只管自己项目的；同事建的、还没批的，只有主人能批。同事、群、旁听、命令行、定时运行自己都不在这条链上。"""
+    actor：{"owner_live": 主人本人在这一轮说话, "key": 会话键}。
+    主人当面什么都能办。别的轮次按定时任务的记录认：建它的那个聊天这条链（主控、投递和任务回报那几轮）能办；同事建的、还没批的，只有主人能批。同事、群、旁听、命令行、定时运行自己都不在这条链上。"""
     if actor.get("owner_live"): return ""
     key = actor.get("key") or ""
-    base = key.split(":", 2)[2] if key.startswith("proj:") and key.count(":") >= 2 else key
     cr = sc.get("creator") or {}
     home = (cr.get("origin") or {}).get("key") or ""
-    if not base or base != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
-    if actor.get("project") and actor["project"] != sc.get("project"): return f"{sc['ref']} 不是 {actor['project']} 的定时任务"
+    if not key or key != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
     if verb in ("approve", "resume", "replace") and not cr.get("owner"): return f"{sc['ref']} 是同事建的，{SCHED_VERBS.get(verb, '改')}要主人本人来"
     return ""
 
@@ -486,7 +483,7 @@ def command(tk, verb, s, owner, actor=None, why=""):
 def _command(tk, verb, s, owner, actor=None, why=""):
     if verb == "list":   # 看清单不改东西：主控看全部，项目经理只看自己项目的（#101）
         a = dict(actor or {}, owner_live=bool(owner))
-        return True, list_text(tk, a.get("project", ""), full=True, keep=lambda x: not can_ctl(x, a, "pause"))
+        return True, list_text(tk, "", full=True, keep=lambda x: not can_ctl(x, a, "pause"))
     if not s: return False, "要写定时任务的编号：--ref 短名#SN（先用 --do list 看清单）"
     sc = by_ref(s)
     if not sc: return False, f"没有定时任务 {s}。/schedules 看全部。"

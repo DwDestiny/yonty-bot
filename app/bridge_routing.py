@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "base_key", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -246,9 +246,9 @@ def close_requests(ev, t):
 
 
 def own_private(ev, key):
-    """这条消息是主人在自己的私聊里发的，而且会话键就是这个私聊的会话（或它的项目经理）。p2p:<主人 open_id> 是服务替主人飞书私聊用的键。"""
+    """这条消息是主人在自己的私聊里发的，而且会话键就是这个私聊的会话。p2p:<主人 open_id> 是服务替主人飞书私聊用的键。"""
     if not br.is_owner(ev) or ev.get("chat_type") != "p2p": return False
-    return br.base_key(key) in {br.session_key(ev)} | ({"p2p:" + br.OWNER_OPEN_ID} if ev.get("channel") != "wecom" else set())
+    return (key or "") in {br.session_key(ev)} | ({"p2p:" + br.OWNER_OPEN_ID} if ev.get("channel") != "wecom" else set())
 
 
 def answer(ev, rid):
@@ -274,7 +274,7 @@ def answer(ev, rid):
               "owner": tasks.dl.signed(cur) and br.own_private(ev, fr.get("key")), "hop": 0}
         im = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id", "thread_id", "root_id", "content", "create_time") if ev.get(k)}
         try:
-            tasks.dl.submit(tk, me, f"项目经理 {fr['project']}" if fr.get("type") == "pm" else "主控", "留言",
+            tasks.dl.submit(tk, me, "主控", "留言",
                             f"{who} 回复了你的 {tasks.dl.head(cur)}：{text}", None, False, {"im": im, "auto": True, "idem": idem or f"im-{time.time()}"})
         except Exception:
             br.log.exception("answer to delivery %s not recorded", rid)
@@ -294,11 +294,6 @@ def answer(ev, rid):
     st, rf = t["status"], tasks.ref(t)
     br.reply(ev, f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
           f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。", br.in_topic(ev))
-
-
-def base_key(k):
-    """会话键去掉项目经理前缀：proj:<项目>:p2p:xx -> p2p:xx（投递给主控、别的项目经理时按它找会话）。"""
-    return k.split(":", 2)[2] if (k or "").startswith("proj:") and k.count(":") >= 2 else (k or "")
 
 
 def handover(ev, result, errs=None):
@@ -397,7 +392,7 @@ def _delivery_turn(ev):
     tid = fr.get("task") or rec.get("about")
     t = tasks.load(tid) if tid else None
     # 身份按投递记录定，不按这个会话上一个说话的人：群里同事的任务回报不能带着主人的权限跑
-    o_owner, bk = all(tasks.dl.vouched_owner(r) for r in batch), br.base_key(key)   # 主人身份只认 bridge 自己写的记录（签名），不信记录里的字
+    o_owner, bk = all(tasks.dl.vouched_owner(r) for r in batch), key or ""   # 主人身份只认 bridge 自己写的记录（签名），不信记录里的字
     im = rec.get("im")
     if any(r.get("im") for r in batch): o_owner = bool(o_owner and im and len(batch) == 1 and br.own_private(im, key))   # 人答复叫起来的：只有主人自己私聊会话的请求、在同一个私聊里答复的
     o_priv, chat_id = o_owner and (bool(im) or bk.startswith("p2p:")), im["chat_id"] if im and o_owner else (t["origin"].get("chat_id", "") if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
@@ -474,18 +469,17 @@ def talk_only(result):
 
 def reply_target(fr):
     if fr.get("type") == "im": return "主人"   # 人答复的：发件人不是智能体，回话直接写在回复里，要再问就找主人
-    return {"pm": f"项目经理 {fr.get('project')}", "ctrl": "主控"}.get(fr.get("type"), fr.get("ref"))
+    return {"ctrl": "主控"}.get(fr.get("type"), fr.get("ref"))
 
 
-def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
+def turn_directives(t, result, hop, who, idem=None, cli=False):
     """投递轮回复里的 [任务指令]、[派活]：按任务回报的规矩转（派活人的权限、每个任务最多自动追加 RELAY_MAX 次）。
     这一轮已经到跳数上限，再转就是下一跳，不转，记决策日志。
     cli：这一轮是命令行投递叫起来的，不带主人权限：[派活] 一律等主人批；[任务指令] 只能回给发来的那个任务，不改预算、不放开验收。"""
     mx = tasks.dl.conf(br.CFG)["max_hops"]
     if hop >= mx and not cli:   # 管理标记不算再转一跳，照办
         ow = bool(t["requester"].get("owner"))
-        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow, plan_pm=plan_pm)
-        if plan_pm: br.ctl_bad(t, [x for x in bad if x.startswith("[撤方案]")])
+        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow)
         if bad: result += "\n\n" + br.ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in br.split_taskcmds(result) if s] or br.directive1(result)[1]:
@@ -497,7 +491,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
                 br.owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
                          f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result
-    text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli, plan_pm=plan_pm)
+    text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli)
     if br.TASKS_ON and br.directive1(text)[1]:
         rev = br.relay_ev(t)
         if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=f"{tasks.ref(t)}（命令行投递）")

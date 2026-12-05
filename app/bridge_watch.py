@@ -579,7 +579,7 @@ def wecom_sent(raw):
 
 
 def delivery_tick():
-    """把新投递送出去（方案 7.5 防刷屏）：主人、派活人、聊天发到来源聊天（带编号），主控、项目经理排进会话队列。
+    """把新投递送出去（方案 7.5 防刷屏）：主人、派活人、聊天发到来源聊天（带编号），主控排进会话队列。
     同一发送方发给同一目标的，离上一次送不到 2 分钟就等着，到点合成一条（要回复的找主人请求不合并）；
     进展按任务限频；落到主人私聊的每 10 分钟最多 4 条、每小时最多 12 条，超出的不用回复的进摘要，要回复的接着排队。"""
     tk, dl, now = tasks._me(), tasks.dl, time.time()
@@ -616,14 +616,8 @@ def delivery_tick():
             if r.get("need"): groups[("one", r["id"])] = [r]; continue   # 要回复的不合并：每条有自己的编号和引用回复
             groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
         elif to == "主控":
-            k = br.base_key(fr.get("key")) or ("p2p:" + br.OWNER_OPEN_ID)
+            k = fr.get("key") or ("p2p:" + br.OWNER_OPEN_ID)
             groups.setdefault(("sess", fr["ref"], k), []).append(r)
-        elif to == "项目经理":   # 5.0：没有项目经理会话了，投给项目经理的话交给项目主负责人成员（写进它的收件箱，它闲着就起一轮）
-            lead = tasks.members.lead_of(tk, r["to"].get("project") or "")
-            try: st = tasks.members.deliver(tk, lead["name"], r["full"], {"sender_name": fr.get("label") or fr.get("ref"), "owner": False}, kind="留言", who=fr.get("label") or fr.get("ref"), wake=True, idem=f"dl{r['id']}")[0] if lead else "gone"
-            except Exception: br.log.exception("lead delivery failed"); st = "error"
-            dl.update(tk, r["id"], status="sent" if st != "gone" and st != "error" else "dropped")
-            tasks.decide("投给项目经理改投负责人", sender=fr.get("ref"), to=(lead or {}).get("name") or "没有负责人", why=st)
     st = dl.limits(tk)
     for g, rs in groups.items():
         r, fr = rs[0], rs[0]["from"]

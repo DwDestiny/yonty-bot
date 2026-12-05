@@ -97,7 +97,7 @@ def box_peek(tok):
 def box_quiet(pid):
     """套接字收到 tasks.py quiet：这一轮不回话。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
     tok = br.box_of(pid) if pid else None
-    if not tok: return False, "认不出是哪一轮：tasks.py quiet 只在聊天、项目经理、投递、任务回报这几种会话里用。"
+    if not tok: return False, "认不出是哪一轮：tasks.py quiet 只在聊天、投递、任务回报这几种会话里用。"
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -171,12 +171,12 @@ def box_now(pid, op, req):
     if not tok:
         if op in ("act", "mr"): return {"pass": True}
         return {"err": {"diag": f"诊断由服务执行：只在{br.OWNER_NAME}私聊里由主控用（{br.OWNER_NAME}自己也可以发 /status）。",
-                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、项目经理、投递、任务回报这几种会话里用。",
+                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、投递、任务回报这几种会话里用。",
                         "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
                         "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
-                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、项目经理、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
-                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控、项目经理那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
+                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
+                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -191,7 +191,7 @@ def box_now(pid, op, req):
         if op == "cleanup":
             t, cands = tasks.resolve(str(req.get("task") or ""))
             if not t: return {"err": br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}
-            ok, msg = tasks.cleanup(t, key.split(":")[1] if key.startswith("proj:") else "")
+            ok, msg = tasks.cleanup(t)
             return {"ok": msg} if ok else {"err": msg}
         if op == "persona":
             if not svc: return {"err": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。"}
@@ -205,18 +205,16 @@ def box_now(pid, op, req):
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
-        if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链（主控、它的项目经理）能改，别处只能看
-            proj = key.split(":")[1] if key.startswith("proj:") else ""
-            base = key.split(":", 2)[2] if proj and key.count(":") >= 2 else key
+        if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = "feishu" if br.FEISHU_ON else "wecom"
-            ctx = {"by": f"{proj} 的项目经理" if proj else "主控", "project": proj, "write": aud == f"{br.OWNER_NAME}私聊",
+            ctx = {"by": "主控", "project": "", "write": aud == f"{br.OWNER_NAME}私聊",
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
-                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": base, "chat_type": "p2p"}}}
+                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p"}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
             return {"ok": msg} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
-                                  {"key": key, "project": key.split(":")[1] if key.startswith("proj:") else ""}, str(req.get("why") or ""))
+                                  {"key": key}, str(req.get("why") or ""))
             return {"ok": msg} if ok else {"err": msg}
         line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
         tasks.decide("服务命令", session=key, text=line[:300])
@@ -229,7 +227,7 @@ def box_now(pid, op, req):
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
     tok = br.box_of(pid) if pid else None
-    if not tok: return False, "认不出是哪一轮：这些命令只在聊天、项目经理、投递、任务回报这几种会话里用。"
+    if not tok: return False, "认不出是哪一轮：这些命令只在聊天、投递、任务回报这几种会话里用。"
     recs = [{k: v for k, v in r.items() if k != "rid"} for r in recs or []]
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
@@ -284,7 +282,7 @@ def sched_block(text):
 
 
 def drop_marks(text):
-    """投递：项目经理这一轮用 tasks.py send 交的（send）。返回 (剩下的文字, [(目标, 类别, 正文, 要不要回复)])。"""
+    """投递：tasks.py send 交的（send）。返回 (剩下的文字, [(目标, 类别, 正文, 要不要回复)])。"""
     rest, recs = team.rec_take(text or "", {"send"})
     return rest.strip(), [(r["to"], r["kind"], (r.get("text") or "").strip(), None if r.get("reply") is None else r["reply"] in (True, "是")) for r in recs]
 
@@ -329,7 +327,7 @@ def peer_pid(conn):
 
 
 def grant_now(pid, me, req):
-    """tasks.py grant：申请读权限，当场发给主人（#70）。聊天、项目经理那一轮占这次 Bash 的名额；任务按任务单元认。"""
+    """tasks.py grant：申请读权限，当场发给主人（#70）。聊天那一轮占这次 Bash 的名额；任务按任务单元认。"""
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check("grant", req)
     if e: return {"err": e}
@@ -341,17 +339,16 @@ def grant_now(pid, me, req):
         if not ok: return {"err": "没收下：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
         if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事。"}
         if not me: return {"err": "认不出调用方。"}
-        pm = b["key"].split(":")[1] if b["key"].startswith("proj:") else ""
-        who = f"{pm} 的项目经理" if pm else "主控"
+        who = "主控"
         where = f"{b.get('aud') or '这个'}会话里的{who}" + ("" if b.get("aud") == f"{br.OWNER_NAME}私聊" else "（那里的人看得到它之后说的话）")
-        to = {"key": b["key"], "label": who, "sender": dict(me, key=b["key"]), "pm": pm}   # 叫醒按这一轮的会话键找回来
+        to = {"key": b["key"], "label": who, "sender": dict(me, key=b["key"])}   # 叫醒按这一轮的会话键找回来
     elif me and me.get("type") == "task":
         t = tasks.load(int(me["task"]))
         if not t or t["status"] != "running": return {"err": "任务不在跑。"}
         rq = t.get("requester") or {}
         where = f"任务 {tasks.ref(t)} 的收件箱（{rq.get('name') or '某人'}派的" + ("" if rq.get("owner") else "，不是你派的") + "）"
         to = {"task": t["id"], "label": tasks.ref(t)}
-    else: return {"err": "认不出调用方：tasks.py grant 只在聊天、项目经理那一轮和任务里用；定时运行能读什么由建它的人定。"}
+    else: return {"err": "认不出调用方：tasks.py grant 只在聊天那一轮和任务里用；定时运行能读什么由建它的人定。"}
     tk = tasks._me()
     try: gid, text, receipt = grants.request(tk, me, req, to, where)
     except ValueError as x: return {"err": str(x)}
@@ -386,7 +383,7 @@ def grant_decide(gid, yes, late=False, why=""):
         t = tasks.load(to["task"])
         if t and t["status"] == "waiting": tasks.update(t["id"], status="approved")   # 停在提问等它：接着跑
     else:
-        try: tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), f"项目经理 {to['pm']}" if to.get("pm") else "主控", "授权",
+        try: tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), "主控", "授权",
                              f"{br.OWNER_NAME}{'批' if yes else '没批'}了读取申请 {gid}，" + ("内容放在你这个会话里了（这一轮或上一轮开头）。" if yes else "说明在这一轮或上一轮开头。"), None, False, {"via": "grant"}, trusted=True)
         except ValueError as e: br.log.warning("grant wake %s: %s", gid, e)
     return msg
@@ -544,11 +541,12 @@ def ident_serve(conn):
             line = str(req.get("line") or "")
             out = br.box_now(pid, line.split(" ", 1)[0], {"line": line}) if line.split(" ", 1)[0] in ("act", "mr") else {"err": "不认识的请求"}
         elif req.get("op") == "handover" and not (br.box_of(pid) if pid else None):   # 任务写交接：按任务单元认是哪个任务
-            if not me or me.get("type") not in ("task", "schedule"): out = {"err": "认不出调用方：tasks.py handover 只在项目经理那一轮和任务里用。"}
+            if not me or me.get("type") not in ("task", "schedule"): out = {"err": "认不出调用方：tasks.py handover 只在任务里用。"}
             else:
                 try: out = {"ok": tasks.task_op(tasks.load(int(me["task"])), "handover", {k: v for k, v in req.items() if k != "op"})}
                 except ValueError as e: out = {"err": str(e)}
-        elif req.get("op") == "send" and not ((tok := br.box_of(pid) if pid else None) and br.BOXES.get(tok, {}).get("key", "").startswith("proj:")):
+        elif req.get("op") == "send":
+            tok = br.box_of(pid) if pid else None
             if tok:   # 主控那一轮当场送：占掉这次的名额，免得留给子代理
                 with br.BOX_LOCK:
                     if br.BOXES.get(tok): br._use_slot(br.BOXES[tok])

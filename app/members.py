@@ -127,6 +127,16 @@ def dest_of(tk, m):
     return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else parent_of(tk, m)
 
 
+def target_dest(tk, m, target):
+    """一个“发给”的写法落到谁：返回“主人”或成员名；任务、事、记录这类认不出的返回 None。
+    “主控”“上级”“派活人”、空（老写法和默认）按成员的上级算，“主人”“成员 名”、裸的成员名照写。perms.to 和范围文件的 to 都按这条换算，不拿“主控”当字面目标。"""
+    s = (target or "").strip()
+    if s in ("", "主控", "上级", "派活人", "项目经理"): return parent_of(tk, m)
+    if s == OWNER_PARENT: return OWNER_PARENT
+    x = get(tk, (re.match(r"成员\s+(\S+)$", s) or [None, s])[1])
+    return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else None
+
+
 def children(tk, name):
     me = get(tk, name)
     return [m["name"] for m in live(tk, (me or {}).get("project")) if m["name"] != name and parent_of(tk, m) == name]
@@ -386,7 +396,8 @@ def scoped(m): return bool(m and m.get("perms") is not None)
 def scope_file(tk, m, schedule="", to=""):
     """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。"""
     e = effective(tk, m)
-    if to: e["to"] = to
+    d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
+    e["to"] = d_ if d_ == OWNER_PARENT else f"成员 {d_}"
     e.update(member=m["name"], repo=_rp(m["repo"]))
     if schedule: e["schedule"] = schedule
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
