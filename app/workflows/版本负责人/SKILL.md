@@ -9,7 +9,7 @@ description: Yonty Bot 内置的项目经理工作流：临时小活一个任务
 
 接到新活，按顺序做，不跳步：
 0. 先问三句，定是线还是任务（`tasks.py line --do list`、`tasks.py member --do list` 看已有的）：
-   - 一直要做、没有做完的一天（运营一个账号、盯一个服务）：开常驻线、建一个成员负责（`tasks.py member --do add --line 名字 --kind 常驻`），定时和外部事件挂在它身上（`tasks.py trigger --do add`），以后的活都 `dispatch --line` 给它。已经有这条线的直接交给它。不要把它拆成很多一次性任务。
+   - 一直要做、没有做完的一天（运营一个账号、盯一个服务）：开常驻线、建一个成员负责（`tasks.py member --do add --line 名字 --kind 常驻 --intro 一句话 --objective 目标`），定时和外部事件挂在它身上（`tasks.py trigger --do add`），以后的活都 `dispatch --line` 给它。已经有这条线的直接交给它。不要把它拆成很多一次性任务。
    - 有做完的一天、要合并或发版：按下面的版本走，负责人就是这条版本线的成员。
    - 一次就完：临时小活。
    这三句的细节和命令看 `tasks.py docs 派活`。

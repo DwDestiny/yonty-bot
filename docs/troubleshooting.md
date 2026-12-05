@@ -131,3 +131,13 @@ grep 外部事件 <实例目录>/state/decisions.jsonl | tail
   1. 主控用 agy：总览加守则全文加常驻提示词太长。删守则里办法类的旧内容（`scaffold.py` 合并过的新模板更短），或删常驻提示词；也可以 `/model 主控 claude` 换回 Claude。
   2. 任务用 agy：任务版只有准则、`rules.shared` 指定的节、成员档案、常驻提示词和产品说明清单。检查 `rules.shared` 指的节是不是太长，或常驻提示词是不是太长。
   3. 任务版超过 12 KB 但没到 24 KB 不会拒绝，只在 `/why` 和 `state/decisions.jsonl` 里有“守则超长”一条。
+
+## 14. 派活或转交被退回“项目 X 还没有主负责人，不开工”
+
+- 看到：`dispatch` 或 `handoff` 回“先让主人指定负责人”，没有建任务。
+- 原因：5.0 起每个项目要有一个主负责人（成员），没有就不开工。升级时按规则选定或新建，新仓库第一次派活前还没有。
+- 处理：
+  1. `tasks.py project --do list` 看哪些项目没有主负责人。
+  2. 没有成员就先建：`tasks.py member --do add --name 名字 --repo 仓库 --intro 一句话 --objective 目标`。
+  3. 在主人私聊里指定：`tasks.py project --do set --project 短名 --member 名字`（新仓库 `--project` 写路径）。
+- 升级后成员列表里标“目标待补”的，用 `tasks.py member --do set --name 名字 --objective 目标` 补上。

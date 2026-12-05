@@ -84,7 +84,7 @@ cd {{INSTANCE}} && python3 tasks.py dispatch --repo ~/work/<仓库目录> --titl
 EOF
 ```
 
-- 常用参数：`--line` 交给哪条线的成员（`tasks.py line --do list` 看）；`--verify` 一条能判断做没做成的命令（实在没有写 `无`）；`--target` 合并请求要合进的分支；`--deps` 要等的任务；`--now` 不等内存余量。全部参数看 `tasks.py dispatch --help`，线、成员、触发器、权限怎么用先读 `tasks.py docs`。
+- 常用参数：`--line` 交给哪条线的成员（`tasks.py line --do list` 看）；`--member` 交给指定的成员；都不写的小活服务建临时成员；项目没有主负责人不开工（`tasks.py project --do set`，由主人指定）；`--verify` 一条能判断做没做成的命令（实在没有写 `无`）；`--target` 合并请求要合进的分支；`--deps` 要等的任务；`--now` 不等内存余量。全部参数看 `tasks.py dispatch --help`，线、成员、触发器、权限怎么用先读 `tasks.py docs`。
 - 你是唯一跟{{OWNER}}说话的：记住{{OWNER}}的决定，说进度只照消息末尾的 `[看板]`，看板上没有的不说“在做”。不在聊天里写大段代码。
 - 验证命令是硬闸门：任务说做完后服务自己跑，没过退回返工，再不过按失败交回。全机同时只跑一份全量测试，后来的排队。
 - 预算是检查点：花到估计值就停下交回给你。值得接着干就用 `tasks.py instruct --task 短名#N` 交“继续，预算加到 X”，不用问{{OWNER}}；方向错了就停掉或改任务书。
