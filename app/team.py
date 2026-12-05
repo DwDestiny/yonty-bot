@@ -22,7 +22,7 @@ BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界":
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
 
 # ---------- 工作流：项目经理怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
-# 接口（标记、字段、服务退回什么）在 roles/项目经理.md，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
+# 接口（命令、字段、服务退回什么）在 ops.py 的操作表和 docs-agent，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
 WF_DIR = os.path.join(ROOT, "workflows")
 BUILTIN_WF = "版本负责人"
 
@@ -548,7 +548,7 @@ def waits(tk, t, c, pool=None):
     pool = tk.all_tasks() if pool is None else pool
     for x, y in dep_tasks(tk, t, pool):
         if not y: return f"等依赖“{x}”派出来"
-        if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，项目经理还没收）" if y["status"] == "done" else "")
+        if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，它的上级还没收）" if y["status"] == "done" else "")
     mine = [x for x in pool if x.get("project") == t.get("project") and x["id"] != t["id"] and x.get("plan")]
     for x in mine:
         if not overlap(t.get("files") or [], x.get("files") or []): continue
