@@ -400,7 +400,7 @@ def _delivery_turn(ev):
     prompt = "\n\n".join(
         f"[投递 来自 {r['from'].get('label', r['from'].get('ref'))} · {r['kind']}{' · 要回复' if r.get('need') else ''}]\n{r['text']}"
         for r in batch) + (f"\n（你的回复会发到 {tasks.ref(t)} 派活的那个聊天；完成、失败要对派活人汇报）" if t and rec["kind"] in ("完成", "问题") else "") \
-        + (f"\n（要给 {fr.get('ref')} 下指令就用 {br.TASKS_CMD} instruct --task {fr.get('ref')}；tasks.py send 发给任务的只算留言。不用回就跑 tasks.py quiet，回复留空）"
+        + (f"\n（你给 {fr.get('ref')} 的话只算留言（{br.TASKS_CMD} instruct --task {fr.get('ref')} 也一样），不叫醒它；要它接着干请主人直接发 {fr.get('ref')} 加他的话。不用回就跑 tasks.py quiet，回复留空）"
            if fr.get("task") else f"\n（你的回复会发给{fr.get('label')}；还要问主人就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）"
            if im else f"\n（你的回复会发给{br.OWNER_NAME}；要交给成员办就用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet，回复留空）"
            if rec.get("src_im") else f"\n（要回它就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）")

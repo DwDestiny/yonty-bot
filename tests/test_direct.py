@@ -321,6 +321,46 @@ class DestOfTest(DirectBase):
         with self.assertRaises(ValueError): self.t._to_ok(bob_run, '主人')   # 下级不能越过上级直发主人
 
 
+    def test_scope_file_keeps_non_member_targets_literal(self):
+        for to in ('聊天', '记录', 'proj#1'):
+            with open(self.M.scope_file(self.me, self.M.get(self.me, 'Max'), 'proj#S8', to)) as f: self.assertEqual(json.load(f)['to'], to, to)
+        org = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': ''}
+        run = self.M.fire(self.me, self.M.get(self.me, 'Max'), '定时', '看一下', org, schedule='proj#S3', to='聊天')
+        self.t._to_ok(run, '聊天')   # 发给写的是聊天：发聊天不被新换算挡住
+
+
+class SubmitRoutingTest(DirectBase):
+    """delivery.submit 的几条新路：主控不能借 send 给成员写话；成员任务的非进展消息发到聊天时往上交，不叫醒主控。"""
+
+    def running(self, who='Max'):
+        self.say(f'{who}：先做着'); t = self.mine(who)[0]; self.t.update(t['id'], status='running')
+        return self.t.load(t['id'])
+
+    def test_ctrl_cannot_send_to_member_around_handoff(self):
+        ctrl = dict(self.t.dl.task_sender(self.me, self.seed), type='ctrl', owner=False, ref='主控')
+        with self.assertRaises(ValueError) as cm: self.t.dl.submit(self.me, ctrl, '成员 Max', '留言', '补一句', trusted=True)
+        self.assertIn('handoff', str(cm.exception))
+        self.assertEqual(self.mine(), [], '没有起任务、没写收件箱')
+
+    def test_plain_task_cannot_address_a_member_by_name(self):
+        sender = dict(self.t.dl.task_sender(self.me, self.seed), owner=False)   # 没挂成员的任务
+        with self.assertRaises(ValueError): self.t.dl.submit(self.me, sender, '成员 Max', '留言', '补一句')
+
+    def test_ctrl_text_to_ended_task_is_recorded_not_woken_to_lead(self):
+        ctrl = dict(self.t.dl.task_sender(self.me, self.seed), type='ctrl', owner=False, ref='主控')
+        out = self.t.dl.submit(self.me, ctrl, self.t.ref(self.seed), '留言', '再看看', trusted=True)
+        self.assertIn('handoff', out); self.assertEqual(self.mine(), [], '没有给主负责人起任务、写收件箱')
+
+    def test_member_task_non_progress_to_chat_goes_up_not_to_ctrl(self):
+        t = self.running(); s0 = len(self.e.streams)
+        sender = dict(self.t.dl.task_sender(self.me, t), owner=False)
+        out = self.t.dl.submit(self.me, sender, '聊天', '问题', '要不要做 A？')
+        self.assertIn('上级', out)
+        recs = [r for r in self.t.dl.load(self.me) if r.get('direct') and r['text'] == '要不要做 A？']
+        self.assertEqual(len(recs), 1, '成员的上级是主人：原样直达，不进主控')
+        self.assertEqual(len(self.e.streams), s0)
+
+
 class MainLineTest(DirectBase):
     def test_main_line_owner_words_verbatim_reply_verbatim_quote_back(self):
         """主人私聊一句话 → 主控 handoff → 成员收到的指令与原话逐字相等且带主人身份 → 成员回话原样到主人、主控模型没被起 → 引用回复送回同一成员。"""

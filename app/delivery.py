@@ -189,6 +189,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if not text: raise ValueError("正文是空的")
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
         if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
+    if tg["to"] == "成员" and sender["type"] == "ctrl": raise ValueError("主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）")
+    if tg["to"] == "成员" and not member_task(tk, sender)[0]: raise ValueError("目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人")
     notes = []
 
     def reroute(new, why, **kv):
@@ -199,7 +201,10 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if tg["to"] == "主人" and kind not in OWNER_CATS:
         reroute({"动作": "派活人", "进展": "聊天"}.get(kind, "主控"), f"发给主人的只收授权、花钱、方向，{kind}不归主人")
     if tg["to"] == "聊天" and kind != "进展":
-        reroute("主控", f"聊天只收进展，{kind}交给主控")
+        if member_task(tk, sender)[0]:   # 成员的任务：往上交，不叫醒主控
+            reroute("上级", f"聊天只收进展，{kind}交给上级")
+            if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return "".join(n + "；" for n in notes) + r
+        else: reroute("主控", f"聊天只收进展，{kind}交给主控")
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
     lim_h = c["max_hops"] * (2 if trusted and (extra or {}).get("follow") else 1)   # 主控按方案接着派：一来一回就两跳，放宽一倍
     if nh > lim_h and tg["to"] in ("任务", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
@@ -220,7 +225,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         if not t2: raise ValueError(f"没有 {tg['ref']} 这个任务")
         if t2["status"] not in tk.ACTIVE:
             lead = tk.members.lead_of(tk._me(), t2.get("project") or "", t2.get("repo") or "")   # 结束了的任务：话交给它那个项目的主负责人，没有就交主控
-            if lead: reroute(f"成员 {lead['name']}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to="成员", name=lead["name"])
+            if sender["type"] == "ctrl": reroute("记录", f"{tk.ref(t2)} 已经结束，主控不直接给成员写话：用 handoff --to 成员名")   # 主控的话只走 handoff（原话 + 不超过 300 字的留言）
+            elif lead: reroute(f"成员 {lead['name']}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to="成员", name=lead["name"])
             else: reroute("主控", f"{tk.ref(t2)} 已经结束，它的项目没有主负责人，交给主控")
     if tg["to"] == "成员":   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
         return "".join(n + "；" for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")

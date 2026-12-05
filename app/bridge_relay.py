@@ -242,12 +242,12 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
         tail = ("--- 先查再定：看输出、看进程在不在动、跟上次比慢在哪，别凭感觉。然后跑一条：\n"
                 f"{br.TASKS_CMD} task --do 处置 --task {r_} --arg \"继续等 30\"（还在正常跑，给多少分钟）\n{br.TASKS_CMD} task --do 处置 --task {r_} --arg 重跑（卡死、环境问题，停掉重来）\n"
                 f"{br.TASKS_CMD} task --do 处置 --task {r_} --arg \"按失败收 理由\"\n"
-                f"命令本身不对就 {br.TASKS_CMD} task --do 改验证 --task {r_} --arg \"新命令\" --why \"理由\"；整个任务不该做了 {br.TASKS_CMD} task --do 取消任务 --task {r_} --arg 原因。\n不处置它就一直跑，没人管会升级给主控 ---")
+                f"命令本身不对就 {br.TASKS_CMD} task --do 改验证 --task {r_} --arg \"新命令\" --why \"理由\"；整个任务不该做了 {br.TASKS_CMD} task --do 取消任务 --task {r_} --arg 原因。\n不处置它就一直跑，再没人管服务会把它停掉 ---")
     elif e["kind"] == "blocked":
-        tail = f"--- 定一个：让上游接着干（tasks.py instruct）、重新派上游、改依赖（{br.TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）、或取消（{br.TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）。要主人定就 [投递 主控 问题] ---"
-    elif e["kind"] == "nudge": tail = f"--- 能定的现在定（{br.TASKS_CMD} instruct 回答它）；真要等主人就 {br.TASKS_CMD} send --to 主控 --kind 问题 说清等什么；已经在等主人的 {br.TASKS_CMD} dismiss --why 等主人；有意先不回、在等别的任务或条件的，tasks.py task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
+        tail = f"--- 它的上级收不到这条，在你这里兜底。定一个：改依赖（{br.TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）或取消（{br.TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）；要成员办的事用 {br.TASKS_CMD} handoff --to 成员名；要主人定就直接告诉主人 ---"
+    elif e["kind"] == "nudge": tail = f"--- 它的上级收不到这条，在你这里兜底。你的留言叫不醒在等答复的任务：把它在等什么用你自己的话告诉主人，主人的回答由主人直接发 {tasks.ref(t)} 加他的话；有意先不回、在等别的任务或条件的，{br.TASKS_CMD} task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
     down = team.waiting_on(tasks._me(), t, tasks.all_tasks()) if e["kind"] in ("done", "failed", "lost") else []
-    if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，或 {br.TASKS_CMD} instruct 让它接着干 ---\n" + tail
+    if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，要它接着干请主人直接发 {tasks.ref(t)} 加他的话（你的留言叫不醒它） ---\n" + tail
     brief = t["brief"] if len(t["brief"]) <= 1500 else t["brief"][:1500] + "……（后面省略）"
     brief_part = ("--- 任务书：这个会话前面已经有了，这里不再贴 ---\n" if briefed else f"--- 任务书（节选）---\n{brief}\n")
     base = (t.get("base") or "").split("/", 1)[-1]

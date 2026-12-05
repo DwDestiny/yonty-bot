@@ -397,7 +397,7 @@ def scope_file(tk, m, schedule="", to=""):
     """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。"""
     e = effective(tk, m)
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
-    e["to"] = d_ if d_ == OWNER_PARENT else f"成员 {d_}"
+    e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]))
     if schedule: e["schedule"] = schedule
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
