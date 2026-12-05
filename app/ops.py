@@ -23,10 +23,9 @@ CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "换模型"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
-       "dismiss", "not-mine", "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
+       "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
 NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
-PM_ONLY = ("plan", "board", "dismiss", "not-mine")   # 聊天里只有项目经理那一轮能交；成员的任务里 plan、board 项目主负责人（和名下有线的成员）也能用，当场办
-CTRL_ONLY = ("handoff", "stop", "resume")            # 只有主控那一轮能交
+MEMBER_ONLY = ("plan", "board", "handover")   # 聊天里不能交：方案、看板、交接是项目主负责人（和名下有线的成员）在自己的任务里用的，当场办
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、项目经理、投递、任务回报这几种会话的主代理
 OPS = {
@@ -202,8 +201,6 @@ OPS = {
         "who": ("chat", "task"), "stdin": "交接：按栏写 现状：、待办：、决定：、约定：、通知 某事：，其余算笔记",
         "args": {}, "help": "写交接（原来的 [交接]）。下次可能是看不到这段对话的新会话接手，它只看这份。",
     },
-    "dismiss": {"who": ("chat",), "args": {"why": {"required": True, "help": "为什么不用上交主控"}}, "help": "这条任务回报自己处理掉、不上交主控（原来的 [处理掉]），只有项目经理用。"},
-    "not-mine": {"who": ("chat",), "args": {"why": {"help": "为什么不归这个项目"}}, "help": "这条消息不归这个项目，退给主控重新判断（原来的 [不是我的]）。交了以后回复留空。"},
     "send": {
         "who": ("chat", "task"), "stdin": "要说的话",
         "args": {"to": {"required": True, "help": "目标：主人、派活人、聊天、主控、项目经理 短名、短名#N、事 项目/事名、记录"},

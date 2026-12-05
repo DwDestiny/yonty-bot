@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "fyi", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -457,7 +457,7 @@ def task_tick():
             if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
         elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
         elif t["status"] == "approved" and not tasks.thing_busy(t, pool):
-            why = team.waits(tasks._me(), t, br.TEAM, pool) if br.STRICT else ""
+            why = team.waits(tasks._me(), t, br.TEAM, pool)
             if not why: cands.append(t)
             elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
             if why and t.get("plan") and not team.held(t.get("project")):
@@ -477,7 +477,7 @@ def task_tick():
             if alert: br.owner_dm(t["origin"].get("channel", "feishu"), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
-        if tasks.thing_busy(tasks.load(t["id"])) or (br.STRICT and team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM)): continue
+        if tasks.thing_busy(tasks.load(t["id"])) or (team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM)): continue
         if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
         br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
         tasks.launch(t["id"])
@@ -617,7 +617,6 @@ def delivery_tick():
             groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
         elif to == "主控":
             k = br.base_key(fr.get("key")) or ("p2p:" + br.OWNER_OPEN_ID)
-            if br.fyi(r, k): groups.setdefault(("fyi", fr["ref"], k), []).append(r); continue
             groups.setdefault(("sess", fr["ref"], k), []).append(r)
         elif to == "项目经理":   # 5.0：没有项目经理会话了，投给项目经理的话交给项目主负责人成员（写进它的收件箱，它闲着就起一轮）
             lead = tasks.members.lead_of(tk, r["to"].get("project") or "")
@@ -625,29 +624,13 @@ def delivery_tick():
             except Exception: br.log.exception("lead delivery failed"); st = "error"
             dl.update(tk, r["id"], status="sent" if st != "gone" and st != "error" else "dropped")
             tasks.decide("投给项目经理改投负责人", sender=fr.get("ref"), to=(lead or {}).get("name") or "没有负责人", why=st)
-    for g in [g for g in groups if g[0] == "fyi" and ("sess",) + g[1:] in groups]: groups[("sess",) + g[1:]] += groups.pop(g)   # 反正要叫醒：一起交给主控，由它一次说完
     st = dl.limits(tk)
     for g, rs in groups.items():
         r, fr = rs[0], rs[0]["from"]
         gk = "|".join(map(str, g))
         if g[0] != "one" and now - (st.get("merge") or {}).get(gk, 0) < c["merge_s"]: continue   # 等着合并
         try:
-            if g[0] == "fyi":   # 普通进展：服务直接发主人私聊，不叫醒主控（飞书任务由任务状态同步）
-                say = [x for x in rs if not x.get("auto")] or rs
-                for x in rs:
-                    if x not in say: dl.update(tk, x["id"], status="sent")
-                if not dl.owner_room(tk, now):
-                    for x in say: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
-                    continue
-                key = f"dl{r['id']}-{int(r['ts'])}"
-                if br.owner_post("feishu", f"{fr.get('project') or ''} 进展：" + "\n".join(x["full"] for x in say), key)[1] is False: br.not_sent(say, now, "发不出去"); continue
-                dl.owner_sent(tk, now)
-                for x in say: dl.update(tk, x["id"], status="sent", sent_key=key)
-                for x in say:
-                    t = tasks.load(x["about"]) if type(x.get("about")) is int else None
-                    if br.FT and t: br.FT.note(t, x["full"])
-                tasks.decide("进展直送", sender=fr["ref"], why=br.short(say[0]["full"], 120))
-            elif g[0] == "sess":
+            if g[0] == "sess":
                 if tasks.quota_paused() and not (any(br.human_made(x) for x in rs) and not any(x[2] for x in tasks.quota_over())): continue
                 for x in rs: dl.update(tk, x["id"], status="handing")   # 先落盘：会话那一轮处理完才标已送
                 br.DL_INFLIGHT.update(x["id"] for x in rs)
@@ -738,12 +721,6 @@ def scope_tick():
         tasks.decide("收掉残留进程", task=n, why=scope)
 
 
-def fyi(r, k):
-    """项目经理报给主控、不用谁办事的普通进展：主人私聊的项目才算；有一点像要人办事的照旧叫醒主控，宁可多叫。"""
-    return (br.STRICT and r["kind"] in ("节点", "进展") and not r.get("need") and r["from"].get("type") == "pm" and k.startswith("p2p:") and bool(r["from"].get("owner"))
-            and bool(r.get("about")) and not br.FYI_ASK.search(r.get("full") or ""))
-
-
 def v2_tick():
     try:
         os.makedirs(os.path.join(br.ROOT, "state"), exist_ok=True)
@@ -758,10 +735,8 @@ def v2_tick():
 
 def stall_tick():
     """兜底：主人私聊的项目，最近一个方案还有没派的活，又没有任务、投递、会话在动，15 分钟后告诉主人一句。不走模型，同一个状态只说一次。"""
-    if not br.STRICT: return
     allt, now, told = tasks.all_tasks(), time.time(), br.load(br.STALL_FILE, {})
     moving = {x["to"].get("project") or x["from"].get("project") for x in tasks.dl.load(tasks._me()) if x["status"] in ("new", "handing")}
-    with br.lock: busy = {k.split(":")[1] for k, q in br.workers.items() if k.startswith("proj:") and q.unfinished_tasks}
     for p, plans in (team.load().get("plans") or {}).items():
         if not plans: continue
         name, pl = max(plans.items(), key=lambda kv: kv[1].get("at") or 0)
@@ -774,7 +749,7 @@ def stall_tick():
         mine = [t for t in ts if br.owner_dm_task(t)]
         idle = now - max([pl.get("at") or 0] + [t.get("updated") or 0 for t in ts])
         sig = f"{name}|{'、'.join(left)}"
-        if (not left or not mine or team.held(p) or p in moving or p in busy or idle < br.STALL_AFTER_S or idle > 2 * 86400
+        if (not left or not mine or team.held(p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
                 or any(t["status"] in ("pending", "approved", "running", "waiting") for t in ts) or told.get(p) == sig): br.stall_seen.pop(p, None); continue
         if br.stall_seen.setdefault(p, (sig, now))[0] != sig or now - br.stall_seen[p][1] < 120: continue   # 连着看到两分钟才算，错开刚收尾那一下
         if br.owner_post("feishu", f"{p}：方案“{name}”还有 {len(left)} 条没派（{'、'.join(left[:6])}），已经 {int(idle / 60)} 分钟没有任务在跑。要接着就回“继续 {p}”。", f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:

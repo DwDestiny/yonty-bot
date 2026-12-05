@@ -764,7 +764,7 @@ OLD_TASK = re.compile(r"^[\s*#>]*(?:\[(提问|交接|投递)(?:\s[^\]]*)?\]|(结
 
 
 # ---------- 换智能体、模型、思考档（主人命令 /model，主控用 tasks.py retier） ----------
-RUNTIME_LAYERS = {"主控": "ctrl", "项目经理": "pm"}
+RUNTIME_LAYERS = {"主控": "ctrl"}
 
 
 # ---------- 缓存过期前压缩：只给大会话、只在还会接着用时做 ----------
@@ -920,7 +920,6 @@ def _ancestors(pid=None, limit=64):
     return out
 
 def _sess_sender(g):
-    if g.get("layer") == "pm": return dict(dl.pm_sender(g.get("project", ""), g.get("key", ""), False), hop=int(g.get("hop") or 0))
     return {"type": "ctrl", "ref": "主控", "label": "主控", "key": g.get("key", ""), "owner": False, "hop": int(g.get("hop") or 0)}
 
 def whoami():
@@ -940,7 +939,7 @@ def whoami():
         t = load(int(tid))
         return dict(dl.task_sender(_me(), t), owner=False) if t and t.get("status") == "running" else None
     return _sess_sender({"key": os.environ.get("FCB_SESSION_KEY", ""), "hop": os.environ.get("FCB_HOP") or 0,
-                         "layer": os.environ.get("FCB_LAYER"), "project": os.environ.get("FCB_PROJECT", "")})
+                         })
 
 def box_task():
     """在定时运行的沙箱里就返回本任务，否则 None。"""

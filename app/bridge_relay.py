@@ -462,7 +462,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", pl
             if bump["redone"] >= 2 and (x.get("auto_model") or x.get("auto_up")) and tasks.next_tier(x) and not x.get("agent"): bump["bump"] = f"上级看过结果退回 {bump['redone']} 次"
         again = team.opened_on(tasks._me(), x, tasks.all_tasks()) if x["status"] == "done" and not cli else []
         raise_budget = bool(tasks.BUDGET_RE.search(body))
-        tasks.inbox_add(tid, who or f"主控（替{t['requester']['name']}）", owner, body, upper=True, idem=key)
+        tasks.inbox_add(tid, "主控", False, body, kind="留言", idem=key)   # 5.0：主控写的追加话降成留言，署主控、不带主人身份、不动预算
         br.close_requests(dict(br.relay_ev(t), **({"sender_id": ""} if cli else {})), x)   # 命令行投递叫起来的那一轮不算人回了
         if hop is not None: tasks.update(tid, _touch=False, hop=max(x.get("hop") or 0, hop + 1))   # 投递轮里转的指令也是一跳
         tasks.update(tid, auto_follow=x.get("auto_follow", 0) + (0 if raise_budget else tasks.counts(x)), **bump,

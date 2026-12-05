@@ -292,8 +292,6 @@ def _task(tid):
 
 def who(env):
     """(占用者, 显示名, 是不是聊天, 能用的设备（None 是都能用）, 拒绝理由)。身份看任务记录和服务填的环境变量，不看命令文字。"""
-    if env.get("FCB_LAYER") == "pm":
-        return None, "", False, None, "项目经理不操作设备：要用设备的活派成任务（tasks.py dispatch）。"
     tid = env.get("FCB_TASK_ID")
     if tid:
         t = _task(tid) or {}

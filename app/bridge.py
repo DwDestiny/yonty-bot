@@ -170,10 +170,10 @@ DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|act|mr|grant|" + 
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 
-OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|处理掉|投递|不是我的|服务命令)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
+OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|投递|服务命令)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
 OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "继续": "resume", "撤方案": "drop-plan", **{k: "task" for k in ("处置", "改验证", "取消任务", "改依赖", "挂起")},
-               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "处理掉": "dismiss", "投递": "send",
-               "不是我的": "not-mine", "服务命令": "diag、act、mr"}
+               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "投递": "send",
+               "服务命令": "diag、act、mr"}
 TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能跑
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版)\s*[:：]", re.M)
 
@@ -189,7 +189,6 @@ SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title"
                 "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作", "replace": "替换"}
 
 
-FOLLOW_NOW = {}   # 会话键 -> 项目：主控正在跑、能用 [转交] 让项目经理接着派的那一轮
 
 
 inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零
@@ -203,7 +202,7 @@ BOOT = time.time()
 
 MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
                + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，"
-               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag，动作用 act，合并请求用 mr。"
+               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，诊断用 diag，动作用 act，合并请求用 mr。"
                "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
 
 EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 " + os.path.join(ROOT, "tasks.py")
@@ -293,7 +292,7 @@ WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
-STRICT = TASKS_ON and TEAM["strict"]   # 3.0：主控是唯一跟主人说话的，项目里的活经项目经理按版本派（3.19 起一个版本一个负责人；老方案拆小并行）
+# 3.0：主控是唯一跟主人说话的，项目里的活经项目经理按版本派（3.19 起一个版本一个负责人；老方案拆小并行）
 ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
 TALK_MIN = int(ROUTING["talk_min"])   # 5.0：“对话中”多久没说话过期（分钟）
 MEMO_MAX = 300   # 5.0：主控给成员的协调留言最多多少字（主控不产出给成员的指令）

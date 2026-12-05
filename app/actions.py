@@ -148,8 +148,6 @@ def who(tk, sender):
         elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):   # 成员的触发器：成员只能在主人私聊这条链上建
             chain = True
         return m, chain, ag, {"task": t.get("id")}
-    if s.get("type") == "pm":
-        return f"项目经理:{s.get('project') or s.get('ref')}", bool(s.get("owner")), "claude", {"sender": s, "pm": s.get("project") or s.get("ref")}
     return "主控", bool(s.get("owner")), "claude", {"sender": s, "pm": ""}
 
 

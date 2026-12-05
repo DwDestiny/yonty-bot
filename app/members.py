@@ -1035,11 +1035,13 @@ def chat_compact(tk, key):
 
 
 def fire_coord(tk, m, text, ref):
-    """协调成员（项目经理）身上的触发器：投进它所在项目的项目经理会话（接着它的长期会话），不建任务。返回 None。"""
-    sender = {"type": "ctrl", "ref": f"触发器 {ref}", "project": m.get("project"), "key": f"trigger:{m['name']}", "owner": False, "hop": 0,
-              "label": f"触发器 {ref}（{m['name']}）"}
-    tk.dl.submit(tk, sender, f"项目经理 {m.get('project')}", "动作", f"[触发器 {ref} 来了，交给 {m['name']}]\n{text}", None, False, {"via": "trigger"})
-    tk.decide("触发器投给项目经理", member=m["name"], ref=ref)
+    """“协调”模板成员身上的触发器（老实例留下的）：5.0 起没有项目经理会话，改投项目主负责人成员（写进它的收件箱，它闲着就起一轮）。返回 None。"""
+    lead = lead_of(tk, m.get("project") or "")
+    if not lead:
+        tk.decide("触发器没有负责人可投", member=m["name"], ref=ref); return None
+    label = f"触发器 {ref}（{m['name']}）"
+    st = deliver(tk, lead["name"], f"[触发器 {ref} 来了，交给 {m['name']}]\n{text}", {"sender_name": label, "owner": False}, kind="留言", who=label, wake=True, idem=f"trg-{ref}-{int(time.time())}")[0]
+    tk.decide("触发器投给项目主负责人", member=m["name"], to=lead["name"], ref=ref, why=st)
     return None
 
 

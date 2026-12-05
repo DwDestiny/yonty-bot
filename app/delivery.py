@@ -94,8 +94,6 @@ def task_sender(tk, t):
             "label": f"{tk.ref(t)}（{t['title'][:24]}）"}
 
 
-def pm_sender(project, key, owner):
-    return {"type": "pm", "project": project, "key": key, "ref": project, "owner": owner, "label": f"{project} 的项目经理"}
 
 
 def parse_target(s, sender):
@@ -116,7 +114,7 @@ def node(x, target=False):
     """来回推的计数用：发送方或目标是哪个智能体（人和聊天不算）。"""
     if target:
         return {"任务": x.get("ref"), "项目经理": "pm:" + str(x.get("project")), "主控": "主控"}.get(x["to"])
-    return {"pm": "pm:" + str(x.get("project")), "ctrl": "主控"}.get(x["type"], x.get("ref"))
+    return {"ctrl": "主控"}.get(x["type"], x.get("ref"))
 
 
 def upper(sender):
@@ -201,21 +199,15 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
 
     if tg["to"] == "主人" and kind not in OWNER_CATS:
         reroute({"动作": "派活人", "进展": "聊天"}.get(kind, "主控"), f"发给主人的只收授权、花钱、方向，{kind}不归主人")
-    if tg["to"] == "主人" and sender["type"] == "pm" and (extra or {}).get("voice"):
-        text, kind = f"（要主人定：{kind}）\n{text}", "问题"
-        reroute("主控", "项目经理的话由主控跟主人说")
     if tg["to"] == "聊天" and kind != "进展":
         reroute(upper(sender), f"聊天只收进展，{kind}交给上一级")
     if tg["to"] == "主控" and kind == "完成" and sender["type"] in ("task", "schedule") and sender.get("project"):
         reroute("项目经理", "执行层的完成就是任务回报，只到项目经理，免得主控收两条")
-    if tg["to"] == "派活人" and sender["type"] == "pm":
-        reroute("主人", "项目经理没有派活人") if kind in OWNER_CATS else reroute("主控", "项目经理没有派活人")
     if tg["to"] == "项目经理" and not tg.get("project"):
         reroute("主控", "没有项目")
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
     lim_h = c["max_hops"] * (2 if trusted and (extra or {}).get("follow") else 1)   # 主控和项目经理按方案接着派：一来一回就两跳，放宽一倍
-    own = trusted and sender["type"] == "pm" and tg["to"] == "任务" and (tk.resolve(tg["ref"])[0] or {}).get("project") == sender.get("project")   # 项目经理管自己的任务：每个任务有自动追加上限，不再数跳数和来回
-    if nh > lim_h and not own and tg["to"] in ("任务", "项目经理", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
+    if nh > lim_h and tg["to"] in ("任务", "项目经理", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
         why = f"拦下：这是这条链的第 {nh} 跳，超过上限 {lim_h} 跳（delivery.max_hops）"
         if sender["type"] == "ctrl":   # 写给智能体的原话不转给主人（#109：主人收到写给项目经理的第三人称留言，看不懂）。退回主控，由它在这一轮的回复里用自己的话说
             who = f"{tg.get('project')} 的项目经理" if tg["to"] == "项目经理" else (tg.get("ref") or tg["to"])
@@ -260,7 +252,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         receipt = f"已交给{tg['to']}" + (f" {tg.get('project') or tg.get('ref') or ''}" if tg["to"] in ("项目经理", "任务") else "") + "，下一拍送到。"
         if tg["to"] == "任务":
             t2, _ = tk.resolve(tg["ref"])
-            upstream = trusted and (sender["type"] == "ctrl" or (sender["type"] == "pm" and sender.get("project") == t2.get("project")))
+            upstream = trusted and sender["type"] == "ctrl"
             if upstream and t2["requester"].get("owner") and not sender.get("owner"):
                 upstream, why = False, "这一轮不是主人触发的，主人派的任务只收留言"
             else: why = tk.steer_block(t2, full, tk.T.get("relay_max") or 10) if upstream else ""

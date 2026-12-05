@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "absorbed_of", "strip_absorb", "not_mine", "reply_marks", "ident_of", "peer_pid", "use_handover", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -156,13 +156,11 @@ def rec_check(r):
     return ""
 
 
-def rec_layer(r, pm):
-    """这一轮能不能交这条：方案、看板、处理掉、不是我的只有项目经理交；转交、停工、复工只有主控交。"""
+def rec_layer(r):
+    """主控这一轮能不能交这条：方案、看板、交接是成员（项目主负责人）在自己的任务里用的，聊天里不收；send 当场送。"""
     op = r.get("op")
-    if op in tasks.ops.PM_ONLY and not pm: return f"{op} 只有项目经理那一轮能交"
-    if op in tasks.ops.CTRL_ONLY and pm: return f"{op} 只有主控能交"
-    if op == "handover" and not pm: return "handover 只有项目经理那一轮能交"
-    if op == "send" and not pm: return "主控的 send 当场送，单独跑，不放进 batch"
+    if op in tasks.ops.MEMBER_ONLY: return f"{op} 只有项目负责人在自己的任务里能用，主控不登记方案、不写看板、不写交接"
+    if op == "send": return "主控的 send 当场送，单独跑，不放进 batch"
     return ""
 
 
@@ -239,8 +237,7 @@ def box_rec(pid, recs):
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮不办事，只决定插不插话。"
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
-                pm = b["key"].startswith("proj:")
-                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r, pm) or br.rec_check(r) for r in recs) if x), "")
+                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r) for r in recs) if x), "")
                 if e: return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)
@@ -292,21 +289,6 @@ def drop_marks(text):
     return rest.strip(), [(r["to"], r["kind"], (r.get("text") or "").strip(), None if r.get("reply") is None else r["reply"] in (True, "是")) for r in recs]
 
 
-def absorbed_of(text):
-    """项目经理把这条回报处理掉了（dismiss）。返回理由（可能是空串），没有返回 None。"""
-    r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "dismiss"), None)
-    return (r.get("why") or "").strip() if r else None
-
-
-def strip_absorb(text): return team.rec_take(text or "", {"dismiss"})[0]
-
-
-def not_mine(text):
-    """项目经理退回这条消息（not-mine）。返回理由（可能是空串），不是返回 None。"""
-    r = next((r for l in (text or "").split("\n") if (r := team.rec_of(l)) and r.get("op") == "not-mine"), None)
-    return (r.get("why") or "").strip() if r else None
-
-
 def reply_marks(text):
     """回复里还写着的老写法标记行（代码块里的不算，[不回]、收尾行不算）。3.27 起这些都不执行：退回一次，还写就去掉、告诉对方没办。"""
     lines = (text or "").split("\n")
@@ -344,13 +326,6 @@ def peer_pid(conn):
         try: return struct.unpack("i", conn.getsockopt(0, 0x002, 4))[0]
         except OSError: return None
     return None
-
-
-def use_handover(me, to):
-    """主控这一轮能 [转交]，却用命令行给同一个项目经理留言：留言轮派不了活、不能给任务下指令，流程会断在那里。不收，让它改写。"""
-    p = br.FOLLOW_NOW.get(me.get("key")) if me.get("type") == "ctrl" else None
-    if not p or not to.strip().startswith("项目经理") or (to.split()[1:] and to.split()[1] != p): return ""
-    return f"没送。命令行留言叫起来的那一轮，{p} 的项目经理派不了活、也不能给任务下指令。改用 {br.TASKS_CMD} handoff --project {p}，这段话从标准输入交。"
 
 
 def grant_now(pid, me, req):
@@ -425,8 +400,6 @@ def send_now(me, req):
     if me.get("type") in ("task", "schedule"):
         try: return {"ok": tasks.task_op(tasks.load(int(me["task"])), "send", {k: v for k, v in req.items() if k != "op"})}
         except ValueError as x: return {"err": str(x)}
-    stop = br.use_handover(me, str(req.get("to") or ""))
-    if stop: return {"err": stop}
     if not str(req.get("text") or "").strip(): return {"err": "要说的话是空的：从标准输入交，或写 --text"}
     rp = req.get("reply")
     try: return {"ok": tasks.dl.submit(tasks._me(), me, str(req.get("to") or ""), str(req.get("kind") or ""), str(req.get("text") or ""), None,

@@ -17,8 +17,6 @@ def block(msg):
     sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
 
 
-if os.environ.get("FCB_LAYER") == "pm" and tool in WRITE:
-    block("项目经理不改文件：要改代码或文档的活派成任务（[派活]），自己的笔记写进 [交接]。")
 path = os.environ.get("FCB_SCOPE")
 if not os.environ.get("FCB_SCHEDULE") and not path:
     sys.exit(0)
