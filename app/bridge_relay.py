@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import re, time
+import json, re, time
 
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "ctl_bad", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "task_relay", "pm_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "ctl_bad", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -291,6 +291,63 @@ def relay_ev(t):
     r, o = t["requester"], t["origin"]
     return {"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"], "message_id": o["message_id"],
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
+
+
+# ---------- 5.0 回程：成员的话原样往上交，主控只收抄送 ----------
+CC_KEEP = 20
+MARK_RE = re.compile(r"[ \t]*\[(?:收到|存疑)\s*i\d+[^\]]*\][ \t]*")   # 给服务看的标记，不发给人
+
+
+def cc_note(name, direction, text):
+    """主控抄送：成员和主人、上下级之间的每次往来记一行（谁、方向、前 80 字、时间），留最近 20 条，主控下一轮在看板段里看到，不叫醒它。企微、群里的往来也记。"""
+    row = {"ts": time.time(), "who": name, "dir": direction, "text": " ".join((text or "").split())[:80]}
+    try:
+        with tasks._Lock(br.CC_FILE + ".lock"):
+            rows = br.cc_rows()[-(CC_KEEP - 1):] + [row]
+            tasks.fsio.write(br.CC_FILE, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
+    except Exception: br.log.exception("cc note failed")
+
+
+def cc_rows():
+    try:
+        with open(br.CC_FILE, encoding="utf-8") as f: rows = [json.loads(l) for l in f if l.strip()]
+    except (OSError, ValueError): return []
+    return [x for x in rows if isinstance(x, dict) and {"ts", "who", "dir", "text"} <= set(x)]
+
+
+def cc_text():
+    """抄送账拼成看板段的几行。"""
+    rows = br.cc_rows()
+    return "\n".join(f"{time.strftime('%H:%M', time.localtime(x['ts']))} {x['who']} {x['dir']}：{x['text']}" for x in rows[-CC_KEEP:])
+
+
+MEMBER_KINDS = ("done", "failed", "question", "overdue", "overdue2", "nudge", "blocked")
+
+
+def member_say(t, e, idx):
+    """任务回报（完成、失败、提问、催办）交给成员的上级，不起主控的模型：上级是主人就登记一条原样直达的记录（正文是成员交回的话，服务的话另放小字），
+    上级是成员就写进它的收件箱（它闲着就在它的线上起一轮）。主控只收抄送。没挂成员的任务按项目主负责人算。送不到（成员退场、没负责人）返回 False，由主控接。"""
+    tk, M = tasks._me(), tasks.members
+    name = t.get("member") or (M.lead_of(tk, t.get("project") or "", t.get("repo") or "") or {}).get("name")
+    m = M.get(tk, name) if name else None
+    if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
+    ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
+    own = e["kind"] in ("done", "failed", "question") and "body" in e
+    body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
+    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (f"，分支 {t['branch']}" if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
+    if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"
+    kind = {"done": "完成"}.get(e["kind"], "问题")
+    dest = M.dest_of(tk, m)
+    if dest == M.OWNER_PARENT:
+        r = tasks.dl.direct(tk, t, kind, body, note, idem)
+        if r is None: return False
+        br.cc_note(m["name"], "→主人", body)
+        return True
+    if (M.get(tk, dest) or {}).get("status") != "active": return False
+    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）", wake=True, idem=idem)
+    if st == "gone": return False
+    br.cc_note(m["name"], f"→{dest}", body)
+    return True
 
 
 def task_relay(ev):

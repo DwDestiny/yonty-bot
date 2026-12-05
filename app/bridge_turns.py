@@ -769,9 +769,11 @@ def with_board(s, prompt, pm, show):
     """看板接在消息末尾：变了才带，不改会话里已有的内容，不动缓存前缀。"""
     if not show: return prompt
     b = team.board(tasks._me(), pm)
-    if not b or b == s.get("board"): return prompt
-    with br.lock: s["board"] = b
-    return prompt + f"\n\n[看板] 服务按任务状态生成，说进度只照它：\n{b}"
+    cc = br.cc_text()   # 5.0：成员和主人、上下级之间最近的往来，主控只看不用回
+    sig = (b or "") + "\n" + cc
+    if not sig.strip() or sig == s.get("board"): return prompt
+    with br.lock: s["board"] = sig
+    return prompt + (f"\n\n[看板] 服务按任务状态生成，说进度只照它：\n{b}" if b else "") + (f"\n\n[抄送] 成员和{br.OWNER_NAME}、上下级之间最近的往来（服务记的，你只看不用回；要你办的事会另外叫你）：\n{cc}" if cc else "")
 
 
 def hold_project(p, on):
@@ -882,7 +884,7 @@ def dispatch(ev):
     except Exception:
         br.log.exception("route failed"); r = None
     if r and r[0] == "answer": return br.answer(ev, r[1])
-    if r and r[0] == "pm": return br.enqueue(r[2], dict(ev, pm=r[1], pm_key=r[2]))
+    if r and r[0] == "member": return br.member_turn(ev, r[1])
     br.enqueue(key, ev)
 
 

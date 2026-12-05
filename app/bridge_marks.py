@@ -139,6 +139,9 @@ def rec_check(r):
     if op == "instruct" and not (r.get("text") or "").strip(): return "指令正文是空的：从标准输入交"
     if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or "放开验收" in (r.get("text") or "")): return "正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数"
     if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return "--budget 只写美元数字"
+    if op == "handoff":
+        if not (r.get("to") or r.get("project")): return "handoff 要写 --to 成员名，或 --project 项目"
+        if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
     if op == "plan":

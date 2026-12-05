@@ -29,7 +29,7 @@ def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 def _mac(rec):
     body = json.dumps([rec["id"], rec["ts"], rec["from"], rec["to"], rec["kind"], rec.get("text"), rec.get("full"),
-                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("follow"), rec.get("src_im")],
+                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("follow"), rec.get("src_im"), rec.get("direct"), rec.get("note")],
                       ensure_ascii=False, sort_keys=True)
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 
@@ -101,6 +101,9 @@ def pm_sender(project, key, owner):
 def parse_target(s, sender):
     s = (s or "").strip()
     if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}
+    if s == "上级": return {"to": "上级"}   # 5.0：成员的上级（主人或另一个成员），服务按成员档案算
+    m = re.match(r"成员\s+(\S+)$", s)
+    if m: return {"to": "成员", "name": m.group(1)}
     m = re.match(r"项目经理\s*(\S*)$", s)
     if m: return {"to": "项目经理", "project": m.group(1) or sender.get("project")}
     m = re.match(r"事\s+([^/\s]+)/(\S+)$", s)
@@ -131,6 +134,50 @@ def head(rec):
 
 
 
+DIRECT_MAX, DIRECT_WIN_S = 10, 600   # 同一成员 10 分钟内最多直发主人多少条，再多的合成一条摘要
+
+
+def member_task(tk, sender):
+    """发送方是成员的任务（带成员名、成员在岗）就返回 (任务, 成员)，不是返回 (None, None)。"""
+    t = tk.load(sender["task"]) if sender.get("task") else None
+    m = tk.members.get(tk._me(), t.get("member")) if t and t.get("member") else None
+    return (t, m) if m and m.get("status") == "active" else (None, None)
+
+
+def direct(tk, t, kind, text, note="", idem=""):
+    """5.0：成员的话原样直达主人（或派活的聊天）：登记一条 direct 记录，bridge 签名，delivery_tick 照原文发。
+    不改投、不截断、不去重、不合并。from 放成员不放任务（任务结束了也能引用回复）。正文是成员交回或 send 的正文，note 是服务自己的话，另起一行小字。
+    没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
+    if not KEY: return None
+    name, r = t["member"], t["requester"]
+    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": name, "owner": False, "hop": 0, "key": origin_key(t), "project": t.get("project")}
+    with lock(tk):
+        recs = load(tk)
+        if idem and any(x.get("idem") == idem for x in recs): return "这条已经送过，不再送。"
+        rec = {"id": _next_id(tk, recs), "ts": time.time(), "from": sender, "to": {"to": "主人"}, "kind": kind, "text": text, "full": text, "hop": 1,
+               "need": kind in ("问题", "授权", "花钱", "方向"), "status": "new", "direct": True, "note": note or "", "idem": idem,
+               **({} if r.get("owner") else {"asker": {"id": r.get("id"), "channel": r.get("channel")}})}
+        rec["sig"] = _mac(rec)
+        recs.append(rec); save(tk, recs)
+    return "已交给主人，下一拍原样发出。"
+
+
+def upper_gate(tk, sender, tg, kind, text, label, idem):
+    """成员任务的话往上交：上级是主人就原样直达，是成员就写进它的收件箱（它闲着就在它的线上起一轮）。返回回执，不是成员任务返回 None。"""
+    t, m = member_task(tk, sender)
+    if not t or tg["to"] not in ("主人", "派活人", "主控", "上级", "成员"): return None
+    M = tk.members
+    dest = tg["name"] if tg["to"] == "成员" else M.dest_of(tk._me(), m)
+    if dest == M.OWNER_PARENT:
+        r = direct(tk, t, kind, text, idem=idem)
+        if r is None: return None
+        if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
+            M.deliver(tk._me(), lead["name"], f"{m['name']} 直接发给主人了：{text[:80]}", {"sender_name": m["name"], "owner": False}, kind="留言", who=m["name"], idem=f"cc-{idem}" if idem else "")
+        return r
+    st, t2, msg = M.deliver(tk._me(), dest, text, {"sender_name": m["name"], "owner": False}, kind="留言", who=f"{m['name']}（{kind}）", wake=True, idem=idem)
+    return f"{msg}。" if st != "gone" else f"上级 {dest} 不在岗，没送到：{msg}"
+
+
 def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, trusted=False):
     """记一条投递，返回给发送方的回执。目标、类别不合法抛 ValueError。
     trusted：bridge 自己从回复里解析出的 [投递]（项目经理的回复、服务补投）。命令行 tasks.py send 投进来的不可信：
@@ -143,6 +190,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if not tg: raise ValueError(f"目标只能是：{TARGETS}")
     text = (text or "").strip()
     if not text: raise ValueError("正文是空的")
+    if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
+        if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
     notes = []
 
     def reroute(new, why, **kv):

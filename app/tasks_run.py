@@ -716,7 +716,7 @@ def _run(tid):
                 prompt, resume = up(tid, "验证没过、它修不了" if cur.get("verify_round") else "它按失败交回", cur.get("verify_out", ""), text), False
                 continue
             if verdict == "failed":   # 写了按失败交回：结束，交回主控，不占着这件事
-                tk.update(tid, status="failed", verify_round=0); tk.event(tid, "failed", text + note)
+                tk.update(tid, status="failed", verify_round=0); tk.event(tid, "failed", text + note, body=text, note=note)
                 return
             if verdict == "missing":   # 退回过一次还是没交：不算做完，等它的任务不开工
                 tk.update(tid, status="failed", verify_round=0)
@@ -724,9 +724,9 @@ def _run(tid):
                 return
             if verdict == "ask":
                 tk.update(tid, status="waiting")
-                tk.event(tid, "question", text + note)
+                tk.event(tid, "question", text + note, body=text, note=note)
             elif final.get("is_error"):
-                tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + note)
+                tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + note, body=text or final.get("subtype", ""), note=note)
             else:
                 t = tk.load(tid)
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
@@ -779,7 +779,7 @@ def _run(tid):
                     why = tk.clone_fetch(tk.load(tid))
                     text += "\n\n" + (f"分支没拉回主仓库：{why}" if why else tk.agent_publish(tk.load(tid), text))
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
-                tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + note)
+                tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + note, body=text, note=note)
             return
     except Exception as e:
         if (tk.load(tid) or {}).get("status") == "cancelled": return

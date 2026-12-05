@@ -147,7 +147,7 @@ def _cloud_poll(tid):
                        cwd=repo, capture_output=True, text=True)
     mr = (r.stdout + r.stderr).strip()[-400:]
     tk.update(tid, status="done", finished=time.time(), cloud=dict(c, after=head, closed=True))
-    tk.event(tid, "done", f"{verdict}\n\n{tk.cut(body, 3000, True)}\n\n合并请求：{mr}")
+    tk.event(tid, "done", f"{verdict}\n\n{tk.cut(body, 3000, True)}\n\n合并请求：{mr}", body=tk.cut(body, 3000, True), note=f"{verdict}\n合并请求：{mr}")
     return True
 
 

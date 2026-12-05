@@ -119,6 +119,14 @@ def parent_of(tk, m):
     return lead["name"] if lead and lead["name"] != m.get("name") else OWNER_PARENT
 
 
+def dest_of(tk, m):
+    """成员的结果发给谁：perms.to 明写了成员名或“主人”的以它为准；没写、写的是旧值“主控”“项目经理”“上级”的按上级算。返回“主人”或成员名。"""
+    to = ((m.get("perms") or {}).get("to") or "").strip()
+    if to == OWNER_PARENT: return OWNER_PARENT
+    x = get(tk, to) if to and to not in OLD_PARENTS and to != "上级" else None
+    return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else parent_of(tk, m)
+
+
 def children(tk, name):
     me = get(tk, name)
     return [m["name"] for m in live(tk, (me or {}).get("project")) if m["name"] != name and parent_of(tk, m) == name]
@@ -894,6 +902,64 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
         kw.update(agent=ag, agent_first=ag, model=m.get("model") or conf.get("model", ""), effort=m.get("effort") or conf.get("effort", "high"), auto_model=False)
     kw.update(extra or {})
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
+
+
+CHAT_REUSE_S = 30 * 60   # 同一成员 30 分钟内的对话任务接着用，不为每句话新起一个任务
+
+
+def _chat_target(tk, name, prefer=None):
+    """成员有几个任务在跑时，话写进哪个：被引用的那条所属的任务；等答复的；主负责人先它自己的主任务；再取最近动过的。没有在跑的返回 None。"""
+    live = [t for t in tk.all_tasks() if t.get("member") == name and t["status"] in ("approved", "running", "waiting")]
+    if not live: return None
+    if prefer:
+        hit = [t for t in live if t["id"] == prefer]
+        if hit: return hit[0]
+    m = get(tk, name) or {}
+    waiting = [t for t in live if t["status"] == "waiting"]
+    mine = [t for t in live if m.get("line") and t.get("thing") == m["line"]] if is_lead(tk, m) else []
+    pool = waiting or mine or live
+    return max(pool, key=lambda t: t.get("updated") or t.get("created") or 0)
+
+
+def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None):
+    """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
+    返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
+    gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）。
+    kind=指令 时署名是发话的人、owner 照 ev（只有主人私聊亲口说的才带主人身份）；kind=留言 署名 who，不带主人身份（主控的协调留言走这条）。
+    对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。"""
+    m = get(tk, name)
+    if not m or m.get("status") != "active": return "gone", None, f"成员 {name} 不在岗"
+    if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""): return "nolead", None, gate
+    owner = bool(ev.get("owner")) and kind == "指令"
+    who = who or ev.get("sender_name") or getattr(tk, "OWNER_NAME", "主人")
+    mid = ev.get("message_id")
+    idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
+    files = [f for f in (ev.get("files") or []) if f]
+    body = text if not files else text + "\n（附件已存到本机：" + "、".join(files) + "）"   # 附件另起一行，原话一个字不动
+    if idem:
+        for x in tk.all_tasks():
+            if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {name} 了"
+    t = _chat_target(tk, name, task)
+    if t:
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)
+        if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
+        tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
+        return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）"
+    now = time.time()
+    recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
+              and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
+    if recent:
+        x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
+        tk.update(x["id"], status="approved")
+        tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
+        return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
+    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}
+    t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
+    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
+    tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")
+    return "fired", t, f"已送到 {name}（起了 {tk.ref(t)}）"
 
 
 def lead_member(tk, t):
