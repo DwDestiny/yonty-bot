@@ -145,7 +145,7 @@ class AgentTips(unittest.TestCase):
         for w in ('待办工具', '挑模型', 'Claude Code'): self.assertIn(w, c, w); self.assertNotIn(w, a, w)
         for p in (c, a):
             self.assertIn('tasks.py grant', p)   # 读被拦路径的申请是通用的
-            self.assertNotIn('说话风格', p); self.assertNotIn('"长任务"', p); self.assertNotIn('Bash', p)
+            self.assertNotIn('说话风格', p); self.assertNotIn('按守则', p); self.assertNotIn('Bash', p)
             self.assertIn('tasks.py progress', p); self.assertIn('只在重大节点', p)
 
 
@@ -180,20 +180,35 @@ class AgyLimit(unittest.TestCase):
 
 
 class TemplateSlim(unittest.TestCase):
-    def test_controller_template_has_no_method_content(self):
-        base = read(ROOT / 'app' / 'rules' / 'base.md')
-        for w in ('项目经理', '独立验收', '升 opus', '按版本走', 'zcode', '分工两层', 'sonnet', 'opus'): self.assertNotIn(w, base, w)
+    """生成出来的实例守则（scaffold 按模板写的）：主控的守则不带办法类内容。"""
+    def setUp(self):
+        self.e = A.Inst(self); self.t = self.e.t
+
+    def test_generated_controller_rules_have_no_method_content(self):
+        base = read(self.t.RULES)
+        for w in ('项目经理', '独立验收', '升 opus', '按版本走', 'zcode', '分工两层', 'sonnet', 'opus', '终端里用的那个 Claude'): self.assertNotIn(w, base, w)
         self.assertIn('## 分发', base)
         for w in ('tasks.py handoff', '--now', '--deps'): self.assertIn(w, base, w)
         self.assertIn('tasks.py persona', base)   # 汇报频率这类偏好改常驻提示词，不再叫主控改守则
 
 
 class RoleWording(unittest.TestCase):
-    def test_roles_and_personas_do_not_name_tools_or_agents(self):
-        for f in list((ROOT / 'app' / 'roles').glob('*.md')) + list((ROOT / 'app' / 'rules').glob('persona-*.md')):
-            if f.name == '项目经理.md': continue   # S3 处理
-            text = read(f)
-            for w in ('Edit、Write', 'Edit 工具', '终端里用的那个 Claude'): self.assertNotIn(w, text, f.name + ' ' + w)
+    def setUp(self):
+        self.e = A.Inst(self); self.t = self.e.t
+
+    def test_role_text_in_non_claude_first_prompt_names_no_tool(self):
+        for role in ('评审', '产品', '需求', '开发', '排查', '杂活', '验收'):
+            t = self.t.load(self.e.task(agent='agy', role=role, thing='r-' + role)['id'])
+            p = self.t.first_prompt(t, 'origin/main')
+            self.assertIn('你的角色：' + role, p)
+            for w in ('Edit、Write', 'Edit 工具'): self.assertNotIn(w, p, role + ' ' + w)
+
+    def test_stored_profile_wins_over_rendering(self):
+        """成员档案在任务建立时存进任务（S2），续跑、压缩用同一份；任务上有就不再现渲染。"""
+        self.t.members.profile = lambda tk, name: '## 成员档案\n\n现渲染的'
+        t = self.e.task(member='Max', thing='成员-Max', profile='## 成员档案\n\n任务上存的那份')
+        text = read(self.t.rules_for_task(t))
+        self.assertIn('任务上存的那份', text); self.assertNotIn('现渲染的', text)
 
 
 if __name__ == '__main__':

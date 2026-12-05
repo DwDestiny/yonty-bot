@@ -97,11 +97,11 @@ def persona_parts(project="", role="", pm=False):
 RULES_TASK_MAX = 12 * 1024   # 任务和成员会话的系统提示超过这个只记一条决策，不拦（agy 另有 24KB 的硬限制，在 agents.py）
 SHARED_DEFAULT = ["隐私和安全", "安全底线"]
 
-def rules_for(project="", role="", pm=False, kind="chat", member=""):
+def rules_for(project="", role="", pm=False, kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
     kind="chat"：主控聊天和群聊旁听（含项目经理会话，S3 删），总览 + 实例守则全文 + 常驻提示词；
     kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
-    if kind == "task": return _task_rules(project, role, member)
+    if kind == "task": return _task_rules(project, role, member, profile)
     parts = persona_parts(project, role, pm)
     ov = overview()
     if not parts and not ov: return RULES
@@ -121,14 +121,14 @@ def _prompt_file(text):
 
 def rules_for_task(t):
     """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。"""
-    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "")
+    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "", profile=t.get("profile") or "")
 
-def _task_rules(project, role, member):
+def _task_rules(project, role, member, profile=""):
     parts = [charter().strip()]
     shared = shared_sections()
     if shared: parts.append(shared)
-    prof = getattr(members, "profile", None)   # 成员档案（S2 实现）：没有就不带
-    prof = prof(_me(), member) if prof and member else ""
+    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
+    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
     if prof and prof.strip(): parts.append(prof.strip())
     parts += [f"## {h}\n\n{b}" for h, b in persona_parts(project, role)]
     sl = skill_list()
@@ -141,7 +141,7 @@ def _task_rules(project, role, member):
     return p
 
 def charter():
-    """系统准则（docs-agent/准则.md），所有会话都带；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
+    """系统准则（docs-agent/准则.md），成员和任务会话都带（主控聊天带总览和守则全文，加它会让 agy 主控逼近 24KB）；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
     try:
         with open(os.path.join(ROOT, "docs-agent", "准则.md"), encoding="utf-8") as f: s = f.read()
     except OSError: return ""

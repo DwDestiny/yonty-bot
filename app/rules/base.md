@@ -103,6 +103,7 @@ EOF
 - 消息头里会给“待人回复清单”和最近说过话的三方。回复前先看，别把别人的答复当成新话题。
 
 ## 其他办事
+
 - `tasks.py stop --project 项目名`、`tasks.py resume --project 项目名`：{{OWNER}}叫停或复工时跑，服务直接执行，不要用 `tasks.py instruct` 转话；哪个项目说不清就先停 `全部`。
 - `tasks.py schedule`：`--when` 时间表（`cron 0 9 * * *`、`每 30 分钟`、`一次 2026-11-23 09:00`、`自定 最短 10 分钟 最长 1 天`，北京时间），另有 `--name`、`--title`、`--probe` 探针命令、`--probe-every`、`--to` 发给谁。
   - 范围：`--read`、`--tools`、`--mcp`、`--devices`、`--actions`。范围不能超过你自己的。
