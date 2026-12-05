@@ -216,7 +216,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         elif tg["to"] != "主控": reroute("主控", why + "，停下交给主控")
         else: tk.decide("超跳", sender=sender["ref"], category=kind, why=why + "，本来就是给主控的，照送"); notes.append(why + "，照送主控")
     a, b = node(sender), node(tg, True)
-    if a and b and not own and tg["to"] != "主控" and sender["type"] != "ctrl":
+    if a and b and tg["to"] != "主控" and sender["type"] != "ctrl":
         n = len([r for r in load(tk) if now - r["ts"] < c["pingpong_min"] * 60 and {node(r["from"]), node(r["to"], True)} == {a, b}])
         if n >= c["pingpong_max"]:
             reroute("主控", f"拦下：{a} 和 {b} {c['pingpong_min']} 分钟内已经来回 {n} 次，停下交给主控")

@@ -47,9 +47,11 @@ class Base(unittest.TestCase):
         self.t.update(self.seed['id'], posted=99)
 
     def layers(self, ctrl, pm):
-        """ctrl、pm：依次要回的话，用完回 [不回]。"""
-        c, p = list(ctrl), list(pm)
-        self.e.respond = lambda prompt, env, cmd: ((p.pop(0) if p else '[不回]') if env.get('FCB_LAYER') == 'pm' else (c.pop(0) if c else '[不回]'))
+        """ctrl：主控聊天依次要回的话，用完回 [不回]。pm：主负责人（成员）在自己的任务里依次交的话（老写法的标记，由 legacy_marks 翻成命令，
+        经 task_cmd 当场办）；一轮话在主控把活交给它、它的任务跑起来之后办。"""
+        c = list(ctrl)
+        self.e.lead_script[:] = list(pm)
+        self.e.respond = lambda prompt, env, cmd: (c.pop(0) if c else '[不回]')
 
     def say(self, text, **kw):
         ev = self.e.ev(text, **kw); self.b.dispatch(ev); self.e.drain()
@@ -57,11 +59,14 @@ class Base(unittest.TestCase):
         return ev
 
     def new(self):
-        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id']]
+        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat')]   # 负责人被叫起来的对话轮（chat）不算派出去的活
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
-    def pm_prompts(self): return [s['prompt'] for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm']
+    def pm_prompts(self):
+        """主负责人收件箱里收到的话（5.0：没有项目经理会话，交给负责人的原话和留言都写进它任务的收件箱）。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        return [x['text'] for t in self.t.all_tasks() if m and t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])]
 
 
 class ReplayTest(Base):

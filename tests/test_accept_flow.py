@@ -151,6 +151,7 @@ class Inst:
         self.env.update({k: v for k, v in patch.items()})
         self.sent, self.enq, self.streams, self.launched, self.n_out, self.out_ids = [], [], [], [], 0, {}
         self.old_style = False
+        self.lead_script, self.last_lead = [], None
         self.respond = lambda prompt, env, cmd: '收到'
         self.start()
         if lead: self.seed_lead()   # 5.0：每个项目都要有主负责人，不然不开工；要测“没有”的传 lead=False
@@ -250,6 +251,37 @@ class Inst:
         for _ in range(3):
             for q in list(self.b.workers.values()): q.join()
             time.sleep(0.05)
+        self.lead_step()
+
+    # ---- 5.0：项目负责人是成员，在自己的任务里办事（取代 4.x 的项目经理会话） ----
+    def lead_task(self, project='proj'):
+        """项目主负责人在跑的任务（任务进程里的命令都从它交）；没有在跑的返回 None。"""
+        m = self.t.members.lead_of(self.t._me(), project)
+        ts = [x for x in self.t.all_tasks() if m and x.get('member') == m['name'] and x['status'] == 'running']
+        return ts[-1] if ts else None
+
+    def as_lead(self, text, project='proj'):
+        """假的主负责人在它的任务里照老写法交一段话：老标记翻成命令，经 task_cmd 当场办（跟真任务进程交命令走同一个入口）。
+        返回 (给人的话, [回执 dict])。负责人没有在跑的任务就先用 members.fire 起一个。"""
+        t = self.lead_task(project)
+        if not t:
+            m = self.t.members.lead_of(self.t._me(), project)
+            self.t.members.deliver(self.t, m['name'], '（测试起的一轮）', {'sender_name': '测试', 'owner': False}, kind='留言', who='测试', wake=True)
+            t = self.lead_task(project)
+        head, recs = legacy_marks.translate(text, True, self.b)
+        outs = []
+        for r in recs:
+            op = r['op']
+            outs.append(self.b.task_cmd({'task': t['id'], 'type': 'task'}, op, {k: v for k, v in r.items() if k != 'op'}))
+        return head, outs
+
+    def lead_step(self):
+        """lead_script 里排着的话，在主负责人有任务在跑时逐条当它这一轮交的话办掉。"""
+        while self.lead_script and self.lead_task():
+            t = self.lead_task()
+            self.last_lead = self.as_lead(self.lead_script.pop(0))
+            self.t.update(t['id'], status='done', posted=99)   # 这一轮交完话就结束（真任务是交回 handback）；占着并行名额会让别的任务排队
+            self.b.task_tick()   # 负责人这一轮收尾后的第一拍只清场（它做完的收尾、资源快照），下面测试自己的 tick 才放得出新任务
 
     def out(self):
         parts = [f'{a} {b} {c}' for a, b, c in self.sent]
