@@ -718,7 +718,7 @@ def with_retry(ev, key, result, redo, follow=True):
 def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
-    if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo and br.STRICT else br.process(ev, result)
+    if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
     result = team.visible(result or "")
     if not result:
         if not sent and not ev.get("idem") and not ev.get("no_route") and ev.get("channel") == "wecom": result = "收到。"   # 企微的“思考中”要有收尾

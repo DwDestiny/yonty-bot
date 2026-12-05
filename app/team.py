@@ -10,7 +10,7 @@ import importlib.util, json, os, re, secrets, subprocess, threading, time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "team3.json")
 LK = threading.RLock()
-DEFAULTS = {"strict": True, "max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
+DEFAULTS = {"max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
 def brief_part(brief, h):
     """任务书里“h:”这一段有没有内容：同一行，或者到下一个小标题之前。"""
     heads = "|".join(BRIEF_HEADS)

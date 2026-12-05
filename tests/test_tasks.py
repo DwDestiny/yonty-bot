@@ -114,7 +114,6 @@ class TaskTest(unittest.TestCase):
         cls.inst, cls.work = base / 'inst', base / 'work'
         cls.inst.mkdir(); cls.work.mkdir(); (cls.work / 'secret').mkdir()
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
-        cfg['team'] = {'strict': False}
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(cls.work),
                    tasks={'enabled': True, 'root': str(base / 'tasks'), 'max_running': 1, 'approval_hours': 24, 'heartbeat_min': 30, 'identity_fallback': True},   # 假 Claude 跑 tasks.py handback：测试进程不在任务单元里，按环境变量认
                    private={'paths': [str(cls.work / 'secret')]})
