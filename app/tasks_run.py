@@ -458,7 +458,7 @@ def workflow_note(t):
     me, tm = tk._me(), tk._mod_team()
     proj = t.get("project") or ""
     lead = tk.members.lead_of(me, proj, t.get("repo") or "") if proj else None
-    if not lead or lead["name"] != t.get("member"): return ""
+    if not lead or lead["name"] != t.get("member") or t.get("plan"): return ""   # 它派出去的方案任务（版本负责人、另开的）不带：只有它自己的对话轮和起的活带
     wf = tm.gate_conf(me, proj, tm.conf(tk.CFG))
     if wf is None: return ""
     w = tm.workflow(wf)

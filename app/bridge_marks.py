@@ -551,6 +551,18 @@ def ident_serve(conn):
                 with br.BOX_LOCK:
                     if br.BOXES.get(tok): br._use_slot(br.BOXES[tok])
             out = br.send_now(me, req)
+        elif req.get("op") == "batch" and me and me.get("type") in ("task", "schedule") and not (br.box_of(pid) if pid else None):   # 5.0：成员的任务一次交几条办事命令，一条一条办，遇到办不成的就停
+            try: recs = json.loads(req.get("text") or "")
+            except ValueError as e: recs = None; out = {"err": f"标准输入不是 JSON：{e}"}
+            if recs is not None and not (isinstance(recs, list) and all(isinstance(x, dict) for x in recs)): recs = None; out = {"err": "标准输入要是 JSON 数组，每项一个对象"}
+            if recs is not None:
+                oks = []
+                for r in recs:
+                    op = str(r.get("op") or "")
+                    x = br.task_cmd(me, op, {k: v for k, v in r.items() if k != "op"}) if op in TASK_CMDS else {"err": f"批里的 {op or '空'} 成员的任务不能用（能用的：{'、'.join(TASK_CMDS)}）"}
+                    if "err" in x: out = {"err": f"第 {len(oks) + 1} 条 {op}：{x['err']}" + (f"（前 {len(oks)} 条已办）" if oks else "")}; break
+                    oks.append(x["ok"])
+                else: out = {"ok": "；".join(oks)}
         elif req.get("op") in tasks.ops.BOX or req.get("op") == "batch":
             if req.get("op") == "batch":
                 try: recs = json.loads(req.get("text") or "")

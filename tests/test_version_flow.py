@@ -59,14 +59,6 @@ class Version(TT.Base):
         self.e.task(title='甲', thing='甲', project='proj', plan='大', deps=['底座'], status='approved')
         self.assertIn('等着它', T.save_plan('proj', '大', '去掉: 底座', self.t, self.b.TEAM)); self.assertIn('底座', T.plan_of('proj', '大')['items'])
 
-    def test_filling_in_does_not_vouch_for_what_others_added(self):
-        """主人交代过的只认那一轮亲自登记的：同事那一轮加进方案的，不因为主人后来补了一条就算交代过。"""
-        T = self.b.team; T.save_plan('proj', '整', '版本: 1.0\n任务:\n- 甲 | a |\n', self.t, self.b.TEAM); T.vouch_plan('proj', '整', '任务:\n- 甲 | a |\n')
-        T.save_plan('proj', '整', '任务:\n- 同事要的 | b |\n', self.t, self.b.TEAM)
-        T.save_plan('proj', '整', '任务:\n- 乙 | c |\n', self.t, self.b.TEAM); T.vouch_plan('proj', '整', '任务:\n- 乙 | c |\n')
-        self.assertEqual((T.vouched('proj', '整'), T.plan_of('proj', '整')['items']), (['甲', '乙'], ['甲', '同事要的', '乙']))
-        self.pm(self.plan('官网', ['丁'], '2.0', '另开: 试\n')); self.assertEqual(T.vouched('proj', '官网'), ['丁'])   # 真走一遍主人的一轮
-
     def test_supplements_stay_inside_the_text_limit(self):
         T = self.b.team; T.save_plan('proj', '长', '版本: 1.0\n定性' + '长' * 5980 + '\n任务:\n- 甲 | a |\n', self.t, self.b.TEAM)
         for i in range(3): T.save_plan('proj', '长', f'第{i}次补充的要求\n任务:\n- 补{i} | b{i} |\n', self.t, self.b.TEAM)
@@ -123,16 +115,6 @@ class Version(TT.Base):
         rv = block(self.e.repo, '评审', deps='甲', plan='小活').replace('角色: 开发', '角色: 评审')
         self.assertEqual(self.pm("[方案] 小活\n版本: 临时\n任务:\n- 甲 | src/a |\n- 评审 | | 甲\n[/方案]\n" + block(self.e.repo, '甲', 'src/a', plan='小活') + rv), '')
         r = self.by('评审'); self.assertTrue(self.t.part(r)); self.assertIn('不建合并请求', self.t.plan_note(r)); self.assertIn('不建合并请求', self.t.mr_note(r, 'origin/main'))
-
-    def test_role_text_change_reaches_a_running_manager_session(self):
-        """项目经理的角色说明改了（升级），老会话下一轮再带一次，只一次；那一轮没跑成就下次再带。"""
-        self.pm('收到'); self.assertIn('你是项目 proj 的项目经理', self.pm_prompts()[-1])
-        self.pm('收到'); self.assertNotIn('你是项目 proj 的项目经理', self.pm_prompts()[-1])
-        f = next(Path(self.e.inst).glob('roles/项目经理.md')); f.write_text(f.read_text() + '\n新规矩：按版本走\n')
-        s = next(v for k, v in self.b.sessions.items() if k.startswith('proj:proj')); run, self.b.run_claude = self.b.run_claude, lambda *a, **k: None
-        head = self.b.pm_head('proj', 'k', s); self.assertIn('角色说明更新了', head); self.assertIn('新规矩：按版本走', head); self.b.run_claude = run
-        self.pm('收到'); self.assertIn('新规矩：按版本走', self.pm_prompts()[-1])
-        self.pm('收到'); self.assertNotIn('新规矩：按版本走', self.pm_prompts()[-1])
 
     def test_many_adhoc_become_a_version(self):
         for n in ('一', '二', '三'): self.assertEqual(self.pm(self.plan(n, [n], '临时') + block(self.e.repo, n, f'src/{n}', plan=n)), '')

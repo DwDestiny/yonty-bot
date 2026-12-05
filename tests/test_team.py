@@ -58,23 +58,28 @@ class Base(unittest.TestCase):
         self.e.as_lead = as_lead
 
     def wake_lead(self):
-        """主负责人没有在跑的任务时，叫它起一轮（不是主人的话）并放出去；之后 as_lead 才办得了它这一轮交的话。"""
+        """主负责人没有在跑的对话轮时，起一轮并直接放出去（不经 task_tick：并行名额常被它派出去的活占着）；之后 as_lead 才办得了它这一轮交的话。
+        它名下有在跑的方案任务时，直达的话进那个任务的收件箱、起不出新一轮，所以这里自己起。"""
         if self.e.lead_task(): return
-        m = self.t.members.lead_of(self.t._me(), 'proj')
-        self.t.members.deliver(self.t, m['name'], '（测试起的一轮）', {'sender_name': '测试', 'owner': False}, kind='留言', who='测试', wake=True)
-        self.b.task_tick(); self.e.drain()
+        tk = self.t; m = tk.members.lead_of(tk._me(), 'proj')
+        t = next((x for x in tk.all_tasks() if x.get('member') == m['name'] and x.get('chat') and x['status'] == 'approved'), None)
+        if not t:
+            origin = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_wake', 'key': 'p2p:oc_p'}
+            t = tk.members.fire(tk, m, '（测试起的一轮）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True}, 'chat': True})
+        tk.update(t['id'], status='running', turn=1, launched=time.time())
 
     def layers(self, ctrl, pm):
         """ctrl：主控聊天依次要回的话，用完回 [不回]。pm：主负责人（成员）在自己的任务里依次交的话（老写法的标记，由 legacy_marks 翻成命令，
         经 task_cmd 当场办）；一轮话在主控把活交给它、它的任务跑起来之后办。"""
         c = list(ctrl); self.rcpts.clear()   # 回执是这一轮的
         self.e.lead_script[:] = list(pm)
+        if pm and not ctrl: self.wake_lead()   # 没有主人说话的一轮（服务叫起主负责人）：它的一轮直接跑起来，下一次 drain 办它的话
         self.e.respond = lambda prompt, env, cmd: (c.pop(0) if c else '[不回]')
 
     def say(self, text, **kw):
         ev = self.e.ev(text, **kw); self.b.dispatch(ev); self.e.drain()
         for _ in range(3): self.b.delivery_tick(); self.e.drain()
-        if self.e.lead_script and not self.e.lead_task(): self.b.task_tick(); self.e.drain()   # 主控交给负责人的话：放它的任务出去，它那一轮的话才办得了
+        if self.e.lead_script: self.wake_lead(); self.e.drain()   # 主控交给负责人的话：它那一轮跑起来，话才办得了
         return ev
 
     def new(self):

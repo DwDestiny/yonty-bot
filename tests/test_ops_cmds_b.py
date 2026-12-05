@@ -26,7 +26,35 @@ def dispatch(repo, title='主', plan_='修', extra=(), brief=BRIEF):
 HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '做')])
 
 
-class Fields(OC.Harness):
+class LeadHarness(OC.Harness):
+    """5.0：项目负责人是成员，在自己的任务里交命令（取代 4.x 的项目经理那一轮）。turns 的第二个参数是负责人这一轮依次交的 (话, [(参数, 标准输入)…])：
+    主控那一轮交了 handoff 以后，负责人的一轮起来，命令从它的任务进程交（沿父进程认到它的任务，走套接字，同真任务一样）。"""
+    def turns(self, ctrl, pm=()):
+        super().turns(ctrl, [])
+        e = self.e
+        e.lead_script[:] = list(pm)
+        def lead_step():
+            while e.lead_script and e.lead_task():
+                t = e.lead_task(); text, calls = (tuple(e.lead_script.pop(0)) + ([],))[:2]
+                self.b.grant(os.getpid(), {'task': t['id']})
+                try:
+                    for a, s in calls: self.run_cmd(a, s)
+                finally: self.b.ungrant(os.getpid())
+                self.t.update(t['id'], status='done', posted=99); self.b.task_tick()
+        e.lead_step = lead_step
+
+    def waiting_lead(self):
+        """登记方案、派负责人，负责人做到一半问要不要发版。"""
+        self.e.meminfo(64, 60)
+        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')])], [(OC.PLAN, [plan(), dispatch(self.e.repo)])])
+        self.say('开工'); self.e.tick()
+        lead = [t for t in self.new() if t['title'] == '主'][-1]
+        self.t.update(lead['id'], status='waiting'); self.t.event(lead['id'], 'question', '合并好了，要我发 2.2.0 吗？')
+        self.outs.clear(); self.e.streams.clear()
+        return lead, self.t.ref(lead)
+
+
+class Fields(LeadHarness):
     def test_plan_and_dispatch_by_fields(self):
         """项目经理一轮里登记方案、派负责人，全用命令：版本、文件、验证、角色、画面都按参数。"""
         self.e.meminfo(64, 60)
@@ -51,7 +79,7 @@ class Fields(OC.Harness):
         self.turns([HANDOFF], [('登记了', [plan(ver='')]), ('[不回]', [])])
         self.say('开工')
         self.assertIsNone(self.b.team.plan_of('proj', '修'))
-        self.assertTrue(any('--version' in p for p in self.pm_prompts() if '[服务回执]' in p), [p[-300:] for p in self.pm_prompts()])
+        self.assertTrue(any('--version' in r.get('error', '') for r in self.receipts()), self.receipts())   # 5.0：办不成当场回给负责人
 
     def test_brief_words_are_not_fields(self):
         """任务书里写着“模型: opus（主人指定）”“收口: 是”：只是任务书的字，不当参数。"""
@@ -81,14 +109,14 @@ class Fields(OC.Harness):
         self.turns([HANDOFF], [('好', [(['board', '--text', '在修登录'], ''), (['handover'], '现状：方案登了\n待办：派负责人')])])
         self.say('开工')
         self.assertTrue(all(r['ok'] for r in self.receipts()), self.receipts())
-        st = self.b.team.load()
-        self.assertEqual(st['notes']['proj'], '在修登录')
-        self.assertTrue(any('派负责人' in v for v in st['handoff'].values()), st.get('handoff'))
+        self.assertIn('在修登录', self.b.team.board(self.t._me(), 'proj'))   # 看板：本项目的
+        lead = self.e.lead_task() or [x for x in self.t.all_tasks() if x.get('chat')][-1]
+        self.assertIn('派负责人', self.t.handover_take(lead['id']))   # 交接交给服务收进这件事的档案
 
     def test_pm_ops_refused_for_controller(self):
         self.turns([('好', [(['board', '--text', 'x'], '')])])
         self.say('看看')
-        r = self.receipts()[-1]; self.assertFalse(r['ok']); self.assertIn('只有项目经理', r['error'])
+        r = self.receipts()[-1]; self.assertFalse(r['ok']); self.assertIn('只有项目负责人', r['error'])
 
     def test_schedule_by_fields(self):
         self.turns([('建了', [(['schedule', '--repo', str(self.e.repo), '--when', '每 30 分钟', '--name', '巡检'], '看一眼 CI')])])
@@ -104,37 +132,16 @@ class Fields(OC.Harness):
         self.assertEqual({s['name'] for s in self.b.sch.all_()}, {'甲', '乙'})
 
 
-class Turns(OC.Harness):
+class Turns(LeadHarness):
     def pm_to_ctrl(self, since):
         return [r for r in self.t.dl.load(self.t)[since:] if r['from'].get('type') == 'pm' and r['to'].get('to') == '主控']
 
-    def test_dismiss_keeps_report_from_controller(self):
-        """任务回报那一轮项目经理 dismiss：服务不替它投给主控。对照组：什么都不交，服务替它投一条。"""
-        lead, n = self.waiting_lead()
-        before = len(self.t.dl.load(self.t))
-        self.turns([], [('', [(['dismiss', '--why', '在等 CI，结果出来再定'], '')])])
-        self.e.tick(); self.flush()
-        self.assertEqual(self.pm_to_ctrl(before), [])
-        self.assertTrue(self.receipts() and self.receipts()[-1]['ok'], self.receipts())
-
-    def test_without_dismiss_service_reports(self):
-        lead, n = self.waiting_lead()
-        before = len(self.t.dl.load(self.t))
-        self.turns([], [('[不回]', [])])
-        self.e.tick(); self.flush()
-        self.assertTrue(self.pm_to_ctrl(before))
-
-    def test_not_mine_returns_to_controller(self):
-        self.turns([HANDOFF, ('这条我来回', [])], [('', [(['not-mine', '--why', '是别的项目的事'], '')])])
-        self.say('开工')
-        self.assertTrue(any('"no_route": true' in e for _, e in self.e.enq), self.e.enq)
-
     def test_pm_send_lands_as_pm(self):
-        """项目经理那一轮的 send 收尾时按项目经理的身份投（原来回复里的 [投递 主控 问题]）。"""
-        self.turns([HANDOFF], [('', [(['send', '--to', '主控', '--kind', '问题'], '要不要先修 A？')])])
+        """项目负责人（成员）在自己的任务里 send --to 主人：直接成一条给主人的投递（原来是项目经理那一轮收尾时按它的身份投给主控）。"""
+        self.turns([HANDOFF], [('', [(['send', '--to', '主人', '--kind', '问题'], '要不要先修 A？')])])
         self.say('开工')
-        got = [r for r in self.t.dl.load(self.t) if r['from'].get('type') == 'pm' and '先修 A' in r['text']]
-        self.assertEqual(len(got), 1, self.t.dl.load(self.t)); self.assertEqual(got[0]['to'].get('to'), '主控')
+        got = [r for r in self.t.dl.load(self.t) if '先修 A' in r['text']]
+        self.assertEqual(len(got), 1, self.t.dl.load(self.t)); self.assertEqual(got[0]['to'].get('to'), '主人')   # 5.0：负责人的上级是主人，问题直达主人
 
     def test_controller_send_is_immediate(self):
         t = self.e.task(status='running')

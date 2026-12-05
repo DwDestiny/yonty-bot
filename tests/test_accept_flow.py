@@ -256,7 +256,7 @@ class Inst:
     def lead_task(self, project='proj'):
         """项目主负责人在跑的任务（任务进程里的命令都从它交）；没有在跑的返回 None。"""
         m = self.t.members.lead_of(self.t._me(), project)
-        ts = [x for x in self.t.all_tasks() if m and x.get('member') == m['name'] and x['status'] == 'running']
+        ts = [x for x in self.t.all_tasks() if m and x.get('member') == m['name'] and x['status'] == 'running' and x.get('chat')]   # 它自己这一轮（对话轮）；它派出去的方案任务也挂在它名下，不算
         return ts[-1] if ts else None
 
     def as_lead(self, text, project='proj'):
