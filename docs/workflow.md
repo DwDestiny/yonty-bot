@@ -23,7 +23,7 @@
 1. 写一份 skill：一个目录，里面放 `SKILL.md`。格式跟 Claude Code 的 skill 一样，开头可以有 `name`、`description`，正文写你的做法。
 2. 在实例的 `config.json` 里写：
    ```json
-   "team": {"strict": true, "workflow": "~/my-skills/一个任务"}
+   "team": {"workflow": "~/my-skills/一个任务"}
    ```
    值可以是目录，也可以直接是一个 `.md` 文件的路径。写 `"版本负责人"` 或不写，就是内置的。
 3. 跑一次 `python3 scripts/scaffold.py <实例目录>`（或 `/upgrade`），再重启服务。

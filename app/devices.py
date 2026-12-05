@@ -2,7 +2,7 @@
 """设备租约和设备命令的红线检查（方案 4.8）。
 
 Input:  实例 config.json 的 devices：[{"name", "match"（调用命令的正则，锚定命令开头）, "reset", "release", "idle_max_min"}]；
-        钩子进程的环境变量（FCB_TASK_ID、FCB_OWNER、FCB_PRIVATE、FCB_CHAT_ID、FCB_LAYER、FCB_SCOPE）；state/tasks/<id>/task.json
+        钩子进程的环境变量（FCB_TASK_ID、FCB_OWNER、FCB_PRIVATE、FCB_CHAT_ID、FCB_SCOPE）；state/tasks/<id>/task.json
 Output: check() 给 hooks/device_guard.py 用；租约文件 state/devices/<名字>.json（存在即被占）；tick() 释放过期租约
 Pos:    钩子按文件路径 import 本模块；bridge 每拍调 tick()，聊天一轮结束调 release_holder()。设备侧包装脚本是红线的主防线，这里是第二道
 """

@@ -71,7 +71,7 @@ demo-shop#3 再加一条：优惠不能叠加会员折扣
 - `/task cancel` 停掉任务，分支留着；`/task clean` 删工作树，分支留着。
 - 任务问你问题时（`tasks.py ask`）会停下，任务变“等回复”。直接回答，或者用 `短名#N 你的回答`。
 - 想知道为什么没开工：`/why demo-shop#3`，看放行或改投的理由。开新任务前服务看内存余量，放得下才开。
-- 发错了想叫停：`/cancel`（或单发“算了”）中止你自己正在跑的这一轮，回“停了”。转给项目经理的那一轮（由这条消息引起的）也会停，项目经理别的轮次和后台任务不受影响。单发“算了”没有在跑的一轮时当普通消息处理（可能是在回答提问），只有 `/cancel` 会回“没有在跑的”。撤不回的：这一轮里已经当场办完的命令（`cleanup`、`diag`、`act`、`mr`），和中途已发出去的话。撤回消息不会中止这一轮（3.30 起去掉了飞书撤回监听：lark-cli 收不到撤回事件），要停就发 `/cancel` 或“算了”。
+- 发错了想叫停：`/cancel`（或单发“算了”）中止你自己正在跑的这一轮，回“停了”。后台任务和成员的任务不受影响（要停它们用 `/stop` 或 `/task cancel`）。单发“算了”没有在跑的一轮时当普通消息处理（可能是在回答提问），只有 `/cancel` 会回“没有在跑的”。撤不回的：这一轮里已经当场办完的命令（`cleanup`、`diag`、`act`、`mr`），和中途已发出去的话。撤回消息不会中止这一轮（3.30 起去掉了飞书撤回监听：lark-cli 收不到撤回事件），要停就发 `/cancel` 或“算了”。
 - 不想让它干了：`/stop` 全部停工，`/stop demo-shop` 只停一个项目，`/resume` 复工。主人私聊里单发“停”也算。
 - 一个任务的结束消息第一行是结论：`PASS`、“没定验证命令”、`BLOCKED` 或“到检查点”。主控会用自己的话转给你，不是原样转发，所以你不会总在消息第一行看到 `PASS` 这个词；要核对就 `/task 短名#N`。
 
@@ -192,7 +192,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 时间一律按北京时间（`timezone`）。支持 cron、间隔、只跑一次。
 - 每个定时任务带自己的权限范围（读哪些目录、用哪些工具和命令），不会超过创建它的人。带读范围的运行要 `bwrap`，没装就不跑。
 - 连续失败 3 次自动暂停。
-- `/schedules` 看列表，单发 `/schedule` 还会附上用法。主控和项目经理能自己列清单（`tasks.py sched --do list`）、暂停、恢复、停掉这个聊天建的定时任务，不用你发命令；项目经理只看得到本项目的。创建、时间表、探针、权限范围和怎么停，见 [schedules.md](schedules.md)。
+- `/schedules` 看列表，单发 `/schedule` 还会附上用法。主控能自己列清单（`tasks.py sched --do list`）、暂停、恢复、停掉这个聊天建的定时任务，不用你发命令。创建、时间表、探针、权限范围和怎么停，见 [schedules.md](schedules.md)。
 
 ## 10. 飞书任务同步
 
@@ -251,8 +251,9 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/quota` | 你（私聊） | 额度和暂停后的选择 |
 | `/status` | 你（私聊） | 额度、在跑的任务、最近报错 |
 | `/new` | 私聊 | 换新会话 |
+| `/talk 成员名`、`/back` | 你（私聊） | 进入“对话中”：之后的话原样直接送给这个成员，不经主控，30 分钟没说话过期；`/back` 回到主控。群里不开，见 [members.md](members.md) |
 | `/team`、`/schedules`、`/updates`、`/upgrade`、`/retro` | 你 | 角色、定时任务、更新、升级、复盘数据 |
-| `/model`、`/model 谁 换成什么` | 你 | 看或换主控、项目经理、某个任务的智能体、模型、思考档，见第 15 节 |
+| `/model`、`/model 谁 换成什么` | 你 | 看或换主控、某个任务的智能体、模型、思考档，见第 15 节 |
 | `/persona` | 你 | 看有哪些常驻提示词，见第 15 节 |
 
 完整表和说明见 [tasks.md](tasks.md) 第 2 节。
@@ -266,21 +267,20 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 ```
 /model
 /model 主控 opus xhigh
-/model 项目经理 sonnet
 /model demo-shop#3 opus high
 /model demo-shop#3 zcode
 /model 主控 agy
-/model 项目经理 agy gemini-4-hydrogen-low high
+/model 主控 agy gemini-4-hydrogen-low high
 /model 主控 claude
 /model 主控 默认
 ```
 
-- 只发 `/model`：列出主控、项目经理现在用的，和在干的任务各用什么。
-- 后面写“谁”和“换成什么”。谁：`主控`、`项目经理`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`、`agy`、`pi`、`devin`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
+- 只发 `/model`：列出主控现在用的，和在干的任务各用什么。
+- 后面写“谁”和“换成什么”。谁：`主控`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`、`agy`、`pi`、`devin`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
 - 对任务写 `默认`，服务把它当成换回 Claude，开新会话接手，任务在跑时会被拒。只想改模型，直接写模型名。
 - Claude 的模型写 `tasks.models` 里的别名（默认 haiku、sonnet、opus），或完整的 `claude-` 开头的名字。
-- 主控、项目经理：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude、agy（3.31）、Pi 或 Devin（3.33）；要先在 `tasks.agents` 里配好、本机装好，没配服务会直接说。换智能体开新会话，前面的对话不带过去。
-- 主控、项目经理用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你怎么换回 Claude。旁听一直用 Claude。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。Pi、Devin 做主控、项目经理时也一样只靠钩子，每一步都核对，见“Pi 的边界”“Devin 的边界”。
+- 主控：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude、agy（3.31）、Pi 或 Devin（3.33）；要先在 `tasks.agents` 里配好、本机装好，没配服务会直接说。换智能体开新会话，前面的对话不带过去。
+- 主控用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你怎么换回 Claude。旁听一直用 Claude。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。Pi、Devin 做主控、项目经理时也一样只靠钩子，每一步都核对，见“Pi 的边界”“Devin 的边界”。
 - 任务：模型和思考档下一轮生效，接着同一个会话。换智能体开新会话，在同一个工作树和分支上接手，新会话先看 `git log`、`git diff`。任务正在跑时不能换智能体，等这一轮结束。换成的智能体要在 `tasks.agents` 里配过。
 - 主控、项目经理也能替你换任务的：`tasks.py task --do 换模型 --task 短名#N --arg "opus xhigh" --why 理由`。
 

@@ -97,7 +97,7 @@
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |
 | `routing` | `{"sticky_min": 30, "fast_path": {"max_chars": 20}}` | 路由：粘住项目经理的分钟数；短消息快速路径的字数上限。见 architecture.md |
-| `team` | 见说明 | 组织规矩：`strict` true（主控唯一对话、方案闸门），`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（项目经理照哪份工作流干活：不写用内置的“版本负责人”；写成你自己的 skill 目录或 `.md` 路径就换成它，`max_reviews`、`brief_check` 和版本那几条检查一起关掉，见 [workflow.md](workflow.md)） |
+| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（项目经理照哪份工作流干活：不写用内置的“版本负责人”；写成你自己的 skill 目录或 `.md` 路径就换成它，`max_reviews`、`brief_check` 和版本那几条检查一起关掉，见 [workflow.md](workflow.md)） |
 | `tasks.resources.default_small_gb` | `2` | 方案里的任务没有同类历史时，开工估算按多少 G |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
@@ -167,9 +167,8 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 
 | 文件 | 给谁 |
 |---|---|
-| `prompts/项目经理.md` | 所有项目经理会话 |
 | `prompts/角色/<名字>.md` | 这个角色的任务（名字和任务的角色一致，例如 `开发`、`评审`） |
-| `prompts/项目/<短名>.md` | 这个项目的项目经理会话和任务 |
+| `prompts/项目/<短名>.md` | 这个项目的任务和成员 |
 
 - 服务按会话种类拼成一份，存在 `state/prompts/<内容哈希>.md`，内容不变文件名就不变，缓存前缀稳定。主控聊天和群聊旁听：产品说明总览 + 守则全文 + 常驻提示词（项目经理、角色、项目，项目的最后）；成员和任务：系统准则（`app/docs-agent/准则.md`）+ 守则里 `rules.shared` 指定的节 + 成员档案 + 常驻提示词（角色、项目）+ 产品说明清单（主题名和一句话，正文用 `tasks.py docs` 读）。成员和任务不带总览和守则全文，所以汇报频率、做事偏好这类要它们守的，写在常驻提示词里（`tasks.py persona`）。
 - 成员和任务的这一份超过 12 KB，决策日志记一条“守则超长”，不拦；agy 的规则文件超过 24 KB，服务不开工（主控用 agy 也一样），原因写在回报里。
