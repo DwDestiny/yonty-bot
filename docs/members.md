@@ -123,13 +123,13 @@
 
 **往下带团队（5.0 S4，规格 2.4）。** `member`、`line`、`trigger`、`dispatch`、`instruct`、`plan`、`board` 对成员的任务开放，条件是这个成员是项目主负责人，或名下有线；`project` 在任务里只能 `list`、`show`。入口是身份套接字（`bridge_marks.ident_serve` 认出来访进程是任务，转给 `task_cmd`）；带范围的成员任务在沙箱里，经发件箱走 `tasks.MEMBER_CMD`（bridge 注册）。服务按任务记录里的 `member` 认人，不看请求里写的。
 
-- 范围：看全项目，写只写自己的子树（自己建的下级和它们的下级，加这些成员的线和任务）。`member set|retire`、`line assign|close`、`trigger stop` 对子树外、对上级、对自己都拒；`set --parent` 只能改到自己或自己的下级名下。
+- 范围：看全项目，写只写自己的子树（自己建的下级和它们的下级，加这些成员的线和任务）。`member set|retire`、`line assign|close`、`trigger stop` 对子树外、对上级、对自己都拒；`set --parent` 只能改到自己或自己的下级名下，层数连同被挪动成员的整棵子树一起算，挪动不新增人所以不被总数拦。
 - 建下级：上级自动写成自己，不收 `--parent`；Agent、模型、思考档不限。工具不超过自己的：自己带范围，下级也带范围且工具是自己的子集；自己没带范围（按普通任务跑）不设限。项目外的读、MCP、设备、动作：自己已获批的盖得住直接下放，盖不住发主人批。
 - 护栏（`config.json` 的 `tasks.members`，缺省 5、8、40）：层数 `max_depth`（主负责人是第 1 层）、一个成员名下在岗下级 `max_subs`、整个实例在岗成员 `max_total`。`member add`、临时成员、版本负责人自动建成员都过同一个 `members.guard`；版本负责人超限时不自建，任务不挂成员。
 - 派活：成员派的免批，直接 `approved`（`dispatch_one` 认 `ev["by_member"]`，只有 `task_cmd` 校验后才带）；任务的 `requester` 记成员、不带主人身份（`owner` 假），`dispatched_by` 记谁在哪个任务里派的，回报仍按现有路径走（改走上级收件箱是 S3）。不上云（`cloud_ok` 只给主人）、不带 `--budget`、`--forced`、`--review-again`、`--now`，正式发布和停工中的项目拒。幂等键是调用任务号加序号（发件箱的用请求号）。
-- 下指令：`bridge_marks.member_instruct`，只对自己和子树成员的任务（含自己派出去的）；`inbox_add` 署成员名、`owner` 假、`upper` 真；`--release`、`--budget`、`--unlock-accept` 一律拒，负责人任务正文明说发版也拒。
-- 触发器：创建者记成员（`owner` 假），任务按成员已获批的范围建（不再走“同事请求”）；`--to` 只能是自己、上级或（主负责人的上级是）主人；成员名目标记在记录的 `to_member`，服务现在的投递认不了成员名，结果仍按成员的 `to` 走，等 S3 回程接通。
-- 派活闸门按项目开：`state/projects.json` 的 `workflow` 写了才设（`内置` 或自己的工作流路径，`project --do set --workflow`），默认不设；没设时 `dispatch` 不要求先有方案，`plan` 只登记任务单（`save_plan(loose=True)`，不查版本、负责人、个数）。升级时还有没做完方案的项目写成 `内置`。
+- 下指令：`bridge_marks.member_instruct`，只对自己和子树成员的任务（含自己派出去的）；`inbox_add` 署成员名、`owner` 假、`upper` 真；`--release`、`--budget`、`--unlock-accept` 一律拒，负责人任务正文明说发版也拒。叫回做完的任务（没写“原因: 需求变”这类）和主控转的指令一样记返工次数，连退两次自动升档，并提醒依赖它的在跑任务；不碰聊天请求（成员的话不算人回了）。
+- 触发器：创建者记成员（`owner` 假），任务按成员已获批的范围建（不再走“同事请求”）；`--to` 只能是自己、上级或（主负责人的上级是）主人；下级的结果不能直接发给主人：成员建、改下级时 `--to` 只能不写（按默认往上交），给下级挂触发器时发给主人也被拒；成员名目标记在记录的 `to_member`，服务现在的投递认不了成员名，结果仍按成员的 `to` 走，等 S3 回程接通。
+- 派活闸门按项目开：`state/projects.json` 的 `workflow` 写了才设（`内置` 或自己的工作流路径，`project --do set --workflow`），默认不设；没设时 `dispatch` 不要求先有方案，`plan` 只登记任务单（`save_plan(loose=True)`，不查版本、负责人、个数）。没设闸门时，主人没亲口说话的派活（项目经理这条链上主控转来的）仍不能自定预算、`--forced`、`--review-again`、发正式版（`team.follow_limits`）。升级时还有没做完方案的项目写成 `内置`。
 - 验收：`projects.json` 的 `accept_agent`（`project --do set --accept-agent`），缺省或 config `tasks.accept_agent` 缺省 claude；非 Claude 的验收入口（一次性、带结构化输出）还没适配，回退 Claude 并在任务事件里写明。换人接手（`hand_over`）仍写死 Claude，没改。
 
 ## 9. 4.0 这一版没做的
