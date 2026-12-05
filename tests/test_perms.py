@@ -172,6 +172,15 @@ class CardTest(Base):
         self.assertTrue([a for a in self.calls if a[:2] == ['api', 'PATCH'] and 'om_card1' in a[2]], '按完卡片改成结果')
         click(OWNER, x['nonce']); self.assertEqual(self.lines(), ['POSTED'], '再按不再办')
 
+    def test_failed_click_tells_owner_every_time(self):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'hook', 'ref': 'deadbeef', 'spec': {'do': 'add', 'name': 'n', 'kind': 'hmac', 'rate': 1}}, subject='主控', can_always=False)
+        self.b.perm_tick(); x = self.req(pid)
+        posts = []; self.b.owner_post = lambda ch, text, key=None, tries=0: posts.append((key, text)) or (ch, True)
+        for e in ('ev1', 'ev2'):
+            self.b.card_handle({'operator_id': OWNER, 'chat_id': 'oc_p', 'event_id': e, 'action_value': json.dumps({'perm': pid, 'c': 'once', 'n': x['nonce']})})
+        self.assertEqual(len(posts), 2); self.assertTrue(all('没办成' in t for _, t in posts)); self.assertNotEqual(posts[0][0], posts[1][0], '每次点击都要再说一次')
+        self.assertEqual(self.req(pid)['status'], 'pending')
+
     def test_menu_button_runs_fixed_command_as_clicker(self):
         got = []; self.b.dispatch = got.append
         self.b.card_handle({'operator_id': MATE, 'chat_id': 'oc_m', 'action_value': json.dumps({'cmd': '/tasks'}), 'event_id': 'e1'})

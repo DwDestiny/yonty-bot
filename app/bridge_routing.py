@@ -666,7 +666,12 @@ def hook_reload():
     """按 config.json 和服务管的来源重算 br.WH；该听没在听的，当场起监听（不用重启）。端口起不来抛 OSError。"""
     br.WH = wh.conf(br.CFG, br.ROOT)
     if br.WH.get("listen") and br.WH["sources"] and not br.WH_SRV:
-        br.WH_SRV = wh.serve(br.WH, br.hook_handle)
+        try: br.WH_SRV = wh.serve(br.WH, br.hook_handle)
+        except OSError:
+            if not br.WH.get("auto_listen"): raise   # config.json 里写死的端口：照实报错，主人的配置不替他改
+            br.WH_SRV = wh.serve(dict(br.WH, listen="127.0.0.1:0"), br.hook_handle)   # 默认端口被别的程序占了：换一个空的，记下来，下次照用
+            m = wh.managed(br.ROOT); m["listen"] = br.WH["listen"] = f"127.0.0.1:{br.WH_SRV.server_address[1]}"; wh.managed_save(br.ROOT, m)
+            br.log.warning("webhook default port busy, listening on %s instead", br.WH["listen"])
         if br.WH_SRV: br.log.info("webhook listening on %s (%s)", br.WH["listen"], "、".join(br.WH["sources"]))
     return br.WH_SRV
 
@@ -733,6 +738,6 @@ def hook_apply(sid, sp, pid):
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
         br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
-        return (f"来源 {name} 接上了：本机 {br.WH['listen']}/hook/{name} 在收。公网地址怎么转进来由项目自己搭；"
+        return (f"来源 {name} 接上了：本机 http://{br.WH['listen']}/hook/{name} 在收（项目的公网入口指到这个端口）。公网地址怎么转进来由项目自己搭；"
                 "要有人接，还要挂 tasks.py watch 或成员的触发器。")
     raise ValueError(f"不认识的配置：{sp.get('do')}")
