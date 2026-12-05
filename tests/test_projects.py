@@ -15,6 +15,8 @@ ROOT_APP = Path(__file__).resolve().parents[1] / 'app'
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
+import test_schedules as S  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -410,6 +412,54 @@ class Migrate5Test(Base):
         self.assertEqual((st / 'members.json').read_text(encoding='utf-8'), before)   # 放回了原件
         self.assertFalse((st / 'backup-5.0').exists()); self.assertFalse((st / 'projects.json').exists())
         self.assertEqual(up.restore_state('4.2.3', '5.0.0'), [])   # 备份用掉了，不会再还原一次
+
+
+class ScheduleOwnerTest(unittest.TestCase):
+    """每个任务都属于一个成员：没挂成员的老定时，跑出来的任务归它升级时建的成员，没有就归项目主负责人。"""
+    setUp, make = S.Lifecycle.setUp, S.Lifecycle.make
+
+    def run_of(self, ref):
+        return [x for x in self.e.t.all_tasks() if x.get('schedule') == ref][-1]
+
+    def test_unowned_schedule_run_goes_to_lead(self):
+        _, _, sc = self.make()
+        self.s.fire(self.tk, self.s.by_ref(sc['ref']))
+        t = self.run_of(sc['ref'])
+        self.assertEqual((t['member'], t['thing']), ('负责人', f"定时-{sc['ref']}"))   # 会话还是接着“定时-编号”那件事
+        self.assertIn('负责人', t['profile'])
+
+    def test_legacy_member_owns_its_schedule_runs(self):
+        _, _, sc = self.make()
+        M = self.e.t.members
+        d = M.load(self.tk)
+        d['members']['定时-老'] = old_member('定时-老', str(self.e.repo), '主控', legacy_schedule=sc['ref'])
+        M.save(self.tk, d)
+        self.s.fire(self.tk, self.s.by_ref(sc['ref']))
+        self.assertEqual(self.run_of(sc['ref'])['member'], '定时-老')
+
+
+class ProjectTurnTest(OC.Harness):
+    """project 命令按真入口验：命令在一轮里经身份套接字交给服务，写操作只在主人私聊这条链上办。"""
+
+    def test_owner_dm_sets_lead_and_group_cannot(self):
+        add = (['member', '--do', 'add', '--name', 'Amy', '--repo', str(self.e.repo), '--intro', '写稿的', '--objective', '稿子没机器味'], '')
+        self.turns([('好', [add, (['project', '--do', 'set', '--project', 'proj', '--member', 'Amy'], '')])])
+        self.say('让 Amy 当负责人')
+        rs = self.receipts()[-2:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+        self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
+        self.turns([('看', [(['project', '--do', 'set', '--project', 'proj', '--member', '负责人'], ''), (['project', '--do', 'list'], '')])])
+        self.say('换回去', sender=A.MATE, chat='oc_g', chat_type='group')
+        rs = self.receipts()[-2:]
+        self.assertFalse(rs[0]['ok']); self.assertIn('主人私聊', rs[0]['error'])
+        self.assertTrue(rs[1]['ok'])   # 看可以
+        self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
+
+    def test_task_cannot_call_project(self):
+        t = self.e.task(status='running', member='负责人', thing='成员-负责人')
+        with self.assertRaises(ValueError) as cm:   # 任务里不能指定主负责人：project 只给聊天那一轮用
+            self.t.task_op(t, 'project', {'do': 'set', 'project': 'proj', 'member': '负责人'})
+        self.assertIn('不在任务里用', str(cm.exception))
 
 
 if __name__ == '__main__':
