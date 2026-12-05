@@ -200,6 +200,18 @@ class Managed(OC.Harness):
         self.assertIn('config.json', self.hook('--do', 'remove', '--name', 'cfgsrc')['error'])
         self.assertEqual(self.t._mod('perms').load(self.t._me())['reqs'], [])
 
+    def test_default_port_busy_picks_free_one(self):
+        import socket
+        s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); self.addCleanup(s.close)
+        busy = f"127.0.0.1:{s.getsockname()[1]}"
+        self.b.CFG['webhook'] = {}; self.b.wh.DEFAULT_LISTEN, old = busy, self.b.wh.DEFAULT_LISTEN
+        self.addCleanup(setattr, self.b.wh, 'DEFAULT_LISTEN', old)
+        self.hook('--do', 'add', '--name', 'fwd4', '--secret-file', str(self.sf), '--why', 'x')
+        out = self.allow('p1'); self.assertIn('接上了', out)
+        got = self.b.wh.managed(self.b.ROOT)['listen']
+        self.assertNotEqual(got, busy); self.assertIn(got, out); self.assertEqual(self.b.WH_SRV.server_address[1], int(got.rsplit(':', 1)[1]))
+        self.assertEqual(self.b.wh.conf(self.b.CFG, self.b.ROOT)['listen'], got, '重启以后照用记下的端口')
+
     def test_bind_failure_keeps_request_pending(self):
         import socket
         s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); self.addCleanup(s.close)

@@ -73,7 +73,7 @@ def conf(cfg, root=""):
     raw = dict(c.get("sources") or {})
     for k, v in m["sources"].items():
         if k not in raw and isinstance(v, dict): raw[k] = {x: v[x] for x in ("kind", "rate_per_min") if x in v}
-    if m["sources"] and not c.get("listen"): c["listen"] = DEFAULT_LISTEN
+    if m["sources"] and not c.get("listen"): c["listen"], c["auto_listen"] = m.get("listen") or DEFAULT_LISTEN, True   # 服务自己挑的端口记在 webhook-sources.json
     srcs = {}
     for k, v in raw.items():
         if not isinstance(v, dict) or v.get("kind", "hmac") not in KINDS: continue

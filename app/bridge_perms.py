@@ -266,7 +266,7 @@ def card_handle(ev):
         if who != br.OWNER_OPEN_ID or not x or not x.get("nonce") or v.get("n") != x["nonce"] or v.get("c") not in P().CHOICES:
             br.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:]); return
         msg = br.perm_decide(x["id"], v["c"], br.OWNER_NAME)
-        br.owner_post("feishu", msg, "perm-c-" + x["id"] + v["c"])
+        br.owner_post("feishu", msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])   # 每次点击一个编号：没办成的再点要再说一次
         return
     cmd = v.get("cmd")
     if cmd in MENU and chat:   # 固定的几条命令；身份、聊天类型取事件里的，不信按钮值
