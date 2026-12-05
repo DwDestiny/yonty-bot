@@ -465,8 +465,14 @@ def member_instruct(m, t, req):
             k = (tasks.load(t["id"]).get("instruct_n") or 0) + 1; tasks.update(t["id"], _touch=False, instruct_n=k)
         key = f"mi{t['id']}:n{k}:{tid}"
     if tasks.inbox_seen(tid, key): return {"ok": f"这条已经转给 {n} 了，不重复转。"}
+    bump = {}
+    if x["status"] == "done" and not br.NOT_REDO.search(body):   # 做完的任务被叫回去重做：和主控转的指令一样记返工次数，连着退回两次自动升档
+        bump["redone"] = (x.get("redone") or 0) + 1
+        if bump["redone"] >= 2 and (x.get("auto_model") or x.get("auto_up")) and tasks.next_tier(x) and not x.get("agent"): bump["bump"] = f"上级看过结果退回 {bump['redone']} 次"
+    again = team.opened_on(tk, x, tasks.all_tasks()) if x["status"] == "done" else []
     tasks.inbox_add(tid, m["name"], False, body, upper=True, idem=key)
-    tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
+    tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **bump, **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
+    for y in again: tasks.event(y["id"], "nudge", f"它依赖的 {n} 又叫回去接着干了，它已经{'在跑' if y['status'] == 'running' else '停在提问'}。停在提问的要它等，用 {br.TASKS_CMD} task --do 改依赖 或 --do 挂起；在跑的先看有没有受影响。")
     tasks.decide("成员下指令", task=n, by=m["name"], why=str(body)[:200])
     return {"ok": f"转给 {n} 了（署 {m['name']}，不带{br.OWNER_NAME}的身份）。"}
 

@@ -78,6 +78,16 @@ class BuildTeam(Base):
         self.assertEqual(len(self.t.inbox_items(x['id'])), 3)
         self.assertIn('原因: 做错', self.t.format_one(it))
 
+    def test_instruct_on_done_task_counts_a_redo(self):
+        """叫回去重做做完的任务：和主控转的指令一样记返工次数；写了“原因: 需求变”这类不算没做好。"""
+        self.sub('小乙', '--line', '文档')
+        x = self.e.task(member='小乙', thing='文档', status='done')
+        self.assertTrue(self.go('instruct', '--task', self.t.ref(x), text='结论不对，重做')['ok'])
+        y = self.t.load(x['id']); self.assertEqual((y['status'], y.get('redone')), ('approved', 1))
+        self.t.update(x['id'], status='done', _force=True)
+        self.assertTrue(self.go('instruct', '--task', self.t.ref(x), '--reason', '需求变', text='换个方向')['ok'])
+        self.assertEqual(self.t.load(x['id']).get('redone'), 1, '需求变了不算做得不好')
+
     def test_dispatch_without_line_makes_temp_member_under_caller(self):
         self.sub('小乙', '--line', '文档')
         self.run_as('小乙')
