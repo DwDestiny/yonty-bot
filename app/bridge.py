@@ -286,7 +286,6 @@ upg = _mod("upgrade")
 
 WH = wh.conf(CFG, ROOT)
 WH_SRV = None   # 4.2：外部事件的监听；服务管的来源加上以后当场起（hook_reload）
-TUNNEL = {"up": 0, "kick": False}   # 4.2：cloudflared 隧道连上的时间；kick 让 tunnel_loop 停掉重连
 WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 
@@ -421,7 +420,6 @@ def main():
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()
     except OSError: log.exception("webhook listen failed")
-    threading.Thread(target=tunnel_loop, args=(stopping,), daemon=True).start()
     ident_start()
     try:
         x = updates.recover()

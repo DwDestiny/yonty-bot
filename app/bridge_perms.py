@@ -61,7 +61,7 @@ def _ex_reg(tk, x, yes, why):
 def _ex_hook(tk, x, yes, why):
     if not yes:
         br.hook_staged(x["exec"]["ref"], drop=True)
-        return "没接这个外部来源。" if x["exec"]["spec"]["do"] == "add" else "没开这个公网入口。"
+        return "没接这个外部来源。"
     return br.hook_apply(x["exec"]["ref"], x["exec"]["spec"], x["id"])
 
 

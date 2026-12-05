@@ -17,12 +17,12 @@
 
 ## 2. 配来源和密钥
 
-**4.2 起不用上终端（#112）。** 主人私聊里的主控用 `tasks.py hook` 提，主人允许了服务来配，当场生效，不用重启：
+**4.2 起不用上终端（#112）。** 主人私聊里的主控用 `tasks.py hook` 提来源，主人允许了服务来配，当场生效，不用重启：
 
 1. 主控生成一把密钥写进文件，同一串填给对方（GitHub 的 Webhook Secret、Worker 的 `YONTY_SECRET`）。
 2. `tasks.py hook --do add --name x-relay --kind hmac --secret-file /绝对路径 --why 做什么用`。这是“改配置”类的权限请求（见 [boundary.md](boundary.md) 4.3），只有“允许一次”。请求里只写密钥的指纹，密钥本身存在服务的 `state/`，不进记录。
 3. 主人允许后：服务把来源记进 `state/webhook-sources.json`，密钥记进 `state/webhook-secrets.json`（0600）；`config.json` 没写 `listen` 的，听 `127.0.0.1:8787`；监听当场起来。端口起不来时请求退回，什么都不改。
-4. `tasks.py hook --do list` 看来源、监听和公网入口；`--do remove --name 名字` 撤掉服务管的来源（当场办）。
+4. `tasks.py hook --do list` 看来源和监听；`--do remove --name 名字` 撤掉服务管的来源（当场办）。
 
 同名的来源以 `config.json` 为准；写在 `config.json` 里的只有主人能改。下面是主人自己改 `config.json` 的老办法，照旧能用：
 
@@ -80,13 +80,11 @@ curl -sS -X POST http://127.0.0.1:8787/hook/x-relay \
 
 看到什么算对：第一次回 `ok`，用同一个 `test-1` 再发回 `duplicate`。
 
-## 4. 公网地址
+## 4. 公网地址：项目自己搭
 
-服务只在本机端口上收。外部服务要推得进来，要一个公网 HTTPS 地址。
+服务只在本机端口上收，只管验签、去重、限流、交给接事件的人。外部服务要推得进来，要一个公网 HTTPS 地址转到这个端口。怎么搭（隧道、反向代理、Worker 转发）是用到它的项目自己的事，不归服务管，服务也不替它起进程、存令牌。主人 2026-12-05 定的边界：机器人提供“能收 webhook”的能力，webhook 怎么搭在项目里。
 
-**4.2 起由服务起隧道（#112）。** 主控用主人给它的 Cloudflare 权限建一条远程管理隧道，把域名指到 `http://127.0.0.1:<端口>`，令牌写进文件，然后 `tasks.py hook --do tunnel --hostname hook.example.com --token-file /绝对路径 --why 做什么用`。主人允许后，服务把令牌存进 `state/cloudflared-token`（0600），用 `cloudflared tunnel run --token-file` 一直连着，断了 30 秒后重连。`--do untunnel` 关掉。本机监听只答 `/hook/<来源名>`，别的路径 404。
-
-不用隧道、自己配反向代理的，照下面做：
+一种搭法：
 
 1. 让 `webhook.listen` 只听本机：`127.0.0.1:<端口>`。只写 `:<端口>` 也是本机。
 2. 选一种方式把公网地址转到这个端口：

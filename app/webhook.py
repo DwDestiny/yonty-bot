@@ -27,10 +27,9 @@ SEEN_MAX = 2000
 SECRETS = os.path.join("state", "webhook-secrets.json")   # {来源名: 密钥}：state/ 只有主人私聊里能读，沙箱里看不到
 
 
-MANAGED = os.path.join("state", "webhook-sources.json")   # 4.2：主控提、主人允许、服务写的来源和隧道 {"sources": {名: {kind, rate_per_min, ...}}, "tunnel": {...}}
-STAGED = os.path.join("state", "webhook-staged")   # 等主人定的密钥、隧道令牌，定了就挪走或删掉，不进权限请求的记录
-TUNNEL_TOKEN = os.path.join("state", "cloudflared-token")
-DEFAULT_LISTEN = "127.0.0.1:8787"   # 服务管的来源只听本机，公网进来靠隧道
+MANAGED = os.path.join("state", "webhook-sources.json")   # 4.2：主控提、主人允许、服务写的来源 {"sources": {名: {kind, rate_per_min, ...}}}
+STAGED = os.path.join("state", "webhook-staged")   # 等主人定的密钥，定了就挪走或删掉，不进权限请求的记录
+DEFAULT_LISTEN = "127.0.0.1:8787"   # 服务管的来源只听本机；公网怎么转进来是项目自己的事
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,40}"
 
 
@@ -39,7 +38,7 @@ def managed(root):
         with open(os.path.join(root, MANAGED), encoding="utf-8") as f: d = json.load(f)
     except (OSError, ValueError): d = {}
     if not isinstance(d, dict): d = {}
-    d.setdefault("sources", {}); d.setdefault("tunnel", None)
+    d.setdefault("sources", {})
     return d
 
 

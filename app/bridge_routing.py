@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import base64, hashlib, json, os, re, shutil, subprocess, time, uuid
+import hashlib, json, os, re, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "pm_key", "route", "can_answer", "close_requests", "own_private", "answer", "pm_body", "pm_intro", "pm_head", "pm_notes", "pm_marks", "parked_answer", "base_key", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "follow_src", "take_handoffs", "follow_marks", "follow_cmds", "stray_handover", "unrunnable", "adhoc_first", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "tunnel_loop"]
+__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "pm_key", "route", "can_answer", "close_requests", "own_private", "answer", "pm_body", "pm_intro", "pm_head", "pm_notes", "pm_marks", "parked_answer", "base_key", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "follow_ok", "chain_src", "follow_src", "take_handoffs", "follow_marks", "follow_cmds", "stray_handover", "unrunnable", "adhoc_first", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -631,7 +631,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False, plan_pm=""):
     return text
 
 
-# ---------- 4.2：外部事件来源和公网入口由主控提、主人允许、服务来配（#112） ----------
+# ---------- 4.2：外部事件来源由主控提、主人允许、服务来配（#112）。公网入口（隧道、Worker）是项目自己搭的，不归服务管 ----------
 def _hook_file(path, cap):
     """主控交来的密钥、令牌文件：绝对路径、普通文件、不大；不在机器人目录和私密目录里。读出来去掉首尾空白。"""
     raw = os.path.expanduser(str(path or ""))
@@ -671,16 +671,9 @@ def hook_reload():
     return br.WH_SRV
 
 
-def _tunnel_info(tok):
-    try:
-        d = json.loads(base64.b64decode(tok + "=" * (-len(tok) % 4)).decode())
-        if all(isinstance(d.get(k), str) and d[k] for k in ("a", "t", "s")): return d
-    except Exception: pass
-    return None
-
 
 def hook_command(do, req, by="主控"):
-    """tasks.py hook：list 看；add、tunnel 提权限请求（改配置，主人允许了服务才配）；remove、untunnel 当场办（只收不放）。返回 (成没成, 说明)。"""
+    """tasks.py hook：list 看；add 提权限请求（改配置，主人允许了服务才配）；remove 当场办（只收不放）。返回 (成没成, 说明)。"""
     tk, P, root = tasks._me(), tasks._mod("perms"), br.ROOT
     m, cfg_src = wh.managed(root), (br.CFG.get("webhook") or {}).get("sources") or {}
     name, why = str(req.get("name") or ""), str(req.get("why") or "").strip()
@@ -691,11 +684,8 @@ def hook_command(do, req, by="主控"):
             out.append(f"- {k}｜{v.get('kind', 'hmac')}｜{'config.json 里的' if k in cfg_src else '服务管的'}｜"
                        + ("在收" if k in br.WH["sources"] and br.WH_SRV else "没在收（缺密钥或监听没起来）") + f"｜/hook/{k}")
         out.append(f"本机监听：{br.WH.get('listen') or '没有'}" + ("，在听" if br.WH_SRV else "，没在听"))
-        t = m.get("tunnel")
-        out.append(f"公网入口：https://{t['hostname']}/hook/<来源名>（隧道 {t['id'][:8]}，" + ("连上了" if br.TUNNEL.get("up") else "没连上") + "）"
-                   if t else "公网入口：还没有，用 tasks.py hook --do tunnel 提")
         return True, ("外部事件来源：\n" if len(out) > 2 else "还没有外部事件来源。\n") + "\n".join(out)
-    if do in ("add", "tunnel") and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
+    if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
     if do == "add":
         if not re.fullmatch(wh.NAME_RE, name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
         if name in cfg_src or name in m["sources"] or name in wh.secrets_load(root): return False, f"来源 {name} 已经有了。要换密钥，先 --do remove 再加"
@@ -724,35 +714,11 @@ def hook_command(do, req, by="主控"):
         s = wh.secrets_load(root); s.pop(name, None); wh.secrets_save(root, s)
         br.hook_reload(); tasks.decide("撤外部来源", name=name, by=by)
         return True, f"来源 {name} 撤了，/hook/{name} 不再收。"
-    if do == "tunnel":
-        host = str(req.get("hostname") or "").lower().strip()
-        if not re.fullmatch(r"(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}", host): return False, "--hostname 写公网域名，例 hook.example.com"
-        if not req.get("token_file"): return False, "要 --token-file：Cloudflare 远程管理隧道的令牌"
-        try: tok = _hook_file(req["token_file"], 8192)
-        except ValueError as e: return False, f"令牌文件：{e}"
-        info = _tunnel_info(tok)
-        if not info: return False, "令牌认不出：要 Cloudflare 远程管理隧道的令牌（cloudflared tunnel token 或面板里给的那一串）"
-        port = (br.WH.get("listen") or wh.DEFAULT_LISTEN).rpartition(":")[2]
-        sid = _stage(tok)
-        lines = [f"公网域名：{host}", f"Cloudflare 隧道：{info['t']}（账号 {info['a'][:8]}…）",
-                 f"服务在本机起 cloudflared 连这条隧道。隧道在 Cloudflare 上要把 {host} 指到 http://127.0.0.1:{port}",
-                 "本机监听只答 /hook/<来源名>，别的路径一律 404；每个来源都验签名", f"令牌指纹 {_fp(tok)}，只存服务的 state/，不进这条记录", f"用途：{why}"] \
-            + ([f"会换掉现在的隧道（{m['tunnel']['hostname']}）"] if m.get("tunnel") else [])
-        st, pid = P.ask(tk, "改配置", f"{by} 要开公网入口 {host}", lines, {"type": "hook", "ref": sid, "spec": {"do": "tunnel", "hostname": host, "id": info["t"]}},
-                        subject="主控", can_always=False, by=by)
-        return True, f"交给{br.OWNER_NAME}了（权限请求 {pid}），允许了服务起隧道，不用重启。"
-    if do == "untunnel":
-        if not m.get("tunnel"): return False, "没有隧道"
-        h = m["tunnel"]["hostname"]; m["tunnel"] = None; wh.managed_save(root, m)
-        try: os.remove(os.path.join(root, wh.TUNNEL_TOKEN))
-        except OSError: pass
-        br.TUNNEL["kick"] = True; tasks.decide("关公网入口", hostname=h, by=by)
-        return True, f"公网入口 {h} 关了。"
-    return False, "--do 只能是 list、add、remove、tunnel、untunnel"
+    return False, "--do 只能是 list、add、remove"
 
 
 def hook_apply(sid, sp, pid):
-    """主人允许了：把等着的密钥或令牌落到 state/，当场生效。出错抛异常，请求退回等主人再定（密钥还留着）。"""
+    """主人允许了：把等着的密钥落到 state/，当场生效。出错抛异常，请求退回等主人再定（密钥还留着）。"""
     root, text = br.ROOT, br.hook_staged(sid)
     if text is None: raise RuntimeError("交来的密钥不在了，让主控重新提")
     m = wh.managed(root)
@@ -767,38 +733,6 @@ def hook_apply(sid, sp, pid):
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
         br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
-        t = m.get("tunnel")
-        return (f"来源 {name} 接上了：本机 {br.WH['listen']}/hook/{name} 在收" + (f"，公网 https://{t['hostname']}/hook/{name}" if t else "，还没有公网入口")
-                + "。要有人接，还要挂 tasks.py watch 或成员的触发器。")
-    wh._write_private(os.path.join(root, wh.TUNNEL_TOKEN), text)
-    m["tunnel"] = {"hostname": sp["hostname"], "id": sp["id"], "perm": pid, "at": time.time()}; wh.managed_save(root, m)
-    br.hook_staged(sid, drop=True); br.TUNNEL["kick"] = True
-    tasks.decide("开公网入口", hostname=sp["hostname"], perm=pid)
-    if not shutil.which("cloudflared"): return f"公网入口 {sp['hostname']} 记下了，但这台机器上没有 cloudflared，装上以后服务自己连。"
-    return f"公网入口 {sp['hostname']} 在起，几秒后 https://{sp['hostname']}/hook/<来源名> 能通。"
-
-
-def tunnel_loop(stopping):
-    """有隧道就让 cloudflared 一直连着；断了隔 30 秒重连；换了、关了就停掉重来。令牌只经 --token-file 给，不进命令行参数。"""
-    tok = os.path.join(br.ROOT, wh.TUNNEL_TOKEN)
-    while not stopping.is_set():
-        t = wh.managed(br.ROOT).get("tunnel")
-        if not t or not os.path.isfile(tok) or not shutil.which("cloudflared"):
-            br.TUNNEL["up"] = 0; stopping.wait(15); continue
-        br.TUNNEL["kick"] = False
-        p = subprocess.Popen(["cloudflared", "tunnel", "--no-autoupdate", "run", "--token-file", tok], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        def err(p=p):
-            for l in p.stderr:
-                if "Registered tunnel connection" in l: br.TUNNEL["up"] = time.time()
-                elif " ERR " in l: br.log.warning("[cloudflared] %s", l.rstrip()[:300])
-        br.threading.Thread(target=err, daemon=True).start()
-        while p.poll() is None and not stopping.is_set() and not br.TUNNEL.get("kick") and os.path.isfile(tok): stopping.wait(5)
-        kicked = br.TUNNEL.get("kick") or not os.path.isfile(tok)
-        if p.poll() is None:
-            p.terminate()
-            try: p.wait(10)
-            except subprocess.TimeoutExpired: p.kill()
-        br.TUNNEL["up"] = 0
-        if not kicked and not stopping.is_set():
-            br.log.warning("cloudflared exited rc=%s", p.returncode); stopping.wait(30)
+        return (f"来源 {name} 接上了：本机 {br.WH['listen']}/hook/{name} 在收。公网地址怎么转进来由项目自己搭；"
+                "要有人接，还要挂 tasks.py watch 或成员的触发器。")
+    raise ValueError(f"不认识的配置：{sp.get('do')}")

@@ -136,7 +136,7 @@ class Watch(unittest.TestCase):
 
 
 class Managed(OC.Harness):
-    """4.2（#112）：外部事件来源和公网入口由主控在主人私聊里提，主人允许了服务来配，当场生效，不用上终端。"""
+    """4.2（#112）：外部事件来源由主控在主人私聊里提，主人允许了服务来配，当场生效，不用上终端。公网入口是项目自己搭的，不归服务。"""
     def setUp(self):
         super().setUp()
         self.b.CFG['webhook'] = {'listen': '127.0.0.1:0'}   # 测试用随机端口
@@ -210,45 +210,8 @@ class Managed(OC.Harness):
         self.assertNotIn('fwd3', json.loads((self.e.inst / 'state' / 'webhook-secrets.json').read_text() if (self.e.inst / 'state' / 'webhook-secrets.json').exists() else '{}'))
         self.assertNotIn('fwd3', self.b.WH['sources'])
 
-    def test_tunnel_token_staged_then_written_and_deny_drops(self):
-        import base64 as B
-        tok = B.b64encode(json.dumps({'a': 'acct1234abcd', 't': 'tid-0001', 's': 'c2VjcmV0'}).encode()).decode()
-        tf = self.e.work / 'tunnel.tok'; tf.write_text(tok)
-        r = self.hook('--do', 'tunnel', '--hostname', 'hook.example.com', '--token-file', str(tf), '--why', 'X 推事件')
-        self.assertTrue(r['ok'], r)
-        x = self.t._mod('perms').get(self.t._me(), 'p1'); self.assertIn('tid-0001', '\n'.join(x['lines']))
-        self.assertNotIn(tok, self.records())
-        self.assertIn('公网入口 hook.example.com', self.allow('p1'))   # 装没装 cloudflared 说法不同
-        f = self.e.inst / 'state' / 'cloudflared-token'
-        self.assertEqual(f.read_text(), tok); self.assertEqual(f.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.b.wh.managed(self.b.ROOT)['tunnel']['hostname'], 'hook.example.com')
-        self.hook('--do', 'tunnel', '--hostname', 'hook2.example.com', '--token-file', str(tf), '--why', '换')
-        self.b.perm_command(self.e.ev('/deny p2'), '/deny p2', True)
-        self.assertEqual(list((self.e.inst / 'state' / 'webhook-staged').iterdir()), [], '拒了：等着的令牌删掉')
-        self.assertEqual(self.b.wh.managed(self.b.ROOT)['tunnel']['hostname'], 'hook.example.com')
-        self.assertTrue(self.hook('--do', 'untunnel')['ok']); self.assertFalse(f.exists())
 
-    def test_tunnel_loop_runs_cloudflared_with_token_file(self):
-        import threading
-        bindir = self.e.base / 'fakebin'; bindir.mkdir(exist_ok=True)
-        log = self.e.base / 'cf.args'
-        (bindir / 'cloudflared').write_text(f"#!/bin/sh\necho \"$@\" >> {log}\necho 'INF Registered tunnel connection' >&2\nexec sleep 30\n"); (bindir / 'cloudflared').chmod(0o755)
-        os.environ['PATH'] = f"{bindir}:{os.environ['PATH']}"; self.addCleanup(os.environ.__setitem__, 'PATH', os.environ['PATH'].split(':', 1)[1])
-        m = self.b.wh.managed(self.b.ROOT); m['tunnel'] = {'hostname': 'h.example.com', 'id': 't1'}; self.b.wh.managed_save(self.b.ROOT, m)
-        self.b.wh._write_private(str(self.e.inst / 'state' / 'cloudflared-token'), 'TOKEN-XYZ')
-        stop = threading.Event(); th = threading.Thread(target=self.b.tunnel_loop, args=(stop,), daemon=True); th.start()
-        self.addCleanup(lambda: (stop.set(), th.join(20)))
-        for _ in range(100):
-            if self.b.TUNNEL.get('up'): break
-            time.sleep(0.05)
-        self.assertTrue(self.b.TUNNEL.get('up'))
-        args = log.read_text()
-        self.assertIn('--token-file', args); self.assertNotIn('TOKEN-XYZ', args, '令牌不进命令行参数')
-        self.assertTrue(self.hook('--do', 'untunnel')['ok'])
-        for _ in range(200):
-            if not self.b.TUNNEL.get('up'): break
-            time.sleep(0.05)
-        self.assertFalse(self.b.TUNNEL.get('up'), '关了就停掉')
+
 
 
 if __name__ == "__main__":
