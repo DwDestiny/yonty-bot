@@ -9,7 +9,7 @@ import contextlib, json, os, re, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -219,7 +219,7 @@ def help_text(ev, owner):
           ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON))
     group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
           ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
-    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
+    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), ("/talk 成员名", "直接跟成员说话，/back 回主控", owner and p2p and br.TASKS_ON), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and br.TASKS_ON and not p2p))
     group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
@@ -639,7 +639,28 @@ def heartbeat_text(t):
     return f"{tasks.ref(t)} 还在干，{br.mins(t)} 分钟了" + (f"，正在：{now}" if now else "") + "。"
 
 
+def talk_command(ev, text, owner):
+    """/talk 成员名、/back：设置和退出“对话中”（5.0 直达）。只对主人私聊生效：群里不开，同事不能用。不是这两条返回 None。"""
+    m = re.match(r"^/(talk|back)(?:\s+(\S+))?\s*$", text)
+    if not m: return None
+    if not owner: return f"/{m.group(1)} 只有{br.OWNER_NAME}能用。"
+    if ev.get("chat_type") != "p2p": return f"/{m.group(1)} 只在你和我的私聊里用，群里不开（群里想找成员，在消息开头写“成员名：”）。"
+    key, name = br.session_key(ev), m.group(2)
+    if m.group(1) == "back" or name == "主控":
+        was = br.talk_get(key); br.talk_clear(key)
+        return f"回到主控了，{was} 的对话结束。" if was else "本来就没在跟成员对话，话都是对主控说的。"
+    if not name:
+        cur = br.talk_get(key)
+        if not cur: return "现在没有在跟成员对话。/talk 成员名 开始；/members 看有谁。"
+        return f"正在跟 {cur} 对话（{time.strftime('%H:%M', time.localtime(br.talk_until(key)))} 前不说话就过期）。/back 回主控。"
+    err = br.talk_set(key, name)
+    if err: return f"没设成：{err}。"
+    tasks.decide("对话中", member=name, why="/talk")
+    return f"好，接下来你说的话原样送给 {name}，不经主控；{br.TALK_MIN} 分钟没说话自动退出，/back 回到主控。"
+
+
 def v2_command(ev, text, owner):
+    if (r := br.talk_command(ev, text, owner)) is not None: return r
     m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text)
     if owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume

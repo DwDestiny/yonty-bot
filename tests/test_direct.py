@@ -98,6 +98,45 @@ class RouteTest(DirectBase):
         self.assertIsNone(self.b.talk_get('p2p:oc_p'), '成员退场，对话中作废')
 
 
+class TalkCommandTest(DirectBase):
+    """/talk 成员名、/back：进出“对话中”（规格 12.1）。从 b.dispatch 进，不起主控的模型。"""
+
+    def test_talk_sets_and_back_clears(self):
+        self.say('/talk Max')
+        self.assertEqual(self.b.talk_get('p2p:oc_p'), 'Max')
+        self.assertIn('Max', self.said()); self.assertEqual(self.e.streams, [], '斜杠命令不起主控的模型')
+        self.say('接着说，不加前缀')
+        t = self.mine()[0]
+        self.assertEqual(self.t.inbox_items(t['id'])[0]['text'], '接着说，不加前缀', '对话中的话原样直达，主控没经手')
+        self.assertEqual(self.e.streams, [])
+        self.e.sent.clear(); self.say('/back')
+        self.assertIsNone(self.b.talk_get('p2p:oc_p'))
+        self.assertIn('回到主控', self.said()); self.assertEqual(self.e.streams, [])
+        self.assertIsNone(self.b.route(self.e.ev('现在这句给主控')), '/back 之后不再直达')
+
+    def test_back_without_talking_and_status(self):
+        self.say('/back'); self.assertIn('本来就没', self.said())
+        self.e.sent.clear(); self.say('/talk'); self.assertIn('没有在跟成员对话', self.said())
+        self.e.sent.clear(); self.say('/talk Max'); self.e.sent.clear(); self.say('/talk')
+        self.assertIn('正在跟 Max 对话', self.said()); self.assertEqual(self.e.streams, [])
+
+    def test_talk_unknown_member_or_no_lead_is_refused(self):
+        self.say('/talk 没这个人')
+        self.assertIsNone(self.b.talk_get('p2p:oc_p')); self.assertIn('没设成', self.said()); self.assertEqual(self.e.streams, [])
+
+    def test_talk_only_for_owner_in_private(self):
+        self.say('/talk Max', chat='oc_g', chat_type='group')
+        self.assertIsNone(self.b.talk_get('grp:oc_g')); self.assertIn('群里不开', self.said())
+        self.e.sent.clear(); self.say('/talk Max', sender='ou_mate')
+        self.assertIsNone(self.b.talk_get('p2p:ou_mate')); self.assertIn('只有', self.said())
+        self.assertEqual(self.e.streams, [])
+
+    def test_help_lists_talk_and_back(self):
+        h = self.b.help_text(self.e.ev('/help'), True)
+        self.assertIn('/talk 成员名', h); self.assertIn('/back', h)
+        self.assertTrue(all(len(l) <= 48 for l in h.split('\n')), '/help 每行不超过 48 个字符')
+
+
 class MainLineTest(DirectBase):
     def test_main_line_owner_words_verbatim_reply_verbatim_quote_back(self):
         """主人私聊一句话 → 主控 handoff → 成员收到的指令与原话逐字相等且带主人身份 → 成员回话原样到主人、主控模型没被起 → 引用回复送回同一成员。"""
