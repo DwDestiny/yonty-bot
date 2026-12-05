@@ -210,6 +210,18 @@ S5：
 - 本版做法：用 bot 自己的成员来评审，跑本机的免费模型。新增内置成员模板“评审”：Agent 用 Devin（`devin acp --agent-type review`，官方的只读评审智能体），模型 `swe-2-1-max`；触发器接 4.2 的 webhook 来源（GitHub 的 pull_request 事件：opened、synchronize、ready_for_review）；评审结果由服务用 `gh pr review --comment` 发到合并请求上（登记成动作，受动作白名单管）；同一个合并请求新的推送只评增量；草稿和机器人自己开的合并请求默认跳过。
 - 仓库的 webhook 地址归项目自己配（见 webhook 边界），文档写清步骤。
 
+### 9.3 真机补测后的修正（2026-12-05）
+
+- 云端免费模式接不了：把 `devin_version` 设成 `devin-free-for-teams`（主人网页会话里的值）能设上，发提示时官方回 -32001：“Free (powered by SWE-2.1) is only for sessions a person starts from the webapp, Slack, Teams, Desktop or the mobile apps. This session runs in Normal mode and is billed”。这是官方明确的限制，不绕。服务开的云端会话一律计额度，所以 9.1 的云端保持默认关，只在任务确实要 macOS、Windows、显卡或大机器时用。主人自己在网页、手机上开的免费会话不归服务管。
+- 显卡：ACP 开会话时没有显卡选项，但会话里可以让 Devin 申请（工具 `request_gpu`，参数 `{"devices":{"gpus":[{"type":"T4"}]}}`）。成员的 `cloud` 配置加 `"gpu": false`；开了就在任务书前面加一句让它先申请显卡。
+  - 申请会出一条 `permission_request` 事件（`permissionType: session_devices`，`_meta.cognition.ai/session.pendingRequest`），不走 ACP 的 `session/request_permission`，客户端答不了，要人在 Devin 的网页或 App 里点 Approve。服务看到这条事件就把会话链接（`cognition.ai/url`）发给主人，说明要点同意。
+  - 同意后机器重启，当前这次 `session/prompt` 以 `stopReason: "refusal"` 结束（不是失败）。服务要用 `session/load` 重新接上同一个会话接着看事件。实测从申请到重启完约 1 分 35 秒，重启后 `nvidia-smi` 直接能用（Tesla T4，15360 MiB，驱动 580，CUDA 13.0）。
+- 结束信号：云端会话没有“完成”这一下，Devin 做完后状态变成 `status_update` 的 `statusEnum: "blocked"`（Waiting for your response）。服务把“提示返回 end_turn，或者重接后看到 blocked”当成一轮结束。
+- 事件的 `_meta` 里带发起人的姓名和邮箱（`initial_user_message` 的 sender）。服务把云端事件写进日志前去掉这些字段。
+- 用量：事件里有 `cognition.ai/acuAmount` 和 `cognition.ai/overageDollars`，记进任务的用量；`overageDollars` 大于 0 时提醒主人。
+- 机器不会因为一句话休眠（发 “sleep” 只被当成普通消息）；闲置 5 分钟自动休眠，显卡和 Windows 是 30 分钟。带显卡的任务收尾后这 30 分钟照样计时，写进文档。
+- ACP 新会话的默认 `devin_version` 跟着后台“默认智能体”走（现在是 `devin-swe21-max`）。服务每次都显式设，不靠默认。
+
 ## 10. S8 底层 Agent 程序的更新检测和一键更新（2026-12-05 主人要求）
 
 主人的话：咱们支持的这些底层 harness 要有自动的更新检测以及快捷更新的机制。指 bot 接的各个 Agent 程序：Claude Code、agy、Devin、Pi、ZCode。
