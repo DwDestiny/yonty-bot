@@ -20,7 +20,7 @@
 | `docs/assets/` | README 和文档的图片：主视觉和示意图（生成的插画，`hero/`、`diagrams/`）、截图（`screenshots/`）、群聊场景（摆拍，`scenes/`），以及生成图和场景图的记录（`source/generated/`、`source/scenes/`）。单个不超过 5 MB，合计不超过 15 MB，更大走 Release 附件。见 [docs/assets/README.md](docs/assets/README.md) | 是 |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | 更新日志；协作指南；安全问题怎么报；行为准则 | 是 |
 | `.github/` | `workflows/ci.yml`（唯一的 CI 工作流）、议题和合并请求模板 | 是 |
-| `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），新测试写进对应功能的文件，不按评审轮次建文件；几组共用的基类和小工具在 `bases.py`。`test_direct.py` 是 5.0 直达通道的主线和负向测试（成员名前缀、对话中、handoff、引用回复、回话原样直达）。`test_upward_relay.py` 是回程往上交（下级汇报只到上级成员，主负责人的话直达主人，送不到才交主控）。`legacy_marks.py` 把假模型照老写法写的脚本翻成命令记录（3.27 删了服务里的文字解析） | 是 |
+| `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），新测试写进对应功能的文件，不按评审轮次建文件；几组共用的基类和小工具在 `bases.py`。`test_direct.py` 是 5.0 直达通道的主线和负向测试（成员名前缀、对话中、handoff、引用回复、回话原样直达）。`test_upward_relay.py` 是回程往上交（下级汇报只到上级成员，主负责人的话直达主人，送不到才交主控）。`test_direct_back.py` 是直达的回程和去程细节（10 分钟 10 条合成、回话回来源聊天、兜底、抄送账只记真送到的、留言不叫醒、deliver 的幂等和附件、引用识别、非 Claude 对话轮硬拦）。`legacy_marks.py` 把假模型照老写法写的脚本翻成命令记录（3.27 删了服务里的文字解析） | 是 |
 | `_tmp/` | 临时产物，任务结束即删 | 否 |
 | 实例目录 | 配置、守则、`prompts/`（常驻提示词，见 [docs/config.md](docs/config.md)）、聊天和任务状态。在仓库外，不进 Git | 否 |
 

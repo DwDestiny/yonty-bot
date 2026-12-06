@@ -50,6 +50,15 @@ class SubReportsGoUp(Base):
         self.assertEqual((self.to_ctrl(), len(self.e.streams)), ([], n), '主控没收到、没被叫起来')
         self.assertEqual(self.t.load(x['id'])['posted'], 1)
 
+    def test_report_up_to_a_member_is_logged_in_cc_as_arrow_member(self):
+        """下级的完成交给上级成员：抄送账记一行“小乙 →负责人”（规格 12.8，主控靠它看往来）；没送到的不记。"""
+        x = self.work(SUB); self.finish(x, 'done', '页面改好了 CC-UP', body='页面改好了 CC-UP')
+        rows = [r for r in self.b.cc_rows() if 'CC-UP' in r['text']]
+        self.assertEqual([(r['who'], r['dir']) for r in rows], [(SUB, f'→{LEAD}')], self.b.cc_rows())
+        d = self.t.members.load(self.t._me()); d['members'][LEAD]['status'] = 'retired'; self.t.members.save(self.t._me(), d)   # 上级退场：送不到，交主控，不记 →负责人
+        y = self.work(SUB, title='再来'); self.finish(y, 'done', '又做完了 CC-NO', body='又做完了 CC-NO')
+        self.assertEqual([r for r in self.b.cc_rows() if 'CC-NO' in r['text'] and r['dir'] == f'→{LEAD}'], [])
+
     def test_sub_failure_and_question_go_to_the_lead_too(self):
         """下级失败、提问同样只到上级成员：上级用 instruct 答，主人和主控都不收。"""
         a = self.work(SUB); self.finish(a, 'failed', '测试挂了', body='测试挂了')

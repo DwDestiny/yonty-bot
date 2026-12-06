@@ -334,7 +334,7 @@ def handover(ev, result, errs=None):
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(name, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(f"留言给 {what} 没成：出错了（{type(e).__name__}）"); continue
             if st2 not in ("inbox", "resumed", "fired", "dup"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(name, "主控留言", memo)

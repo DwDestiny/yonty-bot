@@ -936,7 +936,8 @@ def _chat_target(tk, name, prefer=None):
 def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
-    gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）。
+    gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
+    held（留言，成员闲着：留在它最近一个任务的收件箱，不叫醒）、idle（留言，成员一个任务都没有：没处放）。留言只有 wake=True 才会在成员闲着时起新一轮。
     kind=指令 时署名是发话的人、owner 照 ev（只有主人私聊亲口说的才带主人身份）；kind=留言 署名 who，不带主人身份（主控的协调留言走这条）。
     对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。"""
     m = get(tk, name)
@@ -966,6 +967,13 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if kind == "指令" if wake is None else wake: tk.update(x["id"], status="approved")   # 不叫醒的留言只放进收件箱，做完的对话任务不被它拉起来
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
+    if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：放进它最近一个任务的收件箱，一个任务都没有就没处放
+        past = [x for x in tk.all_tasks() if x.get("member") == name]
+        if not past: return "idle", None, f"{name} 手上没有任务，留言没处放（没叫醒它）"
+        x = max(past, key=lambda x: x.get("updated") or x.get("created") or 0)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
+        tk.decide("直达", member=name, task=tk.ref(x), why=f"留言留在最近的任务 {tk.ref(x)} 的收件箱 i{n}，没起新一轮")
+        return "held", tk.load(x["id"]), f"留言留在 {name} 的 {tk.ref(x)} 的收件箱里（i{n}），没叫醒它"
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
     origin.setdefault("channel", ev.get("channel") or "feishu")   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
     req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}

@@ -159,6 +159,18 @@ class CcTest(Base):
         self.assertEqual(len([x for x in self.dms() if 'CC-1' in x]), 1, [(r['status'], r.get('send_fail'), r.get('send_at')) for r in self.t.dl.load(self.me)])
         self.assertEqual(self.cc().count('CC-1'), 1)
 
+    def test_send_up_to_a_member_is_logged_as_arrow_member(self):
+        """下级的任务里 send --to 上级（走成员间的投递，由 delivery.CC 钩子记账）：真送到上级的收件箱才记一行“→上级名”；上级退场送不到就不记（规格 12.8）。"""
+        self.member('Sub', parent='Max')
+        mt = self.running('Max'); self.t.update(mt['id'], status='waiting')
+        st = self.running('Sub')
+        self.assertTrue(self.cmd(st, 'send', '--to', '上级', '--kind', '留言', '--text', '进度汇报 CC-UP')['ok'])
+        self.assertTrue([i for i in self.t.inbox_items(mt['id']) if 'CC-UP' in i['text']], '写进了上级的收件箱')
+        self.assertEqual([(r['who'], r['dir']) for r in self.b.cc_rows() if 'CC-UP' in r['text']], [('Sub', '→Max')], self.b.cc_rows())
+        d = self.M.load(self.me); d['members']['Max']['status'] = 'retired'; self.M.save(self.me, d)
+        self.cmd(st, 'send', '--to', '上级', '--kind', '留言', '--text', '再汇报 CC-NO')
+        self.assertEqual([r for r in self.b.cc_rows() if 'CC-NO' in r['text'] and r['dir'] == '→Max'], [])
+
     def test_keeps_last_twenty(self):
         for i in range(27): self.b.cc_note('Max', '→主人', f'第 {i} 条')
         rows = self.b.cc_rows()
@@ -183,6 +195,21 @@ class LegacyUpperNoteTest(Base):
 
 class DeliverTest(Base):
     def ev(self, **kw): return dict({'message_id': 'om_x1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'sender_id': 'ou_o', 'sender_name': '主人', 'owner': True}, **kw)
+
+    def test_memo_to_idle_member_does_not_start_a_turn(self):
+        """留言叫不醒任务（规格 12.4）：成员闲着、最近的对话任务已过 30 分钟时，留言放进它最近一个任务的收件箱，不起新一轮；一个任务都没有就回“没处放”。"""
+        st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_h1'))
+        self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
+        self.t.update(t['id'], _touch=False, updated=time.time() - 31 * 60)
+        n0 = len(self.mine())
+        st2, t2, msg = self.M.deliver(self.me, 'Max', '背景补一句 HELD-1', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual((st2, t2['id'], len(self.mine())), ('held', t['id'], n0), msg)
+        self.assertEqual(self.t.load(t['id'])['status'], 'done'); self.assertIn('HELD-1', self.t.inbox_items(t['id'])[-1]['text'])
+        self.member('Newbie', parent='Max')
+        st3, t3, msg3 = self.M.deliver(self.me, 'Newbie', '没人接 HELD-2', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual((st3, t3, self.mine('Newbie')), ('idle', None, []), msg3)
+        st4, t4, _ = self.M.deliver(self.me, 'Newbie', '要它动手 HELD-3', self.ev(message_id='', owner=False), kind='留言', who='主控', wake=True)
+        self.assertEqual(st4, 'fired', '明说要叫醒的留言（下级回报、触发器、只带留言的转交）才在成员闲着时起一轮')
 
     def test_same_message_twice_is_delivered_once(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
@@ -247,6 +274,15 @@ class HandoffBranchTest(Base):
         self.assertEqual(self.t.load(t['id'])['status'], 'running')
         out, errs = self.hand(dict(ev, message_id=''), to='Max')
         self.assertTrue(errs and '没有' in errs[0], errs)
+
+    def test_memo_only_handoff_to_idle_member_starts_a_round(self):
+        """只带协调留言的转交是主控明说要这个成员动手：成员闲着时起一轮（留言署主控、不带主人身份）；这是留言叫得醒的唯一一处主控来源（规格 12.4 的取舍，见交回）。"""
+        self.assertEqual(self.mine('Max'), [])
+        out, errs = self.hand(dict(self.e.ev('x'), no_handover=True), to='Max', text='登录页先别动 IDLE-MEMO')
+        self.assertEqual(errs, [])
+        ts = self.mine('Max'); self.assertEqual(len(ts), 1)
+        its = [x for x in self.t.inbox_items(ts[0]['id']) if 'IDLE-MEMO' in x['text']]
+        self.assertEqual([(x['kind'], x['who'], x['owner']) for x in its], [('留言', '主控', False)])
 
     def test_handoff_project_means_the_lead(self):
         """handoff --project proj 等于送给 proj 的主负责人：主人原话带身份直达。"""
