@@ -340,7 +340,7 @@ def model_command(args, private=True):
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
             if kv.get("model") and kv["model"] != (info.get("model") or ""):
-                return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
+                return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             conf = info["conf"]
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑

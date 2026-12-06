@@ -7,6 +7,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
 import json, math, os, re, shlex, shutil, subprocess, sys, threading, time
+import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
 
@@ -74,42 +75,23 @@ def _devin_internal_payload(rc, out):
     except (ValueError, TypeError, RecursionError): reason = ""
     return {"decision": "deny", "reason": reason or "护栏没跑成，按拦下处理。"}
 
-# 新文案先集中在这里（main 还没有 app/i18n.py）：中文、英文各一份，键用英文点键，之后可整份搬走。
-TEXT = {
-    "agents.no_model": {"zh": "还没选模型", "en": "no model chosen yet"},
-    "agents.choose": {"zh": "发 {command} 定一个；可选：{choices}", "en": "run {command} to choose one; options: {choices}"},
-    "agents.disabled": {"zh": "主人关掉了（config.json 的 tasks.agents.{name} 是 false）", "en": "disabled by the owner (config.json tasks.agents.{name} is false)"},
-    "agents.not_installed": {"zh": "没装（PATH 里找不到 {bin}）", "en": "not installed ({bin} is not on PATH)"},
-    "agents.not_configured": {"zh": "没配 {name}：不支持自动发现，要在 config.json 的 tasks.agents.{name} 写配置", "en": "{name} is not configured: automatic discovery is not supported; configure tasks.agents.{name} in config.json"},
-    "agents.missing_config": {"zh": "配置缺 {missing}", "en": "configuration is missing {missing}"},
-    "agents.not_logged_in": {"zh": "装了但没登录", "en": "installed but not logged in"},
-    "agents.unusable": {"zh": "装了但用不了{tail}", "en": "installed but unusable{tail}"},
-    "agents.not_ready": {"zh": "程序或运行环境没准备好", "en": "the program or runtime environment is not ready"},
-    "agents.config_wins": {"zh": "配置文件里已经写了 model，以它为准；这次没改。当前是 {model}", "en": "config.json already sets model, so it wins; nothing was changed. Current model: {model}"},
-    "agents.bad_model": {"zh": "{model} 不在 {label} 的模型清单里；可选：{choices}", "en": "{model} is not in the {label} model list; options: {choices}"},
-    "agents.bad_effort": {"zh": "思考档只能是：{efforts}", "en": "thinking level must be one of: {efforts}"},
-    "agents.unsupported_default": {"zh": "{label} 不支持自动发现和 /agents default，要在 config.json 里写 model", "en": "{label} does not support automatic discovery or /agents default; set model in config.json"},
-    "agents.default_saved": {"zh": "{label} 定下了 {model}{effort}。存在实例 state 里，config.json 没改。", "en": "{label} is now set to {model}{effort}. It is stored in the instance state; config.json was not changed."},
-    "agents.refreshed": {"zh": "模型清单重查好了。", "en": "Model lists refreshed."},
-    "agents.models_usage": {"zh": "写法：/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh", "en": "Usage: /agents models [name] | /agents default name model [thinking-level] | /agents refresh"},
-    "agents.unknown": {"zh": "没有这个 Agent：{name}", "en": "unknown agent: {name}"},
-    "agents.models_total": {"zh": "模型（共 {total} 个）：", "en": "models ({total} in total):"},
-    "agents.more": {"zh": "只列前 {shown} 个", "en": "showing the first {shown}"},
-    "agents.efforts": {"zh": "思考档：{efforts}", "en": "thinking levels: {efforts}"},
-    "agents.set_command": {"zh": "定模型：/agents default {name} <模型>", "en": "choose a model: /agents default {name} <model>"},
-    "agents.paid": {"zh": "付费", "en": "paid"},
-    "agents.price_unknown": {"zh": "价格未知", "en": "price unknown"},
-    "agents.subscription": {"zh": "走订阅额度", "en": "uses the subscription quota"},
-    "agents.subscription_usage": {"zh": "走订阅额度，用量看 /usage", "en": "uses the subscription quota; see /usage"},
-    "agents.available": {"zh": "可用", "en": "available"},
-    "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
-    "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
-}
+_I18N = None
+
+
+def _i18n():
+    """同目录的 i18n.py 按路径加载：一个服务进程里可能有几份实例，不能走 sys.modules 缓存。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_i18n_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _I18N = m
+    return _I18N
 
 
 def tr(key, lang="zh", **kw):
-    s = TEXT[key].get(lang) or TEXT[key]["zh"]
-    return s.format(**kw) if kw else s
+    return _i18n().tr(lang, key, **kw)
 
 
 def _clean(s, line_cap=200):
@@ -1820,7 +1802,7 @@ def _confmap(src):
 
 
 def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True):
-    """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人默认模型）、raw、configured、
+    """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人定下的模型）、raw、configured、
     disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
     status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。"""
     cls = AGENTS.get(name)
@@ -1866,7 +1848,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
                 if ce: conf["effort"] = ce
         if not default_bad and isinstance(chosen.get("effort"), str) and not chosen.get("model"):
             default_bad = "主人定的模型记录形状不对"
-    ag = cls(conf)   # state 里的默认模型复核后才并进来：重新建适配器，ready() 看得到最终配置
+    ag = cls(conf)   # state 里主人定下的模型复核后才并进来：重新建适配器，ready() 看得到最终配置
     missing = []
     try: missing = list(ag.required_missing()) if callable(getattr(ag, "required_missing", None)) else []
     except Exception: missing = []
@@ -1940,7 +1922,7 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
 
 def check_member_model(src, name, model, owner_direct=False):
     """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。
-    主控在主人私聊里代办（owner_direct）只放行默认模型、订阅制清单里的模型或清单标明免费的；按模型标价的付费和价格未知都只有主人亲手斜杠命令能定。"""
+    主控在主人私聊里代办（owner_direct）只放行主人定下的模型、订阅制清单里的模型或清单标明免费的；按模型标价的付费和价格未知都只有主人亲手斜杠命令能定。"""
     info = profile(src, name, probe=False)
     if not info.get("usable"): return False, refusal(info), False
     want = str(model or "").strip()
@@ -1953,7 +1935,7 @@ def check_member_model(src, name, model, owner_direct=False):
         return False, f"付费模型请你本人发 /agents default {name} {want}，或 /model <成员名> {want}。", False
     why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
     if owner_direct: why = f"{want} 不在 {info['label']} 的当前合法模型里；" + why
-    return False, why + "要换默认模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
+    return False, why + "要换模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
 
 
 def config_warnings(src):
@@ -2140,7 +2122,7 @@ def pick(tk, d, pm, owner, ex):
         info = profile(tk, want, probe=False)
         base_model = info.get("model") or z.conf.get("model") or ""
         if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-            return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+            return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换模型，主人发 /agents default。"
         rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
         if not rmodel["ok"]: return {}, rmodel["why"]
         return {"agent": want, "agent_first": want, "model": rmodel["model"],
@@ -2164,7 +2146,7 @@ def pick(tk, d, pm, owner, ex):
     info = profile(tk, name, probe=False)
     base_model = info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-        return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+        return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换模型，主人发 /agents default。"
     rmodel = resolve_launch_model(tk, name, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),

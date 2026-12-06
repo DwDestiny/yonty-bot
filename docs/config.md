@@ -10,6 +10,7 @@
 | `owner_name` | 必填 | 主人的名字 |
 | `owner_open_id` | 启用飞书时必填 | 主人的飞书 open_id。`scripts/ids.sh` 查 |
 | `bot_open_id` | 启用飞书时必填 | 群里判断是不是 @ 了机器人。`scripts/ids.sh` 查 |
+| `language` | `zh` | 实例语言，只许 `zh` / `en`。双语地基已启用（文案表、协议词别名、配置校验），智能体自动发现和模型清单的回执先迁入；界面和提示词文案还没迁完，写成 `en` 也不会把现有文案全换成英文 |
 | `channels.feishu.enabled` | `true` | 收飞书消息 |
 | `channels.wecom.enabled` | `false` | 收企业微信消息，见 [wecom.md](wecom.md) |
 | `channels.wecom.owner_userid` | 启用企微时必填 | 主人的企微 userid，从日志 `recv` 行看 |
