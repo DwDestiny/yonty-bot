@@ -402,7 +402,7 @@ def plan_sync(now):
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
-            o = t["origin"]; groups.setdefault((o["channel"], o["chat_id"]), []).append((t, lines, {"sig": sig, "n": len(evs)}))
+            o = t["origin"]; groups.setdefault((o.get("channel", "feishu"), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
     for k, g in groups.items():
         lines = [tasks.gate.SECRET_RE.sub(r"\1***", l) for _, ls, _ in g for l in ls]
         if lines:

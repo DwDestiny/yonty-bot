@@ -9,7 +9,7 @@ import json, re, time
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -240,6 +240,14 @@ def origin_key(t):
     return br.session_key({"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"]})
 
 
+def origin_chat(o):
+    """任务来源的聊天 ID。主控代建的定时任务、触发器，来源只记了会话键（p2p:<聊天>、grp:<聊天>[:话题]、wx:p2p:<人>），从键里取。"""
+    if o.get("chat_id"): return o["chat_id"]
+    ps = (o.get("key") or "").split(":")
+    if ps[0] == "wx": ps = ps[1:]
+    return ps[1] if len(ps) > 1 and ps[0] in ("p2p", "grp") else ""
+
+
 def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---"):
     """briefed：这个会话已经见过任务书（它自己派的，或回报过一次），不再重复贴，省得每次回报都多读一两千字。"""
     r, o = t["requester"], t["origin"]
@@ -288,7 +296,7 @@ def note_briefed(key, tid):
 def relay_ev(t):
     """主控这一轮按派活人的身份跑：派活人、会话都按原来的。"""
     r, o = t["requester"], t["origin"]
-    return {"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"], "message_id": o["message_id"],
+    return {"channel": o.get("channel", "feishu"), "chat_id": br.origin_chat(o), "chat_type": o.get("chat_type", "p2p"), "message_id": o.get("message_id", ""),
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
 
 
@@ -373,8 +381,8 @@ def task_relay(ev):
             with br.sem:
                 s = br.get_session(key)
                 briefed = n in (s.get("briefed") or [])
-                result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and t["origin"]["chat_type"] == "p2p",
-                                    t["origin"]["chat_id"], quiet=True, on_extra=more, idem=f"t{n}e{idx}")
+                result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and t["origin"].get("chat_type") == "p2p",
+                                    br.origin_chat(t["origin"]), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
         except br.QuotaOut: return   # 没办，留着；恢复后再回报
         except Exception:
             br.log.exception("task #%s relay claude failed", n)

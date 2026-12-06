@@ -209,7 +209,7 @@ def box_now(pid, op, req):
             ch = "feishu" if br.FEISHU_ON else "wecom"
             ctx = {"by": "主控", "project": "", "write": aud == f"{br.OWNER_NAME}私聊",
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
-                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p"}}}
+                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
             return {"ok": msg} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
