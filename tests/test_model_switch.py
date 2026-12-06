@@ -21,15 +21,14 @@ class ModelSwitch(TT.Base):
     def cmd(self, text, **kw):
         return self.b.service_command(dict(self.e.ev(text), **kw))
 
-    def test_ctrl_and_pm_model_apply_next_turn(self):
+    def test_ctrl_model_applies_next_turn(self):
         self.assertIn('主控：claude · 默认模型', self.cmd('/model'))
         self.assertIn('下一轮生效', self.cmd('/model 主控 opus xhigh'))
-        self.assertIn('下一轮生效', self.cmd('/model 项目经理 sonnet'))
-        self.layers(['[转交] proj 做'], ['[不回]']); self.say('开工')
+        self.assertNotIn('项目经理', self.cmd('/model'), '5.0：没有项目经理这一层，成员的模型在成员档案里')
+        self.assertIn('没有 项目经理', self.cmd('/model 项目经理 sonnet'))
+        self.layers(['[转交] proj 做'], []); self.say('开工')
         chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
-        pm = [s['cmd'] for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm']
         self.assertEqual((flag(chat[-1], '--model'), flag(chat[-1], '--effort')), ('opus', 'xhigh'))
-        self.assertEqual((flag(pm[-1], '--model'), flag(pm[-1], '--effort')), ('sonnet', None))
         self.cmd('/model 主控 默认'); self.say('再来')
         chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
         self.assertIsNone(flag(chat[-1], '--model'))

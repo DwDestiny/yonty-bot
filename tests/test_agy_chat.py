@@ -81,24 +81,18 @@ class AgyChat(TT.Base):
         cl = self.e.streams[n]['cmd']
         self.assertIn('--session-id', cl); self.assertNotIn('--resume', cl)   # 换回 Claude：开新会话
 
-    def test_ctrl_hands_off_and_pm_runs_on_agy(self):
-        """主控（agy）真的跑 tasks.py handoff，项目经理那一轮也在 agy 上跑：FCB_LAYER=pm，工作区另一个，守则是项目经理的。"""
+    def test_ctrl_hands_off_on_agy(self):
+        """主控（agy）真的跑 tasks.py handoff（走身份套接字）：主人的原话直达主负责人，主控的备注是署名主控的留言；主控这一轮在 agy 上跑，没有项目经理那一层。"""
         srv = self.b.ident_start(); self.addCleanup(srv.close)
-        self.cmd('/model 主控 agy'); self.cmd('/model 项目经理 agy medium')
-        self.t.persona_set('项目经理', 'PERSONA-PM-ONLY', '小王')
+        self.cmd('/model 主控 agy')
         self.say('DO-HANDOFF 登录页的事交给 proj')
         ran = [x for x in self.all() if 'ran' in x]
         self.assertTrue(ran and '"ok": true' in ran[0]['out'], (ran, self.all()))
-        pm = [c for c in self.calls() if c['layer'] == 'pm']
-        self.assertTrue(pm, self.calls())
-        self.assertIn('主人要修登录页', json.loads(pm[0]['stdin'])['message']['content'])
-        a = pm[0]['argv']; self.assertEqual(a[a.index('--effort') + 1], 'medium')
-        ctrl_ws = [c['cwd'] for c in self.calls() if c['layer'] == '']
-        self.assertNotEqual(pm[0]['cwd'], ctrl_ws[0])
-        rules = (Path(pm[0]['cwd']) / '.agents' / 'rules' / 'yonty-bot.md').read_text()
-        self.assertIn('PERSONA-PM-ONLY', rules)                     # 项目经理的常驻提示词进了它的守则
-        self.assertNotIn('PERSONA-PM-ONLY', (Path(ctrl_ws[0]) / '.agents' / 'rules' / 'yonty-bot.md').read_text())
-        self.assertIn('项目经理', json.loads(pm[0]['stdin'])['message']['content'])   # 角色说明跟 Claude 一样在提示里
+        self.assertEqual([c for c in self.calls() if c['layer']], [], '没有别的层的 agy 进程')
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        items = [x for t in self.t.all_tasks() if t.get('member') == lead for x in self.t.inbox_items(t['id'])]
+        self.assertEqual([(x['text'], x['owner']) for x in items if x['kind'] == '指令'], [('DO-HANDOFF 登录页的事交给 proj', True)])
+        self.assertEqual([(x['text'], x['who'], x['owner']) for x in items if x['kind'] == '留言'], [('主人要修登录页，边界：不碰后端', '主控', False)])
 
     def test_unhooked_step_stops_and_says_how_to_switch_back(self):
         self.cmd('/model 主控 agy')
@@ -121,7 +115,7 @@ class AgyChat(TT.Base):
 
     def test_ambient_claude_tier_unaffected(self):
         self.assertIn('下一轮生效', self.cmd('/model 主控 agy gemini-x high'))
-        self.assertEqual(self.b.chat_tier(None), [])           # 旁听还是 Claude，不带 agy 的模型名
+        self.assertEqual(self.b.chat_tier(), [])           # 旁听还是 Claude，不带 agy 的模型名
 
     def test_switch_refused_when_not_configured(self):
         self.t.T['agents'].pop('agy')

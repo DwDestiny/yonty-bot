@@ -136,15 +136,18 @@ class Grant(OC.Harness):
         (self.notes / '.bash_history').write_text('export TOKEN=abc')
         self.assertTrue(self.b.grants.never(self.t._me(), str(self.notes / '.bash_history')))
 
-    def test_pm_turn_request_goes_back_to_pm_session(self):
-        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')]), ('[不回]', [])],
-                   [('', [(['grant', '--read', str(self.f), '--why', '看决定'], '')]), ('[不回]', [])])
-        self.say('开工')
+    def test_member_task_request_goes_back_to_its_inbox(self):
+        """5.0：成员（主负责人）在自己的任务里申请读：申请上写明是哪个任务，批了以后材料进它任务的收件箱（不进主控会话）。"""
+        t = self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': t['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        self.run_cmd(['grant', '--read', str(self.f), '--why', '看决定'])
         self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
-        self.assertIn('proj 的项目经理', self.to_owner()[0])
+        self.assertIn(self.t.ref(t), self.to_owner()[0])
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if 'GRANT-CONTENT-7' in x['text']], '没批之前拿不到')
         self.approve('g1')
-        got = [x for x in self.e.streams if 'GRANT-CONTENT-7' in x['prompt']]
-        self.assertEqual(len(got), 1); self.assertEqual(got[0]['env'].get('FCB_LAYER'), 'pm')
+        got = [x for x in self.t.inbox_items(t['id']) if 'GRANT-CONTENT-7' in x['text']]
+        self.assertEqual(len(got), 1); self.assertFalse(self.t.personal(got[0]), '材料不是主人的话')
+        self.assertFalse([x for x in self.e.streams if 'GRANT-CONTENT-7' in x['prompt']], '主控会话没拿到')
 
     def test_material_given_again_when_same_turn_reruns(self):
         self.ask(self.f); self.approve('g1', yes=True)
