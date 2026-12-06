@@ -48,6 +48,20 @@ CLAUDE = ('#!/usr/bin/env python3\nimport json, sys\nq = sys.stdin.read()\nopen(
           'print(json.dumps({"type": "result", "result": "Claude 做完了", "is_error": False, "total_cost_usd": 0.5}))\n')
 
 
+class RegistryTest(unittest.TestCase):
+    def test_registered_demo_agent_is_seen_by_ops_and_members(self):
+        """登记表临时多出 demo：ops 的参数校验认 --agent demo，members 的报错名单也列出 demo。"""
+        e = Inst(self, lead=False); t = e.t
+        class Demo:
+            name, label = 'demo', 'Demo'
+        t.agents.AGENTS['demo'] = Demo; t.agents.ALIAS['demo'] = 'demo'
+        self.addCleanup(lambda: (t.agents.AGENTS.pop('demo', None), t.agents.ALIAS.pop('demo', None)))
+        self.assertEqual(t.ops.check('dispatch', {'title': '试', 'agent': 'demo'}), '')
+        ok, msg = t.members.add(t._me(), {'name': 'Max', 'repo': str(e.repo), 'agent': 'nope', 'intro': '测试成员', 'objective': '把活做好'},
+                                {'by': '测试', 'project': ''})
+        self.assertFalse(ok); self.assertIn('demo', msg)
+
+
 class AgentTest(unittest.TestCase):
     def setUp(self):
         self.e = Inst(self); self.t, h = self.e.t, self.e.home

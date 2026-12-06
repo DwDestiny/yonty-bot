@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, os, re, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys, time, types
 
 
 class Claude:
@@ -1247,6 +1247,22 @@ class DevinStream:
 
 AGENTS = {a.name: a for a in (Claude, ZCode, Agy, Pi, Devin)}
 ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy", "pi": "pi", "devin": "devin"}
+
+
+def _shared_registry():
+    """同一个 agents.py 被按不同模块名加载时共用的登记表（按真实文件路径区分实例）。"""
+    key = "_yonty_agents_" + hashlib.sha256(os.path.realpath(__file__).encode()).hexdigest()
+    r = sys.modules.get(key)
+    if r is None:
+        r = types.ModuleType(key); sys.modules[key] = r
+    return r
+
+
+_SHARED = _shared_registry()
+if hasattr(_SHARED, "AGENTS"):
+    AGENTS, ALIAS = _SHARED.AGENTS, _SHARED.ALIAS
+else:
+    _SHARED.AGENTS, _SHARED.ALIAS = AGENTS, ALIAS
 
 
 def paused(tk, name):
