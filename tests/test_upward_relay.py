@@ -72,6 +72,32 @@ class SubReportsGoUp(Base):
         self.assertEqual(self.to_ctrl(), [])
 
 
+class FallbackToController(Base):
+    def test_retired_member_report_wakes_the_controller_once(self):
+        """成员已经退场、回报送不到：兜底叫醒主控转述，主人至少收到一次（规格 12.3）；不是静默丢掉。"""
+        x = self.work(SUB); n = len(self.e.streams)
+        M = self.t.members; d = M.load(self.me); d['members'][SUB]['status'] = 'retired'; M.save(self.me, d)
+        self.finish(x, 'done', '结论：做完了 FALLBACK-1', body='结论：做完了 FALLBACK-1')
+        self.assertGreater(len(self.e.streams), n, '主控被叫起来了')
+        self.assertEqual((self.direct(), [i for i in self.lead_items() if 'FALLBACK-1' in i['text']]), ([], []))
+        self.assertEqual(self.t.load(x['id'])['posted'], 1)
+
+
+class LeadSteersSub(Base):
+    def test_checkpoint_and_auto_follow_cap_still_guard_the_leads_instruct(self):
+        """原 test_state_edges / test_relay_silent_cap 的闸门换到新入口：上级成员给停在检查点的下级说“继续”不放行（要写预算加到 X，且预算归主人）；自动追加到上限不再转。"""
+        x = self.work(SUB); self.t.update(x['id'], status='waiting', checkpoint=True, auto_follow=3, _force=True)
+        head, outs = self.e.as_lead(f"[任务指令] {self.t.ref(x)}\n继续")
+        self.assertIn('检查点', outs[0].get('err', ''), outs); self.assertEqual(self.t.load(x['id'])['status'], 'waiting')
+        self.assertEqual([i for i in self.t.inbox_items(x['id']) if i['text'] == '继续'], [])
+        y = self.work(SUB, title='多'); self.t.update(y['id'], status='waiting', auto_follow=self.b.RELAY_MAX, _force=True)
+        head, outs = self.e.as_lead(f"[任务指令] {self.t.ref(y)}\n再做一遍")
+        self.assertIn('自动追加', outs[0].get('err', ''), outs); self.assertEqual(self.t.load(y['id'])['status'], 'waiting')
+        z = self.work(SUB, title='少'); self.t.update(z['id'], status='waiting', auto_follow=1, _force=True)   # 对照：没到上限照转，并占一次
+        head, outs = self.e.as_lead(f"[任务指令] {self.t.ref(z)}\n再做一遍")
+        self.assertIn('ok', outs[0], outs); self.assertEqual((self.t.load(z['id'])['status'], self.t.load(z['id'])['auto_follow']), ('approved', 2))
+
+
 class LeadReportsGoToOwner(Base):
     def test_silent_lead_still_reaches_owner_once(self):
         """主负责人做完没自己发话：主人仍收到一条服务发的完成（结论行），不是空的、也不署成员的名。"""
@@ -85,10 +111,12 @@ class LeadReportsGoToOwner(Base):
     def test_explicit_completion_is_sent_once(self):
         """主负责人自己用 send 交了完成：原样发主人；任务收尾时服务不再补一条重复的。"""
         x = self.work(LEAD)
-        r = self.e.cli('send', '--to', '主人', '--kind', '完成', '--text', '我自己说的 EXPLICIT-1', FCB_TASK_ID=x['id'])
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.t.dl.submit(self.me, self.t.dl.task_sender(self.me, x), '主人', '完成', '我自己说的 EXPLICIT-1')   # 进程内：有 bridge 签名，命令行里没有
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([r for r in self.direct() if 'EXPLICIT-1' in r['text']]), 1, self.direct())   # 先确认 send 真的投出去了
         self.finish(x, 'done', '做完了', body='我自己说的 EXPLICIT-1')
         self.assertEqual(self.e.out().count('EXPLICIT-1'), 1, self.e.out())
+        self.assertEqual(len([r for r in self.direct() if 'EXPLICIT-1' in r['text']]), 1)
 
     def test_lead_question_goes_straight_to_owner_and_needs_a_reply(self):
         """主负责人的提问直达主人，标成要回复（主人引用回复就送回它）；不经主控。"""

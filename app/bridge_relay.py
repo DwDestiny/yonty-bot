@@ -330,6 +330,8 @@ def member_say(t, e, idx):
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
     if dest == M.OWNER_PARENT:
+        if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in tasks.dl.load(tk)):
+            return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
         r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{m['name']} 的任务 {body}", note, idem, svc=not own)
         if r is None: return False
         br.cc_note(m["name"], "→主人", body)
