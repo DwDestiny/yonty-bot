@@ -429,7 +429,6 @@ def member_instruct(m, t, req):
     if not x: return {"err": (br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"{req.get('task')} 不是你和你的下级的任务（只能指挥自己和下级的任务）") + "，没转"}
     body = team.rec_body(dict(req, op="instruct"))
     n, tid = tasks.ref(x), x["id"]
-    if x.get("lead") and (w := team.release_held(x, body)): return {"err": f"给 {n} 的指令要发版（{w}），没转：发版要{br.OWNER_NAME}点头，成员不能下"}
     why = tasks.steer_block(x, body, br.RELAY_MAX)
     if why and "已经自动追加" in why:
         if x["status"] == "done" and x.get("plan"): br.judge_unmet(x, m["name"], "还要它接着做，自动追加到上限了：" + br.short(body, 150))   # 做完的方案任务没人能再推它：不算做成，下游别往下走

@@ -254,6 +254,24 @@ class DeliverTest(Base):
         self.assertIn('REAL-BOX', prompt); self.assertIn('[留言箱]', prompt)
         self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [])
 
+    def test_mailbox_reaches_a_resumed_turn_too(self):
+        """续跑的下一段（会话已开始）也带上留言箱里没读过的留言，带过标已读（规格 12.10，docs/members.md）。"""
+        self.member('Newbie', parent='Max')
+        st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧 RESUME-GO', self.ev(message_id='om_b3'))
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        self.t.run(t['id'])
+        self.assertTrue(self.t.load(t['id']).get('session_started'), '第一段跑过，会话已开始')
+        self.M.deliver(self.me, 'Newbie', '第二段前补的 RESUME-BOX', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        n1 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.update(t['id'], _force=True, status='running', turn=2)
+        self.t.run(t['id'])
+        calls = [json.loads((self.e.fake_state / f'call{i}.json').read_text()) for i in range(n1, len(list(self.e.fake_state.glob('call*.json'))))]
+        self.assertTrue(calls, '第二次 run 调了模型')
+        self.assertIn('RESUME-BOX', calls[0]['prompt']); self.assertIn('[留言箱]', calls[0]['prompt'])
+        self.assertTrue(all('RESUME-BOX' not in c['prompt'] for c in calls[1:]), '只在这一段第一次调用带')
+        self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [])
+
     def test_mailbox_memo_with_same_idem_is_stored_once(self):
         self.member('Newbie', parent='Max')
         a = self.M.deliver(self.me, 'Newbie', '同一条 DUPBOX', self.ev(message_id='', owner=False), kind='留言', who='主控', idem='same-1')
