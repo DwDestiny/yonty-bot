@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -542,6 +542,13 @@ def run_env(t):
     return env
 
 
+def usage_add(tid, au):
+    """别家 Agent 报的用量加进任务的累计（agent_usage）：一个任务里多次提示、返工、写交接摘要都算，只看不停（5.0：免费模型不按用量截停）。"""
+    if au:
+        now = (tk.load(tid) or {}).get("agent_usage") or {}
+        tk.update(tid, _touch=False, agent_usage={k: (now.get(k) or 0) + (au.get(k) or 0) for k in {**now, **au}})
+
+
 def agent_events(p, st, raw):
     """读智能体的输出，翻成 Claude 的事件。适配层判出不对（st.trouble）就停掉进程，这一轮不算数。"""
     stopped = False
@@ -551,6 +558,8 @@ def agent_events(p, st, raw):
         except Exception: continue
         for o in st.feed(obj):
             if not (st.trouble and o.get("type") == "result"): yield o
+        for n in list(getattr(st, "notes", None) or []): yield dict(n, type="yb_note")   # 适配层要告诉人的话（云端会话申请显卡要点同意、用了按需额度）
+        if getattr(st, "notes", None): st.notes.clear()
         if st.trouble and not stopped: p.terminate(); stopped = True   # 接着读完管道，不然对面写不完退不出去
 
 
@@ -569,6 +578,7 @@ def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
+    if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = t["origin"]
     try:
@@ -599,6 +609,7 @@ def _run(tid):
             # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上
             tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0))
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
+            if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
             if early: prompt += "\n\n" + tk.format_inbox(early)
             if box := tk.mail_prompt(tk.load(tid)): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
@@ -650,6 +661,7 @@ def _run(tid):
                                 tk.update(tid, **kv)
                     elif obj.get("type") == "rate_limit_event":
                         tk.quota_note(obj.get("rate_limit_info"))
+                    elif obj.get("type") == "yb_note": tk.event(tid, "notice", obj["text"], owner=bool(obj.get("owner")))
                     elif obj.get("type") == "result":
                         final = obj
                 p.wait(); p.stdout.close()
@@ -660,6 +672,7 @@ def _run(tid):
                 why = tk.clone_fetch(tk.load(tid))
                 if why: tk.decide("定时运行的分支没拉回主仓库", task=tid, branch=t["branch"], why=why)
             if final is None:
+                tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):
                     prompt, resume = tk.hand_over(tid, f"{ag.label} 没跑完（{st.trouble or '多半是模型拥堵，重试用完了'}）", "", "", False), False
@@ -668,9 +681,8 @@ def _run(tid):
                 raise RuntimeError(f"Claude 异常退出（rc={p.returncode}）" + (
                     f"：任务单元内存到了上限（{(tk.load(tid) or {}).get('mem_max', '')}），Claude 自己被系统杀了。多半是任务里跑的测试或构建失控，"
                     "接着干之前先查是哪条命令吃满了内存" if oom else f"，详情看 state/tasks/{tid}/stream.log"))
-            if final.get("agent_usage"):
-                au = (tk.load(tid) or {}).get("agent_usage") or {}
-                tk.update(tid, _touch=False, agent_usage={k: (au.get(k) or 0) + v for k, v in final["agent_usage"].items()})
+            tk.usage_add(tid, final.get("agent_usage"))
+            if getattr(st, "cloud_use", None): tk.update(tid, _touch=False, cloud_usage=st.cloud_use)   # 云端累计用量（acu、按需额度）：事件里是累计值，记最新的，不相加
             raw_total = final.get("total_cost_usd") or 0
             if tk.load(tid).get("status") != "running":   # 跑的时候被取消或判卡死：结果和事件已经写过，只补记花费
                 total, prev = max(0.0, raw_total - (tk.load(tid).get("cost_base") or 0)), tk.load(tid).get("cost") or 0
@@ -680,6 +692,13 @@ def _run(tid):
                 total, prev = max(0.0, raw_total - (tk.load(tid).get("cost_base") or 0)), tk.load(tid).get("cost") or 0
                 if total > prev: tk.spend_add(tid, total - prev); tk.update(tid, _touch=False, cost=round(total, 3))
                 tk.quota_park(tid); return
+            cloud_note, cloud_on = "", ag.name == "devin" and bool(t.get("dcloud"))
+            if cloud_on and not final.get("is_error"):   # 云端做完：分支拉回本机的工作树，下面照常在本机沙箱里复验、推分支
+                why = tk.dcloud_pullback(tk.load(tid))
+                if why:
+                    prompt, resume = tk.hand_over(tid, f"云端没交出能用的分支（{why}）", "", "", False), False
+                    continue
+                cloud_note = tk.dcloud_note(tk.load(tid))
             text = final.get("result") or ""
             notes = tk.handover_take(tid)   # 交接只认命令交的（3.27）
             tk.inbox_acks(tid, text)
@@ -689,7 +708,7 @@ def _run(tid):
             ctx = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             fork, resume = "", True   # 这一轮之后都是续接自己的会话
             if final.get("session_id"): tk.update(tid, session_id=final["session_id"])
-            tk.sibling_save(tk.load(tid), ctx, notes, raw_total)
+            if not cloud_on: tk.sibling_save(tk.load(tid), ctx, notes, raw_total)   # 云端会话的号本机接不上，不记成这条线的会话头
             tk.update(tid, ctx=ctx, idle_since=time.time())
             denied = sorted({d.get("tool_name", "") for d in final.get("permission_denials") or []} - {""})
             # 会话累计值：--resume 接着累计；分叉出的会话还带着父会话的累计，减掉分叉时的底数才是本任务的
@@ -712,6 +731,7 @@ def _run(tid):
                 text += f"\n\n（任务回复里写了 {'、'.join(olds)} 这类老写法，3.27 起不执行，退回一次还是没改用命令。）"
             hb = tk.handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
             if hb: text = tk.handback_text(hb, text)
+            review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
             if cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
             unf = tk.inbox_unfetched(tid, "指令")
             if unf:   # 收尾时还有没取的指令：不收“完成”，只带编号提示续跑（正文由任务自己取），最多 2 次
@@ -723,6 +743,7 @@ def _run(tid):
                 tk.event(tid, "failed", f"结论：BLOCKED（续跑 2 次后指令 {'、'.join('i%d' % x['n'] for x in unf)} 还没取，按失败交回）\n\n任务最后的总结：\n{text}")
                 return
             note = ("\n\n（有些操作被权限拦下了：" + "、".join(denied) + "）") if denied else ""
+            if cloud_note: note += "\n\n" + cloud_note
             rc = tk.role_check(tk.load(tid))
             if rc: note += "\n\n" + rc
             if (tk.load(tid) or {}).get("status") == "cancelled": return   # 跑完这一轮之前被取消了
@@ -804,6 +825,7 @@ def _run(tid):
                     pub = f"分支没拉回主仓库：{why}" if why else tk.agent_publish(tk.load(tid), text)
                     if pub: text += "\n\n" + pub
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
+                if (tk.load(tid) or {}).get("review"): note += "\n\n" + tk._mod("review").post(tk._me(), tk.load(tid), review_body)   # 评审意见由服务用登记过的动作贴到合并请求上
                 tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + note, body=text, note=note)
             return
     except Exception as e:

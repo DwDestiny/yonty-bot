@@ -47,6 +47,30 @@ if wf and wf != "版本负责人" and tool in ("Edit", "Write", "MultiEdit", "No
 
 if PRIVATE:
     sys.exit(0)
+
+# 本实例 tasks.py 里“只带文字或编号、自己不读文件”的命令要放行：grant（申请读被拦路径，路径就写在命令里）、progress、ask、handback 等（正文里常提到私密路径）。
+# 不放行的话，下面“命令里出现私密路径就拦”会把拦下提示里教的 grant 这条路拦死，也把一句“读 ~/x 失败了”的进度拦掉（2026-12-05 Devin 真机上撞到，Claude 同理）。
+# 只认单独一条（可带前面的 cd … &&）、参数都是普通单词或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
+# 读不读由服务那边按“永不批”清单和主人批不批来定。会带路径范围的命令（dispatch、member、plan、schedule 等）不在表里，照拦。
+TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")
+_W = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
+_TASK_CMD = re.compile(r"(?:cd[ \t]+(" + _W + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + _W + r")[ \t]+(?:" + "|".join(TASK_CMDS) + r")(?:[ \t]+" + _W + r")*")   # 词之间的空白只认空格和制表符：引号外的换行会接上第二条命令
+
+
+def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
+
+
+def is_task_cmd(cmd, cwd):
+    m = _TASK_CMD.fullmatch((cmd or "").strip())
+    if not m: return False
+    base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd
+    here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
+    p = os.path.expanduser(_unq(m.group(2)))
+    return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(os.path.join(here, "tasks.py"))
+
+
+if tool == "Bash" and is_task_cmd(ti.get("command"), data.get("cwd") or os.getcwd()):
+    sys.exit(0)
 X = lambda p: HOME + p[1:] if p.startswith("~") else p
 text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
 for k in ("file_path", "path", "notebook_path"):   # 名字看不出来的软链接，落点也要看

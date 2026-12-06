@@ -164,6 +164,10 @@ class OtherChat(TT.Base):
         self.assertIn('DEVIN-REPLY CTRL', out); self.assertNotIn('OLD-HISTORY', out, '重放的历史不当回复')
         self.assertEqual([c['method'] for c in self.calls('devin')], ['session/new', 'session/load'])
         self.assertFalse(self.calls('devin')[0]['imports']['claude'])
+        logs = list(self.e.inst.rglob('*.devin-stderr.log'))
+        self.assertEqual(len(logs), 1, '主控对话：Devin 的 stderr 单独存在钩子日志旁（*.devin-stderr.log）')
+        self.assertIn('INFO', logs[0].read_text(), 'stderr 的内容在里面')
+        self.assertNotIn('INFO', self.said(), 'Devin 的日志不进对话')
 
     def test_pm_on_devin_unhooked_step_stops(self):
         self.cmd('/model 主控 devin')

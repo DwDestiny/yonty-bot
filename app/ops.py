@@ -162,7 +162,10 @@ OPS = {
                  "mcp": {"help": "权限-MCP（要主人批）"}, "devices": {"help": "权限-设备（要主人批）"}, "actions": {"help": "权限-动作（要主人批）"},
                  "to": {"help": "触发器跑的结果默认发给谁，不写是 主控"},
                  "token": {"help": "token 设置，键=值 空格分开：warm_min max_ctx cold_ctx compact_window cache_ttl warm_compact"},
-                 "why": {"help": "要项目外权限的理由（主人看着这一句批）"}, "about": {"help": "旧参数，同 --intro"}},
+                 "why": {"help": "要项目外权限的理由（主人看着这一句批）"}, "about": {"help": "旧参数，同 --intro"},
+                 "cloud": {"choices": ("on", "off"), "help": "Devin 成员的云端会话（默认关，只由主人这条链设）：on 让它的任务上云端；只有主人在 tasks.agents.devin.cloud.repos 列了的 GitHub 仓库才上，别的照旧本机跑；按套餐额度计"},
+                 "cloud-platform": {"choices": ("linux", "macos", "windows"), "help": "云端机器的平台，不写 linux"}, "cloud-version": {"help": "云端的智能体档（devin_version），要在配置允许的名单里；极速和免费档不行"},
+                 "cloud-repos": {"help": "能上云的仓库，GitHub 的 owner/name 逗号分隔；只能比配置里主人列的更窄"}, "cloud-gpu": {"choices": ("on", "off"), "help": "云端任务要显卡：让它先申请 T4，要主人在 Devin 网页里点同意"}},
         "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。主人私聊这条链上的主控能改；项目主负责人和名下有线的成员在任务里能建下级（上级自动是自己，工具不超过自己的，最多 5 层、每人 8 个下级、全实例 40 个），只能改自己的下级。",
     },
     "line": {

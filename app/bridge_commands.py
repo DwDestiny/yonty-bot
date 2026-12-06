@@ -705,6 +705,7 @@ def task_event_text(t, e):
         return f"{at}{n} 完成：{t['title']}\n{e['text']}"
     if k in br.OVERDUE: return f"{at}{n} 跑太久了，没停：{t['title']}\n{e['text']}\n要停就 {br.BT}/task cancel {n}{br.BT}"
     if k in ("blocked", "nudge"): return f"{at}{n} {br.RELAY_HEAD[k]}：{t['title']}\n{e['text']}"
+    if k == "notice": return f"{n} 要你知道：\n{e['text']}"
     return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
 
 

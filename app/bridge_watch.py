@@ -415,6 +415,11 @@ def task_tick():
                     br.relaying.add((n, idx))
                     br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": e})
                 break                                     # 后面的事件等这条处理完
+            if e["kind"] == "notice" and e.get("owner"):   # 要主人亲自办的事（云端会话申请显卡要点同意、用到按需额度）：不管任务的上级是谁，直接私聊主人
+                try: ch, res = br.owner_post("feishu", br.task_event_text(t, e), f"t{n}e{idx}")
+                except Exception: br.log.exception("task #%s owner notice failed", n); ch, res = "x", False
+                if ch is not None and res is False and t.get("post_fail", 0) < 20: tasks.update(n, post_fail=t.get("post_fail", 0) + 1); break
+                t = tasks.update(n, posted=idx + 1, last_post=now, post_fail=0); continue
             if e["kind"] in ("start", "progress") and (t.get("plan") or br.in_feishu_task(t)):   # 小任务的开工、进展进看板，不逐条刷屏
                 t = tasks.update(n, posted=t.get("posted", 0) + 1); continue
             if e["kind"] == "progress" and t.get("v2") and tasks.dl.progress_gate(tasks._me(), t, e["text"]) != "send":

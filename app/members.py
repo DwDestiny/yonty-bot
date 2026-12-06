@@ -29,7 +29,7 @@ TEMPLATES = {
              "about": "项目经理：开线、派成员、挂触发器、验收。不改文件。"},
 }
 # 各家 Agent 的 token 默认值。Claude：缓存 1 小时，热的时候接着；冷了上下文小也接着，大就带着档案新开；自动压缩窗口 400K。
-# 别家先只做续接（agy 自己压缩旧对话，没公开阈值），Pi、Devin、ZCode 只留口子：配置里 agents.<名字>.token 可改，成员可再覆盖。
+# 别家先只做续接（agy、Devin 自己压缩旧对话，没公开阈值），Pi、ZCode 只留口子：配置里 agents.<名字>.token 可改，成员可再覆盖。
 TOKEN = {
     "claude": {"warm_min": 55, "max_ctx": 150000, "cold_ctx": 60000, "compact_window": 400000, "cache_ttl": "1h", "warm_compact": True},
     "agy": {},   # 没有 warm_min、max_ctx：不按缓存凉没凉、上下文多大断开，一直接着同一段对话
@@ -393,9 +393,26 @@ def effective(tk, m):
 def scoped(m): return bool(m and m.get("perms") is not None)
 
 
-def scope_file(tk, m, schedule="", to=""):
-    """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。"""
+def cloud_on(tk, m):
+    """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
+    上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
+    if (m.get("agent") or "claude") != "devin" or m.get("template") == "评审" or scoped(m): return None
+    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    mc = m.get("cloud") or {}
+    if not (mc["on"] if "on" in mc else base.get("on", False)): return None
+    repo, root = m.get("repo") or "", tk._real(tk.ROOT)
+    slug = tk.github_slug(repo)   # 跟 tasks_cloud.dcloud_plan 同样的几道：不是 GitHub 仓库、在实例目录里、私密路径里、不在主人列的名单里，任务都本机跑
+    allow = {x.lower() for x in base.get("repos") or [] if isinstance(x, str)}
+    if isinstance(mc.get("repos"), list): allow &= {x.lower() for x in mc["repos"] if isinstance(x, str)}
+    if not slug or slug.lower() not in allow or tk._real(repo) == root or tk._real(repo).startswith(root + os.sep) or tk.named_private(repo): return None
+    return str(mc.get("platform") or base.get("platform") or "linux").lower()
+
+
+def scope_file(tk, m, schedule="", to="", tools=None, tag=""):
+    """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。
+    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
     e = effective(tk, m)
+    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[])
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
     e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]))
@@ -403,7 +420,7 @@ def scope_file(tk, m, schedule="", to=""):
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
     os.makedirs(d, exist_ok=True)
-    p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope") + ".json")
+    p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
     tk.fsio.write_json(p, e, 1)
     return p
 
@@ -535,13 +552,17 @@ def add(tk, req, ctx):
     if cm:
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
+    cloud, err = _cloud_of(tk, req, ag, ctx)
+    if err: return False, err
     t = TEMPLATES[tpl]
-    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, "model": (req.get("model") or t["model"] or "").lower(),
+    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag,
+         "model": (req.get("model") or (t["model"] if ag == "claude" else "swe-2-1-max" if ag == "devin" and tpl == "评审" else "") or "").lower(),   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时默认免费的 swe-2-1-max（9.2）
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par,
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
          "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
+    if cloud is not None: m["cloud"] = cloud
     with _lock(tk):
         d = load(tk)
         if name in d["members"]: return False, f"已经有叫 {name} 的成员"
@@ -555,6 +576,35 @@ def add(tk, req, ctx):
         st, pm = request(tk, get(tk, name), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += f"权限：{pm}。"
     return True, msg
+
+
+CLOUD_KEYS = ("cloud", "cloud-platform", "cloud-version", "cloud-repos", "cloud-gpu")
+SLUG = re.compile(r"[\w.-]+/[\w.-]+")
+
+
+def _cloud_of(tk, req, ag, ctx, old=None):
+    """成员的 Devin 云端设置（9.1，默认关）：{on, platform, version, repos, gpu}，只写了的项。返回 (新的设置或 None 表示没写, 错误)。
+    只有 Devin 成员有；只由主人这条链设（成员不能给自己、下级开云端）；能上云的仓库名单以 tasks.agents.devin.cloud.repos 为准，成员的 repos 只能再收窄。"""
+    if not any(req.get(k) for k in CLOUD_KEYS): return None, ""
+    if ag != "devin": return None, "云端会话只有 Devin 成员有（--agent devin）"
+    if ctx.get("caller"): return None, "云端会话只由主人开：成员不能给自己或下级设 cloud"
+    c, ag_mod = dict(old or {}), tk.agents
+    for k, key in (("cloud", "on"), ("cloud-gpu", "gpu")):
+        if req.get(k):
+            if req[k] not in ("on", "off"): return None, f"--{k} 写 on 或 off"
+            c[key] = req[k] == "on"
+    if req.get("cloud-platform"):
+        if req["cloud-platform"].lower() not in ag_mod.CLOUD_PLATFORMS: return None, f"云端平台只有 {'、'.join(ag_mod.CLOUD_PLATFORMS)}"
+        c["platform"] = req["cloud-platform"].lower()
+    if req.get("cloud-version"):
+        v = req["cloud-version"].strip()
+        if ag_mod.CLOUD_DENY.search(v): return None, f"云端的档 {v} 是极速或免费档：极速要花钱，免费档官方不让服务开的会话用"
+        c["version"] = v
+    if req.get("cloud-repos"):
+        rs = _split(req["cloud-repos"])
+        if not rs or not all(SLUG.fullmatch(x) for x in rs): return None, "--cloud-repos 写 GitHub 的 owner/name，逗号分隔"
+        c["repos"] = rs
+    return c, ""
 
 
 def _cap_perms(tk, cm, perms, tpl):
@@ -632,6 +682,9 @@ def set_(tk, req, ctx):
     if req.get("token"):
         try: ch["token"] = dict(m.get("token") or {}, **_check_token(req["token"]))
         except ValueError as e: return False, str(e)
+    cloud, err = _cloud_of(tk, req, ch.get("agent") or m.get("agent") or "claude", ctx, m.get("cloud"))
+    if err: return False, err
+    if cloud is not None: ch["cloud"] = cloud
     perms = _perms_of(req, m.get("template") or "执行")
     if perms is not None:
         old = m.get("perms") or {}
@@ -698,7 +751,9 @@ def show(tk, m):
             f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n"
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{'、'.join(kids) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
             f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
-            f"触发器：{'、'.join(trig) or '无'}")
+            f"触发器：{'、'.join(trig) or '无'}"
+            + (f"\n云端：{'开' if m['cloud'].get('on') else '关'}" + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud")
+               else f"\n云端：开（实例总开关 tasks.agents.devin.cloud.on）；platform {cloud_on(tk, m)}" if cloud_on(tk, m) else ""))
 
 
 def listing(tk, project=None):
@@ -736,6 +791,7 @@ def profile(tk, who):
     rows.append(f"上级：{owner}（主人）" if par == OWNER_PARENT else f"上级：{par}")
     if kids: rows.append(f"下级：{'、'.join(kids[:10])}")
     if can_lead(tk, m): rows.append("你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（不用主人批），instruct 给下级的任务下指令；只动你自己的下级。用法 tasks.py docs 成员")
+    if (cl := cloud_on(tk, m)) is not None: rows.append(f"你的任务在云端机器上跑（{cl}）：云端不过本机的护栏，只有主人列了的仓库能上云；只推任务分支，不碰别的仓库；做完服务把分支拉回本机复验，没有 tasks.py 命令可用。")
     if m.get("inherited"): rows.append(f"接手时留下的看板和交接：\n{clip(m['inherited'], 400)}")
     return "\n".join(rows)
 
@@ -868,6 +924,7 @@ def trigger_add(tk, req, ctx, creator):
         wh = tk._mod("webhook")
         srcs = (wh.conf(tk.CFG, tk.ROOT).get("sources") or {})
         if req["source"] not in srcs: return False, f"没有来源 {req['source']}：config.json 的 webhook.sources 里有：{'、'.join(srcs) or '（还没配）'}"
+        if m.get("template") == "评审" and srcs[req["source"]].get("kind") != "github": return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
         w = wh.add(tk.ROOT, m.get("project") or "w", req["source"], 0, req.get("match") or "", brief[:500], ctx.get("by", ""), member=m["name"], session=sess,
                    origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
         tk.decide("挂触发器", member=m["name"], ref=w["ref"], via="外部事件")
@@ -899,15 +956,20 @@ def stop_triggers(tk, name):
         if w.get("member") == name and w["status"] == "active": wh.set_status(tk.ROOT, w["ref"], "stopped")
 
 
-def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None):
-    """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。"""
+def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
+    """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
+    项目没有主负责人不开工（不变量 6，跟派活一样的闸门）：记一条决策，返回 False，调用方照自己的办法提醒（定时任务连提醒、外部事件、评审都认 False）。
+    tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
+    if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
+        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200]); return False
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or f"成员-{m['name']}", v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
-    if scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
+    if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
+    elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
     ag = m.get("agent") or "claude"
     if ag != "claude":
         conf = (tk.T.get("agents") or {}).get(ag) or {}
@@ -1330,8 +1392,10 @@ def docs(tk, what=""):
     if what in ops.OPS:
         who = {"task": "任务（含定时运行）", "chat": "聊天、投递、任务回报这几种会话的主代理"}
         return ops.help_text(what) + "\n谁能调：" + "、".join(who.get(w, w) for w in ops.OPS[what]["who"])
-    p = os.path.join(docs_dir(tk), what + ".md")
-    if os.path.isfile(p):
+    d = docs_dir(tk)
+    names = {f[:-3] for f in os.listdir(d) if f.endswith(".md")} if os.path.isdir(d) else set()   # 只认 docs-agent 里现有的篇名：what 不当路径用（绝对路径、../ 都读不到别处的 .md）
+    p = os.path.join(d, what + ".md")
+    if what in names and os.path.isfile(p):
         with open(p, encoding="utf-8") as f: return f.read().strip()
     return f"没有“{what}”。主题有：{'、'.join(topics(tk))}；命令有：{'、'.join(ops.OPS)}"
 

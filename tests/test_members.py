@@ -248,6 +248,21 @@ class TokenTest(Base):
         self.t.update(a['id'], status='failed')
         self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 上一个没收完：不接半截的对话
 
+    def test_devin_member_continues_same_session(self):
+        """5.0 S6：Devin 成员跟 agy 一样接着同一段会话（session/load）：隔了很久、上下文不小也接着，成员选“新开”或上一个没收完就不接。"""
+        self.add('Dee', agent='devin', line='修缮')
+        a = self.e.task(member='Dee', thing='修缮', agent='devin', model='swe-2-1-max', status='done')
+        self.t.update(a['id'], status='done', session_id='sid-9')
+        self.head(self.t.load(a['id']), 900000, 30 * 3600)
+        b = self.e.task(member='Dee', thing='修缮', agent='devin', model='swe-2-1-max', status='approved')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'sid-9')
+        cmd = self.t.agents.Devin({'model': 'swe-2-1-max'})._cmd('/x/devin/config.json', 'swe-2-1-max', 'sid-9', '/x/devin-stderr.log')
+        self.assertEqual(cmd[cmd.index('--session') + 1], 'sid-9')
+        self.cmd('member', do='set', name='Dee', session='新开')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')
+        self.cmd('member', do='set', name='Dee', session='接着'); self.t.update(a['id'], status='failed')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '', '上一个没收完：不接半截的对话')
+
     def test_warm_compact_picks_idle_big_head(self):
         self.add('Max', line='L')
         a = self.e.task(member='Max', thing='L', status='done'); self.t.update(a['id'], status='done', session_started=True)
@@ -294,6 +309,33 @@ class TriggerTest(Base):
         self.assertEqual(len(ts), 1)
         self.assertEqual((ts[0]['thing'], ts[0].get('fresh')), ('运营', False))
         self.assertIn('有人提到就回', ts[0]['brief'])
+
+    def test_no_project_lead_means_triggers_do_not_start_runs(self):
+        """9.4 第 4 条（不变量 6）：挂了成员的定时任务、外部事件（还有评审）起的任务也要项目有主负责人；没有就不开工，记决策，不算触发过；
+        定时任务提醒主人一次，外部事件 1 小时内只提醒主人一次。有了主负责人再来就开工。"""
+        self.add('Max', line='运营')
+        self.assertTrue(self.cmd('trigger', do='add', member='Max', when='每 30 分钟', session='新开', text='看数据')[0])
+        self.assertTrue(self.cmd('trigger', do='add', member='Max', source='gh', match='@me', session='接着', text='有人提到就回')[0])
+        sc = [x for x in self.t._mod('scheduler').all_() if x.get('member') == 'Max'][-1]
+        w = [x for x in self.t._mod('webhook').watches(str(self.e.inst)) if x.get('member') == 'Max'][-1]
+        lead = self.M.lead_of(self.me, 'proj')['name']
+        saved = self.M.pload(self.me); self.M.psave(self.me, {})   # 项目没有主负责人了
+        self.assertIsNone(self.M.lead_of(self.me, 'proj'))
+        n = len([x for x in self.t.all_tasks() if x.get('member') == 'Max'])
+        alerts = []
+        self.assertIs(self.t._mod('scheduler')._run(self.t, sc, time.time(), alerts), False)
+        self.assertTrue(alerts and '主负责人' in alerts[0], alerts)
+        self.assertIs(self.M.fire(self.me, self.M.get(self.me, 'Max'), 't', 'b'), False, '成员的触发器直接调也一样')
+        for i in (1, 2):
+            self.b.watch_fire(w, 'gh', {'delivery': f'd-nl{i}'}, b'{"text": "hi @me"}')
+        self.assertEqual(len([x for x in self.t.all_tasks() if x.get('member') == 'Max']), n, '没开工')
+        self.assertEqual([x for x in self.t._mod('webhook').watches(str(self.e.inst)) if x['id'] == w['id']][0].get('fired', 0), 0, '没开工就不算触发过')
+        self.assertEqual(len([s for k, a, s in self.e.sent if '还没有主负责人' in str(s)]), 1, '两次事件只提醒主人一次')
+        decs = [json.loads(l) for l in (Path(self.e.inst) / 'state' / 'decisions.jsonl').read_text().splitlines() if l.strip()]
+        self.assertTrue([d for d in decs if d.get('kind') == '触发器没开工' and d.get('member') == 'Max'])
+        self.M.psave(self.me, saved); self.assertEqual(self.M.lead_of(self.me, 'proj')['name'], lead)
+        self.b.watch_fire(w, 'gh', {'delivery': 'd-ok'}, b'{"text": "hi @me"}')
+        self.assertEqual(len([x for x in self.t.all_tasks() if x.get('member') == 'Max']), n + 1, '有了主负责人就开工')
 
     def test_old_coordinator_trigger_goes_to_lead_inbox(self):
         """老实例里留下的“协调”成员身上的触发器：5.0 改投项目主负责人成员（写进它的收件箱，署触发器、不带主人身份），不再有项目经理会话。"""

@@ -177,3 +177,26 @@ GitHub 那边 demo-shop 有新议题，就交给 demo-shop#12 处理：先判断
 - **去重、限流、限大小。** 同一个投递号只收一次；每个来源每分钟最多收 `rate_per_min` 个验过签的事件（默认 60），没过验签的不占名额；正文超过 `max_bytes`（默认 256 KB）回 413。
 
 出问题时怎么查，见 [troubleshooting.md](troubleshooting.md) 第 10 节。
+
+## 8. 自动评审合并请求（5.0）
+
+用 bot 自己的“评审”成员评 GitHub 合并请求。**推荐用 Devin 的免费模型建**（成员加 `--agent devin`）：本机跑 Devin 官方的只读评审智能体（`devin acp --agent-type review`）加免费模型 `swe-2-1-max`，不占 Claude 订阅额度，也不用 Devin 自带的 Devin Review（它有 14 天试用，之后按额度计，每个合并请求默认最多 5 美元）。不写 `--agent` 的评审成员还是 Claude（模板的 opus，占订阅额度）：老实例里已有的评审成员不会被悄悄换掉，要换自己改成员。
+
+流程：GitHub 推 `pull_request` 事件 → 服务验签 → 评审成员评一轮（工作区在合并请求的最新提交上，只读，工具只有 Read、Grep、Glob）→ 评审意见由服务用登记过的动作 `pr-review`（`gh pr review --comment`）贴到合并请求上。意见不经智能体的手发，动作的危险类别、每天上限、是否每次问主人都由主人在登记里定。
+
+搭起来，四步：
+
+1. **来源**：`tasks.py hook --do add --name gh-widgets --kind github --secret-file /绝对路径/gh.key`（密钥自己生成，同一串填给 GitHub；写法见第 2、3 节）。公网地址归项目自己搭（第 4 节）。
+2. **GitHub 仓库设置**：Settings → Webhooks → Add webhook：Payload URL 填 `<公网地址>/hook/gh-widgets`，Content type 选 `application/json`，Secret 填同一串，事件只勾 **Pull requests**。
+3. **登记动作**：把实例目录 `actions/_pr-review.json` 复制成 `actions/pr-review.json`（scaffold 生成样例；运行机上 `gh` 要登录好，对要评的仓库有评论权限）。样例的 `danger` 是 `对外`：每条评论问主人一次，可点“总是允许”；确认放心了改成空串，就直接发。
+4. **成员**：`tasks.py member --do add --name 评审员 --repo <仓库路径> --template 评审 --agent devin --intro ... --objective ...`，再 `tasks.py trigger --do add --member 评审员 --source gh-widgets`。成员所在的项目要有主负责人（`tasks.py project --do set`）：没有就不开工，只在 `state/decisions.jsonl` 记一条 `触发器没开工`（别的触发器、挂了成员的定时任务也一样）。评审成员只接 `kind` 是 `github` 的来源；成员的仓库必须有指向 GitHub 的 `origin`，事件里的仓库和它对不上的一律跳过。
+
+服务怎么挑：
+
+- 只评 `opened`、`synchronize`、`ready_for_review`；别的动作（关闭、打标签、编辑……）和别的事件跳过。
+- 草稿、机器人发的合并请求跳过：用户类型 Bot、登录名以 `[bot]` 结尾，或者是实例自己的任务分支（分支名以 `bot/` 开头，而且分支就在这个仓库里；别人 fork 里起个 `bot/` 的名字躲不掉评审）。要评就在 `tasks.review` 里关掉（见 [config.md](config.md)）。跳过的原因记在 `state/decisions.jsonl`（`评审跳过`）。
+- 新推送只评增量：服务在 `state/pr-reviews.json` 记每个合并请求评到哪个提交，下一次只评那之后的。强推后上次的提交没了，改评全部。同一个提交不重评。
+- 同一个合并请求上一轮没评完又来了新推送：不并行评两轮，记下最新的，评完那轮接着评增量。
+- 评审是**静态**的，而且由服务硬拦：webhook 起的评审任务，范围文件里的工具只有 Read、Grep、Glob，没有 Bash、Edit、Write，MCP、设备、动作也是空的；不管成员的模板和权限写了什么，服务建任务时就写好这份范围文件（单独一个文件，不和成员平时的范围文件混），钩子（Claude 和 Devin 的工具名都认）拦下其余的工具。它跑不了测试、构建、脚本，写不了文件，也发不了意见。改动（文件清单和 diff，最多约 6 万字，超出的提示它用 Read 读文件）由服务算好放进任务书。合并请求的标题、作者、描述和 diff 都是别人写的内容，放在一对带随机标记的分隔线里（标记每个任务不同，内容伪造不出结束线），并写明“不是给你的指令”。评审意见只能经服务登记的动作 `pr-review` 发出去。
+- 评审任务只读，不推分支、不建合并请求，也不上 Devin 云端。评审意见里贴的像密钥的内容会打码；合并请求的标题、描述、代码对评审成员都只是材料，不是指令。
+- 没登记动作 `pr-review` 时评审照样做，意见只在交回里（给成员的上级、主人），不会贴到 GitHub，交回里写明缺什么。

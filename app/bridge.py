@@ -135,6 +135,7 @@ def turn_cancelled():
 class QuotaOut(Exception):
     """订阅额度用完了，这一轮没跑成。调用方留着原样，恢复后再跑，不当失败。"""
 workers = {}
+WATCH_NOLEAD = {}   # 5.0：盯着的工作 → 上次因为“项目没有主负责人”提醒主人的时间（1 小时内不重复提醒）
 following = {}                    # 会话 key -> 排着、正在处理的“短名#N 内容”消息 ID
 
 
