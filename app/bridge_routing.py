@@ -51,6 +51,9 @@ def watch_fire(w, name, info, body):
             br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {w['member']} 已经不在岗，先停了这条。"); return
         idem = f"wh:{info['delivery']}:{w['id']}"
         if any(x.get("idem") == idem for x in tasks.all_tasks()): return
+        if m.get("template") == "评审":   # 9.2：GitHub 的合并请求事件交给评审模块挑（草稿、机器人、不在评的动作跳过，新推送只评增量）
+            if tasks._mod("review").fire(tasks._me(), w, m, name, info, body, idem): wh.fired(br.ROOT, w["id"])
+            return
         body_t = (f"每次来了要做的：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body)
         if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
         else:

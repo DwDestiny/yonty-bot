@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, os, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys, time
 
 
 class Claude:
@@ -709,6 +709,102 @@ DEVIN_THOUGHTS = ("low", "medium", "high", "xhigh", "max")
 DEVIN_IMPORTS = ("cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud")
 
 
+# ---------- Devin 云端会话（devin acp --cloud，规格 9.1、9.3） ----------
+# 云端事件的包法只在 2026-12-05 的真机上看过一部分（发提示之后的形状没验证）：字段路径都经下面这几个函数找，真机回归时只改这里。
+CLOUD_PLATFORMS = ("linux", "macos", "windows")
+CLOUD_DENY = re.compile(r"lightning|free", re.I)   # 极速档要花钱；免费档官方不让服务开的会话用（发提示时被拒 -32001，而且那一轮按额度计）
+CLOUD_SENDER = ("sender", "initiator", "createdBy", "created_by", "userInfo", "user_info", "email", "userEmail", "user_email", "emailAddress")   # 事件 _meta 里带发起人姓名邮箱的字段
+CLOUD_NAME_KEYS = ("name", "displayName", "display_name", "fullName", "full_name", "firstName", "first_name", "lastName", "last_name", "login", "username")
+_MAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def cloud_find(obj, key):
+    """在嵌套的事件里找第一个叫 key 的字段。"""
+    if isinstance(obj, dict):
+        if key in obj: return obj[key]
+        for v in obj.values():
+            r = cloud_find(v, key)
+            if r is not None: return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = cloud_find(v, key)
+            if r is not None: return r
+    return None
+
+
+def cloud_status(u):
+    """status_update 事件里的状态（statusEnum：blocked 是 Devin 做完在等人）；不是状态事件返回空串。"""
+    v = cloud_find(u, "statusEnum") if isinstance(u, dict) and (u.get("sessionUpdate") == "status_update" or "statusEnum" in json.dumps(u)) else None
+    return v if isinstance(v, str) else ""
+
+
+def cloud_gpu(u):
+    """申请显卡等设备的 permission_request 事件（permissionType: session_devices）：返回会话链接（空串也算有），不是这种事件返回 None。"""
+    if not isinstance(u, dict) or cloud_find(u, "permissionType") != "session_devices": return None
+    v = cloud_find(u, "cognition.ai/url")
+    return v if isinstance(v, str) else ""
+
+
+def cloud_acu(u):
+    """事件里的累计用量（cognition.ai/acuAmount、cognition.ai/overageDollars）：没有返回空 dict。事件名叫 acu_consumption_at_last_user_interaction，按累计值记（取最大，不相加）。"""
+    out = {}
+    for src, dst in (("cognition.ai/acuAmount", "acu"), ("cognition.ai/overageDollars", "overage")):
+        v = cloud_find(u, src)
+        if isinstance(v, (int, float)) and not isinstance(v, bool): out[dst] = float(v)
+    return out
+
+
+def cloud_repos(v):
+    """repos 选项的当前值（可能是字符串、列表或空）→ 仓库名列表。"""
+    if v in (None, ""): return []
+    if isinstance(v, str): return [x for x in re.split(r"[,\s]+", v) if x]
+    if isinstance(v, list): return [str(x) for x in v if x]
+    return [str(v)]
+
+
+def cloud_names(obj, out):
+    """事件里发起人的姓名收进 out，后面日志里再出现也要去掉。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in CLOUD_SENDER and isinstance(v, dict):
+                for kk, vv in v.items():
+                    if kk in CLOUD_NAME_KEYS and isinstance(vv, str) and len(vv.strip()) >= 2: out.add(vv.strip())
+            cloud_names(v, out)
+    elif isinstance(obj, list):
+        for v in obj: cloud_names(v, out)
+
+
+def cloud_redact(s, names=()):
+    """文字里的邮箱和已知的发起人姓名换成 ***。"""
+    s = _MAIL_RE.sub("***", s)
+    for n in sorted(names, key=len, reverse=True):
+        s = re.sub(r"(?<!\w)" + re.escape(n) + r"(?!\w)", "***", s) if n.isascii() else s.replace(n, "***")
+    return s
+
+
+def cloud_scrub(obj, names=()):
+    """云端事件落日志前去掉发起人的姓名邮箱：带这些名字的字段整个删，文字里的邮箱和已知姓名换掉。"""
+    if isinstance(obj, dict): return {k: cloud_scrub(v, names) for k, v in obj.items() if k not in CLOUD_SENDER}
+    if isinstance(obj, list): return [cloud_scrub(v, names) for v in obj]
+    if isinstance(obj, str): return cloud_redact(obj, names)
+    return obj
+
+
+def cloud_check(want, got):
+    """开完云端会话后核对 platform、devin_version、repos 三个选项的当前值和要的一致（每次都显式设，不靠默认）。want：{platform, version, repos}；
+    got：{platform, devin_version, repos, versions}。返回问题说明，对上了返回空串。极速（lightning）和免费（free）档不开工：前者花钱，后者官方不让服务开的会话用。"""
+    ver, plat = want.get("version") or "", want.get("platform") or ""
+    if not ver or CLOUD_DENY.search(ver): return f"云端的档 {ver or '没写'} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）"
+    cur = got.get("devin_version")
+    if cur and CLOUD_DENY.search(str(cur)): return f"云端实际用的档是 {cur}（极速或免费档），不发提示"
+    if got.get("versions") and ver not in got["versions"]: return f"配置的云端档 {ver} 不在 Devin 的 devin_version 选项里，不开工，请对照 Devin 后台改配置"
+    if cur != ver: return f"要的云端档是 {ver}，实际是 {cur or '认不出'}"
+    if got.get("platform") != plat: return f"要的云端平台是 {plat}，实际是 {got.get('platform') or '认不出'}"
+    w, g = sorted(x.lower() for x in want.get("repos") or []), sorted(x.lower() for x in cloud_repos(got.get("repos")))
+    if g != w: return f"要的云端仓库是 {'、'.join(w) or '空'}，实际是 {'、'.join(g) or '空'}（只有主人列进名单的仓库能上云）"
+    return ""
+
+
 def devin_split(name):
     """配置里的 Devin 模型名（devin models list 的写法）→ (系列, 思考档或空串, 速度)。名字带 -lightning 是 ultrafast（收费），不带是 standard；
     系列是去掉结尾的 -lightning 和思考档后缀剩下的。ACP 把模型拆成 model、thought_level、speed 三个会话选项，model 选项每个系列只有一个值（swe-2-1-medium），
@@ -817,10 +913,14 @@ def devin_hook(stdin, env=None):
 
 def devin_acp(argv, stdin, stdout):
     """服务和 devin acp 之间的小客户端（ACP 是双向的 JSON-RPC，服务读的是单向的流）：开会话或接着原来的会话、发提示、
-    权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。"""
-    import argparse, threading
+    权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。
+    --cloud：云端会话（devin acp --cloud）：每次都显式设 platform、devin_version、repos 并核对，核对不过不发提示；事件落日志前去掉发起人的姓名邮箱；
+    申请显卡要人在网页点同意，同意后这一次提示以 refusal 结束，用 session/load 重接同一个会话，看到 blocked 才算这一轮结束。"""
+    import argparse, queue, threading
     import signal
     a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--xdg"); a.add_argument("--session", default=""); a.add_argument("--stderr", default="")
+    a.add_argument("--cloud", action="store_true"); a.add_argument("--platform", default=""); a.add_argument("--cversion", default=""); a.add_argument("--repos", default=""); a.add_argument("--cwd", default="")
+    a.add_argument("--agent-type", default="")
     o = a.parse_args(argv)
     prompt = stdin.read()
     env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))   # Devin 跑的命令由钩子换回原来的
@@ -828,10 +928,25 @@ def devin_acp(argv, stdin, stdout):
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
     errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)   # Devin 的日志（stderr，大量 INFO）单独存，不进任务流；出错时才带末尾几行
-    p = subprocess.Popen([o.bin, "--config", o.config, "acp", "--model", o.model], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=os.getcwd(),
+    cwd = o.cwd or os.getcwd()
+    cmd = [o.bin, "--config", o.config, "acp"] + (["--cloud"] if o.cloud else ["--model", o.model]) + (["--agent-type", o.agent_type] if o.agent_type else [])
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf, text=True, cwd=cwd,
                          env=env, preexec_fn=die_with_me)
-    signal.signal(signal.SIGTERM, lambda *_: (p.kill(), os._exit(143)))
-    emit = lambda **k: (stdout.write(json.dumps(k, ensure_ascii=False) + "\n"), stdout.flush())
+    names, sidbox = set(), [""]
+    def on_term(*_):   # 云端会话关了终端也不停（按额度计）：服务停这一轮时先告诉它取消
+        if o.cloud and sidbox[0]:
+            try: p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sidbox[0]}}) + "\n"); p.stdin.flush(); time.sleep(0.3)
+            except Exception: pass
+        p.kill(); os._exit(143)
+    signal.signal(signal.SIGTERM, on_term)
+    def emit(**k):
+        if o.cloud: k = cloud_scrub(k, names)
+        stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
+    cp = None
+    if o.cloud and errf:   # 云端的 Devin 日志里可能有发起人的姓名邮箱：过一遍再存（姓名要先在事件里出现才认得，所以收尾时再整段过一遍）
+        def cp_err():
+            for line in p.stderr: errf.write(cloud_redact(line, names)); errf.flush()
+        cp = threading.Thread(target=cp_err, daemon=True); cp.start()
     def fail(msg):   # 出错才把 Devin 日志的末尾几行带进错误信息（原因的文字先截，日志末尾接在后面，不会被截掉）
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
@@ -840,22 +955,31 @@ def devin_acp(argv, stdin, stdout):
     nid, lock = [0], threading.Lock()
     def send(obj):
         with lock: p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
-    replay = [True]
+    q = queue.Queue()
+    def reader():
+        for line in p.stdout: q.put(line)
+        q.put(None)
+    threading.Thread(target=reader, daemon=True).start()
+    status, gpu, use = [""], [False], {}
+    def handle(m, on_update):
+        if o.cloud: cloud_names(m, names)
+        if "method" in m and "id" in m:   # Devin 来问的
+            if m["method"] == "session/request_permission":
+                opts = (m.get("params") or {}).get("options") or []
+                pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
+            else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
+        elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
     def call(method, params, on_update=None):
         nid[0] += 1; i = nid[0]
         send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
-        for line in p.stdout:
+        while True:
+            line = q.get()
+            if line is None: return {"error": {"message": "devin acp 没回话就退出了"}}
             try: m = json.loads(line)
             except ValueError: continue
             if m.get("id") == i and "method" not in m: return m
-            if "method" in m and "id" in m:   # Devin 来问的
-                if m["method"] == "session/request_permission":
-                    opts = (m.get("params") or {}).get("options") or []
-                    pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
-                    send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
-                else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
-            elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
-        return {"error": {"message": "devin acp 没回话就退出了"}}
+            handle(m, on_update)
     buf = []
     def flush():
         if buf: emit(ev="text", text="".join(buf)); buf.clear()
@@ -866,37 +990,85 @@ def devin_acp(argv, stdin, stdout):
             flush()
             emit(ev="tool", id=u.get("toolCallId"), name=((u.get("_meta") or {}).get("cognition.ai/inferenceToolName") or u.get("kind") or ""), input=u.get("rawInput") or {})
         elif k == "tool_call_update" and u.get("status") in ("completed", "failed"): emit(ev="tool_done", id=u.get("toolCallId"), status=u["status"])
+        if o.cloud:
+            st = cloud_status(u)
+            if st: status[0] = st
+            g = cloud_gpu(u)
+            if g is not None and not gpu[0]: gpu[0] = True; emit(ev="gpu", url=g)
+            for kk, vv in cloud_acu(u).items(): use[kk] = max(use.get(kk, 0.0), vv)
+    def reattach():
+        """显卡同意后机器重启，这一次提示以 refusal 结束：重接同一个会话（重放的历史不往外发），等看到 blocked 才算这一轮结束。返回 stop 值，出错返回 None。"""
+        r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
+        if "error" in r: fail(f"重接云端会话失败：{(r.get('error') or {}).get('message')}"); return None
+        status[0] = ""
+        end = time.time() + 30 * 60
+        while time.time() < end:
+            try: line = q.get(timeout=120)
+            except queue.Empty: continue
+            if line is None: fail("重接云端会话后 devin acp 退出了"); return None
+            try: m = json.loads(line)
+            except ValueError: continue
+            handle(m, update)
+            if status[0] == "blocked": return "blocked"
+        fail("重接云端会话 30 分钟没等到结束的信号（blocked）"); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
         if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")
-        cwd = os.getcwd()
         if o.session:
             r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})   # 会话历史会重放一遍，不往外发
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
+        sidbox[0] = sid
         if "error" in r or not sid: return fail(f"开会话失败：{(r.get('error') or {}).get('message') or r}")
         cur, vals = devin_options(r.get("result"))
-        if o.session:   # 接着的会话按它存的选项开：model、thought_level、speed 三个分开设成要的（直接设 swe-2-1-high 这种名字会被拒 Invalid value）。
-            want = devin_want(o.model, vals.get("model"))   # 换 model 会把 thought_level 重置成该系列的默认，所以先设 model 再设另两个；每次设完以返回的全部选项为准
-            for k in ("model", "thought_level", "speed"):
-                if want[k] and k in cur and cur[k] != want[k]:
-                    s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": want[k]})
-                    if "error" not in s: cur.update(devin_options(s.get("result"))[0])
-        got = {"model": cur.get("model"), "thought_level": cur.get("thought_level"), "speed": cur.get("speed"), "models": vals.get("model") or []}
-        emit(ev="init", sid=sid, **got)
-        if devin_check(o.model, got): return   # 选项不对（模型、思考档、速度）不发提示：ultrafast 一发就开始收费。原因由服务那边的 DevinStream 按同一个核对说明
+        if o.cloud:   # 云端：三个选项每次都显式设（platform、repos 值不一样才设；devin_version 无条件设，不靠“默认智能体”），设完以返回的全部选项为准
+            want = {"platform": o.platform, "version": o.cversion, "repos": cloud_repos(o.repos)}
+            opts = {x.get("id"): x for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
+            def setopt(k, v):
+                nonlocal cur, vals
+                s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": v})
+                if "error" not in s: cur.update(devin_options(s.get("result"))[0]); vals.update(devin_options(s.get("result"))[1])
+            if "platform" in cur and cur["platform"] != want["platform"]: setopt("platform", want["platform"])
+            if "devin_version" in cur: setopt("devin_version", want["version"])
+            if "repos" in cur and sorted(cloud_repos(cur["repos"])) != sorted(want["repos"]):
+                lst = isinstance((opts.get("repos") or {}).get("currentValue"), list) or "multi" in str((opts.get("repos") or {}).get("type") or "").lower()
+                setopt("repos", want["repos"] if lst else ",".join(want["repos"]))
+            got = {"platform": cur.get("platform"), "devin_version": cur.get("devin_version"), "repos": cloud_repos(cur.get("repos")), "versions": vals.get("devin_version") or []}
+            emit(ev="init", sid=sid, cloud=got)
+            if cloud_check(want, got): return   # 选项不对（平台、档、仓库）不发提示：原因由服务那边的 DevinStream 按同一个核对说明
+        else:
+            if o.session:   # 接着的会话按它存的选项开：model、thought_level、speed 三个分开设成要的（直接设 swe-2-1-high 这种名字会被拒 Invalid value）。
+                want = devin_want(o.model, vals.get("model"))   # 换 model 会把 thought_level 重置成该系列的默认，所以先设 model 再设另两个；每次设完以返回的全部选项为准
+                for k in ("model", "thought_level", "speed"):
+                    if want[k] and k in cur and cur[k] != want[k]:
+                        s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": want[k]})
+                        if "error" not in s: cur.update(devin_options(s.get("result"))[0])
+            got = {"model": cur.get("model"), "thought_level": cur.get("thought_level"), "speed": cur.get("speed"), "models": vals.get("model") or []}
+            emit(ev="init", sid=sid, **got)
+            if devin_check(o.model, got): return   # 选项不对（模型、思考档、速度）不发提示：ultrafast 一发就开始收费。原因由服务那边的 DevinStream 按同一个核对说明
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
         flush()
         if "error" in r: return fail(r["error"].get("message"))
         res = r.get("result") or {}
-        emit(ev="result", stop=res.get("stopReason"), usage=res.get("usage") or {})
+        stop = res.get("stopReason")
+        for _ in range(3):   # 云端：同意显卡后这次提示以 refusal 结束，不是失败；本机的 refusal 照旧算没正常结束
+            if not (o.cloud and gpu[0] and stop == "refusal"): break
+            stop = reattach(); flush()
+            if stop is None: return
+        emit(ev="result", stop=stop, usage=res.get("usage") or {}, **({"cloud_use": use} if use else {}))
     finally:
         try: p.stdin.close()
         except OSError: pass
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
+        if cp: cp.join(3)
         if errf: errf.close()
+        if cp and o.stderr:   # 收尾：这一轮写进日志的部分按最后认得的姓名整段再过一遍
+            try:
+                with open(o.stderr, "r+b") as f:
+                    f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
+            except OSError: pass
 
 
 class Devin:
@@ -907,7 +1079,9 @@ class Devin:
     - 服务按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude）。
     - 模型写 devin models list 里的名字，思考档和速度写在名字里（swe-2-1-max、swe-2-1-high-lightning）。ACP 把它拆成 model、thought_level、speed 三个会话选项：
       开会话后核对系列、思考档、速度都对得上才发提示（速度是防花钱的：要 standard 实际 ultrafast 必须停）；接着原来的会话时三个选项分开设（devin_acp）。
-    - 成员的线接着同一段会话（session/load，cont）。Devin 的日志（stderr）写进任务目录的 devin-stderr.log，不进任务流。云端会话（devin acp --cloud）这一版不接。
+    - 成员的线接着同一段会话（session/load，cont）。Devin 的日志（stderr）写进任务目录的 devin-stderr.log，不进任务流。
+    - 云端会话（devin acp --cloud，成员或 tasks.agents.devin 的 cloud 配置，默认关）：开工时 tasks_cloud.dcloud_start 定，只有主人列进名单的 GitHub 仓库能上云；
+      云端机器自己从 GitHub 克隆、不过本机的钩子；结果是分支，服务拉回本机沙箱复验再收尾。每次显式设 platform、devin_version、repos 并核对，极速和免费档不开工。
     配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
     boxed = True
@@ -961,19 +1135,28 @@ class Devin:
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         return dict(self._env(self.hook_log(tk, t), self.cfg_dir(tk, t), deny), GIT_AUTHOR_NAME=n, GIT_AUTHOR_EMAIL=m, GIT_COMMITTER_NAME=n, GIT_COMMITTER_EMAIL=m)
 
-    def _cmd(self, cfg, model, conv, err):
-        """cfg 是这一轮的 config.json；它所在目录的上一级给 devin 进程当 XDG_CONFIG_HOME（只给它，服务的 git、gh 不受影响）。err 是存 Devin 日志的文件。"""
+    def _cmd(self, cfg, model, conv, err, review=False, cloud=None, cwd=""):
+        """cfg 是这一轮的 config.json；它所在目录的上一级给 devin 进程当 XDG_CONFIG_HOME（只给它，服务的 git、gh 不受影响）。err 是存 Devin 日志的文件。
+        review：评审角色用官方的只读评审智能体（--agent-type review）。cloud：云端会话要的 {platform, version, repos}，cwd 给云端会话当工作目录（空目录，本机的东西不往上带）。"""
         return [sys.executable, os.path.abspath(__file__), "devin-acp", "--bin", self.bin(), "--model", model, "--config", cfg,
-                "--xdg", os.path.dirname(os.path.dirname(cfg)), "--stderr", err] + (["--session", conv] if conv else [])
+                "--xdg", os.path.dirname(os.path.dirname(cfg)), "--stderr", err] + (["--session", conv] if conv else []) + (["--agent-type", "review"] if review else []) \
+            + (["--cloud", "--platform", cloud["platform"], "--cversion", cloud["version"], "--repos", ",".join(cloud["repos"]), "--cwd", cwd] if cloud else [])
 
     def command(self, tk, t, prompt, resume, fork, box):
         """不套 bwrap（box 只给服务自己的验证和 git 用）。提示走标准输入。"""
         tk.fsio.write(self.hook_log(tk, t), "")
+        dc = t.get("dcloud") or None   # 云端会话（规格 9.1）：开工时 tasks_cloud.dcloud_start 定的，定了就一直是云端
+        conv = t["session_id"] if resume else (fork or "")
+        if dc:
+            if dc.get("error"): self.refused = dc["error"]; return [sys.executable, "-c", ""], ""
+            cwd = os.path.join(tk.tdir(t["id"]), "devin-cloud-cwd"); os.makedirs(cwd, exist_ok=True)   # 云端会话的工作目录给一个空的
+            cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), "")   # 实例守则不写进云端会话能读到的配置里
+            return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), cloud=dc, cwd=cwd), prompt
         f = self.foreign(t["worktree"])
         self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
         if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
-        return self._cmd(cf, self.model(t), t["session_id"] if resume else (fork or ""), self.err_log(tk, t)), prompt
+        return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), review=t.get("role") == "评审"), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         f = self.foreign(ws)
@@ -987,7 +1170,8 @@ class Devin:
     def chat_stream(self, model, hook_log, max_requests): return DevinStream(model or self.conf["model"], hook_log, max_requests)
 
     def stream(self, tk, t):
-        st = DevinStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
+        dc = t.get("dcloud") or None
+        st = DevinStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)), cloud=dc)
         st.trouble = self.refused
         return st
 
@@ -995,15 +1179,16 @@ class Devin:
         try: r = subprocess.run([self.bin(), "auth", "status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired) as e: return _usage(self, note=f"devin auth status 没跑成（{type(e).__name__}）")
         plan = next((l.split(":", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("Plan:")), "")
-        return _usage(self, note=(f"套餐 {plan}；" if plan else "") + "Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）")
+        return _usage(self, note=(f"套餐 {plan}；" if plan else "") + "Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时")
 
 
 class DevinStream:
     """devin-acp 小客户端出的事件 → Claude 的 stream-json 形状。trouble 非空就该停：模型不对、有一步工具没经过护栏、工具调用太多、Devin 报错。"""
     quiet = False
-    def __init__(self, model, hook_log, max_requests):
-        self.model, self.hook_log, self.max = model, hook_log, max_requests
+    def __init__(self, model, hook_log, max_requests, cloud=None):
+        self.model, self.hook_log, self.max, self.cloud = model, hook_log, max_requests, cloud   # cloud：云端会话要的 {platform, version, repos}，没有是本机
         self.sid, self.buf, self.last, self.trouble, self.tools = "", "", "", "", 0
+        self.notes, self.cloud_use, self.overage_told = [], {}, False   # notes：要告诉主人的话（申请显卡要点同意、用了按需额度），run 循环取走；cloud_use：云端累计用量（acu、overage）
         self.spent = {}   # 这一轮已经花掉的用量。出了问题（trouble）没有 result 事件时也留着，服务照样记进任务的累计
 
     def _flush(self):
@@ -1016,7 +1201,8 @@ class DevinStream:
         ev, out = o.get("ev"), []
         if ev == "init":
             self.sid = o.get("sid") or ""
-            self.trouble = self.trouble or devin_check(self.model, {"model": o.get("model"), "thought_level": o.get("thought_level"), "speed": o.get("speed"), "models": o.get("models")})
+            if self.cloud: self.trouble = self.trouble or cloud_check(self.cloud, o.get("cloud") or {})
+            else: self.trouble = self.trouble or devin_check(self.model, {"model": o.get("model"), "thought_level": o.get("thought_level"), "speed": o.get("speed"), "models": o.get("models")})
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
         elif ev == "text": self.buf += o.get("text") or ""
         elif ev == "tool":
@@ -1026,15 +1212,24 @@ class DevinStream:
                 {"type": "tool_use", "id": o.get("id"), "name": DEVIN_TOOLS.get(o.get("name"), o.get("name")), "input": o.get("input") or {}}]}})
         elif ev == "tool_done":
             out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": o.get("id")}]}})
-            seen = _hooked_ids(self.hook_log, "DEVIN")
-            if o.get("status") == "completed" and seen.get(str(o.get("id"))) != "ok":
+            seen = {} if self.cloud else _hooked_ids(self.hook_log, "DEVIN")   # 云端的工具在云端机器上跑，不过本机的钩子，没有钩子账可核
+            if not self.cloud and o.get("status") == "completed" and seen.get(str(o.get("id"))) != "ok":
                 self.trouble = "护栏钩子没管到这一步" if seen else "护栏钩子一次都没触发"
         elif ev == "error": self.trouble = f"Devin 报错：{o.get('msg')}"
+        elif ev == "gpu":
+            link = o.get("url") or ""
+            self.notes.append({"owner": True, "text": "云端 Devin 申请了显卡（T4），要你在 Devin 的网页或 App 里点同意，同意后机器重启，服务会自己接上" + (f"：{link}" if link else "，会话链接没拿到，去 Devin 网页的会话列表里找") + "。不点同意这个任务就一直等着。"})
         elif ev == "result":
             out += self._flush()
+            cu = o.get("cloud_use") or {}
+            if cu:
+                self.cloud_use = cu
+                if (cu.get("overage") or 0) > 0 and not self.overage_told:
+                    self.overage_told = True
+                    self.notes.append({"owner": True, "text": f"云端 Devin 用到了按需额度：已累计 {cu['overage']:.2f} 美元（套餐额度之外要付费），先看看要不要停。"})
             u = o.get("usage") or {}
             au = self.spent = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
-            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests"): self.trouble = self.trouble or f"Devin 没正常结束（{o.get('stop')}）"
+            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests") + (("blocked",) if self.cloud else ()): self.trouble = self.trouble or f"Devin 没正常结束（{o.get('stop')}）"
             elif not self.trouble:
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": au["input"]}]}, "agent_usage": au})

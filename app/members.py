@@ -535,13 +535,17 @@ def add(tk, req, ctx):
     if cm:
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
+    cloud, err = _cloud_of(tk, req, ag, ctx)
+    if err: return False, err
     t = TEMPLATES[tpl]
-    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, "model": (req.get("model") or t["model"] or "").lower(),
+    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag,
+         "model": (req.get("model") or (t["model"] if ag == "claude" else "swe-2-1-max" if ag == "devin" and tpl == "评审" else "") or "").lower(),   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时默认免费的 swe-2-1-max（9.2）
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par,
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
          "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
+    if cloud is not None: m["cloud"] = cloud
     with _lock(tk):
         d = load(tk)
         if name in d["members"]: return False, f"已经有叫 {name} 的成员"
@@ -555,6 +559,35 @@ def add(tk, req, ctx):
         st, pm = request(tk, get(tk, name), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += f"权限：{pm}。"
     return True, msg
+
+
+CLOUD_KEYS = ("cloud", "cloud-platform", "cloud-version", "cloud-repos", "cloud-gpu")
+SLUG = re.compile(r"[\w.-]+/[\w.-]+")
+
+
+def _cloud_of(tk, req, ag, ctx, old=None):
+    """成员的 Devin 云端设置（9.1，默认关）：{on, platform, version, repos, gpu}，只写了的项。返回 (新的设置或 None 表示没写, 错误)。
+    只有 Devin 成员有；只由主人这条链设（成员不能给自己、下级开云端）；能上云的仓库名单以 tasks.agents.devin.cloud.repos 为准，成员的 repos 只能再收窄。"""
+    if not any(req.get(k) for k in CLOUD_KEYS): return None, ""
+    if ag != "devin": return None, "云端会话只有 Devin 成员有（--agent devin）"
+    if ctx.get("caller"): return None, "云端会话只由主人开：成员不能给自己或下级设 cloud"
+    c, ag_mod = dict(old or {}), tk.agents
+    for k, key in (("cloud", "on"), ("cloud-gpu", "gpu")):
+        if req.get(k):
+            if req[k] not in ("on", "off"): return None, f"--{k} 写 on 或 off"
+            c[key] = req[k] == "on"
+    if req.get("cloud-platform"):
+        if req["cloud-platform"].lower() not in ag_mod.CLOUD_PLATFORMS: return None, f"云端平台只有 {'、'.join(ag_mod.CLOUD_PLATFORMS)}"
+        c["platform"] = req["cloud-platform"].lower()
+    if req.get("cloud-version"):
+        v = req["cloud-version"].strip()
+        if ag_mod.CLOUD_DENY.search(v): return None, f"云端的档 {v} 是极速或免费档：极速要花钱，免费档官方不让服务开的会话用"
+        c["version"] = v
+    if req.get("cloud-repos"):
+        rs = _split(req["cloud-repos"])
+        if not rs or not all(SLUG.fullmatch(x) for x in rs): return None, "--cloud-repos 写 GitHub 的 owner/name，逗号分隔"
+        c["repos"] = rs
+    return c, ""
 
 
 def _cap_perms(tk, cm, perms, tpl):
@@ -632,6 +665,9 @@ def set_(tk, req, ctx):
     if req.get("token"):
         try: ch["token"] = dict(m.get("token") or {}, **_check_token(req["token"]))
         except ValueError as e: return False, str(e)
+    cloud, err = _cloud_of(tk, req, ch.get("agent") or m.get("agent") or "claude", ctx, m.get("cloud"))
+    if err: return False, err
+    if cloud is not None: ch["cloud"] = cloud
     perms = _perms_of(req, m.get("template") or "执行")
     if perms is not None:
         old = m.get("perms") or {}
@@ -736,6 +772,7 @@ def profile(tk, who):
     rows.append(f"上级：{owner}（主人）" if par == OWNER_PARENT else f"上级：{par}")
     if kids: rows.append(f"下级：{'、'.join(kids[:10])}")
     if can_lead(tk, m): rows.append("你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（不用主人批），instruct 给下级的任务下指令；只动你自己的下级。用法 tasks.py docs 成员")
+    if (m.get("cloud") or {}).get("on"): rows.append(f"你的任务在云端机器上跑（{(m['cloud'].get('platform') or 'linux')}）：云端不过本机的护栏，只有主人列了的仓库能上云；只推任务分支，不碰别的仓库；做完服务把分支拉回本机复验，没有 tasks.py 命令可用。")
     if m.get("inherited"): rows.append(f"接手时留下的看板和交接：\n{clip(m['inherited'], 400)}")
     return "\n".join(rows)
 
@@ -868,6 +905,7 @@ def trigger_add(tk, req, ctx, creator):
         wh = tk._mod("webhook")
         srcs = (wh.conf(tk.CFG, tk.ROOT).get("sources") or {})
         if req["source"] not in srcs: return False, f"没有来源 {req['source']}：config.json 的 webhook.sources 里有：{'、'.join(srcs) or '（还没配）'}"
+        if m.get("template") == "评审" and srcs[req["source"]].get("kind") != "github": return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
         w = wh.add(tk.ROOT, m.get("project") or "w", req["source"], 0, req.get("match") or "", brief[:500], ctx.get("by", ""), member=m["name"], session=sess,
                    origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
         tk.decide("挂触发器", member=m["name"], ref=w["ref"], via="外部事件")

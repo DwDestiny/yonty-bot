@@ -1,4 +1,5 @@
-"""云端执行：活儿在 Claude 官方云端的一次性例程里跑，本机只查分支头。
+"""云端执行：活儿在 Claude 官方云端的一次性例程里跑，本机只查分支头。后半是 Devin 云端会话（dcloud_*，规格 9.1）：
+成员或 tasks.agents.devin 配了 cloud 才有，走 devin acp --cloud，任务照常在本机的 Devin 轮次里等结果，做完把云端的分支拉回本机沙箱复验。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
@@ -9,7 +10,7 @@ import json, os, re, secrets, shutil, subprocess, sys, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree"]
+__all__ = ["github_slug", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
@@ -175,3 +176,89 @@ def remove_worktree(t):
     shutil.rmtree(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), ignore_errors=True)
     r = tk.git(t["repo"], "worktree", "remove", t["worktree"])
     return r.returncode == 0, r.stderr.strip()[-200:]
+
+
+# ---------- Devin 云端会话（规格 9.1、9.3；和上面 Claude 的云端例程是两回事，不共用 exec == "cloud"） ----------
+DCLOUD_VERSION = "devin-swe21-max"
+
+
+def dcloud_plan(t):
+    """这个 Devin 任务能不能上云。返回 (要求, 在本机跑的原因)：要求是 {platform, version, repos, gpu, slug, base}，配置不对的带 error（不开工、换别家）；
+    None 是本机跑，原因空串是没开云端（默认），不空是开了但这件活不能上。
+    开关：成员的 cloud.on，没写看 tasks.agents.devin.cloud.on。名单：只认 tasks.agents.devin.cloud.repos（主人自己改配置文件），成员的 cloud.repos 只能再收窄。
+    云端不过本机的钩子，实例的读写范围管不到它：带范围的任务、定时运行、实例目录里的仓库、要独立验收的、开工基准只在本机的，一律本机跑。"""
+    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    m = tk.members.get(tk._me(), t["member"]) if t.get("member") else None
+    mc = (m or {}).get("cloud") or {}
+    if not (mc["on"] if "on" in mc else base.get("on", False)): return None, ""
+    if t.get("schedule") or t.get("scope"): return None, "带范围的任务和定时运行不上云（云端不过本机的钩子，实例的读写范围管不到它）"
+    if t.get("accept"): return None, "独立验收只在本机做"
+    if t.get("review"): return None, "评审合并请求的活只在本机跑（免费模型，只读）"
+    repo = t.get("repo") or ""
+    slug = tk.github_slug(repo)
+    if not slug: return None, "云端只能拉 GitHub 仓库"
+    root = tk._real(tk.ROOT)
+    if tk._real(repo) == root or tk._real(repo).startswith(root + os.sep): return None, "实例目录里的活不上云"
+    allow = {x.lower() for x in base.get("repos") or [] if isinstance(x, str)}
+    if isinstance(mc.get("repos"), list): allow &= {x.lower() for x in mc["repos"] if isinstance(x, str)}
+    if slug.lower() not in allow: return None, f"仓库 {slug} 没在主人列的上云名单里（tasks.agents.devin.cloud.repos）"
+    start, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "", fetch=False)
+    if err or not start.startswith("origin/"): return None, f"开工基准分支 {t.get('base_branch') or t.get('target') or '主干'} 只在本机，云端看不到：先推上去"
+    plat = str(mc.get("platform") or base.get("platform") or "linux").lower()
+    ver = str(mc.get("version") or base.get("version") or DCLOUD_VERSION)
+    allowed = [str(x) for x in base.get("versions") or [base.get("version") or DCLOUD_VERSION]]
+    gpu = bool(mc["gpu"] if "gpu" in mc else base.get("gpu", False))
+    bad = ("" if plat in tk.agents.CLOUD_PLATFORMS else f"云端平台 {plat} 不认识（只有 {'、'.join(tk.agents.CLOUD_PLATFORMS)}）") \
+        or (f"云端的档 {ver} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）" if tk.agents.CLOUD_DENY.search(ver) else "") \
+        or (f"云端的档 {ver} 不在配置允许的名单里（{'、'.join(allowed)}）" if ver not in allowed else "") \
+        or ("显卡只有 Linux、Windows 的云端机器有" if gpu and plat == "macos" else "")
+    return dict({"platform": plat, "version": ver, "repos": [slug], "gpu": gpu, "slug": slug, "base": start[len("origin/"):]}, **({"error": bad} if bad else {})), ""
+
+
+def dcloud_start(tid):
+    """Devin 任务第一次开工时定上不上云，记进任务（dcloud；None 是本机），以后每一轮都认这个：云端会话的号本机接不上，不能中途换。返回新的任务。"""
+    t = tk.load(tid)
+    cfg, why = tk.dcloud_plan(t)
+    tk.update(tid, _touch=False, dcloud=cfg, dcloud_why=why)
+    if cfg and not cfg.get("error"):
+        tk.event(tid, "progress", f"Devin 云端会话：{cfg['platform']}，档 {cfg['version']}，仓库 {cfg['slug']}{'，要显卡' if cfg['gpu'] else ''}。按套餐额度计，不过本机的护栏，做完把分支拉回本机复验。", quiet=True)
+    elif why:
+        tk.event(tid, "progress", f"按本机跑（没上云端）：{why}", quiet=True)
+    return tk.load(tid)
+
+
+def dcloud_prompt(t, start, extra=""):
+    """云端会话的任务书：云端机器上没有本机的任何东西，也没有 tasks.py，所以不用本机那份首条提示；结果是推到 GitHub 的任务分支。"""
+    c, v = t["dcloud"], t.get("verify")
+    check = (f"- 验证命令（必须通过才算做完，服务会在本机再跑一遍）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
+    gpu = ("先申请显卡：用 request_gpu 工具，参数 {\"devices\":{\"gpus\":[{\"type\":\"T4\"}]}}，等人在网页里同意、机器重启后再往下做。\n" if c.get("gpu") else "")
+    rec = tk.record_text(t, 4000)
+    return (gpu + f"[云端任务 {tk.ref(t)}] {t['title']}（在云端机器上跑，没人盯着，做完再说话）\n"
+            f"仓库：github.com/{c['slug']}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
+            f"开工：git fetch origin，然后 git checkout -B {t['branch']} origin/{c['base']}。只在这个分支上干。\n"
+            "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文和你的回复，按“做不下去”收尾。\n"
+            "- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n" + check +
+            (f"\n这件事（“{t.get('thing') or tk.MAIN_THING}”）的档案，以前的负责人留下的，和代码对不上时以代码为准：\n{rec}\n" if rec else "") +
+            f"\n任务书：\n{t['brief']}\n" + (f"\n{extra}\n" if extra else "") +
+            "\n## 收尾（必须）\n"
+            f"- 只推送 {t['branch']}。不开合并请求，不合并，不推其他分支。\n"
+            "- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n"
+            "- 没有可提交的改动时，用 git commit --allow-empty 带上报告推送。回复里也写一句结论。\n")
+
+
+def dcloud_pullback(t):
+    """云端做完：把它推到 GitHub 的任务分支拉回本机的工作树（之后照常在本机沙箱里跑验证、推分支、建合并请求）。返回出错原因，成功返回空串。"""
+    br, wt = t["branch"], t["worktree"]
+    if not tk.git(wt, "ls-remote", "origin", "refs/heads/" + br).stdout.split(): return f"云端没有把分支 {br} 推上来（做不下去、没有提交，或者推到了别的分支）"
+    r = tk.git(wt, "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}")
+    if r.returncode: return "拉云端的分支失败：" + r.stderr.strip()[-200:]
+    r = tk.git(wt, "checkout", "-q", "-f", "-B", br, "origin/" + br)
+    if r.returncode == 0: r = tk.git(wt, "reset", "-q", "--hard", "origin/" + br)
+    return "检出云端的分支失败：" + r.stderr.strip()[-200:] if r.returncode else ""
+
+
+def dcloud_note(t):
+    """云端任务交回时附在后面的一句话：在哪儿跑、计额度、用量。"""
+    c, u = t["dcloud"], t.get("cloud_usage") or {}
+    use = "；".join(x for x in (f"累计 {u['acu']:g} ACU" if u.get("acu") else "", f"按需额度 {u['overage']:.2f} 美元" if u.get("overage") else "") if x)
+    return f"（云端会话：{c['platform']}，档 {c['version']}，按套餐额度计{'；' + use if use else ''}。分支 {t['branch']} 已拉回本机复验。）"
