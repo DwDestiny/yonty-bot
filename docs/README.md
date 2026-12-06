@@ -24,6 +24,7 @@
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
 | [workflow.md](workflow.md) | 项目主负责人的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
 | [wecom.md](wecom.md) | 企业微信渠道怎么接 |
+| [feishu-menu.md](feishu-menu.md) | 飞书菜单和卡片（5.0）：开发者后台配菜单、订阅事件，点菜单回成员、项目、待办、任务、更多五张卡片，成员卡片的“对话”按钮 |
 | [webhook.md](webhook.md) | 外部事件和盯着的工作：配来源和密钥、三种验法、公网地址、Cloudflare Worker 转发、安全边界 |
 
 ## 原理

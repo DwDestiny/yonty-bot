@@ -251,6 +251,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/quota` | 你（私聊） | 额度和暂停后的选择 |
 | `/status` | 你（私聊） | 额度、在跑的任务、最近报错 |
 | `/new` | 私聊 | 换新会话 |
+| `/members`、`/projects`、`/todo` | 你（私聊） | 成员名单（飞书上每人一个“对话”按钮）、项目和主负责人、等你处理的事；飞书底部菜单点一下也一样，配法见 [feishu-menu.md](feishu-menu.md) |
 | `/talk 成员名`、`/back` | 你（私聊） | 进入“对话中”：之后的话原样直接送给这个成员，不经主控，30 分钟没说话过期；`/back` 回到主控。群里不开，见 [members.md](members.md) |
 | `/team`、`/schedules`、`/updates`、`/upgrade`、`/retro` | 你 | 角色、定时任务、更新、升级、复盘数据 |
 | `/model`、`/model 谁 换成什么` | 你 | 看或换主控、某个任务的智能体、模型、思考档，见第 15 节 |

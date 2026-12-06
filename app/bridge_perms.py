@@ -2,7 +2,8 @@
 """bridge 的权限请求（#114，4.1）：把各处的请求发给主人（卡片或文字），主人的选择交执行器办；超时自动拒绝并挂起；/allow /always /deny /perms。
 
 Input:  perms.py 的请求；主人的文字命令；飞书卡片按钮回调（card.action.trigger，lark-cli 收）
-Output: 执行器表 br.perm_execs()；perm_send、perm_tick（task_loop 每拍调）；perm_command；卡片的发、改、收（card_loop）
+Output: 执行器表 br.perm_execs()；perm_send、perm_tick（task_loop 每拍调）；perm_command；卡片的发、改、收（event_loop 收一类事件，card_loop 收按钮、menu_loop 收菜单点击，各有就绪标记）；
+        统一排按钮 card_btn、btn_rows（所有带按钮的卡片都走它，窄屏换行）；more_card（“更多”菜单卡片）
 Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按 __all__ 绑回 bridge
 """
 import json, os, re, secrets, subprocess, time
