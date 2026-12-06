@@ -71,7 +71,10 @@ def changed_files(cwd, base, head="HEAD"):
 
 
 def full_ci_passed(jobs):
-    """这次运行是否真的跑过全量。跳过的 tests/sandbox/hosted 不算；老运行没有 hosted 作业时，两个作业就是全量。"""
+    """这次运行是否真的跑过全量。新运行的分片作业叫 tests-1、tests-2……，有一片不是 success 都不算；老运行认 tests/sandbox/hosted。"""
+    shards = [j for j in jobs if isinstance(j.get("name"), str) and j["name"].startswith("tests-") and j["name"][6:].isdigit()]
+    if shards:
+        return all(j.get("conclusion") == "success" for j in shards)
     by_name = {j.get("name"): j.get("conclusion") for j in jobs}
     need = ["tests", "sandbox"] + (["hosted"] if "hosted" in by_name else [])
     return all(by_name.get(n) == "success" for n in need)

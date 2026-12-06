@@ -1,4 +1,4 @@
-"""CI 分法和跳过判断：纯文档识别、三种触发的对比基准、tree 通过记录、三份测试不重复不遗漏。
+"""CI 分片和跳过判断：纯文档识别、三种触发的对比基准、tree 通过记录、各片测试不重复不遗漏。
 
 Input:  scripts/ci/ci_changes.py、scripts/ci/split_tests.py；临时 git 仓库
 Output: unittest 结果
@@ -6,6 +6,7 @@ Pos:    tests/ 下测 CI 行为本身的测试
 """
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,13 @@ class PassedTreeTest(unittest.TestCase):
         new = legacy + [{"name": "hosted", "conclusion": "success"}]
         self.assertTrue(CC.full_ci_passed(new))
 
+    def test_full_ci_passed_with_shards_requires_every_shard(self):
+        jobs = [{"name": f"tests-{i}", "conclusion": "success"} for i in range(1, ST.SHARD_COUNT + 1)]
+        self.assertTrue(CC.full_ci_passed(jobs))
+        for bad in ("skipped", "failure", "cancelled"):
+            one = [dict(x) for x in jobs]; one[2]["conclusion"] = bad
+            self.assertFalse(CC.full_ci_passed(one), bad)
+
     def test_tree_already_passed_matches_only_full_runs(self):
         tree = "a" * 40
         def fetch(url):
@@ -132,21 +140,51 @@ class PassedTreeTest(unittest.TestCase):
 
 
 class SplitTest(unittest.TestCase):
-    def test_three_parts_cover_each_test_once(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            part, bad = ST.split()
-        self.assertEqual(bad, [])
-        every = sorted(part["main"] + part["hosted"] + part["sandbox"])
-        self.assertEqual(len(every), len(set(every)), "三份里有重复编号")
-        self.assertEqual(every, sorted(t.id() for t in ST.load()[0]), "三份相加不等于全量")
+    def plan(self):
+        return ST.build()
 
-    def test_hosted_list_holds_the_expected_kind_of_tests(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            part, bad = ST.split()
+    def test_shards_cover_each_test_once(self):
+        part, bad, info = self.plan()
         self.assertEqual(bad, [])
-        self.assertTrue(any(i.startswith("test_requests.") for i in part["hosted"]))
-        self.assertTrue(any(i.startswith("test_sandbox.") for i in part["sandbox"]))
-        self.assertTrue(any(i.startswith("test_identity.") for i in part["main"]), "真 systemd 用户总线的测试留在专用机")
+        every = sorted(x for ids in part.values() for x in ids)
+        self.assertEqual(len(every), len(set(every)), "各片里有重复编号")
+        self.assertEqual(every, sorted(t.id() for t in ST.load()[0]), "各片相加不等于全量")
+        self.assertEqual(len(part), ST.SHARD_COUNT)
+        self.assertTrue(all(part.values()), "有空的分片")
+
+    def test_sharding_is_deterministic_and_meets_the_time_budget(self):
+        first, bad1, info1 = self.plan()
+        second, bad2, info2 = self.plan()
+        self.assertEqual((bad1, bad2), ([], []))
+        self.assertEqual(first, second, "同一份代码两次分法不一样")
+        totals = list(info1["totals"].values())
+        self.assertLessEqual(max(totals), 240, "最慢一片的预估超过 4 分钟，要增加片数或更新耗时表")
+        self.assertLessEqual(max(totals) - min(totals), 10, f"各片不均衡：{totals}")
+
+    def test_matrix_output_matches_configured_shard_count(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = ST.matrix()
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue()), list(range(1, ST.SHARD_COUNT + 1)))
+
+    def test_duration_estimate_scales_and_unknown_files_use_average(self):
+        estimates, avg = ST.estimate({"test_a": 10, "test_b": 4}, {"test_a": (10, 5)})
+        self.assertEqual(avg, 2)
+        self.assertEqual(estimates["test_a"], 20, "同一个文件用例数变了，历史耗时按条数比例折算")
+        self.assertEqual(estimates["test_b"], 8, "没有历史的文件按平均单条耗时估")
+
+    def test_bad_duration_rows_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "durations.txt"
+            path.write_text("test_a 1\ntest_a x 2\ntest_a 1 1\ntest_a 2 1\ntest_b -1 1\n", encoding="utf-8")
+            rows, bad = ST.read_durations(str(path))
+        self.assertEqual(rows, {"test_a": (1, 1)})
+        self.assertEqual(len(bad), 4, bad)
+        self.assertTrue(any("不是三列" in x for x in bad))
+        self.assertTrue(any("不是整数" in x for x in bad))
+        self.assertTrue(any("模块重复" in x for x in bad))
+        self.assertTrue(any("条数要大于 0" in x for x in bad))
 
 
 if __name__ == "__main__":

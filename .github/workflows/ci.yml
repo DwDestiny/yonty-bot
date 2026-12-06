@@ -1,6 +1,6 @@
 # GEB-L3
-# Input: tests/、scripts/ci/（分法清单和脚本）、docs/assets/source/<目录> 里的检查脚本。
-# Output: 改动判断；需要全量时，全量测试（三种机器分着跑，三份相加等于全量，一条不跳）和页面检查的结果。
+# Input: tests/、scripts/ci/（分片脚本和耗时表）、docs/assets/source/<目录> 里的检查脚本。
+# Output: 改动判断；需要全量时，全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、页面检查和 ci-ok 汇总结果。
 # Pos: 全仓唯一的 CI。只认本仓的 main、ci/** 推送和手动触发，别人 fork 的代码不上机；
 #   不带任何外部凭证，不用缓存，不传产物。说明见 docs/ci.md。
 name: ci
@@ -38,6 +38,7 @@ jobs:
       pages: ${{ steps.scan.outputs.pages }}
       docs_only: ${{ steps.scan.outputs.docs_only }}
       duplicate: ${{ steps.scan.outputs.duplicate }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -52,6 +53,21 @@ jobs:
           INPUT_FULL: ${{ inputs.full }}
           CI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/ci_changes.py scan
+
+      - name: 假的 claude 放在 PATH 最前
+        run: |
+          mkdir -p "$RUNNER_TEMP/fakebin"
+          printf '#!/bin/sh\necho "fake claude: CI must not reach the real CLI" >&2\nexit 97\n' > "$RUNNER_TEMP/fakebin/claude"
+          chmod 755 "$RUNNER_TEMP/fakebin/claude"
+          echo "$RUNNER_TEMP/fakebin" >> "$GITHUB_PATH"
+
+      - name: 算测试分片
+        id: shards
+        if: ${{ steps.scan.outputs.run_full == '1' }}
+        run: |
+          shards="$(python3 scripts/ci/split_tests.py matrix)"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "测试分片：$shards"
 
   docs:
     name: docs
@@ -135,11 +151,15 @@ jobs:
           exit "$bad"
 
   test:
-    name: tests
-    runs-on: instabox-medium
+    name: tests-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
     needs: changes
     if: ${{ needs.changes.outputs.run_full == '1' }}
-    timeout-minutes: 60
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -159,11 +179,20 @@ jobs:
           rc=0; claude --version || rc=$?
           test "$rc" -eq 97
 
-      - name: 装系统包
-        timeout-minutes: 5
+      - name: 装系统包和页面检查依赖的系统部分
+        timeout-minutes: 6
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq bubblewrap ripgrep > /dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq bubblewrap ripgrep fonts-noto-cjk python3-venv > /dev/null
+
+      - name: 放开非特权用户命名空间，试沙箱
+        run: |
+          # Ubuntu 24.04 默认用 AppArmor 拦普通用户建用户命名空间，不关这一项 bwrap 报 setting up uid map: Permission denied。
+          # 机器用完即删，只改这一项，不动挂载。
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # 参数跟 app/tasks.py 的 _box_base 一样
+          bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --unshare-pid \
+            --tmpfs "$HOME" --tmpfs /tmp --tmpfs /run/user sh -c 'test -r /proc/1/comm'
 
       - name: 打开 systemd 用户总线
         run: |
@@ -171,91 +200,60 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-          for _ in 1 2 3 4 5; do systemctl --user show -p Version && break; sleep 1; done || true
-          python3 --version; git --version; node --version; bwrap --version; nproc
+          ok=0
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if systemctl --user show -p Version; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo "systemd 用户总线没起来" >&2
+            loginctl user-status "$(id -un)" || true
+            exit 1
+          fi
 
-      - name: 专用机这份测试
-        id: tests
-        timeout-minutes: 30
-        run: python3 scripts/ci/split_tests.py run main
-
-  hosted:
-    name: hosted
-    runs-on: ubuntu-24.04
-    needs: changes
-    if: ${{ needs.changes.outputs.run_full == '1' }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          node-version: "22"
+          package-manager-cache: false
 
-      - name: 假的 claude 放在 PATH 最前
+      - name: 装页面检查要的字体和浏览器
+        timeout-minutes: 6
         run: |
-          mkdir -p "$RUNNER_TEMP/fakebin"
-          printf '#!/bin/sh\necho "fake claude: CI must not reach the real CLI" >&2\nexit 97\n' > "$RUNNER_TEMP/fakebin/claude"
-          chmod 755 "$RUNNER_TEMP/fakebin/claude"
-          echo "$RUNNER_TEMP/fakebin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary=:all: fonttools==4.46.0
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
+          if [ -z "$chrome" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$RUNNER_TEMP/chrome.deb" > /dev/null
+            chrome="$(command -v google-chrome)"
+          fi
+          echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
+          python3 --version; git --version; node --version; bwrap --version; "$chrome" --version; dpkg-query -W fonts-noto-cjk; nproc
 
-      - name: 核对假的 claude 生效
-        run: |
-          test "$(command -v claude)" = "$RUNNER_TEMP/fakebin/claude"
-          rc=0; claude --version || rc=$?
-          test "$rc" -eq 97
+      - name: 这一片测试
+        timeout-minutes: 8
+        run: python3 scripts/ci/split_tests.py run "${{ matrix.shard }}"
 
-      - name: 装系统包
-        timeout-minutes: 5
-        run: |
-          sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq bubblewrap ripgrep > /dev/null
-
-      - name: GitHub 机这份测试
-        timeout-minutes: 20
-        run: python3 scripts/ci/split_tests.py run hosted
-
-  # 专用机的内核不许普通用户在新命名空间里挂 /proc，沙箱起不来，所以要起沙箱的测试放 GitHub 自带的机器上。
-  sandbox:
-    name: sandbox
+  ci-ok:
+    name: ci-ok
     runs-on: ubuntu-24.04
-    needs: changes
-    if: ${{ needs.changes.outputs.run_full == '1' }}
-    timeout-minutes: 20
+    needs: [changes, docs, test]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: 假的 claude 放在 PATH 最前
+      - name: 汇总检查结果
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_RESULT: ${{ needs.docs.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          RUN_FULL: ${{ needs.changes.outputs.run_full }}
         run: |
-          mkdir -p "$RUNNER_TEMP/fakebin"
-          printf '#!/bin/sh\necho "fake claude: CI must not reach the real CLI" >&2\nexit 97\n' > "$RUNNER_TEMP/fakebin/claude"
-          chmod 755 "$RUNNER_TEMP/fakebin/claude"
-          echo "$RUNNER_TEMP/fakebin" >> "$GITHUB_PATH"
-
-      - name: 核对假的 claude 生效
-        run: |
-          test "$(command -v claude)" = "$RUNNER_TEMP/fakebin/claude"
-          rc=0; claude --version || rc=$?
-          test "$rc" -eq 97
-
-      - name: 装系统包
-        timeout-minutes: 5
-        run: |
-          sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq bubblewrap ripgrep > /dev/null
-
-      - name: 放开非特权用户命名空间，试沙箱
-        run: |
-          # Ubuntu 24.04 默认用 AppArmor 拦普通用户建用户命名空间，不关这一项 bwrap 报 setting up uid map: Permission denied。
-          # 机器用完即删，只改这一项，不动挂载。
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          python3 --version; git --version; bwrap --version; nproc
-          # 参数跟 app/tasks.py 的 _box_base 一样
-          bwrap --ro-bind / / --dev /dev --proc /proc --die-with-parent --new-session --unshare-pid \
-            --tmpfs "$HOME" --tmpfs /tmp --tmpfs /run/user sh -c 'test -r /proc/1/comm'
-
-      - name: 要起沙箱的测试
-        timeout-minutes: 15
-        run: python3 scripts/ci/split_tests.py run sandbox
+          echo "changes=$CHANGES_RESULT docs=$DOCS_RESULT tests=$TEST_RESULT run_full=$RUN_FULL"
+          test "$CHANGES_RESULT" = success
+          test "$DOCS_RESULT" = success
+          if [ "$RUN_FULL" = 1 ]; then
+            test "$TEST_RESULT" = success
+          else
+            test "$TEST_RESULT" = skipped || test "$TEST_RESULT" = success
+          fi
+          echo "ci-ok：通过"
