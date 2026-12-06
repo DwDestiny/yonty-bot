@@ -81,7 +81,7 @@
 | Devin | 同一段会话续接（`session/load`），接着时模型、思考档、速度分开设回要的。上一个任务没收完不接半截的会话。 |
 | Pi、ZCode | 只留配置口子，这一版不续接。 |
 
-Devin 成员可以开云端会话（默认关，`tasks.py member --do set --name X --cloud on`，平台、档、显卡用 `--cloud-platform`、`--cloud-version`、`--cloud-gpu`，仓库用 `--cloud-repos` 收窄）：只有主人在配置 `tasks.agents.devin.cloud.repos` 里列了的 GitHub 仓库才上云，别的、路径在 `private.paths` 里的仓库、带范围的任务、定时运行一律本机跑；云端不过本机的钩子，实例的读写范围管不到它；按套餐额度计，不是免费的；做完分支拉回本机复验。只由主人这条链设，成员不能给自己或下级开。成员档案里写明它在云端跑、在哪个平台（靠总开关 `tasks.agents.devin.cloud.on` 打开的也写；评审成员和带范围的成员的任务本机跑，不写）。云端会话每个任务新开，不接成员以前的会话。细节见 [config.md](config.md)“Devin 云端会话”。
+Devin 成员可以开云端会话（默认关，`tasks.py member --do set --name X --cloud on`，平台、档、显卡用 `--cloud-platform`、`--cloud-version`、`--cloud-gpu`，仓库用 `--cloud-repos` 收窄）：只有主人在配置 `tasks.agents.devin.cloud.repos` 里列了的 GitHub 仓库才上云，别的、路径在 `private.paths` 里的仓库、带范围的任务、定时运行一律本机跑；云端不过本机的钩子，实例的读写范围管不到它；按套餐额度计，不是免费的；做完分支拉回本机复验。只由主人这条链设，成员不能给自己或下级开。成员档案里写明它在云端跑、在哪个平台（靠总开关 `tasks.agents.devin.cloud.on` 打开的也写；仓库不在上云名单里、在私密路径或实例目录里的成员，评审成员和带范围的成员，任务本机跑，不写）。云端会话每个任务新开，不接成员以前的会话。细节见 [config.md](config.md)“Devin 云端会话”。
 
 “评审”模板配 Devin（`--template 评审 --agent devin`，模型默认免费的 `swe-2-1-max`）就是 PR 自动评审员：本机跑 Devin 官方的只读评审智能体，由 GitHub 的合并请求事件触发，评审意见经登记的动作贴到合并请求上。搭法见 [webhook.md](webhook.md) 第 8 节。
 

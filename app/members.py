@@ -400,6 +400,11 @@ def cloud_on(tk, m):
     base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
     mc = m.get("cloud") or {}
     if not (mc["on"] if "on" in mc else base.get("on", False)): return None
+    repo, root = m.get("repo") or "", tk._real(tk.ROOT)
+    slug = tk.github_slug(repo)   # 跟 tasks_cloud.dcloud_plan 同样的几道：不是 GitHub 仓库、在实例目录里、私密路径里、不在主人列的名单里，任务都本机跑
+    allow = {x.lower() for x in base.get("repos") or [] if isinstance(x, str)}
+    if isinstance(mc.get("repos"), list): allow &= {x.lower() for x in mc["repos"] if isinstance(x, str)}
+    if not slug or slug.lower() not in allow or tk._real(repo) == root or tk._real(repo).startswith(root + os.sep) or tk.named_private(repo): return None
     return str(mc.get("platform") or base.get("platform") or "linux").lower()
 
 

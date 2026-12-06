@@ -60,11 +60,13 @@ def pick(tk, m, event, payload):
     except (TypeError, ValueError): return None, "没有合并请求编号"
     head = str((pr.get("head") or {}).get("sha") or "")
     if not re.fullmatch(r"[0-9a-f]{7,64}", head): return None, "没有提交号"
+    base_ref = str((pr.get("base") or {}).get("ref") or "main")
+    if not re.fullmatch(r"[\w][\w./-]{0,99}", base_ref) or ".." in base_ref: return None, "目标分支的名字认不得"   # 进任务书和 git 参数的，只认普通分支名
     key = f"{slug}#{n}"
     seen = load(tk).get(key) or {}
     frm = seen.get("head") or ""
     if frm == head: return None, "这个提交已经评过了"
-    return {"slug": slug, "number": n, "head": head, "base_ref": str((pr.get("base") or {}).get("ref") or "main"), "from": frm if re.fullmatch(r"[0-9a-f]{7,64}", frm) else "",
+    return {"slug": slug, "number": n, "head": head, "base_ref": base_ref, "from": frm if re.fullmatch(r"[0-9a-f]{7,64}", frm) else "",
             "title": re.sub(r"\s+", " ", str(pr.get("title") or ""))[:120], "url": f"https://github.com/{slug}/pull/{n}", "author": str(user.get("login") or "")[:60],
             "body": str(pr.get("body") or "")[:PR_BODY_CAP],
             "action": payload["action"], "key": key}, ""
@@ -135,7 +137,7 @@ def start(tk, m, spec, origin, idem=""):
     if spec["from"] == tip: return None
     stat, diff, cut, err = diff_of(tk, m["repo"], spec, tip)
     if err: tk.decide("评审没起", member=m["name"], pr=key, why=err); return None
-    t = tk.members.fire(tk, m, f"评审 {key}：{spec['title']}"[:80], brief(spec, stat, diff, cut), origin, session="新开", tools=TOOLS,
+    t = tk.members.fire(tk, m, f"评审 {key}"[:80], brief(spec, stat, diff, cut), origin, session="新开", tools=TOOLS,
                         extra={"idem": idem, "base_branch": f"pr/{spec['number']}", "review": {k: spec[k] for k in ("slug", "number", "head", "from", "key", "title")}})
     if not t: return None   # 项目没有主负责人：不开工（fire 记了决策）
     tk.decide("评审开工", task=tk.ref(t), member=m["name"], pr=key, 范围=(spec["from"][:10] + ".." + tip[:10]) if spec["from"] else "全部")

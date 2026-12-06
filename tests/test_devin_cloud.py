@@ -224,6 +224,9 @@ class DevinCloudTest(CloudBase):
         self.assertIn('云端：开（实例总开关', tk.members.show(me, tk.members.get(me, 'Dee'))); self.assertIn('platform windows', tk.members.show(me, tk.members.get(me, 'Dee')))
         self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Eve'), '评审成员的任务本机跑')
         self.cconf['on'] = False; self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee')); self.cconf['on'] = True
+        self.cconf['repos'] = ['acme/other']; self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '仓库不在主人列的名单里：任务本机跑，不写云端'); self.cconf['repos'] = ['acme/widgets']
+        priv0 = tk.CFG.get('private'); self.addCleanup(tk.CFG.__setitem__, 'private', priv0); tk.CFG['private'] = {'paths': [str(self.e.repo)]}
+        self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '私密路径里的仓库不上云'); tk.CFG['private'] = priv0
         ok, msg = tk.members.command(me, 'member', dict(do='set', name='Dee', cloud='off'), ctx); self.assertTrue(ok, msg)
         self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '成员自己写了关，以成员为准')
         d = tk.members.load(me); d['members']['Dee'].pop('cloud', None); d['members']['Dee']['perms'] = {'tools': ['Read'], 'read': [], 'to': '主控'}; tk.members.save(me, d)
