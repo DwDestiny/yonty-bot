@@ -1,6 +1,6 @@
 # Yonty Bot · Agent Guide（L1）
 
-> 5.0.3 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
 ## 目的
 

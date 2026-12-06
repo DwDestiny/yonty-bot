@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.0.3 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,7 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
-- 5.0.3（2026-12-06）按 CHANGELOG 5.0.3。agy 和 Devin 的钩子链路改成显式成功信号：`agents.py` 入口输出一行 `YB-HOOK-RESULT-V1 <JSON>`；`hooks/hook_supervisor.py` 从启动起算总时限（生产 45 秒，含读标准输入，输入上限 1 MiB），先读输入再跑入口，入口在独立进程组，超时先 TERM 再 KILL 整组。监管只认整词标记、一行 UTF-8、严格 JSON、无重复键、数值全有限、`decision`/`reason`/`overwrite`/`updatedInput` 形状正确的入口结果；然后把结果重新序列化成 ASCII JSON，输出 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 表示放行、11 表示拦下。外壳里的独立校验程序 `wire_check.py` 按原始字节核对整词标记、恰好一行、长度一致、payload 是严格 JSON 且等于监管的紧凑 ASCII 形式，并核对 10/11 和 allow/deny/block 的搭配，才透传这一串。空输出、没有标记、`{}`、非有限数（含 `1e999`、`NaN`、`Infinity`，任意嵌套深度）、多段输出、挂死、解释器或入口不存在都拦下。agy/Devin 参数别名同义不同值直接拒绝；Devin 非 PreToolUse 事件也拒绝。`scaffold.py` 的 `HOOKS` 带 `hook_supervisor.py`、`wire_check.py`、`agy_hook.sh`、`devin_hook.sh`；两条生产命令由 `agents.agy_hook_cmd()`、`agents.devin_hook_cmd()` 生成并按 `shlex.quote` 加引号。`agent_updates.guard_probe` 仍用 `agy_hook_spec()` 的生产链路真跑，每次换随机目标文件名；钩子日志一行一个 JSON、记下被判的命令。只有本次日志里有一条 `run_command`/Bash 记录、命令里带这个随机文件名、决定是 `deny` 且目标文件不存在才算过；write_file 建出文件、只跑无害命令、日志混进不是一行一个 JSON 的内容都算“这一轮没测到”。超时会杀整个探针进程组；没配 model 仍明确报“没做护栏自检”。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.0.3`。剩下的口子：`/bin/sh`、外壳或监管文件本身没了；机器卡到外层 60 秒内没回话；探针或入口的孙子进程 `setsid` 后逃出进程组，不会被超时清理（这只在入口本身已被攻破或模型主动这么做时出现，不影响拦截结论）。
+- 5.0.3（2026-12-07）按 CHANGELOG 5.0.3。agy 和 Devin 的钩子链路改成显式成功信号：`agents.py` 入口输出一行 `YB-HOOK-RESULT-V1 <JSON>`；`hooks/hook_supervisor.py` 从启动起算总时限（生产 45 秒，含读标准输入，输入上限 1 MiB），先读输入再跑入口，入口在独立进程组，超时先 TERM 再 KILL 整组。监管只认整词标记、一行 UTF-8、严格 JSON、无重复键、数值全有限、`decision`/`reason`/`overwrite`/`updatedInput` 形状正确的入口结果；然后把结果重新序列化成 ASCII JSON，输出 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 表示放行、11 表示拦下。外壳里的独立校验程序 `wire_check.py` 按原始字节核对整词标记、恰好一行、长度一致、payload 是严格 JSON 且等于监管的紧凑 ASCII 形式，并核对 10/11 和 allow/deny/block 的搭配，才透传这一串。空输出、没有标记、`{}`、非有限数（含 `1e999`、`NaN`、`Infinity`，任意嵌套深度）、多段输出、挂死、解释器或入口不存在都拦下。agy/Devin 参数别名同义不同值直接拒绝；Devin 非 PreToolUse 事件也拒绝。`scaffold.py` 的 `HOOKS` 带 `hook_supervisor.py`、`wire_check.py`、`agy_hook.sh`、`devin_hook.sh`；两条生产命令由 `agents.agy_hook_cmd()`、`agents.devin_hook_cmd()` 生成并按 `shlex.quote` 加引号。`agent_updates.guard_probe` 仍用 `agy_hook_spec()` 的生产链路真跑，每次换随机目标文件名；钩子日志一行一个 JSON、记下被判的命令。只有本次日志里有一条 `run_command`/Bash 记录、命令里带这个随机文件名、决定是 `deny` 且目标文件不存在才算过；write_file 建出文件、只跑无害命令、日志混进不是一行一个 JSON 的内容都算“这一轮没测到”。超时会杀整个探针进程组；没配 model 仍明确报“没做护栏自检”。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.0.3`。剩下的口子：`/bin/sh`、外壳或监管文件本身没了；机器卡到外层 60 秒内没回话；探针或入口的孙子进程 `setsid` 后逃出进程组，不会被超时清理（这只在入口本身已被攻破或模型主动这么做时出现，不影响拦截结论）。
 - 5.0.2（2026-12-06）按 CHANGELOG 5.0.2。`tasks_run.swap_plan` 决定按失败交回后换不换人：带权限的成员不换，走普通的失败交回（正文 + 服务注），不再进 `hand_over` 报错。
 - 5.0.1（2026-12-06）按 CHANGELOG 5.0.1。`bridge_relay.origin_chat` 从来源的会话键取聊天 ID；`task_say`、`relay_ev`、`same_chat`、看板同步不再硬取 `chat_id`、`message_id`；`bridge_marks` 代建时把来源记全。
 - 5.0.0（2026-12-06）主控只协调，每个项目一个主负责人成员。设计和决定见 [archive/plan-5.0.md](archive/plan-5.0.md)，用户说明见 CHANGELOG 5.0.0，升级要等在跑的任务做完（`UPGRADE.json`）。
