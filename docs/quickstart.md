@@ -32,7 +32,7 @@ bwrap --version
 systemd-run --version
 ```
 
-看到什么算成功：每条都打印版本号或状态；`systemctl` 打印 `running`。Node 用 22 或更新的（Claude Code 的 npm 包要求最高）；`bwrap` 和 `systemd-run` 是 Linux 依赖。Mac 没有它们，差异见 [setup.md](setup.md) 第 1 节。
+看到什么算成功：每条都打印版本号或状态；`systemctl` 打印 `running` 或 `degraded` 即可，报连接错误或找不到用户 manager 才处理。Node 用 22 或更新的（Claude Code 的 npm 包要求最高）；`bwrap` 和 `systemd-run` 是 Linux 依赖。Mac 没有它们，差异见 [setup.md](setup.md) 第 1 节。
 
 缺什么补什么：
 
@@ -203,7 +203,7 @@ Max：在 ~/work/demo-shop 里给 calc.py 的 add() 补一个 unittest 测试。
 2. 随后看到一条说明任务已排上的消息，里面有任务编号（例如 `demo-shop#2`）。编号以这条消息为准；直接对成员说的那一轮本身也是一个任务，所以第一个后台任务不一定是 `#1`。
 3. 发 `/tasks` 能看到任务；发 `/task demo-shop#N`（换成消息里的编号）能看到进度。
 4. 完成后收到回报。写了验证命令时，结论为 `PASS` 才表示服务自己复跑 `python3 -m unittest` 通过。
-5. 任务分支叫 `bot/demo-shop-N-<月日>`。本地试验仓库没有远端，所以没有合并请求；仓库有 GitHub 远端且 `gh` 登录好时，才会建草稿合并请求。
+5. 任务分支叫 `bot/demo-shop-N-<月日>`。本地试验仓库没有远端，所以没有合并请求；仓库有 GitHub（`gh` 登录好）或 Codeup 远端时，才会建草稿合并请求。
 
 没写验证命令的活，结论是“没定验证命令，服务没复核”。不要把它当成“已验证”。
 

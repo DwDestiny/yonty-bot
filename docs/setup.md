@@ -54,7 +54,12 @@ lark-cli auth login
 3. **事件与回调 → 事件配置**：订阅方式选“长连接”，添加事件 `im.message.receive_v1`。
 4. **版本管理与发布**：创建版本并发布。企业内部应用通常直接生效；需要管理员审核的先过审核。
 
-`channels.feishu.cards` 默认开。要用卡片按钮和机器人自定义菜单，再订阅 `card.action.trigger` 和 `application.bot.menu_v6`；不订阅也能用，对应位置退回纯文字。菜单的逐项配法见 [feishu-menu.md](feishu-menu.md)。
+`channels.feishu.cards` 默认开。要用卡片按钮和机器人自定义菜单，再订阅两个事件：
+
+- `card.action.trigger`：没订阅或接收进程没起来时，卡片内容退回纯文字，不发按钮。
+- `application.bot.menu_v6`：没订阅时服务收不到菜单点击，菜单点不出东西。
+
+菜单的逐项配法见 [feishu-menu.md](feishu-menu.md)。
 
 ## 4. 验证消息通道
 
