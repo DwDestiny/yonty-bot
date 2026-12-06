@@ -6,6 +6,7 @@ Pos:    team.drop_plan、bridge.apply_ctl / cancel_task / task_command、feishu_
 """
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -35,9 +36,12 @@ class Base(G.Base):
     def gone(self, name='改版'): return bool((self.b.team.plan_of('proj', name) or {}).get('dropped'))
     def st(self, t): return self.t.load(t['id'])['status']
 
-    def drop(self, text, pm='proj', idem=None, t=None):
+    def drop(self, text, idem=None, t=None):
+        """主控处理任务回报时写的管任务命令（撤方案、取消任务）：5.0 里这两条只有主控那一轮（主人的话）能交，成员办不了；撤方案要写项目短名。
+        返回主控这一轮回复里剩下的话（没办成的原因拼在后面）。"""
         self.n = getattr(self, 'n', 0) + 1
-        return self.b.relay_followups(t or self.seed, text, f'{pm or "主控"} 的项目经理', idem=idem or f'i{self.n}', pm=pm)
+        text = text if not isinstance(text, str) else re.sub(r'(\[撤方案\] )(?!(?:proj|other|nope) )', r'\1proj ', text)
+        return self.b.relay_followups(t or self.seed, text, '主控', idem=idem or f'i{self.n}')
 
     def gate(self, title='乙', plan='改版'):
         return self.b.team.gate(self.t, 'proj', {'title': title, 'plan': plan, 'files': ['src/x'], 'verify': 'true', 'deps': [], 'brief': ''}, dict(self.b.TEAM, brief_check=False))
@@ -83,8 +87,7 @@ class DropPlanTest(Base):
         self.plan('改版', ('甲', '乙', '丙', '丁', '戊'))
         xs = [self.task(i, status=s) for i, s in zip(('甲', '乙', '丙', '丁'), ('running', 'approved', 'waiting', 'pending'))]
         f = self.task('戊')
-        self.b.relay_followups(self.seed, '[撤方案] 改版\n理由：x', '经理', idem='a', pm='proj')
-        said = self.t.events(self.seed['id'])[-1]['text'] if self.t.events(self.seed['id']) else ''
+        said = self.drop('[撤方案] 改版\n理由：x', idem='a')
         for x in xs: self.assertIn(self.t.ref(x), said)
         self.assertNotIn(self.t.ref(f), said); self.assertFalse(self.gone())
         self.assertEqual([self.st(x) for x in xs], ['running', 'approved', 'waiting', 'pending'])
@@ -99,25 +102,25 @@ class DropPlanTest(Base):
         self.assertEqual([r[1] for r in self.b.ftask_plan([f])], ['不做了'])
 
     def test_not_executed_elsewhere(self):
-        """3.27：写在文字里的 [撤方案] 一律不执行；命令记录缺理由、名字对不上、别的项目经理、非主人派的、命令行叫起来的也不执行。"""
+        """3.27：写在文字里的 [撤方案] 一律不执行；命令记录缺理由、名字对不上、项目写错、非主人派的、命令行叫起来的也不执行。"""
         self.plan(); ok = '[撤方案] 改版\n理由：x'
         for text in (ok, f'{TICK}\n{ok}\n{TICK}', f'正文提到 {ok}'):
-            self.b.relay_followups.raw(self.seed, text, 'proj 的项目经理', idem='t' + text[:3], pm='proj'); self.assertFalse(self.gone(), text)
-        rec = lambda **r: self.b.team.rec_line(dict({'op': 'drop-plan'}, **r))
-        for r in (rec(name='改版'), rec(name='别的', why='x'), rec(name='改', why='x')):
+            self.b.relay_followups.raw(self.seed, text, '主控', idem='t' + text[:3]); self.assertFalse(self.gone(), text)
+        rec = lambda **r: self.b.team.rec_line(dict({'op': 'drop-plan', 'project': 'proj'}, **r))
+        for r in (rec(name='改版'), rec(name='别的', why='x'), rec(name='改', why='x'), self.b.team.rec_line({'op': 'drop-plan', 'project': 'other', 'name': '改版', 'why': 'x'})):
             self.drop(r); self.assertFalse(self.gone(), r)
-        self.drop(ok, pm='other'); self.assertFalse(self.gone())
         self.drop(ok, t=self.run_task(status='done', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})); self.assertFalse(self.gone())
-        self.b.relay_followups(self.seed, ok, '经理', idem='c', cli=True, pm='proj'); self.assertFalse(self.gone())
+        self.b.relay_followups(self.seed, '[撤方案] proj 改版\n理由：x', '主控', idem='c', cli=True); self.assertFalse(self.gone())
         self.drop(ok); self.assertTrue(self.gone())
 
-    def test_errors_tell_the_manager(self):
+    def test_errors_tell_the_controller(self):
+        """没办成的原因拼在主控这一轮的回复后面（原来写进项目经理那一轮的任务事件）。"""
         self.plan()
         for text, want in (('[撤方案] 改版', '理由'), ('[撤方案] 没有的\n理由：x', '没有登记过')):
-            self.drop(text); ev = self.t.events(self.seed['id'])
-            self.assertTrue(ev and want in ev[-1]['text'], (text, ev))
-        self.drop('[撤方案] 改版\n理由：x'); self.drop('[撤方案] 改版\n理由：x')
-        self.assertIn('撤过', self.t.events(self.seed['id'])[-1]['text'])
+            out = self.drop(text)
+            self.assertIn(want, out, (text, out)); self.assertFalse(self.gone())
+        self.drop('[撤方案] 改版\n理由：x'); out = self.drop('[撤方案] 改版\n理由：x')
+        self.assertIn('撤过', out)
 
     def test_resend_runs_once(self):
         self.plan(); self.drop('[撤方案] 改版\n理由：x', idem='same'); self.assertTrue(self.gone()); n = len(self.said)
@@ -135,22 +138,9 @@ class DropPlanTest(Base):
         self.b.chat_followups(self.e.ev('撤', channel='wecom'), '[撤方案] proj 改版 二期：首页\n理由：x')   # 企微的 ID 不是主人的
         self.assertFalse(self.gone('改版 二期：首页'))
 
-    def test_manager_delivery_turn_is_limited_to_own_project(self):
-        self.plan()
-        self.b.team._change(lambda st: st.setdefault('plans', {}).setdefault('other', {}).__setitem__('改版', {'items': ['z'], 'text': '', 'at': 1}))
-        self.e.respond = lambda p, env, cmd: '[撤方案] 改版\n理由：x' if env.get('FCB_LAYER') == 'pm' else '[不回]'
-        self.b.tasks.dl.submit(self.t, {'type': 'task', 'ref': self.t.ref(self.seed), 'label': '任务', 'task': self.seed['id'], 'project': 'proj', 'owner': True, 'hop': 0}, '项目经理 proj', '问题', '撤吗', 0, False, None, trusted=True)
-        for _ in range(3): self.b.delivery_tick(); self.e.drain()
-        self.assertTrue(self.gone()); self.assertFalse((self.b.team.plan_of('other', '改版') or {}).get('dropped'))
-
-    def test_same_reply_register_and_drop_is_refused(self):
-        rest, errs = self.b.pm_notes('proj', 'k', '[方案] 改版\n版本: 1.0\n任务:\n- 甲 | a |\n[/方案]\n[撤方案] 改版\n理由：x')
-        self.assertTrue(any('同一条' in e for e in errs), errs)
-        self.drop(rest); self.assertFalse(self.gone()); self.assertTrue(self.b.team.plan_of('proj', '改版'))
-
     def test_dropped_plan_frees_version_and_reregisters_as_new(self):
         """跟版本闸门叠加：撤掉的不挡新方案、不占版本号和临时名额；同名重登按新方案查，不带回没派的旧任务和撤之前失败的。"""
-        reg = lambda name, body: self.b.pm_notes('proj', 'k', f'[方案] {name}\n{body}\n[/方案]')[1]
+        reg = lambda name, body: [o['err'] for o in self.e.as_lead(f'[方案] {name}\n{body}\n[/方案]')[1] if 'err' in o]   # 主负责人在自己任务里登记，没办成的当场回错
         items = lambda: self.b.team.plan_of('proj', '甲版')['items']
         self.assertEqual(reg('甲版', '版本: 1.0\n任务:\n- 甲 | a |\n- 乙 | b |'), [])
         self.b.team._change(lambda st: st['plans']['proj']['甲版'].__setitem__('lead', '甲'))   # 3.19.2 起挡新版本的只有一个负责人的版本，老方案开着不挡
@@ -194,8 +184,8 @@ class CancelFailedTest(Base):
     def test_done_says_why(self):
         d = self.task(status='done'); n = self.t.ref(d)
         out = self.command(f'/task cancel {n}'); self.assertIn('已经完成', out); self.assertIn('没达成', out)
-        self.drop(f'[取消任务] {n} 不要了'); self.assertEqual(self.st(d), 'done')
-        self.assertIn('没达成', self.t.events(self.seed['id'])[-1]['text'])
+        out = self.drop(f'[取消任务] {n} 不要了'); self.assertEqual(self.st(d), 'done')
+        self.assertIn('没达成', out)
         self.assertIn('停了', self.command(f'/task cancel {self.t.ref(self.task())}'))
 
     def test_colleague_cancels_only_own_failed(self):
@@ -233,12 +223,15 @@ class CancelFailedTest(Base):
         self.drop(f'[取消任务] {self.t.ref(f)} 不要了'); self.b.task_tick(); self.b.task_tick(); self.e.drain()
         self.assertEqual((self.t.load(f['id'])['posted'], self.e.streams), (2, []))
 
-    def test_cancel_inside_its_own_failure_report(self):
+    def test_failure_report_goes_to_lead_not_controller(self):
+        """失败的回报按项目主负责人算（任务没挂成员时），它的上级是主人，话原样直达主人；不起主控、也不替它往主控投一条“失败”。取消失败任务的是主控或上级成员，见 test_mark_and_command。"""
         f = self.task(); self.t.event(f['id'], 'failed', '没成')
-        self.e.respond = lambda p, env, cmd: f'[取消任务] {self.t.ref(f)} 不要了' if env.get('FCB_LAYER') == 'pm' else '[不回]'
         self.b.task_tick(); self.e.drain()
-        self.assertEqual(self.st(f), 'cancelled')
-        self.assertEqual([r for r in self.t.dl.load(self.t) if r['to']['to'] == '主控'], [])   # 不再替它投一条“失败”
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        recs = self.t.dl.load(self.t)
+        self.assertTrue([r for r in recs if r.get('direct') and r['from'].get('member') == lead and '没成' in r['text']], recs)
+        self.assertEqual([r for r in recs if r['to']['to'] == '主控'], [])
+        self.assertEqual(self.e.streams, [], '主控没被叫起来')
 
     def test_schedule_run_still_counted(self):
         got = []; self.b.sch.after_run = lambda tk, t, text='': got.append(t['id'])

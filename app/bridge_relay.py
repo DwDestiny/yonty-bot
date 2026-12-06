@@ -322,6 +322,7 @@ def member_say(t, e, idx):
     name = t.get("member") or (M.lead_of(tk, t.get("project") or "", t.get("repo") or "") or {}).get("name")
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
+    if not t.get("member"): t = dict(t, member=name)   # 没挂成员的任务（升级前在途的）按项目主负责人算：话署它的名往上交
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
