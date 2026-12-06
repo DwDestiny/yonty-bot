@@ -98,6 +98,7 @@ TEXT = {
     "agents.efforts": {"zh": "思考档：{efforts}", "en": "thinking levels: {efforts}"},
     "agents.set_command": {"zh": "定模型：/agents default {name} <模型>", "en": "choose a model: /agents default {name} <model>"},
     "agents.paid": {"zh": "付费", "en": "paid"},
+    "agents.price_unknown": {"zh": "价格未知", "en": "price unknown"},
     "agents.available": {"zh": "可用", "en": "available"},
     "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
     "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
@@ -152,11 +153,15 @@ def _which_secure(prog):
     return ""
 
 
-def _cli(argv, timeout=None, cap=200000):
-    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾)。
-    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；超过 timeout 秒算用不了，说明里写清是超时。"""
+CLI_CAP = 4 * 1024 * 1024   # 模型清单的读取上限：真 devin 八百多行会超过 200KB
+
+
+def _cli_meta(argv, timeout=None, cap=None):
+    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断)。
+    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
     import tempfile
     timeout = timeout if timeout is not None else (globals().get("PROBE_TIMEOUT") or 30)   # 读的时候现取，测试能换小
+    cap = CLI_CAP if cap is None else cap
     try:
         with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
             try:
@@ -167,15 +172,26 @@ def _cli(argv, timeout=None, cap=200000):
                     try: os.killpg(p.pid, 9)   # 进程组整个杀掉：子进程又拉起的孙子也不能活
                     except (ProcessLookupError, PermissionError, OSError): pass
                     p.wait()
-                    return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else "")))
+                    return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
             except subprocess.SubprocessError:
-                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else "")))
+                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
             outf.seek(0); errf.seek(0)
-            out = outf.read(cap + 1).decode("utf-8", errors="replace")[:cap]
+            raw = outf.read(cap + 1)
+            truncated = len(raw) > cap
+            out = raw[:cap].decode("utf-8", errors="replace")
+            if truncated:
+                cut = out.rfind("\n")
+                out = out[:cut + 1] if cut >= 0 else ""   # 最后半条不是完整行：整条不解析，并在探测结果里标 truncated
             err = errf.read(64000).decode("utf-8", errors="replace")
-        return rc, out, _tail((out or "") + (err or ""))
+        return rc, out, _tail((out or "") + (err or "")), truncated
     except OSError as e:
-        return 1, "", f"{type(e).__name__}: {e}"
+        return 1, "", f"{type(e).__name__}: {e}", False
+
+
+def _cli(argv, timeout=None, cap=None):
+    """兼容旧的调用和测试：只要前三项。探测清单用 _cli_meta，好把 truncated 写进结果。"""
+    rc, out, tail, _truncated = _cli_meta(argv, timeout, cap)
+    return rc, out, tail
 
 
 def _parse_tab_models(out):
@@ -192,6 +208,8 @@ def _parse_tab_models(out):
 def _parse_devin_models(out):
     rows, dropped = [], 0
     for line in (out or "").splitlines():
+        if "[" in line and ("]" not in line or line.rfind("[") > line.rfind("]")):
+            dropped += 1; continue   # 截断或坏行把方括号切成半条：整行不可信
         m = re.match(r"^\s{2}(\S+)\s{2,}(.+?)\s*(?:\[([^\]]+)\])?\s*$", line)
         if not m or m.group(1).endswith(":"):
             continue
@@ -202,8 +220,53 @@ def _parse_devin_models(out):
     return rows, dropped
 
 
+def price_free(row):
+    """真的免费：标了 Free 且同一行没有 $。既有 $ 又有 “Sidekick: Free” 的算付费。"""
+    return bool((row or {}).get("free") and not (row or {}).get("paid"))
+
+
 def _sorted_models(rows):
-    return sorted(enumerate(rows or []), key=lambda x: (not x[1].get("free"), x[0]))
+    return sorted(enumerate(rows or []), key=lambda x: (not price_free(x[1]), x[0]))
+
+
+def _cost_state(cost):
+    """Pi 配置里的 cost 全 0 才算免费；有正数算付费；没写 cost 价格未知。"""
+    if not isinstance(cost, dict) or not cost: return False, False
+    vals = [cost.get(k) or 0 for k in ("input", "output", "cacheRead", "cacheWrite")]
+    if any(isinstance(x, (int, float)) and x > 0 for x in vals): return False, True
+    return True, False
+
+
+def _config_model_rows(name, conf):
+    """不支持自动发现的这家，合法模型就是实例配置里写得出来的那些：model/models；Pi 还认 providers 里列出的 provider/id。"""
+    conf = conf if isinstance(conf, dict) else {}
+    rows, seen = [], set()
+    def add(mid, label="", free=False, paid=False):
+        mid = str(mid or "").strip()
+        if not valid_model_id(mid) or mid in seen: return
+        seen.add(mid); rows.append({"id": mid, "name": safe_display(label or mid), "free": bool(free), "paid": bool(paid), "detail": "config"})
+    add(conf.get("model"))
+    for x in conf.get("models") or []:
+        if isinstance(x, str): add(x)
+        elif isinstance(x, dict):
+            free, paid = _cost_state(x.get("cost"))
+            add(x.get("id"), x.get("name") or x.get("label") or "", free, paid)
+    for provider, pdata in (conf.get("providers") or {}).items():
+        if not isinstance(pdata, dict): continue
+        for x in pdata.get("models") or []:
+            mid, label, cost = "", "", {}
+            if isinstance(x, str): mid = x
+            elif isinstance(x, dict): mid, label, cost = x.get("id") or "", x.get("name") or x.get("label") or "", x.get("cost")
+            free, paid = _cost_state(cost)
+            add(f"{provider}/{mid}" if mid else "", label, free, paid)
+    return rows
+
+
+def legal_model_rows(info):
+    """收口用的合法模型行：能自动发现的用当前清单；不能自动发现的用实例配置里列出的模型。"""
+    if getattr(info.get("cls"), "discover", False): return list(info.get("models") or [])
+    raw = info.get("raw") if isinstance(info.get("raw"), dict) else info.get("conf")
+    return _config_model_rows(info.get("name") or "", raw or {})
 
 
 class Claude:
@@ -549,10 +612,10 @@ class Agy:
 
     def probe_models(self):
         """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
-        rc, out, tail = _cli([self.bin(), "models"])
+        rc, out, tail, truncated = _cli_meta([self.bin(), "models"])
         if rc: return {"ok": False, "login": None, "models": [], "efforts": list(AGY_TIERS), "error": tail}
         rows, dropped = _parse_tab_models(out)
-        return {"ok": True, "login": None, "models": rows, "dropped": dropped, "efforts": list(AGY_TIERS), "error": ""}
+        return {"ok": True, "login": None, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(AGY_TIERS), "error": ""}
 
     def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-hooks.log")
 
@@ -1437,10 +1500,10 @@ class Devin:
         rc, out, tail = _cli([self.bin(), "auth", "status"])
         if rc or not out.startswith("Logged in"):
             return {"ok": False, "login": False, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": "" if rc else tail}
-        rc, out, tail = _cli([self.bin(), "models", "list"])
+        rc, out, tail, truncated = _cli_meta([self.bin(), "models", "list"])
         if rc: return {"ok": False, "login": True, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": tail}
         rows, dropped = _parse_devin_models(out)
-        return {"ok": True, "login": True, "models": rows, "dropped": dropped, "efforts": list(DEVIN_THOUGHTS), "error": ""}
+        return {"ok": True, "login": True, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(DEVIN_THOUGHTS), "error": ""}
 
     def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
 
@@ -1831,14 +1894,17 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
 
 
-def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False):
+def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False):
     """这一轮最终用哪个模型的唯一收口。返回 {ok,model,effort,info,why,ignored}：
     - 没写 stored：用这家的合法模型（配置，或复核后仍在清单里的主人默认）。
     - stored 等于合法模型：接受（智能体命令复述当前值不算改模型）。
-    - owner_override 为真且 stored 仍在当前清单：接受（主人给这个成员单独指定过）。
+    - 不支持自动发现的：stored 必须是实例配置里列得出的模型，否则回落配置模型。
+    - 支持自动发现的：清单标明免费的 stored 可接受；付费或价格未知的只有 owner_override 为真（主人亲手定过）才接受。
     - 其余 stored 不采用，回落合法模型，ignored 记下原值；这家本身不可用时 ok=False。"""
     info = profile(src, name, probe=False)
-    if name == "claude" or not getattr(info.get("cls"), "discover", False):
+    if ignore_pause and info.get("status") == "paused":   # 更新自检是在“正在更新”的暂停期内跑：只借收口拿模型，不影响开工路径的暂停拦截
+        info = dict(info, usable=True, status="ok", why="", paused="")
+    if name == "claude":
         return {"ok": bool(info.get("usable", True)), "model": stored or info.get("model") or "", "effort": stored_effort or info.get("effort") or "", "info": info, "why": info.get("why", ""), "ignored": ""}
     if not info.get("usable"):
         return {"ok": False, "model": "", "effort": "", "info": info, "why": refusal(info), "ignored": ""}
@@ -1846,23 +1912,28 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
     req = str(stored or "").strip()
     if not req or req == base:
         return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": ""}
-    ids = {m["id"] for m in info.get("models") or []}
-    if owner_override and valid_model_id(req) and req in ids:
+    rows = {m["id"]: m for m in legal_model_rows(info)}
+    row = rows.get(req) if valid_model_id(req) else None
+    if row and (not getattr(info.get("cls"), "discover", False) or price_free(row) or owner_override):
         return {"ok": True, "model": req, "effort": effort, "info": info, "why": "", "ignored": ""}
     return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
 
 
 def check_member_model(src, name, model, owner_direct=False):
-    """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。"""
+    """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。
+    主控在主人私聊里代办（owner_direct）只放行默认模型或清单标明免费的；付费和价格未知都只有主人亲手斜杠命令能定。"""
     info = profile(src, name, probe=False)
     if not info.get("usable"): return False, refusal(info), False
     want = str(model or "").strip()
     if not want: return True, "", False
     if want == info.get("model"): return True, "", False
-    ids = {m["id"] for m in info.get("models") or []}
-    if owner_direct and valid_model_id(want) and want in ids: return True, "", True
+    rows = {m["id"]: m for m in legal_model_rows(info)}
+    row = rows.get(want) if valid_model_id(want) else None
+    if owner_direct and row:
+        if price_free(row): return True, "", False
+        return False, f"付费模型请你本人发 /agents default {name} {want}，或 /model <成员名> {want}。", False
     why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
-    if owner_direct: why = f"{want} 不在 {info['label']} 的当前清单里；" + why
+    if owner_direct: why = f"{want} 不在 {info['label']} 的当前合法模型里；" + why
     return False, why + "要换默认模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
 
 
@@ -1906,6 +1977,7 @@ def model_rows_text(rows, limit=0):
     for m in show:
         line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
         if m.get("paid"): line += f"（{tr('agents.paid')}）"
+        elif not m.get("free"): line += f"（{tr('agents.price_unknown')}）"
         out.append(line)
     return out, total, len(show)
 
@@ -1939,6 +2011,7 @@ def models_text(src, name="", refresh=False):
         if info.get("program"): out.append("  程序：" + info["program"])
         if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
         elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
+        if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
         if info.get("catalog", {}).get("dropped"): out.append(f"  外部程序输出的 {info['catalog']['dropped']} 行模型标识不合规，已丢弃。")
         if rows:
             limit = 0 if name else 12

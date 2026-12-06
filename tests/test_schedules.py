@@ -57,6 +57,46 @@ class Lifecycle(unittest.TestCase):
         ok, msg = self.s.create(self.tk, fields(self.e.repo, **kw), owner_dm(self.e), made)
         return ok, msg, (made[-1] if made else None)
 
+    def member_schedule(self):
+        """建一个挂在 agy 成员身上的定时任务；返回 (成员名, 定时任务)。"""
+        A.vendor_fakes(self.e, ('agy',))
+        ctx = {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王'}}
+        ok, msg = self.e.t.members.command(self.tk, 'member', dict(do='add', name='定时员', repo=str(self.e.repo), agent='agy', intro='测', objective='测'), ctx)
+        self.assertTrue(ok, msg)
+        ok, msg, sc = self.make(名字='成员定时')
+        self.assertTrue(ok, msg)
+        sc['member'] = '定时员'; self.s.save(sc)
+        return '定时员', sc
+
+    def due_alerts(self, ref):
+        sc = self.s.by_ref(ref); sc['next'] = time.time() - 1; self.s.save(sc)
+        return self.s.tick(self.tk, now=time.time() + 5)
+
+    def test_member_agent_disabled_reports_real_reason_once(self):
+        """定时入口：成员用的 agy 被主人关掉，回执写真实原因，不再误报“项目没有主负责人”；同一原因不刷屏。"""
+        _name, sc = self.member_schedule()
+        self.e.t.T['agents'] = {'agy': False}
+        alerts = self.due_alerts(sc['ref'])
+        self.assertTrue(alerts, '到点开不了工要提醒主人')
+        self.assertIn('主人关掉', alerts[0], alerts)
+        self.assertNotIn('没有主负责人', alerts[0], alerts)
+        self.assertEqual(self.due_alerts(sc['ref']), [], '同一原因不刷屏')
+
+    def test_member_agent_stale_model_reports_real_reason_once(self):
+        """定时入口：主人定的模型已经不在当前清单（模型失效），回执写这个原因和 /agents default，不误报缺主负责人。"""
+        _name, sc = self.member_schedule()
+        p = self.e.inst / 'state' / 'agents-models.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['defaults']['agy'] = {'model': 'gone-model', 'effort': '', 'ts': time.time()}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        alerts = self.due_alerts(sc['ref'])
+        self.assertTrue(alerts, '到点开不了工要提醒主人')
+        self.assertIn('gone-model', alerts[0], alerts); self.assertIn('不在当前清单', alerts[0], alerts)
+        self.assertIn('/agents default', alerts[0], alerts)
+        self.assertNotIn('没有主负责人', alerts[0], alerts)
+        self.assertEqual(self.due_alerts(sc['ref']), [], '同一原因不刷屏')
+
     def test_same_name_refused_replace_keeps_ref(self):
         """同一个项目里同名的不另建，回执指 --replace；替换后编号、跑过的次数不变，内容换新，失败计数清零。"""
         ok, _, sc = self.make()

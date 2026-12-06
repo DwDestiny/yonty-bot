@@ -305,7 +305,7 @@ def usage_text():
     return "\n".join(["各家额度："] + out)
 
 
-def model_command(args):
+def model_command(args, private=True):
     """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
         line = lambda n: f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
@@ -322,6 +322,12 @@ def model_command(args):
                              f"思考档：{'、'.join(tasks.EFFORTS)}",
                              f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
     who, rest = args[0], args[1:]
+    mem = tasks.members.get(tasks._me(), who)
+    if mem and mem.get("status") == "active" and who not in tasks.RUNTIME_LAYERS:
+        if not private: return "给成员定模型只能在主人私聊里发。"
+        if len(rest) not in (2, 3): return f"写法：{br.BT}/model <成员名> <智能体> <模型> [思考档]{br.BT}"
+        ok, msg = tasks.members.set_model_owner(tasks._me(), who, rest[0], rest[1], rest[2] if len(rest) > 2 else "")
+        return msg
     kv, err = tasks.parse_tier(rest)
     if err: return err
     if who in tasks.RUNTIME_LAYERS:
@@ -370,7 +376,7 @@ def service_command(ev):
         return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（角色/名字.md、项目/短名.md），也可以直接让我改。"
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
-        return br.model_command(text[len("/model"):].split())
+        return br.model_command(text[len("/model"):].split(), private)
     if text == "/usage":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         return br.usage_text()

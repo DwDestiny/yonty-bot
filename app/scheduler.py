@@ -369,13 +369,17 @@ def _run(tk, sc, now, alerts, rd=None):
         if sc["skips"] == 3: alerts.append(f"定时任务 {sc['ref']} 连着 3 次因为上一次没跑完被跳过，看看 {tk.ref(last)} 是不是卡住了。")
         return False
     t = fire(tk, sc, material(rd))
-    if t is False:   # 没有主负责人：不开工，第一次提醒主人，之后只记事件
+    if t is False or isinstance(t, getattr(tk.members, "FireRefusal", ())):   # 开不了工：按真实原因报；同一个原因只提醒一次
+        why = getattr(t, "why", "") or f"项目 {sc.get('project')} 还没有主负责人，不开工：先指定负责人（tasks.py project --do set）"
         sc["skips"] = sc.get("skips", 0) + 1
-        tk.decide("跳过", schedule=sc["ref"], why="项目没有主负责人，不开工")
-        if sc["skips"] == 1: alerts.append(f"定时任务 {sc['ref']} 到点了，但项目 {sc.get('project')} 还没有主负责人，没开工：先指定负责人（tasks.py project --do set）。")
+        tk.decide("跳过", schedule=sc["ref"], why=why[:300])
+        if sc.get("block_why") != why:
+            sc["block_why"] = why
+            alerts.append(f"定时任务 {sc['ref']} 到点了，但不能开工：{why}")
         return False
     if t is None:   # 老“协调”成员身上的触发器：投给项目主负责人的会话，没有任务
-        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目主负责人"); return True
+        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); sc.pop("block_why", None); tk.decide("定时运行", schedule=sc["ref"], why="投给项目主负责人"); return True
+    sc.pop("block_why", None)
     sc.update(last_task=t["id"], skips=0, runs=sc.get("runs", 0) + 1, last_run=now)
     tk.decide("定时运行", schedule=sc["ref"], task=tk.ref(t), why="探针过线" if rd else "到点")
     return True

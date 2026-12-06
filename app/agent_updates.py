@@ -178,8 +178,9 @@ def paused_why(name, d=None):
 
 
 # ---------- 探针 ----------
-def probe(name, conf):
-    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。"""
+def probe(name, conf, agents_conf=None):
+    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。
+    护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
     a, p = argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
     if not a: return False, "找不到程序", True
     if p.get("help"):
@@ -191,8 +192,12 @@ def probe(name, conf):
         ok, why = acp_probe(a, p["acp"])
         return ok, why, not ok
     if p.get("guard"):
-        if not (conf or {}).get("model"): return False, "没做护栏自检：配置里没有 model，测不了", False
-        return guard_probe(a, p["guard"], conf["model"])
+        src = agents_conf if isinstance(agents_conf, dict) else ({name: conf} if isinstance(conf, dict) else {})
+        r = agents_mod().resolve_launch_model(src, name, ignore_pause=True)
+        if not r.get("ok"): return False, "没做护栏自检：" + (r.get("why") or "这家现在用不了") + "（配置里没有 model 时，先由主人 /agents default 定）", False
+        model = r.get("model") or ""
+        if not model: return False, "没做护栏自检：收口后没有模型，测不了", False
+        return guard_probe(a, p["guard"], model)
     return True, "", False
 
 
@@ -427,7 +432,7 @@ def update(name, agents_conf, running, meta, decide=None):
         now = updates.current("claude") if name == "claude" and updates else installed(name, conf)
         steps.append({"step": "版本号", "ok": bool(now) and now != old and (not new or not newer(new, now)),
                       "detail": f"{old} → {now or '读不到'}" + (f"，官方最新 {new}" if new and now != new else "")})
-        pok, why, ppause = probe(name, conf) if now else (False, "更新后读不到版本号", True)
+        pok, why, ppause = probe(name, conf, agents_conf) if now else (False, "更新后读不到版本号", True)
         steps.append({"step": "探针", "ok": pok, "detail": why, "pause": ppause})
     except Exception as e:
         log.exception("agent update %s failed", name); steps.append({"step": "更新", "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
@@ -465,7 +470,7 @@ def update(name, agents_conf, running, meta, decide=None):
 def resume(name, agents_conf):
     """重新跑一遍探针，过了就解除暂停。"""
     if name not in configured(agents_conf): return False, f"没有这个 Agent：{name}"
-    ok, why, _pause = probe(name, (agents_conf or {}).get(name))
+    ok, why, _pause = probe(name, (agents_conf or {}).get(name), agents_conf)
     if ok: note(name, paused=None, updating=None); return True, f"{label(name)} 探针过了，恢复派活。"
     return False, f"{label(name)} 探针还是没过：{why}。继续暂停。"
 

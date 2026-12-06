@@ -94,10 +94,10 @@ class MemberTest(Base):
 
 class LineTest(Base):
     def test_dispatch_line_goes_to_member_and_unknown_line_rejected(self):
-        self.add('Max', agent='agy', model='gemini-4-neon-high', effort='medium', line='X运营')
+        self.add('Max', agent='devin', model='swe-2-1-max', effort='medium', line='X运营')
         f, err = self.M.dispatch_fields(self.me, {'line': 'X运营'}, self.repo)
         self.assertEqual(err, '')
-        self.assertEqual((f['thing'], f['member'], f['agent'], f['agent_model'], f['effort']), ('X运营', 'Max', 'agy', 'gemini-4-neon-high', 'medium'))
+        self.assertEqual((f['thing'], f['member'], f['agent'], f['agent_model'], f['effort']), ('X运营', 'Max', 'devin', 'swe-2-1-max', 'medium'))
         f, err = self.M.dispatch_fields(self.me, {'line': '没这条'}, self.repo)
         self.assertIsNone(f); self.assertIn('没有“没这条”这条线', err); self.assertIn('X运营', err)
         f, err = self.M.dispatch_fields(self.me, {'thing': 'X运营'}, self.repo)   # 老写法的名字正好是线：照交
@@ -336,7 +336,8 @@ class TriggerTest(Base):
         alerts = []
         self.assertIs(self.t._mod('scheduler')._run(self.t, sc, time.time(), alerts), False)
         self.assertTrue(alerts and '主负责人' in alerts[0], alerts)
-        self.assertIs(self.M.fire(self.me, self.M.get(self.me, 'Max'), 't', 'b'), False, '成员的触发器直接调也一样')
+        r = self.M.fire(self.me, self.M.get(self.me, 'Max'), 't', 'b')
+        self.assertFalse(r, '成员的触发器直接调也一样'); self.assertIn('主负责人', getattr(r, 'why', ''))
         for i in (1, 2):
             self.b.watch_fire(w, 'gh', {'delivery': f'd-nl{i}'}, b'{"text": "hi @me"}')
         self.assertEqual(len([x for x in self.t.all_tasks() if x.get('member') == 'Max']), n, '没开工')

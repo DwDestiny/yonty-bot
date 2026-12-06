@@ -1311,7 +1311,7 @@ if n == 'agy' and a == ['models']:
 if n == 'devin' and a[:2] == ['auth', 'status']: sys.stdout.write(rd('devin.auth') or 'Not logged in\n'); sys.exit(0)
 if n == 'devin' and a[:2] == ['models', 'list']:
     if os.path.exists(os.path.join(D, 'huge')):
-        for i in range(4000): print('  paid-%04d                          Paid %d  [100K context, $5 / 1M Input]' % (i, i))
+        for i in range(900): print('  paid-%04d                          Paid %04d  [100K context, $5 / 1M Input]' % (i, i))
         sys.exit(0)
     sys.stdout.write(rd('devin.models') or ''); sys.exit(0)
 sys.exit(0)
@@ -1530,11 +1530,53 @@ class ModelGovernanceTest(GovernanceHarness):
         self.assertIn('模型由主人定', out, out)
         self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
         ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-low'), self.owner_ctx())
+        self.assertFalse(ok, 'agy 清单没有 Free/$ 标价，价格未知按付费对待：主控代办不能定')
+        self.assertIn('付费模型请你本人发 /agents default agy gemini-4-neon-low，或 /model <成员名> gemini-4-neon-low', msg)
+        self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
+
+    def test_owner_proxy_may_pick_free_but_not_paid_owner_slash_can_pick_paid(self):
+        """主控在主人私聊里代办：免费模型可以；付费和价格未知一律拒绝并指路。主人亲手 /model 成员名 才能定付费。"""
+        self.cmd('/agents default devin swe-2-1-max')
+        name = self.make_claude_member()
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='devin', model='swe-2-high'), self.owner_ctx())
         self.assertTrue(ok, msg)
-        self.assertEqual((self.member_row(name).get('model'), self.member_row(name).get('model_owner')), ('gemini-4-neon-low', True))
-        r = self.t.agents.resolve_launch_model(self.t._me(), 'agy', 'gemini-4-neon-low', '', True)
-        self.assertTrue(r['ok'], r)
-        self.assertEqual(r['model'], 'gemini-4-neon-low')
+        self.assertEqual((self.member_row(name).get('model'), bool(self.member_row(name).get('model_owner'))), ('swe-2-high', False))
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'devin', 'swe-2-high', '', False)
+        self.assertEqual((r['ok'], r['model']), (True, 'swe-2-high'), r)
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='devin', model='swe-2-1-max-lightning'), self.owner_ctx())
+        self.assertFalse(ok)
+        self.assertIn('付费模型请你本人发 /agents default devin swe-2-1-max-lightning，或 /model <成员名> swe-2-1-max-lightning', msg)
+        self.assertEqual(self.member_row(name).get('model'), 'swe-2-high')
+        out = self.cmd(f'/model {name} devin swe-2-1-max-lightning high', chat_type='group')
+        self.assertIn('私聊', out); self.assertNotEqual(self.member_row(name).get('model'), 'swe-2-1-max-lightning')
+        out = self.cmd(f'/model {name} devin swe-2-1-max-lightning high')
+        self.assertIn('定下了', out, out)
+        self.assertEqual((self.member_row(name).get('agent'), self.member_row(name).get('model'), self.member_row(name).get('effort'), self.member_row(name).get('model_owner')),
+                         ('devin', 'swe-2-1-max-lightning', 'high', True))
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'devin', 'swe-2-1-max-lightning', 'high', bool(self.member_row(name).get('model_owner')))
+        self.assertEqual((r['ok'], r['model']), (True, 'swe-2-1-max-lightning'), r)
+        out = self.cmd(f'/model {name} devin not-in-list')
+        self.assertIn('不在 Devin 的当前合法模型里', out)
+
+    def test_non_discover_agents_use_configured_models_and_reject_stored_strays(self):
+        """zcode/pi 也走同一道收口：合法模型是实例配置里写得出来的；档案里的 evil-paid-9 不采用，回落配置模型，/status 提醒一次。"""
+        self.set_agents({'zcode': {'cmd': ['/bin/echo'], 'model': 'glm-good', 'models': ['glm-good', 'glm-alt']},
+                         'pi': {'bin': '/bin/echo', 'model': 'cheap/model-id',
+                                'providers': {'cheap': {'models': [{'id': 'model-id', 'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0}},
+                                                                    {'id': 'other', 'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0}}]}}}})
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'zcode', 'evil-paid-9', '', False)
+        self.assertEqual((r['ok'], r['model'], r['ignored']), (True, 'glm-good', 'evil-paid-9'), r)
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'zcode', 'glm-alt', '', False)
+        self.assertEqual((r['ok'], r['model'], r['ignored']), (True, 'glm-alt', ''), r)
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'pi', 'cheap/other', '', False)
+        self.assertEqual((r['ok'], r['model'], r['ignored']), (True, 'cheap/other', ''), r)
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'pi', 'evil-paid-9', '', False)
+        self.assertEqual((r['ok'], r['model'], r['ignored']), (True, 'cheap/model-id', 'evil-paid-9'), r)
+        name = self.make_claude_member()
+        self.write_member_row(name, agent='zcode', model='evil-paid-9', model_owner=False)
+        first = self.cmd('/status')
+        self.assertIn('evil-paid-9', first, first); self.assertIn('开工不会采用', first, first)
+        self.assertNotIn('evil-paid-9', self.cmd('/status'))
 
     def test_disappeared_or_forged_default_is_not_used(self):
         """每次开工复核主人定的模型还在当前清单；清单里消失、或 state 里伪造的 default 都让这家回到没选模型。"""
@@ -1702,12 +1744,40 @@ class ProbeRobustTest(DiscoverBase):
         self.assertIn('没回话', info['why'], info['why'])
 
     def test_huge_output_does_not_crash(self):
-        """输出超大（几千行）：不崩，清单有上限地解析，回话里行数有限。"""
+        """900 行大清单：不崩，完整解析；回话里行数有限。"""
         (self.dir / 'huge').write_text('x')
         info = self.profile('devin')
-        self.assertTrue(info['models'], '大输出也该解析出模型')
+        self.assertEqual(len(info['models']), 900, '900 行完整输出不该被 4MB 上限截掉')
         text = self.t.agents.models_text(self.t.T['agents'], 'devin')
         self.assertLess(len(text), 20000, '回给 IM 的清单不能跟着爆')
+
+    def test_truncated_output_drops_the_last_half_line_and_marks_truncated(self):
+        """超过读取上限：最后半行整条不解析，结果里标 truncated。"""
+        (self.dir / 'huge').write_text('x')
+        old = self.t.agents.CLI_CAP; self.t.agents.CLI_CAP = 5037   # 64 条整行 + 半条第 65 行（切面在方括号前，半行本身形状仍像一条模型行）
+        self.addCleanup(lambda: setattr(self.t.agents, 'CLI_CAP', old))
+        info = self.profile('devin')
+        self.assertTrue(info['catalog'].get('truncated'), info['catalog'])
+        self.assertEqual(len(info['models']), 64, [m['id'] for m in info['models'][-3:]])
+        self.assertTrue(all(m['id'].startswith('paid-') and len(m['id']) == 9 for m in info['models']))
+        self.assertIn('truncated', self.t.agents.models_text(self.t.T['agents'], 'devin'))
+
+    def test_unclosed_bracket_unknown_price_and_sidekick_mixed_price(self):
+        """方括号没闭合的整行丢弃计入 dropped；无 Free 也无 $ 标价格未知；同行 $ + Sidekick: Free 算付费。"""
+        rows, dropped = self.t.agents._parse_devin_models(
+            '  broken-1                             Broken  [100K context\n'
+            '  unknown-1                            Unknown  [100K context]\n'
+            '  mixed-1                              Mixed  [100K context, $5 / 1M Input · Sidekick: Free]\n')
+        self.assertEqual(dropped, 1)
+        by = {m['id']: m for m in rows}
+        self.assertNotIn('broken-1', by)
+        self.assertEqual((by['unknown-1']['free'], by['unknown-1']['paid']), (False, False))
+        self.assertEqual((by['mixed-1']['free'], by['mixed-1']['paid']), (True, True))
+        self.assertFalse(self.t.agents.price_free(by['mixed-1']))
+        text = '\n'.join(self.t.agents.model_rows_text(rows)[0])
+        self.assertIn('unknown-1', text); self.assertIn('价格未知', text)
+        mixed = next(l for l in text.splitlines() if 'mixed-1' in l)
+        self.assertIn('付费', mixed); self.assertNotIn('价格未知', mixed)
 
     def test_control_chars_and_long_lines_are_cleaned(self):
         """输出里有控制字符和超长行：回给 IM 前去控制字符、截断长行。"""
