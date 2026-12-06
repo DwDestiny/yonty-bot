@@ -1,9 +1,9 @@
-"""把全量测试按清单分到两台 CI 机器上跑。
+"""把全量测试按清单分到 CI 机器上跑。
 
-Input: tests/test_*.py、scripts/ci/sandbox-tests.txt（要起沙箱的测试编号）。
-Output: `check` 核对分法；`run main|sandbox` 先核对，再按文件跑这一边的，打印耗时、跳过的和条数。
+Input: tests/test_*.py、scripts/ci/sandbox-tests.txt（要起沙箱的测试编号）、scripts/ci/hosted-tests.txt（不依赖专用机的测试编号）。
+Output: `check` 核对分法；`run main|hosted|sandbox` 先核对，再按文件跑这一份的，打印耗时、跳过的和条数。
     核对不过、有测试没过、有测试被跳过、跑到的编号和该跑的对不上，退出码都是 1。
-Pos: .github/workflows/ci.yml 的两个作业都用它。清单里没有的测试归 main。
+Pos: .github/workflows/ci.yml 的三个测试作业都用它。清单里没有的测试归 main（专用机）。
 """
 import hashlib
 import json
@@ -16,7 +16,12 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LIST = os.path.join(ROOT, "scripts", "ci", "sandbox-tests.txt")
+LISTS = {
+    "hosted": os.path.join(ROOT, "scripts", "ci", "hosted-tests.txt"),
+    "sandbox": os.path.join(ROOT, "scripts", "ci", "sandbox-tests.txt"),
+}
+SIDES = ("main", "hosted", "sandbox")
+LABEL = {"main": "专用机", "hosted": "GitHub 机", "sandbox": "GitHub 沙箱机"}
 FILE_LIMIT = 900   # 单个测试文件的秒数上限
 ENV = dict(os.environ)   # 枚举要导入全部测试文件，它们改的环境变量不带进子进程
 
@@ -36,9 +41,9 @@ def load(pattern="test_*.py"):
     return tests, loader.errors
 
 
-def read_list():
+def read_list(path):
     ids, want = [], None
-    with open(LIST, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             m = re.fullmatch(r"# 条数：(\d+)", line)
@@ -54,20 +59,26 @@ def digest(ids):
 
 
 def split():
-    """返回（{main, sandbox} 各自的编号, 问题）。"""
+    """返回（{main, hosted, sandbox} 各自的编号, 问题）。"""
     tests, errors = load()
     every = [t.id() for t in tests]
-    listed, want = read_list()
+    read = {side: read_list(path) for side, path in LISTS.items()}
+    listed = {side: ids for side, (ids, want) in read.items()}
+    wants = {side: want for side, (ids, want) in read.items()}
     bad = ["测试文件导入失败：" + e.strip().splitlines()[-1] for e in errors]
     bad += ["全量里编号重复：" + i for i in sorted({i for i in every if every.count(i) > 1})]
-    bad += ["清单里编号重复：" + i for i in sorted({i for i in listed if listed.count(i) > 1})]
-    bad += ["清单里的编号不存在：" + i for i in sorted(set(listed) - set(every))]
-    if want != len(listed):
-        bad.append(f"清单头写的条数是 {want}，实际 {len(listed)} 条")
-    part = {"main": sorted(set(every) - set(listed)), "sandbox": sorted(set(listed))}
-    print(f"全量 {len(every)} 条 = 专用机 {len(part['main'])} + GitHub 机 {len(part['sandbox'])}，编号指纹 {digest(every)}")
-    if sorted(part["main"] + part["sandbox"]) != sorted(every):
-        bad.append("两边相加不等于全量")
+    for side, ids in listed.items():
+        bad += [LABEL[side] + "清单里编号重复：" + i for i in sorted({i for i in ids if ids.count(i) > 1})]
+        bad += [LABEL[side] + "清单里的编号不存在：" + i for i in sorted(set(ids) - set(every))]
+        if wants[side] != len(ids):
+            bad.append(f"{LABEL[side]}清单头写的条数是 {wants[side]}，实际 {len(ids)} 条")
+    both = set(listed["hosted"]) & set(listed["sandbox"])
+    bad += ["两份 GitHub 机清单重复：" + i for i in sorted(both)]
+    away = set(listed["hosted"]) | set(listed["sandbox"])
+    part = {"main": sorted(set(every) - away), "hosted": sorted(set(listed["hosted"])), "sandbox": sorted(set(listed["sandbox"]))}
+    print(f"全量 {len(every)} 条 = 专用机 {len(part['main'])} + GitHub 机 {len(part['hosted'])} + GitHub 沙箱机 {len(part['sandbox'])}，编号指纹 {digest(every)}")
+    if sorted(part["main"] + part["hosted"] + part["sandbox"]) != sorted(every):
+        bad.append("三份相加不等于全量")
     return part, bad
 
 
@@ -146,11 +157,11 @@ def main(argv):
         bad = split()[1]
         print("\n".join(bad) or "对得上")
         return 1 if bad else 0
-    if len(argv) == 2 and argv[0] == "run" and argv[1] in ("main", "sandbox"):
+    if len(argv) == 2 and argv[0] == "run" and argv[1] in SIDES:
         return run(argv[1])
     if len(argv) == 4 and argv[0] == "_one":
         return one(*argv[1:])
-    print("用法：split_tests.py check | run main | run sandbox")
+    print("用法：split_tests.py check | run main | run hosted | run sandbox")
     return 2
 
 
