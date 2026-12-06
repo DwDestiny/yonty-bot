@@ -315,13 +315,15 @@ def event_loop(stopping, key, handler, ready, tag):
             for l in p.stderr:
                 br.log.info("[lark-%s] %s", tag, l.rstrip())
                 if "ready" in l.lower(): ready["at"] = time.time()
-        br.threading.Thread(target=err, daemon=True).start()
+        th = br.threading.Thread(target=err, daemon=True); th.start()
         for line in p.stdout:
             ready["at"] = ready["at"] or time.time()
             try: handler(json.loads(line))
             except Exception: br.log.exception("bad %s event: %s", tag, line[:300])
+        rc = p.wait()
+        th.join(5)   # 读完 stderr 再清零：晚到的“ready”不能把已退出的进程又标成就绪
         ready["at"] = 0
-        br.log.warning("%s consumer exited rc=%s", tag, p.wait())
+        br.log.warning("%s consumer exited rc=%s", tag, rc)
         stopping.wait(30)
 
 
