@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.0.0 S5（飞书菜单和卡片）：`app/bridge_menu.py`（`menu_handle` 按 `event_key` 回成员、项目、待办、任务、更多五张卡片；`talk_click` 处理“对话”和“回到主控”按钮）；`app/bridge_perms.py` 的 `event_loop`（一个事件键一个 `lark-cli event consume` 进程，`card_loop`、`menu_loop` 各用自己的就绪标记 `CARD_READY`、`MENU_READY`）、`btn_rows`（所有带按钮的卡片统一排版，`flex_mode: flow`）、`more_card`（原 `help_card`）；`bridge_commands.need_list`、`members_text`、`projects_text`；`bridge_channels.reply` 认合成事件的 `reply_chat`。飞书后台怎么配见 [feishu-menu.md](feishu-menu.md)。
 - 4.2.3（2026-12-05）按 CHANGELOG 4.2.3。`bridge_turns.run_claude` 收尾时 quiet 为真就把回复换成 `[不回]`，丢掉的字记进 `decide`；回执文字在 `bridge_marks.box_quiet`。
 - 4.2.2（2026-12-05）按 CHANGELOG 4.2.2（#127）。`agents.agy_tiered` 认模型名末尾的档位，`Agy._cmd` 只在模型名不带档位时加 `--effort`；`agy_model_ok` 是钩子和 `AgyStream` 共用的模型核对，要的不带档位时接受“它加一个档位”。
 - 4.2.1（2026-12-05）按 CHANGELOG 4.2.1。`hook_reload`：`conf` 标了 `auto_listen`（没写 `config.json` 的 listen）时默认端口绑不上就绑 `127.0.0.1:0`，实际端口写回 `state/webhook-sources.json` 的 `listen`；`card_handle` 给主人的回话按事件号去重。

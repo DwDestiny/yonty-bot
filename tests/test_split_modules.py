@@ -69,7 +69,7 @@ class SplitTest(unittest.TestCase):
                                 self.assertTrue(ok, f'{f}:{co.co_qualname} 直接用了 {x.argval}：原模块的名字（含本文件里的函数）要写 {alias}.{x.argval}，测试替换原模块的名字才管用')
 
     def test_bridge_parts(self):
-        self.check(self.b, 'br', ['bridge_ambient.py', 'bridge_channels.py', 'bridge_commands.py', 'bridge_marks.py', 'bridge_perms.py', 'bridge_relay.py',
+        self.check(self.b, 'br', ['bridge_ambient.py', 'bridge_channels.py', 'bridge_commands.py', 'bridge_marks.py', 'bridge_menu.py', 'bridge_perms.py', 'bridge_relay.py',
                                     'bridge_routing.py', 'bridge_turns.py', 'bridge_watch.py'])
 
     def test_tasks_parts(self):

@@ -20,7 +20,7 @@ class Version(TT.Base):
     def pm(self, *replies):
         """项目经理依次这样回；返回它收到的服务回执。"""
         self.e.streams.clear(); self.layers(['[转交] proj 做'], list(replies)); self.say('开工')
-        return '\n'.join(p for p in self.pm_prompts() if '[服务回执]' in p)
+        return '\n'.join(p for p in self.lead_prompts() if '[服务回执]' in p)
 
     def plan(self, name, items, ver='1.0', more=''):
         return f"[方案] {name}\n" + (f"版本: {ver}\n" if ver else '') + more + "任务:\n" + ''.join(f"- {i} |{f' src/{n} ' if i not in ('收口', '评审') else ' '}| {'、'.join(items[:-1]) if i == '收口' else ''}\n" for n, i in enumerate(items)) + "[/方案]\n"

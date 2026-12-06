@@ -1,4 +1,4 @@
-"""3.0 的组织规矩：主控唯一对话、项目经理按方案派活（这里多是 3.19 以前登记的老方案：拆小并行、收口；一个负责人的版本见 test_one_lead.py）、回执、看板、停工、内部标记不外露、额度写剩余。
+"""3.0 的组织规矩：主控唯一对话、主负责人按方案派活（这里多是 3.19 以前登记的老方案：拆小并行、收口；一个负责人的版本见 test_one_lead.py）、回执、看板、停工、内部标记不外露、额度写剩余。
 
 Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
         self.t.update(self.seed['id'], posted=99)
 
     def wrap_lead(self):
-        """主负责人交的命令办不成，当场回错（5.0 没有“回执进收件箱”这一步）：记下来，pm_prompts 当“服务回执”给断言看。"""
+        """主负责人交的命令办不成，当场回错（5.0 没有“回执进收件箱”这一步）：记下来，lead_prompts 当“服务回执”给断言看。"""
         self.rcpts = []
         real_as_lead = self.e.as_lead
         def as_lead(text, project='proj'):
@@ -68,12 +68,12 @@ class Base(unittest.TestCase):
             t = tk.members.fire(tk, m, '（测试起的一轮）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True}, 'chat': True})
         tk.update(t['id'], status='running', turn=1, launched=time.time())
 
-    def layers(self, ctrl, pm):
-        """ctrl：主控聊天依次要回的话，用完回 [不回]。pm：主负责人（成员）在自己的任务里依次交的话（老写法的标记，由 legacy_marks 翻成命令，
+    def layers(self, ctrl, lead):
+        """ctrl：主控聊天依次要回的话，用完回 [不回]。lead：主负责人（成员）在自己的任务里依次交的话（老写法的标记，由 legacy_marks 翻成命令，
         经 task_cmd 当场办）；一轮话在主控把活交给它、它的任务跑起来之后办。"""
         c = list(ctrl); self.rcpts.clear()   # 回执是这一轮的
-        self.e.lead_script[:] = list(pm)
-        if pm and not ctrl: self.wake_lead()   # 没有主人说话的一轮（服务叫起主负责人）：它的一轮直接跑起来，下一次 drain 办它的话
+        self.e.lead_script[:] = list(lead)
+        if lead and not ctrl: self.wake_lead()   # 没有主人说话的一轮（服务叫起主负责人）：它的一轮直接跑起来，下一次 drain 办它的话
         self.e.respond = lambda prompt, env, cmd: (c.pop(0) if c else '[不回]')
 
     def say(self, text, **kw):
@@ -87,7 +87,7 @@ class Base(unittest.TestCase):
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
-    def pm_prompts(self):
+    def lead_prompts(self):
         """主负责人收件箱里收到的话（5.0：没有项目经理会话，交给负责人的原话和留言都写进它任务的收件箱）。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
         return [x['text'] for t in self.t.all_tasks() if m and t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])] + self.rcpts
@@ -160,7 +160,7 @@ class GateTest(Base):
         self.layers(['LIE-两条线今天就动\n' + block(self.e.repo, '甲', 'src/a'), '转给项目经理了\n[转交] proj 做甲'], ['收到'])
         self.say('开工')
         self.assertEqual(self.new(), []); self.assertNotIn('LIE', self.said()); self.assertIn('转给项目经理了', self.said())
-        self.assertEqual(len([p for p in self.pm_prompts() if '做甲' in p]), 1)
+        self.assertEqual(len([p for p in self.lead_prompts() if '做甲' in p]), 1)
 
     def test_bad_handover_is_not_silent(self):
         self.layers(['LIE-转了\n[转交] nosuch 做', '没转成：没有这个项目'], [])
@@ -174,7 +174,7 @@ class GateTest(Base):
             self.e.streams.clear(); self.layers(['[转交] proj 做'], [body, '没派成'])
             self.say('开工')
             self.assertEqual(self.new(), [], why)
-            self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
+            self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_third_review_needs_owner(self):
         """评审一个方案最多两轮：取消的、失败的不算；第三轮退回，写了主人同意才放行。"""
@@ -183,7 +183,7 @@ class GateTest(Base):
         self.layers(['[转交] proj 做'], [pl + rv('评一') + rv('评二') + rv('评三'), '[不回]'])
         self.say('开工')
         self.assertEqual([t['title'] for t in self.new()], ['评一', '评二'])
-        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.pm_prompts()))
+        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.lead_prompts()))
         self.t.update(self.by('评一')['id'], _force=True, status='failed')
         self.layers(['[转交] proj 做'], [rv('评三')]); self.say('开工')
         self.assertEqual(self.by('评三')['title'], '评三')
@@ -215,13 +215,8 @@ class GateTest(Base):
         return legacy_marks.lines(self.b, PLAN + block(self.e.repo, '甲', 'src/a') + '\n[不回]', True)
 
 class LostDispatchTest(Base):
+    """送不到的留言要告诉主控，不闷在记录里（3.32 起；原 2026-11-24 的事故：留言叫起的一轮写的 [派活] 被悄悄丢掉，“已派”却投给了主控）。"""
     LEGACY = True   # 老方案：几个开发任务并行、收口
-    """2026-11-24：主控命令行留言叫起项目经理，它写的三条 [派活] 被悄悄丢掉，“已派”却投给了主控，流程停了一小时没人知道。"""
-    def send(self, pm, ctrl=()):
-        self.layers(list(ctrl), pm)
-        self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 1}, '项目经理 proj', '留言', '合好了，接着派', extra={'via': 'cli'})
-        for _ in range(3):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
 
     def test_hop_limit_tells_ctrl_not_owner(self):
         """3.32（#109）起：超跳的留言不再转给主人；回执告诉主控没送到，由它在回复里自己跟主人说。5.0：目标换成任务（主控本来就不能往成员写，见 test_direct）。"""
@@ -278,7 +273,7 @@ class LeadChainTest(Base):
                 self.setUp()
                 self.start(None, self.rel(title, extra))
                 self.assertEqual(self.titles(), ['甲'])
-                self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
+                self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_tonight_replay(self):
         """原 test_tonight_replay（2026-11-24 那一晚）：下一阶段登记、接着派、依赖的也派出去，全程主人没说话；5.0 不用绕主控。"""

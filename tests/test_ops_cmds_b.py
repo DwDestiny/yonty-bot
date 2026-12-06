@@ -29,10 +29,10 @@ HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '做')])
 class LeadHarness(OC.Harness):
     """5.0：项目负责人是成员，在自己的任务里交命令（取代 4.x 的项目经理那一轮）。turns 的第二个参数是负责人这一轮依次交的 (话, [(参数, 标准输入)…])：
     主控那一轮交了 handoff 以后，负责人的一轮起来，命令从它的任务进程交（沿父进程认到它的任务，走套接字，同真任务一样）。"""
-    def turns(self, ctrl, pm=()):
+    def turns(self, ctrl, lead=()):
         super().turns(ctrl)
         e = self.e
-        e.lead_script[:] = list(pm)
+        e.lead_script[:] = list(lead)
         def lead_step():
             while e.lead_script and e.lead_task():
                 t = e.lead_task(); text, calls = (tuple(e.lead_script.pop(0)) + ([],))[:2]
@@ -56,7 +56,7 @@ class LeadHarness(OC.Harness):
 
 class Fields(LeadHarness):
     def test_plan_and_dispatch_by_fields(self):
-        """项目经理一轮里登记方案、派负责人，全用命令：版本、文件、验证、角色、画面都按参数。"""
+        """项目负责人在自己的任务里登记方案、派活，全用命令：版本、文件、验证、角色、画面都按参数。"""
         self.e.meminfo(64, 60)
         self.turns([HANDOFF], [('登记了', [plan(), dispatch(self.e.repo, extra=('--craft', '登录页的样子'))])])
         self.say('开工')
@@ -123,7 +123,7 @@ class Fields(LeadHarness):
         lead = self.e.lead_task() or [x for x in self.t.all_tasks() if x.get('chat')][-1]
         self.assertIn('派负责人', self.t.handover_take(lead['id']))   # 交接交给服务收进这件事的档案
 
-    def test_pm_ops_refused_for_controller(self):
+    def test_lead_ops_refused_for_controller(self):
         self.turns([('好', [(['board', '--text', 'x'], '')])])
         self.say('看看')
         r = self.receipts()[-1]; self.assertFalse(r['ok']); self.assertIn('只有项目负责人', r['error'])
@@ -143,10 +143,7 @@ class Fields(LeadHarness):
 
 
 class Turns(LeadHarness):
-    def pm_to_ctrl(self, since):
-        return [r for r in self.t.dl.load(self.t)[since:] if r['from'].get('type') == 'pm' and r['to'].get('to') == '主控']
-
-    def test_pm_send_lands_as_pm(self):
+    def test_lead_send_goes_straight_to_owner(self):
         """项目负责人（成员）在自己的任务里 send --to 主人：直接成一条给主人的投递（原来是项目经理那一轮收尾时按它的身份投给主控）。"""
         self.turns([HANDOFF], [('', [(['send', '--to', '主人', '--kind', '问题'], '要不要先修 A？')])])
         self.say('开工')
@@ -165,7 +162,7 @@ class Turns(LeadHarness):
         self.say('额度还剩多少')
         r = self.receipts()[-1]; self.assertTrue(r['ok'], r); self.assertIn('额度', r['msg'])
 
-    def test_diag_refused_for_pm(self):
+    def test_diag_refused_for_lead(self):
         self.turns([HANDOFF], [('', [(['diag'], '')])])
         self.say('开工')
         r = self.receipts()[-1]; self.assertFalse(r['ok'], r); self.assertIn('私聊', r['error'])

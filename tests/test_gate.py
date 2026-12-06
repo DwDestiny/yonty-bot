@@ -167,7 +167,7 @@ class VerifyTest(Base):
 
 
 class RelayTest(Base):
-    """从叫上级到处置生效，走真的 task_tick 和项目经理会话。"""
+    """从叫上级到处置生效，走真的 task_tick 和主控会话。"""
     def test_overdue_reaches_the_controller_and_its_mark_takes_effect(self):
         """主人自己派的任务（没有成员）验证超时：叫的是主控，主控这一轮交的处置命令生效。"""
         self.t.alive = lambda t: True
@@ -180,7 +180,7 @@ class RelayTest(Base):
         while time.time() < end and 'overdue' not in self.kinds(t): time.sleep(0.1)   # 先写等处置的标记、后写事件：等事件，机器忙时不抢跑
         self.e.tick(); th.join(20)
         s = self.e.streams[0]
-        self.assertEqual(s['env'].get('FCB_SESSION_KEY'), 'p2p:oc_p'); self.assertIsNone(s['env'].get('FCB_LAYER'))
+        self.assertEqual(s['env'].get('FCB_SESSION_KEY'), 'p2p:oc_p')
         self.assertIn(f"tasks.py task --do 处置 --task {self.t.ref(t)} --arg \"继续等", s['prompt']); self.assertIn('sleep 60', s['prompt'])
         self.assertEqual(out[0].kind, 'infra'); self.assertIn('卡死', out[0][1])
         log = self.t.load(t['id'])['verify_log']; self.assertNotIn(str(self.t.STORE), log); self.assertTrue(os.path.exists(log))   # state 里会话读不到
@@ -316,6 +316,19 @@ class MarksTest(Base):
         m = self.run_task(status='approved', verify='npm test', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
         out = self.b.relay_followups(m, f"[改验证] {self.t.ref(m)} npm run a\n理由：x")
         self.assertIn('只有小王能换', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
+
+    def test_ctl_scope_follows_who_dispatched_the_reporting_task(self):
+        """主控处置命令（取消任务）的范围跟着叫醒这一轮的任务的派活人走（规格 12.6 邻近、apply_ctl 的 pool）：同事派的任务叫醒的一轮只管同一个人派的任务，动不了主人和别的同事的；主人派的任务叫醒的一轮管得到同事的；命令行投递叫起来的一轮什么都不管。"""
+        mate = lambda i: {'channel': 'feishu', 'id': i, 'name': '同事' + i, 'owner': False}
+        mine = self.run_task(status='approved', title='主人的')
+        a1 = self.run_task(status='approved', title='甲一', requester=mate(A.MATE)); a2 = self.run_task(status='approved', title='甲二', requester=mate(A.MATE))
+        b1 = self.run_task(status='approved', title='乙一', requester=mate('ou_other'))
+        st = lambda x: self.t.load(x['id'])['status']; cancel = lambda x, who, **kw: self.b.relay_followups(who, f"[取消任务] {self.t.ref(x)} 不要了", '经理', idem=f"k{x['id']}", **kw)
+        for x in (mine, b1):
+            self.assertIn('不归这边管', cancel(x, a1)); self.assertEqual(st(x), 'approved', '同事派的任务叫醒的一轮动不了别人的')
+        self.assertNotIn('不归这边管', cancel(a2, a1)); self.assertEqual(st(a2), 'cancelled', '同一个人派的照办')
+        self.assertNotIn('不归这边管', cancel(b1, mine)); self.assertEqual(st(b1), 'cancelled', '主人派的任务叫醒的一轮管得到同事的')
+        self.assertIn('不归这边管', cancel(a1, mine, cli=True)); self.assertEqual(st(a1), 'approved', '命令行投递叫起来的一轮不管任务')
 
     def test_marks_never_shown(self):
         self.assertEqual(self.b.team.visible('好\n[处置] p#1 重跑\n[改依赖] p#1 无'), '好')
@@ -457,11 +470,6 @@ class LoopTest(Base):
     def test_hold_stops_queued_task(self):
         t = self.plan('发版', status='approved'); self.ctl(f"[挂起] {self.t.ref(t)} 等部署", t, 'h')
         self.assertIn('挂起', self.why(t))
-
-    def relay(self, t, reply):
-        self.seen(t); self.t.event(t['id'], 'nudge', '没人回'); idx = len(self.t.events(t['id'])) - 1
-        self.b.run_claude = lambda *a, **k: legacy_marks.lines(self.b, reply, True)
-        self.b.pm_relay({'task': t['id'], 'idx': idx, 'event': self.t.events(t['id'])[idx], 'proj': t['project']})
 
     def test_deps_on_waiting_goes_back_to_queue(self):
         a = self.plan('实测'); w = self.plan('发版', status='waiting'); n = self.t.ref(a)

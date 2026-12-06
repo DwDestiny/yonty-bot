@@ -57,6 +57,9 @@ def reply(ev, text, in_thread, key=None):
     text = br.no_at_all(text)
     if len(text) > br.MAX_REPLY_CHARS:
         text = text[:br.MAX_REPLY_CHARS] + "\n\n……太长了，后面截掉了。"
+    if ev.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
+        return br._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", ev["reply_chat"], "--markdown", "-",
+                              "--idempotency-key", ("fcb-" + (key or "") + ev["message_id"])[:50]], text)
     args = ["im", "+messages-reply", "--as", "bot", "--message-id", ev["message_id"], "--markdown", "-",
             "--idempotency-key", ("fcb-" + (key or "") + ev["message_id"])[:50]]
     if in_thread: args.append("--reply-in-thread")

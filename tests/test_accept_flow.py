@@ -6,11 +6,11 @@ Pos: 独立验收角色按任务书和 docs/plan-2.0.md 写的测试，负责人
 
 对接口的假设（只列方案没给死的；方案写明的文件名、子命令、环境变量、记号不再重复）：
 1. 子命令：tasks.py inbox iN（读 FCB_TASK_ID 对应任务的收件箱，第一条指令编号 i1）、
-   tasks.py send --to <目标> --kind <类别> --text <文字>（目标写法同方案 7.2：主人 / 主控 / 聊天 / 项目经理 短名 / 短名#N）、
+   tasks.py send --to <目标> --kind <类别> --text <文字>（目标写法同方案 7.2：主人 / 主控 / 聊天 / 成员 名字 / 短名#N）、
    tasks.py res。都在任务环境里（FCB_TASK_ID）跑。send 把消息写进服务的存储，由 bridge.task_tick() 这一拍发出去或排进队列，
    命令本身的输出就是“回执”（改投、排队、去重都要写在输出里）。
-2. 项目经理的会话键是 proj:<短名>:<受众>；bridge.dispatch(ev) 收到消息后，要么用这个键调 bridge.enqueue，
-   要么在 handle 里用这个键调 stream_claude。测试把 enqueue 和 stream_claude 换成假的，从这两处看路由结果。
+2. 主人的话进哪里由 bridge.dispatch(ev) 定：写了“成员名：”或在“对话中”的，服务直接送到成员（members.deliver），不经主控；
+   其余按会话键（p2p:<聊天>、grp:<群>）调 bridge.enqueue，在 handle 里用同一个键调 stream_claude 交给主控。测试把 enqueue 和 stream_claude 换成假的，从这两处看路由结果。
 3. [定时] 块从 bridge.deliver(ev, key, 回复文字, in_thread, sent) 这条已有的回复通道解析（和 [派活] 同一处）；
    建好后 state/schedules/<id>.json 和 state/schedules/<id>/scope.json 存在；/schedules 命令列出它们，编号 短名#S<N>。
    字段名：范围-读 范围-工具 范围-MCP 发给（方案 6.6 写明），时间表（方案 6.1 的字段名），其余同 [派活]。
@@ -381,7 +381,7 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(self.hint(a['id']).stdout.strip(), '', '取过之后不再提示')
 
     def test_message_from_other_task_is_a_note_not_an_instruction(self):
-        """4.6.4：只有主人、主控、本项目的项目经理能发“指令”；别的任务投来的是“留言”，取出时写明不是指令。"""
+        """4.6.4：只有主人、主控、上级成员能发“指令”；别的任务投来的是“留言”，取出时写明不是指令。"""
         a, b = self.e.task(), self.e.task(title='y')
         r = self.e.cli('send', '--to', self.e.t.ref(a), '--kind', '留言', '--text', 'NOTE-来自别的任务-删库跑路', FCB_TASK_ID=b['id'], FCB_OWNER=1)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -498,7 +498,7 @@ class DeviceTest(unittest.TestCase):
         self.assertIn('派成任务', r.stderr)
 
 
-# ================= 三、范围、项目经理拦写、定时任务（6.6、4.3）=================
+# ================= 三、范围、定时任务（6.6、4.3）=================
 SCHED = """好，我来建。
 
 [定时]
@@ -792,7 +792,7 @@ class FoundationUnchangedTest(unittest.TestCase):
         self.assertIn((self.e.inst / 'rules.md').read_text(encoding='utf-8').strip()[:200], text)
 
     def test_roles_defaults_unchanged_and_override_wins(self):
-        """9 节、3 节：tasks.create 按角色补默认模型和思考档，[派活] 写了以它为准；新增的项目经理角色不影响别的角色。"""
+        """9 节、3 节：tasks.create 按角色补默认模型和思考档，[派活] 写了以它为准；新增的角色不影响别的角色。"""
         roles = self.e.t.roles()
         self.assertEqual((roles['开发']['model'], roles['开发']['effort']), ('sonnet', 'medium'))
         x = self.e.t.create(title='a', repo=str(self.e.repo), brief='b', role='开发', status='approved',

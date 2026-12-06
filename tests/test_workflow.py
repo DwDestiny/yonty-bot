@@ -1,4 +1,4 @@
-"""工作流可以换（3.22）：项目经理的接口在 roles/项目经理.md，怎么干活的正文和检查来自 team.workflow 指的 skill，不写用内置的“版本负责人”。
+"""工作流可以换（3.22）：主负责人怎么干活的正文和检查来自 team.workflow 指的 skill，不写用内置的“版本负责人”。
 
 Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
@@ -33,13 +33,13 @@ class Flow(TT.Base):
         self.b, self.t = self.e.b, self.e.t; self.wrap_lead()
         self.seed = self.e.task(status='done'); self.t.update(self.seed['id'], posted=99)
 
-    def pm(self, *replies):
+    def lead(self, *replies):
         self.e.streams.clear(); self.layers(['[转交] proj 做'], list(replies)); self.say('开工')
-        return '\n'.join(p for p in self.pm_prompts() if '[服务回执]' in p)
+        return '\n'.join(p for p in self.lead_prompts() if '[服务回执]' in p)
 
     def first_pm_prompt(self):
         """主负责人那个任务的开工提示（5.0：工作流正文跟着主负责人的任务走，不再有项目经理会话）。"""
-        self.pm('[不回]'); m = self.t.members.lead_of(self.t._me(), 'proj')
+        self.lead('[不回]'); m = self.t.members.lead_of(self.t._me(), 'proj')
         t = [x for x in self.t.all_tasks() if x.get('member') == m['name']][0]
         return self.t.first_prompt(self.t.load(t['id']), 'origin/main')
 
@@ -52,8 +52,8 @@ class Builtin(Flow):
         self.assertNotIn('MINI-WORKFLOW-BODY', p)
 
     def test_builtin_checks_still_on(self):
-        self.assertIn('没写版本', self.pm(NOVER))
-        r = self.pm(NOVER.replace('就改一个按钮', '版本: 1.0\n就改一个按钮') + bare(self.e.repo, '改按钮'))
+        self.assertIn('没写版本', self.lead(NOVER))
+        r = self.lead(NOVER.replace('就改一个按钮', '版本: 1.0\n就改一个按钮') + bare(self.e.repo, '改按钮'))
         self.assertIn('任务书缺', r)
 
     def test_release_carries_the_builtin(self):
@@ -71,13 +71,13 @@ class Custom(Flow):
         self.assertIn('这是后台任务', p)   # 服务写给任务的话照旧带着
 
     def test_builtin_checks_off(self):
-        self.assertEqual(self.pm(NOVER + bare(self.e.repo, '改按钮')), '')   # 没写版本、任务书没那几段，都放行
+        self.assertEqual(self.lead(NOVER + bare(self.e.repo, '改按钮')), '')   # 没写版本、任务书没那几段，都放行
         self.assertEqual(self.by('改按钮')['status'] in ('approved', 'running', 'pending', 'waiting', 'done'), True)
 
     def test_bot_checks_stay(self):
-        self.assertIn('不在方案', self.pm(NOVER + bare(self.e.repo, '改别的')))
-        self.assertIn('没写“文件:”', self.pm(NOVER.replace('改按钮', '改按钮二') + bare(self.e.repo, '改按钮二', files='', plan='改按钮二')))
-        self.assertIn('没写 --plan', self.pm(bare(self.e.repo, '改按钮', plan='')))
+        self.assertIn('不在方案', self.lead(NOVER + bare(self.e.repo, '改别的')))
+        self.assertIn('没写“文件:”', self.lead(NOVER.replace('改按钮', '改按钮二') + bare(self.e.repo, '改按钮二', files='', plan='改按钮二')))
+        self.assertIn('没写 --plan', self.lead(bare(self.e.repo, '改按钮', plan='')))
 
     def test_bot_sessions_cannot_edit_it(self):
         with open(os.path.join(self.e.inst, 'claude-settings.json')) as f: deny = json.load(f)['permissions']['deny']
@@ -85,14 +85,14 @@ class Custom(Flow):
 
 
 class Missing(Flow):
-    """装好以后 skill 被挪走了：项目经理照样干活，说明里写明读不到。"""
+    """装好以后 skill 被挪走了：主负责人照样干活，说明里写明读不到。"""
     WF = '{skill}'
 
     def test_says_it_is_missing_and_keeps_working(self):
         self.e.open_gate(workflow='/nonexistent/workflow-skill')   # 5.0：工作流是项目的设置
         p = self.first_pm_prompt()
         self.assertIn('读不到工作流', p); self.assertNotIn('接到新活，按顺序做', p)
-        self.assertEqual(self.pm(NOVER + bare(self.e.repo, '改按钮')), '')
+        self.assertEqual(self.lead(NOVER + bare(self.e.repo, '改按钮')), '')
 
 
 class Guards(Flow):
@@ -118,7 +118,7 @@ class Guards(Flow):
 
     def test_review_rounds_and_shipped_versions_not_checked(self):
         tm, c = self.b.team, self.b.TEAM
-        self.assertEqual(self.pm("[方案] 推广\n版本: 1.0\n任务:\n- 文档 | docs |\n- 评审 | | 文档\n- 评审二 | | 文档\n- 评审三 | | 文档\n[/方案]\n"), '')
+        self.assertEqual(self.lead("[方案] 推广\n版本: 1.0\n任务:\n- 文档 | docs |\n- 评审 | | 文档\n- 评审二 | | 文档\n- 评审三 | | 文档\n[/方案]\n"), '')
         two = [{'id': 90 + i, 'project': 'proj', 'plan': '推广', 'role': '评审', 'title': f'评审{i}', 'status': 'done'} for i in range(2)]
         tk = mock.Mock(all_tasks=lambda: two, resolve=lambda s, pool=None: (None, []), ACTIVE=self.t.ACTIVE)
         d = {'plan': '推广', 'title': '评审三', 'role': '评审', 'deps': []}

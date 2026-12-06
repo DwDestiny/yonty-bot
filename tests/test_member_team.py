@@ -264,6 +264,25 @@ class Dispatch(Base):
         rec = self.dispatch('正式发布 stable', '--line', 'A', ok=False); self.assertFalse(rec['ok'])
         self.assertEqual([t['title'] for t in self.t.all_tasks() if t['title'].startswith('被拒')], [])
 
+    def test_instruct_guards_checkpoint_release_and_waiting(self):
+        """成员给下级任务的指令有三道守卫（规格 12.4、12.6）：停在检查点的不转（只有主人加预算才放行）；负责人任务要发版不转；在等答复的任务，上级的指令就是答复，叫醒它、署上级的名、不带主人身份。"""
+        self.sub('小乙', '--line', '文档')
+        ck = self.e.task(member='小乙', thing='文档', status='waiting', checkpoint=True)
+        rec = self.go('instruct', '--task', self.t.ref(ck), text='接着做，不用管花了多少')
+        self.assertFalse(rec['ok'], rec); self.assertIn('检查点', rec['error'])
+        self.assertEqual(self.t.inbox_items(ck['id']), [], '没转')
+        self.assertEqual((self.t.load(ck['id'])['status'], self.t.load(ck['id'])['checkpoint']), ('waiting', True), '还停在检查点')
+        ld = self.e.task(member='小乙', thing='文档', status='waiting', lead=True)
+        rec = self.go('instruct', '--task', self.t.ref(ld), '--release', '只发 beta', text='合并好了，发吧')
+        self.assertFalse(rec['ok'], rec); self.assertIn('发版', rec['error'])
+        self.assertEqual(self.t.inbox_items(ld['id']), []); self.assertEqual(self.t.load(ld['id'])['status'], 'waiting')
+        wt = self.e.task(member='小乙', thing='文档', status='waiting')
+        rec = self.go('instruct', '--task', self.t.ref(wt), text='用方案二 WAIT-ANS')
+        self.assertTrue(rec['ok'], rec)
+        it = self.t.inbox_items(wt['id'])[-1]
+        self.assertEqual((it['kind'], it['who'], it['owner']), ('指令', LEAD, False)); self.assertFalse(self.t.personal(it))
+        self.assertEqual(self.t.load(wt['id'])['status'], 'approved', '答复叫醒它')
+
     def test_instruct_cannot_release_budget_or_unlock(self):
         self.sub('甲', '--line', 'A'); self.dispatch('活', '--line', 'A')
         ref = self.t.ref(self.made('活'))

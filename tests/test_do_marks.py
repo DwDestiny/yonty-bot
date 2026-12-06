@@ -41,7 +41,7 @@ class DoTest(Handed, TT.Base):
         h = self.handed()
         self.assertEqual(len(h), 1)
         self.assertIn('用模拟账号代替第二个账号', h[0]); self.assertNotIn('验收过了我再跟你说', h[0])
-        self.assertIn('用模拟的账号吧', self.pm_prompts(), '主人的原话直达负责人，一个字不改')
+        self.assertIn('用模拟的账号吧', self.lead_prompts(), '主人的原话直达负责人，一个字不改')
 
     def test_failed_block_comes_back_as_receipt(self):
         """项目名写错：回复先不发，退回让它用命令重新交；改对了才发，说“已转”就是真转了。"""
@@ -128,7 +128,7 @@ class RealStreamTest(Handed, TT.Base):
     def test_owner_turn_end_to_end(self):
         ps = self.go('ok')
         self.assertTrue(any('做 E2E-7' in p for p in self.handed()), '主负责人收到了主控附的留言')
-        self.assertIn('交给 proj 去做', self.pm_prompts(), '主人的原话直达负责人')
+        self.assertIn('交给 proj 去做', self.lead_prompts(), '主人的原话直达负责人')
         self.assertIn('好，交给 proj 了。', self.said()); self.assertNotIn('[转交]', self.said())
 
     def test_blocks_kept_across_max_turns_handoff(self):

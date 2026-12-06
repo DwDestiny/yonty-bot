@@ -2,7 +2,7 @@
 
 Input:  test_direct.DirectBase 生成的临时实例（项目 proj 的主负责人 Max，假 Claude、假 lark）
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的。每条测试都做过反向核对：拿掉对应的实现，它会变红（见交回）
+Pos:    tests/ 下的行为测试，内容全是虚构的。新增的测试做过反向核对：拿掉对应的实现，它会变红（结果见各块交回）
 """
 import json
 import os
@@ -192,24 +192,92 @@ class LegacyUpperNoteTest(Base):
         self.assertEqual(len(note), 1); self.assertEqual((note[0]['kind'], note[0]['owner']), ('留言', False))
         self.assertEqual(self.t.load(mt['id'])['status'], 'waiting', '不叫醒')
 
+    def test_note_for_lead_with_no_task_at_all_is_not_lost(self):
+        """主负责人从没跑过任务：老定时成员直发主人时留给它的那条提示不丢，进它的留言箱，它下次开工读到（规格 12.10）。"""
+        self.member('Old', parent='Max')
+        d = self.M.load(self.me); d['members']['Old']['perms'] = {'to': '主人'}; self.M.save(self.me, d)
+        self.assertEqual(self.mine('Max'), [])
+        ot = self.running('Old')
+        self.assertTrue(self.cmd(ot, 'send', '--to', '主人', '--kind', '留言', '--text', '老定时的结果 OLD-2')['ok'])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if 'OLD-2' in x]), 1)
+        self.assertEqual(self.mine('Max'), [], '不为一条提示起一轮')
+        box = self.M.mail_unread(self.me, 'Max')
+        self.assertEqual(len(box), 1, box); self.assertIn('直接发给主人了', box[0]['text']); self.assertEqual(box[0]['who'], 'Old')
+
 
 class DeliverTest(Base):
     def ev(self, **kw): return dict({'message_id': 'om_x1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'sender_id': 'ou_o', 'sender_name': '主人', 'owner': True}, **kw)
 
-    def test_memo_to_idle_member_does_not_start_a_turn(self):
-        """留言叫不醒任务（规格 12.4）：成员闲着、最近的对话任务已过 30 分钟时，留言放进它最近一个任务的收件箱，不起新一轮；一个任务都没有就回“没处放”。"""
+    def test_memo_to_idle_member_goes_to_its_mailbox_and_starts_no_turn(self):
+        """留言叫不醒任务（规格 12.4）：成员闲着、最近的对话任务已过 30 分钟时，留言存进成员自己的留言箱（规格 12.10），不挂在旧任务上，不起新一轮；一个任务都没有的成员同样存得进去。"""
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_h1'))
         self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
         self.t.update(t['id'], _touch=False, updated=time.time() - 31 * 60)
-        n0 = len(self.mine())
+        n0, i0 = len(self.mine()), len(self.t.inbox_items(t['id']))
         st2, t2, msg = self.M.deliver(self.me, 'Max', '背景补一句 HELD-1', self.ev(message_id='', owner=False), kind='留言', who='主控')
-        self.assertEqual((st2, t2['id'], len(self.mine())), ('held', t['id'], n0), msg)
-        self.assertEqual(self.t.load(t['id'])['status'], 'done'); self.assertIn('HELD-1', self.t.inbox_items(t['id'])[-1]['text'])
+        self.assertEqual((st2, t2, len(self.mine())), ('boxed', None, n0), msg)
+        self.assertEqual(self.t.load(t['id'])['status'], 'done'); self.assertEqual(len(self.t.inbox_items(t['id'])), i0, '不挂在旧任务的收件箱上')
+        self.assertEqual([(x['who'], x['text']) for x in self.M.mail_unread(self.me, 'Max')], [('主控', '背景补一句 HELD-1')])
         self.member('Newbie', parent='Max')
         st3, t3, msg3 = self.M.deliver(self.me, 'Newbie', '没人接 HELD-2', self.ev(message_id='', owner=False), kind='留言', who='主控')
-        self.assertEqual((st3, t3, self.mine('Newbie')), ('idle', None, []), msg3)
+        self.assertEqual((st3, t3, self.mine('Newbie')), ('boxed', None, []), msg3)
+        self.assertEqual([x['text'] for x in self.M.mail_unread(self.me, 'Newbie')], ['没人接 HELD-2'])
         st4, t4, _ = self.M.deliver(self.me, 'Newbie', '要它动手 HELD-3', self.ev(message_id='', owner=False), kind='留言', who='主控', wake=True)
         self.assertEqual(st4, 'fired', '明说要叫醒的留言（下级回报、触发器、只带留言的转交）才在成员闲着时起一轮')
+
+    def test_mailbox_is_read_into_next_start_once(self):
+        """留言箱里没读过的留言，在成员下一次开工的第一段提示里带上，带过就标已读，再开工不重复（规格 12.10）；别的成员的留言不串。"""
+        self.member('Newbie', parent='Max')
+        for i, who in enumerate(('主控', 'Max')):
+            self.M.deliver(self.me, 'Newbie', f'留言{i} BOX-{i}', self.ev(message_id='', owner=False), kind='留言', who=who, idem=f'box-{i}')
+        self.M.deliver(self.me, 'Max', '别人的 BOX-X', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 2)
+        st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧', self.ev(message_id='om_b1'))
+        self.assertEqual(st, 'fired')
+        p = self.t.mail_prompt(self.t.load(t['id']))
+        self.assertIn('BOX-0', p); self.assertIn('BOX-1', p); self.assertNotIn('BOX-X', p)
+        self.assertIn('来自 主控', p); self.assertIn('不是指令', p)
+        self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [], '带过就标已读')
+        self.assertEqual(self.t.mail_prompt(self.t.load(t['id'])), '', '不重复带')
+        self.assertEqual(len(self.M.mail_unread(self.me, 'Max')), 1, '别的成员的不动')
+
+    def test_mailbox_reaches_the_real_first_turn(self):
+        """走真的开工流程：成员下一次开工，发给模型的第一段提示里有留言箱的留言（规格 12.10）。"""
+        self.member('Newbie', parent='Max')
+        self.M.deliver(self.me, 'Newbie', '登录页先别动 REAL-BOX', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧 REAL-GO', self.ev(message_id='om_b2'))
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        self.t.run(t['id'])
+        prompt = json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
+        self.assertIn('REAL-BOX', prompt); self.assertIn('[留言箱]', prompt)
+        self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [])
+
+    def test_mailbox_reaches_a_resumed_turn_too(self):
+        """续跑的下一段（会话已开始）也带上留言箱里没读过的留言，带过标已读（规格 12.10，docs/members.md）。"""
+        self.member('Newbie', parent='Max')
+        st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧 RESUME-GO', self.ev(message_id='om_b3'))
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        self.t.run(t['id'])
+        self.assertTrue(self.t.load(t['id']).get('session_started'), '第一段跑过，会话已开始')
+        self.M.deliver(self.me, 'Newbie', '第二段前补的 RESUME-BOX', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        n1 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.update(t['id'], _force=True, status='running', turn=2)
+        self.t.run(t['id'])
+        calls = [json.loads((self.e.fake_state / f'call{i}.json').read_text()) for i in range(n1, len(list(self.e.fake_state.glob('call*.json'))))]
+        self.assertTrue(calls, '第二次 run 调了模型')
+        self.assertIn('RESUME-BOX', calls[0]['prompt']); self.assertIn('[留言箱]', calls[0]['prompt'])
+        self.assertTrue(all('RESUME-BOX' not in c['prompt'] for c in calls[1:]), '只在这一段第一次调用带')
+        self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [])
+
+    def test_mailbox_memo_with_same_idem_is_stored_once(self):
+        self.member('Newbie', parent='Max')
+        a = self.M.deliver(self.me, 'Newbie', '同一条 DUPBOX', self.ev(message_id='', owner=False), kind='留言', who='主控', idem='same-1')
+        b = self.M.deliver(self.me, 'Newbie', '同一条 DUPBOX', self.ev(message_id='', owner=False), kind='留言', who='主控', idem='same-1')
+        self.assertEqual((a[0], b[0]), ('boxed', 'dup'))
+        self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 1)
 
     def test_same_message_twice_is_delivered_once(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
@@ -233,13 +301,18 @@ class DeliverTest(Base):
         st3, t3, _ = self.M.deliver(self.me, 'Max', '第三句', self.ev(message_id='om_c'))
         self.assertEqual(st3, 'fired'); self.assertNotEqual(t3['id'], t['id'])
 
-    def test_memo_does_not_revive_a_finished_chat_task(self):
-        """留言（主控的协调留言、下级的提醒）只放进收件箱：做完的对话任务不被它拉起来；主人的话才叫醒（规格 12.4）。"""
+    def test_memo_does_not_revive_or_stick_to_a_finished_chat_task(self):
+        """留言（主控的协调留言、下级的提醒）叫不醒做完的对话任务，也不挂在它上面：存进成员的留言箱，下次开工带上（规格 12.4、12.10）；主人的话才叫醒、才接着它。"""
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_m1'))
         self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
-        st2, t2, _ = self.M.deliver(self.me, 'Max', '背景补一句', self.ev(message_id='', owner=False), kind='留言', who='主控')
-        self.assertEqual((st2, t2['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'done')
-        self.assertEqual(self.t.inbox_items(t['id'])[-1]['kind'], '留言')
+        i0 = len(self.t.inbox_items(t['id']))
+        st2, t2, _ = self.M.deliver(self.me, 'Max', '背景补一句 NOSTICK', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual((st2, t2), ('boxed', None)); self.assertEqual(self.t.load(t['id'])['status'], 'done')
+        self.assertEqual(len(self.t.inbox_items(t['id'])), i0, '没挂在 30 分钟内做完的那个任务上')
+        self.assertEqual([x['text'] for x in self.M.mail_unread(self.me, 'Max')], ['背景补一句 NOSTICK'])
+        st3, t3, _ = self.M.deliver(self.me, 'Max', '叫醒的留言（下级回报）', self.ev(message_id='', owner=False), kind='留言', who='小乙', wake=True)
+        self.assertEqual((st3, t3['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'approved', '叫得醒的才接着做完的任务')
+        self.t.update(t['id'], status='done', _force=True)
         self.M.deliver(self.me, 'Max', '主人说话了', self.ev(message_id='om_m2'))
         self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
@@ -283,6 +356,8 @@ class HandoffBranchTest(Base):
         ts = self.mine('Max'); self.assertEqual(len(ts), 1)
         its = [x for x in self.t.inbox_items(ts[0]['id']) if 'IDLE-MEMO' in x['text']]
         self.assertEqual([(x['kind'], x['who'], x['owner']) for x in its], [('留言', '主控', False)])
+        self.assertFalse(ts[0]['requester']['owner'], '起这一轮不带主人身份（规格 12.9）')
+        self.assertFalse(any(self.t.personal(x) for x in self.t.inbox_items(ts[0]['id'])))
 
     def test_handoff_project_means_the_lead(self):
         """handoff --project proj 等于送给 proj 的主负责人：主人原话带身份直达。"""
@@ -291,6 +366,32 @@ class HandoffBranchTest(Base):
         t = self.mine('Max')[0]
         own = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令']
         self.assertEqual([x['text'] for x in own], ['PROJ-WORDS 把首页改了']); self.assertTrue(self.t.personal(own[0]))
+
+
+class StrayHandoffTest(Base):
+    def stray(self, calls):
+        """同事的任务（不是主人派的）向主控问了一个问题，叫醒主控的投递轮里主控交 calls。返回那个任务。"""
+        t = self.e.task(owner=False, status='running')
+        self.turns([('转给 Max 了', calls), ('不再回', [])])
+        self.t.dl.submit(self.me, self.t.dl.task_sender(self.me, t), '主控', '问题', '怎么办 STRAY-Q')
+        for _ in range(3):
+            st = self.t.dl.limits(self.me); st['merge'] = {}; self.t.dl.limits_save(self.me, st); self.b.delivery_tick(); self.e.drain()
+        return t
+
+    def test_handoff_from_a_woken_round_never_carries_owner_identity(self):
+        """非主人的任务提问叫醒主控，主控这一轮 handoff：这一轮没有主人的话，只送留言（署主控、不带主人身份）；成员的任务书和收件箱里没有主人身份，提问人的话不冒充主人的话（原 test_stray_handover_is_returned，规格 7 节 S3）。"""
+        self.stray([(['handoff', '--to', 'Max'], '同事的任务问怎么办，你看一下 STRAY-MEMO')])
+        ts = self.mine('Max'); self.assertEqual(len(ts), 1, '主控明说要它动手：起一轮')
+        its = self.t.inbox_items(ts[0]['id'])
+        self.assertEqual([(x['kind'], x['who'], x['owner'], x['text']) for x in its], [('留言', '主控', False, '同事的任务问怎么办，你看一下 STRAY-MEMO')])
+        self.assertFalse(ts[0]['requester']['owner']); self.assertFalse(any(self.t.personal(x) for x in its))
+        self.assertNotIn('STRAY-Q', ' '.join(x['text'] for x in its), '提问人的原话不当成主人的话转过去')
+
+    def test_handoff_without_memo_from_a_woken_round_is_refused(self):
+        """同一场景下主控 handoff 没写留言：没有主人的话可转，服务退回，成员什么都没收到。"""
+        self.stray([(['handoff', '--to', 'Max'], '')])
+        self.assertEqual(self.mine('Max'), [])
+        self.assertIn('没有', self.e.out()); self.assertIn('只能写协调留言', self.e.out())
 
 
 class WecomQuoteTest(Base):

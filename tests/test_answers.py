@@ -107,7 +107,7 @@ class AnswerIdentityTest(DeliveryBase):
         self.cmds(env, [['act', 'fix'], ['diag']], [{'op': 'dispatch', 'repo': str(self.e.repo), 'title': '答复派的', 'text': '做 X'}])
         return '收到 OUT-1'
 
-    def ask(self, key, pm=None, text='能不能改', kind='授权'):
+    def ask(self, key, text='能不能改', kind='授权'):
         me = {'type': 'ctrl', 'ref': '主控', 'label': '主控'}
         self.dl.submit(self.tk, dict(me, key=key, owner=False, hop=0), '主人', kind, text, extra={'via': 'cli'})   # 跟 bridge 收到 tasks.py send 时写的一样
         self.tickd()
@@ -115,9 +115,9 @@ class AnswerIdentityTest(DeliveryBase):
         self.assertEqual(rec['status'], 'open')
         return rec
 
-    def go(self, key, pm=None, ev=None, text='可以 ANS-1'):
+    def go(self, key, ev=None, text='可以 ANS-1'):
         self.e.respond = lambda p, env, cmd: self.evil(env) if '回复了你的' in p else '好'
-        rec = self.ask(key, pm)
+        rec = self.ask(key)
         self.sent0 = len(self.e.sent)
         ev = self.e.ev(f"{self.dl.qid(rec['from'], rec['q'])} {text}", **(ev or {}))
         self.b.dispatch(ev); self.e.drain(); self.tickd(); self.tickd()
@@ -154,10 +154,10 @@ class AnswerIdentityTest(DeliveryBase):
         self.assertTrue([x for x in self.e.sent[self.sent0:] if x[1] == ev['message_id'] and 'OUT-1' in x[2]], '本群会话的话回在本群（对照）')
 
     def test_own_private_session_answered_in_group(self):
-        for key, pm in (('p2p:oc_p', None), (f'p2p:{OWNER}', None)):
+        for key in ('p2p:oc_p', f'p2p:{OWNER}'):
             with self.subTest(key=key):
                 self.setUp()
-                ev, t = self.go(key, pm, ev=dict(chat='oc_g', chat_type='group')); self.denied(t)
+                ev, t = self.go(key, ev=dict(chat='oc_g', chat_type='group')); self.denied(t)
                 out = self.e.sent[self.sent0:]
                 self.assertFalse([x for x in out if x[0] == 'reply' and 'OUT-1' in x[2]], '私聊会话的话不发进群')
                 self.assertTrue([x for x in out if x[0] == 'lark' and 'OUT-1' in x[2] and OWNER in x[1]], '改发主人私聊，不丢')
@@ -169,13 +169,13 @@ class AnswerIdentityTest(DeliveryBase):
 
     def test_own_private_session_same_chat_is_owner(self):
         """对照：主人自己私聊会话发的，又在同一个私聊里答复，照旧带主人身份和私密。"""
-        for key, pm, ev in (('p2p:oc_p', None, {}), (f'p2p:{OWNER}', None, {}),
-                            ('wx:p2p:boss', None, dict(sender='boss', chat='boss', channel='wecom'))):
+        for key, ev in (('p2p:oc_p', {}), (f'p2p:{OWNER}', {}),
+                        ('wx:p2p:boss', dict(sender='boss', chat='boss', channel='wecom'))):
             with self.subTest(key=key):
                 self.setUp()
-                _, t = self.go(key, pm, ev=ev)
+                _, t = self.go(key, ev=ev)
                 self.assertEqual((t['env']['FCB_OWNER'], t['env']['FCB_PRIVATE']), ('1', '1'))
-                if not pm: self.assertEqual(self.ran(), 1)
+                self.assertEqual(self.ran(), 1)
                 self.assertIn('OUT-1', self.e.out())
 
     def test_owner_private_other_channel(self):
@@ -274,10 +274,10 @@ class FullAnswerTest(LarkBase):
     """第 1 项：主人的 IM 答复不截。"""
 
     def test_session_answer_not_cut(self):
-        for key, pm, n in (('p2p:oc_mate', None, 400), ('p2p:oc_p', None, 5000)):
+        for key, n in (('p2p:oc_mate', 400), ('p2p:oc_p', 5000)):
             with self.subTest(key=key):
                 self.setUp()
-                rec, _ = self.ask(key, 'Q-1', pm)
+                rec, _ = self.ask(key, 'Q-1')
                 self.b.dispatch(self.e.ev(f"{self.dl.qid(rec['from'], rec['q'])} HEAD" + '字' * n + '-TAIL')); self.e.drain(); self.tickd()
                 t = self.turns('回复了你的')
                 self.assertEqual(len(t), 1)
@@ -315,10 +315,10 @@ class QuoteReplyTest(LarkBase):
         return ev
 
     def test_quote_answers_coworker_session_without_owner(self):
-        for key, pm in (('p2p:oc_mate', None), ('wx:p2p:mate', None), ('grp:oc_g', None)):
+        for key in ('p2p:oc_mate', 'wx:p2p:mate', 'grp:oc_g'):
             with self.subTest(key=key):
                 self.setUp()
-                rec, _ = self.ask(key, 'Q-1', pm)
+                rec, _ = self.ask(key, 'Q-1')
                 self.e.respond = lambda p, env, cmd: '[服务命令] act fix\nOUT' if '回复了你的' in p else '好'
                 self.quote(rec)
                 self.assertEqual(self.st(rec), 'answered')
@@ -328,11 +328,9 @@ class QuoteReplyTest(LarkBase):
                 self.assertEqual(self.ran(), 0)
 
     def test_quote_own_private_is_owner(self):
-        for key, pm in (('p2p:oc_p', None),):
-            with self.subTest(key=key):
-                self.setUp()
-                rec, _ = self.ask(key, 'Q-1', pm); self.quote(rec)
-                self.assertEqual([(x['env']['FCB_SESSION_KEY'], x['env']['FCB_OWNER']) for x in self.turns('ANS')], [(key, '1')])
+        key = 'p2p:oc_p'
+        rec, _ = self.ask(key, 'Q-1'); self.quote(rec)
+        self.assertEqual([(x['env']['FCB_SESSION_KEY'], x['env']['FCB_OWNER']) for x in self.turns('ANS')], [(key, '1')])
 
     def test_others_quote_is_not_an_answer(self):
         rec, _ = self.ask('p2p:oc_mate', 'Q-1')
