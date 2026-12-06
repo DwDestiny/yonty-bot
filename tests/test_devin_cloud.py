@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import unittest
 from pathlib import Path
 
@@ -162,6 +163,34 @@ class DevinCloudTest(CloudBase):
         self.assertTrue(out.read_text().startswith('acme/widgets|7|结论：没发现问题\n查了：边界、权限'), out.read_text())
         self.assertFalse(self.published(t), '评审任务不推分支'); self.assertNotIn('合并请求', self.kinds(t, 'done')[-1]['text'].split('评审意见')[0])
 
+    def test_fired_review_runs_on_pr_head_with_forced_tools_and_stays_on_devin(self):
+        """9.4 第 1 条走一遍真入口：评审成员（Devin）收到合并请求事件，服务起的任务带强制的只读范围，工作区在合并请求的头上、评审智能体、不换成 Claude、不上云；
+        意见由登记的动作发出，任务不推分支。"""
+        tk, me, g = self.t, self.t._me(), lambda cwd, *a: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+        self.cconf['repos'] = ['acme/widgets']   # 名单里列了也不上：评审任务本机跑
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = tk.members.command(me, 'member', dict(do='add', name='评审员', repo=str(self.e.repo), template='评审', agent='devin', intro='评合并请求', objective='只找真问题'), ctx); self.assertTrue(ok, msg)
+        bare = self.e.base / 'proj.git'; g(self.e.base, 'clone', '-q', str(bare), 'prwork'); d = self.e.base / 'prwork'
+        (d / 'new.txt').write_text('new'); g(d, 'add', '-A'); g(d, 'commit', '-qm', 'pr'); sha = g(d, 'rev-parse', 'HEAD'); g(d, 'push', '-q', 'origin', f'{sha}:refs/heads/tmp-pr')
+        g(bare, 'update-ref', 'refs/pull/7/head', sha)
+        payload = {'action': 'opened', 'number': 7, 'repository': {'full_name': 'acme/widgets'}, 'pull_request': {'number': 7, 'title': 't', 'user': {'login': 'dev1', 'type': 'User'}, 'head': {'sha': sha}, 'base': {'ref': 'main'}}}
+        m = tk.members.get(me, '评审员')
+        t = tk._mod('review').start(tk, m, tk._mod('review').pick(tk, m, 'pull_request', payload)[0], {'channel': 'feishu', 'chat_id': '', 'chat_type': 'p2p', 'message_id': '', 'key': ''}, 'wh:1')
+        self.assertTrue(t, 'start 起了任务'); self.assertEqual(json.loads(Path(t['scope']).read_text())['tools'], ['Read', 'Grep', 'Glob'])
+        os.environ['FCB_MODE'] = 'ok'; os.environ['FCB_TEXT'] = '没发现问题'; self.addCleanup(lambda: os.environ.pop('FCB_TEXT', None))
+        stop = threading.Event()
+        def drain():
+            while not stop.wait(0.2): tk.outbox_drain(t['id'])
+        th = threading.Thread(target=drain, daemon=True); th.start()
+        tk.update(t['id'], status='running', _force=True)   # 调度器拉起时的状态
+        try: tk.run(t['id'])
+        finally: stop.set(); th.join()
+        t = tk.load(t['id'])
+        self.assertEqual((t['status'], t['agent']), ('done', 'devin'), tk.events(t['id'])); self.assertFalse(t.get('dcloud'), '没上云')
+        a = self.calls()[0]['argv']; self.assertEqual(a[a.index('--agent-type') + 1], 'review'); self.assertNotIn('--cloud', a)
+        self.assertTrue(subprocess.run(['git', '-C', t['worktree'], 'merge-base', '--is-ancestor', sha, 'HEAD']).returncode == 0, '工作区在合并请求的头上')
+        self.assertFalse(self.published(t), '评审任务不推分支')
+
     def test_owner_notice_reaches_owner_dm_not_the_task_origin_chat(self):
         """要主人亲自办的通知（申请显卡要点同意、用到按需额度）：不管任务派自哪个聊天，直接私聊主人；不带 owner 的 notice 才跟着任务原来的聊天走。"""
         t = self.e.task(status='done', chat='oc_g', chat_type='group')
@@ -179,6 +208,24 @@ class DevinCloudTest(CloudBase):
         self.assertTrue(ok, msg)
         self.assertIn('云端：开；platform macos', tk.members.show(me, tk.members.get(me, 'Dee')))
         pf = tk.members.profile(me, 'Dee'); self.assertIn('云端机器上跑（macos）', pf); self.assertNotIn('Devin', pf); self.assertNotIn('Claude', pf)
+
+    def test_profile_tells_cloud_when_only_the_global_switch_is_on(self):
+        """9.4 第 5 条：云端靠总开关 tasks.agents.devin.cloud.on 打开（成员没写 cloud）时，档案和 member show 一样写明在云端跑、在哪个平台；
+        成员自己写了 cloud.on 以它为准；任务本机跑的（评审成员、带范围的成员）和关着的不写。"""
+        tk = self.t; me = tk._me()
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        for name, extra in (('Dee', {}), ('Eve', {'template': '评审'})):
+            ok, msg = tk.members.command(me, 'member', dict(do='add', name=name, repo=str(self.e.repo), agent='devin', line='云-' + name, intro='测试成员', objective='做事', **extra), ctx); self.assertTrue(ok, msg)
+        self.assertIsNone(tk.members.get(me, 'Dee').get('cloud'), '成员没写 cloud')
+        self.cconf['platform'] = 'windows'
+        pf = tk.members.profile(me, 'Dee'); self.assertIn('云端机器上跑（windows）', pf)
+        self.assertIn('云端：开（实例总开关', tk.members.show(me, tk.members.get(me, 'Dee'))); self.assertIn('platform windows', tk.members.show(me, tk.members.get(me, 'Dee')))
+        self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Eve'), '评审成员的任务本机跑')
+        self.cconf['on'] = False; self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee')); self.cconf['on'] = True
+        ok, msg = tk.members.command(me, 'member', dict(do='set', name='Dee', cloud='off'), ctx); self.assertTrue(ok, msg)
+        self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '成员自己写了关，以成员为准')
+        d = tk.members.load(me); d['members']['Dee'].pop('cloud', None); d['members']['Dee']['perms'] = {'tools': ['Read'], 'read': [], 'to': '主控'}; tk.members.save(me, d)
+        self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '带范围的成员的任务不上云')
 
     def test_killed_client_still_scrubs_stderr(self):
         """服务掐掉小客户端（工具调用超限、超时、取消）时，Devin 日志照样去掉发起人的姓名邮箱：姓名先出现在 stderr 里、后来才在事件里认得也一样。"""

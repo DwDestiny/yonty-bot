@@ -59,6 +59,11 @@ def watch_fire(w, name, info, body):
         else:
             o = w.get("origin") or {"channel": "feishu" if br.FEISHU_ON else "wecom", "chat_id": "", "chat_type": "p2p", "message_id": "", "key": ""}
             t = mm.fire(tasks._me(), m, f"{w['ref']} {name} 事件", body_t, o, session=w.get("session") or "", extra={"idem": idem})
+            if not t:   # 项目没有主负责人，不开工（9.4 第 4 条）：同一条盯着的工作 1 小时内只提醒主人一次，不因为每个事件都发
+                if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
+                    br.WATCH_NOLEAD[w["ref"]] = time.time()
+                    br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {m['name']} 所在的项目还没有主负责人，没开工：先指定负责人（tasks.py project --do set）。")
+                return
             tasks.decide("外部事件交给成员", task=tasks.ref(t), member=m["name"], why=f"{w['ref']}：{name} 投递 {info['delivery']}")
         wh.fired(br.ROOT, w["id"]); return
     t = tasks.load(w["task"])

@@ -393,9 +393,21 @@ def effective(tk, m):
 def scoped(m): return bool(m and m.get("perms") is not None)
 
 
-def scope_file(tk, m, schedule="", to=""):
-    """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。"""
+def cloud_on(tk, m):
+    """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
+    上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
+    if (m.get("agent") or "claude") != "devin" or m.get("template") == "评审" or scoped(m): return None
+    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    mc = m.get("cloud") or {}
+    if not (mc["on"] if "on" in mc else base.get("on", False)): return None
+    return str(mc.get("platform") or base.get("platform") or "linux").lower()
+
+
+def scope_file(tk, m, schedule="", to="", tools=None, tag=""):
+    """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。
+    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
     e = effective(tk, m)
+    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[])
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
     e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]))
@@ -403,7 +415,7 @@ def scope_file(tk, m, schedule="", to=""):
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
     os.makedirs(d, exist_ok=True)
-    p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope") + ".json")
+    p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
     tk.fsio.write_json(p, e, 1)
     return p
 
@@ -735,7 +747,8 @@ def show(tk, m):
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{'、'.join(kids) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
             f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
             f"触发器：{'、'.join(trig) or '无'}"
-            + (f"\n云端：{'开' if m['cloud'].get('on') else '关'}" + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud") else ""))
+            + (f"\n云端：{'开' if m['cloud'].get('on') else '关'}" + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud")
+               else f"\n云端：开（实例总开关 tasks.agents.devin.cloud.on）；platform {cloud_on(tk, m)}" if cloud_on(tk, m) else ""))
 
 
 def listing(tk, project=None):
@@ -773,7 +786,7 @@ def profile(tk, who):
     rows.append(f"上级：{owner}（主人）" if par == OWNER_PARENT else f"上级：{par}")
     if kids: rows.append(f"下级：{'、'.join(kids[:10])}")
     if can_lead(tk, m): rows.append("你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（不用主人批），instruct 给下级的任务下指令；只动你自己的下级。用法 tasks.py docs 成员")
-    if (m.get("cloud") or {}).get("on"): rows.append(f"你的任务在云端机器上跑（{(m['cloud'].get('platform') or 'linux')}）：云端不过本机的护栏，只有主人列了的仓库能上云；只推任务分支，不碰别的仓库；做完服务把分支拉回本机复验，没有 tasks.py 命令可用。")
+    if (cl := cloud_on(tk, m)) is not None: rows.append(f"你的任务在云端机器上跑（{cl}）：云端不过本机的护栏，只有主人列了的仓库能上云；只推任务分支，不碰别的仓库；做完服务把分支拉回本机复验，没有 tasks.py 命令可用。")
     if m.get("inherited"): rows.append(f"接手时留下的看板和交接：\n{clip(m['inherited'], 400)}")
     return "\n".join(rows)
 
@@ -938,15 +951,20 @@ def stop_triggers(tk, name):
         if w.get("member") == name and w["status"] == "active": wh.set_status(tk.ROOT, w["ref"], "stopped")
 
 
-def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None):
-    """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。"""
+def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
+    """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
+    项目没有主负责人不开工（不变量 6，跟派活一样的闸门）：记一条决策，返回 False，调用方照自己的办法提醒（定时任务连提醒、外部事件、评审都认 False）。
+    tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
+    if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
+        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200]); return False
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or f"成员-{m['name']}", v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
-    if scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
+    if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
+    elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
     ag = m.get("agent") or "claude"
     if ag != "claude":
         conf = (tk.T.get("agents") or {}).get(ag) or {}
