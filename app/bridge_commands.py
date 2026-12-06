@@ -330,6 +330,7 @@ def model_command(args):
             if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
+        if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
         out = f"{who}换成 {tasks.tier_label(r)}，下一轮生效。"
         back = (r["agent"] or "claude") == "claude" and ((cur["agent"] or "claude") != "claude" or kv.get("agent") == "")

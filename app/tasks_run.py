@@ -79,6 +79,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
         kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
         if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
+        if new_ag != "claude" and effort is None and not t.get("effort") and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
     if not kv: return "要写换成什么"
     tk.update(tid, forced=True, **kv)
     tk.decide("换模型", task=tk.ref(t), why=f"{who}：{why}；{json.dumps({k: v for k, v in kv.items() if k in ('agent', 'model', 'effort')}, ensure_ascii=False)}"[:300])

@@ -58,10 +58,12 @@ class ModelSwitch(TT.Base):
     def test_receipt_uses_configured_agent_model_and_effort(self):
         self.only_agy()
         self.assertIn('主控换成 Antigravity · gemini-test · 思考 low', self.cmd('/model 主控 agy'))
+        self.assertEqual(self.t.runtime('ctrl')['effort'], 'low')
         t = self.e.task(status='failed', model='', effort='', verify='true', role='开发', session_started=True)
         self.t.update(t['id'], _force=True, model='', effort='')   # 角色模板会先补一档；这里测的是任务没显式指定时的回落
         out = self.cmd(f"/model {self.t.ref(self.t.load(t['id']))} agy")
         self.assertIn('Antigravity · gemini-test · 思考 low', out)
+        self.assertEqual(self.t.load(t['id'])['effort'], 'low')
 
     def test_reset_says_agent_switches_back_to_claude(self):
         self.only_agy()
