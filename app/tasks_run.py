@@ -68,7 +68,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     if model and cur_ag != "claude":
         info0 = agents.profile(tk._me(), cur_ag, probe=False)
         if model != (info0.get("model") or ""):
-            return f"模型由主人定：{info0.get('label') or cur_ag} 当前用 {info0.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
+            return f"模型由主人定：{info0.get('label') or cur_ag} 当前用 {info0.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
     if model is not None: kv["model"] = model
     if effort is not None: kv["effort"] = effort
     new_ag = agent if agent is not None else None
@@ -80,7 +80,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
             conf = info.get("conf") or {}
             if not cls or not conf: return agents.refusal(info) if info.get("why") else f"没配 {new_ag}"
             if model and model != (info.get("model") or ""):
-                return f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
+                return f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
             if why_not: return f"不能换给 {new_ag}：{why_not}"
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"

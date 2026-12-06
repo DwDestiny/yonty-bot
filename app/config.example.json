@@ -3,6 +3,7 @@
   "owner_name": "张三",
   "owner_open_id": "ou_主人的open_id（scripts/ids.sh 查）",
   "bot_open_id": "ou_机器人的open_id（scripts/ids.sh 查）",
+  "language": "zh",
   "channels": {
     "feishu": {
       "enabled": true,

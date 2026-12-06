@@ -134,6 +134,7 @@ class CheckTest(Base):
             for text, say in (('', '是空的'), ('  \n', '是空的'), ('{"name": "a",}', '第 1 行'), ('[]', '对象'), ('{}', 'name'),
                               (json.dumps({**d, 'channels': []}), 'channels'), (json.dumps({**d, 'channels': {'feishu': None}}), 'channels.feishu'),
                               (json.dumps({**d, 'workdir': 3}), 'workdir'), (json.dumps({**d, 'rules_file': ''}), 'rules_file'), (json.dumps({**d, 'private': {'paths': [1]}}), 'private.paths'),
+                              (json.dumps({**d, 'language': 'fr'}), 'language'), (json.dumps({**d, 'language': ''}), 'language'),
                               (json.dumps({**d, 'allow_extra': 'x'}), 'allow_extra'), (json.dumps({**d, 'allow_extra': ['Bash(*)']}), '太宽'),
                               (json.dumps({**d, 'service_name': 'a/b'}), 'service_name'), (json.dumps({**d, 'workdir': str(self.inst)}), 'workdir')):
                 with self.subTest(installed=installed, text=text[:40], say=say):
