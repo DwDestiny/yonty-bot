@@ -147,4 +147,4 @@ grep 外部事件 <实例目录>/state/decisions.jsonl | tail
 
 - 菜单点了没反应：开发者后台没订阅 `application.bot.menu_v6`，或菜单项的响应动作不是“推送事件”，或 event_key 写错（要写 `members`、`projects`、`todo`、`tasks`、`more`）。改完要重新发布版本。`logs/bridge.log` 里搜 `[lark-menu]` 看接收进程有没有起来、搜 `menu key ignored` 看收到的是什么键。
 - 菜单回的是文字不是卡片：卡片按钮的接收进程没起来（没订阅 `card.action.trigger`）。服务这时不发按钮，因为按了没人收。日志里搜 `[lark-card]`。
-- 两个进程各自重连，一个退出不影响另一个。配法见 [feishu-menu.md](feishu-menu.md)。
+- 两个进程各自重连，一个退出不影响另一个。起来不到一分钟就退出的，重连间隔从 30 秒加倍到最长 5 分钟。配法见 [feishu-menu.md](feishu-menu.md)。

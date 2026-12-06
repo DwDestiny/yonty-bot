@@ -263,12 +263,31 @@ class TalkButtonTest(MenuBase):
         self.e.sent.clear(); self.say('/projects'); self.assertIn('proj：主负责人 Max', self.said()); self.assertIn('在跑', self.said())
         self.assertEqual(self.e.streams, [])
 
+    def test_roster_limit_is_twelve(self):
+        mk = lambda n: [{'name': f'N{i}', 'title': '', 'intro': 'x', 'scope': 's', 'now': '闲着', 'goal_todo': False, 'project': 'proj'} for i in range(n)]
+        self.b.members_facts = lambda: mk(12); self.assertIsNotNone(self.b.members_card())
+        self.b.members_facts = lambda: mk(13); self.assertIsNone(self.b.members_card())
+
     def test_slash_commands_are_owner_private_only(self):
         for c in ('/members', '/projects', '/todo'):
             self.e.sent.clear(); self.say(c, sender=MATE); self.assertIn('只有', self.said()); self.assertNotIn('Max', self.said())
             self.e.sent.clear(); self.say(c, chat='oc_g', chat_type='group'); self.assertIn('私聊', self.said())
         self.assertEqual(self.e.streams, [])
         self.e.sent.clear(); self.say('/todo'); self.assertIn('没有要你处理', self.said()); self.assertEqual(self.e.streams, [])
+
+
+class RetryTest(MenuBase):
+    def test_consumer_that_dies_at_once_is_retried_with_growing_gaps(self):
+        waits, cmds = [], []
+        class Stop:
+            def __init__(s): s.n = 0
+            def is_set(s): return s.n >= 4
+            def wait(s, t): waits.append(t); s.n += 1
+        class P:
+            def __init__(s, cmd, **kw): cmds.append(cmd); s.stdin = None; s.stdout = iter([]); s.stderr = iter([])
+            def wait(s): return 2
+        with mock.patch('subprocess.Popen', P): self.b.event_loop(Stop(), 'application.bot.menu_v6', lambda ev: None, {'at': 0}, 'menu')
+        self.assertEqual(waits, [30, 60, 120, 240]); self.assertEqual(len(cmds), 4)
 
 
 class ReplyChatTest(MenuBase):

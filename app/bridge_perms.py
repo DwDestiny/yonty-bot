@@ -309,7 +309,9 @@ def card_handle(ev):
 def event_loop(stopping, key, handler, ready, tag):
     """收飞书的一类事件（lark-cli 一个事件键一个 event consume 进程）。ready 是这个进程自己的就绪标记 {"at": 时间}：起来了才写，退出清零；
     两类事件各一份，一个退出不影响另一个。退出就隔一会儿重连。handler(事件 dict) 出错只记日志。"""
+    fails = 0
     while not stopping.is_set():
+        t0 = time.time()
         p = subprocess.Popen(["lark-cli", "event", "consume", key, "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
         def err(p=p):
@@ -324,8 +326,9 @@ def event_loop(stopping, key, handler, ready, tag):
         rc = p.wait()
         th.join(5)   # 读完 stderr 再清零：晚到的“ready”不能把已退出的进程又标成就绪
         ready["at"] = 0
+        fails = fails + 1 if time.time() - t0 < 60 else 0   # 起来不到一分钟就退（没订阅、没权限）：隔得越来越久再试，最多 5 分钟，日志不被刷屏
         br.log.warning("%s consumer exited rc=%s", tag, rc)
-        stopping.wait(30)
+        stopping.wait(min(30 * 2 ** max(fails - 1, 0), 300))
 
 
 def card_loop(stopping):
