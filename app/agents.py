@@ -932,21 +932,30 @@ def devin_acp(argv, stdin, stdout):
     cmd = [o.bin, "--config", o.config, "acp"] + (["--cloud"] if o.cloud else ["--model", o.model]) + (["--agent-type", o.agent_type] if o.agent_type else [])
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf, text=True, cwd=cwd,
                          env=env, preexec_fn=die_with_me)
-    names, sidbox = set(), [""]
+    names, sidbox, cp = set(), [""], [None]
+    def rescrub():   # 云端：这一轮写进 Devin 日志的部分按最后认得的姓名整段再过一遍（正常收尾和被服务停掉都要过；SIGKILL 过不了）
+        if not (o.cloud and cp[0] and o.stderr): return
+        cp[0].join(1)
+        try:
+            with open(o.stderr, "r+b") as f:
+                f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
+        except OSError: pass
     def on_term(*_):   # 云端会话关了终端也不停（按额度计）：服务停这一轮时先告诉它取消
         if o.cloud and sidbox[0]:
             try: p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sidbox[0]}}) + "\n"); p.stdin.flush(); time.sleep(0.3)
             except Exception: pass
-        p.kill(); os._exit(143)
+        p.kill()
+        try: p.wait(2)
+        except Exception: pass
+        rescrub(); os._exit(143)
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k):
         if o.cloud: k = cloud_scrub(k, names)
         stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
-    cp = None
     if o.cloud and errf:   # 云端的 Devin 日志里可能有发起人的姓名邮箱：过一遍再存（姓名要先在事件里出现才认得，所以收尾时再整段过一遍）
         def cp_err():
             for line in p.stderr: errf.write(cloud_redact(line, names)); errf.flush()
-        cp = threading.Thread(target=cp_err, daemon=True); cp.start()
+        cp[0] = threading.Thread(target=cp_err, daemon=True); cp[0].start()
     def fail(msg):   # 出错才把 Devin 日志的末尾几行带进错误信息（原因的文字先截，日志末尾接在后面，不会被截掉）
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
@@ -1062,13 +1071,9 @@ def devin_acp(argv, stdin, stdout):
         except OSError: pass
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
-        if cp: cp.join(3)
+        if cp[0]: cp[0].join(3)
+        rescrub()
         if errf: errf.close()
-        if cp and o.stderr:   # 收尾：这一轮写进日志的部分按最后认得的姓名整段再过一遍
-            try:
-                with open(o.stderr, "r+b") as f:
-                    f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
-            except OSError: pass
 
 
 class Devin:

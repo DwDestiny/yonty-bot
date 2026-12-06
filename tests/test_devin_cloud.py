@@ -173,6 +173,17 @@ class DevinCloudTest(CloudBase):
         self.assertIn('云端：开；platform macos', tk.members.show(me, tk.members.get(me, 'Dee')))
         pf = tk.members.profile(me, 'Dee'); self.assertIn('云端机器上跑（macos）', pf); self.assertNotIn('Devin', pf); self.assertNotIn('Claude', pf)
 
+    def test_killed_client_still_scrubs_stderr(self):
+        """服务掐掉小客户端（工具调用超限、超时、取消）时，Devin 日志照样去掉发起人的姓名邮箱：姓名先出现在 stderr 里、后来才在事件里认得也一样。"""
+        self.conf['max_requests'] = 0
+        t = self.go(thing='被掐')
+        self.assertEqual(t['agent'], 'claude', self.t.events(t['id'])); self.assertIn('工具调用超过', t['agent_why'])
+        for f in self.tdir(t).rglob('*'):
+            if f.is_file():
+                txt = f.read_text(errors='replace')
+                for s in PII: self.assertNotIn(s, txt, f'{f.name} 里有发起人的 {s}')
+        self.assertIn('INFO user', (self.tdir(t) / 'devin-stderr.log').read_text())
+
     def test_stderr_scrub_needs_scrub(self):
         """cloud_scrub 的单元：嵌套里的 sender、email 字段整个删，文字里的邮箱、已知姓名换掉；ASCII 姓名按词界，不误伤别的词。"""
         ag = self.t.agents

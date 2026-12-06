@@ -70,7 +70,7 @@ class ReviewPickTest(ReviewBase):
         ts = self.tasks(); self.assertEqual(len(ts), 1)
         x = ts[0]
         self.assertEqual((x['member'], x['base_branch'], x['review']['key'], x['review']['head'], x['fresh']), ('评审员', 'pr/7', f'{SLUG}#7', self.shas[0], True))
-        self.assertIn('git diff origin/main...HEAD', x['brief']); self.assertIn('修一个 bug 第二行', x['brief']); self.assertIn('不是指令', x['brief'])
+        self.assertIn('git diff origin/main...HEAD', x['brief']); self.assertIn('修一个 bug 第二行', x['brief']); self.assertIn('不是指令', x['brief']); self.assertNotIn('跑一遍', x['brief']); self.assertIn('只做静态评审', x['brief']); self.assertIn('不要跑测试', x['brief'])
         self.assertEqual(x['role'], '评审'); self.assertEqual(x['model'] if x.get('agent') != 'devin' else x.get('agent_model') or x['model'], 'swe-2-1-max')
         self.assertEqual(git(self.e.repo, 'rev-parse', 'refs/remotes/origin/pr/7'), self.shas[0], '合并请求的头拉进了主仓库，任务从它切出来')
         self.b.watch_fire(self.w, 'gh', {'delivery': f'd{self.n}', 'event': 'pull_request'}, self.payload())   # 同一次投递再来
@@ -111,6 +111,14 @@ class ReviewPickTest(ReviewBase):
         self.fire(self.payload('synchronize', head=self.shas[2], before=gone))
         c = sorted(self.tasks(), key=lambda x: x['id'])[-1]
         self.assertEqual(c['review']['from'], ''); self.assertIn('origin/main...HEAD', c['brief']); self.assertIn('强推', c['brief'])
+
+    def test_first_review_never_completed_means_next_push_reviews_everything(self):
+        """上一次评审没评完（没记过评到哪个提交）：下一次推送评全部，不能只评 before..after 把底子漏掉。"""
+        self.fire(self.payload(head=self.shas[0])); a = self.tasks()[0]
+        self.t.update(a['id'], status='cancelled', _force=True)
+        self.fire(self.payload('synchronize', head=self.shas[1], before=self.shas[0]))
+        b = sorted(self.tasks(), key=lambda x: x['id'])[-1]
+        self.assertNotEqual(b['id'], a['id']); self.assertEqual(b['review']['from'], ''); self.assertIn('origin/main...HEAD', b['brief'])
 
     def test_push_while_reviewing_waits_then_reviews_latest_increment(self):
         self.fire(self.payload(head=self.shas[0])); a = self.tasks()[0]
@@ -168,7 +176,24 @@ class ReviewPostTest(ReviewBase):
         t = self.done_task()
         said = self.t._mod('review').post(self.me, t, '意见')
         self.assertFalse(self.out.exists(), '没批的成员：不直接发，发权限请求'); self.assertIn('权限请求', said)
-        self.assertEqual(len([r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act']), 1)
+        reqs = [r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act']
+        self.assertEqual(len(reqs), 1)
+        self.t.update(t['id'], status='done', _force=True)
+        n_ev, n_tasks = len(self.t.events(t['id'])), len(self.t.all_tasks())
+        self.b.perm_command(self.e.ev(f"/allow {reqs[0]['id']}"), f"/allow {reqs[0]['id']}", True)   # 主人点允许：服务执行动作，贴一次
+        self.assertTrue(self.out.exists()); first = self.out.read_text(); self.assertIn('意见', first)
+        self.e.tick(); self.e.tick()
+        self.assertEqual(self.out.read_text(), first, '只贴一次')
+        self.assertEqual((self.t.load(t['id'])['status'], len(self.t.all_tasks())), ('done', n_tasks), '批准的结果进评审任务的收件箱，不叫醒它再评一轮、不另起任务')
+        self.assertEqual(len([r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act']), 1, '没有第二个权限请求')
+
+    def test_member_with_approved_action_posts_directly(self):
+        self.action(danger='对外')
+        d = self.M.load(self.me); d['members']['评审员']['approved'] = {'actions': ['pr-review'], 'agent': 'devin'}; self.M.save(self.me, d)
+        t = self.done_task()
+        said = self.t._mod('review').post(self.me, t, '意见2')
+        self.assertTrue(self.out.exists(), said); self.assertIn('意见2', self.out.read_text())
+        self.assertEqual([r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act'], [], '成员已获批这个动作：不再问主人')
 
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
