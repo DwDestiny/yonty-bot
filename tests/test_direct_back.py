@@ -67,6 +67,26 @@ class OriginChatTest(Base):
         self.assertEqual(len(grp), 1, self.e.out()[-500:])
         self.assertTrue(grp[0].startswith('【Max · 宣发经理】\n错字改了 GRP-1'), grp[0])
 
+    def test_task_whose_origin_has_only_a_session_key_still_reports(self):
+        """主控代建的定时任务，来源只有会话键，没有聊天 ID 和可引用的消息：回话按键里的聊天发出去，不报错、不反复重试（5.0.1）。"""
+        t = self.running()
+        o = t['origin']
+        self.t.update(t['id'], origin={'channel': 'feishu', 'key': o['key'], 'chat_type': 'p2p'}, requester=dict(t['requester'], owner=False, id='schedule'))
+        t = self.t.load(t['id'])
+        self.assertEqual(self.b.origin_chat(t['origin']), o['chat_id'])
+        self.assertEqual(self.b.relay_ev(t)['chat_id'], o['chat_id'])
+        n0 = len(self.e.sent)
+        with self.assertNoLogs(self.b.log, 'ERROR'):
+            self.finish(t, 'done', '跑完了 KEY-1')
+        got = [x for x in self.e.sent[n0:] if 'KEY-1' in x[2]]
+        self.assertEqual(len(got), 1, self.e.sent[n0:])
+        self.assertEqual(self.t.load(t['id']).get('post_fail', 0), 0)
+
+    def test_origin_chat_reads_every_key_shape(self):
+        oc = self.b.origin_chat
+        self.assertEqual([oc({'key': 'p2p:oc_a'}), oc({'key': 'grp:oc_b:omt_1'}), oc({'key': 'wx:p2p:u1'}), oc({'key': 'wx:grp:g1'}), oc({'key': ''}), oc({}), oc({'chat_id': 'c', 'key': 'p2p:x'})],
+                         ['oc_a', 'oc_b', 'u1', 'g1', '', '', 'c'])
+
 
 class ReturnPathsTest(Base):
     def test_send_question_and_failure_reach_owner_verbatim_once_and_cc(self):

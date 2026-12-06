@@ -28,9 +28,12 @@ def owner_ref(channel):
 
 def task_say(t, text, key):
     """往任务的原会话发一条：飞书引用派活的那条消息，企微推到原会话。"""
-    o = t["origin"]
-    if o["channel"] == "wecom":
-        return br.wecom_send({"op": "send", "chatid": o["chat_id"], "content": br.wecom_trim(text), "ref": key})
+    o = t["origin"]; chat = br.origin_chat(o)
+    if o.get("channel") == "wecom":
+        return br.wecom_send({"op": "send", "chatid": chat, "content": br.wecom_trim(text), "ref": key})
+    if not o.get("message_id"):   # 主控代建的定时任务、触发器：来源只有会话键，没有可引用的消息（5.0.1）。按聊天发，连聊天都没有就私聊主人
+        if not chat: return br.owner_post("feishu", text, key)[1]
+        return br.reply({"channel": "feishu", "message_id": "", "reply_chat": chat}, text, False, key=key)
     return br.reply({"channel": "feishu", "message_id": o["message_id"]}, text, o.get("thread", False), key=key)
 
 
@@ -59,7 +62,7 @@ def owner_post(channel, text, key=None, tries=0):
 
 def same_chat(t, ev):
     o = t["origin"]
-    return ev.get("channel") == o["channel"] and ev.get("chat_id") == o["chat_id"]
+    return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
 def can_see(t, ev): return br.is_owner(ev) or br.same_chat(t, ev)

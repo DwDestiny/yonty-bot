@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.0.1 · 2026-12-06 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.0.1（2026-12-06）按 CHANGELOG 5.0.1。`bridge_relay.origin_chat` 从来源的会话键取聊天 ID；`task_say`、`relay_ev`、`same_chat`、看板同步不再硬取 `chat_id`、`message_id`；`bridge_marks` 代建时把来源记全。
 - 5.0.0（2026-12-06）主控只协调，每个项目一个主负责人成员。设计和决定见 [archive/plan-5.0.md](archive/plan-5.0.md)，用户说明见 CHANGELOG 5.0.0，升级要等在跑的任务做完（`UPGRADE.json`）。
   - 分层和路由：主控不加工主人的话，只选收件人、附留言、管进度。`ops.py` 的 `handoff --to 成员名`（`--project` 等于送给该项目的主负责人）由服务带上主人原话，标准输入只收不超过 300 字的协调留言，进收件箱的 kind 是留言、署名主控、不带主人身份。项目主负责人是上级为“主人”的成员，登记在 `state/projects.json`（`members.set_lead`、`members.lead_of`，命令 `project --do list|set|show` 经 `members.project_command`，只在主人私聊这条链上能写）；项目没有主负责人时 `members.lead_gate` 挡住 `handoff`、`dispatch`，让主控去问主人。直达通道：`bridge_routing.member_prefix`、`member_turn` 认消息开头的 `成员名：`、`@成员名`，去掉的前缀记一条 decide，其余原话经 `members.deliver` 进成员的收件箱（带主人身份）；成员闲着就在它的线上起一轮（对话轮，没有提交就不推分支、不建合并请求，`hooks/git_guard.py` 在 `FCB_CHAT=1` 时硬拦）。`/talk 成员名`、`/back` 由 `bridge_commands.talk_command` 接，“对话中”存 `state/talking.json`（`bridge_routing.talk_get`、`talk_set`、`talk_clear`），`routing.talk_min` 分钟没说话就过期，只对主人私聊生效。回程直达：`bridge_relay.member_say` 把成员任务的完成、失败、提问和催办交给它的上级。上级是主人时经 `delivery.direct` 原样发主人私聊，不起主控的模型，服务自己的话另起一行小字；上级是成员时经 `members.deliver` 写进上级的收件箱。成员退场、项目没有主负责人、成员那一轮起不来这三种送不到的情况，才回到 `bridge_relay.task_relay` 交主控。抄送：`bridge_relay.cc_note` 把每次真送到的往来记进 `state/cc.jsonl`（谁、方向、前 80 字、时间，留最近 20 条），`cc_text` 拼进主控每一轮的看板段，不叫醒主控。留言箱：成员闲着时收到的留言存 `state/member-mail.json`（`members.mail_add`、`mail_unread`、`mail_take`），成员下次开工时 `tasks_run.mail_prompt` 带进第一段提示，`mail_seen` 在这一轮出了结果后才标已读，拼好提示但模型没起来的下次再带。上级成员处置下级的任务用 `task --do cancel|pause|resume`，只限自己子树。删掉的有：项目经理会话（`proj:` 键、`pm_relay`、`pm_marks`）、`dismiss`、`not-mine`、`team.strict`。`roles/项目经理.md` 改成 `docs-agent/项目负责人参考.md` 里的可选参考。测试：`test_direct`、`test_direct_back`、`test_upward_relay`。
   - 系统提示分层：准则 `app/docs-agent/准则.md`（约 2KB，所有会话都带，不点名任何 Agent），主控聊天按“准则 → 总览 → 守则 → 常驻提示词”拼（`tasks.chat_text`，`rules_size.join_chat`），成员和任务按“准则 → 守则里的共享节 → 成员档案 → 常驻提示词 → skill 清单”拼（`tasks._task_rules`，共享节由 `tasks.shared_sections` 按配置 `rules.shared` 抽，默认“隐私和安全”“安全底线”；清单是 `tasks.skill_list`，不超过 600 字节，正文用 `tasks.py docs 主题` 读）。总览只给主控。守则模板 `app/rules/base.md` 瘦到 9KB 以内，办法类的内容挪进 `docs-agent` 的主题篇，“版本负责人”的干活办法在 `app/workflows/版本负责人`。Claude 专有的几句话从首条提示挪到 `agents.py` 各 Agent 的 `tips()`，只有 Claude 返回内容。大小检查：任务版超过 `tasks.RULES_TASK_MAX`（12KB）只记一条 decide；agy 的规则文件超过 `agents.AGY_RULES_MAX`（24KB）拒绝开工，因为 agy 按字节在 24KB 处截断，被截的是后面的内容。`app/rules_size.py` 的 `overrun` 给出超限时各节的字节数，`/status` 和升级说明用它提示主人精简哪几节。回滚办法：旧版本不读准则，照常用实例守则。坑：准则和总览要放在最前面，规则文件超限时被截的就该是主人自己加的那部分。
