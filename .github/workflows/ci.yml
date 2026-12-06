@@ -1,6 +1,6 @@
 # GEB-L3
 # Input: tests/、scripts/ci/（分片脚本和耗时表）、docs/assets/source/<目录> 里的检查脚本。
-# Output: 改动判断；需要全量时，全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、页面检查和 ci-ok 汇总结果。
+# Output: 每次触发都跑：全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、文档检查和隐私扫描、页面检查、ci-ok 汇总结果。
 # Pos: 全仓唯一的 CI。只认本仓的 main、ci/** 推送和手动触发，别人 fork 的代码不上机；
 #   不带任何外部凭证，不用缓存，不传产物。说明见 docs/ci.md。
 name: ci
@@ -9,16 +9,9 @@ on:
   push:
     branches: [main, "ci/**"]
   workflow_dispatch:
-    inputs:
-      full:
-        description: "跑全量，忽略纯文档和 main 重复的跳过"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -29,30 +22,18 @@ defaults:
     shell: bash
 
 jobs:
-  changes:
-    name: changes
+  shards:
+    name: shards
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      run_full: ${{ steps.scan.outputs.run_full }}
-      pages: ${{ steps.scan.outputs.pages }}
-      docs_only: ${{ steps.scan.outputs.docs_only }}
-      duplicate: ${{ steps.scan.outputs.duplicate }}
       shards: ${{ steps.shards.outputs.shards }}
+      shard_count: ${{ steps.shards.outputs.shard_count }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: 判断改动和 main 重复
-        id: scan
-        env:
-          EVENT_BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
-          INPUT_FULL: ${{ inputs.full }}
-          CI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/ci/ci_changes.py scan
 
       - name: 假的 claude 放在 PATH 最前
         run: |
@@ -63,16 +44,24 @@ jobs:
 
       - name: 算测试分片
         id: shards
-        if: ${{ steps.scan.outputs.run_full == '1' }}
         run: |
           shards="$(python3 scripts/ci/split_tests.py matrix)"
+          shard_count="$(python3 scripts/ci/split_tests.py count)"
+          python3 - "$shards" "$shard_count" <<'PY'
+          import json, sys
+          shards = json.loads(sys.argv[1])
+          shard_count = int(sys.argv[2])
+          want = list(range(1, shard_count + 1))
+          if shards != want:
+              raise SystemExit(f"matrix 片号 {shards} 和固定片数 {shard_count} 不一致")
+          PY
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          echo "测试分片：$shards"
+          echo "shard_count=$shard_count" >> "$GITHUB_OUTPUT"
+          echo "测试分片：$shards，固定片数：$shard_count"
 
   docs:
     name: docs
     runs-on: ubuntu-24.04
-    needs: changes
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -98,14 +87,14 @@ jobs:
         run: python3 -m unittest tests.test_repo_docs tests.test_secret_scan
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        if: ${{ !cancelled() && needs.changes.outputs.pages == '1' }}
+        if: ${{ !cancelled() }}
         with:
           node-version: "22"
           package-manager-cache: false
 
       - name: 装页面检查要的字体和浏览器
         id: page-deps
-        if: ${{ !cancelled() && needs.changes.outputs.pages == '1' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
@@ -153,13 +142,12 @@ jobs:
   test:
     name: tests-${{ matrix.shard }}
     runs-on: ubuntu-24.04
-    needs: changes
-    if: ${{ needs.changes.outputs.run_full == '1' }}
+    needs: shards
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        shard: ${{ fromJSON(needs.shards.outputs.shards) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -237,23 +225,47 @@ jobs:
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-24.04
-    needs: [changes, docs, test]
+    needs: [shards, docs, test]
     if: ${{ !cancelled() }}
     timeout-minutes: 5
     steps:
       - name: 汇总检查结果
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
+          SHARDS_RESULT: ${{ needs.shards.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          RUN_FULL: ${{ needs.changes.outputs.run_full }}
+          SHARD_COUNT: ${{ needs.shards.outputs.shard_count }}
+          SHARD_LIST: ${{ needs.shards.outputs.shards }}
         run: |
-          echo "changes=$CHANGES_RESULT docs=$DOCS_RESULT tests=$TEST_RESULT run_full=$RUN_FULL"
-          test "$CHANGES_RESULT" = success
-          test "$DOCS_RESULT" = success
-          if [ "$RUN_FULL" = 1 ]; then
-            test "$TEST_RESULT" = success
-          else
-            test "$TEST_RESULT" = skipped || test "$TEST_RESULT" = success
-          fi
-          echo "ci-ok：通过"
+          python3 - <<'PY'
+          import json, os, sys
+
+          print(f"shards={os.environ['SHARDS_RESULT']} docs={os.environ['DOCS_RESULT']} tests={os.environ['TEST_RESULT']}")
+          bad = []
+          for name in ("SHARDS_RESULT", "DOCS_RESULT", "TEST_RESULT"):
+              if os.environ[name] != "success":
+                  bad.append(f"{name}={os.environ[name]}，不是 success")
+
+          try:
+              expected = int(os.environ.get("SHARD_COUNT", ""))
+          except ValueError:
+              expected = 0
+          try:
+              shards = json.loads(os.environ.get("SHARD_LIST", ""))
+          except json.JSONDecodeError:
+              shards = []
+          want = list(range(1, expected + 1)) if expected else []
+          if not expected:
+              bad.append("固定片数输出缺失或不是正整数")
+          elif shards != want:
+              bad.append(f"matrix 片号 {shards} 和固定片数 {expected} 不一致")
+          successful_shards = len(shards) if os.environ["TEST_RESULT"] == "success" else None
+          if os.environ["TEST_RESULT"] == "success" and successful_shards != expected:
+              bad.append(f"实际成功的测试作业数 {successful_shards} 不等于固定片数 {expected}")
+
+          if bad:
+              print("；".join(bad))
+              sys.exit(1)
+          print(f"实际成功的测试作业数={successful_shards}（tests matrix 是 success，表示 matrix 生成的每一片都是 success）")
+          print("ci-ok：通过")
+          PY

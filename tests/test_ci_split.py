@@ -1,12 +1,14 @@
-"""CI 分片和跳过判断：纯文档识别、三种触发的对比基准、tree 通过记录、各片测试不重复不遗漏。
+"""CI 分片：片数固定、各片不重复不遗漏、unittest discover 盲区、单片的执行核对。
 
-Input:  scripts/ci/ci_changes.py、scripts/ci/split_tests.py；临时 git 仓库
+Input:  scripts/ci/split_tests.py；临时目录里的小测试集
 Output: unittest 结果
 Pos:    tests/ 下测 CI 行为本身的测试
 """
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,127 +18,76 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 sys.path.insert(0, str(ROOT / "scripts"))
-import ci_changes as CC  # noqa: E402
 import split_tests as ST  # noqa: E402
 
 
-class DocsOnlyTest(unittest.TestCase):
-    def test_doc_paths(self):
-        good = ["docs/ci.md", "docs/assets/hero/x.svg", "README.md", "CHANGELOG.md", ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/ISSUE_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE.md"]
-        self.assertTrue(CC.docs_only(good))
-        self.assertTrue(CC.docs_only(["docs/x.md"]))
-
-    def test_counterexamples_are_not_docs_only(self):
-        for files in (["app/x.py", "docs/y.md"], ["tests/test_x.py"], [".github/workflows/ci.yml"], ["app/docs-agent/准则.md"], ["scripts/ci/split_tests.py"], []):
-            with self.subTest(files=files):
-                self.assertFalse(CC.docs_only(files))
+PASS_TEST = """import unittest
+class T(unittest.TestCase):
+    def test_x(self):
+        pass
+"""
 
 
-class ScanRepo:
+class SmallRepo:
+    """一份可复制 split_tests.py 进去真跑的最小仓库。假的 systemctl 让单片不再包 systemd scope。"""
+
     def __init__(self, test):
-        self.t = tempfile.TemporaryDirectory(); test.addCleanup(self.t.cleanup)
-        self.d = self.t.name
-        self.git("init", "-q", "-b", "main")
-        for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
-            self.git("config", k, v)
+        self.t = tempfile.TemporaryDirectory()
+        test.addCleanup(self.t.cleanup)
+        self.d = Path(self.t.name)
+        (self.d / "scripts" / "ci").mkdir(parents=True)
+        (self.d / "tests").mkdir()
+        shutil.copy2(ROOT / "scripts" / "ci" / "split_tests.py", self.d / "scripts" / "ci" / "split_tests.py")
+        (self.d / "scripts" / "ci" / "test-durations.txt").write_text("", encoding="utf-8")
+        fakebin = self.d / "fakebin"
+        fakebin.mkdir()
+        systemctl = fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        systemctl.chmod(0o755)
 
-    def git(self, *a):
-        return subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+    def write(self, rel, text):
+        path = self.d / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
-    def commit(self, path, text, message="x"):
-        p = Path(self.d, path); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text, encoding="utf-8")
-        self.git("add", path); self.git("commit", "-qm", message)
-        return self.git("rev-parse", "HEAD")
-
-    def scan(self, event, ref, **kw):
-        env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_TOKEN": "", "GITHUB_REPOSITORY": "", "INPUT_FULL": ""}
-        env.update(kw)
-        return CC.scan_dir(self.d, env)
-
-
-class ScanBaseTest(unittest.TestCase):
-    def test_push_main_compares_with_before(self):
-        r = ScanRepo(self); first = r.commit("app/x.py", "x=1\n"); r.commit("docs/y.md", "文档\n")
-        out = r.scan("push", "refs/heads/main", EVENT_BEFORE=first)
-        self.assertEqual((out["docs_only"], out["run_full"]), ("1", "0"))
-        r.commit("app/x.py", "x=2\n")
-        out = r.scan("push", "refs/heads/main", EVENT_BEFORE=first)
-        self.assertEqual((out["docs_only"], out["run_full"]), ("0", "1"), "app+x.py 和文档一起改也不算纯文档")
-
-    def test_push_ci_branch_and_dispatch_compare_with_main(self):
-        r = ScanRepo(self); base = r.commit("app/x.py", "x=1\n"); r.git("update-ref", "refs/remotes/origin/main", base)
-        r.git("checkout", "-q", "-b", "ci/demo"); r.commit("docs/y.md", "文档\n")
-        for event, ref in (("push", "refs/heads/ci/demo"), ("workflow_dispatch", "refs/heads/ci/demo")):
-            with self.subTest(event):
-                out = r.scan(event, ref, EVENT_BEFORE=r.git("rev-parse", "HEAD~1"))
-                self.assertEqual((out["docs_only"], out["run_full"]), ("1", "0"))
-
-    def test_pull_request_compares_with_pr_base_and_empty_diff_is_not_docs(self):
-        r = ScanRepo(self); base = r.commit("app/x.py", "x=1\n"); r.commit("docs/y.md", "文档\n")
-        out = r.scan("pull_request", "refs/pull/1/merge", PR_BASE=base)
-        self.assertEqual((out["docs_only"], out["run_full"]), ("1", "0"))
-        out = r.scan("pull_request", "refs/pull/1/merge", PR_BASE=base, INPUT_FULL="true")
-        self.assertEqual((out["docs_only"], out["run_full"]), ("1", "1"), "full=true 时仍识别纯文档，但强制跑全量")
-        r.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        out = r.scan("workflow_dispatch", "refs/heads/main")
-        self.assertEqual((out["docs_only"], out["run_full"]), ("0", "1"), "手动重跑 main 没有改动文件，不能按纯文档跳过")
-
-    def test_uncomparable_diff_runs_full_and_pages(self):
-        r = ScanRepo(self); r.commit("docs/y.md", "文档\n")
-        out = r.scan("push", "refs/heads/main", EVENT_BEFORE="0" * 40)
-        self.assertEqual((out["run_full"], out["pages"]), ("1", "1"), "比不出差异时全量测试和页面检查都按最保守处理")
+    def cli(self, *args):
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PATH"] = str(self.d / "fakebin") + os.pathsep + env.get("PATH", "")
+        return subprocess.run([sys.executable, "scripts/ci/split_tests.py", *args], cwd=self.d, env=env,
+                              capture_output=True, text=True, timeout=30)
 
 
-class PassedTreeTest(unittest.TestCase):
-    def test_full_ci_passed_requires_real_test_jobs(self):
-        legacy = [{"name": "tests", "conclusion": "success"}, {"name": "sandbox", "conclusion": "success"}]
-        self.assertTrue(CC.full_ci_passed(legacy))
-        for jobs in (
-            [{"name": "tests", "conclusion": "skipped"}, {"name": "sandbox", "conclusion": "success"}],
-            [{"name": "tests", "conclusion": "success"}, {"name": "sandbox", "conclusion": "success"}, {"name": "hosted", "conclusion": "skipped"}],
-        ):
-            self.assertFalse(CC.full_ci_passed(jobs))
-        new = legacy + [{"name": "hosted", "conclusion": "success"}]
-        self.assertTrue(CC.full_ci_passed(new))
+class PartitionValidationTest(unittest.TestCase):
+    def test_partition_check_rejects_wrong_count_overlap_and_incomplete_union(self):
+        every = ["test_a.T.test_one", "test_a.T.test_two"]
+        wrong_count = ST.partition_bad({1: every}, every, 2)
+        self.assertTrue(any("片数要是 2" in x for x in wrong_count), wrong_count)
 
-    def test_full_ci_passed_with_shards_requires_every_shard(self):
-        jobs = [{"name": f"tests-{i}", "conclusion": "success"} for i in range(1, ST.SHARD_COUNT + 1)]
-        self.assertTrue(CC.full_ci_passed(jobs))
-        for bad in ("skipped", "failure", "cancelled"):
-            one = [dict(x) for x in jobs]; one[2]["conclusion"] = bad
-            self.assertFalse(CC.full_ci_passed(one), bad)
+        overlap = ST.partition_bad({1: every, 2: every}, every, 2)
+        self.assertTrue(any("两两不相交" in x for x in overlap), overlap)
 
-    def test_tree_already_passed_matches_only_full_runs(self):
-        tree = "a" * 40
-        def fetch(url):
-            if url.endswith("runs?status=success&per_page=30"):
-                return {"workflow_runs": [{"id": 7, "head_sha": "b" * 40, "head_commit": {"tree_id": tree}, "html_url": "https://example.test/run/7"},
-                                          {"id": 8, "head_sha": "c" * 40, "head_commit": {"tree_id": tree}, "html_url": "https://example.test/run/8"}]}
-            if "/actions/runs/7/" in url:
-                return {"jobs": [{"name": "tests", "conclusion": "skipped"}, {"name": "sandbox", "conclusion": "success"}]}
-            if "/actions/runs/8/" in url:
-                return {"jobs": [{"name": "tests", "conclusion": "success"}, {"name": "sandbox", "conclusion": "success"}]}
-            raise AssertionError(url)
-        ok, note = CC.tree_already_passed(tree, "o/r", "token", fetch=fetch)
-        self.assertTrue(ok, note); self.assertIn("同一份代码已在", note)
+        missing = ST.partition_bad({1: every[:1]}, every, 1)
+        self.assertTrue(any("并集不等于 unittest discover 出的全量" in x for x in missing), missing)
 
-    def test_tree_can_come_from_commit_api(self):
-        tree, sha = "a" * 40, "c" * 40
-        def fetch(url):
-            if "workflow_runs" in url or url.endswith("runs?status=success&per_page=30"):
-                return {"workflow_runs": [{"id": 8, "head_sha": sha}]}
-            if url.endswith("/commits/" + sha):
-                return {"commit": {"tree": {"sha": tree}}}
-            if "/actions/runs/8/" in url:
-                return {"jobs": [{"name": "tests", "conclusion": "success"}, {"name": "sandbox", "conclusion": "success"}]}
-            raise AssertionError(url)
-        ok, note = CC.tree_already_passed(tree, "o/r", "token", fetch=fetch)
-        self.assertTrue(ok, note)
+    def test_check_rejects_test_file_that_unittest_discover_misses(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", PASS_TEST)
+        repo.write("tests/hidden/test_b.py", PASS_TEST)   # hidden 没有 __init__.py，discover 看不到
+        r = repo.cli("check", "1")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("hidden/test_b.py", r.stdout)
+        self.assertIn("没被 unittest discover 收进来", r.stdout)
 
-    def test_tree_query_failure_means_not_passed(self):
-        def fetch(url): raise OSError("offline")
-        ok, note = CC.tree_already_passed("a" * 40, "o/r", "token", fetch=fetch)
-        self.assertFalse(ok); self.assertIn("失败", note)
+    def test_check_accepts_nested_package_that_unittest_discover_sees(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", PASS_TEST)
+        repo.write("tests/pkg/__init__.py", "")
+        repo.write("tests/pkg/test_b.py", PASS_TEST)
+        r = repo.cli("check", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pkg.test_b", r.stdout)
 
 
 class SplitTest(unittest.TestCase):
@@ -161,12 +112,17 @@ class SplitTest(unittest.TestCase):
         self.assertLessEqual(max(totals), 240, "最慢一片的预估超过 4 分钟，要增加片数或更新耗时表")
         self.assertLessEqual(max(totals) - min(totals), 10, f"各片不均衡：{totals}")
 
-    def test_matrix_output_matches_configured_shard_count(self):
+    def test_matrix_and_count_output_match_configured_shard_count(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = ST.matrix()
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out.getvalue()), list(range(1, ST.SHARD_COUNT + 1)))
+
+        repo = SmallRepo(self)
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(int(r.stdout.strip()), ST.SHARD_COUNT)
 
     def test_duration_estimate_scales_and_unknown_files_use_average(self):
         estimates, avg = ST.estimate({"test_a": 10, "test_b": 4}, {"test_a": (10, 5)})
@@ -185,6 +141,66 @@ class SplitTest(unittest.TestCase):
         self.assertTrue(any("不是整数" in x for x in bad))
         self.assertTrue(any("模块重复" in x for x in bad))
         self.assertTrue(any("条数要大于 0" in x for x in bad))
+
+
+class RunShardTest(unittest.TestCase):
+    def test_run_passes_on_small_fixture(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", PASS_TEST)
+        r = repo.cli("run", "1", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("编号一致", r.stdout)
+
+    def test_run_fails_when_ran_ids_differ_from_expected_ids(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", """import unittest
+from pathlib import Path
+p = Path(__file__).with_name("imports")
+try:
+    n = int(p.read_text())
+except Exception:
+    n = 0
+p.write_text(str(n + 1))
+class T(unittest.TestCase):
+    def test_one(self):
+        pass
+    def test_two(self):
+        pass
+def flat(suite):
+    for x in suite:
+        if isinstance(x, unittest.TestSuite):
+            yield from flat(x)
+        else:
+            yield x
+def load_tests(loader, tests, pattern):
+    xs = list(flat(tests))
+    return unittest.TestSuite(xs if n == 0 else xs[:1])
+""")
+        r = repo.cli("run", "1", "1")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("编号对不上", r.stdout)
+        self.assertIn("rc=0  test_a  1/2 条", r.stdout)
+
+    def test_run_accepts_nested_package_that_unittest_discover_sees(self):
+        repo = SmallRepo(self)
+        repo.write("tests/pkg/__init__.py", "")
+        repo.write("tests/pkg/test_b.py", PASS_TEST)
+        r = repo.cli("run", "1", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pkg.test_b  1/1 条", r.stdout)
+
+    def test_run_fails_when_a_test_is_skipped(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", """import unittest
+class T(unittest.TestCase):
+    @unittest.skip("故意")
+    def test_x(self):
+        pass
+""")
+        r = repo.cli("run", "1", "1")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("test_a.T.test_x", r.stdout)
+        self.assertIn("故意", r.stdout)
 
 
 if __name__ == "__main__":

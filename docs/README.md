@@ -41,7 +41,7 @@
 |---|---|
 | [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
-| [ci.md](ci.md) | CI 怎么跑：全量测试分片在 GitHub 自带机器并行跑、页面检查、外部合并请求怎么验 |
+| [ci.md](ci.md) | CI 怎么跑：每次必跑全量，测试分片在 GitHub 自带机器并行跑，外加页面检查和外部合并请求验法 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 怎么提议题、改代码、提合并请求 |
 | [SECURITY.md](../SECURITY.md) | 发现安全问题怎么报 |
