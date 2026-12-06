@@ -76,13 +76,13 @@ class MemberTest(Base):
         self.assertEqual(self.M.get(self.me, 'Max')['status'], 'retired')
         self.assertFalse(self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y')[0])   # 退场的也占着名字
 
-    def test_only_owner_chain_writes_and_pm_only_own_project(self):
+    def test_only_owner_chain_writes_and_lead_only_own_project(self):
         ro = dict(self.ctx, write=False)
         ok, msg = self.cmd('member', ro, do='add', name='Max', repo=self.repo, intro='x', objective='y')
         self.assertFalse(ok); self.assertIn('主人私聊', msg)
         self.assertTrue(self.cmd('member', ro, do='list')[0])   # 看可以
-        pm = dict(self.ctx, project='别的项目', by='别的项目 的项目经理')
-        self.assertIn('只建自己项目', self.cmd('member', pm, do='add', name='Max', repo=self.repo, intro='x', objective='y')[1])
+        other = dict(self.ctx, project='别的项目', by='别的项目 的负责人')
+        self.assertIn('只能建自己项目', self.cmd('member', other, do='add', name='Max', repo=self.repo, intro='x', objective='y')[1])
 
     def test_retire_refuses_while_busy(self):
         self.add('Max', line='L1')
@@ -263,13 +263,6 @@ class TokenTest(Base):
         self.assertEqual(h['ctx'], 30000); self.assertLess(time.time() - h['last_used'], 5)
         self.assertEqual(self.M.heads_due(self.me), [])   # 这段空闲压过了
 
-    def test_pm_chat_compact_follows_coordinator(self):
-        self.assertIsNone(self.M.chat_compact(self.me, 'proj:proj:p2p:oc_p'))
-        self.add('经理', template='协调', token='warm_min=30 cold_ctx=40000')
-        c = self.M.chat_compact(self.me, 'proj:proj:p2p:oc_p')
-        self.assertEqual((c['idle_min'], c['min_ctx']), (25, 40000))
-        self.assertIsNone(self.M.chat_compact(self.me, 'p2p:oc_p'))
-
 
 class TriggerTest(Base):
     def test_schedule_trigger_runs_as_member(self):
@@ -302,11 +295,16 @@ class TriggerTest(Base):
         self.assertEqual((ts[0]['thing'], ts[0].get('fresh')), ('运营', False))
         self.assertIn('有人提到就回', ts[0]['brief'])
 
-    def test_coordinator_trigger_goes_to_pm_session(self):
-        self.add('经理', template='协调')
+    def test_old_coordinator_trigger_goes_to_lead_inbox(self):
+        """老实例里留下的“协调”成员身上的触发器：5.0 改投项目主负责人成员（写进它的收件箱，署触发器、不带主人身份），不再有项目经理会话。"""
+        self.add('经理')
+        d = self.M.load(self.me); d['members']['经理']['template'] = '协调'; self.M.save(self.me, d)   # 老数据：新建已不允许这个模板
         self.assertIsNone(self.M.fire_coord(self.me, self.M.get(self.me, '经理'), '每天早上看一遍看板', 'proj#S9'))
-        recs = self.t.dl.load(self.me)
-        self.assertTrue(any(r['to'].get('to') == '项目经理' and '看板' in r['text'] for r in recs), recs[-1:])
+        lead = self.M.lead_of(self.me, 'proj')['name']
+        items = [x for t in self.t.all_tasks() if t.get('member') == lead for x in self.t.inbox_items(t['id'])]
+        got = [x for x in items if '看板' in x['text']]
+        self.assertEqual(len(got), 1, items); self.assertFalse(got[0]['owner']); self.assertTrue(got[0]['who'].startswith('触发器 proj#S9'))
+        self.assertEqual([r for r in self.t.dl.load(self.me) if r['to'].get('to') == '项目经理'], [])
 
 
 class DocsTest(Base):
@@ -445,12 +443,6 @@ class AuthorityTest(OC.Harness):
         self.say('有哪些成员', sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertTrue(self.receipts()[-1]['ok'])   # 看可以
 
-    def test_pm_under_owner_dm_writes_own_project(self):
-        self.turns([OC_HANDOFF], [('建了', self.add('Pmx'))])
-        self.say('交给 proj')
-        r = self.receipts()[-1]
-        self.assertTrue(r['ok'], r); m = self.t.members.get(self.t._me(), 'Pmx'); self.assertEqual((m['parent'], m['project']), ('负责人', 'proj'))   # 5.0：没写上级就是项目的主负责人，不再写“项目经理”
-
     def test_unknown_caller_cannot_write(self):
         """5.0：认不出是哪一轮的进程（不是聊天一轮、也不是成员的任务）不能建成员；成员的任务能建下级见 test_member_team。"""
         r = self.run_cmd(['member', '--do', 'add', '--name', 'Self', '--repo', str(self.e.repo), '--read', '/etc'])
@@ -463,8 +455,8 @@ class AuthorityTest(OC.Harness):
         """当场办的命令要在这一轮的 Bash 里数得到，不然服务一律退回“没办”（4.0 前 persona、watch 就是这样用不了）。"""
         for op in self.t.ops.NOW:
             self.assertEqual(len(self.b.DO_CMD.findall(f'cd x && python3 tasks.py {op} --do list')), 1, op)
-        self.turns([('好', [(['persona', '--target', '项目经理'], '说话简短')])])
-        self.say('项目经理以后说话简短点')
+        self.turns([('好', [(['persona', '--target', '项目 proj'], '说话简短')])])
+        self.say('这个项目以后说话简短点')
         self.assertTrue(self.receipts()[-1]['ok'], self.receipts()[-1])
 
     def test_approve_only_owner(self):
