@@ -1,0 +1,403 @@
+"""5.0 S8：底层 Agent 程序的版本检测、/agents、一键更新、更新后自检、暂停派活。
+
+Input:  test_accept_flow 的临时实例；各家程序的 --version、--help、官方发布源、更新命令都是假的（不跑真 CLI，不连网）
+Output: unittest 结果
+Pos:    tests/ 下的行为测试，内容全是虚构的
+"""
+import json
+import os
+import stat
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
+
+HELP = {'claude': '--output-format --session-id --resume --max-budget-usd', 'agy': '--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox',
+        'pi': '--agent-dir --session-dir --no-approve --tools --append-system-prompt', 'zcode': '--mode --prompt'}
+SCRIPT_ACP = """#!/usr/bin/env python3
+import json, sys
+opts = %r
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['method'] == 'initialize': r = {'protocolVersion': 1}
+    else: r = {'sessionId': 's1', 'configOptions': [{'id': i} for i in opts]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+"""
+
+
+class Base(unittest.TestCase):
+    """假的各家程序：二进制是临时目录里的空文件；run 按命令查表，fetch 按地址查表；记下谁被问过什么。"""
+
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.b, self.au = self.e.b, self.e.b.agent_updates
+        self.dir = tempfile.mkdtemp(prefix='yb-fake-agents-')
+        self.bins = {}
+        for n in ('claude', 'agy', 'devin', 'pi', 'zcode'):
+            p = os.path.join(self.dir, n)
+            with open(p, 'w') as f: f.write(SCRIPT_ACP % (['model', 'thought_level', 'speed'],) if n == 'devin' else '#!/bin/sh\n')   # 假 devin 照 ACP 说话
+            os.chmod(p, 0o755); self.bins[n] = p
+        self.conf = {n: {'bin': p, 'model': 'm'} for n, p in self.bins.items()}
+        self.b.tasks.T['agents'] = self.conf
+        self.have = {'claude': '2.1.337', 'agy': '1.5.25', 'devin': '3000.16.16', 'pi': '1.7.0', 'zcode': '0.16.9'}
+        self.new = {'agy': '1.5.25', 'devin': '3000.16.16', 'pi': '1.7.0'}   # 官方发布源上的最新；zcode 没有
+        self.help_ok = True
+        self.ran, self.fetched, self.told, self.decided, self.updated = [], [], [], [], []
+        self.fetch_fail = set()
+        self.au.run = self.fake_run
+        self.au.fetch = self.fake_fetch
+        self.b.updates.current = lambda t: self.have.get(t, '')
+        self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
+        self.orig_rollback = self.b.updates.rollback
+        self.b.updates.rollback = lambda: self.rolled
+        self.rolled = ''
+        self.b.owner_say = lambda text: self.told.append(text) or True
+        self.running = {}
+        self.b.agents_running = lambda name: self.running.get(name, [])
+
+    def name_of(self, argv0): return next(n for n, p in self.bins.items() if os.path.realpath(p) == argv0)
+
+    def fake_run(self, cmd, timeout=60, cwd=None):
+        self.ran.append(list(cmd[1:]) if len(cmd) > 1 else [])
+        n = self.name_of(cmd[0])
+        if cmd[1:] == ['--version']: return 0, f'{n} {self.have[n]}\n'
+        if cmd[1:] == ['--help']: return 0, HELP.get(n, '') if self.help_ok else 'nothing'
+        if cmd[1] == 'update':
+            self.updated.append(n)
+            if getattr(self, 'install_to', None): self.have[n] = self.install_to
+            return 0, 'ok'
+        raise AssertionError(cmd)
+
+    def fake_fetch(self, url):
+        self.fetched.append(url)
+        if any(k in url for k in self.fetch_fail): raise OSError('no net')
+        n = 'agy' if 'antigravity' in url else 'devin' if 'devin' in url else 'pi'
+        return {'version': self.new[n]}
+
+    def decide(self, kind, **kv): self.decided.append((kind, kv))
+
+    def tick(self, again=True):
+        if again: self.au.put_top(last=0)
+        self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decide)
+
+    def cmd(self, text, owner=True): return self.au.command(text, self.conf, owner, lambda n: self.running.get(n, []), {}, lambda t: self.told.append(t), self.decide)
+
+
+class CheckTest(Base):
+    def test_check_records_installed_and_latest(self):
+        self.new['devin'] = '3000.17.0'
+        self.au.check(self.conf, self.decide)
+        rows = {r['name']: r for r in self.au.rows(self.conf)}
+        self.assertEqual(rows['devin']['installed'], '3000.16.16'); self.assertEqual(rows['devin']['latest'], '3000.17.0'); self.assertTrue(rows['devin']['new'])
+        self.assertFalse(rows['agy']['new']); self.assertEqual(rows['agy']['latest'], '1.5.25')
+        self.assertEqual(rows['zcode']['latest'], ''); self.assertEqual(rows['zcode']['installed'], '0.16.9')   # 没有官方查法：只报已装版本
+        self.assertTrue(any('antigravity' in u and self.au.platform_key() in u for u in self.fetched), '按平台取 agy 的 manifest')
+        self.assertIn('static.devin.ai/cli/current/manifest.json', ' '.join(self.fetched))
+        self.assertFalse([c for c in self.ran if c and c[0] == 'update'], '检测不装东西')
+
+    def test_only_configured_agents_are_checked(self):
+        self.b.tasks.T['agents'] = {'devin': self.conf['devin']}
+        self.assertEqual(self.au.configured(self.b.tasks.T['agents']), ['claude', 'devin'])
+        self.au.check(self.b.tasks.T['agents'], self.decide)
+        self.assertEqual(sorted(self.au.state()['agents']), ['claude', 'devin'])
+
+    def test_unreachable_source_is_not_an_error(self):
+        self.au.check(self.conf, self.decide)
+        self.new['devin'] = '3000.17.0'; self.fetch_fail = {'devin'}
+        self.au.check(self.conf, self.decide)
+        r = {x['name']: x for x in self.au.rows(self.conf)}['devin']
+        self.assertEqual(r['installed'], '3000.16.16')
+        self.assertIn('Agent 最新版本查不到', [k for k, _ in self.decided]); self.assertEqual(self.told, [])
+
+    def test_not_installed_is_reported(self):
+        self.have['pi'] = ''
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, 'boom')
+        self.au.check(self.conf, self.decide)
+        self.assertIn('Pi 没装好', self.au.list_text(self.conf))
+        self.assertIn('Agent 版本查不到', [k for k, _ in self.decided])
+
+
+class TickTest(Base):
+    def test_new_version_told_once(self):
+        self.new['devin'] = '3000.17.0'
+        self.tick()
+        self.assertEqual(len(self.told), 1); self.assertIn('Devin 3000.16.16 → 3000.17.0', self.told[0]); self.assertIn('/agents update devin', self.told[0])
+        self.tick(); self.tick()
+        self.assertEqual(len(self.told), 1, '同一个版本只提醒一次')
+        self.new['devin'] = '3000.18.0'; self.tick()
+        self.assertEqual(len(self.told), 2); self.assertIn('3000.18.0', self.told[1])
+
+    def test_failed_delivery_is_retried(self):
+        self.new['agy'] = '1.6.0'; sent = []
+        self.au.put_top(last=0)
+        self.au.tick({'enabled': True}, self.conf, lambda t: sent.append(t) and False, self.decide)
+        self.au.tick({'enabled': True}, self.conf, lambda t: sent.append(t) or True, self.decide)
+        self.assertEqual(len(sent), 2, '没发出去就不算提醒过')
+
+    def test_claude_is_left_to_updates(self):
+        """Claude Code 的新版提醒由 updates.py 发，这里不发第二条。"""
+        self.new['claude'] = '2.2.0'; self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
+        self.tick()
+        self.assertEqual(self.told, [])
+        self.assertTrue({x['name']: x for x in self.au.rows(self.conf)}['claude']['new'], '但 /agents 里照样列出来')
+
+    def test_checks_once_a_day_and_can_be_switched_off(self):
+        self.tick(); n = len(self.fetched); self.tick(again=False)
+        self.assertEqual(len(self.fetched), n, '一天内不重复查')
+        self.au.put_top(last=0); self.au.tick({'enabled': False}, self.conf, lambda t: self.told.append(t), self.decide)
+        self.assertEqual(len(self.fetched), n, 'updates.enabled 关了就不查')
+
+
+class UpdateTest(Base):
+    def go(self, name, **kw):
+        self.au.check(self.conf, self.decide)
+        return self.au.update(name, self.conf, lambda n: self.running.get(n, []), {}, self.decide)
+
+    def test_update_runs_official_command_and_selfchecks(self):
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'
+        ok, text = self.go('devin')
+        self.assertTrue(ok, text); self.assertIn('3000.16.16 → 3000.17.0', text); self.assertEqual(self.updated, ['devin'])
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['agent'], h['from'], h['to'], h['ok']), ('devin', '3000.16.16', '3000.17.0', True))
+        self.assertEqual([s['step'] for s in h['steps']], ['更新命令', '版本号', '探针'])
+        self.assertEqual(self.au.paused_why('devin'), '')
+
+    def test_busy_agent_is_not_updated(self):
+        self.new['devin'] = '3000.17.0'; self.running['devin'] = ['proj#3']
+        ok, text = self.go('devin')
+        self.assertFalse(ok); self.assertIn('还有 1 个任务在跑', text); self.assertIn('proj#3', text)
+        self.assertEqual(self.updated, [])
+
+    def test_no_update_when_already_latest(self):
+        ok, text = self.go('agy')
+        self.assertFalse(ok); self.assertIn('已经是最新', text); self.assertEqual(self.updated, [])
+
+    def test_failed_probe_pauses_the_agent(self):
+        """更新后探针不过：说明哪一步不对，这家暂停派活，别家顶上；记进历史和决策日志。"""
+        self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
+        self.au.check(self.conf, self.decide); self.help_ok = False
+        ok, text = self.au.update('agy', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('探针', text); self.assertIn('--input-format', text); self.assertIn('暂停派活', text)
+        why = self.b.tasks.agents.paused(self.b.tasks._me(), 'agy')
+        self.assertIn('暂停派活', why); self.assertIn('探针', why)
+        h = self.au.state()['history'][-1]; self.assertFalse(h['ok']); self.assertFalse(h['steps'][-1]['ok'])
+        self.assertIn('Agent 更新自检没过', [k for k, _ in self.decided])
+        z = self.b.tasks.agents.AGENTS['agy'](self.conf['agy'])
+        self.assertIn('暂停派活', self.b.tasks.agents.unfit(self.b.tasks._me(), z, {'member': 'x'}, True, ''), '派活时被拦，任务照现有规则换别家')
+        self.assertIn('暂停派活', self.b.status_text(self.e.ev('/status')))
+
+    def test_resume_reruns_probe(self):
+        self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
+        self.au.check(self.conf, self.decide); self.help_ok = False
+        self.au.update('agy', self.conf, lambda n: [], {}, self.decide)
+        ok, text = self.au.resume('agy', self.conf)
+        self.assertFalse(ok); self.assertIn('继续暂停', text); self.assertTrue(self.au.paused_why('agy'))
+        self.help_ok = True
+        ok, text = self.au.resume('agy', self.conf)
+        self.assertTrue(ok); self.assertEqual(self.au.paused_why('agy'), '')
+        self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'agy'), '')
+
+    def test_version_unchanged_is_reported_but_not_paused(self):
+        """更新命令跑了版本号没变（没装上），探针过：老版本还能用，不暂停，只告诉主人。"""
+        self.new['pi'] = '1.8.0'
+        ok, text = self.go('pi')
+        self.assertFalse(ok); self.assertIn('没更新成', text); self.assertIn('版本号', text)
+        self.assertEqual(self.au.paused_why('pi'), ''); self.assertFalse(self.au.state()['history'][-1]['ok'])
+
+    def test_updating_blocks_dispatch_while_it_runs(self):
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'; seen = []
+        orig = self.au.run
+        def run(cmd, timeout=60, cwd=None):
+            if cmd[1:2] == ['update']: seen.append(self.b.tasks.agents.paused(self.b.tasks._me(), 'devin'))
+            return orig(cmd, timeout, cwd)
+        self.au.run = run
+        self.go('devin')
+        self.assertEqual(len(seen), 1); self.assertIn('正在更新', seen[0])
+        self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'devin'), '')
+
+    def test_zcode_has_no_official_update(self):
+        ok, text = self.go('zcode')
+        self.assertFalse(ok); self.assertIn('没有官方的命令行更新', text); self.assertEqual(self.updated, [])
+
+    def test_claude_goes_through_updates(self):
+        """Claude Code 的装法走 updates.apply（独立目录、测过才换），不跑 claude update。"""
+        self.new['claude'] = '2.2.0'; calls = []
+        def apply(tool, v, meta): calls.append((tool, v)); self.have['claude'] = v; return True, 'Claude Code 2.1.337 → 2.2.0（测试和缓存检查都过了）'
+        self.b.updates.apply = apply
+        ok, text = self.go('claude')
+        self.assertTrue(ok, text); self.assertEqual(calls, [('claude', '2.2.0')]); self.assertEqual(self.updated, [])
+
+    def test_claude_failed_probe_rolls_back(self):
+        self.new['claude'] = '2.2.0'
+        def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
+        self.b.updates.apply = apply; self.rolled = '2.1.337'; self.help_ok = False
+        ok, text = self.go('claude')
+        self.assertFalse(ok); self.assertEqual(self.au.paused_why('claude'), '')
+        self.assertTrue(text.startswith('Claude Code 2.1.337 → 2.2.0 后自检没过：探针，--help 里没有我们要用的参数'), text)
+        self.assertTrue(text.endswith('，已退回 2.1.337。'), text)
+
+    def test_claude_failed_probe_without_previous_is_not_paused(self):
+        self.new['claude'] = '2.2.0'
+        def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
+        self.b.updates.apply = apply; self.rolled = ''; self.help_ok = False
+        ok, text = self.go('claude')
+        self.assertFalse(ok); self.assertIn('没有上一版可退', text); self.assertNotIn('暂停', text)
+        self.assertEqual(self.au.paused_why('claude'), '')
+        self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'claude'), '')
+
+
+class PausedAgreeTest(Base):
+    """agents.paused（派活那边读）和 agent_updates.paused_why（/agents 那边读）读同一份文件，各写了一份判断：这里锁住两边一致。"""
+
+    def both(self, name='agy'):
+        tk = self.b.tasks
+        w = self.au.paused_why(name); p = tk.agents.paused(tk._me(), name)
+        return w, p
+
+    def test_agree_in_every_state(self):
+        for label, kw, want in (('没记录', {}, False), ('暂停', {'paused': '探针没过'}, True), ('正在更新', {'updating': time.time()}, True),
+                                ('更新标记过期', {'updating': time.time() - self.au.STALE_S - 60}, False)):
+            self.au.note('agy', installed='1.5.25', paused=None, updating=None); self.au.note('agy', **kw)
+            w, p = self.both()
+            self.assertEqual(bool(w), want, label); self.assertEqual(bool(p), want, label)
+            if want: self.assertIn(w, p)   # 派活那边的话是“暂停派活：”或“正在更新，先不派活”，原因对得上
+        self.au.note('agy', updating=time.time() - 3 * 3600)   # 两边的过期线要是同一条
+        self.assertEqual(bool(self.both()[0]), bool(self.both()[1]))
+
+
+class PausedAgentTest(Base):
+    """暂停派活的 Agent：主控聊天的 /model 不换给它，主控设成它的那一轮不跑、说明原因。"""
+
+    def pause(self, name='agy'): self.au.note(name, installed='1.6.0', paused='更新后自检没过：探针，--help 里没有我们要用的参数：--sandbox；先不派活')
+
+    def test_model_switch_refused(self):
+        self.b.tasks.T['agents'] = self.conf
+        self.assertNotIn('暂停派活', self.b.service_command(self.e.ev('/model 主控 agy')))
+        self.pause()
+        self.assertIn('暂停派活', self.b.service_command(self.e.ev('/model 主控 agy')))
+        self.assertIn('先不换', self.b.service_command(self.e.ev('/model 主控 agy')))
+
+    def test_chat_turn_not_run(self):
+        self.pause()
+        out = self.b.run_agent_once({'agent': 'agy'}, 'k', {}, 'hi', True, True, 'c', False, None, 0, None)
+        self.assertIn('暂停派活', out); self.assertIn('/model 主控 claude', out)
+        self.assertEqual(self.e.streams, [])
+
+
+class WiringTest(Base):
+    def test_service_tick_runs_the_daily_check(self):
+        """服务每分钟的更新线程里带着 Agent 程序的检测（和 Claude Code 等工具的检测并排）。"""
+        got = []
+        self.b.updates.tick = lambda *a, **k: None
+        self.au.tick = lambda cfg, conf, tell, decide: got.append((cfg, sorted(conf), tell is self.b.owner_say))
+        self.b.updates_kick()
+        for _ in range(100):
+            if got: break
+            time.sleep(0.05)
+        self.assertEqual(got, [({'enabled': True}, sorted(self.conf), True)])
+
+    def test_claude_rollback_goes_back_to_previous_dir(self):
+        """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
+        u, used = self.b.updates, []
+        u.use_claude = lambda v: used.append(v)
+        prev = os.path.join(self.dir, 'claude-dist', '2.1.0', 'node_modules', '.bin')
+        u.put(claude_prev=prev); self.assertEqual(self.orig_rollback(), ''); self.assertEqual(used, [])
+        os.makedirs(prev); self.assertEqual(self.orig_rollback(), '2.1.0'); self.assertEqual(used, ['2.1.0'])
+        u.put(claude_prev=''); self.assertEqual(self.orig_rollback(), '')
+
+
+class AcpProbeTest(Base):
+    def acp(self, opts):
+        p = os.path.join(self.dir, 'fake-acp')
+        open(p, 'w').write(SCRIPT_ACP % (opts,))
+        os.chmod(p, 0o755)
+        return [p]
+
+    def test_three_options_present(self):
+        self.assertEqual(self.au.acp_probe(self.acp(['model', 'thought_level', 'speed', 'x']), ['model', 'thought_level', 'speed'], 20), (True, ''))
+
+    def test_missing_option_fails_with_name(self):
+        ok, why = self.au.acp_probe(self.acp(['model', 'thought_level']), ['model', 'thought_level', 'speed'], 20)
+        self.assertFalse(ok); self.assertIn('speed', why)
+
+    def test_no_prompt_is_sent(self):
+        p = os.path.join(self.dir, 'spy-acp'); log = os.path.join(self.dir, 'spy.log')
+        open(p, 'w').write((SCRIPT_ACP % (['model'],)).replace("    m = json.loads(line)", "    m = json.loads(line); open(%r, 'a').write(m['method'] + '\\n')" % log))
+        os.chmod(p, 0o755)
+        self.assertTrue(self.au.acp_probe([p], ['model'], 20)[0])
+        self.assertEqual(open(log).read().split(), ['initialize', 'session/new'])
+
+    def test_dead_process_fails(self):
+        p = os.path.join(self.dir, 'dead'); open(p, 'w').write('#!/bin/sh\nexit 3\n'); os.chmod(p, 0o755)
+        ok, why = self.au.acp_probe([p], ['model'], 20)
+        self.assertFalse(ok)
+
+
+class CommandTest(Base):
+    def test_list_and_status_line(self):
+        self.assertIn('还没查过', self.cmd('/agents'))
+        self.assertNotIn('Agent 程序', self.b.status_text(self.e.ev('/status')))
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        t = self.cmd('/agents')
+        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25，已是最新', t)
+        self.assertIn('ZCode 0.16.9，只报已装版本', t)
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('Agent 程序：', st); self.assertIn('Devin 3000.16.16（有新版 3000.17.0）', st)
+
+    def test_slash_from_chat_does_not_start_a_model(self):
+        n = len(self.e.streams)
+        self.au.check(self.conf, self.decide)
+        self.b.dispatch(self.e.ev('/agents')); self.e.drain()
+        self.assertEqual(self.e.streams[n:], [])
+        self.assertIn('Agent 程序', '\n'.join(c for a, _, c in self.e.sent if a == 'reply'))
+
+    def test_only_owner_can_update(self):
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'; self.au.check(self.conf, self.decide)
+        self.assertIn('只有主人', self.cmd('/agents update devin', owner=False)); self.assertEqual(self.updated, [])
+        for t in ('/agents check', '/agents resume devin'): self.assertIn('只有主人', self.cmd(t, owner=False))
+        ev = self.e.ev('/agents update devin', sender=A.MATE); self.b.dispatch(ev); self.e.drain()
+        self.assertEqual(self.updated, []); self.assertIn('只有', '\n'.join(c for a, _, c in self.e.sent if a == 'reply'))
+        self.assertIn('开始更新 Devin', self.cmd('/agents update devin'))
+        for _ in range(100):
+            if self.updated: break
+            time.sleep(0.05)
+        self.assertEqual(self.updated, ['devin'])
+
+    def test_bad_usage(self):
+        self.assertIn('写法', self.cmd('/agents update')); self.assertIn('写法', self.cmd('/agents update nobody')); self.assertIn('写法', self.cmd('/agents frob'))
+
+    def test_help_lists_agents_line_within_width(self):
+        h = self.b.help_text(self.e.ev('/help'), True)
+        self.assertIn('/agents', h)
+        for line in h.splitlines(): self.assertLessEqual(len(line), 48, line)
+
+    def test_card_function(self):
+        """给飞书卡片用：每家一行，有新版且能更新的带“更新”按钮，按钮名不超过 6 个汉字。"""
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        rows = {r['name']: r for r in self.b.agents_card()}
+        self.assertEqual(rows['devin']['button'], '更新'); self.assertEqual(rows['agy']['button'], ''); self.assertEqual(rows['zcode']['button'], '')
+        self.assertIn('3000.16.16 → 3000.17.0', rows['devin']['text'])
+        self.assertTrue(all(len(r['button']) <= 6 for r in rows.values()))
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'
+        ok, text = self.b.agents_update('devin')
+        self.assertTrue(ok, text)
+
+
+class ManifestTest(unittest.TestCase):
+    def test_every_agent_entry_is_well_formed(self):
+        app = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app')
+        man = [r for r in json.load(open(os.path.join(app, 'deps.json'), encoding='utf-8')) if r.get('agent')]
+        self.assertEqual(sorted(r['agent'] for r in man), ['agy', 'claude', 'devin', 'pi', 'zcode'])
+        for r in man:
+            self.assertTrue(r.get('label') and r.get('why') and r.get('install'), r)
+            self.assertFalse(r.get('cmd'), '不能有 cmd：老版本的 upgrade.py 会把它当必装的依赖')
+            self.assertTrue(r.get('update') or r.get('note'), r)
+            self.assertTrue(r.get('probe'), r)
+
+
+if __name__ == '__main__':
+    unittest.main()

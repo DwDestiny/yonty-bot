@@ -10,7 +10,7 @@ from datetime import datetime
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["lark", "sender_name", "react", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_trim", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_trim", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 
 def lark(args, stdin=None, timeout=60):
@@ -33,11 +33,17 @@ def sender_name(open_id):
     return name
 
 
-def react(message_id):
+def react(message_id, emoji=None):
     r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
-              "--data", json.dumps({"reaction_type": {"emoji_type": br.EMOJI}})])
+              "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})])
     try: return json.loads(r.stdout)["data"]["reaction_id"]
     except Exception: return None
+
+
+def delivered_mark(ev):
+    """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。飞书以外的渠道、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
+    if ev.get("channel") == "wecom" or not ev.get("message_id") or not br.FEISHU_ON: return False
+    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI))
 
 
 def unreact(message_id, reaction_id):

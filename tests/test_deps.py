@@ -21,23 +21,26 @@ MAN = json.loads((APP / "deps.json").read_text(encoding="utf-8"))
 
 class Missing(unittest.TestCase):
     def test_manifest_has_bwrap(self):
-        self.assertIn("bwrap", [r["cmd"] for r in MAN])
+        self.assertIn("bwrap", [r.get("cmd") for r in MAN])
         self.assertTrue(all(r.get("why") and r.get("install") for r in MAN))
 
     def test_missing_by_os_and_channel(self):
         none = lambda c: None
         got = [r["cmd"] for r in U.missing_deps(MAN, {}, none, "linux")]
+        for agent in ("agy", "devin", "pi", "zcode"): self.assertNotIn(agent, got)   # 5.0 S8：清单里带 agent 的项没有 cmd，老版本的 upgrade.py 也不当必装的依赖
+        self.assertTrue(all(r.get("agent") and not r.get("cmd") for r in MAN if r.get("agent")))
         self.assertIn("bwrap", got); self.assertIn("lark-cli", got)
         self.assertNotIn("bwrap", [r["cmd"] for r in U.missing_deps(MAN, {}, none, "darwin")])
+        self.assertEqual(sorted(r["cmd"] for r in U.missing_deps(MAN, {}, none, "linux")), sorted(r["cmd"] for r in MAN if r.get("cmd") and r.get("os") != "darwin"), "没有 cmd 的项一个都不算缺")
         self.assertNotIn("lark-cli", [r["cmd"] for r in U.missing_deps(MAN, {"channels": {"feishu": {"enabled": False}}}, none, "linux")])
         self.assertEqual(U.missing_deps(MAN, {}, lambda c: "/usr/bin/" + c, "linux"), [])
-        self.assertIn("apt install bubblewrap", U.deps_text([r for r in MAN if r["cmd"] == "bwrap"]))
+        self.assertIn("apt install bubblewrap", U.deps_text([r for r in MAN if r.get("cmd") == "bwrap"]))
 
 
 class Status(unittest.TestCase):
     def test_status_lists_missing(self):
         e = A.Inst(self)
-        e.b.upg.missing_deps = lambda man, cfg, *a: [r for r in man if r["cmd"] == "bwrap"]
+        e.b.upg.missing_deps = lambda man, cfg, *a: [r for r in man if r.get("cmd") == "bwrap"]
         self.assertIn("缺系统依赖：bwrap", e.b.status_text(e.ev("/status")))
 
 

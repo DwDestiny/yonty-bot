@@ -185,7 +185,8 @@ def member_info(ev):
 
 
 def member_turn(ev, name):
-    """消息路由到了成员：服务直接送，回一行“已送到 X”，不进主控队列。没送到（成员退场、项目没负责人）才叫醒主控说明。"""
+    """消息路由到了成员：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
+    起了新一轮（告诉任务编号）、这条送过了、没送到（成员退场、项目没负责人，叫醒主控说明）才回文字；渠道不能加表情回应时也回文字。"""
     text, removed = br.member_text(ev, name)
     if not text and not ev.get("files"):
         return br.reply(ev, f"要对 {name} 说什么？写在名字后面。", br.in_topic(ev))
@@ -196,6 +197,7 @@ def member_turn(ev, name):
     if st in ("inbox", "resumed", "fired", "dup"):
         if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_set(br.session_key(ev), name)   # 说一句续一次
         br.cc_note(name, "主人→成员", text)
+        if st in ("inbox", "resumed") and br.delivered_mark(ev): return None
         return br.reply(ev, msg + "。", br.in_topic(ev))
     tasks.decide("直达没送到", member=name, why=msg)
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {name}，没送到：{msg}。\n{ev.get('content') or ''}"))
@@ -265,7 +267,9 @@ def answer(ev, rid):
             br.log.exception("answer to member %s not delivered", fr.get("member"))
             br.reply(ev, "这句没记下来，你再回一次。", br.in_topic(ev)); return
         if st in ("inbox", "resumed", "fired", "dup"):
-            tasks.dl.answered(tk, rid); br.cc_note(fr["member"], "主人→成员", txt); return br.reply(ev, msg + "。", br.in_topic(ev))
+            tasks.dl.answered(tk, rid); br.cc_note(fr["member"], "主人→成员", txt)
+            if st in ("inbox", "resumed") and br.delivered_mark(ev): return None   # 同直达：送到了只加表情回应
+            return br.reply(ev, msg + "。", br.in_topic(ev))
         tasks.decide("直达没送到", member=fr["member"], why=msg)
         return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句是引用 {fr['member']} 的消息回的，没送到：{msg}。\n{ev.get('content') or ''}"))
     if not fr.get("task"):   # 会话发的请求：这次答复新建一条投递（bridge 签名），落盘了才把原请求标成已回；出错照投递的规矩重送

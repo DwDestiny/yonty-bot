@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -82,8 +82,30 @@ def updates_kick():
     def go():
         try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade)
         except Exception: br.log.exception("updates tick failed")
+        try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide)   # 底层 Agent 程序每天查一次（S8）
+        except Exception: br.log.exception("agent versions tick failed")
         finally: br.upd_run.release()
     br.threading.Thread(target=go, daemon=True).start()
+
+
+def agents_running(name):
+    """这家 Agent 名下在跑的任务编号：更新它之前要等这些跑完（S8）。"""
+    return [tasks.ref(t) for t in tasks.all_tasks() if t["status"] == "running" and (t.get("agent") or "claude") == name] if br.TASKS_ON else []
+
+
+def agents_command(text, owner):
+    """/agents、/agents check|update 名字|resume 名字（S8）：bridge_commands 只放主人私聊进来；模块里对非主人的 update、resume、check 仍拒绝，卡片或别处调用也一样。"""
+    return br.agent_updates.command(text, tasks.T.get("agents"), owner, br.agents_running, br.META, br.owner_say, tasks.decide)
+
+
+def agents_card():
+    """飞书“Agent 程序”卡片用的数据：每家 {name, label, text, button}，button 非空才画“更新”按钮（S8 留给卡片的入口）。"""
+    return br.agent_updates.card_rows(tasks.T.get("agents"))
+
+
+def agents_update(name):
+    """卡片的“更新”按钮：调用前由卡片回调确认点的人是主人。返回 (开始了没有, 回话)。"""
+    return br.agent_updates.request_update(name, tasks.T.get("agents"), br.agents_running, br.META, br.owner_say, tasks.decide)
 
 
 def upgrade_tick():

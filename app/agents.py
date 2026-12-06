@@ -974,6 +974,16 @@ AGENTS = {a.name: a for a in (Claude, ZCode, Agy, Pi, Devin)}
 ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy", "pi": "pi", "devin": "devin"}
 
 
+def paused(tk, name):
+    """这家 Agent 现在为什么不派活：更新后自检没过，或正在更新（state/agents-versions.json，agent_updates.py 写）。空串是能用。"""
+    import time
+    try:
+        with open(os.path.join(tk.ROOT, "state", "agents-versions.json"), encoding="utf-8") as f: a = (json.load(f).get("agents") or {}).get(name) or {}
+    except (OSError, ValueError): return ""
+    if a.get("paused"): return "暂停派活：" + a["paused"]
+    return "正在更新，先不派活" if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
+
+
 def get(tk, t):
     n = (t or {}).get("agent") or "claude"
     return AGENTS.get(n, Claude)((tk.T.get("agents") or {}).get(n))
@@ -999,6 +1009,7 @@ def report(tk, name="zcode"):
 
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
+    if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机装好、配了模型。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else "实例没配它" if not z.conf.get("model") else "本机没装好" if not z.ready() else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]
