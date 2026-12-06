@@ -46,6 +46,7 @@ CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p
             "max_chars": 400, "read_as": "user"}, **CFG.get("context", {}))
 PRIME_ON = CFG.get("prime", True)
 EMOJI = CFG.get("processing_emoji", "OnIt")
+DELIVERED_EMOJI = CFG.get("delivered_emoji", "DONE")   # 直达送到了：给人那条消息加这个表情回应（5.0 规格 13.1）
 NEW_CMDS = set(CFG.get("new_session_commands", ["/new"]))
 RULES = os.path.join(ROOT, CFG.get("rules_file", "rules.md"))
 SETTINGS = os.path.join(ROOT, "claude-settings.json")

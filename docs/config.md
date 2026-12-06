@@ -91,6 +91,7 @@
 | `max_parallel` | 3 | 同时跑几个 Claude 会话 |
 | `claude_timeout_min` | 40 | 单条消息最长处理时间 |
 | `processing_emoji` | `OnIt` | 处理中表情 |
+| `delivered_emoji` | `DONE` | 直达送到了：给你那条消息加的表情回应（飞书的 emoji_type） |
 | `new_session_commands` | `["/new"]` | 私聊里发这些词开新会话 |
 | `timezone` | `Asia/Shanghai` | 定时任务和时间显示用的时区 |
 | `devices` | `[]` | 设备列表。每项 `name`、`match`（调用命令的正则，开头写 `^`；命令里任何一个词的位置都会试着匹配，套着、拆开的写法见 boundary.md）、`reset`、`release`、`idle_max_min`、`mcp`（这台设备的 MCP 服务器名，按它查参数）。模板为空，设备名是实例配置，见 boundary.md 4.1 |

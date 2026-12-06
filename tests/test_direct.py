@@ -19,9 +19,14 @@ import test_ops_cmds as OC  # noqa: E402
 class DirectBase(OC.Harness):
     def setUp(self):
         super().setUp()
-        orig, self.n_lark = self.b.lark, 0
+        orig, self.n_lark, self.reacts, self.react_down = self.b.lark, 0, [], False
         def lark(args, stdin=None, timeout=60):
             r = orig(args, stdin, timeout)
+            if 'reactions' in args and 'create' in args:   # 假 lark-cli：表情回应（记下贴在哪条消息上、什么表情），可以让它失败
+                if self.react_down: return types.SimpleNamespace(returncode=1, stdout='', stderr='boom')
+                d = json.loads(args[args.index('--data') + 1])['reaction_type']['emoji_type']
+                self.reacts.append((args[args.index('--message-id') + 1], d))
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'reaction_id': f'rx{len(self.reacts)}'}}), stderr='')
             if '+messages-send' not in args: return r
             self.n_lark += 1   # 假 lark-cli 给发出去的消息一个 ID，引用回复靠它认
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': f'om_dm{self.n_lark}'}}), stderr='')
@@ -394,7 +399,8 @@ class MainLineTest(DirectBase):
         t2 = self.t.load(t['id'])
         back = [x for x in self.t.inbox_items(t['id']) if x['text'] == '可以，三档里中间那档推荐']
         self.assertEqual(len(back), 1); self.assertTrue(self.t.personal(back[0]))
-        self.assertEqual(t2['status'], 'approved'); self.assertIn('已送到 Max', self.said())
+        self.assertEqual(t2['status'], 'approved'); self.assertNotIn('已送到', self.said(), '送进在跑的任务只加表情回应，不回文字')
+        self.assertEqual(self.reacts[-1][0], ev['message_id'])
 
     def test_main_control_words_never_carry_owner_identity(self):
         """主控写的话（协调留言）署名主控、不带主人身份；超过 300 字被拒收。"""
@@ -415,6 +421,52 @@ class MainLineTest(DirectBase):
         x = self.t.inbox_items(t['id'])[0]
         self.assertFalse(x['owner']); self.assertFalse(self.t.personal(x))
         self.assertEqual(t['origin']['chat_id'], 'oc_g')
+
+
+class ReceiptTest(DirectBase):
+    """直达的回执（规格 13.1）：送到了给那条消息加表情回应；只有起了新一轮、这条送过了、没送到才回文字。"""
+
+    def test_running_task_gets_reaction_not_text(self):
+        """成员有任务在跑：连着说几句，只有第一句（起了新一轮）回文字，后面的都是表情回应。"""
+        e1 = self.say('Max：先看一下首页')
+        self.assertIn('起了', self.said()); self.assertEqual(self.reacts, [])
+        n_say = len([1 for a, _, c in self.e.sent if a == 'reply'])
+        e2 = self.say('Max：再看一下定价页'); e3 = self.say('Max：还有下载页')
+        self.assertEqual(len([1 for a, _, c in self.e.sent if a == 'reply']), n_say, '后两句没有文字回执')
+        self.assertEqual(self.reacts, [(e2['message_id'], 'DONE'), (e3['message_id'], 'DONE')])
+        t = self.mine()[0]
+        self.assertEqual([x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令'], ['先看一下首页', '再看一下定价页', '还有下载页'])
+
+    def test_new_round_and_duplicate_reply_with_text(self):
+        """起了新一轮回文字并告诉任务编号；同一条消息重复送回“这条送过了”，不再加表情。"""
+        ev = self.say('Max：把首页改版')
+        t = self.mine()[0]
+        self.assertIn(self.t.ref(t), self.said()); self.assertEqual(self.reacts, [])
+        n = len(self.mine()); k = len([1 for a, _, c in self.e.sent if a == 'reply'])
+        self.b.member_turn(dict(ev), 'Max'); self.e.drain()   # 同一条消息再来一遍（dispatch 本身会先去重，这里直接进路由）
+        self.assertEqual(len(self.mine()), n)
+        self.assertIn('这条已经送到 Max', self.said()); self.assertEqual(self.reacts, [])
+        self.assertGreater(len([1 for a, _, c in self.e.sent if a == 'reply']), k)
+
+    def test_not_delivered_replies_text(self):
+        """没送到（成员不在岗）：回文字、叫醒主控，不加表情回应。"""
+        self.M.command(self.me, 'member', {'do': 'remove', 'name': 'Max'}, self.ctx)
+        self.say('Max：在吗')
+        self.assertEqual(self.reacts, [])
+
+    def test_text_when_reaction_cannot_be_added(self):
+        """渠道不支持表情回应（企微）、没有消息 ID、飞书那边加不上：都改回文字。"""
+        self.say('Max：先开一轮')
+        got = []
+        self.b.reply = lambda ev, text, in_topic=False, key=None: got.append(text)
+        for label, patch in (('wecom', {'channel': 'wecom'}), ('no_id', {'message_id': ''}), ('down', {})):
+            self.react_down = label == 'down'; got.clear()
+            self.b.member_turn(dict(self.e.ev(f'Max：第二句{label}'), **patch), 'Max'); self.e.drain()
+            self.assertEqual(self.reacts, [], label)
+            self.assertEqual(len(got), 1, label); self.assertIn('已送到 Max', got[0], label)
+        self.react_down = False; got.clear()
+        self.b.member_turn(self.e.ev('Max：这句能加表情'), 'Max'); self.e.drain()
+        self.assertEqual(got, []); self.assertEqual(len(self.reacts), 1)
 
 
 if __name__ == '__main__':
