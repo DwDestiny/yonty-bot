@@ -198,6 +198,9 @@ class MenuEventTest(MenuBase):
         self.assertEqual(self.check_layout(c), 13)
         self.assertEqual([v['talk'] for v in self.buttons(c)], [f'N{i}' for i in range(13)])
         self.assertNotIn('介绍X', json.dumps(c, ensure_ascii=False)); self.assertIn('闲着', json.dumps(c, ensure_ascii=False))
+        fs[3]['goal_todo'] = True
+        self.assertIn('**N3** · 闲着 · 目标待补', json.dumps(self.b.members_card(), ensure_ascii=False), '一行模式也标出目标待补（升级说明让主人到成员名单里找它）')
+        self.e.sent.clear(); self.say('/members 全部'); self.assertEqual(self.sent_cards(), []); self.assertIn('介绍X', self.said())
         fs = mk(12)
         self.assertIn('介绍X', json.dumps(self.b.members_card(), ensure_ascii=False), '12 个以内写全')
         fs = mk(41)

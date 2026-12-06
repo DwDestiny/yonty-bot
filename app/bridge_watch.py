@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -108,7 +108,37 @@ def agents_update(name):
     return br.agent_updates.request_update(name, tasks.T.get("agents"), br.agents_running, br.META, br.owner_say, tasks.decide)
 
 
+def probation():
+    """升级单元正等着看新服务起不起得来（起不来它就换回旧版本）。这一小段里不做改状态的迁移：
+    4.2.3 升 5.0 这一跳跑的是旧的 upgrade.py，回滚时不会还原 state/backup-5.0/，所以迁移等升级坐稳了再做，回滚时状态没动过。"""
+    up = br.load(br.UPGRADE_FILE, {})
+    return up.get("status") == "restarting" and time.time() - up.get("updated", up.get("requested", 0)) < 600
+
+
+def _migrate(steps):
+    for step, what in steps:
+        try:
+            did = step(tasks._me())
+            if did: br.log.info("%s: %s", what, "；".join(did))
+        except Exception: br.log.exception("%s failed", what)
+
+
+def migrate_start():
+    """服务起来时做的迁移。4.0 的（定时任务建成成员）照做；5.0 的（定主负责人、改成员的上级）在升级的观察期里先不做，由 migrate_late 补。"""
+    _migrate([(tasks.members.migrate, "members migrate")])
+    if br.probation(): br.log.info("members migrate5: 升级还在观察期，等坐稳了再迁移")
+    else: _migrate([(tasks.members.migrate5, "members migrate5")])
+
+
+def migrate_late():
+    """每分钟看一眼：5.0 的迁移还没做、升级已经坐稳，就补上。"""
+    if not br.TASKS_ON or br.probation() or tasks.members.load(tasks._me()).get("migrated5"): return
+    _migrate([(tasks.members.migrate5, "members migrate5")])
+
+
 def upgrade_tick():
+    try: br.migrate_late()
+    except Exception: br.log.exception("migrate_late failed")
     up = br.load(br.UPGRADE_FILE, {})
     st, o = up.get("status"), up.get("origin") or {}
     if not st or not o or up.get("reported"): return

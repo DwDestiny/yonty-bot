@@ -373,9 +373,12 @@ def service_command(ev):
         if not arg: return br.status_text(ev)
         try: return tasks.diag_text("" if arg == "log" else arg)
         except LookupError as e: return str(e)
+    full_list = text in ("/members 全部", "/members all")   # 文字版的全部介绍（成员多时卡片每人只写一行）
+    if full_list: text = "/members"
     if text in ("/members", "/projects", "/todo"):   # 5.0：成员名单、项目、等我处理的事。里面有内部信息，只给主人，只在私聊
         if not owner: return f"{text} 只有{br.OWNER_NAME}能看。"
         if not private: return f"{text} 会带出你私下的活，请在私聊里发。"
+        if full_list: return br.members_text()
         if text == "/todo": return br.need_text(br.need_list())
         card = None
         if ev.get("channel") == "feishu" and br.cards_on():   # 飞书有卡片就发卡片（成员卡片上有“对话”按钮），文字版给企微和卡片发不出去的时候

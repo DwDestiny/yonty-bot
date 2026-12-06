@@ -42,9 +42,9 @@ def members_card():
     for f in fs:
         if f["project"] != proj: proj = f["project"]; els.append(_md(f"**项目 {proj or '（没挂项目）'}**"))
         head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
-        els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + ("\n目标待补" if f["goal_todo"] and full else "")))
+        els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "")))
         els += br.btn_rows([br.card_btn("对话", {"talk": f["name"]}, "primary")])
-    els.append(_md("点“对话”，接下来你说的话原样送给 TA；也可以打字 /talk 名字。" + ("" if full else "人多，每人只写一行；/members 打字看全部介绍。"), True))
+    els.append(_md("点“对话”，接下来你说的话原样送给 TA；也可以打字 /talk 名字。" + ("" if full else "人多，每人只写一行；发 /members 全部 看文字版的完整介绍。"), True))
     return _fits(_card(f"成员（{len(fs)}）", els))
 
 

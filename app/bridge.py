@@ -411,11 +411,7 @@ def main():
     if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
     if not loops: sys.exit("config.json 里没有启用任何渠道")
     if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线；5.0：每个项目定主负责人、成员补档案字段。都在起渠道线程之前做：第一条消息进来时路由和闸门看到的就是迁移后的
-        for step, what in ((tasks.members.migrate, "members migrate"), (tasks.members.migrate5, "members migrate5")):
-            try:
-                did = step(tasks._me())
-                if did: log.info("%s: %s", what, "；".join(did))
-            except Exception: log.exception("%s failed", what)
+        migrate_start()
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()

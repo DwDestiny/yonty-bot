@@ -124,7 +124,7 @@ Devin 成员可以开云端会话（默认关，`tasks.py member --do set --name
 4. 没挂成员的在途任务补成员：老定时归它升级时建的成员，其余归主负责人。
 5. 协调模板的成员（原来替项目经理会话看板、催进度的）：挂在它身上的定时任务和盯着的工作改挂项目主负责人，它退场。项目经理会话 5.0 已取消，会话里没交接的看板和待办由 `members.migrate5` 写进主负责人的档案（档案里的“接手时留下的看板和交接”，测试 `test_pm_board_and_handoff_go_to_lead_profile`）。
 
-`upgrade.py` 回滚时，从 5.0 以前升上来的，把 `state/backup-5.0/` 里的文件放回去并删掉备份和 `projects.json`。升级单元（`systemd-run` 起的 `upgrade.py`）在这一跳里用的是升级前装好的旧文件，正常回滚走不到这一段；只有单元被杀、systemd 重新拉起读到新文件那一次，才会还原。所以不能只靠还原：迁移只加字段，成员记录保留 `about`，`parent` 仍是字符串，旧版本读到“主人”当成找不到上级，只是不再下放权限（这一点按代码读过，没有用 4.2.3 的代码跑过）。
+`upgrade.py` 回滚时，从 5.0 以前升上来的，把 `state/backup-5.0/` 里的文件放回去并删掉备份和 `projects.json`。升级单元（`systemd-run` 起的 `upgrade.py`）在 4.2.3 升 5.0 这一跳里用的是升级前装好的旧文件，它回滚时不会做这一段还原。所以 5.0 的迁移不在升级的观察期里做：新服务起来时看到升级状态还是“restarting”（升级单元正等着看它起不起得来）就先不迁移（`bridge_watch.migrate_start`、`probation`），升级坐稳（状态变成 done）后由每分钟的 `migrate_late` 补上。观察期里新服务起不来被换回旧版本时，成员、会话、团队状态没动过。观察期最多十来分钟，这段时间项目还没有主负责人，服务本来也不开新任务。
 
 **往下带团队（5.0 S4，规格 2.4）。** `member`、`line`、`trigger`、`dispatch`、`instruct`、`plan`、`board` 对成员的任务开放，条件是这个成员是项目主负责人，或名下有线；`project` 在任务里只能 `list`、`show`。入口是身份套接字（`bridge_marks.ident_serve` 认出来访进程是任务，转给 `task_cmd`）；带范围的成员任务在沙箱里，经发件箱走 `tasks.MEMBER_CMD`（bridge 注册）。服务按任务记录里的 `member` 认人，不看请求里写的。
 

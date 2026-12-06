@@ -365,6 +365,26 @@ class Migrate5Test(Base):
         self.M.migrate5(self.me)
         self.assertEqual(self.projects()['proj']['lead'], 'proj负责人')
 
+    def test_migration_waits_until_the_upgrade_has_settled(self):
+        """升级单元还在看新服务起不起得来（起不来就换回旧版本，而这一跳的旧升级脚本不会还原状态）：这时不迁移；升级坐稳以后每分钟的那一下补上。"""
+        self.e.task(status='done')
+        self.put(old_member('甲', self.repo, '主控', line='线甲'))
+        b = self.e.b
+        before = dict(self.M.load(self.me)['members']['甲'])
+        b.save(b.UPGRADE_FILE, {'status': 'restarting', 'updated': time.time(), 'from': '4.2.3', 'to': '5.0.0'})
+        b.migrate_start(); b.upgrade_tick()
+        d = self.M.load(self.me)
+        self.assertEqual(d['members']['甲'], before, '观察期里成员一个字不动（上级还是“主控”）'); self.assertNotIn('migrated5', d)
+        self.assertFalse(self.state('projects.json').exists()); self.assertFalse((self.e.inst / 'state' / 'backup-5.0').exists())
+        b.save(b.UPGRADE_FILE, {'status': 'done', 'updated': time.time(), 'from': '4.2.3', 'to': '5.0.0', 'reported': True})
+        b.upgrade_tick()
+        self.assertEqual(self.projects()['proj']['lead'], '甲')
+        self.assertTrue(self.M.load(self.me).get('migrated5'))
+        b.save(b.UPGRADE_FILE, {})
+        d = self.M.load(self.me); d.pop('migrated5'); self.M.save(self.me, d)
+        b.migrate_start()
+        self.assertTrue(self.M.load(self.me).get('migrated5'), '平时起来（没有在升级）：当场迁移')
+
     def test_open_plans_keep_the_gate_on_others_get_none(self):
         """5.0 默认不设派活闸门：升级时还有没做完的方案的项目照旧开着内置的，别的项目不写。"""
         self.e.task(status='done')
