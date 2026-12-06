@@ -147,6 +147,14 @@ def use_claude(v):
     for x in vs[:-KEEP]:
         if claude_dir(x) not in keep: shutil.rmtree(claude_dir(x), ignore_errors=True)
 
+def rollback():
+    """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，返回退回的版本号；没有上一版返回空串。"""
+    prev = state().get("claude_prev") or ""
+    v = os.path.basename(os.path.dirname(os.path.dirname(prev))) if prev else ""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", v) or not os.path.isdir(prev): return ""
+    use_claude(v)
+    return v
+
 def up_claude(v, meta):
     ok, why = fetch_claude(v)
     if not ok: return False, "Claude Code 没下好：" + why

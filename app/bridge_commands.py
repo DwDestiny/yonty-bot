@@ -130,6 +130,7 @@ def status_text(ev):
     p = tasks.quota_paused()
     if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
+    if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     return "\n".join(out)
@@ -221,7 +222,7 @@ def help_text(ev, owner):
           ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), ("/talk 成员名", "直接跟成员说话，/back 回主控", owner and p2p and br.TASKS_ON), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and br.TASKS_ON and not p2p))
-    group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
+    group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/agents", "各家 Agent 程序的版本，update 名字更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
 
 
@@ -255,6 +256,7 @@ def model_command(args):
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
             if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
+            if why := tasks.agents.paused(tasks._me(), ag): return f"{ag} {why}，先不换"
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
@@ -299,6 +301,10 @@ def service_command(ev):
             if m.group(1): return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
             return retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days)
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
+    if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
+        if not owner: return f"/agents 只有{br.OWNER_NAME}能用。"
+        if not private: return "请在私聊里发。"
+        return br.agents_command(text, owner)
     if text == "/status" or text.startswith("/status "):
         if not owner: return f"/status 只有{br.OWNER_NAME}能看。"
         if not private: return "/status 会带出你私下的活，请在私聊里发。"

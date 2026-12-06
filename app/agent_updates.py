@@ -1,0 +1,367 @@
+"""底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的更新检测和一键更新（5.0 S8）。
+
+Input:  服务线程每分钟调 tick()；/agents、/agents update 名字（只有主人）；app/deps.json 里带 agent 的项（怎么查版本、怎么更新、探针）；config.json 的 tasks.agents
+Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、暂停原因、更新历史）、给主人的提醒、/status 和 /agents 的文字
+Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
+        检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
+"""
+import json, logging, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+F = os.path.join(ROOT, "state", "agents-versions.json")
+MAN = os.path.join(ROOT, "deps.json")
+log = logging.getLogger("bridge")
+lock = threading.RLock()
+updates = None      # bridge 加载后放进来：Claude Code 的版本和装法走 updates.py
+HISTORY = 50        # 更新历史留多少条
+STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
+
+
+def run(cmd, timeout=60, cwd=None):
+    try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e: return 1, f"{type(e).__name__}: {e}"
+    return r.returncode, r.stdout + r.stderr
+
+
+def fetch(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "agent-version-check", "Accept": "application/json"}), timeout=20) as r:
+        return json.loads(r.read().decode())
+
+
+def ver(text):
+    m = re.search(r"\d+\.\d+\.\d+", text or "")
+    return m.group(0) if m else ""
+
+
+def tup(v): return tuple(int(x) for x in v.split("."))
+def newer(a, b): return bool(a and b) and tup(a) > tup(b)
+
+
+def state():
+    try:
+        with open(F, encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): return {"agents": {}, "history": []}
+    d.setdefault("agents", {}); d.setdefault("history", [])
+    return d
+
+
+def save(d):
+    os.makedirs(os.path.dirname(F), exist_ok=True)
+    tmp = f"{F}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, F)
+
+
+def note(name, **kw):
+    """改一家的记录。值为 None 的键删掉。"""
+    with lock:
+        d = state(); a = d["agents"].setdefault(name, {})
+        for k, v in kw.items():
+            if v is None: a.pop(k, None)
+            else: a[k] = v
+        save(d)
+
+
+def put_top(**kw):
+    with lock: d = state(); d.update(kw); save(d)
+
+
+def history(row):
+    with lock:
+        d = state(); d["history"] = (d["history"] + [row])[-HISTORY:]; save(d)
+
+
+# ---------- 清单 ----------
+def entries():
+    """deps.json 里带 agent 的项：名字 -> {label, bin, latest, update, probe, note}。这些项没有 cmd 键，老版本的 upgrade.py 不把它们当必装的系统依赖。"""
+    try:
+        with open(MAN, encoding="utf-8") as f: man = json.load(f)
+    except (OSError, ValueError): return {}
+    return {r["agent"]: r for r in man if isinstance(r, dict) and r.get("agent")}
+
+
+def configured(agents_conf):
+    """实例里配了的：Claude Code 一直算；别家要在 tasks.agents 里有配置。"""
+    ent = entries()
+    return [n for n in ent if n == "claude" or (agents_conf or {}).get(n)]
+
+
+def label(name): return (entries().get(name) or {}).get("label") or name
+
+
+def argv0(name, conf):
+    """这家程序怎么起：配置里的 bin 优先，否则按名字在 PATH 里找；Pi 的 cli.js 要经 node。找不到返回 []。"""
+    conf = conf or {}
+    b = os.path.expanduser(conf.get("bin") or "") or shutil.which((entries().get(name) or {}).get("bin") or name) or ""
+    if not b or not os.path.exists(b): return []
+    b = os.path.realpath(b)
+    if b.endswith((".js", ".mjs")):
+        node = shutil.which("node")
+        return [os.path.realpath(node), b] if node else []
+    return [b]
+
+
+def platform_key():
+    """官方安装脚本里的平台名（agy 的 manifest 按它分）。"""
+    import platform as pf
+    arch = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}.get(pf.machine().lower(), pf.machine().lower())
+    if sys.platform == "darwin": return f"darwin_{arch}"
+    musl = any(os.path.exists(p) for p in ("/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1"))
+    return f"linux_{arch}" + ("_musl" if musl else "")
+
+
+# ---------- 查 ----------
+def installed(name, conf):
+    a = argv0(name, conf)
+    if not a: return ""
+    rc, out = run(a + ["--version"], 30)
+    return "" if rc else ver(out)
+
+
+def latest(name):
+    """官方发布源上的最新版本；这家没写官方查法的返回空串。查不到抛错，由调用方记 decide。"""
+    src = (entries().get(name) or {}).get("latest") or {}
+    if src.get("npm"): return ver(fetch(f"https://registry.npmjs.org/{src['npm']}/latest").get("version"))
+    if src.get("json"): return ver(str(fetch(src["json"].replace("{platform}", platform_key())).get(src.get("key") or "version")))
+    return ""
+
+
+def check(agents_conf, decide=None):
+    """每家查一遍：已装版本、最新版本。查不到只记一条 decide，保留上次的结果，不报错。Claude Code 的版本沿用 updates.py 的查法。"""
+    for n in configured(agents_conf):
+        conf = (agents_conf or {}).get(n)
+        try:
+            cur = updates.current("claude") if n == "claude" and updates else installed(n, conf)
+            if not cur:
+                note(n, installed="", latest=None, checked=time.time(), source=src_text(n), why="没装好或查不到版本号")
+                if decide: decide("Agent 版本查不到", agent=n, why="--version 没有版本号")
+                continue
+            new = ""
+            try:
+                new = (updates.latest("claude")[0] if n == "claude" and updates else latest(n))
+            except Exception as e:
+                if decide: decide("Agent 最新版本查不到", agent=n, why=f"{type(e).__name__}: {e}"[:200])
+            note(n, installed=cur, latest=new or None, checked=time.time(), source=src_text(n), why=None)
+        except Exception as e:
+            log.warning("agent version check %s failed: %s", n, e)
+            if decide: decide("Agent 版本检查出错", agent=n, why=f"{type(e).__name__}: {e}"[:200])
+    put_top(last=time.time())
+
+
+def src_text(name):
+    s = (entries().get(name) or {}).get("latest") or {}
+    return "官方 npm 源" if s.get("npm") else "官方发布源" if s.get("json") else "没有官方查法"
+
+
+# ---------- 暂停派活 ----------
+def paused_why(name, d=None):
+    """这家 Agent 现在为什么不能派活：更新自检没过（暂停）、或正在更新。空串是能用。agents.py 的 paused() 读同一份文件，写法保持一致。"""
+    a = ((d or state())["agents"]).get(name) or {}
+    if a.get("paused"): return a["paused"]
+    if a.get("updating") and time.time() - a["updating"] < STALE_S: return "正在更新"
+    return ""
+
+
+# ---------- 探针 ----------
+def probe(name, conf):
+    """一家的适配层探针，只读：--help 里还有我们要用的参数；Devin 另外开一个 ACP 会话核对三个选项，不发提示。返回 (过没过, 哪一步不对)。"""
+    a, p = argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
+    if not a: return False, "找不到程序"
+    if p.get("help"):
+        rc, out = run(a + ["--help"], 60)
+        if rc and not out.strip(): return False, "--help 跑不起来"
+        miss = [f for f in p["help"] if f not in out]
+        if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss)
+    if p.get("acp"): return acp_probe(a, p["acp"])
+    return True, ""
+
+
+def acp_probe(argv, need, timeout=60):
+    """开一个 ACP 会话（initialize、session/new），核对 configOptions 里有要的选项，然后关掉。不发提示。"""
+    cwd = tempfile.mkdtemp(prefix="yb-probe-")
+    try:
+        p = subprocess.Popen(argv + ["acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=cwd)
+    except OSError as e:
+        shutil.rmtree(cwd, ignore_errors=True); return False, f"起不来：{e}"
+    timer = threading.Timer(timeout, p.kill); timer.start()
+    try:
+        def call(i, method, params):
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n"); p.stdin.flush()
+            for line in p.stdout:
+                try: m = json.loads(line)
+                except ValueError: continue
+                if m.get("id") == i and "method" not in m: return m
+                if "method" in m and "id" in m: p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}}) + "\n"); p.stdin.flush()
+            return {"error": {"message": "没回话就退出了"}}
+        try:
+            r = call(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
+            if "error" in r: return False, "ACP 初始化失败：" + str(r["error"].get("message"))[:100]
+            r = call(2, "session/new", {"cwd": cwd, "mcpServers": []})
+        except OSError as e: return False, f"ACP 通信失败：{e}"
+        if "error" in r: return False, "ACP 开会话失败：" + str(r["error"].get("message"))[:100]
+        got = {x.get("id") for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
+        miss = [x for x in need if x not in got]
+        return (False, "ACP 会话的选项里没有：" + "、".join(miss)) if miss else (True, "")
+    finally:
+        timer.cancel()
+        try: p.stdin.close()
+        except OSError: pass
+        try: p.terminate(); p.wait(10)
+        except Exception: p.kill()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+# ---------- 更新 ----------
+def update(name, agents_conf, running, meta, decide=None):
+    """一家的一键更新，返回 (成没成, 说明)。只有主人发 /agents update 才到这里。
+    前提：这家名下没有在跑的任务（running(name) 返回在跑的任务列表）。用官方的更新命令（Claude Code 走 updates.py 的独立目录流程），
+    更新后自检：版本号变了、探针过了；探针不过就暂停这家的派活，并写明哪一步不对。"""
+    ent = entries().get(name)
+    if not ent or name not in configured(agents_conf): return False, f"没有这个 Agent：{name}（可选：{'、'.join(configured(agents_conf))}）"
+    conf, lb = (agents_conf or {}).get(name), ent.get("label") or name
+    upd = ent.get("update") or {}
+    if not upd: return False, f"{lb} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
+    busy = running(name) or []
+    if busy: return False, f"{lb} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
+    old = updates.current("claude") if name == "claude" and updates else installed(name, conf)
+    if not old: return False, f"{lb} 没装好，查不到版本号，这里不更新。"
+    new = state()["agents"].get(name, {}).get("latest") or ""
+    if new and not newer(new, old): return False, f"{lb} {old} 已经是最新。"
+    gate = updates.busy if updates else threading.Lock()
+    if name != "claude" and not gate.acquire(blocking=False): return False, "已经有一个在更新，等它做完。"
+    note(name, updating=time.time())
+    steps = []
+    try:
+        if name == "claude":
+            ok, text = updates.apply("claude", new or updates.latest("claude")[0], meta)   # 独立目录装好、测过才换；没成不换
+            steps.append({"step": "更新", "ok": ok, "detail": text[-300:]})
+        else:
+            a = argv0(name, conf)
+            rc, out = run(a + list(upd.get("argv") or []), int(upd.get("timeout") or 900))
+            steps.append({"step": "更新命令", "ok": rc == 0, "detail": out.strip()[-300:]})
+        now = updates.current("claude") if name == "claude" and updates else installed(name, conf)
+        steps.append({"step": "版本号", "ok": bool(now) and now != old and (not new or not newer(new, now)),
+                      "detail": f"{old} → {now or '读不到'}" + (f"，官方最新 {new}" if new and now != new else "")})
+        pok, why = probe(name, conf) if now else (False, "更新后读不到版本号")
+        steps.append({"step": "探针", "ok": pok, "detail": why})
+    except Exception as e:
+        log.exception("agent update %s failed", name); steps.append({"step": "更新", "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
+        now, pok = old, True
+    finally:
+        if name != "claude": gate.release()
+    bad = next((s for s in steps if not s["ok"]), None)
+    pok = next((s["ok"] for s in steps if s["step"] == "探针"), True)
+    history({"ts": time.time(), "agent": name, "from": old, "to": now, "ok": bad is None, "steps": steps})
+    if not pok:
+        reason = f"更新后自检没过：{bad['step']}，{bad['detail']}"
+        rolled = updates.rollback() if name == "claude" and updates and hasattr(updates, "rollback") else ""   # Claude Code 有上一版可退：退回去，不暂停
+        if rolled:
+            note(name, updating=None, paused=None, installed=rolled)
+            msg = f"{lb} {old} → {now} 后{reason[6:]}，已退回 {rolled}。"
+        else:
+            note(name, updating=None, installed=now or "", paused=reason + "；先不派活")
+            msg = f"{lb} {reason}。这家先暂停派活，任务照现有规则换别家。修好后发 /agents resume {name} 再测一次。"
+        if decide: decide("Agent 更新自检没过", agent=name, why=reason[:200])
+        return False, msg
+    note(name, updating=None, paused=None, installed=now)
+    if bad:   # 探针过了但没更新成（命令失败或版本没变）：老版本还能用，不暂停，只告诉主人
+        return False, f"{lb} 没更新成：{bad['step']}，{bad['detail']}。现在还是 {now or old}，能用。"
+    return True, f"{lb} {old} → {now}，自检过了（版本号变了、探针过了）。"
+
+
+def resume(name, agents_conf):
+    """重新跑一遍探针，过了就解除暂停。"""
+    if name not in configured(agents_conf): return False, f"没有这个 Agent：{name}"
+    ok, why = probe(name, (agents_conf or {}).get(name))
+    if ok: note(name, paused=None, updating=None); return True, f"{label(name)} 探针过了，恢复派活。"
+    return False, f"{label(name)} 探针还是没过：{why}。继续暂停。"
+
+
+# ---------- 看 ----------
+def rows(agents_conf):
+    """每家一行数据：给 /agents、/status 和飞书卡片用。只读已存的记录，不查、不跑程序。"""
+    d, out = state(), []
+    for n in configured(agents_conf):
+        a, ent = d["agents"].get(n) or {}, entries()[n]
+        cur, new = a.get("installed") or "", a.get("latest") or ""
+        out.append({"name": n, "label": ent.get("label") or n, "installed": cur, "latest": new, "new": newer(new, cur), "paused": paused_why(n, d),
+                    "checked": a.get("checked") or 0, "source": a.get("source") or "", "why": a.get("why") or "",
+                    "updatable": bool(ent.get("update")), "note": ent.get("note") or ""})
+    return out
+
+
+def status_line(agents_conf):
+    """/status 里的一行；还没查过就是空串。"""
+    rs = [r for r in rows(agents_conf) if r["checked"]]
+    if not rs: return ""
+    def one(r):
+        if not r["installed"]: return f"{r['label']} 没装好"
+        return f"{r['label']} {r['installed']}" + (f"（有新版 {r['latest']}）" if r["new"] else "") + (f"（暂停派活）" if r["paused"] else "")
+    return "Agent 程序：" + "；".join(one(r) for r in rs) + ("，/agents 看详情" if any(r["new"] or r["paused"] for r in rs) else "")
+
+
+def list_text(agents_conf):
+    rs = rows(agents_conf)
+    if not any(r["checked"] for r in rs): return "还没查过 Agent 程序的版本，发 /agents check 现在查。"
+    last = state().get("last") or 0
+    out = [f"Agent 程序（上次查 {time.strftime('%m-%d %H:%M', time.localtime(last))}）："]
+    for r in rs:
+        if not r["checked"]: out.append(f"· {r['label']} 还没查"); continue
+        if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号"); continue
+        s = f"· {r['label']} {r['installed']}"
+        s += f"，有新版 {r['latest']}（/agents update {r['name']}）" if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
+        if r["paused"]: s += f"。暂停派活：{r['paused']}"
+        out.append(s)
+    out.append("/agents check｜update 名字｜resume 名字。名字：" + "、".join(r["name"] for r in rs))
+    return "\n".join(out)
+
+
+def card_rows(agents_conf):
+    """飞书卡片用的数据：每家一个 {name, label, text, button}，有新版且能更新的才带 button（按钮点下去调 request_update）。"""
+    out = []
+    for r in rows(agents_conf):
+        txt = f"{r['label']} " + (r["installed"] or "没装好") + (f" → {r['latest']}" if r["new"] else "")
+        out.append({"name": r["name"], "label": r["label"], "text": txt + ("（暂停派活）" if r["paused"] else ""),
+                    "button": "更新" if r["new"] and r["updatable"] and not r["paused"] else ""})
+    return out
+
+
+# ---------- 每天 ----------
+def tick(cfg, agents_conf, tell, decide=None):
+    """服务线程每分钟调。一天查一次；有新版给主人发一条，同一个版本只发一次。Claude Code 的提醒由 updates.py 发，这里不重复。"""
+    if not cfg.get("enabled", True): return
+    if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
+    d = state(); asks = []
+    for r in rows(agents_conf):
+        if r["name"] == "claude" or not r["new"] or r["paused"]: continue
+        if (d["agents"].get(r["name"]) or {}).get("told") != r["latest"]: asks.append(r)
+    if not asks: return
+    lines = ["Agent 程序有新版："] + [f"· {r['label']} {r['installed']} → {r['latest']}" + (f"，发 /agents update {r['name']} 更新" if r["updatable"] else f"，{r['note'] or '要自己更新'}") for r in asks]
+    if tell("\n".join(lines)):
+        for r in asks: note(r["name"], told=r["latest"])
+
+
+def command(text, agents_conf, owner, running, meta, tell, decide=None):
+    """/agents …：不带参数列出；check 现在查；update 名字、resume 名字只有主人能用，耗时的放到后台做，做完再说。"""
+    a = text.split()[1:]
+    if not a: return list_text(agents_conf)
+    names = configured(agents_conf)
+    def bg(f): threading.Thread(target=lambda: tell(f()), daemon=True).start()
+    if a[0] not in ("check", "update", "resume") or (a[0] != "check" and (len(a) != 2 or a[1] not in names)) or (a[0] == "check" and len(a) != 1):
+        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字。名字：" + "、".join(names)
+    if not owner: return f"/agents {a[0]} 只有主人能用。"
+    if a[0] == "check": bg(lambda: (check(agents_conf, decide), list_text(agents_conf))[1]); return "在查。"
+    n = a[1]
+    if a[0] == "resume": return resume(n, agents_conf)[1]
+    ok, why = request_update(n, agents_conf, running, meta, tell, decide)
+    return why
+
+
+def request_update(name, agents_conf, running, meta, tell, decide=None):
+    """更新入口，斜杠命令和飞书卡片的按钮共用：先同步查得了的条件，过了就放到后台装，做完用 tell 报结果。返回 (开始了没有, 回话)。"""
+    ent = entries().get(name) or {}
+    if not ent.get("update"): return False, f"{ent.get('label') or name} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
+    busy = running(name) or []
+    if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
+    threading.Thread(target=lambda: tell(("更新好了：" if (r := update(name, agents_conf, running, meta, decide))[0] else "没更新成：") + r[1]), daemon=True).start()
+    return True, f"开始更新 {ent.get('label') or name}" + ("，要跑完整测试和缓存检查，十来分钟。" if name == "claude" else "。")
