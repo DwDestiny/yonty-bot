@@ -1,11 +1,12 @@
 """把全量测试切成几片，分给 CI 的 GitHub 机器并行跑。
 
-Input: tests/test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块、秒、当时的条数）。
-Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数。
+Input: tests/ 下所有 test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块、秒、当时的条数）。
+Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号；`count` 输出固定片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数。
     核对不过、有测试没过、有测试被跳过、跑到的编号和该跑的对不上，退出码都是 1。
 Pos: .github/workflows/ci.yml 的测试 matrix 作业用它。分法按文件历史耗时贪心装箱；同一份代码每次分法一样。
 """
 import collections
+import fnmatch
 import hashlib
 import json
 import os
@@ -20,7 +21,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DURATIONS = os.path.join(ROOT, "scripts", "ci", "test-durations.txt")
 SHARD_COUNT = 7   # 片数。matrix 也由这里出，改这一个数就换片数
 FILE_LIMIT = 900   # 单个测试文件的秒数上限
+TEST_PATTERN = "test_*.py"
 ENV = dict(os.environ)   # 枚举要导入全部测试文件，它们改的环境变量不带进子进程
+
+
+class RecordingLoader(unittest.TestLoader):
+    """记下 unittest discover 真正收到过哪些模块。"""
+
+    def __init__(self):
+        super().__init__()
+        self.seen_modules = []
+
+    def loadTestsFromModule(self, module, *args, **kwargs):
+        self.seen_modules.append(module.__name__)
+        return super().loadTestsFromModule(module, *args, **kwargs)
 
 
 def walk(suite):
@@ -31,11 +45,39 @@ def walk(suite):
             yield t
 
 
-def load(pattern="test_*.py"):
-    """跟 `python3 -m unittest discover -s tests` 一样找测试。"""
-    loader = unittest.TestLoader()
+def load(pattern=TEST_PATTERN):
+    """跟 `python3 -m unittest discover -s tests` 一样找测试，并记下 discover 收到的模块。"""
+    loader = RecordingLoader()
     tests = list(walk(loader.discover(os.path.join(ROOT, "tests"), pattern=pattern)))
-    return tests, loader.errors
+    return tests, loader.errors, loader.seen_modules
+
+
+def test_module(test_id):
+    """普通 unittest 编号是 模块.类.方法；嵌套包的模块名也按这个取。"""
+    parts = test_id.split(".")
+    return ".".join(parts[:-2]) if len(parts) >= 3 else parts[0]
+
+
+def test_files():
+    """tests/ 下所有匹配 test_*.py 的文件，含子目录。返回（相对路径、应有的模块名）。"""
+    base = os.path.join(ROOT, "tests")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for name in sorted(filenames):
+            if not fnmatch.fnmatchcase(name, TEST_PATTERN):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, base)
+            module = os.path.splitext(rel)[0].replace(os.sep, ".")
+            out.append((rel, module))
+    return sorted(out)
+
+
+def undiscovered_test_files(seen_modules):
+    """文件系统里有、unittest discover 没收到的测试文件。"""
+    seen = set(seen_modules)
+    return [rel for rel, module in test_files() if module not in seen]
 
 
 def digest(ids):
@@ -59,7 +101,7 @@ def read_durations(path=DURATIONS):
                 bad.append(f"历史耗时表第 {no} 行不是三列：{line}")
                 continue
             module, sec_s, count_s = parts
-            if not re.fullmatch(r"test_[A-Za-z0-9_]+", module):
+            if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+", module):
                 bad.append(f"历史耗时表第 {no} 行模块名不对：{module}")
                 continue
             try:
@@ -91,14 +133,59 @@ def estimate(counts, rows):
     return out, avg
 
 
+def brief(items, limit=5):
+    items = list(items)
+    more = "" if len(items) <= limit else "……"
+    return "、".join(map(str, items[:limit])) + more
+
+
+def partition_bad(part, every, shard_count):
+    """核对一组分片：片数等于固定片数、两两不相交、并集正好是 discover 出的全量。"""
+    bad = []
+    if len(part) != shard_count:
+        bad.append(f"片数要是 {shard_count}，实际分出 {len(part)} 片")
+
+    owners = {}
+    overlap = []
+    flat = []
+    for shard in sorted(part):
+        for test_id in part[shard]:
+            flat.append(test_id)
+            if test_id in owners:
+                overlap.append(f"{test_id}（第 {owners[test_id]} 片和第 {shard} 片）")
+            else:
+                owners[test_id] = shard
+    if overlap:
+        bad.append("各片不是两两不相交：" + brief(overlap))
+
+    if sorted(flat) != sorted(every):
+        missing = sorted(set(every) - set(flat))
+        extra = sorted(set(flat) - set(every))
+        detail = []
+        if missing:
+            detail.append("缺 " + brief(missing))
+        if extra:
+            detail.append("多 " + brief(extra))
+        if not detail:
+            detail.append("编号重复或顺序对不上")
+        bad.append("各片并集不等于 unittest discover 出的全量：" + "；".join(detail))
+
+    empty = [i for i in part if not part[i]]
+    if empty:
+        bad.append("有空的分片：" + "、".join(map(str, empty)))
+    return bad
+
+
 def build(shard_count=SHARD_COUNT):
     """返回（{片号: 测试编号}, 问题, 分片细节）。只按测试文件分，同一份代码分法确定。"""
-    tests, errors = load()
+    tests, errors, seen_modules = load()
     every = [t.id() for t in tests]
-    counts = collections.Counter(i.split(".")[0] for i in every)
+    counts = collections.Counter(test_module(i) for i in every)
     rows, bad = read_durations()
     bad = list(bad)
     bad += ["测试文件导入失败：" + e.strip().splitlines()[-1] for e in errors]
+    missing_files = undiscovered_test_files(seen_modules)
+    bad += ["tests/ 下有测试文件没被 unittest discover 收进来：" + rel for rel in missing_files]
     dup = sorted(i for i, n in collections.Counter(every).items() if n > 1)
     bad += ["全量里编号重复：" + i for i in dup]
     if not isinstance(shard_count, int) or shard_count <= 0:
@@ -115,16 +202,9 @@ def build(shard_count=SHARD_COUNT):
 
     by_module = {m: [] for m in counts}
     for i in every:
-        by_module[i.split(".")[0]].append(i)
+        by_module[test_module(i)].append(i)
     part = {i: sorted(x for m in modules[i] for x in by_module[m]) for i in modules}
-    flat = [x for i in sorted(part) for x in part[i]]
-    if sorted(flat) != sorted(every):
-        bad.append("各片相加不等于全量")
-    if len(flat) != len(set(flat)):
-        bad.append("各片里有重复编号")
-    empty = [i for i in part if not part[i]]
-    if empty:
-        bad.append("有空的分片：" + "、".join(map(str, empty)))
+    bad += partition_bad(part, every, shard_count)
 
     info = {
         "every": every, "counts": counts, "estimates": estimates, "average": avg,
@@ -158,7 +238,9 @@ def one(module, ids_file, out_file):
     """子进程：只跑一个文件里选中的编号，把跑到的、跳过的写成 JSON。"""
     with open(ids_file, encoding="utf-8") as f:
         ids = set(json.load(f))
-    tests, errors = load(module + ".py")
+    pattern = module.rsplit(".", 1)[-1] + ".py"
+    tests, errors, _ = load(pattern)
+    tests = [t for t in tests if test_module(t.id()) == module]
     ran = []
 
     class Result(unittest.TextTestResult):
@@ -197,8 +279,8 @@ def run(shard, shard_count=SHARD_COUNT):
         ids_file, out_file = os.path.join(tmp, "ids.json"), os.path.join(tmp, "out.json")
         with open(ids_file, "w", encoding="utf-8") as f:
             json.dump(ids, f)
-        for module in sorted({i.split(".")[0] for i in ids}):
-            want = sum(i.split(".")[0] == module for i in ids)
+        for module in sorted({test_module(i) for i in ids}):
+            want = sum(test_module(i) == module for i in ids)
             if os.path.exists(out_file):
                 os.remove(out_file)
             t0 = time.time()
@@ -255,6 +337,9 @@ def main(argv):
         return 1 if bad else 0
     if argv == ["matrix"]:
         return matrix()
+    if argv == ["count"]:
+        print(SHARD_COUNT)
+        return 0
     if len(argv) in (2, 3) and argv[0] == "run":
         shard = positive_int(argv[1])
         shard_count = positive_int(argv[2]) if len(argv) == 3 else SHARD_COUNT
@@ -264,7 +349,7 @@ def main(argv):
         return 2
     if len(argv) == 4 and argv[0] == "_one":
         return one(*argv[1:])
-    print("用法：split_tests.py check [片数] | matrix | run <片号> [片数]")
+    print("用法：split_tests.py check [片数] | matrix | count | run <片号> [片数]")
     return 2
 
 
