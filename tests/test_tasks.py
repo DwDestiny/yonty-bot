@@ -586,6 +586,10 @@ class TaskTest(unittest.TestCase):
             self.b.upgrade_tick(); self.assertIn('- 某条', self.sent[-1][1])
             st = json.loads(f.read_text()); st.update(reported=False, rules_left=[], rules_oversize='主控的系统提示 30000 字节，超过 agy 的 24576 字节上限'); f.write_text(json.dumps(st))
             self.b.upgrade_tick(); self.assertIn('超过 agy 的', self.sent[-1][1])   # S9：老实例的守则太长，升级说明里带上
+            st = json.loads(f.read_text()); st.update(reported=False); st.pop('rules_oversize'); st.pop('rules_left'); f.write_text(json.dumps(st))   # 4.2.3 升 5.0 那一跳用的旧 upgrade.py 不写这个键：服务起来后自己算
+            old = self.b.tasks.rules_overrun; self.b.tasks.rules_overrun = lambda: '主控的系统提示 31000 字节，超过 agy 的 24576 字节上限（现算）'
+            try: self.b.upgrade_tick(); self.assertIn('（现算）', self.sent[-1][1])
+            finally: self.b.tasks.rules_overrun = old
             self.assertNotIn('token', json.loads(f.read_text()))
             f.write_text(json.dumps({'status': 'running', 'origin': o, 'updated': time.time()}))
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
