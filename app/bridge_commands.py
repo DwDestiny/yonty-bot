@@ -147,6 +147,9 @@ def status_text(ev):
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
     if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
+    out += tasks.agents.config_warnings(tasks._me())
+    try: out += tasks.members.agent_warnings(tasks._me())
+    except Exception: br.log.exception("member agent warnings failed")
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     return "\n".join(out)
@@ -310,7 +313,7 @@ def model_command(args):
         yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
             if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
-            info = tasks.agents.profile(tasks._me(), name, probe=True)
+            info = tasks.agents.profile(tasks._me(), name, probe=False)
             if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
             yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
@@ -322,15 +325,17 @@ def model_command(args):
     kv, err = tasks.parse_tier(rest)
     if err: return err
     if who in tasks.RUNTIME_LAYERS:
-        ag = kv.get("agent")
+        cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
+        ag = kv.get("agent") or (cur.get("agent") if "agent" not in kv else "")
         info = None
         if ag and ag != "claude":
             cls = tasks.agents.AGENTS.get(ag)
-            info = tasks.agents.profile(tasks._me(), ag, probe=True)
+            info = tasks.agents.profile(tasks._me(), ag, probe=False)
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
+            if kv.get("model") and kv["model"] != (info.get("model") or ""):
+                return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
             conf = info["conf"]
-        cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
@@ -639,7 +644,7 @@ def dispatch_one(ev, d):
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
     how = mf.get("_how", "")
-    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
+    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
     pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") and (owner or bool(mf.get("model")))) or (redo and (owner or bool(bym))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型（成员派的也听；强行指定模型成员派不了，task_cmd 已拒）
     if pm["auto_model"]: pm = br.task_judge(d, pm)
@@ -649,7 +654,7 @@ def dispatch_one(ev, d):
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude":
-        ai = tasks.agents.profile(tasks._me(), d["agent"], probe=True)
+        ai = tasks.agents.profile(tasks._me(), d["agent"], probe=False)
         if not ai["usable"]: return (head + f"\n\n（派活没成：{tasks.agents.refusal(ai)}。）").strip()
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)

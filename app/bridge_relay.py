@@ -167,7 +167,7 @@ def ctl_retier(t, arg, why, who, told):
     if err: return err
     ag = kv.get("agent")
     if ag and ag != "claude":
-        ai = tasks.agents.profile(tasks._me(), ag, probe=True)
+        ai = tasks.agents.profile(tasks._me(), ag, probe=False)
         if not ai["usable"]: return tasks.agents.refusal(ai)
     return tasks.retier(t["id"], who, why or "上级换的", **kv)
 

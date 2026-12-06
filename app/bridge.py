@@ -425,6 +425,8 @@ def main():
     try: hook_reload()
     except OSError: log.exception("webhook listen failed")
     ident_start()
+    try: tasks.agents.probe_background(tasks._me())   # 启动后后台补模型清单；成员和任务路径只读缓存
+    except Exception: log.exception("agent catalog probe not started")
     try:
         x = updates.recover()
         if x: owner_say(x)

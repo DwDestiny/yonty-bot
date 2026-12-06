@@ -123,6 +123,35 @@ def _tail(s, n=300):
     return s[-n:]
 
 
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,160}$")
+MD_LINK_RE = re.compile(r"\[([^\]\n]{0,100})\]\([^)\n]{0,300}\)")
+
+
+def valid_model_id(x):
+    """模型标识只接受命令行参数里安全的一小串字符；别的行整个丢弃。"""
+    return bool(isinstance(x, str) and MODEL_ID_RE.fullmatch(x))
+
+
+def safe_display(x, cap=80):
+    """外部程序给的显示名进 IM 前洗净：去掉尖括号标签、@、markdown 链接和反引号，压成一行并限长。"""
+    s = _clean(str(x or ""), cap)
+    s = re.sub(r"<[^>\n]{0,200}>", " ", s)
+    s = MD_LINK_RE.sub(r"\1", s)
+    s = re.sub(r"[`*_~@#\\\[\]]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:cap]
+
+
+def _which_secure(prog):
+    """PATH 发现只认绝对路径项：空项、点号和相对项一律不看。返回解析后的绝对真实路径。"""
+    if not prog or os.sep in prog: return ""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isabs(d): continue
+        p = os.path.join(d, prog)
+        if os.path.isfile(p) and os.access(p, os.X_OK): return os.path.realpath(p)
+    return ""
+
+
 def _cli(argv, timeout=None, cap=200000):
     """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾)。
     输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；超过 timeout 秒算用不了，说明里写清是超时。"""
@@ -131,8 +160,15 @@ def _cli(argv, timeout=None, cap=200000):
     try:
         with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
             try:
-                rc = subprocess.run(argv, stdout=outf, stderr=errf, timeout=timeout, stdin=subprocess.DEVNULL).returncode
-            except subprocess.TimeoutExpired:
+                p = subprocess.Popen(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    rc = p.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    try: os.killpg(p.pid, 9)   # 进程组整个杀掉：子进程又拉起的孙子也不能活
+                    except (ProcessLookupError, PermissionError, OSError): pass
+                    p.wait()
+                    return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else "")))
+            except subprocess.SubprocessError:
                 return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else "")))
             outf.seek(0); errf.seek(0)
             out = outf.read(cap + 1).decode("utf-8", errors="replace")[:cap]
@@ -143,26 +179,27 @@ def _cli(argv, timeout=None, cap=200000):
 
 
 def _parse_tab_models(out):
-    rows = []
+    rows, dropped = [], 0
     for line in (out or "").splitlines():
         mid, sep, label = line.strip().partition("\t")
-        mid, label = _clean(mid, 120).strip(), _clean(label, 120).strip()
+        mid, label = mid.strip(), safe_display(label)
         if sep and mid and not mid.lower().startswith("fetching"):
+            if not valid_model_id(mid): dropped += 1; continue
             rows.append({"id": mid, "name": label or mid, "free": False, "paid": False, "detail": ""})
-    return rows
+    return rows, dropped
 
 
 def _parse_devin_models(out):
-    rows = []
+    rows, dropped = [], 0
     for line in (out or "").splitlines():
         m = re.match(r"^\s{2}(\S+)\s{2,}(.+?)\s*(?:\[([^\]]+)\])?\s*$", line)
         if not m or m.group(1).endswith(":"):
             continue
-        detail = _clean((m.group(3) or "").strip(), 120)
-        mid, label = _clean(m.group(1), 120).strip(), _clean(m.group(2).strip(), 120)
-        if not mid: continue
-        rows.append({"id": mid, "name": label, "free": "Free" in detail, "paid": "$" in detail, "detail": detail})
-    return rows
+        detail = safe_display((m.group(3) or "").strip())
+        mid, label = m.group(1).strip(), safe_display(m.group(2).strip())
+        if not valid_model_id(mid): dropped += 1; continue
+        rows.append({"id": mid, "name": label or mid, "free": "Free" in detail, "paid": "$" in detail, "detail": detail})
+    return rows, dropped
 
 
 def _sorted_models(rows):
@@ -504,7 +541,7 @@ class Agy:
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("agy") or "/nonexistent/agy"))
+    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
@@ -514,7 +551,8 @@ class Agy:
         """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
         rc, out, tail = _cli([self.bin(), "models"])
         if rc: return {"ok": False, "login": None, "models": [], "efforts": list(AGY_TIERS), "error": tail}
-        return {"ok": True, "login": None, "models": _parse_tab_models(out), "efforts": list(AGY_TIERS), "error": ""}
+        rows, dropped = _parse_tab_models(out)
+        return {"ok": True, "login": None, "models": rows, "dropped": dropped, "efforts": list(AGY_TIERS), "error": ""}
 
     def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-hooks.log")
 
@@ -1390,7 +1428,7 @@ class Devin:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("devin") or "/nonexistent/devin"))
+    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
@@ -1401,7 +1439,8 @@ class Devin:
             return {"ok": False, "login": False, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": "" if rc else tail}
         rc, out, tail = _cli([self.bin(), "models", "list"])
         if rc: return {"ok": False, "login": True, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": tail}
-        return {"ok": True, "login": True, "models": _parse_devin_models(out), "efforts": list(DEVIN_THOUGHTS), "error": ""}
+        rows, dropped = _parse_devin_models(out)
+        return {"ok": True, "login": True, "models": rows, "dropped": dropped, "efforts": list(DEVIN_THOUGHTS), "error": ""}
 
     def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
 
@@ -1586,7 +1625,7 @@ def _exe(p, script_ok=False):
     if not p: return ""
     p = os.path.expanduser(str(p))
     if os.sep not in p and not p.startswith("."):
-        return shutil.which(p) or ""
+        return _which_secure(p)
     p = os.path.realpath(p)
     return p if (os.path.isfile(p) if script_ok else os.access(p, os.X_OK)) else ""
 
@@ -1598,19 +1637,52 @@ def _program(ag):
             return _exe(ag.conf["cmd"][0])
         if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
         if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
-        return _exe(shutil.which(_deps_bin(ag.name)) or "")
+        return _exe(_deps_bin(ag.name))
     except Exception:
         return ""
 
 
+_PROBE_GATE = threading.Lock()
+_PROBE_THREADS = {}
+
+
 def _entry_rows(entry):
-    """清单条目里的模型行：逐行核形状（是字典、id 是字符串），坏的行丢掉。"""
-    return [m for m in (entry or {}).get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id")]
+    """清单条目里的模型行：逐行核形状和模型标识，坏的行丢掉；显示名进缓存前也洗一遍。"""
+    out = []
+    for m in (entry or {}).get("models") or []:
+        if not isinstance(m, dict) or not valid_model_id(m.get("id")): continue
+        x = dict(m); x["name"] = safe_display(x.get("name") or x["id"]); x["detail"] = safe_display(x.get("detail") or "")
+        out.append(x)
+    return out
 
 
-def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True):
-    """读模型清单缓存；过期且允许探测时才跑 CLI。没装不写负缓存，免得 24 小时挡住后来装上的程序。
-    缓存里这一家的条目形状不对（不是字典、checked 不是数字）按没查过算，重查。"""
+def _probe_now(name, cls, conf, program):
+    """真正跑 CLI 的唯一地方，永远在这个后台线程里。写完清单后 _PROBE_THREADS 里这条线程自然结束。"""
+    try:
+        got = cls(dict(conf)).probe_models()
+    except Exception as e:
+        got = {"ok": False, "login": None, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ()), "error": f"{type(e).__name__}: {e}"}
+    got["models"] = _entry_rows(got)
+    ent = dict({"checked": time.time(), "supported": True, "program": program}, **got)
+    with _CAT_LOCK:
+        d = _cat_load(); d["agents"][name] = ent; _cat_save(d)
+    return ent
+
+
+def probe_thread_start(name, cls, conf, program):
+    """同一家同时只跑一个探测（单飞）。返回 (线程, 是不是这次新起的)。"""
+    with _PROBE_GATE:
+        th = _PROBE_THREADS.get(name)
+        if th and th.is_alive(): return th, False
+        th = threading.Thread(target=_probe_now, args=(name, cls, dict(conf or {}), program), daemon=True, name=f"agent-probe-{name}")
+        _PROBE_THREADS[name] = th
+        th.start()
+        return th, True
+
+
+def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_probe=True, program="", bootstrap=False):
+    """读模型清单缓存；成员和任务路径 probe=False，永远只读缓存（过期也照用）。允许探测时只起后台单飞线程；
+    wait_probe 为真（/agents refresh、/agents default、测试直接复核）才等它回来。"""
     if not getattr(cls, "discover", False):
         return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
     with _CAT_LOCK:
@@ -1618,17 +1690,30 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True):
         old = dict(old) if isinstance(old, dict) else {}
     fresh = isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] < CACHE_S
     if not probe or not installed or (fresh and not refresh):
+        # 兼容老实例第一次启动前的空清单：只有“从来没有查过”才补一次；已有缓存哪怕过期，成员和任务路径也绝不触发。
+        if probe and False: pass
+        elif bootstrap and not probe and installed and not isinstance(old.get("checked"), (int, float)) and not (conf.get("model") or conf.get("bin") or conf.get("cmd")):
+            th, _ = probe_thread_start(name, cls, conf, program); th.join(max(2, PROBE_TIMEOUT * 2 + 5))
+            with _CAT_LOCK:
+                now = (_cat_load().get("agents") or {}).get(name)
+                now = dict(now) if isinstance(now, dict) else {}
+            if isinstance(now.get("checked"), (int, float)):
+                now["models"] = _entry_rows(now); return now
         out = dict(old, supported=True); out["models"] = _entry_rows(old)
+        out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= CACHE_S)
         return out
-    try:
-        got = cls(conf).probe_models()
-    except Exception as e:
-        got = {"ok": False, "login": None, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ()), "error": f"{type(e).__name__}: {e}"}
-    got["models"] = _entry_rows(got)
-    ent = dict({"checked": time.time(), "supported": True}, **got)
-    with _CAT_LOCK:
-        d = _cat_load(); d["agents"][name] = ent; _cat_save(d)
-    return ent
+    th, _new = probe_thread_start(name, cls, conf, program)
+    if wait_probe:
+        th.join(max(2, PROBE_TIMEOUT * 2 + 5))   # Devin 最多两条只读命令；卡住时也不把服务线程永远吊住
+        with _CAT_LOCK:
+            now = (_cat_load().get("agents") or {}).get(name)
+            now = dict(now) if isinstance(now, dict) else {}
+        if isinstance(now.get("checked"), (int, float)) and now.get("checked") != old.get("checked"):
+            now["models"] = _entry_rows(now); return now
+    out = dict(old, supported=True); out["models"] = _entry_rows(old)
+    out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= CACHE_S)
+    out["requerying"] = th.is_alive()
+    return out
 
 
 def _confmap(src):
@@ -1636,32 +1721,54 @@ def _confmap(src):
     return (getattr(src, "T", {}) or {}).get("agents") or {}
 
 
-def profile(src, name, refresh=False, probe=True, probe_configured=False):
-    """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含 state 里主人定的模型）、raw、configured、
+def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True):
+    """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人默认模型）、raw、configured、
     disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
-    status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready。"""
+    status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。"""
     cls = AGENTS.get(name)
     if not cls: return {"name": name, "usable": False, "status": "unknown", "why": tr("agents.unknown", name=name), "models": [], "conf": {}}
     raw = _confmap(src).get(name)
+    config_error = raw is not None and raw is not False and not isinstance(raw, dict)
     configured, disabled = isinstance(raw, dict), raw is False
     base = dict(raw) if configured else {}
     cat = _cat_load()
-    chosen = (cat.get("defaults") or {}).get(name)
-    chosen = chosen if isinstance(chosen, dict) else {}
+    chosen_raw = (cat.get("defaults") or {}).get(name)
+    chosen_bad_shape = chosen_raw is not None and not isinstance(chosen_raw, dict)
+    chosen = chosen_raw if isinstance(chosen_raw, dict) else {}
     conf = dict(base)
-    if getattr(cls, "discover", False):
-        if not conf.get("model") and isinstance(chosen.get("model"), str): conf["model"] = chosen["model"]
-        if not conf.get("effort") and isinstance(chosen.get("effort"), str): conf["effort"] = chosen["effort"]
     ag = cls(conf)
     program, installed = _program(ag), False
     try: installed = bool(program)
     except Exception: installed = False
-    discovered = bool(not configured and not disabled and installed and getattr(cls, "discover", False))
+    discovered = bool(not configured and not disabled and not config_error and installed and getattr(cls, "discover", False))
     if discovered: conf.setdefault("repos", ["*"])   # 自动发现没写范围：边界不设额外仓库名单；显式写配置（哪怕 repos 空）照旧以配置为准
     full_config = bool(configured and base.get("model"))
-    need_probe = bool(getattr(cls, "discover", False) and installed and not disabled and (probe or refresh) and (not full_config or probe_configured))
-    entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
+    need_probe = bool(getattr(cls, "discover", False) and installed and not disabled and not config_error and (probe or refresh) and (not full_config or probe_configured))
+    entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe, wait_probe, program, discovered) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
+    if not (base.get("bin") or base.get("cmd")) and isinstance(entry.get("program"), str) and entry.get("program"):
+        conf["bin"] = entry["program"]   # 清单里记下的绝对真实路径就是之后起程序用的路径
+        ag = cls(conf)
+        program = _program(ag)
+        installed = bool(program)
     rows = [x for _, x in _sorted_models(entry.get("models") or [])]
+    ids = {m["id"] for m in rows}
+    efforts_avail = list(entry.get("efforts") or getattr(cls, "efforts", ()) or ())
+    default_bad = ""
+    if getattr(cls, "discover", False) and not conf.get("model"):
+        cm, ce = chosen.get("model"), str(chosen.get("effort") or "")
+        if chosen_bad_shape:
+            default_bad = "主人定的模型记录形状不对"
+        elif cm is not None:
+            if not valid_model_id(cm) or cm not in ids:
+                default_bad = f"主人定的模型 {cm if isinstance(cm, str) else ''} 不在当前清单里"
+            elif ce and efforts_avail and ce not in efforts_avail:
+                default_bad = "主人定的思考档不在当前清单里"
+            else:
+                conf["model"] = cm
+                if ce: conf["effort"] = ce
+        if not default_bad and isinstance(chosen.get("effort"), str) and not chosen.get("model"):
+            default_bad = "主人定的模型记录形状不对"
+    ag = cls(conf)   # state 里的默认模型复核后才并进来：重新建适配器，ready() 看得到最终配置
     missing = []
     try: missing = list(ag.required_missing()) if callable(getattr(ag, "required_missing", None)) else []
     except Exception: missing = []
@@ -1675,6 +1782,8 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False):
     binname = os.path.basename((base.get("bin") or _deps_bin(name) or name))
     if getattr(cls, "builtin", False):
         pass
+    elif config_error:
+        status, why = "config_error", f"config.json 的 tasks.agents.{name} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}）"
     elif disabled:
         status, why = "disabled", tr("agents.disabled", name=name)
     elif not getattr(cls, "discover", False) and not configured:
@@ -1689,6 +1798,8 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False):
         elif not entry.get("ok"):
             tail = (entry.get("error") or "").strip()
             status, why = "unusable", tr("agents.unusable", tail=("：" + tail) if tail else "")
+        elif default_bad:
+            status, why = "no_model", default_bad + "；请重新 /agents default"
         elif not model:
             status, why = "no_model", tr("agents.no_model")
     if status == "ok" and not model:
@@ -1698,10 +1809,65 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False):
     if status == "ok" and not ready:
         status, why = "not_ready", tr("agents.not_ready")
     return {"name": name, "label": getattr(cls, "label", name), "cls": cls, "conf": conf, "raw": raw, "configured": configured,
-            "disabled": disabled, "discovered": discovered, "program": program, "installed": installed, "catalog": entry,
-            "models": rows, "efforts": list(entry.get("efforts") or getattr(cls, "efforts", ()) or ()), "model": model, "effort": effort,
+            "disabled": disabled, "config_error": config_error, "discovered": discovered, "program": program, "installed": installed, "catalog": entry,
+            "models": rows, "efforts": efforts_avail, "model": model, "effort": effort, "default_bad": default_bad,
             "model_source": source, "config_locked": bool(base.get("model")), "missing": missing, "paused": pw, "ready": ready,
-            "usable": status == "ok", "status": status, "why": why}
+            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
+
+
+def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False):
+    """这一轮最终用哪个模型的唯一收口。返回 {ok,model,effort,info,why,ignored}：
+    - 没写 stored：用这家的合法模型（配置，或复核后仍在清单里的主人默认）。
+    - stored 等于合法模型：接受（智能体命令复述当前值不算改模型）。
+    - owner_override 为真且 stored 仍在当前清单：接受（主人给这个成员单独指定过）。
+    - 其余 stored 不采用，回落合法模型，ignored 记下原值；这家本身不可用时 ok=False。"""
+    info = profile(src, name, probe=False)
+    if name == "claude" or not getattr(info.get("cls"), "discover", False):
+        return {"ok": bool(info.get("usable", True)), "model": stored or info.get("model") or "", "effort": stored_effort or info.get("effort") or "", "info": info, "why": info.get("why", ""), "ignored": ""}
+    if not info.get("usable"):
+        return {"ok": False, "model": "", "effort": "", "info": info, "why": refusal(info), "ignored": ""}
+    base, effort = info.get("model") or "", str(stored_effort or info.get("effort") or "")
+    req = str(stored or "").strip()
+    if not req or req == base:
+        return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": ""}
+    ids = {m["id"] for m in info.get("models") or []}
+    if owner_override and valid_model_id(req) and req in ids:
+        return {"ok": True, "model": req, "effort": effort, "info": info, "why": "", "ignored": ""}
+    return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
+
+
+def check_member_model(src, name, model, owner_direct=False):
+    """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。"""
+    info = profile(src, name, probe=False)
+    if not info.get("usable"): return False, refusal(info), False
+    want = str(model or "").strip()
+    if not want: return True, "", False
+    if want == info.get("model"): return True, "", False
+    ids = {m["id"] for m in info.get("models") or []}
+    if owner_direct and valid_model_id(want) and want in ids: return True, "", True
+    why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
+    if owner_direct: why = f"{want} 不在 {info['label']} 的当前清单里；" + why
+    return False, why + "要换默认模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
+
+
+def config_warnings(src):
+    """/status 里说明 tasks.agents 哪一项写错；只读配置形状，不探测。"""
+    out = []
+    for n in AGENTS:
+        raw = _confmap(src).get(n)
+        if raw is not None and raw is not False and not isinstance(raw, dict):
+            out.append(f"config.json 的 tasks.agents.{n} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}），{getattr(AGENTS[n], 'label', n)} 不可用。")
+    return out
+
+
+def probe_background(src):
+    """服务启动后的后台清单探测：只补过期或没有的缓存，成员和任务路径不触发。"""
+    def go():
+        for n, cls in AGENTS.items():
+            if getattr(cls, "discover", False):
+                try: profile(src, n, probe=True, probe_configured=True, wait_probe=False)
+                except Exception: pass
+    threading.Thread(target=go, daemon=True, name="agent-catalog-startup").start()
 
 
 def choose_hint(info, limit=5):
@@ -1736,19 +1902,27 @@ def models_text(src, name="", refresh=False):
     names = [name] if name else list(AGENTS)
     out = []
     for n in names:
-        info = profile(src, n, refresh=refresh, probe=True, probe_configured=True)
+        info = profile(src, n, refresh=refresh, probe=True, probe_configured=True, wait_probe=bool(refresh))
+        if not refresh and info.get("requerying") and not info.get("models"):
+            th = _PROBE_THREADS.get(n)
+            if th: th.join(0.35)   # 首次还没有缓存可回时给快速 CLI 一个很短的窗口；慢 CLI 不堵 IM
+            if th and not th.is_alive(): info = profile(src, n, probe=False)
         cls = info["cls"]
         if getattr(cls, "builtin", False):
             out += [f"{info['label']}（{n}）：{tr('agents.available')}，{tr('agents.builtin')}"]
             continue
         head = f"{info['label']}（{n}）："
         rows = info.get("models") or []
-        if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable"):
+        if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable", "config_error"):
             out.append(head + info["why"])
             continue
         sel = info.get("model") or tr("agents.no_model")
         state = tr("agents.available") if info.get("usable") else info.get("why") or tr("agents.no_model")
         out.append(head + f"{state}；模型 {sel}")
+        if info.get("program"): out.append("  程序：" + info["program"])
+        if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
+        elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
+        if info.get("catalog", {}).get("dropped"): out.append(f"  外部程序输出的 {info['catalog']['dropped']} 行模型标识不合规，已丢弃。")
         if rows:
             limit = 0 if name else 12
             lines, total, shown = model_rows_text(rows, limit)
@@ -1802,7 +1976,7 @@ def paused(tk, name):
 
 def get(tk, t):
     n = (t or {}).get("agent") or "claude"
-    return AGENTS.get(n, Claude)(profile(tk, n).get("conf") or {})
+    return AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
 
 
 # ---------- 试点：哪些活交给便宜的智能体 ----------
@@ -1826,7 +2000,7 @@ def report(tk, name="zcode"):
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
-    info = profile(tk, z.name)
+    info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
@@ -1837,7 +2011,7 @@ def unfit(tk, z, d, owner, ex):
 
 def movable(tk, t, name="zcode"):
     """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看试点的前端、风险那几条，只看边界。"""
-    info = profile(tk, name) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
+    info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
     if name != "zcode" or not info.get("configured"): return f"没配 {name}"
     if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
     if t.get("schedule"): return "定时任务不换"
@@ -1849,14 +2023,21 @@ def pick(tk, d, pm, owner, ex):
     import re
     want = d.get("agent") or ""
     if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
-        z = AGENTS[want](profile(tk, want).get("conf") or {})
+        z = AGENTS[want](profile(tk, want, probe=False).get("conf") or {})
         why = unfit(tk, z, d, owner, ex)
         if why: return {}, why
-        return {"agent": want, "agent_first": want, "model": d.get("agent_model") or z.conf["model"],
-                "effort": d.get("effort") or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
+        info = profile(tk, want, probe=False)
+        base_model = info.get("model") or z.conf.get("model") or ""
+        if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
+            return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+        rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
+        if not rmodel["ok"]: return {}, rmodel["why"]
+        return {"agent": want, "agent_first": want, "model": rmodel["model"],
+                "effort": rmodel["effort"] or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+                **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
-    z = AGENTS[name](profile(tk, name).get("conf") or {})
-    if want == "claude" or (want and not profile(tk, want).get("configured") and not profile(tk, want).get("discovered")) or not z.conf: return {}, ""
+    z = AGENTS[name](profile(tk, name, probe=False).get("conf") or {})
+    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return {}, ""
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
     if hard: return {}, hard
     if not pm.get("auto_model") or pm.get("model") == "opus": return {}, "要用更强的模型"
@@ -1869,7 +2050,11 @@ def pick(tk, d, pm, owner, ex):
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
         if re.search(FRONT, where, re.I): return {}, "前端活"
         if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return {}, "风险高"   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
-    return {"agent": name, "agent_first": name, "model": z.conf["model"], "effort": z.conf.get("effort", "high"),
+    info = profile(tk, name, probe=False)
+    base_model = info.get("model") or z.conf.get("model") or ""
+    if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
+        return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+    return {"agent": name, "agent_first": name, "model": base_model, "effort": z.conf.get("effort", "high"),
             "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
 
 

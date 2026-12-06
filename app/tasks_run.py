@@ -64,6 +64,11 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     if not t: return "没有这个任务"
     if t["status"] not in tk.ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{tk.LABEL.get(t['status'])}，不用换"
     kv = {}
+    cur_ag = agent if agent is not None else (t.get("agent") or "claude")
+    if model and cur_ag != "claude":
+        info0 = agents.profile(tk._me(), cur_ag, probe=False)
+        if model != (info0.get("model") or ""):
+            return f"模型由主人定：{info0.get('label') or cur_ag} 当前用 {info0.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
     if model is not None: kv["model"] = model
     if effort is not None: kv["effort"] = effort
     new_ag = agent if agent is not None else None
@@ -71,9 +76,11 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
         if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
             cls = agents.AGENTS.get(new_ag)
-            info = agents.profile(tk._me(), new_ag, probe=True) if cls else {"usable": False, "conf": {}}
+            info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
             conf = info.get("conf") or {}
             if not cls or not conf: return agents.refusal(info) if info.get("why") else f"没配 {new_ag}"
+            if model and model != (info.get("model") or ""):
+                return f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
             why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
             if why_not: return f"不能换给 {new_ag}：{why_not}"
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
@@ -193,6 +200,7 @@ def directive_of(r):
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",
             "model": model if model in tk.MODELS else "", "forced": bool(r.get("forced")),
+            "agent_model_req": model if model and agents.ALIAS.get(agent_in) not in ("", "claude") else "",
             "effort": r.get("effort") if r.get("effort") in tk.EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": tk.norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in tk.roles() else "",
@@ -620,6 +628,15 @@ def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
+    ag0 = tk.agent_of(t)
+    if ag0.name != "claude":
+        rmodel = agents.resolve_launch_model(tk._me(), ag0.name, t.get("model") or "", t.get("effort") or "", bool(t.get("agent_model_owner")))
+        if not rmodel["ok"]:
+            tk.update(tid, status="failed")
+            tk.event(tid, "failed", "结论：BLOCKED（" + rmodel["why"] + "）")
+            return
+        if (t.get("model") or "") != rmodel["model"] or (t.get("effort") or "") != rmodel["effort"]:
+            t = tk.update(tid, model=rmodel["model"], effort=rmodel["effort"])
     if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = t["origin"]

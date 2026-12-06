@@ -126,6 +126,23 @@ class ScaffoldTest(unittest.TestCase):
         finally:
             cfgp.write_text(orig, encoding='utf-8')
 
+    def test_service_path_carries_agent_cli_dirs(self):
+        """生成服务单元那一刻 PATH 里找得到 agy、devin：它们所在目录写进服务的 PATH（后装的 CLI 要重跑 scaffold）。"""
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / 'home'; inst = home / 'bots' / 'agents-path'; cli = Path(tmp.name) / 'cli'
+        inst.mkdir(parents=True); cli.mkdir(); (home / 'work').mkdir()
+        for n in ('agy', 'devin'):
+            f = cli / n; f.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); f.chmod(0o755)
+        cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+        (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        env = dict(os.environ, HOME=str(home), PATH=str(cli) + os.pathsep + os.environ.get('PATH', ''))
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst)], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        svc = next(inst.glob('fcb-*.service')).read_text(encoding='utf-8')
+        m = re.search(r'(?m)^Environment=PATH=(.*)$', svc)
+        self.assertTrue(m, svc)
+        self.assertIn(str(cli), m.group(1).split(':'))
+
     def test_rejects_unfilled_config(self):
         bad = self.home / 'bots' / 'bad'
         bad.mkdir(parents=True, exist_ok=True)

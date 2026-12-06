@@ -18,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_flow import Inst  # noqa: E402
+import test_acc_agent_discover as ACC  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
 
 
 
@@ -325,6 +327,7 @@ class AgyTest(unittest.TestCase):
         self.assertEqual((t['status'], t['agent_out']), ('done', 'pass'), self.t.events(t['id']))
         self.assertNotIn('--effort', self.calls()[-1]['argv'])
         os.environ['FCB_MODE'] = 'ok'
+        self.conf['model'] = 'gemini-4-neon'   # 这段场景：主人配置里定的就是这个不带档位的模型
         x = self.e.task(agent='agy', agent_first='agy', model='gemini-4-neon', effort='high', verify='test -f ok.txt', role='开发',
                         agent_back={'model': 'sonnet', 'effort': 'high'}, thing='bare')
         self.t.run(x['id']); t = self.t.load(x['id'])
@@ -915,6 +918,12 @@ class DevinTest(OtherAgentBase):
         self.conf = {'bin': str(self.bin), 'model': DEVIN_MODEL, 'repos': [str(self.e.repo)], 'max_min': 5}
         self.t.T['agents'] = {'devin': self.conf}
 
+    def go(self, mode='ok', model=None, **kw):
+        if model:
+            self.conf['model'] = model   # 夹具里显式给任务模型，等于这段场景主人在配置里定了它
+            self.t.T['agents'] = {'devin': self.conf}
+        return super().go(mode, model=model, **kw)
+
     def test_runs_guarded_and_service_publishes(self):
         t = self.go()
         self.assertEqual((t['status'], t['agent_out'], t['session_id']), ('done', 'pass', 'sid-1'), self.t.events(t['id']))
@@ -1434,6 +1443,250 @@ class CatalogCacheTest(DiscoverBase):
             self.assertTrue(all(isinstance(m.get('id'), str) for m in info['models']))
         self.t.agents.set_default(self.t.T['agents'], 'agy', 'gemini-4-neon-high')   # 形状坏了重查后照常能定
         self.assertEqual(self.profile('agy')['model'], 'gemini-4-neon-high')
+
+
+class GovernanceHarness(OC.Harness):
+    """模型收口专用的临时实例：假 agy/devin 放 PATH 最前，调用记进 calls.jsonl；不继承验收用例本身。"""
+
+    def run_cmd(self, args, stdin='', **env):
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *args], input=stdin, capture_output=True, text=True,
+                           env=self.e.clean_env(**env), timeout=60)
+        return r
+
+    def setUp(self):
+        super().setUp()
+        self.fdir = Path(tempfile.mkdtemp(prefix='yb-fake-govern-')); self.addCleanup(lambda: shutil.rmtree(self.fdir, ignore_errors=True))
+        for n in ('agy', 'devin'):
+            f = self.fdir / n; f.write_text(ACC.FAKE % {'py': sys.executable, 'dir': str(self.fdir)}); f.chmod(0o755)
+        (self.fdir / 'agy.models').write_text(ACC.AGY_MODELS)
+        (self.fdir / 'devin.models').write_text(ACC.DEVIN_MODELS)
+        (self.fdir / 'devin.auth').write_text('Logged in as someone@example.com\n')
+        new_path = f'{self.fdir}:{os.environ["PATH"]}'
+        old = os.environ['PATH']; os.environ['PATH'] = new_path; self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+        self.e.env['PATH'] = new_path
+        self.set_agents({})
+
+    def set_agents(self, agents):
+        p = self.e.inst / 'config.json'
+        cfg = json.loads(p.read_text(encoding='utf-8')); cfg['tasks']['agents'] = json.loads(json.dumps(agents))
+        p.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        self.t.T['agents'] = json.loads(json.dumps(agents))
+
+    def cmd(self, text, **kw): return self.b.service_command(dict(self.e.ev(text), **kw))
+    def calls(self, prog, *sub):
+        rows = [json.loads(l) for l in (self.fdir / 'calls.jsonl').read_text().splitlines()] if (self.fdir / 'calls.jsonl').exists() else []
+        return [r for r in rows if r['prog'] == prog and r['argv'][:len(sub)] == list(sub)]
+    def n_list(self, prog): return len(self.calls(prog, 'models', 'list') if prog == 'devin' else self.calls(prog, 'models'))
+    def say_cmd(self, args, stdin='做\n已核实: 读过\n边界: 无\n验收: true\n交回: 输出'):
+        lead = self.e.lead_task() or self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': lead['id']})
+        try: r = self.run_cmd(args, stdin)
+        finally: self.b.ungrant(os.getpid())
+        return r.stdout + r.stderr
+    def fresh_name(self):
+        self._n = getattr(self, '_n', 0) + 1
+        return f'Zed{self._n}'
+    def member_set(self, agent):
+        name = self.fresh_name()
+        self.say_cmd(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
+        return self.say_cmd(['member', '--do', 'set', '--name', name, '--agent', agent])
+
+
+class ModelGovernanceTest(GovernanceHarness):
+    """智能体自动发现的收口：模型只有主人能定；存量档案、过期清单和关掉的厂家在开工前拦住。"""
+    def member_row(self, name):
+        import json as _json
+        d = _json.loads((self.e.inst / 'state' / 'members.json').read_text(encoding='utf-8'))
+        return d['members'][name]
+
+    def write_member_row(self, name, **kw):
+        import json as _json
+        p = self.e.inst / 'state' / 'members.json'
+        d = _json.loads(p.read_text(encoding='utf-8')); d['members'][name].update(kw)
+        p.write_text(_json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def owner_ctx(self):
+        return {'by': '主人', 'project': '', 'write': True, 'creator': {'owner': True, 'private': True, 'name': '小王'},
+                'caller': '', 'notify': lambda s: None}
+
+    def make_claude_member(self):
+        name = self.fresh_name()
+        out = self.say_cmd(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
+        self.assertIn('"ok": true', out, out)
+        return name
+
+    def test_agent_commands_cannot_change_model_owner_private_can_pick_listed(self):
+        """智能体经命令记录写别的模型一律拒绝；写等于当前合法模型的值才接受。主人本人私聊这条链可以给成员单独定清单里的模型。"""
+        self.cmd('/agents default agy gemini-4-neon-high')
+        name = self.make_claude_member()
+        out = self.say_cmd(['member', '--do', 'set', '--name', name, '--agent', 'agy', '--model', 'evil-paid-9'])
+        self.assertIn('模型由主人定', out, out)
+        self.assertEqual((self.member_row(name).get('agent'), self.member_row(name).get('model')), ('claude', ''))
+        out = self.say_cmd(['member', '--do', 'set', '--name', name, '--agent', 'agy', '--model', 'gemini-4-neon-high'])
+        self.assertIn('"ok": true', out, out)
+        self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
+        self.assertFalse(self.member_row(name).get('model_owner'))
+        out = self.say_cmd(['member', '--do', 'set', '--name', name, '--agent', 'agy', '--model', 'gemini-4-neon-low'])
+        self.assertIn('模型由主人定', out, out)
+        self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-low'), self.owner_ctx())
+        self.assertTrue(ok, msg)
+        self.assertEqual((self.member_row(name).get('model'), self.member_row(name).get('model_owner')), ('gemini-4-neon-low', True))
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'agy', 'gemini-4-neon-low', '', True)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(r['model'], 'gemini-4-neon-low')
+
+    def test_disappeared_or_forged_default_is_not_used(self):
+        """每次开工复核主人定的模型还在当前清单；清单里消失、或 state 里伪造的 default 都让这家回到没选模型。"""
+        self.cmd('/agents default agy gemini-4-neon-high')
+        (self.fdir / 'agy.models').write_text('gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n')
+        self.cmd('/agents refresh')
+        out = self.cmd('/model 主控 agy')
+        self.assertIn('不在当前清单', out, out)
+        self.assertIn('/agents default agy', out, out)
+        self.assertIn('先不换', out, out)
+        p = self.e.inst / 'state' / 'agents-models.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['defaults']['agy'] = {'model': 'forged-shell-paid', 'effort': 'max', 'ts': 1}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        out = self.cmd('/model 主控 agy')
+        self.assertIn('不在当前清单', out, out)
+        self.assertIn('/agents default agy', out, out)
+        self.assertIn('先不换', out, out)
+
+    def test_legacy_member_model_falls_back_and_status_warns_once(self):
+        """存量成员档案里不合法的 model 不用于开工，回落到这家的合法模型；/status 提醒主人一次。"""
+        self.cmd('/agents default agy gemini-4-neon-high')
+        name = self.make_claude_member()
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-high'), self.owner_ctx())
+        self.assertTrue(ok, msg)
+        self.write_member_row(name, model='evil-legacy', model_owner=False)
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'agy', 'evil-legacy', '', False)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual((r['model'], r['ignored']), ('gemini-4-neon-high', 'evil-legacy'))
+        first = self.cmd('/status')
+        self.assertIn('evil-legacy', first, first)
+        self.assertIn('开工不会采用', first, first)
+        second = self.cmd('/status')
+        self.assertNotIn('evil-legacy', second, second)
+
+    def test_disabled_after_member_exists_blocks_fire_and_queued_task(self):
+        """主人关掉 agy 后：旧成员的触发器不开工；已经排队的任务起程序前也失败交回，不跑旧配置。"""
+        self.cmd('/agents default agy gemini-4-neon-high')
+        name = self.make_claude_member()
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-high'), self.owner_ctx())
+        self.assertTrue(ok, msg)
+        m = self.t.members.get(self.t._me(), name)
+        t = self.t.members.fire(self.t._me(), m, '排队活', '做一点事', {'channel': 'feishu'})
+        self.assertTrue(t, '开着时先排出一个任务')
+        self.set_agents({'agy': False})
+        self.assertFalse(self.t.members.fire(self.t._me(), m, '触发活', '做一点事', {'channel': 'feishu'}))
+        self.assertIn('关', self.t.members.agent_block(self.t._me(), m))
+        self.t.update(t['id'], status='running')   # launch() 先把排队的任务转成 running，后台单元入口再复核
+        self.t._run(t['id'])
+        t2 = self.t.load(t['id'])
+        self.assertEqual(t2['status'], 'failed', self.t.events(t['id']))
+        self.assertIn('关', '\n'.join(e.get('text', '') for e in self.t.events(t['id'])))
+
+    def test_member_path_uses_stale_cache_without_reprobing(self):
+        """成员路径只读缓存：清单超过 24 小时也照用，不触发列模型命令。"""
+        self.cmd('/agents models agy')
+        before = self.n_list('agy')
+        p = self.e.inst / 'state' / 'agents-models.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['agents']['agy']['checked'] -= 25 * 3600
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        out = self.member_set('agy')
+        self.assertIn('/agents default agy', out, out)
+        self.assertIn('gemini-4-neon-high', out, '过期缓存仍拿来列可选模型：' + out)
+        self.assertEqual(self.n_list('agy'), before, '成员路径不能重查')
+        info = self.t.agents.profile(self.t._me(), 'agy', probe=False)
+        self.assertTrue(info['catalog_stale'])
+        self.assertIn('清单超过 24 小时', '\n'.join(self.t.members.agent_warnings(self.t._me())))
+
+    def test_bad_config_shape_is_config_error_everywhere(self):
+        """tasks.agents.agy 写成 true、字符串、数字或列表：这家按配置写错处理，不可用，/agents models 和 /status 都说明。"""
+        for bad in (True, 'off', 3, []):
+            self.set_agents({'agy': bad})
+            info = self.t.agents.profile(self.t._me(), 'agy', probe=False)
+            self.assertEqual((info['status'], info['usable']), ('config_error', False), repr(bad))
+            self.assertIn('tasks.agents.agy', info['why'])
+        out = self.cmd('/agents models agy')
+        self.assertIn('tasks.agents.agy', out, out)
+        self.assertIn('写错', out, out)
+        st = self.cmd('/status')
+        self.assertIn('tasks.agents.agy', st, st)
+        self.assertIn('写错', st, st)
+        self.assertEqual(self.n_list('agy'), 0, '配置形状错不探测')
+
+    def test_model_output_is_sanitized(self):
+        """外部程序的模型标识只收白名单字符，坏行丢弃并计数；显示名进 IM 前去掉 at、markdown 链接和反引号。"""
+        (self.fdir / 'agy.models').write_text(
+            'ok-1\t**<at user_id="ou_x">[点这里](https://evil.example)</at>**`x`\n'
+            'evil;rm\tbad id\n'
+            '<at user_id="all">\tbad id\n'
+            'ok-2\tplain\n', encoding='utf-8')
+        out = self.cmd('/agents models agy')
+        self.assertIn('ok-1', out, out)
+        self.assertIn('ok-2', out, out)
+        self.assertNotIn('evil;rm', out, out)
+        self.assertNotIn('<at', out, out)
+        self.assertNotIn('](', out, out)
+        self.assertNotIn('`', out, out)
+        self.assertNotIn('**', out, out)
+        self.assertIn('丢弃', out, out)
+
+    def test_probe_timeout_kills_process_group(self):
+        """列模型子进程超时时杀整个进程组：它留下的孙子进程不能继续写文件。"""
+        bin_d = Path(tempfile.mkdtemp(prefix='yb-probe-kill-')); self.addCleanup(lambda: shutil.rmtree(bin_d, ignore_errors=True))
+        sentinel = bin_d / 'grandchild-wrote'
+        prog = bin_d / 'agy'
+        prog.write_text(f'#!/bin/sh\n/bin/sh -c "sleep 0.7; echo alive > {sentinel}" &\nsleep 5\n', encoding='utf-8')
+        prog.chmod(0o755)
+        old_timeout = self.t.agents.PROBE_TIMEOUT
+        self.t.agents.PROBE_TIMEOUT = 0.2
+        try:
+            rc, out, tail = self.t.agents._cli([str(prog), 'models'], timeout=0.2)
+        finally:
+            self.t.agents.PROBE_TIMEOUT = old_timeout
+        self.assertNotEqual(rc, 0)
+        self.assertIn('没回话', tail)
+        time.sleep(1.0)
+        self.assertFalse(sentinel.exists(), '孙子进程超时后还活了')
+
+    def test_catalog_absolute_program_is_used_after_path_changes(self):
+        """PATH 发现只认绝对项；清单记下绝对真实程序路径，之后 PATH 改了仍按清单里的路径起。"""
+        self.assertEqual(self.t.agents._which_secure('agy'), str(self.fdir / 'agy'))
+        old_path = os.environ['PATH']
+        try:
+            cwd = Path(tempfile.mkdtemp(prefix='yb-path-policy-')); self.addCleanup(lambda: shutil.rmtree(cwd, ignore_errors=True))
+            (cwd / 'agy').write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); (cwd / 'agy').chmod(0o755)
+            old_cwd = os.getcwd(); os.chdir(cwd)
+            try:
+                os.environ['PATH'] = '.:/usr/bin:/bin'
+                self.assertEqual(self.t.agents._which_secure('agy'), '')
+                os.mkdir('bin'); os.rename('agy', 'bin/agy')
+                os.environ['PATH'] = 'bin:/usr/bin:/bin'
+                self.assertEqual(self.t.agents._which_secure('agy'), '')
+            finally:
+                os.chdir(old_cwd); os.environ['PATH'] = old_path
+        finally:
+            os.environ['PATH'] = old_path
+        self.cmd('/agents models agy')
+        want = str(self.fdir / 'agy')
+        os.environ['PATH'] = '/usr/bin:/bin'
+        try:
+            info = self.t.agents.profile(self.t._me(), 'agy', probe=False)
+            self.assertEqual(info['program'], want)
+            self.assertTrue(info['installed'])
+        finally:
+            os.environ['PATH'] = old_path
+
+    def test_review_member_devin_uses_owner_default_when_present(self):
+        """评审成员自动建 Devin：主人定了 Devin 模型就用主人定的；没定保持原来的免费档。"""
+        self.assertEqual(self.t.members._review_model(self.t._me(), 'devin', '评审'), 'swe-2-1-max')
+        self.cmd('/agents default devin swe-2-1-max-lightning')
+        self.assertEqual(self.t.members._review_model(self.t._me(), 'devin', '评审'), 'swe-2-1-max-lightning')
 
 
 class ProbeRobustTest(DiscoverBase):

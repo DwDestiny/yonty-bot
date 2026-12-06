@@ -517,7 +517,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     name, who = rt["agent"], "主控"
     back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"
     cls = tasks.agents.AGENTS.get(name)
-    info = tasks.agents.profile(tasks._me(), name, probe=True) if cls else {"usable": False, "conf": {}}
+    info = tasks.agents.profile(tasks._me(), name, probe=False) if cls else {"usable": False, "conf": {}}
     conf = info.get("conf") or {}
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)

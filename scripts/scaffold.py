@@ -458,6 +458,8 @@ slug = SLUG
 path_env = ":".join(dict.fromkeys([os.path.dirname(shutil.which("lark-cli") or "/usr/local/bin/lark-cli"),
                                    os.path.dirname(shutil.which("node") or "/usr/local/bin/node"),
                                    os.path.dirname(shutil.which("claude") or "/usr/local/bin/claude"),
+                                   *([os.path.dirname(shutil.which("agy"))] if shutil.which("agy") else []),
+                                   *([os.path.dirname(shutil.which("devin"))] if shutil.which("devin") else []),
                                    "/usr/local/bin", "/usr/bin", "/bin"]))
 svc = os.path.join(INST, f"com.{slug}.plist" if IS_MAC else f"{slug}.service")
 

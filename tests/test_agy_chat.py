@@ -115,7 +115,7 @@ class AgyChat(TT.Base):
         self.assertNotIn('"x"', (ws / '.agents' / 'hooks.json').read_text())       # 新工作区里是服务写的钩子
 
     def test_ambient_claude_tier_unaffected(self):
-        self.assertIn('下一轮生效', self.cmd('/model 主控 agy gemini-x high'))
+        self.assertIn('下一轮生效', self.cmd('/model 主控 agy high'))
         self.assertEqual(self.b.chat_tier(), [])           # 旁听还是 Claude，不带 agy 的模型名
 
     def test_switch_refused_when_not_configured(self):
