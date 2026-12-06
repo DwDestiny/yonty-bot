@@ -201,6 +201,16 @@ class HandOverTest(Base):
         self.assertEqual((t['status'], t.get('agent')), ('failed', 'agy'))
         self.assertIn('不自动换 Claude 接手', self.t.events(t['id'])[-1]['text'])
 
+    def test_scoped_member_that_hands_back_failed_is_not_swapped(self):
+        """带权限的成员自己按失败交回：不走换 Claude 接手那条路（走了会报错，成员写的正文就丢了），原样交回上级（5.0.2）。"""
+        self.add('Ann', agent='agy', line='L', tools='Read')
+        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='running')
+        self.assertTrue(t.get('scope'))
+        self.assertFalse(self.t.swap_plan(t, True)[0])
+        plain = self.e.task(title='普通', agent='agy')
+        can, how = self.t.swap_plan(plain, True)
+        self.assertTrue(can); self.assertEqual(how, self.t.hand_over)   # 不是成员的照旧换 Claude
+
 
 class TokenTest(Base):
     def head(self, t, ctx, ago):
