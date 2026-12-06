@@ -257,7 +257,10 @@ def update(name, agents_conf, running, meta, decide=None):
         rolled = updates.rollback() if name == "claude" and updates and hasattr(updates, "rollback") else ""   # Claude Code 有上一版可退：退回去，不暂停
         if rolled:
             note(name, updating=None, paused=None, installed=rolled)
-            msg = f"{lb} {old} → {now} 后{reason[6:]}，已退回 {rolled}。"
+            msg = f"{lb} {old} → {now} 后自检没过：{reason.split('：', 1)[1]}，已退回 {rolled}。"
+        elif name == "claude":   # Claude Code 是兜底的那家，agents.pick 不看暂停：不写暂停，免得回话和实际不符
+            note(name, updating=None, paused=None, installed=now or "")
+            msg = f"{lb} {reason}。没有上一版可退，Claude Code 照旧用着，请你看一下装的那一版。"
         else:
             note(name, updating=None, installed=now or "", paused=reason + "；先不派活")
             msg = f"{lb} {reason}。这家先暂停派活，任务照现有规则换别家。修好后发 /agents resume {name} 再测一次。"

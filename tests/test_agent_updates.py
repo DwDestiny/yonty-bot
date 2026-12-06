@@ -236,7 +236,37 @@ class UpdateTest(Base):
         def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
         self.b.updates.apply = apply; self.rolled = '2.1.337'; self.help_ok = False
         ok, text = self.go('claude')
-        self.assertFalse(ok); self.assertIn('已退回 2.1.337', text); self.assertEqual(self.au.paused_why('claude'), '')
+        self.assertFalse(ok); self.assertEqual(self.au.paused_why('claude'), '')
+        self.assertTrue(text.startswith('Claude Code 2.1.337 → 2.2.0 后自检没过：探针，--help 里没有我们要用的参数'), text)
+        self.assertTrue(text.endswith('，已退回 2.1.337。'), text)
+
+    def test_claude_failed_probe_without_previous_is_not_paused(self):
+        self.new['claude'] = '2.2.0'
+        def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
+        self.b.updates.apply = apply; self.rolled = ''; self.help_ok = False
+        ok, text = self.go('claude')
+        self.assertFalse(ok); self.assertIn('没有上一版可退', text); self.assertNotIn('暂停', text)
+        self.assertEqual(self.au.paused_why('claude'), '')
+        self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'claude'), '')
+
+
+class PausedAgreeTest(Base):
+    """agents.paused（派活那边读）和 agent_updates.paused_why（/agents 那边读）读同一份文件，各写了一份判断：这里锁住两边一致。"""
+
+    def both(self, name='agy'):
+        tk = self.b.tasks
+        w = self.au.paused_why(name); p = tk.agents.paused(tk._me(), name)
+        return w, p
+
+    def test_agree_in_every_state(self):
+        for label, kw, want in (('没记录', {}, False), ('暂停', {'paused': '探针没过'}, True), ('正在更新', {'updating': time.time()}, True),
+                                ('更新标记过期', {'updating': time.time() - self.au.STALE_S - 60}, False)):
+            self.au.note('agy', installed='1.5.25', paused=None, updating=None); self.au.note('agy', **kw)
+            w, p = self.both()
+            self.assertEqual(bool(w), want, label); self.assertEqual(bool(p), want, label)
+            if want: self.assertIn(w, p)   # 派活那边的话是“暂停派活：”或“正在更新，先不派活”，原因对得上
+        self.au.note('agy', updating=time.time() - 3 * 3600)   # 两边的过期线要是同一条
+        self.assertEqual(bool(self.both()[0]), bool(self.both()[1]))
 
 
 class PausedAgentTest(Base):
