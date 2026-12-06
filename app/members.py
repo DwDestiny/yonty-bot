@@ -1020,10 +1020,10 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
-    if recent:
+    if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
-        if kind == "指令" if wake is None else wake: tk.update(x["id"], status="approved")   # 不叫醒的留言只放进收件箱，做完的对话任务不被它拉起来
+        tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
     if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：存进成员自己的留言箱（规格 12.10），下次开工第一段提示带上

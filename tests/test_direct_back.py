@@ -2,7 +2,7 @@
 
 Input:  test_direct.DirectBase 生成的临时实例（项目 proj 的主负责人 Max，假 Claude、假 lark）
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的。每条测试都做过反向核对：拿掉对应的实现，它会变红（见交回）
+Pos:    tests/ 下的行为测试，内容全是虚构的。新增的测试做过反向核对：拿掉对应的实现，它会变红（结果见各块交回）
 """
 import json
 import os
@@ -283,13 +283,18 @@ class DeliverTest(Base):
         st3, t3, _ = self.M.deliver(self.me, 'Max', '第三句', self.ev(message_id='om_c'))
         self.assertEqual(st3, 'fired'); self.assertNotEqual(t3['id'], t['id'])
 
-    def test_memo_does_not_revive_a_finished_chat_task(self):
-        """留言（主控的协调留言、下级的提醒）只放进收件箱：做完的对话任务不被它拉起来；主人的话才叫醒（规格 12.4）。"""
+    def test_memo_does_not_revive_or_stick_to_a_finished_chat_task(self):
+        """留言（主控的协调留言、下级的提醒）叫不醒做完的对话任务，也不挂在它上面：存进成员的留言箱，下次开工带上（规格 12.4、12.10）；主人的话才叫醒、才接着它。"""
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_m1'))
         self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
-        st2, t2, _ = self.M.deliver(self.me, 'Max', '背景补一句', self.ev(message_id='', owner=False), kind='留言', who='主控')
-        self.assertEqual((st2, t2['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'done')
-        self.assertEqual(self.t.inbox_items(t['id'])[-1]['kind'], '留言')
+        i0 = len(self.t.inbox_items(t['id']))
+        st2, t2, _ = self.M.deliver(self.me, 'Max', '背景补一句 NOSTICK', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual((st2, t2), ('boxed', None)); self.assertEqual(self.t.load(t['id'])['status'], 'done')
+        self.assertEqual(len(self.t.inbox_items(t['id'])), i0, '没挂在 30 分钟内做完的那个任务上')
+        self.assertEqual([x['text'] for x in self.M.mail_unread(self.me, 'Max')], ['背景补一句 NOSTICK'])
+        st3, t3, _ = self.M.deliver(self.me, 'Max', '叫醒的留言（下级回报）', self.ev(message_id='', owner=False), kind='留言', who='小乙', wake=True)
+        self.assertEqual((st3, t3['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'approved', '叫得醒的才接着做完的任务')
+        self.t.update(t['id'], status='done', _force=True)
         self.M.deliver(self.me, 'Max', '主人说话了', self.ev(message_id='om_m2'))
         self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
