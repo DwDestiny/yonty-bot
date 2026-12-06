@@ -9,7 +9,7 @@ Pos:    Yonty Bot 的生成器
         已有 rules.md 时，把模板的改动逐处合进去，实例改过的那一处不动并列出来；加 --rules 按模板整份重写；手工合完后加 --rules-done 记下已合。
         config.json 打开 cross_im_read 时，第一次生成要加 --confirm-cross-im（先把提醒给主人看、主人同意后再加）
 """
-import datetime, difflib, fcntl, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
+import datetime, difflib, fcntl, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = os.path.join(ROOT, "app")
@@ -193,7 +193,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "rules_size.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json")
 HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "pi_guard.mjs")
 
@@ -340,9 +340,26 @@ else:
     if rules_left: print("守则里没合进的：", *rules_left, sep="\n  ")
     elif merged is None: print("保留已有", rules, "（模板没有要合的）")
 
+# 主控设成了 agy、合并后的主控系统提示（准则 + 总览 + 守则）又超过 agy 的字节上限：不静默截断，升级说明和 /status 里列出各节多大。
+def load_app(name):
+    spec = importlib.util.spec_from_file_location("app_" + name, os.path.join(T, name + ".py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+def rules_oversize():
+    try:
+        with open(os.path.join(INST, "state", "runtime.json"), encoding="utf-8") as f: ctrl = (json.load(f).get("ctrl") or {}).get("agent")
+        if ctrl != "agy": return ""
+        with open(rules, encoding="utf-8") as f: mine = f.read()
+        doc = lambda n: open(os.path.join(T, "docs-agent", n), encoding="utf-8").read().replace("{{OWNER}}", CFG.get("owner_name", "主人")).replace("{{INSTANCE}}", INST)
+        rs, ag = load_app("rules_size"), load_app("agents")
+        return rs.overrun(rs.join_chat(doc("准则.md"), doc("总览.md"), mine), mine, ag.AGY_RULES_MAX, ag.AGY_RULES_HEAD)
+    except (OSError, ValueError, AttributeError): return ""   # 没有 state、没有 docs-agent、读不了：不拦升级，/status 里还会再查
+RULES_OVERSIZE = rules_oversize()
+if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(RULES_OVERSIZE)
+
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -453,7 +470,7 @@ if not IS_MAC:
                 f"WorkingDirectory={INST}\nEnvironment=PATH={path_env}\nExecStart={PY} {os.path.join(INST, 'scheduler.py')} watchdog\n")
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
-write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "service": SLUG,
+write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": RULES_OVERSIZE, "service": SLUG,
                                     "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
 open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品

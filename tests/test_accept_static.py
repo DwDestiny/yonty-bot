@@ -114,8 +114,11 @@ class RulesTemplateTest(unittest.TestCase):
     def test_base_rules_teach_controller_markers(self):
         """15.1、10.2：守则 base.md 加主控的写法 [转交] [定时]、放行、依赖。[转给]、[翻篇] 从没实现过，3.21 删了。"""
         base = read(APP / 'rules' / 'base.md')
-        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', '--now', '--deps', 'tasks.py batch'):
+        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', 'tasks.py batch'):
             self.assertIn(w, base, f'守则缺 {w}')
+        # S9：派活的细参数挪进了产品说明的主题篇，守则里留一行指路
+        dispatch_doc = read(APP / 'docs-agent' / '派活.md')
+        for w in ('--now', '--deps', '--verify', '--target'): self.assertIn(w, dispatch_doc, f'派活篇缺 {w}')
 
     def test_rules_do_not_carry_task_side_protocol(self):
         """15.1：投递、[下次]、追加指令规范写进任务首条提示和项目经理的要求，不进守则（守则变长会重写缓存）。"""

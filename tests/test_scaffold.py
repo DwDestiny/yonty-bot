@@ -210,10 +210,10 @@ class ScaffoldTest(unittest.TestCase):
             self.assertIn('- 模板新加：', got); self.assertNotIn('{{OWNER}}', got); self.assertEqual(meta()['rules_commit'], c2)
             # 同一行两边都改：这处不动，别处照合（只合一遍），基线留在 c2
             rules.write_text(got.replace('- 模板新加：', '- 实例改过：'), encoding='utf-8')
-            base.write_text(text.replace('## 任务回报', '## 新一节\n\n- 新内容\n\n## 任务回报') + '\n- 模板又改：{{OWNER}}\n', encoding='utf-8'); c3 = commit()
+            base.write_text(text.replace('## 安全底线', '## 新一节\n\n- 新内容\n\n## 安全底线') + '\n- 模板又改：{{OWNER}}\n', encoding='utf-8'); c3 = commit()
             for _ in range(2):
                 self.assertIn('没合进', gen()); mine = rules.read_text(encoding='utf-8')
-                self.assertEqual((mine.count('## 新一节'), mine.count('## 任务回报')), (1, 1)); self.assertIn('- 实例改过：', mine); self.assertNotIn('- 模板又改：', mine)
+                self.assertEqual((mine.count('## 新一节'), mine.count('## 安全底线')), (1, 1)); self.assertIn('- 实例改过：', mine); self.assertNotIn('- 模板又改：', mine)
                 self.assertEqual((meta()['rules_commit'], meta()['commit']), (c2, c3))
             gen('--rules-done')
             self.assertEqual(rules.read_text(encoding='utf-8'), mine); self.assertEqual(meta()['rules_commit'], c3)
@@ -224,7 +224,7 @@ class ScaffoldTest(unittest.TestCase):
             mine = rules.read_text(encoding='utf-8')
             gen('--rules-done')
             # 模板自己新增一条、跟模板里原有的条目同名：照常合进去，基线前移
-            base.write_text(base.read_text(encoding='utf-8').replace('## 任务回报', '- 常用参数：模板里另一条\n\n## 任务回报'), encoding='utf-8'); c5 = commit()
+            base.write_text(base.read_text(encoding='utf-8').replace('## 安全底线', '- 常用参数：模板里另一条\n\n## 安全底线'), encoding='utf-8'); c5 = commit()
             gen(); self.assertIn('- 常用参数：模板里另一条', rules.read_text(encoding='utf-8')); self.assertEqual(meta()['rules_commit'], c5)
             mine = rules.read_text(encoding='utf-8')
             # 基线取不到：不动

@@ -140,6 +140,7 @@ def status_text(ev):
     p = tasks.quota_paused()
     if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
+    if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")

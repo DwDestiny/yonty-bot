@@ -129,6 +129,7 @@ def upgrade_tick():
         left = up.get("rules_left") or []
         if left: text += f"\n守则模板有 {len(left)} 处跟你改过的地方撞了，没合，其余已合：\n" + "\n".join(f"- {x}" for x in left[:5])
         elif up.get("rules_changed"): text += "\n守则模板有改动，已合进你的守则，你自己改过的都保留。"
+        if up.get("rules_oversize"): text += "\n" + up["rules_oversize"]
     elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
     elif st == "rolled_back": text = "升级没成，已回滚。\n" + (up.get("detail") or "")
     else: text = "升级没成。\n" + (up.get("detail") or "")

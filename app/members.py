@@ -1312,6 +1312,9 @@ def docs_dir(tk):
     return os.path.join(tk.ROOT, "docs-agent")
 
 
+MASTER_ONLY = ("主控",)   # 只给主控读的主题：成员和任务的 skill 清单里不列（tasks.skill_list），tasks.py docs 照常能读
+
+
 def topics(tk):
     d = docs_dir(tk)
     return sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列

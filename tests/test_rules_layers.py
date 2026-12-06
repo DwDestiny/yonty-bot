@@ -7,6 +7,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -35,7 +36,9 @@ class Layers(unittest.TestCase):
 
     def test_chat_keeps_overview_and_full_rules_task_does_not(self):
         chat, task = read(self.t.rules_for()), self.task_text()
-        self.assertTrue(chat.startswith('# Yonty Bot 产品说明'))
+        self.assertTrue(chat.startswith('# 系统准则'), chat[:40])   # S9：主控聊天也带准则，放最前
+        self.assertIn('# Yonty Bot 产品说明', chat); self.assertLess(chat.index('# 系统准则'), chat.index('# Yonty Bot 产品说明'))
+        self.assertLess(chat.index('# Yonty Bot 产品说明'), chat.index('## 群聊旁听'))   # 准则 → 总览 → 守则
         self.assertIn('## 群聊旁听', chat); self.assertIn('## 怎么回', chat)
         self.assertTrue(task.startswith('# 系统准则'), task[:40])
         for x in ('# Yonty Bot 产品说明', '## 群聊旁听', '## 怎么回', '## 办事的命令'):
@@ -54,7 +57,8 @@ class Layers(unittest.TestCase):
     def test_chat_and_ambient_use_chat_version(self):
         """没写 kind 的调用（主控聊天、旁听）还是老的拼法，不会误走任务版。"""
         for p in (self.t.rules_for(), self.t.rules_for(project='proj')):
-            self.assertTrue(read(p).startswith('# Yonty Bot 产品说明'))
+            self.assertTrue(read(p).startswith('# 系统准则'))
+            self.assertIn('# Yonty Bot 产品说明', read(p))
         self.assertLess(len(read(self.t.rules_for()).encode()), 24 * 1024, '主控守则瘦身后，agy 当主控也装得下')
 
     def test_shared_sections_follow_config_and_missing_is_recorded(self):
@@ -94,6 +98,19 @@ class Layers(unittest.TestCase):
         self.assertIn('一句话档案：Max', text)
         self.assertLess(text.index('## 安全底线'), text.index('一句话档案')); self.assertLess(text.index('一句话档案'), text.index('面向开发者'))   # 顺序固定：共享节、档案、常驻提示词
         self.assertNotIn('一句话档案', read(self.t.rules_for()))
+
+    def test_overrun_only_when_controller_is_agy_and_prompt_over_24kb(self):
+        """主控是 agy 且聊天系统提示超过 agy 的字节上限：说出各节多大（/status 和升级说明用），不静默截断。别的情况是空串。"""
+        self.assertEqual(self.t.rules_overrun(), '')
+        f = Path(self.t.RULES); f.write_text(read(f) + '\n## 主人加的大节\n\n' + '- 很长的一条\n' * 1500, encoding='utf-8')
+        self.assertEqual(self.t.rules_overrun(), '', '主控是 Claude（默认）：没有这个上限')
+        self.t.set_runtime('ctrl', '主人', '测试', agent='claude'); self.assertEqual(self.t.rules_overrun(), '')
+        self.t.set_runtime('ctrl', '主人', '测试', agent='agy')
+        w = self.t.rules_overrun()
+        self.assertIn('超过 agy', w); self.assertIn('“主人加的大节”', w); self.assertIn('字节', w)
+        self.assertLess(w.index('“主人加的大节”'), w.index('“怎么回”'), '大的节排前面')
+        self.assertIn('/model 主控 claude', w)
+        f.write_text('## 小\n\n短\n', encoding='utf-8'); self.assertEqual(self.t.rules_overrun(), '')
 
     def test_same_task_same_file(self):
         self.assertEqual(self.t.rules_for_task(self.job), self.t.rules_for_task(self.job))
@@ -188,8 +205,48 @@ class TemplateSlim(unittest.TestCase):
         base = read(self.t.RULES)
         for w in ('项目经理', '独立验收', '升 opus', '按版本走', 'zcode', '分工两层', 'sonnet', 'opus', '终端里用的那个 Claude'): self.assertNotIn(w, base, w)
         self.assertIn('## 分发', base)
-        for w in ('tasks.py handoff', '--now', '--deps'): self.assertIn(w, base, w)
+        self.assertIn('tasks.py handoff', base)
+        for w in ('--now', '--deps'): self.assertIn(w, read(ROOT / 'app' / 'docs-agent' / '派活.md'), w)   # S9：dispatch 的细参数在派活篇，守则只指路
         self.assertIn('tasks.py persona', base)   # 汇报频率这类偏好改常驻提示词，不再叫主控改守则
+
+
+class ControllerRules(unittest.TestCase):
+    """S9：主控守则瘦身后，里面写到的命令和指路都对得上。"""
+    def setUp(self):
+        self.e = A.Inst(self); self.t = self.e.t
+        self.base = read(ROOT / 'app' / 'rules' / 'base.md')
+
+    def test_base_fits_9kb_template(self):
+        self.assertLessEqual(len(self.base.encode()), 9 * 1024)
+
+    def test_every_command_in_base_is_real_and_every_pointer_exists(self):
+        ops, topics = self.t.ops.OPS, set(self.t.members.topics(self.t._me()))
+        bad = []
+        for m in re.finditer(r'tasks\.py ([a-z-]+)((?:\s+--[a-z-]+(?:\s+(?![-`])[^\s`、）]+)?)*)', self.base):
+            op = m.group(1)
+            if op in ('docs', 'help'): continue
+            if op not in ops: bad.append(op); continue
+            bad += [f'{op} --{f}' for f in re.findall(r'--([a-z-]+)', m.group(2)) if f not in ops[op]['args']]
+        for m in re.finditer(r'tasks\.py docs ([^\s`，。、）；]+)', self.base):
+            if m.group(1) not in topics and m.group(1) not in ops and m.group(1) not in ('主题', '命令名'): bad.append('docs ' + m.group(1))
+        self.assertEqual(bad, [])
+        self.assertIn('主控', topics); self.assertIn('派活', topics)
+
+    def test_master_topic_is_readable_but_not_listed_for_members(self):
+        self.assertIn('主控', self.t.members.docs(self.t._me()))   # tasks.py docs 的主题表里有
+        self.assertIn('命令怎么写', self.t.members.docs(self.t._me(), '主控'))
+        self.assertNotIn('- 主控：', self.t.skill_list())   # 成员和任务的清单有 600 字节的上限，主控的细则不占
+        self.assertNotIn('{{', self.t.members.docs(self.t._me(), '主控'))
+
+    def test_moved_rules_are_in_their_topics(self):
+        """从守则里挪出去的内容在主题篇里都找得到（对照表见交回）。"""
+        m = self.t.members
+        for topic, words in {'主控': ('<<\'EOF\'', '--reason', 'tasks.py cleanup', 'tasks.py diag', 'tasks.py grant', '[任务回报]', 'PASS', 'BLOCKED', 'could not read Username', '/task cancel', 'tasks.py drop-plan'),
+                             '派活': ('--now', '--deps', '验证命令是硬闸门', '预算是检查点', '等 CI'),
+                             '触发器': ('tasks.py schedule', '--replace', '--probe-every', 'cron 0 9 * * *', 'tasks.py sched'),
+                             '飞书任务': ('[飞书任务]',)}.items():
+            doc = m.docs(self.t._me(), topic)
+            for w in words: self.assertIn(w, doc, f'{topic} 篇缺 {w}')
 
 
 class RoleWording(unittest.TestCase):

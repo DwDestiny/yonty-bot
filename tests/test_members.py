@@ -321,7 +321,10 @@ class DocsTest(Base):
         ov = (ROOT / 'app' / 'docs-agent' / '总览.md').read_text(encoding='utf-8')
         self.assertLess(len(ov.encode('utf-8')), 4096)   # 每个会话都带：控制在一屏
         text = Path(self.t.rules_for()).read_text(encoding='utf-8')
-        self.assertTrue(text.startswith(ov.rstrip()[:40]))
+        self.assertTrue(text.startswith('# 系统准则'))   # S9：准则在最前，总览紧跟其后
+        self.assertIn(ov.strip(), text)
+        self.assertLess(text.index('# 系统准则'), text.index(ov.rstrip()[:40]))
+        self.assertLess(text.index(ov.rstrip()[:40]), text.index('## 消息格式'))
 
     def test_docs_mention_only_real_commands_and_flags(self):
         """说明里写到的 tasks.py 命令和参数，操作表里必须有：改了命令忘了改说明，这里就失败。"""
@@ -330,7 +333,7 @@ class DocsTest(Base):
         for f in sorted((ROOT / 'app' / 'docs-agent').glob('*.md')):
             for m in re.finditer(r"tasks\.py ([a-z-]+)((?:\s+--[a-z-]+(?:\s+(?!--)[^\s\x60]+)?)*)", f.read_text(encoding='utf-8')):
                 op = m.group(1)
-                if op in ('docs', 'help', 'inbox', 'act'): continue   # act 由服务单独办，参数是动作自己的
+                if op in ('docs', 'help', 'inbox', 'act', 'mr'): continue   # act、mr 由服务单独办（不在操作表里），参数是它们自己的
                 if op not in ops: bad.append(f'{f.name}: {op}'); continue
                 for flag in re.findall(r"--([a-z-]+)", m.group(2)):
                     if flag not in ops[op]['args'] and flag != 'text': bad.append(f'{f.name}: {op} --{flag}')

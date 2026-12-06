@@ -52,7 +52,7 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops")
+fsio, outbox, res, dl, agents, gate, ops, rules_size = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size")
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
@@ -98,18 +98,29 @@ SHARED_DEFAULT = ["隐私和安全", "安全底线"]
 
 def rules_for(project="", role="", kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
-    kind="chat"：主控聊天和群聊旁听，总览 + 实例守则全文 + 常驻提示词；
+    kind="chat"：主控聊天和群聊旁听，准则 + 总览 + 实例守则全文 + 常驻提示词（S9：准则放最前，所有会话同一份）；
     kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
     if kind == "task": return _task_rules(project, role, member, profile)
-    parts = persona_parts(project, role)
-    ov = overview()
-    if not parts and not ov: return RULES
+    text = chat_text(project, role)
+    return _prompt_file(text)[0] if text else RULES
+
+def chat_text(project="", role=""):
+    """主控聊天系统提示的正文：准则 → 总览 → 实例守则 → 常驻提示词。什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。
+    准则和总览放最前面：守则长，agy 的规则文件超过 24KB 会截断后面的，截掉的该是主人自己加的那部分，不是准则。"""
+    parts, ov, ch = persona_parts(project, role), overview(), charter().strip()
+    if not parts and not ov and not ch: return ""
+    return rules_size.join_chat(ch, ov, _file_text(RULES), parts)
+
+def _file_text(path):
     try:
-        with open(RULES, encoding="utf-8") as f: base = f.read()
-    except OSError: base = ""
-    # 产品说明的内置一页放在最前面（4.0）：守则长，agy 的规则文件超过 24KB 会截断后面的
-    text = (ov.rstrip() + "\n\n" if ov else "") + base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
-    return _prompt_file(text)[0]
+        with open(path, encoding="utf-8") as f: return f.read()
+    except OSError: return ""
+
+def rules_overrun():
+    """主控设成了 agy、聊天系统提示又超过 agy 的字节上限时：给主人看的一段话（各节多大）；没超或不是 agy 就是空串。服务不静默截断，agy 会拒绝开工。"""
+    if runtime("ctrl")["agent"] != "agy": return ""
+    rules = _file_text(RULES)
+    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agents.AGY_RULES_MAX, agents.AGY_RULES_HEAD)
 
 def _prompt_file(text):
     """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
@@ -140,7 +151,7 @@ def _task_rules(project, role, member, profile=""):
     return p
 
 def charter():
-    """系统准则（docs-agent/准则.md），成员和任务会话都带（主控聊天带总览和守则全文，加它会让 agy 主控逼近 24KB）；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
+    """系统准则（docs-agent/准则.md），所有会话都带：成员和任务放在最前，主控聊天和旁听放在总览前；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
     try:
         with open(os.path.join(ROOT, "docs-agent", "准则.md"), encoding="utf-8") as f: s = f.read()
     except OSError: return ""
@@ -178,7 +189,7 @@ def docs_oneliner(path):
 def skill_list():
     """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读（不超过 600 字节）。没有 docs-agent 就是空串。"""
     d = os.path.join(ROOT, "docs-agent")
-    names = [n for n in members.topics(_me())]
+    names = [n for n in members.topics(_me()) if n not in members.MASTER_ONLY]   # 主控自己的细则不进成员和任务的清单（清单有 600 字节的上限）
     if not names: return ""
     rows = []
     for n in names:

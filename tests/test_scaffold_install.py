@@ -305,4 +305,71 @@ class UpgradeTest(Base):
     def test_from_3_15(self): self.check('3.15.1')
 
 
+class ControllerPromptTest(Base):
+    """S9：主控的系统提示（准则 → 总览 → 守则）。新生成的不超 20KB；4.2.3 的老实例升上来，守则按现有办法合并，agy 主控超 24KB 时升级说明列出各节。"""
+    TAG = 'v4.2.3'
+
+    def rs(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('rules_size_t', ROOT / 'app' / 'rules_size.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+    def docs(self, n): return (ROOT / 'app' / 'docs-agent' / n).read_text(encoding='utf-8').replace('{{OWNER}}', '小王').replace('{{INSTANCE}}', str(self.inst))
+
+    def test_template_is_slim_and_every_persona_style_fits_20kb(self):
+        self.assertLessEqual((ROOT / 'app' / 'rules' / 'base.md').stat().st_size, 9 * 1024)
+        rs, worst = self.rs(), 0
+        for persona in ('work', 'personal'):
+            for style in ('veteran', 'tsundere', 'warm', 'minimal'):
+                self.config(wecom=True, persona=persona, style=style); self.ok('--rules', '--no-npm')   # 企微也开：人设、风格、渠道段都取最大的
+                rules = self.rules.read_text(encoding='utf-8')
+                n = len(rs.join_chat(self.docs('准则.md'), self.docs('总览.md'), rules).encode())
+                worst = max(worst, n); self.assertLessEqual(n, 20 * 1024, f'{persona} {style}：{n} 字节')
+        self.assertGreater(worst, 12 * 1024, '最大的组合没取到')
+
+    def old_src(self):
+        """4.2.3 的守则模板当“上一次的模板”，当前的当“这一次的”，放在一个临时仓库里。取不到标签（浅克隆）就跳过。"""
+        if subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '-q', '--verify', self.TAG + '^{commit}'], capture_output=True).returncode: self.skipTest('没有 ' + self.TAG)
+        src = self.d / 'src'
+        for n in ('app', 'scripts'): shutil.copytree(ROOT / n, src / n, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copy(ROOT / 'VERSION', src / 'VERSION')
+        new = self.d / 'new_rules'; shutil.move(str(src / 'app' / 'rules'), str(new))
+        subprocess.run(f'git -C {ROOT} archive {self.TAG} app/rules | tar -x -C {src}', shell=True, check=True)
+        g = lambda *a: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a], cwd=src, check=True, capture_output=True, text=True).stdout.strip()
+        g('init', '-q', '-b', 'main'); g('add', '-A'); g('commit', '-qm', 'old')
+        self.gen = lambda *a: self.run_(*a, '--no-npm', script=src / 'scripts' / 'scaffold.py')
+        def upgrade():
+            shutil.rmtree(src / 'app' / 'rules'); shutil.copytree(new, src / 'app' / 'rules'); g('add', '-A'); g('commit', '-qm', 'new')
+            r = self.gen(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr); return r.stdout
+        return upgrade
+
+    def test_unedited_4_2_3_rules_merge_whole(self):
+        up = self.old_src(); self.assertEqual(self.gen().returncode, 0)
+        old = self.rules.read_text(encoding='utf-8'); self.assertIn('## 长任务', old)
+        out = up(); text = self.rules.read_text(encoding='utf-8')
+        self.assertNotIn('没合进', out); self.assertEqual(self.meta()['rules_left'], []); self.assertEqual(self.meta()['rules_oversize'], '')
+        for h in ('## 你是主控', '## 办事的命令', '## 分发', '## 出了事找谁', '## 安全底线'): self.assertIn(h, text, h)
+        for h in ('## 长任务', '## 任务回报', '## 其他办事', '## 留下记录'): self.assertNotIn(h, text, h)
+        self.assertLess(len(text.encode()), len(old.encode()) * 0.8)
+
+    def test_owner_edits_survive_and_agy_controller_gets_section_sizes(self):
+        up = self.old_src(); self.assertEqual(self.gen().returncode, 0)
+        t = self.rules.read_text(encoding='utf-8')
+        mine = '- **默认不插话**，老板改：完全不插。'
+        self.assertIn('- **默认不插话**，大多数批次 `speak` 写 false。群里机器人话多招人烦。', t)
+        self.rules.write_text(t.replace('- **默认不插话**，大多数批次 `speak` 写 false。群里机器人话多招人烦。', mine), encoding='utf-8')
+        (self.inst / 'state').mkdir(exist_ok=True)
+        (self.inst / 'state' / 'runtime.json').write_text(json.dumps({'ctrl': {'agent': 'claude'}}))
+        out = up(); self.assertIn('没合进', out); self.assertIn(mine, self.rules.read_text(encoding='utf-8'))
+        self.assertEqual(self.meta()['rules_oversize'], '', '主控不是 agy：不提示')
+        self.assertNotIn('超过 agy', out)
+        (self.inst / 'state' / 'runtime.json').write_text(json.dumps({'ctrl': {'agent': 'agy'}}))
+        self.rules.write_text(self.rules.read_text(encoding='utf-8') + '\n## 主人自己加的\n\n' + '- 很长的一条\n' * 700, encoding='utf-8')
+        r = self.gen(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        w = self.meta()['rules_oversize']
+        self.assertIn('超过 agy', w); self.assertIn('“主人自己加的”', w); self.assertIn('字节', w); self.assertIn('/model 主控 claude', w)
+        self.assertIn('超过 agy', r.stdout); self.assertIn('还差', r.stdout)
+        self.assertEqual(self.rs().overrun('x', 'x', 24 * 1024), '')
+
+
 if __name__ == '__main__': unittest.main()

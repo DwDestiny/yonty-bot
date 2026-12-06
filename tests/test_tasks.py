@@ -584,10 +584,21 @@ class TaskTest(unittest.TestCase):
             self.assertIn('已合进', done[-1])
             st = json.loads(f.read_text()); st.update(reported=False, rules_left=['- 某条']); f.write_text(json.dumps(st))
             self.b.upgrade_tick(); self.assertIn('- 某条', self.sent[-1][1])
+            st = json.loads(f.read_text()); st.update(reported=False, rules_left=[], rules_oversize='主控的系统提示 30000 字节，超过 agy 的 24576 字节上限'); f.write_text(json.dumps(st))
+            self.b.upgrade_tick(); self.assertIn('超过 agy 的', self.sent[-1][1])   # S9：老实例的守则太长，升级说明里带上
             self.assertNotIn('token', json.loads(f.read_text()))
             f.write_text(json.dumps({'status': 'running', 'origin': o, 'updated': time.time()}))
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
         finally: f.unlink(missing_ok=True)
+
+    def test_status_warns_when_agy_controller_prompt_is_too_long(self):
+        """S9：主控是 agy、守则太长：/status 里写出来（各节多大），不等 agy 拒绝开工才发现。没超就一个字不加。"""
+        ev = self.ev('/status', chat_type='p2p')
+        self.assertNotIn('超过 agy', self.b.status_text(ev))
+        old = self.b.tasks.rules_overrun
+        self.b.tasks.rules_overrun = lambda: '主控的系统提示 30000 字节，超过 agy 的 24576 字节上限'
+        try: self.assertIn('注意：主控的系统提示 30000 字节，超过 agy', self.b.status_text(ev))
+        finally: self.b.tasks.rules_overrun = old
 
     def test_upgrade_script_branches(self):
         import importlib.util
