@@ -140,4 +140,5 @@ grep 外部事件 <实例目录>/state/decisions.jsonl | tail
   1. `tasks.py project --do list` 看哪些项目没有主负责人。
   2. 没有成员就先建：`tasks.py member --do add --name 名字 --repo 仓库 --intro 一句话 --objective 目标`。
   3. 在主人私聊里指定：`tasks.py project --do set --project 短名 --member 名字`（新仓库 `--project` 写路径）。
+- 另一种退回：`handoff --project X` 里的 X 不是已有项目，回“没有项目 X，有：…；写项目短名，或仓库路径”，改写项目短名（`tasks.py project --do list` 看）或仓库路径再转交。
 - 升级后成员列表里标“目标待补”的，用 `tasks.py member --do set --name 名字 --objective 目标` 补上。
