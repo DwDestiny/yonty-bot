@@ -162,8 +162,8 @@ class Authority(unittest.TestCase):
     def test_chain(self):
         c = lambda key, verb='pause', project='', sc=None: self.s.can_ctl(sc or self.sc, {'key': key, 'project': project}, verb)
         self.assertEqual(c('p2p:oc_p'), '', '主控（主人私聊这条链）')
-        self.assertEqual(c('proj:proj:p2p:oc_p', 'approve', 'proj'), '', '本项目的项目经理能批主人建的')
-        self.assertIn('不是 other', c('proj:other:p2p:oc_p', 'pause', 'other'))
+        self.assertTrue(c('proj:proj:p2p:oc_p', 'approve', 'proj'), '5.0：没有项目经理会话了，proj: 开头的会话键不在链上')
+        self.assertTrue(c('proj:other:p2p:oc_p', 'pause', 'other'))
         self.assertTrue(c('grp:oc_g'), '群里不行')
         self.assertTrue(c('p2p:oc_mate'), '同事私聊不行')
         self.assertTrue(c(''), '认不出会话的不行')
@@ -186,26 +186,26 @@ class Commands(OC.Harness):
         r = self.receipts()[-1]
         self.assertTrue(r['ok'], r); self.assertEqual(self.b.sch.by_ref(ref)['status'], 'stopped')
 
-    def test_pm_pauses_and_approves_own_project(self):
-        """项目经理那一轮（不带主人身份）也能停、能批本项目主人建的定时任务，不用请主人发 /schedule。"""
+    def test_member_task_cannot_touch_schedules(self):
+        """5.0：定时任务只有主人私聊这条链上的主控能开关（项目经理那一轮没有了）；成员在自己的任务里交 sched 当场退回，状态不动。"""
         ref = self.made()
         sc = self.b.sch.by_ref(ref); sc['status'] = 'paused'; self.b.sch.save(sc)
-        self.turns([OC_HANDOFF], [('批了', [(['sched', '--do', 'approve', '--ref', ref], '')])])
-        self.say('交给 proj')
-        r = self.receipts()[-1]
-        self.assertTrue(r['ok'], r); self.assertEqual(self.b.sch.by_ref(ref)['status'], 'active')
+        t = self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': t['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        for do in ('approve', 'list'):
+            self.run_cmd(['sched', '--do', do, '--ref', ref])
+            r = self.receipts()[-1]
+            self.assertFalse(r['ok'], r); self.assertIn('sched', r['error'])
+        self.assertEqual(self.b.sch.by_ref(ref)['status'], 'paused')
 
     def test_lists_without_owner(self):
-        """#101：主控、项目经理自己能列出清单（带连续失败、验证命令），不用请主人发 /schedule；项目经理只看本项目的，群里看不到。"""
+        """#101：主控自己能列出清单（带连续失败、验证命令），不用请主人发 /schedule；群里看不到。"""
         ref = self.made()
         sc = self.b.sch.by_ref(ref); sc['fails'] = 2; self.b.sch.save(sc)
         self.turns([('清单', [(['sched', '--do', 'list'], '')])])
         self.say('定时任务都有哪些')
         r = self.receipts()[-1]
         self.assertTrue(r['ok'], r); self.assertIn(ref, r['msg']); self.assertIn('连续失败 2 次', r['msg'])
-        self.turns([OC_HANDOFF], [('看了', [(['sched', '--do', 'list'], '')])])
-        self.say('交给 proj')
-        self.assertIn(ref, self.receipts()[-1]['msg'], '本项目的项目经理看得到')
         self.turns([('好', [(['sched', '--do', 'list'], '')])])
         self.say('有哪些定时任务', sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertNotIn(ref, self.receipts()[-1]['msg'], '群里的同事看不到主人的定时任务')
