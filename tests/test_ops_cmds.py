@@ -54,19 +54,22 @@ class Harness(TT.Base):
         super().tearDown() if hasattr(super(), 'tearDown') else None
 
     def receipts(self): return [json.loads(r.stdout.strip().splitlines()[-1]) for r in self.outs]
-    def handed(self): return [x for x in self.pm_prompts() if '[主控转交]' in x]
+    def handed(self):
+        """主控 handoff 附给主负责人的协调留言（进负责人任务的收件箱，署主控、不带主人身份）。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        return [x['text'] for t in self.t.all_tasks() if m and t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])
+                if x.get('kind') == '留言' and x.get('who') == '主控' and not x.get('owner')]
 
     def flush(self):
         for _ in range(4):
             st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
 
     def waiting_lead(self):
-        """登记方案、派负责人，负责人做到一半问要不要发版。"""
+        """主负责人在自己的任务里登记方案、派出一个任务，这个任务做到一半问要不要发版。"""
         self.e.meminfo(64, 60)
-        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')])], [(PLAN + block(self.e.repo, '主', 'src', plan='修'), [])])
-        self.say('开工'); self.e.tick()
+        self.e.as_lead(PLAN + block(self.e.repo, '主', 'src', plan='修'))
         lead = [t for t in self.new() if t['title'] == '主'][-1]
-        self.t.update(lead['id'], status='waiting'); self.t.event(lead['id'], 'question', '合并好了，要我发 2.2.0 吗？')
+        self.t.update(lead['id'], status='waiting', _force=True); self.t.event(lead['id'], 'question', '合并好了，要我发 2.2.0 吗？')
         self.outs.clear(); self.e.streams.clear()
         return lead, self.t.ref(lead)
 
@@ -259,41 +262,31 @@ class Cmds(Harness):
         self.b.box_expect(tok, {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1', 'content': '用法'}]}})
         ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
 
-    # ---------- 主人没说话的那几轮：任务回报、项目经理的投递、主控转回来的 ----------
-    def test_release_held_when_owner_silent(self):
-        """项目经理在任务回报那一轮（主人没说话）带 --release：不转，叫它先问主人。"""
+    # ---------- 成员（主负责人）下的指令：不是主人亲口，不能发版 ----------
+    def test_release_refused_for_lead_instruct(self):
+        """主负责人（成员）的指令带 --release：当场退回，发版要主人点头；指令没进收件箱（原来由“主人没说话那一轮”判断，5.0 起成员的话一律不是主人亲口）。"""
         lead, n = self.waiting_lead()
-        self.turns([], [('好', [(['instruct', '--task', n, '--release', '只发 beta', '--reason', '下一步'], '合并好了，发吧')]), ('先问主人', [])])
-        self.e.tick(); self.flush()
-        self.assertTrue(self.receipts()[0]['ok'], self.receipts())
+        head, outs = self.e.as_lead(f'[任务指令] {n}\n发版: 只发 beta\n原因: 下一步\n合并好了，发吧')
+        self.assertIn('err', outs[0]); self.assertIn('发版', outs[0]['err'])
         self.assertEqual([x for x in self.t.inbox_items(lead['id']) if x['kind'] == '指令'], [])
-        said = '\n'.join(self.pm_prompts()) + json.dumps(self.t.events(lead['id']), ensure_ascii=False)
-        self.assertIn('要发版（发版: 只发 beta），没转', said)
 
-    def test_release_words_without_field_pass_when_owner_silent(self):
-        """正文提到打标签、没写 --release：不是发版，照转成指令。"""
+    def test_release_words_without_field_pass_for_lead_instruct(self):
+        """正文提到打标签、没写 --release：不是发版，照转成指令（署负责人的名、带原因）。"""
         lead, n = self.waiting_lead()
-        self.turns([], [('好', [(['instruct', '--task', n, '--reason', '没做全'], '先补 README 里打 v2.2.0 标签的步骤，别的不动')])])
-        self.e.tick(); self.flush()
+        head, outs = self.e.as_lead(f'[任务指令] {n}\n原因: 没做全\n先补 README 里打 v2.2.0 标签的步骤，别的不动')
+        self.assertIn('ok', outs[0], outs)
         got = [x for x in self.t.inbox_items(lead['id']) if x['kind'] == '指令']
-        self.assertEqual(len(got), 1, [p[-400:] for p in self.pm_prompts()]); self.assertIn('原因: 没做全', self.t.format_one(got[0]))
+        self.assertEqual(len(got), 1); self.assertIn('原因: 没做全', self.t.format_one(got[0]))
+        self.assertFalse(self.t.personal(got[0]))
 
-    def test_pm_cannot_handoff(self):
-        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')])], [('好', [(['handoff', '--project', 'proj'], '自己转给自己')]), ('[不回]', [])])
-        self.say('开工')
-        bad = [r for r in self.receipts() if not r['ok']]   # 项目经理交 handoff：套接字当场退回，不等收尾
-        self.assertTrue(bad and '只有主控能交' in bad[0]['error'], self.receipts())
-
-    def test_controller_handoff_lets_pm_follow(self):
-        """主控在项目经理转回来的那一轮办完事，用 handoff 叫它接着派：服务签名转过去，不当成转不了退回。"""
-        lead, n = self.waiting_lead()
-        self.turns([('合好了，接着派', [(['handoff', '--project', 'proj'], '合好了，CI 绿了')])],
-                   [(f'[投递 主控 问题]\n{n} 的合并请求请合并\n[/投递]\n', []), ('[不回]', [])])
-        self.e.tick(); self.flush(); self.flush()
-        recs = self.t.dl.load(self.t)
-        self.assertTrue(any(r['to'].get('project') == 'proj' and r.get('follow') and '合好了，CI 绿了' in r['text'] for r in recs),
-                        [(r['to'], r['text'][:60]) for r in recs])
-        self.assertFalse(any('这一轮不能转交' in s['prompt'] for s in self.e.streams))
+    def test_member_task_cannot_handoff(self):
+        """handoff 只给主控的聊天轮：主负责人在自己的任务里交，当场退回（不能自己转给自己）。"""
+        t = self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': t['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        r = self.run_cmd(['handoff', '--project', 'proj'], '自己转给自己')
+        rec = self.receipts()[-1]
+        self.assertFalse(rec['ok'], rec); self.assertIn('主控的聊天', rec['error']); self.assertIn('instruct', rec['error'])
+        self.assertEqual(self.handed(), [])
 
     def test_forgotten_heredoc_does_not_hang(self):
         """忘了写 <<'EOF'：标准输入开着没人写，命令几秒内退出，回执说没收下，不卡到 Bash 超时。"""

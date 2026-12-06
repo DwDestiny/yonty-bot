@@ -227,7 +227,7 @@ def box_now(pid, op, req):
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
     tok = br.box_of(pid) if pid else None
-    if not tok: return False, "认不出是哪一轮：这些命令只在聊天、投递、任务回报这几种会话里用。"
+    if not tok: return False, "认不出是哪一轮：handoff、stop、resume 这些命令只在主控的聊天、投递、任务回报几种会话里用；成员在自己的任务里办事，用 tasks.py help 里标了“任务”的那些命令（给下级下指令用 instruct，往上说话用 send）。"
     recs = [{k: v for k, v in r.items() if k != "rid"} for r in recs or []]
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
