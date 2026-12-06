@@ -567,7 +567,6 @@ def dispatch_one(ev, d):
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
-    if owner and ev.get("proj") and d["plan"] and ev["chat_type"] == "p2p": team.vouch_plan(ev["proj"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
     if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过

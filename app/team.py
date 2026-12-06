@@ -168,14 +168,6 @@ def set_held(project, on):
 # ---------- 方案 ----------
 ITEM = re.compile(r"^\s*[-*]\s+(.+)$")
 
-def vouch_plan(project, name, body=None):
-    """主人私聊里交代的活、带主人身份的那一轮登记的方案：记下任务单，接着派只认这里面的标题。给了正文的只认正文列出来的：往里补的时候，方案里别人加的不跟着算。"""
-    p = plan_of(project, name)
-    ok = set(p["items"] if body is None else titles(body) + vouched(project, name)) if p else ()
-    if p: _change(lambda st: st.setdefault("vouched", {}).setdefault(project, {}).__setitem__(name, [i for i in p["items"] if i in ok]))
-
-def vouched(project, name): return ((load().get("vouched") or {}).get(project) or {}).get(name) or []
-
 LIVE_RELEASE = re.compile(r"stable|正式|生产|production|prod\b|上线", re.I)
 RELEASE_LINE = re.compile(r"^[ \t]*发版[ \t]*[:：]", re.M)   # 负责人只认这一行发版，主人点过头的那一轮写（3.19.7）
 RELEASE_ASK = re.compile(   # 明说发版的动作。只提到发版、标签、正式的不算：3.19.5 的词表把发版说明、打标签功能这类普通返修也拦了（3.19.7）
@@ -420,7 +412,6 @@ def drop_plan(tk, project, name, why, who, key=""):
         live = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == name and t["status"] in tk.ACTIVE + ("pending",)]
         if live: return f"方案“{name}”还有没完的任务：" + "、".join(f"{tk.ref(t)}（{tk.LABEL.get(t['status'], t['status'])}）" for t in live) + "，先收掉再撤", False
         p["dropped"] = {"at": time.time(), "who": who[:80], "why": why[:300]}
-        ((st.get("vouched") or {}).get(project) or {}).pop(name, None)   # 主人交代过的也一起作废，重登后要重新交代
         if key: st["drop_seen"] = (seen + [key])[-200:]
         return "", False
     return _change(f)

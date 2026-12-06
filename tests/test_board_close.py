@@ -170,10 +170,6 @@ class DropPlanTest(Base):
         self.assertTrue(reg('小3', '版本: 临时\n任务:\n- 小活 | a |')); self.drop('[撤方案] 小0\n理由：x')
         self.assertEqual(reg('小3', '版本: 临时\n任务:\n- 小活 | a |'), [])
 
-    def test_vouch_is_dropped_too(self):
-        self.plan(); self.b.team.vouch_plan('proj', '改版'); self.drop('[撤方案] 改版\n理由：x'); self.plan()
-        self.assertEqual(self.b.team.vouched('proj', '改版'), [])
-
     def test_marks_hidden(self):
         """写在回复里的 [撤方案] 不执行，也不给人看。"""
         b, x = self.b, '[撤方案] proj 改版\n理由：x'

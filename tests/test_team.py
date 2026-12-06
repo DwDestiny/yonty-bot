@@ -362,6 +362,33 @@ class LeadCmdTest(Base):
         s2, t2, _ = self.t.members.deliver(self.t, m['name'], '开工', ev)
         self.assertEqual(s2, 'dup'); self.assertEqual(len([x for x in self.t.inbox_items(t1['id']) if x['text'] == '开工']), 1)
 
+    def test_two_handoffs_in_one_turn_go_to_their_own_members(self):
+        """原 test_two_handovers：主控一轮交了两条 handoff，各到各的成员：主人原话各带一份（带主人身份），各自的协调留言只给各自。"""
+        first = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='add', name='乙', repo=str(self.e.repo), intro='测试成员', objective='把活做好'),
+                                         {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}})
+        self.assertTrue(ok, msg)
+        ev = self.e.ev('两边都看一下')
+        res = '好\n' + '\n'.join(self.b.team.rec_line({'op': 'handoff', 'to': n, 'text': f'给{n}的背景'}) for n in (first, '乙'))
+        self.b.handover(ev, res)
+        for n in (first, '乙'):
+            ins = [x for t in self.t.all_tasks() if t.get('member') == n for x in self.t.inbox_items(t['id'])]
+            self.assertEqual([(x['kind'], x['text'], x['owner']) for x in ins], [('指令', '两边都看一下', True), ('留言', f'给{n}的背景', False)], n)
+
+    def test_small_task_done_goes_only_to_the_upper_member(self):
+        """原 test_small_task_done_is_absorbed：下级（上级是成员）的任务做完，回报只进上级成员的收件箱，不发主人、不叫醒主控。"""
+        self.wake_lead(); lt = self.e.lead_task()
+        r = self.b.task_cmd({'task': lt['id'], 'type': 'task'}, 'member', {'do': 'add', 'name': '小乙', 'repo': str(self.e.repo), 'intro': '测试下级', 'objective': '把活做好'})
+        self.assertIn('ok', r, r)
+        t = self.e.task(title='小活', thing='小乙', member='小乙', status='running')
+        self.t.update(t['id'], status='done', finished=time.time()); self.t.event(t['id'], 'done', '做完了', body='做完了', note='')
+        n, ns = len(self.e.sent), len(self.e.streams)
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(self.e.sent[n:], [], '主人没收到消息'); self.assertEqual(len(self.e.streams), ns, '主控没被叫起来')
+        got = [x for x in self.t.inbox_items(lt['id']) if x['kind'] == '留言']
+        self.assertEqual(len(got), 1); self.assertIn('小乙', got[0]['who']); self.assertIn('做完了', got[0]['text']); self.assertFalse(got[0]['owner'])
+        self.assertEqual(self.t.load(t['id'])['posted'], len(self.t.events(t['id'])))
+
 
 class HoldTest(Base):
     LEGACY = True   # 老方案：几个开发任务并行、收口

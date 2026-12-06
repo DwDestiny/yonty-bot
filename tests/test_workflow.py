@@ -139,6 +139,12 @@ class OnlyTheLead(Flow):
         self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(sub['id']), 'origin/main'))        # 挂在别的成员名下的
         self.assertIn('## 工作流：版本负责人', self.first_pm_prompt())                                      # 主负责人的任务带
 
+    def test_plan_task_the_lead_dispatched_does_not_carry_it(self):
+        """主负责人派出去的方案任务（挂在它名下）只听任务书，不重复带一遍工作流正文。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        t = self.e.task(title='甲', thing='主线', plan='整改', member=m['name'], status='approved')
+        self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(t['id']), 'origin/main'))
+
 
 class NoGateNoBody(unittest.TestCase):
     """项目没设 workflow（默认）：不设闸门，也不带工作流正文，负责人自己定怎么干。"""
