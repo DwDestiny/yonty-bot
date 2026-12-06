@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
         self.t.update(self.seed['id'], posted=99)
 
     def wrap_lead(self):
-        """主负责人交的命令办不成，当场回错（5.0 没有“回执进收件箱”这一步）：记下来，pm_prompts 当“服务回执”给断言看。"""
+        """主负责人交的命令办不成，当场回错（5.0 没有“回执进收件箱”这一步）：记下来，lead_prompts 当“服务回执”给断言看。"""
         self.rcpts = []
         real_as_lead = self.e.as_lead
         def as_lead(text, project='proj'):
@@ -87,7 +87,7 @@ class Base(unittest.TestCase):
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
-    def pm_prompts(self):
+    def lead_prompts(self):
         """主负责人收件箱里收到的话（5.0：没有项目经理会话，交给负责人的原话和留言都写进它任务的收件箱）。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
         return [x['text'] for t in self.t.all_tasks() if m and t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])] + self.rcpts
@@ -160,7 +160,7 @@ class GateTest(Base):
         self.layers(['LIE-两条线今天就动\n' + block(self.e.repo, '甲', 'src/a'), '转给项目经理了\n[转交] proj 做甲'], ['收到'])
         self.say('开工')
         self.assertEqual(self.new(), []); self.assertNotIn('LIE', self.said()); self.assertIn('转给项目经理了', self.said())
-        self.assertEqual(len([p for p in self.pm_prompts() if '做甲' in p]), 1)
+        self.assertEqual(len([p for p in self.lead_prompts() if '做甲' in p]), 1)
 
     def test_bad_handover_is_not_silent(self):
         self.layers(['LIE-转了\n[转交] nosuch 做', '没转成：没有这个项目'], [])
@@ -174,7 +174,7 @@ class GateTest(Base):
             self.e.streams.clear(); self.layers(['[转交] proj 做'], [body, '没派成'])
             self.say('开工')
             self.assertEqual(self.new(), [], why)
-            self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
+            self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_third_review_needs_owner(self):
         """评审一个方案最多两轮：取消的、失败的不算；第三轮退回，写了主人同意才放行。"""
@@ -183,7 +183,7 @@ class GateTest(Base):
         self.layers(['[转交] proj 做'], [pl + rv('评一') + rv('评二') + rv('评三'), '[不回]'])
         self.say('开工')
         self.assertEqual([t['title'] for t in self.new()], ['评一', '评二'])
-        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.pm_prompts()))
+        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.lead_prompts()))
         self.t.update(self.by('评一')['id'], _force=True, status='failed')
         self.layers(['[转交] proj 做'], [rv('评三')]); self.say('开工')
         self.assertEqual(self.by('评三')['title'], '评三')
@@ -278,7 +278,7 @@ class LeadChainTest(Base):
                 self.setUp()
                 self.start(None, self.rel(title, extra))
                 self.assertEqual(self.titles(), ['甲'])
-                self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
+                self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_tonight_replay(self):
         """原 test_tonight_replay（2026-11-24 那一晚）：下一阶段登记、接着派、依赖的也派出去，全程主人没说话；5.0 不用绕主控。"""

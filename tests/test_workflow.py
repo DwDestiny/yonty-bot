@@ -35,7 +35,7 @@ class Flow(TT.Base):
 
     def pm(self, *replies):
         self.e.streams.clear(); self.layers(['[转交] proj 做'], list(replies)); self.say('开工')
-        return '\n'.join(p for p in self.pm_prompts() if '[服务回执]' in p)
+        return '\n'.join(p for p in self.lead_prompts() if '[服务回执]' in p)
 
     def first_pm_prompt(self):
         """主负责人那个任务的开工提示（5.0：工作流正文跟着主负责人的任务走，不再有项目经理会话）。"""

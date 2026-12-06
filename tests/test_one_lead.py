@@ -26,7 +26,7 @@ class Lead(TT.Base):
     def pm(self, *replies):
         """项目经理依次这样回；返回它收到的服务回执。"""
         self.e.streams.clear(); self.layers(['[转交] proj 做'], list(replies)); self.say('开工')
-        return '\n'.join(p for p in self.pm_prompts() if '[服务回执]' in p)
+        return '\n'.join(p for p in self.lead_prompts() if '[服务回执]' in p)
 
     def plan(self, name='推广'): return self.b.team.plan_of('proj', name) or {}
 

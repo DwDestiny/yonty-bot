@@ -87,12 +87,11 @@ class LarkBase(DeliveryBase):
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': f'om_req{self.n_lark}'}}), stderr='')
         self.lark = self.b.lark = lark
 
-    def sender(self, key, pm=None):
-        me = {'type': 'pm', 'project': pm, 'ref': pm, 'label': f'{pm} 的项目经理'} if pm else {'type': 'ctrl', 'ref': '主控', 'label': '主控'}
-        return dict(me, key=key, owner=False, hop=0)
+    def sender(self, key):
+        return {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': key, 'owner': False, 'hop': 0}
 
-    def ask(self, key, text, pm=None, kind='授权'):
-        out = self.dl.submit(self.tk, self.sender(key, pm), '主人', kind, text, extra={'via': 'cli'})
+    def ask(self, key, text, kind='授权'):
+        out = self.dl.submit(self.tk, self.sender(key), '主人', kind, text, extra={'via': 'cli'})
         self.tickd()
         return [x for x in self.dl.load(self.tk) if x['text'] == text][-1], out
 

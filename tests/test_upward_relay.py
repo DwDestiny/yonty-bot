@@ -118,6 +118,46 @@ class LeadSteersSub(Base):
         self.assertIn('ok', outs[0], outs); self.assertEqual((self.t.load(z['id'])['status'], self.t.load(z['id'])['auto_follow']), ('approved', 2))
 
 
+class LeadContinuesAfterReport(Base):
+    def job(self, title):
+        return (f"[派活]\n仓库: {self.e.repo}\n标题: {title}\n角色: 开发\n验证: true\n任务书:\n做\n已核实: 读过代码\n边界: 空、失败照旧\n验收: true\n交回: 输出\n[/派活]\n")
+
+    def test_lead_dispatches_the_next_job_in_the_round_a_report_woke(self):
+        """下级的回报叫醒闲着的主负责人（原 test_pm_dispatch_from_report、test_continues_without_owner_word）：它这一轮接着派下一件，照常开工；这一轮本身不带主人身份（FCB_OWNER=0），派出去的活也不带；主人一句话没说。"""
+        x = self.work(SUB); self.finish(x, 'done', '甲做完了 NEXT-1', body='甲做完了 NEXT-1')
+        rounds = [t for t in self.t.all_tasks() if t.get('member') == LEAD and t.get('chat')]
+        self.assertEqual(len(rounds), 1, '回报起了负责人的一轮'); rd = rounds[0]
+        self.assertIn(rd['status'], ('approved', 'running')); self.assertFalse(rd['requester']['owner'])
+        self.assertTrue([i for i in self.t.inbox_items(rd['id']) if 'NEXT-1' in i['text']])
+        if rd['status'] != 'running': self.t.update(rd['id'], status='running', turn=1, launched=time.time())
+        self.assertEqual(self.t.run_env(self.t.load(rd['id']))['FCB_OWNER'], '0', '那一轮本身不带主人权限')
+        head, outs = self.e.as_lead(self.job('乙'))
+        self.assertIn('ok', outs[0], outs)
+        y = [t for t in self.t.all_tasks() if t['title'] == '乙'][0]
+        self.assertIn(y['status'], ('approved', 'running')); self.assertFalse(y['requester'].get('owner')); self.assertEqual(y['requester'].get('member'), LEAD)
+
+
+class ScheduleRunBlocked(Base):
+    BLOCKED = '结论：BLOCKED（任务交回：卡住了 SCH-BLK）'
+
+    def test_blocked_run_of_a_sub_goes_to_its_lead_without_the_owner_saying_continue(self):
+        """主人建的定时任务某次运行卡住（原 test_owner_schedule_run_blocked_goes_back_to_pm）：回报写进挂的那个成员的上级的收件箱，叫醒它去查；不用主人说“继续”，主控也不被叫起来。"""
+        x = self.work(SUB, schedule='proj#S1', requester={'channel': 'feishu', 'id': 'schedule', 'name': '定时任务', 'owner': False}); n = len(self.e.streams)
+        self.finish(x, 'failed', self.BLOCKED, body=self.BLOCKED)
+        got = [i for i in self.lead_items() if 'SCH-BLK' in i['text']]
+        self.assertEqual(len(got), 1, self.lead_items()); self.assertEqual((got[0]['kind'], got[0]['owner']), ('留言', False))
+        rounds = [t for t in self.t.all_tasks() if t.get('member') == LEAD and t.get('chat')]
+        self.assertEqual(len(rounds), 1, '卡住的回报叫醒了闲着的上级去查'); self.assertFalse(rounds[0]['requester']['owner'])
+        self.assertEqual((self.direct(), self.to_ctrl(), len(self.e.streams)), ([], [], n), '主人没被打扰，主控没被叫起来')
+
+    def test_blocked_run_of_the_lead_itself_goes_straight_to_the_owner(self):
+        """卡住的是主负责人自己名下的定时运行：原样直达主人（它没有上级成员），主控不转述。"""
+        x = self.work(LEAD, schedule='proj#S2', requester={'channel': 'feishu', 'id': 'schedule', 'name': '定时任务', 'owner': False}); n = len(self.e.streams)
+        self.finish(x, 'failed', self.BLOCKED, body=self.BLOCKED)
+        self.assertEqual(len([r for r in self.direct() if 'SCH-BLK' in r['text']]), 1, self.direct())
+        self.assertEqual((self.to_ctrl(), len(self.e.streams)), ([], n))
+
+
 class LeadReportsGoToOwner(Base):
     def test_silent_lead_still_reaches_owner_once(self):
         """主负责人做完没自己发话：主人仍收到一条服务发的完成（结论行），不是空的、也不署成员的名。"""

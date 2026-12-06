@@ -128,7 +128,7 @@
 | `cache_ttl` | `1h` | 传给 Claude Code 的 `CLAUDE_CODE_PROMPT_CACHE_TTL`：`5m` 或 `1h` |
 | `warm_compact` | `true` | 线空闲快到缓存过期、上下文大于 `cold_ctx` 时，服务趁热压一次 |
 
-agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不续接。成员和审批记录在实例的 `state/members.json`。
+agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不续接。成员和审批记录在实例的 `state/members.json`，成员闲着时收到的留言在 `state/member-mail.json`。
 
 ## webhook
 

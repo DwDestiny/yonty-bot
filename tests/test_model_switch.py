@@ -1,4 +1,4 @@
-"""换主控、项目经理、任务的智能体、模型、思考档：主人用 /model，主控用 tasks.py task --do 换模型。
+"""换主控、任务的智能体、模型、思考档：主人用 /model，主控用 tasks.py task --do 换模型。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果

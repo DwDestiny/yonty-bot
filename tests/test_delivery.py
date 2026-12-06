@@ -15,7 +15,7 @@ from test_accept_flow import Inst  # noqa: E402
 
 
 class DeliveryPersistTest(unittest.TestCase):
-    """第 9 项：发给主控、项目经理的投递，会话那一轮处理完才标“已送”；交给会话后服务重启，下一拍重新送。"""
+    """第 9 项：发给主控的投递，会话那一轮处理完才标“已送”；交给会话后服务重启，下一拍重新送。"""
 
     def test_restart_before_turn_redelivers(self):
         e = Inst(self); t = e.task()
@@ -222,7 +222,7 @@ class DeliveryTurnTest(V2Base):
         return p.read_text(encoding='utf-8') if p.exists() else ''
 
     def test_controller_turn_at_hop_limit_does_not_forward(self):
-        """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、项目经理、主控能一直绕圈）。"""
+        """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、成员、主控能一直绕圈）。"""
         t = self.task(hop=2)
         ref = self.e.t.ref(t)
         self.e.respond = lambda p, env, c: f'[任务指令] {ref} 再改一版'
@@ -259,21 +259,21 @@ class DeliveryTurnTest(V2Base):
     def test_ctrl_over_hop_to_task_not_dumped_on_owner(self):
         """#109：主控给任务的留言超了跳数：写给任务的原话不转给主人；回执告诉主控没送到、要它自己跟主人说。"""
         me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}
-        r = self.e.t.dl.submit(self.tk, me, self.e.t.ref(self.e.task()), '留言', 'PM-ONLY 授权好了，排期能做了')
+        r = self.e.t.dl.submit(self.tk, me, self.e.t.ref(self.e.task()), '留言', 'CTRL-ONLY 授权好了，排期能做了')
         self.assertIn('收不到', r); self.assertIn('用你自己的话', r); self.assertNotIn('已交给', r)
         self.assertEqual(self.recs()[-1]['to']['to'], '记录')
         self.e.tick()
-        self.assertNotIn('PM-ONLY', self.e.out())
+        self.assertNotIn('CTRL-ONLY', self.e.out())
 
     def test_ctrl_over_hop_replay_owner_hears_ctrl_words(self):
         """#109 那一晚的形状：任务在第 3 跳往主控交节点，主控那一轮给任务留言被拦；主人收到的是主控自己的话，不是给任务的原话。"""
         t = self.task(hop=2)
-        ref = self.e.t.ref(self.task())
+        ref = self.e.t.ref(t)   # 节点是这个任务交上来的，主控回头给的留言也是写给它
         got = []
         def respond(prompt, env, cmd):
             if 'NODE-补跑' not in prompt: return '收到'
             me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': env['FCB_SESSION_KEY'], 'owner': False, 'hop': int(env['FCB_HOP'])}
-            got.append(self.e.b.send_now(me, {'to': ref, 'kind': '留言', 'text': 'PM-ONLY 主人已经授权过了'}))
+            got.append(self.e.b.send_now(me, {'to': ref, 'kind': '留言', 'text': 'CTRL-ONLY 主人已经授权过了'}))
             return 'OWNER-SAYS 补跑交了；它这次没叫起来，要接着排期就回我一句。'
         self.e.respond = respond
         self.send(t, '主控', '节点', 'NODE-补跑已经交了')
@@ -281,7 +281,7 @@ class DeliveryTurnTest(V2Base):
         self.assertTrue(got and '收不到' in str(got[0]), got)
         out = self.e.out()
         self.assertIn('OWNER-SAYS', out)
-        self.assertNotIn('PM-ONLY', out)
+        self.assertNotIn('CTRL-ONLY', out)
 
     def test_over_hop_to_people_not_rerouted(self):
         """超过跳数上限只拦往智能体去的；找主人要授权照送主人。"""
