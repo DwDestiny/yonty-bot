@@ -600,6 +600,7 @@ def dispatch_one(ev, d):
     owner = br.is_owner(ev)
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
     if not err and not d["brief"]: err = "任务书是空的"
+    if not err and d.get("agent_bad"): err = "智能体只能是 " + "、".join(tasks.agents.AGENTS)
     if not err: err = tasks.verify_outside(d.get("verify", ""), repo)   # #94：指向主仓的验证命令必然判失败，当场退回
     if not err: err = d.get("branch_err", "")
     if err: return (head + f"\n\n（派活没成：{err}。）").strip()

@@ -41,6 +41,7 @@ class CausesConfigTest(unittest.TestCase):
             r, o = ld('retro'), ld('ops')
             self.assertEqual(r.cause_of('t1', {'n': 1, 'text': '原因：CI机器'}, {}), 'CI机器')
             self.assertEqual(o.REASONS, ('CI机器', '下一步'))
+            self.assertEqual(o.check('dispatch', {'title': '试', 'agent': 'demo'}), '')
 
 
 class CauseOfTest(unittest.TestCase):

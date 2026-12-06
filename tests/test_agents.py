@@ -61,6 +61,28 @@ class RegistryTest(unittest.TestCase):
                                 {'by': '测试', 'project': ''})
         self.assertFalse(ok); self.assertIn('demo', msg)
 
+    def test_help_lists_agent_registry(self):
+        """tasks.py help dispatch / help member 的 --agent 名单就是 agents.AGENTS 的名单。"""
+        e = Inst(self, lead=False)
+        want = '|'.join(e.t.agents.AGENTS)
+        for cmd in ('dispatch', 'member'):
+            r = subprocess.run([sys.executable, str(e.inst / 'tasks.py'), 'help', cmd], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f'[--agent {want}]', r.stdout)
+
+    def test_dispatch_unknown_agent_is_rejected_by_registry(self):
+        """ops 没拦住时，派活后面仍按 agents.ALIAS 拒掉不认识的智能体，并列当前登记表。"""
+        e = Inst(self, lead=False); t = e.t
+        class Demo:
+            name, label = 'demo', 'Demo'
+        t.agents.AGENTS['demo'] = Demo; t.agents.ALIAS['demo'] = 'demo'
+        self.addCleanup(lambda: (t.agents.AGENTS.pop('demo', None), t.agents.ALIAS.pop('demo', None)))
+        d = t.directive_of({'title': '试', 'repo': str(e.repo), 'text': '做', 'verify': 'true', 'agent': 'nosuch'})
+        out = e.b.dispatch_one({}, d)
+        self.assertIn('智能体只能是', out)
+        for n in t.agents.AGENTS: self.assertIn(n, out)
+        self.assertEqual(t.all_tasks(), [])
+
 
 class AgentTest(unittest.TestCase):
     def setUp(self):

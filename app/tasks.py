@@ -53,6 +53,7 @@ def _mod(name):
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
 fsio, outbox, res, dl, agents, gate, ops, rules_size = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size")
+ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
@@ -984,8 +985,9 @@ def op_cli(name, argv):
     ap = argparse.ArgumentParser(prog=f"tasks.py {name}", description=o["help"])
     for k, a in o["args"].items():
         if a.get("flag"): ap.add_argument("--" + k, action="store_true", default=None, help=a["help"]); continue
+        cs = ops.choices(a)
         ap.add_argument("--" + k, required=bool(a.get("required")), help=a["help"],
-                        **({"choices": a["choices"]} if a.get("choices") else {}), **({"action": "append"} if a.get("list") else {}))
+                        **({"choices": cs} if cs else {}), **({"action": "append"} if a.get("list") else {}))
     if o.get("stdin"): ap.add_argument("--text", help=o["stdin"])
     def out(ok, msg, hint=""):
         print(ops.receipt(ok, name, msg, hint), flush=True); return 0 if ok else 1
