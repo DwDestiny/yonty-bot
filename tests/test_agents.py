@@ -495,7 +495,8 @@ FAKE_DEVIN = textwrap.dedent('''
             if chk: open('who.txt', 'w').write('devin')
             if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm devin', shell=True)
             note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'DEVIN-REPLY CTRL' if not chk else '做完了'}})
-            w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'refusal' if mode == 'refusal' else 'end_turn', 'usage': {'inputTokens': 20, 'cachedReadTokens': 8, 'outputTokens': 5}}})
+            big = int(os.environ.get('FCB_BIG') or 1)
+            w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'refusal' if mode == 'refusal' else 'end_turn', 'usage': {'inputTokens': 20 * big, 'cachedReadTokens': 8 * big, 'outputTokens': 5 * big}}})
 ''')
 PI_MODEL, DEVIN_MODEL = 'og/cheap-1', 'swe-2-flash-medium'
 
@@ -514,7 +515,7 @@ class OtherAgentBase(unittest.TestCase):
         (self.e.bin / 'claude').write_text(CLAUDE)
         os.environ['FCB_CHECK'] = f"{h}/.claude/.credentials.json:{h}/.claude.json:{self.e.work}/secret/x"
         os.environ['FCB_%s_REC' % self.NAME.upper()] = str(self.rec)
-        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_MODEL', 'FCB_THOUGHT', 'FCB_SPEED', 'FCB_SAVED', 'FCB_NOSPEED', 'FCB_%s_REC' % self.NAME.upper())])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_MODEL', 'FCB_THOUGHT', 'FCB_SPEED', 'FCB_SAVED', 'FCB_NOSPEED', 'FCB_BIG', 'FCB_%s_REC' % self.NAME.upper())])
 
     def go(self, mode='ok', model=None, **kw):
         os.environ['FCB_MODE'] = mode
@@ -849,6 +850,13 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(b['forked_from'], a['session_id'])
         c = self.go(thing='线B')
         self.assertEqual([c_['method'] for c_ in self.calls()][-1], 'session/new', '别的事不接')
+
+    def test_huge_usage_never_stops_the_task(self):
+        """8：不按用量截停：免费模型不扣额度，一轮报几亿 token 也照样做完；用量只记下来看。"""
+        os.environ['FCB_BIG'] = '10000000'
+        t = self.go(thing='大活')
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'pass'), self.t.events(t['id']))
+        self.assertEqual(t['agent_usage']['input'], 200000000)
 
     def test_usage_accumulates_over_prompts(self):
         """6：用量按任务累计，不是最后一次提示的：同一个任务再来一轮（返工、追加指令）接着加；换人前写交接摘要那次也算。"""
