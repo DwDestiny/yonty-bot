@@ -231,24 +231,36 @@ class ThreadTest(LarkBase):
         self.assertEqual({json.loads(x)['rid'][0]: json.loads(x)['ok'] for x in (d / 'outbox.ack.jsonl').read_text().splitlines()}, {'a': True, 'b': True})
 
 
+class LeadSender:
+    def lead_sender(self, chat='oc_p'):
+        """主负责人成员在自己的任务里说话的发送方（任务的来源是同事的聊天）。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        return self.dl.task_sender(self.tk, self.e.task(member=lead, thing=f'成员-{lead}', owner=False, chat=chat, title='负责人的任务'))
+
+
 class HandoverTest(LarkBase):
-    """第 9 项：答复那一轮写 [转交]，项目经理收到主人的原话。"""
+    """第 9 项（5.0 改）：答复那一轮写 handoff，主负责人成员收到主人的原话（一个字不改）和主控的留言；同事会话里答的不带主人身份。"""
 
     def go(self, key, words):
         self.e.task(status='done')   # 有 proj 这个项目
-        self.e.respond = lambda p, env, cmd: '好，转了\n[转交] proj 备注：看下' if '回复了你的' in p and env.get('FCB_LAYER') != 'pm' else '收到'
+        self.e.respond = lambda p, env, cmd: '好，转了\n[转交] proj 备注：看下' if '回复了你的' in p else '收到'
         rec, _ = self.ask(key, 'Q-1')
         self.b.dispatch(dict(self.e.ev(words), parent_id=self.posted_id(rec))); self.e.drain(); self.tickd(); self.e.drain()
-        return [s for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm']
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        return [x for t in self.t.all_tasks() if t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])]
 
-    def test_owner_words_reach_pm(self):
-        pm = self.go('p2p:oc_p', '交给 proj 去做 WORDS-9')
-        self.assertEqual(len(pm), 1)
-        self.assertIn('交给 proj 去做 WORDS-9', pm[0]['prompt']); self.assertIn('看下', pm[0]['prompt']); self.assertEqual(pm[0]['env']['FCB_OWNER'], '1')
+    def test_owner_words_reach_lead(self):
+        items = self.go('p2p:oc_p', '交给 proj 去做 WORDS-9')
+        words = [x for x in items if x['kind'] == '指令']
+        self.assertEqual([(x['text'], x['owner']) for x in words], [('交给 proj 去做 WORDS-9', True)])
+        self.assertTrue(self.t.personal(words[0]))
+        self.assertEqual([(x['text'], x['who'], x['owner']) for x in items if x['kind'] == '留言'], [('看下', '主控', False)])
 
-    def test_coworker_session_words_reach_pm_without_owner(self):
-        pm = self.go('p2p:oc_mate', '交给 proj 去做 WORDS-9')
-        self.assertEqual([('WORDS-9' in x['prompt'], x['env']['FCB_OWNER']) for x in pm], [(True, '0')])
+    def test_coworker_session_words_reach_lead_without_owner(self):
+        items = self.go('p2p:oc_mate', '交给 proj 去做 WORDS-9')
+        words = [x for x in items if x['kind'] == '指令']
+        self.assertEqual([('WORDS-9' in x['text'], x['owner']) for x in words], [(True, False)])
+        self.assertFalse(self.t.personal(words[0]))
 
     def test_retry_hands_over_once(self):
         orig, n = self.b.deliver, []
@@ -256,12 +268,14 @@ class HandoverTest(LarkBase):
             orig(*a); n.append(1)
             if len(n) == 1: raise RuntimeError('发完出错')
         self.b.deliver = deliver
-        rec_pm = self.go('p2p:oc_p', '交给 proj WORDS-9'); self.tickd(); self.tickd()
+        items = self.go('p2p:oc_p', '交给 proj WORDS-9'); self.tickd(); self.tickd()
         self.assertGreaterEqual(len(n), 2)
-        self.assertEqual(len([s for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm']), 1)
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        items = [x for t in self.t.all_tasks() if t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])]
+        self.assertEqual(len([x for x in items if x['kind'] == '指令' and 'WORDS-9' in x['text']]), 1, '重试不重复转')
 
 
-class RouteTest(OriginBase):
+class RouteTest(LeadSender, OriginBase):
     def test_goes_to_owner_private_not_requester(self):
         for group in (False, True):
             with self.subTest(group=group):
@@ -298,11 +312,15 @@ class RouteTest(OriginBase):
         self.assertEqual(len(self.dms()), 1); self.assertFalse(self.says('BODY')); self.assertEqual(self.st(rec), 'sent')
         self.assertIn('同事甲', self.dms()[0][1]); self.assertNotIn('引用', self.dms()[0][1])
 
-    def test_pm_request_about_coworker_task(self):
-        """项目经理处理同事任务的回报时找主人：走的是同一条路，也不能发进同事的会话。"""
+    def test_lead_request_about_coworker_task(self):
+        """主负责人处理同事任务的回报时找主人：话原样发到主人私聊（它自己任务的来源），不发进同事的会话。"""
         t = self.mate()
-        self.dl.submit(self.tk, self.dl.pm_sender('proj', 'proj:proj:p2p:oc_mate', False), '主人', '授权', BODY, extra={'about': t['id']}, trusted=True); self.tickd()
-        self.assertEqual(len(self.dms()), 1); self.assertFalse(self.says('BODY'))
+        ls = self.lead_sender()
+        self.dl.submit(self.tk, ls, '主人', '授权', BODY, extra={'about': t['id']}, trusted=True); self.tickd()
+        lt = self.t.load(ls['task'])
+        got = self.says('BODY')
+        self.assertEqual([m for m, _ in got], [lt['origin']['message_id']], '只发了一条，发在主人私聊')
+        self.assertNotIn(t['origin']['message_id'], [m for m, _ in self.say]); self.assertFalse(self.dms())
 
 
 class UndeliveredTest(OriginBase):
@@ -462,7 +480,7 @@ class BounceTest(RequestBase):
         self.assertEqual(self.st(rec), 'new'); self.tickd(); self.assertEqual(self.st(rec), 'open')
 
 
-class CloseTest(RequestBase):
+class CloseTest(LeadSender, RequestBase):
     """必修 2：没编号的请求，照提示发 短名#N、主控代转、任务结束，都能关。"""
 
     def to_ctrl(self, mark): self.assertTrue(self.turns(mark), '交给主控'); self.assertFalse([1 for t in self.t.all_tasks() for x in self.texts(t) if mark in x], '没进任务收件箱')
@@ -538,8 +556,8 @@ class CloseTest(RequestBase):
         self.t.inbox_add = orig; self.say_as(f'{self.t.ref(t)} 好了'); self.assertEqual(self.st(rec), 'answered')
 
     def test_round6_controller_relay_closes(self):
-        """主控替人转的、主控处理回报时转的、项目经理投的指令，都算；非主人发的先走主控，主人才能定的不关。"""
-        for how in ('chat', 'relay', 'pm'):
+        """主控替人转的、主控处理回报时转的、主负责人投的指令，都算；非主人发的先走主控，主人才能定的不关。"""
+        for how in ('chat', 'relay'):
             with self.subTest(how=how):
                 self.setUp()
                 t = self.mate(status='waiting'); act, auth = self.send(t, 'ACT-A'), self.send(t, 'AUTH-B', '授权')
@@ -550,14 +568,19 @@ class CloseTest(RequestBase):
                     self.e.respond = lambda p, env, c: cmd if 'M2' in p else '好'
                     self.say_as(f'{self.t.ref(t)} 登录好了 M2', sender=MATE, chat='oc_mate')
                 elif how == 'relay': self.b.relay_followups(self.t.load(t['id']), cmd)
-                else: self.dl.submit(self.tk, self.dl.pm_sender('proj', 'proj:proj:p2p:oc_mate', False), self.t.ref(t), '动作', '登录好了', trusted=True)
                 self.assertEqual((self.st(act), self.st(auth)), ('answered', 'open')); self.assertEqual(len(self.inbox(t)), 1)
                 self.say_as(f'{self.t.ref(t)} 可以'); self.assertEqual(self.st(auth), 'answered', '主人自己说的关得掉')
+
+    def test_lead_words_do_not_close_requests(self):
+        """5.0：主负责人（成员）往任务里投的话不是人回的：要人做的动作请求照旧开着（人的答复走引用回复或“短名#N 内容”）。"""
+        t = self.mate(status='waiting'); act = self.send(t, 'ACT-A')
+        self.dl.submit(self.tk, self.lead_sender(), self.t.ref(t), '动作', '登录好了', trusted=True); self.tickd()
+        self.assertEqual(self.st(act), 'open')
 
     def test_round6_cli_note_does_not_close(self):
         """对照：命令行投的留言、命令行叫起来的那一轮转的，不算人回了。"""
         t = self.e.task(); rec = self.send(t, 'ACT-A')
-        self.dl.submit(self.tk, self.dl.pm_sender('proj', 'proj:proj:p2p:oc_p', True), self.t.ref(t), '留言', '看看')
+        self.dl.submit(self.tk, self.lead_sender('oc_p'), self.t.ref(t), '留言', '看看', extra={'via': 'cli'})
         self.b.relay_followups(self.t.load(t['id']), f'[任务指令] {self.t.ref(t)} 看看', cli=True)
         self.assertEqual(self.st(rec), 'open')
 
