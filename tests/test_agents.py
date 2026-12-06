@@ -400,7 +400,7 @@ FAKE_PI = textwrap.dedent('''
     if chk:
         open('who.txt', 'w').write('pi'); open('seen.txt', 'w').write(repr([os.path.exists(x) for x in chk.split(':')]))
     if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm pi', shell=True)
-    msg([{'type': 'text', 'text': ('PI-REPLY ' + ('PM' if os.environ.get('FCB_LAYER') == 'pm' else 'CTRL')) if not chk else '做完了'}])
+    msg([{'type': 'text', 'text': 'PI-REPLY CTRL' if not chk else '做完了'}])
     out(type='agent_settled', aborted=False)
 ''')
 
@@ -462,7 +462,7 @@ FAKE_DEVIN = textwrap.dedent('''
             if mode == 'crash': sys.exit(1)
             if chk: open('who.txt', 'w').write('devin')
             if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm devin', shell=True)
-            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': ('DEVIN-REPLY ' + ('PM' if os.environ.get('FCB_LAYER') == 'pm' else 'CTRL')) if not chk else '做完了'}})
+            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'DEVIN-REPLY CTRL' if not chk else '做完了'}})
             w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 20, 'cachedReadTokens': 8, 'outputTokens': 5}}})
 ''')
 PI_MODEL, DEVIN_MODEL = 'og/cheap-1', 'swe-2-flash-medium'

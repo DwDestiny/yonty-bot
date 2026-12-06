@@ -39,7 +39,7 @@ class Persona(TT.Base):
         self.t.persona_set('项目 proj', '这个项目面向开发者。', '主人')
         self.layers(['[转交] proj 做'], []); self.say('开工')
         lead = self.e.wake_lead()
-        chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']][-1]
+        chat = [s['cmd'] for s in self.e.streams][-1]
         self.assertIn('面向开发者', rules_of(self.t.session_cmd(self.t.load(lead['id']))))
         self.assertNotIn('面向开发者', rules_of(chat))
 

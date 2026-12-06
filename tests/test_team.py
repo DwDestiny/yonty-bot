@@ -430,7 +430,7 @@ class BoardTest(Base):
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
         self.layers(['A', 'B', 'C'], [])
         self.say('进度'); self.say('进度2')
-        ps = [s['prompt'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
+        ps = [s['prompt'] for s in self.e.streams]
         self.assertIn('进行中 甲', ps[-2]); self.assertIn('还没派：乙、丙、收口', ps[-2]); self.assertNotIn('[看板] 服务', ps[-1])
         self.assertNotIn('proj', (lambda p: p.split('消息原文')[-1])(self.mate()))
 

@@ -218,7 +218,7 @@ class ScaffoldProductsTest(unittest.TestCase):
         pre = ' '.join(h['command'] for m in st['hooks']['PreToolUse'] for h in m['hooks'])
         for f in ('device_guard.py', 'irreversible_gate.py', 'scope_guard.py'):
             self.assertIn(f, pre, f'PreToolUse 没接 {f}')
-        # scope_guard 要拦 Edit/Write（FCB_LAYER=pm）和工具清单，所以 matcher 要覆盖所有工具
+        # scope_guard 要拦 Edit/Write 和工具清单，所以 matcher 要覆盖所有工具
         for m in st['hooks']['PreToolUse']:
             if any('scope_guard.py' in h['command'] for h in m['hooks']):
                 for tool in ('Edit', 'Write', 'NotebookEdit', 'WebFetch', 'Bash'):

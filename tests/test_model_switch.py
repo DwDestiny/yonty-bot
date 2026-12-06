@@ -27,10 +27,10 @@ class ModelSwitch(TT.Base):
         self.assertNotIn('项目经理', self.cmd('/model'), '5.0：没有项目经理这一层，成员的模型在成员档案里')
         self.assertIn('没有 项目经理', self.cmd('/model 项目经理 sonnet'))
         self.layers(['[转交] proj 做'], []); self.say('开工')
-        chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
+        chat = [s['cmd'] for s in self.e.streams]
         self.assertEqual((flag(chat[-1], '--model'), flag(chat[-1], '--effort')), ('opus', 'xhigh'))
         self.cmd('/model 主控 默认'); self.say('再来')
-        chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
+        chat = [s['cmd'] for s in self.e.streams]
         self.assertIsNone(flag(chat[-1], '--model'))
 
     def test_only_owner_and_bad_words(self):
