@@ -199,6 +199,7 @@ def dcloud_plan(t):
     if not slug: return None, "云端只能拉 GitHub 仓库"
     root = tk._real(tk.ROOT)
     if tk._real(repo) == root or tk._real(repo).startswith(root + os.sep): return None, "实例目录里的活不上云"
+    if tk.named_private(repo): return None, "仓库在私密路径里（config.json 的 private.paths，含它的子目录）：云端不过本机的钩子，私密内容不能离开这台机器，名单里列了也不上云"
     allow = {x.lower() for x in base.get("repos") or [] if isinstance(x, str)}
     if isinstance(mc.get("repos"), list): allow &= {x.lower() for x in mc["repos"] if isinstance(x, str)}
     if slug.lower() not in allow: return None, f"仓库 {slug} 没在主人列的上云名单里（tasks.agents.devin.cloud.repos）"

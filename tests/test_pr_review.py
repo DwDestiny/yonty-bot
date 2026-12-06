@@ -138,7 +138,7 @@ class ReviewMemberTest(ReviewBase):
         m = self.M.get(self.me, '评审员')
         self.assertEqual((m['template'], m['role'], m['agent'], m['model']), ('评审', '评审', 'devin', 'swe-2-1-max'), '评审用 Devin：默认免费的 swe-2-1-max，不是模板里 Claude 的 opus')
         ok, msg = self.M.command(self.me, 'member', dict(do='add', name='老评审', repo=str(self.e.repo), template='评审', intro='x', objective='y'), self.ctx)
-        self.assertEqual(self.M.get(self.me, '老评审')['model'], 'opus', 'Claude 的评审成员照旧')
+        self.assertEqual((self.M.get(self.me, '老评审')['model'], self.M.get(self.me, '老评审').get('agent') or 'claude'), ('opus', 'claude'), '不写 --agent 的评审成员还是 Claude（模板的 opus），不被悄悄换成 Devin（9.4 第 6 条）')
         ok, msg = self.M.command(self.me, 'trigger', dict(do='add', member='评审员', source='plain', text=''), self.ctx)
         self.assertFalse(ok); self.assertIn('github', msg)
 
@@ -287,13 +287,13 @@ class ReviewBotBranchTest(ReviewBase):
     def test_instance_task_branch_is_skipped_but_fork_branch_of_same_name_is_not(self):
         self.fire(self.payload(ref='bot/proj-3-1206', head_repo=SLUG)); self.assertEqual(self.tasks(), [], '实例自己的任务分支')
         self.fire(self.payload(ref='bot/proj-3-1206', head_repo='evil/widgets')); self.assertEqual(len(self.tasks()), 1, 'fork 里起个 bot/ 的名字躲不掉评审')
+        self.assertTrue(any('任务分支' in d.get('why', '') for d in self.decisions('评审跳过')), '跳过的原因记在决策日志里')
 
     def test_other_branch_names_are_reviewed_and_config_can_let_them_in(self):
         self.fire(self.payload(ref='robot/x', head_repo=SLUG)); self.assertEqual(len(self.tasks()), 1, '前缀要整段对上 bot/')
         t = self.tasks()[0]; self.t.update(t['id'], status='done', _force=True)
         self.t.T['review'] = {'skip_bots': False}
         self.fire(self.payload('synchronize', head=self.shas[1], ref='bot/proj-3-1206', head_repo=SLUG)); self.assertEqual(len(self.tasks()), 2, 'skip_bots 关了就评')
-        self.assertTrue(any('任务分支' in d.get('why', '') for d in self.decisions('评审跳过')), '跳过的原因记在决策日志里')
 
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'

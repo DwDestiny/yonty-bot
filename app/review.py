@@ -1,8 +1,8 @@
 """PR 评审（规格 9.2）：GitHub 的 pull_request 事件 → “评审”成员评一轮 → 服务用登记过的动作 gh pr review --comment 把意见发到合并请求上。
 
-Input:  webhook 收到并验过签的 pull_request 事件（opened、synchronize、ready_for_review）；评审成员（模板“评审”，常用 Devin 本机跑免费模型，--agent-type review）；
+Input:  webhook 收到并验过签的 pull_request 事件（opened、synchronize、ready_for_review）；评审成员（模板“评审”：不写 --agent 是 Claude，推荐 --agent devin 跑免费模型，--agent-type review）；
         实例 actions/pr-review.json（主人登记的动作，样例见 scaffold 生成的 actions/_pr-review.json）；配置 tasks.review.skip_bots、skip_drafts（默认都跳过）
-Output: fire() 挑事件、拉合并请求的提交、给评审成员起一轮（工作区在合并请求最新提交上，任务书写明评哪一段）；post() 评审交回后发评论、记下评到哪个提交
+Output: fire() 挑事件（草稿、机器人、实例自己的任务分支跳过）、拉合并请求的提交、算好 diff、给评审成员起一轮（工作区在合并请求最新提交上，只有 Read、Grep、Glob，由范围文件强制；任务书写明评哪一段）；post() 评审交回后发评论、记下评到哪个提交
 Pos:    bridge_routing.watch_fire 在成员的模板是“评审”时交给 fire()；tasks_run 在评审任务交回前交给 post()。状态在 state/pr-reviews.json
 """
 import json, os, re, secrets, subprocess, time

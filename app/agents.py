@@ -940,10 +940,12 @@ def devin_acp(argv, stdin, stdout):
             with open(o.stderr, "r+b") as f:
                 f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
         except OSError: pass
-    def on_term(*_):   # 云端会话关了终端也不停（按额度计）：服务停这一轮时先告诉它取消
+    def cancel():   # 云端会话关了终端也不停（按额度计）：不再等它的时候（服务停这一轮、重接超时）先告诉它取消
         if o.cloud and sidbox[0]:
             try: p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sidbox[0]}}) + "\n"); p.stdin.flush(); time.sleep(0.3)
             except Exception: pass
+    def on_term(*_):
+        cancel()
         p.kill()
         try: p.wait(2)
         except Exception: pass
@@ -970,6 +972,7 @@ def devin_acp(argv, stdin, stdout):
         q.put(None)
     threading.Thread(target=reader, daemon=True).start()
     status, gpu, use = [""], [False], {}
+    wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)   # 重接后最多等多久（测试里调短）
     def handle(m, on_update):
         if o.cloud: cloud_names(m, names)
         if "method" in m and "id" in m:   # Devin 来问的
@@ -1010,16 +1013,17 @@ def devin_acp(argv, stdin, stdout):
         r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
         if "error" in r: fail(f"重接云端会话失败：{(r.get('error') or {}).get('message')}"); return None
         status[0] = ""
-        end = time.time() + 30 * 60
+        end = time.time() + wait_s
         while time.time() < end:
-            try: line = q.get(timeout=120)
+            try: line = q.get(timeout=max(0.05, min(120, end - time.time())))
             except queue.Empty: continue
             if line is None: fail("重接云端会话后 devin acp 退出了"); return None
             try: m = json.loads(line)
             except ValueError: continue
             handle(m, update)
             if status[0] == "blocked": return "blocked"
-        fail("重接云端会话 30 分钟没等到结束的信号（blocked）"); return None
+        cancel()   # 不再等了：云端会话照样在跑、照样计额度，退出前先让它停（9.4 第 7 条）
+        fail(f"重接云端会话 {wait_s / 60:g} 分钟没等到结束的信号（blocked）"); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
         if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")

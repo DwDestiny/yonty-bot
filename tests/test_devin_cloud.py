@@ -62,6 +62,8 @@ FAKE_CLOUD = textwrap.dedent(r'''
                 note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '机器重启了'}}); time.sleep(1)   # 重接后第一条不是状态：重接前留下的 blocked 不清掉就会在这里被当成结束
                 note({'sessionUpdate': 'status_update', 'statusEnum': 'running'}); chatter(); work()
                 note({'sessionUpdate': 'status_update', 'statusEnum': 'blocked', 'statusLabel': 'Waiting for your response'})
+        elif meth == 'session/cancel':
+            open(ops, 'a').write(json.dumps({'method': meth, 'sessionId': p.get('sessionId')}) + '\n')
         elif meth == 'session/set_config_option':
             k, v = p.get('configId'), p.get('value')
             open(ops, 'a').write(json.dumps({'method': meth, 'configId': k, 'value': v}) + '\n')
@@ -79,7 +81,7 @@ FAKE_CLOUD = textwrap.dedent(r'''
                 for l2 in sys.stdin:
                     if json.loads(l2).get('method') == 'session/cancel': open(ops, 'a').write(json.dumps({'method': 'session/cancel', 'sessionId': json.loads(l2)['params']['sessionId']}) + '\n'); break
                 w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'cancelled'}}); continue
-            if mode == 'gpu':
+            if mode in ('gpu', 'gpustuck'):   # gpustuck：同意显卡重接后再没有结束信号
                 note({'sessionUpdate': 'status_update', 'statusEnum': 'blocked'})   # 同意显卡前就有一条 blocked（会话刚开时在等人）
                 note({'sessionUpdate': 'permission_request', 'permissionType': 'session_devices', '_meta': {'cognition.ai/url': 'https://app.devin.ai/sessions/abc123', 'cognition.ai/session.pendingRequest': 'r1'}})
                 w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'refusal'}}); continue
@@ -272,6 +274,21 @@ class DevinCloudTest(CloudBase):
         self.assertIn('只在本机', plan(base_branch='only-local'), '开工基准没推上去：云端看不到，不上云')
         self.assertEqual(plan(), '', '什么都满足就上云（原因空）')
 
+    def test_private_path_repo_never_goes_to_cloud_even_when_listed(self):
+        """9.4 第 2 条：仓库路径在 private.paths 里（或是它的子目录、被私密正则匹配）的任务不上云，仓库列在名单里、云端开着也一样；原因记在任务里。"""
+        priv0 = self.t.CFG.get('private')
+        self.addCleanup(self.t.CFG.__setitem__, 'private', priv0)
+        t0 = self.go(thing='先上云')
+        self.assertEqual(t0['dcloud']['slug'], 'acme/widgets', '没列私密路径时照常上云（对照）')
+        for name, paths in (('仓库本身', [str(self.e.repo)]), ('上级目录', [str(self.e.repo.parent)]), ('正则', [r'/proj\b'])):
+            with self.subTest(name):
+                self.t.CFG['private'] = {'paths': paths}
+                t = self.go(thing='私密仓库' + name)
+                self.assertEqual((t['status'], t['agent'], t['dcloud']), ('done', 'devin', None), self.t.events(t['id']))
+                self.assertIn('私密路径', t.get('dcloud_why') or ''); self.assertNotIn('--cloud', self.calls()[-1]['argv']); self.assertFalse(self.calls()[-1]['cloud'])
+        self.t.CFG['private'] = {'paths': [str(self.e.repo.parent / 'elsewhere')]}
+        self.assertEqual(self.t.dcloud_plan(dict(self.e.task(agent='devin', agent_first='devin', role='开发', model='swe-2-1-max', thing='判')))[1], '', '别处的私密路径不碍事')
+
     def test_member_switch_and_allowlist_only_narrows(self):
         """成员的 cloud.on 决定开不开；能上云的仓库以配置里主人列的为准，成员写的只能收窄；成员自己不能改。"""
         tk = self.t; me = tk._me()
@@ -348,6 +365,18 @@ class DevinCloudTest(CloudBase):
         self.assertEqual(self.calls()[1]['sid'], 'devin-c1')
         self.assertEqual(len(self.prompts()), 1, '重接不再发提示')
         self.assertTrue((Path(t['worktree']) / 'ok.txt').exists())
+
+    def test_reattach_timeout_sends_session_cancel_before_giving_up(self):
+        """9.4 第 7 条：显卡同意后重接，等到超时还没看到结束的信号（blocked）：云端会话照样在跑、照样计额度，退出前先给 Devin 发 session/cancel，再报错。
+        等待时间由环境变量 YB_DEVIN_REATTACH_S 调短（默认 30 分钟）。"""
+        os.environ['YB_DEVIN_REATTACH_S'] = '2'; self.addCleanup(os.environ.pop, 'YB_DEVIN_REATTACH_S', None)
+        self.cconf['gpu'] = True
+        t = self.go('gpustuck', thing='显卡等不到')
+        self.assertEqual([c['method'] for c in self.calls()], ['session/new', 'session/load'], '重接了一次')
+        cancels = [o for o in self.ops() if o['method'] == 'session/cancel']
+        self.assertEqual(cancels, [{'method': 'session/cancel', 'sessionId': 'devin-c1'}], '只发一次 session/cancel，会话号对')
+        self.assertTrue(any('没等到结束的信号' in str(e) for e in self.t.events(t['id'])) or '没等到结束的信号' in (t.get('agent_why') or ''), (t.get('agent_why'), self.t.events(t['id'])))
+        self.assertNotEqual(t.get('agent_out'), 'pass')
 
     def test_gpu_prompt_only_when_configured_and_refusal_without_gpu_is_trouble(self):
         """没开 gpu 不让它申请；不是显卡同意造成的 refusal 照旧算没正常结束。"""
