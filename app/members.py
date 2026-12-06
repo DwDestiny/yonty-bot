@@ -1271,8 +1271,10 @@ def docs(tk, what=""):
     if what in ops.OPS:
         who = {"task": "任务（含定时运行）", "chat": "聊天、投递、任务回报这几种会话的主代理"}
         return ops.help_text(what) + "\n谁能调：" + "、".join(who.get(w, w) for w in ops.OPS[what]["who"])
-    p = os.path.join(docs_dir(tk), what + ".md")
-    if os.path.isfile(p):
+    d = docs_dir(tk)
+    names = {f[:-3] for f in os.listdir(d) if f.endswith(".md")} if os.path.isdir(d) else set()   # 只认 docs-agent 里现有的篇名：what 不当路径用（绝对路径、../ 都读不到别处的 .md）
+    p = os.path.join(d, what + ".md")
+    if what in names and os.path.isfile(p):
         with open(p, encoding="utf-8") as f: return f.read().strip()
     return f"没有“{what}”。主题有：{'、'.join(topics(tk))}；命令有：{'、'.join(ops.OPS)}"
 

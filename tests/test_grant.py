@@ -179,6 +179,17 @@ class Grant(OC.Harness):
         self.assertEqual(g(f'python3 {tp} dispatch --title x --files {sec}'), 2, '会带路径范围的命令不在放行表里')
         self.assertEqual(g(f'python3 {tp} member --do add --read {sec}'), 2)
 
+    def test_docs_topic_is_a_name_not_a_path(self):
+        """docs 在护栏的放行表里，所以它的参数不能被当成路径：绝对路径、../ 都读不到 docs-agent 之外的 .md。"""
+        note = self.e.work / 'secret' / 'people.md'
+        note.parent.mkdir(parents=True, exist_ok=True); note.write_text('SECRET-PEOPLE-NOTE', encoding='utf-8')
+        tk = self.b.tasks; M = tk.members
+        rel = os.path.relpath(str(note)[:-3], M.docs_dir(tk))
+        for what in (str(note)[:-3], rel, '../' + os.path.basename(M.docs_dir(tk)) + '/总览/../../x'):
+            self.assertNotIn('SECRET-PEOPLE-NOTE', M.docs(tk, what), what)
+            self.assertIn('没有', M.docs(tk, what), what)
+        self.assertNotIn('没有“总览”', M.docs(tk, '总览'))
+
     def test_subagent_cannot_ask(self):
         """不是主会话自己跑的（没有名额）：不收。"""
         self.turns([('好', [])])
