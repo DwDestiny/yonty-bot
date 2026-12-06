@@ -31,6 +31,8 @@ NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
 FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
 CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
+MENU_READY = {"at": 0}   # 5.0：菜单事件（application.bot.menu_v6）的接收进程；独立于 CARD_READY，一个退出不清另一个
+MENU_SEEN = []           # 5.0：处理过的菜单事件号（去重，留最近 200 个）
 WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **CHANNELS.get("wecom", {}))
 OWNER_OPEN_ID = CFG.get("owner_open_id", "")
 OWNER_NAME = CFG.get("owner_name", "主人")
@@ -416,6 +418,7 @@ def main():
         threading.Thread(target=ambient_loop, daemon=True).start()
     if FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
         threading.Thread(target=card_loop, args=(stopping,), daemon=True).start()
+        threading.Thread(target=menu_loop, args=(stopping,), daemon=True).start()   # 5.0：菜单点击；没在开发者后台订阅就一直收不到，文字命令照用
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()
@@ -462,6 +465,7 @@ _bind(_part("bridge_routing"))
 _bind(_part("bridge_relay"))
 _bind(_part("bridge_ambient"))
 _bind(_part("bridge_perms"))
+_bind(_part("bridge_menu"))
 
 
 if __name__ == "__main__":

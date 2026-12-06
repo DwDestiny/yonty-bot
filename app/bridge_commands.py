@@ -9,7 +9,7 @@ import contextlib, json, os, re, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -111,10 +111,9 @@ def tasks_text(mine):
     return "\n".join(out)
 
 
-def status_text(ev):
-    """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
-    act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
-    run = [t for t in act if t["status"] == "running"]
+def need_list(act=None):
+    """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""
+    act = act if act is not None else ([t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else [])
     need = [f"{tasks.ref(t)} {'等你批' if t['status'] == 'pending' else '等回复'}：{br.short(t['title'])}" for t in act if t["status"] in ("waiting", "pending") and not t.get("held")]
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     miss = br.deps_missing()
@@ -123,7 +122,18 @@ def status_text(ev):
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
                   and (not r["from"].get("task") or r["from"]["task"] in live_ids)][:5] if br.TASKS_ON else []   # #65：结束了的、停工项目的任务的提问不算要你处理
     except Exception: br.log.exception("open requests not listed")
-    out = [f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need]
+    return need
+
+
+def need_text(need):
+    return "\n".join([f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need])
+
+
+def status_text(ev):
+    """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
+    act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
+    run = [t for t in act if t["status"] == "running"]
+    out = [br.need_text(br.need_list(act))]
     out.append("在跑的任务：" + (f"{len(run)} 个" if run else "没有")); out += ["· " + br.task_line(t) for t in run]
     held = sorted(team.load().get("held") or {})
     if held: out.append("停工中：" + "、".join(held) + f"，{br.BT}/resume{br.BT} 复工")
@@ -133,6 +143,52 @@ def status_text(ev):
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     return "\n".join(out)
+
+
+def member_facts(tk, m, running):
+    """成员名单上一个人的几项：名字、头衔、介绍、管什么、现在在干什么、目标有没有补。running：{成员名: 在跑的任务}。文字版和卡片共用。"""
+    M = tasks.members
+    ls = M.owned_lines(tk, m)
+    scope = (f"项目 {m.get('project')}" + ("，主负责人" if M.is_lead(tk, m) else "")) + (f"，线：{'、'.join(ls[:4])}" if ls else "")
+    t = running.get(m["name"])
+    return {"name": m["name"], "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or "（没写介绍）",
+            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else "闲着", "goal_todo": M.todo_goal(m), "project": m.get("project") or ""}
+
+
+def members_facts():
+    tk = tasks._me()
+    running = {}
+    for t in tasks.all_tasks():
+        if t["status"] == "running" and t.get("member"): running.setdefault(t["member"], t)
+    return [br.member_facts(tk, m, running) for m in sorted(tasks.members.live(tk), key=lambda m: (m.get("project") or "", m["name"]))]
+
+
+def members_text():
+    """/members：所有在岗成员，按项目分组：名字、头衔、介绍、管什么、现在在干什么。不开卡片和企微用。"""
+    fs = br.members_facts()
+    if not fs: return "还没有成员。"
+    out, proj = ["成员（/talk 名字 直接跟 TA 说话）："], None
+    for f in fs:
+        if f["project"] != proj: proj = f["project"]; out.append(f"项目 {proj or '（没挂项目）'}：")
+        out.append(f"· {f['name']}" + (f"「{f['title']}」" if f["title"] else "") + f"：{f['intro']}。{f['scope']}；现在：{f['now']}" + ("；目标待补" if f["goal_todo"] else ""))
+    return "\n".join(out)
+
+
+def projects_facts():
+    """每个项目：短名、主负责人、成员数、在跑几个、仓库。"""
+    tk, M = tasks._me(), tasks.members
+    run = {}
+    for t in tasks.all_tasks():
+        if t["status"] == "running" and t.get("project"): run[t["project"]] = run.get(t["project"], 0) + 1
+    return [{"name": p, "lead": (M.lead_of(tk, p) or {}).get("name") or "", "members": len(M.live(tk, p)), "running": run.get(p, 0),
+             "text": M.project_text(tk, p)} for p in M.all_projects(tk)]
+
+
+def projects_text():
+    """/projects：所有项目和各自的主负责人、在跑几个。"""
+    ps = br.projects_facts()
+    if not ps: return "还没有项目。"
+    return "\n".join(["项目："] + [f"· {p['text']}；在跑 {p['running']} 个" for p in ps])
 
 
 def ambiguous(s, cands):
@@ -212,7 +268,7 @@ def help_text(ev, owner):
     def group(name, *ls):
         ls = [f"· {br.BT}{a}{br.BT} {b}" for a, b, ok in ls if ok]
         if ls: h.extend([name] + ls)
-    group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
+    group("看进度", ("/todo", "要我处理的事", owner and p2p), ("/status", "要我处理的、在干的、额度", owner and p2p), ("/members", "成员名单，点按钮直接对话", owner and p2p), ("/projects", "项目和主负责人", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
           ("/schedules", "定时任务", br.TASKS_ON))
     group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
           ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
@@ -273,7 +329,7 @@ def service_command(ev):
     if r is not None: return r
     if text == "/help":
         if private and br.cards_on():
-            try: br.card_send(br.help_card(owner), chat_id=ev.get("chat_id"))
+            try: br.card_send(br.more_card(owner), chat_id=ev.get("chat_id"))
             except Exception: br.log.exception("help card failed")
         return br.help_text(ev, owner)
     if text == "/persona":
@@ -306,6 +362,16 @@ def service_command(ev):
         if not arg: return br.status_text(ev)
         try: return tasks.diag_text("" if arg == "log" else arg)
         except LookupError as e: return str(e)
+    if text in ("/members", "/projects", "/todo"):   # 5.0：成员名单、项目、等我处理的事。里面有内部信息，只给主人，只在私聊
+        if not owner: return f"{text} 只有{br.OWNER_NAME}能看。"
+        if not private: return f"{text} 会带出你私下的活，请在私聊里发。"
+        if text == "/todo": return br.need_text(br.need_list())
+        card = None
+        if ev.get("channel") == "feishu" and br.cards_on():   # 飞书有卡片就发卡片（成员卡片上有“对话”按钮），文字版给企微和卡片发不出去的时候
+            try: card = br.members_card() if text == "/members" else br.projects_card()
+            except Exception: br.log.exception("%s card failed", text)
+            if card and br.card_send(card, chat_id=ev.get("chat_id")): return "上面是名单。" + ("点“对话”直接跟 TA 说话，也可以 /talk 名字。" if text == "/members" else "")
+        return br.members_text() if text == "/members" else br.projects_text()
     if text == "/upgrade" or text.startswith("/upgrade "):
         if not owner: return f"/upgrade 只有{br.OWNER_NAME}能用。"
         if not private: return "升级请在私聊里发。"

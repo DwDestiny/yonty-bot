@@ -8,9 +8,16 @@ Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按
 import json, os, re, secrets, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
-           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "help_card", "perm_task_ask", "perm_sched_ask"]
+           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
 
-MENU = {"/status": "要我处理的", "/perms": "权限请求", "/tasks": "任务", "/schedules": "定时任务", "/usage": "额度", "/model": "模型", "/team": "团队", "/help": "全部命令"}
+# “更多”卡片的按钮：只放不带参数、可撤回的命令（5.0 规格 7 节 S5）；带参数的和不可逆的（/upgrade /stop /task clean 等）不做按钮。
+# 白名单写死在代码里，card_handle 只认这里有的命令，不信按钮值。按钮名最长 6 个汉字（BTN_MAX，测试卡住）。
+MENU_GROUPS = (("看事情", {"/todo": "待办", "/tasks": "任务", "/schedules": "定时任务", "/status": "状态"}),
+               ("看人和项目", {"/members": "成员", "/projects": "项目", "/team": "团队"}),
+               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/help": "全部命令"}))
+MENU = {k: v for _, g in MENU_GROUPS for k, v in g.items()}
+MENU_OTHERS = ("/tasks", "/help")   # 不是主人看到的
+BTN_MAX, BTN_PER_ROW, FLEX = 6, 3, "flow"   # 按钮名字数上限；一排最多几个；窄屏的排法（飞书卡片 2.0 column_set 的 flex_mode，见 docs/feishu-menu.md）
 
 
 def P(): return br.tasks._mod("perms")
@@ -75,9 +82,19 @@ def cards_on():
     return bool(br.FEISHU_ON and br.CHANNELS.get("feishu", {}).get("cards", True) and br.CARD_READY["at"])
 
 
-def _btn(text, value, kind="default"):
+def card_btn(text, value, kind="default"):
+    """一个回调按钮。名字最长 6 个汉字（BTN_MAX）：窄屏上再长也会被截。"""
     return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,
             "behaviors": [{"type": "callback", "value": value}]}
+
+
+def btn_rows(btns, per=None):
+    """把按钮排成行：返回 column_set 的列表，放进卡片 body.elements。所有带按钮的卡片都走它，不各自拼 column_set。
+    flex_mode 取 FLEX（flow）：窄屏（手机）一行放不下时整列换到下一行，按钮名不被压成省略号；默认的 none 是按比例压窄，字就被截了。
+    每列 width 写 auto（飞书文档：width 只在 flex_mode 为 none 时生效，别的模式下被忽略，写着无害）。一排最多 BTN_PER_ROW 个。"""
+    per = per or BTN_PER_ROW
+    return [{"tag": "column_set", "flex_mode": FLEX, "horizontal_spacing": "small",
+             "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in btns[i:i + per]]} for i in range(0, len(btns), per)]
 
 
 def perm_card(x, state=""):
@@ -87,8 +104,8 @@ def perm_card(x, state=""):
     if state: body.append({"tag": "markdown", "content": f"**{state}**"})
     if not state or x["status"] == "expired":
         v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
-        btns = [_btn("允许一次", v("once"), "primary")] + ([_btn("总是允许", v("always"))] if x["can_always"] else []) + [_btn("拒绝", v("deny"), "danger")]
-        body.append({"tag": "column_set", "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in btns]})
+        btns = [br.card_btn("允许一次", v("once"), "primary")] + ([br.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [br.card_btn("拒绝", v("deny"), "danger")]
+        body.extend(br.btn_rows(btns))
         tip = f"总是允许：{P().subject_label(x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
         tip += f"按钮没反应就回 /allow {x['id']}" + (f"、/always {x['id']}" if x["can_always"] else "") + f" 或 /deny {x['id']}。"   # 卡片回调没到时文字照样能定
         body.append({"tag": "markdown", "content": tip, "text_size": "notation"})
@@ -245,13 +262,22 @@ def perm_command(ev, text, owner):
 
 
 # ---------- 卡片回调 ----------
-def help_card(owner):
-    btns = [_btn(v, {"cmd": k}) for k, v in MENU.items() if owner or k in ("/tasks", "/help")]
-    rows = [btns[i:i + 4] for i in range(0, len(btns), 4)]
+def more_card(owner):
+    """“更多”卡片（菜单的 more 键和 /help 都发它）：现有的无参命令做成按钮，分组排；非主人只有 /tasks 和 /help。"""
+    els = []
+    for name, g in MENU_GROUPS:
+        btns = [br.card_btn(v, {"cmd": k}) for k, v in g.items() if owner or k in MENU_OTHERS]
+        if btns: els += [{"tag": "markdown", "content": f"**{name}**"}] + br.btn_rows(btns)
     return {"schema": "2.0", "config": {"update_multi": True},
             "header": {"title": {"tag": "plain_text", "content": "常用命令"}, "template": "blue"},
-            "body": {"elements": [{"tag": "column_set", "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in r]} for r in rows]
-                     + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
+            "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
+
+
+def _p2p(chat):
+    """这个聊天是不是私聊（按钮在群里被点，不能当成主人私聊里的操作）。"""
+    try: info = json.loads(br.lark(["im", "chats", "get", "--as", "bot", "--params", json.dumps({"chat_id": chat})]).stdout or "{}").get("data") or {}
+    except Exception: info = {}
+    return info.get("chat_mode") == "p2p"
 
 
 def card_handle(ev):
@@ -268,29 +294,42 @@ def card_handle(ev):
         msg = br.perm_decide(x["id"], v["c"], br.OWNER_NAME)
         br.owner_post("feishu", msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])   # 每次点击一个编号：没办成的再点要再说一次
         return
+    if v.get("talk") or v.get("back"):   # 5.0：成员卡片的“对话”、确认卡片的“回到主控”：只认主人在私聊里点的；按钮值只带成员名，权限不看按钮值
+        if who != br.OWNER_OPEN_ID or not chat or not _p2p(chat): br.log.warning("talk click ignored by %s", who[-6:]); return
+        return br.talk_click(v, chat, ev)
     cmd = v.get("cmd")
     if cmd in MENU and chat:   # 固定的几条命令；身份、聊天类型取事件里的，不信按钮值
-        try: info = json.loads(br.lark(["im", "chats", "get", "--as", "bot", "--params", json.dumps({"chat_id": chat})]).stdout or "{}").get("data") or {}
-        except Exception: info = {}
-        if info.get("chat_mode") != "p2p": return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
+        if not _p2p(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
         br.dispatch({"channel": "feishu", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
+                     "reply_chat": chat,   # 合成的消息 ID 不是真的，回话按聊天 ID 发（reply 认这个字段）
                      "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
+
+
+def event_loop(stopping, key, handler, ready, tag):
+    """收飞书的一类事件（lark-cli 一个事件键一个 event consume 进程）。ready 是这个进程自己的就绪标记 {"at": 时间}：起来了才写，退出清零；
+    两类事件各一份，一个退出不影响另一个。退出就隔一会儿重连。handler(事件 dict) 出错只记日志。"""
+    while not stopping.is_set():
+        p = subprocess.Popen(["lark-cli", "event", "consume", key, "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        def err(p=p):
+            for l in p.stderr:
+                br.log.info("[lark-%s] %s", tag, l.rstrip())
+                if "ready" in l.lower(): ready["at"] = time.time()
+        br.threading.Thread(target=err, daemon=True).start()
+        for line in p.stdout:
+            ready["at"] = ready["at"] or time.time()
+            try: handler(json.loads(line))
+            except Exception: br.log.exception("bad %s event: %s", tag, line[:300])
+        ready["at"] = 0
+        br.log.warning("%s consumer exited rc=%s", tag, p.wait())
+        stopping.wait(30)
 
 
 def card_loop(stopping):
     """收卡片按钮回调。起来了才发卡片；退出就隔一会儿重连，期间请求发文字。"""
-    while not stopping.is_set():
-        p = subprocess.Popen(["lark-cli", "event", "consume", "card.action.trigger", "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True)
-        def err(p=p):
-            for l in p.stderr:
-                br.log.info("[lark-card] %s", l.rstrip())
-                if "ready" in l.lower(): br.CARD_READY["at"] = time.time()
-        br.threading.Thread(target=err, daemon=True).start()
-        for line in p.stdout:
-            br.CARD_READY["at"] = br.CARD_READY["at"] or time.time()
-            try: br.card_handle(json.loads(line))
-            except Exception: br.log.exception("bad card event: %s", line[:300])
-        br.CARD_READY["at"] = 0
-        br.log.warning("card consumer exited rc=%s", p.wait())
-        stopping.wait(30)
+    br.event_loop(stopping, "card.action.trigger", br.card_handle, br.CARD_READY, "card")
+
+
+def menu_loop(stopping):
+    """收机器人自定义菜单的点击（application.bot.menu_v6）。有自己的就绪标记：没起来只影响菜单，不影响卡片按钮和斜杠命令。"""
+    br.event_loop(stopping, "application.bot.menu_v6", br.menu_handle, br.MENU_READY, "menu")
