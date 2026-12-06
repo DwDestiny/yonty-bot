@@ -6,7 +6,73 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, os, re, shutil, subprocess, sys, time
+import json, math, os, re, shlex, shutil, subprocess, sys, time
+
+HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
+
+
+def _finite_json(obj):
+    """递归拒掉 NaN、Infinity，以及 1e999 这种解析后变成 inf 的数。"""
+    if isinstance(obj, float) and not math.isfinite(obj): raise ValueError("non-finite number")
+    if isinstance(obj, dict):
+        for v in obj.values(): _finite_json(v)
+    elif isinstance(obj, list):
+        for v in obj: _finite_json(v)
+
+
+def _no_dupes(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out: raise ValueError("duplicate key")
+        out[k] = v
+    return out
+
+
+def _bad_constant(x):
+    raise ValueError("non-finite constant " + x)
+
+
+def _loads_strict(text):
+    """钩子里的 JSON 一律按严格 JSON 读：重复键、NaN/Infinity、非有限数都非法。"""
+    obj = json.loads(text, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
+    _finite_json(obj)
+    return obj
+
+
+def _canonical(obj):
+    _finite_json(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _emit_hook_result(payload):
+    """入口给监管的一行内部协议。写不出规范 JSON 时，也只能写成规范的 deny。"""
+    try: line = _canonical(payload)
+    except (TypeError, ValueError, RecursionError):
+        line = _canonical({"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"})
+    print(HOOK_RESULT_MARK + " " + line)
+    sys.stdout.flush()
+
+
+def _devin_internal_payload(rc, out):
+    """devin_hook 的外部形状翻成内部协议：无改写放行是显式 allow，不再是空输出。"""
+    if rc == 0 and not out: return {"decision": "allow"}
+    if rc == 0:
+        try:
+            obj = _loads_strict(out)
+            hook = obj.get("hookSpecificOutput") or {}
+            if hook.get("hookEventName") != "PreToolUse": raise ValueError("bad hook output")
+            upd = hook.get("updatedInput")
+            if upd is not None and not isinstance(upd, dict): raise ValueError("bad updatedInput")
+            payload = {"decision": "allow"}
+            if upd is not None: payload["updatedInput"] = upd
+            return payload
+        except (ValueError, TypeError, RecursionError):
+            return {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
+    try:
+        obj = _loads_strict(out) if out else {}
+        reason = obj.get("reason") if isinstance(obj.get("reason"), str) else ""
+    except (ValueError, TypeError, RecursionError): reason = ""
+    return {"decision": "deny", "reason": reason or "护栏没跑成，按拦下处理。"}
 
 
 class Claude:
@@ -171,45 +237,132 @@ AGY_TOOLS = {"run_command": "Bash", "command_status": "command_status", "read_fi
 AGY_KEYS = {"Bash": {"CommandLine": "command"}, "Write": {"Content": "content"}, "Edit": {"Target": "old_string", "Replacement": "new_string"}}
 AGY_PATH = ("Path", "AbsolutePath", "TargetFile", "FilePath", "File")
 AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录往上到仓库根找这些目录里的配置：另一份同名钩子写 enabled false 就能关掉我们的（实测）
+HOOK_LOG_TARGET_MAX = 500
+
+
+def _same_json_value(a, b):
+    """两个 JSON 值是不是同一个：类型不同就算不同，对象不看键的顺序。"""
+    if type(a) is not type(b): return False
+    if isinstance(a, dict): return a.keys() == b.keys() and all(_same_json_value(a[k], b[k]) for k in a)
+    if isinstance(a, list): return len(a) == len(b) and all(_same_json_value(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _merge_aliases(args, keymap):
+    """按 keymap 归一参数名。同一个含义出现两种写法时，值相同才收；值不同返回冲突键，不能让护栏看一个、执行另一个。"""
+    out, conflict = {}, []
+    for k, v in args.items():
+        dst = keymap.get(k, k)
+        if dst in out:
+            if _same_json_value(out[dst], v): continue
+            conflict.append(dst)
+        else:
+            out[dst] = v
+    return out, sorted(set(conflict))
+
+
+def _agy_keymap(tool):
+    keys = dict(AGY_KEYS.get(tool) or {})
+    if tool in ("Read", "Write", "Edit"):
+        for k in AGY_PATH: keys[k] = "file_path"
+    return keys
+
+
+def _agy_backmap(tool, args):
+    """Claude 参数名换回 agy 参数名。路径按本次事件里实际用的写法换；别名碰撞已经在归一时拦掉。"""
+    back = {v: k for k, v in (AGY_KEYS.get(tool) or {}).items()}
+    if tool in ("Read", "Write", "Edit"):
+        back["file_path"] = "file_path" if "file_path" in args else next((k for k in AGY_PATH if k in args), "Path")
+    return back
+
+
+def _hook_target_text(tool, args):
+    """日志里记下的被判对象：Bash 是命令，文件工具是路径，别的工具是要紧参数的一行 JSON。截断；控制字符由 JSON 转义。"""
+    if tool == "Bash": v = args.get("command")
+    elif tool in ("Read", "Write", "Edit"): v = args.get("file_path")
+    else: v = args
+    if not isinstance(v, str):
+        try: v = _canonical(v)
+        except (TypeError, ValueError, RecursionError): v = str(v)
+    return v[:HOOK_LOG_TARGET_MAX] + ("…" if len(v) > HOOK_LOG_TARGET_MAX else "")
+
+
+def _write_agy_hook_log(path, step, model, tool, decision, target):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录。"""
+    row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1]}
+    with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
+
+
+def _agy_hook_row(line):
+    """一行结构化 agy 钩子账；不是 JSON、不是这套字段都不算。"""
+    try: row = json.loads(line)
+    except ValueError: return None
+    if not isinstance(row, dict) or row.get("tag") != "AGY": return None
+    if row.get("decision") not in ("allow", "deny"): return None
+    if not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")): return None
+    return row
 
 
 def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
-    结果翻回 agy 的 decision。出任何错都拦（agy 钩子崩了、超时、输出不是 JSON、没写 decision 都按拦下，实测）。"""
+    结果翻回 agy 的 decision。出任何错都明确回“拒绝”；这条链只注册 PreToolUse，别的事件也拒绝，不再用 {} 透传。
+    agy 1.5.25 起钩子自己出错（程序起不来、超时、输出不是 JSON、认不出 decision）按放行处理（2026-12-06 实测），所以 hooks.json 里的命令外面再包一层
+    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、没有固定成功标记、输出不是规范 JSON，兜底都替它回“拒绝”。"""
     env = os.environ if env is None else env
     no = lambda why: {"decision": "deny", "reason": why}
     try:
-        d = json.loads(stdin)
-        if d.get("hookEventName") != "PreToolUse": return {}
+        d = _loads_strict(stdin)
+        if not isinstance(d, dict): raise ValueError("hook event is not an object")
+        if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
         name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
-        with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"AGY {d.get('stepIdx')} {d.get('modelName')}\n")   # 服务按步号核对每一步都经过了这里
-        if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""): return no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}")
-        tool = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
-        if not tool: return no(f"{name} 不在放行的工具里")
-        if tool in (env.get("YB_AGY_DENY") or "").split(","): return no(f"这个角色不能用 {tool}")
-        keys = dict(AGY_KEYS.get(tool) or {})
-        if tool in ("Read", "Write", "Edit"):
-            pk = next((k for k in AGY_PATH if args.get(k)), "")
-            if not pk: return no("认不出要读写的路径，按拦下处理")
-            keys[pk] = "file_path"
-            fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(args[pk]))))
-            if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return no("agy 的配置目录不能改")
-            g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-            if fp == g or fp.startswith(g + os.sep): return no("agy 自己的目录（含登录凭据）不能碰")
-        if tool == "Bash" and "antigravity-oauth-token" in str(args.get("CommandLine")): return no("不能碰 agy 的登录凭据")
-        data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {keys.get(k, k): v for k, v in args.items()},
-                "cwd": cwd, "session_id": d.get("conversationId") or ""}
-        hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks", "agent_hook.py")
-        r = subprocess.run([sys.executable, hook], input=json.dumps(data), capture_output=True, text=True, timeout=55, cwd=cwd or None, env=dict(env))
-        if r.returncode: return no(r.stderr.strip() or f"护栏拦下（{r.returncode}）")
-        o = (json.loads(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
-        if not o.get("updatedInput"): return {"decision": "allow"}
-        back = {v: k for k, v in keys.items()}
-        if any(k not in back and k not in args for k in o["updatedInput"]): return no("护栏改了参数，换不回 agy 的写法")
-        return {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in o["updatedInput"].items()}}
+        tool, target = name or "?", ""
+        dec = no("没跑完")
+        try:
+            if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
+                dec = no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}"); return dec
+            mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
+            if not mapped: dec = no(f"{name} 不在放行的工具里"); return dec
+            tool = mapped
+            cl, conflict = _merge_aliases(args, _agy_keymap(tool))
+            if conflict: dec = no("参数有两种写法且内容不一致：" + "、".join(conflict)); return dec
+            target = _hook_target_text(tool, cl)
+            if tool in (env.get("YB_AGY_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            if tool in ("Read", "Write", "Edit"):
+                if not cl.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
+                fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
+                if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): dec = no("agy 的配置目录不能改"); return dec
+                g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
+                if fp == g or fp.startswith(g + os.sep): dec = no("agy 自己的目录（含登录凭据）不能碰"); return dec
+            if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): dec = no("不能碰 agy 的登录凭据"); return dec
+            ok, why, upd = _guard(tool, cl, cwd, d.get("conversationId") or "", env)
+            if not ok: dec = no(why); return dec
+            if not upd: dec = {"decision": "allow"}; return dec
+            back = _agy_backmap(tool, args)
+            if any(k not in back and k not in args for k in upd): dec = no("护栏改了参数，换不回 agy 的写法"); return dec
+            dec = {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in upd.items()}}
+            _finite_json(dec["overwrite"])
+            target = _hook_target_text(tool, dict(cl, **upd))
+            return dec
+        finally:
+            decision = "allow" if dec.get("decision") == "allow" else "deny"
+            _write_agy_hook_log(env["YB_HOOK_LOG"], d.get("stepIdx"), d.get("modelName"), tool, decision, target)   # 服务按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+
+HOOK_LIMIT_S = 45   # hooks.json 给外层 60 秒；兜底内部 45 秒回话，留下杀进程组的时间
+
+
+def agy_hook_cmd():
+    """写进 hooks.json 的命令：外壳（/bin/sh）起监管进程，入口出什么岔子都回“拒绝”。
+    2026-12-06 用真 agy 1.5.25 实测：command 经 shell 解析，shlex.quote 后路径带空格、中文也能执行；45 秒写在命令参数里，不取环境变量。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "agy_hook.sh"), sys.executable, os.path.abspath(__file__), str(HOOK_LIMIT_S)))
+
+
+def agy_hook_spec():
+    """hooks.json 里 PreToolUse 的一组钩子；更新自检也用它，保证探针走的是生产那条链路。"""
+    return {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
 
 
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
@@ -236,7 +389,9 @@ class Agy:
     agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只用官方的工作区钩子 .agents/hooks.json，不动主人全局的 ~/.gemini。输出只读 stream-json 事件做展示和判定。
     2026-12-03 本机实测：
     - 工作区钩子：任务工作树里的 .agents/hooks.json（加进 .git/info/exclude 也照样加载，工作区不在受信列表里也加载）PreToolUse 返回
-      {"decision": "deny"} 能硬拦；钩子崩了、超时、输出不是 JSON、没写 decision 都按拦下。钩子继承 agy 的环境变量。
+      {"decision": "deny"} 能硬拦。钩子继承 agy 的环境变量。
+      agy 1.5.25 起（2026-12-06 实测）钩子程序起不来、超时、输出不是 JSON、认不出 decision 都按放行处理（以前按拦下）：
+      所以 hooks.json 里写的是外壳 hooks/agy_hook.sh 和监管进程 hooks/hook_supervisor.py，入口出什么岔子都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
       钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
@@ -301,7 +456,7 @@ class Agy:
         n = len(body.encode("utf-8"))
         if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
         a = os.path.join(ws, ".agents")
-        hook = {"matcher": "*", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} agy-hook", "timeout": 60}]}
+        hook = agy_hook_spec()
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
@@ -442,8 +597,10 @@ class AgyStream:
                 tid = f"agy-{s.get('step_index')}"
                 if s.get("state") == "ACTIVE":   # 翻成 Claude 的工具名和参数名：服务按 Bash 的 command 认办事命令（tasks.py do 的名额）
                     name = AGY_TOOLS.get(s.get("tool_name") or "", s.get("tool_name"))
-                    keys = AGY_KEYS.get(name) or {}
-                    out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": {keys.get(k, k): v for k, v in (info.get("parameters") or {}).items()}}]))
+                    params = info.get("parameters") or {}
+                    cl, conflict = _merge_aliases(params, _agy_keymap(name)) if isinstance(params, dict) else ({}, [])
+                    for key in conflict: cl.pop(key, None)   # 事件流没有拒绝通道：两种写法打架时两边都不准下游看见
+                    out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": cl}]))
                 elif s.get("state") in ("DONE", "ERROR"):
                     out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 钩子记的模型得对（钩子拦下的那步也看）；真跑了的一步得经过我们的钩子
                     seen = self._hooked()
@@ -465,9 +622,9 @@ class AgyStream:
         return {"type": "assistant", "parent_tool_use_id": None, "message": m}
 
     def _hooked(self):
-        """钩子日志里记的 [(步号, 模型)]。"""
+        """钩子日志里记的 [(步号, 模型)]；只认一行一个 JSON 的结构化记录。"""
         try:
-            with open(self.hook_log, encoding="utf-8") as f: return [tuple(l.split()[1:3]) for l in f if l.startswith("AGY ") and len(l.split()) >= 3]
+            with open(self.hook_log, encoding="utf-8") as f: return [(r["step"], r["model"]) for r in (_agy_hook_row(l) for l in f) if r]
         except OSError: return []
 
 
@@ -478,10 +635,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def _guard(tool, args, cwd, sid, env):
     """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。"""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
-    r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=json.dumps(data), capture_output=True, text=True,
+    r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env))
     if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
-    o = (json.loads(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
+    o = (_loads_strict(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
     return True, "", o.get("updatedInput")
 
 
@@ -533,7 +690,7 @@ def pi_hook(stdin, env=None):
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
             dec = no("护栏改了参数，换不回 Pi 的写法"); return dec
         finally:
-            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'}\n")   # 服务按调用号核对每一步都经过了这里
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'} {name}\n")   # 服务按调用号核对每一步都经过了这里
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -853,11 +1010,17 @@ def devin_check(name, got):
     return ""
 
 
+def devin_hook_cmd():
+    """写进 Devin 配置的钩子命令：和 agy 同一个监管进程。路径按 shell 加引号，空格、中文路径不会拆错。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "devin_hook.sh"), sys.executable, os.path.abspath(__file__), str(HOOK_LIMIT_S)))
+
+
 def devin_config(tk, d, model, rules_file):
     """Devin 这一轮用的配置目录（XDG_CONFIG_HOME）：不导入别家工具的配置（主人的 ~/.claude、MCP、技能都不进来，2026-12-04 实测），
     不开子智能体、不自动更新；每个工具调用先过服务的钩子；守则写成全局规则 AGENTS.md。返回 config.json 的路径。"""
     c = os.path.join(d, "devin"); os.makedirs(c, mode=0o700, exist_ok=True)
-    hook = {"matcher": "", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} devin-hook", "timeout": 60}]}
+    hook = {"matcher": "", "hooks": [{"type": "command", "command": devin_hook_cmd(), "timeout": 60}]}
     cf = os.path.join(c, "config.json")
     tk.fsio.write(cf, json.dumps({"agent": {"model": model}, "read_config_from": dict({k: False for k in DEVIN_IMPORTS}, agents_standard=True),
                                   "subagents_enabled": False, "attribution": False, "auto_update": False, "notify": "never",
@@ -875,8 +1038,9 @@ def devin_hook(stdin, env=None):
     env = os.environ if env is None else env
     no = lambda why: (2, json.dumps({"decision": "block", "reason": why}, ensure_ascii=False))
     try:
-        d = json.loads(stdin)
-        if d.get("hook_event_name") != "PreToolUse": return 0, ""
+        d = _loads_strict(stdin)
+        if not isinstance(d, dict): raise ValueError("hook event is not an object")
+        if d.get("hook_event_name") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         name, args, cid = d.get("tool_name") or "", dict(d.get("tool_input") or {}), str(d.get("tool_use_id") or "?")
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
         dec = no("没跑完")
@@ -905,7 +1069,7 @@ def devin_hook(stdin, env=None):
             if not upd: dec = (0, ""); return dec
             dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
         finally:
-            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'}\n")
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'} {name}\n")
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -1349,14 +1513,14 @@ def summary(tk, t, box, env):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["agy-hook"]:
-    print(json.dumps(agy_hook(sys.stdin.read()), ensure_ascii=False))
+    _emit_hook_result(agy_hook(sys.stdin.read()))
 elif __name__ == "__main__" and sys.argv[1:] == ["pi-hook"]:
     print(json.dumps(pi_hook(sys.stdin.read()), ensure_ascii=False))
 elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:
     rc, o = 2, ""
     try: rc, o = devin_hook(sys.stdin.read())
     finally:
-        if o: print(o)
-        sys.stdout.flush(); os._exit(rc)
+        _emit_hook_result(_devin_internal_payload(rc, o))
+        os._exit(rc)
 elif __name__ == "__main__" and sys.argv[1:2] == ["devin-acp"]:
     devin_acp(sys.argv[2:], sys.stdin, sys.stdout)

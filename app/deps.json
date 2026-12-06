@@ -72,6 +72,14 @@
     "--effort",
     "--dangerously-skip-permissions",
     "--sandbox"
+   ],
+   "guard": [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    "--sandbox"
    ]
   }
  },

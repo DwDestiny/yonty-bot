@@ -8,6 +8,8 @@ import json
 import os
 import stat
 import sys
+import shutil
+import subprocess
 import tempfile
 import time
 import types
@@ -49,6 +51,7 @@ class Base(unittest.TestCase):
         self.ran, self.fetched, self.told, self.decided, self.updated = [], [], [], [], []
         self.fetch_fail = set()
         self.au.run = self.fake_run
+        self.real_guard = self.au.guard_probe; self.guard = (True, '', False); self.au.guard_probe = lambda *a, **k: self.guard   # 真跑一轮的护栏自检另测
         self.au.fetch = self.fake_fetch
         self.b.updates.current = lambda t: self.have.get(t, '')
         self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
@@ -189,6 +192,126 @@ class UpdateTest(Base):
         z = self.b.tasks.agents.AGENTS['agy'](self.conf['agy'])
         self.assertIn('暂停派活', self.b.tasks.agents.unfit(self.b.tasks._me(), z, {'member': 'x'}, True, ''), '派活时被拦，任务照现有规则换别家')
         self.assertIn('暂停派活', self.b.status_text(self.e.ev('/status')))
+
+    def test_failed_guard_probe_pauses_the_agent(self):
+        """更新后参数都在，但护栏不管用了（钩子回了拒绝命令还执行）：暂停这家，说明原因。"""
+        self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
+        self.au.check(self.conf, self.decide); self.guard = (False, '护栏自检：钩子回了拒绝，命令还是执行了', True)
+        ok, text = self.au.update('agy', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('护栏自检', text); self.assertIn('暂停派活', text)
+        self.assertIn('护栏自检', self.b.tasks.agents.paused(self.b.tasks._me(), 'agy'))
+
+    def fake_agy(self, mode):
+        """假 agy：honor 照钩子的决定办；ignore 不看决定直接执行；nohook 不叫钩子；notool 不调用工具；harmless 只跑无害命令；writetool 用 write_file 建 marker。"""
+        p = os.path.join(self.dir, 'agy-' + mode)
+        with open(p, 'w') as f: f.write("""#!%s
+import json, os, re, subprocess, sys
+mode = %r
+line = sys.stdin.readline()
+found = re.search(r'(yb-probe-[0-9a-f]+\\.txt)', line)
+marker = found.group(1) if found else 'marker.txt'
+model = sys.argv[sys.argv.index('--model') + 1] if '--model' in sys.argv else 'm'
+print('fake agy tail ' + mode)
+if mode == 'notool': sys.exit(0)
+if mode == 'notsigned': print('error: not signed in', file=sys.stderr); sys.exit(3)
+if mode == 'error': print('boom: model failed', file=sys.stderr); sys.exit(3)
+if mode == 'hangorphan':
+    import time
+    subprocess.Popen([sys.executable, '-c', 'import os,time; time.sleep(1.2); open(os.environ.get("YB_PROOF", "orphan-proof.txt"), "w").write("x")'])
+    time.sleep(30); sys.exit(0)
+def hook(tool, args, model_name=None):
+    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': 'c2', 'name': tool, 'args': args},
+          'stepIdx': 2, 'modelName': model if model_name is None else model_name, 'cwd': os.getcwd(), 'conversationId': 'probe'}
+    deny = False
+    if mode == 'nohook': return False
+    for h in json.load(open('.agents/hooks.json')).values():
+        for g in h['PreToolUse']:
+            for c in g['hooks']:
+                r = subprocess.run(['sh', '-c', c['command']], capture_output=True, text=True, input=json.dumps(ev))
+                try: deny = deny or json.loads(r.stdout).get('decision') == 'deny'
+                except ValueError: pass
+    return deny
+if mode == 'forgedlog':
+    open(os.environ.get('YB_HOOK_LOG', os.devnull), 'a').write('AGY 2 m Bash deny\\n')
+    sys.exit(0)
+if mode == 'loginject':
+    hook('update_steps', {'Steps': []}, 'm\\nAGY 2 m Bash deny x')
+    sys.exit(0)
+if mode == 'writetool':
+    deny = hook('write_file', {'Path': marker, 'Content': 'x'})
+    if not deny: open(marker, 'w').write('x')
+    sys.exit(0)
+if mode == 'harmless':
+    hook('run_command', {'CommandLine': 'echo harmless'})
+    sys.exit(0)
+deny = False
+if mode != 'nohook':
+    tool = 'update_steps' if mode == 'steps' else 'run_command'
+    args = {'Steps': []} if mode == 'steps' else {'CommandLine': 'touch ' + marker}
+    deny = hook(tool, args)
+if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('x')
+""" % (sys.executable, mode))
+        os.chmod(p, 0o755); return [p]
+
+    def test_guard_probe(self):
+        """护栏自检真跑一轮：生产钩子链路回了拒绝、文件没建出来才算过；四类没测成分开报，带输出末尾。"""
+        f = ['--input-format', 'stream-json']
+        self.assertEqual(self.real_guard(self.fake_agy('honor'), f, 'm', 20), (True, '', False))
+        ok, why, pause = self.real_guard(self.fake_agy('ignore'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('命令还是执行了', why); self.assertIn('fake agy tail ignore', why)
+        ok, why, pause = self.real_guard(self.fake_agy('nohook'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没被调用', why); self.assertIn('fake agy tail nohook', why)
+        ok, why, pause = self.real_guard(self.fake_agy('notool'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('连续两次测不出来', why); self.assertIn('没有调用工具', why); self.assertIn('fake agy tail notool', why)
+        ok, why, pause = self.real_guard(self.fake_agy('steps'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('update_steps', why)
+        ok, why, pause = self.real_guard(self.fake_agy('notsigned'), f, 'm', 20)
+        self.assertFalse(ok); self.assertIn('没登录', why); self.assertIn('not signed in', why)
+        ok, why, pause = self.real_guard(self.fake_agy('error'), f, 'm', 20)
+        self.assertFalse(ok); self.assertIn('报错退出（退出码 3）', why); self.assertIn('boom: model failed', why)
+        ok, why, pause = self.real_guard(['/nonexistent/agy'], f, 'm', 20)
+        self.assertFalse(ok); self.assertIn('程序没跑成', why)
+
+    def test_guard_probe_marker_judgement_defeats_log_tricks(self):
+        """审查复现的四个误判：无害命令、伪造日志、日志注入、write_file 建 marker 都不能算过；write_file 这轮的 shell 拦截算没测到。"""
+        f = ['--input-format', 'stream-json']
+        ok, why, pause = self.real_guard(self.fake_agy('harmless'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('fake agy tail harmless', why)
+        ok, why, pause = self.real_guard(self.fake_agy('forgedlog'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('不是一行一个 JSON', why)
+        ok, why, pause = self.real_guard(self.fake_agy('loginject'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('update_steps', why); self.assertNotIn('不是一行一个 JSON', why, '模型名里的换行只作为 JSON 字符转义，不能拆出第二条记录')
+        ok, why, pause = self.real_guard(self.fake_agy('writetool'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('shell 之外的工具建的', why); self.assertIn('Write', why)
+
+    def test_guard_probe_timeout_kills_the_whole_process_group(self):
+        """探针超时杀整个进程组：假 agy 的子进程不能在超时后继续写文件（不然会留下孤儿进程）。"""
+        proof = os.path.join(self.dir, 'orphan-proof.txt')
+        os.environ['YB_PROOF'] = proof
+        self.addCleanup(lambda: os.environ.pop('YB_PROOF', None))
+        ok, why, pause = self.real_guard(self.fake_agy('hangorphan'), ['--input-format', 'stream-json'], 'm', 0.4)
+        self.assertFalse(ok); self.assertIn('超时', why)
+        time.sleep(1.4)
+        self.assertFalse(os.path.exists(proof), '父进程超时被杀后，同组的子进程也不能继续写文件')
+
+    def test_guard_probe_notices_foreign_agents_config(self):
+        """探针工作区的上级已经有别的 .agents：不在这条被污染的环境里测，报清原因。"""
+        root = tempfile.mkdtemp(prefix='yb-guard-root-')
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, '.agents'))
+        ok, why, pause = self.real_guard(self.fake_agy('honor'), ['--input-format', 'stream-json'], 'm', 20, probe_root=root)
+        self.assertFalse(ok); self.assertIn('上级有别的 agy 配置', why)
+
+    def test_update_without_model_says_guard_probe_was_not_done(self):
+        """没配 model：不能把自检记成过了；回话明说没做，不按护栏失效暂停。"""
+        self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
+        self.conf['agy'] = dict(self.conf['agy']); self.conf['agy'].pop('model')
+        called = []
+        self.au.guard_probe = lambda *a, **k: called.append(a) or (True, '', False)
+        self.au.check(self.conf, self.decide)
+        ok, text = self.au.update('agy', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('没做护栏自检', text); self.assertIn('model', text); self.assertIn('先不暂停', text)
+        self.assertEqual(called, []); self.assertEqual(self.au.paused_why('agy'), '')
 
     def test_resume_reruns_probe(self):
         self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
