@@ -22,15 +22,14 @@ class Handed:
 
 
 class DoTest(Handed, TT.Base):
-    def turns(self, ctrl, pm=()):
-        """ctrl、pm：依次要回的 (回复, [交的块，照老写法写，翻成命令记录交进收件格])，用完回 [不回]。"""
-        c, p = list(ctrl), list(pm)
+    def turns(self, ctrl):
+        """ctrl：依次要回的 (回复, [交的块，照老写法写，翻成命令记录交进收件格])，用完回 [不回]。"""
+        c = list(ctrl)
         def respond(prompt, env, cmd):
-            q = p if env.get('FCB_LAYER') == 'pm' else c
-            text, blocks = q.pop(0) if q else ('[不回]', [])
+            text, blocks = c.pop(0) if c else ('[不回]', [])
             box = self.b.BOXES.get(env.get('FCB_BOX'))
             self.assertIsNotNone(box, '每一轮都有收件格')
-            for x in blocks: box['blocks'].extend(legacy_marks.translate(x, env.get('FCB_LAYER') == 'pm', self.b)[1])
+            for x in blocks: box['blocks'].extend(legacy_marks.translate(x, False, self.b)[1])
             return text
         self.e.respond = respond
 

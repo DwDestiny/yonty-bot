@@ -31,12 +31,11 @@ class Harness(TT.Base):
                            env=self.e.clean_env(), timeout=60)
         self.outs.append(r); return r
 
-    def turns(self, ctrl, pm=()):
+    def turns(self, ctrl):
         """每一轮：(回复, [(参数, 标准输入)…], 一次 Bash 里写几条)。命令在这一轮里真的跑。"""
-        c, p = list(ctrl), list(pm)
+        c = list(ctrl)
         def respond(prompt, env, cmd):
-            q = p if env.get('FCB_LAYER') == 'pm' else c
-            text, calls = (q.pop(0) if q else ('[不回]', []))[:2]
+            text, calls = (c.pop(0) if c else ('[不回]', []))[:2]
             tok = env.get('FCB_BOX')
             if calls:
                 self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
@@ -300,7 +299,7 @@ class Cmds(Harness):
         self.assertFalse(out['ok']); self.assertIn('标准输入', out['error'])
 
     def test_old_do_blocks_still_work(self):
-        self.e.respond = lambda prompt, env, cmd: '好\n[停] proj' if env.get('FCB_LAYER') != 'pm' else '[不回]'
+        self.e.respond = lambda prompt, env, cmd: '好\n[停] proj'
         self.say('停')
         self.assertTrue(self.b.team.held('proj'))
 

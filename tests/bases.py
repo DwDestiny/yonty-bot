@@ -20,9 +20,6 @@ import test_accept_flow as A  # noqa: E402
 
 BODY = 'BODY-要不要花钱买证书'
 ROOT = Path(__file__).resolve().parents[1]
-def pm_or_ctrl(pm_text, ctrl_text='[不回]'):
-    """假 Claude：项目经理这一层回 pm_text，主控回 ctrl_text。"""
-    return lambda prompt, env, cmd: pm_text if env.get('FCB_LAYER') == 'pm' else ctrl_text
 TEMPLATES = ROOT / 'app'
 def scaffold_code():
     """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""

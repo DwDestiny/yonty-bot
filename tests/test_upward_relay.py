@@ -83,6 +83,17 @@ class FallbackToController(Base):
         self.assertEqual(self.t.load(x['id'])['posted'], 1)
 
 
+    def test_task_without_member_goes_to_controller_not_to_a_guessed_lead(self):
+        """项目有主负责人，但这个任务没挂成员（老任务、定时留下的）：回报交主控，不猜给负责人（规格 12.3）。"""
+        x = self.e.task(thing='老任务', status='running'); self.assertFalse(self.t.load(x['id']).get('member'))
+        tx = self.t.load(x['id']); lead = self.t.members.lead_of(self.me, tx.get('project') or '', tx.get('repo') or '')
+        self.assertEqual((lead or {}).get('name'), LEAD, '前提：按项目或仓库能找到主负责人，才测得出“不猜”')
+        n = len(self.e.streams)
+        self.finish(x, 'done', '结论：老任务做完了 NOMEM-1')
+        self.assertEqual(self.lead_items(), [], '没往负责人的收件箱里塞')
+        self.assertGreater(len(self.e.streams), n, '主控被叫起来了'); self.assertEqual(self.t.load(x['id'])['posted'], 1)
+
+
 class LeadSteersSub(Base):
     def test_checkpoint_and_auto_follow_cap_still_guard_the_leads_instruct(self):
         """原 test_state_edges / test_relay_silent_cap 的闸门换到新入口：上级成员给停在检查点的下级说“继续”不放行（要写预算加到 X，且预算归主人）；自动追加到上限不再转。"""
@@ -117,6 +128,17 @@ class LeadReportsGoToOwner(Base):
         self.finish(x, 'done', '做完了', body='我自己说的 EXPLICIT-1')
         self.assertEqual(self.e.out().count('EXPLICIT-1'), 1, self.e.out())
         self.assertEqual(len([r for r in self.direct() if 'EXPLICIT-1' in r['text']]), 1)
+
+    def test_explicit_completion_via_send_now_is_sent_once(self):
+        """同上，但 send 走服务收到 tasks.py send 后办事的那一步 send_now（在 bridge 进程里，有签名）：收尾仍不补重复的。"""
+        x = self.work(LEAD)
+        out = self.b.send_now({'task': x['id'], 'type': 'task'}, {'op': 'send', 'to': '主人', 'kind': '完成', 'text': '命令入口说的 EXPLICIT-2'})
+        self.assertIn('ok', out, out)
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([r for r in self.direct() if 'EXPLICIT-2' in r['text']]), 1, self.direct())
+        self.finish(x, 'done', '做完了', body='命令入口说的 EXPLICIT-2')
+        self.assertEqual(self.e.out().count('EXPLICIT-2'), 1, self.e.out())
+        self.assertEqual(len([r for r in self.direct() if 'EXPLICIT-2' in r['text']]), 1)
 
     def test_lead_question_goes_straight_to_owner_and_needs_a_reply(self):
         """主负责人的提问直达主人，标成要回复（主人引用回复就送回它）；不经主控。"""

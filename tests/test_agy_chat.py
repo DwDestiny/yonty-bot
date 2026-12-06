@@ -28,7 +28,7 @@ if os.environ.get("FAKE_AGY_HOOK") != "skip":
     open(os.environ["YB_HOOK_LOG"], "a").write(f"AGY 2 {model}\n")   # 真 agy 是钩子写这一行
 msg = json.loads(line)["message"]["content"]
 cl = "ls"
-if "DO-HANDOFF" in msg and not os.environ.get("FCB_LAYER"):   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
+if "DO-HANDOFF" in msg:   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
     cl = "python3 " + os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py") + " handoff --project proj"
 step = lambda st: e(event="step_update", step_update={"step_index": 2, "state": st, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": cl}}})
 step("ACTIVE")
@@ -37,7 +37,7 @@ if cl != "ls":
     r = subprocess.run(cl.split(), input="主人要修登录页，边界：不碰后端", capture_output=True, text=True)
     open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"ran": cl, "out": r.stdout + r.stderr}) + "\n")
 step("DONE")
-text = ("AGY-PM " if os.environ.get("FCB_LAYER") == "pm" else "AGY-REPLY ") + ("SECOND" if "--conversation" in a else "FIRST")
+text = "AGY-REPLY " + ("SECOND" if "--conversation" in a else "FIRST")
 e(event="step_update", step_update={"step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": text, "usage": {}})
 e(event="result", result={"conversation_id": conv, "status": "SUCCESS", "response": text})
 '''

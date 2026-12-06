@@ -10,7 +10,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import V2Base, pm_or_ctrl  # noqa: E402
+from bases import V2Base  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 
 

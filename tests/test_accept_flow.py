@@ -11,7 +11,6 @@ Pos: 独立验收角色按任务书和 docs/plan-2.0.md 写的测试，负责人
    命令本身的输出就是“回执”（改投、排队、去重都要写在输出里）。
 2. 项目经理的会话键是 proj:<短名>:<受众>；bridge.dispatch(ev) 收到消息后，要么用这个键调 bridge.enqueue，
    要么在 handle 里用这个键调 stream_claude。测试把 enqueue 和 stream_claude 换成假的，从这两处看路由结果。
-   项目经理那一轮的环境变量里 FCB_LAYER=pm。
 3. [定时] 块从 bridge.deliver(ev, key, 回复文字, in_thread, sent) 这条已有的回复通道解析（和 [派活] 同一处）；
    建好后 state/schedules/<id>.json 和 state/schedules/<id>/scope.json 存在；/schedules 命令列出它们，编号 短名#S<N>。
    字段名：范围-读 范围-工具 范围-MCP 发给（方案 6.6 写明），时间表（方案 6.1 的字段名），其余同 [派活]。
@@ -210,7 +209,7 @@ class Inst:
         old_style=True 时照旧写在回复里（测老会话的退回）。"""
         box = self.b.BOXES.get(env.get('FCB_BOX'))
         if self.old_style or not box or not text: return text
-        head, recs = legacy_marks.translate(text, env.get('FCB_LAYER') == 'pm', self.b)
+        head, recs = legacy_marks.translate(text, False, self.b)
         if not recs: return text
         with self.b.BOX_LOCK: box['blocks'].extend(r for r in recs if r not in box['blocks'])
         return head
