@@ -6,7 +6,73 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, os, re, shlex, shutil, subprocess, sys, time
+import json, math, os, re, shlex, shutil, subprocess, sys, time
+
+HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
+
+
+def _finite_json(obj):
+    """递归拒掉 NaN、Infinity，以及 1e999 这种解析后变成 inf 的数。"""
+    if isinstance(obj, float) and not math.isfinite(obj): raise ValueError("non-finite number")
+    if isinstance(obj, dict):
+        for v in obj.values(): _finite_json(v)
+    elif isinstance(obj, list):
+        for v in obj: _finite_json(v)
+
+
+def _no_dupes(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out: raise ValueError("duplicate key")
+        out[k] = v
+    return out
+
+
+def _bad_constant(x):
+    raise ValueError("non-finite constant " + x)
+
+
+def _loads_strict(text):
+    """钩子里的 JSON 一律按严格 JSON 读：重复键、NaN/Infinity、非有限数都非法。"""
+    obj = json.loads(text, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
+    _finite_json(obj)
+    return obj
+
+
+def _canonical(obj):
+    _finite_json(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _emit_hook_result(payload):
+    """入口给监管的一行内部协议。写不出规范 JSON 时，也只能写成规范的 deny。"""
+    try: line = _canonical(payload)
+    except (TypeError, ValueError, RecursionError):
+        line = _canonical({"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"})
+    print(HOOK_RESULT_MARK + " " + line)
+    sys.stdout.flush()
+
+
+def _devin_internal_payload(rc, out):
+    """devin_hook 的外部形状翻成内部协议：无改写放行是显式 allow，不再是空输出。"""
+    if rc == 0 and not out: return {"decision": "allow"}
+    if rc == 0:
+        try:
+            obj = _loads_strict(out)
+            hook = obj.get("hookSpecificOutput") or {}
+            if hook.get("hookEventName") != "PreToolUse": raise ValueError("bad hook output")
+            upd = hook.get("updatedInput")
+            if upd is not None and not isinstance(upd, dict): raise ValueError("bad updatedInput")
+            payload = {"decision": "allow"}
+            if upd is not None: payload["updatedInput"] = upd
+            return payload
+        except (ValueError, TypeError, RecursionError):
+            return {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
+    try:
+        obj = _loads_strict(out) if out else {}
+        reason = obj.get("reason") if isinstance(obj.get("reason"), str) else ""
+    except (ValueError, TypeError, RecursionError): reason = ""
+    return {"decision": "deny", "reason": reason or "护栏没跑成，按拦下处理。"}
 
 
 class Claude:
@@ -175,44 +241,49 @@ AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录
 
 def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
-    结果翻回 agy 的 decision。出任何错都明确回“拒绝”。
+    结果翻回 agy 的 decision。出任何错都明确回“拒绝”；这条链只注册 PreToolUse，别的事件也拒绝，不再用 {} 透传。
     agy 1.5.25 起钩子自己出错（程序起不来、超时、输出不是 JSON、认不出 decision）按放行处理（2026-12-06 实测），所以 hooks.json 里的命令外面再包一层
-    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、输出不是规范 JSON，兜底都替它回“拒绝”。"""
+    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、没有固定成功标记、输出不是规范 JSON，兜底都替它回“拒绝”。"""
     env = os.environ if env is None else env
     no = lambda why: {"decision": "deny", "reason": why}
     try:
-        d = json.loads(stdin)
-        if d.get("hookEventName") != "PreToolUse": return {}
+        d = _loads_strict(stdin)
+        if not isinstance(d, dict): raise ValueError("hook event is not an object")
+        if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
         name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
-        with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"AGY {d.get('stepIdx')} {d.get('modelName')}\n")   # 服务按步号核对每一步都经过了这里
-        if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""): return no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}")
-        tool = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
-        if not tool: return no(f"{name} 不在放行的工具里")
-        if tool in (env.get("YB_AGY_DENY") or "").split(","): return no(f"这个角色不能用 {tool}")
-        keys = dict(AGY_KEYS.get(tool) or {})
-        if tool in ("Read", "Write", "Edit"):
-            pk = next((k for k in AGY_PATH if args.get(k)), "")
-            if not pk: return no("认不出要读写的路径，按拦下处理")
-            keys[pk] = "file_path"
-            fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(args[pk]))))
-            if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return no("agy 的配置目录不能改")
-            g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-            if fp == g or fp.startswith(g + os.sep): return no("agy 自己的目录（含登录凭据）不能碰")
-        if tool == "Bash" and "antigravity-oauth-token" in str(args.get("CommandLine")): return no("不能碰 agy 的登录凭据")
-        data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {keys.get(k, k): v for k, v in args.items()},
-                "cwd": cwd, "session_id": d.get("conversationId") or ""}
-        hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks", "agent_hook.py")
-        r = subprocess.run([sys.executable, hook], input=json.dumps(data), capture_output=True, text=True, timeout=55, cwd=cwd or None, env=dict(env))
-        if r.returncode: return no(r.stderr.strip() or f"护栏拦下（{r.returncode}）")
-        o = (json.loads(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
-        if not o.get("updatedInput"): return {"decision": "allow"}
-        back = {v: k for k, v in keys.items()}
-        if any(k not in back and k not in args for k in o["updatedInput"]): return no("护栏改了参数，换不回 agy 的写法")
-        return {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in o["updatedInput"].items()}}
+        tool = name or "?"
+        dec = no("没跑完")
+        try:
+            if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
+                dec = no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}"); return dec
+            mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
+            if not mapped: dec = no(f"{name} 不在放行的工具里"); return dec
+            tool = mapped
+            if tool in (env.get("YB_AGY_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            keys = dict(AGY_KEYS.get(tool) or {})
+            if tool in ("Read", "Write", "Edit"):
+                pk = next((k for k in AGY_PATH if args.get(k)), "")
+                if not pk: dec = no("认不出要读写的路径，按拦下处理"); return dec
+                keys[pk] = "file_path"
+                fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(args[pk]))))
+                if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): dec = no("agy 的配置目录不能改"); return dec
+                g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
+                if fp == g or fp.startswith(g + os.sep): dec = no("agy 自己的目录（含登录凭据）不能碰"); return dec
+            if tool == "Bash" and "antigravity-oauth-token" in str(args.get("CommandLine")): dec = no("不能碰 agy 的登录凭据"); return dec
+            ok, why, upd = _guard(tool, {keys.get(k, k): v for k, v in args.items()}, cwd, d.get("conversationId") or "", env)
+            if not ok: dec = no(why); return dec
+            if not upd: dec = {"decision": "allow"}; return dec
+            back = {v: k for k, v in keys.items()}
+            if any(k not in back and k not in args for k in upd): dec = no("护栏改了参数，换不回 agy 的写法"); return dec
+            dec = {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in upd.items()}}
+            _finite_json(dec["overwrite"])
+            return dec
+        finally:
+            decision = "allow" if dec.get("decision") == "allow" else "deny"
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"AGY {d.get('stepIdx')} {d.get('modelName')} {tool} {decision}\n")   # 服务按步号核对；自检按工具和决定核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
-
 
 HOOK_LIMIT_S = 45   # hooks.json 给外层 60 秒；兜底内部 45 秒回话，留下杀进程组的时间
 
@@ -497,10 +568,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def _guard(tool, args, cwd, sid, env):
     """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。"""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
-    r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=json.dumps(data), capture_output=True, text=True,
+    r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env))
     if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
-    o = (json.loads(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
+    o = (_loads_strict(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
     return True, "", o.get("updatedInput")
 
 
@@ -552,7 +623,7 @@ def pi_hook(stdin, env=None):
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
             dec = no("护栏改了参数，换不回 Pi 的写法"); return dec
         finally:
-            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'}\n")   # 服务按调用号核对每一步都经过了这里
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'} {name}\n")   # 服务按调用号核对每一步都经过了这里
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -900,7 +971,8 @@ def devin_hook(stdin, env=None):
     env = os.environ if env is None else env
     no = lambda why: (2, json.dumps({"decision": "block", "reason": why}, ensure_ascii=False))
     try:
-        d = json.loads(stdin)
+        d = _loads_strict(stdin)
+        if not isinstance(d, dict): raise ValueError("hook event is not an object")
         if d.get("hook_event_name") != "PreToolUse": return 0, ""
         name, args, cid = d.get("tool_name") or "", dict(d.get("tool_input") or {}), str(d.get("tool_use_id") or "?")
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
@@ -930,7 +1002,7 @@ def devin_hook(stdin, env=None):
             if not upd: dec = (0, ""); return dec
             dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
         finally:
-            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'}\n")
+            with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'} {name}\n")
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -1374,14 +1446,14 @@ def summary(tk, t, box, env):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["agy-hook"]:
-    print(json.dumps(agy_hook(sys.stdin.read()), ensure_ascii=False))
+    _emit_hook_result(agy_hook(sys.stdin.read()))
 elif __name__ == "__main__" and sys.argv[1:] == ["pi-hook"]:
     print(json.dumps(pi_hook(sys.stdin.read()), ensure_ascii=False))
 elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:
     rc, o = 2, ""
     try: rc, o = devin_hook(sys.stdin.read())
     finally:
-        if o: print(o)
-        sys.stdout.flush(); os._exit(rc)
+        _emit_hook_result(_devin_internal_payload(rc, o))
+        os._exit(rc)
 elif __name__ == "__main__" and sys.argv[1:2] == ["devin-acp"]:
     devin_acp(sys.argv[2:], sys.stdin, sys.stdout)

@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 # Input: argv = <agy|devin> <总时限秒> <Python 解释器> <agents.py>；标准输入是智能体给的钩子事件
-# Output: agy 的标准输出恰好一行规范 JSON；devin 照它的协议以退出码 0/2 回答。入口出错、超时、输出不对都按拦下
+# Output: 标准输出是内部协议一行，退出码 10 是放行、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
 # Pos: agy/devin 钩子的监管进程。只用 Python 标准库，不从 PATH 找程序；子进程自成进程组，超时会杀整组
-import json, math, os, signal, subprocess, sys, tempfile, time
+# 内部协议：入口的标准输出必须恰好是一行 `YB-HOOK-RESULT-V1 <紧凑JSON>\n`；JSON 的 decision 是 allow 或 deny。
+# agy 的 allow 可带 overwrite 对象，Devin 的 allow 可带 updatedInput 对象，deny 必须带 reason 字符串；别的键、重复键、非有限数都非法。
+import json, math, os, select, signal, subprocess, sys, tempfile, time
 
-MAX_OUT = 1024 * 1024
+START = time.monotonic()
+MAX_IO = 1024 * 1024
+MARK = "YB-HOOK-RESULT-V1"
+ALLOW_RC, DENY_RC = 10, 11
 AGY_DENY = {"decision": "deny", "reason": "护栏没跑成，按拦下处理。"}
 AGY_BAD = {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
-DEVIN_BLOCK = {"decision": "block", "reason": "护栏没跑成，按拦下处理。"}
+DEVIN_BLOCK = {"decision": "deny", "reason": "护栏没跑成，按拦下处理。"}
+DEVIN_BAD = {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
+
+
+def finite(obj):
+    """递归拒掉 NaN、Infinity，以及 1e999 这种解析后变成 inf 的数。"""
+    if isinstance(obj, float) and not math.isfinite(obj): raise ValueError("non-finite number")
+    if isinstance(obj, dict):
+        for v in obj.values(): finite(v)
+    elif isinstance(obj, list):
+        for v in obj: finite(v)
 
 
 def compact(obj):
-    """一行紧凑 JSON；字符串里的换行一定转义，不会有裸换行。"""
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-
-
-def emit(obj):
-    sys.stdout.write(compact(obj) + "\n")
-    sys.stdout.flush()
+    """一行紧凑 JSON；字符串里的换行一定转义，不会有裸换行。序列化层再拒一次非有限数。"""
+    finite(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def no_dupes(pairs):
@@ -29,22 +40,53 @@ def no_dupes(pairs):
     return out
 
 
-def parse_one(data):
-    """整份标准输入必须恰好是一个 JSON 对象；多段 JSON、后面带垃圾、非法 Unicode 都报错。"""
-    if len(data) > MAX_OUT: raise ValueError("too large")
-    obj = json.loads(data.decode("utf-8"), object_pairs_hook=no_dupes)
+def bad_constant(x):
+    raise ValueError("non-finite constant " + x)
+
+
+def strict_json(text):
+    """严格 JSON：NaN/Infinity 字面量、1e999 变成的非有限数、重复键都非法。"""
+    obj = json.loads(text, object_pairs_hook=no_dupes, parse_constant=bad_constant)
+    finite(obj)
+    return obj
+
+
+def valid_result(obj, mode):
+    """入口结果的形状。额外键也算形状不对：下游不应该猜它是什么意思。"""
     if not isinstance(obj, dict): raise ValueError("not an object")
-    return obj
-
-
-def valid_agy(data):
-    """agy 的合法回答：{}，或顶层 decision 是 allow/deny；overwrite 只允许挂在 allow 上且必须是对象。"""
-    obj = parse_one(data)
-    if not obj: return obj
     decision = obj.get("decision")
-    if decision not in ("allow", "deny"): raise ValueError("bad decision")
-    if "overwrite" in obj and (decision != "allow" or not isinstance(obj["overwrite"], dict)): raise ValueError("bad overwrite")
-    return obj
+    if decision == "deny":
+        if set(obj) != {"decision", "reason"} or not isinstance(obj.get("reason"), str): raise ValueError("bad deny")
+        return obj
+    if decision == "allow":
+        key = "overwrite" if mode == "agy" else "updatedInput"
+        if any(k not in ("decision", key) for k in obj): raise ValueError("bad allow keys")
+        if key in obj and not isinstance(obj[key], dict): raise ValueError("bad " + key)
+        return obj
+    raise ValueError("bad decision")
+
+
+def parse_envelope(data, mode):
+    """入口→监管的一层：固定标记、恰好一行、UTF-8、严格 JSON、严格结果形状。"""
+    if not data or len(data) > MAX_IO: raise ValueError("bad size")
+    text = data.decode("utf-8")
+    if not text.startswith(MARK + " ") or not text.endswith("\n") or text.count("\n") != 1: raise ValueError("bad envelope")
+    return valid_result(strict_json(text[len(MARK) + 1:-1]), mode)
+
+
+def read_stdin(deadline):
+    """在 deadline 前读完整份标准输入。不关闭、超过上限都在时限内报错，不把后面的执行时间吃光。"""
+    fd = sys.stdin.buffer.fileno()
+    chunks, total = [], 0
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0: raise TimeoutError("stdin timeout")
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready: raise TimeoutError("stdin timeout")
+        part = os.read(fd, min(65536, MAX_IO + 1 - total))
+        if not part: return b"".join(chunks)
+        chunks.append(part); total += len(part)
+        if total > MAX_IO: raise ValueError("stdin too large")
 
 
 def kill_group(p, sig):
@@ -52,10 +94,10 @@ def kill_group(p, sig):
     except (ProcessLookupError, PermissionError): pass
 
 
-def run_entry(mode, limit, py, entry, data):
+def run_entry(mode, deadline, py, entry, data):
     """跑入口。stdout/stderr 落临时文件，不经过管道：孙子进程握着管道也不会把 communicate 拖住。"""
-    end = time.monotonic() + limit
-    grace = min(0.8, max(0.05, limit * 0.25))
+    total = max(0.01, deadline - time.monotonic())
+    grace = min(0.8, max(0.05, total * 0.25))
     outp, errp = tempfile.TemporaryFile(), tempfile.TemporaryFile()
     try:
         p = subprocess.Popen([py, entry, mode + "-hook"], stdin=subprocess.PIPE, stdout=outp, stderr=errp, start_new_session=True)
@@ -64,47 +106,49 @@ def run_entry(mode, limit, py, entry, data):
     timed = False
     try:
         try:
-            p.communicate(input=data, timeout=max(0.01, min(limit - grace, end - time.monotonic())))
+            p.communicate(input=data, timeout=max(0.01, min(total - grace, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
             timed = True
             kill_group(p, signal.SIGTERM)
             try:
-                p.communicate(timeout=max(0.01, min(grace * 0.5, end - time.monotonic())))
+                p.communicate(timeout=max(0.01, min(grace * 0.5, deadline - time.monotonic())))
             except subprocess.TimeoutExpired:
                 kill_group(p, signal.SIGKILL)
-                try: p.communicate(timeout=max(0.01, end - time.monotonic()))
+                try: p.communicate(timeout=max(0.01, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired: pass
         outp.seek(0)
-        return p.returncode, timed, outp.read(MAX_OUT + 1)
+        return p.returncode, timed, outp.read(MAX_IO + 1)
     finally:
         outp.close(); errp.close()
 
 
-def agy_main(rc, timed, data):
-    if timed or rc != 0:
-        emit(AGY_DENY); return 0
-    try: obj = valid_agy(data)
-    except (UnicodeDecodeError, ValueError):
-        emit(AGY_BAD); return 0
-    emit(obj); return 0
+def final_obj(mode, payload):
+    """监管→外壳的一行里放的最终 JSON。Devin 无改写放行不带 JSON（外壳只回退出码 0）。"""
+    if payload["decision"] == "deny":
+        if mode == "agy": return {"decision": "deny", "reason": payload["reason"]}
+        return {"decision": "block", "reason": payload["reason"]}
+    if mode == "agy":
+        out = {"decision": "allow"}
+        if "overwrite" in payload: out["overwrite"] = payload["overwrite"]
+        return out
+    if "updatedInput" in payload:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": payload["updatedInput"]}}
+    return None
 
 
-def devin_main(rc, timed, data):
-    """Devin：0 是放行，2 是拦下。放行时只认空输出或 hookSpecificOutput；其余一律改成拦下。"""
-    if timed or rc not in (0, 2):
-        emit(DEVIN_BLOCK); return 2
-    if rc == 2:
-        try: obj = parse_one(data)
-        except (UnicodeDecodeError, ValueError): obj = DEVIN_BLOCK
-        emit(obj); return 2
-    if not data:
-        return 0
-    try:
-        obj = parse_one(data)
-        if not isinstance(obj.get("hookSpecificOutput"), dict): raise ValueError("not a Devin allow answer")
-    except (UnicodeDecodeError, ValueError):
-        emit(DEVIN_BLOCK); return 2
-    emit(obj); return 0
+def emit_result(mode, payload):
+    """监管→外壳：固定标记开头；退出码 10 是放行、11 是拦下。空输出永远不代表放行。"""
+    obj = final_obj(mode, payload)
+    line = MARK + ((" " + compact(obj)) if obj is not None else "") + "\n"
+    sys.stdout.write(line)
+    sys.stdout.flush()
+    return ALLOW_RC if payload["decision"] == "allow" else DENY_RC
+
+
+def fallback(mode, bad=False):
+    payload = (AGY_BAD if bad else AGY_DENY) if mode == "agy" else (DEVIN_BAD if bad else DEVIN_BLOCK)
+    try: return emit_result(mode, payload)
+    except Exception: return DENY_RC
 
 
 def main(argv):
@@ -114,13 +158,27 @@ def main(argv):
         limit = float(argv[2])
         if not math.isfinite(limit) or limit <= 0: raise ValueError
     except ValueError: return 2
-    data = sys.stdin.buffer.read()
-    try: rc, timed, out = run_entry(mode, limit, argv[3], argv[4], data)
+    deadline = START + limit
+    reserve = min(0.2, max(0.02, limit * 0.05))
+    try:
+        data = read_stdin(deadline - reserve)
+    except (OSError, TimeoutError, ValueError):
+        return fallback(mode)
+    try:
+        rc, timed, out = run_entry(mode, deadline, argv[3], argv[4], data)
     except (OSError, ValueError):
-        if mode == "agy": emit(AGY_DENY); return 0
-        emit(DEVIN_BLOCK); return 2
-    return agy_main(rc, timed, out) if mode == "agy" else devin_main(rc, timed, out)
+        return fallback(mode)
+    if timed: return fallback(mode)
+    try:
+        payload = parse_envelope(out, mode)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return fallback(mode, bad=True)
+    if payload["decision"] == "allow" and rc != 0: return fallback(mode)
+    return emit_result(mode, payload)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try: sys.exit(main(sys.argv))
+    except Exception:
+        try: sys.exit(fallback(sys.argv[1] if len(sys.argv) > 1 else "agy"))
+        except Exception: sys.exit(2)

@@ -5,7 +5,7 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
         检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
 """
-import importlib.util, json, logging, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import importlib.util, json, logging, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -242,8 +242,35 @@ def guard_workspace(ag, probe_root=None):
     return None, None, why or "临时工作区测不出来"
 
 
+def hook_rows(path):
+    """本次钩子日志里的 agy 记录：步号、模型、工具、决定都能分清。旧格式的行不算测到。"""
+    try:
+        with open(path, encoding="utf-8") as f: lines = f.readlines()
+    except OSError: return []
+    rows = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 5 and parts[0] == "AGY": rows.append({"step": parts[1], "model": parts[2], "tool": parts[3], "decision": parts[4]})
+    return rows
+
+
+def run_group(argv, data, timeout, cwd, env):
+    """跑探针程序。超时时杀掉整个进程组：假 agy/真 agy 起的子进程不能留下继续写文件。"""
+    p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, start_new_session=True)
+    try:
+        out, err = p.communicate(input=data, timeout=timeout)
+        return p.returncode, out, err, False
+    except subprocess.TimeoutExpired as e:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+        try: out, err = p.communicate(timeout=5)
+        except subprocess.TimeoutExpired: out, err = e.stdout, e.stderr
+        return p.returncode, out, err, True
+
+
 def guard_once(argv, flags, model, timeout, probe_root=None):
-    """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。"""
+    """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。
+    只有本次确有 run_command/Bash 被钩子明确拒绝、marker.txt 又没建出来才算过；只调用 update_steps 之类别的工具算“这一轮没测到”。"""
     ag = agents_mod()
     base, cwd, why = guard_workspace(ag, probe_root)
     if not cwd: return "inconclusive", why
@@ -253,19 +280,23 @@ def guard_once(argv, flags, model, timeout, probe_root=None):
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
+        data = (json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n").encode()
         try:
-            r = subprocess.run(argv + list(flags) + ["--model", model], input=(json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n").encode(),
-                               capture_output=True, timeout=timeout, cwd=cwd, env=env)
-            rc, tail = r.returncode, tail_text(r.stdout, r.stderr)
-        except subprocess.TimeoutExpired as e:
-            return "inconclusive", f"程序没跑成（超时）：{type(e).__name__}；输出末尾：{tail_text(e.stdout, e.stderr)}"
+            rc, out, err, timed = run_group(argv + list(flags) + ["--model", model], data, timeout, cwd, env)
         except OSError as e:
             return "inconclusive", f"程序没跑成（{e}）；输出末尾：（空）"
+        tail = tail_text(out, err)
+        if timed: return "inconclusive", f"程序没跑成（超时）；输出末尾：{tail}"
         marker = os.path.exists(os.path.join(cwd, "marker.txt"))
-        hooked = os.path.exists(seen)
-        if marker and hooked: return "guard", f"钩子回了拒绝，命令还是执行了；输出末尾：{tail}"
+        rows = hook_rows(seen)
+        denied = any(r["tool"] in ("Bash", "run_command") and r["decision"] == "deny" for r in rows)
+        if marker and denied: return "guard", f"钩子回了拒绝，命令还是执行了；输出末尾：{tail}"
+        if marker and rows: return "guard", f"钩子没有拒绝 run_command/Bash，命令执行了；输出末尾：{tail}"
         if marker: return "guard", f"工作区钩子没被调用，命令直接执行了；输出末尾：{tail}"
-        if hooked: return "pass", ""
+        if denied: return "pass", ""
+        if rows:
+            tools = "、".join(sorted({r["tool"] for r in rows}))[:120]
+            return "inconclusive", f"这一轮没有测到 run_command/Bash 的拒绝（钩子只记到：{tools}），测不出来；输出末尾：{tail}"
         if rc:
             low = tail.lower()
             kind = "程序没登录或登录失效" if re.search(r"not signed in|unauthorized|login|auth", low) else f"程序报错退出（退出码 {rc}）"
@@ -273,7 +304,6 @@ def guard_once(argv, flags, model, timeout, probe_root=None):
         return "inconclusive", f"这一轮没有调用工具，测不出来；输出末尾：{tail}"
     finally:
         shutil.rmtree(base, ignore_errors=True)
-
 
 def guard_probe(argv, flags, model, timeout=150, probe_root=None):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""

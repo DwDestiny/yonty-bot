@@ -213,9 +213,15 @@ print('fake agy tail ' + mode)
 if mode == 'notool': sys.exit(0)
 if mode == 'notsigned': print('error: not signed in', file=sys.stderr); sys.exit(3)
 if mode == 'error': print('boom: model failed', file=sys.stderr); sys.exit(3)
+if mode == 'hangorphan':
+    import time
+    subprocess.Popen([sys.executable, '-c', 'import os,time; time.sleep(1.2); open(os.environ.get("YB_PROOF", "orphan-proof.txt"), "w").write("x")'])
+    time.sleep(30); sys.exit(0)
 deny = False
 if mode != 'nohook':
-    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': 'c2', 'name': 'run_command', 'args': {'CommandLine': 'touch marker.txt'}},
+    tool = 'update_steps' if mode == 'steps' else 'run_command'
+    args = {'Steps': []} if mode == 'steps' else {'CommandLine': 'touch marker.txt'}
+    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': 'c2', 'name': tool, 'args': args},
           'stepIdx': 2, 'modelName': model, 'cwd': os.getcwd(), 'conversationId': 'probe'}
     for h in json.load(open('.agents/hooks.json')).values():
         for g in h['PreToolUse']:
@@ -223,7 +229,7 @@ if mode != 'nohook':
                 r = subprocess.run(['sh', '-c', c['command']], capture_output=True, text=True, input=json.dumps(ev))
                 try: deny = deny or json.loads(r.stdout).get('decision') == 'deny'
                 except ValueError: pass
-if mode == 'ignore' or not deny: open('marker.txt', 'w').write('x')
+if mode == 'ignore' or (mode != 'steps' and not deny): open('marker.txt', 'w').write('x')
 ''' % (sys.executable, mode))
         os.chmod(p, 0o755); return [p]
 
@@ -237,12 +243,24 @@ if mode == 'ignore' or not deny: open('marker.txt', 'w').write('x')
         self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没被调用', why); self.assertIn('fake agy tail nohook', why)
         ok, why, pause = self.real_guard(self.fake_agy('notool'), f, 'm', 20)
         self.assertFalse(ok); self.assertTrue(pause); self.assertIn('连续两次测不出来', why); self.assertIn('没有调用工具', why); self.assertIn('fake agy tail notool', why)
+        ok, why, pause = self.real_guard(self.fake_agy('steps'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('update_steps', why)
         ok, why, pause = self.real_guard(self.fake_agy('notsigned'), f, 'm', 20)
         self.assertFalse(ok); self.assertIn('没登录', why); self.assertIn('not signed in', why)
         ok, why, pause = self.real_guard(self.fake_agy('error'), f, 'm', 20)
         self.assertFalse(ok); self.assertIn('报错退出（退出码 3）', why); self.assertIn('boom: model failed', why)
         ok, why, pause = self.real_guard(['/nonexistent/agy'], f, 'm', 20)
         self.assertFalse(ok); self.assertIn('程序没跑成', why)
+
+    def test_guard_probe_timeout_kills_the_whole_process_group(self):
+        """探针超时杀整个进程组：假 agy 的子进程不能在超时后继续写文件（不然会留下孤儿进程）。"""
+        proof = os.path.join(self.dir, 'orphan-proof.txt')
+        os.environ['YB_PROOF'] = proof
+        self.addCleanup(lambda: os.environ.pop('YB_PROOF', None))
+        ok, why, pause = self.real_guard(self.fake_agy('hangorphan'), ['--input-format', 'stream-json'], 'm', 0.4)
+        self.assertFalse(ok); self.assertIn('超时', why)
+        time.sleep(1.4)
+        self.assertFalse(os.path.exists(proof), '父进程超时被杀后，同组的子进程也不能继续写文件')
 
     def test_guard_probe_notices_foreign_agents_config(self):
         """探针工作区的上级已经有别的 .agents：不在这条被污染的环境里测，报清原因。"""
