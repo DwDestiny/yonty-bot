@@ -29,7 +29,7 @@
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
 | `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
 | `tasks.agents.pi` | 样例里 `repos` 为空（等于关着） | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`repos`、`roles`、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
-| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的 ID，思考档写在名字里，如 `swe-2-1-high`）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下 |
+| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`；样例是 `swe-2-1-max`，免费范围内思考档开最大）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下 |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -128,7 +128,7 @@
 | `cache_ttl` | `1h` | 传给 Claude Code 的 `CLAUDE_CODE_PROMPT_CACHE_TTL`：`5m` 或 `1h` |
 | `warm_compact` | `true` | 线空闲快到缓存过期、上下文大于 `cold_ctx` 时，服务趁热压一次 |
 
-agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不续接。成员和审批记录在实例的 `state/members.json`。
+agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不续接。成员和审批记录在实例的 `state/members.json`。
 
 ## webhook
 
@@ -229,7 +229,13 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 服务和 `devin acp` 之间是一个小客户端（`agents.py devin-acp`）：开会话或接着原来的会话、发提示、把 Devin 的通知翻成服务读的流。权限请求只答“允许这一次”，认不出的选项一律拒；真正的放行在钩子里。
 - 每轮服务写一份 Devin 配置（`XDG_CONFIG_HOME` 和 `--config` 指过去）：不导入 Claude、Cursor 等别家工具的配置和 MCP（主人的 `~/.claude` 不进来），不导入 Devin Cloud 的插件，不开子智能体，不自动更新，守则写成全局规则 `AGENTS.md`。2026-12-04 本机实测：主人配的 MCP 没有加载。
 - PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以钩子入口自己兜住一切错，按拦下（退出码 2）。钩子还拦：写这一轮的 Devin 配置目录、碰 Devin 的登录目录和凭据、不在表里的工具。2026-12-04 本机实测：命令、读、写、改文件都先过钩子，钩子拦下的不执行。
-- 服务按调用号核对每个跑完的工具调用都过了钩子；开会话后核对实际模型；有一项不对，这一轮停下，任务交回 Claude。
+- 服务按调用号核对每个跑完的工具调用都过了钩子；有一项不对，这一轮停下，任务交回 Claude。Devin 自己的计划工具 `todo_write` 只改它自己的待办，默认放行：不过文件护栏，照样按调用号记账；别的没见过的工具照旧拦。
+- **模型核对按三个选项核（5.0）**：ACP 把模型拆成会话选项 `model`（每个系列一个值，如 SWE-2.1 是 `swe-2-1-medium`）、`thought_level`（low、medium、high、xhigh、max）、`speed`（standard、ultrafast）。配置里写 `devin models list` 的名字，服务这样对：名字带 `-lightning` 是 ultrafast，不带是 standard；去掉 `-lightning` 和结尾的思考档后缀得到系列，和 `model` 选项各个值去掉思考档后缀的结果整串比；系列、思考档、速度三项都对得上才发提示。名字对不上任何系列就不开工并说明（对照 `devin models list` 改配置）。名字没写思考档的（`glm-5-2`）不核思考档。**速度核对是防花钱的**：ultrafast 不在免费范围里，要 standard 实际是 ultrafast 就停，提示一个字都不发。
+- 接着原来的会话（`session/load`）时，小客户端把 `model`（系列值）、`thought_level`、`speed` 分开设成要的：先设 `model`（它会把思考档重置成该系列的默认），再设另两个，只设不一样的；直接把 `swe-2-1-high` 设给 `model` 会被 Devin 拒（Invalid value）。设完以返回的全部选项为准再核对。
+- Devin 的日志（stderr，大量 INFO）不进任务流：存在任务目录的 `devin-stderr.log`（主控对话是对话工作区里同名的 `.devin-stderr.log`），只在出错时把末尾几行带进错误信息。
+- 用量（`agent_usage`）按任务累计：一个任务里每次提示、返工、没跑成的那一轮、换人前写交接摘要那一次都加进去。只用来看，**不按用量截停**：免费模型不扣额度也不花钱，按 token 设上限只会打断正常的大活；失控的情况由 `max_min`（按时间）和 `max_requests`（按工具调用次数）兜住，防花钱靠上面的模型和速度核对。
+- 成员的线接着同一段会话（`session/load`，同 agy）；不是成员的、同一件事（线）的任务也一样。Pi、ZCode 才不续接。
+- 免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 - Devin 进程不进 bwrap（要它自己的登录目录），跟 agy 一样只靠护栏；服务的验证和 git 照样在沙箱里。
 - 仓库（或主控的工作区往上到仓库根）里有 `.devin` 目录就不起 Devin，任务交回 Claude（3.33.1）：Devin 会加载里面的钩子，那些钩子在本机直接跑、不过护栏。
 - 云端会话（`devin acp --cloud`）这一版不接：代码会离开这台机器，要按仓库单独开，等主人定。

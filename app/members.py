@@ -29,7 +29,7 @@ TEMPLATES = {
              "about": "项目经理：开线、派成员、挂触发器、验收。不改文件。"},
 }
 # 各家 Agent 的 token 默认值。Claude：缓存 1 小时，热的时候接着；冷了上下文小也接着，大就带着档案新开；自动压缩窗口 400K。
-# 别家先只做续接（agy 自己压缩旧对话，没公开阈值），Pi、Devin、ZCode 只留口子：配置里 agents.<名字>.token 可改，成员可再覆盖。
+# 别家先只做续接（agy、Devin 自己压缩旧对话，没公开阈值），Pi、ZCode 只留口子：配置里 agents.<名字>.token 可改，成员可再覆盖。
 TOKEN = {
     "claude": {"warm_min": 55, "max_ctx": 150000, "cold_ctx": 60000, "compact_window": 400000, "cache_ttl": "1h", "warm_compact": True},
     "agy": {},   # 没有 warm_min、max_ctx：不按缓存凉没凉、上下文多大断开，一直接着同一段对话

@@ -481,7 +481,7 @@ FAKE_DEVIN = textwrap.dedent('''
             if ops: open(ops, 'a').write(json.dumps({'method': meth, 'speed': st['speed']}) + '\\n')
             if prompt.startswith('[交接]'):
                 note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '摘要：做了一半'}})
-                w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {}}}); continue
+                w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 3, 'cachedReadTokens': 1, 'outputTokens': 1}}}); continue
             mm = re.search(r'python3 (\\S+tasks\\.py) progress', prompt)
             if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
             tool('exec', {'command': 'echo allowed >> ran.txt'}, hook=mode != 'nohook')
@@ -495,7 +495,7 @@ FAKE_DEVIN = textwrap.dedent('''
             if chk: open('who.txt', 'w').write('devin')
             if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm devin', shell=True)
             note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'DEVIN-REPLY CTRL' if not chk else '做完了'}})
-            w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 20, 'cachedReadTokens': 8, 'outputTokens': 5}}})
+            w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'refusal' if mode == 'refusal' else 'end_turn', 'usage': {'inputTokens': 20, 'cachedReadTokens': 8, 'outputTokens': 5}}})
 ''')
 PI_MODEL, DEVIN_MODEL = 'og/cheap-1', 'swe-2-flash-medium'
 
@@ -856,9 +856,11 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 6})
         self.resume(n)
         self.assertEqual(self.t.load(n)['agent_usage'], {'input': 40, 'cached': 16, 'output': 10, 'requests': 12})
-        t2 = self.go('bad', thing='坏')
-        self.assertEqual(t2['agent'], 'claude'); self.assertEqual(t2['agent_usage']['input'], 20, '换人前这一轮的用量不丢')
-        self.assertEqual(t2['agent_usage']['requests'], 6, '摘要那次提示里没有工具调用，请求数不变')
+        for mode, want in (('bad', {'input': 23, 'cached': 9, 'output': 6, 'requests': 6}),     # 验证没过：这一轮加写摘要那一次
+                           ('refusal', {'input': 20, 'cached': 8, 'output': 5, 'requests': 6})):   # 提示没正常结束，换人不写摘要：这一轮已经花的也算
+            t2 = self.go(mode, thing='坏' + mode)
+            self.assertEqual(t2['agent'], 'claude', mode)
+            self.assertEqual(t2['agent_usage'], want, mode)
 
     def test_devin_dies_with_the_client(self):
         """服务停这一轮（terminate 或 kill 小客户端）时 devin acp 跟着死，不留孤儿接着跑工具。"""

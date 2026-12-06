@@ -80,7 +80,7 @@
         "max_min": 60
       },
       "devin": {
-        "model": "swe-2-flash-medium",
+        "model": "swe-2-1-max",
         "repos": [],
         "roles": [],
         "max_min": 60
