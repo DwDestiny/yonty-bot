@@ -22,7 +22,7 @@ class ModelSwitch(TT.Base):
         return self.b.service_command(dict(self.e.ev(text), **kw))
 
     def test_ctrl_model_applies_next_turn(self):
-        self.assertIn('主控：claude · 默认模型', self.cmd('/model'))
+        self.assertIn('主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置', self.cmd('/model'))
         self.assertIn('下一轮生效', self.cmd('/model 主控 opus xhigh'))
         self.assertNotIn('项目经理', self.cmd('/model'), '5.0：没有项目经理这一层，成员的模型在成员档案里')
         self.assertIn('没有 项目经理', self.cmd('/model 项目经理 sonnet'))
@@ -32,6 +32,51 @@ class ModelSwitch(TT.Base):
         self.cmd('/model 主控 默认'); self.say('再来')
         chat = [s['cmd'] for s in self.e.streams]
         self.assertIsNone(flag(chat[-1], '--model'))
+
+    def only_agy(self):
+        old = self.t.T.get('agents')
+        self.t.T['agents'] = {'agy': {'bin': '/bin/true', 'model': 'gemini-test', 'effort': 'low', 'repos': [str(self.e.repo)]}}
+        self.addCleanup(lambda: self.t.T.__setitem__('agents', old))
+
+    def test_status_has_no_default_wording(self):
+        out = self.cmd('/model')
+        self.assertNotIn('默认模型', out)
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
+        self.assertEqual(out.count('模型和思考档跟随 Claude Code 自己的设置'), 1, '同一句话不重复两遍')
+
+    def test_status_shows_seen_claude_model(self):
+        self.t.note_agent_model('claude', 'claude-seen-test-9')
+        out = self.cmd('/model')
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · claude-seen-test-9（Claude Code 自己的设置）')
+
+    def test_status_lists_choices(self):
+        self.only_agy()
+        out = self.cmd('/model')
+        self.assertIn('能选的智能体：', out)
+        self.assertIn('可用：', out)
+        self.assertIn('Claude Code（claude', out)
+        self.assertIn('Antigravity（agy，配置模型 gemini-test）', out)
+        self.assertIn('还没配置：', out)
+        for x in ('ZCode（zcode）', 'Pi（pi）', 'Devin（devin）'): self.assertIn(x, out)
+        self.assertIn('Claude 模型别名：haiku、sonnet、opus', out)
+        self.assertIn('思考档：low、medium、high、xhigh、max', out)
+
+    def test_receipt_uses_configured_agent_model_and_effort(self):
+        self.only_agy()
+        self.assertIn('主控换成 Antigravity · gemini-test · 思考 low', self.cmd('/model 主控 agy'))
+        self.assertEqual(self.t.runtime('ctrl')['effort'], 'low')
+        t = self.e.task(status='failed', model='', effort='', verify='true', role='开发', session_started=True)
+        self.t.update(t['id'], _force=True, model='', effort='')   # 角色模板会先补一档；这里测的是任务没显式指定时的回落
+        out = self.cmd(f"/model {self.t.ref(self.t.load(t['id']))} agy")
+        self.assertIn('Antigravity · gemini-test · 思考 low', out)
+        self.assertEqual(self.t.load(t['id'])['effort'], 'low')
+
+    def test_reset_says_agent_switches_back_to_claude(self):
+        self.only_agy()
+        self.cmd('/model 主控 agy')
+        out = self.cmd('/model 主控 默认')
+        self.assertIn('智能体换回 Claude', out)
+        self.assertIn('Claude Code · 模型和思考档跟随 Claude Code 自己的设置', out)
 
     def test_only_owner_and_bad_words(self):
         self.assertIn('只有', self.cmd('/model 主控 opus', sender_id=A.MATE))
