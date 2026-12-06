@@ -183,8 +183,15 @@ class TaskTest(unittest.TestCase):
         self.assertEqual((d['model'], d['effort']), ('', ''))
         d = pd('gpt-9', 'ultra')                                                  # 不在名单里的忽略
         self.assertEqual((d['model'], d['effort']), ('', ''))
-        self.assertEqual(self.t.model_label({'model': 'haiku', 'effort': 'low'}), 'haiku · 思考 low')
-        self.assertEqual(self.t.model_label({}), '默认模型')
+        seen = Path(self.t.agents_seen_path()); seen.unlink(missing_ok=True)
+        self.addCleanup(lambda: seen.unlink(missing_ok=True))
+        self.assertEqual(self.t.model_label({'model': 'haiku', 'effort': 'low'}), 'Claude Code · haiku · 思考 low')
+        self.assertEqual(self.t.model_label({'model': 'haiku'}), 'Claude Code · haiku · 思考档跟随 Claude Code 自己的设置')
+        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · 模型跟随 Claude Code 自己的设置 · 思考 low')
+        self.assertEqual(self.t.model_label({}), 'Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
+        self.t.note_agent_model('claude', 'claude-test-9')
+        self.assertEqual(self.t.model_label({}), 'Claude Code · claude-test-9（Claude Code 自己的设置）')
+        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · claude-test-9（Claude Code 自己的设置） · 思考 low')
 
     def test_check_repo(self):
         self.assertIsNone(self.t.check_repo(str(self.repo))[1])
@@ -381,6 +388,27 @@ class TaskTest(unittest.TestCase):
                 self.b.stream_claude(self.fake_stream([bg(1), res('中途'), 'SLEEP', {'type': 'system'}], delay=3), 'p', dict(os.environ), got.append)
             self.assertEqual(got, ['中途'])
         finally: self.b.CLAUDE_TIMEOUT = old
+
+    def test_stream_records_seen_model_and_write_failure_is_ignored(self):
+        """聊天一轮读到 Claude 的 init.model：记进 state/agents-seen.json；这个文件写不进去时，这一轮照常结束。"""
+        seen = Path(self.t.agents_seen_path()); seen.unlink(missing_ok=True)
+        self.addCleanup(lambda: seen.unlink(missing_ok=True))
+        init = {'type': 'system', 'subtype': 'init', 'model': 'claude-chat-test-9', 'session_id': 's'}
+        res = {'type': 'result', 'subtype': 'success', 'result': '好', 'session_id': 's'}
+        out, text, rc, _ = self.b.stream_claude(self.fake_stream([init, res]), 'p', dict(os.environ), None)
+        self.assertEqual((text, rc, out['result']), ('好', 0, '好'))
+        self.assertEqual(json.loads(seen.read_text()), {'claude': 'claude-chat-test-9'})
+        seen.unlink()
+        real = self.t.fsio.write_json
+        def bad(path, *args, **kw):
+            if os.path.basename(str(path)) == 'agents-seen.json': raise OSError('read-only')
+            return real(path, *args, **kw)
+        self.t.fsio.write_json = bad
+        try:
+            out, text, rc, _ = self.b.stream_claude(self.fake_stream([init, res]), 'p', dict(os.environ), None)
+            self.assertEqual((text, rc, out['result']), ('好', 0, '好'))
+        finally: self.t.fsio.write_json = real
+        self.assertFalse(seen.exists())
 
     def hook_turn(self, final, after=None):
         """一轮：写完答案想收尾，被 Stop 钩子拦下，接着干活，再收尾（2026-11-27 问公司地址那一轮的形状）。"""
@@ -762,7 +790,7 @@ class TaskTest(unittest.TestCase):
                         'open("done.txt", "w").write(os.environ.get("FCB_TASK_ID", ""))\n'
                         'open("argv.json", "w").write(json.dumps(sys.argv[1:]))\n'
                         'p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)\n'
-                        'p({"type": "system", "subtype": "init"})\n'
+                        'p({"type": "system", "subtype": "init", "model": "claude-task-test-9"})\n'
                         'import subprocess\n'
                         'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "progress", "--text", "计划定了"], text=True)\n'
                         'p({"type": "assistant", "parent_tool_use_id": None, "message": {"content": ['
@@ -774,11 +802,14 @@ class TaskTest(unittest.TestCase):
                           requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True},
                           origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'p2p', 'message_id': 'om_s'})['id']
         self.t.update(n, turn=1)
+        seen = Path(self.t.agents_seen_path()); seen.unlink(missing_ok=True)
+        self.addCleanup(lambda: seen.unlink(missing_ok=True))
         old = os.environ['PATH']; os.environ['PATH'] = f'{bindir}:{old}'
         try: self.t.run(n)
         finally: os.environ['PATH'] = old
         t = self.t.load(n)
         self.assertEqual(t['status'], 'done', self.t.events(n))
+        self.assertEqual(json.loads(seen.read_text()), {'claude': 'claude-task-test-9'})   # 任务一轮读到 init.model 也记下
         self.assertEqual([e['kind'] for e in self.t.events(n)], ['start', 'progress', 'done'])
         self.assertEqual(self.t.events(n)[-1]['text'], '结论：没定验证命令，服务没复核\n\n做完了，分支已推送')
         self.assertEqual(t['todos'][0]['content'], '写代码')
@@ -788,12 +819,26 @@ class TaskTest(unittest.TestCase):
         argv = json.loads((wt / 'argv.json').read_text())
         self.assertEqual(argv[argv.index('--model') + 1], 'sonnet')
         self.assertEqual(argv[argv.index('--effort') + 1], 'high')
-        self.assertIn('sonnet · 思考 high', self.b.task_event_text(t, self.t.events(n)[0]))   # 开工消息写明模型
+        self.assertIn('Claude Code · sonnet · 思考 high', self.b.task_event_text(t, self.t.events(n)[0]))   # 开工消息写明模型
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True
         self.assertIn('claude --resume', self.b.task_detail(t, True, True))   # 接手命令在 /task info 里
         self.assertNotIn('claude --resume', self.b.task_detail(t, True))
+        n2 = self.new_task()   # agents-seen.json 写不进去也只是少一行展示：任务这一轮照常跑完
+        seen.unlink()
+        real = self.t.fsio.write_json
+        def bad(path, *args, **kw):
+            if os.path.basename(str(path)) == 'agents-seen.json': raise OSError('read-only')
+            return real(path, *args, **kw)
+        self.t.fsio.write_json = bad
+        try:
+            old = os.environ['PATH']; os.environ['PATH'] = f'{bindir}:{old}'
+            try: self.t.run(n2)
+            finally: os.environ['PATH'] = old
+        finally: self.t.fsio.write_json = real
+        self.assertEqual(self.t.load(n2)['status'], 'done', self.t.events(n2))
+        self.assertFalse(seen.exists())
 
     # ---------- 2.0/3.0：验证闸门、检查点、卡死、额度提醒、团队、云端、聊天步数 ----------
     def fake_bin(self, body):

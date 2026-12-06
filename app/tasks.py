@@ -4,7 +4,7 @@
 Input:  同目录 config.json；bridge.py 调用本模块的函数；python3 tasks.py run <id>（后台单元的入口）；
         聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res
 Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（要发回聊天的事件）、inbox.jsonl（追加指令）、
-        stream.log（Claude 原始输出）；任务工作树 <tasks.root>/<服务名>/<id>，分支 bot/<短名>-<N>-<月日>
+        stream.log（Claude 原始输出）；state/agents-seen.json（各智能体自报的实际模型）；任务工作树 <tasks.root>/<服务名>/<id>，分支 bot/<短名>-<N>-<月日>
         <id> 是内部句柄（目录名、单元名、FCB_TASK_ID）；对人一律显示“短名#N”：每个项目（仓库）各自从 1 编，见 ref()
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
@@ -273,6 +273,38 @@ class _Lock:
         self.f = fsio.opened(self.path); fcntl.flock(self.f, fcntl.LOCK_EX); return self
     def __exit__(self, *a): fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
 
+
+def agents_seen_path(): return os.path.join(ROOT, "state", "agents-seen.json")
+
+
+def seen_agent_model(name):
+    """这个智能体的 CLI 自报过的实际模型名；没记过、文件坏了都是空串。"""
+    try:
+        with open(agents_seen_path(), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): return ""
+    v = d.get(name) if isinstance(d, dict) else ""
+    if isinstance(v, dict): v = v.get("model")
+    return str(v or "")
+
+
+def note_agent_model(name, model):
+    """stream-json 的 init 自报了实际模型就记下来，给 /model 显示。记不上只是少一行展示，不能影响这一轮。"""
+    name, model = str(name or "").strip(), str(model or "").strip()[:120]
+    if not name or not model: return
+    try:
+        p = agents_seen_path()
+        with _Lock(p + ".lock"):
+            try:
+                with open(p, encoding="utf-8") as f: d = json.load(f)
+            except (OSError, ValueError): d = {}
+            d = d if isinstance(d, dict) else {}
+            if d.get(name) == model: return
+            d[name] = model
+            fsio.write_json(p, d, 1)
+    except Exception:
+        pass
+
+
 def tdir(tid): return os.path.join(STORE, str(tid))
 
 _LOADED = {}   # task.json 路径 -> ((inode, 修改时间, 大小), 解析好的任务)。#119：一轮巡检、一次飞书同步要把全部任务读好几遍，每遍都解析几 MB 的 JSON
@@ -466,7 +498,7 @@ def agent_publish(t, text):
 
 def create(**fields):
     r = roles().get(fields.get("role") or "")
-    if r:   # 角色模板给默认模型和思考档；主控在 [派活] 里写了就以主控为准
+    if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
     if not fields.get("budget"):

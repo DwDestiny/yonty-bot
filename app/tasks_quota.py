@@ -179,8 +179,9 @@ def quota_alerts(q=None, now=None):
 
 def budget_basis(role, model):
     done = [t for t in tk.all_tasks() if t.get("status") == "done" and (t.get("cost") or 0) > 0]
-    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or '没分角色'}·{model or '默认模型'}"),
-             (lambda t: t.get("model") == model, model or "默认模型"))
+    follow = "跟随 Claude Code 自身设置"
+    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or '没分角色'}·{model or follow}"),
+             (lambda t: t.get("model") == model, model or follow))
     for ok, what in pools:
         c = sorted(t["cost"] for t in [t for t in done if ok(t)][-10:])
         if len(c) >= 2:
