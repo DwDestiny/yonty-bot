@@ -224,8 +224,8 @@ class CancelFailedTest(Base):
         self.assertEqual((self.t.load(f['id'])['posted'], self.e.streams), (2, []))
 
     def test_failure_report_goes_to_lead_not_controller(self):
-        """失败的回报按项目主负责人算（任务没挂成员时），它的上级是主人，话原样直达主人；不起主控、也不替它往主控投一条“失败”。取消失败任务的是主控或上级成员，见 test_mark_and_command。"""
-        f = self.task(); self.t.event(f['id'], 'failed', '没成')
+        """失败的回报交挂着的成员，它的上级是主人，话原样直达主人；不起主控、也不替它往主控投一条“失败”。取消失败任务的是主控或上级成员，见 test_mark_and_command。"""
+        f = self.task(member='负责人', thing='成员-负责人'); self.t.event(f['id'], 'failed', '没成')
         self.b.task_tick(); self.e.drain()
         lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
         recs = self.t.dl.load(self.t)

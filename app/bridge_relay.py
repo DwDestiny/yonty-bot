@@ -317,12 +317,11 @@ MEMBER_KINDS = ("done", "failed", "question", "overdue", "overdue2", "nudge", "b
 
 def member_say(t, e, idx):
     """任务回报（完成、失败、提问、催办）交给成员的上级，不起主控的模型：上级是主人就登记一条原样直达的记录（正文是成员交回的话，服务的话另放小字），
-    上级是成员就写进它的收件箱（它闲着就在它的线上起一轮）。主控只收抄送。没挂成员的任务按项目主负责人算。送不到（成员退场、没负责人）返回 False，由主控接。"""
+    上级是成员就写进它的收件箱（它闲着就在它的线上起一轮）。主控只收抄送。没挂成员的任务（老任务、定时留下的）没有上级可交，送不到的（成员退场、没挂成员）返回 False，由主控接（规格 12.3 的兜底）。"""
     tk, M = tasks._me(), tasks.members
-    name = t.get("member") or (M.lead_of(tk, t.get("project") or "", t.get("repo") or "") or {}).get("name")
+    name = t.get("member")   # 没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
-    if not t.get("member"): t = dict(t, member=name)   # 没挂成员的任务（升级前在途的）按项目主负责人算：话署它的名往上交
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()

@@ -296,10 +296,7 @@ class TaskTest(unittest.TestCase):
             self.b.RELAY_ON = True
 
     def relay_task(self, kind, text, owner=True, chat_type='p2p', **kw):
-        """回报交主控的任务：项目没有主负责人（5.0 的兜底：送不到成员才叫醒主控，规格 12.3）。夹具里的主负责人在这个测试里退场，测完还回去。"""
-        import copy
-        M, me = self.t.members, self.t._me()
-        d = M.pload(me); self.addCleanup(M.psave, me, copy.deepcopy(d)); d.pop('proj', None); M.psave(me, d)
+        """回报交主控的任务：没挂成员（老任务），没有上级成员可交，按兜底交主控（规格 12.3）。"""
         n = self.t.create(title='接口', repo=str(self.repo), brief='写接口', status='waiting' if kind == 'question' else 'done',
                           requester={'channel': 'feishu', 'id': OWNER if owner else 'ou_mate', 'name': '小王' if owner else '同事甲', 'owner': owner},
                           origin={'channel': 'feishu', 'chat_id': 'oc_r', 'chat_type': chat_type, 'message_id': 'om_r' + uuid.uuid4().hex[:6],
