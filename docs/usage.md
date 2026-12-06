@@ -1,6 +1,6 @@
 # 怎么用：按场景
 
-> 3.33.0 · 2026-12-04 · 维护：Yonty Bot contributors
+> 5.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 装好以后怎么跟它说话、它会做什么、什么情况下停下来等你。每个场景给一句可以直接复制的话，示例里的仓库和人名都是虚构的。还没装好，先看 [quickstart.md](quickstart.md)。
 
@@ -224,7 +224,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 钩子按命令文字拦，挡得住直接做法，挡不住先写脚本再执行这类绕法。主干要靠 GitHub 的分支保护兜底：开“必须经合并请求”“禁止强推”，机器人用的账号不要给绕过权限。见 [boundary.md](boundary.md)。
 - 没有发送人名单：谁能找到机器人由飞书应用的可用范围决定；群里别放你不信任的人。
 - 默认的聊天和任务不在沙箱里，和你用同一个系统用户，能读这台机器上的登录凭据。
-- 只有 Claude Code 是主线。后台开发任务有一个默认关闭的 ZCode 试点，Codex 还没有实现。
+- Claude Code 是主线。agy、Devin、Pi 能当成员和任务的智能体（见 [config.md](config.md)）；ZCode 是默认关闭的试点，Codex 还没有实现。
 - 企业微信没有前文和旁听。收发在 2026-11-20 的实测里通过，本期没复测。
 - Mac 可以试，合盖就收不到消息；看门狗和 `/upgrade` 依赖 systemd，Mac 上没有。没实测。
 - 没有网页后台，文档以中文为主。

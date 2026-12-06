@@ -1,8 +1,8 @@
 # Yonty Bot
 
-> 4.2.3 · 2026-12-05 · MIT · [中文](README.md) | English
+> 5.0.0 · 2026-12-06 · MIT · [中文](README.md) | English
 
-**Give Claude Code work from a Feishu/Lark or WeCom group chat.** The project lead (a standing team member) gives each job to one lead agent, and the lead does the whole job on its own branch in the background. The service re-runs your verify command and reports PASS only if the command passes.
+**Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
@@ -56,7 +56,7 @@ The steps from start to finish:
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/assets/scenes/group-banter.png" alt="Staged Feishu group chat in Chinese, named shop 项目群. Lao Chen asks who touched login last night, because login keeps timing out. Xiao Lin claims to have changed only a button color. Lao Chen @-mentions the bot (小助理), which checks the commits: #128, merged into main at 21:40 last night by Xiao Lin with the message 'tweak the button color while I'm at it', cut the login timeout from 30 seconds to 3. The two bicker. Lao Chen says 'I trusted you', and the bot, with no @-mention, adds: 'That trust timed out in 3 seconds.' Xiao Lin @-mentions it to restore 30 seconds and add a timeout test. It replies with a task brief that waits for Zhou Yu to approve. Zhou Yu sends /approve shop#31, the bot replies 'Approved, shop#31 is queued', and Zhou Yu says Lao Chen and Xiao Lin buy the bubble tea this week." width="100%"></td>
-    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="Staged Feishu group chat in Chinese, named shop 项目群. Zhou Yu @-mentions the bot (小助理): show 'only N left' on the order page when stock is 5 or fewer, and verify with npm test. The bot hands it to shop's project manager. Then a message that starts with 【shop】 says this version does only this job, and assigns shop#32. Xiao Su @-mentions the bot to ask what the order API returns when stock is too low. It answers: 409, error code STOCK_NOT_ENOUGH, in createOrder in src/order/create.ts. Later the bot reports the job done: the service re-ran npm test and it passed, the review passed too, here is the pull request link, and it suggests merging. Xiao Su: 'That fast? I haven't finished the requirements doc.' Zhou Yu: 'Keep writing. I'll merge after I read the diff.'" width="100%"></td>
+    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="Staged Feishu group chat in Chinese, named shop 项目群. Zhou Yu @-mentions the bot (小助理): show 'only N left' on the order page when stock is 5 or fewer, and verify with npm test. The bot hands it to shop's project manager. Then a message that starts with 【shop】 says this version does only this job, and assigns shop#32. Xiao Su @-mentions the bot to ask what the order API returns when stock is too low. It answers: 409, error code STOCK_NOT_ENOUGH, in createOrder in src/order/create.ts. Later the bot reports the job done: the service re-ran npm test and it passed, the review passed too, here is the pull request link, and it suggests merging. Xiao Su: 'That fast? I haven't finished the requirements doc.' Zhou Yu: 'Keep writing. I'll merge after I read the diff.' (This staged picture uses the 4.x wording. Its project manager is now the project lead.)" width="100%"></td>
   </tr>
 </table>
 
@@ -89,7 +89,7 @@ You can copy the lines below as they are. Replace `shop` with your repo name.
 
 - You want a web admin console. There is none here. Everything happens in chat.
 - You have no machine that can stay on.
-- You mainly use agents other than Claude Code.
+- You need an agent that is not among the supported ones (see [Current limits](#current-limits)).
 - You need Slack or Telegram. Only Feishu and WeCom are supported.
 - Your group has people you don't trust, and you cannot narrow the app's availability scope. The bot has no allow-list of senders. Anyone who can reach it can make it read code and run commands on your machine.
 - You want to run it on someone else's account.
@@ -109,6 +109,7 @@ Prepare an always-on machine (a Linux server is recommended), Claude Code and `l
 - **A Feishu custom app:** Turn on the bot capability, add permissions, subscribe to events and publish a version. A person has to do all four in the console. See [docs/setup.md](docs/setup.md). It uses a long connection, so no public callback URL is needed.
 - **Node.js:** The three npm packages differ. `lark-cli` needs 16 or later, `wecom-cli` 18 or later, and the Claude Code npm package 22 or later. If you install all three, use 22 or newer.
 - **Python 3.9 or later, git**
+- **Other agents (optional):** Antigravity (`agy`), Devin, Pi and ZCode need to be installed and signed in by you, and set up under `tasks.agents`. See [docs/config.md](docs/config.md).
 - **`gh` (optional):** Needed to open draft pull requests on GitHub.
 - **bwrap** (required on Linux, `apt install bubblewrap`): Needed for scheduled tasks with a limited read scope, and for ZCode tasks. On Linux, `/upgrade` refuses to upgrade without it.
 - **WeCom (optional):** `wecom-cli` 1.3.4 needs Node 18 or later. You scan a QR code to create a smart bot. One bot can have only one long connection. See [docs/wecom.md](docs/wecom.md).
@@ -139,13 +140,13 @@ The full manual install commands are in [docs/quickstart.md](docs/quickstart.md)
 ## How it works
 
 <p align="center">
-<img src="docs/assets/diagrams/flow.en.webp" alt="Job flow: someone asks in chat, the coordinator picks it up, the project manager plans and assigns one lead, you approve teammates' jobs, the lead does the job in the background and opens a draft PR, the service re-runs the check and sends failures back, review, then PASS comes back and merging is your call." width="640">
+<img src="docs/assets/diagrams/flow.en.webp" alt="Job flow: someone asks in chat, the coordinator picks it up, the project manager plans and assigns one lead, you approve teammates' jobs, the lead does the job in the background and opens a draft PR, the service re-runs the check and sends failures back, review, then PASS comes back and merging is your call. (The picture still uses the 4.x drawing. Its project manager is now the project lead.)" width="640">
 </p>
 
 You are the person who installed the bot, called the "owner" in the docs. The roles split the work like this:
 
 - **Coordinator:** the agent that talks with you and your teammates in chat. It answers questions and makes changes that take a few minutes. For a big job, it first asks for the goal, the scope and what counts as done, then hands your original words, unchanged, to the project's member with the handoff command.
-- **Member (project lead):** a standing agent with its own context, permissions and file. Your words reach it unchanged. It reads the code, sets the version, splits the work, accepts the result and can assign junior members. Use `/talk <member>` to talk to it directly.
+- **Member (project lead):** a standing agent that can be any supported one (Claude Code, agy, Devin and others), with its own context, permissions and file. Your words reach it unchanged. It reads the code, sets the version, splits the work, accepts the result and can assign junior members. Use `/talk <member>` to talk to it directly.
 - **Lead:** works in the background in its own worktree on its own `bot/` branch, and takes one version from research to code to tests to a draft pull request.
 - **Review:** started by the lead when the work is done. It only reads the diff. Fixes go back to the same lead.
 - **Independent checks:** checks kept apart from the writer, such as a secret scan, or a clean install that follows the docs. Each pushes its own branch, and the lead merges them in.
@@ -174,13 +175,17 @@ How jobs move and report back:
 <summary><b>Who does what</b>: coordinator, member (project lead), lead, and what the service handles (the picture still uses the 4.x drawing; its project manager column is now the project lead)</summary>
 
 <p align="center">
-<img src="docs/assets/diagrams/layers.en.webp" alt="Who does what: you and your teammates, one coordinator per chat, a project manager per project and chat who writes no code, and background tasks on their own branches: lead, checks and review. Approvals, spending and direction come straight to you. The service is ordinary code that handles identity, queueing, checks and stops." width="640">
+<img src="docs/assets/diagrams/layers.en.webp" alt="Who does what: you and your teammates, one coordinator per chat, a project manager per project and chat who writes no code, and background tasks on their own branches: lead, checks and review. Approvals, spending and direction come straight to you. The service is ordinary code that handles identity, queueing, checks and stops. (The picture still uses the 4.x drawing. Its project manager is now the project lead.)" width="640">
 </p>
 
 </details>
 
 ## More features
 
+- **Feishu menu and cards.** After you set up a custom menu in the Feishu developer console, one tap shows the member roster, the projects, what waits for you and the tasks. A member card also has a button that starts a direct conversation with that member (`/talk <member>`, and `/back` returns to the coordinator). Card buttons wrap on a phone. You set up the menu yourself in the console. See [docs/feishu-menu.md](docs/feishu-menu.md).
+- **Several agents.** Members and tasks can use Claude Code, Antigravity (agy), Devin, Pi or ZCode, and the service applies the same guards to each. `/agents` shows each agent program's installed version and whether a newer one exists. You tap to update, and if the self-check after an update fails, the service stops giving that agent new work. See [docs/config.md](docs/config.md).
+- **Devin cloud sessions (optional, off by default).** Jobs that need macOS, Windows or a GPU can run on a Devin cloud machine. Only the GitHub repos you list can go to the cloud, the cloud does not pass the local hooks, and it counts against your Devin plan quota. See [docs/config.md](docs/config.md).
+- **Automatic pull request review.** When a GitHub pull request is opened or gets new pushes, a read-only review member reviews it and posts its comments on the pull request. You set up the webhook yourself. See [docs/webhook.md](docs/webhook.md).
 - **Fixed leads and records.** A long-running area of work (for example login, or payment reconciliation) has a fixed lead. If it can continue the last session, it does. With a new session, it first reads the record: current status, open items and what was decided last time. See [docs/tasks.md](docs/tasks.md).
 - **Acceptance tests written first.** Write `验收: 独立` (independent acceptance) when you give the task. Before work starts, another role reads the task brief and the existing code and writes tests. If a developer changes these new tests and the task has a verify command, the task is sent back, and you can lift that rule. If the tests could not be written, work starts as usual and the result says so. See [docs/tasks.md](docs/tasks.md).
 - **Scheduled tasks.** Each scheduled task has its own permission scope, never wider than its creator's. By default it pauses after 3 failures in a row. A task with a limited read scope needs bwrap, and does not run without it. See [docs/schedules.md](docs/schedules.md).
@@ -191,7 +196,7 @@ How jobs move and report back:
 ## Cost and subscription
 
 - Yonty Bot is free, under the MIT license.
-- You need your own Claude subscription. No matter who @-mentions it, it uses the Claude account and quota that is signed in on this machine.
+- You need your own Claude subscription. No matter who @-mentions it, it uses the Claude account and quota that is signed in on this machine. When a member or task uses another agent such as agy or Devin, it uses the account and quota you signed in to for that agent on this machine.
 - Anthropic currently counts `claude -p` against your subscription quota. Its wording is "For now", so the rule may change. See the [official note](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) (checked 2026-11-25).
 - A background task stops at its estimated cost and hands back, and the coordinator can decide whether to continue. Chat has no such cap.
 - If subscription quota is being used fast, or a plan has gone over its estimate, it sends you a private message. It only warns. It does not stop work.
@@ -250,7 +255,8 @@ Details are in [docs/boundary.md](docs/boundary.md). Config, chat state and task
 
 ## Current limits
 
-- Claude Code is the main supported agent. Background development tasks also have a ZCode pilot that is off by default, and you have to supply the launcher. Codex is not implemented yet.
+- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md). ZCode is a pilot that is off by default, and you have to supply the launcher. Codex is not implemented yet.
+- Devin cloud sessions (optional) count against the plan quota and do not pass the local hooks. The free cloud mode is not available to sessions that the service starts, because Devin does not allow it.
 - A task with no verify command is not re-checked by the service. A read-only role that made no commit also gets no verification run.
 - Data from real projects on fixed-lead records and on writing acceptance tests first is still being collected.
 - The Mac is not tested in practice. The alert when the service dies and the `/upgrade` command rely on systemd, which a Mac does not have.

@@ -1,8 +1,8 @@
 # Yonty Bot
 
-> 4.2.3 · 2026-12-05 · MIT · 中文 | [English](README.en.md)
+> 5.0.0 · 2026-12-06 · MIT · 中文 | [English](README.en.md)
 
-**在飞书、企业微信群里给 Claude Code 派活。** 一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。
+**在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
@@ -54,7 +54,7 @@
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/assets/scenes/group-banter.png" alt="摆拍的飞书群聊“shop 项目群”。老陈问早上登录一直超时，昨晚谁动的登录；小林说自己只改了个按钮颜色。老陈 @小助理 问谁改了登录超时，小助理查了提交记录：昨晚 21:40 合进主干的 #128 把登录超时从 30 秒改成了 3 秒，提交人是小林，提交说明写的是“顺手调一下按钮颜色”。两人斗嘴，老陈说“我那是信任你”，没人 @ 小助理，它接了一句“这份信任，3 秒就超时了。”小林 @ 它改回 30 秒、补一条超时测试，它回了一份等周宇批的任务书。周宇回 /approve shop#31，它回“批了，shop#31 排上了。”最后周宇说这周奶茶老陈和小林请。" width="100%"></td>
-    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="摆拍的飞书群聊“shop 项目群”。周宇 @小助理：下单页库存剩 5 件以内时显示“仅剩 N 件”，验证用 npm test。小助理回复转给 shop 的项目经理，接着一条“【shop】”开头的消息说这一版只做这一件，派了 shop#32。小苏 @ 它问库存不够时下单接口返回什么，它答返回 409，错误码 STOCK_NOT_ENOUGH，在 src/order/create.ts 的 createOrder 里。后来它回报做好了：服务复跑 npm test 通过，评审也过了，附上合并请求链接，建议合并。小苏说：“这么快？我需求文档还没写完。”周宇说：“你先写着，我看完改动就合。”" width="100%"></td>
+    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="摆拍的飞书群聊“shop 项目群”。周宇 @小助理：下单页库存剩 5 件以内时显示“仅剩 N 件”，验证用 npm test。小助理回复转给 shop 的项目经理，接着一条“【shop】”开头的消息说这一版只做这一件，派了 shop#32。小苏 @ 它问库存不够时下单接口返回什么，它答返回 409，错误码 STOCK_NOT_ENOUGH，在 src/order/create.ts 的 createOrder 里。后来它回报做好了：服务复跑 npm test 通过，评审也过了，附上合并请求链接，建议合并。小苏说：“这么快？我需求文档还没写完。”周宇说：“你先写着，我看完改动就合。”（这张摆拍图是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="100%"></td>
   </tr>
 </table>
 
@@ -87,7 +87,7 @@
 
 - 你要网页管理后台。这里没有，操作都在聊天里。
 - 你没有一台能常开的机器。
-- 你主要用 Claude Code 以外的智能体。
+- 你要用的智能体不在支持的几家里（见[现在的限制](#现在的限制)）。
 - 你要接 Slack、Telegram。这里只有飞书和企业微信。
 - 群里有你不信任的人，又没法收窄应用的可用范围。机器人没有发送人名单，能找到它的人就能让它在你的机器上读代码、跑命令。
 - 你想用别人的账号跑。
@@ -107,6 +107,7 @@
 - **飞书自建应用**：开机器人能力、加权限、订阅事件、发布版本，四项都要人在后台做，见 [docs/setup.md](docs/setup.md)。用长连接，不需要公网回调地址。
 - **Node.js**：三个 npm 包要求不同，`lark-cli` 16 以上，`wecom-cli` 18 以上，Claude Code 的 npm 包 22 以上。都装就直接用 22 或更新的。
 - **Python 3.9 以上、git**
+- **其他智能体（可选）**：Antigravity（`agy`）、Devin、Pi、ZCode 要自己装并登录，在 `tasks.agents` 里配，见 [docs/config.md](docs/config.md)。
 - **`gh`（可选）**：在 GitHub 上建草稿合并请求要用。
 - **bwrap**（Linux 必装，`apt install bubblewrap`）：限定了读取范围的定时任务、ZCode 任务要用；Linux 上缺了它 `/upgrade` 不升。
 - **企业微信（可选）**：`wecom-cli` 1.3.4 要 Node 18 以上。扫码建智能机器人，同一个机器人只能有一条长连接，见 [docs/wecom.md](docs/wecom.md)。
@@ -137,13 +138,13 @@
 ## 它怎么干活
 
 <p align="center">
-<img src="docs/assets/diagrams/flow.zh.webp" alt="派活流程：聊天里说一件事，主控接话，项目经理定版本、派一个负责人；同事派的要你批；负责人在后台做完，建草稿合并请求；服务复跑验证命令，没过退回；评审之后 PASS 交回，合并由你决定。" width="640">
+<img src="docs/assets/diagrams/flow.zh.webp" alt="派活流程：聊天里说一件事，主控接话，项目经理定版本、派一个负责人；同事派的要你批；负责人在后台做完，建草稿合并请求；服务复跑验证命令，没过退回；评审之后 PASS 交回，合并由你决定。（图还是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="640">
 </p>
 
 你是装机器人的人，文档里叫“主人”。各个角色这样分工：
 
 - **主控**：聊天里跟你和同事说话的那个。答问题，做几分钟的小改动。大活先问清目标、范围和怎么算做完，再用 handoff 把你的原话原样交给这个项目的成员，不改写、不转述。
-- **成员（项目主负责人）**：常驻的智能体，有自己的上下文、权限和档案。你的话原样直达它，它读代码、定版本、拆活、验收，也能派下级成员；你可以用 `/talk 成员名` 直接和它对话。
+- **成员（项目主负责人）**：常驻的智能体，可以是任意一家支持的 Agent（Claude Code、agy、Devin 等），有自己的上下文、权限和档案。你的话原样直达它，它读代码、定版本、拆活、验收，也能派下级成员；你可以用 `/talk 成员名` 直接和它对话。
 - **负责人**：在后台用自己的工作树和 `bot/` 分支，把一个版本从调研、改代码、跑测试一直做到建草稿合并请求。
 - **评审**：负责人做完后，由负责人派来只读看改动。要改的退回同一个负责人。
 - **独立检查**：跟写代码的人分开做的检查，例如密钥扫描、干净环境照文档装一遍。各推各的分支，由负责人合进来。
@@ -172,13 +173,17 @@
 <summary><b>分工图</b>：主控、成员（项目主负责人）、负责人，以及服务管的事（图还是 4.x 的画法，项目经理一栏对应现在的项目主负责人）</summary>
 
 <p align="center">
-<img src="docs/assets/diagrams/layers.zh.webp" alt="分工：你和同事说事；每个聊天一个主控；项目经理按项目和聊天分开，不写代码；后台任务各有分支，有负责人、独立检查和评审。要授权、花钱、定方向时，任务直接问你。服务是普通程序，负责认身份、排队、跑验证和停工。" width="640">
+<img src="docs/assets/diagrams/layers.zh.webp" alt="分工：你和同事说事；每个聊天一个主控；项目经理按项目和聊天分开，不写代码；后台任务各有分支，有负责人、独立检查和评审。要授权、花钱、定方向时，任务直接问你。服务是普通程序，负责认身份、排队、跑验证和停工。（图还是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="640">
 </p>
 
 </details>
 
 ## 更多能力
 
+- **飞书菜单和卡片**：在飞书开发者后台配好自定义菜单后，点一下就能看成员名单、项目、等你处理的事和任务，也能从成员卡片上直接开始跟某个成员对话（`/talk 成员名`，`/back` 回主控）。卡片的按钮在手机上会自动换行。菜单要你自己在后台配，见 [docs/feishu-menu.md](docs/feishu-menu.md)。
+- **多家 Agent**：成员和任务可以用 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，服务对每一家都用同一套护栏拦。`/agents` 看各家程序的已装版本和有没有新版，主人点一下更新，更新后自检不过就暂停这家派活。见 [docs/config.md](docs/config.md)。
+- **Devin 云端会话（可选，默认关）**：需要 macOS、Windows 或显卡的活可以放到 Devin 的云端机器上做。只有你列进名单的 GitHub 仓库能上云，云端不过本机的钩子，按 Devin 套餐额度计。见 [docs/config.md](docs/config.md)。
+- **自动评审合并请求**：GitHub 的合并请求打开或有新推送时，由一个只读的评审成员评审，意见发到合并请求上。要自己配 webhook，见 [docs/webhook.md](docs/webhook.md)。
 - **固定负责人和记录**：一块长期的工作（例如登录、支付对账）有固定负责人。它能接着上次的会话就接着干，换了新会话就先读记录：现状、待办、上次定了什么。见 [docs/tasks.md](docs/tasks.md)。
 - **先写好验收测试**：派活时写 `验收: 独立`，开工前由另一个角色看任务书和现有代码写测试。开发改了这些新测试，有验证命令时会被退回，你可以放开。测试没写成时照常开工，结论会写明。见 [docs/tasks.md](docs/tasks.md)。
 - **定时任务**：每个定时任务有自己的权限范围，不超过创建它的人。默认连续失败 3 次就暂停。限定了读取范围的要装 bwrap，没装就不跑。见 [docs/schedules.md](docs/schedules.md)。
@@ -189,7 +194,7 @@
 ## 费用和订阅
 
 - Yonty Bot 免费，MIT 许可。
-- 要你自己的 Claude 订阅。不管谁 @ 它，都用这台机器上登录的 Claude 账号和额度。
+- 要你自己的 Claude 订阅。不管谁 @ 它，都用这台机器上登录的 Claude 账号和额度。成员或任务换用 agy、Devin 等别家 Agent 时，用的是你在这台机器上登录的那家账号和额度。
 - Anthropic 目前把 `claude -p` 计入订阅额度，官方用词是“For now”，规则可能变。见[官方说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)（2026-11-25 查看）。
 - 后台任务到预估花费就停下交回，主控可以决定续不续。聊天没有这个上限。
 - 订阅额度用得快、方案花超了，它会私聊提醒你，只提醒，不停活。
@@ -248,7 +253,8 @@ Yonty Bot 是独立项目，与 Anthropic 无关。它是驱动本机官方命�
 
 ## 现在的限制
 
-- 主要支持 Claude Code。后台开发任务另有一个默认关闭的 ZCode 试点，启动器要自己提供。Codex 还没有实现。
+- 主线是 Claude Code。Antigravity（agy）、Devin、Pi 能当成员和任务的智能体，细节见 [docs/config.md](docs/config.md)；ZCode 是默认关闭的试点，启动器要自己提供。Codex 还没有实现。
+- Devin 云端会话（可选）按套餐额度计，不过本机的钩子；云端免费档官方不让服务开的会话用。
 - 没写验证命令的任务，服务不复核。只读角色没有提交时也不跑验证。
 - 固定负责人的记录、先写验收测试，在真实项目上的数据还在积累。
 - Mac 没有实测，服务挂掉后的报警和 `/upgrade` 升级命令靠 systemd，Mac 上没有。
