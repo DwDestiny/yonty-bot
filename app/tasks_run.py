@@ -601,11 +601,11 @@ def _run(tid):
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
             if early: prompt += "\n\n" + tk.format_inbox(early)
-            if box := mail_prompt(tk.load(tid)): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
+            if box := tk.mail_prompt(tk.load(tid)): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
         else:
             items = tk.inbox_take(tid)
             prompt, resume = (tk.format_inbox(items) if items else "[追加指令] 继续，把没做完的做完。"), True
-            if box := mail_prompt(t): prompt += "\n\n" + box
+            if box := tk.mail_prompt(t): prompt += "\n\n" + box
             if t.get("bump") and tk.next_tier(t):   # 验证命令过了、上级看了还是不行：换高一档接手
                 why, fork = t["bump"], ""
                 last = next((e["text"] for e in reversed(tk.events(tid)) if e["kind"] == "done"), "")
