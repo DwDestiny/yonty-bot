@@ -1,6 +1,6 @@
-"""3.0 的组织规矩：主控唯一对话、项目经理按方案派活（这里多是 3.19 以前登记的老方案：拆小并行、收口；一个负责人的版本见 test_one_lead.py）、回执、看板、停工、内部标记不外露、额度写剩余。
+"""3.0 的组织规矩：主控唯一对话、主负责人按方案派活（这里多是 3.19 以前登记的老方案：拆小并行、收口；一个负责人的版本见 test_one_lead.py）、回执、看板、停工、内部标记不外露、额度写剩余。
 
-Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
@@ -39,53 +39,62 @@ class Base(unittest.TestCase):
     LEGACY = False   # True：这个类测的是 3.19 以前登记的老方案，见 legacy()
 
     def setUp(self):
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}))
+        self.e = A.Inst(self)
+        self.e.open_gate()   # 5.0：派活闸门按项目开，默认不设；这里测的是闸门，显式打开
         self.b, self.t = self.e.b, self.e.t
+        self.wrap_lead()
         if self.LEGACY: legacy(self.b, self)
         self.seed = self.e.task(status='done')   # 有 proj 这个项目
         self.t.update(self.seed['id'], posted=99)
 
-    def layers(self, ctrl, pm):
-        """ctrl、pm：依次要回的话，用完回 [不回]。"""
-        c, p = list(ctrl), list(pm)
-        self.e.respond = lambda prompt, env, cmd: ((p.pop(0) if p else '[不回]') if env.get('FCB_LAYER') == 'pm' else (c.pop(0) if c else '[不回]'))
+    def wrap_lead(self):
+        """主负责人交的命令办不成，当场回错（5.0 没有“回执进收件箱”这一步）：记下来，lead_prompts 当“服务回执”给断言看。"""
+        self.rcpts = []
+        real_as_lead = self.e.as_lead
+        def as_lead(text, project='proj'):
+            head, outs = real_as_lead(text, project)
+            self.rcpts.extend('[服务回执] ' + o['err'] for o in outs if isinstance(o, dict) and o.get('err'))
+            return head, outs
+        self.e.as_lead = as_lead
+
+    def wake_lead(self):
+        """主负责人没有在跑的对话轮时，起一轮并直接放出去（不经 task_tick：并行名额常被它派出去的活占着）；之后 as_lead 才办得了它这一轮交的话。
+        它名下有在跑的方案任务时，直达的话进那个任务的收件箱、起不出新一轮，所以这里自己起。"""
+        if self.e.lead_task(): return
+        tk = self.t; m = tk.members.lead_of(tk._me(), 'proj')
+        t = next((x for x in tk.all_tasks() if x.get('member') == m['name'] and x.get('chat') and x['status'] == 'approved'), None)
+        if not t:
+            origin = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_wake', 'key': 'p2p:oc_p'}
+            t = tk.members.fire(tk, m, '（测试起的一轮）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True}, 'chat': True})
+        tk.update(t['id'], status='running', turn=1, launched=time.time())
+
+    def layers(self, ctrl, lead):
+        """ctrl：主控聊天依次要回的话，用完回 [不回]。lead：主负责人（成员）在自己的任务里依次交的话（老写法的标记，由 legacy_marks 翻成命令，
+        经 task_cmd 当场办）；一轮话在主控把活交给它、它的任务跑起来之后办。"""
+        c = list(ctrl); self.rcpts.clear()   # 回执是这一轮的
+        self.e.lead_script[:] = list(lead)
+        if lead and not ctrl: self.wake_lead()   # 没有主人说话的一轮（服务叫起主负责人）：它的一轮直接跑起来，下一次 drain 办它的话
+        self.e.respond = lambda prompt, env, cmd: (c.pop(0) if c else '[不回]')
 
     def say(self, text, **kw):
         ev = self.e.ev(text, **kw); self.b.dispatch(ev); self.e.drain()
         for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        if self.e.lead_script: self.wake_lead(); self.e.drain()   # 主控交给负责人的话：它那一轮跑起来，话才办得了
         return ev
 
     def new(self):
-        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id']]
+        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat')]   # 负责人被叫起来的对话轮（chat）不算派出去的活
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
-    def pm_prompts(self): return [s['prompt'] for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm']
+    def lead_prompts(self):
+        """主负责人收件箱里收到的话（5.0：没有项目经理会话，交给负责人的原话和留言都写进它任务的收件箱）。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        return [x['text'] for t in self.t.all_tasks() if m and t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])] + self.rcpts
 
 
 class ReplayTest(Base):
     LEGACY = True   # 老方案：几个开发任务并行、收口
-    def test_morning(self):
-        """主人一句话 → 主控转交（多行备注）→ 项目经理先方案后派工 → 多个任务 → 主控转述。主人私聊里没有项目经理直接说话。"""
-        all_ = PLAN + block(self.e.repo, '甲', 'src/a') + block(self.e.repo, '乙', 'src/b') + block(self.e.repo, '丙', 'src/c', '甲') + block(self.e.repo, '收口', deps='甲、乙、丙', closing=True)
-        self.layers(['好，转了。\n[转交] proj\n目标：三个问题\n边界：不碰后端', 'CTRL-方案定了，四个任务'],
-                    ['PM-方案在这。\n' + all_ + '[看板] 已派\n[交接]\n现状：HAND-1'])
-        self.say('这些优先安排开工吧')
-        p = self.pm_prompts()[0]
-        self.assertIn('边界：不碰后端', p); self.assertIn('这些优先安排开工吧', p)
-        self.assertEqual([t['title'] for t in self.new()], ['甲', '乙', '丙', '收口'])
-        for t in self.new(): self.assertNotIn('[派活]', t['brief']); self.assertNotIn('HAND-1', t['brief'])
-        out = self.said()
-        self.assertIn('CTRL-方案定了', out)
-        for w in ('PM-方案在这', '【proj】', '[看板]', '[交接]', 'HAND-1', '[方案]', '[转交]'): self.assertNotIn(w, out)
-        self.assertIn('HAND-1', self.b.team.last_handoff('proj:proj:p2p:oc_p'))
-        self.assertTrue(any('PM-方案在这' in s['prompt'] for s in self.e.streams if 'FCB_LAYER' not in s['env']), '主控要收到项目经理的话')
-        # 下一句话仍进主控，不被项目经理接走
-        n = len(self.pm_prompts()); self.layers(['CTRL-在'], []); self.say('不是先定方案吗')
-        self.assertEqual(len(self.pm_prompts()), n); self.assertIn('CTRL-在', self.said())
-        self.layers(['CTRL-前缀也进主控'], []); self.say('proj：进度呢')   # 写项目名也先到主控
-        self.assertEqual(len(self.pm_prompts()), n); self.assertIn('CTRL-前缀也进主控', self.said())
-
     def test_parallel_deps_and_closing(self):
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a') + block(self.e.repo, '乙', 'src/b') + block(self.e.repo, '丙', 'src/c', '甲') + block(self.e.repo, '收口', deps='甲、乙、丙', closing=True)])
         self.say('开工')
@@ -151,7 +160,7 @@ class GateTest(Base):
         self.layers(['LIE-两条线今天就动\n' + block(self.e.repo, '甲', 'src/a'), '转给项目经理了\n[转交] proj 做甲'], ['收到'])
         self.say('开工')
         self.assertEqual(self.new(), []); self.assertNotIn('LIE', self.said()); self.assertIn('转给项目经理了', self.said())
-        self.assertEqual(len([p for p in self.pm_prompts() if '做甲' in p]), 1)
+        self.assertEqual(len([p for p in self.lead_prompts() if '做甲' in p]), 1)
 
     def test_bad_handover_is_not_silent(self):
         self.layers(['LIE-转了\n[转交] nosuch 做', '没转成：没有这个项目'], [])
@@ -159,24 +168,13 @@ class GateTest(Base):
         self.assertNotIn('LIE', self.said()); self.assertIn('没转成', self.said())
         self.assertTrue(any('[服务回执]' in s['prompt'] and 'nosuch' in s['prompt'] for s in self.e.streams))
 
-    def test_two_handovers(self):
-        other = self.e.work / 'other'; A.git_repo(other, self.e.base / 'other.git')
-        self.layers(['[转交] proj 甲事\n[转交] ' + str(other) + ' 乙事'], ['收到', '收到'])
-        self.say('开工')
-        ps = '\n====\n'.join(self.pm_prompts()); self.assertIn('甲事', ps); self.assertIn('乙事', ps); self.assertIn('项目 other', ps)
-
     def test_pm_needs_plan_title_files(self):
         for body, why in ((block(self.e.repo, '甲', 'src/a'), '没有登记过方案'), (PLAN + block(self.e.repo, '丁', 'src/a'), '不在方案'),
                           (PLAN + block(self.e.repo, '甲'), '没写“文件'), (PLAN + block(self.e.repo, '甲', '.'), '整个仓库')):
             self.e.streams.clear(); self.layers(['[转交] proj 做'], [body, '没派成'])
             self.say('开工')
             self.assertEqual(self.new(), [], why)
-            self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
-
-    def test_partial_success_kept_not_repeated(self):
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a') + block(self.e.repo, '乙'), '改好了\n' + block(self.e.repo, '乙', 'src/b')])
-        self.say('开工')
-        self.assertEqual([t['title'] for t in self.new()], ['甲', '乙'])
+            self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_third_review_needs_owner(self):
         """评审一个方案最多两轮：取消的、失败的不算；第三轮退回，写了主人同意才放行。"""
@@ -185,13 +183,14 @@ class GateTest(Base):
         self.layers(['[转交] proj 做'], [pl + rv('评一') + rv('评二') + rv('评三'), '[不回]'])
         self.say('开工')
         self.assertEqual([t['title'] for t in self.new()], ['评一', '评二'])
-        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.pm_prompts()))
+        self.assertTrue(any('[服务回执]' in p and '评审过 2 轮' in p for p in self.lead_prompts()))
         self.t.update(self.by('评一')['id'], _force=True, status='failed')
         self.layers(['[转交] proj 做'], [rv('评三')]); self.say('开工')
         self.assertEqual(self.by('评三')['title'], '评三')
         ok = rv('评四').replace('角色: 评审', '角色: 评审\n再审: 主人同意')
-        self.layers(['[转交] proj 做'], [rv('评四'), ok]); self.say('开工')
-        self.assertEqual([t['title'] for t in self.new()], ['评一', '评二', '评三', '评四'])
+        self.layers(['[转交] proj 做'], [rv('评四'), ok]); self.say('开工')   # 5.0：主负责人（成员）写“再审: 主人同意”也不算数，再审只有主人能定
+        self.assertEqual([t['title'] for t in self.new()], ['评一', '评二', '评三'])
+        self.assertTrue(any('评审过 2 轮' in p for p in self.rcpts) and any('--review-again' in p for p in self.rcpts), self.rcpts)
 
     def test_redo_of_failed_task_keeps_written_model(self):
         b = block(self.e.repo, '甲', 'src/a').replace('角色: 开发', '角色: 开发\n模型: opus')
@@ -205,59 +204,23 @@ class GateTest(Base):
         self.assertEqual([t['status'] for t in self.new()], ['pending'])
 
 
-    def test_fixed_block_in_report_turn_is_dispatched(self):
-        """回报那一轮有幂等键：第一块成、第二块没成，改好的那块照样派出去。"""
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
-        t = self.by('甲'); self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')
-        self.layers([], [block(self.e.repo, '丙', 'src/c') + block(self.e.repo, '乙'), block(self.e.repo, '乙', 'src/b')]); self.e.tick()
-        self.assertEqual(sorted(x['title'] for x in self.new()), sorted(['甲', '丙', '乙']))
-
-    def test_rewrite_does_not_repeat_handover(self):
-        self.layers(['[转交] proj 甲事\n[转交] nosuch 乙事', '[转交] proj 甲事再写一遍'], ['收到'])
-        self.say('开工')
-        self.assertEqual(len([p for p in self.pm_prompts() if '[主控转交]' in p]), 1)
-
     def test_coworker_plan_task_asks_owner(self):
         ev = self.e.ev('做', sender=A.MATE, chat='oc_g', ctype='group') if 'ctype' in A.Inst.ev.__code__.co_varnames else dict(self.e.ev('做', sender=A.MATE, chat='oc_g'), chat_type='group')
         self.b.team.save_plan('proj', '整改', '任务:\n- 甲 | src/a |\n')
-        out = self.b.task_directive(dict(ev, pm='proj'), block(self.e.repo, '甲', 'src/a'))
+        out = self.b.task_directive(dict(ev, proj='proj'), block(self.e.repo, '甲', 'src/a'))
         self.assertEqual(self.by('甲')['status'], 'pending'); self.assertIn('权限请求', out)
-
-    def test_interim_pm_result_is_not_lost(self):
-        self.b.run_claude = self.fake_run
-        self.b.handle(dict(self.e.ev('做'), pm='proj', pm_key='proj:proj:p2p:oc_p', no_route=True))
-        self.assertEqual([t['title'] for t in self.new()], ['甲'])
 
     def fake_run(self, key, s, prompt, *a, on_extra=None, **k):
         if on_extra: on_extra('先登记方案、派甲。')   # 中间那次 result 的话照发
         return legacy_marks.lines(self.b, PLAN + block(self.e.repo, '甲', 'src/a') + '\n[不回]', True)
 
 class LostDispatchTest(Base):
+    """送不到的留言要告诉主控，不闷在记录里（3.32 起；原 2026-11-24 的事故：留言叫起的一轮写的 [派活] 被悄悄丢掉，“已派”却投给了主控）。"""
     LEGACY = True   # 老方案：几个开发任务并行、收口
-    """2026-11-24：主控命令行留言叫起项目经理，它写的三条 [派活] 被悄悄丢掉，“已派”却投给了主控，流程停了一小时没人知道。"""
-    def send(self, pm, ctrl=()):
-        self.layers(list(ctrl), pm)
-        self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 1}, '项目经理 proj', '留言', '合好了，接着派', extra={'via': 'cli'})
-        for _ in range(3):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-
-    def test_dispatch_returned_and_nothing_lands(self):
-        self.send([PLAN + block(self.e.repo, '甲', 'src/a') + '[/派活]\n[投递 主控 节点]\nALREADY-派了\n[/投递]\n[看板] 已派甲', '[投递 主控 问题]\nNEED-要派甲'])
-        self.assertEqual(self.new(), [])
-        self.assertTrue(any('[服务回执]' in p and '[派活]' in p for p in self.pm_prompts()))
-        txt = json.dumps(self.t.dl.load(self.t), ensure_ascii=False)
-        self.assertNotIn('ALREADY', txt); self.assertIn('NEED-要派甲', txt)
-        self.assertNotIn('已派甲', json.dumps(self.b.team.load(), ensure_ascii=False))
-
-    def test_stubborn_pm_controller_told(self):
-        x = PLAN + block(self.e.repo, '甲', 'src/a') + '[/派活]\n[投递 主控 节点]\nALREADY-派了'
-        self.send([x, x, x])
-        txt = json.dumps(self.t.dl.load(self.t), ensure_ascii=False)
-        self.assertEqual(self.new(), []); self.assertNotIn('ALREADY', txt); self.assertIn('没有派出去', txt)
 
     def test_hop_limit_tells_ctrl_not_owner(self):
-        """3.32（#109）起：超跳的留言不再把写给项目经理的原话转给主人；回执告诉主控没送到，由它在回复里自己跟主人说。"""
-        out = self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}, '项目经理 proj', '留言', 'STAGED')
+        """3.32（#109）起：超跳的留言不再转给主人；回执告诉主控没送到，由它在回复里自己跟主人说。5.0：目标换成任务（主控本来就不能往成员写，见 test_direct）。"""
+        out = self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}, self.t.ref(self.seed), '留言', 'STAGED')
         r = self.t.dl.load(self.t)[-1]; self.assertEqual(r['to']['to'], '记录'); self.assertIn('没送到', out); self.assertIn('用你自己的话', out)
         self.b.delivery_tick(); self.e.drain(); self.assertNotIn('STAGED', self.e.out())
 
@@ -286,165 +249,46 @@ class BriefTest(Base):
         self.assertEqual(g('只看', role='评审'), ''); self.assertNotIn('缺“', g('合', closing=True))
         self.assertEqual(TM.gate(self.t, 'proj', dict(d, brief='做'), TM.conf({'team': {'brief_check': False}})), '')
 
-    def test_receipt_asks_rewrite(self):
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a', brief='照着做'), PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工')
-        self.assertEqual([t['title'] for t in self.new()], ['甲']); self.assertTrue(any('[服务回执]' in p and '任务书缺' in p for p in self.pm_prompts()))
-
-
-class FollowPlanTest(Base):
+class LeadChainTest(Base):
     LEGACY = True   # 老方案：几个开发任务并行、收口
-    """主人 2026-11-24 同意：主控办完项目经理请办的事，项目经理按主人交代过的方案接着派。三个条件：主人私聊交代、方案已登记、任务在方案里列明。"""
+    """5.0：主负责人在自己的任务里按方案接着派，不再有“主控转回来、项目经理接着派”这一环（原 FollowPlanTest）。
+    不是主人亲口发的派活（成员派的）不自定预算、不发正式版、不强行重派；方案和任务单照闸门管；主人没说话也能接着派。"""
     P2 = '[方案] 发版\n版本: 1.1\n另开: 测试用\n任务:\n- 打包 | src/p |\n- 发 stable | src/s |\n[/方案]\n'
-    def start(self, ctrl, pm, plan=None):
+
+    def start(self, plan=None, *rest):
+        """甲派出去做完；主负责人再起一轮（主人没说话），登记下一阶段、接着派。返回这一轮的回执。"""
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
         t = self.by('甲'); self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')
-        self.layers(ctrl, [(self.P2 if plan is None else plan) + '[投递 主控 节点]\n请合并'] + pm)
-        self.e.tick()
-        for _ in range(4):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
+        self.rcpts.clear(); self.wake_lead()
+        return self.e.as_lead((self.P2 if plan is None else plan) + ''.join(rest))
 
     def titles(self): return [t['title'] for t in self.new()]
     def rel(self, title, extra=''):
         return block(self.e.repo, title, 'src/p').replace('方案: 整改', '方案: 发版').replace('角色: 开发', '角色: 开发' + extra)
 
-    def test_continues_without_owner_word(self):
-        self.start(['[转交] proj\n合好了 abc'], [self.rel('打包') + '[/派活]\n[看板] 已派打包'])
-        self.assertEqual(self.titles(), ['甲', '打包']); x = self.by('打包')
-        self.assertEqual(x['status'] in ('approved', 'running'), True); self.assertTrue(x['requester']['owner'])
-        turn = [s for s in self.e.streams if '合好了 abc' in s['prompt']][-1]
-        self.assertEqual(turn['env']['FCB_OWNER'], '0')                                    # 那一轮本身不带主人权限
-
     def test_unlisted_stable_budget_review_refused(self):
+        """原 test_unlisted_stable_budget_review_refused：不在任务单里的、正式发布、自定预算、强行再审，主负责人派不出去，回执讲清原因（没有主人的话垫着）。"""
         for title, extra, why in (('丁', '', '不在方案'), ('发 stable', '', '正式发布'), ('打包', '\n预算: 50', '预算'), ('打包', '\n再审: 主人同意', '--review-again')):
             with self.subTest(title + extra):
                 self.setUp()
-                self.start(['[转交] proj\n合好了'], [self.rel(title, extra), '[投递 主控 问题]\n要点头'])
+                self.start(None, self.rel(title, extra))
                 self.assertEqual(self.titles(), ['甲'])
-                self.assertTrue(any('[服务回执]' in p and why in p for p in self.pm_prompts()), why)
-
-    def test_adhoc_job_registered_and_dispatched_in_follow_turn(self):
-        """#77：主人交代的链条里，主控转回来要加一件临时小活：项目经理当轮登记“临时”方案并派出去，不再来回打转。"""
-        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
-        b = self.rel('推送').replace('方案: 发版', '方案: 推 IndexNow')
-        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b])
-        self.assertEqual(self.titles(), ['甲', '推送'], [p[-600:] for p in self.pm_prompts() if '[服务回执]' in p])
-        self.assertFalse(any('[服务回执]' in p for p in self.pm_prompts()))
-
-    def test_adhoc_refused_dispatch_lands_nothing(self):
-        """#77 改法的边界：临时方案先登记，但派活被退回时，这次新登记的临时方案和看板都不落地；重写时重交同名方案不报错。"""
-        adhoc = '[方案] 推 IndexNow\n版本: 临时\n任务:\n- 推送 | src/p |\n[/方案]\n'
-        b = self.rel('推送', '\n预算: 50').replace('方案: 发版', '方案: 推 IndexNow')
-        self.start(['[转交] proj\n再推一下 IndexNow'], [adhoc + b + '[/派活]\n[看板] BOARD-MARK'] * 3)
-        self.assertEqual(self.titles(), ['甲'])
-        p = self.b.team.plan_of('proj', '推 IndexNow')
-        self.assertTrue(p is None or p.get('dropped'), p)
-        self.assertNotIn('BOARD-MARK', json.dumps(self.b.team.load().get('notes') or {}, ensure_ascii=False))
-        rec = [p for p in self.pm_prompts() if '[服务回执]' in p]
-        self.assertTrue(rec and all('预算' in p for p in rec), rec)                              # 退回的是预算，不是“方案已有”之类
-        self.assertFalse(any('临时活' in p for p in rec), rec)
-
-    def test_plan_registered_in_follow_turn_does_not_count(self):
-        self.start(['[转交] proj\n合好了'], [self.P2 + self.rel('打包'), self.P2 + '[投递 主控 问题]\n要点头'], plan='')
-        self.assertEqual(self.titles(), ['甲'])
-        self.assertEqual(self.b.team.vouched('proj', '发版'), [])
+                self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_tonight_replay(self):
-        """2026-11-24 那一晚：回报轮登记下一阶段、请主控合并；主控转回来，接着派；再请主控部署，再转回来，全程主人没说话。"""
+        """原 test_tonight_replay（2026-11-24 那一晚）：下一阶段登记、接着派、依赖的也派出去，全程主人没说话；5.0 不用绕主控。"""
         pl = '[方案] 预发\n版本: 1.2\n另开: 测试\n任务:\n- 打包 | src/p |\n- 实测 | src/q | 打包\n[/方案]\n'
         rel = lambda x: self.rel(x).replace('方案: 发版', '方案: 预发').replace('src/p', 'src/p' if x == '打包' else 'src/q')
-        self.start(['[转交] proj：合好了', '[转交] proj 部署好了'], [rel('打包') + '[/派活]\n[投递 主控 节点]\n请部署', rel('实测')], plan=pl)
-        for _ in range(4):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        self.assertEqual(self.titles(), ['甲', '打包', '实测'])
-
-    def test_dispatch_in_owner_turn_vouches_plan(self):
-        self.b.team.save_plan('proj', '旧方案', '任务:\n- 戊 | src/e |\n- 己 | src/f |\n'); self.assertEqual(self.b.team.vouched('proj', '旧方案'), [])
-        self.layers(['[转交] proj 继续'], [block(self.e.repo, '戊', 'src/e').replace('方案: 整改', '方案: 旧方案')]); self.say('继续')
-        self.assertEqual(self.b.team.vouched('proj', '旧方案'), ['戊', '己'])
-
-    def test_owner_chain_handover_keeps_owner_identity(self):
-        """项目经理对主人原话的答复由主控转述：那一轮的 [转交] 照旧走主人身份的路。"""
-        self.layers(['[转交] proj 做', '[转交] proj 接着'], ['有个问题要说', '收到'])
-        self.say('开工')
-        self.assertEqual([s['env']['FCB_OWNER'] for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm' and '[主控转交] 备注：接着' in s['prompt']], ['1'])
-
-    def test_stray_handover_is_returned(self):
-        t = self.e.task(owner=False, status='running'); self.layers(['[转交] proj 去办', 'CTRL-不转了'], [])
-        self.t.dl.submit(self.t, self.t.dl.task_sender(self.t, t), '主控', '问题', '怎么办')
-        for _ in range(2):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        self.assertTrue(any('[服务回执]' in s['prompt'] and '不能转交' in s['prompt'] for s in self.e.streams)); self.assertIn('CTRL-不转了', self.e.out())
-
-    def test_owner_schedule_run_blocked_goes_back_to_pm(self):
-        """#96：主人私聊里建的定时任务，一次运行卡住报上来，主控转回项目经理去查，不用主人说“继续”。"""
-        t = self.e.task(owner=False, status='failed', schedule='proj#S1')
-        sc = {'ref': 'proj#S1', 'creator': {'owner': True, 'private': True, 'name': '主人', 'origin': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'}}}
-        self.layers(['[转交] proj 去查为什么卡住'], ['查了，是授权的事[不回]'])
-        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc if s == 'proj#S1' else None):
-            self.t.dl.submit(self.t, self.t.dl.task_sender(self.t, t), '主控', '问题', '结论：BLOCKED（任务交回：卡住了）')
-            for _ in range(3):
-                st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        self.assertFalse(any('不能转交' in s['prompt'] for s in self.e.streams))
-        self.assertTrue(any('去查为什么卡住' in p for p in self.pm_prompts()), [s['prompt'][:200] for s in self.e.streams])
-        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):   # 不是服务写的（没签名、改过的）记录不认
-            forged = {'id': 9, 'ts': 1, 'to': {}, 'kind': '问题', 'about': t['id'], 'from': {'type': 'schedule', 'project': 'proj', 'key': 'p2p:oc_p'}, 'sig': 'x'}
-            self.assertIsNone(self.b.follow_src([forged], self.t.load(t['id'])))
-
-    def test_coworker_schedule_run_cannot_follow(self):
-        t = self.e.task(owner=False, status='failed', schedule='proj#S2')
-        sc = {'ref': 'proj#S2', 'creator': {'owner': False, 'private': True, 'name': '同事', 'origin': {'channel': 'feishu', 'chat_id': 'oc_m', 'chat_type': 'p2p', 'message_id': 'om_m'}}}
-        with mock.patch.object(self.b.sch, 'by_ref', lambda s: sc):
-            self.assertIsNone(self.b.chain_src(self.t.load(t['id'])))
-
-    def test_pm_cannot_pass_it_to_another_project(self):
-        self.b.tasks.dl.submit(self.t, self.t.dl.pm_sender('other', 'proj:other:p2p:oc_p', False), '项目经理 proj', '留言', '你派', 1, False,
-                               {'follow': True, 'src_im': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'm', 'sender_id': self.b.OWNER_OPEN_ID}}, trusted=True)
-        self.b.team.save_plan('proj', '发版', '任务:\n- 打包 | src/p |\n'); self.b.team.vouch_plan('proj', '发版')
-        self.layers([], [self.rel('打包'), '[不回]'])
-        for _ in range(2): self.b.delivery_tick(); self.e.drain()
-        self.assertEqual([x for x in self.new() if x['status'] != 'pending'], [])
+        self.start(pl, rel('打包'), rel('实测'))
+        self.assertEqual(self.titles(), ['甲', '打包', '实测']); self.assertEqual(self.rcpts, [])
+        self.assertFalse(self.by('打包')['requester']['owner'])   # 成员派的，不带主人身份
 
     def test_held_project_not_dispatched(self):
-        self.b.team.save_plan('proj', '发版', '任务:\n- 打包 | src/p |\n'); self.b.team.vouch_plan('proj', '发版'); self.b.team.set_held('proj', True)
-        self.assertIn('停工', self.b.team.follow_gate('proj', {'title': '打包', 'plan': '发版'}))
-
-    def test_follow_steer_reopens_plan_task(self):
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
-        t = self.by('甲'); self.t.update(t['id'], status='done', cost=19.9, budget=20); self.t.event(t['id'], 'done', '结论：PASS'); n = self.t.ref(t)
-        self.layers(['[转交] proj\n让甲补测'], ['[投递 主控 节点]\n请安排补测\n[/投递]', f'[任务指令] {n} 补测 rewind'])
-        self.e.tick()
-        for _ in range(4):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        t = self.by('甲'); self.assertIn(t['status'], ('approved', 'running')); self.assertEqual(t['budget'], 20)   # 不续预算
-        box = open(os.path.join(self.t.tdir(t['id']), 'inbox.jsonl')).read()
-        self.assertEqual(box.count('补测 rewind'), 1); self.assertIn('"owner": false', box)
-
-    def follow(self, text, **kv):
-        if '甲' not in self.titles():
-            self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.jid = self.by('甲')['id']
-        if self.t.load(self.jid)['status'] == 'approved': self.t.update(self.jid, status='running')
-        self.t.update(self.jid, **dict({'status': 'done'}, **kv)); t = self.t.load(self.jid)
-        errs, made = [], []
-        ev = {'pm': 'proj', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'hop': 2, 'follow': True}
-        self.b.follow_cmds(ev, text.replace('N', self.t.ref(t)), errs, made, 'k'); return self.t.load(self.jid), errs
-
-    def test_follow_steer_limits(self):
-        for text, kv, why in (('[任务指令] N 预算加到 50', {}, '预算'), ('[任务指令] N 放开验收测试', {}, '验收'), ('[任务指令] N 再测', {'checkpoint': True}, '检查点'),
-                              ('[任务指令] N 再测', {'title': '发 stable'}, '正式发布'), ('[任务指令] N 合并好了\n发版: 照 docs/releasing.md 走完\n原因: 下一步', {'lead': True}, '发版'), ('[任务指令] N 再测', {'plan': ''}, '方案任务'), ('[任务指令] N 再测', {'project': 'other'}, '方案任务'),
-                              ('[任务指令] N 再测', {'origin': {'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'm'}}, '方案任务')):
-            with self.subTest(text + why):
-                self.setUp(); t, errs = self.follow(text, **kv)
-                self.assertTrue(errs and why in errs[0], errs); self.assertEqual(t['status'], 'done')
-        self.setUp(); self.follow(''); self.t.update(self.jid, status='approved'); self.t.update(self.jid, status='running'); t, errs = self.follow('[任务指令] N 再测', status='waiting'); self.assertIn('等答复', errs[0])
-        self.setUp(); self.follow(''); self.b.team.set_held('proj', True); t, errs = self.follow('[任务指令] N 再测'); self.assertIn('停工', errs[0])
-        self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，推 stable\n原因: 下一步', lead=True)   # 正文提发版不算（3.24 起只认 --release）：照转，负责人不凭正文发版
-        self.assertEqual(errs, [])
-        self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，补一条回归测试\n原因: 下一步', lead=True)   # 主人没说话的这一轮，负责人的发版指令不转（3.19.5），别的照转
-        self.assertEqual(errs, []); self.assertIn(t['status'], ('approved', 'running'))
-        self.setUp(); t, errs = self.follow('[任务指令] N 合并好了，照发版规矩打 v2.0.0 标签、发 Release\n原因: 下一步')   # 老方案的任务照老规矩（3.19.6）
-        self.assertEqual(errs, []); self.assertIn(t['status'], ('approved', 'running'))
-        self.setUp(); t, errs = self.follow('[任务指令] N 补 2.0.0 的发版说明，先不要打 v2.0.0 标签和发 Release\n原因: 下一步', lead=True)   # 只提到发版的照转（3.19.7）
-        self.assertEqual(errs, []); self.assertIn(t['status'], ('approved', 'running'))
+        """原 test_held_project_not_dispatched：停工的项目，主负责人也派不出去。"""
+        self.start()
+        self.b.team.set_held('proj', True); self.rcpts.clear(); self.wake_lead()
+        self.e.as_lead(self.rel('打包'))
+        self.assertIn('停工', ' '.join(self.rcpts)); self.assertEqual(self.titles(), ['甲'])
 
     def test_release_asks(self):
         """认发版的指令：有“发版:”那一行的、明说发版动作的认；只提到发版说明、打标签功能、正式环境，或者说先不要发的不认（3.19.7）。"""
@@ -456,15 +300,12 @@ class FollowPlanTest(Base):
         self.assertEqual([x for x in yes if not self.b.team.asks_release(x)], [])
         self.assertEqual([x for x in no if self.b.team.asks_release(x)], [])
 
-    def test_follow_steer_idempotent(self):
-        self.follow('[任务指令] N 再测'); t, errs = self.follow('[任务指令] N 再测')
-        self.assertEqual(errs, []); self.assertEqual(open(os.path.join(self.t.tdir(t['id']), 'inbox.jsonl')).read().count('再测'), 1)
-
     def test_sync_details(self):
         self.assertEqual(self.t.hook_env(True, True, 'c')['TZ'], 'Asia/Shanghai')
-        self.follow(''); self.t.update(self.jid, status='approved', turn=0)
-        open(os.path.join(self.t.tdir(self.jid), 'events.jsonl'), 'w').close()
-        self.assertEqual(self.b.ftask_span(self.t.load(self.jid)), (0, 0)); self.assertIn('还没开工', self.b.ftask_meta([self.t.load(self.jid)])['desc'])
+        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); jid = self.by('甲')['id']
+        self.t.update(jid, status='approved', turn=0)
+        open(os.path.join(self.t.tdir(jid), 'events.jsonl'), 'w').close()
+        self.assertEqual(self.b.ftask_span(self.t.load(jid)), (0, 0)); self.assertIn('还没开工', self.b.ftask_meta([self.t.load(jid)])['desc'])
 
     def test_quiet_task_reserves_half(self):
         R = self.t.res; c = R.conf({}); G = R.GB; run = [{'id': 1, 'mem_est': 4 * G}]
@@ -473,30 +314,75 @@ class FollowPlanTest(Base):
         with mock.patch.object(self.t, 'cpu_ns', lambda t: 5):
             self.assertFalse(self.t.quiet({'id': 9, 'turn': 1}, 1000)); self.assertFalse(self.t.quiet({'id': 9, 'turn': 1}, 1300)); self.assertTrue(self.t.quiet({'id': 9, 'turn': 1}, 1601))
 
-    def test_other_marks_not_run(self):
-        self.start(['[转交] proj\n合好了'], [f'[取消任务] {self.t.ref(self.seed)} 试试', '[不回]'])
-        self.assertTrue(any('[服务回执]' in p and '[取消任务]' in p for p in self.pm_prompts()))
 
-    def test_command_line_and_forged_records_do_not_follow(self):
-        src = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_x', 'sender_id': self.b.OWNER_OPEN_ID}
-        self.start([], []); n = len(self.new()); key = self.t.dl.KEY
-        self.t.dl.KEY = None   # 命令行进程里没有签名的钥匙
-        try: self.t.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': True, 'hop': 1}, '项目经理 proj', '留言', '伪造', extra={'follow': True, 'src_im': src}, trusted=True)
-        finally: self.t.dl.KEY = key
-        self.layers([], [self.rel('打包'), '[不回]'])
-        for _ in range(3):
-            st = self.t.dl.limits(self.t); st['merge'] = {}; self.t.dl.limits_save(self.t, st); self.b.delivery_tick(); self.e.drain()
-        self.assertEqual(len([t for t in self.new() if t['status'] != 'pending']), n)
+class LeadCmdTest(Base):
+    """原 test_team 里“主控转回来、项目经理接着派”那组测试的不变量，在 5.0 用主负责人成员的命令重新表达（闸门打开）。"""
+    LEGACY = True
 
-    def test_tampered_record_loses_signature(self):
-        self.b.tasks.dl.submit(self.t, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 1}, '项目经理 proj', '留言', 'x', 1, False, {'follow': True, 'src_im': {'sender_id': 'a'}}, trusted=True)
-        r = self.b.tasks.dl.load(self.t)[-1]; self.assertTrue(self.b.tasks.dl.follows(r))
-        self.assertFalse(self.b.tasks.dl.follows(dict(r, src_im={'sender_id': 'b'}))); self.assertFalse(self.b.tasks.dl.follows({k: v for k, v in r.items() if k != 'sig'}))
+    def lead(self, *scripts):
+        self.layers(['[转交] proj 做'], list(scripts)); self.say('开工')
 
-    def test_coworker_chain_cannot_follow(self):
-        self.assertIsNone(self.b.follow_src([{'id': 1, 'ts': 1, 'to': {}, 'kind': '节点', 'follow': True, 'from': {'type': 'pm', 'owner': True, 'key': 'proj:proj:p2p:oc_p'}, 'sig': 'x'}], None))
-        self.assertFalse(self.b.follow_ok({'channel': 'feishu', 'sender_id': A.MATE, 'chat_type': 'p2p', 'message_id': 'm'}))
-        self.assertFalse(self.b.follow_ok({'channel': 'feishu', 'sender_id': self.b.OWNER_OPEN_ID, 'chat_type': 'group', 'message_id': 'm'}))
+    def test_partial_success_kept_not_repeated(self):
+        """原 test_partial_success_kept_not_repeated：同一个标题再派一次被拒（已经派过），已派出去的不动、不重复。"""
+        self.lead(PLAN + block(self.e.repo, '甲', 'src/a'))
+        self.rcpts.clear(); self.wake_lead(); self.e.as_lead(block(self.e.repo, '甲', 'src/a'))
+        self.assertEqual([t['title'] for t in self.new()], ['甲'])
+        self.assertTrue(any('已经派过' in r for r in self.rcpts), self.rcpts)
+
+    def test_instruct_same_rid_enters_the_inbox_once(self):
+        """原 test_follow_steer_idempotent：同一个请求号的指令只进一次收件箱。"""
+        self.lead(PLAN + block(self.e.repo, '甲', 'src/a')); self.e.tick(); a = self.by('甲'); self.wake_lead(); lt = self.e.lead_task()
+        m = self.t.members.of_task(self.t._me(), lt)
+        req = {'task': self.t.ref(a), 'text': '接着改', 'rid': 'r1'}
+        r1 = self.b.member_instruct(m, lt, dict(req)); r2 = self.b.member_instruct(m, lt, dict(req))
+        self.assertIn('ok', r1); self.assertIn('不重复', r2.get('ok', ''))
+        self.assertEqual(len([x for x in self.t.inbox_items(a['id']) if x['text'] == '接着改']), 1)
+
+    def test_non_owner_words_reach_the_lead_without_owner_identity(self):
+        """原 test_coworker_chain_cannot_follow：同事（非主人）的话送到主负责人，条目不带主人身份；它的指令也发不了版、加不了预算。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        st, t, _ = self.t.members.deliver(self.t, m['name'], '帮我看看', {'sender_name': '同事甲', 'sender_id': A.MATE, 'owner': False, 'message_id': 'om_mate1', 'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group'})
+        items = self.t.inbox_items(t['id']); self.assertEqual([x['owner'] for x in items if x['text'] == '帮我看看'], [False])
+        self.assertFalse(self.t.personal(self.t.load(t['id'])))   # 同事起的链：到不了主人权限
+        self.t.update(t['id'], status='running', turn=1)
+        a = self.e.task(title='乙', thing='乙', plan='x', member=m['name'], status='running')
+        for k, v in (('release', '只发 beta'), ('budget', '30'), ('unlock-accept', True)):
+            r = self.b.member_instruct(m, self.t.load(t['id']), {'task': self.t.ref(a), 'text': '做', k: v})
+            self.assertIn('err', r, k)
+
+    def test_handoff_same_message_goes_once(self):
+        """原 test_rewrite_does_not_repeat_handover：同一条消息重送（重写、重启）只进一次收件箱。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj'); ev = {'sender_name': '小王', 'sender_id': A.OWNER, 'owner': True, 'message_id': 'om_dup1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p'}
+        s1, t1, _ = self.t.members.deliver(self.t, m['name'], '开工', ev)
+        s2, t2, _ = self.t.members.deliver(self.t, m['name'], '开工', ev)
+        self.assertEqual(s2, 'dup'); self.assertEqual(len([x for x in self.t.inbox_items(t1['id']) if x['text'] == '开工']), 1)
+
+    def test_two_handoffs_in_one_turn_go_to_their_own_members(self):
+        """原 test_two_handovers：主控一轮交了两条 handoff，各到各的成员：主人原话各带一份（带主人身份），各自的协调留言只给各自。"""
+        first = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='add', name='乙', repo=str(self.e.repo), intro='测试成员', objective='把活做好'),
+                                         {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}})
+        self.assertTrue(ok, msg)
+        ev = self.e.ev('两边都看一下')
+        res = '好\n' + '\n'.join(self.b.team.rec_line({'op': 'handoff', 'to': n, 'text': f'给{n}的背景'}) for n in (first, '乙'))
+        self.b.handover(ev, res)
+        for n in (first, '乙'):
+            ins = [x for t in self.t.all_tasks() if t.get('member') == n for x in self.t.inbox_items(t['id'])]
+            self.assertEqual([(x['kind'], x['text'], x['owner']) for x in ins], [('指令', '两边都看一下', True), ('留言', f'给{n}的背景', False)], n)
+
+    def test_small_task_done_goes_only_to_the_upper_member(self):
+        """原 test_small_task_done_is_absorbed：下级（上级是成员）的任务做完，回报只进上级成员的收件箱，不发主人、不叫醒主控。"""
+        self.wake_lead(); lt = self.e.lead_task()
+        r = self.b.task_cmd({'task': lt['id'], 'type': 'task'}, 'member', {'do': 'add', 'name': '小乙', 'repo': str(self.e.repo), 'intro': '测试下级', 'objective': '把活做好'})
+        self.assertIn('ok', r, r)
+        t = self.e.task(title='小活', thing='小乙', member='小乙', status='running')
+        self.t.update(t['id'], status='done', finished=time.time()); self.t.event(t['id'], 'done', '做完了', body='做完了', note='')
+        n, ns = len(self.e.sent), len(self.e.streams)
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(self.e.sent[n:], [], '主人没收到消息'); self.assertEqual(len(self.e.streams), ns, '主控没被叫起来')
+        got = [x for x in self.t.inbox_items(lt['id']) if x['kind'] == '留言']
+        self.assertEqual(len(got), 1); self.assertIn('小乙', got[0]['who']); self.assertIn('做完了', got[0]['text']); self.assertFalse(got[0]['owner'])
+        self.assertEqual(self.t.load(t['id'])['posted'], len(self.t.events(t['id'])))
 
 
 class HoldTest(Base):
@@ -525,7 +411,7 @@ class HoldTest(Base):
         self.assertEqual(self.by('甲')['status'], 'running')
 
     def test_pm_cannot_hold(self):
-        ev = dict(self.e.ev('x'), pm='proj')
+        ev = dict(self.e.ev('x'), proj='proj')
         self.assertIn('没执行', self.b.hold_marks(ev, '[停] proj')); self.assertFalse(self.b.team.held('proj'))
 
     def test_coworker_cannot_stop(self):
@@ -539,36 +425,18 @@ class BoardTest(Base):
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
         self.layers(['A', 'B', 'C'], [])
         self.say('进度'); self.say('进度2')
-        ps = [s['prompt'] for s in self.e.streams if 'FCB_LAYER' not in s['env']]
+        ps = [s['prompt'] for s in self.e.streams]
         self.assertIn('进行中 甲', ps[-2]); self.assertIn('还没派：乙、丙、收口', ps[-2]); self.assertNotIn('[看板] 服务', ps[-1])
         self.assertNotIn('proj', (lambda p: p.split('消息原文')[-1])(self.mate()))
 
     def mate(self):
         self.say('嗨', sender=A.MATE, chat='oc_mate'); return self.e.streams[-1]['prompt']
 
-    def test_small_task_done_is_absorbed(self):
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
-        t = self.by('甲'); self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')
-        n = len(self.e.sent); self.layers([], ['看过了']); self.e.tick(); self.b.delivery_tick(); self.e.drain()
-        self.assertEqual([x[2] for x in self.e.sent[n:] if x[0] == 'reply'], [f"{self.t.ref(t)} 完成：甲（整改 1/1）"])   # 只有服务自己同步的那一行，没走模型
-        self.assertEqual(self.t.load(t['id'])['posted'], len(self.t.events(t['id'])))
-
-    def test_pm_dispatch_from_report(self):
-        self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工'); self.e.tick()
-        t = self.by('甲'); self.t.update(t['id'], status='done'); self.t.event(t['id'], 'done', '结论：PASS')
-        self.layers([], ['过\n' + block(self.e.repo, '乙', 'src/b') + block(self.e.repo, '丙', 'src/c', '甲')]); self.e.tick()
-        self.assertEqual([x['title'] for x in self.new()], ['甲', '乙', '丙'])
-
-    def test_pm_owner_request_goes_through_controller(self):
-        self.layers(['[转交] proj 做', 'CTRL-要你定一件事'], ['[投递 主人 方向]\nPM-ASK 要不要做'])
-        self.say('开工')
-        self.assertIn('CTRL-要你定一件事', self.said()); self.assertNotIn('PM-ASK', self.e.out())
-
-
 class VisibleTest(Base):
     def test_silent_variants(self):
         v = self.b.team.visible
-        for x in ('[不回]', ' [不回] \n', '[不回]。', '[不回]\n[看板] x', '[处理掉] 小改'): self.assertEqual(v(x), '', x)
+        for x in ('[不回]', ' [不回] \n', '[不回]。', '[不回]\n[看板] x'): self.assertEqual(v(x), '', x)
+        self.assertEqual(v('[处理掉] 小改'), '[处理掉] 小改')   # 5.0：dismiss 命令已删，这个老标记不再认
         for x in ('守则里写的“[不回]”是内部标记', '用 `[不回]` 表示', '```\n[不回]\n```'): self.assertEqual(v(x), x)
         self.assertEqual(v('话\n[交接]\n现状：x'), '话')
 

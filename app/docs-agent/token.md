@@ -1,5 +1,7 @@
 # token：压缩和缓存
 
+> 压缩窗口和缓存时长怎么调
+
 跟着 Agent 走。服务给默认，实例配置 `tasks.agents.<名字>.token` 可改，成员可以再覆盖（`member --do set --token "键=值 ..."`）。
 
 | 键 | Claude 默认 | 意思 |
@@ -13,4 +15,5 @@
 
 - 不是成员的任务照 4.0 以前的规矩：55 分钟、15 万。
 - agy：用同一段对话续接（`--conversation`），它自己压缩旧对话。
-- Pi、Devin、ZCode：只留配置口子，暂不续接。
+- Devin：用同一段会话续接（`session/load`）。
+- Pi、ZCode：只留配置口子，暂不续接。

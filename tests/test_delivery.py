@@ -10,12 +10,12 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import V2Base, pm_or_ctrl  # noqa: E402
+from bases import V2Base  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 
 
 class DeliveryPersistTest(unittest.TestCase):
-    """第 9 项：发给主控、项目经理的投递，会话那一轮处理完才标“已送”；交给会话后服务重启，下一拍重新送。"""
+    """第 9 项：发给主控的投递，会话那一轮处理完才标“已送”；交给会话后服务重启，下一拍重新送。"""
 
     def test_restart_before_turn_redelivers(self):
         e = Inst(self); t = e.task()
@@ -63,19 +63,22 @@ class DeliveryRetryTest(unittest.TestCase):
             r = self.dl.find(self.tk, rec['id'])
             self.assertEqual((r['status'], r.get('retried')), ('dropped', 4), shape)
 
-    def test_redelivery_does_not_dispatch_twice(self):
+    def test_redelivery_does_not_hand_over_twice(self):
+        """5.0：投递轮里主控只能 handoff（这一轮没有主人的消息，只送留言）：派活之后、标已送之前出错，重送的那一轮不再给负责人留一次言。"""
         e = self.e
-        e.respond = lambda p, env, cmd: f"派一个。\n\n[派活]\n仓库: {e.repo}\n标题: IDEM-修个东西\n任务书:\n做 X\n"
+        e.respond = lambda p, env, cmd: "转给负责人。\n[转交] proj\nIDEM-这个问题交给你看"
         self.send('IDEM-问题', kind='问题')
+        lead = e.t.members.lead_of(e.t._me(), 'proj')['name']
+        notes = lambda: [i['text'] for x in e.t.all_tasks() if x.get('member') == lead for i in e.t.inbox_items(x['id']) if i['kind'] == '留言' and i['who'] == '主控']
         orig = e.b.task_say
-        def crash(*a, **k): raise RuntimeError('派活之后、标已送之前出错')
+        def crash(*a, **k): raise RuntimeError('转交之后、标已送之前出错')
         e.b.task_say = crash
         self.tickd()
-        self.assertEqual(len([x for x in e.t.all_tasks() if x['title'] == 'IDEM-修个东西']), 1)
+        self.assertEqual(notes(), ['IDEM-这个问题交给你看'])
         e.b.task_say = orig
         self.tickd()
-        self.assertEqual(len([x for x in e.t.all_tasks() if x['title'] == 'IDEM-修个东西']), 1, '重送的那一轮不再派一次')
-        self.assertIn('不重复派', e.out())
+        self.assertEqual(notes(), ['IDEM-这个问题交给你看'], '重送的那一轮不再留一次言')
+        self.assertFalse([i for x in e.t.all_tasks() if x.get('member') == lead for i in e.t.inbox_items(x['id']) if i['kind'] == '指令' and i['owner']], '留言不带主人身份')
 
 
 # ================= 2. 防刷屏真的生效（方案 7.5）=================
@@ -219,7 +222,7 @@ class DeliveryTurnTest(V2Base):
         return p.read_text(encoding='utf-8') if p.exists() else ''
 
     def test_controller_turn_at_hop_limit_does_not_forward(self):
-        """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、项目经理、主控能一直绕圈）。"""
+        """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、成员、主控能一直绕圈）。"""
         t = self.task(hop=2)
         ref = self.e.t.ref(t)
         self.e.respond = lambda p, env, c: f'[任务指令] {ref} 再改一版'
@@ -230,8 +233,8 @@ class DeliveryTurnTest(V2Base):
         dm = '\n'.join(str(x) for x in self.e.sent if '服务按上限停下' in str(x))   # #77：服务写的摘要，不叫主人回“继续”
         self.assertIn(f'给 {ref} 的指令', dm); self.assertNotIn('继续', dm)
 
-    def test_controller_turn_forward_counts_auto_follow_and_hop(self):
-        """跳数没到上限：主控转的指令进任务收件箱，占一次自动追加，任务的跳数接着数。"""
+    def test_controller_turn_forward_is_a_note_and_counts_hop(self):
+        """跳数没到上限：主控转的追加话进任务收件箱，是留言（署主控、不带主人身份、不占自动追加的次数），任务的跳数接着数。"""
         t = self.task()
         ref = self.e.t.ref(t)
         self.e.respond = lambda p, env, c: f'[任务指令] {ref} 补个测试'
@@ -239,52 +242,46 @@ class DeliveryTurnTest(V2Base):
         self.e.tick()
         x = self.e.t.load(t['id'])
         self.assertIn('补个测试', self.inbox(t))
-        self.assertEqual(x['auto_follow'], 1); self.assertEqual(x['hop'], 2)
+        self.assertEqual(x.get('auto_follow', 0), 0); self.assertEqual(x['hop'], 2)
+        it = self.e.t.inbox_items(t['id'])[-1]
+        self.assertEqual((it['kind'], it['who'], it['text']), ('留言', '主控', '补个测试')); self.assertFalse(it['owner'])
 
-    def test_auto_completion_not_deduped(self):
-        """同一句结论的两次失败，防沉默补投两次都送到主控，不被 30 分钟去重吞掉。"""
-        self.e.respond = pm_or_ctrl('看过了。')
-        t = self.task(status='failed')
+    def test_same_failure_twice_not_deduped(self):
+        """同一句结论的两次失败，成员的话原样直达主人，两条都发，不被 30 分钟去重吞掉、也不合并（主控一条也没收到）。"""
+        t = self.task(status='failed', member='负责人', thing='成员-负责人')
         self.e.t.event(t['id'], 'failed', '结论：BLOCKED（测试挂了）')
         self.e.tick()
         self.e.t.event(t['id'], 'failed', '结论：BLOCKED（测试挂了）')
         self.e.tick()
-        self.assertEqual(len([r for r in self.recs() if r['to']['to'] == '主控' and r.get('auto')]), 2)
+        self.assertEqual(len([r for r in self.recs() if r.get('direct') and '测试挂了' in r['text']]), 2)
+        self.assertEqual([r for r in self.recs() if r['to']['to'] == '主控'], [])
 
-    def test_ctrl_over_hop_to_pm_not_dumped_on_owner(self):
-        """#109：主控给项目经理的留言超了跳数：写给项目经理的原话不转给主人；回执告诉主控没送到、要它自己跟主人说。"""
+    def test_ctrl_over_hop_to_task_not_dumped_on_owner(self):
+        """#109：主控给任务的留言超了跳数：写给任务的原话不转给主人；回执告诉主控没送到、要它自己跟主人说。"""
         me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 3}
-        r = self.e.t.dl.submit(self.tk, me, '项目经理 proj', '留言', 'PM-ONLY 授权好了，排期能做了')
+        r = self.e.t.dl.submit(self.tk, me, self.e.t.ref(self.e.task()), '留言', 'CTRL-ONLY 授权好了，排期能做了')
         self.assertIn('收不到', r); self.assertIn('用你自己的话', r); self.assertNotIn('已交给', r)
         self.assertEqual(self.recs()[-1]['to']['to'], '记录')
         self.e.tick()
-        self.assertNotIn('PM-ONLY', self.e.out())
+        self.assertNotIn('CTRL-ONLY', self.e.out())
 
     def test_ctrl_over_hop_replay_owner_hears_ctrl_words(self):
-        """#109 那一晚的形状：项目经理在主人私聊里转来第 3 跳的节点，主控那一轮给项目经理留言被拦；主人收到的是主控自己的话，不是给项目经理的原话。"""
-        self.e = Inst(self, lambda c: c.__setitem__('team', {'strict': True})); self.tk = self.e.t._me()   # 正式实例开着 strict
-        src = self.e.ev('Buffer 授权好了吗')
-        pm = self.e.t.dl.pm_sender('proj', 'proj:proj:p2p:oc_p', True)
-        self.e.t.dl.submit(self.tk, pm, '主控', '节点', 'NODE-补跑已经交了', 2, None, {'voice': True, 'auto': True, 'src_im': src}, trusted=True)
+        """#109 那一晚的形状：任务在第 3 跳往主控交节点，主控那一轮给任务留言被拦；主人收到的是主控自己的话，不是给任务的原话。"""
+        t = self.task(hop=2)
+        ref = self.e.t.ref(t)   # 节点是这个任务交上来的，主控回头给的留言也是写给它
         got = []
         def respond(prompt, env, cmd):
             if 'NODE-补跑' not in prompt: return '收到'
             me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': env['FCB_SESSION_KEY'], 'owner': False, 'hop': int(env['FCB_HOP'])}
-            got.append(self.e.b.send_now(me, {'to': '项目经理 proj', 'kind': '留言', 'text': 'PM-ONLY 主人已经授权过了'}))
-            return 'OWNER-SAYS 补跑交了；项目经理这次没叫起来，要接着排期就回我一句。'
+            got.append(self.e.b.send_now(me, {'to': ref, 'kind': '留言', 'text': 'CTRL-ONLY 主人已经授权过了'}))
+            return 'OWNER-SAYS 补跑交了；它这次没叫起来，要接着排期就回我一句。'
         self.e.respond = respond
-        self.limits(merge={}); self.e.b.delivery_tick(); self.e.drain()
+        self.send(t, '主控', '节点', 'NODE-补跑已经交了')
+        self.e.tick()
         self.assertTrue(got and '收不到' in str(got[0]), got)
         out = self.e.out()
         self.assertIn('OWNER-SAYS', out)
-        self.assertNotIn('PM-ONLY', out)
-
-    def test_follow_handoff_over_hop_tells_owner_in_plain_words(self):
-        """#109 的另一条路：主控办完事转回项目经理接着派（follow_marks），超了跳数：不悄悄丢，回复里用给人看的话说停在哪。"""
-        src = self.e.ev('接着派')
-        out = self.e.b.follow_marks(src, 'proj', 'p2p:oc_p', 6, '合好了。\n[转交] proj\nGO-ON 合好了，接着派', 'idem-x')   # 老写法由 legacy_marks 翻成命令记录
-        self.assertIn('项目经理这次没叫起来', out); self.assertNotIn('GO-ON', out)
-        self.assertEqual(self.recs()[-1]['to']['to'], '记录')
+        self.assertNotIn('CTRL-ONLY', out)
 
     def test_over_hop_to_people_not_rerouted(self):
         """超过跳数上限只拦往智能体去的；找主人要授权照送主人。"""

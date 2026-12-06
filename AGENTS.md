@@ -1,6 +1,6 @@
 # Yonty Bot · Agent Guide（L1）
 
-> 4.2.3 · 2026-12-05 · 维护：Yonty Bot contributors
+> 5.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 ## 目的
 
@@ -12,15 +12,15 @@
 | --- | --- | --- |
 | `AGENTS.md` / `CLAUDE.md` / `README.md` / `README.en.md` | L1：目的、目录地图、规则；接手入口；对外介绍（中文、英文） | 是 |
 | `VERSION` / `LICENSE` | 版本号（唯一来源）；MIT | 是 |
-| `app/` | 运行代码和实例模板：`bridge.py`（配置、状态和入口；按功能拆出 `bridge_channels.py` 飞书企微收发、`bridge_turns.py` 聊天一轮、`bridge_marks.py` 命令记录和身份套接字、`bridge_commands.py` 人发的命令和派活、`bridge_watch.py` 后台定时看的事、`bridge_routing.py` 路由和项目经理、`bridge_relay.py` 任务回报交主控、`bridge_ambient.py` 旁听、`bridge_perms.py` 权限请求的执行器和飞书卡片）、`tasks.py`（任务的数据、状态机、存储和命令行；拆出 `tasks_quota.py` 花费额度、`tasks_team.py` 负责人和档案、`tasks_run.py` 后台运行、`tasks_box.py` 沙箱、`tasks_finish.py` 闸门和收尾、`tasks_cloud.py` 云端执行。拆出去的只放代码，全局名字经 `br.`/`tk.` 现取，原模块按 `__all__` 绑回，别处照旧用 `bridge.名字`、`tasks.名字`）、`delivery.py`（投递）、`scheduler.py`（定时任务）、`resources.py`（按资源放行）、`devices.py`（设备租约）、`actions.py`（动作）、`grants.py`（读权限申请：主人批了服务替智能体读）、`perms.py`（权限请求：允许一次、总是允许、拒绝，超时自动拒绝并挂起，4.1）、`members.py`（成员、线、触发器、成员权限审批和 token 策略，4.0）、`docs-agent/`（给智能体读的产品说明：`总览.md` 每个会话都带，其余用 `tasks.py docs 主题` 读）、`webhook.py`（外部事件入口和盯着的工作）、`deps.json`（系统依赖清单，启动、`/status`、`/upgrade` 按它查）、`fsio.py`（写文件不跟软链接）、`outbox.py`（沙箱的发件箱）、`team.py`（方案、看板、停工、派活闸门：一个版本一个负责人）、`updates.py`（查更新、装更新）、`upgrade.py`（`/upgrade` 起的升级单元，新服务起不来就回滚）、`decide.py`（决策点和影子记录）、`agents.py`（智能体适配层）、`gate.py`（验证闸门怎么跑）、`ops.py`（操作表：智能体请服务办事的命令，字段、帮助和 JSON 回执都从它出）、`feishu_tasks.py`（飞书任务同步）、`retro.py`（复盘数据）、`hooks/`（含 `device_guard.py`、`irreversible_gate.py`、`scope_guard.py`，别家智能体的总钩子 `agent_hook.py` 和 Pi 的护栏扩展 `pi_guard.mjs`）、`roles/`（含 `项目经理.md`，只写跟服务打交道的接口）、`workflows/`（内置的项目经理工作流“版本负责人”，可用 `team.workflow` 换成用户自己的 skill，见 [docs/workflow.md](docs/workflow.md)）、`rules/`、`wecom_gateway.mjs`、`config.example.json`。第 1 步按层拆成包 | 是 |
+| `app/` | 运行代码和实例模板：`bridge.py`（配置、状态和入口；按功能拆出 `bridge_channels.py` 飞书企微收发、`bridge_turns.py` 聊天一轮、`bridge_marks.py` 命令记录和身份套接字、`bridge_commands.py` 人发的命令和派活、`bridge_watch.py` 后台定时看的事、`bridge_routing.py` 路由和成员直达、`bridge_relay.py` 任务回报交成员的上级（送不到才交主控）、`bridge_ambient.py` 旁听、`bridge_perms.py` 权限请求的执行器、飞书卡片的发和收、统一排按钮 `btn_rows`、`bridge_menu.py` 飞书自定义菜单点击回的卡片和“对话”按钮）、`tasks.py`（任务的数据、状态机、存储和命令行；拆出 `tasks_quota.py` 花费额度、`tasks_team.py` 负责人和档案、`tasks_run.py` 后台运行、`tasks_box.py` 沙箱、`tasks_finish.py` 闸门和收尾、`tasks_cloud.py` 云端执行。拆出去的只放代码，全局名字经 `br.`/`tk.` 现取，原模块按 `__all__` 绑回，别处照旧用 `bridge.名字`、`tasks.名字`）、`delivery.py`（投递）、`scheduler.py`（定时任务）、`resources.py`（按资源放行）、`devices.py`（设备租约）、`actions.py`（动作）、`grants.py`（读权限申请：主人批了服务替智能体读）、`perms.py`（权限请求：允许一次、总是允许、拒绝，超时自动拒绝并挂起，4.1）、`review.py`（PR 自动评审：挑 GitHub 合并请求事件、起评审成员的一轮、评完用登记过的动作贴评论，5.0）、`members.py`（成员、线、触发器、成员权限审批和 token 策略，4.0；成员档案、项目主负责人和 `state/projects.json`、临时成员、5.0 迁移 `migrate5`）、`docs-agent/`（给智能体读的产品说明：`准则.md` 是系统准则，每个会话都带（主控聊天放在最前，S9）；`总览.md` 只有聊天会话带；`主控.md` 是主控守则瘦身后挪出来的细则（命令写法、任务回报收尾、同事派活），不进成员的主题清单；其余（含 `版本负责人.md`、`项目.md`、可选读的 `项目负责人参考.md`）用 `tasks.py docs 主题` 读，成员和任务会话的提示里带主题清单，每篇首部的 `> 一句话` 就是清单上的说明）、`webhook.py`（外部事件入口和盯着的工作）、`deps.json`（系统依赖清单，启动、`/status`、`/upgrade` 按它查）、`fsio.py`（写文件不跟软链接）、`outbox.py`（沙箱的发件箱）、`team.py`（方案、看板、停工、派活闸门：一个版本一个负责人）、`updates.py`（查更新、装更新）、`rules_size.py`（主控系统提示的拼法、agy 超 24KB 时各节字节数，`tasks.py` 和 `scaffold.py` 共用，5.0）、`agent_updates.py`（底层 Agent 程序的版本检测、`/agents update` 一键更新、更新后自检、自检不过暂停派活，记在 `state/agents-versions.json`，5.0）、`upgrade.py`（`/upgrade` 起的升级单元，新服务起不来就回滚）、`decide.py`（决策点和影子记录）、`agents.py`（智能体适配层）、`gate.py`（验证闸门怎么跑）、`ops.py`（操作表：智能体请服务办事的命令，字段、帮助和 JSON 回执都从它出）、`feishu_tasks.py`（飞书任务同步）、`retro.py`（复盘数据）、`hooks/`（含 `device_guard.py`、`irreversible_gate.py`、`scope_guard.py`，别家智能体的总钩子 `agent_hook.py` 和 Pi 的护栏扩展 `pi_guard.mjs`）、`roles/`（角色模板，不含项目经理：5.0 起项目由主负责人成员带）、`workflows/`（内置的项目工作流“版本负责人”，可用 `team.workflow` 换成用户自己的 skill，见 [docs/workflow.md](docs/workflow.md)）、`rules/`、`wecom_gateway.mjs`、`config.example.json`。第 1 步按层拆成包 | 是 |
 | `UPGRADE.json` | 发布说明：低于哪版升级要等任务跑完、哪些版本有人工步骤 | 是 |
 | `scripts/` | `scaffold.py` 生成或升级实例；`ids.sh` 查飞书 ID；`device-wrapper.sh` 装在设备上的命令入口，拒绝运行 claude | 是 |
 | `scripts/ci/` | CI 的测试分法：`sandbox-tests.txt`（要起沙箱、放 GitHub 自带机器跑的测试编号）、`split_tests.py`（核对分法、分两边跑）。说明见 [docs/ci.md](docs/ci.md) | 是 |
-| `docs/` | 文档，入口 [docs/README.md](docs/README.md) 按上手、场景、原理、参考、排障分类：上手（`quickstart.md`、`setup.md`、`guide.md`）、场景（`usage.md`、`members.md`、`tasks.md`、`schedules.md`、`workflow.md`、`wecom.md`、`webhook.md`）、原理（`architecture.md`、`boundary.md`、`cache.md`）、参考（`config.md`、`releasing.md`、`ci.md`）、排障（`troubleshooting.md`）。`archive/` 放已实现的方案（`plan-2.0.md`、`plan-protocol.md` 原路径是跳转页）。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
+| `docs/` | 文档，入口 [docs/README.md](docs/README.md) 按上手、场景、原理、参考、排障分类：上手（`quickstart.md`、`setup.md`、`guide.md`）、场景（`usage.md`、`members.md`、`tasks.md`、`schedules.md`、`workflow.md`、`wecom.md`、`feishu-menu.md`、`webhook.md`）、原理（`architecture.md`、`boundary.md`、`cache.md`）、参考（`config.md`、`releasing.md`、`ci.md`）、排障（`troubleshooting.md`）。`archive/` 放已实现的方案（`plan-2.0.md`、`plan-protocol.md` 原路径是跳转页）。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
 | `docs/assets/` | README 和文档的图片：主视觉和示意图（生成的插画，`hero/`、`diagrams/`）、截图（`screenshots/`）、群聊场景（摆拍，`scenes/`），以及生成图和场景图的记录（`source/generated/`、`source/scenes/`）。单个不超过 5 MB，合计不超过 15 MB，更大走 Release 附件。见 [docs/assets/README.md](docs/assets/README.md) | 是 |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | 更新日志；协作指南；安全问题怎么报；行为准则 | 是 |
 | `.github/` | `workflows/ci.yml`（唯一的 CI 工作流）、议题和合并请求模板 | 是 |
-| `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），新测试写进对应功能的文件，不按评审轮次建文件；几组共用的基类和小工具在 `bases.py`。`legacy_marks.py` 把假模型照老写法写的脚本翻成命令记录（3.27 删了服务里的文字解析） | 是 |
+| `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），新测试写进对应功能的文件，不按评审轮次建文件；几组共用的基类和小工具在 `bases.py`。`test_direct.py` 是 5.0 直达通道的主线和负向测试（成员名前缀、对话中、handoff、引用回复、回话原样直达）。`test_upward_relay.py` 是回程往上交（下级汇报只到上级成员，主负责人的话直达主人，送不到才交主控）。`test_direct_back.py` 是直达的回程和去程细节（10 分钟 10 条合成、回话回来源聊天、兜底、抄送账只记真送到的、留言不叫醒、deliver 的幂等和附件、引用识别、非 Claude 对话轮硬拦）。`legacy_marks.py` 把假模型照老写法写的脚本翻成命令记录（3.27 删了服务里的文字解析） | 是 |
 | `_tmp/` | 临时产物，任务结束即删 | 否 |
 | 实例目录 | 配置、守则、`prompts/`（常驻提示词，见 [docs/config.md](docs/config.md)）、聊天和任务状态。在仓库外，不进 Git | 否 |
 
@@ -32,7 +32,7 @@
 
 ## 主线
 
-私聊派活 → 任务（交给线上的成员）在后台跑 → 回报给协调人 → 协调人收尾 → 合并请求。每个 PR 都要保证这条主线的测试通过。
+私聊派活（经主控分发，或直接对成员说）→ 项目主负责人拆活 → 任务（交给线上的成员）在后台跑 → 回报给上级（主负责人的话直达主人）→ 合并请求。每个 PR 都要保证这条主线的测试通过。
 
 ## 规则
 

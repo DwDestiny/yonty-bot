@@ -174,11 +174,10 @@ def merged_why(t):
     return f"的分支 {b} 还没合进 {tg}（查过合并请求、提交记录和内容）"
 
 
-def cleanup(t, project=""):
-    """删掉已合并任务的工作树、本地和远端的 bot/ 分支。权限按任务记录：主人派的才删，不看这一轮是谁（#68：主控处理项目经理投递那一轮不带主人身份）。
-    project：项目经理那一轮只能清本项目的。幂等：清过的再清说已经清过。返回 (成没成, 说明)。"""
+def cleanup(t):
+    """删掉已合并任务的工作树、本地和远端的 bot/ 分支。权限按任务记录：主人派的才删，不看这一轮是谁（#68：主控处理投递那一轮不带主人身份）。
+    幂等：清过的再清说已经清过。返回 (成没成, 说明)。"""
     n = tk.ref(t)
-    if project and t.get("project") != project: return False, f"{n} 不是 {project} 的任务"
     if t.get("cleaned"): return True, f"{n} 已经清理过了"
     if not (t.get("requester") or {}).get("owner"): return False, f"{n} 不是{tk.OWNER_NAME}派的，它的工作树和分支服务不删"
     if t["status"] not in ("done", "cancelled"): return False, f"{n} {tk.LABEL.get(t['status'], t['status'])}，做完或取消了才能清"
@@ -244,6 +243,8 @@ def create_mr(argv, owner=False):
     if ct: cwd = ct["repo"]; a.branch = a.branch or ct["branch"]   # 定时运行的 clone 里不跑 git，到主仓库里用拉回来的分支
     branch = a.branch or tk.git(cwd, "branch", "--show-current").stdout.strip()
     if not branch: sys.exit("当前不在分支上")
+    if next((x for x in tk.all_tasks() if x.get("chat") and x.get("branch") == branch), None):
+        sys.exit("这个分支属于对话的一轮（跟人说话，不是交付），不建合并请求。要交付改动，请主人派一个任务。")   # 5.0：服务端硬拦，不只写在提示词里
     if not owner and not branch.startswith("bot/"):
         sys.exit(f"命令行只能从 bot/ 开头的分支建合并请求（当前 {branch}）。{tk.OWNER_NAME}要从别的分支建：在{tk.OWNER_NAME}私聊的那一轮由主控跑 tasks.py mr --repo <仓库> --branch {branch} --title '<标题>'，服务按{tk.OWNER_NAME}的身份建")
     if tk.git(cwd, "ls-remote", "--exit-code", "--heads", "origin", branch).returncode != 0:

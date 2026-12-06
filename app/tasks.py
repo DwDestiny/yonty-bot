@@ -52,7 +52,7 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops")
+fsio, outbox, res, dl, agents, gate, ops, rules_size = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size")
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
@@ -71,20 +71,19 @@ if _cb and os.path.exists(os.path.join(_cb, "claude")) and _cb not in os.environ
     os.environ["PATH"] = _cb + os.pathsep + os.environ.get("PATH", "")
 
 # ---------- Claude 参数和钩子环境：聊天会话和任务会话共用，缓存前缀才一致 ----------
-# ---------- 常驻提示词（#103）：项目经理、角色、项目各一份，服务开会话时主动注入 ----------
+# ---------- 常驻提示词（#103）：角色、项目各一份，服务开会话时主动注入 ----------
 PROMPTS = os.path.join(ROOT, "prompts")   # 实例目录，智能体只读（scaffold 的 INST_LOCKED），主人改文件或让主控用 tasks.py persona 交给服务写
-PERSONA_KINDS = {"项目经理": "", "角色": "角色", "项目": "项目"}
+PERSONA_KINDS = {"角色": "角色", "项目": "项目"}
 NAME_OK = re.compile(r"[\w\u4e00-\u9fff.-]{1,40}")
 
 def persona_path(kind, name=""):
-    if kind == "项目经理": return os.path.join(PROMPTS, "项目经理.md")
     if kind not in ("角色", "项目") or not NAME_OK.fullmatch(name or "") or name.startswith("."): return None
     return os.path.join(PROMPTS, kind, name + ".md")
 
-def persona_parts(project="", role="", pm=False):
-    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（项目经理、角色、项目），项目的最后、最具体。"""
+def persona_parts(project="", role=""):
+    """这次会话要带的常驻提示词：[(标题, 正文)]，顺序固定（角色、项目），项目的最后、最具体。"""
     out = []
-    for kind, name, on in (("项目经理", "", pm), ("角色", role, bool(role)), ("项目", project, bool(project))):
+    for kind, name, on in (("角色", role, bool(role)), ("项目", project, bool(project))):
         p = persona_path(kind, name) if on else None
         body = ""
         if p and os.path.isfile(p):
@@ -94,19 +93,109 @@ def persona_parts(project="", role="", pm=False):
         if body: out.append((f"{kind}{'：' + name if name else ''}的常驻提示词（{OWNER_NAME}定的）", body))
     return out
 
-def rules_for(project="", role="", pm=False):
-    """守则加上常驻提示词拼成的一份系统提示文件。内容一样就是同一个文件（按内容取名），缓存前缀稳定；没有提示词就用守则本身。"""
-    parts = persona_parts(project, role, pm)
-    ov = overview()
-    if not parts and not ov: return RULES
+RULES_TASK_MAX = 12 * 1024   # 任务和成员会话的系统提示超过这个只记一条决策，不拦（agy 另有 24KB 的硬限制，在 agents.py）
+SHARED_DEFAULT = ["隐私和安全", "安全底线"]
+
+def rules_for(project="", role="", kind="chat", member="", profile=""):
+    """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
+    kind="chat"：主控聊天和群聊旁听，准则 + 总览 + 实例守则全文 + 常驻提示词（S9：准则放最前，所有会话同一份）；
+    kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
+    if kind == "task": return _task_rules(project, role, member, profile)
+    text = chat_text(project, role)
+    return _prompt_file(text)[0] if text else RULES
+
+def chat_text(project="", role=""):
+    """主控聊天系统提示的正文：准则 → 总览 → 实例守则 → 常驻提示词。什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。
+    准则和总览放最前面：守则长，agy 的规则文件超过 24KB 会截断后面的，截掉的该是主人自己加的那部分，不是准则。"""
+    parts, ov, ch = persona_parts(project, role), overview(), charter().strip()
+    if not parts and not ov and not ch: return ""
+    return rules_size.join_chat(ch, ov, _file_text(RULES), parts)
+
+def _file_text(path):
     try:
-        with open(RULES, encoding="utf-8") as f: base = f.read()
-    except OSError: base = ""
-    # 产品说明的内置一页放在最前面（4.0）：守则长，agy 的规则文件超过 24KB 会截断后面的
-    text = (ov.rstrip() + "\n\n" if ov else "") + base.rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+        with open(path, encoding="utf-8") as f: return f.read()
+    except OSError: return ""
+
+def rules_overrun():
+    """主控设成了 agy、聊天系统提示又超过 agy 的字节上限时：给主人看的一段话（各节多大）；没超或不是 agy 就是空串。服务不静默截断，agy 会拒绝开工。"""
+    if runtime("ctrl")["agent"] != "agy": return ""
+    rules = _file_text(RULES)
+    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agents.AGY_RULES_MAX, agents.AGY_RULES_HEAD)
+
+def _prompt_file(text):
+    """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
     p = os.path.join(ROOT, "state", "prompts", hashlib.sha256(text.encode()).hexdigest()[:20] + ".md")
-    if not os.path.isfile(p): os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    fresh = not os.path.isfile(p)
+    if fresh: os.makedirs(os.path.dirname(p), exist_ok=True); fsio.write(p, text)
+    return p, fresh
+
+def rules_for_task(t):
+    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。"""
+    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "", profile=t.get("profile") or "")
+
+def _task_rules(project, role, member, profile=""):
+    parts = [charter().strip()]
+    shared = shared_sections()
+    if shared: parts.append(shared)
+    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
+    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
+    if prof and prof.strip(): parts.append(prof.strip())
+    parts += [f"## {h}\n\n{b}" for h, b in persona_parts(project, role)]
+    sl = skill_list()
+    if sl: parts.append(sl)
+    text = "\n\n".join(parts) + "\n"
+    p, fresh = _prompt_file(text)
+    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
+        if not shared: decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
+        if len(text.encode()) > RULES_TASK_MAX: decide("守则超长", why=f"任务会话的系统提示 {len(text.encode())} 字节，超过 {RULES_TASK_MAX}")
     return p
+
+def charter():
+    """系统准则（docs-agent/准则.md），所有会话都带：成员和任务放在最前，主控聊天和旁听放在总览前；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
+    try:
+        with open(os.path.join(ROOT, "docs-agent", "准则.md"), encoding="utf-8") as f: s = f.read()
+    except OSError: return ""
+    return s.replace("{{OWNER}}", OWNER_NAME).replace("{{INSTANCE}}", ROOT)
+
+def shared_titles():
+    """实例守则里哪些 ## 节要带进成员和任务会话：config 的 rules.shared，没写用默认。"""
+    r = CFG.get("rules")
+    v = r.get("shared") if isinstance(r, dict) else None
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else list(SHARED_DEFAULT)
+
+def shared_sections():
+    """从实例守则里按 ## 标题抽出共享节，原样拼在一起；一节都没抽到就是空串。运行时抽，主人改了守则下一个会话就变。"""
+    want = shared_titles()
+    try:
+        with open(RULES, encoding="utf-8") as f: text = f.read()
+    except OSError: return ""
+    secs, cur = {}, None
+    for line in text.split("\n"):
+        if line.startswith("## "): cur = line[3:].strip(); secs.setdefault(cur, [line])
+        elif line.startswith("# ") and not line.startswith("## "): cur = None
+        elif cur is not None: secs[cur].append(line)
+    return "\n\n".join("\n".join(secs[w]).strip() for w in want if w in secs).strip()
+
+def docs_oneliner(path):
+    """一篇产品说明的一句话：标题后第一行 “> ” 开头的。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for i, line in enumerate(f):
+                if line.startswith("> "): return line[2:].strip()
+                if i > 6: break
+    except OSError: pass
+    return ""
+
+def skill_list():
+    """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读（不超过 600 字节）。没有 docs-agent 就是空串。"""
+    d = os.path.join(ROOT, "docs-agent")
+    names = [n for n in members.topics(_me()) if n not in members.MASTER_ONLY]   # 主控自己的细则不进成员和任务的清单（清单有 600 字节的上限）
+    if not names: return ""
+    rows = []
+    for n in names:
+        one = docs_oneliner(os.path.join(d, n + ".md"))
+        rows.append(f"- {n}：{one}" if one else f"- {n}")
+    return "## 产品说明（按需读）\n\n`tasks.py docs 主题` 读正文：\n" + "\n".join(rows)
 
 def overview():
     """产品说明的内置一页（docs-agent/总览.md），每个会话都带。没有就是空串。"""
@@ -117,11 +206,11 @@ def overview():
     return ""
 
 def persona_set(target, text, who):
-    """写或删一份常驻提示词。target：“项目经理”“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
+    """写或删一份常驻提示词。target：“角色 名字”“项目 短名”。返回 (成没成, 说明)。"""
     w = (target or "").split()
     kind, name = (w[0] if w else ""), (w[1] if len(w) > 1 else "")
     p = persona_path(kind, name)
-    if not p: return False, "写成 项目经理、角色 名字、项目 短名"
+    if not p: return False, "写成 角色 名字、项目 短名"
     if text.strip():
         os.makedirs(os.path.dirname(p), exist_ok=True)
         fsio.write(p, text.strip() + "\n"); decide("常驻提示词", why=f"{who} 改了 {target}（{len(text.strip())} 字）")
@@ -171,7 +260,7 @@ def hook_env(owner, private, chat_id, channel="feishu", task_id=None):
     if task_id is not None:
         env["FCB_TASK_ID"] = str(task_id)
     else:
-        env["TZ"] = CFG.get("timezone") or "Asia/Shanghai"   # 主控、项目经理说的时间是人的时间；任务不设，免得改了项目测试的时区
+        env["TZ"] = CFG.get("timezone") or "Asia/Shanghai"   # 主控说的时间是人的时间；任务不设，免得改了项目测试的时区
     env["MCP_CONNECTION_NONBLOCKING"] = "0"   # 等 MCP 连上再发第一个请求，工具列表才稳定（见上面 MCP 一节）
     return env
 
@@ -362,6 +451,8 @@ def agent_unbox(t):
 def agent_publish(t, text):
     """沙箱里的智能体没有远端凭据：验证过了由服务推分支、建草稿合并请求。返回附在总结后面的一句话。"""
     repo, b = t["repo"], t["branch"]
+    if t.get("review"): return ""   # 评审合并请求的一轮（9.2）：只读，意见由服务用动作贴到合并请求上，不推分支、不建合并请求
+    if t.get("chat"): return ""   # 5.0：对话的一轮不推分支、不建合并请求（服务端硬拦；钩子和 tasks.py mr 也各拦一道）
     if not git(repo, "remote").stdout.strip(): return f"分支 {b} 已拉回主仓库（没有远端）。"
     if not b.startswith("bot/"): return f"分支 {b} 不是 bot/ 开头，没推。"
     r = git(repo, *(["-c", "core.hooksPath=" + GIT_HOOKS] if os.path.isdir(GIT_HOOKS) else []), "push", "--quiet", "-u", "origin", f"{b}:{b}")   # 带上推送钩子：查密钥
@@ -381,6 +472,9 @@ def create(**fields):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
+    if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
+        try: fields["profile"] = members.profile(_me(), fields["member"])
+        except Exception: fields["profile"] = ""   # 档案渲染不出来不拦开工；_task_rules 没存的会现渲染
     if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
         mm = members; m = mm.get(_me(), fields["member"])
         if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
@@ -389,7 +483,7 @@ def create(**fields):
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
         os.makedirs(tdir(n))
         existing = all_tasks()
-        proj = project_of(fields.get("repo") or "", existing)
+        proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
         num = next_num(proj, existing)
         fields.update(id=n, project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
                       branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))
@@ -521,8 +615,8 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 BUDGET_RE = re.compile(r"预算\s*(?:加到|调到|改成|改为|提到|放到|到)\s*(\d+(?:\.\d+)?)")
 
 def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False):
-    """收件箱加一条。kind：指令（主人、主控、本项目的项目经理发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
-    upper：bridge 核过的上级（主控、项目经理替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
+    """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
+    upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。"""
     t = load(tid) or {}
     cost, budget = t.get("cost") or 0, t.get("budget") or T["budget_default"]
@@ -610,7 +704,7 @@ def inbox_hint(items, gate=False):
             + ("这一轮结束时它们还没取，所以不算做完：先取出来处理，再结束。" if gate else ""))
 
 def personal(x):
-    """主人亲手发的：主人发的，不是服务、主控、项目经理替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
+    """主人亲手发的：主人发的，不是服务、主控替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
     负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。"""
     return bool(x.get("owner")) and not x.get("upper") and not x.get("src") and "（替" not in (x.get("who") or "")
 
@@ -682,7 +776,7 @@ OLD_TASK = re.compile(r"^[\s*#>]*(?:\[(提问|交接|投递)(?:\s[^\]]*)?\]|(结
 
 
 # ---------- 换智能体、模型、思考档（主人命令 /model，主控用 tasks.py retier） ----------
-RUNTIME_LAYERS = {"主控": "ctrl", "项目经理": "pm"}
+RUNTIME_LAYERS = {"主控": "ctrl"}
 
 
 # ---------- 缓存过期前压缩：只给大会话、只在还会接着用时做 ----------
@@ -766,10 +860,12 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 
 
 # ---------- 任务和各层会话里用的子命令（方案 4.6、5.2、7.2、8 节） ----------
-# 命令行来的一律不带主人权限。身份只用来署名、找收件箱：任务按单元的 MainPID 加 InvocationID 认；聊天、项目经理和 popen 起的任务由
+# 命令行来的一律不带主人权限。身份只用来署名、找收件箱：任务按单元的 MainPID 加 InvocationID 认；聊天和 popen 起的任务由
 # bridge 认：bridge 开 unix 套接字，用 SO_PEERCRED 拿来访进程号，沿父进程在它内存里的登记表里找（进程号加启动时间）
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
+MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task")
 
 def _stat(pid):
     try:
@@ -836,7 +932,6 @@ def _ancestors(pid=None, limit=64):
     return out
 
 def _sess_sender(g):
-    if g.get("layer") == "pm": return dict(dl.pm_sender(g.get("project", ""), g.get("key", ""), False), hop=int(g.get("hop") or 0))
     return {"type": "ctrl", "ref": "主控", "label": "主控", "key": g.get("key", ""), "owner": False, "hop": int(g.get("hop") or 0)}
 
 def whoami():
@@ -856,7 +951,7 @@ def whoami():
         t = load(int(tid))
         return dict(dl.task_sender(_me(), t), owner=False) if t and t.get("status") == "running" else None
     return _sess_sender({"key": os.environ.get("FCB_SESSION_KEY", ""), "hop": os.environ.get("FCB_HOP") or 0,
-                         "layer": os.environ.get("FCB_LAYER"), "project": os.environ.get("FCB_PROJECT", "")})
+                         })
 
 def box_task():
     """在定时运行的沙箱里就返回本任务，否则 None。"""
@@ -867,7 +962,7 @@ def box_task():
 def box_ask(t, req):
     """沙箱里的请求：写进发件箱等回执。只有服务真的记下、办成了才算成功。"""
     a = outbox.request(tdir(t["id"]), req, float(T.get("outbox_wait_s", 60)))
-    if a is None: sys.exit("写进发件箱了，但还没等到服务的回执：不算办成。别重复提交，过一会儿看结果（收件箱、项目经理）再定。")
+    if a is None: sys.exit("写进发件箱了，但还没等到服务的回执：不算办成。别重复提交，过一会儿看结果（收件箱）再定。")
     if not a.get("ok"): sys.exit(f"没办成：{a.get('msg')}")
     return a.get("msg") or "办成了"
 

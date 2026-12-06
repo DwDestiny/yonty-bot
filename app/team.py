@@ -1,8 +1,8 @@
 """项目团队：方案、看板、停工，派活前的闸门，小任务之间的先后。
 
-Input:  state/team3.json（方案、看板备注、停工、项目经理交接）；tasks 模块（各函数的 tk 参数，读任务状态）
+Input:  state/team3.json（方案、看板备注、停工、旧交接）；tasks 模块（各函数的 tk 参数，读任务状态）
 Output: 方案登记和闸门结论、看板文字、哪些任务先别开
-Pos:    bridge.py 用。结构：主控（唯一跟主人说话）→ 项目经理（定版本、派负责人、验收）→ 负责人（一个版本一个，从头做到尾；独立检查、换机器换工具的块另开，评审另派）。
+Pos:    bridge.py 用。结构：主人 ⇄ 成员（项目主负责人定版本、拆活、验收；一个版本一个负责人，从头做到尾；独立检查、换机器换工具的块另开，评审另派）；主控只协调。
         项目类的活一个版本一个方案、一个合并请求。3.19 以前登记的老方案（没有 lead）照老规矩：开发任务并行，各改各的文件，收口合到一起。看板按任务状态生成，不靠模型回忆
 """
 import importlib.util, json, os, re, secrets, subprocess, threading, time
@@ -10,7 +10,7 @@ import importlib.util, json, os, re, secrets, subprocess, threading, time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "team3.json")
 LK = threading.RLock()
-DEFAULTS = {"strict": True, "max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
+DEFAULTS = {"max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
 def brief_part(brief, h):
     """任务书里“h:”这一段有没有内容：同一行，或者到下一个小标题之前。"""
     heads = "|".join(BRIEF_HEADS)
@@ -21,8 +21,8 @@ BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界":
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
 
-# ---------- 工作流：项目经理怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
-# 接口（标记、字段、服务退回什么）在 roles/项目经理.md，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
+# ---------- 工作流：项目主负责人怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
+# 接口（命令、字段、服务退回什么）在 ops.py 的操作表和 docs-agent，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
 WF_DIR = os.path.join(ROOT, "workflows")
 BUILTIN_WF = "版本负责人"
 
@@ -31,7 +31,7 @@ def builtin_wf(c):
     return (str((c or {}).get("workflow") or "").strip() or BUILTIN_WF) == BUILTIN_WF
 
 def workflow(c=None):
-    """项目经理照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
+    """项目主负责人照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
     返回 {name, body, builtin, path}，读不到时 body 为空、多一个 error。"""
     v, on = str((c or {}).get("workflow") or "").strip(), builtin_wf(c)
     p = os.path.join(WF_DIR, BUILTIN_WF) if on else os.path.expanduser(v)
@@ -44,9 +44,16 @@ def workflow(c=None):
     meta = dict(re.findall(r"^(\w+)[ \t]*:[ \t]*(.*)$", m.group(1), re.M)) if m else {}
     return {"name": meta.get("name", "").strip() or os.path.basename(os.path.dirname(f)), "body": (m.group(2) if m else txt).strip(), "builtin": on, "path": f}
 
+def gate_conf(tk, project, c):
+    """项目的派活闸门（5.0）：projects.json 里这个项目写了 workflow 才设闸门，没写（默认）就不设，负责人自己定怎么干。
+    返回给 gate、plan_check 用的配置；不设闸门返回 None。workflow 写 内置 或内置工作流的名字就是内置那套检查，写别的是用户自己的工作流。"""
+    wf = str((tk.members.pload(tk).get(project) or {}).get("workflow") or "").strip()
+    if not wf: return None
+    return dict(c or DEFAULTS, workflow="" if wf in ("内置", BUILTIN_WF) else wf)
+
 # ---------- 回复里的标记 ----------
 # 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
-END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|处理掉|投递|定时|/?方案|停|继续|不是我的|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
+END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|投递|定时|/?方案|停|继续|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
 DROP = re.compile(r"^\s*\[撤方案\][ \t]*(.*)$")
 REASON = re.compile(r"^\s*理由\s*[:：]\s*(.*)$")
 SILENT = re.compile(r"^\s*\[不回\][\s。.!！~～]*$")
@@ -127,7 +134,7 @@ def visible(text):
         if why and REASON.match(l): why = False; continue   # [撤方案] 的理由行跟着标记走
         why = bool(DROP.match(l))
         if why: skip = False; continue
-        if SILENT.match(l) or re.match(r"^\s*\[(?:看板|处理掉|不是我的|停|继续|处置|改验证|取消任务|改依赖|挂起)\]", l) or re.match(r"^\s*\[/(?:派活|方案|任务指令)\]\s*$", l): skip = False; continue
+        if SILENT.match(l) or re.match(r"^\s*\[(?:看板|停|继续|处置|改验证|取消任务|改依赖|挂起)\]", l) or re.match(r"^\s*\[/(?:派活|方案|任务指令)\]\s*$", l): skip = False; continue
         if re.match(r"^\s*\[(?:交接|方案|转交|投递[^\]]*)\]", l): skip = True; continue
         if skip and END.match(l): skip = False
         if not skip: keep.append(l)
@@ -161,14 +168,6 @@ def set_held(project, on):
 # ---------- 方案 ----------
 ITEM = re.compile(r"^\s*[-*]\s+(.+)$")
 
-def vouch_plan(project, name, body=None):
-    """主人私聊里交代的活、带主人身份的那一轮登记的方案：记下任务单，接着派只认这里面的标题。给了正文的只认正文列出来的：往里补的时候，方案里别人加的不跟着算。"""
-    p = plan_of(project, name)
-    ok = set(p["items"] if body is None else titles(body) + vouched(project, name)) if p else ()
-    if p: _change(lambda st: st.setdefault("vouched", {}).setdefault(project, {}).__setitem__(name, [i for i in p["items"] if i in ok]))
-
-def vouched(project, name): return ((load().get("vouched") or {}).get(project) or {}).get(name) or []
-
 LIVE_RELEASE = re.compile(r"stable|正式|生产|production|prod\b|上线", re.I)
 RELEASE_LINE = re.compile(r"^[ \t]*发版[ \t]*[:：]", re.M)   # 负责人只认这一行发版，主人点过头的那一轮写（3.19.7）
 RELEASE_ASK = re.compile(   # 明说发版的动作。只提到发版、标签、正式的不算：3.19.5 的词表把发版说明、打标签功能这类普通返修也拦了（3.19.7）
@@ -199,18 +198,15 @@ def release_held(x, body):
     return asks_release(body) if x.get("lead") else ""
 
 def release_unmarked(x, body):
-    """主人说过话的一轮：主控、项目经理写给主人派的负责人、明说要发版的指令，没写“发版:”那一行的退回补上（负责人只认这一行，3.19.7）。"""
+    """主人说过话的一轮：主控、上级成员写给主人派的负责人、明说要发版的指令，没写“发版:”那一行的退回补上（负责人只认这一行，3.19.7）。"""
     if not (x.get("lead") and (x.get("requester") or {}).get("owner")) or RELEASE_LINE.search(body or ""): return ""
     return asks_release(body)
 
-def follow_gate(project, d):
-    """项目经理接着派（主控办完事转回来的，主人没亲口说话）：只派登记时带主人身份的方案里列明的任务。返回不放行的原因，空串放行。"""
-    if held(project): return f"{project} 停工中，不派"
-    adhoc = (plan_of(project, d["plan"]) or {}).get("version") == ADHOC   # 主人交代的链条里的临时小活：项目经理能自己登记、派（#77；一天的个数 plan_check 管）
-    if d["title"] not in vouched(project, d["plan"]) and not adhoc: return f"“{d['title']}”不在主人交代过的方案任务单里，也不是临时小活，要主人点头"
+def limits(d):
+    """不是主人亲口发的派活（成员派的、同事派的），不管项目设没设闸门，正式发布、自定预算、强行重派都要主人点头。返回不放行的原因，空串放行。"""
     if LIVE_RELEASE.search(d["title"]): return f"“{d['title']}”是正式发布，要主人点头"
     if d.get("budget"): return f"“{d['title']}”写了预算：接着派不能自己定预算，去掉 --budget 按默认，要加预算找主人"
-    if d.get("review_ok") or d.get("forced"): return f"“{d['title']}”带了 --review-again 或 --forced：这一轮主人没说过话"
+    if d.get("review_ok") or d.get("forced"): return f"“{d['title']}”带了 --review-again 或 --forced：这是主人才能定的"
     return ""
 
 def plan_of(project, name): return ((load().get("plans") or {}).get(project) or {}).get(name)
@@ -246,7 +242,12 @@ NEXT = "返修、发版也不另列任务，到时候用 tasks.py instruct 叫�
 ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、自测、跑全量、建合并请求都归它，要大量读的它在自己会话里开子代理，同一件事的几个阶段、几个方向都算它的。"
             "真要另开的只有两种，第四栏写“检查：理由”（" + KINDS["检查"] + "）或“独立：理由”（" + KINDS["独立"] + "）；评审照写。不派收口：负责人自己合、自己建合并请求。" + NEXT)
 
-def save_plan(project, name, body, tk=None, c=None):
+def register_plan(tk, project, name, body, c):
+    """登记方案：项目设了闸门（projects.json 的 workflow）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
+    g = gate_conf(tk, project, c)
+    return (plan_check(tk, project, name, body, g) if g else "") or save_plan(project, name, body, tk, g or c, **({"loose": True} if g is None else {}))
+
+def save_plan(project, name, body, tk=None, c=None, loose=False):
     """[方案] 名称：登记任务单。一行一个任务，写 - 标题 | 文件 | 依赖。返回出错说明，空串就是登记好了。
     重发同名的：任务单列全了原来的，整份换成新的；没列全就是往里补，原来的任务和正文都留着。不做的写一行“去掉: 标题一、标题二”（已经派出去的去不掉，用 [取消任务]）。
     新登记的版本是一个负责人的（记下 lead）：任务单里一个不写第四栏的任务是负责人，评审照写，另开的第四栏写“检查：理由”“独立：理由”，一个版本最多 max_tasks 项（做完的也算，不含评审）。
@@ -279,6 +280,10 @@ def save_plan(project, name, body, tk=None, c=None):
     new, c = [i for i in items if i not in done], c or DEFAULTS
     ver = version_of(body) or old.get("version") or ""
     keep = {}
+    if loose:   # 项目没设闸门：只登记任务单，不查版本、负责人、个数这些工作流的规矩
+        _change(lambda st: st.setdefault("plans", {}).setdefault(project, {}).__setitem__(
+            name, {"items": items, "text": text[:PLAN_TEXT], "at": time.time(), "version": ver, **({"budget": b} if (b := budget_of(body) or old.get("budget")) else {})}))
+        return ""
     if ver != ADHOC and (not old or "lead" in old):   # 一个负责人的版本：新登记的都是；老方案照老规矩收完
         lead = old.get("lead") if old.get("lead") in items else ""
         extra, cols, heads = {k: v for k, v in (old.get("extra") or {}).items() if k in items}, dict(rows(body)), []
@@ -407,7 +412,6 @@ def drop_plan(tk, project, name, why, who, key=""):
         live = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == name and t["status"] in tk.ACTIVE + ("pending",)]
         if live: return f"方案“{name}”还有没完的任务：" + "、".join(f"{tk.ref(t)}（{tk.LABEL.get(t['status'], t['status'])}）" for t in live) + "，先收掉再撤", False
         p["dropped"] = {"at": time.time(), "who": who[:80], "why": why[:300]}
-        ((st.get("vouched") or {}).get(project) or {}).pop(name, None)   # 主人交代过的也一起作废，重登后要重新交代
         if key: st["drop_seen"] = (seen + [key])[-200:]
         return "", False
     return _change(f)
@@ -429,7 +433,7 @@ def overlap(a, b):
     return False
 
 def gate(tk, project, d, c):
-    """项目经理派活前的闸门。返回不放行的原因，空串就是放行。"""
+    """派活前的闸门。返回不放行的原因，空串就是放行。"""
     if not d.get("plan"): return f"“{d['title']}”没写 --plan：先用 tasks.py plan 登记任务单，再照着派"
     p = plan_of(project, d["plan"])
     if not p: return f"没有登记过方案“{d['plan']}”：先用 tasks.py plan --name {d['plan']} 登记"
@@ -528,7 +532,7 @@ def waits(tk, t, c, pool=None):
     pool = tk.all_tasks() if pool is None else pool
     for x, y in dep_tasks(tk, t, pool):
         if not y: return f"等依赖“{x}”派出来"
-        if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，项目经理还没收）" if y["status"] == "done" else "")
+        if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，它的上级还没收）" if y["status"] == "done" else "")
     mine = [x for x in pool if x.get("project") == t.get("project") and x["id"] != t["id"] and x.get("plan")]
     for x in mine:
         if not overlap(t.get("files") or [], x.get("files") or []): continue
@@ -541,7 +545,7 @@ def waits(tk, t, c, pool=None):
 
 # ---------- 看板 ----------
 def board(tk, project=None, limit=1800):
-    """按任务状态生成，主控和项目经理照它汇报。"""
+    """按任务状态生成，主控和项目主负责人照它汇报。"""
     st, now, by, pool = load(), time.time(), {}, tk.all_tasks()
     for t in pool:
         if t.get("schedule") or (project and t.get("project") != project) or t.get("cancelled_from") or left_over(t): continue

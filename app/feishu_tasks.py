@@ -321,7 +321,7 @@ class FeishuTasks:
         return True
 
     def note(self, t, text):
-        """项目经理的普通进展，记进这条飞书任务的步骤。"""
+        """成员的普通进展，记进这条飞书任务的步骤。"""
         with self.lock:
             for rec in self.st.values():
                 if rec.get("own") and not rec.get("closed") and self.of(rec, t): rec["notes"] = (rec.get("notes") or []) + [text[:500]]; self._save(); return

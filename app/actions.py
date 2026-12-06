@@ -148,9 +148,7 @@ def who(tk, sender):
         elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):   # 成员的触发器：成员只能在主人私聊这条链上建
             chain = True
         return m, chain, ag, {"task": t.get("id")}
-    if s.get("type") == "pm":
-        return f"项目经理:{s.get('project') or s.get('ref')}", bool(s.get("owner")), "claude", {"sender": s, "pm": s.get("project") or s.get("ref")}
-    return "主控", bool(s.get("owner")), "claude", {"sender": s, "pm": ""}
+    return "主控", bool(s.get("owner")), "claude", {"sender": s}
 
 
 def _ran(tk, name, a, rc, out, xid):
@@ -220,12 +218,12 @@ def undo(tk, xid, sender, scope=None):
 
 
 def register(tk, name, spec, sender):
-    """智能体交来的动作登记：主人这条链上的主控、项目经理才能交；写成改配置请求，主人允许了才写进 actions/（智能体写不了这个目录）。"""
+    """智能体交来的动作登记：主人这条链上的主控才能交；写成改配置请求，主人允许了才写进 actions/（智能体写不了这个目录）。"""
     if not re.fullmatch(r"[a-z0-9][\w.-]{0,40}", name or "") or name.startswith("_"): raise ValueError("动作名用小写字母、数字、点、横线、下划线，不以 _ 开头")
     bad = check_spec(spec)
     if bad: raise ValueError("登记不对：" + "；".join(bad))
     subject, chain, _, to = who(tk, sender)
-    if not chain or sender.get("task"): raise ValueError("动作登记只收主人私聊这条链上的主控、项目经理交的")
+    if not chain or sender.get("task"): raise ValueError("动作登记只收主人私聊这条链上的主控交的")
     spec = {k: spec[k] for k in ("script", "params", "danger", "deny", "daily", "daily_per", "undo", "why") if k in spec}
     old = get(tk, name)
     for k, v, cap in (("script", spec["script"], 1500), ("params", json.dumps(spec.get("params") or {}, ensure_ascii=False), 800),
@@ -264,7 +262,7 @@ def cli(tk, argv):
     scope = (tk._scope(t).get("actions") or []) if t and t.get("scope") else None
     try:
         if argv[0] == "--undo": ok, msg = undo(tk, argv[1] if len(argv) > 1 else "", sender, scope)
-        elif argv[0] == "--register": sys.exit("动作登记只在主人私聊这条链上的聊天、项目经理那一轮交。")
+        elif argv[0] == "--register": sys.exit("动作登记只在主人私聊这条链上的聊天那一轮交。")
         else: ok, msg = request(tk, argv[0], parse_params(argv[1:]), sender, scope)
     except ValueError as e: sys.exit(str(e))
     print(msg)

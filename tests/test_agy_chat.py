@@ -1,4 +1,4 @@
-"""主控、项目经理换成 agy（3.31）、Pi 和 Devin（3.33）：服务给每个会话建工作区写钩子和守则，提示走标准输入，续接用 --conversation，
+"""主控换成 agy（3.31）、Pi 和 Devin（3.33）：服务给每个会话建工作区写钩子和守则，提示走标准输入，续接用 --conversation，
 每一步都要经过护栏钩子，没经过就停、告诉主人怎么换回；旁听留在 Claude。
 
 Input:  test_team 的临时实例；一个假的 agy（按官方无头模式的 stream-json 出事件，记下命令行和标准输入）
@@ -19,7 +19,7 @@ FAKE_AGY = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
 a = sys.argv[1:]
 line = sys.stdin.readline()
-open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"argv": a, "stdin": line, "cwd": os.getcwd(), "hook_log": os.environ.get("YB_HOOK_LOG"), "layer": os.environ.get("FCB_LAYER", "")}) + "\n")
+open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"argv": a, "stdin": line, "cwd": os.getcwd(), "hook_log": os.environ.get("YB_HOOK_LOG")}) + "\n")
 conv = a[a.index("--conversation") + 1] if "--conversation" in a else "conv-" + uuid.uuid4().hex[:6]
 model = a[a.index("--model") + 1]
 e = lambda **k: print(json.dumps(k), flush=True)
@@ -28,7 +28,7 @@ if os.environ.get("FAKE_AGY_HOOK") != "skip":
     open(os.environ["YB_HOOK_LOG"], "a").write(f"AGY 2 {model}\n")   # 真 agy 是钩子写这一行
 msg = json.loads(line)["message"]["content"]
 cl = "ls"
-if "DO-HANDOFF" in msg and not os.environ.get("FCB_LAYER"):   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
+if "DO-HANDOFF" in msg:   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
     cl = "python3 " + os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py") + " handoff --project proj"
 step = lambda st: e(event="step_update", step_update={"step_index": 2, "state": st, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": cl}}})
 step("ACTIVE")
@@ -37,7 +37,7 @@ if cl != "ls":
     r = subprocess.run(cl.split(), input="主人要修登录页，边界：不碰后端", capture_output=True, text=True)
     open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"ran": cl, "out": r.stdout + r.stderr}) + "\n")
 step("DONE")
-text = ("AGY-PM " if os.environ.get("FCB_LAYER") == "pm" else "AGY-REPLY ") + ("SECOND" if "--conversation" in a else "FIRST")
+text = "AGY-REPLY " + ("SECOND" if "--conversation" in a else "FIRST")
 e(event="step_update", step_update={"step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": text, "usage": {}})
 e(event="result", result={"conversation_id": conv, "status": "SUCCESS", "response": text})
 '''
@@ -81,24 +81,18 @@ class AgyChat(TT.Base):
         cl = self.e.streams[n]['cmd']
         self.assertIn('--session-id', cl); self.assertNotIn('--resume', cl)   # 换回 Claude：开新会话
 
-    def test_ctrl_hands_off_and_pm_runs_on_agy(self):
-        """主控（agy）真的跑 tasks.py handoff，项目经理那一轮也在 agy 上跑：FCB_LAYER=pm，工作区另一个，守则是项目经理的。"""
+    def test_ctrl_hands_off_on_agy(self):
+        """主控（agy）真的跑 tasks.py handoff（走身份套接字）：主人的原话直达主负责人，主控的备注是署名主控的留言；主控这一轮在 agy 上跑，只起这一个 agy 进程。"""
         srv = self.b.ident_start(); self.addCleanup(srv.close)
-        self.cmd('/model 主控 agy'); self.cmd('/model 项目经理 agy medium')
-        self.t.persona_set('项目经理', 'PERSONA-PM-ONLY', '小王')
+        self.cmd('/model 主控 agy')
         self.say('DO-HANDOFF 登录页的事交给 proj')
         ran = [x for x in self.all() if 'ran' in x]
         self.assertTrue(ran and '"ok": true' in ran[0]['out'], (ran, self.all()))
-        pm = [c for c in self.calls() if c['layer'] == 'pm']
-        self.assertTrue(pm, self.calls())
-        self.assertIn('主人要修登录页', json.loads(pm[0]['stdin'])['message']['content'])
-        a = pm[0]['argv']; self.assertEqual(a[a.index('--effort') + 1], 'medium')
-        ctrl_ws = [c['cwd'] for c in self.calls() if c['layer'] == '']
-        self.assertNotEqual(pm[0]['cwd'], ctrl_ws[0])
-        rules = (Path(pm[0]['cwd']) / '.agents' / 'rules' / 'yonty-bot.md').read_text()
-        self.assertIn('PERSONA-PM-ONLY', rules)                     # 项目经理的常驻提示词进了它的守则
-        self.assertNotIn('PERSONA-PM-ONLY', (Path(ctrl_ws[0]) / '.agents' / 'rules' / 'yonty-bot.md').read_text())
-        self.assertIn('项目经理', json.loads(pm[0]['stdin'])['message']['content'])   # 角色说明跟 Claude 一样在提示里
+        self.assertEqual(len(self.calls()), 1, '只有主控这一轮跑在 agy 上，成员那一轮不是 agy')
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        items = [x for t in self.t.all_tasks() if t.get('member') == lead for x in self.t.inbox_items(t['id'])]
+        self.assertEqual([(x['text'], x['owner']) for x in items if x['kind'] == '指令'], [('DO-HANDOFF 登录页的事交给 proj', True)])
+        self.assertEqual([(x['text'], x['who'], x['owner']) for x in items if x['kind'] == '留言'], [('主人要修登录页，边界：不碰后端', '主控', False)])
 
     def test_unhooked_step_stops_and_says_how_to_switch_back(self):
         self.cmd('/model 主控 agy')
@@ -121,7 +115,7 @@ class AgyChat(TT.Base):
 
     def test_ambient_claude_tier_unaffected(self):
         self.assertIn('下一轮生效', self.cmd('/model 主控 agy gemini-x high'))
-        self.assertEqual(self.b.chat_tier(None), [])           # 旁听还是 Claude，不带 agy 的模型名
+        self.assertEqual(self.b.chat_tier(), [])           # 旁听还是 Claude，不带 agy 的模型名
 
     def test_switch_refused_when_not_configured(self):
         self.t.T['agents'].pop('agy')
@@ -131,7 +125,7 @@ class AgyChat(TT.Base):
 
 
 class OtherChat(TT.Base):
-    """主控、项目经理换成 Pi、Devin：不进沙箱，靠护栏；续接用同一个会话号；每一步都要经过护栏。"""
+    """主控换成 Pi、Devin：不进沙箱，靠护栏；续接用同一个会话号；每一步都要经过护栏。"""
     def setUp(self):
         super().setUp()
         d = self.e.home / 'fake-bin'; d.mkdir(exist_ok=True)
@@ -170,6 +164,10 @@ class OtherChat(TT.Base):
         self.assertIn('DEVIN-REPLY CTRL', out); self.assertNotIn('OLD-HISTORY', out, '重放的历史不当回复')
         self.assertEqual([c['method'] for c in self.calls('devin')], ['session/new', 'session/load'])
         self.assertFalse(self.calls('devin')[0]['imports']['claude'])
+        logs = list(self.e.inst.rglob('*.devin-stderr.log'))
+        self.assertEqual(len(logs), 1, '主控对话：Devin 的 stderr 单独存在钩子日志旁（*.devin-stderr.log）')
+        self.assertIn('INFO', logs[0].read_text(), 'stderr 的内容在里面')
+        self.assertNotIn('INFO', self.said(), 'Devin 的日志不进对话')
 
     def test_pm_on_devin_unhooked_step_stops(self):
         self.cmd('/model 主控 devin')

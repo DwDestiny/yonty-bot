@@ -220,6 +220,7 @@ def task_op(t, name, req):
     """任务请服务办的事。t 是认出来的本任务（按任务单元或发件箱认，不看请求里的字段）。返回回执文字，不该做的抛 ValueError。"""
     err = ops.check(name, req)
     if err: raise ValueError(err)
+    if name in tk.MEMBER_OPS: raise ValueError(f"服务没在跑，{name} 没办：这条命令要服务按任务记录认人再办，等它起来再交")
     if name not in ("handback", "ask", "progress", "handover", "send"): raise ValueError(f"{name} 不在任务里用")
     if not t or t.get("status") != "running": raise ValueError("任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用")
     text = str(req.get("text") or "").strip()
@@ -292,15 +293,15 @@ def old_marks(tid, text, handed):
 
 
 def old_nudge(olds):
-    how = {"提问": f"要项目经理答的事：{ops.usage('ask', tk.TASKS_CMD)}", "交接": f"交接：{ops.usage('handover', tk.TASKS_CMD)}",
+    how = {"提问": f"要上级答的事：{ops.usage('ask', tk.TASKS_CMD)}", "交接": f"交接：{ops.usage('handover', tk.TASKS_CMD)}",
            "投递": f"给人发消息：{ops.usage('send', tk.TASKS_CMD)}", "结论": f"结局：{ops.usage('handback', tk.TASKS_CMD)}"}
-    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（用 Bash 跑）：\n"
+    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（运行）：\n"
             + "\n".join("- " + how[w] for w in olds) + "\n交完再写一句总结结束这一轮。")
 
 
 def hb_nudge():
-    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。用 Bash 跑：{ops.usage('handback', tk.TASKS_CMD)}\n"
-            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要项目经理答的事改用：{ops.usage('ask', tk.TASKS_CMD)}。交完再写一句总结结束这一轮。")
+    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。运行：{ops.usage('handback', tk.TASKS_CMD)}\n"
+            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要上级答的事改用：{ops.usage('ask', tk.TASKS_CMD)}。交完再写一句总结结束这一轮。")
 
 
 def all_siblings():
@@ -317,7 +318,7 @@ def all_siblings():
 
 def sibling_fork(t):
     """新任务能接着哪个会话：同一件事（线），模型一样（缓存按模型分），按 token 策略（tk members.keep_head）没凉、没超上限。
-    Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
+    Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy、Devin，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
     成员按自己的策略：冷了上下文小也接着；“新开”的成员、触发器每次新开。不是成员的照原来的 55 分钟、15 万。"""
     if not tk.roles().get(t.get("role") or "", {}).get("resume", True): return ""
     ag = tk.agent_of(t)

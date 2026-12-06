@@ -20,9 +20,6 @@ import test_accept_flow as A  # noqa: E402
 
 BODY = 'BODY-要不要花钱买证书'
 ROOT = Path(__file__).resolve().parents[1]
-def pm_or_ctrl(pm_text, ctrl_text='[不回]'):
-    """假 Claude：项目经理这一层回 pm_text，主控回 ctrl_text。"""
-    return lambda prompt, env, cmd: pm_text if env.get('FCB_LAYER') == 'pm' else ctrl_text
 TEMPLATES = ROOT / 'app'
 def scaffold_code():
     """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
@@ -90,12 +87,11 @@ class LarkBase(DeliveryBase):
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': f'om_req{self.n_lark}'}}), stderr='')
         self.lark = self.b.lark = lark
 
-    def sender(self, key, pm=None):
-        me = {'type': 'pm', 'project': pm, 'ref': pm, 'label': f'{pm} 的项目经理'} if pm else {'type': 'ctrl', 'ref': '主控', 'label': '主控'}
-        return dict(me, key=key, owner=False, hop=0)
+    def sender(self, key):
+        return {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': key, 'owner': False, 'hop': 0}
 
-    def ask(self, key, text, pm=None, kind='授权'):
-        out = self.dl.submit(self.tk, self.sender(key, pm), '主人', kind, text, extra={'via': 'cli'})
+    def ask(self, key, text, kind='授权'):
+        out = self.dl.submit(self.tk, self.sender(key), '主人', kind, text, extra={'via': 'cli'})
         self.tickd()
         return [x for x in self.dl.load(self.tk) if x['text'] == text][-1], out
 

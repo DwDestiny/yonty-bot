@@ -2,7 +2,7 @@
 """申请读权限（#70，docs/archive/plan-protocol.md 第 4 节）：智能体读一个路径被拦，申请；主人批了由服务替它读，内容当材料交给申请的那个会话。
 会话本身的权限不放开，也不绕开 Claude Code 自己的分类器。
 
-Input:  tk 是调用方加载的 tasks 模块；sender 由 bridge 按来访进程认（主控、项目经理那一轮，或任务），不带主人身份
+Input:  tk 是调用方加载的 tasks 模块；sender 由 bridge 按来访进程认（主控那一轮，或任务），不带主人身份
 Output: state/grants.json（编号 gN：待批、批了、交了、没批、过期）；批了读到的内容存 state/grants/gN.txt（只给本用户读）
 Pos:    tasks.py grant 经套接字到 bridge.grant_now → request()；主人 /approve gN → approve()；聊天会话下一轮开头 take() 取走，任务进收件箱
 """
@@ -190,7 +190,7 @@ def _put(tk, x, body):
 
 
 def take(tk, key, idem=None):
-    """聊天、项目经理会话这一轮开头：取走批了的材料（和不批的通知），拼在提示前面。没有返回空串。
+    """聊天会话这一轮开头：取走批了的材料（和不批的通知），拼在提示前面。没有返回空串。
     idem：这一轮的幂等键。这一轮没跑成、同一个键重跑时再给一次；别的轮次不再给。"""
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)

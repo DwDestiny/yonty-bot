@@ -7,7 +7,7 @@ Pos:    tasks.run_verify 用；upgrade.py 和终端也取同一把锁（flock <�
 """
 import fcntl, json, os, re, signal, subprocess, time
 
-ASK_MIN, HARD_MIN = 15, 120      # 叫了项目经理多久没处置就叫主控；从叫人起多久没人管才兜底停
+ASK_MIN, HARD_MIN = 15, 120      # 第一次叫上级后多久没处置就再叫一次；从叫人起多久没人管才兜底停
 HEAVY_S = 180                    # 上次跑过这么久就算重测试
 LOG_MAX = 200 * 1024 * 1024
 # 没有历史耗时的时候按命令形状认全量测试、整仓构建
@@ -106,7 +106,7 @@ def reap(p, mark, grace=5):
 
 
 def run(cmd, box, cwd, env, log, mark, soft_s, ask, ctl, alive=lambda: True, hard_s=HARD_MIN * 60, ask_s=ASK_MIN * 60, poll_s=2, supervised=True):
-    """跑一次。ask(级别, 秒, 跑着的那段)：到点叫上级（1 项目经理，2 主控）；ctl() 取上级的处置，没有返回 None。
+    """跑一次。ask(级别, 秒, 跑着的那段)：到点叫上级（1 第一次，2 过了 ASK_MIN 还没处置，再叫一次）；ctl() 取上级的处置，没有返回 None。
     返回 {"kind": ok/fail/infra/rerun/gone, "why", "code", "secs"}。infra 是没跑完，不算没通过。supervised=False：到点直接停（云端复跑，没有轮询的人）。"""
     trace = log + ".trace"
     start = time.time()

@@ -9,7 +9,7 @@ import contextlib, json, os, re, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "release_by_delivery", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -111,10 +111,9 @@ def tasks_text(mine):
     return "\n".join(out)
 
 
-def status_text(ev):
-    """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
-    act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
-    run = [t for t in act if t["status"] == "running"]
+def need_list(act=None):
+    """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""
+    act = act if act is not None else ([t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else [])
     need = [f"{tasks.ref(t)} {'等你批' if t['status'] == 'pending' else '等回复'}：{br.short(t['title'])}" for t in act if t["status"] in ("waiting", "pending") and not t.get("held")]
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     miss = br.deps_missing()
@@ -123,16 +122,75 @@ def status_text(ev):
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
                   and (not r["from"].get("task") or r["from"]["task"] in live_ids)][:5] if br.TASKS_ON else []   # #65：结束了的、停工项目的任务的提问不算要你处理
     except Exception: br.log.exception("open requests not listed")
-    out = [f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need]
+    return need
+
+
+def need_text(need):
+    return "\n".join([f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need])
+
+
+def status_text(ev):
+    """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
+    act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
+    run = [t for t in act if t["status"] == "running"]
+    out = [br.need_text(br.need_list(act))]
     out.append("在跑的任务：" + (f"{len(run)} 个" if run else "没有")); out += ["· " + br.task_line(t) for t in run]
     held = sorted(team.load().get("held") or {})
     if held: out.append("停工中：" + "、".join(held) + f"，{br.BT}/resume{br.BT} 复工")
     p = tasks.quota_paused()
     if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
+    if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
+    if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     return "\n".join(out)
+
+
+def member_facts(tk, m, running):
+    """成员名单上一个人的几项：名字、头衔、介绍、管什么、现在在干什么、目标有没有补。running：{成员名: 在跑的任务}。文字版和卡片共用。"""
+    M = tasks.members
+    ls = M.owned_lines(tk, m)
+    scope = (f"项目 {m.get('project')}" + ("，主负责人" if M.is_lead(tk, m) else "")) + (f"，线：{'、'.join(ls[:4])}" if ls else "")
+    t = running.get(m["name"])
+    return {"name": m["name"], "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or "（没写介绍）",
+            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else "闲着", "goal_todo": M.todo_goal(m), "project": m.get("project") or ""}
+
+
+def members_facts():
+    tk = tasks._me()
+    running = {}
+    for t in tasks.all_tasks():
+        if t["status"] == "running" and t.get("member"): running.setdefault(t["member"], t)
+    return [br.member_facts(tk, m, running) for m in sorted(tasks.members.live(tk), key=lambda m: (m.get("project") or "", m["name"]))]
+
+
+def members_text():
+    """/members：所有在岗成员，按项目分组：名字、头衔、介绍、管什么、现在在干什么。不开卡片和企微用。"""
+    fs = br.members_facts()
+    if not fs: return "还没有成员。"
+    out, proj = ["成员（/talk 名字 直接跟 TA 说话）："], None
+    for f in fs:
+        if f["project"] != proj: proj = f["project"]; out.append(f"项目 {proj or '（没挂项目）'}：")
+        out.append(f"· {f['name']}" + (f"「{f['title']}」" if f["title"] else "") + f"：{f['intro']}。{f['scope']}；现在：{f['now']}" + ("；目标待补" if f["goal_todo"] else ""))
+    return "\n".join(out)
+
+
+def projects_facts():
+    """每个项目：短名、主负责人、成员数、在跑几个、仓库。"""
+    tk, M = tasks._me(), tasks.members
+    run = {}
+    for t in tasks.all_tasks():
+        if t["status"] == "running" and t.get("project"): run[t["project"]] = run.get(t["project"], 0) + 1
+    return [{"name": p, "lead": (M.lead_of(tk, p) or {}).get("name") or "", "members": len(M.live(tk, p)), "running": run.get(p, 0),
+             "text": M.project_text(tk, p)} for p in M.all_projects(tk)]
+
+
+def projects_text():
+    """/projects：所有项目和各自的主负责人、在跑几个。"""
+    ps = br.projects_facts()
+    if not ps: return "还没有项目。"
+    return "\n".join(["项目："] + [f"· {p['text']}；在跑 {p['running']} 个" for p in ps])
 
 
 def ambiguous(s, cands):
@@ -212,16 +270,16 @@ def help_text(ev, owner):
     def group(name, *ls):
         ls = [f"· {br.BT}{a}{br.BT} {b}" for a, b, ok in ls if ok]
         if ls: h.extend([name] + ls)
-    group("看进度", ("/status", "要我处理的、在干的、额度", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
+    group("看进度", ("/todo", "要我处理的事", owner and p2p), ("/status", "要我处理的、在干的、额度", owner and p2p), ("/members", "成员名单，点按钮直接对话", owner and p2p), ("/projects", "项目和主负责人", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
           ("/schedules", "定时任务", br.TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、项目经理、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
+    group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
           ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
           ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON))
     group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
           ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
-    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
+    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), ("/talk 成员名", "直接跟成员说话，/back 回主控", owner and p2p and br.TASKS_ON), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
           ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and br.TASKS_ON and not p2p))
-    group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
+    group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/agents", "各家 Agent 程序的版本，update 名字更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
     return "\n".join(["命令马上回，不花额度。"] + h)
 
 
@@ -239,12 +297,12 @@ def usage_text():
 
 
 def model_command(args):
-    """/model：看或换主控、项目经理、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
+    """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
         line = lambda n: (lambda r: f"{n}：{r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else ""))(tasks.runtime(tasks.RUNTIME_LAYERS[n]))
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
-        return "\n".join([line("主控"), line("项目经理")] + (["在干的任务："] + live if live else [])
-                          + [f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 项目经理 sonnet{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
+        return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
+                          + [f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
     who, rest = args[0], args[1:]
     kv, err = tasks.parse_tier(rest)
     if err: return err
@@ -254,13 +312,14 @@ def model_command(args):
             cls, conf = tasks.agents.AGENTS.get(ag), (tasks.T.get("agents") or {}).get(ag)
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
+            if why := tasks.agents.paused(tasks._me(), ag): return f"{ag} {why}，先不换"
             if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
         return f"{who}换成 {r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else "") + "，下一轮生效。"
     t, cands = tasks.resolve(who, tasks.all_tasks())
-    if not t: return br.ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控、项目经理，或任务的 短名#N"
+    if not t: return br.ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控，或任务的 短名#N"
     e = br.ctl_retier(t, " ".join(rest), "主人用 /model 换的", br.OWNER_NAME, False)
     return e or f"{tasks.ref(t)} 换成 {tasks.model_label(tasks.load(t['id']))}，下一轮生效。"
 
@@ -273,13 +332,13 @@ def service_command(ev):
     if r is not None: return r
     if text == "/help":
         if private and br.cards_on():
-            try: br.card_send(br.help_card(owner), chat_id=ev.get("chat_id"))
+            try: br.card_send(br.more_card(owner), chat_id=ev.get("chat_id"))
             except Exception: br.log.exception("help card failed")
         return br.help_text(ev, owner)
     if text == "/persona":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         ls = tasks.persona_list()
-        return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（项目经理.md、角色/名字.md、项目/短名.md），也可以直接让我改。"
+        return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（角色/名字.md、项目/短名.md），也可以直接让我改。"
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         return br.model_command(text[len("/model"):].split())
@@ -299,6 +358,14 @@ def service_command(ev):
             if m.group(1): return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
             return retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days)
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
+    if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
+        if not owner: return f"/agents 只有{br.OWNER_NAME}能用。"
+        if not private: return "请在私聊里发。"
+        if text == "/agents" and ev.get("channel", "feishu") == "feishu" and br.cards_on():
+            try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响下面的文字
+                if c := br.agents_view_card(): br.card_send(c, chat_id=ev.get("chat_id"))
+            except Exception: br.log.exception("agents card not sent")
+        return br.agents_command(text, owner)
     if text == "/status" or text.startswith("/status "):
         if not owner: return f"/status 只有{br.OWNER_NAME}能看。"
         if not private: return "/status 会带出你私下的活，请在私聊里发。"
@@ -306,6 +373,19 @@ def service_command(ev):
         if not arg: return br.status_text(ev)
         try: return tasks.diag_text("" if arg == "log" else arg)
         except LookupError as e: return str(e)
+    full_list = text in ("/members 全部", "/members all")   # 文字版的全部介绍（成员多时卡片每人只写一行）
+    if full_list: text = "/members"
+    if text in ("/members", "/projects", "/todo"):   # 5.0：成员名单、项目、等我处理的事。里面有内部信息，只给主人，只在私聊
+        if not owner: return f"{text} 只有{br.OWNER_NAME}能看。"
+        if not private: return f"{text} 会带出你私下的活，请在私聊里发。"
+        if full_list: return br.members_text()
+        if text == "/todo": return br.need_text(br.need_list())
+        card = None
+        if ev.get("channel") == "feishu" and br.cards_on():   # 飞书有卡片就发卡片（成员卡片上有“对话”按钮），文字版给企微和卡片发不出去的时候
+            try: card = br.members_card() if text == "/members" else br.projects_card()
+            except Exception: br.log.exception("%s card failed", text)
+            if card and br.card_send(card, chat_id=ev.get("chat_id")): return "上面是名单。" + ("点“对话”直接跟 TA 说话，也可以 /talk 名字。" if text == "/members" else "")
+        return br.members_text() if text == "/members" else br.projects_text()
     if text == "/upgrade" or text.startswith("/upgrade "):
         if not owner: return f"/upgrade 只有{br.OWNER_NAME}能用。"
         if not private: return "升级请在私聊里发。"
@@ -403,7 +483,7 @@ def idem_key(idem, tid, count):
     return f"{idem}:{tid}:{count[tid]}" if idem else None
 
 
-def task_follow(ev, t, text, idem=None):
+def task_follow(ev, t, text, idem=None, note=False):
     if not t or not br.can_see(t, ev): return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.OWNER_NAME}。"
@@ -411,6 +491,11 @@ def task_follow(ev, t, text, idem=None):
     if st == "pending": return f"{n} 还在等{br.OWNER_NAME}批。"
     if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.LABEL.get(st)}了，要做就重新提。"
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
+    if note:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
+        tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)
+        br.close_requests(ev, t)
+        if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
+        return f"{n} 已经{tasks.LABEL.get(st, st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说 {n} 加他的话，或由它的上级成员下指令。"
     tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem)
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
@@ -427,7 +512,7 @@ def ctl_turn(ev, result, errs):
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     pool = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)]
     k = ev["ctl_try"] = ev.get("ctl_try", -1) + 1   # 重写后再交的命令换一个幂等键，不被当成重送跳过
-    result, bad = br.apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), ev.get("pm") or "", told=bool(ev.get("pm")), own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}))
+    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), told=False, own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}))
     errs.extend(br.ctl_human(x) for x in bad)
     return result
 
@@ -436,7 +521,7 @@ def chat_followups(ev, result):
     """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {}
-    result, bad = br.apply_ctl(result, pool, f"{ev['pm']} 的项目经理" if ev.get("pm") else f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", ev.get("pm") or "", told=bool(ev.get("pm")), own=br.is_owner(ev))
+    result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev))
     if bad: result += "\n\n" + br.ctl_said(bad)
     def apply(s, body):
         t, cands = tasks.resolve(s, pool)
@@ -445,23 +530,9 @@ def chat_followups(ev, result):
         if w := team.release_unmarked(t, body): return f"（给 {tasks.ref(t)} 的指令要发版（{w}），没转：{team.RELEASE_HOW}。）"   # 重写机会用完了还没补（3.19.7）
         key = br.idem_key(ev.get("idem"), t["id"], count)
         if tasks.inbox_seen(t["id"], key): return ""   # 这一轮是重送，上一次已经转过
-        r = br.task_follow(dict(ev, sender_name=f"主控（替{name}）"), t, body, key)
+        r = br.task_follow(ev, t, body, key, note=True)
         return "" if r.startswith("收到") else f"（{r}）"
     return br.apply_taskcmds(result, apply).strip()
-
-
-def release_by_delivery(result, pm, spoke):
-    """项目经理用 [投递 短名#N] 给本项目的负责人发版：投递按留言送（3.19.8），负责人不当指令；它要是在等答复，留言叫不醒它，就一直等着。
-    退回重写（这时候投递还没发），发版只走 [任务指令]（3.19.9）。spoke：这一轮主人说过话。"""
-    out = []
-    for to, _, body, _ in br.drop_marks(result or "")[1]:
-        if not re.match(r"^[^\s#]*#\d+$", (to or "").strip()): continue
-        t, _ = tasks.resolve(to.strip())
-        if not (t and t.get("lead") and t.get("project") == pm) or not (w := team.asks_release(body)): continue
-        how = (f"用 {br.TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步" if spoke else
-               f"这一轮{br.OWNER_NAME}没说过话，发版要{br.OWNER_NAME}点头：先用 {br.TASKS_CMD} send --to 主控 --kind 问题 问{br.OWNER_NAME}，{br.OWNER_NAME}点过头的那一轮再用 {br.TASKS_CMD} instruct --task {tasks.ref(t)} --release 发到哪一步")
-        out.append(f"给 {tasks.ref(t)} 的投递要发版（{w}）：投递按留言送，负责人不当指令，在等答复的也叫不醒。发版只走 tasks.py instruct，{how}；不是发版就换个说法")
-    return out
 
 
 def unmarked_release(ev, result):
@@ -483,7 +554,7 @@ def task_directive(ev, result, errs=None, notes=None):
     for i, d in enumerate(ds):
         # 重送去重的键：方案里的按标题认；别的按第几个办成的认，前一块没成时后面的不占它的键
         idem, i = ev.get("idem"), ev.get("made", i)
-        e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("pm") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
+        e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
         if bad and errs is not None: errs.append("派活没成：" + bad); continue
@@ -497,17 +568,22 @@ def task_directive(ev, result, errs=None, notes=None):
 
 def dispatch_block(ev, d):
     """3.0 的派活规矩。返回不放行的原因，空串放行。"""
-    if not br.STRICT: return ""
-    pm = ev.get("pm")
-    if pm:
+    proj = ev.get("proj")
+    if proj:
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
-        if pm != tasks.project_of(repo): return f"“{d['title']}”的仓库不是 {pm} 这个项目的"
+        if g := tasks.members.lead_gate(tasks._me(), repo): return f"“{d['title']}”：{g}"
+        if proj != tasks.members.proj_of(tasks._me(), repo): return f"“{d['title']}”的仓库不是 {proj} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"
-        return team.gate(tasks._me(), pm, d, br.TEAM) or (team.follow_gate(pm, d) if ev.get("follow") else "")
-    if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --project 项目短名（新仓库写路径），标准输入写你的理解和已定的事，由项目经理定版本、派负责人"
+        wf = team.gate_conf(tasks._me(), proj, br.TEAM)   # 5.0：项目写了 workflow 才设闸门；默认不设，负责人自己定怎么干
+        if wf is None:
+            if team.held(proj): return f"{proj} 停工中，不派"
+            if d.get("plan") and not (team.plan_of(proj, d["plan"]) or {}) or team.dropped(proj, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
+            return "" if br.is_owner(ev) else team.limits(d)   # 没设闸门也守钱和发版：不是主人亲口发的派活（成员、同事）不自定预算、不发版
+        return team.gate(tasks._me(), proj, d, wf) or ("" if br.is_owner(ev) else team.limits(d))
+    if br.is_owner(ev): return f"主控不派任务，用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目短名），主人这条消息的原话送过去；要补背景写在标准输入里（不超过 300 字）"
     return ""
 
 
@@ -533,52 +609,55 @@ def dispatch_one(ev, d):
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
         if err: return (head + f"\n\n（派活没成：{err}。）").strip()
-    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo)   # 4.0：--line 交给线上的成员；写了不存在的线当场退回
+    bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
+    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
+    how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
-    redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("pm") for x in tasks.all_tasks())
-    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") or redo) and (owner or bool(mf.get("model"))), d.get("craft", ""))   # 上一个没达成、重派的：听项目经理写的模型
+    redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
+    pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") and (owner or bool(mf.get("model")))) or (redo and (owner or bool(bym))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型（成员派的也听；强行指定模型成员派不了，task_cmd 已拒）
     if pm["auto_model"]: pm = br.task_judge(d, pm)
     if d["model"] and pm["model"] != d["model"]: cloud_note += f"（写的模型是 {d['model']}，实际用 {pm['model']}：这类活由服务定，验证或返工两次没过自动升档。）"
     if d.get("craft") and pm["model"] == "opus" and d["model"] != "opus": cloud_note += f"（画面活“{d['craft'][:30]}”，从 opus 起步。）"
-    plan = (team.plan_of(ev["pm"], d["plan"]) or {}) if br.STRICT and ev.get("pm") and d.get("plan") else {}
+    plan = (team.plan_of(ev["proj"], d["plan"]) or {}) if ev.get("proj") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
-    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") else {})), pm, owner, ex)
+    ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
         cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
-    with team.LK if d["plan"] and ev.get("pm") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
-        if br.STRICT and ev.get("pm") and team.dropped(ev["pm"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
+    with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
+        if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
                      verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                      **({"member": mf["member"]} if mf.get("member") else {}),
                      **({"craft": d["craft"]} if d.get("craft") else {}),
                      budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True,
                      mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
-                     status="approved" if owner else "pending", **({"idem": idem} if idem else {}),
-                     **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["pm"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
-                         **({"adhoc": True} if (team.plan_of(ev["pm"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
-                        if br.STRICT and ev.get("pm") else {}),
-                     requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner},
+                     status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
+                     **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
+                     **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["proj"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
+                         **({"adhoc": True} if (team.plan_of(ev["proj"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
+                        if ev.get("proj") else {}),
+                     requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner, **({"member": bym} if bym else {})},
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
                              "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
-    if owner and ev.get("pm") and d["plan"] and ev["chat_type"] == "p2p" and not ev.get("follow"): team.vouch_plan(ev["pm"], d["plan"])   # 主人身份的一轮从这个方案派了活：整份任务单算交代过
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
-    br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴
+    if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过
     n, tid, h = tasks.ref(t), t["id"], tasks.T["approval_hours"]
     br.log.info("task %s created by %s (%s): %s", n, ev.get("sender_id"), "owner" if owner else "pending", repo)
     head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
-    if d.get("thing") and not d.get("line") and not mf and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
+    if d.get("thing") and not d.get("line") and how not in ("line", "member") and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
         head = (head + f"\n\n（--thing 是老写法：一直要做的事用 tasks.py line --do open 开线、派活写 --line；一次就完的不写。）").strip()
-    if t.get("plan") and owner: return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
+    if t.get("plan") and (owner or bym): return (head + f"\n\n派了 {n} {t['title']}" + (f"，交给 {t['member']}" if t.get("member") else "") + "。").strip()
     head = (head + "\n\n" + br.thing_line(t)).strip()
+    if bym: return (head + f"\n\n排上了，任务 {n}（你派的，不用{br.OWNER_NAME}批；受预算检查点和并行上限管，不上云端）。").strip()
     if owner:
         return (head + f"\n\n排上了，任务 {n}。").strip()
     brief = d["brief"] if len(d["brief"]) <= 3000 else d["brief"][:3000] + f"\n……（后面还有 {len(d['brief']) - 3000} 字，{br.BT}/task brief {n}{br.BT} 看完整任务书）"
@@ -593,9 +672,9 @@ def dispatch_one(ev, d):
 
 
 def plan_thing(ev, d, plan=None):
-    """方案任务归哪件事。一个负责人的版本：负责人的活是这个版本这件事（项目经理写了“事情:”就接着那件事，档案、会话跟着走），
+    """方案任务归哪件事。一个负责人的版本：负责人的活是这个版本这件事（负责人写了“事情:”就接着那件事，档案、会话跟着走），
     各轮评审共用一份档案（复核轮看得到第一轮的必修），另开的各是一件；老方案一个任务一件。"""
-    if not (br.STRICT and ev.get("pm")): return d.get("thing", "")
+    if not ev.get("proj"): return d.get("thing", "")
     if "lead" in (plan or {}):
         if d["title"] == plan["lead"]: return d.get("thing") or d["plan"]
         if d.get("role") == "评审": return f"{d['plan']}·评审"
@@ -610,7 +689,10 @@ def thing_line(t):
     """派活后告诉人这活归到哪件事；新开的事列出已有的，归错了好改。
     事的名字可能是主人在私聊里起的，只在主人私聊里列别的事，群里和同事那边不列。"""
     name = t.get("thing") or tasks.MAIN_THING
-    if t.get("member"): return f"交给 {t['member']}（线“{name}”），接着它的会话和档案干。"
+    if t.get("member"):
+        m = tasks.members.get(tasks._me(), t["member"]) or {}
+        if m.get("temp"): return f"交给临时成员 {t['member']}（上级 {tasks.members.parent_of(tasks._me(), m)}），这件做完它就退场。"
+        return f"交给 {t['member']}（线“{name}”），接着它的会话和档案干。"
     others = [s["thing"] for s in tasks.things_of(t) if s["thing"] != name] if br.owner_dm_task(t) else []
     if not t.get("thing_new"): return f"归到“{name}”这件事。"
     return f"新开了一件事“{name}”。" + (f"这个项目已有：{'、'.join(others)}；归错了说一声。" if others else "")
@@ -627,6 +709,7 @@ def task_event_text(t, e):
         return f"{at}{n} 完成：{t['title']}\n{e['text']}"
     if k in br.OVERDUE: return f"{at}{n} 跑太久了，没停：{t['title']}\n{e['text']}\n要停就 {br.BT}/task cancel {n}{br.BT}"
     if k in ("blocked", "nudge"): return f"{at}{n} {br.RELAY_HEAD[k]}：{t['title']}\n{e['text']}"
+    if k == "notice": return f"{n} 要你知道：\n{e['text']}"
     return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
 
 
@@ -636,9 +719,30 @@ def heartbeat_text(t):
     return f"{tasks.ref(t)} 还在干，{br.mins(t)} 分钟了" + (f"，正在：{now}" if now else "") + "。"
 
 
+def talk_command(ev, text, owner):
+    """/talk 成员名、/back：设置和退出“对话中”（5.0 直达）。只对主人私聊生效：群里不开，同事不能用。不是这两条返回 None。"""
+    m = re.match(r"^/(talk|back)(?:\s+(\S+))?\s*$", text)
+    if not m: return None
+    if not owner: return f"/{m.group(1)} 只有{br.OWNER_NAME}能用。"
+    if ev.get("chat_type") != "p2p": return f"/{m.group(1)} 只在你和我的私聊里用，群里不开（群里想找成员，在消息开头写“成员名：”）。"
+    key, name = br.session_key(ev), m.group(2)
+    if m.group(1) == "back" or name == "主控":
+        was = br.talk_get(key); br.talk_clear(key)
+        return f"回到主控了，{was} 的对话结束。" if was else "本来就没在跟成员对话，话都是对主控说的。"
+    if not name:
+        cur = br.talk_get(key)
+        if not cur: return "现在没有在跟成员对话。/talk 成员名 开始；/members 看有谁。"
+        return f"正在跟 {cur} 对话（{time.strftime('%H:%M', time.localtime(br.talk_until(key)))} 前不说话就过期）。/back 回主控。"
+    err = br.talk_set(key, name)
+    if err: return f"没设成：{err}。"
+    tasks.decide("对话中", member=name, why="/talk")
+    return f"好，接下来你说的话原样送给 {name}，不经主控；{br.TALK_MIN} 分钟没说话自动退出，/back 回到主控。"
+
+
 def v2_command(ev, text, owner):
+    if (r := br.talk_command(ev, text, owner)) is not None: return r
     m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text)
-    if br.STRICT and owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
+    if owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume
     if m:
         if not owner: return f"/{m.group(1)} 只有{br.OWNER_NAME}能用。"
@@ -671,5 +775,5 @@ def v2_command(ev, text, owner):
         if m.group(1) == "unbind": br.bindings.pop(ev.get("chat_id", ""), None); br.save(br.BIND_FILE, br.bindings); return "解绑了，这个群的消息回到主控。"
         if m.group(2) not in br.projects(): return f"没有项目 {m.group(2)}。"
         br.bindings[ev.get("chat_id", "")] = m.group(2); br.save(br.BIND_FILE, br.bindings)
-        return f"绑好了：这个群的消息直接交给 {m.group(2)} 的项目经理。/unbind 解绑。"
+        return f"绑好了：这个群的消息直接交给 {m.group(2)} 的主负责人。/unbind 解绑。"
     return None

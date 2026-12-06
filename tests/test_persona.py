@@ -1,4 +1,4 @@
-"""常驻提示词（#103）：项目经理、角色、项目各一份，服务开会话时主动注入，智能体改不了。
+"""常驻提示词（#103）：角色、项目各一份（5.0 起没有项目经理这一类），服务开会话时主动注入，智能体改不了。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -29,16 +29,19 @@ class Persona(TT.Base):
         self.assertEqual(T.session_cmd(T.load(t['id'])), T.session_cmd(T.load(t['id'])))   # 同样内容同一个文件：缓存前缀稳定
         T.persona_set('项目 proj', '', '主人')
         other = self.e.task(role='开发')
-        self.assertEqual(T.session_cmd(T.load(other['id']))[T.session_cmd(T.load(other['id'])).index('--append-system-prompt-file') + 1], T.rules_for())   # 4.0：没有常驻提示词也带产品说明那一页
+        got = T.session_cmd(T.load(other['id']))[T.session_cmd(T.load(other['id'])).index('--append-system-prompt-file') + 1]
+        self.assertEqual(got, T.rules_for_task(T.load(other['id'])))   # 5.0：任务会话带准则那一份，没有常驻提示词也一样
+        self.assertNotEqual(got, T.rules_for())   # 不是聊天版（总览加守则全文）
 
-    def test_pm_turn_gets_pm_and_project_prompt(self):
-        self.t.persona_set('项目经理', '项目经理先看看板再回话。', '主人')
+    def test_lead_turn_gets_project_prompt_not_controller(self):
+        """5.0：主负责人的任务带项目的常驻提示词，主控聊天不带；没有“项目经理”这一类常驻提示词了。"""
+        self.assertFalse(self.t.persona_set('项目经理', '项目经理先看看板再回话。', '主人')[0])
         self.t.persona_set('项目 proj', '这个项目面向开发者。', '主人')
-        self.layers(['[转交] proj 做'], ['[不回]']); self.say('开工')
-        pm = [s['cmd'] for s in self.e.streams if s['env'].get('FCB_LAYER') == 'pm'][-1]
-        chat = [s['cmd'] for s in self.e.streams if 'FCB_LAYER' not in s['env']][-1]
-        self.assertIn('先看看板', rules_of(pm)); self.assertIn('面向开发者', rules_of(pm))
-        self.assertNotIn('先看看板', rules_of(chat))
+        self.layers(['[转交] proj 做'], []); self.say('开工')
+        lead = self.e.wake_lead()
+        chat = [s['cmd'] for s in self.e.streams][-1]
+        self.assertIn('面向开发者', rules_of(self.t.session_cmd(self.t.load(lead['id']))))
+        self.assertNotIn('面向开发者', rules_of(chat))
 
     def test_bad_targets_and_delete(self):
         for bad in ('角色 ../x', '项目', '别的 x', '项目 a/b'):

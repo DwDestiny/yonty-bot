@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""PreToolUse 钩子：项目经理不写文件；定时任务的一次运行只能用“范围-工具”里列的工具。
+"""PreToolUse 钩子：定时任务和带权限的成员的一次运行只能用“范围-工具”里列的工具。
 
-Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_LAYER（pm = 项目经理那一轮）、FCB_SCHEDULE、FCB_SCOPE（范围文件）
+Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE、FCB_SCOPE（范围文件）
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
 """
@@ -17,8 +17,6 @@ def block(msg):
     sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
 
 
-if os.environ.get("FCB_LAYER") == "pm" and tool in WRITE:
-    block("项目经理不改文件：要改代码或文档的活派成任务（[派活]），自己的笔记写进 [交接]。")
 path = os.environ.get("FCB_SCOPE")
 if not os.environ.get("FCB_SCHEDULE") and not path:
     sys.exit(0)
@@ -29,9 +27,16 @@ except Exception:
 READS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
 if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）：不进服务的沙箱，读路径按成员的范围核（项目、工作树、获批的路径）
     ti, cwd = data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
-    p = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or cwd))))
+    cand = [str(ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or cwd)]
+    if tool in ("Grep", "Glob"):   # 搜索工具的参数名各家不一样（directory、search_path…）：凡是像路径的值都核，Glob 的模式取通配符之前那一段；Grep 的搜索词不算路径
+        skip = ("pattern", "regex", "query") if tool == "Grep" else ()
+        for k, v in ti.items():
+            if k in skip or not isinstance(v, str): continue
+            v = re.split(r"[*?\[{]", v)[0]
+            if v.startswith(("/", "~")) or ".." in v.split("/"): cand.append(v)
     roots = [os.path.realpath(os.path.expanduser(x)) for x in [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) if x]
-    if not any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots):
+    for p in (os.path.realpath(os.path.join(cwd, os.path.expanduser(c))) for c in cand):
+        if any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots): continue
         block(f"{p} 不在这个成员的读范围里（项目、工作树和主人批过的路径）。要读，让上级用 tasks.py member --do set --read 申请。")
 if tool in ALWAYS or tool.startswith("mcp__") or tool in (sc.get("tools") or []):
     sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦
@@ -77,5 +82,6 @@ def control_cmd(cmd, cwd):
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
     sys.exit(0)
-block(f"定时任务 {sc.get('schedule', '')} 的权限范围里没有 {tool}（范围-工具：{' '.join(sc.get('tools') or []) or '空'}）。"
+who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc['member']}" if sc.get("member") else "这个任务"
+block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sc.get('tools') or []) or '空'}）。"
       "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")

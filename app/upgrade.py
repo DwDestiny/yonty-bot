@@ -75,6 +75,19 @@ def restore(target=""):
 
 def ver_tuple(v): return tuple(int(x) for x in (v or "0").split(".")[:3] if x.isdigit())
 
+def restore_state(frm, to):
+    """从 5.0 以前升到 5.0 以后又回滚：5.0 的迁移改了成员、会话、团队状态，把 state/backup-5.0/ 里的原件放回去。
+    备份用掉就删（下次升级重新备），projects.json 是 5.0 新建的，一并删。别的版本之间的回滚不碰它。返回放回去的文件名。"""
+    bd = os.path.join(STATE, "backup-5.0")
+    if not os.path.isdir(bd) or not ver_tuple(frm) < (5, 0, 0) <= ver_tuple(to): return []
+    back = []
+    for n in sorted(os.listdir(bd)):
+        shutil.copy2(os.path.join(bd, n), os.path.join(STATE, n)); back.append(n)
+    shutil.rmtree(bd, ignore_errors=True)
+    try: os.remove(os.path.join(STATE, "projects.json"))
+    except OSError: pass
+    return back
+
 def missing_deps(manifest, cfg, which=shutil.which, plat=None):
     """依赖清单里这台机器上没有的（#67）。清单每项：cmd、why、install，可选 os（linux/darwin）、if（feishu：开了飞书才要）。"""
     plat = plat or ("darwin" if sys.platform == "darwin" else "linux")
@@ -163,7 +176,7 @@ def switch(s, meta):
             r = sh(sys.executable, os.path.join(src, "scripts", "scaffold.py"), INST, *meta.get("flags", []), timeout=900)
             if r.returncode: return rollback(s, meta, "重新生成失败，已恢复原来的文件：\n" + tail(r))
         nm = load(os.path.join(INST, "yonty-bot.json"), {})   # 没合进守则的模板改动
-        put(rules_left=nm.get("rules_left") or [])
+        put(rules_left=nm.get("rules_left") or [], rules_oversize=nm.get("rules_oversize") or "")
         t0 = time.time()
         restart(slug)
         if healthy(slug, ver, t0): return put(status="done")
@@ -174,6 +187,10 @@ def switch(s, meta):
 def rollback(s, meta, why):
     put(status="rolling_back", detail=why)
     restore(s.get("prev") or "")
+    try:
+        back = restore_state(s.get("from") or meta.get("version"), s.get("to"))
+        if back: why += "\n成员、会话、团队状态已按 state/backup-5.0/ 还原：" + "、".join(back)
+    except Exception as e: why += f"\n还原 state/backup-5.0/ 失败（{type(e).__name__}: {e}），请上机器看"
     if s.get("old") and s.get("old") != s.get("new"): sh("git", "-C", meta["source"], "reset", "-q", "--hard", s["old"])
     t1 = time.time(); restart(meta["service"])
     ok = healthy(meta["service"], s.get("from") or meta.get("version"), t1)

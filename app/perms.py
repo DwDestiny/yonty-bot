@@ -4,7 +4,7 @@
 Input:  tk 是调用方加载的 tasks 模块；ask() 由各处的申请方调（同事派活、同事建定时、读申请、成员项目外权限、动作、动作登记）；
         decide()、tick() 由 bridge 调，执行器表 execs 由 bridge 传入：{类型: fn(tk, 请求, yes, why) -> 说明}
 Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}}。请求的状态：pending 等主人、deciding 正在办、allowed、denied、expired（超时自动拒绝并挂起，还能补批）
-Pos:    “总是允许”绑在主体上（成员名；主控记“主控”，项目经理记“项目经理:短名”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
+Pos:    “总是允许”绑在主体上（成员名；主控记“主控”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
 """
 import json, os, re, time
 
@@ -46,7 +46,7 @@ def find(tk, typ, ref):
 
 
 def subject_label(s):
-    return "主控" if s == "主控" else f"{s.split(':', 1)[1]} 的项目经理" if s.startswith("项目经理:") else f"成员 {s}"
+    return "主控" if s == "主控" else f"成员 {s}"
 
 
 def _covers(rule, kind, key):
@@ -68,7 +68,7 @@ def rule_for(tk, subject, kind, key, agent=None):
 
 def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, agent=None, by="", channel=None):
     """记一条请求。主体有盖得住的“总是允许”就返回 ("auto", 规则)，由调用方当场照批了办；不然落单等 bridge 发给主人，返回 ("pending", pN)。
-    exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender", "pm"}。"""
+    exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。"""
     if kind not in KINDS: kind = "改配置" if kind == "授权" else "对外"   # 认不出的一律当危险的问主人
     can_always = bool(can_always and subject)
     if can_always:
@@ -203,5 +203,5 @@ def list_text(tk, now=None):
     out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
     for s, rs in d["rules"].items():
         for i, r in enumerate(rs, 1): out.append(f"- {subject_label(s)} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
-    if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名、主控，或 项目经理:短名）")
+    if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控）")
     return "\n".join(out)

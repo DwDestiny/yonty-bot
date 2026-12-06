@@ -1,6 +1,6 @@
-"""工作流可以换（3.22）：项目经理的接口在 roles/项目经理.md，怎么干活的正文和检查来自 team.workflow 指的 skill，不写用内置的“版本负责人”。
+"""工作流可以换（3.22）：主负责人怎么干活的正文和检查来自 team.workflow 指的 skill，不写用内置的“版本负责人”。
 
-Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的），team.strict 打开
+Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。内置工作流本身的规矩见 test_one_lead、test_team
 """
@@ -28,28 +28,32 @@ class Flow(TT.Base):
         os.makedirs(self.skill)
         with open(os.path.join(self.skill, 'SKILL.md'), 'w', encoding='utf-8') as f: f.write(MINI)
         wf = self.WF.replace('{skill}', self.skill) if self.WF else None
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True, **({'workflow': wf} if wf else {})}))
-        self.b, self.t = self.e.b, self.e.t
+        self.e = A.Inst(self, lambda c: c.__setitem__('team', ({'workflow': wf} if wf else {})))
+        self.e.open_gate(workflow=wf or '内置')   # 5.0：闸门按项目开
+        self.b, self.t = self.e.b, self.e.t; self.wrap_lead()
         self.seed = self.e.task(status='done'); self.t.update(self.seed['id'], posted=99)
 
-    def pm(self, *replies):
+    def lead(self, *replies):
         self.e.streams.clear(); self.layers(['[转交] proj 做'], list(replies)); self.say('开工')
-        return '\n'.join(p for p in self.pm_prompts() if '[服务回执]' in p)
+        return '\n'.join(p for p in self.lead_prompts() if '[服务回执]' in p)
 
     def first_pm_prompt(self):
-        self.pm('[不回]'); return self.pm_prompts()[0]
+        """主负责人那个任务的开工提示（5.0：工作流正文跟着主负责人的任务走，不再有项目经理会话）。"""
+        self.lead('[不回]'); m = self.t.members.lead_of(self.t._me(), 'proj')
+        t = [x for x in self.t.all_tasks() if x.get('member') == m['name']][0]
+        return self.t.first_prompt(self.t.load(t['id']), 'origin/main')
 
 
 class Builtin(Flow):
     def test_builtin_body_follows_the_interface(self):
         p = self.first_pm_prompt()
         self.assertIn('## 工作流：版本负责人', p); self.assertIn('接到新活，按顺序做', p)
-        self.assertLess(p.index('方案写法'), p.index('## 工作流：版本负责人'))   # 接口在前，工作流在后
+        self.assertLess(p.index('这是后台任务'), p.index('## 工作流：版本负责人'))   # 服务的话在前，工作流在后（接口在 docs-agent，tasks.py docs 读）
         self.assertNotIn('MINI-WORKFLOW-BODY', p)
 
     def test_builtin_checks_still_on(self):
-        self.assertIn('没写版本', self.pm(NOVER))
-        r = self.pm(NOVER.replace('就改一个按钮', '版本: 1.0\n就改一个按钮') + bare(self.e.repo, '改按钮'))
+        self.assertIn('没写版本', self.lead(NOVER))
+        r = self.lead(NOVER.replace('就改一个按钮', '版本: 1.0\n就改一个按钮') + bare(self.e.repo, '改按钮'))
         self.assertIn('任务书缺', r)
 
     def test_release_carries_the_builtin(self):
@@ -64,16 +68,16 @@ class Custom(Flow):
         p = self.first_pm_prompt()
         self.assertIn('## 工作流：极简', p); self.assertIn('MINI-WORKFLOW-BODY', p)
         self.assertNotIn('接到新活，按顺序做', p)
-        self.assertIn('方案写法', p)   # 接口照旧带着
+        self.assertIn('这是后台任务', p)   # 服务写给任务的话照旧带着
 
     def test_builtin_checks_off(self):
-        self.assertEqual(self.pm(NOVER + bare(self.e.repo, '改按钮')), '')   # 没写版本、任务书没那几段，都放行
+        self.assertEqual(self.lead(NOVER + bare(self.e.repo, '改按钮')), '')   # 没写版本、任务书没那几段，都放行
         self.assertEqual(self.by('改按钮')['status'] in ('approved', 'running', 'pending', 'waiting', 'done'), True)
 
     def test_bot_checks_stay(self):
-        self.assertIn('不在方案', self.pm(NOVER + bare(self.e.repo, '改别的')))
-        self.assertIn('没写“文件:”', self.pm(NOVER.replace('改按钮', '改按钮二') + bare(self.e.repo, '改按钮二', files='', plan='改按钮二')))
-        self.assertIn('没写 --plan', self.pm(bare(self.e.repo, '改按钮', plan='')))
+        self.assertIn('不在方案', self.lead(NOVER + bare(self.e.repo, '改别的')))
+        self.assertIn('没写“文件:”', self.lead(NOVER.replace('改按钮', '改按钮二') + bare(self.e.repo, '改按钮二', files='', plan='改按钮二')))
+        self.assertIn('没写 --plan', self.lead(bare(self.e.repo, '改按钮', plan='')))
 
     def test_bot_sessions_cannot_edit_it(self):
         with open(os.path.join(self.e.inst, 'claude-settings.json')) as f: deny = json.load(f)['permissions']['deny']
@@ -81,14 +85,14 @@ class Custom(Flow):
 
 
 class Missing(Flow):
-    """装好以后 skill 被挪走了：项目经理照样干活，说明里写明读不到。"""
+    """装好以后 skill 被挪走了：主负责人照样干活，说明里写明读不到。"""
     WF = '{skill}'
 
     def test_says_it_is_missing_and_keeps_working(self):
-        self.b.TEAM['workflow'] = '/nonexistent/workflow-skill'
+        self.e.open_gate(workflow='/nonexistent/workflow-skill')   # 5.0：工作流是项目的设置
         p = self.first_pm_prompt()
         self.assertIn('读不到工作流', p); self.assertNotIn('接到新活，按顺序做', p)
-        self.assertEqual(self.pm(NOVER + bare(self.e.repo, '改按钮')), '')
+        self.assertEqual(self.lead(NOVER + bare(self.e.repo, '改按钮')), '')
 
 
 class Guards(Flow):
@@ -114,7 +118,7 @@ class Guards(Flow):
 
     def test_review_rounds_and_shipped_versions_not_checked(self):
         tm, c = self.b.team, self.b.TEAM
-        self.assertEqual(self.pm("[方案] 推广\n版本: 1.0\n任务:\n- 文档 | docs |\n- 评审 | | 文档\n- 评审二 | | 文档\n- 评审三 | | 文档\n[/方案]\n"), '')
+        self.assertEqual(self.lead("[方案] 推广\n版本: 1.0\n任务:\n- 文档 | docs |\n- 评审 | | 文档\n- 评审二 | | 文档\n- 评审三 | | 文档\n[/方案]\n"), '')
         two = [{'id': 90 + i, 'project': 'proj', 'plan': '推广', 'role': '评审', 'title': f'评审{i}', 'status': 'done'} for i in range(2)]
         tk = mock.Mock(all_tasks=lambda: two, resolve=lambda s, pool=None: (None, []), ACTIVE=self.t.ACTIVE)
         d = {'plan': '推广', 'title': '评审三', 'role': '评审', 'deps': []}
@@ -126,18 +130,30 @@ class Guards(Flow):
             self.assertIn('已经发过', tm.gate(tk, 'proj', dict(dev), dict(c, workflow='')))
 
 
-class OldRole(Flow):
-    """3.22 以前主人改过的项目经理.md 没有“工作流: 另读”：照原样用，不再接内置工作流，内置的检查照开。"""
+class OnlyTheLead(Flow):
+    """5.0：工作流正文只跟项目主负责人的任务走；下级和没挂成员的任务只听上级的任务书。取代 3.22 的“老项目经理.md 原样用”（角色文件和项目经理会话都没了）。"""
 
-    def setUp(self):
-        super().setUp()
-        f = os.path.join(self.e.inst, 'roles', '项目经理.md')
-        with open(f, 'w', encoding='utf-8') as fh: fh.write('---\n名称: 项目经理\n---\n我自己的整套规矩 OLD-ROLE\n')
+    def test_other_tasks_do_not_carry_it(self):
+        self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(self.seed['id']), 'origin/main'))   # 没挂成员的任务
+        sub = self.e.task(title='下级活', thing='下级', member='临时-x-1', status='approved')
+        self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(sub['id']), 'origin/main'))        # 挂在别的成员名下的
+        self.assertIn('## 工作流：版本负责人', self.first_pm_prompt())                                      # 主负责人的任务带
 
-    def test_old_role_used_as_is(self):
-        p = self.first_pm_prompt()
-        self.assertIn('OLD-ROLE', p); self.assertNotIn('## 工作流：', p)
-        self.assertIn('没写版本', self.pm(NOVER))
+    def test_plan_task_the_lead_dispatched_does_not_carry_it(self):
+        """主负责人派出去的方案任务（挂在它名下）只听任务书，不重复带一遍工作流正文。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        t = self.e.task(title='甲', thing='主线', plan='整改', member=m['name'], status='approved')
+        self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(t['id']), 'origin/main'))
+
+
+class NoGateNoBody(unittest.TestCase):
+    """项目没设 workflow（默认）：不设闸门，也不带工作流正文，负责人自己定怎么干。"""
+
+    def test_default_project_has_no_workflow_section(self):
+        e = A.Inst(self)
+        m = e.t.members.lead_of(e.t._me(), 'proj')
+        t = e.task(title='x', thing='x', member=m['name'], status='approved')
+        self.assertNotIn('## 工作流', e.t.first_prompt(e.t.load(t['id']), 'origin/main'))
 
 
 if __name__ == '__main__':

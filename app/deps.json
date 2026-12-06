@@ -26,5 +26,115 @@
   "why": "飞书收发消息",
   "install": "见 docs/setup.md 的飞书一节",
   "if": "feishu"
+ },
+ {
+  "agent": "claude",
+  "label": "Claude Code",
+  "why": "主控和任务默认用的智能体",
+  "install": "见 docs/setup.md",
+  "bin": "claude",
+  "latest": {
+   "npm": "@anthropic-ai/claude-code"
+  },
+  "update": {
+   "via": "updates"
+  },
+  "probe": {
+   "help": [
+    "--output-format",
+    "--session-id",
+    "--resume",
+    "--max-budget-usd"
+   ]
+  }
+ },
+ {
+  "agent": "agy",
+  "label": "Antigravity",
+  "why": "Google 的 agy 命令行，当成员或任务的智能体用",
+  "install": "https://antigravity.google/cli/install.sh",
+  "bin": "agy",
+  "latest": {
+   "json": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json",
+   "key": "version"
+  },
+  "update": {
+   "argv": [
+    "update"
+   ]
+  },
+  "probe": {
+   "help": [
+    "--input-format",
+    "--output-format",
+    "--conversation",
+    "--model",
+    "--effort",
+    "--dangerously-skip-permissions",
+    "--sandbox"
+   ]
+  }
+ },
+ {
+  "agent": "devin",
+  "label": "Devin",
+  "why": "Devin 命令行（devin acp），当成员或任务的智能体用",
+  "install": "https://cli.devin.ai/install.sh",
+  "bin": "devin",
+  "latest": {
+   "json": "https://static.devin.ai/cli/current/manifest.json",
+   "key": "version"
+  },
+  "update": {
+   "argv": [
+    "update"
+   ]
+  },
+  "probe": {
+   "acp": [
+    "model",
+    "thought_level",
+    "speed"
+   ]
+  }
+ },
+ {
+  "agent": "pi",
+  "label": "Pi",
+  "why": "Pi 编程智能体，当成员或任务的智能体用",
+  "install": "npm install -g @earendil-works/pi-coding-agent",
+  "bin": "pi",
+  "latest": {
+   "npm": "@earendil-works/pi-coding-agent"
+  },
+  "update": {
+   "argv": [
+    "update",
+    "--self"
+   ]
+  },
+  "probe": {
+   "help": [
+    "--agent-dir",
+    "--session-dir",
+    "--no-approve",
+    "--tools",
+    "--append-system-prompt"
+   ]
+  }
+ },
+ {
+  "agent": "zcode",
+  "label": "ZCode",
+  "why": "智谱的 ZCode 命令行，当成员或任务的智能体用",
+  "install": "见 ZCode 官方说明",
+  "bin": "zcode",
+  "note": "没有官方的命令行更新或版本查法，只报已装版本，请在 ZCode 里更新",
+  "probe": {
+   "help": [
+    "--mode",
+    "--prompt"
+   ]
+  }
  }
 ]

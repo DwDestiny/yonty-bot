@@ -15,6 +15,12 @@
     }
   },
   "cross_im_read": false,
+  "rules": {
+    "shared": [
+      "隐私和安全",
+      "安全底线"
+    ]
+  },
   "webhook": {
     "listen": "",
     "sources": {}
@@ -74,10 +80,11 @@
         "max_min": 60
       },
       "devin": {
-        "model": "swe-2-flash-medium",
+        "model": "swe-2-1-max",
         "repos": [],
         "roles": [],
-        "max_min": 60
+        "max_min": 60,
+        "cloud": {"on": false, "platform": "linux", "version": "devin-swe21-max", "repos": [], "gpu": false}
       }
     },
     "project_alias": {},
@@ -189,7 +196,7 @@
     "enabled": false
   },
   "routing": {
-    "sticky_min": 30,
+    "talk_min": 30,
     "fast_path": {
       "max_chars": 20
     }

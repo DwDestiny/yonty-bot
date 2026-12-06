@@ -122,3 +122,29 @@ grep 外部事件 <实例目录>/state/decisions.jsonl | tail
 - 为什么：一个任务的旧一轮还在跑或迟到了（服务重启、单元没停干净、云端例程交得晚），服务已经开了新一轮。旧一轮的结果和回报被丢掉，不盖掉新一轮。见 [tasks.md](tasks.md) 3.2 节。
 - 怎么办：一般不用管，看新一轮的结果。同一个任务反复出现，看 `systemctl --user list-units '<服务名>-task-*'` 有没有停不掉的旧单元。
 - “启动中断重排”：开一轮时服务半路重启、单元没起来，服务重新排队，最多 2 次。第 3 次还起不来，任务记中断，按第 4 节查服务和 systemd。
+
+## 13. agy 报“规则文件 N 字节，超过 agy 的 24KB 上限”，不开工
+
+- 看到：用 agy 当主控、或任务交给 agy 时，回报写“规则文件 N 字节，超过 agy 的 24KB 上限……不开工”。
+- 原因：agy 按字节在 24 KB 处截断规则文件（2026-12-05 实测），后面的守则读不到。服务不让它带着被截的守则干活，所以拒绝。
+- 处理：
+  1. 主控用 agy：准则加总览加守则全文加常驻提示词太长。新模板守则不到 9KB，老实例里你改过的几节没合进新模板时会留着旧内容；`/status` 和升级说明会列出各节字节数，删最大的几节里办法类的旧内容（细则在 `tasks.py docs 主控`），或删常驻提示词；也可以 `/model 主控 claude` 换回 Claude。
+  2. 任务用 agy：任务版只有准则、`rules.shared` 指定的节、成员档案、常驻提示词和产品说明清单。检查 `rules.shared` 指的节是不是太长，或常驻提示词是不是太长。
+  3. 任务版超过 12 KB 但没到 24 KB 不会拒绝，只在 `/why` 和 `state/decisions.jsonl` 里有“守则超长”一条。
+
+## 14. 派活或转交被退回“项目 X 还没有主负责人，不开工”
+
+- 看到：`dispatch` 或 `handoff` 回“先让主人指定负责人”，没有建任务。
+- 原因：5.0 起每个项目要有一个主负责人（成员），没有就不开工。升级时按规则选定或新建，新仓库第一次派活前还没有。
+- 处理：
+  1. `tasks.py project --do list` 看哪些项目没有主负责人。
+  2. 没有成员就先建：`tasks.py member --do add --name 名字 --repo 仓库 --intro 一句话 --objective 目标`。
+  3. 在主人私聊里指定：`tasks.py project --do set --project 短名 --member 名字`（新仓库 `--project` 写路径）。
+- 另一种退回：`handoff --project X` 里的 X 不是已有项目，回“没有项目 X，有：…；写项目短名，或仓库路径”，改写项目短名（`tasks.py project --do list` 看）或仓库路径再转交。
+- 升级后成员列表里标“目标待补”的，用 `tasks.py member --do set --name 名字 --objective 目标` 补上。
+
+## 15. 飞书菜单点了没反应，或卡片没有按钮
+
+- 菜单点了没反应：开发者后台没订阅 `application.bot.menu_v6`，或菜单项的响应动作不是“推送事件”，或 event_key 写错（要写 `members`、`projects`、`todo`、`tasks`、`more`）。改完要重新发布版本。`logs/bridge.log` 里搜 `[lark-menu]` 看接收进程有没有起来、搜 `menu key ignored` 看收到的是什么键。
+- 菜单回的是文字不是卡片：卡片按钮的接收进程没起来（没订阅 `card.action.trigger`）。服务这时不发按钮，因为按了没人收。日志里搜 `[lark-card]`。
+- 两个进程各自重连，一个退出不影响另一个。起来不到一分钟就退出的，重连间隔从 30 秒加倍到最长 5 分钟。配法见 [feishu-menu.md](feishu-menu.md)。

@@ -104,17 +104,26 @@ class AuthTest(InstBase):
         self.assertNotEqual(r.returncode, 0); self.assertIn('权限范围', r.stdout + r.stderr)
         self.assertFalse((self.e.inst / 'ran.txt').exists())
 
-    def test_pm_mark_raises_budget_for_coworker_task(self):
-        t = self.task(owner=False, budget=10)
-        self.e.b.pm_marks('proj', 'proj:proj:grp:oc_g', False, f'[投递 {self.t.ref(t)} 留言]\n继续，预算加到 40')
-        self.assertEqual(self.t.load(t['id'])['budget'], 40)
-        self.assertEqual(self.inbox(t)[-1]['kind'], '指令')
-
-    def test_coworker_pm_turn_cannot_steer_owner_task(self):
-        t = self.task(owner=True, budget=10)
-        self.e.b.pm_marks('proj', 'proj:proj:grp:oc_g', False, f'[投递 {self.t.ref(t)} 留言]\n预算加到 40')
+    def test_lead_instruct_cannot_raise_budget_of_coworker_task(self):
+        """5.0（原“项目经理的标记能给同事的任务加预算”）：主负责人（成员）的指令不是主人亲口，不能加预算；文字指令照转，署负责人的名、不带主人身份。"""
+        t = self.task(owner=False, budget=10, member='负责人', thing='成员-负责人'); n = self.t.ref(t)   # 同事派给负责人线上的任务
+        head, outs = self.e.as_lead(f'[任务指令] {n} 继续，预算加到 40')
+        self.assertIn('err', outs[0]); self.assertIn('预算', outs[0]['err'])
         self.assertEqual(self.t.load(t['id'])['budget'], 10)
-        self.assertEqual(self.inbox(t)[-1]['kind'], '留言')
+        head, outs = self.e.as_lead(f'[任务指令] {n} 继续')
+        self.assertIn('ok', outs[0], outs)
+        it = self.inbox(t)[-1]
+        self.assertEqual((it['kind'], it['who'], it['owner']), ('指令', '负责人', False)); self.assertFalse(self.t.personal(it))
+
+    def test_lead_cannot_steer_owner_task_budget_or_accept(self):
+        """5.0（原“同事会话里的项目经理那一轮动不了主人的任务”）：主负责人的话对主人派的任务也一样：不加预算、不放开验收，话只是留给任务的指令（上级成员的）。"""
+        t = self.task(owner=True, budget=10, member='负责人', thing='成员-负责人'); n = self.t.ref(t)
+        for what in ('预算加到 40', '放开验收测试'):
+            head, outs = self.e.as_lead(f'[任务指令] {n} {what}')
+            self.assertIn('err', outs[0], (what, outs))
+        x = self.t.load(t['id'])
+        self.assertEqual(x['budget'], 10); self.assertFalse(x.get('unlock_accept'))
+        self.assertEqual([i for i in self.inbox(t) if i['kind'] == '指令'], [])
 
 
 class AnswerAuthTest(InstBase):

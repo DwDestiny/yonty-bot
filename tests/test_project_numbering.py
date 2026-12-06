@@ -69,7 +69,7 @@ def git_repo(path, bare):
 class Env:
     """一个临时实例：配置、仓库、bridge/tasks 模块。start() 相当于重启一次服务。"""
 
-    def __init__(self, test, repos=('a', 'b'), cfg_patch=None, before_start=None):
+    def __init__(self, test, repos=('a', 'b'), cfg_patch=None, before_start=None, lead=True):
         self.test = test
         self.tmp = tempfile.TemporaryDirectory()
         test.addCleanup(self.tmp.cleanup)
@@ -77,7 +77,6 @@ class Env:
         self.base, self.inst, self.work = base, base / 'inst', base / 'work'
         self.inst.mkdir(); self.work.mkdir()
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
-        cfg['team'] = {'strict': False}
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.work),
                    tasks={'enabled': True, 'root': str(base / 'tasks'), 'max_running': 1, 'approval_hours': 24,
                           'heartbeat_min': 30})
@@ -100,6 +99,14 @@ class Env:
         self.sent = []
         if before_start: before_start(self)
         self.start()
+        if lead:
+            for n in self.repos: self.seed_lead(self.repos[n], f'负责人{n}')   # 5.0：每个项目都要有主负责人，不然不开工
+
+    def seed_lead(self, repo, name):
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        for do, kw in (('add', dict(name=name, repo=str(repo), intro='测试用的项目负责人', objective='把活安排下去')), ('set', dict(project=str(repo), member=name))):
+            ok, msg = self.t.members.command(self.t._me(), 'member' if do == 'add' else 'project', dict(kw, do=do), ctx)
+            assert ok, msg
 
     def start(self):
         spec = importlib.util.spec_from_file_location('fcb_pn_' + uuid.uuid4().hex[:8], self.inst / 'bridge.py')
@@ -126,8 +133,15 @@ class Env:
     def directive(self, repo, title, brief='目标：加个功能\n验收：测试通过'):
         return f"我准备这么干。\n\n[派活]\n仓库: {self.repos.get(repo, repo)}\n标题: {title}\n任务书:\n{brief}"
 
+    def lead_ev(self, repo, **kw):
+        """项目主负责人在它任务里派活用的合成消息（5.0：主控不派任务；编号、显示、命令入口测的是同一条建任务的路）。"""
+        r = self.repos.get(repo, repo)
+        proj = self.t.members.proj_of(self.t._me(), r)
+        m = self.t.members.lead_of(self.t._me(), proj)
+        return dict(self.ev('x', **kw), proj=proj, by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'])
+
     def dispatch(self, repo, title, **kw):
-        return self.b.task_directive(self.ev('x', **kw), self.directive(repo, title))
+        return self.b.task_directive(self.lead_ev(repo, **kw), self.directive(repo, title))
 
     def cmd(self, text, **kw):
         r = self.b.task_command(self.ev(text, **kw))
@@ -137,6 +151,16 @@ class Env:
         hit = [x for x in self.t.all_tasks() if x.get('title') == title]
         self.test.assertEqual(len(hit), 1, f'按标题 {title} 找到 {len(hit)} 个任务')
         return hit[0]
+
+    def owner_asked(self, title):
+        """把任务改成“主人派的、没挂成员”（升级前在途的老任务的样子）：回报没有成员可送，交主控。"""
+        x = self.by_title(title)
+        self.t.update(x['id'], _force=True, member='', requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+
+    def lead_gone(self, repo):
+        """项目的主负责人退场：回报送不到成员，交主控（规格 12.3 的兜底）。"""
+        M, me = self.t.members, self.t._me()
+        d = M.pload(me); d.pop(M.proj_of(me, str(self.repos[repo])), None); M.psave(me, d)
 
     def status(self, title):
         x = self.by_title(title)
@@ -150,7 +174,8 @@ class Env:
             tid = a[0] if a else k.get('tid')
             text = a[3] if len(a) > 3 else k.get('text')
             x = self.t.load(tid) or {}
-            got.append({'branch': x.get('branch'), 'title': x.get('title'), 'text': text})
+            got.append({'branch': x.get('branch'), 'title': x.get('title'), 'text': text, 'who': a[1] if len(a) > 1 else k.get('who'),
+                        'owner': a[2] if len(a) > 2 else k.get('owner'), 'kind': k.get('kind', '')})
             return orig(*a, **k)
         self.t.inbox_add = spy
         return got
@@ -303,6 +328,7 @@ class ProjectNumberingTest(NumberingBase):
     def test_relay_prompt_and_post_use_ref(self):
         """一.2：任务回报头、给主控的材料、主控回复发到聊天里的那条都显示 短名#N。"""
         e, _ = self.two_projects()
+        e.owner_asked('甲二'); e.lead_gone('a')
         x = e.by_title('甲二')
         t = e.t.load(x['id'])
         prompt = e.b.relay_prompt(t, {'kind': 'done', 'text': '做完了'})
@@ -440,6 +466,7 @@ class MultilineDirectiveTest(NumberingBase):
     def env(self):
         e = Env(self)
         e.dispatch('a', '甲一'); e.dispatch('b', '乙一')
+        for t in ('甲一', '乙一'): e.owner_asked(t)   # 回报交主控的是主人派的、没挂成员的老任务（送不到成员时的兜底）；主控回报里写的追加话走 relay_followups
         return e
 
     # ---- 二：聊天里的 [任务指令] ----
@@ -480,6 +507,7 @@ class MultilineDirectiveTest(NumberingBase):
         got, out = self.relay(e, f'[任务指令] b#1 {self.BODY}')
         self.assertEqual([g['text'].strip() for g in got], [self.BODY])
         self.assertEqual(got[0]['title'], '乙一')
+        self.assertEqual((got[0]['who'], got[0]['owner'], got[0]['kind']), ('主控', False, '留言'))   # 5.0：主控回报里的追加话是留言，署主控、不带主人身份
         for frag in ('改接口', '缩进的子项', '全量测试'):
             self.assertNotIn(frag, out)
 

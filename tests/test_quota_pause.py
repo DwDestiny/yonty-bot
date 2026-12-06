@@ -14,7 +14,7 @@ HIT = {'type': 'result', 'subtype': 'success', 'is_error': True, 'api_error': 'u
 
 class QuotaPause(unittest.TestCase):
     def setUp(self):
-        self.e = A.Inst(self, lambda c: c.__setitem__('team', {'strict': True}))
+        self.e = A.Inst(self)
         self.b, self.t = self.e.b, self.e.t
         self.e.meminfo(64, 60)   # 放行不受这台机器当时的内存影响
         self.dms, self.stopped = [], []
@@ -65,8 +65,9 @@ class QuotaPause(unittest.TestCase):
         a = self.e.task(project='proj', v2=True)['id']; self.t.update(a, status='done'); self.t.event(a, 'done', '结论：PASS')
         orig = self.b.stream_claude
         def limit(cmd, prompt, env, on_extra=None): self.use(1, 3600, 'rejected'); return HIT, LIMIT, 1, ''
-        self.b.stream_claude = limit; n = len(self.e.sent); self.tick(3)
-        self.assertEqual(len(self.e.sent), n); self.assertEqual(self.t.load(a).get('posted', 0), 0)
+        real = lambda: [s for s in self.e.sent if '额度提醒' not in str(s[2])]   # 额度提醒是另一条消息，发不发看时序（并行跑时偶尔赶上），不算回报
+        self.b.stream_claude = limit; n = len(real()); self.tick(3)
+        self.assertEqual(len(real()), n); self.assertEqual(self.t.load(a).get('posted', 0), 0)
         self.assertNotIn('回报退回主控', [d['kind'] for d in self.e.decisions()])
         self.b.stream_claude = orig; self.refresh(); self.tick(2); self.e.drain()
         self.assertEqual(self.t.load(a).get('posted'), 1); self.assertTrue(self.e.streams)

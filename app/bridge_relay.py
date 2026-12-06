@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import re, time
+import json, re, time
 
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "ctl_bad", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "task_relay", "pm_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -30,14 +30,12 @@ def apply_taskcmds(text, fn):
     return "\n".join(parts)
 
 
-def ctl_drop(arg, why, who, pm, own, told, idem):
-    """[撤方案]：项目经理写名称，只撤自己项目的；主控写 项目短名 名称。只认主人身份的一轮。返回 (没办成的原因, 要说的话)。"""
+def ctl_drop(arg, why, who, own, told, idem):
+    """[撤方案]：主控写 项目短名 名称。只认主人身份的一轮。返回 (没办成的原因, 要说的话)。"""
     if not own: return f"只有{br.OWNER_NAME}的会话能撤", ""
-    if pm: project, name = pm, arg.strip()
-    else:
-        project, name = (arg.split(None, 1) + ["", ""])[:2]
-        if not name: return "要写 [撤方案] 项目短名 名称", ""
-        if project not in (team.load().get("plans") or {}): return f"没有项目 {project} 的方案，要写 [撤方案] 项目短名 名称", ""
+    project, name = (arg.split(None, 1) + ["", ""])[:2]
+    if not name: return "要写 [撤方案] 项目短名 名称", ""
+    if project not in (team.load().get("plans") or {}): return f"没有项目 {project} 的方案，要写 [撤方案] 项目短名 名称", ""
     if not name: return "后面要写名称", ""
     if not why: return "要在下一行写 理由：…", ""
     e, again = team.drop_plan(tasks._me(), project, name, why, who, f"{idem}:{project}/{name}" if idem and idem != "chat" else "")
@@ -45,7 +43,7 @@ def ctl_drop(arg, why, who, pm, own, told, idem):
     tasks.decide("撤方案", to=project, why=f"{who}：{name}：{why}"[:300])
     say = f"方案“{name}”撤了（{project}）：{why}"
     ts = [t for t in tasks.all_tasks() if t.get("project") == project and t.get("plan") == name]
-    if told and ts:   # 项目经理撤的：告诉派活人，跟取消任务一样
+    if told and ts:   # 告诉派活人，跟取消任务一样
         try:
             if br.task_say(ts[-1], f"{say}（{who}定的）", f"t{ts[-1]['id']}drop{int(time.time())}"): return "", ""
         except Exception: br.log.exception("plan drop not told")
@@ -63,30 +61,30 @@ def ctl_said(bad):
     return "\n".join(f"（{br.ctl_human(x)}。）" for x in bad)
 
 
-def apply_ctl(text, pool, who, idem="", pm="", told=True, own=False, plan_pm="", done=None):
-    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；pm：只能管这个项目；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
+def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
+    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
     if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
     keep, bad, n = [], [], 0
     for l in text.split("\n"):
         rec = team.rec_of(l)
         if rec is None or rec.get("op") not in ("task", "drop-plan"): keep.append(l); continue
         if rec["op"] == "drop-plan":   # 名称、理由按字段
-            arg = f"{rec['project']} {rec['name']}" if rec.get("project") and not (pm or plan_pm) else rec["name"]
-            try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, pm or plan_pm, own, told, idem)
+            arg = f"{rec['project']} {rec['name']}" if rec.get("project") else rec["name"]
+            try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, own, told, idem)
             except Exception as x: br.log.exception("plan drop failed"); e, say = f"出错了（{type(x).__name__}）", ""
             if e: bad.append(f"撤方案 {rec['name']}：{e}，没撤")
             if say: keep.append(f"（{say}。）")
             continue
         what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
-        if what == "改验证" and not (pm or own): bad.append(f"[改验证] {s}：只有项目经理和{br.OWNER_NAME}能换，没办"); continue
-        t, cands = tasks.resolve(s, [x for x in pool if not pm or x.get("project") == pm])
+        if what == "改验证" and not own: bad.append(f"[改验证] {s}：只有{br.OWNER_NAME}能换，没办"); continue
+        t, cands = tasks.resolve(s, pool)
         if not t: bad.append(f"[{what}] {s}：" + (br.ambiguous(s, cands) if len(cands) > 1 else "不归这边管") + "，没办"); continue
         key = f"{idem}:c{n}" if idem else ""
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
-        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
+        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
         except Exception as x: br.log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
@@ -103,7 +101,7 @@ def judge_unmet(t, who, why):
 
 
 def hold_task(t, why, who):
-    """挂起；why 里写到的、还没结果的任务（短名#N）都有结果了会叫醒项目经理。"""
+    """挂起；why 里写到的、还没结果的任务（短名#N）都有结果了会叫醒上级。"""
     on = [y["id"] for y in (tasks.resolve(s, tasks.all_tasks())[0] for s in dict.fromkeys(br.HOLD_REF.findall(why))) if y and y["id"] != t["id"] and not br.settled(y)]
     tasks.set_hold(t["id"], why, who, on)
 
@@ -117,8 +115,16 @@ def ctl_hold(t, why, _, who, told):
     br.hold_task(t, why, who); return ""
 
 
+def ctl_resume(t, arg, why, who, told):
+    """恢复：清掉挂起，任务回到挂起前的样子（排队的接着开工，在等答复的接着等）。"""
+    if not t.get("hold"): return "没有挂着"
+    tasks.update(t["id"], _touch=False, hold=None)
+    tasks.inbox_add(t["id"], who, False, "上级让你接着办，挂起解除了。" + (f"（{why}）" if why else ""), kind="留言")
+    return ""
+
+
 def hold_watch(t, now):
-    """挂起的任务：等的任务都有结果了叫醒项目经理一次；挂久了提醒两次，12 小时告诉派活人。"""
+    """挂起的任务：等的任务都有结果了叫醒上级一次；挂久了提醒两次，12 小时告诉派活人。"""
     n, h = t["id"], t["hold"]
     if t.get("held") or team.held(t.get("project")) or len(tasks.events(n)) > (t.get("posted") or 0): return
     ys = [tasks.load(i) for i in h.get("on") or []]
@@ -156,7 +162,7 @@ def ctl_dispose(t, arg, why, who, told):
 
 
 def ctl_retier(t, arg, why, who, told):
-    """换任务的智能体、模型、思考档（主控、项目经理用；主人直接用 /model 短名#N …）。"""
+    """换任务的智能体、模型、思考档（主控用；主人直接用 /model 短名#N …）。"""
     kv, err = tasks.parse_tier(arg.split())
     if err: return err
     ag = kv.get("agent")
@@ -228,13 +234,6 @@ def ctl_deps(t, arg, _, who, told):
     tasks.update(t["id"], deps=ds, wait_why="", blocked_seen=[], **({"deps_ok": gone} if gone else {})); return ""
 
 
-def ctl_bad(t, bad):
-    """项目经理的话没人看：没办成的标记再叫它一次，每个任务最多 3 次。"""
-    k = t.get("ctl_bad") or 0
-    if not bad or k >= 3: return
-    tasks.update(t["id"], _touch=False, ctl_bad=k + 1); tasks.event(t["id"], "nudge", "你上一条回复里的标记没办成：\n" + "\n".join(bad))
-
-
 def origin_key(t):
     o = t["origin"]
     if o.get("key"): return o["key"]
@@ -245,18 +244,18 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
     """briefed：这个会话已经见过任务书（它自己派的，或回报过一次），不再重复贴，省得每次回报都多读一两千字。"""
     r, o = t["requester"], t["origin"]
     state = {"done": "完成", "question": "有提问，等回复", "failed": "失败", "lost": "中断（后台进程没了）",
-             "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，项目经理没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
+             "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，上级没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
     if e["kind"] in br.OVERDUE:
         r_ = tasks.ref(t)
         tail = ("--- 先查再定：看输出、看进程在不在动、跟上次比慢在哪，别凭感觉。然后跑一条：\n"
                 f"{br.TASKS_CMD} task --do 处置 --task {r_} --arg \"继续等 30\"（还在正常跑，给多少分钟）\n{br.TASKS_CMD} task --do 处置 --task {r_} --arg 重跑（卡死、环境问题，停掉重来）\n"
                 f"{br.TASKS_CMD} task --do 处置 --task {r_} --arg \"按失败收 理由\"\n"
-                f"命令本身不对就 {br.TASKS_CMD} task --do 改验证 --task {r_} --arg \"新命令\" --why \"理由\"；整个任务不该做了 {br.TASKS_CMD} task --do 取消任务 --task {r_} --arg 原因。\n不处置它就一直跑，没人管会升级给主控 ---")
+                f"命令本身不对就 {br.TASKS_CMD} task --do 改验证 --task {r_} --arg \"新命令\" --why \"理由\"；整个任务不该做了 {br.TASKS_CMD} task --do 取消任务 --task {r_} --arg 原因。\n不处置它就一直跑，再没人管服务会把它停掉 ---")
     elif e["kind"] == "blocked":
-        tail = f"--- 定一个：让上游接着干（tasks.py instruct）、重新派上游、改依赖（{br.TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）、或取消（{br.TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）。要主人定就 [投递 主控 问题] ---"
-    elif e["kind"] == "nudge": tail = f"--- 能定的现在定（{br.TASKS_CMD} instruct 回答它）；真要等主人就 {br.TASKS_CMD} send --to 主控 --kind 问题 说清等什么；已经在等主人的 {br.TASKS_CMD} dismiss --why 等主人；有意先不回、在等别的任务或条件的，tasks.py task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
+        tail = f"--- 它的上级收不到这条，在你这里兜底。定一个：改依赖（{br.TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）或取消（{br.TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）；要成员办的事用 {br.TASKS_CMD} handoff --to 成员名；要主人定就直接告诉主人 ---"
+    elif e["kind"] == "nudge": tail = f"--- 它的上级收不到这条，在你这里兜底。你的留言叫不醒在等答复的任务：把它在等什么用你自己的话告诉主人，主人的回答由主人直接发 {tasks.ref(t)} 加他的话；有意先不回、在等别的任务或条件的，{br.TASKS_CMD} task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
     down = team.waiting_on(tasks._me(), t, tasks.all_tasks()) if e["kind"] in ("done", "failed", "lost") else []
-    if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，或 {br.TASKS_CMD} instruct 让它接着干 ---\n" + tail
+    if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，要它接着干请主人直接发 {tasks.ref(t)} 加他的话（你的留言叫不醒它） ---\n" + tail
     brief = t["brief"] if len(t["brief"]) <= 1500 else t["brief"][:1500] + "……（后面省略）"
     brief_part = ("--- 任务书：这个会话前面已经有了，这里不再贴 ---\n" if briefed else f"--- 任务书（节选）---\n{brief}\n")
     base = (t.get("base") or "").split("/", 1)[-1]
@@ -291,6 +290,64 @@ def relay_ev(t):
     r, o = t["requester"], t["origin"]
     return {"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"], "message_id": o["message_id"],
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
+
+
+# ---------- 5.0 回程：成员的话原样往上交，主控只收抄送 ----------
+CC_KEEP = 20
+MARK_RE = re.compile(r"[ \t]*\[(?:收到|存疑)\s*i\d+[^\]]*\][ \t]*")   # 给服务看的标记，不发给人
+
+
+def cc_note(name, direction, text):
+    """主控抄送：成员和主人、上下级之间的每次往来记一行（谁、方向、前 80 字、时间），留最近 20 条，主控下一轮在看板段里看到，不叫醒它。企微、群里的往来也记。"""
+    row = {"ts": time.time(), "who": name, "dir": direction, "text": " ".join((text or "").split())[:80]}
+    try:
+        with tasks._Lock(br.CC_FILE + ".lock"):
+            rows = br.cc_rows()[-(CC_KEEP - 1):] + [row]
+            tasks.fsio.write(br.CC_FILE, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
+    except Exception: br.log.exception("cc note failed")
+
+
+def cc_rows():
+    try:
+        with open(br.CC_FILE, encoding="utf-8") as f: rows = [json.loads(l) for l in f if l.strip()]
+    except (OSError, ValueError): return []
+    return [x for x in rows if isinstance(x, dict) and {"ts", "who", "dir", "text"} <= set(x)]
+
+
+def cc_text():
+    """抄送账拼成看板段的几行。"""
+    rows = br.cc_rows()
+    return "\n".join(f"{time.strftime('%H:%M', time.localtime(x['ts']))} {x['who']} {x['dir']}：{x['text']}" for x in rows[-CC_KEEP:])
+
+
+MEMBER_KINDS = ("done", "failed", "question", "overdue", "overdue2", "nudge", "blocked")
+
+
+def member_say(t, e, idx):
+    """任务回报（完成、失败、提问、催办）交给成员的上级，不起主控的模型：上级是主人就登记一条原样直达的记录（正文是成员交回的话，服务的话另放小字），
+    上级是成员就写进它的收件箱（它闲着就在它的线上起一轮）。主控只收抄送。没挂成员的任务（老任务、定时留下的）没有上级可交，送不到的（成员退场、没挂成员）返回 False，由主控接（规格 12.3 的兜底）。"""
+    tk, M = tasks._me(), tasks.members
+    name = t.get("member")   # 没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
+    m = M.get(tk, name) if name else None
+    if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
+    ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
+    own = e["kind"] in ("done", "failed", "question") and "body" in e
+    body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
+    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (f"，分支 {t['branch']}" if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
+    if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
+    kind = {"done": "完成"}.get(e["kind"], "问题")
+    dest = M.dest_of(tk, m)
+    if dest == M.OWNER_PARENT:
+        if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in tasks.dl.load(tk)):
+            return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
+        r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{m['name']} 的任务 {body}", note, idem, svc=not own)
+        if r is None: return False
+        return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
+    if (M.get(tk, dest) or {}).get("status") != "active": return False
+    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=(f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）" if own else f"服务（{m['name']} 的 {ref}）"), wake=True, idem=idem)
+    if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）
+    br.cc_note(m["name"], f"→{dest}", body)
+    return True
 
 
 def task_relay(ev):
@@ -333,78 +390,6 @@ def task_relay(ev):
         br.relaying.discard((n, idx))
 
 
-def pm_relay(ev):
-    """2.0：本项目任务的完成、提问、失败、中断先交给项目经理（方案 4.3 第 2 条、7.4）。它先收尾，再决定上交主控还是处理掉；
-    这一轮既没上交也没写 [处理掉] 理由，服务替它投一条（防沉默）。项目经理的其余文字只进运行记录。项目经理没跑成，退回主控老路。"""
-    n, idx, e, pm = ev["task"], ev["idx"], ev["event"], ev["pm"]
-    t, fell_back = tasks.load(n), False
-    try:
-        if not t or t.get("posted", 0) != idx: return
-        if t.get("cancelled_from"): tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None); return
-        tk, ref = tasks._me(), tasks.ref(t)
-        hop = min(t.get("hop") or 0, 1)   # 任务真干了一轮活才有回报，跳数重新数；来回返工另有每个任务的自动追加上限管着
-        okey = br.origin_key(t); key = br.pm_key(pm, okey)
-        owner = bool(t["requester"].get("owner"))
-        last_rec = max([r["id"] for r in tasks.dl.load(tk)] or [0])
-        inbox0 = len([x for x in tasks.inbox_items(n) if x["kind"] == "指令"])
-        result = None
-        try:
-            with br.sem:
-                s = br.get_session(key)
-                prompt = br.pm_head(pm, key, s) + br.relay_prompt(t, e, n in (s.get("briefed") or []), br.PM_RELAY_TAIL)
-                if br.STRICT: prompt = br.with_board(s, prompt, pm, owner)
-                result = br.run_claude(key, s, prompt, owner, owner and t["origin"]["chat_type"] == "p2p", t["origin"]["chat_id"],
-                                    quiet=True, layer=pm, hop=hop, idem=f"pm{n}e{idx}")
-        except br.QuotaOut: return
-        except Exception:
-            br.log.exception("task #%s pm relay failed", n)
-        if result is None:   # 项目经理没跑成：原样交给派活的聊天会话，保证至少送到一次
-            fell_back = True
-            tasks.decide("回报退回主控", task=ref, why="项目经理这一轮没跑成")
-            br.enqueue(okey, dict(ev, pm=None)); return
-        br.note_briefed(key, n)
-        absorbed, began = br.absorbed_of(result), time.time()
-        if br.STRICT:
-            redo = lambda note: br.run_claude(key, s, note, owner, owner and t["origin"]["chat_type"] == "p2p", t["origin"]["chat_id"], quiet=True, layer=pm, hop=hop)
-            result = br.with_retry(dict(br.relay_ev(t), idem=f"pm{n}e{idx}", pm=pm, no_handover=True), key, result, redo, pm, follow=False)
-            absorbed = br.absorbed_of(result)
-        text = br.relay_followups(t, br.strip_absorb(result), f"{pm} 的项目经理（替{t['requester']['name']}）", idem=f"pm{n}e{idx}", pm=pm)
-        if br.STRICT: pass
-        elif br.TASKS_ON and br.directive1(text)[1]:
-            if tasks.load(n).get("auto_follow", 0) >= br.RELAY_MAX:
-                text = br.directive1(text)[0]; tasks.decide("没派", task=ref, why=f"已经自动追加 {br.RELAY_MAX} 次，新活要人来派")
-            else:
-                tasks.update(n, auto_follow=tasks.load(n).get("auto_follow", 0) + 1)
-                text = br.task_directive(dict(br.relay_ev(t), idem=f"pm{n}e{idx}"), text)
-        text = br.pm_marks(pm, key, owner, text, hop, n, f"pm{n}e{idx}").strip()
-        mine = [r for r in tasks.dl.load(tk) if r["id"] > last_rec and r["from"].get("type") == "pm" and r["from"].get("key") == key
-                and (r["to"]["to"] == "主控" or (e["kind"] == "question" and r["to"]["to"] == "主人"))]
-        answered_q = len([x for x in tasks.inbox_items(n) if x["kind"] == "指令"]) > inbox0   # 留言叫不醒在等答复的任务，不算答了（3.19.9）
-        if t.get("plan") and not t.get("closing") and not t.get("lead") and e["kind"] == "done" and absorbed is None and not mine:   # 负责人做完就是这个版本的合并请求好了，跟收口一样要上报
-            tasks.decide("项目经理处理掉", task=ref, why="方案里的小任务做完，看板上有，不逐个报")
-        elif not mine and (tasks.load(n).get("cancelled_from") or team.left_over(tasks.load(n))): tasks.decide("项目经理处理掉", task=ref, why="任务取消了，或方案撤了")
-        elif e["kind"] in br.OVERDUE or (e["kind"] == "nudge" and answered_q): pass
-        elif e["kind"] in ("question", "nudge", "blocked") and not mine and ((tasks.load(n).get("hold") or {}).get("at") or 0) >= began: pass   # 挂起了，理由记着   # 没处置的到点升级给主控，不替它报完成
-        elif absorbed is not None:
-            why = absorbed
-            tasks.decide("项目经理处理掉", task=ref, why=why or "没写理由")
-            if why and not mine and e["kind"] in ("question", "nudge") and tasks.load(n)["status"] == "waiting" and not re.search(r"(?<!不是)(?<!不用)等(?:主人|" + re.escape(br.OWNER_NAME) + ")", why):
-                br.hold_task(tasks.load(n), why, f"{pm} 的项目经理")   # 说了理由、有意不回：算挂起，不催，也不告诉主人“没人定”
-        elif not mine and not (e["kind"] == "question" and answered_q):
-            concl = next((l.strip() for l in e["text"].splitlines() if l.strip()), "")[:160]
-            link = (br.MR_RE.search(e["text"]) or [None])[0]
-            kind = "问题" if e["kind"] in ("question", "blocked", "nudge") else "完成"
-            body = (f"{ref} {br.RELAY_HEAD[e['kind']]}：{e['text']}" if kind == "问题" else f"{ref} {br.RELAY_HEAD[e['kind']]}：{concl}" + (f"\n{link}" if link else "")) + f"\n全文 /task {ref}"
-            if kind == "问题": body += f"\n回答用 {br.TASKS_CMD} instruct --task {ref}，正文写你的回答"
-            tasks.decide("替项目经理投递", task=ref, category=kind, why="项目经理这一轮既没上交主控也没写 [处理掉] 理由（7.4 防沉默）")
-            try: tasks.dl.submit(tk, tasks.dl.pm_sender(pm, key, owner), "主控", kind, body, hop, None, {"about": n, "auto": True}, trusted=True)
-            except ValueError as x: br.log.warning("auto delivery for task #%s rejected: %s", n, x)
-        if text and not text.startswith(br.AMB_SILENT): tasks.decide("项目经理回报", task=ref, text=text[:500])
-        br.relay_post(t, idx, "")
-    finally:
-        if not fell_back: br.relaying.discard((n, idx))
-
-
 def relay_text(t, e, result, rev, idem=None):
     """主控对一条任务回报的回复，加工成发回聊天的话。返回空串表示不发。"""
     n, ref = t["id"], tasks.ref(t)
@@ -438,15 +423,13 @@ def relay_post(t, idx, text):
     tasks.update(n, posted=idx + 1, last_post=time.time(), post_fail=0, relay_pending=None)
 
 
-def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", plan_pm=""):
+def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
     """主控回复里的 [任务指令] 短名#N 内容：转给任务接着跑。只能指挥派活人能指挥的任务，每个任务有上限。
     idem：这一轮的幂等键，同一轮重跑（529、服务重启）再出一次同一条指令不转两次。cli 见 turn_directives。"""
     owner = bool(t["requester"].get("owner")) and not cli
     pool = [x for x in tasks.all_tasks() if x["requester"].get("id") == t["requester"].get("id") or owner] if not cli else [t]
-    text, bad = br.apply_ctl(text, [] if cli else pool, who or f"主控（替{t['requester']['name']}）", idem or "", pm, told=bool(who), own=owner, plan_pm=plan_pm)
-    if plan_pm: br.ctl_bad(t, [x for x in bad if x.startswith("[撤方案]")])   # 投递轮里项目经理的话没人看，没撤成的叫它一次
-    if bad and pm: br.ctl_bad(t, bad)
-    elif bad: text += "\n\n" + br.ctl_said(bad)
+    text, bad = br.apply_ctl(text, [] if cli else pool, who or f"主控（替{t['requester']['name']}）", idem or "", told=bool(who), own=owner)
+    if bad: text += "\n\n" + br.ctl_said(bad)
     count = {}
     def apply(s, body):
         x, cands = tasks.resolve(s, pool)
@@ -459,32 +442,14 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False, pm="", pl
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
             msg = (f"给 {n} 的指令要发版（{w}），没转：这一轮{br.OWNER_NAME}没说过话，发版要{br.OWNER_NAME}点头。先用 {br.TASKS_CMD} send --to 主控 --kind 问题 问{br.OWNER_NAME}，"
                    f"{br.OWNER_NAME}点过头的那一轮再用 {br.TASKS_CMD} instruct --task {n} --release 发到哪一步；不是发版就去掉 --release 再交")
-            if pm or plan_pm: br.ctl_bad(t, [msg])   # 项目经理这一轮的话没人看：叫它一次
             return f"（{msg}。）"
-        why = tasks.steer_block(x, body, br.RELAY_MAX)
-        if why and "已经自动追加" in why and not x.get("cap_told") == tid * 1000 + len(tasks.events(tid)):   # 没人能再自动推它了：马上告诉派活人，不闷在运行记录里
-            tasks.update(tid, _touch=False, cap_told=tid * 1000 + len(tasks.events(tid)))
-            try: br.task_say(x, f"{n} 自动追加到上限 {br.RELAY_MAX} 次，停在这里等你定：{x['title']}\n上级想让它做：{br.short(body, 200)}\n同意就回 {br.BT}{n} 继续{br.BT}，或直接说怎么做。", f"t{tid}cap{len(tasks.events(tid))}")
-            except Exception: br.log.exception("cap notice failed")
-        if why and "已经自动追加" in why and x["status"] == "done" and x.get("plan") and not cli: br.judge_unmet(x, who or "主控", "还要它接着做，自动追加到上限了：" + br.short(body, 150))
-        if why: return f"（{why}）"
-        redo = x["status"] == "done" and not br.NOT_REDO.search(body) and not tasks.BUDGET_RE.search(body) and not cli
-        if pm and redo and x.get("draft") and x.get("redone"):
-            return f"（{n} 写了“交付: 看方向”，已经退过一次，不再磨：现在的样子用 {br.TASKS_CMD} send --to 主控 --kind 完成 交给主人挑，毛病照实写。）"
-        bump = {}
-        if redo:
-            bump["redone"] = (x.get("redone") or 0) + 1
-            if bump["redone"] >= 2 and (x.get("auto_model") or x.get("auto_up")) and tasks.next_tier(x) and not x.get("agent"): bump["bump"] = f"上级看过结果退回 {bump['redone']} 次"
-        again = team.opened_on(tasks._me(), x, tasks.all_tasks()) if x["status"] == "done" and not cli else []
-        raise_budget = bool(tasks.BUDGET_RE.search(body))
-        tasks.inbox_add(tid, who or f"主控（替{t['requester']['name']}）", owner, body, upper=True, idem=key)
+        if x["status"] in ("pending", "cancelled", "rejected", "expired"): return f"（{n} {tasks.LABEL.get(x['status'])}，没转。）"
+        tasks.inbox_add(tid, "主控", False, body, kind="留言", idem=key)   # 5.0（规格 12.4）：主控写的追加话是留言，署主控、不带主人身份、不动预算、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令
         br.close_requests(dict(br.relay_ev(t), **({"sender_id": ""} if cli else {})), x)   # 命令行投递叫起来的那一轮不算人回了
         if hop is not None: tasks.update(tid, _touch=False, hop=max(x.get("hop") or 0, hop + 1))   # 投递轮里转的指令也是一跳
-        tasks.update(tid, auto_follow=x.get("auto_follow", 0) + (0 if raise_budget else tasks.counts(x)), **bump,
-                     **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
-        br.log.info("task %s auto follow-up from relay", n)
-        for y in again: tasks.event(y["id"], "nudge", f"它依赖的 {n} 又叫回去接着干了，它已经{'在跑' if y['status'] == 'running' else '停在提问'}。停在提问的要它等，用 {br.TASKS_CMD} task --do 改依赖 或 --do 挂起；在跑的先看有没有受影响。")
-        return ""
+        br.log.info("task %s note from relay", n)
+        if x["status"] in ("running", "approved"): return ""   # 在跑的：下一步读到
+        return f"（{n} 已经{tasks.LABEL.get(x['status'], x['status'])}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说，或由它的上级成员下指令。）"
     return br.apply_taskcmds(text, apply)
 
 
@@ -496,6 +461,9 @@ def task_loop(stopping):
         try:
             if br.TASKS_ON: br.task_tick()
         except Exception: br.log.exception("task tick failed")
+        try:
+            if br.TASKS_ON: tasks.members.sweep_temp(tasks._me())   # 5.0：临时成员的活做完 10 分钟后退场
+        except Exception: br.log.exception("temp member sweep failed")
         try: br.compact_sweep(time.time())
         except Exception: br.log.exception("compact sweep failed")
         try: br.upgrade_tick()

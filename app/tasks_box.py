@@ -244,7 +244,7 @@ def _sandbox(t):
         w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
     if ag.boxed: return a + ag.binds(tk._me(), t) + ["--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
-    rf = tk.rules_for(t.get("project") or "", t.get("role") or "")   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
+    rf = tk.rules_for_task(t)   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
     if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = tk.transcript_dir(wt); os.makedirs(own, exist_ok=True)
     same = lambda x: (t.get("schedule") and x.get("schedule") == t["schedule"]) or (t.get("member") and x.get("member") == t["member"]) \
@@ -285,6 +285,8 @@ def _to_ok(t, to):
     if not t.get("schedule"): return   # 沙箱里的普通任务：投给谁照普通任务的规矩
     allow = tk._scope(t).get("to") or "主控"
     s = {"project": t.get("project")}
+    m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
+    if m and (a := tk.members.target_dest(tk._me(), m, allow)) and a == tk.members.target_dest(tk._me(), m, to): return   # 5.0：发给的“主控”“上级”“主人”按成员的上级换算，落到同一个收件人就放行
     if not dl.parse_target(to, s) or (to or "").strip() == "记录" or dl.parse_target(to, s) == dl.parse_target(allow, s): return
     raise ValueError(f"这个定时任务只能投给 {allow}（范围里的“发给”），没送")
 
@@ -299,6 +301,11 @@ def _outbox_do(t, r):
                          {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
     if op in ("handback", "ask", "progress", "handover"):
         return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
+    if op in tk.MEMBER_OPS:   # 5.0：成员的任务带着范围（沙箱里）经发件箱办 member、dispatch 这些：在服务进程里按任务记录认人
+        if not tk.MEMBER_CMD: raise ValueError("服务这边没接这类命令")
+        rr = tk.MEMBER_CMD(me, op, {k: v for k, v in r.items() if k != "op"})
+        if rr.get("err"): raise ValueError(rr["err"])
+        return rr.get("ok") or "办成了"
     if op == "fetched":
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
         return "记下了"

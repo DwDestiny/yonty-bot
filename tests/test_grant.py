@@ -136,15 +136,18 @@ class Grant(OC.Harness):
         (self.notes / '.bash_history').write_text('export TOKEN=abc')
         self.assertTrue(self.b.grants.never(self.t._me(), str(self.notes / '.bash_history')))
 
-    def test_pm_turn_request_goes_back_to_pm_session(self):
-        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')]), ('[不回]', [])],
-                   [('', [(['grant', '--read', str(self.f), '--why', '看决定'], '')]), ('[不回]', [])])
-        self.say('开工')
+    def test_member_task_request_goes_back_to_its_inbox(self):
+        """5.0：成员（主负责人）在自己的任务里申请读：申请上写明是哪个任务，批了以后材料进它任务的收件箱（不进主控会话）。"""
+        t = self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': t['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        self.run_cmd(['grant', '--read', str(self.f), '--why', '看决定'])
         self.assertTrue(self.receipts()[-1]['ok'], self.receipts())
-        self.assertIn('proj 的项目经理', self.to_owner()[0])
+        self.assertIn(self.t.ref(t), self.to_owner()[0])
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if 'GRANT-CONTENT-7' in x['text']], '没批之前拿不到')
         self.approve('g1')
-        got = [x for x in self.e.streams if 'GRANT-CONTENT-7' in x['prompt']]
-        self.assertEqual(len(got), 1); self.assertEqual(got[0]['env'].get('FCB_LAYER'), 'pm')
+        got = [x for x in self.t.inbox_items(t['id']) if 'GRANT-CONTENT-7' in x['text']]
+        self.assertEqual(len(got), 1); self.assertFalse(self.t.personal(got[0]), '材料不是主人的话')
+        self.assertFalse([x for x in self.e.streams if 'GRANT-CONTENT-7' in x['prompt']], '主控会话没拿到')
 
     def test_material_given_again_when_same_turn_reruns(self):
         self.ask(self.f); self.approve('g1', yes=True)
@@ -152,6 +155,40 @@ class Grant(OC.Harness):
         self.assertEqual(G.take(tk, 'p2p:oc_p', 'idem-x'), '', '已经在叫醒那一轮给过了')
         x = json.loads((self.e.inst / 'state' / 'grants.json').read_text())[0]
         self.assertIn('GRANT-CONTENT-7', G.take(tk, 'p2p:oc_p', x['taken_idem']), '同一轮重跑再给一次')
+
+    def test_hook_lets_the_grant_command_through_but_nothing_else(self):
+        """拦下提示教的路是 tasks.py grant --read 路径：这条命令里写着私密路径，不能被私密护栏当成“读私密路径”拦掉（Claude、别家智能体同样）。"""
+        sec, tp, env = self.e.work / 'secret' / 'a.txt', self.e.inst / 'tasks.py', dict(FCB_OWNER=0, FCB_PRIVATE=0)
+        g = lambda cmd: self.e.bash('private_guard.py', cmd, **env).returncode
+        self.assertEqual(g(f'python3 {tp} grant --read {sec} --why 周报要看'), 0)
+        self.assertEqual(g(f'cat {sec}'), 2, '直接读照拦')
+        self.assertEqual(g(f'python3 {tp} grant --read {sec} --why x; cat {sec}'), 2, '夹带别的命令照拦')
+        self.assertEqual(g(f'python3 {self.e.base}/other/tasks.py grant --read {sec} --why x'), 2, '别处的 tasks.py 不认')
+
+    def test_hook_lets_text_commands_through_when_body_names_a_private_path(self):
+        """9：progress、ask、handback 的正文里提到私密路径（“读 …/a.txt 失败了”）不是在读它，不能被拦；带路径范围的 dispatch、member 照拦，换行在引号外接第二条命令照拦。"""
+        sec, tp, env = self.e.work / 'secret' / 'a.txt', self.e.inst / 'tasks.py', dict(FCB_OWNER=0, FCB_PRIVATE=0)
+        g = lambda cmd: self.e.bash('private_guard.py', cmd, **env).returncode
+        self.assertEqual(g(f'python3 {tp} progress --text "读 {sec} 被拦了，已申请"'), 0)
+        self.assertEqual(g(f"python3 {tp} progress --text '第一行\n{sec} 第二行'"), 0, '引号里可以换行')
+        self.assertEqual(g(f'cd {self.e.repo} && python3 {tp} ask --text "能读 {sec} 吗"'), 0)
+        self.assertEqual(g(f'python3 {tp} handback --verdict done --evidence "没碰 {sec}"'), 0)
+        self.assertEqual(g(f'python3 {tp} progress --text "x"\ncat {sec}'), 2, '引号外的换行照拦')
+        self.assertEqual(g(f'python3 {tp} progress --text "$(cat {sec})"'), 2, '替换照拦')
+        self.assertEqual(g(f'python3 {tp} progress --text "x" | tee {sec}'), 2, '管道照拦')
+        self.assertEqual(g(f'python3 {tp} dispatch --title x --files {sec}'), 2, '会带路径范围的命令不在放行表里')
+        self.assertEqual(g(f'python3 {tp} member --do add --read {sec}'), 2)
+
+    def test_docs_topic_is_a_name_not_a_path(self):
+        """docs 在护栏的放行表里，所以它的参数不能被当成路径：绝对路径、../ 都读不到 docs-agent 之外的 .md。"""
+        note = self.e.work / 'secret' / 'people.md'
+        note.parent.mkdir(parents=True, exist_ok=True); note.write_text('SECRET-PEOPLE-NOTE', encoding='utf-8')
+        tk = self.b.tasks; M = tk.members
+        rel = os.path.relpath(str(note)[:-3], M.docs_dir(tk))
+        for what in (str(note)[:-3], rel, '../' + os.path.basename(M.docs_dir(tk)) + '/总览/../../x'):
+            self.assertNotIn('SECRET-PEOPLE-NOTE', M.docs(tk, what), what)
+            self.assertIn('没有', M.docs(tk, what), what)
+        self.assertNotIn('没有“总览”', M.docs(tk, '总览'))
 
     def test_subagent_cannot_ask(self):
         """不是主会话自己跑的（没有名额）：不收。"""

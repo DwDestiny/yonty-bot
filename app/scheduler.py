@@ -140,27 +140,24 @@ def by_ref(s):
 LIVE = ("active", "paused", "proposed")   # 还算数的：同一个项目里名字不能重
 SCHED_VERBS = {"pause": "暂停", "resume": "恢复", "stop": "停掉", "approve": "批准"}
 USAGE = ("定时任务的命令：/schedules 看全部；/schedule pause|resume|stop|approve 短名#SN 暂停、恢复、停掉（删除）、批准。"
-         "主控和项目经理在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
+         "主控在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
          "改内容用 tasks.py schedule --replace 短名#SN 整份重交。")
 
 
 def actor_of(creator):
     """建、改定时任务的那一轮当作谁：主人本人说话的那一轮算主人当面；否则按会话键认是哪条链。"""
-    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", ""), "project": ""}
+    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", "")}
 
 
 def can_ctl(sc, actor, verb):
     """谁能动这个定时任务（#89，主人 2026-12-03 定：常设授权给）。返回不能的原因，能就返回空串。
-    actor：{"owner_live": 主人本人在这一轮说话, "key": 会话键, "project": 项目经理那一轮的项目}。
-    主人当面什么都能办。别的轮次按定时任务的记录认：建它的那个聊天这条链（主控、它的项目经理、投递和任务回报那几轮）能办，
-    项目经理只管自己项目的；同事建的、还没批的，只有主人能批。同事、群、旁听、命令行、定时运行自己都不在这条链上。"""
+    actor：{"owner_live": 主人本人在这一轮说话, "key": 会话键}。
+    主人当面什么都能办。别的轮次按定时任务的记录认：建它的那个聊天这条链（主控、投递和任务回报那几轮）能办；同事建的、还没批的，只有主人能批。同事、群、旁听、命令行、定时运行自己都不在这条链上。"""
     if actor.get("owner_live"): return ""
     key = actor.get("key") or ""
-    base = key.split(":", 2)[2] if key.startswith("proj:") and key.count(":") >= 2 else key
     cr = sc.get("creator") or {}
     home = (cr.get("origin") or {}).get("key") or ""
-    if not base or base != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
-    if actor.get("project") and actor["project"] != sc.get("project"): return f"{sc['ref']} 不是 {actor['project']} 的定时任务"
+    if not key or key != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
     if verb in ("approve", "resume", "replace") and not cr.get("owner"): return f"{sc['ref']} 是同事建的，{SCHED_VERBS.get(verb, '改')}要主人本人来"
     return ""
 
@@ -202,7 +199,7 @@ def create(tk, f, creator, made=None):
     os.makedirs(DIR, exist_ok=True)
     with tk._Lock(os.path.join(DIR, ".lock")):
         allx = all_()
-        proj = tk.project_of(repo, tk.all_tasks())
+        proj = tk.members.proj_of(tk, repo)
         name, rep, old = f.get("名字") or f.get("标题") or "未命名", (f.get("替换") or "").strip(), None
         if rep:
             old = next((x for x in allx if x["ref"] == rep or str(x["id"]) == rep), None)
@@ -266,6 +263,9 @@ def fire(tk, sc, extra=""):
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
         return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
                        extra={"verify": kw.get("verify") or "", "requester": req})
+    owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
+    if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
+    kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
 
 
@@ -369,8 +369,13 @@ def _run(tk, sc, now, alerts, rd=None):
         if sc["skips"] == 3: alerts.append(f"定时任务 {sc['ref']} 连着 3 次因为上一次没跑完被跳过，看看 {tk.ref(last)} 是不是卡住了。")
         return False
     t = fire(tk, sc, material(rd))
-    if t is None:   # 挂在协调成员（项目经理）身上的：投进了它的会话，没有任务
-        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目经理"); return True
+    if t is False:   # 没有主负责人：不开工，第一次提醒主人，之后只记事件
+        sc["skips"] = sc.get("skips", 0) + 1
+        tk.decide("跳过", schedule=sc["ref"], why="项目没有主负责人，不开工")
+        if sc["skips"] == 1: alerts.append(f"定时任务 {sc['ref']} 到点了，但项目 {sc.get('project')} 还没有主负责人，没开工：先指定负责人（tasks.py project --do set）。")
+        return False
+    if t is None:   # 老“协调”成员身上的触发器：投给项目主负责人的会话，没有任务
+        sc.update(skips=0, runs=sc.get("runs", 0) + 1, last_run=now); tk.decide("定时运行", schedule=sc["ref"], why="投给项目主负责人"); return True
     sc.update(last_task=t["id"], skips=0, runs=sc.get("runs", 0) + 1, last_run=now)
     tk.decide("定时运行", schedule=sc["ref"], task=tk.ref(t), why="探针过线" if rd else "到点")
     return True
@@ -442,7 +447,7 @@ def _after_run(tk, t, text=""):
         kind = "没跑起来" if sc["infra"] >= lim else "失败"
         n = sc["infra"] if sc["infra"] >= lim else sc["fails"]
         alert = (f"定时任务 {sc['ref']}「{sc['name']}」连着{kind} {n} 次，先暂停了。最后一次 {tk.ref(t)}：{why_of(text)}\n"
-                 f"修好后恢复：/schedule resume {sc['ref']}（主控、项目经理用 tasks.py sched --do resume --ref {sc['ref']}）。")
+                 f"修好后恢复：/schedule resume {sc['ref']}（主控用 tasks.py sched --do resume --ref {sc['ref']}）。")
         tk.decide("暂停", schedule=sc["ref"], why=f"连续{kind} {n} 次：{why_of(text)}"[:300])
     save(sc)
     return alert
@@ -458,7 +463,7 @@ def why_of(text):
 
 
 def list_text(tk, project="", full=False, keep=None):
-    """定时任务清单。project：只列这个项目的（项目经理只看自己项目的）；full：给智能体看的，多带连续失败、验证命令（#101）；
+    """定时任务清单。project：只列这个项目的；full：给智能体看的，多带连续失败、验证命令（#101）；
     keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。"""
     xs = [x for x in all_() if x["status"] != "stopped" and (not project or x["ref"].split("#")[0] == project) and (keep is None or keep(x))]
     if not xs: return (f"{project} 没有定时任务。" if project else "还没有定时任务。") + "主控用 tasks.py schedule 就能建。"
@@ -476,9 +481,9 @@ def command(tk, verb, s, owner, actor=None, why=""):
     with _lk(tk): return _command(tk, verb, s, owner, actor, why)
 
 def _command(tk, verb, s, owner, actor=None, why=""):
-    if verb == "list":   # 看清单不改东西：主控看全部，项目经理只看自己项目的（#101）
+    if verb == "list":   # 看清单不改东西：主控看全部（#101）
         a = dict(actor or {}, owner_live=bool(owner))
-        return True, list_text(tk, a.get("project", ""), full=True, keep=lambda x: not can_ctl(x, a, "pause"))
+        return True, list_text(tk, "", full=True, keep=lambda x: not can_ctl(x, a, "pause"))
     if not s: return False, "要写定时任务的编号：--ref 短名#SN（先用 --do list 看清单）"
     sc = by_ref(s)
     if not sc: return False, f"没有定时任务 {s}。/schedules 看全部。"

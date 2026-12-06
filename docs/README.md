@@ -22,8 +22,9 @@
 | [members.md](members.md) | 成员、线和触发器（4.0）：一直要做的事交给有名字的成员，权限、会话、token 怎么定 |
 | [tasks.md](tasks.md) | 长任务：流程、命令、编号、权限、额度、团队与资源 |
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
-| [workflow.md](workflow.md) | 项目经理的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
+| [workflow.md](workflow.md) | 项目主负责人的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
 | [wecom.md](wecom.md) | 企业微信渠道怎么接 |
+| [feishu-menu.md](feishu-menu.md) | 飞书菜单和卡片（5.0）：开发者后台配菜单、订阅事件，点菜单回成员、项目、待办、任务、更多五张卡片，成员卡片的“对话”按钮 |
 | [webhook.md](webhook.md) | 外部事件和盯着的工作：配来源和密钥、三种验法、公网地址、Cloudflare Worker 转发、安全边界 |
 
 ## 原理
@@ -38,7 +39,7 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json` |
+| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：两台机器分着跑全量测试、页面检查、外部合并请求怎么验 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |
@@ -47,6 +48,7 @@
 | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | 社区行为准则 |
 | [AGENTS.md](AGENTS.md) | 本目录的成员清单和维护规则（给智能体看） |
 | [archive/plan-2.0.md](archive/plan-2.0.md) | 2.0 方案归档（已实现）；原路径 `plan-2.0.md` 是跳转页 |
+| [archive/plan-5.0.md](archive/plan-5.0.md) | 5.0 实施规格归档（已实现）：主控只协调、项目主负责人、直达通道、飞书菜单、Devin、自动评审 |
 | [archive/plan-protocol.md](archive/plan-protocol.md) | 结构化调用方案归档（3.23–3.27 已实现）；原路径 `plan-protocol.md` 是跳转页 |
 | [assets/README.md](assets/README.md) | 图片、示意图和源文件放哪里、大小限制、图注规矩 |
 

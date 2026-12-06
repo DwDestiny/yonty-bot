@@ -114,7 +114,6 @@ class TaskTest(unittest.TestCase):
         cls.inst, cls.work = base / 'inst', base / 'work'
         cls.inst.mkdir(); cls.work.mkdir(); (cls.work / 'secret').mkdir()
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
-        cfg['team'] = {'strict': False}
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(cls.work),
                    tasks={'enabled': True, 'root': str(base / 'tasks'), 'max_running': 1, 'approval_hours': 24, 'heartbeat_min': 30, 'identity_fallback': True},   # 假 Claude 跑 tasks.py handback：测试进程不在任务单元里，按环境变量认
                    private={'paths': [str(cls.work / 'secret')]})
@@ -139,6 +138,8 @@ class TaskTest(unittest.TestCase):
         cls.repo = cls.work / 'proj'
         b.tasks.T['sibling_warm_min'] = 0   # 假 Claude 不懂分叉：默认不接兄弟会话，只在兄弟测试里打开
         cls.git_repo(cls.repo, base / 'proj.git')
+        import test_accept_flow as A
+        A.seed_lead(cls.t, cls.repo)   # 5.0：项目没有主负责人就不开工
 
     @staticmethod
     def git_repo(path, bare):
@@ -193,13 +194,22 @@ class TaskTest(unittest.TestCase):
         self.assertIn('git', self.t.check_repo(str(self.work / 'plain'))[1])
         self.assertIn('派活没成', self.b.task_directive(self.ev('x'), self.directive(repo='/etc')))
 
-    def test_owner_directive_queues(self):
+    def lead_ev(self, **kw):
+        """主负责人在它任务里派活用的合成消息（5.0：主控不派任务）。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        return dict(self.ev('x', **kw), proj='proj', by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'])
+
+    def test_owner_directive_refused_lead_directive_queues(self):
+        """5.0：主控（主人的话）写 [派活] 不建任务，指路 handoff；主负责人派的活直接排上（不用批、不带主人身份）。"""
+        before = len(self.t.all_tasks())
         out = self.b.task_directive(self.ev('x'), self.directive())
+        self.assertIn('主控不派任务', out); self.assertIn('handoff', out); self.assertEqual(len(self.t.all_tasks()), before)
+        out = self.b.task_directive(self.lead_ev(), self.directive())
         ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         self.assertNotIn('[派活]', out)
         t = self.t.resolve(ref)[0]
         self.assertEqual(t['status'], 'approved')
-        self.assertTrue(t['requester']['owner'])
+        self.assertFalse(t['requester'].get('owner')); self.assertEqual(t['requester'].get('member'), '负责人')
         self.assertTrue(t['branch'].startswith('bot/'))
 
     def test_group_colleague_needs_approval_in_group(self):
@@ -245,7 +255,8 @@ class TaskTest(unittest.TestCase):
         self.assertIn('转给', self.b.task_command(self.ev(f'#{n} 再加个测试')))   # 主人的直接转
         items = self.t.inbox_take(n)
         self.assertEqual([i['text'] for i in items], ['改成红色', '再加个测试'])
-        self.assertTrue(items[0]['who'].startswith('主控（替'))
+        self.assertEqual((items[0]['who'], items[0]['kind'], items[0]['owner']), ('主控', '留言', False))   # 5.0：主控转的追加话是留言，署主控、不带主人身份
+        self.assertTrue(items[1]['owner'] and items[1]['kind'] == '指令')   # 主人自己发的 #N 照旧原样直送
         self.assertEqual(self.t.inbox_take(n), [])          # 每条只交一次
         self.assertIn('没有这个任务', self.b.task_command(self.ev(f'/task {n}', sender='ou_x', chat='oc_other')))
         self.assertIn('不是你派的', self.b.task_command(self.ev(f'/task cancel {n}', sender='ou_other')))
@@ -285,6 +296,7 @@ class TaskTest(unittest.TestCase):
             self.b.RELAY_ON = True
 
     def relay_task(self, kind, text, owner=True, chat_type='p2p', **kw):
+        """回报交主控的任务：没挂成员（老任务），没有上级成员可交，按兜底交主控（规格 12.3）。"""
         n = self.t.create(title='接口', repo=str(self.repo), brief='写接口', status='waiting' if kind == 'question' else 'done',
                           requester={'channel': 'feishu', 'id': OWNER if owner else 'ou_mate', 'name': '小王' if owner else '同事甲', 'owner': owner},
                           origin={'channel': 'feishu', 'chat_id': 'oc_r', 'chat_type': chat_type, 'message_id': 'om_r' + uuid.uuid4().hex[:6],
@@ -317,22 +329,27 @@ class TaskTest(unittest.TestCase):
         self.assertEqual((key, owner, private), ('p2p:oc_r', True, True))   # 进派活的那个会话，按派活人的权限
         self.assertIn('[任务回报]', prompt); self.assertIn('目标分支用 develop', prompt); self.assertIn('tasks.py mr', prompt)
         t = self.t.load(n)
-        self.assertEqual((t['status'], t['auto_follow'], t['posted']), ('approved', 1, 1))
-        self.assertIn('合进 develop', self.t.format_inbox(self.t.inbox_take(n)))
+        self.assertEqual((t['status'], t.get('auto_follow', 0), t['posted']), ('waiting', 0, 1))   # 5.0：主控的追加话是留言，不叫醒在等答复的任务，也不占自动追加的次数
+        items = self.t.inbox_take(n)
+        self.assertEqual([(i['kind'], i['who'], i['owner']) for i in items], [('留言', '主控', False)])
+        self.assertIn('合进 develop', self.t.format_inbox(items))
         text = [s[1] for s in self.sent if s[0] == t['origin']['message_id']][0]
         self.assertIn('我替它答了', text); self.assertNotIn('[任务指令]', text)
+        self.assertIn('没叫醒它', text, '说清留言没叫醒它，要它接着干请人直接说')
 
     def test_relay_silent_cap_and_fallback(self):
         n = self.relay_task('question', '要不要加日志？')
         self.sent.clear()
         self.run_relay(n, f'[任务指令] #{n} 加\n[不回]')
         self.assertEqual(self.t.load(n)['posted'], 1)
-        self.assertEqual(self.sent, [])                    # 主控替它答了、不用跟人说：一条都不发
+        self.assertEqual([s[1] for s in self.sent if '没叫醒它' in s[1]].__len__(), 1)   # 留言没叫醒在等的任务：只发这一句说明，不替它答、不假装办了
         m = self.relay_task('done', '做完了', auto_follow=10, turn=1)
         self.run_relay(m, f'做完了，链接在这。\n[任务指令] #{m} 再跑一遍测试')   # 给人看的话写在指令前面
-        self.assertEqual(self.t.load(m)['auto_follow'], 10)   # 到上限不再自动追加
-        self.assertIn('请人来定', self.sent[-1][1])
-        self.assertIn('claude --resume', self.sent[-1][1])  # 主人私聊的完成汇报带接手命令
+        self.assertEqual(self.t.load(m)['auto_follow'], 10)   # 留言不占自动追加的次数
+        self.assertEqual(self.t.load(m)['status'], 'done')      # 做完的任务不被留言叫醒
+        said = '\n'.join(s[1] for s in self.sent)
+        self.assertIn('做完了，链接在这', said); self.assertIn('没叫醒它', said)
+        self.assertIn('claude --resume', said)  # 主人私聊的完成汇报带接手命令
         k = self.relay_task('failed', '测试挂了')
         self.run_relay(k, None)                            # 主控没跑成：原话照发
         self.assertIn('测试挂了', self.sent[-1][1]); self.assertEqual(self.t.load(k)['posted'], 1)
@@ -567,10 +584,25 @@ class TaskTest(unittest.TestCase):
             self.assertIn('已合进', done[-1])
             st = json.loads(f.read_text()); st.update(reported=False, rules_left=['- 某条']); f.write_text(json.dumps(st))
             self.b.upgrade_tick(); self.assertIn('- 某条', self.sent[-1][1])
+            st = json.loads(f.read_text()); st.update(reported=False, rules_left=[], rules_oversize='主控的系统提示 30000 字节，超过 agy 的 24576 字节上限'); f.write_text(json.dumps(st))
+            self.b.upgrade_tick(); self.assertIn('超过 agy 的', self.sent[-1][1])   # S9：老实例的守则太长，升级说明里带上
+            st = json.loads(f.read_text()); st.update(reported=False); st.pop('rules_oversize'); st.pop('rules_left'); f.write_text(json.dumps(st))   # 4.2.3 升 5.0 那一跳用的旧 upgrade.py 不写这个键：服务起来后自己算
+            old = self.b.tasks.rules_overrun; self.b.tasks.rules_overrun = lambda: '主控的系统提示 31000 字节，超过 agy 的 24576 字节上限（现算）'
+            try: self.b.upgrade_tick(); self.assertIn('（现算）', self.sent[-1][1])
+            finally: self.b.tasks.rules_overrun = old
             self.assertNotIn('token', json.loads(f.read_text()))
             f.write_text(json.dumps({'status': 'running', 'origin': o, 'updated': time.time()}))
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
         finally: f.unlink(missing_ok=True)
+
+    def test_status_warns_when_agy_controller_prompt_is_too_long(self):
+        """S9：主控是 agy、守则太长：/status 里写出来（各节多大），不等 agy 拒绝开工才发现。没超就一个字不加。"""
+        ev = self.ev('/status', chat_type='p2p')
+        self.assertNotIn('超过 agy', self.b.status_text(ev))
+        old = self.b.tasks.rules_overrun
+        self.b.tasks.rules_overrun = lambda: '主控的系统提示 30000 字节，超过 agy 的 24576 字节上限'
+        try: self.assertIn('注意：主控的系统提示 30000 字节，超过 agy', self.b.status_text(ev))
+        finally: self.b.tasks.rules_overrun = old
 
     def test_upgrade_script_branches(self):
         import importlib.util
@@ -1177,13 +1209,16 @@ class TaskTest(unittest.TestCase):
         d = self.new_task(budget=10, status='done'); self.t.update(d, cost=9.5)
         self.t.inbox_add(d, '小王', True, '再加个按钮')
         self.assertEqual(self.t.load(d)['budget'], 14.5)
-        # 主控对停在检查点的任务只说“继续”：不转，提示要加预算；加预算不占自动追加次数
+        # 主控对停在检查点的任务说“继续”或“继续，预算加到 50”：只是留言，不放行、不加预算（5.0：能叫醒任务、加预算的只有主人亲口的话）
         e = self.new_task(status='waiting', checkpoint=True, auto_follow=3)
-        src = self.t.load(e)
-        self.assertIn('检查点', self.b.relay_followups(src, f'[任务指令] #{e} 继续'))
-        self.b.relay_followups(src, f'[任务指令] #{e} 继续，预算加到 50')
+        src = self.t.load(e); b0 = src.get('budget')
+        for what in ('继续', '继续，预算加到 50'):
+            self.assertIn('没叫醒它', self.b.relay_followups(src, f'[任务指令] #{e} {what}'))
         x = self.t.load(e)
-        self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 3))
+        self.assertEqual((x.get('budget'), x['status'], x['auto_follow']), (b0, 'waiting', 3))
+        self.assertIn('接着干', self.b.task_command(self.ev(f'#{e} 继续，预算加到 50')))   # 主人亲口（#N 直送）：加预算、放行；
+        x = self.t.load(e)
+        self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 0))   # 人一说话，自动追加重新数
 
     def test_compact_before_cache_expires(self):
         due, now = self.t.compact_due, 10000.0

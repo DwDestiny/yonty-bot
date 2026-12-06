@@ -88,7 +88,7 @@ class VersionAndConfigTest(unittest.TestCase):
 class FilesTest(unittest.TestCase):
     NEW_FILES = ['app/delivery.py', 'app/scheduler.py', 'app/resources.py', 'app/devices.py', 'app/actions.py',
                  'app/hooks/device_guard.py', 'app/hooks/irreversible_gate.py', 'app/hooks/scope_guard.py',
-                 'app/roles/项目经理.md', 'docs/schedules.md']
+                 'docs/schedules.md']
 
     def test_new_files_exist_and_compile(self):
         """15.1、15.2：方案列的新文件都在，py 能编译。"""
@@ -108,27 +108,17 @@ class FilesTest(unittest.TestCase):
                 for w in ('Input', 'Output', 'Pos'):
                     self.assertIn(w, head, f'{rel} 文件头缺 {w}')
 
-    def test_project_manager_role_leaves_prefix_alone(self):
-        """4.3 第 4 条、9 节：角色文件头只写名称和适合，不写模型、思考、禁用工具（否则改缓存前缀或分发层）。"""
-        txt = read(APP / 'roles' / '项目经理.md')
-        m = re.match(r'---\n(.*?)\n---\n(.*)', txt, re.S)
-        self.assertIsNotNone(m, '角色文件要有 --- 文件头')
-        meta = dict((k, v.strip()) for k, v in re.findall(r'^(\S+?)\s*[:：]\s*(.*)$', m.group(1), re.M))
-        self.assertEqual(meta.get('名称'), '项目经理')
-        self.assertTrue(meta.get('适合'))
-        for k in ('模型', '思考', '禁用工具'):
-            self.assertFalse(meta.get(k), f'项目经理的 {k} 必须不写：要和聊天会话共用前缀')
-        self.assertGreater(len(m.group(2).strip()), 200, '工作要求在正文里')
-        for w in ('tasks.py board', 'tasks.py send', 'tasks.py handover'):
-            self.assertIn(w, m.group(2), f'项目经理的工作要求里没提 {w}')
 
 
 class RulesTemplateTest(unittest.TestCase):
     def test_base_rules_teach_controller_markers(self):
         """15.1、10.2：守则 base.md 加主控的写法 [转交] [定时]、放行、依赖。[转给]、[翻篇] 从没实现过，3.21 删了。"""
         base = read(APP / 'rules' / 'base.md')
-        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', '--now', '--deps', 'tasks.py batch'):
+        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', 'tasks.py batch'):
             self.assertIn(w, base, f'守则缺 {w}')
+        # S9：派活的细参数挪进了产品说明的主题篇，守则里留一行指路
+        dispatch_doc = read(APP / 'docs-agent' / '派活.md')
+        for w in ('--now', '--deps', '--verify', '--target'): self.assertIn(w, dispatch_doc, f'派活篇缺 {w}')
 
     def test_rules_do_not_carry_task_side_protocol(self):
         """15.1：投递、[下次]、追加指令规范写进任务首条提示和项目经理的要求，不进守则（守则变长会重写缓存）。"""
@@ -164,14 +154,16 @@ class DocsTest(unittest.TestCase):
         for k in ('timezone', 'devices', 'irreversible', 'delivery'):
             self.assertIn(k, cfgdoc, f'config.md 缺 {k}')
         boundary = read(ROOT / 'docs' / 'boundary.md')
-        for v in ('FCB_SCHEDULE', 'FCB_SCOPE', 'FCB_LAYER'):
+        for v in ('FCB_SCHEDULE', 'FCB_SCOPE', 'FCB_CHAT'):
             self.assertIn(v, boundary, f'boundary.md 缺 {v}')
+        self.assertNotIn('FCB_LAYER', boundary, 'boundary.md 还写着已删的 FCB_LAYER（项目经理那一轮）')
         self.assertNotRegex(read(ROOT / 'docs' / 'tasks.md'), r'有空位（`tasks\.max_running`', 'tasks.md §1 第 4 步还写着名额')
         arch = read(ROOT / 'docs' / 'architecture.md')
-        self.assertIn('项目经理', arch)
+        self.assertIn('成员', arch)
         self.assertIn('投递', arch)
-        self.assertIn('项目经理', read(ROOT / 'README.md'))
-        self.assertRegex(read(ROOT / 'README.en.md').lower(), r'project manager')
+        self.assertNotIn('proj:<短名>', arch, 'architecture.md 还写着项目经理会话键')
+        self.assertIn('/talk', read(ROOT / 'README.md'))
+        self.assertRegex(read(ROOT / 'README.en.md').lower(), r'/talk')
 
     def test_schedules_doc_and_directory_map(self):
         """15.2：docs/schedules.md 讲怎么建、怎么配权限范围、怎么看、怎么停；根 AGENTS.md 目录地图加新文件。"""
@@ -219,7 +211,7 @@ class ScaffoldProductsTest(unittest.TestCase):
     def test_scaffold_ok_and_copies_new_code(self):
         """15.1：scaffold 生成新钩子、新模块、项目经理角色。"""
         self.assertEqual(self.r.returncode, 0, self.r.stderr)
-        for f in ('hooks/device_guard.py', 'hooks/irreversible_gate.py', 'hooks/scope_guard.py', 'roles/项目经理.md',
+        for f in ('hooks/device_guard.py', 'hooks/irreversible_gate.py', 'hooks/scope_guard.py',
                   'delivery.py', 'scheduler.py', 'resources.py', 'devices.py', 'actions.py'):
             self.assertTrue((self.inst / f).exists(), f'实例里缺 {f}')
 
@@ -229,7 +221,7 @@ class ScaffoldProductsTest(unittest.TestCase):
         pre = ' '.join(h['command'] for m in st['hooks']['PreToolUse'] for h in m['hooks'])
         for f in ('device_guard.py', 'irreversible_gate.py', 'scope_guard.py'):
             self.assertIn(f, pre, f'PreToolUse 没接 {f}')
-        # scope_guard 要拦 Edit/Write（FCB_LAYER=pm）和工具清单，所以 matcher 要覆盖所有工具
+        # scope_guard 要拦 Edit/Write 和工具清单，所以 matcher 要覆盖所有工具
         for m in st['hooks']['PreToolUse']:
             if any('scope_guard.py' in h['command'] for h in m['hooks']):
                 for tool in ('Edit', 'Write', 'NotebookEdit', 'WebFetch', 'Bash'):

@@ -31,6 +31,8 @@ NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
 FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
 CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
+MENU_READY = {"at": 0}   # 5.0：菜单事件（application.bot.menu_v6）的接收进程；独立于 CARD_READY，一个退出不清另一个
+MENU_SEEN = []           # 5.0：处理过的菜单事件号（去重，留最近 200 个）
 WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **CHANNELS.get("wecom", {}))
 OWNER_OPEN_ID = CFG.get("owner_open_id", "")
 OWNER_NAME = CFG.get("owner_name", "主人")
@@ -46,6 +48,7 @@ CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p
             "max_chars": 400, "read_as": "user"}, **CFG.get("context", {}))
 PRIME_ON = CFG.get("prime", True)
 EMOJI = CFG.get("processing_emoji", "OnIt")
+DELIVERED_EMOJI = CFG.get("delivered_emoji", "DONE")   # 直达送到了：给人那条消息加这个表情回应（5.0 规格 13.1）
 NEW_CMDS = set(CFG.get("new_session_commands", ["/new"]))
 RULES = os.path.join(ROOT, CFG.get("rules_file", "rules.md"))
 SETTINGS = os.path.join(ROOT, "claude-settings.json")
@@ -132,6 +135,7 @@ def turn_cancelled():
 class QuotaOut(Exception):
     """订阅额度用完了，这一轮没跑成。调用方留着原样，恢复后再跑，不当失败。"""
 workers = {}
+WATCH_NOLEAD = {}   # 5.0：盯着的工作 → 上次因为“项目没有主负责人”提醒主人的时间（1 小时内不重复提醒）
 following = {}                    # 会话 key -> 排着、正在处理的“短名#N 内容”消息 ID
 
 
@@ -144,11 +148,12 @@ TURNS_NUDGE = (f"[系统] 这一轮已经用满 {CHAT_MAX_TURNS} 步，聊天里
 hook_env = tasks.hook_env
 
 # ---------- 身份套接字：命令行和任务进程问“我是谁”、交投递，都走这里（评审第二轮 1、2） ----------
+tasks.dl.CC = lambda *a: cc_note(*a)   # 5.0：往上交的话送到成员的收件箱后记一条抄送（cc_note 在 bridge_relay，加载后才绑进来，调用时现取）
 tasks.dl.KEY = secrets.token_bytes(32)   # 投递记录的签名钥匙，只在内存里；重启后旧记录一律按非主人送
 GRANTS, GRANTS_LOCK = {}, threading.Lock()
 
 def grant(pid, info):
-    """登记 bridge 自己起的进程（聊天、项目经理那一轮的 claude；popen 起的任务 runner）。带启动时间，进程号复用了不认。"""
+    """登记 bridge 自己起的进程（聊天那一轮的 claude；popen 起的任务 runner）。带启动时间，进程号复用了不认。"""
     st = tasks._stat(pid)
     with GRANTS_LOCK: GRANTS[pid] = (st[19] if len(st) > 19 else "", dict(info))
 
@@ -156,6 +161,7 @@ def ungrant(pid):
     with GRANTS_LOCK: GRANTS.pop(pid, None)
 
 tasks.ON_LAUNCH = lambda pid, tid: grant(pid, {"task": tid})
+tasks.MEMBER_CMD = lambda me, op, req: task_cmd(me, op, req)   # 带范围的成员任务经发件箱来（5.0）
 
 # ---------- tasks.py do：办事的标记块不写进回复，交给服务（3.21） ----------
 # 回复只写给人的话，原样发出；块在这一轮收尾时拼到回复后面，交给原来的管线执行（闸门、退回重写、去重都不变），
@@ -169,10 +175,10 @@ DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|act|mr|grant|" + 
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 
-OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|处理掉|投递|不是我的|服务命令)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
+OLD_CMD = re.compile(r"^\s*\[(转交|任务指令|停|继续|处置|改验证|取消任务|改依赖|挂起|撤方案|派活|方案|定时|看板|交接|投递|服务命令)(?:\s[^\]]*)?\]", re.M)   # 有命令的老标记（3.24、3.25）
 OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "继续": "resume", "撤方案": "drop-plan", **{k: "task" for k in ("处置", "改验证", "取消任务", "改依赖", "挂起")},
-               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "处理掉": "dismiss", "投递": "send",
-               "不是我的": "not-mine", "服务命令": "diag、act、mr"}
+               "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "投递": "send",
+               "服务命令": "diag、act、mr"}
 TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能跑
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版)\s*[:：]", re.M)
 
@@ -181,14 +187,13 @@ PLAN_FIELD = {"版本": "version", "另开": "another", "预算": "budget", "去
 PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(版本|另开|预算|去掉)(?:\*\*)?\s*[:：]", re.M)   # 方案的这几项只认参数（3.25）
 
 
-# ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递、处理掉、不是我的） ----------
+# ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递） ----------
 
 
 SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title": "标题", "role": "角色", "model": "模型", "effort": "思考", "verify": "验证",
                 "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作", "replace": "替换"}
 
 
-FOLLOW_NOW = {}   # 会话键 -> 项目：主控正在跑、能用 [转交] 让项目经理接着派的那一轮
 
 
 inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零
@@ -202,10 +207,10 @@ BOOT = time.time()
 
 MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
                + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，"
-               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，处理掉用 dismiss，不是我的用 not-mine，诊断用 diag，动作用 act，合并请求用 mr。"
+               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，诊断用 diag，动作用 act，合并请求用 mr。"
                "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
 
-EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，用 Bash 跑 python3 " + os.path.join(ROOT, "tasks.py")
+EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 " + os.path.join(ROOT, "tasks.py")
                + " quiet，回复留空。")
 
 CUT_NOTE = ("[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。"
@@ -275,7 +280,7 @@ NUDGE_S, TELL_S = 15 * 60, 30 * 60
 BOOT, SYNC_GAP_S, sync_last = time.time(), 20, {}
 
 
-# ---------- 2.0：路由、项目经理、投递、定时任务、设备、命令（方案第 4 至 8 节） ----------
+# ---------- 2.0：路由、投递、定时任务、设备、命令（方案第 4 至 8 节） ----------
 def _mod(name):
     sp = importlib.util.spec_from_file_location(f"fcb_{name}_" + uuid.uuid4().hex[:8], os.path.join(ROOT, name + ".py"))
     m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
@@ -290,12 +295,15 @@ WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
+agent_updates = _mod("agent_updates"); agent_updates.updates = updates   # 底层 Agent 程序的版本检测和一键更新（5.0 S8）；Claude Code 的装法走 updates
 TEAM = team.conf(CFG)
-if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目经理照样能干活，只是没有工作流正文
-STRICT = TASKS_ON and TEAM["strict"]   # 3.0：主控是唯一跟主人说话的，项目里的活经项目经理按版本派（3.19 起一个版本一个负责人；老方案拆小并行）
-ROUTING = dict({"sticky_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
+if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
+ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
+TALK_MIN = int(ROUTING["talk_min"])   # 5.0：“对话中”多久没说话过期（分钟）
+MEMO_MAX = 300   # 5.0：主控给成员的协调留言最多多少字（主控不产出给成员的指令）
 POSTED_FILE, BIND_FILE = os.path.join(ROOT, "state", "posted.json"), os.path.join(ROOT, "state", "bindings.json")
-posted, bindings, sticky = load(POSTED_FILE, {}), load(BIND_FILE, {}), {}
+TALK_FILE, CC_FILE = os.path.join(ROOT, "state", "talking.json"), os.path.join(ROOT, "state", "cc.jsonl")   # 5.0：对话中；主控的抄送
+posted, bindings = load(POSTED_FILE, {}), load(BIND_FILE, {})
 if {"max_running", "memory_max"} & set(CFG.get("tasks", {})):
     log.warning("config.json 的 tasks.max_running、memory_max 是 1.x 的配置，2.0 按资源放行，已不再生效")
 
@@ -335,7 +343,7 @@ STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来
 
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
-OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先项目经理，没动静再主控
+OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
 NOT_REDO = re.compile(r"^\s*原因\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步)", re.M)   # 写了这些不算没做好；没写原因的按没做好算
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
 RELAY_HEAD = {"done": "完成", "question": "有提问", "failed": "失败", "lost": "中断", "blocked": "上游没成", "nudge": "要处理", "overdue": "超时，等处置", "overdue2": "超时，等处置"}
@@ -352,10 +360,6 @@ HOLD_REF = re.compile(r"[A-Za-z0-9_.-]+#\d+")
 HOLD_H = (1, 4, 12)   # 没写等哪个任务的（等合并、部署），1 小时先提醒一次；写了的有结果会叫，4 小时才提醒
 
 
-PM_RELAY_TAIL = ("--- 你是这个项目的项目经理，这条回报先到你这里。能自己收尾的先办（tasks.py instruct 回答提问或让它接着干；做完了又叫它接着干的加 --reason X，X 从 " + "、".join(retro.CAUSES) + " 里选，复盘用；"
-                 "补建合并请求、修补动作）。然后二选一：要让主控知道，用 tasks.py send --to 主控 --kind 完成（提问你定不了就 --kind 问题），"
-                 "标准输入写结论行和合并请求链接；要主控先合并、部署才能往下走的，这一轮就把后面的任务写进这个版本的方案（tasks.py plan 重交同名的），主控办完转回来时只能派登记过的；不用上交，用 tasks.py dismiss --why 理由。两样都没交，服务替你投一条完成给主控。"
-                 "其余文字只进运行记录，不发给任何人 ---")
 MR_RE = re.compile(r"https?://\S+?/(?:pull|merge_requests|change)s?/\d+")
 
 
@@ -406,16 +410,14 @@ def main():
     if WECOM["enabled"]: loops.append(wecom_loop)
     if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
     if not loops: sys.exit("config.json 里没有启用任何渠道")
+    if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线；5.0：每个项目定主负责人、成员补档案字段。都在起渠道线程之前做：第一条消息进来时路由和闸门看到的就是迁移后的
+        migrate_start()
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()
     if FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
         threading.Thread(target=card_loop, args=(stopping,), daemon=True).start()
-    if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线（只加不改，做过就不再做）
-        try:
-            did = tasks.members.migrate(tasks._me())
-            if did: log.info("members migrated: %s", "；".join(did))
-        except Exception: log.exception("members migrate failed")
+        threading.Thread(target=menu_loop, args=(stopping,), daemon=True).start()   # 5.0：菜单点击；没在开发者后台订阅就一直收不到，文字命令照用
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()
@@ -462,6 +464,7 @@ _bind(_part("bridge_routing"))
 _bind(_part("bridge_relay"))
 _bind(_part("bridge_ambient"))
 _bind(_part("bridge_perms"))
+_bind(_part("bridge_menu"))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """测试用：把老写法的标记（3.24 以前写进回复的 [派活]、[转交]、[任务指令] 这些）翻成命令记录（3.25 起的 tasks.py 命令）。
 
-Input:  假模型的回复文字；是不是项目经理那一轮；bridge 模块（拿操作表、模型、角色名单）
+Input:  假模型的回复文字；是不是主负责人在自己任务里写的那一轮；bridge 模块（拿操作表、模型、角色名单）
 Output: translate() 返回 (给人的话, [记录 dict])，记录能过 rec_layer、rec_check；lines() 返回给人的话加记录行（直接喂给管线函数的测试用）
 Pos:    3.27 删了服务里的文字解析，测试里假模型照老写法写的脚本由这里翻成命令，测的是命令那条路。认不出的标记行直接报错，不悄悄放过
 """
@@ -130,7 +130,7 @@ def _reason(body):
     return "", body
 
 
-def translate(text, pm, b):
+def translate(text, lead, b):
     """老写法 -> (给人的话, [记录])。认不出的标记行报错。"""
     if text is None: return None, []
     recs, keep = [], []
@@ -153,7 +153,7 @@ def translate(text, pm, b):
         elif what == "撤方案":
             why, rest = _reason(body)
             parts = arg.split(None, 1)
-            r = {"op": "drop-plan", "name": arg.strip()} if pm or len(parts) < 2 else {"op": "drop-plan", "project": parts[0], "name": parts[1].strip()}
+            r = {"op": "drop-plan", "name": arg.strip()} if lead or len(parts) < 2 else {"op": "drop-plan", "project": parts[0], "name": parts[1].strip()}
             if why: r["why"] = why
             recs.append(r); keep.extend(rest)
         elif what in ("停", "继续"): recs.append({"op": "stop" if what == "停" else "resume", "project": arg.strip()}); keep.extend(body)
@@ -178,17 +178,16 @@ def translate(text, pm, b):
     return head, recs
 
 
-def lines(b, text, pm=False):
+def lines(b, text, lead=False):
     """直接喂给管线函数的测试用：给人的话后面接记录行。"""
-    head, recs = translate(text, pm, b)
+    head, recs = translate(text, lead, b)
     return "\n".join(x for x in [head] + [b.team.rec_line(r) for r in recs] if x)
 
 
 # 测试直接调管线函数时传的老写法文字：只翻测试文件里发起的调用，bridge 自己内部的调用不动（测的就是删了文字解析以后的行为）
-ENTRY = {"chat_followups": 1, "relay_followups": 1, "pm_marks": 3, "pm_notes": 2, "hold_marks": 1, "process": 1, "task_directive": 1, "handover": 1,
+ENTRY = {"chat_followups": 1, "relay_followups": 1, "hold_marks": 1, "process": 1, "task_directive": 1, "handover": 1,
          "schedule_directive": 1, "with_retry": 2, "deliver": 2, "split_taskcmds": 0, "pending_marks": 0, "apply_ctl": 0, "directives": 0, "directive1": 0,
-         "follow_marks": 4, "follow_cmds": 1, "stray_handover": 0, "unrunnable": 3, "absorbed_of": 0, "not_mine": 0, "drop_marks": 0, "strip_absorb": 0}
-PM_FN = ("pm_marks", "pm_notes", "follow_cmds")
+         "drop_marks": 0}
 
 
 def install(b):
@@ -207,8 +206,8 @@ def install(b):
                 caller = os.path.abspath(f.f_code.co_filename) if f else ""
                 if os.path.dirname(caller) == here and not caller.endswith("legacy_marks.py") and len(a) > pos and isinstance(a[pos], str) and _has_marks(a[pos]):
                     ev = a[0] if a and isinstance(a[0], dict) else {}
-                    pm = name in PM_FN or bool(k.get("pm") or k.get("plan_pm") or ev.get("pm"))
-                    a = list(a); a[pos] = lines(b, a[pos], pm)
+                    lead = bool(k.get("lead") or ev.get("proj"))
+                    a = list(a); a[pos] = lines(b, a[pos], lead)
                 return fn(*a, **k)
             w.raw = fn
             return w
