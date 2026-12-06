@@ -701,7 +701,8 @@ class PiStream:
 
 # ---------- Devin（Cognition 的 Devin CLI，本机跑，走 ACP） ----------
 # Devin 钩子里的工具名 → Claude 的（参数名一样，只有 exec 是 Bash）。不在表里的一律拦，配置 tools 可以另外放行。
-DEVIN_TOOLS = {"exec": "Bash", "read": "Read", "edit": "Edit", "write": "Write"}
+DEVIN_TOOLS = {"exec": "Bash", "read": "Read", "edit": "Edit", "write": "Write",
+               "glob": "Glob", "find_file_by_name": "Glob", "grep": "Grep"}   # 真机（2026-12-06）：Devin 找文件用 glob、find_file_by_name，没翻成 Glob 时一律被当成没见过的工具拦下
 # Devin 自己的计划工具：只改它自己的待办，不碰文件、不跑命令（2026-12-05 真机上被当成没见过的工具拦了）。不过文件护栏，但照样按调用号记账，别的没见过的工具照旧拦
 DEVIN_FREE = ("todo_write",)
 DEVIN_THOUGHTS = ("low", "medium", "high", "xhigh", "max")
