@@ -156,6 +156,15 @@ class Grant(OC.Harness):
         x = json.loads((self.e.inst / 'state' / 'grants.json').read_text())[0]
         self.assertIn('GRANT-CONTENT-7', G.take(tk, 'p2p:oc_p', x['taken_idem']), '同一轮重跑再给一次')
 
+    def test_hook_lets_the_grant_command_through_but_nothing_else(self):
+        """拦下提示教的路是 tasks.py grant --read 路径：这条命令里写着私密路径，不能被私密护栏当成“读私密路径”拦掉（Claude、别家智能体同样）。"""
+        sec, tp, env = self.e.work / 'secret' / 'a.txt', self.e.inst / 'tasks.py', dict(FCB_OWNER=0, FCB_PRIVATE=0)
+        g = lambda cmd: self.e.bash('private_guard.py', cmd, **env).returncode
+        self.assertEqual(g(f'python3 {tp} grant --read {sec} --why 周报要看'), 0)
+        self.assertEqual(g(f'cat {sec}'), 2, '直接读照拦')
+        self.assertEqual(g(f'python3 {tp} grant --read {sec} --why x; cat {sec}'), 2, '夹带别的命令照拦')
+        self.assertEqual(g(f'python3 {self.e.base}/other/tasks.py grant --read {sec} --why x'), 2, '别处的 tasks.py 不认')
+
     def test_subagent_cannot_ask(self):
         """不是主会话自己跑的（没有名额）：不收。"""
         self.turns([('好', [])])

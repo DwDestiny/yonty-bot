@@ -248,6 +248,21 @@ class TokenTest(Base):
         self.t.update(a['id'], status='failed')
         self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 上一个没收完：不接半截的对话
 
+    def test_devin_member_continues_same_session(self):
+        """5.0 S6：Devin 成员跟 agy 一样接着同一段会话（session/load）：隔了很久、上下文不小也接着，成员选“新开”或上一个没收完就不接。"""
+        self.add('Dee', agent='devin', line='修缮')
+        a = self.e.task(member='Dee', thing='修缮', agent='devin', model='swe-2-1-max', status='done')
+        self.t.update(a['id'], status='done', session_id='sid-9')
+        self.head(self.t.load(a['id']), 900000, 30 * 3600)
+        b = self.e.task(member='Dee', thing='修缮', agent='devin', model='swe-2-1-max', status='approved')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'sid-9')
+        cmd = self.t.agents.Devin({'model': 'swe-2-1-max'})._cmd('/x/devin/config.json', 'swe-2-1-max', 'sid-9', '/x/devin-stderr.log')
+        self.assertEqual(cmd[cmd.index('--session') + 1], 'sid-9')
+        self.cmd('member', do='set', name='Dee', session='新开')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')
+        self.cmd('member', do='set', name='Dee', session='接着'); self.t.update(a['id'], status='failed')
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '', '上一个没收完：不接半截的对话')
+
     def test_warm_compact_picks_idle_big_head(self):
         self.add('Max', line='L')
         a = self.e.task(member='Max', thing='L', status='done'); self.t.update(a['id'], status='done', session_started=True)

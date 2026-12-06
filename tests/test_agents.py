@@ -725,6 +725,26 @@ class DevinTest(OtherAgentBase):
         self.t.inbox_add(n, '小王', True, '再看一眼', idem='k%d' % len(self.ops()))
         self.t.run(n)
 
+    def test_tasks_py_commands_pass_the_guard_including_grant_of_private_path(self):
+        """9：Devin 任务跑 tasks.py 的各个命令都过护栏；申请读私密路径的 grant 命令里写着那个私密路径，不能被“命令里出现私密路径就拦”误伤
+        （真机上这条被拦，拦下提示里教的 grant 这条路也走不通）。只放单独一条本实例的 grant；夹带别的命令、换行、别的 tasks.py 照拦。"""
+        log = self.e.base / 'h.log'; log.write_text('')
+        def run(cmd, **env):
+            data = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'exec', 'tool_input': {'command': cmd}, 'tool_use_id': 'g1'})
+            return subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'devin-hook'], input=data, capture_output=True, text=True,
+                                  env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 0, 'XDG_CONFIG_HOME': self.e.base / 'dcfg', 'HOME': self.e.home, 'DEVIN_PROJECT_DIR': self.e.repo}, **env))).returncode
+        tp, sec = f'{self.e.inst}/tasks.py', f'{self.e.work}/secret/a.txt'
+        for ok in (f'python3 {tp} progress --text "做了一半"', f'python3 {tp} handback --status done', f'python3 {tp} inbox i1',
+                   f'python3 {tp} grant --read {sec} --why "要读它才能写周报"', f"python3 {tp} grant --read '{sec}' --why 要看",
+                   f'cd {self.e.repo} && python3 {tp} grant --read {sec} {sec}2 --why x', f'  python3 {tp} grant --read {sec} --why x  '):
+            with self.subTest(ok): self.assertEqual(run(ok), 0, ok)
+        for bad in (f'cat {sec}', f'python3 {tp} grant --read {sec} --why x; cat {sec}', f'python3 {tp} grant --read {sec} --why x && cat {sec}',
+                    f'python3 {tp} grant --read {sec} --why x\ncat {sec}', f'python3 {tp} grant --read {sec} --why x | cat', f'python3 {tp} grant --read $(cat {sec}) --why x',
+                    f'python3 {tp} grant --read {sec} --why "$(cat {sec})"', f'python3 {self.e.base}/other/tasks.py grant --read {sec} --why x',
+                    f'cat {sec} # python3 {tp} grant', f'echo python3 {tp} grant --read {sec} --why x', f'python3 {tp} grant --read {sec} --why x > /dev/null; cat {sec}'):
+            with self.subTest(bad): self.assertEqual(run(bad), 2, bad)
+        self.assertEqual(run(f'python3 {tp} grant --read {sec} --why x', FCB_PRIVATE=1), 0, '主人私聊本来就放行')
+
     def test_resumed_session_replay_not_shown_and_model_switched(self):
         """接着原来的会话：Devin 重放的历史不往外发；会话里存的选项不是要的，就分开设成要的（先 model，再 thought_level、speed）。"""
         t = self.go(); n = t['id']
