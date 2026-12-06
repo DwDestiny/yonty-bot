@@ -334,7 +334,7 @@ def handover(ev, result, errs=None):
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(name, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", task=(t2 or {}).get("id"), idem=f"memo-{mid or ev.get('idem') or time.time()}-{name}")
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(f"留言给 {what} 没成：出错了（{type(e).__name__}）"); continue
             if st2 not in ("inbox", "resumed", "fired", "dup"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(name, "主控留言", memo)
@@ -421,6 +421,8 @@ def _delivery_turn(ev):
             br.owner_dm(im.get("channel", "feishu"), f"【主控 对你答复的回应】\n{said}"
                      + ("\n（里面的派活、任务指令没执行：不是在它自己的私聊里答复的。）" if said != result.strip() else ""))
     if t and result.strip() and result.strip() != br.AMB_SILENT:
+        try: result = br.handover(dict(br.relay_ev(t), idem=idem, deliver=rec, message_id="", content=""), result)   # 这一轮没有主人的消息：handoff 只送协调留言（kind=留言、署主控、不带主人身份），记录标签不外露
+        except Exception: br.log.exception("delivery turn handover failed")
         try: result = br.turn_directives(t, result, hop, "主控", idem=idem, cli=any(r.get("via") == "cli" for r in batch))
         except Exception: br.log.exception("delivery turn directives failed")
         if result.strip(): br.task_say(t, result, f"dlr{rec['id']}")   # 跟投递本身的引用（dl 开头加编号）分开
