@@ -315,6 +315,7 @@ def handover(ev, result, errs=None):
                 if e: bad.append(f"转交 {proj} 没成：{e}"); continue
                 proj = tasks.members.proj_of(tk, repo)
             m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
+            if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
             if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
         if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：没有在岗的成员 {to}，有：{'、'.join(x['name'] for x in tasks.members.live(tk)) or '（还没有）'}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem")
