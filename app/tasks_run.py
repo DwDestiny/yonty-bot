@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -585,6 +585,13 @@ def run(tid):
     finally: tk.FENCE.pop(tid, None)
 
 
+def swap_plan(cur, boxed):
+    """任务按失败交回后还能不能换人再来一次：(能不能, 怎么换)。便宜的智能体只给一次机会，不过就换 Claude；
+    带权限的成员例外：权限是按它的 Agent 批的，不换，它写的原样交回上级（5.0.2：原来走到 hand_over 才报错，成员写的正文丢了）。"""
+    if boxed: return not (cur.get("member") and cur.get("scope")), tk.hand_over
+    return (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
+
+
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
@@ -770,8 +777,9 @@ def _run(tid):
                         hb_asked, prompt, resume = True, tk.hb_nudge(), True
                         continue
                     verdict = "missing"
-            can_up, up = (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
-            if ag.boxed: can_up, up = True, tk.hand_over   # 便宜的智能体只给一次机会，不过就换 Claude
+            can_up, up = tk.swap_plan(cur, ag.boxed)
+            if verdict == "failed" and ag.boxed and not can_up:   # 带权限的成员不换 Claude 接手（5.0.2）：它写的原样交回，后面注一句
+                note += "\n\n（服务注：成员带着权限，不自动换别的智能体接手，交回上级定。）"
             if verdict == "failed" and can_up and (cur.get("verify_round") or ag.boxed):   # 便宜模型认输：换贵的再来一次
                 prompt, resume = up(tid, "验证没过、它修不了" if cur.get("verify_round") else "它按失败交回", cur.get("verify_out", ""), text), False
                 continue
