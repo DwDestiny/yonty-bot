@@ -352,6 +352,19 @@ class Migrate5Test(Base):
         self.assertEqual((get('乙')['parent'], get('丙')['parent']), ('甲', '甲'))
         self.assertNotIn('proj负责人', self.M.load(self.me)['members'])
 
+    def test_members_the_service_made_for_one_plan_are_not_promoted(self):
+        """4.0 替某个版本的方案自动建的负责人（by 是“服务…”）只管那条线：不算候选。剩下主人或主控建的那一个就是主负责人；一个都不剩就新建。"""
+        self.e.task(status='done')
+        self.put(old_member('版本甲负责人', self.repo, '项目经理', line='版本甲'), old_member('经理', self.repo, '主控', line='运营'))
+        d = self.M.load(self.me); d['members']['版本甲负责人']['by'] = '服务（方案的负责人）'; d['members']['经理']['by'] = '主控'; self.M.save(self.me, d)
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj']['lead'], '经理')
+        self.assertEqual(self.M.get(self.me, '版本甲负责人')['parent'], '经理')
+        d = self.M.load(self.me); d.pop('migrated5'); d['members']['经理']['status'] = 'retired'; d['members']['版本甲负责人']['parent'] = '项目经理'; self.M.save(self.me, d)
+        self.M.psave(self.me, {})
+        self.M.migrate5(self.me)
+        self.assertEqual(self.projects()['proj']['lead'], 'proj负责人')
+
     def test_open_plans_keep_the_gate_on_others_get_none(self):
         """5.0 默认不设派活闸门：升级时还有没做完的方案的项目照旧开着内置的，别的项目不写。"""
         self.e.task(status='done')

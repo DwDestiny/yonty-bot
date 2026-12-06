@@ -1515,7 +1515,8 @@ def migrate5(tk):
         lead = lead_of(tk, proj, repo)
         new = None
         if not lead:
-            cands = [m for m in ms if (m.get("parent") or "").strip() in ("主控", "项目经理") and not m.get("legacy_schedule") and m.get("template") != "协调"]
+            cands = [m for m in ms if (m.get("parent") or "").strip() in ("主控", "项目经理") and not m.get("legacy_schedule") and m.get("template") != "协调"
+                     and not str(m.get("by") or "").startswith(("服务", "升级"))]   # 服务替某个版本的方案自动建的负责人只管那一条线，不升成项目主负责人（实例演练：它会挤掉主人自己建的成员）
             if len(cands) == 1: lead = cands[0]
             else:
                 base = re.sub(r"[\s#/\\:：,，、;；'\"]", "", proj)[:17] + "负责人"
