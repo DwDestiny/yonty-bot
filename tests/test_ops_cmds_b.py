@@ -30,7 +30,7 @@ class LeadHarness(OC.Harness):
     """5.0：项目负责人是成员，在自己的任务里交命令（取代 4.x 的项目经理那一轮）。turns 的第二个参数是负责人这一轮依次交的 (话, [(参数, 标准输入)…])：
     主控那一轮交了 handoff 以后，负责人的一轮起来，命令从它的任务进程交（沿父进程认到它的任务，走套接字，同真任务一样）。"""
     def turns(self, ctrl, pm=()):
-        super().turns(ctrl, [])
+        super().turns(ctrl)
         e = self.e
         e.lead_script[:] = list(pm)
         def lead_step():
