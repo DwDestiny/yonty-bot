@@ -31,5 +31,5 @@ def overrun(text, rules, limit, head=""):
     fixed = total - len(rules.encode("utf-8"))   # 准则、总览、文件头、常驻提示词：这里删不了
     big = "、".join(f"“{t}”{n} 字节" for t, n in sorted(sections(rules), key=lambda x: -x[1])[:6])
     return (f"主控的系统提示 {total} 字节，超过 agy 的 {limit} 字节上限（agy 按字节截断后面的，超了就不开工）。"
-            f"准则、总览和常驻提示词共 {fixed} 字节，守则最大的几节：{big}。"
+            f"准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。"
             "把用不上的节精简或删掉（办法类的内容 tasks.py docs 主控 里有），或者 /model 主控 claude 换回 Claude。")

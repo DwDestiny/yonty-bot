@@ -61,6 +61,16 @@ class Layers(unittest.TestCase):
             self.assertIn('# Yonty Bot 产品说明', read(p))
         self.assertLess(len(read(self.t.rules_for()).encode()), 24 * 1024, '主控守则瘦身后，agy 当主控也装得下')
 
+    def test_chat_order_is_charter_overview_rules_persona(self):
+        """chat_text 带常驻提示词时：准则 → 总览 → 守则 → 常驻提示词，常驻提示词排最后（超限时被截的先是它，不是准则）。"""
+        self.t.persona_set('项目 proj', '这个项目面向开发者。', '主人')
+        text = self.t.chat_text('proj')
+        marks = ['# 系统准则', '# Yonty Bot 产品说明', '## 群聊旁听', '面向开发者']
+        idx = [text.index(m) for m in marks]
+        self.assertEqual(idx, sorted(idx), idx)
+        self.assertTrue(text.index('## 安全底线') < idx[3])
+        self.assertNotIn('面向开发者', self.t.chat_text())
+
     def test_shared_sections_follow_config_and_missing_is_recorded(self):
         self.t.CFG['rules'] = {'shared': ['怎么回']}
         task = self.task_text()
