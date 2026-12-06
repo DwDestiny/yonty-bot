@@ -232,8 +232,8 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 服务按调用号核对每个跑完的工具调用都过了钩子；有一项不对，这一轮停下，任务交回 Claude。Devin 自己的计划工具 `todo_write` 只改它自己的待办，默认放行：不过文件护栏，照样按调用号记账；别的没见过的工具照旧拦。
 - **模型核对按三个选项核（5.0）**：ACP 把模型拆成会话选项 `model`（每个系列一个值，如 SWE-2.1 是 `swe-2-1-medium`）、`thought_level`（low、medium、high、xhigh、max）、`speed`（standard、ultrafast）。配置里写 `devin models list` 的名字，服务这样对：名字带 `-lightning` 是 ultrafast，不带是 standard；去掉 `-lightning` 和结尾的思考档后缀得到系列，和 `model` 选项各个值去掉思考档后缀的结果整串比；系列、思考档、速度三项都对得上才发提示。名字对不上任何系列就不开工并说明（对照 `devin models list` 改配置）。名字没写思考档的（`glm-5-2`）不核思考档。**速度核对是防花钱的**：ultrafast 不在免费范围里，要 standard 实际是 ultrafast 就停，提示一个字都不发。
 - 接着原来的会话（`session/load`）时，小客户端把 `model`（系列值）、`thought_level`、`speed` 分开设成要的：先设 `model`（它会把思考档重置成该系列的默认），再设另两个，只设不一样的；直接把 `swe-2-1-high` 设给 `model` 会被 Devin 拒（Invalid value）。设完以返回的全部选项为准再核对。
-- Devin 的日志（stderr，大量 INFO）不进任务流：存在任务目录的 `devin-stderr.log`（主控对话是对话工作区里同名的 `.devin-stderr.log`），只在出错时把末尾几行带进错误信息。
-- 用量（`agent_usage`）按任务累计：一个任务里每次提示、返工、没跑成的那一轮、换人前写交接摘要那一次都加进去。只用来看，**不按用量截停**：免费模型不扣额度也不花钱，按 token 设上限只会打断正常的大活；失控的情况由 `max_min`（按时间）和 `max_requests`（按工具调用次数）兜住，防花钱靠上面的模型和速度核对。
+- Devin 的日志（stderr，大量 INFO）不进任务流：存在任务目录的 `devin-stderr.log`（主控对话存在那一轮钩子日志旁边，文件名以 `.devin-stderr.log` 结尾），只在出错时把末尾几行带进错误信息。
+- 用量（`agent_usage`）按任务累计：一个任务里每次提示、返工、换人前写交接摘要那一次都加进去；没跑成的那一轮，Devin 返回了结果才记（护栏中途掐掉的那一轮没有结果，记不到）。只用来看，**不按用量截停**：免费模型不扣额度也不花钱，按 token 设上限只会打断正常的大活；失控的情况由 `max_min`（按时间）和 `max_requests`（按工具调用次数）兜住，防花钱靠上面的模型和速度核对。
 - 成员的线接着同一段会话（`session/load`，同 agy）；不是成员的、同一件事（线）的任务也一样。Pi、ZCode 才不续接。
 - 免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 - Devin 进程不进 bwrap（要它自己的登录目录），跟 agy 一样只靠护栏；服务的验证和 git 照样在沙箱里。
