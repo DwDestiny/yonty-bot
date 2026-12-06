@@ -186,6 +186,8 @@ agy 没有默认限制，同一段对话续接；Pi、Devin、ZCode 这一版不
 
 代码仓里的 `app/deps.json` 列出服务要的系统命令，跟代码一起发版。每项有 `cmd`（命令名）、`why`（干什么用）、`install`（怎么装），可选 `os`（`linux` 或 `darwin`，只在这个系统上要）和 `if`（`feishu`：开了飞书才要）。现在的清单见 [setup.md](setup.md) 第 5 节。
 
+清单里还有一类带 `agent` 的项（5.0，底层 Agent 程序：`claude`、`agy`、`devin`、`pi`、`zcode`）。它们**没有** `cmd`，不算必装的系统依赖，缺了不拦 `/upgrade`；服务只用它们查版本和更新，写法见本页末尾“Agent 程序的版本和更新”。
+
 服务在三处用它：
 
 1. 启动时：缺的写进日志，私聊主人一条“这台机器缺系统依赖”。
@@ -235,3 +237,25 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 仓库（或主控的工作区往上到仓库根）里有 `.devin` 目录就不起 Devin，任务交回 Claude（3.33.1）：Devin 会加载里面的钩子，那些钩子在本机直接跑、不过护栏。
 - 云端会话（`devin acp --cloud`）这一版不接：代码会离开这台机器，要按仓库单独开，等主人定。
 - 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。
+
+## Agent 程序的版本和更新（5.0）
+
+服务每天查一次实例里配了的底层 Agent 程序（Claude Code 一直算；agy、devin、pi、zcode 要在 `tasks.agents` 里有配置），记下已装版本和最新版本，存在 `state/agents-versions.json`（每家的版本、提醒过哪一版、暂停原因，以及更新历史：时间、从哪版到哪版、自检结果）。查版本只跑 `--version`、`--help` 和官方发布源的只读地址，不装任何东西；查不到不报错，记一条决策日志（`Agent 版本查不到`、`Agent 最新版本查不到`）。`updates.enabled` 关了就不查。
+
+每家怎么查写在 `app/deps.json` 带 `agent` 的项里：
+
+| Agent | 已装版本 | 最新版本从哪来 | 一键更新用 | 自检探针 |
+|---|---|---|---|---|
+| Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、跑完整测试和缓存检查、过了才换 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
+| agy | `agy --version` | 官方安装脚本用的发布清单 `…/manifests/<平台>.json` | `agy update` | `--help` 里还有无头模式要的参数 |
+| Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` | `devin update` | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在 |
+| Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` | `pi update --self` | `--help` 里还有护栏要的参数 |
+| ZCode | `zcode --version` | 没有官方查法：只报已装版本 | 没有官方的命令行更新，在 ZCode 里更新 | `--help` 里还有 `--mode`、`--prompt` |
+
+用法（只在私聊里）：
+
+- `/status` 里有一行“Agent 程序”，列每家的已装版本、有没有新版、有没有暂停；`/agents` 单独列，`/agents check` 现在查。
+- 发现新版时给主人私聊一条，同一个版本只发一次（Claude Code 的新版提醒仍由 `/updates` 那条发，不重复）。
+- `/agents update 名字`：只有主人能用。这家名下有在跑的任务时不更新，回话说明有哪几个，等跑完再发。更新在后台做，期间这家不接新活；做完发结果。
+- 更新后自动自检：版本号变了、探针过了。探针不过就明确说哪一步不对，并**暂停这家派活**（成员、任务、主控聊天、`/model` 都不再选它，任务照现有规则换别家），Claude Code 有上一版时改成退回上一版。修好后发 `/agents resume 名字` 重测，过了恢复。版本号没变但探针过了（命令没装上）：只告诉主人，不暂停，老版本照用。
+- 不自动更新：只检测和提醒，更新要主人发命令。服务给各家写的配置里“自动更新”保持关（Devin 的 `auto_update: false`）。

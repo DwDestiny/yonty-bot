@@ -17,7 +17,7 @@
 | `tasks.md` | 长任务：流程、命令、编号、权限、存储、额度、团队与资源 | 现行 |
 | `schedules.md` | 定时任务：怎么建、时间表、`[下次]`、探针、权限范围、怎么看和停 | 现行 |
 | `workflow.md` | 项目负责人的工作流：内置的“版本负责人”管什么、怎么换成自己的 skill、换了以后 bot 仍然管什么 | 现行 |
-| `config.md` | `config.json` 的全部字段；`prompts/`、`state/runtime.json`、`app/deps.json` | 现行 |
+| `config.md` | `config.json` 的全部字段；`prompts/`、`state/runtime.json`、`app/deps.json`；Agent 程序的版本和更新（`/agents`，5.0） | 现行 |
 | `boundary.md` | 人设、身份、私密资料、钩子的三层防线 | 现行 |
 | `cache.md` | 缓存的原理、验证、排查和花费预期 | 现行 |
 | `guide.md` | 搭建指南，给帮用户安装的智能体看 | 现行 |

@@ -38,7 +38,7 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json` |
+| [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：两台机器分着跑全量测试、页面检查、外部合并请求怎么验 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |

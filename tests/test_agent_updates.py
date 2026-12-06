@@ -52,6 +52,7 @@ class Base(unittest.TestCase):
         self.au.fetch = self.fake_fetch
         self.b.updates.current = lambda t: self.have.get(t, '')
         self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
+        self.orig_rollback = self.b.updates.rollback
         self.b.updates.rollback = lambda: self.rolled
         self.rolled = ''
         self.b.owner_say = lambda text: self.told.append(text) or True
@@ -255,6 +256,28 @@ class PausedAgentTest(Base):
         out = self.b.run_agent_once({'agent': 'agy'}, 'k', {}, 'hi', True, True, 'c', False, None, 0, None)
         self.assertIn('暂停派活', out); self.assertIn('/model 主控 claude', out)
         self.assertEqual(self.e.streams, [])
+
+
+class WiringTest(Base):
+    def test_service_tick_runs_the_daily_check(self):
+        """服务每分钟的更新线程里带着 Agent 程序的检测（和 Claude Code 等工具的检测并排）。"""
+        got = []
+        self.b.updates.tick = lambda *a, **k: None
+        self.au.tick = lambda cfg, conf, tell, decide: got.append((cfg, sorted(conf), tell is self.b.owner_say))
+        self.b.updates_kick()
+        for _ in range(100):
+            if got: break
+            time.sleep(0.05)
+        self.assertEqual(got, [({'enabled': True}, sorted(self.conf), True)])
+
+    def test_claude_rollback_goes_back_to_previous_dir(self):
+        """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
+        u, used = self.b.updates, []
+        u.use_claude = lambda v: used.append(v)
+        prev = os.path.join(self.dir, 'claude-dist', '2.1.0', 'node_modules', '.bin')
+        u.put(claude_prev=prev); self.assertEqual(self.orig_rollback(), ''); self.assertEqual(used, [])
+        os.makedirs(prev); self.assertEqual(self.orig_rollback(), '2.1.0'); self.assertEqual(used, ['2.1.0'])
+        u.put(claude_prev=''); self.assertEqual(self.orig_rollback(), '')
 
 
 class AcpProbeTest(Base):
