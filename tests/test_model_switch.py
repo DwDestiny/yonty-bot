@@ -22,7 +22,7 @@ class ModelSwitch(TT.Base):
         return self.b.service_command(dict(self.e.ev(text), **kw))
 
     def test_ctrl_model_applies_next_turn(self):
-        self.assertIn('主控：Claude Code · 跟随 Claude Code 自身设置 · 思考 跟随 Claude Code 自身设置', self.cmd('/model'))
+        self.assertIn('主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置', self.cmd('/model'))
         self.assertIn('下一轮生效', self.cmd('/model 主控 opus xhigh'))
         self.assertNotIn('项目经理', self.cmd('/model'), '5.0：没有项目经理这一层，成员的模型在成员档案里')
         self.assertIn('没有 项目经理', self.cmd('/model 项目经理 sonnet'))
@@ -41,7 +41,13 @@ class ModelSwitch(TT.Base):
     def test_status_has_no_default_wording(self):
         out = self.cmd('/model')
         self.assertNotIn('默认模型', out)
-        self.assertIn('主控：Claude Code · 跟随 Claude Code 自身设置 · 思考 跟随 Claude Code 自身设置', out)
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
+        self.assertEqual(out.count('模型和思考档跟随 Claude Code 自己的设置'), 1, '同一句话不重复两遍')
+
+    def test_status_shows_seen_claude_model(self):
+        self.t.note_agent_model('claude', 'claude-seen-test-9')
+        out = self.cmd('/model')
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · claude-seen-test-9（Claude Code 自己的设置）')
 
     def test_status_lists_choices(self):
         self.only_agy()
@@ -70,7 +76,7 @@ class ModelSwitch(TT.Base):
         self.cmd('/model 主控 agy')
         out = self.cmd('/model 主控 默认')
         self.assertIn('智能体换回 Claude', out)
-        self.assertIn('Claude Code · 跟随 Claude Code 自身设置 · 思考 跟随 Claude Code 自身设置', out)
+        self.assertIn('Claude Code · 模型和思考档跟随 Claude Code 自己的设置', out)
 
     def test_only_owner_and_bad_words(self):
         self.assertIn('只有', self.cmd('/model 主控 opus', sender_id=A.MATE))

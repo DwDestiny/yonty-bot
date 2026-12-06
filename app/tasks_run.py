@@ -200,15 +200,21 @@ def directive_of(r):
 
 
 def tier_label(t):
-    """智能体、模型、思考档给人看的写法。空值：Claude 跟着 CLI 自己走，别家先看实例配置。"""
+    """智能体、模型、思考档给人看的写法。模型空值：Claude 用 CLI 自报过的实际模型；还没记过就只说一次“模型和思考档跟随它自己的设置”。"""
     ag = tk.agent_of(t)
     conf = (tk.T.get("agents") or {}).get(ag.name) or {}
     model, effort = t.get("model") or "", t.get("effort") or ""
     if ag.name != "claude":
         model = model or str(conf.get("model") or "")
         effort = effort or str(conf.get("effort") or "")
-    follow = f"跟随 {ag.label} 自身设置"
-    return f"{ag.label} · {model or follow} · 思考 {effort or follow}"
+    own = f"{ag.label} 自己的设置"
+    if model:
+        return f"{ag.label} · {model} · " + (f"思考 {effort}" if effort else f"思考档跟随 {own}")
+    seen = tk.seen_agent_model(ag.name)
+    shown = f"{seen}（{own}）" if seen else f"模型跟随 {own}"
+    if effort: return f"{ag.label} · {shown} · 思考 {effort}"
+    if seen: return f"{ag.label} · {shown}"
+    return f"{ag.label} · 模型和思考档跟随 {own}"
 
 
 def model_label(t):
@@ -683,8 +689,10 @@ def _run(tid):
                     timer = threading.Event()   # 到点不直接停：叫上级看，等处置
                     threading.Thread(target=tk.watch_turn, args=(tid, p, st, float(ag.conf["max_min"]) * 60, timer), daemon=True).start()
                 for obj in tk.agent_events(p, st, raw):
-                    if obj.get("type") == "system" and obj.get("subtype") == "init" and not tk.load(tid).get("session_started"):
-                        tk.update(tid, session_started=True, **({"session_id": obj["session_id"]} if ag.boxed else {}))   # CLI 已经建好会话才算开了；没起来的下一轮还按新会话开
+                    if obj.get("type") == "system" and obj.get("subtype") == "init":
+                        tk.note_agent_model(ag.name, obj.get("model"))
+                        if not tk.load(tid).get("session_started"):
+                            tk.update(tid, session_started=True, **({"session_id": obj["session_id"]} if ag.boxed else {}))   # CLI 已经建好会话才算开了；没起来的下一轮还按新会话开
                     if obj.get("type") == "assistant":
                         if obj.get("parent_tool_use_id") is None and (obj.get("message") or {}).get("usage"):
                             last_u = obj["message"]["usage"]   # 最后一次调用的输入 = 现在的上下文大小（result 里的 usage 是整轮累计）

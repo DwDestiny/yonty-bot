@@ -210,6 +210,8 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 p.kill(); p.wait(); flush()
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
+                if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
+                    tasks.note_agent_model("claude", o.get("model"))
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
                 elif o.get("type") == "result" and tasks.quota_hit(o):
                     flush(); st["last"] = o   # 报错文字不当回复发
