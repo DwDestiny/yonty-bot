@@ -18,7 +18,7 @@ from test_agents import OtherAgentBase  # noqa: E402
 PII = ('zhang.wei@example.com', 'Zhang Wei')
 
 FAKE_CLOUD = textwrap.dedent(r'''
-    import json, os, re, subprocess, sys, tempfile
+    import json, os, re, subprocess, sys, tempfile, time
     a = sys.argv[1:]
     cloud = '--cloud' in a
     rec = os.environ.get('FCB_DEVIN_REC'); ops = rec + '.ops'
@@ -58,6 +58,7 @@ FAKE_CLOUD = textwrap.dedent(r'''
             if meth == 'session/load': note({'sessionUpdate': 'status_update', 'statusEnum': 'blocked', '_meta': sender_meta()})   # 重放的历史里有旧的 blocked，不能算结束
             w({'jsonrpc': '2.0', 'id': i, 'result': dict({'sessionId': 'devin-c1', '_meta': {'cognition.ai/pendingSession': True}} if meth == 'session/new' else {}, configOptions=options())})
             if meth == 'session/load' and mode == 'gpu':   # 同意显卡、机器重启后接着干，做完变 blocked
+                note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '机器重启了'}}); time.sleep(1)   # 重接后第一条不是状态：重接前留下的 blocked 不清掉就会在这里被当成结束
                 note({'sessionUpdate': 'status_update', 'statusEnum': 'running'}); chatter(); work()
                 note({'sessionUpdate': 'status_update', 'statusEnum': 'blocked', 'statusLabel': 'Waiting for your response'})
         elif meth == 'session/set_config_option':
@@ -72,7 +73,13 @@ FAKE_CLOUD = textwrap.dedent(r'''
             open(ops, 'a').write(json.dumps({'method': meth, 'text': prompt[0], 'version': st['devin_version']}) + '\n')
             if os.environ.get('FCB_ERR32001'):
                 w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32001, 'message': 'Free (powered by SWE-2.1) is only for sessions a person starts from the webapp. This session runs in Normal mode and is billed'}}); continue
+            if mode == 'cancel':   # 一直干，等服务来停：收到 session/cancel 就记下来再收尾
+                note({'sessionUpdate': 'tool_call', 'toolCallId': 'c1', 'kind': 'execute', 'rawInput': {'command': 'sleep'}, '_meta': {'cognition.ai/inferenceToolName': 'exec'}})
+                for l2 in sys.stdin:
+                    if json.loads(l2).get('method') == 'session/cancel': open(ops, 'a').write(json.dumps({'method': 'session/cancel', 'sessionId': json.loads(l2)['params']['sessionId']}) + '\n'); break
+                w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'cancelled'}}); continue
             if mode == 'gpu':
+                note({'sessionUpdate': 'status_update', 'statusEnum': 'blocked'})   # 同意显卡前就有一条 blocked（会话刚开时在等人）
                 note({'sessionUpdate': 'permission_request', 'permissionType': 'session_devices', '_meta': {'cognition.ai/url': 'https://app.devin.ai/sessions/abc123', 'cognition.ai/session.pendingRequest': 'r1'}})
                 w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'refusal'}}); continue
             if not cloud:
@@ -184,6 +191,13 @@ class DevinCloudTest(CloudBase):
                 for s in PII: self.assertNotIn(s, txt, f'{f.name} 里有发起人的 {s}')
         self.assertIn('INFO user', (self.tdir(t) / 'devin-stderr.log').read_text())
 
+    def test_service_stop_sends_session_cancel_first(self):
+        """云端会话关了终端也不停、照样计额度：服务停这一轮（这里是工具调用超限）时，小客户端先给 Devin 发 session/cancel 再退出。"""
+        self.conf['max_requests'] = 0
+        t = self.go('cancel', thing='要停')
+        self.assertEqual(t['agent'], 'claude', self.t.events(t['id']))
+        self.assertEqual([o for o in self.ops() if o['method'] == 'session/cancel'], [{'method': 'session/cancel', 'sessionId': 'devin-c1'}])
+
     def test_stderr_scrub_needs_scrub(self):
         """cloud_scrub 的单元：嵌套里的 sender、email 字段整个删，文字里的邮箱、已知姓名换掉；ASCII 姓名按词界，不误伤别的词。"""
         ag = self.t.agents
@@ -206,6 +220,9 @@ class DevinCloudTest(CloudBase):
         plan = lambda **kw: self.t.dcloud_plan(dict(self.e.task(agent='devin', agent_first='devin', role='开发', model='swe-2-1-max', thing='判', **kw)))[1]
         self.assertIn('带范围', plan(scope='/x/scope.json')); self.assertIn('带范围', plan(schedule='s1'))
         self.assertIn('实例目录', plan(repo=str(self.e.inst)))
+        self.assertIn('独立验收', plan(accept='验收单'))
+        subprocess.run(['git', '-C', str(self.e.repo), 'branch', 'only-local'], check=True)
+        self.assertIn('只在本机', plan(base_branch='only-local'), '开工基准没推上去：云端看不到，不上云')
         self.assertEqual(plan(), '', '什么都满足就上云（原因空）')
 
     def test_member_switch_and_allowlist_only_narrows(self):
