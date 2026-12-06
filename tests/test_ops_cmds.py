@@ -7,6 +7,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json, os, socket, subprocess, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB
 import test_team as TT
 from test_team import block
 
@@ -19,6 +20,7 @@ def bash(cmd): return {'message': {'content': [{'type': 'tool_use', 'name': 'Bas
 class Harness(TT.Base):
     """命令测试的底座：假 Claude 在一轮里真的跑 tasks.py 命令。本身没有测试，test_ops_cmds_b 也用它。"""
     def setUp(self):
+        TB.require_no_product_threads(self, '开工前还有上一个测试遗留的本产品后台线程')
         super().setUp()
         srv = self.b.ident_start()
         self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))   # 只 close 叫不醒阻塞在 accept 里的老线程：后一个测试的命令会被前一个测试的服务线程接走
@@ -46,7 +48,8 @@ class Harness(TT.Base):
         self.e.respond = respond
 
     def tearDown(self):
-        """服务的记录标签从不外露：发出去的话、给模型的提示里都不能有。"""
+        """先等本产品后台线程完（tearDown 早于 addCleanup 删实例）；再核对服务的记录标签从不外露。"""
+        TB.finish_product_threads(self)
         mark = self.b.team.REC_MARK
         self.assertFalse([c for *_, c in self.e.sent if mark in str(c)])
         self.assertFalse([s['prompt'][:200] for s in self.e.streams if mark in s['prompt']])

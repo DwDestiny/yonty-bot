@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_flow import Inst  # noqa: E402
+import bases as TB  # noqa: E402
 import test_acc_agent_discover as ACC  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 
@@ -1320,10 +1321,11 @@ DISC_AGY = 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 
 DISC_DEVIN = 'Available models (1 families)\n\nSWE-2.1 (swe-2.1)\n  swe-2-1-max                          SWE-2.1 Max  [262K context, Free]\n  swe-2-1-max-lightning                SWE-2.1 Ultrafast Max  [262K context, $5 / 1M Input]\n'
 
 
-class DiscoverBase(unittest.TestCase):
+class DiscoverBase(TB.ProductThreadsCase):
     """临时实例 + 临时目录里的假 agy/devin（排在 PATH 最前）；每次调用记在 calls.jsonl。"""
 
     def setUp(self):
+        super().setUp()
         self.e = Inst(self, lead=False)
         self.t = self.e.t
         self.dir = Path(tempfile.mkdtemp(prefix='yb-disc-')); self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))

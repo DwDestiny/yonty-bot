@@ -246,7 +246,10 @@ def command(text, meta, tell, upgrade):
     """/updates …（只给主人私聊用）。要等的放到后台做，做完再说。"""
     a = text.split()[1:]
     if not a: return list_text()
-    def bg(f): threading.Thread(target=lambda: tell(f()), daemon=True).start()
+    def bg(f):
+        start = globals().get("bg_start")
+        if start: return start("yb-bg-updates-command", lambda: tell(f()))
+        return threading.Thread(target=lambda: tell(f()), daemon=True, name="yb-bg-updates-command").start()
     if a[0] == "check": bg(lambda: (check(meta), list_text())[1]); return "在查。"
     if a[0] in ("on", "off") and len(a) == 1: put(auto=a[0] == "on"); return "补丁版自动装：" + ("开" if a[0] == "on" else "关")
     names = ["yonty-bot"] + list(TOOLS)
