@@ -963,7 +963,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     if recent:
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
-        tk.update(x["id"], status="approved")
+        if kind == "指令" if wake is None else wake: tk.update(x["id"], status="approved")   # 不叫醒的留言只放进收件箱，做完的对话任务不被它拉起来
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}

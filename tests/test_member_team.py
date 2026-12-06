@@ -433,5 +433,46 @@ class Switches(Base):
         self.assertTrue(any('验收用 agy' in s and '用 Claude' in s for s in ev), ev)
 
 
+class TaskCtl(Base):
+    """上级成员处置下级的任务（规格 12.6）：task --do 取消任务|挂起|恢复，只对自己子树里成员的任务。"""
+
+    def mk(self, member, **kw): return self.e.task(member=member, thing=f'成员-{member}', status=kw.pop('status', 'approved'), **kw)
+
+    def test_lead_pauses_resumes_and_cancels_a_subs_task(self):
+        self.sub('小乙', '--line', '文档')
+        x = self.mk('小乙'); ref = self.t.ref(x)
+        r = self.go('task', '--do', '挂起', '--task', ref, '--arg', '等设计稿'); self.assertTrue(r['ok'], r)
+        self.assertEqual(self.t.load(x['id'])['hold']['why'], '等设计稿')
+        r = self.go('task', '--do', '恢复', '--task', ref); self.assertTrue(r['ok'], r)
+        self.assertFalse(self.t.load(x['id']).get('hold'))
+        r = self.go('task', '--do', '恢复', '--task', ref); self.assertFalse(r['ok']); self.assertIn('没有挂着', r['error'])
+        n0 = len(self.e.sent)
+        r = self.go('task', '--do', '取消任务', '--task', ref, '--arg', '不做了'); self.assertTrue(r['ok'], r)
+        self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
+        self.assertFalse([c for a, b, c in self.e.sent[n0:] if '取消了' in str(c)], '不替下级给派活聊天发话')
+
+    def test_scope_and_forbidden_verbs(self):
+        self.sub('小乙', '--line', '文档'); self.sub('小丙')
+        lead_task = self.cur
+        sib = self.mk('小丙'); mine = self.mk('小乙'); orphan = self.e.task(thing='老任务', status='approved')
+        # 不是子树里的：没有成员的任务不行
+        r = self.go('task', '--do', '取消任务', '--task', self.t.ref(orphan), '--arg', 'x'); self.assertFalse(r['ok']); self.assertIn('不是你下级', r['error'])
+        # 改验证、换模型、改依赖、处置不对成员开放，预算、验收更不行
+        for do in ('改验证', '换模型', '改依赖', '处置'):
+            r = self.go('task', '--do', do, '--task', self.t.ref(mine), '--arg', 'x', '--why', 'y'); self.assertFalse(r['ok'], do); self.assertIn('只能用', r['error'])
+        self.assertEqual(self.t.load(mine['id'])['status'], 'approved')
+        # 小乙有线，能带自己的下级，但只动自己子树
+        self.run_as('小乙'); self.sub('小丁')
+        under = self.mk('小丁')
+        for who_task, why in ((sib, '同级'), ({'id': lead_task, **self.t.load(lead_task)}, '上级'), (self.t.load(self.cur), '自己')):
+            r = self.go('task', '--do', '取消任务', '--task', self.t.ref(who_task), '--arg', 'x'); self.assertFalse(r['ok'], why); self.assertIn('不是你下级', r['error'])
+        self.assertEqual(self.t.load(sib['id'])['status'], 'approved'); self.assertEqual(self.t.load(lead_task)['status'], 'running')
+        r = self.go('task', '--do', '取消任务', '--task', self.t.ref(under), '--arg', '换思路'); self.assertTrue(r['ok'], r)
+        self.assertEqual(self.t.load(under['id'])['status'], 'cancelled')
+        # 没有线、不是负责人的成员（小丙）不能处置谁
+        self.run_as('小丙')
+        r = self.go('task', '--do', '挂起', '--task', self.t.ref(mine), '--arg', 'x'); self.assertFalse(r['ok']); self.assertIn('不能', r['error'])
+
+
 if __name__ == '__main__':
     unittest.main()

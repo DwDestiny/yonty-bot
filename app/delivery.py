@@ -19,6 +19,7 @@ DEFAULTS = {"max_hops": 3, "owner_max_chars": 300, "other_max_chars": 2000, "ded
 TARGETS = "主人、派活人、聊天、主控、上级、成员 名字、短名#N、事 项目/事名、记录"
 
 
+CC = None   # bridge 设：抄送账的记法 (谁, 方向, 正文)，真送到了才调（5.0 规格 12.8）
 KEY = None   # bridge 进程启动时生成，只在它内存里：它写的投递记录带签名，送的时候只有签名对得上的才带主人身份
 
 USED = set()   # 已经处理完的签名（bridge 内存里）：状态不在签名里，送完的记录改回 new 再送不带主人身份
@@ -168,7 +169,11 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
 def to_member(tk, label, dest, kind, text, idem, who_name=""):
     """写进成员 dest 的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
     st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False}, kind="留言", who=label, wake=True, idem=idem)
-    return f"{msg}。" if st != "gone" else f"{dest} 不在岗，没送到：{msg}"
+    if st not in ("inbox", "resumed", "fired", "dup"): return f"{dest} 没送到（{msg}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。"   # 成员退场、项目没有主负责人
+    if CC and st != "dup":
+        try: CC(who_name or label, f"→{dest}", text)   # 主控抄送：真送到了才记（规格 12.8）
+        except Exception: pass
+    return f"{msg}。"
 
 
 def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, trusted=False):

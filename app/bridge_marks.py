@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -404,7 +404,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board")   # 成员的任务能交的办事命令（5.0 S4）
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task")   # 成员的任务能交的办事命令（5.0 S4）
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -458,6 +458,24 @@ def member_instruct(m, t, req):
     return {"ok": f"转给 {n} 了（署 {m['name']}，不带{br.OWNER_NAME}的身份）。"}
 
 
+MEMBER_CTL = ("取消任务", "挂起", "恢复")   # 成员只能处置下级的任务：取消、挂起、恢复（规格 12.6）；改验证、换模型、改依赖、处置（超时）、预算、验收都不行
+
+
+def member_task_ctl(m, t, req):
+    """成员处置下级的任务（task --do 取消任务|挂起|恢复）：只对自己子树里成员的任务，不含自己和同级、上级、别的项目的。取消不替它给派活人发话（它的上级就是你）。返回 {"ok"|"err"}。"""
+    tk, M = tasks._me(), tasks.members
+    what = req.get("do")
+    if what not in MEMBER_CTL: return {"err": f"成员的任务里 task 只能用 {'、'.join(MEMBER_CTL)}；{what} 要主控或{br.OWNER_NAME}定"}
+    pool = [x for x in tasks.all_tasks() if x["id"] != t["id"] and x.get("member") and M.in_scope(tk, m["name"], x["member"])]
+    x, cands = tasks.resolve(str(req.get("task") or ""), pool)
+    if not x: return {"err": (br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"{req.get('task')} 不是你下级的任务（只能处置自己下级的任务，同级、上级和别的项目的不行）") + "，没办"}
+    arg, why = str(req.get("arg") or "").strip(), str(req.get("why") or "").strip()
+    e = {"取消任务": br.ctl_cancel, "挂起": br.ctl_hold, "恢复": br.ctl_resume}[what](x, arg, why, m["name"], False)
+    if e: return {"err": f"{tasks.ref(x)}：{e}，没办"}
+    tasks.decide(what, task=tasks.ref(x), why=f"{m['name']}：{arg} {why}".strip()[:300])
+    return {"ok": f"{tasks.ref(x)} {what}办好了（{m['name']} 定的）。"}
+
+
 def task_cmd(me, op, req):
     """成员的任务交来的 member、line、trigger、project、dispatch、instruct、plan、board（5.0）：认人看任务记录里的成员，不看请求；当场办，不进收件格。
     看（list、show）在岗成员都行；写要是项目主负责人或名下有线的成员。返回 {"ok": 文字} 或 {"err": 文字}。"""
@@ -473,7 +491,7 @@ def task_cmd(me, op, req):
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": m["name"], "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}
-    if not M.can_lead(tk, m): return {"err": f"{m['name']} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
+    if not M.can_lead(tk, m): return {"err": f"{m['name']} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目', 'task': '处置下级的任务'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
     try:
         if op in ("member", "line", "trigger", "project"):
             ctx = {"by": m["name"], "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
@@ -481,6 +499,7 @@ def task_cmd(me, op, req):
             ok, msg = M.command(tk, op, req, ctx)
             return {"ok": msg} if ok else {"err": msg}
         if op == "instruct": return br.member_instruct(m, t, req)
+        if op == "task": return br.member_task_ctl(m, t, req)
         if op == "board":
             if not str(req.get("text") or "").strip(): return {"err": "看板的话是空的"}
             team.note(m["project"], str(req["text"]).split("\n")[0]); return {"ok": f"{m['project']} 的看板更新了。"}

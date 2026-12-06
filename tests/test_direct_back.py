@@ -1,0 +1,282 @@
+"""直达通道的回程和去程细节（5.0 S3d）：成员的话往上交、10 分钟 10 条的合成、回话发回来源聊天、送不到的兜底、抄送账、直达的幂等和附件、引用识别、非 Claude 智能体的对话轮硬拦。
+
+Input:  test_direct.DirectBase 生成的临时实例（项目 proj 的主负责人 Max，假 Claude、假 lark）
+Output: unittest 结果
+Pos:    tests/ 下的行为测试，内容全是虚构的。每条测试都做过反向核对：拿掉对应的实现，它会变红（见交回）
+"""
+import json
+import os
+import sys
+import time
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_direct as D  # noqa: E402
+
+
+class Base(D.DirectBase):
+    def running(self, who='Max', **kw):
+        """成员名下一个在跑的任务（对话轮）。"""
+        self.say(f'{who}：做个页面')
+        t = self.mine(who)[0]
+        self.t.update(t['id'], status='running', **kw)
+        return self.t.load(t['id'])
+
+    def finish(self, t, kind='done', text='做好了', **ev):
+        self.t.update(t['id'], status={'done': 'done', 'failed': 'failed', 'question': 'waiting'}[kind], **({'finished': time.time()} if kind == 'done' else {}))
+        self.t.event(t['id'], kind, text, **dict({'body': text, 'note': ''}, **ev))
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+
+    def cc(self): return self.b.cc_text()
+
+    def cmd(self, t, *args, text=''):
+        """成员的任务里交一条命令（真的跑 tasks.py，经身份套接字认人），返回回执 dict。"""
+        self.b.grant(os.getpid(), {'task': t['id']})
+        try: r = self.run_cmd(list(args), text)
+        finally: self.b.ungrant(os.getpid())
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+class DirectLimitTest(Base):
+    def test_more_than_ten_in_ten_minutes_become_one_summary(self):
+        """同一成员 10 分钟内直发主人超过 10 条：前 10 条原样各发一条，后面的合成一条摘要，成员收到服务的提示（规格 7 节 S3）。"""
+        t = self.running()
+        for i in range(13):
+            self.assertTrue(self.cmd(t, 'send', '--to', '主人', '--kind', '留言', '--text', f'第 {i} 条 LIM')['ok'])
+            self.b.delivery_tick(); self.e.drain()
+        dm = [x for x in self.dms() if 'LIM' in x]
+        single = [x for x in dm if x.startswith('【Max · 宣发经理】\n第 ')]
+        summary = [x for x in dm if '合成一条' in x]
+        self.assertEqual(len(single), 10, dm)
+        self.assertEqual(len(summary), 3, '超出后每一拍各合成一条摘要')   # 每拍只来一条，各自超限，各合一条
+        self.assertTrue(any('超过 10 条' in x['text'] and x['who'] == '服务' for x in self.t.inbox_items(t['id'])), '告诉成员少发几条')
+
+
+class OriginChatTest(Base):
+    def test_coworker_task_reply_goes_back_to_origin_chat_not_owner_dm(self):
+        """同事在绑定群里发的消息：成员的完成回话发回那个群，不发主人私聊（规格 2.6）。"""
+        self.b.bindings['oc_g'] = 'proj'
+        self.say('这个页面有个错字', sender='ou_mate', chat='oc_g', chat_type='group')
+        t = self.mine()[0]; self.t.update(t['id'], status='running')
+        n0 = len(self.dms())
+        self.finish(self.t.load(t['id']), 'done', '错字改了 GRP-1')
+        self.assertEqual(len(self.dms()), n0, '没发主人私聊')
+        grp = [c for a, mid, c in self.e.sent if a == 'reply' and mid == t['origin']['message_id'] and 'GRP-1' in c]   # 回到消息来的那条（群里）
+        self.assertEqual(len(grp), 1, self.e.out()[-500:])
+        self.assertTrue(grp[0].startswith('【Max · 宣发经理】\n错字改了 GRP-1'), grp[0])
+
+
+class ReturnPathsTest(Base):
+    def test_send_question_and_failure_reach_owner_verbatim_once_and_cc(self):
+        """负责人的 send --to 主人、提问、失败三条回程：各只发一条、正文原样、署成员名、主控没被起，抄送账各记一行（规格 2.3）。"""
+        t = self.running(); n0 = len(self.e.streams)
+        self.assertTrue(self.cmd(t, 'send', '--to', '主人', '--kind', '方向', '--text', '定价要不要降？\n  我倾向不降 SEND-1')['ok'])
+        self.b.delivery_tick(); self.e.drain()
+        self.finish(t, 'question', '用 A 还是 B？ ASK-1')
+        t2 = self.running(); self.finish(t2, 'failed', '结论：BLOCKED（测试挂了 FAIL-1）')
+        for key in ('SEND-1', 'ASK-1', 'FAIL-1'):
+            dm = [x for x in self.dms() if key in x]
+            self.assertEqual(len(dm), 1, key)
+            self.assertTrue(dm[0].startswith('【Max · 宣发经理】\n'), dm[0])
+        self.assertIn('定价要不要降？\n  我倾向不降 SEND-1', [x for x in self.dms() if 'SEND-1' in x][0], '换行、缩进一个字不改')
+        self.assertEqual(len(self.e.streams), n0, '主控没被起')
+        recs = {r['text']: r for r in self.t.dl.load(self.me) if r.get('direct')}
+        self.assertTrue(next(r for k, r in recs.items() if 'ASK-1' in k)['need'], '提问要回复')
+        rows = [x for x in self.b.cc_rows() if x['dir'] == '→主人']
+        self.assertEqual(len(rows), 3, self.cc())
+
+    def test_members_words_not_merged_not_deduped_not_cut(self):
+        """成员原样不合并、不去重、不截断：同一句话发两次是两条，三千字的话全文送到（规格 7 节 S3）。"""
+        t = self.running(); long = '长' * 3000 + 'END'
+        for txt in ('一样的话 DUP-1', '一样的话 DUP-1', long):
+            self.assertTrue(self.cmd(t, 'send', '--to', '主人', '--kind', '留言', '--text', txt)['ok'])
+            self.b.delivery_tick(); self.e.drain()
+        dm = self.dms()
+        self.assertEqual(len([x for x in dm if 'DUP-1' in x]), 2)
+        self.assertTrue(any(x.endswith(long) for x in dm), '全文')
+
+    def test_upper_is_member_report_goes_to_inbox(self):
+        """上级是成员（Max）时，下级（Bob）的完成写进 Max 的收件箱，不发主人（test_upward_relay 有整组；这里只钉在 direct 夹具上）。"""
+        self.member('Bob', parent='Max')
+        mt = self.running('Max'); bt = self.running('Bob')
+        self.finish(bt, 'done', 'Bob 做完了 UP-9')
+        self.assertTrue([x for x in self.t.inbox_items(mt['id']) if 'UP-9' in x['text']])
+        self.assertFalse([x for x in self.dms() if 'UP-9' in x])
+
+
+class FallbackTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.member('Bob', parent='Max')
+
+    def woken(self, n0): return len(self.e.streams) > n0
+
+    def test_project_without_lead_goes_to_controller_and_is_not_cc_ed(self):
+        """项目没有主负责人（nolead）：下级的回报不当成送到了，交主控，posted 只推一格，抄送账不记“→负责人”（规格 12.3、12.8）。"""
+        self.say('Bob：写脚本'); bt = self.mine('Bob')[0]; self.t.update(bt['id'], status='running')
+        self.say('Max：先收着'); mt = self.mine('Max')[0]; self.t.update(mt['id'], status='running')
+        p = self.M.pload(self.me); p['proj']['lead'] = ''; self.M.psave(self.me, p)
+        n0 = len(self.e.streams)
+        self.finish(self.t.load(bt['id']), 'done', '脚本好了 NOLEAD-1')
+        self.assertTrue(self.woken(n0), '主控被叫起来了')
+        self.assertFalse([x for x in self.t.inbox_items(mt['id']) if 'NOLEAD-1' in x['text']], '没写进没有负责人的项目的收件箱')
+        self.assertEqual(self.t.load(bt['id'])['posted'], 1)
+        self.assertNotIn('→Max', self.cc())
+
+    def test_send_to_upper_without_lead_says_not_delivered(self):
+        """同上，成员自己 send 给上级：回执说没送到，不是“已送到”，抄送账不记。"""
+        self.say('Bob：写脚本'); bt = self.mine('Bob')[0]; self.t.update(bt['id'], status='running')
+        p = self.M.pload(self.me); p['proj']['lead'] = ''; self.M.psave(self.me, p)
+        r = self.cmd(bt, 'send', '--to', '上级', '--kind', '问题', '--text', '你在吗 NOLEAD-2')
+        self.assertIn('没送到', json.dumps(r, ensure_ascii=False))
+        self.assertNotIn('NOLEAD-2', self.cc())
+
+    def test_member_turn_cannot_start_goes_to_controller(self):
+        """成员那一轮起不来（起任务时报错）：回报交主控，至少送到一次，posted 只推一格，抄送账没有“→”（规格 12.3）。"""
+        self.say('Bob：写脚本'); bt = self.mine('Bob')[0]; self.t.update(bt['id'], status='running')
+        orig = self.M.fire
+        def boom(*a, **k): raise RuntimeError('起不来')
+        self.M.fire = boom; self.addCleanup(setattr, self.M, 'fire', orig)
+        n0 = len(self.e.streams)
+        self.finish(self.t.load(bt['id']), 'done', '脚本好了 BOOM-1')
+        self.assertTrue(self.woken(n0)); self.assertEqual(self.t.load(bt['id'])['posted'], 1)
+        self.assertNotIn('→Max', self.cc())
+
+
+class CcTest(Base):
+    def test_unsent_direct_not_in_cc_until_really_sent(self):
+        """抄送账只记真送到的（规格 12.8）：发主人私聊失败时不记，重发成功后才记一行。"""
+        t = self.running(); orig = self.b.owner_post
+        self.b.owner_post = lambda *a, **k: (None, False)
+        self.cmd(t, 'send', '--to', '主人', '--kind', '留言', '--text', '没发出去 CC-1')
+        self.b.delivery_tick(); self.e.drain()
+        self.assertNotIn('CC-1', self.cc())
+        self.b.owner_post = orig
+        for r in self.t.dl.load(self.me):
+            if r.get('direct'): self.t.dl.update(self.me, r['id'], send_at=0)
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if 'CC-1' in x]), 1, [(r['status'], r.get('send_fail'), r.get('send_at')) for r in self.t.dl.load(self.me)])
+        self.assertEqual(self.cc().count('CC-1'), 1)
+
+    def test_keeps_last_twenty(self):
+        for i in range(27): self.b.cc_note('Max', '→主人', f'第 {i} 条')
+        rows = self.b.cc_rows()
+        self.assertEqual((len(rows), rows[0]['text'], rows[-1]['text']), (20, '第 7 条', '第 26 条'))
+        self.assertEqual(len(self.cc().splitlines()), 20)
+
+
+class LegacyUpperNoteTest(Base):
+    def test_member_sending_straight_to_owner_leaves_lead_a_quiet_note(self):
+        """perms.to 明写主人的下级（老定时迁来的那种）直发主人：话原样发主人，同时给主负责人留一条不叫醒的留言（规格 2.6）。"""
+        self.member('Old', parent='Max')
+        d = self.M.load(self.me); d['members']['Old']['perms'] = {'to': '主人'}; self.M.save(self.me, d)
+        mt = self.running('Max'); self.t.update(mt['id'], status='waiting')
+        ot = self.running('Old')
+        self.assertTrue(self.cmd(ot, 'send', '--to', '主人', '--kind', '留言', '--text', '老定时的结果 OLD-1')['ok'])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if 'OLD-1' in x]), 1)
+        note = [x for x in self.t.inbox_items(mt['id']) if '直接发给主人了' in x['text']]
+        self.assertEqual(len(note), 1); self.assertEqual((note[0]['kind'], note[0]['owner']), ('留言', False))
+        self.assertEqual(self.t.load(mt['id'])['status'], 'waiting', '不叫醒')
+
+
+class DeliverTest(Base):
+    def ev(self, **kw): return dict({'message_id': 'om_x1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'sender_id': 'ou_o', 'sender_name': '主人', 'owner': True}, **kw)
+
+    def test_same_message_twice_is_delivered_once(self):
+        st, t, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
+        st2, t2, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
+        self.assertEqual((st, st2), ('fired', 'dup'))
+        self.assertEqual(len([i for i in self.t.inbox_items(t['id']) if i['text'] == '原话 IDEM-1']), 1)
+        self.assertEqual(len(self.mine()), 1)
+
+    def test_attachments_go_on_their_own_line_words_untouched(self):
+        st, t, _ = self.M.deliver(self.me, 'Max', '看这张图', self.ev(message_id='om_x2', files=['/tmp/a.png', '/tmp/b.png']))
+        own = [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]
+        self.assertEqual(own['text'], '看这张图\n（附件已存到本机：/tmp/a.png、/tmp/b.png）')
+
+    def test_chat_task_reused_within_thirty_minutes_only(self):
+        st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_a'))
+        self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
+        st2, t2, _ = self.M.deliver(self.me, 'Max', '第二句', self.ev(message_id='om_b'))
+        self.assertEqual((st2, t2['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
+        self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
+        self.t.update(t['id'], _touch=False, updated=time.time() - self.M.CHAT_REUSE_S - 60)
+        st3, t3, _ = self.M.deliver(self.me, 'Max', '第三句', self.ev(message_id='om_c'))
+        self.assertEqual(st3, 'fired'); self.assertNotEqual(t3['id'], t['id'])
+
+    def test_which_task_gets_the_words(self):
+        """成员有几个任务在跑：引用的那条所属的任务；等答复的；主负责人先它自己的主任务；再取最近动过的。"""
+        a = self.e.task(member='Max', thing='别的事', status='running'); b = self.e.task(member='Max', thing='成员-Max', status='running')
+        c = self.e.task(member='Max', thing='又一件', status='running')
+        self.t.update(a['id'], _touch=False, updated=time.time() + 50)
+        f = lambda **k: self.M._chat_target(self.t, 'Max', **k)['id']
+        self.assertEqual(f(prefer=c['id']), c['id'], '引用谁送谁')
+        self.assertEqual(f(), a['id'], '直接说话：最近动过的')
+        self.t.update(b['id'], status='waiting'); self.assertEqual(f(), b['id'], '有等答复的先给它')
+        self.t.update(b['id'], status='running', _force=True); self.t.update(a['id'], _touch=False, updated=0)
+        d = self.M.load(self.me); d['members']['Max']['line'] = '成员-Max'; self.M.save(self.me, d)
+        self.assertEqual(f(), b['id'], '主负责人先它自己的主任务')
+
+
+class HandoffBranchTest(Base):
+    def hand(self, ev, **rec):
+        errs = []
+        out = self.b.handover(ev, self.b.team.rec_line(dict({'op': 'handoff'}, **rec)), errs)
+        return out, errs
+
+    def test_memo_only_round_sends_only_a_memo_without_owner_identity(self):
+        """这一轮没有主人的消息（投递叫醒的）：handoff 只送留言，署主控、不带主人身份、不改状态；没有留言就报“没有消息可转”。"""
+        t = self.running(); n0 = len(self.t.inbox_items(t['id']))
+        ev = dict(self.e.ev('x'), no_handover=True)
+        out, errs = self.hand(ev, to='Max', text='先别动登录页')
+        self.assertEqual(errs, [])
+        new = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([(x['kind'], x['who'], x['owner'], x['text']) for x in new], [('留言', '主控', False, '先别动登录页')])
+        self.assertEqual(self.t.load(t['id'])['status'], 'running')
+        out, errs = self.hand(dict(ev, message_id=''), to='Max')
+        self.assertTrue(errs and '没有' in errs[0], errs)
+
+    def test_handoff_project_means_the_lead(self):
+        """handoff --project proj 等于送给 proj 的主负责人：主人原话带身份直达。"""
+        self.turns([('好', [(['handoff', '--project', 'proj'], '')])])
+        self.say('PROJ-WORDS 把首页改了')
+        t = self.mine('Max')[0]
+        own = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令']
+        self.assertEqual([x['text'] for x in own], ['PROJ-WORDS 把首页改了']); self.assertTrue(self.t.personal(own[0]))
+
+
+class WecomQuoteTest(Base):
+    def test_wecom_quote_of_member_head_goes_back_to_that_member(self):
+        """企微的引用里没有消息 ID，认引用开头的【名字 · 头衔】：主人引用成员的话回复，找到那个成员最近发出的直达记录。"""
+        t = self.running(); self.finish(t, 'done', '改好了 WQ-1')
+        rec = [r for r in self.t.dl.load(self.me) if r.get('direct')][-1]
+        self.b.is_owner = lambda ev: True
+        ev = dict(self.e.ev('好的', channel='wecom'), quoted={'content': '【Max · 宣发经理】\n改好了 WQ-1'})
+        self.assertEqual((self.b.quoted_rec(ev) or {}).get('id'), rec['id'])
+        ev2 = dict(ev, quoted={'content': '【别人 · 头衔】\n改好了'})
+        self.assertIsNone(self.b.quoted_rec(ev2))
+        self.assertIsNone(self.b.quoted_rec(dict(ev, channel='feishu')), '飞书不按开头认，认消息 ID')
+
+
+class NonClaudeChatBlockTest(Base):
+    def test_agy_and_other_agents_hooks_block_push_in_chat_turn(self):
+        """对话轮的硬拦对非 Claude 智能体同样有效：agy 的钩子和别家（Devin、Pi）的总钩子都从任务的运行环境读 FCB_CHAT，推分支、建合并请求被拦，不是对话的任务放行。"""
+        t = self.running(); self.assertTrue(t['chat'])
+        env = dict(os.environ); env.update(self.t.run_env(t)); env['YB_HOOK_LOG'] = str(self.e.base / 'h.log')
+        self.assertEqual(env.get('FCB_CHAT'), '1')
+        agy = lambda cmd, env=env: self.t.agents.agy_hook(json.dumps({'hookEventName': 'PreToolUse', 'stepIdx': 1, 'conversationId': 'c', 'cwd': str(self.e.repo),
+                                                                   'toolCall': {'name': 'run_command', 'args': {'CommandLine': cmd}}}), dict(env, YB_AGY_TOOLS='run_command'))
+        for cmd in ('git push origin bot/x', 'gh pr create --draft --title x'):
+            r = agy(cmd); self.assertEqual(r.get('decision'), 'deny', (cmd, r)); self.assertIn('对话', r.get('reason', ''))
+            ok, why, _ = self.t.agents._guard('Bash', {'command': cmd}, str(self.e.repo), 's', env)
+            self.assertFalse(ok, cmd); self.assertIn('对话', why)
+        env2 = {k: v for k, v in env.items() if k != 'FCB_CHAT'}
+        ok, _, _ = self.t.agents._guard('Bash', {'command': 'git status'}, str(self.e.repo), 's', env)
+        self.assertTrue(ok, '查看照常')
+        self.assertEqual(agy('git push origin bot/x', env2).get('decision'), 'allow', '对照：不是对话的一轮，主人推 bot/ 分支照旧')
+
+
+if __name__ == '__main__':
+    unittest.main()

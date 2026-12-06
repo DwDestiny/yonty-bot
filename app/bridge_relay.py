@@ -9,7 +9,7 @@ import json, re, time
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -84,7 +84,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
-        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
+        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
         except Exception as x: br.log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
@@ -113,6 +113,14 @@ def ctl_hold(t, why, _, who, told):
     if not why: return "要写等什么（等某个任务就写 短名#N）"
     if t["status"] not in ("waiting", "approved", "pending"): return f"已经{tasks.LABEL.get(t['status'])}，挂不了"
     br.hold_task(t, why, who); return ""
+
+
+def ctl_resume(t, arg, why, who, told):
+    """恢复：清掉挂起，任务回到挂起前的样子（排队的接着开工，在等答复的接着等）。"""
+    if not t.get("hold"): return "没有挂着"
+    tasks.update(t["id"], _touch=False, hold=None)
+    tasks.inbox_add(t["id"], who, False, "上级让你接着办，挂起解除了。" + (f"（{why}）" if why else ""), kind="留言")
+    return ""
 
 
 def hold_watch(t, now):
@@ -334,11 +342,10 @@ def member_say(t, e, idx):
             return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
         r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{m['name']} 的任务 {body}", note, idem, svc=not own)
         if r is None: return False
-        br.cc_note(m["name"], "→主人", body)
-        return True
+        return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
     if (M.get(tk, dest) or {}).get("status") != "active": return False
     st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=(f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）" if own else f"服务（{m['name']} 的 {ref}）"), wake=True, idem=idem)
-    if st == "gone": return False
+    if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）
     br.cc_note(m["name"], f"→{dest}", body)
     return True
 

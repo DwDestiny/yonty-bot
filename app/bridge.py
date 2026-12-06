@@ -144,6 +144,7 @@ TURNS_NUDGE = (f"[系统] 这一轮已经用满 {CHAT_MAX_TURNS} 步，聊天里
 hook_env = tasks.hook_env
 
 # ---------- 身份套接字：命令行和任务进程问“我是谁”、交投递，都走这里（评审第二轮 1、2） ----------
+tasks.dl.CC = lambda *a: cc_note(*a)   # 5.0：往上交的话送到成员的收件箱后记一条抄送（cc_note 在 bridge_relay，加载后才绑进来，调用时现取）
 tasks.dl.KEY = secrets.token_bytes(32)   # 投递记录的签名钥匙，只在内存里；重启后旧记录一律按非主人送
 GRANTS, GRANTS_LOCK = {}, threading.Lock()
 

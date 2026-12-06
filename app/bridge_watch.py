@@ -700,6 +700,7 @@ def direct_out(r, now):
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
     for x in rs: dl.update(tk, x["id"], status="sent", sent_key=key, sent_at=now)
+    br.cc_note(name, "→主人" if dm else "→来源聊天", br.short(text, 200) if over else r["full"])   # 主控抄送：真发出去了才记（规格 12.8）
     if over:
         tasks.decide("直达限频", member=name, why=f"10 分钟内超过 {dl.DIRECT_MAX} 条，{len(rs)} 条合成一条")
         if t and t["status"] in tasks.ACTIVE: tasks.inbox_add(t["id"], "服务", False, f"你发给主人的话 10 分钟内超过 {dl.DIRECT_MAX} 条，后面 {len(rs)} 条合成了一条摘要，没逐条发。少发几条，一次说完。", kind="留言")
