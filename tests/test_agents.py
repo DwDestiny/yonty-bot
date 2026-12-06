@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -1281,6 +1282,216 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(f(agent='devin').get('agent'), 'devin'); self.assertEqual(self.t.agents.ALIAS['devin'], 'devin')
         self.assertIsNone(f().get('agent'))
         u = self.t.agents.Devin(dict(self.conf, bin='/nonexistent/devin')).usage(self.t._me()); self.assertFalse(u['ok']); self.assertTrue(u['note'])
+
+
+# ---------- 自动发现：profile() 状态矩阵、清单缓存、列模型的健壮性 ----------
+DISC_FAKE = r"""#!/usr/bin/env python3
+import json, os, sys, time
+D = os.path.dirname(os.path.abspath(__file__))
+n = os.path.basename(sys.argv[0]); a = sys.argv[1:]
+open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps({'prog': n, 'argv': a}) + '\n')
+def rd(f, default=None):
+    p = os.path.join(D, f)
+    return open(p).read() if os.path.exists(p) else default
+if a[:1] == ['--version']: print(n + ' 1.0.0'); sys.exit(0)
+if a[:1] == ['--help']: print('--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox'); sys.exit(0)
+if os.path.exists(os.path.join(D, 'slow')): time.sleep(30)
+if n == 'agy' and a == ['models']:
+    if rd('agy.fail') is not None: sys.stderr.write(rd('agy.fail')); sys.exit(1)
+    print('Fetching available models...'); sys.stdout.write(rd('agy.models') or ''); sys.exit(0)
+if n == 'devin' and a[:2] == ['auth', 'status']: sys.stdout.write(rd('devin.auth') or 'Not logged in\n'); sys.exit(0)
+if n == 'devin' and a[:2] == ['models', 'list']:
+    if os.path.exists(os.path.join(D, 'huge')):
+        for i in range(4000): print('  paid-%04d                          Paid %d  [100K context, $5 / 1M Input]' % (i, i))
+        sys.exit(0)
+    sys.stdout.write(rd('devin.models') or ''); sys.exit(0)
+sys.exit(0)
+"""
+DISC_AGY = 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n'
+DISC_DEVIN = 'Available models (1 families)\n\nSWE-2.1 (swe-2.1)\n  swe-2-1-max                          SWE-2.1 Max  [262K context, Free]\n  swe-2-1-max-lightning                SWE-2.1 Ultrafast Max  [262K context, $5 / 1M Input]\n'
+
+
+class DiscoverBase(unittest.TestCase):
+    """临时实例 + 临时目录里的假 agy/devin（排在 PATH 最前）；每次调用记在 calls.jsonl。"""
+
+    def setUp(self):
+        self.e = Inst(self, lead=False)
+        self.t = self.e.t
+        self.dir = Path(tempfile.mkdtemp(prefix='yb-disc-')); self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        for n in ('agy', 'devin'):
+            f = self.dir / n; f.write_text(DISC_FAKE); f.chmod(0o755)
+        (self.dir / 'agy.models').write_text(DISC_AGY)
+        (self.dir / 'devin.models').write_text(DISC_DEVIN)
+        (self.dir / 'devin.auth').write_text('Logged in as someone@example.com\n')
+        old = os.environ['PATH']; os.environ['PATH'] = f'{self.dir}:{old}'
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+
+    def calls(self, prog):
+        f = self.dir / 'calls.jsonl'
+        rows = [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+        return [r for r in rows if r['prog'] == prog]
+
+    def n_models(self, prog):
+        want = ['models'] if prog == 'agy' else ['models', 'list']
+        return sum(1 for r in self.calls(prog) if r['argv'] == want)
+
+    def profile(self, name, **kw):
+        return self.t.agents.profile(self.t._me(), name, **kw)
+
+    def catpath(self):
+        return self.e.inst / 'state' / 'agents-models.json'
+
+    def write_cat(self, text):
+        (self.e.inst / 'state').mkdir(exist_ok=True)
+        self.catpath().write_text(text, encoding='utf-8')
+
+
+class ProfileMatrixTest(DiscoverBase):
+    def test_not_installed(self):
+        """没装：PATH 里没有这个程序，status 是 not_installed，不可用。"""
+        (self.dir / 'agy').unlink()
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable'], info['installed']), ('not_installed', False, False))
+        self.assertIn('没装', info['why'])
+
+    def test_disabled(self):
+        """关掉：配置写 false，status 是 disabled，不探测（一次 models 也不跑）。"""
+        self.t.T['agents'] = {'agy': False}
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('disabled', False))
+        self.assertIn('关', info['why']); self.assertEqual(self.n_models('agy'), 0)
+
+    def test_not_logged_in(self):
+        """装了没登录：devin auth status 不以 Logged in 开头，status 是 not_logged_in。"""
+        (self.dir / 'devin.auth').write_text('Not logged in\n')
+        info = self.profile('devin')
+        self.assertEqual((info['status'], info['usable']), ('not_logged_in', False))
+        self.assertIn('登录', info['why'])
+
+    def test_unusable_when_models_command_fails(self):
+        """装了列不出模型：agy models 退出码非 0，status 是 unusable，输出末尾带给主人。"""
+        (self.dir / 'agy.fail').write_text('error: quota zz-tail-3\n')
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('unusable', False))
+        self.assertIn('zz-tail-3', info['why'])
+
+    def test_no_model_chosen(self):
+        """装了没选模型：status 是 no_model，不可用。"""
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('no_model', False))
+        self.assertEqual(info['model'], '')
+
+    def test_chosen_by_default_command(self):
+        """选了：/agents default 定下后 status 是 ok，模型来自 state。"""
+        self.t.agents.set_default(self.t.T['agents'], 'agy', 'gemini-4-neon-high')
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('ok', True))
+        self.assertEqual((info['model'], info['model_source']), ('gemini-4-neon-high', 'state'))
+
+    def test_config_written_model(self):
+        """配置写了：配置里有 bin 和 model，status 是 ok，模型以配置为准（config_locked）。"""
+        self.t.T['agents'] = {'agy': {'bin': str(self.dir / 'agy'), 'model': 'gemini-4-hydrogen-high'}}
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('ok', True))
+        self.assertEqual((info['model'], info['model_source']), ('gemini-4-hydrogen-high', 'config'))
+        self.assertTrue(info['config_locked'])
+
+    def test_paused_after_failed_update_selfcheck(self):
+        """更新自检暂停：state/agents-versions.json 里写了暂停原因，status 是 paused。"""
+        st = self.e.inst / 'state'; st.mkdir(exist_ok=True)
+        (st / 'agents-versions.json').write_text(json.dumps({'agents': {'agy': {'paused': '更新后自检没过：探针，boom；先不派活'}}}), encoding='utf-8')
+        self.t.agents.set_default(self.t.T['agents'], 'agy', 'gemini-4-neon-high')
+        info = self.profile('agy')
+        self.assertEqual((info['status'], info['usable']), ('paused', False))
+        self.assertIn('自检', info['why'])
+
+
+class CatalogCacheTest(DiscoverBase):
+    def test_cached_within_24h_and_refresh_requeries(self):
+        """清单 24 小时内不重查；refresh 重查。"""
+        self.profile('agy')
+        self.assertEqual(self.n_models('agy'), 1)
+        self.profile('agy'); self.profile('agy')
+        self.assertEqual(self.n_models('agy'), 1, '24 小时内读缓存')
+        self.profile('agy', refresh=True)
+        self.assertEqual(self.n_models('agy'), 2)
+
+    def test_corrupt_catalog_not_json_rechecked(self):
+        """清单文件不是 JSON：不崩，按没查过重查。"""
+        self.write_cat('{{{不是 JSON')
+        info = self.profile('agy')
+        self.assertEqual(self.n_models('agy'), 1)
+        self.assertIn('gemini-4-neon-high', [m['id'] for m in info['models']])
+        json.loads(self.catpath().read_text(encoding='utf-8'))   # 重查后写回的是好 JSON
+
+    def test_corrupt_catalog_bad_shape_rechecked(self):
+        """清单文件形状不对（agents 不是字典、checked 不是数字、条目不是字典）：不崩，按没查过重查。"""
+        for bad in ('{"agents": [1, 2], "defaults": []}', '{"agents": {"agy": "x"}}', '{"agents": {"agy": {"checked": "昨天", "models": [{"id": 3}]}}}'):
+            self.write_cat(bad)
+            before = self.n_models('agy')
+            info = self.profile('agy')
+            self.assertEqual(self.n_models('agy'), before + 1, bad)
+            self.assertTrue(all(isinstance(m.get('id'), str) for m in info['models']))
+        self.t.agents.set_default(self.t.T['agents'], 'agy', 'gemini-4-neon-high')   # 形状坏了重查后照常能定
+        self.assertEqual(self.profile('agy')['model'], 'gemini-4-neon-high')
+
+
+class ProbeRobustTest(DiscoverBase):
+    def test_timeout_counts_as_unusable(self):
+        """列模型超时：算用不了，说明里写清是超时。"""
+        (self.dir / 'slow').write_text('x')
+        old = self.t.agents.PROBE_TIMEOUT; self.t.agents.PROBE_TIMEOUT = 1
+        self.addCleanup(lambda: setattr(self.t.agents, 'PROBE_TIMEOUT', old))
+        t0 = time.time()
+        info = self.profile('agy')
+        self.assertLess(time.time() - t0, 20)
+        self.assertEqual((info['status'], info['usable']), ('unusable', False))
+        self.assertIn('没回话', info['why'], info['why'])
+
+    def test_huge_output_does_not_crash(self):
+        """输出超大（几千行）：不崩，清单有上限地解析，回话里行数有限。"""
+        (self.dir / 'huge').write_text('x')
+        info = self.profile('devin')
+        self.assertTrue(info['models'], '大输出也该解析出模型')
+        text = self.t.agents.models_text(self.t.T['agents'], 'devin')
+        self.assertLess(len(text), 20000, '回给 IM 的清单不能跟着爆')
+
+    def test_control_chars_and_long_lines_are_cleaned(self):
+        """输出里有控制字符和超长行：回给 IM 前去控制字符、截断长行。"""
+        (self.dir / 'agy.fail').write_text('\x1b[31merror\x1b[0m boom-ctl\n' + 'x' * 500 + '\n')
+        info = self.profile('agy')
+        self.assertIn('boom-ctl', info['why'])
+        self.assertNotIn('\x1b', info['why'])
+        self.assertTrue(all(len(l) < 320 for l in info['why'].splitlines()), info['why'][:400])
+        text = self.t.agents.models_text(self.t.T['agents'], 'agy')
+        self.assertNotIn('\x1b', text)
+
+    def test_concurrent_refresh_keeps_file_intact(self):
+        """两个请求同时触发重查：文件不写坏（原子写），仍是好 JSON。"""
+        errors = []
+        def hit():
+            try: self.profile('agy', refresh=True); self.profile('devin', refresh=True)
+            except Exception as e: errors.append(e)
+        ths = [threading.Thread(target=hit) for _ in range(4)]
+        for t in ths: t.start()
+        for t in ths: t.join()
+        self.assertEqual(errors, [])
+        d = json.loads(self.catpath().read_text(encoding='utf-8'))
+        self.assertIsInstance(d['agents'], dict)
+        leftovers = [x for x in (self.e.inst / 'state').iterdir() if x.name.startswith('agents-models.json') and x.name != 'agents-models.json']
+        self.assertEqual(leftovers, [], '临时文件不该留下')
+
+
+class FixturePathTest(unittest.TestCase):
+    def test_fixture_path_shields_real_agent_programs(self):
+        """夹具给的 PATH 下找不到真的 agy/devin/zcode/pi：要么没有，要么落在临时目录里（夹具自己造的假程序）。
+        用户目录里装着真程序时，这条守住测试不去碰它们。"""
+        Inst(self, lead=False)
+        tmp = os.path.realpath(tempfile.gettempdir())
+        for n in ('agy', 'devin', 'zcode', 'pi'):
+            p = shutil.which(n)
+            self.assertTrue(not p or os.path.realpath(p).startswith(tmp + os.sep),
+                            f'{n} 落在了 {p}：夹具的 PATH 混进了装真程序的目录')
 
 
 if __name__ == '__main__':

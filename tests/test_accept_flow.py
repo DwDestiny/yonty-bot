@@ -47,6 +47,12 @@ BOT = 'ou_' + '1' * 32
 MATE = 'ou_' + '2' * 32
 GB = 1024 ** 3
 
+
+def sys_path():
+    """测试夹具 PATH 的系统底座：只要系统必需目录。用户目录（~/.local/bin 之类）里可能装着真的 agy、devin、claude，
+    测试进程和子进程都不能撞见它们：要用的程序由夹具自己造假、放在临时目录里排在前面。"""
+    return os.pathsep.join(d for d in ('/usr/local/bin', '/usr/bin', '/bin') if os.path.isdir(d))
+
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 prompt = sys.stdin.read()
@@ -72,6 +78,32 @@ p({'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, '
 '''
 RECORDER = '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_")], "a").write(json.dumps({"argv": sys.argv[1:], "stdin": ""}, ensure_ascii=False) + "\\n")\nprint("active" if "is-active" in sys.argv else "MemoryCurrent=0\\nMemoryPeak=0\\nCPUUsageNSec=0" if "show" in sys.argv else "{}")\n'
 
+
+
+VENDOR_FAKE = r'''#!/usr/bin/env python3
+import sys
+n = sys.argv[0].split('/')[-1]; a = sys.argv[1:]
+if n == 'agy' and a == ['models']:
+    print('Fetching available models...')
+    print('gemini-4-neon-medium\tGemini 4 Neon (Medium)'); print('gemini-4-neon-high\tGemini 4 Neon (High)')
+    sys.exit(0)
+if n == 'devin' and a[:2] == ['auth', 'status']: print('Logged in as someone@example.com'); sys.exit(0)
+if n == 'devin' and a[:2] == ['models', 'list']:
+    print('Available models (1 families)\n\nSWE-2.1 (swe-2.1)\n  swe-2-1-max                          SWE-2.1 Max  [262K context, Free]')
+    sys.exit(0)
+print(n + ' 1.0.0')
+'''
+
+
+def vendor_fakes(inst, names=('agy', 'devin')):
+    """在实例夹具的 bin 目录装假 agy/devin：报已登录、能列模型（member add 的可用检查靠它们）；
+    并按“主人已经跑过 /agents default”种好默认模型。要测“没装/没定”的别调。"""
+    for n in names:
+        f = inst.bin / n
+        if not f.exists(): f.write_text(VENDOR_FAKE); f.chmod(0o755)
+    t = inst.t
+    for n, m in (('agy', 'gemini-4-neon-medium'), ('devin', 'swe-2-1-max')):
+        if n in names: t.agents.set_default(t.T['agents'], n, m)
 
 def git_repo(path, bare):
     run = lambda *a, cwd=None: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True)
@@ -137,10 +169,15 @@ class Inst:
         (self.bin / 'claude').write_text(FAKE_CLAUDE)
         for n in ('systemd-run', 'systemctl', 'lark-cli', 'wecom-cli', 'journalctl'):
             (self.bin / n).write_text(RECORDER)
-        for f in self.bin.iterdir(): f.chmod(0o755)
+        import shutil as _sh
+        for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
+            src = _sh.which(n)
+            if src: os.symlink(src, self.bin / n)
+        for f in self.bin.iterdir():
+            if not f.is_symlink(): f.chmod(0o755)
         self.logs = {n: base / f'{n}.log' for n in ('systemd_run', 'systemctl', 'lark_cli', 'wecom_cli', 'journalctl')}
         self.fake_state = base / 'fake-state'
-        patch = {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
+        patch = {'PATH': f'{self.bin}:{sys_path()}', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
                  'FAKE_MODE': 'plain', **{f'FAKE_LOG_{k}': str(v) for k, v in self.logs.items()}}
         self.saved = {k: os.environ.get(k) for k in list(patch) + [k for k in os.environ if k.startswith('FCB')]}
         for k in [k for k in os.environ if k.startswith('FCB')]: del os.environ[k]

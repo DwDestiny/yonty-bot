@@ -27,9 +27,9 @@
 | `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
-| `tasks.agents.agy` | 不写也能自动发现；写 `false` 是主人关掉；样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
+| `tasks.agents.agy` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
 | `tasks.agents.pi` | 样例里 `repos` 为空（等于关着） | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`repos`、`roles`、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
-| `tasks.agents.devin` | 不写也能自动发现；写 `false` 是主人关掉；样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`；样例是 `swe-2-1-max`，免费范围内思考档开最大）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
+| `tasks.agents.devin` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -283,6 +283,14 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 仓库（或主控的工作区往上到仓库根）里有 `.devin` 目录就不起 Devin，任务交回 Claude（3.33.1）：Devin 会加载里面的钩子，那些钩子在本机直接跑、不过护栏。
 - 云端会话（`devin acp --cloud`，5.0）默认关，见下一节“Devin 云端会话”。
 - 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。
+
+## 智能体自动发现和模型清单
+
+本机装好并登录过的 agy、Devin 不用在 `tasks.agents` 里写配置就能用：`tasks.agents` 里没写这家、PATH 里找得到它的程序，就算装了。配置里写 `false` 是主人关掉这家；已经写了一段配置的，以配置为准。Pi、ZCode 没有官方的列模型命令，不支持自动发现，要写配置才可用。
+
+- 模型清单：agy 跑 `agy models`（退出码非 0 算装了但用不了，输出末尾带给主人）；Devin 跑 `devin models list`，并先查 `devin auth status`（以 `Logged in` 开头才算已登录）。清单存在实例 `state/agents-models.json`，24 小时内不重查；清单里带 `Free` 的排前面，带价格的标“付费”。
+- 选模型是主人的事，服务不替主人挑：`/agents models` 看各家的模型和思考档（没定的明说还没选模型），`/agents models 名字` 看这一家的完整清单，`/agents default 名字 模型 [思考档]` 定下来（存在实例 state 里，不改 config.json；模型不在清单里会拒绝并列几个可选的），`/agents refresh` 重查清单。三条命令都只有主人能用，由服务直接答，不调用模型。配置文件里写了 `model` 的以配置为准，`/agents default` 会说明没改。
+- 一家“可用”= 没被关掉 + 程序在 + 能列出模型（Devin 还要已登录）+ 已经有模型（配置里写了，或 `/agents default` 定了）。没选模型、被关掉、没装、没登录时，`/model`、成员（`member --do add/set --agent`）和派活（`dispatch --agent`）都拒绝，回话说明是哪种情况、怎么定。
 
 ## Agent 程序的版本和更新（5.0）
 

@@ -33,6 +33,7 @@ class Base(unittest.TestCase):
             c['tasks'].setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium'}
             c['webhook'] = {'sources': {'gh': {'kind': 'hmac', 'secret': 's' * 32}}}
         self.e = A.Inst(self, patch)
+        A.vendor_fakes(self.e)   # member add 要 agy/devin 真的可用：夹具装假程序、种好默认模型
         self.b, self.t = self.e.b, self.e.t
         self.M = self.t.members
         self.me = self.t._me()

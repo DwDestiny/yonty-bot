@@ -120,7 +120,8 @@ class AgyChat(TT.Base):
 
     def test_switch_refused_when_not_configured(self):
         self.t.T['agents'].pop('agy')
-        self.assertIn('没配 agy', self.cmd('/model 主控 agy'))
+        out = self.cmd('/model 主控 agy')
+        self.assertIn('没装', out); self.assertIn('先不换', out)   # 自动发现后：没配等于 PATH 里找，找不到就是没装
         self.assertEqual(self.t.runtime('ctrl')['agent'], '')
 
 

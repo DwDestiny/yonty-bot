@@ -94,12 +94,13 @@ TEXT = {
     "agents.models_usage": {"zh": "写法：/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh", "en": "Usage: /agents models [name] | /agents default name model [thinking-level] | /agents refresh"},
     "agents.unknown": {"zh": "没有这个 Agent：{name}", "en": "unknown agent: {name}"},
     "agents.models_total": {"zh": "模型（共 {total} 个）：", "en": "models ({total} in total):"},
-    "agents.more": {"zh": "只列前 {shown} 个；/agents models {name} 看全部", "en": "showing the first {shown}; use /agents models {name} for all"},
+    "agents.more": {"zh": "只列前 {shown} 个", "en": "showing the first {shown}"},
     "agents.efforts": {"zh": "思考档：{efforts}", "en": "thinking levels: {efforts}"},
     "agents.set_command": {"zh": "定模型：/agents default {name} <模型>", "en": "choose a model: /agents default {name} <model>"},
     "agents.paid": {"zh": "付费", "en": "paid"},
     "agents.available": {"zh": "可用", "en": "available"},
     "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
+    "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
 }
 
 
@@ -108,17 +109,36 @@ def tr(key, lang="zh", **kw):
     return s.format(**kw) if kw else s
 
 
+def _clean(s, line_cap=200):
+    """回给 IM 之前的清洗：去掉控制字符（留换行和制表），过长的行截断。模型清单和错误输出都是外部程序的原文，不能不洗。"""
+    out = []
+    for line in (s or "").splitlines():
+        line = "".join(c for c in line if c == "\t" or (ord(c) >= 32 and not 127 <= ord(c) < 160))
+        out.append(line if len(line) <= line_cap else line[:line_cap] + "…")
+    return "\n".join(out)
+
+
 def _tail(s, n=300):
-    s = (s or "").strip()
+    s = _clean((s or "").strip())
     return s[-n:]
 
 
-def _cli(argv, timeout=30):
-    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾)。"""
+def _cli(argv, timeout=None, cap=200000):
+    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾)。
+    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；超过 timeout 秒算用不了，说明里写清是超时。"""
+    import tempfile
+    timeout = timeout if timeout is not None else (globals().get("PROBE_TIMEOUT") or 30)   # 读的时候现取，测试能换小
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout or "", _tail((r.stdout or "") + (r.stderr or ""))
-    except (OSError, subprocess.TimeoutExpired) as e:
+        with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
+            try:
+                rc = subprocess.run(argv, stdout=outf, stderr=errf, timeout=timeout, stdin=subprocess.DEVNULL).returncode
+            except subprocess.TimeoutExpired:
+                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else "")))
+            outf.seek(0); errf.seek(0)
+            out = outf.read(cap + 1).decode("utf-8", errors="replace")[:cap]
+            err = errf.read(64000).decode("utf-8", errors="replace")
+        return rc, out, _tail((out or "") + (err or ""))
+    except OSError as e:
         return 1, "", f"{type(e).__name__}: {e}"
 
 
@@ -126,8 +146,9 @@ def _parse_tab_models(out):
     rows = []
     for line in (out or "").splitlines():
         mid, sep, label = line.strip().partition("\t")
+        mid, label = _clean(mid, 120).strip(), _clean(label, 120).strip()
         if sep and mid and not mid.lower().startswith("fetching"):
-            rows.append({"id": mid, "name": label.strip() or mid, "free": False, "paid": False, "detail": ""})
+            rows.append({"id": mid, "name": label or mid, "free": False, "paid": False, "detail": ""})
     return rows
 
 
@@ -137,8 +158,10 @@ def _parse_devin_models(out):
         m = re.match(r"^\s{2}(\S+)\s{2,}(.+?)\s*(?:\[([^\]]+)\])?\s*$", line)
         if not m or m.group(1).endswith(":"):
             continue
-        detail = (m.group(3) or "").strip()
-        rows.append({"id": m.group(1), "name": m.group(2).strip(), "free": "Free" in detail, "paid": "$" in detail, "detail": detail})
+        detail = _clean((m.group(3) or "").strip(), 120)
+        mid, label = _clean(m.group(1), 120).strip(), _clean(m.group(2).strip(), 120)
+        if not mid: continue
+        rows.append({"id": mid, "name": label, "free": "Free" in detail, "paid": "$" in detail, "detail": detail})
     return rows
 
 
@@ -1514,6 +1537,7 @@ ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "
 
 # ---------- 自动发现、模型清单和主人选定的模型 ----------
 CACHE_S = 24 * 3600
+PROBE_TIMEOUT = 30   # 列模型、查登录最多等多少秒，超时就当用不了
 _CAT_LOCK = threading.RLock()
 
 
@@ -1521,21 +1545,33 @@ def _cat_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "agents-models.json")
 
 
+def _load_fsio():
+    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）。本模块按文件路径被加载，同目录的它也按路径取。"""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    return m
+
+
+fsio = _load_fsio()
+
+
 def _cat_load():
+    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。"""
     try:
         with open(_cat_path(), encoding="utf-8") as f: d = json.load(f)
     except (OSError, ValueError): d = {}
     if not isinstance(d, dict): d = {}
-    d.setdefault("agents", {}); d.setdefault("defaults", {})
+    for k in ("agents", "defaults"):
+        if not isinstance(d.get(k), dict): d[k] = {}
     return d
 
 
 def _cat_save(d):
+    """原子写（随机临时名再换上去）：两个请求同时触发重查，最多互相覆盖，文件不会写坏。"""
     with _CAT_LOCK:
         os.makedirs(os.path.dirname(_cat_path()), exist_ok=True)
-        tmp = _cat_path() + f".{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, _cat_path())
+        fsio.write_json(_cat_path(), d, indent=1)
 
 
 def _deps_bin(name):
@@ -1555,43 +1591,40 @@ def _exe(p, script_ok=False):
     return p if (os.path.isfile(p) if script_ok else os.access(p, os.X_OK)) else ""
 
 
-def _test_shadowed(path):
-    """测试实例明确不跑真 agy/devin：FAKE_INST 夹具里，自动发现只信临时目录里的假程序。生产没有 FAKE_INST，不受影响。"""
-    if not path or not os.environ.get("FAKE_INST"): return False
-    import tempfile
-    real = os.path.realpath(path)
-    return not (real.startswith(os.path.realpath(tempfile.gettempdir()) + os.sep) or os.sep + "_tmp" + os.sep in real)
-
-
 def _program(ag):
     """这一家的程序路径；程序名以 deps.json 的 bin 为准，配置里的 bin/cmd 优先。"""
     try:
         if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]:
             return _exe(ag.conf["cmd"][0])
-        if callable(getattr(ag, "bin", None)):
-            explicit = bool(ag.conf.get("bin"))
-            found = shutil.which(_deps_bin(ag.name)) or ""
-            p = _exe(ag.bin())
-            return "" if not explicit and not ag.conf.get("_configured") and _test_shadowed(found or p) else p
+        if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
         if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
         return _exe(shutil.which(_deps_bin(ag.name)) or "")
     except Exception:
         return ""
 
 
+def _entry_rows(entry):
+    """清单条目里的模型行：逐行核形状（是字典、id 是字符串），坏的行丢掉。"""
+    return [m for m in (entry or {}).get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str) and m.get("id")]
+
+
 def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True):
-    """读模型清单缓存；过期且允许探测时才跑 CLI。没装不写负缓存，免得 24 小时挡住后来装上的程序。"""
+    """读模型清单缓存；过期且允许探测时才跑 CLI。没装不写负缓存，免得 24 小时挡住后来装上的程序。
+    缓存里这一家的条目形状不对（不是字典、checked 不是数字）按没查过算，重查。"""
     if not getattr(cls, "discover", False):
         return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
     with _CAT_LOCK:
-        d = _cat_load(); old = dict((d.get("agents") or {}).get(name) or {})
-    fresh = old.get("checked") and time.time() - old["checked"] < CACHE_S
-    if not probe or not installed or (fresh and not refresh) or (not (conf or {}).get("bin") and _test_shadowed(shutil.which(_deps_bin(name)) or "")):
-        return dict(old, supported=True)
+        d = _cat_load(); old = (d.get("agents") or {}).get(name)
+        old = dict(old) if isinstance(old, dict) else {}
+    fresh = isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] < CACHE_S
+    if not probe or not installed or (fresh and not refresh):
+        out = dict(old, supported=True); out["models"] = _entry_rows(old)
+        return out
     try:
         got = cls(conf).probe_models()
     except Exception as e:
         got = {"ok": False, "login": None, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ()), "error": f"{type(e).__name__}: {e}"}
+    got["models"] = _entry_rows(got)
     ent = dict({"checked": time.time(), "supported": True}, **got)
     with _CAT_LOCK:
         d = _cat_load(); d["agents"][name] = ent; _cat_save(d)
@@ -1613,12 +1646,12 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False):
     configured, disabled = isinstance(raw, dict), raw is False
     base = dict(raw) if configured else {}
     cat = _cat_load()
-    chosen = (cat.get("defaults") or {}).get(name) or {}
+    chosen = (cat.get("defaults") or {}).get(name)
+    chosen = chosen if isinstance(chosen, dict) else {}
     conf = dict(base)
     if getattr(cls, "discover", False):
-        if not conf.get("model") and chosen.get("model"): conf["model"] = chosen["model"]
-        if not conf.get("effort") and chosen.get("effort"): conf["effort"] = chosen["effort"]
-    if configured: conf["_configured"] = True   # 内部标记：测试夹具里完整配置不因此去碰 PATH 里的真程序
+        if not conf.get("model") and isinstance(chosen.get("model"), str): conf["model"] = chosen["model"]
+        if not conf.get("effort") and isinstance(chosen.get("effort"), str): conf["effort"] = chosen["effort"]
     ag = cls(conf)
     program, installed = _program(ag), False
     try: installed = bool(program)
@@ -1644,12 +1677,12 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False):
         pass
     elif disabled:
         status, why = "disabled", tr("agents.disabled", name=name)
+    elif not getattr(cls, "discover", False) and not configured:
+        status, why = "not_configured", tr("agents.not_configured", name=name)   # 不支持自动发现的：写没写配置在前，装没装在后面
     elif not installed:
         status, why = "not_installed", tr("agents.not_installed", bin=binname)
     elif missing:
         status, why = "missing_config", tr("agents.missing_config", missing="、".join(missing))
-    elif not getattr(cls, "discover", False) and not configured:
-        status, why = "not_configured", tr("agents.not_configured", name=name)
     elif getattr(cls, "discover", False) and not full_config:
         if entry.get("login") is False:
             status, why = "not_logged_in", tr("agents.not_logged_in")
@@ -1684,8 +1717,10 @@ def refusal(info):
 
 
 def model_rows_text(rows, limit=0):
+    """limit=0 也不是无限：清单来自外部程序，行数没上限，回给 IM 前必须有硬顶。"""
     out, total = [], len(rows or [])
-    show = rows if not limit or total <= limit else rows[:limit]
+    cap = limit if limit else 150
+    show = rows if total <= cap else rows[:cap]
     for m in show:
         line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
         if m.get("paid"): line += f"（{tr('agents.paid')}）"
@@ -1719,7 +1754,7 @@ def models_text(src, name="", refresh=False):
             lines, total, shown = model_rows_text(rows, limit)
             out.append("  " + tr("agents.models_total", total=total))
             out += ["  " + x for x in lines]
-            if limit and total > shown: out.append("  " + tr("agents.more", shown=shown, name=n))
+            if total > shown: out.append("  " + tr("agents.more", shown=shown, name=n))
         if info.get("efforts"): out.append("  " + tr("agents.efforts", efforts="、".join(info["efforts"])))
         if not info.get("model") and getattr(cls, "discover", False): out.append("  " + tr("agents.set_command", name=n))
     return "\n".join(out)

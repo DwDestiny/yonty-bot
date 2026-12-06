@@ -541,6 +541,7 @@ def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
     if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
+    if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
     tpl = (req.get("template") or "执行").strip()
     if tpl == "协调": return False, "协调模板 5.0 取消了（没有单独的项目协调会话）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
     if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(k for k in TEMPLATES if k != '协调')}"
@@ -553,11 +554,6 @@ def add(tk, req, ctx):
     if ag != "claude":
         ai = tk.agents.profile(tk._me(), ag, probe=True)
         if not ai["usable"]: return False, tk.agents.refusal(ai)
-    old = load(tk)["members"].get(name)
-    if old:
-        same = ag == (old.get("agent") or "claude") and repo == old.get("repo") and (req.get("intro") or req.get("about") or "").strip() == (old.get("intro") or "") and (req.get("objective") or "").strip() == (old.get("goal") or "")
-        if not (req.get("agent") and same): return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
-        return True, f"成员 {name} 已经建好，同一条 add 不重复建。"
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     try: token = _check_token(req.get("token"))
