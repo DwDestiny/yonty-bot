@@ -143,6 +143,15 @@ WORKDIR = X(CFG.get("workdir", "~"))
 if os.path.realpath(WORKDIR) == os.path.realpath(INST): bad("workdir", "不能是实例目录本身，否则会加载实例目录的 CLAUDE.md")
 elif not os.path.isdir(WORKDIR): soft(f"{CFG_FILE} 的 workdir 指向的目录 {WORKDIR} 不存在：先建好，或改成存在的目录")
 _again = "装好后重跑 scaffold，服务的 PATH 才会带上它"
+
+
+def which_abs(name):
+    """生成服务单元时的 CLI 查找：跟自动发现一样只认绝对路径的 PATH 项，忽略空项、. 和相对项。"""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isabs(d): continue
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK): return os.path.realpath(p)
+    return ""
 if not shutil.which("claude"): NOTES.append("没找到 claude（Claude Code）：装好并登录，" + _again)
 if FEISHU_ON and not shutil.which("lark-cli"): NOTES.append("没找到 lark-cli：装好并登录，" + _again)
 NPM = ["npm", "install", "--omit=dev", "--no-audit", "--no-fund"]
@@ -458,8 +467,8 @@ slug = SLUG
 path_env = ":".join(dict.fromkeys([os.path.dirname(shutil.which("lark-cli") or "/usr/local/bin/lark-cli"),
                                    os.path.dirname(shutil.which("node") or "/usr/local/bin/node"),
                                    os.path.dirname(shutil.which("claude") or "/usr/local/bin/claude"),
-                                   *([os.path.dirname(shutil.which("agy"))] if shutil.which("agy") else []),
-                                   *([os.path.dirname(shutil.which("devin"))] if shutil.which("devin") else []),
+                                   *([os.path.dirname(which_abs("agy"))] if which_abs("agy") else []),
+                                   *([os.path.dirname(which_abs("devin"))] if which_abs("devin") else []),
                                    "/usr/local/bin", "/usr/bin", "/bin"]))
 svc = os.path.join(INST, f"com.{slug}.plist" if IS_MAC else f"{slug}.service")
 

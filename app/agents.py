@@ -134,10 +134,10 @@ def valid_model_id(x):
 
 def safe_display(x, cap=80):
     """外部程序给的显示名进 IM 前洗净：去掉尖括号标签、@、markdown 链接和反引号，压成一行并限长。"""
-    s = _clean(str(x or ""), cap)
+    s = _clean(str(x or ""), 2000)   # 先洗完整字符串再限长：截断不能把标签或 markdown 链接切成半截留下来
     s = re.sub(r"<[^>\n]{0,200}>", " ", s)
     s = MD_LINK_RE.sub(r"\1", s)
-    s = re.sub(r"[`*_~@#\\\[\]]", "", s)
+    s = re.sub(r"[`*_~@#\\\[\]<>]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:cap]
 
@@ -1585,11 +1585,28 @@ def _cat_path():
 
 
 def _load_fsio():
-    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）。本模块按文件路径被加载，同目录的它也按路径取。"""
+    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）。钩子测试会把 agents.py 单独复制到临时目录，
+    那里没有 fsio.py：这种副本只需要能进钩子入口，清单写文件用同一个原子写法的缩小版兜底。"""
     import importlib.util
-    sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
-    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-    return m
+    try:
+        sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        return m
+    except (OSError, ImportError, AttributeError):
+        class FallbackFSIO:
+            @staticmethod
+            def write_json(path, obj, indent=None):
+                import secrets
+                tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, indent=indent)
+                    os.replace(tmp, path)
+                except BaseException:
+                    try: os.unlink(tmp)
+                    except OSError: pass
+                    raise
+        return FallbackFSIO
 
 
 fsio = _load_fsio()
@@ -1681,8 +1698,8 @@ def probe_thread_start(name, cls, conf, program):
 
 
 def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_probe=True, program="", bootstrap=False):
-    """读模型清单缓存；成员和任务路径 probe=False，永远只读缓存（过期也照用）。允许探测时只起后台单飞线程；
-    wait_probe 为真（/agents refresh、/agents default、测试直接复核）才等它回来。"""
+    """读模型清单缓存。成员和任务路径 probe=False：已有缓存哪怕过期也照用、绝不重查；只有这家从来没有清单可查时，
+    冷启动补一次初始探测（否则成员/任务命令连可选清单都拿不出来）。允许探测时只起后台单飞线程；wait_probe 为真才等它回来。"""
     if not getattr(cls, "discover", False):
         return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
     with _CAT_LOCK:
@@ -1691,8 +1708,7 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_p
     fresh = isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] < CACHE_S
     if not probe or not installed or (fresh and not refresh):
         # 兼容老实例第一次启动前的空清单：只有“从来没有查过”才补一次；已有缓存哪怕过期，成员和任务路径也绝不触发。
-        if probe and False: pass
-        elif bootstrap and not probe and installed and not isinstance(old.get("checked"), (int, float)) and not (conf.get("model") or conf.get("bin") or conf.get("cmd")):
+        if bootstrap and not probe and installed and not isinstance(old.get("checked"), (int, float)) and not (conf.get("model") or conf.get("bin") or conf.get("cmd")):
             th, _ = probe_thread_start(name, cls, conf, program); th.join(max(2, PROBE_TIMEOUT * 2 + 5))
             with _CAT_LOCK:
                 now = (_cat_load().get("agents") or {}).get(name)
@@ -1918,7 +1934,8 @@ def models_text(src, name="", refresh=False):
             continue
         sel = info.get("model") or tr("agents.no_model")
         state = tr("agents.available") if info.get("usable") else info.get("why") or tr("agents.no_model")
-        out.append(head + f"{state}；模型 {sel}")
+        if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
+        else: out.append(head + f"{state}；模型 {sel}")
         if info.get("program"): out.append("  程序：" + info["program"])
         if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
         elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
@@ -2054,8 +2071,11 @@ def pick(tk, d, pm, owner, ex):
     base_model = info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
         return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
-    return {"agent": name, "agent_first": name, "model": base_model, "effort": z.conf.get("effort", "high"),
-            "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
+    rmodel = resolve_launch_model(tk, name, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
+    if not rmodel["ok"]: return {}, rmodel["why"]
+    return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
+            "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+            **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 
 def summary(tk, t, box, env):

@@ -522,6 +522,11 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
         return None if quiet else f"{who}设成了 {name}，可这台机器上它没配好、没装好，或更新后自检没过、暂停派活了（/agents 看）。{back}"
+    rmodel = tasks.agents.resolve_launch_model(tasks._me(), name, rt.get("model") or "", rt.get("effort") or "", True)
+    if not rmodel["ok"]:
+        br.log.error("chat agent %s model refused for %s: %s", name, key, rmodel["why"])
+        return None if quiet else f"{who}设成了 {name}，但{rmodel['why']}。{back}"
+    rt = dict(rt, model=rmodel["model"], effort=rmodel["effort"])   # 运行时会话也只用复核后的模型；空值、非法旧值都不交给 CLI
     ag = cls(conf)
     with br.lock:
         if s.get("agent") != name: s.update(agent=name, id="", started=False)   # 换了智能体：开新会话

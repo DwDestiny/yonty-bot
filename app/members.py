@@ -1088,6 +1088,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if schedule: kw["schedule"] = schedule
     if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
     elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
+    kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
     ag = m.get("agent") or "claude"
     if ag != "claude":
         r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
@@ -1095,7 +1096,6 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
             tk.decide("触发器没开工", member=m["name"], title=title[:60], why=r["why"][:300]); return False
         kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
-    kw.update(extra or {})
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
 
 
