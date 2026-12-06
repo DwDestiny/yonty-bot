@@ -784,11 +784,12 @@ class FoundationUnchangedTest(unittest.TestCase):
                    '--add-dir', '--strict-mcp-config'}
         self.assertTrue(set(flags(a)) <= allowed, set(flags(a)) - allowed)
         self.assertEqual(a[a.index('--append-system-prompt-file') + 1], str(self.e.inst / 'rules.md'))
-        # 4.0：聊天会话带的是守则前面加了产品说明内置一页的那份（内容一样就是同一个文件）
+        # 4.0：聊天会话带的是守则前面加了产品说明内置一页的那份（内容一样就是同一个文件）；S9：最前面再加系统准则
         r = self.e.t.rules_for()
         self.assertEqual(self.e.b.base_cmd()[:len(a)], self.e.t.claude_args(r))
         text = Path(r).read_text(encoding='utf-8')
-        self.assertTrue(text.startswith('# Yonty Bot 产品说明'), text[:80])
+        self.assertTrue(text.startswith('# 系统准则'), text[:80])
+        self.assertIn('# Yonty Bot 产品说明', text)
         self.assertIn((self.e.inst / 'rules.md').read_text(encoding='utf-8').strip()[:200], text)
 
     def test_roles_defaults_unchanged_and_override_wins(self):

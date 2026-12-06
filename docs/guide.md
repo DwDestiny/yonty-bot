@@ -120,7 +120,7 @@
 - 看日志：`tail -f <实例>/logs/bridge.log`。`recv` 收到、`context` 带了几条前文、`cost` 每次花费和缓存读写。
 - 改守则后不用重启，下一个会话生效；第一次会整段重写缓存一次（约 $0.2）。
 - 改 `bridge.py` 或 `config.json` 后重启服务。停服务用 SIGTERM（`systemctl --user restart`），不要 `kill -9`。
-- 升级：在仓库里 `git pull` 后重跑 `scaffold.py`，会覆盖 `bridge.py` 和钩子，保留 `rules.md` 和 `roles/` 里已有的模板（新角色会补上）。服务沿用原来用的那个 Python（它没了或低于 3.9 才换成现在这个）。守则是软链或只读的，脚本不写，会列出来请你手工合。
+- 升级：在仓库里 `git pull` 后重跑 `scaffold.py`，会覆盖 `bridge.py` 和钩子，保留 `rules.md` 和 `roles/` 里已有的模板（新角色会补上）。服务沿用原来用的那个 Python（它没了或低于 3.9 才换成现在这个）。守则是软链或只读的，脚本不写，会列出来请你手工合。主控设成了 agy、合并后的主控系统提示超过 24KB 时，脚本会列出守则各节的字节数，请你精简最大的几节（服务不静默截断，agy 会拒绝开工）。
 
 ## 踩过的坑
 
