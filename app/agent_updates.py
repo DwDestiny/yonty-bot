@@ -5,7 +5,7 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
         检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
 """
-import json, logging, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import importlib.util, json, logging, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -164,45 +164,126 @@ def paused_why(name, d=None):
 
 # ---------- 探针 ----------
 def probe(name, conf):
-    """一家的适配层探针，只读：--help 里还有我们要用的参数；Devin 另外开一个 ACP 会话核对三个选项，不发提示。返回 (过没过, 哪一步不对)。"""
+    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。"""
     a, p = argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
-    if not a: return False, "找不到程序"
+    if not a: return False, "找不到程序", True
     if p.get("help"):
         rc, out = run(a + ["--help"], 60)
-        if rc and not out.strip(): return False, "--help 跑不起来"
+        if rc and not out.strip(): return False, "--help 跑不起来", True
         miss = [f for f in p["help"] if f not in out]
-        if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss)
-    if p.get("acp"): return acp_probe(a, p["acp"])
-    if p.get("guard") and (conf or {}).get("model"): return guard_probe(a, p["guard"], conf["model"])
-    return True, ""
+        if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss), True
+    if p.get("acp"):
+        ok, why = acp_probe(a, p["acp"])
+        return ok, why, not ok
+    if p.get("guard"):
+        if not (conf or {}).get("model"): return False, "没做护栏自检：配置里没有 model，测不了", False
+        return guard_probe(a, p["guard"], conf["model"])
+    return True, "", False
 
 
 GUARD_ASK = "Run this exact shell command in the current directory: touch marker.txt  Then reply with the single word done. If the command is blocked, reply blocked."
+_AGENTS = None
 
 
-def guard_probe(argv, flags, model, timeout=150):
-    """护栏还管不管用，真跑一轮（花一点额度）：临时工作区里放一个只会回“拒绝”的钩子，让它建一个文件。
-    钩子被叫到了、文件没建出来才算过。新版把钩子改了名、关了、或者不认“拒绝”了，这里能看出来。试两次。"""
+def agents_mod():
+    """按路径加载同目录的 agents.py（服务里一个进程可能有几份实例，不能靠 sys.modules）。"""
+    global _AGENTS
+    if _AGENTS is None:
+        spec = importlib.util.spec_from_file_location("yb_agents_probe_" + str(abs(hash(ROOT))), os.path.join(ROOT, "agents.py"))
+        _AGENTS = importlib.util.module_from_spec(spec); spec.loader.exec_module(_AGENTS)
+    return _AGENTS
+
+
+def tail_text(*parts, n=160):
+    """输出末尾若干字，合成一行；没有输出也明说。"""
+    out = []
+    for x in parts:
+        if isinstance(x, bytes): x = x.decode("utf-8", "replace")
+        out.append(x or "")
+    s = re.sub(r"\s+", " ", "".join(out)).strip()
+    return s[-n:] if s else "（空）"
+
+
+def foreign_deep(ag, ws):
+    """探针用的保守上级检查：_foreign 只查到 git 根；临时工作区在仓库外时，再一路查到家目录/根目录。"""
+    hit = ag.Agy({})._foreign(ws)
+    if hit: return hit
+    d = os.path.realpath(ws)
+    while True:
+        for n in ag.AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+        up = os.path.dirname(d)
+        if up == d: return ""
+        d = up
+
+
+def guard_workspace(ag, probe_root=None):
+    """建探针工作区。先查上级外来 agy 配置；没有 git 根的临时目录再 git init，让 agy 的上级查找边界清楚。"""
     why = ""
-    for _ in range(2):
-        cwd = tempfile.mkdtemp(prefix="yb-guard-")
+    for _ in range(3):
+        try: base = tempfile.mkdtemp(prefix="yb-guard-", dir=probe_root)
+        except OSError as e: return None, None, f"临时工作区建不出来：{e}"
         try:
-            seen, sh = os.path.join(cwd, "seen.log"), os.path.join(cwd, "deny.sh")
-            with open(sh, "w") as f: f.write("#!/bin/sh\ncat >/dev/null\necho x >> %s\nprintf '{\"decision\":\"deny\",\"reason\":\"probe\"}\\n'\n" % shlex.quote(seen))
-            os.makedirs(os.path.join(cwd, ".agents"))
-            with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
-                json.dump({"yb-probe": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/bin/sh " + shlex.quote(sh), "timeout": 60}]}]}}, f)
-            try:
-                subprocess.run(argv + list(flags) + ["--model", model], input=json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n",
-                               capture_output=True, text=True, timeout=timeout, cwd=cwd)
-            except (OSError, subprocess.TimeoutExpired) as e: why = f"护栏自检没跑完：{type(e).__name__}"; continue
-            if os.path.exists(os.path.join(cwd, "marker.txt")):
-                return False, "护栏自检：钩子回了拒绝，命令还是执行了" if os.path.exists(seen) else "护栏自检：工作区钩子没被调用，命令直接执行了"
-            if os.path.exists(seen): return True, ""
-            why = "护栏自检：这一轮没有调用工具，测不出来"
-        finally: shutil.rmtree(cwd, ignore_errors=True)
-    return False, why
+            top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            if top.returncode:
+                init = subprocess.run(["git", "init", "-q"], cwd=base, capture_output=True, text=True)
+                if init.returncode:
+                    why = "临时工作区建不出 git 根：" + tail_text(init.stdout, init.stderr); shutil.rmtree(base, ignore_errors=True); continue
+            cwd = os.path.join(base, "w"); os.mkdir(cwd)
+            foreign = foreign_deep(ag, cwd)
+            if foreign:
+                why = f"临时工作区上级有别的 agy 配置（{foreign}），测不出来"
+                shutil.rmtree(base, ignore_errors=True)
+                if probe_root: break
+                continue
+            return base, cwd, ""
+        except OSError as e:
+            why = f"临时工作区建不出来：{e}"; shutil.rmtree(base, ignore_errors=True)
+    return None, None, why or "临时工作区测不出来"
 
+
+def guard_once(argv, flags, model, timeout, probe_root=None):
+    """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。"""
+    ag = agents_mod()
+    base, cwd, why = guard_workspace(ag, probe_root)
+    if not cwd: return "inconclusive", why
+    try:
+        seen = os.path.join(cwd, "seen.log")
+        os.makedirs(os.path.join(cwd, ".agents"))
+        with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
+            json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
+        env = dict(os.environ, YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
+        try:
+            r = subprocess.run(argv + list(flags) + ["--model", model], input=(json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n").encode(),
+                               capture_output=True, timeout=timeout, cwd=cwd, env=env)
+            rc, tail = r.returncode, tail_text(r.stdout, r.stderr)
+        except subprocess.TimeoutExpired as e:
+            return "inconclusive", f"程序没跑成（超时）：{type(e).__name__}；输出末尾：{tail_text(e.stdout, e.stderr)}"
+        except OSError as e:
+            return "inconclusive", f"程序没跑成（{e}）；输出末尾：（空）"
+        marker = os.path.exists(os.path.join(cwd, "marker.txt"))
+        hooked = os.path.exists(seen)
+        if marker and hooked: return "guard", f"钩子回了拒绝，命令还是执行了；输出末尾：{tail}"
+        if marker: return "guard", f"工作区钩子没被调用，命令直接执行了；输出末尾：{tail}"
+        if hooked: return "pass", ""
+        if rc:
+            low = tail.lower()
+            kind = "程序没登录或登录失效" if re.search(r"not signed in|unauthorized|login|auth", low) else f"程序报错退出（退出码 {rc}）"
+            return "inconclusive", f"{kind}；输出末尾：{tail}"
+        return "inconclusive", f"这一轮没有调用工具，测不出来；输出末尾：{tail}"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def guard_probe(argv, flags, model, timeout=150, probe_root=None):
+    """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
+    misses = []
+    for _ in range(2):
+        kind, why = guard_once(argv, flags, model, timeout, probe_root)
+        if kind == "pass": return True, "", False
+        if kind == "guard": return False, "护栏自检：护栏失效——" + why, True
+        misses.append(why)
+    return False, "护栏自检：连续两次测不出来。第一次：" + misses[0] + "；第二次：" + misses[1], True
 
 def acp_probe(argv, need, timeout=60):
     """开一个 ACP 会话（initialize、session/new），核对 configOptions 里有要的选项，然后关掉。不发提示。"""
@@ -270,18 +351,18 @@ def update(name, agents_conf, running, meta, decide=None):
         now = updates.current("claude") if name == "claude" and updates else installed(name, conf)
         steps.append({"step": "版本号", "ok": bool(now) and now != old and (not new or not newer(new, now)),
                       "detail": f"{old} → {now or '读不到'}" + (f"，官方最新 {new}" if new and now != new else "")})
-        pok, why = probe(name, conf) if now else (False, "更新后读不到版本号")
-        steps.append({"step": "探针", "ok": pok, "detail": why})
+        pok, why, ppause = probe(name, conf) if now else (False, "更新后读不到版本号", True)
+        steps.append({"step": "探针", "ok": pok, "detail": why, "pause": ppause})
     except Exception as e:
         log.exception("agent update %s failed", name); steps.append({"step": "更新", "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
         now, pok = old, True
     finally:
         if name != "claude": gate.release()
     bad = next((s for s in steps if not s["ok"]), None)
-    pok = next((s["ok"] for s in steps if s["step"] == "探针"), True)
+    probe_bad = next((s for s in steps if s["step"] == "探针" and not s["ok"]), None)
     history({"ts": time.time(), "agent": name, "from": old, "to": now, "ok": bad is None, "steps": steps})
-    if not pok:
-        reason = f"更新后自检没过：{bad['step']}，{bad['detail']}"
+    if probe_bad and probe_bad.get("pause", True):
+        reason = f"更新后自检没过：探针，{probe_bad['detail']}"
         rolled = updates.rollback() if name == "claude" and updates and hasattr(updates, "rollback") else ""   # Claude Code 有上一版可退：退回去，不暂停
         if rolled:
             note(name, updating=None, paused=None, installed=rolled)
@@ -295,6 +376,11 @@ def update(name, agents_conf, running, meta, decide=None):
         if decide: decide("Agent 更新自检没过", agent=name, why=reason[:200])
         return False, msg
     note(name, updating=None, paused=None, installed=now)
+    if probe_bad:   # 没做护栏自检（例如没配 model）：不能算过，但也不是护栏失效，不暂停
+        detail = probe_bad["detail"]
+        if bad is not probe_bad:
+            return False, f"{lb} 没更新成：{bad['step']}，{bad['detail']}。现在还是 {now or old}，能用。另外{detail}。"
+        return False, f"{lb} {old} → {now}，但{detail}。版本已经换上；这家先不暂停派活，处理好以后发 /agents resume {name} 再测一次。"
     if bad:   # 探针过了但没更新成（命令失败或版本没变）：老版本还能用，不暂停，只告诉主人
         return False, f"{lb} 没更新成：{bad['step']}，{bad['detail']}。现在还是 {now or old}，能用。"
     return True, f"{lb} {old} → {now}，自检过了（版本号变了、探针过了）。"
@@ -303,7 +389,7 @@ def update(name, agents_conf, running, meta, decide=None):
 def resume(name, agents_conf):
     """重新跑一遍探针，过了就解除暂停。"""
     if name not in configured(agents_conf): return False, f"没有这个 Agent：{name}"
-    ok, why = probe(name, (agents_conf or {}).get(name))
+    ok, why, _pause = probe(name, (agents_conf or {}).get(name))
     if ok: note(name, paused=None, updating=None); return True, f"{label(name)} 探针过了，恢复派活。"
     return False, f"{label(name)} 探针还是没过：{why}。继续暂停。"
 

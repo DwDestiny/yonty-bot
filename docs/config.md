@@ -210,7 +210,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 - 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。主控用 agy 时（3.31），每个会话在实例目录 `chat-ws/<会话键的哈希>/` 有一个服务建的工作区，写法一样；钩子日志在 `state/chat-agents/`。agy 会从工作区一路往上读到 git 根目录的 `.agents`（2026-12-03 实测），上级目录里有别人的配置也不开工。
 - 守则文件头写 `trigger: always_on`：不写的话 agy 不加载它（2026-12-03 实测）；单个规则文件超过 24 KB 会被 agy 按字节截断（官方规则文档，2026-12-05 实测），所以超过 24 KB 服务拒绝开工，不让它带着被截的守则干活（5.0）。
 - 服务不动主人全局的 `~/.gemini` 配置，主人自己交互使用不受影响。
-- agy 1.5.25 起，钩子自己出错时 agy 放行这一步（以前拦下）。所以 `hooks.json` 里的命令是外壳 `hooks/agy_hook.sh`：护栏没起来、中途死掉、超时、输出不对，外壳都回“拒绝”（5.0.3，用 1.5.25 实测）。`/agents update agy` 之后的自检会真跑一轮核对“拒绝”还管用。
+- agy 1.5.25 起，钩子自己出错时 agy 放行这一步（以前拦下）。所以 `hooks.json` 里的命令是 `/bin/sh` 外壳 `hooks/agy_hook.sh` 加监管进程 `hooks/hook_supervisor.py`：不用 PATH 里的程序；护栏没起来、中途死掉、超时、输出不是规范 JSON，都重序列化成一行“拒绝”。`/agents update agy` 之后的自检用生产这条命令真跑一轮核对“拒绝”还管用；没配 model 会明说没做自检。
 - 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
 - 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下：任务交回 Claude，对话轮这一轮不算，告诉主人怎么换回 Claude。
 - 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
@@ -271,7 +271,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 
 - 服务和 `devin acp` 之间是一个小客户端（`agents.py devin-acp`）：开会话或接着原来的会话、发提示、把 Devin 的通知翻成服务读的流。权限请求只答“允许这一次”，认不出的选项一律拒；真正的放行在钩子里。
 - 每轮服务写一份 Devin 配置（`XDG_CONFIG_HOME` 和 `--config` 指过去）：不导入 Claude、Cursor 等别家工具的配置和 MCP（主人的 `~/.claude` 不进来），不导入 Devin Cloud 的插件，不开子智能体，不自动更新，守则写成全局规则 `AGENTS.md`。2026-12-04 本机实测：主人配的 MCP 没有加载。
-- PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以钩子入口自己兜住一切错，按拦下（退出码 2）。钩子还拦：写这一轮的 Devin 配置目录、碰 Devin 的登录目录和凭据、不在表里的工具。2026-12-04 本机实测：命令、读、写、改文件都先过钩子，钩子拦下的不执行。
+- PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以命令和 agy 一样先过 `/bin/sh` 外壳 `hooks/devin_hook.sh` 和 `hooks/hook_supervisor.py`：入口起不来、跑错、超时，监管进程按拦下（退出码 2），路径各段按 shell 加引号。钩子还拦：写这一轮的 Devin 配置目录、碰 Devin 的登录目录和凭据、不在表里的工具。2026-12-04 本机实测：命令、读、写、改文件都先过钩子，钩子拦下的不执行。
 - 服务按调用号核对每个跑完的工具调用都过了钩子；有一项不对，这一轮停下，任务交回 Claude。Devin 自己的计划工具 `todo_write` 只改它自己的待办，默认放行：不过文件护栏，照样按调用号记账；别的没见过的工具照旧拦。
 - **模型核对按三个选项核（5.0）**：ACP 把模型拆成会话选项 `model`（每个系列一个值，如 SWE-2.1 是 `swe-2-1-medium`）、`thought_level`（low、medium、high、xhigh、max）、`speed`（standard、ultrafast）。配置里写 `devin models list` 的名字，服务这样对：名字带 `-lightning` 是 ultrafast，不带是 standard；去掉 `-lightning` 和结尾的思考档后缀得到系列，和 `model` 选项各个值去掉思考档后缀的结果整串比；系列、思考档、速度三项都对得上才发提示。名字对不上任何系列就不开工并说明（对照 `devin models list` 改配置）。名字没写思考档的（`glm-5-2`）不核思考档。**速度核对是防花钱的**：ultrafast 不在免费范围里，要 standard 实际是 ultrafast 就停，提示一个字都不发。
 - 接着原来的会话（`session/load`）时，小客户端把 `model`（系列值）、`thought_level`、`speed` 分开设成要的：先设 `model`（它会把思考档重置成该系列的默认），再设另两个，只设不一样的；直接把 `swe-2-1-high` 设给 `model` 会被 Devin 拒（Invalid value）。设完以返回的全部选项为准再核对。

@@ -4,6 +4,7 @@ Input:  仓库里的文档
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
+import json
 import os
 import re
 import sys
@@ -19,6 +20,17 @@ class RepoDocsTest(unittest.TestCase):
             text = doc.read_text(encoding='utf-8')
             for rel in re.findall(r'\]\(([^)#:]+)\)', text):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')
+
+    def test_upgrade_wait_metadata_matches_the_hook_change(self):
+        """5.0.3 换钩子命令：UPGRADE.json、CHANGELOG 标注、guide 的实现记录三处一致。"""
+        self.assertEqual(json.loads((ROOT / 'UPGRADE.json').read_text())['wait_below'], '5.0.3')
+        ch = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+        sec = ch.split('## [5.0.3]', 1)[1].split('\n## [', 1)[0]
+        self.assertIn('**升级会等任务跑完**', sec)
+        guide = (ROOT / 'docs' / 'guide.md').read_text(encoding='utf-8')
+        line = next(x for x in guide.splitlines() if x.startswith('- 5.0.3'))
+        for x in ('wait_below` 是 `5.0.3', 'hook_supervisor.py', '没做护栏自检', '`/bin/sh`、外壳或监管文件本身没了'):
+            self.assertIn(x, line)
 
     def test_every_style_has_label(self):
         styles = sorted(TEMPLATES.glob('rules/style-*.md'))

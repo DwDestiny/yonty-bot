@@ -177,7 +177,7 @@ def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
     结果翻回 agy 的 decision。出任何错都明确回“拒绝”。
     agy 1.5.25 起钩子自己出错（程序起不来、超时、输出不是 JSON、认不出 decision）按放行处理（2026-12-06 实测），所以 hooks.json 里的命令外面再包一层
-    hooks/agy_hook.sh：这个入口没起来、死了、超时、没输出，外壳替它回“拒绝”。"""
+    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、输出不是规范 JSON，兜底都替它回“拒绝”。"""
     env = os.environ if env is None else env
     no = lambda why: {"decision": "deny", "reason": why}
     try:
@@ -214,10 +214,19 @@ def agy_hook(stdin, env=None):
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
 
+HOOK_LIMIT_S = 45   # hooks.json 给外层 60 秒；兜底内部 45 秒回话，留下杀进程组的时间
+
+
 def agy_hook_cmd():
-    """写进 hooks.json 的命令：外壳（/bin/sh）起钩子入口，入口出什么岔子都由外壳回“拒绝”。"""
+    """写进 hooks.json 的命令：外壳（/bin/sh）起监管进程，入口出什么岔子都回“拒绝”。
+    2026-12-06 用真 agy 1.5.25 实测：command 经 shell 解析，shlex.quote 后路径带空格、中文也能执行；45 秒写在命令参数里，不取环境变量。"""
     here = os.path.dirname(os.path.abspath(__file__))
-    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "agy_hook.sh"), sys.executable, os.path.abspath(__file__)))
+    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "agy_hook.sh"), sys.executable, os.path.abspath(__file__), str(HOOK_LIMIT_S)))
+
+
+def agy_hook_spec():
+    """hooks.json 里 PreToolUse 的一组钩子；更新自检也用它，保证探针走的是生产那条链路。"""
+    return {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
 
 
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
@@ -246,7 +255,7 @@ class Agy:
     - 工作区钩子：任务工作树里的 .agents/hooks.json（加进 .git/info/exclude 也照样加载，工作区不在受信列表里也加载）PreToolUse 返回
       {"decision": "deny"} 能硬拦。钩子继承 agy 的环境变量。
       agy 1.5.25 起（2026-12-06 实测）钩子程序起不来、超时、输出不是 JSON、认不出 decision 都按放行处理（以前按拦下）：
-      所以 hooks.json 里写的是外壳 hooks/agy_hook.sh，入口出什么岔子它都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
+      所以 hooks.json 里写的是外壳 hooks/agy_hook.sh 和监管进程 hooks/hook_supervisor.py，入口出什么岔子都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
       钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
@@ -311,7 +320,7 @@ class Agy:
         n = len(body.encode("utf-8"))
         if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
         a = os.path.join(ws, ".agents")
-        hook = {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
+        hook = agy_hook_spec()
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
@@ -863,11 +872,17 @@ def devin_check(name, got):
     return ""
 
 
+def devin_hook_cmd():
+    """写进 Devin 配置的钩子命令：和 agy 同一个监管进程。路径按 shell 加引号，空格、中文路径不会拆错。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "devin_hook.sh"), sys.executable, os.path.abspath(__file__), str(HOOK_LIMIT_S)))
+
+
 def devin_config(tk, d, model, rules_file):
     """Devin 这一轮用的配置目录（XDG_CONFIG_HOME）：不导入别家工具的配置（主人的 ~/.claude、MCP、技能都不进来，2026-12-04 实测），
     不开子智能体、不自动更新；每个工具调用先过服务的钩子；守则写成全局规则 AGENTS.md。返回 config.json 的路径。"""
     c = os.path.join(d, "devin"); os.makedirs(c, mode=0o700, exist_ok=True)
-    hook = {"matcher": "", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} devin-hook", "timeout": 60}]}
+    hook = {"matcher": "", "hooks": [{"type": "command", "command": devin_hook_cmd(), "timeout": 60}]}
     cf = os.path.join(c, "config.json")
     tk.fsio.write(cf, json.dumps({"agent": {"model": model}, "read_config_from": dict({k: False for k in DEVIN_IMPORTS}, agents_standard=True),
                                   "subagents_enabled": False, "attribution": False, "auto_update": False, "notify": "never",
