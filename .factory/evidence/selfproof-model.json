@@ -1,0 +1,13 @@
+{
+  "messages": [
+    {
+      "channel": "reply",
+      "type": "回消息",
+      "in_reply_to": "om_7a3abe6d",
+      "text": "主控：claude · 默认模型\n换：`/model 主控 opus xhigh`、`/model 短名#N agy`、`/model 主控 默认`"
+    }
+  ],
+  "model_calls_added": 0,
+  "lead_script_queued": 0,
+  "ok": true
+}

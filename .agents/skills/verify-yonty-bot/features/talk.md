@@ -1,0 +1,38 @@
+# 成员直达（/talk）
+
+> 1.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+
+## 子功能
+
+- `/talk 成员名`：进入「对话中」，之后主人在私聊里说的话原样送给这个成员，不经主控
+- `/back`：退出对话中，回到主控；30 分钟没说话自动退出
+- `/talk` 单发：看现在在不在对话中
+- 群里不开对话中；同事不能用 /talk
+
+## 怎么到这里（用户的角度）
+
+- 私聊里发 `/members` 点成员按钮，或直接敲 `/talk 负责人`
+- 说完发 `/back` 回到主控
+
+## 用 ctl 怎么操作
+
+```bash
+./ctl doctor --run "$R"
+./ctl say --run "$R" '/talk 负责人' --out .factory/evidence/talk-1-enter.json
+./ctl say --run "$R" '你手头都有什么活' --out .factory/evidence/talk-2-direct.json
+./ctl state --run "$R" --out .factory/evidence/talk-3-state.json
+./ctl say --run "$R" '/back' --out .factory/evidence/talk-4-back.json
+```
+
+看到这些才算好的：
+
+- `/talk 负责人` 回执里有「接下来你说的话原样送给 负责人，不经主控」，`model_calls_added` 是 0（斜杠命令不起主控的模型）
+- state 里 `talking` 的 `p2p:oc_p` 是 负责人
+- 对话中发的那句话进了负责人任务的收件箱（`tasks` 里 inbox 有它，kind 指令、署小王、owner true），主控模型没被调（`model_calls_added` 是 0）
+- `/back` 回执里有「回到主控」，state 里 talking 变 null；之后再发话走主控
+
+## 容易看错的地方
+
+- 「对话中」只认字面成员名：`/talk 没这个人` 回「没设成」，不进入。
+- 负向路径也是功能的一部分：`/talk 负责人` 在群里发回「群里不开」、同事发回「只有小王能用」——要验就换 `--chat-type group` 或 `--as mate` 各发一次。
+- 对话中的话是直达成员的，bot 不会立刻有成员的回话——成员回话要等它那一轮跑起来（`run-task`），别当作没送到。

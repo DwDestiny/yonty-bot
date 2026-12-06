@@ -1,0 +1,51 @@
+{
+  "ok": true,
+  "run": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c",
+  "checks": [
+    {
+      "check": "server.json",
+      "ok": true,
+      "detail": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c"
+    },
+    {
+      "check": "进程在",
+      "ok": true,
+      "detail": "pid 2640936"
+    },
+    {
+      "check": "ready.json",
+      "ok": true,
+      "detail": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c/ready.json"
+    },
+    {
+      "check": "还没收尾",
+      "ok": true,
+      "detail": "stopped.json 不在"
+    },
+    {
+      "check": "端口应答",
+      "ok": true,
+      "detail": "127.0.0.1 端口是 ready.json 里记的那个"
+    },
+    {
+      "check": "实例目录在",
+      "ok": true,
+      "detail": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c/tmp/tmpi2lv4hv_/home/bots/demo"
+    },
+    {
+      "check": "假命令在 PATH 最前",
+      "ok": true,
+      "detail": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c/tmp/tmpi2lv4hv_/bin"
+    },
+    {
+      "check": "不连真服务",
+      "ok": true,
+      "detail": "{\"wecom_off\": true, \"ambient_off\": true}"
+    },
+    {
+      "check": "版本",
+      "ok": true,
+      "detail": "5.0.2"
+    }
+  ]
+}

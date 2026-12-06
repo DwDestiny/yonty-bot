@@ -1,0 +1,18 @@
+{
+  "count": 2,
+  "messages": [
+    {
+      "channel": "reply",
+      "type": "回消息",
+      "in_reply_to": "om_ef84fc7a",
+      "text": "命令马上回，不花额度。\n看进度\n· `/todo` 要我处理的事\n· `/status` 要我处理的、在干的、额度\n· `/members` 成员名单，点按钮直接对话\n· `/projects` 项目和主负责人\n· `/tasks` 任务列表\n· `/task 短名#N` 一个任务做到哪了（info 看全）\n· `/task diff 短名#N` 任务改了哪些文件，后面加文件名看 diff\n· `/schedules` 定时任务\n管任务\n· `短名#N 内容` 给任务补一句\n· `/stop` 全部停工，加短名只停一个项目\n· `/quota` 额度；暂停时换人干或用完剩下的\n· `/usage` 各家智能体的剩余额度\n· `/model` 看或换主控、任务的智能体、模型、思考档\n· `/persona` 常驻提示词（人设）\n· `/resume` 复工\n· `/approve 短名#N` 批同事派的活，/reject 是不批\n· `/task cancel 短名#N` 取消\n· `/task brief 短名#N` 看任务书\n· `/task clean 短名#N` 删工作树\n· `/why 短名#N` 为什么排队、改投\n· `/team` 角色和各项目的事\n权限\n· `/perms` 等你定的请求和总是允许的规则\n· `/allow pN` 允许一次；/always 总是允许，/deny 拒绝\n聊天\n· `/cancel` 中止我这条正在跑的一轮（单发“算了”也行）\n· `/new` 开新会话\n· `/talk 成员名` 直接跟成员说话，/back 回主控\n机器人\n· `/upgrade` 升级（只在私聊）\n· `/updates` 新版本和自动更新\n· `/agents` 各家 Agent 程序的版本，update 名字更新\n· `/retro` 返工、花费、耗时的复盘数据，/retro 复盘 让模型分析"
+    },
+    {
+      "channel": "reply",
+      "type": "回消息",
+      "in_reply_to": "om_7a3abe6d",
+      "text": "主控：claude · 默认模型\n换：`/model 主控 opus xhigh`、`/model 短名#N agy`、`/model 主控 默认`"
+    }
+  ],
+  "ok": true
+}
