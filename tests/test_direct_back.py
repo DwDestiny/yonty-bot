@@ -202,9 +202,19 @@ class DeliverTest(Base):
         st2, t2, _ = self.M.deliver(self.me, 'Max', '第二句', self.ev(message_id='om_b'))
         self.assertEqual((st2, t2['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
         self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
-        self.t.update(t['id'], _touch=False, updated=time.time() - self.M.CHAT_REUSE_S - 60)
+        self.t.update(t['id'], _touch=False, updated=time.time() - 31 * 60)   # 30 分钟前的不再接着用
         st3, t3, _ = self.M.deliver(self.me, 'Max', '第三句', self.ev(message_id='om_c'))
         self.assertEqual(st3, 'fired'); self.assertNotEqual(t3['id'], t['id'])
+
+    def test_memo_does_not_revive_a_finished_chat_task(self):
+        """留言（主控的协调留言、下级的提醒）只放进收件箱：做完的对话任务不被它拉起来；主人的话才叫醒（规格 12.4）。"""
+        st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_m1'))
+        self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())
+        st2, t2, _ = self.M.deliver(self.me, 'Max', '背景补一句', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        self.assertEqual((st2, t2['id']), ('resumed', t['id'])); self.assertEqual(self.t.load(t['id'])['status'], 'done')
+        self.assertEqual(self.t.inbox_items(t['id'])[-1]['kind'], '留言')
+        self.M.deliver(self.me, 'Max', '主人说话了', self.ev(message_id='om_m2'))
+        self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
     def test_which_task_gets_the_words(self):
         """成员有几个任务在跑：引用的那条所属的任务；等答复的；主负责人先它自己的主任务；再取最近动过的。"""
