@@ -1,6 +1,6 @@
 # 斜杠命令
 
-> 1.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -19,21 +19,24 @@
 
 ## 用 ctl 怎么操作
 
+先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`。在仓库根目录逐字照抄：
+
 ```bash
-./ctl doctor --run "$R"                                   # 先体检
-./ctl say --run "$R" '/help'   --out .factory/evidence/help.json
-./ctl say --run "$R" '/model'  --out .factory/evidence/model.json
-./ctl say --run "$R" '/status'
-./ctl say --run "$R" '/agents'
-./ctl say --run "$R" '/members'
-./ctl say --run "$R" '/tasks'
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/slash-0-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/help'   --out _tmp/verify/evidence/help.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/model'  --out _tmp/verify/evidence/model.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/status' --out _tmp/verify/evidence/status-say.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/agents' --out _tmp/verify/evidence/agents.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/members' --out _tmp/verify/evidence/members.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/tasks' --out _tmp/verify/evidence/tasks.json
 ```
 
 看到这些才算好的：
 
 - 每条命令的回执 `messages` 里都有一条 `回消息`，`model_calls_added` 是 0（服务直接答，没调模型）
-- `/help` 的回执里有「看进度」「管任务」「权限」「聊天」这些组名，有 `/talk 成员名`、`/back`、`/schedules`；每行不超过 48 个字符（`python3 -c "import json;print(all(len(l)<=48 for m in json.load(open('.factory/evidence/help.json'))['messages'] if m.get('text') for l in m['text'].split(chr(10))))"` 是 True）
+- `/help` 的回执里有「看进度」「管任务」「权限」「聊天」这些组名，有 `/talk 成员名`、`/back`、`/schedules`；每行不超过 48 个字符（`python3 -c "import json;print(all(len(l)<=48 for m in json.load(open('_tmp/verify/evidence/help.json'))['messages'] if m.get('text') for l in m['text'].splitlines()))"` 是 True）
 - `/model` 的回执里有「主控：claude」和换法（`/model 主控 opus xhigh`）
+- `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务
 
 ## 容易看错的地方

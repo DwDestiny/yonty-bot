@@ -3,21 +3,22 @@
 以主人或同事的身份发文字或斜杠命令，看 bot 发回的全部消息，体检，收尾。
 
 Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
-Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 .factory/evidence/
+Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 _tmp/verify/evidence/
 Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例
 
-用法（完整版见 ./ctl --help）：
-  ./ctl start                          起实例，输出里有 run（运行目录）
-  ./ctl say --run R '开工'             以主人身份在私聊发话
-  ./ctl say --run R --as mate '你好'   以同事身份发话
-  ./ctl out --run R                    打印 bot 发回的全部消息
-  ./ctl doctor --run R                 体检（只读）
-  ./ctl stop --run R                   收尾（只关自己起的）
+用法（在仓库根目录跑，完整版见 ./.agents/skills/verify-yonty-bot/ctl --help）：
+  ./.agents/skills/verify-yonty-bot/ctl start                          起实例，输出里有 run（运行目录）
+  ./.agents/skills/verify-yonty-bot/ctl say --run R '开工'             以主人身份在私聊发话
+  ./.agents/skills/verify-yonty-bot/ctl say --run R --as mate '你好'   以同事身份发话
+  ./.agents/skills/verify-yonty-bot/ctl out --run R                    打印 bot 发回的全部消息
+  ./.agents/skills/verify-yonty-bot/ctl doctor --run R                 体检（只读）
+  ./.agents/skills/verify-yonty-bot/ctl stop --run R                   收尾（只关自己起的；默认删运行目录，--keep 保留）
 """
 import argparse
 import json
 import os
 import subprocess
+import shutil
 import sys
 import time
 import urllib.request
@@ -26,6 +27,7 @@ import uuid
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.realpath(os.path.join(ROOT, '..', '..', '..'))
 RUNS = os.path.join(REPO, '_tmp', 'verify')
+CTL = './.agents/skills/verify-yonty-bot/ctl'
 
 
 # ---------- 客户端部分 ----------
@@ -47,7 +49,7 @@ def fail(msg, hint=''):
 def run_meta(run):
     sp = os.path.join(run, 'server.json')
     if not os.path.exists(sp):
-        fail(f'运行目录里没有 server.json：{run}', '这个目录不是 ctl start 起的实例；先用 ./ctl start 起一个')
+        fail(f'运行目录里没有 server.json：{run}', '这个目录不是 ctl start 起的实例；先用 ./.agents/skills/verify-yonty-bot/ctl start 起一个')
     with open(sp, encoding='utf-8') as f:
         return json.load(f)
 
@@ -56,7 +58,7 @@ def call(run, cmd, args=None, timeout=120):
     meta = run_meta(run)
     rp = os.path.join(run, 'ready.json')
     if not os.path.exists(rp):
-        fail('实例还没就绪（没有 ready.json）', '先看 ./ctl doctor --run 的输出；如果实例已收尾，用 ./ctl start 另起一个')
+        fail('实例还没就绪（没有 ready.json）', f'先看 {CTL} doctor --run 的输出；如果实例已收尾，用 {CTL} start 另起一个')
     with open(rp, encoding='utf-8') as f:
         ready = json.load(f)
     body = json.dumps({'cmd': cmd, 'args': args or {}}).encode()
@@ -67,7 +69,7 @@ def call(run, cmd, args=None, timeout=120):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode())
     except Exception as e:
-        fail(f'连不上实例（{type(e).__name__}: {e}）', '跑 ./ctl doctor --run 体检；进程不在了就 ./ctl start 另起一个')
+        fail(f'连不上实例（{type(e).__name__}: {e}）', f'跑 {CTL} doctor --run 体检；进程不在了就 {CTL} start 另起一个')
 
 
 def cmd_start(a):
@@ -96,7 +98,7 @@ def cmd_start(a):
             r = call(run, 'ping')
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'],
                    'repo': r['repo'], 'port': ready['port'],
-                   'next': f"发一条话试试：./ctl say --run '{run}' --out 证据.json '/help'"}, out=a.out)
+                   'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
             fail(f'实例进程退出了（退出码 {p.returncode}）', '完整日志在 ' + os.path.join(run, 'server.log'))
@@ -125,10 +127,13 @@ def cmd_script(a):
         cmd_simple(a, 'script', {'clear': True})
     text = a.text
     if a.file:
-        with open(a.file, encoding='utf-8') as f:
-            text = f.read()
+        if a.file == '-':
+            text = sys.stdin.read()
+        else:
+            with open(a.file, encoding='utf-8') as f:
+                text = f.read()
     if text is None:
-        fail('script 要 --text 或 --file（或 --clear）', './ctl script --help 看写法')
+        fail('script 要 --text 或 --file（或 --clear）', f'{CTL} script --help 看写法')
     cmd_simple(a, 'script', {'text': text})
 
 
@@ -137,10 +142,13 @@ def cmd_lead(a):
         cmd_simple(a, 'lead', {'clear': True})
     text = a.text
     if a.file:
-        with open(a.file, encoding='utf-8') as f:
-            text = f.read()
+        if a.file == '-':
+            text = sys.stdin.read()
+        else:
+            with open(a.file, encoding='utf-8') as f:
+                text = f.read()
     if text is None:
-        fail('lead 要 --text 或 --file（或 --clear）', './ctl lead --help 看写法')
+        fail('lead 要 --text 或 --file（或 --clear）', f'{CTL} lead --help 看写法')
     cmd_simple(a, 'lead', {'text': text})
 
 
@@ -184,10 +192,73 @@ def cmd_doctor(a):
     sys.exit(0 if out['ok'] else 1)
 
 
+def pid_alive(pid):
+    """这个 pid 现在是不是还真有一个没退出的进程。Linux 上的僵尸不算活着。"""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8') as f:
+            parts = f.read().rsplit(')', 1)
+            if len(parts) == 2 and parts[1].strip().startswith('Z'):
+                return False
+    except (OSError, IndexError):
+        pass
+    return True
+
+
+def run_dir_inside_runs(run):
+    real = os.path.realpath(run)
+    root = os.path.realpath(RUNS)
+    return real.startswith(root + os.sep)
+
+
 def cmd_stop(a):
+    meta = run_meta(a.run)
+    pid = meta.get('pid')
+    instance = ''
+    try:
+        instance = (call(a.run, 'ping', timeout=10) or {}).get('instance') or ''
+    except SystemExit:
+        pass
     r = call(a.run, 'stop', timeout=60)
-    if r.get('ok'):
-        r['evidence_note'] = '收尾不删证据；--out 写出去的证据文件还在原处'
+    if not r.get('ok'):
+        jdump(r, out=a.out)
+        sys.exit(1)
+    deadline = time.time() + 30
+    while pid_alive(pid) and time.time() < deadline:
+        time.sleep(0.1)
+    exited = not pid_alive(pid)
+    instance_deleted = bool(instance) and not os.path.exists(instance)
+    run_deleted = False
+    run_kept = bool(a.keep)
+    delete_error = ''
+    if exited and instance_deleted and not a.keep:
+        if not run_dir_inside_runs(a.run):
+            delete_error = '运行目录不在 _tmp/verify/ 下，ctl 不删它'
+        else:
+            try:
+                shutil.rmtree(a.run)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                delete_error = f'{type(e).__name__}: {e}'
+        run_deleted = not os.path.exists(a.run)
+    r.update(pid=pid, pid_exited=exited, instance_dir=instance, instance_dir_deleted=instance_deleted,
+             run_dir_kept=run_kept, run_dir_deleted=run_deleted,
+             evidence_note='证据默认在 _tmp/verify/evidence/，不进仓库；合并请求正文贴关键证据，不提交证据文件')
+    if delete_error:
+        r['run_dir_delete_error'] = delete_error
+    r['ok'] = bool(exited and instance_deleted and (run_kept or run_deleted) and not delete_error)
+    if not r['ok']:
+        r['hint'] = '进程、实例目录或运行目录的收尾核对没过；保留现场排查。若是实例自己的清理问题，看运行目录 server.log（没删时）'
     jdump(r, out=a.out)
     sys.exit(0 if r.get('ok') else 1)
 
@@ -347,7 +418,7 @@ def serve(run):
             t = resolve_task(args['task'])
             if not t:
                 return {'ok': False, 'error': f"没有这个任务：{args['task']}",
-                        'hint': './ctl tasks --run … 看任务编号和短名'}
+                        'hint': f'{CTL} tasks --run … 看任务编号和短名'}
             before = len(e.sent)
             e.t.run(t['id'])
             e.drain()
@@ -375,7 +446,7 @@ def serve(run):
             return {'messages': [normalize_sent(x) for x in e.sent[before:]]}
         if cmd == 'stop':
             return {'stopped': True, 'run': run}
-        return {'ok': False, 'error': f'不认得的命令 {cmd}', 'hint': './ctl --help 看命令清单'}
+        return {'ok': False, 'error': f'不认得的命令 {cmd}', 'hint': f'{CTL} --help 看命令清单'}
 
     import http.server
 
@@ -448,8 +519,8 @@ def main():
     ap = argparse.ArgumentParser(
         prog='ctl',
         description='Yonty Bot 验证工具：起一次性临时实例（假 Claude、假 IM），以主人或同事身份发话，看 bot 回执。',
-        epilog='例子：./ctl start；./ctl say --run R "/help"；./ctl out --run R；./ctl doctor --run R；./ctl stop --run R。'
-               '每个命令都能加 --out 文件路径 把这次输出存成证据。')
+        epilog='例子（在仓库根目录跑）：./.agents/skills/verify-yonty-bot/ctl start；./.agents/skills/verify-yonty-bot/ctl say --run R "/help"；./.agents/skills/verify-yonty-bot/ctl out --run R；./.agents/skills/verify-yonty-bot/ctl doctor --run R；./.agents/skills/verify-yonty-bot/ctl stop --run R。'
+               '每个命令都能加 --out 文件路径 把这次输出存成证据；证据默认放 _tmp/verify/evidence/。')
     sub = ap.add_subparsers(dest='cmd', required=True)
 
     p = sub.add_parser('start', help='起一个一次性的临时实例（假 Claude、假 IM，不连任何真服务）')
@@ -476,7 +547,7 @@ def main():
     p = sub.add_parser('script', help='给主控的假模型排一条回复（先发话的先用掉；不排就用夹具默认回复；{repo} 会换成临时仓库路径）')
     p.add_argument('--run', required=True)
     p.add_argument('--text', help='主控这一轮要回的话，可含 [派活]、[定时] 等指令块')
-    p.add_argument('--file', help='回复内容写在文件里（长文本用这个）')
+    p.add_argument('--file', help='回复内容写在文件里；写 - 从标准输入读（长文本用 here-doc，不落临时文件）')
     p.add_argument('--clear', action='store_true', help='清空已排的回复')
     p.add_argument('--out')
     p.set_defaults(fn=cmd_script)
@@ -484,7 +555,7 @@ def main():
     p = sub.add_parser('lead', help='给项目主负责人的假模型排一条回复（主负责人被叫醒时用掉；{repo} 会换成临时仓库路径）')
     p.add_argument('--run', required=True)
     p.add_argument('--text', help='主负责人的回复，可含 [派活] 块')
-    p.add_argument('--file', help='回复内容写在文件里')
+    p.add_argument('--file', help='回复内容写在文件里；写 - 从标准输入读')
     p.add_argument('--clear', action='store_true')
     p.add_argument('--out')
     p.set_defaults(fn=cmd_lead)
@@ -515,8 +586,9 @@ def main():
     p.add_argument('--out')
     p.set_defaults(fn=cmd_doctor)
 
-    p = sub.add_parser('stop', help='收尾：只关自己起的这个实例，证据不删')
+    p = sub.add_parser('stop', help='收尾：只关自己起的这个实例，等进程退出；默认删运行目录，证据不删')
     p.add_argument('--run', required=True)
+    p.add_argument('--keep', action='store_true', help='保留运行目录和 server.log（默认删掉整个运行目录）')
     p.add_argument('--out')
     p.set_defaults(fn=cmd_stop)
 

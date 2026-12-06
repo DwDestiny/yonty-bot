@@ -1,9 +1,0 @@
-{
-  "ok": true,
-  "run": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c",
-  "pid": 2640936,
-  "instance": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c/tmp/tmpi2lv4hv_/home/bots/demo",
-  "repo": "/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c/tmp/tmpi2lv4hv_/work/proj",
-  "port": 35811,
-  "next": "发一条话试试：./ctl say --run '/home/ubuntu/work/yonty-bot/_tmp/wt-verify/_tmp/verify/selfproof-20261206-134018-2640929-94630c' --out 证据.json '/help'"
-}

@@ -3,7 +3,7 @@ name: verify-yonty-bot
 description: Yonty Bot（飞书 IM 机器人）的验证 skill：起一个一次性临时实例（假 Claude、假 IM，不连任何真服务），像用户一样在 IM 里发文字或斜杠命令，看 bot 回了什么，留下证据。改 app/ 下任何代码后用它自证主链路；功能地图在 features/ 下。
 ---
 
-> 1.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 # verify-yonty-bot
 
@@ -13,59 +13,76 @@ Yonty Bot 是住在飞书里的 IM 机器人：用户在飞书私聊或群里发
 
 ## 启动
 
-在仓库根目录跑（`--out` 按你 shell 的当前目录算，下面都按仓库根写）：
+在仓库根目录跑。下面每条命令都写完整路径，能从仓库根目录逐字照抄；`--out` 按你 shell 的当前目录算。
 
 ```bash
-./.agents/skills/verify-yonty-bot/ctl start --out .factory/evidence/start.json
+START=$(./.agents/skills/verify-yonty-bot/ctl start --out _tmp/verify/evidence/start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['pid'])")
 ```
 
-下面把所有 `./.agents/skills/verify-yonty-bot/ctl` 简写成 `./ctl`；在 skill 目录里跑时 `./ctl` 就是它自己，路径写法一样。
+输出 JSON 里有 `run`（这次运行的目录，后面每条命令都用 `"$R"` 传给 `--run`）、`pid` 和 `instance`（实例目录）。运行目录在 `_tmp/verify/` 下，实例在运行目录的 `tmp/` 里。实例从空的数据目录 scaffold 生成，带一个测试项目 `proj`（真 git 仓库，本机 bare 远端）和它的主负责人成员「负责人」。
 
-输出 JSON 里有 `run`（这次运行的目录，后面每条命令都要带）和 `instance`（实例目录）。实例在 `_tmp/verify/` 下的临时目录里，从空的数据目录 scaffold 生成，带一个测试项目 `proj`（真 git 仓库，本机 bare 远端）和它的主负责人成员「负责人」。
+**能用了的判断**（不是进程起来就算）：下面这条全部 `ok: true`。
 
-**能用了的判断**（不是进程起来就算）：`./ctl doctor --run 运行目录` 全部 `ok: true`。
+```bash
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/doctor-initial.json
+```
 
-**怎么关**：`./ctl stop --run 运行目录`。不连任何真服务，不用 systemctl、不用杀进程名。
+**怎么关**：用 `stop`，见「收尾」。不连任何真服务，不用 systemctl、不用杀进程名。
 
 ## 体检
 
 ```bash
-./ctl doctor --run 运行目录
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R"
 ```
 
 只读。回答「这一份值不值得操作」：进程在不在、端口应不应答、实例目录在不在、假命令有没有排在 PATH 最前（不在就会去调真 claude）、wecom/ambient 是否关闭（不连真服务）、版本号。任何一项 `ok: false` 就不要操作它，重新 `start` 一个。实例跑飞、回包奇怪时也先跑它。
 
 ## 操作
 
-所有命令的输出都是 JSON，都能加 `--out 文件路径` 原样存成证据。`--run` 用 start 输出的运行目录。
+所有命令的输出都是 JSON，都能加 `--out 文件路径` 原样存成证据。
 
 ```bash
 # 以主人身份在私聊发话（斜杠命令原样写）。回包的 messages 是 bot 这次发回的全部消息，
 # model_calls_added 是这一轮主控模型被调了几次（斜杠命令是 0，服务直接答）
-./ctl say --run R '/help'
-./ctl say --run R '帮我写一页文档'
-./ctl say --run R --as mate '你好'                        # 同事身份
-./ctl say --run R --chat oc_g --chat-type group '大家好'  # 群里
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/help'
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '帮我写一页文档'
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate '你好'                        # 同事身份
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --chat oc_g --chat-type group '大家好'  # 群里
 
-./ctl out --run R          # bot 从启动到现在发回的全部消息（--since N 只看第 N 条之后）
-./ctl state --run R        # 任务、定时任务、权限请求、对话中、消息总数（副作用在这核）
-./ctl tasks --run R        # 全部任务和收件箱
-./ctl tick --run R         # 推一拍后台节拍：任务收尾、投递、定时任务、权限超时，和真实服务每拍一样
-./ctl run-task --run R --task proj#2    # 真的跑一个任务（假成员会干活并交回）
+./.agents/skills/verify-yonty-bot/ctl out --run "$R"          # bot 从启动到现在发回的全部消息（--since N 只看第 N 条之后）
+./.agents/skills/verify-yonty-bot/ctl state --run "$R"        # 任务、定时任务、权限请求、对话中、消息总数（副作用在这核）
+./.agents/skills/verify-yonty-bot/ctl tasks --run "$R"        # 全部任务和收件箱
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R"         # 推一拍后台节拍：任务收尾、投递、定时任务、权限超时，和真实服务每拍一样
+./.agents/skills/verify-yonty-bot/ctl run-task --run "$R" --task proj#2    # 真的跑一个任务（假成员会干活并交回）
 ```
 
 模型是假的，要它说什么得先排好（这是操作的一部分，不是内部接口——真服务里这些话是模型想的）：
 
 ```bash
-./ctl script --run R --text '[转交] proj 做'     # 主控下一轮要回的话；{repo} 会换成临时仓库路径
-./ctl lead --run R --file 回复.txt               # 项目主负责人下一轮交的话（[派活] 块写这里）
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '[转交] proj 做'     # 主控下一轮要回的话；{repo} 会换成临时仓库路径
+./.agents/skills/verify-yonty-bot/ctl lead --run "$R" --file - <<'EOF2'             # 项目主负责人下一轮交的话（[派活] 块写这里）
+[派活]
+仓库: {repo}
+标题: 写一页文档
+角色: 开发
+验证: true
+任务书:
+写一页文档，验证用 true 跑过就算成。
+[/派活]
+EOF2
 ```
+
+长文本用 `--file -` 从标准输入读，配合 here-doc，不落临时文件。真要落文件时放在 `_tmp/verify/` 下，不放系统临时目录。
 
 抓手是稳定的：斜杠命令按字面发，成员按名字（如 `/talk 负责人`），任务按短名（`proj#2`），权限请求按编号（`/allow p1`）。没有坐标、没有序号位置。
 
 ## 证据
 
-留什么：`--out` 存每一次 say 的回执 JSON（动作）和 `out`/`state` 的全量（结果）。放 `.factory/evidence/` 下，按功能起名，如 `help-reply.json`。
+留什么：`--out` 存每一次 say 的回执 JSON（动作）和 `out`/`state` 的全量（结果）。放 `_tmp/verify/evidence/` 下，按功能起名，如 `help-reply.json`。`_tmp/` 已被 Git 忽略。
+
+证据文件不进仓库，不 `git add`。合并请求正文里贴关键证据（跑了哪条链、结论、关键字段），不提交证据文件。
 
 标准：
 
@@ -77,22 +94,32 @@ Yonty Bot 是住在飞书里的 IM 机器人：用户在飞书私聊或群里发
 ## 收尾
 
 ```bash
-./ctl stop --run 运行目录
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/stop.json
 ```
 
-只关自己 start 出来的这一个实例（按运行目录里的 pid，绝不按进程名杀）。实例临时目录由夹具清理。收尾不删证据：`.factory/evidence/` 下的文件还在原处，用 `ls` 确认。每次失败后也要收尾。
+只关自己 start 出来的这一个实例（按运行目录里的 pid，绝不按进程名杀）。`stop` 会等进程真的退出再返回，并在回执里给核对结果：`pid_exited: true`、`instance_dir_deleted: true`、`run_dir_deleted: true`。默认删掉整个运行目录；加 `--keep` 才保留运行目录和里面的 `server.log`，这时 `run_dir_kept: true`、`run_dir_deleted: false`。核对没过时 `stop` 返回非 0，并保留现场。
+
+收尾不删证据：`_tmp/verify/evidence/` 下的文件还在原处。要独立复核（默认不带 `--keep` 时）：
+
+```bash
+if kill -0 "$PID" 2>/dev/null; then echo '进程还在（不正常）'; else echo '进程已退出'; fi
+if [ -d "$R" ]; then echo '运行目录还在（不正常）'; else echo '运行目录已删'; fi
+```
+
+每次失败后也要收尾。
 
 ## 小工具
 
-`ctl` 在本目录下，可执行。`./ctl --help` 和 `./ctl 子命令 --help` 写全了参数。报错里带下一步该做什么（hint 字段）。常用序列：
+`ctl` 在 `.agents/skills/verify-yonty-bot/` 下，可执行。`./.agents/skills/verify-yonty-bot/ctl --help` 和 `./.agents/skills/verify-yonty-bot/ctl say --help` 这类子命令帮助写全了参数。报错里带下一步该做什么（hint 字段）。常用序列：
 
 ```bash
-R=$(./ctl start | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
-./ctl doctor --run "$R"
-./ctl say --run "$R" '/help' --out .factory/evidence/help.json
-./ctl stop --run "$R"
+START=$(./.agents/skills/verify-yonty-bot/ctl start --out _tmp/verify/evidence/start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R"
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/help' --out _tmp/verify/evidence/help.json
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/stop.json
 ```
 
-注意：`--out` 的路径按你当前的 shell 目录算，不写死在运行目录里；上面的写法假设 cwd 是仓库根。同时跑多份可以：每份端口、数据目录都分开（端口随机分配），但各用各的运行目录，不要两个成员操作同一份。
+同时跑多份可以：每份端口、数据目录都分开（端口随机分配），但各用各的运行目录，不要两个成员操作同一份。
 
 功能地图在 [features/README.md](features/README.md)，全面回归时从上到下走。

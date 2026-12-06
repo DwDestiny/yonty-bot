@@ -1,6 +1,6 @@
 # 成员直达（/talk）
 
-> 1.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -16,12 +16,14 @@
 
 ## 用 ctl 怎么操作
 
+先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`。在仓库根目录逐字照抄：
+
 ```bash
-./ctl doctor --run "$R"
-./ctl say --run "$R" '/talk 负责人' --out .factory/evidence/talk-1-enter.json
-./ctl say --run "$R" '你手头都有什么活' --out .factory/evidence/talk-2-direct.json
-./ctl state --run "$R" --out .factory/evidence/talk-3-state.json
-./ctl say --run "$R" '/back' --out .factory/evidence/talk-4-back.json
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/talk-0-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/talk 负责人' --out _tmp/verify/evidence/talk-1-enter.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '你手头都有什么活' --out _tmp/verify/evidence/talk-2-direct.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/talk-3-state.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/back' --out _tmp/verify/evidence/talk-4-back.json
 ```
 
 看到这些才算好的：
