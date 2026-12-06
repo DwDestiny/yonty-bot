@@ -97,11 +97,16 @@ class Disc(OC.Harness):
     def dispatch(self, agent):
         self.say_cmd(*OB.plan())   # 5.0：项目有闸门，先登记方案再派
         return self.say_cmd(*OB.dispatch(self.e.repo, extra=('--agent', agent)))
+    def fresh_name(self):
+        """每次都给一个没用过的成员名：名字一存在（含退场的）就拒绝，撞名测到的不是想测的东西。"""
+        self._n = getattr(self, '_n', 0) + 1
+        return f'Zed{self._n}'
     def member_set(self, agent):
-        self.say_cmd(['member', '--do', 'add', '--name', 'Zed', '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
-        return self.say_cmd(['member', '--do', 'set', '--name', 'Zed', '--agent', agent])
+        name = self.fresh_name()
+        self.say_cmd(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
+        return self.say_cmd(['member', '--do', 'set', '--name', name, '--agent', agent])
     def member_add(self, agent):
-        return self.say_cmd(['member', '--do', 'add', '--name', 'Zed', '--agent', agent, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
+        return self.say_cmd(['member', '--do', 'add', '--name', self.fresh_name(), '--agent', agent, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
 
     def assert_refused_needs_default(self, out, agent='agy', ids=AGY_IDS):
         self.assertIn(f'/agents default {agent}', out, out)
