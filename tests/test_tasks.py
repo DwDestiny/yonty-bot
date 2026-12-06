@@ -183,8 +183,8 @@ class TaskTest(unittest.TestCase):
         self.assertEqual((d['model'], d['effort']), ('', ''))
         d = pd('gpt-9', 'ultra')                                                  # 不在名单里的忽略
         self.assertEqual((d['model'], d['effort']), ('', ''))
-        self.assertEqual(self.t.model_label({'model': 'haiku', 'effort': 'low'}), 'haiku · 思考 low')
-        self.assertEqual(self.t.model_label({}), '默认模型')
+        self.assertEqual(self.t.model_label({'model': 'haiku', 'effort': 'low'}), 'Claude Code · haiku · 思考 low')
+        self.assertEqual(self.t.model_label({}), 'Claude Code · 跟随 Claude Code 自身设置 · 思考 跟随 Claude Code 自身设置')
 
     def test_check_repo(self):
         self.assertIsNone(self.t.check_repo(str(self.repo))[1])
@@ -788,7 +788,7 @@ class TaskTest(unittest.TestCase):
         argv = json.loads((wt / 'argv.json').read_text())
         self.assertEqual(argv[argv.index('--model') + 1], 'sonnet')
         self.assertEqual(argv[argv.index('--effort') + 1], 'high')
-        self.assertIn('sonnet · 思考 high', self.b.task_event_text(t, self.t.events(n)[0]))   # 开工消息写明模型
+        self.assertIn('Claude Code · sonnet · 思考 high', self.b.task_event_text(t, self.t.events(n)[0]))   # 开工消息写明模型
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True

@@ -302,10 +302,21 @@ def usage_text():
 def model_command(args):
     """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
-        line = lambda n: (lambda r: f"{n}：{r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else ""))(tasks.runtime(tasks.RUNTIME_LAYERS[n]))
+        line = lambda n: f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
+        confs, yes, no = tasks.T.get("agents") or {}, [], []
+        for name, cls in tasks.agents.AGENTS.items():
+            if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
+            conf, base = confs.get(name), f"{cls.label}（{name}"
+            if not conf: no.append(base + "）"); continue
+            if why := tasks.agents.paused(tasks._me(), name): no.append(f"{base}，{why}）"); continue
+            if not cls(conf).ready(): no.append(base + "，配了但没装好）"); continue
+            yes.append(f"{cls.label}（{name}，配置模型 {conf.get('model') or '跟随 ' + cls.label + ' 自身设置'}）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
-                          + [f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
+                          + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
+                             f"Claude 模型别名：{'、'.join(tasks.MODELS)}（也可以写 claude- 开头的完整名字）",
+                             f"思考档：{'、'.join(tasks.EFFORTS)}",
+                             f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
     who, rest = args[0], args[1:]
     kv, err = tasks.parse_tier(rest)
     if err: return err
@@ -320,11 +331,18 @@ def model_command(args):
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
-        return f"{who}换成 {r['agent'] or 'claude'} · {r['model'] or '默认模型'}" + (f" · 思考 {r['effort']}" if r["effort"] else "") + "，下一轮生效。"
+        out = f"{who}换成 {tasks.tier_label(r)}，下一轮生效。"
+        back = (r["agent"] or "claude") == "claude" and ((cur["agent"] or "claude") != "claude" or kv.get("agent") == "")
+        return ("智能体换回 Claude。" if back else "") + out
     t, cands = tasks.resolve(who, tasks.all_tasks())
     if not t: return br.ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控，或任务的 短名#N"
+    before = t.get("agent") or "claude"
     e = br.ctl_retier(t, " ".join(rest), "主人用 /model 换的", br.OWNER_NAME, False)
-    return e or f"{tasks.ref(t)} 换成 {tasks.model_label(tasks.load(t['id']))}，下一轮生效。"
+    if e: return e
+    after = tasks.load(t["id"])
+    reset = any(w.strip().lower() in ("默认", "default", "reset") for w in rest)
+    back = (after.get("agent") or "claude") == "claude" and (before != "claude" or reset)
+    return ("智能体换回 Claude。" if back else "") + f"{tasks.ref(after)} 换成 {tasks.model_label(after)}，下一轮生效。"
 
 
 def service_command(ev):

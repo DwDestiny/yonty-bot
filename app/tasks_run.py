@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -75,7 +75,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
             if not cls or not conf: return f"没配 {new_ag}"
             why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
             if why_not: return f"不能换给 {new_ag}：{why_not}"
-        note = (f"\n[换人接手] 这个任务原来由 {tk.agent_of(t).label}（{t.get('model') or '默认模型'}）做，{who} 让换成你：{why}。"
+        note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
         kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
         if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
@@ -198,9 +198,22 @@ def directive_of(r):
             "budget_why": ("主控估：" + bm2.group(2).strip()[:120]) if budget and bm2.group(2).strip() else ("主控估" if budget else "")}
 
 
+def tier_label(t):
+    """智能体、模型、思考档给人看的写法。空值：Claude 跟着 CLI 自己走，别家先看实例配置。"""
+    ag = tk.agent_of(t)
+    conf = (tk.T.get("agents") or {}).get(ag.name) or {}
+    model, effort = t.get("model") or "", t.get("effort") or ""
+    if ag.name != "claude":
+        model = model or str(conf.get("model") or "")
+        effort = effort or str(conf.get("effort") or "")
+    follow = f"跟随 {ag.label} 自身设置"
+    return f"{ag.label} · {model or follow} · 思考 {effort or follow}"
+
+
 def model_label(t):
-    """给人看的模型说明，没指定就是默认。"""
-    s = " · ".join(x for x in (t.get("member") and "成员 " + t["member"], t.get("role"), tk.agent_of(t).label if (t.get("agent") or "claude") != "claude" else "", t.get("model"), t.get("effort") and "思考 " + t["effort"]) if x) or "默认模型"
+    """给人看的模型说明：成员和角色在前，后面固定是智能体、模型、思考档。"""
+    head = [x for x in (t.get("member") and "成员 " + t["member"], t.get("role")) if x]
+    s = " · ".join(head + [tier_label(t)])
     return s + ("，云端执行" if t.get("exec") == "cloud" else "")
 
 

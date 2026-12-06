@@ -466,7 +466,7 @@ def agent_publish(t, text):
 
 def create(**fields):
     r = roles().get(fields.get("role") or "")
-    if r:   # 角色模板给默认模型和思考档；主控在 [派活] 里写了就以主控为准
+    if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
     if not fields.get("budget"):
