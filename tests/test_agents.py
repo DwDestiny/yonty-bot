@@ -851,6 +851,22 @@ class DevinTest(OtherAgentBase):
         c = self.go(thing='线B')
         self.assertEqual([c_['method'] for c_ in self.calls()][-1], 'session/new', '别的事不接')
 
+    def test_member_second_task_continues_session_unless_member_starts_fresh(self):
+        """7：成员档案里的会话方式对 Devin 生效：成员的第二个任务接着第一个的会话（session/load）；成员选“新开”就新开会话。"""
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='add', name='Dee', repo=str(self.e.repo), agent='devin', line='修缮',
+                                                                      intro='测试成员', objective='把活做好'), ctx)
+        self.assertTrue(ok, msg)
+        a = self.go(thing='修缮', member='Dee'); b = self.go(thing='修缮', member='Dee')
+        self.assertEqual((a['agent_out'], b['agent_out']), ('pass', 'pass'), self.t.events(b['id']))
+        self.assertEqual([c['method'] for c in self.calls()], ['session/new', 'session/load'])
+        self.assertEqual(self.calls()[1]['sid'], a['session_id'])
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name='Dee', session='新开'), ctx)
+        self.assertTrue(ok, msg)
+        self.go(thing='修缮', member='Dee')
+        self.assertEqual([c['method'] for c in self.calls()][-1], 'session/new', '成员选新开：不接')
+
     def test_huge_usage_never_stops_the_task(self):
         """8：不按用量截停：免费模型不扣额度，一轮报几亿 token 也照样做完；用量只记下来看。"""
         os.environ['FCB_BIG'] = '10000000'

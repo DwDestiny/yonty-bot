@@ -165,6 +165,20 @@ class Grant(OC.Harness):
         self.assertEqual(g(f'python3 {tp} grant --read {sec} --why x; cat {sec}'), 2, '夹带别的命令照拦')
         self.assertEqual(g(f'python3 {self.e.base}/other/tasks.py grant --read {sec} --why x'), 2, '别处的 tasks.py 不认')
 
+    def test_hook_lets_text_commands_through_when_body_names_a_private_path(self):
+        """9：progress、ask、handback 的正文里提到私密路径（“读 …/a.txt 失败了”）不是在读它，不能被拦；带路径范围的 dispatch、member 照拦，换行在引号外接第二条命令照拦。"""
+        sec, tp, env = self.e.work / 'secret' / 'a.txt', self.e.inst / 'tasks.py', dict(FCB_OWNER=0, FCB_PRIVATE=0)
+        g = lambda cmd: self.e.bash('private_guard.py', cmd, **env).returncode
+        self.assertEqual(g(f'python3 {tp} progress --text "读 {sec} 被拦了，已申请"'), 0)
+        self.assertEqual(g(f"python3 {tp} progress --text '第一行\n{sec} 第二行'"), 0, '引号里可以换行')
+        self.assertEqual(g(f'cd {self.e.repo} && python3 {tp} ask --text "能读 {sec} 吗"'), 0)
+        self.assertEqual(g(f'python3 {tp} handback --verdict done --evidence "没碰 {sec}"'), 0)
+        self.assertEqual(g(f'python3 {tp} progress --text "x"\ncat {sec}'), 2, '引号外的换行照拦')
+        self.assertEqual(g(f'python3 {tp} progress --text "$(cat {sec})"'), 2, '替换照拦')
+        self.assertEqual(g(f'python3 {tp} progress --text "x" | tee {sec}'), 2, '管道照拦')
+        self.assertEqual(g(f'python3 {tp} dispatch --title x --files {sec}'), 2, '会带路径范围的命令不在放行表里')
+        self.assertEqual(g(f'python3 {tp} member --do add --read {sec}'), 2)
+
     def test_subagent_cannot_ask(self):
         """不是主会话自己跑的（没有名额）：不收。"""
         self.turns([('好', [])])

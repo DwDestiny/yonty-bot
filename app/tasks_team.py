@@ -318,7 +318,7 @@ def all_siblings():
 
 def sibling_fork(t):
     """新任务能接着哪个会话：同一件事（线），模型一样（缓存按模型分），按 token 策略（tk members.keep_head）没凉、没超上限。
-    Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
+    Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy、Devin，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
     成员按自己的策略：冷了上下文小也接着；“新开”的成员、触发器每次新开。不是成员的照原来的 55 分钟、15 万。"""
     if not tk.roles().get(t.get("role") or "", {}).get("resume", True): return ""
     ag = tk.agent_of(t)
