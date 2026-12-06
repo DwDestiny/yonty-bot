@@ -110,6 +110,22 @@ class LayoutTest(MenuBase):
         done = self.b.perm_card(dict(x, status='allowed'), '允许了')
         self.assertEqual(self.check_layout(done, need_buttons=False), 0)
 
+    def test_agents_card_update_button_only_for_owner_in_private(self):
+        """规格第 10 节：有新版的那家带“更新”按钮；点了只认主人在私聊里点的，装哪家按名字交给 agents_update。"""
+        rows = [{'name': 'devin', 'label': 'Devin', 'text': 'Devin 1.0 → 2.0', 'button': '更新'}, {'name': 'agy', 'label': 'agy', 'text': 'agy 1.5', 'button': ''}]
+        seen, said = [], []
+        with mock.patch.object(self.b, 'agents_card', lambda: rows), mock.patch.object(self.b, 'agents_update', lambda n: (seen.append(n), (True, f'开始更新 {n}'))[1]), \
+             mock.patch.object(self.b, 'owner_post', lambda ch, msg, idem: said.append(msg)):
+            c = self.b.agents_view_card()
+            self.assertEqual(self.check_layout(c), 1)
+            self.assertEqual([v for v in self.buttons(c)], [{'agent_update': 'devin'}])
+            self.click({'agent_update': 'devin'}, who=MATE); self.click({'agent_update': 'devin'}, chat='oc_g')
+            self.assertEqual(seen, [], '同事点的、群里点的都不办')
+            self.click({'agent_update': 'devin'})
+            self.assertEqual((seen, said), (['devin'], ['开始更新 devin']))
+        with mock.patch.object(self.b, 'agents_card', lambda: [rows[1]]):
+            self.assertIsNone(self.b.agents_view_card(), '没有哪家能更新：不发卡片')
+
     def test_more_card_only_has_fixed_reversible_commands(self):
         owner = self.buttons(self.b.more_card(True))
         cmds = {v['cmd'] for v in owner}

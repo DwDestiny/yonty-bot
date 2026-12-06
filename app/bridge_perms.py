@@ -9,13 +9,13 @@ Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按
 import json, os, re, secrets, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
-           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
+           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令（5.0 规格 7 节 S5）；带参数的和不可逆的（/upgrade /stop /task clean 等）不做按钮。
 # 白名单写死在代码里，card_handle 只认这里有的命令，不信按钮值。按钮名最长 6 个汉字（BTN_MAX，测试卡住）。
 MENU_GROUPS = (("看事情", {"/todo": "待办", "/tasks": "任务", "/schedules": "定时任务", "/status": "状态"}),
                ("看人和项目", {"/members": "成员", "/projects": "项目", "/team": "团队"}),
-               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/help": "全部命令"}))
+               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/agents": "程序版本", "/help": "全部命令"}))
 MENU = {k: v for _, g in MENU_GROUPS for k, v in g.items()}
 MENU_OTHERS = ("/tasks", "/help")   # 不是主人看到的
 BTN_MAX, BTN_PER_ROW, FLEX = 6, 3, "flow"   # 按钮名字数上限；一排最多几个；窄屏的排法（飞书卡片 2.0 column_set 的 flex_mode，见 docs/feishu-menu.md）
@@ -274,6 +274,19 @@ def more_card(owner):
             "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
 
 
+def agents_view_card():
+    """“Agent 程序”卡片（规格第 10 节）：每家一行版本；有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None（文字够了）。"""
+    rows = br.agents_card()
+    if not any(r["button"] for r in rows): return None
+    els = []
+    for r in rows:
+        els.append({"tag": "markdown", "content": r["text"]})
+        if r["button"]: els += br.btn_rows([br.card_btn(r["button"], {"agent_update": r["name"]}, "primary")])
+    return {"schema": "2.0", "config": {"update_multi": True},
+            "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
+            "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
+
+
 def _p2p(chat):
     """这个聊天是不是私聊（按钮在群里被点，不能当成主人私聊里的操作）。"""
     try: info = json.loads(br.lark(["im", "chats", "get", "--as", "bot", "--params", json.dumps({"chat_id": chat})]).stdout or "{}").get("data") or {}
@@ -298,6 +311,11 @@ def card_handle(ev):
     if v.get("talk") or v.get("back"):   # 5.0：成员卡片的“对话”、确认卡片的“回到主控”：只认主人在私聊里点的；按钮值只带成员名，权限不看按钮值
         if who != br.OWNER_OPEN_ID or not chat or not _p2p(chat): br.log.warning("talk click ignored by %s", who[-6:]); return
         return br.talk_click(v, chat, ev)
+    if v.get("agent_update"):   # “Agent 程序”卡片的“更新”：只认主人在私聊里点的；装哪家只按名字在配置里找，不信按钮里别的值
+        if who != br.OWNER_OPEN_ID or not chat or not _p2p(chat): br.log.warning("agent update click ignored by %s", who[-6:]); return
+        _, msg = br.agents_update(str(v["agent_update"]))
+        br.owner_post("feishu", msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+        return
     cmd = v.get("cmd")
     if cmd in MENU and chat:   # 固定的几条命令；身份、聊天类型取事件里的，不信按钮值
         if not _p2p(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
