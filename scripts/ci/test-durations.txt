@@ -5,6 +5,7 @@
 # 调法：CI 日志末尾有每片各文件耗时。拿较新的一次全量运行更新本文件；最慢一片预估接近 240 秒时，提高 split_tests.py 的 SHARD_COUNT。
 test_acc_agent_registry 3 7
 test_acc_model_label 4 7
+test_agent_choice 8 9
 test_accept_flow 80 37
 test_accept_static 0 21
 test_agent_updates 10 35

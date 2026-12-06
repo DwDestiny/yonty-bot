@@ -31,6 +31,19 @@ def _reasons():
         return ("做错", "没做全", "交回不实", "任务书漏", "评审必修", "CI没过", "环境", "需求变", "下一步")
 
 REASONS = _reasons()
+
+
+def _otr(key):
+    """操作表文字也走 i18n：ops 按文件路径加载，实例语言从旁边的 config.json 现取；仓库里没有实例配置时用中文。"""
+    import importlib.util, os
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    try:
+        spec = importlib.util.spec_from_file_location("_i18n_for_ops", p); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        try: lang = m.language()
+        except Exception: lang = "zh"
+        return m.tr(lang, key)
+    except Exception:
+        return key
 CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "恢复", "换模型")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
@@ -241,6 +254,14 @@ OPS = {
         "who": ("chat",), "stdin": "JSON 数组，每项是一条命令：{\"op\": \"instruct\", \"task\": \"短名#N\", \"text\": \"…\"}，字段跟单条命令的参数同名",
         "args": {}, "help": "一次交好几条命令。一条不对整批都不收。",
     },
+    "agents": {
+        "who": ("chat", "task"), "now": True,
+        "args": {"do": {"choices": ("list", "choose"), "required": True, "help": _otr("ops.agents.do")},
+                 "prefer": {"help": _otr("ops.agents.prefer")}, "fallback": {"help": _otr("ops.agents.fallback")},
+                 "repo": {"help": _otr("ops.agents.repo")}, "model": {"help": _otr("ops.agents.model")},
+                 "effort": {"help": _otr("ops.agents.effort")}},
+        "help": _otr("ops.agents.help"),
+    },
     "quiet": {
         "who": ("chat",), "args": {},
         "help": "这一轮不用回话（任务回报、投递这类没人在等你说话的轮次）。跑了以后回复留空。人发来的消息要回话，不用它。",
@@ -300,4 +321,14 @@ def receipt(ok, op, msg="", hint="", **kw):
     r["msg" if ok else "error"] = msg
     if hint: r["hint"] = hint
     r.update(kw)
+    return json.dumps(r, ensure_ascii=False)
+
+
+def payload_receipt(op, payload):
+    """纯数据命令的回执仍从操作表出：形状由这条命令自己的接口约定定，不附加别家命令的 msg/op 包装。"""
+    body = dict(payload or {})
+    ok = bool(body.pop("ok", False))
+    r = {"ok": ok}
+    if not ok: r["error"] = str(body.pop("error", ""))
+    r.update(body)
     return json.dumps(r, ensure_ascii=False)

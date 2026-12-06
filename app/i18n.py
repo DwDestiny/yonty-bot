@@ -73,6 +73,23 @@ TEXT = {
     "agents.available": {"zh": "可用", "en": "available"},
     "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
     "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
+    "agents.choice_need_prefer": {"zh": "--prefer 要写推荐用的智能体", "en": "--prefer must name the recommended agent"},
+    "agents.choice_bad_do": {"zh": "--do 只能是 list 或 choose", "en": "--do must be list or choose"},
+    "agents.bad_assignment": {"zh": "{kind} 要写成 名字=值，几个用逗号分开：{value}", "en": "write {kind} as name=value, comma-separated: {value}"},
+    "agents.not_in_repo": {"zh": "{label} 的配置不含这个仓库（{repo}）", "en": "{label} is not configured for this repository ({repo})"},
+    "agents.model_unknown": {"zh": "{model} 不在 {label} 的模型清单里", "en": "{model} is not in {label}'s model list"},
+    "agents.model_not_allowed": {"zh": "{model} 不符合代办规则：只有免费模型、订阅制清单内模型，或主人已定的默认模型", "en": "{model} is not allowed for delegated use: only a free model, a listed subscription model, or the owner's chosen default qualifies"},
+    "agents.choice_reason": {"zh": "{name}：{why}", "en": "{name}: {why}"},
+    "agents.choice_note": {"zh": "推荐 {recommended}，实际用 {agent}，因为{why}", "en": "recommended {recommended}; using {agent} because {why}"},
+    "agents.choice_none": {"zh": "没有可用的智能体：{reasons}", "en": "no usable agent: {reasons}"},
+    "ops.agents.help": {"zh": "智能体可用清单和按顺序选用（只读，不触发探测）", "en": "list usable agents and choose one in order (read-only; never probes)"},
+    "ops.agents.do": {"zh": "list 列全部；choose 按推荐和备选选一家", "en": "list shows all; choose picks one in order"},
+    "ops.agents.prefer": {"zh": "优先推荐用的智能体（choose 必填）", "en": "preferred agent (required for choose)"},
+    "ops.agents.fallback": {"zh": "备选智能体，几个用逗号分开", "en": "fallback agents, comma-separated"},
+    "ops.agents.repo": {"zh": "项目短名：查这家的配置是否含这个仓库", "en": "project short name: check whether the agent is configured for this repository"},
+    "ops.agents.model": {"zh": "指定模型，写成 名字=模型，几个用逗号分开", "en": "model overrides as name=model, comma-separated"},
+    "ops.agents.effort": {"zh": "指定思考档，写成 名字=档，几个用逗号分开", "en": "effort overrides as name=effort, comma-separated"},
+    "ops.outbox_wait": {"zh": "写进发件箱了，但还没等到服务的回执。别重复提交，过一会儿再看。", "en": "the request was written to the outbox, but the service reply has not arrived; do not resubmit yet—check again later"},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

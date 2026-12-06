@@ -999,6 +999,18 @@ def box_ask(t, req):
     if not a.get("ok"): sys.exit(f"没办成：{a.get('msg')}")
     return a.get("msg") or "办成了"
 
+def agents_wire(req):
+    """agents 操作的一行 JSON：纯查询，不经过任务状态；沙箱里由服务进程调用同一个函数。"""
+    return ops.payload_receipt("agents", agents.command_payload(_me(), req))
+
+
+def print_wire(wire):
+    """执行器已经把回执包好了：原样输出，退出码只看回执里的 ok。"""
+    print(wire, flush=True)
+    try: return 0 if json.loads(wire).get("ok") else 1
+    except (TypeError, ValueError, AttributeError): return 1
+
+
 STDIN_WAIT = 3
 
 def stdin_text(wait=None):
@@ -1030,13 +1042,21 @@ def op_cli(name, argv):
     if o.get("stdin") and "text" not in req: req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
+    if name == "agents":
+        t0 = box_task()
+        if t0:   # 沙箱里的实例 state 被盖住了：服务在箱外读缓存，把包好的一行回执放在 msg 里
+            a0 = outbox.request(tdir(t0["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
+            if a0 is None: return out(False, ops._otr("ops.outbox_wait"))
+            if not a0.get("ok"): return out(False, a0.get("msg") or "")
+            return print_wire(a0.get("msg") or "")
+        return print_wire(agents_wire(req))
     r = ask_bridge(dict(req, op=name))
     if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = outbox.request(tdir(t["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
-        if a2 is None: return out(False, "写进发件箱了，但还没等到服务的回执。别重复提交，过一会儿再看。")
+        if a2 is None: return out(False, ops._otr("ops.outbox_wait"))
         return out(bool(a2.get("ok")), a2.get("msg") or "")
     me = whoami()
     if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样

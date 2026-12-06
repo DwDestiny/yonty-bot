@@ -1,6 +1,6 @@
 # token：压缩和缓存
 
-> 压缩窗口和缓存时长怎么调
+> 压缩窗口、缓存时长
 
 跟着 Agent 走。服务给默认，实例配置 `tasks.agents.<名字>.token` 可改，成员可以再覆盖（`member --do set --token "键=值 ..."`）。
 
