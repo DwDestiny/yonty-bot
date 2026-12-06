@@ -103,7 +103,7 @@ def updates_kick():
         try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide)   # 底层 Agent 程序每天查一次（S8）
         except Exception: br.log.exception("agent versions tick failed")
         finally: br.upd_run.release()
-    br.threading.Thread(target=go, daemon=True).start()
+    return tasks.agents.bg_start("yb-bg-bridge-updates-tick", go)
 
 
 def agents_running(name):

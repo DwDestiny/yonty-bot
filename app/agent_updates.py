@@ -23,6 +23,15 @@ def agent_adapters():
         sp = importlib.util.spec_from_file_location("fcb_agents_for_updates", os.path.join(ROOT, "agents.py"))
         adapters = importlib.util.module_from_spec(sp); sp.loader.exec_module(adapters)
     return adapters
+
+
+def bg_start(name, target):
+    """更新检测/更新动作的后台线程统一进 agents.py 的实例级登记，返回可 join 的句柄。"""
+    return agent_adapters().bg_start(name, target)
+
+
+def join_background(timeout=30):
+    return agent_adapters().join_background(timeout)
 HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
 
@@ -544,7 +553,7 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None):
     a = text.split()[1:]
     if not a: return list_text(agents_conf)
     names = configured(agents_conf)
-    def bg(f): threading.Thread(target=lambda: tell(f()), daemon=True).start()
+    def bg(f): bg_start("yb-bg-agent-updates-check", lambda: tell(f()))
     if a[0] in ("models", "refresh", "default"):
         if not owner: return f"/agents {a[0]} 只有主人能用。"
         aa = agent_adapters()
@@ -568,5 +577,5 @@ def request_update(name, agents_conf, running, meta, tell, decide=None):
     if not ent.get("update"): return False, f"{ent.get('label') or name} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
     busy = running(name) or []
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
-    threading.Thread(target=lambda: tell(("更新好了：" if (r := update(name, agents_conf, running, meta, decide))[0] else "没更新成：") + r[1]), daemon=True).start()
+    bg_start(f"yb-bg-agent-update-{name}", lambda: tell(("更新好了：" if (r := update(name, agents_conf, running, meta, decide))[0] else "没更新成：") + r[1]))
     return True, f"开始更新 {ent.get('label') or name}" + ("，要跑完整测试和缓存检查，十来分钟。" if name == "claude" else "。")

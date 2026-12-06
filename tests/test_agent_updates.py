@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import bases as TB  # noqa: E402
 
 HELP = {'claude': '--output-format --session-id --resume --max-budget-usd', 'agy': '--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox',
         'pi': '--agent-dir --session-dir --no-approve --tools --append-system-prompt', 'zcode': '--mode --prompt'}
@@ -31,10 +32,11 @@ for line in sys.stdin:
 """
 
 
-class Base(unittest.TestCase):
+class Base(TB.ProductThreadsCase):
     """假的各家程序：二进制是临时目录里的空文件；run 按命令查表，fetch 按地址查表；记下谁被问过什么。"""
 
     def setUp(self):
+        super().setUp()
         self.e = A.Inst(self)
         self.b, self.au = self.e.b, self.e.b.agent_updates
         self.dir = tempfile.mkdtemp(prefix='yb-fake-agents-')
@@ -525,6 +527,25 @@ class CommandTest(Base):
         self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'
         ok, text = self.b.agents_update('devin')
         self.assertTrue(ok, text)
+
+    def test_update_thread_is_registered_and_fixture_waits_for_it(self):
+        """后台更新线程有名字和可 join 的登记句柄；这里故意不在用例里等，夹具收尾必须先等完、最后核不到存活的 yb-bg 线程。"""
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'
+        self.au.check(self.conf, self.decide)
+        orig = self.au.run
+        def run(cmd, timeout=60, cwd=None):
+            if cmd[1:2] == ['update']: time.sleep(1)   # 让线程跨过用例结束还活着；收尾等待被拿掉时，最后的线程核对应变红
+            return orig(cmd, timeout, cwd)
+        self.au.run = run
+        aa = self.e.t.agents
+        real_start, started = aa.bg_start, []
+        def bg_start(name, target, *args, **kw):
+            th = real_start(name, target, *args, **kw); started.append(th); return th
+        aa.bg_start = bg_start
+        ok, text = self.b.agents_update('devin')
+        self.assertTrue(ok, text)
+        self.assertEqual([t.name for t in started], ['yb-bg-agent-update-devin'])
+        self.assertTrue(hasattr(started[0], 'join'))
 
 
 class ManifestTest(unittest.TestCase):

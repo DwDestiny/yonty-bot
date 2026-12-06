@@ -28,10 +28,52 @@ def scaffold_code():
     return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
+PRODUCT_THREAD_PREFIX = 'yb-bg-'
+THREAD_WAIT_S = 75
 
 
-class InstBase(unittest.TestCase):
+def product_threads():
+    """现在还活着、由本产品登记/命名的有限后台线程名。"""
+    return sorted(t.name for t in threading.enumerate() if t.is_alive() and t.name.startswith(PRODUCT_THREAD_PREFIX))
+
+
+def wait_product_threads(timeout=THREAD_WAIT_S):
+    """等本产品有限后台线程收尾。返回超时后仍活着的线程名。"""
+    deadline = time.time() + timeout
+    while True:
+        alive = [t for t in threading.enumerate() if t.is_alive() and t.name.startswith(PRODUCT_THREAD_PREFIX)]
+        if not alive: return []
+        left = deadline - time.time()
+        if left <= 0: return sorted(t.name for t in alive)
+        for t in alive:
+            if t is not threading.current_thread(): t.join(min(0.1, max(0.01, left)))
+
+
+def require_no_product_threads(test, msg):
+    test.assertEqual([], product_threads(), msg)
+
+
+def finish_product_threads(test, timeout=THREAD_WAIT_S):
+    """tearDown 里跑：它在 addCleanup 删临时实例、撤假 CLI 之前执行，先等完再核对。"""
+    left = wait_product_threads(timeout)
+    test.assertEqual([], left, '夹具收尾等待后还有本产品后台线程存活')
+
+
+class ProductThreadsCase(unittest.TestCase):
+    """带临时实例的测试底座：开工前不许有上一个测试留下的本产品后台线程；收尾先等它结束，再让 cleanup 删实例目录。"""
+
     def setUp(self):
+        require_no_product_threads(self, '开工前还有上一个测试遗留的本产品后台线程')
+        super().setUp()
+
+    def tearDown(self):
+        try: finish_product_threads(self)
+        finally: super().tearDown()
+
+
+class InstBase(ProductThreadsCase):
+    def setUp(self):
+        super().setUp()
         self.e = Inst(self)
         self.t = self.e.t
 
@@ -43,8 +85,9 @@ class InstBase(unittest.TestCase):
         return [json.loads(l) for l in p.read_text(encoding='utf-8').splitlines()] if p.exists() else []
 
 
-class DeliveryBase(unittest.TestCase):
+class DeliveryBase(ProductThreadsCase):
     def setUp(self):
+        super().setUp()
         self.e = Inst(self); self.b, self.t, self.tk, self.dl = self.e.b, self.e.t, self.e.t._me(), self.e.t.dl
         (self.e.inst / 'actions').mkdir(exist_ok=True)
         (self.e.inst / 'actions' / 'fix.json').write_text(json.dumps(
@@ -162,8 +205,9 @@ class RequestBase(OriginBase):
     def bounce(self, ref, ok=False): self.b.wecom_sent({'type': 'sent', 'ref': ref, 'ok': ok, **({} if ok else {'error': '93006'})})
 
 
-class V2Base(unittest.TestCase):
+class V2Base(ProductThreadsCase):
     def setUp(self):
+        super().setUp()
         self.e = A.Inst(self)
         self.tk = self.e.t._me()
 
@@ -185,10 +229,11 @@ class V2Base(unittest.TestCase):
         return st
 
 
-class Box(unittest.TestCase):
+class Box(ProductThreadsCase):
     scope = {'read': [], 'tools': ['Bash'], 'actions': ['fix', 'ask'], 'devices': ['testbox'], 'to': '主控'}
 
     def setUp(self):
+        super().setUp()
         self.e = Inst(self, cfg_patch=lambda c: c['tasks'].update(outbox_wait_s=6))
         self.t, h = self.e.t, self.e.home
         old = os.environ.get('HOME'); os.environ['HOME'] = str(h)

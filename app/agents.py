@@ -1726,6 +1726,44 @@ def _program(ag):
 _PROBE_GATE = threading.Lock()
 _PROBE_THREADS = {}
 
+# 会自己结束的本产品后台线程：登记后可按名字核对、按句柄等完。测试收尾靠它，不靠重试删目录。
+_BG_LOCK = threading.Lock()
+_BG_THREADS = []
+
+
+def bg_track(th):
+    """登记一个已经建好、马上要 start 的线程；返回线程本身（可 join 的句柄）。"""
+    with _BG_LOCK:
+        _BG_THREADS[:] = [x for x in _BG_THREADS if x.is_alive()]
+        _BG_THREADS.append(th)
+    return th
+
+
+def bg_start(name, target, args=(), kwargs=None):
+    """起一个会自己结束的后台线程。名字统一带 yb-bg-，调用方拿到 Thread 句柄，收尾可 join。"""
+    th = threading.Thread(target=target, args=args, kwargs=kwargs or {}, daemon=True, name=name)
+    bg_track(th)
+    th.start()
+    return th
+
+
+def background_threads():
+    """现在还活着的登记线程。死掉的随时清掉，免得实例越跑越久名单越长。"""
+    with _BG_LOCK:
+        _BG_THREADS[:] = [x for x in _BG_THREADS if x.is_alive()]
+        return list(_BG_THREADS)
+
+
+def join_background(timeout=30):
+    """等登记过的后台线程结束；返回超时后仍活着的线程名。正常是空列表。"""
+    deadline = time.time() + timeout
+    while True:
+        ths = background_threads()
+        if not ths: return []
+        left = deadline - time.time()
+        if left <= 0: return [x.name for x in ths]
+        for th in ths: th.join(min(0.1, max(0.01, left)))
+
 
 def _entry_rows(entry):
     """清单条目里的模型行：逐行核形状和模型标识，坏的行丢掉；显示名进缓存前也洗一遍。"""
@@ -1755,8 +1793,9 @@ def probe_thread_start(name, cls, conf, program):
     with _PROBE_GATE:
         th = _PROBE_THREADS.get(name)
         if th and th.is_alive(): return th, False
-        th = threading.Thread(target=_probe_now, args=(name, cls, dict(conf or {}), program), daemon=True, name=f"agent-probe-{name}")
+        th = threading.Thread(target=_probe_now, args=(name, cls, dict(conf or {}), program), daemon=True, name=f"yb-bg-agent-probe-{name}")
         _PROBE_THREADS[name] = th
+        bg_track(th)
         th.start()
         return th, True
 
@@ -1955,7 +1994,7 @@ def probe_background(src):
             if getattr(cls, "discover", False):
                 try: profile(src, n, probe=True, probe_configured=True, wait_probe=False)
                 except Exception: pass
-    threading.Thread(target=go, daemon=True, name="agent-catalog-startup").start()
+    return bg_start("yb-bg-agent-catalog-startup", go)
 
 
 def choose_hint(info, limit=5):
