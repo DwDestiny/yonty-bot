@@ -2,7 +2,7 @@
 
 Input: test_agents 的临时实例和假 Claude；假 devin（云端形状）；用 monkeypatch 把仓库认成 acme/widgets，假云端从实例的裸仓库克隆、推任务分支
 Output: 云端的开关和名单、极速和免费档被拒、选项核对、结果拉回本机复验、显卡申请和重接、用量、日志去掉发起人的姓名邮箱
-Pos: tests/ 的 Devin 云端测试；真跑 t.run 的登记在 scripts/ci/sandbox-tests.txt
+Pos: tests/ 的 Devin 云端测试；真跑 t.run 的会起沙箱，CI 每片都先放开沙箱需要的内核设置
 """
 import json
 import os
