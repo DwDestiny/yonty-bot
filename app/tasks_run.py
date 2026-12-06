@@ -492,7 +492,7 @@ def first_prompt(t, base, forked=False):
 
 
 def workflow_note(t):
-    """项目主负责人的任务带项目的工作流正文（5.0：项目设了 workflow 才有；内置的“版本负责人”或用户自己的 skill）。
+    """项目主负责人的任务带项目的工作流正文（5.0：项目设了 workflow 用它，没设用 team.workflow 缺省；两处都没写或项目写“无”就没有）。
     不是主负责人的任务不带：下级只听上级的任务书。读不到工作流时写明，照样干活。"""
     me, tm = tk._me(), tk._mod_team()
     proj = t.get("project") or ""
@@ -500,7 +500,8 @@ def workflow_note(t):
     if not lead or lead["name"] != t.get("member") or t.get("plan"): return ""   # 它派出去的方案任务（版本负责人、另开的）不带：只有它自己的对话轮和起的活带
     wf = tm.gate_conf(me, proj, tm.conf(tk.CFG))
     if wf is None: return ""
-    w = tm.workflow(wf)
+    if tm.shape_error(wf): return f"\n## 工作流\n{tm.shape_error(wf)}。没有工作流正文，你自己定怎么干，服务的规矩照旧。\n"
+    w = tm.workflow(wf, inst=tk.ROOT, cfg=tk.CFG)
     if w.get("error"): return f"\n## 工作流\n{w['error']}。没有工作流正文，你自己定怎么干，服务的规矩照旧。\n"
     return f"\n## 工作流：{w['name']}\n{w['body']}\n"
 

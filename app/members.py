@@ -9,7 +9,7 @@ Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录�
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
 Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新键，不改原来档案的文件名和定时记录；5.0 迁移改了成员的上级（旧版本读到“主人”当找不到上级，只是不再下放权限），前先备份到 state/backup-5.0/。设计见 docs/members.md
 """
-import hashlib, json, os, re, time
+import hashlib, importlib.util, json, os, re, time
 
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
@@ -40,6 +40,15 @@ NAME = re.compile(r"[^\s#/\\:：,，、;；'\"]{1,20}")
 
 
 def agent_names(tk): return "、".join(tk.agents.AGENTS)
+
+
+def _load_wfpath():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_members_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
 
 
 # ---------- 存储 ----------
@@ -75,6 +84,16 @@ def pload(tk):
 def psave(tk, d):
     os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
     tk.fsio.write_json(_pp(tk), d, 1)
+
+
+def projects_file_error(tk):
+    """projects.json 的损坏或 workflow 形状问题；文件不存在是新实例，没有问题返回空串。"""
+    try:
+        with open(_pp(tk), encoding="utf-8") as f: d = json.load(f)
+    except FileNotFoundError: return ""
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return f"读不了或已经损坏（{getattr(e, 'strerror', None) or e}）"
+    bad = wfpath.projects_error(d)
+    return f"形状不对（{bad}）" if bad else ""
 
 
 def registered(tk):
@@ -524,7 +543,7 @@ def add(tk, req, ctx):
     if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
     if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
     tpl = (req.get("template") or "执行").strip()
-    if tpl == "协调": return False, "协调模板 5.0 取消了（项目经理会话没有了）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
+    if tpl == "协调": return False, "协调模板 5.0 取消了（没有单独的项目协调会话）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
     if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(k for k in TEMPLATES if k != '协调')}"
     repo, err = tk.check_repo(req.get("repo") or "")
     if err: return False, f"仓库不对：{err}"
@@ -831,19 +850,45 @@ def set_lead(tk, proj, repo, m, by=""):
     return f"项目 {proj} 的主负责人是 {m['name']} 了" + (f"（原来是 {old}）" if old and old != m["name"] else "") + (f"；{'、'.join(moved)} 转到它下面" if moved else "") + "。"
 
 
+def workflow_check(tk, v):
+    """自定义工作流保存前能不能用。返回（存下的真实路径，错误文字）；内置、无、默认不是路径，不查。"""
+    try: v = wfpath.workflow_text(v)
+    except wfpath.ShapeError as x: return "", str(x)
+    if v in ("", "无", "默认", "内置", "版本负责人"): return "", ""
+    rp = wfpath.resolved_path(v, tk.ROOT)   # 只在主人保存时解析一次：软链接的正常写法落成真实路径，运行时照旧逐级不跟软链接
+    return wfpath.validate(rp or v, tk.ROOT, tk.CFG)
+
+
+def workflow_error(tk, v):
+    """自定义工作流路径的错误文字；能用是空串。相对路径按实例目录解释。"""
+    return workflow_check(tk, v)[1]
+
+
 def set_switches(tk, proj, sw, by=""):
-    """项目的开关（projects.json）：workflow 写了才设派活闸门（内置 或工作流的路径；写 无 关掉）；accept_agent 验收用哪个 Agent（不写是 claude；没适配的回退 Claude 并在任务事件里写明）。"""
+    """项目的开关（projects.json）：workflow 写了才给这个项目设派活闸门（内置 或工作流的路径；写 无 是明确不要闸门，空、默认是回到实例缺省）；accept_agent 验收用哪个 Agent（不写是 claude；没适配的回退 Claude 并在任务事件里写明）。"""
+    if pj_bad := projects_file_error(tk): return False, f"projects.json {pj_bad}，没法判断项目开关，没改。主人在终端修好它。"
     bad = [k for k, v in sw.items() if k.endswith("_agent") and v not in ("", "无", "默认") and v not in tk.agents.AGENTS]
     if bad: return False, f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
+    wf_real = ""
+    if "workflow" in sw:
+        wf_real, err = workflow_check(tk, sw["workflow"])
+        if err: return False, f"workflow {err}，没改。"
     with _plock(tk):
         p = pload(tk); e = dict(p.get(proj) or {})
         for k, v in sw.items():
-            if v in ("", "无", "默认"): e.pop(k, None)
+            v = str(v or "").strip()
+            if k == "workflow":
+                if v in ("", "默认"): e.pop(k, None)
+                elif v in ("无", "内置", "版本负责人"): e[k] = v
+                else: e[k] = wf_real   # 保存前就定死：逐级打开确认过的绝对路径；之后哪一级被换成软链接，运行时当场拒绝
+            elif v in ("", "无", "默认"): e.pop(k, None)
             else: e[k] = v
         p[proj] = e; psave(tk, p)
     tk.decide("项目开关", project=proj, by=by, **{k: v for k, v in sw.items()})
-    return True, f"项目 {proj} 的开关：" + "、".join(f"{k}={v or '默认'}" for k, v in sw.items()) + "。"
-
+    msg = f"项目 {proj} 的开关：" + "、".join(f"{k}={v or '默认'}" for k, v in sw.items()) + "。"
+    if wf_real and "workflow" in sw and os.path.normpath(wfpath.absolute(sw["workflow"], tk.ROOT)) != wf_real:
+        msg += f"已按真实路径保存：{wf_real}。"
+    return True, msg
 
 def pref_agent(tk, project, key):
     """项目指定的 Agent（accept_agent：独立验收用哪个）；没指定读 config tasks.<key>，再没有是 claude。"""

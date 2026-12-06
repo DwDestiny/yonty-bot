@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -18,6 +18,15 @@ def deps_missing():
         with open(os.path.join(br.ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
     return upg.missing_deps(man, br.CFG)
+
+
+def workflow_problem_lines():
+    """当前读不了的项目/缺省工作流（含改法）：启动和后台提醒主人，/status 里一直列着。"""
+    if not br.TASKS_ON: return []
+    try: return team.workflow_issues(tasks._me(), br.TEAM, br.ROOT, br.CFG)
+    except Exception:
+        br.log.exception("workflow problems not listed")
+        return []
 
 
 def hook_handle(name, method, headers, body, query):

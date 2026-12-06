@@ -4,7 +4,8 @@ Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。内置工作流本身的规矩见 test_one_lead、test_team
 """
-import json, os, subprocess, sys, tempfile, unittest
+import ctypes, json, os, shutil, subprocess, sys, tempfile, threading, unittest
+from pathlib import Path
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
@@ -49,6 +50,7 @@ class Builtin(Flow):
         p = self.first_pm_prompt()
         self.assertIn('## 工作流：版本负责人', p); self.assertIn('接到新活，按顺序做', p)
         self.assertLess(p.index('这是后台任务'), p.index('## 工作流：版本负责人'))   # 服务的话在前，工作流在后（接口在 docs-agent，tasks.py docs 读）
+        self.assertIn('send --to 主人', p); self.assertNotIn('send --to 主控', p)   # 5.0：主负责人的话直达主人
         self.assertNotIn('MINI-WORKFLOW-BODY', p)
 
     def test_builtin_checks_still_on(self):
@@ -89,7 +91,7 @@ class Missing(Flow):
     WF = '{skill}'
 
     def test_says_it_is_missing_and_keeps_working(self):
-        self.e.open_gate(workflow='/nonexistent/workflow-skill')   # 5.0：工作流是项目的设置
+        shutil.rmtree(self.skill)   # 设置时路径有效，装好以后被挪走
         p = self.first_pm_prompt()
         self.assertIn('读不到工作流', p); self.assertNotIn('接到新活，按顺序做', p)
         self.assertEqual(self.lead(NOVER + bare(self.e.repo, '改按钮')), '')
@@ -108,13 +110,27 @@ class Guards(Flow):
         self.assertEqual((self.hook(f, False), self.hook(f, True)), (2, 2))
         self.assertEqual(self.hook(os.path.join(self.e.work, 'proj', 'x.py'), False), 0)   # 别的文件不管
 
-    def test_scaffold_refuses_a_missing_skill(self):
+    def test_project_skill_gets_the_same_edit_protection(self):
+        mine = os.path.join(self.e.work, 'project-wf'); os.makedirs(mine)
+        f = os.path.join(mine, 'SKILL.md')
+        with open(f, 'w', encoding='utf-8') as fh: fh.write(MINI)
+        d = self.t.members.pload(self.t._me()); d['proj']['workflow'] = mine; self.t.members.psave(self.t._me(), d)
+        self.assertEqual((self.hook(f, False), self.hook(f, True)), (2, 2))   # 钩子按 projects.json 现读
+
+        r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.e.inst), '--no-npm'], capture_output=True, text=True, env=self.e.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(self.e.inst, 'claude-settings.json')) as fh: deny = json.load(fh)['permissions']['deny']
+        self.assertIn(f'Edit(/{mine}/**)', deny)   # 权限拒绝表也护住项目自己设的路径
+
+    def test_scaffold_missing_skill_is_generated_with_note(self):
         cf = os.path.join(self.e.inst, 'config.json')
         with open(cf, encoding='utf-8') as f: cfg = json.load(f)
         cfg['team']['workflow'] = '/nonexistent/workflow-skill'
         with open(cf, 'w', encoding='utf-8') as f: json.dump(cfg, f, ensure_ascii=False)
         r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.e.inst), '--no-npm'], capture_output=True, text=True, env=self.e.env)
-        self.assertNotEqual(r.returncode, 0); self.assertIn('team.workflow', r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.e.inst, 'claude-settings.json')))
+        self.assertIn('team.workflow 读不了，按读不了处理', r.stdout)
 
     def test_review_rounds_and_shipped_versions_not_checked(self):
         tm, c = self.b.team, self.b.TEAM
@@ -146,14 +162,362 @@ class OnlyTheLead(Flow):
         self.assertNotIn('## 工作流', self.t.first_prompt(self.t.load(t['id']), 'origin/main'))
 
 
+class TeamDefault(Flow):
+    """team.workflow 是项目没单独设时的缺省：项目没设照它开闸门，项目写“无”明确关掉。"""
+    WF = '{skill}'
+
+    def project_wf(self, mark):
+        d = self.t.members.pload(self.t._me())
+        if mark is None: d['proj'].pop('workflow', None)
+        else: d['proj']['workflow'] = mark
+        self.t.members.psave(self.t._me(), d)
+
+    def test_project_unset_uses_team_default(self):
+        self.project_wf(None)
+        p = self.first_pm_prompt()
+        self.assertIn('## 工作流：极简', p); self.assertIn('MINI-WORKFLOW-BODY', p)
+        self.assertIsNotNone(self.b.team.gate_conf(self.t, 'proj', self.b.TEAM))
+
+    def test_project_off_overrides_team_default(self):
+        self.project_wf('无')
+        p = self.first_pm_prompt()
+        self.assertNotIn('## 工作流', p)
+        self.assertIsNone(self.b.team.gate_conf(self.t, 'proj', self.b.TEAM))
+
+    def test_project_builtin_overrides_team_custom(self):
+        self.project_wf('内置')
+        p = self.first_pm_prompt()
+        self.assertIn('## 工作流：版本负责人', p); self.assertNotIn('MINI-WORKFLOW-BODY', p)
+
+
+class UnsafePath(unittest.TestCase):
+    def test_runtime_does_not_follow_a_symlinked_workflow(self):
+        e = A.Inst(self)
+        target = os.path.join(e.work, 'target.md')
+        with open(target, 'w', encoding='utf-8') as f: f.write('SECRET-WORKFLOW')
+        link = os.path.join(e.work, 'linked.md'); os.symlink(target, link)
+        w = e.b.team.workflow({'workflow': link}, inst=str(e.inst), cfg=e.b.CFG)
+        self.assertEqual(w['body'], '')
+        self.assertIn('软链接', w.get('error', ''))
+
+
+class ShapeMatrix(unittest.TestCase):
+    """旧数据形状归一：缺键、null、空串、空白串、“默认”都是未设；只有“无”关闸门；“内置”和“版本负责人”是内置；其余是路径。"""
+
+    def test_project_shape_times_team_default(self):
+        e = A.Inst(self)
+        t, tm = e.t, e.b.team
+        def mk(name):
+            d = os.path.join(e.work, name); os.makedirs(d)
+            with open(os.path.join(d, 'SKILL.md'), 'w', encoding='utf-8') as f: f.write(MINI)
+            return os.path.realpath(d)
+        team_skill, project_skill = mk('team-wf'), mk('project-wf')
+        shapes = [('missing', None, 'follow'), ('null', None, 'follow'), ('empty', '', 'follow'), ('blank', ' \t ', 'follow'), ('default', '默认', 'follow'),
+                  ('off', '无', 'off'), ('builtin-word', '内置', 'builtin'), ('builtin-name', '版本负责人', 'builtin'), ('custom', project_skill, 'project')]
+        teams = [('empty', '', 'off'), ('builtin', '内置', 'builtin'), ('custom', team_skill, 'team')]
+        for team_name, team_wf, team_out in teams:
+            for shape_name, shape_wf, shape_out in shapes:
+                with self.subTest(team=team_name, shape=shape_name):
+                    d = t.members.pload(t._me())
+                    if shape_name == 'missing': d['proj'].pop('workflow', None)
+                    else: d['proj']['workflow'] = shape_wf
+                    t.members.psave(t._me(), d)
+                    c = dict(e.b.TEAM, workflow=team_wf)
+                    g = tm.gate_conf(t, 'proj', c)
+                    want = team_out if shape_out == 'follow' else shape_out
+                    if want == 'off':
+                        self.assertIsNone(g)
+                        continue
+                    self.assertIsNotNone(g)
+                    w = tm.workflow(g, inst=str(e.inst), cfg=e.b.CFG)
+                    self.assertNotIn('error', w)
+                    if want == 'builtin':
+                        self.assertTrue(w['builtin']); self.assertIn('版本负责人', w['body'])
+                    else:
+                        want_path = project_skill if want == 'project' else team_skill
+                        self.assertFalse(w['builtin']); self.assertEqual(g['workflow'], want_path)
+                        self.assertIn('MINI-WORKFLOW-BODY', w['body'])
+
+
 class NoGateNoBody(unittest.TestCase):
-    """项目没设 workflow（默认）：不设闸门，也不带工作流正文，负责人自己定怎么干。"""
+    """项目没设 workflow、实例也没写 team.workflow：不设闸门，也不带工作流正文，负责人自己定怎么干。"""
 
     def test_default_project_has_no_workflow_section(self):
         e = A.Inst(self)
         m = e.t.members.lead_of(e.t._me(), 'proj')
         t = e.task(title='x', thing='x', member=m['name'], status='approved')
         self.assertNotIn('## 工作流', e.t.first_prompt(e.t.load(t['id']), 'origin/main'))
+
+
+class SecureRead(unittest.TestCase):
+    """工作流正文的安全读取：legacy 路径、保存后换根、硬链接和换文件竞争都走运行时同一个入口。"""
+
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.t, self.tm = self.e.t, self.e.b.team
+
+    def write_wf(self, path, body='---\nname: x\n---\n\nBENIGN-WORKFLOW\n'):
+        os.makedirs(path)
+        with open(os.path.join(path, 'SKILL.md'), 'w', encoding='utf-8') as f: f.write(body)
+        return path
+
+    def read_project(self, wf):
+        d = self.t.members.pload(self.t._me()); d['proj']['workflow'] = wf; self.t.members.psave(self.t._me(), d)
+        g = self.tm.gate_conf(self.t, 'proj', self.e.b.TEAM)
+        self.assertIsNotNone(g)
+        return self.tm.workflow(g, inst=str(self.e.inst), cfg=self.e.b.CFG)
+
+    def test_legacy_symlink_and_middle_symlink_are_rejected(self):
+        target = self.write_wf(os.path.join(self.e.work, 'real-wf'), 'LEGACY-SYMLINK-BODY')
+        link = os.path.join(self.e.work, 'legacy-link'); os.symlink(target, link, target_is_directory=True)
+        w = self.read_project(link)
+        self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', '')); self.assertNotIn('LEGACY-SYMLINK-BODY', w['body'])
+
+        middle = os.path.join(self.e.work, 'middle-link')
+        os.symlink(self.e.work, middle, target_is_directory=True)
+        w = self.read_project(os.path.join(middle, 'real-wf'))
+        self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', ''))
+
+    def test_root_replaced_by_a_symlink_after_saving_is_rejected(self):
+        f = os.path.join(self.e.work, 'one.md')
+        with open(f, 'w', encoding='utf-8') as x: x.write('ORIGINAL')
+        ok, msg = self.t.members.set_switches(self.t._me(), 'proj', {'workflow': f})
+        self.assertTrue(ok, msg)
+        saved = self.t.members.pload(self.t._me())['proj']['workflow']
+        self.assertTrue(os.path.isabs(saved)); self.assertNotIn('..', saved)
+        os.unlink(f)
+        target = os.path.join(self.e.work, 'swapped.md')
+        with open(target, 'w', encoding='utf-8') as x: x.write('POSTSAVE-ROOT-SYMLINK-CANARY')
+        os.symlink(target, f)
+        w = self.read_project(saved)
+        self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', ''))
+
+        wf = self.write_wf(os.path.join(self.e.work, 'dir-wf'), 'ORIGINAL-DIR')
+        ok, msg = self.t.members.set_switches(self.t._me(), 'proj', {'workflow': wf})
+        self.assertTrue(ok, msg)
+        saved = self.t.members.pload(self.t._me())['proj']['workflow']
+        os.rename(wf, wf + '.moved'); os.symlink(wf + '.moved', wf, target_is_directory=True)
+        w = self.read_project(saved)
+        self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', ''))
+
+    def test_hardlinks_to_private_and_credential_files_are_rejected(self):
+        secret = os.path.join(self.e.work, 'secret', 'private.md')
+        with open(secret, 'w', encoding='utf-8') as x: x.write('PRIVATE-HARDLINK-CANARY')
+        link = os.path.join(self.e.work, 'private-link.md'); os.link(secret, link)
+        w = self.read_project(link)
+        self.assertEqual(w['body'], ''); self.assertIn('硬链接', w.get('error', '')); self.assertNotIn('PRIVATE-HARDLINK-CANARY', w['body'])
+
+        cred_dir = os.path.join(self.e.work, 'credstore'); os.makedirs(cred_dir)
+        cred = os.path.join(cred_dir, 'cred.md')
+        with open(cred, 'w', encoding='utf-8') as x: x.write('CRED-HARDLINK-CANARY')
+        self.e.b.CFG['credential_paths'] = list(self.e.b.CFG.get('credential_paths') or []) + [cred_dir]
+        link2 = os.path.join(self.e.work, 'cred-link.md'); os.link(cred, link2)
+        w = self.read_project(link2)
+        self.assertEqual(w['body'], ''); self.assertIn('硬链接', w.get('error', '')); self.assertNotIn('CRED-HARDLINK-CANARY', w['body'])
+
+    def test_oversize_workflow_is_rejected(self):
+        wf = self.write_wf(os.path.join(self.e.work, 'large-wf'), 'x' * (256 * 1024 + 1))
+        w = self.read_project(wf)
+        self.assertEqual(w['body'], ''); self.assertIn('超过 256KB', w.get('error', ''))
+
+    @unittest.skipUnless(hasattr(ctypes.CDLL(None, use_errno=True), 'renameat2'), '需要 renameat2')
+    def test_rename_exchange_race_never_reads_the_decoy(self):
+        wf = self.write_wf(os.path.join(self.e.work, 'race-wf'))
+        f = os.path.join(wf, 'SKILL.md'); stage = os.path.join(wf, '.stage')
+        secret = os.path.join(self.e.work, 'secret', 'race-secret.md')
+        with open(secret, 'w', encoding='utf-8') as x: x.write('PRIVATE-CANARY-RACE')
+        os.symlink(secret, stage)
+        libc = ctypes.CDLL(None, use_errno=True)
+        stop = []
+        def flip():
+            while not stop:
+                libc.renameat2(-100, os.fsencode(f), -100, os.fsencode(stage), 2)
+        th = threading.Thread(target=flip, daemon=True); th.start()
+        err = benign = 0
+        try:
+            for i in range(1200):
+                w = self.read_project(wf)
+                body = w.get('body') or ''
+                self.assertNotIn('PRIVATE-CANARY-RACE', body)
+                if w.get('error'): err += 1
+                else: benign += 1
+                if err and benign and i > 80: break
+        finally:
+            stop.append(1); th.join(2)
+        self.assertTrue(err, '竞争里应当撞到软链接并被拒绝')
+        self.assertTrue(benign, '竞争里应当仍读到本来的正文')
+
+
+    def test_runtime_symlink_error_gives_realpath_and_project_set_command(self):
+        target = self.write_wf(os.path.join(self.e.work, 'real-wf-fix'))
+        link = os.path.join(self.e.work, 'legacy-link-fix'); os.symlink(target, link, target_is_directory=True)
+        w = self.read_project(link)
+        err = w.get('error', '')
+        self.assertEqual(w['body'], '')
+        self.assertIn('这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：' + os.path.realpath(target), err)
+        self.assertIn('tasks.py project --do set --project proj --workflow ' + os.path.realpath(target), err)
+
+    def test_team_symlink_error_gives_config_key_fix(self):
+        target = self.write_wf(os.path.join(self.e.work, 'team-real-wf'))
+        link = os.path.join(self.e.work, 'team-link'); os.symlink(target, link, target_is_directory=True)
+        w = self.tm.workflow(dict(self.e.b.TEAM, workflow=link), inst=str(self.e.inst), cfg=self.e.b.CFG)
+        self.assertEqual(w['body'], '')
+        self.assertIn('改成真实路径：' + os.path.realpath(target), w.get('error', ''))
+        self.assertIn('把 config.json 的 team.workflow 改成 ' + os.path.realpath(target), w.get('error', ''))
+
+    def test_fifo_is_rejected_within_one_second_as_file_and_skill_file(self):
+        wfmod = self.tm.wfpath
+        code = (
+            'import importlib.util,sys\n'
+            'sp=importlib.util.spec_from_file_location("wf",sys.argv[1]); m=importlib.util.module_from_spec(sp); sp.loader.exec_module(m)\n'
+            'try: m.read_secure(sys.argv[2],sys.argv[3],{})\n'
+            'except Exception as e: print(type(e).__name__+": "+str(e))\n'
+        )
+        for name in ('fifo.md', 'fifo-wf/SKILL.md'):
+            with self.subTest(name=name):
+                f = os.path.join(self.e.work, name)
+                os.makedirs(os.path.dirname(f), exist_ok=True); os.mkfifo(f)
+                setting = os.path.dirname(f) if name.endswith('SKILL.md') else f
+                r = subprocess.run([sys.executable, '-c', code, wfmod.__file__, setting, str(self.e.inst)], capture_output=True, text=True, timeout=1)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('不是文件', r.stdout + r.stderr)
+
+    def test_nul_and_missing_platform_capabilities_are_controlled_workflow_errors(self):
+        wfmod = self.tm.wfpath
+        with self.assertRaises(wfmod.WorkflowError) as cm:
+            wfmod.read_secure('bad\0path', str(self.e.inst), {})
+        self.assertIn('这个平台读不了自定义工作流', str(cm.exception)); self.assertIn('NUL', str(cm.exception))
+
+        had = os.O_NOFOLLOW
+        try:
+            delattr(os, 'O_NOFOLLOW')
+            with self.assertRaises(wfmod.WorkflowError) as cm:
+                wfmod.read_secure('x.md', str(self.e.inst), {})
+            self.assertIn('这个平台读不了自定义工作流', str(cm.exception)); self.assertIn('O_NOFOLLOW', str(cm.exception))
+        finally:
+            os.O_NOFOLLOW = had
+
+        real_open = os.open
+        def no_dirfd(part, flags, *args, **kwargs):
+            if 'dir_fd' in kwargs: raise NotImplementedError('dir_fd')
+            return real_open(part, flags, *args, **kwargs)
+        with mock.patch.object(os, 'open', no_dirfd):
+            with self.assertRaises(wfmod.WorkflowError) as cm:
+                wfmod.read_secure('x.md', str(self.e.inst), {})
+        self.assertIn('这个平台读不了自定义工作流', str(cm.exception)); self.assertIn('dir_fd', str(cm.exception))
+
+    def test_casefold_same_identity_is_rejected_with_fake_open_and_fstat(self):
+        root = self.write_wf(os.path.join(self.e.work, 'CaseRoot', 'wf'), 'CASEFOLD-PRIVATE-CANARY')
+        private_root = os.path.dirname(root)
+        lower = os.path.join(self.e.work, 'caseroot', 'wf')
+        cfg = dict(self.e.b.CFG); cfg['private'] = {'paths': [private_root]}
+        real_open, real_fstat = os.open, os.fstat
+        fstat_calls = []
+        attempts = []
+        def ci_open(part, flags, *args, **kwargs):
+            try: return real_open(part, flags, *args, **kwargs)
+            except FileNotFoundError:
+                fd = kwargs.get('dir_fd')
+                if fd is None or not isinstance(part, str): raise
+                try: parent = os.readlink('/proc/self/fd/%d' % fd)
+                except OSError: raise
+                entries = os.listdir(parent); attempts.append((part, parent, entries))
+                for name in entries:
+                    if name != part and name.casefold() == part.casefold():
+                        return real_open(name, flags, *args, **kwargs)
+                raise
+        def fake_fstat(fd):
+            st = real_fstat(fd); fstat_calls.append((st.st_dev, st.st_ino)); return st
+        with mock.patch.object(os, 'open', ci_open), mock.patch.object(os, 'fstat', fake_fstat):
+            with self.assertRaises(self.tm.wfpath.WorkflowError) as cm:
+                self.tm.wfpath.read_secure(lower, str(self.e.inst), cfg)
+        self.assertIn('私密', str(cm.exception), (str(cm.exception), attempts, lower, private_root)); self.assertNotIn('CASEFOLD-PRIVATE-CANARY', str(cm.exception))
+        self.assertTrue(fstat_calls)
+
+    def test_bind_mount_same_identity_is_rejected_with_fake_open_and_fstat(self):
+        private_root = os.path.join(self.e.work, 'BindSecret')
+        private_wf = self.write_wf(os.path.join(private_root, 'wf'), 'BIND-PRIVATE-CANARY')
+        view_root = os.path.join(self.e.work, 'InnocentBind')
+        view_wf = self.write_wf(os.path.join(view_root, 'wf'), 'BIND-BENIGN-DECOY')
+        cfg = dict(self.e.b.CFG); cfg['private'] = {'paths': [private_root]}
+        real_open, real_fstat = os.open, os.fstat
+        mapping = {
+            os.path.realpath(view_root): os.stat(private_root),
+            os.path.realpath(view_wf): os.stat(private_wf),
+            os.path.realpath(os.path.join(view_wf, 'SKILL.md')): os.stat(os.path.join(private_wf, 'SKILL.md')),
+        }
+        def fake_open(part, flags, *args, **kwargs):
+            return real_open(part, flags, *args, **kwargs)   # 打开走 innocent 名字；fstat 模拟同一文件身份
+        def fake_fstat(fd):
+            try: path = os.path.realpath(os.readlink('/proc/self/fd/%d' % fd))
+            except OSError: path = ''
+            return mapping.get(path) or real_fstat(fd)
+        with mock.patch.object(os, 'open', fake_open), mock.patch.object(os, 'fstat', fake_fstat):
+            with self.assertRaises(self.tm.wfpath.WorkflowError) as cm:
+                self.tm.wfpath.read_secure(view_wf, str(self.e.inst), cfg)
+        self.assertIn('私密', str(cm.exception)); self.assertNotIn('BIND-BENIGN-DECOY', str(cm.exception))
+
+    def test_status_and_owner_alert_show_workflow_problem_once(self):
+        target = self.write_wf(os.path.join(self.e.work, 'visible-real-wf'))
+        link = os.path.join(self.e.work, 'visible-link'); os.symlink(target, link, target_is_directory=True)
+        d = self.t.members.pload(self.t._me()); d['proj']['workflow'] = link; self.t.members.psave(self.t._me(), d)
+        lines = self.e.b.workflow_problem_lines()
+        self.assertTrue(any('项目 proj 的工作流读不了' in x for x in lines), lines)
+        self.assertTrue(any('tasks.py project --do set --project proj --workflow ' + os.path.realpath(target) in x for x in lines), lines)
+        self.assertIn('项目 proj 的工作流读不了', self.e.b.status_text({}))
+
+        posts = []
+        old = self.e.b.owner_say
+        self.e.b.owner_say = lambda text: posts.append(text) or True
+        try:
+            self.e.b.workflow_watch(force=True)
+            self.e.b.workflow_watch(force=True)
+        finally:
+            self.e.b.owner_say = old
+        self.assertEqual(len(posts), 1)
+        self.assertIn('工作流读不了', posts[0]); self.assertIn('tasks.py project --do set --project proj', posts[0])
+
+
+class BadShapeClosed(unittest.TestCase):
+    """非字符串 workflow：运行时、scaffold、private_guard 三处都按 projects.json 形状不对失败关闭。"""
+
+    def test_non_string_shapes_are_closed_in_all_three_places(self):
+        e = A.Inst(self)
+        pj = os.path.join(e.inst, 'state', 'projects.json')
+        original = Path(pj).read_text(encoding='utf-8')
+        victim = os.path.join(e.work, 'victim.txt')
+        shapes = [1, True, ['x'], {'x': 1}]
+        try:
+            for shape in shapes:
+                with self.subTest(shape=shape):
+                    d = json.loads(original); d['proj']['workflow'] = shape
+                    Path(pj).write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+                    g = e.b.team.gate_conf(e.t, 'proj', e.b.TEAM)
+                    self.assertIsNotNone(g); self.assertIn('projects.json 形状不对', e.b.team.shape_error(g))
+                    self.assertIn('projects.json 形状不对', e.b.team.gate(e.t, 'proj', {'title': 'x', 'plan': 'p'}, g))
+                    err = e.b.team.register_plan(e.t, 'proj', '形状方案', '任务:\n- x', e.b.TEAM)
+                    self.assertIn('projects.json 形状不对', err)
+
+                    r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(e.inst), '--no-npm'], capture_output=True, text=True, env=e.env)
+                    self.assertNotEqual(r.returncode, 0); self.assertIn('形状不对', r.stdout + r.stderr)
+
+                    h = e.hook('private_guard.py', 'Edit', {'file_path': victim, 'old_string': 'a', 'new_string': 'b'})
+                    self.assertEqual(h.returncode, 2); self.assertIn('形状不对', h.stderr)
+        finally:
+            Path(pj).write_text(original, encoding='utf-8')
+
+    def test_corrupt_projects_json_is_closed_at_runtime(self):
+        e = A.Inst(self)
+        pj = Path(e.inst) / 'state' / 'projects.json'
+        original = pj.read_text(encoding='utf-8')
+        try:
+            pj.write_text('{bad json', encoding='utf-8')
+            g = e.b.team.gate_conf(e.t, 'proj', e.b.TEAM)
+            self.assertIsNotNone(g); self.assertIn('projects.json 形状不对或损坏', e.b.team.shape_error(g))
+            self.assertIn('projects.json 形状不对或损坏', e.b.team.gate(e.t, 'proj', {'title': 'x', 'plan': 'p'}, g))
+        finally:
+            pj.write_text(original, encoding='utf-8')
 
 
 if __name__ == '__main__':

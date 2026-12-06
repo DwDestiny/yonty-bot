@@ -98,11 +98,11 @@
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |
 | `routing` | `{"talk_min": 30, "fast_path": {"max_chars": 20}}` | 路由：“对话中”（`/talk 成员名`）多久没说话过期，分钟；短消息快速路径的字数上限。见 architecture.md、members.md |
-| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（缺省工作流，项目没单独设时用：写 `内置` 或你自己的 skill 目录、`.md` 路径。项目设 `无` 就是不要闸门；项目和 `team.workflow` 都没设就没有闸门。项目自己的闸门用 `tasks.py project --do set --workflow …` 改；细节见 [workflow.md](workflow.md)） |
+| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（缺省工作流，项目没单独设时用：写 `内置`/`版本负责人` 或你自己的 skill 目录、`.md` 路径，自定义路径按逐级打开确认过的绝对路径和安全边界检查。项目设 `无` 就是不要闸门；项目和 `team.workflow` 都没设就没有闸门。自定义工作流会关掉 `max_reviews`、`brief_check` 和版本那几条检查。项目自己的闸门用 `tasks.py project --do set --workflow …` 改；细节见 [workflow.md](workflow.md)） |
 | `tasks.resources.default_small_gb` | `2` | 方案里的任务没有同类历史时，开工估算按多少 G |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
-`team.workflow` 的版本差异：缺省工作流从下一版起生效。5.0.2 里这个键还不开闸门，只被 scaffold、启动检查和编辑保护读到；要开闸门必须在项目上设置。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
+`team.workflow` 的版本差异：缺省工作流在 5.0.2 里还不开闸门；本未发布节对应的版本起生效，项目没单独设时用它开闸门。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
 
@@ -116,7 +116,7 @@
 | `tasks.members.max_subs` | `8` | 一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占） |
 | `tasks.members.max_total` | `40` | 整个实例在岗的成员最多几个 |
 
-派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）；`tasks.accept_agent` 是实例的缺省，不写是 claude。
+派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）。项目的 `workflow` 写“无”是不要闸门，写“默认”或留空回到 `team.workflow` 缺省；自定义路径保存时先解析成真实路径，再对真实路径做一次安全读取并保存真实路径；真实路径里任何一级软链接、硬链接、实例运行态、私密路径、凭据路径、系统目录，或不存在、不是文件、读不了，当场报错不保存。`tasks.accept_agent` 是实例的缺省，不写是 claude。
 
 ## 成员的 token 策略（4.0）
 

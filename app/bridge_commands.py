@@ -121,6 +121,8 @@ def need_list(act=None):
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     miss = br.deps_missing()
     if miss: need.insert(0, "缺系统依赖：" + upg.deps_text(miss))
+    try: need += br.workflow_problem_lines()
+    except Exception: br.log.exception("workflow problems not listed")
     try: need += [f"{r['from'].get('ref') or r['from'].get('label')} 问你：{br.short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
                   and (not r["from"].get("task") or r["from"]["task"] in live_ids)][:5] if br.TASKS_ON else []   # #65：结束了的、停工项目的任务的提问不算要你处理
@@ -599,7 +601,7 @@ def dispatch_block(ev, d):
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"
-        wf = team.gate_conf(tasks._me(), proj, br.TEAM)   # 5.0：项目写了 workflow 才设闸门；默认不设，负责人自己定怎么干
+        wf = team.gate_conf(tasks._me(), proj, br.TEAM)   # 5.0：项目写了 workflow 用它，没写用 team.workflow 缺省；两处都没写或项目写“无”就不设
         if wf is None:
             if team.held(proj): return f"{proj} 停工中，不派"
             if d.get("plan") and not (team.plan_of(proj, d["plan"]) or {}) or team.dropped(proj, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"

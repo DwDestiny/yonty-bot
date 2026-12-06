@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -66,7 +66,25 @@ def idle_now():
         and (not up.get("status") or up["status"] in br.UP_FINAL)
 
 
-def owner_say(text): return bool(br.owner_dm("feishu" if br.FEISHU_ON else "wecom", text))
+def owner_say(text):
+    """给主人发一条；False 是没发出去（没配渠道或发送失败），True/消息 ID/None 都算交给渠道了。"""
+    c, r = br.owner_post("feishu" if br.FEISHU_ON else "wecom", text)
+    return bool(c) and r is not False
+
+
+def workflow_watch(force=False):
+    """工作流读不了要直接到主人眼前：同一组问题只发一次；修好再坏才再发。"""
+    now = time.time()
+    if not force and now < br.WF_WATCH_NEXT[0]: return
+    br.WF_WATCH_NEXT[0] = now + 60
+    lines = br.workflow_problem_lines()
+    fp = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else ""
+    st = br.load(br.WORKFLOW_ALERT_FILE, {})
+    if lines and st.get("sent") != fp:
+        if br.owner_say("工作流读不了，主负责人会按没有工作流正文干活。按下面改：\n" + "\n".join("· " + x for x in lines)):
+            br.save(br.WORKFLOW_ALERT_FILE, {"sent": fp, "at": now})
+    elif not lines and st.get("sent"):
+        br.save(br.WORKFLOW_ALERT_FILE, {"sent": "", "at": now})
 
 
 def auto_upgrade():

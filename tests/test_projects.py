@@ -157,6 +157,83 @@ class ProjectCmdTest(Base):
         e.seed_lead()
         self.assertEqual(e.t.members.lead_gate(me, str(e.repo)), '')
 
+    def test_workflow_path_is_checked_before_saving(self):
+        before = dict(self.projects().get('proj') or {})
+        ok, msg = self.cmd('project', do='set', project='proj', workflow='/nonexistent/workflow-skill')
+        self.assertFalse(ok); self.assertIn('不存在', msg); self.assertIn('没改', msg)
+        self.assertEqual(self.projects().get('proj'), before)
+
+        d = self.e.work / 'looks.md'; d.mkdir()
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(d))
+        self.assertFalse(ok); self.assertIn('不是文件', msg)
+        self.assertEqual(self.projects().get('proj'), before)
+
+        f = self.e.work / 'bad.md'; f.write_bytes(b'\xff\xfe\x00')
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(f))
+        self.assertFalse(ok); self.assertIn('读不了', msg)
+        self.assertEqual(self.projects().get('proj'), before)
+
+    def test_workflow_off_is_explicit_and_default_clears_override(self):
+        skill = self.e.work / 'wf'; skill.mkdir(); (skill / 'SKILL.md').write_text('---\nname: 自己的\n---\n\n照自己的做\n', encoding='utf-8')
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(skill))
+        self.assertTrue(ok, msg); self.assertEqual(self.projects()['proj']['workflow'], str(skill))
+        ok, msg = self.cmd('project', do='set', project='proj', workflow='无')
+        self.assertTrue(ok, msg); self.assertEqual(self.projects()['proj']['workflow'], '无')   # 明确不要闸门，不等于没设
+        ok, msg = self.cmd('project', do='set', project='proj', workflow='默认')
+        self.assertTrue(ok, msg); self.assertNotIn('workflow', self.projects()['proj'])   # 回到 team.workflow 缺省
+
+    def wfdir(self, path):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / 'SKILL.md').write_text('---\nname: x\n---\n\nbody\n', encoding='utf-8')
+        return path
+
+    def test_workflow_relative_path_is_saved_as_absolute_realpath(self):
+        wf = self.wfdir(self.e.inst / 'wfrel')
+        ok, msg = self.cmd('project', do='set', project='proj', workflow='wfrel/../wfrel')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.projects()['proj']['workflow'], os.path.realpath(wf))   # 不随服务或钩子的 cwd 变
+
+    def test_workflow_save_resolves_outer_symlink_but_still_rejects_inner_symlink(self):
+        real = self.e.work / 'real.md'; real.write_text('body', encoding='utf-8')
+        link = self.e.work / 'link.md'; link.symlink_to(real)
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(link))
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.projects()['proj']['workflow'], os.path.realpath(real))
+        self.assertIn('已按真实路径保存：' + os.path.realpath(real), msg)
+
+        target = self.wfdir(self.e.work / 'wf-target')
+        parent_link = self.e.work / 'wf-parent-link'; parent_link.symlink_to(target, target_is_directory=True)
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(parent_link))
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.projects()['proj']['workflow'], os.path.realpath(target))
+        self.assertIn('已按真实路径保存：' + os.path.realpath(target), msg)
+
+        dangling_dir = self.e.work / 'wf-skill-link'; dangling_dir.mkdir()
+        (dangling_dir / 'SKILL.md').symlink_to(real)
+        ok, msg = self.cmd('project', do='set', project='proj', workflow=str(dangling_dir))
+        self.assertFalse(ok); self.assertIn('软链接', msg)
+
+    def test_workflow_rejects_private_credentials_instance_state_and_system_dirs(self):
+
+        for path, word in (
+            (self.wfdir(self.e.work / 'secret' / 'wf'), '私密'),
+            (self.wfdir(self.e.inst / 'state' / 'wf'), '运行态'),
+            (self.wfdir(self.e.inst / 'logs' / 'wf'), '运行态'),
+            (self.wfdir(self.e.inst / 'inbox' / 'wf'), '运行态'),
+        ):
+            ok, msg = self.cmd('project', do='set', project='proj', workflow=str(path))
+            self.assertFalse(ok, str(path)); self.assertIn(word, msg)
+        for path, word in ((str(self.e.inst / 'config.json'), '配置'), ('~/.config/codeup/wf', '凭据'), ('/etc/wf', '系统目录')):
+            ok, msg = self.cmd('project', do='set', project='proj', workflow=path)
+            self.assertFalse(ok, path); self.assertIn(word, msg)
+
+    def test_workflow_rejects_private_regex_paths(self):
+        e = A.Inst(self, cfg_patch=lambda c: c['private']['paths'].append(r'/\.private(/|\b)'))
+        wf = e.work / '.private' / 'wf'; wf.mkdir(parents=True); (wf / 'SKILL.md').write_text('body', encoding='utf-8')
+        ctx = dict(self.ctx)
+        ok, msg = e.t.members.command(e.t._me(), 'project', {'do': 'set', 'project': 'proj', 'workflow': str(wf)}, ctx)
+        self.assertFalse(ok); self.assertIn('私密', msg)
+
 
 class SameNameRepoTest(Base):
     def test_two_dirs_with_one_name_keep_their_own_leads(self):

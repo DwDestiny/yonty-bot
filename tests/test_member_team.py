@@ -261,6 +261,7 @@ class Dispatch(Base):
             args = ('--line', 'A', flag) + ((val,) if val else ())
             rec = self.dispatch('被拒' + flag, *args, ok=False)
             self.assertFalse(rec['ok'], flag)
+            if flag == '--review-again': self.assertIn('成员派活不能带', rec['error'])
         rec = self.dispatch('正式发布 stable', '--line', 'A', ok=False); self.assertFalse(rec['ok'])
         self.assertEqual([t['title'] for t in self.t.all_tasks() if t['title'].startswith('被拒')], [])
 

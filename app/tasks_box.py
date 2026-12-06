@@ -4,10 +4,19 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, re, shlex, shutil, signal, subprocess, sys, time
+import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑好、不再换的模块
+
+
+def _load_wfpath():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_box_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
 
 __all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
@@ -61,46 +70,23 @@ def _scope_reads(sc):
 
 
 def private_rules():
-    """config.json 的 private.paths 拆成（字面路径的真实路径，正则）。字面路径按存在的算，正则照样编进去（字面路径当正则也匹配自己）。"""
-    pats = [tk.X(p) for p in (tk.CFG.get("private") or {}).get("paths") or []]
-    rx = []
-    for p in pats:
-        try: rx.append(re.compile(p))
-        except re.error: pass
-    lits = [os.path.realpath(p) for p in pats if p.startswith("/") and os.path.lexists(p)]
-    return lits, rx
+    """config.json 的 private.paths 拆成（字面路径的真实路径，正则）。沙箱和工作流路径校验用同一套。"""
+    return wfpath.private_rules(tk.CFG)
 
 
 def is_private(p, rules=None):
     """这个真实路径是不是私密的：在字面私密路径下面，或者被私密正则匹配上。建定时任务的范围检查和沙箱盖哪些目录用同一套。"""
-    lits, rx = rules or tk.private_rules()
-    return tk._under(p, lits) or any(x.search(p) or x.search(p + "/") for x in rx)
+    return wfpath.is_private(p, rules or tk.private_rules())
 
 
 def link_hops(p, hops=40):
-    """软链接一环一环指到哪：每一环写的路径、真正走到的路径，最后一个是真实路径。绕圈的、断的走到哪算哪。
-    “链接目录加 ..”要先走进链接指的目录再往上，不能按字面消掉 ..；真实路径只从最开始那个链接算。"""
-    out, end = [], os.path.realpath(p)
-    while len(out) < hops:
-        try: to = os.path.join(os.path.dirname(p), os.readlink(p)).rstrip("/") or "/"
-        except OSError: break
-        d, name = os.path.split(to)
-        p = os.path.realpath(to) if name in ("", ".", "..") else os.path.join(os.path.realpath(d), name)
-        out += [os.path.normpath(to), p]
-    return [h for h in dict.fromkeys(out) if h != end] + [end]
+    """软链接一环一环指到哪：每一环写的路径、真正走到的路径，最后一个是真实路径。绕圈的、断的走到哪算哪。"""
+    return wfpath.link_hops(p, hops)
 
 
 def named_private(p, rules=None):
-    """按写法（不解析软链接）看是不是私密的：自己和每一级上级里有软链接时，链接的名字、链上每一环也算。
-    先解析再看，私密名字的链接就看不出来了。"""
-    rules = rules or tk.private_rules()
-    p = os.path.normpath(os.path.abspath(p))
-    if tk.is_private(os.path.realpath(p), rules) or any(x.search(p) or x.search(p + "/") for x in rules[1]): return True
-    parts = p.split(os.sep)
-    for i in range(2, len(parts) + 1):
-        q = os.sep.join(parts[:i])
-        if os.path.islink(q) and any(tk.is_private(h, rules) for h in tk.link_hops(q)): return True
-    return False
+    """按写法（不解析软链接）看是不是私密的：自己和每一级上级里有软链接时，链接的名字、链上每一环也算。"""
+    return wfpath.named_private(p, rules or tk.private_rules())
 
 
 def _private_cover(roots, reads, keep_cred=(), skip=()):
