@@ -1840,7 +1840,7 @@ def _confmap(src):
     return (getattr(src, "T", {}) or {}).get("agents") or {}
 
 
-def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True):
+def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True, bootstrap=True):
     """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人定下的模型）、raw、configured、
     disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
     status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。"""
@@ -1863,7 +1863,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     if discovered: conf.setdefault("repos", ["*"])   # 自动发现没写范围：边界不设额外仓库名单；显式写配置（哪怕 repos 空）照旧以配置为准
     full_config = bool(configured and base.get("model"))
     need_probe = bool(getattr(cls, "discover", False) and installed and not disabled and not config_error and (probe or refresh) and (not full_config or probe_configured))
-    entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe, wait_probe, program, discovered) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
+    entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe, wait_probe, program, discovered and bootstrap) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
     if not (base.get("bin") or base.get("cmd")) and isinstance(entry.get("program"), str) and entry.get("program"):
         conf["bin"] = entry["program"]   # 清单里记下的绝对真实路径就是之后起程序用的路径
         ag = cls(conf)
@@ -1921,7 +1921,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             status, why = "no_model", default_bad + "；请重新 /agents default"
         elif not model:
             status, why = "no_model", tr("agents.no_model")
-    if status == "ok" and not model:
+    if status == "ok" and not model and not getattr(cls, "builtin", False):
         status, why = "no_model", tr("agents.no_model")
     if status == "ok" and pw:
         status, why = "paused", pw
@@ -1934,14 +1934,14 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
 
 
-def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False):
+def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False, bootstrap=True):
     """这一轮最终用哪个模型的唯一收口。返回 {ok,model,effort,info,why,ignored}：
     - 没写 stored：用这家的合法模型（配置，或复核后仍在清单里的主人默认）。
     - stored 等于合法模型：接受（智能体命令复述当前值不算改模型）。
     - 不支持自动发现的：stored 必须是实例配置里列得出的模型，否则回落配置模型。
     - 支持自动发现的：订阅制（适配器类声明 billing）的清单模型都可接受；按模型标价的，清单标明免费的 stored 可接受，付费或价格未知的只有 owner_override 为真（主人亲手定过）才接受。
     - 其余 stored 不采用，回落合法模型，ignored 记下原值；这家本身不可用时 ok=False。"""
-    info = profile(src, name, probe=False)
+    info = profile(src, name, probe=False, bootstrap=bootstrap)
     if ignore_pause and info.get("status") == "paused":   # 更新自检是在“正在更新”的暂停期内跑：只借收口拿模型，不影响开工路径的暂停拦截
         info = dict(info, usable=True, status="ok", why="", paused="")
     if name == "claude":
@@ -1959,10 +1959,160 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
     return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
 
 
-def check_member_model(src, name, model, owner_direct=False):
+# ---------- 可用清单和按顺序选用（只读缓存，不触发探测） ----------
+def _realish(src, path):
+    """按 tasks._real 的同一套展开/真实路径规则；单元测试只给配置字典时用本机规则。"""
+    fn = getattr(src, "_real", None)
+    return fn(path) if callable(fn) else (os.path.realpath(os.path.expanduser(str(path))) if path else "")
+
+
+def _project_repo(src, repo):
+    """--repo 写的是项目短名时，经 members 的项目表找仓库；找不到就按原值比。"""
+    repo = str(repo or "").strip()
+    if repo and os.sep not in repo and not repo.startswith("~"):
+        fn = getattr(getattr(src, "members", None), "repo_of_project", None)
+        if callable(fn):
+            try:
+                found = fn(src, repo)
+                if found: return found
+            except Exception: pass
+    return repo
+
+
+def _in_repo(src, info, repo):
+    """这家按配置能不能用于这个项目。Claude 是内置兜底，没有 repos 边界；别家的空名单就是不用在这个项目。"""
+    if not repo or getattr(info.get("cls"), "builtin", False): return True
+    conf = info.get("conf") if isinstance(info.get("conf"), dict) else {}
+    entries = conf.get("repos") or []
+    if isinstance(entries, str): entries = [entries]
+    if not isinstance(entries, (list, tuple)): entries = []
+    want_real = _realish(src, _project_repo(src, repo))
+    for x in entries:
+        x = str(x or "").strip()
+        if not x: continue
+        if x == "*" or x == str(repo): return True
+        if want_real and _realish(src, x) == want_real: return True
+    return False
+
+
+def _choice_profiles(src):
+    return {n: profile(src, n, probe=False, bootstrap=False) for n in AGENTS}
+
+
+def available(src, repo=None):
+    """登记表里各家的当前可用性，顺序和 /agents models 的总览一致。只读已有清单缓存，绝不触发探测。"""
+    out = []
+    for n, info in _choice_profiles(src).items():
+        cls = info.get("cls")
+        out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
+                    "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
+                    "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo)})
+    return out
+
+
+def _canon_name(x):
+    return ALIAS.get(str(x or "").strip().lower(), "")
+
+
+def assignment_map(text, kind):
+    """命令行里的 名字=值,名字=值 覆盖表；键接受别名，结果一律是正式名字。"""
+    out = {}
+    for part in re.split(r"[,，]", str(text or "")):
+        part = part.strip()
+        if not part: continue
+        key, sep, val = part.partition("=")
+        name = _canon_name(key)
+        if not sep or not key.strip() or not val.strip(): raise ValueError(tr("agents.bad_assignment", kind=kind, value=part))
+        if not name: raise ValueError(tr("agents.unknown", name=key.strip()))
+        out[name] = val.strip()
+    return out
+
+
+def _canon_overrides(v):
+    """纯函数入口也接受还没按别名规整的 dict。"""
+    out = {}
+    for k, val in (v or {}).items():
+        n = _canon_name(k)
+        if n: out[n] = str(val or "").strip()
+    return out
+
+
+def _candidate_names(prefer, fallback):
+    raw = [prefer] + ([x for x in re.split(r"[,，]", fallback) if x.strip()] if isinstance(fallback, str) else list(fallback or ()))
+    out = []
+    for x in raw:
+        if not str(x or "").strip(): continue
+        n = _canon_name(x)
+        if not n: return out, str(x).strip()
+        if n not in out: out.append(n)
+    return out, ""
+
+
+def _tried_reason(x):
+    return tr("agents.choice_reason", name=x["name"], why=x.get("why") or x.get("status") or "")
+
+
+def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=None):
+    """按 prefer、fallback 的顺序选第一家 usable 且 in_repo 的。模型覆盖先过 check_member_model 的代办闸门，最终值仍由 resolve_launch_model 收口。"""
+    if not str(prefer or "").strip(): return {"ok": False, "error": tr("agents.choice_need_prefer"), "tried": []}
+    names, bad = _candidate_names(prefer, fallback)
+    if bad: return {"ok": False, "error": tr("agents.unknown", name=bad), "tried": []}
+    models, efforts = _canon_overrides(models), _canon_overrides(efforts)
+    infos, tried = _choice_profiles(src), []
+    for name in names:
+        info, row = infos[name], {"name": name}
+        status, why = info.get("status") or "", info.get("why") or ""
+        if not info.get("usable"):
+            tried.append(dict(row, status=status, why=why)); continue
+        if not _in_repo(src, info, repo):
+            tried.append(dict(row, status="not_in_repo", why=tr("agents.not_in_repo", label=info.get("label") or name, repo=repo))); continue
+        want, want_effort = models.get(name, ""), efforts.get(name, "")
+        if want and name == "claude":
+            legal = list(getattr(src, "MODELS", ()) or ())
+            if legal and want.lower() not in legal:
+                tried.append(dict(row, status="model_unknown", why=tr("agents.model_unknown", model=want, label=info.get("label") or name))); continue
+        if want and name != "claude":
+            ok, _msg, _owner = check_member_model(src, name, want, owner_direct=True, bootstrap=False)
+            if not ok:
+                rows = {m["id"] for m in legal_model_rows(info)}
+                status = "model_unknown" if not valid_model_id(want) or want not in rows else "model_not_allowed"
+                tried.append(dict(row, status=status, why=tr("agents." + status, model=want, label=info.get("label") or name))); continue
+        rr = resolve_launch_model(src, name, want, want_effort, owner_override=False, bootstrap=False)
+        if not rr.get("ok"):
+            tried.append(dict(row, status=info.get("status") or "unusable", why=rr.get("why") or why)); continue
+        if want and rr.get("ignored") == want:
+            tried.append(dict(row, status="model_not_allowed", why=tr("agents.model_not_allowed", model=want, label=info.get("label") or name))); continue
+        tried.append(dict(row, status="ok", why=""))
+        recommended = names[0]
+        fell = name != recommended
+        note = ""
+        if fell:
+            reasons = "；".join(_tried_reason(x) for x in tried[:-1])
+            note = tr("agents.choice_note", recommended=recommended, agent=name, why=reasons)
+        return {"ok": True, "agent": name, "model": rr.get("model") or "", "effort": rr.get("effort") or "",
+                "recommended": recommended, "fell_back": fell, "tried": tried, "note": note}
+    reasons = "；".join(_tried_reason(x) for x in tried)
+    return {"ok": False, "error": tr("agents.choice_none", reasons=reasons), "tried": tried}
+
+
+def command_payload(src, req):
+    """操作表 agents 命令的纯数据回执；ops.payload_receipt 按接口约定包成一行 JSON。"""
+    do = str((req or {}).get("do") or "")
+    repo = str((req or {}).get("repo") or "").strip()
+    if do == "list": return {"ok": True, "agents": available(src, repo or None)}
+    if do != "choose": return {"ok": False, "error": tr("agents.choice_bad_do")}
+    try:
+        models = assignment_map((req or {}).get("model") or "", "model")
+        efforts = assignment_map((req or {}).get("effort") or "", "effort")
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "tried": []}
+    return resolve_choice(src, (req or {}).get("prefer") or "", (req or {}).get("fallback") or (), repo or None, models, efforts)
+
+
+def check_member_model(src, name, model, owner_direct=False, bootstrap=True):
     """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。
     主控在主人私聊里代办（owner_direct）只放行主人定下的模型、订阅制清单里的模型或清单标明免费的；按模型标价的付费和价格未知都只有主人亲手斜杠命令能定。"""
-    info = profile(src, name, probe=False)
+    info = profile(src, name, probe=False, bootstrap=bootstrap)
     if not info.get("usable"): return False, refusal(info), False
     want = str(model or "").strip()
     if not want: return True, "", False

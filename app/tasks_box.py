@@ -285,6 +285,11 @@ def _outbox_do(t, r):
         rp = r.get("reply")
         return dl.submit(tk._me(), me, r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
                          {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+    if op == "agents":
+        req = {k: v for k, v in r.items() if k not in ("rid", "op")}
+        err = tk.ops.check(op, req)
+        if err: raise ValueError(err)
+        return tk.agents_wire(req)
     if op in ("handback", "ask", "progress", "handover"):
         return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
     if op in tk.MEMBER_OPS:   # 5.0：成员的任务带着范围（沙箱里）经发件箱办 member、dispatch 这些：在服务进程里按任务记录认人
