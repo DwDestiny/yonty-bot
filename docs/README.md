@@ -10,7 +10,7 @@
 
 | 文档 | 一句话 |
 |---|---|
-| [quickstart.md](quickstart.md) | 从零搭起一个实例，跑通第一条消息 |
+| [quickstart.md](quickstart.md) | 从零搭起一个实例，指定项目主负责人，跑通第一个后台任务 |
 | [setup.md](setup.md) | 安装：跑在服务器还是本机、飞书应用、后台配置、系统依赖 |
 | [guide.md](guide.md) | 搭建指南，给帮你安装的智能体看，含各版本升级说明 |
 
@@ -22,7 +22,7 @@
 | [members.md](members.md) | 成员、线和触发器（4.0）：一直要做的事交给有名字的成员，权限、会话、token 怎么定 |
 | [tasks.md](tasks.md) | 长任务：流程、命令、编号、权限、额度、团队与资源 |
 | [schedules.md](schedules.md) | 定时任务：怎么建、时间表、探针、权限范围、怎么看和停 |
-| [workflow.md](workflow.md) | 项目主负责人的工作流：内置的管什么、怎么换成你自己的 skill、换了 bot 还管什么 |
+| [workflow.md](workflow.md) | 项目工作流：按项目开闸门、内置“版本负责人”、换成自己的 skill、方案形状和保留检查 |
 | [wecom.md](wecom.md) | 企业微信渠道怎么接 |
 | [feishu-menu.md](feishu-menu.md) | 飞书菜单和卡片（5.0）：开发者后台配菜单、订阅事件，点菜单回成员、项目、待办、任务、更多五张卡片，成员卡片的“对话”按钮 |
 | [webhook.md](webhook.md) | 外部事件和盯着的工作：配来源和密钥、三种验法、公网地址、Cloudflare Worker 转发、安全边界 |

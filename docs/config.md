@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 4.0.0 · 2026-12-05 · 维护：Yonty Bot contributors
+> 4.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
@@ -19,7 +19,7 @@
 | `tasks.root` | `~/work/.bot-tasks` | 任务工作树放哪（按服务名分子目录）。不能在实例目录里 |
 | `tasks.resources` | 见说明 | 按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节 |
 | `tasks.approval_hours` | `24` | 权限请求多久没人定就自动拒绝并挂起（读权限申请按它自己的有效期） |
-| `channels.feishu.cards` | `true` | 权限请求、`/help`、成员和项目名单发成飞书卡片，并收自定义菜单的点击。要在开发者后台订阅 `card.action.trigger`（按钮）和 `application.bot.menu_v6`（菜单），见 [feishu-menu.md](feishu-menu.md)；没订阅、接收进程没起来时照旧发文字。两个接收进程各自独立 |
+| `channels.feishu.cards` | `true` | 权限请求、`/help`、成员和项目名单发成飞书卡片，并收自定义菜单的点击。要在开发者后台订阅 `card.action.trigger`（按钮）和 `application.bot.menu_v6`（菜单），见 [feishu-menu.md](feishu-menu.md)。没订阅按钮事件或接收进程没起来时，卡片内容发文字；没订阅菜单事件时，菜单点不出东西。两个接收进程各自独立 |
 | `tasks.wait_block_min` | `60` | 等回复的任务最多挡同一件事的排队多少分钟；过了让排队的先跑，提醒主控一次 |
 | `tasks.identity_fallback` | `"auto"` | 命令行认不出调用方时按环境变量兜底（兜底的不带主人身份）。`auto`：没有 systemd 的机器才开。测试实例写 `true`。见 boundary.md |
 | `tasks.walk_max` | `1000000` | 沙箱放回的每个目录最多看多少个文件和目录找私密路径，看不全就不放回或按失败交回。见 boundary.md |
@@ -98,9 +98,11 @@
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |
 | `routing` | `{"talk_min": 30, "fast_path": {"max_chars": 20}}` | 路由：“对话中”（`/talk 成员名`）多久没说话过期，分钟；短消息快速路径的字数上限。见 architecture.md、members.md |
-| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（项目主负责人照哪份工作流干活：不写用内置的“版本负责人”；写成你自己的 skill 目录或 `.md` 路径就换成它，`max_reviews`、`brief_check` 和版本那几条检查一起关掉，见 [workflow.md](workflow.md)） |
+| `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（缺省工作流，项目没单独设时用：写 `内置` 或你自己的 skill 目录、`.md` 路径。项目设 `无` 就是不要闸门；项目和 `team.workflow` 都没设就没有闸门。项目自己的闸门用 `tasks.py project --do set --workflow …` 改；细节见 [workflow.md](workflow.md)） |
 | `tasks.resources.default_small_gb` | `2` | 方案里的任务没有同类历史时，开工估算按多少 G |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
+
+`team.workflow` 的版本差异：缺省工作流从下一版起生效。5.0.2 里这个键还不开闸门，只被 scaffold、启动检查和编辑保护读到；要开闸门必须在项目上设置。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
 
