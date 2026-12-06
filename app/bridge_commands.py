@@ -255,8 +255,8 @@ def model_command(args):
             cls, conf = tasks.agents.AGENTS.get(ag), (tasks.T.get("agents") or {}).get(ag)
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
-            if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
             if why := tasks.agents.paused(tasks._me(), ag): return f"{ag} {why}，先不换"
+            if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)

@@ -238,6 +238,25 @@ class UpdateTest(Base):
         self.assertFalse(ok); self.assertIn('已退回 2.1.337', text); self.assertEqual(self.au.paused_why('claude'), '')
 
 
+class PausedAgentTest(Base):
+    """暂停派活的 Agent：主控聊天的 /model 不换给它，主控设成它的那一轮不跑、说明原因。"""
+
+    def pause(self, name='agy'): self.au.note(name, installed='1.6.0', paused='更新后自检没过：探针，--help 里没有我们要用的参数：--sandbox；先不派活')
+
+    def test_model_switch_refused(self):
+        self.b.tasks.T['agents'] = self.conf
+        self.assertNotIn('暂停派活', self.b.service_command(self.e.ev('/model 主控 agy')))
+        self.pause()
+        self.assertIn('暂停派活', self.b.service_command(self.e.ev('/model 主控 agy')))
+        self.assertIn('先不换', self.b.service_command(self.e.ev('/model 主控 agy')))
+
+    def test_chat_turn_not_run(self):
+        self.pause()
+        out = self.b.run_agent_once({'agent': 'agy'}, 'k', {}, 'hi', True, True, 'c', False, None, 0, None)
+        self.assertIn('暂停派活', out); self.assertIn('/model 主控 claude', out)
+        self.assertEqual(self.e.streams, [])
+
+
 class AcpProbeTest(Base):
     def acp(self, opts):
         p = os.path.join(self.dir, 'fake-acp')
