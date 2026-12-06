@@ -177,7 +177,7 @@ class GateTest(Base):
             self.assertTrue(any('[服务回执]' in p and why in p for p in self.lead_prompts()), why)
 
     def test_third_review_needs_owner(self):
-        """评审一个方案最多两轮：取消的、失败的不算；第三轮退回，写了主人同意才放行。"""
+        """评审一个方案最多两轮：取消的、失败的不算；第三轮退回，成员写“主人同意”也不算，提示让主人另行安排。"""
         pl = "[方案] 整改\n版本: 1.0\n任务:\n- 评一 | |\n- 评二 | |\n- 评三 | |\n- 评四 | |\n"
         rv = lambda x: block(self.e.repo, x).replace('角色: 开发', '角色: 评审')
         self.layers(['[转交] proj 做'], [pl + rv('评一') + rv('评二') + rv('评三'), '[不回]'])
@@ -190,7 +190,9 @@ class GateTest(Base):
         ok = rv('评四').replace('角色: 评审', '角色: 评审\n再审: 主人同意')
         self.layers(['[转交] proj 做'], [rv('评四'), ok]); self.say('开工')   # 5.0：主负责人（成员）写“再审: 主人同意”也不算数，再审只有主人能定
         self.assertEqual([t['title'] for t in self.new()], ['评一', '评二', '评三'])
-        self.assertTrue(any('评审过 2 轮' in p for p in self.rcpts) and any('--review-again' in p for p in self.rcpts), self.rcpts)
+        hints = [p for p in self.rcpts if '评审过 2 轮' in p]
+        self.assertTrue(hints and any('主人另行安排' in p for p in hints), self.rcpts)
+        self.assertTrue(all('派活加 --review-again' not in p for p in hints), hints)
 
     def test_redo_of_failed_task_keeps_written_model(self):
         b = block(self.e.repo, '甲', 'src/a').replace('角色: 开发', '角色: 开发\n模型: opus')

@@ -1,0 +1,74 @@
+"""private_guard 钩子的工作流编辑保护和 projects.json 失败关闭。
+
+Input:  test_accept_flow 的临时实例（Claude、systemd、lark-cli 都是假的）
+Output: unittest 结果
+Pos:    tests/ 下按功能放的行为测试；私密路径原来的用例在 test_scaffold.py
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
+
+
+class WorkflowGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.t = self.e.t
+        self.pj = self.e.inst / 'state' / 'projects.json'
+
+    def hook(self, path, cwd=None, private='0'):
+        env = self.e.clean_env(FCB_PRIVATE=private)
+        ti = {'file_path': str(path), 'old_string': 'a', 'new_string': 'b'}
+        inp = json.dumps({'tool_name': 'Edit', 'tool_input': ti, 'cwd': str(cwd or self.e.work)})
+        return subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input=inp,
+                              capture_output=True, text=True, env=env, cwd=str(cwd or self.e.work))
+
+    def write_projects(self, value):
+        d = self.t.members.pload(self.t._me())
+        if value == 'missing-key': d['proj'].pop('workflow', None)
+        else: d['proj']['workflow'] = value
+        self.t.members.psave(self.t._me(), d)
+
+    def test_legacy_relative_workflow_is_protected_independent_of_hook_cwd(self):
+        wf = self.e.inst.parent / 'wfout'   # 实例外的 ../wfout：如果误按钩子 cwd 解释就会漏
+        wf.mkdir(); (wf / 'SKILL.md').write_text('body', encoding='utf-8')
+        deep = self.e.work / 'a' / 'b' / 'c'; deep.mkdir(parents=True)
+        self.write_projects('../wfout')
+        for cwd in (self.e.inst, deep):
+            r = self.hook(wf / 'SKILL.md', cwd=cwd)
+            self.assertEqual(r.returncode, 2, cwd)
+            self.assertIn('工作流 skill', r.stderr)
+
+    def test_projects_json_missing_is_a_new_instance_but_corrupt_or_unreadable_fails_closed(self):
+        outside = self.e.work / 'x.txt'
+        self.write_projects('../wfout')
+        self.pj.unlink()
+        self.assertEqual(self.hook(outside).returncode, 0)   # 文件不存在：新实例，没有项目工作流要保护
+
+        self.pj.write_text('{bad json', encoding='utf-8')
+        r = self.hook(outside)
+        self.assertEqual(r.returncode, 2); self.assertIn('没法判断哪些文件是项目工作流', r.stderr)
+
+        self.pj.write_text('[]', encoding='utf-8')
+        r = self.hook(outside)
+        self.assertEqual(r.returncode, 2); self.assertIn('最外层不是对象', r.stderr)
+
+        self.pj.write_text('{}', encoding='utf-8')
+        self.pj.chmod(0)
+        self.addCleanup(lambda: os.chmod(self.pj, 0o600) if self.pj.exists() else None)
+        r = self.hook(outside)
+        self.assertEqual(r.returncode, 2); self.assertIn('读不了或已经损坏', r.stderr)
+
+    def test_absolute_project_workflow_is_blocked_even_in_owner_dm(self):
+        wf = self.e.work / 'wfabs'; wf.mkdir(); f = wf / 'SKILL.md'; f.write_text('body', encoding='utf-8')
+        self.write_projects(str(wf))
+        self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
+        self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

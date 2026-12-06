@@ -9,7 +9,7 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
   search_roots: [{"root": "~/notes/kb", "exclude": ["**/people/**", "**/entities/People*"]}]
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
-import json, os, re, sys
+import importlib.util, json, os, re, sys
 
 HOME = os.path.expanduser("~")
 PRIVATE = os.environ.get("FCB_PRIVATE") == "1"
@@ -18,6 +18,16 @@ try:
 except Exception:
     full = {}
 cfg = full.get("private", {})
+
+
+def _load_wfpath():
+    base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，wfpath.py 在它上一层
+    p = os.path.join(base, "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_guard_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
 data = json.load(sys.stdin)
 tool = data.get("tool_name", "")
 ti = data.get("tool_input") or {}
@@ -35,15 +45,33 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.stderr.write("机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n")
             sys.exit(2)
 
-# 用户自己的工作流 skill（team.workflow）会进成员和任务的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
-wf = str((full.get("team") or {}).get("workflow") or "").strip()
-if wf and wf != "版本负责人" and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-    w = os.path.realpath(os.path.expanduser(wf))
-    w = os.path.dirname(w) if w.endswith(".md") else w
-    fp = os.path.realpath(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
-    if fp == w or fp.startswith(w + os.sep):
-        sys.stderr.write("机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n")
+# 用户自己的工作流 skill（实例缺省和各项目自己设的）会进成员和任务的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
+if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+    projects, broken = {}, ""
+    if inst:
+        pj = os.path.join(inst, "state", "projects.json")
+        try:
+            with open(pj, encoding="utf-8") as f: projects = json.load(f)
+            if not isinstance(projects, dict): broken = "最外层不是对象"
+        except FileNotFoundError: projects = {}   # 新实例还没有 projects.json：没有项目工作流，不拦
+        except (OSError, ValueError, RecursionError) as e: broken = getattr(e, "strerror", None) or str(e)
+        if not broken and (bad_shape := wfpath.projects_error(projects)): broken = "形状不对（" + bad_shape + "）"
+        if broken:
+            sys.stderr.write("机器人红线：state/projects.json 读不了或已经损坏（" + broken + "），没法判断哪些文件是项目工作流。这次写入先拦下；主人在终端修好它，或确认按新实例处理后删掉它。\n")
+            sys.exit(2)
+    try: vals = [wfpath.workflow_text((full.get("team") or {}).get("workflow"))]
+    except wfpath.ShapeError as x:
+        sys.stderr.write("机器人红线：config.json 的 team.workflow 形状不对（" + str(x) + "），没法判断哪些文件是工作流。这次写入先拦下；主人在终端修好它。\n")
         sys.exit(2)
+    vals += [wfpath.workflow_text(e.get("workflow")) for e in projects.values()]
+    fp = os.path.realpath(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
+    for wf in vals:
+        if not wf or wf in ("无", "默认", "内置", "版本负责人"): continue
+        w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关；保护范围不做 realpath
+        w = os.path.dirname(w) if w.endswith(".md") else w
+        if fp == w or fp.startswith(w + os.sep):
+            sys.stderr.write("机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n")
+            sys.exit(2)
 
 if PRIVATE:
     sys.exit(0)

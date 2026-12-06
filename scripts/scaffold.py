@@ -21,6 +21,15 @@ X = lambda p: HOME + p[1:] if p.startswith("~") else p
 CFG_FILE = os.path.join(INST, "config.json")
 IS_MAC = platform.system() == "Darwin"
 
+
+def _load_wfpath():
+    p = os.path.join(T, "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_scaffold", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
+
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
 def die(*errs): sys.exit("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs))
 
@@ -77,6 +86,23 @@ for k in ("credential_paths", "deny_extra", "allow_extra"):
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v): bad(k, '要写成字符串列表，例如 ["…"]'); CFG[k] = []
 _pv = sub(CFG, "private", "private").get("paths", [])
 if not isinstance(_pv, list) or not all(isinstance(x, str) for x in _pv): bad("private.paths", '要写成字符串列表，例如 ["…"]')
+
+
+def read_project_workflows():
+    """projects.json 里各项目自己设的工作流。文件不存在是新实例；存在但读不了、不是合法 JSON 或不是对象时，没法判断要保护哪些工作流，生成必须停下。"""
+    path = os.path.join(INST, "state", "projects.json")
+    try:
+        with open(path, encoding="utf-8") as f: d = json.load(f)
+    except FileNotFoundError: return {}
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
+        ERRORS.append(f"{path} 读不了或已经损坏（{getattr(e, 'strerror', None) or e}）：没法知道哪些项目设了工作流；修好它，或确认按新实例处理后删掉它")
+        return {}
+    if bad_shape := wfpath.projects_error(d):
+        ERRORS.append(f"{path} 形状不对（{bad_shape}）：没法知道哪些项目设了工作流；修好它，或确认按新实例处理后删掉它")
+        return {}
+    return {name: wfpath.workflow_text(e.get("workflow")) for name, e in d.items()}
+
+PROJECT_WFS = read_project_workflows()
 # 额外放行：auto 模式下命中放行规则的命令不再交给自动判断。只接受窄规则（* 前至少 8 个字符），拒绝规则仍然优先；
 # 放行对所有会话生效，按人限制靠钩子（例如 git_guard 不让同事删 Release、删远端分支）
 for r in CFG.get("allow_extra", []):
@@ -127,10 +153,31 @@ if DO_NPM and not shutil.which("npm"):
         DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
     else: ERRORS.append("启用了企微，但没找到 npm：装好 Node 18+ 再跑；或加 --no-npm 先生成，之后自己装依赖")
 if not os.access(INST, os.W_OK | os.X_OK): ERRORS.append(f"实例目录 {INST} 没有写权限")
-_wfv = str((CFG.get("team") or {}).get("workflow") or "").strip()
-if _wfv and _wfv != "版本负责人":   # 用户自己的工作流：读不到就别装，免得项目经理没有工作流、内置检查又关着
-    _wff = os.path.expanduser(_wfv) if _wfv.endswith(".md") else os.path.join(os.path.expanduser(_wfv), "SKILL.md")
-    if not os.path.isfile(_wff): bad("team.workflow", f"指的 {_wff} 不存在：写成工作流 skill 的目录（里面有 SKILL.md）或 .md 文件的路径，用内置的就删掉这一项")
+WF_SPECIAL = ("", "无", "默认", "内置", "版本负责人")
+SECURE_WFS = {}   # 原始写法 -> 逐级打开确认过的设置路径；scaffold 不读正文二次使用，校验本身就是一次完整的安全读取
+
+def workflow_values():
+    """实例缺省和各项目的自定义工作流写法。形状不对的 team.workflow 按配置错误处理。"""
+    try: team_wf = wfpath.workflow_text((CFG.get("team") or {}).get("workflow"))
+    except wfpath.ShapeError as x:
+        bad("team.workflow", str(x)); team_wf = ""
+    return team_wf, [team_wf] + list(PROJECT_WFS.values())
+
+_TEAM_WF, _WF_ALL = workflow_values()
+for _raw in dict.fromkeys(_WF_ALL):
+    if _raw in WF_SPECIAL: continue
+    _p, _err = wfpath.validate(_raw, INST, CFG)
+    if _err:
+        _rp = wfpath.resolved_path(_raw, INST) if "软链接" in _err else ""
+        _rem = wfpath.symlink_remedy(_raw, INST) if _rp else ""
+        _base = ("" if _rem in _err else "。" + _rem) if _rem else ""
+        if _raw == _TEAM_WF:
+            _fix = _base + (f"。改法：把 config.json 的 team.workflow 改成 {_rp}（改完重启服务）" if _rp else "")
+            NOTES.append(f"team.workflow 读不了，按读不了处理：{_err}{_fix}")
+        for _project in sorted(n for n, v in PROJECT_WFS.items() if v == _raw):
+            _fix = _base + ("。改法：" + wfpath.project_set_command(_project, _rp) if _rp else "")
+            NOTES.append(f"项目 {_project} 的 workflow 读不了，按读不了处理：{_err}{_fix}")
+    else: SECURE_WFS[_raw] = _p
 if ERRORS: die(*dict.fromkeys(ERRORS))
 
 def write_atomic(path, text):
@@ -193,7 +240,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "rules_size.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "deps.json")
 HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 
@@ -359,7 +406,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -374,11 +421,19 @@ deny += [f"Bash(systemctl --user stop {SLUG}:*)", f"Bash(launchctl unload:*)"]
 for p in CFG.get("credential_paths", []):   # 代码平台凭据：Read 工具也不能读，Bash 由 git_guard 拦
     p = X(p).rstrip("/")
     deny += [f"Read({p})", f"Read({p}/**)", f"Edit({p})", f"Edit({p}/**)"]
-_wf = str((CFG.get("team") or {}).get("workflow") or "").strip()
-if _wf and _wf != "版本负责人":   # 用户自己的工作流 skill 会进项目经理的提示词：机器人会话一律不能改它，要改主人在终端里改
-    _wf = X(_wf).rstrip("/")
-    _wf = os.path.dirname(_wf) if _wf.endswith(".md") else _wf
-    deny += [f"Edit({_wf})", f"Edit({_wf}/**)"]
+def workflow_root(v):
+    """要保护起来的工作流根：写 .md 时护住它所在的目录，写目录时护住整个目录。用逐级打开确认过的路径，不做 realpath。"""
+    p = (SECURE_WFS.get(v) or wfpath.absolute(v, INST)).rstrip(os.sep) or os.sep
+    return os.path.dirname(p) if p.endswith(".md") else p
+
+def project_workflows():
+    """实例里各项目自己设的工作流。projects.json 在开头已经读过；损坏时生成已经在写盘前退出。"""
+    return list(PROJECT_WFS.values())
+
+for _wf in _WF_ALL:
+    if _wf in WF_SPECIAL: continue
+    _root = workflow_root(_wf)   # 工作流 skill 会进主负责人的提示词：机器人会话一律不能改它，要改主人在终端里改
+    deny += [f"Edit({_root})", f"Edit({_root}/**)"]
 deny += CFG.get("deny_extra", [])
 # Claude Code 权限规则里，文件路径以单个 / 开头是相对项目根，绝对路径要写成 //（实测：Read(/abs) 拦不住，Read(//abs) 能拦）
 deny = [re.sub(r"^(Read|Edit|Write)\(/(?!/)", r"\1(//", r) for r in deny]

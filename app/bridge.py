@@ -261,6 +261,8 @@ cpu_seen = {}                     # 任务号 -> [窗口起点的 CPU 纳秒, �
 
 QUOTA_SENT = os.path.join(STATE, "quota_alerts.json")
 quota_last = [0]
+WORKFLOW_ALERT_FILE = os.path.join(STATE, "workflow_alerts.json")
+WF_WATCH_NEXT = [0]
 
 
 PLAN_SENT = os.path.join(STATE, "plan_alerts.json")
@@ -297,7 +299,7 @@ WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
 agent_updates = _mod("agent_updates"); agent_updates.updates = updates   # 底层 Agent 程序的版本检测和一键更新（5.0 S8）；Claude Code 的装法走 updates
 TEAM = team.conf(CFG)
-if (_wf := team.workflow(TEAM)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
+if (_wf := team.workflow(TEAM, inst=ROOT, cfg=CFG)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
 ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
 TALK_MIN = int(ROUTING["talk_min"])   # 5.0：“对话中”多久没说话过期（分钟）
 MEMO_MAX = 300   # 5.0：主控给成员的协调留言最多多少字（主控不产出给成员的指令）
@@ -433,6 +435,8 @@ def main():
     if miss:
         log.warning("missing deps: %s", upg.deps_text(miss))
         owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
+    try: workflow_watch(force=True)
+    except Exception: log.exception("workflow watch failed")
     log.info("bridge started: %s v%s (%s)", NAME, META.get("version", "?"), "+".join(f.__name__.split("_")[0] for f in loops))
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass

@@ -8,6 +8,15 @@ Pos:    bridge.py 用。结构：主人 ⇄ 成员（项目主负责人定版本
 import importlib.util, json, os, re, secrets, subprocess, threading, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_wfpath():
+    p = os.path.join(ROOT, "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_team_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
 F = os.path.join(ROOT, "state", "team3.json")
 LK = threading.RLock()
 DEFAULTS = {"max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
@@ -22,34 +31,129 @@ BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界":
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
 
 # ---------- 工作流：项目主负责人怎么定版本、怎么拆、怎么验收。内置一份，可以换成用户自己的 skill（3.22）----------
-# 接口（命令、字段、服务退回什么）在 ops.py 的操作表和 docs-agent，换了工作流也不变；工作流的正文和它的检查跟着 team.workflow 走。
-WF_DIR = os.path.join(ROOT, "workflows")
+# 接口（命令、字段、服务退回什么）在 ops.py 的操作表和 docs-agent，换了工作流也不变；工作流的正文和它的检查跟着项目的工作流走。
+WF_DIR = os.path.join(wfpath.module_dir(__file__), "workflows")
 BUILTIN_WF = "版本负责人"
+WF_BUILTIN = ("内置", BUILTIN_WF)
+WF_OFF = "无"
+WF_SHAPE = "workflow_shape_error"
+WF_SOURCE = "workflow_source"
+WF_PROJECT = "workflow_project"
+
+
+def _wf_text(v): return wfpath.workflow_text(v)
+
+
+def _team_wf(c):
+    """实例缺省的工作流写法。team 里的“默认”没有别的可回，按没写算。非字符串形状由调用方按失败关闭处理。"""
+    wf = _wf_text((c or {}).get("workflow"))
+    return "" if wf == "默认" else wf
+
 
 def builtin_wf(c):
-    """用的是不是内置工作流：team.workflow 不写或写内置的名字。只有内置的才开它自己的检查（版本、任务书几段、评审轮数）。"""
-    return (str((c or {}).get("workflow") or "").strip() or BUILTIN_WF) == BUILTIN_WF
+    """用的是不是内置工作流：配置里不写或写内置的名字。只有内置的才开它自己的检查（版本、任务书几段、评审轮数）。"""
+    try: return _team_wf(c) in ("",) + WF_BUILTIN
+    except wfpath.ShapeError: return False
 
-def workflow(c=None):
+
+def workflow(c=None, inst=None, cfg=None):
     """项目主负责人照着干的工作流。team.workflow 写的是用户自己的 skill：目录（读里面的 SKILL.md）或 .md 文件的路径，只从实例配置读。
-    返回 {name, body, builtin, path}，读不到时 body 为空、多一个 error。"""
-    v, on = str((c or {}).get("workflow") or "").strip(), builtin_wf(c)
-    p = os.path.join(WF_DIR, BUILTIN_WF) if on else os.path.expanduser(v)
-    f = p if p.endswith(".md") else os.path.join(p, "SKILL.md")
+    返回 {name, body, builtin, path}，读不到或路径不安全时 body 为空、多一个 error。内置的和自定义的同走 wfpath 这一个读取入口。"""
+    try: v = _team_wf(c)
+    except wfpath.ShapeError as x:
+        return {"name": "", "body": "", "builtin": False, "path": "", "error": f"config.json 的 team.workflow 形状不对（{x}）"}
+    on = builtin_wf(c)
+    if v == WF_OFF: return {"name": v, "body": "", "builtin": False, "path": ""}
     try:
-        with open(f, encoding="utf-8") as fh: txt = fh.read()
-    except (OSError, UnicodeDecodeError) as e:
-        return {"name": v or BUILTIN_WF, "body": "", "builtin": on, "path": f, "error": f"读不到工作流 {f}（{getattr(e, 'strerror', None) or type(e).__name__}）"}
+        r = wfpath.read_secure(os.path.join(WF_DIR, BUILTIN_WF) if on else v, inst or ROOT, cfg or {})
+        txt, f, err = r.body, r.content_path, ""
+    except wfpath.WorkflowError as e:
+        txt, f, err = "", wfpath.content_file(os.path.join(WF_DIR, BUILTIN_WF) if on else str(v)), str(e)
+    if err and v and v not in WF_BUILTIN and v != WF_OFF:
+        err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "")
+    if err:
+        return {"name": v or BUILTIN_WF, "body": "", "builtin": on, "path": f, "error": err}
     m = re.match(r"---\n(.*?)\n---\n?(.*)", txt, re.S)
     meta = dict(re.findall(r"^(\w+)[ \t]*:[ \t]*(.*)$", m.group(1), re.M)) if m else {}
     return {"name": meta.get("name", "").strip() or os.path.basename(os.path.dirname(f)), "body": (m.group(2) if m else txt).strip(), "builtin": on, "path": f}
 
+
+def effective_workflow(e, c, inst):
+    """项目实际用哪份工作流：没有 workflow 键、null、空串、空白串、“默认”都按没设，回 team.workflow；只有显式“无”是关掉。
+    自定义路径保留原写法（运行时的 read_secure 负责按实例目录拼相对路径并逐级校验），不先 realpath。"""
+    wf = _wf_text((e or {}).get("workflow")) if isinstance(e, dict) and "workflow" in e else ""
+    if wf in ("", "默认"): wf = _team_wf(c)
+    return wf
+
+
+def workflow_error_remedy(v, err, inst, project=""):
+    """软链接错误的改法：项目的写完整 project set 命令；实例缺省写改 config.json 哪一项。"""
+    if "软链接" not in err: return err
+    rp = wfpath.resolved_path(v, inst)
+    rem = wfpath.symlink_remedy(v, inst)
+    if not rp or not rem: return err
+    how = "改法：" + wfpath.project_set_command(project, rp) if project else f"改法：把 config.json 的 team.workflow 改成 {rp}（改完重启服务）"
+    return err + ("" if rem in err else "。" + rem) + "。" + how
+
+
+def _custom_wf(v):
+    return bool(v and v not in WF_BUILTIN and v != WF_OFF and v != "默认")
+
+
+def workflow_issues(tk, c, inst, cfg):
+    """当前配置里读不了的工作流，一条一行（含改法）。给 /status 和给主人的提醒共用。"""
+    try: team_wf = _team_wf(c)
+    except wfpath.ShapeError: return []
+    try: projects = tk.members.pload(tk)
+    except Exception: return []
+    if not isinstance(projects, dict): return []
+
+    def read_err(v, source, project=""):
+        cc = dict(c or {}, workflow=v, **{WF_SOURCE: source, WF_PROJECT: project})
+        return workflow(cc, inst=inst, cfg=cfg).get("error") or ""
+
+    rows, follow_team = [], []
+    for name, e in projects.items():
+        if not isinstance(e, dict): continue
+        try: ev = wfpath.workflow_text(e.get("workflow")) if "workflow" in e else ""
+        except wfpath.ShapeError: continue   # 形状错误由失败关闭那套说明，不在这里混进路径问题
+        if ev in ("", "默认"): follow_team.append(name)
+    if _custom_wf(team_wf) and (err := read_err(team_wf, "team")):
+        rows.append("缺省工作流 team.workflow 读不了" + (f"（影响项目 {'、'.join(sorted(follow_team))}）" if follow_team else "") + f"：{err}")
+    for name, e in sorted(projects.items()):
+        if not isinstance(e, dict) or "workflow" not in e: continue
+        try: ev = wfpath.workflow_text(e.get("workflow"))
+        except wfpath.ShapeError: continue
+        if _custom_wf(ev) and (err := read_err(ev, "project", name)):
+            rows.append(f"项目 {name} 的工作流读不了：{err}")
+    return rows
+
+
+def shape_error(c):
+    """projects.json 的 workflow 形状问题；没有是空串。形状不对按失败关闭：方案不登记、活不派。"""
+    return (c or {}).get(WF_SHAPE) or ""
+
+
 def gate_conf(tk, project, c):
-    """项目的派活闸门（5.0）：projects.json 里这个项目写了 workflow 才设闸门，没写（默认）就不设，负责人自己定怎么干。
+    """项目的派活闸门（5.0）：项目自己写了 workflow 用它；没写就用实例配置 team.workflow 当缺省；项目写“无”就是不要闸门；两处都没写也不设。
     返回给 gate、plan_check 用的配置；不设闸门返回 None。workflow 写 内置 或内置工作流的名字就是内置那套检查，写别的是用户自己的工作流。"""
-    wf = str((tk.members.pload(tk).get(project) or {}).get("workflow") or "").strip()
-    if not wf: return None
-    return dict(c or DEFAULTS, workflow="" if wf in ("内置", BUILTIN_WF) else wf)
+    if pj_bad := tk.members.projects_file_error(tk):
+        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"projects.json 形状不对或损坏：{pj_bad}；主人在终端修好它再派活"})
+    e = tk.members.pload(tk).get(project) or {}
+    if isinstance(e, dict) and "workflow" in e:
+        try: wfpath.workflow_text(e.get("workflow"))
+        except wfpath.ShapeError as x:
+            return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"projects.json 形状不对：项目 {project} 的 {x}；主人在终端修好它再派活"})
+    try: wf = effective_workflow(e, c, tk.ROOT)
+    except wfpath.ShapeError as x:
+        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"config.json 的 team.workflow 形状不对（{x}）；主人在终端修好它再派活"})
+    if not wf or wf == WF_OFF: return None
+    raw_project = ""
+    if isinstance(e, dict) and "workflow" in e:
+        try: raw_project = wfpath.workflow_text(e.get("workflow"))
+        except wfpath.ShapeError: raw_project = ""
+    source = "project" if raw_project not in ("", "默认") else "team"
+    return dict(c or DEFAULTS, workflow="" if wf in WF_BUILTIN else wf, **{WF_SOURCE: source, WF_PROJECT: project})
 
 # ---------- 回复里的标记 ----------
 # 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
@@ -243,7 +347,7 @@ ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、�
             "真要另开的只有两种，第四栏写“检查：理由”（" + KINDS["检查"] + "）或“独立：理由”（" + KINDS["独立"] + "）；评审照写。不派收口：负责人自己合、自己建合并请求。" + NEXT)
 
 def register_plan(tk, project, name, body, c):
-    """登记方案：项目设了闸门（projects.json 的 workflow）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
+    """登记方案：项目有闸门（自己的 workflow，或没单独设时的 team.workflow 缺省）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
     g = gate_conf(tk, project, c)
     return (plan_check(tk, project, name, body, g) if g else "") or save_plan(project, name, body, tk, g or c, **({"loose": True} if g is None else {}))
 
@@ -335,7 +439,7 @@ def repo_of(tk, project):
 
 def shipped(repo, ver):
     """版本号发过没有：仓库里有这个版本的标签，或者比最大的版本标签还旧。返回一句说明，没发过返回空串。
-    只认 x.y.z（日期-主题、两段的不查）；仓库取不到、git 出错都不拦。起因（2026-11-26）：发版占了老方案登记的版本号，项目经理凭记忆重发方案会把版本号改回去。"""
+    只认 x.y.z（日期-主题、两段的不查）；仓库取不到、git 出错都不拦。起因（2026-11-26）：发版占了老方案登记的版本号，主负责人凭记忆重发方案会把版本号改回去。"""
     m = SEMVER.fullmatch(ver or "")
     if not m or not repo: return ""
     try: out = subprocess.run(["git", "-C", os.path.expanduser(str(repo)), "tag", "-l"], capture_output=True, text=True, timeout=10).stdout
@@ -362,6 +466,7 @@ def plan_open(tk, project, name):
 
 def plan_check(tk, project, name, body, c=None):
     """登记新方案前：写没写版本、是不是又另起了一个。返回不放行的原因，空串放行。这些都是内置工作流的规矩，换了工作流不查。"""
+    if shape_error(c): return shape_error(c)
     if not builtin_wf(c): return ""
     name, plans = name.strip(), {n: p for n, p in ((load().get("plans") or {}).get(project) or {}).items() if not p.get("dropped")}   # 撤掉的不占版本、不挡新方案；同名重登照新方案查
     ver, why, small = version_of(body), _line(body, "另开", 600), [x for x in titles(body) if "评审" not in x]
@@ -434,6 +539,7 @@ def overlap(a, b):
 
 def gate(tk, project, d, c):
     """派活前的闸门。返回不放行的原因，空串就是放行。"""
+    if shape_error(c): return f"“{d['title']}”{shape_error(c)}"
     if not d.get("plan"): return f"“{d['title']}”没写 --plan：先用 tasks.py plan 登记任务单，再照着派"
     p = plan_of(project, d["plan"])
     if not p: return f"没有登记过方案“{d['plan']}”：先用 tasks.py plan --name {d['plan']} 登记"
@@ -455,7 +561,7 @@ def gate(tk, project, d, c):
     if len([t for t in mine if t["status"] not in DEAD]) >= c["max_tasks"] * 3: return f"方案“{d['plan']}”已经派了 {len(mine)} 个任务，先把这个版本收尾，剩下的放下一个版本"
     if builtin_wf(c) and d.get("role") == "评审" and not d.get("review_ok"):   # 一轮全面看、一轮复核必修就够；再多是花钱磨，要人定
         n = sum(t.get("role") == "评审" and t["status"] not in DEAD + ("failed", "lost") for t in mine)
-        if n >= c["max_reviews"]: return f"方案“{d['plan']}”已经评审过 {n} 轮，不自动开下一轮：剩下的必修项自己核对修没修好就收，拿不准用 tasks.py send --to 主控 --kind 问题 请主人定；主人同意再审，派活加 --review-again"
+        if n >= c["max_reviews"]: return f"方案“{d['plan']}”已经评审过 {n} 轮，不自动开下一轮：剩下的必修项自己核对修没修好就收，拿不准用 tasks.py send --to 主人 --kind 问题 请主人定；要不要再审由主人另行安排，成员派活不能带 --review-again"
     if builtin_wf(c) and c["brief_check"] and d.get("role") in ("开发", "排查") and not d.get("closing"):   # 2026-11-24 逐条看过 28 次返工：约四成主要是任务书没核实、没列边界、没给验收办法
         miss = [h for h in BRIEF_HEADS if not brief_part(d.get("brief"), h)]
         if miss: return f"“{d['title']}”的任务书缺“{'、'.join(miss)}”：各写一行开头，内容写实。{'；'.join(h + '＝' + BRIEF_HEADS[h] for h in miss)}"

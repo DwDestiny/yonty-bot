@@ -309,5 +309,73 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb/concepts'}).returncode, 0)
 
 
+class ProjectWorkflowDenyTest(unittest.TestCase):
+    """projects.json 里项目工作流写进 Claude 权限拒绝表：一律绝对真实路径；文件损坏时报错退出。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / 'home'
+        self.inst = self.home / 'bots' / 'demo'
+        self.inst.mkdir(parents=True); (self.home / 'work').mkdir()
+        cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir='~/work')
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        self.env = dict(os.environ, HOME=str(self.home))
+
+    def scaffold_run(self):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst)], capture_output=True, text=True, env=self.env)
+
+    def projects(self, d):
+        (self.inst / 'state').mkdir(exist_ok=True)
+        (self.inst / 'state' / 'projects.json').write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def test_relative_project_workflow_becomes_absolute_realpath_in_deny_list(self):
+        wf = self.inst.parent / 'wfout'; wf.mkdir(); (wf / 'SKILL.md').write_text('body', encoding='utf-8')
+        self.projects({'proj': {'workflow': '../wfout'}})
+        r = self.scaffold_run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        root = os.path.realpath(wf)
+        self.assertIn(f'Edit(/{root})', st['permissions']['deny'])
+        self.assertIn(f'Edit(/{root}/**)', st['permissions']['deny'])
+        self.assertFalse(any('..' in x and 'wfout' in x for x in st['permissions']['deny']))
+
+    def test_team_workflow_symlink_is_generated_with_repair_note(self):
+        target = self.home / 'work' / 'target.md'; target.write_text('body', encoding='utf-8')
+        link = self.home / 'work' / 'linked.md'; link.symlink_to(target)
+        cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+        cfg['team'] = dict(cfg.get('team') or {}, workflow=str(link))
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        r = self.scaffold_run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.inst / 'claude-settings.json').exists())
+        self.assertIn('team.workflow 读不了，按读不了处理', r.stdout)
+        self.assertIn('这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：' + os.path.realpath(target), r.stdout)
+        self.assertIn('把 config.json 的 team.workflow 改成 ' + os.path.realpath(target), r.stdout)
+
+    def test_project_workflow_symlink_is_generated_with_project_set_command(self):
+        target = self.home / 'work' / 'wf-target'; target.mkdir(); (target / 'SKILL.md').write_text('body', encoding='utf-8')
+        link = self.home / 'work' / 'wf-link'; link.symlink_to(target, target_is_directory=True)
+        self.projects({'proj': {'workflow': str(link)}})
+        r = self.scaffold_run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.inst / 'claude-settings.json').exists())
+        self.assertIn('项目 proj 的 workflow 读不了，按读不了处理', r.stdout)
+        self.assertIn('tasks.py project --do set --project proj --workflow ' + os.path.realpath(target), r.stdout)
+
+    def test_corrupt_projects_json_stops_before_writing_and_missing_is_new_instance(self):
+        self.projects({'proj': {}})
+        self.assertEqual(self.scaffold_run().returncode, 0)
+        before = (self.inst / 'claude-settings.json').read_text(encoding='utf-8')
+        (self.inst / 'state' / 'projects.json').write_text('{bad json', encoding='utf-8')
+        r = self.scaffold_run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('projects.json', r.stderr); self.assertIn('读不了或已经损坏', r.stderr)
+        self.assertEqual((self.inst / 'claude-settings.json').read_text(encoding='utf-8'), before)
+        (self.inst / 'state' / 'projects.json').unlink()
+        self.assertEqual(self.scaffold_run().returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

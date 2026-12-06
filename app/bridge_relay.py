@@ -478,4 +478,6 @@ def task_loop(stopping):
         except Exception: br.log.exception("upgrade tick failed")
         try: br.perm_tick()
         except Exception: br.log.exception("perm tick failed")
+        try: br.workflow_watch()
+        except Exception: br.log.exception("workflow watch failed")
         br.updates_kick()

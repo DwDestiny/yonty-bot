@@ -520,7 +520,7 @@ def task_cmd(me, op, req):
             if err: return {"err": f"“{d['title']}”{err}"}
             if M.proj_of(tk, repo) != proj: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
             if team.held(proj): return {"err": f"{proj} 停工中，不派"}
-            for k, w in (("budget", "不能自己定预算，按默认检查点"), ("forced", "不能指定模型：模型是主人才能定的"), ("review_ok", "--review-again 要主人同意"), ("release", "--now 只有主人能用")):
+            for k, w in (("budget", "不能自己定预算，按默认检查点"), ("forced", "不能指定模型：模型是主人才能定的"), ("review_ok", "--review-again 成员派活不能带"), ("release", "--now 只有主人能用")):
                 if d.get(k): return {"err": f"“{d['title']}”{w}"}
             if team.LIVE_RELEASE.search(d["title"]): return {"err": f"“{d['title']}”是正式发布，要{br.OWNER_NAME}点头，成员派不了"}
             with br.lock:
