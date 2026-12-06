@@ -24,7 +24,7 @@
 - 支持 Devin 做成员（官方的 `devin acp`）：能接着上一轮的会话，工具调用过同一套护栏，用量记进任务。
 - Devin 云端会话（可选，默认关）：你列进名单的仓库可以放到 Devin 的云端机器上做，支持 Linux、macOS、Windows，结果拉回本机复验。要显卡时成员在会话里申请，服务把会话链接发给你点同意。见 [docs/members.md](docs/members.md)。
 - 自动评审合并请求：建一个“评审”成员、挂上 GitHub 的 webhook，新开和新推送的合并请求会自动评一轮，意见由服务用你登记的动作贴到合并请求上。评审只能读代码，不能跑命令、写文件。推荐用 Devin 的免费模型。见 [docs/webhook.md](docs/webhook.md)。
-- 底层 Agent 程序的更新：服务每天查一次 Claude Code、agy、Devin、Pi、ZCode 有没有新版，有就告诉你。`/agents` 看各家版本，`/agents update 名字` 一键更新，更新后自检，自检不过就暂停给它派活。
+- 底层 Agent 程序的更新：服务每天查一次 Claude Code、agy、Devin、Pi、ZCode 有没有新版，有就告诉你。`/agents` 看各家版本，`/agents update 名字` 一键更新，更新后自检，自检不过就暂停给它派活（Claude Code 例外：主控靠它说话，不暂停，改成回退或提醒你）。ZCode 只报已装的版本，Pi、agy、Devin 的更新命令这版没有在真机上跑过。
 
 ### 变更
 - 取消“项目经理”会话。原来每个项目固定一个 Claude 做项目经理，现在由主负责人成员带项目。主控不再加工你的话，转交时原话照送。
