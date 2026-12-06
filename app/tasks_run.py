@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -536,6 +536,13 @@ def run_env(t):
     return env
 
 
+def usage_add(tid, au):
+    """别家 Agent 报的用量加进任务的累计（agent_usage）：一个任务里多次提示、返工、写交接摘要都算，只看不停（5.0：免费模型不按用量截停）。"""
+    if au:
+        now = (tk.load(tid) or {}).get("agent_usage") or {}
+        tk.update(tid, _touch=False, agent_usage={k: (now.get(k) or 0) + (au.get(k) or 0) for k in {**now, **au}})
+
+
 def agent_events(p, st, raw):
     """读智能体的输出，翻成 Claude 的事件。适配层判出不对（st.trouble）就停掉进程，这一轮不算数。"""
     stopped = False
@@ -652,6 +659,7 @@ def _run(tid):
                 why = tk.clone_fetch(tk.load(tid))
                 if why: tk.decide("定时运行的分支没拉回主仓库", task=tid, branch=t["branch"], why=why)
             if final is None:
+                tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):
                     prompt, resume = tk.hand_over(tid, f"{ag.label} 没跑完（{st.trouble or '多半是模型拥堵，重试用完了'}）", "", "", False), False
@@ -660,9 +668,7 @@ def _run(tid):
                 raise RuntimeError(f"Claude 异常退出（rc={p.returncode}）" + (
                     f"：任务单元内存到了上限（{(tk.load(tid) or {}).get('mem_max', '')}），Claude 自己被系统杀了。多半是任务里跑的测试或构建失控，"
                     "接着干之前先查是哪条命令吃满了内存" if oom else f"，详情看 state/tasks/{tid}/stream.log"))
-            if final.get("agent_usage"):
-                au = (tk.load(tid) or {}).get("agent_usage") or {}
-                tk.update(tid, _touch=False, agent_usage={k: (au.get(k) or 0) + v for k, v in final["agent_usage"].items()})
+            tk.usage_add(tid, final.get("agent_usage"))
             raw_total = final.get("total_cost_usd") or 0
             if tk.load(tid).get("status") != "running":   # 跑的时候被取消或判卡死：结果和事件已经写过，只补记花费
                 total, prev = max(0.0, raw_total - (tk.load(tid).get("cost_base") or 0)), tk.load(tid).get("cost") or 0

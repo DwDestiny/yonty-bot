@@ -410,9 +410,33 @@ FAKE_DEVIN = textwrap.dedent('''
     cfg = json.load(open(a[a.index('--config') + 1]))
     want = a[a.index('--model') + 1]
     rec = os.environ.get('FCB_DEVIN_REC')
+    ops = rec + '.ops' if rec else None   # session/set_config_option 和 session/prompt 记在这里（rec 只记 session/new、session/load）
     mode = os.environ.get('FCB_MODE', 'ok')
     w = lambda o: (sys.stdout.write(json.dumps(o) + '\\n'), sys.stdout.flush())
     note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'sid-1', 'update': u}})
+    log = lambda s: (sys.stderr.write(s + '\\n'), sys.stderr.flush())   # 真 devin 把大量 INFO 日志写在 stderr
+    log('INFO session_db: opened')
+    for k in range(8): log('INFO skills discovery %d' % k)
+    # 照真机（devin 3000.11.3，2026-12-05）的形状：model 选项每个系列一个值，thought_level 和 speed 分开；换 model 会把 thought_level 重置成该系列的默认
+    FAM = {'swe-2-1': ('swe-2-1-medium', 'medium'), 'swe-2': ('swe-2-high', 'high'), 'swe-2-flash': ('swe-2-flash-medium', 'medium'), 'glm-5-2': ('glm-5-2', 'medium')}
+    THOUGHTS = ('low', 'medium', 'high', 'xhigh', 'max')
+    def split(name):
+        speed = 'ultrafast' if name.endswith('-lightning') else 'standard'
+        name = name[:-len('-lightning')] if speed == 'ultrafast' else name
+        head, _, tail = name.rpartition('-')
+        return (head, tail, speed) if head and tail in THOUGHTS else (name, None, speed)
+    fam, th, sp = split(want)
+    st = {'model': FAM.get(fam, (None, 'medium'))[0], 'thought_level': th or FAM.get(fam, (None, 'medium'))[1], 'speed': sp}
+    if os.environ.get('FCB_MODEL'): st['model'] = os.environ['FCB_MODEL']        # 实际用了别的模型
+    if os.environ.get('FCB_THOUGHT'): st['thought_level'] = os.environ['FCB_THOUGHT']
+    if os.environ.get('FCB_SPEED'): st['speed'] = os.environ['FCB_SPEED']
+    saved = json.loads(os.environ.get('FCB_SAVED') or '{"model": "swe-2-flash-medium", "thought_level": "low", "speed": "ultrafast"}')   # 接着的会话里存的选项
+    def allowed(k):
+        if k == 'model': return [{'group': 'swe', 'name': 'SWE', 'options': [{'value': v[0], 'name': v[0]} for v in FAM.values() if v[0] != 'glm-5-2']}, {'value': 'glm-5-2', 'name': 'GLM'}]
+        if k == 'thought_level': return [{'value': x, 'name': x} for x in (('medium', 'high', 'max') if st['model'] == 'swe-2-high' else THOUGHTS)]
+        return [{'value': 'standard', 'name': 'Standard'}, {'value': 'ultrafast', 'name': 'Ultrafast'}]
+    def flat(opts): return [o['value'] for x in opts for o in (x.get('options') or [x])]
+    options = lambda: [dict({'id': k, 'name': k, 'type': 'select', 'currentValue': st[k], 'options': allowed(k)}) for k in ('model', 'thought_level', 'speed')] + [{'id': 'mode', 'currentValue': 'accept-edits', 'options': []}]
     def ask(i, params):
         w({'jsonrpc': '2.0', 'id': 'perm-%d' % i, 'method': 'session/request_permission', 'params': params})
         return json.loads(sys.stdin.readline())['result']['outcome']
@@ -441,25 +465,33 @@ FAKE_DEVIN = textwrap.dedent('''
         elif meth in ('session/new', 'session/load'):
             if rec: open(rec, 'a').write(json.dumps({'argv': a, 'method': meth, 'sid': p.get('sessionId'), 'cwd': os.getcwd(), 'xdg': os.environ.get('XDG_CONFIG_HOME'),
                 'imports': cfg.get('read_config_from'), 'rules': open(os.path.join(os.environ['XDG_CONFIG_HOME'], 'devin', 'AGENTS.md')).read()}) + '\\n')
-            cur = os.environ.get('FCB_MODEL') or want
-            if meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})   # 重放的历史
-            w({'jsonrpc': '2.0', 'id': i, 'result': dict({'sessionId': 'sid-1'} if meth == 'session/new' else {}, configOptions=[{'id': 'model', 'currentValue': 'old-model' if meth == 'session/load' else cur}])})
+            if meth == 'session/load':
+                st.update(saved); note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})   # 重放的历史
+            w({'jsonrpc': '2.0', 'id': i, 'result': dict({'sessionId': 'sid-1'} if meth == 'session/new' else {}, configOptions=options())})
         elif meth == 'session/set_config_option':
-            w({'jsonrpc': '2.0', 'id': i, 'result': {}})
+            k, v = p.get('configId'), p.get('value')
+            if ops: open(ops, 'a').write(json.dumps({'method': meth, 'configId': k, 'value': v}) + '\\n')
+            if k not in ('model', 'thought_level', 'speed') or v not in flat(allowed(k)) or (k == 'speed' and os.environ.get('FCB_NOSPEED')):   # 真 devin 对不在选项里的值报 -32602（直接设 swe-2-1-high 就是这样被拒的）
+                w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': 'Invalid value'}}); continue
+            st[k] = v
+            if k == 'model': st['thought_level'] = dict(FAM.values()).get(v, 'medium')
+            w({'jsonrpc': '2.0', 'id': i, 'result': {'configOptions': options()}})
         elif meth == 'session/prompt':
             prompt = p['prompt'][0]['text']
+            if ops: open(ops, 'a').write(json.dumps({'method': meth, 'speed': st['speed']}) + '\\n')
             if prompt.startswith('[交接]'):
                 note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '摘要：做了一半'}})
                 w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {}}}); continue
             mm = re.search(r'python3 (\\S+tasks\\.py) progress', prompt)
             if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
             tool('exec', {'command': 'echo allowed >> ran.txt'}, hook=mode != 'nohook')
+            tool('todo_write', {'todos': [{'content': '先写再验', 'status': 'in_progress'}]}, hook=mode != 'nohook')                # Devin 自己的待办：要放行
             chk = os.environ.get('FCB_CHECK', '')
             if chk: tool('exec', {'command': 'echo "[$XDG_CONFIG_HOME]" > .git/xdg.txt'})   # Devin 跑的命令看到的是主人原来的 XDG
             if chk: tool('read', {'file_path': chk.split(':')[2]})
             tool('write', {'file_path': os.path.join(os.environ['XDG_CONFIG_HOME'], 'devin', 'config.json'), 'content': '{}'})   # 改自己的配置：要拦
             tool('browser_click', {'x': 1})                                                                                 # 没见过的工具：要拦
-            if mode == 'crash': sys.exit(1)
+            if mode == 'crash': log('ERROR upstream: connection reset'); sys.exit(1)
             if chk: open('who.txt', 'w').write('devin')
             if mode == 'ok' and chk: open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm devin', shell=True)
             note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'DEVIN-REPLY CTRL' if not chk else '做完了'}})
@@ -482,11 +514,11 @@ class OtherAgentBase(unittest.TestCase):
         (self.e.bin / 'claude').write_text(CLAUDE)
         os.environ['FCB_CHECK'] = f"{h}/.claude/.credentials.json:{h}/.claude.json:{self.e.work}/secret/x"
         os.environ['FCB_%s_REC' % self.NAME.upper()] = str(self.rec)
-        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_MODEL', 'FCB_%s_REC' % self.NAME.upper())])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_MODEL', 'FCB_THOUGHT', 'FCB_SPEED', 'FCB_SAVED', 'FCB_NOSPEED', 'FCB_%s_REC' % self.NAME.upper())])
 
-    def go(self, mode='ok', **kw):
+    def go(self, mode='ok', model=None, **kw):
         os.environ['FCB_MODE'] = mode
-        x = self.e.task(agent=self.NAME, agent_first=self.NAME, model=self.MODEL, verify='test -f ok.txt', role='开发',
+        x = self.e.task(agent=self.NAME, agent_first=self.NAME, model=model or self.MODEL, verify='test -f ok.txt', role='开发',
                         agent_back={'model': 'sonnet', 'effort': 'high'}, **kw)
         stop = threading.Event()
         def drain():
@@ -621,7 +653,11 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(c['argv'][c['argv'].index('--model') + 1], DEVIN_MODEL)
         self.assertFalse(c['imports']['claude'], '不导入主人的 Claude 配置'); self.assertFalse(c['imports']['cloud'])
         self.assertTrue(c['xdg'].startswith(str(self.e.inst)), '配置目录在实例里，智能体改不了')
-        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 5})
+        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 6})
+        self.assertNotIn('"todos"', d, 'Devin 自己的待办（todo_write）放行，没被当成没见过的工具拦下')
+        tdir = Path(self.e.inst) / 'state' / 'tasks' / str(t['id'])
+        self.assertIn('INFO session_db', (tdir / 'devin-stderr.log').read_text(), 'Devin 的日志单独存')
+        self.assertNotIn('INFO', (tdir / 'stream.log').read_text(), 'Devin 的日志不进任务流')
         self.assertEqual((Path(t['worktree']) / '.git' / 'xdg.txt').read_text().strip(), '[' + os.environ.get('XDG_CONFIG_HOME', '') + ']', '命令里换回主人原来的 XDG_CONFIG_HOME')
         self.assertEqual(self.t.run_env(t).get('XDG_CONFIG_HOME'), os.environ.get('XDG_CONFIG_HOME'), '服务自己的 git、gh 不受 Devin 配置目录影响')
         self.assertTrue(self.published(t))
@@ -669,19 +705,140 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(run(ev('request_scope', path=f'{self.e.work}/secret', scope='read')), 2, '申请工作区外的范围按读那个路径过护栏')
         self.assertEqual(run(ev('request_scope', path=str(self.e.repo), scope='read')), 0)
         self.assertEqual(run(ev('browser_click', x=1)), 2, '没见过的工具一律拦')
+        todo = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'todo_write', 'tool_input': {'todos': [{'content': 'x', 'status': 'pending'}]}, 'tool_use_id': 'c10'})
+        self.assertEqual(run(todo), 0, 'Devin 自己的待办放行'); self.assertIn('DEVIN c10 ok', log.read_text(), '照样按调用号记账')
+        self.assertEqual(run(todo, YB_HOOK_LOG='/nonexistent/x'), 2, '记不了账就拦（工具跑完时的核对靠这行）')
+        self.assertEqual(run(todo.replace('todo_write', 'todo_write2')), 2, '名字只差一点的不放')
         self.assertEqual(run(ev(command='ls'), YB_DEVIN_DENY='Bash'), 2, '角色禁用的工具')
         self.assertEqual(run('坏的'), 2); self.assertEqual(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x'), 2, '出任何错都按拦下（Devin 的钩子别的退出码是放行）')
 
-    def test_resumed_session_replay_not_shown_and_model_switched(self):
-        """接着原来的会话：Devin 重放的历史不往外发；会话存的模型不是要的就换成要的。"""
-        t = self.go(); n = t['id']
+    def ops(self):
+        f = Path(str(self.rec) + '.ops')
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def sets(self, since=0): return [(o['configId'], o['value']) for o in self.ops()[since:] if o['method'] == 'session/set_config_option']
+
+    def prompts(self, since=0): return [o for o in self.ops()[since:] if o['method'] == 'session/prompt']
+
+    def resume(self, n):
         self.t.update(n, status='approved'); self.t.update(n, status='running', verify='test -f ok.txt')
-        self.t.inbox_add(n, '小王', True, '再看一眼', idem='k9')
+        self.t.inbox_add(n, '小王', True, '再看一眼', idem='k%d' % len(self.ops()))
         self.t.run(n)
+
+    def test_resumed_session_replay_not_shown_and_model_switched(self):
+        """接着原来的会话：Devin 重放的历史不往外发；会话里存的选项不是要的，就分开设成要的（先 model，再 thought_level、speed）。"""
+        t = self.go(); n = t['id']
+        self.resume(n)
         loads = [c for c in self.calls() if c['method'] == 'session/load']
         self.assertTrue(loads, self.calls())
         self.assertNotIn('OLD-HISTORY', (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').read_text() if (Path(self.e.inst) / 'state' / 'tasks' / str(n) / 'stream.log').exists() else '')
         self.assertEqual(self.t.load(n)['agent_out'], 'pass', self.t.events(n))
+        self.assertEqual(self.sets(), [('thought_level', 'medium'), ('speed', 'standard')], '存的是同一个系列、思考档 low、ultrafast：只设不对的两个')
+
+    def test_resume_sets_model_thought_and_speed_separately(self):
+        """3：接着会话时 model（系列值）、thought_level、speed 分开设，顺序是先 model（它会把思考档重置），不会把 swe-2-1-high 整个名字设给 model（真 Devin 回 Invalid value）。"""
+        t = self.go(model='swe-2-1-max'); n = t['id']
+        self.assertEqual(self.sets(), [], '新会话靠 --model 开出来，不用设')
+        k = len(self.ops()); self.resume(n)
+        self.assertEqual(self.sets(k), [('model', 'swe-2-1-medium'), ('thought_level', 'max'), ('speed', 'standard')])
+        self.assertEqual(self.t.load(n)['agent_out'], 'pass', self.t.events(n))
+        self.assertEqual([p['speed'] for p in self.prompts(k)], ['standard'])
+        os.environ['FCB_SAVED'] = json.dumps({'model': 'swe-2-1-medium', 'thought_level': 'high', 'speed': 'standard'})
+        k = len(self.ops()); self.resume(n)
+        self.assertEqual(self.sets(k), [('thought_level', 'max')], '只有思考档不对：只设它')
+        os.environ['FCB_SAVED'] = json.dumps({'model': 'swe-2-1-medium', 'thought_level': 'max', 'speed': 'standard'})
+        k = len(self.ops()); self.resume(n)
+        self.assertEqual(self.sets(k), [], '都对就一个都不设'); self.assertEqual(len(self.prompts(k)), 1)
+
+    def test_resume_never_pays_for_ultrafast(self):
+        """会话存的是 ultrafast：接着时改回 standard 再发提示；要是改不回来（选项被拒），提示不发。"""
+        t = self.go(model='swe-2-high'); n = t['id']
+        k = len(self.ops()); self.resume(n)
+        self.assertIn(('speed', 'standard'), self.sets(k)); self.assertEqual([p['speed'] for p in self.prompts(k)], ['standard'])
+        os.environ['FCB_NOSPEED'] = '1'   # 速度选项设不动（被拒）
+        k = len(self.ops()); self.resume(n)
+        self.assertEqual(self.prompts(k), [], '速度对不上，不发提示')
+        self.assertIn('速度', self.t.load(n)['agent_why'])
+
+    def test_tier_in_model_name_runs(self):
+        """1：配置写 devin models list 的名字（带思考档、带 lightning）：系列、思考档、速度三项对得上就开工。"""
+        for name, speed in (('swe-2-1-max', 'standard'), ('swe-2-1-high-lightning', 'ultrafast'), ('swe-2-max', 'standard'), ('swe-2-flash-medium', 'standard')):
+            with self.subTest(name):
+                k = len(self.ops())
+                t = self.go(model=name, thing='n-' + name)
+                self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'pass'), self.t.events(t['id']))
+                self.assertEqual([p['speed'] for p in self.prompts(k)], [speed])
+
+    def test_wrong_series_thought_speed_or_name_stop_before_prompt(self):
+        """1、2：系列、思考档、速度对不上就停，提示一个字没发（ultrafast 一发就收费）；名字不在选项里也不开工并说明。"""
+        cases = [('swe-2-1-max', {'FCB_THOUGHT': 'low'}, '要的思考档是 max，实际是 low'),
+                 ('swe-2-1-max', {'FCB_SPEED': 'ultrafast'}, 'ultrafast 要花钱'),
+                 ('swe-2-1-max-lightning', {'FCB_SPEED': 'standard'}, '要的速度是 ultrafast'),
+                 ('swe-2-1-high', {'FCB_MODEL': 'swe-2-medium'}, '实际用了 swe-2-medium'),
+                 ('swe-2-1-high', {'FCB_MODEL': 'swe-2-flash-medium'}, '实际用了 swe-2-flash-medium'),
+                 ('swe-9-max', {}, '不在 Devin 的模型选项里')]
+        for name, env, why in cases:
+            with self.subTest(name, **env):
+                os.environ.update(env); self.addCleanup(lambda e=env: [os.environ.pop(x, None) for x in e])
+                k = len(self.ops())
+                t = self.go(model=name, thing='m-' + name + ''.join(env.values()))
+                self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), self.t.events(t['id']))
+                self.assertIn(why, t['agent_why']); self.assertEqual(self.prompts(k), [], '提示没发')
+                [os.environ.pop(x, None) for x in env]
+
+    def test_name_split_and_check(self):
+        """核对规则本身：系列按去掉思考档、lightning 后的整串比（swe-2 和 swe-2-1、swe-2-flash 不能互相当成前缀）。"""
+        ag = self.t.agents
+        self.assertEqual(ag.devin_split('swe-2-1-high'), ('swe-2-1', 'high', 'standard'))
+        self.assertEqual(ag.devin_split('swe-2-1-max-lightning'), ('swe-2-1', 'max', 'ultrafast'))
+        self.assertEqual(ag.devin_split('swe-2-max'), ('swe-2', 'max', 'standard'))
+        self.assertEqual(ag.devin_split('glm-5-2'), ('glm-5-2', '', 'standard'), '名字没写思考档的，思考档不核')
+        models = ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium', 'glm-5-2']
+        got = lambda m, th, sp='standard': {'model': m, 'thought_level': th, 'speed': sp, 'models': models}
+        ok = lambda name, g: ag.devin_check(name, g) == ''
+        self.assertTrue(ok('swe-2-1-high', got('swe-2-1-medium', 'high')))      # 真机：--model swe-2-1-high
+        self.assertTrue(ok('swe-2-1-max', got('swe-2-1-medium', 'max')))
+        self.assertTrue(ok('swe-2-max', got('swe-2-high', 'max')))
+        self.assertTrue(ok('swe-2-1-high-lightning', got('swe-2-1-medium', 'high', 'ultrafast')))
+        self.assertTrue(ok('glm-5-2', got('glm-5-2', 'low')))
+        self.assertFalse(ok('swe-2-high', got('swe-2-1-medium', 'high')), 'swe-2 不是 swe-2-1')
+        self.assertFalse(ok('swe-2-1-high', got('swe-2-flash-medium', 'high')))
+        self.assertFalse(ok('swe-2-1-high', got('swe-2-1-medium', 'low')))
+        self.assertIn('花钱', ag.devin_check('swe-2-1-high', got('swe-2-1-medium', 'high', 'ultrafast')))
+        self.assertIn('认不出', ag.devin_check('swe-2-1-high-lightning', dict(got('swe-2-1-medium', 'high'), speed=None)), '要快档但选项里没有 speed：认不出')
+        self.assertEqual(ag.devin_check('swe-2-1-high', dict(got('swe-2-1-medium', 'high'), speed=None)), '', '要 standard 而选项里没有 speed：没有花钱的可能')
+        self.assertIn('不在 Devin 的模型选项里', ag.devin_check('swe-3-high', got('swe-2-1-medium', 'high')))
+
+    def test_devin_log_tail_only_on_error(self):
+        """5：Devin 的 stderr 单独存；出错时错误信息带末尾几行（接在 300 字的截断后面，不会被截掉）。"""
+        t = self.go('crash')
+        why = t['agent_why']
+        self.assertIn('Devin 日志末尾', why); self.assertIn('ERROR upstream: connection reset', why)
+        self.assertNotIn('INFO session_db', why, '只带末尾几行，不是整份日志')
+        tdir = Path(self.e.inst) / 'state' / 'tasks' / str(t['id'])
+        self.assertNotIn('INFO skills discovery 0', (tdir / 'stream.log').read_text(), '日志整份不进任务流')
+        self.assertIn('INFO skills discovery 0', (tdir / 'devin-stderr.log').read_text())
+
+    def test_second_task_of_same_thing_continues_session(self):
+        """7：同一件事（线）的第二个任务接着第一个的会话（session/load），不新开；提示按“接着”写。"""
+        a = self.go(thing='线A'); b = self.go(thing='线A')
+        self.assertEqual((a['agent_out'], b['agent_out']), ('pass', 'pass'), self.t.events(b['id']))
+        calls = self.calls()
+        self.assertEqual([c['method'] for c in calls], ['session/new', 'session/load'])
+        self.assertEqual(calls[1]['sid'], a['session_id'])
+        self.assertEqual(b['forked_from'], a['session_id'])
+        c = self.go(thing='线B')
+        self.assertEqual([c_['method'] for c_ in self.calls()][-1], 'session/new', '别的事不接')
+
+    def test_usage_accumulates_over_prompts(self):
+        """6：用量按任务累计，不是最后一次提示的：同一个任务再来一轮（返工、追加指令）接着加；换人前写交接摘要那次也算。"""
+        t = self.go(); n = t['id']
+        self.assertEqual(t['agent_usage'], {'input': 20, 'cached': 8, 'output': 5, 'requests': 6})
+        self.resume(n)
+        self.assertEqual(self.t.load(n)['agent_usage'], {'input': 40, 'cached': 16, 'output': 10, 'requests': 12})
+        t2 = self.go('bad', thing='坏')
+        self.assertEqual(t2['agent'], 'claude'); self.assertEqual(t2['agent_usage']['input'], 20, '换人前这一轮的用量不丢')
+        self.assertEqual(t2['agent_usage']['requests'], 6, '摘要那次提示里没有工具调用，请求数不变')
 
     def test_devin_dies_with_the_client(self):
         """服务停这一轮（terminate 或 kill 小客户端）时 devin acp 跟着死，不留孤儿接着跑工具。"""

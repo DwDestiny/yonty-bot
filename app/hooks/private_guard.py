@@ -47,6 +47,28 @@ if wf and wf != "版本负责人" and tool in ("Edit", "Write", "MultiEdit", "No
 
 if PRIVATE:
     sys.exit(0)
+
+# 申请读被拦路径的命令本身要放行：python3 本实例的 tasks.py grant --read <路径> --why …。路径就写在命令里，不放行的话，下面“命令里出现私密路径就拦”会把
+# 拦下提示里教的这条路也拦死（2026-12-05 Devin 真机上撞到，Claude 同理）。只认单独一条（可带前面的 cd … &&）、参数都是普通单词或不含 $ ` \ 的引号串，
+# 不许接别的命令、管道、替换，也只认本实例的 tasks.py；读不读由服务那边按“永不批”清单和主人批不批来定。
+_W = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
+_GRANT = re.compile(r"(?:cd[ \t]+(" + _W + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + _W + r")[ \t]+grant(?:[ \t]+" + _W + r")*")   # 空白只认空格和制表符：换行会接上第二条命令
+
+
+def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
+
+
+def is_grant_cmd(cmd, cwd):
+    m = _GRANT.fullmatch((cmd or "").strip())
+    if not m: return False
+    base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd
+    here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
+    p = os.path.expanduser(_unq(m.group(2)))
+    return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(os.path.join(here, "tasks.py"))
+
+
+if tool == "Bash" and is_grant_cmd(ti.get("command"), data.get("cwd") or os.getcwd()):
+    sys.exit(0)
 X = lambda p: HOME + p[1:] if p.startswith("~") else p
 text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
 for k in ("file_path", "path", "notebook_path"):   # 名字看不出来的软链接，落点也要看

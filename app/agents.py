@@ -702,7 +702,59 @@ class PiStream:
 # ---------- Devin（Cognition 的 Devin CLI，本机跑，走 ACP） ----------
 # Devin 钩子里的工具名 → Claude 的（参数名一样，只有 exec 是 Bash）。不在表里的一律拦，配置 tools 可以另外放行。
 DEVIN_TOOLS = {"exec": "Bash", "read": "Read", "edit": "Edit", "write": "Write"}
+# Devin 自己的计划工具：只改它自己的待办，不碰文件、不跑命令（2026-12-05 真机上被当成没见过的工具拦了）。不过文件护栏，但照样按调用号记账，别的没见过的工具照旧拦
+DEVIN_FREE = ("todo_write",)
+DEVIN_THOUGHTS = ("low", "medium", "high", "xhigh", "max")
 DEVIN_IMPORTS = ("cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud")
+
+
+def devin_split(name):
+    """配置里的 Devin 模型名（devin models list 的写法）→ (系列, 思考档或空串, 速度)。名字带 -lightning 是 ultrafast（收费），不带是 standard；
+    系列是去掉结尾的 -lightning 和思考档后缀剩下的。ACP 把模型拆成 model、thought_level、speed 三个会话选项，model 选项每个系列只有一个值（swe-2-1-medium），
+    所以拿它比较前也要同样去掉思考档后缀。"""
+    n, speed = str(name or ""), "standard"
+    if n.endswith("-lightning"): n, speed = n[:-len("-lightning")], "ultrafast"
+    head, _, tail = n.rpartition("-")
+    return (head, tail, speed) if head and tail in DEVIN_THOUGHTS else (n, "", speed)
+
+
+def devin_values(options):
+    """ACP 选项的取值列表摊平成字符串列表：可能是 {value} 的列表，也可能按组嵌套（{group, options}）。认不出的跳过。"""
+    out = []
+    for x in options or []:
+        if isinstance(x, dict) and isinstance(x.get("options"), list): out += devin_values(x["options"])
+        elif isinstance(x, dict) and isinstance(x.get("value"), str): out.append(x["value"])
+        elif isinstance(x, str): out.append(x)
+    return out
+
+
+def devin_options(res):
+    """session/new、session/load、session/set_config_option 的返回里的 configOptions → {选项名: 当前值}，和 {选项名: 可选值列表}。"""
+    cur, vals = {}, {}
+    for x in (res or {}).get("configOptions") or []:
+        if isinstance(x, dict) and x.get("id"): cur[x["id"]] = x.get("currentValue"); vals[x["id"]] = devin_values(x.get("options"))
+    return cur, vals
+
+
+def devin_want(name, models):
+    """要的三个选项值 {model, thought_level, speed}。model 是 model 选项里同系列的那个值，找不到是 None；名字没写思考档的 thought_level 是 None（不管它）。"""
+    fam, th, sp = devin_split(name)
+    return {"model": next((v for v in models or [] if devin_split(v)[0] == fam), None), "thought_level": th or None, "speed": sp}
+
+
+def devin_check(name, got):
+    """开完会话后核对实际用的模型：系列相同、思考档相同、速度相同。got 是 {model, thought_level, speed, models}（当前值和 model 选项的全部值）。
+    返回问题说明，对上了返回空串。速度是防花钱的：要 standard 实际 ultrafast 必须停；选项里没有 speed 时，只有要 ultrafast 才算认不出。"""
+    fam, th, sp = devin_split(name)
+    models, cur = got.get("models") or [], got.get("model")
+    if models and fam not in {devin_split(v)[0] for v in models}:
+        return f"配置的模型 {name}（系列 {fam}）不在 Devin 的模型选项里（有 {'、'.join(models)[:200]}），不开工，请对照 devin models list 改配置"
+    if devin_split(cur or "")[0] != fam: return f"要的模型是 {name}，实际用了 {cur or '认不出的模型'}"
+    if th and got.get("thought_level") != th: return f"要的思考档是 {th}，实际是 {got.get('thought_level') or '认不出'}（模型 {name}）"
+    spd = got.get("speed")
+    if spd is None and sp == "standard": return ""
+    if spd != sp: return f"要的速度是 {sp}，实际是 {spd or '认不出'}（ultrafast 要花钱，不开工）"
+    return ""
 
 
 def devin_config(tk, d, model, rules_file):
@@ -733,6 +785,7 @@ def devin_hook(stdin, env=None):
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
         dec = no("没跑完")
         try:
+            if name in DEVIN_FREE: dec = (0, ""); return dec   # Devin 自己的计划工具：不碰文件、不跑命令，不过护栏；finally 里照样按调用号记一行，工具跑完时的核对才对得上
             if name == "request_scope":   # Devin 要读写工作区外的目录前先申请范围：按读、写那个路径过护栏
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
             tool = DEVIN_TOOLS.get(name) or (name if name and name in (env.get("YB_DEVIN_TOOLS") or "").split(",") else "")
@@ -766,17 +819,23 @@ def devin_acp(argv, stdin, stdout):
     权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。"""
     import argparse, threading
     import signal
-    a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--xdg"); a.add_argument("--session", default="")
+    a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--xdg"); a.add_argument("--session", default=""); a.add_argument("--stderr", default="")
     o = a.parse_args(argv)
     prompt = stdin.read()
     env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))   # Devin 跑的命令由钩子换回原来的
     def die_with_me():   # 服务停这一轮时 devin 跟着死，不留孤儿（SIGKILL 也算）
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
-    p = subprocess.Popen([o.bin, "--config", o.config, "acp", "--model", o.model], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=os.getcwd(),
+    errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)   # Devin 的日志（stderr，大量 INFO）单独存，不进任务流；出错时才带末尾几行
+    p = subprocess.Popen([o.bin, "--config", o.config, "acp", "--model", o.model], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, cwd=os.getcwd(),
                          env=env, preexec_fn=die_with_me)
     signal.signal(signal.SIGTERM, lambda *_: (p.kill(), os._exit(143)))
     emit = lambda **k: (stdout.write(json.dumps(k, ensure_ascii=False) + "\n"), stdout.flush())
+    def fail(msg):   # 出错才把 Devin 日志的末尾几行带进错误信息（原因的文字先截，日志末尾接在后面，不会被截掉）
+        try:
+            with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
+        except OSError: rows = []
+        emit(ev="error", msg=str(msg)[:300] + (f"（Devin 日志末尾：{' ｜ '.join(rows)[-400:]}）" if rows else ""))
     nid, lock = [0], threading.Lock()
     def send(obj):
         with lock: p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
@@ -808,23 +867,27 @@ def devin_acp(argv, stdin, stdout):
         elif k == "tool_call_update" and u.get("status") in ("completed", "failed"): emit(ev="tool_done", id=u.get("toolCallId"), status=u["status"])
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
-        if "error" in r: return emit(ev="error", msg=f"初始化失败：{r['error'].get('message')}")
+        if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")
         cwd = os.getcwd()
         if o.session:
             r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})   # 会话历史会重放一遍，不往外发
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
-        if "error" in r or not sid: return emit(ev="error", msg=f"开会话失败：{(r.get('error') or {}).get('message') or r}"[:300])
-        opt = next((x for x in (r.get("result") or {}).get("configOptions") or [] if x.get("id") == "model"), {})
-        model = opt.get("currentValue") or ""
-        if o.session and model != o.model:   # 接着的会话按它存的模型开：换成要的
-            s = call("session/set_config_option", {"sessionId": sid, "configId": "model", "value": o.model})
-            if "error" not in s: model = o.model
-        emit(ev="init", sid=sid, model=model)
+        if "error" in r or not sid: return fail(f"开会话失败：{(r.get('error') or {}).get('message') or r}")
+        cur, vals = devin_options(r.get("result"))
+        if o.session:   # 接着的会话按它存的选项开：model、thought_level、speed 三个分开设成要的（直接设 swe-2-1-high 这种名字会被拒 Invalid value）。
+            want = devin_want(o.model, vals.get("model"))   # 换 model 会把 thought_level 重置成该系列的默认，所以先设 model 再设另两个；每次设完以返回的全部选项为准
+            for k in ("model", "thought_level", "speed"):
+                if want[k] and k in cur and cur[k] != want[k]:
+                    s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": want[k]})
+                    if "error" not in s: cur.update(devin_options(s.get("result"))[0])
+        got = {"model": cur.get("model"), "thought_level": cur.get("thought_level"), "speed": cur.get("speed"), "models": vals.get("model") or []}
+        emit(ev="init", sid=sid, **got)
+        if devin_check(o.model, got): return   # 选项不对（模型、思考档、速度）不发提示：ultrafast 一发就开始收费。原因由服务那边的 DevinStream 按同一个核对说明
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
         flush()
-        if "error" in r: return emit(ev="error", msg=str(r["error"].get("message"))[:300])
+        if "error" in r: return fail(r["error"].get("message"))
         res = r.get("result") or {}
         emit(ev="result", stop=res.get("stopReason"), usage=res.get("usage") or {})
     finally:
@@ -832,6 +895,7 @@ def devin_acp(argv, stdin, stdout):
         except OSError: pass
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
+        if errf: errf.close()
 
 
 class Devin:
@@ -840,11 +904,14 @@ class Devin:
       PreToolUse 钩子交给实例护栏。Devin 的钩子出错、超时是放行（官方文档），所以钩子入口自己兜住一切错按拦下（exit 2），
       并且按调用号核对每一个跑完的工具调用都经过了钩子，有一个没经过就停、换 Claude。2026-12-04 本机实测：exec、read、edit、write 都先过钩子，钩子拦下的不执行。
     - 服务按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude）。
-    - 模型写 Devin 的模型 ID（devin models list），思考档写在模型名里；开会话后核对实际模型。云端会话（devin acp --cloud）这一版不接。
+    - 模型写 devin models list 里的名字，思考档和速度写在名字里（swe-2-1-max、swe-2-1-high-lightning）。ACP 把它拆成 model、thought_level、speed 三个会话选项：
+      开会话后核对系列、思考档、速度都对得上才发提示（速度是防花钱的：要 standard 实际 ultrafast 必须停）；接着原来的会话时三个选项分开设（devin_acp）。
+    - 成员的线接着同一段会话（session/load，cont）。Devin 的日志（stderr）写进任务目录的 devin-stderr.log，不进任务流。云端会话（devin acp --cloud）这一版不接。
     配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
     boxed = True
     fork = compact = budget = terminal = False
+    cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -872,6 +939,8 @@ class Devin:
 
     def cfg_dir(self, tk, t): return os.path.join(tk.tdir(t["id"]), "devin-cfg")
 
+    def err_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "devin-stderr.log")
+
     def reads(self): return [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
 
     def binds(self, tk, t):
@@ -891,10 +960,10 @@ class Devin:
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         return dict(self._env(self.hook_log(tk, t), self.cfg_dir(tk, t), deny), GIT_AUTHOR_NAME=n, GIT_AUTHOR_EMAIL=m, GIT_COMMITTER_NAME=n, GIT_COMMITTER_EMAIL=m)
 
-    def _cmd(self, cfg, model, conv):
-        """cfg 是这一轮的 config.json；它所在目录的上一级给 devin 进程当 XDG_CONFIG_HOME（只给它，服务的 git、gh 不受影响）。"""
+    def _cmd(self, cfg, model, conv, err):
+        """cfg 是这一轮的 config.json；它所在目录的上一级给 devin 进程当 XDG_CONFIG_HOME（只给它，服务的 git、gh 不受影响）。err 是存 Devin 日志的文件。"""
         return [sys.executable, os.path.abspath(__file__), "devin-acp", "--bin", self.bin(), "--model", model, "--config", cfg,
-                "--xdg", os.path.dirname(os.path.dirname(cfg))] + (["--session", conv] if conv else [])
+                "--xdg", os.path.dirname(os.path.dirname(cfg)), "--stderr", err] + (["--session", conv] if conv else [])
 
     def command(self, tk, t, prompt, resume, fork, box):
         """不套 bwrap（box 只给服务自己的验证和 git 用）。提示走标准输入。"""
@@ -903,14 +972,14 @@ class Devin:
         self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
         if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
-        return self._cmd(cf, self.model(t), t["session_id"] if resume else ""), prompt
+        return self._cmd(cf, self.model(t), t["session_id"] if resume else (fork or ""), self.err_log(tk, t)), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         f = self.foreign(ws)
         if f: return None, "", f"工作区里有不是服务写的 Devin 配置（{f}），它的钩子不过护栏，不起 Devin"
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
-        return self._cmd(cf, model or self.conf["model"], conv), prompt, ""
+        return self._cmd(cf, model or self.conf["model"], conv, hook_log[:-4] + ".devin-stderr.log"), prompt, ""
 
     def chat_env(self, model, hook_log): return self._env(hook_log, hook_log[:-4] + ".devin", [])   # XDG 由小客户端只给 devin 进程
 
@@ -934,6 +1003,7 @@ class DevinStream:
     def __init__(self, model, hook_log, max_requests):
         self.model, self.hook_log, self.max = model, hook_log, max_requests
         self.sid, self.buf, self.last, self.trouble, self.tools = "", "", "", "", 0
+        self.spent = {}   # 这一轮已经花掉的用量。出了问题（trouble）没有 result 事件时也留着，服务照样记进任务的累计
 
     def _flush(self):
         if not self.buf.strip(): self.buf = ""; return []
@@ -945,7 +1015,7 @@ class DevinStream:
         ev, out = o.get("ev"), []
         if ev == "init":
             self.sid = o.get("sid") or ""
-            if o.get("model") != self.model: self.trouble = f"要的模型是 {self.model}，实际用了 {o.get('model') or '认不出的模型'}"
+            self.trouble = self.trouble or devin_check(self.model, {"model": o.get("model"), "thought_level": o.get("thought_level"), "speed": o.get("speed"), "models": o.get("models")})
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
         elif ev == "text": self.buf += o.get("text") or ""
         elif ev == "tool":
@@ -961,10 +1031,10 @@ class DevinStream:
         elif ev == "error": self.trouble = f"Devin 报错：{o.get('msg')}"
         elif ev == "result":
             out += self._flush()
+            u = o.get("usage") or {}
+            au = self.spent = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
             if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests"): self.trouble = self.trouble or f"Devin 没正常结束（{o.get('stop')}）"
             elif not self.trouble:
-                u = o.get("usage") or {}
-                au = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": au["input"]}]}, "agent_usage": au})
         return out
@@ -1055,6 +1125,8 @@ def summary(tk, t, box, env):
             try: rows = st.feed(json.loads(l))
             except ValueError: continue
             got = next((x["result"] for x in rows if x.get("type") == "result"), got)
+        try: tk.usage_add(t["id"], getattr(st, "spent", None))   # 写摘要这一次的用量也算进任务的累计
+        except Exception: pass
         return "" if st.trouble else got.strip()[:4000]
     except Exception as e:
         tk.decide("没写成交接摘要", task=tk.ref(t), why=type(e).__name__); return ""
