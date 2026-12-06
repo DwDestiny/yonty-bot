@@ -323,7 +323,7 @@ def card_rows(agents_conf):
     """飞书卡片用的数据：每家一个 {name, label, text, button}，有新版且能更新的才带 button（按钮点下去调 request_update）。"""
     out = []
     for r in rows(agents_conf):
-        txt = f"{r['label']} " + (r["installed"] or "没装好") + (f" → {r['latest']}" if r["new"] else "")
+        txt = f"{r['label']} " + (r["installed"] or ("没装好" if r["checked"] else "还没查")) + (f" → {r['latest']}" if r["new"] else "")
         out.append({"name": r["name"], "label": r["label"], "text": txt + ("（暂停派活）" if r["paused"] else ""),
                     "button": "更新" if r["new"] and r["updatable"] and not r["paused"] else ""})
     return out

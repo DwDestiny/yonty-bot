@@ -5,18 +5,25 @@ Input:  菜单事件（operator_id、event_key、event_id，没有 chat_id）；
 Output: members/projects/todo/tasks/more 五张卡片（排按钮走 br.btn_rows）、“对话中”确认卡片；卡片发不了时退成同样内容的文字
 Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按 __all__ 绑回 bridge。菜单进程的收事件在 bridge_perms.event_loop，就绪标记 br.MENU_READY
 """
+import json
 import time
 
 __all__ = ["menu_handle", "menu_send", "members_card", "projects_card", "todo_card", "tasks_card", "talk_card", "talk_click", "menu_tasks"]
 
 MENU_KEYS = ("members", "projects", "todo", "tasks", "more")
-ROSTER_MAX = 12       # 一张卡片最多放几个成员（项目）；超出改发文字
+ROSTER_MAX = 40       # 一张卡片最多放几个成员（项目）；超出改发文字
+ROSTER_FULL = 12      # 不超过这么多个时每人写全（介绍、管什么）；再多就每人一行，只留名字、头衔和现在在干什么（一个项目一个主负责人，十来个项目就过 12 了）
+CARD_BYTES = 25000    # 飞书卡片整体约 30KB 上限：拼出来超过这个数也改发文字
 TEXT_MAX = 2800       # 卡片里放文字的上限（飞书卡片整体有体积上限）
 
 
 def _card(title, els, template="blue"):
     return {"schema": "2.0", "config": {"update_multi": True},
             "header": {"title": {"tag": "plain_text", "content": title}, "template": template}, "body": {"elements": els}}
+
+
+def _fits(card):
+    return card if len(json.dumps(card, ensure_ascii=False).encode()) <= CARD_BYTES else None
 
 
 def _md(text, small=False):
@@ -28,16 +35,17 @@ def _clip(text, n=TEXT_MAX):
 
 
 def members_card():
-    """成员卡片：按项目分组，每人名字、头衔、介绍、管什么、现在在干什么，一个“对话”按钮。没有成员或超过 12 个返回 None（改发文字）。"""
+    """成员卡片：按项目分组，每人名字、头衔、介绍、管什么、现在在干什么，一个“对话”按钮。人多（超过 ROSTER_FULL）时每人一行。没有成员、超过 ROSTER_MAX 个或卡片太大返回 None（改发文字）。"""
     fs = br.members_facts()
     if not fs or len(fs) > ROSTER_MAX: return None
-    els, proj = [], None
+    els, proj, full = [], None, len(fs) <= ROSTER_FULL
     for f in fs:
         if f["project"] != proj: proj = f["project"]; els.append(_md(f"**项目 {proj or '（没挂项目）'}**"))
-        els.append(_md(f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "") + f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" + ("\n目标待补" if f["goal_todo"] else "")))
+        head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
+        els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + ("\n目标待补" if f["goal_todo"] and full else "")))
         els += br.btn_rows([br.card_btn("对话", {"talk": f["name"]}, "primary")])
-    els.append(_md("点“对话”，接下来你说的话原样送给 TA；也可以打字 /talk 名字。", True))
-    return _card(f"成员（{len(fs)}）", els)
+    els.append(_md("点“对话”，接下来你说的话原样送给 TA；也可以打字 /talk 名字。" + ("" if full else "人多，每人只写一行；/members 打字看全部介绍。"), True))
+    return _fits(_card(f"成员（{len(fs)}）", els))
 
 
 def projects_card():
@@ -48,7 +56,7 @@ def projects_card():
     for p in ps:
         els.append(_md(f"**{p['name']}**\n" + (f"主负责人：{p['lead']}" if p["lead"] else "还没有主负责人") + f"；成员 {p['members']} 个；在跑 {p['running']} 个"))
         if p["lead"]: els += br.btn_rows([br.card_btn("找负责人", {"talk": p["lead"]})])
-    return _card(f"项目（{len(ps)}）", els)
+    return _fits(_card(f"项目（{len(ps)}）", els))
 
 
 def todo_card():

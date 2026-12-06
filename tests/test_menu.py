@@ -192,10 +192,20 @@ class MenuEventTest(MenuBase):
 
     def test_too_many_members_falls_back_to_text(self):
         self.cards_ready()
-        fs = [{'name': f'N{i}', 'title': '', 'intro': 'x', 'scope': 's', 'now': '闲着', 'goal_todo': False, 'project': 'proj'} for i in range(13)]
-        self.b.members_facts = lambda: fs
+        mk = lambda n, intro='介绍X': [{'name': f'N{i}', 'title': '', 'intro': intro, 'scope': 's', 'now': '闲着', 'goal_todo': False, 'project': 'proj'} for i in range(n)]
+        fs = mk(13); self.b.members_facts = lambda: fs
+        c = self.b.members_card()   # 十几个（一个项目一个主负责人，很快就过 12）：还是卡片，每人一行，按钮都在
+        self.assertEqual(self.check_layout(c), 13)
+        self.assertEqual([v['talk'] for v in self.buttons(c)], [f'N{i}' for i in range(13)])
+        self.assertNotIn('介绍X', json.dumps(c, ensure_ascii=False)); self.assertIn('闲着', json.dumps(c, ensure_ascii=False))
+        fs = mk(12)
+        self.assertIn('介绍X', json.dumps(self.b.members_card(), ensure_ascii=False), '12 个以内写全')
+        fs = mk(41)
         self.assertIsNone(self.b.members_card())
-        self.menu('members'); self.assertEqual(self.sent_cards(), []); self.assertIn('N12', self.sent_texts()[0][1])
+        self.menu('members'); self.assertEqual(self.sent_cards(), []); self.assertIn('N40', self.sent_texts()[0][1])
+        fs = mk(30, 'x')
+        for f in fs: f['now'] = '长' * 400
+        self.assertIsNone(self.b.members_card(), '拼出来太大（飞书卡片约 30KB 上限）：改发文字')
 
     def test_todo_card_is_the_same_list_as_status(self):
         self.cards_ready()
@@ -279,10 +289,10 @@ class TalkButtonTest(MenuBase):
         self.e.sent.clear(); self.say('/projects'); self.assertIn('proj：主负责人 Max', self.said()); self.assertIn('在跑', self.said())
         self.assertEqual(self.e.streams, [])
 
-    def test_roster_limit_is_twelve(self):
+    def test_roster_limit_is_forty(self):
         mk = lambda n: [{'name': f'N{i}', 'title': '', 'intro': 'x', 'scope': 's', 'now': '闲着', 'goal_todo': False, 'project': 'proj'} for i in range(n)]
-        self.b.members_facts = lambda: mk(12); self.assertIsNotNone(self.b.members_card())
-        self.b.members_facts = lambda: mk(13); self.assertIsNone(self.b.members_card())
+        self.b.members_facts = lambda: mk(40); self.assertIsNotNone(self.b.members_card())
+        self.b.members_facts = lambda: mk(41); self.assertIsNone(self.b.members_card())
 
     def test_slash_commands_are_owner_private_only(self):
         for c in ('/members', '/projects', '/todo'):
