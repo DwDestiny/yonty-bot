@@ -51,7 +51,7 @@ class ExtraTest(pn.NumberingBase):
         self.assertEqual(legacy_marks.parse_directive(e.b, out)[1]['brief'], '目标：教主控写\n[任务指令] a#1 示例')
 
     def test_chat_splits_directives_before_dispatching(self):
-        """聊天里同时有多行指令和 [派活]：先拆指令，派活后接的说明不会被吞进指令。"""
+        """聊天里同时有多行指令和 [派活]：先拆指令，派活后接的说明不会被吞进指令。5.0：主控不派任务，[派活] 块回“派活没成”并指路 handoff，不建任务；指令照转。"""
         e = pn.Env(self)
         e.dispatch('a', '甲一')
         got = e.spy_inbox()
@@ -62,7 +62,9 @@ class ExtraTest(pn.NumberingBase):
         e.b.handle(e.ev('派一下'))
         self.assertEqual([g['text'] for g in got], ['继续\n多一行'])
         sent = e.sent[-1][1]
-        self.assertIn('b#1', sent); self.assertIn('先这样。', sent); self.assertNotIn('任务指令', sent)
+        self.assertIn('先这样。', sent); self.assertNotIn('任务指令', sent)
+        self.assertIn('主控不派任务', sent); self.assertIn('handoff', sent)
+        self.assertEqual([x for x in e.t.all_tasks() if x['title'] == '新活'], [], '主控的 [派活] 不建任务')
 
     def test_same_dir_name_in_two_places_gets_suffix(self):
         """两个仓库目录名一样：第二个短名加 -2，各编各的号，不混在一起。"""
@@ -72,7 +74,7 @@ class ExtraTest(pn.NumberingBase):
         pn.git_repo(other, e.base / 'xa.git')
         e.seed_lead(other.resolve(), '负责人x')
         self.assertIn('a#1', e.dispatch('a', '甲一'))
-        self.assertIn('a-2#1', e.b.task_directive(e.ev('x'), e.directive(str(other.resolve()), '另一个甲')))
+        self.assertIn('a-2#1', e.b.task_directive(e.lead_ev(str(other.resolve())), e.directive(str(other.resolve()), '另一个甲')))
         self.assertRegex(e.by_title('另一个甲')['branch'], r'^bot/a-2-1-\d{4,8}$')
         self.assertIn('a#2', e.dispatch('a', '甲二'))
         self.assertIn('另一个甲', e.cmd('/task a-2#1'))

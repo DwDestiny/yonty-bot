@@ -262,17 +262,24 @@ class Inst:
     def as_lead(self, text, project='proj'):
         """假的主负责人在它的任务里照老写法交一段话：老标记翻成命令，经 task_cmd 当场办（跟真任务进程交命令走同一个入口）。
         返回 (给人的话, [回执 dict])。负责人没有在跑的任务就先用 members.fire 起一个。"""
-        t = self.lead_task(project)
-        if not t:
-            m = self.t.members.lead_of(self.t._me(), project)
-            self.t.members.deliver(self.t, m['name'], '（测试起的一轮）', {'sender_name': '测试', 'owner': False}, kind='留言', who='测试', wake=True)
-            t = self.lead_task(project)
+        t = self.lead_task(project) or self.wake_lead(project)
         head, recs = legacy_marks.translate(text, True, self.b)
         outs = []
         for r in recs:
             op = r['op']
             outs.append(self.b.task_cmd({'task': t['id'], 'type': 'task'}, op, {k: v for k, v in r.items() if k != 'op'}))
         return head, outs
+
+    def wake_lead(self, project='proj'):
+        """主负责人没有在跑的对话轮时，起一轮并直接放出去（不经 task_tick：并行名额常被它派出去的活占着）；之后 as_lead 才办得了它这一轮交的话。
+        它名下有已起好待放的对话轮就直接放。返回这一轮的任务。"""
+        tk = self.t; m = tk.members.lead_of(tk._me(), project)
+        t = next((x for x in tk.all_tasks() if x.get('member') == m['name'] and x.get('chat') and x['status'] == 'approved'), None)
+        if not t:
+            origin = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_wake', 'key': 'p2p:oc_p'}
+            t = tk.members.fire(tk, m, '（测试起的一轮）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True}, 'chat': True})
+        tk.update(t['id'], status='running', turn=1, launched=time.time())
+        return self.lead_task(project)
 
     def lead_step(self):
         """lead_script 里排着的话，在主负责人有任务在跑时逐条当它这一轮交的话办掉。"""
@@ -313,10 +320,14 @@ class Inst:
             builtins.open, io.open = self._orig_open, self._orig_io
             self._orig_open = None
 
-    def dispatch_text(self, role, title, thing, estimate='', ev=None, extra=''):
-        body = (f"我这么派。\n\n[派活]\n仓库: {self.repo}\n标题: {title}\n事情: {thing}\n角色: {role}\n"
+    def dispatch_text(self, role, title, thing='', estimate='', ev=None, extra=''):
+        """thing 不再写进块：主负责人写了“事情:”的活都算它自己的那一件事、一次只跑一个；不写就各建一个临时成员，能并行（资源放行测的是后者）。"""
+        body = (f"我这么派。\n\n[派活]\n仓库: {self.repo}\n标题: {title}\n角色: {role}\n"
                 + (f"资源: {estimate}\n" if estimate else '') + extra + "任务书:\n照做")
-        return self.b.task_directive(ev or self.ev('x'), body)
+        lt = self.lead_task()
+        head, outs = self.as_lead(body)   # 5.0：主控不派任务，派活是主负责人在自己任务里交的命令
+        if not lt: self.t.update(self.lead_task()['id'], status='done', posted=99)   # 它这一轮交完话就结束，不占并行名额和内存
+        return '\n'.join(o.get('ok') or o.get('err') or '' for o in outs)
 
     def by_title(self, title):
         hit = [x for x in self.t.all_tasks() if x.get('title') == title]
@@ -438,14 +449,13 @@ class DeviceTest(unittest.TestCase):
         return self.e.bash('device_guard.py', cmd, **env)
 
     def test_identity(self):
-        """4.8.3 身份：主人派的任务不用确认就能占；同事触发的会话、同事派的任务不能用；项目经理不操作设备。"""
+        """4.8.3 身份：主人派的任务不用确认就能占；同事触发的会话、同事派的任务不能用。"""
         self.assertEqual(self.g('devcli list', FCB_OWNER=1, FCB_TASK_ID=self.a['id']).returncode, 0)
         self.assertTrue((self.e.inst / 'state' / 'devices' / 'testbox.json').exists(), '占用要写租约文件')
         self.assertEqual(self.g('devcli list', FCB_OWNER=0, FCB_PRIVATE=0, FCB_CHAT_ID='oc_x').returncode, 2)
         mate = self.e.task(owner=False, title='m')
         self.assertEqual(self.g('devcli list', FCB_OWNER=0, FCB_TASK_ID=mate['id']).returncode, 2)
         shutil.rmtree(self.e.inst / 'state' / 'devices', ignore_errors=True)
-        self.assertEqual(self.g('devcli list', FCB_OWNER=1, FCB_PRIVATE=1, FCB_CHAT_ID='oc_p', FCB_LAYER='pm').returncode, 2)
         self.assertEqual(self.g('devcli list', FCB_OWNER=1, FCB_PRIVATE=1, FCB_CHAT_ID='oc_p').returncode, 0, '主人私聊触发的聊天会话能短时用')
 
     def test_exclusive_lease_and_reset_only_for_holder(self):
@@ -746,13 +756,19 @@ class RoutingTest(unittest.TestCase):
         return [k for k, _ in self.e.enq[n:]], self.e.streams[s:]
 
     def test_bind_group_to_project(self):
-        """4.5：主人在群里发 /bind 短名，这个群的消息直接转给那个项目的项目经理，会话和私聊的不是同一个。"""
+        """4.5（5.0 改）：主人在群里发 /bind 短名，这个群的消息直接送给那个项目的主负责人成员（不带主人身份，话和回话都在这个群），不经主控会话，也没有项目经理会话键。"""
         r = self.e.b.task_command(self.e.ev('/bind proj', chat='oc_g', chat_type='group'))
         self.assertIsNotNone(r, '/bind 命令没实现')
-        gk, _ = self.say('群里的问题', sender=MATE, chat='oc_g', chat_type='group')
-        pk, _ = self.say('proj：私聊里的问题')
-        self.assertTrue(any(k.startswith('proj:proj:') for k in gk), gk)
-        self.assertNotEqual({k for k in gk if k.startswith('proj:')}, {k for k in pk if k.startswith('proj:')})
+        self.assertNotIn('项目经理', r)
+        self.assertIn('负责人', r)
+        gk, streams = self.say('群里的问题', sender=MATE, chat='oc_g', chat_type='group')
+        self.assertFalse([k for k in gk if k.startswith('proj:')], gk)
+        self.assertEqual(streams, [], '主控没被叫起来')
+        lead = self.e.t.members.lead_of(self.e.t._me(), 'proj')['name']
+        t = [x for x in self.e.t.all_tasks() if x.get('member') == lead and x.get('chat')][-1]
+        it = self.e.t.inbox_items(t['id'])[0]
+        self.assertEqual(it['text'], '群里的问题'); self.assertFalse(it['owner'])
+        self.assertEqual((t['origin']['chat_id'], t['origin']['chat_type']), ('oc_g', 'group'))
 
 # ================= 六、会话底座和分发层不变（3 节、9 节）=================
 class FoundationUnchangedTest(unittest.TestCase):
@@ -787,18 +803,16 @@ class FoundationUnchangedTest(unittest.TestCase):
                             requester={'id': OWNER, 'name': 'x', 'owner': True}, origin={'channel': 'feishu', 'chat_id': 'c', 'chat_type': 'p2p', 'message_id': 'm'})
         self.assertEqual((y['model'], y['effort']), ('haiku', 'low'))
 
-    def test_project_manager_role_loads_without_model_effort_deny(self):
-        """4.3.4：项目经理角色加载后模型、思考、禁用工具都是空的（同聊天会话，共用缓存前缀）。"""
-        roles = self.e.t.roles()
-        self.assertIn('项目经理', roles, 'roles/项目经理.md 没有被加载')
-        r = roles['项目经理']
-        self.assertEqual((r['model'], r['effort'], r['deny']), ('', '', []))
+    def test_no_project_manager_role_is_loaded(self):
+        """5.0：项目经理不是角色（roles/项目经理.md 已挪成 docs-agent 的可选参考），不会被当角色加载、也不会进 tasks.PERSONA_KINDS。"""
+        self.assertNotIn('项目经理', self.e.t.roles())
+        self.assertNotIn('项目经理', self.e.t.PERSONA_KINDS)
 
 
 # ================= 七、资源和放行（第 5 节）=================
 class AdmissionTest(unittest.TestCase):
     def setUp(self):
-        self.e = Inst(self)
+        self.e = Inst(self, cfg_patch=lambda c: c['tasks'].setdefault('members', {}).update(max_subs=20))   # 一批活各建一个临时成员，别被在岗下级数拦住
 
     def ids(self):
         return set(self.e.launched)
