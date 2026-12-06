@@ -146,7 +146,7 @@ def mark_seen(s, ids, ts=None):
 def base_cmd(stream=False):
     # 参数和后台任务共用一份。聊天一轮用流式输出：一轮里起了后台命令（Bash 后台、Monitor、Workflow），
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
-    # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
+    # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（准则 + 总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
     rules = tasks.rules_for()
     return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
 
