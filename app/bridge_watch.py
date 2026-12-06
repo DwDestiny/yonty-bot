@@ -94,7 +94,7 @@ def agents_running(name):
 
 
 def agents_command(text, owner):
-    """/agents、/agents check|update 名字|resume 名字（S8）：list 谁都能看，其余只有主人。"""
+    """/agents、/agents check|update 名字|resume 名字（S8）：bridge_commands 只放主人私聊进来；模块里对非主人的 update、resume、check 仍拒绝，卡片或别处调用也一样。"""
     return br.agent_updates.command(text, tasks.T.get("agents"), owner, br.agents_running, br.META, br.owner_say, tasks.decide)
 
 
