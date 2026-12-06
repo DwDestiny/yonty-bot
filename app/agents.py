@@ -99,6 +99,8 @@ TEXT = {
     "agents.set_command": {"zh": "定模型：/agents default {name} <模型>", "en": "choose a model: /agents default {name} <model>"},
     "agents.paid": {"zh": "付费", "en": "paid"},
     "agents.price_unknown": {"zh": "价格未知", "en": "price unknown"},
+    "agents.subscription": {"zh": "走订阅额度", "en": "uses the subscription quota"},
+    "agents.subscription_usage": {"zh": "走订阅额度，用量看 /usage", "en": "uses the subscription quota; see /usage"},
     "agents.available": {"zh": "可用", "en": "available"},
     "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
     "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
@@ -220,12 +222,26 @@ def _parse_devin_models(out):
     return rows, dropped
 
 
+BILLING_SUBSCRIPTION = "subscription"   # 订阅额度，不按模型计费
+BILLING_PER_MODEL = "per_model"         # 按模型标价（清单里有 Free / $，或配置里写 cost）
+
+
+def billing_mode(cls):
+    """这一家的计费方式。适配器类上没写的按模型标价处理（保守：看不出价格的仍要主人亲手定）。"""
+    return getattr(cls, "billing", BILLING_PER_MODEL)
+
+
+def subscription_billing(cls):
+    return billing_mode(cls) == BILLING_SUBSCRIPTION
+
+
 def price_free(row):
     """真的免费：标了 Free 且同一行没有 $。既有 $ 又有 “Sidekick: Free” 的算付费。"""
     return bool((row or {}).get("free") and not (row or {}).get("paid"))
 
 
-def _sorted_models(rows):
+def _sorted_models(rows, cls=None):
+    if subscription_billing(cls): return list(enumerate(rows or []))   # 订阅制不按价格重排：价格不随模型变
     return sorted(enumerate(rows or []), key=lambda x: (not price_free(x[1]), x[0]))
 
 
@@ -597,6 +613,8 @@ class Agy:
     服务这边按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude），agy 进程本身不进 bwrap（那要把凭据挂进去）。"""
     name, label = "agy", "Antigravity"
     discover = True
+    billing = BILLING_SUBSCRIPTION   # 走主人 Google 账号的订阅额度，不按模型计费
+    usage_report = True              # /usage 能列 agy 的额度窗口
     efforts = AGY_TIERS
     boxed = True
     fork = compact = budget = terminal = False
@@ -1470,6 +1488,7 @@ class Devin:
     配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
     discover = True
+    billing = BILLING_PER_MODEL   # devin models list 里有 Free / $，按模型标价
     efforts = DEVIN_THOUGHTS
     boxed = True
     fork = compact = budget = terminal = False
@@ -1829,7 +1848,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
         ag = cls(conf)
         program = _program(ag)
         installed = bool(program)
-    rows = [x for _, x in _sorted_models(entry.get("models") or [])]
+    rows = [x for _, x in _sorted_models(entry.get("models") or [], cls)]
     ids = {m["id"] for m in rows}
     efforts_avail = list(entry.get("efforts") or getattr(cls, "efforts", ()) or ())
     default_bad = ""
@@ -1899,7 +1918,7 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
     - 没写 stored：用这家的合法模型（配置，或复核后仍在清单里的主人默认）。
     - stored 等于合法模型：接受（智能体命令复述当前值不算改模型）。
     - 不支持自动发现的：stored 必须是实例配置里列得出的模型，否则回落配置模型。
-    - 支持自动发现的：清单标明免费的 stored 可接受；付费或价格未知的只有 owner_override 为真（主人亲手定过）才接受。
+    - 支持自动发现的：订阅制（适配器类声明 billing）的清单模型都可接受；按模型标价的，清单标明免费的 stored 可接受，付费或价格未知的只有 owner_override 为真（主人亲手定过）才接受。
     - 其余 stored 不采用，回落合法模型，ignored 记下原值；这家本身不可用时 ok=False。"""
     info = profile(src, name, probe=False)
     if ignore_pause and info.get("status") == "paused":   # 更新自检是在“正在更新”的暂停期内跑：只借收口拿模型，不影响开工路径的暂停拦截
@@ -1914,14 +1933,14 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
         return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": ""}
     rows = {m["id"]: m for m in legal_model_rows(info)}
     row = rows.get(req) if valid_model_id(req) else None
-    if row and (not getattr(info.get("cls"), "discover", False) or price_free(row) or owner_override):
+    if row and (not getattr(info.get("cls"), "discover", False) or subscription_billing(info.get("cls")) or price_free(row) or owner_override):
         return {"ok": True, "model": req, "effort": effort, "info": info, "why": "", "ignored": ""}
     return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
 
 
 def check_member_model(src, name, model, owner_direct=False):
     """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。
-    主控在主人私聊里代办（owner_direct）只放行默认模型或清单标明免费的；付费和价格未知都只有主人亲手斜杠命令能定。"""
+    主控在主人私聊里代办（owner_direct）只放行默认模型、订阅制清单里的模型或清单标明免费的；按模型标价的付费和价格未知都只有主人亲手斜杠命令能定。"""
     info = profile(src, name, probe=False)
     if not info.get("usable"): return False, refusal(info), False
     want = str(model or "").strip()
@@ -1930,7 +1949,7 @@ def check_member_model(src, name, model, owner_direct=False):
     rows = {m["id"]: m for m in legal_model_rows(info)}
     row = rows.get(want) if valid_model_id(want) else None
     if owner_direct and row:
-        if price_free(row): return True, "", False
+        if subscription_billing(info.get("cls")) or price_free(row): return True, "", False
         return False, f"付费模型请你本人发 /agents default {name} {want}，或 /model <成员名> {want}。", False
     why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
     if owner_direct: why = f"{want} 不在 {info['label']} 的当前合法模型里；" + why
@@ -1969,15 +1988,16 @@ def refusal(info):
     return f"{info.get('label') or info.get('name')} {info.get('why') or ''}".strip()
 
 
-def model_rows_text(rows, limit=0):
+def model_rows_text(rows, limit=0, cls=None):
     """limit=0 也不是无限：清单来自外部程序，行数没上限，回给 IM 前必须有硬顶。"""
     out, total = [], len(rows or [])
     cap = limit if limit else 150
     show = rows if total <= cap else rows[:cap]
+    priced = not subscription_billing(cls)
     for m in show:
         line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
-        if m.get("paid"): line += f"（{tr('agents.paid')}）"
-        elif not m.get("free"): line += f"（{tr('agents.price_unknown')}）"
+        if priced and m.get("paid"): line += f"（{tr('agents.paid')}）"
+        elif priced and not m.get("free"): line += f"（{tr('agents.price_unknown')}）"
         out.append(line)
     return out, total, len(show)
 
@@ -2013,9 +2033,10 @@ def models_text(src, name="", refresh=False):
         elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
         if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
         if info.get("catalog", {}).get("dropped"): out.append(f"  外部程序输出的 {info['catalog']['dropped']} 行模型标识不合规，已丢弃。")
+        if subscription_billing(cls): out.append("  " + tr("agents.subscription_usage" if getattr(cls, "usage_report", False) else "agents.subscription"))
         if rows:
             limit = 0 if name else 12
-            lines, total, shown = model_rows_text(rows, limit)
+            lines, total, shown = model_rows_text(rows, limit, cls)
             out.append("  " + tr("agents.models_total", total=total))
             out += ["  " + x for x in lines]
             if total > shown: out.append("  " + tr("agents.more", shown=shown, name=n))

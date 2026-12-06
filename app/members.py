@@ -707,7 +707,7 @@ def bind_line(tk, m, line, kind, goal=""):
 
 def set_model_owner(tk, name, agent, model, effort=""):
     """主人亲手发的 /model <成员名> <智能体> <模型> [思考档]：服务直接改成员档案，不经过模型。
-    这里才是付费或价格未知模型的合法来源；模型必须在当前清单（不能自动发现的：实例配置列得出的模型）里。"""
+    这里才是按模型标价的付费或价格未知模型的合法来源；模型必须在当前清单（不能自动发现的：实例配置列得出的模型）里。"""
     m = get(tk, (name or "").strip())
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     ag = tk.agents.ALIAS.get((agent or "").lower())

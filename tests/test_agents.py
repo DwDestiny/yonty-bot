@@ -1530,9 +1530,18 @@ class ModelGovernanceTest(GovernanceHarness):
         self.assertIn('模型由主人定', out, out)
         self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
         ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-low'), self.owner_ctx())
-        self.assertFalse(ok, 'agy 清单没有 Free/$ 标价，价格未知按付费对待：主控代办不能定')
-        self.assertIn('付费模型请你本人发 /agents default agy gemini-4-neon-low，或 /model <成员名> gemini-4-neon-low', msg)
-        self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-high')
+        self.assertTrue(ok, 'agy 走订阅额度、不按模型计费：主控代办能定清单里的模型；' + msg)
+        self.assertEqual(self.member_row(name).get('model'), 'gemini-4-neon-low')
+        self.assertFalse(self.member_row(name).get('model_owner'))
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'agy', 'gemini-4-neon-low', '', False)
+        self.assertEqual((r['ok'], r['model'], r['ignored']), (True, 'gemini-4-neon-low', ''), r)
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='evil-paid-9'), self.owner_ctx())
+        self.assertFalse(ok, '订阅制也必须在清单里')
+        self.assertIn('不在 Antigravity 的当前合法模型里', msg)
+        out = self.cmd('/agents models agy')
+        self.assertIn('走订阅额度，用量看 /usage', out, out)
+        self.assertNotIn('价格未知', out, out)
+        self.assertNotIn('付费', out, out)
 
     def test_owner_proxy_may_pick_free_but_not_paid_owner_slash_can_pick_paid(self):
         """主控在主人私聊里代办：免费模型可以；付费和价格未知一律拒绝并指路。主人亲手 /model 成员名 才能定付费。"""
