@@ -261,7 +261,7 @@ def policy(tk, agent="claude", m=None):
     agent = agent or "claude"
     out = dict(TOKEN.get(agent) or {})
     if agent == "claude": out.update(warm_min=tk.T.get("sibling_warm_min", 55), max_ctx=tk.T.get("sibling_max_ctx", 150000))
-    out.update(((tk.T.get("agents") or {}).get(agent) or {}).get("token") or {})
+    out.update((tk.agents.profile(tk._me(), agent, probe=False).get("conf") or {}).get("token") or {})
     out.update((m or {}).get("token") or {})
     return out
 
@@ -419,7 +419,7 @@ def cloud_on(tk, m):
     """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
     上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
     if (m.get("agent") or "claude") != "devin" or m.get("template") == "评审" or scoped(m): return None
-    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    base = (tk.agents.profile(tk._me(), "devin", probe=False).get("conf") or {}).get("cloud") or {}
     mc = m.get("cloud") or {}
     if not (mc["on"] if "on" in mc else base.get("on", False)): return None
     repo, root = m.get("repo") or "", tk._real(tk.ROOT)
@@ -541,7 +541,6 @@ def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
     if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
-    if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
     tpl = (req.get("template") or "执行").strip()
     if tpl == "协调": return False, "协调模板 5.0 取消了（没有单独的项目协调会话）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
     if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(k for k in TEMPLATES if k != '协调')}"
@@ -551,7 +550,14 @@ def add(tk, req, ctx):
     if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, "Agent 只能是 " + agent_names(tk)
-    if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}（config.json 的 tasks.agents.{ag}）"
+    if ag != "claude":
+        ai = tk.agents.profile(tk._me(), ag, probe=True)
+        if not ai["usable"]: return False, tk.agents.refusal(ai)
+    old = load(tk)["members"].get(name)
+    if old:
+        same = ag == (old.get("agent") or "claude") and repo == old.get("repo") and (req.get("intro") or req.get("about") or "").strip() == (old.get("intro") or "") and (req.get("objective") or "").strip() == (old.get("goal") or "")
+        if not (req.get("agent") and same): return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
+        return True, f"成员 {name} 已经建好，同一条 add 不重复建。"
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     try: token = _check_token(req.get("token"))
@@ -693,8 +699,11 @@ def set_(tk, req, ctx):
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, "Agent 只能是 " + agent_names(tk)
-        if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}"
+        if ag != "claude":
+            ai = tk.agents.profile(tk._me(), ag, probe=True)
+            if not ai["usable"]: return False, tk.agents.refusal(ai)
         ch["agent"] = ag
+        if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
     for k in ("model", "effort"):
         if req.get(k): ch[k] = req[k].lower() if k == "model" else req[k]
@@ -758,7 +767,8 @@ def retire(tk, name, ctx, why=""):
 
 def label(tk, m):
     ag = m.get("agent") or "claude"
-    return " · ".join(x for x in ((tk.agents.AGENTS[ag].label if ag in tk.agents.AGENTS else ag), m.get("model") or "按活定", m.get("effort") and "思考 " + m["effort"]) if x)
+    conf = tk.agents.profile(tk._me(), ag, probe=False).get("conf") or {} if ag != "claude" else {}
+    return " · ".join(x for x in ((tk.agents.AGENTS[ag].label if ag in tk.agents.AGENTS else ag), m.get("model") or conf.get("model") or "按活定", (m.get("effort") or conf.get("effort")) and "思考 " + (m.get("effort") or conf.get("effort"))) if x)
 
 
 def show(tk, m):
@@ -1020,7 +1030,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
     ag = m.get("agent") or "claude"
     if ag != "claude":
-        conf = (tk.T.get("agents") or {}).get(ag) or {}
+        conf = tk.agents.profile(tk._me(), ag, probe=False).get("conf") or {}
         kw.update(agent=ag, agent_first=ag, model=m.get("model") or conf.get("model", ""), effort=m.get("effort") or conf.get("effort", "high"), auto_model=False)
     kw.update(extra or {})
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})

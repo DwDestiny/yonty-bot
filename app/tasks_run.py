@@ -71,8 +71,9 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
         if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
             cls = agents.AGENTS.get(new_ag)
-            conf = (tk.T.get("agents") or {}).get(new_ag)
-            if not cls or not conf: return f"没配 {new_ag}"
+            info = agents.profile(tk._me(), new_ag, probe=True) if cls else {"usable": False, "conf": {}}
+            conf = info.get("conf") or {}
+            if not cls or not conf: return agents.refusal(info) if info.get("why") else f"没配 {new_ag}"
             why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
             if why_not: return f"不能换给 {new_ag}：{why_not}"
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
@@ -202,7 +203,7 @@ def directive_of(r):
 def tier_label(t):
     """智能体、模型、思考档给人看的写法。模型空值：Claude 用 CLI 自报过的实际模型；还没记过就只说一次“模型和思考档跟随它自己的设置”。"""
     ag = tk.agent_of(t)
-    conf = (tk.T.get("agents") or {}).get(ag.name) or {}
+    conf = agents.profile(tk._me(), ag.name, probe=False).get("conf") or {}
     model, effort = t.get("model") or "", t.get("effort") or ""
     if ag.name != "claude":
         model = model or str(conf.get("model") or "")

@@ -290,10 +290,11 @@ def help_text(ev, owner):
 
 def usage_text():
     """/usage：各家智能体的额度（#95）。Claude 用服务存的快照；配了的别家各自去查，查不到写原因。"""
-    ag, conf, out = tasks.agents, tasks.T.get("agents") or {}, []
+    ag, out = tasks.agents, []
     for name, cls in ag.AGENTS.items():
-        if name != "claude" and not conf.get(name): continue
-        try: u = cls(conf.get(name)).usage(tasks)
+        info = ag.profile(tasks._me(), name, probe=False)
+        if name != "claude" and not (info.get("configured") or info.get("discovered")): continue
+        try: u = cls(info.get("conf") or {}).usage(tasks)
         except Exception as e: u = {"ok": False, "windows": [], "note": f"查的时候出错（{type(e).__name__}）"}
         lab = getattr(cls, "label", name)
         if not u.get("ok"): out.append(f"{lab}：{u.get('note') or '查不到'}"); continue
@@ -306,14 +307,12 @@ def model_command(args):
     if not args:
         line = lambda n: f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
-        confs, yes, no = tasks.T.get("agents") or {}, [], []
+        yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
             if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
-            conf, base = confs.get(name), f"{cls.label}（{name}"
-            if not conf: no.append(base + "）"); continue
-            if why := tasks.agents.paused(tasks._me(), name): no.append(f"{base}，{why}）"); continue
-            if not cls(conf).ready(): no.append(base + "，配了但没装好）"); continue
-            yes.append(f"{cls.label}（{name}，配置模型 {conf.get('model') or '跟随 ' + cls.label + ' 自身设置'}）")
+            info = tasks.agents.profile(tasks._me(), name, probe=True)
+            if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
+            yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
                           + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
                              f"Claude 模型别名：{'、'.join(tasks.MODELS)}（也可以写 claude- 开头的完整名字）",
@@ -324,12 +323,13 @@ def model_command(args):
     if err: return err
     if who in tasks.RUNTIME_LAYERS:
         ag = kv.get("agent")
+        info = None
         if ag and ag != "claude":
-            cls, conf = tasks.agents.AGENTS.get(ag), (tasks.T.get("agents") or {}).get(ag)
+            cls = tasks.agents.AGENTS.get(ag)
+            info = tasks.agents.profile(tasks._me(), ag, probe=True)
             if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
-            if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
-            if why := tasks.agents.paused(tasks._me(), ag): return f"{ag} {why}，先不换"
-            if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
+            if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
+            conf = info["conf"]
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
@@ -648,6 +648,9 @@ def dispatch_one(ev, d):
     plan = (team.plan_of(ev["proj"], d["plan"]) or {}) if ev.get("proj") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
+    if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude":
+        ai = tasks.agents.profile(tasks._me(), d["agent"], probe=True)
+        if not ai["usable"]: return (head + f"\n\n（派活没成：{tasks.agents.refusal(ai)}。）").strip()
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因

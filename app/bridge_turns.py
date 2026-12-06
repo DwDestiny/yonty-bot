@@ -516,8 +516,10 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成告诉人怎么换回 Claude。"""
     name, who = rt["agent"], "主控"
     back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"
-    cls, conf = tasks.agents.AGENTS.get(name), (tasks.T.get("agents") or {}).get(name)
-    if not cls or not conf or not callable(getattr(cls, "chat", None)) or not cls(conf).ready() or tasks.agents.paused(tasks._me(), name):
+    cls = tasks.agents.AGENTS.get(name)
+    info = tasks.agents.profile(tasks._me(), name, probe=True) if cls else {"usable": False, "conf": {}}
+    conf = info.get("conf") or {}
+    if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
         return None if quiet else f"{who}设成了 {name}，可这台机器上它没配好、没装好，或更新后自检没过、暂停派活了（/agents 看）。{back}"
     ag = cls(conf)

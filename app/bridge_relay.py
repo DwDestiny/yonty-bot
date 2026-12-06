@@ -166,7 +166,9 @@ def ctl_retier(t, arg, why, who, told):
     kv, err = tasks.parse_tier(arg.split())
     if err: return err
     ag = kv.get("agent")
-    if ag and ag != "claude" and not (tasks.T.get("agents") or {}).get(ag): return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
+    if ag and ag != "claude":
+        ai = tasks.agents.profile(tasks._me(), ag, probe=True)
+        if not ai["usable"]: return tasks.agents.refusal(ai)
     return tasks.retier(t["id"], who, why or "上级换的", **kv)
 
 

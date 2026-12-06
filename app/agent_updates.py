@@ -13,6 +13,16 @@ MAN = os.path.join(ROOT, "deps.json")
 log = logging.getLogger("bridge")
 lock = threading.RLock()
 updates = None      # bridge 加载后放进来：Claude Code 的版本和装法走 updates.py
+adapters = None     # bridge 加载后放进来：智能体登记表在 tasks.agents，发现、清单、可用性只认那一处
+
+
+def agent_adapters():
+    global adapters
+    if adapters is None:
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("fcb_agents_for_updates", os.path.join(ROOT, "agents.py"))
+        adapters = importlib.util.module_from_spec(sp); sp.loader.exec_module(adapters)
+    return adapters
 HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
 
@@ -81,9 +91,14 @@ def entries():
 
 
 def configured(agents_conf):
-    """实例里配了的：Claude Code 一直算；别家要在 tasks.agents 里有配置。"""
+    """实例里配了或自动发现的：Claude Code 一直算；主人写 false 关掉的不算。"""
     ent = entries()
-    return [n for n in ent if n == "claude" or (agents_conf or {}).get(n)]
+    out = []
+    for n in ent:
+        if n == "claude": out.append(n); continue
+        info = agent_adapters().profile(agents_conf or {}, n, probe=False)
+        if info.get("configured") or info.get("discovered"): out.append(n)
+    return out
 
 
 def label(name): return (entries().get(name) or {}).get("label") or name
@@ -525,8 +540,15 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None):
     if not a: return list_text(agents_conf)
     names = configured(agents_conf)
     def bg(f): threading.Thread(target=lambda: tell(f()), daemon=True).start()
+    if a[0] in ("models", "refresh", "default"):
+        if not owner: return f"/agents {a[0]} 只有主人能用。"
+        aa = agent_adapters()
+        if a[0] == "models" and len(a) in (1, 2): return aa.models_text(agents_conf or {}, a[1] if len(a) == 2 else "")
+        if a[0] == "refresh" and len(a) == 1: return aa.refresh_models(agents_conf or {})
+        if a[0] == "default" and len(a) in (3, 4): return aa.set_default(agents_conf or {}, a[1], a[2], a[3] if len(a) == 4 else "")
+        return aa.tr("agents.models_usage")
     if a[0] not in ("check", "update", "resume") or (a[0] != "check" and (len(a) != 2 or a[1] not in names)) or (a[0] == "check" and len(a) != 1):
-        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字。名字：" + "、".join(names)
+        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字｜/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh。名字：" + "、".join(names)
     if not owner: return f"/agents {a[0]} 只有主人能用。"
     if a[0] == "check": bg(lambda: (check(agents_conf, decide), list_text(agents_conf))[1]); return "在查。"
     n = a[1]
