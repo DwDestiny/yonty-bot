@@ -8,16 +8,31 @@ Pos:    agents.py 写进智能体的钩子配置
 import json, os, re, signal, subprocess, sys
 
 LIMIT = int(os.environ.get("YB_HOOK_LIMIT") or 40)   # 整串护栏的总时限，要小于 agents.py 里写的 timeoutMs：到那边超时就是放行
+TARGET_MAX = 500
 
 
 def _late(*_): raise TimeoutError()
+
+
+def _target(data):
+    """被判对象的一行文本：Bash 是命令，文件工具是路径，别的工具是要紧参数的紧凑 JSON。截断，控制字符由 JSON 转义。"""
+    args = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    v = args.get("command") if data.get("tool_name") == "Bash" else args.get("file_path")
+    if not isinstance(v, str): v = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+    return v[:TARGET_MAX] + ("…" if len(v) > TARGET_MAX else "")
+
+
+def _write_log(data):
+    """触发账一行一个 JSON：命令里的换行、模型注入的控制字符都不会变成另一条假记录。"""
+    row = {"tag": "GUARD", "event": str(data.get("hook_event_name") or ""), "tool": str(data.get("tool_name") or ""), "target": _target(data)}
+    with open(os.environ["YB_HOOK_LOG"], "a", encoding="utf-8") as f: f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
 def main():
     data = json.load(sys.stdin)
     ev = data["hook_event_name"]
     pre, base = ev == "PreToolUse", "PreToolUse" if ev == "PreToolUse" else "PostToolUse"
-    with open(os.environ["YB_HOOK_LOG"], "a") as f: f.write(f"{ev} {data.get('tool_name')}\n")
+    _write_log(data)
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(os.environ.get("FCB_CONFIG") and os.path.dirname(os.environ["FCB_CONFIG"]) or os.path.dirname(here), "claude-settings.json")) as f:
         groups = json.load(f)["hooks"].get(base) or []

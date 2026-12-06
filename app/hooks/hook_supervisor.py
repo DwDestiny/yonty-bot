@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # Input: argv = <agy|devin> <总时限秒> <Python 解释器> <agents.py>；标准输入是智能体给的钩子事件
-# Output: 标准输出是内部协议一行，退出码 10 是放行、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
-# Pos: agy/devin 钩子的监管进程。只用 Python 标准库，不从 PATH 找程序；子进程自成进程组，超时会杀整组
-# 内部协议：入口的标准输出必须恰好是一行 `YB-HOOK-RESULT-V1 <紧凑JSON>\n`；JSON 的 decision 是 allow 或 deny。
+# Output: 标准输出是内部协议一行 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 是放行、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
+# Pos: agy/devin 钩子的监管进程。只用 Python 标准库，不从 PATH 找程序；子进程自成进程组，超时会杀整组；入口 stdout 走管道，孙子不能覆盖已经写出的字节
+# 入口→监管协议：入口的标准输出必须是一行 `YB-HOOK-RESULT-V1 <紧凑JSON>\n`；JSON 的 decision 是 allow 或 deny。
 # agy 的 allow 可带 overwrite 对象，Devin 的 allow 可带 updatedInput 对象，deny 必须带 reason 字符串；别的键、重复键、非有限数都非法。
+# 监管→外壳的 payload 用 ASCII JSON，长度按字符数算（全是 ASCII，字符数等于字节数），外壳核对长度和 10/11 退出码代表的决定，对不上就回兜底拒绝。
 import json, math, os, select, signal, subprocess, sys, tempfile, time
 
 START = time.monotonic()
@@ -95,18 +96,18 @@ def kill_group(p, sig):
 
 
 def run_entry(mode, deadline, py, entry, data):
-    """跑入口。stdout/stderr 落临时文件，不经过管道：孙子进程握着管道也不会把 communicate 拖住。"""
+    """跑入口。stdout 走管道：孙子只能往后面追加字节（输出就不再是恰好一行），不能像覆盖临时文件那样改掉前面的放行/拦截；stderr 落临时文件。"""
     total = max(0.01, deadline - time.monotonic())
     grace = min(0.8, max(0.05, total * 0.25))
-    outp, errp = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    errp = tempfile.TemporaryFile()
     try:
-        p = subprocess.Popen([py, entry, mode + "-hook"], stdin=subprocess.PIPE, stdout=outp, stderr=errp, start_new_session=True)
+        p = subprocess.Popen([py, entry, mode + "-hook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errp, start_new_session=True)
     except OSError:
-        outp.close(); errp.close(); raise
+        errp.close(); raise
     timed = False
     try:
         try:
-            p.communicate(input=data, timeout=max(0.01, min(total - grace, deadline - time.monotonic())))
+            out, _ = p.communicate(input=data, timeout=max(0.01, min(total - grace, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
             timed = True
             kill_group(p, signal.SIGTERM)
@@ -116,10 +117,10 @@ def run_entry(mode, deadline, py, entry, data):
                 kill_group(p, signal.SIGKILL)
                 try: p.communicate(timeout=max(0.01, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired: pass
-        outp.seek(0)
-        return p.returncode, timed, outp.read(MAX_IO + 1)
+            out = b""
+        return p.returncode, timed, out[:MAX_IO + 1]
     finally:
-        outp.close(); errp.close()
+        errp.close()
 
 
 def final_obj(mode, payload):
@@ -136,10 +137,17 @@ def final_obj(mode, payload):
     return None
 
 
+def compact_wire(obj):
+    """监管→外壳的 ASCII JSON：全是 ASCII 时字符数就是字节数，外壳能按长度核对整串没被改过。"""
+    finite(obj)
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+
+
 def emit_result(mode, payload):
-    """监管→外壳：固定标记开头；退出码 10 是放行、11 是拦下。空输出永远不代表放行。"""
+    """监管→外壳：固定标记后先写 payload 长度，再写 payload；退出码 10 是放行、11 是拦下。空输出永远不代表放行。"""
     obj = final_obj(mode, payload)
-    line = MARK + ((" " + compact(obj)) if obj is not None else "") + "\n"
+    text = "" if obj is None else compact_wire(obj)
+    line = MARK + " " + str(len(text)) + ((" " + text) if text else "") + "\n"
     sys.stdout.write(line)
     sys.stdout.flush()
     return ALLOW_RC if payload["decision"] == "allow" else DENY_RC
@@ -162,7 +170,8 @@ def main(argv):
     reserve = min(0.2, max(0.02, limit * 0.05))
     try:
         data = read_stdin(deadline - reserve)
-    except (OSError, TimeoutError, ValueError):
+        data.decode("utf-8")   # 钩子事件本身必须是 UTF-8；假入口也不能靠不读输入把坏事件变成放行
+    except (OSError, TimeoutError, ValueError, UnicodeDecodeError):
         return fallback(mode)
     try:
         rc, timed, out = run_entry(mode, deadline, argv[3], argv[4], data)

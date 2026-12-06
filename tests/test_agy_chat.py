@@ -25,7 +25,8 @@ model = a[a.index("--model") + 1]
 e = lambda **k: print(json.dumps(k), flush=True)
 e(event="init", init={"model": model}, conversation_id=conv)
 if os.environ.get("FAKE_AGY_HOOK") != "skip":
-    open(os.environ["YB_HOOK_LOG"], "a").write(f"AGY 2 {model}\n")   # 真 agy 是钩子写这一行
+    row = {"tag": "AGY", "step": "2", "model": model, "tool": "Bash", "decision": "allow", "target": cl if 'cl' in globals() else ""}
+    open(os.environ["YB_HOOK_LOG"], "a").write(json.dumps(row, separators=(",", ":")) + "\n")   # 真 agy 是钩子写这一行
 msg = json.loads(line)["message"]["content"]
 cl = "ls"
 if "DO-HANDOFF" in msg:   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）

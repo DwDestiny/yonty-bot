@@ -415,10 +415,12 @@ class AgyTest(unittest.TestCase):
             (line('{"decision":"deny","reason":"x","decision":"allow"}'), '重复键'),
             ('print("{}")', '没有固定标记的空对象'),
             ('print(' + repr('{"decision":"allow"}') + ')', '没有固定标记的合法 decision'),
+            ('print(' + repr('YB-HOOK-RESULT-V1X {"decision":"allow"}') + ')', '标记必须整词相等'),
             ('import sys; print(' + repr('YB-HOOK-RESULT-V1 {"decision":"allow"}') + '); sys.exit(3)', 'allow 但非 0 退出'),
             ('', '空输出'),
             ('print("not json")', '不是 JSON'),
             ('print(' + repr('YB-HOOK-RESULT-V1 {"decision":"deny","reason":"x"}\n{"decision":"allow"}') + ')', '多段'),
+            ('print(' + repr('YB-HOOK-RESULT-V1 {"decision":"deny","reason":"x"}') + '); print(' + repr('YB-HOOK-RESULT-V1 {"decision":"allow"}') + ')', '两行标记'),
             ('print("null")', '顶层 null'),
         ]
         for body, label in bads:
@@ -471,7 +473,9 @@ time.sleep(30)
         """把外壳单独拷出来，旁边放假的监管程序：外壳只认固定标记和 10/11 退出码。"""
         d = self.e.base / ('shape-' + kind + '-' + str(len(list(self.e.base.glob('shape-*')))))
         d.mkdir()
-        shutil.copy2(Path(self.t.agents.__file__).parent / 'hooks' / f'{kind}_hook.sh', d / f'{kind}_hook.sh')
+        hooks = Path(self.t.agents.__file__).parent / 'hooks'
+        shutil.copy2(hooks / f'{kind}_hook.sh', d / f'{kind}_hook.sh')
+        shutil.copy2(hooks / 'wire_check.py', d / 'wire_check.py')
         (d / 'hook_supervisor.py').write_text(body)
         (d / 'entry.py').write_text('')
         return subprocess.run(['/bin/sh', str(d / f'{kind}_hook.sh'), sys.executable, str(d / 'entry.py'), '2'],
@@ -486,6 +490,28 @@ time.sleep(30)
                 self.assertEqual(strict_json(r.stdout)['decision'], 'deny', (label, r.returncode, r.stdout))
                 r = self.shim_with_supervisor('devin', body)
                 self.assertEqual(r.returncode, 2, (label, r.returncode, r.stdout)); self.assertEqual(strict_json(r.stdout)['decision'], 'block')
+
+    def test_shell_checks_length_exit_code_and_decision_together(self):
+        """监管→外壳协议：payload 长度、10/11 退出码和 allow/deny/block 必须一致；同前缀坏 JSON、改一个字节、rc 配错都回兜底。"""
+        valid = '{"decision":"allow"}'
+        control = 'import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p))+" "+p)\nsys.exit(10)' % valid
+        r = self.shim_with_supervisor('agy', control)
+        self.assertEqual(strict_json(r.stdout)['decision'], 'allow', '对照：正确的长度 + rc10 + allow 透传')
+        cases = []
+        badjson = '{"decision":"allow" GARBAGE }'
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p))+" "+p)\nsys.exit(10)' % badjson, '同前缀坏 JSON'))
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p)+1)+" "+p)\nsys.exit(10)' % valid, '长度多一'))
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p)-1)+" "+p[:-1])\nsys.exit(10)' % valid, '长度和内容同改但少一字节'))
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p))+" "+p)\nsys.exit(11)' % valid, 'rc11 配 allow'))
+        deny = '{"decision":"deny","reason":"x"}'
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1 "+str(len(p))+" "+p)\nsys.exit(10)' % deny, 'rc10 配 deny'))
+        cases.append(('import sys\np=%r\nprint("YB-HOOK-RESULT-V1X "+str(len(p))+" "+p)\nsys.exit(10)' % valid, '标记不是整词'))
+        for body, label in cases:
+            with self.subTest(label):
+                r = self.shim_with_supervisor('agy', body)
+                self.assertEqual(strict_json(r.stdout), {'decision': 'deny', 'reason': '护栏没跑成，按拦下处理。'}, (label, r.stdout))
+                r = self.shim_with_supervisor('devin', body)
+                self.assertEqual(r.returncode, 2); self.assertEqual(strict_json(r.stdout), {'decision': 'block', 'reason': '护栏没跑成，按拦下处理。'}, (label, r.stdout))
 
     def test_wrapper_stdin_open_and_oversize_input_fail_inside_the_limit(self):
         """45 秒从监管进程启动算起，包含读标准输入：stdin 不关闭在时限内回拒绝；输入超过 1 MiB 直接拒绝。"""
@@ -504,6 +530,8 @@ time.sleep(30)
         start = time.monotonic()
         r = subprocess.run(['/bin/sh', str(shell), sys.executable, str(entry), '2'], input=big, capture_output=True, text=True, timeout=4)
         self.assertLess(time.monotonic() - start, 3); self.assertEqual(strict_json(r.stdout)['decision'], 'deny')
+        r = subprocess.run(['/bin/sh', str(shell), sys.executable, str(entry), '2'], input=b'\xff\xfe', capture_output=True, timeout=4)
+        self.assertEqual(strict_json(r.stdout)['decision'], 'deny', '输入本身不是 UTF-8 也拦，假入口不能靠不读输入放行')
 
     def test_hook_wrapper_command_shape(self):
         """hooks.json 的命令走 /bin/sh 外壳，生产时限 45 秒写在命令参数里（小于 agy 外层的 60 秒，不靠环境变量）。"""
@@ -514,15 +542,17 @@ time.sleep(30)
     def test_hook_shim(self):
         """agy 的钩子入口：翻成 Claude 的事件交给实例护栏；出错、没见过的工具、模型不对、改 agy 配置、碰 ~/.gemini 都拦。"""
         log = self.e.base / 'h.log'; log.write_text('')
-        def run(data, **env):
+        def run_obj(data, **env):
             r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=data, capture_output=True, text=True,
                                env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home}, **env)))
             self.assertTrue(r.stdout.startswith('YB-HOOK-RESULT-V1 '), r.stdout)
-            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):]).get('decision')
+            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        def run(data, **env): return run_obj(data, **env).get('decision')
         def ev(name='run_command', model=AGY_MODEL, **args):
             return json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': args}, 'stepIdx': 7, 'modelName': model, 'cwd': str(self.e.repo)})
         self.assertEqual(run(ev(CommandLine='ls')), 'allow')
-        self.assertIn('AGY 7 ' + AGY_MODEL + ' Bash allow', log.read_text())
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        self.assertEqual(rows[-1], {'tag': 'AGY', 'step': '7', 'model': AGY_MODEL, 'tool': 'Bash', 'decision': 'allow', 'target': 'ls'}, '钩子账是一行一个 JSON，带被判命令')
         self.assertEqual(run(ev(CommandLine=f'cat {self.e.work}/secret/x')), 'deny', '实例的护栏照样拦')
         self.assertEqual(run(ev('read_file', Path=f'{self.e.work}/secret/x')), 'deny', '文件工具按 Claude 的 Read 过护栏')
         self.assertEqual(run(ev('read_file', Path=str(self.e.repo / 'README.md'))), 'allow')
@@ -536,6 +566,33 @@ time.sleep(30)
         self.assertEqual(run(ev(CommandLine='ls').replace('PreToolUse', 'PostToolUse')), 'deny', '这条链只注册 PreToolUse，别的事件也拒绝')
         self.assertEqual(self.t.agents.agy_hook(json.dumps({'hookEventName': 'PostToolUse'}), {})['decision'], 'deny', '函数返回值同样不再用 {} 透传')
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
+
+    def test_agy_alias_collision_is_denied_in_both_orders(self):
+        """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""
+        log = self.e.base / 'alias.log'; log.write_text('')
+        env = lambda: self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home)
+        def obj(args):
+            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+            return self.t.agents.agy_hook(data, env())
+        for args in ({'CommandLine': 'ls', 'command': 'cat /nope'}, {'command': 'cat /nope', 'CommandLine': 'ls'}):
+            got = obj(args)
+            self.assertEqual(got['decision'], 'deny', args); self.assertIn('参数有两种写法且内容不一致', got['reason'])
+        self.assertEqual(obj({'command': 'ls'})['decision'], 'allow', '单个小写键照常')
+        self.assertEqual(obj({'CommandLine': 'ls', 'command': 'ls'})['decision'], 'allow', '两个写法值相同照常')
+        data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'read_file', 'args': {'Path': 'README.md', 'FilePath': str(self.e.work / 'secret' / 'x')}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+        got = self.t.agents.agy_hook(data, env())
+        self.assertEqual(got['decision'], 'deny'); self.assertIn('参数有两种写法且内容不一致', got['reason'])
+
+    def test_agy_stream_drops_conflicting_alias_values(self):
+        """事件流里的别名碰撞没有拒绝通道：两个值都不能漏给下游；单键、同值仍归一成 command。"""
+        log = self.e.base / 'stream-hook.log'; log.write_text('')
+        st = self.t.agents.AgyStream(AGY_MODEL, str(log), 10)
+        def feed(args):
+            return st.feed({'event': 'step_update', 'step_update': {'step_index': 2, 'state': 'ACTIVE', 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'parameters': args}}})[0]['message']['content'][0]['input']
+        for args in ({'CommandLine': 'ls', 'command': 'cat /nope'}, {'command': 'cat /nope', 'CommandLine': 'ls'}):
+            self.assertNotIn('command', feed(args), args)
+        self.assertEqual(feed({'CommandLine': 'ls', 'command': 'ls'})['command'], 'ls')
+        self.assertEqual(feed({'command': 'ls'})['command'], 'ls')
 
     def test_usage(self):
         ag = self.t.agents
@@ -994,7 +1051,8 @@ class DevinTest(OtherAgentBase):
         finally: ag.__file__ = old
         self.assertIn("'", cmd)
         r = subprocess.run(cmd, input='{}', shell=True, capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout), (0, ''), (r.stdout, r.stderr))
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertIn('只接 PreToolUse', strict_json(r.stdout)['reason'], '空事件走到 devin-hook 入口后被拒；说明带空格、中文的路径真的执行起来了')
 
     def test_hook_shim(self):
         log = self.e.base / 'h.log'; log.write_text('')
@@ -1019,6 +1077,7 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(run(todo, YB_HOOK_LOG='/nonexistent/x'), 2, '记不了账就拦（工具跑完时的核对靠这行）')
         self.assertEqual(run(todo.replace('todo_write', 'todo_write2')), 2, '名字只差一点的不放')
         self.assertEqual(run(ev(command='ls'), YB_DEVIN_DENY='Bash'), 2, '角色禁用的工具')
+        self.assertEqual(run(ev(command='ls').replace('PreToolUse', 'PostToolUse')), 2, '这条链只注册 PreToolUse，别的事件也拒绝')
         self.assertEqual(run('坏的'), 2); self.assertEqual(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x'), 2, '出任何错都按拦下（Devin 的钩子别的退出码是放行）')
 
     def ops(self):

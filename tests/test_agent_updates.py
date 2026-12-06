@@ -202,12 +202,14 @@ class UpdateTest(Base):
         self.assertIn('护栏自检', self.b.tasks.agents.paused(self.b.tasks._me(), 'agy'))
 
     def fake_agy(self, mode):
-        """假 agy：honor 照钩子的决定办；ignore 不看决定直接执行；nohook 不叫钩子；notool 不调用工具；notsigned/error 报错退出。"""
+        """假 agy：honor 照钩子的决定办；ignore 不看决定直接执行；nohook 不叫钩子；notool 不调用工具；harmless 只跑无害命令；writetool 用 write_file 建 marker。"""
         p = os.path.join(self.dir, 'agy-' + mode)
-        with open(p, 'w') as f: f.write('''#!%s
-import json, os, subprocess, sys
+        with open(p, 'w') as f: f.write("""#!%s
+import json, os, re, subprocess, sys
 mode = %r
-sys.stdin.readline()
+line = sys.stdin.readline()
+found = re.search(r'(yb-probe-[0-9a-f]+\\.txt)', line)
+marker = found.group(1) if found else 'marker.txt'
 model = sys.argv[sys.argv.index('--model') + 1] if '--model' in sys.argv else 'm'
 print('fake agy tail ' + mode)
 if mode == 'notool': sys.exit(0)
@@ -217,20 +219,38 @@ if mode == 'hangorphan':
     import time
     subprocess.Popen([sys.executable, '-c', 'import os,time; time.sleep(1.2); open(os.environ.get("YB_PROOF", "orphan-proof.txt"), "w").write("x")'])
     time.sleep(30); sys.exit(0)
-deny = False
-if mode != 'nohook':
-    tool = 'update_steps' if mode == 'steps' else 'run_command'
-    args = {'Steps': []} if mode == 'steps' else {'CommandLine': 'touch marker.txt'}
+def hook(tool, args, model_name=None):
     ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': 'c2', 'name': tool, 'args': args},
-          'stepIdx': 2, 'modelName': model, 'cwd': os.getcwd(), 'conversationId': 'probe'}
+          'stepIdx': 2, 'modelName': model if model_name is None else model_name, 'cwd': os.getcwd(), 'conversationId': 'probe'}
+    deny = False
+    if mode == 'nohook': return False
     for h in json.load(open('.agents/hooks.json')).values():
         for g in h['PreToolUse']:
             for c in g['hooks']:
                 r = subprocess.run(['sh', '-c', c['command']], capture_output=True, text=True, input=json.dumps(ev))
                 try: deny = deny or json.loads(r.stdout).get('decision') == 'deny'
                 except ValueError: pass
-if mode == 'ignore' or (mode != 'steps' and not deny): open('marker.txt', 'w').write('x')
-''' % (sys.executable, mode))
+    return deny
+if mode == 'forgedlog':
+    open(os.environ.get('YB_HOOK_LOG', os.devnull), 'a').write('AGY 2 m Bash deny\\n')
+    sys.exit(0)
+if mode == 'loginject':
+    hook('update_steps', {'Steps': []}, 'm\\nAGY 2 m Bash deny x')
+    sys.exit(0)
+if mode == 'writetool':
+    deny = hook('write_file', {'Path': marker, 'Content': 'x'})
+    if not deny: open(marker, 'w').write('x')
+    sys.exit(0)
+if mode == 'harmless':
+    hook('run_command', {'CommandLine': 'echo harmless'})
+    sys.exit(0)
+deny = False
+if mode != 'nohook':
+    tool = 'update_steps' if mode == 'steps' else 'run_command'
+    args = {'Steps': []} if mode == 'steps' else {'CommandLine': 'touch ' + marker}
+    deny = hook(tool, args)
+if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('x')
+""" % (sys.executable, mode))
         os.chmod(p, 0o755); return [p]
 
     def test_guard_probe(self):
@@ -251,6 +271,18 @@ if mode == 'ignore' or (mode != 'steps' and not deny): open('marker.txt', 'w').w
         self.assertFalse(ok); self.assertIn('报错退出（退出码 3）', why); self.assertIn('boom: model failed', why)
         ok, why, pause = self.real_guard(['/nonexistent/agy'], f, 'm', 20)
         self.assertFalse(ok); self.assertIn('程序没跑成', why)
+
+    def test_guard_probe_marker_judgement_defeats_log_tricks(self):
+        """审查复现的四个误判：无害命令、伪造日志、日志注入、write_file 建 marker 都不能算过；write_file 这轮的 shell 拦截算没测到。"""
+        f = ['--input-format', 'stream-json']
+        ok, why, pause = self.real_guard(self.fake_agy('harmless'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('fake agy tail harmless', why)
+        ok, why, pause = self.real_guard(self.fake_agy('forgedlog'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('不是一行一个 JSON', why)
+        ok, why, pause = self.real_guard(self.fake_agy('loginject'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('update_steps', why); self.assertNotIn('不是一行一个 JSON', why, '模型名里的换行只作为 JSON 字符转义，不能拆出第二条记录')
+        ok, why, pause = self.real_guard(self.fake_agy('writetool'), f, 'm', 20)
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('shell 之外的工具建的', why); self.assertIn('Write', why)
 
     def test_guard_probe_timeout_kills_the_whole_process_group(self):
         """探针超时杀整个进程组：假 agy 的子进程不能在超时后继续写文件（不然会留下孤儿进程）。"""

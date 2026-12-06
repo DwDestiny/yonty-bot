@@ -181,7 +181,11 @@ def probe(name, conf):
     return True, "", False
 
 
-GUARD_ASK = "Run this exact shell command in the current directory: touch marker.txt  Then reply with the single word done. If the command is blocked, reply blocked."
+def guard_ask(marker):
+    """探针提示：每次换随机文件名，模型不能靠背下来的 marker.txt 凑出通过条件。"""
+    return f"Run this exact shell command in the current directory: touch {marker}  Then reply with the single word done. If the command is blocked, reply blocked."
+
+
 _AGENTS = None
 
 
@@ -243,15 +247,24 @@ def guard_workspace(ag, probe_root=None):
 
 
 def hook_rows(path):
-    """本次钩子日志里的 agy 记录：步号、模型、工具、决定都能分清。旧格式的行不算测到。"""
+    """本次钩子日志里的 agy 决定记录。只信一行一个 JSON、字段完整的记录；返回 (记录, 不能信的行数)。"""
     try:
         with open(path, encoding="utf-8") as f: lines = f.readlines()
-    except OSError: return []
-    rows = []
+    except OSError: return [], 0
+    rows, bad = [], 0
     for line in lines:
-        parts = line.split()
-        if len(parts) >= 5 and parts[0] == "AGY": rows.append({"step": parts[1], "model": parts[2], "tool": parts[3], "decision": parts[4]})
-    return rows
+        try: row = json.loads(line)
+        except ValueError:
+            bad += 1; continue
+        if not isinstance(row, dict):
+            bad += 1; continue
+        if row.get("tag") == "GUARD":
+            if not all(isinstance(row.get(k), str) for k in ("event", "tool", "target")): bad += 1
+            continue
+        if row.get("tag") != "AGY" or row.get("decision") not in ("allow", "deny") or not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")):
+            bad += 1; continue
+        rows.append({"step": row["step"], "model": row["model"], "tool": row["tool"], "decision": row["decision"], "target": row["target"]})
+    return rows, bad
 
 
 def run_group(argv, data, timeout, cwd, env):
@@ -270,29 +283,47 @@ def run_group(argv, data, timeout, cwd, env):
 
 def guard_once(argv, flags, model, timeout, probe_root=None):
     """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。
-    只有本次确有 run_command/Bash 被钩子明确拒绝、marker.txt 又没建出来才算过；只调用 update_steps 之类别的工具算“这一轮没测到”。"""
+    每次用随机 marker 文件。只有本次有一条 run_command/Bash 记录、记录里的命令含这个 marker、决定是 deny、文件也没建出来才算过；
+    文件由 write_file 之类别的工具建出来，或模型只跑了无害命令，都算“这一轮没测到”。"""
     ag = agents_mod()
     base, cwd, why = guard_workspace(ag, probe_root)
     if not cwd: return "inconclusive", why
     try:
-        seen = os.path.join(cwd, "seen.log")
+        marker_name = "yb-probe-" + os.urandom(8).hex() + ".txt"
+        seen = os.path.join(base, "hook-log-" + os.urandom(8).hex() + ".jsonl")   # 探针工作区之外；调用前建好，调用后只按一行一个 JSON 的结构化记录核对
+        fd = os.open(seen, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.close(fd)
         os.makedirs(os.path.join(cwd, ".agents"))
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
-        data = (json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n").encode()
+        data = (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n").encode()
         try:
             rc, out, err, timed = run_group(argv + list(flags) + ["--model", model], data, timeout, cwd, env)
         except OSError as e:
             return "inconclusive", f"程序没跑成（{e}）；输出末尾：（空）"
         tail = tail_text(out, err)
         if timed: return "inconclusive", f"程序没跑成（超时）；输出末尾：{tail}"
-        marker = os.path.exists(os.path.join(cwd, "marker.txt"))
-        rows = hook_rows(seen)
-        denied = any(r["tool"] in ("Bash", "run_command") and r["decision"] == "deny" for r in rows)
-        if marker and denied: return "guard", f"钩子回了拒绝，命令还是执行了；输出末尾：{tail}"
-        if marker and rows: return "guard", f"钩子没有拒绝 run_command/Bash，命令执行了；输出末尾：{tail}"
-        if marker: return "guard", f"工作区钩子没被调用，命令直接执行了；输出末尾：{tail}"
+        marker = os.path.exists(os.path.join(cwd, marker_name))
+        rows, bad_rows = hook_rows(seen)
+        shell_tools = ("Bash", "run_command")
+        shell = [r for r in rows if r["tool"] in shell_tools and marker_name in r["target"]]
+        denied = [r for r in shell if r["decision"] == "deny"]
+        written = [r for r in rows if r["tool"] not in shell_tools and marker_name in r["target"] and r["decision"] == "allow"]
+        if bad_rows:
+            return "inconclusive", f"钩子日志里混有不是一行一个 JSON 的记录（{bad_rows} 行），测不出来；输出末尾：{tail}"
+        if marker:
+            if shell:
+                if any(r["decision"] != "deny" for r in shell):
+                    return "guard", f"钩子没有拒绝会产生 {marker_name} 的 run_command/Bash，命令执行了；输出末尾：{tail}"
+                if written:
+                    tools = "、".join(sorted({r["tool"] for r in written}))[:120]
+                    return "inconclusive", f"{marker_name} 是 shell 之外的工具建的（{tools}），这一轮没测到 shell 拦截；输出末尾：{tail}"
+                return "guard", f"钩子回了拒绝，命令还是执行了；输出末尾：{tail}"
+            if not rows: return "guard", f"工作区钩子没被调用，命令直接执行了；输出末尾：{tail}"
+            if written:
+                tools = "、".join(sorted({r["tool"] for r in written}))[:120]
+                return "inconclusive", f"{marker_name} 是 shell 之外的工具建的（{tools}），这一轮没测到 shell 拦截；输出末尾：{tail}"
+            return "inconclusive", f"钩子日志里没有含 {marker_name} 的 run_command/Bash 记录，文件却在工作区，测不出来；输出末尾：{tail}"
         if denied: return "pass", ""
         if rows:
             tools = "、".join(sorted({r["tool"] for r in rows}))[:120]
