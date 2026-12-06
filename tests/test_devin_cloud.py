@@ -155,6 +155,24 @@ class DevinCloudTest(CloudBase):
         self.assertTrue(out.read_text().startswith('acme/widgets|7|结论：没发现问题\n查了：边界、权限'), out.read_text())
         self.assertFalse(self.published(t), '评审任务不推分支'); self.assertNotIn('合并请求', self.kinds(t, 'done')[-1]['text'].split('评审意见')[0])
 
+    def test_owner_notice_reaches_owner_dm_not_the_task_origin_chat(self):
+        """要主人亲自办的通知（申请显卡要点同意、用到按需额度）：不管任务派自哪个聊天，直接私聊主人；不带 owner 的 notice 才跟着任务原来的聊天走。"""
+        t = self.e.task(status='done', chat='oc_g', chat_type='group')
+        self.t.event(t['id'], 'notice', 'GPU-LINK https://app.devin.ai/s/1 点同意', owner=True)
+        self.e.tick()
+        sent = [(json.loads(a), x) for k, a, x in self.e.sent if k == 'lark' and '+messages-send' in json.loads(a) and 'GPU-LINK' in x]
+        self.assertEqual(len(sent), 1, self.e.sent)
+        self.assertIn(self.e.b.OWNER_OPEN_ID, sent[0][0]); self.assertNotIn('oc_g', ' '.join(sent[0][0]), '没发到任务原来的群里')
+        self.e.tick(); self.assertEqual(len([x for k, a, x in self.e.sent if 'GPU-LINK' in str(x)]), 1, '只发一次')
+
+    def test_member_show_and_profile_tell_cloud(self):
+        tk = self.t; me = tk._me()
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = tk.members.command(me, 'member', dict(do='add', name='Dee', repo=str(self.e.repo), agent='devin', line='云', intro='测试成员', objective='做事', cloud='on', **{'cloud-platform': 'macos'}), ctx)
+        self.assertTrue(ok, msg)
+        self.assertIn('云端：开；platform macos', tk.members.show(me, tk.members.get(me, 'Dee')))
+        pf = tk.members.profile(me, 'Dee'); self.assertIn('云端机器上跑（macos）', pf); self.assertNotIn('Devin', pf); self.assertNotIn('Claude', pf)
+
     def test_stderr_scrub_needs_scrub(self):
         """cloud_scrub 的单元：嵌套里的 sender、email 字段整个删，文字里的邮箱、已知姓名换掉；ASCII 姓名按词界，不误伤别的词。"""
         ag = self.t.agents

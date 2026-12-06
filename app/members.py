@@ -734,7 +734,8 @@ def show(tk, m):
             f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n"
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{'、'.join(kids) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
             f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
-            f"触发器：{'、'.join(trig) or '无'}")
+            f"触发器：{'、'.join(trig) or '无'}"
+            + (f"\n云端：{'开' if m['cloud'].get('on') else '关'}" + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud") else ""))
 
 
 def listing(tk, project=None):

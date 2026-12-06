@@ -29,7 +29,7 @@
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
 | `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
 | `tasks.agents.pi` | 样例里 `repos` 为空（等于关着） | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`repos`、`roles`、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
-| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`；样例是 `swe-2-1-max`，免费范围内思考档开最大）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下 |
+| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`；样例是 `swe-2-1-max`，免费范围内思考档开最大）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -222,6 +222,42 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 主控用 Pi 时不进沙箱，跟 agy 一样只靠护栏；配置和会话放在实例目录 `state/chat-agents/` 下。
 - 代码和对话会发给 `providers` 里配的第三方模型服务。
 
+## Devin 云端会话（5.0，默认关）
+
+代码会离开这台机器，所以默认关，按成员、按仓库开。配置在 `tasks.agents.devin.cloud`，成员可以用 `tasks.py member --cloud on` 等再收窄：
+
+```json
+"devin": {"model": "swe-2-1-max", "cloud": {"on": false, "platform": "linux", "version": "devin-swe21-max", "versions": ["devin-swe21-max"], "repos": ["owner/name"], "gpu": false}}
+```
+
+| 键 | 说明 |
+|---|---|
+| `on` | 总开关，成员的 `cloud`（`on`/`off`）没写时用它。默认关 |
+| `repos` | **只有主人列在这里的 GitHub 仓库（owner/name）能上云**。只认这个配置文件；成员的 `--cloud-repos` 只能比它更窄，不能多。仓库要先在 Devin 后台接好 |
+| `platform` | linux（默认）、macos、windows。成员可用 `--cloud-platform` 改 |
+| `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
+| `gpu` | 要不要显卡。开了任务书先让 Devin 用 `request_gpu` 申请 T4（只有 Linux、Windows 有）；申请要主人在 Devin 的网页或 App 里点同意，服务把会话链接私聊主人，同意后机器重启，服务用 `session/load` 重接同一个会话 |
+
+怎么跑：
+
+- 开工时定一次，记在任务的 `dcloud`（本机跑的是 `null`，`dcloud_why` 写原因），以后每一轮都认这个。云端机器自己从 GitHub 克隆，服务不把本机的工作树传上去（云端会话的工作目录给的是一个空目录，实例守则也不写进它的配置）。任务书写明仓库、基线分支和要推的任务分支，不教它 `tasks.py`（云端没有）。
+- 开会话后服务每次都显式设 `platform`、`devin_version`、`repos` 三个选项（不靠后台的“默认智能体”），再核对当前值和要的一致；不一致、档不在 Devin 的选项里、极速或免费档，不发提示，这一轮算没跑成，任务换 Claude。
+- 云端做完，服务把任务分支拉回本机的工作树，在本机沙箱里复跑验证命令，通过才推分支、建草稿合并请求，和本机任务一样。云端没有推出分支（做不下去、推到别的分支）算没做成，换 Claude。云端自己开的合并请求服务不认，任务书写明“不开合并请求”。
+- 一轮结束：提示返回 `end_turn`；或者申请显卡同意后这一次提示以 `refusal` 结束（不是失败），重接后看到 `blocked`（Devin 做完在等人）。重接最多等 30 分钟。
+- **云端不过本机的钩子，实例的读写范围管不到它**，所以这几类活一律本机跑：带范围的任务（带权限的成员）、定时运行、实例目录里的仓库、要独立验收的、开工基准分支只在本机的、评审合并请求。成员档案里写明它在云端跑、在哪个平台。`cloud` 只能由主人这条链设，成员不能给自己或下级开。
+- 云端会话**不是免费的**：按动作和机器时间扣套餐额度（Windows 多约 9%，macOS 目前同 Linux），闲置 5 分钟休眠（显卡和 Windows 是 30 分钟，收尾后这 30 分钟照样计时）。任务事件里记了这次用的是云端；累计用量（`acu`、`overage`，事件里是累计值，记最新的）存在任务的 `cloud_usage`；`overage` 大于 0（用到按需额度）私聊提醒主人一次。服务停这一轮时会先给云端会话发取消，但机器是否立刻停以官方为准。云端的免费模式官方不让服务开的会话用（发提示时回 -32001），服务不绕。
+- 日志：云端事件的 `_meta` 里带发起人的姓名和邮箱。小客户端在写任务日志（`stream.log`、`devin-stderr.log`）和事件之前去掉这些字段，文字里的邮箱一律换成 `***`；发起人的姓名要先在某个事件里出现过才认得，之后出现的都去掉。
+- 没有在真账号上验证的部分（发提示之后的事件形状、`repos` 选项的取值写法、`--agent-type` 和 `--model` 能不能一起用）按 2026-12-05 的实测和规格 9.3 的描述写，字段路径都集中在 `agents.py` 的 `cloud_*` 函数里，真机回归时只改那里。
+
+## PR 自动评审的配置（5.0）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `tasks.review.skip_bots` | `true` | 机器人（用户类型 Bot 或登录名以 `[bot]` 结尾）发的合并请求不评 |
+| `tasks.review.skip_drafts` | `true` | 草稿合并请求不评，改成可评审时（`ready_for_review`）再评 |
+
+怎么搭见 [webhook.md](webhook.md) 第 8 节。
+
 ## Devin 的边界（3.33）
 
 用主人自己登录的 Devin CLI（`devin acp`，官方的 Agent Client Protocol 接口）。出处：[钩子](https://docs.devin.ai/cli/extensibility/hooks/overview.md)、[配置导入](https://docs.devin.ai/cli/reference/configuration/read-config-from.md)、[配置文件](https://docs.devin.ai/cli/reference/configuration/config-file.md)，2026-12-04 读。
@@ -238,5 +274,5 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 - Devin 进程不进 bwrap（要它自己的登录目录），跟 agy 一样只靠护栏；服务的验证和 git 照样在沙箱里。
 - 仓库（或主控的工作区往上到仓库根）里有 `.devin` 目录就不起 Devin，任务交回 Claude（3.33.1）：Devin 会加载里面的钩子，那些钩子在本机直接跑、不过护栏。
-- 云端会话（`devin acp --cloud`）这一版不接：代码会离开这台机器，要按仓库单独开，等主人定。
+- 云端会话（`devin acp --cloud`，5.0）默认关，见下一节“Devin 云端会话”。
 - 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。

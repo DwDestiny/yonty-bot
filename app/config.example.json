@@ -83,7 +83,8 @@
         "model": "swe-2-1-max",
         "repos": [],
         "roles": [],
-        "max_min": 60
+        "max_min": 60,
+        "cloud": {"on": false, "platform": "linux", "version": "devin-swe21-max", "repos": [], "gpu": false}
       }
     },
     "project_alias": {},
