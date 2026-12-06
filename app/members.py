@@ -967,6 +967,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    origin.setdefault("channel", ev.get("channel") or "feishu")   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
     req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}
     t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
     n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
