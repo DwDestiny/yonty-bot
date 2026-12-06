@@ -27,9 +27,9 @@
 | `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`repos`（哪些仓库参加）、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
-| `tasks.agents.agy` | 样例里 `repos` 为空（等于关着） | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
+| `tasks.agents.agy` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`repos`（哪些仓库能用）、`roles`（能接哪些角色，空就是开发类）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
 | `tasks.agents.pi` | 样例里 `repos` 为空（等于关着） | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`repos`、`roles`、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
-| `tasks.agents.devin` | 样例里 `repos` 为空（等于关着） | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`；样例是 `swe-2-1-max`，免费范围内思考档开最大）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
+| `tasks.agents.devin` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`repos`、`roles`、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
@@ -284,9 +284,20 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 云端会话（`devin acp --cloud`，5.0）默认关，见下一节“Devin 云端会话”。
 - 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。
 
+## 智能体自动发现和模型清单
+
+本机装好并登录过的 agy、Devin 不用在 `tasks.agents` 里写配置就能用：`tasks.agents` 里没写这家、PATH 里找得到它的程序，就算装了。配置里写 `false` 是主人关掉这家；已经写了一段配置的，以配置为准。Pi、ZCode 没有官方的列模型命令，不支持自动发现，要写配置才可用。
+
+- 模型清单：agy 跑 `agy models`（退出码非 0 算装了但用不了，输出末尾带给主人）；Devin 跑 `devin models list`，并先查 `devin auth status`（以 `Logged in` 开头才算已登录）。清单存在实例 `state/agents-models.json`，24 小时内不重查；输出最多读 4MB，被上限截断时最后半行整条不解析，条目里标 `truncated`。一行方括号没闭合整行丢弃并计入 `dropped`。各家适配器在代码里声明计费方式：agy 走订阅额度、不按模型计费，`/agents models` 写“走订阅额度，用量看 /usage”，单个模型不标价格；Devin 按模型标价，一行带 `Free` 且不带 `$` 才算免费并排前面，带 `$` 的标“付费”（同一行同时有 `$` 和 `Sidekick: Free` 也算付费），两者都没有标“价格未知”，权限规则按付费对待。只有主人的 `/agents models`（缓存过期时）、`/agents refresh`、`/agents default` 和服务启动后的后台线程会触发重查；成员和任务路径只读缓存，缓存过期也照用。模型标识只接受 `[A-Za-z0-9._:/@+-]`，不合规的行丢弃；显示名进 IM 前去掉会被飞书、企微解释的写法。
+- 选模型是主人的事，服务不替主人挑：`/agents models` 看各家的模型和思考档（没定的明说还没选模型），`/agents models 名字` 看这一家的完整清单，`/agents default 名字 模型 [思考档]` 定下来（存在实例 state 里，不改 config.json；模型不在清单里会拒绝并列几个可选的），`/agents refresh` 重查清单。三条命令都只有主人能用，由服务直接答，不调用模型。配置文件里写了 `model` 的以配置为准，`/agents default` 会说明没改。主人默认的模型每次开工前都复核还在当前清单里；不在或记录形状不对，这家按没选模型处理，提示重新 `/agents default`，不悄悄沿用。智能体交来的命令带 `model` 时只接受等于当前合法模型的值，其余拒绝“模型由主人定”。
+- 给单个成员定模型：主人本人在私聊发 `/model <成员名> <智能体> <模型> [思考档]`，服务直接改成员档案、不经过模型，模型必须在当前清单里。主控在主人私聊里代办 `member add/set --model` 时，只接受这家当前默认模型、订阅制清单里的模型，或清单标明免费的模型；按模型标价的付费、价格未知都拒绝，并提示主人亲手发这条斜杠命令。开工前再按同一规则收口：订阅制清单里的成员模型、按模型标价且标为免费的成员模型可用；按模型标价的付费或价格未知成员模型只有档案里记下它来自主人亲手斜杠命令才用。
+- Pi、ZCode 不支持自动发现：合法模型就是实例配置里写得出来的那些（`model`、可选的 `models`；Pi 还包括 `providers.<提供方>.models` 里的 `<提供方>/<id>`）。成员档案或任务字段里存了不在其中的值不采用，回落配置里的模型，并在 `/status` 提醒一次；Pi 的 `cost` 全 0 算免费，有正数算付费，没写 cost 价格未知。
+- 一家“可用”= 没被关掉 + 程序在 + 能列出模型（Devin 还要已登录）+ 已经有模型（配置里写了，或 `/agents default` 定了）。没选模型、被关掉、没装、没登录、更新自检暂停时，`/model`、成员（`member --do add/set --agent`）、派活（`dispatch --agent`）、成员触发器、定时任务、直达对话和排队任务开工都拒绝，回话或任务失败说明是哪种情况、怎么定。`tasks.agents.<名字>` 只接受对象或 `false`；写成 `true`、字符串、数字、列表按配置写错处理，这家不可用。
+- PATH 和程序路径：自动发现只看绝对路径的 PATH 项，忽略空项、`.` 和相对项；找到的程序解析成绝对真实路径后记进清单，之后起程序用这条路径。scaffold 生成服务单元时把当时找到的 agy、Devin 所在目录写进服务的 PATH；后装的 CLI 要重跑 scaffold，或手动把它的目录加进服务 PATH。
+
 ## Agent 程序的版本和更新（5.0）
 
-服务每天查一次实例里配了的底层 Agent 程序（Claude Code 一直算；agy、devin、pi、zcode 要在 `tasks.agents` 里有配置），记下已装版本和最新版本，存在 `state/agents-versions.json`（每家的版本、提醒过哪一版、暂停原因，以及更新历史：时间、从哪版到哪版、自检结果）。查版本只跑 `--version`、`--help` 和官方发布源的只读地址，不装任何东西；查不到不报错，记一条决策日志（`Agent 版本查不到`、`Agent 最新版本查不到`）。`updates.enabled` 关了就不查。
+服务每天查一次实例里配了或自动发现的底层 Agent 程序（Claude Code 一直算；agy、devin 在 PATH 里找到就算装上，配置写 `false` 是关掉；pi、zcode 不支持自动发现，要在 `tasks.agents` 里有配置），记下已装版本和最新版本，存在 `state/agents-versions.json`（每家的版本、提醒过哪一版、暂停原因，以及更新历史：时间、从哪版到哪版、自检结果）。查版本只跑 `--version`、`--help` 和官方发布源的只读地址，不装任何东西；查不到不报错，记一条决策日志（`Agent 版本查不到`、`Agent 最新版本查不到`）。`updates.enabled` 关了就不查。
 
 每家怎么查写在 `app/deps.json` 带 `agent` 的项里：
 
@@ -303,5 +314,5 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - `/status` 里有一行“Agent 程序”，列每家的已装版本、有没有新版、有没有暂停；`/agents` 单独列，`/agents check` 现在查。
 - 发现新版时给主人私聊一条，同一个版本只发一次（Claude Code 的新版提醒仍由 `/updates` 那条发，不重复）。
 - `/agents update 名字`：只有主人能用。这家名下有在跑的任务时不更新，回话说明有哪几个，等跑完再发。更新在后台做，期间这家不接新活；做完发结果。
-- 更新后自动自检：版本号变了、探针过了。探针不过就明确说哪一步不对，并**暂停这家派活**（成员、任务、主控聊天、`/model` 都不再选它，任务照现有规则换别家），Claude Code 是兜底的那家，从不暂停：有上一版就退回上一版，没有就只告诉主人。修好后发 `/agents resume 名字` 重测，过了恢复。版本号没变但探针过了（命令没装上）：只告诉主人，不暂停，老版本照用。
+- 更新后自动自检：版本号变了、探针过了；护栏自检用的模型跟开工一样经过收口，所以只用 `/agents default` 定过、配置里没写 `model` 的实例也能测。探针不过就明确说哪一步不对，并**暂停这家派活**（成员、任务、主控聊天、`/model` 都不再选它，任务照现有规则换别家），Claude Code 是兜底的那家，从不暂停：有上一版就退回上一版，没有就只告诉主人。修好后发 `/agents resume 名字` 重测，过了恢复。版本号没变但探针过了（命令没装上）：只告诉主人，不暂停，老版本照用。
 - 服务自己不自动更新：只检测和提醒，更新要主人发命令。服务起的 Claude Code 会话带 `DISABLE_AUTOUPDATER=1`，Devin 任务配置里 `auto_update` 是 false；agy、Pi、ZCode 服务没有写这类开关，它们自己的后台更新（如果有）管不到。

@@ -147,6 +147,9 @@ def status_text(ev):
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
     if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
+    out += tasks.agents.config_warnings(tasks._me())
+    try: out += tasks.members.agent_warnings(tasks._me())
+    except Exception: br.log.exception("member agent warnings failed")
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     return "\n".join(out)
@@ -290,10 +293,11 @@ def help_text(ev, owner):
 
 def usage_text():
     """/usage：各家智能体的额度（#95）。Claude 用服务存的快照；配了的别家各自去查，查不到写原因。"""
-    ag, conf, out = tasks.agents, tasks.T.get("agents") or {}, []
+    ag, out = tasks.agents, []
     for name, cls in ag.AGENTS.items():
-        if name != "claude" and not conf.get(name): continue
-        try: u = cls(conf.get(name)).usage(tasks)
+        info = ag.profile(tasks._me(), name, probe=False)
+        if name != "claude" and not (info.get("configured") or info.get("discovered")): continue
+        try: u = cls(info.get("conf") or {}).usage(tasks)
         except Exception as e: u = {"ok": False, "windows": [], "note": f"查的时候出错（{type(e).__name__}）"}
         lab = getattr(cls, "label", name)
         if not u.get("ok"): out.append(f"{lab}：{u.get('note') or '查不到'}"); continue
@@ -301,36 +305,43 @@ def usage_text():
     return "\n".join(["各家额度："] + out)
 
 
-def model_command(args):
+def model_command(args, private=True):
     """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
         line = lambda n: f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
-        confs, yes, no = tasks.T.get("agents") or {}, [], []
+        yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
             if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
-            conf, base = confs.get(name), f"{cls.label}（{name}"
-            if not conf: no.append(base + "）"); continue
-            if why := tasks.agents.paused(tasks._me(), name): no.append(f"{base}，{why}）"); continue
-            if not cls(conf).ready(): no.append(base + "，配了但没装好）"); continue
-            yes.append(f"{cls.label}（{name}，配置模型 {conf.get('model') or '跟随 ' + cls.label + ' 自身设置'}）")
+            info = tasks.agents.profile(tasks._me(), name, probe=False)
+            if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
+            yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
                           + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
                              f"Claude 模型别名：{'、'.join(tasks.MODELS)}（也可以写 claude- 开头的完整名字）",
                              f"思考档：{'、'.join(tasks.EFFORTS)}",
                              f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
     who, rest = args[0], args[1:]
+    mem = tasks.members.get(tasks._me(), who)
+    if mem and mem.get("status") == "active" and who not in tasks.RUNTIME_LAYERS:
+        if not private: return "给成员定模型只能在主人私聊里发。"
+        if len(rest) not in (2, 3): return f"写法：{br.BT}/model <成员名> <智能体> <模型> [思考档]{br.BT}"
+        ok, msg = tasks.members.set_model_owner(tasks._me(), who, rest[0], rest[1], rest[2] if len(rest) > 2 else "")
+        return msg
     kv, err = tasks.parse_tier(rest)
     if err: return err
     if who in tasks.RUNTIME_LAYERS:
-        ag = kv.get("agent")
-        if ag and ag != "claude":
-            cls, conf = tasks.agents.AGENTS.get(ag), (tasks.T.get("agents") or {}).get(ag)
-            if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
-            if not conf: return f"没配 {ag}（config.json 的 tasks.agents.{ag}）"
-            if why := tasks.agents.paused(tasks._me(), ag): return f"{ag} {why}，先不换"
-            if not cls(conf).ready(): return f"{ag} 在这台机器上没装好，先不换"
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
+        ag = kv.get("agent") or (cur.get("agent") if "agent" not in kv else "")
+        info = None
+        if ag and ag != "claude":
+            cls = tasks.agents.AGENTS.get(ag)
+            info = tasks.agents.profile(tasks._me(), ag, probe=False)
+            if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+            if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
+            if kv.get("model") and kv["model"] != (info.get("model") or ""):
+                return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换默认模型，主人发 /agents default。"
+            conf = info["conf"]
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
@@ -365,7 +376,7 @@ def service_command(ev):
         return ("常驻提示词：\n" + "\n".join("· " + x for x in ls) if ls else "还没有常驻提示词。") + f"\n文件在实例的 prompts/ 下（角色/名字.md、项目/短名.md），也可以直接让我改。"
     if text == "/model" or text.startswith("/model "):
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
-        return br.model_command(text[len("/model"):].split())
+        return br.model_command(text[len("/model"):].split(), private)
     if text == "/usage":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         return br.usage_text()
@@ -639,7 +650,7 @@ def dispatch_one(ev, d):
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
     how = mf.get("_how", "")
-    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
+    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
     pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") and (owner or bool(mf.get("model")))) or (redo and (owner or bool(bym))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型（成员派的也听；强行指定模型成员派不了，task_cmd 已拒）
     if pm["auto_model"]: pm = br.task_judge(d, pm)
@@ -648,6 +659,9 @@ def dispatch_one(ev, d):
     plan = (team.plan_of(ev["proj"], d["plan"]) or {}) if ev.get("proj") and d.get("plan") else {}
     kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
             else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
+    if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude":
+        ai = tasks.agents.profile(tasks._me(), d["agent"], probe=False)
+        if not ai["usable"]: return (head + f"\n\n（派活没成：{tasks.agents.refusal(ai)}。）").strip()
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
     if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因

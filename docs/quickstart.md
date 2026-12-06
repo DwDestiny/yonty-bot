@@ -211,6 +211,7 @@ Max：在 ~/work/demo-shop 里给 calc.py 的 add() 补一个 unittest 测试。
 
 ## 下一步
 
+- 用 Claude 之外的智能体（agy、Devin）：在这台机器装好并登录它的官方 CLI，私聊机器人 `/agents models` 看模型清单，`/agents default agy 模型名` 定模型，之后成员和派活就能选它，不用改 config.json。细节见 [config.md](config.md) 的“智能体自动发现和模型清单”。
 - 直接对成员说话、看成员和项目：[members.md](members.md)。
 - 日常使用、补充、取消、定时和云端：[usage.md](usage.md)。
 - 任务全流程和命令表：[tasks.md](tasks.md)。

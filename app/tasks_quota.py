@@ -121,7 +121,7 @@ def to_agent(tid, name="zcode"):
         if r.returncode:
             tk.git(wt, "checkout", "-q", b); return "工作树挪不开：" + r.stderr.strip()[-150:]
     got = [x for x in tk.inbox_items(tid) if x.get("kind", "指令") == "指令"]
-    old, conf = tk.agent_of(t).label, (tk.T.get("agents") or {}).get(name) or {}
+    old, conf = tk.agent_of(t).label, tk.agents.profile(tk._me(), name, probe=False).get("conf") or {}
     takeover = (f"\n[换人接手] 这个任务先由 {old}（{t.get('model')}）做，额度用完了，现在换你接着做。已有的提交都在分支上（没提交的存成了一个“wip”提交），"
                 f"先看 git log、git diff 再动手。\n" + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                 + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + f"\n分支上的改动：\n{note}\n") if t.get("session_started") else t.get("takeover", "")

@@ -149,7 +149,9 @@ def rec_check(r):
         m = br.PLAN_ONLY_LINE.search(r.get("text") or "")
         if m: return f"正文里单独起一行写了“{m.group(1)}:”：写成 --{br.PLAN_FIELD[m.group(1)]} 参数"
     if op == "dispatch":
-        if r.get("model") and r["model"].strip().lower() not in tasks.MODELS: return f"--model 只能是 {'、'.join(tasks.MODELS)}"
+        ag = tasks.agents.ALIAS.get((r.get("agent") or "").lower(), "")
+        if r.get("model") and ag in ("", "claude") and r["model"].strip().lower() not in tasks.MODELS: return f"--model 只能是 {'、'.join(tasks.MODELS)}"
+        if r.get("model") and ag not in ("", "claude") and not tasks.agents.valid_model_id(r["model"].strip()): return "--model 不合规"
         if r.get("role") and r["role"].strip() not in tasks.roles(): return f"--role 只能是 {'、'.join(tasks.roles())}"
         if r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?", r["budget"]): return "--budget 开头写美元数字"
     if op == "plan" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", r["budget"]): return "--budget 只写美元数字"

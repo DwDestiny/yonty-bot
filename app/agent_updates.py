@@ -13,6 +13,16 @@ MAN = os.path.join(ROOT, "deps.json")
 log = logging.getLogger("bridge")
 lock = threading.RLock()
 updates = None      # bridge 加载后放进来：Claude Code 的版本和装法走 updates.py
+adapters = None     # bridge 加载后放进来：智能体登记表在 tasks.agents，发现、清单、可用性只认那一处
+
+
+def agent_adapters():
+    global adapters
+    if adapters is None:
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("fcb_agents_for_updates", os.path.join(ROOT, "agents.py"))
+        adapters = importlib.util.module_from_spec(sp); sp.loader.exec_module(adapters)
+    return adapters
 HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
 
@@ -81,9 +91,14 @@ def entries():
 
 
 def configured(agents_conf):
-    """实例里配了的：Claude Code 一直算；别家要在 tasks.agents 里有配置。"""
+    """实例里配了或自动发现的：Claude Code 一直算；主人写 false 关掉的不算。"""
     ent = entries()
-    return [n for n in ent if n == "claude" or (agents_conf or {}).get(n)]
+    out = []
+    for n in ent:
+        if n == "claude": out.append(n); continue
+        info = agent_adapters().profile(agents_conf or {}, n, probe=False)
+        if info.get("configured") or info.get("discovered"): out.append(n)
+    return out
 
 
 def label(name): return (entries().get(name) or {}).get("label") or name
@@ -92,7 +107,7 @@ def label(name): return (entries().get(name) or {}).get("label") or name
 def argv0(name, conf):
     """这家程序怎么起：配置里的 bin 优先，否则按名字在 PATH 里找；Pi 的 cli.js 要经 node。找不到返回 []。"""
     conf = conf or {}
-    b = os.path.expanduser(conf.get("bin") or "") or shutil.which((entries().get(name) or {}).get("bin") or name) or ""
+    b = os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
     if not b or not os.path.exists(b): return []
     b = os.path.realpath(b)
     if b.endswith((".js", ".mjs")):
@@ -163,8 +178,9 @@ def paused_why(name, d=None):
 
 
 # ---------- 探针 ----------
-def probe(name, conf):
-    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。"""
+def probe(name, conf, agents_conf=None):
+    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。
+    护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
     a, p = argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
     if not a: return False, "找不到程序", True
     if p.get("help"):
@@ -176,8 +192,12 @@ def probe(name, conf):
         ok, why = acp_probe(a, p["acp"])
         return ok, why, not ok
     if p.get("guard"):
-        if not (conf or {}).get("model"): return False, "没做护栏自检：配置里没有 model，测不了", False
-        return guard_probe(a, p["guard"], conf["model"])
+        src = agents_conf if isinstance(agents_conf, dict) else ({name: conf} if isinstance(conf, dict) else {})
+        r = agents_mod().resolve_launch_model(src, name, ignore_pause=True)
+        if not r.get("ok"): return False, "没做护栏自检：" + (r.get("why") or "这家现在用不了") + "（配置里没有 model 时，先由主人 /agents default 定）", False
+        model = r.get("model") or ""
+        if not model: return False, "没做护栏自检：收口后没有模型，测不了", False
+        return guard_probe(a, p["guard"], model)
     return True, "", False
 
 
@@ -412,7 +432,7 @@ def update(name, agents_conf, running, meta, decide=None):
         now = updates.current("claude") if name == "claude" and updates else installed(name, conf)
         steps.append({"step": "版本号", "ok": bool(now) and now != old and (not new or not newer(new, now)),
                       "detail": f"{old} → {now or '读不到'}" + (f"，官方最新 {new}" if new and now != new else "")})
-        pok, why, ppause = probe(name, conf) if now else (False, "更新后读不到版本号", True)
+        pok, why, ppause = probe(name, conf, agents_conf) if now else (False, "更新后读不到版本号", True)
         steps.append({"step": "探针", "ok": pok, "detail": why, "pause": ppause})
     except Exception as e:
         log.exception("agent update %s failed", name); steps.append({"step": "更新", "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
@@ -450,7 +470,7 @@ def update(name, agents_conf, running, meta, decide=None):
 def resume(name, agents_conf):
     """重新跑一遍探针，过了就解除暂停。"""
     if name not in configured(agents_conf): return False, f"没有这个 Agent：{name}"
-    ok, why, _pause = probe(name, (agents_conf or {}).get(name))
+    ok, why, _pause = probe(name, (agents_conf or {}).get(name), agents_conf)
     if ok: note(name, paused=None, updating=None); return True, f"{label(name)} 探针过了，恢复派活。"
     return False, f"{label(name)} 探针还是没过：{why}。继续暂停。"
 
@@ -525,8 +545,15 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None):
     if not a: return list_text(agents_conf)
     names = configured(agents_conf)
     def bg(f): threading.Thread(target=lambda: tell(f()), daemon=True).start()
+    if a[0] in ("models", "refresh", "default"):
+        if not owner: return f"/agents {a[0]} 只有主人能用。"
+        aa = agent_adapters()
+        if a[0] == "models" and len(a) in (1, 2): return aa.models_text(agents_conf or {}, a[1] if len(a) == 2 else "")
+        if a[0] == "refresh" and len(a) == 1: return aa.refresh_models(agents_conf or {})
+        if a[0] == "default" and len(a) in (3, 4): return aa.set_default(agents_conf or {}, a[1], a[2], a[3] if len(a) == 4 else "")
+        return aa.tr("agents.models_usage")
     if a[0] not in ("check", "update", "resume") or (a[0] != "check" and (len(a) != 2 or a[1] not in names)) or (a[0] == "check" and len(a) != 1):
-        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字。名字：" + "、".join(names)
+        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字｜/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh。名字：" + "、".join(names)
     if not owner: return f"/agents {a[0]} 只有主人能用。"
     if a[0] == "check": bg(lambda: (check(agents_conf, decide), list_text(agents_conf))[1]); return "在查。"
     n = a[1]

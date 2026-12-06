@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, math, os, re, shlex, shutil, subprocess, sys, time
+import json, math, os, re, shlex, shutil, subprocess, sys, threading, time
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
 
@@ -74,9 +74,222 @@ def _devin_internal_payload(rc, out):
     except (ValueError, TypeError, RecursionError): reason = ""
     return {"decision": "deny", "reason": reason or "护栏没跑成，按拦下处理。"}
 
+# 新文案先集中在这里（main 还没有 app/i18n.py）：中文、英文各一份，键用英文点键，之后可整份搬走。
+TEXT = {
+    "agents.no_model": {"zh": "还没选模型", "en": "no model chosen yet"},
+    "agents.choose": {"zh": "发 {command} 定一个；可选：{choices}", "en": "run {command} to choose one; options: {choices}"},
+    "agents.disabled": {"zh": "主人关掉了（config.json 的 tasks.agents.{name} 是 false）", "en": "disabled by the owner (config.json tasks.agents.{name} is false)"},
+    "agents.not_installed": {"zh": "没装（PATH 里找不到 {bin}）", "en": "not installed ({bin} is not on PATH)"},
+    "agents.not_configured": {"zh": "没配 {name}：不支持自动发现，要在 config.json 的 tasks.agents.{name} 写配置", "en": "{name} is not configured: automatic discovery is not supported; configure tasks.agents.{name} in config.json"},
+    "agents.missing_config": {"zh": "配置缺 {missing}", "en": "configuration is missing {missing}"},
+    "agents.not_logged_in": {"zh": "装了但没登录", "en": "installed but not logged in"},
+    "agents.unusable": {"zh": "装了但用不了{tail}", "en": "installed but unusable{tail}"},
+    "agents.not_ready": {"zh": "程序或运行环境没准备好", "en": "the program or runtime environment is not ready"},
+    "agents.config_wins": {"zh": "配置文件里已经写了 model，以它为准；这次没改。当前是 {model}", "en": "config.json already sets model, so it wins; nothing was changed. Current model: {model}"},
+    "agents.bad_model": {"zh": "{model} 不在 {label} 的模型清单里；可选：{choices}", "en": "{model} is not in the {label} model list; options: {choices}"},
+    "agents.bad_effort": {"zh": "思考档只能是：{efforts}", "en": "thinking level must be one of: {efforts}"},
+    "agents.unsupported_default": {"zh": "{label} 不支持自动发现和 /agents default，要在 config.json 里写 model", "en": "{label} does not support automatic discovery or /agents default; set model in config.json"},
+    "agents.default_saved": {"zh": "{label} 定下了 {model}{effort}。存在实例 state 里，config.json 没改。", "en": "{label} is now set to {model}{effort}. It is stored in the instance state; config.json was not changed."},
+    "agents.refreshed": {"zh": "模型清单重查好了。", "en": "Model lists refreshed."},
+    "agents.models_usage": {"zh": "写法：/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh", "en": "Usage: /agents models [name] | /agents default name model [thinking-level] | /agents refresh"},
+    "agents.unknown": {"zh": "没有这个 Agent：{name}", "en": "unknown agent: {name}"},
+    "agents.models_total": {"zh": "模型（共 {total} 个）：", "en": "models ({total} in total):"},
+    "agents.more": {"zh": "只列前 {shown} 个", "en": "showing the first {shown}"},
+    "agents.efforts": {"zh": "思考档：{efforts}", "en": "thinking levels: {efforts}"},
+    "agents.set_command": {"zh": "定模型：/agents default {name} <模型>", "en": "choose a model: /agents default {name} <model>"},
+    "agents.paid": {"zh": "付费", "en": "paid"},
+    "agents.price_unknown": {"zh": "价格未知", "en": "price unknown"},
+    "agents.subscription": {"zh": "走订阅额度", "en": "uses the subscription quota"},
+    "agents.subscription_usage": {"zh": "走订阅额度，用量看 /usage", "en": "uses the subscription quota; see /usage"},
+    "agents.available": {"zh": "可用", "en": "available"},
+    "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
+    "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
+}
+
+
+def tr(key, lang="zh", **kw):
+    s = TEXT[key].get(lang) or TEXT[key]["zh"]
+    return s.format(**kw) if kw else s
+
+
+def _clean(s, line_cap=200):
+    """回给 IM 之前的清洗：去掉控制字符（留换行和制表），过长的行截断。模型清单和错误输出都是外部程序的原文，不能不洗。"""
+    out = []
+    for line in (s or "").splitlines():
+        line = "".join(c for c in line if c == "\t" or (ord(c) >= 32 and not 127 <= ord(c) < 160))
+        out.append(line if len(line) <= line_cap else line[:line_cap] + "…")
+    return "\n".join(out)
+
+
+def _tail(s, n=300):
+    s = _clean((s or "").strip())
+    return s[-n:]
+
+
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,160}$")
+MD_LINK_RE = re.compile(r"\[([^\]\n]{0,100})\]\([^)\n]{0,300}\)")
+
+
+def valid_model_id(x):
+    """模型标识只接受命令行参数里安全的一小串字符；别的行整个丢弃。"""
+    return bool(isinstance(x, str) and MODEL_ID_RE.fullmatch(x))
+
+
+def safe_display(x, cap=80):
+    """外部程序给的显示名进 IM 前洗净：去掉尖括号标签、@、markdown 链接和反引号，压成一行并限长。"""
+    s = _clean(str(x or ""), 2000)   # 先洗完整字符串再限长：截断不能把标签或 markdown 链接切成半截留下来
+    s = re.sub(r"<[^>\n]{0,200}>", " ", s)
+    s = MD_LINK_RE.sub(r"\1", s)
+    s = re.sub(r"[`*_~@#\\\[\]<>]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:cap]
+
+
+def _which_secure(prog):
+    """PATH 发现只认绝对路径项：空项、点号和相对项一律不看。返回解析后的绝对真实路径。"""
+    if not prog or os.sep in prog: return ""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isabs(d): continue
+        p = os.path.join(d, prog)
+        if os.path.isfile(p) and os.access(p, os.X_OK): return os.path.realpath(p)
+    return ""
+
+
+CLI_CAP = 4 * 1024 * 1024   # 模型清单的读取上限：真 devin 八百多行会超过 200KB
+
+
+def _cli_meta(argv, timeout=None, cap=None):
+    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断)。
+    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
+    import tempfile
+    timeout = timeout if timeout is not None else (globals().get("PROBE_TIMEOUT") or 30)   # 读的时候现取，测试能换小
+    cap = CLI_CAP if cap is None else cap
+    try:
+        with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
+            try:
+                p = subprocess.Popen(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    rc = p.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    try: os.killpg(p.pid, 9)   # 进程组整个杀掉：子进程又拉起的孙子也不能活
+                    except (ProcessLookupError, PermissionError, OSError): pass
+                    p.wait()
+                    return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
+            except subprocess.SubprocessError:
+                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
+            outf.seek(0); errf.seek(0)
+            raw = outf.read(cap + 1)
+            truncated = len(raw) > cap
+            out = raw[:cap].decode("utf-8", errors="replace")
+            if truncated:
+                cut = out.rfind("\n")
+                out = out[:cut + 1] if cut >= 0 else ""   # 最后半条不是完整行：整条不解析，并在探测结果里标 truncated
+            err = errf.read(64000).decode("utf-8", errors="replace")
+        return rc, out, _tail((out or "") + (err or "")), truncated
+    except OSError as e:
+        return 1, "", f"{type(e).__name__}: {e}", False
+
+
+def _cli(argv, timeout=None, cap=None):
+    """兼容旧的调用和测试：只要前三项。探测清单用 _cli_meta，好把 truncated 写进结果。"""
+    rc, out, tail, _truncated = _cli_meta(argv, timeout, cap)
+    return rc, out, tail
+
+
+def _parse_tab_models(out):
+    rows, dropped = [], 0
+    for line in (out or "").splitlines():
+        mid, sep, label = line.strip().partition("\t")
+        mid, label = mid.strip(), safe_display(label)
+        if sep and mid and not mid.lower().startswith("fetching"):
+            if not valid_model_id(mid): dropped += 1; continue
+            rows.append({"id": mid, "name": label or mid, "free": False, "paid": False, "detail": ""})
+    return rows, dropped
+
+
+def _parse_devin_models(out):
+    rows, dropped = [], 0
+    for line in (out or "").splitlines():
+        if "[" in line and ("]" not in line or line.rfind("[") > line.rfind("]")):
+            dropped += 1; continue   # 截断或坏行把方括号切成半条：整行不可信
+        m = re.match(r"^\s{2}(\S+)\s{2,}(.+?)\s*(?:\[([^\]]+)\])?\s*$", line)
+        if not m or m.group(1).endswith(":"):
+            continue
+        detail = safe_display((m.group(3) or "").strip())
+        mid, label = m.group(1).strip(), safe_display(m.group(2).strip())
+        if not valid_model_id(mid): dropped += 1; continue
+        rows.append({"id": mid, "name": label or mid, "free": "Free" in detail, "paid": "$" in detail, "detail": detail})
+    return rows, dropped
+
+
+BILLING_SUBSCRIPTION = "subscription"   # 订阅额度，不按模型计费
+BILLING_PER_MODEL = "per_model"         # 按模型标价（清单里有 Free / $，或配置里写 cost）
+
+
+def billing_mode(cls):
+    """这一家的计费方式。适配器类上没写的按模型标价处理（保守：看不出价格的仍要主人亲手定）。"""
+    return getattr(cls, "billing", BILLING_PER_MODEL)
+
+
+def subscription_billing(cls):
+    return billing_mode(cls) == BILLING_SUBSCRIPTION
+
+
+def price_free(row):
+    """真的免费：标了 Free 且同一行没有 $。既有 $ 又有 “Sidekick: Free” 的算付费。"""
+    return bool((row or {}).get("free") and not (row or {}).get("paid"))
+
+
+def _sorted_models(rows, cls=None):
+    if subscription_billing(cls): return list(enumerate(rows or []))   # 订阅制不按价格重排：价格不随模型变
+    return sorted(enumerate(rows or []), key=lambda x: (not price_free(x[1]), x[0]))
+
+
+def _cost_state(cost):
+    """Pi 配置里的 cost 全 0 才算免费；有正数算付费；没写 cost 价格未知。"""
+    if not isinstance(cost, dict) or not cost: return False, False
+    vals = [cost.get(k) or 0 for k in ("input", "output", "cacheRead", "cacheWrite")]
+    if any(isinstance(x, (int, float)) and x > 0 for x in vals): return False, True
+    return True, False
+
+
+def _config_model_rows(name, conf):
+    """不支持自动发现的这家，合法模型就是实例配置里写得出来的那些：model/models；Pi 还认 providers 里列出的 provider/id。"""
+    conf = conf if isinstance(conf, dict) else {}
+    rows, seen = [], set()
+    def add(mid, label="", free=False, paid=False):
+        mid = str(mid or "").strip()
+        if not valid_model_id(mid) or mid in seen: return
+        seen.add(mid); rows.append({"id": mid, "name": safe_display(label or mid), "free": bool(free), "paid": bool(paid), "detail": "config"})
+    add(conf.get("model"))
+    for x in conf.get("models") or []:
+        if isinstance(x, str): add(x)
+        elif isinstance(x, dict):
+            free, paid = _cost_state(x.get("cost"))
+            add(x.get("id"), x.get("name") or x.get("label") or "", free, paid)
+    for provider, pdata in (conf.get("providers") or {}).items():
+        if not isinstance(pdata, dict): continue
+        for x in pdata.get("models") or []:
+            mid, label, cost = "", "", {}
+            if isinstance(x, str): mid = x
+            elif isinstance(x, dict): mid, label, cost = x.get("id") or "", x.get("name") or x.get("label") or "", x.get("cost")
+            free, paid = _cost_state(cost)
+            add(f"{provider}/{mid}" if mid else "", label, free, paid)
+    return rows
+
+
+def legal_model_rows(info):
+    """收口用的合法模型行：能自动发现的用当前清单；不能自动发现的用实例配置里列出的模型。"""
+    if getattr(info.get("cls"), "discover", False): return list(info.get("models") or [])
+    raw = info.get("raw") if isinstance(info.get("raw"), dict) else info.get("conf")
+    return _config_model_rows(info.get("name") or "", raw or {})
+
 
 class Claude:
     name, label = "claude", "Claude Code"
+    builtin = True
+    discover = False
+    efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = False     # 一定在沙箱里跑
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
 
@@ -125,6 +338,8 @@ EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 class ZCode:
     """智谱的 ZCode CLI。没有按规则的拒绝表，钩子坏了会放行，所以一定在沙箱里跑，并且核对钩子真的触发过、模型真的是要的那个。"""
     name, label = "zcode", "ZCode"
+    discover = False   # 没有官方的列模型命令：要写配置才可用
+    efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
 
@@ -397,17 +612,28 @@ class Agy:
       钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
     服务这边按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude），agy 进程本身不进 bwrap（那要把凭据挂进去）。"""
     name, label = "agy", "Antigravity"
+    discover = True
+    billing = BILLING_SUBSCRIPTION   # 走主人 Google 账号的订阅额度，不按模型计费
+    usage_report = True              # /usage 能列 agy 的额度窗口
+    efforts = AGY_TIERS
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("agy") or "/nonexistent/agy"))
+    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
+
+    def probe_models(self):
+        """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
+        rc, out, tail, truncated = _cli_meta([self.bin(), "models"])
+        if rc: return {"ok": False, "login": None, "models": [], "efforts": list(AGY_TIERS), "error": tail}
+        rows, dropped = _parse_tab_models(out)
+        return {"ok": True, "login": None, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(AGY_TIERS), "error": ""}
 
     def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-hooks.log")
 
@@ -704,6 +930,8 @@ class Pi:
     - 配置目录（--agent-dir，模型和提供方）每轮由服务重写，文件工具改它由护栏拦；会话在任务自己的目录。按调用号核对每一步都经过了护栏，模型不对、超请求数就停。
     配置：bin（pi 的 cli.js 或 .bin/pi）、model（provider/id）、providers（写进 models.json，key 用 "$变量名" 从 env 取）、env、env_file、repos、roles、max_min、max_requests。"""
     name, label = "pi", "Pi"
+    discover = False   # 没有官方的列模型命令：要写配置才可用
+    efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
 
@@ -720,6 +948,9 @@ class Pi:
     def ready(self):
         return bool(self.conf.get("model")) and bool(self.conf.get("providers")) and os.path.isfile(self.cli()) and \
             (os.access(self.node(), os.X_OK) or not self.cli().endswith((".js", ".mjs"))) and bool(shutil.which("bwrap"))
+
+    def required_missing(self):
+        return [k for k in ("providers",) if not self.conf.get(k)]
 
     def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
 
@@ -1256,6 +1487,9 @@ class Devin:
       云端机器自己从 GitHub 克隆、不过本机的钩子；结果是分支，服务拉回本机沙箱复验再收尾。每次显式设 platform、devin_version、repos 并核对，极速和免费档不开工。
     配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
+    discover = True
+    billing = BILLING_PER_MODEL   # devin models list 里有 Free / $，按模型标价
+    efforts = DEVIN_THOUGHTS
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
@@ -1276,9 +1510,19 @@ class Devin:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("devin") or "/nonexistent/devin"))
+    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
+
+    def probe_models(self):
+        """Devin 的自动发现：devin auth status 以 Logged in 开头才列模型；模型清单解析 devin models list。"""
+        rc, out, tail = _cli([self.bin(), "auth", "status"])
+        if rc or not out.startswith("Logged in"):
+            return {"ok": False, "login": False, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": "" if rc else tail}
+        rc, out, tail, truncated = _cli_meta([self.bin(), "models", "list"])
+        if rc: return {"ok": False, "login": True, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": tail}
+        rows, dropped = _parse_devin_models(out)
+        return {"ok": True, "login": True, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(DEVIN_THOUGHTS), "error": ""}
 
     def model(self, t=None): return (t or {}).get("model") or self.conf["model"]
 
@@ -1412,12 +1656,430 @@ AGENTS = {a.name: a for a in (Claude, ZCode, Agy, Pi, Devin)}
 ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy", "pi": "pi", "devin": "devin"}
 
 
+# ---------- 自动发现、模型清单和主人选定的模型 ----------
+CACHE_S = 24 * 3600
+PROBE_TIMEOUT = 30   # 列模型、查登录最多等多少秒，超时就当用不了
+_CAT_LOCK = threading.RLock()
+
+
+def _cat_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "agents-models.json")
+
+
+def _load_fsio():
+    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）。钩子测试会把 agents.py 单独复制到临时目录，
+    那里没有 fsio.py：这种副本只需要能进钩子入口，清单写文件用同一个原子写法的缩小版兜底。"""
+    import importlib.util
+    try:
+        sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        return m
+    except (OSError, ImportError, AttributeError):
+        class FallbackFSIO:
+            @staticmethod
+            def write_json(path, obj, indent=None):
+                import secrets
+                tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, indent=indent)
+                    os.replace(tmp, path)
+                except BaseException:
+                    try: os.unlink(tmp)
+                    except OSError: pass
+                    raise
+        return FallbackFSIO
+
+
+fsio = _load_fsio()
+
+
+def _cat_load():
+    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。"""
+    try:
+        with open(_cat_path(), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = {}
+    if not isinstance(d, dict): d = {}
+    for k in ("agents", "defaults"):
+        if not isinstance(d.get(k), dict): d[k] = {}
+    return d
+
+
+def _cat_save(d):
+    """原子写（随机临时名再换上去）：两个请求同时触发重查，最多互相覆盖，文件不会写坏。"""
+    with _CAT_LOCK:
+        os.makedirs(os.path.dirname(_cat_path()), exist_ok=True)
+        fsio.write_json(_cat_path(), d, indent=1)
+
+
+def _deps_bin(name):
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
+            return next((r.get("bin") or name for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), name)
+    except (OSError, ValueError):
+        return name
+
+
+def _exe(p, script_ok=False):
+    if not p: return ""
+    p = os.path.expanduser(str(p))
+    if os.sep not in p and not p.startswith("."):
+        return _which_secure(p)
+    p = os.path.realpath(p)
+    return p if (os.path.isfile(p) if script_ok else os.access(p, os.X_OK)) else ""
+
+
+def _program(ag):
+    """这一家的程序路径；程序名以 deps.json 的 bin 为准，配置里的 bin/cmd 优先。"""
+    try:
+        if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]:
+            return _exe(ag.conf["cmd"][0])
+        if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
+        if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
+        return _exe(_deps_bin(ag.name))
+    except Exception:
+        return ""
+
+
+_PROBE_GATE = threading.Lock()
+_PROBE_THREADS = {}
+
+
+def _entry_rows(entry):
+    """清单条目里的模型行：逐行核形状和模型标识，坏的行丢掉；显示名进缓存前也洗一遍。"""
+    out = []
+    for m in (entry or {}).get("models") or []:
+        if not isinstance(m, dict) or not valid_model_id(m.get("id")): continue
+        x = dict(m); x["name"] = safe_display(x.get("name") or x["id"]); x["detail"] = safe_display(x.get("detail") or "")
+        out.append(x)
+    return out
+
+
+def _probe_now(name, cls, conf, program):
+    """真正跑 CLI 的唯一地方，永远在这个后台线程里。写完清单后 _PROBE_THREADS 里这条线程自然结束。"""
+    try:
+        got = cls(dict(conf)).probe_models()
+    except Exception as e:
+        got = {"ok": False, "login": None, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ()), "error": f"{type(e).__name__}: {e}"}
+    got["models"] = _entry_rows(got)
+    ent = dict({"checked": time.time(), "supported": True, "program": program}, **got)
+    with _CAT_LOCK:
+        d = _cat_load(); d["agents"][name] = ent; _cat_save(d)
+    return ent
+
+
+def probe_thread_start(name, cls, conf, program):
+    """同一家同时只跑一个探测（单飞）。返回 (线程, 是不是这次新起的)。"""
+    with _PROBE_GATE:
+        th = _PROBE_THREADS.get(name)
+        if th and th.is_alive(): return th, False
+        th = threading.Thread(target=_probe_now, args=(name, cls, dict(conf or {}), program), daemon=True, name=f"agent-probe-{name}")
+        _PROBE_THREADS[name] = th
+        th.start()
+        return th, True
+
+
+def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_probe=True, program="", bootstrap=False):
+    """读模型清单缓存。成员和任务路径 probe=False：已有缓存哪怕过期也照用、绝不重查；只有这家从来没有清单可查时，
+    冷启动补一次初始探测（否则成员/任务命令连可选清单都拿不出来）。允许探测时只起后台单飞线程；wait_probe 为真才等它回来。"""
+    if not getattr(cls, "discover", False):
+        return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
+    with _CAT_LOCK:
+        d = _cat_load(); old = (d.get("agents") or {}).get(name)
+        old = dict(old) if isinstance(old, dict) else {}
+    fresh = isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] < CACHE_S
+    if not probe or not installed or (fresh and not refresh):
+        # 兼容老实例第一次启动前的空清单：只有“从来没有查过”才补一次；已有缓存哪怕过期，成员和任务路径也绝不触发。
+        if bootstrap and not probe and installed and not isinstance(old.get("checked"), (int, float)) and not (conf.get("model") or conf.get("bin") or conf.get("cmd")):
+            th, _ = probe_thread_start(name, cls, conf, program); th.join(max(2, PROBE_TIMEOUT * 2 + 5))
+            with _CAT_LOCK:
+                now = (_cat_load().get("agents") or {}).get(name)
+                now = dict(now) if isinstance(now, dict) else {}
+            if isinstance(now.get("checked"), (int, float)):
+                now["models"] = _entry_rows(now); return now
+        out = dict(old, supported=True); out["models"] = _entry_rows(old)
+        out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= CACHE_S)
+        return out
+    th, _new = probe_thread_start(name, cls, conf, program)
+    if wait_probe:
+        th.join(max(2, PROBE_TIMEOUT * 2 + 5))   # Devin 最多两条只读命令；卡住时也不把服务线程永远吊住
+        with _CAT_LOCK:
+            now = (_cat_load().get("agents") or {}).get(name)
+            now = dict(now) if isinstance(now, dict) else {}
+        if isinstance(now.get("checked"), (int, float)) and now.get("checked") != old.get("checked"):
+            now["models"] = _entry_rows(now); return now
+    out = dict(old, supported=True); out["models"] = _entry_rows(old)
+    out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= CACHE_S)
+    out["requerying"] = th.is_alive()
+    return out
+
+
+def _confmap(src):
+    if isinstance(src, dict): return src
+    return (getattr(src, "T", {}) or {}).get("agents") or {}
+
+
+def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True):
+    """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人默认模型）、raw、configured、
+    disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
+    status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。"""
+    cls = AGENTS.get(name)
+    if not cls: return {"name": name, "usable": False, "status": "unknown", "why": tr("agents.unknown", name=name), "models": [], "conf": {}}
+    raw = _confmap(src).get(name)
+    config_error = raw is not None and raw is not False and not isinstance(raw, dict)
+    configured, disabled = isinstance(raw, dict), raw is False
+    base = dict(raw) if configured else {}
+    cat = _cat_load()
+    chosen_raw = (cat.get("defaults") or {}).get(name)
+    chosen_bad_shape = chosen_raw is not None and not isinstance(chosen_raw, dict)
+    chosen = chosen_raw if isinstance(chosen_raw, dict) else {}
+    conf = dict(base)
+    ag = cls(conf)
+    program, installed = _program(ag), False
+    try: installed = bool(program)
+    except Exception: installed = False
+    discovered = bool(not configured and not disabled and not config_error and installed and getattr(cls, "discover", False))
+    if discovered: conf.setdefault("repos", ["*"])   # 自动发现没写范围：边界不设额外仓库名单；显式写配置（哪怕 repos 空）照旧以配置为准
+    full_config = bool(configured and base.get("model"))
+    need_probe = bool(getattr(cls, "discover", False) and installed and not disabled and not config_error and (probe or refresh) and (not full_config or probe_configured))
+    entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe, wait_probe, program, discovered) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
+    if not (base.get("bin") or base.get("cmd")) and isinstance(entry.get("program"), str) and entry.get("program"):
+        conf["bin"] = entry["program"]   # 清单里记下的绝对真实路径就是之后起程序用的路径
+        ag = cls(conf)
+        program = _program(ag)
+        installed = bool(program)
+    rows = [x for _, x in _sorted_models(entry.get("models") or [], cls)]
+    ids = {m["id"] for m in rows}
+    efforts_avail = list(entry.get("efforts") or getattr(cls, "efforts", ()) or ())
+    default_bad = ""
+    if getattr(cls, "discover", False) and not conf.get("model"):
+        cm, ce = chosen.get("model"), str(chosen.get("effort") or "")
+        if chosen_bad_shape:
+            default_bad = "主人定的模型记录形状不对"
+        elif cm is not None:
+            if not valid_model_id(cm) or cm not in ids:
+                default_bad = f"主人定的模型 {cm if isinstance(cm, str) else ''} 不在当前清单里"
+            elif ce and efforts_avail and ce not in efforts_avail:
+                default_bad = "主人定的思考档不在当前清单里"
+            else:
+                conf["model"] = cm
+                if ce: conf["effort"] = ce
+        if not default_bad and isinstance(chosen.get("effort"), str) and not chosen.get("model"):
+            default_bad = "主人定的模型记录形状不对"
+    ag = cls(conf)   # state 里的默认模型复核后才并进来：重新建适配器，ready() 看得到最终配置
+    missing = []
+    try: missing = list(ag.required_missing()) if callable(getattr(ag, "required_missing", None)) else []
+    except Exception: missing = []
+    try: ready = bool(ag.ready()) if callable(getattr(ag, "ready", None)) else bool(installed)
+    except Exception: ready = False
+    pw = paused(src if not isinstance(src, dict) else None, name)
+    model = str(conf.get("model") or "")
+    effort = str(conf.get("effort") or "")
+    source = "config" if base.get("model") else "state" if chosen.get("model") and model == chosen.get("model") else ""
+    status, why = "ok", ""
+    binname = os.path.basename((base.get("bin") or _deps_bin(name) or name))
+    if getattr(cls, "builtin", False):
+        pass
+    elif config_error:
+        status, why = "config_error", f"config.json 的 tasks.agents.{name} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}）"
+    elif disabled:
+        status, why = "disabled", tr("agents.disabled", name=name)
+    elif not getattr(cls, "discover", False) and not configured:
+        status, why = "not_configured", tr("agents.not_configured", name=name)   # 不支持自动发现的：写没写配置在前，装没装在后面
+    elif not installed:
+        status, why = "not_installed", tr("agents.not_installed", bin=binname)
+    elif missing:
+        status, why = "missing_config", tr("agents.missing_config", missing="、".join(missing))
+    elif getattr(cls, "discover", False) and not full_config:
+        if entry.get("login") is False:
+            status, why = "not_logged_in", tr("agents.not_logged_in")
+        elif not entry.get("ok"):
+            tail = (entry.get("error") or "").strip()
+            status, why = "unusable", tr("agents.unusable", tail=("：" + tail) if tail else "")
+        elif default_bad:
+            status, why = "no_model", default_bad + "；请重新 /agents default"
+        elif not model:
+            status, why = "no_model", tr("agents.no_model")
+    if status == "ok" and not model:
+        status, why = "no_model", tr("agents.no_model")
+    if status == "ok" and pw:
+        status, why = "paused", pw
+    if status == "ok" and not ready:
+        status, why = "not_ready", tr("agents.not_ready")
+    return {"name": name, "label": getattr(cls, "label", name), "cls": cls, "conf": conf, "raw": raw, "configured": configured,
+            "disabled": disabled, "config_error": config_error, "discovered": discovered, "program": program, "installed": installed, "catalog": entry,
+            "models": rows, "efforts": efforts_avail, "model": model, "effort": effort, "default_bad": default_bad,
+            "model_source": source, "config_locked": bool(base.get("model")), "missing": missing, "paused": pw, "ready": ready,
+            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
+
+
+def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False):
+    """这一轮最终用哪个模型的唯一收口。返回 {ok,model,effort,info,why,ignored}：
+    - 没写 stored：用这家的合法模型（配置，或复核后仍在清单里的主人默认）。
+    - stored 等于合法模型：接受（智能体命令复述当前值不算改模型）。
+    - 不支持自动发现的：stored 必须是实例配置里列得出的模型，否则回落配置模型。
+    - 支持自动发现的：订阅制（适配器类声明 billing）的清单模型都可接受；按模型标价的，清单标明免费的 stored 可接受，付费或价格未知的只有 owner_override 为真（主人亲手定过）才接受。
+    - 其余 stored 不采用，回落合法模型，ignored 记下原值；这家本身不可用时 ok=False。"""
+    info = profile(src, name, probe=False)
+    if ignore_pause and info.get("status") == "paused":   # 更新自检是在“正在更新”的暂停期内跑：只借收口拿模型，不影响开工路径的暂停拦截
+        info = dict(info, usable=True, status="ok", why="", paused="")
+    if name == "claude":
+        return {"ok": bool(info.get("usable", True)), "model": stored or info.get("model") or "", "effort": stored_effort or info.get("effort") or "", "info": info, "why": info.get("why", ""), "ignored": ""}
+    if not info.get("usable"):
+        return {"ok": False, "model": "", "effort": "", "info": info, "why": refusal(info), "ignored": ""}
+    base, effort = info.get("model") or "", str(stored_effort or info.get("effort") or "")
+    req = str(stored or "").strip()
+    if not req or req == base:
+        return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": ""}
+    rows = {m["id"]: m for m in legal_model_rows(info)}
+    row = rows.get(req) if valid_model_id(req) else None
+    if row and (not getattr(info.get("cls"), "discover", False) or subscription_billing(info.get("cls")) or price_free(row) or owner_override):
+        return {"ok": True, "model": req, "effort": effort, "info": info, "why": "", "ignored": ""}
+    return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
+
+
+def check_member_model(src, name, model, owner_direct=False):
+    """member add/set 带 model 时的硬闸门。返回 (接受?, 说明, 是不是主人单独指定且仍在清单)。
+    主控在主人私聊里代办（owner_direct）只放行默认模型、订阅制清单里的模型或清单标明免费的；按模型标价的付费和价格未知都只有主人亲手斜杠命令能定。"""
+    info = profile(src, name, probe=False)
+    if not info.get("usable"): return False, refusal(info), False
+    want = str(model or "").strip()
+    if not want: return True, "", False
+    if want == info.get("model"): return True, "", False
+    rows = {m["id"]: m for m in legal_model_rows(info)}
+    row = rows.get(want) if valid_model_id(want) else None
+    if owner_direct and row:
+        if subscription_billing(info.get("cls")) or price_free(row): return True, "", False
+        return False, f"付费模型请你本人发 /agents default {name} {want}，或 /model <成员名> {want}。", False
+    why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
+    if owner_direct: why = f"{want} 不在 {info['label']} 的当前合法模型里；" + why
+    return False, why + "要换默认模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
+
+
+def config_warnings(src):
+    """/status 里说明 tasks.agents 哪一项写错；只读配置形状，不探测。"""
+    out = []
+    for n in AGENTS:
+        raw = _confmap(src).get(n)
+        if raw is not None and raw is not False and not isinstance(raw, dict):
+            out.append(f"config.json 的 tasks.agents.{n} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}），{getattr(AGENTS[n], 'label', n)} 不可用。")
+    return out
+
+
+def probe_background(src):
+    """服务启动后的后台清单探测：只补过期或没有的缓存，成员和任务路径不触发。"""
+    def go():
+        for n, cls in AGENTS.items():
+            if getattr(cls, "discover", False):
+                try: profile(src, n, probe=True, probe_configured=True, wait_probe=False)
+                except Exception: pass
+    threading.Thread(target=go, daemon=True, name="agent-catalog-startup").start()
+
+
+def choose_hint(info, limit=5):
+    ids = [m["id"] for m in info.get("models") or []]
+    return tr("agents.choose", command=f"/agents default {info['name']} <模型>", choices="、".join(ids[:limit]) or "（清单是空的）")
+
+
+def refusal(info):
+    """不能选这一家时给人看的完整原因；没选模型时带上怎么定和可选模型。"""
+    if info.get("status") == "no_model" and (info.get("cls") and getattr(info["cls"], "discover", False)):
+        return f"{info['label']} {info['why']}：{choose_hint(info)}"
+    return f"{info.get('label') or info.get('name')} {info.get('why') or ''}".strip()
+
+
+def model_rows_text(rows, limit=0, cls=None):
+    """limit=0 也不是无限：清单来自外部程序，行数没上限，回给 IM 前必须有硬顶。"""
+    out, total = [], len(rows or [])
+    cap = limit if limit else 150
+    show = rows if total <= cap else rows[:cap]
+    priced = not subscription_billing(cls)
+    for m in show:
+        line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
+        if priced and m.get("paid"): line += f"（{tr('agents.paid')}）"
+        elif priced and not m.get("free"): line += f"（{tr('agents.price_unknown')}）"
+        out.append(line)
+    return out, total, len(show)
+
+
+def models_text(src, name="", refresh=False):
+    """/agents models [名字]：总览每家一段；写名字时给完整清单。"""
+    if name:
+        name = ALIAS.get(name.lower(), name.lower())
+        if name not in AGENTS: return tr("agents.unknown", name=name) + "。" + tr("agents.models_usage")
+    names = [name] if name else list(AGENTS)
+    out = []
+    for n in names:
+        info = profile(src, n, refresh=refresh, probe=True, probe_configured=True, wait_probe=bool(refresh))
+        if not refresh and info.get("requerying") and not info.get("models"):
+            th = _PROBE_THREADS.get(n)
+            if th: th.join(0.35)   # 首次还没有缓存可回时给快速 CLI 一个很短的窗口；慢 CLI 不堵 IM
+            if th and not th.is_alive(): info = profile(src, n, probe=False)
+        cls = info["cls"]
+        if getattr(cls, "builtin", False):
+            out += [f"{info['label']}（{n}）：{tr('agents.available')}，{tr('agents.builtin')}"]
+            continue
+        head = f"{info['label']}（{n}）："
+        rows = info.get("models") or []
+        if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable", "config_error"):
+            out.append(head + info["why"])
+            continue
+        sel = info.get("model") or tr("agents.no_model")
+        state = tr("agents.available") if info.get("usable") else info.get("why") or tr("agents.no_model")
+        if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
+        else: out.append(head + f"{state}；模型 {sel}")
+        if info.get("program"): out.append("  程序：" + info["program"])
+        if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
+        elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
+        if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
+        if info.get("catalog", {}).get("dropped"): out.append(f"  外部程序输出的 {info['catalog']['dropped']} 行模型标识不合规，已丢弃。")
+        if subscription_billing(cls): out.append("  " + tr("agents.subscription_usage" if getattr(cls, "usage_report", False) else "agents.subscription"))
+        if rows:
+            limit = 0 if name else 12
+            lines, total, shown = model_rows_text(rows, limit, cls)
+            out.append("  " + tr("agents.models_total", total=total))
+            out += ["  " + x for x in lines]
+            if total > shown: out.append("  " + tr("agents.more", shown=shown, name=n))
+        if info.get("efforts"): out.append("  " + tr("agents.efforts", efforts="、".join(info["efforts"])))
+        if not info.get("model") and getattr(cls, "discover", False): out.append("  " + tr("agents.set_command", name=n))
+    return "\n".join(out)
+
+
+def refresh_models(src):
+    for n, cls in AGENTS.items():
+        if getattr(cls, "discover", False): profile(src, n, refresh=True, probe=True, probe_configured=True)
+    return tr("agents.refreshed")
+
+
+def set_default(src, name, model, effort=""):
+    """/agents default 名字 模型 [思考档]：存 state/agents-models.json，不改 config.json。"""
+    name = ALIAS.get((name or "").lower(), (name or "").lower())
+    cls = AGENTS.get(name)
+    if not cls: return tr("agents.unknown", name=name)
+    if not getattr(cls, "discover", False): return tr("agents.unsupported_default", label=getattr(cls, "label", name))
+    info = profile(src, name, refresh=True, probe=True, probe_configured=True)
+    if info["status"] in ("disabled", "not_installed", "not_logged_in", "unusable"):
+        return refusal(info)
+    if info.get("config_locked"):
+        return tr("agents.config_wins", model=info["model"])
+    rows, ids = info.get("models") or [], [m["id"] for m in info.get("models") or []]
+    chosen = model
+    if chosen not in ids and effort and f"{model}-{effort}" in ids: chosen = f"{model}-{effort}"
+    if chosen not in ids:
+        return tr("agents.bad_model", model=model, label=info["label"], choices="、".join(ids[:5]) or "（清单是空的）")
+    efforts = list(info.get("efforts") or ())
+    if effort and efforts and effort not in efforts: return tr("agents.bad_effort", efforts="、".join(efforts))
+    with _CAT_LOCK:
+        d = _cat_load(); d["defaults"][name] = {"model": chosen, "effort": effort, "ts": time.time()}; _cat_save(d)
+    return tr("agents.default_saved", label=info["label"], model=chosen, effort=(f"（思考 {effort}）" if effort else ""))
+
 
 def paused(tk, name):
     """这家 Agent 现在为什么不派活：更新后自检没过，或正在更新（state/agents-versions.json，agent_updates.py 写）。空串是能用。"""
     import time
     try:
-        with open(os.path.join(tk.ROOT, "state", "agents-versions.json"), encoding="utf-8") as f: a = (json.load(f).get("agents") or {}).get(name) or {}
+        root = getattr(tk, "ROOT", os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "state", "agents-versions.json"), encoding="utf-8") as f: a = (json.load(f).get("agents") or {}).get(name) or {}
     except (OSError, ValueError): return ""
     if a.get("paused"): return "暂停派活：" + a["paused"]
     return "正在更新，先不派活" if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
@@ -1425,7 +2087,7 @@ def paused(tk, name):
 
 def get(tk, t):
     n = (t or {}).get("agent") or "claude"
-    return AGENTS.get(n, Claude)((tk.T.get("agents") or {}).get(n))
+    return AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
 
 
 # ---------- 试点：哪些活交给便宜的智能体 ----------
@@ -1449,19 +2111,22 @@ def report(tk, name="zcode"):
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
-    if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机装好、配了模型。定时、范围照接（读范围靠钩子按成员的范围文件核）
-        return "不上云端" if ex == "cloud" else "实例没配它" if not z.conf.get("model") else "本机没装好" if not z.ready() else ""
+    info = profile(tk, z.name, probe=False)
+    if not info.get("usable"): return refusal(info)
+    if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
+        return "不上云端" if ex == "cloud" else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]
     return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope") else "这个角色的活不接" if (d.get("role") or "") not in (z.conf.get("roles") or tk.AUTO_ROLES)
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
-            else "这个仓库不在试点里" if tk._real(d.get("repo")) not in repos else "本机没装好" if not z.ready() else "")
+            else "这个仓库不在试点里" if "*" not in (z.conf.get("repos") or []) and tk._real(d.get("repo")) not in repos else "本机没装好" if not z.ready() else "")
 
 def movable(tk, t, name="zcode"):
     """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看试点的前端、风险那几条，只看边界。"""
-    if name != "zcode" or not (tk.T.get("agents") or {}).get(name): return f"没配 {name}"
+    info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
+    if name != "zcode" or not info.get("configured"): return f"没配 {name}"
     if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
     if t.get("schedule"): return "定时任务不换"
-    return unfit(tk, ZCode(tk.T["agents"][name]), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
+    return unfit(tk, ZCode(info.get("conf") or {}), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
 
 def pick(tk, d, pm, owner, ex):
     """派活时定智能体，返回要并进任务的字段和没选上的原因。主人派的、本机跑、有验证命令、没配独立验收的开发活才考虑；
@@ -1469,14 +2134,21 @@ def pick(tk, d, pm, owner, ex):
     import re
     want = d.get("agent") or ""
     if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
-        z = AGENTS[want]((tk.T.get("agents") or {}).get(want))
+        z = AGENTS[want](profile(tk, want, probe=False).get("conf") or {})
         why = unfit(tk, z, d, owner, ex)
         if why: return {}, why
-        return {"agent": want, "agent_first": want, "model": d.get("agent_model") or z.conf["model"],
-                "effort": d.get("effort") or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
+        info = profile(tk, want, probe=False)
+        base_model = info.get("model") or z.conf.get("model") or ""
+        if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
+            return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+        rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
+        if not rmodel["ok"]: return {}, rmodel["why"]
+        return {"agent": want, "agent_first": want, "model": rmodel["model"],
+                "effort": rmodel["effort"] or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+                **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
-    z = AGENTS[name]((tk.T.get("agents") or {}).get(name))
-    if want == "claude" or not z.conf: return {}, ""
+    z = AGENTS[name](profile(tk, name, probe=False).get("conf") or {})
+    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return {}, ""
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
     if hard: return {}, hard
     if not pm.get("auto_model") or pm.get("model") == "opus": return {}, "要用更强的模型"
@@ -1489,8 +2161,15 @@ def pick(tk, d, pm, owner, ex):
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
         if re.search(FRONT, where, re.I): return {}, "前端活"
         if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return {}, "风险高"   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
-    return {"agent": name, "agent_first": name, "model": z.conf["model"], "effort": z.conf.get("effort", "high"),
-            "agent_back": {"model": pm["model"], "effort": pm["effort"]}}, ""
+    info = profile(tk, name, probe=False)
+    base_model = info.get("model") or z.conf.get("model") or ""
+    if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
+        return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换默认模型，主人发 /agents default。"
+    rmodel = resolve_launch_model(tk, name, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
+    if not rmodel["ok"]: return {}, rmodel["why"]
+    return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
+            "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+            **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 
 def summary(tk, t, box, env):

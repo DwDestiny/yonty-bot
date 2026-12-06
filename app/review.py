@@ -5,7 +5,7 @@ Input:  webhook 收到并验过签的 pull_request 事件（opened、synchronize
 Output: fire() 挑事件（草稿、机器人、实例自己的任务分支跳过）、拉合并请求的提交、算好 diff、给评审成员起一轮（工作区在合并请求最新提交上，只有 Read、Grep、Glob，由范围文件强制；任务书写明评哪一段）；post() 评审交回后发评论、记下评到哪个提交
 Pos:    bridge_routing.watch_fire 在成员的模板是“评审”时交给 fire()；tasks_run 在评审任务交回前交给 post()。状态在 state/pr-reviews.json
 """
-import json, os, re, secrets, subprocess, time
+import hashlib, json, os, re, secrets, subprocess, time
 
 ACTIONS = ("opened", "synchronize", "ready_for_review")
 ACTION_NAME = "pr-review"
@@ -139,18 +139,41 @@ def start(tk, m, spec, origin, idem=""):
     if err: tk.decide("评审没起", member=m["name"], pr=key, why=err); return None
     t = tk.members.fire(tk, m, f"评审 {key}"[:80], brief(spec, stat, diff, cut), origin, session="新开", tools=TOOLS,
                         extra={"idem": idem, "base_branch": f"pr/{spec['number']}", "review": {k: spec[k] for k in ("slug", "number", "head", "from", "key", "title")}})
-    if not t: return None   # 项目没有主负责人：不开工（fire 记了决策）
+    if not t: return t   # 开不了工：FireRefusal 里带着真实原因（fire 也记了决策）
     tk.decide("评审开工", task=tk.ref(t), member=m["name"], pr=key, 范围=(spec["from"][:10] + ".." + tip[:10]) if spec["from"] else "全部")
     return t
 
 
-def fire(tk, w, m, source, info, body, idem=""):
-    """watch_fire 交来的一次投递：挑出要评的，起一轮。返回起的任务（没起返回 None，原因记进决策日志）。"""
+def _alert_once(tk, member, why):
+    """评审没开工的主人提醒去重：state/pr-review-alerts.json 记同一成员同一原因上次提醒的时间（模块每次按路径新加载，不能靠内存）。"""
+    path = os.path.join(tk.ROOT, "state", "pr-review-alerts.json")
+    key = member + "|" + hashlib.sha256(why.encode()).hexdigest()[:16]
+    now = time.time()
+    with tk._Lock(path + ".lock"):
+        try:
+            with open(path, encoding="utf-8") as f: d = json.load(f)
+            if not isinstance(d, dict): d = {}
+        except (OSError, ValueError): d = {}
+        if now - float(d.get(key) or 0) < 3600: return False
+        d = {k: v for k, v in d.items() if now - float(v or 0) < 7 * 86400}
+        d[key] = now
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tk.fsio.write_json(path, d)
+    return True
+
+
+def fire(tk, w, m, source, info, body, idem="", alert=None):
+    """watch_fire 交来的一次投递：挑出要评的，起一轮。返回起的任务（没起返回 None 或 FireRefusal，原因记进决策日志）。
+    成员本身开不了工时，经 alert 用现有的主人私聊提醒通道说一次；同一原因一小时内不刷屏。"""
     try: payload = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError: payload = None
     spec, why = pick(tk, m, info.get("event") or "", payload)
     if not spec: tk.decide("评审跳过", member=m["name"], source=source, why=why); return None
-    return start(tk, m, spec, w.get("origin") or {}, idem)
+    r = start(tk, m, spec, w.get("origin") or {}, idem)
+    why = getattr(r, "why", "")
+    if why and callable(alert) and _alert_once(tk, m.get("name", ""), why):
+        alert(f"评审 {spec['key']} 没开工：{why}")
+    return r
 
 
 def post(tk, t, body):

@@ -108,7 +108,7 @@ lark-cli event consume im.message.receive_v1 --as bot
 | `pi` | 用 Pi 成员 |
 | `zcode` | 用 ZCode 成员 |
 
-可选智能体的配置键和边界见 [config.md](config.md)；安装方式以各官方 CLI 的当前说明为准。没装不影响 Claude 成员。
+agy 和 Devin 装好并登录就行，不用写配置：服务会自动发现，私聊里 `/agents models` 看模型清单、`/agents default 名字 模型` 定模型后就能用；要固定模型或改其它项时配置键见 [config.md](config.md)，Pi、ZCode 不支持自动发现、要写配置。安装方式以各官方 CLI 的当前说明为准。没装不影响 Claude 成员。
 
 ## 6. 生成实例之后的检查
 

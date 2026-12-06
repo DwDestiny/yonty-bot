@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -27,6 +28,7 @@ class ReviewBase(unittest.TestCase):
             c['tasks'].setdefault('agents', {})['devin'] = {'model': 'swe-2-1-max'}
             c['webhook'] = {'sources': {'gh': {'kind': 'github', 'secret': 's' * 32}, 'plain': {'kind': 'hmac', 'secret': 'p' * 32}}}
         self.e = A.Inst(self, patch)
+        A.vendor_fakes(self.e, ('devin',))   # 评审员用 devin：夹具装假程序、种好默认模型，member add 才判可用
         self.b, self.t = self.e.b, self.e.t
         self.M, self.me = self.t.members, self.t._me()
         self.t.github_slug = lambda repo: SLUG
@@ -286,6 +288,46 @@ class ReviewHardBlockTest(ReviewBase):
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
         return [d for d in (json.loads(l) for l in p.read_text().splitlines() if l.strip()) if d.get('kind') == kind]
+
+
+class ReviewFireBlockedNoticeTest(ReviewBase):
+    """评审入口：成员的智能体开不了工，不再静默；按现有主人私聊提醒通道说真实原因，同一原因不刷屏。"""
+
+    def use_agy(self):
+        A.vendor_fakes(self.e, ('agy',))
+        p = self.e.inst / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['members']['评审员'].update(agent='agy', model='gemini-4-neon-medium', effort='', model_owner=False)
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def owner_texts(self):
+        return [x[2] for x in self.e.sent if x[0] == 'lark' and '评审 ' in x[2] and '没开工' in x[2]]
+
+    def test_disabled_agent_is_told_to_owner_once(self):
+        self.use_agy()
+        self.t.T['agents'] = {'agy': False}
+        self.fire(self.payload())
+        self.assertEqual(self.tasks(), [])
+        hits = self.owner_texts()
+        self.assertEqual(len(hits), 1, self.e.sent)
+        self.assertIn('主人关掉', hits[0], hits[0]); self.assertNotIn('没有主负责人', hits[0])
+        self.fire(self.payload())
+        self.assertEqual(len(self.owner_texts()), 1, '同一原因不刷屏')
+
+    def test_stale_model_is_told_to_owner_once(self):
+        self.use_agy()
+        p = self.e.inst / 'state' / 'agents-models.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['defaults']['agy'] = {'model': 'gone-model', 'effort': '', 'ts': 1}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        self.fire(self.payload())
+        self.assertEqual(self.tasks(), [])
+        hits = self.owner_texts()
+        self.assertEqual(len(hits), 1, self.e.sent)
+        self.assertIn('gone-model', hits[0], hits[0]); self.assertIn('不在当前清单', hits[0], hits[0])
+        self.assertNotIn('没有主负责人', hits[0])
+        self.fire(self.payload())
+        self.assertEqual(len(self.owner_texts()), 1, '同一原因不刷屏')
 
 
 class ReviewBotBranchTest(ReviewBase):

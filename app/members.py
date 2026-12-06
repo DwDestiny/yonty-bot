@@ -261,7 +261,7 @@ def policy(tk, agent="claude", m=None):
     agent = agent or "claude"
     out = dict(TOKEN.get(agent) or {})
     if agent == "claude": out.update(warm_min=tk.T.get("sibling_warm_min", 55), max_ctx=tk.T.get("sibling_max_ctx", 150000))
-    out.update(((tk.T.get("agents") or {}).get(agent) or {}).get("token") or {})
+    out.update((tk.agents.profile(tk._me(), agent, probe=False).get("conf") or {}).get("token") or {})
     out.update((m or {}).get("token") or {})
     return out
 
@@ -419,7 +419,7 @@ def cloud_on(tk, m):
     """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
     上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
     if (m.get("agent") or "claude") != "devin" or m.get("template") == "评审" or scoped(m): return None
-    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    base = (tk.agents.profile(tk._me(), "devin", probe=False).get("conf") or {}).get("cloud") or {}
     mc = m.get("cloud") or {}
     if not (mc["on"] if "on" in mc else base.get("on", False)): return None
     repo, root = m.get("repo") or "", tk._real(tk.ROOT)
@@ -537,6 +537,25 @@ def _check_token(raw):
     return out
 
 
+def owner_direct(ctx):
+    """这条 member 命令算不算主人本人在私聊这条链上定的：主控在主人私聊里当场办、且不是某个成员任务发来的。"""
+    c = (ctx or {}).get("creator") or {}
+    return bool(c.get("owner") and c.get("private") and not (ctx or {}).get("caller"))
+
+
+def _check_member_model(tk, ag, model, ctx):
+    """非 Claude 成员档案里的 model 只认三种合法来源；这里管命令入口，存量档案在开工收口那里再核。"""
+    if ag == "claude" or not str(model or "").strip(): return True, "", False
+    return tk.agents.check_member_model(tk._me(), ag, model, owner_direct(ctx))
+
+
+def _review_model(tk, ag, tpl):
+    """评审成员自动用 Devin 时：主人已经定下 Devin 模型就用主人定的；没定保持原来的免费档。"""
+    if ag != "devin" or tpl != "评审": return ""
+    info = tk.agents.profile(tk._me(), ag, probe=False)
+    return info.get("model") or "swe-2-1-max"
+
+
 def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
@@ -551,7 +570,9 @@ def add(tk, req, ctx):
     if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, "Agent 只能是 " + agent_names(tk)
-    if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}（config.json 的 tasks.agents.{ag}）"
+    if ag != "claude":
+        ai = tk.agents.profile(tk._me(), ag, probe=False)
+        if not ai["usable"]: return False, tk.agents.refusal(ai)
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     try: token = _check_token(req.get("token"))
@@ -576,10 +597,13 @@ def add(tk, req, ctx):
         if err: return False, err
     cloud, err = _cloud_of(tk, req, ag, ctx)
     if err: return False, err
+    ok, msg, owner_choice = _check_member_model(tk, ag, req.get("model") or "", ctx)
+    if not ok: return False, msg
     t = TEMPLATES[tpl]
+    raw_model = (req.get("model") or (t["model"] if ag == "claude" else _review_model(tk, ag, tpl)) or "").strip()
     m = {"name": name, "template": tpl, "role": t["role"], "agent": ag,
-         "model": (req.get("model") or (t["model"] if ag == "claude" else "swe-2-1-max" if ag == "devin" and tpl == "评审" else "") or "").lower(),   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时默认免费的 swe-2-1-max（9.2）
-         "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par,
+         "model": raw_model.lower() if ag == "claude" else raw_model,   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时优先主人定的模型（9.2）
+         "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par, **({"model_owner": True} if owner_choice else {}),
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
          "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
@@ -681,6 +705,45 @@ def bind_line(tk, m, line, kind, goal=""):
     return True, f"负责{kind}线“{line}”。"
 
 
+def set_model_owner(tk, name, agent, model, effort=""):
+    """主人亲手发的 /model <成员名> <智能体> <模型> [思考档]：服务直接改成员档案，不经过模型。
+    这里才是按模型标价的付费或价格未知模型的合法来源；模型必须在当前清单（不能自动发现的：实例配置列得出的模型）里。"""
+    m = get(tk, (name or "").strip())
+    if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
+    ag = tk.agents.ALIAS.get((agent or "").lower())
+    if not ag: return False, "Agent 只能是 " + agent_names(tk)
+    want = str(model or "").strip()
+    if not want: return False, "缺模型名"
+    if ag == "claude":
+        wm = want.lower()
+        if wm not in tk.MODELS and not wm.startswith("claude-"): return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}，或 claude- 开头的完整名字"
+        eff = (effort or m.get("effort") or "").strip()
+        if eff and eff not in tk.EFFORTS: return False, f"思考档只能是：{'、'.join(tk.EFFORTS)}"
+        ch = {"agent": ag, "model": wm, "effort": eff, "model_owner": True}
+        label_after = f"Claude · {wm}" + (f" · {eff}" if eff else "")
+    else:
+        info = tk.agents.profile(tk._me(), ag, probe=False)
+        if not info.get("usable"): return False, tk.agents.refusal(info)
+        rows = {x["id"]: x for x in tk.agents.legal_model_rows(info)}
+        if want not in rows:
+            choices = "、".join(list(rows)[:5]) or "没有可选项"
+            return False, f"{want} 不在 {info['label']} 的当前合法模型里；可选：{choices}"
+        eff = (effort or "").strip()
+        if eff and info.get("efforts") and eff not in info["efforts"]: return False, f"思考档只能是：{'、'.join(info['efforts'])}"
+        if not eff:
+            old = str(m.get("effort") or "")
+            eff = old if ag == (m.get("agent") or "claude") and old in (info.get("efforts") or []) else str(info.get("effort") or "")
+        ch = {"agent": ag, "model": want, "effort": eff, "model_owner": True}
+        label_after = f"{info['label']} · {want}" + (f" · {eff}" if eff else "")
+    with _lock(tk):
+        d = load(tk)
+        cur = d["members"].get(m["name"])
+        if not cur or cur.get("status") != "active": return False, f"没有在岗的成员 {name}"
+        cur.update(ch); cur["updated"] = time.time(); save(tk, d)
+    tk.decide("主人定成员模型", member=m["name"], agent=ag, model=want, by="主人斜杠命令")
+    return True, f"成员 {m['name']} 定下了 {label_after}。这条是主人本人发的斜杠命令，服务直接改了档案。"
+
+
 def set_(tk, req, ctx):
     name = (req.get("name") or "").strip()
     m = get(tk, name)
@@ -693,11 +756,18 @@ def set_(tk, req, ctx):
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, "Agent 只能是 " + agent_names(tk)
-        if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}"
+        if ag != "claude":
+            ai = tk.agents.profile(tk._me(), ag, probe=False)
+            if not ai["usable"]: return False, tk.agents.refusal(ai)
         ch["agent"] = ag
+        if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
+    eff_ag = ch.get("agent") or m.get("agent") or "claude"
+    ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
+    if not ok: return False, msg
     for k in ("model", "effort"):
-        if req.get(k): ch[k] = req[k].lower() if k == "model" else req[k]
+        if req.get(k): ch[k] = (req[k].lower() if eff_ag == "claude" else req[k].strip()) if k == "model" else req[k]
+    if req.get("model") or ch.get("agent"): ch["model_owner"] = bool(owner_choice and req.get("model"))
     if req.get("session"):
         if req["session"] not in SESSIONS: return False, "会话只能是 接着 或 新开"
         ch["session"] = req["session"]
@@ -758,7 +828,8 @@ def retire(tk, name, ctx, why=""):
 
 def label(tk, m):
     ag = m.get("agent") or "claude"
-    return " · ".join(x for x in ((tk.agents.AGENTS[ag].label if ag in tk.agents.AGENTS else ag), m.get("model") or "按活定", m.get("effort") and "思考 " + m["effort"]) if x)
+    conf = tk.agents.profile(tk._me(), ag, probe=False).get("conf") or {} if ag != "claude" else {}
+    return " · ".join(x for x in ((tk.agents.AGENTS[ag].label if ag in tk.agents.AGENTS else ag), m.get("model") or conf.get("model") or "按活定", (m.get("effort") or conf.get("effort")) and "思考 " + (m.get("effort") or conf.get("effort"))) if x)
 
 
 def show(tk, m):
@@ -795,6 +866,36 @@ def owned_lines(tk, m):
 
 
 # ---------- 成员档案（进它自己的系统提示，约 1KB，任务建立时存一份在 t["profile"]） ----------
+def agent_warnings(tk):
+    """/status 用的智能体模型提醒：存量成员档案里不合法的 model、过期的模型清单。存量档案的提醒每个成员只发一次。"""
+    out, notices = [], {}
+    try:
+        cat = tk.agents._cat_load()
+        for ag, ent in sorted((cat.get("agents") or {}).items()):
+            if isinstance(ent, dict) and isinstance(ent.get("checked"), (int, float)) and time.time() - ent["checked"] >= tk.agents.CACHE_S:
+                out.append(f"模型清单超过 24 小时没重查（{ag}），成员和任务先按缓存跑；主人可发 /agents refresh。")
+    except Exception: pass
+    np = os.path.join(tk.ROOT, "state", "member-model-notices.json")
+    try:
+        with open(np, encoding="utf-8") as f: notices = json.load(f)
+        if not isinstance(notices, dict): notices = {}
+    except (OSError, ValueError): notices = {}
+    changed = False
+    for m in live(tk):
+        ag = m.get("agent") or "claude"
+        if ag == "claude": continue
+        r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
+        info = r.get("info") or {}
+        if r.get("ignored"):
+            key = f"{m['name']}:{ag}:{r['ignored']}"
+            if not notices.get(key):
+                out.append(f"成员 {m['name']} 档案里的模型 {r['ignored']} 不是主人定的合法模型，开工不会采用，会用 {r.get('model') or '这家的合法模型'}。")
+                notices[key] = time.time(); changed = True
+    if changed:
+        os.makedirs(os.path.dirname(np), exist_ok=True); tk.fsio.write_json(np, notices, 1)
+    return out
+
+
 def profile(tk, who):
     """成员档案渲染成一段：名字、头衔、介绍、设定、目标、管什么、上级、下级。不写 Agent 和模型（服务的话，不是成员的设定）。who：成员名或成员记录。"""
     m = who if isinstance(who, dict) else get(tk, who)
@@ -1004,12 +1105,27 @@ def stop_triggers(tk, name):
         if w.get("member") == name and w["status"] == "active": wh.set_status(tk.ROOT, w["ref"], "stopped")
 
 
+class FireRefusal:
+    """members.fire 没开工的回执：布尔值仍是 False（老调用方不受影响），why 带真实原因。"""
+    def __init__(self, why): self.why = str(why or "不能开工")
+    def __bool__(self): return False
+    def __repr__(self): return f"<FireRefusal {self.why[:80]}>"
+
+
+def agent_block(tk, m):
+    """这个成员现在不能开工的原因（非 Claude 的可用性和模型收口）；空串是能开。"""
+    ag = m.get("agent") or "claude"
+    if ag == "claude": return ""
+    r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
+    return "" if r["ok"] else r["why"]
+
+
 def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
-    项目没有主负责人不开工（不变量 6，跟派活一样的闸门）：记一条决策，返回 False，调用方照自己的办法提醒（定时任务连提醒、外部事件、评审都认 False）。
+    开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
-        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200]); return False
+        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200]); return FireRefusal(gate)
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
@@ -1018,11 +1134,14 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if schedule: kw["schedule"] = schedule
     if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
     elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
+    kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
     ag = m.get("agent") or "claude"
     if ag != "claude":
-        conf = (tk.T.get("agents") or {}).get(ag) or {}
-        kw.update(agent=ag, agent_first=ag, model=m.get("model") or conf.get("model", ""), effort=m.get("effort") or conf.get("effort", "high"), auto_model=False)
-    kw.update(extra or {})
+        r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
+        if not r["ok"]:
+            tk.decide("触发器没开工", member=m["name"], title=title[:60], why=r["why"][:300]); return FireRefusal(r["why"])
+        kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
+                  **({"agent_model_owner": True} if m.get("model_owner") else {}))
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
 
 
@@ -1144,6 +1263,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     origin.setdefault("channel", ev.get("channel") or "feishu")   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
     req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}
     t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
+    if not t:
+        why = agent_block(tk, m) or "项目现在不能开工"
+        return "unusable", None, f"没叫醒 {name}：{why}"
     n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")
     return "fired", t, f"已送到 {name}（起了 {tk.ref(t)}）"
@@ -1229,7 +1351,7 @@ def repo_of_project(tk, proj):
 def _member_fields(m, d):
     """成员定的 Agent、模型、思考档、角色，并进任务（派活里写了的以派活为准）。"""
     out = {"member": m["name"]}
-    if not d.get("agent") and (m.get("agent") or "claude") != "claude": out.update(agent=m["agent"], agent_model=m.get("model") or "")
+    if not d.get("agent") and (m.get("agent") or "claude") != "claude": out.update(agent=m["agent"], agent_model=m.get("model") or "", agent_model_owner=bool(m.get("model_owner")))
     if not d.get("model") and m.get("model") and (m.get("agent") or "claude") == "claude": out["model"] = m["model"]
     if not d.get("effort") and m.get("effort"): out["effort"] = m["effort"]
     if not d.get("role") and m.get("role") and m["role"] != "项目经理": out["role"] = m["role"]

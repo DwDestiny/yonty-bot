@@ -179,6 +179,23 @@ class UpdateTest(Base):
         ok, text = self.go('agy')
         self.assertFalse(ok); self.assertIn('已经是最新', text); self.assertEqual(self.updated, [])
 
+    def test_guard_probe_uses_the_resolved_default_model_not_raw_config(self):
+        """只用 /agents default 定过、配置没写 model 的实例也能做护栏自检；交给探针的是 resolve_launch_model 收口后的模型。"""
+        ag = self.b.tasks.agents
+        cat = ag._cat_path()
+        os.makedirs(os.path.dirname(cat), exist_ok=True)
+        with open(cat, 'w', encoding='utf-8') as f:
+            json.dump({'agents': {'agy': {'checked': time.time(), 'ok': True, 'login': None, 'error': '', 'dropped': 0,
+                                          'efforts': list(ag.AGY_TIERS),
+                                          'models': [{'id': 'resolved-default-m', 'name': 'Resolved', 'free': False, 'paid': False, 'detail': ''}]}},
+                       'defaults': {'agy': {'model': 'resolved-default-m', 'effort': '', 'ts': time.time()}}}, f)
+        seen = []
+        self.au.guard_probe = lambda argv, flags, model, *rest: seen.append(model) or (True, '', False)
+        conf = {'bin': self.bins['agy']}
+        ok, why, pause = self.au.probe('agy', conf, {'agy': conf})
+        self.assertTrue((ok, not pause), (why, pause))
+        self.assertEqual(seen, ['resolved-default-m'])
+
     def test_failed_probe_pauses_the_agent(self):
         """更新后探针不过：说明哪一步不对，这家暂停派活，别家顶上；记进历史和决策日志。"""
         self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'

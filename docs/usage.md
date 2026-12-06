@@ -257,6 +257,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/talk 成员名`、`/back` | 你（私聊） | 进入“对话中”：之后的话原样直接送给这个成员，不经主控，30 分钟没说话过期；`/back` 回到主控。群里不开，见 [members.md](members.md) |
 | `/team`、`/schedules`、`/updates`、`/upgrade`、`/retro` | 你 | 角色、定时任务、更新、升级、复盘数据 |
 | `/agents`、`/agents check`、`/agents update 名字`、`/agents resume 名字` | 你（私聊） | 底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的已装和最新版本；一键更新，更新后自检，不过暂停这家派活。见 [config.md](config.md) 末尾 |
+| `/agents models [名字]`、`/agents default 名字 模型 [思考档]`、`/agents refresh` | 你（私聊） | 各家智能体的模型清单和思考档；给一家定模型（存实例 state，不改 config.json）；重查清单。见 [config.md](config.md) 的“智能体自动发现和模型清单” |
 | `/model`、`/model 谁 换成什么` | 你 | 看或换主控、某个任务的智能体、模型、思考档，见第 15 节 |
 | `/persona` | 你 | 看有哪些常驻提示词，见第 15 节 |
 
@@ -283,9 +284,9 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 后面写“谁”和“换成什么”。谁：`主控`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`、`agy`、`pi`、`devin`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
 - 对任务写 `默认`，服务把它当成换回 Claude，开新会话接手，任务在跑时会被拒。只想改模型，直接写模型名。
 - Claude 的模型写 `tasks.models` 里的别名（默认 haiku、sonnet、opus），或完整的 `claude-` 开头的名字。
-- 主控：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude、agy（3.31）、Pi 或 Devin（3.33）；要先在 `tasks.agents` 里配好、本机装好，没配服务会直接说。换智能体开新会话，前面的对话不带过去。
+- 主控：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude、agy（3.31）、Pi 或 Devin（3.33）；agy、Devin 装好并登录就自动发现，用 `/agents default` 定过模型就能选（Pi、ZCode 要在 `tasks.agents` 里配好），不能用时服务会直接说原因和怎么定。换智能体开新会话，前面的对话不带过去。
 - 主控用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你怎么换回 Claude。旁听一直用 Claude。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。Pi、Devin 做主控时也一样只靠钩子，每一步都核对，见“Pi 的边界”“Devin 的边界”。
-- 任务：模型和思考档下一轮生效，接着同一个会话。换智能体开新会话，在同一个工作树和分支上接手，新会话先看 `git log`、`git diff`。任务正在跑时不能换智能体，等这一轮结束。换成的智能体要在 `tasks.agents` 里配过。
+- 任务：模型和思考档下一轮生效，接着同一个会话。换智能体开新会话，在同一个工作树和分支上接手，新会话先看 `git log`、`git diff`。任务正在跑时不能换智能体，等这一轮结束。换成的智能体要可用：agy、Devin 靠自动发现并定过模型，Pi、ZCode 要在 `tasks.agents` 里配过。
 - 主控也能替你换任务的：`tasks.py task --do 换模型 --task 短名#N --arg "opus xhigh" --why 理由`。
 
 ### 15.2 常驻提示词：`/persona`

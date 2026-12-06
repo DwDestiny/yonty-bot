@@ -187,7 +187,7 @@ def dcloud_plan(t):
     None 是本机跑，原因空串是没开云端（默认），不空是开了但这件活不能上。
     开关：成员的 cloud.on，没写看 tasks.agents.devin.cloud.on。名单：只认 tasks.agents.devin.cloud.repos（主人自己改配置文件），成员的 cloud.repos 只能再收窄。
     云端不过本机的钩子，实例的读写范围管不到它：带范围的任务、定时运行、实例目录里的仓库、要独立验收的、开工基准只在本机的，一律本机跑。"""
-    base = (((tk.T.get("agents") or {}).get("devin") or {}).get("cloud")) or {}
+    base = (tk.agents.profile(tk._me(), "devin", probe=False).get("conf") or {}).get("cloud") or {}
     m = tk.members.get(tk._me(), t["member"]) if t.get("member") else None
     mc = (m or {}).get("cloud") or {}
     if not (mc["on"] if "on" in mc else base.get("on", False)): return None, ""
