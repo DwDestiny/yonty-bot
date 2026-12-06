@@ -39,6 +39,9 @@ TOKEN_KEYS = {"warm_min": int, "max_ctx": int, "cold_ctx": int, "compact_window"
 NAME = re.compile(r"[^\s#/\\:：,，、;；'\"]{1,20}")
 
 
+def agent_names(tk): return "、".join(tk.agents.AGENTS)
+
+
 # ---------- 存储 ----------
 def _p(tk): return os.path.join(tk.ROOT, "state", "members.json")
 def _lock(tk): return tk._Lock(os.path.join(tk.ROOT, "state", ".members.lock"))
@@ -528,7 +531,7 @@ def add(tk, req, ctx):
     proj = proj_of(tk, repo)
     if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
-    if not ag: return False, "Agent 只能是 claude、agy、pi、devin、zcode"
+    if not ag: return False, "Agent 只能是 " + agent_names(tk)
     if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}（config.json 的 tasks.agents.{ag}）"
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
@@ -670,7 +673,7 @@ def set_(tk, req, ctx):
     ch, notes = {}, []
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
-        if not ag: return False, "Agent 只能是 claude、agy、pi、devin、zcode"
+        if not ag: return False, "Agent 只能是 " + agent_names(tk)
         if ag != "claude" and not ((tk.T.get("agents") or {}).get(ag) or {}).get("model"): return False, f"实例没配 {ag}"
         ch["agent"] = ag
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")

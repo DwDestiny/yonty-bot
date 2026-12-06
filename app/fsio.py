@@ -2,10 +2,10 @@
 """写状态文件：随机临时名加 O_EXCL|O_NOFOLLOW，不跟着预先摆好的软链接走。
 
 Input:  目标路径和内容
-Output: write() 原子换掉目标文件；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）。路径最后一段是软链接就报错
+Output: write() 原子换掉目标文件；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载
 """
-import json, os, secrets
+import hashlib, json, os, secrets
 
 
 def write(path, text):
@@ -44,3 +44,7 @@ def opened(path, flags=os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode="a"):
 
 def append(path, text):
     with opened(path) as f: f.write(text)
+
+
+def sha256_file(path):
+    with open(path, "rb") as f: return hashlib.sha256(f.read()).hexdigest()

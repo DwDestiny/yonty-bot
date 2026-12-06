@@ -185,10 +185,12 @@ def directive_of(r):
     target, base_branch = (r.get("target") or "").strip(), (r.get("base") or "").strip()
     bad = [v for v in (base_branch, target) if v and (not re.fullmatch(r"[\w./-]{1,100}", v) or ".." in v or v.startswith(("-", "/")))]
     verify, model, mem = (r.get("verify") or "").strip(), (r.get("model") or "").strip().lower(), res.parse_mem(r.get("mem") or "")
+    agent_in = (r.get("agent") or "").lower()
     return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
-            "agent": agents.ALIAS.get((r.get("agent") or "").lower(), ""), "model": model if model in tk.MODELS else "", "forced": bool(r.get("forced")),
+            "agent": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",
+            "model": model if model in tk.MODELS else "", "forced": bool(r.get("forced")),
             "effort": r.get("effort") if r.get("effort") in tk.EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
             "release": "立即" if r.get("now") else "", "verify": tk.norm_verify(verify), "verify_said": bool(verify),
             "exec": "cloud" if r.get("cloud") else "", "role": (r.get("role") or "").strip() if (r.get("role") or "").strip() in tk.roles() else "",

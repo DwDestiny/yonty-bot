@@ -177,6 +177,9 @@ def box_now(pid, op, req):
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
                         **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
+    if op in tasks.ops.OPS:
+        e = tasks.ops.check(op, {k: v for k, v in req.items() if k != "op"})
+        if e: return {"err": e}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -561,8 +564,7 @@ def ident_serve(conn):
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.task_cmd(me, req["op"], req)
         elif req.get("op") in tasks.ops.NOW:
-            e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
-            out = {"err": e} if e else br.box_now(pid, req["op"], req)
+            out = br.box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
             line = str(req.get("line") or "")
             out = br.box_now(pid, line.split(" ", 1)[0], {"line": line}) if line.split(" ", 1)[0] in ("act", "mr") else {"err": "不认识的请求"}

@@ -258,9 +258,8 @@ class Agy:
 
     def _manifest(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-agents.json")
 
-    def _files(self, wt):
+    def _files(self, tk, wt):
         """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
-        import hashlib
         got = {}
         for d in AGY_DOTDIRS:
             p = os.path.join(wt, d)
@@ -270,7 +269,7 @@ class Agy:
                     if os.path.islink(os.path.join(root, n)): return None
                 for n in files:
                     f = os.path.join(root, n)
-                    with open(f, "rb") as fh: got[os.path.relpath(f, wt)] = hashlib.sha256(fh.read()).hexdigest()
+                    got[os.path.relpath(f, wt)] = tk.fsio.sha256_file(f)
         return got
 
     def _foreign(self, ws):
@@ -287,7 +286,7 @@ class Agy:
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
-        now = self._files(ws)
+        now = self._files(tk, ws)
         try:
             with open(manifest) as f: mine = json.load(f)
         except (OSError, ValueError): mine = {}
@@ -307,7 +306,7 @@ class Agy:
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
-        tk.fsio.write(manifest, json.dumps(self._files(ws)))
+        tk.fsio.write(manifest, json.dumps(self._files(tk, ws)))
         return ""
 
     def prepare(self, tk, t):
@@ -323,7 +322,7 @@ class Agy:
         except OSError: old = ""
         if ".agents/" not in old.split("\n"):
             os.makedirs(os.path.dirname(ex), exist_ok=True); tk.fsio.write(ex, old + ("" if not old or old.endswith("\n") else "\n") + ".agents/\n")
-        tk.fsio.write(self._manifest(tk, t), json.dumps(self._files(wt)))
+        tk.fsio.write(self._manifest(tk, t), json.dumps(self._files(tk, wt)))
         return ""
 
     def reads(self): return [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
@@ -1247,6 +1246,7 @@ class DevinStream:
 
 AGENTS = {a.name: a for a in (Claude, ZCode, Agy, Pi, Devin)}
 ALIAS = {"claude": "claude", "claude code": "claude", "zcode": "zcode", "glm": "zcode", "agy": "agy", "antigravity": "agy", "pi": "pi", "devin": "devin"}
+
 
 
 def paused(tk, name):

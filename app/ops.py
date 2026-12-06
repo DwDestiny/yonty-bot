@@ -3,9 +3,21 @@
 
 Input:  tasks.py 的命令行参数、bridge 套接字和定时运行发件箱收到的请求（dict）
 Output: OPS 表；check() 校验请求、返回错误文字；usage()、help_text() 给提示词和 tasks.py help；receipt() 是命令输出的 JSON 回执
-Pos:    tasks.py、bridge.py 按文件路径加载。方案见 docs/archive/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
+Pos:    tasks.py 按文件路径加载；bridge.py 经 tasks.ops 用同一份。方案见 docs/archive/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
 """
 import json
+
+agent_names = lambda: ()
+
+
+def agent_choices(): return tuple(agent_names())
+
+
+def choices(a):
+    """参数定义里的可选值：可调用对象现取，tuple/list 原样用；空 tuple 表示没有可选值表。"""
+    c = a.get("choices")
+    return tuple(c() if callable(c) else c or ())
+
 
 VERDICTS = ("done", "blocked", "failed")
 def _reasons():
@@ -87,7 +99,7 @@ OPS = {
                  "files": {"help": "它独占改的文件或目录，用逗号分开"}, "deps": {"help": "要等的任务标题，用顿号分开"},
                  "verify": {"help": "判断做没做成的命令；实在没有写 无"},
                  "model": {"help": "haiku、sonnet、opus；不写由服务定"}, "forced": {"flag": True, "help": "模型是主人指定的"},
-                 "effort": {"choices": EFFORTS, "help": "思考档"}, "agent": {"choices": ("claude", "zcode", "agy", "pi", "devin"), "help": "智能体，不写用 claude"},
+                 "effort": {"choices": EFFORTS, "help": "思考档"}, "agent": {"choices": agent_choices, "help": "智能体，不写用 claude"},
                  "target": {"help": "合并目标分支（合并请求指向它），不写用仓库默认分支"},
                  "base": {"help": "开工基准分支：从它切出任务分支（比如另一个任务还没合并的分支），不写跟目标分支一样"}, "mem": {"help": "资源估计，比如 4G 编译"},
                  "budget": {"help": "检查点，美元数字，后面可跟估计的理由"},
@@ -150,7 +162,7 @@ OPS = {
         "args": {"do": {"choices": ("add", "set", "retire", "list", "show", "templates"), "required": True,
                         "help": "add 建成员（要写 --intro 和 --objective）；set 改它的介绍、目标、设定、头衔、上级、Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉；主负责人先换人）；list 列出；show 看一个；templates 看模板"},
                  "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研"), "help": "模板，不写用 执行"},
-                 "repo": {"help": "add：成员所在项目的仓库路径"}, "agent": {"choices": ("claude", "agy", "pi", "devin", "zcode"), "help": "Agent（harness），不写用 claude"},
+                 "repo": {"help": "add：成员所在项目的仓库路径"}, "agent": {"choices": agent_choices, "help": "Agent（harness），不写用 claude"},
                  "model": {"help": "模型"}, "effort": {"choices": EFFORTS, "help": "思考档"},
                  "line": {"help": "add：顺手开一条线让它负责"}, "kind": {"choices": ("版本", "常驻"), "help": "线的类型，不写是 常驻"}, "goal": {"help": "线的目标，一句话（成员自己的行为目标是 --objective）"},
                  "intro": {"help": "一句话介绍：它是谁、管什么（add 必填；旧参数 --about 同义）"},
@@ -241,8 +253,9 @@ def usage(name, prog="python3 tasks.py"):
     o = OPS[name]
     parts = [prog, name]
     for k, a in o["args"].items():
-        v = "|".join(a["choices"]) if a.get("choices") else "…"
-        s = f"--{k}" if a.get("flag") else f"--{k} {v}" if a.get("choices") else f'--{k} "{v}"'
+        cs = choices(a)
+        v = "|".join(cs) if cs else "…"
+        s = f"--{k}" if a.get("flag") else f"--{k} {v}" if cs else f'--{k} "{v}"'
         parts.append(s if a.get("required") else f"[{s}]" + (" …" if a.get("list") else ""))
     line = " ".join(parts)
     if o.get("stdin"): line += " <<'EOF'（下一行起写" + o["stdin"].split("（")[0] + "，最后一行写 EOF）"
@@ -271,7 +284,8 @@ def check(name, req):
         if a.get("flag"):
             if v is not None and not isinstance(v, bool): return f"--{k} 不带值"
             continue
-        if v is not None and a.get("choices") and v not in a["choices"]: return f"--{k} 只能是 {'、'.join(a['choices'])}"
+        cs = choices(a)
+        if v is not None and cs and v not in cs: return f"--{k} 只能是 {'、'.join(cs)}"
         if a.get("list") and v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)): return f"--{k} 要是一组文字"
         if not a.get("list") and v is not None and not isinstance(v, str): return f"--{k} 要是文字"
         if isinstance(v, str) and ("\n" in v or "\r" in v): return f"--{k} 只能写一行，多行的内容从标准输入交"
