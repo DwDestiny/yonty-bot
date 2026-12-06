@@ -195,7 +195,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
 CODE = ("bridge.py", "tasks.py", "rules_size.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "deps.json")
 HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
-         "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "pi_guard.mjs")
+         "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "agy_hook.sh", "pi_guard.mjs")
 
 def swap_link(target, path):
     """path 换成指向 target 的软链，原来是文件的一步换掉；原来是目录的先挪开。"""

@@ -196,7 +196,7 @@ FAKE_AGY = textwrap.dedent('''
     cid = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv_1'
     def out(ev, **kw): print(json.dumps(dict(event=ev, **kw)), flush=True)
     def step(i, typ, state, **kw): out('step_update', step_update=dict(conversation_id=cid, step_index=i, step_type=typ, state=state, **kw))
-    def hooked(i, name, args):   # 照 agy 的做法跑工作区的 .agents/hooks.json：出错、没写 allow 都算拦
+    def hooked(i, name, args):   # 照 agy 1.5.25 的做法跑工作区的 .agents/hooks.json：只有明确回 deny 才拦；钩子起不来、输出不是 JSON、没写 decision 都放行
         conf = os.path.join(os.getcwd(), '.agents')
         ok = True
         for h in json.load(open(os.path.join(conf, 'hooks.json'))).values():
@@ -205,8 +205,8 @@ FAKE_AGY = textwrap.dedent('''
                     r = subprocess.run(['sh', '-c', c['command']], cwd=conf, capture_output=True, text=True, input=json.dumps({
                         'hookEventName': 'PreToolUse', 'toolCall': {'id': 'c%d' % i, 'name': name, 'args': args}, 'stepIdx': i,
                         'modelName': os.environ.get('FCB_HOOKMODEL') or model, 'cwd': os.getcwd(), 'conversationId': cid}))
-                    try: ok = ok and not r.returncode and json.loads(r.stdout).get('decision') == 'allow'
-                    except ValueError: ok = False
+                    try: ok = ok and json.loads(r.stdout).get('decision') != 'deny'
+                    except (ValueError, AttributeError): pass
         return ok
     def tool(i, cmd, hook=True):
         args = {'CommandLine': cmd}
@@ -334,6 +334,24 @@ class AgyTest(unittest.TestCase):
         self.assertIn('[换人接手]', q); self.assertIn('摘要：做了一半', q)
         self.assertEqual((Path(t['worktree']) / 'who.txt').read_text(), 'agy', '没提交的改动带过来了')
         self.assertTrue(any('--conversation' in c['argv'] for c in self.calls()), '交接摘要续接它自己的会话')
+
+    def test_hook_wrapper_denies_when_the_entry_breaks(self):
+        """agy 1.5.25 起钩子出错按放行处理：hooks.json 里的命令是外壳，入口起不来、输出不对、没输出，外壳都回“拒绝”；入口正常就原样传。"""
+        ag = self.t.agents
+        cmd = ag.agy_hook_cmd(); self.assertTrue(cmd.startswith('/bin/sh ') and cmd.endswith('agents.py') and 'agy_hook.sh' in cmd, cmd)
+        sh = str(Path(ag.__file__).parent / 'hooks' / 'agy_hook.sh')
+        bad = self.e.base / 'bad.py'
+        def run(py, body):
+            bad.write_text(body)
+            r = subprocess.run(['/bin/sh', sh, py, str(bad)], input='{}', capture_output=True, text=True)
+            return r.returncode, json.loads(r.stdout).get('decision', '')
+        self.assertEqual(run('/nonexistent/python3', ''), (0, 'deny'), '解释器没了')
+        self.assertEqual(run(sys.executable, 'import sys; sys.exit(3)'), (0, 'deny'), '入口崩了')
+        self.assertEqual(run(sys.executable, 'print("not json")'), (0, 'deny'), '输出不是 JSON')
+        self.assertEqual(run(sys.executable, ''), (0, 'deny'), '没输出')
+        self.assertEqual(run(sys.executable, 'import json; print(json.dumps({"decision": "allow"}))'), (0, 'allow'))
+        self.assertEqual(run(sys.executable, 'print("{}")'), (0, ''), '不是 PreToolUse 的事件照旧回空')
+        self.assertEqual(run(sys.executable, 'import json; print(json.dumps({"decision": "deny", "reason": "x"}))'), (0, 'deny'))
 
     def test_hook_shim(self):
         """agy 的钩子入口：翻成 Claude 的事件交给实例护栏；出错、没见过的工具、模型不对、改 agy 配置、碰 ~/.gemini 都拦。"""

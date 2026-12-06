@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.0.2 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.0.3 · 2026-12-06 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.0.3（2026-12-06）按 CHANGELOG 5.0.3。agy 的 `hooks.json` 命令改成 `/bin/sh hooks/agy_hook.sh <python> <agents.py>`（`agents.agy_hook_cmd`）：外壳用 `timeout 50` 起 `agents.py agy-hook`，退出码非 0、没输出、输出不是带 `decision` 的 JSON（或 `{}`）都回 `{"decision":"deny"}`。50 秒小于 hooks.json 里的 60 秒，外壳先于 agy 的超时回话。`scaffold.py` 的 `HOOKS` 加了 `agy_hook.sh`。`deps.json` 里 agy 的 `probe.guard` 是自检用的参数，`agent_updates.guard_probe` 在临时目录放一个只回拒绝的钩子，让 agy 建 `marker.txt`：钩子被叫到且文件没建出来才算过，试两次；这一轮没调用工具算没过（主人发 `/agents resume agy` 重测）。剩下的口子：`/bin/sh` 或外壳文件本身没了、机器卡到外壳 60 秒内没回话，这两种仍会放行，靠任务流的步号核对事后停。测试里的假 agy 改成 1.5.25 的放行行为。
 - 5.0.2（2026-12-06）按 CHANGELOG 5.0.2。`tasks_run.swap_plan` 决定按失败交回后换不换人：带权限的成员不换，走普通的失败交回（正文 + 服务注），不再进 `hand_over` 报错。
 - 5.0.1（2026-12-06）按 CHANGELOG 5.0.1。`bridge_relay.origin_chat` 从来源的会话键取聊天 ID；`task_say`、`relay_ev`、`same_chat`、看板同步不再硬取 `chat_id`、`message_id`；`bridge_marks` 代建时把来源记全。
 - 5.0.0（2026-12-06）主控只协调，每个项目一个主负责人成员。设计和决定见 [archive/plan-5.0.md](archive/plan-5.0.md)，用户说明见 CHANGELOG 5.0.0，升级要等在跑的任务做完（`UPGRADE.json`）。

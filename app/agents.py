@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, os, re, shutil, subprocess, sys, time
+import json, os, re, shlex, shutil, subprocess, sys, time
 
 
 class Claude:
@@ -175,7 +175,9 @@ AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录
 
 def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
-    结果翻回 agy 的 decision。出任何错都拦（agy 钩子崩了、超时、输出不是 JSON、没写 decision 都按拦下，实测）。"""
+    结果翻回 agy 的 decision。出任何错都明确回“拒绝”。
+    agy 1.5.25 起钩子自己出错（程序起不来、超时、输出不是 JSON、认不出 decision）按放行处理（2026-12-06 实测），所以 hooks.json 里的命令外面再包一层
+    hooks/agy_hook.sh：这个入口没起来、死了、超时、没输出，外壳替它回“拒绝”。"""
     env = os.environ if env is None else env
     no = lambda why: {"decision": "deny", "reason": why}
     try:
@@ -212,6 +214,12 @@ def agy_hook(stdin, env=None):
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
 
+def agy_hook_cmd():
+    """写进 hooks.json 的命令：外壳（/bin/sh）起钩子入口，入口出什么岔子都由外壳回“拒绝”。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return " ".join(shlex.quote(x) for x in ("/bin/sh", os.path.join(here, "hooks", "agy_hook.sh"), sys.executable, os.path.abspath(__file__)))
+
+
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
 AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
 AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
@@ -236,7 +244,9 @@ class Agy:
     agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只用官方的工作区钩子 .agents/hooks.json，不动主人全局的 ~/.gemini。输出只读 stream-json 事件做展示和判定。
     2026-12-03 本机实测：
     - 工作区钩子：任务工作树里的 .agents/hooks.json（加进 .git/info/exclude 也照样加载，工作区不在受信列表里也加载）PreToolUse 返回
-      {"decision": "deny"} 能硬拦；钩子崩了、超时、输出不是 JSON、没写 decision 都按拦下。钩子继承 agy 的环境变量。
+      {"decision": "deny"} 能硬拦。钩子继承 agy 的环境变量。
+      agy 1.5.25 起（2026-12-06 实测）钩子程序起不来、超时、输出不是 JSON、认不出 decision 都按放行处理（以前按拦下）：
+      所以 hooks.json 里写的是外壳 hooks/agy_hook.sh，入口出什么岔子它都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
       钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
@@ -301,7 +311,7 @@ class Agy:
         n = len(body.encode("utf-8"))
         if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
         a = os.path.join(ws, ".agents")
-        hook = {"matcher": "*", "hooks": [{"type": "command", "command": f"{sys.executable} {os.path.abspath(__file__)} agy-hook", "timeout": 60}]}
+        hook = {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）

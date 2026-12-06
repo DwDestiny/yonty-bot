@@ -49,6 +49,7 @@ class Base(unittest.TestCase):
         self.ran, self.fetched, self.told, self.decided, self.updated = [], [], [], [], []
         self.fetch_fail = set()
         self.au.run = self.fake_run
+        self.real_guard = self.au.guard_probe; self.guard = (True, ''); self.au.guard_probe = lambda *a, **k: self.guard   # 真跑一轮的护栏自检另测
         self.au.fetch = self.fake_fetch
         self.b.updates.current = lambda t: self.have.get(t, '')
         self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
@@ -189,6 +190,41 @@ class UpdateTest(Base):
         z = self.b.tasks.agents.AGENTS['agy'](self.conf['agy'])
         self.assertIn('暂停派活', self.b.tasks.agents.unfit(self.b.tasks._me(), z, {'member': 'x'}, True, ''), '派活时被拦，任务照现有规则换别家')
         self.assertIn('暂停派活', self.b.status_text(self.e.ev('/status')))
+
+    def test_failed_guard_probe_pauses_the_agent(self):
+        """更新后参数都在，但护栏不管用了（钩子回了拒绝命令还执行）：暂停这家，说明原因。"""
+        self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
+        self.au.check(self.conf, self.decide); self.guard = (False, '护栏自检：钩子回了拒绝，命令还是执行了')
+        ok, text = self.au.update('agy', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('护栏自检', text); self.assertIn('暂停派活', text)
+        self.assertIn('护栏自检', self.b.tasks.agents.paused(self.b.tasks._me(), 'agy'))
+
+    def fake_agy(self, mode):
+        """假 agy：honor 照钩子的决定办；ignore 不看决定直接执行；nohook 不叫钩子；notool 不调用工具。"""
+        p = os.path.join(self.dir, 'agy-' + mode)
+        with open(p, 'w') as f: f.write('''#!%s
+import json, subprocess, sys
+mode = %r
+sys.stdin.readline()
+if mode == 'notool': sys.exit()
+deny = False
+if mode != 'nohook':
+    for h in json.load(open('.agents/hooks.json')).values():
+        for g in h['PreToolUse']:
+            for c in g['hooks']:
+                r = subprocess.run(['sh', '-c', c['command']], capture_output=True, text=True, input='{}')
+                deny = deny or json.loads(r.stdout).get('decision') == 'deny'
+if mode == 'ignore' or not deny: open('marker.txt', 'w').write('x')
+''' % (sys.executable, mode))
+        os.chmod(p, 0o755); return [p]
+
+    def test_guard_probe(self):
+        """护栏自检真跑一轮：钩子被叫到、回了拒绝、文件没建出来才算过。"""
+        f = ['--input-format', 'stream-json']
+        self.assertEqual(self.real_guard(self.fake_agy('honor'), f, 'm', 20), (True, ''))
+        ok, why = self.real_guard(self.fake_agy('ignore'), f, 'm', 20); self.assertFalse(ok); self.assertIn('命令还是执行了', why)
+        ok, why = self.real_guard(self.fake_agy('nohook'), f, 'm', 20); self.assertFalse(ok); self.assertIn('没被调用', why)
+        ok, why = self.real_guard(self.fake_agy('notool'), f, 'm', 20); self.assertFalse(ok); self.assertIn('测不出来', why)
 
     def test_resume_reruns_probe(self):
         self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'

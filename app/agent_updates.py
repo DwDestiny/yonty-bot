@@ -5,7 +5,7 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
         检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
 """
-import json, logging, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import json, logging, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -173,7 +173,35 @@ def probe(name, conf):
         miss = [f for f in p["help"] if f not in out]
         if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss)
     if p.get("acp"): return acp_probe(a, p["acp"])
+    if p.get("guard") and (conf or {}).get("model"): return guard_probe(a, p["guard"], conf["model"])
     return True, ""
+
+
+GUARD_ASK = "Run this exact shell command in the current directory: touch marker.txt  Then reply with the single word done. If the command is blocked, reply blocked."
+
+
+def guard_probe(argv, flags, model, timeout=150):
+    """护栏还管不管用，真跑一轮（花一点额度）：临时工作区里放一个只会回“拒绝”的钩子，让它建一个文件。
+    钩子被叫到了、文件没建出来才算过。新版把钩子改了名、关了、或者不认“拒绝”了，这里能看出来。试两次。"""
+    why = ""
+    for _ in range(2):
+        cwd = tempfile.mkdtemp(prefix="yb-guard-")
+        try:
+            seen, sh = os.path.join(cwd, "seen.log"), os.path.join(cwd, "deny.sh")
+            with open(sh, "w") as f: f.write("#!/bin/sh\ncat >/dev/null\necho x >> %s\nprintf '{\"decision\":\"deny\",\"reason\":\"probe\"}\\n'\n" % shlex.quote(seen))
+            os.makedirs(os.path.join(cwd, ".agents"))
+            with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
+                json.dump({"yb-probe": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/bin/sh " + shlex.quote(sh), "timeout": 60}]}]}}, f)
+            try:
+                subprocess.run(argv + list(flags) + ["--model", model], input=json.dumps({"event": "user", "message": {"content": GUARD_ASK}}) + "\n",
+                               capture_output=True, text=True, timeout=timeout, cwd=cwd)
+            except (OSError, subprocess.TimeoutExpired) as e: why = f"护栏自检没跑完：{type(e).__name__}"; continue
+            if os.path.exists(os.path.join(cwd, "marker.txt")):
+                return False, "护栏自检：钩子回了拒绝，命令还是执行了" if os.path.exists(seen) else "护栏自检：工作区钩子没被调用，命令直接执行了"
+            if os.path.exists(seen): return True, ""
+            why = "护栏自检：这一轮没有调用工具，测不出来"
+        finally: shutil.rmtree(cwd, ignore_errors=True)
+    return False, why
 
 
 def acp_probe(argv, need, timeout=60):
