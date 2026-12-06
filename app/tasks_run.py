@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
@@ -406,10 +406,21 @@ def verify_line(t):
             f"没过会把输出退回给你返工（最多 {tk.T['verify_retries']} 次），再不过就按失败交回。")
 
 
-def mail_prompt(t):
-    """成员的留言箱里没读过的留言，写成开工提示的一段（取走即标已读）；不是成员的任务、没有留言返回空串。"""
+def mail_prompt(t, seen=None):
+    """成员的留言箱里没读过的留言，写成开工提示的一段；不是成员的任务、没有留言返回空串。
+    seen 是个列表：给了就只看不标已读，把编号放进去，由 _run 在这一轮真出了结果以后再标（mail_seen）。
+    不然提示拼好了、模型没起来（沙箱没搭成、进程被杀），留言就丢了（规格 12.10）。不给 seen 就是取走即标已读。"""
     if not t.get("member"): return ""
-    return tk.members.mail_text(tk.members.mail_take(tk._me(), t["member"]))
+    if seen is None: return tk.members.mail_text(tk.members.mail_take(tk._me(), t["member"]))
+    items = tk.members.mail_unread(tk._me(), t["member"])
+    seen.extend(x["n"] for x in items)
+    return tk.members.mail_text(items)
+
+
+def mail_seen(t, seen):
+    """这一轮带过的留言标已读，清空 seen。"""
+    if seen and t.get("member"): tk.members.mail_take(tk._me(), t["member"], only=set(seen))
+    del seen[:]
 
 
 def first_prompt(t, base, forked=False):
@@ -589,7 +600,7 @@ def _run(tid):
         if t.get("cleaned"):   # 工作树和分支已经按 tasks.py cleanup 删了：再起会从旧的起点切分支，丢掉合进去的改动（termvia#55）
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
-        fork = ""
+        fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
         if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里是空范围，只看得到仓库和工作树
             sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps({"read": [], "actions": [], "devices": []}))
             t = tk.update(tid, scope=sp)
@@ -612,11 +623,11 @@ def _run(tid):
             if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
             if early: prompt += "\n\n" + tk.format_inbox(early)
-            if box := tk.mail_prompt(tk.load(tid)): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
+            if box := tk.mail_prompt(tk.load(tid), mail): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
         else:
             items = tk.inbox_take(tid)
             prompt, resume = (tk.format_inbox(items) if items else "[追加指令] 继续，把没做完的做完。"), True
-            if box := tk.mail_prompt(t): prompt += "\n\n" + box
+            if box := tk.mail_prompt(t, mail): prompt += "\n\n" + box
             if t.get("bump") and tk.next_tier(t):   # 验证命令过了、上级看了还是不行：换高一档接手
                 why, fork = t["bump"], ""
                 last = next((e["text"] for e in reversed(tk.events(tid)) if e["kind"] == "done"), "")
@@ -627,11 +638,13 @@ def _run(tid):
             t = tk.load(tid)
             ag = tk.agent_of(t)
             if ag.name == "claude" and tk.quota_paused():
+                tk.mail_seen(t, mail)   # 提示连同留言已经存进 next_prompt，恢复后原样接着，不再从留言箱取
                 tk.quota_park(tid, next_prompt=[prompt, resume, fork]); return
             budget = t.get("budget") or tk.T["budget_default"]
             env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             box = tk.sandbox(t)
             if box is None and ag.boxed:
+                del mail[:]   # 提示换成交接的了，留言没带到：留在留言箱里，下次开工再带
                 prompt, resume = tk.hand_over(tid, f"沙箱没搭成（{tk.box_why(t)}）", "", "", False), False
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{tk.box_why(t)}。按失败交回，不降级成只写在提示里")
@@ -671,7 +684,9 @@ def _run(tid):
                 while time.time() < end and tk.outbox_drain(tid, budget=2): pass
                 why = tk.clone_fetch(tk.load(tid))
                 if why: tk.decide("定时运行的分支没拉回主仓库", task=tid, branch=t["branch"], why=why)
+            if final is not None: tk.mail_seen(t, mail)
             if final is None:
+                del mail[:]   # 这一轮没出结果：留言不算带到，下次开工再带（宁可重复一次，不丢）
                 tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):

@@ -27,9 +27,16 @@ except Exception:
 READS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
 if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）：不进服务的沙箱，读路径按成员的范围核（项目、工作树、获批的路径）
     ti, cwd = data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
-    p = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or cwd))))
+    cand = [str(ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or cwd)]
+    if tool in ("Grep", "Glob"):   # 搜索工具的参数名各家不一样（directory、search_path…）：凡是像路径的值都核，Glob 的模式取通配符之前那一段；Grep 的搜索词不算路径
+        skip = ("pattern", "regex", "query") if tool == "Grep" else ()
+        for k, v in ti.items():
+            if k in skip or not isinstance(v, str): continue
+            v = re.split(r"[*?\[{]", v)[0]
+            if v.startswith(("/", "~")) or ".." in v.split("/"): cand.append(v)
     roots = [os.path.realpath(os.path.expanduser(x)) for x in [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) if x]
-    if not any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots):
+    for p in (os.path.realpath(os.path.join(cwd, os.path.expanduser(c))) for c in cand):
+        if any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots): continue
         block(f"{p} 不在这个成员的读范围里（项目、工作树和主人批过的路径）。要读，让上级用 tasks.py member --do set --read 申请。")
 if tool in ALWAYS or tool.startswith("mcp__") or tool in (sc.get("tools") or []):
     sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦

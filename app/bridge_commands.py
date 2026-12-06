@@ -361,8 +361,9 @@ def service_command(ev):
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return f"/agents 只有{br.OWNER_NAME}能用。"
         if not private: return "请在私聊里发。"
-        if text == "/agents" and ev.get("channel", "feishu") == "feishu" and br.cards_on() and (c := br.agents_view_card()):
-            try: br.card_send(c, chat_id=ev.get("chat_id"))   # 有能更新的：另发一张带“更新”按钮的卡片，文字照回
+        if text == "/agents" and ev.get("channel", "feishu") == "feishu" and br.cards_on():
+            try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响下面的文字
+                if c := br.agents_view_card(): br.card_send(c, chat_id=ev.get("chat_id"))
             except Exception: br.log.exception("agents card not sent")
         return br.agents_command(text, owner)
     if text == "/status" or text.startswith("/status "):

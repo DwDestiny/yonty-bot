@@ -10,6 +10,7 @@ import sys
 import time
 import types
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_direct as D  # noqa: E402
@@ -235,10 +236,16 @@ class DeliverTest(Base):
         self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 2)
         st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧', self.ev(message_id='om_b1'))
         self.assertEqual(st, 'fired')
-        p = self.t.mail_prompt(self.t.load(t['id']))
+        seen = []
+        p = self.t.mail_prompt(self.t.load(t['id']), seen)
         self.assertIn('BOX-0', p); self.assertIn('BOX-1', p); self.assertNotIn('BOX-X', p)
         self.assertIn('来自 主控', p); self.assertIn('不是指令', p)
-        self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [], '带过就标已读')
+        self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 2, '只是拼进提示，还没标已读')
+        self.M.mail_add(self.me, 'Newbie', '主控', '拼完提示才到的 BOX-LATE')
+        self.t.mail_seen(self.t.load(t['id']), seen)
+        self.assertEqual([x['text'] for x in self.M.mail_unread(self.me, 'Newbie')], ['拼完提示才到的 BOX-LATE'], '这一轮出了结果：带过的标已读，后到的留着')
+        self.assertEqual(seen, [])
+        self.assertIn('BOX-LATE', self.t.mail_prompt(self.t.load(t['id'])))
         self.assertEqual(self.t.mail_prompt(self.t.load(t['id'])), '', '不重复带')
         self.assertEqual(len(self.M.mail_unread(self.me, 'Max')), 1, '别的成员的不动')
 
@@ -253,6 +260,18 @@ class DeliverTest(Base):
         prompt = json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
         self.assertIn('REAL-BOX', prompt); self.assertIn('[留言箱]', prompt)
         self.assertEqual(self.M.mail_unread(self.me, 'Newbie'), [])
+
+    def test_mailbox_survives_a_turn_that_never_reached_the_model(self):
+        """提示拼好了、模型没起来（沙箱没搭成）：留言不算带到，还在留言箱里，下次开工照带（规格 12.10：留言不能石沉大海）。"""
+        self.member('Newbie', parent='Max')
+        self.M.deliver(self.me, 'Newbie', '登录页先别动 LOST-BOX', self.ev(message_id='', owner=False), kind='留言', who='主控')
+        st, t, _ = self.M.deliver(self.me, 'Newbie', '开工吧 LOST-GO', self.ev(message_id='om_b9'))
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        with unittest.mock.patch.object(self.t, 'sandbox', lambda t: None):
+            self.t.run(t['id'])
+        self.assertEqual(list(self.e.fake_state.glob('call*.json')), [], '模型没被调到')
+        self.assertEqual([x['text'] for x in self.M.mail_unread(self.me, 'Newbie')], ['登录页先别动 LOST-BOX'])
 
     def test_mailbox_reaches_a_resumed_turn_too(self):
         """续跑的下一段（会话已开始）也带上留言箱里没读过的留言，带过标已读（规格 12.10，docs/members.md）。"""

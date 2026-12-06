@@ -1021,13 +1021,13 @@ def mail_unread(tk, name):
     return [x for x in _mail_load(tk).get(name) or [] if not x.get("read")]
 
 
-def mail_take(tk, name):
-    """取走成员 name 没读过的留言（标已读）。返回条目列表，没有返回空表。"""
+def mail_take(tk, name, only=None):
+    """取走成员 name 没读过的留言（标已读）；only 给了编号就只标这几条。返回条目列表，没有返回空表。"""
     if not mail_unread(tk, name): return []
     with _mail_lock(tk):
         d = _mail_load(tk); box, now, out = d.get(name) or [], time.time(), []
         for x in box:
-            if not x.get("read"): x["read"] = now; out.append(dict(x))
+            if not x.get("read") and (only is None or x["n"] in only): x["read"] = now; out.append(dict(x))
         if out: d[name] = box; _mail_save(tk, d)
     return out
 

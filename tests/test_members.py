@@ -533,6 +533,23 @@ class ScopeGuardTest(Base):
         self.assertEqual(run(str(self.e.work / 'other.md')), 2)
         self.assertEqual(run('../secret/x'), 2)
 
+    def test_enforce_read_covers_search_tools_whatever_the_argument_is_called(self):
+        """别家 Agent 的搜索工具参数名不一样：像路径的值都按读范围核，Glob 的模式也算；Grep 的搜索词以 / 开头不算路径。"""
+        sp = self.e.base / 'scope.json'
+        sp.write_text(json.dumps({'read': [], 'tools': ['Grep', 'Glob'], 'repo': self.repo, 'enforce_read': True}))
+        hook = self.e.inst / 'hooks' / 'scope_guard.py'
+        def run(tool, **ti):
+            return subprocess.run([sys.executable, str(hook)], input=json.dumps({'tool_name': tool, 'tool_input': ti, 'cwd': self.repo}), capture_output=True, text=True,
+                                  env=dict(self.e.clean_env(), FCB_SCOPE=str(sp))).returncode
+        out = str(self.e.work / 'other')
+        self.assertEqual(run('Grep', pattern='/api/v1', directory=self.repo), 0)
+        self.assertEqual(run('Glob', pattern='**/*.py'), 0)
+        self.assertEqual(run('Glob', pattern=self.repo + '/**/*.py'), 0)
+        for bad in (dict(pattern='x', directory=out), dict(pattern='x', search_path='~/.ssh'), dict(pattern='x', path=out), dict(pattern='x', glob='../../*')):
+            with self.subTest(bad): self.assertEqual(run('Grep', **bad), 2)
+        for bad in (dict(pattern=out + '/**/*'), dict(pattern='../**/*.md'), dict(pattern='*', base_dir='/etc')):
+            with self.subTest(bad): self.assertEqual(run('Glob', **bad), 2)
+
 
 if __name__ == '__main__':
     unittest.main()
