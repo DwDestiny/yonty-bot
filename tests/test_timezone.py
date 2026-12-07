@@ -328,5 +328,75 @@ class TimezoneRatchetTest(unittest.TestCase):
             self.assertIn(k, kinds)
         self.assertEqual([], timezone_ratchet_bad())
 
+
+
+class TokyoDisplayMutationTest(unittest.TestCase):
+    def test_display_points_use_instance_timezone_on_utc_host(self):
+        """表驱动：实例配 Asia/Tokyo、机器 TZ=UTC 时，7 个存活变异点都按东京钟点给人看/按天判断。"""
+        old_tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'UTC'
+        if hasattr(time, 'tzset'): time.tzset()
+
+        def restore_tz():
+            if old_tz is None: os.environ.pop('TZ', None)
+            else: os.environ['TZ'] = old_tz
+            if hasattr(time, 'tzset'): time.tzset()
+        self.addCleanup(restore_tz)
+
+        def cfg_patch(cfg):
+            cfg.update(timezone='Asia/Tokyo')
+            cfg['retro'] = {'enabled': True, 'weekday': 5, 'hour': 1, 'days': 7, 'min_tasks': 5}
+        e = Inst(self, cfg_patch=cfg_patch)
+        ts = 1798792800                      # 2027-01-01 08:40 UTC = 2027-01-01 17:40 Asia/Tokyo
+        want, wrong = '01-01 17:40', '01-01 08:40'
+
+        def quota_seed():
+            e.t.quota_note({'status': 'rejected', 'rateLimitType': 'five_hour', 'resetsAt': ts})
+
+        def updates_probe():
+            e.b.updates.put(last=ts, info={'demo': {'current': '1.0.0', 'latest': '1.0.0'}})
+            return e.b.updates.list_text()
+
+        def agents_probe():
+            e.b.agent_updates.save({'agents': {'claude': {'checked': ts, 'installed': '1.0.0', 'latest': '1.0.0'}}, 'history': [], 'last': ts})
+            return e.b.agent_updates.list_text(e.t.T.get('agents'))
+
+        def perm_probe():
+            P = e.t._mod('perms')
+            st, pid = P.ask(e.t._me(), '对外', '测试权限', ['测试一行'], {'type': 'gone', 'ref': 'x'}, subject='主控', can_always=False)
+            self.assertEqual('pending', st)
+            seen = []
+            with mock.patch.object(e.b, 'perm_card_done', lambda x, line: seen.append(line)), mock.patch('time.time', return_value=ts):
+                e.b.perm_decide(pid, 'once')
+            self.assertTrue(seen, 'perm_decide 没把定卡片的时刻交出去')
+            return seen[-1]
+
+        def quota_probe():
+            e.t.fsio.write_json(e.t.PAUSE, {'on': ['five_hour']}, 1)
+            return e.b.quota_text({'until': ts, 'keys': ['five_hour'], 'used': 1, 'out': True}, ts - 100)
+
+        def retro_probe():
+            if os.path.exists(e.t.PAUSE): os.remove(e.t.PAUSE)
+            e.b.retro_tick(now=1798819200)     # 2027-01-01 16:00 UTC；东京已是周六 01:00，UTC 还在周五
+            return str(e.b.load(e.b.RETRO_LAST, {}).get('last'))
+
+        rows = [
+            ('留言箱时间', lambda: e.t.members.mail_text([{'who': '负责人', 'ts': ts, 'text': '看看'}], e.t.CFG), want, wrong),
+            ('抄送账', lambda: (e.t.fsio.write(e.b.CC_FILE, json.dumps({'ts': ts, 'who': '成员甲', 'dir': '回主人', 'text': '账'}, ensure_ascii=False) + '\n'), e.b.cc_text())[1], '17:40', '08:40'),
+            ('额度刷新', lambda: (quota_seed(), e.b.usage_text())[1], want, wrong),
+            ('updates 上次查', updates_probe, want, wrong),
+            ('agents 上次查', agents_probe, want, wrong),
+            ('权限卡片', perm_probe, want, wrong),
+            ('/quota 恢复', lambda: (quota_seed(), quota_probe())[1], want, wrong),
+            ('retro_tick', retro_probe, '2027-01-02', '2027-01-01'),
+        ]
+        self.assertEqual(8, len(rows))
+        for name, probe, good, bad in rows:
+            with self.subTest(point=name):
+                out = probe()
+                self.assertIn(good, out, out)
+                self.assertNotIn(bad, out, out)
+
+
 if __name__ == '__main__':
     unittest.main()
