@@ -78,23 +78,16 @@ META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
 ERRORS, NOTES = [], []   # 必须先改的；只提醒的，最后的“完成”会带上
-TZ_SYSTEM_VERSION = (5, 1, 0)   # “跟系统时区”进 5.1.0：低于它的实例升级时补 Asia/Shanghai，留住原来的北京钟点
-
-def version_tuple(v):
-    """发布版本号换成可比较的三段；认不出按 0 算（老实例宁可补北京时区，不悄悄换钟点）。"""
-    try: parts = [int(x) for x in str(v or "").split(".")[:3]]
-    except (TypeError, ValueError): parts = []
-    return tuple((parts + [0, 0, 0])[:3])
 
 def has_system_timezone(meta):
-    """生成这个实例的版本是不是已经有“跟系统时区”，只按 META.version 判断。"""
-    return version_tuple(meta.get("version")) >= TZ_SYSTEM_VERSION
+    """这个实例是不是“跟系统时区”落地之后生成的：只认生成记录里的明确标记，不按版本号猜。"""
+    return meta.get("timezone_follows_system") is True
 
 TZ_WRITE, TZ_FALLBACK, TZ_SYSTEM, TZ_UPGRADE = "", False, "", False   # 新实例写探测到的系统时区；老实例没写过的补 Asia/Shanghai，升级不把原来的北京钟点改掉
 _tz0 = CFG.get("timezone")
 if _tz0 is None or (isinstance(_tz0, str) and not _tz0.strip()):
     TZ_SYSTEM, TZ_SYSTEM_FALLBACK = tzone.system_source()
-    if INSTALLED and not has_system_timezone(META): TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
+    if INSTALLED and not has_system_timezone(META) and _tz0 is None: TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
     elif not INSTALLED: TZ_WRITE, TZ_FALLBACK = TZ_SYSTEM, TZ_SYSTEM_FALLBACK
     if TZ_WRITE: CFG["timezone"] = TZ_WRITE
 
@@ -620,7 +613,7 @@ if not IS_MAC:
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
 write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": RULES_OVERSIZE, "service": SLUG,
-                                    "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
+                                    "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
 open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:

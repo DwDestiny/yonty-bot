@@ -122,6 +122,8 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read_cfg().get('timezone'), 'Europe/Berlin')
+        meta = json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
+        self.assertIs(meta.get('timezone_follows_system'), True)
         self.assertIn('时区：Europe/Berlin', r.stdout)
         self.assertIn('config.json 的 timezone', r.stdout)
         self.assertIn('重启服务', r.stdout)
@@ -133,20 +135,19 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual(self.read_cfg().get('timezone'), 'Asia/Shanghai')
         self.assertNotIn('时区：Europe/Berlin（按这台机器的系统时区写入）', r.stdout)
 
-    def set_meta_version(self, version):
-        """把生成记录改成某个版本；version=None 表示这条记录没有 version。"""
+    def remove_timezone_marker(self):
+        """把生成记录里的“跟系统时区”标记拿掉：标记落地前生成的实例的样子。"""
         meta_p = self.inst / 'yonty-bot.json'
         meta = json.loads(meta_p.read_text(encoding='utf-8'))
-        if version is None: meta.pop('version', None)
-        else: meta['version'] = version
+        meta.pop('timezone_follows_system', None)
         meta_p.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
 
-    def prepare_old_instance(self, version):
-        """先装出一个实例，再把生成记录改成指定版本、把 timezone 从配置里拿掉：升级前老实例的样子。"""
+    def prepare_old_instance(self):
+        """先装出一个实例，再拿掉生成记录里的时区标记、把 timezone 从配置里拿掉：升级前老实例的样子。"""
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.set_meta_version(version)
+        self.remove_timezone_marker()
         cfg = self.read_cfg(); del cfg['timezone']
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
 
@@ -159,22 +160,23 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertIn('Europe/Berlin', r.stdout)
 
     def test_existing_instance_upgrade_fills_beijing_timezone(self):
-        """低于 5.1.0 的实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
+        """没有“跟系统时区”标记的实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
         self.test_timezone_write_rereads_config_before_patching()
-        self.prepare_old_instance('5.0.3')
+        self.prepare_old_instance()
         self.assert_upgrade_fills_beijing()
 
-    def test_meta_without_version_is_an_old_instance(self):
-        """生成记录没有 version 也按老实例：升级同样补 Asia/Shanghai，不按系统时区写。"""
-        self.prepare_old_instance(None)
+    def test_meta_without_marker_is_an_old_instance_even_at_current_version(self):
+        """生成记录的 version 仍是当前版本、但没有明确标记，也按老实例：同样补 Asia/Shanghai。"""
+        self.prepare_old_instance()
+        meta = json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
+        self.assertEqual(meta.get('version'), (ROOT / 'VERSION').read_text().strip())
         self.assert_upgrade_fills_beijing()
 
     def test_system_timezone_instance_owner_cleared_timezone_is_left_alone(self):
-        """5.1.0 起生成的实例，主人把 timezone 清空跟系统：升级不再补回 Asia/Shanghai。"""
+        """带标记的实例，主人把 timezone 清空跟系统：升级不再补回 Asia/Shanghai。"""
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.set_meta_version('5.1.0')
         cfg = self.read_cfg(); cfg['timezone'] = ''
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         before = (self.inst / 'config.json').read_bytes()
@@ -182,6 +184,35 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.inst / 'config.json').read_bytes(), before)
         self.assertNotIn('补了 Asia/Shanghai', r.stdout)
+
+    def test_system_timezone_instance_owner_removed_timezone_is_left_alone(self):
+        """带标记的实例，主人把 timezone 整项删掉跟系统：升级也不补回 Asia/Shanghai。"""
+        configured(self.inst, timezone='Asia/Shanghai')
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = self.read_cfg(); del cfg['timezone']
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        before = (self.inst / 'config.json').read_bytes()
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.inst / 'config.json').read_bytes(), before)
+        self.assertNotIn('补了 Asia/Shanghai', r.stdout)
+
+    def test_unmarked_owner_cleared_timezone_is_not_changed_during_marker_migration(self):
+        """标记落地前生成的本版实例，主人已经清空 timezone：升级只补标记，不把钟点写回北京。"""
+        configured(self.inst, timezone='Asia/Shanghai')
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.remove_timezone_marker()
+        cfg = self.read_cfg(); cfg['timezone'] = ''
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        before = (self.inst / 'config.json').read_bytes()
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.inst / 'config.json').read_bytes(), before)
+        self.assertNotIn('补了 Asia/Shanghai', r.stdout)
+        meta = json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
+        self.assertIs(meta.get('timezone_follows_system'), True)
 
     def test_timezone_write_rereads_config_before_patching(self):
         """升级写 timezone 前必须重读 config.json；删掉重读后，主人刚写入的合法 timezone 会被补写盖掉。"""
