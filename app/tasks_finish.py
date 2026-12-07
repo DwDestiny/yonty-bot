@@ -4,7 +4,7 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import hashlib, json, os, re, shlex, shutil, subprocess, sys, time
+import hashlib, json, os, re, shlex, subprocess, sys, time
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
@@ -114,7 +114,7 @@ def SECRET(s): return gate.SECRET_RE.sub(r"\1***", s)
 def watch_turn(tid, p, st, limit, over):
     """别的智能体一轮超过 max_min：先叫上级，按处置重跑（沿交接链换人）、按失败收、继续等；没人管到兜底时间才换人。"""
     due, asked, level = time.time() + limit, 0, 0
-    hard_after = gate.HARD_MIN * 60 if shutil.which("claude") else min(gate.HARD_MIN * 60, max(10.0, limit * 2))   # 装了 Claude 保持原升降级；没装时兜底随单轮时限收缩，让交接链能真正接上
+    hard_after = gate.HARD_MIN * 60 if agents._exe("claude") else min(gate.HARD_MIN * 60, max(10.0, limit * 2))   # 装了 Claude 保持原升降级；没装时兜底随单轮时限收缩，让交接链能真正接上
     try:
         while not over.wait(5):
             c = tk.take_ctl(tid) if level else None

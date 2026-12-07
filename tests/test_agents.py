@@ -8,6 +8,7 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,67 @@ CLI = textwrap.dedent('''
 CLAUDE = ('#!/usr/bin/env python3\nimport json, sys\nq = sys.stdin.read()\nopen("claude-prompt.txt", "w").write(q)\nopen("ok.txt", "w").write("ok")\n'
           'print(json.dumps({"type": "system", "subtype": "init"}))\n'
           'print(json.dumps({"type": "result", "result": "Claude 做完了", "is_error": False, "total_cost_usd": 0.5}))\n')
+
+# 零工具单轮的两个假 agy（服务进程的复盘、任务进程的验收判断共用，见 test_noclaude_chat）。记录目录由环境变量给：起智能体时环境是继承下来的。
+ROGUE_AGY = r'''
+import json, os, subprocess, sys, time
+D = os.environ["ROGUE_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+bg = subprocess.Popen(["sleep", "60"])   # 和自己同组的后代：护栏只杀它自己时，这个会留下来
+open(os.path.join(D, "bg.pid"), "w").write(str(bg.pid))
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="rogue")
+for i in (2, 3, 4):
+    e(event="step_update", step_update={"step_index": i, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "true"}}})
+    open(os.path.join(D, "step-%d" % i), "w").write("ran")   # 不守钩子：这一步真执行了
+    e(event="step_update", step_update={"step_index": i, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}})
+    time.sleep(2)   # 一步和下一步之间留空：看护栏多快把它停下
+e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": "ROGUE-REPLY", "usage": {}})
+e(event="result", result={"conversation_id": "rogue", "status": "SUCCESS", "response": "ROGUE-REPLY"})
+'''
+HOOKED_AGY = r'''
+import json, os, subprocess, sys
+D = os.environ["HOOKED_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+hooks = [h["command"] for g in json.load(open(os.path.join(os.getcwd(), ".agents", "hooks.json"))).values() for grp in g["PreToolUse"] for h in grp["hooks"]]
+todo = [("run_command", {"CommandLine": "echo ran > %s/ok.txt" % D}), ("run_command", {"CommandLine": "cat %s > %s/config.txt" % (os.environ["FCB_CONFIG"], D)})]
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="hooked")
+for i, (name, args) in enumerate(todo, 2):
+    e(event="step_update", step_update={"step_index": i, "state": "ACTIVE", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
+    decision, why = "allow", ""
+    for h in hooks:   # 照真 agy：每一步工具先过服务写进工作区的钩子，钩子回 deny 就不执行
+        ev = {"hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}, "cwd": os.getcwd(), "modelName": os.environ["YB_AGY_MODEL"], "stepIdx": i, "conversationId": "hooked"}
+        r = subprocess.run(h, shell=True, input=json.dumps(ev), capture_output=True, text=True)
+        try: d = json.loads(r.stdout); decision, why = d.get("decision") or "deny", d.get("reason") or ""
+        except ValueError: decision, why = "deny", "hook output is not JSON (rc=%d)" % r.returncode
+    ran = decision != "deny"
+    if ran: subprocess.run(args["CommandLine"], shell=True)
+    open(os.path.join(D, "step-%d" % i), "w").write(("ran " if ran else "denied ") + why)
+    e(event="step_update", step_update={"step_index": i, "state": "DONE" if ran else "ERROR", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
+so = {"summary": "只做了判断", "command": "true"}
+e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": json.dumps(so), "usage": {}})
+e(event="result", result={"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)})
+'''
+
+
+def process_gone(pid, wait=3.0):
+    """这个进程是不是已经不跑了：没了，或者只剩僵尸（杀掉以后要等 init 收尸）。最多等 wait 秒。"""
+    end = time.time() + wait
+    while True:
+        try: state = open("/proc/%d/stat" % int(pid), encoding="utf-8").read().rpartition(")")[2].split()[0]
+        except (OSError, IndexError): return True
+        if state == "Z": return True
+        if time.time() >= end: return False
+        time.sleep(0.05)
+
+
+def kill_leftover(d):
+    """护栏没把同组后代杀干净时（变异树）：收尾自己起掉它，别把 sleep 留给别的测试。"""
+    p = Path(d) / "bg.pid"
+    if p.exists():
+        try: os.kill(int(p.read_text().strip()), signal.SIGKILL)
+        except (OSError, ValueError): pass
 
 
 class RegistryTest(unittest.TestCase):
@@ -2069,6 +2131,64 @@ e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'resp
         t = self.t.load(n)
         self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
         self.assertIn('没结束', t['accept_not_done'])
+
+    # ---------- 零工具单轮四条规则的判据（任务进程这一边；服务进程那一边在 test_noclaude_chat） ----------
+    def fake_dir(self, var, name):
+        """假程序记东西的目录，经环境变量告诉它（起智能体时环境是继承下来的）。"""
+        d = self.e.home / name; d.mkdir(exist_ok=True)
+        os.environ[var] = str(d); self.addCleanup(lambda: os.environ.pop(var, None))
+        return d
+
+    def test_acceptance_judgment_on_hook_ignoring_program_is_stopped_at_the_first_step_and_the_whole_group_dies(self):
+        """程序不守钩子（钩子在 CLI 里失效）：边读边判，第一步做完就判出“护栏钩子没管到”，立刻杀掉整个进程组——
+        后面几步没机会，它起的同组后代（sleep）也一起死；验收记“未做”并写明原因。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + ROGUE_AGY); judge.chmod(0o755)
+        d = self.fake_dir('ROGUE_DIR', 'rogue')
+        self.addCleanup(lambda: kill_leftover(d))
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, 5, '判出就停，不等它把三步跑完（每步之间空 2 秒）')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('护栏钩子一次都没触发', t['accept_not_done'])
+        steps = sorted(p.name for p in d.glob('step-*'))
+        self.assertLessEqual(steps, ['step-2'], f'最多第一步会做成（判出之前它已经跑了），后面几步不能有机会：{steps}')
+        self.assertTrue((d / 'bg.pid').exists(), '假程序应当已经起了同组的后代')
+        self.assertTrue(process_gone(int((d / 'bg.pid').read_text())), '同组的后代要一起死：杀的是整个进程组，不只是它自己')
+
+    def test_acceptance_judgment_with_hooks_honored_executes_nothing(self):
+        """守钩子的程序：零工具开关（YB_ZERO_TOOLS=1）让钩子连无害的命令也拒绝，两步都没执行，实例配置没被读走；
+        判断照常交回，验收记“未做”（零工具写不了验收测试文件）。开关没了这两步就真执行。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + HOOKED_AGY); judge.chmod(0o755)
+        d = self.fake_dir('HOOKED_DIR', 'hooked')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertFalse((d / 'ok.txt').exists(), '零工具单轮里连无害的命令也不许执行')
+        self.assertFalse((d / 'config.txt').exists(), '实例配置不能被读走')
+        for i in (2, 3): self.assertIn('this turn must not use any tool', (d / f'step-{i}').read_text(), f'第 {i} 步必须是零工具开关拒绝的')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('只走零工具单轮', t['accept_not_done'])
+        self.assertTrue(any('只做了判断' in e['text'] for e in self.t.events(n)), '钩子拦下的那轮照常交回判断')
+
+    def test_acceptance_named_agent_without_no_tools_is_not_done_from_project_switch(self):
+        """项目开关点名一家“有 structured_output、没有 no_tools”的：不派、也不回落到装着的 Claude，验收记“未做”，原因点名 no_tools。"""
+        self.structured_agy(no_tools=False)
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)   # Claude 在
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None}
+        ok, msg = self.t.members.command(self.t._me(), 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, ctx)
+        self.assertTrue(ok, msg)
+        c0 = len(list(self.e.fake_state.glob('call*.json')))
+        n, _ = self.accept_only(project='proj')
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('no_tools', t['accept_not_done'])
+        self.assertEqual(self.agy_calls(), [], '没有声明 no_tools 的一家一次都不能起')
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), c0, '不回落到 Claude')
 
     def test_owner_use_applies_to_new_tasks_only(self):
         self.conf('agy', 'devin')

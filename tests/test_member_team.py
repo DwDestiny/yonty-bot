@@ -478,6 +478,20 @@ class Switches(Base):
         self.assertFalse(t.get('accept_failed'), '点名不可用是“未做”，不是验收会话失败')
         self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), n0, '没另起一家做验收')
 
+    def test_accept_agent_help_says_what_actually_happens_in_both_languages(self):
+        """project --accept-agent 的帮助（智能体和 tasks.py --help 看的就是它）要和现在的行为对得上，中英都写：
+        没有 no_tools 的不派、不回落，记“未做”；不再说“非 Claude 的验收入口还没适配，会回退 Claude”。"""
+        arg_line = lambda text: [l.strip() for l in text.splitlines() if l.strip().startswith('--accept-agent')]   # 用法行里也有这个参数名，只看解释它的那一行
+        zh = arg_line(self.t.ops.help_text('project'))
+        old = self.t.LANG; self.t.LANG = 'en'; self.addCleanup(lambda: setattr(self.t, 'LANG', old))
+        en = arg_line(self.t.ops.help_text('project'))
+        self.assertEqual((len(zh), len(en)), (1, 1))
+        for word in ('没有 no_tools', '不派、也不换成别家', '验收记“未做”'): self.assertIn(word, zh[0])
+        for word in ('without no_tools', 'never dispatched and nothing is substituted', 'recorded as not done'): self.assertIn(word, en[0])
+        for line in zh + en:
+            self.assertNotIn('还没适配', line); self.assertNotIn('not adapted', line)   # 旧说法：非 Claude 的验收入口还没适配，会回退 Claude
+        self.assertFalse(any('\u4e00' <= c <= '\u9fff' for c in en[0]), f'英文实例的帮助不夹中文：{en[0]}')
+
 
 class TaskCtl(Base):
     """上级成员处置下级的任务（规格 12.6）：task --do 取消任务|挂起|恢复，只对自己子树里成员的任务。"""

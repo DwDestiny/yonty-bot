@@ -661,13 +661,10 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
 
 def zero_agent_turn(choice, prompt, schema=None):
     """别家智能体的零工具单轮：复盘、旁听这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的 run_agent_once。
-    开工前的核对、工作区、命令和环境都在 agents.zero_turn（零工具单轮只有那一份，任务进程里的验收判断也用它）；
-    这里只给出服务进程的读流：进程登记、发命令、收件格、超时、撤回都走 stream_claude。
+    零工具单轮只有 agents.zero_turn 一份（开工核对、工作区、命令、环境、起进程和边读边判都在那里，任务进程的验收判断也用它）：
+    判出调工具就杀掉整个进程组，所以这里不经 stream_claude（它只杀进程本身，也不在判出的那一刻杀）。
     内置适配器不经这里：它的复盘是 retro_ask 里原来的零工具调用。返回 (最后一个结果, 文本)。"""
-    def launch(cmd, stdin, env, feed, cwd):
-        try: return br.stream_claude(cmd, stdin, env, feed=feed, cwd=cwd)
-        except br.AgentTrouble as e: raise RuntimeError(str(e) or type(e).__name__)
-    return tasks.agents.zero_turn(tasks, choice, prompt, schema, launch)
+    return tasks.agents.zero_turn(tasks, choice, prompt, schema)
 
 
 def new_session_hint(name):

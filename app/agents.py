@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, math, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
+import json, math, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -146,6 +146,12 @@ def _which_secure(prog):
 CLI_CAP = 4 * 1024 * 1024   # 模型清单的读取上限：真 devin 八百多行会超过 200KB
 
 
+def _spawn_group(argv, **kw):
+    """在自成进程组的新会话里起一个子进程，只读清单（_cli_meta）和零工具单轮（zero_launch）共用这一个入口：超时或判出不对时 os.killpg 整组杀掉，
+    它起的子进程、孙进程都不能留下。程序由调用方给：只读清单是 self.bin() 的真实路径，零工具单轮是适配器 zero_chat() 拼的命令（别家是 bin() 的真实路径）。"""
+    return subprocess.Popen(argv, start_new_session=True, **kw)
+
+
 def _cli_meta(argv, timeout=None, cap=None):
     """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断)。
     输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
@@ -155,7 +161,7 @@ def _cli_meta(argv, timeout=None, cap=None):
     try:
         with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
             try:
-                p = subprocess.Popen(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL, start_new_session=True)
+                p = _spawn_group(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL)
                 try:
                     rc = p.wait(timeout)
                 except subprocess.TimeoutExpired:
@@ -492,12 +498,57 @@ def foreign_above(ws):
         d = up
 
 
-def zero_turn(tk, choice, prompt, schema=None, launch=None):
+def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
+    """零工具单轮的起进程和读流，服务进程（复盘、旁听）和任务进程（验收判断）共用这一份：边读边判，适配器一判出不对（模型不对、
+    有一步工具没经过护栏、请求超限）就在读到那一行的地方杀掉整个进程组，不等它跑完；超过 limit 秒也一样。
+    进程经 _spawn_group 起、自成进程组，它执行到一半的工具命令、钩子子进程一起死。输出只在内存里留最后几行。
+    返回 (最后一个结果, 文本, 退出码, 输出尾巴)；起不来抛 OSError，判出不对、超时抛 RuntimeError。"""
+    p = _spawn_group(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    tail, err, last, why = [], [], [], []
+    def kill():
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError): pass
+    def feed_in():
+        try: p.stdin.write(stdin); p.stdin.close()
+        except (OSError, ValueError): pass   # 对面不读就关了管道：提示送不到也不卡住这边
+    def judge():
+        """读线程：每读一行马上判。判出不对就在这里杀，不交回调用线程：多一次线程交接，就多一步工具可能跑成。"""
+        try:
+            for line in p.stdout:
+                tail[:] = (tail + [line])[-20:]
+                try: o = json.loads(line)
+                except ValueError: continue
+                for x in feed.feed(o):
+                    if x.get("type") == "result": last[:] = [x]
+                if feed.trouble: why.append(feed.trouble); kill(); return
+        except (OSError, ValueError): pass
+    def drain():
+        try:
+            for line in p.stderr: err[:] = (err + [line])[-20:]
+        except (OSError, ValueError): pass
+    judge_th = threading.Thread(target=judge, daemon=True)
+    others = [threading.Thread(target=feed_in, daemon=True), threading.Thread(target=drain, daemon=True)]
+    for t in [judge_th] + others: t.start()
+    try:
+        judge_th.join(limit)
+        if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60))); kill()
+    finally:
+        kill()   # 读完了也清一遍整组：钩子、工具起的子进程不能留下来接着用马上要删的工作区
+        for t in [judge_th] + others: t.join(10)
+        p.wait()
+        for f in (p.stdin, p.stdout, p.stderr):
+            try: f.close()
+            except (OSError, ValueError): pass
+    if why: raise RuntimeError(why[0])
+    return (last[0] if last else None), "", p.returncode, "".join(tail) + "".join(err)[-300:]
+
+
+def zero_turn(tk, choice, prompt, schema=None):
     """别家智能体的零工具单轮：复盘、旁听、验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的对话轮或任务轮。
-    服务进程（bridge_turns.zero_agent_turn：复盘、旁听）和任务进程（tasks_run.zero_agent_turn：验收判断）共用这一份，各给一个 launch 起进程、读输出；
-    内置适配器不经这里（它用自己的官方零工具参数）。不续会话；工作目录是实例目录外新建的空目录（用完就删），上级不一定属于主人，
-    有别人的智能体配置就不起它；适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用；环境不带主人身份。
-    launch(cmd, stdin, env, feed, cwd) 返回 (最后一个结果, 文本, 退出码, 输出尾巴)，起不来、读流出错抛 RuntimeError。
+    服务进程（bridge_turns.zero_agent_turn：复盘、旁听）和任务进程（tasks_run.zero_agent_turn：验收判断）共用这一份：开工前的核对、工作区、
+    命令、环境、起进程和边读边判（zero_launch）都在这里；内置适配器不经这里（它用自己的官方零工具参数）。
+    不续会话；工作目录是实例目录外新建的空目录（用完就删），上级不一定属于主人，有别人的智能体配置就不起它；
+    适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用；环境不带主人身份。
     返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
     name = choice["agent"]
     cls = AGENTS.get(name)
@@ -507,6 +558,7 @@ def zero_turn(tk, choice, prompt, schema=None, launch=None):
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
+    limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
     with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
         up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
         if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
@@ -514,8 +566,8 @@ def zero_turn(tk, choice, prompt, schema=None, launch=None):
         cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
         if why: raise RuntimeError(why)
         env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))
-        try: out, text, rc, tail = launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws)
-        except (OSError, RuntimeError) as e: raise RuntimeError(str(e) or type(e).__name__)
+        try: out, text, rc, tail = zero_launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws, limit, name)
+        except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
     if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
     return out, (text or out.get("result") or "").strip()
 

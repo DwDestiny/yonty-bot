@@ -476,7 +476,7 @@ LEGACY = {
     ('app/agent_updates.py', 'run_group', 'spawn', 'argv'): (1, WRAP + '；探针程序的 argv 由调用方给，头是 argv0() 解析出的程序'),
     ('app/agent_updates.py', 'acp_probe', 'spawn', 'argv'): (1, WRAP + '；同 run_group，头是 argv0() 解析出的程序'),
     ('app/agents.py', '_which_secure', 'path', 'os.environ.get("PATH", "")'): (1, '入口自己：PATH 只认绝对项，返回真实路径'),
-    ('app/agents.py', '_cli_meta', 'spawn', 'argv'): (1, WRAP + '；三处调用都拿 self.bin() 当程序'),
+    ('app/agents.py', '_spawn_group', 'spawn', 'argv'): (1, WRAP + '；同一个入口两种调用：只读清单（_cli_meta）三处都拿 self.bin() 当程序，零工具单轮（zero_launch）的命令由适配器的 zero_chat() 拼、别家是 bin() 的真实路径'),
     ('app/agents.py', 'ZCode.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'Agy.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'Agy._foreign', 'spawn', 'git'): (1, BY_NAME),

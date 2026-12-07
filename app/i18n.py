@@ -112,6 +112,7 @@ TEXT = {
     "key.bad": {"zh": "稳定键不合规：1–64 位，只用字母、数字和 . _ - :（例 pack.v1_daily:am）", "en": "invalid stable key: use 1-64 characters from letters, digits and . _ - : (example pack.v1_daily:am)"},
     "key.help": {"zh": "稳定键：1–64 位，字母数字和 . _ - :；模板包重复提交同一个键时不建第二份，内容变了按键更新", "en": "stable key: 1-64 characters from letters, digits and . _ - :; resubmitting the same key does not create a duplicate, and changed content updates by key"},
     "ops.out.ref.trigger": {"zh": "触发器编号", "en": "trigger ref"},
+    "ops.project.accept_agent": {"zh": "set：独立验收用哪个 Agent，不写是 claude。写验收测试文件的只有 Claude：点名的那家没有 no_tools（没有零工具办法）时不派、也不换成别家，验收记“未做”；有 no_tools 但还没有结构化输出入口的，回退 Claude 并在任务事件里写明", "en": "set: which agent does independent acceptance; default claude. Only Claude writes acceptance test files: a named agent without no_tools (no zero-tool turn) is never dispatched and nothing is substituted, and acceptance is recorded as not done; one that has no_tools but no structured output yet falls back to Claude, with a task event saying so"},
     "ops.out.changed.trigger": {"zh": "created 新建；none 内容没变；updated 按键更新", "en": "created: newly created; none: unchanged; updated: updated by key"},
     "ops.out.status.trigger": {"zh": "当前启停状态：active 在跑、paused 暂停、stopped 停了、proposed 等批准；同键提交不改变它", "en": "current run state: active, paused, stopped, or proposed; resubmitting the same key never changes it"},
     "ops.receipt_fields": {"zh": "  回执字段：", "en": "  receipt fields: "},

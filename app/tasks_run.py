@@ -4,7 +4,7 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, platform, re, shutil, subprocess, sys, tempfile, threading, time, uuid
+import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
@@ -350,28 +350,9 @@ def accept_tampered(t):
 
 def zero_agent_turn(choice, prompt, schema=None):
     """别家智能体的零工具单轮（任务进程里的那一份）：验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的任务轮。
-    开工前的核对、工作区、命令和环境都在 agents.zero_turn，和服务进程的复盘、旁听（bridge_turns.zero_agent_turn）共用那一份；
-    这里只给出任务进程的读流（下面的 zero_launch）。返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
-    name = choice["agent"]
-    def zero_launch(cmd, stdin, env, feed, cwd):
-        """一次性调用：进程跑完才看结果，和 agents.summary 同一个写法，不另起 Popen。输出写临时文件，内存里只留最后几行；
-        超过 claude_timeout_min 就停；适配器读流判出不对（模型不对、请求超限）也按没跑成交回。"""
-        limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as out, tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            try: r = subprocess.run(cmd, cwd=cwd, env=env, input=stdin, stdout=out, stderr=err, text=True, timeout=limit)
-            except subprocess.TimeoutExpired: raise RuntimeError(tk.tr("tasks.zero_timeout", agent=name, minutes=int(limit // 60)))
-            except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
-            out.seek(0); err.seek(0)
-            last, tail = None, []
-            for line in out:
-                try: obj = json.loads(line)
-                except ValueError: continue
-                for o in feed.feed(obj):
-                    if o.get("type") == "result": last = o
-                tail = (tail + [line])[-20:]
-            if feed.trouble: raise RuntimeError(feed.trouble)
-            return last, "", r.returncode, "".join(tail) + err.read()[-300:]
-    return agents.zero_turn(tk._me(), choice, prompt, schema, zero_launch)
+    和服务进程的复盘、旁听（bridge_turns.zero_agent_turn）走同一份 agents.zero_turn：开工核对、工作区、命令、环境、起进程和边读边判都在那里，
+    判出调工具就杀掉整个进程组。返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    return agents.zero_turn(tk._me(), choice, prompt, schema)
 
 
 def run_accept(tid):

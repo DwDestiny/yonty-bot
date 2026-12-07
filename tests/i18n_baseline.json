@@ -32,7 +32,7 @@
   "app/hooks/wecom_guard.py": 8,
   "app/hooks/wire_check.py": 4,
   "app/members.py": 612,
-  "app/ops.py": 241,
+  "app/ops.py": 240,
   "app/outbox.py": 8,
   "app/perms.py": 67,
   "app/resources.py": 37,

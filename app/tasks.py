@@ -458,8 +458,10 @@ def handover_choice(t):
 
 def member_perm_scope(t):
     """这个任务的 scope 是不是成员那一份（权限是按成员的 Agent 批的，不能跨 Agent 交接）。
-    别家智能体开工时服务会在任务目录写一份空 scope 用来搭沙箱；那份只是运行容器，不是成员获批的权限。"""
+    别家智能体开工时服务会写一份只为搭沙箱的空范围，那份只是运行容器，不是成员获批的权限：开工时任务记录上记着 box_scope；
+    升级前建的任务没有这个标记，等 freeze_legacy_scope 冻结时才补上，在那之前只能按路径认（任务目录里那份 scope.json）。"""
     if not (t.get("member") and t.get("scope")): return False
+    if t.get("box_scope"): return False
     try:
         auto = os.path.realpath(os.path.join(tdir(t["id"]), "scope.json"))
         return os.path.realpath(t["scope"]) != auto
