@@ -675,6 +675,28 @@ class SetupWizardTest(unittest.TestCase):
         cat = json.loads((self.inst / "state" / "agents-models.json").read_text(encoding="utf-8"))
         self.assertEqual((rt["ctrl"].get("model"), cat["defaults"]["agy"]["model"]), ("gemini-b", "gemini-b"), "省略模型时该保持实例现值")
 
+    def test_interactive_typed_controller_wins_even_when_it_is_the_listed_default(self):
+        """已有实例的主控是 agy，交互式重跑时明确输入 claude（它也是清单缺省）：按明说的算，写成 claude；
+        只有回车才算“用缺省”，才沿用实例现值 agy。"""
+        exe(self.bin / "agy", AGY_TWO_MODELS % sys.executable)
+        self.assertTrue(self.run_wizard(self.answers(agent="agy", model="gemini-b"))["ok"], self.err.getvalue())
+
+        def controller_after(answer):
+            def typed(prompt):
+                if "选主控智能体" in prompt: return answer
+                if "实例目录" in prompt: return str(self.inst)
+                return ""
+            wiz = S.Wizard(answers={}, interactive=True, input_func=typed, secret_func=typed, out=self.out, err=self.err,
+                           env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+            got = wiz.run()
+            self.assertTrue(got["ok"], self.err.getvalue())
+            rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
+            cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+            return rt["ctrl"], cfg["tasks"]["default_agent"]
+
+        self.assertEqual(controller_after(""), ({"agent": "agy", "model": "gemini-b"}, "agy"), "回车才是用缺省：该沿用实例现值")
+        self.assertEqual(controller_after("claude"), ({"agent": "claude"}, "claude"), "明确输入的 claude 被实例现值盖掉了")
+
     def test_interactive_rerun_on_custom_wecom_instance_keeps_the_channel(self):
         """企微实例放在自定义目录，交互式重跑一路回车：问完实例目录后接上现值渠道去问 Bot ID，不掉进飞书 App ID。"""
         first = self.answers(im="wecom", app_id="", app_secret="", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")

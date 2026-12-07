@@ -610,9 +610,12 @@ class Wizard:
             if raw.isdigit() and 1 <= int(raw) <= len(rows): raw = rows[int(raw) - 1]["name"]
             return {"claude code": "claude", "antigravity": "agy"}.get(raw, raw)
 
+        typed = ""
         if self.interactive:
             while True:
-                raw = norm(self.input(prompt + " ") or default)
+                # 回车才是“用缺省”；明确输入的名字恰好等于清单缺省（比如 claude）也算明说，后面不被实例现值盖掉。
+                typed = str(self.input(prompt + " ") or "").strip()
+                raw = norm(typed or default)
                 if raw in choices: break
                 self.say(self.T("setup.agent_cannot_use", agent=raw), error=True)
                 self.say(self.T("setup.agent_cannot_use_how", choices=", ".join(choices)), error=True)
@@ -635,7 +638,8 @@ class Wizard:
             if model not in {m.get("id") for m in models}:
                 raise StepFailure(self.T("setup.model_not_in_list", model=model), self.T("setup.model_not_in_list_how", agent=row["label"]))
             self.say(self.T("setup.agent_model_chosen", agent=row["label"], model=model))
-        agent_explicit = bool(self.answers.peek("agent", "controller")) if not self.interactive else bool(raw != default)
+        agent_explicit = bool(typed) if self.interactive else bool(self.answers.peek("agent", "controller"))
+        self.answer_explicit[("controller", "agent")] = agent_explicit
         self.data["controller"] = {"agent": raw, "model": model, "agent_explicit": agent_explicit, "model_explicit": model_explicit}
         self.data["steps"]["controller"] = "done"
 
