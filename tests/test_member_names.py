@@ -26,6 +26,8 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
 口径（主幕僚认可）：写盘前核对只拦这次新写进去的值，盘上同一个位置原来就有的不重新判；谁的名字都不是的悬空写法放过，读的时候按找不到处理。
 核对接在 fsio 的写入口上（write、append、create，和 wfpath.write_atomic），按“文件 → 成员引用字段表”查、容器里面递归；
 结构测试 StateWriteRatchet 管着 app/ 里自己开写句柄的写法：每一处都要登记，state/ 下的文件只能经 fsio 落盘。
+它看不见的写法（别名、os.write、子进程写、转一手的句柄）写在下面那一段的开头，不追；经 fsio 写进去的内容由落盘口的运行时核对兜底，
+真正绕开 fsio 的直写两边都看不见，靠另一套棘轮和人读登记理由。
 
 结构测试（下面“结构测试”一段）查写进存储的成员引用字段里存的是不是键：字段表 REF_FIELDS（to、dest、recipient、subject、member、parent、
 scope_member、to_member，新加的成员引用字段登记进去）；表外的字段写了名字也红，给人看的字段登记在 DISPLAY_KEYS。看不见的：经函数参数
@@ -496,8 +498,15 @@ def ref_scan(root):
 # state/ 下的 json、jsonl 绕开它写，核对就看不见。
 # 查什么：app/ 里自己开写句柄的写法——open(..., "w"/"a"/"x")、Path.open("w")、json.dump(…, open(...))、write_text、write_bytes。
 # 每一处都要登记在 DIRECT_WRITES 里（文件、那一行、为什么不走 fsio），登记只许减；新写一处不登记就红。
-# 看不见的：静态上看不出一处 open 写的是不是 state/ 下的文件，所以一律登记、理由靠人读；os.open、os.write、os.replace 这些另一套棘轮
-# （tests/test_state_atomic_ratchet.py）管；经变量转一手的文件对象（f = 取个句柄； f.write(…)）看不见。
+# 看不见的（第七轮复审列过，知道，不追写法）：
+#   - 起别名：w = open 以后 w(…, "w")；write_text 换个名字再调
+#   - 绕开 open：os.open(…, O_WRONLY | O_APPEND) 配 os.write；子进程里写（sh -c "echo … > 文件"、tee）
+#   - 经变量转一手的文件对象（f = 取个句柄； f.write(…)）
+#   静态上也看不出一处 open 写的是不是 state/ 下的文件，所以一律登记、理由靠人读。
+# 这些由落盘口的运行时核对兜底：只要内容是经 fsio（或 wfpath.write_atomic）写进 state/ 的，members.check_state 就在写之前按字段表查，
+# 和写法无关——复审第七轮实测，上一轮漏的四处（watches.json、留言箱的键、actions_log.jsonl 追加、投递目标里面）都在运行时被拒。
+# 边界要说清：真正绕开 fsio 的直写（上面这些写法真用到了 state/ 下），运行时核对同样看不见，只剩另一套棘轮
+# （tests/test_state_atomic_ratchet.py，管 os.open、os.replace 这些）和登记表里人读的理由；所以登记表里不许出现“写 state/ 下文件”的理由。
 DIRECT_WRITES = (
     ("app/agent_updates.py", 'with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:', "写的是智能体工作目录里的钩子配置，不是实例状态"),
     ("app/agents.py", 'errf, err0 = (open(o.stderr, "a")', "Devin 的日志（stderr 文件），不是实例状态"),
