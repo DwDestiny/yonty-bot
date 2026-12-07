@@ -5,9 +5,20 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约定写、不许改；这里是实现这一侧补的：
         名字入口自己的规矩（键不变、新名字的规则和唯一、默认名字、占位名、找不到时不猜）、改掉的名字在每一个入口都不认、
         新来的成员用了退场成员的名字（写的名字归在岗的那个，存下来的引用还认原来的键）、重名不卡死（退回以后旧版建了同名的成员）、
-        改名以后任务书和范围文件里写当前名字、静态棘轮（app/ 里按名字下标成员表、读名字字段、拿名字去比，只许在名字入口那一段里）、
+        改名以后任务书和范围文件里写当前名字、静态棘轮（app/ 里摸成员表、读名字字段、拿名字或键去比、把键拼进字符串，只许在名字入口那一段里）、
         退回上一个版本读得懂这个版本写出的状态。
+
+静态棘轮看得见什么写在下面“静态棘轮”一段的开头。看不见的（知道，不要求堵；审查的时候靠人）：
+  - 变量不叫约定俗成的名字、也不是直接从 members 取出来的成员记录：x = fetch(); f"{x['name']}"。
+    “拿键去比”不管记录的来历（任何 ["name"]、["member"] 都算），“把键拼进字符串”只认得出来历明确的成员记录
+  - 跨行拆开的字面量；用 %、.format、"".join、变量拼出来的 "members"、"display"；转成 bytes、反转、编码以后再当键
+  - 把成员表转存到别的文件再读，或经 JSON 来回一趟；exec、importlib 动态取模块；函数指针中转（g = M.get; g(tk, x)）
+  - 语法树只看同一个函数里和它外层的直接赋值：a = b = …、三元、在容器里转一手、当参数传进另一个函数再回来，都不追
+  - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务、模式包），
+    所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
+  - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
 """
+import ast
 import importlib.util
 import io
 import json
@@ -19,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import unittest
 import uuid
 
@@ -30,10 +42,88 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 BEGIN, END = "# <名字入口>", "# </名字入口>"
 
 
-# ---------- 静态棘轮：扫 app/ 里“按名字下标成员表、读名字字段、拿名字去比”的写法 ----------
+# ---------- 静态棘轮：扫 app/ 里“摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串”的写法 ----------
+# 每个文件查两遍：按行跑正则（RULES 里带正则的条目），再按语法树看一层变量的来历（RULES 里 scope 是 ast 的条目，实现在 _ast_hits）。
+# 看得见的（看不见的写在文件头）：
+#   - 摸成员表：["members"]；连着调用写的 .get("members")（load(tk).get("members")）；json.load、load 的结果存进变量再 .get("members")。
+#     members.py 之外的任何一处；members.py 里入口段之外对条目的 [k]、.get、.pop、.setdefault
+#   - members.py 之外的字面量 members.json（不经过入口直读、直写；members.py 自己写这个文件名不算，它就是管这个文件的）
+#   - 字面量 "display"（名字字段）。同一行里拆开写的字面量（["mem" "bers"]、m.get("disp" "lay")）先拼回来再查
+#   - display(...) 的结果拿去 ==、!=、in，或拿去 startswith、match 这些
+#   - 成员的键（["name"]、.get("name")、["member"]、dict.get(x, "name")、itemgetter("name")）拿去和请求、消息里截出来的文字、字面量比：
+#     直接比算，隔一个变量也算（k = req.get("member") … m["name"] == k；who = mh.group(1) … r["from"].get("member") == who；
+#     NAME = operator.itemgetter("name") … NAME(m) == req.get("member")），看的是同一个函数里和它外层的直接赋值；in [请求里的名字] 也算
+#   - getattr 读 name、member、display；对象是成员记录、成员模块而字段名不是字面量（for n in 模块.__all__ 绑回名字的循环不算）；
+#     成员记录 .get(键是个变量)；直接 import 成员模块；用常量（值是 name、member、display）当键
+#   - 把成员的键拼进字符串：f-string、+ 拼接、%、.format、.join。成员记录认两种来历：约定俗成的变量名（m、cm、pm、lm、wm、mm、mem、member；
+#     同一个函数里明写着它是从别处循环出来、赋值来的，就不算），或者从 members 的 get、by_name、of_task、lead_of、live 取出来的
+# “入口段”是 app/members.py 里 BEGIN、END 两行标记之间的代码，那里不查
+KEYS = ("name", "member", "display")   # 成员记录的键（name）、任务里的 member、名字字段（display）
+TYPED_VARS = ("req", "argv", "text", "content", "raw", "body", "msg", "word", "arg", "line", "token", "prefix", "said")   # 请求、消息里截出来的文字
+MEMBER_BASES = ("m", "cm", "pm", "lm", "wm", "mm", "mem", "member")   # 约定俗成的成员记录变量名
+MEMBER_GETTERS = ("get", "by_name", "of_task", "lead_of", "live")      # members 上取成员记录的函数
+MODULES = ("M", "mm", "members", "mem")                                # 指向成员模块的变量名
+LOADERS = ("load", "loads")                                            # 读整份文件进来的函数名
+TABLE = re.compile(r"""\[\s*["']members["']\s*\]|\)\s*\.\s*get\(\s*["']members["']""")
+TABLE_ITEM = re.compile(r"""\[\s*["']members["']\s*\]\s*(?:\[|\.get\(|\.pop\(|\.setdefault\()""")
+RAWFILE = re.compile(r"""members\.json""")
+FIELD = re.compile(r"""["']display["']""")
+CMP = r"(?:==|!=|\bnot\s+in\b|\bin\b)"
+SHOWN = r"(?:[A-Za-z_][\w.]*\.)?display\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)"
+KEYREAD = r"""(?:\[\s*["'](?:name|member)["']\s*\]|\.\s*get\(\s*["'](?:name|member)["'](?:\s*,[^()]*)?\)|\bget\(\s*[\w.]+\s*,\s*["'](?:name|member)["'](?:\s*,[^()]*)?\))"""
+TYPED = r"""(?:(?:\[\s*)?(?<![\w.])(?:req|argv|text|content|raw|body|msg|word|arg|line|token|prefix|said)\b|[\w.]*\.group\(\s*\d*\s*\)|["'][^"'\n]+["'])"""
+SEARCH = r"\.(?:startswith|endswith|find|rfind|index|count|split|rsplit|match|fullmatch|search|replace|strip)\("
+R_TABLE_ITEM, R_TABLE, R_FILE, R_FIELD = "按名字下标成员表的条目", "在 members.py 之外摸成员表", "不经过入口直读、直写 members.json", "读名字字段 display"
+R_NAME, R_KEY = "拿名字去比", "拿成员的键去比请求、消息里截出来的文字或字面量"
+R_KEY_RELAY = R_KEY + "（隔一个变量也算）"
+R_TEXT, R_GETATTR, R_CONST, R_IMPORT = "把成员的键拼进字符串", "getattr 读成员的键、名字字段，或者字段名不是字面量", "用常量当字段的键", "在 members.py 之外直接 import 成员模块"
+# (规矩, 管哪种文件, 正则)。members 只管 members.py，others 只管别的文件，all 都管，ast 走语法树
+RULES = (
+    (R_TABLE_ITEM, "members", TABLE_ITEM),
+    (R_TABLE, "others", TABLE),
+    (R_TABLE, "ast", None),
+    (R_FILE, "others", RAWFILE),
+    (R_FIELD, "all", FIELD),
+    (R_NAME, "all", re.compile(SHOWN + r"\s*" + CMP)),
+    (R_NAME, "all", re.compile(CMP + r"\s*" + SHOWN)),
+    (R_NAME, "all", re.compile(SEARCH + r"\s*" + SHOWN)),
+    (R_KEY, "all", re.compile(KEYREAD + r"\s*" + CMP + r"\s*" + TYPED)),
+    (R_KEY, "all", re.compile(TYPED + r"\s*" + CMP + r"\s*" + KEYREAD)),
+    (R_KEY, "all", re.compile(SEARCH + r"[^()\n]*" + KEYREAD)),
+    (R_KEY_RELAY, "ast", None),
+    (R_TEXT, "ast", None),
+    (R_GETATTR, "ast", None),
+    (R_CONST, "ast", None),
+    (R_IMPORT, "ast", None),
+)
+HOW = ("按键取记录用 members.get(tk, 键)；人写的名字找人用 members.resolve(tk, 名字) 或 members.by_name(tk, 名字)；存下来的引用用 "
+       "members.by_ref(tk, 写法)；要显示名字用 members.display(记录)、members.name_of(tk, 键)；改记录用 members.patch、create、editing")
+# 登记的例外：这里拼的不是给人看的名字，是内部标识，成员改名它不变。只许减少（下面有测试守着）
+EXCEPTIONS = (
+    ("app/agent_updates.py", 'if r["name"] == "claude" or not r["new"]', "各家 Agent 程序的名字"),
+    ("app/bridge_marks.py", 'x.get("name") == "Bash"', "流里工具调用的工具名"),
+    ("app/tasks_run.py", 'if b.get("name") == "TodoWrite":', "流里工具调用的工具名"),
+    ("app/bridge_marks.py", '"sender_id": "member:" + m["name"]', "sender_id 是内部标识；同一个字典里的 sender_name 写的是名字"),
+    ("app/members.py", 'key = f"{m[\'name\']}:{ag}:{r[\'ignored\']}"', "提示只发一次用的内部标识"),
+)
+_LIT = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+_PAIR = re.compile(r"(" + _LIT + r")(\s+)(" + _LIT + r")")
+
+
+def _join_literals(line):
+    """"mem" "bers" → "members"：同一行里相邻两个字面量中间只有空白，就是在拼一个键，拼成一个再查。前面带 f、r 这类前缀的不拼。"""
+    at = 0
+    while (m := _PAIR.search(line, at)):
+        if m.start(1) > 0 and (line[m.start(1) - 1].isalnum() or line[m.start(1) - 1] == "_"): at = m.start(3); continue
+        try: joined = repr(ast.literal_eval(m.group(1)) + ast.literal_eval(m.group(3)))
+        except (ValueError, SyntaxError): at = m.start(3); continue
+        line, at = line[:m.start(1)] + joined + line[m.end(3):], m.start(1) + len(joined)
+    return line
+
+
 def code_only(path):
-    """源码去掉注释和 docstring 以后的各行（行号不变）：棘轮只看代码，注释、docstring 里举例写的旧写法不算。"""
-    import tokenize
+    """源码去掉注释和 docstring 以后的各行（行号不变；同一行里拆开写的字面量拼回来）：棘轮只看代码，
+    注释、docstring 里举例写的旧写法不算。跨行拆开的字面量拼不回来（写在文件头的“看不见的”里）。"""
     src = path.read_text(encoding='utf-8')
     lines = [list(l) for l in src.splitlines()]
     toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
@@ -48,37 +138,151 @@ def code_only(path):
         for r in range(r0 - 1, r1):
             ln = lines[r]
             for c in range(c0 if r == r0 - 1 else 0, min(c1 if r == r1 - 1 else len(ln), len(ln))): ln[c] = ' '
-    return [''.join(l) for l in lines]
+    return [_join_literals(''.join(l)) for l in lines]
 
 
-TABLE = re.compile(r"""\[\s*["']members["']\s*\]""")
-TABLE_ITEM = re.compile(r"""\[\s*["']members["']\s*\]\s*(?:\[|\.get\(|\.pop\(|\.setdefault\()""")
-FIELD = re.compile(r"""["']display["']""")
-CMP = r"(?:==|!=|\bnot\s+in\b|\bin\b)"
-SHOWN = r"(?:[A-Za-z_][\w.]*\.)?display\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)"
-KEYREAD = r"""(?:\[\s*["'](?:name|member)["']\s*\]|\.\s*get\(\s*["'](?:name|member)["'](?:\s*,[^()]*)?\))"""
-TYPED = r"""(?:(?<![\w.])(?:req|argv|text|content|raw|body|msg|word|arg|line|token|prefix|said)\b|[\w.]*\.group\(\s*\d*\s*\)|["'][^"'\n]+["'])"""
-SEARCH = r"\.(?:startswith|endswith|find|rfind|index|count|split|rsplit|match|fullmatch|search|replace|strip)\("
-# (规矩, 只管哪种文件, 写法)。“入口段”是 app/members.py 里 BEGIN、END 两行标记之间的代码
-RULES = (
-    ("按名字下标成员表的条目", "members", TABLE_ITEM),
-    ("在 members.py 之外摸成员表", "others", TABLE),
-    ("读名字字段 display", "all", FIELD),
-    ("拿名字去比", "all", re.compile(SHOWN + r"\s*" + CMP)),
-    ("拿名字去比", "all", re.compile(CMP + r"\s*" + SHOWN)),
-    ("拿名字去比", "all", re.compile(SEARCH + r"\s*" + SHOWN)),
-    ("拿成员的键去比请求、消息里截出来的文字或字面量", "all", re.compile(KEYREAD + r"\s*" + CMP + r"\s*" + TYPED)),
-    ("拿成员的键去比请求、消息里截出来的文字或字面量", "all", re.compile(TYPED + r"\s*" + CMP + r"\s*" + KEYREAD)),
-    ("拿成员的键去比请求、消息里截出来的文字或字面量", "all", re.compile(SEARCH + r"[^()\n]*" + KEYREAD)),
-)
-HOW = ("按键取记录用 members.get(tk, 键)；人写的名字找人用 members.resolve(tk, 名字) 或 members.by_name(tk, 名字)；要显示名字用 "
-       "members.display(记录)、members.name_of(tk, 键)；改记录用 members.patch、create、editing")
-# 登记的例外：读的不是成员的名字。只许减少（下面有测试守着）
-EXCEPTIONS = (
-    ("app/agent_updates.py", 'if r["name"] == "claude" or not r["new"]', "各家 Agent 程序的名字"),
-    ("app/bridge_marks.py", 'x.get("name") == "Bash"', "流里工具调用的工具名"),
-    ("app/tasks_run.py", 'if b.get("name") == "TodoWrite":', "流里工具调用的工具名"),
-)
+def _lit(n): return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
+
+def _idx(e): return e.slice.value if e.slice.__class__.__name__ == "Index" else e.slice
+
+
+def _module(n): return (isinstance(n, ast.Name) and n.id in MODULES) or (isinstance(n, ast.Attribute) and n.attr == "members")
+
+
+def _rooted(e, names):
+    """e 的根是不是 names 里的变量：req.get("x")、req["x"]、req.attr。"""
+    while isinstance(e, ast.Attribute) or isinstance(e, ast.Subscript) or isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute):
+        e = e.func.value if isinstance(e, ast.Call) else e.value
+    return isinstance(e, ast.Name) and e.id in names
+
+
+def _classify(e, env, rel):
+    """一个表达式是什么：(种类, 记录是不是有来历的成员记录)。种类：key 成员记录的键、keyfn 读键的函数、typed 请求、消息里截出来的文字或
+    字面量、name 名字、member 成员记录、table 成员表、key-const 当键用的常量、module 成员模块、loaded 读出来的整份文件、
+    unknown 来历不明的循环变量、module-attr 绑回模块名字的循环变量；认不出是空串。env 是这个作用域里变量各自的种类（见 _own）。"""
+    if isinstance(e, ast.Name):
+        if e.id in env: return env[e.id], False
+        if e.id in TYPED_VARS: return "typed", False
+        if e.id in MEMBER_BASES: return "member", True
+        return "", False
+    if isinstance(e, ast.Constant): return ("typed" if isinstance(e.value, str) and e.value else ""), False
+    if isinstance(e, ast.BoolOp): return ("member" if any(_classify(v, env, rel)[0] == "member" for v in e.values) else ""), False
+    if isinstance(e, ast.Subscript):
+        bk, bmem = _classify(e.value, env, rel)
+        k = _lit(_idx(e))
+        if bk == "typed": return "typed", False
+        if k == "display": return "name", bmem or bk == "member"
+        if k in KEYS: return "key", bmem or bk == "member"
+        return bk, False
+    if isinstance(e, ast.Call):
+        f = e.func
+        if isinstance(f, ast.Name):
+            if env.get(f.id) == "keyfn": return "key", any(_classify(a, env, rel)[1] for a in e.args)
+            if rel == "app/members.py" and f.id in MEMBER_GETTERS: return "member", True
+        if isinstance(f, ast.Attribute):
+            bk, bmem = _classify(f.value, env, rel)
+            if f.attr == "get" and e.args and _lit(e.args[0]) == "members": return ("table" if bk == "loaded" or isinstance(f.value, ast.Call) else bk), False
+            k = _lit(e.args[0]) if f.attr == "get" and e.args else None
+            if k == "display": return "name", bmem
+            if k in KEYS or (f.attr == "get" and e.args and _classify(e.args[0], env, rel)[0] == "key-const"): return ("typed" if bk == "typed" else "key"), bmem or bk == "member"
+            if f.attr == "get" and isinstance(f.value, ast.Name) and f.value.id == "dict" and len(e.args) > 1 and _lit(e.args[1]) in KEYS:
+                return "key", _classify(e.args[0], env, rel)[1]
+            if f.attr in ("itemgetter", "attrgetter") and any(_lit(a) in KEYS for a in e.args): return "keyfn", False
+            if f.attr in ("display", "name_of"): return "name", False
+            if f.attr == "group": return "typed", False
+            if f.attr in MEMBER_GETTERS and _module(f.value): return "member", True
+            if bk == "keyfn": return "key", any(_classify(a, env, rel)[1] for a in e.args)
+        if _rooted(e, TYPED_VARS): return "typed", False
+        return "", False
+    if isinstance(e, (ast.List, ast.Tuple, ast.Set)):
+        ks = {_classify(x, env, rel)[0] for x in e.elts}
+        return next((k for k in ("key", "typed", "name") if k in ks), ""), False
+    return "", False
+
+
+def _set(t, kind, env):
+    if isinstance(t, ast.Name): env[t.id] = kind
+    elif isinstance(t, (ast.Tuple, ast.List)):
+        for x in t.elts: _set(x, kind, env)
+    elif isinstance(t, ast.Starred): _set(t.value, kind, env)
+
+
+def _own(node, env, rel):
+    """node 这一层（不进里层的函数、类）的赋值、循环变量、with … as，按出现的先后记下每个变量是什么（写在 env 里）。
+    认不出来历的赋值记空串：这样的 m 不再当成成员记录（函数的参数没赋过值，照约定俗成算）。"""
+    todo, i = list(ast.iter_child_nodes(node)), 0
+    while i < len(todo):
+        n = todo[i]; i += 1
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
+        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            v = n.value
+            loaded = isinstance(v, ast.Call) and (isinstance(v.func, ast.Attribute) and v.func.attr in LOADERS or isinstance(v.func, ast.Name) and v.func.id in LOADERS)
+            kind = "key-const" if _lit(v) in KEYS else "module" if _module(v) else "loaded" if loaded else _classify(v, env, rel)[0]
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target]): _set(t, kind, env)
+        elif isinstance(n, ast.For) and isinstance(n.iter, ast.Attribute) and n.iter.attr == "__all__":
+            _set(n.target, "module-attr", env)
+        elif isinstance(n, (ast.For, ast.comprehension)):
+            _set(n.target, _classify(n.iter, env, rel)[0] or "unknown", env)
+        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+            _set(n.optional_vars, _classify(n.context_expr, env, rel)[0], env)
+        todo.extend(ast.iter_child_nodes(n))
+
+
+def _ast_hits(tree, rel, entry, exc, raw):
+    """按语法树查 RULES 里 scope 是 ast 的几条。entry：名字入口段的行号；exc：这个文件登记的例外；raw：源码各行。"""
+    out = []
+
+    def hit(n, name):
+        if n.lineno not in entry and not any(f in raw[n.lineno - 1] for f in exc):
+            out.append((rel, n.lineno, name, raw[n.lineno - 1].strip()[:120]))
+
+    def kind(x, env): return _classify(x, env, rel)
+
+    def keyy(x, env): return kind(x, env) == ("key", True)
+
+    def into_text(n, env):
+        """把成员的键拼进了字符串：f-string、+ 拼接、%、.format、.join。只和别的键拼（键 + 键）不算。"""
+        if isinstance(n, ast.JoinedStr): return any(isinstance(v, ast.FormattedValue) and keyy(v.value, env) for v in n.values)
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            ops, left = [n.right], n.left
+            while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Add): ops.append(left.right); left = left.left
+            ops.append(left)
+            return any(keyy(x, env) for x in ops) and any(kind(x, env)[0] not in ("key", "keyfn") for x in ops)
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and isinstance(n.left, ast.Constant):
+            return keyy(n.right, env) or isinstance(n.right, ast.Tuple) and any(keyy(x, env) for x in n.right.elts)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Constant) and n.func.attr in ("format", "join"):
+            args = n.args + [kw.value for kw in n.keywords]
+            if args and isinstance(args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp)): args = [args[0].elt]
+            if args and isinstance(args[0], (ast.List, ast.Tuple)): args = args[0].elts
+            return any(keyy(x, env) for x in args)
+        return False
+
+    def walk(n, env):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): env = dict(env); _own(n, env, rel)
+        if isinstance(n, ast.Compare):
+            kinds = [kind(x, env)[0] for x in [n.left] + n.comparators]
+            if "key" in kinds and "typed" in kinds: hit(n, R_KEY_RELAY)
+            elif "name" in kinds and len(set(kinds) - {""}) > 1: hit(n, R_NAME)
+        elif into_text(n, env): hit(n, R_TEXT)
+        elif isinstance(n, ast.Name) and env.get(n.id) == "key-const": hit(n, R_CONST)
+        elif rel != "app/members.py" and kind(n, env)[0] == "table": hit(n, R_TABLE)
+        elif isinstance(n, ast.Call):
+            f = n.func
+            if isinstance(f, ast.Name) and f.id == "getattr" and len(n.args) > 1:
+                obj, attr = n.args[:2]
+                if _lit(attr) in KEYS or (not isinstance(attr, ast.Constant) and kind(attr, env)[0] != "module-attr" and (
+                        kind(obj, env)[1] or kind(obj, env)[0] == "member" or _module(obj))): hit(n, R_GETATTR)
+            elif isinstance(f, ast.Attribute) and f.attr == "get" and n.args and not isinstance(n.args[0], ast.Constant) and kind(f.value, env) == ("member", True):
+                hit(n, R_GETATTR)
+        elif isinstance(n, ast.Import) and rel != "app/members.py" and any(a.name == "members" or a.name.startswith("members.") for a in n.names):
+            hit(n, R_IMPORT)
+        elif isinstance(n, ast.ImportFrom) and rel != "app/members.py" and n.module == "members":
+            hit(n, R_IMPORT)
+        for child in ast.iter_child_nodes(n): walk(child, env)
+
+    walk(tree, {})
+    return out
 
 
 def scan(root):
@@ -86,29 +290,32 @@ def scan(root):
     out = []
     for p in sorted((root / "app").rglob("*.py")):
         rel = p.relative_to(root).as_posix()
-        lines = code_only(p)
-        inside, on = [], False
-        for i, l in enumerate(p.read_text(encoding="utf-8").splitlines()):
+        raw = p.read_text(encoding="utf-8").splitlines()
+        entry, on = set(), False
+        for i, l in enumerate(raw):
             if l.strip() == BEGIN: on = True
-            inside.append(on)
+            if on: entry.add(i + 1)
             if l.strip() == END: on = False
-        for i, l in enumerate(lines[:len(inside)]):
-            if inside[i] or any(rel == f and frag in l for f, frag, _ in EXCEPTIONS): continue
+        exc = [frag for f, frag, _ in EXCEPTIONS if f == rel]
+        mine = rel == "app/members.py"
+        for i, l in enumerate(code_only(p)):
+            if i + 1 in entry or any(frag in l for frag in exc): continue
             for name, scope, rx in RULES:
-                if (scope == "all" or (scope == "members") == (rel == "app/members.py")) and rx.search(l):
-                    out.append((rel, i + 1, name, l.strip()[:120]))
-                    break
+                if rx is not None and (scope == "all" or (scope == "members") == mine) and rx.search(l):
+                    out.append((rel, i + 1, name, l.strip()[:120])); break
+        try: out += _ast_hits(ast.parse("\n".join(raw) + "\n"), rel, entry, exc, raw)
+        except SyntaxError as e: out.append((rel, e.lineno or 1, "语法树读不了", str(e)[:120]))
     return out
 
 
 class NameEntryRatchet(unittest.TestCase):
-    """静态棘轮：app/ 里按名字下标成员表、读名字字段、拿名字去比的写法，只许出现在 members.py 的名字入口那一段里。"""
+    """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在 members.py 的名字入口那一段里。"""
 
     def test_name_lookup_and_comparison_only_in_the_name_entry(self):
         src = (ROOT / "app" / "members.py").read_text(encoding="utf-8")
         self.assertEqual((src.count(BEGIN), src.count(END)), (1, 1), "名字入口的起止标记各一行")
         hits = scan(ROOT)
-        self.assertEqual(hits, [], "app/ 里有按名字下标成员表、读名字字段或拿名字去比的写法，出现在名字入口之外。%s。\n抓到的：\n%s"
+        self.assertEqual(hits, [], "app/ 里有摸成员表、读名字字段、拿名字或键去比、把键拼进字符串的写法，出现在名字入口之外。%s。\n抓到的：\n%s"
                      % (HOW, "\n".join("  - %s:%d %s | %s" % h for h in hits)))
 
     def test_registered_exceptions_still_exist(self):
@@ -118,22 +325,45 @@ class NameEntryRatchet(unittest.TestCase):
                 self.assertIn(frag, (ROOT / rel).read_text(encoding="utf-8"), f"{rel} 里的 {frag!r}（{why}）不在了：从 EXCEPTIONS 里删掉这一条")
 
     def test_ratchet_catches_the_old_writings_and_passes_the_entry(self):
-        """棘轮自己要灵：把以前的写法和绕开入口的新写法写进临时目录，逐条都该被抓到；走入口的写法、注释和 docstring、入口段里的，一条都不抓。"""
-        bad = [
-            ("app/bridge_x.py", 'm = tasks.members.load(tk)["members"].get(name)\n', "在 members.py 之外摸成员表"),
-            ("app/bridge_x.py", 'for m in M.load(tk)["members"].values(): pass\n', "在 members.py 之外摸成员表"),
-            ("app/tasks_x.py", 'if r["from"].get("member") == mh.group(1): pass\n', "拿成员的键去比"),
-            ("app/tasks_x.py", 'if m.get("name") == req.get("member"): pass\n', "拿成员的键去比"),
-            ("app/tasks_x.py", 'if t["member"] == text: pass\n', "拿成员的键去比"),
-            ("app/bridge_x.py", 'if text.startswith(M.display(m)): pass\n', "拿名字去比"),
-            ("app/bridge_x.py", 'if M.display(m) == text: pass\n', "拿名字去比"),
-            ("app/bridge_x.py", 'if m["display"] in names: pass\n', "读名字字段"),
-            ("app/members.py", 'def f(tk, k):\n    return load(tk)["members"][k]\n', "按名字下标成员表的条目"),
-            ("app/members.py", 'def g(tk):\n    with _lock(tk):\n        d = load(tk); d["members"][k]["line"] = ""\n', "按名字下标成员表的条目"),
+        """棘轮自己要灵：把以前的写法和绕开入口的写法写进临时目录，逐条都该被抓到；走入口的写法、注释和 docstring、入口段里的，一条都不抓。"""
+        bad = [   # 每条都是一段能解析的代码；(文件, 代码, 该按哪条规矩抓)
+            ("app/bridge_x.py", 'def f(tk, name):\n    m = tasks.members.load(tk)["members"].get(name)\n', R_TABLE),
+            ("app/bridge_x.py", 'def f(tk):\n    for m in M.load(tk)["members"].values(): pass\n', R_TABLE),
+            ("app/bridge_x.py", 'def f(tk, s):\n    d = json.load(open(os.path.join(tk.ROOT, "state", "members.json")))\n    return {m.get("name"): m for m in d.get("members").values()}.get(s)\n', R_FILE),
+            ("app/bridge_x.py", 'def f(tk, s):\n    d = json.load(open(os.path.join(tk.ROOT, "state", "mem" "bers.json")))\n    return {m.get("name"): m for m in d.get("members").values()}.get(s)\n', R_TABLE),
+            ("app/bridge_x.py", 'def f(tk, s):\n    return {m["name"]: m for m in getattr(M, "load")(tk).get("members").values()}.get(s)\n', R_TABLE),
+            ("app/bridge_x.py", 'def f(tk, s):\n    return M.load(tk)["mem" "bers"].get(s)\n', R_TABLE),
+            ("app/bridge_x.py", 'def f(tk, s):\n    return M.load(tk)["members"].pop(s)\n', R_TABLE),
+            ("app/tasks_x.py", 'def f(r, mh):\n    if r["from"].get("member") == mh.group(1): pass\n', R_KEY),
+            ("app/tasks_x.py", 'def f(m, req):\n    if m.get("name") == req.get("member"): pass\n', R_KEY),
+            ("app/tasks_x.py", 'def f(t, text):\n    if t["member"] == text: pass\n', R_KEY),
+            ("app/tasks_x.py", 'def f(m, text):\n    if text.startswith(m["name"]): pass\n', R_KEY),
+            ("app/tasks_x.py", 'def f(tk, req):\n    k = req.get("member")\n    return next((m for m in M.live(tk) if m["name"] == k), None)\n', R_KEY_RELAY),
+            ("app/tasks_x.py", 'def f(tk, mh, dl):\n    who = mh.group(1)\n    return [r for r in dl.load(tk) if r["from"].get("member") == who]\n', R_KEY_RELAY),
+            ("app/tasks_x.py", 'import operator\nNAME = operator.itemgetter("name")\ndef f(m, req): return NAME(m) == req.get("member")\n', R_KEY_RELAY),
+            ("app/tasks_x.py", 'def f(tk, req):\n    for m in M.live(tk):\n        if m.get("name") in [req.get("member")]: return m\n', R_KEY),
+            ("app/tasks_x.py", 'def f(m, req): return dict.get(m, "name") == req.get("member")\n', R_KEY),
+            ("app/bridge_x.py", 'def f(m, text):\n    if text.startswith(M.display(m)): pass\n', R_NAME),
+            ("app/bridge_x.py", 'def f(m, text):\n    if M.display(m) == text: pass\n', R_NAME),
+            ("app/bridge_x.py", 'def f(m, names):\n    if m["display"] in names: pass\n', R_FIELD),
+            ("app/bridge_x.py", 'def f(m):\n    return f"要对 {m[\'name\']} 说什么？"\n', R_TEXT),
+            ("app/bridge_x.py", 'def f(m):\n    return "要对 " + m["name"] + " 说什么？"\n', R_TEXT),
+            ("app/bridge_x.py", 'def f(tk):\n    return "、".join(x["name"] for x in M.live(tk))\n', R_TEXT),
+            ("app/bridge_x.py", 'def f(m):\n    return m.get(FIELD) or m["name"]\n', R_GETATTR),
+            ("app/bridge_x.py", 'def f(m, req): return getattr(m, "display") == req.get("member")\n', R_GETATTR),
+            ("app/bridge_x.py", 'def f(tk): return {m["name"]: m for m in getattr(M, LOAD)(tk)["members"].values()}\n', R_GETATTR),
+            ("app/bridge_x.py", 'from members import DISPLAY\ndef f(m): return m.get(DISPLAY) or m["name"]\n', R_IMPORT),
+            ("app/bridge_x.py", 'NF = "name"\ndef f(m): return m[NF]\n', R_CONST),
+            ("app/members.py", 'def f(tk, k):\n    return load(tk)["members"][k]\n', R_TABLE_ITEM),
+            ("app/members.py", 'def g(tk, k):\n    with _lock(tk):\n        d = load(tk); d["members"][k]["line"] = ""\n', R_TABLE_ITEM),
         ]
         good = [
             ("app/bridge_x.py", 'k = tasks.members.resolve(tk, text)\nm = tasks.members.get(tk, k)\nhead = f"【{tasks.members.display(m)}】"\n'),
             ("app/bridge_x.py", 'if r["from"].get("member") == k: pass\n'),
+            ("app/bridge_x.py", 'def quoted(tk, mh, dl):\n    who = tasks.members.locate(tk, mh.group(1))\n    return [r for r in dl.load(tk) if r["from"].get("member") == who]\n'),
+            ("app/bridge_x.py", 'def f(tk, req):\n    k = tasks.members.resolve(tk, req.get("member"))\n    return f"交给 成员 {tasks.members.name_of(tk, k)}"\n'),
+            ("app/bridge_x.py", 'def bind(m):\n    for n in m.__all__:\n        globals()[n] = getattr(m, n)\n'),
+            ("app/bridge_x.py", 'def f(x):\n    return x.get("title") == "主控" or x["name"] == x.get("name")\n'),
             ("app/bridge_x.py", '# 旧写法的例子，只是注释：d["members"][name]、m["display"] == text、mh.group(1)\n'),
             ("app/bridge_x.py", 'def h(m):\n    """docstring 里可以写旧写法：d["members"][name]、M.display(m) == text"""\n    return m["name"]\n'),
             ("app/members.py", BEGIN + '\ndef resolve(tk, name):\n    return [m for m in load(tk)["members"].values() if display(m) == name]\n' + END + '\n'),
@@ -142,16 +372,20 @@ class NameEntryRatchet(unittest.TestCase):
         ]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ratchet-"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        for rel, src, _ in bad:
-            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-            with (tmp / rel).open("a", encoding="utf-8") as f: f.write(src)
-        got = scan(tmp)
+        spans = []   # (文件, 这一条写法占的行号范围, 该按哪条规矩抓)
         for rel, src, want in bad:
+            f = tmp / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            start = len(f.read_text(encoding="utf-8").splitlines()) + 4 if f.exists() else 4   # 前面三行是 json、tasks、M 这些要用的名字
+            with f.open("a", encoding="utf-8") as fh: fh.write("import json, os, operator\nimport tasks\nM = LOAD = tasks.members\n" + src)
+            spans.append((rel, range(start, start + src.count("\n")), want, src))
+        got = scan(tmp)
+        for rel, lines, want, src in spans:   # 只看落在这一条写法的行号里的
             with self.subTest(src):
-                mine = [h for h in got if h[0] == rel]
+                mine = [h for h in got if h[0] == rel and h[1] in lines]
                 self.assertTrue(mine, f"没被抓到：{src!r}；抓到的是 {got}")
-                self.assertTrue(any(h[2].startswith(want) for h in mine), f"{src!r} 该按“{want}”抓，实际按 {mine}")
-        self.assertGreaterEqual(len(got), len(bad), got)
+                names = [h[2].replace("（隔一个变量也算）", "") for h in mine]   # 同一条规矩，写法直比和隔一个变量算一种
+                self.assertIn(want.replace("（隔一个变量也算）", ""), names, f"{src!r} 该按“{want}”抓，实际按 {mine}")
         for rel in ("app/bridge_x.py", "app/tasks_x.py", "app/members.py"):
             (tmp / rel).write_text("", encoding="utf-8")
         for rel, src in good:
