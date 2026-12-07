@@ -220,7 +220,7 @@ def scoped_target(tk, m, to, r, at=None):
     raise ValueError(tk.tr("deliver.scope_only", to=r["shown"]))
 
 
-REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member")   # 存成员引用的字段：静态棘轮和写盘前的核对共用这一张表，新加的成员引用字段登记在这里
+REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member", "lead")   # 存成员引用的字段（lead 是 projects.json 里项目的主负责人）：静态棘轮和写盘前的核对共用这一张表，新加的成员引用字段登记在这里
 
 
 def name_not_key(tk, s):

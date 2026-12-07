@@ -247,7 +247,7 @@ def projects_facts():
     run = {}
     for t in tasks.all_tasks():
         if t["status"] == "running" and t.get("project"): run[t["project"]] = run.get(t["project"], 0) + 1
-    return [{"name": p, "lead": M.display(M.lead_of(tk, p)) if M.lead_of(tk, p) else "", "member_count": len(M.live(tk, p)), "running": run.get(p, 0),
+    return [{"name": p, "lead_name": M.display(M.lead_of(tk, p)) if M.lead_of(tk, p) else "", "member_count": len(M.live(tk, p)), "running": run.get(p, 0),
              "text": M.project_text(tk, p)} for p in M.all_projects(tk)]
 
 

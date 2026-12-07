@@ -317,7 +317,7 @@ def scan(root):
 # ---------- 结构测试：写进存储的成员引用字段，值必须是键 ----------
 # 为什么要查：存下来、日后要按它找人的引用记了名字，名字一换、一被别人复用就认错人（退回后旧版建了同名成员、定时任务的 --to 落到同名的新成员）。
 # 成员引用字段表 REF_FIELDS 定义在 app/members.py 的名字入口里（这里按路径加载来取）：静态棘轮和写盘前的运行时核对共用这一张表。
-# 现在表里是：to、dest、recipient（收件人）、subject（权限规则和请求的主体）、member、parent、scope_member、to_member。
+# 现在表里是：to、dest、recipient（收件人）、subject（权限规则和请求的主体）、member、parent、scope_member、to_member、lead。
 # 新加一个存成员引用的字段：写进那张表，两边就都管上了；表外的字段写了名字由第二道查（见下）。
 # 查什么：app/ 里（名字入口段和 app/i18n.py 之外）写字典、dict(...)、.update(...)、x["to"] = … 时，键在 REF_FIELDS 里的，值必须是：
 #   - 固定的目标词、开关、容器（"主控"、"主人"、MEMBER 这种常量、{"task": 编号} 这种叫醒对象）
@@ -338,13 +338,15 @@ def _members_table():
 
 
 REF_FIELDS = _members_table().REF_FIELDS
-DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "lead", "member_name", "who")   # 本来就是给人看的键：可以写名字
+DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "member_name", "who", "lead_name")   # 本来就是给人看的键：可以写名字（lead 是 projects.json 里的主负责人，是成员引用，不在这里）
 REF_KEY_FUNCS = ("ref_key", "ref_text", "_active_key", "by_ref", "resolve", "parent_of", "lead_of", "target_dest", "dest_of", "pick_name", "stored_to", "_key")
 REF_NAME_FUNCS = ("display", "name_of", "shown_ref")
 REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of、lead_of，往下存的引用用 ref_key、ref_text（members.py 的名字入口）；"
            "给人看的名字写在别的字段或话里，不写进 to、dest、recipient")
 # 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
 REF_EXCEPTIONS = (
+    ("app/members.py", 'lead=name, repo=repo, by="升级（5.0）"', "迁移时按项目定主负责人：name 是成员的键"),
+    ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
     ("app/members.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
     ("app/members.py", 'x["parent"] = name', "name 是迁移时这个成员的键"),
     ("app/pack.py", 'if project.get("lead"): pargs["member"] = project.get("lead")', "包里项目的主负责人：从包里的项目原样读（包内按键写）"),
@@ -581,8 +583,8 @@ class StoredRefRatchet(unittest.TestCase):
                 self.assertNotRegex(frag, r"\b(%s)\(" % "|".join(REF_NAME_FUNCS), "写名字进收件人字段的登记不了：改成写键")
 
     def test_ref_ratchet_catches_names_and_unproven_values(self):
-        """棘轮自己要灵：成员引用字段表里的 8 个字段写了名字都要红，表外的新字段写名字也红；说不准的值要登记；写键、固定目标词、从别的成员引用字段原样读的不抓。"""
-        fields = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member")
+        """棘轮自己要灵：成员引用字段表里的 9 个字段（含 projects.json 的 lead）写了名字都要红，表外的新字段写名字也红；说不准的值要登记；写键、固定目标词、从别的成员引用字段原样读的不抓。"""
+        fields = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member", "lead")
         bad = [('app/bridge_x.py', 'a = {"%s": tk.members.display(m)}\n' % f, "写名字进成员引用字段") for f in fields] + [
             ("app/bridge_x.py", 'e["to"] = f"成员 {tk.members.name_of(tk._me(), d_)}"\n', "写名字进成员引用字段"),
             ("app/bridge_x.py", 'y = dict(to=tk.members.shown_ref(tk, to))\n', "写名字进成员引用字段"),
@@ -610,7 +612,7 @@ class StoredRefRatchet(unittest.TestCase):
             ("app/bridge_x.py", 'def n(x):\n    x["to"] = x.get("to") or "主控"\n    x.update(to=x["to"])\n'),
             ("app/bridge_x.py", 'def r(rec, mm):\n    return {"subject": mm["name"], "member": rec.get("member"), "parent": M.parent_of(tk._me(), mm), "scope_member": rec["member"], "to_member": M.lead_of(tk._me(), p)["name"]}\n'),
             ("app/bridge_x.py", 's = {"member": "主控", "parent": "", "scope_member": OWNER_PARENT, "to_member": [], "subject": True}\n'),
-            ("app/bridge_x.py", 't_ = {"sender_name": M.display(m), "label": M.name_of(tk._me(), m["name"]), "member_name": M.display(m), "lead": M.display(m)}\n'),   # 登记过的给人看的键
+            ("app/bridge_x.py", 't_ = {"sender_name": M.display(m), "label": M.name_of(tk._me(), m["name"]), "member_name": M.display(m), "lead_name": M.display(m)}\n'),   # 登记过的给人看的键
             ("app/members.py", BEGIN + '\ndef stored_to(tk, m, to=""):\n    return {"to": f"成员 {to}", "member": M.display(m)}\n' + END + '\n'),
         ]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ref-"))

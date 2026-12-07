@@ -56,8 +56,8 @@ def projects_card():
     if not ps or len(ps) > ROSTER_MAX: return None
     els = []
     for p in ps:
-        els.append(_md(f"**{p['name']}**\n" + (f"主负责人：{p['lead']}" if p["lead"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
-        if p["lead"]: els += br.btn_rows([br.card_btn("找负责人", {"talk": p["lead"]})])
+        els.append(_md(f"**{p['name']}**\n" + (f"主负责人：{p['lead_name']}" if p["lead_name"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
+        if p["lead_name"]: els += br.btn_rows([br.card_btn("找负责人", {"talk": p["lead_name"]})])
     return _fits(_card(f"项目（{len(ps)}）", els))
 
 
