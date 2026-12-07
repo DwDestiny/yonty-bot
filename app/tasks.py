@@ -38,6 +38,13 @@ RULES = os.path.join(ROOT, CFG.get("rules_file", "rules.md"))
 SETTINGS = os.path.join(ROOT, "claude-settings.json")
 GIT_HOOKS = os.path.join(ROOT, "hooks", "git")
 ACTIVE = ("approved", "running", "waiting")
+
+
+def is_chat_task(t):
+    """这条任务记录是不是成员对话的一轮。对话轮不是交付任务：展示、停工和分支处理都只认这一个判断。"""
+    return bool(isinstance(t, dict) and t.get("chat"))
+
+
 TASK_STATUSES = ("pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
@@ -618,7 +625,7 @@ def agent_publish(t, text):
     """沙箱里的智能体没有远端凭据：验证过了由服务推分支、建草稿合并请求。返回附在总结后面的一句话。"""
     repo, b = t["repo"], t["branch"]
     if t.get("review"): return ""   # 评审合并请求的一轮（9.2）：只读，意见由服务用动作贴到合并请求上，不推分支、不建合并请求
-    if t.get("chat"): return ""   # 5.0：对话的一轮不推分支、不建合并请求（服务端硬拦；钩子和 tasks.py mr 也各拦一道）
+    if is_chat_task(t): return ""   # 5.0：对话的一轮不推分支、不建合并请求（服务端硬拦；钩子和 tasks.py mr 也各拦一道）
     if not git(repo, "remote").stdout.strip(): return f"分支 {b} 已拉回主仓库（没有远端）。"
     if not b.startswith("bot/"): return f"分支 {b} 不是 bot/ 开头，没推。"
     r = git(repo, *(["-c", "core.hooksPath=" + GIT_HOOKS] if os.path.isdir(GIT_HOOKS) else []), "push", "--quiet", "-u", "origin", f"{b}:{b}")   # 带上推送钩子：查密钥

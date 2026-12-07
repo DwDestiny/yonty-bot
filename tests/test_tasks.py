@@ -185,13 +185,20 @@ class TaskTest(unittest.TestCase):
         self.assertEqual((d['model'], d['effort']), ('', ''))
         seen = Path(self.t.agents_seen_path()); seen.unlink(missing_ok=True)
         self.addCleanup(lambda: seen.unlink(missing_ok=True))
+        home = tempfile.TemporaryDirectory(); self.addCleanup(home.cleanup)
+        bindir = Path(home.name) / 'bin'; bindir.mkdir()
+        fake = bindir / 'claude'; fake.write_text('#!/bin/sh\necho "claude-code 1.0.0"\n'); fake.chmod(0o755)
+        old_home, old_path = os.environ.get('HOME'), os.environ.get('PATH')
+        os.environ['HOME'] = home.name; os.environ['PATH'] = str(bindir)
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old_path or ''))
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old_home or ''))
         self.assertEqual(self.t.model_label({'model': 'haiku', 'effort': 'low'}), 'Claude Code · haiku · 思考 low')
-        self.assertEqual(self.t.model_label({'model': 'haiku'}), 'Claude Code · haiku · 思考档跟随 Claude Code 自己的设置')
-        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · 模型跟随 Claude Code 自己的设置 · 思考 low')
-        self.assertEqual(self.t.model_label({}), 'Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
+        self.assertEqual(self.t.model_label({'model': 'haiku'}), 'Claude Code · haiku · 思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 haiku xhigh')
+        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · 思考 low · 模型未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus low')
+        self.assertEqual(self.t.model_label({}), 'Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh')
         self.t.note_agent_model('claude', 'claude-test-9')
-        self.assertEqual(self.t.model_label({}), 'Claude Code · claude-test-9（Claude Code 自己的设置）')
-        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · claude-test-9（Claude Code 自己的设置） · 思考 low')
+        self.assertEqual(self.t.model_label({}), 'Claude Code · claude-test-9 · 思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 claude-test-9 xhigh')
+        self.assertEqual(self.t.model_label({'effort': 'low'}), 'Claude Code · claude-test-9 · 思考 low')
 
     def test_check_repo(self):
         self.assertIsNone(self.t.check_repo(str(self.repo))[1])
@@ -1604,6 +1611,47 @@ class TaskTest(unittest.TestCase):
         self.assertNotEqual(push('HEAD:refs/heads/feature', env).returncode, 0)
         self.assertEqual(push('HEAD:bot/9-1121', env).returncode, 0)
         self.assertEqual(push('HEAD:main', self.t.hook_env(True, True, '', 'feishu')).returncode, 0)   # 主人本人不受限
+
+
+class ChatTaskDisplayTest(unittest.TestCase):
+    """体验批 B：成员对话的一轮不是交付任务。列表、详情、停工和 /team 都按这个边界展示。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def chat_task(self, title='写一页文档'):
+        x = self.e.task(title=title, member='负责人', model='', effort='', thing='成员-临时-proj-1')
+        self.t.update(x['id'], _force=True, chat='p2p:oc_p')
+        return self.t.load(x['id'])
+
+    def test_chat_round_is_separate_in_tasks_detail_and_stop(self):
+        chat = self.chat_task()
+        delivery = self.e.task(title='交付活')
+        out = self.b.task_command(self.e.ev('/tasks'))
+        self.assertIn('交付任务', out); self.assertIn('对话中', out)
+        ref = self.t.ref(chat)
+        chat_lines = [l for l in out.splitlines() if ref in l]
+        self.assertEqual(len(chat_lines), 1, out)
+        self.assertIn('对话中', chat_lines[0]); self.assertNotIn(chat.get('branch') or 'bot/', chat_lines[0])
+        self.assertLess(out.index('交付任务'), out.index('对话中'), out)
+
+        detail = self.b.task_detail(chat, True, True)
+        self.assertEqual(detail.splitlines()[0], '这是成员对话，不是交付任务。')
+        for word in ('分支', '工作树', '检查点', '切出，合并到'):
+            self.assertNotIn(word, detail)
+        self.assertIn('Claude Code', detail, '对话轮详情仍要写明智能体、模型和思考档')
+
+        stopped = self.b.hold_project(chat['project'], True)
+        self.assertNotIn(ref, stopped)
+        self.assertEqual(self.t.load(chat['id'])['status'], 'running', '项目停工清单不收对话轮')
+        self.assertEqual(self.t.load(delivery['id'])['status'], 'waiting')
+
+    def test_team_shows_temp_member_purpose_not_internal_name(self):
+        chat = self.chat_task('写一页文档')
+        self.t.sibling_save(chat, 1, '现状：写一页文档')
+        out = self.b.team_view()
+        self.assertNotIn('成员-临时-proj-1', out)
+        self.assertIn('临时：写一页文档', out)
 
 
 if __name__ == '__main__':

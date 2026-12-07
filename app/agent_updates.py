@@ -558,12 +558,12 @@ def tick(cfg, agents_conf, tell, decide=None):
         for r in asks: note(r["name"], told=r["latest"])
 
 
-def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None):
+def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None, lang="zh"):
     """/agents …：不带参数列出；check 现在查；update 名字、resume 名字只有主人能用，耗时的放到后台做，做完再说。"""
     a = text.split()[1:]
     aa = agent_adapters()
     if not a:
-        return aa.default_line(tasks_conf or {}) + "\n" + list_text(agents_conf)
+        return aa.default_line(tasks_conf or {}, lang=lang) + "\n" + list_text(agents_conf)
     names = configured(agents_conf)
     def bg(f): bg_start("yb-bg-agent-updates-check", lambda: tell(f()))
     if a[0] in ("models", "refresh", "default", "use"):

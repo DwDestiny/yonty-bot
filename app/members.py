@@ -1467,7 +1467,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or f"成员-{m['name']}", v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
-    task_round = tools is not None or bool(schedule) or not (extra or {}).get("chat")
+    task_round = tools is not None or bool(schedule) or not tk.is_chat_task(extra or {})
     given_scope = (extra or {}).get("scope")
     if given_scope: kw["scope"] = given_scope
     else:
@@ -1625,7 +1625,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
         return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "")
     now = time.time()
-    recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
+    recent = [x for x in tk.all_tasks() if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
     if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)

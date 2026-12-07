@@ -18,10 +18,35 @@ TEXT = {
     },
     "model.live_tasks": {"zh": "在干的任务：{items}", "en": "Active tasks: {items}"},
     "model.effort": {"zh": " · 思考 {effort}", "en": " · effort {effort}"},
+    "model.effort_short": {"zh": "思考 {effort}", "en": "effort {effort}"},
     "model.usage": {
         "zh": "换：`/model 主控 opus xhigh`、`/model 短名#N agy`、`/model 主控 默认`",
         "en": "Change: `/model controller opus xhigh`, `/model short-name#N agy`, `/model controller default`",
     },
+    "model.unfixed_both": {
+        "zh": "模型和思考档未固定，由 {label} 当场决定",
+        "en": "model and thinking level are not fixed; {label} decides when it runs",
+    },
+    "model.unfixed_model": {
+        "zh": "模型未固定，由 {label} 当场决定",
+        "en": "model is not fixed; {label} decides when it runs",
+    },
+    "model.unfixed_effort": {
+        "zh": "思考档未固定，由 {label} 当场决定",
+        "en": "thinking level is not fixed; {label} decides when it runs",
+    },
+    "model.fix_hint": {
+        "zh": "固定：{command}",
+        "en": "pin it: {command}",
+    },
+    "chat.not_delivery": {
+        "zh": "这是成员对话，不是交付任务。",
+        "en": "This is a member conversation, not a delivery task.",
+    },
+    "chat.active": {"zh": "对话中", "en": "in conversation"},
+    "tasks.delivery_head": {"zh": "交付任务", "en": "Delivery tasks"},
+    "tasks.chat_head": {"zh": "对话中", "en": "In conversation"},
+    "tasks.none_here": {"zh": "没有", "en": "none"},
     "model.no_chat_adapter": {
         "zh": "{agent} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换",
         "en": "The {agent} adapter cannot run {who} chat turns yet, so {who} keeps its agent; model and effort can still change",
@@ -78,7 +103,7 @@ TEXT = {
     "agents.subscription": {"zh": "走订阅额度", "en": "uses the subscription quota"},
     "agents.subscription_usage": {"zh": "走订阅额度，用量看 /usage", "en": "uses the subscription quota; see /usage"},
     "agents.available": {"zh": "可用", "en": "available"},
-    "agents.builtin": {"zh": "内置，模型和思考档按 /model 或它自己的设置", "en": "built in; model and thinking level follow /model or its own setting"},
+    "agents.builtin": {"zh": "内置；模型和思考档可由 /model 固定，未固定时由 Claude Code 当场决定", "en": "built in; model and thinking level can be pinned with /model; if unfixed, Claude Code decides when it runs"},
     "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
     "agents.choice_need_prefer": {"zh": "--prefer 要写推荐用的智能体", "en": "--prefer must name the recommended agent"},
     "agents.choice_bad_do": {"zh": "--do 只能是 list、choose 或 default", "en": "--do must be list, choose, or default"},
@@ -95,6 +120,22 @@ TEXT = {
     "agents.default_none": {"zh": "没有满足 {purpose} 的缺省智能体：{reasons}", "en": "no default agent satisfies {purpose}: {reasons}"},
     "agents.default_line": {"zh": "缺省智能体：{label}（{name}）（{source}）", "en": "Default agent: {label} ({name}) ({source})"},
     "agents.default_line_none": {"zh": "缺省智能体：暂无可用", "en": "Default agent: none available"},
+    "agents.default_explain_config": {
+        "zh": "来源：config.json 的 tasks.default_agent 固定。改动：编辑 config.json；主人 /agents use 不会生效。",
+        "en": "Source: pinned by tasks.default_agent in config.json. Change it by editing config.json; owner /agents use does not take effect.",
+    },
+    "agents.default_explain_owner": {
+        "zh": "来源：主人用 /agents use 固定。换一家：/agents use 名字；恢复自动：/agents use auto；自动时的顺序：config.json 的 tasks.agents_order。",
+        "en": "Source: pinned by the owner with /agents use. Change: /agents use name; restore automatic choice: /agents use auto; automatic order: tasks.agents_order in config.json.",
+    },
+    "agents.default_explain_order": {
+        "zh": "来源：按顺序自动选的第一家可用。固定当前这家：/agents use {name}；固定别家：/agents use 名字；恢复自动：/agents use auto；改顺序：编辑 config.json 的 tasks.agents_order。",
+        "en": "Source: the first usable agent chosen automatically in order. Pin this one: /agents use {name}; pin another: /agents use name; restore automatic choice: /agents use auto; change the order: edit tasks.agents_order in config.json.",
+    },
+    "agents.default_degraded": {
+        "zh": "你定的是 {preferred}，因为 {preferred} 不能用（{why}），这次用 {label}（{name}）。",
+        "en": "You chose {preferred}; because {preferred} cannot be used ({why}), this time {label} ({name}) is used.",
+    },
     "agents.source_config": {"zh": "配置", "en": "config"},
     "agents.source_owner": {"zh": "主人定的", "en": "owner-chosen"},
     "agents.source_order": {"zh": "按顺序第一家可用", "en": "first available by order"},

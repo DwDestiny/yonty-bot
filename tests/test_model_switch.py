@@ -31,7 +31,7 @@ class ModelSwitch(TT.Base):
         return self.b.service_command(dict(self.e.ev(text), **kw))
 
     def test_ctrl_model_applies_next_turn(self):
-        self.assertIn('主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置', self.cmd('/model'))
+        self.assertIn('主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh', self.cmd('/model'))
         self.assertIn('下一轮生效', self.cmd('/model 主控 opus xhigh'))
         self.assertNotIn('项目经理', self.cmd('/model'), '5.0：没有项目经理这一层，成员的模型在成员档案里')
         self.assertIn('没有 项目经理', self.cmd('/model 项目经理 sonnet'))
@@ -50,13 +50,28 @@ class ModelSwitch(TT.Base):
     def test_status_has_no_default_wording(self):
         out = self.cmd('/model')
         self.assertNotIn('默认模型', out)
-        self.assertEqual(out.splitlines()[0], '主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
-        self.assertEqual(out.count('模型和思考档跟随 Claude Code 自己的设置'), 1, '同一句话不重复两遍')
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh')
+        self.assertEqual(out.count('模型和思考档未固定，由 Claude Code 当场决定'), 1, '同一句话不重复两遍')
 
     def test_status_shows_seen_claude_model(self):
         self.t.note_agent_model('claude', 'claude-seen-test-9')
         out = self.cmd('/model')
-        self.assertEqual(out.splitlines()[0], '主控：Claude Code · claude-seen-test-9（Claude Code 自己的设置）')
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · claude-seen-test-9 · 思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 claude-seen-test-9 xhigh')
+
+
+    def test_status_reads_claude_settings_model_and_effort(self):
+        d = self.e.home / '.claude'; d.mkdir(exist_ok=True)
+        (d / 'settings.json').write_text('{"model":"claude-config-test-9","effort":"high"}', encoding='utf-8')
+        self.assertEqual(self.cmd('/model').splitlines()[0], '主控：Claude Code · claude-config-test-9 · 思考 high')
+
+    def test_status_reads_model_reported_by_claude_version(self):
+        f = self.e.bin / 'claude'
+        f.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo \'{"model":"claude-version-test-9","effort":"high"}\'; exit 0; fi\nexit 1\n')
+        f.chmod(0o755)
+        out = self.cmd('/model').splitlines()[0]
+        self.assertIn('claude-version-test-9', out)
+        self.assertIn('思考 high', out)
+        self.assertNotIn('跟随', out)
 
     def test_status_lists_choices(self):
         self.only_agy()
@@ -85,7 +100,7 @@ class ModelSwitch(TT.Base):
         self.cmd('/model 主控 agy')
         out = self.cmd('/model 主控 默认')
         self.assertIn('智能体换回 Claude', out)
-        self.assertIn('Claude Code · 模型和思考档跟随 Claude Code 自己的设置', out)
+        self.assertIn('Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh', out)
 
     def test_only_owner_and_bad_words(self):
         self.assertIn('只有', self.cmd('/model 主控 opus', sender_id=A.MATE))

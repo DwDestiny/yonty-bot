@@ -889,7 +889,7 @@ def hold_project(p, on):
     """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。"""
     team.set_held(p, on); n = []
     for t in tasks.all_tasks():
-        if t.get("project") != p or t.get("schedule"): continue
+        if t.get("project") != p or t.get("schedule") or tasks.is_chat_task(t): continue
         if on and t["status"] == "running" and t.get("exec") != "cloud":
             tasks.update(t["id"], status="waiting", held=True); tasks.stop(t); n.append(tasks.ref(t))
         elif not on and t.get("held"):
