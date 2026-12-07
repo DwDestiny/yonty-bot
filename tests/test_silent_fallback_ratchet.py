@@ -30,6 +30,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import app_python_sources  # noqa: E402
 
 FIX = ('改法：1) 让错误继续抛出；2) 返回带错误/原因的值（例如 None, "原因" 或 {"error": ...}），并让它到用户看得见的回执、状态或决策日志；'
        '3) 确实只能静默的，在 REGISTRY 登记为什么。不要把失败换成空默认值继续跑。')
@@ -624,7 +626,7 @@ def hook_failclosed_problems():
 
 def scan_app():
     rows = []
-    for p in sorted(APP.rglob('*.py')):
+    for p in app_python_sources():
         rows += scan_text(p.read_text(encoding='utf-8'), p.relative_to(ROOT).as_posix())
     return rows
 

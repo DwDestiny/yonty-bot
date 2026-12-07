@@ -37,6 +37,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import app_python_sources as python_sources  # noqa: E402
 
 # 起子进程的函数：限定名 -> 程序是第几个位置参数；'shell' 表示第一个参数是整串交给 /bin/sh 的命令串
 SPAWN_ARG = {
@@ -433,12 +435,6 @@ class _Src:
 def scan_source(src, rel='<memory>'):
     """一份源码里的全部发现：[(文件, 作用域, 类别, 写法, 行号, 一句话)]。"""
     return _Src(src, rel).scan()
-
-
-def python_sources():
-    """app/ 下要扫的文件：*.py，和第一行 shebang 认得出是 Python 的脚本（git 钩子 fcb-githook 没有 .py）。"""
-    for p in sorted((ROOT / 'app').rglob('*')):
-        if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
 
 
 def scan_app():
