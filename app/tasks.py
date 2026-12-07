@@ -8,6 +8,10 @@ Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（�
         <id> 是内部句柄（目录名、单元名、FCB_TASK_ID）；对人一律显示“短名#N”：每个项目（仓库）各自从 1 编，见 ref()
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
+规则文件和换家（5.0）：开工前核对规则文件装不装得下，只经 rules_fit(agent, 开工时实际要用的那一份数据)；任务和成员的开工输入只从 task_rules_input 取，核对和开工读同一份；
+        换不换家只问 may_switch_agent；派活、建任务、老定时任务（scheduler.py 的 fire）建任务前先问 launch_refusal。
+        新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
+        登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
 """
 import errno, hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 

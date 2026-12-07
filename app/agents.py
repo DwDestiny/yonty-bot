@@ -5,6 +5,8 @@ Input:  tasks 模块（tk）、任务、提示；config.json 的 tasks.agents.<�
 Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Claude 的 stream-json 形状，env()、home()、binds() 给环境和沙箱用，usage() 查各家额度（统一形状）；
         available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
+        “这家用不了、怎么办”只有一个来源：每家在适配器类上登记登录命令 login_cmd，how_to 给装法（deps.json 的 install）和登录命令，
+        refusal(info, then) 把原因和它接成一句，说这家不能用的回执都从它出
 """
 import codecs, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import importlib.util

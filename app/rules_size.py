@@ -3,7 +3,8 @@
 
 Input:  准则、总览、守则的文本，常驻提示词 [(标题, 正文)]；智能体的适配器类（读它上面的 rules_max、rules_head），或者直接给上限和文件头
 Output: 拼好的文件；字节数；超限时给主人看的一段话（各节多大、精简哪里），没超就是空串
-Pos:    tasks.py（拼系统提示、/status、换智能体、启动体检、每轮开工）、agents.py 的 agy 适配器（写盘前）和 scripts/scaffold.py（升级后提示）共用，只用标准库；
+Pos:    tasks.py（拼系统提示、/status、换智能体、派活、触发器、每轮开工、启动体检，都经 tasks.rules_fit 来调）、agents.py 的 agy 适配器（写盘前，直接调）
+        和 scripts/scaffold.py（升级后提示，直接调）共用，只用标准库；
         这里不 import agents、tasks（scaffold 会把它单独加载）：每家的上限和文件头是适配器类上的 rules_max / rules_head，没有的读成“没有上限、没有文件头”
 """
 import importlib.util, os

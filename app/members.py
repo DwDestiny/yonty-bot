@@ -7,7 +7,9 @@
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
-Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新键，不改原来档案的文件名和定时记录；5.0 迁移改了成员的上级（旧版本读到“主人”当找不到上级，只是不再下放权限），前先备份到 state/backup-5.0/。设计见 docs/members.md
+Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新键，不改原来档案的文件名和定时记录；5.0 迁移改了成员的上级（旧版本读到“主人”当找不到上级，只是不再下放权限），前先备份到 state/backup-5.0/（入口 migrate5）。设计见 docs/members.md
+        规则文件的核对：fire 建任务前先核，装不下回 FireRefusal（带说给主人听的那句，记“触发器没开工”用 fire_refused）；
+        建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝
 """
 import hashlib, importlib.util, json, os, re, time
 
