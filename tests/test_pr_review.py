@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 import test_accept_flow as A  # noqa: E402
 
 SLUG = 'acme/widgets'
@@ -189,7 +190,7 @@ class ReviewPostTest(ReviewBase):
 
     def test_member_with_approved_action_posts_directly(self):
         self.action(danger='对外')
-        d = self.M.load(self.me); d['members']['评审员']['approved'] = {'actions': ['pr-review'], 'agent': 'devin'}; d['members']['评审员'].setdefault('perms', {})['actions'] = ['pr-review']; self.M.save(self.me, d)
+        TB.edit_member(self.t, '评审员', approved={'actions': ['pr-review'], 'agent': 'devin'}, perms=dict((TB.member(self.t, '评审员') or {}).get('perms') or {}, actions=['pr-review']))
         t = self.done_task()
         said = self.t._mod('review').post(self.me, t, '意见2')
         self.assertTrue(self.out.exists(), said); self.assertIn('意见2', self.out.read_text())
@@ -251,7 +252,7 @@ class ReviewHardBlockTest(ReviewBase):
         return self.e.hook('scope_guard.py', tool, ti, FCB_SCOPE=e['FCB_SCOPE'], **env).returncode
 
     def widen_member(self):
-        d = self.M.load(self.me); d['members']['评审员']['perms'] = {'tools': ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write', 'WebFetch'], 'read': [], 'to': '主控'}; self.M.save(self.me, d)
+        TB.edit_member(self.t, '评审员', perms={'tools': ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write', 'WebFetch'], 'read': [], 'to': '主控'})
 
     def test_scope_is_forced_and_hook_blocks_commands_and_writes(self):
         self.widen_member()   # 成员自己的权限、模板写了 Bash、Edit、Write：评审任务照样不给
@@ -328,10 +329,7 @@ class ReviewFireBlockedNoticeTest(ReviewBase):
 
     def use_agy(self):
         A.vendor_fakes(self.e, ('agy',))
-        p = self.e.inst / 'state' / 'members.json'
-        d = json.loads(p.read_text(encoding='utf-8'))
-        d['members']['评审员'].update(agent='agy', agent_req='agy', model='gemini-4-neon-medium', effort='', model_owner=False)
-        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        TB.edit_member(self.t, '评审员', agent='agy', agent_req='agy', model='gemini-4-neon-medium', effort='', model_owner=False)
 
     def owner_texts(self):
         return [x[2] for x in self.e.sent if x[0] == 'lark' and '评审 ' in x[2] and '没开工' in x[2]]

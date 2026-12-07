@@ -7,6 +7,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的。范围、护栏、�
 import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import bases as TB  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 
 LEAD = '负责人'
@@ -246,7 +247,7 @@ class ScopedLead(Base):
 
     def test_legacy_schedule_member_cannot_lead(self):
         self.sub('定时甲', '--line', 'A')
-        d = self.M.load(self.me); d['members']['定时甲']['legacy_schedule'] = 'proj#S1'; self.M.save(self.me, d)
+        TB.edit_member(self.t, '定时甲', legacy_schedule='proj#S1')
         self.run_as('定时甲')
         rec = self.go('member', '--do', 'add', '--name', 'X', '--repo', str(self.e.repo), '--intro', 'a', '--objective', 'b')
         self.assertFalse(rec['ok']); self.assertIn('不是项目', rec['error'])
@@ -412,7 +413,7 @@ class Trigger(Base):
         self.assertFalse(rec['ok']); self.assertIn('只发给上级', rec['error'])
         rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', '--to', '主人', text='x')
         self.assertFalse(rec['ok']); self.assertIn('下级', rec['error'])
-        d = self.M.load(self.me); d['members']['甲']['perms'] = dict(d['members']['甲']['perms'] or {'tools': ['Read']}, to='主人'); self.M.save(self.me, d)   # 老数据：下级的 to 已经是主人
+        TB.edit_member(self.t, '甲', perms=dict((TB.member(self.t, '甲') or {}).get('perms') or {'tools': ['Read']}, to='主人'))   # 老数据：下级的 to 已经是主人
         rec = self.go('trigger', '--do', 'add', '--member', '甲', '--when', '每 30 分钟', text='x')
         self.assertFalse(rec['ok']); self.assertIn('下级', rec['error'])
         rec = self.go('trigger', '--do', 'add', '--member', LEAD, '--when', '每 30 分钟', '--to', '主人', text='x')   # 对照：主负责人自己的结果可以发给主人

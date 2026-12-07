@@ -1704,15 +1704,10 @@ class GovernanceHarness(OC.Harness):
 class ModelGovernanceTest(GovernanceHarness):
     """智能体自动发现的收口：模型只有主人能定；存量档案、过期清单和关掉的厂家在开工前拦住。"""
     def member_row(self, name):
-        import json as _json
-        d = _json.loads((self.e.inst / 'state' / 'members.json').read_text(encoding='utf-8'))
-        return d['members'][name]
+        return TB.member(self.t, name)
 
     def write_member_row(self, name, **kw):
-        import json as _json
-        p = self.e.inst / 'state' / 'members.json'
-        d = _json.loads(p.read_text(encoding='utf-8')); d['members'][name].update(kw)
-        p.write_text(_json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        TB.edit_member(self.t, name, **kw)
 
     def owner_ctx(self):
         return {'by': '主人', 'project': '', 'write': True, 'creator': {'owner': True, 'private': True, 'name': '小王'},

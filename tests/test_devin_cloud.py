@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 from test_agents import OtherAgentBase  # noqa: E402
 
 PII = ('zhang.wei@example.com', 'Zhang Wei')
@@ -293,7 +294,7 @@ class DevinCloudTest(CloudBase):
         self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '私密路径里的仓库不上云'); tk.CFG['private'] = priv0
         ok, msg = tk.members.command(me, 'member', dict(do='set', name='Dee', cloud='off'), ctx); self.assertTrue(ok, msg)
         self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '成员自己写了关，以成员为准')
-        d = tk.members.load(me); d['members']['Dee'].pop('cloud', None); d['members']['Dee']['perms'] = {'tools': ['Read'], 'read': [], 'to': '主控'}; tk.members.save(me, d)
+        TB.edit_member(tk, 'Dee', cloud=TB.DROP, perms={'tools': ['Read'], 'read': [], 'to': '主控'})
         self.assertNotIn('云端机器上跑', tk.members.profile(me, 'Dee'), '带范围的成员的任务不上云')
 
     def test_killed_client_still_scrubs_stderr(self):

@@ -13,6 +13,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 import test_direct as D  # noqa: E402
 
 
@@ -188,7 +189,7 @@ class CcTest(Base):
         self.assertTrue(self.cmd(st, 'send', '--to', '上级', '--kind', '留言', '--text', '进度汇报 CC-UP')['ok'])
         self.assertTrue([i for i in self.t.inbox_items(mt['id']) if 'CC-UP' in i['text']], '写进了上级的收件箱')
         self.assertEqual([(r['who'], r['dir']) for r in self.b.cc_rows() if 'CC-UP' in r['text']], [('Sub', '→Max')], self.b.cc_rows())
-        d = self.M.load(self.me); d['members']['Max']['status'] = 'retired'; self.M.save(self.me, d)
+        TB.edit_member(self.t, 'Max', status='retired')
         self.cmd(st, 'send', '--to', '上级', '--kind', '留言', '--text', '再汇报 CC-NO')
         self.assertEqual([r for r in self.b.cc_rows() if 'CC-NO' in r['text'] and r['dir'] == '→Max'], [])
 
@@ -203,7 +204,7 @@ class LegacyUpperNoteTest(Base):
     def test_member_sending_straight_to_owner_leaves_lead_a_quiet_note(self):
         """perms.to 明写主人的下级（老定时迁来的那种）直发主人：话原样发主人，同时给主负责人留一条不叫醒的留言（规格 2.6）。"""
         self.member('Old', parent='Max')
-        d = self.M.load(self.me); d['members']['Old']['perms'] = {'to': '主人'}; self.M.save(self.me, d)
+        TB.edit_member(self.t, 'Old', perms={'to': '主人'})
         mt = self.running('Max'); self.t.update(mt['id'], status='waiting')
         ot = self.running('Old')
         self.assertTrue(self.cmd(ot, 'send', '--to', '主人', '--kind', '留言', '--text', '老定时的结果 OLD-1')['ok'])
@@ -216,7 +217,7 @@ class LegacyUpperNoteTest(Base):
     def test_note_for_lead_with_no_task_at_all_is_not_lost(self):
         """主负责人从没跑过任务：老定时成员直发主人时留给它的那条提示不丢，进它的留言箱，它下次开工读到（规格 12.10）。"""
         self.member('Old', parent='Max')
-        d = self.M.load(self.me); d['members']['Old']['perms'] = {'to': '主人'}; self.M.save(self.me, d)
+        TB.edit_member(self.t, 'Old', perms={'to': '主人'})
         self.assertEqual(self.mine('Max'), [])
         ot = self.running('Old')
         self.assertTrue(self.cmd(ot, 'send', '--to', '主人', '--kind', '留言', '--text', '老定时的结果 OLD-2')['ok'])
@@ -365,7 +366,7 @@ class DeliverTest(Base):
         self.assertEqual(f(), a['id'], '直接说话：最近动过的')
         self.t.update(b['id'], status='waiting'); self.assertEqual(f(), b['id'], '有等答复的先给它')
         self.t.update(b['id'], status='running', _force=True); self.t.update(a['id'], _touch=False, updated=0)
-        d = self.M.load(self.me); d['members']['Max']['line'] = '成员-Max'; self.M.save(self.me, d)
+        TB.edit_member(self.t, 'Max', line='成员-Max')
         self.assertEqual(f(), b['id'], '主负责人先它自己的主任务')
 
 

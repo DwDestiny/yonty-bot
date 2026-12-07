@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT_APP = Path(__file__).resolve().parents[1] / 'app'
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 import test_accept_flow as A  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 import test_schedules as S  # noqa: E402
@@ -107,9 +108,9 @@ class ParentTest(Base):
     def test_legacy_parents_read_as_lead(self):
         m = self.add('Amy')
         for old in ('主控', '项目经理', ''):
-            d = self.M.load(self.me); d['members']['Amy']['parent'] = old; self.M.save(self.me, d)
+            TB.edit_member(self.t, 'Amy', parent=old)
             self.assertEqual(self.M.parent_of(self.me, self.M.get(self.me, 'Amy')), '负责人', old)
-        d = self.M.load(self.me); d['members']['负责人']['parent'] = '主控'; self.M.save(self.me, d)
+        TB.edit_member(self.t, '负责人', parent='主控')
         self.assertEqual(self.M.parent_of(self.me, self.M.get(self.me, '负责人')), '主人')   # 主负责人自己没有上级成员
 
     def test_set_parent_rejects_cycle_and_lead_under_member(self):
@@ -421,7 +422,7 @@ class Migrate5Test(Base):
     def test_exactly_one_candidate_is_promoted(self):
         self.e.task(status='done')
         self.put(old_member('甲', self.repo, '主控', line='线甲'), old_member('乙', self.repo, '项目经理'), old_member('丙', self.repo, '主控', legacy_schedule='proj#S2'))
-        d = self.M.load(self.me); d['members']['乙']['parent'] = '主人'; self.M.save(self.me, d)   # 乙已经是别人的上级位置：不算候选
+        TB.edit_member(self.t, '乙', parent='主人')   # 乙已经是别人的上级位置：不算候选
         self.M.migrate5(self.me)
         self.assertEqual(self.projects()['proj']['lead'], '甲')
         get = lambda n: self.M.get(self.me, n)
@@ -433,11 +434,12 @@ class Migrate5Test(Base):
         """4.0 替某个版本的方案自动建的负责人（by 是“服务…”）只管那条线：不算候选。剩下主人或主控建的那一个就是主负责人；一个都不剩就新建。"""
         self.e.task(status='done')
         self.put(old_member('版本甲负责人', self.repo, '项目经理', line='版本甲'), old_member('经理', self.repo, '主控', line='运营'))
-        d = self.M.load(self.me); d['members']['版本甲负责人']['by'] = '服务（方案的负责人）'; d['members']['经理']['by'] = '主控'; self.M.save(self.me, d)
+        TB.edit_member(self.t, '版本甲负责人', by='服务（方案的负责人）'); TB.edit_member(self.t, '经理', by='主控')
         self.M.migrate5(self.me)
         self.assertEqual(self.projects()['proj']['lead'], '经理')
         self.assertEqual(self.M.get(self.me, '版本甲负责人')['parent'], '经理')
-        d = self.M.load(self.me); d.pop('migrated5'); d['members']['经理']['status'] = 'retired'; d['members']['版本甲负责人']['parent'] = '项目经理'; self.M.save(self.me, d)
+        d = self.M.load(self.me); d.pop('migrated5'); self.M.save(self.me, d)   # 重跑迁移；成员的字段经 bases 的小工具改
+        TB.edit_member(self.t, '经理', status='retired'); TB.edit_member(self.t, '版本甲负责人', parent='项目经理')
         self.M.psave(self.me, {})
         self.M.migrate5(self.me)
         self.assertEqual(self.projects()['proj']['lead'], 'proj负责人')
@@ -447,11 +449,11 @@ class Migrate5Test(Base):
         self.e.task(status='done')
         self.put(old_member('甲', self.repo, '主控', line='线甲'))
         b = self.e.b
-        before = dict(self.M.load(self.me)['members']['甲'])
+        before = dict(TB.member(self.t, '甲'))
         b.save(b.UPGRADE_FILE, {'status': 'restarting', 'updated': time.time(), 'from': '4.2.3', 'to': '5.0.0'})
         b.migrate_start(); b.upgrade_tick()
         d = self.M.load(self.me)
-        self.assertEqual(d['members']['甲'], before, '观察期里成员一个字不动（上级还是“主控”）'); self.assertNotIn('migrated5', d)
+        self.assertEqual(TB.member(self.t, '甲'), before, '观察期里成员一个字不动（上级还是“主控”）'); self.assertNotIn('migrated5', d)
         self.assertFalse(self.state('projects.json').exists()); self.assertFalse((self.e.inst / 'state' / 'backup-5.0').exists())
         b.save(b.UPGRADE_FILE, {'status': 'done', 'updated': time.time(), 'from': '4.2.3', 'to': '5.0.0', 'reported': True})
         b.upgrade_tick()

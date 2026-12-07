@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 from bases import OWNER  # noqa: E402
+import bases as TB  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,7 +99,10 @@ class MemberTest(Base):
         ok, msg = self.cmd('member', do='retire', name='Max', why='不要了')
         self.assertTrue(ok, msg)
         self.assertEqual(self.M.get(self.me, 'Max')['status'], 'retired')
-        self.assertFalse(self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y')[0])   # 退场的也占着名字
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y')
+        self.assertTrue(ok, msg)   # #134：退场的成员不占名字。它的键还占着，新成员的键是 Max-2、名字是 Max
+        self.assertEqual((TB.member(self.t, 'Max')['name'], TB.member(self.t, 'Max')['status']), ('Max-2', 'active'))
+        self.assertEqual(self.M.resolve(self.me, 'Max'), 'Max-2')
 
     def test_only_owner_chain_writes_and_lead_only_own_project(self):
         ro = dict(self.ctx, write=False)
@@ -181,8 +185,9 @@ class OnboardingCommandTest(Base):
         r3 = e.b.service_command(e.ev(f'/projects init {repo}'))
         help_text = e.b.help_text(e.ev('/help'), True) + '\n' + e.b.help_text(e.ev('/help'), True, 'all')
         self.assertIn('not a git repository', r1); self.assertIn('member names must be', r2)
-        self.assertIn('engrepo-lead is now the project lead', r3)
-        self.assertIsNotNone(e.t.members.get(e.t._me(), 'engrepo-lead'))
+        self.assertIn('Max is now the project lead for engrepo', r3)   # 不写成员名：从英文名字表里取第一个没被占用的，回执写明
+        self.assertIn('from its built-in name list', r3)
+        self.assertEqual(e.t.members.resolve(e.t._me(), 'Max'), 'Max')
         for text in (r1, r2, r3, help_text): self.assertIsNone(cjk.search(text), text[:500])
 
 
@@ -739,7 +744,7 @@ class TriggerTest(Base):
     def test_old_coordinator_trigger_goes_to_lead_inbox(self):
         """老实例里留下的“协调”成员身上的触发器：5.0 改投项目主负责人成员（写进它的收件箱，署触发器、不带主人身份），不再有项目经理会话。"""
         self.add('经理')
-        d = self.M.load(self.me); d['members']['经理']['template'] = '协调'; self.M.save(self.me, d)   # 老数据：新建已不允许这个模板
+        TB.edit_member(self.t, '经理', template='协调')   # 老数据：新建已不允许这个模板
         self.assertIsNone(self.M.fire_coord(self.me, self.M.get(self.me, '经理'), '每天早上看一遍看板', 'proj#S9'))
         lead = self.M.lead_of(self.me, 'proj')['name']
         items = [x for t in self.t.all_tasks() if t.get('member') == lead for x in self.t.inbox_items(t['id'])]
@@ -1121,12 +1126,14 @@ class MigrateTest(Base):
         self.M.migrate(self.me)
         m = next(x for x in self.M.live(self.me) if x.get('legacy_schedule') == sc['ref'])
         lst = self.cmd('trigger', do='list')[1]
-        self.assertIn(sc['ref'], lst); self.assertIn(m['name'], lst); self.assertIn('沿用' + m['name'] + '之前的经验', lst)
+        shown = self.M.display(m)   # 升级时按定时任务建的成员：键还是定时编号（proj-S1），名字从名字表里取；清单、命令里写的都是名字
+        self.assertNotEqual(shown, m['name'])
+        self.assertIn(sc['ref'], lst); self.assertIn(shown, lst); self.assertNotIn(m['name'], lst); self.assertIn('沿用' + shown + '之前的经验', lst)
         run = sch.fire(self.me, sch.by_ref(sc['ref']))
-        ok, msg = self.cmd('member', do='retire', name=m['name'])
+        ok, msg = self.cmd('member', do='retire', name=shown)
         self.assertFalse(ok); self.assertIn(self.t.ref(run), msg)
         self.t.update(run['id'], status='cancelled')
-        self.assertTrue(self.cmd('member', do='retire', name=m['name'])[0])
+        self.assertTrue(self.cmd('member', do='retire', name=shown)[0])
         self.assertEqual(sch.by_ref(sc['ref'])['status'], 'stopped')
 
     def test_only_unfinished_lead_plans_get_lines(self):
