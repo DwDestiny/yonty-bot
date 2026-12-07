@@ -55,6 +55,7 @@ def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、sched
 fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
 LANG = i18n.language(CFG)
+INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)

@@ -2,8 +2,8 @@
 """中英双语地基：文案表、协议词别名、实例语言。
 
 Input:  同目录 config.json 的顶层 language（缺省 zh）；调用方给的语言、文案键和命名参数
-Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；language() 的 zh/en
-Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执和动作待批提示已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
+Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；aliases() 的别名清单；language() 的 zh/en
+Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执、动作待批提示、预算和定时/派活批准文案已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
 """
 import json
 import os
@@ -213,6 +213,11 @@ TEXT = {
     "budget.command": {"zh": "{ref} 预算加到 {amount}", "en": "{ref} budget to {amount}"},
     "budget.receipt.continue": {"zh": "我已按“继续”把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "I treated “continue” as approval to raise the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
     "budget.receipt.followup": {"zh": "这条追加会让任务继续跑，我已把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "This follow-up keeps the task running, so I raised the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
+    "budget.why.manual": {"zh": "{who}调到 {amount}", "en": "{who} set it to {amount}"},
+    "budget.why.continue": {"zh": "{who}让接着干，自动加到 {amount}", "en": "{who} asked to continue, so it was automatically raised to {amount}"},
+    "budget.why.followup": {"zh": "{who}追加了要求，续到 {amount}", "en": "{who} added requirements, so it was extended to {amount}"},
+    "task.need.pending": {"zh": "要{owner}批：{allow} 或 {deny}", "en": "needs approval from {owner}: {allow} or {deny}"},
+    "task.coworker.pending": {"zh": "已请{owner}批准（权限请求 {pid}），批了就开工（任务 {ref}）。", "en": "{owner} has been asked for approval (permission request {pid}); work starts once approved (task {ref})."},
     "schedule.bad_when": {"zh": "定时任务没建：时间表看不懂。可以写“每天 09:00”“每 30 分钟”“cron 0 9 * * *”“一次 2026-12-01 09:00”或“自定 最短 10 分钟 最长 1 天”。", "en": "Scheduled task not created: I cannot understand the schedule. Use one of the documented daily, interval, once, cron, or bounded self-paced forms."},
     "schedule.when.daily": {"zh": "每天 {hm}", "en": "daily at {hm}"},
     "schedule.when.every": {"zh": "每 {duration}", "en": "every {duration}"},
@@ -245,6 +250,10 @@ TEXT = {
     "schedule.usage.unknown": {"zh": "看不懂“{verb}”：这里只能写 pause、resume、stop、approve。例子：`/schedule pause proj#S1`。", "en": "Cannot understand “{verb}”: use pause, resume, stop, or approve. Example: `/schedule pause proj#S1`."},
     "schedule.command.result": {"zh": "{ref}「{name}」现在是：{status}；{next}。", "en": "{ref} '{name}' is now: {status}; {next}."},
     "schedule.command.stop_result": {"zh": "{ref}「{name}」已停用：之后不会再运行；历史还在。", "en": "{ref} '{name}' has been disabled: it will not run again; its history is kept."},
+    "schedule.probe.changed": {"zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。确认改动没问题后主人发 {cmd}，按现在的内容重新记哈希。", "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. If the change is intended, the owner can send {cmd}; the current content will be recorded as the approved hash."},
+    "schedule.approve.waiting_perm": {"zh": "{ref} 有权限请求 {pid} 等主人定；批准：{allow}，拒绝：{deny}。", "en": "{ref} has permission request {pid} waiting for the owner; approve: {allow}; deny: {deny}."},
+    "schedule.resume.proposed_perm": {"zh": "{ref} 还没批，批了才跑；批准：{allow}，拒绝：{deny}。", "en": "{ref} is not approved yet and runs only after approval; approve: {allow}; deny: {deny}."},
+    "schedule.resume.proposed": {"zh": "{ref} 还没批，批了才跑（{cmd}）。", "en": "{ref} is not approved yet and runs only after approval ({cmd})."},
     "schedule.created": {"zh": "定时任务 {ref}「{name}」{action}：{when}，{next}。", "en": "Scheduled task {ref} '{name}' {action}: {when}, {next}."},
     "schedule.action.create": {"zh": "建好了", "en": "created"},
     "schedule.action.replace": {"zh": "改好了，内容整份换成了这次的", "en": "updated as a whole replacement"},
@@ -600,6 +609,9 @@ PROTOCOL_ALIASES = {
         "continue": {"zh": ["接着"], "en": ["continue"], "legacy": []},
         "new": {"zh": ["新开"], "en": ["new"], "legacy": []},
     },
+    "inbox_kind": {
+        "instruction": {"zh": ["指令"], "en": ["指令"], "legacy": []},
+    },
     "perm": {
         "config": {"zh": ["改配置"], "en": ["config change"], "legacy": []},
         "timeout_auto_deny": {"zh": ["超时自动拒绝"], "en": ["automatic denial on timeout"], "legacy": []},
@@ -713,6 +725,15 @@ PROTOCOL_ALIASES = {
         "project": {"zh": ["项目"], "en": ["项目"], "legacy": []},
         "role": {"zh": ["角色"], "en": ["角色"], "legacy": []},
     },
+    "budget_intent": {
+        "continue_prefix_plain": {"zh": ["那就", "那"], "en": [], "legacy": []},
+        "continue_prefix_punct": {"zh": ["好", "请"], "en": [], "legacy": []},
+        "continue_open": {"zh": ["继续"], "en": [], "legacy": []},
+        "continue_more": {"zh": ["接着干", "接着做", "继续做"], "en": [], "legacy": []},
+        "continue_blocker": {"zh": ["吗", "不"], "en": [], "legacy": []},
+        "status": {"zh": ["进度", "进展", "状态", "怎么样", "如何", "做完了吗", "好了吗"], "en": ["progress", "status", "how far"], "legacy": []},
+        "work": {"zh": ["改", "加", "修", "写", "继续", "接着"], "en": ["implement", "fix", "add", "change", "write", "continue"], "legacy": []},
+    },
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []},
         "perm_request_updated": {"zh": ["权限请求换新版"], "en": ["permission request replaced"], "legacy": []},
@@ -763,6 +784,16 @@ def canon(ns, value):
         words = [ident, *row.get("zh", []), *row.get("en", []), *row.get("legacy", [])]
         if word in {x.lower() for x in words}: return ident
     return None
+
+
+def aliases(ns, ident, lang=""):
+    """一个协议词或一类输入意图的别名。给了语言只取那种语言；没给取 zh、en、legacy 的全部，顺序稳定、去重。"""
+    try: row = PROTOCOL_ALIASES[ns][ident]
+    except KeyError as e: raise KeyError(f"i18n 协议词 {ns}/{ident} 不存在") from e
+    if lang:
+        if lang not in row: raise KeyError(f"i18n 协议词 {ns}/{ident} 没有语言 {lang!r}")
+        return list(row[lang])
+    return list(dict.fromkeys([*row.get("zh", []), *row.get("en", []), *row.get("legacy", [])]))
 
 
 def label(ns, ident, lang):

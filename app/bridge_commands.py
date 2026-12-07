@@ -282,9 +282,10 @@ def task_detail(t, owner, full=False):
     if tasks.gate_text(t): lines.append(tasks.gate_text(t, True))
     who = br.owner_as(owner)   # 主人自己问主人：说“你”；同事问：说主人的名字
     if t.get("perm"):
-        pending_need = f"要{who}批：{br.BT}{tasks.present.approval_cmd('allow', t['perm'])}{br.BT} 或 {br.BT}{tasks.present.approval_cmd('deny', t['perm'])}{br.BT}"
+        yes, no = tasks.present.approval_cmd('allow', t['perm']), tasks.present.approval_cmd('deny', t['perm'])
     else:
-        pending_need = f"要{who}批：{br.BT}{tasks.present.approval_cmd('approve', n)}{br.BT} 或 {br.BT}{tasks.present.approval_cmd('reject', n)}{br.BT}"
+        yes, no = tasks.present.approval_cmd('approve', n), tasks.present.approval_cmd('reject', n)
+    pending_need = tasks.tr("task.need.pending", owner=who, allow=br.BT + yes + br.BT, deny=br.BT + no + br.BT)
     need = {"pending": pending_need, "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
             "failed": f"要接着干就回 {br.BT}{n} 继续{br.BT}", "lost": f"要接着干就回 {br.BT}{n} 继续{br.BT}"}.get(t["status"])
     if t.get("held"): need = f"停工中，{br.BT}/resume {t.get('project')}{br.BT} 复工"
@@ -1132,9 +1133,9 @@ def dispatch_one(ev, d, to_owner=None):
                 + ("独立验收：先由验收角色写测试，负责人不能改\n" if t.get("accept") else "")
                 + f"归到：“{t.get('thing') or tasks.MAIN_THING}”" + ("（新开的事）" if t.get("thing_new") else "（已有的事，接着它的负责人干）")
                 + f"\n任务书：\n{brief}")
-        st, _pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
+        st, pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
         if st == "auto": return (head + f"\n\n{t.get('member')} 有{br.OWNER_NAME}的“总是允许”，排上了，任务 {n}。").strip()
-        return (head + f"\n\n已请{br.OWNER_NAME}批准，批了就开工（任务 {n}）。").strip()
+        return (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.OWNER_NAME, pid=pid, ref=n)).strip()
 
 
 def plan_thing(ev, d, plan=None):
