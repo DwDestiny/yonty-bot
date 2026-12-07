@@ -281,7 +281,8 @@ def help_text(ev, owner):
           ("/schedules", "定时任务", br.TASKS_ON))
     group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
           ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
-          ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON))
+          ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON),
+          (tasks.tr("help.webhook.cmd"), tasks.tr("help.webhook.desc"), owner and p2p))
     group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
           ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
     group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), ("/talk 成员名", "直接跟成员说话，/back 回主控", owner and p2p and br.TASKS_ON), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),

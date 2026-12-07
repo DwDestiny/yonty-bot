@@ -140,6 +140,7 @@ class TalkCommandTest(DirectBase):
     def test_help_lists_talk_and_back(self):
         h = self.b.help_text(self.e.ev('/help'), True)
         self.assertIn('/talk 成员名', h); self.assertIn('/back', h)
+        self.assertIn('`外部事件` 用 webhook 接；接通后说交给谁', h)
         self.assertTrue(all(len(l) <= 48 for l in h.split('\n')), '/help 每行不超过 48 个字符')
 
 

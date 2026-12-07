@@ -223,6 +223,45 @@ class Managed(OC.Harness):
         r = self.hook('--do', 'remove', '--name', 'fwd2')
         self.assertTrue(r['ok'], r); self.assertEqual(self.b.hook_handle('fwd2', 'POST', {}, b'', {})[0], 404)
 
+    def test_list_with_source_does_not_say_none(self):
+        """有一个来源时，列表不能同时写“还没有外部事件来源”。"""
+        self.hook('--do', 'add', '--name', 'fwd-list', '--secret-file', str(self.sf), '--why', '收合并请求事件')
+        self.allow('p1')
+        r = self.hook('--do', 'list')
+        self.assertTrue(r['ok'], r)
+        self.assertIn('外部事件来源：', r['msg'])
+        self.assertIn('fwd-list', r['msg'])
+        self.assertNotIn('还没有外部事件来源', r['msg'])
+
+    def test_permission_request_explains_decision_risk_and_next_step(self):
+        self.b.CFG['webhook'] = {'listen': ''}
+        self.b.hook_reload()
+        self.hook('--do', 'add', '--name', 'fwd-risk', '--kind', 'github', '--secret-file', str(self.sf), '--why', '收合并请求事件')
+        x = self.t._mod('perms').get(self.t._me(), 'p1')
+        text = '\n'.join(x['lines'])
+        self.assertIn('要做什么：新增来源 fwd-risk（GitHub），接收地址路径 /hook/fwd-risk', text)
+        self.assertIn('事件只当材料，不授权任何操作', text)
+        self.assertIn('端口被占用时改用空端口', text)
+        self.assertIn('风险：知道密钥的人能伪造这个来源的事件', text)
+        self.assertIn('批准后下一步：告诉主控把事件交给哪个成员或任务。', text)
+        self.assertNotIn('tasks.py watch', text)
+        self.assertNotIn('还要另挂', text)
+        self.b.perm_tick()
+        sent = self.e.out()
+        self.assertIn('风险：知道密钥的人能伪造这个来源的事件', sent)
+        self.assertIn('批准后下一步：告诉主控把事件交给哪个成员或任务。', sent)
+        self.assertNotIn('tasks.py watch', sent)
+
+    def test_allow_reply_gives_natural_next_step(self):
+        self.hook('--do', 'add', '--name', 'fwd-next', '--kind', 'github', '--secret-file', str(self.sf), '--why', '收合并请求事件')
+        out = self.allow('p1')
+        self.assertIn('来源 fwd-next 接上了', out)
+        self.assertIn('下一步直接告诉我', out)
+        self.assertIn('fwd-next 的 pull_request 事件交给 Max', out)
+        self.assertIn('https://你的域名/hook/fwd-next', out)
+        self.assertNotIn('tasks.py watch', out)
+        self.assertNotIn('公网地址怎么转进来由项目自己搭', out)
+
     def test_only_owner_dm_and_guards(self):
         r = self.hook('--do', 'add', '--name', 'g1', '--secret-file', str(self.sf), '--why', 'x', sender=A.MATE, chat='oc_g', chat_type='group')
         self.assertFalse(r['ok'], r)

@@ -1,6 +1,6 @@
 # 外部事件和盯着的工作
 
-> 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 3.30.1 · 2026-12-07 · 维护：Yonty Bot contributors
 
 外部服务（GitHub、X、你自己的转发器）可以把事件推给 Yonty Bot。服务验过签名，把事件交给你指定的任务接着办，这件事叫“盯着的工作”。本页讲怎么配来源和密钥、三种验法各要什么请求头、怎么用 Cloudflare Worker 转发 X 的事件、怎么挂盯着的工作，以及安全边界。代码在 `app/webhook.py`（验签、去重、限流、监听）和 `app/bridge.py` 的 `hook_handle`、`watch_fire`、`watch_command`。
 
@@ -23,6 +23,8 @@
 2. `tasks.py hook --do add --name x-relay --kind hmac --secret-file /绝对路径 --why 做什么用`。这是“改配置”类的权限请求（见 [boundary.md](boundary.md) 4.3），只有“允许一次”。请求里只写密钥的指纹，密钥本身存在服务的 `state/`，不进记录。
 3. 主人允许后：服务把来源记进 `state/webhook-sources.json`，密钥记进 `state/webhook-secrets.json`（0600）；`config.json` 没写 `listen` 的，听 `127.0.0.1:8787`；监听当场起来。端口起不来时请求退回，什么都不改。
 4. `tasks.py hook --do list` 看来源和监听；`--do remove --name 名字` 撤掉服务管的来源（当场办）。
+
+权限请求先给主人看决定所需的事实：要接什么、服务会做什么、会改哪里的配置、风险是什么、做什么用；验法和密钥指纹放在最后一行细节里。批准后的回复不写内部命令，写明下一步可以直接对主控说“`<来源名>` 的事件交给 `<成员或任务>`”，并写明公网入口要转到哪个本机地址。
 
 同名的来源以 `config.json` 为准；写在 `config.json` 里的只有主人能改。下面是主人自己改 `config.json` 的老办法，照旧能用：
 
