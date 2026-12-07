@@ -2130,12 +2130,10 @@ def _deps_bin(name):
 
 
 def _deps_install(name):
-    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。"""
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
-            return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
-    except (OSError, ValueError):
-        return ""
+    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。
+    deps.json 读不到、坏了就抛错，不当成没登记：原因由 how_to 写进回执。"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
+        return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
 
 
 def _exe(p, script_ok=False):
@@ -2559,11 +2557,14 @@ def _candidate_names(prefer, fallback):
 
 
 def how_to(name, status):
-    """这家现在用不了、要主人亲手处理时，主人该怎么办：没装给装法（deps.json 按各家登记的 install），
+    """这家现在用不了、要主人亲手处理时，主人该怎么办：没装给装法（deps.json 按各家登记的 install；
+    deps.json 读不到、坏了不悄悄当成没登记，回执里写明是哪份清单、什么错，通用装法照给），
     没登录给主人自己在终端里跑的登录命令（适配器类上登记的 login_cmd）。所有说“没装 / 没登录”的回执都从这里取，不各写各的；
     别的状况、给不出具体办法的，返回空串。返回的话不带句尾标点，由接它的人补。"""
     if status == "not_installed":
-        return tr("agents.how_install", install=_deps_install(name) or tr("agents.install_doc"))
+        try: install = _deps_install(name)
+        except (OSError, ValueError) as e: return tr("agents.how_install_broken", error=type(e).__name__, install=tr("agents.install_doc"))
+        return tr("agents.how_install", install=install or tr("agents.install_doc"))
     if status == "not_logged_in":
         cls = AGENTS.get(name)
         cmd = getattr(cls, "login_cmd", None)

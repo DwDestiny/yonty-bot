@@ -92,6 +92,7 @@ TEXT = {
     "agents.not_ready": {"zh": "程序或运行环境没准备好", "en": "the program or runtime environment is not ready"},
     "agents.how_install": {"zh": "装法：{install}。装好以后发 /agents refresh 重查", "en": "Install: {install}. After installing, send /agents refresh to re-check"},
     "agents.install_doc": {"zh": "见 docs/setup.md 第 5 节", "en": "see docs/setup.md, section 5"},
+    "agents.how_install_broken": {"zh": "装法查不了：bot 自带的依赖清单 app/deps.json 读不出来（{error}）；{install}，再把 deps.json 修好或重装 bot。装好以后发 /agents refresh 重查", "en": "Install: can't be looked up because the bot's own dependency manifest app/deps.json can't be read ({error}); {install}, then repair deps.json or reinstall the bot. After installing, send /agents refresh to re-check"},
     "agents.how_login": {"zh": "在你自己的终端里跑 `{cmd}` 登录，登录以后发 /agents refresh 重查", "en": "Run `{cmd}` in your own terminal to log in, then send /agents refresh to re-check"},
     "agents.how_login_none": {"zh": "在你自己的终端里登录 {label}，登录以后发 /agents refresh 重查", "en": "Log in to {label} in your own terminal, then send /agents refresh to re-check"},
     "agents.how_unusable": {"zh": "装好、登录以后发 /agents refresh 重查，还是不行看上面的报错", "en": "Once it is installed and logged in, send /agents refresh to re-check; if it still fails, see the error above"},
