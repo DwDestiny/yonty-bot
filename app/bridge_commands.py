@@ -9,7 +9,7 @@ import contextlib, difflib, json, os, re, shlex, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -467,6 +467,33 @@ def existing_projects_note():
 
 
 WELCOME_SENT = set()
+
+
+def _welcome_existing_use():
+    """升级前这个实例已经用过没有：主人发过话的聊天记录（没写主人标记的老会话也算）、任一成员档案或任务。同事自己在群里聊过不算。"""
+    try:
+        for s in (br.sessions or {}).values():
+            env = s.get("env") if isinstance(s, dict) else None   # 会话环境 [主人?, 私聊?, 聊天, 渠道]，每轮写一次
+            if not env or env[0]: return True
+    except Exception: br.log.exception("welcome existing sessions check failed")
+    try:
+        if tasks.members.load(tasks._me()).get("members"): return True
+    except Exception: br.log.exception("welcome existing members check failed")
+    try:
+        if tasks.all_tasks(): return True
+    except Exception: br.log.exception("welcome existing tasks check failed")
+    return False
+
+
+def welcome_backfill():
+    """老实例升级到带欢迎的版本：升级前已有主人聊天、成员或任务，启动时把“已欢迎”补上，第一条私聊不突然刷新手引导。"""
+    path = os.path.join(br.STATE, "owner-welcome.json")
+    if os.path.exists(path) or not _welcome_existing_use(): return False
+    try: br.save(path, {"done": True, "at": time.time(), "channel": "preexisting"})
+    except Exception:
+        br.log.exception("owner welcome backfill not saved")
+        return False
+    return True
 
 
 def owner_welcome(ev):

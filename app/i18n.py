@@ -246,7 +246,7 @@ TEXT = {
     "help.all_head": {"zh": "全部命令：", "en": "All commands:"},
     "help.unknown_command": {"zh": "没有 {cmd} 这条命令。{choices}", "en": "There is no {cmd} command. {choices}"},
     "help.suggest": {"zh": "你是不是想用：{choices}？", "en": "Did you mean: {choices}?"},
-    "help.summary.assign": {"zh": "把仓库交给负责人，再直接说要做的事。", "en": "Give a repository a lead, then say what should be done."},
+    "help.summary.assign": {"zh": "建负责人、直接派活。", "en": "Create a lead and assign work directly."},
     "help.summary.progress": {"zh": "看现在在干什么、卡在哪、改了什么。", "en": "See what is running, blocked, or changed."},
     "help.summary.members": {"zh": "看团队、进直接对话、把群绑到项目。", "en": "See the team, talk directly to a member, or bind a group to a project."},
     "help.summary.automation": {"zh": "看和管定时任务；外部事件用自然语言交代。", "en": "See and control schedules; describe external events in plain language."},
