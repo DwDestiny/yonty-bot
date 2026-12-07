@@ -1056,7 +1056,7 @@ class FreshMembers:
     def __exit__(self, exc, val, tb):
         if not self.keep:
             tk = tasks._me()
-            for name, m in tasks.members.load(tk)["members"].items():
+            for name, m in tasks.members.rows(tk):   # 整张表（含退场的）经名字入口拿
                 if name not in self.before and m.get("temp"): tasks.members.rollback_add(tk, name, m.get("created"))
         return False
 
@@ -1086,7 +1086,7 @@ def dispatch_one(ev, d, to_owner=None):
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
         if err: return dispatch_failed(head, err)
     bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
-    before = set(tasks.members.load(tasks._me())["members"])   # 派活前的成员名单：没建成任务就撤掉这期间新建的临时成员
+    before = {key for key, _ in tasks.members.rows(tasks._me())}   # 派活前的成员名单（键）：没建成任务就撤掉这期间新建的临时成员
     mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr:
         if (br.is_owner(ev) if to_owner is None else to_owner) and tasks.members.lead_of(tasks._me(), tasks.members.proj_of(tasks._me(), repo), repo) is None: merr = tasks.members.lead_gate(tasks._me(), repo, "", to_owner=True)

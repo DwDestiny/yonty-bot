@@ -116,6 +116,7 @@ EXCEPTIONS = (
     ("app/tasks_run.py", 'if b.get("name") == "TodoWrite":', "流里工具调用的工具名"),
     ("app/bridge_marks.py", '"sender_id": "member:" + m["name"]', "sender_id 是内部标识；同一个字典里的 sender_name 写的是名字"),
     ("app/members.py", 'key = f"{m[\'name\']}:{ag}:{r[\'ignored\']}"', "提示只发一次用的内部标识"),
+    ("app/rules_size.py", 'who = getattr(agent, "name", "") or name', "智能体适配器类的 name（哪一家智能体），不是成员"),
 )
 _LIT = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
 _PAIR = re.compile(r"(" + _LIT + r")(\s+)(" + _LIT + r")")
@@ -350,6 +351,7 @@ REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of�
            "给人看的名字写在别的字段或话里，不写进 to、dest、recipient")
 # 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
 REF_EXCEPTIONS = (
+    ("app/tasks.py", 'if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})', "拼规则文件的输入：member 是任务的成员键，参数传进来；这里不落盘"),
     ("app/members.py", 'lead=name, repo=repo, by="升级（5.0）"', "迁移时按项目定主负责人：name 是成员的键"),
     ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
     ("app/members.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),

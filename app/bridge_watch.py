@@ -137,10 +137,10 @@ def startup_check():
     cur = (eff.get("runtime") or {}).get("agent") or "" if eff.get("ok") else ""
     if why := tasks.rules_fit(cur):
         lines.append(tasks.tr("rules.startup_ctrl", label=A.AGENTS[cur].label, why=why) + br.switch_hint(cur, to_owner=True))
-    for m in sorted((tasks.members.load(tk).get("members") or {}).values(), key=lambda x: str(x.get("name"))):
+    for _, m in tasks.members.rows(tk, sort=True):
         agent = m.get("agent") or ""
         if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它
-        what = tasks.tr("rules.startup_what_member", name=m["name"], label=A.AGENTS[agent].label)
+        what = tasks.tr("rules.startup_what_member", name=tasks.members.display(m), label=A.AGENTS[agent].label)   # 给人看写名字
         if not (info := A.profile(tk, agent, probe=False)).get("usable"):
             lines.append(tasks.tr("rules.startup_unusable", what=what, why=A.refusal(info)))
         elif why := tasks.rules_fit(agent, tasks.members.rules_input(tk, m)):

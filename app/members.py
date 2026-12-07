@@ -223,6 +223,13 @@ def scoped_target(tk, m, to, r, at=None):
 REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member", "lead")   # 存成员引用的字段（lead 是 projects.json 里项目的主负责人）：静态棘轮和写盘前的核对共用这一张表，新加的成员引用字段登记在这里
 
 
+def rows(tk, sort=False):
+    """整张成员表的 [(键, 记录)]，含退场的：给要遍历全表的地方用（#165 的派活撤临时成员、启动时逐个成员核规则文件）。
+    app/ 里别处不自己 load(tk)["members"]；记录里的键是 m["name"]，给人看用 display(m)。"""
+    ms = load(tk)["members"]
+    return sorted(ms.items()) if sort else list(ms.items())
+
+
 def name_not_key(tk, s):
     """s 是某个成员（在岗的、退场的都算）的名字，却不是键：改名过的（名字给了别人或自己换了名）、键带 -2 的。存进成员引用字段，日后按它找人就认错人。"""
     s = (s or "").strip()
