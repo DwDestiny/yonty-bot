@@ -75,7 +75,7 @@ class VersionAndConfigTest(unittest.TestCase):
         bad = instance_words()   # 评审修复 8：真实值不写进公开仓，从本机和不进 Git 的 tests/.instance-words 取
         for sub in ('app', 'docs', 'scripts'):
             for f in (ROOT / sub).rglob('*'):
-                if not f.is_file() or f.suffix not in ('.md', '.py', '.sh', '.json', '.mjs') or '__pycache__' in f.parts:
+                if not f.is_file() or f.suffix not in ('.md', '.py', '.sh', '.json', '.mjs') or '__pycache__' in f.relative_to(ROOT).parts:   # 按相对仓库根的目录名跳，不按绝对路径
                     continue
                 text = read(f)
                 for w in bad:
