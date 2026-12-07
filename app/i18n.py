@@ -49,6 +49,11 @@ TEXT = {
     "tasks.chat_head": {"zh": "对话中", "en": "In conversation"},
     "tasks.none_here": {"zh": "没有", "en": "none"},
     "tasks.count_colon": {"zh": "（{count} 个）：", "en": " ({count}):"},
+    "tasks.live_head": {
+        "zh": "在干 {run} 个，等人处理 {need} 个{queued}（{delivery}）。",
+        "en": "{delivery}: {run} running, {need} waiting for people{queued}.",
+    },
+    "tasks.queued_part": {"zh": "，排队 {count} 个", "en": ", {count} queued"},
     "task.more_chat": {"zh": "{bt}/task info {n}{bt} 看模型、收件箱", "en": "{bt}/task info {n}{bt} shows the model and inbox"},
     "team.temp_member": {"zh": "临时：{doing}", "en": "temporary: {doing}"},
     "model.no_chat_adapter": {

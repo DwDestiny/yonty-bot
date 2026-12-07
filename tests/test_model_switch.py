@@ -47,6 +47,11 @@ class ModelSwitch(TT.Base):
         self.t.T['agents'] = {'agy': {'bin': '/bin/true', 'model': 'gemini-test', 'effort': 'low', 'repos': [str(self.e.repo)]}}
         self.addCleanup(lambda: self.t.T.__setitem__('agents', old))
 
+    def test_controller_alias_is_accepted(self):
+        self.assertIn('下一轮生效', self.cmd('/model controller opus high'))
+        cur = self.t.runtime('ctrl')
+        self.assertEqual((cur['model'], cur['effort']), ('opus', 'high'))
+
     def test_status_has_no_default_wording(self):
         out = self.cmd('/model')
         self.assertNotIn('默认模型', out)

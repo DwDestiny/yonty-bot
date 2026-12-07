@@ -127,10 +127,10 @@ def tasks_text(mine):
     if not live and not chats and not done: return tasks.tr("empty.tasks")
     who = len({t["requester"]["name"] for t in live + chats}) > 1
     if live:
-        head = (f"在干 {len(run)} 个，等人处理 {len(need)} 个" + (f"，排队 {len(rest)} 个" if rest else "")
-                + f"（{tasks.tr('tasks.delivery_head')}）。")
+        queued = tasks.tr("tasks.queued_part", count=len(rest)) if rest else ""
+        head = tasks.tr("tasks.live_head", run=len(run), need=len(need), queued=queued, delivery=tasks.tr("tasks.delivery_head"))
     else:
-        head = tasks.tr("tasks.delivery_head") + "：" + tasks.tr("tasks.none_here")
+        head = tasks.tr("tasks.delivery_head") + ("：" if tasks.LANG == "zh" else ": ") + tasks.tr("tasks.none_here")
     out = [head]
     groups = [x for x in (("等人处理", need), ("在干", run), ("排队", rest)) if x[1]]
     for name, ts in groups:
@@ -666,6 +666,7 @@ def model_command(args, private=True):
                              f"思考档：{'、'.join(tasks.EFFORTS)}",
                              f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
     who, rest = args[0], args[1:]
+    if who.lower() == "controller": who = "主控"
     mem = tasks.members.get(tasks._me(), who)
     if mem and mem.get("status") == "active" and who not in tasks.RUNTIME_LAYERS:
         if not private: return "给成员定模型只能在主人私聊里发。"
