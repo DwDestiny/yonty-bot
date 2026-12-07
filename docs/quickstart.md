@@ -95,7 +95,7 @@ python3 scripts/setup.py
 
 ### 非交互模式
 
-测试和 CI 用 `--answers`。它可以接 JSON 字符串，也可以接 JSON 文件路径；推荐写文件并把权限设为 `0600`，避免 secret 进 shell 历史：
+测试和 CI 用 `--answers`。带 `app_secret`、`bot_secret` 这类 secret 的答案只收 JSON 文件或标准输入（`--answers -`），不收命令行里的行内 JSON，避免 secret 进进程参数和 shell 历史；不含 secret 的短小答案可以直接给 JSON 字符串。推荐写文件并把权限设为 `0600`：
 
 ```json
 {

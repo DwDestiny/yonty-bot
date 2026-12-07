@@ -12,7 +12,7 @@ python3 scripts/setup.py
 
 向导依次选语言、检测智能体、选主控、校验飞书或企业微信凭据、调用 `scripts/scaffold.py` 生成实例、做依赖体检，并打印第一句该发什么和三条常用命令。交互输入 secret 不回显；企业微信凭据文件是 `0600`。它只检测智能体登录态，不替你执行任何登录命令；哪一步没过会写原因和修法，修好后只重试那一步。
 
-测试、CI 或无人值守安装用 `python3 scripts/setup.py --answers <json文件或JSON字符串>`，答案键和示例见 [quickstart.md](quickstart.md) 第 3 节。本文后面各节是向导背后的准备项和排障依据；向导报飞书、依赖或生成错误时回到对应小节处理。
+测试、CI 或无人值守安装用 `python3 scripts/setup.py --answers <json文件>`；带 secret 的答案只收文件或标准输入，不收命令行里的行内 JSON。答案键和示例见 [quickstart.md](quickstart.md) 第 3 节。本文后面各节是向导背后的准备项和排障依据；向导报飞书、依赖或生成错误时回到对应小节处理。
 
 ## 1. 跑在服务器还是本机
 

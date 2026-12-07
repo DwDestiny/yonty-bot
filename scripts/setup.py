@@ -6,7 +6,7 @@ Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py�
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
 用法:   python3 scripts/setup.py [--answers answers.json]
-        --answers 也可以直接给一段 JSON。答案键见 docs/quickstart.md；嵌套在 steps、im、credentials、instance 下的同名键也认。
+        --answers 也可以直接给一段不含 secret 的 JSON；带 secret 只收文件或 stdin。答案键见 docs/quickstart.md；嵌套在 steps、im、credentials、instance 下的同名键也认。
 """
 import copy
 import getpass
