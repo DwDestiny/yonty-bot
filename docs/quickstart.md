@@ -120,7 +120,7 @@ chmod 600 answers.json
 python3 scripts/setup.py --answers answers.json
 ```
 
-企业微信把 `im` 写成 `wecom`，凭据键用 `bot_id`、`bot_secret`，主人键用 `owner_userid`。某一步要准备多组答案时，对应值可以写成列表；失败后向导取下一组，只重试这一步。
+企业微信把 `im` 写成 `wecom`，凭据键用 `bot_id`、`bot_secret`，主人键用 `owner_userid`。某一步要准备多组答案时，对应值可以写成列表；失败后向导取下一组，只重试这一步。`im`、`instance` 和容器键 `steps`、`credentials` 例外：它们只收字符串或答案对象，给成别的形状（字典、列表）向导不往下跑，退出码 2 并点名那个键。
 
 ## 4. 验证缓存，装服务并启动
 

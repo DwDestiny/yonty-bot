@@ -158,26 +158,35 @@ def load_answers(text):
 
 
 def answer_type_errors(raw):
-    """--answers 里向导认得的键都必须是字符串；列表只用于同一步重试，里面也只能是字符串。"""
+    """--answers 里向导认得的键都必须是字符串；列表只用于同一步重试，里面也只能是字符串。
+
+    结构键（instance、im、steps、credentials）下面只认两种形状：答案（instance、im 的字符串）和答案容器（字典，里面有向导认得的键）。
+    字典、列表等别的形状也算类型错并点名这个键，不然整个值会被 str() 成一条答案
+    （"instance": {"a": 1} 曾建出一个名字就叫 {'a': 1} 的实例）。"""
     canon = {}
     for field, names in AnswerBook.FIELD_ALIASES.items():
         for name in names: canon[AnswerBook.norm(name)] = field
     structural = {"steps", "credentials", "instance", "im"}
+    boxes = {"steps", "credentials"}        # 只当容器用的键：值必须是答案容器
     bad = []
     def containerish(obj):
-        """这个字典像不像答案容器（里面有向导认得的键）；像就继续往下走，不像就是类型错的值。"""
-        return any(AnswerBook.norm(k) in canon or AnswerBook.norm(k) in structural for k in obj)
+        """这个字典像不像答案容器：里面有向导认得的键（答案键、结构键，或 steps 下的步骤名）。"""
+        return any(AnswerBook.norm(k) in canon or AnswerBook.norm(k) in structural or AnswerBook.norm(k) in Wizard.STEPS for k in obj)
 
-    def walk(box, trail=()):
+    def walk(box, under_steps=False):
         if not isinstance(box, dict): return
         for key, val in box.items():
             norm = AnswerBook.norm(key)
             field = canon.get(norm)
-            if isinstance(val, dict) and (not field or norm in structural or containerish(val)):
-                walk(val, trail + (str(key),)); continue
+            if isinstance(val, dict):
+                if norm in structural and not containerish(val): bad.append((str(key), str(key), "object")); continue
+                if not field or norm in structural or containerish(val):
+                    walk(val, under_steps=norm == "steps"); continue
+            if under_steps or norm in boxes or (norm in structural and isinstance(val, list)):
+                bad.append((str(key), str(key), "object")); continue
             if not field: continue
             vals = val if isinstance(val, list) else [val]
-            if not all(isinstance(x, str) for x in vals): bad.append((field, str(key)))
+            if not all(isinstance(x, str) for x in vals): bad.append((field, str(key), "string"))
     walk(raw)
     return bad
 
@@ -292,7 +301,10 @@ class Wizard:
                  env=None, im_validator=None, scaffold_runner=None, dep_which=None, command_runner=None):
         bad_types = answer_type_errors(answers or {})
         if bad_types:
-            field, key = bad_types[0]
+            field, key, kind = bad_types[0]
+            if kind == "object":
+                raise ValueError(f'answers key "{key}" has the wrong shape / 答案键 {key} 的形状不对：'
+                                 f'give a string answer or an object whose keys the wizard knows / 要是字符串答案，或是键为向导认得的名字的对象（见 docs/quickstart.md）')
             raise ValueError(f'answers key "{key}" ({field}) must be a string / 答案键 {key} 要是字符串')
         self.answers = AnswerBook(answers or {})
         self.interactive = bool(interactive)

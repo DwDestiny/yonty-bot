@@ -4,10 +4,12 @@ Input:  scripts/setup.py；临时目录里的假 claude/lark-cli/系统命令；
 Output: unittest 结果
 Pos:    tests/ 下的行为测试；不联网、不起真智能体、不连真 IM
 """
+import contextlib
 import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -76,6 +78,15 @@ if args and args[0] == "api":
     print("ou_bot")
     raise SystemExit(0)
 raise SystemExit(0)
+'''
+
+
+AGY_TWO_MODELS = r'''#!%s
+import sys
+if sys.argv[1:] == ["models"]:
+    print("gemini-a\tGemini A\ngemini-b\tGemini B")
+    raise SystemExit(0)
+raise SystemExit(1)
 '''
 
 
@@ -399,6 +410,33 @@ class SetupWizardTest(unittest.TestCase):
         self.assertFalse(got["ok"])
         self.assertIn("源码检出", self.err.getvalue())
         self.assertFalse(inside.exists())
+
+    def test_answers_reject_wrong_shapes_under_structural_keys(self):
+        """结构键（instance、im、steps、credentials）下给成字典、列表等不该有的形状：算类型错、点名那个键，不把整个值当成一条答案
+        （以前 "instance": {"a": 1} 会建出一个名字就叫 {'a': 1} 的实例，"instance": ["x"] 会建出一个叫 x 的）。"""
+        for key, val, named in (("instance", {"a": 1}, "instance"), ("instance", ["x"], "instance"), ("instance", {"dir": 5}, "dir"),
+                                ("im", {"b": 2}, "im"), ("im", ["feishu"], "im"),
+                                ("steps", {"x": 1}, "steps"), ("steps", ["x"], "steps"), ("steps", {"generate": "x"}, "generate"),
+                                ("credentials", {"zzz": 1}, "credentials"), ("credentials", ["x"], "credentials"),
+                                ("steps", {"im": {"credentials": {"zzz": 1}}}, "credentials")):
+            with self.subTest(key=key, val=val):
+                with self.assertRaisesRegex(ValueError, named): self.run_wizard(self.answers(**{key: val}))
+        self.assertFalse(self.scaffold_calls)
+        err, play = io.StringIO(), self.root / "play"
+        play.mkdir()
+        inline = self.answers(instance={"a": 1})
+        inline.pop("app_secret")        # 行内 JSON 本来就不收 secret（另一条测试管）
+        cwd = os.getcwd()
+        os.chdir(play)
+        try:
+            with contextlib.redirect_stderr(err):
+                rc = S.main(["--answers", json.dumps(inline)], out=self.out, err=self.err, env=dict(self.env),
+                            im_validator=self.validator, scaffold_runner=self.scaffold)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(rc, 2, err.getvalue() + self.err.getvalue())
+        self.assertIn("instance", err.getvalue())
+        self.assertEqual(os.listdir(play), [], "类型错的答案不该往下建实例")
 
 
 if __name__ == "__main__":
