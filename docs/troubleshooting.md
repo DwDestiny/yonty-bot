@@ -12,6 +12,7 @@
 | `claude: command not found`，或 `--cache-check` 报“找不到 claude 命令” | 没装，或装到的目录不在服务的 PATH 里 | `npm install -g @anthropic-ai/claude-code`（2.1.332 的 npm 包声明 Node ≥22），登录后 `which claude` 确认 |
 | 装好了，服务里仍找不到 | 服务的 PATH 在 scaffold 生成时写死。先生成、后装到 `~/.local/bin`，PATH 里就没有它 | 装好后重跑 `python3 scripts/scaffold.py <实例目录>`，再重启服务（Linux 和 Mac 都一样；看门狗单元也带这份 PATH） |
 | `git: command not found`（裸 Ubuntu） | 系统没装 git | `apt install git` |
+| 换不了某家智能体，回执说“没装（PATH 里找不到 agy）”或“装了但没登录”，先不换 | 这台机器上没装它的程序，或装了没登录。服务换之前先核对，不能用就不换，原来的照旧 | 照回执里的办法做：没装的按回执里的装法装（各家的装法登记在 `app/deps.json`），没登录的在终端里跑回执给的登录命令（Devin 是 `devin auth login`）；好了发 `/agents refresh` 重查，再发一次 `/model` |
 
 装完 Node 后用 `node --version` 看版本：三个包要求不同，`@wecom/cli` 要 ≥18。
 

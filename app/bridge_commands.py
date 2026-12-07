@@ -660,7 +660,7 @@ def model_command(args, private=True):
             cls = tasks.agents.AGENTS.get(ag)
             info = tasks.agents.profile(tasks._me(), ag, probe=False)
             if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
-            if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
+            if not info["usable"]: return tasks.agents.refusal(info, "，先不换")   # 原因、先不换、怎么办（没装给装法，没登录给登录命令）
             if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
                 return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             conf = info["conf"]

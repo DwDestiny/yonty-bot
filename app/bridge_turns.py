@@ -625,7 +625,8 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     conf = info.get("conf") or {}
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
-        return None if quiet else tasks.tr("ctrl.agent_not_usable", who=who, name=name, new=new_session_hint(name), back=back)
+        why = tasks.agents.with_how(info.get("why") or "", name, info.get("status")) or tasks.tr("agents.unknown", name=name)   # 没装、没登录的“怎么办”跟别处同一个来源
+        return None if quiet else tasks.tr("ctrl.agent_not_usable", who=who, name=name, why=why, new=new_session_hint(name), back=back)
     rmodel = tasks.agents.resolve_launch_model(tasks._me(), name, rt.get("model") or "", rt.get("effort") or "", owner_override=True)
     if not rmodel["ok"]:
         br.log.error("chat agent %s model refused for %s: %s", name, key, rmodel["why"])

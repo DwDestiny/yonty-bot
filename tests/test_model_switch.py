@@ -5,8 +5,10 @@ Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
+import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -244,3 +246,91 @@ class SwitchFit(TT.Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HowTo(TT.Base):
+    """/model 主控 X（成员也一样）当场核对这家能不能用：不能用就不换，回执说清为什么、怎么办（约定 2）。
+    “怎么办”只有 agents.how_to 一个来源：没装给装法（deps.json 按各家登记的 install），没登录给主人自己在终端里跑的登录命令（适配器类上的 login_cmd）；
+    /model、/agents、/status、每轮开工、启动体检、派活、给成员换，说的都是它。"""
+    def cmd(self, text, **kw): return self.b.service_command(dict(self.e.ev(text), **kw))
+
+    def devin_not_logged_in(self):
+        """devin 装了但没登录：清单缓存里记着 login False（真机是 devin auth status 不以 Logged in 开头）。"""
+        fake = self.e.bin / 'devin'; fake.write_text('#!/bin/sh\nexit 0\n'); fake.chmod(0o755)
+        p = Path(self.t.agents._cat_path()); p.parent.mkdir(exist_ok=True)
+        d = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {"agents": {}, "defaults": {}}
+        d.setdefault('agents', {})['devin'] = {"checked": time.time(), "supported": True, "program": str(fake), "ok": False, "login": False, "models": [], "efforts": [], "error": ""}
+        p.write_text(json.dumps(d), encoding='utf-8')
+        self.addCleanup(lambda: fake.unlink(missing_ok=True))
+
+    def zcode_configured_but_missing(self):
+        """配置里写了 zcode，程序却不在：/agents、/status 的“没装好”那一行是给这种的。"""
+        self.t.T['agents'] = {'zcode': {'cmd': ['/nonexistent/zcode'], 'model': 'glm-x'}}
+        self.addCleanup(lambda: self.t.T.__setitem__('agents', {}))
+        self.b.agent_updates.note('zcode', installed='', latest=None, checked=time.time(), source='x', why='没装好或查不到版本号')
+
+    def test_not_installed_receipt_tells_how_to_install(self):
+        A, out = self.t.agents, self.cmd('/model 主控 agy')
+        for w in ('没装', '先不换', '装法', A._deps_install('agy'), '/agents refresh'): self.assertIn(w, out, w)
+        self.assertIn(A.how_to('agy', 'not_installed'), out)
+        for w in ('换成', '下一轮生效'): self.assertNotIn(w, out, w)
+        self.assertEqual(self.t.runtime('ctrl')['agent'], '')
+
+    def test_not_logged_in_receipt_tells_the_login_command(self):
+        self.devin_not_logged_in()
+        A, out = self.t.agents, self.cmd('/model 主控 devin')
+        for w in ('没登录', '先不换', '终端', f"`{A.Devin.login_cmd}`", '/agents refresh'): self.assertIn(w, out, w)
+        self.assertEqual(A.Devin.login_cmd, 'devin auth login')
+        self.assertNotIn('换成', out); self.assertEqual(self.t.runtime('ctrl')['agent'], '')
+
+    def test_registry_covers_every_agent_and_is_not_hardcoded_in_texts(self):
+        """每家都登记：装法在 deps.json，登录命令在适配器类（没有的写 None，回执退到“在终端里登录它”）；词表里不写死任何一家的装法和登录命令。"""
+        A, texts = self.t.agents, json.dumps(self.t.i18n.TEXT, ensure_ascii=False)
+        for n, cls in A.AGENTS.items():
+            self.assertTrue(hasattr(cls, 'login_cmd'), f'{n} 没登记 login_cmd')
+            self.assertIn(A._deps_install(n), A.how_to(n, 'not_installed'), n); self.assertIn('/agents refresh', A.how_to(n, 'not_installed'))
+            self.assertIn('/agents refresh', A.how_to(n, 'not_logged_in'), n)
+            if cls.login_cmd: self.assertIn(f"`{cls.login_cmd}`", A.how_to(n, 'not_logged_in'), n)
+            if cls.login_cmd and ' ' in cls.login_cmd: self.assertFalse(cls.login_cmd in texts, f'{n} 的登录命令写死在词表里了')   # 只带空格的命令才查：光一个“claude”词表里到处是
+            if A._deps_install(n).startswith(('http', 'npm ')): self.assertFalse(A._deps_install(n) in texts, f'{n} 的装法写死在词表里了')
+        self.assertEqual(A.how_to('devin', 'paused'), ''); self.assertEqual(A.how_to('claude', 'ok'), '')
+        self.assertIn('/agents refresh', A.how_to('agy', 'unusable'))
+
+    def test_every_receipt_draws_the_same_how_to(self):
+        A, how = self.t.agents, None
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        ctx = {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王'}}
+        how = A.how_to('agy', 'not_installed')
+        self.assertTrue(how)
+        outs = {
+            '/model 主控 agy': self.cmd('/model 主控 agy'),
+            '/agents use agy': self.cmd('/agents use agy'),
+            '/agents models agy': self.cmd('/agents models agy'),
+            '/agents default agy 模型': self.cmd('/agents default agy gemini-4-neon-high'),
+            '/model 成员': self.cmd(f'/model {lead} agy gemini-4-neon-high'),
+            'member add': self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': '新人', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测试', 'objective': '做好'}, ctx)[1],
+            '派活': A.unfit(self.t._me(), A.Agy({}), {'project': 'proj', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true'}, True, ''),
+            '每轮开工': self.b.run_agent_once({'agent': 'agy'}, 'k', {}, 'hi', True, True, 'c', False, None, 0, None),
+        }
+        self.zcode_configured_but_missing()
+        outs['/agents'] = self.cmd('/agents'); outs['/status'] = self.cmd('/status')
+        how_z = A.how_to('zcode', 'not_installed')
+        for where, out in outs.items():
+            with self.subTest(where=where):
+                self.assertIn(how_z if where in ('/agents', '/status') else how, out, f'{where} 的回执没用同一个来源')
+        self.assertIn('先不换', outs['/model 主控 agy']); self.assertIn('没保存', outs['/agents use agy'])
+        for w in ('定下了', '换成', '下一轮生效'): self.assertNotIn(w, outs['/model 成员'], w)
+        self.assertIn('主控设成了 agy，可它现在不能用：没装', outs['每轮开工'])
+
+    def test_startup_check_tells_the_owner_why_and_how_once(self):
+        self.devin_not_logged_in()
+        self.t.set_runtime('ctrl', '主人', '测试', agent='devin')
+        said = []; self.b.owner_say = lambda text: said.append(text) or True
+        self.b.startup_check()
+        self.assertEqual(len(said), 1, said)
+        for w in ('启动体检', '主控设成了 Devin', '没登录', f"`{self.t.agents.Devin.login_cmd}`", '/agents refresh'): self.assertIn(w, said[0], w)
+        self.assertNotIn(f'{self.b.OWNER_NAME}发', said[0])
+        self.b.startup_check(); self.assertEqual(len(said), 1, '同一句话不重复发')
+        self.assertEqual(self.t.runtime('ctrl')['agent'], 'devin', '不悄悄换智能体')
+        self.t.set_runtime('ctrl', '主人', '测试', agent='claude'); said.clear(); self.b.startup_check(); self.assertEqual(said, [], '能用就不说')
+

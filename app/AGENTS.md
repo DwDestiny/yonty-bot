@@ -35,11 +35,11 @@
 |---|---|
 | `actions.py` | 动作 |
 | `agent_updates.py` | 底层 Agent 程序的版本检测、`/agents update` 一键更新、更新后自检、自检不过暂停派活，记在 `state/agents-versions.json`，5.0 |
-| `agents.py` | 智能体适配层 |
+| `agents.py` | 智能体适配层；每家登记登录命令 `login_cmd`，`agents.how_to` 是“没装 / 没登录怎么办”的唯一来源，`agents.refusal` 把原因和它接成一句 |
 | `config.example.json` | 实例配置样例，字段见 [docs/config.md](../docs/config.md) |
 | `decide.py` | 决策点和影子记录 |
 | `delivery.py` | 投递 |
-| `deps.json` | 系统依赖清单，启动、`/status`、`/upgrade` 按它查 |
+| `deps.json` | 系统依赖清单，启动、`/status`、`/upgrade` 按它查；带 `agent` 的项还按家登记 Agent 程序的装法 `install`，回执里的“怎么办”从它取 |
 | `devices.py` | 设备租约 |
 | `feishu_tasks.py` | 飞书任务同步 |
 | `fsio.py` | 实例状态原子写的唯一入口：随机临时名加 O_EXCL，不跟软链接；`write` 的 `mode` 给密钥文件 0600；`create` 独占新建、`read` 读也都不跟软链接 |

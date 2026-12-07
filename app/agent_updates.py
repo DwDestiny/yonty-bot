@@ -498,7 +498,10 @@ def rows(agents_conf):
     for n in configured(agents_conf):
         a, ent = d["agents"].get(n) or {}, entries()[n]
         cur, new = a.get("installed") or "", a.get("latest") or ""
+        # 没查出已装版本、这家在 PATH 里也确实找不到：这一行带上装法（agents.how_to，跟 /model 拒绝时说的是同一句）
+        st = agent_adapters().profile(agents_conf or {}, n, probe=False).get("status") or "" if not cur else ""
         out.append({"name": n, "label": ent.get("label") or n, "installed": cur, "latest": new, "new": newer(new, cur), "paused": paused_why(n, d),
+                    "how": agent_adapters().with_how("", n, st) if st else "",
                     "checked": a.get("checked") or 0, "source": a.get("source") or "", "why": a.get("why") or "",
                     "updatable": bool(ent.get("update")), "note": ent.get("note") or ""})
     return out
@@ -509,7 +512,7 @@ def status_line(agents_conf):
     rs = [r for r in rows(agents_conf) if r["checked"]]
     if not rs: return ""
     def one(r):
-        if not r["installed"]: return f"{r['label']} 没装好"
+        if not r["installed"]: return f"{r['label']} 没装好" + r["how"]
         return f"{r['label']} {r['installed']}" + (f"（有新版 {r['latest']}）" if r["new"] else "") + (f"（暂停派活）" if r["paused"] else "")
     return "Agent 程序：" + "；".join(one(r) for r in rs) + ("，/agents 看详情" if any(r["new"] or r["paused"] for r in rs) else "")
 
@@ -521,7 +524,7 @@ def list_text(agents_conf):
     out = [f"Agent 程序（上次查 {time.strftime('%m-%d %H:%M', time.localtime(last))}）："]
     for r in rs:
         if not r["checked"]: out.append(f"· {r['label']} 还没查"); continue
-        if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号"); continue
+        if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号" + r["how"]); continue
         s = f"· {r['label']} {r['installed']}"
         s += f"，有新版 {r['latest']}（/agents update {r['name']}）" if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
         if r["paused"]: s += f"。暂停派活：{r['paused']}"
@@ -535,7 +538,7 @@ def card_rows(agents_conf):
     out = []
     for r in rows(agents_conf):
         txt = f"{r['label']} " + (r["installed"] or ("没装好" if r["checked"] else "还没查")) + (f" → {r['latest']}" if r["new"] else "")
-        out.append({"name": r["name"], "label": r["label"], "text": txt + ("（暂停派活）" if r["paused"] else ""),
+        out.append({"name": r["name"], "label": r["label"], "text": txt + ("（暂停派活）" if r["paused"] else "") + r.get("how", ""),
                     "button": "更新" if r["new"] and r["updatable"] and not r["paused"] else ""})
     return out
 

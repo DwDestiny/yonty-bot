@@ -174,14 +174,14 @@ class AgyChat(TT.Base):
         """启动体检：在用的主控规则文件装不下，先私聊主人一次（为什么、怎么办），不悄悄换智能体；同一句话不重复发。"""
         self.cmd('/model 主控 agy'); base = self.pad()
         said = []; self.b.owner_say = lambda text: said.append(text) or True
-        self.b.rules_startup()
+        self.b.startup_check()
         self.assertEqual(len(said), 1, said)
         for w in ('启动体检', '主控现在是 Antigravity', '超过 agy 的', '你发 /model 主控 claude'): self.assertIn(w, said[0], w)
         self.assertNotIn(f'{self.b.OWNER_NAME}发', said[0])
-        self.b.rules_startup(); self.assertEqual(len(said), 1, '同一句话不重复发')
+        self.b.startup_check(); self.assertEqual(len(said), 1, '同一句话不重复发')
         self.assertEqual(self.t.runtime('ctrl')['agent'], 'agy', '不悄悄换智能体')
-        Path(self.t.RULES).write_text(base, encoding='utf-8'); self.b.rules_startup(); self.assertEqual(len(said), 1, '装得下就不说')
-        self.pad(1600); self.b.rules_startup(); self.assertEqual(len(said), 2, '变了再说一次')
+        Path(self.t.RULES).write_text(base, encoding='utf-8'); self.b.startup_check(); self.assertEqual(len(said), 1, '装得下就不说')
+        self.pad(1600); self.b.startup_check(); self.assertEqual(len(said), 2, '变了再说一次')
 
 
 class AgyTruncation(TT.Base):
