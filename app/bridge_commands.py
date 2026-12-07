@@ -127,7 +127,8 @@ def tasks_text(mine):
     if not live and not chats and not done: return tasks.tr("empty.tasks")
     who = len({t["requester"]["name"] for t in live + chats}) > 1
     if live:
-        head = tasks.tr("tasks.delivery_head") + f"（在干 {len(run)} 个，等人处理 {len(need)} 个" + (f"，排队 {len(rest)} 个" if rest else "") + "）："
+        head = (f"在干 {len(run)} 个，等人处理 {len(need)} 个" + (f"，排队 {len(rest)} 个" if rest else "")
+                + f"（{tasks.tr('tasks.delivery_head')}）。")
     else:
         head = tasks.tr("tasks.delivery_head") + "：" + tasks.tr("tasks.none_here")
     out = [head]
@@ -136,7 +137,7 @@ def tasks_text(mine):
         out.append(f"{name}：")
         for t in sorted(ts, key=lambda t: (t.get("project") or "", t.get("num") or 0)):
             out.append("· " + br.task_line(t, who))
-    out.append(tasks.tr("tasks.chat_head") + (f"（{len(chats)} 个）：" if chats else "：" + tasks.tr("tasks.none_here")))
+    out.append(tasks.tr("tasks.chat_head") + (tasks.tr("tasks.count_colon", count=len(chats)) if chats else "：" + tasks.tr("tasks.none_here")))
     for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append("· " + br.task_line(t, who))
     if done: out.append("最近结束：" + "、".join(f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])} {br.short(t['title'], 14)}" for t in done))
     return "\n".join(out)
@@ -316,7 +317,7 @@ def task_detail(t, owner, full=False):
     if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(f"花费 {tasks.money_text(t.get('cost') or 0)}，检查点 {tasks.money_text(t.get('budget') or 0)} 美元当量")
     if t.get("branch") and not tasks.is_chat_task(t): lines.append(f"分支 {br.BT}{t['branch']}{br.BT}")
     if not full:
-        more = f"{br.BT}/task info {n}{br.BT} 看模型、收件箱" if tasks.is_chat_task(t) else f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"
+        more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
     base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1] or "还没开工"
@@ -683,7 +684,7 @@ def model_command(args, private=True):
         if ag:
             cls = tasks.agents.AGENTS.get(ag)
             info = tasks.agents.profile(tasks._me(), ag, probe=False)
-            if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+            if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return tasks.tr("model.no_chat_adapter", agent=ag, who=who)
             if not info["usable"]: return tasks.agents.refusal(info, "，先不换")   # 原因、先不换、怎么办（没装给装法，没登录给登录命令）
             if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
                 return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
@@ -864,19 +865,19 @@ def team_view():
         m = int((time.time() - (s.get("last_used") or s.get("updated") or time.time())) / 60)
         now_ = br.short((s.get("now") or "").splitlines()[0], 40) if s.get("now") else ""
         thing = s.get("thing") or tasks.MAIN_THING
-        if str(thing).startswith("成员-"):
-            mn = str(thing)[len("成员-"):]
+        if str(thing).startswith(tasks.members.MEMBER_THING_PREFIX):
+            mn = str(thing)[len(tasks.members.MEMBER_THING_PREFIX):]
             mm = tasks.members.get(tasks._me(), mn) or {}
-            if mm.get("temp") or mn.startswith("临时-"):
+            if mm.get("temp") or mn.startswith(tasks.members.TEMP_NAME_PREFIX):
                 doing = ""
-                hit = re.search(r"只做一件事：\s*(.+)$", mm.get("intro") or "")
+                hit = re.search(re.escape(tasks.members.TEMP_INTRO_MARK) + r"\s*(.+)$", mm.get("intro") or "")
                 if hit: doing = hit.group(1).strip()
-                if not doing and (mm.get("about") or "").startswith("临时成员："): doing = mm["about"].split("：", 1)[1].strip()
+                if not doing and (mm.get("about") or "").startswith(tasks.members.TEMP_ABOUT_PREFIX): doing = mm["about"].split("：", 1)[1].strip()
                 if not doing: doing = s.get("goal") or ""
                 if not doing:
                     last = next((x for x in (tasks.load(tid) for tid in reversed(s.get("tasks") or [])) if x), {})
                     doing = last.get("title") or ""
-                thing = "临时：" + br.short(doing or now_ or "成员对话", 24)
+                thing = tasks.tr("team.temp_member", doing=br.short(doing or now_ or tasks.tr("chat.member_conversation"), 24))
             else:
                 thing = mm.get("name") or mn
         out.append(f"· {s['project'].rsplit('-', 1)[0]} · {thing}（{tasks.left_text(m * 60)}前，做过 {'、'.join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or '无'}）"

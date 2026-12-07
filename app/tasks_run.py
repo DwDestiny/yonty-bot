@@ -249,7 +249,7 @@ def tier_label(t, target=""):
             rows = agents.legal_model_rows(info)
             mid = model or (rows[0].get("id") if rows else "") or "MODEL"
             lv = effort or ((info.get("efforts") or ["high"])[0] if (info.get("efforts") or ["high"]) else "high")
-            cmd = f"/agents default {ag.name} {mid} {lv}"
+            cmd = f"/model {who} {ag.name} {mid} {lv}" if model else f"/agents default {ag.name} {mid} {lv}"
         bits.append(tk.tr("model.fix_hint", command=cmd))
     return " · ".join(bits)
 

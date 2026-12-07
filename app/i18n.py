@@ -44,9 +44,13 @@ TEXT = {
         "en": "This is a member conversation, not a delivery task.",
     },
     "chat.active": {"zh": "对话中", "en": "in conversation"},
+    "chat.member_conversation": {"zh": "成员对话", "en": "member conversation"},
     "tasks.delivery_head": {"zh": "交付任务", "en": "Delivery tasks"},
     "tasks.chat_head": {"zh": "对话中", "en": "In conversation"},
     "tasks.none_here": {"zh": "没有", "en": "none"},
+    "tasks.count_colon": {"zh": "（{count} 个）：", "en": " ({count}):"},
+    "task.more_chat": {"zh": "{bt}/task info {n}{bt} 看模型、收件箱", "en": "{bt}/task info {n}{bt} shows the model and inbox"},
+    "team.temp_member": {"zh": "临时：{doing}", "en": "temporary: {doing}"},
     "model.no_chat_adapter": {
         "zh": "{agent} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换",
         "en": "The {agent} adapter cannot run {who} chat turns yet, so {who} keeps its agent; model and effort can still change",

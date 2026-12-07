@@ -556,7 +556,7 @@ class ClaudeGuardTest(Base):
         self.install(claude=True)
         self.cmd('/model 主控 opus')
         out = self.cmd('/model 主控 默认')
-        self.assertEqual(out, '智能体换回 Claude。主控换成 Claude Code · 模型和思考档跟随 Claude Code 自己的设置，下一轮生效。', out)
+        self.assertEqual(out, '智能体换回 Claude。主控换成 Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh，下一轮生效。', out)
 
 
 if __name__ == '__main__':
