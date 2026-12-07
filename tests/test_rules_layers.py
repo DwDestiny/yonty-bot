@@ -2,7 +2,7 @@
 Agent 专有的几句只给对应的 Agent；agy 规则文件超过 24KB 拒绝开工。
 守则只留每轮必守的和每条一句的命令索引，要查的参数进 docs-agent；守则的开头和第一节不动、硬规矩的节紧随其后；默认实例每家智能体的规则文件都在上限以内（棘轮）；
 拼法和字节核对只有 rules_size 一处；开工前的核对只有 tasks.rules_fit 一个函数，入口登记在 AGENT_ENTRIES（结构测试：新入口不登记就红，条数钉住；
-核对和开工读同一份开工输入 task_rules_input，每个登记入口都真的调了它的核对函数）。
+核对和开工读同一份开工输入 task_rules_input，每个登记入口都真的调了它的核对函数；换不换家只问 tasks.may_switch_agent）。
 
 Input:  test_accept_flow 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -570,6 +570,14 @@ class AgentEntries(unittest.TestCase):
         for n in starts: self.assertEqual((len(n.args), len(n.keywords)), (1, 0), '开工只收任务记录本身，不一项项传')
         for n in [n for node in funcs.values() for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_for']:
             self.assertEqual((len(n.args), len(n.keywords)), (0, 0), '主控聊天那一份不给数据；按项拼任务那一份（kind="task"）的旧写法不许再用')
+
+    def test_switching_agents_asks_one_function(self):
+        """换不换家只问 tasks.may_switch_agent：开工前换人接手（task_agent_unfit）和跑到一半换人（hand_over）都得先问它，谁也不自己定。"""
+        funcs, _ = scan_agent_sites()
+        for name in ('task_agent_unfit', 'hand_over'):
+            calls = {n.func.id for n in ast.walk(funcs[('tasks.py', name)]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+            self.assertIn('may_switch_agent', calls, f'tasks.py::{name} 换智能体之前没问 may_switch_agent')
+        self.assertIn(('tasks.py', 'may_switch_agent'), funcs)
 
     def test_rules_fit_is_called_with_the_data_itself(self):
         """app/ 里调核对只许 tasks.rules_fit(agent)（主控聊天）或 tasks.rules_fit(agent, 那份数据)：不一个个传 project、role、member，免得漏掉哪一样。"""

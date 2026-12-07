@@ -1,7 +1,8 @@
 """换主控、任务的智能体、模型、思考档：主人用 /model，主控用 tasks.py task --do 换模型。
 换智能体的每个入口（/model 主控、/agents use、/model 成员、member add/set、/model 任务）先核对这家装不装得下规则文件，装不下就不换。
 核对用的就是开工时实际要用的那一份数据（成员档案、项目的常驻提示词）：派活、触发器、启动体检也一样（ExactInput）；
-建成员、改成员核对的是改完以后的那份档案，装不下或算不出就整条拒绝，每个登记入口核对的那份跟开工读的那份逐项相等。
+建成员、改成员核对的是改完以后的那份档案，装不下或算不出就整条拒绝，每个登记入口核对的那份跟开工读的那份逐项相等；
+换不换家只问 tasks.may_switch_agent：点名的、成员档案定的智能体接不了这件活就不建任务，系统自己选的才换；建任务算不出成员档案就拒绝。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -447,6 +448,19 @@ class ExactInput(TT.Base):
         self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(got))
         self.assertFalse(tk.task_agent_unfit(got)[1], '定下来的那家：不换'); self.assertEqual(tk.load(t2['id']).get('agent'), 'agy', '任务照旧带着它')
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '点名的智能体装不下')
+
+    def test_dispatch_to_a_member_whose_rules_do_not_fit_is_refused(self):
+        """复审场景：成员用 agy（权限按 agy 批），派活块只写交给它、智能体来自成员档案。它的规则文件装不下时，开工前那道核对拦下：
+        不建任务、不换别家，回执点名这家、说清原因和精简办法。以前建成一个 agent 留空（Claude）的任务，带 agy 的权限范围照跑。"""
+        self.ready_agy(); tk = self.t._me(); ctx = self.ctx()
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '目标', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, ctx); self.assertTrue(ok, msg)
+        self.pad_shared_under_limit('', tk.members.profile(tk, tk.members.get(tk, '目标')))
+        d = self.t.directive_of({'title': '复审', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '目标'})
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '复审'], [], '不建任务：没有换成 Claude 的任务')
+        for w in ('派活没成', 'Antigravity 接不了这件活', '超过 agy 的', '精简'): self.assertIn(w, out, w)
+        self.assertNotIn('改用', out)
+        self.assertEqual([x for x in self.t.all_tasks() if not (x.get('agent') or 'x')], [], '没有 agent 留空的新任务')
 
     def test_dispatch_project_prompt_is_part_of_the_check(self):
         """项目的常驻提示词也太长时同样：开工前那道核对（agents.pick）就拦下了。点名的智能体接不了：不建任务、不换别家，回执说清原因和精简办法
