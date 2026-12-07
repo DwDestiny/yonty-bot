@@ -988,8 +988,17 @@ def dispatch_one(ev, d):
         if not ai["usable"]: return (head + f"\n\n（派活没成：{tasks.agents.refusal(ai)}。）").strip()
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
-    if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因
-        cloud_note += f"（{tasks.agents.AGENTS[d['agent']].label} 接不了：{ag_why or '本机没配它'}，改用 Claude。）"
+    if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因，沿缺省链找下一家，绝不换到不可用的一家
+        label = tasks.agents.AGENTS[d["agent"]].label
+        why = ag_why or "本机没配它"
+        ch = tasks.agents.default_task_choice(tasks._me(), dict(d, repo=repo), pm, skip=[d["agent"]])
+        if ch.get("ok"):
+            if ch.get("fields"): pm.update(ch["fields"])
+            cls = tasks.agents.AGENTS[ch["agent"]]
+            fb = getattr(cls, "short_label", getattr(cls, "label", ch["agent"]))
+            cloud_note += tasks.tr("bridge.dispatch_fallback", label=label, why=why, fallback=fb)
+        else:
+            return (head + f"\n\n（派活没成：" + tasks.tr("bridge.dispatch_no_default", label=label, why=why, fallback_why=ch.get("error") or "") + "）").strip()
     with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
         if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,

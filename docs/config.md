@@ -119,7 +119,7 @@
 | `tasks.members.max_subs` | `8` | 一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占） |
 | `tasks.members.max_total` | `40` | 整个实例在岗的成员最多几个 |
 
-派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）。项目的 `workflow` 写“无”是不要闸门，写“默认”或留空回到 `team.workflow` 缺省；自定义路径保存时先解析成真实路径，再对真实路径做一次安全读取并保存真实路径；真实路径里任何一级软链接、硬链接、实例运行态、私密路径、凭据路径、系统目录，或不存在、不是文件、读不了，当场报错不保存。`tasks.accept_agent` 是实例的缺省，不写是 claude。
+派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）。项目的 `workflow` 写“无”是不要闸门，写“默认”或留空回到 `team.workflow` 缺省；自定义路径保存时先解析成真实路径，再对真实路径做一次安全读取并保存真实路径；真实路径里任何一级软链接、硬链接、实例运行态、私密路径、凭据路径、系统目录，或不存在、不是文件、读不了，当场报错不保存。`tasks.accept_agent` 是实例的缺省，不写是 claude；实际验收按 `agents --do default --purpose accept` 选具备 `structured_output` 的一家，都没有时明确记为“未做”。
 
 ## 成员的 token 策略（4.0）
 

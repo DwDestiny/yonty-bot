@@ -481,6 +481,21 @@ TEXT = {
     "pack.approval.workflow": {"zh": "包指定的项目工作流；绝对路径内容由启用时的安全读取再次核对", "en": "project workflow chosen by the pack; absolute-path content is checked again by secure reading at enable time"},
     "pack.approval.trigger_command": {"zh": "包作者声明的命令原文；启用前必须逐项批准", "en": "command text declared by the pack author; approve each item before enabling"},
     "pack.approval.run_policy": {"zh": "包指定的预算、去重或安静规则；会影响花费和投递", "en": "budget, dedupe or quiet rules chosen by the pack; these affect cost and delivery"},
+    "tasks.no_handover": {"zh": "结论：BLOCKED（没有可以接手的智能体；已试过：{tried}。{why}）", "en": "Conclusion: BLOCKED (no agent can take over; tried: {tried}. {why})"},
+    "tasks.no_default_agent": {"zh": "结论：BLOCKED（没有可以接手的智能体：{why}）", "en": "Conclusion: BLOCKED (no agent can take over: {why})"},
+    "tasks.handover_event": {"zh": "{why}，从 {old} 换 {new} 接手。", "en": "{why}; handing over from {old} to {new}."},
+    "tasks.timeout_next": {"zh": "重跑会换 {agent} 接手。", "en": "The rerun will be handed to {agent}."},
+    "tasks.timeout_builtin": {"zh": "重跑会换 Claude 接手。", "en": "The rerun will be handed to Claude."},
+    "tasks.turn_timeout": {"zh": "一轮超时（超过 {minutes} 分钟）", "en": "a turn timed out (over {minutes} minutes)"},
+    "tasks.no_session_command": {"zh": "{agent} 没有可压缩的固定会话命令", "en": "{agent} has no fixed session command for compaction"},
+    "tasks.default_resolve_error": {"zh": "缺省智能体没解析成", "en": "default agent resolution failed"},
+    "tasks.timeout_none": {"zh": "没有可以接手的智能体，重跑会按 BLOCKED 交回。", "en": "No agent can take over, so the rerun will come back as BLOCKED."},
+    "tasks.accept_not_done_notice": {"zh": "\n（独立验收未做：{why}。任务照常做，回报会醒目写明；这不等于验收通过。）\n", "en": "\n(Independent acceptance was not done: {why}. The task will still run and the report will say so clearly; this is not an acceptance pass.)\n"},
+    "tasks.accept_not_done_note": {"zh": "；独立验收未做（{why}）", "en": "; independent acceptance was not done ({why})"},
+    "tasks.accept_no_capable": {"zh": "没有任何一家具备 structured_output 能力", "en": "no available agent provides structured_output"},
+    "tasks.accept_no_entry": {"zh": "{agent} 声明具备 structured_output，但适配器还没有验收入口", "en": "{agent} declares structured_output, but its adapter has no acceptance entry yet"},
+    "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
+    "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

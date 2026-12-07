@@ -1856,6 +1856,139 @@ class ProbeRobustTest(DiscoverBase):
         self.assertEqual(leftovers, [], '临时文件不该留下')
 
 
+class NoClaudeDefaultTest(unittest.TestCase):
+    """没装 Claude：缺省智能体跑任务、沿 default_for 交接、独立验收明确“未做”。PATH 只用夹具临时目录和系统底座。"""
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t
+        (self.e.bin / 'claude').unlink(missing_ok=True)
+        self.assertIsNone(shutil.which('claude'), '没装 Claude 的场景里绝不能混进本机真的 claude')
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(self.e.home)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (self.e.home / '.claude').mkdir(exist_ok=True); (self.e.home / '.claude' / '.credentials.json').write_text('SECRET')
+        (self.e.home / '.claude.json').write_text('{}')
+        os.environ['FCB_CHECK'] = f"{self.e.home}/.claude/.credentials.json:{self.e.home}/.claude.json:{self.e.work}/secret/x"
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_AGY_MODE', 'FCB_DEVIN_MODE', 'FCB_AGY_REC', 'FCB_DEVIN_REC')])
+
+    def fake(self, name):
+        src = {'agy': FAKE_AGY.replace("FCB_MODE', 'ok'", "FCB_AGY_MODE', 'ok'"),
+               'devin': FAKE_DEVIN.replace("FCB_MODE', 'ok'", "FCB_DEVIN_MODE', 'ok'")}[name]
+        if name == 'agy':
+            src = src.replace("if mode == 'crash': sys.exit(1)", "if mode == 'crash': sys.exit(1)\nif mode == 'timeout':\n    import time; time.sleep(30)")
+        x = self.e.bin / name; x.write_text(f'#!{sys.executable}\n' + src); x.chmod(0o755)
+        self.assertEqual(os.path.realpath(shutil.which(name)), os.path.realpath(x), f'{name} 必须是夹具里的假程序')
+        return x
+
+    def conf(self, *names):
+        conf = {}
+        for n in names:
+            x = self.fake(n)
+            model = AGY_MODEL if n == 'agy' else DEVIN_MODEL
+            conf[n] = {'bin': str(x), 'model': model, 'repos': [str(self.e.repo)], 'trial': 2, 'max_min': 5}
+            os.environ['FCB_%s_REC' % n.upper()] = str(self.e.base / (n + '-calls.jsonl'))
+        self.t.T['agents'] = conf
+
+    def go(self, **kw):
+        x = self.e.task(verify='test -f ok.txt', role='开发', **kw)
+        stop = threading.Event()
+        def drain():
+            while not stop.wait(0.2):
+                if self.t.load(x['id']).get('scope'): self.t.outbox_drain(x['id'])
+        th = threading.Thread(target=drain, daemon=True); th.start()
+        try: self.t.run(x['id'])
+        finally: stop.set(); th.join()
+        return self.t.load(x['id'])
+
+    def test_unspecified_task_runs_on_default_agy_without_claude(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'agy', 'pass'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy'])
+        self.assertIn('Antigravity', self.t.model_label(t), '任务详情用的实际智能体')
+
+    def test_unspecified_task_runs_on_default_devin_without_claude(self):
+        self.conf('devin')
+        os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'pass'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['devin'])
+        self.assertIn('Devin', self.t.model_label(t), '任务详情用的实际智能体')
+
+    def test_no_agent_at_all_blocks_cleanly_without_file_errors(self):
+        self.t.T['agents'] = {}
+        t = self.go()
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertEqual(t['status'], 'failed')
+        self.assertIn('BLOCKED', text); self.assertIn('没有满足 task_run 的缺省智能体', text)
+        for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
+            self.assertNotIn(bad, text)
+
+    def test_failed_agy_hands_over_to_devin_by_default_order_and_records_tried(self):
+        self.conf('agy', 'devin')
+        os.environ['FCB_AGY_MODE'] = 'bad'; os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'switched'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy', 'devin'])
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertIn('从 Antigravity 换 Devin 接手', text); self.assertIn('验证 1 次没过', text)
+        self.assertNotIn('FileNotFoundError', text)
+
+    def test_last_agent_failure_with_no_successor_is_blocked_and_lists_tried(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'bad'
+        t = self.go()
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertEqual(t['status'], 'failed')
+        self.assertIn('没有可以接手的智能体', text); self.assertIn('已试过：agy', text)
+        for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
+            self.assertNotIn(bad, text)
+
+    def test_timed_out_agy_hands_over_to_devin_by_the_same_chain(self):
+        self.conf('agy', 'devin')
+        for c in self.t.T['agents'].values(): c['max_min'] = 0.01
+        old = self.t.gate.HARD_MIN
+        self.t.gate.HARD_MIN = 0.005   # 测试不等生产兜底的上限；watch_turn 的等待本身以 5 秒为一拍
+        self.addCleanup(lambda: setattr(self.t.gate, 'HARD_MIN', old))
+        os.environ['FCB_AGY_MODE'] = 'timeout'; os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent']), ('done', 'devin'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy', 'devin'])
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertIn('超时', text); self.assertIn('从 Antigravity 换 Devin 接手', text)
+
+    def test_member_perm_scope_does_not_count_the_auto_empty_sandbox_scope(self):
+        self.conf('agy')
+        x = self.e.task(member='Ann', thing='L', verify='true', role='开发')
+        auto = os.path.join(self.t.tdir(x['id']), 'scope.json')
+        self.assertFalse(self.t.member_perm_scope(dict(x, scope=auto)))
+        self.assertTrue(self.t.member_perm_scope(dict(x, scope=str(self.e.inst / 'state' / 'members' / 'ann' / 'scope.json'))))
+
+    def test_acceptance_is_explicitly_not_done_without_structured_output(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'ok'
+        t = self.go(accept=True)
+        self.assertEqual(t['status'], 'done', self.t.events(t['id']))
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertFalse(t.get('accept_failed'), '未做不是验收失败')
+        self.assertFalse(t.get('accept_files'), '未做不是验收通过，也没有任何验收测试可当作通过条件')
+        text = self.t.events(t['id'])[-1]['text']
+        self.assertIn('独立验收未做', text); self.assertIn('structured_output', text)
+
+    def test_owner_use_applies_to_new_tasks_only(self):
+        self.conf('agy', 'devin')
+        first = self.e.task(verify='true', role='开发')
+        ok, msg = self.t.agents.set_owner_default(self.t._me(), 'devin')
+        self.assertTrue(ok, msg)
+        second = self.e.task(verify='true', role='开发')
+        self.assertEqual((first.get('agent'), second.get('agent')), ('agy', 'devin'))
+
+    def test_fake_claude_fixture_keeps_legacy_unspecified_shape(self):
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)
+        self.assertEqual(os.path.realpath(shutil.which('claude')), os.path.realpath(self.e.bin / 'claude'), '有 Claude 的场景也必须用夹具假程序')
+        t = self.e.task(verify='true', role='开发')
+        self.assertFalse(t.get('agent'), '装了 Claude 时未点名任务仍沿用原来的空 agent 形状')
+
+
 class FixturePathTest(unittest.TestCase):
     def test_fixture_path_shields_real_agent_programs(self):
         """夹具给的 PATH 下找不到真的 agy/devin/zcode/pi：要么没有，要么落在临时目录里（夹具自己造的假程序）。

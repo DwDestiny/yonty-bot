@@ -231,14 +231,11 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 
 
 # 摸底报告第 1 节把写死位置归成 19 类；这里把一类里分处几行/几个调用点的拆成可逐字匹配的 33 个位置，
-# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 29 处匹配，只许减少不许增加。
-HARDCODED_CLAUDE_BASELINE = 29
+# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 25 处匹配，只许减少不许增加。
+HARDCODED_CLAUDE_BASELINE = 25
 HARDCODED_CLAUDE_POSITIONS = (
     ('缺省主控聊天命令', 'app/bridge_turns.py', 'return tasks.claude_args(rules)'),
     ('Claude 命令本身写死程序名', 'app/tasks.py', 'cmd = ["claude", "-p"'),
-    ('缺省任务命令', 'app/tasks_run.py', 'tk.claude_args(tk.rules_for_task'),
-    ('交接写死换 Claude', 'app/tasks.py', 'update(tid, agent="claude"'),
-    ('独立验收回退 Claude', 'app/tasks_run.py', 'if want != "claude"'),
     ('Claude 被当系统依赖', 'app/deps.json', '"cmd": "claude"'),
     ('云端例程用本机 Claude 发起', 'app/tasks_cloud.py', '["claude", "-p"'),
     ('旁听一轮固定 Claude 入口', 'app/bridge_ambient.py', 'out = br.run_claude('),
@@ -252,7 +249,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('定时迁移授权范围缺省 Claude', 'app/members.py', '"agent": "claude", "by": "4.0 升级：原定时任务的范围"'),
     ('项目验收缺省 Claude', 'app/members.py', 'v = (pload(tk).get(project) or {}).get(key) or tk.T.get(key) or "claude"'),
     ('项目验收非法值回退 Claude', 'app/members.py', 'return v if v in tk.agents.AGENTS else "claude"'),
-    ('派活兜底改用 Claude', 'app/bridge_commands.py', '改用 Claude'),
     ('评审不写 agent 是 Claude', 'app/review.py', '不写 --agent 是 Claude'),
     ('额度保护只认 Claude', 'app/tasks_run.py', 'ag.name == "claude" and tk.quota_paused'),
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),

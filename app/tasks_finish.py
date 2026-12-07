@@ -4,7 +4,7 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import hashlib, json, os, re, shlex, subprocess, sys, time
+import hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
@@ -112,8 +112,9 @@ def SECRET(s): return gate.SECRET_RE.sub(r"\1***", s)
 
 
 def watch_turn(tid, p, st, limit, over):
-    """别的智能体一轮超过 max_min：先叫上级，按处置重跑（换 Claude 接手）、按失败收、继续等；没人管到兜底时间才换人。"""
+    """别的智能体一轮超过 max_min：先叫上级，按处置重跑（沿交接链换人）、按失败收、继续等；没人管到兜底时间才换人。"""
     due, asked, level = time.time() + limit, 0, 0
+    hard_after = gate.HARD_MIN * 60 if shutil.which("claude") else min(gate.HARD_MIN * 60, max(10.0, limit * 2))   # 装了 Claude 保持原升降级；没装时兜底随单轮时限收缩，让交接链能真正接上
     try:
         while not over.wait(5):
             c = tk.take_ctl(tid) if level else None
@@ -122,16 +123,21 @@ def watch_turn(tid, p, st, limit, over):
                 due, asked, level = now + c.get("min", 30) * 60, 0, 0; tk.update(tid, _touch=False, turn_over=None); continue
             if c and c["act"] == "按失败收":
                 tk.update(tid, status="failed", **({} if (tk.load(tid) or {}).get("agent_out") else {"agent_out": "infra"})); tk.event(tid, "failed", f"结论：BLOCKED（{c.get('who', '上级')}让按失败收：{c.get('why')}）"); p.terminate(); return
-            if c or (level and now - asked > gate.HARD_MIN * 60):
-                st.trouble = f"一轮超过 {int(limit // 60)} 分钟，" + (f"{c.get('who', '上级')}让换人重来" if c else "没人处置"); p.terminate(); return
+            if c or (level and now - asked > hard_after):
+                st.trouble = tk.tr("tasks.turn_timeout", minutes=int(limit // 60)) + "，" + (f"{c.get('who', '上级')}让换人重来" if c else "没人处置"); p.terminate(); return
             if now < due: continue
             if not level: asked, level = now, 1
             elif level == 1 and now - asked >= gate.ASK_MIN * 60: level = 2
             else: continue
             tk.update(tid, _touch=False, turn_over={"asked": asked, "level": level}, ctl=None)
             x = tk.load(tid) or {}
+            choice, _, _ = tk.handover_choice(x)
+            if choice.get("ok"):
+                cls = tk.agents.AGENTS.get(choice["agent"])
+                tail = tk.tr("tasks.timeout_builtin") if getattr(cls, "builtin", False) else tk.tr("tasks.timeout_next", agent=getattr(cls, "label", choice["agent"]))
+            else: tail = tk.tr("tasks.timeout_none")
             tk.event(tid, "overdue" if level == 1 else "overdue2", f"{tk.agent_of(x).label} 这一轮超过 {int(limit // 60)} 分钟，没停，等你处置。已调工具 {x.get('tools', 0)} 次，"
-                  f"最近一次 {x.get('last_tool') or '没有'}（{int((now - (x.get('last_tool_at') or now)) // 60)} 分钟前）。重跑会换 Claude 接手。")
+                  f"最近一次 {x.get('last_tool') or '没有'}（{int((now - (x.get('last_tool_at') or now)) // 60)} 分钟前）。" + tail)
     finally:
         if (tk.load(tid) or {}).get("turn_over"): tk.update(tid, _touch=False, turn_over=None)
 

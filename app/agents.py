@@ -286,6 +286,7 @@ def caps_of(cls):
 
 class Claude:
     name, label = "claude", "Claude Code"
+    short_label = "Claude"
     builtin = True
     discover = False
     efforts = ("low", "medium", "high", "xhigh", "max")
@@ -295,6 +296,19 @@ class Claude:
     caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
+
+    def session_command(self, tk, t):
+        """Claude 自己的会话命令；模型、思考档、角色禁用的工具、常驻提示词整个任务不变。"""
+        cmd = tk.claude_args(tk.rules_for_task(t))
+        if t.get("model"): cmd += ["--model", t["model"]]
+        if t.get("effort"): cmd += ["--effort", t["effort"]]
+        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        if deny: cmd += ["--disallowedTools"] + deny
+        return cmd
+
+    def accept_command(self, tk, t, sid, budget):
+        return self.session_command(tk, t) + ["--output-format", "stream-json", "--verbose", "--session-id", sid, "--json-schema", tk.ACCEPT_SCHEMA,
+                                              "--max-budget-usd", f"{budget:.2f}"]
 
     def command(self, tk, t, prompt, resume, fork, box):
         cmd = tk.session_cmd(t) + ["--output-format", "stream-json", "--verbose"]
@@ -2259,8 +2273,8 @@ def _default_skip(src, info, repo, need):
     return None
 
 
-def default_for(src, purpose="task_run", repo=None):
-    """按 配置 → 主人定的 → agents_order 找缺省智能体。纯查询：只读配置、状态和清单缓存，不起程序、不写文件。"""
+def default_for(src, purpose="task_run", repo=None, skip=()):
+    """按 配置 → 主人定的 → agents_order 找缺省智能体。纯查询：只读配置、状态和清单缓存，不起程序、不写文件。skip 是交接时已试过的，直接越过。"""
     purpose = str(purpose or "task_run").strip() or "task_run"
     if purpose not in PURPOSES:
         return {"ok": False, "purpose": purpose, "error": tr("agents.unknown_purpose", purpose=purpose), "skipped": []}
@@ -2273,8 +2287,10 @@ def default_for(src, purpose="task_run", repo=None):
         if name and name not in seen:
             seen.add(name); candidates.append((source, name))
     skipped, preferred_bad = [], ""
+    skipnames = {_canon_name(x) for x in skip if isinstance(x, str) and _canon_name(x)}
     top_preferred = cfg or owner or ""
     for source, name in candidates:
+        if name in skipnames: continue
         info = infos.get(name) or profile(src, name, probe=False, bootstrap=False)
         bad = _default_skip(src, info, repo, need)
         if bad:
@@ -2504,11 +2520,32 @@ def movable(tk, t, name="zcode"):
     if t.get("schedule"): return "定时任务不换"
     return unfit(tk, ZCode(info.get("conf") or {}), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
 
+def default_task_choice(tk, d, pm, skip=()):
+    """没点名智能体的任务，按缺省链解析成要并进的任务字段。内置那家沿用原来的空 agent 写法，装了 Claude 的实例行为和事件不变。"""
+    ch = default_for(tk, "task_run", d.get("repo") or d.get("project"), skip=skip)
+    ch["fields"] = {}
+    if not ch.get("ok"): return ch
+    name, cls = ch["agent"], AGENTS.get(ch["agent"])
+    if getattr(cls, "builtin", False): return ch
+    info = profile(tk, name, probe=False)
+    rmodel = resolve_launch_model(tk, name, ch.get("model") or "", ch.get("effort") or "", False)
+    if not rmodel.get("ok"):
+        ch.update(ok=False, error=rmodel.get("why") or ch.get("error") or "", agent="")
+        return ch
+    ch["fields"] = {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or ch.get("effort") or "",
+                    "auto_model": False, "agent_back": {"model": pm.get("model", ""), "effort": pm.get("effort", "")}, "tried_agents": [name]}
+    return ch
+
 def pick(tk, d, pm, owner, ex):
     """派活时定智能体，返回要并进任务的字段和没选上的原因。主人派的、本机跑、有验证命令、没配独立验收的开发活才考虑；
     没点名智能体时，前端、高风险、Jev 判风险不低的留给 Claude。"""
     import re
     want = d.get("agent") or ""
+    def no_choice(why):
+        """试点没选上时，没点名的活按缺省链走；点名的照旧把原因交回派活处。"""
+        if want: return {}, why
+        ch = default_task_choice(tk, d, pm)
+        return (ch["fields"], "") if ch.get("fields") else ({}, why)
     if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
         z = AGENTS[want](profile(tk, want, probe=False).get("conf") or {})
         why = unfit(tk, z, d, owner, ex)
@@ -2524,19 +2561,19 @@ def pick(tk, d, pm, owner, ex):
                 **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
     z = AGENTS[name](profile(tk, name, probe=False).get("conf") or {})
-    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return {}, ""
+    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return no_choice("")
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
-    if hard: return {}, hard
-    if not pm.get("auto_model") or pm.get("model") == "opus": return {}, "要用更强的模型"
-    if d.get("lead") and not want: return {}, "负责人的活留给 Claude"   # 一个负责人做完整个版本，试点只拿小活比
-    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return {}, "没跑成的满 5 个，先查原因"
+    if hard: return no_choice(hard)
+    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice("要用更强的模型")
+    if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，试点只拿小活比
+    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice("没跑成的满 5 个，先查原因")
     n, end, ok = stats(tk, name); trial, floor = int(z.conf.get("trial", 10)), float(z.conf.get("min_pass", 0.7))
-    if end >= trial and ok / end < floor: return {}, f"试点停了：{end} 个里一次过 {ok} 个，不到 {floor:.0%}"
-    if n >= trial and end < trial: return {}, "试点名额满了，等结果"
+    if end >= trial and ok / end < floor: return no_choice(f"试点停了：{end} 个里一次过 {ok} 个，不到 {floor:.0%}")
+    if n >= trial and end < trial: return no_choice("试点名额满了，等结果")
     if not want:
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
-        if re.search(FRONT, where, re.I): return {}, "前端活"
-        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return {}, "风险高"   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
+        if re.search(FRONT, where, re.I): return no_choice("前端活")
+        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice("风险高")   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
     info = profile(tk, name, probe=False)
     base_model = info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
