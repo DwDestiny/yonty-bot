@@ -1660,6 +1660,22 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.assertEqual(chat_now['status'], 'waiting')
         self.assertTrue(chat_now.get('held'))
 
+    def test_resume_turn_held_by_old_version(self):
+        """升级前停住的对话轮（waiting + held）：/tasks 不把它当正在对话，/resume 能把它放回排队。"""
+        chat = self.chat_task()
+        self.t.update(chat['id'], status='waiting', held=True)
+        self.b.team.set_held('proj', True)
+        self.e.task(title='交付活')
+        before = self.b.task_command(self.e.ev('/tasks'))
+        self.assertNotIn(self.t.ref(chat), before)
+
+        out = self.b.task_command(self.e.ev('/resume'))
+        self.assertIn('对话 1 个', out)
+        self.assertNotIn(self.t.ref(chat), out)
+        chat_now = self.t.load(chat['id'])
+        self.assertEqual(chat_now['status'], 'approved')
+        self.assertFalse(chat_now.get('held'))
+
     def test_team_shows_temp_member_purpose_not_internal_name(self):
         chat = self.chat_task('写一页文档')
         self.t.sibling_save(chat, 1, '现状：写一页文档')

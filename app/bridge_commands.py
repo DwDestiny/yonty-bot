@@ -118,7 +118,7 @@ def task_line(t, who=False):
 def tasks_text(mine):
     """/tasks：交付任务和成员对话分两区。对话轮只在“对话中”，不混进交付、不显示分支。"""
     live_all = [t for t in mine if t["status"] in tasks.ACTIVE + ("pending",)]
-    chats = [t for t in live_all if tasks.is_chat_task(t)]
+    chats = [t for t in live_all if tasks.is_chat_task(t) and not t.get("held") and not team.held(t.get("project") or "")]
     live = [t for t in live_all if not tasks.is_chat_task(t)]
     need = [t for t in live if t["status"] in ("waiting", "pending") and not t.get("held")]
     run = [t for t in live if t["status"] == "running"]
