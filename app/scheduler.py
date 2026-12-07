@@ -140,7 +140,9 @@ def next_display(tk, sc, agent=False):
     st, ref = sc.get("status"), sc.get("ref") or ""
     if st == "paused":
         verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
-        if verb == "approve" and (x := waiting_perm(tk, ref)):
+        x, perm_err = waiting_perm(tk, ref) if verb == "approve" else (None, "")
+        if perm_err: return tk.tr("schedule.next.perm_read_failed", why=perm_err)
+        if verb == "approve" and x:
             cmd = tk.present.approval_cmd("allow", x["id"])
         else:
             cmd = tk.present.approval_cmd("schedule-approve", ref, agent=agent) if verb == "approve" else (f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}")
@@ -558,9 +560,10 @@ def probe(tk, sc, alerts, now):
     if probe_sig(sc["probe"], sc["repo"]) != sc.get("probe_sig"):
         sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide("停用探针", schedule=sc["ref"], why="探针内容哈希变了，视为没批过")
-        x = waiting_perm(tk, sc["ref"])
+        x, perm_err = waiting_perm(tk, sc["ref"])
         cmd = tk.present.approval_cmd('allow', x['id']) if x else tk.present.approval_cmd('schedule-approve', sc['ref'])
-        alerts.append(tk.tr("schedule.probe.changed", ref=sc['ref'], cmd=cmd))
+        key = "schedule.probe.changed_perm_read_failed" if perm_err else "schedule.probe.changed"
+        alerts.append(tk.tr(key, ref=sc['ref'], cmd=cmd, **({"why": perm_err} if perm_err else {})))
         return None
     why, box = "", None
     try: box = tk.probe_box(os.path.join(DIR, str(sc["id"]), "scope.json"), sc["repo"], probe_files(sc["probe"], sc["repo"]))
@@ -738,9 +741,13 @@ def list_text(tk, project="", full=False, keep=None):
 
 
 def waiting_perm(tk, ref):
-    """这条定时任务最新一条还能定的权限请求：同事初次建（sched）或带键更新（schedupd）。"""
-    try: return tk._mod("perms").waiting_for(tk, ("sched", "schedupd"), ref)
-    except Exception: return None
+    """这条定时任务最新一条还能定的权限请求：同事初次建（sched）或带键更新（schedupd）。
+    返回 (请求, 读取错误)。读不出来时错误非空，调用方按“还在等批”处理：不放行，并把原因带给主人。"""
+    try: return tk._mod("perms").waiting_for(tk, ("sched", "schedupd"), ref), ""
+    except Exception as e:
+        why = f"{type(e).__name__}: {e}"
+        tk.decide(tk.plabel("decision", "schedule_perm_read_failed", "zh"), schedule=ref, why=why[:300])
+        return None, why
 
 
 def command(tk, verb, s, owner, actor=None, why="", agent=False, perm_decide=None, _perm_exec=False):
@@ -751,7 +758,8 @@ def command(tk, verb, s, owner, actor=None, why="", agent=False, perm_decide=Non
         if sc0:
             e0 = can_ctl(sc0, dict(actor or {}, owner_live=bool(owner)), verb)
             if e0: return False, e0 + "。"
-            x = waiting_perm(tk, sc0["ref"])
+            x, perm_err = waiting_perm(tk, sc0["ref"])
+            if perm_err: return False, tk.tr("schedule.approve.perm_read_failed", ref=sc0['ref'], why=perm_err)
             if x:
                 if perm_decide: return True, perm_decide(x["id"])
                 return False, tk.tr("schedule.approve.waiting_perm", ref=sc0['ref'], pid=x['id'],
@@ -772,7 +780,8 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
     if sc["status"] == "done": return False, f"{sc['ref']} 是一次性的，已经跑完了。"
     if verb == "resume":
-        x = waiting_perm(tk, sc["ref"])
+        x, perm_err = waiting_perm(tk, sc["ref"])
+        if perm_err: return False, tk.tr("schedule.resume.perm_read_failed", ref=sc['ref'], why=perm_err)
         if x: return False, tk.tr("schedule.resume.proposed_perm", ref=sc['ref'], allow=tk.present.approval_cmd('allow', x['id']))
         if sc["status"] == "proposed": return False, tk.tr("schedule.resume.proposed", ref=sc['ref'], cmd=tk.present.approval_cmd('schedule-approve', sc['ref']))
     noop_stop = verb == "stop" and sc["status"] in ("stopped", "paused")   # stop 幂等：暂停不能被覆写成停用
