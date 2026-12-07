@@ -216,15 +216,16 @@ def box_now(pid, op, req):
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
+        ctl_by = "主控"
         if op == "skillhub":
-            ctx = {"by": "主控", "project": "", "write": br.owner_chain_write(key, svc, aud), "caller": ""}
+            ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud), "caller": ""}
             return {"wire": tasks.skillhub.wire(tasks._me(), {k: v for k, v in req.items() if k != "op"}, ctx)}
         if op == "pack":   # 模式包第 4 步：只读校验/计划；回执本身就是一行 JSON，别再包一层。身份判法和 project --do set 同一个函数
             if not br.owner_chain_write(key, svc, aud): return {"err": tasks.tr("pack.owner_only", owner=br.OWNER_NAME)}
             return {"wire": tasks._mod("pack").command(tasks._me(), {k: v for k, v in req.items() if k != "op"})}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = "feishu" if br.FEISHU_ON else "wecom"
-            ctx = {"by": "主控", "project": "", "write": br.owner_chain_write(key, svc, aud),
+            ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)

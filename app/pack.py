@@ -6,7 +6,7 @@ Output: validate/plan 的一行 JSON 回执；plan 不写实例状态、不启�
 Pos:    tasks.py 按文件路径加载；bridge 只在主人私聊链上的主控那一轮调用 command()。
         包目录从根目录 fd 逐级 O_NOFOLLOW 打开，目录枚举、fstat 和文件读取不换成按路径重开
 """
-import errno, hashlib, importlib.util, json, math, os, posixpath, re, stat, types
+import hashlib, importlib.util, json, math, os, posixpath, re, stat, types
 
 MAX_PACK_JSON = 64 * 1024
 MAX_FILE = 256 * 1024
@@ -293,17 +293,8 @@ class PackDir:
         self.files, self.dirs, self.errors, self.root = files or {}, dirs or set(), errors or [], root
 
 
-def _read_fd(fd, limit):
-    data = b""
-    while len(data) <= limit:
-        x = os.read(fd, min(65536, limit + 1 - len(data)))
-        if not x: break
-        data += x
-    return data
-
-
 def read_pack_dir(tk, dirname, tr):
-    """从包根 fd 递归读取。每级都 O_NOFOLLOW；fstat 与读取用同一 fd，打开后被换路径也不会读到新文件。"""
+    """从包根 fd 递归读取。打开、核对和读取用 wfpath 的共用 fd 原语；这里只保留模式包自己的逐错收集和文件字节留存。"""
     errors, files, dirs = [], {}, set()
     wfpath = sibling("wfpath")
     raw = str(dirname or "")
@@ -325,16 +316,14 @@ def read_pack_dir(tk, dirname, tr):
         for name in names:
             if name in (".", "..") or "/" in name or "\0" in name: continue
             relname = rel + "/" + name if rel else name
-            flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | os.O_NOFOLLOW | os.O_NONBLOCK
-            try: fd = os.open(name, flags, dir_fd=dfd)
+            try: st0 = os.stat(name, dir_fd=dfd, follow_symlinks=False)
             except OSError as e:
-                if e.errno == errno.ELOOP: err(errors, tr, relname, "E_PACK_LAYOUT", "link")
-                else: err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__)
-                continue
+                err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__); continue
+            try: fd, st = wfpath.open_child(dfd, name, st0=st0, where=relname, forbid=fb)
+            except (OSError, ValueError, wfpath.WorkflowError) as e:
+                detail = "link" if stat.S_ISLNK(st0.st_mode) else str(e)
+                err(errors, tr, relname, "E_PACK_LAYOUT", detail); continue
             try:
-                try: st = os.fstat(fd)
-                except OSError as e:
-                    err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__); continue
                 if stat.S_ISDIR(st.st_mode):
                     inode = (st.st_dev, st.st_ino)
                     dirs.add(relname)
@@ -346,17 +335,17 @@ def read_pack_dir(tk, dirname, tr):
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     err(errors, tr, relname, "E_PACK_LAYOUT", "special file"); continue
-                if st.st_nlink != 1: err(errors, tr, relname, "E_PACK_LAYOUT", "hard link")
-                if st.st_size > MAX_FILE: err(errors, tr, relname, "E_PACK_LAYOUT", "too large")
-                data = b""
-                if st.st_size <= MAX_FILE:
+                bad = False
+                if st.st_nlink != 1: err(errors, tr, relname, "E_PACK_LAYOUT", "hard link"); bad = True
+                if st.st_size > MAX_FILE: err(errors, tr, relname, "E_PACK_LAYOUT", "too large"); bad = True
+                data = None
+                if not bad:
                     if READ_HOOK: READ_HOOK("before_read", relname)
-                    try: data = _read_fd(fd, MAX_FILE)
-                    except OSError as e:
-                        err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__); data = None
+                    try: data = wfpath.read_regular_fd(fd, st, MAX_FILE, relname, check_change=False)
+                    except (OSError, ValueError) as e:
+                        err(errors, tr, relname, "E_PACK_LAYOUT", str(e)); data = None
                     if READ_HOOK: READ_HOOK("after_read", relname)
-                    if data is not None and len(data) != st.st_size: err(errors, tr, relname, "E_PACK_LAYOUT", "short read")
-                files[relname] = {"data": data if data is not None else b"", "size": st.st_size, "ok": data is not None and not (st.st_size > MAX_FILE or st.st_nlink != 1)}
+                files[relname] = {"data": data if data is not None else b"", "size": st.st_size, "ok": data is not None}
             finally:
                 os.close(fd)
 

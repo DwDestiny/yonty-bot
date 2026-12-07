@@ -182,12 +182,6 @@ def source_error(tk, src):
         return str(e)
 
 
-def _same_node(a, b): return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-
-
-def _sig(st): return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-
 def _close(fd):
     if fd is not None: os.close(fd)
 
@@ -214,7 +208,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
 
     def open_frame(sfd, dfd, rel):
         check_time()
-        try: sig0 = _sig(os.fstat(sfd))
+        try: sig0 = wfpath.node_sig(os.fstat(sfd))
         except OSError as e: raise ValueError(f"cannot stat source directory {shown_path(rel or '.')}: {e.strerror or type(e).__name__}") from None
         try: rows = list(os.scandir(sfd))
         except OSError as e: raise ValueError(f"cannot read directory {shown_path(rel or '.')}: {e.strerror or type(e).__name__}") from None
@@ -231,7 +225,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
             check_time()
             fr = stack[-1]
             if fr["i"] >= len(fr["rows"]):
-                try: sig1 = _sig(os.fstat(fr["sfd"]))
+                try: sig1 = wfpath.node_sig(os.fstat(fr["sfd"]))
                 except OSError as e: raise ValueError(f"cannot stat source directory {shown_path(fr['rel'] or '.')}: {e.strerror or type(e).__name__}") from None
                 if sig1 != fr["sig0"]: raise ValueError(f"source directory changed while copying: {shown_path(fr['rel'] or '.')}")
                 close_frame(fr)
@@ -250,11 +244,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
                 cfd = None
                 ndfd = None
                 try:
-                    try: cfd = os.open(name, wfpath.dir_open_flags(), dir_fd=fr["sfd"])
-                    except OSError as e: raise ValueError(f"cannot open source directory {shown_path(r)} safely: {e.strerror or type(e).__name__}") from None
-                    cst = os.fstat(cfd)
-                    if not stat.S_ISDIR(cst.st_mode) or not _same_node(st, cst): raise ValueError(f"source directory changed while opening: {shown_path(r)}")
-                    if forbid: forbid.fd_check(cfd, r)
+                    cfd, cst = wfpath.open_child(fr["sfd"], name, st0=st, want="dir", where=shown_path(r), forbid=forbid)
                     mode = stat.S_IMODE(cst.st_mode)
                     if fr["dfd"] is not None:
                         try: os.mkdir(name, mode, dir_fd=fr["dfd"])
@@ -271,32 +261,16 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
                 ffd = None
                 outfd = None
                 try:
-                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
-                    try: ffd = os.open(name, flags, dir_fd=fr["sfd"])
-                    except OSError as e: raise ValueError(f"cannot open source file {shown_path(r)} safely: {e.strerror or type(e).__name__}") from None
-                    fst = os.fstat(ffd)
-                    if not stat.S_ISREG(fst.st_mode) or not _same_node(st, fst): raise ValueError(f"source file changed while opening: {shown_path(r)}")
-                    if fst.st_nlink != 1: raise ValueError(f"hard-linked file: {shown_path(r)}")
-                    if fst.st_size > MAX_FILE: raise ValueError(f"file over 256KB: {shown_path(r)}")
-                    if forbid: forbid.fd_check(ffd, r)
-                    sigf = _sig(fst)
+                    ffd, fst = wfpath.open_child(fr["sfd"], name, st0=st, want="file", where=shown_path(r), forbid=forbid)
+                    wfpath.check_regular_file(fst, MAX_FILE, shown_path(r))
                     if fr["dfd"] is not None:
                         oflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
                         try: outfd = os.open(name, oflags, stat.S_IMODE(fst.st_mode), dir_fd=fr["dfd"])
                         except OSError as e: raise ValueError(f"cannot create destination file {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                    h, total = hashlib.sha256(), 0
-                    while True:
-                        check_time()
-                        try: b = os.read(ffd, 65536)
-                        except OSError as e: raise ValueError(f"cannot read source file {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                        if not b: break
-                        total += len(b)
-                        if total > MAX_FILE: raise ValueError(f"file over 256KB while reading: {shown_path(r)}")
-                        h.update(b)
-                        if r == "SKILL.md" and len(capture[0]) < 8192: capture[0] += b[:8192 - len(capture[0])]
-                        if outfd is not None: _write_all(outfd, b)
-                    fst2 = os.fstat(ffd)
-                    if _sig(fst2) != sigf or total != fst.st_size: raise ValueError(f"source file changed while reading: {shown_path(r)}")
+                    data = wfpath.read_regular_fd(ffd, fst, MAX_FILE, shown_path(r), deadline=deadline)
+                    h, total = hashlib.sha256(data), len(data)
+                    if r == "SKILL.md": capture[0] = data[:8192]
+                    if outfd is not None: _write_all(outfd, data)
                     mode = stat.S_IMODE(os.fstat(outfd).st_mode) if outfd is not None else stat.S_IMODE(fst.st_mode)
                     entries[r] = {"sha256": h.hexdigest(), "size": total, "mode": mode}
                     count += 1
@@ -521,13 +495,7 @@ def tree_meta_signature(root, deadline=None):
                     if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
                         if _depth(r) > MAX_DEPTH: raise ValueError(f"directory tree over {MAX_DEPTH} levels: {shown_path(r)}")
                         kind = "dir"
-                        try: cfd = os.open(name, wfpath.dir_open_flags(), dir_fd=sfd)
-                        except OSError as e: raise ValueError(f"cannot open directory {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                        try:
-                            cst = os.fstat(cfd)
-                            if not stat.S_ISDIR(cst.st_mode) or not _same_node(st, cst): raise ValueError(f"directory changed while opening: {shown_path(r)}")
-                        except Exception:
-                            os.close(cfd); raise
+                        cfd, _cst = wfpath.open_child(sfd, name, st0=st, want="dir", where=shown_path(r))
                         stack.append((cfd, r, True))
                     elif stat.S_ISREG(st.st_mode):
                         kind = "file"; files += 1

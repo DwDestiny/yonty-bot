@@ -93,7 +93,7 @@
 | 字段 | 类型 | 必填 | 规则 | 编号 |
 | --- | --- | --- | --- | --- |
 | `min_bot` | string | 否 | 语义版本。实例版本低于它时计划报错 `E_FEATURE` | P-044 |
-| `features` | array | 否 | 受控词列表，元素唯一。本版词表：`skillhub/v1`、`webhook/v1`、`actions/v1`、`review/v1`。本版只检查词表，不探测还没实现的运行时能力；不在词表里的报错 `E_FEATURE` | P-045 |
+| `features` | array | 否 | 受控词列表，元素唯一。本版词表：`skillhub/v1`、`webhook/v1`、`actions/v1`、`review/v1`。SkillHub 已实现；计划阶段仍只检查词表，不探测运行时状态；不在词表里的报错 `E_FEATURE` | P-045 |
 
 ## 5. setup_questions 项
 
@@ -229,7 +229,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 
 | 字段 | 类型 | 必填 | 规则 | 编号 |
 | --- | --- | --- | --- | --- |
-| `name` | string | 是 | 与 SkillHub 同名规则：小写字母、数字、短横线，1–40 字符，包内唯一 | P-150 |
+| `name` | string | 是 | 引用 SkillHub 的名字规则（`tasks.py skillhub --name`）：小写字母或数字开头，后接小写字母、数字、短横线，1–40 字符，包内唯一 | P-150 |
 | `source` | string | 否 | 包内 skill 目录，里面必须有 `SKILL.md`，目录内同样禁软链接。写了就登记进 Hub；不写表示用 Hub 里已有的同名 skill | P-151 |
 | `mount` | boolean | 否 | 默认 `true`。挂载到项目：项目和任务工作树里出现 `.claude/skills/<name>`，位置由 SkillHub 定，包不能自选 | P-152 |
 | `enabled_when` | string | 否 | 条件 | P-153 |
@@ -245,7 +245,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | --- | --- | --- | --- | --- |
 | `repo` | string | 是 | 仓库绝对路径，可含变量 | P-160 |
 | `lead` | string | 否 | 包内 member 的 key，必须存在，对应 `project --do set --member` | P-161 |
-| `workflow` | string | 否 | `内置`、`无`、`默认`、替换后的绝对路径，或 `skillhub:<skill名>`。skill 名必须在本包 `skills` 里声明；本版计划原样写 `skillhub:<skill名>`，Hub 真实路径由以后的启用 runtime 解析 | P-162 |
+| `workflow` | string | 否 | `内置`、`无`、`默认`、替换后的绝对路径，或 `skillhub:<skill名>`。skill 名必须在本包 `skills` 里声明；SkillHub 已经实现，但计划阶段仍只把逻辑引用原样写进 `project_set`，不查 Hub、不解析路径；真实路径由以后的启用 runtime 在登记后解析 | P-162 |
 | `accept_agent` | string | 否 | 智能体名字，可含变量，对应 `--accept-agent` | P-163 |
 
 ### 11.1 prompts 项
@@ -435,8 +435,8 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 
 | op | args | 对应服务命令 | 幂等 |
 | --- | --- | --- | --- |
-| `skill_register` | `name`、`source` | `tasks.py skillhub --do register --name <name> --from <source>` | Hub 按名字加内容：同内容不变 |
-| `skill_mount` | `name`、`project` | `tasks.py skillhub --do mount --name <name> --project <project>` | 按（名字，项目） |
+| `skill_register` | `name`、`source` | `tasks.py skillhub --do register --name <name> --from <source>`（计划 args 的 `source` 对应命令行参数 `--from`，不含真实 CLI 里可选的 `--replace`） | Hub 按名字加内容：同内容不变 |
+| `skill_mount` | `name`、`project` | `tasks.py skillhub --do mount --name <name> --project <project>`（计划 args 与真实参数同名同义） | 按（名字，项目） |
 | `file_seed` | `project`、`path`、`content`、`if_missing` | 无对应命令，是 pack runtime 的写入原语 | `pack:<id>:file:<path>`，if_missing 为真时已存在不动 |
 | `prompt_write` | `target`、`content` | `tasks.py persona --target <target>`，content 走标准输入 | 覆写同内容不变 |
 | `action_register` | `name`、`spec` | `tasks.py act --register <name> --file <规格>` | 按动作名；同规格重发不变 |

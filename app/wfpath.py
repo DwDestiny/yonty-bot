@@ -2,7 +2,7 @@
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、工作流设置里写的原始值
 Output: 私密路径规则；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
-Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
+Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
 """
 import errno, os, re, secrets, shlex, stat
@@ -192,6 +192,61 @@ def _dirfd_error():
 def dir_open_flags():
     """打开目录的安全旗标：只打开目录本身，最后一级也不跟软链接。"""
     return os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def same_node(a, b):
+    """两个 stat 是不是同一个文件系统对象。"""
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def node_sig(st):
+    """读取前后核对同一对象有没有变过的签名。inode 不变但内容原地改写时，大小或时间戳会变。"""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def open_child(parentfd, name, st0=None, want="", where="", forbid=None):
+    """打开 parentfd 下的一个子项并核对还是 stat 看到的同一个对象。want 可写 dir/file；软链接不打开，调用方负责关返回的 fd。"""
+    where = where or str(name)
+    if st0 is None:
+        try: st0 = os.stat(name, dir_fd=parentfd, follow_symlinks=False)
+        except OSError as e: raise ValueError(f"cannot stat {where}: {e.strerror or type(e).__name__}") from None
+    if stat.S_ISLNK(st0.st_mode): raise ValueError(f"symlink not allowed: {where}")
+    if want == "dir" and not stat.S_ISDIR(st0.st_mode): raise ValueError(f"not a directory: {where}")
+    if want == "file" and not stat.S_ISREG(st0.st_mode): raise ValueError(f"not a regular file: {where}")
+    flags = dir_open_flags() if stat.S_ISDIR(st0.st_mode) else os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    try: fd = os.open(name, flags, dir_fd=parentfd)
+    except OSError as e: raise ValueError(f"cannot open {where} safely: {e.strerror or type(e).__name__}") from None
+    try:
+        st = os.fstat(fd)
+        if not same_node(st0, st): raise ValueError(f"source changed while opening: {where}")
+        if forbid: forbid.fd_check(fd, where)
+        return fd, st
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def check_regular_file(st, max_bytes, where):
+    """目录制品里的普通文件约束：非普通文件、硬链接、超大都拒绝。"""
+    if not stat.S_ISREG(st.st_mode): raise ValueError(f"not a regular file: {where}")
+    if st.st_nlink != 1: raise ValueError(f"hard-linked file: {where}")
+    if st.st_size > max_bytes: raise ValueError(f"file over {max_bytes // 1024}KB: {where}")
+
+
+def read_regular_fd(fd, st, max_bytes, where, deadline=None, check_change=True):
+    """从已经安全打开的 fd 读完整普通文件。读完后用同一个 fd 再 fstat；check_change 为真时对象元数据变了也拒绝。"""
+    data = b""
+    while len(data) <= max_bytes:
+        if deadline: deadline.check()
+        try: x = os.read(fd, min(65536, max_bytes + 1 - len(data)))
+        except OSError as e: raise ValueError(f"cannot read source file {where}: {e.strerror or type(e).__name__}") from None
+        if not x: break
+        data += x
+    if len(data) > max_bytes: raise ValueError(f"file over {max_bytes // 1024}KB while reading: {where}")
+    try: st2 = os.fstat(fd)
+    except OSError as e: raise ValueError(f"cannot stat source file after reading {where}: {e.strerror or type(e).__name__}") from None
+    if len(data) != st.st_size or (check_change and node_sig(st2) != node_sig(st)): raise ValueError(f"source file changed while reading: {where}")
+    return data
 
 
 def open_dir_fd(path, create=False, mode=0o755):
