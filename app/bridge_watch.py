@@ -842,29 +842,13 @@ class RetroNoAgent(Exception):
 
 
 def retro_agent_ask(prompt, choice):
-    """复盘分析交给 retro 用途选出的非内置智能体。一次性新开，不续会话；护栏和事件核对沿用主控对话那套。"""
-    name = choice["agent"]
-    cls = tasks.agents.AGENTS.get(name)
-    if not cls or not callable(getattr(cls, "chat", None)):
-        raise RuntimeError(f"{name} adapter cannot run one-shot retro analysis")
-    info = tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False)
-    ag = cls(info.get("conf") or {})
-    ws = os.path.join(br.ROOT, "state", "retro-agent")
-    os.makedirs(ws, exist_ok=True)
-    hl = os.path.join(br.ROOT, "state", "retro-agent.log")
-    cmd, stdin, why = ag.chat(tasks, ws, prompt, "", choice.get("model") or "", choice.get("effort") or "", tasks.rules_for(), hl)
-    if why: raise RuntimeError(why)
-    env = dict(br.hook_env(False, False, ""), **ag.chat_env(choice.get("model") or "", hl))
-    try:
-        out, text, rc, tail = br.stream_claude(cmd, stdin, env, feed=ag.chat_stream(choice.get("model") or "", hl, 80), cwd=ws)
-    except (OSError, br.AgentTrouble) as e:
-        raise RuntimeError(str(e) or type(e).__name__)
-    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
-    return (text or out.get("result") or "").strip()
+    """复盘分析交给 retro 用途选出的非内置智能体。复盘材料里有别人能写的文字：只许走零工具单轮，工作区在实例目录外。"""
+    return br.zero_agent_turn(choice, prompt)[1]
 
 
 def retro_ask(prompt, model):
-    """复盘的一次模型调用：agent 由 retro 用途的缺省解析决定。Claude 路径保留原来的无工具调用和按用途定的模型。"""
+    """复盘的一次模型调用：不带工具、不带主人权限、不续会话。用哪家由 retro 用途的缺省解析决定：
+    内置适配器照原来的官方零工具参数调用，别家交给 retro_agent_ask（调法和原来一样）。"""
     choice = tasks.agents.default_for(tasks._me(), "retro")
     if not choice.get("ok"): raise br.RetroNoAgent(choice.get("error") or "")
     cls = tasks.agents.AGENTS.get(choice["agent"])

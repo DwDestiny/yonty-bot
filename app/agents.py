@@ -273,8 +273,10 @@ def legal_model_rows(info):
     return _config_model_rows(info.get("name") or "", raw or {})
 
 
-CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota")
+CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools")
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
+# no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
+# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 bridge_turns.zero_agent_turn 调。
 
 
 def caps_of(cls):
@@ -289,7 +291,8 @@ class Claude:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = False     # 一定在沙箱里跑
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
-    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True)
+    # no_tools 的依据：官方参数 --tools "" --strict-mcp-config，复盘那次调用一直在用（bridge_watch.retro_ask）
+    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -451,7 +454,20 @@ AGY_TOOLS = {"run_command": "Bash", "command_status": "command_status", "read_fi
 AGY_KEYS = {"Bash": {"CommandLine": "command"}, "Write": {"Content": "content"}, "Edit": {"Target": "old_string", "Replacement": "new_string"}}
 AGY_PATH = ("Path", "AbsolutePath", "TargetFile", "FilePath", "File")
 AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录往上到仓库根找这些目录里的配置：另一份同名钩子写 enabled false 就能关掉我们的（实测）
+FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上级配置目录：里面的钩子能关掉服务的，或者在本机直接跑、不过护栏
 HOOK_LOG_TARGET_MAX = 500
+
+
+def foreign_above(ws):
+    """ws 的每一级上级（一直查到根）里有没有 agy、Devin 会一并加载的配置目录，有就返回它的路径。
+    给实例目录外的临时工作区用（零工具单轮）：上级不一定属于主人，别人放的 .agents、.devin 不能让它加载。ws 自己由适配器开工前查。"""
+    d = os.path.realpath(ws)
+    while True:
+        for n in FOREIGN_DIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+        up = os.path.dirname(d)
+        if up == d: return ""
+        d = up
 
 
 def _same_json_value(a, b):
@@ -535,6 +551,7 @@ def agy_hook(stdin, env=None):
         try:
             if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
                 dec = no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}"); return dec
+            if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
             mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
             if not mapped: dec = no(f"{name} 不在放行的工具里"); return dec
             tool = mapped
@@ -618,7 +635,9 @@ class Agy:
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
-    caps = dict(NO_CAPS, oneshot=True, resume=True)
+    # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
+    # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
+    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -733,10 +752,12 @@ class Agy:
         cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""))
         return cmd, self.stdin(prompt)
 
-    def _cmd(self, model, effort, conv):
+    def _cmd(self, model, effort, conv, skip_permissions=True):
         """官方无头模式（antigravity.google/docs/cli/headless）的参数：提示走标准输入（--input-format stream-json），不进命令行，别的进程从 /proc 看不到。
-        放行交给钩子：每个工具调用都过实例的护栏。"""
-        cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model, "--dangerously-skip-permissions", "--sandbox"]
+        放行交给钩子：每个工具调用都过实例的护栏。零工具单轮不传 --dangerously-skip-permissions（skip_permissions=False），不自动批准任何工具。"""
+        cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model]
+        if skip_permissions: cmd += ["--dangerously-skip-permissions"]
+        cmd += ["--sandbox"]
         if effort in AGY_TIERS and not agy_tiered(model): cmd += ["--effort", effort]   # 模型名自带档位的（gemini-4-neon-high）再加 --effort agy 拒收（#127）：以模型名为准
         if conv: cmd += ["--conversation", conv]
         return cmd
@@ -751,8 +772,20 @@ class Agy:
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
         return self._cmd(model or self.conf["model"], effort, conv), self.stdin(prompt), ""
 
+    def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
+        """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
+        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听要的结构化输出：agy 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
+        if why: return None, "", why
+        os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
+        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False), self.stdin(prompt), ""
+
     def chat_env(self, model, hook_log):
         return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
+
+    def zero_env(self, model, hook_log):
+        """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""
+        return dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
 
     def chat_stream(self, model, hook_log, max_requests): return AgyStream(model or self.conf["model"], hook_log, max_requests)
 
@@ -1277,6 +1310,7 @@ def devin_hook(stdin, env=None):
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
         dec = no("没跑完")
         try:
+            if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
             if name in DEVIN_FREE: dec = (0, ""); return dec   # Devin 自己的计划工具：不碰文件、不跑命令，不过护栏；finally 里照样按调用号记一行，工具跑完时的核对才对得上
             if name == "request_scope":   # Devin 要读写工作区外的目录前先申请范围：按读、写那个路径过护栏
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
@@ -1373,7 +1407,10 @@ def devin_acp(argv, stdin, stdout):
         if "method" in m and "id" in m:   # Devin 来问的
             if m["method"] == "session/request_permission":
                 opts = (m.get("params") or {}).get("options") or []
-                pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
+                if os.environ.get("YB_ZERO_TOOLS") == "1":
+                    pick = next((x for x in opts if x.get("kind") == "reject_once"), None)
+                else:
+                    pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
                 send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
             else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
         elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
@@ -1494,7 +1531,9 @@ class Devin:
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
-    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True)
+    # no_tools 的依据（都是上面实测过的官方机制，没有另猜参数）：官方 PreToolUse 钩子拦下（退出码 2）的工具不执行，零工具单轮让它拒绝一切工具调用；
+    # ACP 的权限请求（session/request_permission）由服务应答，零工具单轮一律答拒绝。ACP 里没有禁用工具的参数，所以这家的零工具靠这两道兜底。
+    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True, no_tools=True)
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -1583,7 +1622,16 @@ class Devin:
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
         return self._cmd(cf, model or self.conf["model"], conv, hook_log[:-4] + ".devin-stderr.log"), prompt, ""
 
+    def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
+        """零工具单轮：一次性、不续会话，命令和配置跟对话轮一样；工具调用全部由钩子拒绝（zero_env 的 YB_ZERO_TOOLS），
+        权限请求也一律答拒绝，所以什么都执行不了。schema 是旁听要的结构化输出：Devin 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        return self.chat(tk, ws, prompt, "", model, effort, rules_file, hook_log)
+
     def chat_env(self, model, hook_log): return self._env(hook_log, hook_log[:-4] + ".devin", [])   # XDG 由小客户端只给 devin 进程
+
+    def zero_env(self, model, hook_log):
+        """零工具单轮的环境：Devin 的钩子进程和小客户端（devin-acp）都继承它，看到 YB_ZERO_TOOLS 就把每一个工具调用、每一个权限请求都回拒绝。"""
+        return dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
 
     def chat_stream(self, model, hook_log, max_requests): return DevinStream(model or self.conf["model"], hook_log, max_requests)
 
@@ -2121,9 +2169,10 @@ def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=Non
 
 # ---------- 缺省智能体：配置、主人选择和按顺序兜底 ----------
 DEFAULT_ORDER = ("claude", "agy", "devin", "pi", "zcode")
-PURPOSE_CAPS = {"member_chat": "resume", "accept": "structured_output", "ambient": "structured_output",
-                "compact": "compact", "retro": "oneshot", "cloud_launch": "cloud_control", "terminal_handoff": "terminal_handoff"}
-PURPOSES = ("ctrl_chat", "member_chat", "task_run", "accept", "ambient", "compact", "retro", "cloud_launch", "terminal_handoff")
+PURPOSE_CAPS = {"member_chat": ("resume",), "accept": ("structured_output", "no_tools"), "ambient": ("structured_output", "no_tools"),
+                "compact": ("compact",), "retro": ("oneshot", "no_tools"), "decide": ("no_tools",),
+                "cloud_launch": ("cloud_control",), "terminal_handoff": ("terminal_handoff",)}
+PURPOSES = ("ctrl_chat", "member_chat", "task_run", "accept", "ambient", "compact", "retro", "decide", "cloud_launch", "terminal_handoff")
 
 
 def _tasks_conf(src):
@@ -2201,8 +2250,10 @@ def _default_skip(src, info, repo, need):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
     if not _in_repo(src, info, repo):
         return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
-    if need and not caps_of(info.get("cls")).get(need):
-        return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=need)}
+    needs = tuple(need or ())
+    missing = [x for x in needs if not caps_of(info.get("cls")).get(x)]
+    if missing:
+        return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
     return None
 
 

@@ -131,7 +131,7 @@ class VerifyTest(Base):
         out = []
         th = threading.Thread(target=lambda: out.append(self.t.run_verify(t))); th.start()
         end = time.time() + 20
-        while time.time() < end and not self.t.overdue_open(self.t.load(t['id'])): time.sleep(0.1)
+        while time.time() < end and 'overdue' not in self.kinds(t): time.sleep(0.1)   # gate.asked 先落盘、事件后落盘；等事件本身，机器忙时不抢跑
         self.assertIn('overdue', self.kinds(t)); self.assertIn('超时等处置', self.t.gate_text(self.t.load(t['id'])))
         self.ctl(f"[改验证] {self.t.ref(t)} test -d .git\n理由：原命令卡死", t)
         th.join(20)

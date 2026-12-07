@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_agent_choice as AC  # noqa: E402
 
-CAPS = {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota'}
+CAPS = {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota', 'no_tools'}
 
 
 class DefaultAgentCase(AC.ChoiceBase):
@@ -51,10 +51,10 @@ class CapabilityRegistrationTest(DefaultAgentCase):
         rows = self.avail()
         want = {
             'claude': dict.fromkeys(CAPS, True),
-            'agy': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
-            'devin': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': True, 'terminal_handoff': False, 'quota': False},
-            'pi': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
-            'zcode': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
+            'agy': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
+            'devin': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': True, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
+            'pi': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
+            'zcode': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
         }
         for name, caps in want.items():
             self.assertEqual(rows[name]['caps'], caps, name)
@@ -121,13 +121,17 @@ class PurposeCapabilityTest(DefaultAgentCase):
             devin.caps = dict(original_devin, **{devin_true: True})
 
         cases = [
-            ('member_chat', 'resume'), ('accept', 'structured_output'), ('ambient', 'structured_output'),
-            ('compact', 'compact'), ('retro', 'oneshot'), ('cloud_launch', 'cloud_control'), ('terminal_handoff', 'terminal_handoff'),
+            ('member_chat', ('resume',)), ('accept', ('structured_output', 'no_tools')), ('ambient', ('structured_output', 'no_tools')),
+            ('compact', ('compact',)), ('retro', ('oneshot', 'no_tools')), ('decide', ('no_tools',)),
+            ('cloud_launch', ('cloud_control',)), ('terminal_handoff', ('terminal_handoff',)),
         ]
         try:
-            for purpose, cap in cases:
+            for purpose, needs in cases:
+                cap = needs[0]
                 with self.subTest(purpose=purpose):
                     set_caps(cap, cap)
+                    agy.caps = dict(agy.caps, **{x: False for x in needs})
+                    devin.caps = dict(devin.caps, **{x: True for x in needs})
                     d = self.direct(purpose)
                     self.assertTrue(d['ok'], d)
                     self.assertEqual(d['agent'], 'devin')

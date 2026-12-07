@@ -79,7 +79,7 @@ class ListCommandTest(ChoiceBase):
         self.assertEqual([x['name'] for x in x1['agents']], list(self.t.agents.AGENTS))
         for x in x1['agents']:
             self.assertEqual(set(x), {'name', 'label', 'usable', 'status', 'why', 'model', 'effort', 'billing', 'in_repo', 'caps'})
-            self.assertEqual(set(x['caps']), {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota'})
+            self.assertEqual(set(x['caps']), {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota', 'no_tools'})
             self.assertTrue(all(isinstance(v, bool) for v in x['caps'].values()), x)
             self.assertTrue(x['in_repo'])
         got = {x['name']: x for x in x1['agents']}
