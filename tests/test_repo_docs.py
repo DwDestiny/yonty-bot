@@ -1,28 +1,59 @@
-"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件。
+"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件，也不点名 app/ 下的模块文件。
 
-Input:  仓库里的文档
+Input:  仓库里的文档；app/ 下的文件名
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
 import collections
+import html
 import json
 import os
 import re
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import ROOT, TEMPLATES  # noqa: E402
 
-TEST_FILE = re.compile(r'(?<![A-Za-z0-9_.])(?:test_[A-Za-z0-9_]+\.py|tests\.test_[A-Za-z0-9_]+)')   # 具体的测试文件：test_x.py 和 tests.test_x 两种写法；通配写法里的 * 和 < 对不上，x.tests.test_a 这种属性写法不算
+ESCAPED = re.compile(r'\\([!-/:-@\[-`{-~])')   # Markdown 的反斜杠转义：反斜杠加一个 ASCII 标点，读出来是那个标点
+STEM = r'test_[A-Za-z0-9_]*[A-Za-z0-9]'       # 具体的测试模块名，以字母或数字收尾：test_acc_*、test_acc_ 这样的通配和前缀不算
+TEST_FILE = re.compile(r'(?<![A-Za-z0-9_.])(?:tests\.' + STEM + '|' + STEM + r'\.py|' + STEM + ')(?![A-Za-z0-9_])')   # test_x.py、tests.test_x、不带后缀的 test_x 三种写法；前面紧挨着字母、数字、下划线或点的（_test_x.py、latest_x.py、x.tests.test_a）是别的名字
+MODULE_FILE = re.compile(r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+\.(?:py|mjs|sh)(?![A-Za-z0-9_])')   # 带后缀的文件名，只要名字：app/bridge.py、hooks/agy_hook.sh 认出 bridge.py、agy_hook.sh
+APP_CODE = ('.py', '.mjs', '.sh')
+
+
+def plain(line):
+    """扫描前先归一 Markdown 的写法：去掉反斜杠转义、解 HTML 实体，套了几层就解几层。test\\_direct.py、test&#95;direct.py 读出来都是 test_direct.py。"""
+    for _ in range(5):
+        new = html.unescape(ESCAPED.sub(r'\1', line))
+        if new == line: return new
+        line = new
+    return line
+
+
+def named(text, pattern):
+    """一份文字里按 pattern 认出的名字：{名字: [行号]}。一行一行归一，行号还是原文的。"""
+    out = collections.defaultdict(list)
+    for n, line in enumerate(text.splitlines(), 1):
+        for name in pattern.findall(plain(line)): out[name].append(n)
+    return dict(out)
 
 
 def named_test_files(text):
     """一份文字里点到的具体测试文件：{名字: [行号]}。"""
-    out = collections.defaultdict(list)
-    for n, line in enumerate(text.splitlines(), 1):
-        for name in TEST_FILE.findall(line): out[name].append(n)
-    return dict(out)
+    return named(text, TEST_FILE)
+
+
+def app_module_files(root):
+    """app/ 下的模块文件名（.py、.mjs、.sh，各层目录都算），只要名字。"""
+    return {p.name for p in (root / 'app').rglob('*') if p.is_file() and p.name.endswith(APP_CODE)}
+
+
+def named_app_modules(text, names):
+    """一份文字里点到的 app/ 模块文件：{文件名: [行号]}。只认 names 里有的，scripts/ 下的脚本不在此列。"""
+    return {k: v for k, v in named(text, MODULE_FILE).items() if k in names}
 
 
 class RepoDocsTest(unittest.TestCase):
@@ -33,16 +64,57 @@ class RepoDocsTest(unittest.TestCase):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')
 
     def test_agents_md_names_no_test_file(self):
-        """L1 不随单个测试文件变（棘轮）：AGENTS.md 不写具体的测试文件（test_x.py、tests.test_x），只写分法和规矩。
-        每条并行分支加测试都来改这一行，变基次次冲突；某个测试是干什么的写在它自己的文件头。"""
-        self.assertEqual({}, named_test_files('`test_<功能>.py`、`test_acc_*.py`、`test_*_ratchet.py`、latest_x.py、x.tests.test_a 都不是具体文件'))
-        self.assertEqual({'test_x.py': [2, 3], 'tests.test_repo_docs': [2]},
-                         named_test_files('不列具体文件\n比如 `tests/test_x.py`；只改文档跑 `python3 -m unittest tests.test_repo_docs`\n又提了一次 test_x.py'))
+        """L1 不随单个测试文件变（棘轮）：AGENTS.md 不写具体的测试文件（test_x.py、tests.test_x、不带后缀的 test_x），只写分法和规矩。
+        每条并行分支加测试都来改这一行，变基次次冲突；tests/ 用文件头代替清单，某个测试是干什么的写在它自己的文件头。"""
+        # 自测：通配和前缀写法，以及前面紧挨着字母、数字、下划线或点的名字（_test_x.py、latest_x.py、x.tests.test_a），都不是具体文件
+        self.assertEqual({}, named_test_files('`test_<功能>.py`、`test_acc_*.py`、`test_acc_` 开头、`test_*_ratchet.py`、`test*.py`、_test_x.py、latest_x.py、x.tests.test_a 都不是具体文件'))
+        # 自测：三种写法都算；反斜杠转义、HTML 实体（套两层也算）归一以后一样认得出，行号报原文的
+        self.assertEqual({'test_x.py': [2, 3, 4, 5], 'tests.test_repo_docs': [2], 'test_direct': [4]},
+                         named_test_files('不列具体文件\n比如 `tests/test_x.py`；只改文档跑 `python3 -m unittest tests.test_repo_docs`\n'
+                                          '转义过的 test\\_x.py\n实体写法 test&#95;x.py 和不带后缀的 test_direct\n套了两层 test&amp;#95;x.py'))
         named = named_test_files((ROOT / 'AGENTS.md').read_text(encoding='utf-8'))
         self.assertFalse(named, 'AGENTS.md 写了具体测试文件：' + '、'.join(
             f'{name}（第 {"、".join(map(str, ns))} 行）' for name, ns in sorted(named.items()))
             + '。L1 只写分法和规矩，加测试不改它：这个测试是干什么的写在它自己的文件头（第一行一句话，再写 Input、Output、Pos）；'
               '要在 AGENTS.md 里指一类测试就用通配写法（`test_acc_*.py`、`test_*_ratchet.py`）。清单不用手写：ls tests/，每个文件头第一行是它测什么。')
+
+    def test_agents_md_names_no_app_module(self):
+        """L1 不随单个模块变（棘轮）：AGENTS.md 不写 app/ 下具体的模块文件名（.py、.mjs、.sh），app/ 一行只留层次和规矩。
+        加模块只改 app/AGENTS.md（L2）；scripts/ 下的脚本不在此列。"""
+        names = {'bridge.py', 'tasks.py', 'agy_hook.sh', 'wecom_gateway.mjs'}
+        # 自测：scripts/ 下的脚本、前面紧挨着下划线的名字、后缀后面还带字母的不算；带目录的、转义过的、实体写法的按名字认，行号报原文的
+        self.assertEqual({'bridge.py': [2], 'agy_hook.sh': [2, 3], 'tasks.py': [3]},
+                         named_app_modules('scripts/ 下的 scaffold.py、split_tests.py、ids.sh 不归这道闸管\n'
+                                           'app/bridge.py、hooks/agy_hook.sh、x_bridge.py、bridge.pyc\n'
+                                           '实体写法 agy&#95;hook.sh 和转义过的 tasks\\.py', names))
+        found = named_app_modules((ROOT / 'AGENTS.md').read_text(encoding='utf-8'), app_module_files(ROOT))
+        self.assertFalse(found, 'AGENTS.md 写了 app/ 下具体的模块文件名：' + '、'.join(
+            f'{name}（第 {"、".join(map(str, ns))} 行）' for name, ns in sorted(found.items()))
+            + '。L1 的 app/ 一行只留层次和规矩，加模块不改它：这个模块管什么写进 app/AGENTS.md（L2）；'
+              '规矩里要用到它就写模块名（bridge、tasks），不带后缀。')
+
+    def test_agents_md_gates_read_the_root_file(self):
+        """自测，钉住两道闸扫的确实是根目录的 AGENTS.md。在临时目录里造一个假仓库根，拿真闸跑：
+        只往 app/AGENTS.md（L2，模块清单本来就在那里）里点名，两道闸都过；往根目录那份写回名字才红。
+        顺带钉住 app/ 闸认的范围：.py、.mjs、.sh，子目录里的也算，.json 不算。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'app' / 'hooks').mkdir(parents=True)
+            for f in ('delivery.py', 'wecom_gateway.mjs', 'hooks/agy_hook.sh', 'deps.json'): (root / 'app' / f).write_text('')
+            (root / 'AGENTS.md').write_text('根目录这份不点名\n'); (root / 'app' / 'AGENTS.md').write_text('`delivery.py`、`agy_hook.sh` 投递\n')
+            old = globals()['ROOT']; globals()['ROOT'] = root
+            self.addCleanup(globals().__setitem__, 'ROOT', old)
+            tests = RepoDocsTest('test_agents_md_names_no_test_file'); app = RepoDocsTest('test_agents_md_names_no_app_module')
+            tests.test_agents_md_names_no_test_file(); app.test_agents_md_names_no_app_module()   # L2 点名模块：不归这两道闸管
+            (root / 'AGENTS.md').write_text('根目录这份写回了 `test_direct.py`\n')
+            with self.assertRaises(AssertionError) as cm: tests.test_agents_md_names_no_test_file()
+            self.assertIn('test_direct.py（第 1 行）', str(cm.exception)); app.test_agents_md_names_no_app_module()
+            (root / 'AGENTS.md').write_text('`deps.json` 不是模块\n')
+            app.test_agents_md_names_no_app_module(); tests.test_agents_md_names_no_test_file()
+            (root / 'AGENTS.md').write_text('根目录这份写回了 `delivery.py`、`wecom_gateway.mjs`、`agy_hook.sh`\n')
+            with self.assertRaises(AssertionError) as cm: app.test_agents_md_names_no_app_module()
+            for name in ('delivery.py', 'wecom_gateway.mjs', 'agy_hook.sh'): self.assertIn(f'{name}（第 1 行）', str(cm.exception))
+            self.assertIn('app/AGENTS.md', str(cm.exception)); tests.test_agents_md_names_no_test_file()
 
     def test_upgrade_wait_metadata_matches_the_hook_change(self):
         """5.0.3 换钩子命令：UPGRADE.json、CHANGELOG 标注、guide 的实现记录三处一致。"""

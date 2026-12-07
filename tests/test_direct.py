@@ -2,7 +2,7 @@
 
 Input:  test_ops_cmds.Harness 生成的临时实例（scaffold 生成；Claude、lark-cli 都是假的）
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的
+Pos:    tests/ 下的行为测试，5.0 直达通道的主线和负向测试都在这里：成员名前缀、对话中、handoff、引用回复、回话原样直达；内容全是虚构的
 """
 import json
 import os
