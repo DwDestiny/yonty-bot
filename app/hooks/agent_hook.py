@@ -68,5 +68,9 @@ if __name__ == "__main__":
     signal.signal(signal.SIGALRM, _late); signal.alarm(LIMIT)
     try: rc = main()
     except BaseException as e:
-        sys.stderr.write(f"护栏没跑成（{type(e).__name__}），按拦下处理。"); rc = 2
+        try:
+            detail = str(e)
+            error = type(e).__name__ + (": " + detail if detail else "")
+        except BaseException: error = "unknown"
+        sys.stderr.write(f"护栏没跑成（{error}），按拦下处理。"); rc = 2
     sys.stdout.flush(); sys.stderr.flush(); os._exit(rc)   # stderr 不冲掉的话，拦下的原因（没有换行结尾）会丢，智能体只看到“护栏拦下（2）”

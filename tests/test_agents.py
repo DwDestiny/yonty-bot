@@ -365,10 +365,29 @@ class AgentTest(unittest.TestCase):
         s.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': 'sleep 1'}] * 5}]}}))
         self.assertEqual(run(ev('ls'), YB_HOOK_LIMIT=2).returncode, 2, '每个都不慢，加起来超时也拦')
         s.write_text(keep)
-        self.assertEqual(run('坏的').returncode, 2)
+        r = run('坏的')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('JSONDecodeError', r.stderr); self.assertIn('Expecting value', r.stderr)
         self.assertEqual(run(ev('ls'), YB_HOOK_LOG='/nonexistent/x').returncode, 2)
         s = self.e.inst / 'claude-settings.json'; s.write_text('{坏')
         self.assertEqual(run(ev('ls')).returncode, 2)
+
+    def test_agent_hook_reason_survives_exception_str_raising(self):
+        """agent_hook 最外层写异常消息；异常自己的 str() 再抛时退回固定文字，仍 exit 2。"""
+        hook = Path(self.t.agents.__file__).parent / 'hooks' / 'agent_hook.py'
+        code = """import json, sys
+sys.path.insert(0, sys.argv[2])
+class Bad(Exception):
+    def __str__(self): raise RuntimeError('str also broken')
+def bad_load(stream): raise Bad('x')
+json.load = bad_load
+p = sys.argv[1]
+exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {'__name__': '__main__', '__file__': p})
+"""
+        r = subprocess.run([sys.executable, '-c', code, str(hook), str(hook.parent)], input='{}', capture_output=True, text=True,
+                           env=self.e.clean_env(YB_HOOK_LOG=self.e.base / 'h.log'))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('护栏没跑成（unknown），按拦下处理', r.stderr); self.assertNotIn('str also broken', r.stderr)
 
     def test_zcode_hook_command_uses_absolute_interpreter(self):
         """ZCode 的护栏钩子命令：解释器写成绝对路径（sys.executable），和 agy、Devin 的外壳同一规矩。PATH 最前面的假 python3 起不到；

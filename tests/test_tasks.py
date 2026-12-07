@@ -1134,6 +1134,18 @@ class TaskTest(unittest.TestCase):
         settings.write_text(keep, encoding='utf-8')
         self.assertIsNone(self.t.guard_check('true', t))
 
+    def test_bad_matcher_still_runs_guard_hooks(self):
+        """matcher 正则写坏不是跳过这一组护栏的理由：按命中处理，钩子照跑，拦下原因原样回来。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        block = sys.executable + " -c 'import sys; sys.stderr.write(\"matcher 坏了也照跑\"); sys.exit(2)'"
+        settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '[', 'hooks': [{'type': 'command', 'command': block}]}]}}), encoding='utf-8')
+        why = self.t.guard_check('true', t)
+        self.assertIsNotNone(why, '坏 matcher 不能跳过护栏')
+        self.assertIn('matcher 坏了也照跑', why)
+
     def test_task_checkpoint_hands_back_and_resumes(self):
         bindir = self.fake_bin('sys.stdin.read()\nprint(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "result": "干了一半", "is_error": True, "total_cost_usd": 20, "session_id": "x"}))\n')
         n = self.new_task(budget=10, budget_why='测试')
