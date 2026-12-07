@@ -80,7 +80,7 @@ class SecretScan(unittest.TestCase):
         self.commit("src/c.py", f"k = '{AWS}'\n"); self.git("update-ref", "-d", "refs/remotes/origin/main"); self.blocked(self.push())
 
     def test_scan_error_blocks_push_instead_of_allowing(self):
-        """密钥扫描自己出错（这里让钩子内的 git log 起不来）也是拦下推送，不能放行等评审。"""
+        """密钥扫描自己出错（这里让钩子内的 git log 起不来、或 git log 非零退出）也是拦下推送，不能放行等评审。"""
         self.commit("src/c.py", "x = 1\n")
         sha = self.git("rev-parse", "HEAD").stdout.strip()
         wrap = r'''
@@ -88,18 +88,22 @@ import subprocess, sys
 mode, hook = sys.argv[1], sys.argv[2]
 real = subprocess.run
 def run(cmd, *a, **k):
-    if isinstance(cmd, list) and len(cmd) > 1 and cmd[1] == "log": raise RuntimeError("注入：git log 起不来")
+    if isinstance(cmd, list) and len(cmd) > 1 and cmd[1] == "log":
+        if mode == "log-fails": raise RuntimeError("注入：git log 起不来")
+        if mode == "log-rc128": return subprocess.CompletedProcess(cmd, 128, stdout=b"", stderr=b"fatal: review-injected")
     return real(cmd, *a, **k)
 subprocess.run = run
 sys.argv = [sys.argv[3]] + sys.argv[4:]
 exec(compile(open(hook, encoding="utf-8").read(), hook, "exec"), {"__name__": "__main__", "__file__": hook})
 '''
         stdin = f"refs/heads/main {sha} refs/heads/bot/scan-error {'0' * 40}\n"
-        r = subprocess.run([sys.executable, "-B", "-c", wrap, "log-fails", HOOK, os.path.join(self.mine, "pre-push")],
-                           input=stdin, capture_output=True, text=True, env=dict(ENV, FCB_OWNER="1"), cwd=self.repo, timeout=20)
-        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("密钥扫描没跑成", r.stderr); self.assertIn("已拦下这次推送", r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
+        for mode in ("log-fails", "log-rc128"):
+            with self.subTest(mode=mode):
+                r = subprocess.run([sys.executable, "-B", "-c", wrap, mode, HOOK, os.path.join(self.mine, "pre-push")],
+                                   input=stdin, capture_output=True, text=True, env=dict(ENV, FCB_OWNER="1"), cwd=self.repo, timeout=20)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("密钥扫描没跑成", r.stderr); self.assertIn("已拦下这次推送", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
 
     def test_delete_branch_and_original_hook_still_runs(self):
         self.ok(self.push()); self.ok(self.push(src=""))
