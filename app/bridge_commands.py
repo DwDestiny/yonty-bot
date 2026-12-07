@@ -712,7 +712,9 @@ def service_command(ev):
             m = re.match(r"^/retro(?:\s+(复盘))?(?:\s+(\d+))?\s*$", text)
             if not m: return "用法：/retro [天数] 看数据；/retro 复盘 [天数] 让模型分析一次"
             days = max(1, min(365, int(m.group(2) or retro.conf(br.CFG)["days"])))
-            if m.group(1): return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
+            if m.group(1):
+                if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return br.retro_run(days)
+                return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
             return retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days)
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人

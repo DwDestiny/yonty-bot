@@ -162,7 +162,7 @@ class NoAgentChatTest(CleanPath, TT.Base):
         before = len(self.e.streams)
         self.say('你好')
         out = self.said()
-        self.assertIn('还没有能用来主控对话的智能体', out)
+        self.assertIn('还没有可用的智能体', out)
         self.assertIn('/agents', out)
         for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
             self.assertNotIn(bad, out)
@@ -213,8 +213,8 @@ class NoAgentChatTest(CleanPath, TT.Base):
         self.t.event(self.seed['id'], 'done')
         out = self.b.retro_run(7)
         self.assertIn('最近 7 天结束', out)
-        self.assertIn('没有能做复盘分析的智能体', out)
-        self.assertIn('只有数据', out)
+        self.assertTrue(out.startswith('没有可用的智能体做分析，只看数据'), out)
+        self.assertIn('/agents', out)
 
 
 class FakeClaudeRegressionTest(CleanPath, TT.Base):

@@ -889,11 +889,18 @@ def retro_label(rows):
     return labels
 
 
+def _retro_data_only(rows, days):
+    """没有能做分析的智能体：只给数据统计，开头写明原因和下一步。"""
+    labels = br.load(br.RETRO_LABELS, {})
+    head = retro.report(retro.pick(rows, labels, days), days)
+    return f"{tasks.tr('retro.no_agent')}\n\n{head}"
+
+
 def retro_run(days):
     rows = br.retro_rows()
-    no_agent = False
+    if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return _retro_data_only(rows, days)
     try: labels = br.retro_label(rows)
-    except br.RetroNoAgent: no_agent = True; labels = br.load(br.RETRO_LABELS, {})
+    except br.RetroNoAgent: return _retro_data_only(rows, days)
     except Exception: br.log.exception("retro label failed"); labels = br.load(br.RETRO_LABELS, {})
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
@@ -905,8 +912,8 @@ def retro_run(days):
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
     prompt = retro.review_prompt(head, retro.report(prev, days), ex)
     try: say = br.retro_ask(prompt, "opus")
-    except br.RetroNoAgent: say = tasks.tr("retro.no_agent")
-    except Exception: br.log.exception("retro review failed"); say = tasks.tr("retro.no_agent") if no_agent else "（分析没跑成，只有数据。）"
+    except br.RetroNoAgent: return _retro_data_only(rows, days)
+    except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"
     return f"每周复盘\n{say}\n\n同意哪条就回我，没同意的不改。\n\n{head}"
 
 
