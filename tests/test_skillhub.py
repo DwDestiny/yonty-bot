@@ -6,6 +6,7 @@ Pos:    SkillHub 的行为测试。沙箱写入矩阵在 test_stateguard.py；�
 """
 import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_flow import Inst  # noqa: E402
@@ -116,6 +117,30 @@ class RegisterTest(unittest.TestCase):
                 r = self.register('bad' + str(i), src)
                 self.assertFalse(r['ok'], r)
                 self.assertIn('forbidden', r['error'], r)
+
+    def test_missing_source_inside_a_forbidden_zone_reports_the_zone(self):
+        """禁区里不存在的来源目录：不管存不存在，先报禁区原因，不报不存在；禁区外不存在才报不存在。
+        最近一级已存在的祖先目录按真实身份在禁区里、拼写上认不出来（绑定挂载的别名就是这样）也一样。"""
+        state = str((self.inst / 'state').resolve())
+        xdir = os.path.join(state, 'x')
+        if not os.path.isdir(xdir): os.mkdir(xdir)
+        cred, priv = str(self.base / 'creds' / 'inner'), str(self.base / 'priv')   # 禁区的根本身不存在：只认已存在的祖先不够，得看整条路径
+        self.tk.CFG = dict(self.tk.CFG, credential_paths=[cred], private={'paths': [priv]})
+        cases = [state + '/nope', state + '/x/nope', '//' + state.lstrip('/') + '/nope', str(self.inst / 'nope'), cred + '/nope', '//' + cred.lstrip('/') + '/nope',
+                 priv + '/a/b', '/etc/yb-nope-%d-%x' % (os.getpid(), id(self))]
+        for i, src in enumerate(cases):
+            with self.subTest(src=src):
+                r = self.register('zone' + str(i), src)
+                self.assertFalse(r['ok'], r)
+                self.assertIn('forbidden', r['error'], r); self.assertNotIn('missing', r['error'], r)
+        r = self.register('plain-missing', self.base / 'nope')
+        self.assertFalse(r['ok'], r); self.assertIn('missing', r['error'], r); self.assertNotIn('forbidden', r['error'], r)
+
+        alias = self.base / 'alias'; alias.mkdir()   # 普通目录，只在禁区的身份表里（等价于凭据目录挂到别处的别名）
+        real_entries = skillhub.wfpath._Forbid._entries
+        with mock.patch.object(skillhub.wfpath._Forbid, '_entries', lambda me: list(real_entries(me)) + [(str(alias), '在凭据路径里')]):
+            r = self.register('zone-alias', alias / 'nope')
+        self.assertFalse(r['ok'], r); self.assertIn('forbidden', r['error'], r); self.assertNotIn('missing', r['error'], r)
 
     def test_wire_receipt_encodes_utf8_and_escapes_unsafe_names(self):
         bad = skill_src(self.base / 'bad-wire')

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_agent_choice import ChoiceBase  # noqa: E402
@@ -368,6 +369,30 @@ class HardeningTest(PackBase):
             with self.subTest(path=path):
                 out = self.validate(path)
                 self.assertIn("E_PACK_DIR", self.codes(out), (path, out))
+
+    def test_missing_dir_inside_a_forbidden_zone_reports_the_zone(self):
+        """禁区里不存在的目录：先报禁区原因，不报不存在；禁区外不存在才报不存在。回执只有 E_PACK_DIR，原因从入口抛出的错误里看。"""
+        wfpath = self.pack.sibling("wfpath")
+        real, raised = wfpath.open_secure_dir, []
+        def spy(raw, *a, **k):
+            try: return real(raw, *a, **k)
+            except wfpath.WorkflowError as e: raised.append(str(e)); raise
+        state = str(self.e.inst / "state")
+        cred = f"ybcrel-{time.time_ns()}"   # 相对写法的凭据路径，目录本身不存在
+        old = self.t.CFG; self.t.CFG = dict(self.t.CFG, credential_paths=[cred])
+        try:
+            zones = [state + "/nowhere", "/" + state + "/nowhere", str(self.e.inst / "nowhere"), "/etc/yb-nowhere-%d-%x" % (os.getpid(), id(self)),
+                     str(self.dir / cred / "nowhere")]
+            with mock.patch.object(wfpath, "open_secure_dir", spy):
+                for path in zones + [str(self.dir / "nowhere-elsewhere")]:
+                    with self.subTest(path=path):
+                        self.assertIn("E_PACK_DIR", self.codes(self.validate(path)))
+            self.assertEqual(len(raised), len(zones) + 1, raised)
+            for text in raised[:-1]:
+                self.assertIn("forbidden", text); self.assertNotIn("missing", text)
+            self.assertIn("missing", raised[-1]); self.assertNotIn("forbidden", raised[-1])
+        finally:
+            self.t.CFG = old
 
     def test_receipt_wire_escapes_nonutf8_names_and_bounds_long_names(self):
         p = self.make_pack()

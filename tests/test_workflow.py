@@ -289,6 +289,20 @@ class SecureRead(unittest.TestCase):
                 self.assertEqual(w['body'], '', (path, w))
                 self.assertNotIn('SPELLING-CANARY', w['body'])
 
+    def test_missing_workflow_inside_a_forbidden_zone_reports_the_zone(self):
+        """禁区里不存在的路径：不管存不存在，先报禁区原因，不报不存在；禁区外不存在才报不存在。"""
+        cred = os.path.join(self.e.work, 'credstore')   # 配成凭据路径，目录本身不存在
+        self.e.b.CFG['credential_paths'] = list(self.e.b.CFG.get('credential_paths') or []) + [cred]
+        cases = [(os.path.join(self.e.inst, 'state', 'nope'), '运行态'), (os.path.join(self.e.work, 'secret', 'nope'), '私密'),
+                 (os.path.join(cred, 'nope'), '凭据'), ('//' + cred.lstrip(os.sep) + os.sep + 'nope', '凭据'), (os.path.join(cred, 'nope.md'), '凭据'),
+                 ('/etc/yb-nope-%d-%x' % (os.getpid(), id(self)), '系统目录')]
+        for path, word in cases:
+            with self.subTest(path=path):
+                w = self.read_project(path)
+                self.assertEqual(w['body'], '', w); self.assertIn(word, w.get('error', ''), w); self.assertNotIn('不存在', w['error'])
+        w = self.read_project(os.path.join(self.e.work, 'nope'))
+        self.assertEqual(w['body'], ''); self.assertIn('不存在', w.get('error', ''))
+
     def test_root_replaced_by_a_symlink_after_saving_is_rejected(self):
         f = os.path.join(self.e.work, 'one.md')
         with open(f, 'w', encoding='utf-8') as x: x.write('ORIGINAL')

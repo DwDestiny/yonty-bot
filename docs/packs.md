@@ -13,7 +13,7 @@
 | --- | --- |
 | 这两条命令只读：不改实例状态，不执行智能体、动作或 healthcheck 里的命令。 | P-282 |
 | 只有主人私聊链上的主控能调这两条命令，权限判法与 `project --do set` 完全相同。 | P-283 |
-| `--dir` 用与自定义工作流、SkillHub 登记来源同一个入口函数 `wfpath.open_secure_dir`：先按字符串规则判落点，再从根目录逐级 `dir_fd` 打开并按 inode 复核；路径任何一级不许是软链接。`/`、家目录本身、实例目录及其实例运行态和配置、私密路径、凭据路径（含相对写法）、系统目录都拒绝，拒绝发生在遍历目录内容之前。家目录下面的普通项目目录可以用。 | P-284 |
+| `--dir` 用与自定义工作流、SkillHub 登记来源同一个入口函数 `wfpath.open_secure_dir`：从根目录逐级 `dir_fd` 打开，每一级按打开后的句柄真实身份（真实路径和 inode）判落点；路径任何一级不许是软链接。哪一级不存在，按规范化后的路径前缀和已存在的最近一级祖先目录的真实身份判。`/`、家目录本身、实例目录及其实例运行态和配置、私密路径、凭据路径（含相对写法）、系统目录都拒绝：落在这些禁区里的路径不管存不存在，都先报禁区，只有不在禁区才报不存在；拒绝发生在遍历目录内容之前。家目录下面的普通项目目录可以用。 | P-284 |
 
 启用、停用、升级、向导、签名是后续步骤，见文末「还没有的」。
 
@@ -311,7 +311,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | 答案文件里出现没声明的 key，报错 `E_ANSWER_UNKNOWN`。 | P-197 |
 | 答案文件必须是严格 JSON 对象，否则报错 `E_ANSWERS`。 | P-198 |
 | 答案输入（文件或标准输入的原始字节）不超过 64 KB，解析前先限量；超限报 `E_ANSWERS`。 | P-300 |
-| 每次替换生成的一个字符串值不超过 256 KB；替换过程中边生成边限量，超限是 `E_LIMIT`，不继续放大。 | P-301 |
+| 每次替换生成的一个字符串值不超过 256 KB；替换过程中边生成边限量，超限是 `E_LIMIT`，不继续放大。path 见 P-304。 | P-301 |
 
 ### 12.2 条件
 
@@ -404,7 +404,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `E_ANSWER_MISSING` | 缺必填答案 | `repo` 没答 |
 | `E_ANSWER_TYPE` | 答案类型或取值不合 | boolean 答成字符串 |
 | `E_AGENT_UNAVAILABLE` | prefer 加 fallback 全不可用 | 实例只装了 agy |
-| `E_LIMIT` | 替换后的单个值超 256 KB、整份计划超 2 MB，或实现层受控失败 | 正文替换放大 |
+| `E_LIMIT` | 替换后的单个值超 256 KB、整份计划超 2 MB，或实现层受控失败；path 见 P-304 | 正文替换放大 |
 
 ### 16.1 path 取法和易混情形
 
@@ -419,6 +419,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `agent` 类型问题的默认值不认识报 `E_AGENT`；答案里填了不认识的智能体报 `E_ANSWER_TYPE`。 | P-291 |
 | 缺 `schema` 字段报 `E_MISSING_FIELD`；写了但值不是 `yonty.pack/v1` 报 `E_SCHEMA`。 | P-292 |
 | `parent` 成环报 `E_REF`，path 落在环里某个成员的 `parent` 字段。 | P-293 |
+| `E_LIMIT` 的 path：清单里的字符串替换后超限（P-301）是被替换的那个清单字段，例如 `members[0].name`；正文文件替换后超限是引用它的字段那一组，不带下标和语言键：`members.persona`、`triggers.brief`、`prompts.file`、`files.content`；拼进计划后单个值超限是 `plan.steps[<下标>].args.<键>`；整份计划超 2 MB（P-302）和计划阶段的实现层受控失败是 `plan`；校验阶段的实现层受控失败是 `pack.json`；命令最外层的实现层受控失败和回执编码失败是 `pack`。 | P-304 |
 
 ## 17. 启用计划（plan）
 
@@ -432,7 +433,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `answers` | 可见问题的答案回显。键是问题 key，值是答案。`secret_file` 类型只显示字符串 `已提供` 或 `未提供`。不可见（`when` 为假）的问题不出现 |
 | `agents` | 每个用途的选用结果。键是 `agent_policy` 的用途名，外加每个带 `agent` 的 member：`member:<member key>`。值是 `agents --do choose` 的回执字段：`agent`、`model`、`effort`、`recommended`、`fell_back`、`tried`，另加 `prefer`、`fallback` 回显 |
 | `steps` | 步骤数组，见 17.2 |
-| `needs_approval` | 数组，元素 `{"kind": …, "ref": …, "why": …}`。kind 枚举：`skill_content`、`file_seed`、`prompt_write`、`action_register`、`member_permission`、`persona_content`、`agent_choice`、`project_workflow`、`webhook_source`、`trigger_command`、`run_policy`、`trigger_brief`、`healthcheck_command`。凡是扩大成员能力、引入会被执行或当作指令的内容、选择执行 agent/模型/思考档，都必须有对应项；`ref` 带够主人判断的信息（命令原文、目标、字节数、SHA-256、文件数或具体权限值） |
+| `needs_approval` | 数组，元素 `{"kind": …, "ref": …, "why": …}`。kind 枚举：`skill_content`、`file_seed`、`prompt_write`、`action_register`、`member_permission`、`persona_content`、`agent_choice`、`project_workflow`、`webhook_source`、`trigger_command`、`run_policy`、`trigger_brief`、`healthcheck_command`。凡是扩大成员能力、引入会被执行或当作指令的内容、选择执行 agent/模型/思考档，都必须有对应项；`ref` 带够主人判断的信息（命令原文、目标、字节数、SHA-256、文件数或具体权限值）。`why` 一定有，是字符串，不保证非空。包里写了理由的照抄：成员权限项抄 `members[].permissions.why`，事件来源项抄 `webhook_sources[].why`（都取实例语言的那一条），动作登记项抄动作规格里的 `why`；其余种类是校验器按种类给的固定说明，体检命令那条带着命令原文。动作规格没写 `why`，或成员没写 `permissions.why` 而它的 `tools`、`to` 仍列进批准项时，`why` 是空串 |
 | `digest` | `sha256:` 加 64 位小写十六进制。对整个 plan（不含 digest 本身）按 17.4 的规范化序列化后取 SHA-256 |
 
 ### 17.2 步骤词表
@@ -481,7 +482,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 11. 触发器：`trigger_upsert`，按声明顺序。
 12. 体检：`healthcheck_run`，一项，items 按声明顺序。
 
-`enabled_when` 为假或所属成员被条件裁掉的对象不产生步骤（P-261）。
+裁剪在引用检查之前，顺序固定（P-261）：第 2 步和第 3 步之间，先按 P-203 求出每个对象的 `enabled_when`，定下留下来的对象；再只查留下来的对象的引用。留下来的对象引用了被裁掉的对象，按 P-231、P-234、P-235 报 `E_REF`，不悄悄跳过引用方。`enabled_when` 为假的对象整个不进计划、不产生步骤，它内部的引用也不再检查，所以被裁掉的对象引用另一个被裁掉的对象（成员的 `parent`、触发器的 `member` 和 `source`、成员权限引用的动作）不是错误。validate 不读答案、求不了条件，引用按包里声明过的全部 key 查。
 
 ### 17.4 确定性
 
@@ -489,7 +490,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | --- | --- |
 | 同一包目录、同一份答案，输出逐字节相同。 | P-270 |
 | 输出 JSON 用 UTF-8、`ensure_ascii=false`、键按字典序递归排序、紧凑分隔符，一行。数组顺序只按 17.3 和声明顺序。 | P-271 |
-| 整份计划（不含 digest）规范化序列化后不超过 2 MB，超限是 `E_LIMIT`；计划失败不产生部分步骤。 | P-302 |
+| 整份计划（不含 digest）规范化序列化后不超过 2 MB，超限是 `E_LIMIT`；计划失败不产生部分步骤。path 见 P-304。 | P-302 |
 | 除答案回显和由答案替换进去的值以外，输出不含时间、随机数、主机名、临时路径。 | P-272 |
 
 ### 17.5 失败格式
