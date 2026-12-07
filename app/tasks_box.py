@@ -228,7 +228,7 @@ def _sandbox(t):
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
     st = os.path.join(tk.ROOT, "state")
     fs = tk.box_files(t, ag.boxed)
-    a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(p)), [])
+    a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in dict.fromkeys(x for x in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(x))), [])
     a += ["--bind", fs["outbox.jsonl"], fs["outbox.jsonl"]] + ([] if ag.boxed else ["--bind", fs["claude.json"], os.path.join(home, ".claude.json")])
     a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
@@ -284,7 +284,11 @@ def _to_ok(t, to):
 
 def _outbox_do(t, r):
     """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。"""
-    op, sc, me = r.get("op") or "send", tk._scope(t), dict(dl.task_sender(tk._me(), t), owner=False)
+    op, me = r.get("op") or "send", dict(dl.task_sender(tk._me(), t), owner=False)
+    def scope_now():
+        es = tk.members.effective_scope(tk._me(), t)
+        return dict(es, actions=(es.get("actions") if es.get("restricted") else []) or [],
+                    devices=(es.get("devices") if es.get("restricted") else []) or [])
     if op == "send":
         tk._to_ok(t, r.get("to", ""))
         rp = r.get("reply")
@@ -315,13 +319,18 @@ def _outbox_do(t, r):
         return "记下了"
     if op == "act":
         acts = tk._mod("actions")
+        sc = scope_now()
         if r.get("undo") is not None: ok, msg = acts.undo(tk._me(), r.get("undo") or "", me, sc.get("actions") or [])
-        else: ok, msg = acts.request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [])
+        else: ok, msg = acts.request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [], member_approved=sc.get("member_actions") or [])
         if not ok: raise ValueError(msg)
         return msg
     if op == "lease":
         if t.get("status") != "running": raise ValueError("任务不在跑")
-        rc, msg = tk._mod("devices").take(t, r.get("device", ""), set(sc.get("devices") or []))
+        sc = scope_now()
+        dev, allow = r.get("device", ""), set(sc.get("devices") or [])
+        rc, msg = tk._mod("devices").take(t, dev, allow)
+        if rc and dev not in allow and any(d.get("name") == dev for d in tk._mod("devices").config().get("devices") or []):
+            msg = tk._mod("actions").scope_refusal(tk._me(), t, msg)   # 设备不在范围里：升级时冻结了旧范围的任务在这里说清为什么
         if rc: raise ValueError(msg)
         return "租约给了"
     raise ValueError(f"不认识的请求 {op}")

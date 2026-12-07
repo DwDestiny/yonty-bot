@@ -9,7 +9,7 @@ Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（�
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
 """
-import hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import errno, hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -505,6 +505,69 @@ def agent_publish(t, text):
         return "服务已推送分支并建草稿合并请求：" + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else [])).strip()
     except (SystemExit, Exception) as e: return f"服务已推送分支 {b}，合并请求没建成：{str(e)[:200]}"
 
+def _freeze_scope(n, fields):
+    """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。"""
+    src = fields.get("scope")
+    if not src: return
+    try:
+        with open(src, encoding="utf-8") as f: txt = f.read()
+    except (OSError, UnicodeDecodeError): return
+    base = os.path.basename(src)
+    if not base: return
+    dst = os.path.join(tdir(n), base)
+    if os.path.realpath(dst) == os.path.realpath(src): return
+    fsio.write(dst, txt)
+    fields["scope"] = dst
+
+
+BOX_SCOPE = {"read": [], "actions": [], "devices": []}   # 没有权限范围的 Devin、agy 任务开工时只为搭沙箱写的空范围（tasks_run._run）：不是权限范围
+
+
+def _legacy_freeze_refused(t, why):
+    """旧范围冻结被拒：记进决策日志，/why 看得到是哪个任务、为什么（why 是文案键 scope.legacy.* 的后半段）。"""
+    decide(plabel("decision", "legacy_scope_refused"), task=ref(t), scope=t.get("scope"), why=tr("scope.legacy." + why))
+
+
+def freeze_legacy_scope(t):
+    """升级前建的任务没有 scope_kind：按最窄的解释补成任务自带范围，并把当时那份范围复制进本任务目录。
+    返回补好的任务，任务记上 scope_legacy；已带 scope_kind 的原样返回。冻结不了返回 None（调用方按拒绝处理）。
+    冻结文件只由这里独占新建（fsio.create）：任务目录里已经有一份 scope-legacy.json 时不信任它，内容和源一字不差才复用，对不上就拒绝；
+    源范围不跟软链接读，是软链接、不是普通文件也拒绝。这两种不可信的情形记进决策日志。
+    源范围就是 BOX_SCOPE（升级前开工时只为搭沙箱写的空范围）的不冻结：照现在开工的写法标记 box_scope，动作和设备都照 origin/main 判。"""
+    if not t or not t.get("scope") or t.get("scope_kind"): return t
+    tid = t.get("id")
+    if not isinstance(tid, int): return None
+    lock = os.path.join(tdir(tid), ".scope-freeze.lock")
+    try:
+        with _Lock(lock):
+            cur = load(tid) or dict(t)
+            if cur.get("scope_kind"): return cur
+            src, dst = cur.get("scope") or "", os.path.join(tdir(tid), "scope-legacy.json")
+            try: raw = fsio.read(src)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.EINVAL): _legacy_freeze_refused(cur, "source")
+                return None
+            try: txt = raw.decode("utf-8")
+            except UnicodeDecodeError: return None
+            try: sc = json.loads(txt)
+            except ValueError: sc = {}
+            if isinstance(sc, dict) and sc == dict(BOX_SCOPE):
+                kv = {"scope_kind": "task", "box_scope": True}
+            else:
+                try: fsio.create(dst, raw)
+                except FileExistsError:
+                    try: same = fsio.read(dst) == raw and os.lstat(dst).st_nlink == 1
+                    except OSError: same = False
+                    if not same: _legacy_freeze_refused(cur, "mismatch"); return None
+                kv = {"scope": dst, "scope_kind": "task", "scope_legacy": True}
+            if "scope_member" not in cur:
+                owner = (sc.get("scope_member") or sc.get("member") or "") if isinstance(sc, dict) else ""
+                if not owner and cur.get("member") and not cur.get("schedule"): owner = cur.get("member") or ""
+                kv["scope_member"] = owner
+            return update(tid, _force=True, _touch=False, **kv)
+    except (OSError, ValueError): return None
+
+
 def create(**fields):
     r = roles().get(fields.get("role") or "")
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
@@ -517,9 +580,6 @@ def create(**fields):
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
         try: fields["profile"] = members.profile(_me(), fields["member"])
         except Exception: fields["profile"] = ""   # 档案渲染不出来不拦开工；_task_rules 没存的会现渲染
-    if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
-        mm = members; m = mm.get(_me(), fields["member"])
-        if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
@@ -529,6 +589,16 @@ def create(**fields):
         num = next_num(proj, existing)
         fields.update(id=n, project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
                       branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))
+        if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
+            mm = members; m = mm.get(_me(), fields["member"])
+            if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+        if fields.get("scope") and not fields.get("scope_kind"):
+            fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
+        if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
+            raise ValueError("task scope_kind must be member or task")
+        if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
+            fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
+        _freeze_scope(n, fields)
         return update(n, **fields)
 
 def all_tasks():
@@ -608,6 +678,8 @@ def migrate():
             kv = dict(project=proj, num=next_num(proj, done), legacy=t["id"])
             update(t["id"], _force=True, _touch=False, **kv)
             done.append(dict(t, **kv))
+        for t in tasks_:
+            if t.get("scope") and not t.get("scope_kind"): freeze_legacy_scope(t)   # 升级时先把旧范围定格，不等到批准后第一次调用
         return len(todo)
 
 def _append(tid, name, obj):

@@ -137,8 +137,15 @@ def start(tk, m, spec, origin, idem=""):
     if spec["from"] == tip: return None
     stat, diff, cut, err = diff_of(tk, m["repo"], spec, tip)
     if err: tk.decide("评审没起", member=m["name"], pr=key, why=err); return None
+    sp = tk.members.scope_file(tk, m, tools=TOOLS, tag="forced")
+    try:
+        with open(sp, encoding="utf-8") as f: sc = json.load(f)
+        sc["actions"] = [ACTION_NAME]   # 评审成员自己仍没有 Bash；这个范围只给服务收尾时代贴评论，并和成员当前动作范围取交
+        tk.fsio.write_json(sp, sc, 1)
+    except (OSError, ValueError): pass
     t = tk.members.fire(tk, m, f"评审 {key}"[:80], brief(spec, stat, diff, cut), origin, session="新开", tools=TOOLS,
-                        extra={"idem": idem, "base_branch": f"pr/{spec['number']}", "review": {k: spec[k] for k in ("slug", "number", "head", "from", "key", "title")}})
+                        extra={"idem": idem, "base_branch": f"pr/{spec['number']}", "scope": sp,
+                               "review": {k: spec[k] for k in ("slug", "number", "head", "from", "key", "title")}})
     if not t: return t   # 开不了工：FireRefusal 里带着真实原因（fire 也记了决策）
     tk.decide("评审开工", task=tk.ref(t), member=m["name"], pr=key, 范围=(spec["from"][:10] + ".." + tip[:10]) if spec["from"] else "全部")
     return t
@@ -186,11 +193,17 @@ def post(tk, t, body):
     tk.fsio.write(f, text + tail)
     key, said = r["key"], ""
     try:
+        es = tk.members.effective_scope(tk, t)
+        # 只为搭沙箱的空范围（box_only）不拦服务代贴：评审意见照 origin/main 走审批入口，不危险的在主人这条链上直接贴，否则提权限请求
+        scope = (es.get("actions") or []) if es.get("restricted") and not es.get("box_only") else None
         ok, msg = tk._mod("actions").request(tk, ACTION_NAME, {"repo": r["slug"], "pr": str(r["number"]), "file": f},
-                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"})
+                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"}, scope=scope,
+                                             member_approved=es.get("member_actions") or [])
         said = f"评审意见已交给动作 {ACTION_NAME} 贴到 {key}：{tk.cut(msg, 200)}"
     except ValueError as e:
-        said = f"评审意见没贴到 {key}：{e}。要主人在实例的 actions/ 登记动作 {ACTION_NAME}（样例 actions/_pr-review.json，说明见 docs/webhook.md）"
+        said = f"评审意见没贴到 {key}：{e}"
+        if not tk._mod("actions").get(tk, ACTION_NAME):
+            said += f"。要主人在实例的 actions/ 登记动作 {ACTION_NAME}（样例 actions/_pr-review.json，说明见 docs/webhook.md）"
         tk.decide("评审没发出", task=tk.ref(t), pr=key, why=str(e)[:200])
     with _lock(tk):
         d = load(tk); cur = d.get(key) or {}; pend = cur.pop("pending", None)

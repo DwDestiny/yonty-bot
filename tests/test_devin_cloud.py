@@ -93,7 +93,23 @@ FAKE_CLOUD = textwrap.dedent(r'''
             w({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 30, 'cachedReadTokens': 10, 'outputTokens': 7}}})
 ''')
 
-
+LOCAL_DONE = "open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm local', shell=True, capture_output=True)\n"   # 假 devin 本机分支的收尾那一行
+INDENT = FAKE_CLOUD[:FAKE_CLOUD.index(LOCAL_DONE)].rsplit("\n", 1)[1]   # 这一行在夹具里的缩进
+# 插在收尾那一行前面（收尾那一行照旧在 if 外面）：真机 Devin 的 exec 工具在主机上跑命令（Devin 不套 bwrap），带着任务身份，走得到箱外的 tasks.py
+HOST_EXEC = ("if os.environ.get('FCB_EXEC'):\n" + INDENT + "    for c in os.environ['FCB_EXEC'].split('\\n'):\n"
+             + INDENT + "        r = subprocess.run(c, shell=True, capture_output=True, text=True)\n"
+             + INDENT + "        open(os.environ['FCB_EXEC_REC'], 'a').write(json.dumps({'cmd': c, 'rc': r.returncode, 'out': (r.stdout + r.stderr)[-300:]}) + '\\n')\n"
+             + INDENT)
+# 独立验收的 Claude 会话（run_accept 起的，不套 bwrap）：照 Claude 的 Bash 工具做完钩子的样子，在主机上调一次 tasks.py act
+ACCEPT_FAKE = r'''
+import json, os, subprocess, sys
+sys.stdin.read()
+inst = os.environ['FAKE_INST']
+r = subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'act', 'note'], capture_output=True, text=True)
+open(os.environ['FCB_ACT_REC'], 'w', encoding='utf-8').write(json.dumps({'has_task_id': bool(os.environ.get('FCB_TASK_ID')), 'state_is_mount': os.path.ismount(os.path.join(inst, 'state')),
+                                                                        'rc': r.returncode, 'out': (r.stdout + r.stderr)[-300:]}, ensure_ascii=False))
+print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'total_cost_usd': 0, 'result': '验收没写出测试', 'usage': {}}))
+'''
 class CloudBase(OtherAgentBase):
     NAME, FAKE, MODEL = 'devin', FAKE_CLOUD, 'swe-2-1-max'
 
@@ -164,6 +180,54 @@ class DevinCloudTest(CloudBase):
         a = self.calls()[0]['argv']; self.assertEqual(a[a.index('--agent-type') + 1], 'review')
         self.assertTrue(out.read_text().startswith('acme/widgets|7|结论：没发现问题\n查了：边界、权限'), out.read_text())
         self.assertFalse(self.published(t), '评审任务不推分支'); self.assertNotIn('合并请求', self.kinds(t, 'done')[-1]['text'].split('评审意见')[0])
+
+    def test_review_task_with_only_sandbox_scope_is_not_frozen_and_posts_after_owner_approval(self):
+        """评审任务没有成员：Devin 开工时服务只为搭沙箱写一份空范围。它不被当成升级前的旧权限范围冻结（#129 复审）：
+        任务记录带服务写的 scope_kind 和 box_scope，动作名单是空的；服务代贴评审意见不被这份空范围拦，登记成危险类时照常提权限请求，主人允许后贴；
+        智能体自己经发件箱提的动作照旧被拒。"""
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True); out = self.e.work / 'gh.txt'
+        (d / 'pr-review.json').write_text(json.dumps({'script': f'printf "%s|%s|" "$ACT_REPO" "$ACT_PR" > {out}; cat "$ACT_FILE" >> {out}', 'danger': '对外',
+                                                      'params': {'repo': r'[\w.-]+/[\w.-]+', 'pr': '[0-9]{1,7}', 'file': r'/[\w./ -]{1,300}\.md'}}))
+        os.environ['FCB_TEXT'] = '结论：没问题'; os.environ['FCB_MODE'] = 'ok'
+        self.addCleanup(lambda: os.environ.pop('FCB_TEXT', None))
+        x = self.e.task(agent='devin', agent_first='devin', model='swe-2-1-max', role='评审', thing='评审-危险动作', agent_back={'model': 'sonnet', 'effort': 'high'},
+                        review={'slug': 'acme/widgets', 'number': 8, 'head': 'b' * 40, 'from': '', 'key': 'acme/widgets#8', 'title': 't'})
+        self.t.run(x['id']); t = self.t.load(x['id'])
+        self.assertEqual(t['status'], 'done', self.t.events(x['id']))
+        self.assertEqual((t.get('scope_kind'), t.get('box_scope'), t.get('scope_legacy')), ('task', True, None), '沙箱的空范围由服务当场写明种类，不当成旧范围冻结')
+        self.assertEqual(Path(t['scope']).name, 'scope.json'); self.assertFalse((self.tdir(t) / 'scope-legacy.json').exists())
+        es = self.t.members.effective_scope(self.t._me(), t)
+        self.assertEqual((es['restricted'], es['actions'], es['devices'], es['box_only']), (True, [], None, True), '只为搭沙箱的空范围：动作名单是空的，设备不带范围')
+        self.assertFalse(out.exists(), '危险动作等主人定，没有直接贴')
+        reqs = [r for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['exec']['type'] == 'act']
+        self.assertEqual(len(reqs), 1, '照常提了动作的权限请求'); pid = reqs[0]['id']
+        self.assertIn(f'权限请求 {pid}', self.kinds(t, 'done')[-1].get('note') or '', '交回里写明在等主人定')
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):   # 智能体自己经发件箱提的动作：这种任务照旧按空范围拒
+            self.t._outbox_do(t, {'op': 'act', 'name': 'pr-review', 'params': {'repo': 'acme/widgets', 'pr': '8', 'file': str(self.tdir(t) / 'review-comment.md')}})
+        self.assertIn('允许一次', self.e.b.perm_command(self.e.ev(f'/allow {pid}'), f'/allow {pid}', True))
+        self.assertTrue(out.exists(), '主人允许后贴出去了'); self.assertTrue(out.read_text().startswith('acme/widgets|8|结论：没问题'), out.read_text())
+
+    def test_pre_upgrade_review_task_posts_through_approval_entry(self):
+        """升级前派的没有成员的评审任务：开工时只带了沙箱空范围，任务记录没有 scope_kind（origin/main 的形状）。升级后不当成旧权限范围冻结，
+        交回时代贴评审意见照 origin/main 走审批入口：登记成危险类就提权限请求，主人允许后贴出去（原先冻结成空名单后被“不在范围里”拦掉）。"""
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True); out = self.e.work / 'gh.txt'
+        (d / 'pr-review.json').write_text(json.dumps({'script': f'printf "%s|%s|" "$ACT_REPO" "$ACT_PR" > {out}; cat "$ACT_FILE" >> {out}', 'danger': '对外',
+                                                      'params': {'repo': r'[\w.-]+/[\w.-]+', 'pr': '[0-9]{1,7}', 'file': r'/[\w./ -]{1,300}\.md'}}))
+        x = self.e.task(agent='devin', agent_first='devin', model='swe-2-1-max', role='评审', thing='升级前派的评审', agent_back={'model': 'sonnet', 'effort': 'high'},
+                        review={'slug': 'acme/widgets', 'number': 9, 'head': 'c' * 40, 'from': '', 'key': 'acme/widgets#9', 'title': 't'})
+        sp = self.tdir(x) / 'scope.json'; sp.write_text(json.dumps(self.t.BOX_SCOPE), encoding='utf-8')
+        self.t.update(x['id'], scope=str(sp))   # origin/main 开工后留下的形状：只有 scope，没有 scope_kind、box_scope
+        self.t.migrate()   # 服务启动时的那一步
+        t = self.t.load(x['id'])
+        self.assertEqual((t.get('scope_kind'), t.get('box_scope'), t.get('scope_legacy'), Path(t['scope']).name), ('task', True, None, 'scope.json'), '标记成沙箱空范围，没有冻结')
+        self.assertFalse((self.tdir(t) / 'scope-legacy.json').exists())
+        said = self.t._mod('review').post(self.t._me(), t, '结论：没发现问题')
+        self.assertIn('权限请求 p', said); self.assertNotIn('没贴到', said)
+        self.assertFalse(out.exists(), '危险动作等主人定，没有直接贴')
+        reqs = [r for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['exec']['type'] == 'act']
+        self.assertEqual(len(reqs), 1, '照常提了动作的权限请求')
+        self.e.b.perm_command(self.e.ev(f'/allow {reqs[0]["id"]}'), f'/allow {reqs[0]["id"]}', True)
+        self.assertTrue(out.exists(), '主人允许后贴出去了'); self.assertTrue(out.read_text().startswith('acme/widgets|9|结论：没发现问题'), out.read_text())
 
     def test_fired_review_runs_on_pr_head_with_forced_tools_and_stays_on_devin(self):
         """9.4 第 1 条走一遍真入口：评审成员（Devin）收到合并请求事件，服务起的任务带强制的只读范围，工作区在合并请求的头上、评审智能体、不换成 Claude、不上云；
@@ -400,6 +464,58 @@ class DevinCloudTest(CloudBase):
         ns = self.kinds(t, 'notice'); self.assertEqual(len(ns), 1); self.assertTrue(ns[0]['owner']); self.assertIn('2.50', ns[0]['text'])
         self.resume(t['id']) if hasattr(self, 'resume') else None
         self.assertIn('云端会话', self.t.agents.Devin(self.conf).usage(self.t._me())['note'] if self.bin.exists() else '云端会话')
+
+
+assert FAKE_CLOUD.count(LOCAL_DONE) == 1, '假 devin 本机分支的收尾那一行找不到，夹具变了'
+
+
+class BoxedHostCliTest(CloudBase):
+    """Devin 不进 bwrap：它的 exec 跑的命令、独立验收起的 Claude 会话都在主机上带着任务身份跑，走得到箱外的 tasks.py act。
+    没有成员的任务只带开工时写的沙箱空范围（box_scope）：动作照 origin/main 按空范围拒（#129 第四轮审查）。"""
+    FAKE = FAKE_CLOUD.replace(LOCAL_DONE, HOST_EXEC + LOCAL_DONE)
+
+    def setUp(self):
+        super().setUp()
+        self.cconf['on'] = False   # 本机 Devin，不上云
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True)
+        self.ran = self.e.work / 'ran.txt'
+        (d / 'note.json').write_text(json.dumps({'script': f'echo NOTE >> {self.ran}', 'danger': ''}), encoding='utf-8')
+        (d / 'post.json').write_text(json.dumps({'script': f'echo POST >> {self.ran}', 'danger': '对外'}), encoding='utf-8')
+
+    def task(self, **kw):
+        kw.setdefault('agent_back', {'model': 'sonnet', 'effort': 'high'})
+        return self.e.task(agent='devin', agent_first='devin', model='swe-2-1-max', role='开发', verify='test -f ok.txt', **kw)
+
+    def test_devin_exec_on_host_is_refused_like_origin_main(self):
+        """无成员的 Devin 任务，exec 在主机上调 tasks.py act（不危险、危险，主人派、同事派）：都照 origin/main 按空范围拒，不执行、不提权限请求。"""
+        rec = self.e.base / 'exec-rec.jsonl'
+        os.environ['FCB_EXEC_REC'] = str(rec); self.addCleanup(os.environ.pop, 'FCB_EXEC_REC', None)
+        self.addCleanup(os.environ.pop, 'FCB_EXEC', None)
+        for owner, action in ((True, 'note'), (True, 'post'), (False, 'note')):
+            with self.subTest(owner=owner, action=action):
+                rec.write_text('', encoding='utf-8'); os.environ['FCB_EXEC'] = f'python3 {self.e.inst}/tasks.py act {action}'
+                had = {r['id'] for r in self.t._mod('perms').load(self.t._me())['reqs']}
+                x = self.task(thing=f'箱外命令行-{owner}-{action}', owner=owner)
+                self.t.run(x['id']); t = self.t.load(x['id'])
+                self.assertEqual((t['status'], t['agent'], t.get('box_scope')), ('done', 'devin', True), self.t.events(x['id']))
+                rows = [json.loads(l) for l in rec.read_text(encoding='utf-8').splitlines()]
+                self.assertEqual([(r['rc'], r['out'].strip()) for r in rows], [(1, f'动作 {action} 不在这个成员或定时任务的权限范围里')], rows)
+                self.assertFalse(self.ran.exists(), '被拒的动作不该真的办了')
+                self.assertEqual([r['id'] for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['id'] not in had], [], '不提权限请求')
+
+    def test_acceptance_session_on_host_is_refused_like_origin_main(self):
+        """带独立验收的无成员 Devin 任务：run_accept 起的验收 Claude 会话不套 bwrap，带着任务身份在主机上跑。它调 tasks.py act 照 origin/main 拒。"""
+        rec = self.e.base / 'act-rec.jsonl'
+        os.environ['FCB_ACT_REC'] = str(rec); self.addCleanup(os.environ.pop, 'FCB_ACT_REC', None)
+        (self.e.bin / 'claude').write_text(f'#!{sys.executable}\n' + ACCEPT_FAKE); (self.e.bin / 'claude').chmod(0o755)
+        x = self.task(thing='带独立验收', accept=True)
+        self.t.run(x['id']); t = self.t.load(x['id'])
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'pass'), '验收会话是在 Devin 还带着任务的时候起的：' + str(self.t.events(x['id'])))
+        self.assertTrue(rec.exists(), '独立验收的会话没起来')
+        row = json.loads(rec.read_text(encoding='utf-8'))
+        self.assertEqual((row['has_task_id'], row['state_is_mount']), (True, False), row)   # 在主机上（state 不是挂载点），带着任务身份
+        self.assertEqual((row['rc'], row['out'].strip()), (1, '动作 note 不在这个成员或定时任务的权限范围里'), row)
+        self.assertFalse(self.ran.exists(), '被拒的动作不该真的办了')
 
 
 if __name__ == '__main__':

@@ -3,7 +3,7 @@
 
 Input:  同目录 config.json 的顶层 language（缺省 zh）；调用方给的语言、文案键和命名参数
 Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；language() 的 zh/en
-Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
+Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执和动作待批提示已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
 """
 import json
 import os
@@ -175,6 +175,22 @@ TEXT = {
     "perms.superseded": {"zh": "这条已被新内容取代，请看新的那条", "en": "This request has been superseded by newer content; see the newer one"},
     "perms.fp_result": {"zh": "内容指纹不一致，拒绝执行", "en": "content fingerprint mismatch; execution refused"},
     "perms.fp_reply": {"zh": "{pid} 的内容指纹跟主人看到的那一份不一致，已拒绝执行；请让它重新提交。", "en": "The content fingerprint of {pid} does not match what the owner saw, so execution was refused; ask the requester to submit it again."},
+    "members.perm.approved": {"zh": "批了 {aid}：{member} 现在能用这些项目外的权限了。", "en": "Approved {aid}: {member} can now use these outside-project permissions."},
+    "members.perm.fixed_next": {"zh": "{fixed}从这个成员的下一个任务起生效{running}", "en": "The {fixed} take effect from this member's next task{running}"},
+    "members.perm.live_now": {"zh": "{live}马上按新范围判。", "en": "The new scope is used immediately for {live}."},
+    "members.perm.running": {"zh": "；正在跑的任务：{items}", "en": "; active tasks: {items}"},
+    "members.perm.no_running": {"zh": "；现在没有正在跑的任务", "en": "; there are no active tasks"},
+    "members.perm.legacy_frozen": {"zh": "升级前派的在跑任务还按旧范围冻结，这次批的权限这一轮到不了它们（{items}）；等这一轮跑完，或者重派以后才生效。", "en": "Tasks dispatched before the upgrade ({items}) stay frozen on their old scope, so permissions approved now do not reach their current round; they take effect after that round finishes or the task is dispatched again."},
+    "members.scope.denied": {"zh": "权限范围现在判不了（{why}），按拒绝处理。", "en": "The permission scope cannot be decided now ({why}); treating it as denied."},
+    "members.set.done": {"zh": "{name} 改好了（{fields}）。", "en": "{name} updated ({fields})."},
+    "members.set.done_next": {"zh": "{name} 改好了（{fields}），下一次开工生效。", "en": "{name} updated ({fields}); it takes effect on the next run."},
+    "actions.scope_out": {"zh": "动作 {name} 不在这个成员或定时任务的权限范围里", "en": "action {name} is outside the permission scope of this member or scheduled task"},
+    "actions.scope_waiting": {"zh": "；已在等主人批准，批下来后直接重试（{pid}）；别再交一份。", "en": "; it is already waiting for owner approval, so retry directly after approval ({pid}) and do not submit another copy"},
+    "actions.scope_legacy": {"zh": "；这个任务是升级前派的，按升级当时的旧范围冻结，后来批的权限这一轮用不上：等这一轮跑完，或者重派以后，新权限才生效", "en": "; this task was dispatched before the upgrade and is frozen on its scope from that time, so permissions approved later do not apply to this round: they take effect after this round finishes or the task is dispatched again"},
+    "actions.scope_legacy_waiting": {"zh": "；这个任务是升级前派的，按升级当时的旧范围冻结，后来批的权限这一轮用不上（申请 {pid} 还在等主人定）：等这一轮跑完，或者重派以后，新权限才生效", "en": "; this task was dispatched before the upgrade and is frozen on its scope from that time, so permissions approved later do not apply to this round (request {pid} is still waiting for the owner): they take effect after this round finishes or the task is dispatched again"},
+    "actions.scope_revoked": {"zh": "动作 {name} 不在这个成员当前的有效权限范围里，没执行", "en": "action {name} is outside this member's current effective scope; it was not executed"},
+    "scope.legacy.source": {"zh": "源范围文件是软链接或者不是普通文件，没有冻结，按拒绝处理", "en": "the source scope file is a symlink or not a regular file; nothing was frozen, treating it as denied"},
+    "scope.legacy.mismatch": {"zh": "任务目录里已经有一份 scope-legacy.json，内容和源范围对不上，或者是软链接、硬链接；不信任它，没有冻结，按拒绝处理", "en": "the task directory already holds a scope-legacy.json whose content differs from the source scope, or which is a symlink or hard link; it is not trusted, nothing was frozen, treating it as denied"},
     "ops.skillhub.help": {"zh": "SkillHub：登记项目的 skill，挂载或卸载到项目；list 都能看，写操作只在主人私聊这条链上用", "en": "SkillHub: register project skills and mount or unmount them for projects; list is readable, changes only on the owner's private controller chain"},
     "ops.skillhub.do": {"zh": "register 登记；list 列出；mount/unmount 挂载/卸载；delete 删除", "en": "register, list, mount, unmount or delete"},
     "ops.skillhub.name": {"zh": "skill 名：小写字母、数字、短横线，1 到 40 字", "en": "skill name: lowercase letters, digits and hyphens, 1-40 characters"},
@@ -614,6 +630,7 @@ PROTOCOL_ALIASES = {
         "perm_fingerprint_changed": {"zh": ["内容指纹变了"], "en": ["content fingerprint changed"], "legacy": []},
         "perm_fingerprint_mismatch": {"zh": ["权限内容指纹不一致"], "en": ["permission content fingerprint mismatch"], "legacy": []},
         "schedule_keyed_approved": {"zh": ["定时按键更新批准"], "en": ["keyed schedule update approved"], "legacy": []},
+        "legacy_scope_refused": {"zh": ["旧范围冻结拒绝"], "en": ["legacy scope freeze refused"], "legacy": []},
     },
 }
 

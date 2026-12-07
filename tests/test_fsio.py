@@ -1,4 +1,4 @@
-"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接、写失败抛错且不留临时文件、write_json 不转义中文；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）。
+"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接、写失败抛错且不留临时文件、write_json 不转义中文；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）；fsio.read / fsio.create：读不跟软链接，独占新建不覆盖。
 
 Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不连任何服务
 Output: unittest 结果
@@ -149,6 +149,58 @@ class BumpTest(unittest.TestCase):
         F.bump(self.p, 'a', seen=[41])
         import json
         self.assertEqual(json.loads(Path(self.p).read_text(encoding='utf-8')), {'a': 42})
+
+
+class ReadCreateTest(unittest.TestCase):
+    """fsio.read / fsio.create：读不跟软链接，独占新建不覆盖。"""
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def test_create_writes_then_refuses_to_replace(self):
+        p = self.d / 'a.json'
+        F.create(p, b'{"a": 1}')
+        self.assertEqual(F.read(p), b'{"a": 1}')
+        with self.assertRaises(FileExistsError): F.create(p, b'other')
+        self.assertEqual(F.read(p), b'{"a": 1}', '已有的文件原样不动')
+        F.create(self.d / 'b.json', '文本'); self.assertEqual(F.read(self.d / 'b.json'), '文本'.encode('utf-8'))
+
+    def test_create_refuses_symlink_without_writing_its_target(self):
+        target = self.d / 'target.json'; target.write_bytes(b'wide')
+        link = self.d / 'link.json'; os.symlink(target, link)
+        with self.assertRaises(FileExistsError): F.create(link, b'narrow')
+        self.assertEqual(target.read_bytes(), b'wide', '不跟着软链接写到它指的文件'); self.assertTrue(link.is_symlink(), '软链接本身也不动')
+        gone = self.d / 'gone.json'; os.symlink(self.d / 'nope.json', gone)   # 断掉的软链接也算“已经有东西”
+        with self.assertRaises(FileExistsError): F.create(gone, b'x')
+        self.assertTrue(gone.is_symlink()); self.assertFalse((self.d / 'nope.json').exists())
+
+    def test_create_removes_half_written_file_when_write_fails(self):
+        p = self.d / 'half.json'; real = os.fdopen
+        def broken(fd, mode='r', *a, **k):
+            f = real(fd, mode, *a, **k)
+            if 'w' in mode:
+                def boom(*a, **k): raise OSError(errno.ENOSPC, 'No space left on device')
+                f.write = boom
+            return f
+        os.fdopen = broken; self.addCleanup(setattr, os, 'fdopen', real)
+        with self.assertRaises(OSError): F.create(p, b'x' * 100)
+        self.assertFalse(p.exists(), '写了一半出错：自己刚建的那个没写完的删掉，不留半截文件')
+
+    def test_read_returns_raw_bytes_of_regular_file(self):
+        p = self.d / 'a.json'; p.write_bytes(b'{"read": []}\r\nx\n')
+        self.assertEqual(F.read(p), b'{"read": []}\r\nx\n', '原样的字节，不翻译换行')
+
+    def test_read_refuses_symlinks_directories_pipes_and_missing_files(self):
+        real = self.d / 'real.json'; real.write_bytes(b'{}')
+        link = self.d / 'link.json'; os.symlink(real, link)
+        with self.assertRaises(OSError) as cm: F.read(link)
+        self.assertEqual(cm.exception.errno, errno.ELOOP)
+        dangling = self.d / 'dangling.json'; os.symlink(self.d / 'nope.json', dangling)
+        with self.assertRaises(OSError): F.read(dangling)
+        with self.assertRaises(OSError): F.read(self.d)   # 目录
+        fifo = self.d / 'fifo'; os.mkfifo(fifo)
+        with self.assertRaises(OSError): F.read(fifo)   # 管道：不挂住
+        with self.assertRaises(OSError): F.read(self.d / 'missing.json')
 
 
 if __name__ == '__main__': unittest.main()

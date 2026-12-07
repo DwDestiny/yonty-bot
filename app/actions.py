@@ -7,7 +7,7 @@ Input:  实例 actions/<名字>.json：{"script", "params": {参数名: 正则},
         tk 是调用方加载的 tasks 模块；调用方由 tk.whoami() 认，只用来署名和查范围，不带主人权限
 Output: request() 给命令行、发件箱、[服务命令] 共用：不危险的在主人这条链上直接执行；危险的、同事那边来的写审批单 state/actions.json（编号 短名#N.aK）
         并提权限请求，主体有“总是允许”（或成员已获批的动作）就直接执行。每次执行记进 state/actions_log.jsonl（编号 xN），按它数每天的次数、撤回。
-        register() 把智能体交来的登记写成改配置请求，主人允许了才写进 actions/
+        register() 把智能体交来的登记写成改配置请求，主人允许了才写进 actions/。成员动作的 scope 由调用方按 members.effective_scope 现算，本模块不读任务快照
 Pos:    tasks.py act 调 cli()；bridge 的权限执行器调 approve()、write_spec()。以 _ 开头的文件是示例，不算登记
 """
 import json, os, re, subprocess, sys, time
@@ -160,9 +160,33 @@ def _ran(tk, name, a, rc, out, xid):
     return rc == 0, f"动作 {name} 跑完了（{xid}，退出码 {rc}）" + (f"，撤回用 tasks.py act --undo {xid}" if a.get("undo") else "") + f"：\n{shown(tk, out)}"
 
 
-def request(tk, name, params, sender, scope=None, direct=False):
+def _pending_for(tk, subject, name, task=None):
+    """针对这个成员、这个动作还在等主人定的权限请求编号。先看成员项目外权限申请，再看这个动作已经交上去的执行请求。"""
+    if subject and tk.members.get(tk, subject):
+        for a in tk.members.load(tk)["approvals"]:
+            if a.get("status") == "pending" and a.get("member") == subject and name in ((a.get("want") or {}).get("actions") or []):
+                x = tk._mod("perms").find(tk, "member", a["id"])
+                if x and x.get("status") in ("pending", "deciding"): return x["id"]
+                if not x: return a["id"]
+    for x in _load(tk):
+        if x.get("status") != "pending" or x.get("subject") != subject or x.get("name") != name: continue
+        if task is not None and x.get("task") != task: continue
+        r = tk._mod("perms").find(tk, "act", x["id"])
+        if r and r.get("status") == "pending": return r["id"]
+    return ""
+
+
+def scope_refusal(tk, task, text, pid=""):
+    """范围拒绝的文字。升级时冻结了旧范围的任务（scope_legacy）接上说清：后来批的权限这一轮用不上，等这一轮跑完或重派以后才生效，
+    不说“批下来后直接重试”；别的任务有同动作的请求在等批，就提示批下来后直接重试。两种都不是时原样返回。"""
+    if (task or {}).get("scope_legacy"):
+        return text.rstrip("。") + (tk.tr("actions.scope_legacy_waiting", pid=pid) if pid else tk.tr("actions.scope_legacy"))
+    return text + (tk.tr("actions.scope_waiting", pid=pid) if pid else "")
+
+
+def request(tk, name, params, sender, scope=None, direct=False, member_approved=()):
     """提交一个动作，返回 (办成没有, 说明)。不合规抛 ValueError。scope 不是 None 就是定时任务、成员的范围，只能做里面列的。
-    不危险的：主人这条链上的（主人私聊的主控 direct、主人派的任务、主人建的定时和成员）直接跑；同事那边来的问主人。
+    成员任务传进来的 scope 要已经是 members.effective_scope 算出的本次范围；不危险的：主人这条链上的（主人私聊的主控 direct、主人派的任务、主人建的定时和成员）直接跑；同事那边来的问主人。
     危险的：主体有“总是允许”、成员已获批这个动作的直接跑，不然提权限请求。超了每天的上限、命中禁用内容的当场退回，不发请求。"""
     a = get(tk, name)
     if not a: raise ValueError(f"没有这个动作：{name}。登记过的：{'、'.join(names(tk)) or '无'}")
@@ -172,15 +196,18 @@ def request(tk, name, params, sender, scope=None, direct=False):
     for k, pats in (a.get("deny") or {}).items():
         for p in (pats if isinstance(pats, list) else [pats]):
             if k in params and re.search(p, params[k]): raise ValueError(f"动作 {name} 的参数 {k} 命中了登记里禁用的内容（{p}），改了再提")
-    if scope is not None and name not in scope: raise ValueError(f"动作 {name} 不在这个成员或定时任务的权限范围里")
     subject, chain, agent, to = who(tk, sender)
+    if scope is not None and name not in scope:
+        pid = _pending_for(tk, subject, name, sender.get("task"))
+        task = (tk.load(int(sender["task"])) or {}) if sender.get("task") else {}
+        raise ValueError(scope_refusal(tk, task, tk.tr("actions.scope_out", name=name), pid))
     if direct: chain = True
     if a.get("daily"):
         per = subject if a.get("daily_per") == "member" else None
         if used_today(tk, name, per) >= a["daily"]: raise ValueError(f"动作 {name} 今天已经办了 {a['daily']} 次，到登记的上限了，明天再提")
     dg = danger_of(a)
     by = sender.get("ref") or subject
-    mapproved = name in ((tk.members.approved(tk, tk.members.get(tk, subject)) or {}).get("actions") or []) if subject and tk.members.get(tk, subject) else False
+    mapproved = name in (member_approved or [])
     if (not dg and (chain or a.get("coworker_ok"))) or (dg and mapproved):   # coworker_ok：老登记写明同事那边也能直接办的不危险动作，照旧
         rc, out, xid = execute(tk, a, params, name, by, subject)
         tk.decide("动作", action=name, by=by, danger=dg, params=params, rc=rc, id=xid, why="成员已获批" if dg else "不危险")
@@ -264,11 +291,14 @@ def cli(tk, argv):
     sender = tk.whoami()   # 身份只用来署名和查范围，不带主人权限
     if not sender: sys.exit("认不出调用方：动作只在任务或聊天会话里用。")
     t = tk.load(sender["task"]) if sender.get("task") else None
-    scope = (tk._scope(t).get("actions") or []) if t and t.get("scope") else None
+    scope = None
+    if t:
+        es = tk.members.effective_scope(tk._me(), t)
+        if es.get("restricted"): scope = es.get("actions") or []
     try:
         if argv[0] == "--undo": ok, msg = undo(tk, argv[1] if len(argv) > 1 else "", sender, scope)
         elif argv[0] == "--register": sys.exit("动作登记只在主人私聊这条链上的聊天那一轮交。")
-        else: ok, msg = request(tk, argv[0], parse_params(argv[1:]), sender, scope)
+        else: ok, msg = request(tk, argv[0], parse_params(argv[1:]), sender, scope, member_approved=(es.get("member_actions") if t else ()))
     except ValueError as e: sys.exit(str(e))
     print(msg)
     sys.exit(0 if ok else 1)
@@ -282,6 +312,13 @@ def approve(tk, aid, yes=True, why=""):
     a = get(tk, x["name"])
     if not a: return f"动作 {x['name']} 已经不在登记里了。"
     if yes:
+        if x.get("task"):
+            t = tk.load(int(x["task"])) or {}
+            base = tk._me() if callable(getattr(tk, "_me", None)) else tk
+            es = tk.members.effective_scope(base, t)
+            # 只为搭沙箱的空范围（box_only）不拦：发件箱和命令行都被空名单拒了，提不出这种任务的动作请求，能等到批准的只有服务代贴评审意见的那条，照 origin/main 由主人定
+            if es.get("restricted") and not es.get("box_only") and x["name"] not in (es.get("actions") or []):
+                raise ValueError(tk.tr("actions.scope_revoked", name=x["name"]))
         rc, out, xid = execute(tk, a, x["params"], x["name"], x["by"], x.get("subject", ""))
         x.update(status="done", rc=rc, run=xid)
         msg = f"{why or '主人允许了'}动作 {x['name']}，服务已执行（{xid}，退出码 {rc}）：\n{shown(tk, out)}"
