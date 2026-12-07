@@ -18,26 +18,33 @@ def guard_check(cmd, t):
     lines = tk.settings_problem_lines()
     if lines: return lines[0]   # 读得出但没有可用 PreToolUse 钩子，同样不能让验证裸跑；说法和 /status、启动体检一致
     try:
-        with open(tk.SETTINGS) as f: groups = json.load(f).get("hooks", {}).get("PreToolUse", [])
+        with open(tk.SETTINGS) as f: data = json.load(f)
     except Exception:
         lines = tk.settings_problem_lines()
         return lines[0] if lines else tk.tr("hooksettings.line", path=tk.SETTINGS, problem=tk.tr("hooksettings.problem.unreadable", error="unknown"))
+    hooks = data.get("hooks") if isinstance(data, dict) else {}
+    groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else []
+    if not isinstance(groups, list): groups = []
     o = t["origin"]
     env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel", "feishu"), t["id"])
     data = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t["worktree"]})
+    ran = False
     for g in groups:
-        m = g.get("matcher") or "*"
-        if m != "*":
-            try: hit = re.fullmatch(m, "Bash")
-            except re.error: hit = True   # matcher 写错按命中处理：钩子该跑就跑，不因配置坏了跳过护栏
-            if not hit: continue
-        for h in g.get("hooks", []):
+        if not isinstance(g, dict) or not tk.hook_matcher_hit(g.get("matcher")): continue
+        hs = g.get("hooks")
+        if not isinstance(hs, list): continue
+        for h in hs:
+            if not tk.usable_hook_command(h): continue
+            ran = True
             try: r = subprocess.run(h["command"], shell=True, input=data, capture_output=True, text=True, env=env, cwd=tk.ROOT if t.get("clone") or not os.path.isdir(t["worktree"]) else t["worktree"])
             except OSError as e: return tk.tr("verify.hook_spawn_error", error=e)
             if r.returncode == 2: return (r.stderr or "被护栏拦下").strip()[-300:]
             if r.returncode:
                 detail = (r.stderr or r.stdout or "").strip()[-180:]
                 return tk.tr("verify.hook_error", rc=r.returncode, tail=("。输出：" + detail) if detail else "")
+    if not ran:
+        lines = tk.settings_problem_lines()
+        return lines[0] if lines else tk.tr("hooksettings.line", path=tk.SETTINGS, problem=tk.tr("hooksettings.problem.no_pre"))
     return None
 
 

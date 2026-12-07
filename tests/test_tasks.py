@@ -1104,7 +1104,12 @@ class TaskTest(unittest.TestCase):
         t = dict(self.t.load(n), worktree=str(self.repo))
         no_pre = json.dumps({'permissions': {'deny': []}})
         empty_command = json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': ''}]}]}})
-        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', ''), ('no-pre', no_pre), ('empty-command', empty_command)):
+        space_command = json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': '   '}]}]}})
+        wrong_tool = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Write|Edit', 'hooks': [{'command': 'true'}]}]}})
+        lower_bash = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'bash', 'hooks': [{'command': 'true'}]}]}})
+        empty_mix = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Write', 'hooks': [{'command': 'true'}]}, {'matcher': '*', 'hooks': [{'command': ''}]}]}})
+        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', ''), ('no-pre', no_pre), ('empty-command', empty_command),
+                             ('space-command', space_command), ('wrong-tool', wrong_tool), ('lower-bash', lower_bash), ('empty-mix', empty_mix)):
             with self.subTest(label):
                 if write is None: settings.unlink()
                 else: settings.write_text(write, encoding='utf-8')
@@ -1134,17 +1139,35 @@ class TaskTest(unittest.TestCase):
         settings.write_text(keep, encoding='utf-8')
         self.assertIsNone(self.t.guard_check('true', t))
 
-    def test_bad_matcher_still_runs_guard_hooks(self):
-        """matcher 正则写坏不是跳过这一组护栏的理由：按命中处理，钩子照跑，拦下原因原样回来。"""
+    def test_hook_matcher_follows_claude_code_rules(self):
+        """matcher 按 Claude Code 的规则：空和 * 全中；纯工具名列表按 | 精确匹配；其余正则大小写敏感、不锚定；坏正则不中。没有因此剩下可用钩子时，验证失败关闭。"""
         settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
         self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
         n = self.new_task(verify='true')
         t = dict(self.t.load(n), worktree=str(self.repo))
-        block = sys.executable + " -c 'import sys; sys.stderr.write(\"matcher 坏了也照跑\"); sys.exit(2)'"
-        settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '[', 'hooks': [{'type': 'command', 'command': block}]}]}}), encoding='utf-8')
-        why = self.t.guard_check('true', t)
-        self.assertIsNotNone(why, '坏 matcher 不能跳过护栏')
-        self.assertIn('matcher 坏了也照跑', why)
+        write = lambda matcher: settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': matcher, 'hooks': [{'type': 'command', 'command': 'true'}]}]}}), encoding='utf-8')
+        for matcher in ('Bash', 'Bash|Write', '*', '', '^Bash$', 'B.*h', 'as.'):
+            with self.subTest(matcher=matcher):
+                write(matcher)
+                self.assertEqual(self.b.config_problem_lines(), [])
+                self.assertIsNone(self.t.guard_check('true', t))
+        for matcher in ('Write|Edit', 'bash', 'as', '['):
+            with self.subTest(matcher=matcher):
+                write(matcher)
+                self.assertTrue(self.b.config_problem_lines(), matcher)
+                why = self.t.guard_check('true', t)
+                self.assertIn('没有能在 Bash 上跑', why)
+
+    def test_bad_matcher_does_not_run_and_valid_hooks_still_run(self):
+        """坏 matcher 在 Claude Code 里不是命中：这一组不跑；别的组里有能跑的钩子时，别的组照跑。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        block = sys.executable + " -c 'import sys; sys.stderr.write(\"坏 matcher 跑了\"); sys.exit(2)'"
+        settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '[', 'hooks': [{'type': 'command', 'command': block}]},
+                                                                  {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'true'}]}]}}), encoding='utf-8')
+        self.assertIsNone(self.t.guard_check('true', t))
 
     def test_task_checkpoint_hands_back_and_resumes(self):
         bindir = self.fake_bin('sys.stdin.read()\nprint(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "result": "干了一半", "is_error": True, "total_cost_usd": 20, "session_id": "x"}))\n')

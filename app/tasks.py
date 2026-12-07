@@ -67,6 +67,39 @@ LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
 
+def hook_matcher_hit(matcher, tool="Bash"):
+    """Claude Code 的 matcher：空和 * 全中；纯工具名按 | 拆开精确匹配；其余当正则（大小写敏感、不锚定），坏正则不中。"""
+    if matcher in (None, "", "*"): return True
+    if not isinstance(matcher, str): return False
+    if re.fullmatch(r"[A-Za-z0-9_|]+", matcher): return tool in matcher.split("|")
+    try: return re.search(matcher, tool) is not None
+    except re.error: return False
+
+
+def usable_hook_command(h):
+    """这组钩子里能在 Bash 工具调用前真跑起来的 shell 命令：类型是 command（没写按 command），命令去空白后非空。"""
+    return isinstance(h, dict) and h.get("type", "command") == "command" and isinstance(h.get("command"), str) and bool(h["command"].strip())
+
+
+def _hook_shape_problem(data):
+    """claude-settings.json 里 PreToolUse 这一段的形状错；返回写给主人看的位置。缺钩子不是形状错，按没有可用钩子报。"""
+    hooks = data.get("hooks")
+    if hooks is not None and not isinstance(hooks, dict): return "hooks 要写成对象"
+    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+    if pre is not None and not isinstance(pre, list): return "hooks.PreToolUse 要写成列表"
+    for gi, g in enumerate(pre or [], 1):
+        if not isinstance(g, dict): return f"hooks.PreToolUse 第 {gi} 组要写成对象"
+        if g.get("matcher") is not None and not isinstance(g.get("matcher"), str): return f"hooks.PreToolUse 第 {gi} 组的 matcher 要写成字符串"
+        hs = g.get("hooks")
+        if hs is not None and not isinstance(hs, list): return f"hooks.PreToolUse 第 {gi} 组的 hooks 要写成列表"
+        for hi, h in enumerate(hs or [], 1):
+            if not isinstance(h, dict): return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子要写成对象"
+            if "type" in h and not isinstance(h.get("type"), str): return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子的 type 要写成字符串"
+            if "command" in h and h.get("command") is not None and not isinstance(h.get("command"), str):
+                return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子的 command 要写成字符串"
+    return ""
+
+
 def settings_problem_lines(path=SETTINGS):
     """实例 claude-settings.json 能不能作为验证护栏用。有问题返回一条用户可见写法：哪个文件、影响、怎么修。"""
     try:
@@ -80,10 +113,11 @@ def settings_problem_lines(path=SETTINGS):
             except (json.JSONDecodeError, RecursionError) as e: problem = tr("hooksettings.problem.bad_json", error=e)
             else:
                 if not isinstance(data, dict): problem = tr("hooksettings.problem.bad_shape")
+                elif shape := _hook_shape_problem(data): problem = tr("hooksettings.problem.shape", error=shape)
                 else:
                     hooks = data.get("hooks")
                     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-                    wired = isinstance(pre, list) and any(isinstance(g, dict) and any(isinstance(h, dict) and h.get("command") for h in (g.get("hooks") or [])) for g in pre)
+                    wired = any(hook_matcher_hit(g.get("matcher")) and any(usable_hook_command(h) for h in (g.get("hooks") or [])) for g in pre or [])
                     if not wired: problem = tr("hooksettings.problem.no_pre")
                     else: return []
     return [tr("hooksettings.line", path=path, problem=problem)]
