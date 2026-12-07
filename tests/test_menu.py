@@ -152,7 +152,8 @@ class LayoutTest(MenuBase):
         detail = self.b.help_text(ev, True, '管成员')
         for c in ('/members [全部]', '/projects', '/talk 成员名', '/back', '/bind 项目短名'): self.assertIn(c, detail)
         auto = self.b.help_text(ev, True, '定时和外部事件')
-        for c in ('/schedules', '/schedule pause|resume|stop|approve 短名#SN', '来源 的事件交给 成员名'): self.assertIn(c, auto)
+        for c in ('/schedules', '/schedule pause|resume|stop 短名#SN', '来源 的事件交给 成员名'): self.assertIn(c, auto)
+        self.assertNotIn('/schedule approve', auto)
         self.assertIn('/tasks', self.b.help_text(ev, True, 'progress'), '英文组名也认')
         mate = self.b.help_text(self.e.ev('/help', sender=MATE), False)
         self.assertTrue(mate.startswith('你能直接问代码和进度；改代码、跑任务会先请主人批准。\n下面这些是你能用的；别的命令只有主人能用。'))
@@ -168,7 +169,7 @@ class LayoutTest(MenuBase):
         self.assertNotIn('/task 短名#N [info|diff|brief|cancel|clean]', detail)
         examples = {
             'help': '/help', 'projects_init': f'/projects init {self.e.work / "missing"} HelpLead',
-            'approve': '/approve proj#1', 'reject': '/reject proj#1 不做', 'tasks': '/tasks', 'task': '/task proj#1',
+            'tasks': '/tasks', 'task': '/task proj#1',
             'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
             'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
             'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',

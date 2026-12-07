@@ -140,7 +140,10 @@ def next_display(tk, sc, agent=False):
     st, ref = sc.get("status"), sc.get("ref") or ""
     if st == "paused":
         verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
-        cmd = tk.present.approval_cmd("schedule-approve", ref, agent=agent) if verb == "approve" else (f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}")
+        if verb == "approve" and (x := waiting_perm(tk, ref)):
+            cmd = tk.present.approval_cmd("allow", x["id"])
+        else:
+            cmd = tk.present.approval_cmd("schedule-approve", ref, agent=agent) if verb == "approve" else (f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}")
         return tk.tr("schedule.next.paused", cmd=cmd)
     if st == "proposed": return tk.tr("schedule.next.proposed")
     if st == "stopped": return tk.tr("schedule.next.stopped")
@@ -160,7 +163,7 @@ def state_text(tk, sc):
 
 def usage(tk):
     sref = tk.tr("schedule.ref")
-    return tk.tr("schedule.usage.user", sref=sref, approve=tk.present.approval_cmd("schedule-approve", sref))
+    return tk.tr("schedule.usage.user", sref=sref)
 
 
 def unknown_verb(tk, verb):
@@ -436,6 +439,7 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
     with _lk(tk):
         cur = next((x for x in all_() if x.get("ref") == ref), None)
         if not cur: return tk.tr("schedule.keyed.missing", ref=ref)
+        if cur.get("status") == "stopped": return tk.tr("schedule.stopped.no_need", ref=ref)
         pu = cur.get("pending_update") or {}
         P, K = tk._mod("perms"), tk._mod("keyed")
         if not pu or P.content_fp(pu.get("spec") or {}) != P.content_fp(spec or {}): raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
@@ -446,13 +450,24 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
             raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
         cand = json.loads(json.dumps(pu.get("candidate") or {}, ensure_ascii=False))
         if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
-        if cand.get("probe") and probe_sig(cand.get("probe"), cand.get("repo")) != (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig")):
-            raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
+        probe_reapprove = cur.get("status") == "paused" and cur.get("pause_reason") == "probe_sig"
+        if cand.get("probe"):
+            now_sig = probe_sig(cand.get("probe"), cand.get("repo"))
+            approved_sig = (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig"))
+            if now_sig != approved_sig:
+                if not probe_reapprove: raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
+                # 探针变化已经把任务暂停并告诉了主人；主人在这之后批，就是按现在这份探针内容重新记哈希（和没有待批更新时的 approve 同义）。
+                cand["probe_sig"] = now_sig
+                if isinstance(cand.get("key_spec"), dict): cand["key_spec"]["probe_sig"] = now_sig
         carry_runtime(cand, cur, keyed=True)
         for k in ("creator", "member", "session", "key", "key_spec"):
             if k in cur and k not in cand: cand[k] = cur[k]
         cand["generation"] = curgen
         preserve_state(cand, cur)
+        if probe_reapprove:
+            cand["status"] = "active"; cand["probe_bad"] = 0
+            for k in ("paused_by", "pause_reason", "paused_at"): cand.pop(k, None)
+            if not cand.get("next") or cand["next"] < time.time(): cand["next"] = next_time(cand["spec"], time.time(), tk.CFG) or cand.get("next")
         cand.pop("pending_update", None)
         scope = cand.pop("scope", None)
         os.makedirs(os.path.join(DIR, str(cand["id"])), exist_ok=True)
@@ -555,7 +570,9 @@ def probe(tk, sc, alerts, now):
     if probe_sig(sc["probe"], sc["repo"]) != sc.get("probe_sig"):
         sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide("停用探针", schedule=sc["ref"], why="探针内容哈希变了，视为没批过")
-        alerts.append(tk.tr("schedule.probe.changed", ref=sc['ref'], cmd=tk.present.approval_cmd('schedule-approve', sc['ref'])))
+        x = waiting_perm(tk, sc["ref"])
+        cmd = tk.present.approval_cmd('allow', x['id']) if x else tk.present.approval_cmd('schedule-approve', sc['ref'])
+        alerts.append(tk.tr("schedule.probe.changed", ref=sc['ref'], cmd=cmd))
         return None
     why, box = "", None
     try: box = tk.probe_box(os.path.join(DIR, str(sc["id"]), "scope.json"), sc["repo"], probe_files(sc["probe"], sc["repo"]))
@@ -759,11 +776,10 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     if e: return False, e + "。"
     if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
     if sc["status"] == "done": return False, f"{sc['ref']} 是一次性的，已经跑完了。"
-    if sc["status"] == "proposed" and verb == "resume":
+    if verb == "resume":
         x = waiting_perm(tk, sc["ref"])
-        if x: return False, tk.tr("schedule.resume.proposed_perm", ref=sc['ref'],
-                                  allow=tk.present.approval_cmd('allow', x['id']), deny=tk.present.approval_cmd('deny', x['id']))
-        return False, tk.tr("schedule.resume.proposed", ref=sc['ref'], cmd=tk.present.approval_cmd('schedule-approve', sc['ref']))
+        if x: return False, tk.tr("schedule.resume.proposed_perm", ref=sc['ref'], allow=tk.present.approval_cmd('allow', x['id']))
+        if sc["status"] == "proposed": return False, tk.tr("schedule.resume.proposed", ref=sc['ref'], cmd=tk.present.approval_cmd('schedule-approve', sc['ref']))
     noop_stop = verb == "stop" and sc["status"] in ("stopped", "paused")   # stop 幂等：暂停不能被覆写成停用
     if not noop_stop:
         sc["status"] = st

@@ -55,6 +55,8 @@ def _ex_task(tk, x, yes, why):
 
 def _ex_sched(tk, x, yes, why):
     ref = x["exec"]["ref"]
+    if yes and ((sc := br.sch.by_ref(ref)) or {}).get("status") == "stopped":
+        return tk.tr("schedule.stopped.no_need", ref=ref)
     if not yes and why == "超时自动拒绝": return f"{ref} 留在“等批”，不跑。"   # 挂起：还能补批
     return br.sch.command(tk, "approve" if yes else "stop", ref, True, _perm_exec=True)[1]
 

@@ -281,11 +281,15 @@ def task_detail(t, owner, full=False):
     lines = [f"{n} {t['title']}", st + (f"，已经 {br.age_text(t)}" if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if tasks.gate_text(t): lines.append(tasks.gate_text(t, True))
     who = br.owner_as(owner)   # 主人自己问主人：说“你”；同事问：说主人的名字
-    if t.get("perm"):
-        yes, no = tasks.present.approval_cmd('allow', t['perm']), tasks.present.approval_cmd('deny', t['perm'])
+    if not owner:
+        pending_need = (tasks.tr("task.coworker.pending.short", owner=br.OWNER_NAME, pid=t["perm"]) if t.get("perm")
+                        else tasks.tr("task.coworker.pending.nopid", owner=br.OWNER_NAME))
     else:
-        yes, no = tasks.present.approval_cmd('approve', n), tasks.present.approval_cmd('reject', n)
-    pending_need = tasks.tr("task.need.pending", owner=who, allow=br.BT + yes + br.BT, deny=br.BT + no + br.BT)
+        if t.get("perm"):
+            yes, no = tasks.present.approval_cmd('allow', t['perm']), tasks.present.approval_cmd('deny', t['perm'])
+        else:
+            yes, no = tasks.present.approval_cmd('approve', n), tasks.present.approval_cmd('reject', n)
+        pending_need = tasks.tr("task.need.pending", owner=who, allow=br.BT + yes + br.BT, deny=br.BT + no + br.BT)
     need = {"pending": pending_need, "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
             "failed": f"要接着干就回 {br.BT}{n} 继续{br.BT}", "lost": f"要接着干就回 {br.BT}{n} 继续{br.BT}"}.get(t["status"])
     if t.get("held"): need = f"停工中，{br.BT}/resume {t.get('project')}{br.BT} 复工"
@@ -300,7 +304,7 @@ def task_detail(t, owner, full=False):
     if todos: lines += ["计划："] + [f"{mark.get(x.get('status'), '·')} {x.get('content', '')}" for x in todos[:12]]
     prog = [e for e in evs if e["kind"] == "progress"]
     if prog: lines.append("最近进展：" + prog[-1]["text"])
-    if owner and t.get("started"): lines.append(f"花费 {t.get('cost') or 0}，检查点 {t.get('budget')} 美元当量")
+    if owner and t.get("started"): lines.append(f"花费 {tasks.money_text(t.get('cost') or 0)}，检查点 {tasks.money_text(t.get('budget') or 0)} 美元当量")
     if t.get("branch"): lines.append(f"分支 {br.BT}{t['branch']}{br.BT}")
     if not full:
         return "\n".join(lines + [f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"])
@@ -346,8 +350,6 @@ HELP_COMMANDS = {
     "webhook": {"usage": "help.usage.webhook", "desc": "help.cmd.webhook", "owner": True, "private": True, "tasks": True},
     "perms": {"usage": "help.usage.perms", "desc": "help.cmd.perms", "owner": True, "private": True},
     "perm_decide": {"usage": "help.usage.perm_decide", "desc": "help.cmd.perm_decide", "owner": True},
-    "approve": {"usage": "help.usage.approve", "desc": "help.cmd.approve", "owner": True},
-    "reject": {"usage": "help.usage.reject", "desc": "help.cmd.reject", "owner": True},
     "model": {"usage": "help.usage.model", "desc": "help.cmd.model", "owner": True},
     "agents": {"usage": "help.usage.agents", "desc": "help.cmd.agents", "owner": True, "private": True},
     "usage": {"usage": "help.usage.usage", "desc": "help.cmd.usage", "owner": True},
@@ -367,7 +369,7 @@ HELP_GROUPS = {
     "progress": ("tasks", "task", "todo", "status", "why", "team"),
     "members": ("members", "projects", "talk", "back", "bind", "unbind", "listen"),
     "automation": ("schedules", "schedule", "webhook"),
-    "perms": ("perms", "perm_decide", "approve", "reject"),
+    "perms": ("perms", "perm_decide"),
     "agents": ("model", "agents", "usage", "quota"),
     "system": ("cancel", "new", "stop", "resume", "upgrade", "updates", "retro", "decide", "persona", "help"),
 }
@@ -893,6 +895,15 @@ def task_follow(ev, t, text, idem=None, note=False):
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
         return f"{n} 已经{tasks.LABEL.get(st, st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说 {n} 加他的话，或由它的上级成员下指令。"
+    if br.is_owner(ev):
+        intent = tasks.owner_intent(text)
+        if intent == tasks.intent_question():
+            return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
+        if intent == tasks.intent_hold():
+            tasks.inbox_add(tid, name, True, text, idem=idem)
+            br.close_requests(ev, t)
+            tasks.update(tid, auto_follow=0)   # 记下，但不放行、不叫醒
+            return tasks.tr("owner.hold", ref=n)
     adjusted = []
     tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted)
     br.close_requests(ev, t)

@@ -437,6 +437,13 @@ class ScheduleScopeTest(InstBase):
         shown = '\n'.join(c for a, b, c in self.e.sent if '批准入口' in c)
         receipt = shown[shown.rindex('定时任务 proj#S1'):]   # 同事那张回执；主人那张权限请求里本来就该写 /allow pN
         self.assertIn('已请主人批准', receipt); self.assertNotIn('/allow', receipt); self.assertNotIn('/schedule approve', receipt)
+        with P._lock(tk):   # 超时挂起也还是同一条请求：/schedule approve 不能绕开它直接批
+            d = P.load(tk)
+            for y in d['reqs']:
+                if y['id'] == pid: y['ts'] -= 10 ** 6
+            P.save(tk, d)
+        self.e.b.perm_tick()
+        self.assertEqual(P.get(tk, pid)['status'], 'expired')
         r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
         self.assertIn('已启用', r)
         self.assertEqual(P.get(tk, pid)['status'], 'allowed')
@@ -460,6 +467,48 @@ class ScheduleScopeTest(InstBase):
         r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
         self.assertIn('已启用', r)
         self.assertEqual(P.get(tk, x['id'])['status'], 'allowed')
+
+    def _mate_schedule_perm(self, name):
+        import test_accept_flow as A
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', f'名字: {name}')
+        self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
+        row = max((self.e.inst / 'state' / 'schedules').glob('*.json'), key=lambda p: int(p.stem))
+        sc = json.loads(row.read_text())
+        tk, P = self.t._me(), self.t._mod('perms')
+        x = P.waiting_for(tk, ('sched', 'schedupd'), sc['ref'])
+        self.assertIsNotNone(x)
+        return sc['ref'], x['id'], tk, P
+
+    def test_expired_schedule_perm_is_still_the_entry_schedule_approve_uses(self):
+        """超时挂起不算不用批：/schedule approve 仍转定同一个 pN，批完账本和定时任务只动一次。"""
+        ref, pid, tk, P = self._mate_schedule_perm('超时补批')
+        with P._lock(tk):
+            d = P.load(tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['ts'] -= 10 ** 6
+            P.save(tk, d)
+        self.e.b.perm_tick()
+        self.assertEqual(P.get(tk, pid)['status'], 'expired')
+        r = self.e.b.task_command(self.e.ev(f'/schedule approve {ref}'))
+        self.assertIn('已启用', r)
+        self.assertEqual(P.get(tk, pid)['status'], 'allowed')
+        self.assertIsNone(P.waiting_for(tk, ('sched', 'schedupd'), ref))
+
+    def test_proposed_schedule_resume_cannot_bypass_and_stopped_allow_closes_perm(self):
+        """等批的定时任务：pause 后 resume 不能绕过 /allow；等批时被 stop，再 /allow 只关掉 pN，不把它启动。"""
+        ref, pid, tk, P = self._mate_schedule_perm('等批开关')
+        self.e.b.task_command(self.e.ev(f'/schedule pause {ref}'))
+        r = self.e.b.task_command(self.e.ev(f'/schedule resume {ref}'))
+        self.assertIn('还在等你批', r); self.assertIn(f'/allow {pid}', r); self.assertNotIn('/deny', r)
+        self.assertNotEqual(self.e.b.sch.by_ref(ref)['status'], 'active')
+        ref, pid, tk, P = self._mate_schedule_perm('等批停用')
+        self.e.b.task_command(self.e.ev(f'/schedule stop {ref}'))
+        self.assertEqual(self.e.b.sch.by_ref(ref)['status'], 'stopped')
+        r = self.e.b.perm_command(self.e.ev(f'/allow {pid}'), f'/allow {pid}', True)
+        self.assertIn('已经停掉了，这条不用再批', r)
+        self.assertEqual(P.get(tk, pid)['status'], 'allowed')
+        self.assertEqual(self.e.b.sch.by_ref(ref)['status'], 'stopped')
+        self.assertIsNone(P.waiting_for(tk, ('sched', 'schedupd'), ref))
 
     def test_bad_target_and_probe_outside_scope_rejected(self):
         import test_accept_flow as A

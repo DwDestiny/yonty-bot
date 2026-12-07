@@ -1280,6 +1280,33 @@ class TaskTest(unittest.TestCase):
         x = self.t.load(e)
         self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 0))   # 人一说话，自动追加重新数
 
+    def test_owner_intent_table(self):
+        """主人一句话的意图只有一个判定函数：审查列过的继续、只问、叫停和新要求逐句进表。"""
+        rows = []
+        for x in ("继续", "好的继续", "好的，继续", "好，继续", "行，继续", "OK，继续", "嗯，继续", "请你继续", "麻烦继续",
+                  "接着干吧", "继续吧", "那就继续", "continue", "please continue", "keep going", "go on"):
+            rows.append((x, "继续"))
+        for x in ("做到哪了", "做到哪了？", "现在做到哪了？", "你用了什么方案？", "为什么这么改？", "结果呢？", "进度怎么样？",
+                  "is it done?", "what's the progress?", "how far along?", "what approach did you use?", "what's the status?"):
+            rows.append((x, "只是问"))
+        for x in ("先别继续，我想想", "先别动", "等等", "wait a moment", "hold on"):
+            rows.append((x, "先别动"))
+        for x in ("再把 README 补一下", "also update the README", "另外修一下登录超时"):
+            rows.append((x, "新要求"))
+        for text, want in rows:
+            with self.subTest(text=text): self.assertEqual(self.t.owner_intent(text), want)
+
+    def test_done_task_progress_question_does_not_raise_or_restart(self):
+        """做完的任务上只问进度：不续钱、不重跑，回的是进度。这个场景专管追加分支的 _status_inquiry。"""
+        n = self.new_task(status='done', budget=10)
+        self.t.update(n, cost=9)
+        before = len(self.t.events(n))
+        r = self.b.task_command(self.ev(f'#{n} 做到哪了？'))
+        t = self.t.load(n)
+        self.assertEqual((t['budget'], t['status']), (10, 'done'))
+        self.assertEqual(len(self.t.events(n)), before)
+        self.assertIn('proj#', r); self.assertNotIn('花费上限', r)
+
     def test_budget_receipt_shows_old_and_new_and_progress_question_does_not_raise(self):
         """主人说“继续”才让检查点自动续钱：当次回执用调整函数返回的前后数写明；只问进度不动上限。"""
         n = self.new_task(status='waiting', checkpoint=True, budget=10)
@@ -1288,12 +1315,17 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.t.load(n)['budget'], 10); self.assertNotIn('花费上限', ask)
         r = self.b.task_command(self.ev(f'#{n} 继续'))
         self.assertEqual(self.t.load(n)['budget'], 30)
-        self.assertIn('从 10.0 调到 30.0', r); self.assertIn(f'{self.t.ref(self.t.load(n))} 预算加到 30.0', r)
+        self.assertIn('从 10 调到 30', r); self.assertIn(f'{self.t.ref(self.t.load(n))} 预算加到 30', r)
         d = self.new_task(status='done', budget=10)
         self.t.update(d, cost=9.5)
+        q2 = self.b.task_command(self.ev(f'#{d} 做到哪了？'))
+        self.assertEqual((self.t.load(d)['budget'], self.t.load(d)['status']), (10, 'done')); self.assertNotIn('花费上限', q2)
+        low = []   # 直接打进收件箱也一样：调整函数自己不能把“只问进度”当追加要求
+        self.t.inbox_add(d, '小王', True, '进度怎么样？', budget_out=low)
+        self.assertEqual((self.t.load(d)['budget'], low), (10, []))
         r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮'))
         self.assertEqual(self.t.load(d)['budget'], 14.5)
-        self.assertIn('从 10.0 调到 14.5', r2); self.assertIn(f'{self.t.ref(self.t.load(d))} 预算加到 14.5', r2)
+        self.assertIn('从 10 调到 14.5', r2); self.assertIn(f'{self.t.ref(self.t.load(d))} 预算加到 14.5', r2)
 
     def test_compact_before_cache_expires(self):
         due, now = self.t.compact_due, 10000.0

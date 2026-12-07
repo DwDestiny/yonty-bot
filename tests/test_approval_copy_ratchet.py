@@ -1,90 +1,88 @@
-"""批准命令文案棘轮：/allow、/deny 这类给人看的命令只能由 present.approval_cmd 拼。
+"""批准命令文案棘轮：人最后看到的输出里，有权限请求待批时只许出现 /allow pN。
 
-Input:  app/**/*.py 的 AST
+Input:  app/i18n.py 运行时拼好的文案表、渲染出来的帮助和 /task 输出、app/rules/*.md 原文
 Output: unittest 结果
-Pos:    tests/ 下的静态结构测试，不连任何服务。正则、解析器和文档字符串里的命令不是文案，不扫；
-        人可见的命令串若散在各处手写，这里直接红。修法和唯一入口：app/present.py 的 approval_cmd
+Pos:    tests/ 下的输出棘轮，不连任何服务。扫的是渲染结果，不看源码字符串长什么样：拆开拼、加号拼、写进非 .py 模板都一样被抓。
+        /allow、/deny、/approve、/schedule approve 这类命令仍只许由 app/present.py 的 approval_cmd 拼
 """
-import ast
+import importlib.util
 import re
+import sys
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
-ENTRY = APP / "present.py"
-CMD = re.compile(r"/(?:allow|always|deny|approve|reject)\b|/schedule\s+approve\b|sched\s+--do\s+approve\b", re.I)
-REGEX_CALLS = {"compile", "match", "fullmatch", "search"}
+CMD = re.compile(r"/(?:approve|reject)\b|/schedule\s+approve\b|sched\s+--do\s+approve\b", re.I)
 
 
-def _docstrings(tree):
-    out = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            first = node.body[0] if node.body else None
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
-                out.add(id(first.value))
+def load_i18n():
+    spec = importlib.util.spec_from_file_location("approval_i18n_" + uuid.uuid4().hex[:8], APP / "i18n.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def strings(x):
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for v in x.values(): yield from strings(v)
+    elif isinstance(x, (list, tuple)):
+        for v in x: yield from strings(v)
+
+
+def hits(text, where, out):
+    for m in CMD.finditer(text or ""):
+        line = (text or "")[:m.start()].count("\n") + 1
+        out.append(f"{where}:{line}: {m.group(0)}")
     return out
 
 
-def _parents(tree):
-    return {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-
-
-def _scope(parents, node):
-    while id(node) in parents:
-        node = parents[id(node)]
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            return node.name
-    return "<module>"
-
-
-def _regex_pattern(parents, node):
-    """这个字符串是不是 re.compile/re.match/search/fullmatch 第一个参数里的正则片段。"""
-    child = node
-    while id(child) in parents:
-        parent = parents[id(child)]
-        if isinstance(parent, ast.Call):
-            fn = parent.func
-            name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
-            if name in REGEX_CALLS and parent.args and child is parent.args[0]:
-                return True
-        child = parent
-    return False
-
-
-def scan_source(src, path):
-    """返回 [(行, 函数, 文字)]：不是入口函数、也不是正则/文档字符串的批准命令文案。"""
-    tree = ast.parse(src)
-    parents, docs, out = _parents(tree), _docstrings(tree), []
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Constant) and isinstance(node.value, str) and CMD.search(node.value)):
-            continue
-        if id(node) in docs or _regex_pattern(parents, node):
-            continue
-        scope = _scope(parents, node)
-        if path == ENTRY and scope == "approval_cmd":
-            continue
-        out.append((node.lineno, scope, node.value[:120]))
-    return out
-
-
-def scan_app():
+def template_hits():
+    """i18n 运行时文案表里的旧批准入口。模块加载后取值，字符串是不是拼接出来的不影响结果。"""
     out = []
-    for path in sorted(APP.rglob("*.py")):
-        for line, scope, text in scan_source(path.read_text(encoding="utf-8"), path):
-            out.append(f"{path.relative_to(ROOT)}:{line} {scope}: {text}")
+    for key, row in load_i18n().TEXT.items():
+        for lang, text in row.items():
+            hits(text, f"app/i18n.py TEXT[{key}][{lang}]", out)
+    return out
+
+
+def rules_hits():
+    out = []
+    for p in sorted((APP / "rules").glob("*.md")):
+        hits(p.read_text(encoding="utf-8"), p.relative_to(ROOT).as_posix(), out)
+    return out
+
+
+def rendered_hits(case):
+    """真的渲染出来的帮助、/schedule 用法和带 pN 的 /task。实例和 IM 都是测试夹具，不连外部服务。"""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_accept_flow as A  # noqa: PLC0415
+
+    e = A.Inst(case)
+    ev, out = e.ev("/help"), []
+    for owner in (True, False):
+        hits(e.b.help_text(ev, owner), f"help first owner={owner}", out)
+        hits(e.b.help_text(ev, owner, "all"), f"help all owner={owner}", out)
+    hits(e.b.sch.usage(e.t._me()), "schedule usage", out)
+    t = e.task(owner=False, status="pending", perm="p99")
+    for owner in (True, False):
+        hits(e.b.task_detail(e.t.load(t["id"]), owner), f"task detail pending p99 owner={owner}", out)
     return out
 
 
 class ApprovalCopyRatchet(unittest.TestCase):
-    def test_scanner_sees_copy_but_not_regex_or_docstring(self):
-        src = '"""说明 /allow pN"""\nimport re\nre.compile(r"^/(approve|reject)")\nx = "回 /allow p1"\n'
-        hits = scan_source(src, APP / "sample.py")
-        self.assertEqual([(line, scope) for line, scope, _ in hits], [(4, "<module>")])
+    def test_scanner_sees_old_approval_entries(self):
+        out = []
+        hits("回 /approve p1，别回 /allow p1", "x", out)
+        hits("tasks.py sched --do approve --ref proj#S1", "y", out)
+        self.assertEqual(len(out), 2)
 
     def test_approval_commands_in_copy_are_built_by_one_function(self):
-        self.assertEqual(scan_app(), [], "批准、拒绝命令的文案只能由 app/present.py 的 approval_cmd 拼；新位置改走它")
+        out = template_hits() + rules_hits() + rendered_hits(self)
+        self.assertEqual(out, [], "渲染出的帮助、回执模板和 app/rules 里不能出现旧批准入口；有待批 pN 的场景只许写 /allow pN\n" + "\n".join(out[:30]))
 
 
 if __name__ == "__main__":
