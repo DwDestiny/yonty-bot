@@ -1684,5 +1684,23 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.assertIn('临时：写一页文档', out)
 
 
+class ChatTaskDisplayEnTest(unittest.TestCase):
+    """英文实例的 /tasks 首行：交付任务的计数行和“没有”都钉住原文。"""
+
+    def setUp(self):
+        self.e = Inst(self, cfg_patch=lambda c: c.update(language='en'))
+        self.t = self.e.t; self.b = self.e.b
+
+    def test_tasks_head_lines_are_english(self):
+        running = [self.e.task(title=f'running job {i}') for i in range(2)]
+        queued = [self.e.task(title=f'queued job {i}', status='approved') for i in range(3)]
+        out = self.b.task_command(self.e.ev('/tasks'))
+        self.assertEqual(out.splitlines()[0], 'Delivery tasks: 2 running, 0 waiting for people, 3 queued.')
+
+        for x in running + queued: self.t.update(x['id'], _force=True, status='done', finished=time.time())
+        out = self.b.task_command(self.e.ev('/tasks'))
+        self.assertEqual(out.splitlines()[0], 'Delivery tasks: none')
+
+
 if __name__ == '__main__':
     unittest.main()
