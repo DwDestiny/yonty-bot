@@ -439,7 +439,6 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
     with _lk(tk):
         cur = next((x for x in all_() if x.get("ref") == ref), None)
         if not cur: return tk.tr("schedule.keyed.missing", ref=ref)
-        if cur.get("status") == "stopped": return tk.tr("schedule.stopped.no_need", ref=ref)
         pu = cur.get("pending_update") or {}
         P, K = tk._mod("perms"), tk._mod("keyed")
         if not pu or P.content_fp(pu.get("spec") or {}) != P.content_fp(spec or {}): raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
@@ -450,24 +449,13 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
             raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
         cand = json.loads(json.dumps(pu.get("candidate") or {}, ensure_ascii=False))
         if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
-        probe_reapprove = cur.get("status") == "paused" and cur.get("pause_reason") == "probe_sig"
-        if cand.get("probe"):
-            now_sig = probe_sig(cand.get("probe"), cand.get("repo"))
-            approved_sig = (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig"))
-            if now_sig != approved_sig:
-                if not probe_reapprove: raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
-                # 探针变化已经把任务暂停并告诉了主人；主人在这之后批，就是按现在这份探针内容重新记哈希（和没有待批更新时的 approve 同义）。
-                cand["probe_sig"] = now_sig
-                if isinstance(cand.get("key_spec"), dict): cand["key_spec"]["probe_sig"] = now_sig
+        if cand.get("probe") and probe_sig(cand.get("probe"), cand.get("repo")) != (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig")):
+            raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
         carry_runtime(cand, cur, keyed=True)
         for k in ("creator", "member", "session", "key", "key_spec"):
             if k in cur and k not in cand: cand[k] = cur[k]
         cand["generation"] = curgen
         preserve_state(cand, cur)
-        if probe_reapprove:
-            cand["status"] = "active"; cand["probe_bad"] = 0
-            for k in ("paused_by", "pause_reason", "paused_at"): cand.pop(k, None)
-            if not cand.get("next") or cand["next"] < time.time(): cand["next"] = next_time(cand["spec"], time.time(), tk.CFG) or cand.get("next")
         cand.pop("pending_update", None)
         scope = cand.pop("scope", None)
         os.makedirs(os.path.join(DIR, str(cand["id"])), exist_ok=True)
