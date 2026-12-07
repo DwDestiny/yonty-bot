@@ -103,17 +103,17 @@ class Lifecycle(unittest.TestCase):
         self.assertIn(f"/schedule approve {sc['ref']}", row); self.assertNotIn(f"/schedule resume {sc['ref']}", row)
 
     def test_proposed_creation_and_list_do_not_show_next_time(self):
-        """同事建的、还没批准的定时任务不会跑：创建回执和列表不写下次时间，只写批准后才会运行和批准命令。"""
+        """同事建的、还没批准的定时任务不会跑：创建回执和列表不写下次时间，也不把批准命令写给同事。"""
         creator = owner_dm(self.e); creator.update(owner=False, name='同事甲')
         made = []
         ok, msg = self.s.create(self.tk, fields(self.e.repo, 名字='等批的'), creator, made)
         self.assertTrue(ok, msg); sc = made[-1]
         self.assertEqual(sc['status'], 'proposed')
         self.assertNotIn('下次', msg)
-        self.assertIn('批准后才会运行', msg); self.assertIn(f"/schedule approve {sc['ref']}", msg)
+        self.assertIn('已请主人批准', msg); self.assertIn('批准后才会运行', msg); self.assertNotIn('/schedule approve', msg); self.assertNotIn('/allow', msg)
         row = next(l for l in self.s.list_text(self.tk).splitlines() if sc['ref'] in l)
         self.assertNotIn('下次', row)
-        self.assertIn('批准后才会运行', row); self.assertIn(f"/schedule approve {sc['ref']}", row)
+        self.assertIn('批准后才会运行', row); self.assertNotIn('/schedule approve', row); self.assertNotIn('/allow', row)
 
     def test_stop_result_says_disabled_no_future_runs_and_history_kept(self):
         """stop 不是删除记录：回执写停用、之后不再运行、历史还在；记录仍可查。"""
@@ -423,6 +423,43 @@ class ScheduleScopeTest(InstBase):
         self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
         dm = [c for a, b, c in self.e.sent if a == 'lark' and '【权限请求' in c]   # 4.1：同事建的定时任务走权限请求
         self.assertTrue(dm); self.assertIn('范围-读', dm[-1]); self.assertIn('范围-工具', dm[-1])
+
+    def test_schedule_approve_uses_the_perm_decision_once(self):
+        """/schedule approve 不另批一套：有待批 pN 时走 perms 的唯一决定入口；/allow 再办不重复，/perms 也不再挂它。"""
+        import test_accept_flow as A
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', '名字: 批准入口')
+        self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
+        row = max((self.e.inst / 'state' / 'schedules').glob('*.json'), key=lambda p: int(p.stem))
+        sc = json.loads(row.read_text())
+        tk, P = self.t._me(), self.t._mod('perms')
+        x = P.waiting_for(tk, ('sched', 'schedupd'), sc['ref'])
+        self.assertIsNotNone(x); pid = x['id']
+        shown = '\n'.join(c for a, b, c in self.e.sent if '批准入口' in c)
+        receipt = shown[shown.rindex('定时任务 proj#S1'):]   # 同事那张回执；主人那张权限请求里本来就该写 /allow pN
+        self.assertIn('已请主人批准', receipt); self.assertNotIn('/allow', receipt); self.assertNotIn('/schedule approve', receipt)
+        r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
+        self.assertIn('已启用', r)
+        self.assertEqual(P.get(tk, pid)['status'], 'allowed')
+        self.assertEqual(self.e.b.sch.by_ref(sc['ref'])['status'], 'active')
+        self.assertIsNone(P.waiting_for(tk, ('sched', 'schedupd'), sc['ref']))
+        again = self.e.b.perm_command(self.e.ev(f'/allow {pid}'), f'/allow {pid}', True)
+        self.assertIn('不用再办', again)
+        self.assertNotIn(pid + ' 等', P.list_text(tk))
+
+    def test_allow_then_schedule_approve_does_not_execute_twice(self):
+        """反过来先 /allow：/schedule approve 看到请求已有终态，不会再执行一遍executor。"""
+        import test_accept_flow as A
+        text = A.SCHED.format(repo=self.e.repo, read=self.e.repo, extra='').replace('范围-MCP: foo\n', '').replace('名字: 看日志', '名字: 先允许')
+        self.e.deliver(self.e.ev('建', sender=MATE, chat='oc_g', chat_type='group'), text)
+        row = max((self.e.inst / 'state' / 'schedules').glob('*.json'), key=lambda p: int(p.stem))
+        sc = json.loads(row.read_text())
+        tk, P = self.t._me(), self.t._mod('perms')
+        x = P.waiting_for(tk, 'sched', sc['ref'])
+        self.assertIsNotNone(x)
+        self.assertIn('已启用', self.e.b.perm_command(self.e.ev(f"/allow {x['id']}"), f"/allow {x['id']}", True))
+        r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
+        self.assertIn('已启用', r)
+        self.assertEqual(P.get(tk, x['id'])['status'], 'allowed')
 
     def test_bad_target_and_probe_outside_scope_rejected(self):
         import test_accept_flow as A

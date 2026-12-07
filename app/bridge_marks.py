@@ -232,8 +232,9 @@ def box_now(pid, op, req):
             meta = ctx.pop("_receipt", {})
             return {"ok": msg, **meta} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
+            decider = (lambda pid: br.perm_decide(pid, "once", br.OWNER_NAME)) if svc else None
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
-                                  {"key": key}, str(req.get("why") or ""), agent=True)
+                                  {"key": key}, str(req.get("why") or ""), agent=True, perm_decide=decider)
             return {"ok": msg} if ok else {"err": msg}
         line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
         tasks.decide("服务命令", session=key, text=line[:300])

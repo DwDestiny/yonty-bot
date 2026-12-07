@@ -882,15 +882,19 @@ def task_follow(ev, t, text, idem=None, note=False):
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
         return f"{n} 已经{tasks.LABEL.get(st, st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说 {n} 加他的话，或由它的上级成员下指令。"
-    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem)
+    adjusted = []
+    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted)
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算
-    if st == "running" and t.get("exec") == "cloud": return f"收到。{n} 在云端跑，这一轮交了结果后接着带上这条再跑。"
-    if st == "running": return f"收到，转给 {n} 了。"
-    if st == "approved": return f"收到，{n} 开工时一起带上。"
-    tasks.update(tid, status="approved")   # 等回复、完成、失败、中断：排队接着跑同一个会话和工作树
-    return f"收到，{n} 接着干。"
+    if st == "running" and t.get("exec") == "cloud": base = f"收到。{n} 在云端跑，这一轮交了结果后接着带上这条再跑。"
+    elif st == "running": base = f"收到，转给 {n} 了。"
+    elif st == "approved": base = f"收到，{n} 开工时一起带上。"
+    else:
+        tasks.update(tid, status="approved")   # 等回复、完成、失败、中断：排队接着跑同一个会话和工作树
+        base = f"收到，{n} 接着干。"
+    note = tasks.budget_adjust_text(adjusted[-1], n) if adjusted else ""
+    return base + (("\n" + note) if note else "")
 
 
 def ctl_turn(ev, result, errs):
@@ -1208,7 +1212,9 @@ def v2_command(ev, text, owner):
         return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() else f"没有项目 {p}。" for p in ps)
     if text == "/schedules": return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text)
-    if m: return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": br.session_key(ev)})[1]
+    if m:
+        decider = (lambda pid: br.perm_decide(pid, "once", br.OWNER_NAME)) if owner else None
+        return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": br.session_key(ev)}, perm_decide=decider)[1]
     if re.match(r"^/schedule(\s|$)", text):
         bad = re.match(r"^/schedule\s+(\S+)", text)
         if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):

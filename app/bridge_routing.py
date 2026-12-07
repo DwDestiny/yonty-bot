@@ -305,9 +305,11 @@ def answer(ev, rid):
         tasks.dl.answered(tk, rid)
         br.reply(ev, "转过去了。", br.in_topic(ev)); return
     t = tasks.load(fr["task"])
+    adjusted = []
     try:   # 先写收件箱，写成了再标已回；同一条消息再来一次不重复写
         n = next((x["n"] for x in tasks.inbox_items(t["id"]) if idem and x.get("idem") == idem), None)
-        if n is None: n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"回复 {tasks.dl.head(cur)}：{text}", idem=idem)
+        if n is None:
+            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"回复 {tasks.dl.head(cur)}：{text}", idem=idem, budget_out=adjusted, budget_text=text)
     except Exception:
         br.log.exception("answer to delivery %s not in inbox", rid)
         br.reply(ev, "这句没记下来，你再回一次。", br.in_topic(ev)); return
@@ -315,8 +317,10 @@ def answer(ev, rid):
     if t["status"] == "waiting": tasks.update(t["id"], status="approved")
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
-    br.reply(ev, f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
-          f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。", br.in_topic(ev))
+    base = (f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
+            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
+    note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
+    br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
 
 def handover(ev, result, errs=None):
@@ -378,8 +382,13 @@ def schedule_directive(ev, result):
         if not f: break
         made = []
         ok, msg = sch.create(tasks._me(), f, creator, made)
-        if ok and not owner and made:   # 4.1：同事建的定时任务走权限请求
-            try: msg += f"（权限请求 {br.perm_sched_ask(made[-1], creator, msg)}）"
+        if ok and not owner and made:   # 4.1：同事建的定时任务走权限请求；同事回执只说“已请主人批准”，pN 在主人那张请求里
+            try:
+                pst, _pid = br.perm_sched_ask(made[-1], creator, msg)
+                if pst == "auto":   # “总是允许”当场批准：按批准后的状态重写回执，别说还在等批
+                    sc0 = sch.by_ref(made[-1]["ref"]) or made[-1]
+                    msg = tasks.tr("schedule.created", ref=sc0["ref"], name=sc0["name"], action=tasks.tr("schedule.action.replace" if sc0.get("replaced") else "schedule.action.create"),
+                                   when=sch.when_text(tasks._me(), sc0.get("when"), sc0.get("spec")), next=sch.next_display(tasks._me(), sc0))
             except Exception: br.log.exception("sched perm failed")
         result = head; out.append(msg)
     return "\n\n".join([result] + out).strip() if out else result

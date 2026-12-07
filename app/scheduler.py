@@ -142,9 +142,7 @@ def next_display(tk, sc, agent=False):
         verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
         cmd = f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}"
         return tk.tr("schedule.next.paused", cmd=cmd)
-    if st == "proposed":
-        cmd = f"tasks.py sched --do approve --ref {ref}" if agent else f"/schedule approve {ref}"
-        return tk.tr("schedule.next.proposed", cmd=cmd)
+    if st == "proposed": return tk.tr("schedule.next.proposed")
     if st == "stopped": return tk.tr("schedule.next.stopped")
     return next_text(tk, sc.get("next"))
 
@@ -727,8 +725,24 @@ def list_text(tk, project="", full=False, keep=None):
     return "\n".join(out)
 
 
-def command(tk, verb, s, owner, actor=None, why="", agent=False):
-    """开关一个定时任务。owner：主人本人发的 /schedule；actor：命令（tasks.py sched）那一轮是谁，见 can_ctl。返回 (成没成, 说明)。"""
+def waiting_perm(tk, ref):
+    """这条定时任务最新一条还能定的权限请求：同事初次建（sched）或带键更新（schedupd）。"""
+    try: return tk._mod("perms").waiting_for(tk, ("sched", "schedupd"), ref)
+    except Exception: return None
+
+
+def command(tk, verb, s, owner, actor=None, why="", agent=False, perm_decide=None, _perm_exec=False):
+    """开关一个定时任务。owner：主人本人发的 /schedule；actor：命令（tasks.py sched）那一轮是谁，见 can_ctl。返回 (成没成, 说明)。
+    有待批 pN 时 approve 不另开一套事实：调用方把唯一的批准入口（perms 的决定函数）经 perm_decide 传进来，这里转给它。"""
+    if verb == "approve" and not _perm_exec:
+        sc0 = by_ref(s)
+        if sc0:
+            e0 = can_ctl(sc0, dict(actor or {}, owner_live=bool(owner)), verb)
+            if e0: return False, e0 + "。"
+            x = waiting_perm(tk, sc0["ref"])
+            if x:
+                if perm_decide: return True, perm_decide(x["id"])
+                return False, f"{sc0['ref']} 有权限请求 {x['id']} 等主人定；批准：/allow {x['id']}，拒绝：/deny {x['id']}。"
     with _lk(tk): return _command(tk, verb, s, owner, actor, why, agent=agent)
 
 def _command(tk, verb, s, owner, actor=None, why="", agent=False):

@@ -1601,19 +1601,23 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {name} 了"
     t = _chat_target(tk, name, task)
     if t:
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)
+        adjusted = []
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
-        return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）"
+        note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
+        return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "")
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
     if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
+        adjusted = []
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
-        return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
+        note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
+        return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）" + (("\n" + note) if note else "")
     if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：存进成员自己的留言箱（规格 12.10），下次开工第一段提示带上
         n = mail_add(tk, name, who, body, idem=idem or None)
         tk.decide("直达", member=name, why=f"留言存进 {name} 的留言箱 m{n}，没起新一轮")

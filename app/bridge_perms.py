@@ -56,7 +56,7 @@ def _ex_task(tk, x, yes, why):
 def _ex_sched(tk, x, yes, why):
     ref = x["exec"]["ref"]
     if not yes and why == "超时自动拒绝": return f"{ref} 留在“等批”，不跑。"   # 挂起：还能补批
-    return br.sch.command(tk, "approve" if yes else "stop", ref, True)[1]
+    return br.sch.command(tk, "approve" if yes else "stop", ref, True, _perm_exec=True)[1]
 
 
 def _ex_reg(tk, x, yes, why):
@@ -233,10 +233,12 @@ def perm_sched_ask(sc, creator, msg):
     st, res = P().ask(tk, "同事请求", f"{creator.get('name')} 建了一个定时任务 {sc['ref']}", [msg] + br.sch.scope_text(sc).split("\n")[:15],
                       {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key=f"同事:{(creator.get('origin') or {}).get('channel')}:{creator.get('name')}",
                       by=creator.get("name") or "")
-    if st == "auto": return br.sch.command(tk, "approve", sc["ref"], True)[1]
+    if st == "auto":
+        br.sch.command(tk, "approve", sc["ref"], True, _perm_exec=True)
+        return "auto", ""
     x = P().get(tk, res)
     if x: br.perm_send(x)
-    return res
+    return "pending", res
 
 
 # ---------- 主人的命令 ----------

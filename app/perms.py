@@ -87,6 +87,14 @@ def find(tk, typ, ref):
     return xs[-1] if xs else None
 
 
+def waiting_for(tk, types, ref):
+    """某个对象最新一条还能定的权限请求（pending；超时挂起还能补批的 expired 也算）。"""
+    types = {types} if isinstance(types, str) else set(types)
+    xs = [x for x in load(tk)["reqs"] if x.get("status") in ("pending", "expired")
+          and (x.get("exec") or {}).get("type") in types and str((x.get("exec") or {}).get("ref")) == str(ref)]
+    return xs[-1] if xs else None
+
+
 def subject_label(s):
     return "主控" if s == "主控" else f"成员 {s}"
 

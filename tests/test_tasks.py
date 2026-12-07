@@ -1276,6 +1276,21 @@ class TaskTest(unittest.TestCase):
         x = self.t.load(e)
         self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 0))   # 人一说话，自动追加重新数
 
+    def test_budget_receipt_shows_old_and_new_and_progress_question_does_not_raise(self):
+        """主人说“继续”才让检查点自动续钱：当次回执用调整函数返回的前后数写明；只问进度不动上限。"""
+        n = self.new_task(status='waiting', checkpoint=True, budget=10)
+        self.t.update(n, cost=20)
+        ask = self.b.task_command(self.ev(f'#{n} 进度怎么样？'))
+        self.assertEqual(self.t.load(n)['budget'], 10); self.assertNotIn('花费上限', ask)
+        r = self.b.task_command(self.ev(f'#{n} 继续'))
+        self.assertEqual(self.t.load(n)['budget'], 30)
+        self.assertIn('从 10.0 调到 30.0', r); self.assertIn('预算加到', r)
+        d = self.new_task(status='done', budget=10)
+        self.t.update(d, cost=9.5)
+        r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮'))
+        self.assertEqual(self.t.load(d)['budget'], 14.5)
+        self.assertIn('从 10.0 调到 14.5', r2); self.assertIn('预算加到', r2)
+
     def test_compact_before_cache_expires(self):
         due, now = self.t.compact_due, 10000.0
         self.assertTrue(due(130000, now - 51 * 60, 0, now))
