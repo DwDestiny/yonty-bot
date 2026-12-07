@@ -198,7 +198,7 @@ class SetupWizardTest(unittest.TestCase):
         count = {"n": 0}
         def flaky(channel, creds, context):
             count["n"] += 1
-            return {"ok": count["n"] > 1, "message": "bad secret bad-secret", "data": {"bot_open_id": "ou_bot"}}
+            return {"ok": count["n"] > 1, "message": "bad secret bad-secret next feishu-secret-2", "data": {"bot_open_id": "ou_bot"}}
         answers = self.answers(app_secret=["bad-secret", "feishu-secret-2"])
         got = self.run_wizard(answers, im_validator=flaky)
         self.assertTrue(got["ok"], self.err.getvalue())
@@ -206,6 +206,7 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(len(self.scaffold_calls), 1)
         self.assertIn("******", self.err.getvalue())
         self.assertNotIn("bad-secret", self.err.getvalue() + self.out.getvalue())
+        self.assertNotIn("feishu-secret-2", self.err.getvalue() + self.out.getvalue(), "还没轮到的重试 secret 也属于已知秘密，报错带出时必须整串遮住")
 
     def test_scaffold_failure_rolls_back_half_instance(self):
         def bad_scaffold(inst, env):
