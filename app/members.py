@@ -2141,9 +2141,10 @@ def lead_member(tk, t):
     d = load(tk)
     if guard(tk, (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT): return None   # 超过上限：不自建，任务没挂成员，由上级定
     mn = next(n for n in (base + "负责人", *(f"{base}负责人{i}" for i in range(2, 99))) if n[:20] not in d["members"])[:20]   # 键照老样子生成；名字从名字表里取，不再是占位名
-    m = {"template": "执行", "role": t.get("role") or "开发", "agent": t.get("agent") or "claude", "model": t.get("model") or "", "effort": t.get("effort") or "",
+    m = {"name": mn, "template": "执行", "role": t.get("role") or "开发", "agent": t.get("agent") or "claude", "model": t.get("model") or "", "effort": t.get("effort") or "",
          "repo": t["repo"], "project": t.get("project"), "line": name, "parent": (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT,
-         "perms": None, "session": "接着", "token": {}, "status": "active", "created": time.time(), "by": "服务（方案的负责人）", "title": "版本负责人",
+         "perms": None, "session": "接着",   # name 先放着当临时的键（档案是带名字和智能体的成员记录，#165 的入口登记按这个认）；真正的键在 create 里定
+ "token": {}, "status": "active", "created": time.time(), "by": "服务（方案的负责人）", "title": "版本负责人",
          "intro": f"方案“{t.get('plan')}”的负责人", "goal": "把这个版本做完、验过、合并", "persona": "", "about": f"方案“{t.get('plan')}”的负责人"}
     m, _ = create(tk, m, pick_name(tk) or mn, auto=True, key=mn)
     if not m: return None
