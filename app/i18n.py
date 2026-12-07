@@ -137,6 +137,7 @@ TEXT = {
     "skillhub.mounted": {"zh": "## 已挂载的 skill\n\n{rows}", "en": "## Mounted skills\n\n{rows}"},
     "skillhub.row": {"zh": "- {name}：{summary}。SKILL.md：{path}", "en": "- {name}: {summary}. SKILL.md: {path}"},
     "skillhub.alert": {"zh": "SkillHub 的 {name} 内容跟登记哈希对不上，新任务没有挂载它；检查实例目录的 skillhub/{name}，确认后用 skillhub register --replace 重新登记。", "en": "SkillHub skill {name} no longer matches its registered hash, so new tasks did not mount it; inspect skillhub/{name} in the instance directory and register it again with --replace if the change is intended."},
+    "skillhub.timeout": {"zh": "SkillHub 为项目 {project} 准备任务工作树超过 {seconds} 秒，这次任务没有挂载 skill、照常启动；请检查是否有登记或挂载操作卡住。", "en": "SkillHub spent more than {seconds} seconds preparing a task worktree for project {project}; this task started without mounted skills. Check whether a register or mount operation is stuck."},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

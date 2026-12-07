@@ -4,7 +4,7 @@ Input:  test_accept_flow.Inst 生成的临时实例；真实 git 和子进程；
 Output: unittest 结果
 Pos:    SkillHub 的行为测试。沙箱写入矩阵在 test_stateguard.py；这里不重复
 """
-import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, threading, unittest
+import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -226,6 +226,37 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(skillhub.delete(self.tk, 'alpha')['changed'], 'deleted')
         self.assertFalse(target.exists())
 
+
+    def test_source_depth_limit_and_non_utf8_name_fail_as_json(self):
+        deep = self.base / 'deep-src'; deep.mkdir(); (deep / 'SKILL.md').write_text('description: deep\n', encoding='utf-8')
+        fd = os.open(deep, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(17):
+                os.mkdir('d', 0o755, dir_fd=fd)
+                nxt = os.open('d', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd); os.close(fd); fd = nxt
+        finally: os.close(fd)
+        r = self.register('deep', deep)
+        self.assertFalse(r['ok'], r); self.assertIn('16', r['error']); json.dumps(r, ensure_ascii=False)
+        self.assertFalse((self.inst / 'skillhub' / 'deep').exists())
+
+        bad = skill_src(self.base / 'bad-utf8')
+        os.close(os.open(os.fsencode(bad / 'bad-\udcff.txt'), os.O_WRONLY | os.O_CREAT, 0o644))
+        r = self.register('badutf', bad)
+        self.assertFalse(r['ok'], r); self.assertIn('non-UTF-8', r['error'])
+        wire = json.dumps(r, ensure_ascii=False); wire.encode('utf-8')
+        self.assertFalse((self.inst / 'skillhub' / 'badutf').exists())
+
+    def test_integrity_metadata_cache_avoids_second_content_scan(self):
+        self.assertTrue(self.register()['ok'])
+        st = skillhub.load(self.tk); orig = skillhub.scan; count = {'n': 0}
+        def counting(root, deadline=None):
+            count['n'] += 1; return orig(root, deadline=deadline)
+        skillhub.scan = counting
+        try:
+            first = skillhub.skill_intact(self.tk, st, 'alpha'); second = skillhub.skill_intact(self.tk, st, 'alpha')
+        finally: skillhub.scan = orig
+        self.assertTrue(first[0] and second[0]); self.assertEqual(count['n'], 1, '元数据签名没变时第二次不能重读内容算哈希')
+
     def test_skillhub_directory_symlink_is_refused_and_not_written(self):
         outside = self.base / 'outside-hub'; outside.mkdir()
         os.symlink(outside, self.inst / 'skillhub')
@@ -380,7 +411,8 @@ class MountTest(unittest.TestCase):
         os.chmod(exc, 0o444)
         self.addCleanup(lambda: os.path.exists(exc) and os.chmod(exc, 0o644))
         r = skillhub.mount(self.tk, 'alpha', 'proj')
-        self.assertTrue(r['ok'], r); self.assertEqual(r['link'], 'skipped'); self.assertIn('exclude', r['link_why'])
+        self.assertFalse(r['ok'], r); self.assertEqual(r['link'], 'failed'); self.assertIn('exclude', r['error'])
+        self.assertEqual(skillhub.load(self.tk)['mounts'], {}, 'exclude 办不成时挂载状态不能前进')
         link = self.repo / '.claude' / 'skills' / 'alpha'
         self.assertFalse(link.exists() or link.is_symlink())
         self.assertEqual(subprocess.run(['git', '-C', str(self.repo), 'status', '--porcelain'], capture_output=True, text=True).stdout, '')
@@ -405,7 +437,8 @@ class MountTest(unittest.TestCase):
         (outside / 'exclude').write_text('OLD\n', encoding='utf-8')
         shutil.rmtree(info); os.symlink(outside, info)
         r = skillhub.mount(self.tk, 'alpha', 'proj')
-        self.assertTrue(r['ok'], r); self.assertEqual(r['link'], 'skipped')
+        self.assertFalse(r['ok'], r); self.assertEqual(r['link'], 'failed')
+        self.assertEqual(skillhub.load(self.tk)['mounts'], {}, 'exclude 父路径异常时挂载状态不能前进')
         self.assertEqual((outside / 'exclude').read_text(encoding='utf-8'), 'OLD\n')
         self.assertFalse((self.repo / '.claude' / 'skills' / 'alpha').exists())
 
@@ -451,7 +484,10 @@ class MountTest(unittest.TestCase):
         rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
         self.assertEqual((rows, len(alerts)), ([], 1))
         rows, retry = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
-        self.assertEqual(retry, alerts, '告警还没投递成功、还没记账时，下一次准备要继续报')
+        self.assertEqual(retry, [], '告警已进事件、正等发送时，不能重复塞进下一次准备')
+        self.assertTrue(skillhub.release_alert_pending(self.tk, alerts[0]['name'], alerts[0]['sha256']))
+        rows, retry = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertEqual(retry, alerts, '事件丢掉或没送成时才留给下一次任务再报')
         send_alerts(self.tk, alerts)
         rows, alerts2 = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
         self.assertEqual((rows, alerts2), ([], []), '同一 skill 同一改动只告警一次')
@@ -461,6 +497,49 @@ class MountTest(unittest.TestCase):
         r = skillhub.register(self.tk, 'alpha', self.src, replace=True)
         self.assertTrue(r['ok'], r)
         self.assertTrue(skillhub.list_payload(self.tk)['skills'][0]['intact'])
+
+
+    def test_unmount_failure_keeps_mount_state_and_reports_error(self):
+        r = skillhub.mount(self.tk, 'alpha', 'proj')
+        self.assertTrue(r['ok'], r)
+        sd = self.repo / '.claude' / 'skills'
+        os.chmod(sd, 0)
+        try: u = skillhub.unmount(self.tk, 'alpha', 'proj')
+        finally: os.chmod(sd, 0o755)
+        self.assertFalse(u['ok'], u); self.assertIn('cannot remove skill link', u['error'])
+        self.assertIn('proj/alpha', skillhub.load(self.tk)['mounts'], '删链接没办成，状态必须保持挂着')
+        self.assertTrue((sd / 'alpha').is_symlink())
+
+    def test_delete_failure_keeps_registration_state(self):
+        target = self.inst / 'skillhub' / 'alpha'
+        os.chmod(target, 0)
+        try: d = skillhub.delete(self.tk, 'alpha')
+        finally: os.chmod(target, 0o755)
+        self.assertFalse(d['ok'], d); self.assertIn('cannot delete skill content', d['error'])
+        self.assertIn('alpha', skillhub.load(self.tk)['skills'], 'Hub 内容没删掉，登记状态不能前进')
+        self.assertTrue(skillhub.delete(self.tk, 'alpha')['ok'])
+
+    def test_prepare_without_mounts_does_not_wait_for_skillhub_lock(self):
+        got = {}
+        with skillhub._SecureLock(skillhub.lock_path(self.tk)):
+            th = threading.Thread(target=lambda: got.setdefault('r', skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')))
+            th.start(); th.join(1.5); alive_inside = th.is_alive()
+        self.assertFalse(alive_inside, '没挂 skill 的项目不能等 SkillHub 锁')
+        self.assertEqual(got.get('r'), ([], []))
+
+    def test_prepare_lock_timeout_returns_without_skills_and_alerts_once(self):
+        self.assertTrue(skillhub.mount(self.tk, 'alpha', 'proj')['ok'])
+        old = skillhub.PREPARE_TIMEOUT; skillhub.PREPARE_TIMEOUT = 0.2
+        try:
+            start = time.monotonic()
+            with skillhub._SecureLock(skillhub.lock_path(self.tk)):
+                rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+            elapsed = time.monotonic() - start
+        finally: skillhub.PREPARE_TIMEOUT = old
+        self.assertLess(elapsed, 2); self.assertEqual(rows, [])
+        self.assertEqual([(x['name'], x['sha256']) for x in alerts], [('_prepare', 'timeout:proj')])
+        self.assertIn('text', alerts[0])
+
 
     def test_wire_permission_matrix(self):
         req = {'do': 'register', 'name': 'beta', 'from': str(self.src)}
@@ -588,6 +667,32 @@ with open(out,'w') as f: json.dump(res,f)
             self.assertNotEqual(got[k], 'OK', (k, got))
         self.assertFalse(got['state_visible'])
         self.assertIn('Alpha', (skill / 'SKILL.md').read_text(encoding='utf-8'))
+
+
+    def test_owner_alert_is_marked_only_after_successful_send(self):
+        e = Inst(self)
+        self.make_skill(e)
+        e.t.skillhub.mount(e.t, 'alpha', 'proj')
+        (Path(e.inst) / 'skillhub' / 'alpha' / 'SKILL.md').write_text('tampered', encoding='utf-8')
+        rows, alerts = e.t.skillhub.prepare_worktree(e.t, str(e.repo), 'proj')
+        self.assertEqual((rows, len(alerts)), ([], 1))
+        t = e.task(status='done')
+        a = alerts[0]
+        e.t.event(t['id'], 'notice', e.t.skillhub.alert_text(a['name']), owner=True,
+                  skillhub_alert={'name': a['name'], 'sha256': a['sha256']})
+        orig = e.b.owner_post
+        e.b.owner_post = lambda *args, **kw: ('feishu', False)
+        e.tick()
+        st = e.t.skillhub.load(e.t)
+        self.assertNotIn(a['sha256'], st['alerts'].get('alpha', []), '没发出去不能记已告警')
+        self.assertIn(a['sha256'], st['alerting'].get('alpha', []), '原来的事件还会重试，等待标记不能丢')
+        e.b.owner_post = orig
+        e.tick()
+        st = e.t.skillhub.load(e.t)
+        self.assertIn(a['sha256'], st['alerts'].get('alpha', []), '发送成功后才记账')
+        self.assertNotIn(a['sha256'], st['alerting'].get('alpha', []))
+        rows, again = e.t.skillhub.prepare_worktree(e.t, str(e.repo), 'proj')
+        self.assertEqual(again, [], '同一种改动发送成功后不再告警')
 
     def test_upgrade_backup_includes_skillhub_and_scaffold_copies_module(self):
         e = Inst(self)

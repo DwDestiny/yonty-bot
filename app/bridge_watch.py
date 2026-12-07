@@ -467,6 +467,10 @@ def task_tick():
                 try: ch, res = br.owner_post("feishu", br.task_event_text(t, e), f"t{n}e{idx}")
                 except Exception: br.log.exception("task #%s owner notice failed", n); ch, res = "x", False
                 if ch is not None and res is False and t.get("post_fail", 0) < 20: tasks.update(n, post_fail=t.get("post_fail", 0) + 1); break
+                sa = e.get("skillhub_alert") if isinstance(e.get("skillhub_alert"), dict) else None
+                if sa:
+                    if ch is not None and res is not False: tasks.skillhub.mark_alert(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
+                    else: tasks.skillhub.release_alert_pending(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
                 t = tasks.update(n, posted=idx + 1, last_post=now, post_fail=0); continue
             if e["kind"] in ("start", "progress") and (t.get("plan") or br.in_feishu_task(t)):   # 小任务的开工、进展进看板，不逐条刷屏
                 t = tasks.update(n, posted=t.get("posted", 0) + 1); continue

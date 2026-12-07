@@ -12,6 +12,13 @@ agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次�
 __all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
+def skillhub_notices(tid, alerts):
+    """SkillHub 告警只写事件：bridge 真正发给主人后才记账，任务单元这里不提前记。"""
+    for a in alerts:
+        text = a.get("text") or tk.skillhub.alert_text(a["name"])
+        tk.event(tid, "notice", text, owner=True, skillhub_alert={"name": a["name"], "sha256": a["sha256"]})
+
+
 def _runtime_path(): return os.path.join(tk.ROOT, "state", "runtime.json")
 
 
@@ -661,9 +668,7 @@ def _run(tid):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
-            for a in alerts:
-                tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
-                tk.skillhub.mark_alert(tk._me(), a["name"], a["sha256"])
+            skillhub_notices(tid, alerts)
             if t["turn"] == 1 and not t.get("accept_commit"): tk.event(tid, "start", "")
             if t.get("accept") and not t.get("accept_commit") and not t.get("schedule"): tk.run_accept(tid)   # 验收做完才定分叉：验收跑得久，缓存可能已经凉了
             if tk.load(tid).get("status") != "running": return
@@ -701,9 +706,7 @@ def _run(tid):
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{tk.box_why(t)}。按失败交回，不降级成只写在提示里")
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
-            for a in alerts:
-                tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
-                tk.skillhub.mark_alert(tk._me(), a["name"], a["sha256"])
+            skillhub_notices(tid, alerts)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(tk._me(), t), None
