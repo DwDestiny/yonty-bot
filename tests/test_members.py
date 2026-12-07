@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Base(unittest.TestCase):
+    LANG = None   # 子类写成 'en' 就生成英文实例
+
     @property
     def notes(self):
         """4.1：成员项目外权限走权限请求，发给主人的是请求的文字版。"""
@@ -34,6 +36,7 @@ class Base(unittest.TestCase):
         def patch(c):
             c['tasks'].setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium'}
             c['webhook'] = {'sources': {'gh': {'kind': 'hmac', 'secret': 's' * 32}}}
+            if self.LANG: c['language'] = self.LANG
         self.e = A.Inst(self, patch)
         A.vendor_fakes(self.e)   # member add 要 agy/devin 真的可用：夹具装假程序、种好默认模型
         self.b, self.t = self.e.b, self.e.t
@@ -54,6 +57,24 @@ class Base(unittest.TestCase):
         ok, msg = self.cmd('member', do='add', name=name, repo=self.repo, **kw)
         self.assertTrue(ok, msg)
         return self.M.get(self.me, name)
+
+    def legacy(self, name, sc, member='', status='running'):
+        """造一个升级前形状的任务（origin/main 的形状）：范围是共享文件，任务记录没有 scope_kind、scope_member。返回 (任务, 源范围路径)。"""
+        sp = self.e.work / f'legacy-{name}.json'; sp.write_text(json.dumps(sc), encoding='utf-8')
+        t = self.e.task(member=member, thing='旧-' + name, status=status, owner=False, scope=str(sp),
+                        requester={'channel': 'feishu', 'id': 'trigger', 'name': name, 'owner': False})
+        tp = Path(self.t.tdir(t['id'])) / 'task.json'
+        obj = json.loads(tp.read_text(encoding='utf-8')); obj.pop('scope_kind', None); obj.pop('scope_member', None); obj['scope'] = str(sp)
+        tp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        return self.t.load(t['id']), sp
+
+    def decisions(self, kind):
+        p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
+        return [d for d in (json.loads(l) for l in p.read_text(encoding='utf-8').splitlines() if l.strip()) if d.get('kind') == kind]
+
+    def pending_member_pid(self, member):
+        """这个成员的项目外权限申请对应的权限请求编号（还在等主人定的最后一个）。"""
+        return [x['id'] for x in self.me._mod('perms').load(self.me)['reqs'] if x['exec']['type'] == 'member' and x.get('subject') == member][-1]
 
 
 class MemberTest(Base):
@@ -415,6 +436,126 @@ class LiveScopeTest(Base):
         mp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
         with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
             self.outbox_act(t, 'x-post')
+
+
+    def test_legacy_freeze_trusts_only_its_own_file_and_reads_source_without_symlinks(self):
+        """旧范围冻结只信服务自己独占建的那份：任务目录里预先放好的 scope-legacy.json（软链接、普通文件）内容和源对不上就拒绝，不信任、原样不动；
+        源范围本身是软链接也拒绝。三种情形下动作都不执行，任务记录没动，决策日志里记下原因。"""
+        self.act('x-post', script='echo POSTED >> posted.txt')
+        self.add('Keep', actions='x-post', tools='Read Bash')
+        self.M.approve(self.me, [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending' and a.get('member') == 'Keep'][-1]['id'])   # 成员已批 x-post：能放大权限的只有预先放的那份
+        narrow = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': [], 'actions': [], 'to': '主控', 'member': 'Keep'}
+        wide = self.e.work / 'wide.json'; wide.write_text(json.dumps(dict(narrow, actions=['x-post'])), encoding='utf-8')
+        for kind in ('symlink', 'file', 'source-symlink'):
+            with self.subTest(kind=kind):
+                t, sp = self.legacy(kind, narrow, member='Keep')
+                dst = Path(self.t.tdir(t['id'])) / 'scope-legacy.json'
+                if kind == 'symlink': os.symlink(wide, dst)
+                elif kind == 'file': dst.write_text(wide.read_text(encoding='utf-8'))
+                else: os.unlink(sp); os.symlink(wide, sp)
+                with self.assertRaisesRegex(ValueError, '判不了'): self.outbox_act(t, 'x-post')
+                after = self.t.load(t['id'])
+                self.assertEqual((after.get('scope_kind'), after.get('scope_legacy'), after['scope']), (None, None, str(sp)), '没有冻结，任务记录没动')
+                if kind == 'symlink': self.assertTrue(dst.is_symlink(), '预先放的软链接原样不动')
+                if kind == 'file': self.assertEqual(dst.read_text(), wide.read_text(), '预先放的文件原样不动：没被覆盖，也没被采用')
+        self.assertFalse((self.e.inst / 'posted.txt').exists(), '被拒绝的调用不该真的办了')
+        refused = self.decisions('旧范围冻结拒绝')
+        self.assertEqual(len(refused), 3, refused)
+        self.assertEqual([d['why'] for d in refused], [self.t.tr('scope.legacy.mismatch')] * 2 + [self.t.tr('scope.legacy.source')])
+        self.assertTrue(all(d.get('task') and d.get('scope') for d in refused), refused)
+
+
+    def test_legacy_freeze_creates_its_own_file_and_reuses_only_identical_leftover(self):
+        """正常冻结：冻结文件是服务独占新建的普通文件，内容和源一字不差，任务记成 task、scope_legacy。
+        上次冻结写完文件、没来得及改任务记录时留下的那份（内容和源一字不差）：复用，不重写；连着硬链接的（内容一样）不信任，拒绝。"""
+        self.add('Max', tools='Read Bash')
+        sc = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': [], 'actions': [], 'to': '主控', 'member': 'Max'}
+        t, sp = self.legacy('clean', sc, member='Max')
+        es = self.M.effective_scope(self.me, self.t.load(t['id']))
+        dst = Path(self.t.tdir(t['id'])) / 'scope-legacy.json'
+        self.assertEqual((es['scope_kind'], es['member']), ('task', 'Max'))
+        self.assertFalse(dst.is_symlink()); self.assertEqual(os.lstat(dst).st_nlink, 1)
+        self.assertEqual(dst.read_bytes(), sp.read_bytes(), '冻结文件和源一字不差')
+        frozen = self.t.load(t['id'])
+        self.assertEqual((frozen['scope_kind'], frozen['scope_legacy'], frozen['scope']), ('task', True, str(dst)))
+        self.assertEqual(self.decisions('旧范围冻结拒绝'), [])
+        t2, sp2 = self.legacy('leftover', sc, member='Max')
+        dst2 = Path(self.t.tdir(t2['id'])) / 'scope-legacy.json'; dst2.write_bytes(sp2.read_bytes()); before = dst2.stat()
+        self.assertEqual(self.M.effective_scope(self.me, self.t.load(t2['id']))['scope_kind'], 'task')
+        after = dst2.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns), '一字不差的 leftover 复用，没有重写')
+        self.assertEqual(self.t.load(t2['id'])['scope'], str(dst2))
+        self.assertEqual(self.decisions('旧范围冻结拒绝'), [])
+        t3, sp3 = self.legacy('hardlink', sc, member='Max')
+        os.link(sp3, Path(self.t.tdir(t3['id'])) / 'scope-legacy.json')
+        with self.assertRaisesRegex(ValueError, '判不了'): self.M.effective_scope(self.me, self.t.load(t3['id']))
+        self.assertEqual(len(self.decisions('旧范围冻结拒绝')), 1)
+
+
+    def test_frozen_legacy_task_is_named_in_approval_receipt_and_refusals_say_why(self):
+        """升级时冻结了旧范围的在跑任务拿不到新批的权限：批准回执点名列出这些任务，说清这一轮用不上、等这一轮跑完或重派以后才生效；
+        任务里再调用被拒时（动作、设备）也这样说，不再提示“批下来后直接重试”。早做完的任务和升级后新派的任务不点名，新派的照常能用。"""
+        self.act('x-post', script='echo POSTED >> posted.txt')
+        self.add('Old', actions='x-post', devices='testbox', tools='Read Bash')
+        sc = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': [], 'actions': [], 'to': '主控', 'member': 'Old'}
+        running, _ = self.legacy('running', sc, member='Old')
+        idle, _ = self.legacy('idle', sc, member='Old', status='done')
+        plain = self.e.task(member='Old', thing='升级后新派的', status='running')
+        pid = self.pending_member_pid('Old')
+        why = ('升级前', '冻结', '这一轮跑完', '重派')
+        with self.assertRaises(ValueError) as cm: self.outbox_act(running, 'x-post')
+        said = str(cm.exception)
+        for w in why: self.assertIn(w, said)
+        self.assertIn(pid, said, '还在等批的申请编号照旧点出来'); self.assertNotIn('重试', said, '批下来这一轮也用不上，不让它照老提示重试')
+        with self.assertRaises(ValueError) as cm: self.t._outbox_do(self.t.load(running['id']), {'op': 'lease', 'device': 'testbox'})
+        said = str(cm.exception)
+        for w in ('不在',) + why: self.assertIn(w, said)
+        aid = [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending' and a.get('member') == 'Old'][-1]['id']
+        receipt = self.M.approve(self.me, aid)
+        for w in ('批了',) + why: self.assertIn(w, receipt)
+        self.assertTrue(re.search(re.escape(self.t.ref(running)) + r'(?!\d)', receipt), receipt)
+        for t in (idle, plain): self.assertFalse(re.search(re.escape(self.t.ref(t)) + r'(?!\d)', receipt), f'{self.t.ref(t)} 不是冻结的旧任务，不该点名：{receipt}')
+        self.assertFalse((self.e.inst / 'posted.txt').exists(), '批下来了，旧任务这一轮还是用不上')
+        with self.assertRaises(ValueError) as cm: self.outbox_act(running, 'x-post')
+        said = str(cm.exception)
+        for w in why: self.assertIn(w, said)
+        self.assertNotIn('重试', said); self.assertNotIn(pid, said, '申请已经批了，不再说它在等批')
+        with self.assertRaises(ValueError) as cm: self.t._outbox_do(self.t.load(running['id']), {'op': 'lease', 'device': 'testbox'})
+        for w in ('不在', '升级前', '重派'): self.assertIn(w, str(cm.exception))
+        self.assertFalse((self.e.inst / 'posted.txt').exists())
+        self.assertIn('跑完了', self.outbox_act(plain, 'x-post'), '对照：升级后新派的任务批下来就能用')
+        self.assertEqual((self.e.inst / 'posted.txt').read_text(encoding='utf-8').splitlines(), ['POSTED'])
+
+
+class EnglishLegacyReceiptTest(Base):
+    """英文实例：升级冻结的说明（拒绝文字、批准回执）和等批提示都是英文。"""
+    LANG = 'en'
+
+    def outbox_act(self, t, name):
+        return self.t._outbox_do(self.t.load(t['id']), {'op': 'act', 'name': name, 'params': {}})
+
+    def test_frozen_legacy_receipts_and_waiting_hint_are_english(self):
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True)
+        (d / 'x-post.json').write_text(json.dumps({'script': 'echo LIVE'}), encoding='utf-8')
+        self.add('Old', actions='x-post', tools='Read Bash')
+        running, _ = self.legacy('running', {'read': [], 'tools': ['Read'], 'mcp': [], 'devices': [], 'actions': [], 'to': '主控', 'member': 'Old'}, member='Old')
+        pid = self.pending_member_pid('Old')
+        with self.assertRaises(ValueError) as cm: self.outbox_act(running, 'x-post')
+        said = str(cm.exception)
+        self.assertTrue(said.startswith('action x-post is outside the permission scope of this member or scheduled task;'), said)
+        for w in ('before the upgrade', 'frozen', 'dispatched again', pid): self.assertIn(w, said)
+        self.assertNotIn('重试', said); self.assertNotIn('升级', said)
+        aid = [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending' and a.get('member') == 'Old'][-1]['id']
+        receipt = self.M.approve(self.me, aid)
+        self.assertTrue(receipt.startswith('Approved '), receipt)
+        for w in ('before the upgrade', 'frozen', 'dispatched again', self.t.ref(running)): self.assertIn(w, receipt)
+        with self.assertRaises(ValueError) as cm: self.outbox_act(running, 'x-post')
+        self.assertIn('before the upgrade', str(cm.exception)); self.assertNotIn(pid, str(cm.exception))
+        self.add('New', actions='x-post', tools='Read Bash')
+        live = self.e.task(member='New', thing='new-style', status='running')
+        with self.assertRaises(ValueError) as cm: self.outbox_act(live, 'x-post')
+        said = str(cm.exception)
+        self.assertIn(f'retry directly after approval ({self.pending_member_pid("New")})', said); self.assertNotIn('upgrade', said)
 
 
 class HandOverTest(Base):

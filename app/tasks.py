@@ -9,7 +9,7 @@ Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（�
 Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发；本文件管任务存储和后台运行。
         后台任务跑在独立的 systemd 用户单元里（macOS 用独立进程组），bridge 重启不影响任务，重启后接着看事件。
 """
-import hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import errno, hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -520,9 +520,16 @@ def _freeze_scope(n, fields):
     fields["scope"] = dst
 
 
+def _legacy_freeze_refused(t, why):
+    """旧范围冻结被拒：记进决策日志，/why 看得到是哪个任务、为什么（why 是文案键 scope.legacy.* 的后半段）。"""
+    decide(plabel("decision", "legacy_scope_refused"), task=ref(t), scope=t.get("scope"), why=tr("scope.legacy." + why))
+
+
 def freeze_legacy_scope(t):
     """升级前建的任务没有 scope_kind：按最窄的解释补成任务自带范围，并把当时那份范围复制进本任务目录。
-    返回补好的任务；读不到或复制不成返回 None（调用方按拒绝处理）。已带 scope_kind 的原样返回。"""
+    返回补好的任务，任务记上 scope_legacy；已带 scope_kind 的原样返回。冻结不了返回 None（调用方按拒绝处理）。
+    冻结文件只由这里独占新建（fsio.create）：任务目录里已经有一份 scope-legacy.json 时不信任它，内容和源一字不差才复用，对不上就拒绝；
+    源范围不跟软链接读，是软链接、不是普通文件也拒绝。这两种不可信的情形记进决策日志。"""
     if not t or not t.get("scope") or t.get("scope_kind"): return t
     tid = t.get("id")
     if not isinstance(tid, int): return None
@@ -531,15 +538,21 @@ def freeze_legacy_scope(t):
         with _Lock(lock):
             cur = load(tid) or dict(t)
             if cur.get("scope_kind"): return cur
-            src = cur.get("scope") or ""
-            try:
-                with open(src, encoding="utf-8") as f: txt = f.read()
-            except (OSError, UnicodeDecodeError): return None
-            dst = os.path.join(tdir(tid), "scope-legacy.json")
-            if os.path.realpath(dst) != os.path.realpath(src) and not os.path.exists(dst): fsio.write(dst, txt)
+            src, dst = cur.get("scope") or "", os.path.join(tdir(tid), "scope-legacy.json")
+            try: raw = fsio.read(src)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.EINVAL): _legacy_freeze_refused(cur, "source")
+                return None
+            try: txt = raw.decode("utf-8")
+            except UnicodeDecodeError: return None
+            try: fsio.create(dst, raw)
+            except FileExistsError:
+                try: same = fsio.read(dst) == raw and os.lstat(dst).st_nlink == 1
+                except OSError: same = False
+                if not same: _legacy_freeze_refused(cur, "mismatch"); return None
             try: sc = json.loads(txt)
             except ValueError: sc = {}
-            kv = {"scope": dst, "scope_kind": "task"}
+            kv = {"scope": dst, "scope_kind": "task", "scope_legacy": True}
             if "scope_member" not in cur:
                 owner = (sc.get("scope_member") or sc.get("member") or "") if isinstance(sc, dict) else ""
                 if not owner and cur.get("member") and not cur.get("schedule"): owner = cur.get("member") or ""

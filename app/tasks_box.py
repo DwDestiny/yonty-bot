@@ -327,7 +327,10 @@ def _outbox_do(t, r):
     if op == "lease":
         if t.get("status") != "running": raise ValueError("任务不在跑")
         sc = scope_now()
-        rc, msg = tk._mod("devices").take(t, r.get("device", ""), set(sc.get("devices") or []))
+        dev, allow = r.get("device", ""), set(sc.get("devices") or [])
+        rc, msg = tk._mod("devices").take(t, dev, allow)
+        if rc and dev not in allow and any(d.get("name") == dev for d in tk._mod("devices").config().get("devices") or []):
+            msg = tk._mod("actions").scope_refusal(tk._me(), t, msg)   # 设备不在范围里：升级时冻结了旧范围的任务在这里说清为什么
         if rc: raise ValueError(msg)
         return "租约给了"
     raise ValueError(f"不认识的请求 {op}")

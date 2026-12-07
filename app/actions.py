@@ -176,6 +176,14 @@ def _pending_for(tk, subject, name, task=None):
     return ""
 
 
+def scope_refusal(tk, task, text, pid=""):
+    """范围拒绝的文字。升级时冻结了旧范围的任务（scope_legacy）接上说清：后来批的权限这一轮用不上，等这一轮跑完或重派以后才生效，
+    不说“批下来后直接重试”；别的任务有同动作的请求在等批，就提示批下来后直接重试。两种都不是时原样返回。"""
+    if (task or {}).get("scope_legacy"):
+        return text.rstrip("。") + (tk.tr("actions.scope_legacy_waiting", pid=pid) if pid else tk.tr("actions.scope_legacy"))
+    return text + (tk.tr("actions.scope_waiting", pid=pid) if pid else "")
+
+
 def request(tk, name, params, sender, scope=None, direct=False, member_approved=()):
     """提交一个动作，返回 (办成没有, 说明)。不合规抛 ValueError。scope 不是 None 就是定时任务、成员的范围，只能做里面列的。
     成员任务传进来的 scope 要已经是 members.effective_scope 算出的本次范围；不危险的：主人这条链上的（主人私聊的主控 direct、主人派的任务、主人建的定时和成员）直接跑；同事那边来的问主人。
@@ -191,8 +199,8 @@ def request(tk, name, params, sender, scope=None, direct=False, member_approved=
     subject, chain, agent, to = who(tk, sender)
     if scope is not None and name not in scope:
         pid = _pending_for(tk, subject, name, sender.get("task"))
-        tail = "；" + tk.tr("actions.scope_waiting", pid=pid) if pid else ""
-        raise ValueError(f"动作 {name} 不在这个成员或定时任务的权限范围里{tail}")
+        task = (tk.load(int(sender["task"])) or {}) if sender.get("task") else {}
+        raise ValueError(scope_refusal(tk, task, tk.tr("actions.scope_out", name=name), pid))
     if direct: chain = True
     if a.get("daily"):
         per = subject if a.get("daily_per") == "member" else None

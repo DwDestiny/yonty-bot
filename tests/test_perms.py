@@ -309,10 +309,13 @@ class ChainTest(Base):
 # member/temp：发件箱/命令行=任务创建时的冻结范围，主人派的设备钩子=主人链；
 # sched-member/sched-unowned：三个入口都=任务自己的范围（schedule 判定排在 member 前，回报补的 member 不影响设备钩子）；
 # trigger/forced/upper：发件箱/命令行=任务范围，设备钩子=同事链硬拒（owner=false，不看任务范围）。
+# boxed-plain：没有权限范围的 Devin、Pi 任务，开工时只为搭沙箱带一份空范围（box_scope）。当前三个入口同 plain；origin/main 的箱外命令行按空范围拒
+#（别家智能体只在箱里经发件箱调命令，箱外那条实际走不到）。
 # 本分支的故意变化：member/temp 三个入口改成成员当前已批范围（#129）；带所属成员的任务范围改成
 # 任务范围 ∩ 成员当前已批范围；设备钩子和发件箱服务统一，trigger/forced/upper 不再另走同事链硬拒。
 ORIGIN_MAIN_SCOPE_MATRIX = {
     'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
+    'boxed-plain': {'outbox': 'empty-scope', 'cli': 'empty-scope', 'hook': 'owner-chain'},
     'member': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'owner-chain'},
     'sched-member': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
     'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
@@ -323,6 +326,7 @@ ORIGIN_MAIN_SCOPE_MATRIX = {
 }
 CURRENT_SCOPE_MATRIX = {
     'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
+    'boxed-plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
     'member': {'outbox': 'member-live', 'cli': 'member-live', 'hook': 'member-live'},
     'sched-member': {'outbox': 'intersection', 'cli': 'intersection', 'hook': 'intersection'},
     'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
@@ -404,6 +408,25 @@ class ScopeMatrixTest(Base):
         self.assertFalse(got['outbox-lease'][0], got['outbox-lease'][1])
         self.assertTrue(got['cli'][0], got['cli'][1])   # origin/main：箱外无 scope 时仍走主人链
         self.assertTrue(got['hook'][0], got['hook'][1])
+
+    def test_memberless_task_with_only_sandbox_scope_is_judged_like_plain_task(self):
+        """开工时只为搭沙箱写的空范围（box_scope：Devin、Pi 没有权限范围时服务写的）不是权限范围。没有成员的任务和不带范围一样判：
+        发件箱照旧按空范围拒，箱外命令行和设备钩子照主人链。带成员的照旧是任务范围 ∩ 成员当前已批范围，空范围什么都用不上。"""
+        plain = self.e.task(owner=True, member='', status='running')
+        t = self.e.task(owner=True, member='', thing='矩阵-沙箱空范围', status='running')
+        sp = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'scope.json'
+        sp.write_text(json.dumps({'read': [], 'actions': [], 'devices': []}), encoding='utf-8')
+        self.t.update(t['id'], scope=str(sp), scope_kind='task', scope_member='', box_scope=True)   # tasks_run 开工时写的形状
+        t = self.t.load(t['id'])
+        want = {'outbox-act': False, 'outbox-lease': False, 'cli': True, 'hook': True}
+        got = self.entries(t)
+        self.assertEqual({k: v[0] for k, v in got.items()}, want, got)
+        self.assertEqual({k: v[0] for k, v in self.entries(plain).items()}, want, '和不带范围的任务一个判法')
+        m = self.e.task(owner=True, member='M', thing='矩阵-成员带沙箱空范围', status='running')
+        mp = self.e.inst / 'state' / 'tasks' / str(m['id']) / 'scope.json'
+        mp.write_text(json.dumps({'read': [], 'actions': [], 'devices': []}), encoding='utf-8')
+        self.t.update(m['id'], scope=str(mp), scope_kind='task', scope_member='M', box_scope=True)
+        self.assert_entries(self.entries(self.t.load(m['id'])), False, '成员/空范围')
 
     def test_member_and_temp_member_scopes_are_live_in_every_entry(self):
         for row, temp in (('member', False), ('temp', True)):

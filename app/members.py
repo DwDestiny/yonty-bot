@@ -506,10 +506,11 @@ def _scope_kind(t, sc):
 def effective_scope(tk, task, sc=None):
     """这次调用动作和设备的唯一有效范围算法。返回 dict：restricted 为假表示这项本来不带范围；真时 actions/devices 是这次判定用的名单。
     成员底稿（主人或上级直接派给成员的活）按成员当前已批范围；任务自己的被批或强制范围，与 scope_member/范围文件写的所属成员当前已批范围取交。没有所属成员的，只用任务自己的范围。
+    开工时只为搭沙箱写的空范围（任务记录带 box_scope）不是权限范围：没有所属成员时和不带范围一样判。
     任何读不到、读坏、成员不存在、成员已退场、形状不对都抛 ValueError，调用方按拒绝处理。"""
     t = task or {}
     if t.get("schedule") and not t.get("scope"): _scope_refuse(tk, "schedule scope file is missing")
-    if not t.get("member") and not t.get("scope"):
+    if not t.get("member") and (not t.get("scope") or t.get("box_scope")):
         return {"read": [], "tools": [], "mcp": [], "actions": None, "devices": None, "to": "", "restricted": False, "scope_kind": "none", "member": ""}
     if t.get("scope") and not t.get("scope_kind") and sc is None:
         freezer = getattr(tk, "freeze_legacy_scope", None)
@@ -641,12 +642,21 @@ def _merge(a, extra, agent, by):
     return out
 
 
+def _names(refs): return "、".join(refs)
+
+
 def fixed_next_note(tk, member, fixed):
     """启动时固定的权限改完后，给主人的生效说明：哪几类从下一个任务起算，哪些在跑任务还按旧快照。"""
     running = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == member and t.get("status") in tk.ACTIVE]
-    tail = tk.tr("members.perm.running", items="、".join(running)) if running else tk.tr("members.perm.no_running")
-    names = "、".join(tk.plabel("sched_field", k) for k in fixed)
+    tail = tk.tr("members.perm.running", items=_names(running)) if running else tk.tr("members.perm.no_running")
+    names = _names(tk.plabel("sched_field", k) for k in fixed)
     return tk.tr("members.perm.fixed_next", fixed=names, running=tail) + "。"
+
+
+def legacy_frozen_note(tk, member):
+    """升级时冻结了旧范围的在跑任务（scope_legacy）：这次批的权限这一轮到不了它们。批准回执里点名是哪几个、说清怎么办；没有这样的任务返回空串。"""
+    frozen = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == member and t.get("scope_legacy") and t.get("status") in tk.ACTIVE]
+    return tk.tr("members.perm.legacy_frozen", items=_names(frozen)) if frozen else ""
 
 
 def approve(tk, aid, yes=True, late=False, why=""):
@@ -670,7 +680,7 @@ def approve(tk, aid, yes=True, late=False, why=""):
     msg = tk.tr("members.perm.approved", aid=aid, member=x["member"])
     fixed = [k for k in FIXED_SCOPE_KEYS if (x.get("want") or {}).get(k)]
     if fixed: msg += fixed_next_note(tk, x["member"], fixed)
-    return msg
+    return msg + legacy_frozen_note(tk, x["member"])
 
 
 def pending_ids(tk): return [a["id"] for a in load(tk)["approvals"] if a["status"] == "pending"]

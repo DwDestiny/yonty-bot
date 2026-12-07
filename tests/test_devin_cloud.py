@@ -165,6 +165,30 @@ class DevinCloudTest(CloudBase):
         self.assertTrue(out.read_text().startswith('acme/widgets|7|结论：没发现问题\n查了：边界、权限'), out.read_text())
         self.assertFalse(self.published(t), '评审任务不推分支'); self.assertNotIn('合并请求', self.kinds(t, 'done')[-1]['text'].split('评审意见')[0])
 
+    def test_review_task_with_only_sandbox_scope_is_not_frozen_and_posts_after_owner_approval(self):
+        """评审任务没有成员：Devin 开工时服务只为搭沙箱写一份空范围。它不是权限范围，也不再被当成升级前的旧权限范围冻结（#129 复审）：
+        任务记录带服务写的 scope_kind 和 box_scope；登记的动作是危险类时照常提权限请求，主人允许后贴出去；智能体自己经发件箱提的动作照旧被拒。"""
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True); out = self.e.work / 'gh.txt'
+        (d / 'pr-review.json').write_text(json.dumps({'script': f'printf "%s|%s|" "$ACT_REPO" "$ACT_PR" > {out}; cat "$ACT_FILE" >> {out}', 'danger': '对外',
+                                                      'params': {'repo': r'[\w.-]+/[\w.-]+', 'pr': '[0-9]{1,7}', 'file': r'/[\w./ -]{1,300}\.md'}}))
+        os.environ['FCB_TEXT'] = '结论：没问题'; os.environ['FCB_MODE'] = 'ok'
+        self.addCleanup(lambda: os.environ.pop('FCB_TEXT', None))
+        x = self.e.task(agent='devin', agent_first='devin', model='swe-2-1-max', role='评审', thing='评审-危险动作', agent_back={'model': 'sonnet', 'effort': 'high'},
+                        review={'slug': 'acme/widgets', 'number': 8, 'head': 'b' * 40, 'from': '', 'key': 'acme/widgets#8', 'title': 't'})
+        self.t.run(x['id']); t = self.t.load(x['id'])
+        self.assertEqual(t['status'], 'done', self.t.events(x['id']))
+        self.assertEqual((t.get('scope_kind'), t.get('box_scope'), t.get('scope_legacy')), ('task', True, None), '沙箱的空范围由服务当场写明种类，不当成旧范围冻结')
+        self.assertEqual(Path(t['scope']).name, 'scope.json'); self.assertFalse((self.tdir(t) / 'scope-legacy.json').exists())
+        self.assertFalse(self.t.members.effective_scope(self.t._me(), t)['restricted'], '只为搭沙箱的空范围不是权限范围')
+        self.assertFalse(out.exists(), '危险动作等主人定，没有直接贴')
+        reqs = [r for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['exec']['type'] == 'act']
+        self.assertEqual(len(reqs), 1, '照常提了动作的权限请求'); pid = reqs[0]['id']
+        self.assertIn(f'权限请求 {pid}', self.kinds(t, 'done')[-1].get('note') or '', '交回里写明在等主人定')
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):   # 智能体自己经发件箱提的动作：这种任务照旧按空范围拒
+            self.t._outbox_do(t, {'op': 'act', 'name': 'pr-review', 'params': {'repo': 'acme/widgets', 'pr': '8', 'file': str(self.tdir(t) / 'review-comment.md')}})
+        self.assertIn('允许一次', self.e.b.perm_command(self.e.ev(f'/allow {pid}'), f'/allow {pid}', True))
+        self.assertTrue(out.exists(), '主人允许后贴出去了'); self.assertTrue(out.read_text().startswith('acme/widgets|8|结论：没问题'), out.read_text())
+
     def test_fired_review_runs_on_pr_head_with_forced_tools_and_stays_on_devin(self):
         """9.4 第 1 条走一遍真入口：评审成员（Devin）收到合并请求事件，服务起的任务带强制的只读范围，工作区在合并请求的头上、评审智能体、不换成 Claude、不上云；
         意见由登记的动作发出，任务不推分支。"""
