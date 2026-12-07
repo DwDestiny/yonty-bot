@@ -2,7 +2,8 @@
 
 Input:  app/tz.py、scripts/scaffold.py、app/ 下代码和配置源码
 Output: unittest 结果
-Pos:    tests/ 下按功能放的测试。假 /etc/localtime 用指向 zoneinfo 路径的软链接模拟；scaffold 的系统时区用 TZ 环境变量模拟
+Pos:    tests/ 下按功能放的测试。假 /etc/localtime 用指向 zoneinfo 路径的软链接模拟；scaffold 的系统时区用 TZ 环境变量模拟。
+        棘轮看不见的写法：跨函数或条件分支里的别名、getattr 的对象或方法名不是字面量、运行时拼出来的方法名
 """
 import importlib.util
 import io
@@ -361,13 +362,14 @@ def scan_timezone_ratchet(src, rel):
     zi_names, zi_mods = {'ZoneInfo'}, {'zoneinfo'}
     timezone_names, timedelta_names = {'timezone'}, {'timedelta'}
     dt_names, date_names, dt_mods = {'datetime'}, {'date'}, {'datetime'}
-    time_mods, localtime_names = {'time'}, set()
+    time_mods, calendar_mods, localtime_names = {'time'}, {'calendar'}, set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name == 'zoneinfo': zi_mods.add(a.asname or a.name)
                 if a.name == 'datetime': dt_mods.add(a.asname or a.name)
                 if a.name == 'time': time_mods.add(a.asname or a.name)
+                if a.name == 'calendar': calendar_mods.add(a.asname or a.name)
         elif isinstance(n, ast.ImportFrom):
             for a in n.names:
                 if n.module == 'zoneinfo' and a.name == 'ZoneInfo': zi_names.add(a.asname or a.name)
@@ -378,10 +380,13 @@ def scan_timezone_ratchet(src, rel):
                 if n.module == 'time' and a.name == 'localtime': localtime_names.add(a.asname or a.name)
 
     consts = {}
-    for n in ast.walk(tree):   # 具名常量也按值看，OFF = 8 * 3600 挡不住
-        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+    for n in ast.walk(tree):   # 具名常量也按值看，OFF = 8 * 3600、H8: int = 8 * 3600 都挡不住
+        target = None
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name): target = n.targets[0].id
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name): target = n.target.id
+        if target:
             v = _num(n.value)
-            if v is not None: consts[n.targets[0].id] = v
+            if v is not None: consts[target] = v
 
     def num(node):
         if isinstance(node, ast.Name): return consts.get(node.id)
@@ -406,6 +411,63 @@ def scan_timezone_ratchet(src, rel):
     def dt_call(node, method):
         return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == method and cls_kind(node.func.value) == 'datetime'
 
+    aliases = {}
+
+    def method_of(obj, attr):
+        """obj.attr 在时区这件事上是什么；只认能静态看出的 datetime/time/zoneinfo 入口。"""
+        if attr == 'ZoneInfo' and (isinstance(obj, ast.Name) and obj.id in zi_names or _base_name(obj) in zi_mods): return 'ZoneInfo'
+        if attr == 'localtime' and _base_name(obj) in time_mods: return 'time.localtime'
+        if cls_kind(obj) == 'datetime' and attr in ('now', 'today', 'fromtimestamp', 'utcfromtimestamp', 'strptime', 'fromisoformat', 'combine'):
+            return 'datetime.' + attr
+        return ''
+
+    def expr_tag(node, depth=0):
+        """一个表达式是不是某个时间入口本身（Z = ZoneInfo、lt = time.localtime、now = datetime.now、getattr(...)）。"""
+        if depth > 4: return ''
+        if isinstance(node, ast.Name):
+            if node.id in zi_names: return 'ZoneInfo'
+            if node.id in localtime_names: return 'time.localtime'
+            if node.id in aliases: return aliases[node.id]
+        if isinstance(node, ast.Attribute): return method_of(node.value, node.attr)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2:
+            if isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str): return method_of(node.args[0], node.args[1].value)
+        return ''
+
+    for n in ast.walk(tree):   # 先赋值再调用的别名；跨函数、条件赋值和 getattr 的变量名是看不见的写法
+        target = None
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name): target = n.targets[0].id
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name): target = n.target.id
+        if target:
+            tag = expr_tag(n.value)
+            if tag: aliases[target] = tag
+
+    def timezone_cls(node):
+        if isinstance(node, ast.Name) and node.id in timezone_names: return True
+        return isinstance(node, ast.Attribute) and node.attr == 'timezone' and (_base_name(node.value) in dt_mods or cls_kind(node.value) == 'datetime')
+
+    def fixed_utc(node):
+        return isinstance(node, ast.Attribute) and node.attr in ('utc', 'UTC') and timezone_cls(node.value)
+
+    def tzinfo_in_replace(call):
+        """datetime.replace(...) 里有没有给出非 None 的 tzinfo。"""
+        for k in call.keywords:
+            if k.arg == 'tzinfo': return not (isinstance(k.value, ast.Constant) and k.value.value is None)
+        return len(call.args) >= 8 and not (isinstance(call.args[7], ast.Constant) and call.args[7].value is None)
+
+    def naive_timestamp_source(node):
+        """x.timestamp() 的 x 是不是从无时区的 strptime/fromisoformat/combine 一路过来；replace(tzinfo=...) 洗掉的不算。"""
+        chain = []
+        cur = node
+        while isinstance(cur, ast.Call) and isinstance(cur.func, ast.Attribute):
+            chain.append(cur)
+            cur = cur.func.value
+        if not chain: return ''
+        first = chain[-1]
+        if not (isinstance(first.func, ast.Attribute) and cls_kind(first.func.value) == 'datetime'): return ''
+        if first.func.attr not in ('strptime', 'fromisoformat', 'combine'): return ''
+        if any(x.func.attr == 'replace' and tzinfo_in_replace(x) for x in chain[:-1]): return ''
+        return first.func.attr
+
     bad, seen = [], set()
     def note(node, kind):
         key = (node.lineno, kind)
@@ -423,8 +485,8 @@ def scan_timezone_ratchet(src, rel):
                 if 28800 in lr and not all(x is not None for x in lr): note(n, '手工加 8 小时')
         if not isinstance(n, ast.Call): continue
         f = n.func
-        if isinstance(f, ast.Name) and f.id in zi_names: note(n, '直接用 ZoneInfo')
-        elif isinstance(f, ast.Attribute) and f.attr == 'ZoneInfo': note(n, '直接用 ZoneInfo')
+        tag = expr_tag(f)
+        if tag == 'ZoneInfo' or isinstance(f, ast.Name) and f.id in zi_names or isinstance(f, ast.Attribute) and f.attr == 'ZoneInfo': note(n, '直接用 ZoneInfo')
         if (isinstance(f, ast.Name) and f.id in timezone_names) or (isinstance(f, ast.Attribute) and f.attr == 'timezone' and _base_name(f.value) in dt_mods):
             note(n, '直接用固定 timezone')
         is_td = (isinstance(f, ast.Name) and f.id in timedelta_names) or (isinstance(f, ast.Attribute) and f.attr == 'timedelta' and _base_name(f.value) in dt_mods)
@@ -437,25 +499,35 @@ def scan_timezone_ratchet(src, rel):
             if count and total == 28800:
                 note(n, 'timedelta 固定 8 小时')
                 if any(k.arg == 'hours' and num(k.value) == 8 for k in n.keywords): note(n, 'timedelta(hours=8)')
-        if isinstance(f, ast.Attribute) and f.attr == 'localtime' and _base_name(f.value) in time_mods: note(n, 'time.localtime')
-        if isinstance(f, ast.Name) and f.id in localtime_names: note(n, 'time.localtime')
+        if tag == 'time.localtime' or isinstance(f, ast.Attribute) and f.attr == 'localtime' and _base_name(f.value) in time_mods or isinstance(f, ast.Name) and f.id in localtime_names:
+            note(n, 'time.localtime')
         if isinstance(f, ast.Attribute) and _base_name(f.value) in time_mods:
+            if f.attr in ('ctime', 'gmtime', 'asctime'): note(n, 'time.' + f.attr + ' 按固定 UTC 或系统本地时间')
             if f.attr == 'ctime': note(n, 'time.ctime 按系统本地时间')
             if f.attr == 'strftime' and len(n.args) <= 1: note(n, 'time.strftime 缺省用系统本地时间')
             if f.attr == 'mktime': note(n, 'time.mktime 按系统本地时间')
-        if isinstance(f, ast.Attribute):
-            ck = cls_kind(f.value)
-            if ck == 'datetime' and f.attr == 'now':
+        if isinstance(f, ast.Attribute) and f.attr == 'timegm' and _base_name(f.value) in calendar_mods: note(n, 'calendar.timegm 把无时区时间按 UTC 算')
+
+        ck, method = '', ''
+        if tag.startswith('datetime.'): ck, method = 'datetime', tag.split('.', 1)[1]
+        elif isinstance(f, ast.Attribute): ck, method = cls_kind(f.value), f.attr
+        if ck or method:
+            if ck == 'datetime' and method == 'now':
+                tzvals = list(n.args[:1]) + [k.value for k in n.keywords if k.arg == 'tz']
                 tz_positional_none = len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value is None
                 tz_keyword_none = any(k.arg == 'tz' and isinstance(k.value, ast.Constant) and k.value.value is None for k in n.keywords)
                 naive = (not n.args and not n.keywords) or (tz_positional_none and not n.keywords) or (not n.args and tz_keyword_none)
                 if naive: note(n, 'datetime.now() 不带时区')
-            if f.attr == 'today' and ck in ('datetime', 'date'): note(n, ck + '.today() 按系统本地日')
-            if f.attr == 'fromtimestamp':
-                has_tz = len(n.args) >= 2 or any(k.arg == 'tz' for k in n.keywords)
-                if ck == 'date' or ck == 'datetime' and not has_tz: note(n, f.attr + ' 按系统本地时间')
-            if ck == 'datetime' and f.attr == 'utcfromtimestamp': note(n, 'datetime.utcfromtimestamp 返回无时区时间')
-            if f.attr == 'timestamp' and dt_call(f.value, 'strptime'): note(n, '无时区 strptime 再 timestamp 按系统本地时间')
+                elif any(fixed_utc(x) for x in tzvals): note(n, 'datetime.now 固定 UTC')
+            if method == 'today' and ck in ('datetime', 'date'): note(n, ck + '.today() 按系统本地日')
+            if method == 'fromtimestamp':
+                tzvals = list(n.args[1:2]) + [k.value for k in n.keywords if k.arg == 'tz']
+                if ck == 'date' or ck == 'datetime' and not tzvals: note(n, method + ' 按系统本地时间')
+                elif ck == 'datetime' and any(fixed_utc(x) for x in tzvals): note(n, 'fromtimestamp 固定 UTC')
+            if ck == 'datetime' and method == 'utcfromtimestamp': note(n, 'datetime.utcfromtimestamp 返回无时区时间')
+            if method == 'timestamp':
+                source = naive_timestamp_source(f.value) if isinstance(f, ast.Attribute) else ''
+                if source: note(n, '无时区 ' + source + ' 再 timestamp 按系统本地时间')
     return bad
 
 
@@ -518,6 +590,42 @@ class TimezoneRatchetTest(unittest.TestCase):
         self.assertIn('datetime.now() 不带时区', kinds_on('datetime.now(tz=None)'))
         self.assertEqual([], timezone_ratchet_bad())
 
+
+
+    def test_third_review_bypasses_are_caught(self):
+        """第三轮复审试过的写法逐个配样本：每一行都要有至少一条命中。"""
+        src = (
+            'from datetime import datetime, date, timedelta, timezone\n'
+            'from zoneinfo import ZoneInfo\n'
+            'import time, calendar, tasks\n'
+            'H8: int = 8 * 3600\n'
+            'EIGHT: int = 8\n'
+            'def m1(ts): return time.strftime("%m-%d %H:%M", time.gmtime(ts))\n'
+            'def m2(ts): return datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%m-%d %H:%M")\n'
+            'def m3(): return datetime.now(datetime.timezone.utc).strftime("%H:%M")\n'
+            'def m4(): return calendar.timegm(time.strptime("2027-01-01 09:00", "%Y-%m-%d %H:%M"))\n'
+            'def m5(s): return datetime.fromisoformat(s).timestamp()\n'
+            'def m6(s): return datetime.strptime(s, "%Y-%m-%d %H:%M").replace(microsecond=0).timestamp()\n'
+            'def m7(d, t): return datetime.combine(d, t).timestamp()\n'
+            'def m8(): return time.asctime()\n'
+            'def m9(ts): return time.asctime(time.gmtime(ts))\n'
+            'def m10(ts): return time.strftime("%m-%d %H:%M", time.gmtime(ts + H8))\n'
+            'def m11(ts): return datetime.fromtimestamp(ts) + timedelta(hours=EIGHT)\n'
+            'def m12(cfg): Z = ZoneInfo; return Z(cfg.get("tz"))\n'
+            'def m13(ts): lt = time.localtime; return time.strftime("%m-%d %H:%M", lt(ts))\n'
+            'def m14(): now = datetime.now; return now().strftime("%H:%M")\n'
+            'def m15(ts): return getattr(datetime, "fromtimestamp")(ts).strftime("%H:%M")\n'
+            'def m17(ts): return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()\n'
+            'def m18(ts): return datetime.fromtimestamp(ts, timezone(timedelta(hours=8)))\n'
+        )
+        entries = scan_timezone_ratchet(src, 'app/_synthetic.py')
+        lines = src.splitlines()
+        cases = [x for x in lines if x.startswith('def m')]
+        self.assertEqual(17, len(cases))
+        for case in cases:
+            with self.subTest(写法=case):
+                lineno = lines.index(case) + 1
+                self.assertTrue(any(n == lineno for _, n, _, _ in entries), case)
 
 
 class TokyoDisplayMutationTest(unittest.TestCase):
