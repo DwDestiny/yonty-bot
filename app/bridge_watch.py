@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -837,8 +837,38 @@ def retro_rows():
     return [(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log")) for t in tasks.all_tasks()]
 
 
+class RetroNoAgent(Exception):
+    """retro 用途选不出可用智能体：这是预期降级，不记服务异常。"""
+
+
+def retro_agent_ask(prompt, choice):
+    """复盘分析交给 retro 用途选出的非内置智能体。一次性新开，不续会话；护栏和事件核对沿用主控对话那套。"""
+    name = choice["agent"]
+    cls = tasks.agents.AGENTS.get(name)
+    if not cls or not callable(getattr(cls, "chat", None)):
+        raise RuntimeError(f"{name} adapter cannot run one-shot retro analysis")
+    info = tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False)
+    ag = cls(info.get("conf") or {})
+    ws = os.path.join(br.ROOT, "state", "retro-agent")
+    os.makedirs(ws, exist_ok=True)
+    hl = os.path.join(br.ROOT, "state", "retro-agent.log")
+    cmd, stdin, why = ag.chat(tasks, ws, prompt, "", choice.get("model") or "", choice.get("effort") or "", tasks.rules_for(), hl)
+    if why: raise RuntimeError(why)
+    env = dict(br.hook_env(False, False, ""), **ag.chat_env(choice.get("model") or "", hl))
+    try:
+        out, text, rc, tail = br.stream_claude(cmd, stdin, env, feed=ag.chat_stream(choice.get("model") or "", hl, 80), cwd=ws)
+    except (OSError, br.AgentTrouble) as e:
+        raise RuntimeError(str(e) or type(e).__name__)
+    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
+    return (text or out.get("result") or "").strip()
+
+
 def retro_ask(prompt, model):
-    """复盘的一次模型调用：不带工具、不带主人权限、不续会话。"""
+    """复盘的一次模型调用：agent 由 retro 用途的缺省解析决定。Claude 路径保留原来的无工具调用和按用途定的模型。"""
+    choice = tasks.agents.default_for(tasks._me(), "retro")
+    if not choice.get("ok"): raise br.RetroNoAgent(choice.get("error") or "")
+    cls = tasks.agents.AGENTS.get(choice["agent"])
+    if not getattr(cls, "builtin", False): return br.retro_agent_ask(prompt, choice)
     r = subprocess.run(br.base_cmd() + ["--session-id", str(uuid.uuid4()), "--tools", "", "--strict-mcp-config", "--model", model], input=prompt, capture_output=True, text=True,
                        timeout=900, cwd=br.WORKDIR, env=br.hook_env(False, False, ""))
     d = json.loads(r.stdout)
@@ -853,14 +883,17 @@ def retro_label(rows):
     items = retro.rework_items(rows, labels)
     for k in range(0, len(items), 30):
         part = items[k:k + 30]
-        got = retro.parse_labels(br.retro_ask(retro.label_prompt(part, {t["id"]: tasks.ref(t) for _, t, _ in part}), "sonnet"), [x[0] for x in part])
+        prompt = retro.label_prompt(part, {t["id"]: tasks.ref(t) for _, t, _ in part})
+        got = retro.parse_labels(br.retro_ask(prompt, "sonnet"), [x[0] for x in part])
         labels.update(got); br.save(br.RETRO_LABELS, labels)
     return labels
 
 
 def retro_run(days):
     rows = br.retro_rows()
+    no_agent = False
     try: labels = br.retro_label(rows)
+    except br.RetroNoAgent: no_agent = True; labels = br.load(br.RETRO_LABELS, {})
     except Exception: br.log.exception("retro label failed"); labels = br.load(br.RETRO_LABELS, {})
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
@@ -870,8 +903,10 @@ def retro_run(days):
     ids = {t["id"] for t, _ in xs}
     ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
-    try: say = br.retro_ask(retro.review_prompt(head, retro.report(prev, days), ex), "opus")
-    except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"
+    prompt = retro.review_prompt(head, retro.report(prev, days), ex)
+    try: say = br.retro_ask(prompt, "opus")
+    except br.RetroNoAgent: say = tasks.tr("retro.no_agent")
+    except Exception: br.log.exception("retro review failed"); say = tasks.tr("retro.no_agent") if no_agent else "（分析没跑成，只有数据。）"
     return f"每周复盘\n{say}\n\n同意哪条就回我，没同意的不改。\n\n{head}"
 
 

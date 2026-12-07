@@ -46,7 +46,7 @@
 | `tasks.sibling_max_ctx` | `150000` | 上个会话的上下文超过这么多 token 就不再接着，新开会话读档案 |
 | `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
 | `updates.enabled` | `true` | 每天查新版；补丁版空闲时自动装，别的问主人。主人私聊 `/updates` 看和控制 |
-| `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic，`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
+| `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic（这是主人显式选择的 Claude 后端；机器上没装 Claude 时该后端报不可用，旁听仍走它自己的结构化输出智能体），`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
@@ -186,7 +186,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 
 ## state/runtime.json：主控用的模型
 
-主人用 `/model` 给主控定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。老文件里的 `pm` 键 5.0 起没人读，留着不影响。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+主人用 `/model` 给主控定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。老文件里的 `pm` 键 5.0 起没人读，留着不影响。没写的项按 `ctrl_chat` 用途的缺省智能体解析；只有 Claude 那家才有开场白和会话压缩，别家续接走各自适配器，压缩到点跳过。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。任务自己的模型记在任务记录里，不在这个文件。
 
 ## app/deps.json：系统依赖清单
 

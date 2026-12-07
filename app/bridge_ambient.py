@@ -1,4 +1,4 @@
-"""旁听：白名单群不 @ 也读，攒一批交给 Claude 决定插不插话；缓存命中检查。
+"""旁听：白名单群不 @ 也读，攒一批交给有 structured_output 能力的智能体决定插不插话；缓存命中检查。
 
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
@@ -9,11 +9,16 @@ import json, random, re, subprocess, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 dm, tasks, team = br.dm, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["ambient_chats", "ambient_init", "ambient_cmd", "_flatten", "ambient_poll_once", "ambient_flush", "amb_named", "task_judge", "ambient_judge", "amb_parse", "ambient_say", "ambient_loop", "CacheCheckError", "cc_run", "cc_json", "cache_check", "cache_check_run"]
+__all__ = ["ambient_chats", "ambient_agent", "ambient_init", "ambient_cmd", "_flatten", "ambient_poll_once", "ambient_flush", "amb_named", "task_judge", "ambient_judge", "amb_parse", "ambient_say", "ambient_loop", "CacheCheckError", "cc_run", "cc_json", "cache_check", "cache_check_run"]
 
 
 def ambient_chats():
     return br.load(br.AMBIENT_FILE, {}).get("chats", {})
+
+
+def ambient_agent():
+    """旁听用的缺省智能体：structured_output 能力由适配器声明；没有就当旁听自动关闭（不改主人存下的开关）。"""
+    return tasks.agents.default_for(tasks._me(), "ambient")
 
 
 def ambient_init(chat_id):
@@ -37,9 +42,13 @@ def ambient_cmd(chat_id, cmd):
     data = br.load(br.AMBIENT_FILE, {"chats": {}})
     chats = data.setdefault("chats", {})
     if cmd in (c, c + " status"):
+        if not br.ambient_agent().get("ok"):
+            return tasks.tr("ambient.no_structured")
         return ("这个群我在旁听，没 @ 我也会看，觉得该接话才接。" if chat_id in chats else "这个群没开旁听，只有 @ 我才说话。") + \
                (f"\n开关：@我 {br.BT}{c} on{br.BT} / {br.BT}{c} off{br.BT}" if cmd == c else "")
     turn_on = cmd == c + " on"
+    if turn_on and not br.ambient_agent().get("ok"):
+        return tasks.tr("ambient.no_structured")
     if turn_on:
         chats[chat_id] = {"since": tasks.bjtime("%Y-%m-%d %H:%M")}
         br.ambient_init(chat_id)
@@ -60,6 +69,7 @@ def _flatten(msgs):
 
 
 def ambient_poll_once():
+    if not br.ambient_agent().get("ok"): return   # 没有 structured_output：自动关闭；不刷日志、不改主人存下的开关
     now = time.time()
     chats = br.ambient_chats()
     for chat_id in chats:
@@ -100,6 +110,7 @@ def ambient_poll_once():
 
 def ambient_flush(chat_id, msgs):
     """一批消息交给会话 amb:<chat_id>。输出 [不回] 就不发；出错不往群里发任何东西。"""
+    if not br.ambient_agent().get("ok"): return
     if tasks.quota_paused(): return   # 额度暂停时不旁听，过后也不补：隔几小时再插话没意义
     key = "amb:" + chat_id
     st = br.amb.setdefault(chat_id, {"seen": [], "init": True})
