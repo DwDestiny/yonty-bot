@@ -225,8 +225,13 @@ jobs:
           fontdeb="$fontdir/fonts-noto-cjk.deb"
           fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          # 缓存里的本地包用 dpkg -i 装，不碰网络。实跑见过 apt-get install 拿着本地包仍去镜像下载，卡在连接上。
           install_fonts() {
-            bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "$fontdeb"
+            if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
+            # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
+            [ "$last_rc" = 124 ] && return 124
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+            dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
@@ -259,8 +264,12 @@ jobs:
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            # 缓存里的本地包用 dpkg -i 装，不碰网络；缺依赖的由 apt 补（走网络）。最后核对包确实是装好的状态。
             install_chrome() {
-              bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "$chromedeb"
+              if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
+              [ "$last_rc" = 124 ] && return 124
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+              dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
               bounded 300 chrome-download curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
@@ -541,8 +550,13 @@ jobs:
           fontdeb="$fontdir/fonts-noto-cjk.deb"
           fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          # 缓存里的本地包用 dpkg -i 装，不碰网络。实跑见过 apt-get install 拿着本地包仍去镜像下载，卡在连接上。
           install_fonts() {
-            bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "$fontdeb"
+            if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
+            # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
+            [ "$last_rc" = 124 ] && return 124
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+            dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
@@ -575,8 +589,12 @@ jobs:
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            # 缓存里的本地包用 dpkg -i 装，不碰网络；缺依赖的由 apt 补（走网络）。最后核对包确实是装好的状态。
             install_chrome() {
-              bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "$chromedeb"
+              if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
+              [ "$last_rc" = 124 ] && return 124
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+              dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
               bounded 300 chrome-download curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
