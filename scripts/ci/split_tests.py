@@ -1,14 +1,16 @@
 """把全量测试切成几片，分给 CI 的 GitHub 机器并行跑。
 
 Input: tests/ 下所有 test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块、秒、当时的条数）。
-Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号；`count` 输出固定片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数。
+Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号和片数；`count` 输出自动片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数。
     核对不过、有测试没过、有测试被跳过、跑到的编号和该跑的对不上，退出码都是 1。
-Pos: .github/workflows/ci.yml 的测试 matrix 作业用它。分法按文件历史耗时贪心装箱；同一份代码每次分法一样。
+Pos: .github/workflows/ci.yml 的测试 matrix 作业用它。普通片数按预估总时长自动算；超过每片上限的单个文件各占一片。
+    分法按文件历史耗时贪心装箱；同一份代码每次分法一样。
 """
 import collections
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -19,8 +21,9 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DURATIONS = os.path.join(ROOT, "scripts", "ci", "test-durations.txt")
-SHARD_COUNT = 16   # 片数。matrix 也由这里出，改这一个数就换片数
-SHARD_LIMIT = 150   # 每片预估秒数上限；单个文件自己超过时例外，只列出来
+SHARD_TARGET = 120   # 普通片的目标预估秒数；比上限低，给估计误差留余量
+SHARD_LIMIT = 150   # 每片预估秒数上限；单个文件自己超过时例外，只占一片并列出来
+UNKNOWN_TEST_SECONDS = 5.0   # 没有历史耗时的文件按单条 5 秒保守估（2026-12 的历史表里约 98% 单条不超过它）；跑过全量后更新耗时表
 FILE_LIMIT = 900   # 单个测试文件的秒数上限
 TEST_PATTERN = "test_*.py"
 ENV = dict(os.environ)   # 枚举要导入全部测试文件，它们改的环境变量不带进子进程
@@ -121,17 +124,15 @@ def read_durations(path=DURATIONS):
 
 
 def estimate(counts, rows):
-    """按历史耗时估每个测试文件当前的秒数；没有历史的按已知文件的平均单条耗时估。"""
-    present = [(sec, count) for module, (sec, count) in rows.items() if module in counts]
-    avg = sum(sec for sec, _ in present) / sum(count for _, count in present) if present and sum(count for _, count in present) else 0.7
+    """按历史耗时估每个测试文件当前的秒数；没有历史的按保守的单条耗时估。"""
     out = {}
     for module, count in counts.items():
         if module in rows:
             sec, old_count = rows[module]
             out[module] = max(1.0, sec * count / old_count)
         else:
-            out[module] = max(1.0, count * avg)
-    return out, avg
+            out[module] = max(1.0, count * UNKNOWN_TEST_SECONDS)
+    return out
 
 
 def brief(items, limit=5):
@@ -140,21 +141,80 @@ def brief(items, limit=5):
     return "、".join(map(str, items[:limit])) + more
 
 
+def heavy_modules(estimates):
+    """自己超过每片上限、必须各占一片的测试文件。"""
+    return sorted((m for m, sec in estimates.items() if sec > SHARD_LIMIT), key=lambda m: (-estimates[m], m))
+
+
+def pack_modules(estimates, shard_count):
+    """把测试文件装进指定片数。超重文件先按顺序各占一片，其余按耗时贪心装箱。"""
+    modules = {i: [] for i in range(1, shard_count + 1)}
+    totals = {i: 0.0 for i in range(1, shard_count + 1)}
+    pinned = set()
+    for shard, module in enumerate(heavy_modules(estimates), 1):
+        if shard > shard_count:
+            break
+        modules[shard].append(module)
+        totals[shard] += estimates[module]
+        pinned.add(module)
+
+    flexible = list(range(len(pinned) + 1, shard_count + 1))
+    if not flexible:
+        flexible = list(range(1, shard_count + 1))   # 手动给少了片数时先装完，错误由 build 报
+    for module, sec in sorted((x for x in estimates.items() if x[0] not in pinned), key=lambda x: (-x[1], x[0])):
+        shard = min(flexible, key=lambda i: (totals[i], i))
+        modules[shard].append(module)
+        totals[shard] += sec
+    return modules, totals
+
+
+def over_limit_shards(modules, totals, estimates, limit=SHARD_LIMIT):
+    """超过每片上限、又不是单个超重文件自己撑起来的片号。"""
+    out = []
+    for shard, total in sorted(totals.items()):
+        if total <= limit:
+            continue
+        if len(modules[shard]) == 1 and estimates[modules[shard][0]] > limit:
+            continue
+        out.append(shard)
+    return out
+
+
+def base_shard_count(estimates):
+    """按总预估时长算出的起始片数：普通文件按目标值折算，超重文件各占一片。"""
+    if not estimates:
+        return 1
+    heavy = len(heavy_modules(estimates))
+    normal = [(m, sec) for m, sec in estimates.items() if sec <= SHARD_LIMIT]
+    if not normal:
+        return heavy
+    total = sum(sec for _, sec in normal)
+    normal_shards = min(len(normal), max(1, math.ceil(total / SHARD_TARGET)))
+    return heavy + normal_shards
+
+
+def automatic_shard_count(estimates):
+    """自动片数。起始值按总预估时长算；不可分割的文件装不进上限时，继续加片。"""
+    if not estimates:
+        return 1
+    for count in range(base_shard_count(estimates), len(estimates) + 1):
+        modules, totals = pack_modules(estimates, count)
+        if not over_limit_shards(modules, totals, estimates):
+            return count
+    return len(estimates)
+
+
 def over_limit(info, limit=SHARD_LIMIT):
     """超过每片上限、又不是单个文件自己撑起来的片。"""
     bad = []
-    for shard, total in sorted(info["totals"].items()):
-        if total <= limit:
-            continue
-        modules = info["modules"][shard]
-        if len(modules) == 1 and info["estimates"][modules[0]] > limit:
-            continue
-        bad.append(f"第 {shard} 片预估 {total:.0f} 秒，超过每片上限 {limit} 秒；提高 SHARD_COUNT 或更新耗时表")
+    for shard in over_limit_shards(info["modules"], info["totals"], info["estimates"], limit):
+        total = info["totals"][shard]
+        bad.append(f"第 {shard} 片预估 {total:.0f} 秒，超过每片上限 {limit} 秒；片数太少或耗时表不准")
     return bad
 
 
 def partition_bad(part, every, shard_count):
-    """核对一组分片：片数等于固定片数、两两不相交、并集正好是 discover 出的全量。"""
+    """核对一组分片：片数等于预定片数、两两不相交、并集正好是 discover 出的全量。"""
     bad = []
     if len(part) != shard_count:
         bad.append(f"片数要是 {shard_count}，实际分出 {len(part)} 片")
@@ -190,7 +250,7 @@ def partition_bad(part, every, shard_count):
     return bad
 
 
-def build(shard_count=SHARD_COUNT):
+def build(shard_count=None):
     """返回（{片号: 测试编号}, 问题, 分片细节）。只按测试文件分，同一份代码分法确定。"""
     tests, errors, seen_modules = load()
     every = [t.id() for t in tests]
@@ -202,17 +262,20 @@ def build(shard_count=SHARD_COUNT):
     bad += ["tests/ 下有测试文件没被 unittest discover 收进来：" + rel for rel in missing_files]
     dup = sorted(i for i, n in collections.Counter(every).items() if n > 1)
     bad += ["全量里编号重复：" + i for i in dup]
-    if not isinstance(shard_count, int) or shard_count <= 0:
-        bad.append("片数要是正整数")
-        shard_count = SHARD_COUNT
 
-    estimates, avg = estimate(counts, rows)
-    modules = {i: [] for i in range(1, shard_count + 1)}
-    totals = {i: 0.0 for i in range(1, shard_count + 1)}
-    for module, sec in sorted(estimates.items(), key=lambda x: (-x[1], x[0])):
-        shard = min(totals, key=lambda i: (totals[i], i))
-        modules[shard].append(module)
-        totals[shard] += sec
+    estimates = estimate(counts, rows)
+    automatic = automatic_shard_count(estimates)
+    if shard_count is None:
+        shard_count = automatic
+    elif not isinstance(shard_count, int) or shard_count <= 0:
+        bad.append("片数要是正整数")
+        shard_count = automatic
+
+    heavy = heavy_modules(estimates)
+    minimum = len(heavy) + (1 if len(estimates) > len(heavy) else 0)
+    if shard_count < minimum:
+        bad.append(f"超过每片上限的单个测试文件各占一片，剩余文件至少还要一片；片数至少是 {minimum}，收到 {shard_count}")
+    modules, totals = pack_modules(estimates, shard_count)
 
     by_module = {m: [] for m in counts}
     for i in every:
@@ -221,31 +284,43 @@ def build(shard_count=SHARD_COUNT):
     bad += partition_bad(part, every, shard_count)
 
     info = {
-        "every": every, "counts": counts, "estimates": estimates, "average": avg,
+        "every": every, "counts": counts, "estimates": estimates,
         "modules": {i: sorted(modules[i]) for i in modules}, "totals": totals,
         "unknown": sorted(set(counts) - set(rows)),
         "stale": sorted(set(rows) - set(counts)),
+        "shard_count": shard_count, "base_shard_count": base_shard_count(estimates),
+        "automatic_shard_count": automatic,
     }
     bad += over_limit(info)
     return part, bad, info
 
 
+def estimate_notes(info):
+    """估计口径里需要人看见的几行：超重单文件、没有历史的文件、耗时表里的旧文件。"""
+    lines = []
+    heavy = [(m, info["estimates"][m]) for m in heavy_modules(info["estimates"])]
+    if heavy:
+        lines.append("单个测试文件自己超过每片上限（各占一片，不拆文件）：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
+    if info["unknown"]:
+        unknown = "、".join(f"{m}（{info['counts'][m]} 条，估 {info['estimates'][m]:.0f} 秒）" for m in info["unknown"])
+        lines.append(f"没有历史时长、按每条 {UNKNOWN_TEST_SECONDS:.0f} 秒保守估的文件：" + unknown)
+    if info["stale"]:
+        lines.append("历史耗时表里已没有这个文件（不影响分片，下次更新表时删掉）：" + "、".join(info["stale"]))
+    return lines
+
+
 def print_plan(part, info):
     total = len(info["every"])
-    print(f"全量 {total} 条，{len(info['counts'])} 个测试文件，分 {len(part)} 片，编号指纹 {digest(info['every'])}")
+    print(f"全量 {total} 条，{len(info['counts'])} 个测试文件，分 {len(part)} 片"
+          f"（目标 {SHARD_TARGET} 秒/片，上限 {SHARD_LIMIT} 秒/片），编号指纹 {digest(info['every'])}")
     for i in sorted(part):
         print(f"第 {i} 片：{len(part[i])} 条，{len(info['modules'][i])} 个文件，预估 {info['totals'][i]:.0f} 秒")
         print("  " + " ".join(info["modules"][i]))
-    heavy = [(m, sec) for m, sec in sorted(info["estimates"].items()) if sec > SHARD_LIMIT]
-    if heavy:
-        print("单个测试文件自己超过每片上限（不拆文件，加片也降不下来）：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
-    if info["unknown"]:
-        print("没有历史时长、按条数估的文件：" + "、".join(info["unknown"]))
-    if info["stale"]:
-        print("历史耗时表里已没有这个文件（不影响分片，下次更新表时删掉）：" + "、".join(info["stale"]))
+    for line in estimate_notes(info):
+        print(line)
 
 
-def split(shard_count=SHARD_COUNT):
+def split(shard_count=None):
     """返回（{片号: 测试编号}, 问题），并打印这一版分法。"""
     part, bad, info = build(shard_count)
     print_plan(part, info)
@@ -283,7 +358,7 @@ def scope():
     return ["systemd-run", "--user", "--scope", "-q", "--"] if ok else []
 
 
-def run(shard, shard_count=SHARD_COUNT):
+def run(shard, shard_count=None):
     part, bad = split(shard_count)
     if bad:
         print("\n".join(bad))
@@ -335,19 +410,32 @@ def positive_int(text):
 
 
 def matrix():
-    part, bad, info = build(SHARD_COUNT)
+    """给 CI 输出同一份分片结果：片号列表和片数。估计口径的说明写到 stderr，供作业日志查看。"""
+    part, bad, info = build()
+    for line in estimate_notes(info):
+        print(line, file=sys.stderr)
     if bad or not part:
         print("\n".join(bad) or "分不出测试片", file=sys.stderr)
         return 1
-    print(json.dumps(list(range(1, SHARD_COUNT + 1)), separators=(",", ":")))
+    payload = {"shard_count": len(part), "shards": list(range(1, len(part) + 1))}
+    print(json.dumps(payload, separators=(",", ":")))
+    return 0
+
+
+def count():
+    part, bad, info = build()
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        return 1
+    print(info["shard_count"])
     return 0
 
 
 def main(argv):
     sys.path[0] = os.getcwd()   # 跟 python3 -m unittest 一样，不让脚本目录盖住别的模块
     if argv and argv[0] == "check" and len(argv) in (1, 2):
-        shard_count = positive_int(argv[1]) if len(argv) == 2 else SHARD_COUNT
-        if not shard_count:
+        shard_count = positive_int(argv[1]) if len(argv) == 2 else None
+        if len(argv) == 2 and not shard_count:
             print("片数要是正整数", file=sys.stderr)
             return 2
         bad = split(shard_count)[1]
@@ -356,12 +444,11 @@ def main(argv):
     if argv == ["matrix"]:
         return matrix()
     if argv == ["count"]:
-        print(SHARD_COUNT)
-        return 0
+        return count()
     if len(argv) in (2, 3) and argv[0] == "run":
         shard = positive_int(argv[1])
-        shard_count = positive_int(argv[2]) if len(argv) == 3 else SHARD_COUNT
-        if shard and shard_count:
+        shard_count = positive_int(argv[2]) if len(argv) == 3 else None
+        if shard and (len(argv) == 2 or shard_count):
             return run(shard, shard_count)
         print("片号和片数都要是正整数", file=sys.stderr)
         return 2

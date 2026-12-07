@@ -27,8 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      shards: ${{ steps.shards.outputs.shards }}
-      shard_count: ${{ steps.shards.outputs.shard_count }}
+      plan: ${{ steps.shards.outputs.plan }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -45,19 +44,18 @@ jobs:
       - name: 算测试分片
         id: shards
         run: |
-          shards="$(python3 scripts/ci/split_tests.py matrix)"
-          shard_count="$(python3 scripts/ci/split_tests.py count)"
-          python3 - "$shards" "$shard_count" <<'PY'
+          plan="$(python3 scripts/ci/split_tests.py matrix)"
+          python3 - "$plan" <<'PY'
           import json, sys
-          shards = json.loads(sys.argv[1])
-          shard_count = int(sys.argv[2])
+          plan = json.loads(sys.argv[1])
+          shards = plan["shards"]
+          shard_count = plan["shard_count"]
           want = list(range(1, shard_count + 1))
-          if shards != want:
-              raise SystemExit(f"matrix 片号 {shards} 和固定片数 {shard_count} 不一致")
+          if shards != want or len(shards) != shard_count:
+              raise SystemExit(f"matrix 片号 {shards} 和自动片数 {shard_count} 不一致")
+          print(f"测试分片：{shards}，自动片数：{shard_count}")
           PY
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          echo "shard_count=$shard_count" >> "$GITHUB_OUTPUT"
-          echo "测试分片：$shards，固定片数：$shard_count"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
   docs:
     name: docs
@@ -147,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.shards.outputs.shards) }}
+        shard: ${{ fromJSON(needs.shards.outputs.plan).shards }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -220,7 +218,9 @@ jobs:
 
       - name: 这一片测试
         timeout-minutes: 8
-        run: python3 scripts/ci/split_tests.py run "${{ matrix.shard }}"
+        env:
+          SHARD_COUNT: ${{ fromJSON(needs.shards.outputs.plan).shard_count }}
+        run: python3 scripts/ci/split_tests.py run "${{ matrix.shard }}" "$SHARD_COUNT"
 
   ci-ok:
     name: ci-ok
@@ -234,8 +234,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.shards.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          SHARD_COUNT: ${{ needs.shards.outputs.shard_count }}
-          SHARD_LIST: ${{ needs.shards.outputs.shards }}
+          PLAN: ${{ needs.shards.outputs.plan }}
         run: |
           python3 - <<'PY'
           import json, os, sys
@@ -247,21 +246,23 @@ jobs:
                   bad.append(f"{name}={os.environ[name]}，不是 success")
 
           try:
-              expected = int(os.environ.get("SHARD_COUNT", ""))
-          except ValueError:
-              expected = 0
-          try:
-              shards = json.loads(os.environ.get("SHARD_LIST", ""))
+              plan = json.loads(os.environ.get("PLAN", ""))
           except json.JSONDecodeError:
+              plan = {}
+          expected = plan.get("shard_count")
+          shards = plan.get("shards")
+          if not isinstance(expected, int) or expected <= 0:
+              expected = 0
+          if not isinstance(shards, list):
               shards = []
           want = list(range(1, expected + 1)) if expected else []
           if not expected:
-              bad.append("固定片数输出缺失或不是正整数")
-          elif shards != want:
-              bad.append(f"matrix 片号 {shards} 和固定片数 {expected} 不一致")
+              bad.append("自动片数输出缺失或不是正整数")
+          elif shards != want or len(shards) != expected:
+              bad.append(f"matrix 片号 {shards} 和自动片数 {expected} 不一致")
           successful_shards = len(shards) if os.environ["TEST_RESULT"] == "success" else None
           if os.environ["TEST_RESULT"] == "success" and successful_shards != expected:
-              bad.append(f"实际成功的测试作业数 {successful_shards} 不等于固定片数 {expected}")
+              bad.append(f"实际成功的测试作业数 {successful_shards} 不等于自动片数 {expected}")
 
           if bad:
               print("；".join(bad))

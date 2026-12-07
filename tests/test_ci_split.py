@@ -1,4 +1,4 @@
-"""CI 分片：片数固定、各片不重复不遗漏、unittest discover 盲区、单片的执行核对。
+"""CI 分片：片数自动算、各片不重复不遗漏、unittest discover 盲区、单片的执行核对。
 
 Input:  scripts/ci/split_tests.py；临时目录里的小测试集
 Output: unittest 结果
@@ -26,6 +26,12 @@ class T(unittest.TestCase):
     def test_x(self):
         pass
 """
+
+
+def passing_tests(count):
+    """一个有 count 条通过用例的测试文件。"""
+    return ("import unittest\nclass T(unittest.TestCase):\n"
+            + "".join(f"    def test_{i}(self):\n        pass\n" for i in range(count)))
 
 
 class SmallRepo:
@@ -100,7 +106,8 @@ class SplitTest(unittest.TestCase):
         every = sorted(x for ids in part.values() for x in ids)
         self.assertEqual(len(every), len(set(every)), "各片里有重复编号")
         self.assertEqual(every, sorted(t.id() for t in ST.load()[0]), "各片相加不等于全量")
-        self.assertEqual(len(part), ST.SHARD_COUNT)
+        self.assertEqual(len(part), info["shard_count"])
+        self.assertEqual(info["shard_count"], info["automatic_shard_count"])
         self.assertTrue(all(part.values()), "有空的分片")
 
     def test_sharding_is_deterministic_and_meets_the_time_budget(self):
@@ -121,23 +128,29 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(over, [], "多文件组成的一片超过每片上限，要增加片数或更新耗时表")
         self.assertLessEqual(max(flexible) - min(flexible), 10, f"多文件组成的各片不均衡：{flexible}")
 
-    def test_matrix_and_count_output_match_configured_shard_count(self):
+    def test_matrix_and_count_output_match_automatic_shard_count(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = ST.matrix()
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out.getvalue()), list(range(1, ST.SHARD_COUNT + 1)))
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["shards"], list(range(1, payload["shard_count"] + 1)))
+        self.assertEqual(payload["shard_count"], ST.build()[2]["automatic_shard_count"])
 
         repo = SmallRepo(self)
+        repo.write("tests/test_a.py", PASS_TEST)
+        r = repo.cli("matrix")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("保守估", r.stderr, "CI 生成 matrix 时要把没历史耗时的文件写进日志")
         r = repo.cli("count")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(int(r.stdout.strip()), ST.SHARD_COUNT)
+        self.assertEqual(int(r.stdout.strip()), 1)
 
-    def test_duration_estimate_scales_and_unknown_files_use_average(self):
-        estimates, avg = ST.estimate({"test_a": 10, "test_b": 4}, {"test_a": (10, 5)})
-        self.assertEqual(avg, 2)
+    def test_duration_estimate_scales_and_unknown_files_use_conservative_value(self):
+        estimates = ST.estimate({"test_a": 10, "test_b": 4}, {"test_a": (10, 5)})
         self.assertEqual(estimates["test_a"], 20, "同一个文件用例数变了，历史耗时按条数比例折算")
-        self.assertEqual(estimates["test_b"], 8, "没有历史的文件按平均单条耗时估")
+        self.assertEqual(estimates["test_b"], 4 * ST.UNKNOWN_TEST_SECONDS, "没有历史的文件按保守单条耗时估")
 
     def test_bad_duration_rows_are_reported(self):
         with tempfile.TemporaryDirectory() as d:
@@ -160,6 +173,43 @@ class SplitTest(unittest.TestCase):
         bad = ST.over_limit(info)
         self.assertEqual(len(bad), 1, bad)
         self.assertIn("第 2 片", bad[0])
+
+    def test_automatic_count_adds_shards_when_indivisible_files_do_not_fit(self):
+        estimates = {"test_a": 80.0, "test_b": 80.0, "test_c": 80.0}
+        self.assertEqual(ST.base_shard_count(estimates), 2, "240 秒按 120 秒目标先算出 2 片")
+        self.assertEqual(ST.automatic_shard_count(estimates), 3, "3 个 80 秒文件装不进 2 片 150 秒上限，自动再加 1 片")
+
+        mixed = {"test_heavy": 200.0, "test_a": 60.0, "test_b": 60.0}
+        self.assertEqual(ST.base_shard_count(mixed), 2, "超上限文件自己占一片，它的时长不再摊进普通片的片数")
+
+    def test_check_accepts_big_unknown_file_and_adds_one_shard(self):
+        repo = SmallRepo(self)
+        repo.write("tests/test_a.py", passing_tests(20))
+        repo.write("tests/test_b.py", passing_tests(20))
+        repo.write("scripts/ci/test-durations.txt", "test_a 40 20\ntest_b 40 20\n")
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(int(r.stdout.strip()), 1)
+
+        repo.write("tests/test_newbig.py", passing_tests(25))   # 没历史，25 × 5 = 125 秒；总估值 205 秒，按 120 秒目标要两片
+        r = repo.cli("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("test_newbig", r.stdout)
+        self.assertIn("没有历史时长", r.stdout)
+        self.assertNotIn("单个测试文件自己超过每片上限", r.stdout)
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(int(r.stdout.strip()), 2, "一个没历史的大测试文件把总估值推过目标值，片数自动加一")
+
+        repo.write("tests/test_huge.py", passing_tests(31))   # 31 × 5 = 155 秒，自己超过每片上限
+        r = repo.cli("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("单个测试文件自己超过每片上限", r.stdout)
+        self.assertIn("第 1 片：31 条，1 个文件", r.stdout)
+        self.assertNotIn("超过每片上限 150 秒；", r.stdout)
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(int(r.stdout.strip()), 3, "超上限的单个文件再单独占一片，核对不红")
 
 
 class RunShardTest(unittest.TestCase):

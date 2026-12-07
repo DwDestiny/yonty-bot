@@ -3,8 +3,8 @@
 # test_ci_split、test_acc_model_label 是当时没有的模块，取自 2026-12-06 本机单跑（不足 1 秒按 1 秒记）。
 # test_acc_agent_discover、test_acc_trigger_upsert、test_i18n、test_i18n_static、test_private_guard、test_stateguard 取自 2026-12-07 本机单跑；当时机器有其他测试负载，耗时偏大。
 # test_state_atomic_ratchet 同样取自 2026-12-07 本机单跑。
-# 新文件没有行时，split_tests.py 按已知文件的平均单条耗时乘条数估；文件里用例数变了按比例折算。
-# 调法：CI 日志末尾有每片各文件耗时。拿较新的一次全量运行更新本文件；剔除单个文件自己超过 150 秒的片后，最慢一片预估超过 150 秒就提高 split_tests.py 的 SHARD_COUNT。
+# 新文件没有行时，split_tests.py 按单条 5 秒的保守值估；文件里用例数变了按比例折算。
+# 调法：CI 日志末尾有每片各文件耗时。拿较新的一次全量运行更新本文件；片数按预估总时长自动算，不用手调。单个文件自己超过 150 秒只占一片并列出来，不拆文件。
 test_acc_agent_registry 3 7
 test_acc_model_label 4 7
 test_agent_choice 8 9
