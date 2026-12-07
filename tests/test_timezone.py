@@ -10,6 +10,8 @@ import json
 import os
 import re
 import ast
+import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -92,10 +94,11 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.home = self.base / 'home'; self.home.mkdir()
         self.inst = self.home / 'bots' / 'tzcase'
 
-    def run_scaffold(self, tz=None, inst=None, script=None):
+    def run_scaffold(self, tz=None, inst=None, script=None, env_extra=None):
         env = dict(os.environ, HOME=str(self.home))
         if tz is None: env.pop('TZ', None)
         else: env['TZ'] = tz
+        env.update(env_extra or {})
         return subprocess.run([sys.executable, str(script or ROOT / 'scripts' / 'scaffold.py'), str(inst or self.inst), '--no-npm'],
                               capture_output=True, text=True, env=env, timeout=90)
 
@@ -161,7 +164,6 @@ class ScaffoldTimezoneTest(unittest.TestCase):
 
     def test_existing_instance_upgrade_fills_beijing_timezone(self):
         """没有“跟系统时区”标记的实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
-        self.test_timezone_write_rereads_config_before_patching()
         self.prepare_old_instance()
         self.assert_upgrade_fills_beijing()
 
@@ -214,12 +216,59 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         meta = json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
         self.assertIs(meta.get('timezone_follows_system'), True)
 
+    def test_timezone_write_failure_fails_before_current_switch(self):
+        """升级要补 timezone 却写不进 config.json：scaffold 在切 current 前失败，版本、生成记录和钟点要用的配置都留在原样。"""
+        self.prepare_old_instance()
+        cfg_p = self.inst / 'config.json'
+        cfg_p.chmod(0o444)
+        self.addCleanup(lambda: cfg_p.exists() and cfg_p.chmod(0o644))
+        current = os.readlink(self.inst / 'current')
+        releases = sorted(os.listdir(self.inst / 'releases'))
+        meta = (self.inst / 'yonty-bot.json').read_bytes()
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('没写成', r.stderr)
+        self.assertIn('current 没换', r.stderr)
+        self.assertEqual(os.readlink(self.inst / 'current'), current)
+        self.assertEqual(sorted(os.listdir(self.inst / 'releases')), releases)
+        self.assertEqual((self.inst / 'yonty-bot.json').read_bytes(), meta)
+        self.assertNotIn('timezone', self.read_cfg())
+
     def test_timezone_write_rereads_config_before_patching(self):
-        """升级写 timezone 前必须重读 config.json；删掉重读后，主人刚写入的合法 timezone 会被补写盖掉。"""
-        src = (ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8')
-        body = src[src.index('def write_timezone_cfg(value):'):src.index('TZ_WRITTEN = ""')]
-        self.assertLess(body.index('with open(CFG_FILE, encoding="utf-8") as f: current = json.load(f)'), body.index('cur = current.get("timezone")'))
-        self.assertIn('if isinstance(cur, str) and cur.strip(): return ""', body)
+        """scaffold 开头读过 config.json 后，另一个写入方在写 timezone 前保存了别的改动：写前重读、只补 timezone，对方的改动和补写的时区都在。"""
+        self.prepare_old_instance()
+        git = shutil.which('git')
+        if not git: self.skipTest('没有 git')
+        bindir = self.base / 'git-gate'; bindir.mkdir()
+        marker, go = self.base / 'git-called', self.base / 'git-go'
+        script = bindir / 'git'
+        script.write_text('#!/bin/sh\n'
+                          f'printf x >> {shlex.quote(str(marker))}\n'
+                          f'while [ ! -f {shlex.quote(str(go))} ]; do sleep 0.01; done\n'
+                          f'exec {shlex.quote(git)} "$@"\n', encoding='utf-8')
+        script.chmod(0o755)
+        env = dict(os.environ, HOME=str(self.home), TZ='Europe/Berlin', PATH=str(bindir) + os.pathsep + os.environ.get('PATH', ''))
+        proc = subprocess.Popen([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            deadline = time.time() + 15
+            while not marker.exists():
+                if proc.poll() is not None: self.fail('scaffold 在第一次 git 调用前退出了')
+                if time.time() > deadline: self.fail('scaffold 没有走到写 timezone 前的 git 调用')
+                time.sleep(0.01)
+            cfg = self.read_cfg()
+            cfg['owner_note'] = '另一个进程保存的改动'
+            (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            go.touch()
+            out, err = proc.communicate(timeout=60)
+        finally:
+            go.touch()
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+        self.assertEqual(proc.returncode, 0, out + err)
+        cfg = self.read_cfg()
+        self.assertEqual(cfg.get('timezone'), 'Asia/Shanghai')
+        self.assertEqual(cfg.get('owner_note'), '另一个进程保存的改动')
 
     def test_previous_version_upgrade_keeps_schedule_clock(self):
         """上一版实例升级到本版：同一个每天 09:00，升级前后算出的下次运行时刻一致。"""
@@ -439,17 +488,34 @@ class TimezoneRatchetTest(unittest.TestCase):
             'from zoneinfo import ZoneInfo as ZI\n'
             'from datetime import timezone as _tz, timedelta as _td\n'
             'import time\n'
-            'from datetime import datetime\n'
+            'from datetime import datetime, date\n'
+            'H8 = 8 * 3600\n'
             'def _alias(cfg): return ZI(cfg.get("tz") or "PRC")\n'
             'def _offset(): return _tz(offset=_td(hours=8))\n'
             'def _concat(): return ZI("Asia" + "/Shanghai")\n'
             'def _plus8(ts): return time.strftime("%m-%d %H:%M", time.gmtime(ts + 8 * 3600))\n'
             'def _now(): return datetime.now().strftime("%m-%d %H:%M")\n'
             'def _local(ts): return time.strftime("%m-%d %H:%M", time.localtime(ts))\n'
+            'def _today(): return datetime.today()\n'
+            'def _date_today(): return date.today()\n'
+            'def _fromts(ts): return datetime.fromtimestamp(ts)\n'
+            'def _timefuncs(ts, tup): return time.ctime(ts), time.strftime("%H:%M"), time.mktime(tup)\n'
+            'def _strptime_ts(s): return datetime.strptime(s, "%Y-%m-%d").timestamp()\n'
+            'def _named_plus8(ts): return time.strftime("%m-%d %H:%M", time.gmtime(ts + H8))\n'
+            'def _now_none(): return datetime.now(tz=None)\n'
+            'def _utcfrom(ts): return datetime.utcfromtimestamp(ts)\n'
+            'def _minutes8(): return _td(minutes=480)\n'
         )
-        kinds = {k for _, _, k, _ in scan_timezone_ratchet(bypass, 'app/_synthetic.py')}
-        for k in ('直接用 ZoneInfo', '直接用固定 timezone', 'timedelta(hours=8)', '拼出 Asia/Shanghai', '手工加 8 小时', 'time.localtime', 'datetime.now() 不带时区'):
+        entries = scan_timezone_ratchet(bypass, 'app/_synthetic.py')
+        kinds = {k for _, _, k, _ in entries}
+        for k in ('直接用 ZoneInfo', '直接用固定 timezone', 'timedelta(hours=8)', '拼出 Asia/Shanghai', '手工加 8 小时', 'time.localtime', 'datetime.now() 不带时区',
+                  'datetime.today() 按系统本地日', 'date.today() 按系统本地日', 'fromtimestamp 按系统本地时间', 'time.ctime 按系统本地时间',
+                  'time.strftime 缺省用系统本地时间', 'time.mktime 按系统本地时间', '无时区 strptime 再 timestamp 按系统本地时间',
+                  'datetime.utcfromtimestamp 返回无时区时间', 'timedelta 固定 8 小时'):
             self.assertIn(k, kinds)
+        kinds_on = lambda text: {k for _, _, k, line in entries if text in line}
+        self.assertIn('手工加 8 小时', kinds_on('ts + H8'), '具名常量按值展开后也要认出手工加 8 小时')
+        self.assertIn('datetime.now() 不带时区', kinds_on('datetime.now(tz=None)'))
         self.assertEqual([], timezone_ratchet_bad())
 
 
