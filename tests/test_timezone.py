@@ -201,19 +201,20 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual((self.inst / 'config.json').read_bytes(), before)
         self.assertNotIn('补了 Asia/Shanghai', r.stdout)
 
-    def test_unmarked_owner_cleared_timezone_is_not_changed_during_marker_migration(self):
-        """标记落地前生成的本版实例，主人已经清空 timezone：升级只补标记，不把钟点写回北京。"""
+    def test_unmarked_empty_timezone_is_filled_as_beijing(self):
+        """没有标记的老实例 timezone 是空串：上一版空串就是北京时间，升级补 Asia/Shanghai，不改成跟系统。"""
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.remove_timezone_marker()
         cfg = self.read_cfg(); cfg['timezone'] = ''
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        before = (self.inst / 'config.json').read_bytes()
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.inst / 'config.json').read_bytes(), before)
-        self.assertNotIn('补了 Asia/Shanghai', r.stdout)
+        self.assertEqual(self.read_cfg().get('timezone'), 'Asia/Shanghai')
+        self.assertIn('补了 Asia/Shanghai', r.stdout)
+        self.assertIn('上一版没写或写空都按北京时间', r.stdout)
+        self.assertIn('定时任务钟点不变', r.stdout)
         meta = json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
         self.assertIs(meta.get('timezone_follows_system'), True)
 

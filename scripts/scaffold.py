@@ -83,11 +83,11 @@ def has_system_timezone(meta):
     """这个实例是不是“跟系统时区”落地之后生成的：只认生成记录里的明确标记，不按版本号猜。"""
     return meta.get("timezone_follows_system") is True
 
-TZ_WRITE, TZ_FALLBACK, TZ_SYSTEM, TZ_UPGRADE = "", False, "", False   # 新实例写探测到的系统时区；老实例没写过的补 Asia/Shanghai，升级不把原来的北京钟点改掉
+TZ_WRITE, TZ_FALLBACK, TZ_SYSTEM, TZ_UPGRADE = "", False, "", False   # 新实例写探测到的系统时区；老实例没写过或写空的补 Asia/Shanghai，升级不把原来的北京钟点改掉
 _tz0 = CFG.get("timezone")
 if _tz0 is None or (isinstance(_tz0, str) and not _tz0.strip()):
     TZ_SYSTEM, TZ_SYSTEM_FALLBACK = tzone.system_source()
-    if INSTALLED and not has_system_timezone(META) and _tz0 is None: TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
+    if INSTALLED and not has_system_timezone(META): TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
     elif not INSTALLED: TZ_WRITE, TZ_FALLBACK = TZ_SYSTEM, TZ_SYSTEM_FALLBACK
     if TZ_WRITE: CFG["timezone"] = TZ_WRITE
 
@@ -624,7 +624,7 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
 if TZ_WRITE:
     if TZ_WRITTEN and TZ_UPGRADE:
-        print(f"时区：补了 {TZ_WRITE}，定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
+        print(f"时区：补了 {TZ_WRITE}（上一版没写或写空都按北京时间），定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
     elif TZ_WRITTEN:
         print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
 if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
