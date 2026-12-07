@@ -58,6 +58,12 @@ class ModelSwitch(TT.Base):
         out = self.cmd('/model')
         self.assertEqual(out.splitlines()[0], '主控：Claude Code · claude-seen-test-9 · 思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 claude-seen-test-9 xhigh')
 
+    def test_status_with_only_claude_effort_still_marks_model_unfixed(self):
+        d = self.e.home / '.claude'; d.mkdir(exist_ok=True)
+        (d / 'settings.json').write_text('{"effort":"high"}', encoding='utf-8')
+        out = self.cmd('/model')
+        self.assertEqual(out.splitlines()[0], '主控：Claude Code · 思考 high · 模型未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus high')
+
 
     def test_status_reads_claude_settings_model_and_effort(self):
         d = self.e.home / '.claude'; d.mkdir(exist_ok=True)
