@@ -317,7 +317,9 @@ class SetupWizardTest(unittest.TestCase):
                 if got["ok"]: break        # 换入只有不到 k 步：后面的位置不存在
                 self.assertFalse(got["ok"])
                 self.assertEqual(got["failed_step"], "generate")
-                self.assertEqual(len(moves), k, "报错之后不许接着往下换")
+                # 报错之后不许接着往下换：多出来的 rename 只能是把备份换回已经换过的那几条（回滚只用 rename，不复制）
+                self.assertGreaterEqual(len(moves), k)
+                self.assertTrue(set(moves[k:]) <= set(moves[:k - 1]), f"报错之后还换了别的：{moves[k:]}")
                 self.assertIn("换进实例时没换成", self.err.getvalue())
                 self.assertIn("还原成生成前的样子", self.err.getvalue())
                 self.assertNotIn("Traceback", self.err.getvalue())

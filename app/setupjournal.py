@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""换入日志：把生成的文件换进实例这件事的唯一事务记录，也是按它回滚的唯一办法。
+
+Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（最终路径）、bak（备份，原来没有的是 None）、
+        kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）
+Output: recover() 按日志把实例回滚到换入前；全部还原才删日志，有没还原的留着下次再试
+Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后和 bridge.py 起服务之前调 recover()
+        回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去
+"""
+import json, os, shutil
+
+NAME = ".yb-setup-journal.json"
+
+
+def path(inst):
+    return os.path.join(inst, NAME)
+
+
+def read(inst):
+    """实例里的换入日志；没有返回 None，读不了或形状不对返回带 broken 的空壳。"""
+    try:
+        with open(path(inst), encoding="utf-8") as f: d = json.load(f)
+    except FileNotFoundError: return None
+    except (OSError, ValueError): return {"broken": True, "entries": []}
+    return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else {"broken": True, "entries": []}
+
+
+def same(a, b):
+    """两份是不是同一个东西：同一个 inode、内容一样的普通文件，或者指向一样的软链（不跟着软链走）。"""
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    if not (os.path.isfile(a) and os.path.isfile(b)): return False
+    try:
+        if os.path.samefile(a, b): return True
+    except OSError: return False
+    if os.path.getsize(a) != os.path.getsize(b): return False
+    with open(a, "rb") as fa, open(b, "rb") as fb: return fa.read() == fb.read()
+
+
+def is_tree(p):
+    return os.path.isdir(p) and not os.path.islink(p)
+
+
+def drop(p):
+    """拿掉这一条：目录整个删，其余（普通文件、软链）只删这一层。"""
+    if is_tree(p): shutil.rmtree(p)
+    elif os.path.lexists(p): os.unlink(p)
+
+
+def rollback(entries, problem):
+    """按日志倒着还原。还原不了的那一条绝不删，交给 problem(entry, why)；why 是 backup_missing 或一句异常。
+    返回没还原的 (entry, why)。只动得了 rename 和 unlink：磁盘满的时候也走得通。"""
+    left = []
+    for e in reversed(entries):
+        final, bak, kind = e.get("final"), e.get("bak"), e.get("kind")
+        try:
+            if kind == "newdir":
+                try: os.rmdir(final)
+                except OSError: pass
+            elif bak is None:                        # 这次放进来的：拿掉
+                if os.path.lexists(final): drop(final)
+            elif not os.path.lexists(bak):
+                problem(e, "backup_missing"); left.append((e, "backup_missing"))
+            elif kind == "dir":
+                if os.path.lexists(final): drop(final)
+                os.rename(bak, final)
+            elif same(bak, final):
+                continue                             # 还没换到它：不动，连 inode 都不变
+            else:
+                if is_tree(final): shutil.rmtree(final)
+                os.rename(bak, final)
+        except OSError as x:
+            why = f"{type(x).__name__}: {x}"
+            problem(e, why); left.append((e, why))
+    return left
+
+
+def recover(inst, say, warn, tr):
+    """实例里有上次被打断的换入留下的日志：先按它把实例回滚到换入前，再谈别的。
+    say 收进度，warn 收没还原的每一条，tr(key, **kw) 翻译。返回 (这次有没有回滚, 没还原的条数)；
+    没还原的条数不是 0 时日志留着，下次启动还会再试。"""
+    j = read(inst)
+    if not j: return 0, 0
+    if j.get("broken"):
+        warn(tr("setup.journal_broken", path=path(inst)))
+        return 1, 1
+    undone = sum(1 for e in j["entries"] if isinstance(e, dict) and e.get("done"))
+    say(tr("setup.journal_found", n=undone, path=path(inst)))
+    def problem(e, why):
+        warn(tr("setup.rollback_failed", path=e.get("final"), why=tr("setup.rollback_backup_missing") if why == "backup_missing" else why))
+    entries = [e for e in j["entries"] if isinstance(e, dict)]
+    left = rollback(entries, problem)
+    if left:
+        warn(tr("setup.journal_left", n=len(left), journal=path(inst), backup=j.get("backup") or ""))
+        return 1, len(left)
+    try: os.unlink(path(inst))
+    except OSError as x:
+        warn(tr("setup.rollback_failed", path=path(inst), why=f"{type(x).__name__}: {x}"))
+        return 1, 1
+    say(tr("setup.journal_recovered", n=undone))
+    return 1, 0

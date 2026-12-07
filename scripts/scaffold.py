@@ -30,24 +30,13 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-
-def _load_tz():
-    p = os.path.join(T, "tz.py")
-    spec = importlib.util.spec_from_file_location("tz_scaffold", p)
+def _load_app(name):
+    p = os.path.join(T, name + ".py")
+    spec = importlib.util.spec_from_file_location("scaffold_" + name, p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
-
-tzone = _load_tz()
-
-
-def _load_fsio():
-    p = os.path.join(T, "fsio.py")
-    spec = importlib.util.spec_from_file_location("fsio_scaffold", p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-
-
-fsio = _load_fsio()
-
+tzone = _load_app("tz")
+fsio = _load_app("fsio")
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
 def die(*errs):
     sys.stderr.write("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs) + "\n")
@@ -74,6 +63,11 @@ except BlockingIOError:
     print("这个实例有另一个 scaffold 在跑，等它做完", flush=True); fcntl.flock(_lock, fcntl.LOCK_EX)
 except OSError: pass   # 这种文件系统不支持锁
 CFG = load_object(CFG_FILE, CFG_HINT)   # 等锁时可能改过
+# 上次被打断的换入（向导换进实例到一半被杀）会在实例里留下换入日志：拿到锁后先按日志只用 rename 回滚到换入前，还原不了就不动实例
+_sj, _i18n = _load_app("setupjournal"), _load_app("i18n")
+_jt = lambda key, **kw: _i18n.tr("zh", key, **kw)
+if _sj.recover(INST, print, lambda text: print(text, file=sys.stderr, flush=True), _jt)[1]:
+    sys.exit(_jt("setup.journal_unrecovered") + "\n" + _jt("setup.journal_unrecovered_how"))
 META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
@@ -334,7 +328,7 @@ if TZ_WRITE:
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json")
 HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 
@@ -510,7 +504,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]

@@ -57,6 +57,7 @@
 | `rules_size.py` | 规则文件的拼法和字节核对，只有这一处 |
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 的登记、哈希、挂载、完整性和提示清单 |
+| `setupjournal.py` | 换入日志：向导把生成的文件换进实例前写在实例里的事务记录，每换一条记一笔；`recover()` 按它只用 rename 回滚，向导、`scaffold.py` 拿到实例锁之后和 `bridge.py` 起服务之前先调 |
 | `team.py` | 方案、看板、停工、派活闸门：一个版本一个负责人 |
 | `tz.py` | 实例时区的唯一入口：配置优先，其次系统时区，最后 UTC |
 | `updates.py` | 查更新、装更新 |
