@@ -78,7 +78,7 @@ META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
 ERRORS, NOTES = [], []   # 必须先改的；只提醒的，最后的“完成”会带上
-TZ_SYSTEM_VERSION = (6, 0, 0)   # “跟系统时区”进 6.0：低于它的实例升级时补 Asia/Shanghai，留住原来的北京钟点
+TZ_SYSTEM_VERSION = (5, 1, 0)   # “跟系统时区”进 5.1.0：低于它的实例升级时补 Asia/Shanghai，留住原来的北京钟点
 
 def version_tuple(v):
     """发布版本号换成可比较的三段；认不出按 0 算（老实例宁可补北京时区，不悄悄换钟点）。"""
