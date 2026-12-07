@@ -109,13 +109,13 @@ def rules_for(project="", role="", kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
     kind="chat"：主控聊天和群聊旁听，准则 + 总览 + 实例守则全文 + 常驻提示词（S9：准则放最前，所有会话同一份）；
     kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
-    if kind == "task": return _task_rules(project, role, member, profile)
+    if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})
     text = chat_text(project, role)
     return _prompt_file(text)[0] if text else RULES
 
 def chat_text(project="", role=""):
-    """主控聊天系统提示的正文：准则 → 总览 → 实例守则 → 常驻提示词。什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。
-    准则和总览放最前面：守则长，agy 的规则文件超过 24KB 会截断后面的，截掉的该是主人自己加的那部分，不是准则。"""
+    """主控聊天系统提示的正文：准则 → 总览 → 实例守则（硬规矩的节在前）→ 常驻提示词，拼法在 rules_size.join_chat。
+    什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。"""
     parts, ov, ch = persona_parts(project, role), overview(), charter().strip()
     if not parts and not ov and not ch: return ""
     return rules_size.join_chat(ch, ov, _file_text(RULES), parts)
@@ -126,10 +126,77 @@ def _file_text(path):
     except OSError: return ""
 
 def rules_overrun():
-    """主控设成了 agy、聊天系统提示又超过 agy 的字节上限时：给主人看的一段话（各节多大）；没超或不是 agy 就是空串。服务不静默截断，agy 会拒绝开工。"""
-    if runtime("ctrl")["agent"] != "agy": return ""
+    """主控显式设成的那家智能体有字节上限（现在是 agy）、聊天规则文件又超过它的上限时：给主人看的一段话（各节多大、怎么办），
+    /status 和升级说明用。没超、没设、那家没有上限，都是空串。服务不静默截断。"""
+    cls = agents.AGENTS.get(runtime("ctrl")["agent"])
+    if not cls or not rules_size.limit_of(cls): return ""
     rules = _file_text(RULES)
-    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agents.AGY_RULES_MAX, agents.AGY_RULES_HEAD)
+    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agent=cls, lang=LANG)
+
+def rules_fit(agent, t=None):
+    """这家智能体开工用的规则文件装不装得下——“换智能体”和“用某家开工”的地方都只问这里（入口登记在 tests/test_rules_layers.py 的 EntryPoints），
+    字节只在 rules_size 一处算。t 是开工时实际要用的那一份数据，核对和开工读的是同一个取法（task_rules_input）：
+    不给（None）是主控聊天，用 chat_text()；给了就是任务的字段或任务记录（project、role、member、存下来的 profile），开工时 rules_for_task(t) 读的就是它。
+    返回给主人看的原因（各节多大、精简哪里），空串是装得下；这家不认识、或者没有字节上限，也是空串。"""
+    cls = agents.AGENTS.get(agent)
+    if not cls or not rules_size.limit_of(cls): return ""
+    if t is None:
+        rules = _file_text(RULES)
+        return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
+    return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
+
+def may_switch_agent(t, new_agent=None, why="", named=False):
+    """换不换家只问这里：这条任务的智能体能不能换成 new_agent。许换返回空串，不许换返回说给主人的话（为什么不许、这次要换的原因 why）。
+    new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。named：下一家是有人点的（/model）。
+    是不是点名也只在这里判：派活时点名的、/model 换过的（任务上记着 agent_auto=False）、带已批范围的，才算定下来；成员档案里写的智能体只是偏好
+    （没有已批权限范围的成员，它偏好的那家装不下规则文件时照这里的许换分支换别家）。
+    不许换：
+    - 任务带着权限范围（member_perm_scope：成员已批的，或任务自己被批、强制的；只为搭沙箱写的 box_scope 不算），或者任务属于带已批项目外权限的成员：
+      权限是按它现在这家批的，不跨智能体。换成同一家不算换家（只换模型、换会话）。
+    - 系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
+    许换：同一家；系统自己选的那家（agent_auto=True，或者任务上没写来源——按缺省解析出来的、成员档案带出来的、升级前的老任务）。
+    派活（launch_refusal、task_agent_unfit）、交接（hand_over）、额度挪（to_agent）、/model（retier）、开工时按缺省解析（_run）都先问它。"""
+    cur = agent_of(t).name
+    nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
+    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
+    if member_perm_scope(t) or (m and members.approved(_me(), m)):   # 建任务之前任务记录上还没有范围文件：带已批项目外权限的成员按成员档案判
+        if nxt is not None and nxt == cur: return ""
+        return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
+                  member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude") + why
+    if nxt is not None and nxt == cur: return ""
+    if named or t.get("agent_auto") is True: return ""
+    if "agent_auto" not in t and not _agent_decided(t): return ""
+    label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
+    return tr("model.no_switch_task", label=label, why=why)
+
+def _agent_decided(t):
+    """没写来源的老任务，智能体是不是有人为这件任务点下来的：主人给这家定过模型。成员档案带出来的不算（#163：成员没有已批的项目外权限，
+    它的任务照交接链走；有权限范围的在 may_switch_agent 里先拦）。"""
+    return bool(t.get("agent_model_owner") or t.get("agent_model_req"))
+
+def task_agent_unfit(t):
+    """任务建好以后、开工之前：它存下的智能体装不装得下它开工要用的规则文件（核对输入就是这条任务记录，成员档案、常驻提示词都在里面）。
+    装不下：系统自己选的那家（may_switch_agent 许换）不等开工那一刻，换成内置的那家接手并记下原因，返回 (原因, True)；
+    定下来的那家不许换，任务照旧带着它、记一笔决策（开工时适配器还会拦），返回 (原因, False)。装得下是 ("", False)。"""
+    why = rules_fit(t.get("agent") or "", t)
+    if not why: return "", False
+    if may_switch_agent(t, why=why):   # 定下来的那家不许换：任务照旧带着它，原因记在任务上（/task 看），开工时适配器还会拦
+        update(t["id"], agent_why=why)
+        return why, False
+    back = t.get("agent_back") or TIERS[0]
+    update(t["id"], agent="", model=back.get("model") or t.get("model") or "", effort=back.get("effort") or t.get("effort") or "", auto_model=True, agent_why=why)
+    _note_takeover(load(t["id"]), why)
+    return why, True
+
+def launch_refusal(fields):
+    """建任务之前先问一遍（派活入口用）：这份要建的任务，它的智能体装不装得下开工要用的规则文件（核对输入就是交给 create 的这些字段，跟存下来的是同一份）。
+    装不下、又不许换别家（may_switch_agent）：返回拒绝的话（原因、精简办法），入口据此不建任务。装得下、或许换的，返回空串。"""
+    why = rules_fit(fields.get("agent") or "", fields)
+    return may_switch_agent(fields, why=why) if why else ""
+
+def _note_takeover(t, why):
+    """换智能体接手（开工前就知道用不了，或者跑到一半换人）记一笔决策，/why、/decide 看。"""
+    decide("换智能体接手", task=ref(t), why=why)
 
 def _prompt_file(text):
     """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
@@ -139,25 +206,38 @@ def _prompt_file(text):
     return p, fresh
 
 def rules_for_task(t):
-    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。"""
-    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "", profile=t.get("profile") or "")
+    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。
+    输入跟开工前的核对（rules_fit）取自同一处（task_rules_input）：核对的就是开工要用的。"""
+    return _task_rules(t)
 
-def _task_rules(project, role, member, profile=""):
+def task_rules_input(t):
+    """成员和任务那一份规则文件的输入 (project, role, profile)。开工（rules_for_task）和开工前核对（rules_fit）都从这里取，核对的就是开工要用的。
+    profile 用任务建立时存的那份（t["profile"]，create 渲染一次：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示），没存才按 member 现渲染；
+    project 没写的（建任务之前的字段）按 repo 现算，跟 create 里同一个算法。"""
+    prof = t.get("profile")
+    if not prof and t.get("member") and getattr(members, "profile", None): prof = members.profile(_me(), t.get("member"))
+    proj = t.get("project") or (project_of(t.get("repo") or "", members.registered(_me()) + all_tasks()) if t.get("repo") else "")
+    return proj, t.get("role") or "", prof
+
+def _task_rules(t):
+    """这个任务（成员的一轮）的系统提示文件。"""
+    text = task_text(*task_rules_input(t))
+    p, fresh = _prompt_file(text)
+    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
+        if not shared_sections(): decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
+        if n := rules_size.over(text, RULES_TASK_MAX): decide("守则超长", why=f"任务会话的系统提示 {n} 字节，超过 {RULES_TASK_MAX}")
+    return p
+
+def task_text(project, role, profile=""):
+    """成员和任务的系统提示正文（只拼不落盘，换智能体前核对大小也用它）：准则 → 守则里的共享节 → 成员档案 → 常驻提示词 → skill 清单，拼法在 rules_size.join_task。"""
     parts = [charter().strip()]
     shared = shared_sections()
     if shared: parts.append(shared)
-    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
-    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
-    if prof and prof.strip(): parts.append(prof.strip())
+    if profile and profile.strip(): parts.append(profile.strip())
     parts += [f"## {h}\n\n{b}" for h, b in persona_parts(project, role)]
     sl = skill_list()
     if sl: parts.append(sl)
-    text = "\n\n".join(parts) + "\n"
-    p, fresh = _prompt_file(text)
-    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
-        if not shared: decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
-        if len(text.encode()) > RULES_TASK_MAX: decide("守则超长", why=f"任务会话的系统提示 {len(text.encode())} 字节，超过 {RULES_TASK_MAX}")
-    return p
+    return rules_size.join_task(parts)
 
 def charter():
     """系统准则（docs-agent/准则.md），所有会话都带：成员和任务放在最前，主控聊天和旁听放在总览前；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""
@@ -464,14 +544,6 @@ def member_perm_scope(t):
     return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
 
 
-def agent_change_block(t, new_agent):
-    """带已批项目外权限的任务能不能换到另一个智能体；空串是能（换成同一家也算能）。所有改任务 agent 的入口先问它。"""
-    if not member_perm_scope(t): return ""
-    cur = agent_of(t).name
-    nxt = agents.ALIAS.get(str(new_agent or "").lower()) or str(new_agent or "").strip()
-    if nxt == cur: return ""
-    return tr("tasks.agent_change_block", member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude")
-
 def hand_over(tid, why, out, text, ask=True):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
     并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
@@ -479,8 +551,7 @@ def hand_over(tid, why, out, text, ask=True):
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
-    if member_perm_scope(first):
-        raise RuntimeError(tr("tasks.agent_change_block_any", member=first.get("member") or first.get("scope_member"), cur=cur0) + why)
+    if no := may_switch_agent(first, why=why): raise RuntimeError(no)   # 换不换家只问它：带权限范围的、这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
     note, started = "", first.get("session_started")
     if ask and started:
         box = sandbox(first)
@@ -505,7 +576,7 @@ def hand_over(tid, why, out, text, ask=True):
             raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
         nxt = choice["agent"]
         if nxt not in tried: tried.append(nxt)
-        if block := agent_change_block(t, nxt): raise RuntimeError(f"{block}{why}")
+        if block := may_switch_agent(t, nxt, why): raise RuntimeError(block)
         err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
         if err: raise RuntimeError(f"换人没成：{err}。{why}")
         cls, old = agents.AGENTS.get(nxt), agent_of(t).label
@@ -520,7 +591,7 @@ def hand_over(tid, why, out, text, ask=True):
                    auto_model=builtin, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
-    decide("换智能体接手", task=ref(t), why=why)
+    _note_takeover(t, why)
     if builtin: event(tid, "progress", f"{why}，换 {back['model']} 接手。")
     else: event(tid, "progress", tr("tasks.handover_event", why=why, old=old, new=getattr(cls, "label", nxt)))
     return first_prompt(t, t.get("base", ""), False)
@@ -625,7 +696,7 @@ def create(**fields):
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
-    if fields.get("member") and not fields.get("agent_req"):
+    if fields.get("member") and "agent_req" not in fields:   # 调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）
         try:
             mm0 = members.get(_me(), fields["member"]) or {}
             mreq0 = members.bound_agent_req(_me(), mm0)
@@ -655,7 +726,8 @@ def create(**fields):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
         try: fields["profile"] = members.profile(_me(), fields["member"])
-        except Exception: fields["profile"] = ""   # 档案渲染不出来不拦开工；_task_rules 没存的会现渲染
+        except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
+    if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])

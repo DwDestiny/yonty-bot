@@ -302,6 +302,7 @@ class Claude:
     short_label = "Claude"
     builtin = True
     discover = False
+    login_cmd = "claude"   # 装完在终端里运行一次它登录（docs/setup.md 第 5 节）
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = False     # 一定在沙箱里跑
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
@@ -367,6 +368,7 @@ class ZCode:
     """智谱的 ZCode CLI。没有按规则的拒绝表，钩子坏了会放行，所以一定在沙箱里跑，并且核对钩子真的触发过、模型真的是要的那个。"""
     name, label = "zcode", "ZCode"
     discover = False   # 没有官方的列模型命令：要写配置才可用
+    login_cmd = None    # 不自动发现，登录状态服务不查
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
@@ -764,6 +766,7 @@ def zero_turn(tk, choice, prompt, schema=None):
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
+    if why := tk.rules_fit(name): raise RuntimeError(why)   # 跟主控对话轮同一个核对、同一份数据（主控聊天的规则文件）：装不下就不起它
     limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
     with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
         up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
@@ -907,6 +910,8 @@ def agy_hook_spec():
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
 AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
 AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
+# 每家的规则文件有没有上限、文件头，写在适配器类的 rules_max / rules_head 上，给 rules_size 读（拼法和字节核对只有它一处）。
+# 现在只有 agy 测到按字节截断；Claude、ZCode、Pi、Devin 没测到，不写（读成没有上限：不拦）。
 
 
 def agy_tiered(m):
@@ -937,12 +942,14 @@ class Agy:
     服务这边按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude），agy 进程本身不进 bwrap（那要把凭据挂进去）。"""
     name, label = "agy", "Antigravity"
     discover = True
+    login_cmd = None    # 没有登记的登录命令：agy 不登录时 agy models 自己报错，报错原文带给主人（unusable）
     billing = BILLING_SUBSCRIPTION   # 走主人 Google 账号的订阅额度，不按模型计费
     usage_report = True              # /usage 能列 agy 的额度窗口
     efforts = AGY_TIERS
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
+    rules_max, rules_head = AGY_RULES_MAX, AGY_RULES_HEAD   # 规则文件按字节截断的位置、写进文件的文件头（rules_size 读）
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
@@ -1005,14 +1012,12 @@ class Agy:
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
         except OSError: rules = ""
-        body = AGY_RULES_HEAD + rules
-        n = len(body.encode("utf-8"))
-        if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
+        if why := tk.rules_size.check(rules, rules, self.__class__, lang=getattr(tk, "LANG", "zh")): return why   # 装不下就不写：字节只在 rules_size 一处算
         a = os.path.join(ws, ".agents")
         hook = agy_hook_spec()
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
-        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
+        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
         tk.fsio.write(manifest, json.dumps(self._files(tk, ws)))
         return ""
@@ -1272,6 +1277,7 @@ class Pi:
     配置：bin（pi 的 cli.js 或 .bin/pi）、model（provider/id）、providers（写进 models.json，key 用 "$变量名" 从 env 取）、env、env_file、repos、roles、max_min、max_requests。"""
     name, label = "pi", "Pi"
     discover = False   # 没有官方的列模型命令：要写配置才可用
+    login_cmd = None    # 用配置里 providers 的密钥，不用登录
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
@@ -1835,6 +1841,7 @@ class Devin:
     配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
     discover = True
+    login_cmd = "devin auth login"   # devin auth status 不以 Logged in 开头时，它自己提示的就是这条
     billing = BILLING_PER_MODEL   # devin models list 里有 Free / $，按模型标价
     efforts = DEVIN_THOUGHTS
     boxed = True
@@ -2077,6 +2084,15 @@ def _deps_bin(name):
             return next((r.get("bin") or name for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), name)
     except (OSError, ValueError):
         return name
+
+
+def _deps_install(name):
+    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。"""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
+            return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
+    except (OSError, ValueError):
+        return ""
 
 
 def _exe(p, script_ok=False):
@@ -2429,8 +2445,29 @@ def _candidate_names(prefer, fallback):
     return out, ""
 
 
+def how_to(name, status):
+    """这家现在用不了、要主人亲手处理时，主人该怎么办：没装给装法（deps.json 按各家登记的 install），
+    没登录给主人自己在终端里跑的登录命令（适配器类上登记的 login_cmd）。所有说“没装 / 没登录”的回执都从这里取，不各写各的；
+    别的状况、给不出具体办法的，返回空串。返回的话不带句尾标点，由接它的人补。"""
+    if status == "not_installed":
+        return tr("agents.how_install", install=_deps_install(name) or tr("agents.install_doc"))
+    if status == "not_logged_in":
+        cls = AGENTS.get(name)
+        cmd = getattr(cls, "login_cmd", None)
+        return tr("agents.how_login", cmd=cmd) if cmd else tr("agents.how_login_none", label=getattr(cls, "label", name))
+    if status == "unusable":   # 装了但列不出模型（agy 没登录时就是这一种）：它自己的报错原文已经在原因里
+        return tr("agents.how_unusable")
+    return ""
+
+
+def with_how(text, name, status):
+    """一句原因后面接上“怎么办”（how_to 有才接）。"""
+    how = how_to(name, status)
+    return text + tr("rules.end") + how if how else text
+
+
 def _tried_reason(x):
-    return tr("agents.choice_reason", name=x["name"], why=x.get("why") or x.get("status") or "")
+    return tr("agents.choice_reason", name=x["name"], why=with_how(x.get("why") or x.get("status") or "", x["name"], x.get("status")))
 
 
 def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=None):
@@ -2546,7 +2583,7 @@ def set_owner_default(src, name):
     canon = _canon_name(raw)
     if not canon: return False, tr("agents.unknown", name=raw)
     info = profile(src, canon, probe=False, bootstrap=False)
-    if not info.get("usable"): return False, refusal(info) + tr("agents.use_not_saved")
+    if not info.get("usable"): return False, refusal(info, tr("agents.use_not_saved"))
     with _CAT_LOCK:
         d = _cat_load(); d["default_agent"] = canon; _cat_save(d)
     return True, tr("agents.use_saved", label=info.get("label") or canon, name=canon)
@@ -2588,13 +2625,14 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
         if bad:
             skipped.append(bad)
             if source in ("config", "owner") and not preferred_bad:
-                preferred_bad = tr("agents.default_preferred_bad", source=tr("agents.source_" + source), name=name, why=bad["why"] or bad["status"])
+                preferred_bad = tr("agents.default_preferred_bad", source=tr("agents.source_" + source), name=name,
+                                   why=with_how(bad["why"] or bad["status"], name, bad.get("status")))
             continue
         degraded = bool(top_preferred and top_preferred != name)
         why = preferred_bad if degraded else ""
         return {"ok": True, "purpose": purpose, "agent": name, "model": info.get("model") or "", "effort": info.get("effort") or "",
                 "source": source, "degraded": bool(degraded), "why": why, "skipped": skipped}
-    reasons = "；".join(tr("agents.choice_reason", name=x["name"], why=x.get("why") or x.get("status") or "") for x in skipped)
+    reasons = "；".join(_tried_reason(x) for x in skipped)   # 回执里的 skipped 还是原来的 why；这句给人看的 error 接上怎么办
     return {"ok": False, "purpose": purpose, "error": tr("agents.default_none", purpose=purpose, reasons=reasons), "skipped": skipped}
 
 
@@ -2665,11 +2703,15 @@ def choose_hint(info, limit=5):
     return tr("agents.choose", command=f"/agents default {info['name']} <模型>", choices="、".join(ids[:limit]) or "（清单是空的）")
 
 
-def refusal(info):
-    """不能选这一家时给人看的完整原因；没选模型时带上怎么定和可选模型。"""
-    if info.get("status") == "no_model" and (info.get("cls") and getattr(info["cls"], "discover", False)):
-        return f"{info['label']} {info['why']}：{choose_hint(info)}"
-    return f"{info.get('label') or info.get('name')} {info.get('why') or ''}".strip()
+def refusal(info, then=""):
+    """不能选这一家时给人看的完整原因；没选模型时带上怎么定和可选模型。then 接在原因后面（“，先不换”这类）；
+    最后是主人该怎么办（how_to：没装、没登录才有）。说这家不能用的回执都从这里出，“怎么办”只有 how_to 一个来源。"""
+    name, status = info.get("name") or "", info.get("status") or ""
+    if status == "no_model" and (info.get("cls") and getattr(info["cls"], "discover", False)):
+        return f"{info['label']} {info['why']}：{choose_hint(info)}" + then
+    head, how = f"{info.get('label') or name} {info.get('why') or ''}".strip(), how_to(name, status)
+    if not how: return head + then
+    return head + then.rstrip("\u3002.") + tr("rules.end") + how   # then 自带句号时（“。没保存。”）不叠成两个
 
 
 def model_rows_text(rows, limit=0, cls=None):
@@ -2706,7 +2748,7 @@ def models_text(src, name="", refresh=False):
         head = f"{info['label']}（{n}）："
         rows = info.get("models") or []
         if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable", "config_error"):
-            out.append(head + info["why"])
+            out.append(head + with_how(info["why"], n, info.get("status")))
             continue
         sel = info.get("model") or tr("agents.no_model")
         state = tr("agents.available") if info.get("usable") else info.get("why") or tr("agents.no_model")
@@ -2797,6 +2839,7 @@ def unfit(tk, z, d, owner, ex):
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
     info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
+    if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]
@@ -2904,6 +2947,7 @@ def pick(tk, d, pm, owner, ex):
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
             "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+            **({"agent_auto": True} if not want else {"agent_auto": False}),   # 点名的是定下来的；没点名、试点条件挑中的是系统自己选的   # 没点名、试点条件挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
             **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 

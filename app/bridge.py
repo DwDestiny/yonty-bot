@@ -263,6 +263,7 @@ QUOTA_SENT = os.path.join(STATE, "quota_alerts.json")
 quota_last = [0]
 WORKFLOW_ALERT_FILE = os.path.join(STATE, "workflow_alerts.json")
 WF_WATCH_NEXT = [0]
+RULES_ALERT_FILE = os.path.join(STATE, "rules_alerts.json")   # 启动体检说过的话（指纹）：规则文件没变就不重复提醒
 
 
 PLAN_SENT = os.path.join(STATE, "plan_alerts.json")
@@ -445,6 +446,8 @@ def main():
         owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
     try: workflow_watch(force=True)
     except Exception: log.exception("workflow watch failed")
+    try: startup_check()   # 启动体检：在用的主控、成员的规则文件装不装得下、现在能不能用：不行先告诉主人，不悄悄换智能体
+    except Exception: log.exception("rules startup check failed")
     log.info("bridge started: %s v%s (%s)", NAME, META.get("version", "?"), "+".join(f.__name__.split("_")[0] for f in loops))
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass

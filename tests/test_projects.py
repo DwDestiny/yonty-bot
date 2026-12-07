@@ -297,7 +297,7 @@ class DispatchTest(Base):
     def test_no_lead_no_dispatch(self):
         e = A.Inst(self, lead=False)
         out = e.b.dispatch_one(e.ev('x'), e.t.directive_of({'title': '小活', 'repo': str(e.repo), 'text': '做', 'verify': '无'}))
-        self.assertIn('派活没成', out); self.assertIn('先让小王指定负责人', out)
+        self.assertIn('派活没成', out); self.assertIn('你先指定负责人', out); self.assertNotIn('小王', out)   # 主人自己发的派活回给主人：对主人说“你”，不说主人的名字
         self.assertEqual(e.t.all_tasks(), [])   # 没开工，也没留下临时成员
         self.assertEqual(e.t.members.load(e.t._me())['members'], {})
         e.seed_lead()

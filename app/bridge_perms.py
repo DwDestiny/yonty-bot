@@ -45,10 +45,11 @@ def _ex_task(tk, x, yes, why):
     if not yes:
         st = "expired" if why == "超时自动拒绝" else "rejected"
         if t["status"] != st and t["status"] == "pending": br.tasks.update(t["id"], status=st)
-        br.task_say(t, f"{n}（{t['title']}）" + (f"等了 {br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG)}，没人批，先挂起，{br.OWNER_NAME}之后还能补批。" if st == "expired" else f"{br.OWNER_NAME}没批。"), f"ap{t['id']}{st}")
+        who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
+        br.task_say(t, f"{n}（{t['title']}）" + (f"等了 {br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG)}，没人批，先挂起，{who}之后还能补批。" if st == "expired" else f"{who}没批。"), f"ap{t['id']}{st}")
         return f"{n} 不做了。" if st == "rejected" else f"{n} 挂起了。"
     br.tasks.update(t["id"], status="approved", approved_at=time.time())
-    br.task_say(t, f"{br.OWNER_NAME}批了 {n}（{t['title']}），开工后在这儿报进度。", f"ap{t['id']}")
+    br.task_say(t, f"{br.owner_as(br.owner_dm_task(t))}批了 {n}（{t['title']}），开工后在这儿报进度。", f"ap{t['id']}")
     return f"{n} 排上了。"
 
 

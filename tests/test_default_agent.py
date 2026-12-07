@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试；覆盖 default_for 的解析顺序、能力�
 """
 import json
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -231,9 +232,13 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 
 
 # 摸底报告第 1 节把写死位置归成 19 类；这里把一类里分处几行/几个调用点的拆成可逐字匹配的 33 个位置，
-# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 23 处匹配，只许减少不许增加。
-HARDCODED_CLAUDE_BASELINE = 23
+# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 26 处匹配（22 处写死名字，另 4 处 agent=""：语义上回落内置那家，单列在表尾），只许减少不许增加。
+HARDCODED_CLAUDE_BASELINE = 26
 HARDCODED_CLAUDE_POSITIONS = (
+    ('接不了回落内置那家', 'app/tasks.py', 'update(t["id"], agent="", '),   # 下面四行是 agent=""：语义上的兜底，跟写死名字一样只许减
+    ('换回内置那家写空', 'app/tasks_run.py', 'kv.update(agent="" if new_ag == "claude" else new_ag'),
+    ('模型命令默认写空', 'app/tasks_run.py', 'out = {"agent": "", "model": "", "effort": ""}'),
+    ('缺省链没选成就写空', 'app/agents.py', 'ch.update(ok=False, error=rmodel.get("why") or ch.get("error") or "", agent="")'),
     ('缺省主控聊天命令', 'app/bridge_turns.py', 'return tasks.claude_args(rules)'),
     ('Claude 命令本身写死程序名', 'app/tasks.py', 'cmd = ["claude", "-p"'),
     ('Claude 被当系统依赖', 'app/deps.json', '"cmd": "claude"'),
@@ -250,7 +255,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('评审不写 agent 是 Claude', 'app/review.py', '不写 --agent 是 Claude'),
     ('额度保护只认 Claude', 'app/tasks_run.py', 'ag.name == "claude" and tk.quota_paused'),
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),
-    ('规则超长提示换回 Claude', 'app/rules_size.py', '或者 /model 主控 claude 换回 Claude。'),
     ('安装生成检查 Claude', 'scripts/scaffold.py', 'if not shutil.which("claude")'),
     ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'tool_dir("claude")'),
     ('实例写 Claude 设置文件', 'scripts/scaffold.py', '_st = os.path.join(INST, "claude-settings.json")'),
@@ -271,6 +275,23 @@ class HardcodedClaudeRatchetTest(unittest.TestCase):
                          '写死 Claude 当缺省/兜底的数量和登记值不一致：增加必须改走 agents.default_for；减少时把 HARDCODED_CLAUDE_BASELINE 调小一起提交')
         self.assertEqual(len({x[0] for x in found}), len(HARDCODED_CLAUDE_POSITIONS),
                          '这张登记表覆盖的具体位置现在都应该还在；少了说明可以收紧基线，别把这个断言改宽')
+
+    def test_empty_agent_fallback_positions_are_registered(self):
+        """agent="" 在任务记录上是“回落内置那家”的意思：这种写法 app/ 里每一处都要在 HARDCODED_CLAUDE_POSITIONS 里登记（只许减），
+        新写一处没登记就红——文本棘轮只认写死的名字，认不出这种语义上的兜底。"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pat = re.compile(r"""agent\s*=\s*["']{2}|["']agent["']\s*:\s*["']{2}""")
+        found = set()
+        for rel in sorted(os.listdir(os.path.join(root, 'app'))):
+            if not rel.endswith('.py'): continue
+            with open(os.path.join(root, 'app', rel), encoding='utf-8') as f: text = f.read()
+            for line in text.splitlines():
+                if line.lstrip().startswith(('#', 'def ')): continue   # 注释和函数参数的缺省值（agent=""）不算
+                for _ in pat.finditer(line): found.add('app/' + rel)
+        registered = {rel for _, rel, _ in HARDCODED_CLAUDE_POSITIONS}
+        self.assertEqual(sorted(found - registered), [], '这些文件里有 agent="" 的兜底写法，没在 HARDCODED_CLAUDE_POSITIONS 里登记')
+        semantic = [1 for label, _, _ in HARDCODED_CLAUDE_POSITIONS if 'agent=""' in label or '空' in label]
+        self.assertTrue(semantic, '语义兜底的位置要单独登记着')
 
 
 if __name__ == '__main__':
