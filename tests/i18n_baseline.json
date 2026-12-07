@@ -15,7 +15,7 @@
   "app/bridge_watch.py": 204,
   "app/decide.py": 52,
   "app/delivery.py": 181,
-  "app/devices.py": 29,
+  "app/devices.py": 27,
   "app/feishu_tasks.py": 53,
   "app/gate.py": 15,
   "app/grants.py": 79,

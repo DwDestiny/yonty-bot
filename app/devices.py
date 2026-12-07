@@ -6,7 +6,7 @@ Input:  实例 config.json 的 devices：[{"name", "match"（调用命令的正�
 Output: check() 给 hooks/device_guard.py 用；租约文件 state/devices/<名字>.json（存在即被占）；tick() 释放过期租约
 Pos:    钩子按文件路径 import 本模块；bridge 每拍调 tick()，聊天一轮结束调 release_holder()。设备侧包装脚本是红线的主防线，这里是第二道
 """
-import importlib.util, itertools, json, os, re, shlex, subprocess, time
+import importlib.util, itertools, json, os, re, shlex, subprocess, time, types
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -290,41 +290,29 @@ def _task(tid):
         return None
 
 
-def _member_devices(t):
-    """成员这一次调用能用的设备：现读成员当前的有效范围。服务在箱外是权威判定；这里只是尽早把话说清楚。"""
-    if not t.get("member") or not t.get("scope"): return None
-    try:
-        with open(os.path.join(ROOT, "state", "members.json"), encoding="utf-8") as f: d = json.load(f)
-        m = (d.get("members") or {}).get(t.get("member"))
-        if not m or m.get("perms") is None: return None
-        return set(_mod("members").effective(None, m).get("devices") or [])
-    except FileNotFoundError:
-        return None
-    except Exception:
-        return set()
+def _effective(t):
+    """这次设备调用的有效范围：钩子和箱内服务都只过 members.effective_scope。返回 (范围 dict, 拒绝理由)。"""
+    try: return _mod("members").effective_scope(types.SimpleNamespace(ROOT=ROOT), t), ""
+    except ValueError as e: return None, str(e)
 
 
 def who(env):
-    """(占用者, 显示名, 是不是聊天, 能用的设备（None 是都能用）, 拒绝理由)。身份看任务记录和服务填的环境变量，不看命令文字。"""
+    """(占用者, 显示名, 是不是聊天, 能用的设备（None 是都能用）, 拒绝理由, 成员范围要不要每次重问服务)。身份看任务记录和服务填的环境变量，不看命令文字。"""
     tid = env.get("FCB_TASK_ID")
     if tid:
         t = _task(tid) or {}
         label = f"{t.get('project') or 'task'}#{t.get('num') or tid}"
-        allow = _member_devices(t)
-        if allow is not None: return f"task:{tid}", label, False, allow, None
-        if t.get("schedule"):
-            try:
-                with open(t.get("scope") or "") as f: allow = set(json.load(f).get("devices") or [])
-            except Exception:
-                allow = set()
-            if not allow: return None, "", False, None, "这个定时任务的权限范围里没有设备。"
-            return f"task:{tid}", label, False, allow, None
+        if t.get("member") or t.get("scope") or t.get("schedule"):
+            es, err = _effective(t)
+            if err: return None, "", False, None, err, False
+            if es.get("restricted"):
+                return f"task:{tid}", label, False, set(es.get("devices") or []), None, bool(es.get("member"))
         if not (t.get("requester") or {}).get("owner"):
-            return None, "", False, None, "设备只给主人发消息触发的会话和主人派的任务用；同事派的活不能用设备。"
-        return f"task:{tid}", label, False, None, None
+            return None, "", False, None, "设备只给主人发消息触发的会话和主人派的任务用；同事派的活不能用设备。", False
+        return f"task:{tid}", label, False, None, None, False
     if env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1":
-        return f"chat:{env.get('FCB_CHAT_ID', '')}", "主人私聊里的聊天会话", True, None, None
-    return None, "", False, None, "设备只给主人私聊里的聊天会话和主人派的任务用。这件事请对方找主人。"
+        return f"chat:{env.get('FCB_CHAT_ID', '')}", "主人私聊里的聊天会话", True, None, None, False
+    return None, "", False, None, "设备只给主人私聊里的聊天会话和主人派的任务用。这件事请对方找主人。", False
 
 
 def stale(l, now):
@@ -363,25 +351,26 @@ def check(cmd, env=None, now=None, scanned=lambda: None):
             return 2, (f"红线：设备命令里有算不出结果的变量或命令替换（{d['name']}），分不清最终在设备上跑的是什么。"
                        "把值直接写出来，或在同一条命令里用 X=值 赋好再用，被拦了不要绕路。")
     scanned()
-    holder, label, chat, allow, err = who(env)
+    holder, label, chat, allow, err, recheck = who(env)
     if err: return 2, err
     now = now or time.time()
     tid = outbox.in_box(ROOT)
     for d in {d["name"]: d for d, *_ in hits}.values():
-        if tid: rc, msg = box_lease(tid, d["name"], allow)
+        if tid: rc, msg = box_lease(tid, d["name"], allow, recheck)
         else: rc, msg = acquire(d, holder, label, chat, allow, now, cfg)
         if rc: return rc, msg
     return 0, ""
 
 
-def box_lease(tid, name, allow):
-    """定时运行的沙箱里看不到租约文件：请求进发件箱，服务按任务的范围在箱外取租约；记下了才放行。一轮里取到一次就够（任务在跑，租约就不会被收）。"""
-    if allow is not None and name not in allow: return 2, f"{name} 不在这个定时任务的权限范围里。"
+def box_lease(tid, name, allow, recheck=False):
+    """定时运行的沙箱里看不到租约文件：请求进发件箱，服务按任务的范围在箱外取租约；记下了才放行。成员范围会变：同一轮也每次重新问服务，不复用收回前的回执。"""
     t = _task(tid) or {}
+    es, es_err = _effective(t) if t.get("member") or t.get("scope") or t.get("schedule") else (None, "")
+    if es is not None: recheck = bool(es.get("member"))
+    elif es_err: recheck = True   # 判不了就不信旧回执：交给服务按同一个算法拒
     d = os.path.join(ROOT, "state", "tasks", str(tid))
-    live_member = bool(t.get("member") and t.get("scope"))
-    if not live_member and any(a.get("op") == "lease" and a.get("device") == name and a.get("ok") and a.get("turn") == t.get("turn")
-                               for a in outbox._rows(os.path.join(d, "outbox.ack.jsonl"))): return 0, ""
+    if not recheck and any(a.get("op") == "lease" and a.get("device") == name and a.get("ok") and a.get("turn") == t.get("turn")
+                           for a in outbox._rows(os.path.join(d, "outbox.ack.jsonl"))): return 0, ""
     try: a = outbox.request(d, {"op": "lease", "device": name}, min(40, float((config().get("tasks") or {}).get("outbox_wait_s", 40))))
     except OSError as e: return 2, f"{name} 的租约请求写不进发件箱：{e}"
     if a is None: return 2, f"{name} 的租约请求还没等到服务的回执，先不放行；先做别的，过一会儿再试。"

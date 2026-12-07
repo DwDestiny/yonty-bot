@@ -277,5 +277,229 @@ class ChainTest(Base):
         self.assertEqual(self.lines(), ['FIX'])
 
 
+# origin/main 的期望表（第二版只剩“成员任务动作/设备现读”这一格有意改变）：
+# plain：发件箱=空范围拒，命令行=主人链，设备钩子=主人链；
+# member/temp：发件箱/命令行=任务创建时的冻结范围，设备钩子=成员现读；
+# sched-member/trigger/forced/upper：发件箱/命令行=任务范围，设备钩子=成员现读（不看任务范围）；
+# sched-unowned：发件箱/命令行=任务范围，设备钩子被 scheduler 为回报补的 member 带偏成成员现读。
+# 新表：plain 不变；member/temp 三个入口都是成员现读；sched-unowned 三个入口都是任务范围；
+# 其余带所属成员的任务三个入口都是 任务范围 ∩ 成员当前已批范围。
+ORIGIN_MAIN_SCOPE_MATRIX = {
+    'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
+    'member': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'member-live'},
+    'sched-member': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+    'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+    'trigger': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+    'forced': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+    'temp': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'member-live'},
+    'upper': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+}
+CURRENT_SCOPE_MATRIX = {
+    'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
+    'member': {'outbox': 'member-live', 'cli': 'member-live', 'hook': 'member-live'},
+    'sched-member': {'outbox': 'intersection', 'cli': 'intersection', 'hook': 'intersection'},
+    'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
+    'trigger': {'outbox': 'intersection', 'cli': 'intersection', 'hook': 'intersection'},
+    'forced': {'outbox': 'intersection', 'cli': 'intersection', 'hook': 'intersection'},
+    'temp': {'outbox': 'member-live', 'cli': 'member-live', 'hook': 'member-live'},
+    'upper': {'outbox': 'intersection', 'cli': 'intersection', 'hook': 'intersection'},
+}
+
+
+class ScopeMatrixTest(Base):
+    """任务种类 × 入口的有效范围矩阵：发件箱、箱外命令行、设备钩子只看同一个 effective_scope。"""
+    def setUp(self):
+        super().setUp()
+        self.act('note', script='echo "NOTE $ACT_TEXT" >> posted.txt', params={'text': r'[\s\S]{1,50}'}, danger='')
+        self.M = self.t.members
+        self.ctx = {'by': '矩阵测试', 'project': '', 'write': True, 'notify': lambda s: None,
+                    'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p'}}}
+        self.member('M')
+        self._rid = 0
+
+    def member(self, name):
+        ok, msg = self.M.command(self.tk, 'member', {'do': 'add', 'name': name, 'repo': str(self.e.repo), 'intro': '矩阵成员',
+                                                     'objective': '把活做好', 'tools': 'Read Bash', 'actions': 'note', 'devices': 'testbox'}, self.ctx)
+        self.assertTrue(ok, msg)
+        for a in self.M.load(self.tk)['approvals']:
+            if a.get('status') == 'pending': self.assertIn('批了', self.M.approve(self.tk, a['id']))
+        return self.M.get(self.tk, name)
+
+    def set_approved(self, name, actions=(), devices=()):
+        p = self.e.inst / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['members'][name].setdefault('approved', {}).update(actions=list(actions), devices=list(devices))
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def scope_path(self, name, member='', actions=('note',), devices=('testbox',), kind='task', schedule=''):
+        p = self.e.work / f'{name}.json'
+        obj = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': list(devices), 'actions': list(actions), 'to': '主控', 'scope_kind': kind}
+        if member: obj['member'] = member
+        if schedule: obj['schedule'] = schedule
+        p.write_text(json.dumps(obj), encoding='utf-8')
+        return p
+
+    def outbox(self, task, req):
+        self._rid += 1
+        rid = f'{self._rid:032x}'
+        d = self.e.inst / 'state' / 'tasks' / str(task['id'])
+        with open(d / 'outbox.jsonl', 'a', encoding='utf-8') as f: f.write(json.dumps(dict(req, rid=rid), ensure_ascii=False) + '\n')
+        self.t.outbox_drain(task['id'])
+        rows = [json.loads(x) for x in (d / 'outbox.ack.jsonl').read_text(encoding='utf-8').splitlines() if x]
+        row = next(x for x in rows if x.get('rid') == rid)
+        return bool(row.get('ok')), row.get('msg') or ''
+
+    def entries(self, task):
+        devdir = self.e.inst / 'state' / 'devices'
+        if devdir.exists():
+            for f in devdir.glob('*.json'): f.unlink()
+        oa = self.outbox(task, {'op': 'act', 'name': 'note', 'params': {'text': '矩阵'}})
+        ol = self.outbox(task, {'op': 'lease', 'device': 'testbox'})
+        cli = self.e.cli('act', 'note', '--text', '矩阵', FCB_TASK_ID=str(task['id']))
+        hook = self.e.hook('device_guard.py', 'Bash', {'command': 'devcli status'}, FCB_TASK_ID=str(task['id']))
+        return {'outbox-act': oa, 'outbox-lease': ol, 'cli': (cli.returncode == 0, cli.stdout + cli.stderr),
+                'hook': (hook.returncode == 0, hook.stdout + hook.stderr)}
+
+    def assert_entries(self, got, want, why):
+        for key in ('outbox-act', 'outbox-lease', 'cli', 'hook'):
+            self.assertEqual(got[key][0], want, f'{why}/{key}: {got[key][1]}')
+
+    def task_with_scope(self, row, member='M', schedule='', actions=('note',), devices=('testbox',), scope_member='M'):
+        sp = self.scope_path(row + '-' + str(self._rid), member=scope_member, actions=actions, devices=devices, schedule=schedule)
+        req = {'channel': 'feishu', 'id': 'schedule' if schedule else 'trigger', 'name': row, 'owner': False}
+        return self.e.task(owner=False, member=member, thing='矩阵-' + row, scope=str(sp), schedule=schedule, scope_kind='task', scope_member=scope_member,
+                           requester=req, status='running')
+
+    def test_plain_task_keeps_origin_main_entry_rules(self):
+        t = self.e.task(owner=True, member='', status='running')
+        got = self.entries(t)
+        self.assertFalse(got['outbox-act'][0], got['outbox-act'][1])   # origin/main：发件箱默认空范围
+        self.assertFalse(got['outbox-lease'][0], got['outbox-lease'][1])
+        self.assertTrue(got['cli'][0], got['cli'][1])   # origin/main：箱外无 scope 时仍走主人链
+        self.assertTrue(got['hook'][0], got['hook'][1])
+
+    def test_member_and_temp_member_scopes_are_live_in_every_entry(self):
+        for row, temp in (('member', False), ('temp', True)):
+            with self.subTest(row=row):
+                if temp:
+                    p = self.e.inst / 'state' / 'members.json'; d = json.loads(p.read_text(encoding='utf-8'))
+                    d['members']['M']['temp'] = True; p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+                t = self.e.task(owner=True, member='M', thing='矩阵-成员', status='running')
+                self.assert_entries(self.entries(t), True, row + '/批准时')
+                self.set_approved('M', actions=(), devices=())
+                self.assert_entries(self.entries(t), False, row + '/收回后')
+                self.set_approved('M', actions=('note',), devices=('testbox',))
+
+    def test_member_owned_task_scope_intersects_current_member_scope(self):
+        rows = [
+            ('sched-member', lambda: self.task_with_scope('sched-member', schedule='proj#S91')),
+            ('trigger', lambda: self.task_with_scope('trigger')),
+            ('upper', lambda: self.task_with_scope('upper')),
+        ]
+        for row, make in rows:
+            with self.subTest(row=row):
+                t = make()
+                self.assert_entries(self.entries(t), True, row + '/交集两边都有')
+                self.set_approved('M', actions=(), devices=())
+                self.assert_entries(self.entries(t), False, row + '/成员收回后立刻收紧')
+                self.set_approved('M', actions=('note',), devices=('testbox',))
+                narrow = self.task_with_scope(row + '-narrow', schedule='proj#S92' if row == 'sched-member' else '', actions=(), devices=())
+                self.assert_entries(self.entries(narrow), False, row + '/任务范围小，主人加权限不放大')
+
+    def test_attached_schedule_fire_uses_schedule_scope_and_marks_permission_owner(self):
+        ok, msg = self.M.command(self.tk, 'trigger', {'do': 'add', 'member': 'M', 'when': '每 30 分钟', 'session': '新开', 'text': '看数据'}, self.ctx)
+        self.assertTrue(ok, msg)
+        sch = self.t._mod('scheduler')
+        sc = next(x for x in sch.all_() if x.get('member') == 'M')
+        run = sch.fire(self.tk, sc)
+        self.assertTrue(run, '夹具：挂了成员的定时任务应当能起一轮')
+        self.assertEqual((run.get('scope_kind'), run.get('scope_member')), ('task', 'M'))
+        frozen = json.loads((self.e.inst / 'state' / 'tasks' / str(run['id']) / 'scope.json').read_text(encoding='utf-8'))
+        self.assertEqual((frozen.get('actions'), frozen.get('devices')), (['note'], ['testbox']))
+        self.t.update(run['id'], status='running', turn=1, _force=True)
+        run = self.t.load(run['id'])
+        self.assert_entries(self.entries(run), True, '挂成员定时/创建时交集两边都有')
+        self.set_approved('M', actions=(), devices=())
+        self.assert_entries(self.entries(run), False, '挂成员定时/成员收回后立刻收紧')
+        self.set_approved('M', actions=('note',), devices=('testbox',))
+
+    def test_forced_review_scope_cannot_expand_and_shrinks_with_member(self):
+        fp = self.M.scope_file(self.tk, self.M.get(self.tk, 'M'), tools=['Read', 'Grep', 'Glob'], tag='forced')
+        t = self.e.task(owner=False, member='M', thing='矩阵-评审', scope=str(fp), scope_kind='task', scope_member='M', review={'pr': 1}, status='running',
+                        requester={'channel': 'feishu', 'id': 'trigger', 'name': '评审', 'owner': False})
+        self.assert_entries(self.entries(t), False, 'forced/空任务范围')
+        self.set_approved('M', actions=(), devices=())
+        self.assert_entries(self.entries(t), False, 'forced/成员收回后')
+        self.set_approved('M', actions=('note',), devices=('testbox',))
+
+    def test_unowned_schedule_uses_only_its_own_scope_even_when_report_member_is_powerful(self):
+        lead = self.M.lead_of(self.tk, 'proj', str(self.e.repo))['name']
+        p = self.e.inst / 'state' / 'members.json'; d = json.loads(p.read_text(encoding='utf-8'))
+        d['members'][lead]['perms'] = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': ['testbox'], 'actions': ['note'], 'to': '主控'}
+        d['members'][lead]['approved'] = {'read': [], 'mcp': [], 'devices': ['testbox'], 'actions': ['note'], 'agent': 'claude', 'by': '矩阵', 'at': time.time()}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        empty = self.scope_path('sched-empty', member='', actions=(), devices=(), schedule='proj#S93')
+        t = self.e.task(owner=False, member=lead, thing='定时-proj#S93', scope=str(empty), schedule='proj#S93', scope_kind='task', status='running',
+                        requester={'channel': 'feishu', 'id': 'schedule', 'name': 'proj#S93', 'owner': False})
+        self.assert_entries(self.entries(t), False, 'scheduler 为回报补的 member 不算所属')
+        frozen = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'sched-empty.json'
+        obj = json.loads(frozen.read_text(encoding='utf-8')); obj.update(actions=['note'], devices=['testbox'])
+        frozen.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        self.assert_entries(self.entries(t), True, '没有所属成员时只用任务自己的范围')
+
+    def test_fail_closed_when_member_or_scope_is_missing_corrupt_retired_or_mismatched(self):
+        t = self.e.task(owner=True, member='M', thing='矩阵-成员', status='running')
+        mp = self.e.inst / 'state' / 'members.json'; good = mp.read_text(encoding='utf-8')
+        d = json.loads(good); d['members'].pop('M'); mp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        got = self.entries(t)
+        self.assert_entries(got, False, '成员不存在')
+        self.assertIn('member M is missing', got['outbox-act'][1])
+        mp.write_text('{bad json', encoding='utf-8')
+        got = self.entries(t)
+        self.assert_entries(got, False, 'members.json 损坏')
+        self.assertIn('members.json is unreadable or corrupt', got['hook'][1])
+        mp.write_text(good, encoding='utf-8')
+        d = json.loads(good); d['members']['M']['status'] = 'retired'; mp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        self.assert_entries(self.entries(t), False, '成员已退场')
+        mp.write_text(good, encoding='utf-8')
+        frozen = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'scope.json'
+        frozen.write_text('{bad json', encoding='utf-8')
+        self.assert_entries(self.entries(t), False, '范围文件损坏')
+        frozen.write_text(json.dumps({'member': 'M', 'actions': 'note'}), encoding='utf-8')
+        self.assert_entries(self.entries(t), False, '范围文件形状不对')
+        legacy = self.scope_path('legacy-owner', member='', actions=('note',), devices=('testbox',))
+        lt = self.e.task(owner=True, member='M', thing='矩阵-旧快照', scope=str(legacy), status='running')
+        tp = self.e.inst / 'state' / 'tasks' / str(lt['id']) / 'task.json'
+        obj = json.loads(tp.read_text(encoding='utf-8')); obj.pop('scope_kind', None); obj.pop('scope_member', None)
+        tp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        mp.write_text('{bad json', encoding='utf-8')
+        self.assert_entries(self.entries(self.t.load(lt['id'])), False, '旧格式快照且 members.json 损坏')
+        mp.write_text(good, encoding='utf-8')
+
+    def test_same_turn_lease_ack_is_not_reused_after_member_scope_is_revoked(self):
+        t = self.e.task(owner=True, member='M', thing='矩阵-成员', status='running')
+        d = self.e.inst / 'state' / 'tasks' / str(t['id'])
+        (d / 'outbox.ack.jsonl').write_text(json.dumps({'op': 'lease', 'device': 'testbox', 'ok': True, 'turn': t.get('turn')}) + '\n', encoding='utf-8')
+        self.set_approved('M', actions=('note',), devices=())
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('matrix_devices', str(self.e.inst / 'devices.py'))
+        dv = importlib.util.module_from_spec(spec); spec.loader.exec_module(dv)
+        calls = []
+        def fake_request(ddir, req, wait):
+            calls.append(dict(req)); return {'ok': False, 'msg': '服务复查拒绝'}
+        dv.outbox.request = fake_request
+        rc, msg = dv.box_lease(t['id'], 'testbox', None)
+        self.assertEqual((rc, len(calls)), (2, 1), msg)
+
+    def test_only_effective_scope_decides_member_action_and_device_scope(self):
+        root = self.e.inst
+        for rel in ('devices.py', 'actions.py', 'tasks_box.py'):
+            src = (root / rel).read_text(encoding='utf-8')
+            self.assertNotIn('runtime_scope', src, rel)
+        dev = (root / 'devices.py').read_text(encoding='utf-8')
+        self.assertNotIn('members.json", encoding', dev, '设备钩子不再自己读成员档案')
+        self.assertIn('effective_scope', dev)
+
+
 if __name__ == '__main__':
     unittest.main()

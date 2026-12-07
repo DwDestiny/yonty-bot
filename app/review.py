@@ -186,8 +186,10 @@ def post(tk, t, body):
     tk.fsio.write(f, text + tail)
     key, said = r["key"], ""
     try:
+        es = tk.members.effective_scope(tk, t)
         ok, msg = tk._mod("actions").request(tk, ACTION_NAME, {"repo": r["slug"], "pr": str(r["number"]), "file": f},
-                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"})
+                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"},
+                                             member_approved=es.get("member_actions") or [])
         said = f"评审意见已交给动作 {ACTION_NAME} 贴到 {key}：{tk.cut(msg, 200)}"
     except ValueError as e:
         said = f"评审意见没贴到 {key}：{e}。要主人在实例的 actions/ 登记动作 {ACTION_NAME}（样例 actions/_pr-review.json，说明见 docs/webhook.md）"

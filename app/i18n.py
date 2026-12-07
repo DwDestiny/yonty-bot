@@ -180,6 +180,7 @@ TEXT = {
     "members.perm.live_now": {"zh": "{live}马上按新范围判。", "en": "The new scope is used immediately for {live}."},
     "members.perm.running": {"zh": "；正在跑的任务：{items}", "en": "; active tasks: {items}"},
     "members.perm.no_running": {"zh": "；现在没有正在跑的任务", "en": "; there are no active tasks"},
+    "members.scope.denied": {"zh": "权限范围现在判不了（{why}），按拒绝处理。", "en": "The permission scope cannot be decided now ({why}); treating it as denied."},
     "members.set.done": {"zh": "{name} 改好了（{fields}）。", "en": "{name} updated ({fields})."},
     "members.set.done_next": {"zh": "{name} 改好了（{fields}），下一次开工生效。", "en": "{name} updated ({fields}); it takes effect on the next run."},
     "actions.scope_waiting": {"zh": "已在等主人批准，批下来后直接重试（{pid}）；别再交一份。", "en": "It is already waiting for owner approval; retry directly after approval ({pid}); do not submit another copy."},

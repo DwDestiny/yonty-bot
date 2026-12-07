@@ -423,23 +423,137 @@ def scoped(m): return bool(m and m.get("perms") is not None)
 
 LIVE_SCOPE_KEYS = ("actions", "devices")
 FIXED_SCOPE_KEYS = ("read", "mcp", "tools")
+SCOPE_LIST_KEYS = FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS + ("live",)
+SCOPE_STR_KEYS = ("member", "repo", "schedule", "to", "scope_kind", "scope_member")
 
 
-def runtime_scope(tk, t, sc=None):
-    """这次服务侧调用按哪份范围判。成员的动作和设备现读成员当前的有效范围；启动时固定的读、MCP、工具仍用任务范围文件。
-    老的成员范围文件没有 live 标记：正常的 scope.json、sched-*.json 按动作和设备现判兼容升级；scope-forced 这类单独强制的一份不放开。"""
-    sc = dict(sc or {})
-    if not t or not t.get("member") or not t.get("scope"): return sc
-    m = get(tk, t.get("member"))
-    if not m or not scoped(m): return sc
-    live = sc.get("live")
-    if live is None:
-        base = os.path.basename(t.get("scope") or "")
-        live = list(LIVE_SCOPE_KEYS) if base == "scope.json" or base.startswith("sched-") else []
-    e = effective(tk, m)
-    for k in LIVE_SCOPE_KEYS:
-        if k in live: sc[k] = list(e.get(k) or [])
+def _i18n_tr(tk, key, **kw):
+    """effective_scope 也给设备钩子这种独立进程用：没有 tasks 注入的 tr 时，按同目录的 i18n.py 现取。"""
+    fn = getattr(tk, "tr", None)
+    if callable(fn): return fn(key, **kw)
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    try: lang = m.language()
+    except Exception: lang = "zh"
+    return m.tr(lang, key, **kw)
+
+
+def _scope_refuse(tk, why):
+    raise ValueError(_i18n_tr(tk, "members.scope.denied", why=why))
+
+
+def _str_list(x): return isinstance(x, list) and all(isinstance(v, str) for v in x)
+
+
+def _scope_shape(sc):
+    """范围文件允许的形状；错一处返回机器可读的短原因，没错返回空串。"""
+    if not isinstance(sc, dict): return "scope file is not an object"
+    for k in SCOPE_LIST_KEYS:
+        if k in sc and not _str_list(sc[k]): return f"scope field {k} is not a string list"
+    for k in SCOPE_STR_KEYS:
+        if k in sc and not isinstance(sc[k], str): return f"scope field {k} is not a string"
+    if "enforce_read" in sc and not isinstance(sc["enforce_read"], bool): return "scope field enforce_read is not a boolean"
+    return ""
+
+
+def _member_shape(m):
+    """成员档案里和范围判定有关的部分；错一处返回短原因，没错返回空串。"""
+    if not isinstance(m, dict): return "member record is not an object"
+    perms = m.get("perms")
+    if perms is not None:
+        if not isinstance(perms, dict): return "member perms is not an object"
+        for k in FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS:
+            if k in perms and not _str_list(perms[k]): return f"member perms field {k} is not a string list"
+        if "to" in perms and not isinstance(perms["to"], str): return "member perms field to is not a string"
+    a = m.get("approved") or {}
+    if not isinstance(a, dict): return "member approved scope is not an object"
+    for k in ("read",) + FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS:
+        if k in a and k not in ("agent", "by") and not _str_list(a[k]): return f"member approved field {k} is not a string list"
+    return ""
+
+
+def _strict_member(tk, name):
+    """范围判定用的成员档案：读不到、读坏、不在岗、形状不对都拒绝。"""
+    try:
+        with open(_p(tk), encoding="utf-8") as f: d = json.load(f)
+    except FileNotFoundError: _scope_refuse(tk, "members.json is missing")
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError): _scope_refuse(tk, "members.json is unreadable or corrupt")
+    if not isinstance(d, dict) or not isinstance(d.get("members"), dict): _scope_refuse(tk, "members.json shape is wrong")
+    m = d["members"].get(name)
+    if not isinstance(m, dict): _scope_refuse(tk, f"member {name or '-'} is missing")
+    if m.get("status") != "active": _scope_refuse(tk, f"member {name} is not active")
+    bad = _member_shape(m)
+    if bad: _scope_refuse(tk, bad)
+    return m
+
+
+def _read_scope(tk, path):
+    try:
+        with open(path or "", encoding="utf-8") as f: sc = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError): _scope_refuse(tk, "scope file is missing, unreadable, or corrupt")
+    bad = _scope_shape(sc)
+    if bad: _scope_refuse(tk, bad)
     return sc
+
+
+def _scope_kind(t, sc):
+    """范围是成员底稿还是任务自己的一份。新任务写在任务和范围文件里；旧快照只按内容里的明确线索认，不认 scheduler 为回报补的 member。"""
+    tk_kind, sc_kind = t.get("scope_kind") or "", sc.get("scope_kind") or ""
+    if tk_kind and sc_kind and tk_kind != sc_kind: return "bad"
+    k = tk_kind or sc_kind
+    if k in ("member", "task"): return k
+    if k: return "bad"
+    if t.get("schedule") or t.get("review"): return "task"
+    live = sc.get("live")
+    if isinstance(live, list): return "member" if any(x in live for x in LIVE_SCOPE_KEYS) else "task"
+    if not sc.get("member"): return "task"
+    base = os.path.basename(t.get("scope") or "")
+    return "member" if base == "scope.json" else "task"
+
+
+def effective_scope(tk, task, sc=None):
+    """这次调用动作和设备的唯一有效范围算法。返回 dict：restricted 为假表示这项本来不带范围；真时 actions/devices 是这次判定用的名单。
+    成员底稿（主人或上级直接派给成员的活）按成员当前已批范围；任务自己的被批或强制范围，与 scope_member/范围文件写的所属成员当前已批范围取交。没有所属成员的，只用任务自己的范围。
+    任何读不到、读坏、成员不存在、成员已退场、形状不对都抛 ValueError，调用方按拒绝处理。"""
+    t = task or {}
+    if t.get("schedule") and not t.get("scope"): _scope_refuse(tk, "schedule scope file is missing")
+    if not t.get("member") and not t.get("scope"):
+        return {"read": [], "tools": [], "mcp": [], "actions": None, "devices": None, "to": "", "restricted": False, "scope_kind": "none", "member": ""}
+    sc = _read_scope(tk, t.get("scope")) if t.get("scope") and sc is None else dict(sc or {})
+    if t.get("scope"):
+        bad = _scope_shape(sc)
+        if bad: _scope_refuse(tk, bad)
+    kind = _scope_kind(t, sc) if t.get("scope") else "member"
+    if kind not in ("member", "task"): _scope_refuse(tk, "scope kind is wrong")
+    owner = ""
+    if kind == "member":
+        owner = t.get("member") or ""
+        if not owner: _scope_refuse(tk, "member scope has no task member")
+        if sc.get("member") and sc["member"] != owner: _scope_refuse(tk, f"scope member {sc['member']} does not match task member {owner}")
+    else:
+        if "scope_member" in t: owner = t.get("scope_member") or ""
+        else:
+            owner = sc.get("scope_member") or sc.get("member") or ""
+            if not owner and t.get("member") and not t.get("schedule"):
+                owner = t.get("member") or ""   # 旧格式快照没写 member：非定时任务的 member 就是所属；scheduler 为回报补的定时任务 member 不算
+        if owner and t.get("member") and owner != t.get("member"): _scope_refuse(tk, f"scope member {owner} does not match task member {t.get('member')}")
+    m = _strict_member(tk, owner) if owner else None
+    out = dict(sc)
+    for k in SCOPE_LIST_KEYS + ("member", "repo", "schedule", "to"): out.setdefault(k, [] if k in SCOPE_LIST_KEYS else "")
+    member_actions, member_devices, e = [], [], {}
+    if owner:
+        e = effective(tk, m)
+        member_actions, member_devices = list((approved(tk, m) or {}).get("actions") or []), list((approved(tk, m) or {}).get("devices") or [])
+    if kind == "member":
+        out.update(actions=list(e.get("actions") or []), devices=list(e.get("devices") or []))
+    elif owner:
+        out.update(actions=sorted(set(sc.get("actions") or []) & set(e.get("actions") or [])),
+                   devices=sorted(set(sc.get("devices") or []) & set(e.get("devices") or [])))
+    else:
+        out.update(actions=list(sc.get("actions") or []), devices=list(sc.get("devices") or []))
+    out.update(restricted=True, scope_kind=kind, member=owner, member_actions=member_actions, member_devices=member_devices)
+    return out
 
 
 def cloud_on(tk, m):
@@ -457,14 +571,17 @@ def cloud_on(tk, m):
     return str(mc.get("platform") or base.get("platform") or "linux").lower()
 
 
-def scope_file(tk, m, schedule="", to="", tools=None, tag=""):
+def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     """成员范围文件的当期底稿：开工时复制进任务目录。读、MCP、工具在这一轮启动时固定；动作和设备不写进任务快照，服务每次调用现读成员当前的有效范围。
     tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
     e = effective(tk, m)
-    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[])
+    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[], scope_kind="task")
     else:
-        e["live"] = list(LIVE_SCOPE_KEYS)
-        for k in LIVE_SCOPE_KEYS: e.pop(k, None)
+        own = bool(schedule or task_scope)
+        e["live"] = [] if own else list(LIVE_SCOPE_KEYS)
+        e["scope_kind"] = "task" if own else "member"
+        if not own:
+            for k in LIVE_SCOPE_KEYS: e.pop(k, None)   # 成员底稿不写死动作/设备；任务自己的一份必须写死，之后只随交集收紧不放大
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
     e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]))
@@ -1273,8 +1390,13 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or f"成员-{m['name']}", v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
-    if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
-    elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to)
+    task_round = tools is not None or bool(schedule) or not (extra or {}).get("chat")
+    given_scope = (extra or {}).get("scope")
+    if not given_scope:
+        if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
+        elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to, task_scope=task_round)
+    if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"
+    if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
     ag = m.get("agent") or "claude"
     if ag != "claude":

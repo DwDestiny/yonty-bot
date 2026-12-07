@@ -493,14 +493,14 @@ def fire(tk, sc, extra=""):
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel", "feishu"), "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
-              scope=sp, verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
+              scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = f"定时-{sc['ref']}"   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
     mm = tk.members
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None
     if m and m.get("status") == "active":   # 4.0：挂在成员身上的定时任务，按成员的身份、Agent、权限跑；会话接着成员的线，或每次新开
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
         return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
-                       extra={"verify": kw.get("verify") or "", "requester": req})
+                       extra={"verify": kw.get("verify") or "", "requester": req, "scope": sp, "scope_kind": "task", "scope_member": m["name"]})
     owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
     if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
     kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）

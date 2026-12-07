@@ -285,7 +285,10 @@ def _to_ok(t, to):
 def _outbox_do(t, r):
     """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。"""
     op, me = r.get("op") or "send", dict(dl.task_sender(tk._me(), t), owner=False)
-    sc = tk.members.runtime_scope(tk._me(), t, tk._scope(t)) if t.get("member") else tk._scope(t)
+    def scope_now():
+        es = tk.members.effective_scope(tk._me(), t)
+        return dict(es, actions=(es.get("actions") if es.get("restricted") else []) or [],
+                    devices=(es.get("devices") if es.get("restricted") else []) or [])
     if op == "send":
         tk._to_ok(t, r.get("to", ""))
         rp = r.get("reply")
@@ -316,12 +319,14 @@ def _outbox_do(t, r):
         return "记下了"
     if op == "act":
         acts = tk._mod("actions")
+        sc = scope_now()
         if r.get("undo") is not None: ok, msg = acts.undo(tk._me(), r.get("undo") or "", me, sc.get("actions") or [])
-        else: ok, msg = acts.request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [])
+        else: ok, msg = acts.request(tk._me(), r.get("name", ""), r.get("params") or {}, me, sc.get("actions") or [], member_approved=sc.get("member_actions") or [])
         if not ok: raise ValueError(msg)
         return msg
     if op == "lease":
         if t.get("status") != "running": raise ValueError("任务不在跑")
+        sc = scope_now()
         rc, msg = tk._mod("devices").take(t, r.get("device", ""), set(sc.get("devices") or []))
         if rc: raise ValueError(msg)
         return "租约给了"

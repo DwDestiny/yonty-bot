@@ -543,7 +543,11 @@ def create(**fields):
                       branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))
         if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
             mm = members; m = mm.get(_me(), fields["member"])
-            if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
+            if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+        if fields.get("scope") and not fields.get("scope_kind"):
+            fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
+        if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
+            fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
         _freeze_scope(n, fields)
         return update(n, **fields)
 

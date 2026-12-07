@@ -7,7 +7,7 @@ Input:  实例 actions/<名字>.json：{"script", "params": {参数名: 正则},
         tk 是调用方加载的 tasks 模块；调用方由 tk.whoami() 认，只用来署名和查范围，不带主人权限
 Output: request() 给命令行、发件箱、[服务命令] 共用：不危险的在主人这条链上直接执行；危险的、同事那边来的写审批单 state/actions.json（编号 短名#N.aK）
         并提权限请求，主体有“总是允许”（或成员已获批的动作）就直接执行。每次执行记进 state/actions_log.jsonl（编号 xN），按它数每天的次数、撤回。
-        register() 把智能体交来的登记写成改配置请求，主人允许了才写进 actions/。成员动作的 scope 由调用方按 members.runtime_scope 现算，本模块不读任务快照
+        register() 把智能体交来的登记写成改配置请求，主人允许了才写进 actions/。成员动作的 scope 由调用方按 members.effective_scope 现算，本模块不读任务快照
 Pos:    tasks.py act 调 cli()；bridge 的权限执行器调 approve()、write_spec()。以 _ 开头的文件是示例，不算登记
 """
 import json, os, re, subprocess, sys, time
@@ -176,9 +176,9 @@ def _pending_for(tk, subject, name, task=None):
     return ""
 
 
-def request(tk, name, params, sender, scope=None, direct=False):
+def request(tk, name, params, sender, scope=None, direct=False, member_approved=()):
     """提交一个动作，返回 (办成没有, 说明)。不合规抛 ValueError。scope 不是 None 就是定时任务、成员的范围，只能做里面列的。
-    成员任务传进来的 scope 要已经是 members.runtime_scope 算出的本次范围；不危险的：主人这条链上的（主人私聊的主控 direct、主人派的任务、主人建的定时和成员）直接跑；同事那边来的问主人。
+    成员任务传进来的 scope 要已经是 members.effective_scope 算出的本次范围；不危险的：主人这条链上的（主人私聊的主控 direct、主人派的任务、主人建的定时和成员）直接跑；同事那边来的问主人。
     危险的：主体有“总是允许”、成员已获批这个动作的直接跑，不然提权限请求。超了每天的上限、命中禁用内容的当场退回，不发请求。"""
     a = get(tk, name)
     if not a: raise ValueError(f"没有这个动作：{name}。登记过的：{'、'.join(names(tk)) or '无'}")
@@ -199,7 +199,7 @@ def request(tk, name, params, sender, scope=None, direct=False):
         if used_today(tk, name, per) >= a["daily"]: raise ValueError(f"动作 {name} 今天已经办了 {a['daily']} 次，到登记的上限了，明天再提")
     dg = danger_of(a)
     by = sender.get("ref") or subject
-    mapproved = name in ((tk.members.approved(tk, tk.members.get(tk, subject)) or {}).get("actions") or []) if subject and tk.members.get(tk, subject) else False
+    mapproved = name in (member_approved or [])
     if (not dg and (chain or a.get("coworker_ok"))) or (dg and mapproved):   # coworker_ok：老登记写明同事那边也能直接办的不危险动作，照旧
         rc, out, xid = execute(tk, a, params, name, by, subject)
         tk.decide("动作", action=name, by=by, danger=dg, params=params, rc=rc, id=xid, why="成员已获批" if dg else "不危险")
@@ -284,13 +284,13 @@ def cli(tk, argv):
     if not sender: sys.exit("认不出调用方：动作只在任务或聊天会话里用。")
     t = tk.load(sender["task"]) if sender.get("task") else None
     scope = None
-    if t and t.get("scope"):
-        sc = tk.members.runtime_scope(tk._me(), t, tk._scope(t)) if t.get("member") else tk._scope(t)
-        scope = sc.get("actions") or []
+    if t:
+        es = tk.members.effective_scope(tk._me(), t)
+        if es.get("restricted"): scope = es.get("actions") or []
     try:
         if argv[0] == "--undo": ok, msg = undo(tk, argv[1] if len(argv) > 1 else "", sender, scope)
         elif argv[0] == "--register": sys.exit("动作登记只在主人私聊这条链上的聊天那一轮交。")
-        else: ok, msg = request(tk, argv[0], parse_params(argv[1:]), sender, scope)
+        else: ok, msg = request(tk, argv[0], parse_params(argv[1:]), sender, scope, member_approved=(es.get("member_actions") if t else ()))
     except ValueError as e: sys.exit(str(e))
     print(msg)
     sys.exit(0 if ok else 1)
