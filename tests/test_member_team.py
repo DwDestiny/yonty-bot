@@ -1,11 +1,12 @@
 """成员往下带团队（5.0 S4）：成员的任务里能建下级、开线、派活、下指令，端到端走真入口（任务进程经身份套接字交命令，服务按任务记录认人）。
 
-Input:  test_ops_cmds.Harness（临时实例，假 Claude；项目 proj 有主负责人“负责人”）
+Input:  test_ops_cmds.Harness（临时实例，假 Claude；项目 proj 有主负责人“负责人”；要 agy 可用时用 test_accept_flow.vendor_fakes 装假程序，不看本机装没装）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。范围、护栏、免批、闸门开关、触发器身份都在这里
 """
 import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 
 LEAD = '负责人'
@@ -429,7 +430,13 @@ class Trigger(Base):
 class Switches(Base):
     ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None}
 
-    def test_owner_chain_sets_project_switches(self):
+    def test_owner_chain_sets_project_switches_and_rejects_unavailable_accept_agent(self):
+        """主人经主控设项目的开关。点名的验收智能体要可用才收；不可用的拒绝并说明原因，开关不动，不悄悄换成默认。"""
+        before = self.M.pload(self.me)['proj']
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'workflow': '内置', 'accept-agent': 'agy'}, self.ctx)   # 这时 agy 不可用（夹具没装，也没定过模型）
+        self.assertFalse(ok); self.assertRegex(msg, r'点名要 Antigravity，但 .+。现在可用于这个项目')   # 拒绝、说明原因、列出可用的
+        self.assertEqual(self.M.pload(self.me)['proj'], before, '拒绝了就不改开关')
+        A.vendor_fakes(self.e, ('agy',))   # 装上假 agy：点名可用了
         ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'workflow': '内置', 'accept-agent': 'agy'}, self.ctx)
         self.assertTrue(ok, msg)
         e = self.M.pload(self.me)['proj']
@@ -444,13 +451,32 @@ class Switches(Base):
         self.assertFalse(ok); self.assertIn('只能是', msg)
 
     def test_accept_agent_without_adapter_falls_back_to_claude_and_says_why(self):
-        self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
+        """点名的验收智能体可用、但没有一次性带结构化输出的验收入口：验收回退 Claude，任务事件里写明原因。"""
+        A.vendor_fakes(self.e, ('agy',))   # 点名的验收智能体要可用，这个开关才设得下；夹具的 PATH 里没有真的 agy
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
+        self.assertTrue(ok, msg)
         x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
         self.t.make_worktree(x)
         try: self.t.run_accept(x['id'])
         except Exception: pass   # 假 Claude 不会写验收测试，后面怎么收尾不是这里要看的
         ev = [e['text'] for e in self.t.events(x['id'])]
         self.assertTrue(any('验收用 agy' in s and '用 Claude' in s for s in ev), ev)
+
+    def test_unavailable_accept_agent_is_not_done_and_never_swapped_for_default(self):
+        """开关设下以后点名的验收智能体不能用了：验收明确记为“未做”，写明点名要谁、为什么不可用；不悄悄换成默认。"""
+        A.vendor_fakes(self.e, ('agy',))
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
+        self.assertTrue(ok, msg)
+        (self.e.bin / 'agy').unlink()   # 设下以后这家不能用了
+        x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
+        self.t.make_worktree(x)
+        n0 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.run_accept(x['id'])
+        t = self.t.load(x['id'])
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertRegex(t['accept_not_done'], r'点名要 Antigravity，但 .+。现在可用于这个项目')
+        self.assertFalse(t.get('accept_failed'), '点名不可用是“未做”，不是验收会话失败')
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), n0, '没另起一家做验收')
 
 
 class TaskCtl(Base):
