@@ -1,8 +1,9 @@
 # 测试文件历史耗时：模块 秒 条数。
 # 来源：2026-12-06 GitHub 运行 47663290908 的 tests、sandbox 两个作业日志；同一个模块在两边的数字相加。
 # test_ci_split、test_acc_model_label 是当时没有的模块，取自 2026-12-06 本机单跑（不足 1 秒按 1 秒记）。
+# test_acc_agent_discover、test_acc_trigger_upsert、test_i18n、test_i18n_static、test_private_guard、test_stateguard 取自 2026-12-07 本机单跑；当时机器有其他测试负载，耗时偏大。
 # 新文件没有行时，split_tests.py 按已知文件的平均单条耗时乘条数估；文件里用例数变了按比例折算。
-# 调法：CI 日志末尾有每片各文件耗时。拿较新的一次全量运行更新本文件；最慢一片预估接近 240 秒时，提高 split_tests.py 的 SHARD_COUNT。
+# 调法：CI 日志末尾有每片各文件耗时。拿较新的一次全量运行更新本文件；剔除单个文件自己超过 150 秒的片后，最慢一片预估超过 150 秒就提高 split_tests.py 的 SHARD_COUNT。
 test_acc_agent_registry 3 7
 test_acc_model_label 4 7
 test_agent_choice 8 9
@@ -76,3 +77,9 @@ test_workflow 14 14
 test_acc_agent_choice 52 41
 test_acc_skillhub 180 59
 test_acc_default_agent 175 37
+test_acc_agent_discover 145 29
+test_acc_trigger_upsert 154 22
+test_i18n 4 7
+test_i18n_static 5 3
+test_private_guard 10 3
+test_stateguard 168 7
