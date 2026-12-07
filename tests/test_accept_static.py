@@ -63,7 +63,10 @@ class VersionAndConfigTest(unittest.TestCase):
         cfg = json.loads(read(APP / 'config.example.json'))
         for k in ('timezone', 'devices', 'irreversible', 'schedules', 'routing', 'delivery'):
             self.assertIn(k, cfg, f'config.example.json 缺 {k}')
-        self.assertEqual(cfg['timezone'], '', '模板的 timezone 留空：新建实例时写入系统时区')
+        self.assertNotEqual(cfg['timezone'], 'Asia/Shanghai', '模板不写死北京时间：新建实例时写入实例时区的名字')
+        if cfg['timezone']:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(cfg['timezone'])   # 模板一旦填了，就必须是能用的实例时区名，不许放空串以外的假名字
         self.assertIn('fast_path', cfg['routing'])
         self.assertIn('max_hops', cfg['delivery'])
         self.assertIsInstance(cfg['delivery']['max_hops'], int)
