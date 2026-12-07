@@ -2708,6 +2708,11 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
 
 def default_line(src, repo=None, lang="zh"):
     """/agents 总览开头的缺省说明唯一拼装处：当前缺省是谁、来自哪里；自动选的同屏给固定、恢复自动和改顺序的办法，降级时写清原定的谁、为什么、这次用了谁。"""
+    def display(name):
+        label = getattr(AGENTS.get(name), "label", name)
+        if not name or label == name: return label or name
+        return f"{label}（{name}）" if lang == "zh" else f"{label} ({name})"
+
     d = default_for(src, "task_run", repo)
     if not d.get("ok"): return tr("agents.default_line_none", lang)
     label = getattr(AGENTS.get(d["agent"]), "label", d["agent"])
@@ -2715,7 +2720,7 @@ def default_line(src, repo=None, lang="zh"):
     lines = [first, tr("agents.default_explain_" + d["source"], lang, name=d["agent"])]
     if d.get("degraded") and d.get("skipped"):
         skipped = d["skipped"][0]
-        lines.append(tr("agents.default_degraded", lang, preferred=skipped.get("name") or "", why=skipped.get("why") or skipped.get("status") or "", label=label, name=d["agent"]))
+        lines.append(tr("agents.default_degraded", lang, preferred=display(skipped.get("name") or ""), why=skipped.get("why") or skipped.get("status") or "", label=label, name=d["agent"]))
     return "\n".join(lines)
 
 

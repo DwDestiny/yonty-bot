@@ -126,9 +126,9 @@ class ResolutionOrderTest(DefaultAgentCase):
         self.set_tasks(default_agent='zcode')
         line = self.t.agents.default_line(self.t._me())
         self.assertIn('来源：主人用 /agents use 固定', line)
-        self.assertIn('你定的是 zcode', line); self.assertIn('因为', line); self.assertIn('这次用 Devin（devin）', line)
+        self.assertIn('你定的是 ZCode（zcode）', line); self.assertIn('因为', line); self.assertIn('这次用 Devin（devin）', line)
         en = self.t.agents.default_line(self.t._me(), lang='en')
-        self.assertIn('You chose zcode', en); self.assertIn('this time Devin (devin) is used', en)
+        self.assertIn('You chose ZCode (zcode)', en); self.assertIn('this time Devin (devin) is used', en)
         self.set_tasks(default_agent='agy')
         self.assertIn('来源：config.json 的 tasks.default_agent 固定', self.t.agents.default_line(self.t._me()))
 
