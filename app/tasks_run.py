@@ -4,12 +4,12 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
+import json, os, platform, re, shutil, subprocess, sys, tempfile, threading, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def skillhub_notices(tid, alerts):
@@ -348,10 +348,63 @@ def accept_tampered(t):
     return [l for l in out.splitlines() if l.strip()]
 
 
+class _Tail:
+    """零工具单轮读流时留着最后几行原始输出，没跑成时写进原因；不限量的日志不放内存里。"""
+    def __init__(self): self.lines = []
+    def write(self, line): self.lines[:] = (self.lines + [line])[-20:]
+
+
+def zero_agent_turn(choice, prompt, schema=None):
+    """别家智能体的零工具单轮，任务进程里的那一份（服务进程里的复盘、旁听走 bridge_turns.zero_agent_turn；两边同一个样子，任务进程里没有 bridge）：
+    验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的任务轮。工作目录是实例目录外新建的空目录（用完就删），不续会话；
+    适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用。超过 claude_timeout_min 没结束就停掉。
+    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    name = choice["agent"]
+    cls = agents.AGENTS.get(name)
+    if not cls or not agents.caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    info = agents.profile(tk._me(), name, probe=False, bootstrap=False)
+    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    ag = cls(info.get("conf") or {})
+    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
+    model, effort = choice.get("model") or "", choice.get("effort") or ""
+    limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
+    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
+        up = agents.foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
+        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
+        hl = os.path.join(ws, "hook.log")
+        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
+        if why: raise RuntimeError(why)
+        env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))   # 一次性判断不带主人身份，也不带任务的范围
+        st, raw, late, errf = ag.chat_stream(model, hl, 80), _Tail(), [], tempfile.TemporaryFile("w+", encoding="utf-8")
+        try: p = subprocess.Popen(cmd, cwd=ws, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf)
+        except OSError as e: errf.close(); raise RuntimeError(f"{name} did not start: {e}")
+        def stop():   # 到点还没退出才停：正常收尾时 poll 已经有结果，不会误记成超时
+            if p.poll() is None: p.kill(); late.append(True)
+        timer = threading.Timer(limit, stop); timer.daemon = True; timer.start()
+        final = None
+        try:
+            try: p.stdin.write(stdin); p.stdin.close()
+            except OSError: pass
+            for obj in tk.agent_events(p, st, raw):
+                if obj.get("type") == "result": final = obj
+            p.wait(); p.stdout.close()
+        finally:
+            timer.cancel()
+            errf.seek(0); err = errf.read()[-300:]; errf.close()
+    if late: raise RuntimeError(tk.tr("tasks.zero_timeout", agent=name, minutes=int(limit // 60)))
+    if st.trouble: raise RuntimeError(st.trouble)
+    if not final or final.get("is_error") or p.returncode:
+        raise RuntimeError(("".join(raw.lines) + err)[-300:] or f"{name} exit code {p.returncode}")
+    return final, (final.get("result") or "").strip()
+
+
 def run_accept(tid):
     """开一个新会话写验收测试，提交到任务分支。花费记进任务（accept_cost）；会话不当这件事的负责人会话。
     结果记在任务上（accept_notice 是给负责人看的说明），负责人那段没起来、重跑时不再重做验收。写不成就照常开工。
-    没有具备 structured_output 的验收智能体时是明确的“未做”：不是通过，也不是验收会话失败。"""
+    选谁、派之前都按 accept 用途的同一张表核（要 structured_output 和 no_tools）：没有声明 no_tools 的一家不许做这种判断，
+    不派它，也不换成别家。没有能派的一家时是明确的“未做”：不是通过，也不是验收会话失败。
+    写验收测试文件的入口只有内置适配器有。别家的验收判断只走零工具单轮（不执行工具、不续会话、工作目录在实例目录外），
+    写不出测试文件，照样记“未做”；它给的说明只记一条事件，不进负责人的提示。"""
     t = tk.load(tid)
     r = tk.roles().get(tk.ACCEPT_ROLE)
     wt = t["worktree"]
@@ -364,6 +417,7 @@ def run_accept(tid):
         tk.update(tid, **kv)
     if not r: return give_up(f"实例里没有 roles/{tk.ACCEPT_ROLE}.md")
     if "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or []): return give_up(f"{t['role']}是只读角色，不配独立验收")
+    need = agents.PURPOSE_CAPS["accept"]
 
     want = tk.members.pref_agent(tk._me(), t.get("project") or "", "accept_agent")   # 5.0：验收用哪个 Agent 记在项目上（projects.json 的 accept_agent）
     explicit_accept = bool((tk.members.pload(tk._me()).get(t.get("project") or "") or {}).get("accept_agent") or tk.T.get("accept_agent"))
@@ -376,7 +430,9 @@ def run_accept(tid):
     want_builtin = bool(getattr(want_cls, "builtin", False))
     selected = ""
     if not want_builtin:
-        capable = bool(want_info.get("usable")) and agents.caps_of(want_cls).get("structured_output")
+        if "no_tools" in agents.missing_caps(want_cls, need):   # 没有零工具办法的一家不许做验收判断：不派它，也不回落到别家
+            return give_up(tk.tr("agents.no_capability", label=want_info.get("label") or want, capability="no_tools"), "not_done")
+        capable = bool(want_info.get("usable")) and not agents.missing_caps(want_cls, need)
         if capable:
             selected = want
         else:
@@ -387,7 +443,7 @@ def run_accept(tid):
                     tk.event(tid, "progress", f"项目设了验收用 {want}，它还没有一次性带结构化输出的验收入口，这次验收用 Claude。", quiet=True)
                     tk.decide("验收回退", task=tk.ref(t), why=f"accept_agent={want} 没适配，用 Claude")
             else:
-                why = want_info.get("why") or tk.tr("agents.no_capability", label=want_info.get("label") or want, capability="structured_output")
+                why = want_info.get("why") or tk.tr("agents.no_capability", label=want_info.get("label") or want, capability=", ".join(agents.missing_caps(want_cls, need)))
                 return give_up(why, "not_done")
     else:
         ch = agents.default_for(tk._me(), "accept", t.get("repo") or t.get("project"))
@@ -398,18 +454,30 @@ def run_accept(tid):
     cls = agents.AGENTS.get(selected)
     info = agents.profile(tk._me(), selected, probe=False)
     ag = cls(info.get("conf") or {})
-    if not agents.caps_of(cls).get("structured_output"):
-        return give_up(tk.tr("agents.no_capability", label=info.get("label") or selected, capability="structured_output"), "not_done")
-    if not callable(getattr(ag, "accept_command", None)):
-        return give_up(tk.tr("tasks.accept_no_entry", agent=info.get("label") or selected), "not_done")
+    missing = agents.missing_caps(cls, need)
+    if missing:   # 派之前按用途表再核一遍：表上加了要求，上面哪条路选出来的都要过
+        return give_up(tk.tr("agents.no_capability", label=info.get("label") or selected, capability=", ".join(missing)), "not_done")
     if not t.get("accept_from"):   # 只记一次：没有远端时 base 是“HEAD”，要记下验收开工时的提交
         tk.update(tid, accept_from=tk.git(wt, "rev-parse", "HEAD").stdout.strip())
     t = tk.load(tid)
     a = dict(t, role=tk.ACCEPT_ROLE, model=r.get("model") or t.get("model"), effort=r.get("effort") or t.get("effort"))
-    if not bool(getattr(cls, "builtin", False)):
+    if not getattr(cls, "builtin", False):
         rm = agents.resolve_launch_model(tk._me(), selected, info.get("model") or "", info.get("effort") or "", False)
         if not rm.get("ok"): return give_up(rm.get("why") or "", "not_done")
-        a.update(agent=selected, model=rm["model"], effort=rm["effort"])
+        label = info.get("label") or selected
+        prompt = tk.tr("tasks.accept_zero_prompt", ref=tk.ref(t), title=t['title'], repo=t['repo'], role=r['name'], body=r['body'], brief=t['brief'],
+                       verify=tk.tr("tasks.accept_verify_line", verify=t['verify']) if t.get("verify") else "")
+        try: final, _ = zero_agent_turn({"agent": selected, "model": rm["model"], "effort": rm["effort"]}, prompt, schema=tk.ACCEPT_SCHEMA)
+        except Exception as e:
+            tk.decide(tk.tr("tasks.accept_judge_failed"), task=tk.ref(t), why=str(e)[:300])
+            return give_up(tk.tr("tasks.accept_zero_failed", agent=label, why=str(e)[:200]), "not_done")
+        tk.usage_add(tid, (final or {}).get("agent_usage"))
+        if tk.load(tid).get("status") != "running": return
+        note, _ = tk.accept_out(final)
+        if note.strip(): tk.event(tid, "progress", tk.tr("tasks.accept_zero_event", agent=label, summary=tk.cut(note.strip(), 500, True)), quiet=True)
+        return give_up(tk.tr("tasks.accept_zero_tool", agent=label), "not_done")   # 零工具写不出验收测试文件：是“未做”，不是通过，也不是验收会话失败
+    if not callable(getattr(ag, "accept_command", None)):
+        return give_up(tk.tr("tasks.accept_no_entry", agent=info.get("label") or selected), "not_done")
     sid = str(uuid.uuid4())
     prompt = (f"[验收 {tk.ref(t)}] {t['title']}\n仓库：{t['repo']}。你在它的工作树 {wt} 里，分支 {t['branch']}（基于 {t.get('base')}）。\n"
               + (f"派活时定的验证命令：{t['verify']}。\n" if t.get("verify") else "")

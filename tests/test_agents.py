@@ -1974,6 +1974,76 @@ class NoClaudeDefaultTest(unittest.TestCase):
         text = self.t.events(t['id'])[-1]['text']
         self.assertIn('独立验收未做', text); self.assertIn('structured_output', text)
 
+    # ---------- 独立验收的判断是把不可信材料交给模型看的一次性调用：和复盘一样要 no_tools，别家只走零工具单轮 ----------
+    ZERO_JUDGE = r'''
+import json, os, sys
+a = sys.argv[1:]
+open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'cwd': os.getcwd(), 'zero': os.environ.get('YB_ZERO_TOOLS'), 'owner': os.environ.get('FCB_OWNER'),
+    'private': os.environ.get('FCB_PRIVATE'), 'hook_log': os.environ.get('YB_HOOK_LOG')}) + '\n')
+sys.stdin.readline()
+e = lambda **kw: print(json.dumps(kw), flush=True)
+e(event='init', conversation_id='judge', init={'model': os.environ['YB_AGY_MODEL']})
+e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'response': json.dumps({'summary': '测了登录', 'command': 'true'}), 'usage': {}})
+'''
+
+    def structured_agy(self, **caps):
+        """把 agy 临时登记成做一次性结构化输出的那家（caps 另给），测完改回。"""
+        self.conf('agy')
+        Agy = self.t.agents.AGENTS['agy']; old = Agy.caps
+        Agy.caps = dict(old, structured_output=True, **caps)
+        self.addCleanup(lambda: setattr(Agy, 'caps', old))
+        return self.e.bin / 'agy'
+
+    def accept_only(self, **task):
+        """开工前的独立验收：任务在跑、工作树建好，只跑验收这一步，不跑任务本身。返回 (任务号, 工作树)。"""
+        x = self.e.task(status='running', accept=True, role='开发', **task)
+        self.t.make_worktree(x)
+        return x['id'], Path(x['worktree'])
+
+    def agy_calls(self):
+        f = Path(os.environ['FCB_AGY_REC'])
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def test_acceptance_never_dispatches_an_agent_without_no_tools_and_never_falls_back(self):
+        """点名的验收智能体声明了 structured_output、没有声明 no_tools：不派它做验收判断，也不回落到装着的 Claude，验收记“未做”。"""
+        self.structured_agy(no_tools=False)
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)   # Claude 在：以前点名的这家不行会回落到它
+        c0 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.T['accept_agent'] = 'agy'
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertIn('no_tools', t['accept_not_done'])
+        self.assertFalse(t.get('accept_failed'), '没派是“未做”，不是验收会话失败')
+        self.assertFalse(t.get('accept_files'), '没有任何验收测试可当作通过条件')
+        self.assertEqual(self.agy_calls(), [], '没有声明 no_tools 的一家一次都不能起')
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), c0, '不回落到 Claude')
+
+    def test_acceptance_judgment_of_another_agent_only_uses_the_zero_tool_turn(self):
+        """别家有了 structured_output 以后，验收判断也只走零工具单轮：不自动批准工具、不续会话、不带主人身份，工作目录在实例目录外且用完就删；
+        零工具写不了验收测试文件，验收记“未做”，任务的工作树原样不动。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + self.ZERO_JUDGE); judge.chmod(0o755)
+        n, wt = self.accept_only()
+        head = self.t.git(wt, 'rev-parse', 'HEAD').stdout
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        calls = self.agy_calls()
+        self.assertEqual(len(calls), 1, calls)
+        c = calls[0]
+        self.assertNotIn('--dangerously-skip-permissions', c['argv'], '零工具单轮不自动批准任何工具')
+        self.assertNotIn('--conversation', c['argv'], '一次性判断不续会话')
+        self.assertEqual((c['zero'], c['owner'], c['private']), ('1', '0', '0'), '钩子拒绝一切工具，且不带主人身份')
+        self.assertFalse(c['cwd'] == str(self.e.inst) or c['cwd'].startswith(str(self.e.inst) + os.sep), f'工作目录在实例目录里：{c["cwd"]}')
+        self.assertTrue(c['hook_log'].startswith(c['cwd'] + os.sep), c)
+        self.assertFalse(os.path.exists(c['cwd']), '临时工作区用完就删')
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('零工具', t['accept_not_done'])
+        self.assertTrue(any('验收判断' in e['text'] and '测了登录' in e['text'] for e in self.t.events(n)), '它给的说明记一条事件')
+        self.assertNotIn('测了登录', t['accept_notice'], '它的说明不进负责人的提示')
+        self.assertEqual((self.t.git(wt, 'rev-parse', 'HEAD').stdout, self.t.git(wt, 'status', '--porcelain').stdout), (head, ''))
+
     def test_owner_use_applies_to_new_tasks_only(self):
         self.conf('agy', 'devin')
         first = self.e.task(verify='true', role='开发')

@@ -276,12 +276,19 @@ def legal_model_rows(info):
 CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools")
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 # no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
-# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 bridge_turns.zero_agent_turn 调。
+# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），
+# 只由 bridge_turns.zero_agent_turn（服务进程里的复盘、旁听）和 tasks_run.zero_agent_turn（任务进程里的验收判断）调。
 
 
 def caps_of(cls):
     """适配器类声明的能力表；缺键一律按没有。"""
     return {k: bool((getattr(cls, "caps", None) or {}).get(k, False)) for k in CAP_KEYS}
+
+
+def missing_caps(cls, needs):
+    """needs 里这家没声明的能力，按 needs 的顺序。缺省解析（_default_skip）和派发前的复核共用这一个判断，不在别处再手写能力名。"""
+    caps = caps_of(cls)
+    return [x for x in (needs or ()) if not caps.get(x)]
 
 
 class Claude:
@@ -789,7 +796,7 @@ class Agy:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
-        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听要的结构化输出：agy 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
@@ -1640,7 +1647,7 @@ class Devin:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话，命令和配置跟对话轮一样；工具调用全部由钩子拒绝（zero_env 的 YB_ZERO_TOOLS），
-        权限请求也一律答拒绝，所以什么都执行不了。schema 是旁听要的结构化输出：Devin 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        权限请求也一律答拒绝，所以什么都执行不了。schema 是旁听、验收判断要的结构化输出：Devin 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
         return self.chat(tk, ws, prompt, "", model, effort, rules_file, hook_log)
 
     def chat_env(self, model, hook_log): return self._env(hook_log, hook_log[:-4] + ".devin", [])   # XDG 由小客户端只给 devin 进程
@@ -2266,8 +2273,7 @@ def _default_skip(src, info, repo, need):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
     if not _in_repo(src, info, repo):
         return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
-    needs = tuple(need or ())
-    missing = [x for x in needs if not caps_of(info.get("cls")).get(x)]
+    missing = missing_caps(info.get("cls"), need)
     if missing:
         return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
     return None
