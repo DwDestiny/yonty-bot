@@ -112,6 +112,54 @@ class RegisterTest(unittest.TestCase):
             self.assertFalse((self.inst / 'skillhub' / name).exists(), name)
         self.assertEqual([x for x in (self.inst / 'skillhub').iterdir() if x.name.startswith('.')], [], '失败不能留临时目录')
 
+    def damage_hub(self, kind):
+        root = self.inst / 'skillhub' / 'alpha'
+        if kind == 'changed': (root / 'SKILL.md').write_text('tampered', encoding='utf-8')
+        elif kind == 'added': (root / 'added.txt').write_text('added', encoding='utf-8')
+        elif kind == 'missing': (root / 'SKILL.md').unlink()
+        else: raise AssertionError(kind)
+
+    def check_repair(self, kind, replace):
+        self.damage_hub(kind)
+        self.assertFalse(skillhub.list_payload(self.tk)['skills'][0]['intact'])
+        r = self.register(replace=replace)
+        self.assertTrue(r['ok'], r); self.assertEqual(r['changed'], 'updated')
+        target = self.inst / 'skillhub' / 'alpha'
+        self.assertTrue(skillhub.list_payload(self.tk)['skills'][0]['intact'])
+        self.assertEqual(skillhub.digest(skillhub.scan(target)), skillhub.digest(skillhub.scan(self.src)))
+        self.assertFalse((target / 'added.txt').exists())
+        self.assertEqual((target / 'SKILL.md').read_text(encoding='utf-8'), (self.src / 'SKILL.md').read_text(encoding='utf-8'))
+
+    def test_replace_restores_modified_added_and_missing_files(self):
+        self.assertTrue(self.register()['ok'])
+        for kind in ('changed', 'added', 'missing'):
+            with self.subTest(kind=kind): self.check_repair(kind, True)
+
+    def test_original_source_repairs_damaged_hub_without_replace(self):
+        self.assertTrue(self.register()['ok'])
+        for kind in ('changed', 'added', 'missing'):
+            with self.subTest(kind=kind): self.check_repair(kind, False)
+        self.damage_hub('changed')
+        (self.src / 'SKILL.md').write_text('---\ndescription: New source\n---\n', encoding='utf-8')
+        bad = self.register()
+        self.assertFalse(bad['ok'], bad)
+        self.assertFalse(skillhub.list_payload(self.tk)['skills'][0]['intact'])
+        self.assertEqual((self.inst / 'skillhub' / 'alpha' / 'SKILL.md').read_text(encoding='utf-8'), 'tampered')
+
+    def test_repair_clears_alert_once_record(self):
+        self.assertTrue(self.register()['ok'])
+        skillhub.mount(self.tk, 'alpha', 'proj')
+        self.damage_hub('changed')
+        rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertEqual((rows, len(alerts)), ([], 1))
+        rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertEqual((rows, alerts), ([], []))
+        r = self.register(replace=True)
+        self.assertTrue(r['ok'], r); self.assertEqual(r['changed'], 'updated')
+        self.damage_hub('changed')
+        rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertEqual((rows, len(alerts)), ([], 1), '修复后再被改要再告警')
+
     def test_two_processes_registering_same_name_are_serialized(self):
         runner = self.base / 'runner.py'
         runner.write_text(textwrap.dedent(f'''

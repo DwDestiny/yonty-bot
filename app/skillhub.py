@@ -191,10 +191,12 @@ def register(tk, name, src, replace=False):
             files = sum(1 for x in entries.values() if not x.get("dir"))
             st = load(tk)
             cur = st["skills"].get(name)
-            if cur and cur.get("sha256") == sha:
+            _hub_entries, hub_sha, hub_err = current(target)
+            intact = bool(cur and not hub_err and hub_sha == cur.get("sha256"))
+            if cur and cur.get("sha256") == sha and intact:
                 shutil.rmtree(staging)
                 return {"ok": True, "name": name, "changed": "none", "sha256": sha, "files": files}
-            if cur and not replace:
+            if cur and not replace and cur.get("sha256") != sha:
                 shutil.rmtree(staging)
                 return fail("a different skill with this name is already registered; use --replace", name=name, sha256=cur.get("sha256", ""), files=int(cur.get("files") or 0))
             if not cur and os.path.lexists(target):
