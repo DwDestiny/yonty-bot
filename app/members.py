@@ -74,6 +74,7 @@ def load(tk):
 # 按键取记录用 get(tk, 键)；人写的名字找人用 resolve(tk, 名字) 或 by_name；要显示名字用 display(记录)、name_of(tk, 键)；
 # 改记录用 patch、create，一次改好几条用 editing。
 DISPLAY = "display"
+CLASH = "name_clash"   # 记录里：这个名字是服务为了区分重名临时加的，值是它原本的名字；/members 里提示主人给它改名
 NAME_MAX = 12   # 新名字最多几个字；升级前的长名字原样可用
 PLACEHOLDER = re.compile(r"负责人\d*$|-S\d+$|-lead\d*$")   # 服务以前起的占位名：<项目>负责人、<项目>-S<N>（老定时）、<项目>-lead
 RESERVED = ("主人", "主控", "项目经理", "上级", "派活人", "成员", "聊天", "记录", "owner", "controller")   # 上级、投递目标这些写法里另有含义的词，不能当名字
@@ -114,22 +115,95 @@ def name_of(tk, key):
 
 def resolve(tk, name):
     """按名字找人，返回它的键；找不到返回 None，不回落到别的成员。名字要正好一样。
-    只认在岗的；同名的不止一个（老成员之间只差写法的变体）就不认，免得认错人。退场的成员只在没有同名在岗成员时认：给看档案用，派活、直达都先查在不在岗。"""
+    先认在岗成员里叫这个名字的；没有在岗的叫这个名字，才认退场的（看档案用）。改过名的成员，原来的名字（现在是键）不认：要按内部标识找写“=键”。
+    两个在岗成员叫同一个名字（退回上一版、它又建了同名的成员，再升级就会出现）：先按 settle 的规矩把后来的理开再认，所以总认得到先来的那个，
+    不会卡住。老成员之间只差写法的变体（Max、max）名字并不相同，各找各的。"""
     name = (name or "").strip()
     if not name: return None
-    hits = [m for m in load(tk)["members"].values() if display(m) == name]
-    on = [m for m in hits if m.get("status") == "active"]
+    if name.startswith("=") and get(tk, name[1:]): return name[1:].strip()
+    ms = load(tk)["members"]
+    on = [m for m in ms.values() if m.get("status") == "active" and display(m) == name]
+    if len(on) > 1:
+        settle(tk); ms = load(tk)["members"]
+        on = [m for m in ms.values() if m.get("status") == "active" and display(m) == name]
     if len(on) == 1: return on[0]["name"]
-    return hits[0]["name"] if not on and len(hits) == 1 else None
+    off = [m for m in ms.values() if m.get("status") != "active" and display(m) == name]
+    return off[0]["name"] if not on and len(off) == 1 else None
 
 
 def by_name(tk, name): return get(tk, resolve(tk, name))
 
 
 def locate(tk, s):
-    """存下来的引用找人（成员的 perms.to、范围文件里的“发给”）：先当键认（改名以前写下的），再当名字认。找不到返回 None。"""
+    """写给人或智能体照着写的一句话里的成员（企微引用回复的抬头、任务照任务书投的“成员 X”、范围文件里的“发给”）：先认现在叫这个名字的在岗成员，
+    认不到再当键认（改名前写下的老名字、老数据）。找不到返回 None。"""
+    s = (s or "").strip()
+    return resolve(tk, s) or (s if s and get(tk, s) else None)
+
+
+def by_ref(tk, s):
+    """存下来的引用（成员档案里的 perms.to、触发器的“发给”；这个版本写下来的都是键，老版本写的名字就是键）：先当键认，认不到再当现在的名字认。
+    不倒过来：写给老 Bo 的“发给 Bo”，在 Bo 退场、又来了一个叫 Bo 的以后，不能落到新的 Bo 手里。找不到返回 None。"""
     s = (s or "").strip()
     return s if s and get(tk, s) else resolve(tk, s)
+
+
+def _member_word(s): return (re.match(r"成员\s+(\S+)$", s) or [None, s])[1]
+
+
+def _active_key(tk, s):
+    """一句话里写的成员（“成员 X”或裸的 X）是在岗成员时返回它的键，不是成员、不是在岗的返回空串。"""
+    k = resolve(tk, _member_word((s or "").strip()))
+    return k if k and (get(tk, k) or {}).get("status") == "active" else ""
+
+
+def ref_key(tk, s):
+    """写给成员的“发给”存进档案（perms.to）的样子：在岗的成员写键（裸的，不带“成员 ”），别的写法（主人、上级、主控、聊天、认不出的）原样。
+    存键不存名字：以后这个名字给了别人（它退场后又建了同名的），这条引用还指着原来那个成员。"""
+    return _active_key(tk, s) or (s or "").strip()
+
+
+def ref_text(tk, s):
+    """触发器的“发给”存下来的样子：写给在岗成员的一律存“成员 键”（投递的目标写法只认这一种），别的写法原样。
+    老版本读到“成员 键”照样认：在它那边这个成员就叫这个名字。"""
+    return f"成员 {_active_key(tk, s)}" if _active_key(tk, s) else (s or "").strip()
+
+
+def shown_ref(tk, s):
+    """写给成员的“发给”给人和智能体看的样子（定时任务书里的“结果投递给”、范围文件里的“发给”）：成员写它现在的名字，
+    照着写就是现在的名字；键和名字一样的、不是成员的写法，原样。"""
+    s = (s or "").strip()
+    m = get(tk, _member_word(s))
+    if not m or m["name"] == display(m): return s
+    return f"成员 {display(m)}" if s != _member_word(s) else display(m)
+
+
+def clashes(ms):
+    """在岗成员里重名的几组：{名字: [成员记录，按建档时间从早到晚]}。"""
+    groups = {}
+    for m in ms.values():
+        if m.get("status") == "active": groups.setdefault(display(m), []).append(m)
+    return {n: sorted(g, key=lambda m: (m.get("created") or 0, m["name"])) for n, g in groups.items() if len(g) > 1}
+
+
+def _spare_name(ms, base, me):
+    """重名的后来者换成的名字：原名加 -2、-3……（和给新成员起键一个写法），太长就截短到新名字的上限，取第一个没被别的在岗成员的名字或键占着的。"""
+    return next(c for i in range(2, 10000) if not _taken(ms, c := f"{base[:NAME_MAX - len(str(i)) - 1]}-{i}", me))
+
+
+def settle(tk):
+    """把在岗成员里的重名理开。升级、退回上一版、旧版又建了同名的成员、再升级，就会出现两个在岗成员显示同一个名字，按名字找人分不清是谁。
+    规矩：先建的那个留着原名，后来的加区分（_spare_name），记下 name_clash，/members 里提示主人给它改名。没有重名不写文件；可以做多遍。
+    服务起来时做一次（bridge 的 migrate_start），按名字找人的时候遇到重名也会先做。返回 [(键, 原名, 新名)]。"""
+    with _lock(tk):
+        d = load(tk); ms = d["members"]; done = []
+        for name, group in clashes(ms).items():
+            for m in group[1:]:
+                new = _spare_name(ms, name, m["name"])
+                m.update({DISPLAY: new, CLASH: name, "updated": time.time()}); done.append((m["name"], name, new))
+        if done: save(tk, d)
+    if done: tk.decide("重名区分", members="；".join(f"{k}：{a}→{b}" for k, a, b in done)[:500])
+    return done
 
 
 def names(tk): return [display(m) for m in live(tk)]
@@ -143,13 +217,40 @@ def near(tk, text, n=3):
 
 
 def missing(tk, name):
-    """按名字找不到人时的话：说清没有这个名字，列几个相近的（没有相近的列在岗的），不猜。"""
+    """按名字找不到人时的话：说清没有这个名字，列几个相近的（没有相近的列在岗的），不猜。
+    写的正好是某个成员的内部标识（它改过名，或者退场了）、或者有几位退场的成员都叫这个名字：说明现在叫什么、怎么找（=键），给一个能用的写法。"""
+    name = (name or "").strip()
     join, close = tk.tr("misc.join"), near(tk, name)
     suggest = tk.tr("member.near", names=join.join(close)) if close else tk.tr("member.have", names=join.join(names(tk))) if names(tk) else tk.tr("member.none")
-    return tk.tr("member.not_found", name=(name or "").strip(), suggest=suggest)
+    ms = load(tk)["members"]
+    extra = ""
+    if name.startswith("="): pass
+    elif (m := get(tk, name)) and display(m) != name:
+        extra = tk.tr("member.clash_name" if m.get(CLASH) else "member.retired_key" if m.get("status") != "active" else "member.was_name",
+                      name=name, now=display(m), ident=m["name"])
+    else:
+        same = [m for m in ms.values() if m.get("status") != "active" and display(m) == name]
+        if len(same) > 1: extra = tk.tr("member.same_name_retired", name=name, keys=join.join("=" + m["name"] for m in same))
+    return tk.tr("member.not_found", name=name, suggest=suggest + extra)
 
 
 def placeholder(m): return bool(m) and not m.get("temp") and bool(PLACEHOLDER.search(display(m)))
+
+
+def name_hint(m):
+    """这个名字要不要在 /members 里提醒主人起个名字，提醒哪一种：重名区分时临时加的（clash）、服务以前起的占位名（placeholder）；不用提醒返回空串。"""
+    if not m or m.get("temp"): return ""
+    return "clash" if m.get(CLASH) else "placeholder" if PLACEHOLDER.search(display(m)) else ""
+
+
+def thing_of(m):
+    """成员名下的事默认叫什么：成员-键（前缀是 MEMBER_THING_PREFIX）。同一件事的档案、会话靠这个名字接上，所以用永久的键，不用会改的名字。"""
+    return MEMBER_THING_PREFIX + m["name"]
+
+
+def any_member(tk):
+    """成员表里有记录没有（退场的也算）：判断这个实例是不是头一回用。"""
+    return bool(load(tk)["members"])
 
 
 def member_name_error(tk, name): return name_problem(tk, name)   # #158 的模式包校验成员名也走这一条规矩（同一个入口，别处不再各写一套判法）
@@ -204,7 +305,7 @@ def create(tk, rec, name, auto=False, key=""):
         if not name: return None, tk.tr("member.names_used_up")
         if (hit := _taken(ms, name)): return None, _taken_msg(tk, hit, name)
         key = key or _key(ms, name)
-        if key in ms: return None, f"已经有键是 {key} 的成员"
+        if key in ms: return None, tk.tr("member.key_taken", key=key)
         rec = dict(rec, name=key, **({DISPLAY: name} if key != name else {}))
         ms[key] = rec; save(tk, d)
     return rec, ""
@@ -245,9 +346,20 @@ def rename(tk, old, new, by=""):
         if (hit := _taken(d["members"], new, me=key)): return False, _taken_msg(tk, hit, new)
         was = display(cur)
         cur[DISPLAY] = new   # 改回原名是不行的（原名字成了键，_taken 那里拦着），所以这里总会写下名字字段
+        cur.pop(CLASH, None)   # 主人起了名字，不再是服务临时加的
         cur["updated"] = time.time(); save(tk, d)
     tk.decide("成员改名", member=key, was=was, name=new, by=by)
     return True, tk.tr("member.renamed", old=was, new=new)
+
+
+def subject_text(tk, key, keys=()):
+    """“总是允许”规则的主体（成员的键）在 /perms 里给人看的样子（keys 是一并列出来的别的主体，备用）：成员写它现在的名字。
+    这个主体光写名字已经找不到了（它退场了又有同名的在岗成员；它改过名，名字给了别人；它的档案被清掉了），括号里写怎么按内部标识找：=键。
+    规则按键存、按键撤，所以退场的同名成员各有各的规则，不会撤错。"""
+    m = get(tk, key)
+    if not m: return tk.tr("perms.subject_gone", ident=key)
+    if resolve(tk, display(m)) == key: return tk.tr("perms.subject_member", name=display(m))
+    return tk.tr("perms.subject_retired" if m.get("status") != "active" else "perms.subject_renamed", name=display(m), ident=key)
 
 
 def _join(tk, xs): return tk.tr("misc.join").join(str(x) for x in xs)
@@ -343,17 +455,18 @@ def dest_of(tk, m):
     """成员的结果发给谁：perms.to 明写了成员名或“主人”的以它为准；没写、写的是旧值“主控”“项目经理”“上级”的按上级算。返回“主人”或成员名。"""
     to = ((m.get("perms") or {}).get("to") or "").strip()
     if to == OWNER_PARENT: return OWNER_PARENT
-    x = get(tk, locate(tk, to)) if to and to not in OLD_PARENTS and to != "上级" else None
+    x = get(tk, by_ref(tk, to)) if to and to not in OLD_PARENTS and to != "上级" else None
     return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else parent_of(tk, m)
 
 
-def target_dest(tk, m, target):
-    """一个“发给”的写法落到谁：返回“主人”或成员名；任务、事、记录这类认不出的返回 None。
-    “主控”“上级”“派活人”、空（老写法和默认）按成员的上级算，“主人”“成员 名”、裸的成员名照写。perms.to 和范围文件的 to 都按这条换算，不拿“主控”当字面目标。"""
+def target_dest(tk, m, target, how=None):
+    """一个“发给”的写法落到谁：返回“主人”或成员的键；任务、事、记录这类认不出的返回 None。
+    “主控”“上级”“派活人”、空（老写法和默认）按成员的上级算，“主人”“成员 名”、裸的成员名照写。perms.to 和触发器的“发给”都按这条换算，不拿“主控”当字面目标。
+    how：拿名字入口的哪个找法认成员。默认 by_ref（存下来的引用，先当键）；范围文件里写的是成员现在的名字、任务里的人照着写的，传 locate（先当名字）。"""
     s = (target or "").strip()
     if s in ("", "主控", "上级", "派活人", "项目经理"): return parent_of(tk, m)
     if s == OWNER_PARENT: return OWNER_PARENT
-    x = get(tk, locate(tk, (re.match(r"成员\s+(\S+)$", s) or [None, s])[1]))
+    x = get(tk, (how or by_ref)(tk, _member_word(s)))
     return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else None
 
 
@@ -783,7 +896,7 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
         if not own:
             for k in LIVE_SCOPE_KEYS: e.pop(k, None)   # 成员底稿不写死动作/设备；任务自己的一份必须写死，之后只随交集收紧不放大
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
-    e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
+    e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {name_of(tk, d_)}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]), member_name=display(m))   # 箱里的钩子读不到成员表：名字由服务在箱外写好
     if schedule: e["schedule"] = schedule
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
@@ -987,7 +1100,7 @@ def add(tk, req, ctx):
     if err: return False, err
     err = guard(tk, par)
     if err: return False, err
-    perms = _perms_of(req, tpl)
+    perms = _perms_of(tk, req, tpl)
     if cm:
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
@@ -1089,12 +1202,13 @@ def _check_parent(tk, par, proj, me):
     return pm["name"], ""   # 上级记的是键
 
 
-def _perms_of(req, tpl):
-    """命令里写了任何权限字段，成员就带范围跑（沙箱和钩子按它守）；都没写就是“默认”：照原来的任务那样跑。"""
+def _perms_of(tk, req, tpl):
+    """命令里写了任何权限字段，成员就带范围跑（沙箱和钩子按它守）；都没写就是“默认”：照原来的任务那样跑。
+    “发给谁”（to）是成员的存键不存名字（名字入口的 ref_key）：以后这个名字给了别人，这条还指着原来那个成员。"""
     keys = ("read", "tools", "mcp", "devices", "actions", "to")
     if not any(req.get(k) for k in keys): return None
     return {"read": _split(req.get("read")), "tools": _split(req.get("tools")) or list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"]),
-            "mcp": _split(req.get("mcp")), "devices": _split(req.get("devices")), "actions": _split(req.get("actions")), "to": (req.get("to") or "主控").strip()}
+            "mcp": _split(req.get("mcp")), "devices": _split(req.get("devices")), "actions": _split(req.get("actions")), "to": ref_key(tk, req.get("to") or "主控")}
 
 
 def bind_line(tk, m, line, kind, goal=""):
@@ -1107,7 +1221,7 @@ def bind_line(tk, m, line, kind, goal=""):
     line_open(tk, m["repo"], line, kind, m["name"], goal, m.get("by", ""))
     with editing(tk) as (ms, d):
         if not (lead and ms[m["name"]].get("line")): ms[m["name"]]["line"] = line   # 主负责人的第一条线记作主线，后面的不覆盖
-    return True, f"负责{kind}线“{line}”。"
+    return True, tk.tr("line.bound", kind=kind, line=line)
 
 
 def set_model_owner(tk, name, agent, model, effort=""):
@@ -1184,7 +1298,7 @@ def set_(tk, req, ctx):
     cloud, err = _cloud_of(tk, req, ch.get("agent") or m.get("agent") or "claude", ctx, m.get("cloud"))
     if err: return False, err
     if cloud is not None: ch["cloud"] = cloud
-    perms = _perms_of(req, m.get("template") or "执行")
+    perms = _perms_of(tk, req, m.get("template") or "执行")
     if perms is not None:
         old = m.get("perms") or {}
         perms = {k: (perms[k] if req.get(k) else old.get(k, perms[k])) for k in perms}
@@ -1237,7 +1351,7 @@ def retire(tk, name, ctx, why=""):
     patch(tk, name, status="retired", retired=time.time(), retire_why=why[:200])
     stop_triggers(tk, name)
     tk.decide("成员退场", member=name, why=why[:200])
-    return True, f"{display(m)} 退场了，档案留着；挂在它身上的触发器停了。"
+    return True, tk.tr("member.retired", name=display(m))
 
 
 def label(tk, m):
@@ -1249,7 +1363,8 @@ def label(tk, m):
 def show(tk, m):
     p = policy(tk, m.get("agent"), m)
     ok = approved(tk, m)
-    perms = "默认（照普通任务跑）" if m.get("perms") is None else "；".join(f"{k} {'、'.join(v) if isinstance(v, list) else v}" for k, v in effective(tk, m).items() if v)
+    perms = "默认（照普通任务跑）" if m.get("perms") is None else "；".join(
+        (f"to 成员 {name_of(tk, v)}" if k == "to" and get(tk, v) else f"{k} {'、'.join(v) if isinstance(v, list) else v}") for k, v in effective(tk, m).items() if v)
     trig = [f"{x['ref']} {x['when']}" for x in _sched(tk) if x.get("member") == m["name"] and x["status"] in ("active", "paused", "proposed")] + \
            [f"{w['ref']} {w['source']}" for w in tk._mod("webhook").watches(tk.ROOT) if w.get("member") == m["name"] and w["status"] == "active"]
     kids = children(tk, m["name"])
@@ -1517,7 +1632,7 @@ def trigger_add(tk, req, ctx, creator):
     brief = (req.get("text") or "").strip()
     if req.get("when") and not brief: return False, "任务书是空的：每次来了要它做什么，从标准输入交"
     if m.get("template") != "协调" and m.get("perms") is None:   # 触发器自己跑，没人盯着：成员从此带范围跑（默认只到项目）
-        m = patch(tk, m["name"], perms=_perms_of({"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m
+        m = patch(tk, m["name"], perms=_perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m
     if req.get("source"):
         wh = tk._mod("webhook")
         srcs = (wh.conf(tk.CFG, tk.ROOT).get("sources") or {})
@@ -1541,7 +1656,7 @@ def trigger_add(tk, req, ctx, creator):
     e = effective(tk, m)
     f = {"仓库": m["repo"], "时间表": req["when"], "名字": req.get("name") or f"{display(m)}·定时", "标题": req.get("title") or req.get("name") or f"{display(m)} 定时",
          "任务书": brief, "角色": m.get("role") or "", "模型": m.get("model") or "", "思考": m.get("effort") or "", "验证": req.get("verify") or "",
-         "发给": req.get("to") or e.get("to") or "主控", "范围-读": " ".join(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
+         "发给": ref_text(tk, req.get("to") or e.get("to") or "主控"), "范围-读": " ".join(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
          "范围-设备": " ".join(e["devices"]), "范围-动作": " ".join(e["actions"]), "探针": req.get("probe") or "", "探针频率": req.get("probe-every") or ""}
     made = []
     # 项目外的部分主人已经批过（成员权限）：按主人给的身份建，不再走同事那套“定时任务要批”
@@ -1638,7 +1753,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{display(m)}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
-              status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or MEMBER_THING_PREFIX + m["name"], v2=True, budget=0,
+              status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or thing_of(m), v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
     task_round = tools is not None or bool(schedule) or not tk.is_chat_task(extra or {})
@@ -1953,9 +2068,9 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
         who = lm or lead   # 线没有在岗的负责人：算主负责人的
         if not own((who or {}).get("name")): return None, f"“{name}”这条线由 {name_of(tk, (who or {}).get('name')) if who else '没人'} 负责，不在你的团队里：只能派给你自己或你的下级的线"
         return dict({"thing": name, "_how": "line"}, **_member_fields(tk, who, d)), ""
-    if wm: return dict({"thing": wm.get("line") or MEMBER_THING_PREFIX + wm["name"], "_how": "member"}, **_member_fields(tk, wm, d)), ""
+    if wm: return dict({"thing": wm.get("line") or thing_of(wm), "_how": "member"}, **_member_fields(tk, wm, d)), ""
     if caller and (plan or th):   # 成员派的方案任务、老写法：算它自己的活，不建别人名下的负责人
-        out = dict({"thing": cm.get("line") or MEMBER_THING_PREFIX + cm["name"], "_how": "member"}, **_member_fields(tk, cm, d))
+        out = dict({"thing": cm.get("line") or thing_of(cm), "_how": "member"}, **_member_fields(tk, cm, d))
         if plan: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定；负责人写了“事情:”就接着那件事）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
         return out, ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
@@ -1963,7 +2078,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
     if err: return None, "不建临时成员：" + err
     tperms = _cap_perms(tk, cm, None, "执行")[0] if cm and tools_cap(tk, cm) is not None else None   # 它带范围，临时成员也带范围、工具不超过它的
     tm = temp_member(tk, repo, proj, cm or lead, d, tperms)
-    return {"thing": MEMBER_THING_PREFIX + tm["name"], "_how": "temp", "member": tm["name"]}, ""
+    return {"thing": thing_of(tm), "_how": "temp", "member": tm["name"]}, ""
 
 
 # ---------- 临时成员（一次就完的小活） ----------

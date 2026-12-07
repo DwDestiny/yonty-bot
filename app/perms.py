@@ -102,9 +102,9 @@ def subject_label(s):
 CONTROLLER = "主控"   # “总是允许”的主体：主控，或成员的键
 
 
-def subject_label(tk, s):
-    """主体给人看的写法：“主控”，或“成员 名字”。主体（“总是允许”绑的对象）记的是成员的键：改名不动它，名字经 members.name_of 现取。"""
-    return CONTROLLER if s == CONTROLLER else f"成员 {tk.members.name_of(tk, s)}"
+def subject_label(tk, s, keys=()):
+    """主体给人看的写法：“主控”，或成员现在的名字；光写名字找不到这个主体时（退场的同名成员、改过名的、档案不在了的）带怎么按内部标识撤销。写法从名字入口出。"""
+    return CONTROLLER if s == CONTROLLER else tk.members.subject_text(tk, s, keys)
 
 
 def _covers(rule, kind, key):
@@ -364,12 +364,13 @@ def unnotified(tk): return [x for x in load(tk)["reqs"] if x["status"] == "pendi
 
 def revoke(tk, subject, n, by):
     """撤一条“总是允许”。n 从 1 数。subject 是主人写的：主控，或成员的名字（经名字入口换成键，规则是按键存的）。"""
-    typed, shown = subject, subject_label(tk, subject)
-    if typed != CONTROLLER:   # 写的是成员：现在的名字换成键；是某个成员的键、却不是它现在的名字（改掉的名字）就不认；不是成员的（档案被清掉的临时成员留下的规则）照原样找
+    if subject != CONTROLLER:   # 写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；不是成员的（档案被清掉的临时成员留下的规则）照原样找
+        typed = subject
         subject = tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
         if not subject: return tk.members.missing(tk, typed)
     with _lock(tk):
         d = load(tk)
+        shown = subject_label(tk, subject, d["rules"])
         rs = d["rules"].get(subject) or []
         if not 1 <= n <= len(rs): return f"{shown}没有第 {n} 条规则。"
         r = rs.pop(n - 1)
@@ -395,6 +396,6 @@ def list_text(tk, now=None):
         out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {tk.present.fmt_duration(left, tk.LANG)}" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
     out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
     for s, rs in d["rules"].items():
-        for i, r in enumerate(rs, 1): out.append(f"- {subject_label(tk, s)} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
-    if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控）")
+        for i, r in enumerate(rs, 1): out.append(f"- {subject_label(tk, s, d['rules'])} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
+    if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）")
     return "\n".join(out)

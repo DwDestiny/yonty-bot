@@ -286,7 +286,8 @@ def _to_ok(t, to):
     allow = tk._scope(t).get("to") or "主控"
     s = {"project": t.get("project")}
     m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
-    if m and (a := tk.members.target_dest(tk._me(), m, allow)) and a == tk.members.target_dest(tk._me(), m, to): return   # 5.0：发给的“主控”“上级”“主人”按成员的上级换算，落到同一个收件人就放行
+    how = tk.members.locate   # 范围文件里的“发给”写的是成员现在的名字、任务里的人照着写：都先当名字认，认不到再当改名前的名字（键）
+    if m and (a := tk.members.target_dest(tk._me(), m, allow, how)) and a == tk.members.target_dest(tk._me(), m, to, how): return   # 5.0：发给的“主控”“上级”“主人”按成员的上级换算，落到同一个收件人就放行
     if not dl.parse_target(to, s) or (to or "").strip() == "记录" or dl.parse_target(to, s) == dl.parse_target(allow, s): return
     raise ValueError(f"这个定时任务只能投给 {allow}（范围里的“发给”），没送")
 

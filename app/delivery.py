@@ -187,8 +187,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if kind not in CATS: raise ValueError(f"类别只能是：{'、'.join(CATS)}")
     tg = parse_target(to_s, sender)
     if not tg: raise ValueError(f"目标只能是：{TARGETS}")
-    if tg["to"] == MEMBER:   # 写的“成员 名字”是名字：经名字入口换成键再往下走。找不到就当场拒（不回落到键相同的老成员），话里列相近的名字
-        k = tk.members.resolve(tk._me(), tg["name"])
+    if tg["to"] == MEMBER:   # 写的“成员 X”：经名字入口换成键再往下走。先认现在叫这个名字的在岗成员，认不到再当改名前的名字（照旧任务书、旧范围文件写的）；都没有就当场拒，话里列相近的名字
+        k = tk.members.locate(tk._me(), tg["name"])
         if not k: raise ValueError(tk.members.missing(tk._me(), tg["name"]))
         tg["name"] = k
     text = (text or "").strip()
@@ -232,7 +232,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         if t2["status"] not in tk.ACTIVE:
             lead = tk.members.lead_of(tk._me(), t2.get("project") or "", t2.get("repo") or "")   # 结束了的任务：话交给它那个项目的主负责人，没有就交主控
             if sender["type"] == "ctrl": reroute("记录", f"{tk.ref(t2)} 已经结束，主控不直接给成员写话：用 handoff --to 成员名")   # 主控的话只走 handoff（原话 + 不超过 300 字的留言）
-            elif lead: reroute(f"成员 {lead['name']}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to=MEMBER, name=lead["name"])
+            elif lead: reroute(f"成员 {tk.members.name_of(tk._me(), lead['name'])}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to=MEMBER, name=lead["name"])
             else: reroute("主控", f"{tk.ref(t2)} 已经结束，它的项目没有主负责人，交给主控")
     if tg["to"] == MEMBER:   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
         return "".join(n + "；" for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")

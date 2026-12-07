@@ -477,29 +477,43 @@ def drop_keyed_update(tk, ref, pid, expired=False):
     return ""
 
 
-def scope_text(sc):
-    """审批私聊里给主人看的范围：一项一行。"""
+def scope_text(sc, tk):
+    """审批私聊里给主人看的范围：一项一行。“发给”写成员现在的名字（tk 是调用方的 tasks 模块）。"""
     try:
         with open(os.path.join(DIR, str(sc["id"]), "scope.json")) as f: s = json.load(f)
     except (OSError, ValueError): s = {}
     j = lambda xs: "、".join(xs) or "无"
     return (f"范围-读：{j(s.get('read') or [])}\n范围-工具：{j(s.get('tools') or [])}\n范围-MCP：{j(s.get('mcp') or [])}\n"
-            f"范围-设备：{j(s.get('devices') or [])}\n范围-动作：{j(s.get('actions') or [])}\n发给：{s.get('to', '主控')}\n"
+            f"范围-设备：{j(s.get('devices') or [])}\n范围-动作：{j(s.get('actions') or [])}\n发给：{tk.members.shown_ref(tk, s.get('to') or '主控')}\n"
             f"探针：{sc.get('probe') or '无'}\n验证：{sc.get('verify') or '无'}")
+
+
+def _shown_scope(tk, sc, sp, to):
+    """“发给”的成员改过名：这次运行用一份“发给”写着它现在名字的范围文件（scope-now.json，内容其余和 scope.json 一样，每次开工重写）。
+    scope.json 不动：它存的是键，退回上一版以后旧代码照旧认。"""
+    try:
+        with open(sp, encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError): d = None
+    if not isinstance(d, dict): return sp
+    d["to"] = to
+    p = os.path.join(DIR, str(sc["id"]), "scope-now.json"); tk.fsio.write_json(p, d, 1)
+    return p
 
 
 def fire(tk, sc, extra=""):
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
     pace = (f"\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {sc['spec']['min'] // 60} 分钟到 {sc['spec']['max'] // 60} 分钟之间；"
             "想更快要主人同意，慢下来随时可以。") if sc["spec"]["kind"] == "self" else ""
+    mm = tk.members   # “发给”存的是键（成员的），任务书和这次运行的范围文件里写它现在的名字，照着投就是现在的名字
+    shown_to = mm.shown_ref(tk, sc.get("to") or "")
+    if shown_to != (sc.get("to") or ""): sp = _shown_scope(tk, sc, sp, shown_to)
     brief = (f"{sc['brief']}\n\n这是定时任务 {sc['ref']}「{sc['name']}」的一次运行（{sc['when']}）。权限只到范围文件为止。"
-             f"结果投递给：{sc['to']}（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。{pace}{extra}")
+             f"结果投递给：{shown_to}（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。{pace}{extra}")
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel", "feishu"), "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = f"定时-{sc['ref']}"   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
-    mm = tk.members
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None
     if m and m.get("status") == "active":   # 4.0：挂在成员身上的定时任务，按成员的身份、Agent、权限跑；会话接着成员的线，或每次新开
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])

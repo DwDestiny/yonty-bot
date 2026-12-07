@@ -4,7 +4,9 @@ Input:  test_acc_member_names 的底座（临时实例：scaffold 生成，Claud
 Output: unittest 结果
 Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约定写、不许改；这里是实现这一侧补的：
         名字入口自己的规矩（键不变、新名字的规则和唯一、默认名字、占位名、找不到时不猜）、改掉的名字在每一个入口都不认、
-        静态棘轮（app/ 里按名字下标成员表、读名字字段、拿名字去比，只许在名字入口那一段里）、退回上一个版本读得懂这个版本写出的状态。
+        新来的成员用了退场成员的名字（写的名字归在岗的那个，存下来的引用还认原来的键）、重名不卡死（退回以后旧版建了同名的成员）、
+        改名以后任务书和范围文件里写当前名字、静态棘轮（app/ 里按名字下标成员表、读名字字段、拿名字去比，只许在名字入口那一段里）、
+        退回上一个版本读得懂这个版本写出的状态。
 """
 import importlib.util
 import io
@@ -16,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -324,20 +327,16 @@ class EnglishEntry(AN.Names):
 
 # ---------- 改掉的名字在每一个入口都不认 ----------
 class AlwaysRule:
-    """给主负责人（键 Max）的任务请一个“对外”动作，主人点总是允许。底座要有 direct、run_cmd、tell（AN.WithMax）。本身没有测试。"""
+    """给主负责人（键 Max）立一条“总是允许”的规则。底座要有 tell（AN.WithMax）。本身没有测试。"""
 
     def always_rule(self):
-        """给 Lin（键还是 Max）的任务请一个“对外”动作，主人点总是允许。"""
-        d = self.e.inst / "actions"; d.mkdir(exist_ok=True)
-        (d / "post.json").write_text(json.dumps({"script": 'echo "POSTED $ACT_TEXT" >> posted.txt', "params": {"text": r"[\s\S]{1,50}"}, "danger": "对外", "daily": 9}), encoding="utf-8")
-        t = self.direct("Lin")
-        self.t.update(t["id"], status="running")
-        self.b.grant(os.getpid(), {"task": t["id"]})
-        try: out = self.run_cmd(["act", "post", "--text", "a"]).stdout
-        finally: self.b.ungrant(os.getpid())
-        m = re.search(r"权限请求 (p\d+)", out)
-        self.assertTrue(m, out)
-        self.assertIn("总是允许", self.tell("/always " + m.group(1)))
+        """给 Lin（键还是 Max）立一条“总是允许”的规则：成员的任务要读私密路径时发的“读私密”请求，主人点总是允许。
+        #160 以后成员只做已批范围内的动作、批过的危险动作直接办，动作这条路上不再有“总是允许”；规则跟着成员的键走，看的、撤的都是它。"""
+        P = self.t._mod("perms")
+        pid = P.ask(self.me, "读私密", "Lin 要读 1 个路径", ["路径：/私密/资料"], {"type": "grant", "ref": "g1"}, subject="Max", key="/私密/资料", by="proj#1")[1]
+        self.assertRegex(pid, r"^p\d+$")
+        self.assertIn("总是允许", P.decide(self.me, pid, "always", "主人", {"grant": lambda tk, x, yes, by: "ok"})[0])
+        self.assertIn("Lin", self.tell("/perms"))
 
 
 class OldNameRefused(AlwaysRule, AN.WithMax):
@@ -392,14 +391,18 @@ class OldNameRefused(AlwaysRule, AN.WithMax):
         d, err = self.M.dispatch_fields(self.me, {"member": "Max"}, self.repo)
         self.assertEqual((d, "没有在岗的成员叫 Max" in str(err)), (None, True), err)
         t = self.direct("Lin")
-        sender = dict(self.t.dl.task_sender(self.me, self.t.load(t["id"])), owner=False)
-        with self.assertRaises(ValueError) as cm: self.t.dl.submit(self.me, sender, "成员 Max", "留言", "给旧名字的")
-        self.assertIn("没有在岗的成员叫 Max", str(cm.exception))
-        self.t.dl.submit(self.me, sender, "成员 Kid", "留言", "给新名字的")
-        self.assertTrue([i for i in self.t.inbox_items(self.direct("Kid")["id"]) if "给新名字的" in i["text"]])
+        kid = self.direct("Kid")
+        lin_says = dict(self.t.dl.task_sender(self.me, self.t.load(t["id"])), owner=False)
+        self.t.dl.submit(self.me, lin_says, "成员 Kid", "留言", "给新名字的")
+        self.assertTrue([i for i in self.t.inbox_items(kid["id"]) if "给新名字的" in i["text"]])
+        kid_says = dict(self.t.dl.task_sender(self.me, self.t.load(kid["id"])), owner=False)
+        self.t.dl.submit(self.me, kid_says, "成员 Max", "留言", "给旧名字的")   # 改名前写下的任务书、范围文件里的“成员 旧名”照样送得到，不拒
+        self.assertTrue([i for i in self.t.inbox_items(t["id"]) if "给旧名字的" in i["text"]])
         self.always_rule()
+        listing = self.tell("/perms")
+        self.assertRegex(listing, r"成员 Lin 第 1 条"); self.assertNotIn("成员 Max", listing)
         said = self.tell("/perms revoke Max 1")
-        self.assertNotIn("撤了", said); self.assertIn("没有在岗的成员叫 Max", said)
+        self.assertNotIn("撤了", said); self.assertIn("没有在岗的成员叫 Max", said); self.assertIn("=Max", said)
         said = self.tell("/perms revoke Lin 1")
         self.assertRegex(said, r"撤了：成员 Lin")
 
@@ -408,6 +411,211 @@ class OldNameRefused(AlwaysRule, AN.WithMax):
         self.assertIn("没有在岗的成员叫 Max", said)
         self.assertIn("Lin", self.roster())
         self.assertIn("Lin 改名为 Eve", self.tell("/member rename Lin Eve"))
+
+
+# ---------- 新来的成员用了退场成员的名字（键带 -2）：写的名字归在岗的那个，存下来的引用还认原来的键 ----------
+class SecondBo(AlwaysRule, AN.WithMax):
+    """最早的 Bo（键 Bo）有下级 Zed（结果投给 Bo）。Bo 退场以后又来了一个叫 Bo 的（键 Bo-2）。底座本身没有测试。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Bo", title="文案", parent="Max")
+        self.added("Kid", title="助理", parent="Max")
+        self.added("Zed", title="给旧 Bo 打下手", parent="Max", to="Bo")
+        self.assertIs(self.turn(["member", "--do", "retire", "--name", "Bo", "--why", "走了"])[0]["ok"], True)
+        self.added("Bo", title="新来的", parent="Max")
+        self.P, self.n = self.t._mod("perms"), 0
+
+    def rule(self, subject):
+        """给 subject（成员的键）立一条总是允许的规则。"""
+        self.n += 1
+        pid = self.P.ask(self.me, "对外", "成员任务要做事", ["行"], {"type": "probe", "ref": f"r{self.n}"}, subject=subject, key=f"r{self.n}", by="t")[1]
+        self.assertIn("总是允许", self.P.decide(self.me, pid, "always", "测试", {"probe": lambda tk, x, yes, by: "ok"})[0])
+
+    def rules(self): return {k: [r["key"] for r in rs] for k, rs in self.P.load(self.me)["rules"].items() if k != "主控"}
+
+    def test_the_typed_name_is_the_active_member_and_the_key_form_reaches_the_retired_one(self):
+        """写“Bo”是现在叫 Bo 的那个在岗成员（键 Bo-2）；写“=Bo”才是退场的那个。"""
+        self.assertEqual((TB.member(self.t, "Bo")["name"], self.M.display(TB.member(self.t, "Bo"))), ("Bo-2", "Bo"))
+        self.assertEqual(self.M.get(self.me, "Bo")["status"], "retired")
+        self.assertEqual([self.M.resolve(self.me, w) for w in ("Bo", "=Bo", "Bo-2", "bo", "Ｂｏ")], ["Bo-2", "Bo", None, None, None], "按名字找只认现在的名字，要正好一样；键要写 =键")
+        self.assertEqual([self.M.locate(self.me, w) for w in ("Bo", "=Bo", "Bo-2", "bo")], ["Bo-2", "Bo", "Bo-2", None], "写在任务书里的认不到名字可以当键认")
+        self.assertEqual(self.M.by_name(self.me, "Bo")["name"], "Bo-2")
+        self.assertEqual(self.M.by_name(self.me, "=Bo")["status"], "retired")
+
+    def test_quote_reply_finds_the_member_by_the_name_it_has_now(self):
+        """企微里引用成员说的话回复，引用头写的是它当时的名字：新来的 Bo 头上是【Bo】（键是 Bo-2，对不上）；它改了名，头上是改名后的名字。"""
+        tb = self.direct("Bo")
+        self.assertEqual(tb["member"], "Bo-2")
+        self.quoted_lands(tb, "Bo · 新来的", "新 Bo 交回的话")
+        self.rename("Bo", "Bao")
+        self.quoted_lands(tb, "Bao · 新来的", "改名后交回的话")
+
+    def quoted_lands(self, t, head, text):
+        """成员的任务 t 直达了一句 text（企微私聊里发出去了）；主人在企微私聊里引用这条回复，话要落回 t，不进主控。"""
+        idem = AN.uniq("q")
+        self.t.dl.direct(self.me, self.t.load(t["id"]), "完成", text, idem=idem)
+        rec = [x for x in self.t.dl.load(self.me) if x.get("idem") == idem][-1]
+        self.t.dl.update(self.me, rec["id"], status="sent", sent_key="wecom-p2p")
+        self.b.WECOM = dict(self.b.WECOM, owner_userid="boss")
+        words, n = AN.uniq("引用着回"), len(self.e.streams)
+        ev = self.e.ev(words, channel="wecom", sender="boss", chat="wecom-p2p"); ev["quoted"] = {"content": f"【{head}】\n{text}"}
+        self.b.dispatch(ev); self.e.drain()
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        self.assertEqual([x["id"] for x in self.landed(words)], [t["id"]], f"引用【{head}】的回复要送回它（收件箱里有这句原话的任务）")
+        self.assertEqual(len(self.e.streams), n, "引用回复不进主控")
+
+    def test_new_references_go_to_the_new_member_and_old_ones_stay_with_the_old_one(self):
+        """写给最早的 Bo 的“发给 Bo”（存的是键）：Bo 退场以后结果交上级，不落到同名的后来者手里；后来写的“发给 Bo”给新的 Bo。"""
+        zed = TB.member(self.t, "Zed")
+        self.assertEqual(zed["perms"]["to"], "Bo")
+        self.assertEqual((self.M.dest_of(self.me, zed), self.M.parent_of(self.me, zed)), ("Max", "Max"))
+        self.added("Yan", title="给新 Bo 打下手", parent="Max", to="Bo")
+        yan = TB.member(self.t, "Yan")
+        self.assertEqual((yan["perms"]["to"], self.M.dest_of(self.me, yan)), ("Bo-2", "Bo-2"))
+        self.assertEqual(self.M.target_dest(self.me, yan, "成员 Bo", self.M.locate), "Bo-2", "任务书里照现在的名字写的，按名字认")
+        self.assertEqual(self.M.target_dest(self.me, yan, "Bo"), None, "存下来的引用按键认：裸的 Bo 是最早的那个，退场了就不发给任何人")
+        self.assertIsNone(self.M.target_dest(self.me, yan, "成员 没这个人", self.M.locate))
+        r = self.turn(["trigger", "--do", "add", "--member", "Yan", "--to", "成员 Bo", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        sc = [x for x in self.t._mod("scheduler").all_() if x.get("member") == "Yan"]
+        self.assertEqual([(x.get("to")) for x in sc], ["成员 Bo-2"], "触发器的“发给”存键")
+
+    def test_perms_list_and_revoke_tell_the_two_apart(self):
+        """/perms 里退场的 Bo 和在岗的 Bo 各列各的，退场的写明按 =键 撤；撤哪个就是哪个。"""
+        self.rule("Bo"); self.rule("Bo-2")
+        said = self.tell("/perms")
+        rows = [l.strip("- ").strip() for l in said.splitlines() if l.startswith("- ")]
+        self.assertEqual(len(rows), 2, said)
+        self.assertTrue(any(l.startswith("成员 Bo 第 1 条") for l in rows), rows)
+        self.assertTrue(any(l.startswith("成员 Bo（") and "=Bo" in l and "第 1 条" in l for l in rows), rows)
+        self.assertIn("/perms revoke =Bo 1", said)
+        said = self.tell("/perms revoke Bo 1")
+        self.assertRegex(said, r"撤了")
+        self.assertEqual(self.rules(), {"Bo": ["r1"]}, "撤的是在岗的 Bo（Bo-2）那条")
+        said = self.tell("/perms revoke =Bo 1")
+        self.assertRegex(said, r"撤了")
+        self.assertEqual(self.rules(), {})
+
+
+# ---------- 重名不卡死：退回上一版，它照名单上的名字又建了一个同名的成员，再升级 ----------
+class SameName(AN.WithMax):
+    """Bo 改名成 Lin（键还是 Bo）；退回上一版，它照名单上的 Lin 又建了一个成员（旧版的键就是名字，没有名字字段，建得比 Bo 晚）。底座本身没有测试。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Bo", title="文案", parent="Max")
+        self.rename("Bo", "Lin")
+        old = dict(TB.member(self.t, "Lin"), name="Lin", title="旧版建的", created=time.time() + 60)
+        old.pop("display", None); old.pop("approved", None); old.pop("perms", None); old.pop("session", None)
+        with self.M.editing(self.me) as (ms, d): ms["Lin"] = old
+
+    def test_startup_tells_the_later_one_apart_and_the_roster_hints(self):
+        """服务起来时把重名理开：先建的留原名，后来的加 -2，名单里提示主人给它改名；不改成员的键。"""
+        self.assertEqual(sorted(self.M.display(m) for m in self.M.live(self.me) if self.M.display(m) == "Lin"), ["Lin", "Lin"])
+        self.b.migrate_start()
+        self.assertEqual((TB.member_key(self.t, "Lin"), TB.member_key(self.t, "Lin-2")), ("Bo", "Lin"))
+        self.assertEqual(self.M.get(self.me, "Lin").get("name_clash"), "Lin")
+        self.assertIsNone(AN.HINT.search(self.row("Lin")), "留着原名的那个不用改")
+        self.assertRegex(self.row("Lin-2"), AN.HINT)
+        self.assertEqual(self.b.migrate_start(), None, "再做一遍不报错")
+        self.assertEqual(sorted(self.roster()), sorted(["Lin", "Lin-2", "Max", "负责人"]))
+
+    def test_no_entry_gets_stuck(self):
+        """不等人改名，每个按名字找人的入口都认得：写的 Lin 是先建的那个（键 Bo），Lin-2 是后来的。"""
+        self.assertEqual(self.M.resolve(self.me, "Lin"), "Bo", "按名字找人遇到重名，先理开")
+        self.assertEqual((self.M.locate(self.me, "Lin"), self.M.by_name(self.me, "Lin-2")["name"]), ("Bo", "Lin"))
+        r = self.turn(["member", "--do", "set", "--name", "Lin", "--title", "改过了"])[0]
+        self.assertIs(r["ok"], True, r)
+        self.assertEqual((TB.member(self.t, "Lin")["title"], TB.member(self.t, "Lin")["name"]), ("改过了", "Bo"))
+        self.assertIn("Lin-2 改名为 Nia", self.tell("/member rename Lin-2 Nia"))
+        self.assertEqual(self.M.name_hint(TB.member(self.t, "Nia")), "", "主人给它改了名，提示撤了")
+        key = self.b.session_key(self.e.ev("x"))
+        self.assertIn("Lin", self.tell("/talk Lin")); self.assertEqual(self.b.talk_get(key), "Bo")
+        self.b.talk_clear(key)
+        d, err = self.M.dispatch_fields(self.me, {"member": "Lin"}, self.repo)
+        self.assertEqual((d or {}).get("member"), "Bo", err)
+        t = self.direct("Lin")
+        self.assertEqual(t["member"], "Bo")
+        self.t.update(t["id"], status="done", _force=True)
+        self.assertIs(self.turn(["member", "--do", "retire", "--name", "Lin", "--why", "不用了"])[0]["ok"], True)
+        self.assertEqual(self.M.get(self.me, "Bo")["status"], "retired")
+        self.not_direct("Lin")   # 退场的不接活：没有在岗的叫这个名字，不派给退场的那个
+        self.assertIs(self.show("Lin")["ok"], True, "看档案还认得退场的那个")
+
+    def test_not_found_says_how_to_write_it(self):
+        """找不到的时候给一个能用的写法：改过名的写 =键，退场的写 =键。"""
+        said = self.M.missing(self.me, "Bo")
+        self.assertIn("=Bo", said); self.assertIn("Lin", said)
+        self.b.migrate_start()
+        said = self.M.missing(self.me, "Nobody")
+        self.assertTrue(said.startswith("没有在岗的成员叫 Nobody"), said)
+
+
+# ---------- 改名以后：任务书和范围文件里写当前名字，旧名照样认 ----------
+class RenamedInScope(AN.WithMax):
+    @staticmethod
+    def scope_of(path):
+        with open(path, encoding="utf-8") as f: return json.load(f)
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Kid", title="文案")
+        r = self.turn(["trigger", "--do", "add", "--member", "Kid", "--to", "成员 Max", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        self.S = self.t._mod("scheduler")
+        self.sc = [x for x in self.S.all_() if x.get("member") == "Kid"][0]
+        run0 = self.S.fire(self.me, self.sc)
+        self.assertEqual(self.scope_of(run0["scope"])["to"], "成员 Max")
+        self.t.update(run0["id"], status="done", _force=True)
+        self.rename("Max", "Lin")
+
+    def test_scope_and_brief_say_the_current_name_and_the_old_one_still_arrives(self):
+        run = self.S.fire(self.me, self.sc); self.t.update(run["id"], status="running")
+        self.assertEqual((run["member"], self.scope_of(run["scope"])["to"]), ("Kid", "成员 Lin"))
+        self.assertRegex(run["brief"], r"结果投递给：成员 Lin")
+        self.assertEqual(self.scope_of(os.path.join(self.S.DIR, str(self.sc["id"]), "scope.json"))["to"], "成员 Max", "定时任务自己的范围文件不动（退回上一版还要用）")
+        self.assertIn("发给：成员 Lin", self.S.scope_text(self.sc, self.me), "同事建定时任务时发给主人批的范围")
+        for to, mark in (("成员 Lin", "定时运行的话→新名字"), ("成员 Max", "定时运行的话→旧名字"), ("上级", "定时运行的话→上级")):
+            with self.subTest(to):
+                out = self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": to, "kind": "留言", "text": mark})
+                self.assertNotIn("拒", str(out)[:2], out)
+                got = sorted({(x.get("member"), x["id"]) for x in self.t.all_tasks() if any(mark in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
+                self.assertEqual([g[0] for g in got], ["Max"], f"{to}：{out!r}")
+
+    def test_plain_task_writes_the_old_name_too(self):
+        kt = self.e.task(member="Kid", thing="成员-Kid", status="running", title="Kid 的活")
+        sender = dict(self.t.dl.task_sender(self.me, kt), owner=False)
+        for to, mark in (("成员 Max", "普通任务的话→旧名字"), ("成员 Lin", "普通任务的话→新名字")):
+            with self.subTest(to):
+                out = self.t.dl.submit(self.me, sender, to, "留言", mark)
+                self.assertIn("已送到 Lin", out, out)   # 回执里也是现在的名字
+        got = sorted({(x.get("member"), x["id"]) for x in self.t.all_tasks() if any("普通任务的话→" in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
+        self.assertEqual([g[0] for g in got], ["Max"], got)
+
+
+# ---------- 改名以后：成员发出去的每条话署的都是它现在的名字 ----------
+class RenamedSignature(AN.WithMax):
+    def test_what_the_member_sends_is_signed_with_the_name_it_has_now(self):
+        """成员改名以后，它发给主人的话（问题、回报）记下来的署名是现在的名字：/status、/todo 的“某某问你”读的就是这一栏；
+        找人、引用回复用的内部标识还是键，不变。"""
+        t = self.direct("Max")
+        self.rename("Max", "Lin")
+        me = self.t._me()
+        self.t.update(t["id"], status="running")
+        q = AN.uniq("要不要买")
+        self.t.dl.submit(me, dict(self.t.dl.task_sender(me, self.t.load(t["id"])), owner=False), "主人", "问题", q)   # 成员的任务问主人一句：上级是主人，原样直达
+        done = AN.uniq("做好了")
+        self.t.dl.direct(me, self.t.load(t["id"]), "完成", done, idem=AN.uniq("d"))
+        recs = [r for r in self.t.dl.load(me) if r.get("direct") and r["text"] in (q, done)]
+        self.assertEqual(sorted(r["text"] for r in recs), sorted([q, done]))
+        for r in recs:
+            with self.subTest(r["kind"]):
+                self.assertEqual((r["from"]["label"], r["from"]["type"]), ("Lin", "member"), "署名写现在的名字")
+                self.assertEqual((r["from"]["member"], r["from"]["ref"]), ("Max", "Max"), "找人用的内部标识还是键")
 
 
 # ---------- 约定 8：退回上一个版本 ----------

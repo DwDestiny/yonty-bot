@@ -177,10 +177,11 @@ def _migrate(steps):
 
 
 def migrate_start():
-    """服务起来时做的迁移。4.0 的（定时任务建成成员）照做；5.0 的（定主负责人、改成员的上级）在升级的观察期里先不做，由 migrate_late 补。"""
-    _migrate([(tasks.members.migrate, "members migrate")])
+    """服务起来时做的迁移。4.0 的（定时任务建成成员）照做；5.0 的（定主负责人、改成员的上级）在升级的观察期里先不做，由 migrate_late 补。
+    成员的重名（退回上一版、它又建了同名的成员，再升级）每次起来都理一遍：没有重名不写文件，不用等观察期。"""
+    _migrate([(tasks.members.migrate, "members migrate"), (tasks.members.settle, "members settle")])
     if br.probation(): br.log.info("members migrate5: 升级还在观察期，等坐稳了再迁移")
-    else: _migrate([(tasks.members.migrate5, "members migrate5")])
+    else: _migrate([(tasks.members.migrate5, "members migrate5"), (tasks.members.settle, "members settle")])
 
 
 def migrate_late():

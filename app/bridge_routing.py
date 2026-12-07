@@ -125,7 +125,7 @@ def quoted_rec(ev):
     if ev.get("channel") != "wecom" or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None
     mh = re.match(r"^【([^\s·】]+)", (ev.get("quoted") or {}).get("content") or "")   # 5.0：成员直达的消息，头是 【名字 · 头衔】
     if mh:
-        who = tasks.members.locate(tk, mh.group(1))   # 头里写的是发这条时的名字：交给名字入口换成键（改名前发的也认），这里不比名字
+        who = tasks.members.locate(tk, mh.group(1))   # 头里写的是发这条时的名字：交给名字入口换成键。先认现在叫这个名字的在岗成员（同名的后来者），认不到再当改名前的名字（键），这里不比名字
         hit = [r for r in tasks.dl.load(tk) if who and r.get("direct") and r["from"].get("member") == who and r["status"] in ("sent", "open")]
         return max(hit, key=lambda r: r["id"], default=None)
     m = br.HEAD_RE.match((ev.get("quoted") or {}).get("content") or "")
@@ -187,7 +187,7 @@ def member_prefix(ev):
     这里只管截出候选词；它是不是成员、是谁，只问 members.resolve（按名字找人的唯一入口），不在这里比名字。"""
     raw, tk = (ev.get("content") or "").strip(), tasks._me()
     def who(word):
-        k = tasks.members.resolve(tk, word)   # 找不到、有歧义都是 None：不回落到别人
+        k = tasks.members.resolve(tk, word) if not word.startswith("=") else None   # “=键”是命令里按内部标识找人的写法，不当直达前缀；找不到不回落到别人
         return k if k and (tasks.members.get(tk, k) or {}).get("status") == "active" else None
     rest = raw
     while (m := re.match(r"^@(\S+)\s*", rest)):

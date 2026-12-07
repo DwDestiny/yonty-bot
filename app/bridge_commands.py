@@ -210,15 +210,15 @@ def status_text(ev):
 
 def member_facts(tk, m, running):
     """成员名单上一个人的几项：名字、头衔、介绍、管什么、现在在干什么、目标有没有补。running：{成员的键: 在跑的任务}。文字版和卡片共用。
-    名字写给人看的（members.display）；还是占位名的带一句改名提示（hint），只在名单里出现，不推送。"""
+    名字写给人看的（members.display）；名字要主人起一下的（还是占位名、重名区分时服务临时加的）带一句改名提示（name_hint 说是哪一种），只在名单里出现，不推送。"""
     M = tasks.members
     ls = M.owned_lines(tk, m)
     scope = tasks.tr("members.scope", project=m.get("project"), lead=tasks.tr("members.lead") if M.is_lead(tk, m) else "",
                      lines=tasks.tr("members.lines", lines="、".join(ls[:4])) if ls else "")
-    t = running.get(m["name"])
+    t = running.get(m["name"]); h = M.name_hint(m)
     return {"name": M.display(m), "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or tasks.tr("members.no_intro"),
             "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or "",
-            "hint": tasks.tr("members.hint") if M.placeholder(m) else "", "hint_card": tasks.tr("members.hint_card") if M.placeholder(m) else ""}
+            "hint": tasks.tr("members.hint_" + h) if h else "", "hint_card": tasks.tr("members.hint_card_" + h) if h else ""}
 
 
 def members_facts():
@@ -540,7 +540,7 @@ def _welcome_existing_use():
             if not env or env[0]: return True
     except Exception: br.log.exception("welcome existing sessions check failed")
     try:
-        if tasks.members.load(tasks._me()).get("members"): return True
+        if tasks.members.any_member(tasks._me()): return True
     except Exception: br.log.exception("welcome existing members check failed")
     try:
         if tasks.all_tasks(): return True
