@@ -240,6 +240,14 @@ class PatchJsonTest(unittest.TestCase):
         self.assertEqual(json.loads(out)['nested'], {'y': 2, 'x': 1})
         self.assertEqual(json.loads(out)['tail'], {'甲': '乙'})
 
+    def test_missing_keys_are_appended_without_reformatting_existing_members(self):
+        self.p.write_text('{\n  "a": 1,\n\n  "nested": {"x": 1}\n}\n', encoding='utf-8')
+        F.patch_json(self.p, {'nested': {'y': 2}, 'tail': {'甲': '乙'}})
+        out = self.p.read_text(encoding='utf-8')
+        self.assertIn('"a": 1,\n\n  "nested"', out)
+        self.assertEqual(json.loads(out)['nested'], {'x': 1, 'y': 2})
+        self.assertEqual(json.loads(out)['tail'], {'甲': '乙'})
+
     def test_symlink_writes_real_file_and_keeps_its_mode(self):
         real = self.d / 'real.json'; real.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(real, 0o640)
         link = self.d / 'link.json'; os.symlink(real, link)
