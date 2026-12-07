@@ -500,6 +500,74 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertNotIn(wrong, text, "交互式录入的 secret 被校验器写进原因时必须遮掉")
                 self.assertNotIn(right, text)
 
+    def test_explicit_language_wins_over_the_instance_value(self):
+        """答案里明说了 language 就用它，不被实例现值盖掉；没说才沿用现值。"""
+        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+        got = self.run_wizard(self.answers(language="en"))
+        self.assertTrue(got["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((got["language"], cfg["language"]), ("en", "en"), "明说的 language 被实例现值盖掉了")
+        self.assertIn("Setup wizard complete.", self.out.getvalue())
+
+    def test_interactive_rerun_keeps_the_instance_language_by_pressing_enter(self):
+        """实例放在自定义目录、语言和系统 locale 不同：交互式重跑在语言提示上回车，语言仍是实例现值。"""
+        self.assertTrue(self.run_wizard(self.answers(language="en"))["ok"], self.err.getvalue())
+        prompts = []
+
+        def typed(prompt):
+            prompts.append(prompt)
+            if len(prompts) > 40: raise EOFError("向导问个不停")
+            return str(self.inst) if "目录" in prompt else ""
+
+        wiz = S.Wizard(answers={}, interactive=True, input_func=typed, secret_func=typed, out=self.out, err=self.err,
+                       env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+        got = wiz.run()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertTrue(any("Feishu app ID" in p for p in prompts), "语言接上现值之后，后面的提示该是英文：\n" + "\n".join(prompts))
+        self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["language"], "en", "回车该保留实例现值的语言")
+
+    def test_omitted_controller_keeps_the_instance_value(self):
+        """重跑时省略 agent：主控保持实例现值，不换回清单里的第一个。"""
+        exe(self.bin / "agy", AGY_TWO_MODELS % sys.executable)
+        self.assertTrue(self.run_wizard(self.answers(agent="agy"))["ok"], self.err.getvalue())
+        again = self.answers()
+        again.pop("agent")
+        got = self.run_wizard(again)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((rt["ctrl"]["agent"], cfg["tasks"]["default_agent"]), ("agy", "agy"), "省略主控时该保持实例现值")
+
+    def test_omitted_model_keeps_the_instance_value(self):
+        """重跑时省略 model：模型保持实例现值，不换回清单里的第一个。"""
+        exe(self.bin / "agy", AGY_TWO_MODELS % sys.executable)
+        self.assertTrue(self.run_wizard(self.answers(agent="agy", model="gemini-b"))["ok"], self.err.getvalue())
+        got = self.run_wizard(self.answers(agent="agy"))
+        self.assertTrue(got["ok"], self.err.getvalue())
+        rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
+        cat = json.loads((self.inst / "state" / "agents-models.json").read_text(encoding="utf-8"))
+        self.assertEqual((rt["ctrl"].get("model"), cat["defaults"]["agy"]["model"]), ("gemini-b", "gemini-b"), "省略模型时该保持实例现值")
+
+    def test_interactive_rerun_on_custom_wecom_instance_keeps_the_channel(self):
+        """企微实例放在自定义目录，交互式重跑一路回车：问完实例目录后接上现值渠道去问 Bot ID，不掉进飞书 App ID。"""
+        first = self.answers(im="wecom", app_id="", app_secret="", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")
+        self.assertTrue(self.run_wizard(first)["ok"], self.err.getvalue())
+        prompts = []
+
+        def typed(prompt):
+            prompts.append(prompt)
+            if len(prompts) > 40: raise EOFError("向导问个不停")
+            return str(self.inst) if "实例目录" in prompt else ""
+
+        wiz = S.Wizard(answers={}, interactive=True, input_func=typed, secret_func=typed, out=self.out, err=self.err,
+                       env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+        got = wiz.run()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertEqual([p for p in prompts if "App ID" in p or "飞书" in p], [], "回车该接上实例现值的企微渠道，却问起了飞书")
+        self.assertTrue(any("Bot ID" in p for p in prompts), "该去问企微的 Bot ID：\n" + "\n".join(prompts))
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((cfg["channels"]["wecom"]["enabled"], cfg["channels"]["feishu"]["enabled"]), (True, False))
+
 
 if __name__ == "__main__":
     unittest.main()
