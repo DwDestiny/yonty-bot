@@ -188,7 +188,7 @@ def status_text(ev):
         ps = M.all_projects(tk)
         missing = [p for p in ps if not M.lead_of(tk, p)]
         if not ps or missing:
-            out.append(tasks.tr("status.next_no_lead", example=help_usage("projects_init")))
+            out.append(tasks.tr("status.next_no_lead", example=br.help_usage("projects_init")))
         else:
             lead = next(((M.lead_of(tk, p) or {}).get("name") for p in ps if M.lead_of(tk, p)), "Max")
             proj = ps[0] if ps else "proj"
@@ -399,7 +399,7 @@ def help_usage(cid):
 
 
 def help_line(cid):
-    return f"· {br.BT}{help_usage(cid)}{br.BT} {tasks.tr(HELP_COMMANDS[cid]['desc'])}"
+    return f"· {br.BT}{br.help_usage(cid)}{br.BT} {tasks.tr(HELP_COMMANDS[cid]['desc'])}"
 
 
 def help_text(ev, owner, group_arg=""):
@@ -414,7 +414,7 @@ def help_text(ev, owner, group_arg=""):
         for gid in groups:
             cid = next(c for c in HELP_GROUPS[gid] if help_visible(c, owner, p2p))
             label = tasks.plabel("help_group", gid)
-            lines.append(tasks.tr("help.group_line", group=label, summary=tasks.tr("help.summary." + gid).rstrip("。."), example=tasks.tr("help.example", example=f"{br.BT}{help_usage(cid)}{br.BT}")))
+            lines.append(tasks.tr("help.group_line", group=label, summary=tasks.tr("help.summary." + gid).rstrip("。."), example=tasks.tr("help.example", example=f"{br.BT}{br.help_usage(cid)}{br.BT}")))
         lines.append(tasks.tr("help.footer"))
         return "\n".join(lines)
     if arg.lower() in ("all", "全部"):
@@ -443,7 +443,7 @@ def slash_candidates(owner, p2p):
     out = []
     for cid, spec in HELP_COMMANDS.items():
         if not help_visible(cid, owner, p2p): continue
-        first = help_usage(cid).split()[0]
+        first = br.help_usage(cid).split()[0]
         if first.startswith("/"): out.append(first)
         if cid == "perm_decide": out += [tasks.present.approval_cmd(v) for v in ("allow", "always", "deny")]
         out += spec.get("extra") or []
