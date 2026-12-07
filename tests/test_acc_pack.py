@@ -18,10 +18,11 @@ FREE, FREE2, AGY_A = 'swe-2-high', 'swe-2-1-max', 'gemini-4-neon-high'   # 假 d
 SAMPLES = Path(os.path.realpath(Path(__file__).parent.parent / 'app' / 'packs'))
 CODES = {'E_PACK_DIR', 'E_PACK_JSON', 'E_PACK_LAYOUT', 'E_SCHEMA', 'E_UNKNOWN_FIELD', 'E_MISSING_FIELD', 'E_TYPE', 'E_VALUE', 'E_LOCALE', 'E_UNSUPPORTED',
          'E_VAR_UNKNOWN', 'E_VAR_SECRET', 'E_COND', 'E_REF', 'E_DUP', 'E_AGENT', 'E_FILE', 'E_KEY_LEN', 'E_FEATURE', 'E_ANSWERS', 'E_ANSWER_UNKNOWN',
-         'E_ANSWER_MISSING', 'E_ANSWER_TYPE', 'E_AGENT_UNAVAILABLE'}
+         'E_ANSWER_MISSING', 'E_ANSWER_TYPE', 'E_AGENT_UNAVAILABLE', 'E_LIMIT'}
 OPS = ('skill_register', 'skill_mount', 'file_seed', 'prompt_write', 'action_register', 'member_upsert', 'project_set', 'hook_add', 'trigger_upsert', 'healthcheck_run')
 PLAN_KEYS = {'id', 'version', 'answers', 'agents', 'steps', 'needs_approval', 'digest'}
-APPROVAL_KINDS = {'member_permission', 'action_register', 'webhook_source', 'healthcheck_command'}
+APPROVAL_KINDS = {'skill_content', 'file_seed', 'prompt_write', 'action_register', 'member_permission', 'persona_content', 'agent_choice',
+                  'project_workflow', 'webhook_source', 'trigger_command', 'run_policy', 'trigger_brief', 'healthcheck_command'}
 AGENT_KEYS = ('agent', 'model', 'effort', 'recommended', 'fell_back', 'tried', 'prefer', 'fallback')
 FULL_OPS = ['skill_register', 'skill_register', 'skill_mount', 'file_seed', 'file_seed', 'prompt_write', 'prompt_write', 'action_register',
             'member_upsert', 'member_upsert', 'project_set', 'hook_add', 'trigger_upsert', 'trigger_upsert', 'trigger_upsert', 'healthcheck_run']
@@ -72,7 +73,8 @@ def full_pack():
         ],
         'triggers': [
             {'key': 'daily', 'member': 'lead', 'type': 'schedule', 'when': 'cron 0 9 * * *', 'name': '{{nick}}·日报', 'title': '每天的日报',
-             'brief_file': {'zh-CN': 'briefs/daily.zh.md', 'en-US': 'briefs/daily.en.md'}, 'session': '新开', 'to': '主人', 'verify': '无',
+             'brief_file': {'zh-CN': 'briefs/daily.zh.md', 'en-US': 'briefs/daily.en.md'}, 'session': '新开', 'to': '主人',
+             'verify': 'test -d {{repo}}', 'probe': 'git -C {{repo}} status --short', 'probe_every': '10 分钟',
              'policy': {'budget_usd': 5, 'quiet': {'if_exactly': '安静B', 'then': 'record_only'}}},
             {'key': 'on-push', 'member': 'lead', 'type': 'webhook', 'source': 'gh', 'match': 'push', 'brief_file': 'briefs/push.md'},
             {'key': 'worker-tick', 'member': 'worker', 'type': 'schedule', 'when': '每 2 小时', 'name': '{{nick}}·巡检', 'brief_file': 'briefs/push.md'},
@@ -287,6 +289,7 @@ class PackBase(OC.Harness):
             self.assertIn(s.get('op'), OPS, f'步骤的 op 只许是 17.2 词表里的：{s}'); self.assertIsInstance(s.get('args'), dict, s)
         for n in plan['needs_approval']:
             self.assertEqual(set(n), {'kind', 'ref', 'why'}, n); self.assertIn(n['kind'], APPROVAL_KINDS, n)
+            self.assertTrue(n['ref'], 'ref 要带够主人判断的信息（P-250）')
         for k, v in plan['agents'].items():
             for f in AGENT_KEYS: self.assertIn(f, v, f'agents.{k} 缺 {f}（P-250）')
         self.assertRegex(plan['digest'], r'^sha256:[0-9a-f]{64}$')
@@ -327,11 +330,11 @@ class Validate(PackBase):
 
     def test_boundary_values_are_accepted(self):
         """P-021、P-110、P-143、P-130、P-095、P-003、P-004：卡在上限上的值是合规的：id 40 字符、pack:<id>:<key> 正好 64 字符、rate 1 和 600、
-        budget_usd 1000、never 20 项、一个 20 万字节的文件、文件总数正好 200。"""
+        budget_usd 1000、never 20 项、单个文件正好 256 KB、文件总数正好 200。"""
         def edge(m, f):
             m['id'] = 'a' * 26; m['triggers'][0]['key'] = 'k' * 32; m['healthcheck'][1]['key'] = 'k' * 32   # 5 + 26 + 1 + 32 = 64
             m['webhook_sources'][0]['rate'] = 600; m['policy']['budget_usd'] = 1000; m['members'][0]['never'] = [f'不做第 {i} 件事' for i in range(20)]
-            f['extra/big.txt'] = 'x' * 200_000
+            f['extra/big.txt'] = 'x' * (256 * 1024)
             for i in range(200 - len(f) - 1): f[f'extra/n{i:03d}.txt'] = 'x'
         d = self.full(edge)
         self.assertEqual(sum(1 for p in d.rglob('*') if p.is_file()), 200, '夹具：包里正好 200 个文件')
@@ -352,15 +355,19 @@ class Validate(PackBase):
         self.bad1(self.tmp / 'link', 'E_PACK_DIR', via='plan', answers=self.ans())
 
     def test_dir_inside_instance_or_private_or_system_is_refused(self):
-        """开头“--dir 的禁区”、E_PACK_DIR：--dir 指到实例运行态（实例目录的 state/、logs/）、配置的私密目录、系统目录，都报 E_PACK_DIR，哪怕里面是个合规的包。"""
+        """P-284、E_PACK_DIR：--dir 指到实例运行态（实例目录的 state/、logs/）、配置的私密目录、系统目录或家目录本身，都报 E_PACK_DIR，
+        哪怕里面是个合规的包；家目录下面的普通项目目录可以用。"""
         d = self.full()
         self.assertIs(self.validate(d)['ok'], True)
         spots = [self.e.inst / 'state' / 'pk-acc', self.e.inst / 'logs' / 'pk-acc', self.e.work / 'secret' / 'pk-acc']
         for s in spots:
             s.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(d, s); self.addCleanup(shutil.rmtree, s, True)
-        for bad in spots + [Path('/etc')]:
+        for bad in spots + [Path('/etc'), self.e.home]:
             with self.subTest(dir=str(bad)):
                 self.bad1(bad, 'E_PACK_DIR')
+        ordinary = self.e.home / 'ordinary-project' / 'pk'
+        ordinary.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(d, ordinary)
+        self.assertIs(self.validate(ordinary)['ok'], True)
         self.bad1(spots[0], 'E_PACK_DIR', via='plan', answers=self.ans())
 
     def test_pack_json_must_be_strict_json(self):
@@ -391,7 +398,8 @@ class Validate(PackBase):
                 self.bad1(d, 'E_PACK_LAYOUT')
 
     def test_layout_size_and_count_limits(self):
-        """P-003、P-004、P-154、E_PACK_LAYOUT：单个文件 256 KB 多一个字节、skill 目录里的文件超 256 KB、文件总数 201 个，都报 E_PACK_LAYOUT。"""
+        """P-003、P-004、P-154、E_PACK_LAYOUT：单个文件 256 KB 多一个字节、skill 目录里的文件超 256 KB、文件总数 201 个、目录总数超过 200、
+        目录深度超过 16 层，都报 E_PACK_LAYOUT。"""
         over = 'x' * (256 * 1024 + 1)
         self.bad1(self.full(body('extra/big.txt', over)), 'E_PACK_LAYOUT')
         self.bad1(self.full(body('skills/helper-skill/references/big.md', over)), 'E_PACK_LAYOUT')
@@ -400,6 +408,37 @@ class Validate(PackBase):
         d = self.full(many)
         self.assertEqual(sum(1 for p in d.rglob('*') if p.is_file()), 201, '夹具：包里正好 201 个文件')
         self.bad1(d, 'E_PACK_LAYOUT')
+
+        d = self.full()
+        for i in range(210): (d / 'extra' / f'dir{i:03d}').mkdir(parents=True)
+        self.assertGreater(sum(1 for p in d.rglob('*') if p.is_dir()), 200, '夹具：目录总数超过 200')
+        self.bad1(d, 'E_PACK_LAYOUT')
+
+        d = self.full()
+        deep = d / 'deep'
+        for i in range(20):
+            deep = deep / f'x{i:02d}'
+        deep.mkdir(parents=True)
+        self.bad1(d, 'E_PACK_LAYOUT')
+
+    def test_every_input_gets_one_json_receipt(self):
+        """P-303、P-242、P-004：实现层读到出乎意料的形状也收口成一行合法 JSON 回执，不把异常或 traceback 漏给调用方；
+        文件名不能无损编码成 UTF-8 是包目录错误。"""
+        d1 = self.full()
+        (d1 / 'pack.json').unlink(); (d1 / 'pack.json').mkdir()
+        d2 = self.tiny()
+        fd = os.open(os.fsencode(str(d2)) + b'/bad-\xff.md', os.O_WRONLY | os.O_CREAT, 0o644)
+        os.close(fd)
+        for name, d, code in (('pack.json 是目录', d1, 'E_PACK_JSON'), ('文件名不是 UTF-8', d2, 'E_PACK_LAYOUT')):
+            with self.subTest(case=name):
+                rec = self.call('validate', d, strict=False)
+                self.assertIs(rec.get('ok'), False, rec)
+                errs = rec.get('errors')
+                self.assertTrue(isinstance(errs, list) and errs, f'失败回执带非空 errors（P-303）：{rec}')
+                for x in errs:
+                    self.assertEqual(set(x) if isinstance(x, dict) else x, {'path', 'code', 'msg'}, x)
+                self.assertTrue(any(x['code'] == code for x in errs), errs)
+                self.assertNotIn('Traceback', self.outs[-1].stderr)
 
     # ================= 一次报全、排序（第 16 节）=================
     def test_reports_every_error_sorted_by_path(self):
@@ -461,9 +500,9 @@ class Validate(PackBase):
         self.bads([(put('schema', 'yonty.pack/v2'), 'E_SCHEMA', 'schema')], base='tiny')
 
     def test_required_top_level_fields(self):
-        """P-020–P-024、E_MISSING_FIELD：顶层必填的 id、version、source、i18n 没写各报一条；schema 没写也报错（缺字段或 schema 不对）。"""
+        """P-020–P-024、E_MISSING_FIELD：顶层必填的 id、version、source、i18n 没写各报一条；schema 没写报 E_MISSING_FIELD。"""
         self.bads([(drop(k), 'E_MISSING_FIELD', k) for k in ('id', 'version', 'source', 'i18n')], base='tiny')
-        self.bads([(drop('schema'), ('E_MISSING_FIELD', 'E_SCHEMA'), 'schema')], base='tiny')
+        self.bads([(drop('schema'), 'E_MISSING_FIELD', 'schema')], base='tiny')
 
     def test_required_fields_inside_sections(self):
         """P-040、P-041、P-043、P-052、P-053、P-071、P-087、P-088、P-113、P-114、P-116、P-118、P-144、P-150、P-160、P-166、P-167、P-172、P-176、P-177、P-210、
@@ -480,8 +519,7 @@ class Validate(PackBase):
             (('healthcheck', 0, 'type'), 'healthcheck[0].type'))])
 
     def test_permissions_why_required_for_outside_access(self):
-        """P-106、E_MISSING_FIELD：read、mcp、devices、actions 任一非空又没写 why，报 E_MISSING_FIELD，path 是 members[0].permissions.why。
-        （样例 gmail-summary 的成员写了 mcp 没写 why，和这条对不上；规范定下来之前这条和那个样例的测试有一条会红。）"""
+        """P-106、E_MISSING_FIELD：read、mcp、devices、actions 任一非空又没写 why，报 E_MISSING_FIELD，path 是 members[0].permissions.why。"""
         self.bads([(drop('members', 0, 'permissions', 'why'), 'E_MISSING_FIELD', 'members[0].permissions.why')])
 
     def test_wrong_json_types(self):
@@ -528,7 +566,7 @@ class Validate(PackBase):
         self.bads([(put(*p, v), c, s) for p, v, c, s in (
             (('webhook_sources', 0, 'rate'), 601, 'E_VALUE', 'webhook_sources[0].rate'), (('policy', 'budget_usd'), -1, 'E_VALUE', 'policy.budget_usd'),
             (('version',), '01.2.3', 'E_VALUE', 'version'), (('id',), 'a' * 41, 'E_VALUE', 'id'), (('vars', 'Bad-Key'), 'x', 'E_VALUE', 'vars*'),
-            (('files', 0, 'path'), '../escape.md', ('E_VALUE', 'E_FILE'), 'files[0].path'), (('files', 1, 'path'), '/abs.md', ('E_VALUE', 'E_FILE'), 'files[1].path'))])
+            (('files', 0, 'path'), '../escape.md', 'E_VALUE', 'files[0].path'), (('files', 1, 'path'), '/abs.md', 'E_VALUE', 'files[1].path'))])
 
     # ================= 语言（P-007、P-012）=================
     def test_locale_tags(self):
@@ -577,10 +615,20 @@ class Validate(PackBase):
             (('healthcheck', 1, 'key'), 'healthcheck[1].key'), (('healthcheck', 2, 'expect', 'lead'), 'healthcheck[2].expect.lead'),
             (('healthcheck', 3, 'name'), 'healthcheck[3].name'), (('healthcheck', 4, 'expect', 'allowed_to_member'), 'healthcheck[4].expect.allowed_to_member'))])
 
+    def test_project_lead_repo_must_match_project_repo(self):
+        """P-231：project.lead 的成员仓库必须和 project.repo 归一后相同；不同报 E_REF。同一个仓库多一个结尾斜杠仍是同一个。"""
+        other = self.tmp / 'other-repo'; other.mkdir()
+        d = self.full(put('members', 0, 'repo', str(other)))
+        self.assertIs(self.validate(d)['ok'], True, 'validate 不读答案，归一后的比较留给 plan（P-243）')
+        self.bad1(d, 'E_REF', 'project.lead', via='plan', answers=self.ans())
+        plan = self.good(self.full(put('members', 0, 'repo', '{{repo}}/')), self.ans())
+        self.assertEqual(self.one(plan, 'project_set')['member'], 'lead')
+
     def test_secret_question_must_point_at_a_source(self):
-        """P-059：secret_file 问题的 target 指到 webhook_sources 里没有的 key、或者没写 target，报错，path 指到 target。"""
-        self.bads([(put('setup_questions', 4, 'target', 'secret_file.ghost'), ('E_REF', 'E_VALUE'), 'setup_questions[4].target')])
-        self.bads([(drop('setup_questions', 4, 'target'), ('E_MISSING_FIELD', 'E_VALUE'), 'setup_questions[4].target')])
+        """P-059、P-290：secret_file 问题没写 target 报 E_MISSING_FIELD，target 写法不对报 E_VALUE，指到 webhook_sources 里没有的 key 报 E_REF。"""
+        self.bad1(self.full(drop('setup_questions', 4, 'target')), 'E_MISSING_FIELD', 'setup_questions[4].target')
+        self.bad1(self.full(put('setup_questions', 4, 'target', 'secret_file')), 'E_VALUE', 'setup_questions[4].target')
+        self.bad1(self.full(put('setup_questions', 4, 'target', 'secret_file.ghost')), 'E_REF', 'setup_questions[4].target')
 
     def test_parent_cycle(self):
         """P-098：parent 引用成环（两个成员互为上级、自己是自己的上级）报错，path 落在某个成员的 parent 上。"""
@@ -594,27 +642,27 @@ class Validate(PackBase):
         self.bads([(twin(k), 'E_DUP', k + '[*') for k in ('members', 'triggers', 'skills', 'webhook_sources', 'prompts', 'actions', 'files', 'setup_questions')])
 
     def test_unknown_agent_names(self):
-        """P-071、P-072、P-163、P-233、E_AGENT：字面的智能体名字不在登记表里，校验时就报 E_AGENT，path 指到那个名字（prefer、fallback 的第几项、成员的 agent、accept_agent）。"""
+        """P-071、P-072、P-163、P-233、P-291、E_AGENT：字面的智能体名字不在登记表里，校验时就报 E_AGENT，path 指到那个名字（prefer、fallback 的第几项、成员的 agent、accept_agent）。"""
         self.bads([(put('agent_policy', 'coding', 'prefer', 'gpt-zz'), 'E_AGENT', 'agent_policy.coding.prefer'),
                    (put('agent_policy', 'writing', 'fallback', ['claude', 'gemini-zz']), 'E_AGENT', 'agent_policy.writing.fallback[1]'),
                    (put('members', 0, 'agent', 'prefer', 'gpt-zz'), 'E_AGENT', 'members[0].agent.prefer'), (put('members', 1, 'agent', 'fallback', ['nobody-zz']), 'E_AGENT', 'members[1].agent.fallback[0]'),
                    (put('project', 'accept_agent', 'gpt-zz'), 'E_AGENT', 'project.accept_agent'),
-                   (put('setup_questions', 5, 'default', 'gpt-zz'), ('E_AGENT', 'E_VALUE'), 'setup_questions[5].default')])
+                   (put('setup_questions', 5, 'default', 'gpt-zz'), 'E_AGENT', 'setup_questions[5].default')])
 
     def test_file_references(self):
-        """P-005、P-151、P-172、P-232、E_FILE：文件引用指到不存在的文件、越出包（../、绝对路径）、目录、非文本文件、没有 SKILL.md 的 skill 目录，报 E_FILE，path 指到那条引用。"""
+        """P-005、P-151、P-172、P-232、P-288、E_FILE：文件引用指到不存在的文件、越出包（../、绝对路径）、目录、非文本文件、没有 SKILL.md 的 skill 目录，报 E_FILE，path 指到那条引用。"""
         self.bads([(put('members', 0, 'persona_file', 'members/ghost.md'), 'E_FILE', 'members[0].persona_file'), (put('triggers', 1, 'brief_file', '../x.md'), 'E_FILE', 'triggers[1].brief_file'),
                    (put('prompts', 0, 'file', '/etc/hostname'), 'E_FILE', 'prompts[0].file'), (put('files', 0, 'content_file', 'seed'), 'E_FILE', 'files[0].content_file'),
                    (put('actions', 0, 'file', 'actions/ghost.json'), 'E_FILE', 'actions[0].file'),
                    (both(put('skills', 1, 'source', 'skills/empty'), body('skills/empty/readme.md', '没有 SKILL.md')), 'E_FILE', 'skills[1].source'),
                    (put('triggers', 0, 'brief_file', 'en-US', 'briefs/ghost.md'), 'E_FILE', 'triggers[0].brief_file*'),
                    (both(put('members', 1, 'persona_file', 'zh-CN', 'members/bin.md'), body('members/bin.md', b'\x00\x01\xff\xfe' * 16)), 'E_FILE', 'members[1].persona_file*'),
-                   (put('prompts', 1, 'file', '.git/x.md'), ('E_FILE', 'E_VALUE'), 'prompts[1].file'), (put('files', 1, 'content_file', ''), ('E_FILE', 'E_VALUE'), 'files[1].content_file')])
+                   (put('prompts', 1, 'file', '.git/x.md'), 'E_FILE', 'prompts[1].file'), (put('files', 1, 'content_file', ''), 'E_FILE', 'files[1].content_file')])
 
     def test_action_spec_file_limit(self):
-        """P-172：动作规格文件超过 20 KB 报错，path 指到 actions[0].file。"""
+        """P-172、P-289：动作规格文件超过 20 KB 报 E_FILE，path 指到 actions[0].file。"""
         big = json.dumps({'script': 'echo x', 'params': {}, 'danger': '', 'why': '只读' + 'x' * (21 * 1024)}, ensure_ascii=False)
-        self.bads([(body('actions/ping.json', big), ('E_FILE', 'E_VALUE'), 'actions[0].file')])
+        self.bads([(body('actions/ping.json', big), 'E_FILE', 'actions[0].file')])
 
     def test_trigger_key_length(self):
         """P-110、E_KEY_LEN：pack:<包id>:<触发器 key> 超过 64 字符报 E_KEY_LEN，path 指到触发器的 key。"""
@@ -637,7 +685,7 @@ class Plan(PackBase):
     # ================= 计划的形状和步骤（第 17 节）=================
     def test_plan_shape_and_answers_echo(self):
         """P-250、P-193、P-194、P-271：成功回执是 ok 和 plan；plan 正好七个字段；answers 回显可见问题的答案（给了的用给的，没给的用 default），secret_file 只显示“已提供”；
-        步骤的 op 都在词表里；四种 needs_approval 都有；回执是键排好序、紧凑分隔、不转义中文的一行。"""
+        步骤的 op 都在词表里；这个全套包引入的十三类 needs_approval 都有，ref 带目标、命令原文、哈希或具体权限值；回执是键排好序、紧凑分隔、不转义中文的一行。"""
         d = self.full()
         plan = self.good(d, self.ans(nick='阿福'))
         rec = json.loads(self.raw)
@@ -646,6 +694,23 @@ class Plan(PackBase):
         self.assertEqual((plan['id'], plan['version']), (PID, '1.2.3'))
         self.assertEqual(plan['answers'], {'repo': self.repo, 'nick': '阿福', 'mode': 'full', 'extras': True, 'hook_secret': '已提供', 'runner': 'claude', 'deep': '深'})
         self.assertEqual({n['kind'] for n in plan['needs_approval']}, APPROVAL_KINDS)
+
+        def refs(kind): return json.dumps([n['ref'] for n in plan['needs_approval'] if n['kind'] == kind], ensure_ascii=False, sort_keys=True)
+        for kind in ('skill_content', 'file_seed', 'prompt_write', 'persona_content', 'trigger_brief'):
+            self.assertIn('sha256:', refs(kind), kind)
+        self.assertIn('wf-skill', refs('skill_content'))
+        self.assertIn('ACC_RULES.md', refs('file_seed'))
+        self.assertIn('proj', refs('prompt_write'))
+        self.assertIn('lead', refs('persona_content'))
+        self.assertIn('acc-ping', refs('action_register'))
+        self.assertIn('/opt/acc-data', refs('member_permission'))
+        self.assertIn('claude', refs('agent_choice'))
+        self.assertIn('skillhub:wf-skill', refs('project_workflow'))
+        self.assertIn('github', refs('webhook_source'))
+        self.assertIn('status --short', refs('trigger_command'))
+        self.assertIn('service', refs('run_policy'))
+        self.assertIn('daily', refs('trigger_brief'))
+        self.assertIn('rev-parse --is-inside-work-tree', refs('healthcheck_command'))
         self.assertEqual(self.raw.strip('\n'), json.dumps(rec, ensure_ascii=False, sort_keys=True, separators=(',', ':')), 'P-271 的序列化')
         self.assertEqual(self.good(self.tiny(), {})['needs_approval'], [], '什么都不建的包没有要批的')
 
@@ -685,9 +750,9 @@ class Plan(PackBase):
         替换后的正文后面接 never 折成的“不做”一节；实例语言是中文时按语言给的文件取 zh-CN；agent、model、effort 是选用的最终结果。"""
         plan = self.good(self.full())
         a = self.one(plan, 'member_upsert', name='小助负责人')
-        self.assertIn(a['key'], ('lead', f'pack:{PID}:member:lead'))
+        self.assertEqual(a['key'], 'lead', 'member_upsert.args.key 写包内 member key（P-294）')
         want = {'repo': self.repo, 'line': '小助主线', 'kind': '常驻', 'goal': '照看 你好-VAR', 'title': '负责人', 'session': '接着', 'to': '主人', 'template': '执行',
-                'read': ['/opt/acc-data'], 'tools': ['Read', 'Grep'], 'mcp': ['你好-VAR-mcp'], 'actions': ['acc-ping'],
+                'parent': '主人', 'read': ['/opt/acc-data'], 'tools': ['Read', 'Grep'], 'mcp': ['你好-VAR-mcp'], 'actions': ['acc-ping'],
                 'token': {'warm_min': 30, 'cache_ttl': '1h', 'warm_compact': True}, 'agent': 'claude', 'model': 'sonnet', 'effort': 'medium'}
         self.assertEqual({k: a.get(k) for k in want}, want)
         for k, word in (('intro', 'INTRO-LEAD'), ('objective', 'OBJ-LEAD'), ('why', 'WHY-LEAD')): self.assertIn(word, json.dumps(a[k], ensure_ascii=False), k)
@@ -696,6 +761,7 @@ class Plan(PackBase):
         self.assertIn('不做', p)
         self.assertLess(p.index('LEAD-PERSONA'), p.index('NEVER-A 不合并')); self.assertLess(p.index('NEVER-A 不合并'), p.index('NEVER-B 不发版'))
         w = self.one(plan, 'member_upsert', name='小助执行')
+        self.assertEqual((w['key'], w['parent']), ('worker', 'lead'), 'key 和 parent 都写包内 member key（P-294、P-298）')
         self.assertEqual((w['session'], w['to'], w['tools']), ('新开', '成员 小助负责人', ['Read']))
         self.assertIn('WORKER-ZH 小助', w['persona']); self.assertNotIn('WORKER-EN', w['persona'])
         self.assertNotIn('{{', json.dumps([a, w], ensure_ascii=False), '成员步骤里不该还有没替换的占位符')
@@ -706,21 +772,23 @@ class Plan(PackBase):
         （quiet 整体换），没写 policy 的用顶层的；healthcheck_run 的 items 里命令和名字替换过。"""
         plan = self.good(self.full())
         ps = self.one(plan, 'project_set')
-        self.assertEqual((ps['project'], ps['accept_agent']), ('proj', 'claude'))
-        self.assertIn(ps['member'], ('lead', '小助负责人')); self.assertTrue(isinstance(ps['workflow'], str) and ps['workflow'], ps)
+        self.assertEqual((ps['project'], ps['repo'], ps['member'], ps['workflow'], ps['accept_agent']), ('proj', self.repo, 'lead', 'skillhub:wf-skill', 'claude'),
+                         'project_set 带 repo，member 写包内 key，workflow 写替换后的原值（P-294、P-295、P-298）')
         h = self.one(plan, 'hook_add')
         self.assertEqual((h['name'], h['kind'], h['rate'], h['secret_question']), ('gh', 'github', 30, 'hook_secret'))
         self.assertIn('WHY-HOOK', json.dumps(h['why'], ensure_ascii=False))
         daily = self.one(plan, 'trigger_upsert', key=f'pack:{PID}:daily')
         self.assertEqual((daily['type'], daily['when'], daily['name'], daily['title'], daily['session'], daily['to']), ('schedule', 'cron 0 9 * * *', '小助·日报', '每天的日报', '新开', '主人'))
-        self.assertIn(daily['member'], ('lead', '小助负责人'))
+        self.assertEqual(daily['member'], 'lead', 'trigger_upsert.args.member 写包内 member key（P-294）')
+        self.assertEqual((daily['verify'], daily['probe'], daily['probe_every']), (f'test -d {self.repo}', f'git -C {self.repo} status --short', '10 分钟'))
         self.assertIn(f'BRIEF-ZH 看 {self.repo} 的 full', daily['brief']); self.assertNotIn('BRIEF-EN', daily['brief'])
         self.assertEqual(daily['policy'], {'budget_usd': 5, 'dedupe': 'service', 'quiet': {'if_exactly': '安静B', 'then': 'record_only'}})
         push_ = self.one(plan, 'trigger_upsert', key=f'pack:{PID}:on-push')
         self.assertEqual((push_['type'], push_['source'], push_['match']), ('webhook', 'gh', 'push'))
         self.assertIn('PUSH-BRIEF 小助', push_['brief'])
         self.assertEqual(push_['policy'], {'budget_usd': 3, 'dedupe': 'service', 'quiet': {'if_exactly': '安静A', 'then': 'record_only'}})
-        self.assertEqual(self.one(plan, 'trigger_upsert', key=f'pack:{PID}:worker-tick')['when'], '每 2 小时')
+        tick = self.one(plan, 'trigger_upsert', key=f'pack:{PID}:worker-tick')
+        self.assertEqual((tick['when'], tick['member']), ('每 2 小时', 'worker'))
         items = self.one(plan, 'healthcheck_run')['items']
         self.assertEqual(items[5]['run'], f'git -C {self.repo} rev-parse --is-inside-work-tree')
         self.assertEqual((items[4]['name'], items[3]['name']), ('你好-VAR-mcp', 'helper-skill'))
@@ -739,10 +807,21 @@ class Plan(PackBase):
         h = self.one(plan, 'hook_add')
         self.assertEqual((h['name'], h['kind'], h['rate'], h['secret_question']), ('inbox', 'hmac', 60, 'sec'))
         mem = self.one(plan, 'member_upsert', name='独行')
-        self.assertEqual((mem['template'], mem['session'], mem['repo']), ('执行', '接着', self.repo))
+        self.assertEqual((mem['template'], mem['session'], mem['repo'], mem['parent']), ('执行', '接着', self.repo, '主人'), 'parent 没写时写清楚默认上级（P-298）')
         self.assertIs(self.one(plan, 'file_seed', path='SEED.md')['if_missing'], True)
         self.assertEqual(self.one(plan, 'trigger_upsert')['key'], f'pack:{PID}:on-event')
         self.assertEqual(plan['agents'], {}, '没写 agent 的成员不进 agents 一节')
+
+    def test_project_without_members_is_legal(self):
+        """P-298、P-295：只有 project 没有成员的包合法；project_set 不带 member，带项目短名和 repo；包没写 workflow 时步骤里也没有 workflow。"""
+        def small(m, f):
+            m['setup_questions'] = [{'key': 'repo', 'type': 'path', 'target': 'project.repo', 'question': L('仓库？')}]
+            m['project'] = {'repo': '{{repo}}'}
+        plan = self.good(self.tiny(small), {'repo': self.repo})
+        ps = self.one(plan, 'project_set')
+        self.assertEqual((ps['project'], ps['repo']), ('proj', self.repo))
+        self.assertNotIn('member', ps); self.assertNotIn('workflow', ps)
+        self.assertEqual(self.args_of(plan, 'member_upsert'), [])
 
     def test_secret_never_appears_in_receipt(self):
         """P-060、P-194、P-253：secret_file 答案的明文（路径和文件内容）不出现在整个回执里，成功和失败都一样；hook_add 只写问题的 key；没答的显示“未提供”。"""
@@ -758,10 +837,13 @@ class Plan(PackBase):
 
     # ================= 条件和裁剪 =================
     def test_enabled_when_prunes_steps(self):
-        """P-097、P-125、P-153、P-168、P-179、P-203、P-211、P-261：enabled_when 为假的成员、触发器、skill、提示词、种子文件、体检项不进计划；被裁掉的成员名下的触发器也不进；
+        """P-097、P-125、P-153、P-168、P-179、P-203、P-211、P-261：enabled_when 为假的成员、触发器、skill、提示词、种子文件、体检项不进计划；
         when 为假的问题不出现在 answers 里，按没有答案算。"""
+        def remove_worker_refs(m, f):
+            m['triggers'] = [t for t in m['triggers'] if t['member'] != 'worker']
+            m['healthcheck'] = [h for h in m['healthcheck'] if not (h['type'] == 'member' and h.get('key') == 'worker')]
         d = self.full(put('skills', 1, 'enabled_when', 'extras'), put('files', 0, 'enabled_when', 'mode != lite'), put('prompts', 0, 'enabled_when', 'deep'),
-                      put('healthcheck', 3, 'enabled_when', 'extras'))
+                      put('healthcheck', 3, 'enabled_when', 'extras'), remove_worker_refs)
         plan = self.good(d, self.ans(extras=False, mode='lite'))
         self.assertEqual([a['name'] for a in self.args_of(plan, 'member_upsert')], ['小助负责人'])
         self.assertEqual([a['key'] for a in self.args_of(plan, 'trigger_upsert')], [f'pack:{PID}:daily', f'pack:{PID}:on-push', f'pack:{PID}:lite-only'])
@@ -771,8 +853,23 @@ class Plan(PackBase):
         self.assertEqual([i['type'] for i in self.one(plan, 'healthcheck_run')['items']], ['member', 'trigger', 'project', 'mcp', 'command'])
         self.assertNotIn('member:worker', plan['agents']); self.assertIn('member:lead', plan['agents'])
         self.assertNotIn('deep', plan['answers']); self.assertEqual(plan['answers']['extras'], False)
-        full = self.good(d)
-        self.assertEqual([s['op'] for s in full['steps']], FULL_OPS, '条件都为真时一个不少')
+
+    def test_reference_to_pruned_object_is_ref_error(self):
+        """P-231、P-234、P-235、P-261：引用被 enabled_when 裁掉的成员、skill、webhook source 不悄悄跳过引用方，计划报 E_REF；
+        validate 不读答案，conditional 裁剪留在 plan（P-243）。"""
+        def refs(m, f):
+            m['skills'][1]['enabled_when'] = 'extras'
+            m['webhook_sources'][0]['enabled_when'] = 'mode == full'
+            m['project']['lead'] = 'worker'
+            m['healthcheck'][6].pop('enabled_when', None)   # 引用方自己不裁掉，才能测“引用了被裁掉的对象”
+            child = copy.deepcopy(m['members'][1]); child['key'] = 'child'; child['name'] = '{{nick}}协作'; child['parent'] = 'worker'; child.pop('enabled_when', None)
+            m['members'].append(child)
+        d = self.full(refs)
+        self.assertIs(self.validate(d)['ok'], True)
+        rec = self.call('plan', d, answers=self.ans(extras=False, mode='lite'))
+        self.assertIs(rec['ok'], False, rec)
+        for path in ('triggers[2].member', 'healthcheck[6].key', 'project.lead', 'members[2].parent', 'healthcheck[3].name', 'triggers[1].source'):
+            self.assertTrue(self.hit(rec, 'E_REF', path), f'{path} 应当报 E_REF。实际报的：{self.pairs(rec)}')
 
     def test_condition_semantics(self):
         """P-055、P-200、P-202、P-203：三种条件写法的真假：键（布尔真、非空串为真）、键 == 值（裸词或双引号串）、键 != 值（键没答案也算不等）；键可以是 vars 键；
@@ -797,6 +894,7 @@ class Plan(PackBase):
         self.assertEqual(got, ['c02', 'c03', 'c04', 'c05', 'c07', 'c09', 'c10', 'c14'])
         self.assertEqual({k: plan['answers'].get(k) for k in ('repo', 'flag', 'word', 'kind')}, {'repo': self.repo, 'flag': False, 'word': 'hello world', 'kind': 'a'})
         self.assertNotIn('hidden', plan['answers'], '不可见的问题不回显')
+        self.assertNotIn('opt', plan['answers'], '可见、非必填、没答、无默认的问题不回显（P-297）')
         got, plan = on({'flag': True, 'kind': 'b', 'word': 'hello', 'opt': 'z'})
         self.assertEqual(got, ['c01', 'c02', 'c06', 'c08', 'c09', 'c10', 'c11', 'c13'])
         self.assertEqual(plan['answers']['hidden'], 'x')
@@ -847,9 +945,70 @@ class Plan(PackBase):
                 self.bad1(d, 'E_ANSWERS', via='plan', answers=text)
         self.bad1(d, 'E_ANSWERS', via='plan', stdin='[1, 2]')
 
+    def test_answers_input_is_limited_to_64kb(self):
+        """P-300、P-285、E_ANSWERS：答案输入的原始字节正好 64 KB 可以解析；多一个字节，走文件和走标准输入都在解析前报 E_ANSWERS，path 是 answers。"""
+        d = self.full()
+        base = json.dumps(self.ans(), ensure_ascii=False)
+        pad = 64 * 1024 - len(base.encode('utf-8'))
+        self.assertGreaterEqual(pad, 0, '夹具：答案原文应当能垫到 64 KB')
+        exact = base + ' ' * pad
+        self.assertEqual(len(exact.encode('utf-8')), 64 * 1024)
+        self.good(d, exact)
+        over = exact + ' '
+        self.bad1(d, 'E_ANSWERS', 'answers', via='plan', answers=over)
+        self.bad1(d, 'E_ANSWERS', 'answers', via='plan', stdin=over)
+
+    def test_each_substituted_string_is_limited_to_256kb(self):
+        """P-301、E_LIMIT：一次替换生成的字符串正好 256 KB 可以；多一个字节报 E_LIMIT，path 落在引用该正文的字段。"""
+        def big(m, f):
+            m['setup_questions'].append({'key': 'big', 'type': 'string', 'required': False, 'question': L('大文本？')})
+            f['briefs/push.md'] = '{{big}}' * 256
+        d = self.full(big)
+        plan = self.good(d, self.ans(big='x' * 1024))
+        brief = self.one(plan, 'trigger_upsert', key=f'pack:{PID}:on-push')['brief']
+        self.assertEqual(len(brief.encode('utf-8')), 256 * 1024)
+        self.bad1(d, 'E_LIMIT', None, via='plan', answers=self.ans(big='x' * 1025))
+
+    def test_whole_plan_is_limited_to_2mb(self):
+        """P-302、P-280、E_LIMIT：整份计划（不含 digest）规范化序列化后超过 2 MB 报 E_LIMIT，不产生部分计划；validate 不受这条计划上限影响。"""
+        def many(m, f):
+            m['setup_questions'] = [{'key': 'repo', 'type': 'path', 'target': 'project.repo', 'question': L('仓库？')}]
+            m['project'] = {'repo': '{{repo}}'}
+            m['files'] = [{'key': f'seed{i}', 'path': f'seed{i}.md', 'content_file': f'seed/{i}.md'} for i in range(10)]
+            for i in range(10): f[f'seed/{i}.md'] = 'x' * 210_000
+        d = self.tiny(many)
+        self.assertIs(self.validate(d)['ok'], True)
+        self.bad1(d, 'E_LIMIT', None, via='plan', answers={'repo': self.repo})
+
     def test_substituted_values_are_checked(self):
         """P-081：成员名字替换后超过 20 字符，计划报 E_VALUE，path 指到这个成员的 name。"""
         self.bad1(self.full(), 'E_VALUE', 'members[0].name', via='plan', answers=self.ans(nick='很' * 18))
+
+    def test_plan_values_use_target_command_validation(self):
+        """P-299：替换后会成为服务命令参数的值，按目标命令自己的规则校验：成员名、触发器 when、probe_every、事件来源名、投递目标、prompt 目标。
+        不合法时值报错，path 指到计划里写出这个值的清单字段。"""
+        def vals(m, f):
+            for key, label in (('sched', '什么时候跑？'), ('probe_dur', '多久探一次？'), ('source_name', '来源叫什么？'), ('deliver_to', '结果发给谁？'), ('role_name', '写到哪个角色？')):
+                m['setup_questions'].append({'key': key, 'type': 'string', 'required': False, 'question': L(label)})
+            m['triggers'][0]['when'] = '{{sched}}'
+            m['triggers'][0]['probe_every'] = '{{probe_dur}}'
+            m['webhook_sources'][0]['name'] = '{{source_name}}'
+            m['members'][0]['permissions']['to'] = '{{deliver_to}}'
+            m['prompts'][1]['target']['name'] = '{{role_name}}'
+        d = self.full(vals)
+        answers = self.ans(nick='--坏', sched='cron 61 9 * * *', probe_dur='--help', source_name='--bad', deliver_to='--help', role_name='--bad')
+        rec = self.call('plan', d, answers=answers)
+        self.assertIs(rec['ok'], False, rec)
+        for path in ('members[0].name', 'triggers[0].when', 'triggers[0].probe_every', 'webhook_sources[0].name', 'members[0].permissions.to', 'prompts[1].target.name'):
+            self.assertTrue(self.hit(rec, 'E_VALUE', path), f'{path} 应当报 E_VALUE。实际报的：{self.pairs(rec)}')
+
+    def test_command_argument_injection_characters_are_rejected(self):
+        """P-299：替换后会成为服务命令参数的值，以 -- 开头、含换行、控制字符、零宽或双向格式字符，一律拒绝。这里用成员名逐个盖住这几类。"""
+        d = self.full()
+        bad = {'dash': '--坏', 'newline': '坏\n蛋', 'control': '坏\x01蛋', 'zero_width': '坏\u200b蛋', 'bidi': '坏\u202e蛋'}
+        for name, nick in bad.items():
+            with self.subTest(case=name):
+                self.bad1(d, 'E_VALUE', 'members[0].name', via='plan', answers=self.ans(nick=nick))
 
     # ================= 智能体选用 =================
     def test_agents_section_when_prefer_usable(self):
@@ -893,11 +1052,11 @@ class Plan(PackBase):
         self.assertEqual(set(rec), {'ok', 'errors'})
 
     def test_unknown_agent_from_answer_fails_plan(self):
-        """P-071、P-077：prefer 里是变量时留到计划时查：答案填了登记表里没有的名字，计划失败（E_AGENT，或按答案取值不合报 E_ANSWER_TYPE），validate 照过。"""
+        """P-071、P-077、P-291：prefer 里是变量时留到计划时查；agent 问题的答案填了登记表里没有的名字，计划报 E_ANSWER_TYPE，validate 照过。"""
         d = self.full()
         rec = self.call('plan', d, answers=self.ans(runner='gpt-zz'))
         self.assertIs(rec['ok'], False, rec)
-        self.assertTrue(self.hit(rec, ('E_AGENT', 'E_ANSWER_TYPE'), None), self.pairs(rec))
+        self.assertTrue(self.hit(rec, 'E_ANSWER_TYPE', 'answers.runner'), self.pairs(rec))
 
     def test_agent_policy_and_uninstall_make_no_steps(self):
         """P-076、P-180、P-219：agent_policy 只产生 agents 一节，uninstall 只校验形状，都不产生步骤：只写了这两节的包，计划里没有任何建东西的步骤。"""
@@ -905,7 +1064,15 @@ class Plan(PackBase):
         plan = self.good(d, {})
         self.assert_plan_shape(plan)
         self.assertEqual(set(plan['agents']), {'coding'}); self.assertEqual(plan['agents']['coding']['agent'], 'claude')
-        self.assertEqual([s['op'] for s in plan['steps'] if s['op'] != 'healthcheck_run'], [])
+        self.assertEqual(plan['steps'], [], '没写 healthcheck 时也没有 healthcheck_run（P-296）')
+
+    def test_no_healthcheck_step_when_all_items_are_pruned(self):
+        """P-296、P-261：healthcheck 写了项目但裁剪后一项都不剩，不出 healthcheck_run 步骤。"""
+        def small(m, f):
+            m['setup_questions'] = [{'key': 'flag', 'type': 'boolean', 'default': False, 'question': L('开吗？')}]
+            m['healthcheck'] = [{'type': 'command', 'run': 'true', 'expect': {'exit': 0}, 'enabled_when': 'flag'}]
+        plan = self.good(self.tiny(small), {})
+        self.assertEqual(self.args_of(plan, 'healthcheck_run'), [])
 
     # ================= 确定性、只读、谁能调 =================
     def test_plan_is_deterministic(self):
@@ -956,7 +1123,7 @@ class Plan(PackBase):
                     self.assertNotIn('plan', rec); self.assertNotIn('id', rec)
 
     def test_colleague_turn_cannot_call(self):
-        """开头“只有主人私聊链上的主控能调这两条命令”：同事发来的那一轮里主控调 validate、plan 被拒；主人发来的那一轮里同样的命令是成功的。"""
+        """P-283：主人私聊里的主控能调；别人的私聊、群里（哪怕是主人发言）这一轮里主控调 validate、plan 都被拒。"""
         d = self.full()
         af = self.tmp / 'answers-turn.json'; af.write_text(json.dumps(self.ans(), ensure_ascii=False), encoding='utf-8')
         cmds = [['pack', '--do', 'validate', '--dir', str(d)], ['pack', '--do', 'plan', '--dir', str(d), '--answers-file', str(af)]]
@@ -972,10 +1139,12 @@ class Plan(PackBase):
                 recs.append(json.loads(lines[0]))
             return recs
         for rec in turn(): self.assertIs(rec.get('ok'), True, rec)
-        for rec in turn(sender=TT.A.MATE):
-            self.assertIs(rec.get('ok'), False, rec)
-            self.assertTrue(rec.get('error') or rec.get('errors'), rec)
-            self.assertNotIn('plan', rec); self.assertNotIn('id', rec)
+        for name, kw in (('别人的私聊', {'sender': TT.A.MATE}), ('主人所在的群', {'chat': 'oc_g', 'chat_type': 'group'}), ('同事所在的群', {'sender': TT.A.MATE, 'chat': 'oc_g', 'chat_type': 'group'})):
+            with self.subTest(case=name):
+                for rec in turn(**kw):
+                    self.assertIs(rec.get('ok'), False, rec)
+                    self.assertTrue(rec.get('error') or rec.get('errors'), rec)
+                    self.assertNotIn('plan', rec); self.assertNotIn('id', rec)
 
 
 if __name__ == '__main__':
