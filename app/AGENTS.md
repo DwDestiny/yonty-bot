@@ -103,4 +103,4 @@
 - 加、删、改名文件后更新本表。根目录 `AGENTS.md` 的 `app/` 一行只在层次或规矩变了时才改，加一个模块不改它。
 - 每个模块更细的说明（输入、输出、放在哪一层）在它自己的文件头，新代码文件头照旧写 Input、Output、Pos。
 - 拆出去的模块怎么写、实例状态怎么写，规矩在根目录 `AGENTS.md`。
-- 开工前核对规则文件装不装得下，只经 `tasks.rules_fit(agent, 开工时实际用的那一份数据)`；改成员的入口给改完以后的那份成员记录（`members.rules_input`），任务和成员的开工输入只从 `tasks.task_rules_input` 取，核对和开工读同一份。换不换家只问 `tasks.may_switch_agent`：成员的任务、派活时点名的任务不换别家，装不下就不建任务；只有系统自己选的（任务上记着 `agent_auto`）才许换。新加会换智能体或用某家开工的函数：先让它调这个函数（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（`tests/test_rules_layers.py` 的 `AGENT_ENTRIES`）登记一行；结构测试不认没登记的。
+- 开工前核对规则文件装不装得下，只经 `tasks.rules_fit(agent, 开工时实际用的那一份数据)`；改成员的入口给改完以后的那份成员记录（`members.rules_input`），任务和成员的开工输入只从 `tasks.task_rules_input` 取，核对和开工读同一份。换不换家只问 `tasks.may_switch_agent`：成员的任务、派活时点名的任务不换别家，装不下就不建任务；只有系统自己选的（任务上记着 `agent_auto`）才许换；升级前的任务没写来源，按系统选的算，除非智能体其实是有人定下来的（带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型，`tasks._agent_decided`）。派活没成撤掉这次新建的临时成员（`bridge_commands.FreshMembers`）；老定时任务（`scheduler.py` 的 `fire`）建任务前也先问 `tasks.launch_refusal`，装不下回 `FireRefusal`、记“触发器没开工”（`members.fire_refused`，触发器没开工的决策和回执都从它出）。新加会换智能体或用某家开工的函数：先让它调这个函数（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（`tests/test_rules_layers.py` 的 `AGENT_ENTRIES`）登记一行；结构测试不认没登记的。

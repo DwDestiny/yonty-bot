@@ -2,7 +2,8 @@
 换智能体的每个入口（/model 主控、/agents use、/model 成员、member add/set、/model 任务）先核对这家装不装得下规则文件，装不下就不换。
 核对用的就是开工时实际要用的那一份数据（成员档案、项目的常驻提示词）：派活、触发器、启动体检也一样（ExactInput）；
 建成员、改成员核对的是改完以后的那份档案，装不下或算不出就整条拒绝，每个登记入口核对的那份跟开工读的那份逐项相等；
-换不换家只问 tasks.may_switch_agent：点名的、成员档案定的智能体接不了这件活就不建任务，系统自己选的才换；建任务算不出成员档案就拒绝。
+换不换家只问 tasks.may_switch_agent：点名的、成员档案定的智能体接不了这件活就不建任务，系统自己选的才换，升级前没写来源的任务按系统选的算；建任务算不出成员档案就拒绝；
+派活没成撤掉这次新建的临时成员；老定时任务建任务前也核对；建完才挂上版本负责人的那一种不换别家、回执说清。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -443,8 +444,9 @@ class ExactInput(TT.Base):
         self.assertEqual((got.get('agent') or '', got.get('model'), got.get('effort')), ('', 'sonnet', 'low'), '换成内置的那家，回到上一档的模型')
         self.assertTrue(got.get('auto_model'), '换过去以后模型、思考档归服务定（返工升档），不再按点名时定的')
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '换智能体接手')
-        self.assertEqual(tk.may_switch_agent(dict(base, agent_auto=True)), '', '系统自己选的：许换'); self.assertIn('点名的', tk.may_switch_agent(dict(base)), '点名的：不许换')
-        t2 = tk.create(**base, thing='线', member=self.lead()); got = tk.load(t2['id'])
+        self.assertEqual(tk.may_switch_agent(dict(base, agent_auto=True)), '', '系统自己选的：许换'); self.assertIn('点名的', tk.may_switch_agent(dict(base, agent_auto=False)), '写着是点名的：不许换')
+        self.assertEqual(tk.may_switch_agent(dict(base)), '', '没写来源的老任务：按系统选的算')
+        t2 = tk.create(**base, thing='线', member=self.lead(), agent_auto=False); got = tk.load(t2['id'])   # 新建的任务写着来源：点名的
         self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(got))
         self.assertFalse(tk.task_agent_unfit(got)[1], '定下来的那家：不换'); self.assertEqual(tk.load(t2['id']).get('agent'), 'agy', '任务照旧带着它')
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '点名的智能体装不下')
@@ -461,6 +463,77 @@ class ExactInput(TT.Base):
         for w in ('派活没成', 'Antigravity 接不了这件活', '超过 agy 的', '精简'): self.assertIn(w, out, w)
         self.assertNotIn('改用', out)
         self.assertEqual([x for x in self.t.all_tasks() if not (x.get('agent') or 'x')], [], '没有 agent 留空的新任务')
+
+    def test_legacy_tasks_without_provenance_count_as_system_chosen(self):
+        """升级场景：升级前建的任务记录上没有 agent_auto。按“没写来源 = 系统选的”算，交接、换人接手不拦；
+        除非智能体其实是有人定下来的——任务属于带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型。"""
+        self.ready_agy(); tk = self.t._me(); ctx = self.ctx()
+        kw = dict(title='老的', repo=str(self.e.repo), brief='做', verify='true', thing='线', agent='agy', model='gemini-4-neon-medium', effort='high',
+                  requester={'channel': 'feishu', 'id': 'u', 'name': '主人', 'owner': True}, origin={'channel': 'feishu'})
+        old = tk.create(**kw)
+        self.assertNotIn('agent_auto', old, '夹具：升级前的记录没写来源')
+        self.assertEqual(tk.may_switch_agent(old), '', '没写来源：按系统选的算，许换')
+        shared = self.e.work / 'shared'; shared.mkdir(exist_ok=True)
+        octx = dict(ctx, creator={'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}})
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '有权', 'repo': str(self.e.repo), 'intro': '测', 'objective': '测', 'read': str(shared), 'tools': 'Read Bash'}, octx); self.assertTrue(ok, msg)
+        pend = [x for x in tk.members.load(tk)['approvals'] if x.get('member') == '有权' and x.get('status') == 'pending']
+        self.assertTrue(pend, '夹具：项目外权限要主人批'); tk.members.approve(tk, pend[-1]['id'], True)
+        self.assertTrue(tk.members.scoped(tk.members.get(tk, '有权')) and tk.members.get(tk, '有权').get('approved'), '夹具：这个成员带已批的权限范围')
+        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(tk.create(**dict(kw, title='带权限的成员', member='有权'))), '带已批权限范围的成员：不许换')
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '档案', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, ctx); self.assertTrue(ok, msg)
+        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(tk.create(**dict(kw, title='成员档案写着别家', member='档案'))), '成员档案上写着别家：不许换')
+        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(dict(old, agent_model_owner=True)), '主人给这家定过模型：不许换')
+
+    def test_dispatch_refusal_removes_the_temp_member_it_created(self):
+        """派活没成（被拒、建任务出错）：这次 dispatch_fields 新建的临时成员撤掉，成员表跟派活前一致；派活前就有的临时成员不动。"""
+        self.ready_agy(); tk = self.t._me()
+        d = self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
+        self.t.members.dispatch_fields(tk, dict(d, brief='x', verify='true'), str(self.e.repo), plan=False)
+        keep = tk.members.load(tk)['members']; self.assertTrue(any(m.get('temp') for m in keep.values()), '夹具：派活前已有一个临时成员，它不能被撤')
+        self.long_project_prompt()   # 点名的 agy 装不下：开工前那道核对就拒了，这时临时成员已经建好
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        self.assertIn('派活没成', out); self.assertEqual(tk.members.load(tk)['members'], keep, '被拒以后成员表跟派活前一致')
+        self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '小活'], [], '没建任务')
+        (self.e.inst / 'prompts' / '项目' / 'proj.md').unlink()
+        real = tk.members.profile
+        tk.members.profile = lambda tk_, m: 1 / 0 if isinstance(m, str) and m not in keep else real(tk_, m); self.addCleanup(setattr, tk.members, 'profile', real)
+        with self.assertRaises((ValueError, ZeroDivisionError)): self.b.dispatch_one(self.e.ev('派'), d)   # 建任务时算不出新成员的档案：抛错，临时成员同样撤掉
+        self.assertEqual(tk.members.load(tk)['members'], keep, '建任务出错同理')
+
+    def test_legacy_schedule_whose_rules_do_not_fit_is_not_started(self):
+        """老定时任务（没挂在成员身上，归项目主负责人）走 scheduler.fire：定时记录上定的智能体装不下规则文件时不建任务，记“触发器没开工”决策，
+        回 FireRefusal 带原因，_run 按它提醒主人（跟挂了成员的定时任务同一条告知路径）。没写智能体的老记录照旧：建任务，内置那家跑。"""
+        self.ready_agy(); tk = self.t._me(); sched = self.t._mod('scheduler')
+        sc = {'id': 77, 'ref': 'proj#S7', 'name': '老定时', 'title': '看数据', 'brief': '看数据', 'when': '每天', 'to': '', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true',
+              'spec': {'min': 0, 'max': 0, 'kind': 'fixed'}, 'creator': {'origin': {'channel': 'feishu'}}, 'project': 'proj', 'agent': 'agy'}
+        self.pad_shared_under_limit('', tk.members.profile(tk, self.lead()))
+        r = sched.fire(tk, sc)
+        self.assertEqual(type(r).__name__, 'FireRefusal', r); self.assertIn('超过 agy 的', r.why); self.assertIn('精简', r.why)
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('schedule') == 'proj#S7'], [], '不建任务')
+        d = [x for x in self.e.decisions() if x['kind'] == '触发器没开工']
+        self.assertEqual((d[-1]['member'], '超过 agy 的' in d[-1]['why']), (self.lead(), True), d[-1:])
+        real = sched._load1; sched._load1 = lambda i: {'status': 'active'}; self.addCleanup(setattr, sched, '_load1', real)
+        alerts = []
+        self.assertIs(sched._run(tk, sc, 0.0, alerts), False)
+        self.assertTrue(alerts and '不能开工' in alerts[0] and '超过 agy 的' in alerts[0], alerts)   # 定时任务原有的告知方式：到点了提醒主人，带真实原因
+        t = sched.fire(tk, dict(sc, ref='proj#S8', id=78, agent=None))
+        self.assertTrue(t.get('id'), '没写智能体的老记录照旧建任务'); self.assertEqual(t.get('agent') or '', '', '内置那家跑')
+
+    def test_lead_attached_after_create_that_outgrows_the_rules_is_not_switched(self):
+        """建完任务才挂上版本负责人的那一种：建任务之前（还没有成员档案）装得下，挂上负责人以后档案把它顶过上限。任务已经建了：
+        定下来的智能体不换别家，任务照旧带着它，回执带“精简好以后再派”，记一笔决策。"""
+        self.ready_agy(); tk = self.t._me(); repo = str(self.e.repo)
+        will_be = {'name': '版本A负责人', 'template': '执行', 'role': '开发', 'agent': 'agy', 'repo': repo, 'project': 'proj', 'line': '版本A', 'parent': self.lead(), 'status': 'active',
+                   'intro': '方案的负责人', 'goal': '把这个版本做完、验过、合并', 'persona': '', 'title': '版本负责人', 'perms': None}
+        self.pad_shared_under_limit('', tk.members.profile(tk, will_be))   # 不带档案装得下、带上负责人量级的档案就超
+        real = self.t.create; self.t.create = lambda **f: real(**dict(f, lead=True)); self.addCleanup(setattr, self.t, 'create', real)   # 方案里负责人的任务：建完才挂负责人
+        out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '小活', 'repo': repo, 'text': '做一下', 'verify': 'true', 'agent': 'agy', 'thing': '版本A'}))
+        t = [x for x in self.t.all_tasks() if x['title'] == '小活'][-1]
+        self.assertTrue(t.get('lead') and t.get('member'), out)
+        self.assertEqual(((t.get('agent') or ''), t.get('agent_auto')), ('agy', False), '任务照旧带着点名的智能体，没换别家')
+        for w in ('Antigravity 接不了', '没换别家', '精简好以后再派'): self.assertIn(w, out, w)
+        self.assertNotIn('改用', out)
+        self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '点名的智能体装不下')
 
     def test_dispatch_project_prompt_is_part_of_the_check(self):
         """项目的常驻提示词也太长时同样：开工前那道核对（agents.pick）就拦下了。点名的智能体接不了：不建任务、不换别家，回执说清原因和精简办法

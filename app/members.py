@@ -1445,13 +1445,19 @@ def agent_block(tk, m):
     return tk.rules_fit(ag, rules_input(tk, m))
 
 
+def fire_refused(tk, m, title, why, owner_why=""):
+    """触发器没开工：记一笔决策（/why 看得到），回给调用方 FireRefusal——布尔值 False，带真实原因（说给主人听的那句另给，没有就用同一句）。
+    定时、外部事件、直达对话走 members.fire，老定时任务走 scheduler.fire，都从这里出。"""
+    tk.decide("触发器没开工", member=m["name"], title=title[:60], why=why[:300])
+    return FireRefusal(why, owner_why)
+
+
 def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
-        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200])
-        return FireRefusal(gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
+        return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
@@ -1478,10 +1484,10 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if ag != "claude":
         r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
         if not r["ok"]: return refuse(r["why"])
-        kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
+        kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False, agent_auto=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
         if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……），就不建，跟换智能体是同一个核对
-            tk.decide("触发器没开工", member=m["name"], title=title[:60], why=why[:300]); return FireRefusal(why)
+            return fire_refused(tk, m, title, why)
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
 
 

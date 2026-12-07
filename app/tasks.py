@@ -150,10 +150,17 @@ def may_switch_agent(t, why=""):
     许换返回空串；不许换返回说给主人的话（为什么不许、这次要换的原因 why）。不许换：智能体是定下来的（成员用哪家是上级在档案里定的，
     项目外权限也按这家批；主人、主控派活时点名的）。许换：本来就在内置那家（换的还是它），或者系统自己选的那家（任务上记着 agent_auto）。"""
     cur = t.get("agent") or ""
-    if not cur or getattr(agents.AGENTS.get(cur), "builtin", False) or t.get("agent_auto"): return ""
+    if not cur or getattr(agents.AGENTS.get(cur), "builtin", False) or t.get("agent_auto") is True: return ""
+    if "agent_auto" not in t and not _agent_decided(t): return ""   # 升级前的老任务没写来源：按系统选的算，除非智能体其实是有人定下来的
     label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
     key = "model.no_switch_member" if t.get("member") else "model.no_switch_task"
     return tr(key, name=t.get("member") or "", label=label, why=why)
+
+def _agent_decided(t):
+    """没写来源的老任务，智能体是不是有人定下来的：任务属于带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型。"""
+    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
+    if m and (members.scoped(m) or (m.get("agent") or "claude") not in ("", "claude")): return True
+    return bool(t.get("agent_model_owner") or t.get("agent_model_req"))
 
 def task_agent_unfit(t):
     """任务建好以后、开工之前：它存下的智能体装不装得下它开工要用的规则文件（核对输入就是这条任务记录，成员档案、常驻提示词都在里面）。

@@ -504,8 +504,12 @@ def fire(tk, sc, extra=""):
     owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
     if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
     kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
-    t = tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
-    tk.task_agent_unfit(t)   # 跟派活同一个收尾：建好任务以后按这条记录核对（入口登记在 tests/test_rules_layers.py 的 AGENT_ENTRIES）
+    if sc.get("agent"): kw.update(agent=sc["agent"], agent_auto=False)   # 定时记录上写了智能体的照它跑，这是定的；老记录没有这个字段，照旧是内置那家
+    fields = {k: v for k, v in kw.items() if v != "" or k in ("brief",)}
+    if no := tk.launch_refusal(fields):   # 这份要建的任务，定下来的智能体装不下规则文件：不建任务、记一笔“触发器没开工”，_run 按原因提醒主人（跟 members.fire 一样）
+        return mm.fire_refused(tk, owner_m, kw["title"], no)
+    t = tk.create(**fields)
+    tk.task_agent_unfit(t)   # 跟派活同一个收尾：建好任务以后按这条记录核对（入口登记在 tests/test_rules_layers.py 的 AGENT_ENTRIES）；定下来的那家装不下时不换，开工时适配器拦
     return t
 
 

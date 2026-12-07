@@ -2920,7 +2920,7 @@ def pick(tk, d, pm, owner, ex):
             return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换模型，主人发 /agents default。"
         rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
         if not rmodel["ok"]: return {}, rmodel["why"]
-        return {"agent": want, "agent_first": want, "model": rmodel["model"],
+        return {"agent": want, "agent_first": want, "model": rmodel["model"], "agent_auto": False,   # 成员用哪家是上级定的
                 "effort": rmodel["effort"] or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]},
                 **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
@@ -2946,7 +2946,7 @@ def pick(tk, d, pm, owner, ex):
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
             "agent_back": {"model": pm["model"], "effort": pm["effort"]},
-            **({"agent_auto": True} if not want else {}),   # 没点名、试点条件挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
+            **({"agent_auto": True} if not want else {"agent_auto": False}),   # 点名的是定下来的；没点名、试点条件挑中的是系统自己选的   # 没点名、试点条件挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
             **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 
