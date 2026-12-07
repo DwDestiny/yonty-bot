@@ -348,54 +348,30 @@ def accept_tampered(t):
     return [l for l in out.splitlines() if l.strip()]
 
 
-class _Tail:
-    """零工具单轮读流时留着最后几行原始输出，没跑成时写进原因；不限量的日志不放内存里。"""
-    def __init__(self): self.lines = []
-    def write(self, line): self.lines[:] = (self.lines + [line])[-20:]
-
-
 def zero_agent_turn(choice, prompt, schema=None):
-    """别家智能体的零工具单轮，任务进程里的那一份（服务进程里的复盘、旁听走 bridge_turns.zero_agent_turn；两边同一个样子，任务进程里没有 bridge）：
-    验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的任务轮。工作目录是实例目录外新建的空目录（用完就删），不续会话；
-    适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用。超过 claude_timeout_min 没结束就停掉。
-    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    """别家智能体的零工具单轮（任务进程里的那一份）：验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的任务轮。
+    开工前的核对、工作区、命令和环境都在 agents.zero_turn，和服务进程的复盘、旁听（bridge_turns.zero_agent_turn）共用那一份；
+    这里只给出任务进程的读流（下面的 zero_launch）。返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
     name = choice["agent"]
-    cls = agents.AGENTS.get(name)
-    if not cls or not agents.caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
-    info = agents.profile(tk._me(), name, probe=False, bootstrap=False)
-    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
-    ag = cls(info.get("conf") or {})
-    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
-    model, effort = choice.get("model") or "", choice.get("effort") or ""
-    limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
-    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
-        up = agents.foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
-        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
-        hl = os.path.join(ws, "hook.log")
-        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
-        if why: raise RuntimeError(why)
-        env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))   # 一次性判断不带主人身份，也不带任务的范围
-        st, raw, late, errf = ag.chat_stream(model, hl, 80), _Tail(), [], tempfile.TemporaryFile("w+", encoding="utf-8")
-        try: p = subprocess.Popen(cmd, cwd=ws, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf)
-        except OSError as e: errf.close(); raise RuntimeError(f"{name} did not start: {e}")
-        def stop():   # 到点还没退出才停：正常收尾时 poll 已经有结果，不会误记成超时
-            if p.poll() is None: p.kill(); late.append(True)
-        timer = threading.Timer(limit, stop); timer.daemon = True; timer.start()
-        final = None
-        try:
-            try: p.stdin.write(stdin); p.stdin.close()
-            except OSError: pass
-            for obj in tk.agent_events(p, st, raw):
-                if obj.get("type") == "result": final = obj
-            p.wait(); p.stdout.close()
-        finally:
-            timer.cancel()
-            errf.seek(0); err = errf.read()[-300:]; errf.close()
-    if late: raise RuntimeError(tk.tr("tasks.zero_timeout", agent=name, minutes=int(limit // 60)))
-    if st.trouble: raise RuntimeError(st.trouble)
-    if not final or final.get("is_error") or p.returncode:
-        raise RuntimeError(("".join(raw.lines) + err)[-300:] or f"{name} exit code {p.returncode}")
-    return final, (final.get("result") or "").strip()
+    def zero_launch(cmd, stdin, env, feed, cwd):
+        """一次性调用：进程跑完才看结果，和 agents.summary 同一个写法，不另起 Popen。输出写临时文件，内存里只留最后几行；
+        超过 claude_timeout_min 就停；适配器读流判出不对（模型不对、请求超限）也按没跑成交回。"""
+        limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as out, tempfile.TemporaryFile("w+", encoding="utf-8") as err:
+            try: r = subprocess.run(cmd, cwd=cwd, env=env, input=stdin, stdout=out, stderr=err, text=True, timeout=limit)
+            except subprocess.TimeoutExpired: raise RuntimeError(tk.tr("tasks.zero_timeout", agent=name, minutes=int(limit // 60)))
+            except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
+            out.seek(0); err.seek(0)
+            last, tail = None, []
+            for line in out:
+                try: obj = json.loads(line)
+                except ValueError: continue
+                for o in feed.feed(obj):
+                    if o.get("type") == "result": last = o
+                tail = (tail + [line])[-20:]
+            if feed.trouble: raise RuntimeError(feed.trouble)
+            return last, "", r.returncode, "".join(tail) + err.read()[-300:]
+    return agents.zero_turn(tk._me(), choice, prompt, schema, zero_launch)
 
 
 def run_accept(tid):
@@ -467,7 +443,7 @@ def run_accept(tid):
         label = info.get("label") or selected
         prompt = tk.tr("tasks.accept_zero_prompt", ref=tk.ref(t), title=t['title'], repo=t['repo'], role=r['name'], body=r['body'], brief=t['brief'],
                        verify=tk.tr("tasks.accept_verify_line", verify=t['verify']) if t.get("verify") else "")
-        try: final, _ = zero_agent_turn({"agent": selected, "model": rm["model"], "effort": rm["effort"]}, prompt, schema=tk.ACCEPT_SCHEMA)
+        try: final, _ = tk.zero_agent_turn({"agent": selected, "model": rm["model"], "effort": rm["effort"]}, prompt, schema=tk.ACCEPT_SCHEMA)
         except Exception as e:
             tk.decide(tk.tr("tasks.accept_judge_failed"), task=tk.ref(t), why=str(e)[:300])
             return give_up(tk.tr("tasks.accept_zero_failed", agent=label, why=str(e)[:200]), "not_done")

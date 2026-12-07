@@ -498,9 +498,16 @@ class ZeroToolStructureTest(unittest.TestCase):
         self.assertEqual(self.calls(retro).count('zero_agent_turn'), 1, '别家的复盘只走零工具单轮')
         for name in self.TOOLED: self.assertNotIn(name, self.calls(retro), f'复盘不能调带工具的 {name}')
 
-        zero = self.func('bridge_turns.py', 'zero_agent_turn')
+        # 零工具单轮只有 agents.zero_turn 一份（服务进程的复盘、旁听和任务进程的验收判断都经它）：zero_chat 出命令、zero_env 让钩子拒绝一切工具，不碰带工具的入口
+        zero = self.func('agents.py', 'zero_turn')
         self.assertIn('zero_chat', self.calls(zero)); self.assertIn('zero_env', self.calls(zero))
+        self.assertIn('foreign_above', self.calls(zero), '上级里有别人的智能体配置就不起它')
         for name in self.TOOLED: self.assertNotIn(name, self.calls(zero), f'零工具单轮不能绕回带工具的 {name}')
+        # 服务进程的 zero_agent_turn 只给读流（登记过的启动入口 stream_claude），别的都交给 agents.zero_turn
+        wrap = self.func('bridge_turns.py', 'zero_agent_turn')
+        self.assertEqual(self.calls(wrap).count('zero_turn'), 1, '服务进程的零工具单轮要走 agents.zero_turn')
+        self.assertIn('stream_claude', self.calls(wrap), '服务进程的读流是 stream_claude')
+        for name in self.TOOLED: self.assertNotIn(name, self.calls(wrap), f'服务进程的零工具单轮不能绕回带工具的 {name}')
 
         # run_claude_once 里“别家智能体”那一支（if not getattr(cls, "builtin", False):）：旁听走零工具单轮，其余才是主控对话轮
         run_once = self.func('bridge_turns.py', 'run_claude_once')
@@ -513,7 +520,7 @@ class ZeroToolStructureTest(unittest.TestCase):
 
     def test_acceptance_judgment_of_other_agents_only_uses_the_zero_tool_turn(self):
         """独立验收（tasks_run.run_accept）：选人和派之前都按用途表核能力；别家的那一支只走零工具单轮，不碰写测试用的会话命令；
-        内置适配器照自己的验收入口写测试。任务进程里没有 bridge，零工具单轮在 tasks_run 里有一份同样样子的。"""
+        内置适配器照自己的验收入口写测试。任务进程里没有 bridge，读流只能自己给，但零工具单轮仍走同一份 agents.zero_turn，也不另起 Popen。"""
         accept = self.func('tasks_run.py', 'run_accept')
         self.assertIn('missing_caps', self.calls(accept), '派之前按用途表（PURPOSE_CAPS）核能力，不在调用点手写能力名')
         other = next(n for n in ast.walk(accept) if self.is_other_agent_branch(n))
@@ -522,11 +529,11 @@ class ZeroToolStructureTest(unittest.TestCase):
             self.assertNotIn(name, self.calls(other), f'别家的验收判断不能走带工具的 {name}')
         self.assertIn('accept_command', self.calls(accept), '内置适配器照自己的验收入口写测试')
 
-        zero = self.func('tasks_run.py', 'zero_agent_turn')
-        self.assertIn('zero_chat', self.calls(zero)); self.assertIn('zero_env', self.calls(zero))
-        self.assertIn('foreign_above', self.calls(zero), '上级里有别人的智能体配置就不起它')
-        for name in self.TOOLED + ('accept_command', 'session_command', 'command', 'stream'):
-            self.assertNotIn(name, self.calls(zero), f'零工具单轮不能绕回带工具的 {name}')
+        # 任务进程的 zero_agent_turn 走同一份 agents.zero_turn，自己只给一次性读流（subprocess.run，登记在 test_stateguard 的 AUX_MODEL_RUNS），不另起 Popen
+        wrap = self.func('tasks_run.py', 'zero_agent_turn')
+        self.assertEqual(self.calls(wrap).count('zero_turn'), 1, '任务进程的零工具单轮要走 agents.zero_turn')
+        for name in self.TOOLED + ('accept_command', 'session_command', 'command', 'Popen'):
+            self.assertNotIn(name, self.calls(wrap), f'任务进程的零工具单轮不能走带工具的 {name}，也不另起 Popen')
 
     def test_builtin_retro_call_keeps_the_official_zero_tool_flags(self):
         """内置适配器（Claude）的复盘不经 zero_agent_turn：它的调用本身必须一直带官方的零工具参数，不续会话。"""

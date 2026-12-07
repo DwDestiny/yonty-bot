@@ -76,6 +76,8 @@ SESSION_REGISTRY = (
      'agents': {'claude': IN, 'agy': OUT, 'devin': OUT, 'pi': IN, 'zcode': IN}},
     {'name': '独立验收（非 Claude 回退 Claude）', 'launcher': ('tasks_run.py', 'run_accept'),
      'agents': {'claude': OUT, 'agy': NA, 'devin': NA, 'pi': NA, 'zcode': NA}},
+    {'name': '独立验收的判断（别家，零工具单轮；没有 no_tools 的一家不派）', 'launcher': ('tasks_run.py', 'zero_agent_turn'),
+     'agents': {'claude': NA, 'agy': OUT, 'devin': OUT, 'pi': NA, 'zcode': NA}},
     {'name': '验证命令（带范围）', 'launcher': ('tasks_finish.py', 'run_verify'),
      'agents': {'claude': IN, 'agy': IN, 'devin': IN, 'pi': IN, 'zcode': IN}},
     {'name': '验证命令（不带范围）', 'launcher': ('tasks_finish.py', 'run_verify'),
@@ -125,6 +127,7 @@ AUX_MODEL_RUNS = {
     ('bridge_watch.py', 'retro_ask'): '复盘打标（无工具）',
     ('decide.py', 'haiku'): '决策点（无工具）',
     ('tasks_cloud.py', 'cloud_launch'): '云端例程创建（只允许 Read/RemoteTrigger）',
+    ('tasks_run.py', 'zero_launch'): '验收判断（别家，零工具单轮：不执行工具、不带主人身份、不续会话，工作目录是实例目录外新建的空目录）',
 }
 
 

@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, math, os, re, shlex, shutil, subprocess, sys, threading, time
+import json, math, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -276,8 +276,8 @@ def legal_model_rows(info):
 CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools")
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 # no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
-# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），
-# 只由 bridge_turns.zero_agent_turn（服务进程里的复盘、旁听）和 tasks_run.zero_agent_turn（任务进程里的验收判断）调。
+# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 zero_turn 调：
+# 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
 
 
 def caps_of(cls):
@@ -490,6 +490,34 @@ def foreign_above(ws):
         up = os.path.dirname(d)
         if up == d: return ""
         d = up
+
+
+def zero_turn(tk, choice, prompt, schema=None, launch=None):
+    """别家智能体的零工具单轮：复盘、旁听、验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的对话轮或任务轮。
+    服务进程（bridge_turns.zero_agent_turn：复盘、旁听）和任务进程（tasks_run.zero_agent_turn：验收判断）共用这一份，各给一个 launch 起进程、读输出；
+    内置适配器不经这里（它用自己的官方零工具参数）。不续会话；工作目录是实例目录外新建的空目录（用完就删），上级不一定属于主人，
+    有别人的智能体配置就不起它；适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用；环境不带主人身份。
+    launch(cmd, stdin, env, feed, cwd) 返回 (最后一个结果, 文本, 退出码, 输出尾巴)，起不来、读流出错抛 RuntimeError。
+    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    name = choice["agent"]
+    cls = AGENTS.get(name)
+    if not cls or not caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    info = profile(tk._me(), name, probe=False, bootstrap=False)
+    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    ag = cls(info.get("conf") or {})
+    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
+    model, effort = choice.get("model") or "", choice.get("effort") or ""
+    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
+        up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
+        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
+        hl = os.path.join(ws, "hook.log")
+        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
+        if why: raise RuntimeError(why)
+        env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))
+        try: out, text, rc, tail = launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws)
+        except (OSError, RuntimeError) as e: raise RuntimeError(str(e) or type(e).__name__)
+    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
+    return out, (text or out.get("result") or "").strip()
 
 
 def _same_json_value(a, b):

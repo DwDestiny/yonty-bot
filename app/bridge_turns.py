@@ -4,7 +4,7 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, hashlib, json, os, queue, re, shlex, subprocess, tempfile, time, uuid
+import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -661,27 +661,13 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
 
 def zero_agent_turn(choice, prompt, schema=None):
     """别家智能体的零工具单轮：复盘、旁听这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的 run_agent_once。
-    工作目录是实例目录外新建的空目录（用完就删），不续会话；适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用。
+    开工前的核对、工作区、命令和环境都在 agents.zero_turn（零工具单轮只有那一份，任务进程里的验收判断也用它）；
+    这里只给出服务进程的读流：进程登记、发命令、收件格、超时、撤回都走 stream_claude。
     内置适配器不经这里：它的复盘是 retro_ask 里原来的零工具调用。返回 (最后一个结果, 文本)。"""
-    name = choice["agent"]
-    cls = tasks.agents.AGENTS.get(name)
-    if not cls or not tasks.agents.caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
-    info = tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False)
-    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
-    ag = cls(info.get("conf") or {})
-    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
-    model, effort = choice.get("model") or "", choice.get("effort") or ""
-    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
-        up = tasks.agents.foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
-        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
-        hl = os.path.join(ws, "hook.log")
-        cmd, stdin, why = ag.zero_chat(tasks, ws, prompt, model, effort, tasks.rules_for(), hl, schema)
-        if why: raise RuntimeError(why)
-        env = dict(br.hook_env(False, False, ""), **ag.zero_env(model, hl))
-        try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, feed=ag.chat_stream(model, hl, 80), cwd=ws)
-        except (OSError, br.AgentTrouble) as e: raise RuntimeError(str(e) or type(e).__name__)
-    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
-    return out, (text or out.get("result") or "").strip()
+    def launch(cmd, stdin, env, feed, cwd):
+        try: return br.stream_claude(cmd, stdin, env, feed=feed, cwd=cwd)
+        except br.AgentTrouble as e: raise RuntimeError(str(e) or type(e).__name__)
+    return tasks.agents.zero_turn(tasks, choice, prompt, schema, launch)
 
 
 def new_session_hint(name):

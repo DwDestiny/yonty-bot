@@ -2044,6 +2044,32 @@ e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'resp
         self.assertNotIn('测了登录', t['accept_notice'], '它的说明不进负责人的提示')
         self.assertEqual((self.t.git(wt, 'rev-parse', 'HEAD').stdout, self.t.git(wt, 'status', '--porcelain').stdout), (head, ''))
 
+    def test_acceptance_judgment_that_crashes_is_not_done_with_the_reason(self):
+        """别家的验收判断没跑成（异常退出、没交结果）：验收记“未做”并写明原因，不记成验收失败，任务的工作树原样不动。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\nimport sys\nsys.exit(1)\n'); judge.chmod(0o755)
+        n, wt = self.accept_only()
+        head = self.t.git(wt, 'rev-parse', 'HEAD').stdout
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('验收判断没跑成', t['accept_not_done'])
+        self.assertEqual(self.t.git(wt, 'rev-parse', 'HEAD').stdout, head)
+
+    def test_acceptance_judgment_that_hangs_is_stopped_at_the_turn_limit(self):
+        """别家的验收判断到 claude_timeout_min 还没结束：停掉它，验收记“未做”，不让任务一直等。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(60)\n'); judge.chmod(0o755)
+        old = self.t.CFG.get('claude_timeout_min'); self.t.CFG['claude_timeout_min'] = 0.03   # 不到 2 秒
+        self.addCleanup(lambda: self.t.CFG.pop('claude_timeout_min', None) if old is None else self.t.CFG.__setitem__('claude_timeout_min', old))
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, 30, '到点要停掉，不能等它睡完')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('没结束', t['accept_not_done'])
+
     def test_owner_use_applies_to_new_tasks_only(self):
         self.conf('agy', 'devin')
         first = self.e.task(verify='true', role='开发')
