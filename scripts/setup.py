@@ -308,8 +308,8 @@ class Wizard:
         if bad_types:
             field, key, kind = bad_types[0]
             if kind == "object":
-                raise ValueError(f'answers key "{key}" has the wrong shape / 答案键 {key} 的形状不对：'
-                                 f'give a string answer or an object whose keys the wizard knows / 要是字符串答案，或是键为向导认得的名字的对象（见 docs/quickstart.md）')
+                raise ValueError(f'answers key "{key}" has the wrong shape: give a string or an object with keys the wizard knows / '
+                                 f'答案键 {key} 的形状不对：要是字符串答案，或是键为向导认得的名字的答案对象（见 docs/quickstart.md）')
             raise ValueError(f'answers key "{key}" ({field}) must be a string / 答案键 {key} 要是字符串')
         self.answers = AnswerBook(answers or {})
         self.interactive = bool(interactive)
