@@ -490,40 +490,34 @@ class Rename(WithMax):
         self.assertNotRegex(self.tell('/perms'), r'p\d+.*(Max|Lin)', '改名不让已批的权限重新去问主人')
 
     def always_rule(self):
-        """Max 的任务请一个“对外”动作，主人点总是允许。返回 (Max 的任务, 已发条数)。"""
-        d = self.e.inst / 'actions'; d.mkdir(exist_ok=True)
-        (d / 'post.json').write_text(json.dumps({'script': 'echo "POSTED $ACT_TEXT" >> posted.txt', 'params': {'text': r'[\s\S]{1,50}'}, 'danger': '对外', 'daily': 9}), encoding='utf-8')
+        """Max 的任务申请读一个路径，主人点总是允许。返回 (Max 的任务, 路径)。"""
+        p = self.e.base / 'acc-note.md'; p.write_text('核对材料', encoding='utf-8')
         t = self.direct('Max')
         try: self.t.update(t['id'], status='running')
         except Exception as e: self.fail(repr(e))
-        r = self.act(t, 'a')
-        m = re.search(r'权限请求 (p\d+)', r); self.assertTrue(m, r); self.assertEqual(self.posted(), [], '对外的动作先问主人')
+        r = self.read_grant(t, str(p))
+        m = re.search(r'权限请求 (p\d+)', r); self.assertTrue(m, r)
         self.assertIn('总是允许', self.tell('/always ' + m.group(1)))
-        self.assertEqual(self.posted(), ['POSTED a'])
-        return t
+        return t, str(p)
 
-    def act(self, t, text):
-        """成员的任务进程里跑 python3 tasks.py act post（服务按任务记录认出是哪个成员）。"""
+    def read_grant(self, t, path):
+        """成员的任务进程里跑 python3 tasks.py grant（服务按任务记录认出是哪个成员）。"""
         self.b.grant(os.getpid(), {'task': t['id']})
-        try: r = self.run_cmd(['act', 'post', '--text', text])
+        try: r = self.run_cmd(['grant', '--read', path, '--why', '核对材料'])
         finally: self.b.ungrant(os.getpid())
         return r.stdout + r.stderr
 
-    def posted(self):
-        p = self.e.inst / 'posted.txt'
-        return p.read_text().splitlines() if p.exists() else []
-
     def test_always_allow_rule_is_bound_to_member(self):
         """守卫：总是允许的规则绑在成员身上，下一次不再问。"""
-        t = self.always_rule()
-        self.assertNotIn('权限请求', self.act(t, 'b')); self.assertEqual(self.posted(), ['POSTED a', 'POSTED b'])
+        t, path = self.always_rule()
+        self.assertNotIn('权限请求', self.read_grant(t, path))
         self.assertIn('Max', self.tell('/perms'))
 
     def test_always_allow_rule_follows(self):
-        t = self.always_rule()
+        t, path = self.always_rule()
         self.rename('Max', 'Lin')
-        out = self.act(t, 'c')
-        self.assertNotIn('权限请求', out, '总是允许的规则跟着成员走，改名后不重新问'); self.assertEqual(self.posted(), ['POSTED a', 'POSTED c'])
+        out = self.read_grant(t, path)
+        self.assertNotIn('权限请求', out, '总是允许的规则跟着成员走，改名后不重新问')
         rules = self.tell('/perms'); self.assertIn('Lin', rules); self.assertNotIn('Max', rules)
 
     def test_quote_reply_and_signature_follow(self):
