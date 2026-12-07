@@ -140,8 +140,15 @@ def _str_len_maybe(errors, tr, v, path, minlen=0, maxlen=None, pattern=None, res
 def _arr(errors, tr, v, path, strings=True, unique=False, maxlen=None):
     if not isinstance(v, list): err(errors, tr, path, "E_TYPE", "array"); return False
     ok = True
-    if strings and not all(isinstance(x, str) for x in v): err(errors, tr, path, "E_TYPE", "string array"); ok = False
-    if unique and len(set(map(json.dumps, v))) != len(v): err(errors, tr, path, "E_DUP", path); ok = False
+    if strings:
+        for i, x in enumerate(v):
+            if not isinstance(x, str): err(errors, tr, f"{path}[{i}]", "E_TYPE", "string"); ok = False
+    if unique:
+        seen = set()
+        for i, x in enumerate(v):
+            mark = json.dumps(x, ensure_ascii=False, sort_keys=True)
+            if mark in seen: err(errors, tr, f"{path}[{i}]", "E_DUP", x); ok = False
+            else: seen.add(mark)
     if maxlen is not None and len(v) > maxlen: err(errors, tr, path, "E_VALUE", len(v)); ok = False
     return ok
 
@@ -184,10 +191,15 @@ def _posix_rel(v):
     return "/".join(parts)
 
 
-def _fileref_paths(v):
-    if isinstance(v, str): return [v]
-    if isinstance(v, dict): return [x for k, x in v.items() if k in LANGS and isinstance(x, str)]
+def _fileref_items(v):
+    """文件引用展开成（语言键或空串，路径）。语言键只用于错误 path 精确到引用字段。"""
+    if isinstance(v, str): return [("", v)]
+    if isinstance(v, dict): return [(k, x) for k, x in v.items() if k in LANGS]
     return []
+
+
+def _fileref_paths(v):
+    return [x for _k, x in _fileref_items(v) if isinstance(x, str)]
 
 
 def _fileref(errors, tr, v, path):
@@ -365,14 +377,15 @@ def _file_text(pack, rel):
 
 def _check_file_ref(errors, tr, pack, v, path, text_required=True):
     ok = True
-    for raw in _fileref_paths(v):
+    for langkey, raw in _fileref_items(v):
+        ep = _path(path, langkey) if langkey else path
         rel = _posix_rel(raw)
         if not rel:
-            err(errors, tr, path, "E_FILE", raw); ok = False; continue
+            err(errors, tr, ep, "E_FILE", raw); ok = False; continue
         if rel not in pack.files or rel in pack.dirs:
-            err(errors, tr, path, "E_FILE", raw); ok = False; continue
+            err(errors, tr, ep, "E_FILE", raw); ok = False; continue
         if text_required and _file_text(pack, rel) is None:
-            err(errors, tr, path, "E_FILE", raw); ok = False
+            err(errors, tr, ep, "E_FILE", raw); ok = False
     return ok
 
 
@@ -426,11 +439,23 @@ def _policy_shape(errors, tr, tk, v, path, note_allowed=True, resolved=False):
 def _policy_run(errors, tr, v, path):
     if not isinstance(v, dict): err(errors, tr, path, "E_TYPE", "object"); return False
     _unknown(errors, tr, v, {"budget_usd", "dedupe", "quiet"}, path)
-    if "budget_usd" in v and not (_is_num(v["budget_usd"]) and 0 < v["budget_usd"] <= 1000): err(errors, tr, _path(path, "budget_usd"), "E_VALUE", v["budget_usd"])
+    if "budget_usd" in v:
+        if not _is_num(v["budget_usd"]): err(errors, tr, _path(path, "budget_usd"), "E_TYPE", "number")
+        elif not 0 < v["budget_usd"] <= 1000: err(errors, tr, _path(path, "budget_usd"), "E_VALUE", v["budget_usd"])
     if "dedupe" in v:
         d = v["dedupe"]
         vals = [d] if isinstance(d, str) else d if isinstance(d, list) else None
-        if vals is None or not vals or any(x not in DEDUPE for x in vals) or len(set(vals)) != len(vals): err(errors, tr, _path(path, "dedupe"), "E_VALUE", d)
+        dp = _path(path, "dedupe")
+        if vals is None: err(errors, tr, dp, "E_TYPE", "string/array")
+        elif not vals: err(errors, tr, dp, "E_VALUE", d)
+        else:
+            seen = set()
+            for i, x in enumerate(vals):
+                ep = dp if isinstance(d, str) else f"{dp}[{i}]"
+                if not isinstance(x, str): err(errors, tr, ep, "E_TYPE", "string")
+                elif x not in DEDUPE: err(errors, tr, ep, "E_VALUE", x)
+                elif x in seen: err(errors, tr, ep, "E_DUP", x)
+                else: seen.add(x)
     if "quiet" in v:
         q = v["quiet"]
         if not isinstance(q, dict): err(errors, tr, _path(path, "quiet"), "E_TYPE", "object")
@@ -549,9 +574,11 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             err(errors, tr, _path(p, "target"), "E_VALUE", target)
         if typ == "secret_file":
             secret_q[key] = target
-            if not isinstance(target, str) or not target.startswith("secret_file."):
+            if "target" not in q:
+                err(errors, tr, _path(p, "target"), "E_MISSING_FIELD", "target")
+            elif isinstance(target, str) and not target.startswith("secret_file."):
                 err(errors, tr, _path(p, "target"), "E_VALUE", target)
-            elif target.split(".", 1)[1] not in whkeys:
+            elif isinstance(target, str) and target.split(".", 1)[1] not in whkeys:
                 err(errors, tr, _path(p, "target"), "E_REF", target)
         if "when" in q and not isinstance(q["when"], str): err(errors, tr, _path(p, "when"), "E_TYPE", "string")
     cond_keys |= set(qkeys)
@@ -640,8 +667,8 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             if cur in seen: return True
             seen.add(cur); cur = bykey[cur].get("parent")
         return False
-    for x in members:
-        if isinstance(x, dict) and not _defer(x.get("parent"), resolved) and x.get("parent") in bykey and cycle(x.get("key"), set()): err(errors, tr, f"members[{members.index(x)}].parent", "E_REF", x.get("parent"))
+    for i, x in enumerate(members):
+        if isinstance(x, dict) and not _defer(x.get("parent"), resolved) and x.get("parent") in bykey and cycle(x.get("key"), set()): err(errors, tr, f"members[{i}].parent", "E_REF", x.get("parent"))
 
     triggers = m.get("triggers", [])
     if not isinstance(triggers, list): err(errors, tr, "triggers", "E_TYPE", "array"); triggers = []
@@ -700,7 +727,9 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                 else: seen.append(key)
             if "name" in w: _str_len_maybe(errors, tr, w.get("name"), _path(p, "name"), 1, 40, re.compile(r"^[a-z0-9-]{1,40}$"), resolved=resolved)
             if "kind" in w and w["kind"] not in HOOK_KINDS: err(errors, tr, _path(p, "kind"), "E_VALUE", w["kind"])
-            if "rate" in w and not (_is_num(w["rate"]) and 1 <= w["rate"] <= 600): err(errors, tr, _path(p, "rate"), "E_VALUE", w["rate"])
+            if "rate" in w:
+                if not _is_num(w["rate"]): err(errors, tr, _path(p, "rate"), "E_TYPE", "number")
+                elif not 1 <= w["rate"] <= 600: err(errors, tr, _path(p, "rate"), "E_VALUE", w["rate"])
             why, has = _req(errors, tr, w, "why", p)
             if has: _ltext(errors, tr, why, _path(p, "why"))
             if "enabled_when" in w: validate_cond(errors, tr, w["enabled_when"], _path(p, "enabled_when"), cond_keys)
@@ -896,9 +925,20 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                 else:
                     _unknown(errors, tr, pr, {"clear"}, "uninstall.project")
                     cl = pr.get("clear", [])
-                    if not isinstance(cl, list) or any(x not in {"workflow", "lead", "accept_agent"} for x in cl): err(errors, tr, "uninstall.project.clear", "E_VALUE", cl)
+                    if not isinstance(cl, list): err(errors, tr, "uninstall.project.clear", "E_TYPE", "array")
+                    else:
+                        for i, x in enumerate(cl):
+                            if not isinstance(x, str): err(errors, tr, f"uninstall.project.clear[{i}]", "E_TYPE", "string")
+                            elif x not in {"workflow", "lead", "accept_agent"}: err(errors, tr, f"uninstall.project.clear[{i}]", "E_VALUE", x)
             kp = un.get("keep", [])
-            if not isinstance(kp, list) or any(x not in {"member_archive", "task_history", "skillhub", "seed_files", "mcp_auth", "webhook_sources"} for x in kp) or len(set(kp)) != len(kp): err(errors, tr, "uninstall.keep", "E_VALUE", kp)
+            if not isinstance(kp, list): err(errors, tr, "uninstall.keep", "E_TYPE", "array")
+            else:
+                seen = set()
+                for i, x in enumerate(kp):
+                    if not isinstance(x, str): err(errors, tr, f"uninstall.keep[{i}]", "E_TYPE", "string")
+                    elif x not in {"member_archive", "task_history", "skillhub", "seed_files", "mcp_auth", "webhook_sources"}: err(errors, tr, f"uninstall.keep[{i}]", "E_VALUE", x)
+                    elif x in seen: err(errors, tr, f"uninstall.keep[{i}]", "E_DUP", x)
+                    else: seen.add(x)
             if "note" in un: _ltext(errors, tr, un["note"], "uninstall.note")
 
     # 变量来源和清单正文里的占位符。validate 不看答案：问题 key 只要声明过就算有来源。
@@ -908,18 +948,19 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
 
     # 正文文件里的 payload 占位符：本版明确不支持。变量本身的来源也按同一份规则查。
     def scan_content(ref, path, substitute_vars=True):
-        for raw in _fileref_paths(ref):
+        for langkey, raw in _fileref_items(ref):
+            ep = _path(path, langkey) if langkey else path
             rel = _posix_rel(raw)
             if not rel or (not resolved and _has_var(raw)): continue
             text = _file_text(pack, rel)
             if text is None: continue
-            if "{{payload." in text: err(errors, tr, path, "E_UNSUPPORTED", "payload")
+            if "{{payload." in text: err(errors, tr, ep, "E_UNSUPPORTED", "payload")
             if substitute_vars:
                 for key in scan_vars(text):
                     if key.startswith("payload."): continue
-                    if key in secret_q: err(errors, tr, path, "E_VAR_SECRET", key)
-                    elif key == "project" and not project_possible: err(errors, tr, path, "E_VAR_UNKNOWN", key)
-                    elif key not in valid and key != "project": err(errors, tr, path, "E_VAR_UNKNOWN", key)
+                    if key in secret_q: err(errors, tr, ep, "E_VAR_SECRET", key)
+                    elif key == "project" and not project_possible: err(errors, tr, ep, "E_VAR_UNKNOWN", key)
+                    elif key not in valid and key != "project": err(errors, tr, ep, "E_VAR_UNKNOWN", key)
     for i, mm in enumerate(members):
         if isinstance(mm, dict) and "persona_file" in mm: scan_content(mm["persona_file"], f"members[{i}].persona_file")
     for i, tg in enumerate(triggers):

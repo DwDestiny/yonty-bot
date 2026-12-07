@@ -4,12 +4,16 @@
 
 一个模式包是一个目录，里面有一份 `pack.json` 清单和若干文本文件。包装进实例后，可以建成员、挂触发器、写提示词、登记 skill 和动作、设项目开关。本规范是校验器和验收测试的唯一依据。
 
-这一版只有两个只读命令：
+这一版只有两个命令：
 
 - `tasks.py pack --do validate --dir <目录>`：校验，回执一行 JSON。
 - `tasks.py pack --do plan --dir <目录> [--answers-file <文件>]`：生成启用计划，回执一行 JSON。不写 `--answers-file` 就从标准输入读 JSON；两者都没有就全用默认值。
 
-只有主人私聊链上的主控能调这两条命令。`--dir` 的禁区与自定义工作流路径相同：路径任何一级不许是软链接或硬链接，不许指向实例运行态、私密目录、凭据目录和系统目录（见 `app/wfpath.py`）。
+| 规则 | 编号 |
+| --- | --- |
+| 这两条命令只读：不改实例状态，不执行智能体、动作或 healthcheck 里的命令。 | P-282 |
+| 只有主人私聊链上的主控能调这两条命令，权限判法与 `project --do set` 完全相同。 | P-283 |
+| `--dir` 用与自定义工作流路径同一个安全打开函数：路径任何一级不许是软链接；落点不许是实例的 `state/`、`logs/`、`inbox/`、`config.json`，不许落在配置的私密路径或凭据路径里，不许是 `/` 或 `/bin`、`/boot`、`/dev`、`/etc`、`/lib`、`/lib64`、`/proc`、`/run`、`/sbin`、`/sys`、`/usr`、`/var`、`/System` 这些系统目录（见 `app/wfpath.py`）。 | P-284 |
 
 启用、停用、升级、向导、签名是后续步骤，见文末「还没有的」。
 
@@ -398,6 +402,20 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `E_ANSWER_TYPE` | 答案类型或取值不合 | boolean 答成字符串 |
 | `E_AGENT_UNAVAILABLE` | prefer 加 fallback 全不可用 | 实例只装了 agy |
 
+### 16.1 path 取法和易混情形
+
+| 规则 | 编号 |
+| --- | --- |
+| `E_PACK_DIR` 的 path 固定是 `--dir`；`E_PACK_JSON` 固定是 `pack.json`；`E_PACK_LAYOUT` 是出错的包内相对路径，文件总数超限用 `.`；`E_ANSWERS` 固定是 `answers`，单个答案的错误用 `answers.<问题key>`。 | P-285 |
+| 正文文件里的错（未知变量、secret 变量、不支持的 `{{payload.}}`）path 指向引用该文件的字段，不指向包内文件名；按语言引用的文件，path 落到具体语言键，例如 `triggers[0].brief_file.en-US`。 | P-286 |
+| 数组元素类错误的 path 精确到下标，例如 `agent_policy.coding.fallback[1]`；重复 key 的 `E_DUP` 落在后一次出现的 key 字段；`E_LOCALE` 落在写错或缺省的语言标签字段。 | P-287 |
+| 包内引用路径写法不合法、越出包目录、不存在、是目录或非普通文本，一律报 `E_FILE`。 | P-288 |
+| 动作规格文件超过 20 KB 报 `E_FILE`，path 是 `actions[<下标>].file`。 | P-289 |
+| `secret_file` 问题没写 `target` 报 `E_MISSING_FIELD`；`target` 写法不对报 `E_VALUE`；指向不存在的 webhook source 报 `E_REF`。 | P-290 |
+| `agent` 类型问题的默认值不认识报 `E_AGENT`；答案里填了不认识的智能体报 `E_ANSWER_TYPE`。 | P-291 |
+| 缺 `schema` 字段报 `E_MISSING_FIELD`；写了但值不是 `yonty.pack/v1` 报 `E_SCHEMA`。 | P-292 |
+| `parent` 成环报 `E_REF`，path 落在环里某个成员的 `parent` 字段。 | P-293 |
+
 ## 17. 启用计划（plan）
 
 ### 17.1 输出形状
@@ -435,6 +453,10 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `secret_file` 答案的明文不进任何步骤。`hook_add` 只写 `secret_question`（问题 key），启用时由 runtime 当场取。 | P-253 |
 | `member_upsert` 的 `persona` 是 persona_file 正文拼接 `never` 折成的「不做」一节。 | P-254 |
 | `agent`、`model`、`effort` 写进 member_upsert 的是 17.1 agents 节选用的最终结果，不是候选清单。 | P-255 |
+| `member_upsert.args.key`、`trigger_upsert.args.member`、`project_set.args.member` 一律写包内 member key，不写替换后的显示名；显示名只写在 `member_upsert.args.name`。 | P-294 |
+| `project_set.args.workflow` 写替换后的原值：`内置`、`无`、`默认`、绝对路径，或 `skillhub:<skill名>`；包没写 `project.workflow` 时步骤里也没有这个键。 | P-295 |
+| 裁剪后没有任何 healthcheck 项时不出 `healthcheck_run` 步骤。 | P-296 |
+| 可见、非必填、没答、无默认的问题不在 `answers` 里回显；可见的 `secret_file` 问题无论有没有必填都回显 `已提供` 或 `未提供`。 | P-297 |
 
 ### 17.3 固定顺序
 
@@ -461,7 +483,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | --- | --- |
 | 同一包目录、同一份答案，输出逐字节相同。 | P-270 |
 | 输出 JSON 用 UTF-8、`ensure_ascii=false`、键按字典序递归排序、紧凑分隔符，一行。数组顺序只按 17.3 和声明顺序。 | P-271 |
-| 输出不含时间、随机数、主机名、临时路径。 | P-272 |
+| 除答案回显和由答案替换进去的值以外，输出不含时间、随机数、主机名、临时路径。 | P-272 |
 
 ### 17.5 失败格式
 

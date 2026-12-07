@@ -10,6 +10,7 @@ import os
 import string
 
 LANGS = ("zh", "en")
+PACK_TOPIC = "模式包"   # docs-agent 的主题文件名；主控专用，不进成员和任务的主题清单
 TEXT = {
     "model.current": {
         "zh": "{who}：{agent} · {model}{effort}",
