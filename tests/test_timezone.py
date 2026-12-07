@@ -236,8 +236,8 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual((self.inst / 'yonty-bot.json').read_bytes(), meta)
         self.assertNotIn('timezone', self.read_cfg())
 
-    def test_timezone_write_rereads_config_before_patching(self):
-        """scaffold 开头读过 config.json 后，另一个写入方在写 timezone 前保存了别的改动：写前重读、只补 timezone，对方的改动和补写的时区都在。"""
+    def run_scaffold_editing_at_git_gate(self, edit):
+        """在 scaffold 开头读过 config.json、还没写 timezone 时卡住（第一次 git 调用前），先执行 edit，再放行。"""
         self.prepare_old_instance()
         git = shutil.which('git')
         if not git: self.skipTest('没有 git')
@@ -258,9 +258,7 @@ class ScaffoldTimezoneTest(unittest.TestCase):
                 if proc.poll() is not None: self.fail('scaffold 在第一次 git 调用前退出了')
                 if time.time() > deadline: self.fail('scaffold 没有走到写 timezone 前的 git 调用')
                 time.sleep(0.01)
-            cfg = self.read_cfg()
-            cfg['owner_note'] = '另一个进程保存的改动'
-            (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            edit()
             go.touch()
             out, err = proc.communicate(timeout=60)
         finally:
@@ -268,9 +266,31 @@ class ScaffoldTimezoneTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill(); proc.wait()
         self.assertEqual(proc.returncode, 0, out + err)
+        return out, err
+
+    def write_cfg(self, cfg):
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+
+    def test_timezone_write_rereads_config_before_patching(self):
+        """scaffold 开头读过 config.json 后，另一个写入方在写 timezone 前保存了别的改动：写前重读、只补 timezone，对方的改动和补写的时区都在。"""
+        def edit():
+            cfg = self.read_cfg()
+            cfg['owner_note'] = '另一个进程保存的改动'
+            self.write_cfg(cfg)
+        self.run_scaffold_editing_at_git_gate(edit)
         cfg = self.read_cfg()
         self.assertEqual(cfg.get('timezone'), 'Asia/Shanghai')
         self.assertEqual(cfg.get('owner_note'), '另一个进程保存的改动')
+
+    def test_owner_timezone_saved_before_the_write_is_not_overwritten(self):
+        """主人在 scaffold 写 timezone 前存了自己的时区：写前重读时发现已经写了，升级不盖掉、也不再说补了 Asia/Shanghai。"""
+        def edit():
+            cfg = self.read_cfg()
+            cfg['timezone'] = 'Asia/Tokyo'
+            self.write_cfg(cfg)
+        out, err = self.run_scaffold_editing_at_git_gate(edit)
+        self.assertEqual(self.read_cfg().get('timezone'), 'Asia/Tokyo')
+        self.assertNotIn('补了 Asia/Shanghai', out + err)
 
     def test_previous_version_upgrade_keeps_schedule_clock(self):
         """上一版实例升级到本版：同一个每天 09:00，升级前后算出的下次运行时刻一致。"""
