@@ -1069,7 +1069,7 @@ def op_cli(name, argv):
             return print_wire(a0.get("msg") or "")
     r = ask_bridge(dict(req, op=name))
     if r is not None:
-        if name == "skillhub" and r.get("wire"): return print_wire(r["wire"])
+        if r.get("wire") is not None: return print_wire(r.get("wire") or "")
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()

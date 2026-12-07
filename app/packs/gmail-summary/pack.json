@@ -131,7 +131,11 @@
         ],
         "devices": [],
         "actions": [],
-        "to": "主人"
+        "to": "主人",
+        "why": {
+          "zh-CN": "需要只读访问指定的 Gmail MCP 来整理邮件摘要。",
+          "en-US": "Needs read-only access to the specified Gmail MCP to produce the digest."
+        }
       },
       "never": [
         "不发送邮件",

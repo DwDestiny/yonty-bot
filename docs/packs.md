@@ -89,7 +89,7 @@
 | 字段 | 类型 | 必填 | 规则 | 编号 |
 | --- | --- | --- | --- | --- |
 | `min_bot` | string | 否 | 语义版本。实例版本低于它时计划报错 `E_FEATURE` | P-044 |
-| `features` | array | 否 | 受控词列表，元素唯一。本版词表：`skillhub/v1`、`webhook/v1`、`actions/v1`、`review/v1`。不在词表里的报错 `E_FEATURE` | P-045 |
+| `features` | array | 否 | 受控词列表，元素唯一。本版词表：`skillhub/v1`、`webhook/v1`、`actions/v1`、`review/v1`。本版只检查词表，不探测还没实现的运行时能力；不在词表里的报错 `E_FEATURE` | P-045 |
 
 ## 5. setup_questions 项
 
@@ -241,7 +241,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | --- | --- | --- | --- | --- |
 | `repo` | string | 是 | 仓库绝对路径，可含变量 | P-160 |
 | `lead` | string | 否 | 包内 member 的 key，必须存在，对应 `project --do set --member` | P-161 |
-| `workflow` | string | 否 | `内置`、`无`、`默认`、替换后的绝对路径，或 `skillhub:<skill名>`。skill 名必须在本包 `skills` 里声明；计划时解析成 Hub 真实路径再调命令 | P-162 |
+| `workflow` | string | 否 | `内置`、`无`、`默认`、替换后的绝对路径，或 `skillhub:<skill名>`。skill 名必须在本包 `skills` 里声明；本版计划原样写 `skillhub:<skill名>`，Hub 真实路径由以后的启用 runtime 解析 | P-162 |
 | `accept_agent` | string | 否 | 智能体名字，可含变量，对应 `--accept-agent` | P-163 |
 
 ### 11.1 prompts 项
@@ -391,7 +391,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `E_AGENT` | 智能体名不在登记表 | `prefer: "gpt"` |
 | `E_FILE` | 文件引用缺失、越出包、非文本 | `../x.md` |
 | `E_KEY_LEN` | `pack:<id>:<key>` 超 64 字符 | id 和 key 都写满 |
-| `E_FEATURE` | requires 的词不在词表，或实例不满足 | `features: ["time-travel"]` |
+| `E_FEATURE` | requires 的词不在词表，或实例版本低于 `min_bot` | `features: ["time-travel"]` |
 | `E_ANSWERS` | 答案输入不是严格 JSON 对象 | 答案文件里是数组 |
 | `E_ANSWER_UNKNOWN` | 答案键没声明 | 多写了 `proxy` |
 | `E_ANSWER_MISSING` | 缺必填答案 | `repo` 没答 |

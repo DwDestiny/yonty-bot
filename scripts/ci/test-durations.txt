@@ -44,6 +44,7 @@ test_numbering_extra 2 7
 test_one_lead 48 25
 test_ops_cmds 27 28
 test_ops_cmds_b 37 34
+test_pack 10 14
 test_outbox 47 22
 test_perms 7 15
 test_persona 2 3

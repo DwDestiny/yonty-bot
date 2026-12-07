@@ -172,12 +172,14 @@
     {
       "path": "RULES.md",
       "content_file": "seed/RULES.md",
-      "if_missing": true
+      "if_missing": true,
+      "key": "seed-rules"
     },
     {
       "path": "FACTORY.md",
       "content_file": "seed/FACTORY.md",
-      "if_missing": true
+      "if_missing": true,
+      "key": "seed-factory"
     }
   ],
   "members": [
