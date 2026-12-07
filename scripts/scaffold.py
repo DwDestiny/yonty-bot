@@ -287,12 +287,6 @@ def write_timezone_cfg(value):
         raise RuntimeError(f"时区要写进 {where}，没写成：{e}") from e
     return value if changed else ""
 
-TZ_WRITTEN = ""
-if TZ_WRITE:
-    try: TZ_WRITTEN = write_timezone_cfg(TZ_WRITE)
-    except RuntimeError as e:
-        die(f"{e}。怎么办：让运行用户能写这个文件（或把 config.json 的软链指向可写的真文件），再重跑；实例留在旧版本，current 没换")
-
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 def render(read, version):
@@ -338,6 +332,12 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
     os.makedirs(os.path.dirname(CROSS_MARK), exist_ok=True)
     open(CROSS_MARK, "w").write(tzone.now(CFG).isoformat(timespec="seconds") + " 主人已确认\n")
     print(CROSS_WARN + "\n已记录主人确认。")
+
+TZ_WRITTEN = ""
+if TZ_WRITE:
+    try: TZ_WRITTEN = write_timezone_cfg(TZ_WRITE)
+    except RuntimeError as e:
+        die(f"{e}。怎么办：让运行用户能写这个文件（或把 config.json 的软链指向可写的真文件），再重跑；实例留在旧版本，current 没换")
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
