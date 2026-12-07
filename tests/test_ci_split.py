@@ -1,4 +1,5 @@
 """CI 分片：片数自动算、各片不重复不遗漏、unittest discover 盲区、单片的执行核对。
+分法本身断言到具体结果：手动给的片数、每片的文件清单、matrix 和 count 报的片数、命令行转给 run 的参数。
 
 Input:  scripts/ci/split_tests.py；临时目录里的小测试集
 Output: unittest 结果
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
@@ -56,6 +58,15 @@ class SmallRepo:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def history(self, *rows):
+        """写历史耗时表，每行是“模块 秒 当时的条数”。"""
+        self.write("scripts/ci/test-durations.txt", "".join(row + "\n" for row in rows))
+
+    def files(self, *modules):
+        """每个模块写一个只有一条通过用例的测试文件。"""
+        for module in modules:
+            self.write(f"tests/{module}.py", PASS_TEST)
+
     def cli(self, *args):
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
@@ -63,6 +74,20 @@ class SmallRepo:
         env["PATH"] = str(self.d / "fakebin") + os.pathsep + env.get("PATH", "")
         return subprocess.run([sys.executable, "scripts/ci/split_tests.py", *args], cwd=self.d, env=env,
                               capture_output=True, text=True, timeout=30)
+
+
+def plan_modules(text):
+    """从 check 打印的分法里读出 {片号: [这一片的测试文件]}。"""
+    shards, last = {}, None
+    for line in text.splitlines():
+        if line.startswith("第 ") and " 片：" in line:
+            last = int(line.split(" 片：")[0][2:])
+            shards[last] = []
+        elif last is not None and line.startswith("  "):
+            shards[last] = line.split()
+        else:
+            last = None
+    return shards
 
 
 class PartitionValidationTest(unittest.TestCase):
@@ -211,6 +236,91 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(int(r.stdout.strip()), 3, "超上限的单个文件再单独占一片，核对不红")
 
+    def test_check_uses_the_manual_shard_count_and_lists_each_shards_files(self):
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b")
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(int(r.stdout.strip()), 1)
+        r = repo.cli("check", "2")   # 自动是 1 片；手动给 2 就按 2 片分，不是照自动片数分完再报对得上
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("分 2 片", r.stdout)
+        self.assertEqual(plan_modules(r.stdout), {1: ["test_a"], 2: ["test_b"]})
+
+    def test_count_and_matrix_report_the_final_count_after_repacking(self):
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b", "test_c")
+        repo.history("test_a 80 1", "test_b 80 1", "test_c 80 1")   # 起始 2 片装不进上限，自动加到 3 片
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "3", "count 输出加重装后的最终片数，不是起始片数")
+        r = repo.cli("matrix")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), {"shard_count": 3, "shards": [1, 2, 3]}, "片数和片号是同一份分法的")
+        r = repo.cli("check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(plan_modules(r.stdout), {1: ["test_a"], 2: ["test_b"], 3: ["test_c"]})
+
+    def test_target_leaves_margin_below_the_limit(self):
+        estimates = {"test_a": 75.0, "test_b": 75.0}
+        self.assertEqual(ST.base_shard_count(estimates), 2, "合计 150 秒正好压在上限上：目标值比上限低，分两片给估计误差留余量")
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b")
+        repo.history("test_a 75 1", "test_b 75 1")
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "2")
+
+    def test_starting_count_is_capped_at_the_number_of_files(self):
+        estimates = {"test_a": 130.0, "test_b": 130.0}
+        self.assertEqual(ST.base_shard_count(estimates), 2, "260 秒按目标要 3 片，但只有 2 个文件；文件不拆，片数封顶在文件数")
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b")
+        repo.history("test_a 130 1", "test_b 130 1")
+        r = repo.cli("count")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "2", "多算出来的片是空的，count 不能把它报出去")
+
+    def test_heavy_files_take_shards_from_the_slowest(self):
+        self.assertEqual(ST.heavy_modules({"test_aaa": 160.0, "test_zzz": 300.0}), ["test_zzz", "test_aaa"])
+        repo = SmallRepo(self)
+        repo.files("test_aaa", "test_zzz")
+        repo.history("test_aaa 160 1", "test_zzz 300 1")
+        r = repo.cli("check", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(plan_modules(r.stdout), {1: ["test_zzz"], 2: ["test_aaa"]}, "超重文件按预估从慢到快各占一片，最慢的在第 1 片")
+
+    def test_check_reports_a_multi_file_shard_over_the_limit(self):
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b")
+        repo.history("test_a 100 1", "test_b 100 1")
+        r = repo.cli("check", "1")   # 手动只给 1 片：两个文件 200 秒挤在一片，要报出来并红
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(plan_modules(r.stdout), {1: ["test_a", "test_b"]})
+        self.assertEqual(r.stdout.splitlines()[-1], "第 1 片预估 200 秒，超过每片上限 150 秒；片数太少或耗时表不准")
+
+    def test_check_explains_manual_count_below_heavy_files_plus_one(self):
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b", "test_c")
+        repo.history("test_a 200 1", "test_b 160 1", "test_c 10 1")
+        r = repo.cli("check", "2")   # 两个超重文件各占一片，剩下的 test_c 至少还要一片
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(plan_modules(r.stdout), {1: ["test_a"], 2: ["test_b", "test_c"]})
+        self.assertEqual(r.stdout.splitlines()[-2:], [
+            "超过每片上限的单个测试文件各占一片，剩余文件至少还要一片；片数至少是 3，收到 2",
+            "第 2 片预估 170 秒，超过每片上限 150 秒；片数太少或耗时表不准",
+        ])
+
+    def test_over_limit_rejects_mixed_shard_with_a_heavy_file(self):
+        estimates = {"test_h": 200.0, "test_a": 60.0}
+        for first, second in (("test_h", "test_a"), ("test_a", "test_h")):
+            info = {"totals": {1: 260}, "modules": {1: [first, second]}, "estimates": estimates}
+            bad = ST.over_limit(info)
+            self.assertEqual(len(bad), 1, f"超重文件和别的文件挤在同一片（{first} 在前），不算它自己撑起来的：{bad}")
+            self.assertIn("第 1 片预估 260 秒", bad[0])
+        alone = {"totals": {1: 200, 2: 60}, "modules": {1: ["test_h"], 2: ["test_a"]}, "estimates": estimates}
+        self.assertEqual(ST.over_limit(alone), [], "单个超重文件自己占一片仍不报")
+
 
 class RunShardTest(unittest.TestCase):
     def test_run_passes_on_small_fixture(self):
@@ -219,6 +329,31 @@ class RunShardTest(unittest.TestCase):
         r = repo.cli("run", "1", "1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("编号一致", r.stdout)
+
+    def test_run_passes_the_manual_shard_count_to_run(self):
+        repo = SmallRepo(self)
+        repo.files("test_a", "test_b")   # 自动是 1 片
+        r = repo.cli("run", "2", "2")   # 按手动的 2 片，第 2 片只有 test_b
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual({x.split()[-3] for x in r.stdout.splitlines() if "  rc=" in x}, {"test_b"}, "只跑第 2 片的文件")
+        self.assertIn("rc=0  test_b  1/1 条", r.stdout)
+        self.assertIn("该跑 1 条，跑到 1 条，编号一致", r.stdout)
+
+        quiet = contextlib.ExitStack()   # main 会改 sys.path[0]；参数不对时它自己往 stdout、stderr 打印
+        with quiet:
+            quiet.enter_context(mock.patch.object(sys, "path", sys.path[:]))
+            quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            with mock.patch.object(ST, "run", return_value=0) as run:
+                self.assertEqual(ST.main(["run", "2", "2"]), 0)
+                run.assert_called_once_with(2, 2)
+                run.reset_mock()
+                self.assertEqual(ST.main(["run", "1"]), 0)
+                run.assert_called_once_with(1, None)
+                run.reset_mock()
+                for argv in (["run", "1", "0"], ["run", "x", "2"], ["run", "1", "2", "3"]):
+                    self.assertEqual(ST.main(argv), 2, argv)
+                run.assert_not_called()
 
     def test_run_fails_when_ran_ids_differ_from_expected_ids(self):
         repo = SmallRepo(self)
