@@ -9,7 +9,7 @@ Pos:    Yonty Bot 的生成器
         已有 rules.md 时，把模板的改动逐处合进去，实例改过的那一处不动并列出来；加 --rules 按模板整份重写；手工合完后加 --rules-done 记下已合。
         config.json 打开 cross_im_read 时，第一次生成要加 --confirm-cross-im（先把提醒给主人看、主人同意后再加）
 """
-import datetime, difflib, fcntl, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
+import difflib, fcntl, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = os.path.join(ROOT, "app")
@@ -29,6 +29,15 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
+
+
+def _load_tz():
+    p = os.path.join(T, "tz.py")
+    spec = importlib.util.spec_from_file_location("tz_scaffold", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+tzone = _load_tz()
 
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
 def die(*errs):
@@ -56,10 +65,17 @@ except BlockingIOError:
     print("这个实例有另一个 scaffold 在跑，等它做完", flush=True); fcntl.flock(_lock, fcntl.LOCK_EX)
 except OSError: pass   # 这种文件系统不支持锁
 CFG = load_object(CFG_FILE, CFG_HINT)   # 等锁时可能改过
+CFG_ORIG = json.loads(json.dumps(CFG, ensure_ascii=False))   # 新实例只补 timezone：其它键按用户写的原样写回
 META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
 ERRORS, NOTES = [], []   # 必须先改的；只提醒的，最后的“完成”会带上
+TZ_WRITE, TZ_FALLBACK = "", False   # 新实例：配置没写 timezone 时，生成成功就把它探测到的系统时区写进 config.json；已有实例不迁移、不改写
+if not INSTALLED:
+    _tz0 = CFG.get("timezone")
+    if "timezone" not in CFG or (isinstance(_tz0, str) and not _tz0.strip()):
+        TZ_WRITE, TZ_FALLBACK = tzone.system_source()
+        CFG["timezone"] = TZ_WRITE
 
 def soft(msg): (NOTES if INSTALLED else ERRORS).append(msg)
 def bad(key, how): ERRORS.append(f"{CFG_FILE} 的 {key} {how}")
@@ -76,6 +92,10 @@ for k in ["name", "owner_name"] + (["owner_open_id", "bot_open_id"] if FEISHU_ON
     if not CFG.get(k) or "（" in str(CFG[k]): bad(k, f"还没填：填{FILL[k]}")
     elif not isinstance(CFG[k], str): soft(f"{CFG_FILE} 的 {k} 要写成字符串（加引号）")
 if CFG.get("language", "zh") not in ("zh", "en"): bad("language", '要写成 "zh" 或 "en"')
+_tzcfg = CFG.get("timezone")
+if _tzcfg is not None and not isinstance(_tzcfg, str): bad("timezone", '要写成 IANA 时区名（例如 Asia/Shanghai），或不写按运行机器的系统时区')
+elif isinstance(_tzcfg, str) and _tzcfg.strip() and not tzone.valid_name(_tzcfg.strip()): bad("timezone", f'写了 {_tzcfg!r}，本机 tzdata 里没有这个 IANA 时区；改成 Asia/Shanghai、UTC 这类名字，或不写按系统时区')
+elif isinstance(_tzcfg, str): CFG["timezone"] = _tzcfg.strip()
 if WECOM_ON:
     u = _wx.get("owner_userid")
     if not u or "（" in str(u): bad("channels.wecom.owner_userid", "还没填（主人私聊机器人一句，在 logs/bridge.log 的 recv 行里看）")
@@ -248,7 +268,7 @@ def render(read, version):
                 )
     body = "\n".join(l.replace("{{FEISHU_ONLY}}", "") for l in body.split("\n") if FEISHU_ON or "{{FEISHU_ONLY}}" not in l)
     body = body.replace("{{PERSONA_LABEL}}", {"work": "工作分身", "personal": "私人助理"}[CFG.get("persona", "work")])
-    body = body.replace("{{STYLE_LABEL}}", label).replace("{{DATE}}", datetime.date.today().isoformat()).replace("{{VERSION}}", VERSION)
+    body = body.replace("{{STYLE_LABEL}}", label).replace("{{DATE}}", tzone.now(CFG).date().isoformat()).replace("{{VERSION}}", VERSION)
     body = body.replace("{{NAME}}", CFG["name"]).replace("{{OWNER}}", CFG["owner_name"]).replace("{{OWNER_OPEN_ID}}", CFG.get("owner_open_id", "")).replace("{{INSTANCE}}", INST)
     return body
 
@@ -270,12 +290,12 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
     if "--confirm-cross-im" not in sys.argv:
         sys.exit(CROSS_WARN + "\n主人确认后，加 --confirm-cross-im 重新运行。")
     os.makedirs(os.path.dirname(CROSS_MARK), exist_ok=True)
-    open(CROSS_MARK, "w").write(datetime.datetime.now().isoformat(timespec="seconds") + " 主人已确认\n")
+    open(CROSS_MARK, "w").write(tzone.now(CFG).isoformat(timespec="seconds") + " 主人已确认\n")
     print(CROSS_WARN + "\n已记录主人确认。")
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "keyed.py", "skillhub.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json")
 HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 
@@ -444,7 +464,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "keyed.py", "skillhub.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -563,5 +583,10 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     except OSError as e: err = str(e)
     print("npm install:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
+if TZ_WRITE:
+    _cfg_out = json.loads(json.dumps(CFG_ORIG, ensure_ascii=False))
+    _cfg_out["timezone"] = TZ_WRITE
+    write_atomic(CFG_FILE, json.dumps(_cfg_out, ensure_ascii=False, indent=2) + "\n")
+    print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
 if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
 else: print(f"完成（Yonty Bot v{VERSION}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")

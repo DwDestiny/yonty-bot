@@ -548,10 +548,10 @@ def mail_prompt(t, seen=None):
     seen 是个列表：给了就只看不标已读，把编号放进去，由 _run 在这一轮真出了结果以后再标（mail_seen）。
     不然提示拼好了、模型没起来（沙箱没搭成、进程被杀），留言就丢了（规格 12.10）。不给 seen 就是取走即标已读。"""
     if not t.get("member"): return ""
-    if seen is None: return tk.members.mail_text(tk.members.mail_take(tk._me(), t["member"]))
+    if seen is None: return tk.members.mail_text(tk.members.mail_take(tk._me(), t["member"]), tk.CFG)
     items = tk.members.mail_unread(tk._me(), t["member"])
     seen.extend(x["n"] for x in items)
-    return tk.members.mail_text(items)
+    return tk.members.mail_text(items, tk.CFG)
 
 
 def mail_seen(t, seen):

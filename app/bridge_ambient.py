@@ -50,7 +50,7 @@ def ambient_cmd(chat_id, cmd):
     if turn_on and not br.ambient_agent().get("ok"):
         return tasks.tr("ambient.no_structured")
     if turn_on:
-        chats[chat_id] = {"since": tasks.bjtime("%Y-%m-%d %H:%M")}
+        chats[chat_id] = {"since": tasks.tzfmt("%Y-%m-%d %H:%M")}
         br.ambient_init(chat_id)
         msg = f"收到，这个群我开始旁听了。不 @ 我也看，有梗接梗，跟{br.OWNER_NAME}或者我有关的会搭话，其余时候不出声。关掉：@我 {br.BT}{c} off{br.BT}"
     else:

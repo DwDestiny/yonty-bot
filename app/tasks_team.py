@@ -119,7 +119,7 @@ def sibling_save(t, ctx, notes, total=0):
             h["notes"] += [f"（{t['requester'].get('name', '同事')}派的任务提议的项目约定，没确认）{x}" for x in h.pop("conventions")]
         if h["notes"]:
             with fsio.opened(tk._sib_path(t, ".md")) as f:
-                f.write(f"\n## {tk.ref(t)} {t['title']}（{tk.bjtime('%Y-%m-%d')}）\n" + "\n".join(h["notes"]) + "\n")
+                f.write(f"\n## {tk.ref(t)} {t['title']}（{tk.tzfmt('%Y-%m-%d')}）\n" + "\n".join(h["notes"]) + "\n")
         if h.get("conventions"):
             with fsio.opened(tk._conv_path(t)) as f:
                 f.write("".join(f"- {x.lstrip('-· ').strip()}（{tk.ref(t)}）\n" for x in h["conventions"]))

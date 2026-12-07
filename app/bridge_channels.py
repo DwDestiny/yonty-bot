@@ -5,7 +5,6 @@ Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处�
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
 import json, os, re, subprocess, time
-from datetime import datetime
 
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -234,7 +233,7 @@ def ftask_text(t):
     return f"{tasks.ref(t)} {t['title']}", br.short(t.get("brief") or "", 800)
 
 
-def cst(ts): return datetime.fromtimestamp(ts, br.CST).strftime("%m-%d %H:%M") if ts else ""
+def cst(ts): return tasks.tz.strftime("%m-%d %H:%M", br.CFG, ts) if ts else ""
 
 
 def ftask_span(t):
@@ -258,7 +257,7 @@ def ftask_meta(ts, sub=False):
     plan = team.plan_of(t0.get("project"), t0["plan"]) if t0.get("plan") else None
     who = list(dict.fromkeys(tasks.members.name_of(tasks._me(), t["member"]) for t in ts if t.get("member")))   # 任务记的是成员的键，这里要名字
     lines = [f"项目：{t0.get('project')}" + (f"　方案：{t0['plan']}" if t0.get("plan") else "") + (f"　成员：{'、'.join(who)}" if who else ""), f"派活人：{t0['requester'].get('name')}",
-             f"时间（北京时间）：" + (f"{br.cst(start)} 开始" if start else "还没开工") + (f"，{br.cst(end)} 结束，共 {mins_} 分钟" if end else "，还在进行" if start else ""),
+             f"时间（{tasks.tz.label(br.CFG, tasks.LANG)}）：" + (f"{br.cst(start)} 开始" if start else "还没开工") + (f"，{br.cst(end)} 结束，共 {mins_} 分钟" if end else "，还在进行" if start else ""),
              f"模型：{'、'.join(models)}", f"花费：{cost:.2f} 美元当量", f"仓库：{os.path.basename(t0.get('repo') or '')}　目标分支：{t0.get('target') or (t0.get('base') or '').split('/', 1)[-1] or '默认'}"]
     if mrs: lines.append("合并请求：" + " ".join(mrs[:5]))
     lines += ["", "任务："] + [f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])}　{t['title']}　{br.cst(s)}" + (f"–{br.cst(e)}" if e else "") + (f"　{t['branch']}" if t.get("branch") else "") for t, (s, e) in zip(ts, spans)]
@@ -297,11 +296,11 @@ def board_rows():
         if hit and hit[0] == key and not live: out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
         st = "停工" if t.get("held") and live else {"done": "完成", "running": "进行中", "waiting": "等你答复", "cancelled": "已取消", "rejected": "已取消", "expired": "已取消", "failed": "没做成", "lost": "没做成"}.get(t["status"], "排队")
-        stamp = lambda x: datetime.fromtimestamp(x, br.CST).strftime("%Y-%m-%d %H:%M") if x else None
+        stamp = lambda x: tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, x) if x else None
         mrs = list(dict.fromkeys(u for x in tasks.events(t["id"]) if x["kind"] == "done" for u in br.MR_URL.findall(x["text"])))
         row = {"任务ID": t["id"], "任务": tasks.gate.SECRET_RE.sub(r"\1***", f"{tasks.ref(t)} {t['title']}")[:200], "项目": t.get("project") or "（无）", "状态": [st],
                "模型": t.get("model") or "默认", "角色": t.get("role") or "（无）", "方案": t.get("plan") or "", "开始": stamp(s), "结束": stamp(e),
-               "完成日": datetime.fromtimestamp(e, br.CST).strftime("%m-%d") if e and st == "完成" else "",
+               "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and st == "完成" else "",
                "花费（美元当量）": round(t.get("cost") or 0, 2), "用时（分钟）": int((e - s) / 60) if e and s else None, "合并请求": " ".join(mrs[:5])}
         if ((br.CFG.get("feishu_tasks") or {}).get("board") or {}).get("retro"):
             f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)

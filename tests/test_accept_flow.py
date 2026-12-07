@@ -153,6 +153,7 @@ class Inst:
         git_repo(self.repo, base / 'proj.git')
         cfg = json.loads((APP / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.work), prime=False,
+                   timezone='Asia/Shanghai',   # 测试实例显式固定时区：不再依赖模板默认值或运行机器
                    private={'paths': [str(self.work / 'secret'), str(self.work / 'secret2')]},
                    irreversible=[r'\bgit\s+push\b.*--tags', r'\bgh\s+release\s+create\b'],
                    devices=[{'name': 'testbox', 'match': r'^\s*devcli\b', 'reset': 'devcli reset', 'release': 'devcli release'}])

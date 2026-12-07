@@ -212,7 +212,7 @@ def perm_decide(pid, choice, by="主人"):
     msg, x = P().decide(br.tasks._me(), pid, choice, by, br.perm_execs())
     if x:
         if x0 and x0["status"] == "expired" and choice != "deny": br.perm_wake(x)
-        br.perm_card_done(x, f"{P().CHOICES[choice]}（{by} {br.tasks.bjtime('%m-%d %H:%M')}）")
+        br.perm_card_done(x, f"{P().CHOICES[choice]}（{by} {br.tasks.tzfmt('%m-%d %H:%M')}）")
     return msg
 
 

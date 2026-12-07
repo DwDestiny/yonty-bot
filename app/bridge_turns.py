@@ -446,7 +446,7 @@ def service_unfinished():
     with br.SVC_LOCK:
         todo = {k: v for k, v in br.load(br.SVC_FILE, {}).items() if v.get("res") is None and v.get("ts", 0) < br.BOOT and not v.get("noted")}
     if not todo: return
-    rows = "\n".join(f"- {tasks.bjtime('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
+    rows = "\n".join(f"- {tasks.tzfmt('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
     if br.owner_post("feishu", f"服务上次停的时候，这些动作没等到结果，不知道成没成，没有重跑：\n{rows}\n先核实，确实要再跑就在私聊里重新说一次。")[1] is False: return
     with br.SVC_LOCK:
         st = br.load(br.SVC_FILE, {})
@@ -792,7 +792,7 @@ def handle(ev):
         if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
-            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.bjtime('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
         raise br.QuotaOut()
     if result or (not sent and not ev.get("proj") and not ev.get("no_route")):

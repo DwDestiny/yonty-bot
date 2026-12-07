@@ -58,6 +58,7 @@
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 的登记、哈希、挂载、完整性和提示清单 |
 | `team.py` | 方案、看板、停工、派活闸门：一个版本一个负责人 |
+| `tz.py` | 实例时区的唯一入口：配置优先，其次系统时区，最后 UTC |
 | `updates.py` | 查更新、装更新 |
 | `upgrade.py` | `/upgrade` 起的升级单元，新服务起不来就回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |

@@ -7,7 +7,7 @@ Pos: 独立验收角色按任务书和 docs/plan-2.0.md 写的测试，负责人
 对接口的假设：
 - 文件名取自方案 15.1、15.2（app/delivery.py、scheduler.py、resources.py、devices.py、actions.py，
   app/hooks/device_guard.py、irreversible_gate.py、scope_guard.py，app/roles/项目经理.md，docs/schedules.md）。
-- config.example.json 新增的顶层键：timezone（北京时间 Asia/Shanghai）、devices（模板里不写具体设备）、irreversible、
+- config.example.json 新增的顶层键：timezone（空 = 跟系统，实例生成时写入探测到的系统时区）、devices（模板里不写具体设备）、irreversible、
   schedules、routing（含 fast_path）、delivery（含 max_hops）；tasks 里删掉 max_running 和 memory_max。
 - 看门狗：scaffold 在临时 HOME 下生成名字含 yb-watchdog 的 .timer 和 .service 文件（不启用），间隔 2 分钟，读 state/heartbeat。
 - 方案标“判断”的两处实测结论（用户级单元的沙箱属性、钩子配置进不进缓存前缀）写进 docs/ 下某份文档，
@@ -63,7 +63,7 @@ class VersionAndConfigTest(unittest.TestCase):
         cfg = json.loads(read(APP / 'config.example.json'))
         for k in ('timezone', 'devices', 'irreversible', 'schedules', 'routing', 'delivery'):
             self.assertIn(k, cfg, f'config.example.json 缺 {k}')
-        self.assertEqual(cfg['timezone'], 'Asia/Shanghai', '时间按北京时间')
+        self.assertEqual(cfg['timezone'], '', '模板的 timezone 留空：新建实例时写入系统时区')
         self.assertIn('fast_path', cfg['routing'])
         self.assertIn('max_hops', cfg['delivery'])
         self.assertIsInstance(cfg['delivery']['max_hops'], int)

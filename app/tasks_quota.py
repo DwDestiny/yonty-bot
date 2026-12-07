@@ -21,7 +21,7 @@ def spend_add(tid, usd):
     os.makedirs(tk.STORE, exist_ok=True)
     with tk._Lock(os.path.join(tk.STORE, ".lock")):
         with fsio.opened(os.path.join(tk.STORE, "spend.jsonl")) as f:
-            f.write(json.dumps({"day": tk.bjtime("%Y-%m-%d"), "at": int(time.time()), "task": tid, "usd": round(usd, 4)}) + "\n")
+            f.write(json.dumps({"day": tk.tzfmt("%Y-%m-%d"), "at": int(time.time()), "task": tid, "usd": round(usd, 4)}) + "\n")
 
 
 def spent_since(ts):
@@ -38,7 +38,7 @@ def spent_since(ts):
 
 
 def spent_today():
-    day, total = tk.bjtime("%Y-%m-%d"), 0.0
+    day, total = tk.tzfmt("%Y-%m-%d"), 0.0
     try:
         with open(os.path.join(tk.STORE, "spend.jsonl")) as f:
             for l in f:

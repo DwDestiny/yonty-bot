@@ -327,7 +327,7 @@ def cc_rows():
 def cc_text():
     """抄送账拼成看板段的几行。"""
     rows = br.cc_rows()
-    return "\n".join(f"{time.strftime('%H:%M', time.localtime(x['ts']))} {x['who']} {x['dir']}：{x['text']}" for x in rows[-CC_KEEP:])
+    return "\n".join(f"{tasks.tzfmt('%H:%M', x['ts'])} {x['who']} {x['dir']}：{x['text']}" for x in rows[-CC_KEEP:])
 
 
 MEMBER_KINDS = ("done", "failed", "question", "overdue", "overdue2", "nudge", "blocked")

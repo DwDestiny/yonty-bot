@@ -39,6 +39,9 @@ class PresentTest(unittest.TestCase):
         self.assertEqual(present.status_word('task', 'future-state', 'zh'), '状态未知')
 
     def test_fmt_time_table(self):
+        orig_cfg = present._cfg
+        self.addCleanup(setattr, present, '_cfg', orig_cfg)
+        present._cfg = lambda: {'timezone': 'Asia/Shanghai', 'language': 'zh'}   # 用例显式固定实例时区，不随运行机器变
         now = ts(2026, 12, 7, 14, 0)
         rows = [
             (now - 20, '刚刚'), (now - 180, '3 分钟前'),
@@ -52,9 +55,7 @@ class PresentTest(unittest.TestCase):
         self.assertEqual(present.fmt_time(ts(2026, 12, 8, 9, 0), 'en', now=now), 'tomorrow at 09:00')
         edge = ts(2026, 12, 8, 0, 30)   # 北京时间已跨天，UTC 还是当天 16:30
         utc_now = datetime(2026, 12, 7, 15, 0, tzinfo=ZoneInfo('UTC')).timestamp()
-        old_cfg = present._cfg
         present._cfg = lambda: {'timezone': 'UTC', 'language': 'zh'}
-        self.addCleanup(setattr, present, '_cfg', old_cfg)
         self.assertEqual(present.fmt_time(edge, 'zh', now=utc_now), '今天 16:30')
 
     def test_fmt_duration_table(self):

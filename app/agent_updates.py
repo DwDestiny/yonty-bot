@@ -25,6 +25,20 @@ def _fsio():
 fsio = _fsio()      # state/agents-versions.json 只经它写：随机临时名、O_EXCL、再换上去
 
 
+def _tzmod():
+    sp = importlib.util.spec_from_file_location("fcb_tz_agent_updates", os.path.join(ROOT, "tz.py"))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+
+
+tzone = _tzmod()
+
+
+def inst_cfg():
+    try:
+        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError): return {}
+
+
 def agent_adapters():
     global adapters
     if adapters is None:
@@ -523,7 +537,7 @@ def list_text(agents_conf):
     rs = rows(agents_conf)
     if not any(r["checked"] for r in rs): return "还没查过 Agent 程序的版本，发 /agents check 现在查。"
     last = state().get("last") or 0
-    out = [f"Agent 程序（上次查 {time.strftime('%m-%d %H:%M', time.localtime(last))}）："]
+    out = [f"Agent 程序（上次查 {tzone.strftime('%m-%d %H:%M', inst_cfg(), last)}）："]
     for r in rs:
         if not r["checked"]: out.append(f"· {r['label']} 还没查"); continue
         if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号" + r["how"]); continue
