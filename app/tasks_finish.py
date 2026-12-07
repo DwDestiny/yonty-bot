@@ -15,6 +15,8 @@ __all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SE
 def guard_check(cmd, t):
     """返回拦截原因；放行返回 None。"""
     owner = bool(t["requester"].get("owner"))
+    lines = tk.settings_problem_lines()
+    if lines: return lines[0]   # 读得出但没有可用 PreToolUse 钩子，同样不能让验证裸跑；说法和 /status、启动体检一致
     try:
         with open(tk.SETTINGS) as f: groups = json.load(f).get("hooks", {}).get("PreToolUse", [])
     except Exception:

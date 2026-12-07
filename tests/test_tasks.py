@@ -1097,12 +1097,14 @@ class TaskTest(unittest.TestCase):
         finally: settings.write_text(settings_original, encoding='utf-8')
 
     def test_settings_missing_or_bad_is_visible_and_verify_fails_closed(self):
-        """claude-settings.json 没了、坏了、空着：/status 和启动体检写明哪个文件、所有验证会拦、怎么修；验证回执同样写清。"""
+        """claude-settings.json 没了、坏了、空着、没有可用 PreToolUse 钩子：/status 和启动体检写明哪个文件、所有验证会拦、怎么修；验证回执同样写清。"""
         settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
         self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
         n = self.new_task(verify='true')
         t = dict(self.t.load(n), worktree=str(self.repo))
-        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', '')):
+        no_pre = json.dumps({'permissions': {'deny': []}})
+        empty_command = json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': ''}]}]}})
+        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', ''), ('no-pre', no_pre), ('empty-command', empty_command)):
             with self.subTest(label):
                 if write is None: settings.unlink()
                 else: settings.write_text(write, encoding='utf-8')
