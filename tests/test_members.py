@@ -94,6 +94,90 @@ class MemberTest(Base):
         self.assertFalse(ok); self.assertIn('没收的任务', msg)
 
 
+class OnboardingCommandTest(Base):
+    def test_projects_init_creates_member_and_project_lead(self):
+        """/projects init：一步建成员并指定主负责人；重复发不再建第二个。"""
+        repo = self.e.work / 'other'
+        A.git_repo(repo, self.e.base / 'other.git')
+        r = self.b.service_command(self.e.ev(f'/projects init {repo} Nova'))
+        self.assertIn('主负责人 Nova 建好了', r); self.assertIn('下一步', r)
+        self.assertEqual((self.M.lead_of(self.me, 'other') or {}).get('name'), 'Nova')
+        self.assertEqual((self.M.get(self.me, 'Nova') or {}).get('repo'), str(repo))
+        again = self.b.service_command(self.e.ev(f'/projects init {repo} Nova'))
+        self.assertIn('已经有主负责人 Nova', again)
+        self.assertEqual(len([m for m in self.M.live(self.me) if m['project'] == 'other']), 1)
+
+    def test_projects_init_is_owner_private_only(self):
+        repo = self.e.work / 'other2'
+        A.git_repo(repo, self.e.base / 'other2.git')
+        self.assertIn('只有', self.b.service_command(self.e.ev(f'/projects init {repo}', sender='ou_mate')))
+        self.assertIn('私聊', self.b.service_command(self.e.ev(f'/projects init {repo}', chat='oc_g', chat_type='group')))
+        self.assertIsNone(self.M.lead_of(self.me, 'other2'))
+
+
+    def test_projects_init_quotes_control_chars_and_atomic_write(self):
+        """审查回归：路径按 shell 引号解析；换行/控制字符回用法错误；projects.json 写不了时不留半个成员。"""
+        repo = self.e.work / 'space repo'; A.git_repo(repo, self.e.base / 'space.git')
+        r = self.b.service_command(self.e.ev(f'/projects init "{repo}" Nova2'))
+        self.assertIn('主负责人 Nova2 建好了', r); self.assertEqual((self.M.get(self.me, 'Nova2') or {}).get('project'), 'space-repo')
+        nl = self.e.work / 'line\nfeed'
+        r = self.b.service_command(self.e.ev("/projects init '" + str(nl) + "' Neo"))
+        self.assertIn('用法：', r); self.assertIsNone(self.M.get(self.me, 'Neo'))
+        bad = self.e.work / 'notgit'; bad.mkdir(exist_ok=True)
+        r = self.b.service_command(self.e.ev(f'/projects init {bad} X'))
+        self.assertIn('仓库不对', r); self.assertIsNone(self.M.get(self.me, 'X'))
+        half = self.e.work / 'half'; A.git_repo(half, self.e.base / 'half.git')
+        pp = self.e.inst / 'state' / 'projects.json'
+        if pp.exists(): pp.unlink()
+        pp.mkdir()
+        r = self.b.service_command(self.e.ev(f'/projects init {half} Half'))
+        self.assertIn('指定主负责人没成功', r); self.assertIn('没有建成员', r)
+        self.assertIsNone(self.M.get(self.me, 'Half')); self.assertIsNone(self.M.lead_of(self.me, 'half'))
+
+    def test_projects_init_member_defaults_match_controller_created_lead(self):
+        """/projects init 建出的成员，权限、范围、智能体、模型、会话和上级与主控用 member+project 两步建的一致。"""
+        natural = self.e.work / 'natural'; A.git_repo(natural, self.e.base / 'natural.git')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('member', do='add', name='Natural', repo=str(natural), intro='natural 的主负责人', objective='把这个项目的活拆好、派好、验收到位')
+        self.assertTrue(ok, msg)
+        ok, msg = self.cmd('project', do='set', project='natural', member='Natural')
+        self.assertTrue(ok, msg)
+        mine = self.e.work / 'bymenu'; A.git_repo(mine, self.e.base / 'bymenu.git')
+        r = self.b.service_command(self.e.ev(f'/projects init {mine} MenuMade'))
+        self.assertIn('主负责人 MenuMade 建好了', r)
+        a, b = self.M.get(self.me, 'Natural'), self.M.get(self.me, 'MenuMade')
+        keys = ('template', 'role', 'agent', 'model', 'effort', 'perms', 'parent', 'session', 'token')
+        self.assertEqual({k: a.get(k) for k in keys}, {k: b.get(k) for k in keys})
+        self.assertEqual((b.get('project'), (self.M.lead_of(self.me, 'bymenu') or {}).get('name')), ('bymenu', 'MenuMade'))
+
+    def test_projects_init_and_help_are_english_in_english_instance(self):
+        """英文实例：/projects init 的原因、默认成员名和 /help 不夹中文。"""
+        e = A.Inst(self, cfg_patch=lambda c: c.update(language='en'), lead=False)
+        repo = e.work / 'engrepo'; A.git_repo(repo, e.base / 'engrepo.git')
+        cjk = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+        r1 = e.b.service_command(e.ev(f'/projects init {e.work / "missing"} Max'))
+        r2 = e.b.service_command(e.ev(f'/projects init {repo} bad/name'))
+        r3 = e.b.service_command(e.ev(f'/projects init {repo}'))
+        help_text = e.b.help_text(e.ev('/help'), True) + '\n' + e.b.help_text(e.ev('/help'), True, 'all')
+        self.assertIn('not a git repository', r1); self.assertIn('member names must be', r2)
+        self.assertIn('engrepo-lead is now the project lead', r3)
+        self.assertIsNotNone(e.t.members.get(e.t._me(), 'engrepo-lead'))
+        for text in (r1, r2, r3, help_text): self.assertIsNone(cjk.search(text), text[:500])
+
+
+class EmptyStateTest(unittest.TestCase):
+    def test_empty_states_give_the_next_step(self):
+        """没有成员、项目、任务、定时任务和团队记录时，回执都带一句下一步。"""
+        e = A.Inst(self, lead=False)
+        for text in (e.b.members_text(), e.b.projects_text()):
+            self.assertIn('下一步', text); self.assertIn('/projects init', text)
+        self.assertIn('下一步', e.b.tasks_text([]))
+        st = e.b.status_text(e.ev('/status'))
+        self.assertIn('下一步', st); self.assertIn('/projects init', st)
+        team = e.b.team_view()
+        self.assertIn('下一步', team); self.assertIn('先派一件事', team)
+
+
 class LineTest(Base):
     def test_dispatch_line_goes_to_member_and_unknown_line_rejected(self):
         self.add('Max', agent='devin', model='swe-2-1-max', effort='medium', line='X运营')

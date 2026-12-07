@@ -707,7 +707,8 @@ def list_text(tk, project="", full=False, keep=None):
     """定时任务清单。project：只列这个项目的；full：给智能体看的，多带连续失败、验证命令（#101）；
     keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。给人看的每一行先说要做什么，再说什么时候、状态、交给谁。"""
     xs = [x for x in all_() if x["status"] != "stopped" and (not project or x["ref"].split("#")[0] == project) and (keep is None or keep(x))]
-    if not xs: return tk.tr("schedule.list.empty")
+    if not xs:
+        return tk.tr("empty.project_schedules", project=project) if project else tk.tr("empty.schedules")
     out = []
     for x in xs:
         member = x.get("member") or tk.tr("schedule.executor.lead")

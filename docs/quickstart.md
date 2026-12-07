@@ -164,7 +164,7 @@ tail -f ~/work/mybot/logs/bridge.log
 在吗
 ```
 
-看到什么算成功：几秒内你的消息上出现处理中的表情，随后机器人回复。日志里有一行 `recv`。
+看到什么算成功：几秒内你的消息上出现处理中的表情，随后机器人先回复一条固定欢迎：它是什么、现在能做的三件事、下一步怎么给一个仓库建负责人；这句“在吗”也照常交给主控回复。欢迎每个主人只发一次，状态存在 `state/owner-welcome.json`。从旧版本升上来的实例，升级前已经和机器人聊过或有成员、任务的，不会再收到这条欢迎。日志里有一行 `recv`。
 
 卡住去哪看：没有反应，先看 `logs/bridge.log` 有没有 `recv`。没有就是没收到消息，回第 2 节单独验证；有 `recv` 没回复，看后面的报错。
 
@@ -172,13 +172,13 @@ tail -f ~/work/mybot/logs/bridge.log
 
 这一步不能省。5.0 起，新仓库第一次派活前必须先有主负责人。
 
-做什么：在私聊里告诉机器人：
+做什么：在私聊里发：
 
 ```text
-给 ~/work/demo-shop 建一个主负责人，名字叫 Max，用 Claude。介绍写“demo-shop 的主负责人”，行为目标写“把这个项目的活拆好、派好、验收到位”。建好以后告诉我。
+/projects init ~/work/demo-shop Max
 ```
 
-看到什么算成功：机器人回复成员已建好、项目主负责人已指定。再发：
+成员名可以不写，服务会用项目名加一个默认名字。看到什么算成功：机器人回复 `demo-shop 的主负责人 Max 建好了`，并给出下一句直接派活的例句。再发：
 
 ```text
 /projects
@@ -186,7 +186,7 @@ tail -f ~/work/mybot/logs/bridge.log
 
 列表里 `demo-shop` 一行有 `主负责人 Max`。
 
-卡住去哪看：如果它只说“项目还没有主负责人”，让它先执行 `tasks.py member --do add`（带 `--intro` 和 `--objective`）建成员，再执行 `tasks.py project --do set` 指定。成员和项目命令的细节见 [members.md](members.md) 第 8 节。
+卡住去哪看：仓库路径不对、成员名冲突或指定失败时，回执会直接写原因。手工命令（`tasks.py member --do add`、`tasks.py project --do set`）的细节见 [members.md](members.md) 第 8 节。
 
 ## 8. 派第一个后台任务
 

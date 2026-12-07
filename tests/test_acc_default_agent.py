@@ -15,10 +15,10 @@ import test_accept_flow as A  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 from test_acc_agent_discover import FAKE, AGY_MODELS, DEVIN_MODELS  # noqa: E402
 
-CAPS = ('oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota')
+CAPS = ('oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota', 'no_tools')
 # 用途 → 需要的能力（约定原文）；None 是没有额外要求
-NEED = {'ctrl_chat': None, 'member_chat': 'resume', 'task_run': None, 'accept': 'structured_output', 'ambient': 'structured_output',
-        'compact': 'compact', 'retro': 'oneshot', 'cloud_launch': 'cloud_control', 'terminal_handoff': 'terminal_handoff'}
+NEED = {'ctrl_chat': (), 'member_chat': ('resume',), 'task_run': (), 'accept': ('structured_output', 'no_tools'), 'ambient': ('structured_output', 'no_tools'),
+        'compact': ('compact',), 'retro': ('oneshot', 'no_tools'), 'decide': ('no_tools',), 'cloud_launch': ('cloud_control',), 'terminal_handoff': ('terminal_handoff',)}
 ORDER = ('claude', 'agy', 'devin', 'pi', 'zcode')   # agents_order 不写时的顺序
 FREE, AGY_A = 'swe-2-high', 'gemini-4-neon-high'
 LIST_KEYS = {'name': str, 'label': str, 'usable': bool, 'status': str, 'why': str, 'model': str, 'effort': str, 'in_repo': bool}
@@ -202,7 +202,7 @@ class DefaultAgent(OC.Harness):
         out = []
         if not a['usable']: out.append(a['status'])
         if not a['in_repo']: out.append('not_in_repo')
-        if need and not a['caps'][need]: out.append('no_capability')
+        if any(not a['caps'][cap] for cap in need): out.append('no_capability')
         return out
     def expect(self, by, purpose='task_run', cfg=None, owner=None, order=()):
         """返回 {ok, agent, source, degraded, skipped:[(名字, [可能的 status…])…]}。同一家只试一次；几种原因同时成立时约定没说记哪个，都算对。
@@ -397,11 +397,11 @@ class DefaultAgent(OC.Harness):
                 exp = self.expect(by, purpose, order=order)
                 self.check(d, exp, by, f'{first} 排第一，用途 {purpose}')
                 if d['ok']:
-                    if need: self.assertIs(by[d['agent']]['caps'][need], True, f'{purpose} 需要 {need}：{d}')
+                    for cap in need: self.assertIs(by[d['agent']]['caps'][cap], True, f'{purpose} 需要 {cap}：{d}')
                 for s in d['skipped']:
                     if by[s['name']]['usable']:
                         self.assertEqual(s['status'], 'no_capability', f'可用的那家被跳过只能是缺能力：{d}')
-                        self.assertIs(by[s['name']]['caps'][need], False, d)
+                        self.assertTrue(any(not by[s['name']]['caps'][cap] for cap in need), d)
 
     def test_purposes_without_requirement_take_anyone_usable(self):
         """ctrl_chat、task_run 没有额外的能力要求：谁可用且排第一就是谁。"""
@@ -416,7 +416,7 @@ class DefaultAgent(OC.Harness):
         """主人定的、配置定的那家可用、但不具备这个用途要的能力：这个用途落到按顺序找，degraded 是 true，why 提到它，skipped 第一项是它（no_capability）；
         没有能力要求的用途照旧选它。用 list 的 caps 临时挑得出这种场景的哪家，不写死。"""
         self.ready(); by = self.listing()
-        pairs = [(n, p) for n in ORDER if by[n]['usable'] for p, need in NEED.items() if need and not by[n]['caps'][need]]
+        pairs = [(n, p) for n in ORDER if by[n]['usable'] for p, need in NEED.items() if need and any(not by[n]['caps'][cap] for cap in need)]
         self.assertTrue(pairs, f'几家可用的智能体里至少有一家缺某个用途要的能力，这条才造得出来：{ {n: by[n]["caps"] for n in by} }')
         done = set()
         for n, p in pairs:

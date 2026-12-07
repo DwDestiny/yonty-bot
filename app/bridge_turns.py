@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
+import contextlib, hashlib, json, os, queue, re, shlex, subprocess, tempfile, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "run_agent_once", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -149,6 +149,69 @@ def base_cmd(stream=False):
     # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（准则 + 总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
     rules = tasks.rules_for()
     return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
+
+
+def _builtin_agent_name():
+    """适配层里内置的那一家（现在是 Claude）；判断“是不是内置”用适配器声明，不写名字分支。"""
+    return next((n for n, cls in tasks.agents.AGENTS.items() if getattr(cls, "builtin", False)), "")
+
+
+def _session_agent(s):
+    """会话现在在哪家。升级前已经开着的会话没写 agent：那时只有内置适配器。"""
+    return (s.get("agent") or (_builtin_agent_name() if s.get("started") else "")) if s is not None else ""
+
+
+def ctrl_effective(s=None):
+    """主控这一轮实际用谁：/model 显式指定的优先；没指定就按 ctrl_chat 的缺省智能体。
+    已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。"""
+    rt = tasks.runtime("ctrl")
+    if rt["agent"]:
+        return {"ok": True, "runtime": rt, "explicit": True, "default": None}
+    d = tasks.agents.default_for(tasks._me(), "ctrl_chat")
+    if not d.get("ok"):
+        return {"ok": False, "runtime": rt, "explicit": False, "default": d}
+    eff = dict(rt)
+    cur = _session_agent(s)
+    sticky = bool(cur and cur != d["agent"])
+    eff["agent"] = cur if sticky else d["agent"]
+    if not sticky:
+        eff["model"] = eff.get("model") or d.get("model") or ""
+        eff["effort"] = eff.get("effort") or d.get("effort") or ""
+    return {"ok": True, "runtime": eff, "explicit": False, "default": d, "sticky": bool(sticky)}
+
+
+def switch_hint(exclude="", who="主控"):
+    """失败后给主人一个当前真能用的换法；一家都没有就让看 /agents。Claude 在可用时保留原来的说法。"""
+    cands = []
+    for name, cls in tasks.agents.AGENTS.items():
+        if name == exclude: continue
+        info = tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False)
+        if not info.get("usable"): continue
+        if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): continue
+        cands.append((name, info.get("label") or getattr(cls, "label", name)))
+    if not cands: return tasks.tr("ctrl.switch_none", owner=br.OWNER_NAME)
+    name, label = cands[0]
+    key = "ctrl.switch_claude" if getattr(tasks.agents.AGENTS.get(name), "builtin", False) else "ctrl.switch_agent"
+    return tasks.tr(key, owner=br.OWNER_NAME, who=who, name=name, label=label)
+
+
+def rotate_ctrl_sessions(agent):
+    """/model 主控 换回默认后，正在用别家的主控会话下一次从新会话开始；/agents use 不调它，所以旧会话照常续接。"""
+    with br.lock:
+        for key, s in br.sessions.items():
+            if key.startswith("amb:"): continue
+            cur = _session_agent(s)
+            if cur and cur != agent:
+                s.pop("agent", None); s.update(id=str(uuid.uuid4()), started=False)
+        br.save(br.SESS_FILE, br.sessions)
+
+
+def _session_can_compact(s):
+    """这条会话用的智能体声明了 compact、而且现在真的能用。没写 agent 的是升级前的内置适配器会话。"""
+    name = _session_agent(s) or _builtin_agent_name()
+    cls = tasks.agents.AGENTS.get(name)
+    if not tasks.agents.caps_of(cls).get("compact"): return False
+    return bool(tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False).get("usable"))
 
 
 class AgentTrouble(Exception): pass
@@ -295,8 +358,11 @@ def with_hooked(o, hooked):
 
 def prime(sid):
     """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。模型要跟后面的轮一致。"""
-    return subprocess.run(br.base_cmd() + br.chat_tier() + ["--session-id", sid], input=br.PRIME, capture_output=True, text=True,
-                          timeout=300, cwd=br.WORKDIR, env=br.hook_env(False, False, ""))
+    try:
+        return subprocess.run(br.base_cmd() + br.chat_tier() + ["--session-id", sid], input=br.PRIME, capture_output=True, text=True,
+                              timeout=300, cwd=br.WORKDIR, env=br.hook_env(False, False, ""))
+    except OSError as e:
+        return subprocess.CompletedProcess([], 1, "", str(e))
 
 
 def service_run(line):
@@ -444,11 +510,27 @@ def chat_tier():
 
 def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, box=None):
     rt = tasks.runtime("ctrl")
-    if rt["agent"] and rt["agent"] != "claude" and not key.startswith("amb:"):   # 主人用 /model 把这一层换成了别家智能体（旁听要结构化输出，留在 Claude）
-        return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box)
+    cls = tasks.agents.AGENTS.get(rt["agent"])
+    if key.startswith("amb:"):
+        d = tasks.agents.default_for(tasks._me(), "ambient")
+        if not d.get("ok"): return None   # 旁听的开启和节拍已先拦；这里是硬兜底，绝不退到没有 structured_output 的一家
+        rt = {"agent": d["agent"], "model": d.get("model") or "", "effort": d.get("effort") or ""}
+        cls = tasks.agents.AGENTS.get(rt["agent"])
+    else:
+        eff = br.ctrl_effective(s)
+        if not eff.get("ok"):
+            return None if quiet else tasks.tr("ctrl.no_agent")
+        rt = eff["runtime"]
+        cls = tasks.agents.AGENTS.get(rt["agent"])
+    if not getattr(cls, "builtin", False):
+        if key.startswith("amb:"):
+            try: return br.zero_agent_turn(rt, prompt, schema=br.AMB_SCHEMA)[1]   # 旁听读的是群里的外部输入：只走零工具单轮
+            except Exception as e:
+                br.log.error("ambient zero-tool agent failed: %s", e); return None
+        return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box)   # 主控对话轮
     if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()
     with br.lock:
-        if s.get("agent"):   # 上一段是别家智能体的会话：换回 Claude 开新会话
+        if s.get("agent") and s.get("agent") != _builtin_agent_name():   # 上一段是别家智能体的会话：换回内置适配器开新会话
             s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
         sid, started = s["id"], s["started"]
     if not started and br.PRIME_ON:
@@ -467,7 +549,14 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     with br.lock: cut = s.pop("bg_cut", None)
     if cut: prompt = br.CUT_NOTE.format("；".join(cut)) + prompt
     env["FCB_YIELD"] = key   # 只剩后台任务时给这个会话的新消息让路；stream_claude 取走，不传给子进程（假 stream_claude 的签名不用改）
-    out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
+    try:
+        out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
+    except OSError as e:
+        br.log.error("claude %s did not start: %s", key, e)
+        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        if quiet: return None
+        label = getattr(cls, "label", rt.get("agent") or "claude")
+        return tasks.tr("ctrl.spawn_failed", who="主控", label=label, back=br.switch_hint(rt.get("agent") or "claude"))
     br.log.info("claude %s rc=%s %.0fs", key, rc, time.time() - t0)
     if out and out.get("yielded"):   # 结果已经发了，只剩后台命令：有人发来新消息，停掉让路（#110）
         tasks.decide("让路", session=key, why=f"回复已发出，还在等 {len(out['yielded'])} 个后台任务；有新消息，连后台一起停了", text="；".join(out["yielded"])[:300])
@@ -513,19 +602,19 @@ def chat_ws(key):
 
 def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box):
     """主控的一轮交给别家智能体（适配器声明了 chat）。护栏照 Claude 的那套跑（钩子），每一步都核对经过了钩子；
-    进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成告诉人怎么换回 Claude。"""
+    进程登记、发命令、收件格、超时、撤回都走 stream_claude。没跑成只建议当前真能用的智能体。"""
     name, who = rt["agent"], "主控"
-    back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"
+    back = br.switch_hint(name, who)
     cls = tasks.agents.AGENTS.get(name)
     info = tasks.agents.profile(tasks._me(), name, probe=False) if cls else {"usable": False, "conf": {}}
     conf = info.get("conf") or {}
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
-        return None if quiet else f"{who}设成了 {name}，可这台机器上它没配好、没装好，或更新后自检没过、暂停派活了（/agents 看）。{back}"
+        return None if quiet else tasks.tr("ctrl.agent_not_usable", who=who, name=name, new=new_session_hint(name), back=back)
     rmodel = tasks.agents.resolve_launch_model(tasks._me(), name, rt.get("model") or "", rt.get("effort") or "", owner_override=True)
     if not rmodel["ok"]:
         br.log.error("chat agent %s model refused for %s: %s", name, key, rmodel["why"])
-        return None if quiet else f"{who}设成了 {name}，但{rmodel['why']}。{back}"
+        return None if quiet else tasks.tr("ctrl.agent_model_refused", who=who, name=name, why=rmodel["why"], back=back)
     rt = dict(rt, model=rmodel["model"], effort=rmodel["effort"])   # 运行时会话也只用复核后的模型；空值、非法旧值都不交给 CLI
     ag = cls(conf)
     with br.lock:
@@ -545,13 +634,17 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
             os.rename(ws, bad)
             with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
             why += f"；工作区已挪到 {os.path.relpath(bad, br.ROOT)} 留着查，下一条消息换新工作区、开新会话"
-        return None if quiet else f"{who}的 {name} 这一轮没开工：{why}。{back}"
+        return None if quiet else tasks.tr("ctrl.agent_refused", who=who, name=name, why=why, back=back)
     channel = "wecom" if key.startswith("wx:") else "feishu"
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
     try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws)
     except br.AgentTrouble as e: trouble, tail = str(e), ""
+    except OSError as e:
+        br.log.error("%s %s did not start: %s", name, key, e)
+        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        return None if quiet else tasks.tr("ctrl.spawn_failed", who=who, label=info.get("label") or name, back=back)
     br.log.info("%s %s %.0fs %s", name, key, time.time() - t0, trouble or "ok")
     if br.STOPPING.is_set() and not out:
         time.sleep(600); raise RuntimeError("服务停了")
@@ -559,18 +652,53 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
         if trouble: tasks.decide("别家智能体停下", why=f"{key} {name}：{trouble}"[:300])
         else: br.log.error("%s failed: %s", name, (tail or "")[-1500:])
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)   # 下一条开新会话
-        return None if quiet else f"{who}的 {name} 这一轮没跑成{('：' + trouble) if trouble else ''}。{back}"
+        return None if quiet else tasks.tr("ctrl.agent_failed", who=who, name=name, tail=("：" + trouble) if trouble else "", back=back)
     with br.lock:
         s.update(started=True, last=time.time(), id=out.get("session_id") or conv, agent=name, env=[owner, private, chat_id, channel])
         br.save(br.SESS_FILE, br.sessions)
     return text
 
 
+def zero_agent_turn(choice, prompt, schema=None):
+    """别家智能体的零工具单轮：复盘、旁听这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的 run_agent_once。
+    工作目录是实例目录外新建的空目录（用完就删），不续会话；适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用。
+    内置适配器不经这里：它的复盘是 retro_ask 里原来的零工具调用。返回 (最后一个结果, 文本)。"""
+    name = choice["agent"]
+    cls = tasks.agents.AGENTS.get(name)
+    if not cls or not tasks.agents.caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    info = tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False)
+    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    ag = cls(info.get("conf") or {})
+    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
+    model, effort = choice.get("model") or "", choice.get("effort") or ""
+    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
+        up = tasks.agents.foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
+        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
+        hl = os.path.join(ws, "hook.log")
+        cmd, stdin, why = ag.zero_chat(tasks, ws, prompt, model, effort, tasks.rules_for(), hl, schema)
+        if why: raise RuntimeError(why)
+        env = dict(br.hook_env(False, False, ""), **ag.zero_env(model, hl))
+        try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, feed=ag.chat_stream(model, hl, 80), cwd=ws)
+        except (OSError, br.AgentTrouble) as e: raise RuntimeError(str(e) or type(e).__name__)
+    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
+    return out, (text or out.get("result") or "").strip()
+
+
+def new_session_hint(name):
+    """粘在缺省智能体上的旧会话，这家（name）后来不可用了：会话不会自己换家，/new 开新会话才改用现在的缺省智能体。
+    主人用 /model 显式指定的这家时 /new 换不了家，不给这句；一家可用的都没有时 switch_hint 已经让主人看 /agents。"""
+    if (tasks.runtime("ctrl").get("agent") or "") == name: return ""
+    d = tasks.agents.default_for(tasks._me(), "ctrl_chat")
+    if not d.get("ok"): return ""
+    info = tasks.agents.profile(tasks._me(), d["agent"], probe=False, bootstrap=False)
+    return tasks.tr("ctrl.new_session_default", label=info.get("label") or getattr(tasks.agents.AGENTS.get(d["agent"]), "label", d["agent"]))
+
+
 def compact_sweep(now):
     """聊天会话快过期时排一次压缩。走会话自己的队列，不会和消息、任务回报同时 --resume 同一个会话。"""
     if tasks.quota_paused(): return
     for key, s in list(br.sessions.items()):
-        if not s.get("started") or s.get("compacting") or s.get("agent"): continue   # 别家智能体的会话不压缩（Claude 的 /compact）
+        if not s.get("started") or s.get("compacting") or not br._session_can_compact(s): continue   # 这家没有 compact 能力：到点直接跳过
         idle = br.idle_limit(key)
         if idle and idle <= 3600: continue              # 一小时内就换新的会话，压了也用不上
         if tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), now):
@@ -584,6 +712,7 @@ def compact_chat(key):
         if not s or not s.get("compacting"): return
         sid, last = s["id"], s.get("last", 0)
     try:
+        if not br._session_can_compact(s): return   # 排队期间换了家、或这家已经不可用：不压，也不报启动错误
         if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None): return   # 排队期间来过消息、已经不够条件：不压了
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):

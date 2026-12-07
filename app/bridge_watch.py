@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -837,8 +837,22 @@ def retro_rows():
     return [(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log")) for t in tasks.all_tasks()]
 
 
+class RetroNoAgent(Exception):
+    """retro 用途选不出可用智能体：这是预期降级，不记服务异常。"""
+
+
+def retro_agent_ask(prompt, choice):
+    """复盘分析交给 retro 用途选出的非内置智能体。复盘材料里有别人能写的文字：只许走零工具单轮，工作区在实例目录外。"""
+    return br.zero_agent_turn(choice, prompt)[1]
+
+
 def retro_ask(prompt, model):
-    """复盘的一次模型调用：不带工具、不带主人权限、不续会话。"""
+    """复盘的一次模型调用：不带工具、不带主人权限、不续会话。用哪家由 retro 用途的缺省解析决定：
+    内置适配器照原来的官方零工具参数调用，别家交给 retro_agent_ask（调法和原来一样）。"""
+    choice = tasks.agents.default_for(tasks._me(), "retro")
+    if not choice.get("ok"): raise br.RetroNoAgent(choice.get("error") or "")
+    cls = tasks.agents.AGENTS.get(choice["agent"])
+    if not getattr(cls, "builtin", False): return br.retro_agent_ask(prompt, choice)
     r = subprocess.run(br.base_cmd() + ["--session-id", str(uuid.uuid4()), "--tools", "", "--strict-mcp-config", "--model", model], input=prompt, capture_output=True, text=True,
                        timeout=900, cwd=br.WORKDIR, env=br.hook_env(False, False, ""))
     d = json.loads(r.stdout)
@@ -853,14 +867,24 @@ def retro_label(rows):
     items = retro.rework_items(rows, labels)
     for k in range(0, len(items), 30):
         part = items[k:k + 30]
-        got = retro.parse_labels(br.retro_ask(retro.label_prompt(part, {t["id"]: tasks.ref(t) for _, t, _ in part}), "sonnet"), [x[0] for x in part])
+        prompt = retro.label_prompt(part, {t["id"]: tasks.ref(t) for _, t, _ in part})
+        got = retro.parse_labels(br.retro_ask(prompt, "sonnet"), [x[0] for x in part])
         labels.update(got); br.save(br.RETRO_LABELS, labels)
     return labels
 
 
+def _retro_data_only(rows, days):
+    """没有能做分析的智能体：只给数据统计，开头写明原因和下一步。"""
+    labels = br.load(br.RETRO_LABELS, {})
+    head = retro.report(retro.pick(rows, labels, days), days)
+    return f"{tasks.tr('retro.no_agent')}\n\n{head}"
+
+
 def retro_run(days):
     rows = br.retro_rows()
+    if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return _retro_data_only(rows, days)
     try: labels = br.retro_label(rows)
+    except br.RetroNoAgent: return _retro_data_only(rows, days)
     except Exception: br.log.exception("retro label failed"); labels = br.load(br.RETRO_LABELS, {})
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
@@ -870,7 +894,9 @@ def retro_run(days):
     ids = {t["id"] for t, _ in xs}
     ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
-    try: say = br.retro_ask(retro.review_prompt(head, retro.report(prev, days), ex), "opus")
+    prompt = retro.review_prompt(head, retro.report(prev, days), ex)
+    try: say = br.retro_ask(prompt, "opus")
+    except br.RetroNoAgent: return _retro_data_only(rows, days)
     except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"
     return f"每周复盘\n{say}\n\n同意哪条就回我，没同意的不改。\n\n{head}"
 

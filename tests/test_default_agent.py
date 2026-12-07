@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_agent_choice as AC  # noqa: E402
 
-CAPS = {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota'}
+CAPS = {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota', 'no_tools'}
 
 
 class DefaultAgentCase(AC.ChoiceBase):
@@ -51,10 +51,10 @@ class CapabilityRegistrationTest(DefaultAgentCase):
         rows = self.avail()
         want = {
             'claude': dict.fromkeys(CAPS, True),
-            'agy': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
-            'devin': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': True, 'terminal_handoff': False, 'quota': False},
-            'pi': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
-            'zcode': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False},
+            'agy': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
+            'devin': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': True, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
+            'pi': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
+            'zcode': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
         }
         for name, caps in want.items():
             self.assertEqual(rows[name]['caps'], caps, name)
@@ -121,13 +121,17 @@ class PurposeCapabilityTest(DefaultAgentCase):
             devin.caps = dict(original_devin, **{devin_true: True})
 
         cases = [
-            ('member_chat', 'resume'), ('accept', 'structured_output'), ('ambient', 'structured_output'),
-            ('compact', 'compact'), ('retro', 'oneshot'), ('cloud_launch', 'cloud_control'), ('terminal_handoff', 'terminal_handoff'),
+            ('member_chat', ('resume',)), ('accept', ('structured_output', 'no_tools')), ('ambient', ('structured_output', 'no_tools')),
+            ('compact', ('compact',)), ('retro', ('oneshot', 'no_tools')), ('decide', ('no_tools',)),
+            ('cloud_launch', ('cloud_control',)), ('terminal_handoff', ('terminal_handoff',)),
         ]
         try:
-            for purpose, cap in cases:
+            for purpose, needs in cases:
+                cap = needs[0]
                 with self.subTest(purpose=purpose):
                     set_caps(cap, cap)
+                    agy.caps = dict(agy.caps, **{x: False for x in needs})
+                    devin.caps = dict(devin.caps, **{x: True for x in needs})
                     d = self.direct(purpose)
                     self.assertTrue(d['ok'], d)
                     self.assertEqual(d['agent'], 'devin')
@@ -227,8 +231,8 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 
 
 # 摸底报告第 1 节把写死位置归成 19 类；这里把一类里分处几行/几个调用点的拆成可逐字匹配的 33 个位置，
-# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 34 处匹配（“智能体换回 Claude”有两处），只许减少不许增加。
-HARDCODED_CLAUDE_BASELINE = 34
+# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 29 处匹配，只许减少不许增加。
+HARDCODED_CLAUDE_BASELINE = 29
 HARDCODED_CLAUDE_POSITIONS = (
     ('缺省主控聊天命令', 'app/bridge_turns.py', 'return tasks.claude_args(rules)'),
     ('Claude 命令本身写死程序名', 'app/tasks.py', 'cmd = ["claude", "-p"'),
@@ -240,8 +244,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('旁听一轮固定 Claude 入口', 'app/bridge_ambient.py', 'out = br.run_claude('),
     ('旁听缓存检查固定 base_cmd', 'app/bridge_ambient.py', 'br.cc_run(br.base_cmd()'),
     ('复盘辅助调用固定 base_cmd', 'app/bridge_watch.py', 'r = subprocess.run(br.base_cmd() + ["--session-id"'),
-    ('返工标注固定 sonnet', 'app/bridge_watch.py', 'br.retro_ask(retro.label_prompt'),
-    ('每周复盘固定 opus', 'app/bridge_watch.py', 'br.retro_ask(retro.review_prompt'),
     ('聊天压缩固定 base_cmd', 'app/bridge_turns.py', 'r = subprocess.run(br.base_cmd() + br.chat_tier() + ["--resume"'),
     ('成员缺省 Claude', 'app/members.py', '(req.get("agent") or "claude").lower()'),
     ('临时成员缺省 Claude', 'app/members.py', '"agent": "claude", "model": "", "effort": "", "repo": _rp(repo)'),
@@ -253,7 +255,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('派活兜底改用 Claude', 'app/bridge_commands.py', '改用 Claude'),
     ('评审不写 agent 是 Claude', 'app/review.py', '不写 --agent 是 Claude'),
     ('额度保护只认 Claude', 'app/tasks_run.py', 'ag.name == "claude" and tk.quota_paused'),
-    ('非 Claude 失败文案换回 Claude', 'app/bridge_turns.py', 'back = f"要换回 Claude，{br.OWNER_NAME}发 /model {who} claude。"'),
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),
     ('规则超长提示换回 Claude', 'app/rules_size.py', '或者 /model 主控 claude 换回 Claude。'),
     ('安装生成检查 Claude', 'scripts/scaffold.py', 'if not shutil.which("claude")'),
@@ -262,7 +263,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('服务名固定 Claude', 'scripts/scaffold.py', 'Description=Feishu Claude bot'),
     ('终端接手只写 Claude', 'app/bridge_commands.py', 'claude --resume'),
     ('更新体系把 Claude 当兜底', 'app/agent_updates.py', 'Claude Code 是兜底的那家'),
-    ('决策点 haiku 固定 Claude', 'app/decide.py', '["claude", "-p"'),
 )
 
 

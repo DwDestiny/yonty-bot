@@ -224,6 +224,7 @@ def route(ev):
     """一条人发的消息交给谁：引用回复和编号回复直接回给发送方；成员名开头、对话中、绑定的群直达成员（5.0）；其余主控。"""
     if ev.get("no_route"): return None
     text, key = br.plain(ev), br.session_key(ev)
+    br.owner_welcome(ev)   # 第一次私聊的固定欢迎在入口分发处发；欢迎不改写这句的去向
     if text.startswith("/") or br.FOLLOW_RE.match(text): return None
     rec = br.quoted_rec(ev)
     if rec and br.can_answer(ev, rec): return ("answer", rec["id"])   # 别人引用回复审批请求：不算回答，按普通消息交给主控
