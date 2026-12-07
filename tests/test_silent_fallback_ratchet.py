@@ -390,6 +390,11 @@ REGISTRY.update({
     ('app/tz.py', 'valid_name', 'return-default', 'return False'): 1,   # 这是“能不能加载”的谓词：ZoneInfoNotFoundError/ValueError 的答案是 False，不是失败被吞
 })
 
+# 上手向导的换入日志：两处是正常收尾和正常状态，不是把失败换成本地默认值继续跑（同文件里读不了、删不掉的都抛给调用方报主人）。
+REGISTRY.update({
+    ('app/setupjournal.py', 'read', 'return-default', 'return None'): 1,   # 实例里没有换入日志是正常状态（上次安装收尾干净）：没东西要回滚，不是失败
+})
+
 
 def is_default(n):
     if n is None: return True

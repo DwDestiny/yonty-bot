@@ -22,7 +22,7 @@ def read(inst):
     """实例里的换入日志；没有返回 None，读不了或形状不对返回带 broken 的空壳。"""
     try:
         with open(path(inst), encoding="utf-8") as f: d = json.load(f)
-    except FileNotFoundError: return None
+    except FileNotFoundError: return None   # 没有换入日志：上次安装收尾干净，没东西要回滚（登记在静默兜底棘轮里）
     except (OSError, ValueError): return {"broken": True, "entries": []}
     return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else {"broken": True, "entries": []}
 
@@ -32,9 +32,7 @@ def same(a, b):
     if os.path.islink(a) or os.path.islink(b):
         return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
     if not (os.path.isfile(a) and os.path.isfile(b)): return False
-    try:
-        if os.path.samefile(a, b): return True
-    except OSError: return False
+    if os.path.samefile(a, b): return True   # 比不了就抛出去：调用方把这一条按没还原报给主人，不猜“不一样”然后动手
     if os.path.getsize(a) != os.path.getsize(b): return False
     with open(a, "rb") as fa, open(b, "rb") as fb: return fa.read() == fb.read()
 
@@ -58,9 +56,8 @@ def rollback(entries, problem):
         try:
             if e.get("tmp") and os.path.lexists(e["tmp"]):   # 切软链那一下被杀在“建出临时名”和“rename”之间：临时名跟着这一条还原
                 os.unlink(e["tmp"])
-            if kind == "newdir":
-                try: os.rmdir(final)
-                except OSError: pass
+            if kind == "newdir":                    # 已经不在了就是回滚后该有的样子；删不掉（里面还有别的东西）抛出去，按没还原报给主人
+                if os.path.lexists(final): os.rmdir(final)
             elif bak is None:                        # 这次放进来的：拿掉
                 if os.path.lexists(final): drop(final)
             elif not os.path.lexists(bak):
