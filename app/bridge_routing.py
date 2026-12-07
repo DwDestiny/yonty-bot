@@ -576,7 +576,7 @@ def hook_command(do, req, by="主控"):
         return True, (tasks.tr("hook.list.head") if names else tasks.tr("hook.list.none")) + "\n" + "\n".join(out)
     if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
     if do == "add":
-        if not re.fullmatch(wh.NAME_RE, name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
+        if not wh.valid_source_name(name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
         if name in cfg_src or name in m["sources"] or name in wh.secrets_load(root): return False, f"来源 {name} 已经有了。要换密钥，先 --do remove 再加"
         kind = str(req.get("kind") or "hmac")
         if kind not in wh.KINDS: return False, f"--kind 只能是 {'、'.join(wh.KINDS)}"

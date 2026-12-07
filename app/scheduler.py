@@ -56,6 +56,7 @@ def _field(f, lo, hi):
         step = 1
         if "/" in part: part, st = part.split("/"); step = int(st)
         a, b = (lo, hi) if part == "*" else map(int, part.split("-")) if "-" in part else (int(part), int(part))
+        if step < 1 or a < lo or b > hi or a > b: raise ValueError("cron field out of range")
         out.update(range(a, b + 1, step))
     return out
 

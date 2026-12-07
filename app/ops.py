@@ -81,7 +81,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
-NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub", "pack")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 MEMBER_ONLY = ("plan", "board", "handover")   # 聊天里不能交：方案、看板、交接是项目主负责人（和名下有线的成员）在自己的任务里用的，当场办
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、投递、任务回报这几种会话的主代理
@@ -294,6 +294,13 @@ OPS = {
     "batch": {
         "who": ("chat",), "stdin": "JSON 数组，每项是一条命令：{\"op\": \"instruct\", \"task\": \"短名#N\", \"text\": \"…\"}，字段跟单条命令的参数同名",
         "args": {}, "help": "一次交好几条命令。一条不对整批都不收。",
+    },
+    "pack": {
+        "who": ("chat",), "now": True, "stdin": _otr("ops.pack.stdin"),
+        "args": {"do": {"choices": ("validate", "plan"), "required": True, "help": _otr("ops.pack.do")},
+                 "dir": {"required": True, "help": _otr("ops.pack.dir")},
+                 "answers-file": {"help": _otr("ops.pack.answers_file")}},
+        "help": _otr("ops.pack.help"),
     },
     "agents": {
         "who": ("chat", "task"), "now": True,

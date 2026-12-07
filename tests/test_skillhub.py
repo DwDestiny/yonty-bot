@@ -6,6 +6,7 @@ Pos:    SkillHub 的行为测试。沙箱写入矩阵在 test_stateguard.py；�
 """
 import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_flow import Inst  # noqa: E402
@@ -102,6 +103,90 @@ class RegisterTest(unittest.TestCase):
         self.assertFalse(self.register('inside', inside)['ok'])
         symlinked = self.base / 'src-link'; os.symlink(self.src, symlinked)
         self.assertFalse(self.register('srclink', symlinked)['ok'])
+
+    def test_forbidden_source_spellings_are_judged_by_opened_identity(self):
+        state = str((self.inst / 'state').resolve())
+        cases = ['/' + state, '//' + state, state.replace('/state', '/./state', 1), state + '/']
+        xdir = os.path.join(state, 'x')
+        if not os.path.isdir(xdir): os.mkdir(xdir)
+        cases.append(state + '/x/../')
+        link = self.base / 'source-forbidden-link'; os.symlink(state, link, target_is_directory=True)
+        cases.append(str(link))
+        for i, src in enumerate(cases):
+            with self.subTest(src=src):
+                r = self.register('bad' + str(i), src)
+                self.assertFalse(r['ok'], r)
+                self.assertIn('forbidden', r['error'], r)
+
+    def test_missing_source_inside_a_forbidden_zone_reports_the_zone(self):
+        """禁区里不存在的来源目录：不管存不存在，先报禁区原因，不报不存在；禁区外不存在才报不存在。
+        最近一级已存在的祖先目录按真实身份在禁区里、拼写上认不出来（绑定挂载的别名就是这样）也一样。"""
+        state = str((self.inst / 'state').resolve())
+        xdir = os.path.join(state, 'x')
+        if not os.path.isdir(xdir): os.mkdir(xdir)
+        cred, priv = str(self.base / 'creds' / 'inner'), str(self.base / 'priv')   # 禁区的根本身不存在：只认已存在的祖先不够，得看整条路径
+        self.tk.CFG = dict(self.tk.CFG, credential_paths=[cred], private={'paths': [priv]})
+        cases = [state + '/nope', state + '/x/nope', '//' + state.lstrip('/') + '/nope', str(self.inst / 'nope'), cred + '/nope', '//' + cred.lstrip('/') + '/nope',
+                 priv + '/a/b', '/etc/yb-nope-%d-%x' % (os.getpid(), id(self))]
+        for i, src in enumerate(cases):
+            with self.subTest(src=src):
+                r = self.register('zone' + str(i), src)
+                self.assertFalse(r['ok'], r)
+                self.assertIn('forbidden', r['error'], r); self.assertNotIn('missing', r['error'], r)
+        r = self.register('plain-missing', self.base / 'nope')
+        self.assertFalse(r['ok'], r); self.assertIn('missing', r['error'], r); self.assertNotIn('forbidden', r['error'], r)
+
+        alias = self.base / 'alias'; alias.mkdir()   # 普通目录，只在禁区的身份表里（等价于凭据目录挂到别处的别名）
+        real_entries = skillhub.wfpath._Forbid._entries
+        with mock.patch.object(skillhub.wfpath._Forbid, '_entries', lambda me: list(real_entries(me)) + [(str(alias), '在凭据路径里')]):
+            r = self.register('zone-alias', alias / 'nope')
+        self.assertFalse(r['ok'], r); self.assertIn('forbidden', r['error'], r); self.assertNotIn('missing', r['error'], r)
+
+    def test_source_fails_closed_when_the_real_path_cannot_be_confirmed(self):
+        """拿不到来源句柄的真实路径（/proc 被盖掉，或被换成指向无害目录的假链接）：一律拒绝，合规的来源也拒。变异：fd_path 恒返回空串时，这一条会红。"""
+        self.assertTrue(self.register()['ok'], '夹具：正常时这个来源能登记')
+        real = os.readlink
+        def masked(p, *a, **k):
+            if str(p).startswith("/proc/self/fd/"): raise FileNotFoundError("/proc 被盖掉了")
+            return real(p, *a, **k)
+        def spoofed(p, *a, **k):
+            return str(self.base) if str(p).startswith("/proc/self/fd/") else real(p, *a, **k)
+        for i, fake in enumerate((masked, spoofed)):
+            with self.subTest(fake=fake.__name__), mock.patch.object(os, "readlink", fake):
+                r = self.register('fc' + str(i), self.src)
+                self.assertFalse(r['ok'], r); self.assertIn('cannot confirm', r['error'], r)
+
+    def test_zone_directory_is_recognized_by_identity_after_it_moves(self):
+        """禁区目录换了位置再被当来源：路径规则认不出，按 (st_dev, st_ino) 还认得出。绑定挂载的别名、大小写不同的写法在测试里做不出来，用挪目录代替。
+        变异：去掉 TreeForbid.fd_check 的 inode 比对时，这一条会红。"""
+        zone = skill_src(self.base / 'creds'); cred = str(zone)
+        self.tk.CFG = dict(self.tk.CFG, credential_paths=[cred])
+        fb = skillhub.wfpath.TreeForbid(self.tk.ROOT, self.tk.CFG)   # 判官先按当时的配置建好身份表
+        moved = self.base / 'harmless'; os.rename(zone, moved)         # 同一个目录对象，挪到规则里没有的路径
+        with mock.patch.object(skillhub, '_SourceForbid', lambda inst, cfg: fb):
+            r = self.register('moved', moved)
+        self.assertFalse(r['ok'], r); self.assertIn('forbidden', r['error'], r)
+
+    def test_wire_receipt_encodes_utf8_and_escapes_unsafe_names(self):
+        bad = skill_src(self.base / 'bad-wire')
+        fd = os.open(os.fsencode(bad / 'bad-\udcff.txt'), os.O_WRONLY | os.O_CREAT, 0o644)
+        os.close(fd)
+        wire = skillhub.wire(self.tk, {'do': 'register', 'name': 'badwire', 'from': str(bad)}, {'write': True})
+        wire.encode('utf-8')
+        r = json.loads(wire)
+        self.assertFalse(r['ok'], r)
+        self.assertIn('non-UTF-8', r['error'])
+        self.assertIn('\\udcff', wire)
+
+    def test_wire_exit_replaces_unencodable_output_with_fixed_error(self):
+        orig = skillhub.list_payload
+        skillhub.list_payload = lambda tk: {'ok': True, 'skills': [{'name': 'bad\udcff'}]}
+        try: wire = skillhub.wire(self.tk, {'do': 'list'}, {'write': True})
+        finally: skillhub.list_payload = orig
+        wire.encode('utf-8')
+        r = json.loads(wire)
+        self.assertFalse(r['ok'], r)
+        self.assertIn('E_RECEIPT', r['error'], r)
 
     def test_register_rejects_unsafe_entries_and_leaves_no_partial_tree(self):
         cases = []

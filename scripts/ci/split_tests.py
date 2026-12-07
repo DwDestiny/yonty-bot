@@ -19,7 +19,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DURATIONS = os.path.join(ROOT, "scripts", "ci", "test-durations.txt")
-SHARD_COUNT = 14   # 片数。matrix 也由这里出，改这一个数就换片数
+SHARD_COUNT = 15   # 片数。matrix 也由这里出，改这一个数就换片数
 SHARD_LIMIT = 150   # 每片预估秒数上限；单个文件自己超过时例外，只列出来
 FILE_LIMIT = 900   # 单个测试文件的秒数上限
 TEST_PATTERN = "test_*.py"

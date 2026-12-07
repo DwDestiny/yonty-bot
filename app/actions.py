@@ -35,6 +35,11 @@ def get(tk, name):
         return None
 
 
+def valid_name(name):
+    """act --register 的动作名判法。"""
+    return bool(re.fullmatch(r"[a-z0-9][\w.-]{0,40}", name or "") and not str(name).startswith("_"))
+
+
 def danger_of(a):
     """登记里写的危险类别；写错的、认不出的一律当危险（对外），问主人。"""
     perms_kinds = ("花钱", "对外", "读私密", "不可逆", "改配置")
@@ -219,7 +224,7 @@ def undo(tk, xid, sender, scope=None):
 
 def register(tk, name, spec, sender):
     """智能体交来的动作登记：主人这条链上的主控才能交；写成改配置请求，主人允许了才写进 actions/（智能体写不了这个目录）。"""
-    if not re.fullmatch(r"[a-z0-9][\w.-]{0,40}", name or "") or name.startswith("_"): raise ValueError("动作名用小写字母、数字、点、横线、下划线，不以 _ 开头")
+    if not valid_name(name): raise ValueError("动作名用小写字母、数字、点、横线、下划线，不以 _ 开头")
     bad = check_spec(spec)
     if bad: raise ValueError("登记不对：" + "；".join(bad))
     subject, chain, _, to = who(tk, sender)

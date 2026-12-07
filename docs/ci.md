@@ -2,9 +2,9 @@
 
 > 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
-工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查。全量测试切成 14 片，同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
+工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查。全量测试切成 15 片，同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
 
-全量 14 片同时跑，最慢的一片决定总时长。公开仓库用 GitHub 标准规格机器不计费。因此 CI 不判断“纯文档”，也不查 main 上同一份代码是否已通过。没有“跳过全量”。
+全量 15 片同时跑，最慢的一片决定总时长。公开仓库用 GitHub 标准规格机器不计费。因此 CI 不判断“纯文档”，也不查 main 上同一份代码是否已通过。没有“跳过全量”。
 
 ## 怎么触发
 
@@ -28,7 +28,7 @@ git push origin --delete ci/<名字>    # 验完删掉
 gh workflow run ci --ref <分支>
 ```
 
-检查结果挂在提交上。`ci-ok` 是汇总检查。它绿色，表示文档检查、隐私扫描、页面检查和 14 片测试全部成功。任何一项显示 skipped 都不算成功。合并请求的头是同一个提交，页面上就能看到。又加了提交就要重新验。
+检查结果挂在提交上。`ci-ok` 是汇总检查。它绿色，表示文档检查、隐私扫描、页面检查和 15 片测试全部成功。任何一项显示 skipped 都不算成功。合并请求的头是同一个提交，页面上就能看到。又加了提交就要重新验。
 
 ## 外部贡献者的合并请求
 
@@ -43,7 +43,7 @@ gh workflow run ci --ref <分支>
 | --- | --- | --- |
 | `shards` | GitHub 自带的 `ubuntu-24.04` | 核对测试分法，生成 matrix 和固定片数 |
 | `docs` | GitHub 自带的 `ubuntu-24.04` | `tests/test_repo_docs.py`、`tests/test_secret_scan.py`、页面检查 |
-| `tests-1` 到 `tests-14` | GitHub 自带的 `ubuntu-24.04` | 全量测试的 14 片，一个 matrix 作业并行跑 |
+| `tests-1` 到 `tests-15` | GitHub 自带的 `ubuntu-24.04` | 全量测试的 15 片，一个 matrix 作业并行跑 |
 | `ci-ok` | GitHub 自带的 `ubuntu-24.04` | 汇总 `shards`、`docs` 和测试 matrix 的结果 |
 
 - 每个作业一台新的 Ubuntu 24.04 虚拟机，作业结束即删。不用缓存，不传产物。
@@ -54,7 +54,7 @@ gh workflow run ci --ref <分支>
 
 ## 测试片怎么分
 
-`scripts/ci/split_tests.py` 按测试文件分片。现在分成 14 片。这个数只写在脚本的 `SHARD_COUNT` 里。`shards` 作业用它的 `matrix` 命令生成 GitHub Actions 的 matrix，用 `count` 命令读出固定片数。
+`scripts/ci/split_tests.py` 按测试文件分片。现在分成 15 片。这个数只写在脚本的 `SHARD_COUNT` 里。`shards` 作业用它的 `matrix` 命令生成 GitHub Actions 的 matrix，用 `count` 命令读出固定片数。
 
 分片规则：
 
@@ -68,6 +68,8 @@ gh workflow run ci --ref <分支>
 2026-12-06 的初始耗时来自 GitHub 运行 `47663290908`。当时全量按文件串行相加约 17 分钟。分 7 片后，每片预估约 147 秒。
 
 2026-12-07 改成 14 片。缺少历史的验收文件按本机实测填入后，12 片下普通片仍约 171 秒；14 片是让普通片回到 150 秒以内的最小片数。单片预估上限是 150 秒；准备环境另需约 1 到 2 分钟。
+
+2026-12-07 模式包的测试加进来后改成 15 片。14 片下普通片各约 157–158 秒，超过上限；15 片是让普通片回到 150 秒以内的最小片数（各约 143–144 秒）。
 
 以后调时长：
 
@@ -100,7 +102,7 @@ gh workflow run ci --ref <分支>
 5. 打开 systemd 用户总线，设置 `XDG_RUNTIME_DIR` 和 `DBUS_SESSION_BUS_ADDRESS`。总线没起来就让作业失败。
 6. 安装 Node 22、`fonttools` 4.46.0，并准备好 `CHROME_BIN` 指向的 Chrome。
 
-页面检查本身只在 `docs` 作业跑，不在 14 片里重复跑。测试片仍准备同一套页面检查环境，避免测试文件因为机器环境不同而表现不一致。
+页面检查本身只在 `docs` 作业跑，不在 15 片里重复跑。测试片仍准备同一套页面检查环境，避免测试文件因为机器环境不同而表现不一致。
 
 ## 全量测试怎么核对
 
@@ -109,7 +111,7 @@ gh workflow run ci --ref <分支>
 本地核对和单跑一片：
 
 ```bash
-python3 scripts/ci/split_tests.py check          # 核对默认 14 片的分法
+python3 scripts/ci/split_tests.py check          # 核对默认 15 片的分法
 python3 scripts/ci/split_tests.py matrix         # 输出 GitHub Actions matrix 用的片号
 python3 scripts/ci/split_tests.py count          # 输出固定片数
 python3 scripts/ci/split_tests.py run 1          # 跑第 1 片

@@ -1,0 +1,482 @@
+{
+  "schema": "yonty.pack/v1",
+  "id": "software-factory",
+  "version": "0.1.1",
+  "source": {
+    "type": "builtin",
+    "publisher": "Yonty Bot",
+    "uri": "builtin://packs/software-factory"
+  },
+  "i18n": {
+    "zh-CN": {
+      "name": "软件工厂",
+      "summary": "先验证、再扩权的生产级开发方法：信任阶梯、任务书五项、独立验收、验证 skill、纠错闭环。",
+      "audience": "准备让低成本执行智能体长期参与真实仓库维护的主人"
+    },
+    "en-US": {
+      "name": "Software factory",
+      "summary": "A production-oriented development method: trust ladder, five-part briefs, independent acceptance, verification skills and correction loops.",
+      "audience": "Owners ready to let lower-cost implementation agents maintain a real repository"
+    }
+  },
+  "requires": {
+    "min_bot": "5.0.2",
+    "features": [
+      "skillhub/v1"
+    ]
+  },
+  "setup_questions": [
+    {
+      "key": "repo",
+      "type": "path",
+      "required": true,
+      "target": "project.repo",
+      "question": {
+        "zh-CN": "软件工厂装在哪个项目仓库？",
+        "en-US": "Which repository should run the software factory?"
+      }
+    },
+    {
+      "key": "factory_goal",
+      "type": "string",
+      "required": true,
+      "question": {
+        "zh-CN": "先定目标：这套工厂先帮这个项目做成什么？",
+        "en-US": "First goal: what should this factory help the project achieve?"
+      }
+    },
+    {
+      "key": "depth",
+      "type": "choice",
+      "default": "standard",
+      "question": {
+        "zh-CN": "定深度：这次启用走到哪一级？",
+        "en-US": "Depth: how far should this setup go?"
+      },
+      "options": [
+        {
+          "value": "bootstrap",
+          "label": {
+            "zh-CN": "0–1 级：先生成并自证验证 skill",
+            "en-US": "Levels 0–1: build and self-prove the verification skill"
+          }
+        },
+        {
+          "value": "standard",
+          "label": {
+            "zh-CN": "到 2 级：含园丁和地图维护（推荐）",
+            "en-US": "Up to level 2: include gardener and map maintenance (recommended)"
+          }
+        },
+        {
+          "value": "extended",
+          "label": {
+            "zh-CN": "为 3 级做准备：保留长活约束讨论",
+            "en-US": "Prepare for level 3: keep long-running-work constraints visible"
+          }
+        }
+      ]
+    },
+    {
+      "key": "acceptance",
+      "type": "string",
+      "required": true,
+      "question": {
+        "zh-CN": "定验收标准：两周后看到什么算这套方法成了？",
+        "en-US": "Acceptance: what evidence in two weeks means this method works?"
+      }
+    },
+    {
+      "key": "prefix",
+      "type": "string",
+      "default": "工厂",
+      "question": {
+        "zh-CN": "成员名字前缀：",
+        "en-US": "Member name prefix:"
+      }
+    },
+    {
+      "key": "implementation_agent",
+      "type": "choice",
+      "default": "devin",
+      "question": {
+        "zh-CN": "执行和常驻成员优先用谁？",
+        "en-US": "Preferred implementation/resident agent"
+      },
+      "options": [
+        {
+          "value": "devin",
+          "label": {
+            "zh-CN": "Devin SWE 2.1（推荐）",
+            "en-US": "Devin SWE 2.1 (recommended)"
+          }
+        },
+        {
+          "value": "claude",
+          "label": {
+            "zh-CN": "Claude",
+            "en-US": "Claude"
+          }
+        }
+      ]
+    },
+    {
+      "key": "enable_residents",
+      "type": "boolean",
+      "default": true,
+      "when": "depth != bootstrap",
+      "question": {
+        "zh-CN": "是否现在建园丁和地图维护两个常驻成员？",
+        "en-US": "Create gardener and map-maintenance residents now?"
+      }
+    },
+    {
+      "key": "resident_when",
+      "type": "string",
+      "default": "cron 30 8 * * *",
+      "when": "enable_residents",
+      "question": {
+        "zh-CN": "常驻成员每天什么时候跑？",
+        "en-US": "When should resident members run daily?"
+      }
+    }
+  ],
+  "skills": [
+    {
+      "name": "factory-worker",
+      "source": "skills/factory-worker",
+      "mount": true
+    },
+    {
+      "name": "build-verify-skill",
+      "source": "skills/build-verify-skill",
+      "mount": true
+    },
+    {
+      "name": "keep-verify-skill",
+      "source": "skills/keep-verify-skill",
+      "mount": true
+    },
+    {
+      "name": "correct",
+      "source": "skills/correct",
+      "mount": true
+    },
+    {
+      "name": "factory-lead",
+      "source": "skills/factory-lead",
+      "mount": false
+    }
+  ],
+  "files": [
+    {
+      "path": "RULES.md",
+      "content_file": "seed/RULES.md",
+      "if_missing": true,
+      "key": "seed-rules"
+    },
+    {
+      "path": "FACTORY.md",
+      "content_file": "seed/FACTORY.md",
+      "if_missing": true,
+      "key": "seed-factory"
+    }
+  ],
+  "members": [
+    {
+      "key": "lead",
+      "name": "{{prefix}}负责人",
+      "template": "执行",
+      "repo": "{{repo}}",
+      "line": "{{prefix}}主线",
+      "kind": "常驻",
+      "goal": "{{factory_goal}}",
+      "title": "工厂负责人",
+      "session": "接着",
+      "intro": {
+        "zh-CN": "软件工厂的项目主负责人。",
+        "en-US": "Project lead for the software factory."
+      },
+      "objective": {
+        "zh-CN": "按软件工厂工作流接活：定完成判据、派活、收证据、守住仓库。",
+        "en-US": "Run the software-factory workflow: define acceptance criteria, delegate, collect evidence and protect the repository."
+      },
+      "persona_file": "members/lead-persona.md",
+      "agent": {
+        "prefer": "claude",
+        "fallback": [],
+        "model": {
+          "claude": "sonnet"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Bash"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "主人"
+      },
+      "never": [
+        "不合并",
+        "不发版",
+        "不自己写实现代码",
+        "不绕过独立验收"
+      ]
+    },
+    {
+      "key": "gardener",
+      "name": "{{prefix}}园丁",
+      "template": "执行",
+      "repo": "{{repo}}",
+      "title": "园丁",
+      "session": "新开",
+      "intro": {
+        "zh-CN": "把重复的错改成仓库里的检查。",
+        "en-US": "Turns repeated mistakes into repository checks."
+      },
+      "objective": {
+        "zh-CN": "每天按 correct skill 走一趟；每个新检查都在真实历史错例上证明会失败。",
+        "en-US": "Run the correct skill daily; prove every new check fails on a real historical mistake."
+      },
+      "persona_file": "members/resident-persona.md",
+      "agent": {
+        "prefer": "{{implementation_agent}}",
+        "fallback": [
+          "claude"
+        ],
+        "model": {
+          "devin": "swe-2-1-max",
+          "claude": "sonnet"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Write",
+          "Edit",
+          "Bash"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "成员 {{prefix}}负责人"
+      },
+      "never": [
+        "不合并",
+        "不部署",
+        "不为了消灭警告改产品行为"
+      ],
+      "enabled_when": "enable_residents"
+    },
+    {
+      "key": "mapper",
+      "name": "{{prefix}}地图",
+      "template": "执行",
+      "repo": "{{repo}}",
+      "title": "地图维护",
+      "session": "新开",
+      "intro": {
+        "zh-CN": "核对验证 skill 和功能地图有没有过时。",
+        "en-US": "Keeps verification skills and feature maps current."
+      },
+      "objective": {
+        "zh-CN": "每天按 keep-verify-skill 走一趟，结论只有干净、改了、卡住。",
+        "en-US": "Run keep-verify-skill daily; conclude clean, changed or blocked."
+      },
+      "persona_file": "members/resident-persona.md",
+      "agent": {
+        "prefer": "{{implementation_agent}}",
+        "fallback": [
+          "claude"
+        ],
+        "model": {
+          "devin": "swe-2-1-max",
+          "claude": "sonnet"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Write",
+          "Edit",
+          "Bash"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "成员 {{prefix}}负责人"
+      },
+      "never": [
+        "不改产品代码",
+        "不合并",
+        "不部署"
+      ],
+      "enabled_when": "enable_residents"
+    }
+  ],
+  "triggers": [
+    {
+      "key": "gardener-daily",
+      "member": "gardener",
+      "type": "schedule",
+      "when": "{{resident_when}}",
+      "name": "{{prefix}}园丁·每天",
+      "title": "园丁：把重复的错改成检查",
+      "brief_file": {
+        "zh-CN": "briefs/gardener.zh-CN.md",
+        "en-US": "briefs/gardener.en-US.md"
+      },
+      "session": "新开",
+      "to": "成员 {{prefix}}负责人",
+      "verify": "无",
+      "policy": {
+        "budget_usd": 8,
+        "dedupe": "schedule_instance",
+        "quiet": {
+          "if_exactly": "没有",
+          "then": "record_only"
+        }
+      },
+      "enabled_when": "enable_residents"
+    },
+    {
+      "key": "mapper-daily",
+      "member": "mapper",
+      "type": "schedule",
+      "when": "{{resident_when}}",
+      "name": "{{prefix}}地图·每天",
+      "title": "地图维护：核对验证 skill",
+      "brief_file": {
+        "zh-CN": "briefs/mapper.zh-CN.md",
+        "en-US": "briefs/mapper.en-US.md"
+      },
+      "session": "新开",
+      "to": "成员 {{prefix}}负责人",
+      "verify": "无",
+      "policy": {
+        "budget_usd": 8,
+        "dedupe": "schedule_instance",
+        "quiet": {
+          "if_exactly": "干净",
+          "then": "record_only"
+        }
+      },
+      "enabled_when": "enable_residents"
+    }
+  ],
+  "project": {
+    "repo": "{{repo}}",
+    "lead": "lead",
+    "workflow": "skillhub:factory-lead",
+    "accept_agent": "claude"
+  },
+  "prompts": [
+    {
+      "key": "factory-goal",
+      "target": {
+        "kind": "project",
+        "project": "{{project}}"
+      },
+      "file": "prompts/factory-goal.md"
+    }
+  ],
+  "policy": {
+    "budget_usd": 30,
+    "dedupe": "service"
+  },
+  "healthcheck": [
+    {
+      "type": "member",
+      "key": "lead",
+      "expect": {
+        "status": "active"
+      }
+    },
+    {
+      "type": "project",
+      "expect": {
+        "workflow": "skillhub:factory-lead",
+        "lead": "lead"
+      }
+    },
+    {
+      "type": "skill",
+      "name": "factory-worker",
+      "expect": {
+        "mounted": true
+      }
+    },
+    {
+      "type": "skill",
+      "name": "build-verify-skill",
+      "expect": {
+        "mounted": true
+      }
+    },
+    {
+      "type": "skill",
+      "name": "correct",
+      "expect": {
+        "mounted": true
+      }
+    },
+    {
+      "type": "skill",
+      "name": "keep-verify-skill",
+      "expect": {
+        "mounted": true
+      }
+    },
+    {
+      "type": "command",
+      "run": "test -f {{repo}}/FACTORY.md && test -f {{repo}}/RULES.md",
+      "expect": {
+        "exit": 0
+      }
+    },
+    {
+      "type": "command",
+      "run": "git -C {{repo}} rev-parse --is-inside-work-tree",
+      "expect": {
+        "exit": 0,
+        "contains": "true"
+      }
+    }
+  ],
+  "uninstall": {
+    "mode": "disable",
+    "members": "retire",
+    "triggers": "stop",
+    "prompts": "remove",
+    "project": {
+      "clear": [
+        "workflow"
+      ]
+    },
+    "files": "keep",
+    "keep": [
+      "member_archive",
+      "skillhub",
+      "seed_files"
+    ],
+    "note": {
+      "zh-CN": "停工厂不清仓库里的 RULES.md、FACTORY.md、验证 skill 历史；SkillHub 的共享skill也不删。",
+      "en-US": "Disabling does not remove RULES.md, FACTORY.md, verification history or shared SkillHub skills."
+    }
+  }
+}

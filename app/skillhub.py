@@ -118,17 +118,27 @@ class _SecureLock:
 
 
 def json_text(x):
-    """进 JSON 回执或日志的错误文字：非 UTF-8 代理字符换成可编码的替代符，保证回执始终是合法 JSON。"""
-    return str(x).encode("utf-8", "replace").decode("utf-8")
+    """进 JSON 回执或日志的错误文字：孤代理、控制字符和双向/零宽格式符都写成 ASCII 转义。"""
+    return wfpath.safe_display(x)
 
 
 def shown_path(x):
-    """给错误文字用的路径：正常 UTF-8 原样，代理字符写成反斜杠转义。"""
-    return str(x).encode("utf-8", "backslashreplace").decode("utf-8")
+    """给错误文字用的路径：正常 UTF-8 原样，代理字符和控制字符写成反斜杠转义。"""
+    return wfpath.safe_display(x)
 
 
 def fail(error, **kw):
     return dict({"ok": False, "error": json_text(error)}, **kw)
+
+
+def receipt_wire(out):
+    """skillhub 一行 JSON 回执的唯一出口：序列化后按真实 UTF-8 编码核一次，失败回固定错误码。"""
+    try:
+        wire = json.dumps(out, ensure_ascii=False)
+        wire.encode("utf-8")
+        return wire
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError):
+        return json.dumps({"ok": False, "error": "E_RECEIPT: receipt encoding failed"}, ensure_ascii=False)
 
 
 def valid_name(name): return bool(NAME_RE.fullmatch(str(name or "")))
@@ -140,27 +150,7 @@ def clean_prompt_text(x):
     return re.sub(r"\s+", " ", s).strip()[:120]
 
 
-class _SourceForbid:
-    """SkillHub 来源的禁区：wfpath 的凭据/私密/系统目录，加整个实例目录；每级都按 (st_dev, st_ino) 认。"""
-
-    def __init__(self, tk):
-        self.tk, self.inner = tk, wfpath._Forbid(tk.ROOT, tk.CFG)
-        self.ids = dict(self.inner.ids)
-        self.root = os.path.realpath(tk.ROOT)
-        try: st = os.stat(self.root)
-        except OSError: return
-        self.ids[(st.st_dev, st.st_ino)] = "inside the instance directory"
-
-    def string(self, p):
-        q = os.path.normpath(p)
-        if wfpath.under(q, [self.root]): return "inside the instance directory"
-        return self.inner.string(q)
-
-    def fd_check(self, fd, where):
-        try: st = os.fstat(fd)
-        except OSError as e: raise wfpath.WorkflowError(f"cannot confirm skill source identity at {where}: {e.strerror or type(e).__name__}") from None
-        why = self.ids.get((st.st_dev, st.st_ino), "")
-        if why: raise wfpath.WorkflowError(f"skill source {where} is forbidden: {why}")
+_SourceForbid = wfpath.TreeForbid
 
 
 def open_source(tk, src):
@@ -168,9 +158,7 @@ def open_source(tk, src):
     if not raw: raise ValueError("--from is empty")
     if "\0" in raw: raise ValueError("source path contains NUL")
     p = os.path.abspath(os.path.expanduser(raw))
-    fb = _SourceForbid(tk)
-    fd, shown = wfpath._open_secure(p, True, f"source is missing: {p}", fb)
-    return fd, shown, fb
+    return wfpath.open_secure_dir(p, tk.ROOT, tk.CFG, f"source is missing: {p}", _SourceForbid(tk.ROOT, tk.CFG))
 
 
 def source_error(tk, src):
@@ -180,12 +168,6 @@ def source_error(tk, src):
         return ""
     except (OSError, ValueError, wfpath.WorkflowError) as e:
         return str(e)
-
-
-def _same_node(a, b): return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-
-
-def _sig(st): return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _close(fd):
@@ -214,7 +196,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
 
     def open_frame(sfd, dfd, rel):
         check_time()
-        try: sig0 = _sig(os.fstat(sfd))
+        try: sig0 = wfpath.node_sig(os.fstat(sfd))
         except OSError as e: raise ValueError(f"cannot stat source directory {shown_path(rel or '.')}: {e.strerror or type(e).__name__}") from None
         try: rows = list(os.scandir(sfd))
         except OSError as e: raise ValueError(f"cannot read directory {shown_path(rel or '.')}: {e.strerror or type(e).__name__}") from None
@@ -231,7 +213,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
             check_time()
             fr = stack[-1]
             if fr["i"] >= len(fr["rows"]):
-                try: sig1 = _sig(os.fstat(fr["sfd"]))
+                try: sig1 = wfpath.node_sig(os.fstat(fr["sfd"]))
                 except OSError as e: raise ValueError(f"cannot stat source directory {shown_path(fr['rel'] or '.')}: {e.strerror or type(e).__name__}") from None
                 if sig1 != fr["sig0"]: raise ValueError(f"source directory changed while copying: {shown_path(fr['rel'] or '.')}")
                 close_frame(fr)
@@ -250,11 +232,7 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
                 cfd = None
                 ndfd = None
                 try:
-                    try: cfd = os.open(name, wfpath.dir_open_flags(), dir_fd=fr["sfd"])
-                    except OSError as e: raise ValueError(f"cannot open source directory {shown_path(r)} safely: {e.strerror or type(e).__name__}") from None
-                    cst = os.fstat(cfd)
-                    if not stat.S_ISDIR(cst.st_mode) or not _same_node(st, cst): raise ValueError(f"source directory changed while opening: {shown_path(r)}")
-                    if forbid: forbid.fd_check(cfd, r)
+                    cfd, cst = wfpath.open_child(fr["sfd"], name, st0=st, want="dir", where=shown_path(r), forbid=forbid)
                     mode = stat.S_IMODE(cst.st_mode)
                     if fr["dfd"] is not None:
                         try: os.mkdir(name, mode, dir_fd=fr["dfd"])
@@ -271,32 +249,16 @@ def _read_tree(rootfd, dstfd=None, forbid=None, deadline=None):
                 ffd = None
                 outfd = None
                 try:
-                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
-                    try: ffd = os.open(name, flags, dir_fd=fr["sfd"])
-                    except OSError as e: raise ValueError(f"cannot open source file {shown_path(r)} safely: {e.strerror or type(e).__name__}") from None
-                    fst = os.fstat(ffd)
-                    if not stat.S_ISREG(fst.st_mode) or not _same_node(st, fst): raise ValueError(f"source file changed while opening: {shown_path(r)}")
-                    if fst.st_nlink != 1: raise ValueError(f"hard-linked file: {shown_path(r)}")
-                    if fst.st_size > MAX_FILE: raise ValueError(f"file over 256KB: {shown_path(r)}")
-                    if forbid: forbid.fd_check(ffd, r)
-                    sigf = _sig(fst)
+                    ffd, fst = wfpath.open_child(fr["sfd"], name, st0=st, want="file", where=shown_path(r), forbid=forbid)
+                    wfpath.check_regular_file(fst, MAX_FILE, shown_path(r))
                     if fr["dfd"] is not None:
                         oflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
                         try: outfd = os.open(name, oflags, stat.S_IMODE(fst.st_mode), dir_fd=fr["dfd"])
                         except OSError as e: raise ValueError(f"cannot create destination file {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                    h, total = hashlib.sha256(), 0
-                    while True:
-                        check_time()
-                        try: b = os.read(ffd, 65536)
-                        except OSError as e: raise ValueError(f"cannot read source file {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                        if not b: break
-                        total += len(b)
-                        if total > MAX_FILE: raise ValueError(f"file over 256KB while reading: {shown_path(r)}")
-                        h.update(b)
-                        if r == "SKILL.md" and len(capture[0]) < 8192: capture[0] += b[:8192 - len(capture[0])]
-                        if outfd is not None: _write_all(outfd, b)
-                    fst2 = os.fstat(ffd)
-                    if _sig(fst2) != sigf or total != fst.st_size: raise ValueError(f"source file changed while reading: {shown_path(r)}")
+                    data = wfpath.read_regular_fd(ffd, fst, MAX_FILE, shown_path(r), deadline=deadline)
+                    h, total = hashlib.sha256(data), len(data)
+                    if r == "SKILL.md": capture[0] = data[:8192]
+                    if outfd is not None: _write_all(outfd, data)
                     mode = stat.S_IMODE(os.fstat(outfd).st_mode) if outfd is not None else stat.S_IMODE(fst.st_mode)
                     entries[r] = {"sha256": h.hexdigest(), "size": total, "mode": mode}
                     count += 1
@@ -521,13 +483,7 @@ def tree_meta_signature(root, deadline=None):
                     if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
                         if _depth(r) > MAX_DEPTH: raise ValueError(f"directory tree over {MAX_DEPTH} levels: {shown_path(r)}")
                         kind = "dir"
-                        try: cfd = os.open(name, wfpath.dir_open_flags(), dir_fd=sfd)
-                        except OSError as e: raise ValueError(f"cannot open directory {shown_path(r)}: {e.strerror or type(e).__name__}") from None
-                        try:
-                            cst = os.fstat(cfd)
-                            if not stat.S_ISDIR(cst.st_mode) or not _same_node(st, cst): raise ValueError(f"directory changed while opening: {shown_path(r)}")
-                        except Exception:
-                            os.close(cfd); raise
+                        cfd, _cst = wfpath.open_child(sfd, name, st0=st, want="dir", where=shown_path(r))
                         stack.append((cfd, r, True))
                     elif stat.S_ISREG(st.st_mode):
                         kind = "file"; files += 1
@@ -1022,10 +978,10 @@ def alert_text(name):
 def wire(tk, req, ctx):
     """Execute one skillhub operation. Mutations follow project --do set permission: ctx.write and no member caller."""
     do = str((req or {}).get("do") or "")
-    if do == "list": return json.dumps(list_payload(tk), ensure_ascii=False)
-    if do not in ("register", "mount", "unmount", "delete"): return json.dumps(fail("--do must be register, list, mount, unmount or delete"), ensure_ascii=False)
+    if do == "list": return receipt_wire(list_payload(tk))
+    if do not in ("register", "mount", "unmount", "delete"): return receipt_wire(fail("--do must be register, list, mount, unmount or delete"))
     if not (ctx or {}).get("write") or (ctx or {}).get("caller"):
-        return json.dumps(fail("skillhub changes are only available on the owner's private controller chain"), ensure_ascii=False)
+        return receipt_wire(fail("skillhub changes are only available on the owner's private controller chain"))
     try:
         if do in ("register", "mount", "unmount", "delete") and not valid_name(req.get("name")):
             out = fail("invalid skill name")
@@ -1037,4 +993,4 @@ def wire(tk, req, ctx):
         else: out = delete(tk, req.get("name"))
     except (OSError, ValueError, wfpath.WorkflowError) as e:
         out = fail(str(e))
-    return json.dumps(out, ensure_ascii=False)
+    return receipt_wire(out)

@@ -39,6 +39,12 @@ TOKEN_KEYS = {"warm_min": int, "max_ctx": int, "cold_ctx": int, "compact_window"
 NAME = re.compile(r"[^\s#/\\:：,，、;；'\"]{1,20}")
 
 
+def member_name_error(tk, name):
+    """member add/set 的成员名判法：不合规时给主人看的错误（走双语词表），合规是空串。"""
+    v = (name or "").strip()
+    return "" if NAME.fullmatch(v) else tk.tr("member.bad_name")
+
+
 def agent_names(tk): return "、".join(tk.agents.AGENTS)
 
 
@@ -559,7 +565,7 @@ def _review_model(tk, ag, tpl):
 def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
-    if not NAME.fullmatch(name): return False, tk.tr("member.bad_name")
+    if e := member_name_error(tk, name): return False, e
     if name in load(tk)["members"]: return False, tk.tr("member.name_taken", name=name)
     tpl = (req.get("template") or "执行").strip()
     if tpl == "协调": return False, "协调模板 5.0 取消了（没有单独的项目协调会话）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"

@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -166,6 +166,11 @@ def rec_layer(r):
     return ""
 
 
+def owner_chain_write(key, svc, aud):
+    """主人私聊链上的主控能不能写：只认这一轮启动时服务写进收件格的 svc 和 audience 证明；不查任何可被任务记录伪造的历史字段。"""
+    return bool(svc) and aud == f"{br.OWNER_NAME}私聊"
+
+
 def box_now(pid, op, req):
     """当场办的命令（diag、cleanup，主人私聊那一轮的 act、mr）：跟收件格一样只认主会话自己用 Bash 跑的那一次，办完结果直接回给它。
     返回 (结果 dict)：{"ok": 文字} 或 {"err": 文字}；不是聊天会话的一轮返回 {"pass": True}（act、mr 照命令行的老规矩）。"""
@@ -177,6 +182,7 @@ def box_now(pid, op, req):
                         "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
                         "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
+                        "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
                         **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
     if op in tasks.ops.OPS:
@@ -210,14 +216,16 @@ def box_now(pid, op, req):
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
-        owner_chain, ctl_by = aud == f"{br.OWNER_NAME}私聊", "主控"
+        ctl_by = "主控"
         if op == "skillhub":
-            ch = "feishu" if br.FEISHU_ON else "wecom"
-            ctx = {"by": ctl_by, "project": "", "write": owner_chain, "caller": ""}
+            ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud), "caller": ""}
             return {"wire": tasks.skillhub.wire(tasks._me(), {k: v for k, v in req.items() if k != "op"}, ctx)}
+        if op == "pack":   # 模式包第 4 步：只读校验/计划；回执本身就是一行 JSON，别再包一层。身份判法和 project --do set 同一个函数
+            if not br.owner_chain_write(key, svc, aud): return {"err": tasks.tr("pack.owner_only", owner=br.OWNER_NAME)}
+            return {"wire": tasks._mod("pack").command(tasks._me(), {k: v for k, v in req.items() if k != "op"})}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = "feishu" if br.FEISHU_ON else "wecom"
-            ctx = {"by": ctl_by, "project": "", "write": owner_chain,
+            ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)

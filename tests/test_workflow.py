@@ -278,6 +278,60 @@ class SecureRead(unittest.TestCase):
         w = self.read_project(os.path.join(middle, 'real-wf'))
         self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', ''))
 
+    def test_forbidden_workflow_spellings_are_judged_by_opened_identity(self):
+        wf = self.write_wf(os.path.join(self.e.work, 'secret', 'wf-spelling'), 'SPELLING-CANARY')
+        cases = ['/' + wf, '//' + wf, wf.replace('/wf-spelling', '/./wf-spelling', 1), wf + '/']
+        parent, leaf = os.path.dirname(wf), os.path.basename(wf)
+        cases.append(parent + '/../' + leaf)
+        for path in cases:
+            with self.subTest(path=path):
+                w = self.read_project(path)
+                self.assertEqual(w['body'], '', (path, w))
+                self.assertNotIn('SPELLING-CANARY', w['body'])
+
+    def test_missing_workflow_inside_a_forbidden_zone_reports_the_zone(self):
+        """禁区里不存在的路径：不管存不存在，先报禁区原因，不报不存在；禁区外不存在才报不存在。"""
+        cred = os.path.join(self.e.work, 'credstore')   # 配成凭据路径，目录本身不存在
+        self.e.b.CFG['credential_paths'] = list(self.e.b.CFG.get('credential_paths') or []) + [cred]
+        cases = [(os.path.join(self.e.inst, 'state', 'nope'), '运行态'), (os.path.join(self.e.work, 'secret', 'nope'), '私密'),
+                 (os.path.join(cred, 'nope'), '凭据'), ('//' + cred.lstrip(os.sep) + os.sep + 'nope', '凭据'), (os.path.join(cred, 'nope.md'), '凭据'),
+                 ('/etc/yb-nope-%d-%x' % (os.getpid(), id(self)), '系统目录')]
+        for path, word in cases:
+            with self.subTest(path=path):
+                w = self.read_project(path)
+                self.assertEqual(w['body'], '', w); self.assertIn(word, w.get('error', ''), w); self.assertNotIn('不存在', w['error'])
+        w = self.read_project(os.path.join(self.e.work, 'nope'))
+        self.assertEqual(w['body'], ''); self.assertIn('不存在', w.get('error', ''))
+
+    def test_read_fails_closed_when_the_real_path_cannot_be_confirmed(self):
+        """拿不到句柄的真实路径（/proc 被盖掉，或被换成指向无害目录的假链接）：能用的自定义工作流也读不了，明说确认不了身份，不悄悄只按 inode 放行。"""
+        wf = self.write_wf(os.path.join(self.e.work, 'plain-wf'), 'PLAIN-WF-BODY')
+        self.assertEqual(self.read_project(wf)['body'], 'PLAIN-WF-BODY')
+        real = os.readlink
+        def masked(p, *a, **k):
+            if str(p).startswith("/proc/self/fd/"): raise FileNotFoundError("/proc 被盖掉了")
+            return real(p, *a, **k)
+        def spoofed(p, *a, **k):
+            return str(self.e.work) if str(p).startswith("/proc/self/fd/") else real(p, *a, **k)
+        for fake in (masked, spoofed):
+            with self.subTest(fake=fake.__name__), mock.patch.object(os, "readlink", fake):
+                w = self.read_project(wf)
+                self.assertEqual(w['body'], '', w); self.assertIn('没法确认文件身份', w['error'], w)
+
+    def test_real_path_of_an_unlinked_object_is_rejected_and_a_literal_deleted_name_is_not(self):
+        """fd_path 回头核对真实路径：读的过程中被删掉的对象（/proc 给的路径带“ (deleted)”）拒；名字里真带这串的活文件照常用。"""
+        w = self.t._mod('wfpath'); fb = w._Forbid(str(self.e.inst), self.e.b.CFG)
+        gone = os.path.join(self.e.work, 'gone.md'); fd = os.open(gone, os.O_RDONLY | os.O_CREAT, 0o644); self.addCleanup(os.close, fd)
+        os.unlink(gone)
+        with self.assertRaises(w.WorkflowError) as cm: w.fd_path(fd, gone, fb)
+        self.assertIn('没法确认文件身份', str(cm.exception))
+        alive = os.path.join(self.e.work, 'x (deleted).md')
+        with open(alive, 'w', encoding='utf-8') as f: f.write('LITERAL-NAME-BODY')
+        fd2 = os.open(alive, os.O_RDONLY | os.O_NOFOLLOW); self.addCleanup(os.close, fd2)
+        self.assertEqual(w.fd_path(fd2, alive, fb), alive)
+        os.rename(alive, alive + '.moved')   # 对象挪了位置：真实路径跟着对象走，不是原来那个写法
+        self.assertEqual(w.fd_path(fd2, alive, fb), alive + '.moved')
+
     def test_root_replaced_by_a_symlink_after_saving_is_rejected(self):
         f = os.path.join(self.e.work, 'one.md')
         with open(f, 'w', encoding='utf-8') as x: x.write('ORIGINAL')

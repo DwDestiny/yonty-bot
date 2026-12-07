@@ -197,7 +197,8 @@ def docs_oneliner(path):
 def skill_list():
     """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读。函数本身不截断；600 字节上限由 tests.test_projects 的门禁检查，新增主题靠 MASTER_ONLY 和一句话长度守住。没有 docs-agent 就是空串。"""
     d = os.path.join(ROOT, "docs-agent")
-    names = [n for n in members.topics(_me()) if n not in members.MASTER_ONLY]   # 主控自己的细则不进成员和任务的清单（体积门禁在 tests.test_projects）
+    master_only = set(members.MASTER_ONLY) | {i18n.PACK_TOPIC}
+    names = [n for n in members.topics(_me()) if n not in master_only]   # 主控专用的细则不进成员和任务的清单（清单有 600 字节的上限）
     if not names: return ""
     rows = []
     for n in names:
@@ -1026,7 +1027,10 @@ def stdin_text(wait=None):
     if sys.stdin is None or sys.stdin.isatty(): return ""
     try: ready = select.select([sys.stdin], [], [], STDIN_WAIT if wait is None else wait)[0]
     except (ValueError, OSError): ready = [sys.stdin]   # 不是能 select 的（比如测试里换成了 StringIO）
-    return sys.stdin.read() if ready else ""
+    if not ready: return ""
+    cap = getattr(sys.stdin, "_yb_char_cap", None)
+    try: return sys.stdin.read(cap + 1 if cap else -1)
+    except (UnicodeDecodeError, OSError): return "\udcff"
 
 def op_cli(name, argv):
     """操作表里的命令：参数照表解析，先问 bridge（按来访进程认身份），沙箱里走发件箱，bridge 不在时本地认任务单元。
@@ -1049,7 +1053,9 @@ def op_cli(name, argv):
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
-    if o.get("stdin") and "text" not in req: req["text"] = stdin_text()
+    if o.get("stdin") and "text" not in req:
+        if name == "pack": setattr(sys.stdin, "_yb_char_cap", 64 * 1024)
+        req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
     if name == "agents":
@@ -1069,7 +1075,7 @@ def op_cli(name, argv):
             return print_wire(a0.get("msg") or "")
     r = ask_bridge(dict(req, op=name))
     if r is not None:
-        if name == "skillhub" and r.get("wire"): return print_wire(r["wire"])
+        if r.get("wire") is not None: return print_wire(r.get("wire") or "")
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
