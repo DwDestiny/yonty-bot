@@ -38,8 +38,8 @@ RULES = os.path.join(ROOT, CFG.get("rules_file", "rules.md"))
 SETTINGS = os.path.join(ROOT, "claude-settings.json")
 GIT_HOOKS = os.path.join(ROOT, "hooks", "git")
 ACTIVE = ("approved", "running", "waiting")
-LABEL = {"pending": "待批", "approved": "排队中", "running": "进行中", "waiting": "等回复", "done": "完成",
-         "failed": "失败", "lost": "中断", "cancelled": "已取消", "rejected": "没批", "expired": "过期作废"}
+TASK_STATUSES = ("pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
+LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
 # 派活时主控按活儿挑模型和思考档；不在名单里的值忽略，走全局默认
 MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
@@ -52,8 +52,9 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub")
+fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present")
 LANG = i18n.language(CFG)
+LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
 def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)

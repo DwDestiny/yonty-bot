@@ -93,7 +93,7 @@ def watch_command(do, task="", source="", match="", note=""):
     if do == "list":
         xs = wh.watches(br.ROOT)
         if not xs: return True, "没有盯着的工作。"
-        return True, "\n".join(f"{x['ref']}｜{x['source']}" + (f"｜含“{x['match']}”" if x.get("match") else "") + f"｜交给 {tasks.ref(tasks.load(x['task']) or {'id': x['task']})}｜{'在盯' if x['status'] == 'active' else '停了'}｜来过 {x.get('fired', 0)} 次"
+        return True, "\n".join(f"{x['ref']}｜{x['source']}" + (f"｜含“{x['match']}”" if x.get("match") else "") + f"｜交给 {tasks.ref(tasks.load(x['task']) or {'id': x['task']})}｜{tasks.present.status_word('trigger', x['status'], tasks.LANG)}｜来过 {x.get('fired', 0)} 次"
                                 for x in xs)
     if do == "stop":
         w = wh.set_status(br.ROOT, task, "stopped")
@@ -564,7 +564,7 @@ def hook_command(do, req, by="主控"):
         for k in sorted(set(cfg_src) | set(m["sources"])):
             v = cfg_src.get(k) or m["sources"].get(k) or {}
             out.append(f"- {k}｜{v.get('kind', 'hmac')}｜{'config.json 里的' if k in cfg_src else '服务管的'}｜"
-                       + ("在收" if k in br.WH["sources"] and br.WH_SRV else "没在收（缺密钥或监听没起来）") + f"｜/hook/{k}")
+                       + (tasks.present.status_word('source', 'active' if k in br.WH["sources"] and br.WH_SRV else 'inactive', tasks.LANG) + ("" if k in br.WH["sources"] and br.WH_SRV else "（缺密钥或监听没起来）")) + f"｜/hook/{k}")
         out.append(f"本机监听：{br.WH.get('listen') or '没有'}" + ("，在听" if br.WH_SRV else "，没在听"))
         return True, ("外部事件来源：\n" if len(out) > 2 else "还没有外部事件来源。\n") + "\n".join(out)
     if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"

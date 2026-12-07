@@ -839,7 +839,7 @@ def show(tk, m):
     trig = [f"{x['ref']} {x['when']}" for x in _sched(tk) if x.get("member") == m["name"] and x["status"] in ("active", "paused", "proposed")] + \
            [f"{w['ref']} {w['source']}" for w in tk._mod("webhook").watches(tk.ROOT) if w.get("member") == m["name"] and w["status"] == "active"]
     kids = children(tk, m["name"])
-    return (f"{m['name']}{'「' + m['title'] + '」' if m.get('title') else ''}（{m.get('status') == 'active' and '在岗' or '退场'}）：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 上级 {parent_of(tk, m)}"
+    return (f"{m['name']}{'「' + m['title'] + '」' if m.get('title') else ''}（{tk.present.status_word('member', m.get('status'), tk.LANG)}）：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 上级 {parent_of(tk, m)}"
             + ("（项目主负责人）" if is_lead(tk, m) else "") + "\n"
             f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n"
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{'、'.join(kids) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
@@ -1568,10 +1568,10 @@ def command(tk, op, req, ctx):
     if op == "trigger":
         if do == "list":
             sep = "、" if tk.LANG == "zh" else ", "
-            out = [f"- {x['ref']} 定时 {x['when']} → {x['member']}（{x.get('session') or '新开'}，{x['status']}" + (tk.tr("trigger.list.key", stable_key=x["key"]) if x.get("key") else "")
+            out = [f"- {x['ref']} 定时 {x['when']} → {x['member']}（{x.get('session') or '新开'}，{tk.present.status_word('trigger', x['status'], tk.LANG)}" + (tk.tr("trigger.list.key", stable_key=x["key"]) if x.get("key") else "")
                    + (tk.tr("trigger.list.pending", live=spec_version(tk, x.get('key_spec')), pending=spec_version(tk, (x.get('pending_update') or {}).get('spec')), fields=sep.join((x.get('pending_update') or {}).get('fields') or [])) if x.get("pending_update") else "") + "）" for x in _sched(tk) if x.get("member")
                    and (not ctx.get("project") or x.get("project") == ctx["project"])]
-            out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{w['status']}" + (tk.tr("trigger.list.key", stable_key=w["key"]) if w.get("key") else "") + "）" for w in tk._mod("webhook").watches(tk.ROOT)
+            out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{tk.present.status_word('trigger', w['status'], tk.LANG)}" + (tk.tr("trigger.list.key", stable_key=w["key"]) if w.get("key") else "") + "）" for w in tk._mod("webhook").watches(tk.ROOT)
                     if w.get("member") and (not ctx.get("project") or w.get("project") == ctx["project"])]
             return True, "\n".join(out) or "成员身上还没挂触发器。"
         if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控，或带团队的成员挂"

@@ -45,6 +45,7 @@ test_ops_cmds_b 37 34
 test_outbox 47 22
 test_perms 7 15
 test_persona 2 3
+test_present 0 6
 test_pr_review 11 20
 test_project_numbering 9 29
 test_projects 18 45

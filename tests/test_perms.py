@@ -95,7 +95,7 @@ class ActionPermTest(Base):
         for th in ths: th.start()
         for th in ths: th.join()
         self.assertEqual(self.lines(), ['POSTED a'], '同时按两次只办一次')
-        self.assertIn('已经允许过', self.owner('/allow p1'))
+        self.assertIn('已允许，不用再办', self.owner('/allow p1'))
 
     def test_legacy_category(self):
         self.act('fix', script='echo FIX >> posted.txt', category='修补')

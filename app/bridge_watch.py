@@ -17,7 +17,7 @@ __all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_ali
 def upgrade_request(ev):
     up = br.load(br.UPGRADE_FILE, {})
     if up.get("status") and up["status"] not in br.UP_FINAL and time.time() - up.get("updated", up.get("requested", 0)) < 7 * 3600:
-        return f"已经在升级了：{up.get('stage') or up['status']}。"
+        return f"已经在升级了：{up.get('stage') or tasks.present.status_word('upgrade', up['status'], tasks.LANG)}。"
     if not br.META.get("source") or not shutil.which("systemd-run"):
         return "这台机器上没法自动升级（缺 yonty-bot.json 或 systemd），请回终端手动升级。"
     token = uuid.uuid4().hex

@@ -171,7 +171,7 @@ class Alerts(TT.Base):
         self.t.spend_add(self.seed['id'], 7.5)
         self.use(0.40, reset); self.check()
         self.assertEqual(len(self.dms), 1); d = self.dms[0]
-        for w in ('才过 1 小时', '40%', '1 小时 30 分就用完', self.t.ref(self.seed) + ' 7.5'): self.assertIn(w, d)
+        for w in ('才过 1 小时', '40%', '1 小时 30 分钟就用完', self.t.ref(self.seed) + ' 7.5'): self.assertIn(w, d)
         self.assertNotIn('暂停了', d); self.assertIsNone(self.t.quota_paused())
         self.use(0.45, reset + 1); self.check(); self.assertEqual(len(self.dms), 1, '同一档不再说，刷新时间差一秒也一样')
         self.use(0.61, reset); self.check(); self.assertEqual(len(self.dms), 2, '又涨两成再说一次')
@@ -188,7 +188,7 @@ class Alerts(TT.Base):
     def test_stale_snapshot_uses_its_own_time(self):
         """几分钟前的快照：按快照那一刻算窗口开了多久，不按现在；过了 10 分钟的不提。"""
         now = time.time(); q = lambda ago, opened: {'at': now - ago, 'windows': {'five_hour': {'utilization': 0.3, 'resetsAt': now - ago - opened + 18000}}}
-        a = self.t.quota_alerts(q(480, 3480), now); self.assertEqual([x[0] for x in a], ['five_hour_pace']); self.assertIn('才过 58 分', a[0][3])   # 按现在算是 66 分、比值 1.36，就不报了
+        a = self.t.quota_alerts(q(480, 3480), now); self.assertEqual([x[0] for x in a], ['five_hour_pace']); self.assertIn('才过 58 分钟', a[0][3])   # 按现在算是 66 分、比值 1.36，就不报了
         self.assertEqual(self.t.quota_alerts(q(700, 1800), now), [])   # 服务重启、活都停了，不拿旧数说事
         q = q(0, 3600)
         q['windows']['five_hour']['resetsAt'] = now - 5; self.assertEqual(self.t.quota_alerts(q, now), [])
