@@ -149,6 +149,9 @@ def may_switch_agent(t, why=""):
     """这条任务的智能体换不换得了别家——换不换家只在这里判断，派活（task_agent_unfit）和交接（hand_over）都先问它。
     许换返回空串；不许换返回说给主人的话（为什么不许、这次要换的原因 why）。不许换：智能体是定下来的（成员用哪家是上级在档案里定的，
     项目外权限也按这家批；主人、主控派活时点名的）。许换：本来就在内置那家（换的还是它），或者系统自己选的那家（任务上记着 agent_auto）。"""
+    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
+    if m and members.scoped(m):   # 带权限范围的成员：交接会把它挪出成员的权限范围，不管现在用哪家都不换人接手，交给上级定
+        return tr("model.no_switch_scoped", name=t["member"], why=why)
     cur = t.get("agent") or ""
     if not cur or getattr(agents.AGENTS.get(cur), "builtin", False) or t.get("agent_auto") is True: return ""
     if "agent_auto" not in t and not _agent_decided(t): return ""   # 升级前的老任务没写来源：按系统选的算，除非智能体其实是有人定下来的
@@ -158,8 +161,8 @@ def may_switch_agent(t, why=""):
 
 def _agent_decided(t):
     """没写来源的老任务，智能体是不是有人定下来的：任务属于带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型。"""
-    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
-    if m and (members.scoped(m) or (m.get("agent") or "claude") not in ("", "claude")): return True
+    m = t.get("member") and members.get(_me(), t["member"])
+    if m and (m.get("agent") or "claude") not in ("", "claude"): return True   # 带权限范围的成员在 may_switch_agent 里已经拦了
     return bool(t.get("agent_model_owner") or t.get("agent_model_req"))
 
 def task_agent_unfit(t):

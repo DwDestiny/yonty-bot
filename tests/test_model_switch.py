@@ -642,6 +642,7 @@ class ExactInput(TT.Base):
         for what, (name, at_entry) in cases.items():
             with self.subTest(entry=what):
                 at_fire, task = fires(name)
+                self.assertIs(task.get('agent_auto'), False, f'{what}：触发器建的任务写着来源（成员档案定的），不是系统选的')
                 self.assertEqual((at_entry, at_fire), (at_fire, start(task)), f'{what}：核对时读的那份和开工时读的不是同一份')
                 self.assertEqual(Path(self.t.rules_for_task(task)).read_text(encoding='utf-8'), self.t.task_text(*at_entry))
         with self.subTest(entry='派活点名 agy（临时成员）'):
@@ -651,6 +652,7 @@ class ExactInput(TT.Base):
         with self.subTest(entry='给任务换智能体（/model 短名#N agy）'):
             x = self.t.load(self.e.task(status='failed', verify='true', session_started=True)['id'])
             phase[0] = "check"; self.assertEqual(self.t.retier(x['id'], '主人', '测试', agent='agy'), ''); phase[0] = ""
+            self.assertIs(self.t.load(x['id']).get('agent_auto'), False, '换过智能体的任务写着来源：有人点的')
             self.assertEqual(checked(), start(self.t.load(x['id'])))
 
     def test_member_add_and_set_check_the_profile_they_will_have(self):

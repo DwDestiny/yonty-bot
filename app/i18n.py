@@ -555,6 +555,7 @@ TEXT = {
     "model.rules_refuse_member": {"zh": "先不换：{label} 装不下 {name} 的规则文件，换了它下一轮也开不了工。{why}{name} 照旧，没动。", "en": "Not switched: {label} cannot hold the rules file for {name}, so it could not start on its next turn. {why}{name} is unchanged."},
     "model.rules_refuse_add": {"zh": "先不建：{label} 装不下 {name} 建成以后的规则文件，建了它第一轮也开不了工。{why}没建成，什么都没留。", "en": "Not created: {label} cannot hold the rules file {name} would have, so it could not start on its first turn. {why}Nothing was created."},
     "model.no_switch_member": {"zh": "先不换别家：成员 {name} 的任务用的是 {label}，这是它的上级定下来的（权限也按这家批），不自动换 Claude 接手。{why}", "en": "Not switching: the task of member {name} runs on {label}, which its superior set (and permissions are granted per agent), so Claude does not take over automatically. {why}"},
+    "model.no_switch_scoped": {"zh": "成员 {name} 带着权限，不自动换 Claude 接手。{why}", "en": "Member {name} has a permission scope, so Claude does not take over automatically. {why}"},
     "model.no_switch_task": {"zh": "先不换别家：这个任务的智能体是点名的 {label}，不自动换 Claude 接手。{why}", "en": "Not switching: this task was given {label} by name, so Claude does not take over automatically. {why}"},
     "model.named_refuse": {"zh": "{label} 接不了这件活，先不派：{why}", "en": "{label} cannot take this job, so it was not dispatched: {why}"},
     "model.named_stays": {"zh": "（{label} 接不了：{why}它的智能体是定下来的，没换别家：精简好以后再派。）", "en": "({label} cannot take it: {why}Its agent was decided for it, so it was not switched: trim the rules and dispatch again.)"},
