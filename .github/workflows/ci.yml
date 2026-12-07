@@ -101,7 +101,9 @@ jobs:
             sleep 5
             "$@"
           }
-          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           fp=""
           for pkg in python3-venv; do
             v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
@@ -167,6 +169,8 @@ jobs:
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
           # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
           logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
           bounded() {
             local secs="$1" name="$2"; shift 2
             local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
@@ -194,10 +198,10 @@ jobs:
           shopt -s nullglob
           pkgs=(python3-venv)
           download_system() {
-            bounded 60 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y install "${pkgs[@]}"
+            bounded 90 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" --download-only -y install "${pkgs[@]}"
           }
           install_system() {
-            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "${pkgs[@]}"
+            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" install -y "${pkgs[@]}"
           }
           save_system_debs() {
             local fresh=(/var/cache/apt/archives/*.deb)
@@ -230,12 +234,12 @@ jobs:
             if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
             # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
             [ "$last_rc" = 124 ] && return 124
-            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
             dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
-            (cd "$fonttmp" && bounded 120 fonts-download apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+            (cd "$fonttmp" && bounded 120 fonts-download apt-get "${apt_net[@]}" download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
           }
           cache_fonts_deb() {
             mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
@@ -268,7 +272,7 @@ jobs:
             install_chrome() {
               if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
               [ "$last_rc" = 124 ] && return 124
-              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
               dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
@@ -360,7 +364,9 @@ jobs:
             sleep 5
             "$@"
           }
-          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           fp=""
           for pkg in bubblewrap ripgrep python3-venv; do
             v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
@@ -405,6 +411,8 @@ jobs:
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
           # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
           logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
           bounded() {
             local secs="$1" name="$2"; shift 2
             local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
@@ -432,10 +440,10 @@ jobs:
           shopt -s nullglob
           pkgs=(bubblewrap ripgrep python3-venv)
           download_system() {
-            bounded 60 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y install "${pkgs[@]}"
+            bounded 90 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" --download-only -y install "${pkgs[@]}"
           }
           install_system() {
-            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "${pkgs[@]}"
+            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" install -y "${pkgs[@]}"
           }
           save_system_debs() {
             local fresh=(/var/cache/apt/archives/*.deb)
@@ -522,6 +530,8 @@ jobs:
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
           # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
           logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
           bounded() {
             local secs="$1" name="$2"; shift 2
             local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
@@ -555,12 +565,12 @@ jobs:
             if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
             # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
             [ "$last_rc" = 124 ] && return 124
-            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
             dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
-            (cd "$fonttmp" && bounded 120 fonts-download apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+            (cd "$fonttmp" && bounded 120 fonts-download apt-get "${apt_net[@]}" download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
           }
           cache_fonts_deb() {
             mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
@@ -593,7 +603,7 @@ jobs:
             install_chrome() {
               if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
               [ "$last_rc" = 124 ] && return 124
-              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 -f install -y || true
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
               dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
