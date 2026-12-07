@@ -140,6 +140,14 @@ TEXT = {
         "zh": "你定的是 {preferred}，因为 {preferred} 不能用（{why}），这次用 {label}（{name}）。",
         "en": "You chose {preferred}; because {preferred} cannot be used ({why}), this time {label} ({name}) is used.",
     },
+    "agents.default_degraded_config": {
+        "zh": "config.json 里定的是 {preferred}，因为 {preferred} 不能用（{why}），这次用 {label}（{name}）。",
+        "en": "config.json sets {preferred}; because {preferred} cannot be used ({why}), this time {label} ({name}) is used.",
+    },
+    "agents.default_explain_config_degraded": {
+        "zh": "改动：改 config.json 的 tasks.default_agent；或删掉这一项，交给 /agents use 管。",
+        "en": "Change it by editing tasks.default_agent in config.json, or remove that entry and let /agents use manage it.",
+    },
     "agents.source_config": {"zh": "配置", "en": "config"},
     "agents.source_owner": {"zh": "主人定的", "en": "owner-chosen"},
     "agents.source_order": {"zh": "按顺序第一家可用", "en": "first available by order"},

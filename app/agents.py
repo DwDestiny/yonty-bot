@@ -2720,7 +2720,13 @@ def default_line(src, repo=None, lang="zh"):
     lines = [first, tr("agents.default_explain_" + d["source"], lang, name=d["agent"])]
     if d.get("degraded") and d.get("skipped"):
         skipped = d["skipped"][0]
-        lines.append(tr("agents.default_degraded", lang, preferred=display(skipped.get("name") or ""), why=skipped.get("why") or skipped.get("status") or "", label=label, name=d["agent"]))
+        why = skipped.get("why") or skipped.get("status") or ""
+        preferred = display(skipped.get("name") or "")
+        if skipped.get("name") == config_default_agent(src):
+            lines = [tr("agents.default_degraded_config", lang, preferred=preferred, why=why, label=label, name=d["agent"]),
+                     tr("agents.default_explain_config_degraded", lang)]
+        else:
+            lines.append(tr("agents.default_degraded", lang, preferred=preferred, why=why, label=label, name=d["agent"]))
     return "\n".join(lines)
 
 

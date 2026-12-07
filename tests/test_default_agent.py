@@ -125,10 +125,15 @@ class ResolutionOrderTest(DefaultAgentCase):
 
         self.set_tasks(default_agent='zcode')
         line = self.t.agents.default_line(self.t._me())
-        self.assertIn('来源：主人用 /agents use 固定', line)
-        self.assertIn('你定的是 ZCode（zcode）', line); self.assertIn('因为', line); self.assertIn('这次用 Devin（devin）', line)
+        self.assertIn('config.json 里定的是 ZCode（zcode）', line)
+        self.assertIn('因为 ZCode（zcode） 不能用（', line)
+        self.assertNotIn('不能用（）', line)
+        self.assertIn('这次用 Devin（devin）', line)
+        self.assertIn('改 config.json 的 tasks.default_agent', line); self.assertIn('删掉这一项', line)
+        self.assertNotIn('Pin this one:', line); self.assertNotIn('固定这家：', line)
         en = self.t.agents.default_line(self.t._me(), lang='en')
-        self.assertIn('You chose ZCode (zcode)', en); self.assertIn('this time Devin (devin) is used', en)
+        self.assertIn('config.json sets ZCode (zcode)', en); self.assertIn('this time Devin (devin) is used', en)
+        self.assertIn('editing tasks.default_agent in config.json', en); self.assertIn('remove that entry', en)
         self.set_tasks(default_agent='agy')
         self.assertIn('来源：config.json 的 tasks.default_agent 固定', self.t.agents.default_line(self.t._me()))
 
