@@ -495,7 +495,7 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}
+{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
 任务书：
 {t['brief']}{t.get('takeover', '')}"""
 
@@ -660,6 +660,8 @@ def _run(tid):
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
+            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
+            for a in alerts: tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
             if t["turn"] == 1 and not t.get("accept_commit"): tk.event(tid, "start", "")
             if t.get("accept") and not t.get("accept_commit") and not t.get("schedule"): tk.run_accept(tid)   # 验收做完才定分叉：验收跑得久，缓存可能已经凉了
             if tk.load(tid).get("status") != "running": return
@@ -696,6 +698,8 @@ def _run(tid):
                 prompt, resume = tk.hand_over(tid, f"沙箱没搭成（{tk.box_why(t)}）", "", "", False), False
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{tk.box_why(t)}。按失败交回，不降级成只写在提示里")
+            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
+            for a in alerts: tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(tk._me(), t), None

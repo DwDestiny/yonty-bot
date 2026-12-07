@@ -59,6 +59,7 @@ test_scaffold_install 6 34
 test_schedule_clone 4 11
 test_schedules 21 34
 test_secret_scan 1 11
+test_skillhub 4 11
 test_split_modules 1 3
 test_tasks 18 74
 test_team 49 39

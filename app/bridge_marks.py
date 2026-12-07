@@ -210,9 +210,14 @@ def box_now(pid, op, req):
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
+        owner_chain, ctl_by = aud == f"{br.OWNER_NAME}私聊", "主控"
+        if op == "skillhub":
+            ch = "feishu" if br.FEISHU_ON else "wecom"
+            ctx = {"by": ctl_by, "project": "", "write": owner_chain, "caller": ""}
+            return {"wire": tasks.skillhub.wire(tasks._me(), {k: v for k, v in req.items() if k != "op"}, ctx)}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = "feishu" if br.FEISHU_ON else "wecom"
-            ctx = {"by": "主控", "project": "", "write": aud == f"{br.OWNER_NAME}私聊",
+            ctx = {"by": ctl_by, "project": "", "write": owner_chain,
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
@@ -410,7 +415,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task")   # 成员的任务能交的办事命令（5.0 S4）
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub")   # 成员的任务能交的办事命令（5.0 S4）
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -488,6 +493,11 @@ def task_cmd(me, op, req):
     t = tasks.load(int(me["task"])) if me and me.get("task") else None
     if not t or t.get("status") != "running": return {"err": "任务不在跑：只有在跑的任务能用这条命令。"}
     m = M.of_task(tk, t)
+    if op == "skillhub":
+        req = {k: v for k, v in req.items() if k != "op"}
+        e = tasks.ops.check(op, dict(req))
+        if e: return {"err": e}
+        return {"wire": tasks.skillhub.wire(tk, req, {"write": False, "caller": (m or {}).get("name") or me.get("ref") or "task"})}
     if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
@@ -593,7 +603,7 @@ def ident_serve(conn):
                     op = str(r.get("op") or "")
                     x = br.task_cmd(me, op, {k: v for k, v in r.items() if k != "op"}) if op in TASK_CMDS else {"err": f"批里的 {op or '空'} 成员的任务不能用（能用的：{'、'.join(TASK_CMDS)}）"}
                     if "err" in x: out = {"err": f"第 {len(oks) + 1} 条 {op}：{x['err']}" + (f"（前 {len(oks)} 条已办）" if oks else "")}; break
-                    oks.append(x["ok"])
+                    oks.append(x.get("ok") or x.get("wire") or "")
                 else: out = {"ok": "；".join(oks)}
         elif req.get("op") in tasks.ops.BOX or req.get("op") == "batch":
             if req.get("op") == "batch":

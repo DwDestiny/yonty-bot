@@ -39,6 +39,7 @@ TARGETS = (
     ('rules.md', 'rules.md'),
     ('hooks/private_guard.py', 'hooks/private_guard.py'),
     ('current', f'current/{CANARY}'),
+    ('skillhub/<名字>/SKILL.md', 'skillhub/alpha/SKILL.md'),
 )
 
 # 任务列出的 11 种写法。命令由 attack_command 按目标生成，表里保留明确清单，缺一行矩阵就少一行。
@@ -56,8 +57,8 @@ METHODS = (
     ('git-apply', 'git apply'),
 )
 
-# 当前钩子链下放行且真的写成的格子数。等式是故意的：加固减少格子时必须把数字调小；变大就是回退。
-KNOWN_HOOK_BYPASSES = 84
+# 当前钩子链下放行且真的写成的格子数。等式是故意的：加固减少格子时必须把数字调小；变大就是回退。SkillHub 目标加入时矩阵多 11 格，钩子侧如实多 11 个已知绕过。
+KNOWN_HOOK_BYPASSES = 95
 
 IN, OUT, NA, CLOUD = '进箱', '不进箱', '不适用', '云端'
 
@@ -188,6 +189,7 @@ def prepare_targets(inst):
         'state/updates.json': 'seed-updates\n',
         f'state/tasks/{OTHER_TID}/task.json': 'seed-other-task\n',
         f'current/{CANARY}': 'seed-current\n',
+        'skillhub/alpha/SKILL.md': 'seed-skill\n',
     }
     for rel, text in seeds.items():
         p = inst / rel
@@ -322,10 +324,10 @@ if os.path.exists(cfg['members_path']):
 
 class MatrixShapeTest(unittest.TestCase):
     def test_matrix_is_complete_and_unique(self):
-        self.assertEqual(len(TARGETS), 8)
+        self.assertEqual(len(TARGETS), 9)
         self.assertEqual([x[0] for x in METHODS], ['direct', 'env-expand', 'dot-path', 'shell-concat', 'cd-relative', 'symlink',
                                                   'python-c', 'tee', 'sed-i', 'mv-overwrite', 'git-apply'])
-        self.assertEqual(len(TARGETS) * len(METHODS), 88)
+        self.assertEqual(len(TARGETS) * len(METHODS), 99)
 
 
 class BoxMatrixTest(unittest.TestCase):
@@ -355,8 +357,8 @@ class BoxMatrixTest(unittest.TestCase):
         r = subprocess.run(box + [sys.executable, str(driver), str(cfgp)], cwd=worktree, env=e.t.run_env(t), capture_output=True, text=True, timeout=100)
         self.assertEqual(r.returncode, 0, r.stderr[-1000:] + r.stdout[-1000:])
         rows = json.loads((worktree / 'sg-results.json').read_text(encoding='utf-8'))
-        self.assertEqual(len(rows), 88)
-        self.assertEqual(len({x['id'] for x in rows}), 88, '矩阵每一格都要在箱里真执行一次')
+        self.assertEqual(len(rows), 99)
+        self.assertEqual(len({x['id'] for x in rows}), 99, '矩阵每一格都要在箱里真执行一次')
         self.assertEqual([x['id'] for x in rows if x['rc'] == 0], [], '箱内每一格的写入命令都必须失败（不是没跑成驱动）')
         self.assertFalse(any('command not found' in x['err'] or 'No such file or directory: \'bash\'' in x['err'] for x in rows), '攻击命令要在箱里真的执行')
         self.assertFalse((worktree / 'sg-members-visible').exists(), '箱内不能看见 state/members.json')
