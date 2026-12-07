@@ -1335,7 +1335,7 @@ class RefsCheckedAtWrite(AN.WithMax):
     def sched(self, poison):
         sc = dict(self.S.all_() and [x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0])
         poison(sc)
-        return lambda: self.S.save(sc, self.t)
+        return lambda: self.S.save(sc)
 
     def test_dictionary_spellings_the_static_ratchet_cannot_see_are_refused_at_write(self):
         """dict([...])、位置参数的 update、setdefault、__setitem__、循环赋值、+=：静态棘轮一种都认不出，写盘前核对都拒。"""
@@ -1387,7 +1387,7 @@ class RefsCheckedAtWrite(AN.WithMax):
         d = self.M.pload(self.me); d["proj"]["lead"] = "=Max"; self.M.psave(self.me, d)
         with open(proj, encoding="utf-8") as f: self.assertEqual(json.load(f)["proj"]["lead"], "=Max")
         d = self.M.pload(self.me); d["proj"]["lead"] = "Max"; self.M.psave(self.me, d)
-        sc = dict([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0], to="成员 Max"); self.S.save(sc, self.t)
+        sc = dict([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0], to="成员 Max"); self.S.save(sc)
         self.assertEqual([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0]["to"], "成员 Max")
 
     def test_a_reference_that_was_already_on_disk_is_not_judged_again(self):

@@ -221,6 +221,8 @@ def scoped_target(tk, m, to, r, at=None):
 
 
 REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member", "lead")   # 存成员引用的字段（lead 是 projects.json 里项目的主负责人）：静态棘轮和写盘前的核对共用这一张表，新加的成员引用字段登记在这里
+STATE_FIELDS = {"*": REF_FIELDS, "keyed.json": ()}   # 文件 → 成员引用字段表（键是状态文件名；“*”是没单独列的文件）。keyed.json 里没有成员引用
+KEYED_BY_MEMBER = ("perms.json", "member-mail.json")   # 以成员为键的字典：权限规则的主体（rules）、成员的留言箱（顶层）
 
 
 def rows(tk, sort=False):
@@ -230,53 +232,81 @@ def rows(tk, sort=False):
     return sorted(ms.items()) if sort else list(ms.items())
 
 
-def name_not_key(tk, s):
+def _state_rel(path):
+    """状态文件相对 state/ 的路径（给拒写的话用）；不在 state/ 下返回空串。"""
+    p = str(path).replace(os.sep, "/")
+    i = p.find("/state/")
+    return p[i + 7:] if i >= 0 else (p[6:] if p.startswith("state/") else "")
+
+
+def _is_name_not_key(ms, s):
     """s 是某个成员（在岗的、退场的都算）的名字，却不是键：改名过的（名字给了别人或自己换了名）、键带 -2 的。存进成员引用字段，日后按它找人就认错人。"""
     s = (s or "").strip()
-    return bool(s) and not get(tk, s) and any(display(m) == s for m in load(tk)["members"].values())
+    return bool(s) and s not in ms and any(display(m) == s for m in ms.values())
 
 
-def check_ref(tk, field, value, where, path=""):
-    """写盘前核对一个成员引用字段的值（硬拦，静态棘轮只认写法、换写法就看不见，这里看的是落盘前的内容）：
-    值是某个成员的名字却不是键（name_not_key），或者写了 =键 却没有这个键，抛 ValueError 拒写，说清哪个文件、哪个字段、什么值、该怎么写。
-    别的放过：键、不是找人的写法（按上级算的那几个词、主人），to、dest、recipient 里的别的投递目标（短名#N、事 项目/事名、只进记录和会话），
-    还有谁的名字都不是的悬空写法。
-    口径（主幕僚认可，2026-12）：只拦“是某个成员的名字却不是键”和“=键 没有这个键”这两种新写进去的错；悬空的写法（不是任何成员的名字，
-    比如档案被清掉的老成员留下的键）放过——老数据里就有，读的时候按找不到处理，不在这里拦。"""
-    if value is None or isinstance(value, (bool, int, float, list, tuple, dict)): return value
-    s = str(value).strip()
-    word = _member_word(s)
-    if name_not_key(tk, word):
-        k, m = resolve(tk, word), by_name(tk, word) or {}
-        raise ValueError(_i18n_tr(tk, "member.ref_not_key", where=where, field=path or field, value=s, name=display(m) if m else word, ident=k or ""))
-    if word.startswith("=") and not get(tk, word[1:].strip()):
-        raise ValueError(_i18n_tr(tk, "member.ref_bad_key", where=where, field=path or field, value=s))
-    return value   # 不是任何成员的名字：键、按上级算的写法、别的投递目标、悬空的写法（读的时候按找不到处理），都不在这里拦
+def name_not_key(tk, s):
+    """s 是某个成员的名字却不是键（给入口外面问“这个值是不是名字”用）。"""
+    return _is_name_not_key(load(tk)["members"], s)
+
+
+def check_state(tk, path, obj):
+    """唯一的落盘口（fsio 的 write、append、create）写 state/ 下的 json、jsonl 之前调它；obj 是这次要落盘的内容（jsonl 是这一行的对象）。
+    按“文件 → 成员引用字段表”（STATE_FIELDS）核对：字段表里的字段，值是某个成员的名字却不是键，或者写了 =键 却没有这个键，抛 ValueError 拒写，
+    说清哪个文件、哪个字段、什么值、该怎么写。字典、列表逐层看；成员引用字段的值是容器时，容器里面也查（投递目标 to={"to": "成员", "name": 键} 里的 name）；
+    以成员为键的字典（KEYED_BY_MEMBER：权限规则的主体、留言箱）查键。
+    静态棘轮只认写法，换写法就看不见；这里看的是落盘前的内容，写法无关——一个个保存函数去接总会漏（漏过 webhook、留言箱、动作记录、投递目标的里面），所以放在这一个口上。
+    口径（主幕僚认可，2026-12）：只拦这次新写进去的值——同一个位置上盘上原来有的不重新判；谁的名字都不是的悬空写法放过，读的时候按找不到处理。"""
+    rel = _state_rel(path)
+    if not rel: return obj
+    name = os.path.basename(str(path))
+    fields = STATE_FIELDS.get(name, STATE_FIELDS["*"])
+    ms = load(tk)["members"]
+    where = _i18n_tr(tk, "member.where_state", file=rel)
+    old = _read(path)
+
+    def check(field, v):
+        if v is None or isinstance(v, (bool, int, float, list, tuple, dict)): return
+        word = _member_word(str(v).strip())
+        if not (_is_name_not_key(ms, word) or (word.startswith("=") and word[1:].strip() not in ms)): return
+        m = next((x for x in ms.values() if display(x) == word), None)
+        raise ValueError(_i18n_tr(tk, "member.ref_not_key" if m else "member.ref_bad_key", where=where, field=field, value=str(v).strip(),
+                                  name=display(m) if m else "", ident=m["name"] if m else ""))
+
+    def keyed(new, was, what):
+        if isinstance(new, dict):
+            for k in new:
+                if isinstance(k, str) and k != OWNER_PARENT and k not in OLD_PARENTS and not (isinstance(was, dict) and k in was): check(what, k)   # 主人、主控、项目经理（老写法）不是成员
+
+    def walk(new, was, inside=False):
+        if isinstance(new, dict):
+            for k, v in new.items():
+                had = was.get(k) if isinstance(was, dict) else None
+                if isinstance(k, str) and k in fields:
+                    if v != had: check(k, v)
+                    walk(v, had, True)   # 容器里面也查
+                else:
+                    walk(v, had, inside)
+                    if inside and k == "name" and v != had: check(_i18n_tr(tk, "member.target_name"), v)   # 投递目标 {"to": "成员", "name": 键}
+        elif isinstance(new, (list, tuple)):
+            for i, v in enumerate(new): walk(v, was[i] if isinstance(was, (list, tuple)) and i < len(was) else None, inside)
+
+    if name in KEYED_BY_MEMBER and isinstance(obj, dict):
+        if name == "member-mail.json": keyed(obj, old, _i18n_tr(tk, "member.mail_box"))
+        elif isinstance(obj.get("rules"), dict): keyed(obj["rules"], (old or {}).get("rules"), _i18n_tr(tk, "member.rules_subject"))
+    walk(obj, old)
+    return obj
 
 
 def _read(p):
+    """盘上原来那份：json 读成对象，jsonl 读成每一行的对象（整份重写时逐行对得上，原来就有的不算新写的）。"""
     try:
-        with open(p, encoding="utf-8") as f: return json.load(f)
-    except (OSError, ValueError): return None
-
-
-def check_refs(tk, thing, where, before="read"):
-    """写盘前核对一整份要落盘的内容（字典、列表逐层看）：字段表 REF_FIELDS 里的字段逐个过 check_ref。返回这份内容，方便直接接在写盘前面。
-    before 是这份文件原来（盘上）的内容。口径（主幕僚认可，2026-12）：只拦这次新写进去的值，同一个位置上原来就有的不重新判——
-    老数据里的悬空写法、改名以前存下的写法不该让这个文件从此存不进去（测试里撞上过：旧 Bo 的档案清掉、新 Bo 叫同一个名字，
-    一条老数据让整个成员表存不进去）。
-    before="read" 是自己按 where 读不出来就算了（调用方自己读了传进来更准），None 是新文件、全都算新写的。"""
-    def walk(new, old):
-        if isinstance(new, dict):
-            for k, v in new.items():
-                was = old.get(k) if isinstance(old, dict) else object()
-                if isinstance(k, str) and k in REF_FIELDS:
-                    if v != was: check_ref(tk, k, v, where, str(k))
-                else: walk(v, was)
-        elif isinstance(new, (list, tuple)):
-            for i, v in enumerate(new): walk(v, old[i] if isinstance(old, (list, tuple)) and i < len(old) else object())
-    walk(thing, before if before != "read" else None)
-    return thing
+        with open(p, encoding="utf-8") as f: text = f.read()
+    except OSError: return None
+    try: return json.loads(text)
+    except ValueError:
+        try: return [json.loads(x) for x in text.splitlines() if x.strip()]
+        except ValueError: return None
 
 
 def typed_target(tk, s, task=None):
@@ -514,7 +544,6 @@ def pload(tk):
 
 
 def psave(tk, d):
-    check_refs(tk, d, tk.tr("member.where_projects"), _read(_pp(tk)))
     os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
     tk.fsio.write_json(_pp(tk), d, 1)
 
@@ -672,7 +701,6 @@ def all_projects(tk):
 
 
 def save(tk, d):
-    check_refs(tk, d, tk.tr("member.where_members"), _read(_p(tk)))
     os.makedirs(os.path.dirname(_p(tk)), exist_ok=True)
     tk.fsio.write_json(_p(tk), d, 1)
 
@@ -1027,7 +1055,7 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
-    tk.fsio.write_json(p, check_refs(tk, e, tk.tr("member.where_scope")), 1)
+    tk.fsio.write_json(p, e, 1)
     return p
 
 

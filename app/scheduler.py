@@ -186,8 +186,7 @@ def all_():
     return out
 
 
-def save(sc, tk=None):
-    if tk is not None: tk.members.check_refs(tk, sc, tk.tr("member.where_schedule", ref=sc.get("ref")), tk.members._read(_p(sc["id"])))
+def save(sc, tk=None):   # tk：上一版把核对接在这里时要传，复审的探针还这么调；核对已经挪到落盘口（fsio.write → members.check_state），这个参数不用了
     fsio.write_json(_p(sc["id"]), sc, 1)
 
 
@@ -203,7 +202,7 @@ def patch(tk, sid, **kv):
     with _lk(tk):
         cur = _load1(sid)
         if not cur: return None
-        cur.update(kv); save(cur, tk)
+        cur.update(kv); save(cur)
         return cur
 
 
@@ -224,7 +223,7 @@ def stop_schedule(tk, sid, by="", why=""):
         if not cur: return None
         if cur.get("status") in ("stopped", "paused"): return cur
         cur.update(status="stopped", stopped_by=by, stopped_why=why, stopped_at=time.time())
-        save(cur, tk)
+        save(cur)
         return cur
 
 
@@ -239,7 +238,7 @@ def _merge_save(tk, before, sc):
                 tk.decide("定时状态以新的为准", schedule=sc["ref"], to=cur.get("status"), why=f"tick 想改成 {v}，期间被改成了 {cur.get('status')}")
                 continue
             cur[k] = v
-        save(cur, tk)
+        save(cur)
 
 
 def by_ref(s):
@@ -397,12 +396,12 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
                     old["pending_update"] = {"spec": key_spec or {}, "candidate": cand, "by": creator.get("name") or "", "at": time.time(),
                                              "perm": perm.get("pid") or "", "fp": perm.get("fp") or "", "gen": int(perm.get("gen") or gen or 0), "fields": sorted(sensitive)}
                     old["generation"] = gen
-                    save(old, tk)
+                    save(old)
             else:
                 old["pending_update"] = {"spec": key_spec or {}, "candidate": cand, "by": creator.get("name") or "", "at": time.time(),
                                          "perm": prior.get("perm") or "", "fp": "", "gen": gen, "fields": sorted(sensitive)}
                 old["generation"] = gen
-                save(old, tk)
+                save(old)
             if outcome is not None:
                 if same_pending:
                     outcome.update(changed="none", ref=ref, pending=True, sensitive=sensitive, same_pending=True, status=old.get("status"), pid=perm.get("pid") or prior.get("perm") or "")
@@ -413,9 +412,8 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
                 return True, tk.tr("schedule.keyed.pending_same", ref=ref, name=old["name"])
             return True, tk.tr("schedule.keyed.pending_sensitive", ref=ref, name=sc["name"], fields="、".join(sensitive))
         os.makedirs(os.path.join(DIR, str(sid)), exist_ok=True)
-        tk.members.check_refs(tk, scope, tk.tr("member.where_sched_scope", ref=ref))
         fsio.write_json(os.path.join(DIR, str(sid), "scope.json"), scope, 1)
-        save(sc, tk)
+        save(sc)
         if cancel_pending and keyed_withdraw:
             P = tk._mod("perms")
             # 跨 schedule/perms 的临界区固定先拿 schedule 锁、再拿 perms 锁；全仓库统一这个顺序，禁止反序嵌套。
@@ -463,8 +461,8 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
         cand.pop("pending_update", None)
         scope = cand.pop("scope", None)
         os.makedirs(os.path.join(DIR, str(cand["id"])), exist_ok=True)
-        if isinstance(scope, dict): fsio.write_json(os.path.join(DIR, str(cand["id"]), "scope.json"), tk.members.check_refs(tk, scope, tk.tr("member.where_sched_scope", ref=cand.get("ref"))), 1)
-        save(cand, tk)
+        if isinstance(scope, dict): fsio.write_json(os.path.join(DIR, str(cand["id"]), "scope.json"), scope, 1)
+        save(cand)
     tk.decide(tk.plabel("decision", "schedule_keyed_approved", "zh"), schedule=ref, perm=pid)
     return tk.tr("schedule.keyed.approved", ref=ref)
 
@@ -475,7 +473,7 @@ def drop_keyed_update(tk, ref, pid, expired=False):
     with _lk(tk):
         cur = next((x for x in all_() if x.get("ref") == ref), None)
         if cur and (cur.get("pending_update") or {}).get("perm") in ("", pid):
-            cur.pop("pending_update", None); save(cur, tk)
+            cur.pop("pending_update", None); save(cur)
     return ""
 
 
@@ -716,7 +714,7 @@ def _after_run(tk, t, text=""):
         alert = (f"定时任务 {sc['ref']}「{sc['name']}」连着{kind} {n} 次，先暂停了。最后一次 {tk.ref(t)}：{why_of(text)}\n"
                  f"修好后恢复：/schedule resume {sc['ref']}（主控用 tasks.py sched --do resume --ref {sc['ref']}）。")
         tk.decide("暂停", schedule=sc["ref"], why=f"连续{kind} {n} 次：{why_of(text)}"[:300])
-    save(sc, tk)
+    save(sc)
     return alert
 
 
@@ -801,7 +799,7 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
             sc.update(fails=0, infra=0, missing=0)   # #98：刚批、刚恢复就该从头算，不然失败一次就又停
             for k in ("paused_by", "pause_reason", "paused_at", "stopped_by", "stopped_why", "stopped_at"): sc.pop(k, None)
         if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
-        save(sc, tk); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
+        save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
     if verb == "stop" and sc["status"] == "stopped": return True, tk.tr("schedule.command.stop_result", ref=sc["ref"], name=sc["name"])
     return True, tk.tr("schedule.command.result", ref=sc["ref"], name=sc["name"], status=word(tk, sc["status"]), next=next_display(tk, sc, agent=agent))
 

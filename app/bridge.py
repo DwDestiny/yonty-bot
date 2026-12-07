@@ -102,7 +102,6 @@ def load(path, default):
     except Exception: return default
 
 def save(path, obj):
-    tasks.members.check_refs(tasks._me(), obj, os.path.basename(str(path)), tasks.members._read(path))   # 对话中、盯着的工作、绑定这些：落盘前核成员引用字段存的是键
     tasks.fsio.write_json(path, obj, 1)
 
 sessions = load(SESS_FILE, {})    # 会话 key：飞书 p2p:/grp:/amb: 开头，企微 wx:p2p:/wx:grp: 开头

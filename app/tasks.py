@@ -526,7 +526,7 @@ def _update_now(tid, _force=False, _touch=True, _from=None, **kv):
     t.update(kv)
     if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
     if _touch or not t.get("updated"): t["updated"] = time.time()
-    fsio.write_json(os.path.join(tdir(tid), "task.json"), members.check_refs(_me(), t, tr("member.where_task"), members._read(os.path.join(tdir(tid), "task.json"))), 1)   # 落盘前核成员引用字段存的是键
+    fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
     return t
 
 

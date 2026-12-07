@@ -63,12 +63,6 @@ def load(tk):
     return d
 
 
-def _read(p):
-    try:
-        with open(p, encoding="utf-8") as f: return json.load(f)
-    except (OSError, ValueError): return None
-
-
 def save(tk, d):
     os.makedirs(os.path.dirname(_sp(tk)), exist_ok=True)
     sup = [x for x in d["reqs"] if x.get("status") == SUPERSEDED]
@@ -79,10 +73,6 @@ def save(tk, d):
     live = [x for x in d["reqs"] if x["status"] in ("pending", "deciding", "expired")]
     old = [x for x in d["reqs"] if x not in live][-500:]
     d["reqs"] = sorted(live + old, key=lambda x: x["n"])
-    old = _read(_sp(tk)) or {}
-    for s in d["rules"]:   # 规则按键存：主体（字典的键）也得是键或主控；原来就在的主体是老数据，不重新判
-        if s != CONTROLLER and s not in (old.get("rules") or {}): tk.members.check_ref(tk, "subject", s, tk.tr("member.where_perms"), tk.tr("member.rules_subject"))
-    tk.members.check_refs(tk, d, tk.tr("member.where_perms"), old)
     tk.fsio.write_json(_sp(tk), d, 1)
 
 
