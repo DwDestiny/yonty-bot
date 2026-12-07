@@ -398,6 +398,62 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(cfg.read_bytes(), before, "换渠道生成失败时，新渠道加进 config.json 的键也必须撤掉")
         self.assertFalse((self.inst / "state" / "wecom-credentials.json").exists())
 
+    def test_interactive_feishu_writes_lark_config_only_after_the_last_question(self):
+        """交互式飞书：lark-cli 的全局配置要等最后一问答完才写（M14）。问答中途（比如用户在最后一问上走人），
+        用户机器上的 lark-cli 全局配置不能已经被动过；生成之前它必须已经写好。"""
+        cf = self.home / ".lark-cli" / "config.json"
+        asked, written_at_scaffold = [], []
+
+        def visible(prompt):
+            if "实例目录" in prompt: return str(self.inst)
+            if "App ID" in prompt: return "cli_late"
+            if "主人 open_id" in prompt: return "ou_owner"
+            asked.append((prompt, cf.exists()))
+            return ""
+
+        def scaffold(inst, env):
+            written_at_scaffold.append(cf.exists())
+            Path(inst, "scaffolded").write_text("yes", encoding="utf-8")
+            return 0, "", ""
+
+        wiz = S.Wizard(answers={}, interactive=True, input_func=visible, secret_func=lambda prompt: "late-secret", out=self.out, err=self.err,
+                       env=dict(self.env), im_validator=self.validator, scaffold_runner=scaffold)
+        got = wiz.run()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertTrue(any("机器人 open_id" in p for p, _ in asked), "该一路问到最后一问：\n" + "\n".join(p for p, _ in asked))
+        self.assertEqual([p for p, written in asked if written], [], "还有问题没答完，lark-cli 的全局配置就已经写上了")
+        self.assertEqual(written_at_scaffold, [True], "生成之前该已经写好 lark-cli 的全局配置")
+        self.assertEqual(json.loads(cf.read_text(encoding="utf-8"))["appId"], "cli_late")
+        self.assertNotIn("late-secret", self.out.getvalue() + self.err.getvalue())
+
+    def test_failed_rerun_restores_the_current_symlink(self):
+        """已有实例生成失败时 current 要回到原样（M16）：scaffold 已经把它掰到新 release 的，回滚掰回原 release、撤掉新 release；
+        原来就没有 current 的，回滚撤掉它。"""
+        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+
+        def switching_scaffold(inst, env):
+            Path(inst, "releases", "newrel").mkdir(parents=True, exist_ok=True)
+            tmp = Path(inst, "current.tmp")
+            tmp.symlink_to("releases/newrel")
+            os.replace(tmp, Path(inst, "current"))
+            return 1, "", "boom"
+
+        old = self.inst / "releases" / "oldrel"
+        old.mkdir(parents=True)
+        os.symlink("releases/oldrel", self.inst / "current")
+        got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=switching_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertEqual(os.readlink(self.inst / "current"), "releases/oldrel", "M16：生成失败后 current 必须掰回原 release")
+        self.assertFalse((self.inst / "releases" / "newrel").exists(), "这次新建的 release 要撤掉")
+        self.assertTrue(old.is_dir(), "原来的 release 不许动")
+
+        os.unlink(self.inst / "current")
+        got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=switching_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertFalse(os.path.lexists(self.inst / "current"), "原来没有 current 的，回滚后也不能留下")
+        self.assertFalse((self.inst / "releases" / "newrel").exists())
+
     def test_answers_reject_null_and_numbers_for_known_keys(self):
         for key, val in (("name", None), ("instance_dir", 123), ("owner_open_id", 7)):
             with self.subTest(key=key):
