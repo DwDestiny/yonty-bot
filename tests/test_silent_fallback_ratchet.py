@@ -4,9 +4,14 @@ Input:  app/**/*.py 的 AST；本文件里的登记表 REGISTRY
 Output: unittest 结果；红的时候每条带位置和改法
 Pos:    tests/ 下的静态棘轮，不连任何服务
 
-扫的是 except 分支里的三种静默兜底：pass、continue、return 一个空默认值
-（None、False、0、空串、空列表/字典/集合，或全由这些值组成的元组）。
+扫的是 except 分支里的静默兜底：pass、continue、break、return/赋值一个空默认值
+（None、False、0、空串、空列表/字典/集合，或全由这些值组成的元组）、
+`or 空默认值`、三元里某一臂是空默认值、`sys.exit(0)` / `raise SystemExit(0)`。
 return None, "原因" 这类带用户可见原因的返回值不算；抛错、决定日志、回执里写明原因的也不算。
+
+看不见的写法：把异常对象或它的文字原样传下去（`x = e`、`x = str(e)`，下游拿它当原因还是当数据，
+AST 判不出来）；把默认值藏进导入的常量、帮助函数或复杂对象语义里。新钩子不靠扫写法兜底：
+本文件会把 app/hooks/ 下的 Python 护栏逐个用坏输入真跑一次，没装失败关闭就红。
 
 登记表每条是 (文件, 函数, 种类, 源码片段) -> 次数。存量只许减：
 - 新增或变多：先改成报错，或把原因写进用户看得见的回执/决策日志；确实只能静默的，评审后在登记表补原因并单独放行。
@@ -14,6 +19,10 @@ return None, "原因" 这类带用户可见原因的返回值不算；抛错、�
 """
 import ast
 import collections
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -335,6 +344,8 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
  ('app/wfpath.py', '_open_one', 'assign-default', 'is_link = False'): 1,
  ('app/wfpath.py', '_open_secure', 'assign-default', 'rp = ""'): 2,
+ ('app/tasks.py', '_inbox_state', 'assign-default', 'st = {"fetched": {}, "ack": {}}'): 1,
+ ('app/wfpath.py', 'link_hops', 'break', 'break'): 1,
 }
 
 
@@ -345,6 +356,57 @@ def is_default(n):
     if isinstance(n, ast.Tuple) and (not n.elts or all(is_default(x) for x in n.elts)): return True
     if isinstance(n, ast.Call) and not n.args and not n.keywords and isinstance(n.func, ast.Name) and n.func.id in ('list', 'dict', 'tuple', 'set', 'frozenset'): return True
     return False
+
+
+def emptyish(n):
+    """会被当成“没有结果”的空默认值。0 常见于计数器，单凭它不算静默兜底。"""
+    return is_default(n) and not (isinstance(n, ast.Constant) and n.value == 0)
+
+
+def nested_default_shape(n):
+    """写死的嵌套放行配置：{'private': {'paths': []}} 这种，叶子落到空默认值。"""
+    if emptyish(n): return True
+    if isinstance(n, ast.Dict): return bool(n.values) and all(nested_default_shape(v) for v in n.values if v is not None)
+    if isinstance(n, (ast.List, ast.Tuple, ast.Set)): return bool(n.elts) and all(nested_default_shape(x) for x in n.elts)
+    return False
+
+
+def has_or_default(n):
+    """表达式的结果本身是不是 `x or 空默认值`；藏在深层参数里的 `cfg or {}` 不一定决定返回值，不算。"""
+    if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or): return any(emptyish(v) for v in n.values[1:])
+    if isinstance(n, ast.Call) and n.args: return has_or_default(n.args[0])
+    if isinstance(n, ast.IfExp): return has_or_default(n.body) or has_or_default(n.orelse)
+    return False
+
+
+def ifexp_has_default(n):
+    if not isinstance(n, ast.IfExp): return False
+    if emptyish(n.body) and emptyish(n.orelse): return True
+    # 另一臂是函数调用时，None/空值常常是“没有错误/不用处理”的正常控制流；静态看不出来，先不算
+    for empty, other in ((emptyish(n.body), n.orelse), (emptyish(n.orelse), n.body)):
+        if empty and not isinstance(other, ast.Call): return True
+    return has_or_default(n.body) or has_or_default(n.orelse)
+
+
+def zero_exit_call(n):
+    if not isinstance(n, ast.Call): return False
+    f = n.func
+    name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
+    base = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ''
+    if name != 'exit' or (base and base != 'sys'): return False
+    return not n.args or is_default(n.args[0])
+
+
+def zero_system_exit(n):
+    if not isinstance(n, ast.Raise) or n.exc is None: return False
+    x = n.exc
+    if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == 'SystemExit':
+        return not x.args or is_default(x.args[0])
+    return isinstance(x, ast.Name) and x.id == 'SystemExit'
+
+
+def defaultish_expr(n):
+    return is_default(n) or nested_default_shape(n) or has_or_default(n) or ifexp_has_default(n)
 
 
 def _src(text, n):
@@ -403,7 +465,10 @@ def scan_text(text, rel='<memory>'):
         kind = ''
         if isinstance(n, ast.Pass): kind = 'pass'
         elif isinstance(n, ast.Continue): kind = 'continue'
-        elif isinstance(n, ast.Return) and is_default(n.value): kind = 'return-default'
+        elif isinstance(n, ast.Break): kind = 'break'
+        elif isinstance(n, ast.Return) and (is_default(n.value) or ifexp_has_default(n.value) or zero_exit_call(n.value)): kind = 'return-default'
+        elif isinstance(n, ast.Expr) and zero_exit_call(n.value): kind = 'exit-allow'
+        elif zero_system_exit(n): kind = 'exit-allow'
         if kind:
             handler, boundary = in_except(n)
             if handler is not None and not boundary:
@@ -412,8 +477,17 @@ def scan_text(text, rel='<memory>'):
     # except 里把变量改回空默认值：就算默认值在分支里 return、分支外 return，或只是换掉结果状态，都算静默兜底
     for h in [x for x in ast.walk(tree) if isinstance(x, ast.ExceptHandler)]:
         for n in _walk_no_nested(h):
-            if isinstance(n, ast.Assign) and is_default(n.value) or isinstance(n, ast.AnnAssign) and n.value is not None and is_default(n.value):
+            if isinstance(n, ast.Assign) and defaultish_expr(n.value) or isinstance(n, ast.AnnAssign) and n.value is not None and defaultish_expr(n.value):
                 rows.append((rel, scope_of(n), 'assign-default', _src(text, n), n.lineno))
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'setdefault' and len(n.args) >= 2 and is_default(n.args[1]):
+                rows.append((rel, scope_of(n), 'mutate-default', _src(text, n), n.lineno))
+
+    # finally 里把结果改回空默认值：异常路径和正常路径都被它盖住
+    for tr in [x for x in ast.walk(tree) if isinstance(x, ast.Try) and x.finalbody]:
+        for n in list(tr.finalbody):
+            for x in [n] + list(_walk_no_nested(n)):
+                if isinstance(x, ast.Assign) and (has_or_default(x.value) or ifexp_has_default(x.value)):
+                    rows.append((rel, scope_of(x), 'assign-default', _src(text, x), x.lineno))
 
     # contextlib.suppress 本身就是静默兜底：with 和装饰器两种写法都算
     for n in ast.walk(tree):
@@ -436,6 +510,48 @@ def scan_text(text, rel='<memory>'):
                 rows.append((rel, fn.name, 'or-default', _src(text, n), n.lineno))
     return rows
 
+SUPPORT_HOOKS = {'hook_failclosed.py', 'hook_supervisor.py', 'wire_check.py'}
+
+
+def scaffold_wired_hooks():
+    """scaffold 的 settings 里 hook("x.py") 接进去的钩子清单。清单只是盘点，安全断言靠下面的真实运行。"""
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'settings' for t in n.targets):
+            for x in ast.walk(n.value):
+                if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == 'hook' and x.args and isinstance(x.args[0], ast.Constant):
+                    out.add(x.args[0].value)
+    return out
+
+
+def guard_hook_inventory():
+    """行为结构测试管所有 Python 护栏入口：app/hooks/ 下的，加上 scaffold 接进 settings 的。支撑进程和兜底模块不是入口。"""
+    disk = {p.name for p in (APP / 'hooks').glob('*.py')} - SUPPORT_HOOKS
+    return sorted(disk | {x for x in scaffold_wired_hooks() if x.endswith('.py')} - SUPPORT_HOOKS)
+
+
+def hook_failclosed_problems():
+    """每个护栏入口都吃同一份坏 JSON：未捕获异常必须失败关闭 exit 2、没有 traceback。新钩子没装 hook_failclosed 这里立刻红。"""
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        cfg = Path(td) / 'config.json'; cfg.write_text('{}', encoding='utf-8')
+        env = dict(os.environ, FCB_CONFIG=str(cfg), FCB_TASK_ID='1', FCB_OWNER='1', PYTHONDONTWRITEBYTECODE='1')
+        for name in guard_hook_inventory():
+            path = APP / 'hooks' / name
+            if not path.exists():
+                problems.append(f'scaffold 接进的钩子不存在：{name}')
+                continue
+            try:
+                r = subprocess.run([sys.executable, str(path)], input='not json', capture_output=True, text=True, env=env, timeout=12)
+            except subprocess.TimeoutExpired:
+                problems.append(f'{name} 吃坏输入 12 秒没退出')
+                continue
+            if r.returncode != 2 or 'Traceback (most recent call last)' in r.stderr:
+                problems.append(f'{name} 内部异常没有失败关闭：exit {r.returncode}，stderr 末尾 {(r.stderr or "")[-120:]!r}。装 hook_failclosed.install()。')
+    return problems
+
+
 def scan_app():
     rows = []
     for p in sorted(APP.rglob('*.py')):
@@ -457,17 +573,19 @@ class SilentFallbackRatchetTest(unittest.TestCase):
         self.assertEqual(counts(scan_text(nested)), collections.Counter({('<memory>', 'g', 'pass', 'pass'): 1}))
 
     def test_registry_only_shrinks(self):
-        now = counts(scan_app())
+        scanned = scan_app()
+        now = counts(scanned)
         old = collections.Counter(REGISTRY)
         extra = now - old
         missing = old - now
         problems = []
         for key, n in sorted(extra.items()):
-            rows = [r for r in scan_app() if r[:4] == key]
+            rows = [r for r in scanned if r[:4] == key]
             at = rows[0][-1] if rows else 0
             problems.append(f'新增 {n} 处 {key[0]}:{key[1]} 第 {at} 行 {key[2]} `{key[3]}`。{FIX}')
         for key, n in sorted(missing.items()):
             problems.append(f'少了 {n} 处 {key[0]}:{key[1]} {key[2]} `{key[3]}`：这是好事，把 REGISTRY 对应条数减掉；不是删掉失败的原因。')
+        problems += hook_failclosed_problems()
         self.assertEqual(problems, [], '\n'.join(problems))
 
 

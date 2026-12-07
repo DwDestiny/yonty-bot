@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
@@ -68,6 +69,32 @@ class WorkflowGuardTest(unittest.TestCase):
         self.write_projects(str(wf))
         self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
         self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
+
+    def test_internal_error_fails_closed_without_traceback(self):
+        """private_guard 依赖 hook_failclosed：坏 JSON 是内部异常，exit 2 且不吐 traceback。"""
+        r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input='not json',
+                           capture_output=True, text=True, env=self.e.clean_env())
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn('Traceback (most recent call last)', r.stderr)
+        self.assertIn('没跑成', r.stderr)
+
+    def test_failclosed_survives_exception_str_raising(self):
+        """异常自己的 str() 再抛：写原因改用固定文字，退出码仍是 2。"""
+        hook = Path(__file__).resolve().parents[1] / 'app' / 'hooks' / 'hook_failclosed.py'
+        code = """import importlib.util, sys
+p = sys.argv[1]
+spec = importlib.util.spec_from_file_location('hfc', p)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.install()
+class Bad(Exception):
+    def __str__(self): raise RuntimeError('str also broken')
+raise Bad('x')
+"""
+        r = subprocess.run([sys.executable, '-c', code, str(hook)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn('Traceback (most recent call last)', r.stderr)
+        self.assertIn('没跑成', r.stderr)
+
 
 
 if __name__ == '__main__':

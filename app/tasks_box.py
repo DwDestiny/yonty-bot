@@ -269,7 +269,7 @@ def probe_box(scope_path, repo=None, files=()):
             if os.path.exists(p) and tk._under(p, hidden)]
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:
-        tk.decide("探针沙箱没搭成", why=str(e)[:300])
+        tk.decide("probe_box_failed", why=str(e)[:300])
         return None   # 配置正则写错：探针按跑不了处理，调用方提醒主人；不能抛出去拖垮同一拍别的定时任务
     return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + cover + ["--tmpfs", tk.ROOT]
 

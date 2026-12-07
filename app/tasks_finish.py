@@ -18,7 +18,8 @@ def guard_check(cmd, t):
     try:
         with open(tk.SETTINGS) as f: groups = json.load(f).get("hooks", {}).get("PreToolUse", [])
     except Exception:
-        return "读不到钩子配置，验证命令不跑"
+        lines = tk.settings_problem_lines()
+        return lines[0] if lines else tk.tr("hooksettings.line", path=tk.SETTINGS, problem=tk.tr("hooksettings.problem.unreadable", error="unknown"))
     o = t["origin"]
     env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel", "feishu"), t["id"])
     data = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t["worktree"]})
@@ -29,8 +30,12 @@ def guard_check(cmd, t):
             except re.error: hit = True   # matcher 写错按命中处理：钩子该跑就跑，不因配置坏了跳过护栏
             if not hit: continue
         for h in g.get("hooks", []):
-            r = subprocess.run(h["command"], shell=True, input=data, capture_output=True, text=True, env=env, cwd=tk.ROOT if t.get("clone") or not os.path.isdir(t["worktree"]) else t["worktree"])
+            try: r = subprocess.run(h["command"], shell=True, input=data, capture_output=True, text=True, env=env, cwd=tk.ROOT if t.get("clone") or not os.path.isdir(t["worktree"]) else t["worktree"])
+            except OSError as e: return tk.tr("verify.hook_spawn_error", error=e)
             if r.returncode == 2: return (r.stderr or "被护栏拦下").strip()[-300:]
+            if r.returncode:
+                detail = (r.stderr or r.stdout or "").strip()[-180:]
+                return tk.tr("verify.hook_error", rc=r.returncode, tail=("。输出：" + detail) if detail else "")
     return None
 
 

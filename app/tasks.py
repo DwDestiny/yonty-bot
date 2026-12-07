@@ -66,6 +66,27 @@ INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
+
+def settings_problem_lines(path=SETTINGS):
+    """实例 claude-settings.json 能不能作为验证护栏用。有问题返回一条用户可见写法：哪个文件、影响、怎么修。"""
+    try:
+        with open(path, encoding="utf-8") as f: text = f.read()
+    except FileNotFoundError: problem = tr("hooksettings.problem.missing")
+    except (OSError, UnicodeDecodeError) as e: problem = tr("hooksettings.problem.unreadable", error=e)
+    else:
+        if not text.strip(): problem = tr("hooksettings.problem.empty")
+        else:
+            try: data = json.loads(text)
+            except (json.JSONDecodeError, RecursionError) as e: problem = tr("hooksettings.problem.bad_json", error=e)
+            else:
+                if not isinstance(data, dict): problem = tr("hooksettings.problem.bad_shape")
+                else:
+                    hooks = data.get("hooks")
+                    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+                    wired = isinstance(pre, list) and any(isinstance(g, dict) and any(isinstance(h, dict) and h.get("command") for h in (g.get("hooks") or [])) for g in pre)
+                    if not wired: problem = tr("hooksettings.problem.no_pre")
+                    else: return []
+    return [tr("hooksettings.line", path=path, problem=problem)]
 def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)
 
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)

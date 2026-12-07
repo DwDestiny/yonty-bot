@@ -661,8 +661,11 @@ class TaskTest(unittest.TestCase):
     def test_invalid_private_regex_is_visible_and_repo_check_refuses(self):
         """private.paths 的正则写错：/status 明说怎么改，仓库检查失败关闭，不把这条规则当不存在。"""
         bp, tp = list(self.b.CFG.get('private', {}).get('paths', [])), list(self.t.CFG.get('private', {}).get('paths', []))
-        self.addCleanup(lambda: (self.b.CFG['private'].__setitem__('paths', bp), self.t.CFG['private'].__setitem__('paths', tp)))
+        cfg_file = self.inst / 'config.json'; keep_cfg = cfg_file.read_text(encoding='utf-8')
+        self.addCleanup(lambda: (self.b.CFG['private'].__setitem__('paths', bp), self.t.CFG['private'].__setitem__('paths', tp), cfg_file.write_text(keep_cfg, encoding='utf-8')))
         self.b.CFG['private']['paths'] = bp + ['[']; self.t.CFG['private']['paths'] = tp + ['[']
+        cur = json.loads(keep_cfg); cur['private']['paths'] = list(cur.get('private', {}).get('paths', [])) + ['[']
+        cfg_file.write_text(json.dumps(cur, ensure_ascii=False), encoding='utf-8')
         st = self.b.status_text(self.ev('/status', chat_type='p2p'))
         self.assertIn('private.paths 第 2 条', st); self.assertIn('重启服务', st)
         repo, err = self.t.check_repo(str(self.repo))
@@ -1080,6 +1083,7 @@ class TaskTest(unittest.TestCase):
 
     def test_verify_command_goes_through_guards(self):
         settings = self.inst / 'claude-settings.json'
+        settings_original = settings.read_text(encoding='utf-8')
         settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [
             {'type': 'command', 'command': f'{sys.executable} {TEMPLATES / "hooks" / "git_guard.py"}'}]}]}}))
         try:
@@ -1090,7 +1094,43 @@ class TaskTest(unittest.TestCase):
             self.assertFalse(ok); self.assertIn('护栏', out)
             ok, _ = self.t.run_verify(dict(t, verify='true'))
             self.assertTrue(ok)
-        finally: settings.unlink()
+        finally: settings.write_text(settings_original, encoding='utf-8')
+
+    def test_settings_missing_or_bad_is_visible_and_verify_fails_closed(self):
+        """claude-settings.json 没了、坏了、空着：/status 和启动体检写明哪个文件、所有验证会拦、怎么修；验证回执同样写清。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', '')):
+            with self.subTest(label):
+                if write is None: settings.unlink()
+                else: settings.write_text(write, encoding='utf-8')
+                lines = self.b.config_problem_lines()
+                self.assertTrue(lines, label)
+                line = lines[0]
+                self.assertIn('claude-settings.json', line); self.assertIn('所有验证都会被拦下', line); self.assertIn('重跑 scaffold 升级会补上', line)
+                st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+                self.assertIn('claude-settings.json', st); self.assertIn('所有验证都会被拦下', st); self.assertIn('重跑 scaffold 升级会补上', st)
+                why = self.t.guard_check('true', t)
+                self.assertIn('claude-settings.json', why); self.assertIn('所有验证都会被拦下', why); self.assertIn('重跑 scaffold 升级会补上', why)
+                v = self.t.run_verify(t)
+                self.assertEqual(v.kind, 'infra'); self.assertIn('claude-settings.json', v[1]); self.assertIn('所有验证都会被拦下', v[1]); self.assertIn('重跑 scaffold 升级会补上', v[1])
+                settings.write_text(keep, encoding='utf-8')
+
+    def test_verify_gate_blocks_when_hook_command_is_dead(self):
+        """钩子命令起不来不是放行：exit 2 是明确拦，127/1 这类非零都是钩子坏了，同样拦并说清。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        for bad, rc in ((keep.replace(sys.executable, '/不存在的/python3'), '127'), (keep.replace(sys.executable, '/bin/false'), '1')):
+            self.assertNotEqual(bad, keep)
+            settings.write_text(bad, encoding='utf-8')
+            why = self.t.guard_check('true', t)
+            self.assertIn('钩子坏了', why); self.assertIn('退出码 ' + rc, why); self.assertIn('claude-settings.json', why); self.assertIn('重跑 scaffold 升级', why)
+        settings.write_text(keep, encoding='utf-8')
+        self.assertIsNone(self.t.guard_check('true', t))
 
     def test_task_checkpoint_hands_back_and_resumes(self):
         bindir = self.fake_bin('sys.stdin.read()\nprint(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "result": "干了一半", "is_error": True, "total_cost_usd": 20, "session_id": "x"}))\n')

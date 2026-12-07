@@ -667,8 +667,8 @@ def tick(tk, now=None, upgrading=False):
         except Exception as e:
             why = f"{type(e).__name__}: {e}"
             sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "tick_error"; sc["paused_at"] = now
-            tk.decide("定时任务出错", schedule=sc["ref"], why=why[:300])
-            alerts.append(f"定时任务 {sc['ref']}「{sc.get('name') or ''}」这一拍处理出错，已先暂停：{why}。若是配置或探针脚本写错，按原因改 config.json、范围文件或脚本；修好后主人发 /schedule resume {sc['ref']}，不要了发 /schedule stop {sc['ref']}。同一拍的别的定时任务不受影响。")
+            tk.decide("schedule_tick_error", schedule=sc["ref"], why=why[:300])
+            alerts.append(tk.tr("schedule.tick_error", ref=sc["ref"], name=sc.get("name") or "", why=why))
             _merge_save(tk, before, sc)
     return alerts
 
