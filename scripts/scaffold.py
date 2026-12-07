@@ -270,20 +270,28 @@ def write_atomic(path, text):
 
 
 def write_timezone_cfg(value):
-    """生成收尾时把 timezone 写进 config.json。patch_json 写前重读、只动这个顶层键；config.json 是软链时写它指向的真文件。"""
+    """把 timezone 写进 config.json。patch_json 写前重读、只动这个顶层键；config.json 是软链时写它指向的真文件。
+    写不进就抛错：调用点在切换 current 之前，升级不能把新代码换上去了才发现钟点要用的配置没写进去。"""
+    real = os.path.realpath(CFG_FILE)
+    where = CFG_FILE if real == CFG_FILE else f"{CFG_FILE}（实际文件 {real}）"
     try:
         with open(CFG_FILE, encoding="utf-8") as f: current = json.load(f)
         if not isinstance(current, dict): raise ValueError("top level is not an object")
         cur = current.get("timezone")
         if isinstance(cur, str) and cur.strip(): return ""
         if cur is not None and not isinstance(cur, str):
-            NOTES.append(f"时区没写进 {CFG_FILE}：写前重读时 timezone 不是字符串；config.json 没动")
-            return ""
+            raise RuntimeError(f"时区要写进 {where}，没写成：写前重读时 timezone 不是字符串")
         changed = fsio.patch_json(CFG_FILE, {"timezone": value})
+    except RuntimeError: raise
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
-        NOTES.append(f"时区没写进 {CFG_FILE}：写前重读或写入时失败（{e}）；生成用的文件已写好，config.json 没动")
-        return ""
+        raise RuntimeError(f"时区要写进 {where}，没写成：{e}") from e
     return value if changed else ""
+
+TZ_WRITTEN = ""
+if TZ_WRITE:
+    try: TZ_WRITTEN = write_timezone_cfg(TZ_WRITE)
+    except RuntimeError as e:
+        die(f"{e}。怎么办：让运行用户能写这个文件（或把 config.json 的软链指向可写的真文件），再重跑；实例留在旧版本，current 没换")
 
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
@@ -622,10 +630,9 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     print("npm install:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
 if TZ_WRITE:
-    _tz_written = write_timezone_cfg(TZ_WRITE)
-    if _tz_written and TZ_UPGRADE:
+    if TZ_WRITTEN and TZ_UPGRADE:
         print(f"时区：补了 {TZ_WRITE}，定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
-    elif _tz_written:
+    elif TZ_WRITTEN:
         print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
 if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
 else: print(f"完成（Yonty Bot v{VERSION}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")
