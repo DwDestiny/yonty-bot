@@ -101,7 +101,9 @@ jobs:
             sleep 5
             "$@"
           }
-          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           fp=""
           for pkg in python3-venv; do
             v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
@@ -161,13 +163,45 @@ jobs:
             sleep 5
             "$@"
           }
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
+          echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
+          # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
+          # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
+          logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          bounded() {
+            local secs="$1" name="$2"; shift 2
+            local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
+            timeout --kill-after=10 "$secs" "$@" > "$log" 2>&1 &
+            pid=$!
+            while kill -0 "$pid" 2>/dev/null && ((SECONDS - t < secs + 15)); do
+              if (( !snap && SECONDS - t >= 30 )); then
+                snap=1
+                echo "--- $name 跑了 30 秒还没完，记下现场："
+                uptime
+                ps -eo pid,etimes,stat,args | grep -E 'apt|dpkg|mandb|fc-cache|pip|curl' | grep -v grep || true
+              fi
+              sleep 0.2
+            done
+            wait "$pid" || rc=$?
+            last_rc="$rc"
+            if [ "$rc" -eq 0 ]; then
+              echo "$name：过，$((SECONDS - t)) 秒（上限 $secs 秒）"
+            else
+              echo "$name：没过，退出码 $rc（124 是超时），$((SECONDS - t)) 秒。输出最后 40 行（全文在 $log）：" >&2
+              tail -n 40 "$log" >&2
+            fi
+            return "$rc"
+          }
           shopt -s nullglob
           pkgs=(python3-venv)
           download_system() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install "${pkgs[@]}" > /dev/null
+            bounded 90 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" --download-only -y install "${pkgs[@]}"
           }
           install_system() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "${pkgs[@]}" > /dev/null
+            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" install -y "${pkgs[@]}"
           }
           save_system_debs() {
             local fresh=(/var/cache/apt/archives/*.deb)
@@ -182,6 +216,7 @@ jobs:
           retry_once download_system
           save_system_debs
           if ! retry_once install_system; then
+            [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
             echo "apt 包安装失败，清掉缓存里的 .deb，重下一次再装" >&2
             rm -f "$HOME"/.cache/yonty-ci/apt-archives/*.deb
             sudo rm -f /var/cache/apt/archives/*.deb
@@ -194,12 +229,17 @@ jobs:
           fontdeb="$fontdir/fonts-noto-cjk.deb"
           fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          # 缓存里的本地包用 dpkg -i 装，不碰网络。实跑见过 apt-get install 拿着本地包仍去镜像下载，卡在连接上。
           install_fonts() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+            if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
+            # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
+            [ "$last_rc" = 124 ] && return 124
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
+            dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
-            (cd "$fonttmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+            (cd "$fonttmp" && bounded 120 fonts-download apt-get "${apt_net[@]}" download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
           }
           cache_fonts_deb() {
             mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
@@ -213,6 +253,7 @@ jobs:
             cache_fonts_deb
           fi
           if ! retry_once install_fonts; then
+            [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
             echo "字体包安装失败，删掉缓存里的包，重下一次再装" >&2
             rm -f "$fontdeb"
             retry_once download_fonts
@@ -221,17 +262,21 @@ jobs:
           fi
 
           python3 -m venv "$RUNNER_TEMP/venv"
-          retry_once "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary=:all: fonttools==4.46.0
+          retry_once bounded 90 pip-fonttools "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: fonttools==4.46.0
           chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
           if [ -z "$chrome" ]; then
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            # 缓存里的本地包用 dpkg -i 装，不碰网络；缺依赖的由 apt 补（走网络）。最后核对包确实是装好的状态。
             install_chrome() {
-              sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+              if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
+              [ "$last_rc" = 124 ] && return 124
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
+              dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
-              curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
+              bounded 300 chrome-download curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
                 dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
             }
             if [ -f "$chromedeb" ] && ! dpkg-deb --info "$chromedeb" >/dev/null 2>&1; then rm -f "$chromedeb"; fi
@@ -240,6 +285,7 @@ jobs:
               mv "$chromedeb.tmp" "$chromedeb"
             fi
             if ! retry_once install_chrome; then
+              [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
               echo "Chrome 包安装失败，删掉缓存里的包，重下一次再装" >&2
               rm -f "$chromedeb"
               retry_once download_chrome
@@ -318,7 +364,9 @@ jobs:
             sleep 5
             "$@"
           }
-          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           fp=""
           for pkg in bubblewrap ripgrep python3-venv; do
             v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
@@ -357,13 +405,45 @@ jobs:
             sleep 5
             "$@"
           }
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
+          echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
+          # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
+          # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
+          logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          bounded() {
+            local secs="$1" name="$2"; shift 2
+            local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
+            timeout --kill-after=10 "$secs" "$@" > "$log" 2>&1 &
+            pid=$!
+            while kill -0 "$pid" 2>/dev/null && ((SECONDS - t < secs + 15)); do
+              if (( !snap && SECONDS - t >= 30 )); then
+                snap=1
+                echo "--- $name 跑了 30 秒还没完，记下现场："
+                uptime
+                ps -eo pid,etimes,stat,args | grep -E 'apt|dpkg|mandb|fc-cache|pip|curl' | grep -v grep || true
+              fi
+              sleep 0.2
+            done
+            wait "$pid" || rc=$?
+            last_rc="$rc"
+            if [ "$rc" -eq 0 ]; then
+              echo "$name：过，$((SECONDS - t)) 秒（上限 $secs 秒）"
+            else
+              echo "$name：没过，退出码 $rc（124 是超时），$((SECONDS - t)) 秒。输出最后 40 行（全文在 $log）：" >&2
+              tail -n 40 "$log" >&2
+            fi
+            return "$rc"
+          }
           shopt -s nullglob
           pkgs=(bubblewrap ripgrep python3-venv)
           download_system() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install "${pkgs[@]}" > /dev/null
+            bounded 90 apt-download sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" --download-only -y install "${pkgs[@]}"
           }
           install_system() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "${pkgs[@]}" > /dev/null
+            bounded 90 apt-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" install -y "${pkgs[@]}"
           }
           save_system_debs() {
             local fresh=(/var/cache/apt/archives/*.deb)
@@ -378,6 +458,7 @@ jobs:
           retry_once download_system
           save_system_debs
           if ! retry_once install_system; then
+            [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
             echo "apt 包安装失败，清掉缓存里的 .deb，重下一次再装" >&2
             rm -f "$HOME"/.cache/yonty-ci/apt-archives/*.deb
             sudo rm -f /var/cache/apt/archives/*.deb
@@ -443,16 +524,53 @@ jobs:
             sleep 5
             "$@"
           }
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
+          echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
+          # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
+          # 跑满 30 秒还没完，趁它还卡着把现场（负载、装包进程）记进日志。以后挂了看得出卡在哪。last_rc 是最后一条的退出码。
+          logs="$RUNNER_TEMP/ci-install"; mkdir -p "$logs"; runs=0
+          # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
+          apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          bounded() {
+            local secs="$1" name="$2"; shift 2
+            local log="$logs/$name.$((++runs)).log" rc=0 t=$SECONDS snap=0 pid
+            timeout --kill-after=10 "$secs" "$@" > "$log" 2>&1 &
+            pid=$!
+            while kill -0 "$pid" 2>/dev/null && ((SECONDS - t < secs + 15)); do
+              if (( !snap && SECONDS - t >= 30 )); then
+                snap=1
+                echo "--- $name 跑了 30 秒还没完，记下现场："
+                uptime
+                ps -eo pid,etimes,stat,args | grep -E 'apt|dpkg|mandb|fc-cache|pip|curl' | grep -v grep || true
+              fi
+              sleep 0.2
+            done
+            wait "$pid" || rc=$?
+            last_rc="$rc"
+            if [ "$rc" -eq 0 ]; then
+              echo "$name：过，$((SECONDS - t)) 秒（上限 $secs 秒）"
+            else
+              echo "$name：没过，退出码 $rc（124 是超时），$((SECONDS - t)) 秒。输出最后 40 行（全文在 $log）：" >&2
+              tail -n 40 "$log" >&2
+            fi
+            return "$rc"
+          }
           fontdir="$HOME/.cache/yonty-ci/fonts-noto-cjk"
           fontdeb="$fontdir/fonts-noto-cjk.deb"
           fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          # 缓存里的本地包用 dpkg -i 装，不碰网络。实跑见过 apt-get install 拿着本地包仍去镜像下载，卡在连接上。
           install_fonts() {
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+            if bounded 180 fonts-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$fontdeb"; then return 0; fi
+            # dpkg 没过又没超时：缺依赖的由 apt 补依赖、完成配置（这一步走网络）。最后核对包确实是装好的状态。
+            [ "$last_rc" = 124 ] && return 124
+            bounded 120 fonts-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
+            dpkg-query -W -f='${Status}' fonts-noto-cjk 2>/dev/null | grep -q 'install ok installed'
           }
           download_fonts() {
             rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
-            (cd "$fonttmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+            (cd "$fonttmp" && bounded 120 fonts-download apt-get "${apt_net[@]}" download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
           }
           cache_fonts_deb() {
             mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
@@ -466,6 +584,7 @@ jobs:
             cache_fonts_deb
           fi
           if ! retry_once install_fonts; then
+            [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
             echo "字体包安装失败，删掉缓存里的包，重下一次再装" >&2
             rm -f "$fontdeb"
             retry_once download_fonts
@@ -474,17 +593,21 @@ jobs:
           fi
 
           python3 -m venv "$RUNNER_TEMP/venv"
-          retry_once "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary=:all: fonttools==4.46.0
+          retry_once bounded 90 pip-fonttools "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: fonttools==4.46.0
           chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
           if [ -z "$chrome" ]; then
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            # 缓存里的本地包用 dpkg -i 装，不碰网络；缺依赖的由 apt 补（走网络）。最后核对包确实是装好的状态。
             install_chrome() {
-              sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+              if bounded 180 chrome-install sudo env DEBIAN_FRONTEND=noninteractive dpkg -i "$chromedeb"; then return 0; fi
+              [ "$last_rc" = 124 ] && return 124
+              bounded 120 chrome-fix-deps sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" -f install -y || true
+              dpkg-query -W -f='${Status}' google-chrome-stable 2>/dev/null | grep -q 'install ok installed'
             }
             download_chrome() {
-              curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
+              bounded 300 chrome-download curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
                 dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
             }
             if [ -f "$chromedeb" ] && ! dpkg-deb --info "$chromedeb" >/dev/null 2>&1; then rm -f "$chromedeb"; fi
@@ -493,6 +616,7 @@ jobs:
               mv "$chromedeb.tmp" "$chromedeb"
             fi
             if ! retry_once install_chrome; then
+              [ "$last_rc" = 124 ] && exit 124   # 超时不是包坏了，重下没用
               echo "Chrome 包安装失败，删掉缓存里的包，重下一次再装" >&2
               rm -f "$chromedeb"
               retry_once download_chrome

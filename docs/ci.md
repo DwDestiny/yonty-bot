@@ -64,13 +64,56 @@ apt 索引每次现更新，不缓存索引。缓存的是下载后的 `.deb`。
 
 每个缓存都写 `restore-keys`。apt 和浏览器用 ISO 年周前面的前缀，字体用候选版本摘要前面的前缀。精确键没命中时，`actions/cache` 恢复同前缀最近的一份缓存。需要保存时，作业结束仍按本周的精确键另存。这样每周头一趟能用上周的 `.deb`。apt 索引每次现更新，版本变了的包仍按新版本补下。
 
-apt 命中时先把 `.deb` 复制回 `/var/cache/apt/archives`，再跑安装。没命中时先 `--download-only` 下载，把新 `.deb` 复制进用户缓存，再跑同一个安装命令。字体和浏览器直接用缓存里的 `.deb` 安装。
+apt 命中时先把 `.deb` 复制回 `/var/cache/apt/archives`，再跑安装。没命中时先 `--download-only` 下载，把新 `.deb` 复制进用户缓存，再跑同一个安装命令。字体和浏览器直接用 `dpkg -i` 装缓存里的 `.deb`，不走网络。
 
-字体 `.deb` 的版本和键对不上，或包头坏了，先删掉重下。浏览器 `.deb` 的包头坏了，也先删掉重下。包头能读但安装或解包失败时，apt、字体和浏览器都删掉缓存里的包，重下一次再装。第二次安装仍失败，作业红。
+字体 `.deb` 的版本和键对不上，或包头坏了，先删掉重下。浏览器 `.deb` 的包头坏了，也先删掉重下。包头能读但安装或解包失败时，apt、字体和浏览器都删掉缓存里的包，重下一次再装。第二次安装仍失败，作业红。安装是超时的就不重下：包没问题，重下没用，直接让作业红。
 
-apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等 5 秒自动重试一次。第二次失败照样让作业红。现在的上限是：更新索引 4 分钟，测试片装系统包 6 分钟，装字体和浏览器 10 分钟，测试步骤 8 分钟，测试片整个作业 30 分钟。三个准备步骤的上限相加 20 分钟。即使全部用满，测试步骤仍有 8 分钟，余下 2 分钟给检出和小步骤。它们是兜底线，不是预期时长。缓存命中时，准备应远低于这些上限。
+apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等 5 秒自动重试一次。第二次失败照样让作业红。现在的上限是：更新索引 4 分钟，测试片装系统包 6 分钟，装字体和浏览器 10 分钟，测试步骤 8 分钟，测试片整个作业 30 分钟。三个准备步骤的上限相加 20 分钟。即使全部用满，测试步骤仍有 8 分钟，余下 2 分钟给检出和小步骤。它们是兜底线，不是预期时长。缓存命中时，准备应远低于这些上限。每条装包命令另有自己的时限，见下面的“装包步骤挂住过”。
 
 `actions/cache` 按 GitHub 的分支隔离规则共享：`main` 写出的缓存能被 `ci/<名字>` 分支恢复，不同的 `ci/<名字>` 分支之间不共享。第一次在新分支上没命中不是错误，装完会按同一分支保存。
+
+### 装包步骤挂住过：原因和现在怎么留证据
+
+2026-12-06 到 12-07，多条分支的多片在“装系统包和页面检查依赖的系统部分”和“装页面检查要的字体和浏览器”两步上没有任何输出，挂满 6 分钟和 10 分钟的步骤上限；同一次运行的其它片几秒就过。缓存命中时也挂，加缓存之前的几次运行，同样这两步 6 分钟超时。
+
+已核实的。前三条来自实跑 47927776998 的 `tests-20` 片，日志里有下面第 4 条留下的计时和现场；其余是读文件、读脚本和本机实验。
+
+- 装 `fonts-noto-cjk` 那条命令两次都挂满 180 秒。给它的是缓存里的本地 `.deb`，输出却是 `Need to get 61.2 MB` 和 `Get: http://azure.archive.ubuntu.com/ubuntu noble/main amd64 fonts-noto-cjk`：apt 绕开本地包去镜像下载，进程停在 `/usr/lib/apt/methods/http`，镜像连接卡住。缓存命中并没有省掉这次下载，装字体那一步一直在联网。
+- 同一次运行里装系统包 7 秒就过。man-db 不是这次的原因。
+- 这两步原来 `-qq` 加 `> /dev/null` 丢掉了全部输出，命令又没有自己的时限，所以一卡就等到步骤上限，日志看不出停在哪一行。它们是全仓唯一跑包安装的步骤。
+- 抢 dpkg 锁在自带机器上可以排除。镜像的构建脚本 `images/ubuntu/scripts/build/configure-apt.sh` 停掉并禁用了 `apt-daily` 和 `apt-daily-upgrade` 的定时器和服务，还卸载了 `unattended-upgrades`。本仓库的 apt 命令也带了 `DPkg::Lock::Timeout=60`，真被锁住会在两分钟左右报错，不会不响。
+- 镜像慢或连不上会让 apt 不响，是已知问题（[runner-images #14594](https://github.com/actions/runner-images/issues/14594)、[community #205360](https://github.com/orgs/community/discussions/205360)）。pip 带 `-q` 连不上也会打 `WARNING: Retrying` 和 `ERROR`（本机试过），不会一声不响。
+
+没查清的：apt 为什么不用本地包。本机是 Ubuntu 24.04、apt 2.8.4，用假包试了同版本、不同版本、归档名相同、`all` 架构、没装、已装、升级几种情形，给绝对路径时 apt 都用本地文件（`file:` 地址，`Need to get 0 B`），只有依赖没装时才去镜像取依赖。runner 上差在哪没能复现：可能是以 root 运行、镜像里的 apt 版本不同，或者日志前后几行还有别的信息。所以不再让 apt 经手本地包，改用 `dpkg -i`，它不碰网络。
+
+另外两条只是背景，这次不是原因：
+
+- man-db 触发器在 `ubuntu-24.04` 上拖慢装包有公开记录：[actions/runner #4030](https://github.com/actions/runner/issues/4030)，日志停在 `Processing triggers for man-db`，常见 77 秒，长的超过 7 分钟。`bubblewrap`、`ripgrep` 带手册页，会触发它（`python3-venv` 和字体不带）。`man-db.postinst` 的触发器段只认标记文件：`/var/lib/man-db/auto-update` 在就跑 `mandb`，不在就直接返回，不读 debconf。顺手关掉，重复关没有副作用。
+- `fontconfig` 包声明了对 `/usr/share/fonts` 的触发器，触发时跑 `fc-cache -s -v` 重建全部字体缓存。它不重：本机把四个 Noto CJK 字体文件各扫一遍，合计 0.26 秒。
+
+判断，没有日志能核：加缓存之前装系统包那一步的 6 分钟超时，和这次是同一个原因，当时那一步也要从镜像下载。
+
+现在的做法：
+
+1. 缓存命中时，字体和 Chrome 的本地 `.deb` 用 `dpkg -i` 装，不走网络。dpkg 没过又没超时的，让 `apt-get -f install` 补依赖、完成配置，这一步走网络、带时限；最后核对包是装好的状态。
+2. 每个装包步骤开头关掉 man-db 自动更新：删掉 `/var/lib/man-db/auto-update`，这一句起作用；debconf 同时设成 `false`，防着 man-db 之后被重新配置时把标记文件建回来。CI 不看手册页。
+3. 所有走网络的 apt-get 带 `Acquire::http::Timeout=20`、`Acquire::https::Timeout=20`、`Acquire::Retries=3`：镜像卡住 20 秒算一次失败，最多重试 3 次，不再一卡到底。
+4. 每条装包命令都经 `bounded` 跑：带自己的时限，超时就杀掉，退出码 124。输出写进 `$RUNNER_TEMP/ci-install/<名字>.<第几次>.log`，不再进 `/dev/null`。过了只打一行用时；没过就打退出码和输出的最后 40 行。重试不变。补救（清缓存、重下）只在安装报错时走；安装超时就直接让作业红，不重下。步骤的上限没有调大。
+5. 一条命令跑满 30 秒还没完，趁它还卡着把负载和装包相关进程记进日志。慢但最后过了的也留得下现场。
+| 命令 | 时限 |
+| --- | --- |
+| 下载系统包 | 90 秒 |
+| 安装系统包 | 90 秒 |
+| 下载字体 | 120 秒 |
+| 用 `dpkg` 装字体、装 Chrome | 180 秒 |
+| 补依赖（`apt-get -f install`） | 120 秒 |
+| pip 装 `fonttools` | 90 秒 |
+| 下载 Chrome | 300 秒 |
+
+以后挂了这样看：
+
+- 找 `--- <名字> 跑了 30 秒还没完，记下现场：`。`mandb` 在跑，说明 man-db 没关掉，查镜像是不是变了。`fc-cache` 在跑，是字体扫描慢。只剩 `apt-get`，负载也低，是在等网络或锁。负载明显高于机器核数，是那台机器当时整体就慢，重跑那一片。
+- 看没过的命令打出的最后 40 行。最后一行是 `Processing triggers for …`，卡在那个触发器。停在 `Get:`，卡在下载。`fonts-install` 的输出里出现 `Get: http`，说明本地包又在联网，查这一步的命令。
 
 ## 测试片怎么分
 
@@ -117,7 +160,7 @@ apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等
 
 1. 检出仓库。
 2. 把假的 `claude` 放在 `PATH` 最前，并核对它以 97 退出。
-3. 更新 apt 索引，恢复 apt `.deb` 缓存，安装 `bubblewrap`、`ripgrep`、`python3-venv`。
+3. 更新 apt 索引，恢复 apt `.deb` 缓存，关掉 man-db 自动更新，安装 `bubblewrap`、`ripgrep`、`python3-venv`。
 4. 放开 `kernel.apparmor_restrict_unprivileged_userns`，并用和 `app/tasks.py` 相同的参数试跑一次 `bwrap`。
 5. 打开 systemd 用户总线，设置 `XDG_RUNTIME_DIR` 和 `DBUS_SESSION_BUS_ADDRESS`。总线没起来就让作业失败。
 6. 安装 Node 22、`fonts-noto-cjk`、`fonttools` 4.46.0，并准备好 `CHROME_BIN` 指向的 Chrome。字体和浏览器的 `.deb` 走上一节的缓存。
