@@ -1,6 +1,6 @@
-"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件，也不点名 app/ 下的模块文件。
+"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件，也不点名 app/ 下的模块文件，AGENTS.md 单个不超过 8KB。
 
-Input:  仓库里的文档；app/ 下的文件名
+Input:  仓库里的文档（含每份 AGENTS.md 的字节数）；app/ 下的文件名
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
@@ -54,6 +54,32 @@ def app_module_files(root):
 def named_app_modules(text, names):
     """一份文字里点到的 app/ 模块文件：{文件名: [行号]}。只认 names 里有的，scripts/ 下的脚本不在此列。"""
     return {k: v for k, v in named(text, MODULE_FILE).items() if k in names}
+
+
+L2_MAX = 8192   # AGENTS.md 单个文件的上限（8KB）：只写目录职责和成员清单，不按任务累积说明
+
+
+def agents_md_sizes(root):
+    """仓库里每份 AGENTS.md 的字节数：{相对路径: 字节}。各层目录都算；仓库里面的 .git 和 _tmp 目录不进去（它们下面的不算），
+    仓库自己放在名叫 _tmp 的目录下不受影响。"""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in ('.git', '_tmp')]
+        if 'AGENTS.md' in files:
+            p = Path(d) / 'AGENTS.md'; out[str(p.relative_to(root))] = p.stat().st_size
+    return out
+
+
+def oversized_agents_md(root):
+    """超过上限的 AGENTS.md：{相对路径: 字节}。"""
+    return {p: n for p, n in agents_md_sizes(root).items() if n > L2_MAX}
+
+
+def size_message(over):
+    """超限时的失败说明：报出文件和大小，写清怎么精简。"""
+    return ('AGENTS.md 超过 8KB（8192 字节）：' + '、'.join(f'{p}（{n} 字节）' for p, n in sorted(over.items()))
+            + '。按 L2 规则精简：只留目录职责和成员清单（每个文件一行：放什么），不按任务累积说明，'
+              '细节放 L3 头（文件自己的文件头）或 docs/ 里合适的文档；根目录的目录地图同理。')
 
 
 class RepoDocsTest(unittest.TestCase):
@@ -115,6 +141,28 @@ class RepoDocsTest(unittest.TestCase):
             with self.assertRaises(AssertionError) as cm: app.test_agents_md_names_no_app_module()
             for name in ('delivery.py', 'wecom_gateway.mjs', 'agy_hook.sh'): self.assertIn(f'{name}（第 1 行）', str(cm.exception))
             self.assertIn('app/AGENTS.md', str(cm.exception)); tests.test_agents_md_names_no_test_file()
+
+    def test_agents_md_size_limit(self):
+        """仓库里每个 AGENTS.md 不超过 8KB。L2（app/AGENTS.md、docs/AGENTS.md）只写目录职责和成员清单，不按任务累积说明；
+        根目录那份（L1）和其余 AGENTS.md 一样卡。超了按 L2 规则精简，细节放 L3 头或 docs。"""
+        sizes = agents_md_sizes(ROOT)
+        for p in ('AGENTS.md', 'app/AGENTS.md', 'docs/AGENTS.md'): self.assertIn(p, sizes, f'没量到 {p}')   # 自测：仓库里的 AGENTS.md 都量到了
+        over = oversized_agents_md(ROOT)
+        self.assertFalse(over, size_message(over))
+
+    def test_size_gate_reads_every_agents_md(self):
+        """自测：在临时目录里造一个假仓库（放在名叫 _tmp 的目录下，跟园丁的工作树一样），量的是每一份 AGENTS.md（子目录里的也算）；
+        仓库里的 .git 和 _tmp 目录不进去，正好 8192 字节不算超，多一字节就红，失败说明里有文件、大小和“按 L2 规则精简，细节放 L3 头或 docs”。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / '_tmp' / 'wt'
+            for rel in ('AGENTS.md', 'app/AGENTS.md', 'docs/AGENTS.md', 'docs/archive/AGENTS.md', '.git/AGENTS.md', '_tmp/x/AGENTS.md', 'app/_tmp/AGENTS.md'):
+                p = root / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b'x' * (L2_MAX if rel == 'docs/AGENTS.md' else 10))
+            self.assertEqual({'AGENTS.md': 10, 'app/AGENTS.md': 10, 'docs/AGENTS.md': L2_MAX, 'docs/archive/AGENTS.md': 10}, agents_md_sizes(root))
+            self.assertEqual({}, oversized_agents_md(root))
+            (root / 'app' / 'AGENTS.md').write_bytes(b'x' * (L2_MAX + 1)); (root / 'docs' / 'archive' / 'AGENTS.md').write_bytes(b'y' * 9000)
+            msg = size_message(oversized_agents_md(root))
+            self.assertIn('app/AGENTS.md（8193 字节）', msg); self.assertIn('docs/archive/AGENTS.md（9000 字节）', msg)
+            for w in ('按 L2 规则精简', '细节放 L3 头', 'docs/'): self.assertIn(w, msg)
 
     def test_upgrade_wait_metadata_matches_the_hook_change(self):
         """5.0.3 换钩子命令：UPGRADE.json、CHANGELOG 标注、guide 的实现记录三处一致。"""

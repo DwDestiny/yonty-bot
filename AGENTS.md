@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | `AGENTS.md` / `CLAUDE.md` / `README.md` / `README.en.md` | L1：目的、目录地图、规则；接手入口；对外介绍（中文、英文） | 是 |
 | `VERSION` / `LICENSE` | 版本号（唯一来源）；MIT | 是 |
-| `app/` | 运行代码和实例模板。两个主模块 `bridge`（配置、状态和入口）和 `tasks`（任务的数据、状态机、存储和命令行）；按功能拆出去的 `bridge_*.py`、`tasks_*.py` 只放代码，全局名字经 `br.`/`tk.` 现取，原模块按 `__all__` 绑回，别处照旧用 `bridge.名字`、`tasks.名字`。子目录：`docs-agent/`（给智能体读的产品说明）、`hooks/`（护栏钩子）、`roles/`（角色模板，不含项目经理：5.0 起项目由主负责人成员带）、`rules/`（守则模板）、`workflows/`（内置的项目工作流“版本负责人”，可用 `team.workflow` 换成用户自己的 skill，见 [docs/workflow.md](docs/workflow.md)）、`packs/`（模式包样例，不进实例）。这一行不写 `app/` 下具体的模块文件名：每个模块管什么见 [app/AGENTS.md](app/AGENTS.md)（L2，加模块只改它）；分几层见 [docs/architecture.md](docs/architecture.md) 第 1 节。路线第 1 步是按层拆成包 | 是 |
+| `app/` | 运行代码和实例模板。两个主模块 `bridge`（配置、状态和入口）和 `tasks`（任务的数据、状态机、存储和命令行）；按功能拆出去的 `bridge_*.py`、`tasks_*.py` 只放代码，全局名字经 `br.`/`tk.` 现取，原模块按 `__all__` 绑回，别处照旧用 `bridge.名字`、`tasks.名字`。子目录：`docs-agent/`（给智能体读的产品说明）、`hooks/`（护栏钩子）、`roles/`（角色模板，不含项目经理：5.0 起项目由主负责人成员带）、`rules/`（守则模板）、`workflows/`（内置的项目工作流“版本负责人”，可用 `team.workflow` 换成用户自己的 skill，见 [docs/workflow.md](docs/workflow.md)）、`packs/`（模式包样例，不进实例）。这一行不写 `app/` 下具体的模块文件名：每个模块管什么见 [app/AGENTS.md](app/AGENTS.md)（L2，加模块只改它）；分几层见 [docs/architecture.md](docs/architecture.md) 第 1 节 | 是 |
 | `UPGRADE.json` | 发布说明：低于哪版升级要等任务跑完、哪些版本有人工步骤 | 是 |
 | `scripts/` | `scaffold.py` 生成或升级实例；`ids.sh` 查飞书 ID；`device-wrapper.sh` 装在设备上的命令入口，拒绝运行 claude | 是 |
 | `scripts/ci/` | CI 的测试分法：`test-durations.txt`（测试文件历史耗时）、`split_tests.py`（按耗时切成几片、核对分法、跑一片）。每次触发都跑全量。说明见 [docs/ci.md](docs/ci.md) | 是 |
@@ -44,5 +44,5 @@
 - 写实例状态只经 `fsio.write_json` / `fsio.write`（要逐级确认父目录的用 `wfpath.write_atomic`）。入口之外自己开写句柄、自己起临时名、自己起 `threading.Lock()`、带 `timeout` 的 `subprocess.run`，都要在状态原子性棘轮（`tests/` 下名字带 `atomic` 的 `test_*_ratchet.py`）的登记表里写明为什么，条数只许减；固定的和只带 pid 的临时名登记不了，直接红。
 - 起外部程序只认绝对真实路径，不按 PATH 名字找：`app/` 里引用 `shutil.which`、起子进程的函数被提到、读写 PATH，只许在登记过的位置；新代码的智能体程序走 `agents._exe()`。存量在找程序的棘轮（`tests/` 下名字带 `exec_path` 的 `test_*_ratchet.py`）里逐处登记并写明为什么，只许减。
 - 写进提示词的规矩，能改成代码或钩子硬拦的就不要只写在提示词里。这条只管 bot 自己的规矩（身份、权限、任务状态、投递）。每个人干活的办法（怎么定版本、怎么拆、怎么验收）不写进 bot 的提示词和代码，放进可替换的工作流 skill，见 [docs/workflow.md](docs/workflow.md)。
-- 新增、移动、改名文件后，按 L3 → L2 → L1 更新目录地图（L2 是 `app/AGENTS.md`、`docs/AGENTS.md`）。L1 只在层次或规矩变了时才改：加一个测试文件或 `app/` 模块，写好它自己的文件头、改 L2 就够。
+- 新增、移动、改名文件后，按 L3 → L2 → L1 更新目录地图（L2 是 `app/AGENTS.md`、`docs/AGENTS.md`）。L1 只在层次或规矩变了时才改：加一个测试文件或 `app/` 模块，写好它自己的文件头、改 L2 就够。L2 单个不超过 8KB，只写目录职责和成员清单（每个文件一行：放什么），不按任务累积说明；做法、来历和细节写进文件头（L3）或 docs/，测试卡着。
 - 旧的 feishu-claude-bot skill 停在 3.2.2，只修 bug；新功能只进本仓库。
