@@ -974,8 +974,10 @@ def dispatch_block(ev, d):
 
 
 def unfit_note(label, why):
-    """点名的智能体接不了这件活（边界不符、规则文件装不下……）：派活回执里说清原因，活改用 Claude。"""
-    return f"（{label} 接不了：{why}，改用 Claude。）"
+    """点名的智能体接不了这件活（边界不符、规则文件装不下……）：派活回执里说清原因，活交给内置的那家（任务上没点名智能体就是它）。
+    是哪一家看适配器上的 builtin 声明，名字不写死。"""
+    builtin = next(c for c in tasks.agents.AGENTS.values() if getattr(c, "builtin", False))
+    return f"（{label} 接不了：{why}，改用 {builtin.label}。）"
 
 
 def dispatch_one(ev, d, to_owner=None):
@@ -1060,7 +1062,7 @@ def dispatch_one(ev, d, to_owner=None):
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
     named = t.get("agent") or ""
-    if why := tasks.task_agent_unfit(t):   # 建好任务、挂上成员以后的这条记录才是开工真用的那份（临时成员、版本负责人这会儿才在）：点名的智能体装不下它的规则文件，就跟“接不了”一样改用 Claude
+    if why := tasks.task_agent_unfit(t):   # 建好任务、挂上成员以后的这条记录才是开工真用的那份（临时成员、版本负责人这会儿才在）：点名的智能体装不下它的规则文件，就按“接不了”的处理
         t = tasks.load(t["id"])
         cloud_note += br.unfit_note(tasks.agents.AGENTS[named].label, why)
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])

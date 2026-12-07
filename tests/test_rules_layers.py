@@ -1,7 +1,8 @@
 """守则分层（5.0 S1）：主控聊天带总览加实例守则全文，成员和任务带准则加共享节加档案加常驻提示词加 skill 清单；
 Agent 专有的几句只给对应的 Agent；agy 规则文件超过 24KB 拒绝开工。
 守则只留每轮必守的和每条一句的命令索引，要查的参数进 docs-agent；守则的开头和第一节不动、硬规矩的节紧随其后；默认实例每家智能体的规则文件都在上限以内（棘轮）；
-拼法和字节核对只有 rules_size 一处；开工前的核对只有 tasks.rules_fit 一个函数，入口登记在 AGENT_ENTRIES（结构测试：新入口不登记就红）。
+拼法和字节核对只有 rules_size 一处；开工前的核对只有 tasks.rules_fit 一个函数，入口登记在 AGENT_ENTRIES（结构测试：新入口不登记就红，条数钉住；
+核对和开工读同一份开工输入 task_rules_input，每个登记入口都真的调了它的核对函数）。
 
 Input:  test_accept_flow 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -441,6 +442,7 @@ AGENT_ENTRIES = {
     ("bridge_watch.py", "agents_command"): "rules_refusal",       # /agents use X
     ("bridge_watch.py", "startup_check"): "rules_fit",            # 启动体检：在用的主控、在岗成员
     ("bridge_turns.py", "run_agent_once"): "rules_fit",           # 主控每一轮开工
+    ("bridge_turns.py", "zero_agent_turn"): "rules_fit",          # 复盘、旁听的零工具单轮（同一份主控聊天的规则文件）
     ("members.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
     ("members.py", "add"): "_rules_refusal",                     # member add --agent
     ("members.py", "set_"): "_rules_refusal",                    # member set --agent
@@ -543,6 +545,31 @@ class AgentEntries(unittest.TestCase):
         stale = sorted(k for k in AGENT_ENTRIES_EXEMPT if k not in sites)   # 豁免的都是写智能体的位置；登记的还有只核对、不写的（核对函数、包了一层的入口）
         self.assertEqual(stale, [], '豁免表里登记着、却已经不写智能体了：' + "、".join(f"{f}::{fn}" for f, fn in stale) + '。删掉这一行，别让豁免表变旧。')
         self.assertEqual(len(sites), len(set(sites)))
+
+    def test_registry_count_is_pinned(self):
+        """登记表的条数钉住：报告、文档里写的数跟这里对得上（复审时作者报 21 条、实际 20 条）。"""
+        self.assertEqual(len(AGENT_ENTRIES), 21, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
+        self.assertEqual(len(set(AGENT_ENTRIES)), len(AGENT_ENTRIES))
+
+    def test_check_and_start_read_one_launch_input(self):
+        """核对和开工读的是同一个“开工输入”。任务那一份的正文只许两处拼：tasks.rules_fit（开工前核对）和 tasks._task_rules（开工写文件），
+        两处都只收 tasks.task_rules_input(t) 的结果；开工（rules_for_task）只收任务记录本身，没有一项项传 project、role、member 的拼法。"""
+        funcs, _ = scan_agent_sites()
+        built = [((f, fn), n) for (f, fn), node in funcs.items() for n in ast.walk(node)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'task_text']
+        self.assertEqual(sorted(k for k, _ in built), [("tasks.py", "_task_rules"), ("tasks.py", "rules_fit")], '任务那一份的正文只许这两处拼：核对一处、开工一处')
+        for where, n in built:
+            self.assertEqual((len(n.args), len(n.keywords)), (1, 0), f'{where}：只收 task_rules_input(t) 的结果')
+            a = n.args[0]
+            self.assertIsInstance(a, ast.Starred, f'{where}：原样展开 task_rules_input(t) 的结果')
+            self.assertIsInstance(a.value, ast.Call)
+            self.assertEqual((a.value.func.id, len(a.value.args), len(a.value.keywords)), ('task_rules_input', 1, 0), f'{where}：开工输入只从 task_rules_input 取')
+        starts = [n for node in funcs.values() for n in ast.walk(node)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_for_task']
+        self.assertTrue(starts, '开工处（各适配器、任务命令、沙箱）都经 rules_for_task')
+        for n in starts: self.assertEqual((len(n.args), len(n.keywords)), (1, 0), '开工只收任务记录本身，不一项项传')
+        for n in [n for node in funcs.values() for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_for']:
+            self.assertEqual((len(n.args), len(n.keywords)), (0, 0), '主控聊天那一份不给数据；按项拼任务那一份（kind="task"）的旧写法不许再用')
 
     def test_rules_fit_is_called_with_the_data_itself(self):
         """app/ 里调核对只许 tasks.rules_fit(agent)（主控聊天）或 tasks.rules_fit(agent, 那份数据)：不一个个传 project、role、member，免得漏掉哪一样。"""

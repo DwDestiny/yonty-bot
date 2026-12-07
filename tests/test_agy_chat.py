@@ -1,6 +1,6 @@
 """主控换成 agy（3.31）、Pi 和 Devin（3.33）：服务给每个会话建工作区写钩子和守则，提示走标准输入，续接用 --conversation，
 每一步都要经过护栏钩子，没经过就停、告诉主人怎么换回（对主人说“你”，对同事说主人的名字）；旁听留在 Claude。
-已经在用的主控规则文件装不下时那一轮说清、不悄悄换回 Claude；启动先查一遍；假 agy 照真 agy 的办法按字节截到 24KB 读规则文件，记下读到了什么。
+已经在用的主控规则文件装不下时那一轮说清、不悄悄换回 Claude；启动先查一遍；复盘、旁听的零工具单轮开工前也核对；假 agy 照真 agy 的办法按字节截到 24KB 读规则文件，记下读到了什么。
 
 Input:  test_team 的临时实例；一个假的 agy（按官方无头模式的 stream-json 出事件，记下命令行和标准输入）
 Output: unittest 结果
@@ -169,6 +169,21 @@ class AgyChat(TT.Base):
         self.say('同事来问', sender=A.MATE)
         out = [c for a, _, c in self.e.sent if a == 'reply'][-1]   # 只看回给同事的这一句
         self.assertIn(f'{self.b.OWNER_NAME}发 /model 主控 claude', out); self.assertNotIn('你发 /model', out)
+
+    def test_zero_tool_turn_checks_the_rules_before_it_starts(self):
+        """复盘、旁听共用的零工具单轮：开工前跟主控对话轮一样核对规则文件（同一份主控聊天的规则），装不下就不起 agy，适配器的开工入口都不走到。"""
+        self.cmd('/model 主控 agy')
+        f = Path(self.t.RULES); base = f.read_text(encoding='utf-8')
+        f.write_text(base + '\n## 主人自己加的\n\n' + '- 很长的一条\n' * 1500, encoding='utf-8')
+        reached = []; Agy = self.t.agents.Agy; orig = Agy.zero_chat
+        Agy.zero_chat = lambda ag, *a, **k: reached.append(1) or orig(ag, *a, **k); self.addCleanup(setattr, Agy, 'zero_chat', orig)
+        with self.assertRaises(RuntimeError) as cm:
+            self.b.zero_agent_turn({'agent': 'agy', 'model': 'm1', 'effort': 'high'}, '复盘材料')
+        self.assertIn('超过 agy 的', str(cm.exception))
+        self.assertEqual(reached, [], '核对在开工之前：装不下就连适配器的开工入口都不走（不是等它写工作区时才拦）')
+        self.assertEqual(self.calls(), [], '装不下就不起 agy')
+        f.write_text(base, encoding='utf-8')
+        self.assertTrue(self.b.zero_agent_turn({'agent': 'agy', 'model': 'm1', 'effort': 'high'}, '复盘材料')[1])
 
     def test_startup_check_tells_the_owner_once(self):
         """启动体检：在用的主控规则文件装不下，先私聊主人一次（为什么、怎么办），不悄悄换智能体；同一句话不重复发。"""

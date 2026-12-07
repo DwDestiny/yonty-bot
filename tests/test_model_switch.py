@@ -1,6 +1,7 @@
 """换主控、任务的智能体、模型、思考档：主人用 /model，主控用 tasks.py task --do 换模型。
 换智能体的每个入口（/model 主控、/agents use、/model 成员、member add/set、/model 任务）先核对这家装不装得下规则文件，装不下就不换。
-核对用的就是开工时实际要用的那一份数据（成员档案、项目的常驻提示词）：派活、触发器、启动体检也一样（ExactInput）。
+核对用的就是开工时实际要用的那一份数据（成员档案、项目的常驻提示词）：派活、触发器、启动体检也一样（ExactInput）；
+建成员、改成员核对的是改完以后的那份档案，装不下或算不出就整条拒绝，每个登记入口核对的那份跟开工读的那份逐项相等。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -211,7 +212,7 @@ class SwitchFit(TT.Base):
         self.assertFalse(ok); self.assertIn('先不换', msg); self.assertIn('装不下', msg)
         self.assertEqual(self.t.members.get(self.t._me(), lead)['agent'], 'claude')
         ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': '新人', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测试', 'objective': '做好'}, ctx)
-        self.assertFalse(ok); self.assertIn('先不换', msg); self.assertIn('装不下 新人 的规则文件', msg)
+        self.assertFalse(ok); self.assertIn('先不建', msg); self.assertIn('装不下 新人 建成以后的规则文件', msg); self.assertIn('没建成，什么都没留', msg)
         self.assertIsNone(self.t.members.get(self.t._me(), '新人'), '没建成半个成员')
         Path(self.t.RULES).write_text(base, encoding='utf-8')
         ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'set', 'name': lead, 'agent': 'agy'}, ctx)
@@ -363,16 +364,18 @@ class ExactInput(TT.Base):
     def plain(self):   # 没有成员档案的一份派活字段：项目、角色、仓库、验证都有
         return {'project': 'proj', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true'}
 
-    def pad_shared_under_limit(self, profile):
-        """往共享节“安全底线”补字节，补到不带这份成员档案刚好装得下 agy 的上限、带上就超。"""
+    def pad_shared_under_limit(self, fits, over):
+        """往共享节“安全底线”补字节，补到带上 fits 这份成员档案刚好还装得下 agy 的上限、换成分量更大的 over 就超（fits 给空串就是不带档案）。
+        核对要是看错了档案（漏了新档案、拿了旧的），就会放行。"""
         f = Path(self.t.RULES); base = f.read_text(encoding='utf-8')
         rs, L = self.t.rules_size, self.t.agents.AGY_RULES_MAX
         def size(n, prof):
             f.write_text(base + '\n## 安全底线\n\n' + self.LINE * n, encoding='utf-8')
             return rs.size(self.t.task_text('proj', '开发', prof), self.t.agents.Agy)
+        self.assertGreater(len(over.encode()), len(fits.encode()), '夹具：over 得比 fits 大才分得出核对看的是哪份')
         n = 0
-        while size(n + 1, '') <= L: n += 1
-        self.assertLessEqual(size(n, ''), L); self.assertGreater(size(n, profile), L, '夹具：带上这份成员档案就超')
+        while size(n + 1, fits) <= L: n += 1
+        self.assertLessEqual(size(n, fits), L); self.assertGreater(size(n, over), L, '夹具：换成 over 这份就超')
         self.addCleanup(lambda: f.write_text(base, encoding='utf-8'))
 
     def long_project_prompt(self):
@@ -384,7 +387,7 @@ class ExactInput(TT.Base):
         （存活变异：unfit 不看成员档案）。"""
         self.ready_agy(); lead, tk = self.lead(), self.t._me()
         ok, msg = self.t.members.command(tk, 'member', {'do': 'set', 'name': lead, 'persona': '己' * 500}, self.ctx()); self.assertTrue(ok, msg)
-        self.pad_shared_under_limit(self.t.members.profile(tk, lead))
+        self.pad_shared_under_limit('', self.t.members.profile(tk, lead))
         z = self.agy()
         self.assertEqual(self.t.agents.unfit(tk, z, self.plain(), True, ''), '', '夹具：没有成员档案时装得下')
         t = self.t.load(self.e.task(member=lead, thing=f'成员-{lead}', status='failed', verify='true', session_started=True)['id'])
@@ -400,7 +403,7 @@ class ExactInput(TT.Base):
         self.ready_agy(); tk = self.t._me()
         mf, err = self.t.members.dispatch_fields(tk, {'title': 'x', 'brief': 'x', 'verify': 'true'}, str(self.e.repo), plan=False)
         self.assertEqual((mf or {}).get('_how'), 'temp', (mf, err))
-        self.pad_shared_under_limit(self.t.members.profile(tk, mf['member']))
+        self.pad_shared_under_limit('', self.t.members.profile(tk, mf['member']))
         d = self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
         self.assertEqual(self.t.agents.unfit(tk, self.agy(), dict(d, repo=str(self.e.repo)), True, ''), '', '夹具：开工前那道核对没有临时成员的档案，放行了')
         out = self.b.dispatch_one(self.e.ev('派'), d)
@@ -487,3 +490,81 @@ class ExactInput(TT.Base):
         if ok: self.assertIn('成员 收件的 用的是 Devin，可它现在不能用：Devin 装了但没登录', said[0])
         self.assertNotIn('小王', re.sub(r'[“"「]([^”"」\n]*)[”"」][：:]?\s*(\d[\d,]*)\s*字节', '', said[0]))   # 各节字节数里引号包着的节名是守则原文，不算称呼主人
 
+    def test_each_entry_checks_the_same_input_it_starts_with(self):
+        """每个登记入口核对时读的那份“开工输入”（task_rules_input 的结果：项目、角色、成员档案），就是它开工时读的那份，逐项相等：
+        建成员、同一条命令改智能体和设定、主人给成员定模型、派活点名 agy（临时成员）、给任务换智能体、触发器建任务。
+        复审抓到的缺口就是这类：建成员时新档案按空算、改设定时用旧档案核对，回执说好了，第一轮开工才超限。"""
+        self.ready_agy(); tk = self.t._me(); ctx = self.ctx()
+        log, phase = [], [""]
+        real = self.t.task_rules_input
+        def rec(t): out = real(t); log.append((phase[0], out)); return out
+        self.t.task_rules_input = rec   # rules_fit（核对）和 rules_for_task（开工）都是运行时按这个名字取：两边读到的都记下来
+        def checked(): return [x for ph, x in log if ph == "check"][-1]
+        def start(task):
+            phase[0] = "start"; self.t.rules_for_task(task); phase[0] = ""
+            return log[-1][1]
+        def member(req):
+            phase[0] = "check"; r = tk.members.command(tk, 'member', req, ctx); phase[0] = ""
+            self.assertTrue(r[0], r[1]); return checked()
+        def fires(name):
+            phase[0] = "check"; t = tk.members.fire(tk, tk.members.get(tk, name), '做', '做', {'channel': 'feishu', 'chat_type': 'p2p'}); phase[0] = ""
+            self.assertTrue(t, getattr(t, 'why', t)); return checked(), t
+        cases = {
+            'member add': ('甲', member({'do': 'add', 'name': '甲', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测', 'persona': '甲的设定'})),
+            'member set 同一条命令改智能体和设定': (self.lead(), member({'do': 'set', 'name': self.lead(), 'agent': 'agy', 'persona': '新设定', 'intro': '新介绍'})),
+        }
+        phase[0] = "check"; ok, msg = tk.members.set_model_owner(tk, '甲', 'agy', 'gemini-4-neon-medium'); phase[0] = ""
+        self.assertTrue(ok, msg); cases['主人给成员定模型（/model 成员名）'] = ('甲', checked())
+        for what, (name, at_entry) in cases.items():
+            with self.subTest(entry=what):
+                at_fire, task = fires(name)
+                self.assertEqual((at_entry, at_fire), (at_fire, start(task)), f'{what}：核对时读的那份和开工时读的不是同一份')
+                self.assertEqual(Path(self.t.rules_for_task(task)).read_text(encoding='utf-8'), self.t.task_text(*at_entry))
+        with self.subTest(entry='派活点名 agy（临时成员）'):
+            phase[0] = "check"; out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})); phase[0] = ""
+            task = [x for x in self.t.all_tasks() if x['title'] == '小活'][-1]
+            self.assertEqual(task.get('agent'), 'agy', out); self.assertEqual(checked(), start(task))
+        with self.subTest(entry='给任务换智能体（/model 短名#N agy）'):
+            x = self.t.load(self.e.task(status='failed', verify='true', session_started=True)['id'])
+            phase[0] = "check"; self.assertEqual(self.t.retier(x['id'], '主人', '测试', agent='agy'), ''); phase[0] = ""
+            self.assertEqual(checked(), start(self.t.load(x['id'])))
+
+    def test_member_add_and_set_check_the_profile_they_will_have(self):
+        """建成员、同一条命令改智能体和设定：核对用的是改完以后的那份档案。装不下就整条拒绝、什么都不留（复审第二轮：
+        以前新成员的档案按空算、改设定时用旧档案核对，回执说好了，第一轮开工才超限）。"""
+        self.ready_agy(); tk = self.t._me(); ctx = self.ctx(); f = Path(self.t.RULES); base = f.read_text(encoding='utf-8')
+        cand = {'name': '新人', 'template': '执行', 'role': '开发', 'agent': 'agy', 'repo': str(self.e.repo), 'project': 'proj', 'line': '', 'parent': self.lead(),
+                'intro': '测', 'goal': '测', 'persona': '己' * 500, 'title': ''}
+        self.pad_shared_under_limit('', tk.members.profile(tk, cand))   # 不带这份新档案刚好装得下、带上就超：核对要是漏了新档案就会放行
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '新人', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测', 'persona': '己' * 500}, ctx)
+        self.assertFalse(ok, msg); self.assertIn('先不建：Antigravity 装不下 新人 建成以后的规则文件', msg); self.assertIn('超过 agy 的', msg); self.assertIn('没建成', msg)
+        self.assertIsNone(tk.members.get(tk, '新人'), '装不下就什么都不留')
+        f.write_text(base, encoding='utf-8')
+        lead = tk.members.get(tk, self.lead())
+        self.pad_shared_under_limit(tk.members.profile(tk, lead), tk.members.profile(tk, dict(lead, persona='新' * 500)))   # 旧档案装得下、新档案就超：核对要是拿了旧档案就会放行
+        ok, msg = tk.members.command(tk, 'member', {'do': 'set', 'name': self.lead(), 'agent': 'agy', 'persona': '新' * 500}, ctx)
+        self.assertFalse(ok, msg); self.assertIn('先不换', msg); self.assertIn('超过 agy 的', msg)
+        saved = tk.members.get(tk, self.lead())
+        self.assertEqual((saved.get('agent'), saved.get('persona')), (lead.get('agent'), lead.get('persona')), '整条拒绝：智能体和设定都没改')
+        self.assertEqual(tk.rules_fit('agy', tk.members.rules_input(tk, saved)), '', '存盘的那份（没改）装得下')
+        self.assertIn('超过 agy 的', tk.rules_fit('agy', tk.members.rules_input(tk, dict(saved, agent='agy', persona='新' * 500))), '改完后的那份装不下')
+
+    def test_member_entries_refuse_when_the_size_cannot_be_computed(self):
+        """算不出改完后的规则文件有多大（渲染成员档案出错）：建成员、改成员、给成员定模型同样拒绝并说清，不按“装得下”放过去——
+        回了“建好了 / 改好了 / 定下了”的，下一轮就得真能开工。"""
+        self.ready_agy(); tk = self.t._me(); ctx = self.ctx(); real = tk.members.profile
+        tk.members.profile = lambda tk_, m: real(tk_, m) if not (isinstance(m, dict) and m.get('persona') == '坏') else 1 / 0; self.addCleanup(setattr, tk.members, 'profile', real)
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '新人', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测', 'persona': '坏'}, ctx)
+        self.assertFalse(ok, msg)
+        for w in ('先不建', '算不出 新人 建成以后的规则文件有多大', 'ZeroDivisionError', '核对不了 Antigravity', '没建成，什么都没留'): self.assertIn(w, msg, w)
+        self.assertIsNone(tk.members.get(tk, '新人'), '没建成')
+        lead = self.lead(); before = tk.members.get(tk, lead)
+        ok, msg = tk.members.command(tk, 'member', {'do': 'set', 'name': lead, 'agent': 'agy', 'persona': '坏'}, ctx)
+        self.assertFalse(ok, msg)
+        for w in ('先不换', f'算不出 {lead} 改完以后的规则文件有多大', 'ZeroDivisionError', f'{lead} 照旧，没动'): self.assertIn(w, msg, w)
+        self.assertEqual(tk.members.get(tk, lead), before, '整条拒绝：什么都没改')
+        ok, msg = tk.members.command(tk, 'member', {'do': 'set', 'name': lead, 'persona': '坏'}, ctx); self.assertTrue(ok, msg)   # 内置的那家没有上限，不核对，照常改
+        ok, msg = tk.members.set_model_owner(tk, lead, 'agy', 'gemini-4-neon-medium')
+        self.assertFalse(ok, msg)
+        for w in ('先不换', '算不出', 'ZeroDivisionError', '照旧'): self.assertIn(w, msg, w)
+        self.assertEqual(tk.members.get(tk, lead).get('agent'), before.get('agent'), '智能体没换')

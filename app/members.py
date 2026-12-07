@@ -733,18 +733,24 @@ def _check_member_model(tk, ag, model, ctx):
 
 
 def rules_input(tk, m):
-    """这个成员的任务开工时跟规则文件有关的那份数据：project、role（没写按模板的）、member，跟 fire 建任务时带的一样。
-    核对成员那一份规则文件的地方（换智能体、触发器开工、启动体检）都把它交给 tasks.rules_fit，档案由那里按 member 渲染，跟开工时同一个取法。"""
+    """这个成员的任务开工时跟规则文件有关的那份数据：project、role（没写按模板的）、member、profile，跟 fire 建任务时带的一样。
+    profile 是按交给它的这份成员记录渲染的档案：m 可以是存盘的成员，也可以是“改完以后”的那份（还没存盘的新建成员、同一条命令改了设定的成员）——
+    核对要用的就是改完后的那份，开工时读的才是它。核对成员那一份规则文件的地方（建成员、改成员、换智能体、成员现在能不能开工、启动体检）都把它交给 tasks.rules_fit。"""
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
-    return {"project": m.get("project") or "", "role": m.get("role") or tpl["role"], "member": m.get("name") or ""}
+    return {"project": m.get("project") or "", "role": m.get("role") or tpl["role"], "member": m.get("name") or "", "profile": profile(tk, m) or ""}
 
 
-def _rules_refusal(tk, ag, m):
-    """给这个成员换智能体之前当场核对：这家的规则文件装不装得下成员那一份（准则、共享节、档案、常驻提示词、清单；字节只在 rules_size 算）。
-    装不下返回“先不换”的回执（为什么、成员照旧），装得下、这家没有上限都是空串。还没存盘的成员（member add）渲染不出档案就按没有算。"""
+def _rules_refusal(tk, ag, m, adding=False):
+    """建成员、给成员换智能体之前当场核对：这家的规则文件装不装得下成员那一份（准则、共享节、档案、常驻提示词、清单；字节只在 rules_size 算）。
+    m 是改完以后的那份成员记录（新建的还没存盘、改设定的带着新设定），档案按它渲染——核对的就是它第一轮开工要用的。
+    装不下返回回执（为什么、成员照旧 / 没建成），装得下、这家没有上限都是空串。adding：是 member add（回执说“先不建”）。
+    算不出改完后的那份（渲染档案出错）同样拒绝：回了“建好了 / 改好了 / 定下了”的，下一轮就得真能开工，不按装得下放过去。"""
     try: why = tk.rules_fit(ag, rules_input(tk, m))
-    except Exception: return ""   # 还没存盘的成员（member add）渲染不出档案就按没有算
-    return tk.tr("model.rules_refuse_member", label=tk.agents.AGENTS[ag].label, name=m["name"], why=why) if why else ""
+    except Exception as e:   # 以前算不出来就按没有算：建成、改好以后第一轮开工才发现装不下
+        return tk.tr("model.rules_unknown_add" if adding else "model.rules_unknown_member", label=tk.agents.AGENTS[ag].label, name=m["name"], err=type(e).__name__)
+    if not why: return ""
+    label = tk.agents.AGENTS[ag].label
+    return tk.tr("model.rules_refuse_add" if adding else "model.rules_refuse_member", label=label, name=m["name"], why=why)
 
 
 def _review_model(tk, ag, tpl):
@@ -810,8 +816,9 @@ def add(tk, req, ctx):
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
          "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
-    if ag != "claude" and (why := _rules_refusal(tk, ag, m)): return False, why   # 规则文件装不下：不建，回了“建好了”它的第一轮也开不了工
     if cloud is not None: m["cloud"] = cloud
+    if ag != "claude" and (why := _rules_refusal(tk, ag, dict(m, **({"line": req["line"]} if req.get("line") else {})), adding=True)):
+        return False, why   # 按建成后那份档案核对（新成员的档案以前按空算，建成才发现装不下）：装不下就不建，什么都不留
     with _lock(tk):
         d = load(tk)
         if name in d["members"]: return False, f"已经有叫 {name} 的成员"
@@ -941,7 +948,6 @@ def set_model_owner(tk, name, agent, model, effort=""):
     else:
         info = tk.agents.profile(tk._me(), ag, probe=False)
         if not info.get("usable"): return False, tk.agents.refusal(info)
-        if why := _rules_refusal(tk, ag, m): return False, why   # 规则文件装不下就不换：回了“定下了”它下一轮也开不了工
         rows = {x["id"]: x for x in tk.agents.legal_model_rows(info)}
         if want not in rows:
             choices = "、".join(list(rows)[:5]) or "没有可选项"
@@ -952,6 +958,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
             old = str(m.get("effort") or "")
             eff = old if ag == (m.get("agent") or "claude") and old in (info.get("efforts") or []) else str(info.get("effort") or "")
         ch = {"agent": ag, "agent_req": ag, "model": want, "effort": eff, "model_owner": True}
+        if why := _rules_refusal(tk, ag, dict(m, **ch)): return False, why   # 按改完后的那份档案核对：装不下就不换，回了“定下了”它下一轮也开不了工
         label_after = f"{info['label']} · {want}" + (f" · {eff}" if eff else "")
     with _lock(tk):
         d = load(tk)
@@ -979,7 +986,6 @@ def set_(tk, req, ctx):
         if ag != "claude":
             ai = tk.agents.profile(tk._me(), ag, probe=False)
             if not ai["usable"]: return False, tk.agents.refusal(ai)
-            if why := _rules_refusal(tk, ag, m): return False, why   # 规则文件装不下就不换：回了“改好了”它下一轮也开不了工
         ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
@@ -1019,6 +1025,8 @@ def set_(tk, req, ctx):
             if err: return False, err
         ch["parent"] = par
     if not ch: return False, "没写要改什么"
+    eff_ag = ch.get("agent") or m.get("agent") or "claude"
+    if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
     with _lock(tk):
         d = load(tk); d["members"][name].update(ch); d["members"][name]["updated"] = time.time(); save(tk, d)
     tk.decide("改成员", member=name, fields=",".join(ch), by=ctx.get("by", ""))
