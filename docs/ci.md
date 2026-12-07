@@ -72,6 +72,20 @@ apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等
 
 `actions/cache` 按 GitHub 的分支隔离规则共享：`main` 写出的缓存能被 `ci/<名字>` 分支恢复，不同的 `ci/<名字>` 分支之间不共享。第一次在新分支上没命中不是错误，装完会按同一分支保存。
 
+### 装包步骤挂住过：原因
+
+2026-12-06 到 12-07，多条分支的多片在“装系统包和页面检查依赖的系统部分”和“装页面检查要的字体和浏览器”两步上没有任何输出，挂满 6 分钟和 10 分钟的步骤上限；同一次运行的其它片几秒就过。缓存命中时也挂。加缓存之前的几次运行，同样这两步 6 分钟超时。
+
+已核实的：
+
+- 这两步是全仓唯一跑 `apt-get install` 的步骤。原来 `-qq` 加 `> /dev/null` 丢掉了全部输出，命令又没有自己的时限，所以一卡就等到步骤上限，日志看不出停在哪一行。
+- man-db 触发器在 `ubuntu-24.04` 上拖慢装包，有公开记录：[actions/runner #4030](https://github.com/actions/runner/issues/4030)。日志停在 `Processing triggers for man-db`，常见 77 秒，长的超过 7 分钟。原因是为新装的手册页重建手册索引（`mandb`）。装系统包这一步装的 `bubblewrap`、`ripgrep`、`python3-venv` 都带手册页，会触发它。帖子里确认有效的办法是删掉 `/var/lib/man-db/auto-update`。
+- 字体触发器要为新字体重建字体缓存（`fc-cache`）。`fonts-noto-cjk` 的字体很大，Arch 的记录 [FS#80103](https://bugs.archlinux.org/task/80103) 说整个扫一遍要花几分钟。
+- 抢 dpkg 锁在自带机器上可以排除。镜像的构建脚本 `images/ubuntu/scripts/build/configure-apt.sh` 停掉并禁用了 `apt-daily` 和 `apt-daily-upgrade` 的定时器和服务，还卸载了 `unattended-upgrades`。本仓库的 apt 命令也带了 `DPkg::Lock::Timeout=60`，真被锁住会在两分钟左右报错，不会不响。
+- 镜像慢或连不上会让 `apt-get update`、下载不响（[runner-images #14594](https://github.com/actions/runner-images/issues/14594)、[community #205360](https://github.com/orgs/community/discussions/205360)）。缓存精确命中时安装不用下载，这一条不像是这两步的主因。
+
+判断，没有用本仓库的运行日志核实：卡在解包之后的触发器上。装系统包那一步是 man-db，装字体那一步是 fontconfig，碰上当时慢的机器就拖到上限。依据是缓存命中时 apt 不联网，锁也排除了，剩下真正干重活的就是这两个触发器，而且恰好只有这两步挂。排查时沙箱里读不到运行日志，只能说“最像”。#4030 里镜像方说 2025-11 修过（runner-images #13268），我读到的三个构建脚本里没有关 man-db 的设置，现在还卡不卡没能核实。
+
 ## 测试片怎么分
 
 `scripts/ci/split_tests.py` 按测试文件分片。片数不手写。`shards` 作业运行一次 `matrix`，得到同一个 JSON 输出：`shard_count` 是自动片数，`shards` 是从 1 到它的片号。测试 matrix、每一片的运行命令和 `ci-ok` 都用这份输出。
