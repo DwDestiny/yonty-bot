@@ -4,7 +4,7 @@ Input:  scripts/scaffold.py（复制到临时目录里跑，PATH 里只有假命
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的；不用真的 npm、systemd、bwrap，Mac 只模拟 platform.system
 """
-import json, os, re, select, shlex, shutil, subprocess, sys, tempfile, time, unittest
+import fcntl, json, os, re, select, shlex, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -245,6 +245,36 @@ class ServiceTest(Base):
         out = self.ok(mac=True); names = {p.name for p in self.inst.iterdir()}
         self.assertIn('com.fcb-demo.plist', names); self.assertEqual([n for n in names if n.endswith(('.service', '.timer'))], []); self.assertNotIn('systemctl', out)
         self.assertIn(f'<string>{sys.executable}</string>', (self.inst / 'com.fcb-demo.plist').read_text())
+
+    def test_service_rolls_back_an_interrupted_swap_before_start(self):
+        """systemd 单元起 bridge 之前先跑 scripts/recover_install.py：实例里有换入日志就按日志回滚、只写一行原因；没有日志什么都不说。
+        前面的 - ：回滚脚本没了、没还原干净都不挡服务启动；另一个安装正拿着实例的锁时它不碰日志。"""
+        self.ok()
+        pre = re.search(r'(?m)^ExecStartPre=(.*)$', (self.inst / 'fcb-demo.service').read_text()).group(1)
+        self.assertTrue(pre.startswith('-' + sys.executable + ' '), pre)
+        cmd = shlex.split(pre[1:]); self.assertEqual(cmd[1:], [str(ROOT / 'scripts' / 'recover_install.py'), str(self.inst)])
+        def run(): return subprocess.run(cmd, capture_output=True, text=True, env=self.env(), timeout=30)
+        quiet = run(); self.assertEqual((quiet.returncode, quiet.stdout, quiet.stderr), (0, '', ''), '没有换入日志就什么都不说')
+        # 换进实例到一半被杀的样子：日志说 config.json 换过了（备份是原来那份），current 还没换到
+        cfg, old_release, journal = self.inst / 'config.json', os.readlink(self.inst / 'current'), self.inst / '.yb-setup-journal.json'
+        bak = self.d / 'backup'; bak.mkdir()
+        old = cfg.read_bytes(); os.link(cfg, bak / '0000-config.json'); cfg.with_name('.config.json.new').write_text('{"name": "改到一半"}', encoding='utf-8')
+        os.replace(cfg.with_name('.config.json.new'), cfg)   # 换进实例是 rename，备份的硬链接还是原来那份
+        os.link(self.inst / 'current', bak / '0001-current', follow_symlinks=False)
+        journal.write_text(json.dumps({'inst': str(self.inst), 'backup': str(bak), 'entries': [
+            {'final': str(cfg), 'bak': str(bak / '0000-config.json'), 'kind': 'file', 'whole': False, 'done': True},
+            {'final': str(self.inst / 'current'), 'bak': str(bak / '0001-current'), 'kind': 'link', 'whole': False, 'done': False}]}), encoding='utf-8')
+        fd = os.open(self.inst, os.O_RDONLY)
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: self.skipTest('这个文件系统不支持 flock')
+        busy = run(); fcntl.flock(fd, fcntl.LOCK_UN); os.close(fd)
+        self.assertEqual((busy.returncode, busy.stderr), (0, '')); self.assertIn('另一个安装/升级正在跑', busy.stdout)
+        self.assertEqual(cfg.read_text(encoding='utf-8'), '{"name": "改到一半"}', '锁被拿着时不碰实例'); self.assertTrue(journal.exists())
+        got = run()
+        self.assertEqual((got.returncode, got.stderr), (0, ''), got.stdout); self.assertEqual(len(got.stdout.splitlines()), 1, '原因只写一行')
+        self.assertIn('服务启动前', got.stdout); self.assertIn(str(journal), got.stdout); self.assertIn('1 条', got.stdout)
+        self.assertEqual(cfg.read_bytes(), old); self.assertEqual(os.readlink(self.inst / 'current'), old_release); self.assertFalse(journal.exists())
+        again = run(); self.assertEqual((again.returncode, again.stdout), (0, ''))
 
 
 class RerunTest(Base):

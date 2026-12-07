@@ -955,6 +955,8 @@ TEXT = {
     "setup.lock_busy": {"zh": '另一个安装/升级正在跑：{instance}', "en": 'Another install/upgrade is already running: {instance}'},
     "setup.lock_busy_how": {"zh": '等它做完再来，不用重复启动。', "en": 'Wait for it to finish; do not start a second one.'},
     "setup.residue_cleaned": {"zh": '清掉了上次被打断的运行留下的暂存目录：{path}', "en": 'Removed a staging directory left by an interrupted run: {path}'},
+    "setup.recover_done": {"zh": '服务启动前发现上次换进实例时被打断留下的换入日志 {path}：已按它把实例回滚到换入之前的样子（{n} 条）。', "en": 'Before the service started, a journal {path} left by an interrupted move into the instance was found: the instance was rolled back to how it was before that move ({n} entries).'},
+    "setup.recover_left": {"zh": '服务启动前发现上次换进实例时被打断留下的换入日志 {path}：有 {n} 条没能还原，日志留着，服务照常启动。重跑 python3 scripts/setup.py 会接着回滚。原因：{why}', "en": 'Before the service started, a journal {path} left by an interrupted move into the instance was found: {n} entries could not be restored; the journal is kept and the service starts anyway. Run python3 scripts/setup.py again to retry. Why: {why}'},
     "setup.credentials_failed": {"zh": '实例已生成，但凭据没写进去：{path}（{why}）', "en": 'The instance was generated, but the credentials could not be written: {path} ({why})'},
     "setup.credentials_failed_how": {"zh": '检查磁盘空间和权限后重跑向导补上凭据；凭据从来没放进暂存目录。', "en": 'Check disk space and permissions, then run the wizard again to write the credentials; they are never placed in the staging directory.'},
     "setup.input_eof": {"zh": '输入提前结束（stdin 不是终端，或按了 Ctrl-D）。', "en": 'Input ended early (stdin is not a terminal, or Ctrl-D was pressed).'},

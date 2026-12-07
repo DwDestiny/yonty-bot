@@ -2,9 +2,11 @@
 """换入日志：把生成的文件换进实例这件事的唯一事务记录，也是按它回滚的唯一办法。
 
 Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（最终路径）、bak（备份，原来没有的是 None）、
-        kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）
+        kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）、
+        tmp（切软链时先建出来的临时名，只有 current 这一条有）
 Output: recover() 按日志把实例回滚到换入前；全部还原才删日志，有没还原的留着下次再试
-Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后和 bridge.py 起服务之前调 recover()
+Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
+        服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）
         回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去
 """
 import json, os, shutil
@@ -54,6 +56,8 @@ def rollback(entries, problem):
     for e in reversed(entries):
         final, bak, kind = e.get("final"), e.get("bak"), e.get("kind")
         try:
+            if e.get("tmp") and os.path.lexists(e["tmp"]):   # 切软链那一下被杀在“建出临时名”和“rename”之间：临时名跟着这一条还原
+                os.unlink(e["tmp"])
             if kind == "newdir":
                 try: os.rmdir(final)
                 except OSError: pass

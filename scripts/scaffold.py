@@ -2,7 +2,7 @@
 """按 config.json 生成或更新一个 IM 机器人实例（飞书、企业微信，可同时启用）。
 
 Input:  实例目录（里面要有 config.json，样例见 app/config.example.json）
-Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务；macOS: launchd plist）；
+Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务，起 bridge 之前先用 ExecStartPre 调 scripts/recover_install.py 按换入日志回滚；macOS: launchd plist）；
         启用企微时另写 wecom_gateway.mjs、package.json 并安装 @wecom/aibot-node-sdk
 Pos:    Yonty Bot 的生成器
 用法:   python3 scaffold.py <实例目录> [--rules | --rules-done] [--no-npm] [--confirm-cross-im]
@@ -573,12 +573,16 @@ if IS_MAC:
 """)
     print(f"服务文件：{svc}\n安装：mkdir -p ~/Library/LaunchAgents && ln -sf {shlex.quote(svc)} ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.{SLUG}.plist")
 else:
+    # 起服务之前先按换入日志回滚（上次向导把文件换进实例到一半被杀）；只用标准库的 scripts/recover_install.py，不走实例里的 current。
+    # 前面的 - ：脚本没了、没还原干净都不挡服务启动，原因那一行写在系统日志里
+    recover = os.path.join(ROOT, "scripts", "recover_install.py")
     open(svc, "w").write(f"""[Unit]
 Description=Feishu Claude bot {CFG['name']}
 After=network-online.target
 
 [Service]
 WorkingDirectory={INST}
+ExecStartPre=-{PY} {recover} {INST}
 ExecStart={PY} {INST}/bridge.py
 Environment=PATH={path_env}
 Restart=always

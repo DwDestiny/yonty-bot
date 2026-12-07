@@ -365,27 +365,36 @@ class SetupWizardTest(unittest.TestCase):
         site, moves, check = self.root / "site", self.root / "moves.jsonl", self.root / "check.py"
         site.mkdir()
         check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
-        # 真进程里的故障注入：换进实例的第 2 条 rename 做完就 SIGKILL 自己
+        # 真进程里的故障注入（YB_TEST_KILL 说杀在哪一下之后）：config.json = 那个文件换进实例之后；release = 新的 release 目录落地之后；
+        # current = 切 current 的 rename 之后；symlink = 切 current 的软链建好、还没 rename；别的值 = 不杀。换进实例的每次 rename 记进 moves
         (site / "sitecustomize.py").write_text(
             "import os, signal\n"
-            "_real = os.rename\n"
-            f"INST, MOVES = {str(self.inst)!r}, {str(moves)!r}\n"
+            "_rename, _symlink = os.rename, os.symlink\n"
+            f"INST, MOVES, MODE = {str(self.inst)!r}, {str(moves)!r}, os.environ.get('YB_TEST_KILL')\n"
+            "def hit(kind, dst):\n"
+            "    if not str(dst).startswith(INST + os.sep): return False\n"
+            "    if kind == 'symlink': return MODE == 'symlink' and os.path.basename(dst).startswith('.current.')\n"
+            "    with open(MOVES, 'a') as f: f.write(dst + '\\n'); f.flush(); os.fsync(f.fileno())\n"
+            "    base = os.path.basename(dst)\n"
+            "    return (MODE == 'release' and str(dst).startswith(INST + os.sep + 'releases' + os.sep)) or (MODE not in ('', None, 'release', 'symlink') and base == MODE)\n"
             "def rename(src, dst, *a, **k):\n"
-            "    r = _real(src, dst, *a, **k)\n"
-            "    if str(dst).startswith(INST + os.sep):\n"
-            "        with open(MOVES, 'a') as f: f.write(dst + '\\n'); f.flush(); os.fsync(f.fileno())\n"
-            "        if sum(1 for _ in open(MOVES)) == int(os.environ.get('YB_TEST_KILL_AT') or 0): os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    r = _rename(src, dst, *a, **k)\n"
+            "    if os.sep + 'backup' + os.sep not in str(src) and hit('rename', dst): os.kill(os.getpid(), signal.SIGKILL)\n"   # 回滚是把备份 rename 回去：那一回不算
             "    return r\n"
-            "os.rename = rename\n", encoding="utf-8")
-        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check", YB_TEST_KILL_AT="2")
+            "def symlink(target, dst, *a, **k):\n"
+            "    r = _symlink(target, dst, *a, **k)\n"
+            "    if hit('symlink', dst): os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return r\n"
+            "os.rename, os.symlink = rename, symlink\n", encoding="utf-8")
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
         def go(answers, **extra):
             path = self.root / "answers.json"
             path.write_text(json.dumps(answers), encoding="utf-8")
             e = dict(env); e.update(extra)
             return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=e, capture_output=True, text=True, timeout=90)
-        killed = go(self.answers(name="新名字"))
+        killed = go(self.answers(name="新名字"), YB_TEST_KILL="config.json")
         self.assertEqual(killed.returncode, -9, killed.stderr)
-        self.assertEqual(moves.read_text(encoding="utf-8").splitlines(), [str(self.inst / "config.json"), str(self.inst / "current")])
+        self.assertEqual(moves.read_text(encoding="utf-8").splitlines(), [str(self.inst / "config.json")])
         self.assertTrue((self.inst / ".yb-setup-journal.json").is_file(), "被杀之后换入日志该留在实例里")
         holders = [x for x in os.listdir(self.root) if "yb-setup" in x]
         self.assertEqual(len(holders), 1)
@@ -395,7 +404,7 @@ class SetupWizardTest(unittest.TestCase):
                 if not os.path.islink(p): self.assertNotIn(b"feishu-secret-1", Path(p).read_bytes(), f"暂存目录里有凭据明文：{p}")
         blocker = self.root / "blocker"
         blocker.write_text("file", encoding="utf-8")
-        blocked = go(self.answers(name="新名字", workdir=str(blocker / "sub")), YB_TEST_KILL_AT="0")
+        blocked = go(self.answers(name="新名字", workdir=str(blocker / "sub")), YB_TEST_KILL="0")
         self.assertNotEqual(blocked.returncode, 0)
         out = blocked.stdout + blocked.stderr
         self.assertIn("先按换入日志回滚", out)
@@ -408,6 +417,76 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["name"], "新名字")
         self.assertEqual(stat.S_IMODE((self.inst / "state" / "feishu-credentials.json").stat().st_mode), 0o600)
+
+    def test_current_is_switched_last_and_the_service_start_rolls_back_after_a_kill(self):
+        """current 留到最后才切：新的 release 目录整个落地之后才轮到它。被杀在它前面时 current 还指着旧的 release，新 release 是完整的；
+        被杀在它之后、或切它的软链建好还没 rename 的中间，由 scripts/recover_install.py（服务单元的 ExecStartPre，真进程）按日志回滚：
+        只写一行原因，实例回到被杀之前逐字节的样子，临时名也清掉。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
+        old = os.readlink(self.inst / "current")
+        site, moves, check = self.root / "site", self.root / "moves.jsonl", self.root / "check.py"
+        site.mkdir()
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        # 故障注入同上一个测试：YB_TEST_KILL 说杀在哪一下之后
+        (site / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "_rename, _symlink = os.rename, os.symlink\n"
+            f"INST, MODE = {str(self.inst)!r}, os.environ.get('YB_TEST_KILL')\n"
+            "def hit(kind, dst):\n"
+            "    if not str(dst).startswith(INST + os.sep): return False\n"
+            "    if kind == 'symlink': return MODE == 'symlink' and os.path.basename(dst).startswith('.current.')\n"
+            "    return (MODE == 'release' and str(dst).startswith(INST + os.sep + 'releases' + os.sep)) or (MODE == 'current' and os.path.basename(dst) == 'current')\n"
+            "def rename(src, dst, *a, **k):\n"
+            "    r = _rename(src, dst, *a, **k)\n"
+            "    if os.sep + 'backup' + os.sep not in str(src) and hit('rename', dst): os.kill(os.getpid(), signal.SIGKILL)\n"   # 回滚是把备份 rename 回去：那一回不算
+            "    return r\n"
+            "def symlink(target, dst, *a, **k):\n"
+            "    r = _symlink(target, dst, *a, **k)\n"
+            "    if hit('symlink', dst): os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return r\n"
+            "os.rename, os.symlink = rename, symlink\n", encoding="utf-8")
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
+        def go(mode):
+            path = self.root / "answers.json"
+            path.write_text(json.dumps(self.answers(name=f"改名后-{mode}")), encoding="utf-8")
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=dict(env, YB_TEST_KILL=mode),
+                                  capture_output=True, text=True, timeout=90)
+        def recover():   # 服务单元的 ExecStartPre 那一行，原样起一个真进程
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=self.env, capture_output=True, text=True, timeout=60)
+        names = lambda d: sorted(str(p.relative_to(d)) for p in d.rglob("*"))
+        old_dir = self.inst / "releases" / os.path.basename(old)
+        for mode in ("release", "current", "symlink"):
+            with self.subTest(kill=mode):
+                moves.write_text("", encoding="utf-8")
+                killed = go(mode)
+                self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+                journal_file = self.inst / ".yb-setup-journal.json"
+                self.assertTrue(journal_file.is_file(), "被杀之后换入日志该留在实例里")
+                journal = json.loads(journal_file.read_text(encoding="utf-8"))
+                new = [x for x in os.listdir(self.inst / "releases") if x != old_dir.name]
+                self.assertEqual(len(new), 1)
+                self.assertEqual(names(self.inst / "releases" / new[0]), names(old_dir), "被杀的时候新的 release 目录该是完整的")
+                current = [e for e in journal["entries"] if e["final"] == str(self.inst / "current")]
+                self.assertEqual(len(current), 1)
+                self.assertEqual(journal["entries"][-1]["final"], str(self.inst / "current"), "current 该排在换入的最后一条")
+                if mode == "symlink":   # 软链建在临时名上、还没 rename：current 还是旧的，临时名留着，记在日志里
+                    self.assertEqual(os.readlink(self.inst / "current"), old)
+                    self.assertTrue(os.path.islink(current[0]["tmp"]), "临时名该记进换入日志")
+                else:
+                    self.assertEqual(os.readlink(self.inst / "current") == old, mode == "release", "release 落地之后 current 还该是旧的；切过之后才是新的")
+                    self.assertFalse(current[0].get("done"), "被杀在 rename 和记账之间：日志还没来得及记这一条换过了，回滚照样按备份还原")
+                got = recover()
+                self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+                self.assertEqual(got.stderr, "")
+                self.assertEqual(len(got.stdout.splitlines()), 1, "原因只写一行：" + got.stdout)
+                self.assertIn("服务启动前", got.stdout)
+                self.assertIn(str(journal_file), got.stdout)
+                self.assertEqual(tree(self.inst, touched=False), before, f"{mode}：回滚后实例没回到被杀之前的样子")
+                self.assertEqual(os.readlink(self.inst / "current"), old)
+                self.assertEqual(os.listdir(self.inst / "releases"), [old_dir.name])
+                self.assertFalse(os.path.lexists(journal_file), "全部还原后换入日志该删掉")
+                self.assertEqual([n for n in os.listdir(self.inst) if n.startswith(".current.")], [], "切 current 的临时名没清掉")
 
     def test_second_install_on_a_locked_instance_refuses_and_touches_nothing(self):
         """另一个安装/升级正拿着实例目录本身的锁：向导不往下做，说清原因，实例一个字节不动。"""

@@ -3,7 +3,8 @@
 
 Input:  答案 JSON、终端输入、PATH 里的智能体和 IM 命令行；测试可注入 im_validator、scaffold_runner、dep_which
 Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择；
-        这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，中途失败或被杀都按日志只用 rename 还原；
+        这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，current 留到最后才原子地切，
+        中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
         已有实例在换入之前一个字节不动。向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
@@ -1106,6 +1107,8 @@ class Wizard:
         """把暂存目录里和实例不一样的条目逐个换进实例（rename）。先定好要换哪些，在实例里写下换入日志，再动手：
         被覆盖的先备份（普通文件和软链打硬链接，不复制；目录拷一份），写下换入日志，换一条记一笔，全部换完删日志。
         中途失败、进程被杀，都按这本日志倒着还原（rollback_journal）：回滚只用 rename 把备份换回去，磁盘满的时候也还原得回去。
+        current 排到最后才切，而且是原子的一下：新的 release 目录整个落地了才轮到它，任何时候被杀，current 指着的都是
+        一个完整的 release（服务单元起 bridge 之前还会调 scripts/recover_install.py 按日志回滚）。
         记录是回滚的唯一依据：没记的绝不删，备份找不到了的那一条也不删。
         实例里原来有、暂存里没有的（比如 scaffold 清掉的旧 release）不删。没还原回去的说明马上打出来，记进 self.rollback_left：
         换入抛错往外走的时候它也带得出去，收尾和中止时据此说清还留下了什么。"""
@@ -1139,18 +1142,28 @@ class Wizard:
                 except OSError: shutil.copy2(final, bak, follow_symlinks=False)   # 这个文件系统不给打硬链接
 
         def swap(e):
-            """换一条。原来是目录的（或整目录换进来时原位置是文件）先挪掉，其余 rename 一步换掉，中间没有缺口。"""
+            """换一条。原来是目录的（或整目录换进来时原位置是文件）先挪掉，其余 rename 一步换掉，中间没有缺口。
+            current 不一样：软链先建在临时名上，再 rename 过去（ln -s 到临时名再 rename）；临时名动手前就记进日志。"""
             final = e["final"]
             if e["kind"] == "newdir": os.mkdir(final); return
             if e["kind"] == "dir" or (e["whole"] and os.path.lexists(final) and not is_dir(final)): journal.drop(final)
+            if final == cur:
+                e["tmp"] = tmp = os.path.join(inst, f".current.{os.getpid()}.lnk")
+                if os.path.lexists(tmp): os.unlink(tmp)
+                record()
+                os.symlink(os.readlink(e["staged"]), tmp)
+                os.rename(tmp, final)
+                return
             os.rename(e["staged"], final)
 
-        jpath = journal.path(inst)
+        jpath, cur = journal.path(inst), os.path.join(inst, "current")
         def record():
             fsio.write_json(jpath, {"inst": inst, "backup": backup, "entries": [{k: v for k, v in e.items() if k != "staged"} for e in entries]})
 
         for staged, final in self.outside: plan(staged, final)
         plan(stage, inst)
+        # current 排到最后：它前面的都落地了（新的 release 目录是完整的）才切它。任何时候被杀，current 指着的都是一个完整的 release
+        entries.sort(key=lambda e: e["final"] == cur)
         # 换入这一下不许被打断：Ctrl-C、挂断先挡住，换完（或还原完）再放出来。不在主线程里挡不住就不挡。
         mask = None
         try:
