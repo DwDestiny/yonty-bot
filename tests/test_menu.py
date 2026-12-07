@@ -190,7 +190,7 @@ class LayoutTest(MenuBase):
 
 
 def tasks_example_usage(b, cid):
-    return b.tasks.tr(b.help_registry()[0][cid]['usage'], listen=b.AMB['command']).split()[0]
+    return b.help_usage(cid).split()[0]
 
 
 class MenuEventTest(MenuBase):

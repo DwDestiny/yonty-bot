@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -281,7 +281,11 @@ def task_detail(t, owner, full=False):
     lines = [f"{n} {t['title']}", st + (f"，已经 {br.age_text(t)}" if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if tasks.gate_text(t): lines.append(tasks.gate_text(t, True))
     who = br.owner_as(owner)   # 主人自己问主人：说“你”；同事问：说主人的名字
-    need = {"pending": f"要{who}批：{br.BT}/approve {n}{br.BT} 或 {br.BT}/reject {n}{br.BT}", "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
+    if t.get("perm"):
+        pending_need = f"要{who}批：{br.BT}{tasks.present.approval_cmd('allow', t['perm'])}{br.BT} 或 {br.BT}{tasks.present.approval_cmd('deny', t['perm'])}{br.BT}"
+    else:
+        pending_need = f"要{who}批：{br.BT}{tasks.present.approval_cmd('approve', n)}{br.BT} 或 {br.BT}{tasks.present.approval_cmd('reject', n)}{br.BT}"
+    need = {"pending": pending_need, "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
             "failed": f"要接着干就回 {br.BT}{n} 继续{br.BT}", "lost": f"要接着干就回 {br.BT}{n} 继续{br.BT}"}.get(t["status"])
     if t.get("held"): need = f"停工中，{br.BT}/resume {t.get('project')}{br.BT} 复工"
     wait = {"pending": f"等{who}批", "waiting": f"等{t['requester']['name']}回答"}.get(t["status"])   # #106：卡在谁那儿
@@ -340,7 +344,7 @@ HELP_COMMANDS = {
     "schedule": {"usage": "help.usage.schedule", "desc": "help.cmd.schedule", "owner": True, "tasks": True},
     "webhook": {"usage": "help.usage.webhook", "desc": "help.cmd.webhook", "owner": True, "private": True, "tasks": True},
     "perms": {"usage": "help.usage.perms", "desc": "help.cmd.perms", "owner": True, "private": True},
-    "perm_decide": {"usage": "help.usage.perm_decide", "desc": "help.cmd.perm_decide", "owner": True, "extra": ["/allow", "/always", "/deny"]},
+    "perm_decide": {"usage": "help.usage.perm_decide", "desc": "help.cmd.perm_decide", "owner": True},
     "approve": {"usage": "help.usage.approve", "desc": "help.cmd.approve", "owner": True},
     "reject": {"usage": "help.usage.reject", "desc": "help.cmd.reject", "owner": True},
     "model": {"usage": "help.usage.model", "desc": "help.cmd.model", "owner": True},
@@ -385,7 +389,12 @@ def help_visible(cid, owner, p2p):
 
 
 def help_usage(cid):
-    return tasks.tr(HELP_COMMANDS[cid]["usage"], listen=br.AMB["command"])
+    kw = {"listen": br.AMB["command"]}
+    if cid == "perm_decide":
+        kw["decide"] = "|".join(tasks.present.approval_cmd(v) for v in ("allow", "always", "deny")) + " pN"
+    elif cid in ("approve", "reject"):
+        kw["cmd"] = tasks.present.approval_cmd(cid, tasks.tr("help.number"))
+    return tasks.tr(HELP_COMMANDS[cid]["usage"], **kw)
 
 
 def help_line(cid):
@@ -433,8 +442,9 @@ def slash_candidates(owner, p2p):
     out = []
     for cid, spec in HELP_COMMANDS.items():
         if not help_visible(cid, owner, p2p): continue
-        first = tasks.tr(spec["usage"], listen=br.AMB["command"]).split()[0]
+        first = help_usage(cid).split()[0]
         if first.startswith("/"): out.append(first)
+        if cid == "perm_decide": out += [tasks.present.approval_cmd(v) for v in ("allow", "always", "deny")]
         out += spec.get("extra") or []
     return sorted(set(out), key=lambda x: (len(x), x))
 
@@ -820,7 +830,7 @@ def task_command(ev):
         return br.team_view()
     m = br.APPROVE_RE.match(text)
     if m: return br.task_approve(ev, m.group(1) == "approve", m.group(2))
-    if text in ("/approve", "/reject"): return f"用法：{br.BT}{text} 短名#N{br.BT}"
+    if text in tuple(tasks.present.approval_cmd(v) for v in ("approve", "reject")): return f"用法：{br.BT}{text} 短名#N{br.BT}"
     m = br.FOLLOW_RE.match(text)
     if m and owner:   # 主人的话直接转给任务；没有这个任务（议题号、“问题#3”）就照常交给聊天，不吞
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
@@ -1106,7 +1116,7 @@ def dispatch_one(ev, d, to_owner=None):
         if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
         if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
         if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过
-        n, tid, h = tasks.ref(t), t["id"], tasks.T["approval_hours"]
+        n, tid = tasks.ref(t), t["id"]
         br.log.info("task %s created by %s (%s): %s", n, ev.get("sender_id"), "owner" if owner else "pending", repo)
         head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
         if d.get("thing") and not d.get("line") and how not in ("line", "member") and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
@@ -1122,9 +1132,9 @@ def dispatch_one(ev, d, to_owner=None):
                 + ("独立验收：先由验收角色写测试，负责人不能改\n" if t.get("accept") else "")
                 + f"归到：“{t.get('thing') or tasks.MAIN_THING}”" + ("（新开的事）" if t.get("thing_new") else "（已有的事，接着它的负责人干）")
                 + f"\n任务书：\n{brief}")
-        st, pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
+        st, _pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
         if st == "auto": return (head + f"\n\n{t.get('member')} 有{br.OWNER_NAME}的“总是允许”，排上了，任务 {n}。").strip()
-        return (head + f"\n\n这活儿得{br.OWNER_NAME}批，我已经去问了（权限请求 {pid}，{h} 小时内没人定就先挂起），批了就开工（任务 {n}）。").strip()
+        return (head + f"\n\n已请{br.OWNER_NAME}批准，批了就开工（任务 {n}）。").strip()
 
 
 def plan_thing(ev, d, plan=None):

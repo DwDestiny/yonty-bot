@@ -239,7 +239,7 @@ def budget_adjust_text(adj, ref):
     """自动调花费上限的回执尾巴。数字和原因只用 adjust_budget_for_instruction 返回的值，不在这里另算。"""
     if not adj or adj.get("kind") not in ("continue", "followup"): return ""
     key = "budget.receipt." + adj["kind"]
-    command = tk.tr("budget.command", ref=ref)
+    command = tk.tr("budget.command", ref=ref, amount=_money(adj["new"]))
     return tk.tr(key, old=_money(adj["old"]), new=_money(adj["new"]), command=command)
 
 

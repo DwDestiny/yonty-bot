@@ -119,7 +119,8 @@ def perm_card(x, state=""):
         btns = [br.card_btn("允许一次", v("once"), "primary")] + ([br.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [br.card_btn("拒绝", v("deny"), "danger")]
         body.extend(br.btn_rows(btns))
         tip = f"总是允许：{P().subject_label(x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
-        tip += f"按钮没反应就回 /allow {x['id']}" + (f"、/always {x['id']}" if x["can_always"] else "") + f" 或 /deny {x['id']}。"   # 卡片回调没到时文字照样能定
+        cmd = lambda verb: br.tasks.present.approval_cmd(verb, x["id"])
+        tip += f"按钮没反应就回 {cmd('allow')}" + (f"、{cmd('always')}" if x["can_always"] else "") + f" 或 {cmd('deny')}。"   # 卡片回调没到时文字照样能定
         body.append({"tag": "markdown", "content": tip, "text_size": "notation"})
     return {"schema": "2.0", "config": {"update_multi": True},
             "header": {"title": {"tag": "plain_text", "content": f"权限请求 {x['id']} · {x['kind']}"}, "subtitle": {"tag": "plain_text", "content": x["title"][:60]},
@@ -200,7 +201,7 @@ def perm_tick():
             br.perm_hold(x)
             line = f"超时没人定，自动拒绝并挂起（{x.get('result') or ''}）。还能补批。"
             if x.get("how") == "card": br.perm_card_done(x, line)
-            else: br.owner_post("feishu" if br.FEISHU_ON else "wecom", f"{x['id']} {line}回 /allow {x['id']} 补批。", "perm-x-" + x["id"])
+            else: br.owner_post("feishu" if br.FEISHU_ON else "wecom", f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"])
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 

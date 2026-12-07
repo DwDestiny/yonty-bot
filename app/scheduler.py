@@ -140,7 +140,7 @@ def next_display(tk, sc, agent=False):
     st, ref = sc.get("status"), sc.get("ref") or ""
     if st == "paused":
         verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
-        cmd = f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}"
+        cmd = tk.present.approval_cmd("schedule-approve", ref, agent=agent) if verb == "approve" else (f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}")
         return tk.tr("schedule.next.paused", cmd=cmd)
     if st == "proposed": return tk.tr("schedule.next.proposed")
     if st == "stopped": return tk.tr("schedule.next.stopped")
@@ -159,7 +159,8 @@ def state_text(tk, sc):
 
 
 def usage(tk):
-    return tk.tr("schedule.usage.user")
+    sref = tk.tr("schedule.ref")
+    return tk.tr("schedule.usage.user", sref=sref, approve=tk.present.approval_cmd("schedule-approve", sref))
 
 
 def unknown_verb(tk, verb):
@@ -555,7 +556,7 @@ def probe(tk, sc, alerts, now):
         sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide("停用探针", schedule=sc["ref"], why="探针内容哈希变了，视为没批过")
         alerts.append(f"定时任务 {sc['ref']} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。"
-                      f"确认改动没问题后主人发 /schedule approve {sc['ref']}，按现在的内容重新记哈希。")
+                      f"确认改动没问题后主人发 {tk.present.approval_cmd('schedule-approve', sc['ref'])}，按现在的内容重新记哈希。")
         return None
     why, box = "", None
     try: box = tk.probe_box(os.path.join(DIR, str(sc["id"]), "scope.json"), sc["repo"], probe_files(sc["probe"], sc["repo"]))
@@ -742,7 +743,7 @@ def command(tk, verb, s, owner, actor=None, why="", agent=False, perm_decide=Non
             x = waiting_perm(tk, sc0["ref"])
             if x:
                 if perm_decide: return True, perm_decide(x["id"])
-                return False, f"{sc0['ref']} 有权限请求 {x['id']} 等主人定；批准：/allow {x['id']}，拒绝：/deny {x['id']}。"
+                return False, f"{sc0['ref']} 有权限请求 {x['id']} 等主人定；批准：{tk.present.approval_cmd('allow', x['id'])}，拒绝：{tk.present.approval_cmd('deny', x['id'])}。"
     with _lk(tk): return _command(tk, verb, s, owner, actor, why, agent=agent)
 
 def _command(tk, verb, s, owner, actor=None, why="", agent=False):
@@ -758,7 +759,10 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     if e: return False, e + "。"
     if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
     if sc["status"] == "done": return False, f"{sc['ref']} 是一次性的，已经跑完了。"
-    if sc["status"] == "proposed" and verb == "resume": return False, f"{sc['ref']} 还没批，批了才跑（approve）。"
+    if sc["status"] == "proposed" and verb == "resume":
+        x = waiting_perm(tk, sc["ref"])
+        if x: return False, f"{sc['ref']} 还没批，批了才跑；批准：{tk.present.approval_cmd('allow', x['id'])}，拒绝：{tk.present.approval_cmd('deny', x['id'])}。"
+        return False, f"{sc['ref']} 还没批，批了才跑（{tk.present.approval_cmd('schedule-approve', sc['ref'])}）。"
     noop_stop = verb == "stop" and sc["status"] in ("stopped", "paused")   # stop 幂等：暂停不能被覆写成停用
     if not noop_stop:
         sc["status"] = st

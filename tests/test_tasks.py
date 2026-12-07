@@ -224,7 +224,11 @@ class TaskTest(unittest.TestCase):
         out = self.b.task_directive(ev, self.directive())
         ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         n = self.t.resolve(ref)[0]['id']
-        self.assertRegex(out, r'权限请求 p\d+')      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人
+        self.assertIn('已请小王批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
+        self.assertNotRegex(out, r'/(?:allow|always|deny|approve|reject)\b')
+        detail = self.b.task_detail(self.t.load(n), True)
+        self.assertRegex(detail, r'/allow p\d+')
+        self.assertNotRegex(detail, r'/(?:approve|reject)\b')
         self.assertEqual(self.t.load(n)['status'], 'pending')
         self.assertIn('只有小王能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
         self.assertEqual(self.t.load(n)['status'], 'pending')
@@ -1284,12 +1288,12 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(self.t.load(n)['budget'], 10); self.assertNotIn('花费上限', ask)
         r = self.b.task_command(self.ev(f'#{n} 继续'))
         self.assertEqual(self.t.load(n)['budget'], 30)
-        self.assertIn('从 10.0 调到 30.0', r); self.assertIn('预算加到', r)
+        self.assertIn('从 10.0 调到 30.0', r); self.assertIn(f'{self.t.ref(self.t.load(n))} 预算加到 30.0', r)
         d = self.new_task(status='done', budget=10)
         self.t.update(d, cost=9.5)
         r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮'))
         self.assertEqual(self.t.load(d)['budget'], 14.5)
-        self.assertIn('从 10.0 调到 14.5', r2); self.assertIn('预算加到', r2)
+        self.assertIn('从 10.0 调到 14.5', r2); self.assertIn(f'{self.t.ref(self.t.load(d))} 预算加到 14.5', r2)
 
     def test_compact_before_cache_expires(self):
         due, now = self.t.compact_due, 10000.0

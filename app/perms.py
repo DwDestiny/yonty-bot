@@ -252,8 +252,9 @@ def text_of(tk, x, owner="主人"):
     """发给主人的文字版（没开卡片、企业微信、卡片发不出去时用）。"""
     h = tk.present.fmt_duration(x["ttl"], tk.LANG)
     head = f"【权限请求 {x['id']} · {x['kind']}】{x['title']}"
-    how = (f"回 /allow {x['id']} 允许一次" + (f"，/always {x['id']} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
-           + f"，/deny {x['id']} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
+    cmd = lambda verb: tk.present.approval_cmd(verb, x["id"])
+    how = (f"回 {cmd('allow')} 允许一次" + (f"，{cmd('always')} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
+           + f"，{cmd('deny')} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
     return "\n".join([head, how] + x["lines"])   # 怎么回放在第二行：长的申请也一眼看到
 
 
