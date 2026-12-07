@@ -1643,8 +1643,22 @@ class ChatTaskDisplayTest(unittest.TestCase):
 
         stopped = self.b.hold_project(chat['project'], True)
         self.assertNotIn(ref, stopped)
-        self.assertEqual(self.t.load(chat['id'])['status'], 'running', '项目停工清单不收对话轮')
+        self.assertIn(self.t.ref(delivery), stopped)
+        self.assertIn('对话 1 个', stopped)
+        chat_now = self.t.load(chat['id'])
+        self.assertEqual(chat_now['status'], 'waiting', '项目停工把正在跑的对话轮也停在原地')
+        self.assertTrue(chat_now.get('held'))
         self.assertEqual(self.t.load(delivery['id'])['status'], 'waiting')
+
+    def test_stop_word_with_only_a_chat_turn_stops_it(self):
+        """只有一轮成员对话在跑时，主人单发“停”也直接停工；回执不写对话轮编号，只写停了几轮对话。"""
+        chat = self.chat_task()
+        out = self.b.task_command(self.e.ev('停'))
+        self.assertIn('对话 1 个', out)
+        self.assertNotIn(self.t.ref(chat), out)
+        chat_now = self.t.load(chat['id'])
+        self.assertEqual(chat_now['status'], 'waiting')
+        self.assertTrue(chat_now.get('held'))
 
     def test_team_shows_temp_member_purpose_not_internal_name(self):
         chat = self.chat_task('写一页文档')

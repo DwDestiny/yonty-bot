@@ -1252,11 +1252,11 @@ def talk_command(ev, text, owner):
 def v2_command(ev, text, owner):
     if (r := br.talk_command(ev, text, owner)) is not None: return r
     m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text)
-    if owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") and not tasks.is_chat_task(t) for t in tasks.all_tasks()):
+    if owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume
     if m:
         if not owner: return f"/{m.group(1)} 只有{br.OWNER_NAME}能用。"
-        live = sorted(p for p in br.projects() if (team.held(p) if m.group(1) == "resume" else any(t.get("project") == p and t["status"] in tasks.ACTIVE and not tasks.is_chat_task(t) for t in tasks.all_tasks())))
+        live = sorted(p for p in br.projects() if (team.held(p) if m.group(1) == "resume" else any(t.get("project") == p and t["status"] in tasks.ACTIVE for t in tasks.all_tasks())))
         ps = [m.group(2)] if m.group(2) else live
         if not ps: return "现在没有在干的项目。" if m.group(1) == "stop" else "没有停工的项目。"
         return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() else f"没有项目 {p}。" for p in ps)
