@@ -280,8 +280,8 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
                         f"本任务已自动追加指令 {t.get('auto_follow', 0)} 次（上限 {br.RELAY_MAX}，加预算不算）\n"
             f"花费：已用 {t.get('cost') or 0} 美元当量，检查点 {t.get('budget') or tasks.T['budget_default']}（{t.get('budget_why', '')}）；"
             f"同类参考：{tasks.budget_basis(t.get('role'), t.get('model'))[1]}\n"
-            f"这活属于“{t.get('thing') or tasks.MAIN_THING}”" + (f"（成员 {t['member']}）" if t.get("member") else "")
-            + f"；这个项目开着的线：{'、'.join(s['thing'] + ('（' + s['line']['member'] + '）' if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有'}"
+            f"这活属于“{t.get('thing') or tasks.MAIN_THING}”" + (f"（成员 {tasks.members.name_of(tasks._me(), t['member'])}）" if t.get("member") else "")
+            + f"；这个项目开着的线：{'、'.join(s['thing'] + ('（' + tasks.members.name_of(tasks._me(), s['line']['member']) + '）' if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有'}"
             + f"（接着做写 --line；一直要做的先开线、配成员"
             + ("" if br.owner_dm_task(t) else f"；名字可能是{br.OWNER_NAME}私下起的，不在这个聊天里说") + "）\n"
             + brief_part +
@@ -337,7 +337,7 @@ def member_say(t, e, idx):
     """任务回报（完成、失败、提问、催办）交给成员的上级，不起主控的模型：上级是主人就登记一条原样直达的记录（正文是成员交回的话，服务的话另放小字），
     上级是成员就写进它的收件箱（它闲着就在它的线上起一轮）。主控只收抄送。没挂成员的任务（老任务、定时留下的）没有上级可交，送不到的（成员退场、没挂成员）返回 False，由主控接（规格 12.3 的兜底）。"""
     tk, M = tasks._me(), tasks.members
-    name = t.get("member")   # 没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
+    name = t.get("member")   # 任务记的是成员的键。没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
@@ -350,13 +350,13 @@ def member_say(t, e, idx):
     if dest == M.OWNER_PARENT:
         if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in tasks.dl.load(tk)):
             return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
-        r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{m['name']} 的任务 {body}", note, idem, svc=not own)
+        r = tasks.dl.direct(tk, t, kind, body if own else f"服务提醒：{M.display(m)} 的任务 {body}", note, idem, svc=not own)
         if r is None: return False
         return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
     if (M.get(tk, dest) or {}).get("status") != "active": return False
-    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": m["name"], "owner": False}, kind="留言", who=(f"{m['name']}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）" if own else f"服务（{m['name']} 的 {ref}）"), wake=True, idem=idem)
+    st, t2, msg = M.deliver(tk, dest, body + (f"\n（服务注：{note}）" if note else ""), {"sender_name": M.display(m), "owner": False}, kind="留言", who=(f"{M.display(m)}（{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}）" if own else f"服务（{M.display(m)} 的 {ref}）"), wake=True, idem=idem)
     if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）
-    br.cc_note(m["name"], f"→{dest}", body)
+    br.cc_note(M.display(m), f"→{M.name_of(tk, dest)}", body)
     return True
 
 

@@ -35,14 +35,16 @@ def _clip(text, n=TEXT_MAX):
 
 
 def members_card():
-    """成员卡片：按项目分组，每人名字、头衔、介绍、管什么、现在在干什么，一个“对话”按钮。人多（超过 ROSTER_FULL）时每人一行。没有成员、超过 ROSTER_MAX 个或卡片太大返回 None（改发文字）。"""
+    """成员卡片：按项目分组，每人名字、头衔、介绍、管什么、现在在干什么，一个“对话”按钮。人多（超过 ROSTER_FULL）时每人一行。名字还是占位名的多一行改名提示（只在名单里）。
+    没有成员、超过 ROSTER_MAX 个或卡片太大返回 None（改发文字）。"""
     fs = br.members_facts()
     if not fs or len(fs) > ROSTER_MAX: return None
     els, proj, full = [], None, len(fs) <= ROSTER_FULL
     for f in fs:
         if f["project"] != proj: proj = f["project"]; els.append(_md(f"**项目 {proj or '（没挂项目）'}**"))
         head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
-        els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "")))
+        hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")   # 占位名的改名提示：跟在这个成员的这一块里
+        els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
         els += br.btn_rows([br.card_btn("对话", {"talk": f["name"]}, "primary")])
     els.append(_md(br.tasks.tr("menu.members_footer") + ("" if full else br.tasks.tr("menu.members_full")), True))
     return _fits(_card(f"成员（{len(fs)}）", els))
@@ -54,7 +56,7 @@ def projects_card():
     if not ps or len(ps) > ROSTER_MAX: return None
     els = []
     for p in ps:
-        els.append(_md(f"**{p['name']}**\n" + (f"主负责人：{p['lead']}" if p["lead"] else "还没有主负责人") + f"；成员 {p['members']} 个；在跑 {p['running']} 个"))
+        els.append(_md(f"**{p['name']}**\n" + (f"主负责人：{p['lead']}" if p["lead"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
         if p["lead"]: els += br.btn_rows([br.card_btn("找负责人", {"talk": p["lead"]})])
     return _fits(_card(f"项目（{len(ps)}）", els))
 
@@ -120,18 +122,19 @@ def menu_handle(ev):
 
 def talk_click(v, chat, ev):
     """卡片按钮：{"talk": 成员名} 设“对话中”并回确认卡片；{"back": 1} 回主控。调用方已核过是主人在私聊里点的。
-    键和主人在这个私聊里发消息的会话键一样（session_key），route() 才读得到。"""
+    键和主人在这个私聊里发消息的会话键一样（session_key），route() 才读得到。按钮值是名单上显示的名字，经名字入口（talk_set → resolve）找到人。"""
     key = br.session_key({"channel": "feishu", "chat_type": "p2p", "chat_id": chat})
     if v.get("back"):
         was = br.talk_get(key); br.talk_clear(key)
-        line = br.tasks.tr("talk.back", name=was) if was else br.tasks.tr("talk.back_none")
+        line = br.tasks.tr("talk.back", name=br.tasks.members.name_of(br.tasks._me(), was)) if was else br.tasks.tr("talk.back_none")
         if ev.get("message_id") and br.cards_on() and br.card_update(ev["message_id"], talk_done_card(line)): return   # 确认卡片改成“已回到主控”，按钮去掉
         _say_chat(chat, line)
         return
     name = str(v.get("talk") or "")
     err = br.talk_set(key, name)
     if err: _say_chat(chat, f"没设成：{err}。"); return
-    br.tasks.decide("对话中", member=name, why="卡片按钮")
-    m = br.tasks.members.get(br.tasks._me(), name) or {}
+    who = br.talk_get(key)   # 记下来的是键
+    br.tasks.decide("对话中", member=who, why="卡片按钮")
+    m = br.tasks.members.get(br.tasks._me(), who) or {}
     if br.cards_on() and br.card_send(br.talk_card(name, br.talk_until(key), m.get("title") or ""), chat_id=chat): return
     _say_chat(chat, br.tasks.tr("talk.enter", name=name))

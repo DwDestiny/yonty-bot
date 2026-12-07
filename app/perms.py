@@ -99,6 +99,14 @@ def subject_label(s):
     return "主控" if s == "主控" else f"成员 {s}"
 
 
+CONTROLLER = "主控"   # “总是允许”的主体：主控，或成员的键
+
+
+def subject_label(tk, s):
+    """主体给人看的写法：“主控”，或“成员 名字”。主体（“总是允许”绑的对象）记的是成员的键：改名不动它，名字经 members.name_of 现取。"""
+    return CONTROLLER if s == CONTROLLER else f"成员 {tk.members.name_of(tk, s)}"
+
+
 def _covers(rule, kind, key):
     if rule["kind"] != kind: return False
     if kind == "读私密":   # 路径前缀：规则里的路径要盖住这次要读的每一个路径
@@ -253,7 +261,7 @@ def text_of(tk, x, owner="主人"):
     h = tk.present.fmt_duration(x["ttl"], tk.LANG)
     head = f"【权限请求 {x['id']} · {x['kind']}】{x['title']}"
     cmd = lambda verb: tk.present.approval_cmd(verb, x["id"])
-    how = (f"回 {cmd('allow')} 允许一次" + (f"，{cmd('always')} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
+    how = (f"回 {cmd('allow')} 允许一次" + (f"，{cmd('always')} 总是允许（{subject_label(tk, x['subject'])}以后同类的不再问）" if x["can_always"] else "")
            + f"，{cmd('deny')} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
     return "\n".join([head, how] + x["lines"])   # 怎么回放在第二行：长的申请也一眼看到
 
@@ -317,7 +325,7 @@ def decide(tk, pid, choice, by, execs):
     y = _finish(tk, pid, status="allowed" if yes else "denied", choice=choice, decided_by=by, at=now, result=str(msg)[:500],
                 **({"rule": rule} if rule else {}))
     tk.decide("权限请求定了", id=pid, choice=choice, by=by, late=x["was"] == "expired")
-    tail = f"以后{subject_label(x['subject'])}同类的不再问，/perms 里能撤。" if rule else ""
+    tail = f"以后{subject_label(tk, x['subject'])}同类的不再问，/perms 里能撤。" if rule else ""
     return f"{pid} {CHOICES[choice]}。{msg}{tail}".strip(), y
 
 
@@ -355,16 +363,20 @@ def unnotified(tk): return [x for x in load(tk)["reqs"] if x["status"] == "pendi
 
 
 def revoke(tk, subject, n, by):
-    """撤一条“总是允许”。n 从 1 数。"""
+    """撤一条“总是允许”。n 从 1 数。subject 是主人写的：主控，或成员的名字（经名字入口换成键，规则是按键存的）。"""
+    typed, shown = subject, subject_label(tk, subject)
+    if typed != CONTROLLER:   # 写的是成员：现在的名字换成键；是某个成员的键、却不是它现在的名字（改掉的名字）就不认；不是成员的（档案被清掉的临时成员留下的规则）照原样找
+        subject = tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
+        if not subject: return tk.members.missing(tk, typed)
     with _lock(tk):
         d = load(tk)
         rs = d["rules"].get(subject) or []
-        if not 1 <= n <= len(rs): return f"{subject_label(subject)}没有第 {n} 条规则。"
+        if not 1 <= n <= len(rs): return f"{shown}没有第 {n} 条规则。"
         r = rs.pop(n - 1)
         if not rs: d["rules"].pop(subject, None)
         save(tk, d)
     tk.decide("撤总是允许", subject=subject, category=r["kind"], key=r["key"][:200], by=by)
-    return f"撤了：{subject_label(subject)}的“{r['kind']}：{_key_text(r)}”，以后同类的又要问你。"
+    return f"撤了：{shown}的“{r['kind']}：{_key_text(r)}”，以后同类的又要问你。"
 
 
 def _key_text(r): return (r["key"] or "（全部）").replace("\n", "、")[:120]
@@ -383,6 +395,6 @@ def list_text(tk, now=None):
         out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {tk.present.fmt_duration(left, tk.LANG)}" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
     out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
     for s, rs in d["rules"].items():
-        for i, r in enumerate(rs, 1): out.append(f"- {subject_label(s)} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
+        for i, r in enumerate(rs, 1): out.append(f"- {subject_label(tk, s)} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
     if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控）")
     return "\n".join(out)

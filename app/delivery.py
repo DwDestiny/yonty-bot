@@ -13,6 +13,7 @@ import hashlib, hmac, json, os, re, time
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")
 REQ_MAX = 5000   # 同事派的任务发到主人私聊的请求最多多少字（两个渠道一条消息都装得下）
 OWNER_CATS = ("授权", "花钱", "方向")
+MEMBER = "成员"   # 投递目标“成员 名字”的目标词
 NEED_REPLY = ("授权", "花钱", "方向", "动作", "问题")
 DEFAULTS = {"max_hops": 3, "owner_max_chars": 300, "other_max_chars": 2000, "dedup_min": 30, "progress_gap_min": 10,
             "progress_max": 5, "owner_per_10min": 4, "owner_per_hour": 12, "pingpong_max": 3, "pingpong_min": 10, "merge_s": 120}
@@ -98,7 +99,7 @@ def parse_target(s, sender):
     if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}
     if s == "上级": return {"to": "上级"}   # 5.0：成员的上级（主人或另一个成员），服务按成员档案算
     m = re.match(r"成员\s+(\S+)$", s)
-    if m: return {"to": "成员", "name": m.group(1)}
+    if m: return {"to": MEMBER, "name": m.group(1)}
     m = re.match(r"事\s+([^/\s]+)/(\S+)$", s)
     if m: return {"to": "事", "project": m.group(1), "thing": m.group(2)}
     if re.match(r"^[^\s#]*#\d+$", s): return {"to": "任务", "ref": s}
@@ -138,8 +139,8 @@ def direct(tk, t, kind, text, note="", idem="", svc=False):
     svc：服务自己的催办和提醒（规格 12.2）：正文是服务的话，发的时候不署成员的名，写明是哪个成员的哪个任务；不算成员的发言，不占 10 分钟 10 条的额度。
     没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
     if not KEY: return None
-    name, r = t["member"], t["requester"]
-    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": name, "owner": False, "hop": 0, "key": origin_key(t), "project": t.get("project")}
+    name, r = t["member"], t["requester"]   # name 是成员的键：from.member、ref 记键（引用回复、按编号找都按键），label 写名字
+    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "key": origin_key(t), "project": t.get("project")}
     with lock(tk):
         recs = load(tk)
         if idem and any(x.get("idem") == idem for x in recs): return "这条已经送过，不再送。"
@@ -154,24 +155,24 @@ def direct(tk, t, kind, text, note="", idem="", svc=False):
 def upper_gate(tk, sender, tg, kind, text, label, idem):
     """成员任务的话往上交：上级是主人就原样直达，是成员就写进它的收件箱（它闲着就在它的线上起一轮）。返回回执，不是成员任务返回 None。"""
     t, m = member_task(tk, sender)
-    if not t or tg["to"] not in ("主人", "派活人", "主控", "上级", "成员"): return None
+    if not t or tg["to"] not in ("主人", "派活人", "主控", "上级", MEMBER): return None
     M = tk.members
-    dest = tg["name"] if tg["to"] == "成员" else M.dest_of(tk._me(), m)
+    dest = tg["name"] if tg["to"] == MEMBER else M.dest_of(tk._me(), m)   # tg["name"] 在 submit 里已经换成键
     if dest == M.OWNER_PARENT:
         r = direct(tk, t, kind, text, idem=idem)
         if r is None: return None
         if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
-            M.deliver(tk._me(), lead["name"], f"{m['name']} 直接发给主人了：{text[:80]}", {"sender_name": m["name"], "owner": False}, kind="留言", who=m["name"], idem=f"cc-{idem}" if idem else "")
+            M.deliver(tk._me(), lead["name"], f"{M.display(m)} 直接发给主人了：{text[:80]}", {"sender_name": M.display(m), "owner": False}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
         return r
-    return to_member(tk, f"{m['name']}（{kind}）", dest, kind, text, idem, who_name=m["name"])
+    return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m))
 
 
 def to_member(tk, label, dest, kind, text, idem, who_name=""):
-    """写进成员 dest 的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
+    """写进成员 dest（键）的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
     st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False}, kind="留言", who=label, wake=True, idem=idem)
-    if st not in ("inbox", "resumed", "fired", "dup"): return f"{dest} 没送到（{msg}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。"   # 成员退场、项目没有主负责人
+    if st not in ("inbox", "resumed", "fired", "dup"): return f"{tk.members.name_of(tk._me(), dest)} 没送到（{msg}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。"   # 成员退场、项目没有主负责人
     if CC and st != "dup":
-        try: CC(who_name or label, f"→{dest}", text)   # 主控抄送：真送到了才记（规格 12.8）
+        try: CC(who_name or label, f"→{tk.members.name_of(tk._me(), dest)}", text)   # 主控抄送：真送到了才记（规格 12.8）
         except Exception: pass
     return f"{msg}。"
 
@@ -186,12 +187,16 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if kind not in CATS: raise ValueError(f"类别只能是：{'、'.join(CATS)}")
     tg = parse_target(to_s, sender)
     if not tg: raise ValueError(f"目标只能是：{TARGETS}")
+    if tg["to"] == MEMBER:   # 写的“成员 名字”是名字：经名字入口换成键再往下走。找不到就当场拒（不回落到键相同的老成员），话里列相近的名字
+        k = tk.members.resolve(tk._me(), tg["name"])
+        if not k: raise ValueError(tk.members.missing(tk._me(), tg["name"]))
+        tg["name"] = k
     text = (text or "").strip()
     if not text: raise ValueError("正文是空的")
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
         if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
-    if tg["to"] == "成员" and sender["type"] == "ctrl": raise ValueError("主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）")
-    if tg["to"] == "成员" and not member_task(tk, sender)[0]: raise ValueError("目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人")
+    if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError("主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）")
+    if tg["to"] == MEMBER and not member_task(tk, sender)[0]: raise ValueError("目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人")
     notes = []
 
     def reroute(new, why, **kv):
@@ -227,9 +232,9 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         if t2["status"] not in tk.ACTIVE:
             lead = tk.members.lead_of(tk._me(), t2.get("project") or "", t2.get("repo") or "")   # 结束了的任务：话交给它那个项目的主负责人，没有就交主控
             if sender["type"] == "ctrl": reroute("记录", f"{tk.ref(t2)} 已经结束，主控不直接给成员写话：用 handoff --to 成员名")   # 主控的话只走 handoff（原话 + 不超过 300 字的留言）
-            elif lead: reroute(f"成员 {lead['name']}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to="成员", name=lead["name"])
+            elif lead: reroute(f"成员 {lead['name']}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to=MEMBER, name=lead["name"])
             else: reroute("主控", f"{tk.ref(t2)} 已经结束，它的项目没有主负责人，交给主控")
-    if tg["to"] == "成员":   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
+    if tg["to"] == MEMBER:   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
         return "".join(n + "；" for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")
     full = text
     lim = c["owner_max_chars"] if tg["to"] in ("主人", "聊天") else c["other_max_chars"]

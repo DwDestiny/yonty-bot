@@ -120,7 +120,7 @@ def perm_card(x, state=""):
         v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
         btns = [br.card_btn("允许一次", v("once"), "primary")] + ([br.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [br.card_btn("拒绝", v("deny"), "danger")]
         body.extend(br.btn_rows(btns))
-        tip = f"总是允许：{P().subject_label(x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
+        tip = f"总是允许：{P().subject_label(br.tasks._me(), x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
         cmd = lambda verb: br.tasks.present.approval_cmd(verb, x["id"])
         tip += f"按钮没反应就回 {cmd('allow')}" + (f"、{cmd('always')}" if x["can_always"] else "") + f" 或 {cmd('deny')}。"   # 卡片回调没到时文字照样能定
         body.append({"tag": "markdown", "content": tip, "text_size": "notation"})

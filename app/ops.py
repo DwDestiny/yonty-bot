@@ -206,7 +206,7 @@ OPS = {
         "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("add", "set", "retire", "list", "show", "templates"), "required": True,
                         "help": "add 建成员（要写 --intro 和 --objective）；set 改它的介绍、目标、设定、头衔、上级、Agent、模型、思考档、会话、权限、token；retire 退场（档案留着，触发器停掉；主负责人先换人）；list 列出；show 看一个；templates 看模板"},
-                 "name": {"help": "成员名字（实例内不重名，例 Max）"}, "template": {"choices": ("探查", "执行", "评审", "调研"), "help": "模板，不写用 执行"},
+                 "name": {"help": "成员的名字：1–12 个字，只用文字、数字和 . _ -，全实例唯一，例 Max；add 不写就从内置名字表里取一个，回执里写明。别的命令里 --name、--member 都写名字（/members 里显示的那个）"}, "template": {"choices": ("探查", "执行", "评审", "调研"), "help": "模板，不写用 执行"},
                  "repo": {"help": "add：成员所在项目的仓库路径"}, "agent": {"choices": agent_choices, "help": "Agent（harness），不写用 claude"},
                  "model": {"help": "模型"}, "effort": {"choices": EFFORTS, "help": "思考档"},
                  "line": {"help": "add：顺手开一条线让它负责"}, "kind": {"choices": ("版本", "常驻"), "help": "线的类型，不写是 常驻"}, "goal": {"help": "线的目标，一句话（成员自己的行为目标是 --objective）"},
@@ -223,7 +223,7 @@ OPS = {
                  "cloud": {"choices": ("on", "off"), "help": "Devin 成员的云端会话（默认关，只由主人这条链设）：on 让它的任务上云端；只有主人在 tasks.agents.devin.cloud.repos 列了的 GitHub 仓库才上，别的照旧本机跑；按套餐额度计"},
                  "cloud-platform": {"choices": ("linux", "macos", "windows"), "help": "云端机器的平台，不写 linux"}, "cloud-version": {"help": "云端的智能体档（devin_version），要在配置允许的名单里；极速和免费档不行"},
                  "cloud-repos": {"help": "能上云的仓库，GitHub 的 owner/name 逗号分隔；只能比配置里主人列的更窄"}, "cloud-gpu": {"choices": ("on", "off"), "help": "云端任务要显卡：让它先申请 T4，要主人在 Devin 网页里点同意"}},
-        "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。主人私聊这条链上的主控能改；项目主负责人和名下有线的成员在任务里能建下级（上级自动是自己，工具不超过自己的，最多 5 层、每人 8 个下级、全实例 40 个），只能改自己的下级。",
+        "help": "成员：有名字的智能体，有名字、头衔、介绍、设定和行为目标，记它用哪个 Agent、模型、思考档、负责哪条线、权限和 token 设置。默认权限只到它的项目；超出项目的发给主人批，已获批的上级给下级同等或更小的不用再批。主人私聊这条链上的主控能改；项目主负责人和名下有线的成员在任务里能建下级（上级自动是自己，工具不超过自己的，最多 5 层、每人 8 个下级、全实例 40 个），只能改自己的下级。名字是给人叫的：主人的话以“名字：”开头直达它，handoff、dispatch、trigger 里的 --to、--member 都写名字；名字只有主人能改（/member rename），改了以后档案、任务、触发器、已批权限都跟着走，命令里要用新名字。",
     },
     "line": {
         "who": ("chat", "task"), "now": True,

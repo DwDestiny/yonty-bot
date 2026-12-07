@@ -731,7 +731,7 @@ def list_text(tk, project="", full=False, keep=None):
         return tk.tr("empty.project_schedules", project=project) if project else tk.tr("empty.schedules")
     out = []
     for x in xs:
-        member = x.get("member") or tk.tr("schedule.executor.lead")
+        member = tk.members.name_of(tk, x["member"]) if x.get("member") else tk.tr("schedule.executor.lead")   # 记的是成员的键，写给人看的是名字
         s = tk.tr("schedule.row", ref=x["ref"], name=x.get("name") or "", title=x.get("title") or x.get("name") or "",
                   when=when_text(tk, x.get("when"), x.get("spec")), status=state_text(tk, x), member=member,
                   next=next_display(tk, x, agent=full), runs=x.get("runs", 0))

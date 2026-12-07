@@ -801,9 +801,10 @@ def direct_out(r, now):
     成员的上级是主人、任务是主人私聊派的发主人私聊；同事派的、群里的发回消息来的那个聊天。同一成员 10 分钟超过 10 条，后面的合成一条摘要并告诉成员。
     返回这一拍处理掉的记录号。"""
     tk, dl = tasks._me(), tasks.dl
-    fr = r["from"]; name = fr["member"]; t = tasks.load(fr["tid"]) if fr.get("tid") else None
+    fr = r["from"]; name = fr["member"]; t = tasks.load(fr["tid"]) if fr.get("tid") else None   # name 是成员的键（记录里存的）；署名用现在的名字
     m = tasks.members.get(tk, name) or {}
-    head = "" if r.get("svc") else f"【{name}" + (f" · {m['title']}" if m.get("title") else "") + "】"   # 服务自己的催办不署成员的名（12.2）
+    shown = tasks.members.display(m) if m else tasks.members.name_of(tk, name)
+    head = "" if r.get("svc") else f"【{shown}" + (f" · {m['title']}" if m.get("title") else "") + "】"   # 服务自己的催办不署成员的名（12.2）
     dm = (not t) or bool(t["requester"].get("owner") and t["origin"].get("chat_type") == "p2p")
     mine = [x for x in dl.load(tk) if x.get("direct") and not x.get("svc") and x["from"].get("member") == name]
     over = dm and not r.get("svc") and len([x for x in mine if x["status"] in ("sent", "open") and now - (x.get("sent_at") or x["ts"]) < dl.DIRECT_WIN_S]) >= dl.DIRECT_MAX
@@ -817,7 +818,7 @@ def direct_out(r, now):
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
     for x in rs: dl.update(tk, x["id"], status="sent", sent_key=key, sent_at=now)
-    br.cc_note(name, "→主人" if dm else "→来源聊天", br.short(text, 200) if over else r["full"])   # 主控抄送：真发出去了才记（规格 12.8）
+    br.cc_note(shown, "→主人" if dm else "→来源聊天", br.short(text, 200) if over else r["full"])   # 主控抄送：真发出去了才记（规格 12.8）
     if over:
         tasks.decide("直达限频", member=name, why=f"10 分钟内超过 {dl.DIRECT_MAX} 条，{len(rs)} 条合成一条")
         if t and t["status"] in tasks.ACTIVE: tasks.inbox_add(t["id"], "服务", False, f"你发给主人的话 10 分钟内超过 {dl.DIRECT_MAX} 条，后面 {len(rs)} 条合成了一条摘要，没逐条发。少发几条，一次说完。", kind="留言")

@@ -432,13 +432,13 @@ def member_ev(m, t, idem=""):
     """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带，dispatch_one 凭它免批。"""
     o = t.get("origin") or {}
     return {"channel": o.get("channel") or ("feishu" if br.FEISHU_ON else "wecom"), "chat_id": o.get("chat_id", ""), "chat_type": o.get("chat_type") or "p2p",
-            "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": m["name"], "proj": m.get("project") or "",
+            "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": tasks.members.display(m), "proj": m.get("project") or "",
             "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0}
 
 
 def member_instruct(m, t, req):
     """成员给任务下指令：只能指挥自己和下级的任务（含自己派出去的）。署成员的名，不带主人身份；不能发版、加预算、放开验收。返回 {"ok"|"err"}。"""
-    tk, M = tasks._me(), tasks.members
+    tk, M, shown = tasks._me(), tasks.members, tasks.members.display(m)   # m 的键用来认任务、记日志；给人看的写名字
     for k, w in (("release", "发版要主人点头，成员不能写 --release"), ("budget", "预算只有主人和有权定的上级能加，成员不能写 --budget"), ("unlock-accept", "放开验收测试只有主人能定")):
         if req.get(k): return {"err": w}
     e = br.rec_check({k: v for k, v in dict(req, op="instruct").items() if k != "rid"})
@@ -451,10 +451,10 @@ def member_instruct(m, t, req):
     n, tid = tasks.ref(x), x["id"]
     why = tasks.steer_block(x, body, br.RELAY_MAX)
     if why and "已经自动追加" in why:
-        if x["status"] == "done" and x.get("plan"): br.judge_unmet(x, m["name"], "还要它接着做，自动追加到上限了：" + br.short(body, 150))   # 做完的方案任务没人能再推它：不算做成，下游别往下走
+        if x["status"] == "done" and x.get("plan"): br.judge_unmet(x, shown, "还要它接着做，自动追加到上限了：" + br.short(body, 150))   # 做完的方案任务没人能再推它：不算做成，下游别往下走
         if x.get("cap_told") != tid * 1000 + len(tasks.events(tid)):   # 没人能再自动推它了：马上告诉派活人，不闷在运行记录里
             tasks.update(tid, _touch=False, cap_told=tid * 1000 + len(tasks.events(tid)))
-            try: br.task_say(x, f"{n} 自动追加到上限 {br.RELAY_MAX} 次，停在这里等你定：{x['title']}\n{m['name']}想让它做：{br.short(body, 200)}\n同意就回 {br.BT}{n} 继续{br.BT}，或直接说怎么做。", f"t{tid}cap{len(tasks.events(tid))}")
+            try: br.task_say(x, f"{n} 自动追加到上限 {br.RELAY_MAX} 次，停在这里等你定：{x['title']}\n{shown}想让它做：{br.short(body, 200)}\n同意就回 {br.BT}{n} 继续{br.BT}，或直接说怎么做。", f"t{tid}cap{len(tasks.events(tid))}")
             except Exception: br.log.exception("cap notice failed")
     if why: return {"err": why}
     if x["status"] == "done" and x.get("draft") and x.get("redone") and not br.NOT_REDO.search(body):
@@ -470,11 +470,11 @@ def member_instruct(m, t, req):
         bump["redone"] = (x.get("redone") or 0) + 1
         if bump["redone"] >= 2 and (x.get("auto_model") or x.get("auto_up")) and tasks.next_tier(x) and not x.get("agent"): bump["bump"] = f"上级看过结果退回 {bump['redone']} 次"
     again = team.opened_on(tk, x, tasks.all_tasks()) if x["status"] == "done" else []
-    tasks.inbox_add(tid, m["name"], False, body, upper=True, idem=key)
+    tasks.inbox_add(tid, shown, False, body, upper=True, idem=key)
     tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **bump, **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
     for y in again: tasks.event(y["id"], "nudge", f"它依赖的 {n} 又叫回去接着干了，它已经{'在跑' if y['status'] == 'running' else '停在提问'}。停在提问的要它等，用 {br.TASKS_CMD} task --do 改依赖 或 --do 挂起；在跑的先看有没有受影响。")
     tasks.decide("成员下指令", task=n, by=m["name"], why=str(body)[:200])
-    return {"ok": f"转给 {n} 了（署 {m['name']}，不带{br.OWNER_NAME}的身份）。"}
+    return {"ok": f"转给 {n} 了（署 {shown}，不带{br.OWNER_NAME}的身份）。"}
 
 
 MEMBER_CTL = ("取消任务", "挂起", "恢复")   # 成员只能处置下级的任务：取消、挂起、恢复（规格 12.6）；改验证、换模型、改依赖、处置（超时）、预算、验收都不行
@@ -482,17 +482,17 @@ MEMBER_CTL = ("取消任务", "挂起", "恢复")   # 成员只能处置下级�
 
 def member_task_ctl(m, t, req):
     """成员处置下级的任务（task --do 取消任务|挂起|恢复）：只对自己子树里成员的任务，不含自己和同级、上级、别的项目的。取消不替它给派活人发话（它的上级就是你）。返回 {"ok"|"err"}。"""
-    tk, M = tasks._me(), tasks.members
+    tk, M, shown = tasks._me(), tasks.members, tasks.members.display(m)
     what = req.get("do")
     if what not in MEMBER_CTL: return {"err": f"成员的任务里 task 只能用 {'、'.join(MEMBER_CTL)}；{what} 要主控或{br.OWNER_NAME}定"}
     pool = [x for x in tasks.all_tasks() if x["id"] != t["id"] and x.get("member") and M.in_scope(tk, m["name"], x["member"])]
     x, cands = tasks.resolve(str(req.get("task") or ""), pool)
     if not x: return {"err": (br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"{req.get('task')} 不是你下级的任务（只能处置自己下级的任务，同级、上级和别的项目的不行）") + "，没办"}
     arg, why = str(req.get("arg") or "").strip(), str(req.get("why") or "").strip()
-    e = {"取消任务": br.ctl_cancel, "挂起": br.ctl_hold, "恢复": br.ctl_resume}[what](x, arg, why, m["name"], False)
+    e = {"取消任务": br.ctl_cancel, "挂起": br.ctl_hold, "恢复": br.ctl_resume}[what](x, arg, why, shown, False)
     if e: return {"err": f"{tasks.ref(x)}：{e}，没办"}
-    tasks.decide(what, task=tasks.ref(x), why=f"{m['name']}：{arg} {why}".strip()[:300])
-    return {"ok": f"{tasks.ref(x)} {what}办好了（{m['name']} 定的）。"}
+    tasks.decide(what, task=tasks.ref(x), why=f"{shown}：{arg} {why}".strip()[:300])
+    return {"ok": f"{tasks.ref(x)} {what}办好了（{shown} 定的）。"}
 
 
 def task_cmd(me, op, req):
@@ -512,18 +512,19 @@ def task_cmd(me, op, req):
         if isinstance(wo, dict) and not wo.get("ok"): return {"err": str(wo.get("error") or "skillhub operation failed")}
         return {"wire": w}
     if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
+    shown = M.display(m)   # 给人看的写名字；认团队、记创建者身份用键（caller、member）
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
     rid = req.get("rid")
     if (req.get("do") or "list") in READ_DO.get(op, ()):
-        ok, msg = M.command(tk, op, req, {"by": m["name"], "project": m.get("project") or "", "write": False, "caller": m["name"]})
+        ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}
-    if not M.can_lead(tk, m): return {"err": f"{m['name']} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目', 'task': '处置下级的任务'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
+    if not M.can_lead(tk, m): return {"err": f"{shown} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目', 'task': '处置下级的任务'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
     try:
         if op in ("member", "line", "trigger", "project"):
-            ctx = {"by": m["name"], "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
-                   "creator": {"owner": False, "private": False, "name": m["name"], "origin": t.get("origin") or {}}}
+            ctx = {"by": shown, "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
+                   "creator": {"owner": False, "private": False, "name": shown, "origin": t.get("origin") or {}}}
             ok, msg = M.command(tk, op, req, ctx)
             meta = ctx.pop("_receipt", {})
             return {"ok": msg, **meta} if ok else {"err": msg}

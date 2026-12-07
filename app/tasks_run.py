@@ -255,7 +255,7 @@ def tier_label(t, target=""):
 
 def model_label(t):
     """给人看的模型说明：成员和角色在前，后面固定是智能体、模型、思考档。"""
-    head = [x for x in (t.get("member") and "成员 " + t["member"], t.get("role")) if x]
+    head = [x for x in (t.get("member") and "成员 " + tk.members.name_of(tk._me(), t["member"]), t.get("role")) if x]   # 任务记的是成员的键，写给人看的是名字
     s = " · ".join(head + [tk.tier_label(t)])
     return s + ("，云端执行" if t.get("exec") == "cloud" else "")
 

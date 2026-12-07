@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -57,7 +57,7 @@ def watch_fire(w, name, info, body):
         mm = tasks.members; m = mm.get(tasks._me(), w["member"])
         if not m or m.get("status") != "active":
             wh.set_status(br.ROOT, w["ref"], "stopped")
-            br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {w['member']} 已经不在岗，先停了这条。"); return
+            br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.name_of(tasks._me(), w['member'])} 已经不在岗，先停了这条。"); return
         idem = f"wh:{info['delivery']}:{w['id']}"
         if any(x.get("idem") == idem for x in tasks.all_tasks()): return
         if m.get("template") == "评审":   # 9.2：GitHub 的合并请求事件交给评审模块挑（草稿、机器人、不在评的动作跳过，新推送只评增量）
@@ -72,7 +72,7 @@ def watch_fire(w, name, info, body):
                 if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
                     br.WATCH_NOLEAD[w["ref"]] = time.time()
                     why = getattr(t, "owner_why", "") or getattr(t, "why", "") or tasks.tr("members.no_lead_owner", project=m.get("project") or "")   # 发给主人：对主人说“你”
-                    br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {m['name']} 没开工：{why}")
+                    br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.display(m)} 没开工：{why}")
                 return
             tasks.decide("外部事件交给成员", task=tasks.ref(t), member=m["name"], why=f"{w['ref']}：{name} 投递 {info['delivery']}")
         wh.fired(br.ROOT, w["id"]); return
@@ -125,7 +125,8 @@ def quoted_rec(ev):
     if ev.get("channel") != "wecom" or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None
     mh = re.match(r"^【([^\s·】]+)", (ev.get("quoted") or {}).get("content") or "")   # 5.0：成员直达的消息，头是 【名字 · 头衔】
     if mh:
-        hit = [r for r in tasks.dl.load(tk) if r.get("direct") and r["from"].get("member") == mh.group(1) and r["status"] in ("sent", "open")]
+        who = tasks.members.locate(tk, mh.group(1))   # 头里写的是发这条时的名字：交给名字入口换成键（改名前发的也认），这里不比名字
+        hit = [r for r in tasks.dl.load(tk) if who and r.get("direct") and r["from"].get("member") == who and r["status"] in ("sent", "open")]
         return max(hit, key=lambda r: r["id"], default=None)
     m = br.HEAD_RE.match((ev.get("quoted") or {}).get("content") or "")
     rec = tasks.dl.by_qid(tk, f"{m.group(1)}.q{m.group(2)}") if m else None
@@ -158,12 +159,21 @@ def talk_until(key):
 
 
 def talk_set(key, name, now=None):
-    """设成“对话中”，30 分钟（routing.talk_min）没说话过期；每说一句重新算。返回错误文字，成了返回空串。"""
-    m = tasks.members.get(tasks._me(), name)
+    """设成“对话中”，30 分钟（routing.talk_min）没说话过期；每说一句重新算。name 是主人写的成员名字：只经名字入口找（members.resolve），改掉的名字不认。
+    返回错误文字，成了返回空串。"""
+    tk = tasks._me()
+    k = tasks.members.resolve(tk, name)
+    m = tasks.members.get(tk, k) if k else None
     if not m or m.get("status") != "active": return f"没有在岗的成员 {name}"
-    if g := tasks.members.lead_gate(tasks._me(), m.get("repo") or "", m.get("project") or ""): return g
-    d = br.talk_load(); d[key] = {"member": name, "ts": now or time.time()}
+    if g := tasks.members.lead_gate(tk, m.get("repo") or "", m.get("project") or ""): return g
+    d = br.talk_load(); d[key] = {"member": k, "ts": now or time.time()}
     br.save(br.TALK_FILE, d); return ""
+
+
+def talk_touch(key, now=None):
+    """对话中的续期：这个聊天正在对话中，就把过期时间往后挪。"""
+    d = br.talk_load()
+    if key in d: d[key]["ts"] = now or time.time(); br.save(br.TALK_FILE, d)
 
 
 def talk_clear(key):
@@ -172,22 +182,25 @@ def talk_clear(key):
 
 
 def member_prefix(ev):
-    """消息开头点了成员（“成员名：”或“@成员名”）：返回 (成员名, 去掉路由前缀的原话, 去掉的前缀)；没点返回 None。
-    用原始内容匹配，不经 plain()：开头的 @ 词不是都能吞，正文其余部分一个字不动。机器人自己的 @ 占位不是主人的话，一起去掉。"""
+    """消息开头点了成员（“成员名：”“成员名，帮我看下…”“@成员名”）：返回 (成员的键, 去掉路由前缀的原话, 去掉的前缀)；没点返回 None。
+    用原始内容匹配，不经 plain()：开头的 @ 词不是都能吞，正文其余部分一个字不动。机器人自己的 @ 占位不是主人的话，一起去掉。
+    这里只管截出候选词；它是不是成员、是谁，只问 members.resolve（按名字找人的唯一入口），不在这里比名字。"""
     raw, tk = (ev.get("content") or "").strip(), tasks._me()
-    active = lambda n: bool(n) and (m := tasks.members.get(tk, n)) and m.get("status") == "active"
+    def who(word):
+        k = tasks.members.resolve(tk, word)   # 找不到、有歧义都是 None：不回落到别人
+        return k if k and (tasks.members.get(tk, k) or {}).get("status") == "active" else None
     rest = raw
     while (m := re.match(r"^@(\S+)\s*", rest)):
         nm = m.group(1).rstrip(":：,，")
-        if active(nm): return nm, rest[m.end():].strip(), "@" + nm
+        if (k := who(nm)): return k, rest[m.end():].strip(), "@" + nm
         rest = rest[m.end():]
-    m = re.match(r"^([^\s:：@]{1,20})\s*[:：]\s*(.*)$", rest, re.S)
-    if m and active(m.group(1)): return m.group(1), m.group(2).strip(), m.group(0)[:len(m.group(0)) - len(m.group(2))]
+    m = re.match(r"^([^\s:：@，,]{1,20})\s*[:：]\s*(.*)$", rest, re.S) or re.match(r"^([^\s:：@，,]{1,20})[，,]\s*(\S.*)$", rest, re.S)   # 冒号，或“Max，帮我看下……”的逗号
+    if m and (k := who(m.group(1))): return k, m.group(2).strip(), m.group(0)[:len(m.group(0)) - len(m.group(2))]
     return None
 
 
 def member_text(ev, name):
-    """直达给 name 的原话和去掉的前缀：前缀点的是 name 就去掉前缀，对话中的不去（整句都是原话）。"""
+    """直达给 name（键）的原话和去掉的前缀：前缀点的是 name 就去掉前缀，对话中的不去（整句都是原话）。"""
     mp = br.member_prefix(ev) if br.is_owner(ev) else None
     if mp and mp[0] == name: return mp[1], mp[2]
     return re.sub(r"^(@_user_\d+\s*)+", "", (ev.get("content") or "").strip()).strip(), ""
@@ -211,11 +224,12 @@ def sentence(text):
 
 
 def member_turn(ev, name):
-    """消息路由到了成员：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
+    """消息路由到了成员（name 是键）：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
     起了新一轮（告诉任务编号）、这条送过了、没送到（成员退场、项目没负责人，叫醒主控说明）才回文字；渠道不能加表情回应时也回文字。"""
     text, removed = br.member_text(ev, name)
+    shown = tasks.members.name_of(tasks._me(), name)
     if not text and not ev.get("files"):
-        return br.reply(ev, f"要对 {name} 说什么？写在名字后面。", br.in_topic(ev))
+        return br.reply(ev, f"要对 {shown} 说什么？写在名字后面。", br.in_topic(ev))
     if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
     meta = {}
     try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev), meta=meta)
@@ -225,14 +239,14 @@ def member_turn(ev, name):
         if st == "held": br.cc_note(name, CC_OWNER_MEMBER, text)
         return br.reply(ev, msg, br.in_topic(ev))
     if st in ("inbox", "resumed", "fired", "dup"):
-        if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_set(br.session_key(ev), name)   # 说一句续一次
-        br.cc_note(name, CC_OWNER_MEMBER, text)
+        if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_touch(br.session_key(ev))   # 说一句续一次
+        br.cc_note(shown, CC_OWNER_MEMBER, text)
         if st in ("inbox", "resumed") and br.delivered_mark(ev):
             if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了也补一条文字
             return None
         return br.reply(ev, sentence(msg), br.in_topic(ev))
     tasks.decide("直达没送到", member=name, why=msg)
-    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {name}，没送到：{msg}。\n{ev.get('content') or ''}"))
+    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {shown}，没送到：{msg}。\n{ev.get('content') or ''}"))
 
 
 def route(ev):
@@ -296,6 +310,7 @@ def answer(ev, rid):
     idem = f"im-{ev['message_id']}" if ev.get("message_id") else None
     if fr.get("type") == "member":   # 5.0：成员发出的消息被引用回复：原话（不加“回复 xxx：”）送回那个成员，成员已退场、任务已结束也能起新一轮
         txt, _ = br.member_text(ev, "")
+        shown = tasks.members.name_of(tk, fr["member"])   # 记录里存的是键
         meta = {}
         try: st, t2, msg = tasks.members.deliver(tk, fr["member"], txt, br.member_info(ev), task=fr.get("tid"), meta=meta)
         except Exception:
@@ -303,13 +318,13 @@ def answer(ev, rid):
             br.reply(ev, retry, br.in_topic(ev)); return
         if st == "answered": return br.reply(ev, msg, br.in_topic(ev))   # 只是在问：回答进度，原来的问题保持待答
         if st in ("inbox", "resumed", "fired", "dup", "held"):
-            tasks.dl.answered(tk, rid); br.cc_note(fr["member"], CC_OWNER_MEMBER, txt)
+            tasks.dl.answered(tk, rid); br.cc_note(shown, CC_OWNER_MEMBER, txt)
             if st in ("inbox", "resumed") and br.delivered_mark(ev):
                 if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))
                 return None   # 同直达：送到了只加表情回应
             return br.reply(ev, sentence(msg), br.in_topic(ev))
         tasks.decide("直达没送到", member=fr["member"], why=msg)
-        return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句是引用 {fr['member']} 的消息回的，没送到：{msg}。\n{ev.get('content') or ''}"))
+        return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句是引用 {shown} 的消息回的，没送到：{msg}。\n{ev.get('content') or ''}"))
     if not fr.get("task"):   # 会话发的请求：这次答复新建一条投递（bridge 签名），落盘了才把原请求标成已回；出错照投递的规矩重送
         # 主人身份只给一种：请求是主人自己的私聊会话发的（bridge 写的，签名对得上），又在同一个私聊里答复。别的会话只收答复文字
         me = {"type": "im", "ref": f"答复:{tasks.dl.head(cur)}:{ev.get('message_id')}", "label": who, "key": fr.get("key") or br.session_key(ev),
@@ -358,7 +373,7 @@ def answer(ev, rid):
 def handover(ev, result, errs=None):
     """主控交的 handoff --to 成员名（或 --project 项目，等于该项目主负责人）：主人这条消息的原话直达那个成员（带主人身份，一个字不改），
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
-    errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
+    --to 写的名字只经名字入口找（members.by_name）：写错、写了改掉的名字都送不到，退回的话里列在岗的名字。errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
     result, recs = team.rec_take(result or "", {"handoff"})
     bad, tk, budget_notes = [], tasks._me(), []
     if not recs: return result
@@ -367,7 +382,7 @@ def handover(ev, result, errs=None):
         what = to or proj or "（没写对象）"
         if not to and not proj: bad.append("转交没成：要写 --to 成员名，或 --project 项目"); continue
         if len(memo) > br.MEMO_MAX: bad.append(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
-        if to: m = tasks.members.get(tk, to)
+        if to: m = tasks.members.by_name(tk, to)
         else:
             if proj not in br.projects() and ("/" in proj or proj.startswith("~")):   # 还没有任务的仓库：写路径
                 repo, e = tasks.check_repo(proj)
@@ -376,12 +391,13 @@ def handover(ev, result, errs=None):
             m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
             if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
             if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
-        if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：没有在岗的成员 {to}，有：{'、'.join(x['name'] for x in tasks.members.live(tk)) or '（还没有）'}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
+        if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：{tasks.members.missing(tk, to)}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem")
         if (idem0 or "") and (idem0, name) in br.HANDED: continue   # 投递那一轮重送：转过的不再转
         if idem0: br.HANDED.add((idem0, name))
         if name in ev.get("handed_before", ()): continue   # 退回重写时又写了一遍，前面已经转过
         if "handed" in ev: ev["handed"].add(name)
+        shown = tasks.members.display(m)
         info, mid, t2 = br.member_info(ev), ev.get("message_id"), None
         if mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip():   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
@@ -393,12 +409,12 @@ def handover(ev, result, errs=None):
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
-            br.cc_note(name, "主控转交", text)
+            br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(f"留言给 {what} 没成：出错了（{type(e).__name__}）"); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
-            br.cc_note(name, "主控留言", memo)
+            br.cc_note(shown, "主控留言", memo)
         elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.OWNER_NAME}的消息可转，只能写协调留言（标准输入）")
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
