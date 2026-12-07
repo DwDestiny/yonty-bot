@@ -93,7 +93,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/bridge_perms.py', 'card_send', 'return-default', 'return ""'): 1,
  ('app/bridge_relay.py', 'cc_rows', 'return-default', 'return []'): 1,
  ('app/bridge_relay.py', 'task_relay', 'return-default', 'return'): 1,
- ('app/bridge_routing.py', 'answer', 'return-default', 'return'): 3,
+ ('app/bridge_routing.py', 'answer', 'return-default', 'return'): 4,   # 四处都是异常后已回“这句没记下来，你再回一次”才结束；人已经知道没办成和下一步
  ('app/bridge_routing.py', 'deps_missing', 'return-default', 'return []'): 1,
  ('app/bridge_routing.py', 'handover', 'continue', 'continue'): 2,
  ('app/bridge_routing.py', 'hook_staged', 'pass', 'pass'): 1,
@@ -364,6 +364,12 @@ REGISTRY.update({
     ('app/agents.py', 'judge', 'pass', 'pass'): 1,   # stdout 读端收尾时已经关上：只归这个线程关，重复关无害
     ('app/agents.py', 'kill_pid', 'pass', 'pass'): 1,   # 要补刀的进程已经退出：收尾目标已经达到
     ('app/agents.py', 'zero_launch', 'pass', 'pass'): 2,   # 起进程失败时关闭还没交出去的管道；收尾关闭报告管道，重复关无害
+})
+
+# #169 隐式模型/思考档只是展示前的只读探知：函数合同就是探不到返回空串、不猜。
+REGISTRY.update({
+    ('app/agents.py', 'implicit_model_effort', 'continue', 'continue'): 1,   # 用户级配置不存在、读不了或坏 JSON：跳过这份继续看下一处；探不到按合同返回空串
+    ('app/agents.py', 'implicit_model_effort', 'assign-default', 'stamp = 0'): 1,   # 程序文件 stat 失败只影响缓存键：按 0 让它失效重探，不把探测失败当成模型配置
 })
 
 
