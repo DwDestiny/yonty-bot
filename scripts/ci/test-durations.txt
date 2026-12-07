@@ -72,3 +72,4 @@ test_webhook 10 14
 test_wecom 1 6
 test_workflow 14 14
 test_acc_agent_choice 52 41
+test_acc_skillhub 180 59
