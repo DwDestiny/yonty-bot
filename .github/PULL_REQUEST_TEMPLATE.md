@@ -22,7 +22,7 @@ python3 -m unittest discover tests
 
 - [ ] 一个合并请求只做一件事 · One change per pull request
 - [ ] 改了行为就有测试，改代码跑过全量测试 · Behaviour changes have tests; full tests run for code changes
-- [ ] 新增、移动、改名文件后更新了目录地图（`AGENTS.md`、`docs/AGENTS.md`）· Directory maps updated
+- [ ] 新增、移动、改名文件后更新了目录地图（`AGENTS.md`、`app/AGENTS.md`、`docs/AGENTS.md`；加测试文件、加 `app/` 模块不改根目录那份）· Directory maps updated
 - [ ] 改了行为就更新了对应文档 · Docs updated
 
 ### 实例数据 · Instance data

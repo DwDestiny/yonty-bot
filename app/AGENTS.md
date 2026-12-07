@@ -1,0 +1,105 @@
+# app/ · 目录说明（L2）
+
+> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
+
+`app/` 放运行代码和实例模板：服务、任务、钩子护栏、守则和角色模板、给智能体读的产品说明。根目录 [AGENTS.md](../AGENTS.md) 的 `app/` 一行只写层次和规矩，每个文件管什么列在本表。分几层、每层管什么见 [docs/architecture.md](../docs/architecture.md) 第 1 节。
+
+## 两个主模块和从它们拆出去的
+
+| 文件 | 管什么 |
+|---|---|
+| `bridge.py` | 配置、状态和入口 |
+| `bridge_channels.py` | 飞书企微收发 |
+| `bridge_turns.py` | 聊天一轮 |
+| `bridge_marks.py` | 命令记录和身份套接字 |
+| `bridge_commands.py` | 人发的命令和派活 |
+| `bridge_watch.py` | 后台定时看的事 |
+| `bridge_routing.py` | 路由和成员直达 |
+| `bridge_relay.py` | 任务回报交成员的上级（送不到才交主控） |
+| `bridge_ambient.py` | 旁听 |
+| `bridge_perms.py` | 权限请求的执行器；飞书卡片的发和收、统一排按钮 `btn_rows` |
+| `bridge_menu.py` | 飞书自定义菜单点击回的卡片和“对话”按钮 |
+| `tasks.py` | 任务的数据、状态机、存储和命令行 |
+| `tasks_quota.py` | 花费额度 |
+| `tasks_team.py` | 负责人和档案 |
+| `tasks_run.py` | 后台运行 |
+| `tasks_box.py` | 沙箱 |
+| `tasks_finish.py` | 闸门和收尾 |
+| `tasks_cloud.py` | 云端执行 |
+
+`bridge_*.py`、`tasks_*.py` 是从两个主模块按功能拆出去的，只放代码。拆法的规矩见根目录 `AGENTS.md` 的 `app/` 一行。
+
+## 其余模块和文件
+
+| 文件 | 管什么 |
+|---|---|
+| `actions.py` | 动作 |
+| `agent_updates.py` | 底层 Agent 程序的版本检测、`/agents update` 一键更新、更新后自检、自检不过暂停派活，记在 `state/agents-versions.json`，5.0 |
+| `agents.py` | 智能体适配层 |
+| `config.example.json` | 实例配置样例，字段见 [docs/config.md](../docs/config.md) |
+| `decide.py` | 决策点和影子记录 |
+| `delivery.py` | 投递 |
+| `deps.json` | 系统依赖清单，启动、`/status`、`/upgrade` 按它查 |
+| `devices.py` | 设备租约 |
+| `feishu_tasks.py` | 飞书任务同步 |
+| `fsio.py` | 实例状态原子写的唯一入口：随机临时名加 O_EXCL，不跟软链接；`write` 的 `mode` 给密钥文件 0600；`create` 独占新建、`read` 读也都不跟软链接 |
+| `gate.py` | 验证闸门怎么跑 |
+| `grants.py` | 读权限申请：主人批了服务替智能体读 |
+| `i18n.py` | 中英双语文案、协议词别名和实例语言的地基，智能体自动发现与模型清单文案、成员权限生效回执、动作和设备的范围拒绝提示已接入 |
+| `keyed.py` | 稳定键内容的规范化代次登记 |
+| `members.py` | 成员、线、触发器、成员权限审批和 token 策略，4.0；成员档案、项目主负责人和 `state/projects.json`、临时成员、5.0 迁移 `migrate5` |
+| `ops.py` | 操作表：智能体请服务办事的命令，字段、帮助和 JSON 回执都从它出 |
+| `outbox.py` | 沙箱的发件箱 |
+| `pack.py` | 模式包 yonty.pack/v1 的安全读取、校验、答案解析和只读启用计划 |
+| `perms.py` | 权限请求：允许一次、总是允许、拒绝，超时自动拒绝并挂起，4.1 |
+| `present.py` | 给人看的回执展示地基：状态词、实例时区时间、时长、路径短写、详情折叠 |
+| `resources.py` | 按资源放行 |
+| `retro.py` | 复盘数据 |
+| `review.py` | PR 自动评审：挑 GitHub 合并请求事件、起评审成员的一轮、评完用登记过的动作贴评论，5.0 |
+| `rules_size.py` | 主控系统提示的拼法、agy 超 24KB 时各节字节数，`tasks.py` 和 `scaffold.py` 共用，5.0 |
+| `scheduler.py` | 定时任务 |
+| `skillhub.py` | SkillHub 的登记、哈希、挂载、完整性和提示清单 |
+| `team.py` | 方案、看板、停工、派活闸门：一个版本一个负责人 |
+| `updates.py` | 查更新、装更新 |
+| `upgrade.py` | `/upgrade` 起的升级单元，新服务起不来就回滚 |
+| `webhook.py` | 外部事件入口和盯着的工作 |
+| `wecom_gateway.mjs` | 企业微信长连接网关，`bridge_channels.py` 起的子进程 |
+| `wfpath.py` | 工作流正文的安全读取入口、workflow 形状归一、软链接/硬链接和私密/凭据/系统目录判断，以及逐级 dir_fd 打开、原子写和安全删除助手，`members.py`、`team.py`、`tasks_box.py`、`scaffold.py`、`private_guard`、`skillhub.py`、`pack.py` 共用 |
+
+## 子目录
+
+| 目录 | 放什么 |
+|---|---|
+| `docs-agent/` | 给智能体读的产品说明：`准则.md` 是系统准则，每个会话都带（主控聊天放在最前，S9）；`总览.md` 只有聊天会话带；`主控.md` 是主控守则瘦身后挪出来的细则（命令写法、任务回报收尾、同事派活），不进成员的主题清单；其余（含 `版本负责人.md`、`项目.md`、可选读的 `项目负责人参考.md`）用 `tasks.py docs 主题` 读，成员和任务会话的提示里带主题清单，每篇首部的 `> 一句话` 就是清单上的说明 |
+| `hooks/` | 护栏钩子，见下一节 |
+| `roles/` | 角色模板，不含项目经理：5.0 起项目由主负责人成员带 |
+| `rules/` | 守则模板：`base.md` 是主控守则，`channel-wecom.md` 是企微渠道那一节，`persona-*.md` 是人设，`style-*.md` 是说话风格；`scaffold.py` 拼成实例的守则 |
+| `workflows/` | 内置的项目工作流“版本负责人”，可用 `team.workflow` 换成用户自己的 skill，见 [docs/workflow.md](../docs/workflow.md) |
+| `packs/` | 模式包样例：`default-division`、`pr-morning-summary`、`software-factory`、`gmail-summary`，格式规范见 [docs/packs.md](../docs/packs.md)。不进实例（scaffold 只带显式清单里的文件） |
+
+## hooks/ 下的钩子
+
+| 文件 | 拦什么 |
+|---|---|
+| `agent_hook.py` | 别家智能体的总钩子：把实例 `claude-settings.json` 里的护栏原样跑一遍 |
+| `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子的兜底外壳 |
+| `hook_supervisor.py`、`wire_check.py` | 外壳的监管进程和外壳校验 |
+| `pi_guard.mjs` | Pi 的护栏扩展 |
+| `command_guard.py` | 按 `config.json` 的 `command_guard` 规则，限制哪些会话能跑某类 Bash 命令 |
+| `device_guard.py` | 设备命令的红线、身份和独占租约 |
+| `git_guard.py` | 限制 git 和 gh 能做什么 |
+| `irreversible_gate.py` | 任务还有没取的指令时，不可逆的命令（推标签、推发布分支、建 Release、发包之类）先停 |
+| `lark_identity.py` | 按发消息的人限制 lark-cli 的身份 |
+| `wecom_guard.py` | 按发消息的人限制 wecom-cli（企业微信 CLI） |
+| `mcp_guard.py` | MCP 工具只给主人本人触发的会话用 |
+| `private_guard.py` | 除了“主人私聊”，挡住私密资料的读取，并让知识库全库搜索自动跳过私密目录 |
+| `scope_guard.py` | 定时任务和带权限的成员的一次运行只能用“范围-工具”里列的工具 |
+| `task_inbox.py` | 任务收件箱有没取的条目时，提示主会话“有新指令 iN”，不附正文 |
+| `git/fcb-githook` | git 钩子分发器：pre-push 时非主人会话推不了非 `bot/` 分支，新推的内容里有密钥就拒 |
+| `git/fcb-forward` | pre-push 以外的 git 钩子只转发给仓库原来的钩子 |
+
+规则：
+
+- 加、删、改名文件后更新本表。根目录 `AGENTS.md` 的 `app/` 一行只在层次或规矩变了时才改，加一个模块不改它。
+- 每个模块更细的说明（输入、输出、放在哪一层）在它自己的文件头，新代码文件头照旧写 Input、Output、Pos。
+- 拆出去的模块怎么写、实例状态怎么写，规矩在根目录 `AGENTS.md`。
