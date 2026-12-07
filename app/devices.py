@@ -305,7 +305,7 @@ def who(env):
         if t.get("member") or t.get("scope") or t.get("schedule"):
             es, err = _effective(t)
             if err: return None, "", False, None, err, False
-            if es.get("restricted"):
+            if es.get("restricted") and es.get("devices") is not None:   # devices 是 None：设备这项不带范围（只为搭沙箱的空范围），落到下面照主人链判，同 origin/main
                 return f"task:{tid}", label, False, set(es.get("devices") or []), None, bool(es.get("member"))
         if not (t.get("requester") or {}).get("owner"):
             return None, "", False, None, "设备只给主人发消息触发的会话和主人派的任务用；同事派的活不能用设备。", False

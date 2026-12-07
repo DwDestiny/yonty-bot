@@ -194,9 +194,10 @@ def post(tk, t, body):
     key, said = r["key"], ""
     try:
         es = tk.members.effective_scope(tk, t)
+        # 只为搭沙箱的空范围（box_only）不拦服务代贴：评审意见照 origin/main 走审批入口，不危险的在主人这条链上直接贴，否则提权限请求
+        scope = (es.get("actions") or []) if es.get("restricted") and not es.get("box_only") else None
         ok, msg = tk._mod("actions").request(tk, ACTION_NAME, {"repo": r["slug"], "pr": str(r["number"]), "file": f},
-                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"},
-                                             scope=(es.get("actions") or []) if es.get("restricted") else None,
+                                             {"task": t["id"], "ref": tk.ref(t), "label": f"评审 {key}"}, scope=scope,
                                              member_approved=es.get("member_actions") or [])
         said = f"评审意见已交给动作 {ACTION_NAME} 贴到 {key}：{tk.cut(msg, 200)}"
     except ValueError as e:

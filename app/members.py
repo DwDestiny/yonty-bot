@@ -504,14 +504,23 @@ def _scope_kind(t, sc):
 
 
 def effective_scope(tk, task, sc=None):
-    """这次调用动作和设备的唯一有效范围算法。返回 dict：restricted 为假表示这项本来不带范围；真时 actions/devices 是这次判定用的名单。
+    """这次调用动作和设备的唯一有效范围算法。返回 dict：restricted 为假表示这项本来不带范围；真时 actions/devices 是这次判定用的名单，
+    devices 是 None 表示设备这项不带范围。box_only 为真是只为搭沙箱写的空范围（任务记录带 box_scope，没有所属成员）：动作名单是空的，
+    发件箱、箱外命令行（Devin、agy 不进 bwrap，exec 的命令和独立验收的会话都在主机上跑）照 origin/main 按空范围拒；设备不带范围，照 origin/main 按主人链判。
     成员底稿（主人或上级直接派给成员的活）按成员当前已批范围；任务自己的被批或强制范围，与 scope_member/范围文件写的所属成员当前已批范围取交。没有所属成员的，只用任务自己的范围。
-    开工时只为搭沙箱写的空范围（任务记录带 box_scope）不是权限范围：没有所属成员时和不带范围一样判。
     任何读不到、读坏、成员不存在、成员已退场、形状不对都抛 ValueError，调用方按拒绝处理。"""
     t = task or {}
     if t.get("schedule") and not t.get("scope"): _scope_refuse(tk, "schedule scope file is missing")
-    if not t.get("member") and (not t.get("scope") or t.get("box_scope")):
+    if not t.get("member") and not t.get("scope"):
         return {"read": [], "tools": [], "mcp": [], "actions": None, "devices": None, "to": "", "restricted": False, "scope_kind": "none", "member": ""}
+    if t.get("scope") and not t.get("scope_kind") and sc is None:
+        freezer = getattr(tk, "freeze_legacy_scope", None)
+        if not callable(freezer): _scope_refuse(tk, "legacy scope has no scope kind")
+        t = freezer(t) or {}
+        if not t: _scope_refuse(tk, "legacy scope could not be frozen")
+    if not t.get("member") and t.get("box_scope"):
+        return {"read": [], "tools": [], "mcp": [], "actions": [], "devices": None, "to": "", "restricted": True, "scope_kind": "box", "member": "",
+                "member_actions": [], "member_devices": [], "box_only": True}
     if t.get("scope") and not t.get("scope_kind") and sc is None:
         freezer = getattr(tk, "freeze_legacy_scope", None)
         if not callable(freezer): _scope_refuse(tk, "legacy scope has no scope kind")

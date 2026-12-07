@@ -316,7 +316,8 @@ def approve(tk, aid, yes=True, why=""):
             t = tk.load(int(x["task"])) or {}
             base = tk._me() if callable(getattr(tk, "_me", None)) else tk
             es = tk.members.effective_scope(base, t)
-            if es.get("restricted") and x["name"] not in (es.get("actions") or []):
+            # 只为搭沙箱的空范围（box_only）不拦：发件箱和命令行都被空名单拒了，提不出这种任务的动作请求，能等到批准的只有服务代贴评审意见的那条，照 origin/main 由主人定
+            if es.get("restricted") and not es.get("box_only") and x["name"] not in (es.get("actions") or []):
                 raise ValueError(tk.tr("actions.scope_revoked", name=x["name"]))
         rc, out, xid = execute(tk, a, x["params"], x["name"], x["by"], x.get("subject", ""))
         x.update(status="done", rc=rc, run=xid)

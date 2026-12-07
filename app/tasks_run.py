@@ -657,7 +657,7 @@ def _run(tid):
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
         if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里是空范围，只看得到仓库和工作树
-            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps({"read": [], "actions": [], "devices": []}))
+            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SCOPE))
             # 种类由服务当场写明，box_scope 记着这份只为搭沙箱：不然没有 scope_kind 的任务会被当成升级前的旧权限范围冻结
             t = tk.update(tid, scope=sp, scope_kind="task", scope_member=t.get("member") or "", box_scope=True)
         saved = t.get("next_prompt")
