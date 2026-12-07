@@ -142,14 +142,59 @@ class LayoutTest(MenuBase):
         self.assertEqual([g['content'] for g in got], ['/members'])
         self.assertEqual(got[0]['reply_chat'], 'oc_p', '合成的事件带聊天 ID，回话不靠假消息 ID')
 
-    def test_help_lists_new_commands_within_48_chars(self):
-        h = self.b.help_text(self.e.ev('/help'), True)
-        for c in ('/members', '/projects', '/todo', '/talk 成员名'): self.assertIn(c, h)
-        self.assertTrue(all(len(l) <= 48 for l in h.split('\n')))
-        self.assertNotIn('/members', self.b.help_text(self.e.ev('/help', sender=MATE), False), '成员名单只给主人')
+    def test_help_groups_cover_the_command_registry(self):
+        """PR1：/help 首屏按意图分组、不超过 12 行；组里能展开；登记表里的命令都在某一组。"""
+        ev = self.e.ev('/help')
+        h = self.b.help_text(ev, True)
+        self.assertLessEqual(len(h.split('\n')), 12)
+        for g in ('派活', '看进度', '管成员', '定时和外部事件', '权限', '智能体和模型', '系统'): self.assertIn(g, h)
+        self.assertIn('/help 组名', h)
+        detail = self.b.help_text(ev, True, '管成员')
+        for c in ('/members [全部]', '/projects', '/talk 成员名', '/back', '/bind 项目短名'): self.assertIn(c, detail)
+        auto = self.b.help_text(ev, True, '定时和外部事件')
+        for c in ('/schedules', '/schedule pause|resume|stop|approve 短名#SN', '来源 的事件交给 成员名'): self.assertIn(c, auto)
+        self.assertIn('/tasks', self.b.help_text(ev, True, 'progress'), '英文组名也认')
+        mate = self.b.help_text(self.e.ev('/help', sender=MATE), False)
+        self.assertTrue(mate.startswith('你能直接问代码和进度；改代码、跑任务会先请主人批准。\n下面这些是你能用的；别的命令只有主人能用。'))
+        self.assertNotIn('/members', mate); self.assertNotIn('/upgrade', mate)
+        commands, groups = self.b.help_registry()
+        covered = {c for ids in groups.values() for c in ids}
+        self.assertEqual(set(commands), covered, '命令登记表里的每条命令都要出现在某个组里')
+
+    def test_help_examples_are_accepted_by_implementations(self):
+        """/help 里登记的每个斜杠例子按具体参数发出去，得到的都不是“用法”错误。task 帮助写实现认可的 action-first 顺序。"""
+        detail = self.b.help_text(self.e.ev('/help 看进度'), True, '看进度')
+        self.assertIn('/task [info|diff|brief|cancel|clean] 短名#N', detail)
+        self.assertNotIn('/task 短名#N [info|diff|brief|cancel|clean]', detail)
+        examples = {
+            'help': '/help', 'projects_init': f'/projects init {self.e.work / "missing"} HelpLead',
+            'approve': '/approve proj#1', 'reject': '/reject proj#1 不做', 'tasks': '/tasks', 'task': '/task proj#1',
+            'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
+            'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
+            'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
+            'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
+            'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj', 'resume': '/resume proj',
+            'upgrade': '/upgrade', 'updates': '/updates', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
+        }
+        commands, _groups = self.b.help_registry()
+        slash_ids = [cid for cid in commands if tasks_example_usage(self.b, cid).startswith('/')]
+        missing = [cid for cid in slash_ids if cid not in examples]
+        self.assertEqual(missing, [], '帮助登记表里的斜杠命令都要有可发送例子')
+        for cid, text in examples.items():
+            with self.subTest(cid=cid, text=text):
+                ev = self.e.ev(text)
+                r = self.b.service_command(ev)
+                if r is None: r = self.b.task_command(ev)
+                if r is None: return   # /cancel、/new 这类在队列层处理；这里只验证不会产生“用法”错误
+                self.assertNotRegex(r, r'^(用法|Usage)[:：]', r[:300])
+
+
+def tasks_example_usage(b, cid):
+    return b.tasks.tr(b.help_registry()[0][cid]['usage'], listen=b.AMB['command']).split()[0]
 
 
 class MenuEventTest(MenuBase):
+
     def test_owner_gets_each_card_in_private_chat(self):
         self.cards_ready()
         self.e.task(title='写稿', member='Max', thing='主线', status='running')
@@ -265,7 +310,7 @@ class TalkButtonTest(MenuBase):
         self.assertEqual(self.b.talk_get('p2p:oc_p'), 'Kid', '键和主人在这个私聊里发消息的会话键一样')
         to, card = self.sent_cards()[-1]
         self.assertEqual(to, 'oc_p'); self.assertEqual(card['header']['title']['content'], '对话中')
-        body = json.dumps(card, ensure_ascii=False); self.assertIn('Kid', body); self.assertIn('自动退出', body)
+        body = json.dumps(card, ensure_ascii=False); self.assertIn('Kid', body); self.assertIn('前不说话会退出', body)
         self.assertEqual(self.buttons(card), [{'back': 1}]); self.check_layout(card)
         self.say('卡片设了对话中，这句直达')
         t = self.mine('Kid')[0]

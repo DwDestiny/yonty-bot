@@ -477,6 +477,9 @@ _bind(_part("bridge_ambient"))
 _bind(_part("bridge_perms"))
 _bind(_part("bridge_menu"))
 
+try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
+except Exception: log.exception("owner welcome backfill failed")
+
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--cache-check":

@@ -175,21 +175,21 @@ def check_repo(path):
     """返回 (仓库根目录, 错误)。只接受工作目录里的 git 仓库；实例目录、私密路径不行。"""
     p = os.path.realpath(tk.X(path.strip().strip(chr(96))))
     if not (p == tk.WORKDIR or p.startswith(tk.WORKDIR + os.sep)):
-        return None, f"仓库要在工作目录 {tk.WORKDIR} 里"
+        return None, tk.tr("repo.outside_workdir", workdir=tk.present.short_path(tk.WORKDIR))
     if p == tk.ROOT or p.startswith(tk.ROOT + os.sep) or p.startswith(os.path.realpath(tk.X(tk.T["root"]))):
-        return None, "不能在机器人自己的目录里干活"
+        return None, tk.tr("repo.inside_bot")
     for pat in tk.CFG.get("private", {}).get("paths", []):
         if pat.startswith("~") or pat.startswith("/") and not re.search(r"[\\(|]", pat):
             pp = os.path.realpath(tk.X(pat))
-            if p == pp or p.startswith(pp + os.sep): return None, "这个目录是私密的"
+            if p == pp or p.startswith(pp + os.sep): return None, tk.tr("repo.private")
         else:
             try:
-                if re.search(pat, p): return None, "这个目录是私密的"
+                if re.search(pat, p): return None, tk.tr("repo.private")
             except re.error: pass
-    if tk.named_private(tk.X(path.strip().strip(chr(96)))): return None, "这个目录是私密的"   # 经私密名字的软链接过来的
+    if tk.named_private(tk.X(path.strip().strip(chr(96)))): return None, tk.tr("repo.private")   # 经私密名字的软链接过来的
     r = subprocess.run(["git", "-C", p, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if r.returncode != 0:
-        return None, "不是 git 仓库（长任务要在独立分支上干）"
+        return None, tk.tr("repo.not_git")
     return os.path.realpath(r.stdout.strip()), None
 
 

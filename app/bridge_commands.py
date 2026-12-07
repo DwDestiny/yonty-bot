@@ -4,12 +4,12 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, json, os, re, time
+import contextlib, difflib, json, os, re, shlex, time
 
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -102,7 +102,7 @@ def tasks_text(mine):
     run = [t for t in live if t["status"] == "running"]
     rest = [t for t in live if t not in need and t not in run]
     done = sorted((t for t in mine if t not in live), key=lambda t: -(t.get("updated") or 0))[:3]
-    if not live and not done: return "现在没有长任务。"
+    if not live and not done: return tasks.tr("empty.tasks")
     who = len({t["requester"]["name"] for t in live}) > 1
     out = [f"在干 {len(run)} 个，等人处理 {len(need)} 个" + (f"，排队 {len(rest)} 个" if rest else "") + "。"] if live else ["现在没有在跑的任务。"]
     for name, ts in (("等人处理", need), ("在干", run), ("排队", rest)):
@@ -151,6 +151,16 @@ def status_text(ev):
     except Exception: br.log.exception("member agent warnings failed")
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
+    if br.TASKS_ON and not run:
+        tk, M = tasks._me(), tasks.members
+        ps = M.all_projects(tk)
+        missing = [p for p in ps if not M.lead_of(tk, p)]
+        if not ps or missing:
+            out.append(tasks.tr("status.next_no_lead", example=help_usage("projects_init")))
+        else:
+            lead = next(((M.lead_of(tk, p) or {}).get("name") for p in ps if M.lead_of(tk, p)), "Max")
+            proj = ps[0] if ps else "proj"
+            out.append(tasks.tr("status.next_dispatch", example=tasks.tr("status.example_dispatch", lead=lead, project=proj)))
     return "\n".join(out)
 
 
@@ -158,10 +168,11 @@ def member_facts(tk, m, running):
     """成员名单上一个人的几项：名字、头衔、介绍、管什么、现在在干什么、目标有没有补。running：{成员名: 在跑的任务}。文字版和卡片共用。"""
     M = tasks.members
     ls = M.owned_lines(tk, m)
-    scope = (f"项目 {m.get('project')}" + ("，主负责人" if M.is_lead(tk, m) else "")) + (f"，线：{'、'.join(ls[:4])}" if ls else "")
+    scope = tasks.tr("members.scope", project=m.get("project"), lead=tasks.tr("members.lead") if M.is_lead(tk, m) else "",
+                     lines=tasks.tr("members.lines", lines="、".join(ls[:4])) if ls else "")
     t = running.get(m["name"])
-    return {"name": m["name"], "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or "（没写介绍）",
-            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else "闲着", "goal_todo": M.todo_goal(m), "project": m.get("project") or ""}
+    return {"name": m["name"], "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or tasks.tr("members.no_intro"),
+            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or ""}
 
 
 def members_facts():
@@ -175,11 +186,12 @@ def members_facts():
 def members_text():
     """/members：所有在岗成员，按项目分组：名字、头衔、介绍、管什么、现在在干什么。不开卡片和企微用。"""
     fs = br.members_facts()
-    if not fs: return "还没有成员。"
-    out, proj = ["成员（/talk 名字 直接跟 TA 说话）："], None
+    if not fs: return tasks.tr("empty.members")
+    out, proj = [tasks.tr("members.header")], None
     for f in fs:
-        if f["project"] != proj: proj = f["project"]; out.append(f"项目 {proj or '（没挂项目）'}：")
-        out.append(f"· {f['name']}" + (f"「{f['title']}」" if f["title"] else "") + f"：{f['intro']}。{f['scope']}；现在：{f['now']}" + ("；目标待补" if f["goal_todo"] else ""))
+        if f["project"] != proj: proj = f["project"]; out.append(tasks.tr("members.project_head", project=proj or tasks.tr("members.none_project")))
+        out.append(tasks.tr("members.row", name=f["name"], title=tasks.tr("members.title", title=f["title"]) if f["title"] else "",
+                            intro=f["intro"], scope=f["scope"], now=f["now"], goal=tasks.tr("members.goal_todo") if f["goal_todo"] else ""))
     return "\n".join(out)
 
 
@@ -196,7 +208,7 @@ def projects_facts():
 def projects_text():
     """/projects：所有项目和各自的主负责人、在跑几个。"""
     ps = br.projects_facts()
-    if not ps: return "还没有项目。"
+    if not ps: return tasks.tr("empty.projects")
     return "\n".join(["项目："] + [f"· {p['text']}；在跑 {p['running']} 个" for p in ps])
 
 
@@ -256,9 +268,9 @@ def task_detail(t, owner, full=False):
         return "\n".join(lines + [f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"])
     wt = t.get("worktree") or ""
     base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1] or "还没开工"
-    lines += [f"仓库 {br.BT}{t['repo']}{br.BT}",
+    lines += [f"仓库 {br.BT}{display_path(t['repo'])}{br.BT}",
               f"从 {br.BT}{base}{br.BT} 切出，合并到 {br.BT}{t.get('target') or tasks.default_branch(t['repo'])}{br.BT}",
-              f"工作树 {br.BT}{wt}{br.BT}" + ("" if wt and os.path.isdir(wt) else "（不在了）" if t.get("session_started") or t.get("cleaned") else "（开工时建）"),
+              f"工作树 {br.BT}{display_path(wt)}{br.BT}" + ("" if wt and os.path.isdir(wt) else "（不在了）" if t.get("session_started") or t.get("cleaned") else "（开工时建）"),
               f"{tasks.model_label(t)}，调用工具 {t.get('tools', 0)} 次"]
     if t.get("legacy"): lines.append(f"升级前的 {t['legacy']} 号")
     if owner and t.get("budget_why"): lines.append(f"检查点依据：{t['budget_why']}")
@@ -272,24 +284,295 @@ def task_detail(t, owner, full=False):
     return "\n".join(lines)
 
 
-def help_text(ev, owner):
-    p2p, c, h = ev.get("chat_type") == "p2p", br.AMB["command"], []
-    def group(name, *ls):
-        ls = [f"· {br.BT}{a}{br.BT} {b}" for a, b, ok in ls if ok]
-        if ls: h.extend([name] + ls)
-    group("看进度", ("/todo", "要我处理的事", owner and p2p), ("/status", "要我处理的、在干的、额度", owner and p2p), ("/members", "成员名单，点按钮直接对话", owner and p2p), ("/projects", "项目和主负责人", owner and p2p), ("/tasks", "任务列表", br.TASKS_ON), ("/task 短名#N", "一个任务做到哪了（info 看全）", br.TASKS_ON), ("/task diff 短名#N", "任务改了哪些文件，后面加文件名看 diff", br.TASKS_ON),
-          ("/schedules", "定时任务", br.TASKS_ON))
-    group("管任务", ("短名#N 内容", "给任务补一句", br.TASKS_ON), ("/stop", "全部停工，加短名只停一个项目", owner and br.TASKS_ON), ("/quota", "额度；暂停时换人干或用完剩下的", owner and p2p), ("/usage", "各家智能体的剩余额度", owner), ("/model", "看或换主控、任务的智能体、模型、思考档", owner), ("/persona", "常驻提示词（人设）", owner), ("/resume", "复工", owner and br.TASKS_ON),
-          ("/approve 短名#N", "批同事派的活，/reject 是不批", owner and br.TASKS_ON), ("/task cancel 短名#N", "取消", br.TASKS_ON), ("/task brief 短名#N", "看任务书", br.TASKS_ON),
-          ("/task clean 短名#N", "删工作树", owner and br.TASKS_ON), ("/why 短名#N", "为什么排队、改投", owner and br.TASKS_ON), ("/team", "角色和各项目的事", owner and br.TASKS_ON),
-          (tasks.tr("help.webhook.cmd"), tasks.tr("help.webhook.desc"), owner and p2p))
-    group("权限", ("/perms", "等你定的请求和总是允许的规则", owner and p2p),
-          ("/allow pN", "允许一次；/always 总是允许，/deny 拒绝", owner))
-    group("聊天", ("/cancel", "中止我这条正在跑的一轮（单发“算了”也行）", True), ("/new", "开新会话", p2p), ("/talk 成员名", "直接跟成员说话，/back 回主控", owner and p2p and br.TASKS_ON), (f"{c} on", f"这个群开旁听，{c} off 关（在群里 @我 发）", owner and br.AMB["enabled"]),
-          ("/bind 短名", "群绑定到项目，/unbind 解绑", owner and br.TASKS_ON and not p2p))
-    group("机器人", ("/upgrade", "升级（只在私聊）", owner), ("/updates", "新版本和自动更新", owner and p2p), ("/agents", "各家 Agent 程序的版本，update 名字更新", owner and p2p), ("/retro", "返工、花费、耗时的复盘数据，/retro 复盘 让模型分析", owner and p2p), ("/decide", "省令牌实验的数据", owner and p2p and bool((br.CFG.get("decide") or {}).get("enabled"))))
-    return "\n".join(["命令马上回，不花额度。"] + h)
+HELP_ORDER = ("assign", "progress", "members", "automation", "perms", "agents", "system")
+HELP_COMMANDS = {
+    "help": {"usage": "help.usage.help", "desc": "help.cmd.help", "private": False},
+    "projects_init": {"usage": "help.usage.projects_init", "desc": "help.cmd.projects_init", "owner": True, "private": True, "tasks": True},
+    "member_prefix": {"usage": "help.usage.member_prefix", "desc": "help.cmd.member_prefix", "owner": True, "tasks": True},
+    "task_follow": {"usage": "help.usage.task_follow", "desc": "help.cmd.task_follow", "tasks": True},
+    "tasks": {"usage": "help.usage.tasks", "desc": "help.cmd.tasks", "tasks": True},
+    "task": {"usage": "help.usage.task", "desc": "help.cmd.task", "tasks": True},
+    "todo": {"usage": "help.usage.todo", "desc": "help.cmd.todo", "owner": True, "private": True, "tasks": True},
+    "status": {"usage": "help.usage.status", "desc": "help.cmd.status", "owner": True, "private": True},
+    "why": {"usage": "help.usage.why", "desc": "help.cmd.why", "owner": True, "tasks": True},
+    "team": {"usage": "help.usage.team", "desc": "help.cmd.team", "owner": True, "tasks": True},
+    "members": {"usage": "help.usage.members", "desc": "help.cmd.members", "owner": True, "private": True, "tasks": True},
+    "projects": {"usage": "help.usage.projects", "desc": "help.cmd.projects", "owner": True, "private": True, "tasks": True},
+    "talk": {"usage": "help.usage.talk", "desc": "help.cmd.talk", "owner": True, "private": True, "tasks": True},
+    "back": {"usage": "help.usage.back", "desc": "help.cmd.back", "owner": True, "private": True, "tasks": True},
+    "bind": {"usage": "help.usage.bind", "desc": "help.cmd.bind", "owner": True, "tasks": True},
+    "unbind": {"usage": "help.usage.unbind", "desc": "help.cmd.unbind", "owner": True, "tasks": True},
+    "listen": {"usage": "help.usage.listen", "desc": "help.cmd.listen", "owner": True, "ambient": True},
+    "schedules": {"usage": "help.usage.schedules", "desc": "help.cmd.schedules", "tasks": True},
+    "schedule": {"usage": "help.usage.schedule", "desc": "help.cmd.schedule", "owner": True, "tasks": True},
+    "webhook": {"usage": "help.usage.webhook", "desc": "help.cmd.webhook", "owner": True, "private": True, "tasks": True},
+    "perms": {"usage": "help.usage.perms", "desc": "help.cmd.perms", "owner": True, "private": True},
+    "perm_decide": {"usage": "help.usage.perm_decide", "desc": "help.cmd.perm_decide", "owner": True, "extra": ["/allow", "/always", "/deny"]},
+    "approve": {"usage": "help.usage.approve", "desc": "help.cmd.approve", "owner": True},
+    "reject": {"usage": "help.usage.reject", "desc": "help.cmd.reject", "owner": True},
+    "model": {"usage": "help.usage.model", "desc": "help.cmd.model", "owner": True},
+    "agents": {"usage": "help.usage.agents", "desc": "help.cmd.agents", "owner": True, "private": True},
+    "usage": {"usage": "help.usage.usage", "desc": "help.cmd.usage", "owner": True},
+    "quota": {"usage": "help.usage.quota", "desc": "help.cmd.quota", "owner": True, "private": True},
+    "cancel": {"usage": "help.usage.cancel", "desc": "help.cmd.cancel"},
+    "new": {"usage": "help.usage.new", "desc": "help.cmd.new", "private": True},
+    "stop": {"usage": "help.usage.stop", "desc": "help.cmd.stop", "owner": True, "tasks": True},
+    "resume": {"usage": "help.usage.resume", "desc": "help.cmd.resume", "owner": True, "tasks": True},
+    "upgrade": {"usage": "help.usage.upgrade", "desc": "help.cmd.upgrade", "owner": True, "private": True},
+    "updates": {"usage": "help.usage.updates", "desc": "help.cmd.updates", "owner": True, "private": True},
+    "retro": {"usage": "help.usage.retro", "desc": "help.cmd.retro", "owner": True, "private": True},
+    "decide": {"usage": "help.usage.decide", "desc": "help.cmd.decide", "owner": True, "private": True, "decide": True},
+    "persona": {"usage": "help.usage.persona", "desc": "help.cmd.persona", "owner": True},
+}
+HELP_GROUPS = {
+    "assign": ("projects_init", "member_prefix", "task_follow"),
+    "progress": ("tasks", "task", "todo", "status", "why", "team"),
+    "members": ("members", "projects", "talk", "back", "bind", "unbind", "listen"),
+    "automation": ("schedules", "schedule", "webhook"),
+    "perms": ("perms", "perm_decide", "approve", "reject"),
+    "agents": ("model", "agents", "usage", "quota"),
+    "system": ("cancel", "new", "stop", "resume", "upgrade", "updates", "retro", "decide", "persona", "help"),
+}
 
+
+def help_registry():
+    """帮助系统的命令登记表和分组（测试用它核对每条命令都能从某一组找到）。"""
+    return HELP_COMMANDS, HELP_GROUPS
+
+
+def help_visible(cid, owner, p2p):
+    """这条命令在当前身份、聊天和实例开关下能不能写进帮助。群里也讲群专用命令，但不暴露私聊内容命令。"""
+    spec = HELP_COMMANDS[cid]
+    if spec.get("owner") and not owner: return False
+    if spec.get("private") and not p2p: return False
+    if spec.get("tasks") and not br.TASKS_ON: return False
+    if spec.get("ambient") and not br.AMB["enabled"]: return False
+    if spec.get("decide") and not (br.CFG.get("decide") or {}).get("enabled"): return False
+    return True
+
+
+def help_usage(cid):
+    return tasks.tr(HELP_COMMANDS[cid]["usage"], listen=br.AMB["command"])
+
+
+def help_line(cid):
+    return f"· {br.BT}{help_usage(cid)}{br.BT} {tasks.tr(HELP_COMMANDS[cid]['desc'])}"
+
+
+def help_text(ev, owner, group_arg=""):
+    """/help：首屏按“我想做什么”分组，每组一句话和一个例子；/help 组名 展开这一组。"""
+    p2p = ev.get("chat_type") == "p2p"
+    arg = (group_arg or "").strip()
+    lines = []
+    if not owner: lines += [tasks.tr("help.mate.rule1"), tasks.tr("help.mate.rule2")]
+    groups = [g for g in HELP_ORDER if any(help_visible(c, owner, p2p) for c in HELP_GROUPS[g])]
+    if not arg:
+        lines.append(tasks.tr("help.intro"))
+        for gid in groups:
+            cid = next(c for c in HELP_GROUPS[gid] if help_visible(c, owner, p2p))
+            label = tasks.plabel("help_group", gid)
+            lines.append(tasks.tr("help.group_line", group=label, summary=tasks.tr("help.summary." + gid).rstrip("。."), example=tasks.tr("help.example", example=f"{br.BT}{help_usage(cid)}{br.BT}")))
+        lines.append(tasks.tr("help.footer"))
+        return "\n".join(lines)
+    if arg.lower() in ("all", "全部"):
+        lines.append(tasks.tr("help.all_head"))
+        for gid in groups:
+            lines.append(tasks.tr("help.detail_head", group=tasks.plabel("help_group", gid)))
+            lines += [help_line(c) for c in HELP_GROUPS[gid] if help_visible(c, owner, p2p)]
+        return "\n".join(lines)
+    gid = tasks.i18n.canon("help_group", arg)
+    if gid not in groups:
+        names = join_words(tasks.plabel("help_group", g) for g in groups)
+        return tasks.tr("help.none", arg=arg, groups=names)
+    lines.append(tasks.tr("help.detail_head", group=tasks.plabel("help_group", gid)))
+    lines += [help_line(c) for c in HELP_GROUPS[gid] if help_visible(c, owner, p2p)]
+    lines.append(tasks.tr("help.footer"))
+    return "\n".join(lines)
+
+
+def join_words(xs):
+    """给人看的并列清单连接符：中文用顿号，英文用逗号，不写死在代码里。"""
+    return tasks.tr("misc.join").join(str(x) for x in xs if str(x))
+
+
+def slash_candidates(owner, p2p):
+    """打错斜杠命令时的候选：只从这个人、这个聊天场景当前可用的命令里出。"""
+    out = []
+    for cid, spec in HELP_COMMANDS.items():
+        if not help_visible(cid, owner, p2p): continue
+        first = tasks.tr(spec["usage"], listen=br.AMB["command"]).split()[0]
+        if first.startswith("/"): out.append(first)
+        out += spec.get("extra") or []
+    return sorted(set(out), key=lambda x: (len(x), x))
+
+
+def edit_distance(a, b, limit=2):
+    """Levenshtein 编辑距离，只算到 limit；不像前缀、也不按相似度放宽。"""
+    if abs(len(a) - len(b)) > limit: return limit + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        best = i
+        for j, cb in enumerate(b, 1):
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+            cur.append(v); best = min(best, v)
+        if best > limit: return limit + 1
+        prev = cur
+    return prev[-1]
+
+
+FOREIGN_SLASH_WORDS = {"retry", "project", "helpme", "compact", "init", "login", "logout", "cost", "permissions"}
+
+
+def typo_hits(token, cands):
+    """只差一两个字符的候选。输入是某条命令的前缀（或反过来）、或属于别的编程 CLI / 机器人常见命令时整体不猜。"""
+    if any(token.startswith(c) or c.startswith(token) for c in cands): return []
+    if token[1:].lower() in FOREIGN_SLASH_WORDS: return []
+    out = []
+    for c in cands:
+        if abs(len(token) - len(c)) > 2: continue
+        d = edit_distance(token, c, 2)
+        if d <= 2: out.append((d, len(c), c))
+    return [c for _, _, c in sorted(out)[:2]]
+
+
+def unknown_command(ev, text):
+    """主人私聊里单个斜杠词打错时，另发一句候选；原话仍然照常交给主控，不在这里截断。"""
+    if not br.is_owner(ev) or ev.get("chat_type") != "p2p": return None
+    words = text.split()
+    if not words or not words[0].startswith("/") or sum(x.startswith("/") for x in words) != 1: return None
+    token = words[0]
+    if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9_-]*", token): return None
+    cands = slash_candidates(True, True)
+    if token in cands: return None
+    hit = typo_hits(token, cands)
+    if not hit: return None
+    shown = join_words(f"{br.BT}{x}{br.BT}" for x in hit)
+    msg = tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=tasks.tr("help.suggest", choices=shown))
+    try: br.reply(ev, msg, br.in_topic(ev), key="typo-" + str(ev.get("message_id") or int(time.time() * 1000)))
+    except Exception: br.log.exception("command typo hint not sent")
+    return None
+
+
+def display_path(path):
+    """要给人看的路径：私密路径不原文外露；其余统一走 present.short_path。"""
+    return tasks.tr("path.private") if path and tasks.named_private(path) else tasks.present.short_path(path)
+
+
+def existing_projects_note():
+    """欢迎里已有项目的提示：列项目短名，不列仓库路径。"""
+    try: ps = sorted(tasks.members.all_projects(tasks._me()))
+    except Exception: ps = []
+    return tasks.tr("welcome.projects", projects=join_words(ps)) if ps else ""
+
+
+WELCOME_SENT = set()
+
+
+def _welcome_existing_use():
+    """升级前这个实例已经用过没有：主人发过话的聊天记录（没写主人标记的老会话也算）、任一成员档案或任务。同事自己在群里聊过不算。"""
+    try:
+        for s in (br.sessions or {}).values():
+            env = s.get("env") if isinstance(s, dict) else None   # 会话环境 [主人?, 私聊?, 聊天, 渠道]，每轮写一次
+            if not env or env[0]: return True
+    except Exception: br.log.exception("welcome existing sessions check failed")
+    try:
+        if tasks.members.load(tasks._me()).get("members"): return True
+    except Exception: br.log.exception("welcome existing members check failed")
+    try:
+        if tasks.all_tasks(): return True
+    except Exception: br.log.exception("welcome existing tasks check failed")
+    return False
+
+
+def welcome_backfill():
+    """老实例升级到带欢迎的版本：升级前已有主人聊天、成员或任务，启动时把“已欢迎”补上，第一条私聊不突然刷新手引导。"""
+    path = os.path.join(br.STATE, "owner-welcome.json")
+    if os.path.exists(path) or not _welcome_existing_use(): return False
+    try: br.save(path, {"done": True, "at": time.time(), "channel": "preexisting"})
+    except Exception:
+        br.log.exception("owner welcome backfill not saved")
+        return False
+    return True
+
+
+def owner_welcome(ev):
+    """主人第一次私聊：服务自己发固定欢迎和下一步，只发一次；这句话本身仍按原路由交给主控或成员。"""
+    if not br.is_owner(ev) or ev.get("chat_type") != "p2p" or ev.get("reply_chat") or not (ev.get("content") or "").strip(): return
+    path = os.path.join(br.STATE, "owner-welcome.json")
+    with br.lock:
+        if path in WELCOME_SENT: return
+        try:
+            with open(path, encoding="utf-8") as f: st = json.load(f)
+        except FileNotFoundError: st = {}
+        except Exception:
+            WELCOME_SENT.add(path)
+            br.log.warning("owner welcome state unreadable; treating as already sent", exc_info=True)
+            return
+        if st.get("done"):
+            WELCOME_SENT.add(path); return
+        try: br.save(path, {"done": True, "at": time.time(), "channel": ev.get("channel")})
+        except Exception:
+            br.log.exception("owner welcome state not saved; welcome not sent")
+            return
+        WELCOME_SENT.add(path)
+        text = tasks.tr("welcome.body", name=br.NAME, projects=existing_projects_note())
+        try: br.reply(ev, text, br.in_topic(ev), key="welcome")
+        except Exception:
+            br.log.exception("owner welcome not sent")
+            return
+
+
+def has_control_chars(v):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in v)
+
+
+def project_init_command(ev, text, owner):
+    """/projects init <仓库路径> [成员名]：主人私聊里一步建好成员并指定项目主负责人。先验完再写；后半步失败就撤回新成员。"""
+    m = re.match(r"\A/projects\s+init(?:\s+([\s\S]*))?\Z", text)
+    if not m: return None
+    if not owner: return tasks.tr("project_init.no_perm", owner=br.OWNER_NAME)
+    if ev.get("chat_type") != "p2p": return tasks.tr("project_init.not_private")
+    usage = tasks.tr("project_init.usage")
+    try: parts = shlex.split(m.group(1) or "")
+    except ValueError: return usage
+    if len(parts) not in (1, 2) or any(has_control_chars(x) for x in parts): return usage
+    repo, err = tasks.check_repo(parts[0])
+    if err: return tasks.tr("project_init.bad_repo", err=err)
+    tk, M = tasks._me(), tasks.members
+    proj = M.proj_of(tk, repo)
+    if not proj or has_control_chars(proj): return usage
+    if perr := M.projects_file_error(tk): return tasks.tr("project_init.project_file_bad", err=perr)
+    lead = M.lead_of(tk, proj, repo)
+    if lead: return tasks.tr("project_init.exists", project=proj, lead=lead["name"])
+    names = set(M.load(tk).get("members") or {})
+    if len(parts) == 2:
+        name = parts[1]
+        if not M.NAME.fullmatch(name): return tasks.tr("project_init.bad_name")
+        if name in names: return tasks.tr("project_init.name_taken", name=name)
+    else:
+        base = re.sub(r"[^\w.-]+", "", proj)[:12] or "project"
+        name = base + tasks.tr("project_init.default_suffix")
+        base0, n = name, 2
+        while name in names and n < 100: name, n = f"{base0}{n}"[:20], n + 1
+        if name in names: return tasks.tr("project_init.name_taken", name=name)
+    origin = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "chat_type": ev.get("chat_type"), "message_id": ev.get("message_id"), "key": br.session_key(ev)}
+    ctx = {"by": br.OWNER_NAME, "project": "", "write": True, "notify": lambda x: None,
+           "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": origin}}
+    ok, msg = M.command(tk, "member", {"do": "add", "name": name, "repo": repo, "intro": tasks.tr("project_init.intro", project=proj), "objective": tasks.tr("project_init.objective")}, ctx)
+    if not ok: return tasks.tr("project_init.member_failed", msg=msg)
+    created = (M.get(tk, name) or {}).get("created") or 0
+    try: ok, msg = M.command(tk, "project", {"do": "set", "project": proj, "member": name}, ctx)
+    except Exception as e:
+        br.log.exception("project lead assignment failed")
+        ok, msg = False, f"{type(e).__name__}"
+    if ok: return tasks.tr("project_init.success", project=proj, name=name, repo=display_path(repo))
+    try: rolled = M.rollback_add(tk, name, created)
+    except Exception:
+        br.log.exception("rollback of project-init member failed")
+        rolled = False
+    key = "project_init.rolled_back" if rolled else "project_init.rollback_failed"
+    return tasks.tr(key, name=name, msg=msg)
 
 def usage_text():
     """/usage：各家智能体的额度（#95）。Claude 用服务存的快照；配了的别家各自去查，查不到写原因。"""
@@ -365,11 +648,13 @@ def service_command(ev):
     private = ev.get("chat_type") == "p2p"
     r = br.perm_command(ev, text, owner)   # 4.1：权限请求 /allow /always /deny /perms，/approve /reject 带 pN 和老编号的
     if r is not None: return r
-    if text == "/help":
-        if private and br.cards_on():
+    if r := br.project_init_command(ev, text, owner): return r
+    m_help = re.match(r"^/help(?:\s+(\S+))?\s*$", text)
+    if m_help:
+        if private and br.cards_on() and not m_help.group(1):
             try: br.card_send(br.more_card(owner), chat_id=ev.get("chat_id"))
             except Exception: br.log.exception("help card failed")
-        return br.help_text(ev, owner)
+        return br.help_text(ev, owner, m_help.group(1) or "")
     if text == "/persona":
         if not owner: return f"这条只有{br.OWNER_NAME}能用。"
         ls = tasks.persona_list()
@@ -419,7 +704,7 @@ def service_command(ev):
         if ev.get("channel") == "feishu" and br.cards_on():   # 飞书有卡片就发卡片（成员卡片上有“对话”按钮），文字版给企微和卡片发不出去的时候
             try: card = br.members_card() if text == "/members" else br.projects_card()
             except Exception: br.log.exception("%s card failed", text)
-            if card and br.card_send(card, chat_id=ev.get("chat_id")): return "上面是名单。" + ("点“对话”直接跟 TA 说话，也可以 /talk 名字。" if text == "/members" else "")
+            if card and br.card_send(card, chat_id=ev.get("chat_id")): return tasks.tr("menu.members_sent") if text == "/members" else "上面是名单。"
         return br.members_text() if text == "/members" else br.projects_text()
     if text == "/upgrade" or text.startswith("/upgrade "):
         if not owner: return f"/upgrade 只有{br.OWNER_NAME}能用。"
@@ -475,7 +760,7 @@ def task_command(ev):
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
         if t: return br.task_follow(ev, t, m.group(2).strip())
         if len(cands) > 1: return br.ambiguous(m.group(1), cands)
-    return None   # 别人的 #N 补充也交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
+    return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
 
 
 def team_view():
@@ -483,7 +768,7 @@ def team_view():
     rs = tasks.roles()
     out = ["角色：" + ("、".join(r["name"] for r in rs.values()) or "没有（实例的 roles/ 目录是空的）")]
     sibs = tasks.all_siblings()
-    if not sibs: return "\n".join(out + ["还没有事：干完一个任务就有了。"])
+    if not sibs: return tasks.tr("empty.team")
     out.append("各项目的事（最近动过的在前）：")
     for s in sorted(sibs, key=lambda s: -s.get("last_used", 0))[:15]:
         m = int((time.time() - (s.get("last_used") or s.get("updated") or time.time())) / 60)
@@ -767,15 +1052,19 @@ def talk_command(ev, text, owner):
     key, name = br.session_key(ev), m.group(2)
     if m.group(1) == "back" or name == "主控":
         was = br.talk_get(key); br.talk_clear(key)
-        return f"回到主控了，{was} 的对话结束。" if was else "本来就没在跟成员对话，话都是对主控说的。"
+        return tasks.tr("talk.back", name=was) if was else tasks.tr("talk.back_none")
     if not name:
         cur = br.talk_get(key)
-        if not cur: return "现在没有在跟成员对话。/talk 成员名 开始；/members 看有谁。"
-        return f"正在跟 {cur} 对话（{tasks.present.fmt_time(br.talk_until(key), tasks.LANG)} 前不说话就过期）。/back 回主控。"
+        if not cur: return tasks.tr("talk.none")
+        return tasks.tr("talk.status", name=cur, until=tasks.present.fmt_time(br.talk_until(key), tasks.LANG))
     err = br.talk_set(key, name)
-    if err: return f"没设成：{err}。"
+    if err:
+        names = [m2["name"] for m2 in tasks.members.live(tasks._me())]
+        close = difflib.get_close_matches(name, names, n=1, cutoff=0.55)
+        suggest = tasks.tr("help.suggest", choices=join_words(close)) if close else ""
+        return tasks.tr("talk.not_member", name=name, suggest=suggest)
     tasks.decide("对话中", member=name, why="/talk")
-    return f"好，接下来你说的话原样送给 {name}，不经主控；{br.TALK_MIN} 分钟没说话自动退出，/back 回到主控。"
+    return tasks.tr("talk.enter", name=name)
 
 
 def v2_command(ev, text, owner):

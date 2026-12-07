@@ -91,9 +91,9 @@ def projects_file_error(tk):
     try:
         with open(_pp(tk), encoding="utf-8") as f: d = json.load(f)
     except FileNotFoundError: return ""
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return f"读不了或已经损坏（{getattr(e, 'strerror', None) or e}）"
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return tk.tr("projects.file_unreadable", err=getattr(e, 'strerror', None) or e)
     bad = wfpath.projects_error(d)
-    return f"形状不对（{bad}）" if bad else ""
+    return tk.tr("projects.file_shape", err=bad) if bad else ""
 
 
 def registered(tk):
@@ -559,13 +559,13 @@ def _review_model(tk, ag, tpl):
 def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。返回 (ok, 说明)。"""
     name = (req.get("name") or "").strip()
-    if not NAME.fullmatch(name): return False, "名字 1–20 个字，不带空格、#、斜杠和标点"
-    if name in load(tk)["members"]: return False, f"已经有叫 {name} 的成员（退场的也占着名字）：换个名字，或用 member set 改它"
+    if not NAME.fullmatch(name): return False, tk.tr("member.bad_name")
+    if name in load(tk)["members"]: return False, tk.tr("member.name_taken", name=name)
     tpl = (req.get("template") or "执行").strip()
     if tpl == "协调": return False, "协调模板 5.0 取消了（没有单独的项目协调会话）：要有人盯项目，用项目主负责人成员，定时和外部事件挂在它的触发器上"
     if tpl not in TEMPLATES: return False, f"模板只有 {'、'.join(k for k in TEMPLATES if k != '协调')}"
     repo, err = tk.check_repo(req.get("repo") or "")
-    if err: return False, f"仓库不对：{err}"
+    if err: return False, tk.tr("member.bad_repo", err=err)
     proj = proj_of(tk, repo)
     if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
@@ -622,6 +622,18 @@ def add(tk, req, ctx):
         st, pm = request(tk, get(tk, name), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += f"权限：{pm}。"
     return True, msg
+
+
+def rollback_add(tk, name, created=0):
+    """撤回刚刚建好的成员（/projects init 后半步失败用）。只认同一个 created 时间戳的在岗成员，避免误删别人后来建的同名档案。"""
+    with _lock(tk):
+        d = load(tk)
+        m = d["members"].get(name)
+        if not m or m.get("status") != "active" or (created and m.get("created") != created): return False
+        del d["members"][name]
+        save(tk, d)
+    tk.decide("撤回新建成员", member=name)
+    return True
 
 
 CLOUD_KEYS = ("cloud", "cloud-platform", "cloud-version", "cloud-repos", "cloud-gpu")
@@ -997,11 +1009,16 @@ def pref_agent(tk, project, key):
     return v if v in tk.agents.AGENTS else "claude"
 
 
+def path_text(tk, path):
+    """给人看的仓库路径：私密路径不原文外露，其余照 present 的统一短写。"""
+    return tk.tr("path.private") if path and tk.named_private(path) else tk.present.short_path(path)
+
+
 def project_text(tk, proj):
     e, lead = pload(tk).get(proj) or {}, lead_of(tk, proj)
     ms = [m for m in live(tk, proj)]
     if not lead: return f"{proj}：没有主负责人（成员 {len(ms)} 个）。先指定：tasks.py project --do set --project {proj} --member 成员名"
-    return f"{proj}：主负责人 {lead['name']}" + (f"「{lead['title']}」" if lead.get("title") else "") + f"；成员 {len(ms)} 个；仓库 {e.get('repo') or lead.get('repo')}" \
+    return f"{proj}：主负责人 {lead['name']}" + (f"「{lead['title']}」" if lead.get("title") else "") + f"；成员 {len(ms)} 个；仓库 {path_text(tk, e.get('repo') or lead.get('repo'))}" \
         + (f"；工作流 {e['workflow']}" if e.get("workflow") else "")
 
 

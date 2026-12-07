@@ -139,7 +139,7 @@ def seed_lead(t, repo, name='负责人'):
 class Inst:
     """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli 都是假的。"""
 
-    def __init__(self, test, cfg_patch=None, lead=True):
+    def __init__(self, test, cfg_patch=None, lead=True, before_start=None, welcomed=True):
         self.test = test
         self.tmp = tempfile.TemporaryDirectory(); test.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
@@ -189,8 +189,14 @@ class Inst:
         self.old_style = False
         self.lead_script, self.last_lead = [], None
         self.respond = lambda prompt, env, cmd: '收到'
+        if before_start: before_start(self)
         self.start()
         if lead: self.seed_lead()   # 5.0：每个项目都要有主负责人，不然不开工；要测“没有”的传 lead=False
+        # 测试默认不是“第一次上手”的实例：专门测欢迎的用例显式清掉这个状态（或传 welcomed=False）
+        if welcomed:
+            w = self.inst / 'state' / 'owner-welcome.json'
+            w.parent.mkdir(exist_ok=True)
+            if not w.exists(): w.write_text(json.dumps({'done': True, 'at': time.time(), 'channel': 'fixture'}, ensure_ascii=False), encoding='utf-8')
 
     def seed_lead(self, repo=None, name='负责人'):
         """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
@@ -569,6 +575,7 @@ class ScheduleTest(unittest.TestCase):
         r = self.e.b.task_command(self.e.ev('/schedules'))
         self.assertIsNotNone(r, '/schedules 命令没有实现')
         self.assertNotRegex(r, r'#S\d')
+        self.assertIn('下一步', r)
 
     def test_create_lists_and_writes_scope(self):
         """6.1、6.6：[定时] 建好后有编号 短名#S1、状态文件、scope.json，/schedules 列得出来。"""

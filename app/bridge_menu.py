@@ -44,7 +44,7 @@ def members_card():
         head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
         els.append(_md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "")))
         els += br.btn_rows([br.card_btn("对话", {"talk": f["name"]}, "primary")])
-    els.append(_md("点“对话”，接下来你说的话原样送给 TA；也可以打字 /talk 名字。" + ("" if full else "人多，每人只写一行；发 /members 全部 看文字版的完整介绍。"), True))
+    els.append(_md(br.tasks.tr("menu.members_footer") + ("" if full else br.tasks.tr("menu.members_full")), True))
     return _fits(_card(f"成员（{len(fs)}）", els))
 
 
@@ -81,7 +81,8 @@ def tasks_card(who):
 def talk_card(name, until=None, title=""):
     """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
     t = f"{name}" + (f"（{title}）" if title else "")
-    return _card("对话中", [_md(f"接下来你说的话原样送给 **{t}**，不经主控。" + (f"\n{br.tasks.present.fmt_time(until, br.tasks.LANG)} 前不说话自动退出，每说一句顺延。" if until else ""))]
+    tail = br.tasks.tr("menu.talk_until", until=br.tasks.present.fmt_time(until, br.tasks.LANG)) if until else ""
+    return _card("对话中", [_md(br.tasks.tr("menu.talk_card", name=t, until=tail))]
                  + br.btn_rows([br.card_btn("回到主控", {"back": 1}, "primary")]), "green")
 
 
@@ -123,7 +124,7 @@ def talk_click(v, chat, ev):
     key = br.session_key({"channel": "feishu", "chat_type": "p2p", "chat_id": chat})
     if v.get("back"):
         was = br.talk_get(key); br.talk_clear(key)
-        line = f"回到主控了，{was} 的对话结束。" if was else "本来就没在跟成员对话，话都是对主控说的。"
+        line = br.tasks.tr("talk.back", name=was) if was else br.tasks.tr("talk.back_none")
         if ev.get("message_id") and br.cards_on() and br.card_update(ev["message_id"], talk_done_card(line)): return   # 确认卡片改成“已回到主控”，按钮去掉
         _say_chat(chat, line)
         return
@@ -133,4 +134,4 @@ def talk_click(v, chat, ev):
     br.tasks.decide("对话中", member=name, why="卡片按钮")
     m = br.tasks.members.get(br.tasks._me(), name) or {}
     if br.cards_on() and br.card_send(br.talk_card(name, br.talk_until(key), m.get("title") or ""), chat_id=chat): return
-    _say_chat(chat, f"好，接下来你说的话原样送给 {name}，不经主控；{br.TALK_MIN} 分钟没说话自动退出，/back 回到主控。")
+    _say_chat(chat, br.tasks.tr("talk.enter", name=name))

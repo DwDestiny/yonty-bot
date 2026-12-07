@@ -322,7 +322,7 @@ def serve(run):
         import test_accept_flow as A
 
         case = unittest.TestCase()
-        e = A.Inst(case)
+        e = A.Inst(case, welcomed=False)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）
         orig_respond = e.respond
         chat_queue = []
 

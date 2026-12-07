@@ -13,7 +13,11 @@ import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
+import bases as TB  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
+
+WELCOME = 'state/owner-welcome.json'   # 拼在实例目录后面
 
 
 class DirectBase(OC.Harness):
@@ -104,6 +108,108 @@ class RouteTest(DirectBase):
         self.assertIsNone(self.b.talk_get('p2p:oc_p'), '成员退场，对话中作废')
 
 
+    def test_first_private_message_gets_service_welcome_once(self):
+        """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。欢迎不替主人猜仓库路径。"""
+        state = self.e.inst / WELCOME
+        self.assertEqual(json.loads(state.read_text(encoding='utf-8'))['channel'], 'fixture', '全新实例启动时不该自己写成已欢迎')
+        state.unlink()   # 公共夹具默认已欢迎；这条专门测第一次上手
+        self.say('你好')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        welcome = next((x for x in replies if '已就位' in x), '')
+        self.assertTrue(welcome and '现在就能做三件事' in welcome and '/projects init <仓库路径> [成员名]' in welcome, replies)
+        self.assertNotIn(str(self.e.repo), welcome); self.assertIn('已有项目：proj', welcome)
+        self.assertEqual(len(self.e.streams), 1)
+        self.assertIn('你好', self.e.streams[0]['prompt'])
+        self.assertTrue(state.exists())
+        self.e.sent.clear(); self.say('第二句')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertFalse(any('已就位' in x for x in replies), replies)
+        state.unlink()
+        self.e.sent.clear(); self.say('第三句')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertFalse(any('已就位' in x for x in replies), ('进程内已发集合兜底，状态被删也不刷屏', replies))
+
+    def test_welcome_corrupt_or_unwritable_state_never_spams(self):
+        """欢迎状态损坏按已发过处理；状态写失败就不发。两种情况下原话都照常进主控。"""
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        state.parent.mkdir(exist_ok=True)
+        state.write_text('{broken', encoding='utf-8')
+        self.say('第一句')
+        self.assertFalse(any('已就位' in c for a, _, c in self.e.sent if a == 'reply'))
+        self.assertEqual(len(self.e.streams), 1)
+
+    def test_welcome_write_failure_means_no_welcome(self):
+        state = self.e.inst / WELCOME
+        state.unlink()   # 公共夹具默认已欢迎；这条专门测状态写不进去
+        state.mkdir()
+        self.say('第一句'); self.say('第二句')
+        self.assertFalse(any('已就位' in c for a, _, c in self.e.sent if a == 'reply'))
+        self.assertEqual(len(self.e.streams), 2, '写失败只是不发欢迎，不吞原话')
+
+    def test_typo_hint_is_extra_and_original_message_reaches_controller(self):
+        """打错命令：只在主人私聊给附加提示；别的机器人式的斜杠文本不提示，原话都照常交主控。"""
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        self.say('/hepl')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertTrue(any('你是不是想用' in x and '/help' in x for x in replies), replies)
+        self.assertEqual(len(self.e.streams), 1); self.assertIn('/hepl', self.e.streams[0]['prompt'])
+        for text, kw in (('/project', {}), ('/helpme', {}), ('/upgrde', {'sender': 'ou_mate'}), ('/statusx', {'chat': 'oc_g', 'chat_type': 'group'})):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text, **kw)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertFalse(any('你是不是想用' in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n + 1, text)
+
+class WelcomeMigrationTest(TB.ProductThreadsCase):
+    """从旧版本升级上来的实例：启动时已经有主人聊天、成员档案或任务，就把“已欢迎”补上，第一条私聊不刷新手引导。"""
+
+    def upgraded(self, rel, data):
+        """启动前 state/<rel> 里已经带着旧版本留下的 data（可调用时按实例现算，比如要用仓库路径）。返回 (实例, 欢迎状态是谁写的)。"""
+        def before(e):
+            p = e.inst / 'state' / rel; p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data(e) if callable(data) else data, ensure_ascii=False), encoding='utf-8')
+        e = self.e = A.Inst(self, lead=False, before_start=before)
+        return e, json.loads((e.inst / WELCOME).read_text(encoding='utf-8')).get('channel')
+
+    def replies(self, e):
+        """主人私聊说一句：返回服务的回复。原话照常进主控，补没补欢迎都不影响。"""
+        e.b.dispatch(e.ev('你好')); e.drain()
+        self.assertEqual(len(e.streams), 1, (e.enq, e.sent))
+        return [c for a, _, c in e.sent if a == 'reply']
+
+    def test_owner_chat_from_before_upgrade_counts_as_welcomed(self):
+        """旧版本的私聊会话记录：现在的记着“这一轮是主人发的”，更早的没写这个标记；两种都算主人聊过。"""
+        old = {'id': 'sess-old', 'started': True, 'last': time.time() - 60, 'ctx_ids': []}
+        for env in ([True, True, 'oc_p', 'feishu'], None):
+            with self.subTest(env=env):
+                e, by = self.upgraded('sessions.json', {'p2p:oc_p': dict(old, env=env) if env else old})
+                self.assertEqual(by, 'preexisting')
+                self.assertFalse(any('已就位' in c for c in self.replies(e)), e.sent)
+
+    def test_member_from_before_upgrade_counts_as_welcomed(self):
+        e, by = self.upgraded('members.json', {'members': {'Old': {'name': 'Old', 'status': 'active'}}, 'approvals': [], 'seq': 1})
+        self.assertEqual(by, 'preexisting')
+        self.assertFalse(any('已就位' in c for c in self.replies(e)), e.sent)
+
+    def test_task_from_before_upgrade_counts_as_welcomed(self):
+        def old(e): return {'id': 1, 'title': '旧任务', 'repo': str(e.repo), 'brief': 'b', 'status': 'done', 'turn': 1,
+                           'model': 'sonnet', 'effort': 'high', 'created': time.time() - 40000, 'updated': time.time() - 40000, 'posted': 1,
+                           'requester': {'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True},
+                           'origin': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_old', 'key': 'p2p:oc_p'}}
+        e, by = self.upgraded('tasks/1/task.json', old)
+        self.assertEqual(by, 'preexisting')
+        self.assertFalse(any('已就位' in c for c in self.replies(e)), e.sent)
+
+    def test_only_mates_chatted_before_upgrade(self):
+        """同事在群里、企微私聊里跟机器人说过话，主人还没开口：不算用过，主人的第一句私聊照常收到欢迎。"""
+        def mate(env): return {'id': 'sess-' + env[2], 'started': True, 'last': time.time() - 60, 'ctx_ids': [], 'env': env}
+        e, by = self.upgraded('sessions.json', {'grp:oc_g': mate([False, False, 'oc_g', 'feishu']), 'wx:p2p:mate': mate([False, True, 'mate', 'wecom'])})
+        self.assertEqual(by, 'fixture', '同事聊过不算主人用过：启动时不该补成已欢迎')
+        (e.inst / WELCOME).unlink()   # 夹具写的是“已欢迎”；这里还原成还没有状态文件
+        self.assertTrue(any('已就位' in c for c in self.replies(e)), e.sent)
+
+
 class TalkCommandTest(DirectBase):
     """/talk 成员名、/back：进出“对话中”（规格 12.1）。从 b.dispatch 进，不起主控的模型。"""
 
@@ -124,11 +230,11 @@ class TalkCommandTest(DirectBase):
         self.say('/back'); self.assertIn('本来就没', self.said())
         self.e.sent.clear(); self.say('/talk'); self.assertIn('没有在跟成员对话', self.said())
         self.e.sent.clear(); self.say('/talk Max'); self.e.sent.clear(); self.say('/talk')
-        self.assertIn('正在跟 Max 对话', self.said()); self.assertEqual(self.e.streams, [])
+        self.assertIn('正在和 Max 直接对话', self.said()); self.assertEqual(self.e.streams, [])
 
     def test_talk_unknown_member_or_no_lead_is_refused(self):
         self.say('/talk 没这个人')
-        self.assertIsNone(self.b.talk_get('p2p:oc_p')); self.assertIn('没设成', self.said()); self.assertEqual(self.e.streams, [])
+        self.assertIsNone(self.b.talk_get('p2p:oc_p')); self.assertIn('没有这个在岗成员', self.said()); self.assertIn('/members', self.said()); self.assertEqual(self.e.streams, [])
 
     def test_talk_only_for_owner_in_private(self):
         self.say('/talk Max', chat='oc_g', chat_type='group')
@@ -138,10 +244,11 @@ class TalkCommandTest(DirectBase):
         self.assertEqual(self.e.streams, [])
 
     def test_help_lists_talk_and_back(self):
-        h = self.b.help_text(self.e.ev('/help'), True)
+        ev = self.e.ev('/help')
+        self.assertLessEqual(len(self.b.help_text(ev, True).split('\n')), 12)
+        h = self.b.help_text(ev, True, '管成员')
         self.assertIn('/talk 成员名', h); self.assertIn('/back', h)
-        self.assertIn('`外部事件` 用 webhook 接；接通后说交给谁', h)
-        self.assertTrue(all(len(l) <= 48 for l in h.split('\n')), '/help 每行不超过 48 个字符')
+        self.assertIn('来源 的事件交给 成员名', self.b.help_text(ev, True, '定时和外部事件'))
 
 
 class ChatTurnNoShipTest(DirectBase):

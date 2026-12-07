@@ -513,7 +513,7 @@ class CommandTest(Base):
         self.assertIn('写法', self.cmd('/agents update')); self.assertIn('写法', self.cmd('/agents update nobody')); self.assertIn('写法', self.cmd('/agents frob'))
 
     def test_help_lists_agents_line_within_width(self):
-        h = self.b.help_text(self.e.ev('/help'), True)
+        h = self.b.help_text(self.e.ev('/help'), True, '智能体和模型')
         self.assertIn('/agents', h)
         for line in h.splitlines(): self.assertLessEqual(len(line), 48, line)
 
