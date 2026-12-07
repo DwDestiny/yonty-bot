@@ -369,7 +369,7 @@ REF_EXCEPTIONS = (
     ("app/members.py", 's["line"] = dict(old, ki', "member 是负责这条线的成员的键（参数）"),
     ("app/members.py", 'if s.get("line"): s["lin', "member 是负责这条线的成员的键（参数）"),
     ("app/members.py", 'req = dict(req, parent=c', "caller 是派活成员的键"),
-    ("app/members.py", 'm = {"template": tpl, "r', "par 是算出来的上级的键（parent_of 或调用它的成员）"),
+    ("app/members.py", 'm = {"name": name, "template": tpl, "r', "par 是算出来的上级的键（parent_of 或调用它的成员）；name 在这里是临时的键（给规则文件核对看档案），create 里换成真正的键"),
     ("app/members.py", 'return [dict(sc, member=', "触发器挂的成员的键：从定时记录原样读"),
     ("app/members.py", 'cand.update(creator=dict', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
     ("app/members.py", '**({"creator": dict(crea', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),

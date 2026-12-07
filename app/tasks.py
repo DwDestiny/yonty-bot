@@ -229,8 +229,10 @@ def may_switch_agent(t, new_agent=None, why="", named=False):
     m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
     if member_perm_scope(t) or (m and members.approved(_me(), m)):   # 建任务之前任务记录上还没有范围文件：带已批项目外权限的成员按成员档案判
         if nxt is not None and nxt == cur: return ""
+        shown = t.get("member") or t.get("scope_member") or ""   # 提示里写成员现在的名字（任务记录里存的是键）
+        if isinstance(m, dict) and m.get("name") and callable(getattr(members, "name_of", None)): shown = members.name_of(_me(), m["name"])
         return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
-                  member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude") + why
+                  member=shown, cur=cur, nxt=nxt or "claude") + why
     if nxt is not None and nxt == cur: return ""
     if named or t.get("agent_auto") is True: return ""
     if "agent_auto" not in t and not _agent_decided(t): return ""

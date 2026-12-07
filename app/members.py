@@ -1234,7 +1234,8 @@ def add(tk, req, ctx):
     if not ok: return False, msg
     t = TEMPLATES[tpl]
     raw_model = (req.get("model") or (t["model"] if ag == "claude" else _review_model(tk, ag, tpl)) or "").strip()
-    m = {"template": tpl, "role": t["role"], "agent": ag, **({"agent_req": ag} if req.get("agent") else {}),
+    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, **({"agent_req": ag} if req.get("agent") else {}),   # name 先放着当临时的键：规则文件核对要看档案；真正的键在 create 里定（同名的前辈退场了还占着键时会不一样）
+
          "model": raw_model.lower() if ag == "claude" else raw_model,   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时优先主人定的模型（9.2）
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par, **({"model_owner": True} if owner_choice else {}),
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
