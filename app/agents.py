@@ -2946,6 +2946,7 @@ def pick(tk, d, pm, owner, ex):
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
             "agent_back": {"model": pm["model"], "effort": pm["effort"]},
+            **({"agent_auto": True} if not want else {}),   # 没点名、试点条件挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
             **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 

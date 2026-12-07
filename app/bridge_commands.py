@@ -973,6 +973,11 @@ def dispatch_block(ev, d):
     return ""
 
 
+def dispatch_failed(head, err):
+    """派活没成的回执：原因单独一段，接在开头的说明后面。"""
+    return (head + f"\n\n（派活没成：{str(err).rstrip('.。')}。）").strip()   # 原因自带句号的不再叠一个
+
+
 def unfit_note(label, why):
     """点名的智能体接不了这件活（边界不符、规则文件装不下……）：派活回执里说清原因，活交给内置的那家（任务上没点名智能体就是它）。
     是哪一家看适配器上的 builtin 声明，名字不写死。"""
@@ -994,7 +999,7 @@ def dispatch_one(ev, d, to_owner=None):
     if not err and d.get("agent_bad"): err = "智能体只能是 " + "、".join(tasks.agents.AGENTS)
     if not err: err = tasks.verify_outside(d.get("verify", ""), repo)   # #94：指向主仓的验证命令必然判失败，当场退回
     if not err: err = d.get("branch_err", "")
-    if err: return (head + f"\n\n（派活没成：{err}。）").strip()
+    if err: return dispatch_failed(head, err)
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     ex, cloud_note = d.get("exec", ""), ""
     if ex == "cloud":
@@ -1003,12 +1008,12 @@ def dispatch_one(ev, d, to_owner=None):
     if d.get("base_branch") or d.get("target"):   # #105：写的分支找不到当场退回；云端只看得到远端分支
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = f"开工基准分支 {d['base_branch']} 只在本机，云端看不到：先推上去，或者不用云端"
-        if err: return (head + f"\n\n（派活没成：{err}。）").strip()
+        if err: return dispatch_failed(head, err)
     bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
     mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr:
         if (br.is_owner(ev) if to_owner is None else to_owner) and tasks.members.lead_of(tasks._me(), tasks.members.proj_of(tasks._me(), repo), repo) is None: merr = tasks.members.lead_gate(tasks._me(), repo, "", to_owner=True)
-        return (head + f"\n\n（派活没成：{merr}。）").strip()
+        return dispatch_failed(head, merr)
     mf = mf or {}
     how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_req", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
@@ -1042,7 +1047,7 @@ def dispatch_one(ev, d, to_owner=None):
         return (head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip()
     with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
         if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
-        t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
+        ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm,
                      verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                      **({"agent_req": d["agent_req"]} if d.get("agent_req") else {}),
                      **({"member": mf["member"]} if mf.get("member") else {}),
@@ -1058,13 +1063,16 @@ def dispatch_one(ev, d, to_owner=None):
                      origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                              "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
                              "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
+        if no := tasks.launch_refusal(ckw): return dispatch_failed(head, no)   # 定下来的智能体装不下开工要用的规则文件，又不许换别家：不建任务
+        t = tasks.create(**ckw)
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
     named = t.get("agent") or ""
-    if why := tasks.task_agent_unfit(t):   # 建好任务、挂上成员以后的这条记录才是开工真用的那份（临时成员、版本负责人这会儿才在）：点名的智能体装不下它的规则文件，就按“接不了”的处理
-        t = tasks.load(t["id"])
-        cloud_note += br.unfit_note(tasks.agents.AGENTS[named].label, why)
+    why, switched = tasks.task_agent_unfit(t)   # 建好任务、挂上成员以后的这条记录才是开工真用的那份（临时成员、版本负责人这会儿才在）
+    if switched:   # 系统自己选的那家装不下：换成内置的那家接手，回执写明
+        t = tasks.load(t["id"]); cloud_note += br.unfit_note(tasks.agents.AGENTS[named].label, why)
+    elif why: cloud_note += tasks.tr("model.named_stays", label=tasks.agents.AGENTS[named].label, why=why)   # 定下来的那家（建完任务才挂上的版本负责人的档案把它顶过了上限）：不换别家，说清
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
     if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过

@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试；覆盖 default_for 的解析顺序、能力�
 """
 import json
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -270,6 +271,23 @@ class HardcodedClaudeRatchetTest(unittest.TestCase):
                          '写死 Claude 当缺省/兜底的数量和登记值不一致：增加必须改走 agents.default_for；减少时把 HARDCODED_CLAUDE_BASELINE 调小一起提交')
         self.assertEqual(len({x[0] for x in found}), len(HARDCODED_CLAUDE_POSITIONS),
                          '这张登记表覆盖的具体位置现在都应该还在；少了说明可以收紧基线，别把这个断言改宽')
+
+    def test_empty_agent_fallback_positions_are_registered(self):
+        """agent="" 在任务记录上是“回落内置那家”的意思：这种写法 app/ 里每一处都要在 HARDCODED_CLAUDE_POSITIONS 里登记（只许减），
+        新写一处没登记就红——文本棘轮只认写死的名字，认不出这种语义上的兜底。"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pat = re.compile(r"""agent\s*=\s*["']{2}|["']agent["']\s*:\s*["']{2}""")
+        found = set()
+        for rel in sorted(os.listdir(os.path.join(root, 'app'))):
+            if not rel.endswith('.py'): continue
+            with open(os.path.join(root, 'app', rel), encoding='utf-8') as f: text = f.read()
+            for line in text.splitlines():
+                if line.lstrip().startswith('#'): continue
+                for _ in pat.finditer(line): found.add('app/' + rel)
+        registered = {rel for _, rel, _ in HARDCODED_CLAUDE_POSITIONS}
+        self.assertEqual(sorted(found - registered), [], '这些文件里有 agent="" 的兜底写法，没在 HARDCODED_CLAUDE_POSITIONS 里登记')
+        semantic = [1 for label, _, _ in HARDCODED_CLAUDE_POSITIONS if 'agent=""' in label or '空' in label]
+        self.assertTrue(semantic, '语义兜底的位置要单独登记着')
 
 
 if __name__ == '__main__':

@@ -128,7 +128,7 @@ def to_agent(tid, name="zcode"):
                 + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + f"\n分支上的改动：\n{note}\n") if t.get("session_started") else t.get("takeover", "")
     tk.update(tid, agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
            moved=tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0, session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
-           takeover=takeover, scope="", verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True)
+           takeover=takeover, scope="", verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换
     tk.decide("换智能体接手", task=tk.ref(t), why="Claude 额度不够，主人要换")
     return ""
 
