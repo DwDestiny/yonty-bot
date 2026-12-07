@@ -27,8 +27,7 @@ def in_topic(ev):
 
 
 def _ts(m):
-    try: return time.mktime(time.strptime(m.get("create_time", ""), "%Y-%m-%d %H:%M"))
-    except Exception: return 0
+    return tasks.tz.parse_system_naive(m.get("create_time", ""), "%Y-%m-%d %H:%M")   # lark-cli 的前文时间是按系统本地时间格式化的机器输入
 
 
 def fetch_context(ev, s):

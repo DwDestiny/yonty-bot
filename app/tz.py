@@ -300,6 +300,14 @@ def parse_naive(text, fmt, cfg=None):
     return datetime.strptime(text, fmt).replace(tzinfo=zone(cfg)).timestamp()
 
 
+def parse_system_naive(text, fmt):
+    """外部命令已经按运行机器的系统本地时间格式化好的无时区字符串，解析回 epoch 秒。
+    只给机器输入用；给人看的时间、定时和实例内生成的时间一律用 parse_naive/epoch/format。"""
+    if not text: return 0
+    try: return datetime.strptime(text, fmt).timestamp()
+    except (ValueError, OverflowError, OSError): return 0
+
+
 def _fixed_label(n):
     """固定偏移时区写给主人看的偏移；Etc/GMT 的正负号和 UTC 偏移相反。"""
     m = _FIXED_RE.match(n or "")

@@ -252,7 +252,8 @@ def scan_timezone_ratchet(src, rel):
     """扫一份 app/ 源码里绕过 tz.py 写时间的写法。返回带位置的清单；rel 只用于输出和登记。"""
     tree = ast.parse(src)
     zi_names, zi_mods = {'ZoneInfo'}, {'zoneinfo'}
-    timezone_names, timedelta_names, dt_names, dt_mods = {'timezone'}, {'timedelta'}, {'datetime'}, {'datetime'}
+    timezone_names, timedelta_names = {'timezone'}, {'timedelta'}
+    dt_names, date_names, dt_mods = {'datetime'}, {'date'}, {'datetime'}
     time_mods, localtime_names = {'time'}, set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
@@ -266,9 +267,39 @@ def scan_timezone_ratchet(src, rel):
                 if n.module == 'datetime' and a.name == 'timezone': timezone_names.add(a.asname or a.name)
                 if n.module == 'datetime' and a.name == 'timedelta': timedelta_names.add(a.asname or a.name)
                 if n.module == 'datetime' and a.name == 'datetime': dt_names.add(a.asname or a.name)
+                if n.module == 'datetime' and a.name == 'date': date_names.add(a.asname or a.name)
                 if n.module == 'time' and a.name == 'localtime': localtime_names.add(a.asname or a.name)
-    bad, seen = [], set()
 
+    consts = {}
+    for n in ast.walk(tree):   # 具名常量也按值看，OFF = 8 * 3600 挡不住
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            v = _num(n.value)
+            if v is not None: consts[n.targets[0].id] = v
+
+    def num(node):
+        if isinstance(node, ast.Name): return consts.get(node.id)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool): return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            v = num(node.operand)
+            return v if v is None or isinstance(node.op, ast.UAdd) else -v
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+            a, b = num(node.left), num(node.right)
+            if a is None or b is None: return None
+            return a + b if isinstance(node.op, ast.Add) else a - b if isinstance(node.op, ast.Sub) else a * b
+        return None
+
+    def cls_kind(node):
+        if isinstance(node, ast.Name):
+            if node.id in dt_names: return 'datetime'
+            if node.id in date_names: return 'date'
+        if isinstance(node, ast.Attribute) and _base_name(node.value) in dt_mods and node.attr in ('datetime', 'date'):
+            return node.attr
+        return ''
+
+    def dt_call(node, method):
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == method and cls_kind(node.func.value) == 'datetime'
+
+    bad, seen = [], set()
     def note(node, kind):
         key = (node.lineno, kind)
         if key in seen: return
@@ -281,24 +312,43 @@ def scan_timezone_ratchet(src, rel):
         if isinstance(n, ast.BinOp):
             if _strcat(n) == 'Asia/Shanghai': note(n, '拼出 Asia/Shanghai')
             if isinstance(n.op, (ast.Add, ast.Sub)):
-                lr = [_num(n.left), _num(n.right)]
+                lr = [num(n.left), num(n.right)]
                 if 28800 in lr and not all(x is not None for x in lr): note(n, '手工加 8 小时')
         if not isinstance(n, ast.Call): continue
         f = n.func
         if isinstance(f, ast.Name) and f.id in zi_names: note(n, '直接用 ZoneInfo')
-        elif isinstance(f, ast.Attribute) and f.attr == 'ZoneInfo' and _base_name(f.value) in zi_mods: note(n, '直接用 zoneinfo.ZoneInfo')
+        elif isinstance(f, ast.Attribute) and f.attr == 'ZoneInfo': note(n, '直接用 ZoneInfo')
         if (isinstance(f, ast.Name) and f.id in timezone_names) or (isinstance(f, ast.Attribute) and f.attr == 'timezone' and _base_name(f.value) in dt_mods):
             note(n, '直接用固定 timezone')
         is_td = (isinstance(f, ast.Name) and f.id in timedelta_names) or (isinstance(f, ast.Attribute) and f.attr == 'timedelta' and _base_name(f.value) in dt_mods)
-        if is_td and any(k.arg == 'hours' and _num(k.value) == 8 for k in n.keywords): note(n, 'timedelta(hours=8)')
+        if is_td:
+            vals = {'weeks': 604800, 'days': 86400, 'hours': 3600, 'minutes': 60, 'seconds': 1, 'milliseconds': 0.001, 'microseconds': 0.000001}
+            total, count = 0, 0
+            for k in n.keywords:
+                v = num(k.value)
+                if k.arg in vals and v is not None: total += v * vals[k.arg]; count += 1
+            if count and total == 28800:
+                note(n, 'timedelta 固定 8 小时')
+                if any(k.arg == 'hours' and num(k.value) == 8 for k in n.keywords): note(n, 'timedelta(hours=8)')
         if isinstance(f, ast.Attribute) and f.attr == 'localtime' and _base_name(f.value) in time_mods: note(n, 'time.localtime')
         if isinstance(f, ast.Name) and f.id in localtime_names: note(n, 'time.localtime')
-        if isinstance(f, ast.Attribute) and f.attr == 'now':
-            cls = f.value
-            direct = isinstance(cls, ast.Name) and cls.id in dt_names
-            mod = isinstance(cls, ast.Attribute) and cls.attr == 'datetime' and _base_name(cls.value) in dt_mods
-            naive = not n.args and not n.keywords or len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value is None and not n.keywords
-            if (direct or mod) and naive: note(n, 'datetime.now() 不带时区')
+        if isinstance(f, ast.Attribute) and _base_name(f.value) in time_mods:
+            if f.attr == 'ctime': note(n, 'time.ctime 按系统本地时间')
+            if f.attr == 'strftime' and len(n.args) <= 1: note(n, 'time.strftime 缺省用系统本地时间')
+            if f.attr == 'mktime': note(n, 'time.mktime 按系统本地时间')
+        if isinstance(f, ast.Attribute):
+            ck = cls_kind(f.value)
+            if ck == 'datetime' and f.attr == 'now':
+                tz_positional_none = len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value is None
+                tz_keyword_none = any(k.arg == 'tz' and isinstance(k.value, ast.Constant) and k.value.value is None for k in n.keywords)
+                naive = (not n.args and not n.keywords) or (tz_positional_none and not n.keywords) or (not n.args and tz_keyword_none)
+                if naive: note(n, 'datetime.now() 不带时区')
+            if f.attr == 'today' and ck in ('datetime', 'date'): note(n, ck + '.today() 按系统本地日')
+            if f.attr == 'fromtimestamp':
+                has_tz = len(n.args) >= 2 or any(k.arg == 'tz' for k in n.keywords)
+                if ck == 'date' or ck == 'datetime' and not has_tz: note(n, f.attr + ' 按系统本地时间')
+            if ck == 'datetime' and f.attr == 'utcfromtimestamp': note(n, 'datetime.utcfromtimestamp 返回无时区时间')
+            if f.attr == 'timestamp' and dt_call(f.value, 'strptime'): note(n, '无时区 strptime 再 timestamp 按系统本地时间')
     return bad
 
 
