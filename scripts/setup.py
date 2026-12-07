@@ -1021,11 +1021,15 @@ class Wizard:
 
     def open_stage(self, inst):
         """暂存目录和实例同名（服务文件按目录名起名），放在实例旁边的一个临时目录里，备份也在那里；换入就是同一个文件系统里的一次 rename。
-        实例的上级目录建不出临时目录（比如只读）而实例自己能写时，退而放在实例里面。建不出来就停在这里，实例还没动。"""
+        实例的上级目录建不出临时目录（只读），或者实例自己是挂载点、和上级不在同一个文件系统时，退而放在实例里面。
+        建不出来就停在这里，实例还没动。"""
         name = os.path.basename(inst.rstrip(os.sep)) or "inst"
+        parent = os.path.dirname(inst)
         try:
-            os.makedirs(os.path.dirname(inst), exist_ok=True)
-            holder = tempfile.mkdtemp(prefix=f".{name}.yb-setup-", dir=os.path.dirname(inst))
+            # 实例自己是挂载点（和上级目录不在同一个文件系统）时 rename 换不进去：暂存只能放在实例里面
+            if os.path.isdir(inst) and os.stat(parent).st_dev != os.stat(inst).st_dev: raise OSError("instance is a mount point")
+            os.makedirs(parent, exist_ok=True)
+            holder = tempfile.mkdtemp(prefix=f".{name}.yb-setup-", dir=parent)
         except OSError:
             if not os.path.isdir(inst): raise
             holder = tempfile.mkdtemp(prefix=".yb-setup-", dir=inst)

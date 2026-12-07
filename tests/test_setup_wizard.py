@@ -394,6 +394,24 @@ class SetupWizardTest(unittest.TestCase):
         self.assertFalse(self.inst.exists(), "回滚之后 Ctrl-D，实例目录不该留下")
         self.assertEqual([x for x in os.listdir(self.root) if "eof-retry" in x], [], "暂存目录没撤掉")
 
+    def test_existing_instance_whose_parent_is_not_writable_is_still_regenerated(self):
+        """已有实例自己能写、它的上级目录不能写（上级只读，或者实例是挂载点）：实例旁边建不出暂存目录，退而把暂存放进实例里面，
+        照样生成，做完实例里不留下暂存目录。（以 root 跑时上级目录照样能写，走的是旁边那一路，这条测试同样该过。）"""
+        ro = self.root / "ro"
+        inst = ro / "inst"
+        self.inst = inst
+        self.assertTrue(self.run_wizard(self.answers(instance_dir=str(inst)), scaffold_runner=None)["ok"], self.err.getvalue())
+        os.chmod(ro, 0o500)
+        try:
+            got = self.run_wizard(self.answers(instance_dir=str(inst), name="上级只读"), scaffold_runner=None)
+            self.assertTrue(got["ok"], self.err.getvalue())
+            self.assertEqual(json.loads((inst / "config.json").read_text(encoding="utf-8"))["name"], "上级只读")
+            self.assertTrue((inst / "yonty-bot.json").is_file())
+            self.assertEqual([x for x in os.listdir(ro) if x != "inst"], [], "上级目录里不该留下东西")
+            self.assertEqual([x for x in os.listdir(inst) if x.startswith(".yb-setup-")], [], "实例里的暂存目录没撤掉")
+        finally:
+            os.chmod(ro, 0o700)     # tearDown 要删这个临时目录
+
     def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
         writes = []
         real_write = S.fsio.write
