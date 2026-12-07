@@ -6,7 +6,7 @@ Output: write() 原子换掉目标文件（mode 是新文件的权限，默认�
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
 """
-import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, types
+import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
 _MOD = []
 
@@ -143,6 +143,14 @@ def _jmerge(old, updates):
     return copy.deepcopy(updates)
 
 
+def _jsame(a, b):
+    """JSON 值的严格相等：Python 里 True == 1，但配置里布尔和数字不是一回事。"""
+    if type(a) is not type(b): return False
+    if isinstance(a, dict): return set(a) == set(b) and all(_jsame(a[k], b[k]) for k in a)
+    if isinstance(a, list): return len(a) == len(b) and all(_jsame(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def _jindent(text):
     widths = []
     for line in text.splitlines():
@@ -176,7 +184,7 @@ def _jpatch_text(text, updates):
             child = member["value"]
             if isinstance(val, dict) and isinstance(old, dict) and child.get("kind") == "object":
                 patch_obj(child, old, val, depth + 1)
-            elif old != val:
+            elif not _jsame(old, val):
                 edits.append((child["start"], child["end"], _jrender(val, depth + 1, unit)))
         if not missing: return
         pad = (" " * unit if isinstance(unit, int) else unit) * (depth + 1)
@@ -206,14 +214,29 @@ def _jpatch_text(text, updates):
     return out
 
 
+class _PatchRace(Exception):
+    """patch_json 读完后、换上前，目标文件内容变了。"""
+
+
+_PATCH_EXPECT = threading.local()
+_NO_EXPECT = object()
+
+
 def _write_exact_mode(path, text, mode):
-    """write() 的同类写法，但换上去之前把权限调成和原文件完全一样；patch_json 专用。"""
+    """write() 的同类写法，但换上去之前把权限调成和原文件完全一样；patch_json 专用。
+    patch_json 在本线程登记了读到的原文时，换上之前再核一次；不一致就不换，交给调用方按新内容重试。"""
     tmp = f"{path}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try: os.fchmod(fd, mode)
         except (AttributeError, OSError): os.chmod(tmp, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
+        expect = getattr(_PATCH_EXPECT, "value", _NO_EXPECT)
+        if expect is not _NO_EXPECT:
+            try:
+                with open(path, "rb") as f: now = f.read()
+            except FileNotFoundError: now = None
+            if now != expect: raise _PatchRace(path)
         os.replace(tmp, path)
     except BaseException:
         try: os.unlink(tmp)
@@ -224,26 +247,36 @@ def _write_exact_mode(path, text, mode):
 def patch_json(path, updates):
     """只改 JSON 对象里 updates 点名的键，别的字节（缩进、空行、键顺序）原样留下。
     updates 里值是对象且原值也是对象时递归补；没写的键不碰。路径是软链接时写它指向的真文件，权限保持原样；文件不存在时按 0600 新建。
-    每次调用都在写前重新读文件，调用方不要拿旧对象自己拼整份再写。返回有没有真的写。"""
+    每次调用都在写前重新读文件，调用方不要拿旧对象自己拼整份再写；读到换之间文件变了就按新内容重算重试。返回有没有真的写。"""
     if not isinstance(updates, dict): raise TypeError("patch_json updates must be a dict")
     path = os.fspath(path)
     real = os.path.realpath(path)
-    try:
-        st = os.stat(real)
-        mode = stat.S_IMODE(st.st_mode)
-        with open(real, "rb") as f: raw = f.read()
-        text = raw.decode("utf-8")
-        data = json.loads(text)
-        if not isinstance(data, dict): raise ValueError("top-level JSON value must be an object")
-        exists = True
-    except FileNotFoundError:
-        mode, text, data, exists = 0o600, "", {}, False
-    merged = _jmerge(data, updates)
-    if merged == data: return False
-    out = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n") if not exists else _jpatch_text(text, updates)
-    if json.loads(out) != merged: raise ValueError("patch_json internal mismatch")
-    _write_exact_mode(real, out, mode)
-    return True
+    for _attempt in range(5):
+        try:
+            st = os.stat(real)
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o222 == 0:
+                raise PermissionError(errno.EACCES, "target file is read-only (no write permission bits); chmod it writable or point the symlink at a writable file", real)
+            with open(real, "rb") as f: raw = f.read()
+            text = raw.decode("utf-8")
+            data = json.loads(text)
+            if not isinstance(data, dict): raise ValueError("top-level JSON value must be an object")
+            exists = True
+        except FileNotFoundError:
+            mode, text, data, exists, raw = 0o600, "", {}, False, None
+        merged = _jmerge(data, updates)
+        if _jsame(merged, data): return False
+        out = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n") if not exists else _jpatch_text(text, updates)
+        if not _jsame(json.loads(out), merged): raise ValueError("patch_json internal mismatch")
+        _PATCH_EXPECT.value = raw
+        try:
+            _write_exact_mode(real, out, mode)
+        except _PatchRace:
+            continue
+        finally:
+            _PATCH_EXPECT.value = _NO_EXPECT
+        return True
+    raise RuntimeError(f"patch_json target keeps changing while patching: {real}")
 
 
 def bump(path, key, seen=()):

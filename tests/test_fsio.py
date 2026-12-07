@@ -259,5 +259,35 @@ class PatchJsonTest(unittest.TestCase):
         self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {'a': {'b': 1}})
         self.assertEqual(self.mode(self.p), '0o600')
 
+    def test_bool_and_number_are_different_values(self):
+        """True 不等于 1、False 不等于 0：撞上这种值也要替换，不当成没变。"""
+        self.p.write_text('{"flag": 1, "off": 0}\n', encoding='utf-8')
+        self.assertTrue(F.patch_json(self.p, {'flag': True, 'off': False}))
+        out = json.loads(self.p.read_text(encoding='utf-8'))
+        self.assertIs(out['flag'], True); self.assertIs(out['off'], False)
+
+    def test_read_only_file_is_refused_without_replacing_it(self):
+        self.p.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(self.p, 0o444)
+        before = self.p.read_bytes()
+        with self.assertRaisesRegex(PermissionError, 'read-only'):
+            F.patch_json(self.p, {'a': 2})
+        self.assertEqual(self.p.read_bytes(), before)
+        self.assertEqual(self.mode(self.p), '0o444')
+
+    def test_concurrent_change_is_merged_on_retry(self):
+        """读完后别人先写进另一个键：不盖掉别人的改动，按新内容重算后两个改动都在。"""
+        self.p.write_text('{"a": 1}\n', encoding='utf-8')
+        real_write = F._write_exact_mode
+        def interleaved(path, text, mode):
+            cur = json.loads(Path(path).read_text(encoding='utf-8'))
+            if 'owner_note' not in cur:
+                cur['owner_note'] = 'concurrent'
+                real_write(path, json.dumps(cur, ensure_ascii=False) + '\n', mode)
+            return real_write(path, text, mode)
+        with mock.patch.object(F, '_write_exact_mode', side_effect=interleaved):
+            self.assertTrue(F.patch_json(self.p, {'timezone': 'UTC'}))
+        out = json.loads(self.p.read_text(encoding='utf-8'))
+        self.assertEqual(out['owner_note'], 'concurrent'); self.assertEqual(out['timezone'], 'UTC')
+
 
 if __name__ == '__main__': unittest.main()
