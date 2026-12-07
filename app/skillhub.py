@@ -139,19 +139,24 @@ def summary_of(root):
     try:
         with open(os.path.join(root, "SKILL.md"), encoding="utf-8", errors="replace") as f: lines = f.read(8192).splitlines()
     except OSError: return ""
-    first, fence, done = "", False, False
-    for line in lines[:80]:
+
+    def description(line):
         s = line.strip()
-        if s == "---":
-            if not fence and not done: fence = True
-            elif fence: done = True
-            continue
-        if s.lower().startswith("description:"):
-            val = s.split(":", 1)[1].strip().strip("'\"")[:120]
+        if not s.lower().startswith("description:"): return ""
+        return s.split(":", 1)[1].strip().strip("'\"")[:120]
+
+    start = 0
+    if lines and lines[0].strip() == "---":
+        for i, line in enumerate(lines[1:80], 1):
+            if line.strip() == "---": start = i + 1; break
+            val = description(line)
             if val: return val
-        if not first and s and not s.startswith("---") and not s.lower().startswith(("name:", "description:")):
-            first = s
-    return first[:120]
+    for line in lines[start:80]:
+        s = line.strip()
+        if not s: continue
+        val = description(line)
+        return val or s[:120]
+    return ""
 
 
 def source_error(tk, src):
@@ -378,8 +383,10 @@ def delete(tk, name):
 def _mark_alert(tk, name, sha):
     with tk._Lock(lock_path(tk)):
         st = load(tk)
-        if st["alerts"].get(name) == sha: return False
-        st["alerts"][name] = sha
+        seen = st["alerts"].get(name)
+        seen = seen if isinstance(seen, list) else ([seen] if seen else [])
+        if sha in seen: return False
+        st["alerts"][name] = seen + [sha]
         save(tk, st)
         return True
 
@@ -416,16 +423,20 @@ def prompt_rows(tk, project):
     return rows
 
 
+def lang():
+    try: return i18n.language()
+    except Exception: return "zh"
+
+
 def prompt_section(tk, project):
     rows = prompt_rows(tk, project)
     if not rows: return ""
-    lang = i18n.language()
-    body = "\n".join(i18n.tr(lang, "skillhub.row", **r) for r in rows)
-    return "\n" + i18n.tr(lang, "skillhub.mounted", rows=body) + "\n"
+    body = "\n".join(i18n.tr(lang(), "skillhub.row", **r) for r in rows)
+    return "\n" + i18n.tr(lang(), "skillhub.mounted", rows=body) + "\n"
 
 
 def alert_text(name):
-    return i18n.tr(i18n.language(), "skillhub.alert", name=name)
+    return i18n.tr(lang(), "skillhub.alert", name=name)
 
 
 def wire(tk, req, ctx):
