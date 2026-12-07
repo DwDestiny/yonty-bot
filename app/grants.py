@@ -29,7 +29,7 @@ def _load(tk):
 
 def _save(tk, xs):
     keep = [x for x in xs if x["status"] in ("pending", "approved")] + [x for x in xs if x["status"] not in ("pending", "approved")][-300:]
-    tk.fsio.write_json(_sp(tk), sorted(keep, key=lambda x: x["ts"]))
+    tk.fsio.write_json(_sp(tk), tk.members.check_refs(tk, sorted(keep, key=lambda x: x["ts"]), tk.tr("member.where_grants"), tk.members._read(_sp(tk))))
 
 
 def _under(p, d): return p == d or p.startswith(d.rstrip(os.sep) + os.sep)

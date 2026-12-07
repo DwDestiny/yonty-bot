@@ -220,6 +220,54 @@ def scoped_target(tk, m, to, r, at=None):
     raise ValueError(tk.tr("deliver.scope_only", to=r["shown"]))
 
 
+REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member")   # 存成员引用的字段：静态棘轮和写盘前的核对共用这一张表，新加的成员引用字段登记在这里
+
+
+def name_not_key(tk, s):
+    """s 是某个成员（在岗的、退场的都算）的名字，却不是键：改名过的（名字给了别人或自己换了名）、键带 -2 的。存进成员引用字段，日后按它找人就认错人。"""
+    s = (s or "").strip()
+    return bool(s) and not get(tk, s) and any(display(m) == s for m in load(tk)["members"].values())
+
+
+def check_ref(tk, field, value, where, path=""):
+    """写盘前核对一个成员引用字段的值（硬拦，静态棘轮只认写法、换写法就看不见，这里看的是落盘前的内容）：
+    值是某个成员的名字却不是键（name_not_key），或者写了 =键 却没有这个键，抛 ValueError 拒写，说清哪个文件、哪个字段、什么值、该怎么写。
+    别的放过：键、不是找人的写法（按上级算的那几个词、主人），to、dest、recipient 里的别的投递目标（短名#N、事 项目/事名、只进记录和会话），
+    还有谁的名字都不是的悬空写法（老数据里就有，读的时候按找不到处理）。"""
+    if value is None or isinstance(value, (bool, int, float, list, tuple, dict)): return value
+    s = str(value).strip()
+    word = _member_word(s)
+    if name_not_key(tk, word):
+        k, m = resolve(tk, word), by_name(tk, word) or {}
+        raise ValueError(tk.tr("member.ref_not_key", where=where, field=path or field, value=s, name=display(m) if m else word, ident=k or ""))
+    if word.startswith("=") and not get(tk, word[1:].strip()):
+        raise ValueError(tk.tr("member.ref_bad_key", where=where, field=path or field, value=s))
+    return value   # 不是任何成员的名字：键、按上级算的写法、别的投递目标、悬空的写法（读的时候按找不到处理），都不在这里拦
+
+
+def _read(p):
+    try:
+        with open(p, encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError): return None
+
+
+def check_refs(tk, thing, where, before="read"):
+    """写盘前核对一整份要落盘的内容（字典、列表逐层看）：字段表 REF_FIELDS 里的字段逐个过 check_ref。返回这份内容，方便直接接在写盘前面。
+    before 是这份文件原来（盘上）的内容：同一个位置上原来就有的值不重新判（老数据里的悬空写法不该让这个文件从此存不进去），只拦这次新写进去的。
+    before="read" 是自己按 where 读不出来就算了（调用方自己读了传进来更准），None 是新文件、全都算新写的。"""
+    def walk(new, old):
+        if isinstance(new, dict):
+            for k, v in new.items():
+                was = old.get(k) if isinstance(old, dict) else object()
+                if isinstance(k, str) and k in REF_FIELDS:
+                    if v != was: check_ref(tk, k, v, where, str(k))
+                else: walk(v, was)
+        elif isinstance(new, (list, tuple)):
+            for i, v in enumerate(new): walk(v, old[i] if isinstance(old, (list, tuple)) and i < len(old) else object())
+    walk(thing, before if before != "read" else None)
+    return thing
+
+
 def typed_target(tk, s, task=None):
     """任务里照任务书写的一条投递（send --to 成员 X）认成谁的键，返回 (键, 说明)。locate 的规矩：先认现在叫这个名字的在岗成员，认不到再当改名前的名字；
     =键 是明确指人，照键认。任务书是存下来的指令：按名字认到的成员是在这个任务建了以后才建的（task 是发这条投递的任务），任务书写下时指的不是它——
@@ -455,6 +503,7 @@ def pload(tk):
 
 
 def psave(tk, d):
+    check_refs(tk, d, tk.tr("member.where_projects"), _read(_pp(tk)))
     os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
     tk.fsio.write_json(_pp(tk), d, 1)
 
@@ -612,6 +661,7 @@ def all_projects(tk):
 
 
 def save(tk, d):
+    check_refs(tk, d, tk.tr("member.where_members"), _read(_p(tk)))
     os.makedirs(os.path.dirname(_p(tk)), exist_ok=True)
     tk.fsio.write_json(_p(tk), d, 1)
 
@@ -966,7 +1016,7 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
-    tk.fsio.write_json(p, e, 1)
+    tk.fsio.write_json(p, check_refs(tk, e, tk.tr("member.where_scope")), 1)
     return p
 
 

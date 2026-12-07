@@ -65,7 +65,7 @@ def save(tk, recs):
     live = lambda r: r["status"] in ("new", "queued", "handing", "open")
     old = {id(r) for r in [r for r in recs if not live(r) and time.time() - r["ts"] < 7 * 86400][-2000:]}   # 只裁已经了结的：没送的、等回复的不丢
     keep = [r for r in recs if live(r) or id(r) in old]
-    tk.fsio.write_json(_file(tk), keep)
+    tk.fsio.write_json(_file(tk), tk.members.check_refs(tk, keep, tk.tr("member.where_delivery"), tk.members._read(_file(tk))))
 
 
 def lane(fr):

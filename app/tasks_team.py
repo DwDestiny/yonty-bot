@@ -83,6 +83,7 @@ def parse_handoff(notes):
 
 
 def _sib_write(p, s):
+    tk.members.check_refs(tk._me(), s, p, tk.members._read(p))   # 任务记录、线、事：落盘前核成员引用字段存的是键
     fsio.write_json(p, s, 1)
 
 

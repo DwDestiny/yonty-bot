@@ -316,8 +316,9 @@ def scan(root):
 
 # ---------- 结构测试：写进存储的成员引用字段，值必须是键 ----------
 # 为什么要查：存下来、日后要按它找人的引用记了名字，名字一换、一被别人复用就认错人（退回后旧版建了同名成员、定时任务的 --to 落到同名的新成员）。
-# 成员引用字段表 REF_FIELDS：to、dest、recipient（收件人）、subject（权限规则和请求的主体）、member、parent、scope_member、to_member。
-# 新加一个存成员引用的字段：写进 REF_FIELDS；表外的字段写了名字由第二道查（见下）。
+# 成员引用字段表 REF_FIELDS 定义在 app/members.py 的名字入口里（这里按路径加载来取）：静态棘轮和写盘前的运行时核对共用这一张表。
+# 现在表里是：to、dest、recipient（收件人）、subject（权限规则和请求的主体）、member、parent、scope_member、to_member。
+# 新加一个存成员引用的字段：写进那张表，两边就都管上了；表外的字段写了名字由第二道查（见下）。
 # 查什么：app/ 里（名字入口段和 app/i18n.py 之外）写字典、dict(...)、.update(...)、x["to"] = … 时，键在 REF_FIELDS 里的，值必须是：
 #   - 固定的目标词、开关、容器（"主控"、"主人"、MEMBER 这种常量、{"task": 编号} 这种叫醒对象）
 #   - 键：读成员记录的 name、member 字段，从别的收件人字段原样读出来的（scope["to"]、perms.get("to")），名字入口里返回键或存下来的引用的函数
@@ -327,7 +328,16 @@ def scan(root):
 # DISPLAY_KEYS 里——它本来就是给人看的（署名、发话人、成员的显示名、回给人和智能体看的文字）。新加一个给人看的字段就登记，新加一个存成员引用的字段就写键。
 # owner 在这个仓库里只有“是不是主人”的布尔标记和主人的称呼，没有指成员的 owner 字段，不查。
 # 看不见的：经函数参数转一手再存下来的（P.ask(subject=…)、create(**kw)）；拿元组、字典推导拼出来的字典；给人看的字段里恰好叫 name 的。
-REF_FIELDS = ("to", "dest", "recipient", "subject", "member", "parent", "scope_member", "to_member")
+
+
+def _members_table():
+    """按路径单独加载 app/members.py（和设备钩子一个办法），只为了取字段表：静态棘轮和写盘前的运行时核对（members.check_refs）共用同一张表。"""
+    spec = importlib.util.spec_from_file_location("yb_members_table_" + uuid.uuid4().hex[:8], ROOT / "app" / "members.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
+REF_FIELDS = _members_table().REF_FIELDS
 DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "lead", "member_name", "who")   # 本来就是给人看的键：可以写名字
 REF_KEY_FUNCS = ("ref_key", "ref_text", "_active_key", "by_ref", "resolve", "parent_of", "lead_of", "target_dest", "dest_of", "pick_name", "stored_to", "_key")
 REF_NAME_FUNCS = ("display", "name_of", "shown_ref")

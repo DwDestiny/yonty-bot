@@ -85,7 +85,7 @@ def _load(tk):
 def _save(tk, xs):
     os.makedirs(os.path.dirname(_sp(tk)), exist_ok=True)
     old = {id(x) for x in [x for x in xs if x["status"] != "pending"][-500:]}   # 只裁办完的，待批的不丢
-    tk.fsio.write_json(_sp(tk), [x for x in xs if x["status"] == "pending" or id(x) in old])
+    tk.fsio.write_json(_sp(tk), tk.members.check_refs(tk, [x for x in xs if x["status"] == "pending" or id(x) in old], tk.tr("member.where_actions"), tk.members._read(_sp(tk))))
 
 
 def _log(tk):

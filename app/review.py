@@ -29,7 +29,7 @@ def load(tk):
 
 def _save(tk, d):
     keep = dict(sorted(d.items(), key=lambda kv: kv[1].get("at", 0))[-300:])   # 只留最近 300 个合并请求
-    tk.fsio.write_json(_p(tk), keep)
+    tk.fsio.write_json(_p(tk), tk.members.check_refs(tk, keep, tk.tr("member.where_reviews"), tk.members._read(_p(tk))))
 
 
 def _set(tk, key, **kv):
