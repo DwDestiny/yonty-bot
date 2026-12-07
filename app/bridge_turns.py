@@ -902,7 +902,7 @@ def hold_project(p, on):
                 tasks.update(t["id"], status="approved")
                 if chat: chats += 1
                 else: n.append(tasks.ref(t))
-    items = n + ([f"对话 {chats} 个"] if chats else [])
+    items = n + ([tasks.tr("hold.chat_count", count=chats)] if chats else [])
     tasks.decide("停工" if on else "复工", to=p, why="、".join(items))
     return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(items)}" if items else "") + "。"
 
