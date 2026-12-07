@@ -564,9 +564,10 @@ def effective_scope(tk, task, sc=None):
 
 
 def bound_agent_req(tk, m):
-    """成员档案里点名的智能体；带已批项目外权限时，批准那家也就是点名（即使它是 Claude）。"""
+    """成员档案里点名的智能体。带范围的成员（perms 不是 None，范围是按它这一家批的）它这一家也就是点名，即使它是 Claude：
+    派活、触发器、定时任务都不沿缺省链改派别家，这一家不可用就按点名不可用拒绝（#160 起范围按已批的现判，换了家就换了一批权限）。"""
     ag = (m or {}).get("agent") or "claude"
-    return (m or {}).get("agent_req") or (ag if ag != "claude" or approved(tk, m or {}) else "")
+    return (m or {}).get("agent_req") or (ag if ag != "claude" or scoped(m) else "")
 
 
 def cloud_on(tk, m):

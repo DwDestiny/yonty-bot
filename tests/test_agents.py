@@ -2018,12 +2018,42 @@ class NoClaudeDefaultTest(unittest.TestCase):
         text = '\n'.join(e['text'] for e in self.t.events(t['id']))
         self.assertIn('超时', text); self.assertIn('从 Antigravity 换 Devin 接手', text)
 
-    def test_member_perm_scope_does_not_count_the_auto_empty_sandbox_scope(self):
+    def test_member_perm_scope_reads_the_record_marker_not_the_path(self):
+        """带不带权限范围只认任务记录上的 box_scope：#160 起成员的范围快照也放在任务目录的 scope.json 里，按路径分不出来
+        （按路径认会把成员已批的范围当成沙箱范围放过，交接就跨了家）。"""
         self.conf('agy')
         x = self.e.task(member='Ann', thing='L', verify='true', role='开发')
         auto = os.path.join(self.t.tdir(x['id']), 'scope.json')
-        self.assertFalse(self.t.member_perm_scope(dict(x, scope=auto)))
-        self.assertTrue(self.t.member_perm_scope(dict(x, scope=str(self.e.inst / 'state' / 'members' / 'ann' / 'scope.json'))))
+        self.assertFalse(self.t.member_perm_scope(dict(x)), '没有范围：不算')
+        self.assertFalse(self.t.member_perm_scope(dict(x, scope=auto, scope_kind='task', box_scope=True)), '只为搭沙箱写的空范围：不算，可以换人接手')
+        self.assertTrue(self.t.member_perm_scope(dict(x, scope=auto, scope_kind='member')), '成员的范围快照就在同一个路径上：算')
+        self.assertTrue(self.t.member_perm_scope(dict(x, scope=auto)), '升级前建的旧任务没有标记：按带权限算，不跨智能体')
+        plain = self.e.task(thing='普通', verify='true', role='开发')
+        self.assertFalse(self.t.member_perm_scope(dict(plain, scope=auto)), '不是成员的、也没有所属成员的：不算（照旧换人）')
+
+    def test_scoped_member_task_never_crosses_agents_at_dispatch_or_switch(self):
+        """带范围的成员（范围是按它那一家批的）：派活、触发器不沿缺省链改派别家，它那一家不可用就按点名不可用拒绝并说清；
+        带权限范围的任务换不了家（/model、交接、按失败交回后的换人），回执说清要重新走权限批准。"""
+        self.conf('agy', 'devin')
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        for name, extra in (('Kay', {}), ('Aya', {'agent': 'agy'})):
+            ok, msg = self.t.members.command(self.t._me(), 'member', dict({'do': 'add', 'name': name, 'repo': str(self.e.repo), 'intro': '测试成员', 'objective': '把活做好', 'tools': 'Read'}, **extra), ctx)
+            self.assertTrue(ok, msg)
+        claude_mem, agy_mem = (self.t.members.get(self.t._me(), n) for n in ('Kay', 'Aya'))
+        self.assertEqual((self.t.members.bound_agent_req(self.t._me(), claude_mem), self.t.members.bound_agent_req(self.t._me(), agy_mem)), ('claude', 'agy'), '带范围的成员，它那一家也就是点名')
+        d = {'title': 't', 'repo': str(self.e.repo), 'brief': 'b', 'verify': 'true', 'member': 'Kay', 'agent_req': 'claude'}
+        self.assertEqual(self.t.agents.pick(self.t._me(), dict(d), {'auto_model': True, 'model': 'sonnet', 'effort': 'medium'}, True, ''), ({}, ''), '没装它那一家：派活不沿缺省链改派')
+        with self.assertRaises(ValueError) as cm: self.e.task(member='Kay', thing='L', verify='true', role='开发')
+        self.assertRegex(str(cm.exception), r'点名要 Claude Code，但 .+没装')   # 点名不可用：拒绝并说清，不悄悄换别家
+        self.assertEqual(self.agy_calls(), [], '一次都不能起别家')
+        x = self.e.task(member='Aya', agent='agy', agent_first='agy', model=AGY_MODEL, thing='L', verify='true', role='开发', status='failed')
+        self.assertEqual((x.get('scope_kind'), x.get('box_scope')), ('member', None))
+        self.assertFalse(self.t.swap_plan(x, True)[0], '按失败交回：不换人接手')
+        with self.assertRaises(RuntimeError) as cm: self.t.hand_over(x['id'], '模型请求超了', '', '')
+        self.assertIn('重新走权限批准', str(cm.exception))
+        self.assertIn('重新走权限批准', self.t.retier(x['id'], '主人', '主人用 /model 换的', agent='devin'))
+        self.assertEqual(self.t.load(x['id']).get('agent'), 'agy')
 
     def test_acceptance_is_explicitly_not_done_without_structured_output(self):
         self.conf('agy')

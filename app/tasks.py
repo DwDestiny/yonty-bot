@@ -457,30 +457,30 @@ def handover_choice(t):
     return agents.default_for(_me(), "task_run", t.get("repo") or t.get("project"), skip=tried), tried, cur
 
 def member_perm_scope(t):
-    """这个任务的 scope 是不是成员那一份（权限是按成员的 Agent 批的，不能跨 Agent 交接）。
-    别家智能体开工时服务会写一份只为搭沙箱的空范围，那份只是运行容器，不是成员获批的权限：开工时任务记录上记着 box_scope；
-    升级前建的任务没有这个标记，等 freeze_legacy_scope 冻结时才补上，在那之前只能按路径认（任务目录里那份 scope.json）。"""
-    if not (t.get("member") and t.get("scope")): return False
-    if t.get("box_scope"): return False
-    try:
-        auto = os.path.realpath(os.path.join(tdir(t["id"]), "scope.json"))
-        return os.path.realpath(t["scope"]) != auto
-    except (OSError, ValueError, KeyError, TypeError): return True
+    """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）——带了就不能换智能体：权限是按成员的智能体批的。
+    只为搭沙箱写的空范围（BOX_SCOPE）不算。判法和 members.effective_scope 同一个口径：只认任务记录上服务写下的标记
+    （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算，
+    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。"""
+    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
 
 
 def agent_change_block(t, new_agent):
-    """带已批项目外权限的任务能不能换到另一个智能体；空串是能。所有改任务 agent 的入口先问它。"""
+    """带已批项目外权限的任务能不能换到另一个智能体；空串是能（换成同一家也算能）。所有改任务 agent 的入口先问它。"""
+    if not member_perm_scope(t): return ""
     cur = agent_of(t).name
-    nxt = agents.ALIAS.get(str(new_agent or "").lower()) or str(new_agent or "").strip() or "claude"
-    if nxt == cur or not member_perm_scope(t): return ""
-    return tr("tasks.agent_change_block", member=t.get('member'), cur=cur, nxt=nxt)
+    nxt = agents.ALIAS.get(str(new_agent or "").lower()) or str(new_agent or "").strip()
+    if nxt == cur: return ""
+    return tr("tasks.agent_change_block", member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude")
 
 def hand_over(tid, why, out, text, ask=True):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
-    并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。"""
+    并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
+    带已批权限范围的成员任务不换（权限是按成员的智能体批的）：换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家。"""
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
+    if member_perm_scope(first):
+        raise RuntimeError(tr("tasks.agent_change_block_any", member=first.get("member") or first.get("scope_member"), cur=cur0) + why)
     note, started = "", first.get("session_started")
     if ask and started:
         box = sandbox(first)
