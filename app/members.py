@@ -1979,23 +1979,35 @@ def _mail_save(tk, d):
 
 
 def _mail_key(tk, name):
-    """留言箱以成员的键为键：给的是它现在的名字就换成键（先当键认，认不到再当现在的名字认）。"""
-    name = (name or "").strip()
-    return (name if get(tk, name) else resolve(tk, name)) or name
+    """留言箱以成员的键为键：给的是名字就换成键——先认现在叫这个名字的在岗成员，认不到再当键认（同 locate）。
+    老 Bo 退场、又来了一个叫 Bo 的以后，“Bo”是在岗的新 Bo；退场的那个写 =Bo。"""
+    return locate(tk, (name or "").strip()) or (name or "").strip()
 
 
-def _mail_box(tk, d, key):
-    """成员 key 的留言：键下面的，加上老数据里按它现在的名字存的那一份（读时兼容）。"""
-    box = list(d.get(key) or [])
-    old = name_not_keyed_as(tk, key)   # 老数据里按它现在的名字存的
-    if old and isinstance(d.get(old), list): box += [x for x in d[old] if x not in box]
-    return sorted(box, key=lambda x: x.get("n") or 0)
-
-
-def _mail_fold(tk, d, key):
-    """老数据里按名字存的留言并到键下面（以后只按键存）。"""
+def _mail_parts(tk, d, key):
+    """成员 key 的留言分两份：(它的, 留在原处的)。键下面的都是它的。老数据里按它现在的名字存的那一份，要同时满足两条才算它的：
+    那个名字不是任何成员的键，而且留言写成的时间不早于它建档（它叫这个名字的时候写下的）。
+    比它建得早的，是以前叫这个名字的成员的，留在原处不动。那个名字要是别的成员的键（老 Bo 退场、又来了一个叫 Bo 的，键 Bo-2），
+    那一箱是那个成员自己的，整箱不碰——不然给老 Bo 的留言会交给新的 Bo。"""
+    mine, left = list(d.get(key) or []), []
     old = name_not_keyed_as(tk, key)
-    if old and old in d: d.pop(old, None)
+    if old and not get(tk, old) and isinstance(d.get(old), list):
+        born = (get(tk, key) or {}).get("created") or 0
+        for x in d[old]: (left if (x.get("ts") or 0) < born else mine).append(x)
+    return sorted(mine, key=lambda x: x.get("n") or 0), left
+
+
+def _mail_fold(tk, d, key, left):
+    """老数据里按名字存的留言：并到键下面的已经并了；留在原处的（left）还放在原来的名字下面，没有才把那个键去掉。
+    那个名字是别的成员的键时（老 Bo 退场、又来了一个叫 Bo 的）不碰：那一箱是那个成员自己的。"""
+    old = name_not_keyed_as(tk, key)
+    if not old or get(tk, old): return
+    if left: d[old] = left
+    else: d.pop(old, None)
+
+
+def _mail_left_note(tk, key, left):
+    if left: tk.decide(tk.tr("member.mail_left_point"), member=key, why=tk.tr("member.mail_left", n=len(left), name=name_not_keyed_as(tk, key)))
 
 
 def mail_add(tk, name, who, text, idem=None):
@@ -2003,18 +2015,20 @@ def mail_add(tk, name, who, text, idem=None):
     now = time.time()
     key = _mail_key(tk, name)
     with _mail_lock(tk):
-        d = _mail_load(tk); box = _mail_box(tk, d, key)
+        d = _mail_load(tk); box, left = _mail_parts(tk, d, key)
         if idem and (hit := next((x for x in box if x.get("idem") == idem), None)): return hit["n"]
         n = 1 + max([x["n"] for x in box] or [0])
         box.append({"n": n, "ts": now, "who": who, "text": text, "idem": idem or "", "read": 0})
         box = [x for x in box if not x["read"] or now - x["read"] < MAIL_READ_DAYS * 86400]
         while len(box) > MAIL_KEEP: box.pop(next((i for i, x in enumerate(box) if x["read"]), 0))
-        _mail_fold(tk, d, key); d[key] = box; _mail_save(tk, d)
+        _mail_fold(tk, d, key, left); d[key] = box; _mail_save(tk, d)
+    _mail_left_note(tk, key, left)
     return n
 
 
 def mail_unread(tk, name):
-    return [x for x in _mail_box(tk, _mail_load(tk), _mail_key(tk, name)) if not x.get("read")]
+    box, _ = _mail_parts(tk, _mail_load(tk), _mail_key(tk, name))
+    return [x for x in box if not x.get("read")]
 
 
 def mail_take(tk, name, only=None):
@@ -2022,10 +2036,11 @@ def mail_take(tk, name, only=None):
     if not mail_unread(tk, name): return []
     key = _mail_key(tk, name)
     with _mail_lock(tk):
-        d = _mail_load(tk); box, now, out = _mail_box(tk, d, key), time.time(), []
+        d = _mail_load(tk); (box, left), now, out = _mail_parts(tk, d, key), time.time(), []
         for x in box:
             if not x.get("read") and (only is None or x["n"] in only): x["read"] = now; out.append(dict(x))
-        if out: _mail_fold(tk, d, key); d[key] = box; _mail_save(tk, d)
+        if out: _mail_fold(tk, d, key, left); d[key] = box; _mail_save(tk, d)
+    _mail_left_note(tk, key, left)
     return out
 
 

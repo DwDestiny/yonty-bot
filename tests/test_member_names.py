@@ -1400,6 +1400,49 @@ class LateMember(AN.WithMax):
         self.assertEqual([m for m, _ in self.landed("后来建的")], ["Bo"])
 
 
+# ---------- 留言箱：以成员的键为键；老数据、同名的人都认不错 ----------
+class Mailbox(AN.WithMax):
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+
+    def stored(self):
+        with open(self.M._mail_p(self.me), encoding="utf-8") as f: return json.load(f)
+
+    def test_mail_for_an_older_member_with_the_same_name_stays_with_it(self):
+        """复审第七轮：老 Bo 收过留言，退场；又来了一个叫 Bo 的（键 Bo-2）。给老 Bo 的留言不给新的 Bo，
+        老 Bo 的箱（键 Bo）不并进 Bo-2、也不被删；按键读老 Bo 的箱还是它自己的。"""
+        self.added("Bo", title="文案")
+        self.M.mail_add(self.me, "Bo", "小王", "给老 Bo 的", idem="b1")
+        self.assertIs(self.turn(["member", "--do", "retire", "--name", "Bo", "--why", "走了"])[0]["ok"], True)
+        self.added("Bo", title="新来的")
+        self.assertEqual(TB.member_key(self.t, "Bo"), "Bo-2")
+        self.assertEqual(self.M.mail_unread(self.me, "Bo-2"), [], "新的 Bo 没收到给老 Bo 的留言")
+        self.assertEqual(self.M.mail_take(self.me, "Bo-2"), [])
+        self.assertEqual([x["text"] for x in self.stored()["Bo"]], ["给老 Bo 的"], "老 Bo 的箱原样留着")
+        self.M.mail_add(self.me, "Bo", "小王", "给新 Bo 的", idem="b2")   # 拿名字来存：换成键 Bo-2
+        self.assertEqual([x["text"] for x in self.M.mail_unread(self.me, "Bo-2")], ["给新 Bo 的"])
+        self.assertEqual([x["text"] for x in self.M.mail_unread(self.me, "=Bo")], ["给老 Bo 的"], "按内部标识读老 Bo 的箱，还是它自己的")
+        self.assertEqual([x["text"] for x in self.M.mail_unread(self.me, "Bo")], ["给新 Bo 的"], "写 Bo 是在岗的新 Bo，不是退场的那个")
+        self.assertEqual([x["text"] for x in self.M.mail_take(self.me, "Bo-2")], ["给新 Bo 的"])
+        self.assertEqual([x["text"] for x in self.stored()["Bo"]], ["给老 Bo 的"], "取走新 Bo 的留言不动老 Bo 的箱")
+
+    def test_a_box_stored_by_name_yields_only_what_was_written_while_it_had_that_name(self):
+        """老数据里按名字存的箱（改过名的成员）：只有写成时间不早于它建档的才是它的；比它建得早的是以前叫这个名字的成员的，留在原处，
+        并在运行记录里说清。"""
+        self.assertIs(self.M.rename(self.me, "Max", "Lin")[0], True)
+        self.M.mail_add(self.me, "Lin", "小王", "按键存的", idem="m0")
+        born = TB.member(self.t, "Lin")["created"]
+        d = self.stored(); d["Lin"] = [{"n": 1, "ts": born - 100, "who": "老版本", "text": "比它建得早的", "idem": "", "read": 0},
+                                       {"n": 2, "ts": born + 100, "who": "老版本", "text": "它叫这个名字时写的", "idem": "", "read": 0}]
+        with open(self.M._mail_p(self.me), "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False)
+        self.assertEqual(sorted(x["text"] for x in self.M.mail_unread(self.me, "Lin")), sorted(["按键存的", "它叫这个名字时写的"]))
+        self.assertEqual(sorted(x["text"] for x in self.M.mail_take(self.me, "Lin")), sorted(["按键存的", "它叫这个名字时写的"]))
+        with open(self.M._mail_p(self.me), encoding="utf-8") as f: d = json.load(f)
+        self.assertEqual(([x["text"] for x in d["Lin"]], sorted(x["text"] for x in d["Max"])), (["比它建得早的"], sorted(["按键存的", "它叫这个名字时写的"])))
+        self.assertTrue([x for x in self.e.decisions() if "比它建得早" in str(x)], "运行记录里说清了有一条留在原处")
+
+
 # ---------- 写盘前核对：存进成员引用字段的必须是键。静态棘轮只认写法，换写法就看不见的，由这一层兜底 ----------
 class RefsCheckedAtWrite(AN.WithMax):
     """Max 改名成 Lin（键还是 Max）。把“Lin”这个名字用复审列过的写法塞进要存盘的内容，经真的保存函数落盘：都要被拒，说清字段和值，盘上的文件不变。"""

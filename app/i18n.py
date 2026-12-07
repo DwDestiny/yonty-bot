@@ -518,6 +518,8 @@ TEXT = {
                          "en": "Not delivered to member {raw}: it was created after this task (now named {name}, identifier {ident}), so it is not who the brief meant. Handed to the upper {who}; to reach it on purpose write send --to 成员 ={ident}."},
     "member.where_state": {"zh": "状态文件 {file}", "en": "state file {file}"},
     "member.target_name": {"zh": "投递目标里的成员（name）", "en": "the member in the delivery target (name)"},
+    "member.mail_left_point": {"zh": "留言箱老数据", "en": "legacy mailbox"},
+    "member.mail_left": {"zh": "按名字存的 {n} 条留言比它建得早，不是它的（以前叫 {name} 的成员的），留在原处没动", "en": "{n} messages stored by name are older than this member, so they are not theirs (they belong to whoever was called {name} before); left in place"},
     "member.mail_box": {"zh": "留言箱（以成员为键）", "en": "mailbox (keyed by member)"},
     "member.rules_subject": {"zh": "规则的主体", "en": "the subject of a rule"},
     "member.ref_not_key": {"zh": "没写进 {where}：字段 {field} 的值“{value}”是成员的名字，不是内部标识。存成员引用只能存键（{name} 的键是 {ident}），要按内部标识写 ={ident}。",
