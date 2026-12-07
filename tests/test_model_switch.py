@@ -1,5 +1,6 @@
 """换主控、任务的智能体、模型、思考档：主人用 /model，主控用 tasks.py task --do 换模型。
 换智能体的每个入口（/model 主控、/agents use、/model 成员、member add/set、/model 任务）先核对这家装不装得下规则文件，装不下就不换。
+核对用的就是开工时实际要用的那一份数据（成员档案、项目的常驻提示词）：派活、触发器、启动体检也一样（ExactInput）。
 
 Input:  test_team 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -7,6 +8,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -192,7 +194,7 @@ class SwitchFit(TT.Base):
     def test_model_member_refused_until_shared_rules_are_trimmed(self):
         self.ready_agy(); lead = self.lead()
         base = self.pad_shared()
-        self.assertIn('超过 agy 的', self.t.rules_fit('agy', kind='task', member=lead))
+        self.assertIn('超过 agy 的', self.t.rules_fit('agy', {'member': lead}))
         out = self.cmd(f'/model {lead} agy gemini-4-neon-medium')
         self.assertIn('先不换', out); self.assertIn(f'装不下 {lead} 的规则文件', out); self.assertIn('rules.shared', out)
         self.assertNotIn('定下了', out)
@@ -220,7 +222,7 @@ class SwitchFit(TT.Base):
         t = self.e.task(status='failed', model='', effort='', verify='true', role='开发', session_started=True)
         self.t.update(t['id'], _force=True, model='', effort='')
         ref = self.t.ref(self.t.load(t['id']))
-        self.assertEqual(self.t.rules_fit('agy', kind='task', project='proj', role='开发'), '', '没加之前能换')
+        self.assertEqual(self.t.rules_fit('agy', {'project': 'proj', 'role': '开发'}), '', '没加之前能换')
         base = self.pad_shared()
         out = self.cmd(f'/model {ref} agy')
         self.assertIn('不能换给 agy', out); self.assertIn('超过 agy 的', out); self.assertNotIn('下一轮生效', out)
@@ -248,20 +250,23 @@ if __name__ == '__main__':
     unittest.main()
 
 
+def _devin_not_logged_in(test):
+    """devin 装了但没登录：清单缓存里记着 login False（真机是 devin auth status 不以 Logged in 开头）。"""
+    fake = test.e.bin / 'devin'; fake.write_text('#!/bin/sh\nexit 0\n'); fake.chmod(0o755)
+    p = Path(test.t.agents._cat_path()); p.parent.mkdir(exist_ok=True)
+    d = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {"agents": {}, "defaults": {}}
+    d.setdefault('agents', {})['devin'] = {"checked": time.time(), "supported": True, "program": str(fake), "ok": False, "login": False, "models": [], "efforts": [], "error": ""}
+    p.write_text(json.dumps(d), encoding='utf-8')
+    test.addCleanup(lambda: fake.unlink(missing_ok=True))
+
+
 class HowTo(TT.Base):
     """/model 主控 X（成员也一样）当场核对这家能不能用：不能用就不换，回执说清为什么、怎么办（约定 2）。
     “怎么办”只有 agents.how_to 一个来源：没装给装法（deps.json 按各家登记的 install），没登录给主人自己在终端里跑的登录命令（适配器类上的 login_cmd）；
     /model、/agents、/status、每轮开工、启动体检、派活、给成员换，说的都是它。"""
     def cmd(self, text, **kw): return self.b.service_command(dict(self.e.ev(text), **kw))
 
-    def devin_not_logged_in(self):
-        """devin 装了但没登录：清单缓存里记着 login False（真机是 devin auth status 不以 Logged in 开头）。"""
-        fake = self.e.bin / 'devin'; fake.write_text('#!/bin/sh\nexit 0\n'); fake.chmod(0o755)
-        p = Path(self.t.agents._cat_path()); p.parent.mkdir(exist_ok=True)
-        d = json.loads(p.read_text(encoding='utf-8')) if p.exists() else {"agents": {}, "defaults": {}}
-        d.setdefault('agents', {})['devin'] = {"checked": time.time(), "supported": True, "program": str(fake), "ok": False, "login": False, "models": [], "efforts": [], "error": ""}
-        p.write_text(json.dumps(d), encoding='utf-8')
-        self.addCleanup(lambda: fake.unlink(missing_ok=True))
+    def devin_not_logged_in(self): _devin_not_logged_in(self)
 
     def zcode_configured_but_missing(self):
         """配置里写了 zcode，程序却不在：/agents、/status 的“没装好”那一行是给这种的。"""
@@ -333,4 +338,152 @@ class HowTo(TT.Base):
         self.b.startup_check(); self.assertEqual(len(said), 1, '同一句话不重复发')
         self.assertEqual(self.t.runtime('ctrl')['agent'], 'devin', '不悄悄换智能体')
         self.t.set_runtime('ctrl', '主人', '测试', agent='claude'); said.clear(); self.b.startup_check(); self.assertEqual(said, [], '能用就不说')
+
+
+class ExactInput(TT.Base):
+    """开工前核对用的就是开工时实际要用的那一份数据（Devin 审查）：成员档案、项目的常驻提示词都在核对里；
+    派活、触发器、直达对话、换智能体、启动体检走的是同一个核对函数 tasks.rules_fit(agent, 数据)。"""
+    LINE = '- 共享的一条\n'   # 18 字节
+
+    def cmd(self, text, **kw): return self.b.service_command(dict(self.e.ev(text), **kw))
+
+    def ready_agy(self):
+        """agy 可用：夹具的假程序，种好默认模型。"""
+        self.t.T.setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium', 'repos': ['*']}
+        A.vendor_fakes(self.e, names=('agy',))
+        self.addCleanup(self.t.T['agents'].pop, 'agy', None)
+
+    def ctx(self):
+        return {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王'}}
+
+    def lead(self): return self.t.members.lead_of(self.t._me(), 'proj')['name']
+
+    def agy(self): return self.t.agents.Agy(self.t.agents.profile(self.t._me(), 'agy', probe=False).get('conf') or {})
+
+    def plain(self):   # 没有成员档案的一份派活字段：项目、角色、仓库、验证都有
+        return {'project': 'proj', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true'}
+
+    def pad_shared_under_limit(self, profile):
+        """往共享节“安全底线”补字节，补到不带这份成员档案刚好装得下 agy 的上限、带上就超。"""
+        f = Path(self.t.RULES); base = f.read_text(encoding='utf-8')
+        rs, L = self.t.rules_size, self.t.agents.AGY_RULES_MAX
+        def size(n, prof):
+            f.write_text(base + '\n## 安全底线\n\n' + self.LINE * n, encoding='utf-8')
+            return rs.size(self.t.task_text('proj', '开发', prof), self.t.agents.Agy)
+        n = 0
+        while size(n + 1, '') <= L: n += 1
+        self.assertLessEqual(size(n, ''), L); self.assertGreater(size(n, profile), L, '夹具：带上这份成员档案就超')
+        self.addCleanup(lambda: f.write_text(base, encoding='utf-8'))
+
+    def long_project_prompt(self):
+        d = self.e.inst / 'prompts' / '项目'; d.mkdir(parents=True, exist_ok=True)
+        (d / 'proj.md').write_text('# 项目的长期要求\n' + '- 很长的一条\n' * 1500, encoding='utf-8')
+
+    def test_member_profile_alone_is_enough_to_refuse_the_switch(self):
+        """成员自己的设定很长：不带成员档案装得下，带上就超。给这个成员的任务换 agy 当场拒——核对看的就是带成员档案的那份
+        （存活变异：unfit 不看成员档案）。"""
+        self.ready_agy(); lead, tk = self.lead(), self.t._me()
+        ok, msg = self.t.members.command(tk, 'member', {'do': 'set', 'name': lead, 'persona': '己' * 500}, self.ctx()); self.assertTrue(ok, msg)
+        self.pad_shared_under_limit(self.t.members.profile(tk, lead))
+        z = self.agy()
+        self.assertEqual(self.t.agents.unfit(tk, z, self.plain(), True, ''), '', '夹具：没有成员档案时装得下')
+        t = self.t.load(self.e.task(member=lead, thing=f'成员-{lead}', status='failed', verify='true', session_started=True)['id'])
+        self.assertIn('超过 agy 的', self.t.rules_fit('agy', t))
+        self.assertIn('超过 agy 的', self.t.agents.unfit(tk, z, t, True, ''), '核对要带上成员档案（开工真用的那份）')
+        out = self.cmd(f"/model {self.t.ref(t)} agy")
+        self.assertIn('不能换给 agy', out); self.assertIn('超过 agy 的', out); self.assertNotIn('下一轮生效', out)
+        self.assertEqual(self.t.load(t['id']).get('agent') or '', '', '任务照旧')
+
+    def test_dispatch_checks_the_record_it_will_actually_run(self):
+        """派活点名 agy、活交给临时成员：开工前那道边界核对拿不到临时成员的档案（少算几百字节）照样放行；建好任务以后按这条任务的记录
+        （存了成员档案的那份）再核对，装不下就跟“接不了”一样改用 Claude、说清原因，不让它带着装不下的规则去开工。"""
+        self.ready_agy(); tk = self.t._me()
+        mf, err = self.t.members.dispatch_fields(tk, {'title': 'x', 'brief': 'x', 'verify': 'true'}, str(self.e.repo), plan=False)
+        self.assertEqual((mf or {}).get('_how'), 'temp', (mf, err))
+        self.pad_shared_under_limit(self.t.members.profile(tk, mf['member']))
+        d = self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
+        self.assertEqual(self.t.agents.unfit(tk, self.agy(), dict(d, repo=str(self.e.repo)), True, ''), '', '夹具：开工前那道核对没有临时成员的档案，放行了')
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        made = [x for x in self.t.all_tasks() if x['title'] == '小活']
+        self.assertEqual(len(made), 1, out)
+        t = made[0]
+        self.assertTrue(t.get('member') and t.get('profile'), '任务存了临时成员的档案，开工真用的就是这份')
+        self.assertEqual((t.get('agent') or ''), '', '装不下就不带着 agy 开工：改用 Claude')
+        self.assertIn('规则文件', t.get('agent_why') or ''); self.assertIn('Antigravity 接不了：', out); self.assertIn('改用 Claude', out)
+        self.assertEqual(self.t.rules_fit(t.get('agent') or '', t), '')
+
+    def test_dispatch_project_prompt_is_part_of_the_check(self):
+        """项目的常驻提示词也太长时同样：派活回执说清原因，任务在 Claude 上。"""
+        self.ready_agy()
+        self.long_project_prompt()
+        d = self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        t = [x for x in self.t.all_tasks() if x['title'] == '小活'][-1]
+        self.assertEqual((t.get('agent') or ''), '', out); self.assertIn('Antigravity 接不了：', out); self.assertIn('常驻提示词', out)
+
+    def test_trigger_fire_refuses_when_rules_do_not_fit(self):
+        """定时、外部事件、直达对话都经 members.fire 建任务：建任务用的那份字段装不进这家，就不建，回 FireRefusal 说清原因（原来只核模型）。"""
+        self.ready_agy(); tk = self.t._me()
+        ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
+        self.long_project_prompt()
+        m = self.t.members.get(tk, '定时员')
+        r = self.t.members.fire(tk, m, '定时活', '做', {'channel': 'feishu', 'chat_type': 'p2p'}, schedule='proj#S1')
+        self.assertFalse(r); self.assertEqual(type(r).__name__, 'FireRefusal')
+        self.assertIn('超过 agy 的', r.why); self.assertIn('常驻提示词', r.why)
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('member') == '定时员'], [], '装不下就不建任务')
+        self.assertIn('超过 agy 的', self.t.members.agent_block(tk, m))
+        ev = self.e.ev('定时员：做一下'); ev['owner'] = True
+        st, task, msg = self.t.members.deliver(tk, '定时员', '做一下', ev, kind='指令')
+        self.assertEqual((st, task), ('unusable', None), msg); self.assertIn('没叫醒 定时员：', msg); self.assertIn('超过 agy 的', msg)
+
+    def test_schedule_and_webhook_alerts_carry_the_real_reason(self):
+        """定时到点、外部事件来了开不了工：提醒主人的那条带真实原因（规则文件装不下），不再一律说成“没有主负责人”。"""
+        self.ready_agy(); tk = self.t._me()
+        ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
+        self.long_project_prompt()
+        sch = self.t._mod('scheduler')
+        ev = self.e.ev('建个定时任务'); creator = {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.b.session_key(ev)}}
+        made = []; ok, msg = sch.create(tk, {'仓库': str(self.e.repo), '时间表': '每 30 分钟', '名字': '看日志', '标题': '看一遍日志', '任务书': '读日志', '范围-工具': 'Read Grep'}, creator, made)
+        self.assertTrue(ok, msg)
+        sc = made[-1]; sc['member'] = '定时员'; sch.save(sc); sc['next'] = time.time() - 1; sch.save(sc)
+        alerts = sch.tick(tk, now=time.time() + 5)
+        self.assertEqual(len(alerts), 1, alerts)
+        self.assertIn('定时任务 proj#S1 到点了，但不能开工：', alerts[0]); self.assertIn('超过 agy 的', alerts[0]); self.assertNotIn('主负责人', alerts[0])
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('member') == '定时员'], [], '没建任务')
+        self.b.WATCH_NOLEAD.clear()
+        self.b.watch_fire({'member': '定时员', 'ref': 'proj#W1', 'id': 424242, 'origin': {'channel': 'feishu', 'chat_type': 'p2p'}}, 'gh', {'delivery': 'd-1'}, b'{"text": "hi"}')
+        told = [s for k, a, s in self.e.sent if '盯着的工作 proj#W1' in str(s)]
+        self.assertEqual(len(told), 1, self.e.sent[-3:])
+        self.assertIn('没开工：', told[0]); self.assertIn('超过 agy 的', told[0]); self.assertNotIn('主负责人', told[0])
+
+    def test_schedule_alert_addresses_the_owner_as_you(self):
+        """项目没有主负责人时定时到点的告警发给主人：对主人说“你”，不说主人的名字，给主人能发的命令。"""
+        e = A.Inst(self, lead=False); t = e.t; tk = t._me(); sch = e.b.sch
+        ok, msg = t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(e.repo), 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
+        ev = e.ev('建个定时任务'); creator = {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': e.b.session_key(ev)}}
+        made = []; ok, msg = sch.create(tk, {'仓库': str(e.repo), '时间表': '每 30 分钟', '名字': '看日志', '标题': '看一遍日志', '任务书': '读日志', '范围-工具': 'Read Grep'}, creator, made)
+        self.assertTrue(ok, msg)
+        sc = made[-1]; sc['member'] = '定时员'; sch.save(sc); sc['next'] = time.time() - 1; sch.save(sc)
+        alerts = sch.tick(tk, now=time.time() + 5)
+        self.assertEqual(len(alerts), 1, alerts)
+        self.assertIn('你先指定负责人', alerts[0]); self.assertIn('/projects init', alerts[0]); self.assertNotIn('小王', alerts[0]); self.assertNotIn('tasks.py project', alerts[0])
+        m = t.members.get(tk, '定时员')
+        own = dict(e.ev('定时员：做一下'), owner=True); mate = e.ev('定时员：做一下', sender=A.MATE); mate['owner'] = False
+        self.assertIn('你先指定负责人', t.members.deliver(tk, '定时员', '做一下', own)[2])
+        self.assertIn('先让小王指定负责人', t.members.deliver(tk, '定时员', '做一下', mate)[2])   # 同事那儿：点名让主人来定
+        self.assertIn('先让小王指定负责人', t.members.fire(tk, m, 't', 'b').why)              # 说给智能体听的：点名让主人来定
+
+    def test_startup_check_reports_members_too(self):
+        """启动体检不只看主控：在岗成员用的那家规则文件装不下、或者现在不能用，也说一行（存活变异：启动体检跳过全部成员）。"""
+        self.ready_agy(); tk = self.t._me()
+        ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
+        ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '收件的', 'repo': str(self.e.repo), 'agent': 'devin', 'model': 'swe-2-1-max', 'intro': '测', 'objective': '测'}, self.ctx())
+        if ok: _devin_not_logged_in(self)
+        self.long_project_prompt()
+        said = []; self.b.owner_say = lambda text: said.append(text) or True
+        self.b.startup_check()
+        self.assertEqual(len(said), 1, said)
+        for w in ('成员 定时员 用的是 Antigravity，它的任务开不了工', '超过 agy 的'): self.assertIn(w, said[0], w)
+        if ok: self.assertIn('成员 收件的 用的是 Devin，可它现在不能用：Devin 装了但没登录', said[0])
+        self.assertNotIn('小王', re.sub(r'[“"「]([^”"」\n]*)[”"」][：:]?\s*(\d[\d,]*)\s*字节', '', said[0]))   # 各节字节数里引号包着的节名是守则原文，不算称呼主人
 

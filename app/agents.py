@@ -2838,8 +2838,7 @@ def unfit(tk, z, d, owner, ex):
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
     info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
-    fit = getattr(tk, "rules_fit", None)   # 它装不下这件活的规则文件（成员的档案、常驻提示词、共享节）：派活时、换智能体时就说清，不等开工才发现；字节只在 rules_size 算
-    if fit and (why := fit(z.name, kind="task", project=d.get("project") or "", role=d.get("role") or "", member=d.get("member") or "")): return why
+    if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]

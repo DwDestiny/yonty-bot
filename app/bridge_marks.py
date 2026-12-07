@@ -555,7 +555,7 @@ def task_cmd(me, op, req):
             ev = br.member_ev(m, t, f"ob{t['id']}-{rid}" if rid else f"mt{t['id']}:{n}")
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
-            txt = br.dispatch_one(ev, d).strip()
+            txt = br.dispatch_one(ev, d, to_owner=False).strip()   # 回给主控的回执：点名让主人来定，不对主人说“你”
             return {"err": txt.strip("（）。")} if txt.startswith("（派活没成") else {"ok": txt}
     except Exception as x:
         br.log.exception("task_cmd %s failed", op)

@@ -504,7 +504,9 @@ def fire(tk, sc, extra=""):
     owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
     if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
     kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
-    return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
+    t = tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief",)})
+    tk.task_agent_unfit(t)   # 跟派活同一个收尾：建好任务以后按这条记录核对（入口登记在 tests/test_rules_layers.py 的 AGENT_ENTRIES）
+    return t
 
 
 def probe_files(cmd, repo):
@@ -608,7 +610,7 @@ def _run(tk, sc, now, alerts, rd=None):
         return False
     t = fire(tk, sc, material(rd))
     if t is False or isinstance(t, getattr(tk.members, "FireRefusal", ())):   # 开不了工：按真实原因报；同一个原因只提醒一次
-        why = getattr(t, "why", "") or f"项目 {sc.get('project')} 还没有主负责人，不开工：先指定负责人（tasks.py project --do set）"
+        why = getattr(t, "owner_why", "") or getattr(t, "why", "") or tk.tr("members.no_lead_owner", project=sc.get("project"))   # 这条告警发给主人：对主人说“你”
         sc["skips"] = sc.get("skips", 0) + 1
         tk.decide("跳过", schedule=sc["ref"], why=why[:300])
         if sc.get("block_why") != why:

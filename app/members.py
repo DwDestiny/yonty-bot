@@ -130,12 +130,13 @@ def is_lead(tk, m):
     return bool(m) and (lead_of(tk, m.get("project") or "", m.get("repo") or "") or {}).get("name") == m.get("name")
 
 
-def lead_gate(tk, repo, proj=""):
-    """派活闸门：项目没有主负责人不开工，返回退回的话；有就是空串。"""
+def lead_gate(tk, repo, proj="", to_owner=False):
+    """派活闸门：项目没有主负责人不开工，返回退回的话；有就是空串。
+    to_owner：这句话是说给主人听的（定时告警、主人私聊里的回执），对主人说“你”、给主人能发的命令；默认是说给智能体听的，点名让主人来定。"""
     proj = proj or proj_of(tk, repo)
     if lead_of(tk, proj, repo): return ""
-    return (f"项目 {proj} 还没有主负责人，不开工：先让{getattr(tk, 'OWNER_NAME', '主人')}指定负责人"
-            f"（tasks.py project --do set --project {proj} --member 成员名；还没有成员先 member --do add）")
+    if to_owner: return tk.tr("members.no_lead_owner", project=proj)
+    return tk.tr("members.no_lead", project=proj, owner=getattr(tk, "OWNER_NAME", "主人"))
 
 
 def parent_of(tk, m):
@@ -731,14 +732,18 @@ def _check_member_model(tk, ag, model, ctx):
     return tk.agents.check_member_model(tk._me(), ag, model, owner_direct(ctx))
 
 
+def rules_input(tk, m):
+    """这个成员的任务开工时跟规则文件有关的那份数据：project、role（没写按模板的）、member，跟 fire 建任务时带的一样。
+    核对成员那一份规则文件的地方（换智能体、触发器开工、启动体检）都把它交给 tasks.rules_fit，档案由那里按 member 渲染，跟开工时同一个取法。"""
+    tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
+    return {"project": m.get("project") or "", "role": m.get("role") or tpl["role"], "member": m.get("name") or ""}
+
+
 def _rules_refusal(tk, ag, m):
     """给这个成员换智能体之前当场核对：这家的规则文件装不装得下成员那一份（准则、共享节、档案、常驻提示词、清单；字节只在 rules_size 算）。
-    装不下返回“先不换”的回执（为什么、成员照旧），装得下、这家没有上限都是空串。"""
-    fit = getattr(tk, "rules_fit", None)
-    if not fit: return ""
-    try: prof = profile(tk, m)   # 还没存盘的成员（member add）渲染不出档案就按没有算
-    except Exception: prof = ""
-    why = fit(ag, kind="task", project=m.get("project") or "", role=m.get("role") or "", member=m.get("name") or "", profile=prof)
+    装不下返回“先不换”的回执（为什么、成员照旧），装得下、这家没有上限都是空串。还没存盘的成员（member add）渲染不出档案就按没有算。"""
+    try: why = tk.rules_fit(ag, rules_input(tk, m))
+    except Exception: return ""   # 还没存盘的成员（member add）渲染不出档案就按没有算
     return tk.tr("model.rules_refuse_member", label=tk.agents.AGENTS[ag].label, name=m["name"], why=why) if why else ""
 
 
@@ -1416,18 +1421,20 @@ def stop_triggers(tk, name):
 
 
 class FireRefusal:
-    """members.fire 没开工的回执：布尔值仍是 False（老调用方不受影响），why 带真实原因。"""
-    def __init__(self, why): self.why = str(why or "不能开工")
+    """members.fire 没开工的回执：布尔值仍是 False（老调用方不受影响），why 带真实原因。
+    owner_why 是同一条原因说给主人听的写法（对主人说“你”，不说主人的名字；定时告警、主人私聊里的回执用它），没给就跟 why 一样。"""
+    def __init__(self, why, owner_why=""): self.why, self.owner_why = str(why or "不能开工"), str(owner_why or "") or str(why or "不能开工")
     def __bool__(self): return False
     def __repr__(self): return f"<FireRefusal {self.why[:80]}>"
 
 
 def agent_block(tk, m):
-    """这个成员现在不能开工的原因（非 Claude 的可用性和模型收口）；空串是能开。"""
+    """这个成员现在不能开工的原因：非 Claude 的可用性、模型收口，再加它的规则文件这家装不装得下（跟 fire 建任务前核对的是同一个函数、同一份数据）；空串是能开。"""
     ag = m.get("agent") or "claude"
     if ag == "claude": return ""
     r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
-    return "" if r["ok"] else r["why"]
+    if not r["ok"]: return r["why"]
+    return tk.rules_fit(ag, rules_input(tk, m))
 
 
 def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
@@ -1435,7 +1442,8 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
-        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200]); return FireRefusal(gate)
+        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=gate[:200])
+        return FireRefusal(gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
@@ -1464,6 +1472,8 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
         if not r["ok"]: return refuse(r["why"])
         kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
+        if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……），就不建，跟换智能体是同一个核对
+            tk.decide("触发器没开工", member=m["name"], title=title[:60], why=why[:300]); return FireRefusal(why)
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
 
 
@@ -1551,8 +1561,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。"""
     m = get(tk, name)
     if not m or m.get("status") != "active": return "gone", None, f"成员 {name} 不在岗"
-    if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""): return "nolead", None, gate
     owner = bool(ev.get("owner")) and kind == "指令"
+    if lead_of(tk, m.get("project") or "", m.get("repo") or "") is None:   # 回给发话的人：主人自己对主人说“你”，同事那儿点名让主人来定
+        return "nolead", None, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=owner)
     who = who or ev.get("sender_name") or getattr(tk, "OWNER_NAME", "主人")
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
@@ -1586,7 +1597,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}
     t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
     if not t:
-        why = agent_block(tk, m) or "项目现在不能开工"
+        why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
         return "unusable", None, f"没叫醒 {name}：{why}"
     n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")

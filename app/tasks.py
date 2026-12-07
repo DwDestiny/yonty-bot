@@ -109,7 +109,7 @@ def rules_for(project="", role="", kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。
     kind="chat"：主控聊天和群聊旁听，准则 + 总览 + 实例守则全文 + 常驻提示词（S9：准则放最前，所有会话同一份）；
     kind="task"：成员和任务，准则 + 实例守则里的共享节 + 成员档案 + 常驻提示词 + skill 清单，不带总览和守则全文（任务调用都走 rules_for_task）。"""
-    if kind == "task": return _task_rules(project, role, member, profile)
+    if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})
     text = chat_text(project, role)
     return _prompt_file(text)[0] if text else RULES
 
@@ -133,20 +133,32 @@ def rules_overrun():
     rules = _file_text(RULES)
     return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agent=cls, lang=LANG)
 
-def rules_fit(agent, kind="chat", project="", role="", member="", profile=""):
-    """这家智能体的规则文件装不装得下：换智能体之前、每轮开工、启动体检都先问这里，字节只在 rules_size 一处算。
-    kind="chat" 是主控聊天的那一份；kind="task" 是成员和任务的那一份（成员档案、项目、角色、常驻提示词都算进去，profile 没给就现渲染成员的）。
+def rules_fit(agent, t=None):
+    """这家智能体开工用的规则文件装不装得下——“换智能体”和“用某家开工”的地方都只问这里（入口登记在 tests/test_rules_layers.py 的 EntryPoints），
+    字节只在 rules_size 一处算。t 是开工时实际要用的那一份数据，核对和开工读的是同一个取法（task_rules_input）：
+    不给（None）是主控聊天，用 chat_text()；给了就是任务的字段或任务记录（project、role、member、存下来的 profile），开工时 rules_for_task(t) 读的就是它。
     返回给主人看的原因（各节多大、精简哪里），空串是装得下；这家不认识、或者没有字节上限，也是空串。"""
     cls = agents.AGENTS.get(agent)
     if not cls or not rules_size.limit_of(cls): return ""
-    if kind == "task":
-        prof = profile
-        if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)
-        text, rules = task_text(project, role, prof), ""
-    else:
+    if t is None:
         rules = _file_text(RULES)
-        text = chat_text(project, role) or rules
-    return rules_size.check(text, rules, cls, lang=LANG, kind=kind)
+        return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
+    return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
+
+def task_agent_unfit(t):
+    """任务建好以后、开工之前：它存下的智能体装不装得下它开工要用的规则文件（核对输入就是这条任务记录，成员档案、常驻提示词都在里面）。
+    装不下就不等开工那一刻：任务还没跑，改用 Claude 接手并记下原因——任务一直是“别家起不来就换 Claude”。返回原因，空串是装得下、没换。
+    派活走这里：刚建的临时成员、版本负责人是建完任务才挂上的，开工前那道核对（agents.unfit）拿不到它们的档案。"""
+    why = rules_fit(t.get("agent") or "", t)
+    if not why: return ""
+    back = t.get("agent_back") or TIERS[0]
+    update(t["id"], agent="", model=back.get("model") or t.get("model") or "", effort=back.get("effort") or t.get("effort") or "", auto_model=True, agent_why=why)
+    _note_takeover(load(t["id"]), why)
+    return why
+
+def _note_takeover(t, why):
+    """换智能体接手（开工前就知道用不了，或者跑到一半换人）记一笔决策，/why、/decide 看。"""
+    decide("换智能体接手", task=ref(t), why=why)
 
 def _prompt_file(text):
     """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
@@ -156,14 +168,22 @@ def _prompt_file(text):
     return p, fresh
 
 def rules_for_task(t):
-    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。"""
-    return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "", profile=t.get("profile") or "")
+    """这个任务（成员的一轮）的系统提示文件：开工、续跑、压缩、验收、沙箱补挂都用它，同一份。
+    输入跟开工前的核对（rules_fit）取自同一处（task_rules_input）：核对的就是开工要用的。"""
+    return _task_rules(t)
 
-def _task_rules(project, role, member, profile=""):
+def task_rules_input(t):
+    """成员和任务那一份规则文件的输入 (project, role, profile)。开工（rules_for_task）和开工前核对（rules_fit）都从这里取，核对的就是开工要用的。
+    profile 用任务建立时存的那份（t["profile"]，create 渲染一次：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示），没存才按 member 现渲染；
+    project 没写的（建任务之前的字段）按 repo 现算，跟 create 里同一个算法。"""
+    prof = t.get("profile")
+    if not prof and t.get("member") and getattr(members, "profile", None): prof = members.profile(_me(), t.get("member"))
+    proj = t.get("project") or (project_of(t.get("repo") or "", members.registered(_me()) + all_tasks()) if t.get("repo") else "")
+    return proj, t.get("role") or "", prof
+
+def _task_rules(t):
     """这个任务（成员的一轮）的系统提示文件。"""
-    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
-    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
-    text = task_text(project, role, prof)
+    text = task_text(*task_rules_input(t))
     p, fresh = _prompt_file(text)
     if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
         if not shared_sections(): decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")

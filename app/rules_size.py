@@ -128,7 +128,8 @@ def _problem(text, rules, limit, head, who, lang, kind):
     rules = rules if rules else text
     fixed = total - len(rules.encode("utf-8"))   # 准则、总览、常驻提示词、文件头：这里删不了
     big = i.tr(lang, "misc.join").join(i.tr(lang, "rules.section", title=t, n=n) for t, n in sorted(sections(rules, lang), key=lambda x: -x[1])[:6])
-    return (i.tr(lang, "rules.too_big", total=total, name=who, limit=_limit_text(limit, lang)) + i.tr(lang, "rules.breakdown", fixed=fixed, big=big)
+    return (i.tr(lang, "rules.too_big", total=total, name=who, limit=_limit_text(limit, lang))
+            + (i.tr(lang, "rules.breakdown", fixed=fixed, big=big) if kind == "chat" else i.tr(lang, "rules.breakdown_task", big=big))   # 成员那一份不分“删得了的守则”：各节直接列
             + i.tr(lang, "rules.trim" if kind == "chat" else "rules.trim_task"))
 
 

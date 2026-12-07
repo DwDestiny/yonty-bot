@@ -139,11 +139,11 @@ def startup_check():
         lines.append(tasks.tr("rules.startup_ctrl", label=A.AGENTS[cur].label, why=why) + br.switch_hint(cur, to_owner=True))
     for m in sorted((tasks.members.load(tk).get("members") or {}).values(), key=lambda x: str(x.get("name"))):
         agent = m.get("agent") or ""
-        if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", True): continue   # 内置的那家是底座，上面“没有一家能当主控”已经说到它
+        if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它
         what = tasks.tr("rules.startup_what_member", name=m["name"], label=A.AGENTS[agent].label)
         if not (info := A.profile(tk, agent, probe=False)).get("usable"):
             lines.append(tasks.tr("rules.startup_unusable", what=what, why=A.refusal(info)))
-        elif why := tasks.rules_fit(agent, kind="task", project=m.get("project") or "", role=m.get("role") or "", member=m.get("name") or ""):
+        elif why := tasks.rules_fit(agent, tasks.members.rules_input(tk, m)):
             lines.append(tasks.tr("rules.startup_member", name=m["name"], label=A.AGENTS[agent].label, why=why))
     if not lines: return
     fp = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()

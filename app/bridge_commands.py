@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -945,7 +945,7 @@ def task_directive(ev, result, errs=None, notes=None):
         bad = "" if sent else br.dispatch_block(ev, d)
         if bad and errs is not None: errs.append("派活没成：" + bad); continue
         if not bad and "made" in ev: ev["made"] += 1
-        txt = f"（派活没成：{bad}。）" if bad else br.dispatch_one(e1, d)
+        txt = f"（派活没成：{bad}。）" if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
         if errs is not None and txt.startswith("（派活没成："): errs.append(txt.strip("（）")); continue
         if notes is not None and not bad: notes.append(txt)
         else: out.append(txt)
@@ -973,8 +973,14 @@ def dispatch_block(ev, d):
     return ""
 
 
-def dispatch_one(ev, d):
-    """按一个 [派活] 块建任务，返回要说的话。"""
+def unfit_note(label, why):
+    """点名的智能体接不了这件活（边界不符、规则文件装不下……）：派活回执里说清原因，活改用 Claude。"""
+    return f"（{label} 接不了：{why}，改用 Claude。）"
+
+
+def dispatch_one(ev, d, to_owner=None):
+    """按一个 [派活] 块建任务，返回要说的话。to_owner：这段话是不是说给主人听的——是就对主人说“你”，不说主人的名字。
+    不写按发消息的人定（主人的消息回给主人）；主控交的 dispatch 命令是回给主控的回执，哪怕是从主人那句话叫起来的，也传 False。"""
     head, idem = "", ev.get("idem")   # 投递轮重送（出错、重启）时同一条投递再出一次 [派活]：同一个键只建一次
     done = [x for x in tasks.all_tasks() if idem and x.get("idem") == idem]
     if done:
@@ -998,7 +1004,9 @@ def dispatch_one(ev, d):
         if err: return (head + f"\n\n（派活没成：{err}。）").strip()
     bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
     mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
-    if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
+    if merr:
+        if (br.is_owner(ev) if to_owner is None else to_owner) and tasks.members.lead_of(tasks._me(), tasks.members.proj_of(tasks._me(), repo), repo) is None: merr = tasks.members.lead_gate(tasks._me(), repo, "", to_owner=True)
+        return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
     how = mf.get("_how", "")
     if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_req", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
@@ -1051,6 +1059,10 @@ def dispatch_one(ev, d):
     if t.get("lead") and not t.get("member"):   # 4.0：一个负责人的版本就是一条版本线，负责人是一个有名字的成员
         try: t = tasks.members.lead_member(tasks._me(), t) or t
         except Exception: br.log.exception("lead member for %s failed", tasks.ref(t))
+    named = t.get("agent") or ""
+    if why := tasks.task_agent_unfit(t):   # 建好任务、挂上成员以后的这条记录才是开工真用的那份（临时成员、版本负责人这会儿才在）：点名的智能体装不下它的规则文件，就跟“接不了”一样改用 Claude
+        t = tasks.load(t["id"])
+        cloud_note += br.unfit_note(tasks.agents.AGENTS[named].label, why)
     if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
     if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
     if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过
