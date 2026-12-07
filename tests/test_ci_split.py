@@ -108,9 +108,18 @@ class SplitTest(unittest.TestCase):
         second, bad2, info2 = self.plan()
         self.assertEqual((bad1, bad2), ([], []))
         self.assertEqual(first, second, "同一份代码两次分法不一样")
-        totals = list(info1["totals"].values())
-        self.assertLessEqual(max(totals), 240, "最慢一片的预估超过 4 分钟，要增加片数或更新耗时表")
-        self.assertLessEqual(max(totals) - min(totals), 10, f"各片不均衡：{totals}")
+        totals = info1["totals"]
+        over = []
+        flexible = []
+        for shard, total in totals.items():
+            modules = info1["modules"][shard]
+            single_over = len(modules) == 1 and info1["estimates"][modules[0]] > ST.SHARD_LIMIT
+            if total > ST.SHARD_LIMIT and not single_over:
+                over.append((shard, round(total), modules))
+            if len(modules) > 1:
+                flexible.append(total)
+        self.assertEqual(over, [], "多文件组成的一片超过每片上限，要增加片数或更新耗时表")
+        self.assertLessEqual(max(flexible) - min(flexible), 10, f"多文件组成的各片不均衡：{flexible}")
 
     def test_matrix_and_count_output_match_configured_shard_count(self):
         out = io.StringIO()
@@ -141,6 +150,16 @@ class SplitTest(unittest.TestCase):
         self.assertTrue(any("不是整数" in x for x in bad))
         self.assertTrue(any("模块重复" in x for x in bad))
         self.assertTrue(any("条数要大于 0" in x for x in bad))
+
+    def test_over_limit_ignores_single_heavy_file_and_rejects_mixed_shard(self):
+        info = {
+            "totals": {1: 180, 2: 151, 3: 150},
+            "modules": {1: ["test_heavy"], 2: ["test_a", "test_b"], 3: ["test_c", "test_d"]},
+            "estimates": {"test_heavy": 180, "test_a": 100, "test_b": 51, "test_c": 100, "test_d": 50},
+        }
+        bad = ST.over_limit(info)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("第 2 片", bad[0])
 
 
 class RunShardTest(unittest.TestCase):

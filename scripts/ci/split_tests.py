@@ -19,7 +19,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DURATIONS = os.path.join(ROOT, "scripts", "ci", "test-durations.txt")
-SHARD_COUNT = 7   # 片数。matrix 也由这里出，改这一个数就换片数
+SHARD_COUNT = 14   # 片数。matrix 也由这里出，改这一个数就换片数
+SHARD_LIMIT = 150   # 每片预估秒数上限；单个文件自己超过时例外，只列出来
 FILE_LIMIT = 900   # 单个测试文件的秒数上限
 TEST_PATTERN = "test_*.py"
 ENV = dict(os.environ)   # 枚举要导入全部测试文件，它们改的环境变量不带进子进程
@@ -139,6 +140,19 @@ def brief(items, limit=5):
     return "、".join(map(str, items[:limit])) + more
 
 
+def over_limit(info, limit=SHARD_LIMIT):
+    """超过每片上限、又不是单个文件自己撑起来的片。"""
+    bad = []
+    for shard, total in sorted(info["totals"].items()):
+        if total <= limit:
+            continue
+        modules = info["modules"][shard]
+        if len(modules) == 1 and info["estimates"][modules[0]] > limit:
+            continue
+        bad.append(f"第 {shard} 片预估 {total:.0f} 秒，超过每片上限 {limit} 秒；提高 SHARD_COUNT 或更新耗时表")
+    return bad
+
+
 def partition_bad(part, every, shard_count):
     """核对一组分片：片数等于固定片数、两两不相交、并集正好是 discover 出的全量。"""
     bad = []
@@ -212,6 +226,7 @@ def build(shard_count=SHARD_COUNT):
         "unknown": sorted(set(counts) - set(rows)),
         "stale": sorted(set(rows) - set(counts)),
     }
+    bad += over_limit(info)
     return part, bad, info
 
 
@@ -221,6 +236,9 @@ def print_plan(part, info):
     for i in sorted(part):
         print(f"第 {i} 片：{len(part[i])} 条，{len(info['modules'][i])} 个文件，预估 {info['totals'][i]:.0f} 秒")
         print("  " + " ".join(info["modules"][i]))
+    heavy = [(m, sec) for m, sec in sorted(info["estimates"].items()) if sec > SHARD_LIMIT]
+    if heavy:
+        print("单个测试文件自己超过每片上限（不拆文件，加片也降不下来）：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
     if info["unknown"]:
         print("没有历史时长、按条数估的文件：" + "、".join(info["unknown"]))
     if info["stale"]:
