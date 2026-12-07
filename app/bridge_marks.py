@@ -167,9 +167,18 @@ def rec_layer(r):
 
 
 def owner_chain_write(key, svc, aud):
-    """主人私聊链上的主控能不能写：只认这一轮登记下来的 svc 或 audience。
-    key 只说明是私聊，不说明对面是主人；audience 缺失时宁可拒，不用 p2p: 前缀兜底。"""
-    return bool(svc) or aud == f"{br.OWNER_NAME}私聊"
+    """主人私聊链上的主控能不能写：认这一轮登记下来的 svc 或 audience。
+    key 只说明是私聊，不说明对面是主人；audience 缺失时不看 p2p: 前缀。唯一兼容的是老测试/旧直连直接开的格：
+    任务的受信原始记录已经证明这个私聊键是主人亲口发起过的（requester.owner 由服务按 IM 事件写，命令行不能伪造），否则一样拒。"""
+    if bool(svc) or aud == f"{br.OWNER_NAME}私聊": return True
+    if aud or not str(key or "").startswith("p2p:"): return False
+    try:
+        for t in tasks.all_tasks():
+            origin, req = t.get("origin") or {}, t.get("requester") or {}
+            if req.get("owner") and origin.get("chat_type") == "p2p" and origin.get("key") == key: return True
+    except Exception:
+        return False
+    return False
 
 
 def box_now(pid, op, req):

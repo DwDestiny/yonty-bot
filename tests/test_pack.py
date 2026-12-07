@@ -294,6 +294,13 @@ class PlanTest(PackBase):
         self.assertNotIn("task", self.t.ops.OPS["pack"]["who"])
         r = self.e.b.box_now(0, "pack", req)
         self.assertIn("err", r)
+        tok = self.e.b.box_open("p2p:mate-not-owner", "pack-test-unproven", svc=False, aud="")
+        self.e.b.grant(os.getpid(), {"box": tok})
+        try:
+            self.e.b.box_expect(tok, {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "python3 tasks.py pack --do validate"}}]}})
+            self.assertIn("err", self.e.b.box_now(os.getpid(), "pack", dict(req)))
+        finally:
+            self.e.b.ungrant(os.getpid())
         for svc, want in ((False, False), (True, True)):
             tok = self.e.b.box_open("k" + str(svc), "pack-test-" + str(svc), svc=svc, aud=(self.e.b.OWNER_NAME + "私聊") if svc else "群聊")
             self.e.b.grant(os.getpid(), {"box": tok})
@@ -370,6 +377,17 @@ class HardeningTest(PackBase):
         out = self.pack.plan_pack(self.t, str(p), {"text": "x" * (64 * 1024 + 1)}, self.tr)
         self.assertFalse(out["ok"], out); self.assertIn("E_ANSWERS", self.codes(out), out)
 
+    def test_project_only_pack_is_valid_and_project_set_has_no_member(self):
+        def edit(m, p):
+            m["project"].pop("lead", None)
+            m["members"] = []; m["triggers"] = []; m["healthcheck"] = []
+        out = self.plan(self.make_pack(edit), {"repo": "/repo/alpha"})
+        self.assertTrue(out["ok"], out)
+        self.assertFalse([x for x in out["plan"]["steps"] if x["op"] == "member_upsert"], out["plan"]["steps"])
+        ps = next(x for x in out["plan"]["steps"] if x["op"] == "project_set")
+        self.assertEqual((ps["args"]["project"], ps["args"]["repo"]), ("alpha", "/repo/alpha"), ps)
+        self.assertNotIn("member", ps["args"], ps)
+
     def test_plan_fields_and_structural_approval_coverage(self):
         p, out = self.good_plan() if hasattr(self, "good_plan") else (self.make_pack(), None)
         if out is None: out = self.plan(p, {"repo": "/repo/alpha"})
@@ -380,7 +398,7 @@ class HardeningTest(PackBase):
         self.assertIn("parent", member); self.assertIn("repo", project)
         refs = [x["ref"] for x in plan["needs_approval"] if isinstance(x.get("ref"), dict)]
         expected = {
-            "skill_register": ("spec",), "skill_mount": ("spec",), "file_seed": ("content",), "prompt_write": ("content",),
+            "skill_register": ("source",), "skill_mount": ("name",), "file_seed": ("content",), "prompt_write": ("content",),
             "action_register": ("spec",),
             "member_upsert": ("read", "mcp", "devices", "actions", "tools", "to", "persona", "agent", "model", "effort"),
             "project_set": ("workflow",), "hook_add": ("name",),
@@ -388,6 +406,7 @@ class HardeningTest(PackBase):
         }
         for step in plan["steps"]:
             op, args = step["op"], step["args"]
+            self.assertIn(op, expected, "计划里出现没有批准登记的新 op：" + op)
             for arg in expected.get(op, ()):
                 if arg not in args or args[arg] in ("", [], {}, None): continue
                 if op == "project_set" and arg == "workflow" and not os.path.isabs(str(args[arg])): continue
@@ -424,8 +443,12 @@ class HardeningTest(PackBase):
                 name = b"bad-\xff.md"
                 try: os.unlink(os.path.join(os.fsencode(p), name))
                 except FileNotFoundError: pass
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=os.open(p, os.O_RDONLY))
-                os.write(fd, b"x"); os.close(fd)
+                dirfd = os.open(p, os.O_RDONLY)
+                try:
+                    fd = os.open(name, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=dirfd)
+                    os.write(fd, b"x"); os.close(fd)
+                finally:
+                    os.close(dirfd)
             t0 = time.time()
             wire = self.pack.command(self.t, {"do": "validate", "dir": str(p)})
             rec = json.loads(wire)
@@ -438,8 +461,6 @@ class HardeningTest(PackBase):
             for x in p.glob("z*.txt"): x.unlink()
             try: os.unlink(os.path.join(os.fsencode(p), b"bad-\xff.md"))
             except FileNotFoundError: pass
-            try: os.close(os.open(p, os.O_RDONLY))
-            except OSError: pass
 
 
 

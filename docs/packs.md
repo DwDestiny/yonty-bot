@@ -310,6 +310,8 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | 答案类型必须与问题 `type` 匹配：string/path/agent 是字符串，boolean 是布尔，choice 必须等于某个 option 的 value，secret_file 是绝对路径字符串。不匹配报错 `E_ANSWER_TYPE`。 | P-196 |
 | 答案文件里出现没声明的 key，报错 `E_ANSWER_UNKNOWN`。 | P-197 |
 | 答案文件必须是严格 JSON 对象，否则报错 `E_ANSWERS`。 | P-198 |
+| 答案输入（文件或标准输入的原始字节）不超过 64 KB，解析前先限量；超限报 `E_ANSWERS`。 | P-300 |
+| 每次替换生成的一个字符串值不超过 256 KB；替换过程中边生成边限量，超限是 `E_LIMIT`，不继续放大。 | P-301 |
 
 ### 12.2 条件
 
@@ -372,6 +374,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | 每个错误的形状固定：`{"path": "members[0].agent.prefer", "code": "…", "msg": "…"}`。path 用点号加下标，指到出错字段；msg 是人类可读的一句话。 | P-241 |
 | 校验成功回执：`{"ok": true, "id": "…", "version": "…"}`。失败回执：`{"ok": false, "errors": […]}`。都是一行 JSON。 | P-242 |
 | validate 不读答案、不选智能体、不看实例里有没有同名成员。这些留给 plan。 | P-243 |
+| 任何输入都只能得到一行合法 JSON 回执；实现层异常也必须收口成 `errors`，不让未捕获异常漏到调用方。 | P-303 |
 
 错误码表：
 
@@ -396,12 +399,12 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `E_FILE` | 文件引用缺失、越出包、非文本 | `../x.md` |
 | `E_KEY_LEN` | `pack:<id>:<key>` 超 64 字符 | id 和 key 都写满 |
 | `E_FEATURE` | requires 的词不在词表，或实例版本低于 `min_bot` | `features: ["time-travel"]` |
-| `E_ANSWERS` | 答案输入不是严格 JSON 对象 | 答案文件里是数组 |
+| `E_ANSWERS` | 答案输入不是严格 JSON 对象，或原始输入超 64 KB | 答案文件里是数组 |
 | `E_ANSWER_UNKNOWN` | 答案键没声明 | 多写了 `proxy` |
 | `E_ANSWER_MISSING` | 缺必填答案 | `repo` 没答 |
 | `E_ANSWER_TYPE` | 答案类型或取值不合 | boolean 答成字符串 |
 | `E_AGENT_UNAVAILABLE` | prefer 加 fallback 全不可用 | 实例只装了 agy |
-| `E_LIMIT` | 替换后的单个值超 256 KB、整份计划超 2 MB、答案输入超 64 KB，或实现层受控失败 | 正文替换放大 |
+| `E_LIMIT` | 替换后的单个值超 256 KB、整份计划超 2 MB，或实现层受控失败 | 正文替换放大 |
 
 ### 16.1 path 取法和易混情形
 
@@ -486,6 +489,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | --- | --- |
 | 同一包目录、同一份答案，输出逐字节相同。 | P-270 |
 | 输出 JSON 用 UTF-8、`ensure_ascii=false`、键按字典序递归排序、紧凑分隔符，一行。数组顺序只按 17.3 和声明顺序。 | P-271 |
+| 整份计划（不含 digest）规范化序列化后不超过 2 MB，超限是 `E_LIMIT`；计划失败不产生部分步骤。 | P-302 |
 | 除答案回显和由答案替换进去的值以外，输出不含时间、随机数、主机名、临时路径。 | P-272 |
 
 ### 17.5 失败格式
