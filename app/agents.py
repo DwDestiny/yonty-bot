@@ -94,11 +94,17 @@ def tr(key, lang="zh", **kw):
     return _i18n().tr(lang, key, **kw)
 
 
+def _bad_display_char(c):
+    """显示文本里不能留的字符：控制字符、双向控制字符和零宽字符。"""
+    o = ord(c)
+    return not (c == "\t" or (o >= 32 and not 127 <= o < 160)) or 0x202A <= o <= 0x202E or 0x2066 <= o <= 0x2069 or o in (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)
+
+
 def _clean(s, line_cap=200):
-    """回给 IM 之前的清洗：去掉控制字符（留换行和制表），过长的行截断。模型清单和错误输出都是外部程序的原文，不能不洗。"""
+    """回给 IM 之前的清洗：去掉控制字符（留换行和制表）、双向控制字符和零宽字符，过长的行截断。模型清单和错误输出都是外部程序的原文，不能不洗。"""
     out = []
     for line in (s or "").splitlines():
-        line = "".join(c for c in line if c == "\t" or (ord(c) >= 32 and not 127 <= ord(c) < 160))
+        line = "".join(c for c in line if not _bad_display_char(c))
         out.append(line if len(line) <= line_cap else line[:line_cap] + "…")
     return "\n".join(out)
 

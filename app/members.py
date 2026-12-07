@@ -1602,7 +1602,7 @@ def docs_dir(tk):
     return os.path.join(tk.ROOT, "docs-agent")
 
 
-MASTER_ONLY = ("主控",)   # 只给主控读的主题：成员和任务的 skill 清单里不列（tasks.skill_list），tasks.py docs 照常能读
+MASTER_ONLY = ("主控", "SkillHub")   # 只给主控读的主题：成员和任务的 skill 清单里不列（tasks.skill_list），tasks.py docs 照常能读
 
 
 def topics(tk):

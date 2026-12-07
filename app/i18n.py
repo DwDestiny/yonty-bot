@@ -128,6 +128,16 @@ TEXT = {
     "perms.superseded": {"zh": "这条已被新内容取代，请看新的那条", "en": "This request has been superseded by newer content; see the newer one"},
     "perms.fp_result": {"zh": "内容指纹不一致，拒绝执行", "en": "content fingerprint mismatch; execution refused"},
     "perms.fp_reply": {"zh": "{pid} 的内容指纹跟主人看到的那一份不一致，已拒绝执行；请让它重新提交。", "en": "The content fingerprint of {pid} does not match what the owner saw, so execution was refused; ask the requester to submit it again."},
+    "ops.skillhub.help": {"zh": "SkillHub：登记项目的 skill，挂载或卸载到项目；list 都能看，写操作只在主人私聊这条链上用", "en": "SkillHub: register project skills and mount or unmount them for projects; list is readable, changes only on the owner's private controller chain"},
+    "ops.skillhub.do": {"zh": "register 登记；list 列出；mount/unmount 挂载/卸载；delete 删除", "en": "register, list, mount, unmount or delete"},
+    "ops.skillhub.name": {"zh": "skill 名：小写字母、数字、短横线，1 到 40 字", "en": "skill name: lowercase letters, digits and hyphens, 1-40 characters"},
+    "ops.skillhub.from": {"zh": "register：要登记的目录，里面要有 SKILL.md", "en": "register: source directory containing SKILL.md"},
+    "ops.skillhub.project": {"zh": "mount/unmount：项目短名", "en": "mount/unmount: project short name"},
+    "ops.skillhub.replace": {"zh": "同名内容不同的 skill 允许替换", "en": "replace a different skill registered under the same name"},
+    "skillhub.mounted": {"zh": "## 已挂载的 skill\n\n{rows}", "en": "## Mounted skills\n\n{rows}"},
+    "skillhub.row": {"zh": "- {name}：{summary}。SKILL.md：{path}", "en": "- {name}: {summary}. SKILL.md: {path}"},
+    "skillhub.alert": {"zh": "SkillHub 的 {name} 内容跟登记哈希对不上，新任务没有挂载它；检查实例目录的 skillhub/{name}，确认后用 skillhub register --replace 重新登记。", "en": "SkillHub skill {name} no longer matches its registered hash, so new tasks did not mount it; inspect skillhub/{name} in the instance directory and register it again with --replace if the change is intended."},
+    "skillhub.timeout": {"zh": "SkillHub 为项目 {project} 准备任务工作树超过 {seconds} 秒，这次任务没有挂载 skill、照常启动；请检查是否有登记或挂载操作卡住。", "en": "SkillHub spent more than {seconds} seconds preparing a task worktree for project {project}; this task started without mounted skills. Check whether a register or mount operation is stuck."},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

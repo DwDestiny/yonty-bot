@@ -52,7 +52,7 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n")
+fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub")
 LANG = i18n.language(CFG)
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
@@ -194,9 +194,9 @@ def docs_oneliner(path):
     return ""
 
 def skill_list():
-    """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读（不超过 600 字节）。没有 docs-agent 就是空串。"""
+    """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读。函数本身不截断；600 字节上限由 tests.test_projects 的门禁检查，新增主题靠 MASTER_ONLY 和一句话长度守住。没有 docs-agent 就是空串。"""
     d = os.path.join(ROOT, "docs-agent")
-    names = [n for n in members.topics(_me()) if n not in members.MASTER_ONLY]   # 主控自己的细则不进成员和任务的清单（清单有 600 字节的上限）
+    names = [n for n in members.topics(_me()) if n not in members.MASTER_ONLY]   # 主控自己的细则不进成员和任务的清单（体积门禁在 tests.test_projects）
     if not names: return ""
     rows = []
     for n in names:
@@ -904,7 +904,7 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub")
 
 def _stat(pid):
     try:
@@ -1059,8 +1059,17 @@ def op_cli(name, argv):
             if not a0.get("ok"): return out(False, a0.get("msg") or "")
             return print_wire(a0.get("msg") or "")
         return print_wire(agents_wire(req))
+    if name == "skillhub":
+        t0 = box_task()
+        if t0:
+            a0 = outbox.request(tdir(t0["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
+            if a0 is None: return out(False, ops._otr("ops.outbox_wait"))
+            if not a0.get("ok"): return out(False, a0.get("msg") or "")
+            return print_wire(a0.get("msg") or "")
     r = ask_bridge(dict(req, op=name))
-    if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
+    if r is not None:
+        if name == "skillhub" and r.get("wire"): return print_wire(r["wire"])
+        return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
@@ -1076,6 +1085,7 @@ def op_cli(name, argv):
             return out(True, dl.submit(_me(), me, req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
         except ValueError as e: return out(False, str(e))
     if not me or me.get("type") not in ("task", "schedule"): return out(False, f"认不出调用方：tasks.py {name} 只在任务里用，环境变量不算数。")
+    if name == "skillhub": return print_wire(skillhub.wire(_me(), req, {"write": False, "caller": me.get("ref") or "task"}))
     try: return out(True, task_op(load(int(me["task"])), name, req))
     except ValueError as e: return out(False, str(e))
 

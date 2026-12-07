@@ -58,6 +58,7 @@
 | `tasks.py ask --text …` | 问上级（上级是成员就问它，是主人就问主人），这一轮结束后任务等回复 |
 | `tasks.py progress --text …` | 进展，马上转发到派活人的聊天 |
 | `tasks.py help [操作]` | 操作表里每个命令的用法（`app/ops.py`）。这几个命令输出一行 JSON 回执：`{"ok": …, "msg" 或 "error", "hint"}`，没办成退出码 1 |
+| `tasks.py skillhub --do register\|list\|mount\|unmount\|delete` | SkillHub：登记项目的 skill，挂载到项目或卸下。登记真身在实例 `skillhub/<名字>/`，任务工作树只放 `.claude/skills/<名字>` 软链接；提示里带“已挂载的 skill”清单。写操作只在主人私聊这条链上用，`list` 成员和任务会话也能看，见本节末尾 |
 | `tasks.py res` | 看资源余量和估计 |
 | `tasks.py act` | 跑登记过的动作；`--undo xN` 撤回；`--register 名字 --file 登记.json` 提登记。见 boundary.md 4.3 |
 
@@ -97,6 +98,16 @@
 成员用 `tasks.py instruct --task 短名#N` 指挥自己和下级的任务（主控用它给任务的话只是留言，不改状态、不叫醒，5.0 12.4），标准输入整段原样转给任务，含缩进和空行。`--reason` 写原因（复盘用，可选值是 config.md 的 `retro.causes` 那份分类），`--release` 写发版到哪一步；加预算用 `--budget N`，放开验收测试用 `--unlock-accept`（3.27）。成员的 instruct 带这三个参数一律拒（members.md 第 8 节），发版、加预算、放开验收要主人本人说。服务只按这些参数认，正文里单独起一行写“原因:”“发版:”，或者写“预算加到 N”“放开验收”的，当场退回。管任务去留用 `tasks.py task --do 处置|改验证|取消任务|改依赖|挂起 --task 短名#N --arg 内容`。换任务的智能体、模型、思考档用 `--do 换模型 --arg "opus xhigh"`（也可写 `zcode`、`默认`，3.30）：模型和思考档下一轮生效、接着同一个会话；换智能体开新会话，在同一个工作树和分支上接手，正在跑的要等这一轮结束。主人自己用 `/model 短名#N …`，见 usage.md 第 15 节。
 
 - 给人看的话写在回复里，不跟命令一起交。服务把交来的命令接在回复后面执行，回复不会被指令吞掉（3.21）。
+
+### SkillHub：项目 skill 的登记和挂载
+
+SkillHub 的真身只存一份在实例目录 `skillhub/<名字>/`；项目和任务工作树不拷贝内容。`register` 把来源目录复制进 Hub 并记录整份内容的哈希；`mount` 把 skill 挂到项目；此后这个项目新建的任务工作树里，`.claude/skills/<名字>` 是指向 Hub 绝对路径的软链接，服务把这一条精确写进该工作树的 git exclude，`git status` 保持干净。任务提示里的“已挂载的 skill”清单列出名字、摘要和 `SKILL.md` 绝对路径，所有智能体适配器都带。
+
+登记校验：名字是小写字母、数字、短横线，1 到 40 字；来源必须有 `SKILL.md`，只接受普通文件和目录，软链接、硬链接数大于 1 的文件、设备/管道、单文件超过 256KB、总数超过 200 个都拒绝，Hub 不留半成品。来源目录不能在实例目录、私密目录、凭据目录或系统目录里。同名同内容再登记是 `changed:"none"`；同名不同内容要 `--replace`。
+
+挂载点已经有项目自己的文件、目录或别的链接，或者 `.claude`、`.claude/skills` 本身是软链接时，服务不动现有内容，任务照常跑，提示清单仍带；`mount` 回执里的 `link` 是 `skipped` 并写原因。`unmount` 只删确实指向 Hub 的那个软链接；已经在跑的任务不受影响，新建任务不再有链接和清单。`delete` 在仍挂载时拒绝并列出项目。
+
+带沙箱的任务里 Hub 只读。Hub 内容被改到跟登记哈希对不上时，新任务不挂它，`list` 的 `intact` 是 `false`，服务提醒主人（同一 skill 同一改动只提醒一次）；确认改动后 `register --replace` 恢复。
 
 ### 2.4 办事命令（3.25）
 

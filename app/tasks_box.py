@@ -218,6 +218,11 @@ def _sandbox(t):
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
     a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in tk._inst_files() + inside), [])
+    hub = os.path.join(tk.ROOT, "skillhub")
+    try:
+        hfd = wfpath.open_dir_fd(hub); os.close(hfd); hub_safe = True
+    except (OSError, ValueError): hub_safe = False
+    if hub_safe: a += ["--ro-bind", hub, hub]
     red = tk.box_config(t)
     if red: a += ["--ro-bind", red, tk.CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
@@ -290,6 +295,11 @@ def _outbox_do(t, r):
         err = tk.ops.check(op, req)
         if err: raise ValueError(err)
         return tk.agents_wire(req)
+    if op == "skillhub":
+        req = {k: v for k, v in r.items() if k not in ("rid", "op")}
+        err = tk.ops.check(op, req)
+        if err: raise ValueError(err)
+        return tk.skillhub.wire(tk._me(), req, {"write": False, "caller": me.get("ref") or "task"})
     if op in ("handback", "ask", "progress", "handover"):
         return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
     if op in tk.MEMBER_OPS:   # 5.0：成员的任务带着范围（沙箱里）经发件箱办 member、dispatch 这些：在服务进程里按任务记录认人
@@ -299,7 +309,7 @@ def _outbox_do(t, r):
         allow = (tk.ops.OPS.get(op, {}).get("out") or {})
         extra = {k: v for k, v in rr.items() if k in allow}
         if extra: r["_receipt"] = extra   # 服务回执里的机器字段（ref、changed）照原样写回箱里的回执
-        return rr.get("ok") or "办成了"
+        return rr.get("wire") or rr.get("ok") or "办成了"
     if op == "fetched":
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
         return "记下了"

@@ -1,11 +1,11 @@
 """工作流正文的唯一读取入口，以及私密路径的判断。
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、工作流设置里写的原始值
-Output: 私密路径规则；工作流正文和逐级打开确认过的路径，或不能用的原因
-Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py 共用。
+Output: 私密路径规则；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
+Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
 """
-import errno, os, re, shlex, stat
+import errno, os, re, secrets, shlex, stat
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
 
@@ -187,6 +187,106 @@ def _platform_error():
 
 def _dirfd_error():
     return WorkflowError("这个平台读不了自定义工作流，原因：os.open 不支持 dir_fd，不能逐级安全打开；不会退回不安全读法")
+
+
+def dir_open_flags():
+    """打开目录的安全旗标：只打开目录本身，最后一级也不跟软链接。"""
+    return os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def open_dir_fd(path, create=False, mode=0o755):
+    """逐级打开一个绝对目录路径并返回最后一级的 fd。任何一级是软链接都拒绝；create=True 时缺一级建一级。"""
+    raw = os.fspath(path)
+    if "\0" in raw: raise ValueError("path contains NUL")
+    p = os.path.normpath(os.path.abspath(raw))
+    flags = dir_open_flags()
+    try: fd = os.open(os.sep, flags)
+    except OSError as e: raise ValueError(f"cannot open root directory securely: {e.strerror or type(e).__name__}") from None
+    stack = []
+    try:
+        for part in [x for x in p.split(os.sep) if x]:
+            shown = os.sep + os.sep.join(stack + [part])
+            try: nxt = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create: raise ValueError(f"path component is missing: {shown}") from None
+                try: os.mkdir(part, mode, dir_fd=fd)
+                except FileExistsError: pass
+                try: nxt = os.open(part, flags, dir_fd=fd)
+                except OSError as e: raise ValueError(f"cannot open newly created directory {shown} securely: {e.strerror or type(e).__name__}") from None
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR): raise ValueError(f"path component is a symlink or not a directory: {shown}") from None
+                raise ValueError(f"cannot open path component {shown}: {e.strerror or type(e).__name__}") from None
+            os.close(fd); fd = nxt; stack.append(part)
+        return fd
+    except Exception:
+        os.close(fd); raise
+
+
+def parent_fd(path, create=False):
+    """逐级安全打开 path 的父目录。返回（父目录 fd, 最后一段名字）；调用方负责关 fd。"""
+    raw = os.fspath(path)
+    if "\0" in raw: raise ValueError("path contains NUL")
+    p = os.path.normpath(os.path.abspath(raw))
+    parent, name = os.path.split(p)
+    if not name or name in (".", ".."): raise ValueError(f"path has no final file component: {p}")
+    return open_dir_fd(parent or os.sep, create=create), name
+
+
+def open_file_fd(path, flags, mode=0o666, create_parent=False):
+    """在逐级确认过的父目录里 openat 一个文件。调用方负责关返回的 fd。"""
+    pfd, name = parent_fd(path, create=create_parent)
+    try: return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), mode, dir_fd=pfd)
+    finally: os.close(pfd)
+
+
+def write_atomic(path, text, create_parent=False):
+    """在确认过的父目录里写随机临时文件并 renameat 落位；父路径任何一级软链接都拒绝。"""
+    pfd, name = parent_fd(path, create=create_parent)
+    token = f".{name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    data = text if isinstance(text, bytes) else str(text).encode("utf-8")
+    try:
+        try:
+            st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode): raise ValueError(f"final path is a symlink: {name}")
+        except FileNotFoundError: pass
+        fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o666, dir_fd=pfd)
+        try:
+            off = 0
+            while off < len(data): off += os.write(fd, data[off:])
+            os.rename(token, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+        finally: os.close(fd)
+    except Exception:
+        try: os.unlink(token, dir_fd=pfd)
+        except OSError: pass
+        raise
+    finally:
+        os.close(pfd)
+
+
+def remove_tree_at(parentfd, name):
+    """删除 parentfd 下的 name，全程 dir_fd：目录递归进去，软链接和文件 unlinkat；不跟任何软链接走。"""
+    try: st = os.stat(name, dir_fd=parentfd, follow_symlinks=False)
+    except FileNotFoundError: return
+    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+        try: fd = os.open(name, dir_open_flags(), dir_fd=parentfd)
+        except OSError:
+            try: st2 = os.stat(name, dir_fd=parentfd, follow_symlinks=False)
+            except FileNotFoundError: return
+            if stat.S_ISLNK(st2.st_mode) or not stat.S_ISDIR(st2.st_mode):
+                os.unlink(name, dir_fd=parentfd); return
+            raise
+        try:
+            for x in list(os.scandir(fd)): remove_tree_at(fd, x.name)
+        finally:
+            os.close(fd)
+        try: os.rmdir(name, dir_fd=parentfd)
+        except OSError:
+            try: st2 = os.stat(name, dir_fd=parentfd, follow_symlinks=False)
+            except FileNotFoundError: return
+            if stat.S_ISLNK(st2.st_mode): os.unlink(name, dir_fd=parentfd)
+            else: raise
+    else:
+        os.unlink(name, dir_fd=parentfd)
 
 
 def _open_one(fd, part, flags, stack, missing, forbid=None):
