@@ -438,6 +438,68 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn("instance", err.getvalue())
         self.assertEqual(os.listdir(play), [], "类型错的答案不该往下建实例")
 
+    def test_inline_answers_with_a_secret_are_refused(self):
+        """--answers 直接给一段 JSON（它会进进程参数）时带了 secret：拒收，退出码 2，不建实例。"""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = S.main(["--answers", json.dumps(self.answers())], out=self.out, err=self.err, env=dict(self.env),
+                        im_validator=self.validator, scaffold_runner=self.scaffold)
+        self.assertEqual(rc, 2, "行内 JSON 带上 secret 必须拒收")
+        self.assertIn("secret", err.getvalue())
+        self.assertFalse(self.inst.exists())
+        self.assertFalse(self.scaffold_calls)
+
+    def test_error_output_masks_every_form_of_every_secret(self):
+        """校验器把 secret 写进原因时：先错的 secret 是后一个的前缀，也要整串遮住（长的先遮）；JSON 转义、正则转义后的写法一样遮掉；原因的其余部分照常说。"""
+        s1, rx = "acc-feishu-Zx9Qw4Ke7Lp2", 'acc-[a.b*c(d)?+^${}|]\\wX"\'é'
+        s2 = s1 + "Vb6N"
+        shown = [s1, json.dumps(s2)[1:-1], json.dumps(rx, ensure_ascii=False)[1:-1], json.dumps(rx)[1:-1], re.escape(rx)]
+        calls = []
+
+        def echoing(channel, creds, context):
+            calls.append(creds.get("app_secret"))
+            return {"ok": False, "message": "IM said no (" + shown[len(calls) - 1] + ") ACC-REASON-7f3a"}
+
+        got = self.run_wizard(self.answers(app_secret=[s1, s2, rx, rx, rx]), im_validator=echoing)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "im")
+        self.assertEqual(len(calls), len(shown))
+        text = self.out.getvalue() + self.err.getvalue()
+        self.assertEqual(re.findall(r"IM said no \((.*?)\) ACC-REASON", text), ["******"] * len(shown))
+        for form in shown + [s2, rx, "******" + s2[len(s1):]]:
+            self.assertNotIn(form, text, "输出里露出了 secret 的一种写法")
+
+    def test_interactive_typed_secret_is_masked_in_error_output(self):
+        """交互式录入的 secret 也要登记遮挡：校验器把它写进原因时，输出里一个字都不能出现（飞书、企微各一遍）。"""
+        for im, ident, rest in (("feishu", "cli_typed", {"主人 open_id": "ou_owner", "机器人 open_id": "ou_bot"}), ("wecom", "bot-9", {"userid": "owner1"})):
+            with self.subTest(im=im):
+                wrong, right = "typed-wrong-" + im, "typed-right-" + im
+                typed = iter([wrong, right])
+
+                def validator(channel, creds, context, im=im, right=right):
+                    sec = creds.get("app_secret") if im == "feishu" else creds.get("bot_secret")
+                    if sec == right: return {"ok": True, "data": {"bot_open_id": "ou_bot"}}
+                    return {"ok": False, "message": "IM said no (" + str(sec) + ") ACC-REASON-7f3a"}
+
+                def visible(prompt, im=im, ident=ident, rest=rest):
+                    if "连接哪个 IM" in prompt: return im
+                    if "App ID" in prompt or "Bot ID" in prompt: return ident
+                    if "实例目录" in prompt: return str(self.inst)
+                    return next((v for k, v in rest.items() if k in prompt), "")
+
+                def hidden(prompt):
+                    return next(typed)
+
+                wiz = S.Wizard(answers={}, interactive=True, input_func=visible, secret_func=hidden, out=self.out, err=self.err,
+                               env=dict(self.env), im_validator=validator, scaffold_runner=self.scaffold)
+                got = wiz.run()
+                self.assertTrue(got["ok"], self.err.getvalue())
+                self.assertEqual(got["im"]["channel"], im)
+                text = self.out.getvalue() + self.err.getvalue()
+                self.assertIn("ACC-REASON-7f3a", text, "原因的其余部分该照常说")
+                self.assertNotIn(wrong, text, "交互式录入的 secret 被校验器写进原因时必须遮掉")
+                self.assertNotIn(right, text)
+
 
 if __name__ == "__main__":
     unittest.main()

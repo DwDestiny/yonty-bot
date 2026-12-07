@@ -14,6 +14,7 @@ import importlib.util
 import json
 import locale
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -219,14 +220,18 @@ def load_im_checker(spec):
     return fn
 
 
+def secret_forms(sec):
+    """一串 secret 在输出里可能带着转义出现：原样；JSON 转义（非 ASCII 留着，或写成 \\uXXXX）；正则转义（外部程序把它拼进正则或报错里）。"""
+    return {sec, json.dumps(sec, ensure_ascii=False)[1:-1], json.dumps(sec)[1:-1], re.escape(sec)}
+
+
 def redact(text, secrets):
+    """长的写法先遮：两串 secret 互为子串、或同一个 secret 的几种写法互为子串时，先遮短的会剩下一条尾巴。"""
     out = str(text or "")
-    forms = []
+    forms = set()
     for sec in secrets:
-        sec = str(sec or "")
-        if not sec: continue
-        forms += [sec, json.dumps(sec, ensure_ascii=False)[1:-1], json.dumps(sec)[1:-1]]
-    for sec in sorted(set(forms), key=len, reverse=True): out = out.replace(sec, "******")
+        if str(sec or ""): forms |= secret_forms(str(sec))
+    for sec in sorted(forms, key=len, reverse=True): out = out.replace(sec, "******")
     return out
 
 
