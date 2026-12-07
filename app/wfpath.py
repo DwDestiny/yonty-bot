@@ -203,13 +203,17 @@ class TreeForbid:
         return WorkflowError(f"cannot confirm directory source identity at {safe_display(where)}: {detail}")
 
     def fd_check(self, fd, where, final=True):
-        """每一级都要拿到真实路径（fd_path 里连 inode 一起核对，拿不到一律拒绝）。禁区的身份表和路径规则只在最后一级算：
-        家目录、实例目录的上级是逐级打开必经的，路过不算；<实例>/../x 这类先经过实例目录再上去的写法，最后的落点说了算。"""
+        """报错优先级：最后一级先按 (st_dev, st_ino) 查禁区的身份表，判得出在禁区里就先报禁区原因（绑定挂载、大小写别名这类同一个实体换了个名字，
+        真实路径看不出来，靠它认）；判不出才要求真实路径（fd_path 里连 inode 一起核对），拿不到就报确认不了身份。
+        非最后一级只核对真实路径，不判禁区：家目录、实例目录的上级是逐级打开必经的，路过不算；<实例>/../x 这类先经过实例目录再上去的写法，最后的落点说了算。"""
         try: st = os.fstat(fd)
         except OSError as e: raise self.cannot_confirm(where, e.strerror or type(e).__name__) from None
-        canon = fd_path(fd, where, self)   # 拿不到真实路径一律拒绝，没有“读不到就当没有”的分支
+        if final:
+            why = self.ids.get((st.st_dev, st.st_ino), "")
+            if why: raise self.forbidden_error(where, why)
+        canon = fd_path(fd, where, self)   # 每一级都要拿到真实路径，没有“读不到就当没有”的分支
         if not final: return
-        why = self.ids.get((st.st_dev, st.st_ino), "") or self.path_why(canon)
+        why = self.path_why(canon)
         if why: raise self.forbidden_error(where, why)
 
 
@@ -249,12 +253,13 @@ class _Forbid:
         return WorkflowError(f"读不到工作流：{safe_display(where)} 没法确认文件身份（{detail}）")
 
     def fd_check(self, fd, where, final=True):
-        """逐级都查：先按 (st_dev, st_ino) 查禁区的身份表，再按 fd_path 拿到的真实路径查路径规则；拿不到真实路径一律拒绝。"""
+        """逐级都查。报错优先级：先按 (st_dev, st_ino) 查禁区的身份表，判得出在禁区里就先报禁区原因；判不出才要求真实路径
+        （fd_path 里连 inode 一起核对），拿不到就报确认不了身份；拿到了再按它查路径规则。"""
         try: st = os.fstat(fd)
         except OSError as e: raise self.cannot_confirm(where, e.strerror or type(e).__name__) from None
         why = self.ids.get((st.st_dev, st.st_ino), "")
-        canon = fd_path(fd, where, self)
-        if not why: why = self.path_why(canon)
+        if why: raise self.forbidden_error(where, why)
+        why = self.path_why(fd_path(fd, where, self))
         if why: raise self.forbidden_error(where, why)
 
 
