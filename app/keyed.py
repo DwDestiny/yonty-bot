@@ -68,6 +68,8 @@ def _load(root):
 
 
 def _save(root, d):
+    """keyed.json 里没有成员引用，所以不接 members.check_refs：键是 [类型, 编号, 稳定键]（编号是触发器、定时任务、盯着的工作的短名），
+    值只有指纹、代次、时间。成员挂在哪个触发器上记在定时任务记录里，那份文件落盘前核。"""
     os.makedirs(os.path.dirname(_path(root)), exist_ok=True)
     _fsio.write_json(_path(root), d, 1)
 

@@ -246,9 +246,9 @@ def check_ref(tk, field, value, where, path=""):
     word = _member_word(s)
     if name_not_key(tk, word):
         k, m = resolve(tk, word), by_name(tk, word) or {}
-        raise ValueError(tk.tr("member.ref_not_key", where=where, field=path or field, value=s, name=display(m) if m else word, ident=k or ""))
+        raise ValueError(_i18n_tr(tk, "member.ref_not_key", where=where, field=path or field, value=s, name=display(m) if m else word, ident=k or ""))
     if word.startswith("=") and not get(tk, word[1:].strip()):
-        raise ValueError(tk.tr("member.ref_bad_key", where=where, field=path or field, value=s))
+        raise ValueError(_i18n_tr(tk, "member.ref_bad_key", where=where, field=path or field, value=s))
     return value   # 不是任何成员的名字：键、按上级算的写法、别的投递目标、悬空的写法（读的时候按找不到处理），都不在这里拦
 
 
