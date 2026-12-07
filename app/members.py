@@ -245,6 +245,12 @@ def _is_name_not_key(ms, s):
     return bool(s) and s not in ms and any(display(m) == s for m in ms.values())
 
 
+def name_not_keyed_as(tk, key):
+    """成员 key 改过名时，它现在的名字（不是键的那个写法）；没改过名返回空串。老数据里按名字存过的东西（留言箱），读的时候按它找回来。"""
+    m = get(tk, key)
+    return display(m) if m and display(m) != key else ""
+
+
 def name_not_key(tk, s):
     """s 是某个成员的名字却不是键（给入口外面问“这个值是不是名字”用）。"""
     return _is_name_not_key(load(tk)["members"], s)
@@ -1981,15 +1987,15 @@ def _mail_key(tk, name):
 def _mail_box(tk, d, key):
     """成员 key 的留言：键下面的，加上老数据里按它现在的名字存的那一份（读时兼容）。"""
     box = list(d.get(key) or [])
-    m = get(tk, key)
-    if m and display(m) != key and isinstance(d.get(display(m)), list): box += [x for x in d[display(m)] if x not in box]
+    old = name_not_keyed_as(tk, key)   # 老数据里按它现在的名字存的
+    if old and isinstance(d.get(old), list): box += [x for x in d[old] if x not in box]
     return sorted(box, key=lambda x: x.get("n") or 0)
 
 
 def _mail_fold(tk, d, key):
     """老数据里按名字存的留言并到键下面（以后只按键存）。"""
-    m = get(tk, key)
-    if m and display(m) != key and display(m) in d: d.pop(display(m), None)
+    old = name_not_keyed_as(tk, key)
+    if old and old in d: d.pop(old, None)
 
 
 def mail_add(tk, name, who, text, idem=None):
