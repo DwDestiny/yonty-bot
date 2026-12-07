@@ -117,7 +117,7 @@ def agents_command(text, owner):
     a = text.split()[1:]
     if owner and len(a) == 2 and a[0] == "use" and (name := tasks.agents.ALIAS.get(a[1].strip().lower(), "")) \
             and (refusal := br.rules_refusal(name, tasks.plabel("layer", "ctrl"), use=True)): return refusal
-    return br.agent_updates.command(text, tasks.T.get("agents"), owner, br.agents_running, br.META, br.owner_say, tasks.decide, tasks_conf=tasks.T)
+    return br.agent_updates.command(text, tasks.T.get("agents"), owner, br.agents_running, br.META, br.owner_say, tasks.decide, tasks_conf=tasks.T, lang=tasks.LANG)
 
 
 def startup_check():

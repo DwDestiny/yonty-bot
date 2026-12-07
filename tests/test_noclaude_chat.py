@@ -513,7 +513,7 @@ class FakeClaudeRegressionTest(CleanPath, TT.Base):
     def test_default_ctrl_chat_and_reset_receipt_stay_claude_byte_behavior(self):
         self.assert_clean_path()
         first = self.cmd('/model').splitlines()[0]
-        self.assertEqual(first, '主控：Claude Code · 模型和思考档跟随 Claude Code 自己的设置')
+        self.assertEqual(first, '主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定 · 固定：/model 主控 opus xhigh')
         self.say('你好')
         self.say('第二句')
         cmds = [x['cmd'] for x in self.e.streams if '你好' in x['prompt'] or '第二句' in x['prompt']]

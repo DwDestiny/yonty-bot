@@ -56,6 +56,9 @@ def sys_path():
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
+if '--version' in sys.argv[1:]:
+    print('claude-code 1.0.0')
+    sys.exit(0)
 prompt = sys.stdin.read()
 state, inst, mode = os.environ['FAKE_STATE'], os.environ['FAKE_INST'], os.environ.get('FAKE_MODE', 'plain')
 os.makedirs(state, exist_ok=True)
@@ -178,7 +181,7 @@ class Inst:
             if not f.is_symlink(): f.chmod(0o755)
         self.logs = {n: base / f'{n}.log' for n in ('systemd_run', 'systemctl', 'lark_cli', 'wecom_cli', 'journalctl')}
         self.fake_state = base / 'fake-state'
-        patch = {'PATH': f'{self.bin}:{sys_path()}', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
+        patch = {'PATH': f'{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
                  'FAKE_MODE': 'plain', **{f'FAKE_LOG_{k}': str(v) for k, v in self.logs.items()}}
         self.saved = {k: os.environ.get(k) for k in list(patch) + [k for k in os.environ if k.startswith('FCB')]}
         for k in [k for k in os.environ if k.startswith('FCB')]: del os.environ[k]

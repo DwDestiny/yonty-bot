@@ -886,19 +886,25 @@ def with_board(s, prompt, pm, show):
 
 
 def hold_project(p, on):
-    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。"""
-    team.set_held(p, on); n = []
+    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。"""
+    team.set_held(p, on); n, chats = [], 0
     for t in tasks.all_tasks():
         if t.get("project") != p or t.get("schedule"): continue
+        chat = tasks.is_chat_task(t)
         if on and t["status"] == "running" and t.get("exec") != "cloud":
-            tasks.update(t["id"], status="waiting", held=True); tasks.stop(t); n.append(tasks.ref(t))
+            tasks.update(t["id"], status="waiting", held=True); tasks.stop(t)
+            if chat: chats += 1
+            else: n.append(tasks.ref(t))
         elif not on and t.get("held"):
             tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
             if t["status"] == "waiting":
-                tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True)
-                tasks.update(t["id"], status="approved"); n.append(tasks.ref(t))
-    tasks.decide("停工" if on else "复工", to=p, why="、".join(n))
-    return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(n)}" if n else "") + "。"
+                if not chat: tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True)
+                tasks.update(t["id"], status="approved")
+                if chat: chats += 1
+                else: n.append(tasks.ref(t))
+    items = n + ([tasks.tr("hold.chat_count", count=chats)] if chats else [])
+    tasks.decide("停工" if on else "复工", to=p, why="、".join(items))
+    return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(items)}" if items else "") + "。"
 
 
 def hold_marks(ev, result):

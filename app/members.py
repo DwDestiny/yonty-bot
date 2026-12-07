@@ -74,6 +74,10 @@ def load(tk):
 CLEAR_WORDS_PROTOCOL_ALIASES = ("", "无", "默认")
 OLD_PARENTS = ("主控", "项目经理", "")   # 4.x 的上级写法：读到按项目主负责人算
 OWNER_PARENT = "主人"
+MEMBER_THING_PREFIX = "成员-"
+TEMP_NAME_PREFIX = "临时-"
+TEMP_INTRO_MARK = "临时成员，只做一件事："
+TEMP_ABOUT_PREFIX = "临时成员："
 MAIN_FIELDS = (("intro", 200), ("goal", 300), ("persona", 500), ("title", 20))
 
 
@@ -1464,10 +1468,10 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{m['name']}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
-              status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or f"成员-{m['name']}", v2=True, budget=0,
+              status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or MEMBER_THING_PREFIX + m["name"], v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule
-    task_round = tools is not None or bool(schedule) or not (extra or {}).get("chat")
+    task_round = tools is not None or bool(schedule) or not tk.is_chat_task(extra or {})
     given_scope = (extra or {}).get("scope")
     if given_scope: kw["scope"] = given_scope
     else:
@@ -1625,7 +1629,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
         return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "")
     now = time.time()
-    recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
+    recent = [x for x in tk.all_tasks() if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
     if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
@@ -1779,9 +1783,9 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
         who = lm or lead   # 线没有在岗的负责人：算主负责人的
         if not own((who or {}).get("name")): return None, f"“{name}”这条线由 {(who or {}).get('name') or '没人'} 负责，不在你的团队里：只能派给你自己或你的下级的线"
         return dict({"thing": name, "_how": "line"}, **_member_fields(tk, who, d)), ""
-    if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(tk, wm, d)), ""
+    if wm: return dict({"thing": wm.get("line") or MEMBER_THING_PREFIX + wm["name"], "_how": "member"}, **_member_fields(tk, wm, d)), ""
     if caller and (plan or th):   # 成员派的方案任务、老写法：算它自己的活，不建别人名下的负责人
-        out = dict({"thing": cm.get("line") or f"成员-{cm['name']}", "_how": "member"}, **_member_fields(tk, cm, d))
+        out = dict({"thing": cm.get("line") or MEMBER_THING_PREFIX + cm["name"], "_how": "member"}, **_member_fields(tk, cm, d))
         if plan: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定；负责人写了“事情:”就接着那件事）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
         return out, ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
@@ -1789,7 +1793,7 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
     if err: return None, "不建临时成员：" + err
     tperms = _cap_perms(tk, cm, None, "执行")[0] if cm and tools_cap(tk, cm) is not None else None   # 它带范围，临时成员也带范围、工具不超过它的
     tm = temp_member(tk, repo, proj, cm or lead, d, tperms)
-    return {"thing": f"成员-{tm['name']}", "_how": "temp", "member": tm["name"]}, ""
+    return {"thing": MEMBER_THING_PREFIX + tm["name"], "_how": "temp", "member": tm["name"]}, ""
 
 
 # ---------- 临时成员（一次就完的小活） ----------
@@ -1803,13 +1807,13 @@ def temp_member(tk, repo, proj, lead, d, perms=None):
         while True:
             dd["tmp_seq"] = dd.get("tmp_seq", 0) + 1
             suffix = f"-{dd['tmp_seq']}"
-            name = "临时-" + proj[:20 - 3 - len(suffix)] + suffix
+            name = TEMP_NAME_PREFIX + proj[:20 - 3 - len(suffix)] + suffix
             if name not in dd["members"]: break
         title = (d.get("title") or "")[:30]
         dd["members"][name] = {"name": name, "template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": _rp(repo), "project": proj, "line": "",
                                "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": perms, "session": "新开", "token": {}, "status": "active", "created": time.time(),
-                               "by": "服务（临时成员）", "temp": True, "title": "临时", "intro": f"临时成员，只做一件事：{title}", "goal": "把这件事做完交回，然后退场", "persona": "",
-                               "about": f"临时成员：{title}"}
+                               "by": "服务（临时成员）", "temp": True, "title": "临时", "intro": TEMP_INTRO_MARK + title, "goal": "把这件事做完交回，然后退场", "persona": "",
+                               "about": TEMP_ABOUT_PREFIX + title}
         save(tk, dd)
     tk.decide("建成员", member=name, template="执行", agent="claude", by="服务（临时成员）")
     return get(tk, name)

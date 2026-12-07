@@ -110,6 +110,33 @@ class ResolutionOrderTest(DefaultAgentCase):
         warnings = '\n'.join(self.t.agents.config_warnings(self.t._me()))
         self.assertIn('tasks.default_agent', warnings); self.assertIn('bad-agent', warnings)
 
+    def test_default_line_explains_source_commands_and_degradation_in_both_languages(self):
+        line = self.t.agents.default_line(self.t._me())
+        self.assertIn('按顺序自动选的第一家可用', line)
+        self.assertIn('/agents use 名字', line); self.assertIn('/agents use auto', line); self.assertIn('tasks.agents_order', line)
+        en = self.t.agents.default_line(self.t._me(), lang='en')
+        self.assertIn('chosen automatically in order', en); self.assertIn('Pin this one: /agents use claude', en); self.assertIn('/agents use name', en); self.assertIn('restore automatic choice', en)
+
+        ok, msg = self.t.agents.set_owner_default(self.t._me(), 'devin')
+        self.assertTrue(ok, msg)
+        line = self.t.agents.default_line(self.t._me())
+        self.assertIn('来源：主人用 /agents use 固定', line)
+        self.assertIn('恢复自动：/agents use auto', line)
+
+        self.set_tasks(default_agent='zcode')
+        line = self.t.agents.default_line(self.t._me())
+        self.assertIn('config.json 里定的是 ZCode（zcode）', line)
+        self.assertIn('因为 ZCode（zcode） 不能用（', line)
+        self.assertNotIn('不能用（）', line)
+        self.assertIn('这次用 Devin（devin）', line)
+        self.assertIn('改 config.json 的 tasks.default_agent', line); self.assertIn('删掉这一项', line)
+        self.assertNotIn('Pin this one:', line); self.assertNotIn('固定这家：', line)
+        en = self.t.agents.default_line(self.t._me(), lang='en')
+        self.assertIn('config.json sets ZCode (zcode)', en); self.assertIn('this time Devin (devin) is used', en)
+        self.assertIn('editing tasks.default_agent in config.json', en); self.assertIn('remove that entry', en)
+        self.set_tasks(default_agent='agy')
+        self.assertIn('来源：config.json 的 tasks.default_agent 固定', self.t.agents.default_line(self.t._me()))
+
 
 class PurposeCapabilityTest(DefaultAgentCase):
     def test_every_purpose_skips_a_candidate_missing_the_needed_capability(self):

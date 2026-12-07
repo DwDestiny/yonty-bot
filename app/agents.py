@@ -2235,6 +2235,76 @@ def _confmap(src):
     return (getattr(src, "T", {}) or {}).get("agents") or {}
 
 
+_IMPLICIT_MODEL_CACHE = {}
+_IMPLICIT_MODEL_TTL = 60
+
+
+def _model_token(text):
+    """外部程序或配置文本里认一个模型标识：优先 model: x / model=x（含 JSON 写法），其次 Claude 的 claude-* 型号名。"""
+    for pat in (r"(?i)[\"']?model[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9._:/@+-]{1,160})",
+                r"(?i)(?:^|\s)model\s+[\"']?([A-Za-z0-9._:/@+-]{1,160})"):
+        m = re.search(pat, text or "")
+        if m and valid_model_id(m.group(1)): return m.group(1)
+    for tok in re.findall(r"\bclaude-[A-Za-z0-9._-]{1,120}\b", text or ""):
+        if tok.lower() not in ("claude-code",) and valid_model_id(tok): return tok
+    return ""
+
+
+def _effort_token(text):
+    """外部程序或配置文本里认一个思考档；只认显式键，不把正文里的 high 之类的词当档位。"""
+    for key in ("effort", "thinking", "thinking_level", "reasoning_effort"):
+        m = re.search(r"(?i)[\"']?" + key + r"[\"']?\s*[:=]\s*[\"']?(low|medium|high|xhigh|max)\b", text or "")
+        if m: return m.group(1).lower()
+    return ""
+
+
+def _valid_effort(x):
+    return str(x or "").lower() if str(x or "").lower() in ("low", "medium", "high", "xhigh", "max") else ""
+
+
+def implicit_model_effort(name, program=""):
+    """这家没显式指定时，尽力只读探知它自己会用哪个模型/思考档。探知不到返回空串，不猜、不把版本号当模型。
+    Claude 看环境变量和用户级 settings.json；再只读跑一次 --version 让测试里的假程序能自报 model/effort。结果按进程内短缓存，
+    缓存键带程序、PATH 解析结果和配置文件修改时间：主人改完配置，下一屏就能看到，不给展示路径增加每次起程序的开销。"""
+    name = str(name or "")
+    if name != "claude": return "", ""
+    env_model = os.environ.get("ANTHROPIC_MODEL") or ""
+    env_effort = ""   # 思考档不认服务进程里碰巧存在的同名环境变量：只认配置文件和程序自报，免得把外层智能体的环境当成这家 CLI 的设置
+    homes = []
+    if os.environ.get("CLAUDE_CONFIG_DIR"): homes.append(os.path.join(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]), "settings.json"))
+    if os.environ.get("HOME"): homes += [os.path.join(os.path.expanduser(os.environ["HOME"]), ".claude", "settings.json"), os.path.join(os.path.expanduser(os.environ["HOME"]), ".claude.json")]
+    model = env_model if valid_model_id(env_model) else ""
+    effort = env_effort
+    stamps = []
+    for path in homes:
+        try: stamps.append((path, os.stat(path).st_mtime_ns))
+        except OSError: stamps.append((path, 0))
+        try:
+            with open(path, encoding="utf-8") as f: obj = json.load(f)
+        except (OSError, ValueError, RecursionError): continue
+        if isinstance(obj, dict):
+            if not model and valid_model_id(str(obj.get("model") or "")): model = str(obj.get("model") or "")
+            if not effort:
+                for k in ("effort", "thinking", "thinking_level", "reasoning_effort"):
+                    effort = _valid_effort(obj.get(k))
+                    if effort: break
+    if model and effort: return model, effort   # 配置已经两项都写明：不再为展示起一次程序
+    exe = _exe(program or name)
+    try: stamp = os.stat(exe).st_mtime_ns if exe else 0
+    except OSError: stamp = 0
+    key = (name, exe, stamp, tuple(stamps), env_model, env_effort)
+    now = time.time()
+    hit = _IMPLICIT_MODEL_CACHE.get(key)
+    if hit and now - hit[0] < _IMPLICIT_MODEL_TTL: return hit[1], hit[2]
+    if exe:
+        rc, out, _tail, truncated = _cli_meta([exe, "--version"], timeout=2, cap=4096)
+        if rc == 0 and not truncated:
+            model = model or _model_token(out)
+            effort = effort or _effort_token(out)
+    _IMPLICIT_MODEL_CACHE[key] = (now, model, effort)
+    return model, effort
+
+
 def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True, bootstrap=True):
     """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人定下的模型）、raw、configured、
     disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
@@ -2636,12 +2706,28 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
     return {"ok": False, "purpose": purpose, "error": tr("agents.default_none", purpose=purpose, reasons=reasons), "skipped": skipped}
 
 
-def default_line(src, repo=None):
-    """/agents 总览开头的一行：当前缺省是谁、来自哪里。"""
+def default_line(src, repo=None, lang="zh"):
+    """/agents 总览开头的缺省说明唯一拼装处：当前缺省是谁、来自哪里；自动选的同屏给固定、恢复自动和改顺序的办法，降级时写清原定的谁、为什么、这次用了谁。"""
+    def display(name):
+        label = getattr(AGENTS.get(name), "label", name)
+        if not name or label == name: return label or name
+        return f"{label}（{name}）" if lang == "zh" else f"{label} ({name})"
+
     d = default_for(src, "task_run", repo)
-    if not d.get("ok"): return tr("agents.default_line_none")
+    if not d.get("ok"): return tr("agents.default_line_none", lang)
     label = getattr(AGENTS.get(d["agent"]), "label", d["agent"])
-    return tr("agents.default_line", label=label, name=d["agent"], source=tr("agents.source_" + d["source"]))
+    first = tr("agents.default_line", lang, label=label, name=d["agent"], source=tr("agents.source_" + d["source"], lang))
+    lines = [first, tr("agents.default_explain_" + d["source"], lang, name=d["agent"])]
+    if d.get("degraded") and d.get("skipped"):
+        skipped = d["skipped"][0]
+        preferred = display(skipped.get("name") or "")
+        def degraded_text(key):
+            return tr(key, lang, preferred=preferred, why=skipped.get("why") or skipped.get("status") or "", label=label, name=d["agent"])
+        if skipped.get("name") == config_default_agent(src):
+            lines = [degraded_text("agents.default_degraded_config"), tr("agents.default_explain_config_degraded", lang)]
+        else:
+            lines.append(degraded_text("agents.default_degraded"))
+    return "\n".join(lines)
 
 
 def command_payload(src, req):
