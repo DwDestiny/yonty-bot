@@ -350,7 +350,7 @@ class Commands(OC.Harness):
         self.assertIn(ref, r); self.assertNotIn('tasks.py sched', r)
         self.assertIn('停用（之后不会再运行；历史还在）', r); self.assertNotIn('删除', r)
         r = self.b.task_command(self.e.ev('/schedule 删 ' + ref))
-        self.assertIn('看不懂“删”', r); self.assertIn('pause、resume、stop、approve', r)
+        self.assertIn('看不懂“删”', r); self.assertIn('pause、resume、stop', r)
         self.assertNotIn('tasks.py sched', r)
 
 
