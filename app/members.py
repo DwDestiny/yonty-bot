@@ -1175,7 +1175,7 @@ def workflow_error(tk, v):
 
 
 def set_switches(tk, proj, sw, by=""):
-    """项目的开关（projects.json）：workflow 写了才给这个项目设派活闸门（内置 或工作流的路径；写 无 是明确不要闸门，空、默认是回到实例缺省）；accept_agent 验收用哪个 Agent（不写是 claude；没有声明 no_tools 的不派也不回落，验收记“未做”；只缺结构化输出入口的回退 Claude 并在任务事件里写明）。"""
+    """项目的开关（projects.json）：workflow 写了才给这个项目设派活闸门（内置 或工作流的路径；写 无 是明确不要闸门，空、默认是回到实例缺省）；accept_agent 验收用哪个 Agent（不写是 claude；没有声明 no_tools 的不派也不回落，验收记“未做”；有 no_tools、只缺结构化输出入口的才回退 Claude 并在任务事件里写明）。"""
     if pj_bad := projects_file_error(tk): return False, f"projects.json {pj_bad}，没法判断项目开关，没改。主人在终端修好它。"
     bad = [k for k, v in sw.items() if k.endswith("_agent") and v not in CLEAR_WORDS_PROTOCOL_ALIASES and v not in tk.agents.AGENTS]
     if bad: return False, f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"

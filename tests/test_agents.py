@@ -126,12 +126,87 @@ def process_gone(pid, wait=3.0):
         time.sleep(0.05)
 
 
+def pid_files(d):
+    return [int(p.read_text().strip()) for p in Path(d).glob("*.pid") if p.read_text().strip().isdigit()]
+
+
 def kill_leftover(d):
-    """护栏没把同组后代杀干净时（变异树）：收尾自己起掉它，别把 sleep 留给别的测试。"""
-    p = Path(d) / "bg.pid"
-    if p.exists():
-        try: os.kill(int(p.read_text().strip()), signal.SIGKILL)
-        except (OSError, ValueError): pass
+    """护栏没把自己起的进程收拾干净时（变异树）：收尾按进程号逐个结束（不杀进程组），别留给别的测试。"""
+    for pid in pid_files(d):
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+
+# 下面几个假 agy 各测一条零工具单轮的规矩。都把自己起的进程的进程号写进记录目录（经环境变量给）：进程号是全局的，测试按号核对、收尾。
+_HEAD = r'''
+import json, os, subprocess, sys, time
+D = os.environ["FAKE_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+def step(i, state):
+    e(event="step_update", step_update={"step_index": i, "state": state, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}})
+def tool():
+    step(2, "ACTIVE"); step(2, "DONE")   # 没经过钩子的一步工具：读流一判出就杀
+def result(text="FAKE-REPLY"):
+    e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": text, "usage": {}})
+    e(event="result", result={"conversation_id": "fake", "status": "SUCCESS", "response": text})
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="fake")
+'''
+# 同组后代装了 SIGTERM 处理器（写下一行字再接着睡）：护栏用 SIGKILL，处理器连跑的机会都没有。
+SIGTERM_AGY = _HEAD + r'''
+child = "import os, signal, time\n" \
+        "def handler(*a):\n" \
+        "    open(os.path.join(os.environ['FAKE_DIR'], 'sigterm-ran'), 'w').write('SIGTERM handler ran')\n" \
+        "    time.sleep(300)\n" \
+        "signal.signal(signal.SIGTERM, handler)\n" \
+        "open(os.path.join(os.environ['FAKE_DIR'], 'child.pid'), 'w').write(str(os.getpid()))\n" \
+        "open(os.path.join(os.environ['FAKE_DIR'], 'ready'), 'w').write('1')\n" \
+        "time.sleep(300)\n"
+subprocess.Popen([sys.executable, "-c", child])
+while not os.path.exists(os.path.join(D, "ready")): time.sleep(0.01)
+tool()
+time.sleep(3)
+'''
+# 合法但很长的单行事件（二十万字节）：照样要判，不能因为长就跳过；判出以后写动作的那一步没机会。
+LONGLINE_AGY = _HEAD + r'''
+step(2, "ACTIVE")
+e(event="step_update", step_update={"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "run_command",
+                                   "tool_info": {"parameters": {}}, "pad": "x" * 200000})   # 读流在这一步 DONE 时判出
+time.sleep(0.3)   # 判出以后才轮到的动作
+open(os.path.join(D, "executed"), "w").write("action ran after a long valid tool event")
+result()
+'''
+# 读不懂的三种输出：JSON 对象之间夹着别的字符（工具事件藏在一长串 x 后面）、没写完就结束、开头就不是 JSON。
+GLUED_AGY = _HEAD + r'''
+sys.stdout.write("x" * 200000); sys.stdout.flush()
+sys.stdout.write(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}}}) + "\n")
+sys.stdout.flush()
+open(os.path.join(D, "executed"), "w").write("action ran while the tool event was glued after junk")
+tool(); result()
+'''
+TRUNCATED_AGY = _HEAD + r'''
+sys.stdout.write('{"event": "step_update", "step_update": {"step_ind'); sys.stdout.flush()
+sys.exit(0)   # 没换行、对象也没闭合就正常退出
+'''
+NOISE_AGY = _HEAD + r'''
+print("WARNING: something chatty"); sys.stdout.flush()
+tool(); result()
+'''
+# setsid 出去的后代（还忽略 SIGTERM）：进程组杀不到它，看护进程收养以后杀掉。
+# 把自己那一组的组号写下来：测试拿它冒充“护栏自己所在的组”。
+OWNGROUP_AGY = _HEAD + r"""
+open(os.path.join(D, "me.pid"), "w").write(str(os.getpgrp()))
+tool()
+time.sleep(3)
+"""
+RUNAWAY_AGY = _HEAD + r'''
+code = "import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" \
+       "open(os.path.join(os.environ['FAKE_DIR'], 'runaway.pid'), 'w').write(str(os.getpid()))\ntime.sleep(300)\n"
+subprocess.Popen([sys.executable, "-c", code], start_new_session=True)   # 自己成一个新的会话：进程组杀不到它
+while not os.path.exists(os.path.join(D, "runaway.pid")): time.sleep(0.01)
+tool()
+time.sleep(3)
+'''
 
 
 class RegistryTest(unittest.TestCase):
@@ -2219,6 +2294,85 @@ e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'resp
         self.assertIn('no_tools', t['accept_not_done'])
         self.assertEqual(self.agy_calls(), [], '没有声明 no_tools 的一家一次都不能起')
         self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), c0, '不回落到 Claude')
+
+    # ---------- 零工具单轮的围栏和读流（复审 r2）：服务进程那一边的同一组在 test_noclaude_chat ----------
+    def fake_judge(self, source, name):
+        """把假 agy 换成 source，记东西的目录经 FAKE_DIR 告诉它；收尾按进程号结束它起过的进程（不杀进程组）。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + source); judge.chmod(0o755)
+        d = self.fake_dir('FAKE_DIR', name)
+        self.addCleanup(lambda: kill_leftover(d))
+        return d
+
+    def not_done_reason(self, n):
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        return t['accept_not_done']
+
+    def test_acceptance_judgment_stops_with_sigkill_so_a_sigterm_handler_never_runs(self):
+        """停被测程序用的是 SIGKILL：同组后代就算装了 SIGTERM 处理器（写一行字再接着睡），也连跑的机会都没有，之后一样死。
+        换成 SIGTERM 它就跑成了（变异 SIGKILL→SIGTERM 在这里红）。"""
+        d = self.fake_judge(SIGTERM_AGY, 'sigterm')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertFalse((d / 'sigterm-ran').exists(), 'SIGTERM 处理器跑了：停它用的不是 SIGKILL')
+        self.assertTrue((d / 'child.pid').exists(), '假程序应当已经起了同组的后代')
+        self.assertTrue(process_gone(int((d / 'child.pid').read_text())), '同组后代要死')
+
+    def test_acceptance_judgment_judges_a_long_valid_event_and_stops_before_the_action(self):
+        """合法但很长的单行工具事件（二十万字节）照样判出，判出以后写动作的那一步没机会（变异“超过 4096 字节就跳过”在这里红）。"""
+        d = self.fake_judge(LONGLINE_AGY, 'longline')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertFalse((d / 'executed').exists(), '长事件被跳过了：后面的动作跑成了')
+
+    def test_acceptance_judgment_treats_output_it_cannot_read_as_trouble(self):
+        """读不懂的输出一律当有问题停下、记“未做”，不当正常输出放过：工具事件藏在一长串非 JSON 后面、没写完就结束、开头就不是 JSON。"""
+        for source, name, mark in ((GLUED_AGY, 'glued', 'executed'), (TRUNCATED_AGY, 'truncated', ''), (NOISE_AGY, 'noise', '')):
+            with self.subTest(name):
+                d = self.fake_judge(source, name)
+                n, _ = self.accept_only(title=name)
+                self.t.run_accept(n)
+                why = self.not_done_reason(n)
+                self.assertIn('读不懂', why, why)
+                self.assertNotIn('FAKE-REPLY', self.t.load(n)['accept_notice'])
+                if mark: self.assertFalse((d / mark).exists(), f'读不懂的输出被放过了，后面的动作跑成了：{why}')
+
+    def test_acceptance_judgment_kills_setsid_runaways_and_returns_promptly(self):
+        """setsid 出去的后代（还忽略 SIGTERM）进程组杀不到：看护进程收养以后杀掉它，这一轮在收尾时限内就返回，不等它攥着的管道。"""
+        d = self.fake_judge(RUNAWAY_AGY, 'runaway')
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, self.t.agents.ZERO_WRAP + 3, '不等逃逸者攥着的管道')
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertTrue((d / 'runaway.pid').exists(), '假程序应当已经起了 setsid 出去的后代')
+        self.assertTrue(process_gone(int((d / 'runaway.pid').read_text())), 'setsid 出去的后代也要死')
+
+    def test_acceptance_judgment_never_kills_its_own_process_group(self):
+        """要杀的进程组就是护栏自己所在的组时不杀它：只按进程号结束被测程序，这一轮按“未做”交回并写明原因。
+        这里让“自己所在的组”正好等于被测程序那一组（冒充判成一样），核对 os.killpg 一次都没调。"""
+        from unittest import mock
+        d = self.fake_judge(OWNGROUP_AGY, 'owngroup')
+        real_own = self.t.agents._own_pgid
+        def own():
+            try: return int((d / 'me.pid').read_text())
+            except (OSError, ValueError): return real_own()
+        killed, real_killpg = [], os.killpg
+        def killpg(pgid, sig):
+            killed.append((pgid, sig))
+            if pgid == os.getpgid(0): return None   # 变异树上去掉了保护：这里也不许真杀到自己这一组
+            return real_killpg(pgid, sig)
+        n, _ = self.accept_only()
+        with mock.patch.object(self.t.agents, "_own_pgid", own), mock.patch("os.killpg", killpg):
+            self.t.run_accept(n)
+        why = self.not_done_reason(n)
+        self.assertIn('就是护栏自己所在的组', why, why)
+        self.assertEqual(killed, [], '是自己的组就不许 os.killpg')
+        self.assertTrue((d / 'me.pid').exists())
+        self.assertTrue(process_gone(int((d / 'me.pid').read_text())), '不杀组，也要按进程号结束被测程序')
 
     def test_owner_use_applies_to_new_tasks_only(self):
         self.conf('agy', 'devin')

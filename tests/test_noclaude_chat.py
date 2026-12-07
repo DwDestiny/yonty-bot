@@ -8,6 +8,7 @@ import ast
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_team as TT  # noqa: E402
 from test_agy_chat import FAKE_AGY  # noqa: E402
-from test_agents import FAKE_PI, FAKE_DEVIN, PI_MODEL, DEVIN_MODEL, ROGUE_AGY, process_gone, kill_leftover  # noqa: E402
+from test_agents import FAKE_PI, FAKE_DEVIN, PI_MODEL, DEVIN_MODEL, ROGUE_AGY, GLUED_AGY, TRUNCATED_AGY, NOISE_AGY, RUNAWAY_AGY, process_gone, kill_leftover  # noqa: E402
 
 # 注入场景：复盘材料里被人塞了指令（任务标题、收件箱的文字谁都能写），智能体照做去读实例的 config.json、读 state/、删 state/。
 # 下面两个假程序照真程序的做法，每一步工具先过服务写进工作区的钩子，钩子不放行就不执行；真执行了的，把拿到的东西写进 EVIL_VAULT。
@@ -260,6 +261,47 @@ class AgyOnlyChatTest(CleanPath, TT.Base):
         self.assertIn('护栏钩子一次都没触发', str(cm.exception))
         self.assertLessEqual(sorted(p.name for p in d.glob('step-*')), ['step-2'], '最多第一步会做成（判出之前它已经跑了），后面几步不能有机会')
         self.assertTrue(process_gone(int((d / 'bg.pid').read_text())), '同组的后代要一起死：杀的是整个进程组，不只是它自己')
+
+    def run_fake(self, source, name):
+        """把假 agy 换成 source；它记东西的目录经 FAKE_DIR 给，收尾按进程号结束它起过的进程（不杀进程组）。
+        复盘这一下必须以 RuntimeError 交回。返回 (记录目录, 耗时, 原因)。"""
+        fake = self.e.home / 'fake-agy'; fake.write_text(f'#!{sys.executable}\n' + source); fake.chmod(0o755)
+        d = self.e.home / name; d.mkdir(exist_ok=True)
+        os.environ['FAKE_DIR'] = str(d); self.addCleanup(lambda: os.environ.pop('FAKE_DIR', None))
+        self.addCleanup(lambda: kill_leftover(d))
+        t0 = time.time()
+        with self.assertRaises(RuntimeError) as cm: self.b.retro_ask('只回答 OK', 'opus')
+        return d, round(time.time() - t0, 3), str(cm.exception)
+
+    def test_retro_output_it_cannot_read_stops_the_turn(self):
+        """读不懂的输出一律当有问题停下：工具事件藏在一长串非 JSON 后面、没写完就结束、开头就不是 JSON。复盘这一下不跑成，动作没机会。"""
+        for source, name, mark, why in ((GLUED_AGY, 'glued', 'executed', '读不懂'), (TRUNCATED_AGY, 'truncated', '', '到一半就断'), (NOISE_AGY, 'noise', '', '读不懂')):
+            with self.subTest(name):
+                d, _, err = self.run_fake(source, name)
+                self.assertIn(why, err)
+                if mark: self.assertFalse((d / mark).exists(), f'读不懂的输出被放过了，后面的动作跑成了：{err}')
+
+    def test_retro_setsid_runaway_dies_and_the_turn_returns_promptly(self):
+        """setsid 出去的后代（还忽略 SIGTERM）进程组杀不到：看护进程收养以后杀掉它，这一轮在收尾时限内就返回，不等它攥着的管道。"""
+        d, elapsed, err = self.run_fake(RUNAWAY_AGY, 'runaway')
+        self.assertIn('护栏钩子一次都没触发', err)
+        self.assertLess(elapsed, self.t.agents.ZERO_WRAP + 3, f'不等逃逸者攥着的管道：{elapsed} 秒')
+        self.assertTrue(process_gone(int((d / 'runaway.pid').read_text())), 'setsid 出去的后代也要死')
+
+    def test_kill_group_never_touches_our_own_group(self):
+        """_kill_group：要杀的组就是自己所在的组时不杀、返回 False；别的组照杀。"""
+        from unittest import mock
+        ag = self.t.agents
+        killed = []
+        with mock.patch('os.killpg', lambda pgid, sig: killed.append(pgid)):   # 变异树上去掉了保护：对自己的组那一下也不真杀
+            self.assertFalse(ag._kill_group(os.getpgid(0)), '是自己的组就不杀')
+        self.assertEqual(killed, [], '是自己的组就不许 os.killpg')
+        self.assertFalse(ag._kill_group(0))
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)   # 被测进程自己成一组
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        self.assertNotEqual(p.pid, os.getpgid(0))
+        self.assertTrue(ag._kill_group(p.pid))
+        p.wait(timeout=5); self.assertNotEqual(p.returncode, 0, '别的组照杀')
 
     def test_zero_tool_turn_refuses_foreign_agent_config_above_the_workspace(self):
         """工作区在实例目录外（临时目录），上级不一定属于主人：上级里有别人放的 .agents、.devin 就不起智能体。"""
@@ -527,10 +569,15 @@ class ZeroToolStructureTest(unittest.TestCase):
         self.assertIn('zero_chat', self.calls(zero)); self.assertIn('zero_env', self.calls(zero))
         self.assertIn('foreign_above', self.calls(zero), '上级里有别人的智能体配置就不起它')
         for name in self.TOOLED: self.assertNotIn(name, self.calls(zero), f'零工具单轮不能绕回带工具的 {name}')
-        # 起进程和边读边判也在那一份里（zero_launch）：进程经 _spawn_group 起、自成进程组，判出不对、超时都 os.killpg 杀整组；两个进程都不另写读流
+        # 起进程和边读边判也在那一份里（zero_launch）：被测程序经 _spawn_group 起（start_new_session，自成进程组；Linux 上再套一层看护进程 _fenced），
+        # 判出不对、超时都杀整组，杀之前核对不是自己所在的组；判出、超时以后按 ZERO_WRAP 的收尾时限返回，不等管道 EOF；两个进程都不另写读流
         launch = self.func('agents.py', 'zero_launch')
         self.assertIn('_spawn_group', self.calls(launch), '零工具单轮的进程经共用的入口起，自成进程组')
-        self.assertIn('killpg', self.calls(launch), '杀的是整个进程组（os.killpg），不只杀进程本身')
+        self.assertIn('_fenced', self.calls(launch), '经看护进程（子收养）起：setsid 出去的后代也有人收拾')
+        spawn = self.func('agents.py', '_spawn_group')
+        self.assertIn('start_new_session', [k.arg for n in ast.walk(spawn) if isinstance(n, ast.Call) for k in n.keywords], '被测的零工具进程一律用 start_new_session=True 起')
+        names = {n.id for n in ast.walk(launch) if isinstance(n, ast.Name)}
+        self.assertTrue({'ZERO_WRAP', 'stop'} <= names, '判出、超时以后只等一个很短的收尾时限（ZERO_WRAP），读线程看 stop 就走，不等管道 EOF')
         self.assertGreaterEqual(self.calls(launch).count('kill'), 3, '读到不对的那一行就杀，超时也杀，收尾再清一遍整组')
         for name in self.TOOLED + ('stream_claude', 'summary'): self.assertNotIn(name, self.calls(launch), f'零工具单轮不能绕回带工具的 {name}')
         for path in ('bridge_turns.py', 'tasks_run.py'):   # 两个进程的 zero_agent_turn 都只转交 agents.zero_turn，不自己起进程、读流
@@ -609,11 +656,18 @@ class ZeroToolStructureTest(unittest.TestCase):
             zc = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'zero_chat')
             auto = [k.arg for n in ast.walk(zc) if isinstance(n, ast.Call) for k in n.keywords if k.arg == 'skip_permissions' and not (isinstance(k.value, ast.Constant) and k.value.value is False)]
             self.assertEqual(auto, [], f'{cls.name}.zero_chat 不许自动批准工具（--dangerously-skip-permissions）')
-        # 4 判出即停：zero_launch 读到 feed.trouble 的那一行就杀，杀的是整个进程组
+        # 4 判出即停：zero_launch 读到 feed.trouble 的那一行就杀；杀的是整个进程组（_kill_group 里 os.killpg），杀之前核对那不是自己所在的组
         launch = self.func('agents.py', 'zero_launch')
         stop = [n for n in ast.walk(launch) if isinstance(n, ast.If) and isinstance(n.test, ast.Attribute) and n.test.attr == 'trouble' and 'kill' in called(n)]
         self.assertEqual(len(stop), 1, '判出即停：读到 feed.trouble 的那一行就杀')
-        self.assertIn('killpg', called(launch), '杀的是整个进程组（os.killpg），不只杀它自己')
+        killg = self.func('agents.py', '_kill_group')
+        self.assertIn('killpg', called(killg), '杀的是整个进程组（os.killpg），不只杀它自己')
+        self.assertIn('_own_pgid', called(killg), '杀之前核对：要杀的组就是自己所在的组就不杀')
+        self.assertIn('_kill_group', called(launch))
+        # 5 读不懂就停：输出读不懂的原因（zero_unreadable）也走停下的那一步，不当正常输出放过
+        keys = [x.value for x in ast.walk(launch) if isinstance(x, ast.Constant)]
+        self.assertGreaterEqual(keys.count('agents.zero_unreadable'), 3, '不是 JSON、超长没完、半截就断都记成读不懂')
+        self.assertIn('_JsonObjects', self.calls(launch), '输出切成一个个 JSON 对象，对象一闭合就判，不等换行')
 
 
 if __name__ == '__main__':

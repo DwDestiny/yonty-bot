@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, math, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import codecs, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -498,49 +498,255 @@ def foreign_above(ws):
         d = up
 
 
+ZERO_WRAP = 2.0   # 判出、超时以后最多再等这么多秒就返回：杀完整组就走，不等管道 EOF（逃出去的后代可能一直攥着管道）
+ZERO_MAX_OBJECT = 8 * 1024 * 1024   # 零工具单轮里一个事件的最大字节数：超过还没闭合按读不懂停下
+
+
+# 零工具单轮的看护进程（子收养）。把自己登记成 child subreaper：被测程序的后代成了孤儿（父进程死了）都归它，setsid 出去的也一样，它逐个杀掉。
+# 不用 PID 命名空间：命名空间里程序记下的进程号是 2、3、4，外面的脚本照着号核对、收尾会杀到别的进程（派工沙箱里 2 号就是智能体自己的运行时）。
+_FENCE = r"""
+import ctypes, os, signal, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+if libc.prctl(36, 1, 0, 0, 0) != 0:   # PR_SET_CHILD_SUBREAPER: without it the tested program is not started
+    sys.stderr.write("child subreaper unavailable: %s\n" % os.strerror(ctypes.get_errno())); sys.exit(126)
+libc.prctl(1, signal.SIGKILL, 0, 0, 0)   # PR_SET_PDEATHSIG: the supervisor leaves with the thread that started it
+report, cmd = int(sys.argv[1]), sys.argv[2:]
+pid = os.fork()
+if pid == 0:
+    os.setsid()   # own session and process group: the guard kills this group without touching the supervisor or itself
+    try: os.execvp(cmd[0], cmd)
+    except OSError: os._exit(127)
+try:
+    os.write(report, str(pid).encode("ascii"))
+finally: os.close(report)
+_, status = os.waitpid(pid, 0)   # clean up only after the tested program is gone (finished or killed)
+def kids():
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == pid: continue
+        try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        if ppid == os.getpid(): out.append(int(d))
+    return out
+def reap():
+    while True:   # collect zombies; leave when there is nothing left to collect
+        try:
+            if not os.waitpid(-1, os.WNOHANG)[0]: return
+        except ChildProcessError: return
+quiet, end = 0, time.time() + 1.5
+while quiet < 2 and time.time() < end:   # kill until two passes in a row find nobody: setsid runaways and SIGTERM-ignorers die here
+    ks = kids()
+    for k in ks:
+        try: os.kill(k, signal.SIGKILL)
+        except OSError: pass
+    reap()
+    quiet = 0 if ks else quiet + 1
+    if ks: time.sleep(0.02)
+os._exit(os.waitstatus_to_exitcode(status) & 255)
+"""
+
+
+def _fenced(cmd, report_fd):
+    """零工具单轮的起法：Linux 上经看护进程起（看护再起被测程序，标准输入输出原样接过来），返回 (命令, 要留给看护的文件描述符)；
+    别的系统没有 /proc 和 prctl，原样返回，只靠进程组。"""
+    if not (sys.platform.startswith("linux") and os.path.isdir("/proc")): return list(cmd), ()
+    return [sys.executable, "-c", _FENCE, str(report_fd), *cmd], (report_fd,)
+
+
+def _own_pgid():
+    """我们自己所在的进程组号；问不到给 -1（和任何进程组都不等）。"""
+    try: return os.getpgid(0)
+    except OSError: return -1
+
+
+def _kill_group(pgid):
+    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
+    if not pgid or pgid == _own_pgid(): return False
+    try: os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError): pass
+    return True
+
+
+def _kids_of(pid):
+    """/proc 里父进程是 pid 的进程号。"""
+    out = []
+    try: names = os.listdir("/proc")
+    except OSError: return out
+    for d in names:
+        if not d.isdigit(): continue
+        try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        if ppid == pid: out.append(int(d))
+    return out
+
+
+class _JsonObjects:
+    """把别家智能体的标准输出切成一个个 JSON 对象：只认空白隔开的 {} 对象，按括号和引号配对找边界，对象一闭合就交出去，不等换行。
+    别的都算读不懂（reason 非空）：对象之间出现了别的字符、闭合了但不是合法 JSON、一个对象超过上限还没完、输出到一半就断了。"""
+
+    def __init__(self, cap=ZERO_MAX_OBJECT):
+        self.cap, self.buf, self.pos, self.start, self.depth, self.in_str, self.esc, self.reason = cap, "", 0, 0, 0, False, False, ""
+
+    def _closed(self):
+        """从 pos 往后扫，扫到当前对象闭合返回 True，buf 用完返回 False（状态留着，下一段接着扫）。"""
+        n = len(self.buf)
+        while self.pos < n:
+            c = self.buf[self.pos]
+            if self.in_str:
+                if self.esc: self.esc = False
+                elif c == "\\": self.esc = True
+                elif c == '"': self.in_str = False
+            elif c == '"': self.in_str = True
+            elif c in "{[": self.depth += 1
+            elif c in "}]":
+                self.depth -= 1
+                if self.depth == 0: return True
+            self.pos += 1
+        return False
+
+    def push(self, text):
+        """喂一段新文本。返回 (这一段里切出来的对象, 读不懂的原因)；原因非空以后不再切。"""
+        self.buf += text
+        objs = []
+        while not self.reason:
+            if self.depth == 0:
+                n = len(self.buf)
+                while self.pos < n and self.buf[self.pos] in " \t\r\n": self.pos += 1
+                if self.pos >= n: self.buf, self.pos = "", 0; break   # 到现在只有空白
+                if self.buf[self.pos] != "{":
+                    self.reason = tr("agents.zero_bad_head", head=safe_display(self.buf[self.pos:], 48)); break
+                self.start, self.depth, self.pos = self.pos, 1, self.pos + 1
+            if not self._closed():   # 这个对象还没完：留着，等下一段
+                if len(self.buf) - self.start > self.cap: self.reason = tr("agents.zero_too_long", cap=self.cap)
+                break
+            try: o = json.loads(self.buf[self.start:self.pos + 1])
+            except ValueError:
+                self.reason = tr("agents.zero_bad_json"); break
+            objs.append(o)
+            self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
+        return objs, self.reason
+
+    def finish(self):
+        """输出结束了：还剩半个对象就是读不懂。"""
+        if not self.reason and self.depth: self.reason = tr("agents.zero_truncated", tail=safe_display(self.buf[self.start:], 48))
+        return self.reason
+
+
 def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
-    """零工具单轮的起进程和读流，服务进程（复盘、旁听）和任务进程（验收判断）共用这一份：边读边判，适配器一判出不对（模型不对、
-    有一步工具没经过护栏、请求超限）就在读到那一行的地方杀掉整个进程组，不等它跑完；超过 limit 秒也一样。
-    进程经 _spawn_group 起、自成进程组，它执行到一半的工具命令、钩子子进程一起死。输出只在内存里留最后几行。
-    返回 (最后一个结果, 文本, 退出码, 输出尾巴)；起不来抛 OSError，判出不对、超时抛 RuntimeError。"""
-    p = _spawn_group(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    tail, err, last, why = [], [], [], []
+    """零工具单轮的起进程和读流，服务进程（复盘、旁听）和任务进程（验收判断）共用这一份。
+    围栏：被测程序用 start_new_session 起（Linux 上经看护进程，见 _FENCE），自成进程组；它起的子进程跟着死，setsid 出去的成了孤儿归看护进程，逐个杀掉。
+    边读边判：标准输出切成一个个 JSON 对象，对象一闭合就交给适配器判，不等换行；适配器一判出不对（模型不对、有一步工具没经过护栏、
+    请求超限），或者输出读不懂（不是 JSON、超长没完、半截就断），就在读到的地方动手停它。不等管道 EOF：判出、超时以后最多再等 ZERO_WRAP 秒就返回。
+    杀进程组之前先核对那不是我们自己所在的组（_kill_group）：是自己的组就不杀它，只按进程号结束被测程序和看护，这一轮按失败交回。
+    读流自己管原始管道（os.read / os.close），每个读端只归一个线程关。输出只在内存里留最后一截。
+    返回 (最后一个结果, 文本, 退出码, 输出尾巴)；起不来抛 OSError，判出不对、读不懂、超时抛 RuntimeError。"""
+    in_r, in_w = os.pipe(); out_r, out_w = os.pipe(); err_r, err_w = os.pipe(); rep_r, rep_w = os.pipe()
+    argv, keep = _fenced(cmd, rep_w)
+    try:
+        p = _spawn_group(argv, cwd=cwd, env=env, stdin=in_r, stdout=out_w, stderr=err_w, pass_fds=keep)
+    except BaseException:
+        for fd in (in_r, in_w, out_r, out_w, err_r, err_w, rep_r, rep_w):
+            try: os.close(fd)
+            except OSError: pass
+        raise
+    for fd in (in_r, out_w, err_w, rep_w): os.close(fd)   # 这几端是交给看护和被测程序的
+    for fd in (in_w, out_r, err_r): os.set_blocking(fd, False)   # 读、写都先 select 再做：线程最多等一个轮询间隔就看得到 stop
+    tail, err, last, why, target = bytearray(), bytearray(), [], [], [0]
+    stop = threading.Event()
+    def kill_pid(pid):
+        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。"""
+        if pid and pid != os.getpid():
+            try: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
     def kill():
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError): pass
+        """杀被测程序那一组（它自己 setsid 过的组；组号没报上来就先找看护的孩子），再按进程号补一刀（它自己又换过组时组杀不到它）。
+        看护进程留着：被测程序一死，它那些成了孤儿的后代（setsid 出去的也是）归看护，由看护逐个杀掉，所以这里不动看护。
+        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。"""
+        pg = target[0]
+        if not pg:   # 组号没报上来：看护的孩子就是被测程序
+            for kid in _kids_of(p.pid):
+                if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
+                kill_pid(kid)
+            return
+        if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
+        kill_pid(pg)
     def feed_in():
-        try: p.stdin.write(stdin); p.stdin.close()
-        except (OSError, ValueError): pass   # 对面不读就关了管道：提示送不到也不卡住这边
+        """提示交给被测程序就关写端（读到 EOF 才开工的程序等着它）。写端只归这个线程关。"""
+        data = stdin.encode("utf-8")
+        try:
+            while data and not stop.is_set():
+                if not select.select([], [in_w], [], 0.1)[1]: continue
+                try: n = os.write(in_w, data[:65536])
+                except BlockingIOError: continue
+                data = data[n:]
+        except OSError: pass   # 对面不读就关了管道：提示送不到也不卡住这边
+        finally:
+            try: os.close(in_w)
+            except OSError: pass
     def judge():
-        """读线程：每读一行马上判。判出不对就在这里杀，不交回调用线程：多一次线程交接，就多一步工具可能跑成。"""
+        """读线程：读到就切、切出来就判，判出不对就在这里动手，不交回调用线程；输出读不懂也按不对处理。读端只归这个线程关。"""
+        dec, objs = codecs.getincrementaldecoder("utf-8")(), _JsonObjects()
+        def stop_with(reason):
+            why.append(reason); kill(); stop.set()
         try:
-            for line in p.stdout:
-                tail[:] = (tail + [line])[-20:]
-                try: o = json.loads(line)
-                except ValueError: continue
-                for x in feed.feed(o):
-                    if x.get("type") == "result": last[:] = [x]
-                if feed.trouble: why.append(feed.trouble); kill(); return
-        except (OSError, ValueError): pass
+            while not stop.is_set():
+                if not select.select([out_r], [], [], 0.1)[0]: continue
+                try: data = os.read(out_r, 65536)
+                except BlockingIOError: continue
+                if not data:   # 输出完了：解码器里还剩半个字、或者还剩半个对象，都是读不懂
+                    try: text = dec.decode(b"", True)
+                    except UnicodeDecodeError: return stop_with(tr("agents.zero_unreadable", agent=agent, why=tr("agents.zero_bad_utf8")))
+                    bad = objs.push(text)[1] or objs.finish()
+                    if bad: return stop_with(tr("agents.zero_unreadable", agent=agent, why=bad))
+                    return
+                tail.extend(data); del tail[:-1500]
+                try: text = dec.decode(data)
+                except UnicodeDecodeError: return stop_with(tr("agents.zero_unreadable", agent=agent, why=tr("agents.zero_bad_utf8")))
+                xs, bad = objs.push(text)
+                if bad: return stop_with(tr("agents.zero_unreadable", agent=agent, why=bad))
+                for o in xs:
+                    for x in feed.feed(o):
+                        if x.get("type") == "result": last[:] = [x]
+                    if feed.trouble: why.append(feed.trouble); kill(); stop.set(); return
+        except OSError: pass   # 管道断了
+        finally:
+            try: os.close(out_r)
+            except OSError: pass
     def drain():
+        """标准错误只留最后一截，写进没跑成的原因。读端只归这个线程关。"""
         try:
-            for line in p.stderr: err[:] = (err + [line])[-20:]
-        except (OSError, ValueError): pass
+            while not stop.is_set():
+                if not select.select([err_r], [], [], 0.1)[0]: continue
+                try: data = os.read(err_r, 65536)
+                except BlockingIOError: continue
+                if not data: return
+                err.extend(data); del err[:-2000]
+        except OSError: pass
+        finally:
+            try: os.close(err_r)
+            except OSError: pass
     judge_th = threading.Thread(target=judge, daemon=True)
     others = [threading.Thread(target=feed_in, daemon=True), threading.Thread(target=drain, daemon=True)]
     for t in [judge_th] + others: t.start()
     try:
-        judge_th.join(limit)
-        if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60))); kill()
-    finally:
-        kill()   # 读完了也清一遍整组：钩子、工具起的子进程不能留下来接着用马上要删的工作区
-        for t in [judge_th] + others: t.join(10)
-        p.wait()
-        for f in (p.stdin, p.stdout, p.stderr):
-            try: f.close()
+        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来
+            try:
+                if select.select([rep_r], [], [], 2.0)[0]: target[0] = int(os.read(rep_r, 64) or 0)
             except (OSError, ValueError): pass
+        judge_th.join(limit)
+        if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60)))
+    finally:
+        try: os.close(rep_r)
+        except OSError: pass
+        stop.set()
+        kill()   # 判出、超时、读不懂、读完了都清一遍：钩子、工具起的子进程不能留下来接着用马上要删的工作区
+        try: p.wait(timeout=ZERO_WRAP / 2)
+        except subprocess.TimeoutExpired: p.kill()   # 看护没在时限里收完场：不再等它，也不去等管道 EOF
+        for t in [judge_th] + others: t.join(ZERO_WRAP / 6)
     if why: raise RuntimeError(why[0])
-    return (last[0] if last else None), "", p.returncode, "".join(tail) + "".join(err)[-300:]
+    rc = p.poll()
+    return (last[0] if last else None), "", (rc if rc is not None else -1), tail.decode("utf-8", "replace") + err.decode("utf-8", "replace")[-300:]
 
 
 def zero_turn(tk, choice, prompt, schema=None):

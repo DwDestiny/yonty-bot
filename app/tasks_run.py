@@ -397,8 +397,9 @@ def run_accept(tid):
             if ch.get("ok"):
                 selected = ch["agent"]
                 if bool(getattr(agents.AGENTS.get(selected), "builtin", False)):
-                    tk.event(tid, "progress", f"项目设了验收用 {want}，它还没有一次性带结构化输出的验收入口，这次验收用 Claude。", quiet=True)
-                    tk.decide("验收回退", task=tk.ref(t), why=f"accept_agent={want} 没适配，用 Claude")
+                    # 走到这里的一定是“有 no_tools、缺结构化输出”的那家：没有 no_tools 的在上面就按“未做”交回了，不回落
+                    tk.event(tid, "progress", f"项目设了验收用 {want}，它有零工具办法（no_tools）但还没有一次性带结构化输出的验收入口，这次验收用 Claude。", quiet=True)
+                    tk.decide("验收回退", task=tk.ref(t), why=f"accept_agent={want} 有 no_tools、缺结构化输出，用 Claude")
             else:
                 why = want_info.get("why") or tk.tr("agents.no_capability", label=want_info.get("label") or want, capability=", ".join(agents.missing_caps(want_cls, need)))
                 return give_up(why, "not_done")
