@@ -114,8 +114,8 @@ def rules_for(project="", role="", kind="chat", member="", profile=""):
     return _prompt_file(text)[0] if text else RULES
 
 def chat_text(project="", role=""):
-    """主控聊天系统提示的正文：准则 → 总览 → 实例守则 → 常驻提示词。什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。
-    准则和总览放最前面：守则长，agy 的规则文件超过 24KB 会截断后面的，截掉的该是主人自己加的那部分，不是准则。"""
+    """主控聊天系统提示的正文：准则 → 总览 → 实例守则（硬规矩的节在前）→ 常驻提示词，拼法在 rules_size.join_chat。
+    什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。"""
     parts, ov, ch = persona_parts(project, role), overview(), charter().strip()
     if not parts and not ov and not ch: return ""
     return rules_size.join_chat(ch, ov, _file_text(RULES), parts)
@@ -126,10 +126,27 @@ def _file_text(path):
     except OSError: return ""
 
 def rules_overrun():
-    """主控设成了 agy、聊天系统提示又超过 agy 的字节上限时：给主人看的一段话（各节多大）；没超或不是 agy 就是空串。服务不静默截断，agy 会拒绝开工。"""
-    if runtime("ctrl")["agent"] != "agy": return ""
+    """主控显式设成的那家智能体有字节上限（现在是 agy）、聊天规则文件又超过它的上限时：给主人看的一段话（各节多大、怎么办），
+    /status 和升级说明用。没超、没设、那家没有上限，都是空串。服务不静默截断。"""
+    cls = agents.AGENTS.get(runtime("ctrl")["agent"])
+    if not cls or not rules_size.limit_of(cls): return ""
     rules = _file_text(RULES)
-    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agents.AGY_RULES_MAX, agents.AGY_RULES_HEAD)
+    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agent=cls, lang=LANG)
+
+def rules_fit(agent, kind="chat", project="", role="", member="", profile=""):
+    """这家智能体的规则文件装不装得下：换智能体之前、每轮开工、启动体检都先问这里，字节只在 rules_size 一处算。
+    kind="chat" 是主控聊天的那一份；kind="task" 是成员和任务的那一份（成员档案、项目、角色、常驻提示词都算进去，profile 没给就现渲染成员的）。
+    返回给主人看的原因（各节多大、精简哪里），空串是装得下；这家不认识、或者没有字节上限，也是空串。"""
+    cls = agents.AGENTS.get(agent)
+    if not cls or not rules_size.limit_of(cls): return ""
+    if kind == "task":
+        prof = profile
+        if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)
+        text, rules = task_text(project, role, prof), ""
+    else:
+        rules = _file_text(RULES)
+        text = chat_text(project, role) or rules
+    return rules_size.check(text, rules, cls, lang=LANG, kind=kind)
 
 def _prompt_file(text):
     """系统提示按内容存进 state/prompts/；返回 (路径, 这次新写的)。"""
@@ -143,21 +160,26 @@ def rules_for_task(t):
     return rules_for(t.get("project") or "", t.get("role") or "", kind="task", member=t.get("member") or "", profile=t.get("profile") or "")
 
 def _task_rules(project, role, member, profile=""):
+    """这个任务（成员的一轮）的系统提示文件。"""
+    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
+    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
+    text = task_text(project, role, prof)
+    p, fresh = _prompt_file(text)
+    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
+        if not shared_sections(): decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
+        if n := rules_size.over(text, RULES_TASK_MAX): decide("守则超长", why=f"任务会话的系统提示 {n} 字节，超过 {RULES_TASK_MAX}")
+    return p
+
+def task_text(project, role, profile=""):
+    """成员和任务的系统提示正文（只拼不落盘，换智能体前核对大小也用它）：准则 → 守则里的共享节 → 成员档案 → 常驻提示词 → skill 清单，拼法在 rules_size.join_task。"""
     parts = [charter().strip()]
     shared = shared_sections()
     if shared: parts.append(shared)
-    prof = profile   # 任务建立时存的那份（t["profile"]，S2 写）：续跑、压缩、沙箱用同一份，中途不变
-    if not prof and member and getattr(members, "profile", None): prof = members.profile(_me(), member)   # 没存的才现渲染（S2 实现 members.profile）
-    if prof and prof.strip(): parts.append(prof.strip())
+    if profile and profile.strip(): parts.append(profile.strip())
     parts += [f"## {h}\n\n{b}" for h, b in persona_parts(project, role)]
     sl = skill_list()
     if sl: parts.append(sl)
-    text = "\n\n".join(parts) + "\n"
-    p, fresh = _prompt_file(text)
-    if fresh:   # 只在新写的那一次记，不然每个任务都刷一条
-        if not shared: decide("守则共享节", why=f"实例守则里没有标题在 rules.shared 里的节（{'、'.join(shared_titles())}），成员和任务只带准则")
-        if len(text.encode()) > RULES_TASK_MAX: decide("守则超长", why=f"任务会话的系统提示 {len(text.encode())} 字节，超过 {RULES_TASK_MAX}")
-    return p
+    return rules_size.join_task(parts)
 
 def charter():
     """系统准则（docs-agent/准则.md），所有会话都带：成员和任务放在最前，主控聊天和旁听放在总览前；{{OWNER}}、{{INSTANCE}} 在这里换掉。没有这个文件就是空串。"""

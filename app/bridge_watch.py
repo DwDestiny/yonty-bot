@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "rules_startup", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -112,8 +112,30 @@ def agents_running(name):
 
 
 def agents_command(text, owner):
-    """/agents、/agents check|update 名字|resume 名字（S8）：bridge_commands 只放主人私聊进来；模块里对非主人的 update、resume、check 仍拒绝，卡片或别处调用也一样。"""
+    """/agents、/agents check|update 名字|resume 名字（S8）：bridge_commands 只放主人私聊进来；模块里对非主人的 update、resume、check 仍拒绝，卡片或别处调用也一样。
+    /agents use 名字 是给新会话换缺省的主控：跟 /model 主控 一样先核对这家的规则文件装不装得下，装不下就不改。"""
+    a = text.split()[1:]
+    if owner and len(a) == 2 and a[0] == "use" and (name := tasks.agents.ALIAS.get(a[1].strip().lower(), "")) \
+            and (refusal := br.rules_refusal(name, tasks.plabel("layer", "ctrl"), use=True)): return refusal
     return br.agent_updates.command(text, tasks.T.get("agents"), owner, br.agents_running, br.META, br.owner_say, tasks.decide, tasks_conf=tasks.T)
+
+
+def rules_startup():
+    """启动体检：现在在用的主控（显式指定的那家，没有就是缺省那家）和用 agy 这类有字节上限的智能体的成员，规则文件装不装得下（字节只在 rules_size 算）。
+    装不下不拦，也不悄悄换成别的智能体：那一轮开不了工时当场说清；这里先私聊主人一次，别等主人发话才发现。同一句话不重复发。"""
+    lines = []
+    eff = br.ctrl_effective()
+    name = (eff["runtime"].get("agent") or "") if eff.get("ok") else ""
+    if why := tasks.rules_fit(name):
+        lines.append(tasks.tr("rules.startup_ctrl", label=tasks.agents.AGENTS[name].label, why=why) + br.switch_hint(name, to_owner=True))
+    for m in sorted((tasks.members.load(tasks._me()).get("members") or {}).values(), key=lambda x: str(x.get("name"))):
+        if m.get("status") != "active" or not tasks.rules_size.limit_of(tasks.agents.AGENTS.get(m.get("agent") or "")): continue
+        if why := tasks.rules_fit(m.get("agent") or "", kind="task", project=m.get("project") or "", role=m.get("role") or "", member=m.get("name") or ""):
+            lines.append(tasks.tr("rules.startup_member", name=m["name"], label=tasks.agents.AGENTS[m["agent"]].label, why=why))
+    if not lines: return
+    fp = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    if br.load(br.RULES_ALERT_FILE, {}).get("told") == fp: return
+    if br.owner_say(tasks.tr("rules.startup_head") + "\n" + "\n".join(lines)): br.save(br.RULES_ALERT_FILE, {"told": fp, "at": time.time()})
 
 
 def agents_card():

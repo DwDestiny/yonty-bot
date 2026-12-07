@@ -907,6 +907,8 @@ def agy_hook_spec():
 AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
 AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
 AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
+# 每家的规则文件有没有上限、文件头，写在适配器类的 rules_max / rules_head 上，给 rules_size 读（拼法和字节核对只有它一处）。
+# 现在只有 agy 测到按字节截断；Claude、ZCode、Pi、Devin 没测到，不写（读成没有上限：不拦）。
 
 
 def agy_tiered(m):
@@ -943,6 +945,7 @@ class Agy:
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
+    rules_max, rules_head = AGY_RULES_MAX, AGY_RULES_HEAD   # 规则文件按字节截断的位置、写进文件的文件头（rules_size 读）
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
@@ -1005,14 +1008,12 @@ class Agy:
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
         except OSError: rules = ""
-        body = AGY_RULES_HEAD + rules
-        n = len(body.encode("utf-8"))
-        if n > AGY_RULES_MAX: return f"规则文件 {n} 字节，超过 agy 的 {AGY_RULES_MAX // 1024}KB 上限（agy 按字节截断后面的，实测），不开工：精简守则或常驻提示词"
+        if why := tk.rules_size.check(rules, rules, self.__class__, lang=getattr(tk, "LANG", "zh")): return why   # 装不下就不写：字节只在 rules_size 一处算
         a = os.path.join(ws, ".agents")
         hook = agy_hook_spec()
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
-        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), body)   # 官方的工作区规则；不写 always_on 不加载（实测）
+        tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
         tk.fsio.write(manifest, json.dumps(self._files(tk, ws)))
         return ""
@@ -2797,6 +2798,8 @@ def unfit(tk, z, d, owner, ex):
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
     info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
+    fit = getattr(tk, "rules_fit", None)   # 它装不下这件活的规则文件（成员的档案、常驻提示词、共享节）：派活时、换智能体时就说清，不等开工才发现；字节只在 rules_size 算
+    if fit and (why := fit(z.name, kind="task", project=d.get("project") or "", role=d.get("role") or "", member=d.get("member") or "")): return why
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
     repos = [tk._real(r) for r in z.conf.get("repos") or []]

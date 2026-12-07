@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -26,6 +26,23 @@ def mention(channel, uid, name):
 
 def owner_ref(channel):
     return br.mention(channel, br.OWNER_OPEN_ID if channel == "feishu" else br.WECOM["owner_userid"], br.OWNER_NAME)
+
+
+def owner_as(to_owner):
+    """对主人说话时怎么称呼主人：当面（主人私聊里回主人）用“你”，别处（群、同事、智能体）用主人的名字。"""
+    return tasks.tr("common.you") if to_owner else br.OWNER_NAME
+
+
+def rules_refusal(agent, who, use=False):
+    """/model 主控、/agents use 换主控之前当场核对（字节只在 rules_size 算）：这家装不下主控的规则文件，就返回“先不换”的回执——
+    为什么（各节多大、精简哪里）、怎么办（现在换给谁装得下）、原来的照旧；装得下、这家没有上限，返回空串。"""
+    why = tasks.rules_fit(agent)
+    if not why: return ""
+    label = (tasks.agents.profile(tasks._me(), agent, probe=False, bootstrap=False).get("label") if agent in tasks.agents.AGENTS else "") or agent
+    others = tasks.tr("misc.join").join(l for _, l in br.switchables(exclude=agent))
+    return (tasks.tr("model.rules_refuse_use" if use else "model.rules_refuse", label=label, who=who, why=why)
+            + (tasks.tr("model.rules_others", others=others) if others else tasks.tr("model.rules_none"))
+            + tasks.tr("model.rules_stays_use" if use else "model.rules_stays", who=who))
 
 
 def task_say(t, text, key):
@@ -146,8 +163,11 @@ def status_text(ev):
     p = tasks.quota_paused()
     if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
-    if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
+    w = tasks.rules_overrun()   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     eff = br.ctrl_effective()
+    if not w and eff.get("ok") and (why := tasks.rules_fit(eff["runtime"].get("agent") or "")):   # 没显式指定、按缺省那家当主控的：同样先说
+        w = why + br.switch_hint(eff["runtime"]["agent"], to_owner=True)
+    if w: out.append("注意：" + w)
     if eff.get("ok"):
         cn = eff["runtime"].get("agent") or ""
         cls = tasks.agents.AGENTS.get(cn)
@@ -260,10 +280,11 @@ def task_detail(t, owner, full=False):
     if t["status"] == "approved" and t.get("wait_why"): st += f"（{t['wait_why']}）"
     lines = [f"{n} {t['title']}", st + (f"，已经 {br.age_text(t)}" if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if tasks.gate_text(t): lines.append(tasks.gate_text(t, True))
-    need = {"pending": f"要{br.OWNER_NAME}批：{br.BT}/approve {n}{br.BT} 或 {br.BT}/reject {n}{br.BT}", "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
+    who = br.owner_as(owner)   # 主人自己问主人：说“你”；同事问：说主人的名字
+    need = {"pending": f"要{who}批：{br.BT}/approve {n}{br.BT} 或 {br.BT}/reject {n}{br.BT}", "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
             "failed": f"要接着干就回 {br.BT}{n} 继续{br.BT}", "lost": f"要接着干就回 {br.BT}{n} 继续{br.BT}"}.get(t["status"])
     if t.get("held"): need = f"停工中，{br.BT}/resume {t.get('project')}{br.BT} 复工"
-    wait = {"pending": f"等{br.OWNER_NAME}批", "waiting": f"等{t['requester']['name']}回答"}.get(t["status"])   # #106：卡在谁那儿
+    wait = {"pending": f"等{who}批", "waiting": f"等{t['requester']['name']}回答"}.get(t["status"])   # #106：卡在谁那儿
     if wait and not t.get("held"): lines.append(wait)
     if need: lines.append(need)
     evs = tasks.events(t["id"])
@@ -643,6 +664,12 @@ def model_command(args, private=True):
             if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
                 return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             conf = info["conf"]
+        if "agent" in kv:   # 换智能体（换回缺省那家也算）：当场核对这家的规则文件装不装得下，装不下就不换。回执说了“换成”，下一轮就得真能开工
+            target = kv["agent"]
+            if not target:
+                d0 = tasks.agents.default_for(tasks._me(), "ctrl_chat")
+                target = d0["agent"] if d0.get("ok") else ""
+            if refusal := br.rules_refusal(target, who): return refusal
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
@@ -831,8 +858,8 @@ def task_approve(ev, yes, s):
     if time.time() - t["created"] > br.APPROVAL_S:
         tasks.update(tid, status="expired"); return f"{n} 过期了，让对方重新提。"
     tasks.update(tid, status="approved" if yes else "rejected", approved_at=time.time())
-    if not br.same_chat(t, ev):   # 在私聊里批的：回原会话说一声
-        br.task_say(t, f"{br.OWNER_NAME}{'批了' if yes else '没批'} {n}（{t['title']}）" + ("，开工后在这儿报进度。" if yes else "。"), f"ap{tid}")
+    if not br.same_chat(t, ev):   # 在私聊里批的：回原会话说一声（原会话是主人私聊就说“你”）
+        br.task_say(t, f"{br.owner_as(br.owner_dm_task(t))}{'批了' if yes else '没批'} {n}（{t['title']}）" + ("，开工后在这儿报进度。" if yes else "。"), f"ap{tid}")
     return f"批了，{n} 排上了。" if yes else f"好，{n} 不做了。"
 
 
@@ -847,7 +874,7 @@ def task_follow(ev, t, text, idem=None, note=False):
     n, tid = tasks.ref(t), t["id"]
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.OWNER_NAME}。"
     st = t["status"]
-    if st == "pending": return f"{n} 还在等{br.OWNER_NAME}批。"
+    if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
     if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.LABEL.get(st)}了，要做就重新提。"
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     if note:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒

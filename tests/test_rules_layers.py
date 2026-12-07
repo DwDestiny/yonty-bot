@@ -1,5 +1,7 @@
 """守则分层（5.0 S1）：主控聊天带总览加实例守则全文，成员和任务带准则加共享节加档案加常驻提示词加 skill 清单；
 Agent 专有的几句只给对应的 Agent；agy 规则文件超过 24KB 拒绝开工。
+守则只留每轮必守的，要查的参数进 docs-agent；硬规矩的节排在守则最前；默认实例每家智能体的规则文件都在上限以内（棘轮）；
+拼法和字节核对只有 rules_size 一处。
 
 Input:  test_accept_flow 的临时实例（Claude、lark-cli 都是假的）
 Output: unittest 结果
@@ -8,6 +10,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -281,6 +284,136 @@ class RoleWording(unittest.TestCase):
         t = self.e.task(member='Max', thing='成员-Max', profile='## 成员档案\n\n任务上存的那份')
         text = read(self.t.rules_for_task(t))
         self.assertIn('任务上存的那份', text); self.assertNotIn('现渲染的', text)
+
+
+class SizeRatchet(unittest.TestCase):
+    """棘轮：默认实例（scaffold 生成、没改守则）里，每家已登记智能体的规则文件都在上限以内，硬规矩在上限以内、排在别的节前面。
+    上限是 rules_size.TEMPLATE_MAX（agy 硬上限留 2KB 给主人自己加的常驻提示词）；要往守则里加每轮必守的内容，先挪走同量的细节。"""
+    def setUp(self):
+        self.e = A.Inst(self); self.t = self.e.t
+        self.rs, self.ag = self.t.rules_size, self.t.agents
+
+    def sizes(self):
+        """每家智能体拿到主控的规则文件时各是多少字节 {名字: 字节}（各算各的文件头）。"""
+        text = read(self.t.rules_for())
+        return {n: self.rs.size(text, cls) for n, cls in self.ag.AGENTS.items()}
+
+    def test_every_registered_agent_is_inside_the_limit(self):
+        ag, sizes = self.ag, self.sizes()
+        self.assertEqual(sorted(sizes), sorted(ag.AGENTS), '新登记一家智能体，这里就多核对一家')
+        for n, size in sizes.items():
+            self.assertLessEqual(size, self.rs.TEMPLATE_MAX, f'{n}：默认实例的规则文件 {size} 字节，超过 {self.rs.TEMPLATE_MAX}')
+            if lim := self.rs.limit_of(ag.AGENTS[n]): self.assertLess(size, lim, f'{n}：{size} 字节，到硬上限 {lim} 了')
+        self.assertEqual(self.rs.TEMPLATE_MAX, ag.AGY_RULES_MAX - self.rs.RESERVE)   # agy 的硬上限 24KB，给主人自己加的留 2KB
+        self.assertEqual(sizes['agy'], sizes['claude'] + len(ag.AGY_RULES_HEAD.encode()))   # 同一份文件，agy 多一个文件头
+        self.assertEqual(ag.Agy.rules_max, ag.AGY_RULES_MAX); self.assertEqual(ag.Agy.rules_head, ag.AGY_RULES_HEAD)
+        for n, cls in ag.AGENTS.items():   # 别家没测到按字节截断：不声明上限，不拦
+            if n != 'agy': self.assertIsNone(self.rs.limit_of(cls), n)
+
+    def test_both_channels_on_still_inside_the_limit(self):
+        """企微也开：守则多一节“群聊旁听（企微）”，仍然在上限以内。"""
+        p = self.e.inst / 'config.json'; cfg = json.loads(p.read_text(encoding='utf-8'))
+        cfg['channels']['wecom'] = {'enabled': True, 'owner_userid': 'wangxiao'}
+        p.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.e.inst), '--rules', '--no-npm'],
+                           capture_output=True, text=True, env=self.e.env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('企微', read(self.t.RULES))
+        for n, size in self.sizes().items(): self.assertLessEqual(size, self.rs.TEMPLATE_MAX, f'{n}：{size} 字节')
+
+    def test_hard_rules_come_first_and_sit_inside_the_limit(self):
+        text, rules = read(self.t.rules_for()), read(self.t.RULES)
+        heads = [t for t, _ in self.rs.split_rules(rules) if t]
+        self.assertTrue({'安全底线', '红线：私下的东西不外露'} <= set(heads), heads)
+        at = {h: text.index('\n## ' + h + '\n') for h in heads}
+        hard = [at[h] for h in heads if self.rs.is_hard(h)]; soft = [at[h] for h in heads if not self.rs.is_hard(h)]
+        self.assertTrue(hard and soft, '默认守则里既有硬规矩也有别的节')
+        self.assertLess(max(hard), min(soft), '硬规矩的节排在守则最前面，办法、风格这些排在后面')
+        self.assertTrue(self.rs.hard_within(text, self.ag.Agy))
+        self.assertLessEqual(self.rs.hard_tail(text, self.ag.Agy), self.rs.TEMPLATE_MAX)
+
+    def test_owner_notes_push_the_file_past_the_target_not_the_hard_rules(self):
+        """主人往守则里加了一大段办法类的笔记，文件超过默认实例的目标、还没到 agy 的硬上限：照常开工，硬规矩仍在前 22KB 里。
+        不分层（守则原样的顺序）时，硬规矩就被挤到 22KB 外面。"""
+        f = Path(self.t.RULES); base = read(f)
+        size0 = self.sizes()['agy']
+        need = self.rs.TEMPLATE_MAX + 1024 - size0   # 落在 23KB 上下：过了目标，离硬上限还有约 1KB
+        line = '- 很长的一条\n'   # 一行 18 字节
+        f.write_text(base.replace('## 分发', '## 主人加的办法笔记\n\n' + line * (need // len(line.encode())) + '\n## 分发'), encoding='utf-8')
+        text = read(self.t.rules_for()); size = self.rs.size(text, self.ag.Agy)
+        self.assertGreater(size, self.rs.TEMPLATE_MAX); self.assertLess(size, self.ag.AGY_RULES_MAX, size)
+        self.assertEqual(self.t.rules_fit('agy'), '', '没到硬上限：照常开工')
+        self.assertLessEqual(self.rs.hard_tail(text, self.ag.Agy), self.rs.TEMPLATE_MAX, '硬规矩在前 22KB 里')
+        raw = self.rs.join_chat(self.t.charter(), self.t.overview(), '').rstrip() + '\n\n' + read(f).rstrip() + '\n'   # 同样几段，守则不排硬规矩在前
+        self.assertEqual(self.rs.size(raw, self.ag.Agy), size)
+        self.assertGreater(self.rs.hard_tail(raw, self.ag.Agy), self.rs.TEMPLATE_MAX, '不分层时“安全底线”在 22KB 外面')
+
+    def test_lookup_table_is_on_demand_not_in_every_turn_file(self):
+        """分层：每轮必守的留在守则（跑命令不写进回复、回执怎么认、叫停就停），要查的参数（哪件事用哪条命令）挪进了 tasks.py docs 主控。"""
+        every, doc = read(self.t.rules_for()), self.t.members.docs(self.t._me(), '主控')
+        for w in ('| 要办的事 | 命令 |', '管任务的去留', '| 一次交好几条 |'):
+            self.assertNotIn(w, every, '查表不该每轮都带：' + w); self.assertIn(w, doc, '按需读的那一篇里要有：' + w)
+        for w in ('## 办事的命令', '每条命令当场回一行 JSON', 'tasks.py docs 主控', 'tasks.py stop', 'tasks.py resume', '只有你自己跑的命令算数'):
+            self.assertIn(w, every, '每轮必守的规矩还在守则里：' + w)
+
+
+class SingleEntry(unittest.TestCase):
+    """拼法和字节核对只有 rules_size 一处：换智能体、每轮开工、启动体检、适配器写盘前都问它；别处不自己比字节。"""
+    def setUp(self):
+        self.e = A.Inst(self); self.t = self.e.t
+        self.rs, self.ag = self.t.rules_size, self.t.agents
+
+    def test_split_and_hard_first_keep_every_line(self):
+        rs = self.rs
+        for r in ('', 'x', '## A\n\na', 'a\n\n## A\n\nx\n', '# T\n\n## 安全底线\n\n- a\n\n## B\n\nb\n', '## 红线：不外露\n- r\n## 安全底线\n- s\n'):
+            self.assertEqual(''.join(t for _, t in rs.split_rules(r)), r, r)
+        base = read(ROOT / 'app' / 'rules' / 'base.md'); out = rs.hard_first(base)
+        self.assertEqual(sorted(l for l in out.split('\n') if l.strip()), sorted(l for l in base.split('\n') if l.strip()), '一行不少、一行不多')
+        self.assertEqual([t for t, _ in rs.split_rules(out) if t][:1], ['安全底线'], '硬规矩排到最前，开头那几句仍在最前')
+        self.assertTrue(out.index('## 安全底线') < out.index('## 你是主控'))
+        self.assertEqual(rs.hard_first(out), out, '已经排好就原样返回')
+        self.assertEqual(rs.hard_first('## A\n\na\n'), '## A\n\na\n')
+        self.assertEqual((rs.is_hard('安全底线'), rs.is_hard('隐私和安全'), rs.is_hard('红线：私下的东西不外露'), rs.is_hard('怎么办事')), (True, True, True, False))
+
+    def test_check_says_how_big_and_what_to_trim(self):
+        rs, cls = self.rs, self.ag.Agy
+        text, rules = read(self.t.rules_for()), read(self.t.RULES)
+        self.assertEqual(rs.check(text, rules, cls), '')
+        self.assertEqual(rs.check(text, rules, self.ag.Claude), '')   # 没有上限的那家：多大都不拦
+        pad = '\n## 主人加的大节\n\n' + '- 很长的一条\n' * 1500
+        why = rs.check(rs.join_chat(self.t.charter(), self.t.overview(), rules + pad), rules + pad, cls)
+        for w in ('规则文件', '字节', '超过 agy 的', '24KB', '24576 字节', '不开工', '“主人加的大节”', '准则、总览、常驻提示词和文件头共', 'tasks.py docs 主控'):
+            self.assertIn(w, why, w)
+        self.assertLess(why.index('“主人加的大节”'), why.index('“怎么回”'), '最大的节排前面')
+        self.assertTrue(why.endswith('。'), why)
+        self.assertNotIn('/model', why, '换哪家由调用方按当时谁能用接上，这里只说为什么、精简哪里')
+        self.assertEqual(rs.size(text, cls), len(self.ag.AGY_RULES_HEAD.encode()) + len(text.encode()))
+        with self.assertRaises(ValueError): rs.check(text, rules, None, limit=100)
+        self.assertEqual(rs.overrun('x', 'x', 24 * 1024), '')   # 老的写法：直接给上限，按 agy 说
+
+    def test_member_version_is_checked_too(self):
+        """成员和任务那一份装不下时说的是它自己的构成就（共享节、档案、常驻提示词），不是主控的。"""
+        f = Path(self.t.RULES); f.write_text(read(f) + '- 很长的一条\n' * 1500, encoding='utf-8')   # 接在“安全底线”（共享节）后面
+        why = self.t.rules_fit('agy', kind='task', member=self.t.members.lead_of(self.t._me(), 'proj')['name'])
+        self.assertIn('超过 agy 的', why); self.assertIn('rules.shared', why); self.assertNotIn('tasks.py docs 主控 里有）', why)
+        self.assertEqual(self.t.rules_fit('devin', kind='task', member='x'), '')
+
+    def test_adapter_refuses_to_write_through_the_same_check(self):
+        """agy 适配器写盘前那一道也是它：超限不写钩子和守则，说的是同一段话。"""
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d) / 'ws'; ws.mkdir(); rf = Path(d) / 'rules.md'
+            rf.write_text(self.t.chat_text() + '- 很长的一条\n' * 1500, encoding='utf-8')
+            ag = self.ag.Agy({'model': 'gemini-4-neon'})
+            why = ag._write_ws(self.t._me(), str(ws), str(rf), str(Path(d) / 'm' / 'agents.json'))
+            self.assertEqual(why, self.rs.check(read(rf), '', self.ag.Agy))
+            self.assertFalse((ws / '.agents').exists())
+
+    def test_no_module_compares_the_byte_limit_on_its_own(self):
+        """静态守着：上限和文件头的常量只在适配层，比字节的只在 rules_size；tasks、bridge、members 只调 rules_fit / check。"""
+        for p in sorted((ROOT / 'app').glob('*.py')):
+            src = p.read_text(encoding='utf-8')
+            if p.name != 'agents.py': self.assertNotRegex(src, r'AGY_RULES_(MAX|HEAD)', p.name)
+            if p.name not in ('agents.py', 'rules_size.py'): self.assertNotRegex(src, r'rules_max|rules_head', p.name)
 
 
 if __name__ == '__main__':

@@ -731,6 +731,17 @@ def _check_member_model(tk, ag, model, ctx):
     return tk.agents.check_member_model(tk._me(), ag, model, owner_direct(ctx))
 
 
+def _rules_refusal(tk, ag, m):
+    """给这个成员换智能体之前当场核对：这家的规则文件装不装得下成员那一份（准则、共享节、档案、常驻提示词、清单；字节只在 rules_size 算）。
+    装不下返回“先不换”的回执（为什么、成员照旧），装得下、这家没有上限都是空串。"""
+    fit = getattr(tk, "rules_fit", None)
+    if not fit: return ""
+    try: prof = profile(tk, m)   # 还没存盘的成员（member add）渲染不出档案就按没有算
+    except Exception: prof = ""
+    why = fit(ag, kind="task", project=m.get("project") or "", role=m.get("role") or "", member=m.get("name") or "", profile=prof)
+    return tk.tr("model.rules_refuse_member", label=tk.agents.AGENTS[ag].label, name=m["name"], why=why) if why else ""
+
+
 def _review_model(tk, ag, tpl):
     """评审成员自动用 Devin 时：主人已经定下 Devin 模型就用主人定的；没定保持原来的免费档。"""
     if ag != "devin" or tpl != "评审": return ""
@@ -794,6 +805,7 @@ def add(tk, req, ctx):
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
          "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
+    if ag != "claude" and (why := _rules_refusal(tk, ag, m)): return False, why   # 规则文件装不下：不建，回了“建好了”它的第一轮也开不了工
     if cloud is not None: m["cloud"] = cloud
     with _lock(tk):
         d = load(tk)
@@ -924,6 +936,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
     else:
         info = tk.agents.profile(tk._me(), ag, probe=False)
         if not info.get("usable"): return False, tk.agents.refusal(info)
+        if why := _rules_refusal(tk, ag, m): return False, why   # 规则文件装不下就不换：回了“定下了”它下一轮也开不了工
         rows = {x["id"]: x for x in tk.agents.legal_model_rows(info)}
         if want not in rows:
             choices = "、".join(list(rows)[:5]) or "没有可选项"
@@ -961,6 +974,7 @@ def set_(tk, req, ctx):
         if ag != "claude":
             ai = tk.agents.profile(tk._me(), ag, probe=False)
             if not ai["usable"]: return False, tk.agents.refusal(ai)
+            if why := _rules_refusal(tk, ag, m): return False, why   # 规则文件装不下就不换：回了“改好了”它下一轮也开不了工
         ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
