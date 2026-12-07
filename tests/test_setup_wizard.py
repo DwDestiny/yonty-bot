@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -323,6 +324,33 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual(tree(self.inst, touched=False), before, f"第 {k} 步失败后实例没回到生成前的样子")
                 self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
         self.assertGreater(k, 1, "换入至少该有两步，不然这个测试什么都没试到")
+
+    def test_rollback_never_deletes_a_file_whose_backup_is_missing(self):
+        """换入中途失败，回滚时发现某个被覆盖文件的备份不见了：那一条绝不删（它还没被换，原文件还在），别的照常还原；
+        哪一条没还原、备份留在哪都要说出来，带着备份的暂存目录不撤。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
+        real, moves = os.rename, []
+        holder = [x for x in os.listdir(self.root) if "yb-setup" in x]
+        self.assertEqual(holder, [], "上一次成功之后不该留暂存目录")
+        def lose_backup_then_fail(src, dst):
+            moves.append(dst)
+            if len(moves) == 2:
+                holder[:] = [x for x in os.listdir(self.root) if "yb-setup" in x]
+                for bak in os.listdir(os.path.join(self.root, holder[0], "backup")):
+                    if bak.endswith("-" + os.path.basename(dst)): os.unlink(os.path.join(self.root, holder[0], "backup", bak))
+                raise OSError(errno.ENOSPC, "No space left on device", dst)
+            return real(src, dst)
+        with mock.patch.object(S.os, "rename", lose_backup_then_fail):
+            got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=None)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertIn("备份找不到了", self.err.getvalue(), "没还原的那一条要点名")
+        self.assertIn("留在这里", self.err.getvalue(), "备份留在哪要说清")
+        self.assertIn("没还原的见上面的回滚提示", self.err.getvalue())
+        self.assertEqual(tree(self.inst, touched=False), before, "备份不见了的那一条被删了，或者别的没还原")
+        self.assertEqual(len(holder), 1, "有没还原的说明时，带着备份的暂存目录该留着")
+        shutil.rmtree(os.path.join(self.root, holder[0]))
 
     def test_generated_files_name_the_instance_not_the_staging_copy(self):
         """实例是对着暂存副本生成的：服务文件、钩子命令、守则里写的得是实例目录，不能留着暂存目录的路径。"""

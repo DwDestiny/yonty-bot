@@ -1102,9 +1102,10 @@ class Wizard:
     def commit_stage(self, holder, inst):
         """把暂存目录里和实例不一样的条目逐个换进实例（rename）。被覆盖的先备份到临时目录的 backup/ 里、记一笔，再动；
         中途失败按这笔记录倒着还原。记录是回滚的唯一依据：没记的绝不删，备份找不到了的那一条也不删。
-        实例里原来有、暂存里没有的（比如 scaffold 清掉的旧 release）不删。返回没还原回去的说明，空列表就是没出事或者全还原了。"""
+        实例里原来有、暂存里没有的（比如 scaffold 清掉的旧 release）不删。没还原回去的说明马上打出来，记进 self.rollback_left：
+        换入抛错往外走的时候它也带得出去，收尾和中止时据此说清还留下了什么。"""
         stage, backup = self.stage, os.path.join(holder, "backup")
-        log, errors = [], []      # (最终路径, 备份或 None, 原来是 file/link/dir；None 是原来没有；newdir 是这次建的上级目录)
+        log = []                  # (最终路径, 备份或 None, 原来是 file/link/dir；None 是原来没有；newdir 是这次建的上级目录)
         is_dir = lambda p: os.path.isdir(p) and not os.path.islink(p)
 
         def ensure_dir(path):
@@ -1152,7 +1153,7 @@ class Wizard:
                         if is_dir(final): shutil.rmtree(final)
                         elif os.path.lexists(final): os.unlink(final)
                     elif not os.path.lexists(bak):         # 备份拿不到：这一条绝不删
-                        errors.append(self.T("setup.rollback_failed", path=final, why=self.T("setup.rollback_backup_missing")))
+                        self.note_rollback(self.T("setup.rollback_failed", path=final, why=self.T("setup.rollback_backup_missing")))
                     elif kind == "dir":
                         if is_dir(final): shutil.rmtree(final)
                         elif os.path.lexists(final): os.unlink(final)
@@ -1164,7 +1165,7 @@ class Wizard:
                         if kind == "link": os.symlink(os.readlink(bak), final)
                         else: shutil.copy2(bak, final)
                 except OSError as e:
-                    errors.append(self.T("setup.rollback_failed", path=final, why=f"{type(e).__name__}: {e}"))
+                    self.note_rollback(self.T("setup.rollback_failed", path=final, why=f"{type(e).__name__}: {e}"))
 
         # 换入这一下不许被打断：Ctrl-C、挂断先挡住，换完（或还原完）再放出来。不在主线程里挡不住就不挡。
         mask = None
@@ -1185,7 +1186,11 @@ class Wizard:
                 try: signal.pthread_sigmask(signal.SIG_SETMASK, mask[0])
                 except KeyboardInterrupt:
                     if not done: raise        # 换入成功那一刻按下的 Ctrl-C：实例已经完整，不算中断
-        return errors
+
+    def note_rollback(self, why):
+        """一条没还原回去的说明：马上打出来，也记着；收尾和中止时据此说清还留下了什么。"""
+        self.rollback_left.append(why)
+        self.say(why, error=True)
 
     def after_failed_generate(self, holder, workdir, workdir_preexisted):
         """生成没成：实例没动过。撤掉暂存目录和这次新建的工作目录，lark-cli 的全局配置回到原样；
@@ -1352,13 +1357,10 @@ class Wizard:
             if merged != old_cat: fsio.write_json(self.staged_path(cat_file, inst), merged, indent=1)
             # 全部生成成功，才开始换进实例。
             try:
-                errs = self.commit_stage(holder, inst)
+                self.commit_stage(holder, inst)
             except OSError as e:
                 raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=f"{type(e).__name__}: {e}"), self.T("setup.commit_failed_how")) from e
             committed = True
-            for err in errs:
-                self.say(err, error=True)
-                self.rollback_left.append(err)
         except KeyboardInterrupt:
             if not committed:
                 self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)

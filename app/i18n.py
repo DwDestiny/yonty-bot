@@ -921,7 +921,7 @@ TEXT = {
     "setup.generate_error_how": {"zh": '检查实例目录和权限；已有实例没动，这次新建的文件已撤掉。', "en": 'Check the instance directory and permissions; the existing instance was not touched and files created this time were removed.'},
     "setup.stage_failed": {"zh": '实例旁边建不出暂存目录：{path}（{why}）', "en": 'Could not create the staging directory next to the instance: {path} ({why})'},
     "setup.commit_failed": {"zh": '把生成好的文件换进实例时没换成：{path}（{why}）', "en": 'A generated file could not be moved into the instance: {path} ({why})'},
-    "setup.commit_failed_how": {"zh": '实例已按备份还原成生成前的样子。检查磁盘空间、权限和挂载状态后重跑；重跑时原值作缺省。', "en": 'The instance was restored from its backups to how it was before generation. Check disk space, permissions and mounts, then rerun; old values become defaults.'},
+    "setup.commit_failed_how": {"zh": '实例已尽量按备份还原成生成前的样子，没还原的见上面的回滚提示。检查磁盘空间、权限和挂载状态后重跑；重跑时原值作缺省。', "en": 'The instance was restored from its backups as far as possible to how it was before generation; anything not restored is listed in the rollback messages above. Check disk space, permissions and mounts, then rerun; old values become defaults.'},
     "setup.workdir_is_instance": {"zh": '工作目录不能是实例目录本身：{path}', "en": 'The work directory cannot be the instance directory itself: {path}'},
     "setup.workdir_is_instance_how": {"zh": '换一个目录，比如实例旁边的 work。', "en": 'Choose another directory, such as work next to the instance.'},
     "setup.health_missing": {"zh": '体检没过，缺：{missing}', "en": 'Health check failed; missing: {missing}'},
