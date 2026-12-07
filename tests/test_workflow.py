@@ -303,6 +303,35 @@ class SecureRead(unittest.TestCase):
         w = self.read_project(os.path.join(self.e.work, 'nope'))
         self.assertEqual(w['body'], ''); self.assertIn('不存在', w.get('error', ''))
 
+    def test_read_fails_closed_when_the_real_path_cannot_be_confirmed(self):
+        """拿不到句柄的真实路径（/proc 被盖掉，或被换成指向无害目录的假链接）：能用的自定义工作流也读不了，明说确认不了身份，不悄悄只按 inode 放行。"""
+        wf = self.write_wf(os.path.join(self.e.work, 'plain-wf'), 'PLAIN-WF-BODY')
+        self.assertEqual(self.read_project(wf)['body'], 'PLAIN-WF-BODY')
+        real = os.readlink
+        def masked(p, *a, **k):
+            if str(p).startswith("/proc/self/fd/"): raise FileNotFoundError("/proc 被盖掉了")
+            return real(p, *a, **k)
+        def spoofed(p, *a, **k):
+            return str(self.e.work) if str(p).startswith("/proc/self/fd/") else real(p, *a, **k)
+        for fake in (masked, spoofed):
+            with self.subTest(fake=fake.__name__), mock.patch.object(os, "readlink", fake):
+                w = self.read_project(wf)
+                self.assertEqual(w['body'], '', w); self.assertIn('没法确认文件身份', w['error'], w)
+
+    def test_real_path_of_an_unlinked_object_is_rejected_and_a_literal_deleted_name_is_not(self):
+        """fd_path 回头核对真实路径：读的过程中被删掉的对象（/proc 给的路径带“ (deleted)”）拒；名字里真带这串的活文件照常用。"""
+        w = self.t._mod('wfpath'); fb = w._Forbid(str(self.e.inst), self.e.b.CFG)
+        gone = os.path.join(self.e.work, 'gone.md'); fd = os.open(gone, os.O_RDONLY | os.O_CREAT, 0o644); self.addCleanup(os.close, fd)
+        os.unlink(gone)
+        with self.assertRaises(w.WorkflowError) as cm: w.fd_path(fd, gone, fb)
+        self.assertIn('没法确认文件身份', str(cm.exception))
+        alive = os.path.join(self.e.work, 'x (deleted).md')
+        with open(alive, 'w', encoding='utf-8') as f: f.write('LITERAL-NAME-BODY')
+        fd2 = os.open(alive, os.O_RDONLY | os.O_NOFOLLOW); self.addCleanup(os.close, fd2)
+        self.assertEqual(w.fd_path(fd2, alive, fb), alive)
+        os.rename(alive, alive + '.moved')   # 对象挪了位置：真实路径跟着对象走，不是原来那个写法
+        self.assertEqual(w.fd_path(fd2, alive, fb), alive + '.moved')
+
     def test_root_replaced_by_a_symlink_after_saving_is_rejected(self):
         f = os.path.join(self.e.work, 'one.md')
         with open(f, 'w', encoding='utf-8') as x: x.write('ORIGINAL')

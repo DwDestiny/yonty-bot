@@ -394,6 +394,23 @@ class HardeningTest(PackBase):
         finally:
             self.t.CFG = old
 
+    def test_entry_fails_closed_when_the_real_path_cannot_be_confirmed(self):
+        """拿不到打开后句柄的真实路径（/proc 被盖掉，或 /proc/self/fd 被换成指向无害目录的假链接）：一律拒绝，合规的包也拒；
+        身份表里没有、只靠路径规则才认得出的目录更拒。变异：fd_path 恒返回空串时，这一条会红。"""
+        real = os.readlink
+        def masked(p, *a, **k):
+            if str(p).startswith("/proc/self/fd/"): raise FileNotFoundError("/proc 被盖掉了")
+            return real(p, *a, **k)
+        def spoofed(p, *a, **k):
+            return str(self.dir) if str(p).startswith("/proc/self/fd/") else real(p, *a, **k)
+        p = self.make_pack(); self.assertTrue(self.validate(p)["ok"])
+        inside = Path(self.e.inst) / "prompts-under-instance"; inside.mkdir()   # 实例目录下的子目录：身份表里只有实例目录自己
+        for fake in (masked, spoofed):
+            with self.subTest(fake=fake.__name__), mock.patch.object(os, "readlink", fake):
+                for path in (str(p), str(inside)):
+                    out = self.validate(path)
+                    self.assertIn("E_PACK_DIR", self.codes(out), (path, out))
+
     def test_receipt_wire_escapes_nonutf8_names_and_bounds_long_names(self):
         p = self.make_pack()
         fd = os.open(os.fsencode(str(p)) + b"/bad-\xff.md", os.O_WRONLY | os.O_CREAT, 0o644)

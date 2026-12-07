@@ -161,7 +161,8 @@ def forbidden(p, inst, cfg):
 
 class TreeForbid:
     """目录制品（SkillHub 来源、模式包）的禁区：wfpath 的凭据/私密/系统目录，加实例目录及其上级；家目录本身也不许当制品根。
-    判断只认打开后的 fd：优先用 /proc/self/fd 拿到的真实路径查字符串规则，再按 (st_dev, st_ino) 查同一个实体；调用方写什么样拼法都不参与判断。
+    判断只认打开后的 fd：每一级都必须拿到真实路径（fd_path：读 /proc/self/fd 并和 inode 核对，拿不到一律拒绝），最后一级按 (st_dev, st_ino) 和真实路径判；
+    调用方写什么样拼法都不参与判断。
     路径不存在时另走 missing_why：按规范化后的路径前缀和已打开的最近一级祖先目录的真实身份判，在禁区的先报禁区，不报不存在。"""
 
     def __init__(self, inst, cfg):
@@ -198,14 +199,17 @@ class TreeForbid:
     def forbidden_error(self, where, why):
         return WorkflowError(f"directory source {safe_display(where)} is forbidden: {why}")
 
+    def cannot_confirm(self, where, detail):
+        return WorkflowError(f"cannot confirm directory source identity at {safe_display(where)}: {detail}")
+
     def fd_check(self, fd, where, final=True):
+        """每一级都要拿到真实路径（fd_path 里连 inode 一起核对，拿不到一律拒绝）。禁区的身份表和路径规则只在最后一级算：
+        家目录、实例目录的上级是逐级打开必经的，路过不算；<实例>/../x 这类先经过实例目录再上去的写法，最后的落点说了算。"""
         try: st = os.fstat(fd)
-        except OSError as e: raise WorkflowError(f"cannot confirm directory source identity at {safe_display(where)}: {e.strerror or type(e).__name__}") from None
-        why = self.ids.get((st.st_dev, st.st_ino), "")
-        if why and not final: why = ""
-        canon = fd_path(fd)
-        if not why and canon: why = self.path_why(canon)
-        if why and not final: why = ""
+        except OSError as e: raise self.cannot_confirm(where, e.strerror or type(e).__name__) from None
+        canon = fd_path(fd, where, self)   # 拿不到真实路径一律拒绝，没有“读不到就当没有”的分支
+        if not final: return
+        why = self.ids.get((st.st_dev, st.st_ino), "") or self.path_why(canon)
         if why: raise self.forbidden_error(where, why)
 
 
@@ -241,45 +245,57 @@ class _Forbid:
     def forbidden_error(self, where, why):
         return workflow_forbidden(where, why)
 
+    def cannot_confirm(self, where, detail):
+        return WorkflowError(f"读不到工作流：{safe_display(where)} 没法确认文件身份（{detail}）")
+
     def fd_check(self, fd, where, final=True):
+        """逐级都查：先按 (st_dev, st_ino) 查禁区的身份表，再按 fd_path 拿到的真实路径查路径规则；拿不到真实路径一律拒绝。"""
         try: st = os.fstat(fd)
-        except OSError as e: raise WorkflowError(f"读不到工作流：{safe_display(where)} 没法确认文件身份（{e.strerror or type(e).__name__}）") from None
+        except OSError as e: raise self.cannot_confirm(where, e.strerror or type(e).__name__) from None
         why = self.ids.get((st.st_dev, st.st_ino), "")
-        canon = fd_path(fd)
-        if not why and canon: why = self.path_why(canon)
+        canon = fd_path(fd, where, self)
+        if not why: why = self.path_why(canon)
         if why: raise self.forbidden_error(where, why)
 
 
-def fd_path(fd):
-    """Linux 上按 fd 取它已经打开的对象的规范路径；拿不到或对象已删除时返回空串，调用方只能靠 inode 精确比对。"""
+def fd_path(fd, where, fb):
+    """按 fd 取它已经打开的对象的真实路径（读 /proc/self/fd），再回头核对这个路径现在指的就是这个句柄的对象。
+    拿不到、对象已被删除、路径和句柄对不上，一律抛 WorkflowError（fb.cannot_confirm）：没有“读不到就当没有”的分支。
+    /proc 的内容只当线索：进程能把自己的 /proc 换掉，所以要和 fstat 的 (st_dev, st_ino) 对得上才用。"""
+    def no(detail): raise fb.cannot_confirm(where, detail)
     try: p = os.readlink(os.path.join("/proc/self/fd", str(int(fd))))
-    except (OSError, ValueError): return ""
-    if p.endswith(" (deleted)"): return ""
-    return os.path.normpath(p)
+    except (OSError, ValueError) as e: no(f"real path unavailable ({e.strerror or type(e).__name__})")
+    p = os.path.normpath(p)
+    if not p.startswith(os.sep): no("real path is not absolute")
+    try: st_p = os.stat(p)   # 读的过程中被删掉的对象：/proc 给的路径带“ (deleted)”，stat 不到，照样拒；名字里真带这串的活文件能 stat 到并对得上
+    except OSError as e: no(f"real path no longer resolves ({e.strerror or type(e).__name__})")
+    try: st_fd = os.fstat(fd)
+    except OSError as e: no(f"cannot stat the open handle ({e.strerror or type(e).__name__})")
+    if not same_node(st_fd, st_p): no("real path and file identity disagree")
+    return p
 
 def workflow_forbidden(where, why):
     """禁区错误的统一文案：fd 真实身份判断的各层共用，避免同一句话散成多份。"""
     return WorkflowError(f"工作流路径 {safe_display(where)} {why}，不能用")
 
 
-def zone_why(fb, fd):
+def zone_why(fb, fd, where):
     """已经打开的目录 fd 本身是不是整个子树都在禁区里的地方（系统目录、凭据路径、私密路径、实例运行态；模式包和 SkillHub 另加实例目录自己）。
-    先按 (st_dev, st_ino) 查禁区的身份表，再按它的真实路径查。返回原因；不在禁区是空串。"""
+    先按 (st_dev, st_ino) 查禁区的身份表，再按它的真实路径查；身份和真实路径拿不到一律拒绝。返回原因；不在禁区是空串。"""
     try: st = os.fstat(fd)
-    except OSError: return ""
+    except OSError as e: raise fb.cannot_confirm(where, e.strerror or type(e).__name__) from None
     why = fb.zones.get((st.st_dev, st.st_ino), "")
     if why: return why
-    canon = fd_path(fd)
-    return fb.zone_path_why(canon) if canon else ""
+    return fb.zone_path_why(fd_path(fd, where, fb))
 
 
-def missing_why(fb, parentfd, cand, whole):
+def missing_why(fb, parentfd, cand, whole, where):
     """某一级打不开是因为不存在：这个落点在不在禁区里。fb 是禁区判官（_Forbid 或 TreeForbid）。
     先按规范化后的路径前缀判整条路径（whole）和打不开的那一级（cand），再看已经打开的最近一级祖先目录（parentfd）的真实身份。
     返回原因；都不在禁区是空串，调用方才报不存在。"""
     for q in (whole, cand):
         if q and (why := fb.path_why(os.path.normpath(q))): return why
-    return zone_why(fb, parentfd)
+    return zone_why(fb, parentfd, where)
 
 
 def _shown(stack, part=""):
@@ -463,7 +479,7 @@ def _open_one(fd, part, flags, stack, missing, forbid=None, whole=""):
         except (OSError, NotImplementedError): pass
         if e.errno == errno.ELOOP or is_link: raise WorkflowError(f"工作流路径经过软链接 {where}，不能用：软链接的落点可能换成私密或系统文件") from None
         if e.errno in (errno.ENOENT, errno.ENOTDIR):
-            if forbid and (why := missing_why(forbid, fd, where, whole)): raise forbid.forbidden_error(whole or where, why) from None
+            if forbid and (why := missing_why(forbid, fd, where, whole, where)): raise forbid.forbidden_error(whole or where, why) from None
             if e.errno == errno.ENOTDIR: raise WorkflowError(f"读不到工作流：{where} 的上一级不是目录") from None
             raise WorkflowError(missing) from None
         raise WorkflowError(f"读不到工作流：{where} 打不开（{e.strerror or type(e).__name__}）") from None
