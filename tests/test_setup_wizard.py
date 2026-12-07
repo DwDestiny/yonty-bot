@@ -494,6 +494,77 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn("instance", err.getvalue())
         self.assertEqual(os.listdir(play), [], "类型错的答案不该往下建实例")
 
+    def test_answers_type_check_follows_the_declared_shape(self):
+        """类型校验按形状表走，不猜像不像答案容器：答案键下面再套字典，哪怕字典里的键向导也认得，也算类型错并点名这个键
+        （instance={"instance_dir": {"instance_dir": "x"}} 曾建出名叫 {"instance_dir": "x"} 的实例）；容器键下面只收答案对象。"""
+        for key, val, named in (("instance", {"instance_dir": {"instance_dir": "x"}}, "instance_dir"),
+                                ("instance_dir", {"instance_dir": "x"}, "instance_dir"),
+                                ("steps", {"generate": {"name": {"name": "x"}}}, "name"),
+                                ("credentials", {"app_secret": {"app_secret": "x"}}, "app_secret"),
+                                ("im", {"channel": {"channel": "feishu"}}, "channel"),
+                                ("feishu", {"app_id": {"app_id": "x"}}, "app_id"),
+                                ("generate", {"instance_dir": "x", "name": ["ok", 5]}, "name"),
+                                ("generate", "x", "generate"), ("credentials", "x", "credentials"), ("feishu", "x", "feishu"),
+                                ("steps", {"generate": {"instance": ["x"]}}, "instance")):
+            with self.subTest(key=key, val=val):
+                with self.assertRaisesRegex(ValueError, named): self.run_wizard(self.answers(**{key: val}))
+        for raw in ([1], "x", 1.5, True):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "object"):
+                    S.Wizard(answers=raw, interactive=False, env=dict(self.env), im_validator=self.validator)
+        self.assertFalse(self.scaffold_calls)
+        err, play = io.StringIO(), self.root / "play"
+        play.mkdir()
+        inline = self.answers(instance={"instance_dir": {"instance_dir": "x"}})
+        inline.pop("app_secret")
+        cwd = os.getcwd()
+        os.chdir(play)
+        try:
+            with contextlib.redirect_stderr(err):
+                rc = S.main(["--answers", json.dumps(inline)], out=self.out, err=self.err, env=dict(self.env),
+                            im_validator=self.validator, scaffold_runner=self.scaffold)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(rc, 2, err.getvalue() + self.err.getvalue())
+        self.assertIn("instance_dir", err.getvalue())
+        self.assertEqual(os.listdir(play), [], "自嵌套的答案不该往下建实例")
+
+    def test_stdin_answers_that_are_not_an_object_are_refused(self):
+        """--answers - 从 stdin 收到 null、数组、字符串：和文件、行内 JSON 一样算类型错，退出码 2、说清拿到的是什么，不往下跑。"""
+        for text, kind in (("null", "null"), ("[1]", "array"), ('"x"', "string")):
+            with self.subTest(text=text):
+                err = io.StringIO()
+                old = sys.stdin
+                sys.stdin = io.StringIO(text)
+                try:
+                    with contextlib.redirect_stderr(err):
+                        rc = S.main(["--answers", "-"], out=io.StringIO(), err=io.StringIO(), env=dict(self.env),
+                                    im_validator=self.validator, scaffold_runner=self.scaffold)
+                finally:
+                    sys.stdin = old
+                self.assertEqual(rc, 2, err.getvalue())
+                self.assertIn(kind, err.getvalue())
+        self.assertFalse(self.scaffold_calls)
+        self.assertFalse(self.inst.exists())
+
+    def test_answer_box_is_never_used_as_the_answer(self):
+        """只装着别的键的答案对象不会被整份当成答案：根上的 instance 对象里没有现成的 instance_dir 时按缺省目录走，
+        不建出名字就是整个字典的实例；里面再嵌一层 instance 对象的也一样。"""
+        play = self.root / "play"
+        play.mkdir()
+        cwd = os.getcwd()
+        try:
+            for instance in ({"app_id": "cli_other"}, {"instance": {"instance_dir": str(self.inst)}}):
+                with self.subTest(instance=instance):
+                    os.chdir(play)
+                    answers = self.answers(instance=instance)
+                    answers.pop("instance_dir")
+                    got = self.run_wizard(answers)
+                    self.assertEqual(got.get("instance_dir"), str(self.home / "work" / "mybot"), "答案对象被整份当成了实例目录")
+                    self.assertEqual(os.listdir(play), [])
+        finally:
+            os.chdir(cwd)
+
     def test_inline_answers_with_a_secret_are_refused(self):
         """--answers 直接给一段 JSON（它会进进程参数）时带了 secret：拒收，退出码 2，不建实例。"""
         err = io.StringIO()

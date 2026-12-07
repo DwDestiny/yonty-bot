@@ -110,11 +110,16 @@ class AnswerBook:
         add(self.raw)
         return out
 
+    @staticmethod
+    def is_answer(val):
+        """答案只收字符串，或留给同一步重试的字符串列表；字典是答案对象，不是答案，读的时候跳过它去找。"""
+        return isinstance(val, (str, list))
+
     def get(self, field, step, default=MISSING, channel=""):
         names = {self.norm(x) for x in self.aliases(field)}
         for box in self.containers(step, channel):
             for key, val in box.items():
-                if self.norm(key) not in names: continue
+                if self.norm(key) not in names or not self.is_answer(val): continue
                 if isinstance(val, list):
                     if not val: continue
                     self.used_lists.add((step, field))
@@ -135,7 +140,7 @@ class AnswerBook:
         names = {self.norm(x) for x in self.aliases(field)}
         for box in self.containers(step, channel):
             for key, val in box.items():
-                if self.norm(key) not in names: continue
+                if self.norm(key) not in names or not self.is_answer(val): continue
                 if isinstance(val, list):
                     if val: return val[0]
                     continue
@@ -150,44 +155,84 @@ def load_answers(text):
             with open(os.path.expanduser(text), encoding="utf-8") as f: text = f.read()
     except (OSError, TypeError):
         pass
+    return parse_answers(text)
+
+
+def json_kind(value):
+    """一份 JSON 值叫什么；报错时点名拿到的是什么。"""
+    if value is None: return "null"
+    if isinstance(value, bool): return "a boolean"
+    if isinstance(value, (int, float)): return "a number"
+    if isinstance(value, str): return "a string"
+    if isinstance(value, list): return "an array"
+    return "an object"
+
+
+def parse_answers(text):
+    """答案文本（文件内容、行内 JSON、stdin）只能是一个 JSON 对象。"""
     try:
         data = json.loads(text)
     except (ValueError, TypeError) as e:
         raise ValueError("answers JSON is invalid: " + str(e)) from e
-    if not isinstance(data, dict): raise ValueError("answers JSON must be an object")
+    if not isinstance(data, dict): raise ValueError("answers JSON must be an object, not " + json_kind(data))
     return data
 
 
+def answer_shape():
+    """答案的形状表：向导认得的键，和每个键下面只收什么。
+
+    text：   字符串答案，或留给同一步重试的字符串列表。
+    answer： 只收一个字符串（im、instance 的列表分不清是重试答案还是别的，不收）。
+    box：    答案对象：字典，且里面至少有一个表里的键。
+    table：  步骤表：字典，里面每一步的值都是答案对象。
+    im、instance、language、controller 既是答案键又是容器键：给字符串是答案，给字典是答案对象。
+    """
+    shape = {}
+    def put(names, kinds):
+        for name in names: shape[AnswerBook.norm(name)] = kinds
+    for names in AnswerBook.FIELD_ALIASES.values(): put(names, ("text",))
+    put(("instance", "im"), ("answer", "box"))
+    put(("language", "controller"), ("text", "box"))
+    put(("credentials", "feishu", "wecom") + tuple(s for s in Wizard.STEPS if s not in ("language", "controller", "im")), ("box",))
+    put(("steps",), ("table",))
+    return shape
+
+
 def answer_type_errors(raw):
-    """--answers 里向导认得的键都必须是字符串；列表只用于同一步重试，里面也只能是字符串。
+    """--answers 的形状按形状表（answer_shape）逐键核对，不按“像不像答案容器”猜。
 
-    结构键（instance、im、steps、credentials）下面只认两种形状：答案（instance、im 的字符串）和答案容器（字典，里面有向导认得的键）。
-    字典、列表等别的形状也算类型错并点名这个键，不然整个值会被 str() 成一条答案
-    （"instance": {"a": 1} 曾建出一个名字就叫 {'a': 1} 的实例）。"""
-    canon = {}
-    for field, names in AnswerBook.FIELD_ALIASES.items():
-        for name in names: canon[AnswerBook.norm(name)] = field
-    structural = {"steps", "credentials", "instance", "im"}
-    boxes = {"steps", "credentials"}        # 只当容器用的键：值必须是答案容器
-    bad = []
-    def containerish(obj):
-        """这个字典像不像答案容器：里面有向导认得的键（答案键、结构键，或 steps 下的步骤名）。"""
-        return any(AnswerBook.norm(k) in canon or AnswerBook.norm(k) in structural or AnswerBook.norm(k) in Wizard.STEPS for k in obj)
+    答案键下面再套字典一律算类型错并点名这个键，不往字典里看：里面的键向导也认得也不行
+    （instance={"instance_dir": {"instance_dir": "x"}} 曾建出一个名字就叫 {'instance_dir': 'x'} 的实例）。
+    容器键下面只收答案对象；整个答案不是 JSON 对象的也算类型错。表里没有的键向导不读，不管。
+    返回 (字段, 键, 错在哪)：string 是类型错，object 是形状错，step_object 是步骤表下面不是答案对象，root 是整个答案不是对象。
+    """
+    if not isinstance(raw, dict): return [("answers", "answers", "root")]
+    shape, bad = answer_shape(), []
+    fields = {AnswerBook.norm(n): f for f, names in AnswerBook.FIELD_ALIASES.items() for n in names}
 
-    def walk(box, under_steps=False):
-        if not isinstance(box, dict): return
+    def is_box(obj):
+        return isinstance(obj, dict) and any(AnswerBook.norm(k) in shape for k in obj)
+
+    def is_text(val):
+        return isinstance(val, str) or (isinstance(val, list) and all(isinstance(x, str) for x in val))
+
+    def walk(box):
         for key, val in box.items():
             norm = AnswerBook.norm(key)
-            field = canon.get(norm)
-            if isinstance(val, dict):
-                if norm in structural and not containerish(val): bad.append((str(key), str(key), "object")); continue
-                if not field or norm in structural or containerish(val):
-                    walk(val, under_steps=norm == "steps"); continue
-            if under_steps or norm in boxes or (norm in structural and isinstance(val, list)):
-                bad.append((str(key), str(key), "object")); continue
-            if not field: continue
-            vals = val if isinstance(val, list) else [val]
-            if not all(isinstance(x, str) for x in vals): bad.append((field, str(key), "string"))
+            kinds = shape.get(norm)
+            if not kinds: continue
+            if "table" in kinds:
+                if not isinstance(val, dict): bad.append((str(key), str(key), "object")); continue
+                for name, sub in val.items():
+                    if isinstance(sub, dict): walk(sub)
+                    else: bad.append((str(name), str(name), "step_object"))
+            elif isinstance(val, dict):
+                if "box" not in kinds: bad.append((fields.get(norm, str(key)), str(key), "string"))
+                elif is_box(val): walk(val)
+                else: bad.append((str(key), str(key), "object"))
+            elif not (("text" in kinds and is_text(val)) or ("answer" in kinds and isinstance(val, str))):
+                if fields.get(norm): bad.append((fields[norm], str(key), "string"))
+                else: bad.append((str(key), str(key), "object"))
     walk(raw)
     return bad
 
@@ -307,6 +352,11 @@ class Wizard:
         bad_types = answer_type_errors(answers or {})
         if bad_types:
             field, key, kind = bad_types[0]
+            if kind == "root":
+                raise ValueError(f"answers must be a JSON object / 答案必须是一个 JSON 对象（见 docs/quickstart.md）")
+            if kind == "step_object":
+                raise ValueError(f'answers key "{key}" under steps must be an object with keys the wizard knows / '
+                                 f'steps 下的答案键 {key} 要是答案对象（见 docs/quickstart.md）')
             if kind == "object":
                 raise ValueError(f'answers key "{key}" has the wrong shape: give a string or an object with keys the wizard knows / '
                                  f'答案键 {key} 的形状不对：要是字符串答案，或是键为向导认得的名字的答案对象（见 docs/quickstart.md）')
@@ -1350,7 +1400,7 @@ def main(argv=None, **kw):
     try:
         inline = False
         if ns.answers == "-":
-            answers = json.loads(sys.stdin.read())
+            answers = parse_answers(sys.stdin.read())
         else:
             inline = bool(ns.answers and not os.path.exists(os.path.expanduser(ns.answers)))
             answers = load_answers(ns.answers) if ns.answers else {}
