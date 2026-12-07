@@ -41,7 +41,7 @@
 
 - 不提交任何实例数据：真实的用户名、群和用户 ID、应用凭证、云端环境 ID、私人路径。`tests/` 里有扫描，提交前跑 `python3 -m unittest discover tests`。
 - 改任务状态只能经过 `tasks.update`，它按 `TRANSITIONS` 表校验，不在表里的转换报错。`_force` 只给测试造场景用。
-- 写实例状态只经 `fsio.write_json` / `fsio.write`（要逐级确认父目录的用 `wfpath.write_atomic`）。入口之外自己开写句柄、自己起临时名、自己起 `threading.Lock()`、带 `timeout` 的 `subprocess.run`，都要在状态原子性棘轮（`tests/` 下名字带 `atomic` 的 `test_*_ratchet.py`）的登记表里写明为什么，条数只许减；固定的和只带 pid 的临时名登记不了，直接红。
+- 写实例状态只经 `fsio.write_json` / `fsio.write` / `fsio.patch_json`（要逐级确认父目录的用 `wfpath.write_atomic`；实例 `config.json` 的局部改动只走 `patch_json`）。入口之外自己开写句柄、自己起临时名、自己起 `threading.Lock()`、带 `timeout` 的 `subprocess.run`，都要在状态原子性棘轮（`tests/` 下名字带 `atomic` 的 `test_*_ratchet.py`）的登记表里写明为什么，条数只许减；固定的和只带 pid 的临时名登记不了，直接红。
 - 起外部程序只认绝对真实路径，不按 PATH 名字找：`app/` 里引用 `shutil.which`、起子进程的函数被提到、读写 PATH，只许在登记过的位置；新代码的智能体程序走 `agents._exe()`。存量在找程序的棘轮（`tests/` 下名字带 `exec_path` 的 `test_*_ratchet.py`）里逐处登记并写明为什么，只许减。
 - 写进提示词的规矩，能改成代码或钩子硬拦的就不要只写在提示词里。这条只管 bot 自己的规矩（身份、权限、任务状态、投递）。每个人干活的办法（怎么定版本、怎么拆、怎么验收）不写进 bot 的提示词和代码，放进可替换的工作流 skill，见 [docs/workflow.md](docs/workflow.md)。
 - 新增、移动、改名文件后，按 L3 → L2 → L1 更新目录地图（L2 是 `app/AGENTS.md`、`docs/AGENTS.md`）。L1 只在层次或规矩变了时才改：加一个测试文件或 `app/` 模块，写好它自己的文件头、改 L2 就够。L2 单个不超过 8KB，只写目录职责和成员清单（每个文件一行：放什么），不按任务累积说明；做法、来历和细节写进文件头（L3）或 docs/，测试卡着。

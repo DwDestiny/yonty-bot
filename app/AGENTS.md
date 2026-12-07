@@ -40,7 +40,7 @@
 | `deps.json` | 系统依赖清单；带 `agent` 的项还登记 Agent 程序的装法 `install`。见 [docs/config.md](../docs/config.md) |
 | `devices.py` | 设备租约 |
 | `feishu_tasks.py` | 飞书任务同步 |
-| `fsio.py` | 实例状态原子写的唯一入口（`write`、`create`、`read`，不跟软链接） |
+| `fsio.py` | 实例状态原子写的唯一入口（`write`、`create`、`read`、`patch_json`，不跟软链接）；细节见文件头 |
 | `gate.py` | 验证闸门怎么跑 |
 | `grants.py` | 读权限申请：主人批了服务替智能体读 |
 | `i18n.py` | 中英双语文案、协议词别名和实例语言的地基；哪些模块已接入见文件头 |
