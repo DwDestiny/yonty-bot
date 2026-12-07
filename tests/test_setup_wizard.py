@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -503,6 +504,46 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(tree(self.inst), before, "被挡下的安装不该动实例")
         fcntl.flock(fd, fcntl.LOCK_UN)
         self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+
+    def test_second_process_is_refused_while_a_child_holds_the_instance_lock(self):
+        """两个真进程交错：子进程先拿着实例目录的锁（向导和 scaffold 锁的是同一把），这时另起的向导进程被拒：
+        说清原因、退出码 1、实例一个字节不动，拿着锁的子进程不受打扰；子进程退出后同一条命令照常做完。"""
+        self.inst.mkdir()
+        before = tree(self.inst)
+        holder, ready = self.root / "holder.py", self.root / "locked"
+        holder.write_text(
+            "import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "with open(sys.argv[2], 'w') as f: f.write(str(os.getpid()))\n"   # 拿到锁了才留记号
+            "time.sleep(60)\n", encoding="utf-8")
+        child = subprocess.Popen([sys.executable, str(holder), str(self.inst), str(ready)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (child.kill(), child.wait()))   # 只结束这里自己起的进程
+        end = time.time() + 20
+        while not ready.exists():
+            if child.poll() is not None: self.skipTest("这个文件系统不支持 flock")
+            if time.time() > end: self.fail("子进程 20 秒内没拿到锁")
+            time.sleep(0.05)
+        check = self.root / "check.py"
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        path = self.root / "answers.json"
+        path.write_text(json.dumps(self.answers()), encoding="utf-8")
+        env = dict(self.env, YB_SETUP_IM_CHECK=f"{check}:check")
+        def go():   # 另一个真进程：和子进程交错着跑的向导
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=env, capture_output=True, text=True, timeout=90)
+        refused = go()
+        out = refused.stdout + refused.stderr
+        self.assertEqual(refused.returncode, 1, out)
+        self.assertIn("另一个安装/升级正在跑：" + str(self.inst), out)
+        self.assertIn("等它做完再来", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(tree(self.inst), before, "被拒的向导不该动实例")
+        self.assertIsNone(child.poll(), "拿着锁的子进程不该被打扰")
+        child.kill(); child.wait()      # 子进程被杀，锁随进程放开
+        done = go()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((self.inst / "yonty-bot.json").is_file())
+        self.assertTrue(os.readlink(self.inst / "current").startswith("releases/"))
 
     def test_generated_files_name_the_instance_not_the_staging_copy(self):
         """实例是对着暂存副本生成的：服务文件、钩子命令、守则里写的得是实例目录，不能留着暂存目录的路径。"""
