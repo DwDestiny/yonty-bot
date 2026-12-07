@@ -452,6 +452,7 @@ TEXT = {
     "pack.err.answer_missing": {"zh": "必填问题没有答案：{detail}", "en": "required question has no answer: {detail}"},
     "pack.err.answer_type": {"zh": "答案类型不合规：{detail}", "en": "answer type is invalid: {detail}"},
     "pack.err.agent_unavailable": {"zh": "候选智能体都不可用：{detail}", "en": "no candidate agent is usable: {detail}"},
+    "pack.err.limit": {"zh": "超出资源上限：{detail}", "en": "resource limit exceeded: {detail}"},
     "ops.pack.help": {"zh": "模式包：校验包目录，或按答案生成启用计划（只读，不写状态、不启动智能体）", "en": "packs: validate a pack directory or render an activation plan (read-only; no state writes, no agent programs)"},
     "ops.pack.do": {"zh": "validate 校验；plan 生成启用计划", "en": "validate checks the pack; plan renders the activation plan"},
     "ops.pack.dir": {"zh": "模式包目录", "en": "pack directory"},
@@ -459,6 +460,11 @@ TEXT = {
     "ops.pack.stdin": {"zh": "答案 JSON 对象（不写 --answers-file 时读）", "en": "answers JSON object (read when --answers-file is omitted)"},
     "pack.owner_only": {"zh": "模式包只在{owner}私聊里由主控校验和出计划。", "en": "packs can only be validated or planned by the controller in {owner} private chat."},
     "pack.healthcheck_command_why": {"zh": "包作者声明的只读体检命令：{run}", "en": "read-only healthcheck command declared by the pack author: {run}"},
+    "pack.approval.content": {"zh": "包要引入的指令或文件内容；核对目标、哈希和字节数", "en": "instruction or file content introduced by the pack; check the target, hash and byte count"},
+    "pack.approval.agent_choice": {"zh": "包指定的智能体、模型或思考档；会影响执行者和外部服务", "en": "agent, model or effort chosen by the pack; this affects the executor and external services"},
+    "pack.approval.workflow": {"zh": "包指定的项目工作流；绝对路径内容由启用时的安全读取再次核对", "en": "project workflow chosen by the pack; absolute-path content is checked again by secure reading at enable time"},
+    "pack.approval.trigger_command": {"zh": "包作者声明的命令原文；启用前必须逐项批准", "en": "command text declared by the pack author; approve each item before enabling"},
+    "pack.approval.run_policy": {"zh": "包指定的预算、去重或安静规则；会影响花费和投递", "en": "budget, dedupe or quiet rules chosen by the pack; these affect cost and delivery"},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

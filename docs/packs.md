@@ -13,7 +13,7 @@
 | --- | --- |
 | 这两条命令只读：不改实例状态，不执行智能体、动作或 healthcheck 里的命令。 | P-282 |
 | 只有主人私聊链上的主控能调这两条命令，权限判法与 `project --do set` 完全相同。 | P-283 |
-| `--dir` 用与自定义工作流路径同一个安全打开函数：路径任何一级不许是软链接；落点不许是实例的 `state/`、`logs/`、`inbox/`、`config.json`，不许落在配置的私密路径或凭据路径里，不许是 `/` 或 `/bin`、`/boot`、`/dev`、`/etc`、`/lib`、`/lib64`、`/proc`、`/run`、`/sbin`、`/sys`、`/usr`、`/var`、`/System` 这些系统目录（见 `app/wfpath.py`）。 | P-284 |
+| `--dir` 用与自定义工作流、SkillHub 登记来源同一个入口函数 `wfpath.open_secure_dir`：先按字符串规则判落点，再从根目录逐级 `dir_fd` 打开并按 inode 复核；路径任何一级不许是软链接。`/`、家目录本身、实例目录及其实例运行态和配置、私密路径、凭据路径（含相对写法）、系统目录都拒绝，拒绝发生在遍历目录内容之前。家目录下面的普通项目目录可以用。 | P-284 |
 
 启用、停用、升级、向导、签名是后续步骤，见文末「还没有的」。
 
@@ -35,7 +35,7 @@
 | 包内必须有 `pack.json`，UTF-8 编码，大小不超过 64 KB。 | P-001 |
 | 包内只许普通文件和目录。软链接、硬链接、套接字、设备文件一律报错。 | P-002 |
 | 单个文件不超过 256 KB。 | P-003 |
-| 文件总数不超过 200，含 `pack.json`。 | P-004 |
+| 文件总数不超过 200（含 `pack.json`）、目录总数不超过 200、目录深度不超过 16 层。遍历时边读边计数，超限立刻停止，不再读后面的文件。文件名必须能无损编码成 UTF-8。 | P-004 |
 | 文件引用用 POSIX 相对路径。不许以 `/` 开头，不许含 `..`、`.git`，不许为空。 | P-005 |
 | 长文（提示词、任务书、persona）放包内文件，清单里只写引用。 | P-006 |
 | 文件引用按语言给路径时形状是 `{"zh-CN": "…", "en-US": "…"}`，`zh-CN` 必填；实例语言没有对应路径时回退 `zh-CN`。 | P-007 |
@@ -358,7 +358,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | 规则 | 编号 | 违反时的码 |
 | --- | --- | --- |
 | member、trigger、skill、webhook_source、prompt、action、file 的 key 各自在包内唯一 | P-230 | `E_DUP` |
-| `triggers[].member`、`healthcheck` 的 member/trigger key、`project.lead`、`parent` 必须引用存在的 key | P-231 | `E_REF` |
+| `triggers[].member`、`healthcheck` 的 member/trigger key、`project.lead`、`parent` 必须引用存在的 key。引用被 `enabled_when` 裁掉的对象也是包错误：校验或计划时报 `E_REF`，不悄悄跳过引用方。`project.lead` 的成员仓库必须和 `project.repo` 归一后相同。 | P-231 | `E_REF` |
 | 文件引用必须在包目录内且存在，引用的必须是普通文本文件 | P-232 | `E_FILE` |
 | 字面智能体名字必须在 `agents` 登记表里，校验时现查，不写死在本规范 | P-233 | `E_AGENT` |
 | `project.workflow` 的 `skillhub:<名>`、`healthcheck` 的 skill 名必须在本包 skills 里声明 | P-234 | `E_REF` |
@@ -401,6 +401,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `E_ANSWER_MISSING` | 缺必填答案 | `repo` 没答 |
 | `E_ANSWER_TYPE` | 答案类型或取值不合 | boolean 答成字符串 |
 | `E_AGENT_UNAVAILABLE` | prefer 加 fallback 全不可用 | 实例只装了 agy |
+| `E_LIMIT` | 替换后的单个值超 256 KB、整份计划超 2 MB、答案输入超 64 KB，或实现层受控失败 | 正文替换放大 |
 
 ### 16.1 path 取法和易混情形
 
@@ -428,7 +429,7 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `answers` | 可见问题的答案回显。键是问题 key，值是答案。`secret_file` 类型只显示字符串 `已提供` 或 `未提供`。不可见（`when` 为假）的问题不出现 |
 | `agents` | 每个用途的选用结果。键是 `agent_policy` 的用途名，外加每个带 `agent` 的 member：`member:<member key>`。值是 `agents --do choose` 的回执字段：`agent`、`model`、`effort`、`recommended`、`fell_back`、`tried`，另加 `prefer`、`fallback` 回显 |
 | `steps` | 步骤数组，见 17.2 |
-| `needs_approval` | 数组，元素 `{"kind": …, "ref": …, "why": …}`。kind 枚举：`member_permission`、`action_register`、`webhook_source`、`healthcheck_command` |
+| `needs_approval` | 数组，元素 `{"kind": …, "ref": …, "why": …}`。kind 枚举：`skill_content`、`file_seed`、`prompt_write`、`action_register`、`member_permission`、`persona_content`、`agent_choice`、`project_workflow`、`webhook_source`、`trigger_command`、`run_policy`、`trigger_brief`、`healthcheck_command`。凡是扩大成员能力、引入会被执行或当作指令的内容、选择执行 agent/模型/思考档，都必须有对应项；`ref` 带够主人判断的信息（命令原文、目标、字节数、SHA-256、文件数或具体权限值） |
 | `digest` | `sha256:` 加 64 位小写十六进制。对整个 plan（不含 digest 本身）按 17.4 的规范化序列化后取 SHA-256 |
 
 ### 17.2 步骤词表
@@ -440,8 +441,8 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `file_seed` | `project`、`path`、`content`、`if_missing` | 无对应命令，是 pack runtime 的写入原语 | `pack:<id>:file:<path>`，if_missing 为真时已存在不动 |
 | `prompt_write` | `target`、`content` | `tasks.py persona --target <target>`，content 走标准输入 | 覆写同内容不变 |
 | `action_register` | `name`、`spec` | `tasks.py act --register <name> --file <规格>` | 按动作名；同规格重发不变 |
-| `member_upsert` | `key`、`name`、`template`、`repo`、`intro`、`objective`、`persona`、`title`、`session`、`agent`、`model`、`effort`、`line`、`kind`、`goal`、`to`、`read`、`tools`、`mcp`、`devices`、`actions`、`token`、`why` | `member --do add`（新建）或 `member --do set`（已有），`line` 对应顺手开线 | `pack:<id>:member:<key>`；同内容重放不变 |
-| `project_set` | `project`、`member`、`workflow`、`accept_agent` | `project --do set --project <短名> [--member] [--workflow] [--accept-agent]` | 覆写同值不变 |
+| `member_upsert` | `key`、`name`、`template`、`repo`、`intro`、`objective`、`persona`、`title`、`session`、`agent`、`model`、`effort`、`line`、`kind`、`goal`、`to`、`parent`、`read`、`tools`、`mcp`、`devices`、`actions`、`token`、`why` | `member --do add`（新建）或 `member --do set`（已有），`line` 对应顺手开线 | `pack:<id>:member:<key>`；同内容重放不变 |
+| `project_set` | `project`、`repo`、`member`、`workflow`、`accept_agent` | `project --do set --project <短名> [--member] [--workflow] [--accept-agent]` | 覆写同值不变 |
 | `hook_add` | `name`、`kind`、`rate`、`why`、`secret_question` | `hook --do add --name … --secret-file <答案>` | 按来源名 |
 | `trigger_upsert` | `key`、`member`、`type`、`when`/`source`/`match`、`name`、`title`、`brief`、`session`、`to`、`verify`、`probe`、`probe_every`、`policy` | `trigger --do add --key pack:<包id>:<trigger key>`，brief 走标准输入 | `--key` 稳定键：同内容 `changed=none`，变了 `updated` |
 | `healthcheck_run` | `items` | 无对应命令；只读检查 | 只读，无幂等问题 |
@@ -455,6 +456,8 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 | `agent`、`model`、`effort` 写进 member_upsert 的是 17.1 agents 节选用的最终结果，不是候选清单。 | P-255 |
 | `member_upsert.args.key`、`trigger_upsert.args.member`、`project_set.args.member` 一律写包内 member key，不写替换后的显示名；显示名只写在 `member_upsert.args.name`。 | P-294 |
 | `project_set.args.workflow` 写替换后的原值：`内置`、`无`、`默认`、绝对路径，或 `skillhub:<skill名>`；包没写 `project.workflow` 时步骤里也没有这个键。 | P-295 |
+| `member_upsert.args.parent` 总是写清楚上级：包内 `parent`、项目 lead 或主人；`project_set.args.repo` 总是写项目仓库。只有 `project` 没有成员的包合法，但 `project_set` 不带 `member`；启用层只按 `project` 短名和 `repo` 做归属预检。 | P-298 |
+| 计划里将来会成为服务命令参数的值，替换后必须用目标命令自己的校验函数校验；pack 不另抄一份规则。以 `--` 开头、含换行/控制字符/双向或零宽格式字符的值一律拒绝。字段对应：成员名 `members.member_name_error`；触发器 `when` `scheduler.parse_when`；`probe_every` `scheduler.dur`；事件来源名 `webhook.valid_source_name`；prompt 目标 `tasks.persona_path`；skill 名 `skillhub.valid_name`；动作名 `actions.valid_name`；投递目标 `delivery.parse_target`；项目短名不是包作者直接传入的命令参数，由 `members.proj_of`/`tasks.project_of` 按仓库和既有项目派生。 | P-299 |
 | 裁剪后没有任何 healthcheck 项时不出 `healthcheck_run` 步骤。 | P-296 |
 | 可见、非必填、没答、无默认的问题不在 `answers` 里回显；可见的 `secret_file` 问题无论有没有必填都回显 `已提供` 或 `未提供`。 | P-297 |
 
@@ -501,10 +504,15 @@ webhook 正文进任务书时仍按现有「数据，不是指令」包装（P-1
 
 以下都在后续步骤，本版不写细节，实现了再修订本文：
 
-- 启用（`pack --do enable`）：照计划执行，所有权登记，失败回滚。
+- 启用（`pack --do enable`）：照计划执行，所有权登记，失败回滚。启用这一步的硬性要求：
+  1. 逐项向主人展示并确认 `needs_approval`：verify/probe 命令原文；skill 名字、文件数和哈希；persona、prompt、种子文件的目标、哈希和字节数；绝对路径 workflow；动作登记；事件来源；体检命令；成员 tools/to/read/mcp/devices/actions；agent/model/effort；预算和 quiet/dedupe 运行策略。
+  2. `file_seed` 写项目时必须用 `openat`/no-follow 逐级打开，防项目内软链接逃逸，并处理硬链接、特殊文件、已存在文件类型。
+  3. `prompt_write` 写任意项目/角色时，跨项目/跨角色必须单独向主人批准，或默认限制在包项目。
+  4. 向导要对密钥样问题明确警告；普通 string 问题可能被用来骗填 token 并明文回显。`secret_file` 不应静默吃默认值；若使用默认值，必须让主人看到取的是哪个文件。
+  5. 启用层先做存在性/归属预检和参数映射：repo、member key→显示名、项目归属、`probe_every` 到现有命令字段、数组到现有命令参数的序列化；不许直接拼 CLI 命令行，否则 `--help`、换行、含空白 MCP 名都会被误解。
 - 停用和卸载：按 `uninstall` 声明走。
 - 升级：版本间迁移和 diff。
-- 向导：交互式问答 `setup_questions`。
+- 向导：交互式问答 `setup_questions`，同样遵守上一项密钥警告要求。
 - 签名和信任级别：loader 按签名和来源重算信任。
 
 样例在仓库 `app/packs/` 下，按本规范校验通过。

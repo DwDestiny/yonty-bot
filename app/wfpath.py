@@ -143,6 +143,37 @@ def forbidden(p, inst, cfg):
     return ""
 
 
+class TreeForbid:
+    """目录制品（SkillHub 来源、模式包）的禁区：wfpath 的凭据/私密/系统目录，加整个实例目录；家目录本身也不许当制品根。
+    字符串判断之外，再按 (st_dev, st_ino) 认同一个实体，防大小写不敏感文件系统和绑定挂载换名字绕开。"""
+
+    def __init__(self, inst, cfg):
+        self.inst, self.cfg = inst, cfg or {}
+        self.inner = _Forbid(inst, cfg)
+        self.ids = dict(self.inner.ids)
+        self.root = os.path.realpath(inst)
+        self.home = os.path.realpath(os.path.expanduser("~"))
+        for p, why in ((self.root, "inside the instance directory"), (self.home, "home directory")):
+            try: st = os.stat(p)
+            except (OSError, ValueError): continue
+            self.ids[(st.st_dev, st.st_ino)] = why
+
+    def string(self, p):
+        q = os.path.normpath(str(p or ""))
+        if under(q, [self.root]): return "inside the instance directory"
+        if q == self.home: return "home directory"
+        return self.inner.string(q)
+
+    def fd_check(self, fd, where):
+        try: st = os.fstat(fd)
+        except OSError as e: raise WorkflowError(f"cannot confirm directory source identity at {where}: {e.strerror or type(e).__name__}") from None
+        why = self.ids.get((st.st_dev, st.st_ino), "")
+        # 家目录本身不许当制品根，但家目录下面的普通项目目录可以用；逐级打开会经过 /home/<user>，
+        # 所以这一档只在当前落点就是最终落点时生效。最终的相对写法已在 open_secure_dir 先按字符串判过。
+        if why == "home directory" and os.path.normpath(str(where)) != os.path.normpath(getattr(self, "final", "")): why = ""
+        if why: raise WorkflowError(f"directory source {where} is forbidden: {why}")
+
+
 class _Forbid:
     """禁区身份索引：字符串判断之外，再按 (st_dev, st_ino) 认同一个实体，防大小写不敏感文件系统和绑定挂载换名字绕开。"""
 
@@ -171,7 +202,12 @@ class _Forbid:
         try: st = os.fstat(fd)
         except OSError as e: raise WorkflowError(f"读不到工作流：{where} 没法确认文件身份（{e.strerror or type(e).__name__}）") from None
         why = self.ids.get((st.st_dev, st.st_ino), "")
-        if why: raise WorkflowError(f"工作流路径 {where} {why}，不能用")
+        if why: raise workflow_forbidden(where, why)
+
+
+def workflow_forbidden(where, why):
+    """禁区错误的统一文案：入口字符串判断和 inode 复核共用，避免同一句话散成多份。"""
+    return WorkflowError(f"工作流路径 {where} {why}，不能用")
 
 
 def _shown(stack, part=""):
@@ -368,6 +404,27 @@ def _open_one(fd, part, flags, stack, missing, forbid=None):
         raise WorkflowError(f"读不到工作流：{where} 打不开（{e.strerror or type(e).__name__}）") from None
 
 
+def open_secure_path(raw, inst, cfg, missing, final_dir, forbid=None, workflow_style=False):
+    """工作流/SkillHub/模式包入口的唯一判法：先按字符串规则判落点（不遍历禁区），再从根目录逐级安全打开并按 inode 复核。
+    相对路径按实例目录拼；调用方传绝对路径时原样用。返回（最后一级句柄, 逐级确认过的路径, 禁区判官）。"""
+    fb = forbid or _Forbid(inst, cfg or {})
+    p = _absolute(str(raw or ""), inst)
+    if not p: raise WorkflowError(missing)
+    cand = os.path.normpath(p)
+    why = fb.string(cand)
+    if why:
+        if workflow_style: raise workflow_forbidden(cand, why)
+        raise WorkflowError(f"directory source {cand} is forbidden: {why}")
+    if hasattr(fb, "final"): fb.final = cand
+    fd, shown = _open_secure(p, final_dir, missing, fb)
+    return fd, shown, fb
+
+
+def open_secure_dir(raw, inst, cfg, missing, forbid=None):
+    """目录制品入口：open_secure_path 的 final_dir=True 形式。"""
+    return open_secure_path(raw, inst, cfg, missing, True, forbid)
+
+
 def _open_secure(path, final_dir, missing, forbid=None):
     """从根目录起逐级 open，每一级都 O_NOFOLLOW；每一级句柄再按文件身份查禁区。返回（句柄, 逐级确认过的路径）。调用方负责关句柄。"""
     if bad_platform := _platform_error(): raise WorkflowError(bad_platform)
@@ -416,7 +473,7 @@ def read_secure(v, inst, cfg=None):
     fb = _Forbid(inst, cfg or {})
     missing = f"读不到工作流：路径 {raw} 不存在"
     is_md = raw.rstrip(os.sep).endswith(".md")
-    fd, setting_path = _open_secure(raw, not is_md, missing, fb)
+    fd, setting_path, fb = open_secure_path(raw, inst, cfg or {}, missing, not is_md, fb, workflow_style=True)
     try:
         if is_md:
             content_path = setting_path

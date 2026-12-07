@@ -7,7 +7,9 @@ Pos:    app/pack.py、ops/tasks/bridge 的 pack 命令行为测试；不联网�
 import copy
 import json
 import os
+import random
 import shutil
+import time
 import sys
 import tempfile
 import unittest
@@ -160,8 +162,8 @@ class ValidationTest(PackBase):
 
     def test_layout_limits_symlink_large_file_and_file_count(self):
         def edit(m, p):
-            os.symlink("persona.md", p / "link.md")
-            (p / "big.txt").write_bytes(b"x" * (256 * 1024 + 1))
+            os.symlink("persona.md", p / "0link.md")
+            (p / "0big.txt").write_bytes(b"x" * (256 * 1024 + 1))
             for i in range(201): (p / f"f{i}.txt").write_text("x", encoding="utf-8")
         out = self.validate(self.make_pack(edit))
         self.assertIn("E_PACK_LAYOUT", self.codes(out), out)
@@ -210,16 +212,19 @@ class PlanTest(PackBase):
         self.assertIn("## 不做", member["args"]["persona"])
         self.assertIn("正文 x alpha", member["args"]["persona"])
         self.assertEqual(member["args"]["agent"], plan["agents"]["member:bot"]["agent"])
-        kinds = [x["kind"] for x in plan["needs_approval"]]
-        self.assertEqual(kinds, ["action_register", "member_permission", "webhook_source", "healthcheck_command"])
+        kinds = {x["kind"] for x in plan["needs_approval"]}
+        self.assertTrue({"action_register", "member_permission", "webhook_source", "healthcheck_command"} <= kinds, kinds)
+        self.assertIn("skill_content", kinds); self.assertIn("persona_content", kinds); self.assertIn("trigger_brief", kinds)
 
     def test_conditions_three_forms_and_enabled_pruning(self):
         def edit(m, p):
             m["members"][0]["enabled_when"] = "flag"
+            m["project"].pop("lead", None)
             m["skills"][0]["enabled_when"] = "mode == b"
             m["files"][0]["enabled_when"] = "mode != b"
             m["triggers"][0]["enabled_when"] = "mode == \"a\""
             m["setup_questions"].append({"key": "extra", "type": "string", "question": lt("额外"), "required": False, "when": "flag"})
+            m["healthcheck"] = []
         p = self.make_pack(edit)
         out = self.plan(p, {"repo": "/repo/alpha", "flag": True, "mode": "a", "extra": "yes"})
         self.assertTrue(out["ok"], out)
@@ -320,13 +325,131 @@ class PlanTest(PackBase):
         self.assertNotIn("op", out, "纯数据回执不能再包一层操作表 msg/op")
 
 
+class HardeningTest(PackBase):
+    def test_entry_uses_the_same_forbidden_zone_judgement(self):
+        p = self.make_pack()
+        self.assertTrue(self.validate(p)["ok"])
+        for path in ("/", os.path.expanduser("~"), str(self.e.inst), str(self.e.inst / "state")):
+            out = self.pack.validate_pack(self.t, path, self.tr)[0]
+            self.assertIn("E_PACK_DIR", self.codes(out), (path, out))
+        cred = f"ybcrel-{time.time_ns()}"
+        cfg = dict(self.t.CFG); cfg["credential_paths"] = [cred]
+        old = self.t.CFG; self.t.CFG = cfg
+        relroot = p.parent / cred
+        try:
+            rel = relroot / "pack"; rel.mkdir(parents=True); shutil.copytree(p, rel, dirs_exist_ok=True)
+            out = self.pack.validate_pack(self.t, str(rel), self.tr)[0]
+            self.assertIn("E_PACK_DIR", self.codes(out), out)
+        finally:
+            self.t.CFG = old; shutil.rmtree(relroot, ignore_errors=True)
+
+    def test_target_command_validation_and_pack_argument_safety(self):
+        def bad(edit, path, answers=None):
+            out = self.plan(self.make_pack(edit), answers or {"repo": "/repo/alpha"})
+            self.assertFalse(out["ok"], out)
+            self.assertTrue(any(x["code"] == "E_VALUE" and x["path"].startswith(path) for x in out["errors"]), out)
+        bad(lambda m, p: m["members"][0].__setitem__("name", "Bad Name"), "members[0].name")
+        bad(lambda m, p: m["triggers"][0].__setitem__("name", "--help"), "triggers[0].name")
+        bad(lambda m, p: m["triggers"][0].__setitem__("probe_every", "not-a-duration"), "triggers[0].probe_every")
+        bad(lambda m, p: m["triggers"][0].__setitem__("when", "cron 0-200000 * * * *"), "triggers[0].when")
+        bad(lambda m, p: m["prompts"][0].__setitem__("target", {"kind": "project", "project": "bad name"}), "prompts[0].target")
+
+    def test_conditionally_pruned_reference_is_a_pack_error(self):
+        def edit(m, p): m["members"][0]["enabled_when"] = "flag == yes"
+        out = self.plan(self.make_pack(edit), {"repo": "/repo/alpha", "flag": False})
+        self.assertFalse(out["ok"], out)
+        self.assertIn("E_REF", self.codes(out), out)
+
+    def test_substitution_and_answers_limits_are_controlled(self):
+        def edit(m, p):
+            m["setup_questions"].append({"key": "big", "type": "string", "question": lt("大"), "required": True})
+            (p / "persona.md").write_text("{{big}}" * 1000, encoding="utf-8")
+        out = self.plan(self.make_pack(edit), {"repo": "/repo/alpha", "big": "A" * 300})
+        self.assertFalse(out["ok"], out); self.assertTrue(any(x["code"] == "E_LIMIT" and x["path"] == "members.persona" for x in out["errors"]), out)
+        p = self.make_pack()
+        out = self.pack.plan_pack(self.t, str(p), {"text": "x" * (64 * 1024 + 1)}, self.tr)
+        self.assertFalse(out["ok"], out); self.assertIn("E_ANSWERS", self.codes(out), out)
+
+    def test_plan_fields_and_structural_approval_coverage(self):
+        p, out = self.good_plan() if hasattr(self, "good_plan") else (self.make_pack(), None)
+        if out is None: out = self.plan(p, {"repo": "/repo/alpha"})
+        self.assertTrue(out["ok"], out)
+        plan = out["plan"]
+        member = next(x for x in plan["steps"] if x["op"] == "member_upsert")["args"]
+        project = next(x for x in plan["steps"] if x["op"] == "project_set")["args"]
+        self.assertIn("parent", member); self.assertIn("repo", project)
+        refs = [x["ref"] for x in plan["needs_approval"] if isinstance(x.get("ref"), dict)]
+        expected = {
+            "skill_register": ("spec",), "skill_mount": ("spec",), "file_seed": ("content",), "prompt_write": ("content",),
+            "action_register": ("spec",),
+            "member_upsert": ("read", "mcp", "devices", "actions", "tools", "to", "persona", "agent", "model", "effort"),
+            "project_set": ("workflow",), "hook_add": ("name",),
+            "trigger_upsert": ("verify", "probe", "policy", "brief"), "healthcheck_run": ("items",),
+        }
+        for step in plan["steps"]:
+            op, args = step["op"], step["args"]
+            for arg in expected.get(op, ()):
+                if arg not in args or args[arg] in ("", [], {}, None): continue
+                if op == "project_set" and arg == "workflow" and not os.path.isabs(str(args[arg])): continue
+                if op == "healthcheck_run" and arg == "items":
+                    want = sum(1 for x in args["items"] if x.get("type") == "command")
+                    got = sum(1 for r in refs if r.get("op") == op and r.get("arg") == arg)
+                    self.assertEqual(got, want, step)
+                    continue
+                self.assertTrue(any(r.get("op") == op and r.get("arg") == arg for r in refs), (op, arg, step))
+        self.assertTrue(any(r.get("op") == "member_upsert" and r.get("arg") == "tools" for r in refs), refs)
+
+    def test_fuzzed_pack_always_returns_one_json_receipt(self):
+        p = self.make_pack()
+        original = (p / "pack.json").read_bytes()
+        rng = random.Random(20261207)
+        for i in range(300):
+            mode = i % 8
+            if mode == 0:
+                data = bytearray(original); pos = rng.randrange(len(data)); data[pos] ^= 1 << rng.randrange(8)
+                (p / "pack.json").write_bytes(bytes(data))
+            elif mode == 1: (p / "pack.json").write_bytes(original[:rng.randrange(len(original))])
+            elif mode == 2: (p / "pack.json").write_bytes(b'{"schema":"yonty.pack/v1","schema":"x"}')
+            elif mode == 3: (p / "pack.json").write_bytes(b"\xff\xfe" + original)
+            elif mode == 4:
+                depth = rng.randrange(17, 22); cur = p
+                for _ in range(depth): cur = cur / "d"; cur.mkdir(exist_ok=True)
+                (cur / "x.md").write_text("x", encoding="utf-8")
+            elif mode == 5:
+                for j in range(rng.randrange(198, 205)): (p / f"z{j}.txt").write_text("x", encoding="utf-8")
+            elif mode == 6:
+                try: (p / "badlink").symlink_to("persona.md")
+                except (FileExistsError, OSError): pass
+            else:
+                name = b"bad-\xff.md"
+                try: os.unlink(os.path.join(os.fsencode(p), name))
+                except FileNotFoundError: pass
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=os.open(p, os.O_RDONLY))
+                os.write(fd, b"x"); os.close(fd)
+            t0 = time.time()
+            wire = self.pack.command(self.t, {"do": "validate", "dir": str(p)})
+            rec = json.loads(wire)
+            self.assertIsInstance(rec, dict, (i, wire[:300]))
+            self.assertLess(time.time() - t0, 2, i)
+            (p / "pack.json").write_bytes(original)
+            for victim, isdir in ((p / "d", True), (p / "badlink", False)):
+                if isdir and victim.exists(): shutil.rmtree(victim)
+                elif not isdir and victim.exists(): victim.unlink()
+            for x in p.glob("z*.txt"): x.unlink()
+            try: os.unlink(os.path.join(os.fsencode(p), b"bad-\xff.md"))
+            except FileNotFoundError: pass
+            try: os.close(os.open(p, os.O_RDONLY))
+            except OSError: pass
+
+
+
 class SamplePackTest(PackBase):
     def test_four_samples_validate_and_plan_match_golden_digests(self):
         golden = {
-            "default-division": "sha256:c598f2adc1eed28cb4d1921fba39654b11ceb3c55dd7fe4f42c981c1da87b184",
-            "gmail-summary": "sha256:71b62b09841f5dae41ae2aad0be34f0ec48fd6f21e503fd407ff76692ffc3c60",
-            "pr-morning-summary": "sha256:d6164acf3a7064ea7539774e6d1f37859e0b75092d5ac9f36607bf2907b6a3e7",
-            "software-factory": "sha256:b0a49e63afb9a1f3a9d477e463e007d75043a5af9e2c592a69bbf5c201baaae0",
+            "default-division": "sha256:56e8d8ebca218fba802128b9ce03607a06e7de8b55070b5e7fa02b425339aef1",
+            "gmail-summary": "sha256:8dd776a4ae47bbb1a7218113ce8a6dbd16399b98c5edc3161e6250f1aba3649f",
+            "pr-morning-summary": "sha256:15d589410c78906842b8a7e318b28d963a34485f9909ee8f7f8e5d63fd93234b",
+            "software-factory": "sha256:e102ab5129cc2d3d945f42f2c0e28c566030f26a7f801e38953b1aa51150d6e9",
         }
         root = Path(__file__).resolve().parents[1] / "app" / "packs"
         for name in sorted(golden):

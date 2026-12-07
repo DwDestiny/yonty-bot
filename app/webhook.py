@@ -18,6 +18,7 @@ import hmac
 import importlib.util
 import json
 import os
+import re
 import threading
 import time
 
@@ -33,6 +34,11 @@ MANAGED = os.path.join("state", "webhook-sources.json")   # 4.2：主控提、�
 STAGED = os.path.join("state", "webhook-staged")   # 等主人定的密钥，定了就挪走或删掉，不进权限请求的记录
 DEFAULT_LISTEN = "127.0.0.1:8787"   # 服务管的来源只听本机；公网怎么转进来是项目自己的事
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,40}"
+
+
+def valid_source_name(name):
+    """hook --do add 的来源名判法：它就是 /hook/ 后面那一段。"""
+    return bool(re.fullmatch(NAME_RE, str(name or "")))
 
 
 _I18N = None

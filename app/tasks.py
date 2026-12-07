@@ -1027,7 +1027,10 @@ def stdin_text(wait=None):
     if sys.stdin is None or sys.stdin.isatty(): return ""
     try: ready = select.select([sys.stdin], [], [], STDIN_WAIT if wait is None else wait)[0]
     except (ValueError, OSError): ready = [sys.stdin]   # 不是能 select 的（比如测试里换成了 StringIO）
-    return sys.stdin.read() if ready else ""
+    if not ready: return ""
+    cap = getattr(sys.stdin, "_yb_char_cap", None)
+    try: return sys.stdin.read(cap + 1 if cap else -1)
+    except (UnicodeDecodeError, OSError): return "\udcff"
 
 def op_cli(name, argv):
     """操作表里的命令：参数照表解析，先问 bridge（按来访进程认身份），沙箱里走发件箱，bridge 不在时本地认任务单元。
@@ -1050,7 +1053,9 @@ def op_cli(name, argv):
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
-    if o.get("stdin") and "text" not in req: req["text"] = stdin_text()
+    if o.get("stdin") and "text" not in req:
+        if name == "pack": setattr(sys.stdin, "_yb_char_cap", 64 * 1024)
+        req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
     if name == "agents":

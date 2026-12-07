@@ -140,27 +140,7 @@ def clean_prompt_text(x):
     return re.sub(r"\s+", " ", s).strip()[:120]
 
 
-class _SourceForbid:
-    """SkillHub 来源的禁区：wfpath 的凭据/私密/系统目录，加整个实例目录；每级都按 (st_dev, st_ino) 认。"""
-
-    def __init__(self, tk):
-        self.tk, self.inner = tk, wfpath._Forbid(tk.ROOT, tk.CFG)
-        self.ids = dict(self.inner.ids)
-        self.root = os.path.realpath(tk.ROOT)
-        try: st = os.stat(self.root)
-        except OSError: return
-        self.ids[(st.st_dev, st.st_ino)] = "inside the instance directory"
-
-    def string(self, p):
-        q = os.path.normpath(p)
-        if wfpath.under(q, [self.root]): return "inside the instance directory"
-        return self.inner.string(q)
-
-    def fd_check(self, fd, where):
-        try: st = os.fstat(fd)
-        except OSError as e: raise wfpath.WorkflowError(f"cannot confirm skill source identity at {where}: {e.strerror or type(e).__name__}") from None
-        why = self.ids.get((st.st_dev, st.st_ino), "")
-        if why: raise wfpath.WorkflowError(f"skill source {where} is forbidden: {why}")
+_SourceForbid = wfpath.TreeForbid
 
 
 def open_source(tk, src):
@@ -168,9 +148,7 @@ def open_source(tk, src):
     if not raw: raise ValueError("--from is empty")
     if "\0" in raw: raise ValueError("source path contains NUL")
     p = os.path.abspath(os.path.expanduser(raw))
-    fb = _SourceForbid(tk)
-    fd, shown = wfpath._open_secure(p, True, f"source is missing: {p}", fb)
-    return fd, shown, fb
+    return wfpath.open_secure_dir(p, tk.ROOT, tk.CFG, f"source is missing: {p}", _SourceForbid(tk.ROOT, tk.CFG))
 
 
 def source_error(tk, src):

@@ -6,11 +6,15 @@ Output: validate/plan 的一行 JSON 回执；plan 不写实例状态、不启�
 Pos:    tasks.py 按文件路径加载；bridge 只在主人私聊链上的主控那一轮调用 command()。
         包目录从根目录 fd 逐级 O_NOFOLLOW 打开，目录枚举、fstat 和文件读取不换成按路径重开
 """
-import hashlib, importlib.util, json, math, os, posixpath, re, stat, types
+import hashlib, importlib.util, json, math, os, posixpath, re, stat, types, unicodedata
 
 MAX_PACK_JSON = 64 * 1024
 MAX_FILE = 256 * 1024
 MAX_FILES = 200
+MAX_DIRS = 200
+MAX_DEPTH = 16
+MAX_VALUE = 256 * 1024
+MAX_PLAN = 2 * 1024 * 1024
 MAX_ACTION_SPEC = 20 * 1024
 VAR_RE = re.compile(r"\{\{([^{}]+)\}\}")
 KEY_UNDERSCORE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -29,6 +33,25 @@ UNSUPPORTED_FIELDS = {"install", "setup", "postinstall", "run_install", "trust_l
 LANGS = {"zh-CN", "en-US"}
 READ_HOOK = None   # 测试钩子：hook(phase, relpath)，生产永远是 None
 
+# 结构性批准的登记处：计划的哪个 op.args 键必须能在 needs_approval 里找到对应项。
+# 以后加新 op/新参数时忘了登记，仓库里的结构测试会红；启用实现也只许按这张表向主人展示。
+APPROVAL_RULES = {
+    "skill_register": {"source": "skill_content"},
+    "skill_mount": {"name": "skill_content"},
+    "file_seed": {"content": "file_seed"},
+    "prompt_write": {"content": "prompt_write"},
+    "action_register": {"spec": "action_register"},
+    "member_upsert": {
+        "tools": "member_permission", "to": "member_permission", "read": "member_permission", "mcp": "member_permission",
+        "devices": "member_permission", "actions": "member_permission", "persona": "persona_content",
+        "agent": "agent_choice", "model": "agent_choice", "effort": "agent_choice",
+    },
+    "project_set": {"workflow": "project_workflow"},
+    "hook_add": {"name": "webhook_source"},
+    "trigger_upsert": {"verify": "trigger_command", "probe": "trigger_command", "policy": "run_policy", "brief": "trigger_brief"},
+    "healthcheck_run": {"items": "healthcheck_command"},
+}
+
 _MODS = {}
 
 
@@ -46,17 +69,57 @@ def canonical(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def utf8_len(x):
+    return len(str(x).encode("utf-8"))
+
+
+def oversized_paths(x, base="plan"):
+    """迭代扫计划里的字符串：任何一个替换后/拼装后的值超过 256 KB，给出能定位的 path。"""
+    out, stack = [], [(x, base)]
+    while stack:
+        v, path = stack.pop()
+        if isinstance(v, str):
+            if utf8_len(v) > MAX_VALUE: out.append(path)
+        elif isinstance(v, list):
+            for i, y in enumerate(v): stack.append((y, f"{path}[{i}]"))
+        elif isinstance(v, dict):
+            for k, y in v.items(): stack.append((y, f"{path}.{k}" if path else str(k)))
+    return sorted(out)
+
+
+def sha256_bytes(data):
+    return "sha256:" + hashlib.sha256(bytes(data)).hexdigest()
+
+
+def text_meta(text):
+    data = str(text or "").encode("utf-8")
+    return {"sha256": sha256_bytes(data), "bytes": len(data)}
+
+
+def skill_tree_meta(pack, rel):
+    """包内 skill 目录的批准指纹：文件数、总字节数、按相对路径和字节内容排序后的一份哈希。"""
+    rel = _posix_rel(rel)
+    names = sorted(k for k in pack.files if k == rel or k.startswith(rel + "/"))
+    h = hashlib.sha256(); total = 0
+    for name in names:
+        data = pack.files[name].get("data") or b""
+        h.update(name.encode("utf-8") + b"\0" + str(len(data)).encode() + b"\0" + data)
+        total += len(data)
+    return {"sha256": "sha256:" + h.hexdigest(), "files": len(names), "bytes": total}
+
+
 def digest_of(plan):
     body = {k: v for k, v in plan.items() if k != "digest"}
     return "sha256:" + hashlib.sha256(canonical(body).encode("utf-8")).hexdigest()
 
 
 def _finite(obj):
-    if isinstance(obj, float) and not math.isfinite(obj): raise ValueError("non-finite number")
-    if isinstance(obj, dict):
-        for v in obj.values(): _finite(v)
-    elif isinstance(obj, list):
-        for v in obj: _finite(v)
+    stack = [obj]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, float) and not math.isfinite(v): raise ValueError("non-finite number")
+        if isinstance(v, dict): stack.extend(v.values())
+        elif isinstance(v, list): stack.extend(v)
 
 
 def _pairs(pairs):
@@ -67,12 +130,25 @@ def _pairs(pairs):
     return out
 
 
+def _has_surrogate(x):
+    """严格 JSON 解码后拒 Unicode 孤代理：它们不能无损落成 UTF-8，后续序列化会炸。"""
+    stack = [x]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in v): return True
+        elif isinstance(v, list): stack.extend(v)
+        elif isinstance(v, dict): stack.extend(v.values()); stack.extend(v.keys())
+    return False
+
+
 def strict_json(data):
     """严格 JSON：重复键、NaN、Infinity、注释、尾随逗号都不是合法输入。"""
     if isinstance(data, bytes): text = data.decode("utf-8")
     else: text = str(data)
     obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=lambda x: (_ for _ in ()).throw(ValueError("non-finite constant " + x)))
     _finite(obj)
+    if _has_surrogate(obj): raise ValueError("lone surrogate")
     return obj
 
 
@@ -285,7 +361,31 @@ def substitute(obj, values, errors, tr, path="", secret=()):
         if key not in values:
             err(errors, tr, path, "E_VAR_UNKNOWN", key); return m.group(0)
         return str(values[key])
-    return VAR_RE.sub(repl, obj)
+    parts, total, pos, too_big = [], 0, 0, False
+    for match in VAR_RE.finditer(obj):
+        for piece in (obj[pos:match.start()], repl(match)):
+            size = utf8_len(piece)
+            if total + size > MAX_VALUE:
+                too_big = True
+                remain = MAX_VALUE - total
+                if remain > 0:
+                    raw = piece.encode("utf-8")[:remain]
+                    parts.append(raw.decode("utf-8", "ignore"))
+                    total = MAX_VALUE
+                break
+            parts.append(piece); total += size
+        if too_big: break
+        pos = match.end()
+    if not too_big:
+        tail = obj[pos:]
+        size = utf8_len(tail)
+        if total + size > MAX_VALUE:
+            too_big = True
+            raw = tail.encode("utf-8")[:MAX_VALUE - total]
+            parts.append(raw.decode("utf-8", "ignore"))
+        else: parts.append(tail)
+    if too_big: err(errors, tr, path, "E_LIMIT", "substituted value")
+    return "".join(parts)
 
 
 class PackDir:
@@ -294,47 +394,73 @@ class PackDir:
 
 
 def read_pack_dir(tk, dirname, tr):
-    """从包根 fd 递归读取。打开、核对和读取用 wfpath 的共用 fd 原语；这里只保留模式包自己的逐错收集和文件字节留存。"""
+    """从包根 fd 显式栈遍历读取。入口判法、逐级打开和禁区身份复核全部走 wfpath.open_secure_dir；
+    这里只保留模式包自己的逐错收集、资源上限和文件字节留存。资源超限是受控失败：记下错误后立刻停止，不再读后面的文件。"""
     errors, files, dirs = [], {}, set()
     wfpath = sibling("wfpath")
     raw = str(dirname or "")
     if "\0" in raw:
         err(errors, tr, "--dir", "E_PACK_DIR", "NUL"); return PackDir(errors=errors)
-    path = wfpath._absolute(raw, tk.ROOT)
     missing = "missing"
     try:
-        fb = wfpath._Forbid(tk.ROOT, tk.CFG or {})
-        rootfd, shown = wfpath._open_secure(path, True, missing, fb)
+        fb = wfpath.TreeForbid(tk.ROOT, tk.CFG or {})
+        rootfd, shown, fb = wfpath.open_secure_dir(raw, tk.ROOT, tk.CFG or {}, missing, fb)
     except Exception as e:
         err(errors, tr, "--dir", "E_PACK_DIR", type(e).__name__); return PackDir(errors=errors)
-    count = [0]
 
-    def scan(dfd, rel, active):
-        try: names = sorted(os.listdir(dfd))
+    def depth(rel): return len(rel.split("/")) if rel else 0
+    count, dcount, halt = [0], [0], [False]
+    stack = []
+    try:
+        try: root_names = sorted(os.listdir(rootfd))
         except OSError as e:
-            err(errors, tr, rel or ".", "E_PACK_LAYOUT", e.strerror or type(e).__name__); return
-        for name in names:
+            err(errors, tr, ".", "E_PACK_LAYOUT", e.strerror or type(e).__name__); root_names = []
+        stack.append({"fd": rootfd, "rel": "", "names": root_names, "i": 0, "inode": (os.fstat(rootfd).st_dev, os.fstat(rootfd).st_ino)})
+        while stack and not halt[0]:
+            fr = stack[-1]
+            if fr["i"] >= len(fr["names"]):
+                os.close(fr["fd"]); stack.pop(); continue
+            name = fr["names"][fr["i"]]; fr["i"] += 1
             if name in (".", "..") or "/" in name or "\0" in name: continue
-            relname = rel + "/" + name if rel else name
-            try: st0 = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            relname = fr["rel"] + "/" + name if fr["rel"] else name
+            try: name.encode("utf-8")
+            except UnicodeEncodeError:
+                err(errors, tr, relname, "E_PACK_LAYOUT", "non-UTF-8 file name"); continue
+            try: st0 = os.stat(name, dir_fd=fr["fd"], follow_symlinks=False)
             except OSError as e:
                 err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__); continue
-            try: fd, st = wfpath.open_child(dfd, name, st0=st0, where=relname, forbid=fb)
+            if stat.S_ISDIR(st0.st_mode):
+                if depth(relname) > MAX_DEPTH:
+                    err(errors, tr, relname, "E_PACK_LAYOUT", "directory depth"); continue
+                dcount[0] += 1
+                if dcount[0] > MAX_DIRS:
+                    err(errors, tr, ".", "E_PACK_LAYOUT", "directory count"); halt[0] = True; break
+                try: fd, st = wfpath.open_child(fr["fd"], name, st0=st0, want="dir", where=relname, forbid=fb)
+                except (OSError, ValueError, wfpath.WorkflowError) as e:
+                    err(errors, tr, relname, "E_PACK_LAYOUT", str(e)); continue
+                inode = (st.st_dev, st.st_ino)
+                dirs.add(relname)
+                if inode in {x["inode"] for x in stack}:
+                    err(errors, tr, relname, "E_PACK_LAYOUT", "directory cycle"); os.close(fd); continue
+                try: names = sorted(os.listdir(fd))
+                except OSError as e:
+                    err(errors, tr, relname, "E_PACK_LAYOUT", e.strerror or type(e).__name__); names = []
+                stack.append({"fd": fd, "rel": relname, "names": names, "i": 0, "inode": inode})
+                continue
+            count[0] += 1
+            if count[0] > MAX_FILES:
+                err(errors, tr, ".", "E_PACK_LAYOUT", "file count"); halt[0] = True; break
+            if stat.S_ISLNK(st0.st_mode) or not stat.S_ISREG(st0.st_mode):
+                detail = "link" if stat.S_ISLNK(st0.st_mode) else "special file"
+                err(errors, tr, relname, "E_PACK_LAYOUT", detail)
+                files[relname] = {"data": b"", "size": st0.st_size, "ok": False}
+                continue
+            try: fd, st = wfpath.open_child(fr["fd"], name, st0=st0, want="file", where=relname, forbid=fb)
             except (OSError, ValueError, wfpath.WorkflowError) as e:
-                detail = "link" if stat.S_ISLNK(st0.st_mode) else str(e)
-                err(errors, tr, relname, "E_PACK_LAYOUT", detail); continue
+                err(errors, tr, relname, "E_PACK_LAYOUT", str(e))
+                files[relname] = {"data": b"", "size": st0.st_size, "ok": False}
+                continue
             try:
-                if stat.S_ISDIR(st.st_mode):
-                    inode = (st.st_dev, st.st_ino)
-                    dirs.add(relname)
-                    if inode in active: err(errors, tr, relname, "E_PACK_LAYOUT", "directory cycle")
-                    else: scan(fd, relname, active | {inode})
-                    continue
-                count[0] += 1
-                if count[0] > MAX_FILES * 5:   # 明显超限后不再把内存花在攻击目录上；包已经必然无效
-                    continue
-                if not stat.S_ISREG(st.st_mode):
-                    err(errors, tr, relname, "E_PACK_LAYOUT", "special file"); continue
                 bad = False
                 if st.st_nlink != 1: err(errors, tr, relname, "E_PACK_LAYOUT", "hard link"); bad = True
                 if st.st_size > MAX_FILE: err(errors, tr, relname, "E_PACK_LAYOUT", "too large"); bad = True
@@ -348,12 +474,10 @@ def read_pack_dir(tk, dirname, tr):
                 files[relname] = {"data": data if data is not None else b"", "size": st.st_size, "ok": data is not None}
             finally:
                 os.close(fd)
-
-    try: scan(rootfd, "", {(os.fstat(rootfd).st_dev, os.fstat(rootfd).st_ino)})
-    finally: os.close(rootfd)
-    if count[0] > MAX_FILES: err(errors, tr, ".", "E_PACK_LAYOUT", "file count")
+    finally:
+        while stack:
+            os.close(stack.pop()["fd"])
     return PackDir(files=files, dirs=dirs, errors=errors, root=shown)
-
 
 def _file_text(pack, rel):
     x = pack.files.get(rel)
@@ -383,6 +507,21 @@ def _agent_ok(tk, name):
 
 
 def _has_var(v): return isinstance(v, str) and bool(scan_vars(v))
+
+
+def cli_bad(v):
+    """将来会进服务命令参数的字符串，pack 层统一拒 option 形态、控制字符和双向/零宽格式符。"""
+    return isinstance(v, str) and (v.startswith("--") or any(unicodedata.category(c) in ("Cc", "Cf") for c in v))
+
+
+def _cli_check(errors, tr, v, path, resolved=False):
+    if isinstance(v, str) and (resolved or not _has_var(v)) and cli_bad(v): err(errors, tr, path, "E_VALUE", "unsafe command argument")
+
+
+def _ltext_cli_check(errors, tr, v, path, resolved=False):
+    if isinstance(v, dict):
+        for lang, x in v.items():
+            if lang in LANGS: _cli_check(errors, tr, x, _path(path, lang), resolved)
 
 
 def _defer(v, resolved=False):
@@ -596,24 +735,37 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             elif key in mkeys: err(errors, tr, _path(p, "key"), "E_DUP", key)
             else: mkeys.append(key)
         name, has = _req(errors, tr, mm, "name", p)
-        if has and isinstance(name, str) and (resolved or not _has_var(name)) and not 1 <= len(name) <= 20: err(errors, tr, _path(p, "name"), "E_VALUE", len(name))
-        elif has and not isinstance(name, str): err(errors, tr, _path(p, "name"), "E_TYPE", "string")
+        if has and isinstance(name, str):
+            if (resolved or not _has_var(name)) and sibling("members").member_name_error(tk, name): err(errors, tr, _path(p, "name"), "E_VALUE", name)
+            _cli_check(errors, tr, name, _path(p, "name"), resolved)
+        elif has: err(errors, tr, _path(p, "name"), "E_TYPE", "string")
         if "template" in mm and not _defer(mm["template"], resolved) and mm["template"] not in (L.explore, L.execute, L.review, L.research): err(errors, tr, _path(p, "template"), "E_VALUE", mm["template"])
         repo, has = _req(errors, tr, mm, "repo", p)
         if has:
             if not isinstance(repo, str): err(errors, tr, _path(p, "repo"), "E_TYPE", "string")
             elif (resolved or not _has_var(repo)) and not os.path.isabs(repo): err(errors, tr, _path(p, "repo"), "E_VALUE", repo)
-        if "line" in mm: _str_len_maybe(errors, tr, mm.get("line"), _path(p, "line"), 1, 40, resolved=resolved)
+            else: _cli_check(errors, tr, repo, _path(p, "repo"), resolved)
+        if "line" in mm:
+            _str_len_maybe(errors, tr, mm.get("line"), _path(p, "line"), 1, 40, resolved=resolved)
+            _cli_check(errors, tr, mm.get("line"), _path(p, "line"), resolved)
         if "kind" in mm and not _defer(mm["kind"], resolved) and mm["kind"] not in (L.version, L.permanent): err(errors, tr, _path(p, "kind"), "E_VALUE", mm["kind"])
-        if "goal" in mm: _str_len_maybe(errors, tr, mm.get("goal"), _path(p, "goal"), 1, 200, resolved=resolved)
+        if "goal" in mm:
+            _str_len_maybe(errors, tr, mm.get("goal"), _path(p, "goal"), 1, 200, resolved=resolved)
+            _cli_check(errors, tr, mm.get("goal"), _path(p, "goal"), resolved)
         intro, has = _req(errors, tr, mm, "intro", p)
-        if has: _ltext(errors, tr, intro, _path(p, "intro"))
+        if has:
+            _ltext(errors, tr, intro, _path(p, "intro"))
+            _ltext_cli_check(errors, tr, intro, _path(p, "intro"), resolved)
         obj, has = _req(errors, tr, mm, "objective", p)
-        if has: _ltext(errors, tr, obj, _path(p, "objective"))
+        if has:
+            _ltext(errors, tr, obj, _path(p, "objective"))
+            _ltext_cli_check(errors, tr, obj, _path(p, "objective"), resolved)
         if "persona_file" in mm:
             if _fileref(errors, tr, mm.get("persona_file"), _path(p, "persona_file")) and (resolved or not any(_has_var(x) for x in _fileref_paths(mm.get("persona_file")))):
                 _check_file_ref(errors, tr, pack, mm.get("persona_file"), _path(p, "persona_file"))
-        if "title" in mm: _str_len_maybe(errors, tr, mm.get("title"), _path(p, "title"), 1, 40, resolved=resolved)
+        if "title" in mm:
+            _str_len_maybe(errors, tr, mm.get("title"), _path(p, "title"), 1, 40, resolved=resolved)
+            _cli_check(errors, tr, mm.get("title"), _path(p, "title"), resolved)
         if "session" in mm and not _defer(mm["session"], resolved) and mm["session"] not in (L.cont, L.new): err(errors, tr, _path(p, "session"), "E_VALUE", mm["session"])
         tok = mm.get("token")
         if tok is not None:
@@ -632,10 +784,17 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             else:
                 _unknown(errors, tr, perm, {"tools", "read", "mcp", "devices", "actions", "to", "why"}, pp)
                 for k in ("tools", "read", "mcp", "devices", "actions"):
-                    if k in perm and _arr(errors, tr, perm[k], _path(pp, k), unique=(k == "tools")) and k == "read":
+                    if k in perm and _arr(errors, tr, perm[k], _path(pp, k), unique=(k == "tools")):
                         for j, x in enumerate(perm[k]):
-                            if isinstance(x, str) and (resolved or not _has_var(x)) and not os.path.isabs(x): err(errors, tr, f"{pp}.read[{j}]", "E_VALUE", x)
-                if "to" in perm and not isinstance(perm["to"], str): err(errors, tr, _path(pp, "to"), "E_TYPE", "string")
+                            xp = f"{pp}.{k}[{j}]"
+                            _cli_check(errors, tr, x, xp, resolved)
+                            if k == "read" and isinstance(x, str) and (resolved or not _has_var(x)) and not os.path.isabs(x): err(errors, tr, xp, "E_VALUE", x)
+                if "to" in perm:
+                    tv = perm["to"]
+                    if not isinstance(tv, str): err(errors, tr, _path(pp, "to"), "E_TYPE", "string")
+                    else:
+                        _cli_check(errors, tr, tv, _path(pp, "to"), resolved)
+                        if (resolved or not _has_var(tv)) and not sibling("delivery").parse_target(tv, None): err(errors, tr, _path(pp, "to"), "E_VALUE", tv)
                 needs = any(perm.get(k) for k in ("read", "mcp", "devices", "actions"))
                 if needs and "why" not in perm: err(errors, tr, _path(pp, "why"), "E_MISSING_FIELD", "why")
                 if "why" in perm: _ltext(errors, tr, perm.get("why"), _path(pp, "why"))
@@ -684,20 +843,30 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             w, hasw = _req(errors, tr, tg, "when", p)
             if hasw and isinstance(w, str) and (resolved or not _has_var(w)) and not sched.parse_when(w, tk.CFG): err(errors, tr, _path(p, "when"), "E_VALUE", w)
             nm, hasn = _req(errors, tr, tg, "name", p)
-            if hasn: _str_len_maybe(errors, tr, nm, _path(p, "name"), 1, 80, resolved=resolved)
+            if hasn:
+                _str_len_maybe(errors, tr, nm, _path(p, "name"), 1, 80, resolved=resolved)
+                _cli_check(errors, tr, nm, _path(p, "name"), resolved)
             bf, hasb = _req(errors, tr, tg, "brief_file", p)
             if hasb and _fileref(errors, tr, bf, _path(p, "brief_file")) and (resolved or not any(_has_var(x) for x in _fileref_paths(bf))): _check_file_ref(errors, tr, pack, bf, _path(p, "brief_file"))
         if typ == "webhook":
             src, hass = _req(errors, tr, tg, "source", p)
             if hass and not _defer(src, resolved) and src not in whkeys: err(errors, tr, _path(p, "source"), "E_REF", src)
         if "match" in tg and typ != "webhook": err(errors, tr, _path(p, "match"), "E_VALUE", "match")
-        if "match" in tg and not isinstance(tg.get("match"), str): err(errors, tr, _path(p, "match"), "E_TYPE", "string")
-        if "title" in tg: _str_len_maybe(errors, tr, tg.get("title"), _path(p, "title"), 1, 80, resolved=resolved)
+        if "match" in tg:
+            if not isinstance(tg.get("match"), str): err(errors, tr, _path(p, "match"), "E_TYPE", "string")
+            else: _cli_check(errors, tr, tg.get("match"), _path(p, "match"), resolved)
+        if "title" in tg:
+            _str_len_maybe(errors, tr, tg.get("title"), _path(p, "title"), 1, 80, resolved=resolved)
+            _cli_check(errors, tr, tg.get("title"), _path(p, "title"), resolved)
         if "brief_file" in tg and typ != "schedule":
             if _fileref(errors, tr, tg.get("brief_file"), _path(p, "brief_file")): _check_file_ref(errors, tr, pack, tg.get("brief_file"), _path(p, "brief_file"))
         if "session" in tg and not _defer(tg["session"], resolved) and tg["session"] not in (lit(tk, "continue"), lit(tk, "new")): err(errors, tr, _path(p, "session"), "E_VALUE", tg["session"])
         for k in ("to", "verify", "probe", "probe_every"):
             if k in tg and not isinstance(tg[k], str): err(errors, tr, _path(p, k), "E_TYPE", "string")
+            elif k in tg:
+                _cli_check(errors, tr, tg[k], _path(p, k), resolved)
+                if k == "to" and (resolved or not _has_var(tg[k])) and not sibling("delivery").parse_target(tg[k], None): err(errors, tr, _path(p, k), "E_VALUE", tg[k])
+                if k == "probe_every" and tg[k] and (resolved or not _has_var(tg[k])) and not sched.dur(tg[k]): err(errors, tr, _path(p, k), "E_VALUE", tg[k])
         if "policy" in tg: _policy_run(errors, tr, tg["policy"], _path(p, "policy"))
         if "enabled_when" in tg: validate_cond(errors, tr, tg["enabled_when"], _path(p, "enabled_when"), cond_keys)
 
@@ -714,7 +883,9 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                 if not isinstance(key, str) or not KEY_DASH_RE.fullmatch(key): err(errors, tr, _path(p, "key"), "E_VALUE", key)
                 elif key in seen: err(errors, tr, _path(p, "key"), "E_DUP", key)
                 else: seen.append(key)
-            if "name" in w: _str_len_maybe(errors, tr, w.get("name"), _path(p, "name"), 1, 40, re.compile(r"^[a-z0-9-]{1,40}$"), resolved=resolved)
+            if "name" in w:
+                _str_len_maybe(errors, tr, w.get("name"), _path(p, "name"), 1, 40, re.compile(r"^[a-z0-9-]{1,40}$"), resolved=resolved)
+                if isinstance(w.get("name"), str) and (resolved or not _has_var(w.get("name"))) and not sibling("webhook").valid_source_name(w.get("name")): err(errors, tr, _path(p, "name"), "E_VALUE", w.get("name"))
             if "kind" in w and w["kind"] not in HOOK_KINDS: err(errors, tr, _path(p, "kind"), "E_VALUE", w["kind"])
             if "rate" in w:
                 if not _is_num(w["rate"]): err(errors, tr, _path(p, "rate"), "E_TYPE", "number")
@@ -733,7 +904,7 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             _unknown(errors, tr, s, {"name", "source", "mount", "enabled_when"}, p)
             nm, has = _req(errors, tr, s, "name", p)
             if has:
-                if not isinstance(nm, str) or not SKILL_RE.fullmatch(nm): err(errors, tr, _path(p, "name"), "E_VALUE", nm)
+                if not isinstance(nm, str) or not sibling("skillhub").valid_name(nm): err(errors, tr, _path(p, "name"), "E_VALUE", nm)
                 elif nm in skillnames: err(errors, tr, _path(p, "name"), "E_DUP", nm)
                 else: skillnames.append(nm)
             if "source" in s:
@@ -754,11 +925,19 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             if has:
                 if not isinstance(repo, str): err(errors, tr, "project.repo", "E_TYPE", "string")
                 elif (resolved or not _has_var(repo)) and not os.path.isabs(repo): err(errors, tr, "project.repo", "E_VALUE", repo)
-            if "lead" in proj and not _defer(proj["lead"], resolved) and proj["lead"] not in mkeys: err(errors, tr, "project.lead", "E_REF", proj["lead"])
+                else: _cli_check(errors, tr, repo, "project.repo", resolved)
+            if "lead" in proj and not _defer(proj["lead"], resolved):
+                if proj["lead"] not in mkeys: err(errors, tr, "project.lead", "E_REF", proj["lead"])
+                else:
+                    lm = next((x for x in members if isinstance(x, dict) and x.get("key") == proj["lead"]), None)
+                    pr, mr = proj.get("repo"), (lm or {}).get("repo")
+                    if isinstance(pr, str) and isinstance(mr, str) and os.path.isabs(pr) and os.path.isabs(mr) and os.path.normpath(pr) != os.path.normpath(mr):
+                        err(errors, tr, "project.lead", "E_REF", proj["lead"])
             if "workflow" in proj:
                 wf = proj["workflow"]
                 if not isinstance(wf, str): err(errors, tr, "project.workflow", "E_TYPE", "string")
                 elif resolved or not _has_var(wf):
+                    _cli_check(errors, tr, wf, "project.workflow", resolved)
                     if wf.startswith("skillhub:") and wf.split(":", 1)[1] not in skillnames: err(errors, tr, "project.workflow", "E_REF", wf)
                     elif wf not in (lit(tk, "builtin"), lit(tk, "none"), lit(tk, "default")) and not wf.startswith("skillhub:") and not os.path.isabs(wf): err(errors, tr, "project.workflow", "E_VALUE", wf)
             if "accept_agent" in proj: _agent_name(errors, tr, tk, proj["accept_agent"], "project.accept_agent", resolved)
@@ -788,6 +967,13 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                     _unknown(errors, tr, target, allowed, tp)
                     val, hv = _req(errors, tr, target, need, tp)
                     if hv and not isinstance(val, str): err(errors, tr, _path(tp, need), "E_TYPE", "string")
+                    elif hv:
+                        _cli_check(errors, tr, val, _path(tp, need), resolved)
+                        if resolved or not _has_var(val):
+                            label = lit(tk, "project") if kind == "project" else lit(tk, "role")
+                            try: okp = bool(tk.persona_path(label, val))
+                            except Exception: okp = False
+                            if not okp: err(errors, tr, _path(tp, need), "E_VALUE", val)
             fl, has = _req(errors, tr, pr, "file", p)
             if has and _fileref(errors, tr, fl, _path(p, "file")) and (resolved or not any(_has_var(x) for x in _fileref_paths(fl))): _check_file_ref(errors, tr, pack, fl, _path(p, "file"))
             if "enabled_when" in pr: validate_cond(errors, tr, pr["enabled_when"], _path(p, "enabled_when"), cond_keys)
@@ -807,7 +993,7 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                 else: akeys.append(key)
             nm, has = _req(errors, tr, a, "name", p)
             if has:
-                if not isinstance(nm, str) or not ACTION_NAME_RE.fullmatch(nm) or nm.startswith("_"): err(errors, tr, _path(p, "name"), "E_VALUE", nm)
+                if not isinstance(nm, str) or not sibling("actions").valid_name(nm): err(errors, tr, _path(p, "name"), "E_VALUE", nm)
                 elif nm in anames: err(errors, tr, _path(p, "name"), "E_DUP", nm)
                 else: anames.append(nm)
             fl, has = _req(errors, tr, a, "file", p)
@@ -881,7 +1067,9 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
                 if has and not isinstance(nm, str): err(errors, tr, _path(p, "name"), "E_TYPE", "string")
             if typ == "command":
                 run, has = _req(errors, tr, h, "run", p)
-                if has: _str(errors, tr, run, _path(p, "run"), 1, 500)
+                if has:
+                    _str(errors, tr, run, _path(p, "run"), 1, 500)
+                    _cli_check(errors, tr, run, _path(p, "run"), resolved)
             exp, has = _req(errors, tr, h, "expect", p)
             if has:
                 ep = _path(p, "expect")
@@ -965,7 +1153,7 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
     return errors, info
 
 
-def validate_pack(tk, dirname, tr):
+def _validate_pack_impl(tk, dirname, tr):
     pack = read_pack_dir(tk, dirname, tr)
     errors = list(pack.errors)
     pj = pack.files.get("pack.json")
@@ -986,6 +1174,21 @@ def validate_pack(tk, dirname, tr):
     return {"ok": True, "id": manifest.get("id"), "version": manifest.get("version")}, pack, manifest
 
 
+def _internal_failure(tr, path="pack.json"):
+    errors = []
+    err(errors, tr, path, "E_LIMIT", "internal guard")
+    return result(errors, tr)
+
+
+def validate_pack(tk, dirname, tr):
+    """validate 的受控失败外壳：任何实现层异常都只能变成一行 JSON 错误，不向外抛。"""
+    try: return _validate_pack_impl(tk, dirname, tr)
+    except Exception:
+        errors = []
+        err(errors, tr, "pack.json", "E_LIMIT", "internal guard")
+        return result(errors, tr), PackDir(errors=list(errors)), None
+
+
 def load_answers(tk, req, tr):
     """答案 JSON：文件优先；不写文件才读标准输入；两者都没有是空对象。"""
     errors = []
@@ -999,7 +1202,11 @@ def load_answers(tk, req, tr):
         except (OSError, UnicodeDecodeError, ValueError) as e:
             err(errors, tr, "answers", "E_ANSWERS", type(e).__name__); return {}, errors
     else:
-        text = str(req.get("text") or "").strip()
+        raw_text = req.get("text") or ""
+        text = raw_text.decode("utf-8") if isinstance(raw_text, bytes) else str(raw_text)
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_PACK_JSON:
+            err(errors, tr, "answers", "E_ANSWERS", "answers too large"); return {}, errors
+        text = text.strip()
     if not text: return {}, errors
     try: obj = strict_json(text)
     except (ValueError, UnicodeDecodeError, RecursionError) as e:
@@ -1036,7 +1243,7 @@ def _policy_choose(tk, pol, repo, errors, tr, path):
             "prefer": prefer, "fallback": fallback}
 
 
-def plan_pack(tk, dirname, req, tr):
+def _plan_pack_impl(tk, dirname, req, tr):
     first, pack, manifest = validate_pack(tk, dirname, tr)
     if not first.get("ok"): return first
     errors, L = [], lits(tk)
@@ -1120,6 +1327,48 @@ def plan_pack(tk, dirname, req, tr):
     project_name = cond_values.get("project") or ""
     repo_default = project.get("repo") or repo_for_project
 
+    # 条件裁剪后的引用自洽：引用一个被裁掉的对象是包错误（E_REF），不是悄悄跳过。
+    trigs_all = [x for x in sm.get("triggers") or [] if isinstance(x, dict)]
+    trigs_on = [x for x in trigs_all if enabled(x)]
+    ton_keys = {x.get("key") for x in trigs_on}
+    whs_all = [x for x in sm.get("webhook_sources") or [] if isinstance(x, dict)]
+    whs_on = [x for x in whs_all if enabled(x)]
+    won_keys = {x.get("key") for x in whs_on}
+    skills_all = [x for x in sm.get("skills") or [] if isinstance(x, dict)]
+    skills_on = [x for x in skills_all if enabled(x)]
+    son_names = {x.get("name") for x in skills_on}
+    acts_all = [x for x in sm.get("actions") or [] if isinstance(x, dict)]
+    acts_on = [x for x in acts_all if enabled(x)]
+    aon_names = {x.get("name") for x in acts_on}
+    all_action_names = {x.get("name") for x in acts_all}
+    for i, mm in enumerate(members_all):
+        if not enabled(mm): continue
+        par = mm.get("parent")
+        if par and par != L.owner and par in {x.get("key") for x in members_all} and par not in mon_keys:
+            err(errors, tr, f"members[{i}].parent", "E_REF", par)
+        for j, x in enumerate(((mm.get("permissions") or {}).get("actions") or [])):
+            if x in all_action_names and x not in aon_names: err(errors, tr, f"members[{i}].permissions.actions[{j}]", "E_REF", x)
+    for i, tg in enumerate(trigs_all):
+        if not enabled(tg): continue
+        if tg.get("member") in {x.get("key") for x in members_all} and tg.get("member") not in mon_keys: err(errors, tr, f"triggers[{i}].member", "E_REF", tg.get("member"))
+        if tg.get("type") == "webhook" and tg.get("source") in {x.get("key") for x in whs_all} and tg.get("source") not in won_keys: err(errors, tr, f"triggers[{i}].source", "E_REF", tg.get("source"))
+    if project:
+        if project.get("lead") in {x.get("key") for x in members_all} and project.get("lead") not in mon_keys: err(errors, tr, "project.lead", "E_REF", project.get("lead"))
+        wf = project.get("workflow") or ""
+        if wf.startswith("skillhub:"):
+            sn = wf.split(":", 1)[1]
+            if sn in {x.get("name") for x in skills_all} and sn not in son_names: err(errors, tr, "project.workflow", "E_REF", wf)
+    for i, h in enumerate(x for x in sm.get("healthcheck") or [] if isinstance(x, dict)):
+        if not enabled(h): continue
+        hp = f"healthcheck[{i}]"
+        if h.get("type") == "member" and h.get("key") in {x.get("key") for x in members_all} and h.get("key") not in mon_keys: err(errors, tr, hp + ".key", "E_REF", h.get("key"))
+        if h.get("type") == "trigger" and h.get("key") in {x.get("key") for x in trigs_all} and h.get("key") not in ton_keys: err(errors, tr, hp + ".key", "E_REF", h.get("key"))
+        if h.get("type") == "skill" and h.get("name") in {x.get("name") for x in skills_all} and h.get("name") not in son_names: err(errors, tr, hp + ".name", "E_REF", h.get("name"))
+        exp = h.get("expect") or {}
+        for k in ("lead", "allowed_to_member"):
+            if exp.get(k) in {x.get("key") for x in members_all} and exp.get(k) not in mon_keys: err(errors, tr, hp + ".expect." + k, "E_REF", exp.get(k))
+    if errors: return result(errors, tr)
+
     agents_out = {}
     for use, pol in (sm.get("agent_policy") or {}).items():
         r = _policy_choose(tk, pol, repo_default, errors, tr, "agents." + use)
@@ -1143,22 +1392,42 @@ def plan_pack(tk, dirname, req, tr):
     def policy_out(pol): return {k: v for k, v in (pol or {}).items() if v not in (None, {}, [])}
 
     steps, approvals = [], []
+    def approve(op, arg, ref, why):
+        kind = (APPROVAL_RULES.get(op) or {}).get(arg)
+        if kind:
+            r = {"op": op, "arg": arg}
+            r.update(ref or {})
+            approvals.append({"kind": kind, "ref": r, "why": str(why or "")})
+
     skills = [x for x in sm.get("skills") or [] if enabled(x)]
+    skill_meta = {}
     for s in skills:
-        if s.get("source"): steps.append({"op": "skill_register", "args": {"name": s.get("name"), "source": _posix_rel(s.get("source"))}})
+        if s.get("source"): skill_meta[s.get("name")] = skill_tree_meta(pack, s.get("source"))
     for s in skills:
-        if s.get("mount", True): steps.append({"op": "skill_mount", "args": {"name": s.get("name"), "project": project_name}})
+        if s.get("source"):
+            source = _posix_rel(s.get("source"))
+            steps.append({"op": "skill_register", "args": {"name": s.get("name"), "source": source}})
+            approve("skill_register", "source", {"name": s.get("name"), "source": source, **skill_meta.get(s.get("name"), {})}, tr("pack.approval.content"))
+    for s in skills:
+        if s.get("mount", True):
+            steps.append({"op": "skill_mount", "args": {"name": s.get("name"), "project": project_name}})
+            approve("skill_mount", "name", {"name": s.get("name"), "project": project_name, **skill_meta.get(s.get("name"), {"files": None, "sha256": "", "bytes": 0})}, tr("pack.approval.content"))
     for i, f in enumerate(x for x in sm.get("files") or [] if enabled(x)):
-        steps.append({"op": "file_seed", "args": {"project": project_name, "path": _posix_rel(f.get("path")), "content": file_content(f.get("content_file"), "files.content"), "if_missing": f.get("if_missing", True)}})
+        body = file_content(f.get("content_file"), "files.content")
+        steps.append({"op": "file_seed", "args": {"project": project_name, "path": _posix_rel(f.get("path")), "content": body, "if_missing": f.get("if_missing", True)}})
+        approve("file_seed", "content", {"project": project_name, "path": _posix_rel(f.get("path")), **text_meta(body)}, tr("pack.approval.content"))
     for p in [x for x in sm.get("prompts") or [] if enabled(x)]:
         tg = p.get("target") or {}
         label = lit(tk, "project") if tg.get("kind") == "project" else lit(tk, "role")
         name = tg.get("project") if tg.get("kind") == "project" else tg.get("name")
-        steps.append({"op": "prompt_write", "args": {"target": label + " " + str(name), "content": file_content(p.get("file"), "prompts.file")}})
+        target = label + " " + str(name)
+        body = file_content(p.get("file"), "prompts.file")
+        steps.append({"op": "prompt_write", "args": {"target": target, "content": body}})
+        approve("prompt_write", "content", {"target": target, **text_meta(body)}, tr("pack.approval.content"))
     for a in [x for x in sm.get("actions") or [] if enabled(x)]:
         rel = _posix_rel(a.get("file")); spec = strict_json(pack.files[rel]["data"])
         steps.append({"op": "action_register", "args": {"name": a.get("name"), "spec": spec}})
-        approvals.append({"kind": "action_register", "ref": a.get("name"), "why": str(spec.get("why") or "")})
+        approve("action_register", "spec", {"name": a.get("name"), **text_meta(canonical(spec))}, str(spec.get("why") or ""))
     for mm in members_on:
         key = mm.get("key")
         ag = agents_out.get("member:" + key) or {}
@@ -1168,25 +1437,39 @@ def plan_pack(tk, dirname, req, tr):
             persona = persona.rstrip() + ("\n\n" if persona.strip() else "") + "## " + L.never_title + "\n" + "\n".join("- " + x for x in never)
         perm = mm.get("permissions") or {}
         why = ltxt(perm.get("why") or {})
-        args = {"key": key, "name": mm.get("name"), "template": mm.get("template") or L.execute, "repo": mm.get("repo"), "intro": ltxt(mm.get("intro")), "objective": ltxt(mm.get("objective")),
+        template = mm.get("template") or L.execute
+        default_tools = list(((sibling("members").TEMPLATES.get(template) or {}).get("tools")) or [])
+        tools = list(perm.get("tools") or default_tools)
+        lead = project.get("lead")
+        parent = mm.get("parent") or (lead if lead in mon_keys and lead != key else L.owner)
+        args = {"key": key, "name": mm.get("name"), "template": template, "repo": mm.get("repo"), "intro": ltxt(mm.get("intro")), "objective": ltxt(mm.get("objective")),
                 "persona": persona, "title": mm.get("title") or "", "session": mm.get("session") or L.cont, "agent": ag.get("agent") or "claude", "model": ag.get("model") or "", "effort": ag.get("effort") or "",
-                "line": mm.get("line") or "", "kind": mm.get("kind") or L.permanent, "goal": mm.get("goal") or "", "to": perm.get("to") or L.owner,
-                "read": perm.get("read") or [], "tools": perm.get("tools") or [], "mcp": perm.get("mcp") or [], "devices": perm.get("devices") or [], "actions": perm.get("actions") or [],
+                "line": mm.get("line") or "", "kind": mm.get("kind") or L.permanent, "goal": mm.get("goal") or "", "to": perm.get("to") or L.owner, "parent": parent,
+                "read": perm.get("read") or [], "tools": tools, "mcp": perm.get("mcp") or [], "devices": perm.get("devices") or [], "actions": perm.get("actions") or [],
                 "token": mm.get("token") or {}, "why": why}
         steps.append({"op": "member_upsert", "args": args})
-        if any(perm.get(k) for k in ("read", "mcp", "devices", "actions")):
-            approvals.append({"kind": "member_permission", "ref": key, "why": why})
+        base = {"member": key, "name": mm.get("name")}
+        for field in ("read", "mcp", "devices", "actions"):
+            if args[field]: approve("member_upsert", field, {**base, "value": args[field]}, why)
+        if tools: approve("member_upsert", "tools", {**base, "value": tools}, why)
+        approve("member_upsert", "to", {**base, "value": args["to"]}, why)
+        approve("member_upsert", "persona", {**base, **text_meta(persona)}, tr("pack.approval.content"))
+        for field in ("agent", "model", "effort"):
+            if args.get(field): approve("member_upsert", field, {**base, "value": args[field]}, tr("pack.approval.agent_choice"))
     if project:
-        pargs = {"project": project_name}
+        pargs = {"project": project_name, "repo": repo_default}
         if project.get("lead"): pargs["member"] = project.get("lead")
         if project.get("workflow"): pargs["workflow"] = project.get("workflow")
         if project.get("accept_agent"):
             pargs["accept_agent"] = tk.agents.ALIAS.get(str(project.get("accept_agent")).lower(), project.get("accept_agent"))
         steps.append({"op": "project_set", "args": pargs})
+        if os.path.isabs(str(project.get("workflow") or "")):
+            approve("project_set", "workflow", {"project": project_name, "workflow": project.get("workflow")}, tr("pack.approval.workflow"))
     secret_targets = {q.get("target", "").split(".", 1)[1]: q.get("key") for q in questions if q.get("type") == "secret_file" and visible.get(q.get("key")) and str(q.get("target", "")).startswith("secret_file.")}
     for w in [x for x in sm.get("webhook_sources") or [] if enabled(x)]:
-        steps.append({"op": "hook_add", "args": {"name": w.get("name") or w.get("key"), "kind": w.get("kind") or "hmac", "rate": w.get("rate", 60), "why": ltxt(w.get("why")), "secret_question": secret_targets.get(w.get("key"), "")}})
-        approvals.append({"kind": "webhook_source", "ref": w.get("name") or w.get("key"), "why": ltxt(w.get("why"))})
+        hargs = {"name": w.get("name") or w.get("key"), "kind": w.get("kind") or "hmac", "rate": w.get("rate", 60), "why": ltxt(w.get("why")), "secret_question": secret_targets.get(w.get("key"), "")}
+        steps.append({"op": "hook_add", "args": hargs})
+        approve("hook_add", "name", dict(hargs), ltxt(w.get("why")))
     basepol = sm.get("policy") or {}
     member_to = {x.get("key"): ((x.get("permissions") or {}).get("to") or L.owner) for x in members_on}
     for tg in [x for x in sm.get("triggers") or [] if enabled(x) and x.get("member") in mon_keys]:
@@ -1199,15 +1482,16 @@ def plan_pack(tk, dirname, req, tr):
         else:
             args.update({"source": tg.get("source"), "match": tg.get("match") or "", "brief": file_content(tg.get("brief_file"), "triggers.brief") if tg.get("brief_file") else ""})
         steps.append({"op": "trigger_upsert", "args": args})
+        tref = {"trigger": stable, "member": tg.get("member")}
+        if args.get("verify"): approve("trigger_upsert", "verify", {**tref, "command": args["verify"]}, tr("pack.approval.trigger_command"))
+        if args.get("probe"): approve("trigger_upsert", "probe", {**tref, "command": args["probe"]}, tr("pack.approval.trigger_command"))
+        if args.get("policy"): approve("trigger_upsert", "policy", {**tref, "policy": args["policy"]}, tr("pack.approval.run_policy"))
+        if args.get("brief"): approve("trigger_upsert", "brief", {**tref, **text_meta(args["brief"])}, tr("pack.approval.content"))
     hc_items = []
     for h in [x for x in sm.get("healthcheck") or [] if enabled(x)]:
-        if h.get("type") == "member" and h.get("key") not in mon_keys: continue
-        if h.get("type") == "trigger":
-            trg = next((x for x in sm.get("triggers") or [] if x.get("key") == h.get("key")), None)
-            if trg and (not enabled(trg) or trg.get("member") not in mon_keys): continue
         hh = {k: v for k, v in h.items() if k != "enabled_when"}
         hc_items.append(hh)
-        if h.get("type") == "command": approvals.append({"kind": "healthcheck_command", "ref": h.get("run"), "why": tr("pack.healthcheck_command_why", run=h.get("run"))})
+        if h.get("type") == "command": approve("healthcheck_run", "items", {"run": h.get("run")}, tr("pack.healthcheck_command_why", run=h.get("run")))
     if hc_items: steps.append({"op": "healthcheck_run", "args": {"items": hc_items}})
     if errors: return result(errors, tr)
     answers_echo = {}
@@ -1217,8 +1501,20 @@ def plan_pack(tk, dirname, req, tr):
         if q.get("type") == "secret_file": answers_echo[key] = L.provided if key in raw_answers else L.missing
         elif key in raw_answers: answers_echo[key] = raw_answers[key]
     plan = {"id": sm.get("id"), "version": sm.get("version"), "answers": answers_echo, "agents": agents_out, "steps": steps, "needs_approval": approvals}
+    for opath in oversized_paths(plan): err(errors, tr, opath, "E_LIMIT", "value too large")
+    try:
+        if len(canonical(plan).encode("utf-8")) > MAX_PLAN: err(errors, tr, "plan", "E_LIMIT", "plan too large")
+    except (TypeError, ValueError, RecursionError) as e:
+        err(errors, tr, "plan", "E_LIMIT", type(e).__name__)
+    if errors: return result(errors, tr)
     plan["digest"] = digest_of(plan)
     return {"ok": True, "plan": plan}
+
+
+def plan_pack(tk, dirname, req, tr):
+    """plan 的受控失败外壳：任何实现层异常都只能变成一行 JSON 错误，不向外抛。"""
+    try: return _plan_pack_impl(tk, dirname, req, tr)
+    except Exception: return _internal_failure(tr, "plan")
 
 
 def command(tk, req):
@@ -1227,6 +1523,9 @@ def command(tk, req):
     tr = lambda key, **kw: tk.i18n.tr(lang, key, **kw)
     do = str((req or {}).get("do") or "")
     dirname = str((req or {}).get("dir") or "")
-    if do == "validate": return canonical(validate_pack(tk, dirname, tr)[0])
-    if do == "plan": return canonical(plan_pack(tk, dirname, req or {}, tr))
-    return canonical({"ok": False, "errors": [{"path": "do", "code": "E_VALUE", "msg": tr("pack.err.value", detail=do)}]})
+    try:
+        if do == "validate": return canonical(validate_pack(tk, dirname, tr)[0])
+        if do == "plan": return canonical(plan_pack(tk, dirname, req or {}, tr))
+        return canonical({"ok": False, "errors": [{"path": "do", "code": "E_VALUE", "msg": tr("pack.err.value", detail=do)}]})
+    except Exception:
+        return canonical({"ok": False, "errors": [{"path": "pack", "code": "E_LIMIT", "msg": "resource limit exceeded: internal guard"}]})

@@ -167,8 +167,9 @@ def rec_layer(r):
 
 
 def owner_chain_write(key, svc, aud):
-    """主人私聊链上的主控能不能写：正式一轮带 audience；测试和旧直连链只留下可信进程登记里的会话键时，按这个键认。"""
-    return bool(svc) or aud == f"{br.OWNER_NAME}私聊" or (not aud and str(key or "").startswith(("p2p:", "wx:p2p:")))
+    """主人私聊链上的主控能不能写：只认这一轮登记下来的 svc 或 audience。
+    key 只说明是私聊，不说明对面是主人；audience 缺失时宁可拒，不用 p2p: 前缀兜底。"""
+    return bool(svc) or aud == f"{br.OWNER_NAME}私聊"
 
 
 def box_now(pid, op, req):
