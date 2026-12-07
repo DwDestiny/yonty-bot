@@ -7,7 +7,7 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
         新来的成员用了退场成员的名字（写的名字归在岗的那个，存下来的引用还认原来的键）、重名不卡死（退回以后旧版建了同名的成员）、
         存下来的“发给”是键（定时运行投给谁以它为准，老数据里按名字认到的成员建得比引用晚的不认）、企微引用回复按发出时的署名和正文找记录、
         改名后任务书里给人读的那句写当前名字、静态棘轮（app/ 里摸成员表、读名字字段、拿名字或键去比、把键拼进字符串，只许在名字入口那一段里）、
-        退回上一个版本读得懂这个版本写出的状态。
+        结构测试（写进存储的收件人字段 to、dest、recipient，值必须是键）、退回上一个版本读得懂这个版本写出的状态。
 
 静态棘轮看得见什么写在下面“静态棘轮”一段的开头。看不见的（知道，不要求堵；审查的时候靠人）：
   - 变量不叫约定俗成的名字、也不是直接从 members 取出来的成员记录：x = fetch(); f"{x['name']}"。
@@ -17,7 +17,11 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
   - 语法树只看同一个函数里和它外层的直接赋值：a = b = …、三元、在容器里转一手、当参数传进另一个函数再回来，都不追
   - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务、模式包），
     所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
-  - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审"""
+  - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
+
+结构测试（下面“结构测试”一段）查写进存储的收件人字段里存的是不是键。看不见的：经函数参数转一手再存下来的（P.ask(subject=…)、create(**kw)）；
+拿元组、字典推导拼出来的字典；收件人叫别的键的字段；owner（这个仓库里它只是“是不是主人”的布尔标记，没有指成员的 owner 字段）。
+"""
 import ast
 import importlib.util
 import io
@@ -307,6 +311,125 @@ def scan(root):
         except SyntaxError as e: out.append((rel, e.lineno or 1, "语法树读不了", str(e)[:120]))
     return out
 
+
+# ---------- 结构测试：写进存储的收件人字段（to、dest、recipient），值必须是键 ----------
+# 为什么要查：存下来、日后要按它找人的引用记了名字，名字一换、一被别人复用就认错人（退回后旧版建了同名成员、定时任务的 --to 落到同名的新成员）。
+# 查什么：app/ 里（名字入口段和 app/i18n.py 之外）写字典、dict(...)、.update(...)、x["to"] = … 时，键是 to、dest、recipient 的，值必须是：
+#   - 固定的目标词、开关、容器（"主控"、"主人"、MEMBER 这种常量、{"task": 编号} 这种叫醒对象）
+#   - 键：读成员记录的 name、member 字段，从别的收件人字段原样读出来的（scope["to"]、perms.get("to")），名字入口里返回键或存下来的引用的函数
+#     （ref_key、ref_text、_active_key、by_ref、resolve、parent_of、lead_of、target_dest、dest_of、pick_name、stored_to、_key），以及这些赋值出来的变量
+# 写名字（display、name_of、shown_ref 的结果，f-string）直接红，登记不了；说不准的（请求里的字段、参数、别的函数的返回值）要登记，登记只许减。
+# dest、recipient 现在一处都没有：写了一处就按这条查。owner 在这个仓库里只有“是不是主人”的布尔标记和主人的称呼，没有指成员的 owner 字段，不查。
+# 看不见的：经函数参数转一手再存下来的（P.ask(subject=…)、create(**kw)）；拿元组、字典推导拼出来的字典；别的名字的收件人字段（收件人叫别的键）。
+REF_FIELDS = ("to", "dest", "recipient")
+REF_KEY_FUNCS = ("ref_key", "ref_text", "_active_key", "by_ref", "resolve", "parent_of", "lead_of", "target_dest", "dest_of", "pick_name", "stored_to", "_key")
+REF_NAME_FUNCS = ("display", "name_of", "shown_ref")
+REF_HOW = ("收件人字段写键：成员的键用 m[\"name\"]、parent_of、lead_of，往下存的引用用 ref_key、ref_text（members.py 的名字入口）；"
+           "给人看的名字写在别的字段或话里，不写进 to、dest、recipient")
+# 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
+REF_EXCEPTIONS = (
+    ("app/agent_updates.py", 'history({"ts": time.time(), "agent": name, "from": old, "to": now,', "更新记录里的版本号（从哪个版本到哪个版本），不是收件人"),
+    ("app/updates.py", 'put(doing={"tool": tool, "from": old, "to": v})', "更新进度里的版本号，不是收件人"),
+    ("app/delivery.py", 'if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}', "目标词本身就是写法（上一行刚核过是这五个词之一）"),
+    ("app/delivery.py", 'rec = dict(extra or {}, id=_next_id(tk, recs), ts=now, **{"from": sender}, to=tg,', "tg 是整个投递目标字典（parse_target 的结果），成员的键在它的 name 里"),
+    ("app/grants.py", 'xs.append({"id": gid, "paths": real, "why": why, "ttl": ttl, "by": sender.get("ref"), "to": to,', "读私密申请发给谁去批（叫醒对象：任务编号或会话），不是成员的引用"),
+    ("app/perms.py", '"lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,', "权限请求超时挂起、补批时叫醒的对象（任务编号或会话），不是成员的引用"),
+    ("app/members.py", 'perms=_perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m', "只是把命令里的 --to 交给 _perms_of，存下去的是 ref_key 换好的键"),
+    ("app/pack.py", '"to": perm.get("to") or L.owner,', "模式包里成员权限的收件人：从包里的权限原样读，默认是包词表里的“主人”"),
+    ("app/pack.py", '"to": tg.get("to") or member_to.get(tg.get("member"), L.owner),', "模式包里触发器的收件人：从包里的触发器原样读，默认按键查表或包词表里的“主人”"),
+)
+
+
+def _ref_kind(v, env):
+    """写进收件人字段的值是什么：fixed（固定的目标词、开关、容器）、key（成员的键）、ref（从别的收件人字段原样读出来的）、name（名字）、空串（说不准）。"""
+    if isinstance(v, ast.Constant): return "fixed"
+    if isinstance(v, (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Starred, ast.Lambda, ast.NamedExpr, ast.UnaryOp)): return "fixed"
+    if isinstance(v, ast.IfExp):
+        a, b = _ref_kind(v.body, env), _ref_kind(v.orelse, env)
+        return a if a == b else ""
+    if isinstance(v, ast.BoolOp):
+        ks = {_ref_kind(x, env) for x in v.values}
+        return "key" if ks and ks <= {"fixed", "key", "ref"} else ""
+    if isinstance(v, ast.JoinedStr): return "name" if "name" in {_ref_kind(x.value, env) for x in v.values if isinstance(x, ast.FormattedValue)} else ""
+    if isinstance(v, ast.Name): return "fixed" if v.id.isupper() else env.get(v.id, "")
+    if isinstance(v, ast.Attribute): return "fixed" if v.attr.isupper() else ""
+    if isinstance(v, ast.Subscript):
+        k = _lit(_idx(v))
+        if _rooted(v.value, TYPED_VARS): return ""   # 请求、消息里的字段是人写的
+        if k in REF_FIELDS: return "ref"
+        return "key" if k in ("name", "member") else ""
+    if isinstance(v, ast.Call):
+        f = v.func
+        if isinstance(f, ast.Name): return "fixed" if f.id == "dict" else "key" if f.id in REF_KEY_FUNCS else ""
+        if not isinstance(f, ast.Attribute): return ""
+        if f.attr in REF_NAME_FUNCS: return "name"
+        if f.attr in REF_KEY_FUNCS: return "key"
+        if f.attr == "get" and v.args and isinstance(v.args[0], ast.Constant): return _ref_kind(ast.Subscript(value=f.value, slice=ast.Constant(value=v.args[0].value), ctx=ast.Load()), env)
+    return ""
+
+
+def _ref_own(node, env):
+    """node 这一层（不进里层的函数、类）的赋值、循环变量、with … as，按出现的先后记下每个变量是什么（写在 env 里）；参数不在里面，当说不准。"""
+    todo, i = list(ast.iter_child_nodes(node)), 0
+    while i < len(todo):
+        n = todo[i]; i += 1
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            k = _ref_kind(n.value, env) if n.value is not None else ""
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                if isinstance(t, ast.Name): env[t.id] = k
+        elif isinstance(n, (ast.For, ast.comprehension)) and isinstance(n.target, ast.Name): env[n.target.id] = ""
+        elif isinstance(n, ast.withitem) and isinstance(n.optional_vars, ast.Name): env[n.optional_vars.id] = ""
+        todo.extend(ast.iter_child_nodes(n))
+
+
+def _ref_hits(tree, rel, entry, exc, raw):
+    out, env = [], {}
+
+    def chk(v, n, env):
+        if n.lineno in entry: return
+        k = _ref_kind(v, env)
+        if k in ("key", "ref", "fixed"): return
+        text = " ".join(x.strip() for x in raw[n.lineno - 1:n.end_lineno])   # 字典字面量常常写好几行：登记的是整条里的一截
+        if k != "name" and any(f in text for f in exc): return   # 说不准的登记了就不算；写名字的登记了也算红
+        out.append((rel, n.lineno, "写名字进收件人字段" if k == "name" else "收件人字段的值说不准是不是键", text[:160]))
+
+    def walk(n, env):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): env = dict(env); _ref_own(n, env)
+        if isinstance(n, ast.Dict):
+            for k, v in zip(n.keys, n.values):
+                if isinstance(k, ast.Constant) and k.value in REF_FIELDS: chk(v, n, env)
+        if isinstance(n, ast.Call) and (isinstance(n.func, ast.Name) and n.func.id == "dict" or isinstance(n.func, ast.Attribute) and n.func.attr in ("update", "setdefault")):
+            for kw in n.keywords:
+                if kw.arg in REF_FIELDS: chk(kw.value, n, env)
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Subscript):
+                    k = _lit(_idx(t))
+                    if k in REF_FIELDS: chk(n.value, n, env)
+        for c in ast.iter_child_nodes(n): walk(c, env)
+
+    walk(tree, env)
+    return out
+
+
+def ref_scan(root):
+    """扫 root/app 下的 .py（app/i18n.py 不算），返回 (文件, 行号, 规矩, 那一行)：写进 to、dest、recipient 的值不是键、又没登记的，和写名字进去的。"""
+    out = []
+    for p in sorted((root / "app").rglob("*.py")):
+        rel = p.relative_to(root).as_posix()
+        if rel == "app/i18n.py": continue
+        raw = p.read_text(encoding="utf-8").splitlines()
+        entry, on = set(), False
+        for i, l in enumerate(raw):
+            if l.strip() == BEGIN: on = True
+            if on: entry.add(i + 1)
+            if l.strip() == END: on = False
+        exc = [frag for f, frag, _ in REF_EXCEPTIONS if f == rel]
+        out += _ref_hits(ast.parse("\n".join(raw) + "\n"), rel, entry, exc, raw)
+    return out
+
+
 class NameEntryRatchet(unittest.TestCase):
     """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在 members.py 的名字入口那一段里。"""
 
@@ -390,6 +513,67 @@ class NameEntryRatchet(unittest.TestCase):
         for rel, src in good:
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_text(src, encoding="utf-8")
         self.assertEqual(scan(tmp), [])
+
+
+class StoredRefRatchet(unittest.TestCase):
+    """结构测试：app/ 里写进存储的收件人字段（to、dest、recipient），值必须是键。"""
+
+    def test_stored_recipient_fields_hold_keys(self):
+        hits = ref_scan(ROOT)
+        self.assertEqual(hits, [], "app/ 里有写进 to、dest、recipient 的值不是键（名字会换、会给别人，日后按它找人就认错人）。%s。\n抓到的：\n%s"
+                         % (REF_HOW, "\n".join("  - %s:%d %s | %s" % h for h in hits)))
+
+    def test_registered_ref_exceptions_still_exist(self):
+        """登记的例外只许减少：哪一条不在了就把它从登记表里删掉。写名字的那几种写法登记不了。"""
+        for rel, frag, why in REF_EXCEPTIONS:
+            with self.subTest(rel):
+                self.assertIn(frag, (ROOT / rel).read_text(encoding="utf-8"), f"{rel} 里的 {frag!r}（{why}）不在了：从 REF_EXCEPTIONS 里删掉这一条")
+                self.assertNotRegex(frag, r"\b(%s)\(" % "|".join(REF_NAME_FUNCS), "写名字进收件人字段的登记不了：改成写键")
+
+    def test_ref_ratchet_catches_names_and_unproven_values(self):
+        """棘轮自己要灵：把名字、说不准的值写进收件人字段要被抓到；写键、固定目标词、从别的收件人字段原样读的不抓。"""
+        bad = [
+            ("app/bridge_x.py", 'e["to"] = f"成员 {tk.members.name_of(tk._me(), d_)}"\n', "写名字进收件人字段"),
+            ("app/bridge_x.py", 'x = {"to": tk.members.display(m)}\n', "写名字进收件人字段"),
+            ("app/bridge_x.py", 'y = dict(to=tk.members.shown_ref(tk, to))\n', "写名字进收件人字段"),
+            ("app/tasks_x.py", 'z = {"to": req.get("to") or "主控"}\n', "说不准"),
+            ("app/tasks_x.py", 'def f(recipient):\n    return {"to": recipient}\n', "说不准"),
+            ("app/bridge_x.py", 'def h(req):\n    req["dest"] = req.get("member")\n', "说不准"),   # 请求里的 member 字段是人写的名字
+            ("app/tasks_x.py", 'def o(sp):\n    sp.update(dest=sp.get("发给"))\n', "说不准"),     # 读的不是收件人字段：说不准
+            ("app/bridge_x.py", 'def i(req):\n    return {"to": req["member"]}\n', "说不准"),
+            ("app/members.py", 'def j(tk, m, to):\n    return {"to": to}\n', "说不准"),
+            ("app/bridge_x.py", 'def k(n):\n    return {"recipient": n}\n', "说不准"),
+        ]
+        good = [
+            ("app/bridge_x.py", 'M = tasks.members\nf = {"to": "主控", "dest": OWNER_PARENT, "recipient": MEMBER}\n'),
+            ("app/bridge_x.py", 'g = {"to": {"task": t["id"]}, "dest": [], "recipient": True}\n'),
+            ("app/bridge_x.py", 'h = {"to": m["name"], "dest": M.parent_of(tk._me(), m), "recipient": (M.lead_of(tk._me(), p) or {}).get("name")}\n'),
+            ("app/bridge_x.py", 'i = {"to": perms.get("to") or "主控", "dest": scope["to"], "recipient": sp.get("to") or ""}\n'),
+            ("app/bridge_x.py", 'to = tasks.members.ref_text(tk, req.get("to") or "主控")\nj = {"to": to}\nk = dict(to=to)\n'),
+            ("app/bridge_x.py", 'def l(sc):\n    d_ = M.target_dest(tk._me(), m, sc.get("to") or "") or ""\n    return {"to": d_ if d_ else "主控"}\n'),
+            ("app/bridge_x.py", 'def m_(x):\n    return {"to": x.get("member"), "dest": (x.get("member") or {}).get("name")}\n'),
+            ("app/bridge_x.py", 'def n(x):\n    x["to"] = x.get("to") or "主控"\n    x.update(to=x["to"])\n'),
+            ("app/tasks_x.py", 'def g(sp):\n    sp.update(dest=sp.get("to"))\n'),   # 从别的收件人字段原样读
+            ("app/members.py", BEGIN + '\ndef stored_to(tk, m, to=""):\n    return {"to": f"成员 {to}"}\n' + END + '\n'),
+        ]
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ref-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for rel in ("app/bridge_x.py", "app/tasks_x.py"):
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        for rel, src, _ in bad:
+            with (tmp / rel).open("a", encoding="utf-8") as f: f.write("import tasks\nimport sys\nM = tasks.members\ntk = req = m = p = sp = scope = perms = None\nOWNER_PARENT = MEMBER = 'x'\n" + src)
+        got = ref_scan(tmp)
+        self.assertEqual(len(got), len(bad), got)
+        for rel, src, want in bad:
+            with self.subTest(src):
+                mine = [h for h in got if h[0] == rel and h[3] and h[3] in src.splitlines()[-1]]
+                self.assertTrue(mine, f"没被抓到：{src!r}；抓到的是 {got}")
+                self.assertTrue(any(want in h[2] for h in mine), f"{src!r} 该按“{want}”抓，实际按 {mine}")
+        for rel in ("app/bridge_x.py", "app/tasks_x.py"):
+            (tmp / rel).write_text("", encoding="utf-8")
+        for rel, src in good:
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_text(src, encoding="utf-8")
+        self.assertEqual(ref_scan(tmp), [])
 
 
 # ---------- 名字入口自己的规矩 ----------
