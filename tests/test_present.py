@@ -27,6 +27,7 @@ class PresentTest(unittest.TestCase):
         rows = [
             ('task', 'pending', '等批准', 'waiting for approval'), ('task', 'done', '完成', 'completed'),
             ('schedule', 'active', '已启用', 'enabled'), ('schedule', 'proposed', '等批准', 'waiting for approval'),
+            ('schedule', 'stopped', '已停用', 'disabled'),
             ('trigger', 'paused', '已暂停', 'paused'), ('member', 'retired', '已退场', 'retired'),
             ('perm', 'expired', '已超时', 'expired'), ('source', 'active', '在收', 'listening'),
             ('agent', 'no_model', '未定模型', 'no model selected'), ('upgrade', 'queued', '排队准备', 'queued'),

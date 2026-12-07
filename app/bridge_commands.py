@@ -792,7 +792,11 @@ def v2_command(ev, text, owner):
     if text == "/schedules": return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text)
     if m: return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": br.session_key(ev)})[1]
-    if re.match(r"^/schedule(\s|$)", text): return sch.list_text(tasks._me()) + "\n\n" + sch.USAGE   # #97：单发或写错，回列表和用法，不交给主控
+    if re.match(r"^/schedule(\s|$)", text):
+        bad = re.match(r"^/schedule\s+(\S+)", text)
+        if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):
+            return sch.unknown_verb(tasks._me(), bad.group(1)) + "\n" + sch.usage(tasks._me())
+        return sch.list_text(tasks._me()) + "\n\n" + sch.usage(tasks._me())   # #97：单发或写错，回列表和用法，不交给主控
     m = re.match(r"^/(approve|reject)\s+(g\d+)\s*$", text)
     if m: return br.grant_decide(m.group(2), m.group(1) == "approve") if owner else "读权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(m\d+)\s*$", text)

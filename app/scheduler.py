@@ -31,6 +31,11 @@ def dur(s):
 
 def parse_when(s, cfg, now=None):
     s = (s or "").strip()
+    daily = re.match(r"每天\s+(\d{1,2}):(\d{2})$", s)
+    if daily:
+        hour, minute = int(daily.group(1)), int(daily.group(2))
+        if hour <= 23 and minute <= 59: return {"kind": "cron", "expr": f"{minute} {hour} * * *"}
+        return None
     if s.startswith("cron"):
         expr = s[4:].strip()
         return {"kind": "cron", "expr": expr} if len(expr.split()) == 5 and cron_next(expr, time.time(), tz(cfg)) else None
@@ -80,6 +85,86 @@ def next_time(spec, after, cfg):
     if k == "cron": return cron_next(spec["expr"], after, tz(cfg))
     if k == "once": return None
     return after + (spec["sec"] if k == "every" else spec["cur"])
+
+
+
+def tz_label(tk):
+    """实例时区写成主人看得懂的名字；北京时区写“北京时间”，其他时区保留标准名。"""
+    name = (tk.CFG.get("timezone") or "Asia/Shanghai")
+    return tk.tr("timezone.beijing") if name == "Asia/Shanghai" else tk.tr("timezone.other", name=name)
+
+
+def cron_human(tk, expr):
+    """常见 cron 翻译成一句人话；复杂排期不硬翻，明说按 cron 规则运行。"""
+    parts = (expr or "").split()
+    if len(parts) != 5: return tk.tr("schedule.when.cron_complex")
+    mi, ho, dom, mon, dow = parts
+    if re.fullmatch(r"\d{1,2}", mi or "") and re.fullmatch(r"\d{1,2}", ho or ""):
+        hm = f"{int(ho):02d}:{int(mi):02d}"
+        if dom == mon == dow == "*": return tk.tr("schedule.when.daily", hm=hm)
+        if dom == mon == "*" and re.fullmatch(r"\d{1,2}", dow or ""):
+            day = int(dow) % 7
+            return tk.tr("schedule.when.weekly", day=tk.tr("schedule.weekday." + str(day)), hm=hm)
+    if re.fullmatch(r"\*/\d+", mi or "") and ho == dom == mon == dow == "*":
+        return tk.tr("schedule.when.every", duration=tk.present.fmt_duration(int(mi[2:]) * 60, tk.LANG))
+    return tk.tr("schedule.when.cron_complex")
+
+
+def when_text(tk, when, spec):
+    """时间表写给主人看：先人话，再带时区；cron 原文留在旁边供核对。"""
+    spec = spec or {}
+    kind, z = spec.get("kind"), tz_label(tk)
+    if kind == "cron":
+        expr = spec.get("expr") or ((when or "").startswith("cron") and when[4:].strip()) or ""
+        return cron_human(tk, expr) + tk.tr("schedule.when.cron_suffix", tz=z, expr=expr)
+    if kind == "every":
+        base = tk.tr("schedule.when.every", duration=tk.present.fmt_duration(spec.get("sec") or 0, tk.LANG))
+    elif kind == "once":
+        base = tk.tr("schedule.when.once", at=re.sub(r"^一次\s*", "", when or ""))
+    elif kind == "self":
+        base = tk.tr("schedule.when.self", min=tk.present.fmt_duration(spec.get("min") or 0, tk.LANG), max=tk.present.fmt_duration(spec.get("max") or 0, tk.LANG))
+    else:
+        base = when or tk.tr("schedule.when.cron_complex")
+    return base + tk.tr("schedule.when.tz_suffix", tz=z)
+
+
+def next_text(tk, ts):
+    """下次运行时间：统一实例时区；没有的写未定。"""
+    return tk.tr("schedule.next", time=tk.present.fmt_time(ts, tk.LANG), tz=tz_label(tk)) if ts else tk.tr("schedule.next.none")
+
+
+def next_display(tk, sc, agent=False):
+    """一行/一张回执里的运行安排：只有启用中的才写下次时间；暂停、待批、停用都写现在真正成立的后果。
+    agent=True 时给主控能当场办的 tasks.py 命令，给人看的入口给 /schedule 命令。暂停原因如是探针改动，恢复动作是重新批准。"""
+    st, ref = sc.get("status"), sc.get("ref") or ""
+    if st == "paused":
+        verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
+        cmd = f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}"
+        return tk.tr("schedule.next.paused", cmd=cmd)
+    if st == "proposed":
+        cmd = f"tasks.py sched --do approve --ref {ref}" if agent else f"/schedule approve {ref}"
+        return tk.tr("schedule.next.proposed", cmd=cmd)
+    if st == "stopped": return tk.tr("schedule.next.stopped")
+    return next_text(tk, sc.get("next"))
+
+
+def state_text(tk, sc):
+    """定时规则本身已启用和这一次正在执行分开写。"""
+    if sc.get("status") == "active" and sc.get("last_task"):
+        try:
+            cur = tk.load(sc["last_task"])
+            if cur and cur.get("status") in tk.ACTIVE: return tk.tr("schedule.state.running")
+        except Exception:
+            pass
+    return word(tk, sc.get("status"))
+
+
+def usage(tk):
+    return tk.tr("schedule.usage.user")
+
+
+def unknown_verb(tk, verb):
+    return tk.tr("schedule.usage.unknown", verb=verb)
 
 
 def _p(sid): return os.path.join(DIR, f"{sid}.json")
@@ -157,9 +242,6 @@ def by_ref(s):
 
 LIVE = ("active", "paused", "proposed")   # 还算数的：同一个项目里名字不能重
 SCHED_VERBS = {"pause": "暂停", "resume": "恢复", "stop": "停掉", "approve": "批准"}
-USAGE = ("定时任务的命令：/schedules 看全部；/schedule pause|resume|stop|approve 短名#SN 暂停、恢复、停掉（删除）、批准。"
-         "主控在主人私聊这条链上用 tasks.py sched --do pause|resume|stop|approve --ref 短名#SN 办同样的事；"
-         "改内容用 tasks.py schedule --replace 短名#SN 整份重交。")
 
 
 def actor_of(creator):
@@ -214,7 +296,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     repo, err = tk.check_repo(f.get("仓库", ""))
     if err: return False, f"定时任务没建：{err}"
     spec = parse_when(f.get("时间表"), cfg)
-    if not spec: return False, "定时任务没建：时间表看不懂（写“每 30 分钟”“cron 0 9 * * *”“一次 2026-12-01 09:00”或“自定 最短 10 分钟 最长 1 天”）"
+    if not spec: return False, tk.tr("schedule.bad_when")
     if spec["kind"] == "once" and spec["at"] < time.time() - 120: return False, "定时任务没建：那个时间已经过了"
     me = bool(creator.get("owner") and creator.get("private"))
     raw = [os.path.expanduser(x) for x in split(f.get("范围-读"))]
@@ -260,7 +342,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
         elif not key and not old and (f.get("名字") or f.get("标题")):
             dup = next((x for x in allx if x["project"] == proj and x["name"] == name and x["status"] in LIVE), None)
             if dup:
-                return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{dup['when']}，{word(tk, dup['status'])}）。"
+                return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{when_text(tk, dup.get('when'), dup.get('spec'))}，{word(tk, dup['status'])}）。"
                                f"要改它，加 --replace {dup['ref']} 重交，内容整份换成这次的；真要另建一个，换个名字。")
         sid = old["id"] if old else 1 + max([int(x.split(".")[0]) for x in os.listdir(DIR) if x.split(".")[0].isdigit()] or [0])   # 按文件名算：读不出来的也占着号
         ref = old["ref"] if old else f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
@@ -338,10 +420,12 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     tk.decide("改定时任务" if old else "建定时任务", schedule=ref, by=creator.get("name"), status=sc["status"])
     if key and same_live:
         return True, tk.tr("schedule.keyed.noop", ref=ref, name=sc["name"])
-    if sc["status"] == "active": tail = ""
-    elif key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=word(tk, sc["status"]))
-    else: tail = f"同事建的，主人发 /schedule approve {ref} 批了才跑。"
-    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {tk.present.fmt_time(nxt, tk.LANG)}。" + tail)
+    if key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=word(tk, sc["status"]))
+    else: tail = ""
+    action = tk.tr("schedule.action.replace" if old else "schedule.action.create")
+    base = tk.tr("schedule.created", ref=ref, name=sc["name"], action=action,
+                 when=when_text(tk, sc.get("when"), sc.get("spec")), next=next_display(tk, sc))
+    return True, base + tail
 
 
 class StaleKeyedUpdate(Exception): pass
@@ -621,23 +705,25 @@ def why_of(text):
 
 def list_text(tk, project="", full=False, keep=None):
     """定时任务清单。project：只列这个项目的；full：给智能体看的，多带连续失败、验证命令（#101）；
-    keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。"""
+    keep：只列这个人管得了的（命令那一轮按 can_ctl 认链）。给人看的每一行先说要做什么，再说什么时候、状态、交给谁。"""
     xs = [x for x in all_() if x["status"] != "stopped" and (not project or x["ref"].split("#")[0] == project) and (keep is None or keep(x))]
-    if not xs: return (f"{project} 没有定时任务。" if project else "还没有定时任务。") + "主控用 tasks.py schedule 就能建。"
+    if not xs: return tk.tr("schedule.list.empty")
     out = []
     for x in xs:
-        s = (f"{x['ref']}「{x['name']}」｜{x['when']}｜{word(tk, x['status'])}｜下次 {tk.present.fmt_time(x.get('next'), tk.LANG)}"
-             f"｜跑过 {x.get('runs', 0)} 次")
-        if full: s += f"｜连续失败 {x.get('fails', 0)} 次｜验证：{x.get('verify') or '无'}"
+        member = x.get("member") or tk.tr("schedule.executor.lead")
+        s = tk.tr("schedule.row", ref=x["ref"], name=x.get("name") or "", title=x.get("title") or x.get("name") or "",
+                  when=when_text(tk, x.get("when"), x.get("spec")), status=state_text(tk, x), member=member,
+                  next=next_display(tk, x, agent=full), runs=x.get("runs", 0))
+        if full: s += tk.tr("schedule.row.full_suffix", fails=x.get("fails", 0), verify=x.get("verify") or tk.tr("time.none"))
         out.append(s)
     return "\n".join(out)
 
 
-def command(tk, verb, s, owner, actor=None, why=""):
+def command(tk, verb, s, owner, actor=None, why="", agent=False):
     """开关一个定时任务。owner：主人本人发的 /schedule；actor：命令（tasks.py sched）那一轮是谁，见 can_ctl。返回 (成没成, 说明)。"""
-    with _lk(tk): return _command(tk, verb, s, owner, actor, why)
+    with _lk(tk): return _command(tk, verb, s, owner, actor, why, agent=agent)
 
-def _command(tk, verb, s, owner, actor=None, why=""):
+def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     if verb == "list":   # 看清单不改东西：主控看全部（#101）
         a = dict(actor or {}, owner_live=bool(owner))
         return True, list_text(tk, "", full=True, keep=lambda x: not can_ctl(x, a, "pause"))
@@ -645,7 +731,7 @@ def _command(tk, verb, s, owner, actor=None, why=""):
     sc = by_ref(s)
     if not sc: return False, f"没有定时任务 {s}。/schedules 看全部。"
     st = {"pause": "paused", "resume": "active", "stop": "stopped", "approve": "active"}.get(verb)
-    if not st: return False, USAGE
+    if not st: return False, usage(tk)
     e = can_ctl(sc, dict(actor or {}, owner_live=bool(owner)), verb)
     if e: return False, e + "。"
     if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
@@ -663,7 +749,8 @@ def _command(tk, verb, s, owner, actor=None, why=""):
             for k in ("paused_by", "pause_reason", "paused_at", "stopped_by", "stopped_why", "stopped_at"): sc.pop(k, None)
         if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
         save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
-    return True, f"{sc['ref']}「{sc['name']}」现在是：{word(tk, sc['status'])}。"
+    if verb == "stop" and sc["status"] == "stopped": return True, tk.tr("schedule.command.stop_result", ref=sc["ref"], name=sc["name"])
+    return True, tk.tr("schedule.command.result", ref=sc["ref"], name=sc["name"], status=word(tk, sc["status"]), next=next_display(tk, sc, agent=agent))
 
 
 def watchdog():

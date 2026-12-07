@@ -295,7 +295,7 @@ class TokenTest(Base):
 class TriggerTest(Base):
     def test_schedule_trigger_runs_as_member(self):
         self.add('Max', line='运营', model='opus')
-        ok, msg = self.cmd('trigger', do='add', member='Max', when='每 30 分钟', session='新开', text='看一眼数据，有异常发主控')
+        ok, msg = self.cmd('trigger', do='add', member='Max', when='每天 09:00', session='新开', text='看一眼数据，有异常发主控')
         self.assertTrue(ok, msg)
         sc = [x for x in self.t._mod('scheduler').all_() if x.get('member') == 'Max'][-1]
         self.assertEqual((sc['status'], sc['session']), ('active', '新开'))
@@ -303,7 +303,12 @@ class TriggerTest(Base):
         t = self.t._mod('scheduler').fire(self.me, sc)
         self.assertEqual((t['member'], t['thing'], t['schedule'], t['model'], t['fresh']), ('Max', '运营', sc['ref'], 'opus', True))
         self.assertEqual(json.loads(Path(t['scope']).read_text())['schedule'], sc['ref'])
-        self.assertIn(sc['ref'], self.cmd('trigger', do='list')[1])
+        self.assertIn('交给Max执行', msg); self.assertIn('每次新开一个会话', msg)
+        self.assertIn('权限不超出Max已有范围', msg); self.assertNotIn('会话新开', msg); self.assertNotIn('权限照成员', msg)
+        listed = self.cmd('trigger', do='list')[1]
+        self.assertIn(sc['ref'], listed)
+        self.assertIn('每天 09:00（北京时间；cron 0 9 * * *）交给Max，已启用，下次', listed)
+        self.assertNotIn('→', listed); self.assertNotIn('active', listed)
         self.assertFalse(self.cmd('member', do='retire', name='Max')[0])   # 这次运行还没收
         self.t.update(t['id'], status='cancelled')
         self.assertTrue(self.cmd('member', do='retire', name='Max')[0])
@@ -314,6 +319,8 @@ class TriggerTest(Base):
         self.assertIn('没有来源', self.cmd('trigger', do='add', member='Max', source='nope')[1])
         ok, msg = self.cmd('trigger', do='add', member='Max', source='gh', match='@me', session='接着', text='有人提到就回')
         self.assertTrue(ok, msg)
+        self.assertIn('当 gh 的事件含“@me”时，交给Max做“有人提到就回”', msg)
+        self.assertIn('沿用Max之前的经验', msg); self.assertNotIn('（含', msg)
         w = [x for x in self.t._mod('webhook').watches(str(self.e.inst)) if x.get('member') == 'Max'][-1]
         info = {'delivery': 'd-1'}
         self.b.watch_fire(w, 'gh', info, b'{"text": "hi @me"}')
@@ -322,6 +329,9 @@ class TriggerTest(Base):
         self.assertEqual(len(ts), 1)
         self.assertEqual((ts[0]['thing'], ts[0].get('fresh')), ('运营', False))
         self.assertIn('有人提到就回', ts[0]['brief'])
+        listed = self.cmd('trigger', do='list')[1]
+        self.assertIn('当 gh 的事件含“@me”时，交给Max做“有人提到就回”', listed)
+        self.assertIn('沿用Max之前的经验', listed); self.assertNotIn('→', listed)
 
     def test_no_project_lead_means_triggers_do_not_start_runs(self):
         """9.4 第 4 条（不变量 6）：挂了成员的定时任务、外部事件（还有评审）起的任务也要项目有主负责人；没有就不开工，记决策，不算触发过；
@@ -441,6 +451,7 @@ class TriggerTest(Base):
             self.assertTrue(ok, (reason, msg)); self.assertEqual((c3['_receipt'].get('changed'), c3['_receipt'].get('status')), ('updated', 'paused'))
             want_text = 'x2' if reason == 'probe_sig' else 'x3'
             sc = sch.by_ref(ref); self.assertEqual((sc['status'], sc.get('pause_reason'), sc['brief']), ('paused', reason, want_text))
+            self.assertNotIn('下次', msg); self.assertIn('恢复后按原时间继续', msg); self.assertIn(want, msg)
 
     def test_keyed_sensitive_update_waits_for_owner_and_keeps_old_live(self):
         """verify 属于要主人点头的部分：更新先存候选，旧内容继续生效；批准后整份换上且运行态保留。"""
@@ -735,7 +746,7 @@ class MigrateTest(Base):
         self.M.migrate(self.me)
         m = next(x for x in self.M.live(self.me) if x.get('legacy_schedule') == sc['ref'])
         lst = self.cmd('trigger', do='list')[1]
-        self.assertIn(sc['ref'], lst); self.assertIn(m['name'], lst); self.assertIn('接着', lst)
+        self.assertIn(sc['ref'], lst); self.assertIn(m['name'], lst); self.assertIn('沿用' + m['name'] + '之前的经验', lst)
         run = sch.fire(self.me, sch.by_ref(sc['ref']))
         ok, msg = self.cmd('member', do='retire', name=m['name'])
         self.assertFalse(ok); self.assertIn(self.t.ref(run), msg)

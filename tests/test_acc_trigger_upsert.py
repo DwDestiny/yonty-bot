@@ -115,6 +115,24 @@ class TriggerKey(MT.Base):
     def test_active_receipt_carries_status(self):
         r = self.add(uniq()); self.assertEqual(r.get('status'), 'active', r)
 
+    def test_trigger_list_hides_next_for_paused_proposed_and_stopped(self):
+        """trigger --do list 用同一处运行安排判断：暂停、待批、停用都不写下次时间；暂停给主控能执行的恢复命令。"""
+        k = uniq(); r = self.add(k)
+        sch = self.t._mod('scheduler'); sc = sch.by_ref(r['ref'])
+        for reason, verb in (('', 'resume'), ('probe_sig', 'approve')):
+            sch.patch(self.t, sc['id'], status='paused', pause_reason=reason)
+            line = self.line_of(r['ref'])[0]
+            self.assertNotIn('下次', line)
+            self.assertIn('恢复后按原时间继续', line)
+            self.assertIn(f'tasks.py sched --do {verb} --ref ' + r['ref'], line)
+        sch.patch(self.t, sc['id'], status='proposed')
+        line = self.line_of(r['ref'])[0]
+        self.assertNotIn('下次', line)
+        self.assertIn('批准后才会运行', line); self.assertIn('tasks.py sched --do approve --ref ' + r['ref'], line)
+        sch.patch(self.t, sc['id'], status='stopped')
+        line = self.line_of(r['ref'])[0]
+        self.assertNotIn('下次', line); self.assertIn('不会再运行', line)
+
     def test_stop_twice_is_idempotent(self):
         k = uniq(); r1 = self.stopped_one(k)
         st = self.go('trigger', '--do', 'stop', '--ref', r1['ref'])
