@@ -297,6 +297,7 @@ WH_GATE = wh.Gate(os.path.join(ROOT, "state", "webhook_seen.json"))
 
 
 updates, dm, retro, grants = _mod("updates"), _mod("decide"), _mod("retro"), _mod("grants")
+dm.agents = tasks.agents   # 决策点的 haiku 后端按名字找程序只走 agents._exe
 updates.bg_start = tasks.agents.bg_start   # /updates 的有限后台线程也进同一个实例级登记
 agent_updates = _mod("agent_updates"); agent_updates.updates = updates; agent_updates.adapters = tasks.agents   # 底层 Agent 程序的版本检测和一键更新（5.0 S8）；Claude Code 的装法走 updates
 TEAM = team.conf(CFG)

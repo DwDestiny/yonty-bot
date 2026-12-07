@@ -6,6 +6,7 @@ Pos: app/agents.py（含各家 usage）、app/hooks/agent_hook.py、tasks.hand_o
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -197,6 +198,22 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(run(ev('ls'), YB_HOOK_LOG='/nonexistent/x').returncode, 2)
         s = self.e.inst / 'claude-settings.json'; s.write_text('{坏')
         self.assertEqual(run(ev('ls')).returncode, 2)
+
+    def test_zcode_hook_command_uses_absolute_interpreter(self):
+        """ZCode 的护栏钩子命令：解释器写成绝对路径（sys.executable），和 agy、Devin 的外壳同一规矩。PATH 最前面的假 python3 起不到；
+        起了它就是放行（#135 的 timeout 是同一回事）。"""
+        self.t.agents.ZCode({}).prepare(self.t._me(), {'id': 1})
+        cf = Path(self.t.TASK_ROOT) / 'agents' / '1' / '.zcode' / 'cli' / 'config.json'
+        cmd = json.loads(cf.read_text())['hooks']['events']['PreToolUse'][0]['hooks'][0]['command']
+        self.assertEqual(shlex.split(cmd)[0], sys.executable, cmd)
+        fakebin = self.e.base / 'fake-python'; fakebin.mkdir(); used = self.e.base / 'fake-python.log'
+        f = fakebin / 'python3'
+        f.write_text('#!/bin/sh\necho fake >> "%s"\necho \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}\'\nexit 0\n' % used)
+        f.chmod(0o755)
+        r = subprocess.run(['/bin/sh', '-c', cmd], input=json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}),
+                           capture_output=True, text=True, env=dict(self.e.clean_env(), PATH=f'{fakebin}:/usr/bin:/bin'), cwd=self.e.base, timeout=60)
+        self.assertFalse(used.exists(), f'ZCode 的护栏钩子按名字取了解释器：{cmd}')
+        self.assertNotIn('permissionDecision', r.stdout, '假 python3 回了放行')
 
 
 FAKE_AGY = textwrap.dedent('''
@@ -1718,6 +1735,8 @@ class ModelGovernanceTest(GovernanceHarness):
             try:
                 os.environ['PATH'] = '.:/usr/bin:/bin'
                 self.assertEqual(self.t.agents._which_secure('agy'), '')
+                os.environ['PATH'] = ':/usr/bin:/bin'   # 空项就是工作目录，跟点号一样不看
+                self.assertEqual(self.t.agents._which_secure('agy'), '')
                 os.mkdir('bin'); os.rename('agy', 'bin/agy')
                 os.environ['PATH'] = 'bin:/usr/bin:/bin'
                 self.assertEqual(self.t.agents._which_secure('agy'), '')
@@ -1734,6 +1753,27 @@ class ModelGovernanceTest(GovernanceHarness):
             self.assertTrue(info['installed'])
         finally:
             os.environ['PATH'] = old_path
+
+    def test_pi_program_lookup_ignores_relative_path_entries(self):
+        """Pi 的 cli 和 node 跟 agy、Devin 的 bin() 同一规矩：PATH 里的空项、点号和相对项不看（空项就是工作目录），工作目录里的假 pi、假 node
+        不当真；绝对项照常认。"""
+        old_path = os.environ['PATH']
+        cwd = Path(tempfile.mkdtemp(prefix='yb-pi-path-')).resolve(); self.addCleanup(lambda: shutil.rmtree(cwd, ignore_errors=True))
+        (cwd / 'bin').mkdir()
+        for p in (cwd / 'pi', cwd / 'node', cwd / 'bin' / 'pi', cwd / 'bin' / 'node'):
+            p.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); p.chmod(0o755)
+        old_cwd = os.getcwd(); os.chdir(cwd)
+        try:
+            for path in ('.:/usr/bin:/bin', ':/usr/bin:/bin', 'bin:/usr/bin:/bin', '/usr/bin:/bin:.', '/usr/bin:/bin:'):   # 开头的空项、结尾的空项
+                os.environ['PATH'] = path
+                ag = self.t.agents.Pi({'model': 'm', 'providers': {}})
+                self.assertFalse(ag.cli().startswith(str(cwd) + os.sep), (path, ag.cli()))
+                self.assertFalse(ag.node().startswith(str(cwd) + os.sep), (path, ag.node()))
+            os.environ['PATH'] = f'{cwd}/bin:/usr/bin:/bin'
+            ag = self.t.agents.Pi({'model': 'm', 'providers': {}})
+            self.assertEqual((ag.cli(), ag.node()), (str(cwd / 'bin' / 'pi'), str(cwd / 'bin' / 'node')), '绝对项里的程序照常认')
+        finally:
+            os.chdir(old_cwd); os.environ['PATH'] = old_path
 
     def test_review_member_devin_uses_owner_default_when_present(self):
         """评审成员自动建 Devin：主人定了 Devin 模型就用主人定的；没定保持原来的免费档。"""

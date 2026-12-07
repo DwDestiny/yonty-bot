@@ -258,7 +258,7 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),
     ('规则超长提示换回 Claude', 'app/rules_size.py', '或者 /model 主控 claude 换回 Claude。'),
     ('安装生成检查 Claude', 'scripts/scaffold.py', 'if not shutil.which("claude")'),
-    ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'os.path.dirname(shutil.which("claude") or "/usr/local/bin/claude")'),
+    ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'tool_dir("claude")'),
     ('实例写 Claude 设置文件', 'scripts/scaffold.py', '_st = os.path.join(INST, "claude-settings.json")'),
     ('服务名固定 Claude', 'scripts/scaffold.py', 'Description=Feishu Claude bot'),
     ('终端接手只写 Claude', 'app/bridge_commands.py', 'claude --resume'),

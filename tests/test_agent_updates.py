@@ -129,6 +129,25 @@ class CheckTest(Base):
         self.assertIn('Pi 没装好', self.au.list_text(self.conf))
         self.assertIn('Agent 版本查不到', [k for k, _ in self.decided])
 
+    def test_node_is_looked_up_only_in_absolute_path_entries(self):
+        """Pi 的 cli.js 要经 node：node 只在 PATH 的绝对项里找，工作目录里的假 node 不当真（PATH 的空项就是工作目录，也不看）；绝对项里的照常认。"""
+        cli = os.path.join(self.dir, 'cli.js'); open(cli, 'w').close()
+        old_path = os.environ['PATH']
+        cwd = os.path.realpath(tempfile.mkdtemp(prefix='yb-node-path-')); self.addCleanup(lambda: shutil.rmtree(cwd, ignore_errors=True))
+        os.mkdir(os.path.join(cwd, 'bin'))
+        for p in (os.path.join(cwd, 'node'), os.path.join(cwd, 'bin', 'node')):
+            open(p, 'w').write('#!/bin/sh\n'); os.chmod(p, 0o755)
+        old_cwd = os.getcwd(); os.chdir(cwd)
+        try:
+            for path in ('.:/usr/bin:/bin', ':/usr/bin:/bin', 'bin:/usr/bin:/bin', '/usr/bin:/bin:.', '/usr/bin:/bin:'):   # 开头的空项、结尾的空项
+                os.environ['PATH'] = path
+                a = self.au.argv0('pi', {'bin': cli, 'model': 'm'})
+                self.assertFalse(a and os.path.realpath(a[0]).startswith(cwd + os.sep), (path, a))
+            os.environ['PATH'] = os.path.join(cwd, 'bin') + ':/usr/bin:/bin'
+            self.assertEqual(self.au.argv0('pi', {'bin': cli, 'model': 'm'}), [os.path.join(cwd, 'bin', 'node'), cli], '绝对项里的 node 照常认')
+        finally:
+            os.chdir(old_cwd); os.environ['PATH'] = old_path
+
 
 class TickTest(Base):
     def test_new_version_told_once(self):

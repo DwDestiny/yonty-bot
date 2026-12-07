@@ -359,7 +359,8 @@ class ZCode:
         """会话目录（每个任务一个，续接要用）。钩子配置和守则每次开工重写，进沙箱后只读。"""
         h = self.home(tk, t); cli = os.path.join(h, ".zcode", "cli")
         os.makedirs(cli, mode=0o700, exist_ok=True); os.chmod(h, 0o700); os.chmod(os.path.join(h, ".zcode"), 0o700)
-        hook = [{"matcher": "*", "hooks": [{"type": "command", "command": f"python3 {os.path.join(tk.ROOT, 'hooks', 'agent_hook.py')}", "timeoutMs": 60000}]}]
+        # 解释器写绝对路径，和 agy、Devin 的钩子外壳（agy_hook_cmd、devin_hook_cmd）同一规矩：按名字写 python3 会被排在 PATH 前面的假 python3 顶替
+        hook = [{"matcher": "*", "hooks": [{"type": "command", "command": f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(tk.ROOT, 'hooks', 'agent_hook.py'))}", "timeoutMs": 60000}]}]
         tk.fsio.write(os.path.join(cli, "config.json"), json.dumps({
             "features": {"mcp": False, "subagent": False, "memory": False, "skill": False}, "memory": {"use": False},
             "plugins": {"enabled": False}, "skills": {"enabled": False}, "hooks": {"enabled": True, "events": {e: hook for e in EVENTS}}}))
@@ -973,9 +974,10 @@ class Pi:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("pi") or "/nonexistent/pi"))
+    # 程序和 node 都走 _which_secure：PATH 里的空项、点号和相对项不看（agy、Devin 的 bin() 同一规矩）
+    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
 
-    def node(self): return os.path.realpath(shutil.which("node") or "/nonexistent/node")
+    def node(self): return os.path.realpath(_which_secure("node") or "/nonexistent/node")
 
     def argv0(self): return [self.node(), self.cli()] if self.cli().endswith((".js", ".mjs")) else [self.cli()]
 
