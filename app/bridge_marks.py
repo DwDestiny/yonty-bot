@@ -497,7 +497,11 @@ def task_cmd(me, op, req):
         req = {k: v for k, v in req.items() if k != "op"}
         e = tasks.ops.check(op, dict(req))
         if e: return {"err": e}
-        return {"wire": tasks.skillhub.wire(tk, req, {"write": False, "caller": (m or {}).get("name") or me.get("ref") or "task"})}
+        w = tasks.skillhub.wire(tk, req, {"write": False, "caller": (m or {}).get("name") or me.get("ref") or "task"})
+        try: wo = json.loads(w)
+        except ValueError: wo = {}
+        if isinstance(wo, dict) and not wo.get("ok"): return {"err": str(wo.get("error") or "skillhub operation failed")}
+        return {"wire": w}
     if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段

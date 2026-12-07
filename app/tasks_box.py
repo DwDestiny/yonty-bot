@@ -219,7 +219,10 @@ def _sandbox(t):
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
     a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in tk._inst_files() + inside), [])
     hub = os.path.join(tk.ROOT, "skillhub")
-    if os.path.isdir(hub) and not os.path.islink(hub): a += ["--ro-bind", hub, hub]
+    try:
+        hfd = wfpath.open_dir_fd(hub); os.close(hfd); hub_safe = True
+    except (OSError, ValueError): hub_safe = False
+    if hub_safe: a += ["--ro-bind", hub, hub]
     red = tk.box_config(t)
     if red: a += ["--ro-bind", red, tk.CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读

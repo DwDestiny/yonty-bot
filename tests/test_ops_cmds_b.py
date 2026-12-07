@@ -109,6 +109,18 @@ class Fields(LeadHarness):
         r = self.receipts()[-1]; self.assertFalse(r['ok']); self.assertIn('前 1 条已办', r['error']); self.assertIn('--now', r['error'])
         self.assertTrue(self.b.team.plan_of('proj', '修')); self.assertEqual(self.new(), [])
 
+    def test_batch_skillhub_refusal_is_a_top_level_error_and_stops_the_batch(self):
+        """审查 7：任务里的 skillhub 写命令被拒不是一段成功的 wire，而是 batch 的顶层错误；后面的命令不再办。"""
+        self.e.meminfo(64, 60)
+        items = [{'op': 'plan', 'name': '先', 'version': '2.2.0', 'text': PLAN_BODY},
+                 {'op': 'skillhub', 'do': 'delete', 'name': 'alpha'},
+                 {'op': 'plan', 'name': '后', 'version': '2.2.0', 'text': PLAN_BODY}]
+        self.turns([HANDOFF], [('好', [(['batch'], json.dumps(items, ensure_ascii=False))])])
+        self.say('开工')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r); self.assertIn('前 1 条已办', r['error']); self.assertIn('skillhub changes are only available', r['error'])
+        self.assertTrue(self.b.team.plan_of('proj', '先')); self.assertFalse(self.b.team.plan_of('proj', '后'))
+
     def test_flag_takes_no_value(self):
         items = [{'op': 'dispatch', 'title': '主', 'text': BRIEF, 'cloud': '是'}]
         self.turns([HANDOFF], [('好', [(['batch'], json.dumps(items, ensure_ascii=False))])])

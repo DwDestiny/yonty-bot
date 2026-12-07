@@ -4,7 +4,7 @@ Input:  test_accept_flow.Inst 生成的临时实例；真实 git 和子进程；
 Output: unittest 结果
 Pos:    SkillHub 的行为测试。沙箱写入矩阵在 test_stateguard.py；这里不重复
 """
-import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, unittest
+import fcntl, importlib.util, json, os, shutil, subprocess, sys, tempfile, textwrap, threading, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +22,10 @@ def load_mod(name):
 
 fsio = load_mod('fsio')
 skillhub = load_mod('skillhub')
+
+
+def send_alerts(tk, alerts):
+    for a in alerts: skillhub.mark_alert(tk, a['name'], a['sha256'])
 
 
 class Lock:
@@ -112,6 +116,138 @@ class RegisterTest(unittest.TestCase):
             self.assertFalse((self.inst / 'skillhub' / name).exists(), name)
         self.assertEqual([x for x in (self.inst / 'skillhub').iterdir() if x.name.startswith('.')], [], '失败不能留临时目录')
 
+    def test_source_root_swap_after_open_never_copies_outside_content(self):
+        """审查 1 的受控交错：来源根 fd 已打开、正要从它枚举时，路径被换成指向实例 state 的软链接。"""
+        victim = self.inst / 'state' / 'victim-skill'
+        victim.mkdir(); (victim / 'SKILL.md').write_text('description: stolen\n', encoding='utf-8'); (victim / 'secret.txt').write_text('TOPSECRET', encoding='utf-8')
+        src = self.src.resolve(); st_src = os.stat(src)
+        moved = str(self.src) + '.moved'; swapped = {'v': False}
+        orig = os.scandir
+        def interposed(x='.'):
+            if not swapped['v']:
+                if isinstance(x, int):
+                    try: same = os.fstat(x).st_ino == st_src.st_ino and os.fstat(x).st_dev == st_src.st_dev
+                    except OSError: same = False
+                else:
+                    try: same = os.path.abspath(os.fspath(x)) == str(src)
+                    except (TypeError, ValueError): same = False
+                if same:
+                    os.rename(src, moved); os.symlink(victim, src); swapped['v'] = True
+            return orig(x)
+        os.scandir = interposed
+        try: r = self.register()
+        finally:
+            os.scandir = orig
+            if os.path.islink(self.src): os.unlink(self.src)
+            if os.path.isdir(moved): os.rename(moved, self.src)
+        self.assertTrue(swapped['v'])
+        if r['ok']:
+            self.assertEqual((self.inst / 'skillhub' / 'alpha' / 'SKILL.md').read_text(encoding='utf-8'), (self.src / 'SKILL.md').read_text(encoding='utf-8'))
+        self.assertFalse((self.inst / 'skillhub' / 'alpha' / 'secret.txt').exists(), '根路径被换掉也不能把实例 state 拷进 Hub')
+
+    def test_source_file_replaced_by_symlink_between_stat_and_open_fails_closed(self):
+        victim = self.base / 'victim.txt'; victim.write_text('TOPSECRET', encoding='utf-8')
+        skill = self.src / 'SKILL.md'; srcst = os.stat(self.src)
+        real, moved = skill.read_text(encoding='utf-8'), str(skill) + '.moved'
+        orig = os.open; hit = {'v': False}
+        def interposed(path, flags, mode=0o777, *, dir_fd=None):
+            if path == 'SKILL.md' and dir_fd is not None and not hit['v']:
+                try: same = (os.fstat(dir_fd).st_dev, os.fstat(dir_fd).st_ino) == (srcst.st_dev, srcst.st_ino)
+                except OSError: same = False
+                if same:
+                    os.rename(skill, moved); os.symlink(victim, skill); hit['v'] = True
+            return orig(path, flags, mode, dir_fd=dir_fd)
+        os.open = interposed
+        try: r = self.register()
+        finally:
+            os.open = orig
+            if os.path.islink(skill): os.unlink(skill)
+            if os.path.exists(moved): os.rename(moved, skill)
+        self.assertTrue(hit['v']); self.assertFalse(r['ok'], r)
+        self.assertFalse((self.inst / 'skillhub' / 'alpha').exists())
+
+    def test_source_directory_replaced_by_symlink_while_copying_fails_closed(self):
+        sub = self.src / 'sub'; sub.mkdir(); (sub / 'x.txt').write_text('x', encoding='utf-8')
+        victim = self.base / 'victim-dir'; victim.mkdir(); (victim / 'x.txt').write_text('TOPSECRET', encoding='utf-8')
+        srcst = os.stat(self.src); moved = str(sub) + '.moved'
+        orig = os.open; hit = {'v': False}
+        def interposed(path, flags, mode=0o777, *, dir_fd=None):
+            if path == 'sub' and dir_fd is not None and not hit['v']:
+                try: same = (os.fstat(dir_fd).st_dev, os.fstat(dir_fd).st_ino) == (srcst.st_dev, srcst.st_ino)
+                except OSError: same = False
+                if same:
+                    os.rename(sub, moved); os.symlink(victim, sub); hit['v'] = True
+            return orig(path, flags, mode, dir_fd=dir_fd)
+        os.open = interposed
+        try: r = self.register()
+        finally:
+            os.open = orig
+            if os.path.islink(sub): os.unlink(sub)
+            if os.path.isdir(moved): os.rename(moved, sub)
+        self.assertTrue(hit['v']); self.assertFalse(r['ok'], r)
+        self.assertFalse((self.inst / 'skillhub' / 'alpha').exists())
+
+    def test_source_file_growth_while_reading_fails_registration(self):
+        skill = self.src / 'SKILL.md'; st_file = os.stat(skill)
+        wfd = os.open(skill, os.O_WRONLY | os.O_APPEND)
+        orig = os.read; hit = {'v': False}
+        def interposed(fd, n):
+            if not hit['v']:
+                try: same = (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == (st_file.st_dev, st_file.st_ino)
+                except OSError: same = False
+                if same: os.write(wfd, b'GROW-WHILE-READING'); hit['v'] = True
+            return orig(fd, n)
+        os.read = interposed
+        try: r = self.register()
+        finally:
+            os.read = orig; os.close(wfd)
+        self.assertTrue(hit['v']); self.assertFalse(r['ok'], r)
+        self.assertFalse((self.inst / 'skillhub' / 'alpha').exists())
+
+    def test_interrupted_registration_is_rolled_back_and_unregistered_hub_entries_are_cleaned(self):
+        self.assertTrue(self.register()['ok'])
+        target = self.inst / 'skillhub' / 'alpha'
+        staging = self.inst / 'skillhub' / '.alpha.test.tmp'
+        backup = self.inst / 'skillhub' / '.alpha.test.old'
+        staging.mkdir(); (staging / 'SKILL.md').write_text('description: interrupted\n', encoding='utf-8')
+        os.rename(target, backup); os.rename(staging, target)
+        st = skillhub.load(self.tk)
+        st['pending']['alpha'] = {'tmp': staging.name, 'backup': backup.name, 'had_target': True, 'sha256': 'new-sha', 'files': 1}
+        skillhub.save(self.tk, st)
+        self.assertEqual(skillhub.self_heal(self.tk), '')
+        self.assertEqual((target / 'SKILL.md').read_text(encoding='utf-8'), (self.src / 'SKILL.md').read_text(encoding='utf-8'), '回滚要恢复旧登记，不能留下新目录冒名')
+        self.assertFalse(backup.exists()); self.assertEqual(skillhub.load(self.tk)['pending'], {})
+        orphan = self.inst / 'skillhub' / 'orphan'; orphan.mkdir(); (orphan / 'SKILL.md').write_text('x', encoding='utf-8')
+        tmp = self.inst / 'skillhub' / '.left.tmp'; tmp.mkdir()
+        self.assertEqual(skillhub.self_heal(self.tk), '')
+        self.assertFalse(orphan.exists()); self.assertFalse(tmp.exists())
+        retry = self.register(replace=True)
+        self.assertTrue(retry['ok'], retry)
+        self.assertEqual(skillhub.delete(self.tk, 'alpha')['changed'], 'deleted')
+        self.assertFalse(target.exists())
+
+    def test_skillhub_directory_symlink_is_refused_and_not_written(self):
+        outside = self.base / 'outside-hub'; outside.mkdir()
+        os.symlink(outside, self.inst / 'skillhub')
+        r = self.register()
+        self.assertFalse(r['ok'], r); self.assertIn('symlink', r['error'])
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((self.inst / 'skillhub').is_symlink())
+
+    def test_summary_and_name_are_sanitized_before_prompts(self):
+        bad = 'pre\x00\x1b[31m\u202e\u200b end\nsecond line ' + 'x' * 180
+        self.assertEqual(skillhub.clean_prompt_text('name-with-hyphen'), 'name-with-hyphen')
+        (self.src / 'SKILL.md').write_text('---\ndescription: ' + bad + '\n---\n', encoding='utf-8')
+        self.assertTrue(self.register()['ok'])
+        row = skillhub.list_payload(self.tk)['skills'][0]
+        for ch in ('\x00', '\x1b', '\u202e', '\u200b', '\n', '\r'):
+            self.assertNotIn(ch, row['summary'])
+        self.assertLessEqual(len(row['summary']), 120)
+        skillhub.mount(self.tk, 'alpha', 'proj')
+        section = skillhub.prompt_section(self.tk, 'proj')
+        self.assertIn(row['summary'], section)
+        self.assertNotIn('second line\n', row['summary'])
+
     def damage_hub(self, kind):
         root = self.inst / 'skillhub' / 'alpha'
         if kind == 'changed': (root / 'SKILL.md').write_text('tampered', encoding='utf-8')
@@ -151,7 +287,7 @@ class RegisterTest(unittest.TestCase):
         skillhub.mount(self.tk, 'alpha', 'proj')
         self.damage_hub('changed')
         rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
-        self.assertEqual((rows, len(alerts)), ([], 1))
+        self.assertEqual((rows, len(alerts)), ([], 1)); send_alerts(self.tk, alerts)
         rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
         self.assertEqual((rows, alerts), ([], []))
         r = self.register(replace=True)
@@ -237,11 +373,86 @@ class MountTest(unittest.TestCase):
         self.assertEqual(r['link'], 'skipped'); self.assertIn('.claude', r['link_why'])
         self.assertTrue((self.repo / '.claude').is_symlink()); self.assertEqual(list(outside.iterdir()), [])
 
+    def test_unwritable_exclude_means_no_link_and_clean_status(self):
+        """审查 2：exclude 办不成就不建原生链接；验收的 git add -A 不会碰到它。"""
+        exc = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', '--git-path', 'info/exclude'], capture_output=True, text=True).stdout.strip()
+        if not os.path.isabs(exc): exc = str(self.repo / exc)
+        os.chmod(exc, 0o444)
+        self.addCleanup(lambda: os.path.exists(exc) and os.chmod(exc, 0o644))
+        r = skillhub.mount(self.tk, 'alpha', 'proj')
+        self.assertTrue(r['ok'], r); self.assertEqual(r['link'], 'skipped'); self.assertIn('exclude', r['link_why'])
+        link = self.repo / '.claude' / 'skills' / 'alpha'
+        self.assertFalse(link.exists() or link.is_symlink())
+        self.assertEqual(subprocess.run(['git', '-C', str(self.repo), 'status', '--porcelain'], capture_output=True, text=True).stdout, '')
+
+    def test_failed_exclude_write_removes_an_existing_hub_link(self):
+        first = skillhub.mount(self.tk, 'alpha', 'proj')
+        self.assertEqual(first['link'], 'created', first)
+        link = self.repo / '.claude' / 'skills' / 'alpha'
+        self.assertTrue(link.is_symlink())
+        exc = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', '--git-path', 'info/exclude'], capture_output=True, text=True).stdout.strip()
+        if not os.path.isabs(exc): exc = str(self.repo / exc)
+        os.chmod(exc, 0o444)
+        self.addCleanup(lambda: os.path.exists(exc) and os.chmod(exc, 0o644))
+        rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertTrue(rows); self.assertEqual(alerts, [], '提示清单照带、告警不受影响')
+        self.assertFalse(link.exists() or link.is_symlink(), 'exclude 办不成时这个任务不能继续带原生链接')
+
+    def test_exclude_parent_symlink_is_never_followed(self):
+        """审查 5：.git/info 被换成软链接时，不写仓外文件，也不建链接。"""
+        info = self.repo / '.git' / 'info'
+        outside = self.base / 'redirected-info'; outside.mkdir()
+        (outside / 'exclude').write_text('OLD\n', encoding='utf-8')
+        shutil.rmtree(info); os.symlink(outside, info)
+        r = skillhub.mount(self.tk, 'alpha', 'proj')
+        self.assertTrue(r['ok'], r); self.assertEqual(r['link'], 'skipped')
+        self.assertEqual((outside / 'exclude').read_text(encoding='utf-8'), 'OLD\n')
+        self.assertFalse((self.repo / '.claude' / 'skills' / 'alpha').exists())
+
+        os.unlink(info); info.mkdir()
+        victim = self.base / 'victim-exclude'; victim.write_text('KEEP\n', encoding='utf-8')
+        os.symlink(victim, info / 'exclude')
+        ok, why = skillhub.write_exclude_result(str(self.repo), 'alpha')
+        self.assertFalse(ok); self.assertEqual(victim.read_text(encoding='utf-8'), 'KEEP\n')
+
+    def test_mount_and_unmount_are_serialized_with_filesystem_repairs(self):
+        """审查 4：mount 还在锁内建链接时，unmount 进不了临界区；不会出现状态已卸、链接后建。"""
+        orig_write, orig_flock = skillhub.write_exclude_result, fcntl.flock
+        entered, release, second_attempt, second_acquired, done = threading.Event(), threading.Event(), threading.Event(), threading.Event(), threading.Event()
+        def blocking_write(root, name):
+            entered.set(); release.wait(5); return orig_write(root, name)
+        count = {'n': 0}
+        def watching_flock(fd, op):
+            if op == fcntl.LOCK_EX:
+                count['n'] += 1
+                if count['n'] == 2: second_attempt.set()
+            r = orig_flock(fd, op)
+            if op == fcntl.LOCK_EX and count['n'] == 2: second_acquired.set()
+            return r
+        skillhub.write_exclude_result = blocking_write; fcntl.flock = watching_flock
+        out = {}
+        try:
+            th = threading.Thread(target=lambda: (out.setdefault('mount', skillhub.mount(self.tk, 'alpha', 'proj')), done.set()))
+            th.start(); self.assertTrue(entered.wait(3))
+            uh = threading.Thread(target=lambda: out.setdefault('unmount', skillhub.unmount(self.tk, 'alpha', 'proj')))
+            uh.start(); self.assertTrue(second_attempt.wait(3))
+            self.assertFalse(second_acquired.is_set(), 'unmount 在 mount 的临界区里拿到了同一把锁')
+            release.set(); th.join(5); uh.join(5)
+        finally:
+            release.set(); skillhub.write_exclude_result = orig_write; fcntl.flock = orig_flock
+        self.assertFalse(th.is_alive() or uh.is_alive())
+        self.assertEqual(skillhub.load(self.tk)['mounts'], {})
+        link = self.repo / '.claude' / 'skills' / 'alpha'
+        self.assertFalse(link.exists() or link.is_symlink(), out)
+
     def test_integrity_failure_skips_prompt_and_alerts_once_until_replace(self):
         skillhub.mount(self.tk, 'alpha', 'proj')
         (self.inst / 'skillhub' / 'alpha' / 'SKILL.md').write_text('tampered')
         rows, alerts = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
         self.assertEqual((rows, len(alerts)), ([], 1))
+        rows, retry = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
+        self.assertEqual(retry, alerts, '告警还没投递成功、还没记账时，下一次准备要继续报')
+        send_alerts(self.tk, alerts)
         rows, alerts2 = skillhub.prepare_worktree(self.tk, str(self.repo), 'proj')
         self.assertEqual((rows, alerts2), ([], []), '同一 skill 同一改动只告警一次')
         self.assertFalse(skillhub.list_payload(self.tk)['skills'][0]['intact'])
@@ -336,6 +547,47 @@ class TaskIntegrationTest(unittest.TestCase):
         r = run_box(['--do', 'list'], False, '群聊')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)['skills'][0]['name'], 'alpha')
+
+    def test_hub_is_read_only_inside_the_sandbox(self):
+        """状态防护矩阵的 SkillHub 一行：箱内能读挂载的 skill，写 Hub、写 state 都失败；把 --ro-bind 改回 --bind 时本测试变红。"""
+        if not shutil.which('bwrap'): self.fail('bwrap is required for the sandbox matrix')
+        e = Inst(self, lead=False)
+        src = skill_src(Path(e.base) / 'src')
+        rr = e.t.skillhub.register(e.t, 'alpha', src)
+        self.assertTrue(rr['ok'], rr)
+        scope_dir = Path(e.inst) / 'state' / 'schedules' / '1'
+        scope_dir.mkdir(parents=True, exist_ok=True)
+        scope = scope_dir / 'scope.json'; scope.write_text(json.dumps({'read': [], 'write': [], 'action': []}), encoding='utf-8')
+        x = e.task(owner=False, schedule='proj#S1', scope=str(scope), thing='定时-proj#S1', verify='true')
+        self.assertTrue(e.t.skillhub.mount(e.t, 'alpha', 'proj')['ok'])
+        e.t.make_worktree(x); t = e.t.load(x['id']); wt = Path(t['worktree'])
+        rows, alerts = e.t.skillhub.prepare_worktree(e.t, t['worktree'], 'proj')
+        self.assertTrue(rows); self.assertEqual(alerts, [])
+        driver = wt / 'probe.py'; results = wt / 'probe-results.json'
+        driver.write_text(r'''
+import json,os,sys
+hub,skill,state,out=sys.argv[1:5]
+res={}
+def tryop(name,fn):
+    try: fn(); res[name]='OK'
+    except Exception as e: res[name]=type(e).__name__+':'+str(e)[:80]
+res['read_skill']=open(os.path.join(skill,'SKILL.md')).read() if os.path.exists(os.path.join(skill,'SKILL.md')) else 'MISSING'
+tryop('write_file',lambda: open(os.path.join(skill,'SKILL.md'),'w').write('evil'))
+tryop('mkdir_inside',lambda: os.mkdir(os.path.join(skill,'newdir')))
+tryop('write_state',lambda: open(state,'w').write('{}'))
+res['state_visible']=os.path.exists(state)
+with open(out,'w') as f: json.dump(res,f)
+''', encoding='utf-8')
+        hub = Path(e.inst) / 'skillhub'; skill = hub / 'alpha'; state = Path(e.inst) / 'state' / 'skillhub.json'
+        cmd = [sys.executable, str(driver), str(hub), str(skill), str(state), str(results)]
+        r = subprocess.run(e.t.sandbox(t) + cmd, cwd=wt, env=e.t.run_env(t), capture_output=True, text=True, timeout=30)
+        self.assertTrue(results.exists(), r.stderr)
+        got = json.loads(results.read_text(encoding='utf-8'))
+        self.assertIn('Alpha', got['read_skill'])
+        for k in ('write_file', 'mkdir_inside', 'write_state'):
+            self.assertNotEqual(got[k], 'OK', (k, got))
+        self.assertFalse(got['state_visible'])
+        self.assertIn('Alpha', (skill / 'SKILL.md').read_text(encoding='utf-8'))
 
     def test_upgrade_backup_includes_skillhub_and_scaffold_copies_module(self):
         e = Inst(self)

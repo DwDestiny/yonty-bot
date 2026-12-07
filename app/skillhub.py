@@ -3,14 +3,16 @@
 
 Input:  tk（调用方加载的 tasks 模块）、skillhub 操作请求、实例目录和项目工作树
 Output: skillhub/<名字>/ 下唯一真身；state/skillhub.json 的登记和挂载状态；工作树里的 .claude/skills/<名字> 软链接和精确 exclude；提示里的已挂载清单
-Pos:    tasks.py 按文件路径加载。登记复制到 Hub 下的临时目录，校验后 os.rename 落位；写状态拿文件锁、原子写
+Pos:    tasks.py 按文件路径加载。登记从来源根 fd 一趟复制：每个对象打开后先 fstat 校验，再从同一个 fd 读内容；
+        Hub、state、exclude 和链接的写入都逐级打开父目录并用 dir_fd 操作，不跟软链接
 """
-import hashlib, importlib.util, json, os, re, shutil, stat, subprocess, time
+import errno, fcntl, hashlib, importlib.util, json, logging, os, re, stat, subprocess, time
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 MAX_FILE = 256 * 1024
 MAX_FILES = 200
 LINK_DIR = os.path.join(".claude", "skills")
+log = logging.getLogger("skillhub")
 
 
 def _app_mod(name):
@@ -21,6 +23,7 @@ def _app_mod(name):
 
 wfpath = _app_mod("wfpath")
 i18n = _app_mod("i18n")
+agents = _app_mod("agents")
 
 
 def hub(tk): return os.path.join(tk.ROOT, "skillhub")
@@ -28,12 +31,20 @@ def state_path(tk): return os.path.join(tk.ROOT, "state", "skillhub.json")
 def lock_path(tk): return os.path.join(tk.ROOT, "state", ".skillhub.lock")
 
 
-def empty(): return {"seq": 0, "skills": {}, "mounts": {}, "alerts": {}}
+def empty(): return {"seq": 0, "skills": {}, "mounts": {}, "alerts": {}, "pending": {}}
 
 
 def load(tk):
     try:
-        with open(state_path(tk), encoding="utf-8") as f: d = json.load(f)
+        fd = wfpath.open_file_fd(state_path(tk), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            data = b""
+            while True:
+                b = os.read(fd, 65536)
+                if not b: break
+                data += b
+        finally: os.close(fd)
+        d = json.loads(data.decode("utf-8"))
     except (OSError, ValueError): d = {}
     if not isinstance(d, dict): d = {}
     out = empty()
@@ -43,8 +54,23 @@ def load(tk):
 
 
 def save(tk, d):
-    os.makedirs(os.path.dirname(state_path(tk)), exist_ok=True)
-    tk.fsio.write_json(state_path(tk), d, 1)
+    wfpath.write_atomic(state_path(tk), json.dumps(d, ensure_ascii=False, indent=1), create_parent=True)
+
+
+class _SecureLock:
+    """skillhub 状态锁：锁文件自己的父路径也逐级确认，不在软链接目录里另建一把锁。"""
+
+    def __init__(self, path): self.path, self.f = path, None
+
+    def __enter__(self):
+        fd = wfpath.open_file_fd(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, create_parent=True)
+        self.f = os.fdopen(fd, "a", encoding="utf-8")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        try: fcntl.flock(self.f, fcntl.LOCK_UN)
+        finally: self.f.close()
 
 
 def fail(error, **kw):
@@ -54,46 +80,157 @@ def fail(error, **kw):
 def valid_name(name): return bool(NAME_RE.fullmatch(str(name or "")))
 
 
-def scan(root):
-    """Validate and fingerprint a skill directory. Return {relative path: {sha256,size,mode}} or raise ValueError."""
-    if not os.path.isdir(root) or os.path.islink(root): raise ValueError("skill root is not a real directory")
-    entries = {}
-    nfiles = [0]
+def clean_prompt_text(x):
+    """进提示的不可信文本：沿用智能体显示清洗去控制/双向/零宽字符，再压成一行、截 120 字。"""
+    s = agents._clean(str(x or ""), 2000)
+    return re.sub(r"\s+", " ", s).strip()[:120]
 
-    def add_file(path, rel, st):
-        if nfiles[0] >= MAX_FILES: raise ValueError(f"more than {MAX_FILES} files")
-        if st.st_nlink != 1: raise ValueError(f"hard-linked file: {rel}")
-        if st.st_size > MAX_FILE: raise ValueError(f"file over 256KB: {rel}")
-        h = hashlib.sha256()
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0))
-        try:
-            st2 = os.fstat(fd)
-            if not stat.S_ISREG(st2.st_mode) or st2.st_nlink != 1 or st2.st_size > MAX_FILE: raise ValueError(f"unsafe file: {rel}")
-            while True:
-                b = os.read(fd, 65536)
-                if not b: break
-                h.update(b)
-        finally: os.close(fd)
-        entries[rel] = {"sha256": h.hexdigest(), "size": st2.st_size, "mode": stat.S_IMODE(st2.st_mode)}
-        nfiles[0] += 1
 
-    def walk(path, rel):
-        try: rows = list(os.scandir(path))
+class _SourceForbid:
+    """SkillHub 来源的禁区：wfpath 的凭据/私密/系统目录，加整个实例目录；每级都按 (st_dev, st_ino) 认。"""
+
+    def __init__(self, tk):
+        self.tk, self.inner = tk, wfpath._Forbid(tk.ROOT, tk.CFG)
+        self.ids = dict(self.inner.ids)
+        self.root = os.path.realpath(tk.ROOT)
+        try: st = os.stat(self.root)
+        except OSError: return
+        self.ids[(st.st_dev, st.st_ino)] = "inside the instance directory"
+
+    def string(self, p):
+        q = os.path.normpath(p)
+        if wfpath.under(q, [self.root]): return "inside the instance directory"
+        return self.inner.string(q)
+
+    def fd_check(self, fd, where):
+        try: st = os.fstat(fd)
+        except OSError as e: raise wfpath.WorkflowError(f"cannot confirm skill source identity at {where}: {e.strerror or type(e).__name__}") from None
+        why = self.ids.get((st.st_dev, st.st_ino), "")
+        if why: raise wfpath.WorkflowError(f"skill source {where} is forbidden: {why}")
+
+
+def open_source(tk, src):
+    raw = str(src or "").strip()
+    if not raw: raise ValueError("--from is empty")
+    if "\0" in raw: raise ValueError("source path contains NUL")
+    p = os.path.abspath(os.path.expanduser(raw))
+    fb = _SourceForbid(tk)
+    fd, shown = wfpath._open_secure(p, True, f"source is missing: {p}", fb)
+    return fd, shown, fb
+
+
+def source_error(tk, src):
+    try:
+        fd, _, _ = open_source(tk, src)
+        os.close(fd)
+        return ""
+    except (OSError, ValueError, wfpath.WorkflowError) as e:
+        return str(e)
+
+
+def _same_node(a, b): return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _sig(st): return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _close(fd):
+    if fd is not None: os.close(fd)
+
+
+def _write_all(fd, data):
+    off = 0
+    while off < len(data):
+        n = os.write(fd, data[off:])
+        if n <= 0: raise OSError("short write")
+        off += n
+
+
+def _read_tree(rootfd, dstfd=None, forbid=None):
+    """Validate and fingerprint an open tree in one pass. If dstfd is given, copy bytes from the same source fds while reading them."""
+    entries, capture, count = {}, [b""], 0
+
+    def walk(sfd, dfd, rel):
+        nonlocal count
+        try: sig0 = _sig(os.fstat(sfd))
+        except OSError as e: raise ValueError(f"cannot stat source directory {rel or '.'}: {e.strerror or type(e).__name__}") from None
+        try: rows = list(os.scandir(sfd))
         except OSError as e: raise ValueError(f"cannot read directory {rel or '.'}: {e.strerror or type(e).__name__}") from None
         for x in rows:
-            r = os.path.join(rel, x.name) if rel else x.name
-            try: st = x.stat(follow_symlinks=False)
-            except OSError as e: raise ValueError(f"cannot stat {r}: {e.strerror or type(e).__name__}") from None
+            name = x.name
+            r = os.path.join(rel, name) if rel else name
+            try: st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
+            except OSError as e: raise ValueError(f"source changed while copying {r}: {e.strerror or type(e).__name__}") from None
             if stat.S_ISLNK(st.st_mode): raise ValueError(f"symlink not allowed: {r}")
             if stat.S_ISDIR(st.st_mode):
-                entries[r] = {"dir": True, "mode": stat.S_IMODE(st.st_mode)}
-                walk(os.path.join(path, x.name), r)
-            elif stat.S_ISREG(st.st_mode): add_file(os.path.join(path, x.name), r, st)
-            else: raise ValueError(f"not a regular file or directory: {r}")
+                cfd = None
+                ndfd = None
+                try:
+                    try: cfd = os.open(name, wfpath.dir_open_flags(), dir_fd=sfd)
+                    except OSError as e: raise ValueError(f"cannot open source directory {r} safely: {e.strerror or type(e).__name__}") from None
+                    cst = os.fstat(cfd)
+                    if not stat.S_ISDIR(cst.st_mode) or not _same_node(st, cst): raise ValueError(f"source directory changed while opening: {r}")
+                    if forbid: forbid.fd_check(cfd, r)
+                    mode = stat.S_IMODE(cst.st_mode)
+                    if dfd is not None:
+                        try: os.mkdir(name, mode, dir_fd=dfd)
+                        except OSError as e: raise ValueError(f"cannot create destination directory {r}: {e.strerror or type(e).__name__}") from None
+                        ndfd = os.open(name, wfpath.dir_open_flags(), dir_fd=dfd)
+                        mode = stat.S_IMODE(os.fstat(ndfd).st_mode)
+                    entries[r] = {"dir": True, "mode": mode}
+                    walk(cfd, ndfd, r)
+                finally:
+                    _close(ndfd); _close(cfd)
+            elif stat.S_ISREG(st.st_mode):
+                if count >= MAX_FILES: raise ValueError(f"more than {MAX_FILES} files")
+                ffd = None
+                outfd = None
+                try:
+                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+                    try: ffd = os.open(name, flags, dir_fd=sfd)
+                    except OSError as e: raise ValueError(f"cannot open source file {r} safely: {e.strerror or type(e).__name__}") from None
+                    fst = os.fstat(ffd)
+                    if not stat.S_ISREG(fst.st_mode) or not _same_node(st, fst): raise ValueError(f"source file changed while opening: {r}")
+                    if fst.st_nlink != 1: raise ValueError(f"hard-linked file: {r}")
+                    if fst.st_size > MAX_FILE: raise ValueError(f"file over 256KB: {r}")
+                    if forbid: forbid.fd_check(ffd, r)
+                    sigf = _sig(fst)
+                    if dfd is not None:
+                        oflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                        try: outfd = os.open(name, oflags, stat.S_IMODE(fst.st_mode), dir_fd=dfd)
+                        except OSError as e: raise ValueError(f"cannot create destination file {r}: {e.strerror or type(e).__name__}") from None
+                    h, total = hashlib.sha256(), 0
+                    while True:
+                        try: b = os.read(ffd, 65536)
+                        except OSError as e: raise ValueError(f"cannot read source file {r}: {e.strerror or type(e).__name__}") from None
+                        if not b: break
+                        total += len(b)
+                        if total > MAX_FILE: raise ValueError(f"file over 256KB while reading: {r}")
+                        h.update(b)
+                        if r == "SKILL.md" and len(capture[0]) < 8192: capture[0] += b[:8192 - len(capture[0])]
+                        if outfd is not None: _write_all(outfd, b)
+                    fst2 = os.fstat(ffd)
+                    if _sig(fst2) != sigf or total != fst.st_size: raise ValueError(f"source file changed while reading: {r}")
+                    mode = stat.S_IMODE(os.fstat(outfd).st_mode) if outfd is not None else stat.S_IMODE(fst.st_mode)
+                    entries[r] = {"sha256": h.hexdigest(), "size": total, "mode": mode}
+                    count += 1
+                finally:
+                    _close(outfd); _close(ffd)
+            else:
+                raise ValueError(f"not a regular file or directory: {r}")
+        sig1 = _sig(os.fstat(sfd))
+        if sig1 != sig0: raise ValueError(f"source directory changed while copying: {rel or '.'}")
 
-    walk(root, "")
+    walk(rootfd, dstfd, "")
     if "SKILL.md" not in entries: raise ValueError("SKILL.md is missing")
-    return entries
+    return entries, capture[0]
+
+
+def scan(root):
+    """Validate and fingerprint a skill directory. The root path is opened once; every descendant is opened by dir_fd."""
+    fd = wfpath.open_dir_fd(root)
+    try: return _read_tree(fd)[0]
+    finally: os.close(fd)
 
 
 def digest(entries):
@@ -105,45 +242,13 @@ def digest(entries):
     return h.hexdigest()
 
 
-def copy_tree(src, dst):
-    """Copy a validated tree without following symlinks; validation is repeated while copying."""
-    os.mkdir(dst)
-    def cp(srcdir, dstdir, rel):
-        for x in os.scandir(srcdir):
-            r = os.path.join(rel, x.name) if rel else x.name
-            st = x.stat(follow_symlinks=False)
-            if stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)): raise ValueError(f"unsafe entry: {r}")
-            to = os.path.join(dstdir, x.name)
-            if stat.S_ISDIR(st.st_mode):
-                os.mkdir(to, stat.S_IMODE(st.st_mode))
-                cp(os.path.join(srcdir, x.name), to, r)
-                continue
-            if st.st_nlink != 1 or st.st_size > MAX_FILE: raise ValueError(f"unsafe file: {r}")
-            fd = os.open(os.path.join(srcdir, x.name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try:
-                st2 = os.fstat(fd)
-                if not stat.S_ISREG(st2.st_mode) or st2.st_nlink != 1 or st2.st_size > MAX_FILE: raise ValueError(f"unsafe file: {r}")
-                outfd = os.open(to, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, stat.S_IMODE(st2.st_mode))
-                try:
-                    while True:
-                        b = os.read(fd, 65536)
-                        if not b: break
-                        off = 0
-                        while off < len(b): off += os.write(outfd, b[off:])
-                finally: os.close(outfd)
-            finally: os.close(fd)
-    cp(src, dst, "")
-
-
-def summary_of(root):
-    try:
-        with open(os.path.join(root, "SKILL.md"), encoding="utf-8", errors="replace") as f: lines = f.read(8192).splitlines()
-    except OSError: return ""
+def summary_text(text):
+    lines = str(text or "").splitlines()
 
     def description(line):
         s = line.strip()
         if not s.lower().startswith("description:"): return ""
-        return s.split(":", 1)[1].strip().strip("'\"")[:120]
+        return s.split(":", 1)[1].strip().strip("'\"")
 
     start = 0
     if lines and lines[0].strip() == "---":
@@ -155,75 +260,157 @@ def summary_of(root):
         s = line.strip()
         if not s: continue
         val = description(line)
-        return val or s[:120]
+        return val or s
     return ""
 
 
-def source_error(tk, src):
-    raw = str(src or "").strip()
-    if not raw: return "--from is empty"
-    p = os.path.abspath(os.path.expanduser(raw))
-    if os.path.islink(p): return "source path is a symlink"
-    rp = os.path.realpath(p)
-    if not os.path.isdir(rp): return "source is not a directory"
-    root = os.path.realpath(tk.ROOT)
-    if wfpath.under(rp, [root]): return "source is inside the instance directory"
-    why = wfpath.forbidden(rp, tk.ROOT, tk.CFG)
-    if why: return "source is forbidden: " + why
-    return ""
+def summary_of(root):
+    try:
+        fd = wfpath.open_dir_fd(root)
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+            ffd = os.open("SKILL.md", flags, dir_fd=fd)
+            try:
+                data = b""
+                while len(data) < 8192:
+                    b = os.read(ffd, 8192 - len(data))
+                    if not b: break
+                    data += b
+            finally: os.close(ffd)
+        finally: os.close(fd)
+    except (OSError, ValueError): return ""
+    return summary_text(data.decode("utf-8", "replace"))
+
+
+def _stat_at(fd, name):
+    try: return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError: return None
+
+
+def _remove_at(fd, name):
+    try: wfpath.remove_tree_at(fd, name)
+    except FileNotFoundError: pass
+
+
+def _self_heal_locked(tk):
+    """在锁内清理中断登记：pending 里的 staging/backup 回滚或删除；没登记的 Hub 项和临时项删除。返回错误文字，正常是空串。"""
+    hd = hub(tk)
+    if not os.path.lexists(hd): return ""
+    try: hfd = wfpath.open_dir_fd(hd)
+    except (OSError, ValueError) as e: return str(e)
+    try:
+        st = load(tk)
+        names = {x.name for x in os.scandir(hfd)}
+        changed = False
+        pending = st.get("pending") if isinstance(st.get("pending"), dict) else {}
+        for name, p in list(pending.items()):
+            if valid_name(name) and isinstance(p, dict):
+                tmp = os.path.basename(str(p.get("tmp") or ""))
+                backup = os.path.basename(str(p.get("backup") or ""))
+                had_target = bool(p.get("had_target"))
+                if backup and backup in names:
+                    if name in names:
+                        _remove_at(hfd, name); names.discard(name)
+                    os.rename(backup, name, src_dir_fd=hfd, dst_dir_fd=hfd)
+                    names.discard(backup); names.add(name)
+                elif not had_target and name in names:
+                    _remove_at(hfd, name); names.discard(name)
+                if tmp and tmp in names:
+                    _remove_at(hfd, tmp); names.discard(tmp)
+            st["pending"].pop(name, None); changed = True
+        for x in sorted(names):
+            if x not in st["skills"]:
+                _remove_at(hfd, x); changed = True
+        if changed: save(tk, st)
+        return ""
+    except (OSError, ValueError) as e:
+        return str(e)
+    finally:
+        os.close(hfd)
+
+
+def self_heal(tk):
+    """服务启动时跑一次的自愈。返回错误文字；调用方记日志，不让启动失败。"""
+    with _SecureLock(lock_path(tk)):
+        return _self_heal_locked(tk)
 
 
 def register(tk, name, src, replace=False):
     name = str(name or "")
     if not valid_name(name): return fail("invalid skill name")
-    with tk._Lock(lock_path(tk)):
-        err = source_error(tk, src)
-        if err: return fail(err)
-        real = os.path.realpath(os.path.abspath(os.path.expanduser(str(src))))
-        hd = hub(tk); os.makedirs(hd, exist_ok=True)
-        token = f".{name}.{os.getpid()}.{time.time_ns()}"
-        staging, backup, target = os.path.join(hd, token + ".tmp"), os.path.join(hd, token + ".old"), os.path.join(hd, name)
-        try:
-            scan(real)
-            copy_tree(real, staging)
-            entries = scan(staging)
-            sha = digest(entries)
-            files = sum(1 for x in entries.values() if not x.get("dir"))
-            st = load(tk)
-            cur = st["skills"].get(name)
-            _hub_entries, hub_sha, hub_err = current(target)
-            intact = bool(cur and not hub_err and hub_sha == cur.get("sha256"))
-            if cur and cur.get("sha256") == sha and intact:
-                shutil.rmtree(staging)
-                return {"ok": True, "name": name, "changed": "none", "sha256": sha, "files": files}
-            if cur and not replace and cur.get("sha256") != sha:
-                shutil.rmtree(staging)
-                return fail("a different skill with this name is already registered; use --replace", name=name, sha256=cur.get("sha256", ""), files=int(cur.get("files") or 0))
-            if not cur and os.path.lexists(target):
-                shutil.rmtree(staging)
-                return fail("an unregistered directory already exists in the Hub")
+    try:
+        with _SecureLock(lock_path(tk)):
+            heal_err = _self_heal_locked(tk)
+            if heal_err: return fail("SkillHub directory is unsafe: " + heal_err)
+            srcfd = None
+            hfd = None
+            dstfd = None
             try:
-                if os.path.lexists(target): os.rename(target, backup)
-                os.rename(staging, target)
-            except Exception:
-                if os.path.lexists(backup) and not os.path.lexists(target): os.rename(backup, target)
-                raise
-            shutil.rmtree(backup, ignore_errors=True)
-            st["seq"] = int(st.get("seq") or 0) + 1
-            st["skills"][name] = {"sha256": sha, "files": files, "entries": entries, "summary": summary_of(target), "registered": time.time()}
-            st["alerts"].pop(name, None)
-            save(tk, st)
-            return {"ok": True, "name": name, "changed": "updated" if cur else "created", "sha256": sha, "files": files}
-        except (OSError, ValueError, shutil.Error) as e:
-            shutil.rmtree(staging, ignore_errors=True); shutil.rmtree(backup, ignore_errors=True)
-            return fail(str(e))
+                srcfd, _shown, fb = open_source(tk, src)
+                hd = hub(tk)
+                hfd = wfpath.open_dir_fd(hd, create=True)
+                token = f".{name}.{os.getpid()}.{time.time_ns()}"
+                staging, backup, target_name = token + ".tmp", token + ".old", name
+                try:
+                    os.mkdir(staging, 0o755, dir_fd=hfd)
+                    dstfd = os.open(staging, wfpath.dir_open_flags(), dir_fd=hfd)
+                    entries, skill_bytes = _read_tree(srcfd, dstfd, fb)
+                    os.close(dstfd); dstfd = None
+                except Exception:
+                    try: _remove_at(hfd, staging)
+                    except Exception: pass
+                    raise
+                sha = digest(entries)
+                files = sum(1 for x in entries.values() if not x.get("dir"))
+                st = load(tk)
+                cur = st["skills"].get(name)
+                target = os.path.join(hd, name)
+                _hub_entries, hub_sha, hub_err = current(target)
+                intact = bool(cur and not hub_err and hub_sha == cur.get("sha256"))
+                target_exists = _stat_at(hfd, name) is not None
+                if cur and cur.get("sha256") == sha and intact:
+                    _remove_at(hfd, staging)
+                    return {"ok": True, "name": name, "changed": "none", "sha256": sha, "files": files}
+                if cur and not replace and cur.get("sha256") != sha:
+                    _remove_at(hfd, staging)
+                    return fail("a different skill with this name is already registered; use --replace", name=name, sha256=cur.get("sha256", ""), files=int(cur.get("files") or 0))
+                if not cur and target_exists:
+                    _remove_at(hfd, staging)
+                    return fail("an unregistered directory already exists in the Hub")
+                st["pending"][name] = {"tmp": staging, "backup": backup if target_exists else "", "had_target": target_exists,
+                                       "sha256": sha, "files": files, "at": time.time()}
+                save(tk, st)
+                try:
+                    if target_exists: os.rename(name, backup, src_dir_fd=hfd, dst_dir_fd=hfd)
+                    os.rename(staging, name, src_dir_fd=hfd, dst_dir_fd=hfd)
+                except OSError:
+                    _self_heal_locked(tk)
+                    raise
+                st["seq"] = int(st.get("seq") or 0) + 1
+                st["skills"][name] = {"sha256": sha, "files": files, "entries": entries,
+                                      "summary": clean_prompt_text(summary_text(skill_bytes.decode("utf-8", "replace"))), "registered": time.time()}
+                st["alerts"].pop(name, None)
+                st["pending"].pop(name, None)
+                save(tk, st)
+                if target_exists:
+                    try: _remove_at(hfd, backup)
+                    except OSError as e: log.warning("SkillHub backup cleanup failed for %s: %s", name, e)
+                return {"ok": True, "name": name, "changed": "updated" if cur else "created", "sha256": sha, "files": files}
+            except (OSError, ValueError, wfpath.WorkflowError) as e:
+                try: _self_heal_locked(tk)
+                except Exception: pass
+                return fail(str(e))
+            finally:
+                _close(dstfd); _close(hfd); _close(srcfd)
+    except (OSError, ValueError, wfpath.WorkflowError) as e:
+        return fail(str(e))
 
 
 def current(root):
     try:
         es = scan(root)
         return es, digest(es), ""
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         return {}, "", str(e)
 
 
@@ -241,7 +428,7 @@ def list_payload(tk):
         intact, _, _ = skill_intact(tk, st, name)
         mounts = sorted((m.get("project") or "") for m in st["mounts"].values() if m.get("name") == name)
         rows.append({"name": name, "sha256": rec.get("sha256", ""), "files": int(rec.get("files") or 0),
-                     "summary": str(rec.get("summary") or "")[:120], "mounts": [x for x in mounts if x], "intact": intact})
+                     "summary": clean_prompt_text(rec.get("summary") or ""), "mounts": [x for x in mounts if x], "intact": intact})
     return {"ok": True, "skills": rows}
 
 
@@ -253,42 +440,73 @@ def project_repo(tk, project):
     return project, os.path.realpath(os.path.expanduser(repo)) if repo else ""
 
 
-def write_exclude(root, name):
+def _read_fd_cap(fd, cap):
+    data = b""
+    while len(data) <= cap:
+        b = os.read(fd, min(65536, cap + 1 - len(data)))
+        if not b: break
+        data += b
+    if len(data) > cap: raise ValueError(f"file over {cap} bytes")
+    return data
+
+
+def write_exclude_result(root, name):
+    """Append the exact link path to this worktree's git exclude. Return (ok, reason); any unsafe path or write failure is a failure."""
     line = os.path.join(LINK_DIR, name).replace(os.sep, "/")
-    r = subprocess.run(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip(): return False
+    try:
+        r = subprocess.run(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "git rev-parse failed: " + type(e).__name__
+    if r.returncode != 0 or not r.stdout.strip(): return False, "git rev-parse failed"
     p = r.stdout.strip()
     if not os.path.isabs(p): p = os.path.join(root, p)
+    pfd = None
+    fd = None
     try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        try:
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try: data = os.read(fd, 1 << 20).decode("utf-8", "replace")
-            finally: os.close(fd)
-        except FileNotFoundError: data = ""
-        if line in data.splitlines(): return True
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
-        with os.fdopen(fd, "a", encoding="utf-8") as f: f.write(("\n" if data and not data.endswith("\n") else "") + line + "\n")
-        return True
-    except OSError:
-        return False
+        pfd, base = wfpath.parent_fd(p, create=True)
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(base, flags, 0o666, dir_fd=pfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode): raise ValueError("git exclude is not a regular file")
+        if st.st_nlink != 1: raise ValueError("git exclude has hard links")
+        data = _read_fd_cap(fd, 1 << 20).decode("utf-8", "replace")
+        if line in data.splitlines(): return True, ""
+        add = ("\n" if data and not data.endswith("\n") else "") + line + "\n"
+        _write_all(fd, add.encode("utf-8"))
+        return True, ""
+    except (OSError, ValueError) as e:
+        return False, str(e)
+    finally:
+        _close(fd); _close(pfd)
 
 
-def _dir_flags():
-    return os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+def write_exclude(root, name):
+    return write_exclude_result(root, name)[0]
 
 
-def _open_link_parent(root):
-    fd = os.open(root, _dir_flags())
+def git_link_clean(root, name):
+    line = os.path.join(LINK_DIR, name).replace(os.sep, "/")
+    try:
+        r = subprocess.run(["git", "-C", root, "status", "--porcelain", "--", line], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, type(e).__name__
+    if r.returncode != 0: return False, (r.stderr or r.stdout or "git status failed").strip()[:200]
+    return not r.stdout.strip(), r.stdout.strip()[:200]
+
+
+def _open_link_parent(root, create=True):
+    fd = wfpath.open_dir_fd(os.path.abspath(os.fspath(root)))
     try:
         for part in (".claude", "skills"):
-            try: st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            try: nxt = os.open(part, wfpath.dir_open_flags(), dir_fd=fd)
             except FileNotFoundError:
+                if not create: raise ValueError(part + " is missing") from None
                 os.mkdir(part, 0o755, dir_fd=fd)
-                st = os.stat(part, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISLNK(st.st_mode): raise ValueError(part + " is a symlink")
-            if not stat.S_ISDIR(st.st_mode): raise ValueError(part + " is not a directory")
-            nxt = os.open(part, _dir_flags(), dir_fd=fd)
+                try: nxt = os.open(part, wfpath.dir_open_flags(), dir_fd=fd)
+                except OSError as e: raise ValueError(part + " cannot be opened securely: " + (e.strerror or type(e).__name__)) from None
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR): raise ValueError(part + " is a symlink or not a directory") from None
+                raise ValueError(part + " cannot be opened: " + (e.strerror or type(e).__name__)) from None
             os.close(fd); fd = nxt
         return fd
     except Exception:
@@ -298,7 +516,7 @@ def _open_link_parent(root):
 def link_status(root, name, target):
     try:
         if not os.path.isdir(root): return "skipped", "repository worktree is missing"
-        fd = _open_link_parent(os.path.realpath(root))
+        fd = _open_link_parent(root)
     except (OSError, ValueError) as e:
         return "skipped", str(e)
     try:
@@ -317,7 +535,7 @@ def link_status(root, name, target):
 
 def remove_link(root, name, target):
     try:
-        fd = _open_link_parent(os.path.realpath(root))
+        fd = _open_link_parent(root, create=False)
     except (OSError, ValueError):
         return False
     try:
@@ -332,88 +550,139 @@ def remove_link(root, name, target):
         os.close(fd)
 
 
+def ensure_link(root, name, target):
+    """写 exclude、建链接、再核 git status。任何一步办不成都不会有“没有 exclude 的原生链接”留下来。"""
+    ok, why = write_exclude_result(root, name)
+    if not ok:
+        log.warning("SkillHub exclude write failed for %s in %s: %s", name, root, why)
+        remove_link(root, name, target)
+        return "skipped", "cannot write git exclude: " + why
+    link, why = link_status(root, name, target)
+    if link == "created":
+        clean, detail = git_link_clean(root, name)
+        if not clean:
+            remove_link(root, name, target)
+            log.warning("SkillHub link for %s in %s left git status dirty: %s", name, root, detail)
+            return "skipped", "git status is not clean for the skill link"
+    return link, why
+
+
 def mount(tk, name, project):
     name, project = str(name or ""), str(project or "")
-    with tk._Lock(lock_path(tk)):
-        st = load(tk)
-        if name not in st["skills"]: return fail("skill is not registered")
-        proj, repo = project_repo(tk, project)
-        if not proj: return fail("project does not exist")
-        intact, sha, err = skill_intact(tk, st, name)
-        if not intact: return fail("skill integrity check failed")
-        key = proj + "/" + name
-        created = key not in st["mounts"]
-        if created:
-            st["seq"] = int(st.get("seq") or 0) + 1
-            st["mounts"][key] = {"project": proj, "name": name, "at": time.time()}
-            save(tk, st)
-    link, why = "skipped", "project repository is missing"
-    if repo:
-        write_exclude(repo, name)
-        link, why = link_status(repo, name, os.path.join(hub(tk), name))
-    return {"ok": True, "changed": "created" if created else "none", "name": name, "project": proj, "link": link, "link_why": why if link == "skipped" else ""}
+    try:
+        with _SecureLock(lock_path(tk)):
+            heal_err = _self_heal_locked(tk)
+            if heal_err: return fail("SkillHub directory is unsafe: " + heal_err)
+            st = load(tk)
+            if name not in st["skills"]: return fail("skill is not registered")
+            proj, repo = project_repo(tk, project)
+            if not proj: return fail("project does not exist")
+            intact, sha, err = skill_intact(tk, st, name)
+            if not intact: return fail("skill integrity check failed")
+            key = proj + "/" + name
+            created = key not in st["mounts"]
+            if created:
+                st["seq"] = int(st.get("seq") or 0) + 1
+                st["mounts"][key] = {"project": proj, "name": name, "at": time.time()}
+                save(tk, st)
+            link, why = "skipped", "project repository is missing"
+            if repo: link, why = ensure_link(repo, name, os.path.join(hub(tk), name))
+            return {"ok": True, "changed": "created" if created else "none", "name": name, "project": proj, "link": link, "link_why": why if link == "skipped" else ""}
+    except (OSError, ValueError) as e:
+        return fail(str(e))
 
 
 def unmount(tk, name, project):
     key = str(project or "") + "/" + str(name or "")
-    with tk._Lock(lock_path(tk)):
-        st = load(tk)
-        existed = key in st["mounts"]
-        if existed:
-            st["mounts"].pop(key, None); st["seq"] = int(st.get("seq") or 0) + 1; save(tk, st)
-    proj, repo = project_repo(tk, str(project or ""))
-    if repo: remove_link(repo, str(name or ""), os.path.join(hub(tk), str(name or "")))
-    return {"ok": True, "changed": "none" if not existed else "deleted", "name": str(name or ""), "project": str(project or "")}
+    try:
+        with _SecureLock(lock_path(tk)):
+            heal_err = _self_heal_locked(tk)
+            if heal_err: return fail("SkillHub directory is unsafe: " + heal_err)
+            st = load(tk)
+            existed = key in st["mounts"]
+            if existed:
+                st["mounts"].pop(key, None); st["seq"] = int(st.get("seq") or 0) + 1; save(tk, st)
+            proj, repo = project_repo(tk, str(project or ""))
+            if repo: remove_link(repo, str(name or ""), os.path.join(hub(tk), str(name or "")))
+            return {"ok": True, "changed": "none" if not existed else "deleted", "name": str(name or ""), "project": str(project or "")}
+    except (OSError, ValueError) as e:
+        return fail(str(e))
 
 
 def delete(tk, name):
     name = str(name or "")
-    with tk._Lock(lock_path(tk)):
-        st = load(tk)
-        mounted = sorted(m.get("project") or "" for m in st["mounts"].values() if m.get("name") == name)
-        if mounted: return fail("skill is still mounted", projects=mounted)
-        if name not in st["skills"]:
-            return {"ok": True, "changed": "none", "name": name}
-        st["skills"].pop(name, None); st["alerts"].pop(name, None); st["seq"] = int(st.get("seq") or 0) + 1
-        target = os.path.join(hub(tk), name)
-        if os.path.islink(target) or os.path.isfile(target): os.unlink(target)
-        elif os.path.isdir(target): shutil.rmtree(target)
-        save(tk, st)
-    return {"ok": True, "changed": "deleted", "name": name}
+    try:
+        with _SecureLock(lock_path(tk)):
+            heal_err = _self_heal_locked(tk)
+            if heal_err: return fail("SkillHub directory is unsafe: " + heal_err)
+            st = load(tk)
+            mounted = sorted(m.get("project") or "" for m in st["mounts"].values() if m.get("name") == name)
+            if mounted: return fail("skill is still mounted", projects=mounted)
+            if name not in st["skills"]:
+                return {"ok": True, "changed": "none", "name": name}
+            st["skills"].pop(name, None); st["alerts"].pop(name, None); st["seq"] = int(st.get("seq") or 0) + 1
+            save(tk, st)
+            try:
+                hfd = wfpath.open_dir_fd(hub(tk))
+                try: _remove_at(hfd, name)
+                finally: os.close(hfd)
+            except OSError as e:
+                log.warning("SkillHub delete cleanup failed for %s: %s", name, e)
+            return {"ok": True, "changed": "deleted", "name": name}
+    except (OSError, ValueError) as e:
+        return fail(str(e))
 
 
-def _mark_alert(tk, name, sha):
-    with tk._Lock(lock_path(tk)):
-        st = load(tk)
-        seen = st["alerts"].get(name)
-        seen = seen if isinstance(seen, list) else ([seen] if seen else [])
-        if sha in seen: return False
-        st["alerts"][name] = seen + [sha]
-        save(tk, st)
-        return True
+def _alert_seen(st, name):
+    seen = st["alerts"].get(name)
+    return seen if isinstance(seen, list) else ([seen] if seen else [])
+
+
+def mark_alert(tk, name, sha):
+    """告警已经写进投递通道后记账；记不上不假装已经告过，下一次还会再试。"""
+    try:
+        with _SecureLock(lock_path(tk)):
+            st = load(tk)
+            seen = _alert_seen(st, name)
+            if sha in seen: return False
+            st["alerts"][name] = seen + [sha]
+            save(tk, st)
+            return True
+    except (OSError, ValueError) as e:
+        log.warning("SkillHub alert mark failed for %s: %s", name, e)
+        return False
 
 
 def prepare_worktree(tk, worktree, project):
     """Repair mounted links in one worktree. Return (rows for prompts, alerts to send), skipping corrupted skills."""
-    st = load(tk)
-    rows, alerts = [], []
-    names = sorted((m.get("name") or "") for m in st["mounts"].values() if m.get("project") == project)
-    for name in names:
-        rec = st["skills"].get(name) or {}
-        intact, sha, err = skill_intact(tk, st, name)
-        if not intact:
-            mark = sha or ("error:" + (err or "missing"))
-            if _mark_alert(tk, name, mark): alerts.append({"name": name, "sha256": mark})
-            continue
-        write_exclude(worktree, name)
-        link_status(worktree, name, os.path.join(hub(tk), name))
-        rows.append({"name": name, "summary": str(rec.get("summary") or summary_of(os.path.join(hub(tk), name)))[:120],
-                     "path": os.path.join(hub(tk), name, "SKILL.md")})
-    return rows, alerts
+    try:
+        with _SecureLock(lock_path(tk)):
+            heal_err = _self_heal_locked(tk)
+            if heal_err:
+                log.warning("SkillHub self-heal failed before task worktree preparation: %s", heal_err)
+                return [], []
+            st = load(tk)
+            rows, alerts = [], []
+            names = sorted((m.get("name") or "") for m in st["mounts"].values() if m.get("project") == project)
+            for name in names:
+                rec = st["skills"].get(name) or {}
+                intact, sha, err = skill_intact(tk, st, name)
+                if not intact:
+                    mark = sha or ("error:" + (err or "missing"))
+                    if mark not in _alert_seen(st, name): alerts.append({"name": name, "sha256": mark})
+                    continue
+                ensure_link(worktree, name, os.path.join(hub(tk), name))
+                rows.append({"name": clean_prompt_text(name), "summary": clean_prompt_text(rec.get("summary") or summary_of(os.path.join(hub(tk), name))),
+                             "path": os.path.join(hub(tk), name, "SKILL.md")})
+            return rows, alerts
+    except (OSError, ValueError) as e:
+        log.warning("SkillHub worktree preparation failed closed: %s", e)
+        return [], []
 
 
 def prompt_rows(tk, project):
-    st = load(tk)
+    try: st = load(tk)
+    except (OSError, ValueError): return []
     rows = []
     for m in sorted(st["mounts"].values(), key=lambda x: x.get("name") or ""):
         if m.get("project") != project: continue
@@ -421,7 +690,7 @@ def prompt_rows(tk, project):
         intact, _, _ = skill_intact(tk, st, name)
         if not intact: continue
         rec = st["skills"].get(name) or {}
-        rows.append({"name": name, "summary": str(rec.get("summary") or "")[:120], "path": os.path.join(hub(tk), name, "SKILL.md")})
+        rows.append({"name": clean_prompt_text(name), "summary": clean_prompt_text(rec.get("summary") or ""), "path": os.path.join(hub(tk), name, "SKILL.md")})
     return rows
 
 
@@ -448,12 +717,15 @@ def wire(tk, req, ctx):
     if do not in ("register", "mount", "unmount", "delete"): return json.dumps(fail("--do must be register, list, mount, unmount or delete"), ensure_ascii=False)
     if not (ctx or {}).get("write") or (ctx or {}).get("caller"):
         return json.dumps(fail("skillhub changes are only available on the owner's private controller chain"), ensure_ascii=False)
-    if do in ("register", "mount", "unmount", "delete") and not valid_name(req.get("name")):
-        out = fail("invalid skill name")
-    elif do in ("mount", "unmount") and not str(req.get("project") or "").strip(): out = fail("--project is empty")
-    elif do == "register" and not str(req.get("from") or "").strip(): out = fail("--from is empty")
-    elif do == "register": out = register(tk, req.get("name"), req.get("from"), bool(req.get("replace")))
-    elif do == "mount": out = mount(tk, req.get("name"), req.get("project"))
-    elif do == "unmount": out = unmount(tk, req.get("name"), req.get("project"))
-    else: out = delete(tk, req.get("name"))
+    try:
+        if do in ("register", "mount", "unmount", "delete") and not valid_name(req.get("name")):
+            out = fail("invalid skill name")
+        elif do in ("mount", "unmount") and not str(req.get("project") or "").strip(): out = fail("--project is empty")
+        elif do == "register" and not str(req.get("from") or "").strip(): out = fail("--from is empty")
+        elif do == "register": out = register(tk, req.get("name"), req.get("from"), bool(req.get("replace")))
+        elif do == "mount": out = mount(tk, req.get("name"), req.get("project"))
+        elif do == "unmount": out = unmount(tk, req.get("name"), req.get("project"))
+        else: out = delete(tk, req.get("name"))
+    except (OSError, ValueError, wfpath.WorkflowError) as e:
+        out = fail(str(e))
     return json.dumps(out, ensure_ascii=False)

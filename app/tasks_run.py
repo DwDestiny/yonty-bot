@@ -661,7 +661,9 @@ def _run(tid):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
-            for a in alerts: tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
+            for a in alerts:
+                tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
+                tk.skillhub.mark_alert(tk._me(), a["name"], a["sha256"])
             if t["turn"] == 1 and not t.get("accept_commit"): tk.event(tid, "start", "")
             if t.get("accept") and not t.get("accept_commit") and not t.get("schedule"): tk.run_accept(tid)   # 验收做完才定分叉：验收跑得久，缓存可能已经凉了
             if tk.load(tid).get("status") != "running": return
@@ -699,7 +701,9 @@ def _run(tid):
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{tk.box_why(t)}。按失败交回，不降级成只写在提示里")
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
-            for a in alerts: tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
+            for a in alerts:
+                tk.event(tid, "notice", tk.skillhub.alert_text(a["name"]), owner=True)
+                tk.skillhub.mark_alert(tk._me(), a["name"], a["sha256"])
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(tk._me(), t), None
