@@ -333,6 +333,67 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn(str(self.inst), text)
         self.assertEqual([x for x in os.listdir(self.inst) if x.startswith(".yb-setup-")], [], "实例里留下了暂存目录")
 
+    def test_eof_at_any_input_point_aborts_kindly_with_a_fixed_exit_code(self):
+        """Ctrl-D（输入到头）落在任何一个输入点——主控、secret、实例目录、名字，或者某一步没过后的“回车重试”——都是友好中止：
+        退出码固定 1，说清没改任何东西，不报“意外错误”，实例和 lark-cli 全局配置都没被写。"""
+        def run(nth, validator, scaffold=None):
+            err, seen = io.StringIO(), []
+            def typed(prompt):
+                seen.append(prompt)
+                if len(seen) == nth: raise EOFError()
+                if "选主控智能体" in prompt: return ""
+                if "连接哪个 IM" in prompt: return "feishu"
+                if "实例目录" in prompt: return str(self.inst)
+                if "App ID" in prompt: return "cli_eof"
+                if "Secret" in prompt: return "eof-secret"
+                if "主人 open_id" in prompt: return "ou_owner"
+                if "机器人 open_id" in prompt: return "ou_bot"
+                return ""
+            rc = S.main([], out=io.StringIO(), err=err, env=dict(self.env), im_validator=validator, scaffold_runner=scaffold or self.scaffold,
+                        input_func=typed, secret_func=typed)
+            return rc, err.getvalue(), seen
+        cf = self.home / ".lark-cli" / "config.json"
+        lark_now = lambda: cf.read_bytes() if cf.exists() else None
+        total = len(run(10 ** 6, self.validator)[2])     # 一路问完一共几个输入点
+        self.assertEqual(total, 11, "交互式一路有几个输入点（语言、主控、IM、实例目录、App ID、Secret、名字、主人名字、工作目录、两个 open_id）")
+        self.assertEqual(len(self.scaffold_calls), 1)
+        built = tree(self.inst)                          # 问完建成的这个实例：之后每次中 abort 都不许动它
+        lark_built = lark_now()
+        for nth in range(1, total + 1):
+            self.inst = self.root / f"eof-{nth}"         # 每次问的是一个新的实例目录
+            calls = len(self.scaffold_calls)
+            rc, text, seen = run(nth, self.validator)
+            with self.subTest(nth=nth, prompt=seen[-1][:24]):
+                self.assertEqual(len(seen), nth, "Ctrl-D 落在第几个输入点，就该在那里停下")
+                self.assertEqual(rc, 1, "EOF 中止的退出码该固定是 1")
+                self.assertIn("Ctrl-D", text)
+                self.assertIn("没有改动任何东西", text)
+                self.assertNotIn("意外错误", text)
+                self.assertNotIn("Traceback", text)
+                self.assertFalse(self.inst.exists(), "EOF 之后留下了实例")
+                self.assertEqual((tree(self.root / "inst"), lark_now()), (built, lark_built), "EOF 之后已有的实例或 lark-cli 全局配置变了")
+                self.assertEqual(len(self.scaffold_calls), calls, "EOF 之后不该走到生成")
+        for word in ("选主控智能体", "App Secret"):
+            def typed(prompt):
+                if word in prompt: raise EOFError()
+                if "实例目录" in prompt: return str(self.inst)
+                return "" if "选主控智能体" not in prompt else ""
+            wiz = S.Wizard(answers={}, interactive=True, input_func=typed, secret_func=typed, out=self.out, err=self.err,
+                           env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+            got = wiz.run()
+            self.assertEqual((got["ok"], got.get("aborted"), got.get("failed_step")), (False, "eof", None), word)
+        # 某一步没过之后的“回车重试”上按 Ctrl-D
+        # 生成这一步没过（已经回滚过）之后的“回车重试”上按 Ctrl-D：一样是没改任何东西
+        self.inst = self.root / "eof-retry"
+        rc, text, seen = run(total + 1, self.validator, scaffold=lambda inst, env: (1, "", "boom EOF-REASON"))
+        self.assertIn("回车重试", seen[-1], f"第 {total + 1} 个输入点该是生成没过之后的重试提示")
+        self.assertEqual(rc, 1)
+        self.assertIn("EOF-REASON", text)
+        self.assertIn("没有改动任何东西", text)
+        self.assertNotIn("意外错误", text)
+        self.assertFalse(self.inst.exists(), "回滚之后 Ctrl-D，实例目录不该留下")
+        self.assertEqual([x for x in os.listdir(self.root) if "eof-retry" in x], [], "暂存目录没撤掉")
+
     def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
         writes = []
         real_write = S.fsio.write

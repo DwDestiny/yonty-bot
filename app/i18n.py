@@ -954,6 +954,8 @@ TEXT = {
     "setup.incomplete": {"zh": '向导停在 {step}。修好原因后重跑，已有的值会作为缺省。', "en": 'The wizard stopped at {step}. Fix the cause and rerun; existing values become defaults.'},
     "setup.complete": {"zh": '上手向导完成。', "en": 'Setup wizard complete.'},
     "setup.aborted": {"zh": '向导已中断；没有替你执行登录命令。', "en": 'Wizard aborted; no login command was run for you.'},
+    "setup.abort_unchanged": {"zh": '这次没有改动任何东西：实例目录和 lark-cli 的全局配置都和运行前一样。', "en": 'Nothing was changed this time: the instance directory and the global lark-cli config are exactly as they were before the run.'},
+    "setup.abort_rollback_incomplete": {"zh": '这次的改动已尽量撤掉，但有文件没能还原，见上面的回滚提示。', "en": "This run's changes were rolled back as far as possible, but some files could not be restored; see the rollback messages above."},
 
 }
 

@@ -395,14 +395,17 @@ class Wizard:
     def T(self, key, **kw):
         return tr(self.lang, key, **kw)
 
+    def readline(self, prompt, secret=False):
+        """问一句（secret 走不回显的输入）。输入在这里结束（Ctrl-D、stdin 到头）一律按中止处理，不当成意外错误。"""
+        try: return (self.secret_input if secret else self.input)(prompt)
+        except EOFError: raise StepAbort("eof") from None
+
     def ask(self, field, step, prompt_key, default="", secret=False, choices=(), channel="", required=True, shown_default=MISSING, **fmt):
         prompt = self.T(prompt_key, default=(default if shown_default is MISSING else shown_default), **fmt)
         explicit = False
         if self.interactive:
             while True:
-                fn = self.secret_input if secret else self.input
-                try: raw = fn(prompt + " ")
-                except EOFError: raise StepAbort("eof") from None
+                raw = self.readline(prompt + " ", secret)
                 explicit = bool(str(raw).strip())
                 val = str(default) if not str(raw).strip() and default not in (None, MISSING) else raw
                 val = str(val).strip()
@@ -433,8 +436,7 @@ class Wizard:
     def confirm_continue(self, step):
         if not self.interactive: return
         while True:
-            try: val = self.input(self.T("setup.retry_prompt") + " ").strip().lower()
-            except EOFError: raise StepAbort("eof") from None
+            val = str(self.readline(self.T("setup.retry_prompt") + " ")).strip().lower()
             if val in ("", "c", "continue", "y", "yes", "继续", "r", "retry", "重试"): return
             if val in ("q", "quit", "abort", "放弃"): raise StepAbort()
             self.say(self.T("setup.bad_choice", choices="Enter/q"), error=True)
@@ -602,7 +604,7 @@ class Wizard:
         if self.interactive:
             while True:
                 # 回车才是“用缺省”；明确输入的名字恰好等于清单缺省（比如 claude）也算明说，后面不被实例现值盖掉。
-                typed = str(self.input(prompt + " ") or "").strip()
+                typed = str(self.readline(prompt + " ") or "").strip()
                 raw = norm(typed or default)
                 if raw in choices: break
                 self.say(self.T("setup.agent_cannot_use", agent=raw), error=True)
@@ -895,7 +897,7 @@ class Wizard:
     def secret_value(self, field, step, prompt_key, channel, old_secret, ident, old_ident):
         """取一份 secret：交互式不回显；留空且仍是同一个应用/机器人时沿用旧值。返回 (secret, reused)。"""
         if self.interactive:
-            secret = self.secret_input(self.T(prompt_key) + " ")
+            secret = self.readline(self.T(prompt_key) + " ", secret=True)
         else:
             got = self.answers.get(field, step, MISSING, channel)
             secret = "" if got is MISSING else got
@@ -1424,6 +1426,11 @@ class Wizard:
                 self.data["failed_step"] = step
                 return False
 
+    def say_unchanged(self):
+        """中止时说清留下了什么：该撤的都撤了就是什么都没改；有没写回的，指向上面的回滚提示。"""
+        key = "setup.abort_rollback_incomplete" if self.rollback_left else "setup.abort_unchanged"
+        self.say(self.T(key), error=True)
+
     def run(self):
         old_hup = MISSING
         if hasattr(signal, "SIGHUP"):
@@ -1443,6 +1450,7 @@ class Wizard:
             self.data["ok"] = False
             self.data["aborted"] = "keyboard"
             self.say(self.T("setup.aborted"), error=True)
+            self.say_unchanged()
             return self.data
         except StepAbort as e:
             self.data["ok"] = False
@@ -1450,6 +1458,7 @@ class Wizard:
             key = "setup.input_eof" if getattr(e, "reason", "") == "eof" else "setup.aborted"
             self.say(self.T(key), error=True)
             if getattr(e, "reason", "") == "eof": self.say(self.T("setup.input_eof_how"), error=True)
+            self.say_unchanged()
             return self.data
         except Exception as e:
             self.data["ok"] = False
