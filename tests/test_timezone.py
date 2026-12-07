@@ -3,7 +3,9 @@
 Input:  app/tz.py、scripts/scaffold.py、app/ 下代码和配置源码
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试。假 /etc/localtime 用指向 zoneinfo 路径的软链接模拟；scaffold 的系统时区用 TZ 环境变量模拟。
-        棘轮看不见的写法：跨函数或条件分支里的别名、getattr 的对象或方法名不是字面量、运行时拼出来的方法名
+        棘轮看不见的写法（知道但不再追）：datetime.utcnow；from time import ... 后的裸 gmtime/strftime/mktime/asctime/ctime；fromtimestamp(ts, None)；
+        dateutil/pytz/backports.zoneinfo 等第三方时区入口；time.altzone 手工换算；无时区时间减 epoch 得秒数；把 +08:00/+0800 拼进字符串再解析；
+        条件分支或海象赋值里的别名；getattr(time/calendar, "...")；跨函数的别名；getattr 的对象或方法名不是字面量；运行时拼出来的方法名
 """
 import importlib.util
 import io
@@ -466,8 +468,42 @@ def scan_timezone_ratchet(src, rel):
         if isinstance(node, ast.Name) and node.id in timezone_names: return True
         return isinstance(node, ast.Attribute) and node.attr == 'timezone' and (_base_name(node.value) in dt_mods or cls_kind(node.value) == 'datetime')
 
-    def fixed_utc(node):
-        return isinstance(node, ast.Attribute) and node.attr in ('utc', 'UTC') and timezone_cls(node.value)
+    fixed_tz_aliases = {}
+
+    def timezone_ctor(node):
+        """node 是不是 timezone(...) 这个构造调用本身。"""
+        if not isinstance(node, ast.Call): return False
+        f = node.func
+        return (isinstance(f, ast.Name) and f.id in timezone_names) or (isinstance(f, ast.Attribute) and f.attr == 'timezone' and _base_name(f.value) in dt_mods)
+
+    def timedelta_total(node):
+        """timedelta(...) 在 AST 上能算出的总秒数；算不出返回 None。"""
+        if not isinstance(node, ast.Call): return None
+        f = node.func
+        if not ((isinstance(f, ast.Name) and f.id in timedelta_names) or (isinstance(f, ast.Attribute) and f.attr == 'timedelta' and _base_name(f.value) in dt_mods)): return None
+        vals = {'weeks': 604800, 'days': 86400, 'hours': 3600, 'minutes': 60, 'seconds': 1, 'milliseconds': 0.001, 'microseconds': 0.000001}
+        total, count = 0, 0
+        for k in node.keywords:
+            v = num(k.value)
+            if k.arg in vals and v is not None: total += v * vals[k.arg]; count += 1
+        return total if count else None
+
+    def fixed_tz(node):
+        """node 是不是能静态看出的固定时区；返回 utc / fixed，认不出返回空串。"""
+        if isinstance(node, ast.Name) and node.id in fixed_tz_aliases: return fixed_tz_aliases[node.id]
+        if isinstance(node, ast.Attribute) and node.attr in ('utc', 'UTC') and timezone_cls(node.value): return 'utc'
+        if timezone_ctor(node):
+            offset = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'offset'), None)
+            if offset is not None and timedelta_total(offset) is not None: return 'fixed'
+        return ''
+
+    for n in ast.walk(tree):   # UTC = datetime.timezone.utc、BJ = timezone(timedelta(hours=8)) 之后再当参数用；别名本身不是调用，单看用出处认不出
+        target = None
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name): target = n.targets[0].id
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name): target = n.target.id
+        if target:
+            tag = fixed_tz(n.value)
+            if tag: fixed_tz_aliases[target] = tag
 
     def tzinfo_in_replace(call):
         """datetime.replace(...) 里有没有给出非 None 的 tzinfo。"""
@@ -539,12 +575,23 @@ def scan_timezone_ratchet(src, rel):
                 tz_keyword_none = any(k.arg == 'tz' and isinstance(k.value, ast.Constant) and k.value.value is None for k in n.keywords)
                 naive = (not n.args and not n.keywords) or (tz_positional_none and not n.keywords) or (not n.args and tz_keyword_none)
                 if naive: note(n, 'datetime.now() 不带时区')
-                elif any(fixed_utc(x) for x in tzvals): note(n, 'datetime.now 固定 UTC')
+                else:
+                    fixed = {fixed_tz(x) for x in tzvals}
+                    if 'utc' in fixed: note(n, 'datetime.now 固定 UTC')
+                    elif 'fixed' in fixed: note(n, 'datetime.now 固定时区')
             if method == 'today' and ck in ('datetime', 'date'): note(n, ck + '.today() 按系统本地日')
             if method == 'fromtimestamp':
                 tzvals = list(n.args[1:2]) + [k.value for k in n.keywords if k.arg == 'tz']
                 if ck == 'date' or ck == 'datetime' and not tzvals: note(n, method + ' 按系统本地时间')
-                elif ck == 'datetime' and any(fixed_utc(x) for x in tzvals): note(n, 'fromtimestamp 固定 UTC')
+                elif ck == 'datetime':
+                    fixed = {fixed_tz(x) for x in tzvals}
+                    if 'utc' in fixed: note(n, 'fromtimestamp 固定 UTC')
+                    elif 'fixed' in fixed: note(n, 'fromtimestamp 固定时区')
+            if method == 'astimezone':
+                tzvals = list(n.args[:1]) + [k.value for k in n.keywords if k.arg == 'tz']
+                fixed = {fixed_tz(x) for x in tzvals}
+                if 'utc' in fixed: note(n, 'astimezone 固定 UTC')
+                elif 'fixed' in fixed: note(n, 'astimezone 固定时区')
             if ck == 'datetime' and method == 'utcfromtimestamp': note(n, 'datetime.utcfromtimestamp 返回无时区时间')
             if method == 'timestamp':
                 source = naive_timestamp_source(f.value) if isinstance(f, ast.Attribute) else ''
@@ -647,6 +694,43 @@ class TimezoneRatchetTest(unittest.TestCase):
             with self.subTest(写法=case):
                 lineno = lines.index(case) + 1
                 self.assertTrue(any(n == lineno for _, n, _, _ in entries), case)
+
+    def test_fixed_timezone_aliases_and_annotated_assignments_are_caught(self):
+        """UTC 固定时区起别名再用，以及带类型标注的常量、别名：每一条都有只依赖对应判断的样本。"""
+        src = (
+            'from datetime import datetime, timezone, timedelta\n'
+            'from zoneinfo import ZoneInfo\n'
+            'UTC = datetime.timezone.utc\n'
+            'UTC2 = timezone.utc\n'
+            'BJ = timezone(timedelta(hours=8))\n'
+            'H8A: int = 8 * 3600\n'
+            'def a1(): return datetime.now(UTC)\n'
+            'def a2(ts): return datetime.fromtimestamp(ts, UTC)\n'
+            'def a3(ts): return datetime.fromtimestamp(ts, tz=UTC2)\n'
+            'def a4(d): return d.astimezone(UTC)\n'
+            'def a5(ts): return datetime.fromtimestamp(ts, BJ)\n'
+            'def a6(ts): return ts + H8A\n'
+            'def a7():\n'
+            '    Z: type = ZoneInfo\n'
+            '    return Z(cfg.get("tz"))\n'
+        )
+        entries = scan_timezone_ratchet(src, 'app/_synthetic.py')
+        lines = src.splitlines()
+
+        def lineno(text):
+            found = [i + 1 for i, line in enumerate(lines) if text in line]
+            self.assertEqual(1, len(found), text)
+            return found[0]
+
+        for text in ('datetime.now(UTC)', 'datetime.fromtimestamp(ts, UTC)', 'datetime.fromtimestamp(ts, tz=UTC2)', 'd.astimezone(UTC)',
+                     'datetime.fromtimestamp(ts, BJ)', 'ts + H8A', 'return Z(cfg.get("tz"))'):
+            with self.subTest(写法=text):
+                self.assertTrue(any(n == lineno(text) for _, n, _, _ in entries), text)
+        kinds = {k for _, _, k, _ in entries}
+        self.assertIn('datetime.now 固定 UTC', kinds)
+        self.assertIn('fromtimestamp 固定 UTC', kinds)
+        self.assertIn('fromtimestamp 固定时区', kinds)
+        self.assertIn('astimezone 固定 UTC', kinds)
 
 
 class TokyoDisplayMutationTest(unittest.TestCase):
