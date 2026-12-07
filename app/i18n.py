@@ -544,6 +544,7 @@ TEXT = {
     "cfgregex.shape.private_item": {"zh": "config.json 的 private.paths 第 {index} 条要写成字符串；改 config.json 后重启服务", "en": "config.json private.paths entry {index} must be a string; restart the service after changing config.json"},
     "cfgregex.startup": {"zh": "config.json 的正则写错了，相关护栏按失败关闭：\n{lines}", "en": "config.json contains invalid regexes; the affected guards fail closed:\n{lines}"},
     "configproblems.startup": {"zh": "配置护栏有问题，相关护栏按失败关闭：\n{lines}", "en": "The guard configuration has problems; the affected guards fail closed:\n{lines}"},
+    "configproblems.check_error": {"zh": "配置护栏检查没跑成（{error}）：按有问题处理，相关护栏按失败关闭；修好 config.json 或 claude-settings.json 后重启服务", "en": "The guard configuration check did not run ({error}); treating the configuration as broken and the affected guards fail closed. Fix config.json or claude-settings.json, then restart the service"},
     "hooksettings.problem.missing": {"zh": "缺失", "en": "is missing"},
     "hooksettings.problem.unreadable": {"zh": "读不了（{error}）", "en": "cannot be read ({error})"},
     "hooksettings.problem.empty": {"zh": "是空的", "en": "is empty"},

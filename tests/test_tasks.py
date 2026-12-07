@@ -1125,6 +1125,43 @@ class TaskTest(unittest.TestCase):
                 self.assertEqual(v.kind, 'infra'); self.assertIn('claude-settings.json', v[1]); self.assertIn('所有验证都会被拦下', v[1]); self.assertIn('重跑 scaffold 升级会补上', v[1])
                 settings.write_text(keep, encoding='utf-8')
 
+    def test_settings_shape_errors_are_reported_not_thrown(self):
+        """hooks 写成整数、PreToolUse 写成字典、hooks 组或 command 类型不对：不抛 TypeError，/status 和验证都按“形状不对”失败关闭。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        cases = [
+            ('hooks-number', {'hooks': 5}, 'hooks 要写成对象'),
+            ('pre-dict', {'hooks': {'PreToolUse': {}}}, 'hooks.PreToolUse 要写成列表'),
+            ('group-hooks-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': 5}]}}, 'hooks 要写成列表'),
+            ('group-hooks-string', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': 'abc'}]}}, 'hooks 要写成列表'),
+            ('command-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': 5}]}]}}, 'command 要写成字符串'),
+            ('mixed-command-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': 5}]}, {'matcher': '*', 'hooks': [{'command': 'true'}]}]}}, 'command 要写成字符串'),
+        ]
+        for label, data, detail in cases:
+            with self.subTest(label):
+                settings.write_text(json.dumps(data), encoding='utf-8')
+                lines = self.b.config_problem_lines()
+                self.assertTrue(lines, label)
+                self.assertIn('形状不对', lines[0]); self.assertIn(detail, lines[0]); self.assertIn('所有验证都会被拦下', lines[0])
+                st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+                self.assertIn('形状不对', st); self.assertIn(detail, st)
+                self.assertEqual(self.t.guard_check('true', t), lines[0])
+
+    def test_config_check_error_is_visible_in_status(self):
+        """配置体检自己抛出没料到的错：/status 不能悄悄吞掉这一项；启动体检共用的安全入口也不抛。"""
+        real = self.b.config_problem_lines
+        def broken(): raise RuntimeError('注入：体检坏了')
+        self.b.config_problem_lines = broken
+        try:
+            lines = self.b.config_problem_lines_or_error()
+            self.assertEqual(len(lines), 1); self.assertIn('配置护栏检查没跑成', lines[0]); self.assertIn('RuntimeError', lines[0])
+            st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+            self.assertIn('配置护栏检查没跑成', st); self.assertIn('RuntimeError', st)
+        finally:
+            self.b.config_problem_lines = real
+
     def test_verify_gate_blocks_when_hook_command_is_dead(self):
         """钩子命令起不来不是放行：exit 2 是明确拦，127/1 这类非零都是钩子坏了，同样拦并说清。"""
         settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
