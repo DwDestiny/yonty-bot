@@ -82,6 +82,7 @@ test_acc_skillhub 180 59
 test_acc_default_agent 175 37
 test_acc_agent_discover 145 29
 test_acc_trigger_upsert 154 22
+test_acc_noclaude_task 80 13
 test_i18n 4 7
 test_i18n_static 5 3
 test_private_guard 10 3
