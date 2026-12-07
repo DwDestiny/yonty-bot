@@ -9,11 +9,14 @@ import io
 import json
 import os
 import re
+import ast
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -202,23 +205,128 @@ class InstanceTimezoneTest(unittest.TestCase):
 
 
 
+def _strcat(node):
+    """AST 上能静态算出的字符串拼接；算不出返回 None。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _strcat(node.left), _strcat(node.right)
+        if a is not None and b is not None: return a + b
+    return None
+
+
+def _num(node):
+    """AST 上能静态算出的数字表达式（只认加减乘和正负号）。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool): return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _num(node.operand)
+        return v if v is None or isinstance(node.op, ast.UAdd) else -v
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+        a, b = _num(node.left), _num(node.right)
+        if a is None or b is None: return None
+        return a + b if isinstance(node.op, ast.Add) else a - b if isinstance(node.op, ast.Sub) else a * b
+    return None
+
+
+def _base_name(node):
+    while isinstance(node, ast.Attribute): node = node.value
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def scan_timezone_ratchet(src, rel):
+    """扫一份 app/ 源码里绕过 tz.py 写时间的写法。返回带位置的清单；rel 只用于输出和登记。"""
+    tree = ast.parse(src)
+    zi_names, zi_mods = {'ZoneInfo'}, {'zoneinfo'}
+    timezone_names, timedelta_names, dt_names, dt_mods = {'timezone'}, {'timedelta'}, {'datetime'}, {'datetime'}
+    time_mods, localtime_names = {'time'}, set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name == 'zoneinfo': zi_mods.add(a.asname or a.name)
+                if a.name == 'datetime': dt_mods.add(a.asname or a.name)
+                if a.name == 'time': time_mods.add(a.asname or a.name)
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if n.module == 'zoneinfo' and a.name == 'ZoneInfo': zi_names.add(a.asname or a.name)
+                if n.module == 'datetime' and a.name == 'timezone': timezone_names.add(a.asname or a.name)
+                if n.module == 'datetime' and a.name == 'timedelta': timedelta_names.add(a.asname or a.name)
+                if n.module == 'datetime' and a.name == 'datetime': dt_names.add(a.asname or a.name)
+                if n.module == 'time' and a.name == 'localtime': localtime_names.add(a.asname or a.name)
+    bad, seen = [], set()
+
+    def note(node, kind):
+        key = (node.lineno, kind)
+        if key in seen: return
+        seen.add(key)
+        line = src.splitlines()[node.lineno - 1].strip() if node.lineno <= len(src.splitlines()) else ''
+        bad.append((rel, node.lineno, kind, line))
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and n.value == 'Asia/Shanghai': note(n, '写死 Asia/Shanghai')
+        if isinstance(n, ast.BinOp):
+            if _strcat(n) == 'Asia/Shanghai': note(n, '拼出 Asia/Shanghai')
+            if isinstance(n.op, (ast.Add, ast.Sub)):
+                lr = [_num(n.left), _num(n.right)]
+                if 28800 in lr and not all(x is not None for x in lr): note(n, '手工加 8 小时')
+        if not isinstance(n, ast.Call): continue
+        f = n.func
+        if isinstance(f, ast.Name) and f.id in zi_names: note(n, '直接用 ZoneInfo')
+        elif isinstance(f, ast.Attribute) and f.attr == 'ZoneInfo' and _base_name(f.value) in zi_mods: note(n, '直接用 zoneinfo.ZoneInfo')
+        if (isinstance(f, ast.Name) and f.id in timezone_names) or (isinstance(f, ast.Attribute) and f.attr == 'timezone' and _base_name(f.value) in dt_mods):
+            note(n, '直接用固定 timezone')
+        is_td = (isinstance(f, ast.Name) and f.id in timedelta_names) or (isinstance(f, ast.Attribute) and f.attr == 'timedelta' and _base_name(f.value) in dt_mods)
+        if is_td and any(k.arg == 'hours' and _num(k.value) == 8 for k in n.keywords): note(n, 'timedelta(hours=8)')
+        if isinstance(f, ast.Attribute) and f.attr == 'localtime' and _base_name(f.value) in time_mods: note(n, 'time.localtime')
+        if isinstance(f, ast.Name) and f.id in localtime_names: note(n, 'time.localtime')
+        if isinstance(f, ast.Attribute) and f.attr == 'now':
+            cls = f.value
+            direct = isinstance(cls, ast.Name) and cls.id in dt_names
+            mod = isinstance(cls, ast.Attribute) and cls.attr == 'datetime' and _base_name(cls.value) in dt_mods
+            naive = not n.args and not n.keywords or len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value is None and not n.keywords
+            if (direct or mod) and naive: note(n, 'datetime.now() 不带时区')
+    return bad
+
+
+TZ_ALLOW = {
+    ('app/tasks_finish.py', 'time.localtime(time.time() - sec)'): 'bridge.log 的时间戳按系统本地时间写，recent_errors 是在日志行里挑最近一段，不是给主人看的实例时间',
+}
+
+
+def timezone_ratchet_bad():
+    """app/ 里现在的违例清单；tasks_finish 那处日志时间登记过一次，其它都不许有。"""
+    out, used = [], set()
+    for f in sorted((ROOT / 'app').rglob('*.py')):
+        rel = f.relative_to(ROOT).as_posix()
+        if rel == ENTRY: continue
+        try: src = f.read_text(encoding='utf-8')
+        except UnicodeDecodeError: continue
+        for rel, line, kind, text in scan_timezone_ratchet(src, rel):
+            allow = next((k for k in TZ_ALLOW if k[0] == rel and k[1] in text), None)
+            if allow: used.add(allow); continue
+            out.append(f'{rel}:{line}: {kind}；{ENTRY_HINT}')
+    missing = set(TZ_ALLOW) - used
+    if missing: out.append('登记表里有已经不存在的旧位置，删掉：' + '、'.join(f'{a}:{b}' for a, b in sorted(missing)))
+    return out
+
+
 class TimezoneRatchetTest(unittest.TestCase):
     def test_hardcoded_timezones_only_in_entry(self):
-        """棘轮：ZoneInfo(、timezone(timedelta(、写死的 Asia/Shanghai 只许出现在 app/tz.py。"""
-        pats = [(re.compile(r'\bZoneInfo\s*\('), 'ZoneInfo('),
-                (re.compile(r'\btimezone\s*\(\s*timedelta\s*\('), 'timezone(timedelta('),
-                (re.compile(r'["\']Asia/Shanghai["\']'), '"Asia/Shanghai"')]
-        bad = []
-        for f in sorted((ROOT / 'app').rglob('*')):
-            rel = f.relative_to(ROOT).as_posix()
-            if rel == ENTRY or not f.is_file(): continue
-            try: lines = f.read_text(encoding='utf-8').splitlines()
-            except UnicodeDecodeError: continue
-            for n, line in enumerate(lines, 1):
-                for pat, needle in pats:
-                    if pat.search(line): bad.append(f'{rel}:{n}: {needle}；{ENTRY_HINT}')
-        self.assertEqual([], bad)
-
+        """棘轮：直接/别名用 ZoneInfo、固定 offset、写死或拼出 Asia/Shanghai、手工 +8、本地时间都只许在入口或登记处。"""
+        bypass = (
+            'from zoneinfo import ZoneInfo as ZI\n'
+            'from datetime import timezone as _tz, timedelta as _td\n'
+            'import time\n'
+            'from datetime import datetime\n'
+            'def _alias(cfg): return ZI(cfg.get("tz") or "PRC")\n'
+            'def _offset(): return _tz(offset=_td(hours=8))\n'
+            'def _concat(): return ZI("Asia" + "/Shanghai")\n'
+            'def _plus8(ts): return time.strftime("%m-%d %H:%M", time.gmtime(ts + 8 * 3600))\n'
+            'def _now(): return datetime.now().strftime("%m-%d %H:%M")\n'
+            'def _local(ts): return time.strftime("%m-%d %H:%M", time.localtime(ts))\n'
+        )
+        kinds = {k for _, _, k, _ in scan_timezone_ratchet(bypass, 'app/_synthetic.py')}
+        for k in ('直接用 ZoneInfo', '直接用固定 timezone', 'timedelta(hours=8)', '拼出 Asia/Shanghai', '手工加 8 小时', 'time.localtime', 'datetime.now() 不带时区'):
+            self.assertIn(k, kinds)
+        self.assertEqual([], timezone_ratchet_bad())
 
 if __name__ == '__main__':
     unittest.main()
