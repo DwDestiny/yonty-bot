@@ -4,11 +4,12 @@ Input:  bridge 给的最少事实；config.json 的 decide；密钥文件（只�
 Output: decide() 的选项和概率；state/decide/<点>.jsonl 的记录；report() 的对比
 Pos:    只由服务进程用。不做身份、审批、设备、不可逆、合并、对外发送、私密判断；内容不限（主人 2026-11-23 放开），送之前去掉密钥、令牌、密码、验证码
 """
-import json, logging, os, random, re, shutil, subprocess, time, urllib.request, urllib.error, uuid
+import json, logging, os, random, re, subprocess, time, urllib.request, urllib.error, uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(ROOT, "state", "decide")
 log = logging.getLogger("bridge")
+agents = None   # bridge 加载后放进来：按名字找程序只走 agents._exe（PATH 只认绝对项，返回真实路径），本模块不自己查 PATH
 PRICE = 0.042 / 1e6          # Jev 输入每 token 美元，输出免费（2026-11-23 官方价）
 SAMPLE, SKIP = 0.05, 0.19   # 切换后照走原路的比例（头 20 次抽查用 0.2）；低于多少不叫醒
 POINTS = {"ambient": {"q": "The assistant is a silent member of this work group chat. Should it speak up now, because someone asks a question it could answer, requests work, or states a factual error that matters?",
@@ -52,7 +53,7 @@ def openai(point, facts, options, cfg):
 
 def haiku(point, facts, options, cfg):
     """主人显式选的 haiku 后端（Claude 自己的模型名）。没装 Claude 时给 decide 一个干净错误，旁听照原路走。"""
-    exe = shutil.which("claude")
+    exe = agents._exe("claude") if agents else ""   # 查到的是绝对真实路径，直接拿它起；查不到就报错，不退回按名字起
     if not exe: raise RuntimeError("haiku backend requires claude")
     r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
                        input=ASK.format(facts=facts, **ask(point, cfg)), capture_output=True, text=True, timeout=cfg.get("timeout", 60))

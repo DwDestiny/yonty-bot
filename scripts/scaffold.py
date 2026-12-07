@@ -153,6 +153,26 @@ def which_abs(name):
         p = os.path.join(d, name)
         if os.path.isfile(p) and os.access(p, os.X_OK): return os.path.realpath(p)
     return ""
+SLUG = CFG.get("service_name") or "fcb-" + os.path.basename(INST)
+svc = os.path.join(INST, f"com.{SLUG}.plist" if IS_MAC else f"{SLUG}.service")
+
+def service_python():
+    """服务、Claude 护栏和 git 钩子用哪个 Python：装过的沿用服务文件里那个（重跑不换解释器），它没了或低于 3.9 就换成现在这个；新装用现在这个。
+    一律写绝对路径：按名字写 python3，会被排在 PATH 前面的假 python3 顶替，护栏就成了摆设（agy、Devin 的钩子外壳同理，见 agents.agy_hook_cmd）。"""
+    now = sys.executable or which_abs("python3") or "/usr/bin/python3"
+    try:
+        with open(svc, encoding="utf-8") as f: text = f.read()
+    except (OSError, UnicodeDecodeError): return now
+    m = re.search(r"<array><string>(.+?)</string>" if IS_MAC else r"(?m)^ExecStart=(\S+) ", text)
+    if not m or m.group(1) == now: return now
+    try: ok = subprocess.run([m.group(1), "-c", "import sys; sys.exit(sys.version_info < (3, 9))"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError): ok = False
+    if ok: return m.group(1)
+    print(f"服务原来的 Python {m.group(1)} 不能用了，换成 {now}")
+    return now
+PY = service_python()
+_GIT_HOOK = open(os.path.join(T, "hooks", "git", "fcb-githook"), encoding="utf-8").read()
+if not _GIT_HOOK.startswith("#!/usr/bin/env python3\n"): die(f"app/hooks/git/fcb-githook 的第一行是 {_GIT_HOOK.split(chr(10), 1)[0]!r}，不是 #!/usr/bin/env python3，换不成绝对路径的解释器")
 if not shutil.which("claude"): NOTES.append("没找到 claude（Claude Code）：装好并登录，" + _again)
 if FEISHU_ON and not shutil.which("lark-cli"): NOTES.append("没找到 lark-cli：装好并登录，" + _again)
 NPM = ["npm", "install", "--omit=dev", "--no-audit", "--no-fund"]
@@ -276,8 +296,10 @@ def build_release():
     shutil.copytree(os.path.join(T, "docs-agent"), os.path.join(d, "docs-agent"))   # 给智能体的产品说明（4.0），随版本走
     # git 钩子分发器：机器人会话把 core.hooksPath 指到 hooks/git（主人的指到 hooks/git-owner），pre-push 查密钥，非主人触发的还只放行 bot/ 分支
     gh = os.path.join(d, "hooks", "git")
-    for f in ("fcb-githook", "fcb-forward"):
-        shutil.copy(os.path.join(T, "hooks", "git", f), os.path.join(gh, f)); os.chmod(os.path.join(gh, f), 0o755)
+    shutil.copy(os.path.join(T, "hooks", "git", "fcb-forward"), os.path.join(gh, "fcb-forward")); os.chmod(os.path.join(gh, "fcb-forward"), 0o755)
+    # git 钩子的解释器换成绝对路径：模板里的 #!/usr/bin/env python3 是按名字从 PATH 取的，pre-push 的密钥扫描会被排在 PATH 前面的假 python3 顶替
+    with open(os.path.join(gh, "fcb-githook"), "w", encoding="utf-8") as f: f.write("#!" + PY + "\n" + _GIT_HOOK.split("\n", 1)[1])
+    os.chmod(os.path.join(gh, "fcb-githook"), 0o755)
     for sub, at in (("git", ""), ("git-owner", "../git/")):
         os.makedirs(os.path.join(d, "hooks", sub), exist_ok=True)
         for h in ("pre-push", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-merge-commit"):
@@ -409,6 +431,7 @@ def rules_oversize():
         with open(rules, encoding="utf-8") as f: mine = f.read()
         doc = lambda n: open(os.path.join(T, "docs-agent", n), encoding="utf-8").read().replace("{{OWNER}}", CFG.get("owner_name", "主人")).replace("{{INSTANCE}}", INST)
         rs, ag = load_app("rules_size"), load_app("agents")
+        rs._exe = which_abs   # 超限提示里“Claude 在不在”只认 PATH 的绝对项，跟服务里一样走同一个规矩
         return rs.overrun(rs.join_chat(doc("准则.md"), doc("总览.md"), mine), mine, ag.AGY_RULES_MAX, ag.AGY_RULES_HEAD)
     except (OSError, ValueError, AttributeError): return ""   # 没有 state、没有 docs-agent、读不了：不拦升级，/status 里还会再查
 RULES_OVERSIZE = rules_oversize()
@@ -426,7 +449,6 @@ deny += ["Read(**/.private/**)", "Edit(**/.private/**)", f"Read({HOME}/.lark-cli
          f"Read({HOME}/.config/wecom/**)", f"Edit({HOME}/.config/wecom/**)", "Bash(wecom-cli auth:*)",
          f"Read({HOME}/.config/gh/**)", f"Read({HOME}/.config/yonty-bot/**)", f"Edit({HOME}/.config/yonty-bot/**)", f"Edit({HOME}/.local/share/yonty-bot/**)", "Bash(gh auth:*)",
          *[f"Edit({INST}/{p})" for p in INST_LOCKED], f"Read({INST}/state/**)", f"Read({INST}/logs/**)", f"Read({INST}/config.json)"]
-SLUG = CFG.get("service_name") or "fcb-" + os.path.basename(INST)
 deny += [f"Bash(systemctl --user stop {SLUG}:*)", f"Bash(launchctl unload:*)"]
 for p in CFG.get("credential_paths", []):   # 代码平台凭据：Read 工具也不能读，Bash 由 git_guard 拦
     p = X(p).rstrip("/")
@@ -447,7 +469,7 @@ for _wf in _WF_ALL:
 deny += CFG.get("deny_extra", [])
 # Claude Code 权限规则里，文件路径以单个 / 开头是相对项目根，绝对路径要写成 //（实测：Read(/abs) 拦不住，Read(//abs) 能拦）
 deny = [re.sub(r"^(Read|Edit|Write)\(/(?!/)", r"\1(//", r) for r in deny]
-hook = lambda f: {"type": "command", "command": f"python3 {os.path.join(INST, 'hooks', f)}"}
+hook = lambda f: {"type": "command", "command": f"{shlex.quote(PY)} {shlex.quote(os.path.join(INST, 'hooks', f))}"}   # 解释器是绝对路径：不按名字从 PATH 取
 allow = CFG.get("allow_extra", [])   # 宽窄在开头查过
 settings = {"permissions": {"deny": list(dict.fromkeys(deny)), **({"allow": list(dict.fromkeys(allow))} if allow else {})},
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook("lark_identity.py"), hook("wecom_guard.py"),
@@ -464,34 +486,18 @@ os.replace(_st + ".tmp", _st)
 
 # 4. 服务文件
 os.makedirs(os.path.join(INST, "logs"), exist_ok=True)
-slug = SLUG
-path_env = ":".join(dict.fromkeys([os.path.dirname(shutil.which("lark-cli") or "/usr/local/bin/lark-cli"),
-                                   os.path.dirname(shutil.which("node") or "/usr/local/bin/node"),
-                                   os.path.dirname(shutil.which("claude") or "/usr/local/bin/claude"),
-                                   *([os.path.dirname(which_abs("agy"))] if which_abs("agy") else []),
-                                   *([os.path.dirname(which_abs("devin"))] if which_abs("devin") else []),
-                                   "/usr/local/bin", "/usr/bin", "/bin"]))
-svc = os.path.join(INST, f"com.{slug}.plist" if IS_MAC else f"{slug}.service")
-
-def service_python():
-    """服务用哪个 Python：装过的沿用服务文件里那个（重跑不换解释器），它没了或低于 3.9 就换成现在这个；新装用现在这个。"""
-    now = sys.executable or shutil.which("python3") or "/usr/bin/python3"
-    try:
-        with open(svc, encoding="utf-8") as f: text = f.read()
-    except (OSError, UnicodeDecodeError): return now
-    m = re.search(r"<array><string>(.+?)</string>" if IS_MAC else r"(?m)^ExecStart=(\S+) ", text)
-    if not m or m.group(1) == now: return now
-    try: ok = subprocess.run([m.group(1), "-c", "import sys; sys.exit(sys.version_info < (3, 9))"], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.SubprocessError): ok = False
-    if ok: return m.group(1)
-    print(f"服务原来的 Python {m.group(1)} 不能用了，换成 {now}")
-    return now
-PY = service_python()
+def tool_dir(name):
+    """lark-cli、node、claude 所在的目录：跟 agy、Devin 一样只认绝对路径的 PATH 项，取真实路径；找不到用约定的缺省目录。"""
+    return os.path.dirname(which_abs(name) or f"/usr/local/bin/{name}")
+path_env = ":".join(dict.fromkeys(d for d in [tool_dir("lark-cli"), tool_dir("node"), tool_dir("claude"),
+                                              *([os.path.dirname(which_abs("agy"))] if which_abs("agy") else []),
+                                              *([os.path.dirname(which_abs("devin"))] if which_abs("devin") else []),
+                                              "/usr/local/bin", "/usr/bin", "/bin"] if os.path.isabs(d)))   # 服务的 PATH 只有绝对目录：空项、点号和相对项会让工作区里的假程序当真
 if IS_MAC:
     open(svc, "w").write(f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.{slug}</string>
+  <key>Label</key><string>com.{SLUG}</string>
   <key>ProgramArguments</key><array><string>{PY}</string><string>{INST}/bridge.py</string></array>
   <key>WorkingDirectory</key><string>{INST}</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path_env}</string></dict>
@@ -500,7 +506,7 @@ if IS_MAC:
   <key>StandardErrorPath</key><string>{INST}/logs/launchd.err</string>
 </dict></plist>
 """)
-    print(f"服务文件：{svc}\n安装：mkdir -p ~/Library/LaunchAgents && ln -sf {shlex.quote(svc)} ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.{slug}.plist")
+    print(f"服务文件：{svc}\n安装：mkdir -p ~/Library/LaunchAgents && ln -sf {shlex.quote(svc)} ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.{SLUG}.plist")
 else:
     open(svc, "w").write(f"""[Unit]
 Description=Feishu Claude bot {CFG['name']}
@@ -518,7 +524,7 @@ TimeoutStopSec=20
 [Install]
 WantedBy=default.target
 """)
-    print(f"服务文件：{svc}\n安装：mkdir -p ~/.config/systemd/user && ln -sf {shlex.quote(svc)} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now {slug}"
+    print(f"服务文件：{svc}\n安装：mkdir -p ~/.config/systemd/user && ln -sf {shlex.quote(svc)} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now {SLUG}"
           f"\n服务器上还要：sudo loginctl enable-linger $USER")
 # 服务的 /upgrade 靠这份记录：从哪个仓库、哪个提交生成的，下次用同样的参数重新生成（不带 --rules，守则只合并不重写）
 # 动作目录：每个动作一个 json，以 _ 开头的是示例（方案第 8 节）

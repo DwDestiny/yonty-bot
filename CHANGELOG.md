@@ -21,8 +21,8 @@
 - 缺省智能体和能力登记：`tasks.py agents --do list` 的每一家带 `caps` 能力表；`--do default` 按配置 `tasks.default_agent`、主人 `/agents use` 定的、`tasks.agents_order` 的顺序查缺省智能体，并按用途检查能力和仓库边界，降级时写明原因。`/agents` 显示当前缺省智能体及来源；主人可用 `/agents use 名字` 或 `/agents use auto` 管理。能力表里的 `no_tools` 表示这家有官方办法跑一轮完全不执行工具的分析，只有确有官方办法的才登记。现有主控、任务、成员等入口还没改用这个判断点。
 - 中英双语地基：实例配置顶层 `language`（缺省 `zh`，只许 `zh` / `en`）；`app/i18n.py` 集中双语文案和协议词别名，智能体自动发现、模型清单的回执先迁入。界面大部分文案还没迁移，写成 `en` 也不会全变英文。
 - 中文字面量存量闸门：`tests/test_i18n_static.py` 对照 `tests/i18n_baseline.json`，`app/` 下中文字面量只许减少；确实减少后用 `--update` 收紧基线。
-- 按 PATH 名字找程序的存量闸门：`tests/test_exec_path_ratchet.py` 登记 `app/` 里现存的 `shutil.which`、程序不是绝对路径的起子进程和读写 PATH 的写法，只许减少；新代码按名字找程序只走 `app/agents.py` 的 `_exe()`（PATH 只认绝对项，返回真实路径）。同一个文件里的行为测试锁住 agy、Devin 的钩子外壳不从 PATH 取程序。
 - 状态原子性棘轮：`tests/test_state_atomic_ratchet.py` 用 AST 扫 `app/`。实例状态只能经 `fsio.write_json` / `fsio.write`（要逐级确认父目录的用 `wfpath.write_atomic`）写；入口之外自己开写句柄、自己起临时名、自己起 `threading.Lock()`、带 `timeout` 的 `subprocess.run`，都要逐处登记并写明为什么，条数只许减；固定的和只带 pid 的临时名登记不了，直接红。`updates`、`agent_updates`、`keyed`、`webhook` 里各自手写的“临时文件再换名”改走 `fsio`（`fsio.write` 新增 `mode` 参数，密钥文件仍是 0600），`updates.py` 两处只带 pid 的临时名改成随机名。一处一登记，同一行再塞一处会单独报；`os.open` 的旗标走了变量的回溯到定义再判，看不出的按写处理。明知有缝、这次只登记没改的单独标出、条数只许减：带超时的子进程调用 15 处（会留后代进程），模型清单缓存的进程内锁 1 处（跨进程没锁）。`fsio.write` 的行为（写失败抛错且不留临时文件、不跟软链接、中文不转义）和各状态文件的缩进另有行为测试钉住。
+- 按 PATH 名字找程序的存量闸门：`tests/test_exec_path_ratchet.py` 登记 `app/` 里现存的写法（按 shebang 认出的没有 `.py` 的脚本也算），只许减少：引用 `shutil.which`，起子进程的函数被提到（当值传、存进变量也算；直接调用时程序得是静态认得出的绝对路径），读写 PATH。新代码按名字找程序只走 `app/agents.py` 的 `_exe()`（PATH 只认绝对项，返回真实路径）。同一个文件里的行为测试在 PATH 上什么都没有时追踪 agy、Devin 的钩子外壳，任何一个从 PATH 取的程序都会报。
 - 触发器支持 `--key <稳定键>`：模板包反复提交同一批配置时不建第二份；同内容回 `changed=none`，内容变了回 `changed=updated` 并保留触发器编号、已跑次数和失败计数。待批权限请求内容不可变，换内容会作废旧请求、另发新编号；范围、动作、验证和探针等要主人点头的部分，批准前旧内容继续生效。触发器停了或暂停着时，同键提交也只改内容、回执带当前 `status`，绝不改启停状态；恢复不藏在同键提交里，只能走原有显式命令和权限判断。触发器候选和权限请求在同一个临界区落盘，批准时按内容指纹认候选；指纹比较把字符串按 Unicode NFC 归一，整数和它的浮点写法视为相同。列表显示键。不带 `--key` 的行为不变。
 
 ### 变更
@@ -39,6 +39,7 @@
 
 ### 安全
 - 把不可信材料交给模型做一次性判断的用途（复盘、旁听、独立验收的判定、决策点的影子判断）一律要求 `no_tools` 能力，选不出就按约定降级。别家智能体（agy、Devin）做这类判断只走零工具单轮：不续会话，钩子拒绝一切工具调用，权限请求一律拒绝，工作目录是实例目录外新建的空目录、用完就删。以前复盘交给别家时走的是带全套工具的对话轮，复盘材料里被人塞的指令能让它去读实例的凭证。
+- 护栏和 git 钩子的解释器改成绝对路径。以前 `claude-settings.json` 里的护栏命令和 ZCode 的钩子命令写的是 `python3 …`，装进实例的 git 钩子 `hooks/git/fcb-githook` 第一行是 `#!/usr/bin/env python3`，解释器都按名字从 PATH 取：排在 PATH 前面的假 `python3` 能顶掉护栏（#135 的 `timeout` 是同一回事，当时只修了 agy、Devin 的外壳）。现在 scaffold 写护栏命令用服务的 Python，给 ZCode 写钩子命令用 `sys.executable`，装进实例的 git 钩子第一行换成绝对路径；重跑 scaffold（`/upgrade` 会重跑）后生效。scaffold 拼服务的 PATH 时也只认绝对目录，空项、`.` 和相对项丢掉，生成服务单元那一刻工作目录里的假 claude、node、lark-cli 不会被写进去。
 
 ### 修复
 - Pi 的程序和它要用的 node，以及 `/agents` 查版本、更新、更新后自检里给 Pi 起程序用的 node，改成只在 PATH 的绝对项里找：PATH 里有空项、点号或相对项时，工作目录里的假 `pi`、假 `node` 不再当真（agy、Devin 的程序在 5.0 已经这样，Pi 当时漏了）。

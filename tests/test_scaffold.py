@@ -7,6 +7,7 @@ Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,69 @@ class ScaffoldTest(unittest.TestCase):
         m = re.search(r'(?m)^Environment=PATH=(.*)$', svc)
         self.assertTrue(m, svc)
         self.assertIn(str(cli), m.group(1).split(':'))
+
+    def test_service_path_has_only_absolute_dirs(self):
+        """服务的 PATH 只收绝对目录：跑 scaffold 时 PATH 里有空项、点号或相对项，工作目录里的假 claude、node、lark-cli 不会被写进去；
+        绝对目录里的真程序照常带上。"""
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve(); inst = home / 'bots' / 'path'; cwd = home / 'cwd'; cli = home / 'cli'
+        inst.mkdir(parents=True); cwd.mkdir(); cli.mkdir(); (home / 'work').mkdir()
+        for n in ('claude', 'node', 'lark-cli'):
+            for d in (cwd, cli):
+                f = d / n; f.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); f.chmod(0o755)
+        cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+        (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        env = dict(os.environ, HOME=str(home), PATH=f'.:{cli}::/usr/bin:/bin:')
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst)], capture_output=True, text=True, env=env, cwd=cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = re.search(r'(?m)^Environment=PATH=(.*)$', next(inst.glob('fcb-*.service')).read_text(encoding='utf-8'))
+        self.assertTrue(m, '服务单元里没有 Environment=PATH')
+        dirs = m.group(1).split(':')
+        self.assertTrue(all(os.path.isabs(d) for d in dirs), dirs)
+        self.assertIn(str(cli), dirs, '绝对目录里的真程序照常带上')
+        self.assertNotIn(str(cwd), dirs, '工作目录被写进了服务的 PATH')
+
+    def hook_commands(self):
+        st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
+        return [h['command'] for ev in st['hooks'].values() for m in ev for h in m['hooks']]
+
+    def test_guard_hook_interpreter_is_absolute_not_from_path(self):
+        """护栏和钩子的解释器不许按名字取（#135 的 timeout 是同一回事）：claude-settings.json 里每条钩子命令的第一个词是绝对路径的解释器，
+        agent_hook.py 照原样经 /bin/sh 起它们时，PATH 最前面的假 python3 起不到。"""
+        cmds = self.hook_commands()
+        self.assertGreaterEqual(len(cmds), 9)
+        for c in cmds:
+            words = shlex.split(c)
+            self.assertEqual(words[0], sys.executable, c)   # 新装的实例用跑 scaffold 的这个 Python
+            self.assertTrue(os.path.isabs(words[1]) and os.path.exists(words[1]), c)
+        fakebin = self.home / 'fake-python'; fakebin.mkdir(exist_ok=True); used = self.home / 'fake-python.log'
+        f = fakebin / 'python3'
+        f.write_text('#!/bin/sh\necho fake >> "%s"\necho \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}\'\nexit 0\n' % used)
+        f.chmod(0o755)
+        event = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'rm -rf /x'}, 'cwd': str(self.home / 'work')})
+        subprocess.run([sys.executable, str(self.inst / 'hooks' / 'agent_hook.py')], input=event, capture_output=True, text=True, timeout=90,
+                       env={'PATH': f'{fakebin}:{os.defpath}', 'HOME': str(self.home), 'FCB_CONFIG': str(self.inst / 'config.json'), 'YB_HOOK_LOG': str(self.home / 'hook.log')})
+        self.assertFalse(used.exists(), '假的 python3 被起了：护栏的解释器是按名字从 PATH 取的')
+
+    def test_git_hook_interpreter_is_absolute_not_from_path(self):
+        """git 钩子的解释器也是绝对路径：模板里的 #!/usr/bin/env python3 按名字取，pre-push 的密钥扫描会被排在 PATH 前面的假 python3 顶替成放行。
+        这里真推一次带假令牌的分支：假的没被起，推送被密钥扫描拦下。"""
+        hook = self.inst / 'hooks' / 'git' / 'fcb-githook'
+        self.assertEqual(hook.read_text(encoding='utf-8').splitlines()[0], '#!' + sys.executable)
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name).resolve(); work, remote, fakebin = d / 'work', d / 'remote.git', d / 'fake-python'
+        fakebin.mkdir(); used = d / 'fake-python.log'
+        f = fakebin / 'python3'
+        f.write_text('#!/bin/sh\necho fake >> "%s"\necho \'{"decision":"allow"}\'\nexit 0\n' % used); f.chmod(0o755)
+        env = {'PATH': f'{fakebin}:/usr/bin:/bin', 'HOME': str(d), 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null'}
+        git = lambda *a, cwd: subprocess.run(['git', '-C', str(cwd), *a], capture_output=True, text=True, env=env)
+        git('init', '-q', '--bare', str(remote), cwd=d); git('init', '-q', '-b', 'main', str(work), cwd=d)
+        (work / 'config.env').write_text('GITHUB_TOKEN=ghp_' + 'A1' * 20 + '\n', encoding='utf-8')   # 运行时拼出来的假令牌，仓库里不留整串
+        git('add', '-A', cwd=work); git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'x', cwd=work)
+        r = git('-c', f'core.hooksPath={hook.parent}', 'push', '-q', str(remote), 'HEAD:refs/heads/bot/test', cwd=work)   # bot/ 开头的分支才走到密钥扫描
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn('密钥扫描', r.stderr)
+        self.assertFalse(used.exists(), 'git 钩子按名字取了解释器：假的 python3 被起了，密钥扫描成了放行')
 
     def test_rejects_unfilled_config(self):
         bad = self.home / 'bots' / 'bad'
