@@ -1578,7 +1578,21 @@ def _chat_target(tk, name, prefer=None):
     return max(pool, key=lambda t: t.get("updated") or t.get("created") or 0)
 
 
-def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None):
+def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
+    """主人直达在跑/最近完成的任务时，只问和先别动的服务侧处理。返回 None 表示照普通指令送。"""
+    if not (owner and kind == tk.INSTRUCTION_KIND): return None
+    intent = tk.owner_intent(text)
+    if intent == tk.intent_question():
+        tk.decide(tk.tr("member.decide.direct_question"), member=name, task=tk.ref(t), why=tk.tr("member.direct.question_why"))
+        return "answered", t, tk.owner_progress_text(t)
+    if intent == tk.intent_hold():
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)
+        tk.decide(tk.tr("member.decide.direct_hold"), member=name, task=tk.ref(t), why=tk.tr("member.direct.hold_why", inbox=f"i{n}"))
+        return "held", tk.load(t["id"]), tk.tr("owner.hold", ref=tk.ref(t))
+    return None
+
+
+def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
     gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
@@ -1601,19 +1615,29 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {name} 了"
     t = _chat_target(tk, name, task)
     if t:
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)
+        hit = _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem)
+        if hit: return hit
+        adjusted = []
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
-        return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）"
+        note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
+        if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
+        return "inbox", tk.load(t["id"]), f"已送到 {name}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "")
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and x.get("chat") and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
     if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None)
+        hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
+        if hit: return hit
+        adjusted = []
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
-        return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）"
+        note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
+        if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
+        return "resumed", tk.load(x["id"]), f"已送到 {name}（接着 {tk.ref(x)}，i{n}）" + (("\n" + note) if note else "")
     if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：存进成员自己的留言箱（规格 12.10），下次开工第一段提示带上
         n = mail_add(tk, name, who, body, idem=idem or None)
         tk.decide("直达", member=name, why=f"留言存进 {name} 的留言箱 m{n}，没起新一轮")

@@ -2,9 +2,10 @@
 """回执展示地基：状态词、实例时区时间、时长、路径短写、详情折叠。
 
 Input:  内部状态值、Unix 时间戳、秒数、路径、行清单；同目录 config.json 的 timezone、language、tasks.root、workdir
-Output: 给主人看的纯文本。只读配置，不写文件，不改输入；内部状态值不变
+Output: 给主人看的纯文本；批准、拒绝类命令的拼法。只读配置，不写文件，不改输入；内部状态值不变
 Pos:    各模块共用的纯函数。人可见的状态词在 i18n.py 的 PROTOCOL_ALIASES，时间、时长和折叠写法在 i18n.py 的 TEXT；
-        别处不另写一套。fold(lines, limit, more="") 返回行清单，超限时最后一行是统一的“还有 N 行”提示
+        别处不另写一套。fold(lines, limit, more="") 返回行清单，超限时最后一行是统一的“还有 N 行”提示；
+        /allow、/deny、/approve、/schedule approve 这类批准、拒绝命令只由 approval_cmd 拼
 """
 import hashlib, importlib.util, json, os, time
 from datetime import datetime
@@ -123,4 +124,13 @@ def fold(lines, limit, more=""):
     return rows[:limit] + [i18n.tr(lang, key, n=hidden, cmd=more) if more else i18n.tr(lang, key, n=hidden)]
 
 
-__all__ = ["status_word", "fmt_time", "fmt_duration", "short_path", "fold"]
+def approval_cmd(verb, ref="", agent=False):
+    """批准、拒绝类命令的唯一拼法。给人看的文案要用它拼，不各自手写。"""
+    if verb in ("allow", "always", "deny", "approve", "reject"):
+        return "/" + verb + ((" " + str(ref)) if ref else "")
+    if verb == "schedule-approve" and ref:
+        return f"tasks.py sched --do approve --ref {ref}" if agent else f"/schedule approve {ref}"
+    raise ValueError("unknown approval command")
+
+
+__all__ = ["status_word", "fmt_time", "fmt_duration", "short_path", "fold", "approval_cmd"]

@@ -4,12 +4,16 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, time, uuid
+import json, os, re, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio = tk.agents, tk.fsio   # tasks 里一次绑好、不再换的模块
+INTENT_CONTINUE = tk.i18n.label("intent", "continue", "zh")
+INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
+INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
+INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "checkpoint_text"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold"]
 
 
 def spend_add(tid, usd):
@@ -185,6 +189,127 @@ def budget_basis(role, model):
             med = c[len(c) // 2]
             return max(1.0, round(med * tk.T["budget_factor"], 1)), f"同类（{what}）最近 {len(c)} 个任务花费中位数 {med:.1f}，乘 {tk.T['budget_factor']}"
     return float(tk.T["budget_default"]), "还没有同类任务的记录，先用默认值"
+
+
+def _intent_re(ident):
+    """一类输入意图的匹配正则：词表在 i18n 的 budget_intent，代码里不另写一份。"""
+    return "(" + "|".join(re.escape(x) for x in tk.i18n.aliases("budget_intent", ident)) + ")"
+
+
+def _phrase_re(ident, start=False, end=False):
+    """budget_intent 词表拼正则：中文按出现位置匹配，英文短语加词界，代码里不另写一份词。"""
+    zh = [re.escape(x) for x in tk.i18n.aliases("budget_intent", ident, "zh")]
+    en = [r"\b" + re.escape(x) + r"\b" for x in tk.i18n.aliases("budget_intent", ident, "en")]
+    body = "|".join(zh + en)
+    return ("^(?:" if start else "(?:") + body + (r")\s*$" if end else ")")
+
+
+def _continue_zh_re():
+    """中文“让接着干”的句首写法。词表拆成前缀、动作和“继续吗/继续不”的阻断词，形状跟原来的手写正则一致。"""
+    zhon = lambda ident: tk.i18n.aliases("budget_intent", ident, "zh")
+    plain = "|".join(re.escape(x) for x in zhon("continue_prefix_plain"))
+    punct = "|".join(re.escape(x) + r"[，,]?\s*" for x in zhon("continue_prefix_punct"))
+    prefix = "|".join(x for x in (plain, punct) if x)
+    blockers = "|".join(re.escape(x) for x in zhon("continue_blocker"))
+    first = "|".join(re.escape(x) + r"(?!" + blockers + ")" for x in zhon("continue_open"))
+    more = "|".join(re.escape(x) for x in zhon("continue_more"))
+    action = "|".join(x for x in (first, more) if x)
+    return re.compile(r"^(?:" + prefix + r")?(?:" + action + r")")
+
+
+def intent_question():
+    return INTENT_QUESTION
+
+
+def intent_hold():
+    return INTENT_HOLD
+
+
+def owner_intent(text):
+    """主人一句话的意图，全仓库只有这里判：继续 / 只是问 / 先别动 / 新要求。
+    停在检查点时，不是问句、不是叫停的话一律宽口径当继续；明确的追加工作或改动要求才算新要求。"""
+    s = (text or "").strip()
+    if not s: return INTENT_CONTINUE
+    if re.match(_phrase_re("hold_start", start=True), s, re.I):
+        return INTENT_HOLD
+    ask = ("?" in s or "？" in s
+           or bool(re.search(_phrase_re("question"), s, re.I))
+           or bool(re.search(_phrase_re("question_end", end=True), s, re.I))
+           or bool(re.match(_phrase_re("question_aux", start=True), s, re.I)))
+    if ask or (re.search(_intent_re("status"), s, re.I) and not re.search(_intent_re("work"), s, re.I)): return INTENT_QUESTION
+    z = re.sub(r"^[，,。\s]+", "", s)
+    if (_continue_zh_re().match(z)
+            or re.match(r"^(?:please\s+)?(?:continue|go ahead|carry on|go on|keep going)\b", z, re.I)
+            or re.search(_phrase_re("continue_any"), s, re.I)):
+        return INTENT_CONTINUE
+    if re.search(_intent_re("work"), s, re.I) or re.search(_phrase_re("work_extra"), s, re.I):
+        return INTENT_NEW
+    return INTENT_CONTINUE
+
+
+def _continue_intent(text):
+    """停在检查点的任务该不该放行：宽口径，只有“只是问”和“先别动”不放行。"""
+    return owner_intent(text) not in (INTENT_QUESTION, INTENT_HOLD)
+
+
+def _status_inquiry(text):
+    """只问进度/状态，不带新工作要求的指令。自动续预算不能把它当成追加要求。"""
+    return owner_intent(text) == INTENT_QUESTION
+
+
+def owner_progress_text(t):
+    """主人只问进度时的直接回答：任务状态加最近一条进展；没有进展就如实说。"""
+    evs = tk.events(t["id"])
+    prog = [e for e in evs if e["kind"] == "progress"]
+    state = tk.LABEL.get(t["status"], t["status"])
+    if t["status"] == "approved" and t.get("wait_why"): state += f"（{t['wait_why']}）"
+    detail = prog[-1]["text"][:300] if prog else tk.tr("owner.progress.none")
+    return tk.tr("owner.progress", ref=tk.ref(t), state=state, progress=detail)
+
+
+def _money(x):
+    """人看的钱数统一格式：整数不带 .0，小数去掉尾零。"""
+    x = round(float(x), 3)
+    return str(int(x)) if x == int(x) else str(x).rstrip("0").rstrip(".")
+
+
+def money_text(x):
+    return _money(x)
+
+
+def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False, keep_budget=False):
+    """一条指令引起的花费上限调整（全仓库只有这里自动调）。返回 None 或 {"old", "new", "kind", "who"}。
+    主人或上级明写预算加到 N 是手工调整；主人明确说“继续”才解开检查点并自动续一段；做完后追加新要求才自动续一段。
+    同事、主控留言、上级普通指令和只问进度的话都不自动改钱。"""
+    kind = tk.INSTRUCTION_KIND if kind is None else kind
+    if kind != tk.INSTRUCTION_KIND or keep_budget: return None
+    t = tk.load(tid) or {}
+    if not t: return None
+    cost, budget = t.get("cost") or 0, t.get("budget") or tk.T["budget_default"]
+    m = tk.BUDGET_RE.search(text or "")
+    if m and (owner or upper):
+        nb = float(m.group(1))
+        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.manual", who=who, amount=m.group(1)), checkpoint=False)
+        return {"old": budget, "new": nb, "kind": "manual", "who": who} if nb != budget else None
+    if not owner or upper: return None
+    if t.get("checkpoint"):
+        if not _continue_intent(text): return None
+        nb = round(max(cost * 1.5, cost + 5))
+        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.continue", who=who, amount=nb), checkpoint=False)
+        return {"old": budget, "new": nb, "kind": "continue", "who": who}
+    if budget - cost < max(5, budget * 0.25) and not _status_inquiry(text):
+        nb = round(cost + max(5, budget * 0.5), 1)
+        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.followup", who=who, amount=nb))
+        return {"old": budget, "new": nb, "kind": "followup", "who": who}
+    return None
+
+
+def budget_adjust_text(adj, ref):
+    """自动调花费上限的回执尾巴。数字和原因只用 adjust_budget_for_instruction 返回的值，不在这里另算。"""
+    if not adj or adj.get("kind") not in ("continue", "followup"): return ""
+    key = "budget.receipt." + adj["kind"]
+    command = tk.tr("budget.command", ref=ref, amount=_money(adj["new"]))
+    return tk.tr(key, old=_money(adj["old"]), new=_money(adj["new"]), command=command)
 
 
 def checkpoint_text(t, cost, text=""):

@@ -118,7 +118,7 @@ class Grant(OC.Harness):
         self.assertEqual(self.t.load(t['id'])['status'], 'approved')
 
     def test_long_request_reaches_owner_whole(self):
-        """十个长路径：申请全文直接私聊主人，不按投递的 300 字截，/approve 那一行在最前面。"""
+        """十个长路径：申请全文直接私聊主人，不按投递的 300 字截，/allow pN 在最前面。"""
         d = self.notes / ('很长的目录名' * 8); d.mkdir()
         fs = [d / f'文件{i:02d}-{"x" * 40}.md' for i in range(10)]
         for f in fs: f.write_text('x')

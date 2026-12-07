@@ -2,8 +2,8 @@
 """中英双语地基：文案表、协议词别名、实例语言。
 
 Input:  同目录 config.json 的顶层 language（缺省 zh）；调用方给的语言、文案键和命名参数
-Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；language() 的 zh/en
-Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执和动作待批提示已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
+Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；aliases() 的别名清单；language() 的 zh/en
+Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执、动作待批提示、预算和定时/派活批准文案已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
 """
 import json
 import os
@@ -178,6 +178,7 @@ TEXT = {
     "schedule.keyed.candidate_missing": {"zh": "待批内容不在了，没执行。", "en": "The pending content no longer exists; nothing was executed."},
     "schedule.keyed.probe_changed": {"zh": "探针命令或脚本在批准后又变了：没执行。重新提交让主人再看一遍", "en": "The probe command or script changed after approval: nothing was executed. Resubmit it so the owner can review it again"},
     "schedule.keyed.approved": {"zh": "{ref} 按主人批准的新内容更新了。", "en": "{ref} was updated with the new content approved by the owner."},
+    "schedule.stopped.no_need": {"zh": "{ref} 已经停掉了，这条不用再批。", "en": "{ref} has already been stopped; this approval is no longer needed."},
     "schedule.keyed.denied": {"zh": "{ref} 这次更新没批，旧内容继续生效。", "en": "This update to {ref} was not approved; the old content stays live."},
     "perms.superseded": {"zh": "这条已被新内容取代，请看新的那条", "en": "This request has been superseded by newer content; see the newer one"},
     "perms.fp_result": {"zh": "内容指纹不一致，拒绝执行", "en": "content fingerprint mismatch; execution refused"},
@@ -210,6 +211,23 @@ TEXT = {
     "skillhub.timeout": {"zh": "SkillHub 为项目 {project} 准备任务工作树超过 {seconds} 秒，这次任务没有挂载 skill、照常启动；请检查是否有登记或挂载操作卡住。", "en": "SkillHub spent more than {seconds} seconds preparing a task worktree for project {project}; this task started without mounted skills. Check whether a register or mount operation is stuck."},
     "timezone.beijing": {"zh": "北京时间", "en": "Beijing time"},
     "timezone.other": {"zh": "{name}", "en": "{name}"},
+    "budget.command": {"zh": "{ref} 预算加到 {amount}", "en": "{ref} budget to {amount}"},
+    "budget.receipt.continue": {"zh": "我已按“继续”把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "I treated “continue” as approval to raise the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
+    "budget.receipt.followup": {"zh": "这条追加会让任务继续跑，我已把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "This follow-up keeps the task running, so I raised the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
+    "budget.why.manual": {"zh": "{who}调到 {amount}", "en": "{who} set it to {amount}"},
+    "budget.why.continue": {"zh": "{who}让接着干，自动加到 {amount}", "en": "{who} asked to continue, so it was automatically raised to {amount}"},
+    "budget.why.followup": {"zh": "{who}追加了要求，续到 {amount}", "en": "{who} added requirements, so it was extended to {amount}"},
+    "owner.progress": {"zh": "{ref} 现在{state}。{progress}", "en": "{ref} is now {state}. {progress}"},
+    "owner.progress.none": {"zh": "还没有新的进展记录。", "en": "There is no newer progress entry yet."},
+    "owner.hold": {"zh": "好，{ref} 先不动；我记下了。要接着干再直接说。", "en": "Understood. {ref} is left alone for now; I recorded it. Tell me directly when you want it to continue."},
+    "member.decide.direct_question": {"zh": "直达只问", "en": "direct question"},
+    "member.decide.direct_hold": {"zh": "直达先别动", "en": "direct hold"},
+    "member.direct.question_why": {"zh": "只回答进度，不写指令、不叫醒", "en": "answered progress only; no instruction was written and nothing was woken"},
+    "member.direct.hold_why": {"zh": "记下 {inbox}，不接着跑", "en": "recorded as {inbox}; not resumed"},
+    "task.need.pending": {"zh": "要{owner}批：{allow} 或 {deny}", "en": "needs approval from {owner}: {allow} or {deny}"},
+    "task.coworker.pending": {"zh": "已请{owner}批准（权限请求 {pid}），批了就开工（任务 {ref}）。", "en": "{owner} has been asked for approval (permission request {pid}); work starts once approved (task {ref})."},
+    "task.coworker.pending.short": {"zh": "已请{owner}批准（{pid}）", "en": "{owner} has been asked for approval ({pid})"},
+    "task.coworker.pending.nopid": {"zh": "已请{owner}批准", "en": "{owner} has been asked for approval"},
     "schedule.bad_when": {"zh": "定时任务没建：时间表看不懂。可以写“每天 09:00”“每 30 分钟”“cron 0 9 * * *”“一次 2026-12-01 09:00”或“自定 最短 10 分钟 最长 1 天”。", "en": "Scheduled task not created: I cannot understand the schedule. Use one of the documented daily, interval, once, cron, or bounded self-paced forms."},
     "schedule.when.daily": {"zh": "每天 {hm}", "en": "daily at {hm}"},
     "schedule.when.every": {"zh": "每 {duration}", "en": "every {duration}"},
@@ -227,19 +245,25 @@ TEXT = {
     "schedule.weekday.5": {"zh": "五", "en": "Friday"},
     "schedule.weekday.6": {"zh": "六", "en": "Saturday"},
     "schedule.next": {"zh": "下次 {time}（{tz}）", "en": "next run {time} ({tz})"},
+    "schedule.ref": {"zh": "短名#SN", "en": "short-name#SN"},
+    "help.number": {"zh": "编号", "en": "number"},
     "schedule.next.none": {"zh": "下一次未定", "en": "next run not scheduled"},
     "schedule.next.paused": {"zh": "恢复后按原时间继续；恢复：{cmd}", "en": "resumes at the original schedule after it is resumed; resume: {cmd}"},
-    "schedule.next.proposed": {"zh": "批准后才会运行；批准：{cmd}", "en": "runs only after approval; approve: {cmd}"},
+    "schedule.next.proposed": {"zh": "已请主人批准，批准后才会运行", "en": "owner approval has been requested; it runs only after approval"},
     "schedule.next.stopped": {"zh": "不会再运行", "en": "will not run again"},
     "schedule.executor.lead": {"zh": "项目主负责人", "en": "the project lead"},
     "schedule.state.running": {"zh": "正在执行", "en": "running now"},
     "schedule.row": {"zh": "{ref}「{name}」：{title}；{when}，{status}，交给{member}；{next}；跑过 {runs} 次", "en": "{ref} '{name}': {title}; {when}, {status}, assigned to {member}; {next}; {runs} completed runs"},
     "schedule.row.full_suffix": {"zh": "｜连续失败 {fails} 次｜验证：{verify}", "en": " | consecutive failures: {fails} | verification: {verify}"},
     "schedule.list.empty": {"zh": "还没有定时任务。直接告诉我，例如：“每天早上 9 点看一下 demo-shop 的 CI，有红就告诉我；只读。”", "en": "No scheduled tasks yet. Tell me directly, for example: “Every morning at 9, check demo-shop CI and tell me if anything is red; read-only.”"},
-    "schedule.usage.user": {"zh": "你能发：`/schedules` 看全部；`/schedule pause 短名#SN` 暂停；`/schedule resume 短名#SN` 恢复；`/schedule stop 短名#SN` 停用（之后不会再运行；历史还在）；`/schedule approve 短名#SN` 批准。", "en": "You can send: `/schedules` to list all; `/schedule pause short-name#SN` to pause; `/schedule resume short-name#SN` to resume; `/schedule stop short-name#SN` to disable (it will not run again; history is kept); `/schedule approve short-name#SN` to approve."},
-    "schedule.usage.unknown": {"zh": "看不懂“{verb}”：这里只能写 pause、resume、stop、approve。例子：`/schedule pause proj#S1`。", "en": "Cannot understand “{verb}”: use pause, resume, stop, or approve. Example: `/schedule pause proj#S1`."},
+    "schedule.usage.user": {"zh": "你能发：`/schedules` 看全部；`/schedule pause {sref}` 暂停；`/schedule resume {sref}` 恢复；`/schedule stop {sref}` 停用（之后不会再运行；历史还在）；批准后才会运行；有权限请求时只回 `/allow pN` 批准。", "en": "You can send: `/schedules` to list all; `/schedule pause {sref}` to pause; `/schedule resume {sref}` to resume; `/schedule stop {sref}` to disable (it will not run again; history is kept); it runs only after approval; when a permission request exists, approve it with `/allow pN` only."},
+    "schedule.usage.unknown": {"zh": "看不懂“{verb}”：这里只能写 pause、resume、stop。例子：`/schedule pause proj#S1`。", "en": "Cannot understand “{verb}”: use pause, resume, or stop. Example: `/schedule pause proj#S1`."},
     "schedule.command.result": {"zh": "{ref}「{name}」现在是：{status}；{next}。", "en": "{ref} '{name}' is now: {status}; {next}."},
     "schedule.command.stop_result": {"zh": "{ref}「{name}」已停用：之后不会再运行；历史还在。", "en": "{ref} '{name}' has been disabled: it will not run again; its history is kept."},
+    "schedule.probe.changed": {"zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。确认改动没问题后主人发 {cmd}，按现在的内容重新记哈希。", "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. If the change is intended, the owner can send {cmd}; the current content will be recorded as the approved hash."},
+    "schedule.approve.waiting_perm": {"zh": "{ref} 有权限请求 {pid} 等主人定；批准：{allow}，拒绝：{deny}。", "en": "{ref} has permission request {pid} waiting for the owner; approve: {allow}; deny: {deny}."},
+    "schedule.resume.proposed_perm": {"zh": "{ref} 还在等你批：{allow}。", "en": "{ref} is still waiting for your approval: {allow}."},
+    "schedule.resume.proposed": {"zh": "{ref} 还没批，批了才跑（{cmd}）。", "en": "{ref} is not approved yet and runs only after approval ({cmd})."},
     "schedule.created": {"zh": "定时任务 {ref}「{name}」{action}：{when}，{next}。", "en": "Scheduled task {ref} '{name}' {action}: {when}, {next}."},
     "schedule.action.create": {"zh": "建好了", "en": "created"},
     "schedule.action.replace": {"zh": "改好了，内容整份换成了这次的", "en": "updated as a whole replacement"},
@@ -295,12 +319,12 @@ TEXT = {
     "help.usage.unbind": {"zh": "/unbind", "en": "/unbind"},
     "help.usage.listen": {"zh": "{listen} on|off|status", "en": "{listen} on|off|status"},
     "help.usage.schedules": {"zh": "/schedules", "en": "/schedules"},
-    "help.usage.schedule": {"zh": "/schedule pause|resume|stop|approve 短名#SN", "en": "/schedule pause|resume|stop|approve short-name#SN"},
+    "help.usage.schedule": {"zh": "/schedule pause|resume|stop 短名#SN", "en": "/schedule pause|resume|stop short-name#SN"},
     "help.usage.webhook": {"zh": "“来源 的事件交给 成员名”", "en": "“send source events to member-name”"},
     "help.usage.perms": {"zh": "/perms", "en": "/perms"},
-    "help.usage.perm_decide": {"zh": "/allow|/always|/deny pN", "en": "/allow|/always|/deny pN"},
-    "help.usage.approve": {"zh": "/approve 编号", "en": "/approve number"},
-    "help.usage.reject": {"zh": "/reject 编号", "en": "/reject number"},
+    "help.usage.perm_decide": {"zh": "{decide}", "en": "{decide}"},
+    "help.usage.approve": {"zh": "{cmd}", "en": "{cmd}"},
+    "help.usage.reject": {"zh": "{cmd}", "en": "{cmd}"},
     "help.usage.model": {"zh": "/model", "en": "/model"},
     "help.usage.agents": {"zh": "/agents", "en": "/agents"},
     "help.usage.usage": {"zh": "/usage", "en": "/usage"},
@@ -595,6 +619,9 @@ PROTOCOL_ALIASES = {
         "continue": {"zh": ["接着"], "en": ["continue"], "legacy": []},
         "new": {"zh": ["新开"], "en": ["new"], "legacy": []},
     },
+    "inbox_kind": {
+        "instruction": {"zh": ["指令"], "en": ["指令"], "legacy": []},
+    },
     "perm": {
         "config": {"zh": ["改配置"], "en": ["config change"], "legacy": []},
         "timeout_auto_deny": {"zh": ["超时自动拒绝"], "en": ["automatic denial on timeout"], "legacy": []},
@@ -708,6 +735,27 @@ PROTOCOL_ALIASES = {
         "project": {"zh": ["项目"], "en": ["项目"], "legacy": []},
         "role": {"zh": ["角色"], "en": ["角色"], "legacy": []},
     },
+    "intent": {
+        "continue": {"zh": ["继续"], "en": ["continue"], "legacy": []},
+        "question": {"zh": ["只是问"], "en": ["question"], "legacy": []},
+        "hold": {"zh": ["先别动"], "en": ["hold"], "legacy": []},
+        "new": {"zh": ["新要求"], "en": ["new requirement"], "legacy": []},
+    },
+    "budget_intent": {
+        "continue_prefix_plain": {"zh": ["那就", "那"], "en": [], "legacy": []},
+        "continue_prefix_punct": {"zh": ["好", "请"], "en": [], "legacy": []},
+        "continue_open": {"zh": ["继续"], "en": [], "legacy": []},
+        "continue_more": {"zh": ["接着干", "接着做", "继续做"], "en": [], "legacy": []},
+        "continue_blocker": {"zh": ["吗", "不"], "en": [], "legacy": []},
+        "status": {"zh": ["进度", "进展", "状态", "怎么样", "如何", "做完了吗", "好了吗"], "en": ["progress", "status", "how far"], "legacy": []},
+        "work": {"zh": ["改", "加", "修", "写", "继续", "接着"], "en": ["implement", "fix", "add", "change", "write", "continue"], "legacy": []},
+        "hold_start": {"zh": ["先别", "先不要", "别再", "别继续", "等等", "等一下", "先等", "先等等", "缓一缓", "停一下", "暂停"], "en": ["wait", "hold", "hang on"], "legacy": []},
+        "question": {"zh": ["什么", "为什么", "为何", "怎么", "怎样", "怎么样", "如何", "哪", "哪里", "谁", "多少", "是否", "是不是", "有没有", "能否", "能不能"], "en": ["what", "why", "how", "when", "where", "which", "who", "whom", "whose"], "legacy": []},
+        "question_end": {"zh": ["吗", "呢"], "en": [], "legacy": []},
+        "question_aux": {"zh": [], "en": ["is", "are", "am", "do", "does", "did", "can", "could", "should", "would", "have", "has"], "legacy": []},
+        "continue_any": {"zh": ["继续", "接着干", "接着做", "继续做"], "en": ["continue", "go ahead", "carry on", "go on", "keep going"], "legacy": []},
+        "work_extra": {"zh": ["补一下", "补充", "优化", "更新", "改成", "换成", "删掉", "删除", "实现"], "en": ["update"], "legacy": []},
+    },
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []},
         "perm_request_updated": {"zh": ["权限请求换新版"], "en": ["permission request replaced"], "legacy": []},
@@ -758,6 +806,16 @@ def canon(ns, value):
         words = [ident, *row.get("zh", []), *row.get("en", []), *row.get("legacy", [])]
         if word in {x.lower() for x in words}: return ident
     return None
+
+
+def aliases(ns, ident, lang=""):
+    """一个协议词或一类输入意图的别名。给了语言只取那种语言；没给取 zh、en、legacy 的全部，顺序稳定、去重。"""
+    try: row = PROTOCOL_ALIASES[ns][ident]
+    except KeyError as e: raise KeyError(f"i18n 协议词 {ns}/{ident} 不存在") from e
+    if lang:
+        if lang not in row: raise KeyError(f"i18n 协议词 {ns}/{ident} 没有语言 {lang!r}")
+        return list(row[lang])
+    return list(dict.fromkeys([*row.get("zh", []), *row.get("en", []), *row.get("legacy", [])]))
 
 
 def label(ns, ident, lang):

@@ -87,6 +87,14 @@ def find(tk, typ, ref):
     return xs[-1] if xs else None
 
 
+def waiting_for(tk, types, ref):
+    """某个对象最新一条还能定的权限请求（pending；超时挂起还能补批的 expired 也算）。"""
+    types = {types} if isinstance(types, str) else set(types)
+    xs = [x for x in load(tk)["reqs"] if x.get("status") in ("pending", "expired")
+          and (x.get("exec") or {}).get("type") in types and str((x.get("exec") or {}).get("ref")) == str(ref)]
+    return xs[-1] if xs else None
+
+
 def subject_label(s):
     return "主控" if s == "主控" else f"成员 {s}"
 
@@ -244,8 +252,9 @@ def text_of(tk, x, owner="主人"):
     """发给主人的文字版（没开卡片、企业微信、卡片发不出去时用）。"""
     h = tk.present.fmt_duration(x["ttl"], tk.LANG)
     head = f"【权限请求 {x['id']} · {x['kind']}】{x['title']}"
-    how = (f"回 /allow {x['id']} 允许一次" + (f"，/always {x['id']} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
-           + f"，/deny {x['id']} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
+    cmd = lambda verb: tk.present.approval_cmd(verb, x["id"])
+    how = (f"回 {cmd('allow')} 允许一次" + (f"，{cmd('always')} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
+           + f"，{cmd('deny')} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
     return "\n".join([head, how] + x["lines"])   # 怎么回放在第二行：长的申请也一眼看到
 
 

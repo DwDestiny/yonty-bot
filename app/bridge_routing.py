@@ -202,6 +202,14 @@ def member_info(ev):
             "files": ev.get("files") or []}
 
 
+CC_OWNER_MEMBER = "主人→成员"
+
+
+def sentence(text):
+    """服务回执补句读：消息本身已经是完整句子就不再加句号。"""
+    return text if str(text).endswith(("。", ".", "！", "!", "？", "?")) else str(text) + "。"
+
+
 def member_turn(ev, name):
     """消息路由到了成员：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
     起了新一轮（告诉任务编号）、这条送过了、没送到（成员退场、项目没负责人，叫醒主控说明）才回文字；渠道不能加表情回应时也回文字。"""
@@ -209,14 +217,20 @@ def member_turn(ev, name):
     if not text and not ev.get("files"):
         return br.reply(ev, f"要对 {name} 说什么？写在名字后面。", br.in_topic(ev))
     if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
-    try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev))
+    meta = {}
+    try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev), meta=meta)
     except Exception as e:
         br.log.exception("member deliver failed"); st, t, msg = "error", None, f"出错了（{type(e).__name__}）"
+    if st in ("answered", "held"):
+        if st == "held": br.cc_note(name, CC_OWNER_MEMBER, text)
+        return br.reply(ev, msg, br.in_topic(ev))
     if st in ("inbox", "resumed", "fired", "dup"):
         if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_set(br.session_key(ev), name)   # 说一句续一次
-        br.cc_note(name, "主人→成员", text)
-        if st in ("inbox", "resumed") and br.delivered_mark(ev): return None
-        return br.reply(ev, msg + "。", br.in_topic(ev))
+        br.cc_note(name, CC_OWNER_MEMBER, text)
+        if st in ("inbox", "resumed") and br.delivered_mark(ev):
+            if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了也补一条文字
+            return None
+        return br.reply(ev, sentence(msg), br.in_topic(ev))
     tasks.decide("直达没送到", member=name, why=msg)
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {name}，没送到：{msg}。\n{ev.get('content') or ''}"))
 
@@ -278,17 +292,22 @@ def answer(ev, rid):
     cur = tasks.dl.find(tk, rid)
     if not cur or not br.can_answer(ev, cur): return
     who, text, fr = br.sender_name(ev.get("sender_id", "")), br.plain(ev), cur["from"]
+    retry = "这句没记下来，你再回一次。"
     idem = f"im-{ev['message_id']}" if ev.get("message_id") else None
     if fr.get("type") == "member":   # 5.0：成员发出的消息被引用回复：原话（不加“回复 xxx：”）送回那个成员，成员已退场、任务已结束也能起新一轮
         txt, _ = br.member_text(ev, "")
-        try: st, t2, msg = tasks.members.deliver(tk, fr["member"], txt, br.member_info(ev), task=fr.get("tid"))
+        meta = {}
+        try: st, t2, msg = tasks.members.deliver(tk, fr["member"], txt, br.member_info(ev), task=fr.get("tid"), meta=meta)
         except Exception:
             br.log.exception("answer to member %s not delivered", fr.get("member"))
-            br.reply(ev, "这句没记下来，你再回一次。", br.in_topic(ev)); return
-        if st in ("inbox", "resumed", "fired", "dup"):
-            tasks.dl.answered(tk, rid); br.cc_note(fr["member"], "主人→成员", txt)
-            if st in ("inbox", "resumed") and br.delivered_mark(ev): return None   # 同直达：送到了只加表情回应
-            return br.reply(ev, msg + "。", br.in_topic(ev))
+            br.reply(ev, retry, br.in_topic(ev)); return
+        if st == "answered": return br.reply(ev, msg, br.in_topic(ev))   # 只是在问：回答进度，原来的问题保持待答
+        if st in ("inbox", "resumed", "fired", "dup", "held"):
+            tasks.dl.answered(tk, rid); br.cc_note(fr["member"], CC_OWNER_MEMBER, txt)
+            if st in ("inbox", "resumed") and br.delivered_mark(ev):
+                if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))
+                return None   # 同直达：送到了只加表情回应
+            return br.reply(ev, sentence(msg), br.in_topic(ev))
         tasks.decide("直达没送到", member=fr["member"], why=msg)
         return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句是引用 {fr['member']} 的消息回的，没送到：{msg}。\n{ev.get('content') or ''}"))
     if not fr.get("task"):   # 会话发的请求：这次答复新建一条投递（bridge 签名），落盘了才把原请求标成已回；出错照投递的规矩重送
@@ -301,22 +320,39 @@ def answer(ev, rid):
                             f"{who} 回复了你的 {tasks.dl.head(cur)}：{text}", None, False, {"im": im, "auto": True, "idem": idem or f"im-{time.time()}"})
         except Exception:
             br.log.exception("answer to delivery %s not recorded", rid)
-            br.reply(ev, "这句没记下来，你再回一次。", br.in_topic(ev)); return
+            br.reply(ev, retry, br.in_topic(ev)); return
         tasks.dl.answered(tk, rid)
         br.reply(ev, "转过去了。", br.in_topic(ev)); return
     t = tasks.load(fr["task"])
+    reply_head = "回复 " + tasks.dl.head(cur) + "："
+    if br.is_owner(ev):
+        intent = tasks.owner_intent(text)
+        if intent == tasks.intent_question():
+            return br.reply(ev, tasks.owner_progress_text(t), br.in_topic(ev))   # 只回答；原问题保持待答，不写字、不续钱
+        if intent == tasks.intent_hold():
+            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem)
+            except Exception:
+                br.log.exception("hold answer not in inbox")
+                br.reply(ev, retry, br.in_topic(ev)); return
+            tasks.update(t["id"], _touch=False, hop=0)   # 记下，但不让它继续跑
+            tasks.dl.answered(tk, rid)
+            return br.reply(ev, tasks.tr("owner.hold", ref=tasks.ref(t)), br.in_topic(ev))
+    adjusted = []
     try:   # 先写收件箱，写成了再标已回；同一条消息再来一次不重复写
         n = next((x["n"] for x in tasks.inbox_items(t["id"]) if idem and x.get("idem") == idem), None)
-        if n is None: n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"回复 {tasks.dl.head(cur)}：{text}", idem=idem)
+        if n is None:
+            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text)
     except Exception:
         br.log.exception("answer to delivery %s not in inbox", rid)
-        br.reply(ev, "这句没记下来，你再回一次。", br.in_topic(ev)); return
+        br.reply(ev, retry, br.in_topic(ev)); return
     tasks.update(t["id"], _touch=False, hop=0)   # 人回话了，这条链重新数
     if t["status"] == "waiting": tasks.update(t["id"], status="approved")
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
-    br.reply(ev, f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
-          f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。", br.in_topic(ev))
+    base = (f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
+            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
+    note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
+    br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
 
 def handover(ev, result, errs=None):
@@ -324,7 +360,7 @@ def handover(ev, result, errs=None):
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
     errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
     result, recs = team.rec_take(result or "", {"handoff"})
-    bad, tk = [], tasks._me()
+    bad, tk, budget_notes = [], tasks._me(), []
     if not recs: return result
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
@@ -351,9 +387,11 @@ def handover(ev, result, errs=None):
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}")
+            meta = {}
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(f"转交 {what} 没成：出错了（{type(e).__name__}）"); continue
-            if st not in ("inbox", "resumed", "fired", "dup"): bad.append(f"转交 {what} 没成：{msg}"); continue
+            if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
+            if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(name, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
@@ -362,6 +400,7 @@ def handover(ev, result, errs=None):
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(name, "主控留言", memo)
         elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.OWNER_NAME}的消息可转，只能写协调留言（标准输入）")
+    if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
     return result.strip()
@@ -378,8 +417,13 @@ def schedule_directive(ev, result):
         if not f: break
         made = []
         ok, msg = sch.create(tasks._me(), f, creator, made)
-        if ok and not owner and made:   # 4.1：同事建的定时任务走权限请求
-            try: msg += f"（权限请求 {br.perm_sched_ask(made[-1], creator, msg)}）"
+        if ok and not owner and made:   # 4.1：同事建的定时任务走权限请求；同事回执只说“已请主人批准”，pN 在主人那张请求里
+            try:
+                pst, _pid = br.perm_sched_ask(made[-1], creator, msg)
+                if pst == "auto":   # “总是允许”当场批准：按批准后的状态重写回执，别说还在等批
+                    sc0 = sch.by_ref(made[-1]["ref"]) or made[-1]
+                    msg = tasks.tr("schedule.created", ref=sc0["ref"], name=sc0["name"], action=tasks.tr("schedule.action.replace" if sc0.get("replaced") else "schedule.action.create"),
+                                   when=sch.when_text(tasks._me(), sc0.get("when"), sc0.get("spec")), next=sch.next_display(tasks._me(), sc0))
             except Exception: br.log.exception("sched perm failed")
         result = head; out.append(msg)
     return "\n\n".join([result] + out).strip() if out else result

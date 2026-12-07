@@ -128,7 +128,7 @@ class TriggerKey(MT.Base):
         sch.patch(self.t, sc['id'], status='proposed')
         line = self.line_of(r['ref'])[0]
         self.assertNotIn('下次', line)
-        self.assertIn('批准后才会运行', line); self.assertIn('tasks.py sched --do approve --ref ' + r['ref'], line)
+        self.assertIn('批准后才会运行', line); self.assertIn('已请主人批准', line)
         sch.patch(self.t, sc['id'], status='stopped')
         line = self.line_of(r['ref'])[0]
         self.assertNotIn('下次', line); self.assertIn('不会再运行', line)

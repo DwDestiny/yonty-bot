@@ -55,6 +55,7 @@ def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、sched
 fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
 LANG = i18n.language(CFG)
+INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
@@ -874,24 +875,16 @@ def set_hold(tid, why, who, on=()):
 
 def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 
-BUDGET_RE = re.compile(r"预算\s*(?:加到|调到|改成|改为|提到|放到|到)\s*(\d+(?:\.\d+)?)")
+BUDGET_RE = re.compile(r"(?:预算\s*(?:加到|调到|改成|改为|提到|放到|到)|budget\s+(?:up\s+)?(?:to|increase\s+to|raise\s+to))\s*(\d+(?:\.\d+)?)", re.I)
 
-def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False):
+def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None):
     """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
     upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
-    留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。"""
+    留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。
+    花费上限变化全在 adjust_budget_for_instruction；调用方要给人写回执时传 budget_out 收它返回的旧值和新值。"""
     t = load(tid) or {}
-    cost, budget = t.get("cost") or 0, t.get("budget") or T["budget_default"]
-    m = BUDGET_RE.search(text) if kind == "指令" else None
-    if m and (owner or upper):   # 主人或上级写“预算加到 N”：把检查点挪过去（同事不能改）
-        update(tid, budget=float(m.group(1)), budget_why=f"{who}调到 {m.group(1)}", checkpoint=False)
-    elif kind != "指令" or keep_budget: pass
-    elif t.get("checkpoint") and not upper:   # 人亲自让停在检查点的任务接着干：就是同意加预算
-        nb = round(max(cost * 1.5, cost + 5))
-        update(tid, budget=nb, budget_why=f"{who}让接着干，自动加到 {nb}", checkpoint=False)
-    elif not t.get("checkpoint") and budget - cost < max(5, budget * 0.25):   # 做完或超了估计后又来新要求：续一段，别一开工就被截停
-        nb = round(cost + max(5, budget * 0.5), 1)
-        update(tid, budget=nb, budget_why=f"{who}追加了要求，续到 {nb}")
+    adj = adjust_budget_for_instruction(tid, who, owner, budget_text if budget_text is not None else text, kind=kind, upper=upper, keep_budget=keep_budget)
+    if adj and budget_out is not None: budget_out.append(adj)
     if kind == "指令" and "放开验收" in text and (owner or upper) and t.get("accept_files"):   # 验收测试确实写错了：主人或上级放开
         update(tid, accept_unlocked=True)
     if kind == "指令" and t.get("hold"): update(tid, _touch=False, hold=None)   # 上级或人发了指令：不再挂着
