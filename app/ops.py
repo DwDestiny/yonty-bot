@@ -297,10 +297,10 @@ OPS = {
     },
     "agents": {
         "who": ("chat", "task"), "now": True,
-        "args": {"do": {"choices": ("list", "choose"), "required": True, "help": _otr("ops.agents.do")},
+        "args": {"do": {"choices": ("list", "choose", "default"), "required": True, "help": _otr("ops.agents.do")},
                  "prefer": {"help": _otr("ops.agents.prefer")}, "fallback": {"help": _otr("ops.agents.fallback")},
                  "repo": {"help": _otr("ops.agents.repo")}, "model": {"help": _otr("ops.agents.model")},
-                 "effort": {"help": _otr("ops.agents.effort")}},
+                 "effort": {"help": _otr("ops.agents.effort")}, "purpose": {"help": _otr("ops.agents.purpose")}},
         "help": _otr("ops.agents.help"),
     },
     "quiet": {

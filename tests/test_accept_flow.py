@@ -50,8 +50,9 @@ GB = 1024 ** 3
 
 def sys_path():
     """测试夹具 PATH 的系统底座：只要系统必需目录。用户目录（~/.local/bin 之类）里可能装着真的 agy、devin、claude，
-    测试进程和子进程都不能撞见它们：要用的程序由夹具自己造假、放在临时目录里排在前面。"""
-    return os.pathsep.join(d for d in ('/usr/local/bin', '/usr/bin', '/bin') if os.path.isdir(d))
+    测试进程和子进程都不能撞见它们：要用的程序由夹具自己造假、放在临时目录里排在前面。/usr/local/bin 也可能只是
+    指向用户目录的 claude 软链接；哪个系统目录里有 claude，就把它整个排除，宁可少带系统工具也不许混进真程序。"""
+    return os.pathsep.join(d for d in ('/usr/local/bin', '/usr/bin', '/bin') if os.path.isdir(d) and not os.path.exists(os.path.join(d, 'claude')))
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys

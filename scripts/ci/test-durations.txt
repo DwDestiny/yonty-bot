@@ -21,6 +21,7 @@ test_context_quote 1 3
 test_delivery 12 18
 test_deps 0 3
 test_device_guard 23 16
+test_default_agent 11 12
 test_devin_cloud 18 21
 test_direct 46 37
 test_direct_back 33 33

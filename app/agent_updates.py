@@ -548,21 +548,25 @@ def tick(cfg, agents_conf, tell, decide=None):
         for r in asks: note(r["name"], told=r["latest"])
 
 
-def command(text, agents_conf, owner, running, meta, tell, decide=None):
+def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None):
     """/agents …：不带参数列出；check 现在查；update 名字、resume 名字只有主人能用，耗时的放到后台做，做完再说。"""
     a = text.split()[1:]
-    if not a: return list_text(agents_conf)
+    aa = agent_adapters()
+    if not a:
+        return aa.default_line(tasks_conf or {}) + "\n" + list_text(agents_conf)
     names = configured(agents_conf)
     def bg(f): bg_start("yb-bg-agent-updates-check", lambda: tell(f()))
-    if a[0] in ("models", "refresh", "default"):
+    if a[0] in ("models", "refresh", "default", "use"):
         if not owner: return f"/agents {a[0]} 只有主人能用。"
-        aa = agent_adapters()
         if a[0] == "models" and len(a) in (1, 2): return aa.models_text(agents_conf or {}, a[1] if len(a) == 2 else "")
         if a[0] == "refresh" and len(a) == 1: return aa.refresh_models(agents_conf or {})
         if a[0] == "default" and len(a) in (3, 4): return aa.set_default(agents_conf or {}, a[1], a[2], a[3] if len(a) == 4 else "")
+        if a[0] == "use" and len(a) == 2:
+            _ok, msg = aa.set_owner_default(tasks_conf or {}, a[1])
+            return msg
         return aa.tr("agents.models_usage")
     if a[0] not in ("check", "update", "resume") or (a[0] != "check" and (len(a) != 2 or a[1] not in names)) or (a[0] == "check" and len(a) != 1):
-        return "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字｜/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents refresh。名字：" + "、".join(names)
+        return aa.tr("agents.command_usage", names="、".join(names))
     if not owner: return f"/agents {a[0]} 只有主人能用。"
     if a[0] == "check": bg(lambda: (check(agents_conf, decide), list_text(agents_conf))[1]); return "在查。"
     n = a[1]

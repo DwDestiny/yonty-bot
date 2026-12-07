@@ -17,6 +17,8 @@
 | `channels.wecom.credentials` | `wecom-cli` | 机器人凭证来源：`wecom-cli`（读 `wecom-cli auth init` 存的）或 JSON 文件路径 |
 | `cross_im_read` | `false` | 两个渠道都启用时：会话能不能读另一个 IM 的聊天记录。打开要主人确认，见 boundary.md |
 | `tasks.enabled` | `true` | 长任务开关，见 tasks.md |
+| `tasks.default_agent` | 没有 | 缺省智能体的正式名字（`claude`、`agy`、`devin`、`pi`、`zcode`）。写了就由配置定，主人不能用 `/agents use` 改；不认识的名字在 `/status` 报配置错，解析时忽略 |
+| `tasks.agents_order` | `["claude","agy","devin","pi","zcode"]` | 没配缺省智能体时按这个顺序找第一家可用的。写了但漏掉几家，漏掉的按这个缺省顺序接在后面；不认识的名字在 `/status` 报配置错，解析时忽略 |
 | `tasks.root` | `~/work/.bot-tasks` | 任务工作树放哪（按服务名分子目录）。不能在实例目录里 |
 | `tasks.resources` | 见说明 | 按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节 |
 | `tasks.approval_hours` | `24` | 权限请求多久没人定就自动拒绝并挂起（读权限申请按它自己的有效期） |
@@ -294,6 +296,8 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 给单个成员定模型：主人本人在私聊发 `/model <成员名> <智能体> <模型> [思考档]`，服务直接改成员档案、不经过模型，模型必须在当前清单里。主控在主人私聊里代办 `member add/set --model` 时，只接受这家当前默认模型、订阅制清单里的模型，或清单标明免费的模型；按模型标价的付费、价格未知都拒绝，并提示主人亲手发这条斜杠命令。开工前再按同一规则收口：订阅制清单里的成员模型、按模型标价且标为免费的成员模型可用；按模型标价的付费或价格未知成员模型只有档案里记下它来自主人亲手斜杠命令才用。
 - Pi、ZCode 不支持自动发现：合法模型就是实例配置里写得出来的那些（`model`、可选的 `models`；Pi 还包括 `providers.<提供方>.models` 里的 `<提供方>/<id>`）。成员档案或任务字段里存了不在其中的值不采用，回落配置里的模型，并在 `/status` 提醒一次；Pi 的 `cost` 全 0 算免费，有正数算付费，没写 cost 价格未知。
 - 一家“可用”= 没被关掉 + 程序在 + 能列出模型（Devin 还要已登录）+ 已经有模型（配置里写了，或 `/agents default` 定了）。没选模型、被关掉、没装、没登录、更新自检暂停时，`/model`、成员（`member --do add/set --agent`）、派活（`dispatch --agent`）、成员触发器、定时任务、直达对话和排队任务开工都拒绝，回话或任务失败说明是哪种情况、怎么定。`tasks.agents.<名字>` 只接受对象或 `false`；写成 `true`、字符串、数字、列表按配置写错处理，这家不可用。
+- 缺省智能体只有一个判断点：`agents.default_for()` 按 `tasks.default_agent` → 主人 `/agents use 名字` 定的 → `tasks.agents_order` 第一家找。每一步都复用同一份“可用”判断，并要求能用于这个仓库、具备用途需要的能力；不满足就继续往下，配置或主人定的没选上时回执标 `degraded` 并写原因。`/agents use auto` 清掉主人定的，存在实例 `state/agents-models.json`，不改 config.json；配置已经写 `tasks.default_agent` 时 `/agents use` 拒绝。`tasks.py agents --do default [--purpose 用途] [--repo 项目短名]` 查询结果，只读不起程序；用途有 `ctrl_chat`、`member_chat`、`task_run`（缺省）、`accept`、`ambient`、`compact`、`retro`、`cloud_launch`、`terminal_handoff`。
+- 能力由各家适配器声明，`agents --do list` 每家有 `caps`：`oneshot`（一次性调用）、`structured_output`（按 JSON schema 出结果）、`resume`（续接会话）、`compact`、`budget`、`cloud_control`、`terminal_handoff`、`quota`。现在 Claude Code 八项都有；agy、Pi、ZCode 只有 `oneshot`/`resume`；Devin 有 `oneshot`/`resume`/`cloud_control`。拿不准的能力一律按没有登记。
 - PATH 和程序路径：自动发现只看绝对路径的 PATH 项，忽略空项、`.` 和相对项；找到的程序解析成绝对真实路径后记进清单，之后起程序用这条路径。scaffold 生成服务单元时把当时找到的 agy、Devin 所在目录写进服务的 PATH；后装的 CLI 要重跑 scaffold，或手动把它的目录加进服务 PATH。
 
 ## Agent 程序的版本和更新（5.0）
