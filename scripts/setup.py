@@ -2,7 +2,8 @@
 """命令行上手向导：交互模式和 --answers 非交互模式走同一套步骤。
 
 Input:  答案 JSON、终端输入、PATH 里的智能体和 IM 命令行；测试可注入 im_validator、scaffold_runner、dep_which
-Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择
+Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择；
+        这些都先生成到实例旁的暂存目录，全部成功再逐个换进实例，换入中途失败按备份还原，已有实例在换入之前一个字节不动
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
 用法:   python3 scripts/setup.py [--answers answers.json]
@@ -332,21 +333,6 @@ def json_diff(old, new):
     return copy.deepcopy(new) if new != old else MISSING
 
 
-def json_reverse_diff(after, before):
-    """把 after 带回 before 需要的补丁：改过的写回原值，after 多出来的键用 fsio.DELETE 删掉，before 独有（ forward 删掉的）补回。"""
-    if isinstance(after, dict) and isinstance(before, dict):
-        out = {}
-        for k, v in before.items():
-            if k not in after: out[k] = copy.deepcopy(v)
-            else:
-                sub = json_reverse_diff(after[k], v)
-                if sub is not MISSING: out[k] = sub
-        for k in after:
-            if k not in before: out[k] = fsio.DELETE
-        return out or MISSING
-    return copy.deepcopy(before) if after != before else MISSING
-
-
 class Wizard:
     def __init__(self, answers=None, interactive=True, input_func=None, secret_func=None, out=None, err=None,
                  env=None, im_validator=None, scaffold_runner=None, dep_which=None, command_runner=None):
@@ -397,6 +383,7 @@ class Wizard:
         self._lark_snap = MISSING
         self.answer_explicit = {}
         self.data = {"steps": {}}
+        self.stage, self.outside, self.rollback_left = "", [], []    # 暂存目录、实例外的待换入文件、没还原回去的说明
         self.tmp = tempfile.TemporaryDirectory(prefix="yonty-setup-")
 
     def close(self):
@@ -1025,106 +1012,191 @@ class Wizard:
             tasks["root"] = os.path.join(vals["workdir"], ".bot-tasks")
         return cfg
 
-    def snapshot(self, inst):
-        snap = {"exists": os.path.isdir(inst), "entries": set(), "config": None, "current": MISSING, "meta": None, "releases": set()}
-        if not os.path.isdir(inst): return snap
-        snap["entries"] = set(os.listdir(inst))
-        try:
-            with open(os.path.join(inst, "config.json"), "rb") as f: snap["config"] = f.read()
-        except OSError: pass
-        cur = os.path.join(inst, "current")
-        if os.path.islink(cur):
-            try: snap["current"] = os.readlink(cur)
-            except OSError: snap["current"] = MISSING
-        elif os.path.lexists(cur): snap["current"] = None
-        meta = os.path.join(inst, "yonty-bot.json")
-        try:
-            with open(meta, "rb") as f: snap["meta"] = f.read()
-        except OSError: pass
-        rel = os.path.join(inst, "releases")
-        if os.path.isdir(rel):
-            try: snap["releases"] = set(os.listdir(rel))
-            except OSError: pass
-        return snap
+    # ---------- 步骤 5：暂存、换入 ----------
+    # 已有实例在全部答案确认之前一个字节都不动，确认之后也是：先生成到实例旁的暂存目录，全部成功再逐个换进去。
+    STAGE_SKIP = ("logs", "node_modules", "inbox", "chat-ws", "_tmp")        # scaffold 不读、运行中还会变的目录：不拷进暂存
+    STAGE_STATE = ("projects.json", "runtime.json", "cross_im_confirmed")    # state 里 scaffold 要读的几个文件
 
-    def _replace_symlink(self, path, target):
-        tmp = f"{path}.{os.getpid()}.tmp"
-        try: os.unlink(tmp)
-        except OSError: pass
-        os.symlink(target, tmp)
-        os.replace(tmp, path)
-
-    def rollback_new_files(self, inst, snap, reverse_config=MISSING, credential_snaps=()):
-        """尽量把实例、本实例凭据和 lark 全局配置带回进入生成前的样子；失败只汇总成人话，不再吐调用栈。"""
-        errors = []
-        lark_err = self.restore_lark_config()
-        if lark_err: errors.append(self.T("setup.rollback_lark_failed", why=lark_err))
-        if snap.get("created_root"):
-            if os.path.lexists(inst):
-                try: shutil.rmtree(inst)
-                except OSError as e: errors.append(self.T("setup.rollback_failed", path=inst, why=f"{type(e).__name__}: {e}"))
-            return errors
-        if not os.path.isdir(inst): return errors
+    def open_stage(self, inst):
+        """暂存目录和实例同名（服务文件按目录名起名），放在实例旁边的一个临时目录里，备份也在那里；换入就是同一个文件系统里的一次 rename。
+        实例的上级目录建不出临时目录（比如只读）而实例自己能写时，退而放在实例里面。建不出来就停在这里，实例还没动。"""
+        name = os.path.basename(inst.rstrip(os.sep)) or "inst"
         try:
-            for name in set(os.listdir(inst)) - set(snap.get("entries") or set()):
-                p = os.path.join(inst, name)
+            os.makedirs(os.path.dirname(inst), exist_ok=True)
+            holder = tempfile.mkdtemp(prefix=f".{name}.yb-setup-", dir=os.path.dirname(inst))
+        except OSError:
+            if not os.path.isdir(inst): raise
+            holder = tempfile.mkdtemp(prefix=".yb-setup-", dir=inst)
+        try:
+            stage, backup = os.path.join(holder, name), os.path.join(holder, "backup")
+            os.mkdir(stage); os.mkdir(backup)
+        except BaseException:
+            shutil.rmtree(holder, ignore_errors=True)
+            raise
+        self.stage = stage
+        return holder
+
+    def copy_into(self, src, dst, holder, top=False):
+        """把现有实例拷一份进暂存目录，scaffold 在这份上生成：软链照抄，普通文件连权限和时间一起拷。"""
+        if not os.path.isdir(src): return
+        os.makedirs(dst, exist_ok=True)
+        for name in sorted(os.listdir(src)):
+            s, d = os.path.join(src, name), os.path.join(dst, name)
+            if s == holder or (top and (name in self.STAGE_SKIP or name == "state")): continue
+            if os.path.islink(s): os.symlink(os.readlink(s), d)
+            elif os.path.isdir(s): self.copy_into(s, d, holder)
+            elif os.path.isfile(s): shutil.copy2(s, d)
+        if top and os.path.isdir(os.path.join(src, "state")):
+            for name in self.STAGE_STATE:
+                s = os.path.join(src, "state", name)
+                if os.path.isfile(s) and not os.path.islink(s):
+                    os.makedirs(os.path.join(dst, "state"), exist_ok=True)
+                    shutil.copy2(s, os.path.join(dst, "state", name))
+
+    def staged_path(self, final, inst):
+        """一个最终路径在暂存目录里的对应物。实例目录里的按相对位置放，换入时按目录树逐个对；
+        实例外的（自定义的凭据路径）放进临时目录的 outside/，先拷一份现值，换入时单独点名。"""
+        final = os.path.abspath(final)
+        if os.path.commonpath([final, inst]) == inst:
+            staged = os.path.join(self.stage, os.path.relpath(final, inst))
+        else:
+            outside = os.path.join(os.path.dirname(self.stage), "outside")
+            os.makedirs(outside, exist_ok=True)
+            staged = os.path.join(outside, f"{len(self.outside):03d}")
+            self.outside.append((staged, final))
+        # 暂存里还没有的，先把实例里的现值拷过来：没改动的文件就不写，换进实例时也就不换，实例里的那份连 inode 都不变。
+        if (not os.path.lexists(staged) and os.path.isfile(final) and not os.path.islink(final)):
+            os.makedirs(os.path.dirname(staged), exist_ok=True)
+            shutil.copy2(final, staged)
+        return staged
+
+    def reroot(self, stage, inst):
+        """scaffold 是对着暂存目录跑的，生成文件里写进去的是暂存目录的路径（服务文件、钩子命令、守则）：换成实例目录的。只动暂存里的普通文件。"""
+        old, new = stage.encode(), inst.encode()
+        for d, dirs, files in os.walk(stage, followlinks=False):
+            dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+            for name in files:
+                p = os.path.join(d, name)
+                if os.path.islink(p) or not os.path.isfile(p): continue
                 try:
-                    if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
-                    else: os.unlink(p)
-                except OSError as e: errors.append(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"))
-            rel = os.path.join(inst, "releases")
-            if os.path.isdir(rel):
-                for name in set(os.listdir(rel)) - set(snap.get("releases") or set()):
-                    p = os.path.join(rel, name)
-                    try:
-                        if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
-                        else: os.unlink(p)
-                    except OSError as e: errors.append(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"))
-            cur = os.path.join(inst, "current")
-            try:
-                if snap.get("current") is MISSING:
-                    if os.path.lexists(cur): os.unlink(cur)
-                elif isinstance(snap.get("current"), str):
-                    self._replace_symlink(cur, snap["current"])
-            except OSError as e: errors.append(self.T("setup.rollback_failed", path=cur, why=f"{type(e).__name__}: {e}"))
-            meta = os.path.join(inst, "yonty-bot.json")
-            try:
-                if snap.get("meta") is None:
-                    if os.path.exists(meta): os.unlink(meta)
-                else:
-                    os.makedirs(os.path.dirname(meta), exist_ok=True)
-                    fsio.write(meta, snap["meta"].decode("utf-8", errors="replace"), mode=0o600)
-            except OSError as e: errors.append(self.T("setup.rollback_failed", path=meta, why=f"{type(e).__name__}: {e}"))
-            cfg = os.path.join(inst, "config.json")
-            try:
-                if snap.get("config") is None:
-                    if os.path.exists(cfg): os.unlink(cfg)
-                elif reverse_config is not MISSING and reverse_config:
-                    fsio.patch_json(cfg, reverse_config)
-            except Exception as e: errors.append(self.T("setup.rollback_failed", path=cfg, why=f"{type(e).__name__}: {e}"))
-            for path, old in credential_snaps or ():
+                    with open(p, "rb") as f: data = f.read()
+                    if old not in data: continue
+                    text = data.replace(old, new).decode("utf-8")
+                except (OSError, UnicodeDecodeError): continue
+                fsio.write(p, text, mode=os.stat(p).st_mode & 0o7777)
+
+    @staticmethod
+    def same_entry(a, b):
+        """两份是不是同一个东西：内容一样的普通文件，或者指向一样的软链。"""
+        if os.path.islink(a): return os.path.islink(b) and os.readlink(a) == os.readlink(b)
+        if not (os.path.isfile(a) and os.path.isfile(b) and not os.path.islink(b)): return False
+        if os.path.getsize(a) != os.path.getsize(b): return False
+        with open(a, "rb") as fa, open(b, "rb") as fb: return fa.read() == fb.read()
+
+    def commit_stage(self, holder, inst):
+        """把暂存目录里和实例不一样的条目逐个换进实例（rename）。被覆盖的先备份到临时目录的 backup/ 里、记一笔，再动；
+        中途失败按这笔记录倒着还原。记录是回滚的唯一依据：没记的绝不删，备份找不到了的那一条也不删。
+        实例里原来有、暂存里没有的（比如 scaffold 清掉的旧 release）不删。返回没还原回去的说明，空列表就是没出事或者全还原了。"""
+        stage, backup = self.stage, os.path.join(holder, "backup")
+        log, errors = [], []      # (最终路径, 备份或 None, 原来是 file/link/dir；None 是原来没有；newdir 是这次建的上级目录)
+        is_dir = lambda p: os.path.isdir(p) and not os.path.islink(p)
+
+        def ensure_dir(path):
+            missing, p = [], path
+            while p and not os.path.isdir(p):
+                missing.append(p); p = os.path.dirname(p)
+            for d in reversed(missing):
+                log.append((d, None, "newdir"))
+                os.mkdir(d)
+
+        def keep(final, kind):
+            bak = os.path.join(backup, f"{len(log):04d}-{os.path.basename(final) or 'root'}")
+            if kind == "dir": shutil.copytree(final, bak, symlinks=True)
+            else: shutil.copy2(final, bak, follow_symlinks=False)
+            if not os.path.lexists(bak): raise OSError(f"backup of {final} is missing: {bak}")
+            log.append((final, bak, kind))
+
+        def put(staged, final, whole_dir=False):
+            """一份换进去。原来是文件或软链的，rename 一步换掉，中间没有缺口；原来是目录的，备份后先挪走。"""
+            ensure_dir(os.path.dirname(final))
+            if os.path.lexists(final):
+                kind = "dir" if is_dir(final) else ("link" if os.path.islink(final) else "file")
+                keep(final, kind)
+                if kind == "dir": shutil.rmtree(final)
+                elif whole_dir: os.unlink(final)
+            else:
+                log.append((final, None, "dir" if whole_dir else None))
+            os.rename(staged, final)
+
+        def plan(staged, final):
+            if os.path.islink(staged) or os.path.isfile(staged):
+                if not self.same_entry(staged, final): put(staged, final)
+            elif os.path.isdir(staged):
+                if is_dir(final):
+                    for name in sorted(os.listdir(staged)): plan(os.path.join(staged, name), os.path.join(final, name))
+                else: put(staged, final, whole_dir=True)
+
+        def undo():
+            for final, bak, kind in reversed(log):
                 try:
-                    if old is None:
-                        if os.path.exists(path): os.unlink(path)
+                    if kind == "newdir":
+                        try: os.rmdir(final)
+                        except OSError: pass
+                    elif bak is None:                      # 这次放进来的：拿掉
+                        if is_dir(final): shutil.rmtree(final)
+                        elif os.path.lexists(final): os.unlink(final)
+                    elif not os.path.lexists(bak):         # 备份拿不到：这一条绝不删
+                        errors.append(self.T("setup.rollback_failed", path=final, why=self.T("setup.rollback_backup_missing")))
+                    elif kind == "dir":
+                        if is_dir(final): shutil.rmtree(final)
+                        elif os.path.lexists(final): os.unlink(final)
+                        shutil.copytree(bak, final, symlinks=True)
+                    elif self.same_entry(bak, final):
+                        continue                            # 没换到它：不动，连 inode 都不变
                     else:
-                        os.makedirs(os.path.dirname(path), exist_ok=True)
-                        fsio.write(path, old.decode("utf-8", errors="replace"), mode=0o600)
-                except OSError as e: errors.append(self.T("setup.rollback_failed", path=path, why=f"{type(e).__name__}: {e}"))
-        except OSError as e:
-            errors.append(self.T("setup.rollback_failed", path=inst, why=f"{type(e).__name__}: {e}"))
+                        if os.path.lexists(final): os.unlink(final)
+                        if kind == "link": os.symlink(os.readlink(bak), final)
+                        else: shutil.copy2(bak, final)
+                except OSError as e:
+                    errors.append(self.T("setup.rollback_failed", path=final, why=f"{type(e).__name__}: {e}"))
+
+        # 换入这一下不许被打断：Ctrl-C、挂断先挡住，换完（或还原完）再放出来。不在主线程里挡不住就不挡。
+        mask = None
+        try:
+            sigs = [getattr(signal, s) for s in ("SIGINT", "SIGHUP") if hasattr(signal, s)]
+            if sigs: mask = (signal.pthread_sigmask(signal.SIG_BLOCK, sigs), sigs)
+        except (ValueError, OSError): mask = None
+        done = False
+        try:
+            for staged, final in self.outside: plan(staged, final)
+            plan(stage, inst)
+            done = True
+        except BaseException:
+            undo()
+            raise
+        finally:
+            if mask:
+                try: signal.pthread_sigmask(signal.SIG_SETMASK, mask[0])
+                except KeyboardInterrupt:
+                    if not done: raise        # 换入成功那一刻按下的 Ctrl-C：实例已经完整，不算中断
         return errors
 
-    def rollback_and_report(self, inst, snap, reverse_config=MISSING, credential_snaps=()):
-        for err in self.rollback_new_files(inst, snap, reverse_config, credential_snaps): self.say(err, error=True)
-
-    def snapshot_credentials(self, paths):
-        out = []
-        for path in paths:
-            try:
-                with open(path, "rb") as f: data = f.read()
-            except OSError: data = None
-            out.append((path, data))
-        return out
+    def after_failed_generate(self, holder, workdir, workdir_preexisted):
+        """生成没成：实例没动过。撤掉暂存目录和这次新建的工作目录，lark-cli 的全局配置回到原样；
+        有没还原回去的（换入中途失败又没写回）才留下暂存目录里的备份，好让人找回。"""
+        lark_err = self.restore_lark_config()
+        if lark_err:
+            self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)
+            self.rollback_left.append(lark_err)
+        if not workdir_preexisted:
+            try: os.rmdir(workdir)
+            except OSError: pass
+        if not holder: return
+        if self.rollback_left:
+            self.say(self.T("setup.rollback_backup_kept", path=os.path.join(holder, "backup")), error=True)
+            return
+        try: shutil.rmtree(holder)
+        except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
 
     def write_credentials_if_changed(self, path, obj):
         """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。"""
@@ -1176,7 +1248,7 @@ class Wizard:
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
         # 非交互模式没有真正待确认的人手输入；为了沿用原来的 owner_open_id 发现，允许先写全局配置。
-        # 交互模式仍严格等所有答案问完之后才写。任何后续失败都会用快照恢复。
+        # 交互模式仍严格等所有答案问完之后才写。任何后续失败都会把它恢复回去。
         if channel == "feishu" and not self.interactive and not hints.get("owner_open_id"):
             hints = self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
             imd["hints"] = hints
@@ -1191,6 +1263,8 @@ class Wizard:
             }
             if os.path.lexists(vals["workdir"]) and not os.path.isdir(vals["workdir"]):
                 raise StepFailure(self.T("setup.workdir_not_dir", path=vals["workdir"]), self.T("setup.workdir_not_dir_how"))
+            if os.path.realpath(vals["workdir"]) == os.path.realpath(inst):
+                raise StepFailure(self.T("setup.workdir_is_instance", path=vals["workdir"]), self.T("setup.workdir_is_instance_how"))
             if channel == "feishu":
                 owner_default = existing.get("owner_open_id") or hints.get("owner_open_id") or ""
                 vals["owner_open_id"] = self.ask("owner_open_id", "generate", "setup.owner_open_id_prompt", default=owner_default)
@@ -1204,58 +1278,56 @@ class Wizard:
             if lark_err: self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)
             raise
 
-        inst_preexisted = os.path.isdir(inst)
         workdir_preexisted = os.path.isdir(vals["workdir"])
-        snap, reverse_config, credential_snaps = {"entries": set(), "config": None, "created_root": not inst_preexisted}, MISSING, []
+        holder, committed = "", False
         try:
             # 所有输入都已确认；到这里才写 lark-cli 的全局配置。
             if channel == "feishu" and not getattr(self, "_feishu_configured", False): self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
             try:
-                os.makedirs(inst, exist_ok=True)
                 os.makedirs(vals["workdir"], exist_ok=True)
             except OSError as e:
-                raise StepFailure(self.T("setup.mkdir_failed", path=getattr(e, "filename", "") or inst, why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
-            snap = self.snapshot(inst)
-            snap["created_root"] = not inst_preexisted
+                raise StepFailure(self.T("setup.mkdir_failed", path=getattr(e, "filename", "") or vals["workdir"], why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+            self.stage, self.outside = "", []
+            try:
+                holder = self.open_stage(inst)
+            except OSError as e:
+                raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+            # 到这里为止实例还没动过。接下来所有要写的文件都落在暂存目录里。
+            self.copy_into(inst, self.stage, holder, top=True)
             cfg = self.make_config(inst, vals)
             updates = json_diff(existing, cfg) if existing else (cfg if cfg else MISSING)
-            reverse_config = json_reverse_diff(cfg, existing) if existing else MISSING
-            credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
-            credential_snaps = self.snapshot_credentials([credential_path])
             if updates is not MISSING and updates:
-                fsio.patch_json(os.path.join(inst, "config.json"), updates)
+                fsio.patch_json(os.path.join(self.stage, "config.json"), updates)
             self.say(self.T("setup.generating"))
             if self.scaffold_runner:
-                got = self.scaffold_runner(inst, dict(self.env))
+                got = self.scaffold_runner(self.stage, dict(self.env))
                 if isinstance(got, subprocess.CompletedProcess): rc, out, err = got.returncode, got.stdout, got.stderr
                 elif isinstance(got, (tuple, list)): rc, out, err = (list(got) + [0, "", ""])[:3]
                 else: rc, out, err = int(bool(got) is False), "", ""
             else:
-                rc, out, err = self.run_scaffold(inst)
+                rc, out, err = self.run_scaffold(self.stage)
             if rc:
                 why = redact((err or out or "").strip()[-1000:], self.secrets)
                 raise StepFailure(self.T("setup.scaffold_failed", why=why), self.T("setup.scaffold_failed_how"))
+            self.reroot(self.stage, inst)
+            credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
             if channel == "feishu":
                 creds = imd.get("credentials") or {}
-                self.write_credentials_if_changed(vals["feishu_credentials_file"],
+                self.write_credentials_if_changed(self.staged_path(credential_path, inst),
                                                   {"app_id": creds.get("app_id"), "app_secret": getattr(self, "_feishu_secret", "")})
             else:
                 creds = imd.get("credentials") or {}
-                self.write_credentials_if_changed(vals["credentials_file"],
+                self.write_credentials_if_changed(self.staged_path(credential_path, inst),
                                                   {"bot_id": creds.get("bot_id"), "secret": getattr(self, "_wecom_secret", "")})
-            self.say(self.T("setup.generated", instance=inst))
-            state = os.path.join(inst, "state")
-            os.makedirs(state, exist_ok=True)
-            runtime_file = os.path.join(state, "runtime.json")
+            runtime_file = os.path.join(inst, "state", "runtime.json")
             runtime = self.read_json(runtime_file)
             ctrl = {"agent": self.data["controller"]["agent"]}
             if self.data["controller"].get("model"): ctrl["model"] = self.data["controller"]["model"]
             if runtime.get("ctrl") != ctrl:
                 runtime["ctrl"] = ctrl
-                fsio.write_json(runtime_file, runtime, indent=1)
-            cat_tmp = os.path.join(self.tmp.name, "agents-models.json")
-            cat_file = os.path.join(state, "agents-models.json")
-            cat = self.read_json(cat_tmp)
+                fsio.write_json(self.staged_path(runtime_file, inst), runtime, indent=1)
+            cat_file = os.path.join(inst, "state", "agents-models.json")
+            cat = self.read_json(os.path.join(self.tmp.name, "agents-models.json"))
             agent_name = self.data["controller"]["agent"]
             ctrl_model = self.data["controller"].get("model") or ""
             cat["default_agent"] = agent_name
@@ -1271,25 +1343,30 @@ class Wizard:
             merged.setdefault("agents", {}).update(cat.get("agents") or {})
             merged.setdefault("defaults", {}).update(cat.get("defaults") or {})
             merged["default_agent"] = agent_name
-            if merged != old_cat: fsio.write_json(cat_file, merged, indent=1)
+            if merged != old_cat: fsio.write_json(self.staged_path(cat_file, inst), merged, indent=1)
+            # 全部生成成功，才开始换进实例。
+            try:
+                errs = self.commit_stage(holder, inst)
+            except OSError as e:
+                raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=f"{type(e).__name__}: {e}"), self.T("setup.commit_failed_how")) from e
+            committed = True
+            for err in errs:
+                self.say(err, error=True)
+                self.rollback_left.append(err)
         except KeyboardInterrupt:
-            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
-            if not workdir_preexisted:
-                try: os.rmdir(vals["workdir"])
-                except OSError: pass
-            raise
+            if not committed:
+                self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)
+                raise
         except StepFailure:
-            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
-            if not workdir_preexisted:
-                try: os.rmdir(vals["workdir"])
-                except OSError: pass
+            self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)
             raise
         except Exception as e:
-            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
-            if not workdir_preexisted:
-                try: os.rmdir(vals["workdir"])
-                except OSError: pass
+            self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)
             raise StepFailure(self.T("setup.generate_error", why=f"{type(e).__name__}: {e}"), self.T("setup.generate_error_how")) from e
+        self.say(self.T("setup.generated", instance=inst))
+        if holder:
+            try: shutil.rmtree(holder)
+            except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
         self.data["instance_dir"] = inst
         self.data["config"] = {"path": os.path.join(inst, "config.json"), "workdir": vals["workdir"], "name": vals["name"], "owner_name": vals["owner_name"]}
         self.data["steps"]["generate"] = "done"

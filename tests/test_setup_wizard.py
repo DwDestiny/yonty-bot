@@ -5,6 +5,8 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试；不联网、不起真智能体、不连真 IM
 """
 import contextlib
+import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -14,6 +16,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +91,22 @@ if sys.argv[1:] == ["models"]:
     raise SystemExit(0)
 raise SystemExit(1)
 '''
+
+
+def tree(root, touched=True):
+    """一个目录逐字节的样子：每个文件的正文指纹、inode、时间、权限，软链的指向，目录的 inode 和时间。不跟着软链走。
+    touched=False 时只比正文、权限、修改时间和软链指向（从备份拷回来的文件 inode 和目录时间必然会变）。"""
+    out = {}
+    for d, dirs, files in os.walk(root, followlinks=False):
+        out[os.path.relpath(d, root) + "/"] = ("dir", os.stat(d).st_ino, os.stat(d).st_mtime_ns) if touched else ("dir",)
+        for n in sorted(dirs + files):
+            p, rel = os.path.join(d, n), os.path.relpath(os.path.join(d, n), root)
+            if os.path.islink(p): out[rel] = ("link", os.readlink(p))
+            elif os.path.isfile(p):
+                st = os.stat(p)
+                with open(p, "rb") as f: body = hashlib.sha256(f.read()).hexdigest()
+                out[rel] = ("file", body, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, stat.S_IMODE(st.st_mode)) if touched else ("file", body, st.st_mtime_ns, stat.S_IMODE(st.st_mode))
+    return out
 
 
 class SetupWizardTest(unittest.TestCase):
@@ -231,6 +250,88 @@ class SetupWizardTest(unittest.TestCase):
         self.assertFalse((self.inst / "half").exists())
         self.assertFalse((self.inst / "yonty-bot.json").exists())
         self.assertFalse(self.inst.exists(), "新实例生成失败时连空目录也不留下")
+
+    def test_generate_failing_before_staging_leaves_the_existing_instance_byte_identical(self):
+        """已有实例上重跑，工作目录建不出来（上级是个文件）：实例和生成前逐字节一样，连 keep.txt 都在，实例旁边不留暂存目录。
+        （以前这一步排在快照之前，按空快照把整个实例清空。）"""
+        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+        keep = self.inst / "keep.txt"
+        keep.write_text("keep", encoding="utf-8")
+        before = tree(self.inst)
+        blocker = self.root / "blocker"
+        blocker.write_text("file", encoding="utf-8")
+        got = self.run_wizard(self.answers(workdir=str(blocker / "sub"), name="改名后"))
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertIn("目录建不出来", self.err.getvalue())
+        self.assertEqual(tree(self.inst), before, "生成没成，已有实例却变了")
+        self.assertTrue(keep.exists())
+        self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "实例旁边留下了暂存目录")
+
+    def test_real_scaffold_failing_halfway_leaves_the_existing_instance_byte_identical(self):
+        """已有实例上重跑，真的 scaffold 写到服务文件时失败（那里被换成了目录）：之前它已经改过 claude-settings.json、current、生成记录。
+        实例必须和生成前逐字节一样（设置文件里的哨兵原样在，current 还指着原来那一版），不吐调用栈。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        svc = self.inst / ("fcb-" + self.inst.name + ".service")
+        settings = self.inst / "claude-settings.json"
+        sentinel = '{"sentinel":"old-settings"}\n'
+        settings.write_text(sentinel, encoding="utf-8")
+        self.assertTrue(svc.is_file(), "第一次生成后服务文件该是普通文件")
+        svc.unlink()
+        svc.mkdir()
+        before = tree(self.inst)
+        got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=None)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertIn("IsADirectoryError", self.err.getvalue(), "原因照旧是 scaffold 自己报的那一句")
+        self.assertEqual(tree(self.inst), before, "scaffold 半路失败，已有实例的文件被换了")
+        self.assertEqual(settings.read_text(encoding="utf-8"), sentinel)
+        self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "实例旁边留下了暂存目录")
+
+    def test_generate_failing_on_an_empty_config_leaves_it_byte_identical(self):
+        """已有实例的 config.json 是空的 {}（scaffold 不要的形状）：生成失败后它还是原来那几个字节，别的文件也不多。"""
+        self.inst.mkdir()
+        (self.inst / "config.json").write_bytes(b"{}\n")
+        def bad_scaffold(inst, env): return 1, "", "boom"
+        got = self.run_wizard(self.answers(), scaffold_runner=bad_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertEqual((self.inst / "config.json").read_bytes(), b"{}\n", "空配置被整份新配置顶掉了")
+        self.assertEqual(sorted(os.listdir(self.inst)), ["config.json"])
+
+    def test_commit_failing_halfway_restores_each_replaced_file_from_its_backup(self):
+        """换进实例的中途失败（比如磁盘满）：已经换掉的按备份逐个还原，这次新放进来的拿掉，实例和生成前逐字节一样；
+        每个失败的位置都试一遍。已有实例上改名重跑，真的 scaffold 成功，换到第 k 份时 rename 报错。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        for k in range(1, 9):
+            with self.subTest(fail_at=k):
+                before = tree(self.inst, touched=False)
+                real, moves = os.rename, []
+                def no_space(src, dst):
+                    moves.append(dst)
+                    if len(moves) == k: raise OSError(errno.ENOSPC, "No space left on device", dst)
+                    return real(src, dst)
+                with mock.patch.object(S.os, "rename", no_space):
+                    got = self.run_wizard(self.answers(name=f"改名后{k}"), scaffold_runner=None)
+                if got["ok"]: break        # 换入只有不到 k 步：后面的位置不存在
+                self.assertFalse(got["ok"])
+                self.assertEqual(got["failed_step"], "generate")
+                self.assertEqual(len(moves), k, "报错之后不许接着往下换")
+                self.assertIn("换进实例时没换成", self.err.getvalue())
+                self.assertIn("还原成生成前的样子", self.err.getvalue())
+                self.assertNotIn("Traceback", self.err.getvalue())
+                self.assertEqual(tree(self.inst, touched=False), before, f"第 {k} 步失败后实例没回到生成前的样子")
+                self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
+        self.assertGreater(k, 1, "换入至少该有两步，不然这个测试什么都没试到")
+
+    def test_generated_files_name_the_instance_not_the_staging_copy(self):
+        """实例是对着暂存副本生成的：服务文件、钩子命令、守则里写的得是实例目录，不能留着暂存目录的路径。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        text = "".join(p.read_text(encoding="utf-8") for p in self.inst.iterdir() if p.is_file() and not p.is_symlink()
+                       and (p.suffix in (".service", ".timer", ".json", ".md")))
+        self.assertNotIn(".yb-setup-", text)
+        self.assertIn(str(self.inst), text)
+        self.assertEqual([x for x in os.listdir(self.inst) if x.startswith(".yb-setup-")], [], "实例里留下了暂存目录")
 
     def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
         writes = []
