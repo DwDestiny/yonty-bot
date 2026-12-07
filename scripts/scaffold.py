@@ -65,7 +65,6 @@ except BlockingIOError:
     print("这个实例有另一个 scaffold 在跑，等它做完", flush=True); fcntl.flock(_lock, fcntl.LOCK_EX)
 except OSError: pass   # 这种文件系统不支持锁
 CFG = load_object(CFG_FILE, CFG_HINT)   # 等锁时可能改过
-CFG_ORIG = json.loads(json.dumps(CFG, ensure_ascii=False))   # 新实例只补 timezone：其它键按用户写的原样写回
 META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
@@ -247,6 +246,106 @@ def write_atomic(path, text):
     except BaseException:
         if os.path.exists(tmp): os.remove(tmp)
         raise
+
+
+def _json_ws(text, i):
+    while i < len(text) and text[i] in " \t\r\n": i += 1
+    return i
+
+
+def _json_string_end(text, i):
+    if text[i] != '"': raise ValueError("json key or string expected")
+    i += 1
+    while i < len(text):
+        if text[i] == "\\": i += 2; continue
+        if text[i] == '"': return i + 1
+        i += 1
+    raise ValueError("unterminated json string")
+
+
+def _json_value_end(text, i):
+    i = _json_ws(text, i)
+    if i >= len(text): raise ValueError("json value expected")
+    if text[i] == '"': return _json_string_end(text, i)
+    if text[i] in "{[":
+        stack, in_str, esc = [text[i]], False, False
+        i += 1
+        while i < len(text):
+            ch = text[i]
+            if in_str:
+                if esc: esc = False
+                elif ch == "\\": esc = True
+                elif ch == '"': in_str = False
+            elif ch == '"': in_str = True
+            elif ch in "{[": stack.append(ch)
+            elif ch in "}]":
+                if not stack or {"{": "}", "[": "]"}[stack.pop()] != ch: raise ValueError("mismatched json bracket")
+                if not stack: return i + 1
+            i += 1
+        raise ValueError("unterminated json value")
+    while i < len(text) and text[i] not in ",}] \t\r\n": i += 1
+    return i
+
+
+def _json_top_entries(text):
+    """合法 JSON 顶层对象的键和值的位置：[(键, 键起, 值起, 值止)], 根对象右括号位置。"""
+    i = _json_ws(text, 0)
+    if i >= len(text) or text[i] != "{": raise ValueError("top level is not an object")
+    i, out = _json_ws(text, i + 1), []
+    if i < len(text) and text[i] == "}": return out, i
+    while i < len(text):
+        key_start = i
+        key_end = _json_string_end(text, i)
+        key = json.loads(text[key_start:key_end])
+        i = _json_ws(text, key_end)
+        if i >= len(text) or text[i] != ":": raise ValueError("json colon expected")
+        value_start = _json_ws(text, i + 1)
+        value_end = _json_value_end(text, value_start)
+        out.append((key, key_start, value_start, value_end))
+        i = _json_ws(text, value_end)
+        if i < len(text) and text[i] == ",": i = _json_ws(text, i + 1); continue
+        if i < len(text) and text[i] == "}": return out, i
+        raise ValueError("json object expected comma or close")
+    raise ValueError("unterminated json object")
+
+
+def _json_put_timezone(text, value):
+    """只动顶层 timezone 这一项：没有就插在最后；空串或 null 就在原位置填上。其它键和原排版一个字不动。"""
+    entries, close = _json_top_entries(text)
+    rendered = json.dumps(value, ensure_ascii=False)
+    for key, _key_start, value_start, value_end in entries:
+        if key != "timezone": continue
+        cur = json.loads(text[value_start:value_end])
+        if isinstance(cur, str) and cur.strip(): return text, False, "kept"
+        if cur is None or isinstance(cur, str):
+            return text[:value_start] + rendered + text[value_end:], True, "filled"
+        return text, False, "bad-type"
+    if not entries: raise ValueError("config object is empty")
+    first_key_at = entries[0][1]
+    line_start = text.rfind("\n", 0, first_key_at) + 1
+    indent = text[line_start:first_key_at]
+    if indent.strip(): indent = "  "
+    last_end = entries[-1][3]
+    item = ",\n" + indent + json.dumps("timezone") + ": " + rendered
+    return text[:last_end] + item + text[last_end:], True, "inserted"
+
+
+def write_timezone_cfg(value):
+    """生成收尾时把 timezone 写进 config.json。写前重读，保留主人后来的改动；config.json 是软链时写它指向的真文件。"""
+    path = os.path.realpath(CFG_FILE)
+    try:
+        with open(path, encoding="utf-8") as f: text = f.read()
+        current = json.loads(text)
+        if not isinstance(current, dict): raise ValueError("top level is not an object")
+        new, changed, how = _json_put_timezone(text, value)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
+        NOTES.append(f"时区没写进 {CFG_FILE}：写前重读时配置不是能解析的 JSON（{e}）；生成用的文件已写好，config.json 没动")
+        return ""
+    if not changed:
+        if how == "bad-type": NOTES.append(f"时区没写进 {CFG_FILE}：写前重读时 timezone 不是字符串；config.json 没动")
+        return ""
+    write_atomic(path, new)
+    return value
 
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
@@ -585,12 +684,10 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     print("npm install:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
 if TZ_WRITE:
-    _cfg_out = json.loads(json.dumps(CFG_ORIG, ensure_ascii=False))
-    _cfg_out["timezone"] = TZ_WRITE
-    write_atomic(CFG_FILE, json.dumps(_cfg_out, ensure_ascii=False, indent=2) + "\n")
-    if TZ_UPGRADE:
+    _tz_written = write_timezone_cfg(TZ_WRITE)
+    if _tz_written and TZ_UPGRADE:
         print(f"时区：补了 {TZ_WRITE}，定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
-    else:
+    elif _tz_written:
         print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
 if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
 else: print(f"完成（Yonty Bot v{VERSION}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")
