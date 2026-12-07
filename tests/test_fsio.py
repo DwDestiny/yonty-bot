@@ -1,11 +1,12 @@
-"""fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）。
+"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接、写失败抛错且不留临时文件、write_json 不转义中文；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）。
 
 Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不连任何服务
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的
+Pos:    tests/ 下的行为测试，内容全是虚构的。write 是实例状态原子写的唯一入口，tests/test_state_atomic_ratchet.py 只看写法，这里的几条钉住它实际做对了什么
 """
-import importlib.util, os, sys, tempfile, unittest
+import errno, importlib.util, json, os, stat, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 APP = Path(__file__).resolve().parent.parent / 'app'
 
@@ -16,6 +17,83 @@ def load(name):
 
 
 F = load('fsio')
+
+
+class WriteTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dir, self.p = Path(d.name), Path(d.name) / 'state.json'
+
+    def mode(self, p): return oct(stat.S_IMODE(os.stat(p).st_mode))
+
+    def test_replaces_whole_file_and_leaves_no_temp(self):
+        self.p.write_text('old', encoding='utf-8')
+        F.write(self.p, '新内容')
+        self.assertEqual(self.p.read_text(encoding='utf-8'), '新内容')
+        self.assertEqual(os.listdir(self.dir), ['state.json'])
+
+    def test_private_mode_applies_to_new_and_replaced_files(self):
+        old = os.umask(0o022); self.addCleanup(os.umask, old)
+        F.write(self.p, 'a', 0o600)
+        self.assertEqual(self.mode(self.p), '0o600')
+        F.write(self.p, 'b')
+        self.assertEqual(self.mode(self.p), '0o644', '不传权限时跟 open 的默认值一样')
+        F.write(self.p, 'c', 0o600)   # 换上去的是新建的文件：权限取这次的参数，不沿用被换掉的那个
+        self.assertEqual(self.mode(self.p), '0o600')
+
+    def test_write_json_keeps_chinese_as_is(self):
+        """write_json 不转义中文，缩进按参数来：状态文件是给人读、给人看 diff 的，转成 \\uXXXX 就没法看了。"""
+        obj = {'名字': '中文值', '列表': ['甲', 1, None]}
+        F.write_json(self.p, obj, 1)
+        text = self.p.read_text(encoding='utf-8')
+        self.assertEqual(text, '{\n "名字": "中文值",\n "列表": [\n  "甲",\n  1,\n  null\n ]\n}')
+        self.assertEqual(json.loads(text), obj)
+        F.write_json(self.p, obj)
+        self.assertEqual(self.p.read_text(encoding='utf-8'), '{"名字": "中文值", "列表": ["甲", 1, null]}')
+
+    def test_symlink_target_is_replaced_not_followed(self):
+        victim = self.dir / 'victim.txt'; victim.write_text('keep', encoding='utf-8')
+        os.symlink(victim, self.p)
+        F.write(self.p, 'new')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'keep', '软链接指的文件不能被写')
+        self.assertFalse(self.p.is_symlink()); self.assertEqual(self.p.read_text(encoding='utf-8'), 'new')
+
+    def test_write_does_not_follow_a_symlink_planted_at_the_temp_name(self):
+        """临时名上预先摆的软链接也不跟：打开就报错，链接指的文件一个字节不动。
+        这里有两道防线：O_EXCL 先挡（EEXIST），哪天 O_EXCL 没了还有 O_NOFOLLOW（ELOOP）。两道旗标各自在不在，由棘轮的 EntryTest 看。"""
+        victim = self.dir / 'victim.txt'; victim.write_text('keep', encoding='utf-8')
+        os.symlink(victim, self.dir / 'state.json.deadbeef.tmp')
+        with mock.patch.object(F.secrets, 'token_hex', return_value='deadbeef'):   # 临时名可预测了，链接才摆得下
+            with self.assertRaises(OSError) as caught: F.write(self.p, 'new')
+        self.assertIn(caught.exception.errno, (errno.EEXIST, errno.ELOOP))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'keep', '顺着链接写，这个文件就被改了')
+        self.assertFalse(self.p.exists())
+
+    def test_write_failure_raises_and_leaves_no_temp_file(self):
+        """写失败的三个位置：建临时文件就被拒、写的时候盘满、换名的时候目标是个目录。都要抛出来，临时文件删掉，原文件不动。"""
+        self.p.write_text('old', encoding='utf-8')
+        target = self.dir / 'occupied'; target.mkdir(); (target / 'x').write_text('stay', encoding='utf-8')
+        intact = lambda: (self.assertEqual(sorted(os.listdir(self.dir)), ['occupied', 'state.json']), self.assertEqual(self.p.read_text(encoding='utf-8'), 'old'))
+        real_fdopen = os.fdopen
+
+        class NoSpace:
+            def __init__(self, f): self.f = f
+            def __enter__(self): return self
+            def __exit__(self, *a): self.f.close()
+            def write(self, s): raise OSError(errno.ENOSPC, 'No space left on device')
+
+        if os.geteuid() != 0:   # root 不受目录权限限制，这一种在 root 下造不出来
+            os.chmod(self.dir, 0o500)
+            try:
+                with self.assertRaises(PermissionError): F.write(self.p, 'new')
+            finally: os.chmod(self.dir, 0o755)
+            intact()
+        with mock.patch.object(F.os, 'fdopen', side_effect=lambda fd, *a, **k: NoSpace(real_fdopen(fd, *a, **k))):
+            with self.assertRaises(OSError) as caught: F.write(self.p, 'new')
+            self.assertEqual(caught.exception.errno, errno.ENOSPC, '写失败的错要原样抛出来，不能咽下去说写成了')
+        intact()
+        with self.assertRaises(OSError): F.write(target, 'new')
+        intact()
 
 
 class BumpTest(unittest.TestCase):

@@ -4,6 +4,7 @@ Input:  test_accept_flow 的临时实例；各家程序的 --version、--help、
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
+import importlib.util
 import json
 import os
 import stat
@@ -14,10 +15,13 @@ import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 import bases as TB  # noqa: E402
+
+APP = Path(__file__).resolve().parent.parent / 'app'
 
 HELP = {'claude': '--output-format --session-id --resume --max-budget-usd', 'agy': '--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox',
         'pi': '--agent-dir --session-dir --no-approve --tools --append-system-prompt', 'zcode': '--mode --prompt'}
@@ -558,6 +562,20 @@ class ManifestTest(unittest.TestCase):
             self.assertFalse(r.get('cmd'), '不能有 cmd：老版本的 upgrade.py 会把它当必装的依赖')
             self.assertTrue(r.get('update') or r.get('note'), r)
             self.assertTrue(r.get('probe'), r)
+
+
+class SaveFormatTest(unittest.TestCase):
+    """save 写出的 state/agents-versions.json：缩进 1、中文原样不转义。/agents 排查更新和暂停原因时要打开看，缩进丢了别的测试照样全绿。"""
+
+    def test_save_writes_indented_json_and_keeps_chinese(self):
+        sp = importlib.util.spec_from_file_location('t_agent_updates_format', APP / 'agent_updates.py')
+        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        with tempfile.TemporaryDirectory() as d:
+            old, m.F = m.F, os.path.join(d, 'agents-versions.json')
+            try: m.note('devin', paused='更新后自检没过：探针')
+            finally: m.F = old
+            text = Path(d, 'agents-versions.json').read_text(encoding='utf-8')
+        self.assertEqual(text, '{\n "agents": {\n  "devin": {\n   "paused": "更新后自检没过：探针"\n  }\n },\n "history": []\n}')
 
 
 if __name__ == '__main__':

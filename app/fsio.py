@@ -2,16 +2,17 @@
 """写状态文件：随机临时名加 O_EXCL|O_NOFOLLOW，不跟着预先摆好的软链接走。
 
 Input:  目标路径和内容
-Output: write() 原子换掉目标文件；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错
-Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载
+Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错
+Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
+        实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
 """
 import hashlib, json, os, secrets
 
 
-def write(path, text):
-    """写到同目录的随机临时名，再换上去。目标是软链接时换掉的是链接本身，不写它指的文件。"""
+def write(path, text, mode=0o666):
+    """写到同目录的随机临时名，再换上去。目标是软链接时换掉的是链接本身，不写它指的文件。调用方先建好上级目录。"""
     tmp = f"{path}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
         os.replace(tmp, path)

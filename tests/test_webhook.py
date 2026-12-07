@@ -75,6 +75,49 @@ class Verify(unittest.TestCase):
             self.assertTrue(g.first("a")); self.assertFalse(g.first("a")); self.assertFalse(W.Gate(os.path.join(d, "seen.json")).first("a"))
             self.assertTrue(all(g.rate_ok("s", 3, 100) for _ in range(3))); self.assertFalse(g.rate_ok("s", 3, 100)); self.assertTrue(g.rate_ok("s", 3, 170))
 
+    GATE_RACE = r"""
+import importlib.util, os, sys, time
+app, path, go, loaded, role = sys.argv[1:6]
+sp = importlib.util.spec_from_file_location('wh_gate_race', app)
+w = importlib.util.module_from_spec(sp); sp.loader.exec_module(w)
+g = w.Gate(path)
+load = g._load
+
+def wait_for(marker, secs):
+    end = time.time() + secs
+    while not os.path.exists(marker) and time.time() < end: time.sleep(0.02)
+
+if role == 'first':
+    def load_then_wait():   # 先到的：读完旧名单就留记号，等后到的也读完（go 文件出现）再往下走
+        seen = load()
+        open(loaded, 'w').close()
+        wait_for(go, 3)
+        return seen
+    g._load = load_then_wait
+else:
+    wait_for(loaded, 20)   # 后到的：等先到的读完旧名单才去拿锁
+    def load_then_signal():   # 自己读完就放行先到的
+        seen = load()
+        open(go, 'w').close()
+        return seen
+    g._load = load_then_signal
+print('true' if g.first('same-delivery') else 'false')
+"""
+
+    def test_gate_first_admits_one_delivery_across_processes(self):
+        """去重是跨进程的，靠的是 file_lock（flock），不只是进程内的 self.lock：两个进程同时第一次见到同一个投递号，只能有一个算数。
+        先到的读完旧名单后留记号、等后到的也读完（go 文件）再写；后到的见到记号才去拿锁。所以读旧名单的先后是定死的：
+        有 flock 时后到的进不了临界区，先到的等满 3 秒自己往下走；没有 flock 时两边都读到“没见过”，都回 true。"""
+        app = str(Path(__file__).resolve().parents[1] / 'app' / 'webhook.py')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'seen.json')
+            ps = [subprocess.Popen([sys.executable, '-c', self.GATE_RACE, app, path, os.path.join(d, 'go'), os.path.join(d, 'loaded'), role],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for role in ('first', 'second')]
+            outs = [(p.stdout.readline().strip(), p.stderr.read()) for p in ps]   # 先起的先等：它最多等 3 秒
+            for p in ps: p.wait(timeout=40)
+            self.assertEqual(sorted(x[0] for x in outs), ['false', 'true'], outs)
+            self.assertEqual(json.loads(Path(path).read_text(encoding='utf-8')), ['same-delivery'])
+
 
 class Watch(unittest.TestCase):
     def setUp(self):
@@ -298,6 +341,22 @@ class Managed(OC.Harness):
         self.assertEqual(self.t._mod('perms').get(self.t._me(), 'p1')['status'], 'pending')
         self.assertNotIn('fwd3', json.loads((self.e.inst / 'state' / 'webhook-secrets.json').read_text() if (self.e.inst / 'state' / 'webhook-secrets.json').exists() else '{}'))
         self.assertNotIn('fwd3', self.b.WH['sources'])
+
+
+class StateFileFormat(unittest.TestCase):
+    """盯事的记录（webhook._save）和同键代次登记（keyed._save）写出来是什么样：缩进 1、中文原样不转义。
+    缩进丢了，人读和看 diff 都难受，别的功能测试却全绿。"""
+
+    def test_watches_and_keyed_files_are_indented_and_keep_chinese(self):
+        with tempfile.TemporaryDirectory() as d:
+            w = W.add(d, '项目', 'src', 0, '', '看看', '测试', member='甲', key='键', key_spec={'kind': 'x'})[0]
+            watches = Path(d, 'state', 'watches.json').read_text(encoding='utf-8')
+            keyed = Path(d, 'state', 'keyed.json').read_text(encoding='utf-8')
+        self.assertTrue(watches.startswith('[\n {\n  "id": 1,\n  "ref": "项目#W1",\n  "source": "src",\n  "match": "",\n'), watches[:80])
+        self.assertIn('"member": "甲"', watches); self.assertNotIn('\\u', watches)
+        self.assertEqual(json.loads(watches), [w])
+        self.assertTrue(keyed.startswith('{\n "keys": {\n  "[\\"watch\\",\\"项目#W1\\",\\"键\\"]": {\n   "fp": "'), keyed[:90])
+        self.assertNotIn('\\u', keyed)
 
 
 if __name__ == "__main__":
