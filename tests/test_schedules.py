@@ -479,6 +479,27 @@ class ScheduleScopeTest(InstBase):
         self.assertIsNotNone(x)
         return sc['ref'], x['id'], tk, P
 
+    def test_schedule_approve_fails_closed_when_perm_read_fails(self):
+        """权限请求读不出来时 /schedule approve 不放行：按还在等批处理，状态和请求都不动，原因进决策日志。"""
+        ref, pid, tk, P = self._mate_schedule_perm('权限读失败')
+        real_mod = tk._mod
+        def broken_mod(name):
+            if name == 'perms': raise RuntimeError('perms store broken')
+            return real_mod(name)
+        calls = []
+        tk._mod = broken_mod
+        try:
+            ok, msg = self.e.b.sch.command(tk, 'approve', ref, True, {'key': 'owner'}, perm_decide=lambda x: calls.append(x) or '批了')
+        finally:
+            tk._mod = real_mod
+        self.assertFalse(ok)
+        self.assertIn('先按还在等主人批准处理', msg); self.assertIn('perms store broken', msg)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.e.b.sch.by_ref(ref)['status'], 'proposed')
+        self.assertEqual(P.get(tk, pid)['status'], 'pending')
+        self.assertTrue(any(d['kind'] == '定时权限请求读失败' and d.get('schedule') == ref and 'perms store broken' in d.get('why', '')
+                            for d in self.e.decisions()), self.e.decisions())
+
     def test_expired_schedule_perm_is_still_the_entry_schedule_approve_uses(self):
         """超时挂起不算不用批：/schedule approve 仍转定同一个 pN，批完账本和定时任务只动一次。"""
         ref, pid, tk, P = self._mate_schedule_perm('超时补批')

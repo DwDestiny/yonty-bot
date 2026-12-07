@@ -14,6 +14,9 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用。推送�
     gh 只能建草稿合并请求、看合并请求/issue/CI、提 issue 和评论、只读的 gh api。合并、发版、改仓库设置一律不行。
 """
 import json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")

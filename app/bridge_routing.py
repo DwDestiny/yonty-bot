@@ -438,8 +438,8 @@ def delivery_turn(ev):
     finally:
         tk = tasks._me()
         for x in batch:
-            r = tasks.dl.find(tk, x["id"]) or {}
-            if r.get("status") != "handing": continue
+            r = tasks.dl.find(tk, x["id"])
+            if not r or r.get("status") != "handing": continue
             if ok:
                 if x.get("sig"): tasks.dl.USED.add(x["sig"])
                 tasks.dl.update(tk, x["id"], status="sent"); continue

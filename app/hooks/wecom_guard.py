@@ -13,6 +13,9 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用。不论�
   - 跨 IM 读取（config.json 的 cross_im_read，默认关）：关闭时，飞书来的会话不能读企微聊天记录（chat）。
 """
 import json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")

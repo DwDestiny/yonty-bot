@@ -26,6 +26,22 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
+def config_problem_lines():
+    """磁盘上当前 config.json 的护栏配置错误，一条一行（带改法）。/status、待办和启动体检共用；热改坏了也报，不看内存里的旧配置。"""
+    wf = tasks._mod("wfpath")
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f: cur = json.load(f)
+    except Exception as e:
+        return [wf.config_read_line(e, wf.cfg_lang(CFG))]
+    return wf.regex_problem_lines(cur) + tasks.settings_problem_lines()
+
+
+def config_problem_lines_or_error():
+    """配置体检自己出错也不许变成启动 traceback 或 /status 里悄悄没有这一项：记日志，同时把“检查没跑成”摆到主人眼前。"""
+    try: return config_problem_lines()
+    except Exception as e:
+        log.exception("config problem check failed")
+        return [tasks.tr("configproblems.check_error", error=type(e).__name__)]
 X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
@@ -444,6 +460,10 @@ def main():
     if miss:
         log.warning("missing deps: %s", upg.deps_text(miss))
         owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
+    cfg_bad = config_problem_lines_or_error()
+    if cfg_bad:
+        log.warning("config regex problems: %s", "；".join(cfg_bad))
+        owner_say(tasks.tr("configproblems.startup", lines="\n".join("· " + x for x in cfg_bad)))
     try: workflow_watch(force=True)
     except Exception: log.exception("workflow watch failed")
     try: startup_check()   # 启动体检：在用的主控、成员的规则文件装不装得下、现在能不能用：不行先告诉主人，不悄悄换智能体

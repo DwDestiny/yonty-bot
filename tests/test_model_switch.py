@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -309,6 +310,24 @@ class HowTo(TT.Base):
         self.assertIn(A.how_to('agy', 'not_installed'), out)
         for w in ('换成', '下一轮生效'): self.assertNotIn(w, out, w)
         self.assertEqual(self.t.runtime('ctrl')['agent'], '')
+
+    def test_broken_deps_manifest_is_reported_not_hidden(self):
+        """deps.json 读不到、坏了：不悄悄当成没登记退到通用装法。回执写明是哪份清单、什么错，通用装法和 /agents refresh 照给，也不冒充这家的装法。"""
+        A, real = self.t.agents, self.t.agents.__file__
+        specific = A._deps_install('agy')
+        self.assertTrue(specific)
+        self.addCleanup(setattr, A, '__file__', real)
+        with tempfile.TemporaryDirectory() as td:
+            A.__file__ = os.path.join(td, 'agents.py')   # deps.json 跟着模块所在目录找：指到没有它的目录就是读不到
+            for junk, err in ((None, 'FileNotFoundError'), ('{bad', 'JSONDecodeError')):
+                if junk is not None: Path(td, 'deps.json').write_text(junk, encoding='utf-8')
+                with self.subTest(err=err):
+                    out = A.how_to('agy', 'not_installed')
+                    for w in ('app/deps.json', err, 'docs/setup.md', '/agents refresh'): self.assertIn(w, out, w)
+                    if err == 'JSONDecodeError': self.assertRegex(out, r'line 1 column [12]')
+                    self.assertNotIn(specific, out)
+                    self.assertFalse(out.rstrip().endswith(('。', '.', '！', '!')), '返回的话不带句尾标点，由接它的人补')
+        self.assertEqual(A.how_to('agy', 'paused'), '')
 
     def test_not_logged_in_receipt_tells_the_login_command(self):
         self.devin_not_logged_in()

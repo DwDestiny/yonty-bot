@@ -17,7 +17,7 @@ def _mod(name):
     return m
 
 
-fsio, outbox = _mod("fsio"), _mod("outbox")
+fsio, outbox, wfpath = _mod("fsio"), _mod("outbox"), _mod("wfpath")
 DIR = os.path.join(ROOT, "state", "devices")
 CHAT_MAX_CALLS, CHAT_MAX_S, IDLE_CAP_S = 10, 180, 7200
 # 运行 claude、npx @anthropic-ai/claude-code、node …/claude-code/cli.js、打开 claude.ai 都算：设备命令里出现 claude 或 anthropic 字样就拦
@@ -49,11 +49,16 @@ START = re.compile(r"(?:^|(?<=[\s/=,:;(){}\[\]!@|&<>$`]))(?=\S)")
 PREFIX =re.compile(r"^(?:(?:do|then|else|elif|if|while|until)\s+|(?:env|nohup|exec|time|command(?!\s+-[vV]\b)|sudo)(?:\s+-\S+)*\s+|[A-Za-z_]\w*=\S*\s+|[({!]\s*)+")
 
 
-def config():
+def config_read():
+    """实例配置和读取错误。命令红线检查用这一个入口；读不了不能让设备规则凭空消失。"""
     try:
-        with open(os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json")) as f: return json.load(f)
-    except Exception:
-        return {}
+        with open(os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json")) as f: return json.load(f), ""
+    except Exception as e:
+        return {}, str(e)
+
+
+def config():
+    return config_read()[0]
 
 
 def segments(cmd, raw=False):
@@ -191,10 +196,7 @@ def mentions(s, d):
         for m in START.finditer(f):
             p = m.start()
             if p and f[p - 1] == "/" and "/" in f[p:].split(" ")[0]: continue   # 路径中间的一级目录，不是在调用它
-            try:
-                if re.match(d["match"], f[p:]): return True
-            except re.error:
-                return False
+            if re.match(d["match"], f[p:]): return True
     return False
 
 
@@ -245,10 +247,7 @@ def calls(cmd, devs):
     runs, out = runs_text(raws, flat), []
     for s in expand(cmd):   # 变量代入、sh -c 拆开之后写在段首的
         for d in devs:
-            try:
-                if re.match(d["match"], s): out.append((d, s, True))
-            except re.error:
-                pass
+            if re.match(d["match"], s): out.append((d, s, True))
     for s in raws:
         for d in devs:
             if mentions(s, d) and (runs or not ordinary(s, d)) and not any(x is d and t == PREFIX.sub("", s.strip()) for x, t, _ in out):
@@ -329,8 +328,12 @@ CMD_MAX, SCAN_S = 64 * 1024, 10   # 命令最长多少字符、最多查多少�
 def check(cmd, env=None, now=None, scanned=lambda: None):
     """返回 (0, "") 放行，或 (2, 理由)。scanned：看完命令文字、开始取租约之前调一次（钩子用它停掉计时）。"""
     env = os.environ if env is None else env
-    cfg = config()
+    cfg, cfg_error = config_read()
+    if cfg_error: return 2, wfpath.config_read_line(cfg_error)
     devs = cfg.get("devices") or []
+    bad = [p for p in wfpath.regex_problems(cfg) if p["key"].startswith("devices")]
+    if bad:
+        return 2, wfpath.regex_problem_line(bad[0], wfpath.cfg_lang(cfg))
     if devs and len(cmd or "") > CMD_MAX:
         return 2, f"命令太长（{len(cmd)} 个字符，上限 {CMD_MAX}），设备钩子查不过来，按拦处理。写文件用 Write，命令拆短了再跑。"
     hits = calls(cmd or "", devs)
@@ -379,7 +382,8 @@ def box_lease(tid, name, allow, recheck=False):
 
 def take(t, name, allow, now=None):
     """服务在箱外替定时任务取租约：身份和范围看任务记录。"""
-    cfg = config()
+    cfg, cfg_error = config_read()
+    if cfg_error: return 2, wfpath.config_read_line(cfg_error)
     d = next((d for d in cfg.get("devices") or [] if d.get("name") == name), None)
     if not d: return 2, f"没有设备 {name}"
     return acquire(d, f"task:{t['id']}", f"{t.get('project') or 'task'}#{t.get('num') or t['id']}", False, allow, now or time.time(), cfg)
@@ -410,7 +414,9 @@ def acquire(d, holder, label, chat, allow, now, cfg):
 
 def mcp_check(server, tool_input):
     """设备的 MCP 路径（devices[].mcp 写的服务器名）：参数里有 claude 或 claude.ai 一律拦。返回 (0, "") 或 (2, 理由)。"""
-    for d in config().get("devices") or []:
+    cfg, cfg_error = config_read()
+    if cfg_error: return 2, wfpath.config_read_line(cfg_error)
+    for d in cfg.get("devices") or []:
         if d.get("mcp") and d["mcp"] == server and REDLINE.search(json.dumps(tool_input, ensure_ascii=False)):
             return 2, (f"红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{d['name']} 的 MCP）。被拦了不要绕路。")
     return 0, ""

@@ -76,7 +76,10 @@ def private_rules():
 
 def is_private(p, rules=None):
     """这个真实路径是不是私密的：在字面私密路径下面，或者被私密正则匹配上。建定时任务的范围检查和沙箱盖哪些目录用同一套。"""
-    return wfpath.is_private(p, rules or tk.private_rules())
+    try: return wfpath.is_private(p, rules or tk.private_rules())
+    except ValueError as e:
+        tk.decide("private_paths_fail_closed", path=str(p), why=str(e))
+        return True   # 配置正则写错时按私密处理：宁可不能用，也不能把边界当不存在
 
 
 def link_hops(p, hops=40):
@@ -86,7 +89,10 @@ def link_hops(p, hops=40):
 
 def named_private(p, rules=None):
     """按写法（不解析软链接）看是不是私密的：自己和每一级上级里有软链接时，链接的名字、链上每一环也算。"""
-    return wfpath.named_private(p, rules or tk.private_rules())
+    try: return wfpath.named_private(p, rules or tk.private_rules())
+    except ValueError as e:
+        tk.decide("private_paths_fail_closed", path=str(p), why=str(e))
+        return True   # 配置正则写错时按私密处理：宁可不能用，也不能把边界当不存在
 
 
 def _private_cover(roots, reads, keep_cred=(), skip=()):
@@ -261,7 +267,10 @@ def probe_box(scope_path, repo=None, files=()):
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
     back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path)
             if os.path.exists(p) and tk._under(p, hidden)]
-    back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
+    try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
+    except ValueError as e:
+        tk.decide("probe_box_failed", why=str(e)[:300])
+        return None   # 配置正则写错：探针按跑不了处理，调用方提醒主人；不能抛出去拖垮同一拍别的定时任务
     return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + cover + ["--tmpfs", tk.ROOT]
 
 

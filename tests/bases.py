@@ -6,6 +6,7 @@ Pos:    tests/ 的共用部分（#87 从按评审轮次的文件里收拢）
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -26,6 +27,20 @@ def scaffold_code():
     import ast
     tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
     return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
+
+def scaffold_hooks():
+    """scripts/scaffold.py 的 HOOKS：实例里要放的钩子文件。按语法树取，不运行脚手架。"""
+    import ast
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'HOOKS' for t in n.targets))
+
+
+def app_python_sources():
+    """app/ 下要按 Python 源码扫的文件：*.py，和第一行 shebang 认得出是 Python 的脚本（git 钩子 fcb-githook 没有 .py）。"""
+    for p in sorted((ROOT / 'app').rglob('*')):
+        if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
+
+
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 PRODUCT_THREAD_PREFIX = 'yb-bg-'

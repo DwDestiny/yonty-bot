@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
@@ -68,6 +69,40 @@ class WorkflowGuardTest(unittest.TestCase):
         self.write_projects(str(wf))
         self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
         self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
+
+    def test_internal_error_fails_closed_without_traceback(self):
+        """private_guard 依赖 hook_failclosed：坏 JSON 是内部异常，exit 2、不吐 traceback，原因写异常类型和具体消息。"""
+        r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input='not json',
+                           capture_output=True, text=True, env=self.e.clean_env())
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn('Traceback (most recent call last)', r.stderr)
+        self.assertIn('没跑成', r.stderr)
+        self.assertIn('JSONDecodeError', r.stderr); self.assertIn('Expecting value', r.stderr)
+
+    def test_failclosed_exit_2_even_when_stderr_is_closed(self):
+        """fd 2 已经写不进时也不能退回 1：护栏内部异常仍是失败关闭 exit 2。"""
+        r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input='not json',
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.e.clean_env(),
+                           preexec_fn=lambda: os.close(2))
+        self.assertEqual(r.returncode, 2)
+
+    def test_failclosed_survives_exception_str_raising(self):
+        """异常自己的 str() 再抛：写原因改用固定文字，退出码仍是 2。"""
+        hook = Path(__file__).resolve().parents[1] / 'app' / 'hooks' / 'hook_failclosed.py'
+        code = """import importlib.util, sys
+p = sys.argv[1]
+spec = importlib.util.spec_from_file_location('hfc', p)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.install()
+class Bad(Exception):
+    def __str__(self): raise RuntimeError('str also broken')
+raise Bad('x')
+"""
+        r = subprocess.run([sys.executable, '-c', code, str(hook)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn('Traceback (most recent call last)', r.stderr)
+        self.assertIn('没跑成', r.stderr)
+
 
 
 if __name__ == '__main__':

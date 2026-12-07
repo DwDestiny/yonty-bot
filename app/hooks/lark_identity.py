@@ -12,6 +12,9 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
           "bot"           只能用机器人身份
 """
 import json, os, re, shlex, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")

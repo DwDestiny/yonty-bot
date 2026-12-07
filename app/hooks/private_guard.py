@@ -10,16 +10,12 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
 import importlib.util, json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 HOME = os.path.expanduser("~")
 PRIVATE = os.environ.get("FCB_PRIVATE") == "1"
-try:
-    with open(os.environ["FCB_CONFIG"]) as f: full = json.load(f)
-except Exception:
-    full = {}
-cfg = full.get("private", {})
-
-
 def _load_wfpath():
     base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，wfpath.py 在它上一层
     p = os.path.join(base, "wfpath.py")
@@ -28,6 +24,15 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
+REDLINE_PREFIX = "机器人红线："
+try:
+    with open(os.environ["FCB_CONFIG"]) as f: full = json.load(f)
+except Exception as e:
+    sys.stderr.write(REDLINE_PREFIX + wfpath.config_read_line(e) + "\n")
+    sys.exit(2)
+cfg = full.get("private", {})
+
+
 data = json.load(sys.stdin)
 tool = data.get("tool_name", "")
 ti = data.get("tool_input") or {}
@@ -76,6 +81,11 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
 if PRIVATE:
     sys.exit(0)
 
+bad_private = [p for p in wfpath.regex_problems(full) if p["key"].startswith("private.paths")]
+if bad_private:
+    sys.stderr.write(REDLINE_PREFIX + wfpath.regex_problem_line(bad_private[0], wfpath.cfg_lang(full)) + "\n")
+    sys.exit(2)
+
 # 本实例 tasks.py 里“只带文字或编号、自己不读文件”的命令要放行：grant（申请读被拦路径，路径就写在命令里）、progress、ask、handback 等（正文里常提到私密路径）。
 # 不放行的话，下面“命令里出现私密路径就拦”会把拦下提示里教的 grant 这条路拦死，也把一句“读 ~/x 失败了”的进度拦掉（2026-12-05 Devin 真机上撞到，Claude 同理）。
 # 只认单独一条（可带前面的 cd … &&）、参数都是普通单词或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
@@ -114,7 +124,7 @@ for r in SCOPE_READ:
     text = re.sub(re.escape(r) + r"(?=/|\s|$|['\"])", "<范围内>", text)
 
 def block(msg):
-    sys.stderr.write("机器人红线：" + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 " + os.path.join(inst or ".", "tasks.py")
+    sys.stderr.write(REDLINE_PREFIX + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 " + os.path.join(inst or ".", "tasks.py")
                      + " grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n"); sys.exit(2)
 
 # 实例自己的运行态和主人私聊里收到的附件，一律按私密处理

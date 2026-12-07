@@ -622,7 +622,11 @@ def never(tk, perms):
     for r in perms.get("read") or []:
         p = _rp(r)
         if _under(p, [_rp(tk.ROOT)]): out.append(f"{r} 在机器人自己的目录里，谁都不能给")
-        elif tk.named_private(r) or g.never(tk, p): out.append(f"{r} 是私密目录或凭据，不能给成员")
+        else:
+            try: priv = tk.named_private(r)
+            except Exception as e: out.append(tk.tr("members.never.private_unknown", path=r, error=e))
+            else:
+                if priv or g.never(tk, p): out.append(tk.tr("members.never.private", path=r))
     return out
 
 

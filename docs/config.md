@@ -4,6 +4,8 @@
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
+`private.paths`、`command_guard[].match`、`devices[].match`、`irreversible` 这些正则驱动的护栏配置在生成实例和服务加载配置时校验。写错不会被当成“没有这条规则”跳过：启动和 `/status` 写明哪一项、怎么改，依赖它的护栏按失败关闭（先拦下或拒绝开工），改好后重启服务。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `name` | 必填 | 机器人在守则里的名字，建议和飞书应用名一致 |

@@ -101,7 +101,9 @@ def push_scan(lines):
         p = line.split()
         if len(p) != 4 or p[1] == ZERO: continue
         try: hits += scan(push_diff(p[1], p[3]))
-        except Exception as e: sys.stderr.write(f"密钥扫描没跑成（{type(e).__name__}），这次放行，靠评审。\n")
+        except Exception as e:
+            sys.stderr.write(f"密钥扫描没跑成（{type(e).__name__}），已拦下这次推送。修好扫描再推，不能靠评审放行。\n")
+            sys.exit(1)
     if not hits: return
     sys.stderr.write("密钥扫描：这次推送里疑似有密钥，已拦下：\n" + "\n".join(f"- {f}" + (f":{n}" if n else "") + f"（提交 {s}）{k}（{v}）" for s, f, n, k, v in hits[:12]) +
                      "\n把它从提交历史里去掉（后面的提交删了也不算，要改历史）；已经推过的要换掉密钥。确认是假的：在那一行末尾加注释 secret-scan: allow 再推。\n")

@@ -66,6 +66,62 @@ INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
+
+def hook_matcher_hit(matcher, tool="Bash"):
+    """Claude Code 的 matcher：空和 * 全中；纯工具名按 | 拆开精确匹配；其余当正则（大小写敏感、不锚定），坏正则不中。"""
+    if matcher in (None, "", "*"): return True
+    if not isinstance(matcher, str): return False
+    if re.fullmatch(r"[A-Za-z0-9_|]+", matcher): return tool in matcher.split("|")
+    try: hit = re.search(matcher, tool) is not None
+    except re.error as e: hit = e   # 坏正则在 Claude Code 里本来就不命中：负结果不是出错后的默认值
+    return hit is True
+
+
+def usable_hook_command(h):
+    """这组钩子里能在 Bash 工具调用前真跑起来的 shell 命令：类型是 command（没写按 command），命令去空白后非空。"""
+    return isinstance(h, dict) and h.get("type", "command") == "command" and isinstance(h.get("command"), str) and bool(h["command"].strip())
+
+
+def _hook_shape_problem(data):
+    """claude-settings.json 里 PreToolUse 这一段的形状错；返回写给主人看的位置。缺钩子不是形状错，按没有可用钩子报。"""
+    hooks = data.get("hooks")
+    if hooks is not None and not isinstance(hooks, dict): return tr("hooksettings.shape.hooks_object")
+    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+    if pre is not None and not isinstance(pre, list): return tr("hooksettings.shape.pre_list")
+    for gi, g in enumerate(pre or [], 1):
+        if not isinstance(g, dict): return tr("hooksettings.shape.group_object", group=gi)
+        if g.get("matcher") is not None and not isinstance(g.get("matcher"), str): return tr("hooksettings.shape.matcher_string", group=gi)
+        hs = g.get("hooks")
+        if hs is not None and not isinstance(hs, list): return tr("hooksettings.shape.group_hooks_list", group=gi)
+        for hi, h in enumerate(hs or [], 1):
+            if not isinstance(h, dict): return tr("hooksettings.shape.hook_object", group=gi, index=hi)
+            if "type" in h and not isinstance(h.get("type"), str): return tr("hooksettings.shape.hook_type_string", group=gi, index=hi)
+            if "command" in h and h.get("command") is not None and not isinstance(h.get("command"), str):
+                return tr("hooksettings.shape.hook_command_string", group=gi, index=hi)
+    return ""
+
+
+def settings_problem_lines(path=SETTINGS):
+    """实例 claude-settings.json 能不能作为验证护栏用。有问题返回一条用户可见写法：哪个文件、影响、怎么修。"""
+    try:
+        with open(path, encoding="utf-8") as f: text = f.read()
+    except FileNotFoundError: problem = tr("hooksettings.problem.missing")
+    except (OSError, UnicodeDecodeError) as e: problem = tr("hooksettings.problem.unreadable", error=e)
+    else:
+        if not text.strip(): problem = tr("hooksettings.problem.empty")
+        else:
+            try: data = json.loads(text)
+            except (json.JSONDecodeError, RecursionError) as e: problem = tr("hooksettings.problem.bad_json", error=e)
+            else:
+                if not isinstance(data, dict): problem = tr("hooksettings.problem.bad_shape")
+                elif shape := _hook_shape_problem(data): problem = tr("hooksettings.problem.shape", error=shape)
+                else:
+                    hooks = data.get("hooks")
+                    pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
+                    wired = any(hook_matcher_hit(g.get("matcher")) and any(usable_hook_command(h) for h in (g.get("hooks") or [])) for g in pre or [])
+                    if not wired: problem = tr("hooksettings.problem.no_pre")
+                    else: return []
+    return [tr("hooksettings.line", path=path, problem=problem)]
 def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)
 
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
@@ -705,11 +761,9 @@ def create(**fields):
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
     if fields.get("member") and "agent_req" not in fields:   # 调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）
-        try:
-            mm0 = members.get(_me(), fields["member"]) or {}
-            mreq0 = members.bound_agent_req(_me(), mm0)
-            if mreq0: fields["agent_req"] = mreq0
-        except Exception: pass
+        mm0 = members.get(_me(), fields["member"]) or {}
+        mreq0 = members.bound_agent_req(_me(), mm0)   # 成员绑定解析不出来就停下：不能把按它那一家批的权限悄悄换成不点名
+        if mreq0: fields["agent_req"] = mreq0
     req = str(fields.get("agent_req") or "").strip()
     if req:
         req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"))

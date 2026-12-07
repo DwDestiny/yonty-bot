@@ -11,24 +11,41 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用（matcher:
 为什么：把 MCP 换成命令行（如 mcporter）后，工具名的权限规则管不到它，只能按命令文字拦。
   按文字拦挡得住正常使用，挡不住存心绕过；凭据文件另由 credential_paths 拦。
 """
-import json, os, re, sys
+import importlib.util, json, os, re, sys
+import hook_failclosed as _hook_failclosed
 
+_hook_failclosed.install()
+
+def _load_wfpath():
+    base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    p = os.path.join(base, "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_command_guard_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
+RULE_PREFIX = "机器人规则："
 data = json.load(sys.stdin)
 if data.get("tool_name") != "Bash": sys.exit(0)
 cmd = (data.get("tool_input") or {}).get("command") or ""
 try:
-    with open(os.environ["FCB_CONFIG"]) as f: rules = json.load(f).get("command_guard") or []
-except Exception:
-    rules = []
+    with open(os.environ["FCB_CONFIG"]) as f: full = json.load(f)
+except Exception as e:
+    sys.stderr.write(RULE_PREFIX + wfpath.config_read_line(e) + "\n")
+    sys.exit(2)
+rules = full.get("command_guard") or []
+bad = [p for p in wfpath.regex_problems(full) if p["key"].startswith("command_guard")]
+if bad:
+    sys.stderr.write(RULE_PREFIX + wfpath.regex_problem_line(bad[0], wfpath.cfg_lang(full)) + "\n")
+    sys.exit(2)
 owner, private, task = os.environ.get("FCB_OWNER") == "1", os.environ.get("FCB_PRIVATE") == "1", bool(os.environ.get("FCB_TASK_ID"))
 who = {"anyone"}
 if task: who |= {"task"} | ({"owner_task"} if owner else set())
 elif owner: who |= {"owner"} | ({"owner_private"} if private else set())
 for r in rules:
-    try: hit = re.search(r.get("match") or "(?!)", cmd)
-    except re.error: hit = None
+    hit = re.search(r.get("match") or "(?!)", cmd)
     if hit and not who & set(r.get("allow") or []):
         why = r.get("why") or "这条命令这个会话不能用"
-        sys.stderr.write(f"机器人规则：{why}（{hit.group(0)}）。不要再试，也不要换别的命令或方式去做；需要的话请对方找主人。\n")
+        sys.stderr.write(f"{RULE_PREFIX}{why}（{hit.group(0)}）。不要再试，也不要换别的命令或方式去做；需要的话请对方找主人。\n")
         sys.exit(2)
 sys.exit(0)

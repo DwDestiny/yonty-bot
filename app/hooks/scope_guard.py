@@ -6,6 +6,9 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
 """
 import json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 WRITE = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 ALWAYS = ("TodoWrite", "ToolSearch")

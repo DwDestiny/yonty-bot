@@ -104,6 +104,29 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(g(o, 'rg -n wecom ~/work/app'), 0, '代码里出现 wecom 字样不拦')
         self.assertEqual(g(o, 'cat node_modules/@wecom/cli-linux-x64/bin/wecom mail'), 2)
 
+    def test_invalid_guard_regex_configs_fail_closed(self):
+        """config.json 的护栏正则写错：钩子不当这条规则不存在，命令先拦下，stderr 写明哪项和怎么改。"""
+        cfgp = self.inst / 'config.json'; orig = cfgp.read_text(encoding='utf-8')
+        cases = [
+            ({'command_guard': [{'match': '[', 'allow': ['owner_private']}]}, 'command_guard.py', 'command_guard 第 1 条'),
+            ({'devices': [{'name': 'x', 'match': '['}]}, 'device_guard.py', 'devices 第 1 条'),
+            ({'private': {'paths': ['[']}}, 'private_guard.py', 'private.paths 第 1 条'),
+        ]
+        try:
+            for patch, hook, key in cases:
+                cfg = json.loads(orig); cfg.update(patch)
+                cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+                r = self.bash(hook, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, 'echo hi')
+                self.assertEqual(r.returncode, 2, (hook, r.stderr))
+                self.assertIn(key, r.stderr); self.assertIn('重启服务', r.stderr)
+            cfgp.write_text('{bad json', encoding='utf-8')
+            for hook in ('command_guard.py', 'device_guard.py', 'private_guard.py'):
+                r = self.bash(hook, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, 'echo hi')
+                self.assertEqual(r.returncode, 2, (hook, r.stderr))
+                self.assertIn('config.json 读不了', r.stderr)
+        finally:
+            cfgp.write_text(orig, encoding='utf-8')
+
     def test_cross_im_read_switch(self):
         cfgp = self.inst / 'config.json'
         orig = cfgp.read_text(encoding='utf-8')
@@ -456,6 +479,21 @@ class ProjectWorkflowDenyTest(unittest.TestCase):
         self.assertEqual((self.inst / 'claude-settings.json').read_text(encoding='utf-8'), before)
         (self.inst / 'state' / 'projects.json').unlink()
         self.assertEqual(self.scaffold_run().returncode, 0)
+
+
+class HookFailClosedTest(unittest.TestCase):
+    """护栏入口内部抛异常时统一 exit 2，不能吐 traceback 以 1 退出被当成没拦。"""
+    def test_guard_hooks_fail_closed_on_bad_input(self):
+        import test_accept_flow as A
+        e = A.Inst(self)
+        hooks = ('lark_identity.py', 'private_guard.py', 'wecom_guard.py', 'git_guard.py', 'task_inbox.py', 'mcp_guard.py',
+                 'command_guard.py', 'device_guard.py', 'irreversible_gate.py', 'scope_guard.py', 'agent_hook.py')
+        for h in hooks:
+            p = e.inst / 'hooks' / h
+            r = subprocess.run([sys.executable, str(p)], input='{bad json', capture_output=True, text=True,
+                               env=e.clean_env(FCB_TASK_ID='1', FCB_OWNER='0', FCB_SCOPE=str(e.inst / 'no-scope.json')))
+            self.assertEqual(r.returncode, 2, (h, r.returncode, r.stderr[-300:]))
+            self.assertTrue(r.stderr.strip(), h)
 
 
 if __name__ == '__main__':

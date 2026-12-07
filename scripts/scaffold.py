@@ -31,7 +31,9 @@ def _load_wfpath():
 wfpath = _load_wfpath()
 
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
-def die(*errs): sys.exit("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs))
+def die(*errs):
+    sys.stderr.write("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs) + "\n")
+    sys.exit(2)   # 配置护栏读不出来时的拒绝生成：不能用普通异常退出码 1（钩子里 1 是“护栏没跑成”）
 
 def load_object(path, hint):
     try:
@@ -87,6 +89,8 @@ for k in ("credential_paths", "deny_extra", "allow_extra"):
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v): bad(k, '要写成字符串列表，例如 ["…"]'); CFG[k] = []
 _pv = sub(CFG, "private", "private").get("paths", [])
 if not isinstance(_pv, list) or not all(isinstance(x, str) for x in _pv): bad("private.paths", '要写成字符串列表，例如 ["…"]')
+for _rxbad in wfpath.regex_problems(CFG):
+    bad(wfpath.regex_problem_key(_rxbad, wfpath.cfg_lang(CFG)), wfpath.regex_problem_fix(_rxbad, wfpath.cfg_lang(CFG)))
 
 
 def read_project_workflows():
@@ -196,7 +200,8 @@ def workflow_values():
 _TEAM_WF, _WF_ALL = workflow_values()
 for _raw in dict.fromkeys(_WF_ALL):
     if _raw in WF_SPECIAL: continue
-    _p, _err = wfpath.validate(_raw, INST, CFG)
+    try: _p, _err = wfpath.validate(_raw, INST, CFG)
+    except ValueError as e: _p, _err = "", str(e)   # 私密正则已经在前面的配置错误里列出；这里不抛 Traceback
     if _err:
         _rp = wfpath.resolved_path(_raw, INST) if "软链接" in _err else ""
         _rem = wfpath.symlink_remedy(_raw, INST) if _rp else ""
@@ -271,7 +276,7 @@ if CFG.get("cross_im_read") and FEISHU_ON and WECOM_ON and not os.path.exists(CR
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
 CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "keyed.py", "skillhub.py", "deps.json")
-HOOKS = ("lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
+HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 
 def swap_link(target, path):

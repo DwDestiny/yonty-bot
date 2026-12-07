@@ -245,15 +245,15 @@ def tail_text(*parts, n=160):
 
 
 def foreign_deep(ag, ws):
-    """探针用的保守上级检查：_foreign 只查到 git 根；临时工作区在仓库外时，再一路查到家目录/根目录。"""
-    hit = ag.Agy({})._foreign(ws)
-    if hit: return hit
+    """探针用的保守上级检查：_foreign 只查到 git 根；临时工作区在仓库外时，再一路查到家目录/根目录。返回 (命中路径, git 错误)。"""
+    hit, err = ag.Agy({})._foreign(ws)
+    if hit or err: return hit, err
     d = os.path.realpath(ws)
     while True:
         for n in ag.AGY_DOTDIRS:
-            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
         up = os.path.dirname(d)
-        if up == d: return ""
+        if up == d: return "", ""
         d = up
 
 
@@ -270,9 +270,10 @@ def guard_workspace(ag, probe_root=None):
                 if init.returncode:
                     why = "临时工作区建不出 git 根：" + tail_text(init.stdout, init.stderr); shutil.rmtree(base, ignore_errors=True); continue
             cwd = os.path.join(base, "w"); os.mkdir(cwd)
-            foreign = foreign_deep(ag, cwd)
-            if foreign:
-                why = f"临时工作区上级有别的 agy 配置（{foreign}），测不出来"
+            foreign, foreign_err = foreign_deep(ag, cwd)
+            if foreign or foreign_err:
+                why = (ag.tr("agents.git_error.probe", "zh", error=foreign_err) if foreign_err else
+                       f"临时工作区上级有别的 agy 配置（{foreign}），测不出来")
                 shutil.rmtree(base, ignore_errors=True)
                 if probe_root: break
                 continue
@@ -331,7 +332,8 @@ def guard_once(argv, flags, model, timeout, probe_root=None):
         os.makedirs(os.path.join(cwd, ".agents"))
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
-        env = dict(os.environ, YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
+        env = dict(os.environ, FCB_CONFIG=os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json"),
+                   YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
         data = (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n").encode()
         try:
             rc, out, err, timed = run_group(argv + list(flags) + ["--model", model], data, timeout, cwd, env)

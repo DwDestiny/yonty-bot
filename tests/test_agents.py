@@ -222,6 +222,40 @@ class RegistryTest(unittest.TestCase):
                                 {'by': '测试', 'project': ''})
         self.assertFalse(ok); self.assertIn('demo', msg)
 
+    def test_foreign_git_lookup_distinguishes_not_repo_from_git_error(self):
+        """agents._foreign：不是 git 仓库就不往上扫；git 自己出错要带回原因，调用方拒绝开工。"""
+        e = Inst(self, lead=False); ag = e.t.agents
+        root = tempfile.mkdtemp(prefix='yb-foreign-'); self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, '.agents')); ws = os.path.join(root, 'ws'); os.makedirs(ws)
+        real = ag.subprocess.run
+        class R:
+            def __init__(self, rc, err): self.returncode, self.stdout, self.stderr = rc, '', err
+        try:
+            self.assertEqual(ag.Agy({})._foreign(ws), ('', ''), '不是仓库：不往上查，也不报错')
+            self.assertEqual(ag.Devin.foreign(ws), ('', ''))
+            broken = os.path.join(root, 'broken'); subprocess.run(['git', 'init', '-q', broken], check=True)
+            Path(broken, '.git', 'config').write_text('[bad\n', encoding='utf-8')
+            hit, err = ag.Agy({})._foreign(broken)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse failed', err)
+            hit, err = ag.Devin.foreign(broken)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse failed', err)
+            os.makedirs(e.t.tdir(88), exist_ok=True)
+            dv = ag.Devin({'bin': '/nonexistent/devin', 'model': 'swe-2-1-max'})
+            dv.command(e.t, {'id': 88, 'worktree': broken, 'repo': broken, 'role': '开发'}, '做', False, '', None)
+            self.assertIn('git rev-parse failed', dv.refused)
+            os.makedirs(os.path.join(ws, '.git'))   # 有仓库标记时，rev-parse 128 是仓库出错，不是“不是仓库”
+            ag.subprocess.run = lambda *a, **k: R(128, 'fatal: bad object config')
+            hit, err = ag.Agy({})._foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse', err); self.assertIn('bad object config', err)
+            hit, err = ag.Devin.foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('bad object config', err)
+            def boom(*a, **k): raise OSError('No such file or directory')
+            ag.subprocess.run = boom
+            hit, err = ag.Agy({})._foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse could not run', err)
+        finally:
+            ag.subprocess.run = real
+
     def test_help_lists_agent_registry(self):
         """tasks.py help dispatch / help member 的 --agent 名单就是 agents.AGENTS 的名单。"""
         e = Inst(self, lead=False)
@@ -331,10 +365,29 @@ class AgentTest(unittest.TestCase):
         s.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': 'sleep 1'}] * 5}]}}))
         self.assertEqual(run(ev('ls'), YB_HOOK_LIMIT=2).returncode, 2, '每个都不慢，加起来超时也拦')
         s.write_text(keep)
-        self.assertEqual(run('坏的').returncode, 2)
+        r = run('坏的')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('JSONDecodeError', r.stderr); self.assertIn('Expecting value', r.stderr)
         self.assertEqual(run(ev('ls'), YB_HOOK_LOG='/nonexistent/x').returncode, 2)
         s = self.e.inst / 'claude-settings.json'; s.write_text('{坏')
         self.assertEqual(run(ev('ls')).returncode, 2)
+
+    def test_agent_hook_reason_survives_exception_str_raising(self):
+        """agent_hook 最外层写异常消息；异常自己的 str() 再抛时退回固定文字，仍 exit 2。"""
+        hook = Path(self.t.agents.__file__).parent / 'hooks' / 'agent_hook.py'
+        code = """import json, sys
+sys.path.insert(0, sys.argv[2])
+class Bad(Exception):
+    def __str__(self): raise RuntimeError('str also broken')
+def bad_load(stream): raise Bad('x')
+json.load = bad_load
+p = sys.argv[1]
+exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {'__name__': '__main__', '__file__': p})
+"""
+        r = subprocess.run([sys.executable, '-c', code, str(hook), str(hook.parent)], input='{}', capture_output=True, text=True,
+                           env=self.e.clean_env(YB_HOOK_LOG=self.e.base / 'h.log'))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('护栏没跑成（unknown），按拦下处理', r.stderr); self.assertNotIn('str also broken', r.stderr)
 
     def test_zcode_hook_command_uses_absolute_interpreter(self):
         """ZCode 的护栏钩子命令：解释器写成绝对路径（sys.executable），和 agy、Devin 的外壳同一规矩。PATH 最前面的假 python3 起不到；

@@ -37,6 +37,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import app_python_sources as python_sources  # noqa: E402
 
 # 起子进程的函数：限定名 -> 程序是第几个位置参数；'shell' 表示第一个参数是整串交给 /bin/sh 的命令串
 SPAWN_ARG = {
@@ -435,12 +437,6 @@ def scan_source(src, rel='<memory>'):
     return _Src(src, rel).scan()
 
 
-def python_sources():
-    """app/ 下要扫的文件：*.py，和第一行 shebang 认得出是 Python 的脚本（git 钩子 fcb-githook 没有 .py）。"""
-    for p in sorted((ROOT / 'app').rglob('*')):
-        if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
-
-
 def scan_app():
     """app/ 下 Python 源码现在的全部发现：Counter({(文件, 作用域, 类别, 写法): 处数})，外加每条的位置。"""
     found, where = collections.Counter(), {}
@@ -479,11 +475,10 @@ LEGACY = {
     ('app/agents.py', '_spawn_group', 'spawn', 'argv'): (1, WRAP + '；同一个入口两种调用：只读清单（_cli_meta）三处都拿 self.bin() 当程序；零工具单轮（zero_launch）起的是看护进程（程序是 sys.executable），被测程序由看护用 execvp 起，命令由适配器的 zero_chat() 拼、别家是 bin() 的真实路径'),
     ('app/agents.py', 'ZCode.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'Agy.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
-    ('app/agents.py', 'Agy._foreign', 'spawn', 'git'): (1, BY_NAME),
+    ('app/agents.py', 'repo_root', 'spawn', 'git'): (1, BY_NAME),
     ('app/agents.py', 'Agy.usage', 'spawn', 'self.bin()'): (1, BIN),
     ('app/agents.py', 'Pi.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'devin_acp', 'spawn', 'cmd'): (1, '程序是启动参数 --bin 传进来的 self.bin()；' + BIN),
-    ('app/agents.py', 'Devin.foreign', 'spawn', 'git'): (1, BY_NAME),
     ('app/agents.py', 'Devin.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'Devin.usage', 'spawn', 'self.bin()'): (1, BIN),
     ('app/agents.py', 'summary', 'spawn', 'cmd'): (1, WRAP + '：智能体的命令由适配器的 command() 拼，别家是 bin() 的真实路径，Claude ' + CLAUDE),
@@ -555,7 +550,7 @@ LEGACY = {
     ('app/upgrade.py', 'sh', 'spawn', 'cmd'): (1, WRAP + '：调用方按名字起 git，另有两处是 sys.executable'),
     ('app/upgrade.py', 'missing_deps', 'which', 'shutil.which'): (1, '依赖检查只问装没装，不起程序'),
 }
-COUNT = 89   # 登记的总处数，等于 LEGACY 里处数的和。只许减
+COUNT = 88   # 登记的总处数，等于 LEGACY 里处数的和。只许减
 
 
 class ScannerRulesTest(unittest.TestCase):

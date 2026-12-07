@@ -64,7 +64,7 @@
 | `upgrade.py` | `/upgrade` 起的升级单元，新服务起不来就回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关，`bridge_channels.py` 起的子进程 |
-| `wfpath.py` | 工作流正文的安全读取入口、workflow 形状归一、软链接/硬链接和私密/凭据/系统目录判断，以及逐级 dir_fd 打开、原子写和安全删除助手，`members.py`、`team.py`、`tasks_box.py`、`scaffold.py`、`private_guard`、`skillhub.py`、`pack.py` 共用 |
+| `wfpath.py` | 工作流正文的安全读取入口、workflow 形状归一、软链接/硬链接和私密/凭据/系统目录判断、正则护栏配置校验，以及逐级 dir_fd 打开、原子写和安全删除助手，`members.py`、`team.py`、`tasks_box.py`、`scaffold.py`、护栏钩子、`skillhub.py`、`pack.py` 共用 |
 
 ## 子目录
 
@@ -83,6 +83,7 @@
 |---|---|
 | `agent_hook.py` | 别家智能体的总钩子：把实例 `claude-settings.json` 里的护栏原样跑一遍 |
 | `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子的兜底外壳 |
+| `hook_failclosed.py` | 各护栏入口共用的失败关闭兜底：未捕获异常写清原因并 exit 2 |
 | `hook_supervisor.py`、`wire_check.py` | 外壳的监管进程和外壳校验 |
 | `pi_guard.mjs` | Pi 的护栏扩展 |
 | `command_guard.py` | 按 `config.json` 的 `command_guard` 规则，限制哪些会话能跑某类 Bash 命令 |

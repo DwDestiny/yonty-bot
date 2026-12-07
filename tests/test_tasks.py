@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 
@@ -122,6 +122,19 @@ class TaskTest(unittest.TestCase):
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         for f in scaffold_code():   # 跟脚手架用同一份清单：新加的模块不会漏
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+        for f in scaffold_hooks():   # 这个类手工搭实例，也要像脚手架生成的实例一样有钩子和 settings；验证闸读不到 settings 会按线上语义失败关闭
+            d = cls.inst / 'hooks' / f; d.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(TEMPLATES / 'hooks' / f, d)
+        import shlex
+        hook = lambda f: {'type': 'command', 'command': f"{shlex.quote(sys.executable)} {shlex.quote(str(cls.inst / 'hooks' / f))}"}
+        settings = {'hooks': {
+            'PreToolUse': [
+                {'matcher': 'Bash', 'hooks': [hook('lark_identity.py'), hook('wecom_guard.py'), hook('git_guard.py')]},
+                {'matcher': 'Read|Grep|Glob|Bash|Edit|Write|NotebookEdit', 'hooks': [hook('private_guard.py')]},
+                {'matcher': 'mcp__.*', 'hooks': [hook('mcp_guard.py')]},
+                {'matcher': 'Bash', 'hooks': [hook('command_guard.py'), hook('device_guard.py'), hook('irreversible_gate.py')]},
+                {'matcher': '*', 'hooks': [hook('scope_guard.py')]}],
+            'PostToolUse': [{'matcher': '*', 'hooks': [hook('task_inbox.py')]}]}}
+        (cls.inst / 'claude-settings.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         shutil.copytree(TEMPLATES / 'roles', cls.inst / 'roles')
         gh = cls.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
         shutil.copy(TEMPLATES / 'hooks' / 'git' / 'fcb-githook', gh / 'fcb-githook')
@@ -645,6 +658,19 @@ class TaskTest(unittest.TestCase):
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
         finally: f.unlink(missing_ok=True)
 
+    def test_invalid_private_regex_is_visible_and_repo_check_refuses(self):
+        """private.paths 的正则写错：/status 明说怎么改，仓库检查失败关闭，不把这条规则当不存在。"""
+        bp, tp = list(self.b.CFG.get('private', {}).get('paths', [])), list(self.t.CFG.get('private', {}).get('paths', []))
+        cfg_file = self.inst / 'config.json'; keep_cfg = cfg_file.read_text(encoding='utf-8')
+        self.addCleanup(lambda: (self.b.CFG['private'].__setitem__('paths', bp), self.t.CFG['private'].__setitem__('paths', tp), cfg_file.write_text(keep_cfg, encoding='utf-8')))
+        self.b.CFG['private']['paths'] = bp + ['[']; self.t.CFG['private']['paths'] = tp + ['[']
+        cur = json.loads(keep_cfg); cur['private']['paths'] = list(cur.get('private', {}).get('paths', [])) + ['[']
+        cfg_file.write_text(json.dumps(cur, ensure_ascii=False), encoding='utf-8')
+        st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+        self.assertIn('private.paths 第 2 条', st); self.assertIn('重启服务', st)
+        repo, err = self.t.check_repo(str(self.repo))
+        self.assertIsNone(repo); self.assertIn('private.paths 第 2 条', err); self.assertIn('重启服务', err)
+
     def test_status_warns_when_agy_controller_prompt_is_too_long(self):
         """S9：主控是 agy、守则太长：/status 里写出来（各节多大），不等 agy 拒绝开工才发现。没超就一个字不加。"""
         ev = self.ev('/status', chat_type='p2p')
@@ -1057,6 +1083,7 @@ class TaskTest(unittest.TestCase):
 
     def test_verify_command_goes_through_guards(self):
         settings = self.inst / 'claude-settings.json'
+        settings_original = settings.read_text(encoding='utf-8')
         settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [
             {'type': 'command', 'command': f'{sys.executable} {TEMPLATES / "hooks" / "git_guard.py"}'}]}]}}))
         try:
@@ -1067,7 +1094,117 @@ class TaskTest(unittest.TestCase):
             self.assertFalse(ok); self.assertIn('护栏', out)
             ok, _ = self.t.run_verify(dict(t, verify='true'))
             self.assertTrue(ok)
-        finally: settings.unlink()
+        finally: settings.write_text(settings_original, encoding='utf-8')
+
+    def test_settings_missing_or_bad_is_visible_and_verify_fails_closed(self):
+        """claude-settings.json 没了、坏了、空着、没有可用 PreToolUse 钩子：/status 和启动体检写明哪个文件、所有验证会拦、怎么修；验证回执同样写清。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        no_pre = json.dumps({'permissions': {'deny': []}})
+        empty_command = json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': ''}]}]}})
+        space_command = json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': '   '}]}]}})
+        wrong_tool = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Write|Edit', 'hooks': [{'command': 'true'}]}]}})
+        lower_bash = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'bash', 'hooks': [{'command': 'true'}]}]}})
+        empty_mix = json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Write', 'hooks': [{'command': 'true'}]}, {'matcher': '*', 'hooks': [{'command': ''}]}]}})
+        for label, write in (('missing', None), ('bad-json', '{坏'), ('empty', ''), ('no-pre', no_pre), ('empty-command', empty_command),
+                             ('space-command', space_command), ('wrong-tool', wrong_tool), ('lower-bash', lower_bash), ('empty-mix', empty_mix)):
+            with self.subTest(label):
+                if write is None: settings.unlink()
+                else: settings.write_text(write, encoding='utf-8')
+                lines = self.b.config_problem_lines()
+                self.assertTrue(lines, label)
+                line = lines[0]
+                self.assertIn('claude-settings.json', line); self.assertIn('所有验证都会被拦下', line); self.assertIn('重跑 scaffold 升级会补上', line)
+                st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+                self.assertIn('claude-settings.json', st); self.assertIn('所有验证都会被拦下', st); self.assertIn('重跑 scaffold 升级会补上', st)
+                why = self.t.guard_check('true', t)
+                self.assertIn('claude-settings.json', why); self.assertIn('所有验证都会被拦下', why); self.assertIn('重跑 scaffold 升级会补上', why)
+                v = self.t.run_verify(t)
+                self.assertEqual(v.kind, 'infra'); self.assertIn('claude-settings.json', v[1]); self.assertIn('所有验证都会被拦下', v[1]); self.assertIn('重跑 scaffold 升级会补上', v[1])
+                settings.write_text(keep, encoding='utf-8')
+
+    def test_settings_shape_errors_are_reported_not_thrown(self):
+        """hooks 写成整数、PreToolUse 写成字典、hooks 组或 command 类型不对：不抛 TypeError，/status 和验证都按“形状不对”失败关闭。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        cases = [
+            ('hooks-number', {'hooks': 5}, 'hooks 要写成对象'),
+            ('pre-dict', {'hooks': {'PreToolUse': {}}}, 'hooks.PreToolUse 要写成列表'),
+            ('group-hooks-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': 5}]}}, 'hooks 要写成列表'),
+            ('group-hooks-string', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': 'abc'}]}}, 'hooks 要写成列表'),
+            ('command-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': 5}]}]}}, 'command 要写成字符串'),
+            ('mixed-command-number', {'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'command': 5}]}, {'matcher': '*', 'hooks': [{'command': 'true'}]}]}}, 'command 要写成字符串'),
+        ]
+        for label, data, detail in cases:
+            with self.subTest(label):
+                settings.write_text(json.dumps(data), encoding='utf-8')
+                lines = self.b.config_problem_lines()
+                self.assertTrue(lines, label)
+                self.assertIn('形状不对', lines[0]); self.assertIn(detail, lines[0]); self.assertIn('所有验证都会被拦下', lines[0])
+                st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+                self.assertIn('形状不对', st); self.assertIn(detail, st)
+                self.assertEqual(self.t.guard_check('true', t), lines[0])
+
+    def test_config_check_error_is_visible_in_status(self):
+        """配置体检自己抛出没料到的错：/status 不能悄悄吞掉这一项；启动体检共用的安全入口也不抛。"""
+        real = self.b.config_problem_lines
+        def broken(): raise RuntimeError('注入：体检坏了')
+        self.b.config_problem_lines = broken
+        try:
+            lines = self.b.config_problem_lines_or_error()
+            self.assertEqual(len(lines), 1); self.assertIn('配置护栏检查没跑成', lines[0]); self.assertIn('RuntimeError', lines[0])
+            st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+            self.assertIn('配置护栏检查没跑成', st); self.assertIn('RuntimeError', st)
+        finally:
+            self.b.config_problem_lines = real
+
+    def test_verify_gate_blocks_when_hook_command_is_dead(self):
+        """钩子命令起不来不是放行：exit 2 是明确拦，127/1 这类非零都是钩子坏了，同样拦并说清。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        for bad, rc in ((keep.replace(sys.executable, '/不存在的/python3'), '127'), (keep.replace(sys.executable, '/bin/false'), '1')):
+            self.assertNotEqual(bad, keep)
+            settings.write_text(bad, encoding='utf-8')
+            why = self.t.guard_check('true', t)
+            self.assertIn('钩子坏了', why); self.assertIn('退出码 ' + rc, why); self.assertIn('claude-settings.json', why); self.assertIn('重跑 scaffold 升级', why)
+        settings.write_text(keep, encoding='utf-8')
+        self.assertIsNone(self.t.guard_check('true', t))
+
+    def test_hook_matcher_follows_claude_code_rules(self):
+        """matcher 按 Claude Code 的规则：空和 * 全中；纯工具名列表按 | 精确匹配；其余正则大小写敏感、不锚定；坏正则不中。没有因此剩下可用钩子时，验证失败关闭。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        write = lambda matcher: settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': matcher, 'hooks': [{'type': 'command', 'command': 'true'}]}]}}), encoding='utf-8')
+        for matcher in ('Bash', 'Bash|Write', '*', '', '^Bash$', 'B.*h', 'as.'):
+            with self.subTest(matcher=matcher):
+                write(matcher)
+                self.assertEqual(self.b.config_problem_lines(), [])
+                self.assertIsNone(self.t.guard_check('true', t))
+        for matcher in ('Write|Edit', 'bash', 'as', '['):
+            with self.subTest(matcher=matcher):
+                write(matcher)
+                self.assertTrue(self.b.config_problem_lines(), matcher)
+                why = self.t.guard_check('true', t)
+                self.assertIn('没有能在 Bash 上跑', why)
+
+    def test_bad_matcher_does_not_run_and_valid_hooks_still_run(self):
+        """坏 matcher 在 Claude Code 里不是命中：这一组不跑；别的组里有能跑的钩子时，别的组照跑。"""
+        settings = self.inst / 'claude-settings.json'; keep = settings.read_text(encoding='utf-8')
+        self.addCleanup(lambda: settings.write_text(keep, encoding='utf-8'))
+        n = self.new_task(verify='true')
+        t = dict(self.t.load(n), worktree=str(self.repo))
+        block = sys.executable + " -c 'import sys; sys.stderr.write(\"坏 matcher 跑了\"); sys.exit(2)'"
+        settings.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '[', 'hooks': [{'type': 'command', 'command': block}]},
+                                                                  {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'true'}]}]}}), encoding='utf-8')
+        self.assertIsNone(self.t.guard_check('true', t))
 
     def test_task_checkpoint_hands_back_and_resumes(self):
         bindir = self.fake_bin('sys.stdin.read()\nprint(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "result": "干了一半", "is_error": True, "total_cost_usd": 20, "session_id": "x"}))\n')

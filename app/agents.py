@@ -488,6 +488,31 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 HOOK_LOG_TARGET_MAX = 500
 
 
+def _git_marker(ws):
+    """ws 或它的上级里有没有 .git：(有, 查这件事本身出的错)。只用文件系统事实，不看 git 的提示文字。"""
+    d = os.path.realpath(ws)
+    while True:
+        try:
+            os.lstat(os.path.join(d, ".git")); return True, ""
+        except FileNotFoundError: pass
+        except OSError as e: return False, f"cannot check .git under {d}: {e.strerror or type(e).__name__}"
+        up = os.path.dirname(d)
+        if up == d: return False, ""
+        d = up
+
+
+def repo_root(ws):
+    """git 工作区的根：(根, 错误)。rev-parse 退出码加 .git 存在性一起判：成功才是仓库；128 且上下都没有 .git 才按不是仓库；其余都按出错拒绝。"""
+    try: r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError as e: return "", f"git rev-parse could not run ({e.strerror or type(e).__name__})"
+    if r.returncode == 0 and r.stdout.strip(): return os.path.realpath(r.stdout.strip()), ""
+    marker, merr = _git_marker(ws)
+    if merr: return "", merr
+    detail = (r.stderr or r.stdout or "").strip()
+    if r.returncode == 128 and not marker: return "", ""
+    return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
+
+
 def foreign_above(ws):
     """ws 的每一级上级（一直查到根）里有没有 agy、Devin 会一并加载的配置目录，有就返回它的路径。
     给实例目录外的临时工作区用（零工具单轮）：上级不一定属于主人，别人放的 .agents、.devin 不能让它加载。ws 自己由适配器开工前查。"""
@@ -563,19 +588,18 @@ def _own_pgid():
 
 
 def _kill_group(pgid):
-    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
+    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。
+    组已经不在是收尾的正常抢尾；权限不够、系统调用自己出错都交给调用方写进失败原因，不能当杀成了。"""
     if not pgid or pgid == _own_pgid(): return False
     try: os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError): pass
+    except ProcessLookupError: pass
     return True
 
 
 def _kids_of(pid):
-    """/proc 里父进程是 pid 的进程号。"""
+    """/proc 里父进程是 pid 的进程号。/proc 整个读不到不是“没有孩子”：交给调用方写进失败原因。"""
     out = []
-    try: names = os.listdir("/proc")
-    except OSError: return out
-    for d in names:
+    for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
         except (OSError, ValueError, IndexError): continue
@@ -623,10 +647,10 @@ class _JsonObjects:
                 if len(self.buf) - self.start > self.cap: self.reason = tr("agents.zero_too_long", cap=self.cap)
                 break
             try: o = json.loads(self.buf[self.start:self.pos + 1])
-            except ValueError:
-                self.reason = tr("agents.zero_bad_json"); break
-            objs.append(o)
-            self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
+            except ValueError: self.reason = tr("agents.zero_bad_json")
+            else:
+                objs.append(o)
+                self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
         return objs, self.reason
 
     def finish(self):
@@ -657,22 +681,30 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
     tail, err, last, why, target = bytearray(), bytearray(), [], [], [0]
     stop = threading.Event()
     def kill_pid(pid):
-        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。"""
+        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。进程已经退出是收尾的正常抢尾；别的错误交给 kill() 写进失败原因。"""
         if pid and pid != os.getpid():
             try: os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError): pass
+            except ProcessLookupError: pass
     def kill():
         """杀被测程序那一组（它自己 setsid 过的组；组号没报上来就先找看护的孩子），再按进程号补一刀（它自己又换过组时组杀不到它）。
         看护进程留着：被测程序一死，它那些成了孤儿的后代（setsid 出去的也是）归看护，由看护逐个杀掉，所以这里不动看护。
-        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。"""
-        pg = target[0]
-        if not pg:   # 组号没报上来：看护的孩子就是被测程序
-            for kid in _kids_of(p.pid):
-                if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
-                kill_pid(kid)
-            return
-        if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
-        kill_pid(pg)
+        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。杀不动也不是清干净了：同样记成失败。"""
+        try:
+            pg = target[0]
+            if not pg:   # 组号没报上来：看护的孩子就是被测程序
+                for kid in _kids_of(p.pid):
+                    if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
+                    kill_pid(kid)
+                return
+            if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
+            kill_pid(pg)
+        except OSError as e:
+            why.insert(0, tr("agents.zero_kill_failed", error=e))
+    def pipe_failed(stream, error):
+        """管道读写自己出错：不是 EOF，也不是对端正常离场；这一轮按没跑成交回。"""
+        if stop.is_set(): return
+        why.append(tr("agents.zero_pipe_error", agent=agent, stream=stream, error=error))
+        kill(); stop.set()
     def feed_in():
         """提示交给被测程序就关写端（读到 EOF 才开工的程序等着它）。写端只归这个线程关。"""
         data = stdin.encode("utf-8")
@@ -682,7 +714,8 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                 try: n = os.write(in_w, data[:65536])
                 except BlockingIOError: continue
                 data = data[n:]
-        except OSError: pass   # 对面不读就关了管道：提示送不到也不卡住这边
+        except BrokenPipeError: pass   # 对面不读就关了管道：它交回什么由读端判，提示写端不卡住这边
+        except OSError as e: pipe_failed("stdin", e)
         finally:
             try: os.close(in_w)
             except OSError: pass
@@ -711,7 +744,7 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                     for x in feed.feed(o):
                         if x.get("type") == "result": last[:] = [x]
                     if feed.trouble: why.append(feed.trouble); kill(); stop.set(); return
-        except OSError: pass   # 管道断了
+        except OSError as e: pipe_failed("stdout", e)
         finally:
             try: os.close(out_r)
             except OSError: pass
@@ -724,7 +757,7 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                 except BlockingIOError: continue
                 if not data: return
                 err.extend(data); del err[:-2000]
-        except OSError: pass
+        except OSError as e: pipe_failed("stderr", e)
         finally:
             try: os.close(err_r)
             except OSError: pass
@@ -732,10 +765,13 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
     others = [threading.Thread(target=feed_in, daemon=True), threading.Thread(target=drain, daemon=True)]
     for t in [judge_th] + others: t.start()
     try:
-        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来
+        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来；报不上来不能当围栏边界已经确认
+            report_bad = False
             try:
                 if select.select([rep_r], [], [], 2.0)[0]: target[0] = int(os.read(rep_r, 64) or 0)
-            except (OSError, ValueError): pass
+            except (OSError, ValueError): report_bad = True
+            if report_bad or not target[0]: why.append(tr("agents.zero_report_missing", agent=agent))
+        else: target[0] = p.pid   # 没有看护进程的系统：被测程序自己开了新会话，进程号就是组号
         judge_th.join(limit)
         if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60)))
     finally:
@@ -988,16 +1024,17 @@ class Agy:
         return got
 
     def _foreign(self, ws):
-        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录。agy 会一并加载（实测会读上级仓库根的 .agents），同名钩子能关掉我们的。"""
+        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
+        取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
         ws = os.path.realpath(ws)
-        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        top, err = repo_root(ws)
+        if err or not top: return "", err
         d = ws
         while d != top and d.startswith(top + os.sep):
             d = os.path.dirname(d)
             for n in AGY_DOTDIRS:
-                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
-        return ""
+                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
+        return "", ""
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
@@ -1007,7 +1044,8 @@ class Agy:
         except (OSError, ValueError): mine = {}
         if now is None: return "工作区里 agy 的配置目录有软链接"
         if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-        up = self._foreign(ws)
+        up, up_err = self._foreign(ws)
+        if up_err: return tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
         if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
@@ -1855,14 +1893,17 @@ class Devin:
 
     @staticmethod
     def foreign(ws):
-        """ws 本身和往上到仓库根的 .devin 目录：仓库自带的 Devin 配置（钩子、MCP）Devin 会照样加载，钩子在本机直接跑、不过护栏（2026-12-04 实测）。有就不开工。"""
+        """ws 本身和往上到仓库根的 .devin 目录：(命中的路径, git 错误)。仓库自带的 Devin 配置会照样加载，钩子不过护栏。
+        非仓库工作区自己的 .devin 也照拦；再往上取不到仓库根时不扫，git 自己出错由调用方拒绝开工并说清。"""
         ws = os.path.realpath(ws)
-        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        own = os.path.join(ws, ".devin")
+        if os.path.lexists(own): return own, ""
+        top, err = repo_root(ws)
+        if err or not top: return "", err
         d = ws
         while True:
-            if os.path.lexists(os.path.join(d, ".devin")): return os.path.join(d, ".devin")
-            if d == top or not d.startswith(top + os.sep): return ""
+            if os.path.lexists(os.path.join(d, ".devin")): return os.path.join(d, ".devin"), ""
+            if d == top or not d.startswith(top + os.sep): return "", ""
             d = os.path.dirname(d)
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
@@ -1925,14 +1966,16 @@ class Devin:
             cwd = os.path.join(tk.tdir(t["id"]), "devin-cloud-cwd"); os.makedirs(cwd, exist_ok=True)   # 云端会话的工作目录给一个空的
             cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), "")   # 实例守则不写进云端会话能读到的配置里
             return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), cloud=dc, cwd=cwd), prompt
-        f = self.foreign(t["worktree"])
-        self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
+        f, ferr = self.foreign(t["worktree"])
+        self.refused = (tr("agents.git_error.devin_command", getattr(tk, "LANG", "zh"), error=ferr) if ferr else
+                        f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else "")
         if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
         return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), review=t.get("role") == "评审"), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
-        f = self.foreign(ws)
+        f, ferr = self.foreign(ws)
+        if ferr: return None, "", tr("agents.git_error.devin_chat", getattr(tk, "LANG", "zh"), error=ferr)
         if f: return None, "", f"工作区里有不是服务写的 Devin 配置（{f}），它的钩子不过护栏，不起 Devin"
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
@@ -2087,12 +2130,10 @@ def _deps_bin(name):
 
 
 def _deps_install(name):
-    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。"""
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
-            return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
-    except (OSError, ValueError):
-        return ""
+    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。
+    deps.json 读不到、坏了就抛错，不当成没登记：原因由 how_to 写进回执。"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
+        return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
 
 
 def _exe(p, script_ok=False):
@@ -2516,11 +2557,16 @@ def _candidate_names(prefer, fallback):
 
 
 def how_to(name, status):
-    """这家现在用不了、要主人亲手处理时，主人该怎么办：没装给装法（deps.json 按各家登记的 install），
+    """这家现在用不了、要主人亲手处理时，主人该怎么办：没装给装法（deps.json 按各家登记的 install；
+    deps.json 读不到、坏了不悄悄当成没登记，回执里写明是哪份清单、什么错，通用装法照给），
     没登录给主人自己在终端里跑的登录命令（适配器类上登记的 login_cmd）。所有说“没装 / 没登录”的回执都从这里取，不各写各的；
     别的状况、给不出具体办法的，返回空串。返回的话不带句尾标点，由接它的人补。"""
     if status == "not_installed":
-        return tr("agents.how_install", install=_deps_install(name) or tr("agents.install_doc"))
+        try: install = _deps_install(name)
+        except (OSError, ValueError) as e:
+            detail = type(e).__name__ + (f": {e}" if isinstance(e, json.JSONDecodeError) else "")
+            return tr("agents.how_install_broken", error=detail, install=tr("agents.install_doc"))
+        return tr("agents.how_install", install=install or tr("agents.install_doc"))
     if status == "not_logged_in":
         cls = AGENTS.get(name)
         cmd = getattr(cls, "login_cmd", None)

@@ -67,7 +67,7 @@ def workflow(c=None, inst=None, cfg=None):
     try:
         r = wfpath.read_secure(os.path.join(WF_DIR, BUILTIN_WF) if on else v, inst or ROOT, cfg or {})
         txt, f, err = r.body, r.content_path, ""
-    except wfpath.WorkflowError as e:
+    except (wfpath.WorkflowError, ValueError) as e:
         txt, f, err = "", wfpath.content_file(os.path.join(WF_DIR, BUILTIN_WF) if on else str(v)), str(e)
     if err and v and v not in WF_BUILTIN and v != WF_OFF:
         err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "")
