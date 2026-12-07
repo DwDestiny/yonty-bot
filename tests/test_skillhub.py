@@ -103,6 +103,41 @@ class RegisterTest(unittest.TestCase):
         symlinked = self.base / 'src-link'; os.symlink(self.src, symlinked)
         self.assertFalse(self.register('srclink', symlinked)['ok'])
 
+    def test_forbidden_source_spellings_are_judged_by_opened_identity(self):
+        state = str((self.inst / 'state').resolve())
+        cases = ['/' + state, '//' + state, state.replace('/state', '/./state', 1), state + '/']
+        xdir = os.path.join(state, 'x')
+        if not os.path.isdir(xdir): os.mkdir(xdir)
+        cases.append(state + '/x/../')
+        link = self.base / 'source-forbidden-link'; os.symlink(state, link, target_is_directory=True)
+        cases.append(str(link))
+        for i, src in enumerate(cases):
+            with self.subTest(src=src):
+                r = self.register('bad' + str(i), src)
+                self.assertFalse(r['ok'], r)
+                self.assertIn('forbidden', r['error'], r)
+
+    def test_wire_receipt_encodes_utf8_and_escapes_unsafe_names(self):
+        bad = skill_src(self.base / 'bad-wire')
+        fd = os.open(os.fsencode(bad / 'bad-\udcff.txt'), os.O_WRONLY | os.O_CREAT, 0o644)
+        os.close(fd)
+        wire = skillhub.wire(self.tk, {'do': 'register', 'name': 'badwire', 'from': str(bad)}, {'write': True})
+        wire.encode('utf-8')
+        r = json.loads(wire)
+        self.assertFalse(r['ok'], r)
+        self.assertIn('non-UTF-8', r['error'])
+        self.assertIn('\\udcff', wire)
+
+    def test_wire_exit_replaces_unencodable_output_with_fixed_error(self):
+        orig = skillhub.list_payload
+        skillhub.list_payload = lambda tk: {'ok': True, 'skills': [{'name': 'bad\udcff'}]}
+        try: wire = skillhub.wire(self.tk, {'do': 'list'}, {'write': True})
+        finally: skillhub.list_payload = orig
+        wire.encode('utf-8')
+        r = json.loads(wire)
+        self.assertFalse(r['ok'], r)
+        self.assertIn('E_RECEIPT', r['error'], r)
+
     def test_register_rejects_unsafe_entries_and_leaves_no_partial_tree(self):
         cases = []
         d = skill_src(self.base / 'withlink'); os.symlink('SKILL.md', d / 'ln'); cases.append(('withlink', d))

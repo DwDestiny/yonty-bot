@@ -635,6 +635,32 @@ class ProjectTurnTest(OC.Harness):
         self.assertTrue(rs[1]['ok'])   # 看可以
         self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
 
+    def test_svc_without_owner_private_audience_is_refused_before_business_validation(self):
+        req = {'do': 'set', 'project': 'no-such-project', 'member': '负责人'}
+        before = json.loads((self.e.inst / 'state' / 'projects.json').read_text(encoding='utf-8'))
+        for aud in ('', '小王群聊'):
+            with self.subTest(aud=aud):
+                tok = self.b.box_open('p2p:mate-not-owner', 'project-svc-' + (aud or 'empty'), svc=True, aud=aud)
+                self.b.grant(os.getpid(), {'box': tok})
+                try:
+                    self.b.box_expect(tok, {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'python3 tasks.py project --do set'}}]}})
+                    r = self.b.box_now(os.getpid(), 'project', dict(req))
+                finally:
+                    self.b.ungrant(os.getpid())
+                self.assertIn('err', r, r)
+                self.assertIn('主人私聊', r['err'], r)
+                self.assertNotIn('没有项目', r['err'], r)
+        after = json.loads((self.e.inst / 'state' / 'projects.json').read_text(encoding='utf-8'))
+        self.assertEqual(after, before)
+
+    def test_forged_history_and_audience_without_service_proof_are_not_write_proof(self):
+        self.e.task(owner=True, chat='mate-not-owner')
+        key = 'p2p:mate-not-owner'
+        self.assertFalse(self.b.owner_chain_write(key, False, ''))
+        self.assertFalse(self.b.owner_chain_write(key, False, self.b.OWNER_NAME + '私聊'))
+        self.assertFalse(self.b.owner_chain_write(key, True, ''))
+        self.assertTrue(self.b.owner_chain_write(key, True, self.b.OWNER_NAME + '私聊'))
+
     def test_assign_line_via_commands(self):
         add = lambda n: (['member', '--do', 'add', '--name', n, '--repo', str(self.e.repo), '--intro', '干活的', '--objective', '做好'], '')
         self.turns([('好', [add('Amy'), (['line', '--do', 'open', '--name', 'A', '--member', '负责人'], ''), (['line', '--do', 'assign', '--name', 'A', '--member', 'Amy'], ''),

@@ -118,17 +118,27 @@ class _SecureLock:
 
 
 def json_text(x):
-    """进 JSON 回执或日志的错误文字：非 UTF-8 代理字符换成可编码的替代符，保证回执始终是合法 JSON。"""
-    return str(x).encode("utf-8", "replace").decode("utf-8")
+    """进 JSON 回执或日志的错误文字：孤代理、控制字符和双向/零宽格式符都写成 ASCII 转义。"""
+    return wfpath.safe_display(x)
 
 
 def shown_path(x):
-    """给错误文字用的路径：正常 UTF-8 原样，代理字符写成反斜杠转义。"""
-    return str(x).encode("utf-8", "backslashreplace").decode("utf-8")
+    """给错误文字用的路径：正常 UTF-8 原样，代理字符和控制字符写成反斜杠转义。"""
+    return wfpath.safe_display(x)
 
 
 def fail(error, **kw):
     return dict({"ok": False, "error": json_text(error)}, **kw)
+
+
+def receipt_wire(out):
+    """skillhub 一行 JSON 回执的唯一出口：序列化后按真实 UTF-8 编码核一次，失败回固定错误码。"""
+    try:
+        wire = json.dumps(out, ensure_ascii=False)
+        wire.encode("utf-8")
+        return wire
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError):
+        return json.dumps({"ok": False, "error": "E_RECEIPT: receipt encoding failed"}, ensure_ascii=False)
 
 
 def valid_name(name): return bool(NAME_RE.fullmatch(str(name or "")))
@@ -968,10 +978,10 @@ def alert_text(name):
 def wire(tk, req, ctx):
     """Execute one skillhub operation. Mutations follow project --do set permission: ctx.write and no member caller."""
     do = str((req or {}).get("do") or "")
-    if do == "list": return json.dumps(list_payload(tk), ensure_ascii=False)
-    if do not in ("register", "mount", "unmount", "delete"): return json.dumps(fail("--do must be register, list, mount, unmount or delete"), ensure_ascii=False)
+    if do == "list": return receipt_wire(list_payload(tk))
+    if do not in ("register", "mount", "unmount", "delete"): return receipt_wire(fail("--do must be register, list, mount, unmount or delete"))
     if not (ctx or {}).get("write") or (ctx or {}).get("caller"):
-        return json.dumps(fail("skillhub changes are only available on the owner's private controller chain"), ensure_ascii=False)
+        return receipt_wire(fail("skillhub changes are only available on the owner's private controller chain"))
     try:
         if do in ("register", "mount", "unmount", "delete") and not valid_name(req.get("name")):
             out = fail("invalid skill name")
@@ -983,4 +993,4 @@ def wire(tk, req, ctx):
         else: out = delete(tk, req.get("name"))
     except (OSError, ValueError, wfpath.WorkflowError) as e:
         out = fail(str(e))
-    return json.dumps(out, ensure_ascii=False)
+    return receipt_wire(out)

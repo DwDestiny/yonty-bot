@@ -278,6 +278,17 @@ class SecureRead(unittest.TestCase):
         w = self.read_project(os.path.join(middle, 'real-wf'))
         self.assertEqual(w['body'], ''); self.assertIn('软链接', w.get('error', ''))
 
+    def test_forbidden_workflow_spellings_are_judged_by_opened_identity(self):
+        wf = self.write_wf(os.path.join(self.e.work, 'secret', 'wf-spelling'), 'SPELLING-CANARY')
+        cases = ['/' + wf, '//' + wf, wf.replace('/wf-spelling', '/./wf-spelling', 1), wf + '/']
+        parent, leaf = os.path.dirname(wf), os.path.basename(wf)
+        cases.append(parent + '/../' + leaf)
+        for path in cases:
+            with self.subTest(path=path):
+                w = self.read_project(path)
+                self.assertEqual(w['body'], '', (path, w))
+                self.assertNotIn('SPELLING-CANARY', w['body'])
+
     def test_root_replaced_by_a_symlink_after_saving_is_rejected(self):
         f = os.path.join(self.e.work, 'one.md')
         with open(f, 'w', encoding='utf-8') as x: x.write('ORIGINAL')

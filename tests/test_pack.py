@@ -350,6 +350,55 @@ class HardeningTest(PackBase):
         finally:
             self.t.CFG = old; shutil.rmtree(relroot, ignore_errors=True)
 
+    def test_forbidden_entry_spellings_are_judged_by_opened_identity(self):
+        state = str(self.e.inst / "state")
+        home = os.path.realpath(os.path.expanduser("~"))
+        hparent = os.path.dirname(home)
+        cases = [
+            "/" + state,
+            "//" + state,
+            state.replace("/state", "/./state", 1),
+            state + "/",
+            hparent + "/.." + home,
+        ]
+        link = Path(self.dir) / "pack-forbidden-link"
+        os.symlink(state, link, target_is_directory=True)
+        cases.append(str(link))
+        for path in cases:
+            with self.subTest(path=path):
+                out = self.validate(path)
+                self.assertIn("E_PACK_DIR", self.codes(out), (path, out))
+
+    def test_receipt_wire_escapes_nonutf8_names_and_bounds_long_names(self):
+        p = self.make_pack()
+        fd = os.open(os.fsencode(str(p)) + b"/bad-\xff.md", os.O_WRONLY | os.O_CREAT, 0o644)
+        os.close(fd)
+        wire = self.pack.command(self.t, {"do": "validate", "dir": str(p)})
+        wire.encode("utf-8")
+        rec = json.loads(wire)
+        self.assertIn("E_PACK_LAYOUT", self.codes(rec), rec)
+        self.assertIn("\\udcff", wire, wire)
+        self.assertNotIn("\udcff", rec["errors"][-1]["path"] + rec["errors"][-1]["msg"])
+
+        long_name = "a" * 240 + ".md"
+        def edit(m, p): m["members"][0]["persona_file"] = long_name
+        wire = self.pack.command(self.t, {"do": "validate", "dir": str(self.make_pack(edit))})
+        wire.encode("utf-8")
+        rec = json.loads(wire)
+        self.assertIn("E_FILE", self.codes(rec), rec)
+        self.assertLess(len(wire), 8000, wire)
+
+    def test_receipt_exit_replaces_unencodable_output_with_fixed_error(self):
+        orig = self.pack.validate_pack
+        bad = ({"ok": False, "errors": [{"path": "x\udcff", "code": "E_FILE", "msg": "bad\udcff"}]}, [])
+        self.pack.validate_pack = lambda *a, **k: bad
+        try: wire = self.pack.command(self.t, {"do": "validate", "dir": "x"})
+        finally: self.pack.validate_pack = orig
+        wire.encode("utf-8")
+        rec = json.loads(wire)
+        self.assertEqual(self.codes(rec), ["E_LIMIT"], rec)
+        self.assertNotIn("\udcff", wire)
+
     def test_target_command_validation_and_pack_argument_safety(self):
         def bad(edit, path, answers=None):
             out = self.plan(self.make_pack(edit), answers or {"repo": "/repo/alpha"})
@@ -470,7 +519,7 @@ class SamplePackTest(PackBase):
             "default-division": "sha256:56e8d8ebca218fba802128b9ce03607a06e7de8b55070b5e7fa02b425339aef1",
             "gmail-summary": "sha256:8dd776a4ae47bbb1a7218113ce8a6dbd16399b98c5edc3161e6250f1aba3649f",
             "pr-morning-summary": "sha256:15d589410c78906842b8a7e318b28d963a34485f9909ee8f7f8e5d63fd93234b",
-            "software-factory": "sha256:e102ab5129cc2d3d945f42f2c0e28c566030f26a7f801e38953b1aa51150d6e9",
+            "software-factory": "sha256:1302f453ae06b41f2da05d8ebdf9cfe37efe1be11846075a8aca6bd9f5bc5ede",
         }
         root = Path(__file__).resolve().parents[1] / "app" / "packs"
         for name in sorted(golden):

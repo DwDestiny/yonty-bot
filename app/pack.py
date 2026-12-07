@@ -69,6 +69,18 @@ def canonical(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def receipt_wire(obj):
+    """一行回执的唯一出口：先序列化再按真实 UTF-8 编码核一次；有漏网的孤代理时回固定错误，不把异常抛给调用方。"""
+    try:
+        wire = canonical(obj)
+        wire.encode("utf-8")
+        return wire
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError):
+        wire = canonical({"ok": False, "errors": [{"path": "pack", "code": "E_LIMIT", "msg": "resource limit exceeded: receipt encoding"}]})
+        wire.encode("utf-8")
+        return wire
+
+
 def utf8_len(x):
     return len(str(x).encode("utf-8"))
 
@@ -165,7 +177,9 @@ def lits(tk):
 
 
 def err(errors, tr, path, code, detail=""):
-    errors.append({"path": str(path), "code": code, "msg": tr("pack.err." + code[2:].lower(), detail=str(detail or path))})
+    shown = sibling("wfpath").safe_display
+    p = shown(path)
+    errors.append({"path": p, "code": code, "msg": tr("pack.err." + code[2:].lower(), detail=shown(detail or path))})
 
 
 def sorted_errors(errors):
@@ -1463,7 +1477,7 @@ def _plan_pack_impl(tk, dirname, req, tr):
         if project.get("accept_agent"):
             pargs["accept_agent"] = tk.agents.ALIAS.get(str(project.get("accept_agent")).lower(), project.get("accept_agent"))
         steps.append({"op": "project_set", "args": pargs})
-        if os.path.isabs(str(project.get("workflow") or "")):
+        if project.get("workflow"):
             approve("project_set", "workflow", {"project": project_name, "workflow": project.get("workflow")}, tr("pack.approval.workflow"))
     secret_targets = {q.get("target", "").split(".", 1)[1]: q.get("key") for q in questions if q.get("type") == "secret_file" and visible.get(q.get("key")) and str(q.get("target", "")).startswith("secret_file.")}
     for w in [x for x in sm.get("webhook_sources") or [] if enabled(x)]:
@@ -1524,8 +1538,8 @@ def command(tk, req):
     do = str((req or {}).get("do") or "")
     dirname = str((req or {}).get("dir") or "")
     try:
-        if do == "validate": return canonical(validate_pack(tk, dirname, tr)[0])
-        if do == "plan": return canonical(plan_pack(tk, dirname, req or {}, tr))
-        return canonical({"ok": False, "errors": [{"path": "do", "code": "E_VALUE", "msg": tr("pack.err.value", detail=do)}]})
+        if do == "validate": return receipt_wire(validate_pack(tk, dirname, tr)[0])
+        if do == "plan": return receipt_wire(plan_pack(tk, dirname, req or {}, tr))
+        return receipt_wire({"ok": False, "errors": [{"path": "do", "code": "E_VALUE", "msg": tr("pack.err.value", detail=sibling("wfpath").safe_display(do))}]})
     except Exception:
-        return canonical({"ok": False, "errors": [{"path": "pack", "code": "E_LIMIT", "msg": "resource limit exceeded: internal guard"}]})
+        return receipt_wire({"ok": False, "errors": [{"path": "pack", "code": "E_LIMIT", "msg": "resource limit exceeded: internal guard"}]})
