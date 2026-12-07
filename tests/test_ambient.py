@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
+from test_accept_flow import sys_path  # noqa: E402
 
 
 class AmbientTest(unittest.TestCase):
@@ -28,6 +29,10 @@ class AmbientTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT)
         (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        bin_dir = inst / 'bin'; bin_dir.mkdir()
+        fake = bin_dir / 'claude'; fake.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); fake.chmod(0o755)
+        cls.old_path = os.environ.get('PATH')
+        os.environ['PATH'] = str(bin_dir) + os.pathsep + sys_path()   # 干净 PATH：假 claude 在前，系统底座里也不许有真 claude
         for f in scaffold_code():
             (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
         spec = importlib.util.spec_from_file_location('fcb_bridge_test', inst / 'bridge.py')
@@ -39,6 +44,8 @@ class AmbientTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        if cls.old_path is None: os.environ.pop('PATH', None)
+        else: os.environ['PATH'] = cls.old_path
         cls.tmp.cleanup()
 
     def setUp(self):

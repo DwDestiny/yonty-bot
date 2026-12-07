@@ -4,7 +4,7 @@ Input:  bridge 给的最少事实；config.json 的 decide；密钥文件（只�
 Output: decide() 的选项和概率；state/decide/<点>.jsonl 的记录；report() 的对比
 Pos:    只由服务进程用。不做身份、审批、设备、不可逆、合并、对外发送、私密判断；内容不限（主人 2026-11-23 放开），送之前去掉密钥、令牌、密码、验证码
 """
-import json, logging, os, random, re, subprocess, time, urllib.request, urllib.error, uuid
+import json, logging, os, random, re, shutil, subprocess, time, urllib.request, urllib.error, uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(ROOT, "state", "decide")
@@ -51,7 +51,10 @@ def openai(point, facts, options, cfg):
     return _num(r["choices"][0]["message"]["content"]), (r.get("usage") or {}).get("prompt_tokens", 0)
 
 def haiku(point, facts, options, cfg):
-    r = subprocess.run(["claude", "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
+    """主人显式选的 haiku 后端（Claude 自己的模型名）。没装 Claude 时给 decide 一个干净错误，旁听照原路走。"""
+    exe = shutil.which("claude")
+    if not exe: raise RuntimeError("haiku backend requires claude")
+    r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
                        input=ASK.format(facts=facts, **ask(point, cfg)), capture_output=True, text=True, timeout=cfg.get("timeout", 60))
     return _num(r.stdout), 0
 

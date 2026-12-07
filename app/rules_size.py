@@ -4,6 +4,14 @@ Input:  准则、总览、守则的文本，常驻提示词 [(标题, 正文)]�
 Output: 拼好的系统提示；按节的字节数；超限时给主人看的一段话（没超就是空串）
 Pos:    tasks.py（拼系统提示、/status）和 scripts/scaffold.py（升级后提示）共用，只用标准库；agy 的上限常量在 agents.py
 """
+import importlib.util, os, shutil
+
+
+def _i18n():
+    """同目录的 i18n.py 按路径加载：rules_size 也会被 scaffold 单独加载，不能假定 tasks 已经把它放进 sys.modules。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("yb_rules_i18n_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
 def join_chat(charter, overview, rules, parts=()):
@@ -30,6 +38,7 @@ def overrun(text, rules, limit, head=""):
     if total <= limit: return ""
     fixed = total - len(rules.encode("utf-8"))   # 准则、总览、文件头、常驻提示词：这里删不了
     big = "、".join(f"“{t}”{n} 字节" for t, n in sorted(sections(rules), key=lambda x: -x[1])[:6])
+    back = ("把用不上的节精简或删掉（办法类的内容 tasks.py docs 主控 里有），或者 /model 主控 claude 换回 Claude。" if shutil.which("claude")
+            else _i18n().tr("zh", "rules.overrun_suffix"))   # Claude 真在 PATH 里才保留旧建议；没有就不指给人一条走不通的路
     return (f"主控的系统提示 {total} 字节，超过 agy 的 {limit} 字节上限（agy 按字节截断后面的，超了就不开工）。"
-            f"准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。"
-            "把用不上的节精简或删掉（办法类的内容 tasks.py docs 主控 里有），或者 /model 主控 claude 换回 Claude。")
+            f"准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。" + back)

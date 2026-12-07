@@ -9,6 +9,8 @@ import contextlib, difflib, json, os, re, shlex, time
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
 
+BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
+
 __all__ = ["plain", "mention", "owner_ref", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
@@ -145,6 +147,16 @@ def status_text(ev):
     if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
     if w := tasks.rules_overrun(): out.append("注意：" + w)   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
+    eff = br.ctrl_effective()
+    if eff.get("ok"):
+        cn = eff["runtime"].get("agent") or ""
+        cls = tasks.agents.AGENTS.get(cn)
+        if not tasks.agents.caps_of(cls).get("compact"):
+            out.append(tasks.tr("status.compact_unsupported", label=getattr(cls, "label", cn)))
+    else:
+        out.append(tasks.tr("status.compact_no_agent"))
+    if br.AMB["enabled"] and not tasks.agents.default_for(tasks._me(), "ambient").get("ok"):
+        out.append(tasks.tr("status.ambient_off"))
     if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     out += tasks.agents.config_warnings(tasks._me())
     try: out += tasks.members.agent_warnings(tasks._me())
@@ -591,13 +603,16 @@ def usage_text():
 def model_command(args, private=True):
     """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
-        line = lambda n: f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
+        def line(n):
+            if n != "主控": return f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
+            eff = br.ctrl_effective()
+            return f"{n}：{tasks.tier_label(eff['runtime'])}" if eff.get("ok") else tasks.tr("model.ctrl_no_agent")
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
         yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
-            if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
             info = tasks.agents.profile(tasks._me(), name, probe=False)
             if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
+            if getattr(cls, "builtin", False): yes.append(f"{cls.label}（{name}）"); continue
             yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
                           + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
@@ -616,21 +631,35 @@ def model_command(args, private=True):
     if who in tasks.RUNTIME_LAYERS:
         cur = tasks.runtime(tasks.RUNTIME_LAYERS[who])
         ag = kv.get("agent") or (cur.get("agent") if "agent" not in kv else "")
-        info = None
-        if ag and ag != "claude":
+        if not ag and "agent" not in kv:
+            eff0 = br.ctrl_effective()
+            if eff0.get("ok"): ag = eff0["runtime"].get("agent") or ""
+        info, conf = None, {}
+        if ag:
             cls = tasks.agents.AGENTS.get(ag)
             info = tasks.agents.profile(tasks._me(), ag, probe=False)
-            if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+            if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
-            if kv.get("model") and kv["model"] != (info.get("model") or ""):
+            if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
                 return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             conf = info["conf"]
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
-        out = f"{who}换成 {tasks.tier_label(r)}，下一轮生效。"
-        back = (r["agent"] or "claude") == "claude" and ((cur["agent"] or "claude") != "claude" or kv.get("agent") == "")
-        return ("智能体换回 Claude。" if back else "") + out
+        shown = br.ctrl_effective()
+        out = f"{who}换成 {tasks.tier_label(shown['runtime'])}，下一轮生效。" if shown.get("ok") else tasks.tr("model.reset_default", who=who)
+        prefix = ""
+        if kv.get("agent") == "":
+            if shown.get("ok"):
+                br.rotate_ctrl_sessions(shown["runtime"]["agent"])
+                cls = tasks.agents.AGENTS.get(shown["runtime"]["agent"])
+                prefix = BACK_CLAUDE if getattr(cls, "builtin", False) else tasks.tr("model.back_to_agent", label=getattr(cls, "label", shown["runtime"]["agent"]), name=shown["runtime"]["agent"])
+            else:
+                br.rotate_ctrl_sessions("")
+                prefix = tasks.tr("model.back_to_none")
+        elif (r["agent"] or "claude") == "claude" and (cur["agent"] or "claude") != "claude":
+            prefix = BACK_CLAUDE
+        return prefix + out
     t, cands = tasks.resolve(who, tasks.all_tasks())
     if not t: return br.ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控，或任务的 短名#N"
     before = t.get("agent") or "claude"
@@ -639,7 +668,15 @@ def model_command(args, private=True):
     after = tasks.load(t["id"])
     reset = any(w.strip().lower() in ("默认", "default", "reset") for w in rest)
     back = (after.get("agent") or "claude") == "claude" and (before != "claude" or reset)
-    return ("智能体换回 Claude。" if back else "") + f"{tasks.ref(after)} 换成 {tasks.model_label(after)}，下一轮生效。"
+    if back:
+        d = tasks.agents.default_for(tasks._me(), "task_run")
+        cls = tasks.agents.AGENTS.get(d.get("agent") or "")
+        if d.get("ok") and getattr(cls, "builtin", False): prefix = BACK_CLAUDE
+        elif d.get("ok"): prefix = tasks.tr("model.back_to_agent", label=getattr(cls, "label", d.get("agent") or ""), name=d.get("agent") or "")
+        else: prefix = tasks.tr("model.back_to_none")
+    else:
+        prefix = ""
+    return prefix + f"{tasks.ref(after)} 换成 {tasks.model_label(after)}，下一轮生效。"
 
 
 def service_command(ev):
@@ -675,7 +712,9 @@ def service_command(ev):
             m = re.match(r"^/retro(?:\s+(复盘))?(?:\s+(\d+))?\s*$", text)
             if not m: return "用法：/retro [天数] 看数据；/retro 复盘 [天数] 让模型分析一次"
             days = max(1, min(365, int(m.group(2) or retro.conf(br.CFG)["days"])))
-            if m.group(1): return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
+            if m.group(1):
+                if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return br.retro_run(days)
+                return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
             return retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days)
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人

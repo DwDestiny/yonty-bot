@@ -46,7 +46,7 @@
 | `tasks.sibling_max_ctx` | `150000` | 上个会话的上下文超过这么多 token 就不再接着，新开会话读档案 |
 | `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
 | `updates.enabled` | `true` | 每天查新版；补丁版空闲时自动装，别的问主人。主人私聊 `/updates` 看和控制 |
-| `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic，`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
+| `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic（这是主人显式选择的 Claude 后端；机器上没装 Claude 时该后端报不可用，旁听仍走它自己的结构化输出智能体），`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
@@ -186,7 +186,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 
 ## state/runtime.json：主控用的模型
 
-主人用 `/model` 给主控定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。老文件里的 `pm` 键 5.0 起没人读，留着不影响。没写的项按 Claude 的默认。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。开场白、续接、压缩用同一套参数，缓存前缀一致。任务自己的模型记在任务记录里，不在这个文件。
+主人用 `/model` 给主控定的智能体、模型、思考档存在实例的 `state/runtime.json`，格式是 `{"ctrl": {"agent": "agy", "model": "gemini-4-hydrogen-low"}}`。老文件里的 `pm` 键 5.0 起没人读，留着不影响。没写的项按 `ctrl_chat` 用途的缺省智能体解析；只有 Claude 那家才有开场白和会话压缩，别家续接走各自适配器，压缩到点跳过。不要手改，用 `/model`，见 [usage.md](usage.md) 第 15 节。任务自己的模型记在任务记录里，不在这个文件。
 
 ## app/deps.json：系统依赖清单
 
@@ -217,6 +217,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 - 工作树里已有不是服务写的 `.agents`、`.agent`、`_agents`、`_agent` 配置时不开工，交回 Claude：另一份同名钩子能关掉服务的钩子（2026-12-03 实测）。
 - 每一步工具都要经过服务的钩子，服务按步号核对，有一步没经过就停下：任务交回 Claude，对话轮这一轮不算，告诉主人怎么换回 Claude。
 - 2026-12-03 实测：在这台 Linux 上，`--sandbox` 不限制写工作区外的文件、写家目录和联网，越界只靠钩子里的实例护栏拦，跟本机跑的 Claude 一样。
+- 零工具单轮（复盘这类把不可信材料交给模型一次性判断的用途）：`no_tools` 的依据都是官方机制，没有另猜参数。一是官方支持的工作区钩子：PreToolUse 回 deny 能硬拦（2026-12-03 实测），这一轮它拒绝一切工具调用（agy 的钩子继承环境变量，看到 `YB_ZERO_TOOLS=1` 就回“拒绝”，不交给实例护栏判）；二是 `--dangerously-skip-permissions` 只是官方无头模式文档里的可选参数，不传就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以零工具靠钩子兜底：钩子出任何岔子，外壳和监管进程照旧回“拒绝”。工作目录是实例目录外新建的空目录，各级上级目录里有别人的 `.agents` 等配置就不起它。
 - 服务只读 agy 的 stream-json 事件，用来展示进度、判断结果，不把 agy 当模型后端去驱动外部的智能体循环。
 - 只用主人一个账号，不轮换账号，不在多人之间共享、合用或转卖额度。
 
@@ -284,6 +285,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 免费范围以 `devin models list` 为准（2026-12-05：SWE-2.1、SWE-2、SWE-2 Flash 各思考档对 Pro 免费，Ultrafast 收费）。
 - Devin 进程不进 bwrap（要它自己的登录目录），跟 agy 一样只靠护栏；服务的验证和 git 照样在沙箱里。
 - 仓库（或主控的工作区往上到仓库根）里有 `.devin` 目录就不起 Devin，任务交回 Claude（3.33.1）：Devin 会加载里面的钩子，那些钩子在本机直接跑、不过护栏。
+- 零工具单轮（复盘这类把不可信材料交给模型一次性判断的用途）：`no_tools` 的依据都是官方机制，没有另猜参数。一是官方的 PreToolUse 钩子：退出码 2 的工具不执行（2026-12-04 实测：命令、读、写、改文件都先过钩子），这一轮它拒绝一切工具调用（钩子继承环境变量，看到 `YB_ZERO_TOOLS=1` 就回拦下，连 `todo_write` 也拦）；二是 ACP 的权限请求（`session/request_permission`）本来由小客户端答“允许这一次”，这一轮一律答拒绝。ACP 里没有禁用工具的参数，所以零工具靠这两道兜底。工作目录是实例目录外新建的空目录，各级上级目录里有别人的 `.devin` 就不起它。
 - 云端会话（`devin acp --cloud`，5.0）默认关，见下一节“Devin 云端会话”。
 - 额度：Pro 有按天、按周的额度，CLI、桌面端和云端会话共用（官方文档）；Devin 没有查剩余额度的命令，`/usage` 只显示套餐。
 
@@ -296,8 +298,8 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 给单个成员定模型：主人本人在私聊发 `/model <成员名> <智能体> <模型> [思考档]`，服务直接改成员档案、不经过模型，模型必须在当前清单里。主控在主人私聊里代办 `member add/set --model` 时，只接受这家当前默认模型、订阅制清单里的模型，或清单标明免费的模型；按模型标价的付费、价格未知都拒绝，并提示主人亲手发这条斜杠命令。开工前再按同一规则收口：订阅制清单里的成员模型、按模型标价且标为免费的成员模型可用；按模型标价的付费或价格未知成员模型只有档案里记下它来自主人亲手斜杠命令才用。
 - Pi、ZCode 不支持自动发现：合法模型就是实例配置里写得出来的那些（`model`、可选的 `models`；Pi 还包括 `providers.<提供方>.models` 里的 `<提供方>/<id>`）。成员档案或任务字段里存了不在其中的值不采用，回落配置里的模型，并在 `/status` 提醒一次；Pi 的 `cost` 全 0 算免费，有正数算付费，没写 cost 价格未知。
 - 一家“可用”= 没被关掉 + 程序在 + 能列出模型（Devin 还要已登录）+ 已经有模型（配置里写了，或 `/agents default` 定了）。没选模型、被关掉、没装、没登录、更新自检暂停时，`/model`、成员（`member --do add/set --agent`）、派活（`dispatch --agent`）、成员触发器、定时任务、直达对话和排队任务开工都拒绝，回话或任务失败说明是哪种情况、怎么定。`tasks.agents.<名字>` 只接受对象或 `false`；写成 `true`、字符串、数字、列表按配置写错处理，这家不可用。
-- 缺省智能体只有一个判断点：`agents.default_for()` 按 `tasks.default_agent` → 主人 `/agents use 名字` 定的 → `tasks.agents_order` 第一家找。每一步都复用同一份“可用”判断，并要求能用于这个仓库、具备用途需要的能力；不满足就继续往下，配置或主人定的没选上时回执标 `degraded` 并写原因。`/agents use auto` 清掉主人定的，存在实例 `state/agents-models.json`，不改 config.json；配置已经写 `tasks.default_agent` 时 `/agents use` 拒绝。`tasks.py agents --do default [--purpose 用途] [--repo 项目短名]` 查询结果，只读不起程序；用途有 `ctrl_chat`、`member_chat`、`task_run`（缺省）、`accept`、`ambient`、`compact`、`retro`、`cloud_launch`、`terminal_handoff`。
-- 能力由各家适配器声明，`agents --do list` 每家有 `caps`：`oneshot`（一次性调用）、`structured_output`（按 JSON schema 出结果）、`resume`（续接会话）、`compact`、`budget`、`cloud_control`、`terminal_handoff`、`quota`。现在 Claude Code 八项都有；agy、Pi、ZCode 只有 `oneshot`/`resume`；Devin 有 `oneshot`/`resume`/`cloud_control`。拿不准的能力一律按没有登记。
+- 缺省智能体只有一个判断点：`agents.default_for()` 按 `tasks.default_agent` → 主人 `/agents use 名字` 定的 → `tasks.agents_order` 第一家找。每一步都复用同一份“可用”判断，并要求能用于这个仓库、具备用途需要的能力；不满足就继续往下，配置或主人定的没选上时回执标 `degraded` 并写原因。`/agents use auto` 清掉主人定的，存在实例 `state/agents-models.json`，不改 config.json；配置已经写 `tasks.default_agent` 时 `/agents use` 拒绝。`tasks.py agents --do default [--purpose 用途] [--repo 项目短名]` 查询结果，只读不起程序；用途有 `ctrl_chat`、`member_chat`、`task_run`（缺省）、`accept`、`ambient`、`compact`、`retro`、`decide`、`cloud_launch`、`terminal_handoff`。
+- 能力由各家适配器声明，`agents --do list` 每家有 `caps`：`oneshot`（一次性调用）、`structured_output`（按 JSON schema 出结果）、`resume`（续接会话）、`compact`、`budget`、`cloud_control`、`terminal_handoff`、`quota`、`no_tools`（有官方办法跑一轮完全不执行工具的分析）。现在 Claude Code 九项都有；agy 有 `oneshot`/`resume`/`no_tools`；Devin 有 `oneshot`/`resume`/`cloud_control`/`no_tools`；Pi、ZCode 只有 `oneshot`/`resume`。拿不准的能力一律按没有登记，`no_tools` 只有确有官方办法的才登记（依据见下面“agy 的边界”“Devin 的边界”）。复盘、旁听、独立验收的判定、决策点的影子判断这类把不可信材料交给模型做一次性判断的用途都要求 `no_tools`（旁听和独立验收另要 `structured_output`）。别家智能体做这类判断只走服务的零工具单轮：不续会话，钩子拒绝一切工具调用，工作目录是实例目录外新建的空目录、用完就删。Claude 的复盘照旧用它自己的官方零工具参数。
 - PATH 和程序路径：自动发现只看绝对路径的 PATH 项，忽略空项、`.` 和相对项；找到的程序解析成绝对真实路径后记进清单，之后起程序用这条路径。scaffold 生成服务单元时把当时找到的 agy、Devin 所在目录写进服务的 PATH；后装的 CLI 要重跑 scaffold，或手动把它的目录加进服务 PATH。
 
 ## Agent 程序的版本和更新（5.0）

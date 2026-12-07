@@ -285,8 +285,8 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 后面写“谁”和“换成什么”。谁：`主控`，或任务的 `短名#N`。换成什么：智能体（`claude`、`zcode`、`agy`、`pi`、`devin`）、模型名、思考档（low、medium、high、xhigh、max），几样可以一起写；写 `默认` 回到默认。
 - 对任务写 `默认`，服务把它当成换回 Claude，开新会话接手，任务在跑时会被拒。只想改模型，直接写模型名。
 - Claude 的模型写 `tasks.models` 里的别名（默认 haiku、sonnet、opus），或完整的 `claude-` 开头的名字。
-- 主控：下一轮生效。设定存在 `state/runtime.json`。能换成 Claude、agy（3.31）、Pi 或 Devin（3.33）；agy、Devin 装好并登录就自动发现，用 `/agents default` 定过模型就能选（Pi、ZCode 要在 `tasks.agents` 里配好），不能用时服务会直接说原因和怎么定。换智能体开新会话，前面的对话不带过去。
-- 主控用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你怎么换回 Claude。旁听一直用 Claude。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。Pi、Devin 做主控时也一样只靠钩子，每一步都核对，见“Pi 的边界”“Devin 的边界”。
+- 主控：下一轮生效。设定存在 `state/runtime.json`。没指定时按 `ctrl_chat` 用途的缺省智能体；也能显式换成 Claude、agy（3.31）、Pi 或 Devin（3.33）。agy、Devin 装好并登录就自动发现，用 `/agents default` 定过模型就能选（Pi、ZCode 要在 `tasks.agents` 里配好），不能用时服务会直接说原因和怎么定。显式换智能体开新会话，前面的对话不带过去；`/agents use` 只影响新会话，聊了一半的缺省会话继续原来那家。写 `默认` 回到当前缺省，回执写明实际是谁。
+- 主控用 agy 时：服务给每个会话在实例目录 `chat-ws/` 下建一个空的工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过，这一轮就停下，告诉你当前真能换的一家；一家都没有就让你看 `/agents`。agy 的 `--sandbox` 在 Linux 上什么都不限制，护栏全靠钩子，跟本机跑的 Claude 一样，见 [config.md](config.md) 的“agy 的边界”。Pi、Devin 做主控时也一样只靠钩子，每一步都核对，见“Pi 的边界”“Devin 的边界”。旁听要求智能体有 `structured_output` 能力，目前没有这样的可用智能体时自动停住，`/status` 写明原因。主控那家没有 `compact` 能力时，会话压缩到点直接跳过。复盘这类把不可信材料交给模型一次性判断的用途，要求智能体有 `no_tools` 能力，没有的不会被选上；交给别家时只走零工具单轮（没有工具可用，工作目录在实例目录外）。聊了一半的主控会话一直用它开始时的那家智能体，这是已知行为：这家后来不可用了，服务会报错并提示发 `/new` 开新会话，新会话才改用当前缺省智能体；服务不会把聊了一半的会话自动换家。`/model 主控` 显式指定的那家不可用时 `/new` 换不了家，报错里只给能换的那几家。
 - 任务：模型和思考档下一轮生效，接着同一个会话。换智能体开新会话，在同一个工作树和分支上接手，新会话先看 `git log`、`git diff`。任务正在跑时不能换智能体，等这一轮结束。换成的智能体要可用：agy、Devin 靠自动发现并定过模型，Pi、ZCode 要在 `tasks.agents` 里配过。
 - 主控也能替你换任务的：`tasks.py task --do 换模型 --task 短名#N --arg "opus xhigh" --why 理由`。
 
