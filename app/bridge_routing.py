@@ -124,10 +124,9 @@ def quoted_rec(ev):
     if rid: return tasks.dl.find(tk, rid)
     if ev.get("channel") != "wecom" or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None
     mh = re.match(r"^【([^\s·】]+)", (ev.get("quoted") or {}).get("content") or "")   # 5.0：成员直达的消息，头是 【名字 · 头衔】
-    if mh:
-        who = tasks.members.locate(tk, mh.group(1))   # 头里写的是发这条时的名字：交给名字入口换成键。先认现在叫这个名字的在岗成员（同名的后来者），认不到再当改名前的名字（键），这里不比名字
-        hit = [r for r in tasks.dl.load(tk) if who and r.get("direct") and r["from"].get("member") == who and r["status"] in ("sent", "open")]
-        return max(hit, key=lambda r: r["id"], default=None)
+    if mh:   # 按发出时记下的署名和内部标识找那条记录（delivery.by_head），不拿现在的名单去认这个名字：成员改过名、名字给了别人，会对不上人
+        body = (ev.get("quoted") or {}).get("content") or ""
+        return tasks.dl.by_head(tk, mh.group(1), body.split("\n", 1)[1] if "\n" in body else "")
     m = br.HEAD_RE.match((ev.get("quoted") or {}).get("content") or "")
     rec = tasks.dl.by_qid(tk, f"{m.group(1)}.q{m.group(2)}") if m else None
     return rec if rec and rec["status"] == "open" else None

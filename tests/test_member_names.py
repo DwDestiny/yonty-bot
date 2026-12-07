@@ -5,7 +5,8 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约定写、不许改；这里是实现这一侧补的：
         名字入口自己的规矩（键不变、新名字的规则和唯一、默认名字、占位名、找不到时不猜）、改掉的名字在每一个入口都不认、
         新来的成员用了退场成员的名字（写的名字归在岗的那个，存下来的引用还认原来的键）、重名不卡死（退回以后旧版建了同名的成员）、
-        改名以后任务书和范围文件里写当前名字、静态棘轮（app/ 里摸成员表、读名字字段、拿名字或键去比、把键拼进字符串，只许在名字入口那一段里）、
+        存下来的“发给”是键（定时运行投给谁以它为准，老数据里按名字认到的成员建得比引用晚的不认）、企微引用回复按发出时的署名和正文找记录、
+        改名后任务书里给人读的那句写当前名字、静态棘轮（app/ 里摸成员表、读名字字段、拿名字或键去比、把键拼进字符串，只许在名字入口那一段里）、
         退回上一个版本读得懂这个版本写出的状态。
 
 静态棘轮看得见什么写在下面“静态棘轮”一段的开头。看不见的（知道，不要求堵；审查的时候靠人）：
@@ -16,8 +17,7 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
   - 语法树只看同一个函数里和它外层的直接赋值：a = b = …、三元、在容器里转一手、当参数传进另一个函数再回来，都不追
   - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务、模式包），
     所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
-  - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
-"""
+  - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审"""
 import ast
 import importlib.util
 import io
@@ -307,7 +307,6 @@ def scan(root):
         except SyntaxError as e: out.append((rel, e.lineno or 1, "语法树读不了", str(e)[:120]))
     return out
 
-
 class NameEntryRatchet(unittest.TestCase):
     """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在 members.py 的名字入口那一段里。"""
 
@@ -534,14 +533,19 @@ class EntryRules(WithMembers):
         self.assertEqual(self.M.near(self.me, "kd"), ["Kid"])
         self.assertEqual(self.M.near(self.me, "完全不像"), [])
 
-    def test_stored_references_still_find_the_member_after_a_rename(self):
-        """改名以前写下的引用（范围文件里的“发给”、成员的 perms.to）记的可能是键：改名后照旧找得到人；新写的名字也认；找不到的不猜。"""
+    def test_stored_references_are_keys_and_names_are_only_for_reading(self):
+        """存下来的引用（范围文件里的“发给”、成员的 perms.to）一律是键：改名后照旧找得到人。名字写法不当存下来的引用认（这个版本不往下存名字，
+        名字会换、会给别人）；人、智能体照着给人读的那句话写的（locate）才先认现在的名字。找不到的不猜。"""
         self.assertIs(self.M.rename(self.me, "Max", "Lin")[0], True)
         kid = TB.member(self.t, "Kid")
-        self.assertEqual((self.M.target_dest(self.me, kid, "成员 Max"), self.M.target_dest(self.me, kid, "成员 Lin")), ("Max", "Max"))
+        self.assertEqual(self.M.target_dest(self.me, kid, "成员 Max"), "Max", "键：改名以前的样子")
+        self.assertEqual(self.M.target_dest(self.me, kid, "成员 =Max"), "Max", "写 =键 也认")
+        self.assertIsNone(self.M.target_dest(self.me, kid, "成员 Lin"), "名字不当存下来的引用认")
         self.assertIsNone(self.M.target_dest(self.me, kid, "成员 没这个人"))
-        self.assertEqual((self.M.locate(self.me, "Max"), self.M.locate(self.me, "Lin")), ("Max", "Max"))
-        self.assertIsNone(self.M.locate(self.me, "Kid2"))
+        self.assertEqual(self.M.locate(self.me, "Lin"), "Max", "照着给人读的那句话写（send --to 成员 Lin 里的那个名字）：认")
+        self.assertEqual((self.M.by_ref(self.me, "Max"), self.M.by_ref(self.me, "成员 Max"), self.M.by_ref(self.me, "Lin")),
+                         ("Max", "Max", ""), "按名字认到、又不知道这条引用是什么时候写的：不认（空串）")
+        self.assertIsNone(self.M.by_ref(self.me, "没这个人"))
 
 
 class EnglishEntry(AN.Names):
@@ -716,6 +720,24 @@ class SecondBo(AlwaysRule, AN.WithMax):
         sc = [x for x in self.t._mod("scheduler").all_() if x.get("member") == "Yan"]
         self.assertEqual([(x.get("to")) for x in sc], ["成员 Bo-2"], "触发器的“发给”存键")
 
+    def test_run_addressed_to_the_later_bo_reaches_the_later_bo(self):
+        """新 Bo 的键是 Bo-2、名字是 Bo。给它写的触发器（存下来的“发给”是“成员 Bo-2”）跑起来：任务照任务书写的“成员 Bo”、照键写的“成员 Bo-2”都送到新 Bo。"""
+        self.added("Yan", title="给新 Bo 打下手", parent="Max", to="Bo")
+        r = self.turn(["trigger", "--do", "add", "--member", "Yan", "--to", "成员 Bo", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        run = self.t._mod("scheduler").fire(self.me, [x for x in self.t._mod("scheduler").all_() if x.get("member") == "Yan"][0])
+        self.t.update(run["id"], status="running")
+        self.assertRegex(run["brief"], r"结果投递给：成员 Bo（")
+        for to in ("成员 Bo", "成员 Bo-2", "成员 =Bo-2"):
+            with self.subTest(to):
+                out = self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": to, "kind": "留言", "text": "给新Bo-" + to})
+                self.assertIn("已送到 Bo", out, out)
+        got = sorted({x.get("member") for x in self.t.all_tasks() if any("给新Bo-" in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
+        self.assertEqual(got, ["Bo-2"], "都是新 Bo（Bo-2），不是退场的那个")
+        with self.assertRaises(ValueError) as cm:
+            self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": "成员 Max", "kind": "留言", "text": "给新Bo-不该送"})
+        self.assertIn("只能投给 成员 Bo", str(cm.exception))
+
     def test_perms_list_and_revoke_tell_the_two_apart(self):
         """/perms 里退场的 Bo 和在岗的 Bo 各列各的，退场的写明按 =键 撤；撤哪个就是哪个。"""
         self.rule("Bo"); self.rule("Bo-2")
@@ -788,12 +810,14 @@ class SameName(AN.WithMax):
         self.assertTrue(said.startswith("没有在岗的成员叫 Nobody"), said)
 
 
-# ---------- 改名以后：任务书和范围文件里写当前名字，旧名照样认 ----------
-class RenamedInScope(AN.WithMax):
+# ---------- 改名以后：范围文件里给机器读的存键，任务书里给人读的写当前名字 ----------
+class ScopeFile:
     @staticmethod
     def scope_of(path):
         with open(path, encoding="utf-8") as f: return json.load(f)
 
+
+class RenamedInScope(ScopeFile, AN.WithMax):
     def setUp(self):
         super().setUp()
         self.M, self.me = self.t.members, self.t._me()
@@ -807,18 +831,25 @@ class RenamedInScope(AN.WithMax):
         self.t.update(run0["id"], status="done", _force=True)
         self.rename("Max", "Lin")
 
-    def test_scope_and_brief_say_the_current_name_and_the_old_one_still_arrives(self):
+    def test_scope_stores_the_key_the_brief_says_the_name_and_both_arrive(self):
+        """范围文件里给机器读的“发给”存键（退回上一版，旧版照它认得出原来那个人）；任务书里给人读的那句写现在的名字。
+        照任务书写的（成员 Lin）、照范围文件写的（成员 Max）、“上级”都送到同一个人。"""
         run = self.S.fire(self.me, self.sc); self.t.update(run["id"], status="running")
-        self.assertEqual((run["member"], self.scope_of(run["scope"])["to"]), ("Kid", "成员 Lin"))
-        self.assertRegex(run["brief"], r"结果投递给：成员 Lin")
-        self.assertEqual(self.scope_of(os.path.join(self.S.DIR, str(self.sc["id"]), "scope.json"))["to"], "成员 Max", "定时任务自己的范围文件不动（退回上一版还要用）")
-        self.assertIn("发给：成员 Lin", self.S.scope_text(self.sc, self.me), "同事建定时任务时发给主人批的范围")
+        self.assertEqual((run["member"], self.scope_of(run["scope"])["to"]), ("Kid", "成员 Max"), "范围文件存的是键，不是名字")
+        self.assertRegex(run["brief"], r"结果投递给：成员 Lin（")
+        self.assertNotIn("成员 Max", run["brief"], "给人读的那句不出现旧名字")
+        self.assertEqual(self.scope_of(os.path.join(self.S.DIR, str(self.sc["id"]), "scope.json"))["to"], "成员 Max")
+        self.assertFalse(os.path.exists(os.path.join(self.S.DIR, str(self.sc["id"]), "scope-now.json")), "不为改名另写一份范围文件")
+        self.assertIn("发给：成员 Lin", self.S.scope_text(self.sc, self.me), "同事建定时任务时发给主人批的范围：写名字")
         for to, mark in (("成员 Lin", "定时运行的话→新名字"), ("成员 Max", "定时运行的话→旧名字"), ("上级", "定时运行的话→上级")):
             with self.subTest(to):
                 out = self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": to, "kind": "留言", "text": mark})
-                self.assertNotIn("拒", str(out)[:2], out)
+                self.assertIn("已送到 Lin", out, out)
                 got = sorted({(x.get("member"), x["id"]) for x in self.t.all_tasks() if any(mark in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
                 self.assertEqual([g[0] for g in got], ["Max"], f"{to}：{out!r}")
+        with self.assertRaises(ValueError) as cm:
+            self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": "成员 Kid", "kind": "留言", "text": "定时运行的话→不该送"})
+        self.assertIn("只能投给 成员 Lin", str(cm.exception))
 
     def test_plain_task_writes_the_old_name_too(self):
         kt = self.e.task(member="Kid", thing="成员-Kid", status="running", title="Kid 的活")
@@ -850,6 +881,131 @@ class RenamedSignature(AN.WithMax):
             with self.subTest(r["kind"]):
                 self.assertEqual((r["from"]["label"], r["from"]["type"]), ("Lin", "member"), "署名写现在的名字")
                 self.assertEqual((r["from"]["member"], r["from"]["ref"]), ("Max", "Max"), "找人用的内部标识还是键")
+
+
+# ---------- 存下来的“发给”是键：定时运行投给谁以它为准，不按任务里写的名字重新找人 ----------
+class StaleNameRef(ScopeFile, AN.WithMax):
+    """Yan 的定时任务建的时候写好了“发给 成员 Bo”（存下来的是最早那个 Bo 的键）。底座本身没有测试。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Bo", title="文案", parent="Max")
+        self.added("Yan", title="助理", parent="Max")
+        r = self.turn(["trigger", "--do", "add", "--member", "Yan", "--to", "成员 Bo", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        self.S = self.t._mod("scheduler")
+        self.sc = [x for x in self.S.all_() if x.get("member") == "Yan"][0]
+        self.assertEqual(self.sc.get("to"), "成员 Bo", "存下来的“发给”是键（最早那个 Bo 的键就是 Bo）")
+
+    def second_bo(self):
+        """最早的 Bo 退场，又来了一个叫 Bo 的（键 Bo-2）。"""
+        self.assertIs(self.turn(["member", "--do", "retire", "--name", "Bo", "--why", "走了"])[0]["ok"], True)
+        self.added("Bo", title="新来的", parent="Max")
+        self.assertEqual(TB.member(self.t, "Bo")["name"], "Bo-2")
+
+    def box_send(self, run, to, mark):
+        """定时运行的沙箱里交的一条投递，服务照 _outbox_do 办。返回回执。"""
+        return self.t._outbox_do(self.t.load(run["id"]), {"op": "send", "to": to, "kind": "留言", "text": mark})
+
+    def landed(self, mark):
+        return sorted({(x.get("member"), x["id"]) for x in self.t.all_tasks() if any(mark in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
+
+    def test_run_goes_to_the_upper_not_the_later_member_with_the_same_name(self):
+        self.second_bo()
+        run = self.S.fire(self.me, self.sc); self.t.update(run["id"], status="running")
+        self.assertEqual(self.scope_of(run["scope"])["to"], "成员 Bo", "范围文件里给机器读的还是那条存下来的引用")
+        out = self.box_send(run, "成员 Bo", "SREF-给Bo")
+        self.assertIn("已送到 Max", out); self.assertIn("成员 Bo 已经退场：这次的结果交给上级 Max", out)
+        self.assertEqual([m for m, _ in self.landed("SREF-给Bo")], ["Max"], "照任务书写的“成员 Bo”交给上级，不落到新的 Bo（Bo-2）手里")
+        out = self.box_send(run, "上级", "SREF-给上级")
+        self.assertIn("已送到 Max", out); self.assertEqual([m for m, _ in self.landed("SREF-给上级")], ["Max"])
+        for to in ("成员 Bo-2", "成员 Kid"):
+            with self.subTest(to):
+                with self.assertRaises(ValueError) as cm: self.box_send(run, to, "SREF-不该送")
+                self.assertIn("只能投给", str(cm.exception))
+        self.assertEqual(self.landed("SREF-不该送"), [])
+
+    def test_brief_tells_the_run_when_the_recipient_retired(self):
+        run = self.S.fire(self.me, self.sc)
+        self.assertRegex(run["brief"], r"结果投递给：成员 Bo（不用回复")
+        self.t.update(run["id"], status="done", _force=True)
+        self.second_bo()
+        run = self.S.fire(self.me, self.sc)
+        self.assertIn("结果投递给：成员 Bo（成员 Bo 已经退场：这次的结果交给上级 Max）", run["brief"])
+
+    def test_writing_upper_still_follows_the_members_own_recipient(self):
+        """范围里写的是“主控”（建定时任务的时候成员没另设结果发给谁）：任务写“上级”“主控”照老规矩走成员自己的“结果发给谁”——
+        后来给它设了 --to，就发给那个人；不是硬指它的上级。"""
+        self.added("Ula", title="助理", parent="Max")
+        r = self.turn(["trigger", "--do", "add", "--member", "Ula", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        sc = [x for x in self.S.all_() if x.get("member") == "Ula"][0]
+        self.assertEqual(sc.get("to"), "主控")
+        r = self.turn(["member", "--do", "set", "--name", "Ula", "--to", "Bo", "--why", "结果给 Bo 看"])[0]
+        self.assertIs(r["ok"], True, r)
+        self.assertEqual(TB.member(self.t, "Ula")["perms"]["to"], "Bo", "成员自己的“结果发给谁”存的是键")
+        run = self.S.fire(self.me, sc); self.t.update(run["id"], status="running")
+        for to, mark in (("上级", "UP-上级"), ("主控", "UP-主控")):
+            with self.subTest(to):
+                out = self.box_send(run, to, mark)
+                self.assertIn("已送到 Bo", out, out)
+                self.assertEqual([m for m, _ in self.landed(mark)], ["Bo"])
+        self.assertIn("已送到 Max", self.box_send(run, "成员 Max", "UP-指名上级"), "指名写上级（和“上级”落到同一个人）照老规矩也放行")
+        with self.assertRaises(ValueError): self.box_send(run, "成员 Yan", "UP-不该送")
+        self.assertEqual(self.landed("UP-不该送"), [])
+
+    def test_old_data_resolved_by_name_is_refused_when_that_member_is_newer(self):
+        """老数据里存成名字的引用：原来那个成员的档案没了、名字给了别人以后，按名字认到的成员必须不晚于这条引用写下的时候才认；
+        不认就按原成员已退场交上级。这条引用是后来才写的（成员建了以后才 --to 它），就认。"""
+        self.added("Zed", title="给 Bo 打下手", parent="Max", to="Bo")
+        zed = TB.member(self.t, "Zed")
+        self.assertEqual(zed["perms"]["to"], "Bo")
+        self.second_bo()
+        with self.M.editing(self.me) as (ms, d): ms.pop("Bo")   # 最早那个 Bo 的档案被清掉了：存下来的 "Bo" 现在只剩按名字能认到新的 Bo（Bo-2）
+        self.assertEqual((self.M.get(self.me, "Bo-2")["status"], self.M.resolve(self.me, "Bo")), ("active", "Bo-2"))
+        self.assertEqual(self.M.by_ref(self.me, "Bo", at=zed["perms_at"]), "", "新的 Bo 建得比这条引用晚：不认")
+        self.assertEqual(self.M.dest_of(self.me, zed), "Max", "按原成员已退场办：交上级")
+        self.assertEqual(self.M.by_ref(self.me, "Bo"), "", "不知道引用是什么时候写的：按名字认到的一律不认")
+        r = self.turn(["member", "--do", "set", "--name", "Zed", "--to", "Bo", "--why", "换成新的 Bo"])[0]
+        self.assertIs(r["ok"], True, r)
+        self.assertEqual(self.M.dest_of(self.me, TB.member(self.t, "Zed")), "Bo-2", "这条引用是新的 Bo 建了以后才写的：认")
+        self.assertGreater(TB.member(self.t, "Zed")["perms_at"], self.M.get(self.me, "Bo-2")["created"])
+
+
+# ---------- 企微引用回复：成员连着改名、名字又给了别人，引用的还是发出那条话的那个人 ----------
+class QuoteAfterRenames(AN.WithMax):
+    def sent(self, t, text):
+        """成员的任务 t 直达了一句 text（企微私聊里发出去了）。"""
+        me, idem = self.t._me(), AN.uniq("q")
+        self.t.dl.direct(me, self.t.load(t["id"]), "完成", text, idem=idem)
+        rec = [x for x in self.t.dl.load(me) if x.get("idem") == idem][-1]
+        self.t.dl.update(me, rec["id"], status="sent", sent_key="wecom-p2p")
+        return rec
+
+    def quote_lands(self, name, body, t, mark):
+        """主人在企微私聊里引用【name】发的那句 body 回一句话：要落回 t。"""
+        self.b.WECOM = dict(self.b.WECOM, owner_userid="boss")
+        n = len(self.e.streams)
+        ev = self.e.ev(mark, channel="wecom", sender="boss", chat="wecom-p2p"); ev["quoted"] = {"content": f"【{name} · 宣发经理】\n{body}"}
+        self.b.dispatch(ev); self.e.drain()
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        self.assertEqual([x["id"] for x in self.landed(mark)], [t["id"]], f"引用【{name}】发的“{body}”要送回发出它的那个成员")
+        self.assertEqual(len(self.e.streams), n, "引用回复不进主控")
+
+    def test_quote_reaches_whoever_sent_it_however_the_names_changed(self):
+        t = self.direct("Max")
+        self.added("Kid", title="文案")
+        self.rename("Max", "Lin")
+        self.assertEqual(self.sent(t, "中间名字时交回的话")["from"]["label"], "Lin", "记录里记的是发出时的署名")
+        self.rename("Lin", "Ann")
+        self.quote_lands("Lin", "中间名字时交回的话", t, "QR-回中间名")   # 连着改了两次名：引用它用中间名字发的话，还找得到
+        self.rename("Kid", "Lin")
+        kt = self.direct("Lin")
+        self.sent(kt, "新 Lin 自己的话")
+        self.quote_lands("Lin", "中间名字时交回的话", t, "QR-再回中间名")  # 名字给了别人：引用原来那条话，还是原来那个成员的
+        self.quote_lands("Lin", "新 Lin 自己的话", kt, "QR-回新Lin")      # 引用的是新 Lin 的话：是新 Lin 的
+        self.assertEqual((TB.member_key(self.t, "Lin"), TB.member_key(self.t, "Ann")), ("Kid", "Max"))
 
 
 # ---------- 约定 8：退回上一个版本 ----------
@@ -938,6 +1094,32 @@ class RollbackReads(AlwaysRule, AN.WithMax):
             self.assertIn(k, listing)
         self.assertTrue(ot.members.show(ome, ot.members.get(ome, "Max")).startswith("Max"))
         self.assertIn("名字：Max", ot.members.profile(ome, "Max"))
+
+    def test_rolled_back_run_cannot_reach_a_new_same_named_member(self):
+        """本版把 Max 改名 Lin 以后建的一次定时运行（范围文件里给机器读的“发给”存的是键）→ 退回 origin/main → 旧版照名单新建一个 Lin：
+        这次运行投“成员 Lin”不能落到新的 Lin 手里（旧版按范围文件拒了）；照范围文件写的（成员 Max）和“上级”照旧送到原来那个人。"""
+        r = self.turn(["trigger", "--do", "add", "--member", "Kid", "--to", "成员 Lin", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        sc = [x for x in self.t._mod("scheduler").all_() if x.get("member") == "Kid"][0]
+        run = self.t._mod("scheduler").fire(self.me, sc); self.t.update(run["id"], status="running")
+        with open(run["scope"], encoding="utf-8") as f: stored = json.load(f)["to"]
+        self.assertEqual(stored, "成员 Max", "范围文件里给机器读的存键，不存名字")
+        self.assertIn("结果投递给：成员 Lin", run["brief"], "给人读的那句写名字")
+        ot, ome, where = self.old_version()
+        ctx = {"by": "测试", "project": "", "write": True, "notify": lambda s: None, "creator": {"owner": True, "private": True, "name": "小王", "origin": {}}}
+        ok, msg = ot.members.command(ome, "member", {"do": "add", "name": "Lin", "repo": self.repo, "intro": "写稿的", "objective": "写好", "parent": "Max"}, ctx)
+        self.assertIs(ok, True, f"旧版新建同名成员没办成：{msg}")
+        self.assertEqual(ot.members.get(ome, "Lin")["status"], "active")
+        old_send = lambda to, mark: ot.task_op(ot.load(run["id"]), "send", {"to": to, "kind": "留言", "text": mark})   # 旧版的 task_op（tasks_team 拆出去的，绑在 tasks 上）
+        with self.assertRaises(ValueError) as cm: old_send("成员 Lin", "RB-同名")
+        self.assertIn("只能投给 成员 Max", str(cm.exception), "旧版按范围文件里存下来的键拒了，没有按名字去找新的 Lin")
+        with self.assertRaises(ValueError): old_send("Lin", "RB-同名")
+        self.assertEqual([x for x in ot.all_tasks() if x.get("member") == "Lin"], [], "新的 Lin 手里没有任务：什么都没落到它那儿")
+        for to in ("成员 Max", "上级"):
+            with self.subTest(to):
+                self.assertIn("已送到 Max", old_send(to, "RB-" + to))
+        got = sorted({x.get("member") for x in ot.all_tasks() if any((i.get("text") or "").startswith("RB-") for i in ot.inbox_items(x["id"]))})
+        self.assertEqual(got, ["Max"], "都送到原来那个人（它在旧版里叫 Max）")
 
 
 if __name__ == "__main__":

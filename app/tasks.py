@@ -1366,9 +1366,9 @@ def op_cli(name, argv):
     if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
         if not str(req.get("text") or "").strip(): return out(False, "要说的话是空的：从标准输入交，或写 --text")
         try:
-            if me["type"] == "schedule": _to_ok(load(me["task"]), req.get("to", ""))
+            to = _to_ok(load(me["task"]), req.get("to", "")) if me["type"] == "schedule" else None
             rp = req.get("reply")
-            return out(True, dl.submit(_me(), me, req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
+            return out(True, dl.submit(_me(), me, to or req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
         except ValueError as e: return out(False, str(e))
     if not me or me.get("type") not in ("task", "schedule"): return out(False, f"认不出调用方：tasks.py {name} 只在任务里用，环境变量不算数。")
     if name == "skillhub": return print_wire(skillhub.wire(_me(), req, {"write": False, "caller": me.get("ref") or "task"}))

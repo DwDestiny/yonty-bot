@@ -18,7 +18,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -280,16 +280,35 @@ def _scope(t):
     except (OSError, ValueError): return {}
 
 
+def _ref_time(t):
+    """范围里的“发给”是建这条定时任务的时候写下的。返回那个时间；查不到返回 None（按“建立时间不知道”办）。"""
+    try: return (tk._mod("scheduler").by_ref(t.get("schedule") or "") or {}).get("created") or None
+    except Exception: return None
+
+
 def _to_ok(t, to):
-    """定时运行只能投给范围里的“发给”（和只进记录的）。"""
-    if not t.get("schedule"): return   # 沙箱里的普通任务：投给谁照普通任务的规矩
+    """定时运行只能投给范围里的“发给”（和只进记录的）。返回这次实际该投给谁（给 dl.submit 的写法）：不是定时运行、照写的投就行的返回 None；不合规矩抛 ValueError。
+    范围里的“发给”是存下来的引用（成员的键）：投给谁以它为准，不按任务里写的名字重新找人（名字会换、会给别人）。
+    任务里写的 to 对得上这条引用才放行：写的是它指的成员现在的名字、改名前的名字、=键；它指的成员退场了，写“上级”“主控”也行。
+    它指的成员退场了、或者名字给了后来才建的成员（不认）：交上级（members.ref_dest、scoped_target）。没有所属成员的老定时任务只认一字不差。"""
+    if not t.get("schedule"): return None   # 沙箱里的普通任务：投给谁照普通任务的规矩
     allow = tk._scope(t).get("to") or "主控"
     s = {"project": t.get("project")}
+    if (to or "").strip() == "记录": return (to or "").strip()   # 只进记录的照写的投
     m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
-    how = tk.members.locate   # 范围文件里的“发给”写的是成员现在的名字、任务里的人照着写：都先当名字认，认不到再当改名前的名字（键）
-    if m and (a := tk.members.target_dest(tk._me(), m, allow, how)) and a == tk.members.target_dest(tk._me(), m, to, how): return   # 5.0：发给的“主控”“上级”“主人”按成员的上级换算，落到同一个收件人就放行
-    if not dl.parse_target(to, s) or (to or "").strip() == "记录" or dl.parse_target(to, s) == dl.parse_target(allow, s): return
+    r = tk.members.ref_dest(tk._me(), m, allow, at=_ref_time(t)) if m and dl.parse_target(to, s) else {}
+    if r: return tk.members.scoped_target(tk._me(), m, to, r, at=_ref_time(t))
+    if not dl.parse_target(to, s) or dl.parse_target(to, s) == dl.parse_target(allow, s): return None
     raise ValueError(f"这个定时任务只能投给 {allow}（范围里的“发给”），没送")
+
+
+def _to_note(t):
+    """定时运行的范围里那条“发给”有没有要说明的（它指的成员退场了、名字给了后来才建的成员）：有就返回那段话，跟着投递的回执一起给任务。"""
+    if not t.get("schedule"): return ""
+    try:
+        m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
+        return (tk.members.ref_dest(tk._me(), m, tk._scope(t).get("to") or "", at=_ref_time(t)) or {}).get("note") or "" if m else ""
+    except Exception: return ""
 
 
 def _outbox_do(t, r):
@@ -300,10 +319,12 @@ def _outbox_do(t, r):
         return dict(es, actions=(es.get("actions") if es.get("restricted") else []) or [],
                     devices=(es.get("devices") if es.get("restricted") else []) or [])
     if op == "send":
-        tk._to_ok(t, r.get("to", ""))
+        to = tk._to_ok(t, r.get("to", ""))
         rp = r.get("reply")
-        return dl.submit(tk._me(), me, r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
-                         {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+        receipt = dl.submit(tk._me(), me, to if to is not None else r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
+                            {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+        note = tk._to_note(t) if to else ""
+        return receipt + (f"\n{note}" if note else "")
     if op == "agents":
         req = {k: v for k, v in r.items() if k not in ("rid", "op")}
         err = tk.ops.check(op, req)
@@ -435,8 +456,8 @@ def marks_drain(tid):
     for line, pos in rows:
         try:
             r = outbox.parse(line)
-            if t.get("schedule"): tk._to_ok(t, r.get("to", ""))
-            dl.submit(tk._me(), dl.task_sender(tk._me(), tk.load(tid)), r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, r.get("reply"),
+            to = tk._to_ok(t, r.get("to", "")) if t.get("schedule") else None
+            dl.submit(tk._me(), dl.task_sender(tk._me(), tk.load(tid)), to or r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, r.get("reply"),
                       {"idem": f"mk{tid}-{pos}"})
         except ValueError as e: tk.event(tid, "progress", f"投递没送出：{e}")
         tk.update(tid, _touch=False, marks_off=pos)

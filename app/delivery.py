@@ -310,6 +310,24 @@ def by_qid(tk, s):
     return max(hit, key=lambda r: (r["status"] == "open", r["id"]), default=None)
 
 
+def by_head(tk, head, body=""):
+    """企微的引用里没有消息 ID：按引用开头的【名字】和引用的正文找成员直达的记录。不拿现在的名单去认这个名字——成员连着改名、
+    名字后来给了别人，同一个名字就对得上好几个人。记录里记的是发出时的署名（from.label）和成员的内部标识（from.member），发出时就定下了。
+    署名对得上的记录里（发出去过的都算，回过了的也在），正文对得上的那条才是；正文对不上（引用被截短了、发出去的是好几条合成的摘要），
+    而这个署名只有一位成员的记录，也算它的；好几位成员用过这个署名、正文又分不清，返回 None，不猜。"""
+    recs = [r for r in load(tk) if r.get("direct") and not r.get("svc") and r["status"] != "new" and (r.get("from") or {}).get("label") == head]
+    body, said = (body or "").strip(), lambda r: (r.get("full") or r.get("text") or "").strip()
+    hit = [r for r in recs if body and (_same_text(body, said(r)) or (len(said(r)) >= 8 and said(r)[:40] in body))]
+    if hit: return max(hit, key=lambda r: r["id"]) if len({r["from"].get("member") for r in hit}) == 1 else None
+    return max(recs, key=lambda r: r["id"]) if recs and len({r["from"].get("member") for r in recs}) == 1 else None
+
+
+def _same_text(quoted, sent):
+    """引用的正文和发出去的正文对不对得上：引用会被截短，发出去的还可能多一行服务注，所以比开头。"""
+    quoted, sent = quoted.strip(), sent.strip()
+    return bool(quoted) and bool(sent) and (sent.startswith(quoted[:60]) or quoted.startswith(sent[:60]))
+
+
 def open_in_chat(tk, key, kinds=None):
     """这个聊天里在等人回复的投递（待人回复清单）。"""
     return [r for r in load(tk) if r["status"] == "open" and r.get("chat") == key and (not kinds or r["kind"] in kinds)]

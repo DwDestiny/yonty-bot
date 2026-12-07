@@ -78,6 +78,8 @@ CLASH = "name_clash"   # 记录里：这个名字是服务为了区分重名临�
 NAME_MAX = 12   # 新名字最多几个字；升级前的长名字原样可用
 PLACEHOLDER = re.compile(r"负责人\d*$|-S\d+$|-lead\d*$")   # 服务以前起的占位名：<项目>负责人、<项目>-S<N>（老定时）、<项目>-lead
 RESERVED = ("主人", "主控", "项目经理", "上级", "派活人", "成员", "聊天", "记录", "owner", "controller")   # 上级、投递目标这些写法里另有含义的词，不能当名字
+UPWARD = ("", "主控", "上级", "派活人", "项目经理")   # “发给”写成这些的，都按成员的上级算
+MEMBER_REF = re.compile(r"成员\s+(\S+)$")        # 投递目标里写给成员的写法：“成员 X”
 
 
 def _norm(s): return unicodedata.normalize("NFKC", s or "").casefold()   # 大小写、全半角归一：比重名用
@@ -141,14 +143,22 @@ def locate(tk, s):
     return resolve(tk, s) or (s if s and get(tk, s) else None)
 
 
-def by_ref(tk, s):
-    """存下来的引用（成员档案里的 perms.to、触发器的“发给”；这个版本写下来的都是键，老版本写的名字就是键）：先当键认，认不到再当现在的名字认。
-    不倒过来：写给老 Bo 的“发给 Bo”，在 Bo 退场、又来了一个叫 Bo 的以后，不能落到新的 Bo 手里。找不到返回 None。"""
-    s = (s or "").strip()
-    return s if s and get(tk, s) else resolve(tk, s)
+def by_ref(tk, s, at=None):
+    """存下来的引用（成员档案里的 perms.to、定时任务和范围文件里的“发给”；这个版本写下来的都是键，老版本写的名字就是键）认成谁的键。
+    先当键认，认不到再当名字认（老数据里存成名字的）。不倒过来：写给老 Bo 的“发给 Bo”，在 Bo 退场、又来了一个叫 Bo 的以后，不能落到新的 Bo 手里。
+    认到的成员必须不晚于这条引用写下的时候（at 是引用的建立时间）：成员是在引用之后才建的，说明这条引用写下时写的不是它（名字以后给了别人），不认；
+    at 不知道的时候，按名字认到的一律不认。不认返回空串，调用方按“原成员已退场”办。找不到人返回 None。"""
+    s = _member_word((s or "").strip())
+    if not s: return None
+    if s.startswith("="): return s[1:].strip() if get(tk, s[1:].strip()) else None
+    as_key = s if get(tk, s) else ""
+    k = as_key or resolve(tk, s)
+    if not k: return None
+    born = (get(tk, k) or {}).get("created") or 0
+    return k if (as_key and (at is None or not born or born <= at)) or (not as_key and at and born and born <= at) else ""
 
 
-def _member_word(s): return (re.match(r"成员\s+(\S+)$", s) or [None, s])[1]
+def _member_word(s): return (MEMBER_REF.match(s or "") or [None, s])[1]
 
 
 def _active_key(tk, s):
@@ -176,6 +186,45 @@ def shown_ref(tk, s):
     m = get(tk, _member_word(s))
     if not m or m["name"] == display(m): return s
     return f"成员 {display(m)}" if s != _member_word(s) else display(m)
+
+
+def ref_dest(tk, m, s, at=None):
+    """存下来的“发给”（范围文件、定时任务里的；s 是存下来的写法）这次该落到谁。返回 {"dest": 收件人, "ref": 它指的成员的键（不认的是空串）,
+    "note": 要说明的（没有特别要说的是空串）, "shown": 给人看的“该投给谁”}。收件人是“主人”或成员的键；“主控”“上级”这些和空按成员 m 的上级算。
+    它指的成员退场了、档案没了，或者老数据里按名字认到的成员比这条引用建得晚（不认）：交上级，note 里写清原因。
+    聊天、记录、短名#N 这类不是找人的写法，还有引用的就是 m 自己的，返回空字典：调用方照老规矩办（只认一字不差）。"""
+    s, up, who = (s or "").strip(), parent_of(tk, m), name_of(tk, parent_of(tk, m))
+    if s in UPWARD: return {"dest": up, "ref": up, "note": "", "shown": who, "as_is": True}   # 范围里写的就是“上级”：任务写“上级”照老规矩走（成员的结果发给谁）
+    if s == OWNER_PARENT: return {"dest": OWNER_PARENT, "ref": OWNER_PARENT, "note": "", "shown": OWNER_PARENT}
+    word = _member_word(s)
+    if not get(tk, word) and not MEMBER_REF.match(s): return {}
+    k = by_ref(tk, s, at)
+    x = get(tk, k) if k else None
+    if x and x["name"] == m.get("name"): return {}
+    if x and x.get("status") == "active": return {"dest": x["name"], "ref": k, "note": "", "shown": tk.tr("perms.subject_member", name=display(x))}
+    if x: return {"dest": up, "ref": k, "note": tk.tr("member.ref_retired", name=display(x), who=who), "shown": tk.tr("member.ref_retired_short", name=display(x), who=who)}
+    now = resolve(tk, word)
+    key = "member.ref_newer" if now else "member.ref_gone"
+    return {"dest": up, "ref": "", "note": tk.tr(key, raw=word, name=name_of(tk, now) if now else "", who=who), "shown": tk.tr(key + "_short", raw=word, who=who)}
+
+
+def scoped_target(tk, m, to, r, at=None):
+    """定时运行里任务写的一条投递（to）对不对得上范围里存下来的“发给”：r 是 ref_dest 算出的这次该落到谁。投给谁以那条引用为准，不按任务里写的名字重新找人。
+    对得上返回给投递的目标写法（成员写“成员 =键”，主人写“主人”），对不上抛 ValueError，话里写该投给谁。
+    对得上：写的就是那条引用指的成员——现在的名字、改名前的名字（键）、=键 都行；它退场了（这次交上级）的时候，写它原来的写法或者“上级”“主控”都行。"""
+    s, want, dest = (to or "").strip(), None, r["dest"]
+    if s in UPWARD: want = parent_of(tk, m)
+    elif s == OWNER_PARENT: want = OWNER_PARENT
+    elif MEMBER_REF.match(s) and (by_ref(tk, s, at) == r["ref"] or (r["ref"] and locate(tk, _member_word(s)) == r["ref"])): want = dest   # 写的是现在的名字（locate）：名字和键不一样的成员（键带 -2 的）也对得上
+    if want == dest: return s if r.get("as_is") else OWNER_PARENT if dest == OWNER_PARENT else tk.tr("member.ref_target", ident=f"={dest}")
+    raise ValueError(tk.tr("deliver.scope_only", to=r["shown"]))
+
+
+def stored_to(tk, m, to=""):
+    """写进范围文件的“发给”（给机器读的，投递前按它核）：写给成员的存键（“成员 键”），主人、聊天、记录、短名#N 这些照原样。
+    不写名字：名字会换、会给别人；也不写“主控”这个字面目标。给人读的那句另写名字（shown_ref）。"""
+    d_ = target_dest(tk, m, to) if to else dest_of(tk, m)
+    return to if d_ is None else d_ if d_ == OWNER_PARENT else tk.tr("member.ref_target", ident=d_)
 
 
 def clashes(ms):
@@ -306,6 +355,7 @@ def create(tk, rec, name, auto=False, key=""):
         if (hit := _taken(ms, name)): return None, _taken_msg(tk, hit, name)
         key = key or _key(ms, name)
         if key in ms: return None, tk.tr("member.key_taken", key=key)
+        if rec.get("perms"): rec = dict(rec, perms_at=time.time())   # perms.to 是一条存下来的引用：记下写下的时候，读的时候核成员建得比它早
         rec = dict(rec, name=key, **({DISPLAY: name} if key != name else {}))
         ms[key] = rec; save(tk, d)
     return rec, ""
@@ -316,6 +366,7 @@ def patch(tk, key, **fields):
     with _lock(tk):
         d = load(tk); m = at(d, key)
         if m is None: return None
+        if fields.get("perms"): fields = dict(fields, perms_at=time.time())
         m.update(fields); save(tk, d)
     return m
 
@@ -455,18 +506,18 @@ def dest_of(tk, m):
     """成员的结果发给谁：perms.to 明写了成员名或“主人”的以它为准；没写、写的是旧值“主控”“项目经理”“上级”的按上级算。返回“主人”或成员名。"""
     to = ((m.get("perms") or {}).get("to") or "").strip()
     if to == OWNER_PARENT: return OWNER_PARENT
-    x = get(tk, by_ref(tk, to)) if to and to not in OLD_PARENTS and to != "上级" else None
+    x = get(tk, by_ref(tk, to, at=m.get("perms_at") or m.get("created"))) if to and to not in OLD_PARENTS and to != "上级" else None
     return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else parent_of(tk, m)
 
 
-def target_dest(tk, m, target, how=None):
-    """一个“发给”的写法落到谁：返回“主人”或成员的键；任务、事、记录这类认不出的返回 None。
+def target_dest(tk, m, target, how=None, at=None):
+    """一个“发给”的写法落到谁：返回“主人”或成员的键；任务、事、记录这类认不出的、成员不在岗的返回 None。
     “主控”“上级”“派活人”、空（老写法和默认）按成员的上级算，“主人”“成员 名”、裸的成员名照写。perms.to 和触发器的“发给”都按这条换算，不拿“主控”当字面目标。
-    how：拿名字入口的哪个找法认成员。默认 by_ref（存下来的引用，先当键）；范围文件里写的是成员现在的名字、任务里的人照着写的，传 locate（先当名字）。"""
+    how：拿名字入口的哪个找法认成员。默认 by_ref（存下来的引用，先当键，at 是引用的建立时间）；范围文件里写的是成员现在的名字、任务里的人照着写的，传 locate（先当名字）。"""
     s = (target or "").strip()
-    if s in ("", "主控", "上级", "派活人", "项目经理"): return parent_of(tk, m)
+    if s in UPWARD: return parent_of(tk, m)
     if s == OWNER_PARENT: return OWNER_PARENT
-    x = get(tk, (how or by_ref)(tk, _member_word(s)))
+    x = get(tk, by_ref(tk, _member_word(s), at) if how is None else how(tk, _member_word(s)))
     return x["name"] if x and x.get("status") == "active" and x["name"] != m.get("name") else None
 
 
@@ -895,8 +946,7 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
         e["scope_kind"] = "task" if own else "member"
         if not own:
             for k in LIVE_SCOPE_KEYS: e.pop(k, None)   # 成员底稿不写死动作/设备；任务自己的一份必须写死，之后只随交集收紧不放大
-    d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
-    e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {name_of(tk, d_)}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
+    e["to"] = stored_to(tk, m, to)   # 5.0：给机器读的，投递前按它核：成员存键（stored_to），不写“主控”这个字面目标，也不写名字
     e.update(member=m["name"], repo=_rp(m["repo"]), member_name=display(m))   # 箱里的钩子读不到成员表：名字由服务在箱外写好
     if schedule: e["schedule"] = schedule
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
@@ -1623,7 +1673,7 @@ def trigger_add(tk, req, ctx, creator):
         dest = want or (effective(tk, m).get("to") or "主控")
         if dest == OWNER_PARENT and parent_of(tk, m) != OWNER_PARENT: return False, f"{display(m)} 是下级，结果不能直接发给{OWNER_PARENT}：下级的汇报只到它的上级（--to 写你自己或你的上级）"
         to_member = to if to in ups else ""
-        req = dict(req, to=want if want == OWNER_PARENT else "")   # 投递目标认不了成员名：先走成员自己的 to，目标成员记在记录里等回程接
+        req = dict(req, to=OWNER_PARENT if want == OWNER_PARENT else "")   # 投递目标认不了成员名：先走成员自己的 to，目标成员记在记录里等回程接
     sess = req.get("session") or ("接着" if m.get("session") == "接着" else "新开")
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     if bool(req.get("when")) == bool(req.get("source")): return False, "写 --when（定时）或 --source（外部事件），二选一"
@@ -1654,15 +1704,16 @@ def trigger_add(tk, req, ctx, creator):
                            session_text=_session_text(tk, display(m), sess))
     sch = tk._mod("scheduler")
     e = effective(tk, m)
+    to_ref = ref_text(tk, req.get("to") or e.get("to") or "主控")   # 存下来的引用：成员写键（“成员 键”），给人看的那句另写名字
     f = {"仓库": m["repo"], "时间表": req["when"], "名字": req.get("name") or f"{display(m)}·定时", "标题": req.get("title") or req.get("name") or f"{display(m)} 定时",
          "任务书": brief, "角色": m.get("role") or "", "模型": m.get("model") or "", "思考": m.get("effort") or "", "验证": req.get("verify") or "",
-         "发给": ref_text(tk, req.get("to") or e.get("to") or "主控"), "范围-读": " ".join(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
+         "发给": to_ref, "范围-读": " ".join(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
          "范围-设备": " ".join(e["devices"]), "范围-动作": " ".join(e["actions"]), "探针": req.get("probe") or "", "探针频率": req.get("probe-every") or ""}
     made = []
     # 项目外的部分主人已经批过（成员权限）：按主人给的身份建，不再走同事那套“定时任务要批”
     F = {x: tk.plabel("sched_field", x, "zh") for x in ("name", "title", "brief", "role", "model", "effort", "verify", "to", "read", "tools", "mcp", "devices", "actions", "probe", "probe_every")}
     spec = {"kind": "schedule", "member": m["name"], "session": sess, "repo": m["repo"], "when": req["when"], "name": f[F["name"]], "title": f[F["title"]],
-            "brief": brief, "role": f[F["role"]], "model": f[F["model"]], "effort": f[F["effort"]], "verify": tk.norm_verify(f[F["verify"]]), "to": f[F["to"]],
+            "brief": brief, "role": f[F["role"]], "model": f[F["model"]], "effort": f[F["effort"]], "verify": tk.norm_verify(f[F["verify"]]), "to": to_ref,
             "read": sorted((f[F["read"]] or "").split()), "tools": sorted((f[F["tools"]] or "").split()), "mcp": sorted((f[F["mcp"]] or "").split()),
             "devices": sorted((f[F["devices"]] or "").split()), "actions": sorted((f[F["actions"]] or "").split()),
             "probe": f[F["probe"]], "probe_every": f[F["probe_every"]], "probe_sig": sch.probe_sig(f[F["probe"]], m["repo"])}

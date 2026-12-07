@@ -226,9 +226,9 @@ def task_op(t, name, req):
     text = str(req.get("text") or "").strip()
     if name == "send":
         if not text: raise ValueError("要说的话是空的：从标准输入交，或写 --text")
-        tk._to_ok(t, req.get("to", ""))
+        to = tk._to_ok(t, req.get("to", ""))
         rp = req.get("reply")
-        return dl.submit(tk._me(), dict(dl.task_sender(tk._me(), t), owner=False), req.get("to", ""), req.get("kind", ""), text, None,
+        return dl.submit(tk._me(), dict(dl.task_sender(tk._me(), t), owner=False), to or req.get("to", ""), req.get("kind", ""), text, None,
                          None if rp is None else rp in (True, "是"), {"via": "cli", **({"idem": "ob-" + req["rid"]} if req.get("rid") else {})})
     if name == "handover":
         if not text: raise ValueError("交接是空的：从标准输入交")
