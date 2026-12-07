@@ -74,8 +74,10 @@ SESSION_REGISTRY = (
      'agents': {'claude': IN, 'agy': OUT, 'devin': OUT, 'pi': IN, 'zcode': IN}},
     {'name': 'PR 评审', 'launcher': ('tasks_run.py', '_run'),
      'agents': {'claude': IN, 'agy': OUT, 'devin': OUT, 'pi': IN, 'zcode': IN}},
-    {'name': '独立验收（非 Claude 回退 Claude）', 'launcher': ('tasks_run.py', 'run_accept'),
+    {'name': '独立验收（Claude 写验收测试的会话；别家见下一行）', 'launcher': ('tasks_run.py', 'run_accept'),
      'agents': {'claude': OUT, 'agy': NA, 'devin': NA, 'pi': NA, 'zcode': NA}},
+    {'name': '零工具单轮（别家）：服务进程的复盘、旁听，任务进程的验收判断；没有 no_tools 的一家不派', 'launcher': ('agents.py', 'zero_turn'),
+     'agents': {'claude': NA, 'agy': OUT, 'devin': OUT, 'pi': NA, 'zcode': NA}},
     {'name': '验证命令（带范围）', 'launcher': ('tasks_finish.py', 'run_verify'),
      'agents': {'claude': IN, 'agy': IN, 'devin': IN, 'pi': IN, 'zcode': IN}},
     {'name': '验证命令（不带范围）', 'launcher': ('tasks_finish.py', 'run_verify'),
@@ -100,7 +102,16 @@ POPEN_INVENTORY = {
     ('agent_updates.py', 'run_group'): '智能体更新后的护栏自检探针',
     ('agent_updates.py', 'acp_probe'): '智能体更新后的 ACP 自检探针',
     ('agents.py', 'devin_acp'): 'Devin 本地或云端会话的实际子进程',
-    ('agents.py', '_cli_meta'): '智能体自动发现的只读清单/登录子命令（agy models、devin auth status、devin models list）：不是模型会话、不带提示词、由服务进程直接起、不进箱。无 shell，stdin 关闭，stdout/stderr 写匿名临时文件（stdout 最多读 cap 字节、stderr 最多读 64000 字节）；未传 env/cwd，被起进程继承服务进程环境和实例根工作目录，所以它自己能读到实例 state，但没有 shell、管道或输出文件把这些交给别的接收方',
+    ('agents.py', '_spawn_group'): '智能体子进程共用的启动入口：自成进程组，超时或判出不对时整组杀掉（它起的子进程、孙进程不能留下）。两种用处。'
+                                   ' (1) 智能体自动发现的只读清单/登录子命令（_cli_meta：agy models、devin auth status、devin models list）：不是模型会话、不带提示词、由服务进程直接起、不进箱。'
+                                   '无 shell，stdin 关闭，stdout/stderr 写匿名临时文件（stdout 最多读 cap 字节、stderr 最多读 64000 字节）；未传 env/cwd，被起进程继承服务进程环境和实例根工作目录，'
+                                   '所以它自己能读到实例 state，但没有 shell、管道或输出文件把这些交给别的接收方。'
+                                   ' (2) 别家智能体的零工具单轮（agents.zero_launch：服务进程的复盘、旁听，任务进程的验收判断）。不套沙箱、不进箱：agy、Devin 本来就不进 bwrap，只靠钩子；'
+                                   '这一轮适配器的 zero_chat 出命令（不传 --dangerously-skip-permissions，不自动批准任何工具），zero_env 让钩子把每一个工具调用、每一个权限请求都回拒绝；'
+                                   '环境不带主人身份（FCB_OWNER=0、FCB_PRIVATE=0）、不带任务的范围、不续会话；工作目录是实例目录外新建的空目录，各级上级里有别人的 .agents、.devin 就不起，用完就删。'
+                                   '读流边读边判：适配器一判出不对（模型不对、有一步工具没经过护栏、请求超限），或者输出读不懂（不是 JSON、超长没完、半截就断），就杀掉整个进程组，不等它跑完；超过 claude_timeout_min 也一样。'
+                                   'Linux 上被测程序经看护进程起（看护进程由这同一个入口起，自成进程组；它把自己登记成子收养者）：setsid 出去、进程组杀不到的后代成了孤儿就归它，由它逐个 SIGKILL。'
+                                   '杀进程组之前先核对那不是护栏自己所在的组，是自己的组就不杀、只按进程号结束被测程序，这一轮按失败交回。判出、超时以后不等管道 EOF，最多再等 2 秒就返回',
     ('gate.py', 'run'): '验证命令执行器',
     ('tasks_run.py', 'launch'): '后台 runner 单元 / 进程（不是模型本身）',
     ('tasks_run.py', 'run_accept'): '独立验收 Claude 会话',

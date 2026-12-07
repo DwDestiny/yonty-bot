@@ -6,7 +6,7 @@ Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Cla
         available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
-import json, math, os, re, shlex, shutil, subprocess, sys, threading, time
+import codecs, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -146,6 +146,12 @@ def _which_secure(prog):
 CLI_CAP = 4 * 1024 * 1024   # 模型清单的读取上限：真 devin 八百多行会超过 200KB
 
 
+def _spawn_group(argv, **kw):
+    """在自成进程组的新会话里起一个子进程，只读清单（_cli_meta）和零工具单轮（zero_launch）共用这一个入口：超时或判出不对时 os.killpg 整组杀掉，
+    它起的子进程、孙进程都不能留下。程序由调用方给：只读清单是 self.bin() 的真实路径，零工具单轮是适配器 zero_chat() 拼的命令（别家是 bin() 的真实路径）。"""
+    return subprocess.Popen(argv, start_new_session=True, **kw)
+
+
 def _cli_meta(argv, timeout=None, cap=None):
     """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断)。
     输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
@@ -155,7 +161,7 @@ def _cli_meta(argv, timeout=None, cap=None):
     try:
         with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
             try:
-                p = subprocess.Popen(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL, start_new_session=True)
+                p = _spawn_group(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL)
                 try:
                     rc = p.wait(timeout)
                 except subprocess.TimeoutExpired:
@@ -276,7 +282,8 @@ def legal_model_rows(info):
 CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools")
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 # no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
-# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 bridge_turns.zero_agent_turn 调。
+# 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 zero_turn 调：
+# 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
 
 
 def caps_of(cls):
@@ -284,8 +291,15 @@ def caps_of(cls):
     return {k: bool((getattr(cls, "caps", None) or {}).get(k, False)) for k in CAP_KEYS}
 
 
+def missing_caps(cls, needs):
+    """needs 里这家没声明的能力，按 needs 的顺序。缺省解析（_default_skip）和派发前的复核共用这一个判断，不在别处再手写能力名。"""
+    caps = caps_of(cls)
+    return [x for x in (needs or ()) if not caps.get(x)]
+
+
 class Claude:
     name, label = "claude", "Claude Code"
+    short_label = "Claude"
     builtin = True
     discover = False
     efforts = ("low", "medium", "high", "xhigh", "max")
@@ -295,6 +309,19 @@ class Claude:
     caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
+
+    def session_command(self, tk, t):
+        """Claude 自己的会话命令；模型、思考档、角色禁用的工具、常驻提示词整个任务不变。"""
+        cmd = tk.claude_args(tk.rules_for_task(t))
+        if t.get("model"): cmd += ["--model", t["model"]]
+        if t.get("effort"): cmd += ["--effort", t["effort"]]
+        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        if deny: cmd += ["--disallowedTools"] + deny
+        return cmd
+
+    def accept_command(self, tk, t, sid, budget):
+        return self.session_command(tk, t) + ["--output-format", "stream-json", "--verbose", "--session-id", sid, "--json-schema", tk.ACCEPT_SCHEMA,
+                                              "--max-budget-usd", f"{budget:.2f}"]
 
     def command(self, tk, t, prompt, resume, fork, box):
         cmd = tk.session_cmd(t) + ["--output-format", "stream-json", "--verbose"]
@@ -469,6 +496,286 @@ def foreign_above(ws):
         up = os.path.dirname(d)
         if up == d: return ""
         d = up
+
+
+ZERO_WRAP = 2.0   # 判出、超时以后最多再等这么多秒就返回：杀完整组就走，不等管道 EOF（逃出去的后代可能一直攥着管道）
+ZERO_MAX_OBJECT = 8 * 1024 * 1024   # 零工具单轮里一个事件的最大字节数：超过还没闭合按读不懂停下
+
+
+# 零工具单轮的看护进程（子收养）。把自己登记成 child subreaper：被测程序的后代成了孤儿（父进程死了）都归它，setsid 出去的也一样，它逐个杀掉。
+# 不用 PID 命名空间：命名空间里程序记下的进程号是 2、3、4，外面的脚本照着号核对、收尾会杀到别的进程（派工沙箱里 2 号就是智能体自己的运行时）。
+_FENCE = r"""
+import ctypes, os, signal, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+if libc.prctl(36, 1, 0, 0, 0) != 0:   # PR_SET_CHILD_SUBREAPER: without it the tested program is not started
+    sys.stderr.write("child subreaper unavailable: %s\n" % os.strerror(ctypes.get_errno())); sys.exit(126)
+libc.prctl(1, signal.SIGKILL, 0, 0, 0)   # PR_SET_PDEATHSIG: the supervisor leaves with the thread that started it
+report, cmd = int(sys.argv[1]), sys.argv[2:]
+pid = os.fork()
+if pid == 0:
+    os.setsid()   # own session and process group: the guard kills this group without touching the supervisor or itself
+    try: os.execvp(cmd[0], cmd)
+    except OSError: os._exit(127)
+try:
+    os.write(report, str(pid).encode("ascii"))
+finally: os.close(report)
+_, status = os.waitpid(pid, 0)   # clean up only after the tested program is gone (finished or killed)
+def kids():
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == pid: continue
+        try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        if ppid == os.getpid(): out.append(int(d))
+    return out
+def reap():
+    while True:   # collect zombies; leave when there is nothing left to collect
+        try:
+            if not os.waitpid(-1, os.WNOHANG)[0]: return
+        except ChildProcessError: return
+quiet, end = 0, time.time() + 1.5
+while quiet < 2 and time.time() < end:   # kill until two passes in a row find nobody: setsid runaways and SIGTERM-ignorers die here
+    ks = kids()
+    for k in ks:
+        try: os.kill(k, signal.SIGKILL)
+        except OSError: pass
+    reap()
+    quiet = 0 if ks else quiet + 1
+    if ks: time.sleep(0.02)
+os._exit(os.waitstatus_to_exitcode(status) & 255)
+"""
+
+
+def _fenced(cmd, report_fd):
+    """零工具单轮的起法：Linux 上经看护进程起（看护再起被测程序，标准输入输出原样接过来），返回 (命令, 要留给看护的文件描述符)；
+    别的系统没有 /proc 和 prctl，原样返回，只靠进程组。"""
+    if not (sys.platform.startswith("linux") and os.path.isdir("/proc")): return list(cmd), ()
+    return [sys.executable, "-c", _FENCE, str(report_fd), *cmd], (report_fd,)
+
+
+def _own_pgid():
+    """我们自己所在的进程组号；问不到给 -1（和任何进程组都不等）。"""
+    try: return os.getpgid(0)
+    except OSError: return -1
+
+
+def _kill_group(pgid):
+    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
+    if not pgid or pgid == _own_pgid(): return False
+    try: os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError): pass
+    return True
+
+
+def _kids_of(pid):
+    """/proc 里父进程是 pid 的进程号。"""
+    out = []
+    try: names = os.listdir("/proc")
+    except OSError: return out
+    for d in names:
+        if not d.isdigit(): continue
+        try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        if ppid == pid: out.append(int(d))
+    return out
+
+
+class _JsonObjects:
+    """把别家智能体的标准输出切成一个个 JSON 对象：只认空白隔开的 {} 对象，按括号和引号配对找边界，对象一闭合就交出去，不等换行。
+    别的都算读不懂（reason 非空）：对象之间出现了别的字符、闭合了但不是合法 JSON、一个对象超过上限还没完、输出到一半就断了。"""
+
+    def __init__(self, cap=ZERO_MAX_OBJECT):
+        self.cap, self.buf, self.pos, self.start, self.depth, self.in_str, self.esc, self.reason = cap, "", 0, 0, 0, False, False, ""
+
+    def _closed(self):
+        """从 pos 往后扫，扫到当前对象闭合返回 True，buf 用完返回 False（状态留着，下一段接着扫）。"""
+        n = len(self.buf)
+        while self.pos < n:
+            c = self.buf[self.pos]
+            if self.in_str:
+                if self.esc: self.esc = False
+                elif c == "\\": self.esc = True
+                elif c == '"': self.in_str = False
+            elif c == '"': self.in_str = True
+            elif c in "{[": self.depth += 1
+            elif c in "}]":
+                self.depth -= 1
+                if self.depth == 0: return True
+            self.pos += 1
+        return False
+
+    def push(self, text):
+        """喂一段新文本。返回 (这一段里切出来的对象, 读不懂的原因)；原因非空以后不再切。"""
+        self.buf += text
+        objs = []
+        while not self.reason:
+            if self.depth == 0:
+                n = len(self.buf)
+                while self.pos < n and self.buf[self.pos] in " \t\r\n": self.pos += 1
+                if self.pos >= n: self.buf, self.pos = "", 0; break   # 到现在只有空白
+                if self.buf[self.pos] != "{":
+                    self.reason = tr("agents.zero_bad_head", head=safe_display(self.buf[self.pos:], 48)); break
+                self.start, self.depth, self.pos = self.pos, 1, self.pos + 1
+            if not self._closed():   # 这个对象还没完：留着，等下一段
+                if len(self.buf) - self.start > self.cap: self.reason = tr("agents.zero_too_long", cap=self.cap)
+                break
+            try: o = json.loads(self.buf[self.start:self.pos + 1])
+            except ValueError:
+                self.reason = tr("agents.zero_bad_json"); break
+            objs.append(o)
+            self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
+        return objs, self.reason
+
+    def finish(self):
+        """输出结束了：还剩半个对象就是读不懂。"""
+        if not self.reason and self.depth: self.reason = tr("agents.zero_truncated", tail=safe_display(self.buf[self.start:], 48))
+        return self.reason
+
+
+def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
+    """零工具单轮的起进程和读流，服务进程（复盘、旁听）和任务进程（验收判断）共用这一份。
+    围栏：被测程序用 start_new_session 起（Linux 上经看护进程，见 _FENCE），自成进程组；它起的子进程跟着死，setsid 出去的成了孤儿归看护进程，逐个杀掉。
+    边读边判：标准输出切成一个个 JSON 对象，对象一闭合就交给适配器判，不等换行；适配器一判出不对（模型不对、有一步工具没经过护栏、
+    请求超限），或者输出读不懂（不是 JSON、超长没完、半截就断），就在读到的地方动手停它。不等管道 EOF：判出、超时以后最多再等 ZERO_WRAP 秒就返回。
+    杀进程组之前先核对那不是我们自己所在的组（_kill_group）：是自己的组就不杀它，只按进程号结束被测程序和看护，这一轮按失败交回。
+    读流自己管原始管道（os.read / os.close），每个读端只归一个线程关。输出只在内存里留最后一截。
+    返回 (最后一个结果, 文本, 退出码, 输出尾巴)；起不来抛 OSError，判出不对、读不懂、超时抛 RuntimeError。"""
+    in_r, in_w = os.pipe(); out_r, out_w = os.pipe(); err_r, err_w = os.pipe(); rep_r, rep_w = os.pipe()
+    argv, keep = _fenced(cmd, rep_w)
+    try:
+        p = _spawn_group(argv, cwd=cwd, env=env, stdin=in_r, stdout=out_w, stderr=err_w, pass_fds=keep)
+    except BaseException:
+        for fd in (in_r, in_w, out_r, out_w, err_r, err_w, rep_r, rep_w):
+            try: os.close(fd)
+            except OSError: pass
+        raise
+    for fd in (in_r, out_w, err_w, rep_w): os.close(fd)   # 这几端是交给看护和被测程序的
+    for fd in (in_w, out_r, err_r): os.set_blocking(fd, False)   # 读、写都先 select 再做：线程最多等一个轮询间隔就看得到 stop
+    tail, err, last, why, target = bytearray(), bytearray(), [], [], [0]
+    stop = threading.Event()
+    def kill_pid(pid):
+        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。"""
+        if pid and pid != os.getpid():
+            try: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
+    def kill():
+        """杀被测程序那一组（它自己 setsid 过的组；组号没报上来就先找看护的孩子），再按进程号补一刀（它自己又换过组时组杀不到它）。
+        看护进程留着：被测程序一死，它那些成了孤儿的后代（setsid 出去的也是）归看护，由看护逐个杀掉，所以这里不动看护。
+        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。"""
+        pg = target[0]
+        if not pg:   # 组号没报上来：看护的孩子就是被测程序
+            for kid in _kids_of(p.pid):
+                if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
+                kill_pid(kid)
+            return
+        if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
+        kill_pid(pg)
+    def feed_in():
+        """提示交给被测程序就关写端（读到 EOF 才开工的程序等着它）。写端只归这个线程关。"""
+        data = stdin.encode("utf-8")
+        try:
+            while data and not stop.is_set():
+                if not select.select([], [in_w], [], 0.1)[1]: continue
+                try: n = os.write(in_w, data[:65536])
+                except BlockingIOError: continue
+                data = data[n:]
+        except OSError: pass   # 对面不读就关了管道：提示送不到也不卡住这边
+        finally:
+            try: os.close(in_w)
+            except OSError: pass
+    def judge():
+        """读线程：读到就切、切出来就判，判出不对就在这里动手，不交回调用线程；输出读不懂也按不对处理。读端只归这个线程关。"""
+        dec, objs = codecs.getincrementaldecoder("utf-8")(), _JsonObjects()
+        def stop_with(reason):
+            why.append(reason); kill(); stop.set()
+        try:
+            while not stop.is_set():
+                if not select.select([out_r], [], [], 0.1)[0]: continue
+                try: data = os.read(out_r, 65536)
+                except BlockingIOError: continue
+                if not data:   # 输出完了：解码器里还剩半个字、或者还剩半个对象，都是读不懂
+                    try: text = dec.decode(b"", True)
+                    except UnicodeDecodeError: return stop_with(tr("agents.zero_unreadable", agent=agent, why=tr("agents.zero_bad_utf8")))
+                    bad = objs.push(text)[1] or objs.finish()
+                    if bad: return stop_with(tr("agents.zero_unreadable", agent=agent, why=bad))
+                    return
+                tail.extend(data); del tail[:-1500]
+                try: text = dec.decode(data)
+                except UnicodeDecodeError: return stop_with(tr("agents.zero_unreadable", agent=agent, why=tr("agents.zero_bad_utf8")))
+                xs, bad = objs.push(text)
+                if bad: return stop_with(tr("agents.zero_unreadable", agent=agent, why=bad))
+                for o in xs:
+                    for x in feed.feed(o):
+                        if x.get("type") == "result": last[:] = [x]
+                    if feed.trouble: why.append(feed.trouble); kill(); stop.set(); return
+        except OSError: pass   # 管道断了
+        finally:
+            try: os.close(out_r)
+            except OSError: pass
+    def drain():
+        """标准错误只留最后一截，写进没跑成的原因。读端只归这个线程关。"""
+        try:
+            while not stop.is_set():
+                if not select.select([err_r], [], [], 0.1)[0]: continue
+                try: data = os.read(err_r, 65536)
+                except BlockingIOError: continue
+                if not data: return
+                err.extend(data); del err[:-2000]
+        except OSError: pass
+        finally:
+            try: os.close(err_r)
+            except OSError: pass
+    judge_th = threading.Thread(target=judge, daemon=True)
+    others = [threading.Thread(target=feed_in, daemon=True), threading.Thread(target=drain, daemon=True)]
+    for t in [judge_th] + others: t.start()
+    try:
+        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来
+            try:
+                if select.select([rep_r], [], [], 2.0)[0]: target[0] = int(os.read(rep_r, 64) or 0)
+            except (OSError, ValueError): pass
+        judge_th.join(limit)
+        if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60)))
+    finally:
+        try: os.close(rep_r)
+        except OSError: pass
+        stop.set()
+        kill()   # 判出、超时、读不懂、读完了都清一遍：钩子、工具起的子进程不能留下来接着用马上要删的工作区
+        try: p.wait(timeout=ZERO_WRAP / 2)
+        except subprocess.TimeoutExpired: p.kill()   # 看护没在时限里收完场：不再等它，也不去等管道 EOF
+        for t in [judge_th] + others: t.join(ZERO_WRAP / 6)
+    if why: raise RuntimeError(why[0])
+    rc = p.poll()
+    return (last[0] if last else None), "", (rc if rc is not None else -1), tail.decode("utf-8", "replace") + err.decode("utf-8", "replace")[-300:]
+
+
+def zero_turn(tk, choice, prompt, schema=None):
+    """别家智能体的零工具单轮：复盘、旁听、验收判断这类把不可信材料交给模型一次性判断的用途只许走这里，不走带工具的对话轮或任务轮。
+    服务进程（bridge_turns.zero_agent_turn：复盘、旁听）和任务进程（tasks_run.zero_agent_turn：验收判断）共用这一份：开工前的核对、工作区、
+    命令、环境、起进程和边读边判（zero_launch）都在这里；内置适配器不经这里（它用自己的官方零工具参数）。
+    不续会话；工作目录是实例目录外新建的空目录（用完就删），上级不一定属于主人，有别人的智能体配置就不起它；
+    适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用；环境不带主人身份。
+    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    name = choice["agent"]
+    cls = AGENTS.get(name)
+    if not cls or not caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    info = profile(tk._me(), name, probe=False, bootstrap=False)
+    if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    ag = cls(info.get("conf") or {})
+    if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
+    model, effort = choice.get("model") or "", choice.get("effort") or ""
+    limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
+    with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
+        up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
+        if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
+        hl = os.path.join(ws, "hook.log")
+        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
+        if why: raise RuntimeError(why)
+        env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))
+        try: out, text, rc, tail = zero_launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws, limit, name)
+        except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
+    if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
+    return out, (text or out.get("result") or "").strip()
 
 
 def _same_json_value(a, b):
@@ -775,7 +1082,7 @@ class Agy:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
-        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听要的结构化输出：agy 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
@@ -1626,7 +1933,7 @@ class Devin:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话，命令和配置跟对话轮一样；工具调用全部由钩子拒绝（zero_env 的 YB_ZERO_TOOLS），
-        权限请求也一律答拒绝，所以什么都执行不了。schema 是旁听要的结构化输出：Devin 没有 structured_output 能力，旁听选不到它，这里用不上。"""
+        权限请求也一律答拒绝，所以什么都执行不了。schema 是旁听、验收判断要的结构化输出：Devin 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
         return self.chat(tk, ws, prompt, "", model, effort, rules_file, hook_log)
 
     def chat_env(self, model, hook_log): return self._env(hook_log, hook_log[:-4] + ".devin", [])   # XDG 由小客户端只给 devin 进程
@@ -2252,15 +2559,14 @@ def _default_skip(src, info, repo, need):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
     if not _in_repo(src, info, repo):
         return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
-    needs = tuple(need or ())
-    missing = [x for x in needs if not caps_of(info.get("cls")).get(x)]
+    missing = missing_caps(info.get("cls"), need)
     if missing:
         return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
     return None
 
 
-def default_for(src, purpose="task_run", repo=None):
-    """按 配置 → 主人定的 → agents_order 找缺省智能体。纯查询：只读配置、状态和清单缓存，不起程序、不写文件。"""
+def default_for(src, purpose="task_run", repo=None, skip=()):
+    """按 配置 → 主人定的 → agents_order 找缺省智能体。纯查询：只读配置、状态和清单缓存，不起程序、不写文件。skip 是交接时已试过的，直接越过。"""
     purpose = str(purpose or "task_run").strip() or "task_run"
     if purpose not in PURPOSES:
         return {"ok": False, "purpose": purpose, "error": tr("agents.unknown_purpose", purpose=purpose), "skipped": []}
@@ -2273,8 +2579,10 @@ def default_for(src, purpose="task_run", repo=None):
         if name and name not in seen:
             seen.add(name); candidates.append((source, name))
     skipped, preferred_bad = [], ""
+    skipnames = {_canon_name(x) for x in skip if isinstance(x, str) and _canon_name(x)}
     top_preferred = cfg or owner or ""
     for source, name in candidates:
+        if name in skipnames: continue
         info = infos.get(name) or profile(src, name, probe=False, bootstrap=False)
         bad = _default_skip(src, info, repo, need)
         if bad:
@@ -2504,11 +2812,62 @@ def movable(tk, t, name="zcode"):
     if t.get("schedule"): return "定时任务不换"
     return unfit(tk, ZCode(info.get("conf") or {}), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
 
+def default_task_choice(tk, d, pm, skip=()):
+    """没点名智能体的任务，按缺省链解析成要并进的任务字段。内置那家沿用原来的空 agent 写法，装了 Claude 的实例行为和事件不变。"""
+    ch = default_for(tk, "task_run", d.get("repo") or d.get("project"), skip=skip)
+    ch["fields"] = {}
+    if not ch.get("ok"): return ch
+    name, cls = ch["agent"], AGENTS.get(ch["agent"])
+    if getattr(cls, "builtin", False): return ch
+    info = profile(tk, name, probe=False)
+    rmodel = resolve_launch_model(tk, name, ch.get("model") or "", ch.get("effort") or "", False)
+    if not rmodel.get("ok"):
+        ch.update(ok=False, error=rmodel.get("why") or ch.get("error") or "", agent="")
+        return ch
+    ch["fields"] = {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or ch.get("effort") or "",
+                    "auto_model": False, "agent_back": {"model": pm.get("model", ""), "effort": pm.get("effort", "")}, "tried_agents": [name]}
+    return ch
+
+def task_agent_availability(tk, repo=None):
+    """这个项目现在能用的智能体名字（展示用）：本机可用，且仓库在配置范围里。"""
+    out = []
+    for name, cls in AGENTS.items():
+        info = profile(tk, name, probe=False)
+        if not info.get("usable") or paused(tk, name): continue
+        if repo and not _in_repo(tk, info, repo): continue
+        out.append(info.get("label") or getattr(cls, "label", name))
+    return out
+
+
+def explicit_agent_error(tk, want, repo=None):
+    """点名智能体能不能用。能返回 (规范名, 空串)；不能返回 (空串, 给人看的原因和现在可用的)。
+    空 agent 是“没点名”，绝不进这里；点名的不可用也不在这里改投别家。"""
+    raw = str(want or "").strip()
+    name = ALIAS.get(raw.lower())
+    if not name:
+        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        return "", tk.tr("agents.explicit_unknown", name=raw or "empty", avail=avail)
+    cls, info = AGENTS.get(name), profile(tk, name, probe=False)
+    bad = ""
+    if not cls or not info.get("usable"): bad = refusal(info)
+    elif paused(tk, name): bad = paused(tk, name)
+    elif repo and not _in_repo(tk, info, repo): bad = tk.tr("agents.not_in_project")
+    if bad:
+        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        return "", tk.tr("agents.explicit_unavailable", label=info.get("label") or name, why=bad, avail=avail)
+    return name, ""
+
+
 def pick(tk, d, pm, owner, ex):
     """派活时定智能体，返回要并进任务的字段和没选上的原因。主人派的、本机跑、有验证命令、没配独立验收的开发活才考虑；
     没点名智能体时，前端、高风险、Jev 判风险不低的留给 Claude。"""
     import re
-    want = d.get("agent") or ""
+    want = d.get("agent_req") or d.get("agent") or ""
+    def no_choice(why):
+        """试点没选上时，没点名的活按缺省链走；点名的照旧把原因交回派活处。"""
+        if want: return {}, why
+        ch = default_task_choice(tk, d, pm)
+        return (ch["fields"], "") if ch.get("fields") else ({}, why)
     if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
         z = AGENTS[want](profile(tk, want, probe=False).get("conf") or {})
         why = unfit(tk, z, d, owner, ex)
@@ -2524,19 +2883,19 @@ def pick(tk, d, pm, owner, ex):
                 **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
     z = AGENTS[name](profile(tk, name, probe=False).get("conf") or {})
-    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return {}, ""
+    if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return no_choice("")
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
-    if hard: return {}, hard
-    if not pm.get("auto_model") or pm.get("model") == "opus": return {}, "要用更强的模型"
-    if d.get("lead") and not want: return {}, "负责人的活留给 Claude"   # 一个负责人做完整个版本，试点只拿小活比
-    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return {}, "没跑成的满 5 个，先查原因"
+    if hard: return no_choice(hard)
+    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice("要用更强的模型")
+    if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，试点只拿小活比
+    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice("没跑成的满 5 个，先查原因")
     n, end, ok = stats(tk, name); trial, floor = int(z.conf.get("trial", 10)), float(z.conf.get("min_pass", 0.7))
-    if end >= trial and ok / end < floor: return {}, f"试点停了：{end} 个里一次过 {ok} 个，不到 {floor:.0%}"
-    if n >= trial and end < trial: return {}, "试点名额满了，等结果"
+    if end >= trial and ok / end < floor: return no_choice(f"试点停了：{end} 个里一次过 {ok} 个，不到 {floor:.0%}")
+    if n >= trial and end < trial: return no_choice("试点名额满了，等结果")
     if not want:
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
-        if re.search(FRONT, where, re.I): return {}, "前端活"
-        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return {}, "风险高"   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
+        if re.search(FRONT, where, re.I): return no_choice("前端活")
+        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice("风险高")   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
     info = profile(tk, name, probe=False)
     base_model = info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:

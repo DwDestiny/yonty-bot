@@ -71,6 +71,7 @@ def load(tk):
 
 
 # ---------- 项目和主负责人（5.0）：state/projects.json  {项目短名: {"lead": 成员名, "repo": 路径, "workflow": 可选, "accept_agent": 可选}} ----------
+CLEAR_WORDS_PROTOCOL_ALIASES = ("", "无", "默认")
 OLD_PARENTS = ("主控", "项目经理", "")   # 4.x 的上级写法：读到按项目主负责人算
 OWNER_PARENT = "主人"
 MAIN_FIELDS = (("intro", 200), ("goal", 300), ("persona", 500), ("title", 20))
@@ -562,6 +563,13 @@ def effective_scope(tk, task, sc=None):
     return out
 
 
+def bound_agent_req(tk, m):
+    """成员档案里点名的智能体。带范围的成员（perms 不是 None，范围是按它这一家批的）它这一家也就是点名，即使它是 Claude：
+    派活、触发器、定时任务都不沿缺省链改派别家，这一家不可用就按点名不可用拒绝（#160 起范围按已批的现判，换了家就换了一批权限）。"""
+    ag = (m or {}).get("agent") or "claude"
+    return (m or {}).get("agent_req") or (ag if ag != "claude" or scoped(m) else "")
+
+
 def cloud_on(tk, m):
     """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
     上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
@@ -744,6 +752,10 @@ def add(tk, req, ctx):
     if ctx.get("project") and ctx["project"] != proj: return False, f"只能建自己项目（{ctx['project']}）的成员"
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, "Agent 只能是 " + agent_names(tk)
+    if req.get("agent"):
+        canon, req_err = tk.agents.explicit_agent_error(tk._me(), ag, repo or proj)
+        if req_err: return False, req_err
+        ag = canon
     if ag != "claude":
         ai = tk.agents.profile(tk._me(), ag, probe=False)
         if not ai["usable"]: return False, tk.agents.refusal(ai)
@@ -775,7 +787,7 @@ def add(tk, req, ctx):
     if not ok: return False, msg
     t = TEMPLATES[tpl]
     raw_model = (req.get("model") or (t["model"] if ag == "claude" else _review_model(tk, ag, tpl)) or "").strip()
-    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag,
+    m = {"name": name, "template": tpl, "role": t["role"], "agent": ag, **({"agent_req": ag} if req.get("agent") else {}),
          "model": raw_model.lower() if ag == "claude" else raw_model,   # 模板里的模型名是 Claude 的：别家 Agent 不带；评审用 Devin 时优先主人定的模型（9.2）
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par, **({"model_owner": True} if owner_choice else {}),
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
@@ -898,6 +910,8 @@ def set_model_owner(tk, name, agent, model, effort=""):
     if not m or m.get("status") != "active": return False, f"没有在岗的成员 {name}"
     ag = tk.agents.ALIAS.get((agent or "").lower())
     if not ag: return False, "Agent 只能是 " + agent_names(tk)
+    ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
+    if req_err: return False, req_err
     want = str(model or "").strip()
     if not want: return False, "缺模型名"
     if ag == "claude":
@@ -905,7 +919,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
         if wm not in tk.MODELS and not wm.startswith("claude-"): return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}，或 claude- 开头的完整名字"
         eff = (effort or m.get("effort") or "").strip()
         if eff and eff not in tk.EFFORTS: return False, f"思考档只能是：{'、'.join(tk.EFFORTS)}"
-        ch = {"agent": ag, "model": wm, "effort": eff, "model_owner": True}
+        ch = {"agent": ag, "agent_req": ag, "model": wm, "effort": eff, "model_owner": True}
         label_after = f"Claude · {wm}" + (f" · {eff}" if eff else "")
     else:
         info = tk.agents.profile(tk._me(), ag, probe=False)
@@ -919,7 +933,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
         if not eff:
             old = str(m.get("effort") or "")
             eff = old if ag == (m.get("agent") or "claude") and old in (info.get("efforts") or []) else str(info.get("effort") or "")
-        ch = {"agent": ag, "model": want, "effort": eff, "model_owner": True}
+        ch = {"agent": ag, "agent_req": ag, "model": want, "effort": eff, "model_owner": True}
         label_after = f"{info['label']} · {want}" + (f" · {eff}" if eff else "")
     with _lock(tk):
         d = load(tk)
@@ -942,10 +956,12 @@ def set_(tk, req, ctx):
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, "Agent 只能是 " + agent_names(tk)
+        ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
+        if req_err: return False, req_err
         if ag != "claude":
             ai = tk.agents.profile(tk._me(), ag, probe=False)
             if not ai["usable"]: return False, tk.agents.refusal(ai)
-        ch["agent"] = ag
+        ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
@@ -1159,10 +1175,16 @@ def workflow_error(tk, v):
 
 
 def set_switches(tk, proj, sw, by=""):
-    """项目的开关（projects.json）：workflow 写了才给这个项目设派活闸门（内置 或工作流的路径；写 无 是明确不要闸门，空、默认是回到实例缺省）；accept_agent 验收用哪个 Agent（不写是 claude；没适配的回退 Claude 并在任务事件里写明）。"""
+    """项目的开关（projects.json）：workflow 写了才给这个项目设派活闸门（内置 或工作流的路径；写 无 是明确不要闸门，空、默认是回到实例缺省）；accept_agent 验收用哪个 Agent（不写是 claude；没有声明 no_tools 的不派也不回落，验收记“未做”；有 no_tools、只缺结构化输出入口的才回退 Claude 并在任务事件里写明）。"""
     if pj_bad := projects_file_error(tk): return False, f"projects.json {pj_bad}，没法判断项目开关，没改。主人在终端修好它。"
-    bad = [k for k, v in sw.items() if k.endswith("_agent") and v not in ("", "无", "默认") and v not in tk.agents.AGENTS]
+    bad = [k for k, v in sw.items() if k.endswith("_agent") and v not in CLEAR_WORDS_PROTOCOL_ALIASES and v not in tk.agents.AGENTS]
     if bad: return False, f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
+    for k, v in sw.items():
+        if k.endswith("_agent") and v not in CLEAR_WORDS_PROTOCOL_ALIASES:
+            repo = (pload(tk).get(proj) or {}).get("repo") or (lead_of(tk, proj) or {}).get("repo") or ""
+            canon, req_err = tk.agents.explicit_agent_error(tk._me(), v, repo or proj)
+            if req_err: return False, req_err
+            sw[k] = canon
     wf_real = ""
     if "workflow" in sw:
         wf_real, err = workflow_check(tk, sw["workflow"])
@@ -1175,7 +1197,7 @@ def set_switches(tk, proj, sw, by=""):
                 if v in ("", "默认"): e.pop(k, None)
                 elif v in ("无", "内置", "版本负责人"): e[k] = v
                 else: e[k] = wf_real   # 保存前就定死：逐级打开确认过的绝对路径；之后哪一级被换成软链接，运行时当场拒绝
-            elif v in ("", "无", "默认"): e.pop(k, None)
+            elif v in CLEAR_WORDS_PROTOCOL_ALIASES: e.pop(k, None)
             else: e[k] = v
         p[proj] = e; psave(tk, p)
     tk.decide("项目开关", project=proj, by=by, **{k: v for k, v in sw.items()})
@@ -1185,9 +1207,10 @@ def set_switches(tk, proj, sw, by=""):
     return True, msg
 
 def pref_agent(tk, project, key):
-    """项目指定的 Agent（accept_agent：独立验收用哪个）；没指定读 config tasks.<key>，再没有是 claude。"""
-    v = (pload(tk).get(project) or {}).get(key) or tk.T.get(key) or "claude"
-    return v if v in tk.agents.AGENTS else "claude"
+    """项目指定的 Agent（accept_agent：独立验收用哪个）；没指定读 config tasks.<key>，再没有是 claude。写过的原样返回，不能用由调用方拒绝。"""
+    v = (pload(tk).get(project) or {}).get(key) or tk.T.get(key)
+    if not v: return "claude"
+    return tk.agents.ALIAS.get(str(v).lower(), str(v))
 
 
 def path_text(tk, path):
@@ -1415,10 +1438,16 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
     ag = m.get("agent") or "claude"
+    req = bound_agent_req(tk, m)
+    def refuse(why):
+        tk.decide("触发器没开工", member=m["name"], title=title[:60], why=why[:300]); return FireRefusal(why)
+    if req:
+        req, req_err = tk.agents.explicit_agent_error(tk._me(), req, m.get("repo") or m.get("project"))
+        if req_err: return refuse(req_err)
+        kw["agent_req"] = req
     if ag != "claude":
         r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
-        if not r["ok"]:
-            tk.decide("触发器没开工", member=m["name"], title=title[:60], why=r["why"][:300]); return FireRefusal(r["why"])
+        if not r["ok"]: return refuse(r["why"])
         kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
@@ -1627,10 +1656,12 @@ def repo_of_project(tk, proj):
         or next((t["repo"] for t in tk.all_tasks() if t.get("project") == proj and t.get("repo")), "")
 
 
-def _member_fields(m, d):
+def _member_fields(tk, m, d):
     """成员定的 Agent、模型、思考档、角色，并进任务（派活里写了的以派活为准）。"""
     out = {"member": m["name"]}
     if not d.get("agent") and (m.get("agent") or "claude") != "claude": out.update(agent=m["agent"], agent_model=m.get("model") or "", agent_model_owner=bool(m.get("model_owner")))
+    req = bound_agent_req(tk, m)
+    if req and not d.get("agent_req"): out["agent_req"] = req
     if not d.get("model") and m.get("model") and (m.get("agent") or "claude") == "claude": out["model"] = m["model"]
     if not d.get("effort") and m.get("effort"): out["effort"] = m["effort"]
     if not d.get("role") and m.get("role") and m["role"] != "项目经理": out["role"] = m["role"]
@@ -1669,10 +1700,10 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
             return None, f"“{name}”由 {lm['name'] if lm else '没人'} 负责，不是 {want}：要换人先 tasks.py line --do assign --name {name} --member {want}"
         who = lm or lead   # 线没有在岗的负责人：算主负责人的
         if not own((who or {}).get("name")): return None, f"“{name}”这条线由 {(who or {}).get('name') or '没人'} 负责，不在你的团队里：只能派给你自己或你的下级的线"
-        return dict({"thing": name, "_how": "line"}, **_member_fields(who, d)), ""
-    if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(wm, d)), ""
+        return dict({"thing": name, "_how": "line"}, **_member_fields(tk, who, d)), ""
+    if wm: return dict({"thing": wm.get("line") or f"成员-{wm['name']}", "_how": "member"}, **_member_fields(tk, wm, d)), ""
     if caller and (plan or th):   # 成员派的方案任务、老写法：算它自己的活，不建别人名下的负责人
-        out = dict({"thing": cm.get("line") or f"成员-{cm['name']}", "_how": "member"}, **_member_fields(cm, d))
+        out = dict({"thing": cm.get("line") or f"成员-{cm['name']}", "_how": "member"}, **_member_fields(tk, cm, d))
         if plan: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定；负责人写了“事情:”就接着那件事）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
         return out, ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩

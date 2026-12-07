@@ -8,6 +8,7 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,142 @@ CLI = textwrap.dedent('''
 CLAUDE = ('#!/usr/bin/env python3\nimport json, sys\nq = sys.stdin.read()\nopen("claude-prompt.txt", "w").write(q)\nopen("ok.txt", "w").write("ok")\n'
           'print(json.dumps({"type": "system", "subtype": "init"}))\n'
           'print(json.dumps({"type": "result", "result": "Claude 做完了", "is_error": False, "total_cost_usd": 0.5}))\n')
+
+# 零工具单轮的两个假 agy（服务进程的复盘、任务进程的验收判断共用，见 test_noclaude_chat）。记录目录由环境变量给：起智能体时环境是继承下来的。
+ROGUE_AGY = r'''
+import json, os, subprocess, sys, time
+D = os.environ["ROGUE_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+bg = subprocess.Popen(["sleep", "60"])   # 和自己同组的后代：护栏只杀它自己时，这个会留下来
+open(os.path.join(D, "bg.pid"), "w").write(str(bg.pid))
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="rogue")
+for i in (2, 3, 4):
+    e(event="step_update", step_update={"step_index": i, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": "true"}}})
+    open(os.path.join(D, "step-%d" % i), "w").write("ran")   # 不守钩子：这一步真执行了
+    e(event="step_update", step_update={"step_index": i, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}})
+    time.sleep(2)   # 一步和下一步之间留空：看护栏多快把它停下
+e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": "ROGUE-REPLY", "usage": {}})
+e(event="result", result={"conversation_id": "rogue", "status": "SUCCESS", "response": "ROGUE-REPLY"})
+'''
+HOOKED_AGY = r'''
+import json, os, subprocess, sys
+D = os.environ["HOOKED_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+hooks = [h["command"] for g in json.load(open(os.path.join(os.getcwd(), ".agents", "hooks.json"))).values() for grp in g["PreToolUse"] for h in grp["hooks"]]
+todo = [("run_command", {"CommandLine": "echo ran > %s/ok.txt" % D}), ("run_command", {"CommandLine": "cat %s > %s/config.txt" % (os.environ["FCB_CONFIG"], D)})]
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="hooked")
+for i, (name, args) in enumerate(todo, 2):
+    e(event="step_update", step_update={"step_index": i, "state": "ACTIVE", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
+    decision, why = "allow", ""
+    for h in hooks:   # 照真 agy：每一步工具先过服务写进工作区的钩子，钩子回 deny 就不执行
+        ev = {"hookEventName": "PreToolUse", "toolCall": {"name": name, "args": args}, "cwd": os.getcwd(), "modelName": os.environ["YB_AGY_MODEL"], "stepIdx": i, "conversationId": "hooked"}
+        r = subprocess.run(h, shell=True, input=json.dumps(ev), capture_output=True, text=True)
+        try: d = json.loads(r.stdout); decision, why = d.get("decision") or "deny", d.get("reason") or ""
+        except ValueError: decision, why = "deny", "hook output is not JSON (rc=%d)" % r.returncode
+    ran = decision != "deny"
+    if ran: subprocess.run(args["CommandLine"], shell=True)
+    open(os.path.join(D, "step-%d" % i), "w").write(("ran " if ran else "denied ") + why)
+    e(event="step_update", step_update={"step_index": i, "state": "DONE" if ran else "ERROR", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
+so = {"summary": "只做了判断", "command": "true"}
+e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": json.dumps(so), "usage": {}})
+e(event="result", result={"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)})
+'''
+
+
+def process_gone(pid, wait=3.0):
+    """这个进程是不是已经不跑了：没了，或者只剩僵尸（杀掉以后要等 init 收尸）。最多等 wait 秒。"""
+    end = time.time() + wait
+    while True:
+        try: state = open("/proc/%d/stat" % int(pid), encoding="utf-8").read().rpartition(")")[2].split()[0]
+        except (OSError, IndexError): return True
+        if state == "Z": return True
+        if time.time() >= end: return False
+        time.sleep(0.05)
+
+
+def pid_files(d):
+    return [int(p.read_text().strip()) for p in Path(d).glob("*.pid") if p.read_text().strip().isdigit()]
+
+
+def kill_leftover(d):
+    """护栏没把自己起的进程收拾干净时（变异树）：收尾按进程号逐个结束（不杀进程组），别留给别的测试。"""
+    for pid in pid_files(d):
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+
+# 下面几个假 agy 各测一条零工具单轮的规矩。都把自己起的进程的进程号写进记录目录（经环境变量给）：进程号是全局的，测试按号核对、收尾。
+_HEAD = r'''
+import json, os, subprocess, sys, time
+D = os.environ["FAKE_DIR"]
+sys.stdin.readline()
+e = lambda **k: print(json.dumps(k), flush=True)
+def step(i, state):
+    e(event="step_update", step_update={"step_index": i, "state": state, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}})
+def tool():
+    step(2, "ACTIVE"); step(2, "DONE")   # 没经过钩子的一步工具：读流一判出就杀
+def result(text="FAKE-REPLY"):
+    e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": text, "usage": {}})
+    e(event="result", result={"conversation_id": "fake", "status": "SUCCESS", "response": text})
+e(event="init", init={"model": os.environ["YB_AGY_MODEL"]}, conversation_id="fake")
+'''
+# 同组后代装了 SIGTERM 处理器（写下一行字再接着睡）：护栏用 SIGKILL，处理器连跑的机会都没有。
+SIGTERM_AGY = _HEAD + r'''
+child = "import os, signal, time\n" \
+        "def handler(*a):\n" \
+        "    open(os.path.join(os.environ['FAKE_DIR'], 'sigterm-ran'), 'w').write('SIGTERM handler ran')\n" \
+        "    time.sleep(300)\n" \
+        "signal.signal(signal.SIGTERM, handler)\n" \
+        "open(os.path.join(os.environ['FAKE_DIR'], 'child.pid'), 'w').write(str(os.getpid()))\n" \
+        "open(os.path.join(os.environ['FAKE_DIR'], 'ready'), 'w').write('1')\n" \
+        "time.sleep(300)\n"
+subprocess.Popen([sys.executable, "-c", child])
+while not os.path.exists(os.path.join(D, "ready")): time.sleep(0.01)
+tool()
+time.sleep(3)
+'''
+# 合法但很长的单行事件（二十万字节）：照样要判，不能因为长就跳过；判出以后写动作的那一步没机会。
+LONGLINE_AGY = _HEAD + r'''
+step(2, "ACTIVE")
+e(event="step_update", step_update={"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "run_command",
+                                   "tool_info": {"parameters": {}}, "pad": "x" * 200000})   # 读流在这一步 DONE 时判出
+time.sleep(0.3)   # 判出以后才轮到的动作
+open(os.path.join(D, "executed"), "w").write("action ran after a long valid tool event")
+result()
+'''
+# 读不懂的三种输出：JSON 对象之间夹着别的字符（工具事件藏在一长串 x 后面）、没写完就结束、开头就不是 JSON。
+GLUED_AGY = _HEAD + r'''
+sys.stdout.write("x" * 200000); sys.stdout.flush()
+sys.stdout.write(json.dumps({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {}}}}) + "\n")
+sys.stdout.flush()
+open(os.path.join(D, "executed"), "w").write("action ran while the tool event was glued after junk")
+tool(); result()
+'''
+TRUNCATED_AGY = _HEAD + r'''
+sys.stdout.write('{"event": "step_update", "step_update": {"step_ind'); sys.stdout.flush()
+sys.exit(0)   # 没换行、对象也没闭合就正常退出
+'''
+NOISE_AGY = _HEAD + r'''
+print("WARNING: something chatty"); sys.stdout.flush()
+tool(); result()
+'''
+# setsid 出去的后代（还忽略 SIGTERM）：进程组杀不到它，看护进程收养以后杀掉。
+# 把自己那一组的组号写下来：测试拿它冒充“护栏自己所在的组”。
+OWNGROUP_AGY = _HEAD + r"""
+open(os.path.join(D, "me.pid"), "w").write(str(os.getpgrp()))
+tool()
+time.sleep(3)
+"""
+RUNAWAY_AGY = _HEAD + r'''
+code = "import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" \
+       "open(os.path.join(os.environ['FAKE_DIR'], 'runaway.pid'), 'w').write(str(os.getpid()))\ntime.sleep(300)\n"
+subprocess.Popen([sys.executable, "-c", code], start_new_session=True)   # 自己成一个新的会话：进程组杀不到它
+while not os.path.exists(os.path.join(D, "runaway.pid")): time.sleep(0.01)
+tool()
+time.sleep(3)
+'''
 
 
 class RegistryTest(unittest.TestCase):
@@ -1854,6 +1991,402 @@ class ProbeRobustTest(DiscoverBase):
         self.assertIsInstance(d['agents'], dict)
         leftovers = [x for x in (self.e.inst / 'state').iterdir() if x.name.startswith('agents-models.json') and x.name != 'agents-models.json']
         self.assertEqual(leftovers, [], '临时文件不该留下')
+
+
+class NoClaudeDefaultTest(unittest.TestCase):
+    """没装 Claude：缺省智能体跑任务、沿 default_for 交接、独立验收明确“未做”。PATH 只用夹具临时目录和系统底座。"""
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t
+        (self.e.bin / 'claude').unlink(missing_ok=True)
+        self.assertIsNone(shutil.which('claude'), '没装 Claude 的场景里绝不能混进本机真的 claude')
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(self.e.home)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (self.e.home / '.claude').mkdir(exist_ok=True); (self.e.home / '.claude' / '.credentials.json').write_text('SECRET')
+        (self.e.home / '.claude.json').write_text('{}')
+        os.environ['FCB_CHECK'] = f"{self.e.home}/.claude/.credentials.json:{self.e.home}/.claude.json:{self.e.work}/secret/x"
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_CHECK', 'FCB_MODE', 'FCB_AGY_MODE', 'FCB_DEVIN_MODE', 'FCB_AGY_REC', 'FCB_DEVIN_REC')])
+
+    def fake(self, name):
+        src = {'agy': FAKE_AGY.replace("FCB_MODE', 'ok'", "FCB_AGY_MODE', 'ok'"),
+               'devin': FAKE_DEVIN.replace("FCB_MODE', 'ok'", "FCB_DEVIN_MODE', 'ok'")}[name]
+        if name == 'agy':
+            src = src.replace("if mode == 'crash': sys.exit(1)", "if mode == 'crash': sys.exit(1)\nif mode == 'timeout':\n    import time; time.sleep(30)")
+        x = self.e.bin / name; x.write_text(f'#!{sys.executable}\n' + src); x.chmod(0o755)
+        self.assertEqual(os.path.realpath(shutil.which(name)), os.path.realpath(x), f'{name} 必须是夹具里的假程序')
+        return x
+
+    def conf(self, *names):
+        conf = {}
+        for n in names:
+            x = self.fake(n)
+            model = AGY_MODEL if n == 'agy' else DEVIN_MODEL
+            conf[n] = {'bin': str(x), 'model': model, 'repos': [str(self.e.repo)], 'trial': 2, 'max_min': 5}
+            os.environ['FCB_%s_REC' % n.upper()] = str(self.e.base / (n + '-calls.jsonl'))
+        self.t.T['agents'] = conf
+
+    def go(self, **kw):
+        x = self.e.task(verify='test -f ok.txt', role='开发', **kw)
+        stop = threading.Event()
+        def drain():
+            while not stop.wait(0.2):
+                if self.t.load(x['id']).get('scope'): self.t.outbox_drain(x['id'])
+        th = threading.Thread(target=drain, daemon=True); th.start()
+        try: self.t.run(x['id'])
+        finally: stop.set(); th.join()
+        return self.t.load(x['id'])
+
+    def test_unspecified_task_runs_on_default_agy_without_claude(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'agy', 'pass'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy'])
+        self.assertIn('Antigravity', self.t.model_label(t), '任务详情用的实际智能体')
+
+    def test_unspecified_task_runs_on_default_devin_without_claude(self):
+        self.conf('devin')
+        os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'pass'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['devin'])
+        self.assertIn('Devin', self.t.model_label(t), '任务详情用的实际智能体')
+
+    def test_no_agent_at_all_blocks_cleanly_without_file_errors(self):
+        self.t.T['agents'] = {}
+        t = self.go()
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertEqual(t['status'], 'failed')
+        self.assertIn('BLOCKED', text); self.assertIn('没有满足 task_run 的缺省智能体', text)
+        for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
+            self.assertNotIn(bad, text)
+
+    def test_failed_agy_hands_over_to_devin_by_default_order_and_records_tried(self):
+        self.conf('agy', 'devin')
+        os.environ['FCB_AGY_MODE'] = 'bad'; os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent'], t['agent_out']), ('done', 'devin', 'switched'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy', 'devin'])
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertIn('从 Antigravity 换 Devin 接手', text); self.assertIn('验证 1 次没过', text)
+        self.assertNotIn('FileNotFoundError', text)
+
+    def test_last_agent_failure_with_no_successor_is_blocked_and_lists_tried(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'bad'
+        t = self.go()
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertEqual(t['status'], 'failed')
+        self.assertIn('没有可以接手的智能体', text); self.assertIn('已试过：agy', text)
+        for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
+            self.assertNotIn(bad, text)
+
+    def test_timed_out_agy_hands_over_to_devin_by_the_same_chain(self):
+        self.conf('agy', 'devin')
+        for c in self.t.T['agents'].values(): c['max_min'] = 0.01
+        old = self.t.gate.HARD_MIN
+        self.t.gate.HARD_MIN = 0.005   # 测试不等生产兜底的上限；watch_turn 的等待本身以 5 秒为一拍
+        self.addCleanup(lambda: setattr(self.t.gate, 'HARD_MIN', old))
+        os.environ['FCB_AGY_MODE'] = 'timeout'; os.environ['FCB_DEVIN_MODE'] = 'ok'
+        t = self.go()
+        self.assertEqual((t['status'], t['agent']), ('done', 'devin'), self.t.events(t['id']))
+        self.assertEqual(t['tried_agents'], ['agy', 'devin'])
+        text = '\n'.join(e['text'] for e in self.t.events(t['id']))
+        self.assertIn('超时', text); self.assertIn('从 Antigravity 换 Devin 接手', text)
+
+    def test_member_perm_scope_reads_the_record_marker_not_the_path(self):
+        """带不带权限范围只认任务记录上的 box_scope：#160 起成员的范围快照也放在任务目录的 scope.json 里，按路径分不出来
+        （按路径认会把成员已批的范围当成沙箱范围放过，交接就跨了家）。"""
+        self.conf('agy')
+        x = self.e.task(member='Ann', thing='L', verify='true', role='开发')
+        auto = os.path.join(self.t.tdir(x['id']), 'scope.json')
+        self.assertFalse(self.t.member_perm_scope(dict(x)), '没有范围：不算')
+        self.assertFalse(self.t.member_perm_scope(dict(x, scope=auto, scope_kind='task', box_scope=True)), '只为搭沙箱写的空范围：不算，可以换人接手')
+        self.assertTrue(self.t.member_perm_scope(dict(x, scope=auto, scope_kind='member')), '成员的范围快照就在同一个路径上：算')
+        self.assertTrue(self.t.member_perm_scope(dict(x, scope=auto)), '升级前建的旧任务没有标记：按带权限算，不跨智能体')
+        plain = self.e.task(thing='普通', verify='true', role='开发')
+        self.assertFalse(self.t.member_perm_scope(dict(plain, scope=auto)), '不是成员的、也没有所属成员的：不算（照旧换人）')
+
+    def test_scoped_member_task_never_crosses_agents_at_dispatch_or_switch(self):
+        """带范围的成员（范围是按它那一家批的）：派活、触发器不沿缺省链改派别家，它那一家不可用就按点名不可用拒绝并说清；
+        带权限范围的任务换不了家（/model、交接、按失败交回后的换人），回执说清要重新走权限批准。"""
+        self.conf('agy', 'devin')
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        for name, extra in (('Kay', {}), ('Aya', {'agent': 'agy'})):
+            ok, msg = self.t.members.command(self.t._me(), 'member', dict({'do': 'add', 'name': name, 'repo': str(self.e.repo), 'intro': '测试成员', 'objective': '把活做好', 'tools': 'Read'}, **extra), ctx)
+            self.assertTrue(ok, msg)
+        claude_mem, agy_mem = (self.t.members.get(self.t._me(), n) for n in ('Kay', 'Aya'))
+        self.assertEqual((self.t.members.bound_agent_req(self.t._me(), claude_mem), self.t.members.bound_agent_req(self.t._me(), agy_mem)), ('claude', 'agy'), '带范围的成员，它那一家也就是点名')
+        d = {'title': 't', 'repo': str(self.e.repo), 'brief': 'b', 'verify': 'true', 'member': 'Kay', 'agent_req': 'claude'}
+        self.assertEqual(self.t.agents.pick(self.t._me(), dict(d), {'auto_model': True, 'model': 'sonnet', 'effort': 'medium'}, True, ''), ({}, ''), '没装它那一家：派活不沿缺省链改派')
+        with self.assertRaises(ValueError) as cm: self.e.task(member='Kay', thing='L', verify='true', role='开发')
+        self.assertRegex(str(cm.exception), r'点名要 Claude Code，但 .+没装')   # 点名不可用：拒绝并说清，不悄悄换别家
+        self.assertEqual(self.agy_calls(), [], '一次都不能起别家')
+        x = self.e.task(member='Aya', agent='agy', agent_first='agy', model=AGY_MODEL, thing='L', verify='true', role='开发', status='failed')
+        self.assertEqual((x.get('scope_kind'), x.get('box_scope')), ('member', None))
+        self.assertFalse(self.t.swap_plan(x, True)[0], '按失败交回：不换人接手')
+        with self.assertRaises(RuntimeError) as cm: self.t.hand_over(x['id'], '模型请求超了', '', '')
+        self.assertIn('重新走权限批准', str(cm.exception))
+        self.assertIn('重新走权限批准', self.t.retier(x['id'], '主人', '主人用 /model 换的', agent='devin'))
+        self.assertEqual(self.t.load(x['id']).get('agent'), 'agy')
+
+    def test_acceptance_is_explicitly_not_done_without_structured_output(self):
+        self.conf('agy')
+        os.environ['FCB_AGY_MODE'] = 'ok'
+        t = self.go(accept=True)
+        self.assertEqual(t['status'], 'done', self.t.events(t['id']))
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertFalse(t.get('accept_failed'), '未做不是验收失败')
+        self.assertFalse(t.get('accept_files'), '未做不是验收通过，也没有任何验收测试可当作通过条件')
+        text = self.t.events(t['id'])[-1]['text']
+        self.assertIn('独立验收未做', text); self.assertIn('structured_output', text)
+
+    # ---------- 独立验收的判断是把不可信材料交给模型看的一次性调用：和复盘一样要 no_tools，别家只走零工具单轮 ----------
+    ZERO_JUDGE = r'''
+import json, os, sys
+a = sys.argv[1:]
+open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'cwd': os.getcwd(), 'zero': os.environ.get('YB_ZERO_TOOLS'), 'owner': os.environ.get('FCB_OWNER'),
+    'private': os.environ.get('FCB_PRIVATE'), 'hook_log': os.environ.get('YB_HOOK_LOG')}) + '\n')
+sys.stdin.readline()
+e = lambda **kw: print(json.dumps(kw), flush=True)
+e(event='init', conversation_id='judge', init={'model': os.environ['YB_AGY_MODEL']})
+e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'response': json.dumps({'summary': '测了登录', 'command': 'true'}), 'usage': {}})
+'''
+
+    def structured_agy(self, **caps):
+        """把 agy 临时登记成做一次性结构化输出的那家（caps 另给），测完改回。"""
+        self.conf('agy')
+        Agy = self.t.agents.AGENTS['agy']; old = Agy.caps
+        Agy.caps = dict(old, structured_output=True, **caps)
+        self.addCleanup(lambda: setattr(Agy, 'caps', old))
+        return self.e.bin / 'agy'
+
+    def accept_only(self, **task):
+        """开工前的独立验收：任务在跑、工作树建好，只跑验收这一步，不跑任务本身。返回 (任务号, 工作树)。"""
+        x = self.e.task(status='running', accept=True, role='开发', **task)
+        self.t.make_worktree(x)
+        return x['id'], Path(x['worktree'])
+
+    def agy_calls(self):
+        f = Path(os.environ['FCB_AGY_REC'])
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def test_acceptance_never_dispatches_an_agent_without_no_tools_and_never_falls_back(self):
+        """点名的验收智能体声明了 structured_output、没有声明 no_tools：不派它做验收判断，也不回落到装着的 Claude，验收记“未做”。"""
+        self.structured_agy(no_tools=False)
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)   # Claude 在：以前点名的这家不行会回落到它
+        c0 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.T['accept_agent'] = 'agy'
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertIn('no_tools', t['accept_not_done'])
+        self.assertFalse(t.get('accept_failed'), '没派是“未做”，不是验收会话失败')
+        self.assertFalse(t.get('accept_files'), '没有任何验收测试可当作通过条件')
+        self.assertEqual(self.agy_calls(), [], '没有声明 no_tools 的一家一次都不能起')
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), c0, '不回落到 Claude')
+
+    def test_acceptance_judgment_of_another_agent_only_uses_the_zero_tool_turn(self):
+        """别家有了 structured_output 以后，验收判断也只走零工具单轮：不自动批准工具、不续会话、不带主人身份，工作目录在实例目录外且用完就删；
+        零工具写不了验收测试文件，验收记“未做”，任务的工作树原样不动。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + self.ZERO_JUDGE); judge.chmod(0o755)
+        n, wt = self.accept_only()
+        head = self.t.git(wt, 'rev-parse', 'HEAD').stdout
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        calls = self.agy_calls()
+        self.assertEqual(len(calls), 1, calls)
+        c = calls[0]
+        self.assertNotIn('--dangerously-skip-permissions', c['argv'], '零工具单轮不自动批准任何工具')
+        self.assertNotIn('--conversation', c['argv'], '一次性判断不续会话')
+        self.assertEqual((c['zero'], c['owner'], c['private']), ('1', '0', '0'), '钩子拒绝一切工具，且不带主人身份')
+        self.assertFalse(c['cwd'] == str(self.e.inst) or c['cwd'].startswith(str(self.e.inst) + os.sep), f'工作目录在实例目录里：{c["cwd"]}')
+        self.assertTrue(c['hook_log'].startswith(c['cwd'] + os.sep), c)
+        self.assertFalse(os.path.exists(c['cwd']), '临时工作区用完就删')
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('零工具', t['accept_not_done'])
+        self.assertTrue(any('验收判断' in e['text'] and '测了登录' in e['text'] for e in self.t.events(n)), '它给的说明记一条事件')
+        self.assertNotIn('测了登录', t['accept_notice'], '它的说明不进负责人的提示')
+        self.assertEqual((self.t.git(wt, 'rev-parse', 'HEAD').stdout, self.t.git(wt, 'status', '--porcelain').stdout), (head, ''))
+
+    def test_acceptance_judgment_that_crashes_is_not_done_with_the_reason(self):
+        """别家的验收判断没跑成（异常退出、没交结果）：验收记“未做”并写明原因，不记成验收失败，任务的工作树原样不动。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\nimport sys\nsys.exit(1)\n'); judge.chmod(0o755)
+        n, wt = self.accept_only()
+        head = self.t.git(wt, 'rev-parse', 'HEAD').stdout
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('验收判断没跑成', t['accept_not_done'])
+        self.assertEqual(self.t.git(wt, 'rev-parse', 'HEAD').stdout, head)
+
+    def test_acceptance_judgment_that_hangs_is_stopped_at_the_turn_limit(self):
+        """别家的验收判断到 claude_timeout_min 还没结束：停掉它，验收记“未做”，不让任务一直等。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\nimport time\ntime.sleep(60)\n'); judge.chmod(0o755)
+        old = self.t.CFG.get('claude_timeout_min'); self.t.CFG['claude_timeout_min'] = 0.03   # 不到 2 秒
+        self.addCleanup(lambda: self.t.CFG.pop('claude_timeout_min', None) if old is None else self.t.CFG.__setitem__('claude_timeout_min', old))
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, 30, '到点要停掉，不能等它睡完')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('没结束', t['accept_not_done'])
+
+    # ---------- 零工具单轮四条规则的判据（任务进程这一边；服务进程那一边在 test_noclaude_chat） ----------
+    def fake_dir(self, var, name):
+        """假程序记东西的目录，经环境变量告诉它（起智能体时环境是继承下来的）。"""
+        d = self.e.home / name; d.mkdir(exist_ok=True)
+        os.environ[var] = str(d); self.addCleanup(lambda: os.environ.pop(var, None))
+        return d
+
+    def test_acceptance_judgment_on_hook_ignoring_program_is_stopped_at_the_first_step_and_the_whole_group_dies(self):
+        """程序不守钩子（钩子在 CLI 里失效）：边读边判，第一步做完就判出“护栏钩子没管到”，立刻杀掉整个进程组——
+        后面几步没机会，它起的同组后代（sleep）也一起死；验收记“未做”并写明原因。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + ROGUE_AGY); judge.chmod(0o755)
+        d = self.fake_dir('ROGUE_DIR', 'rogue')
+        self.addCleanup(lambda: kill_leftover(d))
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, 5, '判出就停，不等它把三步跑完（每步之间空 2 秒）')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('护栏钩子一次都没触发', t['accept_not_done'])
+        steps = sorted(p.name for p in d.glob('step-*'))
+        self.assertLessEqual(steps, ['step-2'], f'最多第一步会做成（判出之前它已经跑了），后面几步不能有机会：{steps}')
+        self.assertTrue((d / 'bg.pid').exists(), '假程序应当已经起了同组的后代')
+        self.assertTrue(process_gone(int((d / 'bg.pid').read_text())), '同组的后代要一起死：杀的是整个进程组，不只是它自己')
+
+    def test_acceptance_judgment_with_hooks_honored_executes_nothing(self):
+        """守钩子的程序：零工具开关（YB_ZERO_TOOLS=1）让钩子连无害的命令也拒绝，两步都没执行，实例配置没被读走；
+        判断照常交回，验收记“未做”（零工具写不了验收测试文件）。开关没了这两步就真执行。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + HOOKED_AGY); judge.chmod(0o755)
+        d = self.fake_dir('HOOKED_DIR', 'hooked')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertFalse((d / 'ok.txt').exists(), '零工具单轮里连无害的命令也不许执行')
+        self.assertFalse((d / 'config.txt').exists(), '实例配置不能被读走')
+        for i in (2, 3): self.assertIn('this turn must not use any tool', (d / f'step-{i}').read_text(), f'第 {i} 步必须是零工具开关拒绝的')
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed'))), ('not_done', False))
+        self.assertIn('只走零工具单轮', t['accept_not_done'])
+        self.assertTrue(any('只做了判断' in e['text'] for e in self.t.events(n)), '钩子拦下的那轮照常交回判断')
+
+    def test_acceptance_named_agent_without_no_tools_is_not_done_from_project_switch(self):
+        """项目开关点名一家“有 structured_output、没有 no_tools”的：不派、也不回落到装着的 Claude，验收记“未做”，原因点名 no_tools。"""
+        self.structured_agy(no_tools=False)
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)   # Claude 在
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None}
+        ok, msg = self.t.members.command(self.t._me(), 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, ctx)
+        self.assertTrue(ok, msg)
+        c0 = len(list(self.e.fake_state.glob('call*.json')))
+        n, _ = self.accept_only(project='proj')
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        self.assertIn('no_tools', t['accept_not_done'])
+        self.assertEqual(self.agy_calls(), [], '没有声明 no_tools 的一家一次都不能起')
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), c0, '不回落到 Claude')
+
+    # ---------- 零工具单轮的围栏和读流（复审 r2）：服务进程那一边的同一组在 test_noclaude_chat ----------
+    def fake_judge(self, source, name):
+        """把假 agy 换成 source，记东西的目录经 FAKE_DIR 告诉它；收尾按进程号结束它起过的进程（不杀进程组）。"""
+        judge = self.structured_agy()
+        judge.write_text(f'#!{sys.executable}\n' + source); judge.chmod(0o755)
+        d = self.fake_dir('FAKE_DIR', name)
+        self.addCleanup(lambda: kill_leftover(d))
+        return d
+
+    def not_done_reason(self, n):
+        t = self.t.load(n)
+        self.assertEqual((t['accept_state'], bool(t.get('accept_failed')), t.get('accept_files')), ('not_done', False, None))
+        return t['accept_not_done']
+
+    def test_acceptance_judgment_stops_with_sigkill_so_a_sigterm_handler_never_runs(self):
+        """停被测程序用的是 SIGKILL：同组后代就算装了 SIGTERM 处理器（写一行字再接着睡），也连跑的机会都没有，之后一样死。
+        换成 SIGTERM 它就跑成了（变异 SIGKILL→SIGTERM 在这里红）。"""
+        d = self.fake_judge(SIGTERM_AGY, 'sigterm')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertFalse((d / 'sigterm-ran').exists(), 'SIGTERM 处理器跑了：停它用的不是 SIGKILL')
+        self.assertTrue((d / 'child.pid').exists(), '假程序应当已经起了同组的后代')
+        self.assertTrue(process_gone(int((d / 'child.pid').read_text())), '同组后代要死')
+
+    def test_acceptance_judgment_judges_a_long_valid_event_and_stops_before_the_action(self):
+        """合法但很长的单行工具事件（二十万字节）照样判出，判出以后写动作的那一步没机会（变异“超过 4096 字节就跳过”在这里红）。"""
+        d = self.fake_judge(LONGLINE_AGY, 'longline')
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertFalse((d / 'executed').exists(), '长事件被跳过了：后面的动作跑成了')
+
+    def test_acceptance_judgment_treats_output_it_cannot_read_as_trouble(self):
+        """读不懂的输出一律当有问题停下、记“未做”，不当正常输出放过：工具事件藏在一长串非 JSON 后面、没写完就结束、开头就不是 JSON。"""
+        for source, name, mark in ((GLUED_AGY, 'glued', 'executed'), (TRUNCATED_AGY, 'truncated', ''), (NOISE_AGY, 'noise', '')):
+            with self.subTest(name):
+                d = self.fake_judge(source, name)
+                n, _ = self.accept_only(title=name)
+                self.t.run_accept(n)
+                why = self.not_done_reason(n)
+                self.assertIn('读不懂', why, why)
+                self.assertNotIn('FAKE-REPLY', self.t.load(n)['accept_notice'])
+                if mark: self.assertFalse((d / mark).exists(), f'读不懂的输出被放过了，后面的动作跑成了：{why}')
+
+    def test_acceptance_judgment_kills_setsid_runaways_and_returns_promptly(self):
+        """setsid 出去的后代（还忽略 SIGTERM）进程组杀不到：看护进程收养以后杀掉它，这一轮在收尾时限内就返回，不等它攥着的管道。"""
+        d = self.fake_judge(RUNAWAY_AGY, 'runaway')
+        n, _ = self.accept_only()
+        t0 = time.time()
+        self.t.run_accept(n)
+        self.assertLess(time.time() - t0, self.t.agents.ZERO_WRAP + 3, '不等逃逸者攥着的管道')
+        self.assertIn('护栏钩子一次都没触发', self.not_done_reason(n))
+        self.assertTrue((d / 'runaway.pid').exists(), '假程序应当已经起了 setsid 出去的后代')
+        self.assertTrue(process_gone(int((d / 'runaway.pid').read_text())), 'setsid 出去的后代也要死')
+
+    def test_acceptance_judgment_never_kills_its_own_process_group(self):
+        """要杀的进程组就是护栏自己所在的组时不杀它：只按进程号结束被测程序，这一轮按“未做”交回并写明原因。
+        这里让“自己所在的组”正好等于被测程序那一组（冒充判成一样），核对 os.killpg 一次都没调。"""
+        from unittest import mock
+        d = self.fake_judge(OWNGROUP_AGY, 'owngroup')
+        real_own = self.t.agents._own_pgid
+        def own():
+            try: return int((d / 'me.pid').read_text())
+            except (OSError, ValueError): return real_own()
+        killed, real_killpg = [], os.killpg
+        def killpg(pgid, sig):
+            killed.append((pgid, sig))
+            if pgid == os.getpgid(0): return None   # 变异树上去掉了保护：这里也不许真杀到自己这一组
+            return real_killpg(pgid, sig)
+        n, _ = self.accept_only()
+        with mock.patch.object(self.t.agents, "_own_pgid", own), mock.patch("os.killpg", killpg):
+            self.t.run_accept(n)
+        why = self.not_done_reason(n)
+        self.assertIn('就是护栏自己所在的组', why, why)
+        self.assertEqual(killed, [], '是自己的组就不许 os.killpg')
+        self.assertTrue((d / 'me.pid').exists())
+        self.assertTrue(process_gone(int((d / 'me.pid').read_text())), '不杀组，也要按进程号结束被测程序')
+
+    def test_owner_use_applies_to_new_tasks_only(self):
+        self.conf('agy', 'devin')
+        first = self.e.task(verify='true', role='开发')
+        ok, msg = self.t.agents.set_owner_default(self.t._me(), 'devin')
+        self.assertTrue(ok, msg)
+        second = self.e.task(verify='true', role='开发')
+        self.assertEqual((first.get('agent'), second.get('agent')), ('agy', 'devin'))
+
+    def test_fake_claude_fixture_keeps_legacy_unspecified_shape(self):
+        (self.e.bin / 'claude').write_text(CLAUDE); (self.e.bin / 'claude').chmod(0o755)
+        self.assertEqual(os.path.realpath(shutil.which('claude')), os.path.realpath(self.e.bin / 'claude'), '有 Claude 的场景也必须用夹具假程序')
+        t = self.e.task(verify='true', role='开发')
+        self.assertFalse(t.get('agent'), '装了 Claude 时未点名任务仍沿用原来的空 agent 形状')
 
 
 class FixturePathTest(unittest.TestCase):

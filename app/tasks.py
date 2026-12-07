@@ -365,20 +365,25 @@ def stale(tid, t=None):
     t = t if t is not None else (load(tid) or {})
     return t.get("turn") != FENCE[tid]
 
+def _update_now(tid, _force=False, _touch=True, _from=None, **kv):
+    """update 锁内部分：调用方已经拿着这个任务的锁。"""
+    t = load(tid) or {}
+    old, new = t.get("status"), kv.get("status")
+    if not _force and stale(tid, t): raise StaleTurn(f"{ref(t)} 现在是第 {t.get('turn')} 轮，这个进程跑的是第 {FENCE[tid]} 轮")
+    if _from and old != _from: raise InvalidTransition(f"{ref(t)} 已经是 {old}，不是 {_from}")
+    if not _force and new and old and new != old and new not in TRANSITIONS.get(old, set()):
+        raise InvalidTransition(f"{ref(t)} 不能从 {old} 变成 {new}")
+    t.update(kv)
+    if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
+    if _touch or not t.get("updated"): t["updated"] = time.time()
+    fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
+    return t
+
+
 def update(tid, _force=False, _touch=True, _from=None, **kv):
     """改任务字段。改 status 要符合 TRANSITIONS；_force 只给测试造场景用；_touch=False 不改 updated（迁移用）；_from 现在不是这个状态就不改、报错。"""
     with _Lock(os.path.join(tdir(tid), ".lock")):
-        t = load(tid) or {}
-        old, new = t.get("status"), kv.get("status")
-        if not _force and stale(tid, t): raise StaleTurn(f"{ref(t)} 现在是第 {t.get('turn')} 轮，这个进程跑的是第 {FENCE[tid]} 轮")
-        if _from and old != _from: raise InvalidTransition(f"{ref(t)} 已经是 {old}，不是 {_from}")
-        if not _force and new and old and new != old and new not in TRANSITIONS.get(old, set()):
-            raise InvalidTransition(f"{ref(t)} 不能从 {old} 变成 {new}")
-        t.update(kv)
-        if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
-        if _touch or not t.get("updated"): t["updated"] = time.time()
-        fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
-        return t
+        return _update_now(tid, _force=_force, _touch=_touch, _from=_from, **kv)
 
 # 三档：1 sonnet medium，从这里起步；2 opus medium，验证没过两次或被退回两次才升，画面活从这里起步；3 opus xhigh，前两档解决不了的疑难（max 只在主人点名时用）。风险分只记录，不定档
 TIERS = ({"model": "sonnet", "effort": "medium"}, {"model": "opus", "effort": "medium"}, {"model": "opus", "effort": "xhigh"})
@@ -444,33 +449,80 @@ def escalate(tid, why, out, text):
           + (f"\n验证命令：{gate.mask(t.get('verify') or '', 200)}\n输出末尾：\n{cut(out or '', 800, True)}" if t.get("verify") else ""))   # #94：回执里看得到为什么没过
     return first_prompt(t, t.get("base", ""), False) + (t.get("accept_notice") or "")
 
+def handover_choice(t):
+    """交接链的下一家：可用、能用于这个项目、还没试过。试过谁记在 tried_agents；跳过顺序完全走 default_for，不另按名字挑。"""
+    tried = list(t.get("tried_agents") or [])
+    cur = agent_of(t).name
+    if cur not in tried: tried.append(cur)
+    return agents.default_for(_me(), "task_run", t.get("repo") or t.get("project"), skip=tried), tried, cur
+
+def member_perm_scope(t):
+    """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）——带了就不能换智能体：权限是按成员的智能体批的。
+    只为搭沙箱写的空范围（BOX_SCOPE）不算。判法和 members.effective_scope 同一个口径：只认任务记录上服务写下的标记
+    （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算，
+    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。"""
+    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
+
+
+def agent_change_block(t, new_agent):
+    """带已批项目外权限的任务能不能换到另一个智能体；空串是能（换成同一家也算能）。所有改任务 agent 的入口先问它。"""
+    if not member_perm_scope(t): return ""
+    cur = agent_of(t).name
+    nxt = agents.ALIAS.get(str(new_agent or "").lower()) or str(new_agent or "").strip()
+    if nxt == cur: return ""
+    return tr("tasks.agent_change_block", member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude")
+
 def hand_over(tid, why, out, text, ask=True):
-    """换智能体：前一个写压缩摘要（写不了就用 git 记录补），分支从它的沙箱里拉回来重开工作树，Claude 开新会话接手。返回新会话的首条提示。"""
-    t = load(tid)
-    if t.get("member") and t.get("scope"):   # 成员的权限是按它的 Agent 批的：不换成别的 Agent 接手，交给上级定
-        raise RuntimeError(f"成员 {t['member']} 带着权限，不自动换 Claude 接手。{why}")
-    note, started = "", t.get("session_started")
+    """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
+    并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
+    带已批权限范围的成员任务不换（权限是按成员的智能体批的）：换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家。"""
+    first = load(tid)
+    if not first: raise RuntimeError(tr("tasks.no_such_task"))
+    cur0 = agent_of(first).name
+    if member_perm_scope(first):
+        raise RuntimeError(tr("tasks.agent_change_block_any", member=first.get("member") or first.get("scope_member"), cur=cur0) + why)
+    note, started = "", first.get("session_started")
     if ask and started:
-        box = sandbox(t)
-        if box: note = agents.summary(_me(), t, box, dict(run_env(t), **agent_of(t).env(_me(), t)))
-    err = agent_unbox(t)
-    if err: raise RuntimeError(f"换人没成：{err}。{why}")
+        box = sandbox(first)
+        if box: note = agents.summary(_me(), first, box, dict(run_env(first), **agent_of(first).env(_me(), first)))
     if not note:
-        base = t.get("base") or "HEAD"
-        note = "（它没能写摘要，下面是服务按 git 记录补的）\n" + cut(git(t["worktree"], "log", "--oneline", f"{base}..HEAD").stdout + git(t["worktree"], "diff", "--stat", f"{base}...HEAD").stdout, 2500) \
-               + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + f"\n它最后写的：\n{text[-1500:]}"
+        base = first.get("base") or "HEAD"
+        note = "（它没能写摘要，下面是服务按 git 记录补的）\n" + cut(git(first["worktree"], "log", "--oneline", f"{base}..HEAD").stdout + git(first["worktree"], "diff", "--stat", f"{base}...HEAD").stdout, 2500) \
+               + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in first.get("todos") or []) + f"\n它最后写的：\n{text[-1500:]}"
     got = [x for x in inbox_items(tid) if x.get("kind", "指令") == "指令"]
-    back, old = t.get("agent_back") or TIERS[0], agent_of(t).label
-    takeover = (f"\n[换人接手] 这个任务先由 {old}（{t.get('model')}）做，{why}，现在换你开新会话接手。它没提交的改动已经存成一个“wip”提交，"
-                f"提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n"
-                + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
-                + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
-    kw = {} if (t.get("budget_why") or "").startswith("主控估") else dict(zip(("budget", "budget_why"), budget_basis(t.get("role"), back["model"])))
-    t = update(tid, agent="claude", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,   # 只记第一次的结果
-               auto_model=True, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()),
-               session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover, **back, **kw)
+    with _Lock(os.path.join(tdir(tid), ".lock")):
+        t = load(tid)
+        if not t: raise RuntimeError(tr("tasks.no_such_task"))
+        cur = agent_of(t).name
+        last_ho = t.get("handover") or {}
+        if cur != cur0:
+            if last_ho.get("from") == cur0 and last_ho.get("to") == cur:
+                return first_prompt(t, t.get("base", ""), False)   # 它进锁前读到的还是交接前状态：这是并发重入，无害返回
+            raise RuntimeError(tr("tasks.handover_already", agent=cur, why=why))
+        choice, tried, cur = handover_choice(t)
+        if not choice.get("ok"):
+            _update_now(tid, tried_agents=tried)
+            raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
+        nxt = choice["agent"]
+        if nxt not in tried: tried.append(nxt)
+        if block := agent_change_block(t, nxt): raise RuntimeError(f"{block}{why}")
+        err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
+        if err: raise RuntimeError(f"换人没成：{err}。{why}")
+        cls, old = agents.AGENTS.get(nxt), agent_of(t).label
+        builtin = bool(getattr(cls, "builtin", False))
+        back = (t.get("agent_back") or TIERS[0]) if builtin else {"model": choice.get("model") or "", "effort": choice.get("effort") or ""}
+        takeover = (f"\n[换人接手] 这个任务先由 {old}（{t.get('model')}）做，{why}，现在换你开新会话接手。它没提交的改动已经存成一个“wip”提交，"
+                    f"提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n"
+                    + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
+                    + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
+        kw = {} if (t.get("budget_why") or "").startswith("主控估") else dict(zip(("budget", "budget_why"), budget_basis(t.get("role"), back["model"])))
+        t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
+                   auto_model=builtin, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
+                   session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
+                   handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
     decide("换智能体接手", task=ref(t), why=why)
-    event(tid, "progress", f"{why}，换 {back['model']} 接手。")
+    if builtin: event(tid, "progress", f"{why}，换 {back['model']} 接手。")
+    else: event(tid, "progress", tr("tasks.handover_event", why=why, old=old, new=getattr(cls, "label", nxt)))
     return first_prompt(t, t.get("base", ""), False)
 
 def agent_unbox(t):
@@ -573,6 +625,30 @@ def create(**fields):
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
+    if fields.get("member") and not fields.get("agent_req"):
+        try:
+            mm0 = members.get(_me(), fields["member"]) or {}
+            mreq0 = members.bound_agent_req(_me(), mm0)
+            if mreq0: fields["agent_req"] = mreq0
+        except Exception: pass
+    req = str(fields.get("agent_req") or "").strip()
+    if req:
+        req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"))
+        if err: raise ValueError(err)
+        fields["agent_req"] = req
+        if req != "claude":
+            if fields.get("agent") not in ("", req): raise ValueError(tr("tasks.agent_field_mismatch", req=req, agent=fields.get("agent")))
+            if not fields.get("agent"):
+                info = agents.profile(_me(), req, probe=False)
+                rm = agents.resolve_launch_model(_me(), req, fields.get("model") or info.get("model") or "", fields.get("effort") or info.get("effort") or "", bool(fields.get("agent_model_owner")))
+                if not rm.get("ok"): raise ValueError(rm.get("why") or tr("tasks.agent_model_bad"))
+                fields.update(agent=req, agent_first=req, model=rm["model"], effort=rm["effort"], auto_model=False,
+                              agent_back={"model": fields.get("model", ""), "effort": fields.get("effort", "")}, tried_agents=[req])
+    elif not fields.get("agent"):
+        try: fields.update(agents.default_task_choice(_me(), fields, {"model": fields.get("model", ""), "effort": fields.get("effort", "")}).get("fields") or {})
+        except Exception as e: decide(tr("tasks.default_resolve_error"), why=type(e).__name__)
+    if fields.get("agent") and not fields.get("tried_agents"):
+        fields["tried_agents"] = [fields["agent"]]
     if not fields.get("budget"):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
