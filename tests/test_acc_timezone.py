@@ -1,7 +1,7 @@
 """时区跟系统的验收测试：实例时区只有一个来源——配置里写了 timezone 就用它，没写就跟运行机器的系统时区（TZ 环境变量、/etc/localtime），
 都取不到用 UTC，不再缺省成 Asia/Shanghai；回执、定时任务的下次运行和实际触发、任务细节里的钟点、交给智能体的 TZ 环境变量都按同一个时区，
 回执里说时区（Asia/Shanghai 写“北京时间”，en 写 Beijing time，其他写时区名，中英都有）；scaffold 新建实例时把探测到的系统时区写进配置、
-告诉用户用的是哪个时区和怎么改，已有实例的配置不迁移、不改写；上一版本读本版写的配置照常工作（只加不改）。
+告诉用户用的是哪个时区和怎么改；已有实例写了 timezone 的不动，没写的升级时补 Asia/Shanghai，定时任务钟点不变；上一版本读本版写的配置照常工作（只加不改）。
 
 对接口的假设（约定没写死、这里按常理定的）：
 1. 系统时区的两个来源里 TZ 环境变量优先于 /etc/localtime（系统的惯例；约定只列了这个顺序）。
@@ -11,7 +11,8 @@
 3. “定时任务实际开运行”看的是夹具里换掉的 tasks.launch：服务到点为定时任务开一次运行、放出去时调它。
 4. “交给智能体的 TZ”看主控聊天那一轮的环境。任务运行本来就刻意不设 TZ，这里不要求。
 5. 回执里的钟点按单独的 HH:MM 认；“告诉用户怎么改”按输出里提到 timezone 这个配置键认。
-6. “已有实例”是 scaffold 生成过一次的目录。配置里没写 timezone 的老实例升级时也不补上，按“不迁移”理解。
+6. “已有实例”是 scaffold 生成过一次的目录。配置里没写 timezone 的老实例照“生成过一次、再把这一项拿掉”的样子造，升级就是再跑一遍 scaffold；
+   它升级前一直按北京时间跑（补充第 7 条说的），所以“钟点不变”按北京时间的钟点认。
 
 Input:  test_accept_flow.Inst 的临时实例。这台“机器”的系统时区是模拟的：TZ 环境变量直接设进进程环境（实例起子进程的环境也从这里抄）；
         /etc/localtime、/etc/timezone 用假的——服务进程内读这两个路径时换成假的，scaffold 是子进程，放进 bwrap 的私有挂载里看到假的
@@ -337,6 +338,22 @@ class SystemZone(ZoneCase):
         self.everything_in(TOKYO, NY, SH)
         self.assertEqual((self.e.inst / 'config.json').read_bytes(), before, '服务不迁移、不改写已有实例的配置')
 
+    def test_old_instance_keeps_beijing_clock_after_upgrade(self):
+        """补充 7：老实例的配置里没写 timezone（升级前按北京时间跑）：升级时补写 Asia/Shanghai，定时任务的钟点不变——这台机器的系统时区是纽约，
+        升级后定时任务还按北京时间的钟点开运行；config.json 除了多出 timezone=Asia/Shanghai 这一项，别的键和值都不动；
+        升级输出里说补了哪个时区、钟点不变、要跟系统改成哪个、怎么改。"""
+        def upgrade(e):   # 生成之后、服务起来之前：配置里没有 timezone（老版本生成的样子），对同一个实例目录再跑一遍 scaffold（升级）
+            p = e.inst / 'config.json'; before = json.loads(p.read_text(encoding='utf-8'))
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(e.inst), '--no-npm'],
+                               capture_output=True, text=True, env=e.env, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(json.loads(p.read_text(encoding='utf-8')), dict(before, timezone=SH), '只补 timezone=Asia/Shanghai，别的键和值不动')
+            self.assertIn(SH, r.stdout + r.stderr); self.assertIn('钟点不变', r.stdout + r.stderr)
+            self.assertIn(NY, r.stdout + r.stderr); self.assertIn('timezone', r.stdout + r.stderr)
+        self.system_zone(tz_env=NY)
+        self.boot(None, silent=True, before_start=upgrade)
+        self.fires_on_zone_clock(SH, NY)
+
     def test_synced_task_description_uses_instance_zone(self):
         """约定 2、4：同步到飞书任务里的说明（时间一行、任务一行）按实例时区写，时区也说对。"""
         self.system_zone(tz_env=NY)
@@ -368,7 +385,7 @@ class EnglishZone(ZoneCase):
 
 
 class ScaffoldZone(ProductThreadsCase):
-    """scaffold：新建实例把探测到的系统时区写进配置并告诉用户；已有实例的配置不动。"""
+    """scaffold：新建实例把探测到的系统时区写进配置并告诉用户；已有实例写了 timezone 的配置不动。"""
     def setUp(self):
         super().setUp()
         self.e = Inst(self, cfg_patch=lambda c: c.pop('timezone', None))
@@ -429,18 +446,6 @@ class ScaffoldZone(ProductThreadsCase):
             rc, out = self.scaffold(d, tz_env=NY)
             self.assertEqual(rc, 0, out)
             self.assertEqual((d / 'config.json').read_bytes(), before, step)
-
-    def test_old_instance_without_timezone_is_not_migrated(self):
-        """约定 3：已有实例的配置里没写 timezone（老版本生成的样子）：升级时也不给它补上，config.json 一个字节不动。"""
-        d = self.fresh(self.config)
-        rc, out = self.scaffold(d, tz_env=TOKYO)
-        self.assertEqual(rc, 0, out)
-        cfg = self.config_now(d); cfg.pop('timezone', None)
-        (d / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        before = (d / 'config.json').read_bytes()
-        rc, out = self.scaffold(d, tz_env=NY)   # 升级：这台机器的系统时区也换了
-        self.assertEqual(rc, 0, out)
-        self.assertEqual((d / 'config.json').read_bytes(), before)
 
 
 class FakeEtcCheck(ProductThreadsCase):
