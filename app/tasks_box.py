@@ -599,7 +599,7 @@ def tzfmt(fmt="%m-%d %H:%M", ts=None):
 
 def bjtime(fmt="%m-%d %H:%M", ts=None):
     """旧名字；新代码用 tzfmt。"""
-    return tzfmt(fmt, ts)
+    return tk.tzfmt(fmt, ts)
 
 
 def git(repo, *a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
