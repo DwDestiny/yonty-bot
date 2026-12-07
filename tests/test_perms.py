@@ -277,22 +277,22 @@ class ChainTest(Base):
         self.assertEqual(self.lines(), ['FIX'])
 
 
-# origin/main 的期望表（第二版只剩“成员任务动作/设备现读”这一格有意改变）：
+# origin/main 的期望表（按判定来源写，不按某一次放没放行写）：
 # plain：发件箱=空范围拒，命令行=主人链，设备钩子=主人链；
-# member/temp：发件箱/命令行=任务创建时的冻结范围，设备钩子=成员现读；
-# sched-member/trigger/forced/upper：发件箱/命令行=任务范围，设备钩子=成员现读（不看任务范围）；
-# sched-unowned：发件箱/命令行=任务范围，设备钩子被 scheduler 为回报补的 member 带偏成成员现读。
-# 新表：plain 不变；member/temp 三个入口都是成员现读；sched-unowned 三个入口都是任务范围；
-# 其余带所属成员的任务三个入口都是 任务范围 ∩ 成员当前已批范围。
+# member/temp：发件箱/命令行=任务创建时的冻结范围，主人派的设备钩子=主人链；
+# sched-member/sched-unowned：三个入口都=任务自己的范围（schedule 判定排在 member 前，回报补的 member 不影响设备钩子）；
+# trigger/forced/upper：发件箱/命令行=任务范围，设备钩子=同事链硬拒（owner=false，不看任务范围）。
+# 本分支的故意变化：member/temp 三个入口改成成员当前已批范围（#129）；带所属成员的任务范围改成
+# 任务范围 ∩ 成员当前已批范围；设备钩子和发件箱服务统一，trigger/forced/upper 不再另走同事链硬拒。
 ORIGIN_MAIN_SCOPE_MATRIX = {
     'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
-    'member': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'member-live'},
-    'sched-member': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
-    'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
-    'trigger': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
-    'forced': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
-    'temp': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'member-live'},
-    'upper': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'member-live'},
+    'member': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'owner-chain'},
+    'sched-member': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
+    'sched-unowned': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'task-scope'},
+    'trigger': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'coworker-denied'},
+    'forced': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'coworker-denied'},
+    'temp': {'outbox': 'frozen-scope', 'cli': 'frozen-scope', 'hook': 'owner-chain'},
+    'upper': {'outbox': 'task-scope', 'cli': 'task-scope', 'hook': 'coworker-denied'},
 }
 CURRENT_SCOPE_MATRIX = {
     'plain': {'outbox': 'empty-scope', 'cli': 'owner-chain', 'hook': 'owner-chain'},
