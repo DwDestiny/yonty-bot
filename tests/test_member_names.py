@@ -24,6 +24,8 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
 所以真正的硬拦在写入那一层：members.check_refs 在各个保存函数写盘前按同一张字段表核对落盘的内容，值是成员的名字却不是键就拒写
 （下面“写盘前核对”一组测试用这些写法经真的保存函数各试了一遍）。静态棘轮保留，只当提早提醒；它看不见的写法由运行时核对兜底。
 口径（主幕僚认可）：写盘前核对只拦这次新写进去的值，盘上同一个位置原来就有的不重新判；谁的名字都不是的悬空写法放过，读的时候按找不到处理。
+核对接在 fsio 的写入口上（write、append、create，和 wfpath.write_atomic），按“文件 → 成员引用字段表”查、容器里面递归；
+结构测试 StateWriteRatchet 管着 app/ 里自己开写句柄的写法：每一处都要登记，state/ 下的文件只能经 fsio 落盘。
 
 结构测试（下面“结构测试”一段）查写进存储的成员引用字段里存的是不是键：字段表 REF_FIELDS（to、dest、recipient、subject、member、parent、
 scope_member、to_member，新加的成员引用字段登记进去）；表外的字段写了名字也红，给人看的字段登记在 DISPLAY_KEYS。看不见的：经函数参数
@@ -489,6 +491,54 @@ def ref_scan(root):
     return out
 
 
+# ---------- 结构测试：状态文件一律经 fsio 落盘 ----------
+# 为什么查：成员引用字段的核对（members.check_state）接在 fsio 的写入口上（write、append、create，和要逐级确认父目录的 wfpath.write_atomic）。
+# state/ 下的 json、jsonl 绕开它写，核对就看不见。
+# 查什么：app/ 里自己开写句柄的写法——open(..., "w"/"a"/"x")、Path.open("w")、json.dump(…, open(...))、write_text、write_bytes。
+# 每一处都要登记在 DIRECT_WRITES 里（文件、那一行、为什么不走 fsio），登记只许减；新写一处不登记就红。
+# 看不见的：静态上看不出一处 open 写的是不是 state/ 下的文件，所以一律登记、理由靠人读；os.open、os.write、os.replace 这些另一套棘轮
+# （tests/test_state_atomic_ratchet.py）管；经变量转一手的文件对象（f = 取个句柄； f.write(…)）看不见。
+DIRECT_WRITES = (
+    ("app/agent_updates.py", 'with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:', "写的是智能体工作目录里的钩子配置，不是实例状态"),
+    ("app/agents.py", 'errf, err0 = (open(o.stderr, "a")', "Devin 的日志（stderr 文件），不是实例状态"),
+    ("app/agents.py", 'with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row)', "智能体版本检查的记录，不是实例状态"),
+    ("app/agents.py", 'with open(o.stderr, "r+b") as f:', "Devin 的日志文件：读出旧内容再截短，不是实例状态"),
+    ("app/agents.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI ', "Pi 的钩子日志，不是实例状态"),
+    ("app/agents.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN ', "Devin 的钩子日志，不是实例状态"),
+    ("app/hooks/agent_hook.py", 'with open(os.environ["YB_HOOK_LOG"], "a", encoding="utf-8") as f:', "钩子自己的日志，不是实例状态"),
+    ("app/tasks.py", 'open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\\n"', "负载自查的调试日志（没配就写 devnull），不是实例状态"),
+)
+DIRECT_HOW = "状态文件（state/ 下的 json、jsonl）只能经 fsio.write / write_json / append / create（要逐级确认父目录的用 wfpath.write_atomic）落盘：成员引用字段的核对接在那里"
+
+
+def _write_kind(n):
+    """这个调用是不是自己开了写句柄：是的话返回规矩名，不是返回空串。"""
+    if not isinstance(n, ast.Call): return ""
+    f = n.func
+    if isinstance(f, ast.Name) and f.id == "dump" and any(isinstance(a, ast.Call) and _write_kind(a) for a in n.args): return "json.dump 进自己开的写句柄"
+    if isinstance(f, ast.Attribute) and f.attr in ("write_text", "write_bytes"): return f.attr
+    if isinstance(f, ast.Name) and f.id == "open" or isinstance(f, ast.Attribute) and f.attr == "open":
+        mode = None
+        if len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and isinstance(f, ast.Name): mode = n.args[1].value
+        if isinstance(f, ast.Attribute) and n.args and isinstance(n.args[0], ast.Constant): mode = n.args[0].value
+        mode = next((kw.value.value for kw in n.keywords if kw.arg == "mode" and isinstance(kw.value, ast.Constant)), mode)
+        if isinstance(mode, str) and (mode[:1] in "wax" or mode[:1] == "r" and "+" in mode): return "open 写模式"
+    return ""
+
+
+def direct_writes(root):
+    """扫 root/app 下的 .py，返回 (文件, 行号, 规矩, 那一行)：自己开写句柄、又没登记的。"""
+    out = []
+    for p in sorted((root / "app").rglob("*.py")):
+        rel = p.relative_to(root).as_posix()
+        raw = p.read_text(encoding="utf-8").splitlines()
+        exc = [frag for f, frag, _ in DIRECT_WRITES if f == rel]
+        for n in ast.walk(ast.parse("\n".join(raw) + "\n")):
+            kind = _write_kind(n)
+            if kind and not any(frag in raw[n.lineno - 1] for frag in exc): out.append((rel, n.lineno, kind, raw[n.lineno - 1].strip()[:120]))
+    return out
+
+
 class NameEntryRatchet(unittest.TestCase):
     """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在 members.py 的名字入口那一段里。"""
 
@@ -644,6 +694,50 @@ class StoredRefRatchet(unittest.TestCase):
         for rel, src in good:
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_text(src, encoding="utf-8")
         self.assertEqual(ref_scan(tmp), [])
+
+
+class StateWriteRatchet(unittest.TestCase):
+    """结构测试：app/ 里自己开写句柄的写法都要登记；state/ 下的文件只能经 fsio 落盘（成员引用的核对接在那里）。"""
+
+    def test_state_files_go_through_fsio(self):
+        hits = direct_writes(ROOT)
+        self.assertEqual(hits, [], "app/ 里有新开的写句柄没登记。%s；写的不是实例状态的，登记进 DIRECT_WRITES 并写明。\n抓到的：\n%s"
+                         % (DIRECT_HOW, "\n".join("  - %s:%d %s | %s" % h for h in hits)))
+
+    def test_registered_direct_writes_still_exist(self):
+        """登记只许减少：哪一条不在了就把它从登记表里删掉。"""
+        for rel, frag, why in DIRECT_WRITES:
+            with self.subTest(rel=rel, frag=frag[:40]):
+                self.assertIn(frag, (ROOT / rel).read_text(encoding="utf-8"), f"{rel} 里的 {frag!r}（{why}）不在了：从 DIRECT_WRITES 里删掉这一条")
+
+    def test_ratchet_catches_new_writes_and_passes_reads_and_fsio(self):
+        bad = [
+            ("app/x.py", 'with open(os.path.join(tk.ROOT, "state", "x.json"), "w") as f: json.dump(d, f)\n'),
+            ("app/x.py", 'with open(p, "a", encoding="utf-8") as f: f.write(line + "\\n")\n'),
+            ("app/x.py", 'open(p, mode="w").write(text)\n'),
+            ("app/x.py", 'pathlib.Path(p).write_text(json.dumps(d))\n'),
+            ("app/x.py", 'Path(p).open("w").close()\n'),
+            ("app/x.py", 'json.dump(d, open(p, "w"))\n'),
+            ("app/x.py", '(p).write_bytes(b"x")\n'),
+            ("app/x.py", 'f = open(p, "w")\nf.write("x")\n'),
+            ("app/x.py", 'with open(p, "r+") as f: f.seek(0)\n'),
+        ]
+        good = [
+            ("app/x.py", 'with open(p, encoding="utf-8") as f: d = json.load(f)\n'),
+            ("app/x.py", 'try: return json.load(open(p))\nexcept OSError: return {}\n'),
+            ("app/x.py", 'with open(p, "rb") as f: return f.read()\n'),
+            ("app/x.py", 'tk.fsio.write_json(p, d, 1)\ntk.fsio.write(p, text)\ntk.fsio.append(p, line + "\\n")\ntk.fsio.create(p, data)\n'),
+            ("app/x.py", 'fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)\nwith os.fdopen(fd, "w") as f: f.write(text)\nos.replace(tmp, p)\n'),
+            ("app/x.py", 'json.dump(d, sys.stdout)\nf.write("x")\n'),
+        ]
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-fw-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "app").mkdir(); (tmp / "app" / "x.py").write_text("import json, os, pathlib\nfrom pathlib import Path\n", encoding="utf-8")
+        with (tmp / "app" / "x.py").open("a", encoding="utf-8") as f: f.write("".join(src for _, src in bad))
+        got = direct_writes(tmp)
+        self.assertEqual(len(got), len(bad), got)
+        (tmp / "app" / "x.py").write_text("import json, os, pathlib\nfrom pathlib import Path\n" + "".join(src for _, src in good), encoding="utf-8")
+        self.assertEqual(direct_writes(tmp), [])
 
 
 # ---------- 名字入口自己的规矩 ----------
@@ -1414,6 +1508,14 @@ class RefsCheckedAtWrite(AN.WithMax):
         self.assertEqual(len(self.M.mail_take(self.me, "Max")), 2)
         with open(self.M._mail_p(self.me), encoding="utf-8") as f: d = json.load(f)
         self.assertEqual(list(d), ["Max"], "写回以后只在键下面")
+
+    def test_the_decision_log_goes_through_the_same_write_point(self):
+        """抽查记录（state/decide/*.jsonl）原来自己 open 追加，绕开了落盘口：现在经 fsio.append，成员引用同样核。"""
+        st = pathlib.Path(self.t.ROOT) / "state" / "decide" / "probe.jsonl"
+        self.refused("抽查记录追加的一行", lambda: self.t._mod("decide").record("probe", answer="yes", member="Lin"), st, "member")
+        self.t._mod("decide").record("probe", answer="yes", member="Max")
+        with open(st, encoding="utf-8") as f: rows = [json.loads(x) for x in f if x.strip()]
+        self.assertEqual([r["member"] for r in rows], ["Max"])
 
     def test_a_reference_that_was_already_on_disk_is_not_judged_again(self):
         """老数据里悬空的写法（原来那个成员的档案没了、键空着，后来又有人叫这个名字）：同一个位置上原来就有的值不重新判，
