@@ -1596,7 +1596,7 @@ def command(tk, op, req, ctx):
                 if not x.get("member") or (ctx.get("project") and x.get("project") != ctx["project"]): continue
                 row = tk.tr("trigger.list.schedule_row", ref=x["ref"], name=x.get("name") or "", title=_one_line(x.get("brief") or x.get("title") or x.get("name") or ""),
                             when=sch.when_text(tk, x.get("when"), x.get("spec")), member=x["member"], status=sch.state_text(tk, x),
-                            next=sch.next_text(tk, x.get("next")), session_text=_session_text(tk, x["member"], x.get("session") or "接着"))
+                            next=sch.next_display(tk, x, agent=True), session_text=_session_text(tk, x["member"], x.get("session") or "接着"))
                 row += tk.tr("trigger.list.key", stable_key=x["key"]) if x.get("key") else ""
                 row += tk.tr("trigger.list.pending", live=spec_version(tk, x.get('key_spec')), pending=spec_version(tk, (x.get('pending_update') or {}).get('spec')),
                              fields=sep.join((x.get('pending_update') or {}).get('fields') or [])) if x.get("pending_update") else ""

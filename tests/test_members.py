@@ -451,6 +451,7 @@ class TriggerTest(Base):
             self.assertTrue(ok, (reason, msg)); self.assertEqual((c3['_receipt'].get('changed'), c3['_receipt'].get('status')), ('updated', 'paused'))
             want_text = 'x2' if reason == 'probe_sig' else 'x3'
             sc = sch.by_ref(ref); self.assertEqual((sc['status'], sc.get('pause_reason'), sc['brief']), ('paused', reason, want_text))
+            self.assertNotIn('下次', msg); self.assertIn('恢复后按原时间继续', msg); self.assertIn(want, msg)
 
     def test_keyed_sensitive_update_waits_for_owner_and_keeps_old_live(self):
         """verify 属于要主人点头的部分：更新先存候选，旧内容继续生效；批准后整份换上且运行态保留。"""

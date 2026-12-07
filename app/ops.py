@@ -173,7 +173,7 @@ OPS = {
     "sched": {
         "who": ("chat",), "now": True,
         "args": {"do": {"choices": ("list", "pause", "resume", "stop", "approve"), "required": True,
-                        "help": "list 列出清单（编号、时间表、状态、下次、连续失败、验证）；pause 暂停；resume 恢复（失败计数清零）；stop 停掉（删除，不能再开）；approve 批准（探针改过、新建待批的）"},
+                        "help": "list 列出清单（编号、时间表、状态、运行安排、连续失败、验证）；pause 暂停；resume 恢复（失败计数清零）；stop 停用（之后不会再运行；历史还在）；approve 批准（探针改过、新建待批的）"},
                  "ref": {"help": "短名#SN（list 不用写）"}, "why": {"help": "为什么"}},
         "help": "看和开关定时任务，当场办，结果在回执里。主人私聊这条链上的主控能动这个聊天建的定时任务；同事建的只有主人能批。",
     },

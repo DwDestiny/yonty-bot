@@ -133,6 +133,21 @@ def next_text(tk, ts):
     return tk.tr("schedule.next", time=tk.present.fmt_time(ts, tk.LANG), tz=tz_label(tk)) if ts else tk.tr("schedule.next.none")
 
 
+def next_display(tk, sc, agent=False):
+    """一行/一张回执里的运行安排：只有启用中的才写下次时间；暂停、待批、停用都写现在真正成立的后果。
+    agent=True 时给主控能当场办的 tasks.py 命令，给人看的入口给 /schedule 命令。暂停原因如是探针改动，恢复动作是重新批准。"""
+    st, ref = sc.get("status"), sc.get("ref") or ""
+    if st == "paused":
+        verb = "approve" if sc.get("pause_reason") == "probe_sig" else "resume"
+        cmd = f"tasks.py sched --do {verb} --ref {ref}" if agent else f"/schedule {verb} {ref}"
+        return tk.tr("schedule.next.paused", cmd=cmd)
+    if st == "proposed":
+        cmd = f"tasks.py sched --do approve --ref {ref}" if agent else f"/schedule approve {ref}"
+        return tk.tr("schedule.next.proposed", cmd=cmd)
+    if st == "stopped": return tk.tr("schedule.next.stopped")
+    return next_text(tk, sc.get("next"))
+
+
 def state_text(tk, sc):
     """定时规则本身已启用和这一次正在执行分开写。"""
     if sc.get("status") == "active" and sc.get("last_task"):
@@ -405,12 +420,11 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     tk.decide("改定时任务" if old else "建定时任务", schedule=ref, by=creator.get("name"), status=sc["status"])
     if key and same_live:
         return True, tk.tr("schedule.keyed.noop", ref=ref, name=sc["name"])
-    if sc["status"] == "active": tail = ""
-    elif key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=word(tk, sc["status"]))
-    else: tail = f"同事建的，主人发 /schedule approve {ref} 批了才跑。"
+    if key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=word(tk, sc["status"]))
+    else: tail = ""
     action = tk.tr("schedule.action.replace" if old else "schedule.action.create")
     base = tk.tr("schedule.created", ref=ref, name=sc["name"], action=action,
-                 when=when_text(tk, sc.get("when"), sc.get("spec")), next=next_text(tk, nxt))
+                 when=when_text(tk, sc.get("when"), sc.get("spec")), next=next_display(tk, sc))
     return True, base + tail
 
 
@@ -699,17 +713,17 @@ def list_text(tk, project="", full=False, keep=None):
         member = x.get("member") or tk.tr("schedule.executor.lead")
         s = tk.tr("schedule.row", ref=x["ref"], name=x.get("name") or "", title=x.get("title") or x.get("name") or "",
                   when=when_text(tk, x.get("when"), x.get("spec")), status=state_text(tk, x), member=member,
-                  next=next_text(tk, x.get("next")), runs=x.get("runs", 0))
+                  next=next_display(tk, x, agent=full), runs=x.get("runs", 0))
         if full: s += tk.tr("schedule.row.full_suffix", fails=x.get("fails", 0), verify=x.get("verify") or tk.tr("time.none"))
         out.append(s)
     return "\n".join(out)
 
 
-def command(tk, verb, s, owner, actor=None, why=""):
+def command(tk, verb, s, owner, actor=None, why="", agent=False):
     """开关一个定时任务。owner：主人本人发的 /schedule；actor：命令（tasks.py sched）那一轮是谁，见 can_ctl。返回 (成没成, 说明)。"""
-    with _lk(tk): return _command(tk, verb, s, owner, actor, why)
+    with _lk(tk): return _command(tk, verb, s, owner, actor, why, agent=agent)
 
-def _command(tk, verb, s, owner, actor=None, why=""):
+def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     if verb == "list":   # 看清单不改东西：主控看全部（#101）
         a = dict(actor or {}, owner_live=bool(owner))
         return True, list_text(tk, "", full=True, keep=lambda x: not can_ctl(x, a, "pause"))
@@ -736,7 +750,7 @@ def _command(tk, verb, s, owner, actor=None, why=""):
         if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
         save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
     if verb == "stop" and sc["status"] == "stopped": return True, tk.tr("schedule.command.stop_result", ref=sc["ref"], name=sc["name"])
-    return True, tk.tr("schedule.command.result", ref=sc["ref"], name=sc["name"], status=word(tk, sc["status"]), next=next_text(tk, sc.get("next")))
+    return True, tk.tr("schedule.command.result", ref=sc["ref"], name=sc["name"], status=word(tk, sc["status"]), next=next_display(tk, sc, agent=agent))
 
 
 def watchdog():
