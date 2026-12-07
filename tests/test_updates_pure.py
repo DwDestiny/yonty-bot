@@ -1,4 +1,4 @@
-"""updates.ver、newer、patch：决定自动装还是先问主人的三个纯函数（#48）。
+"""updates.ver、newer、patch：决定自动装还是先问主人的三个纯函数（#48）；updates.put 写出的 state/updates.json 是什么样。
 
 Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不连任何服务
 Output: unittest 结果
@@ -51,6 +51,19 @@ class PatchTest(unittest.TestCase):
     def test_empty_is_false(self):
         self.assertFalse(U.patch('', '3.17.0'))
         self.assertFalse(U.patch('3.17.0', ''))
+
+
+class PutFormatTest(unittest.TestCase):
+    """put 写出的 state/updates.json：缩进 1、中文原样不转义。这个文件是排更新问题时要打开看的，缩进丢了别的测试照样全绿。"""
+
+    def test_put_writes_indented_json_and_keeps_chinese(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, U.F = U.F, os.path.join(d, 'updates.json')
+            try: U.put(info={'工具': {'说明': '没查到'}})
+            finally: U.F = old
+            text = Path(d, 'updates.json').read_text(encoding='utf-8')
+        self.assertEqual(text, '{\n "info": {\n  "工具": {\n   "说明": "没查到"\n  }\n }\n}')
+        self.assertNotIn('\\u', text)
 
 
 if __name__ == '__main__': unittest.main()
