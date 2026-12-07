@@ -3,7 +3,7 @@
 
 Input:  tasks 模块（tk）、任务、提示；config.json 的 tasks.agents.<名字>
 Output: command() 命令和标准输入，Stream 把各家的事件流翻成 Claude 的 stream-json 形状，env()、home()、binds() 给环境和沙箱用，usage() 查各家额度（统一形状）；
-        python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
+        available()/default_for() 的可用清单、能力表和缺省智能体判断；python3 agents.py agy-hook / pi-hook / devin-hook 是各家的钩子入口，devin-acp 是服务和 devin acp 之间的小客户端
 Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个类、登记进 AGENTS，run 循环不用改
 """
 import json, math, os, re, shlex, shutil, subprocess, sys, threading, time
@@ -273,6 +273,15 @@ def legal_model_rows(info):
     return _config_model_rows(info.get("name") or "", raw or {})
 
 
+CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota")
+NO_CAPS = dict.fromkeys(CAP_KEYS, False)
+
+
+def caps_of(cls):
+    """适配器类声明的能力表；缺键一律按没有。"""
+    return {k: bool((getattr(cls, "caps", None) or {}).get(k, False)) for k in CAP_KEYS}
+
+
 class Claude:
     name, label = "claude", "Claude Code"
     builtin = True
@@ -280,6 +289,7 @@ class Claude:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = False     # 一定在沙箱里跑
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
+    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -330,6 +340,7 @@ class ZCode:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
+    caps = dict(NO_CAPS, oneshot=True, resume=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -607,6 +618,7 @@ class Agy:
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能用 --conversation 接着上一段对话（2026-12-05 实测：换工作目录也记得）：成员的线接着用同一段
+    caps = dict(NO_CAPS, oneshot=True, resume=True)
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -922,6 +934,7 @@ class Pi:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
+    caps = dict(NO_CAPS, oneshot=True, resume=True)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -1481,6 +1494,7 @@ class Devin:
     boxed = True
     fork = compact = budget = terminal = False
     cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
+    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True)
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -1842,7 +1856,9 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_p
 
 
 def _confmap(src):
-    if isinstance(src, dict): return src
+    if isinstance(src, dict):
+        nested = src.get("agents")
+        return nested if isinstance(nested, dict) else src
     return (getattr(src, "T", {}) or {}).get("agents") or {}
 
 
@@ -1906,7 +1922,8 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     status, why = "ok", ""
     binname = os.path.basename((base.get("bin") or _deps_bin(name) or name))
     if getattr(cls, "builtin", False):
-        pass
+        if not installed:
+            status, why = "not_installed", tr("agents.not_installed", bin=binname)
     elif config_error:
         status, why = "config_error", f"config.json 的 tasks.agents.{name} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}）"
     elif disabled:
@@ -2012,7 +2029,8 @@ def available(src, repo=None):
         cls = info.get("cls")
         out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
                     "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
-                    "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo)})
+                    "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo),
+                    "caps": caps_of(cls) if cls else dict(NO_CAPS)})
     return out
 
 
@@ -2101,11 +2119,138 @@ def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=Non
     return {"ok": False, "error": tr("agents.choice_none", reasons=reasons), "tried": tried}
 
 
+# ---------- 缺省智能体：配置、主人选择和按顺序兜底 ----------
+DEFAULT_ORDER = ("claude", "agy", "devin", "pi", "zcode")
+PURPOSE_CAPS = {"member_chat": "resume", "accept": "structured_output", "ambient": "structured_output",
+                "compact": "compact", "retro": "oneshot", "cloud_launch": "cloud_control", "terminal_handoff": "terminal_handoff"}
+PURPOSES = ("ctrl_chat", "member_chat", "task_run", "accept", "ambient", "compact", "retro", "cloud_launch", "terminal_handoff")
+
+
+def _tasks_conf(src):
+    """完整 tasks 配置。纯函数测试也常只传 tasks.agents 那张表，这时没有缺省配置。"""
+    if isinstance(src, dict):
+        t = src.get("tasks")
+        if isinstance(t, dict): return t
+        return src if any(k in src for k in ("agents", "default_agent", "agents_order", "root")) else {}
+    return getattr(src, "T", {}) or {}
+
+
+def _raw_config_default(src):
+    return str(_tasks_conf(src).get("default_agent") or "").strip()
+
+
+def config_default_agent(src):
+    raw = _raw_config_default(src)
+    return _canon_name(raw) if raw else ""
+
+
+def agents_order(src):
+    """tasks.agents_order 归一成正式名字；不认识的忽略，漏掉的按缺省顺序接在后面。"""
+    raw = _tasks_conf(src).get("agents_order")
+    out = []
+    if isinstance(raw, (list, tuple)):
+        for x in raw:
+            n = _canon_name(x) if isinstance(x, str) else ""
+            if n and n not in out: out.append(n)
+    for n in DEFAULT_ORDER:
+        if n not in out: out.append(n)
+    return out
+
+
+def agents_config_problems(src):
+    """tasks.default_agent / tasks.agents_order 的形状和名字错误；解析时忽略，/status 里给人看。"""
+    out, t = [], _tasks_conf(src)
+    raw_default = _raw_config_default(src)
+    if raw_default and not _canon_name(raw_default):
+        out.append(tr("agents.bad_default_agent", name=raw_default))
+    if "agents_order" in t and not isinstance(t.get("agents_order"), (list, tuple)):
+        out.append(tr("agents.bad_agents_order_type"))
+    elif isinstance(t.get("agents_order"), (list, tuple)):
+        bad = [str(x) for x in t.get("agents_order") if not isinstance(x, str) or not _canon_name(x)]
+        if bad: out.append(tr("agents.bad_agents_order_names", names="、".join(bad)))
+    return out
+
+
+def owner_default_agent():
+    with _CAT_LOCK:
+        raw = _cat_load().get("default_agent")
+    return _canon_name(raw) if isinstance(raw, str) else ""
+
+
+def set_owner_default(src, name):
+    """/agents use：主人本人定缺省智能体。存 state/agents-models.json，不改 config.json。"""
+    raw = str(name or "").strip()
+    if _raw_config_default(src): return False, tr("agents.use_config_locked")
+    if raw.lower() == "auto":
+        with _CAT_LOCK:
+            d = _cat_load(); d.pop("default_agent", None); _cat_save(d)
+        return True, tr("agents.use_cleared")
+    canon = _canon_name(raw)
+    if not canon: return False, tr("agents.unknown", name=raw)
+    info = profile(src, canon, probe=False, bootstrap=False)
+    if not info.get("usable"): return False, refusal(info) + tr("agents.use_not_saved")
+    with _CAT_LOCK:
+        d = _cat_load(); d["default_agent"] = canon; _cat_save(d)
+    return True, tr("agents.use_saved", label=info.get("label") or canon, name=canon)
+
+
+def _default_skip(src, info, repo, need):
+    """候选不满足要求的第一原因：可用性沿用 list 的同一判断，再看仓库和能力。"""
+    name, label = info.get("name") or "", info.get("label") or info.get("name") or ""
+    if not info.get("usable"):
+        return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
+    if not _in_repo(src, info, repo):
+        return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
+    if need and not caps_of(info.get("cls")).get(need):
+        return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=need)}
+    return None
+
+
+def default_for(src, purpose="task_run", repo=None):
+    """按 配置 → 主人定的 → agents_order 找缺省智能体。纯查询：只读配置、状态和清单缓存，不起程序、不写文件。"""
+    purpose = str(purpose or "task_run").strip() or "task_run"
+    if purpose not in PURPOSES:
+        return {"ok": False, "purpose": purpose, "error": tr("agents.unknown_purpose", purpose=purpose), "skipped": []}
+    need = PURPOSE_CAPS.get(purpose)
+    infos = _choice_profiles(src)
+    cfg, owner = config_default_agent(src), owner_default_agent()
+    planned = ([("config", cfg)] if cfg else []) + ([("owner", owner)] if owner else []) + [("order", n) for n in agents_order(src)]
+    candidates, seen = [], set()
+    for source, name in planned:
+        if name and name not in seen:
+            seen.add(name); candidates.append((source, name))
+    skipped, preferred_bad = [], ""
+    top_preferred = cfg or owner or ""
+    for source, name in candidates:
+        info = infos.get(name) or profile(src, name, probe=False, bootstrap=False)
+        bad = _default_skip(src, info, repo, need)
+        if bad:
+            skipped.append(bad)
+            if source in ("config", "owner") and not preferred_bad:
+                preferred_bad = tr("agents.default_preferred_bad", source=tr("agents.source_" + source), name=name, why=bad["why"] or bad["status"])
+            continue
+        degraded = bool(top_preferred and top_preferred != name)
+        why = preferred_bad if degraded else ""
+        return {"ok": True, "purpose": purpose, "agent": name, "model": info.get("model") or "", "effort": info.get("effort") or "",
+                "source": source, "degraded": bool(degraded), "why": why, "skipped": skipped}
+    reasons = "；".join(tr("agents.choice_reason", name=x["name"], why=x.get("why") or x.get("status") or "") for x in skipped)
+    return {"ok": False, "purpose": purpose, "error": tr("agents.default_none", purpose=purpose, reasons=reasons), "skipped": skipped}
+
+
+def default_line(src, repo=None):
+    """/agents 总览开头的一行：当前缺省是谁、来自哪里。"""
+    d = default_for(src, "task_run", repo)
+    if not d.get("ok"): return tr("agents.default_line_none")
+    label = getattr(AGENTS.get(d["agent"]), "label", d["agent"])
+    return tr("agents.default_line", label=label, name=d["agent"], source=tr("agents.source_" + d["source"]))
+
+
 def command_payload(src, req):
     """操作表 agents 命令的纯数据回执；ops.payload_receipt 按接口约定包成一行 JSON。"""
     do = str((req or {}).get("do") or "")
     repo = str((req or {}).get("repo") or "").strip()
     if do == "list": return {"ok": True, "agents": available(src, repo or None)}
+    if do == "default": return default_for(src, (req or {}).get("purpose") or "task_run", repo or None)
     if do != "choose": return {"ok": False, "error": tr("agents.choice_bad_do")}
     try:
         models = assignment_map((req or {}).get("model") or "", "model")
@@ -2140,6 +2285,7 @@ def config_warnings(src):
         raw = _confmap(src).get(n)
         if raw is not None and raw is not False and not isinstance(raw, dict):
             out.append(f"config.json 的 tasks.agents.{n} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}），{getattr(AGENTS[n], 'label', n)} 不可用。")
+    out.extend(agents_config_problems(src))
     return out
 
 
