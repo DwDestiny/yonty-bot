@@ -15,6 +15,7 @@ import json
 import locale
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,9 @@ class StepFailure(Exception):
 
 
 class StepAbort(Exception):
-    pass
+    def __init__(self, reason="user"):
+        super().__init__(reason)
+        self.reason = reason
 
 
 class AnswerBook:
@@ -154,6 +157,39 @@ def load_answers(text):
     return data
 
 
+def answer_type_errors(raw):
+    """--answers 里向导认得的键都必须是字符串；列表只用于同一步重试，里面也只能是字符串。"""
+    canon = {}
+    for field, names in AnswerBook.FIELD_ALIASES.items():
+        for name in names: canon[AnswerBook.norm(name)] = field
+    structural = {"steps", "credentials", "instance", "im"}
+    bad = []
+    def walk(box, trail=()):
+        if not isinstance(box, dict): return
+        for key, val in box.items():
+            norm = AnswerBook.norm(key)
+            field = canon.get(norm)
+            if isinstance(val, dict) and (not field or norm in structural):
+                walk(val, trail + (str(key),)); continue
+            if not field: continue
+            vals = val if isinstance(val, list) else [val]
+            if not all(isinstance(x, str) for x in vals): bad.append((field, str(key)))
+    walk(raw)
+    return bad
+
+
+def answers_have_secret(raw):
+    names = {AnswerBook.norm(x) for f in ("app_secret", "bot_secret") for x in AnswerBook.FIELD_ALIASES[f]}
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if AnswerBook.norm(k) in names and (isinstance(v, str) and v or isinstance(v, list) and any(isinstance(y, str) and y for y in v)): return True
+                if walk(v): return True
+        elif isinstance(x, list): return any(walk(v) for v in x)
+        return False
+    return walk(raw)
+
+
 def load_im_checker(spec):
     """从 YB_SETUP_IM_CHECK=<py 文件>:<函数名> 装进本地校验函数。只在向导进程里 import，不往源码检出写。"""
     text = str(spec or "").strip()
@@ -172,8 +208,12 @@ def load_im_checker(spec):
 
 def redact(text, secrets):
     out = str(text or "")
+    forms = []
     for sec in secrets:
-        if sec: out = out.replace(str(sec), "******")
+        sec = str(sec or "")
+        if not sec: continue
+        forms += [sec, json.dumps(sec, ensure_ascii=False)[1:-1], json.dumps(sec)[1:-1]]
+    for sec in sorted(set(forms), key=len, reverse=True): out = out.replace(sec, "******")
     return out
 
 
@@ -215,9 +255,41 @@ def norm_validation(result):
     return bool(result), "", {}
 
 
+def json_diff(old, new):
+    """两个 JSON 对象的递归差异；old 里没有或不同的键才进结果。向导只把这个结果交给 fsio.patch_json。"""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = {}
+        for k, v in new.items():
+            if k not in old: out[k] = copy.deepcopy(v)
+            else:
+                sub = json_diff(old[k], v)
+                if sub is not MISSING: out[k] = sub
+        return out or MISSING
+    return copy.deepcopy(new) if new != old else MISSING
+
+
+def json_reverse_diff(after, before):
+    """把 after 带回 before 需要的补丁：改过的写回原值，after 多出来的键用 fsio.DELETE 删掉，before 独有（ forward 删掉的）补回。"""
+    if isinstance(after, dict) and isinstance(before, dict):
+        out = {}
+        for k, v in before.items():
+            if k not in after: out[k] = copy.deepcopy(v)
+            else:
+                sub = json_reverse_diff(after[k], v)
+                if sub is not MISSING: out[k] = sub
+        for k in after:
+            if k not in before: out[k] = fsio.DELETE
+        return out or MISSING
+    return copy.deepcopy(before) if after != before else MISSING
+
+
 class Wizard:
     def __init__(self, answers=None, interactive=True, input_func=None, secret_func=None, out=None, err=None,
                  env=None, im_validator=None, scaffold_runner=None, dep_which=None, command_runner=None):
+        bad_types = answer_type_errors(answers or {})
+        if bad_types:
+            field, key = bad_types[0]
+            raise ValueError(f'answers key "{key}" ({field}) must be a string / 答案键 {key} 要是字符串')
         self.answers = AnswerBook(answers or {})
         self.interactive = bool(interactive)
         self.input = input_func or input
@@ -237,6 +309,9 @@ class Wizard:
         self.lang = "en" if loc.startswith("en") else "zh"
         self.secrets = []
         self._wecom_secret = ""
+        self._feishu_secret = ""
+        self._lark_snap = MISSING
+        self.answer_explicit = {}
         self.data = {"steps": {}}
         self.tmp = tempfile.TemporaryDirectory(prefix="yonty-setup-")
 
@@ -249,42 +324,57 @@ class Wizard:
     def T(self, key, **kw):
         return tr(self.lang, key, **kw)
 
-    def ask(self, field, step, prompt_key, default="", secret=False, choices=(), channel="", required=True, **fmt):
-        prompt = self.T(prompt_key, default=default, **fmt)
+    def ask(self, field, step, prompt_key, default="", secret=False, choices=(), channel="", required=True, shown_default=MISSING, **fmt):
+        prompt = self.T(prompt_key, default=(default if shown_default is MISSING else shown_default), **fmt)
+        explicit = False
         if self.interactive:
             while True:
                 fn = self.secret_input if secret else self.input
-                val = fn(prompt + " ")
-                if not val and default not in (None, MISSING): val = str(default)
+                try: raw = fn(prompt + " ")
+                except EOFError: raise StepAbort("eof") from None
+                explicit = bool(str(raw).strip())
+                val = str(default) if not str(raw).strip() and default not in (None, MISSING) else raw
                 val = str(val).strip()
-                if not val and not required: return ""
-                if val and (not choices or val.lower() in choices): return val
+                if not val and not required:
+                    self.answer_explicit[(step, field)] = explicit
+                    return ""
+                if val and (not choices or val.lower() in choices):
+                    self.answer_explicit[(step, field)] = explicit
+                    return val
                 self.say(self.T("setup.bad_choice", choices="/".join(choices) if choices else " "), error=True)
         val = self.answers.get(field, step, MISSING, channel)
         if val is MISSING:
-            if default not in (None, MISSING) and default != "": return str(default)
+            if default not in (None, MISSING) and default != "":
+                self.answer_explicit[(step, field)] = False
+                return str(default)
             raise StepFailure(self.T("setup.answer_missing", field=field), self.T("setup.answer_missing_how", field=field))
+        explicit = True
         val = str(val).strip()
         if not val and required: raise StepFailure(self.T("setup.value_required", field=field), self.T("setup.answer_missing_how", field=field))
         if choices and val.lower() not in choices:
             raise StepFailure(self.T("setup.bad_choice", choices="/".join(choices)), self.T("setup.answer_bad_how", field=field))
+        self.answer_explicit[(step, field)] = explicit
         return val
+
+    def was_explicit(self, step, field):
+        return bool(self.answer_explicit.get((step, field)))
 
     def confirm_continue(self, step):
         if not self.interactive: return
         while True:
-            val = self.input(self.T("setup.continue_prompt") + " ").strip().lower()
-            if val in ("", "c", "continue", "y", "yes", "继续"): return
-            if val in ("r", "retry", "重试"): raise StepFailure(self.T("setup.retry_step"), "")
+            try: val = self.input(self.T("setup.retry_prompt") + " ").strip().lower()
+            except EOFError: raise StepAbort("eof") from None
+            if val in ("", "c", "continue", "y", "yes", "继续", "r", "retry", "重试"): return
             if val in ("q", "quit", "abort", "放弃"): raise StepAbort()
-            self.say(self.T("setup.bad_choice", choices="Enter/r/q"), error=True)
+            self.say(self.T("setup.bad_choice", choices="Enter/q"), error=True)
 
-    def run_cmd(self, argv, input_text=None, timeout=30, cwd=None):
+    def run_cmd(self, argv, input_text=None, timeout=30, cwd=None, pass_fds=()):
         if self.command_runner: return self.command_runner(argv, input_text=input_text, timeout=timeout, env=dict(self.env), cwd=cwd)
         try:
+            kw = {"capture_output": True, "text": True, "timeout": timeout, "env": dict(self.env), "cwd": cwd, "pass_fds": tuple(pass_fds)}
             if input_text is not None:
-                return subprocess.run(argv, input=input_text, capture_output=True, text=True, timeout=timeout, env=dict(self.env), cwd=cwd)
-            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=dict(self.env), stdin=subprocess.DEVNULL, cwd=cwd)
+                return subprocess.run(argv, input=input_text, **kw)
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, **kw)
         except OSError as e:
             return subprocess.CompletedProcess(argv, 127, "", f"{type(e).__name__}: {e}")
         except subprocess.TimeoutExpired as e:
@@ -390,9 +480,13 @@ class Wizard:
 
     def step_language(self):
         loc = str(self.answers.peek("language", "language") or "")
-        if not loc:
-            loc = str(self.env.get("LC_ALL") or self.env.get("LC_MESSAGES") or self.env.get("LANG") or locale.getlocale()[0] or "").lower()
-        default = "en" if loc.startswith("en") else "zh"
+        probe = self.read_existing_config(self.probable_instance_dir())
+        if not loc and probe.get("language") in ("zh", "en"):
+            default = probe["language"]
+        else:
+            if not loc:
+                loc = str(self.env.get("LC_ALL") or self.env.get("LC_MESSAGES") or self.env.get("LANG") or locale.getlocale()[0] or "").lower()
+            default = "en" if loc.startswith("en") else "zh"
         lang = self.ask("language", "language", "setup.language_prompt", default=default, choices=("zh", "en"))
         self.lang = lang.lower()
         self.data["language"] = self.lang
@@ -448,15 +542,18 @@ class Wizard:
         row = next(r for r in rows if r["name"] == raw)
         model = ""
         models = row.get("models") or []
+        model_explicit = False
         if models:
             free = [m for m in models if m.get("free") and not m.get("paid")]
             rec = (free or models)[0].get("id")
-            got = self.answers.get("model", "controller", "", raw) if not self.interactive else ""
-            model = str(got or rec).strip()
+            got = self.answers.get("model", "controller", MISSING, raw) if not self.interactive else MISSING
+            model_explicit = got is not MISSING and bool(str(got).strip())
+            model = str(got if model_explicit else rec).strip()
             if model not in {m.get("id") for m in models}:
                 raise StepFailure(self.T("setup.model_not_in_list", model=model), self.T("setup.model_not_in_list_how", agent=row["label"]))
             self.say(self.T("setup.agent_model_chosen", agent=row["label"], model=model))
-        self.data["controller"] = {"agent": raw, "model": model}
+        agent_explicit = bool(self.answers.peek("agent", "controller")) if not self.interactive else bool(raw != default)
+        self.data["controller"] = {"agent": raw, "model": model, "agent_explicit": agent_explicit, "model_explicit": model_explicit}
         self.data["steps"]["controller"] = "done"
 
     # ---------- 步骤 4：IM 凭据 ----------
@@ -517,17 +614,37 @@ class Wizard:
         except Exception as e:
             return False, f"{type(e).__name__}: {e}", {}
 
-    def configure_feishu(self, creds, existing):
-        if creds.get("app_secret") and not creds.get("secret_reused"):
-            argv = ["lark-cli", "config", "init", "--app-id", creds["app_id"], "--app-secret-stdin", "--brand", "feishu"]
-            r = self.run_cmd(argv, input_text=creds["app_secret"] + "\n", timeout=30)
-            if r.returncode:
-                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip())
-            cf = os.path.join(os.path.expanduser(self.env.get("HOME", "~")), ".lark-cli", "config.json")
-            try:
-                if os.path.exists(cf): os.chmod(cf, 0o600)
-            except OSError as e:
-                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), self.T("setup.im_config_mode_how", why=f"{type(e).__name__}: {e}")) from e
+    def lark_config_file(self):
+        return os.path.join(os.path.expanduser(self.env.get("HOME", "~")), ".lark-cli", "config.json")
+
+    def snapshot_lark_config(self):
+        if self._lark_snap is not MISSING: return
+        cf = self.lark_config_file()
+        try:
+            with open(cf, "rb") as f: data = f.read()
+            self._lark_snap = (data, os.stat(cf).st_mode & 0o7777)
+        except OSError:
+            self._lark_snap = None
+
+    def restore_lark_config(self):
+        if self._lark_snap is MISSING: return ""
+        cf, snap = self.lark_config_file(), self._lark_snap
+        self._lark_snap = MISSING
+        try:
+            if snap is None:
+                try: os.unlink(cf)
+                except FileNotFoundError: pass
+            else:
+                data, mode = snap
+                os.makedirs(os.path.dirname(cf), exist_ok=True)
+                fsio.write(cf, data.decode("utf-8", errors="replace"), mode=mode or 0o600)
+                try: os.chmod(cf, mode)
+                except OSError: pass
+            return ""
+        except OSError as e:
+            return f"{type(e).__name__}: {e}"
+
+    def read_feishu_user(self):
         obj, _ = self.json_cmd(["lark-cli", "auth", "status", "--json"])
         user = (((obj or {}).get("identities") or {}).get("user") or {})
         if user.get("available") or user.get("openId") or user.get("open_id"):
@@ -536,6 +653,21 @@ class Wizard:
         if oid:
             return {"owner_open_id": oid, "owner_name": self.deep_find(obj, ("userName", "user_name", "name"))}
         return {"owner_open_id": "", "owner_name": "", "user_login_missing": True}
+
+    def configure_feishu(self, creds):
+        """外部全局配置最后才写；写前快照，生成失败或中断时由事务回滚。"""
+        if creds.get("app_secret") and not creds.get("secret_reused"):
+            self.snapshot_lark_config()
+            argv = ["lark-cli", "config", "init", "--app-id", creds["app_id"], "--app-secret-stdin", "--brand", "feishu"]
+            r = self.run_cmd(argv, input_text=creds["app_secret"] + "\n", timeout=30)
+            if r.returncode:
+                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip())
+            cf = self.lark_config_file()
+            try:
+                if os.path.exists(cf): os.chmod(cf, 0o600)
+            except OSError as e:
+                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), self.T("setup.im_config_mode_how", why=f"{type(e).__name__}: {e}")) from e
+        return self.read_feishu_user()
 
     def validate_wecom(self, creds):
         fn = self.im_validator or validate_im
@@ -558,9 +690,17 @@ class Wizard:
                     with open(pkg, "w", encoding="utf-8") as f: json.dump({"private": True, "type": "module", "dependencies": {"@wecom/aibot-node-sdk": "1.0.7"}}, f)
                 r = self.run_cmd([npm, "install", "--omit=dev", "--no-audit", "--no-fund"], timeout=180, cwd=cache)
                 if r.returncode: return False, redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip(), {}
-            fd, tmp = tempfile.mkstemp(prefix="wecom-validate-", suffix=".json", dir=self.tmp.name)
-            os.close(fd)
-            fsio.write(tmp, json.dumps({"bot_id": creds["bot_id"], "secret": creds["bot_secret"]}), mode=0o600)
+            payload = json.dumps({"bot_id": creds["bot_id"], "secret": creds["bot_secret"]}).encode()
+            fd, other_end, secret_path = None, None, ""
+            if hasattr(os, "memfd_create"):
+                fd = os.memfd_create("yb-wecom-validate")
+                os.write(fd, payload); os.lseek(fd, 0, os.SEEK_SET); os.fchmod(fd, 0o600)
+                secret_path = f"/proc/self/fd/{fd}"
+            else:   # 没有 memfd 的系统用管道：凭据只过内存，不落盘
+                fd, other_end = os.pipe()
+                os.write(other_end, payload); os.close(other_end); other_end = None
+                secret_path = f"/dev/fd/{fd}"
+            os.set_inheritable(fd, True)
             js = os.path.join(cache, "validate-wecom.mjs")
             with open(js, "w", encoding="utf-8") as f:
                 f.write("import fs from 'node:fs';\n"
@@ -571,7 +711,10 @@ class Wizard:
                         "setTimeout(()=>done(2,'timeout'),12000).unref();\n"
                         "ws.on('authenticated',()=>done(0,''));\n"
                         "ws.on('error',e=>done(1,String(e&&e.message||e)));\n")
-            r = self.run_cmd([node, js, tmp], timeout=20, cwd=cache)
+            try: r = self.run_cmd([node, js, secret_path], timeout=20, cwd=cache, pass_fds=(fd,))
+            finally:
+                os.close(fd)
+                if other_end is not None: os.close(other_end)
             line = (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""
             try: obj = json.loads(line)
             except ValueError: obj = {"ok": r.returncode == 0, "message": redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip()}
@@ -584,13 +727,57 @@ class Wizard:
         if raw: return os.path.abspath(self.expand(str(raw)))
         return os.path.abspath(os.path.join(os.path.expanduser(self.env.get("HOME", "~")), "work", "mybot"))
 
+    def validate_instance_dir(self, inst):
+        real_inst = os.path.realpath(inst)
+        real_root = os.path.realpath(ROOT)
+        if real_inst == real_root or real_inst.startswith(real_root.rstrip(os.sep) + os.sep):
+            raise StepFailure(self.T("setup.instance_in_checkout", instance=inst), self.T("setup.instance_in_checkout_how"))
+        if os.path.lexists(inst) and not os.path.isdir(inst):
+            raise StepFailure(self.T("setup.instance_not_dir", instance=inst), self.T("setup.instance_not_dir_how"))
+
+    def existing_channel(self, cfg):
+        if not cfg: return ""
+        ch = cfg.get("channels") or {}
+        fs = bool((ch.get("feishu") or {}).get("enabled", True))
+        wx = bool((ch.get("wecom") or {}).get("enabled", False))
+        if fs: return "feishu"
+        if wx: return "wecom"
+        return ""
+
+    def existing_controller(self, inst, cfg):
+        runtime = self.read_json(os.path.join(inst, "state", "runtime.json"))
+        catalog = self.read_json(os.path.join(inst, "state", "agents-models.json"))
+        agent = str(((cfg.get("tasks") or {}).get("default_agent") or ((runtime.get("ctrl") or {}).get("agent")) or catalog.get("default_agent") or ""))
+        model = str(((runtime.get("ctrl") or {}).get("model") or (((catalog.get("defaults") or {}).get(agent) or {}).get("model") or ""))) if agent else ""
+        return agent, model
+
+    def adopt_existing_defaults(self, inst, existing):
+        if not existing: return
+        if not self.was_explicit("language", "language") and existing.get("language") in ("zh", "en"):
+            self.lang = existing["language"]; self.data["language"] = self.lang
+        ctrl = self.data.get("controller")
+        if ctrl:
+            rows = [r for r in self.data.get("agents") or [] if r.get("usable")]
+            old_agent, old_model = self.existing_controller(inst, existing)
+            if not ctrl.get("agent_explicit") and old_agent in {r["name"] for r in rows}:
+                ctrl["agent"] = old_agent
+            row = next((r for r in rows if r["name"] == ctrl.get("agent")), None)
+            models = row.get("models") if row else []
+            ids = {m.get("id") for m in models or []}
+            if models and not ctrl.get("model_explicit"):
+                ctrl["model"] = old_model if old_model in ids else ctrl.get("model", "")
+        self.data["existing_channel"] = self.existing_channel(existing)
+
     def ask_instance(self):
         """实例目录是重跑现值的钥匙；交互式里在填凭据前问，空回车才接得上旧实例。"""
         if self.data.get("instance_dir"): return self.data["instance_dir"]
         old_default = os.path.join(os.path.expanduser(self.env.get("HOME", "~")), "work", "mybot")
         inst = os.path.abspath(self.expand(self.ask("instance_dir", "generate", "setup.instance_prompt", default=old_default)))
+        self.validate_instance_dir(inst)
         self.data["instance_dir"] = inst
-        self.data["existing_config"] = self.read_existing_config(inst)
+        existing = self.read_existing_config(inst)
+        self.data["existing_config"] = existing
+        self.adopt_existing_defaults(inst, existing)
         return inst
 
     @staticmethod
@@ -647,13 +834,19 @@ class Wizard:
         raise StepFailure(why, how)
 
     def step_im(self):
-        probe_cfg = self.read_existing_config(self.probable_instance_dir())
-        probe_ch = probe_cfg.get("channels") or {}
-        default_im = "wecom" if (probe_ch.get("wecom") or {}).get("enabled") and not (probe_ch.get("feishu") or {}).get("enabled", True) else "feishu"
-        im = self.ask("im", "im", "setup.im_prompt", default=default_im, choices=("feishu", "wecom")).lower()
+        # 前三问的顺序固定是语言、主控、IM；实例目录在 IM 后面问。交互式重跑自定义目录时，
+        # 这一格还不知道实例在哪：空回车先记成“没明说”，问完实例目录再接上那份实例的渠道现值。
+        probe = self.read_existing_config(self.probable_instance_dir())
+        probe_channel = self.existing_channel(probe)
+        default_im = probe_channel or "feishu"
+        shown_default = default_im if (probe_channel or not self.interactive) else self.T("setup.im_default_unknown")
+        im = self.ask("im", "im", "setup.im_prompt", default=default_im, choices=("feishu", "wecom"), shown_default=shown_default).lower()
+        im_explicit = self.was_explicit("im", "im")
         inst = self.ask_instance()
         existing = self.data.get("existing_config") or self.read_existing_config(inst)
-        self.data["im"] = {"channel": im, "credentials": {}, "validation": {}, "hints": {}}
+        if not im_explicit and self.data.get("existing_channel"):
+            im = self.data["existing_channel"]
+        self.data["im"] = {"channel": im, "credentials": {}, "validation": {}, "hints": {}, "explicit": im_explicit}
         if im == "feishu":
             old_creds, _old_path = self.existing_feishu_credentials(inst, existing)
             lark_app = self.feishu_existing_app()
@@ -677,8 +870,9 @@ class Wizard:
             if isinstance(extra, dict):
                 extra.setdefault("bot_open_id", extra.get("open_id") or extra.get("bot_openid") or "")
                 extra.setdefault("bot_name", extra.get("app_name") or extra.get("name") or "")
-            hints = self.configure_feishu(creds, lark_app)
+            hints = self.read_feishu_user()
             self._feishu_secret = secret
+            self._feishu_creds = dict(creds)
             creds_public = {"app_id": app_id, "secret_reused": reused}
             self.data["im"].update(credentials=creds_public, validation=extra if isinstance(extra, dict) else {}, hints=hints)
         else:
@@ -720,13 +914,17 @@ class Wizard:
         cfg.update(name=vals["name"], owner_name=vals["owner_name"], language=self.lang, workdir=vals["workdir"])
         ch = cfg.setdefault("channels", {})
         fs = ch.setdefault("feishu", {}); wx = ch.setdefault("wecom", {})
-        fs["enabled"] = self.data["im"]["channel"] == "feishu"
-        wx["enabled"] = self.data["im"]["channel"] == "wecom"
-        if fs["enabled"]:
+        if old:
+            fs["enabled"] = bool(fs.get("enabled", True)) or self.data["im"]["channel"] == "feishu"
+            wx["enabled"] = bool(wx.get("enabled", False)) or self.data["im"]["channel"] == "wecom"
+        else:
+            fs["enabled"] = self.data["im"]["channel"] == "feishu"
+            wx["enabled"] = self.data["im"]["channel"] == "wecom"
+        if self.data["im"]["channel"] == "feishu":
             cfg["owner_open_id"] = vals["owner_open_id"]
             cfg["bot_open_id"] = vals["bot_open_id"]
             fs.setdefault("cards", True)
-        if wx["enabled"]:
+        if self.data["im"]["channel"] == "wecom":
             wx["owner_userid"] = vals["owner_userid"]
             wx["credentials"] = vals["credentials_file"]
         tasks = cfg.setdefault("tasks", {})
@@ -737,33 +935,108 @@ class Wizard:
         return cfg
 
     def snapshot(self, inst):
-        if not os.path.isdir(inst): return {"exists": False, "entries": set(), "config": None}
-        cfg = None
+        snap = {"exists": os.path.isdir(inst), "entries": set(), "config": None, "current": MISSING, "meta": None, "releases": set()}
+        if not os.path.isdir(inst): return snap
+        snap["entries"] = set(os.listdir(inst))
         try:
-            with open(os.path.join(inst, "config.json"), "rb") as f: cfg = f.read()
+            with open(os.path.join(inst, "config.json"), "rb") as f: snap["config"] = f.read()
         except OSError: pass
-        return {"exists": True, "entries": set(os.listdir(inst)), "config": cfg}
+        cur = os.path.join(inst, "current")
+        if os.path.islink(cur):
+            try: snap["current"] = os.readlink(cur)
+            except OSError: snap["current"] = MISSING
+        elif os.path.lexists(cur): snap["current"] = None
+        meta = os.path.join(inst, "yonty-bot.json")
+        try:
+            with open(meta, "rb") as f: snap["meta"] = f.read()
+        except OSError: pass
+        rel = os.path.join(inst, "releases")
+        if os.path.isdir(rel):
+            try: snap["releases"] = set(os.listdir(rel))
+            except OSError: pass
+        return snap
 
-    def rollback_new_files(self, inst, snap):
-        if not os.path.isdir(inst): return
-        for name in set(os.listdir(inst)) - set(snap.get("entries") or set()):
-            p = os.path.join(inst, name)
-            try:
-                if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
-                else: os.unlink(p)
-            except OSError: pass
-        cfg = os.path.join(inst, "config.json")
-        if snap.get("config") is not None:
-            fsio.write(cfg, snap["config"].decode("utf-8", errors="replace"))
-        elif not snap.get("entries") and os.path.exists(cfg):
-            try: os.unlink(cfg)
-            except OSError: pass
+    def _replace_symlink(self, path, target):
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try: os.unlink(tmp)
+        except OSError: pass
+        os.symlink(target, tmp)
+        os.replace(tmp, path)
+
+    def rollback_new_files(self, inst, snap, reverse_config=MISSING, credential_snaps=()):
+        """尽量把实例、本实例凭据和 lark 全局配置带回进入生成前的样子；失败只汇总成人话，不再吐调用栈。"""
+        errors = []
+        lark_err = self.restore_lark_config()
+        if lark_err: errors.append(self.T("setup.rollback_lark_failed", why=lark_err))
         if snap.get("created_root"):
-            try: os.rmdir(inst)
-            except OSError: pass
+            if os.path.lexists(inst):
+                try: shutil.rmtree(inst)
+                except OSError as e: errors.append(self.T("setup.rollback_failed", path=inst, why=f"{type(e).__name__}: {e}"))
+            return errors
+        if not os.path.isdir(inst): return errors
+        try:
+            for name in set(os.listdir(inst)) - set(snap.get("entries") or set()):
+                p = os.path.join(inst, name)
+                try:
+                    if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
+                    else: os.unlink(p)
+                except OSError as e: errors.append(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"))
+            rel = os.path.join(inst, "releases")
+            if os.path.isdir(rel):
+                for name in set(os.listdir(rel)) - set(snap.get("releases") or set()):
+                    p = os.path.join(rel, name)
+                    try:
+                        if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
+                        else: os.unlink(p)
+                    except OSError as e: errors.append(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"))
+            cur = os.path.join(inst, "current")
+            try:
+                if snap.get("current") is MISSING:
+                    if os.path.lexists(cur): os.unlink(cur)
+                elif isinstance(snap.get("current"), str):
+                    self._replace_symlink(cur, snap["current"])
+            except OSError as e: errors.append(self.T("setup.rollback_failed", path=cur, why=f"{type(e).__name__}: {e}"))
+            meta = os.path.join(inst, "yonty-bot.json")
+            try:
+                if snap.get("meta") is None:
+                    if os.path.exists(meta): os.unlink(meta)
+                else:
+                    os.makedirs(os.path.dirname(meta), exist_ok=True)
+                    fsio.write(meta, snap["meta"].decode("utf-8", errors="replace"), mode=0o600)
+            except OSError as e: errors.append(self.T("setup.rollback_failed", path=meta, why=f"{type(e).__name__}: {e}"))
+            cfg = os.path.join(inst, "config.json")
+            try:
+                if snap.get("config") is None:
+                    if os.path.exists(cfg): os.unlink(cfg)
+                elif reverse_config is not MISSING and reverse_config:
+                    fsio.patch_json(cfg, reverse_config)
+            except Exception as e: errors.append(self.T("setup.rollback_failed", path=cfg, why=f"{type(e).__name__}: {e}"))
+            for path, old in credential_snaps or ():
+                try:
+                    if old is None:
+                        if os.path.exists(path): os.unlink(path)
+                    else:
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        fsio.write(path, old.decode("utf-8", errors="replace"), mode=0o600)
+                except OSError as e: errors.append(self.T("setup.rollback_failed", path=path, why=f"{type(e).__name__}: {e}"))
+        except OSError as e:
+            errors.append(self.T("setup.rollback_failed", path=inst, why=f"{type(e).__name__}: {e}"))
+        return errors
+
+    def rollback_and_report(self, inst, snap, reverse_config=MISSING, credential_snaps=()):
+        for err in self.rollback_new_files(inst, snap, reverse_config, credential_snaps): self.say(err, error=True)
+
+    def snapshot_credentials(self, paths):
+        out = []
+        for path in paths:
+            try:
+                with open(path, "rb") as f: data = f.read()
+            except OSError: data = None
+            out.append((path, data))
+        return out
 
     def write_credentials_if_changed(self, path, obj):
-        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时连 ctime 都不动（重跑约定）。"""
+        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。"""
         old = self.read_json(path)
         if old == obj and os.path.exists(path):
             try:
@@ -807,42 +1080,59 @@ class Wizard:
         imd = self.data.get("im") or {}
         channel = imd.get("channel")
         inst = self.ask_instance()
+        self.validate_instance_dir(inst)
         existing = self.read_existing_config(inst)
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
-        bot_name = validation.get("bot_name") or existing.get("name") or ("Assistant" if self.lang == "en" else "小助理")
-        owner_name = hints.get("owner_name") or existing.get("owner_name") or self.env.get("USER") or ("Owner" if self.lang == "en" else "主人")
-        vals = {
-            "name": self.ask("name", "generate", "setup.name_prompt", default=bot_name),
-            "owner_name": self.ask("owner_name", "generate", "setup.owner_name_prompt", default=owner_name),
-            "workdir": os.path.abspath(self.expand(self.ask("workdir", "generate", "setup.workdir_prompt", default=self.default_workdir(inst, existing)))),
-        }
-        if channel == "feishu":
-            owner_default = (hints.get("owner_open_id") or existing.get("owner_open_id") or
-                             self.answers.peek("owner_open_id", "im", "feishu") or "")
-            vals["owner_open_id"] = self.ask("owner_open_id", "generate", "setup.owner_open_id_prompt", default=owner_default)
-            vals["bot_open_id"] = self.ask("bot_open_id", "generate", "setup.bot_open_id_prompt", default=validation.get("bot_open_id") or existing.get("bot_open_id") or "")
-            vals["feishu_credentials_file"] = self.credential_path(inst, "feishu", existing)
-        else:
-            vals["owner_userid"] = self.ask("owner_userid", "generate", "setup.owner_userid_prompt", default=existing.get("channels", {}).get("wecom", {}).get("owner_userid") or "")
-            vals["credentials_file"] = self.credential_path(inst, "wecom", existing)
-        inst_preexisted = os.path.isdir(inst)
-        os.makedirs(inst, exist_ok=True)
-        os.makedirs(vals["workdir"], exist_ok=True)
-        snap = self.snapshot(inst)
-        snap["created_root"] = not inst_preexisted
-        cfg = self.make_config(inst, vals)
+        # 非交互模式没有真正待确认的人手输入；为了沿用原来的 owner_open_id 发现，允许先写全局配置。
+        # 交互模式仍严格等所有答案问完之后才写。任何后续失败都会用快照恢复。
+        if channel == "feishu" and not self.interactive and not hints.get("owner_open_id"):
+            hints = self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
+            imd["hints"] = hints
+            self._feishu_configured = True
         try:
-            if cfg != existing:
-                fsio.write_json(os.path.join(inst, "config.json"), cfg, indent=1)
+            bot_name = existing.get("name") or validation.get("bot_name") or ("Assistant" if self.lang == "en" else "小助理")
+            owner_name = existing.get("owner_name") or hints.get("owner_name") or self.env.get("USER") or ("Owner" if self.lang == "en" else "主人")
+            vals = {
+                "name": self.ask("name", "generate", "setup.name_prompt", default=bot_name),
+                "owner_name": self.ask("owner_name", "generate", "setup.owner_name_prompt", default=owner_name),
+                "workdir": os.path.abspath(self.expand(self.ask("workdir", "generate", "setup.workdir_prompt", default=self.default_workdir(inst, existing)))),
+            }
+            if os.path.lexists(vals["workdir"]) and not os.path.isdir(vals["workdir"]):
+                raise StepFailure(self.T("setup.workdir_not_dir", path=vals["workdir"]), self.T("setup.workdir_not_dir_how"))
             if channel == "feishu":
-                creds = imd.get("credentials") or {}
-                self.write_credentials_if_changed(vals["feishu_credentials_file"],
-                                                  {"app_id": creds.get("app_id"), "app_secret": getattr(self, "_feishu_secret", "")})
+                owner_default = existing.get("owner_open_id") or hints.get("owner_open_id") or ""
+                vals["owner_open_id"] = self.ask("owner_open_id", "generate", "setup.owner_open_id_prompt", default=owner_default)
+                vals["bot_open_id"] = self.ask("bot_open_id", "generate", "setup.bot_open_id_prompt", default=existing.get("bot_open_id") or validation.get("bot_open_id") or "")
+                vals["feishu_credentials_file"] = self.credential_path(inst, "feishu", existing)
             else:
-                creds = imd.get("credentials") or {}
-                self.write_credentials_if_changed(vals["credentials_file"],
-                                                  {"bot_id": creds.get("bot_id"), "secret": getattr(self, "_wecom_secret", "")})
+                vals["owner_userid"] = self.ask("owner_userid", "generate", "setup.owner_userid_prompt", default=existing.get("channels", {}).get("wecom", {}).get("owner_userid") or "")
+                vals["credentials_file"] = self.credential_path(inst, "wecom", existing)
+        except BaseException:
+            lark_err = self.restore_lark_config()
+            if lark_err: self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)
+            raise
+
+        inst_preexisted = os.path.isdir(inst)
+        workdir_preexisted = os.path.isdir(vals["workdir"])
+        snap, reverse_config, credential_snaps = {"entries": set(), "config": None, "created_root": not inst_preexisted}, MISSING, []
+        try:
+            # 所有输入都已确认；到这里才写 lark-cli 的全局配置。
+            if channel == "feishu" and not getattr(self, "_feishu_configured", False): self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
+            try:
+                os.makedirs(inst, exist_ok=True)
+                os.makedirs(vals["workdir"], exist_ok=True)
+            except OSError as e:
+                raise StepFailure(self.T("setup.mkdir_failed", path=getattr(e, "filename", "") or inst, why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+            snap = self.snapshot(inst)
+            snap["created_root"] = not inst_preexisted
+            cfg = self.make_config(inst, vals)
+            updates = json_diff(existing, cfg) if existing else (cfg if cfg else MISSING)
+            reverse_config = json_reverse_diff(cfg, existing) if existing else MISSING
+            credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
+            credential_snaps = self.snapshot_credentials([credential_path])
+            if updates is not MISSING and updates:
+                fsio.patch_json(os.path.join(inst, "config.json"), updates)
             self.say(self.T("setup.generating"))
             if self.scaffold_runner:
                 got = self.scaffold_runner(inst, dict(self.env))
@@ -852,9 +1142,16 @@ class Wizard:
             else:
                 rc, out, err = self.run_scaffold(inst)
             if rc:
-                self.rollback_new_files(inst, snap)
                 why = redact((err or out or "").strip()[-1000:], self.secrets)
                 raise StepFailure(self.T("setup.scaffold_failed", why=why), self.T("setup.scaffold_failed_how"))
+            if channel == "feishu":
+                creds = imd.get("credentials") or {}
+                self.write_credentials_if_changed(vals["feishu_credentials_file"],
+                                                  {"app_id": creds.get("app_id"), "app_secret": getattr(self, "_feishu_secret", "")})
+            else:
+                creds = imd.get("credentials") or {}
+                self.write_credentials_if_changed(vals["credentials_file"],
+                                                  {"bot_id": creds.get("bot_id"), "secret": getattr(self, "_wecom_secret", "")})
             self.say(self.T("setup.generated", instance=inst))
             state = os.path.join(inst, "state")
             os.makedirs(state, exist_ok=True)
@@ -878,19 +1175,29 @@ class Wizard:
                 old_default = ((old_cat.get("defaults") or {}).get(agent_name) or {})
                 if (isinstance(old_default, dict) and old_default.get("model") == ctrl_model
                         and str(old_default.get("effort") or "") == ""):
-                    cat.setdefault("defaults", {})[agent_name] = copy.deepcopy(old_default)   # 没改的模型连 ts 都不动
+                    cat.setdefault("defaults", {})[agent_name] = copy.deepcopy(old_default)
             merged = copy.deepcopy(old_cat)
             merged.setdefault("agents", {}).update(cat.get("agents") or {})
             merged.setdefault("defaults", {}).update(cat.get("defaults") or {})
             merged["default_agent"] = agent_name
             if merged != old_cat: fsio.write_json(cat_file, merged, indent=1)
         except KeyboardInterrupt:
-            self.rollback_new_files(inst, snap)
+            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
+            if not workdir_preexisted:
+                try: os.rmdir(vals["workdir"])
+                except OSError: pass
             raise
         except StepFailure:
+            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
+            if not workdir_preexisted:
+                try: os.rmdir(vals["workdir"])
+                except OSError: pass
             raise
         except Exception as e:
-            self.rollback_new_files(inst, snap)
+            self.rollback_and_report(inst, snap, reverse_config, credential_snaps)
+            if not workdir_preexisted:
+                try: os.rmdir(vals["workdir"])
+                except OSError: pass
             raise StepFailure(self.T("setup.generate_error", why=f"{type(e).__name__}: {e}"), self.T("setup.generate_error_how")) from e
         self.data["instance_dir"] = inst
         self.data["config"] = {"path": os.path.join(inst, "config.json"), "workdir": vals["workdir"], "name": vals["name"], "owner_name": vals["owner_name"]}
@@ -942,6 +1249,7 @@ class Wizard:
                 self.say(self.T("setup.step_failed", step=step, why=e.why), error=True)
                 if e.how: self.say(self.T("setup.step_fix", how=e.how), error=True)
                 if self.interactive:
+                    self.confirm_continue(step)
                     continue
                 if self.answers.can_retry(step): continue
                 self.data["steps"][step] = "failed"
@@ -949,6 +1257,11 @@ class Wizard:
                 return False
 
     def run(self):
+        old_hup = MISSING
+        if hasattr(signal, "SIGHUP"):
+            def hup(_sig, _frame): raise KeyboardInterrupt()
+            try: old_hup = signal.signal(signal.SIGHUP, hup)
+            except (ValueError, OSError): old_hup = MISSING
         try:
             for step in self.STEPS:
                 if not self.run_one(step):
@@ -958,17 +1271,28 @@ class Wizard:
             self.data["ok"] = True
             self.say(self.T("setup.complete"))
             return self.data
-        except KeyboardInterrupt as e:
+        except KeyboardInterrupt:
             self.data["ok"] = False
             self.data["aborted"] = "keyboard"
             self.say(self.T("setup.aborted"), error=True)
             return self.data
-        except StepAbort:
+        except StepAbort as e:
             self.data["ok"] = False
-            self.data["aborted"] = "user"
-            self.say(self.T("setup.aborted"), error=True)
+            self.data["aborted"] = "eof" if getattr(e, "reason", "") == "eof" else "user"
+            key = "setup.input_eof" if getattr(e, "reason", "") == "eof" else "setup.aborted"
+            self.say(self.T(key), error=True)
+            if getattr(e, "reason", "") == "eof": self.say(self.T("setup.input_eof_how"), error=True)
+            return self.data
+        except Exception as e:
+            self.data["ok"] = False
+            self.data["failed_step"] = self.data.get("failed_step") or "unknown"
+            self.say(self.T("setup.unexpected_error", why=f"{type(e).__name__}: {e}"), error=True)
+            self.say(self.T("setup.unexpected_error_how"), error=True)
             return self.data
         finally:
+            if old_hup is not MISSING:
+                try: signal.signal(signal.SIGHUP, old_hup)
+                except (ValueError, OSError): pass
             self.close()
 
 
@@ -987,11 +1311,23 @@ def main(argv=None, **kw):
     p.add_argument("--answers", help="JSON object or path to a JSON file")
     ns = p.parse_args(argv)
     try:
-        answers = load_answers(ns.answers) if ns.answers else {}
+        inline = False
+        if ns.answers == "-":
+            answers = json.loads(sys.stdin.read())
+        else:
+            inline = bool(ns.answers and not os.path.exists(os.path.expanduser(ns.answers)))
+            answers = load_answers(ns.answers) if ns.answers else {}
     except ValueError as e:
         print("answers JSON invalid / 答案 JSON 不对: " + str(e), file=sys.stderr)
         return 2
-    wiz = Wizard(answers=answers, interactive=not ns.answers, **kw)
+    if inline and answers_have_secret(answers):
+        print("answers secret refused inline / 行内 JSON 不收 secret：请写到文件再用 --answers 路径，或用 --answers - 从 stdin 喂", file=sys.stderr)
+        return 2
+    try:
+        wiz = Wizard(answers=answers, interactive=not ns.answers, **kw)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     result = wiz.run()
     return 0 if result.get("ok") else 1
 

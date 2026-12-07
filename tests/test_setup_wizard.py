@@ -270,6 +270,8 @@ class SetupWizardTest(unittest.TestCase):
             if "连接哪个 IM" in prompt: return "feishu"
             if "App ID" in prompt: return "cli_interactive"
             if "实例目录" in prompt: return str(self.inst)
+            if "主人 open_id" in prompt: return "ou_owner"
+            if "机器人 open_id" in prompt: return "ou_bot"
             return ""
         def hidden(prompt):
             return "interactive-secret"
@@ -300,17 +302,17 @@ class SetupWizardTest(unittest.TestCase):
 
     def test_rerun_unchanged_config_is_not_rewritten(self):
         writes = []
-        real = S.fsio.write_json
-        def watching_write_json(path, obj, indent=1):
+        real = S.fsio.patch_json
+        def watching_write_json(path, updates):
             writes.append(str(path))
-            return real(path, obj, indent=indent)
+            return real(path, updates)
         answers = self.answers()
         self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
-        S.fsio.write_json = watching_write_json
+        S.fsio.patch_json = watching_write_json
         try:
             self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
         finally:
-            S.fsio.write_json = real
+            S.fsio.patch_json = real
         self.assertNotIn(str(self.inst / "config.json"), writes)
 
 
@@ -333,6 +335,60 @@ class SetupWizardTest(unittest.TestCase):
         p.write_text(json.dumps(self.answers(), ensure_ascii=False), encoding="utf-8")
         self.assertEqual(S.load_answers(str(p))["app_id"], "cli_test")
         self.assertEqual(S.load_answers(json.dumps({"language": "en"}))["language"], "en")
+
+    def test_rerun_with_same_secret_does_not_run_lark_config_init(self):
+        answers = self.answers()
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        before = len(self.calls())
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        later = self.calls()[before:]
+        self.assertFalse(any(c["cmd"] == "lark-cli" and c["args"][:2] == ["config", "init"] for c in later), "M1：重跑沿用原 secret 时不许再写 lark-cli 全局配置")
+
+    def test_failed_rerun_restores_existing_config_bytes(self):
+        answers = self.answers()
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        cfg = self.inst / "config.json"
+        meta = self.inst / "yonty-bot.json"
+        meta.write_text('{"release": "old"}\n', encoding="utf-8")
+        before, meta_before = cfg.read_bytes(), meta.read_bytes()
+        def bad_scaffold(inst, env):
+            Path(inst, "half").write_text("x", encoding="utf-8")
+            Path(inst, "yonty-bot.json").write_text('{"release": "new"}\n', encoding="utf-8")
+            return 1, "", "boom"
+        changed = dict(answers, name="改名后")
+        got = self.run_wizard(changed, scaffold_runner=bad_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(cfg.read_bytes(), before, "M2：已有实例生成失败时 config.json 必须回到原内容")
+        self.assertEqual(meta.read_bytes(), meta_before, "生成失败时 current 对应的生成记录也必须回到原内容")
+        self.assertFalse((self.inst / "half").exists())
+        self.assertNotIn("Traceback", self.err.getvalue())
+
+    def test_failed_channel_switch_removes_new_channel_keys_and_restores_config_bytes(self):
+        answers = self.answers()
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        cfg = self.inst / "config.json"
+        before = cfg.read_bytes()
+        def bad_scaffold(inst, env):
+            Path(inst, "half").write_text("x", encoding="utf-8")
+            return 1, "", "boom"
+        changed = self.answers(im="wecom", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")
+        got = self.run_wizard(changed, scaffold_runner=bad_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(cfg.read_bytes(), before, "换渠道生成失败时，新渠道加进 config.json 的键也必须撤掉")
+        self.assertFalse((self.inst / "state" / "wecom-credentials.json").exists())
+
+    def test_answers_reject_null_and_numbers_for_known_keys(self):
+        for key, val in (("name", None), ("instance_dir", 123), ("owner_open_id", 7)):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, key if key != "instance_dir" else "instance"):
+                    self.run_wizard(self.answers(**{key: val}))
+
+    def test_instance_inside_source_checkout_is_rejected(self):
+        inside = Path(S.ROOT) / "_tmp_instance_reject"
+        got = self.run_wizard(self.answers(instance_dir=str(inside)))
+        self.assertFalse(got["ok"])
+        self.assertIn("源码检出", self.err.getvalue())
+        self.assertFalse(inside.exists())
 
 
 if __name__ == "__main__":
