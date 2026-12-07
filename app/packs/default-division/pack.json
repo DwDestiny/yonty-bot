@@ -1,0 +1,384 @@
+{
+  "schema": "yonty.pack/v1",
+  "id": "default-division",
+  "version": "0.1.0",
+  "source": {
+    "type": "builtin",
+    "publisher": "Yonty Bot",
+    "uri": "builtin://packs/default-division"
+  },
+  "i18n": {
+    "zh-CN": {
+      "name": "默认分工推荐",
+      "summary": "按用途推荐主控、设计、负责人、执行和文案分别用哪个智能体，并建一个最小项目班底。",
+      "audience": "第一次使用成员系统、想要一套可修改默认分工的主人"
+    },
+    "en-US": {
+      "name": "Default division of labor",
+      "summary": "Recommends which connected agent should serve control, design, project leadership, implementation and copywriting, then creates a minimal project bench.",
+      "audience": "Owners setting up the member system for the first time"
+    }
+  },
+  "requires": {
+    "min_bot": "5.0.2"
+  },
+  "setup_questions": [
+    {
+      "key": "repo",
+      "type": "path",
+      "required": true,
+      "target": "project.repo",
+      "question": {
+        "zh-CN": "这个分工用在哪个项目仓库？",
+        "en-US": "Which project repository should use this division of labor?"
+      }
+    },
+    {
+      "key": "prefix",
+      "type": "string",
+      "default": "主力",
+      "question": {
+        "zh-CN": "成员名字前缀（方便和别的包区分）：",
+        "en-US": "Member name prefix:"
+      }
+    },
+    {
+      "key": "implementation_agent",
+      "type": "choice",
+      "default": "devin",
+      "question": {
+        "zh-CN": "执行优先用谁？",
+        "en-US": "Preferred implementation agent"
+      },
+      "options": [
+        {
+          "value": "devin",
+          "label": {
+            "zh-CN": "Devin（推荐）",
+            "en-US": "Devin (recommended)"
+          }
+        },
+        {
+          "value": "claude",
+          "label": {
+            "zh-CN": "Claude",
+            "en-US": "Claude"
+          }
+        },
+        {
+          "value": "agy",
+          "label": {
+            "zh-CN": "agy",
+            "en-US": "agy"
+          }
+        }
+      ]
+    },
+    {
+      "key": "copy_agent",
+      "type": "choice",
+      "default": "agy",
+      "question": {
+        "zh-CN": "文案优先用谁？",
+        "en-US": "Preferred copywriting agent"
+      },
+      "options": [
+        {
+          "value": "agy",
+          "label": {
+            "zh-CN": "agy（推荐）",
+            "en-US": "agy (recommended)"
+          }
+        },
+        {
+          "value": "claude",
+          "label": {
+            "zh-CN": "Claude",
+            "en-US": "Claude"
+          }
+        }
+      ]
+    },
+    {
+      "key": "accept_agent",
+      "type": "choice",
+      "default": "claude",
+      "question": {
+        "zh-CN": "独立验收测试由谁写？",
+        "en-US": "Who writes independent acceptance tests?"
+      },
+      "options": [
+        {
+          "value": "claude",
+          "label": {
+            "zh-CN": "Claude（推荐）",
+            "en-US": "Claude (recommended)"
+          }
+        }
+      ]
+    }
+  ],
+  "agent_policy": {
+    "control": {
+      "prefer": "agy",
+      "fallback": [
+        "claude"
+      ],
+      "note": {
+        "zh-CN": "对应现有 /model 主控；5.0.2 还没有服务命令可改这项。",
+        "en-US": "Maps to the existing /model control command; 5.0.2 has no service command for it."
+      }
+    },
+    "solution_design": {
+      "prefer": "claude",
+      "fallback": []
+    },
+    "visual_design": {
+      "prefer": "claude",
+      "fallback": []
+    },
+    "project_lead": {
+      "prefer": "claude",
+      "fallback": []
+    },
+    "implementation": {
+      "prefer": "{{implementation_agent}}",
+      "fallback": [
+        "claude"
+      ],
+      "model": {
+        "devin": "swe-2-1-max",
+        "claude": "sonnet",
+        "agy": "gemini-4-neon"
+      },
+      "effort": "medium"
+    },
+    "copywriting": {
+      "prefer": "{{copy_agent}}",
+      "fallback": [
+        "claude"
+      ],
+      "model": {
+        "agy": "gemini-4-neon",
+        "claude": "sonnet"
+      },
+      "effort": "medium"
+    }
+  },
+  "members": [
+    {
+      "key": "lead",
+      "name": "{{prefix}}负责人",
+      "template": "执行",
+      "repo": "{{repo}}",
+      "line": "{{prefix}}主线",
+      "kind": "常驻",
+      "goal": "照看这个项目的目标和交付，不写实现代码",
+      "title": "项目负责人",
+      "session": "接着",
+      "intro": {
+        "zh-CN": "项目主负责人：定方向、拆活、收证据。",
+        "en-US": "Project lead: sets direction, splits work and reviews evidence."
+      },
+      "objective": {
+        "zh-CN": "把主人交来的事拆成可验收的小任务，派给合适成员；只交有证据的结果。",
+        "en-US": "Split owner requests into verifiable small tasks, delegate them, and only report evidence-backed results."
+      },
+      "persona_file": "members/lead-persona.md",
+      "agent": {
+        "prefer": "claude",
+        "fallback": [],
+        "model": {
+          "claude": "sonnet"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Bash"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "主人"
+      },
+      "never": [
+        "不合并、不发版、不对外发消息",
+        "不自己写实现代码；实现派给执行成员"
+      ]
+    },
+    {
+      "key": "worker",
+      "name": "{{prefix}}执行",
+      "template": "执行",
+      "repo": "{{repo}}",
+      "title": "执行",
+      "session": "新开",
+      "intro": {
+        "zh-CN": "实现和修 bug 的主力成员。",
+        "en-US": "Primary implementation and bug-fixing member."
+      },
+      "objective": {
+        "zh-CN": "按任务书完成最小改动，跑完成判据，交真实命令输出。",
+        "en-US": "Make the smallest requested change, run acceptance criteria and return real command output."
+      },
+      "persona_file": "members/worker-persona.md",
+      "agent": {
+        "prefer": "{{implementation_agent}}",
+        "fallback": [
+          "claude"
+        ],
+        "model": {
+          "devin": "swe-2-1-max",
+          "claude": "sonnet",
+          "agy": "gemini-4-neon"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Write",
+          "Edit",
+          "Bash"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "成员 {{prefix}}负责人"
+      },
+      "never": [
+        "不合并到共享分支",
+        "不部署、不删数据、不对外发消息"
+      ]
+    },
+    {
+      "key": "writer",
+      "name": "{{prefix}}文案",
+      "template": "调研",
+      "repo": "{{repo}}",
+      "title": "文案",
+      "session": "新开",
+      "intro": {
+        "zh-CN": "产品介绍、说明和发布文案。",
+        "en-US": "Product copy, documentation and release text."
+      },
+      "objective": {
+        "zh-CN": "只写文字；改动前先读项目里已有的表达，保持同一口吻。",
+        "en-US": "Write text only; read existing project voice before editing."
+      },
+      "persona_file": "members/writer-persona.md",
+      "agent": {
+        "prefer": "{{copy_agent}}",
+        "fallback": [
+          "claude"
+        ],
+        "model": {
+          "agy": "gemini-4-neon",
+          "claude": "sonnet"
+        },
+        "effort": "medium"
+      },
+      "permissions": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Write",
+          "Edit"
+        ],
+        "read": [],
+        "mcp": [],
+        "devices": [],
+        "actions": [],
+        "to": "成员 {{prefix}}负责人"
+      },
+      "never": [
+        "不改代码、不跑部署、不发版"
+      ]
+    }
+  ],
+  "project": {
+    "repo": "{{repo}}",
+    "lead": "lead",
+    "accept_agent": "{{accept_agent}}"
+  },
+  "prompts": [
+    {
+      "key": "division-note",
+      "target": {
+        "kind": "project",
+        "project": "{{project}}"
+      },
+      "file": "prompts/division.md"
+    }
+  ],
+  "policy": {
+    "budget_usd": 20,
+    "dedupe": "service"
+  },
+  "healthcheck": [
+    {
+      "type": "member",
+      "key": "lead",
+      "expect": {
+        "status": "active",
+        "agent_connected": true
+      }
+    },
+    {
+      "type": "member",
+      "key": "worker",
+      "expect": {
+        "status": "active",
+        "agent_connected": true
+      }
+    },
+    {
+      "type": "member",
+      "key": "writer",
+      "expect": {
+        "status": "active",
+        "agent_connected": true
+      }
+    },
+    {
+      "type": "project",
+      "expect": {
+        "lead": "lead"
+      }
+    },
+    {
+      "type": "command",
+      "run": "git -C {{repo}} rev-parse --is-inside-work-tree",
+      "expect": {
+        "exit": 0,
+        "contains": "true"
+      }
+    }
+  ],
+  "uninstall": {
+    "mode": "disable",
+    "members": "retire",
+    "triggers": "stop",
+    "prompts": "remove",
+    "project": {
+      "clear": []
+    },
+    "keep": [
+      "member_archive",
+      "skillhub"
+    ],
+    "note": {
+      "zh-CN": "只停用本包所有权登记的对象；主人手工改过的 project 设置不强行恢复。",
+      "en-US": "Disable only objects owned by this pack; do not forcibly restore owner-edited project settings."
+    }
+  }
+}
