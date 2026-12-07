@@ -57,6 +57,43 @@ class Lifecycle(unittest.TestCase):
         ok, msg = self.s.create(self.tk, fields(self.e.repo, **kw), owner_dm(self.e), made)
         return ok, msg, (made[-1] if made else None)
 
+    def test_daily_natural_when_is_understood(self):
+        """时间表能写“每天 09:00”，回执把人话、时区、cron 原文和下次运行写在一起。"""
+        ok, msg, sc = self.make(名字='晨报', 时间表='每天 09:00')
+        self.assertTrue(ok, msg)
+        self.assertEqual(sc['spec'], {'kind': 'cron', 'expr': '0 9 * * *'})
+        self.assertIn('每天 09:00（北京时间；cron 0 9 * * *）', msg)
+        self.assertIn('下次', msg); self.assertNotIn('时间表看不懂', msg)
+        ok, msg = self.s.create(self.tk, fields(self.e.repo, 名字='坏时间', 时间表='每天 25:00'), owner_dm(self.e), [])
+        self.assertFalse(ok); self.assertIn('每天 09:00', msg)
+
+    def test_list_rows_start_with_what_and_separate_running_state(self):
+        """列表每一行先写做什么，再写什么时候、状态、交给谁和下次；启用但不等于正在执行。"""
+        ok, msg, sc = self.make(名字='晨报', 标题='看一遍日志', 时间表='每天 09:00')
+        self.assertTrue(ok, msg)
+        row = self.s.list_text(self.tk)
+        self.assertIn('proj#S1「晨报」：看一遍日志；每天 09:00（北京时间；cron 0 9 * * *），已启用，交给项目主负责人；下次', row)
+        self.assertLess(row.index('看一遍日志'), row.index('每天 09:00'))
+        self.assertLess(row.index('每天 09:00'), row.index('已启用'))
+        self.assertNotIn('active', row); self.assertNotIn('｜', row)
+        t = self.e.task(owner=True, status='running')
+        sc['last_task'] = t['id']; self.s.save(sc)
+        self.assertIn('正在执行', self.s.list_text(self.tk))
+
+    def test_empty_list_points_to_natural_language_request(self):
+        """空列表引导主人直接说需求，不把主控的内部命令写给主人。"""
+        row = self.s.list_text(self.tk)
+        self.assertIn('直接告诉我', row); self.assertIn('每天早上 9 点', row)
+        self.assertNotIn('tasks.py', row)
+
+    def test_stop_result_says_no_future_runs_and_history_kept(self):
+        """stop 的后果写清楚：之后不再运行，历史不丢。"""
+        ok, msg, sc = self.make(名字='要停的')
+        self.assertTrue(ok, msg)
+        ok, msg = self.s.command(self.tk, 'stop', sc['ref'], True, {'key': 'k'})
+        self.assertTrue(ok, msg)
+        self.assertIn('之后不会再运行', msg); self.assertIn('历史还在', msg)
+
     def member_schedule(self):
         """建一个挂在 agy 成员身上的定时任务；返回 (成员名, 定时任务)。"""
         A.vendor_fakes(self.e, ('agy',))
@@ -279,9 +316,11 @@ class Commands(OC.Harness):
         """#97：单发 /schedule 由服务回列表和用法，不交给主控。"""
         ref = self.made()
         r = self.b.task_command(self.e.ev('/schedule'))
-        self.assertIn(ref, r); self.assertIn('tasks.py sched', r)
+        self.assertIn(ref, r); self.assertNotIn('tasks.py sched', r)
+        self.assertIn('之后不会再运行', r)
         r = self.b.task_command(self.e.ev('/schedule 删 ' + ref))
-        self.assertIn('pause|resume|stop|approve', r)
+        self.assertIn('看不懂“删”', r); self.assertIn('pause、resume、stop、approve', r)
+        self.assertNotIn('tasks.py sched', r)
 
 
 OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '处理定时任务')])
