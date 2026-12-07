@@ -83,6 +83,7 @@
 |---|---|
 | `agent_hook.py` | 别家智能体的总钩子：把实例 `claude-settings.json` 里的护栏原样跑一遍 |
 | `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子的兜底外壳 |
+| `hook_failclosed.py` | 各护栏入口共用的失败关闭兜底：未捕获异常写清原因并 exit 2 |
 | `hook_supervisor.py`、`wire_check.py` | 外壳的监管进程和外壳校验 |
 | `pi_guard.mjs` | Pi 的护栏扩展 |
 | `command_guard.py` | 按 `config.json` 的 `command_guard` 规则，限制哪些会话能跑某类 Bash 命令 |

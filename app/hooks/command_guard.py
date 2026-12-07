@@ -12,6 +12,9 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用（matcher:
   按文字拦挡得住正常使用，挡不住存心绕过；凭据文件另由 credential_paths 拦。
 """
 import importlib.util, json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 def _load_wfpath():
     base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))

@@ -481,5 +481,20 @@ class ProjectWorkflowDenyTest(unittest.TestCase):
         self.assertEqual(self.scaffold_run().returncode, 0)
 
 
+class HookFailClosedTest(unittest.TestCase):
+    """护栏入口内部抛异常时统一 exit 2，不能吐 traceback 以 1 退出被当成没拦。"""
+    def test_guard_hooks_fail_closed_on_bad_input(self):
+        import test_accept_flow as A
+        e = A.Inst(self)
+        hooks = ('lark_identity.py', 'private_guard.py', 'wecom_guard.py', 'git_guard.py', 'task_inbox.py', 'mcp_guard.py',
+                 'command_guard.py', 'device_guard.py', 'irreversible_gate.py', 'scope_guard.py', 'agent_hook.py')
+        for h in hooks:
+            p = e.inst / 'hooks' / h
+            r = subprocess.run([sys.executable, str(p)], input='{bad json', capture_output=True, text=True,
+                               env=e.clean_env(FCB_TASK_ID='1', FCB_OWNER='0', FCB_SCOPE=str(e.inst / 'no-scope.json')))
+            self.assertEqual(r.returncode, 2, (h, r.returncode, r.stderr[-300:]))
+            self.assertTrue(r.stderr.strip(), h)
+
+
 if __name__ == '__main__':
     unittest.main()

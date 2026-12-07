@@ -6,6 +6,9 @@ Output: 有新条目、或上次提示后又过了 5 次工具调用还没取时
 Pos:    实例钩子，由 claude-settings.json 引用。正文由任务自己跑 tasks.py inbox iN 取，取出即回执；子代理看不到提示
 """
 import json, os, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 tid = os.environ.get("FCB_TASK_ID")
 if not tid:

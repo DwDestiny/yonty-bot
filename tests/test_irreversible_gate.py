@@ -69,5 +69,15 @@ class IrreversibleWrapTest(unittest.TestCase):
         self.assertEqual(out, [], '都该放')
 
 
+class IrreversibleConfigFailClosedTest(unittest.TestCase):
+    def test_bad_config_blocks_before_task_lookup(self):
+        """config.json 读坏时 echo hi 也拦：不能 import tasks 崩成 1，也不能按没有配置放行。"""
+        e = Inst(self); a = e.task(); e.t.inbox_add(a['id'], '主人', True, '先别发版')
+        (e.inst / 'config.json').write_text('{bad json', encoding='utf-8')
+        r = e.bash('irreversible_gate.py', 'echo hi', FCB_TASK_ID=a['id'])
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('config.json', r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

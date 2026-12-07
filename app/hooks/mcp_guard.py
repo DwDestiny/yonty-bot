@@ -9,6 +9,9 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用（ma
 为什么用钩子而不是只给主人的会话挂：所有会话挂同一套 MCP，工具列表一样，缓存前缀才能共用；能不能用由这里按人拦。
 """
 import json, os, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 data = json.load(sys.stdin)
 name = data.get("tool_name", "")

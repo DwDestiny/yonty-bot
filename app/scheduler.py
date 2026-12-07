@@ -564,7 +564,7 @@ def probe(tk, sc, alerts, now):
         return None
     why, box = "", None
     try: box = tk.probe_box(os.path.join(DIR, str(sc["id"]), "scope.json"), sc["repo"], probe_files(sc["probe"], sc["repo"]))
-    except RuntimeError as e: why = f"沙箱没搭成：{e}"
+    except Exception as e: why = f"沙箱没搭成：{e}"
     env = {k: os.environ[k] for k in ("PATH", "LANG", "HOME") if k in os.environ}
     env.update(TZ=tk.CFG.get("timezone") or "Asia/Shanghai", FCB_SCHEDULE=sc["ref"])
     mem = int(c.get("probe_mem_mb", 1024)) * 1024 * 1024
@@ -641,28 +641,35 @@ def tick(tk, now=None, upgrading=False):
     for sc in all_():
         if sc["status"] != "active": continue
         before, changed, ran = copy.deepcopy(sc), False, False
-        if sc.get("probe") and sc.get("probe_every") and (sc.get("probe_next") or 0) <= now:
-            sc["probe_next"], changed = now + sc["probe_every"], True
-            rd = probe(tk, sc, alerts, now)
-            if rd and rd["wake"]:
-                gap = sc["spec"].get("min") or gap_min
-                if upgrading: tk.decide("跳过", schedule=sc["ref"], why="探针过线，但在等升级，不开新运行")
-                elif now - (sc.get("last_run") or 0) < gap:
-                    tk.decide("跳过", schedule=sc["ref"], why=f"探针过线，离上次叫醒不到 {gap // 60} 分钟")
-                else: ran = _run(tk, sc, now, alerts, rd)
-        if sc["status"] == "active" and sc.get("next") and sc["next"] <= now and not upgrading:
-            if ran: pass
-            elif sc.get("probe") and not sc.get("probe_every"):
+        try:
+            if sc.get("probe") and sc.get("probe_every") and (sc.get("probe_next") or 0) <= now:
+                sc["probe_next"], changed = now + sc["probe_every"], True
                 rd = probe(tk, sc, alerts, now)
-                if rd and rd["wake"]: _run(tk, sc, now, alerts, rd)
-                elif rd: tk.decide("跳过", schedule=sc["ref"], why="探针说不用叫醒" + (f"：{rd['summary']}" if rd["summary"] else ""))
-            else:
-                _run(tk, sc, now, alerts)
-            if sc["status"] == "active":
-                sc["next"] = next_time(sc["spec"], now, cfg)
-                if sc["spec"]["kind"] == "once": sc["status"] = "done"
-            changed = True
-        if changed: _merge_save(tk, before, sc)
+                if rd and rd["wake"]:
+                    gap = sc["spec"].get("min") or gap_min
+                    if upgrading: tk.decide("跳过", schedule=sc["ref"], why="探针过线，但在等升级，不开新运行")
+                    elif now - (sc.get("last_run") or 0) < gap:
+                        tk.decide("跳过", schedule=sc["ref"], why=f"探针过线，离上次叫醒不到 {gap // 60} 分钟")
+                    else: ran = _run(tk, sc, now, alerts, rd)
+            if sc["status"] == "active" and sc.get("next") and sc["next"] <= now and not upgrading:
+                if ran: pass
+                elif sc.get("probe") and not sc.get("probe_every"):
+                    rd = probe(tk, sc, alerts, now)
+                    if rd and rd["wake"]: _run(tk, sc, now, alerts, rd)
+                    elif rd: tk.decide("跳过", schedule=sc["ref"], why="探针说不用叫醒" + (f"：{rd['summary']}" if rd["summary"] else ""))
+                else:
+                    _run(tk, sc, now, alerts)
+                if sc["status"] == "active":
+                    sc["next"] = next_time(sc["spec"], now, cfg)
+                    if sc["spec"]["kind"] == "once": sc["status"] = "done"
+                changed = True
+            if changed: _merge_save(tk, before, sc)
+        except Exception as e:
+            why = f"{type(e).__name__}: {e}"
+            sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "tick_error"; sc["paused_at"] = now
+            tk.decide("定时任务出错", schedule=sc["ref"], why=why[:300])
+            alerts.append(f"定时任务 {sc['ref']}「{sc.get('name') or ''}」这一拍处理出错，已先暂停：{why}。若是配置或探针脚本写错，按原因改 config.json、范围文件或脚本；修好后主人发 /schedule resume {sc['ref']}，不要了发 /schedule stop {sc['ref']}。同一拍的别的定时任务不受影响。")
+            _merge_save(tk, before, sc)
     return alerts
 
 

@@ -69,7 +69,7 @@ def tr_cfg(key, cfg=None, **params):
 def _rx_compile(key, pat, lang="zh"):
     """编译配置里的正则；写错抛带改法的 ValueError，任何地方都不悄悄跳过。"""
     try: return re.compile(pat)
-    except re.error as e:
+    except Exception as e:
         raise ValueError(tr_cfg("cfgregex.compile", {"language": lang}, cfgkey=regex_problem_key({"key": key}, lang), error=e)) from None
 
 
@@ -84,7 +84,7 @@ def regex_problems(cfg):
 
     def check(key, pat, feature, effect):
         try: re.compile(str(pat))
-        except re.error as e: add(key, pat, e, feature, effect)
+        except Exception as e: add(key, pat, e, feature, effect)
 
     def shape(key, shape_key, feature, effect):
         out.append({"key": key, "pattern": "", "shape": shape_key, "error": shape_key, "feature": feature, "effect": effect})

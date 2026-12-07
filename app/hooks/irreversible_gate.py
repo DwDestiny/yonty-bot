@@ -7,6 +7,9 @@ Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher Bash）引�
         内置的判断按参数解析（is_irreversible），配置里的正则合并进来（老实例自己加的）
 """
 import importlib.util, json, os, re, shlex, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 # 命令拆不开（引号没配对）时退回按整段文字扫
 RAW = [r"\bgit\b.*\bpush\b.*(--tags|--follow-tags|--mirror|--all|\brefs/tags/|[\s:+\"'](v\d|\d+\.\d+)|\b(stable|release|prod|production)\b)",r"\bgh\s+release\b", r"\bgh\s+api\b.*\b(releases|git/refs|git/tags)\b",
@@ -226,7 +229,13 @@ if __name__ == "__main__":
     pats = cfg_bad_cfg.get("irreversible") or []
     wfpath = _load_wfpath()
     bad_rx = [p for p in wfpath.regex_problems(cfg_bad_cfg) if p["key"].startswith("irreversible")]
-    if not cfg_error and not bad_rx and not is_irreversible(cmd, pats):
+    if cfg_error:
+        sys.stderr.write(wfpath.config_read_line(cfg_error, wfpath.cfg_lang(cfg_bad_cfg)) + "\n")
+        sys.exit(2)
+    if bad_rx:
+        sys.stderr.write(wfpath.regex_problem_line(bad_rx[0], wfpath.cfg_lang(cfg_bad_cfg)) + "\n")
+        sys.exit(2)
+    if not is_irreversible(cmd, pats):
         sys.exit(0)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, root)
@@ -234,12 +243,7 @@ if __name__ == "__main__":
     unf = tasks.inbox_unfetched(int(tid), "指令")
     if unf:
         ns = "、".join(f"i{x['n']}" for x in unf)
-        if cfg_error:
-            sys.stderr.write(wfpath.config_read_line(cfg_error, wfpath.cfg_lang(cfg_bad_cfg)) + wfpath.tr_cfg("irreversible.config_blocked", cfg_bad_cfg, ns=ns) + "\n")
-        elif bad_rx:
-            sys.stderr.write(wfpath.regex_problem_line(bad_rx[0], wfpath.cfg_lang(cfg_bad_cfg)) + wfpath.tr_cfg("irreversible.config_blocked", cfg_bad_cfg, ns=ns) + "\n")
-        else:
-            sys.stderr.write(f"有没取的指令 {ns}：不可逆的命令先停。先取出来看：python3 {os.path.join(root, 'tasks.py')} inbox {ns.split('、')[0]}，"
-                             "处理完再决定要不要跑这条。\n")
+        sys.stderr.write(f"有没取的指令 {ns}：不可逆的命令先停。先取出来看：python3 {os.path.join(root, 'tasks.py')} inbox {ns.split('、')[0]}，"
+                         "处理完再决定要不要跑这条。\n")
         sys.exit(2)
     sys.exit(0)

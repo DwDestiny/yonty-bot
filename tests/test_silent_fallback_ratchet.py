@@ -190,7 +190,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/tasks_box.py', 'marks_drain', 'return-default', 'return 0'): 1,
  ('app/tasks_box.py', 'offset', 'return-default', 'return 0'): 1,
  ('app/tasks_box.py', 'outbox_drain', 'return-default', 'return 0'): 1,
- ('app/tasks_box.py', 'probe_box', 'return-default', 'return None'): 1,
+ ('app/tasks_box.py', 'probe_box', 'return-default', 'return None'): 2,
  ('app/tasks_box.py', 'sandbox', 'return-default', 'return None'): 1,
  ('app/tasks_box.py', 'stop', 'pass', 'pass'): 1,
  ('app/tasks_finish.py', '_gate_once', 'pass', 'pass'): 1,
@@ -231,15 +231,143 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'open_dir_fd', 'pass', 'pass'): 1,
  ('app/wfpath.py', 'remove_tree_at', 'return-default', 'return'): 4,
  ('app/wfpath.py', 'resolved_path', 'return-default', 'return ""'): 1,
- ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 2}
+ ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 2,
+ ('app/agents.py', '_agent_dir', 'assign-default', 'rules = ""'): 1,
+ ('app/agents.py', '_cat_load', 'assign-default', 'd = {}'): 1,
+ ('app/agents.py', '_devin_internal_payload', 'assign-default', 'reason = ""'): 1,
+ ('app/agents.py', '_git_marker', 'pass', 'pass'): 1,
+ ('app/agents.py', '_write_ws', 'assign-default', 'mine = {}'): 1,
+ ('app/agents.py', '_write_ws', 'assign-default', 'rules = ""'): 1,
+ ('app/agents.py', 'devin_config', 'assign-default', 'rules = ""'): 1,
+ ('app/agents.py', 'fail', 'assign-default', 'rows = []'): 1,
+ ('app/agents.py', 'prepare', 'assign-default', 'old = ""'): 1,
+ ('app/agents.py', 'prepare', 'assign-default', 'rules = ""'): 1,
+ ('app/agents.py', 'profile', 'assign-default', 'installed = False'): 1,
+ ('app/agents.py', 'profile', 'assign-default', 'missing = []'): 1,
+ ('app/agents.py', 'profile', 'assign-default', 'ready = False'): 1,
+ ('app/bridge_ambient.py', 'ambient_init', 'assign-default', 'ok = False'): 1,
+ ('app/bridge_channels.py', '_lark_post', 'assign-default', 'mid = None'): 1,
+ ('app/bridge_commands.py', 'existing_projects_note', 'assign-default', 'ps = []'): 1,
+ ('app/bridge_commands.py', 'owner_welcome', 'assign-default', 'st = {}'): 1,
+ ('app/bridge_commands.py', 'project_init_command', 'assign-default', 'rolled = False'): 1,
+ ('app/bridge_commands.py', 'v2_command', 'assign-default', 'rows = []'): 1,
+ ('app/bridge_marks.py', 'ident_serve', 'assign-default', 'recs = None'): 2,
+ ('app/bridge_marks.py', 'task_cmd', 'assign-default', 'wo = {}'): 1,
+ ('app/bridge_perms.py', '_p2p', 'assign-default', 'info = {}'): 1,
+ ('app/bridge_relay.py', 'relay_post', 'assign-default', 'ok = False'): 1,
+ ('app/bridge_routing.py', 'hook_command', 'assign-default', 'rate = 0'): 1,
+ ('app/bridge_routing.py', 'hook_staged', 'assign-default', 's = None'): 1,
+ ('app/bridge_turns.py', 'dispatch', 'assign-default', 'r = None'): 1,
+ ('app/bridge_turns.py', 'run_claude', 'assign-default', 'again = None'): 2,
+ ('app/bridge_turns.py', 'stream_claude', 'assign-default', 'line = ""'): 1,
+ ('app/bridge_watch.py', 'direct_out', 'assign-default', 'out = False'): 1,
+ ('app/bridge_watch.py', 'last_activity', 'assign-default', 'mt = 0'): 1,
+ ('app/bridge_watch.py', 'task_tick', 'assign-default', 'ok = False'): 1,
+ ('app/bridge_watch.py', 'task_tick', 'assign-default', 'said = False'): 1,
+ ('app/bridge_watch.py', 'tell_origin', 'assign-default', 'ok = False'): 1,
+ ('app/delivery.py', '_next_id', 'assign-default', 'old = []'): 1,
+ ('app/fsio.py', 'bump', 'assign-default', 'n = 0'): 1,
+ ('app/fsio.py', 'bump', 'assign-default', 'st = None'): 1,
+ ('app/gate.py', 'run', 'assign-default', 'rc = None'): 1,
+ ('app/hooks/hook_supervisor.py', 'run_entry', 'assign-default', 'out = b""'): 1,
+ ('app/keyed.py', '_load', 'assign-default', 'd = {}'): 1,
+ ('app/keyed.py', 'current', 'assign-default', 'base = 0'): 1,
+ ('app/keyed.py', 'current', 'assign-default', 'gen = 0'): 1,
+ ('app/keyed.py', 'register', 'assign-default', 'base = 0'): 1,
+ ('app/keyed.py', 'register', 'assign-default', 'gen = 0'): 1,
+ ('app/members.py', '_mail_load', 'assign-default', 'd = {}'): 1,
+ ('app/members.py', '_projects5', 'assign-default', 'ses = {}'): 1,
+ ('app/members.py', 'agent_warnings', 'assign-default', 'notices = {}'): 1,
+ ('app/members.py', 'load', 'assign-default', 'd = {}'): 1,
+ ('app/members.py', 'migrate', 'assign-default', 'sp = {}'): 1,
+ ('app/members.py', 'migrate', 'assign-default', 'team = {}'): 1,
+ ('app/members.py', 'pload', 'assign-default', 'd = {}'): 1,
+ ('app/pack.py', '_plan_pack_impl', 'or-default', 'return _file_text(pack, rel) or ""'): 1,
+ ('app/pack.py', 'read_pack_dir', 'assign-default', 'data = None'): 1,
+ ('app/pack.py', 'read_pack_dir', 'assign-default', 'names = []'): 1,
+ ('app/pack.py', 'read_pack_dir', 'assign-default', 'root_names = []'): 1,
+ ('app/pack.py', 'validate_manifest', 'assign-default', 'okp = False'): 1,
+ ('app/perms.py', 'load', 'assign-default', 'd = {}'): 1,
+ ('app/present.py', 'fmt_duration', 'assign-default', 'sec = 0'): 1,
+ ('app/review.py', '_alert_once', 'assign-default', 'd = {}'): 1,
+ ('app/review.py', 'fire', 'assign-default', 'payload = None'): 1,
+ ('app/scheduler.py', 'probe', 'assign-default', 'out = None'): 1,
+ ('app/scheduler.py', 'scope_text', 'assign-default', 's = {}'): 1,
+ ('app/scheduler.py', 'watchdog', 'assign-default', 'st = {}'): 1,
+ ('app/tasks.py', 'cli', 'assign-default', 'ql = ""'): 1,
+ ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
+ ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'sc = {}'): 1,
+ ('app/tasks.py', 'note_agent_model', 'assign-default', 'd = {}'): 1,
+ ('app/tasks.py', 'persona_list', 'assign-default', 'n = 0'): 1,
+ ('app/tasks_box.py', '_outbox_ack', 'assign-default', 'late = False'): 1,
+ ('app/tasks_box.py', '_private_cover', 'assign-default', 'isdir = False'): 1,
+ ('app/tasks_box.py', '_sandbox', 'assign-default', 'hub_safe = False'): 1,
+ ('app/tasks_finish.py', 'merged_why', 'assign-default', 'prs = []'): 1,
+ ('app/tasks_run.py', 'accept_out', 'assign-default', 'so = None'): 1,
+ ('app/tasks_run.py', 'runtime', 'assign-default', 'd = {}'): 1,
+ ('app/tasks_run.py', 'set_runtime', 'assign-default', 'd = {}'): 1,
+ ('app/tasks_team.py', 'handback_take', 'assign-default', 'rec = None'): 1,
+ ('app/tasks_team.py', 'handover_take', 'assign-default', 'rec = None'): 1,
+ ('app/tasks_team.py', 'old_marks', 'assign-default', 'hb = None'): 1,
+ ('app/tasks_team.py', 'record_text', 'assign-default', 'conv = ""'): 1,
+ ('app/team.py', 'gate_conf', 'assign-default', 'raw_project = ""'): 1,
+ ('app/team.py', 'workflow_issues', 'or-default', 'return workflow(cc, inst=inst, cfg=cfg).get("error") or ""'): 1,
+ ('app/webhook.py', 'managed', 'assign-default', 'd = {}'): 1,
+ ('app/webhook.py', 'secrets_load', 'assign-default', 'd = {}'): 1,
+ ('app/wfpath.py', '_open_secure', 'assign-default', 'rp = ""'): 2,
+ ('app/feishu_tasks.py', '__init__', 'assign-default', 'self.lists = {}'): 1,
+ ('app/feishu_tasks.py', '__init__', 'assign-default', 'self.st = {}'): 1,
+ ('app/hooks/git_guard.py', '<module>', 'assign-default', 'cred = []'): 1,
+ ('app/hooks/lark_identity.py', '<module>', 'assign-default', 'cfg = {}'): 1,
+ ('app/hooks/mcp_guard.py', '<module>', 'assign-default', 'allow = []'): 1,
+ ('app/hooks/mcp_guard.py', '<module>', 'assign-default', 'cfg = {}'): 1,
+ ('app/hooks/private_guard.py', '<module>', 'assign-default', 'SCOPE_READ = []'): 1,
+ ('app/hooks/private_guard.py', '<module>', 'assign-default', 'projects = {}'): 1,
+ ('app/hooks/wecom_guard.py', '<module>', 'assign-default', 'cfg = {}'): 1,
+ ('app/hooks/wire_check.py', '<module>', 'assign-default', 'rc = 0'): 1,
+ ('app/hooks/wire_check.py', 'main', 'assign-default', 'kind, payload = "", b""'): 1,
+ ('app/pack.py', 'validate_pack', 'assign-default', 'errors = []'): 1,
+ ('app/skillhub.py', '__enter__', 'assign-default', 'self.f = None'): 2,
+ ('app/skillhub.py', 'load_diag', 'assign-default', 'd, err = {}, ""'): 1,
+ ('app/skillhub.py', 'mount', 'assign-default', 'cleanup = ""'): 1,
+ ('app/tasks.py', '<module>', 'assign-default', '_cb = ""'): 1,
+ ('app/tasks.py', 'create', 'assign-default', 'fields["profile"] = ""'): 1,
+ ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
+ ('app/wfpath.py', '_open_one', 'assign-default', 'is_link = False'): 1,
+ ('app/wfpath.py', '_open_secure', 'assign-default', 'rp = ""'): 2,
+}
 
 
 def is_default(n):
     if n is None: return True
     if isinstance(n, ast.Constant) and n.value in (None, False, 0, '', b''): return True
     if isinstance(n, (ast.List, ast.Dict, ast.Set)) and not (getattr(n, 'elts', []) or getattr(n, 'keys', [])): return True
-    if isinstance(n, ast.Tuple) and n.elts and all(is_default(x) for x in n.elts): return True
+    if isinstance(n, ast.Tuple) and (not n.elts or all(is_default(x) for x in n.elts)): return True
+    if isinstance(n, ast.Call) and not n.args and not n.keywords and isinstance(n.func, ast.Name) and n.func.id in ('list', 'dict', 'tuple', 'set', 'frozenset'): return True
     return False
+
+
+def _src(text, n):
+    return ' '.join(((ast.get_source_segment(text, n) or ast.unparse(n)).strip().replace('\n', ' ')).split())[:100]
+
+
+def _walk_no_nested(n):
+    """遍历 except 分支，但不钻进嵌套函数/类：那里的兜底归嵌套作用域自己。"""
+    stack = list(ast.iter_child_nodes(n))
+    while stack:
+        x = stack.pop()
+        yield x
+        if not isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack += list(ast.iter_child_nodes(x))
+
+
+def re_search_name(src, name):
+    return any(part == name or part.startswith(name + '.') or part.startswith(name + '[') for part in re_split_names(src))
+
+
+def re_split_names(src):
+    import re
+    return [x for x in re.split(r"[^A-Za-z0-9_]+", src) if x]
 
 
 def scan_text(text, rel='<memory>'):
@@ -247,31 +375,66 @@ def scan_text(text, rel='<memory>'):
     tree = ast.parse(text)
     parent = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
     rows = []
+
+    def scope_of(n):
+        x = n
+        while id(x) in parent:
+            x = parent[id(x)]
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)): return x.name
+        return '<module>'
+
+    def owner_fn(n):
+        x = n
+        while id(x) in parent:
+            x = parent[id(x)]
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)): return x
+        return None
+
+    def in_except(n):
+        x = n
+        while id(x) in parent:
+            x = parent[id(x)]
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): return None, True
+            if isinstance(x, ast.ExceptHandler): return x, False
+            if isinstance(x, ast.Try): return None, False   # 嵌套 try 的 try/finally/else 不是外层 except 分支
+        return None, False
+
     for n in ast.walk(tree):
         kind = ''
         if isinstance(n, ast.Pass): kind = 'pass'
         elif isinstance(n, ast.Continue): kind = 'continue'
         elif isinstance(n, ast.Return) and is_default(n.value): kind = 'return-default'
-        else: continue
-        x, handler, boundary = n, None, False
-        while id(x) in parent:
-            x = parent[id(x)]
-            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                boundary = True; break
-            if isinstance(x, ast.ExceptHandler):
-                handler = x; break
-            if isinstance(x, ast.Try):
-                break   # 嵌套 try 的 try/finally/else 不是外层 except 分支
-        if handler is None or boundary: continue
-        x, scope = n, '<module>'
-        while id(x) in parent:
-            x = parent[id(x)]
-            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                scope = x.name; break
-        src = (ast.get_source_segment(text, n) or ast.unparse(n)).strip().replace('\n', ' ')
-        rows.append((rel, scope, kind, ' '.join(src.split())[:100], n.lineno))
-    return rows
+        if kind:
+            handler, boundary = in_except(n)
+            if handler is not None and not boundary:
+                rows.append((rel, scope_of(n), kind, _src(text, n), n.lineno))
 
+    # except 里把变量改回空默认值：就算默认值在分支里 return、分支外 return，或只是换掉结果状态，都算静默兜底
+    for h in [x for x in ast.walk(tree) if isinstance(x, ast.ExceptHandler)]:
+        for n in _walk_no_nested(h):
+            if isinstance(n, ast.Assign) and is_default(n.value) or isinstance(n, ast.AnnAssign) and n.value is not None and is_default(n.value):
+                rows.append((rel, scope_of(n), 'assign-default', _src(text, n), n.lineno))
+
+    # contextlib.suppress 本身就是静默兜底：with 和装饰器两种写法都算
+    for n in ast.walk(tree):
+        hit = ''
+        if isinstance(n, ast.With):
+            for it in n.items:
+                src = ast.unparse(it.context_expr)
+                if 'contextlib.suppress' in src or src.startswith('suppress('): hit = _src(text, n)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in n.decorator_list:
+                src = ast.unparse(d)
+                if 'contextlib.suppress' in src or src.startswith('suppress('): hit = '@' + src
+        if hit: rows.append((rel, scope_of(n), 'suppress', hit[:100], n.lineno))
+
+    # try/except 之后 return x or 空默认值：异常路径拿不到 x 或 x 被置空时，失败被换成默认值
+    for fn in [x for x in ast.walk(tree) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        if not any(isinstance(x, ast.ExceptHandler) for x in ast.walk(fn)): continue
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Return) and isinstance(n.value, ast.BoolOp) and isinstance(n.value.op, ast.Or) and any(is_default(x) for x in n.value.values[1:]):
+                rows.append((rel, fn.name, 'or-default', _src(text, n), n.lineno))
+    return rows
 
 def scan_app():
     rows = []

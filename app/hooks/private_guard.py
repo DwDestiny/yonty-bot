@@ -10,6 +10,9 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
 import importlib.util, json, os, re, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 HOME = os.path.expanduser("~")
 PRIVATE = os.environ.get("FCB_PRIVATE") == "1"

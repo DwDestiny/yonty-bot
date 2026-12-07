@@ -6,6 +6,9 @@ Output: PreToolUse：exit 0 放行（可带 updatedInput）、exit 2 拦下；Po
 Pos:    agents.py 写进智能体的钩子配置
 """
 import json, os, re, signal, subprocess, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 LIMIT = int(os.environ.get("YB_HOOK_LIMIT") or 40)   # 整串护栏的总时限，要小于 agents.py 里写的 timeoutMs：到那边超时就是放行
 TARGET_MAX = 500

@@ -6,6 +6,9 @@ Output: 命中设备命令且不该放时 exit 2，stderr 写原因（被谁占�
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher Bash）引用；判断都在实例的 devices.py 里
 """
 import importlib.util, json, os, signal, sys
+import hook_failclosed as _hook_failclosed
+
+_hook_failclosed.install()
 
 data = json.load(sys.stdin)
 if data.get("tool_name") != "Bash":

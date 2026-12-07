@@ -231,9 +231,19 @@ class RegistryTest(unittest.TestCase):
         class R:
             def __init__(self, rc, err): self.returncode, self.stdout, self.stderr = rc, '', err
         try:
-            ag.subprocess.run = lambda *a, **k: R(128, 'fatal: not a git repository')
             self.assertEqual(ag.Agy({})._foreign(ws), ('', ''), '不是仓库：不往上查，也不报错')
             self.assertEqual(ag.Devin.foreign(ws), ('', ''))
+            broken = os.path.join(root, 'broken'); subprocess.run(['git', 'init', '-q', broken], check=True)
+            Path(broken, '.git', 'config').write_text('[bad\n', encoding='utf-8')
+            hit, err = ag.Agy({})._foreign(broken)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse failed', err)
+            hit, err = ag.Devin.foreign(broken)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse failed', err)
+            os.makedirs(e.t.tdir(88), exist_ok=True)
+            dv = ag.Devin({'bin': '/nonexistent/devin', 'model': 'swe-2-1-max'})
+            dv.command(e.t, {'id': 88, 'worktree': broken, 'repo': broken, 'role': '开发'}, '做', False, '', None)
+            self.assertIn('git rev-parse failed', dv.refused)
+            os.makedirs(os.path.join(ws, '.git'))   # 有仓库标记时，rev-parse 128 是仓库出错，不是“不是仓库”
             ag.subprocess.run = lambda *a, **k: R(128, 'fatal: bad object config')
             hit, err = ag.Agy({})._foreign(ws)
             self.assertEqual(hit, ''); self.assertIn('git rev-parse', err); self.assertIn('bad object config', err)

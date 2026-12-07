@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 
@@ -122,6 +122,19 @@ class TaskTest(unittest.TestCase):
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         for f in scaffold_code():   # 跟脚手架用同一份清单：新加的模块不会漏
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+        for f in scaffold_hooks():   # 这个类手工搭实例，也要像脚手架生成的实例一样有钩子和 settings；验证闸读不到 settings 会按线上语义失败关闭
+            d = cls.inst / 'hooks' / f; d.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(TEMPLATES / 'hooks' / f, d)
+        import shlex
+        hook = lambda f: {'type': 'command', 'command': f"{shlex.quote(sys.executable)} {shlex.quote(str(cls.inst / 'hooks' / f))}"}
+        settings = {'hooks': {
+            'PreToolUse': [
+                {'matcher': 'Bash', 'hooks': [hook('lark_identity.py'), hook('wecom_guard.py'), hook('git_guard.py')]},
+                {'matcher': 'Read|Grep|Glob|Bash|Edit|Write|NotebookEdit', 'hooks': [hook('private_guard.py')]},
+                {'matcher': 'mcp__.*', 'hooks': [hook('mcp_guard.py')]},
+                {'matcher': 'Bash', 'hooks': [hook('command_guard.py'), hook('device_guard.py'), hook('irreversible_gate.py')]},
+                {'matcher': '*', 'hooks': [hook('scope_guard.py')]}],
+            'PostToolUse': [{'matcher': '*', 'hooks': [hook('task_inbox.py')]}]}}
+        (cls.inst / 'claude-settings.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         shutil.copytree(TEMPLATES / 'roles', cls.inst / 'roles')
         gh = cls.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
         shutil.copy(TEMPLATES / 'hooks' / 'git' / 'fcb-githook', gh / 'fcb-githook')

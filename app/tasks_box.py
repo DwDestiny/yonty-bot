@@ -267,7 +267,10 @@ def probe_box(scope_path, repo=None, files=()):
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
     back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path)
             if os.path.exists(p) and tk._under(p, hidden)]
-    back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
+    try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
+    except ValueError as e:
+        tk.decide("探针沙箱没搭成", why=str(e)[:300])
+        return None   # 配置正则写错：探针按跑不了处理，调用方提醒主人；不能抛出去拖垮同一拍别的定时任务
     return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + cover + ["--tmpfs", tk.ROOT]
 
 

@@ -26,6 +26,12 @@ def scaffold_code():
     import ast
     tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
     return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
+
+def scaffold_hooks():
+    """scripts/scaffold.py 的 HOOKS：实例里要放的钩子文件。按语法树取，不运行脚手架。"""
+    import ast
+    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'HOOKS' for t in n.targets))
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 PRODUCT_THREAD_PREFIX = 'yb-bg-'

@@ -488,14 +488,28 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 HOOK_LOG_TARGET_MAX = 500
 
 
+def _git_marker(ws):
+    """ws 或它的上级里有没有 .git：(有, 查这件事本身出的错)。只用文件系统事实，不看 git 的提示文字。"""
+    d = os.path.realpath(ws)
+    while True:
+        try:
+            os.lstat(os.path.join(d, ".git")); return True, ""
+        except FileNotFoundError: pass
+        except OSError as e: return False, f"cannot check .git under {d}: {e.strerror or type(e).__name__}"
+        up = os.path.dirname(d)
+        if up == d: return False, ""
+        d = up
+
+
 def repo_root(ws):
-    """git 工作区的根：(根, 错误)。不是仓库是 ("", "")；git 自己没跑成或报了别的错是 ("", 原因)，调用方按拒绝处理。"""
+    """git 工作区的根：(根, 错误)。rev-parse 退出码加 .git 存在性一起判：成功才是仓库；128 且上下都没有 .git 才按不是仓库；其余都按出错拒绝。"""
     try: r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     except OSError as e: return "", f"git rev-parse could not run ({e.strerror or type(e).__name__})"
     if r.returncode == 0 and r.stdout.strip(): return os.path.realpath(r.stdout.strip()), ""
+    marker, merr = _git_marker(ws)
+    if merr: return "", merr
     detail = (r.stderr or r.stdout or "").strip()
-    low = detail.lower()
-    if "not a git repository" in low or "not a git repo" in low: return "", ""
+    if r.returncode == 128 and not marker: return "", ""
     return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
 
 
@@ -1869,8 +1883,10 @@ class Devin:
     @staticmethod
     def foreign(ws):
         """ws 本身和往上到仓库根的 .devin 目录：(命中的路径, git 错误)。仓库自带的 Devin 配置会照样加载，钩子不过护栏。
-        取不到仓库根时不往上扫：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
+        非仓库工作区自己的 .devin 也照拦；再往上取不到仓库根时不扫，git 自己出错由调用方拒绝开工并说清。"""
         ws = os.path.realpath(ws)
+        own = os.path.join(ws, ".devin")
+        if os.path.lexists(own): return own, ""
         top, err = repo_root(ws)
         if err or not top: return "", err
         d = ws

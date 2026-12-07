@@ -26,11 +26,14 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
-CFG_REGEX_PROBLEMS = tasks._mod("wfpath").regex_problems(CFG)   # 配置加载时校验：正则写错在启动和 /status 里报，运行时失败关闭
-
 def config_problem_lines():
-    """config.json 里正则驱动的护栏配置错误，一条一行（带改法）。/status、待办和启动体检共用。"""
-    return tasks._mod("wfpath").regex_problem_lines(CFG)
+    """磁盘上当前 config.json 的护栏配置错误，一条一行（带改法）。/status、待办和启动体检共用；热改坏了也报，不看内存里的旧配置。"""
+    wf = tasks._mod("wfpath")
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f: cur = json.load(f)
+    except Exception as e:
+        return [wf.config_read_line(e, wf.cfg_lang(CFG))]
+    return wf.regex_problem_lines(cur)
 X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
