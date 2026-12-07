@@ -525,6 +525,7 @@ TEXT = {
     "member.where_delivery": {"zh": "投递记录", "en": "the delivery log"},
     "member.where_actions": {"zh": "动作记录", "en": "the action log"},
     "member.where_grants": {"zh": "读私密申请", "en": "the private-read requests"},
+    "member.where_task": {"zh": "任务记录", "en": "the task record"},
     "member.where_reviews": {"zh": "合并请求评审记录", "en": "the merge-request review log"},
     "member.rules_subject": {"zh": "规则的主体", "en": "the subject of a rule"},
     "member.ref_not_key": {"zh": "没写进 {where}：字段 {field} 的值“{value}”是成员的名字，不是内部标识。存成员引用只能存键（{name} 的键是 {ident}），要按内部标识写 ={ident}。",

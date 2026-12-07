@@ -7,7 +7,8 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
         新来的成员用了退场成员的名字（写的名字归在岗的那个，存下来的引用还认原来的键）、重名不卡死（退回以后旧版建了同名的成员）、
         存下来的“发给”是键（定时运行投给谁以它为准，老数据里按名字认到的成员建得比引用晚的不认）、企微引用回复按发出时的署名和正文找记录、
         改名后任务书里给人读的那句写当前名字、静态棘轮（app/ 里摸成员表、读名字字段、拿名字或键去比、把键拼进字符串，只许在名字入口那一段里）、
-        结构测试（写进存储的成员引用字段，值必须是键）、退回上一个版本读得懂这个版本写出的状态。
+        结构测试（写进存储的成员引用字段，值必须是键）、写盘前核对（静态棘轮看不见的写法由它兜底）、
+        退回上一个版本读得懂这个版本写出的状态。
 
 静态棘轮看得见什么写在下面“静态棘轮”一段的开头。看不见的（知道，不要求堵；审查的时候靠人）：
   - 变量不叫约定俗成的名字、也不是直接从 members 取出来的成员记录：x = fetch(); f"{x['name']}"。
@@ -18,6 +19,10 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
   - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务、模式包），
     所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
   - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
+
+静态棘轮只认写法，换个写法（dict([...])、位置参数的 update、setdefault、__setitem__、循环赋值、+=、经 or、三元、容器洗过）就看不见。
+所以真正的硬拦在写入那一层：members.check_refs 在各个保存函数写盘前按同一张字段表核对落盘的内容，值是成员的名字却不是键就拒写
+（下面“写盘前核对”一组测试用这些写法经真的保存函数各试了一遍）。静态棘轮保留，只当提早提醒；它看不见的写法由运行时核对兜底。
 
 结构测试（下面“结构测试”一段）查写进存储的成员引用字段里存的是不是键：字段表 REF_FIELDS（to、dest、recipient、subject、member、parent、
 scope_member、to_member，新加的成员引用字段登记进去）；表外的字段写了名字也红，给人看的字段登记在 DISPLAY_KEYS。看不见的：经函数参数
@@ -1296,6 +1301,105 @@ class LateMember(AN.WithMax):
         self.t.update(self.task["id"], status="done", _force=True)
         self.assertIn("已送到 Bao", self.t.dl.submit(self.me, dict(self.t.dl.task_sender(self.me, later), owner=False), "成员 Bao", "留言", "后来建的"))
         self.assertEqual([m for m, _ in self.landed("后来建的")], ["Bo"])
+
+
+# ---------- 写盘前核对：存进成员引用字段的必须是键。静态棘轮只认写法，换写法就看不见的，由这一层兜底 ----------
+class RefsCheckedAtWrite(AN.WithMax):
+    """Max 改名成 Lin（键还是 Max）。把“Lin”这个名字用复审列过的写法塞进要存盘的内容，经真的保存函数落盘：都要被拒，说清字段和值，盘上的文件不变。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Kid", title="文案")
+        self.rename("Max", "Lin")
+        self.P, self.S = self.t._mod("perms"), self.t._mod("scheduler")
+        r = self.turn(["trigger", "--do", "add", "--member", "Kid", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
+        self.assertIs(r["ok"], True, r)
+        self.sc = [x for x in self.S.all_() if x.get("member") == "Kid"][0]
+
+    def shown(self):
+        m = self.M.by_name(self.me, "Lin")
+        return self.M.display(m)
+
+    def refused(self, what, save, stored, field):
+        """save 经真的保存函数写盘；stored 是那个文件。要被拒（ValueError，说清字段、值、该怎么写），盘上的文件一字不变。"""
+        before = pathlib.Path(stored).read_bytes() if stored else None
+        with self.assertRaises(ValueError) as cm: save()
+        msg = str(cm.exception)
+        self.assertIn(field, msg, msg); self.assertIn("Lin", msg, msg); self.assertIn("=Max", msg, "说清该怎么写（按内部标识 =Max）")
+        if stored: self.assertEqual(pathlib.Path(stored).read_bytes(), before, f"{what}：拒写了，盘上没变")
+
+    def sched(self, poison):
+        sc = dict(self.S.all_() and [x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0])
+        poison(sc)
+        return lambda: self.S.save(sc, self.t)
+
+    def test_dictionary_spellings_the_static_ratchet_cannot_see_are_refused_at_write(self):
+        """dict([...])、位置参数的 update、setdefault、__setitem__、循环赋值、+=：静态棘轮一种都认不出，写盘前核对都拒。"""
+        f = self.S._p(self.sc["id"])
+        self.refused("dict([...])", self.sched(lambda sc: sc.update(dict([("to", "Lin")]))), f, "to")
+        self.refused("位置参数的 update", self.sched(lambda sc: sc.update([("member", "Lin")])), f, "member")
+        self.refused("setdefault", self.sched(lambda sc: sc.setdefault("to_member", "Lin")), f, "to_member")
+        self.refused("循环赋值", self.sched(lambda sc: [sc.__setitem__(k, v) for k, v in [("to", "成员 Lin"), ("parent", "Lin")]]), f, "to")
+        self.refused("循环赋值（第二个字段）", self.sched(lambda sc: [sc.__setitem__(k, v) for k, v in [("parent", "Lin")]]), f, "parent")
+        def plus(sc): sc["to"] = "成员 "; sc["to"] += "Lin"
+        self.refused("+=", self.sched(plus), f, "to")
+
+    def test_values_laundered_through_or_ternary_container_tuple_are_refused_at_write(self):
+        """名字经 or、三元、容器、元组解包洗过一道再存：值到了盘前还是名字，照样拒。"""
+        f = self.S._p(self.sc["id"])
+        self.refused("or 洗过", self.sched(lambda sc: sc.update(to=self.shown() or "")), f, "to")
+        self.refused("三元洗过", self.sched(lambda sc: sc.update(dict([("to", self.shown() if True else "")]))), f, "to")
+        def box(sc):
+            hold = [self.shown()]
+            sc["scope_member"] = hold[0]
+        self.refused("容器洗过", self.sched(box), f, "scope_member")
+        def tup(sc):
+            n, other = self.shown(), ""
+            sc["to"] = n
+        self.refused("元组解包洗过", self.sched(tup), f, "to")
+
+    def test_every_store_that_holds_member_references_checks_before_writing(self):
+        """成员表、项目表、权限规则、任务记录：各经它自己的保存函数写进一个名字，都被拒；写键、写 =键 照存。"""
+        mem = self.M._p(self.me)
+        def member_table():
+            d = self.M.load(self.me); rec = d["members"]["Kid"]; rec["perms"] = dict(rec.get("perms") or {}, **dict([("to", "Lin")])); self.M.save(self.me, d)
+        self.refused("成员表", member_table, mem, "to")
+        proj = self.M._pp(self.me)
+        def projects():
+            d = self.M.pload(self.me); d["proj"].__setitem__("lead", "Lin"); self.M.psave(self.me, d)
+        self.refused("项目表（lead 是成员键）", projects, proj, "lead")
+        pf = self.P._sp(self.me)
+        pid = self.P.ask(self.me, "读私密", "Lin 要读 1 个路径", ["路径：/私密/资料"], {"type": "grant", "ref": "g1"}, subject="Max", key="/私密/资料", by="proj#1")[1]   # 先立一条真规则：权限文件有了，主体存的是键
+        self.assertIn("总是允许", self.P.decide(self.me, pid, "always", "主人", {"grant": lambda tk, x, yes, by: "ok"})[0])
+        self.assertIn("Max", self.P.load(self.me)["rules"])
+        def perms():
+            d = self.P.load(self.me); d["rules"] = dict(d["rules"]); d["rules"].update([("Lin", [{"kind": "读私密", "key": "/x"}])]); self.P.save(self.me, d)
+        self.refused("权限规则（主体是字典的键）", perms, pf, "规则的主体")
+        t = self.e.task(member="Kid", thing="成员-Kid", status="running", title="Kid 的活")
+        self.refused("任务记录", lambda: self.t.update(t["id"], requester=dict(t["requester"], member="Lin")), None, "member")
+        self.assertNotIn("Lin", json.dumps(self.t.load(t["id"]).get("requester") or {}, ensure_ascii=False), "拒写的不落盘")
+        self.assertEqual(self.M.get(self.me, "Kid").get("parent"), "Max", "拒写的不落盘")
+        # 写键、写 =键 照存
+        d = self.M.pload(self.me); d["proj"]["lead"] = "=Max"; self.M.psave(self.me, d)
+        with open(proj, encoding="utf-8") as f: self.assertEqual(json.load(f)["proj"]["lead"], "=Max")
+        d = self.M.pload(self.me); d["proj"]["lead"] = "Max"; self.M.psave(self.me, d)
+        sc = dict([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0], to="成员 Max"); self.S.save(sc, self.t)
+        self.assertEqual([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0]["to"], "成员 Max")
+
+    def test_a_reference_that_was_already_on_disk_is_not_judged_again(self):
+        """老数据里悬空的写法（原来那个成员的档案没了、键空着，后来又有人叫这个名字）：同一个位置上原来就有的值不重新判，
+        这个文件照样存得进去；只有这次新写进去的才拦。"""
+        self.added("Bo", title="文案")
+        r = self.turn(["member", "--do", "set", "--name", "Kid", "--to", "Bo", "--why", "给 Bo 看"])[0]
+        self.assertIs(r["ok"], True, r)
+        with self.M.editing(self.me) as (ms, d): ms.pop("Bo")   # Bo 的档案被清掉了：Kid 的 perms.to 成了悬空的 "Bo"
+        self.added("Bo", title="新来的")   # 新的 Bo 叫这个名字，键是 Bo
+        self.assertEqual(self.M.load(self.me)["members"]["Kid"]["perms"]["to"], "Bo")
+        self.assertIs(self.turn(["member", "--do", "set", "--name", "Kid", "--title", "改一下"])[0]["ok"], True, "成员表照样存得进去")
+        r = self.turn(["member", "--do", "set", "--name", "Kid", "--to", "Bo", "--why", "给新的 Bo"])[0]
+        self.assertIs(r["ok"], True, r)
+        self.assertEqual(self.M.load(self.me)["members"]["Kid"]["perms"]["to"], "Bo", "新写的是新 Bo 的键")
 
 
 # ---------- 约定 8：退回上一个版本 ----------
