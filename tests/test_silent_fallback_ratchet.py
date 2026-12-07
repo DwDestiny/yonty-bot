@@ -411,6 +411,8 @@ def zero_exit_call(n):
     f = n.func
     name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
     base = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ''
+    if name == '_exit' and base == 'os':
+        return len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value in (0, False)
     if name != 'exit' or (base and base != 'sys'): return False
     return not n.args or is_default(n.args[0])
 
@@ -642,6 +644,10 @@ class SilentFallbackRatchetTest(unittest.TestCase):
         self.assertEqual(counts(scan_text(loud)), collections.Counter())
         nested = 'def f():\n    try: x()\n    except ValueError:\n        def g():\n            try: y()\n            except ValueError: pass\n'
         self.assertEqual(counts(scan_text(nested)), collections.Counter({('<memory>', 'g', 'pass', 'pass'): 1}))
+        os_exit = 'import os\ndef f():\n    try: x()\n    except ValueError: os._exit(0)\n'
+        self.assertEqual(counts(scan_text(os_exit)), collections.Counter({('<memory>', 'f', 'exit-allow', 'os._exit(0)'): 1}))
+        nonzero = 'import os\ndef f():\n    try: x()\n    except ValueError: os._exit(2)\n'
+        self.assertEqual(counts(scan_text(nonzero)), collections.Counter())
 
     def test_registry_only_shrinks(self):
         scanned = scan_app()

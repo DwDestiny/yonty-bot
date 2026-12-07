@@ -72,8 +72,9 @@ def hook_matcher_hit(matcher, tool="Bash"):
     if matcher in (None, "", "*"): return True
     if not isinstance(matcher, str): return False
     if re.fullmatch(r"[A-Za-z0-9_|]+", matcher): return tool in matcher.split("|")
-    try: return re.search(matcher, tool) is not None
-    except re.error: return False
+    try: hit = re.search(matcher, tool) is not None
+    except re.error as e: hit = e   # 坏正则在 Claude Code 里本来就不命中：负结果不是出错后的默认值
+    return hit is True
 
 
 def usable_hook_command(h):

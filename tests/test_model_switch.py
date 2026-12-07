@@ -324,6 +324,7 @@ class HowTo(TT.Base):
                 with self.subTest(err=err):
                     out = A.how_to('agy', 'not_installed')
                     for w in ('app/deps.json', err, 'docs/setup.md', '/agents refresh'): self.assertIn(w, out, w)
+                    if err == 'JSONDecodeError': self.assertRegex(out, r'line 1 column [12]')
                     self.assertNotIn(specific, out)
                     self.assertFalse(out.rstrip().endswith(('。', '.', '！', '!')), '返回的话不带句尾标点，由接它的人补')
         self.assertEqual(A.how_to('agy', 'paused'), '')

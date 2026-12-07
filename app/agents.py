@@ -2563,7 +2563,9 @@ def how_to(name, status):
     别的状况、给不出具体办法的，返回空串。返回的话不带句尾标点，由接它的人补。"""
     if status == "not_installed":
         try: install = _deps_install(name)
-        except (OSError, ValueError) as e: return tr("agents.how_install_broken", error=type(e).__name__, install=tr("agents.install_doc"))
+        except (OSError, ValueError) as e:
+            detail = type(e).__name__ + (f": {e}" if isinstance(e, json.JSONDecodeError) else "")
+            return tr("agents.how_install_broken", error=detail, install=tr("agents.install_doc"))
         return tr("agents.how_install", install=install or tr("agents.install_doc"))
     if status == "not_logged_in":
         cls = AGENTS.get(name)
