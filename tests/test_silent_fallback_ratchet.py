@@ -19,7 +19,9 @@ AST 判不出来）；把默认值藏进导入的常量、帮助函数或复杂�
 """
 import ast
 import collections
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -546,24 +548,77 @@ def guard_hook_inventory():
     return sorted(disk | {x for x in scaffold_wired_hooks() if x.endswith('.py')} - SUPPORT_HOOKS)
 
 
+def calls_hook_failclosed_install(path):
+    """这份护栏入口的语法树里有没有 hook_failclosed.install()。只认显式调用， import 了不算。"""
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    aliases, direct = {'hook_failclosed'}, set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name == 'hook_failclosed': aliases.add(a.asname or 'hook_failclosed')
+        elif isinstance(n, ast.ImportFrom) and n.module == 'hook_failclosed':
+            direct.update(a.asname or a.name for a in n.names if a.name == 'install')
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call): continue
+        f = n.func
+        if isinstance(f, ast.Attribute) and f.attr == 'install' and isinstance(f.value, ast.Name) and f.value.id in aliases: return True
+        if isinstance(f, ast.Name) and f.id in direct: return True
+    return False
+
+
+def hook_behavior_instance(td):
+    """把 app/ 的代码和护栏模板复制成一份最小实例：钩子的相对 import、tasks.py 读同目录 config.json 都和线上一致。"""
+    inst = td / 'inst'
+    (inst / 'hooks').mkdir(parents=True)
+    for p in APP.glob('*.py'): shutil.copy2(p, inst / p.name)
+    for p in (APP / 'hooks').glob('*.py'): shutil.copy2(p, inst / 'hooks' / p.name)
+    (inst / 'claude-settings.json').write_text('{"hooks": {"PreToolUse": []}}', encoding='utf-8')
+    return inst
+
+
 def hook_failclosed_problems():
-    """每个护栏入口都吃同一份坏 JSON：未捕获异常必须失败关闭 exit 2、没有 traceback。新钩子没装 hook_failclosed 这里立刻红。"""
+    """每个护栏入口都 static 断言装了 hook_failclosed.install()，再喂几类坏输入真跑：坏 stdin、config.json 读不到或坏 JSON、claude-settings.json 坏 JSON。
+    配置类输入不替护栏判定该放还是该拦（有的配置有安全缺省），但内部异常不许吐 traceback，也不许用 0/2 以外的退出码；exit 2 必须写原因。"""
     problems = []
-    with tempfile.TemporaryDirectory() as td:
-        cfg = Path(td) / 'config.json'; cfg.write_text('{}', encoding='utf-8')
-        env = dict(os.environ, FCB_CONFIG=str(cfg), FCB_TASK_ID='1', FCB_OWNER='1', PYTHONDONTWRITEBYTECODE='1')
+    with tempfile.TemporaryDirectory() as tds:
+        td = Path(tds)
+        inst = hook_behavior_instance(td)
+        valid_cfg = inst / 'config.json'
+        valid_input = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'echo hi'}, 'cwd': str(td)}, ensure_ascii=False)
+        scenarios = [
+            ('stdin 不是 JSON', 'not json', '{}', '{"hooks": {"PreToolUse": []}}', True),
+            ('stdin 形状不对', '[]', '{}', '{"hooks": {"PreToolUse": []}}', True),
+            ('config.json 读不到', valid_input, None, '{"hooks": {"PreToolUse": []}}', False),
+            ('config.json 是坏 JSON', valid_input, '{bad', '{"hooks": {"PreToolUse": []}}', False),
+            ('claude-settings.json 是坏 JSON', valid_input, '{}', '{bad', False),
+        ]
         for name in guard_hook_inventory():
-            path = APP / 'hooks' / name
-            if not path.exists():
+            src = APP / 'hooks' / name
+            if not src.exists():
                 problems.append(f'scaffold 接进的钩子不存在：{name}')
                 continue
-            try:
-                r = subprocess.run([sys.executable, str(path)], input='not json', capture_output=True, text=True, env=env, timeout=12)
-            except subprocess.TimeoutExpired:
-                problems.append(f'{name} 吃坏输入 12 秒没退出')
+            if not calls_hook_failclosed_install(src):
+                problems.append(f'{name} 没有调用 hook_failclosed.install()；内部异常没有失败关闭。装 hook_failclosed.install()。')
+            path = inst / 'hooks' / name
+            if not path.exists():
+                problems.append(f'{name} 没复制进行为检查实例')
                 continue
-            if r.returncode != 2 or 'Traceback (most recent call last)' in r.stderr:
-                problems.append(f'{name} 内部异常没有失败关闭：exit {r.returncode}，stderr 末尾 {(r.stderr or "")[-120:]!r}。装 hook_failclosed.install()。')
+            for label, stdin, cfg_text, settings_text, strict in scenarios:
+                if cfg_text is None: valid_cfg.unlink(missing_ok=True)
+                else: valid_cfg.write_text(cfg_text, encoding='utf-8')
+                (inst / 'claude-settings.json').write_text(settings_text, encoding='utf-8')
+                env = dict(os.environ, FCB_CONFIG=str(valid_cfg), FCB_OWNER='1', FCB_PRIVATE='1', YB_HOOK_LOG=str(td / 'hook.log'), PYTHONDONTWRITEBYTECODE='1')
+                env.pop('FCB_TASK_ID', None); env.pop('FCB_SCOPE', None); env.pop('FCB_SCHEDULE', None)
+                if strict: env['FCB_TASK_ID'] = '1'   # 任务类钩子先看到任务号才会读 stdin；坏输入在碰任务状态之前就应当失败关闭
+                try:
+                    r = subprocess.run([sys.executable, str(path)], input=stdin, capture_output=True, text=True, env=env, timeout=12)
+                except subprocess.TimeoutExpired:
+                    problems.append(f'{name} 吃{label} 12 秒没退出')
+                    continue
+                bad_shape = r.returncode not in (0, 2) or 'Traceback (most recent call last)' in r.stderr or (r.returncode == 2 and not r.stderr.strip())
+                if strict and (r.returncode != 2 or not r.stderr.strip()): bad_shape = True
+                if bad_shape:
+                    problems.append(f'{name} 吃{label}没有失败关闭：exit {r.returncode}，stderr 末尾 {(r.stderr or "")[-120:]!r}。装 hook_failclosed.install()。')
     return problems
 
 
