@@ -52,8 +52,14 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops, rules_size = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size")
+fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n")
+LANG = i18n.language(CFG)
+
+def tr(key, **kw): return i18n.tr(LANG, key, **kw)
+def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)
+
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
+ops.translate = tr
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
@@ -1028,13 +1034,16 @@ def op_cli(name, argv):
     o = ops.OPS[name]
     ap = argparse.ArgumentParser(prog=f"tasks.py {name}", description=o["help"])
     for k, a in o["args"].items():
-        if a.get("flag"): ap.add_argument("--" + k, action="store_true", default=None, help=a["help"]); continue
+        if a.get("flag"): ap.add_argument("--" + k, action="store_true", default=None, help=ops.help_text_of(a["help"])); continue
         cs = ops.choices(a)
-        ap.add_argument("--" + k, required=bool(a.get("required")), help=a["help"],
+        ap.add_argument("--" + k, required=bool(a.get("required")), help=ops.help_text_of(a["help"]),
                         **({"choices": cs} if cs else {}), **({"action": "append"} if a.get("list") else {}))
     if o.get("stdin"): ap.add_argument("--text", help=o["stdin"])
-    def out(ok, msg, hint=""):
-        print(ops.receipt(ok, name, msg, hint), flush=True); return 0 if ok else 1
+    def out(ok, msg, hint="", **kw):
+        kw = {k: v for k, v in kw.items() if k in (o.get("out") or {})}
+        print(ops.receipt(ok, name, msg, hint, **kw), flush=True); return 0 if ok else 1
+    def extra(r):
+        return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
@@ -1051,13 +1060,13 @@ def op_cli(name, argv):
             return print_wire(a0.get("msg") or "")
         return print_wire(agents_wire(req))
     r = ask_bridge(dict(req, op=name))
-    if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""))
+    if r is not None: return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = outbox.request(tdir(t["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
         if a2 is None: return out(False, ops._otr("ops.outbox_wait"))
-        return out(bool(a2.get("ok")), a2.get("msg") or "")
+        return out(bool(a2.get("ok")), a2.get("msg") or "", **extra(a2))
     me = whoami()
     if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
         if not str(req.get("text") or "").strip(): return out(False, "要说的话是空的：从标准输入交，或写 --text")

@@ -216,7 +216,8 @@ def box_now(pid, op, req):
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
-            return {"ok": msg} if ok else {"err": msg}
+            meta = ctx.pop("_receipt", {})
+            return {"ok": msg, **meta} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
                                   {"key": key}, str(req.get("why") or ""))
@@ -501,7 +502,8 @@ def task_cmd(me, op, req):
             ctx = {"by": m["name"], "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
                    "creator": {"owner": False, "private": False, "name": m["name"], "origin": t.get("origin") or {}}}
             ok, msg = M.command(tk, op, req, ctx)
-            return {"ok": msg} if ok else {"err": msg}
+            meta = ctx.pop("_receipt", {})
+            return {"ok": msg, **meta} if ok else {"err": msg}
         if op == "instruct": return br.member_instruct(m, t, req)
         if op == "task": return br.member_task_ctl(m, t, req)
         if op == "board":

@@ -3,15 +3,47 @@
 
 Input:  tk 是调用方加载的 tasks 模块；ask() 由各处的申请方调（同事派活、同事建定时、读申请、成员项目外权限、动作、动作登记）；
         decide()、tick() 由 bridge 调，执行器表 execs 由 bridge 传入：{类型: fn(tk, 请求, yes, why) -> 说明}
-Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}}。请求的状态：pending 等主人、deciding 正在办、allowed、denied、expired（超时自动拒绝并挂起，还能补批）
+Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}, "superseded": [被取代的请求]}。请求的状态：pending 等主人、deciding 正在办、allowed、denied、expired（超时自动拒绝并挂起，还能补批）、superseded（被同键新内容取代，只留审计，不能执行）
 Pos:    “总是允许”绑在主体上（成员名；主控记“主控”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
 """
-import json, os, re, time
+import hashlib, json, os, re, time, unicodedata
 
 KINDS = ("花钱", "对外", "读私密", "不可逆", "改配置", "同事请求", "项目外权限")   # 主人 2026-12-05 定的危险清单（项目外权限是成员范围，单列）
 ACT_DANGER = ("花钱", "对外", "读私密", "不可逆", "改配置")   # 动作能声明的危险类别；空 = 不危险，主控这条链直接办
 LATE_S = 7 * 86400   # 超时自动拒绝以后，这么久之内主人还能补批
 CHOICES = {"once": "允许一次", "always": "总是允许", "deny": "拒绝"}
+
+
+def canonical(v):
+    """权限内容的规范化形状：字典键排序，清单顺序保留（顺序本身可能有意义）；字符串按 Unicode NFC，整数和它的浮点写法（1、1.0）视为相同。"""
+    if isinstance(v, str): return unicodedata.normalize("NFC", v)
+    if isinstance(v, dict):
+        out = {}
+        for k in sorted(v, key=str): out[unicodedata.normalize("NFC", str(k))] = canonical(v[k])
+        return out
+    if isinstance(v, (list, tuple)): return [canonical(x) for x in v]
+    if isinstance(v, float) and v.is_integer(): return int(v)
+    return v
+
+
+def content_fp(spec):
+    """一份内容的规范化指纹：全仓库判断“是不是同一份内容”只用这一个算法。"""
+    return hashlib.sha256(json.dumps(canonical(spec), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def spec_fp(exec_):
+    """一条请求要办的内容指纹。只有带 spec 的请求有可核对内容；没有 spec 的老类型返回空串。"""
+    spec = (exec_ or {}).get("spec")
+    if not isinstance(spec, dict): return ""
+    return content_fp(spec)
+
+
+def fp_of(x):
+    return x.get("fp") or spec_fp(x.get("exec") or {})
+
+
+SUPERSEDED = "superseded"   # 被同键的新内容取代：旧单只留作审计，任何入口都不能再执行
+def superseded_text(tk): return tk.tr("perms.superseded")
 
 
 def _sp(tk): return os.path.join(tk.ROOT, "state", "perms.json")
@@ -24,19 +56,29 @@ def load(tk):
     try:
         with open(_sp(tk), encoding="utf-8") as f: d = json.load(f)
     except Exception: d = {}
-    d.setdefault("seq", 0); d.setdefault("reqs", []); d.setdefault("rules", {})
+    d.setdefault("seq", 0); d.setdefault("reqs", []); d.setdefault("rules", {}); d.setdefault("superseded", [])
+    moved = [x for x in d["reqs"] if x.get("status") == SUPERSEDED]
+    if moved:
+        d["superseded"].extend(moved); d["reqs"] = [x for x in d["reqs"] if x.get("status") != SUPERSEDED]
     return d
 
 
 def save(tk, d):
     os.makedirs(os.path.dirname(_sp(tk)), exist_ok=True)
+    sup = [x for x in d["reqs"] if x.get("status") == SUPERSEDED]
+    if sup:
+        d.setdefault("superseded", []).extend(sup)
+        d["superseded"] = sorted(d["superseded"], key=lambda x: x["n"])[-500:]
+        d["reqs"] = [x for x in d["reqs"] if x.get("status") != SUPERSEDED]
     live = [x for x in d["reqs"] if x["status"] in ("pending", "deciding", "expired")]
     old = [x for x in d["reqs"] if x not in live][-500:]
     d["reqs"] = sorted(live + old, key=lambda x: x["n"])
     tk.fsio.write_json(_sp(tk), d, 1)
 
 
-def get(tk, pid): return next((x for x in load(tk)["reqs"] if x["id"] == pid), None)
+def get(tk, pid):
+    d = load(tk)
+    return next((x for x in d["reqs"] + d.get("superseded", []) if x["id"] == pid), None)
 
 
 def find(tk, typ, ref):
@@ -71,21 +113,120 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
     exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。"""
     if kind not in KINDS: kind = "改配置" if kind == "授权" else "对外"   # 认不出的一律当危险的问主人
     can_always = bool(can_always and subject)
+    fp = spec_fp(exec_)
     if can_always:
         r = rule_for(tk, subject, kind, key, agent)
-        if r:
+        if r and (r.get("fp") or "") == fp:
             tk.decide("权限自动允许", subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
             return "auto", r
+        if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))
     ttl = int(ttl_s or float(tk.T.get("approval_hours", 24)) * 3600)
     with _lock(tk):
         d = load(tk); d["seq"] += 1
         pid = f"p{d['seq']}"
         d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,
-                          "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by,
+                          "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by, "fp": fp,
                           "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False, **({"channel": channel} if channel else {})})
         save(tk, d)
     tk.decide("权限请求", id=pid, category=kind, subject=subject, by=by, title=title[:200])
     return "pending", pid
+
+
+def _keyed_match(x, typ, source_name, stable_key):
+    sp = ((x.get("exec") or {}).get("spec") or {})
+    return ((x.get("exec") or {}).get("type") == typ and sp.get("key") == stable_key
+            and (sp.get("name") == source_name or sp.get("ref") == source_name))
+
+
+def ask_keyed(tk, kind, title, lines, exec_, source_name, stable_key, key_spec, subject="", by="", _in_lock=False, gen=None):
+    """同一把稳定键的待批请求：同内容不新增；内容变了作废旧单、另开新号，主人批的永远是他看到的那份。
+    返回 (created/none/updated, 请求编号)。key_spec 参数保留给调用方做内容判断；指纹以规范化后的 exec.spec 为准。
+    gen 是调用方按 keyed.register 登记出来的代次；没传时这里登记（直接调用的旧测试和调用方走同一条逻辑）。
+    `_in_lock` 只给已按全仓库固定顺序（先 schedule 锁、再 perms 锁）拿着两把锁的调用方。"""
+    ttl = int(float(tk.T.get("approval_hours", 24)) * 3600)
+    fp = spec_fp(exec_)
+    kw = dict(subject=subject, by=by, ttl=ttl, fp=fp, gen=gen)
+    if _in_lock: return _ask_keyed_locked(tk, kind, title, lines, exec_, source_name, stable_key, **kw)
+    with _lock(tk): return _ask_keyed_locked(tk, kind, title, lines, exec_, source_name, stable_key, **kw)
+
+
+def _ask_keyed_locked(tk, kind, title, lines, exec_, source_name, stable_key, subject="", by="", ttl=0, fp="", gen=None):
+    d = load(tk)
+    typ = exec_.get("type")
+    xs = [x for x in d["reqs"] if x.get("status") in ("pending", "expired", "deciding") and _keyed_match(x, typ, source_name, stable_key)]
+    if gen is None:
+        prior = max(xs, key=lambda x: x.get("n", 0), default=None)
+        K = tk._mod("keyed")
+        gen = K.register(tk.ROOT, typ, source_name, stable_key, fp,
+                         base=max([K.request_generation(x) for x in xs] or [0]),
+                         base_fp=fp_of(prior) if prior else None)["generation"]
+    same = next((x for x in xs if fp_of(x) == fp), None)
+    if same:
+        # 规范化后还是同一份内容：请求不另开，但展示换成最后交来的那一份；exec 不换，旧请求绝不改指新交来的临时引用。
+        same["title"] = title[:300]
+        same["lines"] = [str(v)[:2000] for v in lines][:30]
+        same["fp"] = fp
+        same["gen"] = int(gen or 0)
+        same["stable_key"] = stable_key
+        same["keyed_source"] = source_name
+        for x in xs:
+            if x is not same: _supersede_in(tk, d, x, same["id"])
+        save(tk, d)
+        return "none", same["id"]
+    d["seq"] += 1
+    pid = f"p{d['seq']}"
+    d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(v)[:2000] for v in lines][:30], "exec": exec_,
+                      "subject": subject, "key": "", "agent": None, "can_always": False, "to": {}, "by": by, "fp": fp, "gen": int(gen or 0), "stable_key": stable_key, "keyed_source": source_name,
+                      "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False})
+    for x in xs: _supersede_in(tk, d, x, pid)
+    save(tk, d)
+    tk.decide(tk.plabel("decision", "perm_request", "zh") if not xs else tk.plabel("decision", "perm_request_updated", "zh"), id=pid, category=kind, subject=subject, by=by, title=title[:200],
+              **({"replaces": [x["id"] for x in xs]} if xs else {}))
+    return ("updated" if xs else "created"), pid
+
+
+def _supersede_in(tk, d, x, by_pid):
+    x["status"] = SUPERSEDED
+    x["superseded_by"] = by_pid
+    x["superseded_at"] = time.time()
+    x["result"] = superseded_text(tk)
+
+
+def supersede_keyed(tk, typ, source_name, stable_key, by_pid="", _in_lock=False):
+    """把这个键下还没定的更新全部作废（同键交回已生效内容时用）。返回被作废的请求副本。"""
+    if _in_lock: return _supersede_keyed_locked(tk, typ, source_name, stable_key, by_pid=by_pid)
+    with _lock(tk): return _supersede_keyed_locked(tk, typ, source_name, stable_key, by_pid=by_pid)
+
+
+def _supersede_keyed_locked(tk, typ, source_name, stable_key, by_pid=""):
+    out = []
+    d = load(tk)
+    for x in d["reqs"]:
+        if x.get("status") in ("pending", "expired", "deciding") and _keyed_match(x, typ, source_name, stable_key):
+            out.append(dict(x)); _supersede_in(tk, d, x, by_pid)
+    if out: save(tk, d)
+    for x in out: tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=x["id"], why=superseded_text(tk))
+    return out
+
+
+def keyed_source(x):
+    """keyed 请求的对象名：schedupd 是定时任务编号。"""
+    sp = ((x.get("exec") or {}).get("spec") or {})
+    return sp.get("name") or sp.get("ref") or ""
+
+
+def keyed_current_generation(tk, x):
+    """这条 keyed 请求所在这把键的当前代次；不是 keyed 请求返回 None。老请求缺代次按 0。"""
+    sp = ((x.get("exec") or {}).get("spec") or {})
+    key = sp.get("key") or ""
+    if not key: return None
+    K = tk._mod("keyed")
+    return K.current(tk.ROOT, (x.get("exec") or {}).get("type"), keyed_source(x), key)["generation"]
+
+
+def keyed_stale(tk, x):
+    cur = keyed_current_generation(tk, x)
+    return cur is not None and int(x.get("gen") or 0) != cur
 
 
 def text_of(tk, x, owner="主人"):
@@ -100,8 +241,9 @@ def text_of(tk, x, owner="主人"):
 def _claim(tk, pid, now):
     with _lock(tk):
         d = load(tk)
-        x = next((y for y in d["reqs"] if y["id"] == pid), None)
+        x = next((y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid), None)
         if not x: return None, f"没有 {pid} 这条请求。"
+        if x["status"] == SUPERSEDED: return None, superseded_text(tk)
         if x["status"] == "deciding": return None, f"{pid} 正在办，稍等。"
         if x["status"] in ("allowed", "denied"): return None, f"{pid} 已经{'允许' if x['status'] == 'allowed' else '拒绝'}过了。"
         if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, f"{pid} 超时太久了，作废，要的话让它重新申请。"
@@ -113,8 +255,9 @@ def _claim(tk, pid, now):
 def _finish(tk, pid, **kv):
     with _lock(tk):
         d = load(tk)
-        x = next(y for y in d["reqs"] if y["id"] == pid)
+        x = next(y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid)
         rule = kv.pop("rule", None)
+        if x.get("status") == SUPERSEDED and kv.get("status") != SUPERSEDED: return dict(x)   # 办到一半被新内容取代的，审计状态不再改回去
         x.update(kv)
         if rule: d["rules"].setdefault(x["subject"], []).append(rule)
         save(tk, d)
@@ -129,12 +272,28 @@ def decide(tk, pid, choice, by, execs):
     if not x: return err, None
     if choice == "always" and not x["can_always"]: choice = "once"
     yes = choice != "deny"
+    if yes and fp_of(x) != spec_fp(x.get("exec") or {}):
+        _finish(tk, pid, status="denied", choice="deny", decided_by=tk.plabel("actor", "service", "zh"), at=now, result=tk.tr("perms.fp_result"))
+        tk.decide(tk.plabel("decision", "perm_fingerprint_mismatch", "zh"), id=pid, by=by)
+        return tk.tr("perms.fp_reply", pid=pid), None
+    if keyed_stale(tk, x):
+        y = _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=superseded_text(tk), superseded_at=now)
+        tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
+        return superseded_text(tk), y
     fn = execs.get(x["exec"]["type"])
     try: msg = fn(tk, x, yes, "主人" + CHOICES[choice]) if fn else f"{pid} 的执行器 {x['exec']['type']} 不在了"
     except Exception as e:
+        if keyed_stale(tk, x):
+            _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=superseded_text(tk), superseded_at=now)
+            tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
+            return superseded_text(tk), None
         _finish(tk, pid, status=x["was"]); tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
         return f"{pid} 没办成（{e or type(e).__name__}），还在等你定。", None
-    rule = {"kind": x["kind"], "key": x["key"], "by": by, "at": now, "pid": pid, "agent": x.get("agent")} if choice == "always" else None
+    if isinstance(msg, dict) and msg.get("superseded"):
+        y = _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=str(msg.get("msg") or superseded_text(tk))[:500], superseded_at=now)
+        tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by)
+        return str(msg.get("msg") or superseded_text(tk)), y
+    rule = {"kind": x["kind"], "key": x["key"], "by": by, "at": now, "pid": pid, "agent": x.get("agent"), "fp": fp_of(x)} if choice == "always" else None
     y = _finish(tk, pid, status="allowed" if yes else "denied", choice=choice, decided_by=by, at=now, result=str(msg)[:500],
                 **({"rule": rule} if rule else {}))
     tk.decide("权限请求定了", id=pid, choice=choice, by=by, late=x["was"] == "expired")
@@ -149,7 +308,9 @@ def tick(tk, execs, now=None):
     with _lock(tk):   # 办到一半服务停了：“正在办”超过 10 分钟的退回原来的状态，主人再定一次
         d = load(tk)
         stuck = [y for y in d["reqs"] if y["status"] == "deciding" and now - y.get("claimed", now) > 600]
-        for y in stuck: y["status"] = y.get("was") or "pending"
+        for y in stuck:
+            if keyed_stale(tk, y): _supersede_in(tk, d, y, "")
+            else: y["status"] = y.get("was") or "pending"
         if stuck: save(tk, d)
     for x in [y for y in load(tk)["reqs"] if y["status"] == "pending" and now - y["ts"] > y["ttl"]]:
         c, _ = _claim(tk, x["id"], now)

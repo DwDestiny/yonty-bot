@@ -5,7 +5,7 @@ Input:  tasks.py 的命令行参数、bridge 套接字和定时运行发件箱�
 Output: OPS 表；check() 校验请求、返回错误文字；usage()、help_text() 给提示词和 tasks.py help；receipt() 是命令输出的 JSON 回执
 Pos:    tasks.py 按文件路径加载；bridge.py 经 tasks.ops 用同一份。方案见 docs/archive/plan-protocol.md；任务的交回、提问、进展、交接、投递，聊天的全部办事命令（BOX 里的交进这一轮收件格，收尾时执行；diag 当场执行）
 """
-import json
+import importlib.util, json, os, re
 
 agent_names = lambda: ()
 
@@ -17,6 +17,38 @@ def choices(a):
     """参数定义里的可选值：可调用对象现取，tuple/list 原样用；空 tuple 表示没有可选值表。"""
     c = a.get("choices")
     return tuple(c() if callable(c) else c or ())
+
+
+KEY_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+_I18N = None
+
+
+def _i18n():
+    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；直连 ops 的兜底，实例里优先用 tasks 注入的 translate。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_i18n_ops_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+    return _I18N
+
+
+def text(key, **kw):
+    fn = globals().get("translate")
+    if callable(fn): return fn(key, **kw)
+    m = _i18n()
+    try: lang = m.language()
+    except OSError: lang = "zh"
+    return m.tr(lang, key, **kw)
+
+
+def help_text_of(v):
+    return text(str(v)[5:]) if str(v).startswith("i18n:") else str(v)
+
+
+def key_error(v):
+    """稳定键（--key）不合规时的错误文字；合规返回空串。"""
+    return "" if v and KEY_RE.fullmatch(str(v)) else text("key.bad")
 
 
 VERDICTS = ("done", "blocked", "failed")
@@ -209,7 +241,9 @@ OPS = {
                  "session": {"choices": ("接着", "新开"), "help": "接着：进成员的长期会话；新开：每次一个新会话（比如每天一份汇报）"},
                  "name": {"help": "定时：名字"}, "title": {"help": "定时：每次运行的任务标题"}, "to": {"help": "结果发给谁，不写用成员的"},
                  "verify": {"help": "定时：验证命令"}, "probe": {"help": "定时：探针命令，输出没变就跳过"}, "probe-every": {"help": "探针多久跑一次"},
+                 "key": {"help": "i18n:key.help"},
                  "ref": {"help": "stop：编号 短名#SN 或 短名#WN"}},
+        "out": {"ref": "i18n:ops.out.ref.trigger", "changed": "i18n:ops.out.changed.trigger", "status": "i18n:ops.out.status.trigger"},
         "help": "触发器：定时任务、外部事件挂在成员身上。来了按成员的身份和权限跑一次，触发器自己不带权限；老实例的协调成员身上的触发器升级时改挂项目主负责人。成员的任务里（项目主负责人、名下有线的成员）也能挂，只挂给自己或自己的下级，结果只能发给自己或上级。",
     },
     "project": {
@@ -289,8 +323,9 @@ def help_text(name=None, prog="python3 tasks.py"):
     for n in ([name] if name else OPS):
         o = OPS[n]
         out.append(f"{usage(n, prog)}\n  {o['help']}")
-        for k, a in o["args"].items(): out.append(f"  --{k}：{a['help']}" + ("（必填）" if a.get("required") else ""))
+        for k, a in o["args"].items(): out.append(f"  --{k}：{help_text_of(a['help'])}" + ("（必填）" if a.get("required") else ""))
         if o.get("stdin"): out.append(f"  标准输入：{o['stdin']}")
+        if o.get("out"): out.append(text("ops.receipt_fields") + "；".join(f"{k}：{help_text_of(v)}" for k, v in o["out"].items()))
     out.append("输出是一行 JSON 回执：ok 为 true 才算办成；没办成看 error 和 hint。")
     return "\n".join(out)
 

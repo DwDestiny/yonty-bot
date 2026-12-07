@@ -38,7 +38,7 @@
 主控会做这几步：
 
 1. 建成员并开常驻线：`tasks.py member --do add --name Max --repo <仓库> --intro "运营 X 账号" --objective "每天发三条有信息量的帖子" --agent agy --line X运营 --kind 常驻`
-2. 挂触发器：`tasks.py trigger --do add --member Max --when "每天 09:00" --session 接着`，或 `--source <来源> --match <条件>`
+2. 挂触发器：`tasks.py trigger --do add --member Max --when "每天 09:00" --session 接着`，或 `--source <来源> --match <条件>`。模板包反复提交同一批触发器时加 `--key <稳定键>`（1–64 位，字母数字和 `. _ - :`）：同一成员同一把键只留一条；同内容不动，内容变了保留编号、已跑次数和失败计数。范围、动作、验证、探针等要主人点头的变化先等主人批，批前旧内容继续生效；系统暂停或主人停掉的，同键提交也只改内容、回执带当前 `status`，绝不改启停状态；恢复不藏在同键提交里，只能走原有显式命令和权限判断。`trigger --do list` 显示键。
 3. 以后这条线的活都交给它：`tasks.py dispatch --line X运营 ...`
 
 `--line` 写了不存在或已经收了的线，派活会退回，回执列出开着的线。老写法 `--thing` 照收；名字正好是一条线的，按线交给它的成员。

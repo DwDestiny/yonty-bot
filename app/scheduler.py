@@ -119,6 +119,27 @@ def patch(tk, sid, **kv):
         return cur
 
 
+STATE_KEYS = ("status", "paused_by", "pause_reason", "paused_at", "stopped_by", "stopped_why", "stopped_at")
+
+
+def preserve_state(sc, old):
+    """同键更新只换内容：启停状态和它的原因、操作者逐字段照当前记录保留。"""
+    for k in STATE_KEYS:
+        if k in old: sc[k] = old[k]
+        else: sc.pop(k, None)
+
+
+def stop_schedule(tk, sid, by="", why=""):
+    """停一条定时任务；已经停了或暂停着的回现状，状态和原因一个字段都不重写。"""
+    with _lk(tk):
+        cur = _load1(sid)
+        if not cur: return None
+        if cur.get("status") in ("stopped", "paused"): return cur
+        cur.update(status="stopped", stopped_by=by, stopped_why=why, stopped_at=time.time())
+        save(cur)
+        return cur
+
+
 def _merge_save(tk, before, sc):
     """tick 跑探针、开运行要一阵子，这期间主人可能暂停、停掉，after_run 也可能改过：按最新的文件合并，只写 tick 自己改过的字段；
     状态被别处改过的，以别处为准。"""
@@ -162,8 +183,34 @@ def can_ctl(sc, actor, verb):
     return ""
 
 
-def create(tk, f, creator, made=None):
+SENSITIVE_SPEC = ("read", "tools", "mcp", "devices", "actions", "verify", "probe", "probe_sig", "probe_every")
+
+
+def sensitive_changes(tk, old, new):
+    """按键更新里哪些内容属于“新建时要主人点头”的部分。字段是不是变了也按 perms 的规范化指纹判。"""
+    old, new, P = old or {}, new or {}, tk._mod("perms")
+    return [k for k in SENSITIVE_SPEC if P.content_fp(old.get(k)) != P.content_fp(new.get(k))]
+
+
+def keyed_exec_spec(ref, key, key_spec):
+    """schedupd 权限请求和同键代次共用的内容形状：ref/key 固定，真正的内容在 key_spec。"""
+    return {"do": "update", "ref": ref, "key": key, "key_spec": key_spec or {}}
+
+
+def keyed_fp(tk, ref, key, key_spec):
+    return tk._mod("perms").content_fp(keyed_exec_spec(ref, key, key_spec))
+
+
+def carry_runtime(sc, old, keyed=False):
+    """整份换内容时保留运行态：编号、创建时间、次数、上次运行不清零。只有按键更新保留失败计数；老的 --replace 语义不变。"""
+    keep = ("id", "ref", "created", "runs", "last_task", "last_run") + (("fails", "infra", "skips", "missing", "probe_bad", "probe_last") if keyed else ())
+    for k in keep:
+        if k in old: sc[k] = old[k]
+
+
+def create(tk, f, creator, made=None, key="", key_member="", key_session="", key_spec=None, outcome=None, keyed_perm=None, keyed_withdraw=None):
     """creator：{"owner", "private", "name", "origin", "requester"}。范围不能超过创建者（6.6）。返回 (ok, 给人看的文字)。
+    key：成员触发器的稳定键；同成员同键在锁里查建/改，outcome 记 changed 和 ref。
     同一个项目里名字不能重（#91：每次想改就再建一个，一个项目攒了 6 个同时开工的日常运营任务）：重名的退回，改它写 替换: 短名#SN，
     内容整份换掉，编号、跑过的次数不变，失败计数清零。made：传个列表进来，建好或改好的那条放进去。"""
     cfg = tk.CFG
@@ -201,13 +248,19 @@ def create(tk, f, creator, made=None):
         allx = all_()
         proj = tk.members.proj_of(tk, repo)
         name, rep, old = f.get("名字") or f.get("标题") or "未命名", (f.get("替换") or "").strip(), None
-        if rep:
+        key = str(key or "")
+        if key:
+            old = next((x for x in allx if x.get("key") == key and x.get("member") == key_member), None)
+            if old:
+                if old["project"] != proj: return False, tk.tr("schedule.keyed.project_mismatch", ref=old["ref"], old_project=old["project"], project=proj)
+                rep = old["ref"]
+        if rep and not old:
             old = next((x for x in allx if x["ref"] == rep or str(x["id"]) == rep), None)
             if not old: return False, f"定时任务没改：没有 {rep}。/schedules 看全部。"
             if old["project"] != proj: return False, f"定时任务没改：{old['ref']} 是 {old['project']} 的，这次交的仓库在 {proj}。"
             e = can_ctl(old, actor_of(creator), "replace")
             if e: return False, f"定时任务没改：{e}。"
-        elif f.get("名字") or f.get("标题"):
+        elif not key and not old and (f.get("名字") or f.get("标题")):
             dup = next((x for x in allx if x["project"] == proj and x["name"] == name and x["status"] in LIVE), None)
             if dup:
                 return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{dup['when']}，{LABEL.get(dup['status'], dup['status'])}）。"
@@ -216,8 +269,6 @@ def create(tk, f, creator, made=None):
         ref = old["ref"] if old else f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
         scope = {"schedule": ref, "read": reads, "tools": split(f.get("范围-工具")) or ["Read", "Grep", "Glob"],
                  "mcp": mcp, "devices": devs, "actions": acts, "to": to}
-        os.makedirs(os.path.join(DIR, str(sid)), exist_ok=True)
-        fsio.write_json(os.path.join(DIR, str(sid), "scope.json"), scope, 1)
         nxt = spec["at"] if spec["kind"] == "once" else next_time(spec, time.time(), cfg)
         sc = {"id": sid, "ref": ref, "project": proj, "name": name, "repo": repo,
               "title": f.get("标题") or f.get("名字") or "定时任务", "brief": f.get("任务书", ""), "when": f.get("时间表"), "spec": spec,
@@ -226,13 +277,118 @@ def create(tk, f, creator, made=None):
               "probe_sig": probe_sig(f.get("探针", ""), repo), "probe_every": max(pe, 60) if pe else 0, "probe_next": 0,
               "to": scope["to"], "private": bool(secret),
               "creator": creator, "created": time.time(), "fails": 0, "infra": 0, "skips": 0, "missing": 0, "runs": 0}
-        if old: sc.update(created=old.get("created") or sc["created"], runs=old.get("runs", 0), last_task=old.get("last_task"), last_run=old.get("last_run"),
-                          replaced=time.time())   # 创建者记成这次改的人：同事改的又要主人批，范围也是按这次的人核的
+        if old:
+            carry_runtime(sc, old, keyed=bool(key))
+            if key: preserve_state(sc, old)   # 同键只换内容，启停状态和暂停/停用信息一概不动
+            sc["replaced"] = time.time()   # 创建者记成这次改的人：同事改的又要主人批，范围也是按这次的人核的
+        if key: sc.update(key=key, key_spec=key_spec or {}, member=key_member, session=key_session)
+        prior = (old.get("pending_update") or {}) if key and old else {}
+        new_fp = live_fp = prior_fp = ""
+        gen = 0
+        if key:
+            K = tk._mod("keyed")
+            new_fp = keyed_fp(tk, ref, key, key_spec)
+            live_fp = keyed_fp(tk, ref, key, (old or {}).get("key_spec") or {}) if old else ""
+            prior_fp = keyed_fp(tk, ref, key, prior.get("spec") or {}) if prior else ""
+            base_fp = prior_fp if prior else (live_fp if old else None)
+            base_gen = max(K.generation_of(old), K.request_generation(prior))
+            gen = K.register(tk.ROOT, "schedupd", ref, key, new_fp, base=base_gen, base_fp=base_fp)["generation"]
+            sc["generation"] = gen
+        sensitive = sensitive_changes(tk, (old or {}).get("key_spec"), key_spec) if key and old else []
+        same_live = bool(key and old and live_fp == new_fp)
+        same_pending = bool(key and old and prior and prior_fp == new_fp)
+        cancel_pending = bool(key and old and prior and not same_pending and not sensitive)
+        if cancel_pending and outcome is not None: outcome.update(cancel_pending=True)
+        if key and old and (sensitive or same_pending):
+            cand = json.loads(json.dumps(sc, ensure_ascii=False))
+            cand["scope"] = scope
+            cand["generation"] = gen
+            perm = {}
+            if keyed_perm:
+                P = tk._mod("perms")
+                # 跨 schedule/perms 的临界区固定先拿 schedule 锁、再拿 perms 锁；全仓库统一这个顺序，禁止反序嵌套。
+                with P._lock(tk):
+                    perm = keyed_perm(ref, cand, sorted(sensitive)) or {}
+                    old["pending_update"] = {"spec": key_spec or {}, "candidate": cand, "by": creator.get("name") or "", "at": time.time(),
+                                             "perm": perm.get("pid") or "", "fp": perm.get("fp") or "", "gen": int(perm.get("gen") or gen or 0), "fields": sorted(sensitive)}
+                    old["generation"] = gen
+                    save(old)
+            else:
+                old["pending_update"] = {"spec": key_spec or {}, "candidate": cand, "by": creator.get("name") or "", "at": time.time(),
+                                         "perm": prior.get("perm") or "", "fp": "", "gen": gen, "fields": sorted(sensitive)}
+                old["generation"] = gen
+                save(old)
+            if outcome is not None:
+                if same_pending:
+                    outcome.update(changed="none", ref=ref, pending=True, sensitive=sensitive, same_pending=True, status=old.get("status"), pid=perm.get("pid") or prior.get("perm") or "")
+                else:
+                    outcome.update(changed="updated", ref=ref, pending=True, sensitive=sensitive, prior_perm=prior.get("perm") or "", status=old.get("status"), pid=perm.get("pid") or "")
+            if made is not None: made.append(old)
+            if same_pending:
+                return True, tk.tr("schedule.keyed.pending_same", ref=ref, name=old["name"])
+            return True, tk.tr("schedule.keyed.pending_sensitive", ref=ref, name=sc["name"], fields="、".join(sensitive))
+        os.makedirs(os.path.join(DIR, str(sid)), exist_ok=True)
+        fsio.write_json(os.path.join(DIR, str(sid), "scope.json"), scope, 1)
         save(sc)
+        if cancel_pending and keyed_withdraw:
+            P = tk._mod("perms")
+            # 跨 schedule/perms 的临界区固定先拿 schedule 锁、再拿 perms 锁；全仓库统一这个顺序，禁止反序嵌套。
+            with P._lock(tk): keyed_withdraw(ref)
+        if outcome is not None and key:
+            changed = "none" if same_live else ("updated" if old else "created")
+            outcome.update(changed=changed, ref=ref, status=sc.get("status"))
     if made is not None: made.append(sc)
     tk.decide("改定时任务" if old else "建定时任务", schedule=ref, by=creator.get("name"), status=sc["status"])
-    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {fmt(nxt, cfg)}（{cfg.get('timezone') or 'Asia/Shanghai'}）。"
-                  + ("" if sc["status"] == "active" else f"同事建的，主人发 /schedule approve {ref} 批了才跑。"))
+    if key and same_live:
+        return True, tk.tr("schedule.keyed.noop", ref=ref, name=sc["name"])
+    if sc["status"] == "active": tail = ""
+    elif key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=sc["status"])
+    else: tail = f"同事建的，主人发 /schedule approve {ref} 批了才跑。"
+    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {fmt(nxt, cfg)}（{cfg.get('timezone') or 'Asia/Shanghai'}）。" + tail)
+
+
+class StaleKeyedUpdate(Exception): pass
+
+
+def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
+    """主人批准 keyed 待批更新后，把候选内容整份换上。运行态保留；候选已被新内容取代或探针内容又变了就不执行。"""
+    with _lk(tk):
+        cur = next((x for x in all_() if x.get("ref") == ref), None)
+        if not cur: return tk.tr("schedule.keyed.missing", ref=ref)
+        pu = cur.get("pending_update") or {}
+        P, K = tk._mod("perms"), tk._mod("keyed")
+        if not pu or P.content_fp(pu.get("spec") or {}) != P.content_fp(spec or {}): raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        if pu.get("perm") and pu.get("perm") != pid: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        if pu.get("fp") and pu.get("fp") != fp: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        curgen = K.current(tk.ROOT, "schedupd", ref, ((cur.get("pending_update") or {}).get("spec") or {}).get("key") or cur.get("key") or "", base=K.generation_of(cur))["generation"]
+        if int(gen or 0) != curgen or int((pu.get("gen") if pu.get("gen") is not None else gen) or 0) != curgen:
+            raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        cand = json.loads(json.dumps(pu.get("candidate") or {}, ensure_ascii=False))
+        if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        if cand.get("probe") and probe_sig(cand.get("probe"), cand.get("repo")) != (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig")):
+            raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
+        carry_runtime(cand, cur, keyed=True)
+        for k in ("creator", "member", "session", "key", "key_spec"):
+            if k in cur and k not in cand: cand[k] = cur[k]
+        cand["generation"] = curgen
+        preserve_state(cand, cur)
+        cand.pop("pending_update", None)
+        scope = cand.pop("scope", None)
+        os.makedirs(os.path.join(DIR, str(cand["id"])), exist_ok=True)
+        if isinstance(scope, dict): fsio.write_json(os.path.join(DIR, str(cand["id"]), "scope.json"), scope, 1)
+        save(cand)
+    tk.decide(tk.plabel("decision", "schedule_keyed_approved", "zh"), schedule=ref, perm=pid)
+    return tk.tr("schedule.keyed.approved", ref=ref)
+
+
+def drop_keyed_update(tk, ref, pid, expired=False):
+    """主人拒绝 keyed 待批更新时清掉候选；超时挂起的留着，主人之后还能补批。"""
+    if expired: return ""
+    with _lk(tk):
+        cur = next((x for x in all_() if x.get("ref") == ref), None)
+        if cur and (cur.get("pending_update") or {}).get("perm") in ("", pid):
+            cur.pop("pending_update", None); save(cur)
+    return ""
 
 
 def scope_text(sc):
@@ -310,7 +466,7 @@ def probe(tk, sc, alerts, now):
     """在沙箱里跑探针（方案 6.3、6.6）。返回读数 {"wake","level","summary","data"}；内容变了、坏了、跑不了返回 None。"""
     c = tk.CFG.get("schedules") or {}
     if probe_sig(sc["probe"], sc["repo"]) != sc.get("probe_sig"):
-        sc["status"] = "paused"
+        sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide("停用探针", schedule=sc["ref"], why="探针内容哈希变了，视为没批过")
         alerts.append(f"定时任务 {sc['ref']} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。"
                       f"确认改动没问题后主人发 /schedule approve {sc['ref']}，按现在的内容重新记哈希。")
@@ -447,7 +603,7 @@ def _after_run(tk, t, text=""):
     sc["infra"] = 0 if ok else sc.get("infra", 0) + (1 if infra else 0)
     lim = int((tk.CFG.get("schedules") or {}).get("fail_pause", 3))
     if not ok and (sc["fails"] >= lim or sc["infra"] >= lim):
-        sc["status"] = "paused"
+        sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "infra" if sc["infra"] >= lim else "fails"; sc["paused_at"] = time.time()
         kind = "没跑起来" if sc["infra"] >= lim else "失败"
         n = sc["infra"] if sc["infra"] >= lim else sc["fails"]
         alert = (f"定时任务 {sc['ref']}「{sc['name']}」连着{kind} {n} 次，先暂停了。最后一次 {tk.ref(t)}：{why_of(text)}\n"
@@ -498,12 +654,19 @@ def _command(tk, verb, s, owner, actor=None, why=""):
     if sc["status"] == "stopped" and st != "stopped": return False, f"{sc['ref']} 已经停掉了，停掉的不能再开；要的话重新建。"
     if sc["status"] == "done": return False, f"{sc['ref']} 是一次性的，已经跑完了。"
     if sc["status"] == "proposed" and verb == "resume": return False, f"{sc['ref']} 还没批，批了才跑（approve）。"
-    sc["status"] = st
-    if verb == "approve" and sc.get("probe"): sc["probe_sig"], sc["probe_bad"] = probe_sig(sc["probe"], sc["repo"]), 0   # 批的是现在的内容
-    if verb in ("approve", "resume"): sc.update(fails=0, infra=0, missing=0)   # #98：刚批、刚恢复就该从头算，不然失败一次就又停
-    if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
-    save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
-    return True, f"{sc['ref']}「{sc['name']}」现在是：{LABEL[st]}。"
+    noop_stop = verb == "stop" and sc["status"] in ("stopped", "paused")   # stop 幂等：暂停不能被覆写成停用
+    if not noop_stop:
+        sc["status"] = st
+        if verb == "stop":
+            sc["stopped_by"] = tk.plabel("actor", "owner", "zh") if owner else (sc.get("creator") or {}).get("name") or tk.plabel("actor", "system", "zh")
+            sc["stopped_why"] = why or "/schedule stop"; sc["stopped_at"] = time.time()
+        if verb == "approve" and sc.get("probe"): sc["probe_sig"], sc["probe_bad"] = probe_sig(sc["probe"], sc["repo"]), 0   # 批的是现在的内容
+        if verb in ("approve", "resume"):
+            sc.update(fails=0, infra=0, missing=0)   # #98：刚批、刚恢复就该从头算，不然失败一次就又停
+            for k in ("paused_by", "pause_reason", "paused_at", "stopped_by", "stopped_why", "stopped_at"): sc.pop(k, None)
+        if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
+        save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
+    return True, f"{sc['ref']}「{sc['name']}」现在是：{LABEL[sc['status']]}。"
 
 
 def watchdog():

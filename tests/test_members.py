@@ -9,7 +9,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -359,6 +361,315 @@ class TriggerTest(Base):
         got = [x for x in items if '看板' in x['text']]
         self.assertEqual(len(got), 1, items); self.assertFalse(got[0]['owner']); self.assertTrue(got[0]['who'].startswith('触发器 proj#S9'))
         self.assertEqual([r for r in self.t.dl.load(self.me) if r['to'].get('to') == '项目经理'], [])
+
+    def test_keyed_schedule_trigger_upsert(self):
+        """触发器稳定键：同成员同键不建第二份，内容变了按键更新；主人停掉的也只更内容、状态不动，别的成员同键互不相干。"""
+        self.add('Max', line='运营'); self.add('Min', line='运营')
+        def add(member='Max', key='pack.v1:daily', when='每 30 分钟', session='新开', text='看一眼数据'):
+            ctx = dict(self.ctx)
+            ok, msg = self.cmd('trigger', ctx, do='add', member=member, when=when, session=session, key=key, text=text)
+            return ok, msg, ctx.get('_receipt', {})
+        ok, msg, r1 = add(); self.assertTrue(ok, msg); self.assertEqual((r1.get('changed'), bool(r1.get('ref'))), ('created', True))
+        n = len(self.t._mod('scheduler').all_())
+        ok, msg, r2 = add(); self.assertTrue(ok, msg); self.assertEqual((r2.get('ref'), r2.get('changed')), (r1['ref'], 'none'))
+        self.assertEqual(len(self.t._mod('scheduler').all_()), n, '同内容没有建第二份')
+        sch = self.t._mod('scheduler'); sc = sch.by_ref(r1['ref']); sch.patch(self.me, sc['id'], runs=3, fails=2, infra=1, skips=4, missing=1, last_run=123.0)
+        ok, msg, r3 = add(when='每 45 分钟', session='接着', text='看新的数据')
+        self.assertTrue(ok, msg); self.assertEqual((r3.get('ref'), r3.get('changed')), (r1['ref'], 'updated'))
+        sc = sch.by_ref(r1['ref']); dump = json.dumps(sc, ensure_ascii=False)
+        self.assertEqual((sc['runs'], sc['fails'], sc['infra'], sc['skips'], sc['missing'], sc['last_run']), (3, 2, 1, 4, 1, 123.0), '按键更新运行态和失败计数都保留'); self.assertIn('看新的数据', dump); self.assertIn('45', dump); self.assertEqual(sc['session'], '接着')
+        self.assertTrue(self.cmd('trigger', do='stop', ref=r1['ref'])[0])
+        ok, msg, r4 = add(when='每 45 分钟', session='接着', text='看新的数据')
+        self.assertTrue(ok, msg); self.assertEqual((r4.get('changed'), r4.get('status')), ('none', 'stopped'))
+        self.assertEqual(sch.by_ref(r1['ref'])['status'], 'stopped')
+        self.assertEqual(sch.by_ref(r1['ref']).get('stopped_by'), '主人')
+        ok, msg, r5 = add(when='每 45 分钟', session='接着', text='停着时改内容')
+        self.assertTrue(ok, msg); self.assertEqual((r5.get('changed'), r5.get('status')), ('updated', 'stopped'))
+        sc = sch.by_ref(r1['ref']); self.assertEqual((sc['status'], sc.get('stopped_by'), sc['brief']), ('stopped', '主人', '停着时改内容'))
+        ok, msg, other = add(member='Min', when='每 30 分钟', session='新开', text='看一眼数据')
+        self.assertTrue(ok, msg); self.assertEqual(other.get('changed'), 'created'); self.assertNotEqual(other.get('ref'), r1['ref'])
+        self.assertIn('pack.v1:daily', self.cmd('trigger', do='list')[1])
+        bad = len(self.t._mod('scheduler').all_())
+        for key in ('', '有 空格', 'a/b', 'x' * 65):
+            ok, msg, meta = add(key=key)
+            self.assertFalse(ok, (key, msg)); self.assertFalse(meta); self.assertIn('1–64', msg)
+        self.assertEqual(len(self.t._mod('scheduler').all_()), bad)
+
+    def test_keyed_source_trigger_upsert(self):
+        """外部事件触发器同一把键也只占一条；更新保留触发次数；主人停掉的也只更内容、状态不动。"""
+        self.add('Max', line='运营')
+        def add(key='pack.v1:mention', match='@me', text='有人提到就回'):
+            ctx = dict(self.ctx)
+            ok, msg = self.cmd('trigger', ctx, do='add', member='Max', source='gh', match=match, session='接着', key=key, text=text)
+            return ok, msg, ctx.get('_receipt', {})
+        ok, msg, r1 = add(); self.assertTrue(ok, msg); self.assertEqual(r1.get('changed'), 'created')
+        wh = self.t._mod('webhook')
+        one = lambda: [x for x in wh.watches(str(self.e.inst)) if x.get('key') == 'pack.v1:mention']
+        self.assertEqual(len(one()), 1)
+        w = one()[0]; self.b.watch_fire(w, 'gh', {'delivery': 'd-key'}, b'{"text": "hi @me"}')
+        fired = one()[0].get('fired', 0); self.assertGreaterEqual(fired, 1)
+        ok, msg, r2 = add(); self.assertEqual((r2.get('ref'), r2.get('changed')), (r1['ref'], 'none'))
+        ok, msg, r3 = add(match='@you', text='新的说明')
+        self.assertEqual((r3.get('ref'), r3.get('changed')), (r1['ref'], 'updated'))
+        w = one()[0]; self.assertEqual((w['fired'], w['match'], w['note']), (fired, '@you', '新的说明'))
+        self.assertTrue(self.cmd('trigger', do='stop', ref=r1['ref'])[0])
+        ok, msg, r4 = add(match='@you', text='新的说明')
+        self.assertTrue(ok, msg); self.assertEqual((r4.get('changed'), r4.get('status')), ('none', 'stopped'))
+        self.assertEqual(one()[0]['status'], 'stopped')
+        self.assertEqual(one()[0].get('stopped_by'), '主人')
+        ok, msg, r5 = add(match='@all', text='停着时改内容')
+        self.assertTrue(ok, msg); self.assertEqual((r5.get('changed'), r5.get('status')), ('updated', 'stopped'))
+        self.assertEqual((one()[0]['status'], one()[0].get('stopped_by'), one()[0]['match']), ('stopped', '主人', '@all'))
+        self.assertIn('pack.v1:mention', self.cmd('trigger', do='list')[1])
+
+
+    def test_keyed_paused_states_stay_paused(self):
+        """探针失效暂停、连续失败暂停时同键 add 只改内容：回执带 paused，状态和暂停原因不动。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.pause', text='x')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        for reason, want in (('probe_sig', '/schedule approve'), ('fails', '/schedule resume')):
+            sc = sch.by_ref(ref)
+            sch.patch(self.me, sc['id'], status='paused', pause_reason=reason, paused_by='系统')
+            c2 = dict(self.ctx)
+            ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.pause', text='x2' if reason == 'fails' else 'x')
+            self.assertTrue(ok, (reason, msg)); self.assertEqual((c2['_receipt'].get('changed'), c2['_receipt'].get('status')), ('none', 'paused'))
+            c3 = dict(self.ctx)
+            ok, msg = self.cmd('trigger', c3, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.pause', text='x2' if reason == 'probe_sig' else 'x3')
+            self.assertTrue(ok, (reason, msg)); self.assertEqual((c3['_receipt'].get('changed'), c3['_receipt'].get('status')), ('updated', 'paused'))
+            want_text = 'x2' if reason == 'probe_sig' else 'x3'
+            sc = sch.by_ref(ref); self.assertEqual((sc['status'], sc.get('pause_reason'), sc['brief']), ('paused', reason, want_text))
+
+    def test_keyed_sensitive_update_waits_for_owner_and_keeps_old_live(self):
+        """verify 属于要主人点头的部分：更新先存候选，旧内容继续生效；批准后整份换上且运行态保留。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler'); P = self.t._mod('perms')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sec', text='旧任务')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        sc = sch.by_ref(ref); sch.patch(self.me, sc['id'], runs=4, fails=2)
+        c2 = dict(self.ctx, caller='Max')
+        ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sec', text='新任务', verify='echo ok')
+        self.assertTrue(ok, msg); self.assertIn('权限请求', msg)
+        cur = sch.by_ref(ref)
+        self.assertEqual(cur['brief'], '旧任务', '批下来之前旧内容继续生效')
+        self.assertTrue(cur.get('pending_update'), '候选内容先存在待批更新里')
+        pid = cur['pending_update']['perm']
+        self.assertEqual(len([x for x in P.load(self.me)['reqs'] if x['exec']['type'] == 'schedupd']), 1)
+        out = self.b.perm_decide(pid, 'once')
+        self.assertIn('更新', out, out)
+        cur = sch.by_ref(ref)
+        self.assertEqual((cur['brief'], cur['verify'], cur['runs'], cur['fails'], cur['status']), ('新任务', 'echo ok', 4, 2, 'active'))
+        self.assertFalse(cur.get('pending_update'))
+        self.assertFalse((cur.get('creator') or {}).get('owner'), '成员链提交的待批更新，批准后也不能借主人身份')
+
+    def test_stop_paused_trigger_is_idempotent_and_keeps_pause(self):
+        """暂停着的触发器再 stop 回 ok，但状态、暂停原因和暂停信息不被覆写成停用。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.stop-pause', text='x')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        sc = sch.by_ref(ref); sch.patch(self.me, sc['id'], status='paused', pause_reason='probe_sig', paused_by='系统', paused_at=123.0)
+        before = dict(sch.by_ref(ref))
+        ok, msg = self.cmd('trigger', do='stop', ref=ref)
+        self.assertTrue(ok, msg)
+        cur = sch.by_ref(ref)
+        self.assertEqual((cur['status'], cur.get('pause_reason'), cur.get('paused_by'), cur.get('paused_at')), ('paused', 'probe_sig', '系统', 123.0))
+        self.assertFalse(cur.get('stopped_by'), '暂停不能被覆写成停用')
+
+    def test_keyed_sensitive_apply_preserves_stop_and_pause(self):
+        """待批期间停掉或暂停：批准后候选只换内容，当前启停状态、原因和停止信息逐字段保留。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler')
+        for key, state in (('pack.stop-apply', 'stopped'), ('pack.pause-apply', 'paused')):
+            ctx = dict(self.ctx)
+            ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key=key, text='旧任务')
+            self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+            c2 = dict(self.ctx)
+            ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key=key, text='新任务', verify='echo ok')
+            self.assertTrue(ok, msg); pid = sch.by_ref(ref)['pending_update']['perm']
+            sc = sch.by_ref(ref)
+            if state == 'stopped': sch.patch(self.me, sc['id'], status='stopped', stopped_by='主人', stopped_why='trigger --do stop', stopped_at=123.0)
+            else: sch.patch(self.me, sc['id'], status='paused', paused_by='系统', pause_reason='probe_sig', paused_at=123.0)
+            before = {k: sch.by_ref(ref).get(k) for k in sch.STATE_KEYS}
+            out = self.b.perm_decide(pid, 'once')
+            self.assertIn('更新', out, out)
+            cur = sch.by_ref(ref)
+            self.assertEqual(cur['brief'], '新任务')
+            self.assertEqual({k: cur.get(k) for k in sch.STATE_KEYS}, before)
+
+    def test_keyed_unicode_same_content_approves_last_raw(self):
+        """NFD/NFC 规范化后是同一份内容：复用同一条请求并能批准；落盘用最后交来的原文。"""
+        self.add('Max', line='运营')
+        sch, P = self.t._mod('scheduler'), self.t._mod('perms')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.unicode', text='任务')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        nfd, nfc = 'printf é', 'printf é'
+        self.assertNotEqual(nfd, nfc); self.assertEqual(unicodedata.normalize('NFC', nfd), nfc)
+        c1 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', c1, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.unicode', text='任务', verify=nfd)
+        self.assertTrue(ok, msg); pid = sch.by_ref(ref)['pending_update']['perm']
+        c2 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.unicode', text='任务', verify=nfc)
+        self.assertTrue(ok, msg)
+        cur = sch.by_ref(ref); self.assertEqual((cur['pending_update']['perm'], cur['pending_update']['spec']['verify']), (pid, nfc))
+        with P._lock(self.me):   # 批准时按规范化指纹找候选：候选和请求原文即使一 NFC 一 NFD，也是一份内容
+            d = P.load(self.me); x = next(y for y in d['reqs'] if y['id'] == pid)
+            x['exec']['spec']['key_spec']['verify'] = nfd
+            P.save(self.me, d)
+        out = self.b.perm_decide(pid, 'once')
+        self.assertIn('更新', out, out)
+        self.assertEqual(sch.by_ref(ref)['verify'], nfc)
+        self.assertEqual((P.get(self.me, pid) or {}).get('status'), 'allowed')
+
+    def test_keyed_generation_upgrade_missing_fields_are_zero(self):
+        """旧版本状态里没有代次字段：请求和触发器都按 0 读；批准后能执行，下一次内容变化从 1 继续。"""
+        self.add('Max', line='运营')
+        sch, P = self.t._mod('scheduler'), self.t._mod('perms')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.upgrade', text='旧任务')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        c2 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.upgrade', text='新任务', verify='echo one')
+        self.assertTrue(ok, msg); pid = sch.by_ref(ref)['pending_update']['perm']
+        sc = sch.by_ref(ref)
+        sp = Path(sch._p(sc['id']))
+        data = json.loads(sp.read_text())
+        data.pop('generation', None); (data.get('pending_update') or {}).pop('gen', None)
+        sp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        with P._lock(self.me):
+            d = P.load(self.me); x = next(y for y in d['reqs'] if y['id'] == pid); x.pop('gen', None); P.save(self.me, d)
+        keyed_state = Path(self.e.inst) / 'state' / 'keyed.json'
+        if keyed_state.exists(): keyed_state.unlink()
+        out = self.b.perm_decide(pid, 'once')
+        self.assertIn('更新', out, out)
+        cur = sch.by_ref(ref)
+        self.assertEqual((cur['verify'], cur.get('generation', 0)), ('echo one', 0))
+        c3 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', c3, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.upgrade', text='再新任务', verify='echo two')
+        self.assertTrue(ok, msg)
+        cur = sch.by_ref(ref); self.assertEqual((cur.get('generation'), (cur.get('pending_update') or {}).get('gen')), (1, 1))
+
+
+    def test_keyed_candidate_perm_critical_section_serializes_resubmits(self):
+        """受控交错：第一个同键更新还停在权限签发里时，第二个同键更新进不了这个临界区；能进来就说明候选和请求被拆开了。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler'); P = self.me._mod('perms')
+        ctx0 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx0, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.serial', text='旧任务')
+        self.assertTrue(ok, msg); ref = ctx0['_receipt']['ref']
+        orig_ask, orig_mod = P.ask_keyed, self.me._mod
+        entered = {'A': threading.Event(), 'B': threading.Event()}; release = {'A': threading.Event(), 'B': threading.Event()}
+        def wrapped(tk, *args, **kw):
+            ex = args[3] if len(args) > 3 else kw.get('exec_', {})
+            ver = (((ex.get('spec') or {}).get('key_spec') or {}).get('verify') or '')
+            tag = 'A' if ver == 'echo A' else 'B' if ver == 'echo B' else ''
+            if tag:
+                entered[tag].set(); self.assertTrue(release[tag].wait(10), 'test coordination timeout')
+            return orig_ask(tk, *args, **kw)
+        results = {}
+        def submit(tag, text, verify):
+            c = dict(self.ctx)
+            results[tag] = self.cmd('trigger', c, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.serial', text=text, verify=verify)
+        P.ask_keyed = wrapped
+        self.me._mod = lambda name: P if name == 'perms' else orig_mod(name)
+        ta = tb = None
+        try:
+            ta = threading.Thread(target=submit, args=('A', '候选A', 'echo A')); ta.start()
+            self.assertTrue(entered['A'].wait(5), 'A did not reach permission creation')
+            tb = threading.Thread(target=submit, args=('B', '候选B', 'echo B')); tb.start()
+            self.assertFalse(entered['B'].wait(0.3), 'B entered while A still held the candidate/perm critical section')
+            release['A'].set(); ta.join(5)
+            self.assertTrue(entered['B'].wait(5), 'B did not enter after A finished')
+            release['B'].set(); tb.join(5)
+        finally:
+            release['A'].set(); release['B'].set()
+            if ta: ta.join(5)
+            if tb: tb.join(5)
+            self.me._mod = orig_mod; P.ask_keyed = orig_ask
+        self.assertTrue(results['A'][0], results); self.assertTrue(results['B'][0], results)
+        cur = sch.by_ref(ref); pu = cur.get('pending_update') or {}
+        self.assertEqual(((pu.get('candidate') or {}).get('brief'), (pu.get('spec') or {}).get('verify')), ('候选B', 'echo B'))
+        self.assertTrue(pu.get('perm') and pu.get('fp'), pu)
+
+    def test_keyed_candidate_and_perm_commit_before_approval_can_interleave(self):
+        """受控交错：权限单一签发就立刻批准，也必须等候选和请求在同一个临界区落盘完；不会出现“已允许但什么都没生效”。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler'); P = self.me._mod('perms')
+        ctx0 = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx0, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.atomic', text='旧任务')
+        self.assertTrue(ok, msg); ref = ctx0['_receipt']['ref']
+        orig_ask, orig_mod = P.ask_keyed, self.me._mod
+        ran_before_release, approve_result, approve_done = [], [], threading.Event()
+        def wrapped(tk, *args, **kw):
+            out = orig_ask(tk, *args, **kw)
+            pid = out[1]
+            def approve():
+                approve_result.append(self.b.perm_decide(pid, 'once')); approve_done.set()
+            th = threading.Thread(target=approve)
+            th.start(); time.sleep(0.2)
+            ran_before_release.append(approve_done.is_set())
+            wrapped.approver = th
+            return out
+        P.ask_keyed = wrapped
+        self.me._mod = lambda name: P if name == 'perms' else orig_mod(name)
+        try:
+            c2 = dict(self.ctx)
+            ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.atomic', text='新任务', verify='echo ok')
+            self.assertTrue(ok, msg)
+        finally:
+            self.me._mod = orig_mod; P.ask_keyed = orig_ask
+        wrapped.approver.join(5)
+        self.assertEqual(ran_before_release, [False], '批准在候选落盘前就完成了：候选和请求被拆回了两个临界区')
+        self.assertTrue(approve_done.is_set())
+        self.assertIn('更新', approve_result[0], approve_result)
+        cur = sch.by_ref(ref)
+        self.assertEqual((cur['brief'], cur['verify'], bool(cur.get('pending_update'))), ('新任务', 'echo ok', False))
+        pid = approve_result and approve_result[0].split()[0]
+        if pid: self.assertEqual((P.get(self.me, pid) or {}).get('status'), 'allowed')
+
+    def test_keyed_candidate_fingerprint_mismatch_is_superseded_not_allowed(self):
+        """候选内容和请求指纹对不上（旧数据或异常交错留下的状态）：批准回“已被新内容取代”，请求不标 allowed、内容不执行。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler'); P = self.t._mod('perms')
+        ctx = dict(self.ctx)
+        self.assertTrue(self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.mismatch', text='旧任务')[0])
+        ref = ctx['_receipt']['ref']
+        c2 = dict(self.ctx)
+        self.assertTrue(self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.mismatch', text='新任务', verify='echo ok')[0])
+        cur = sch.by_ref(ref); pid = cur['pending_update']['perm']
+        pu = dict(cur['pending_update']); pu['fp'] = '0' * 64
+        sch.patch(self.me, cur['id'], pending_update=pu)
+        out = self.b.perm_decide(pid, 'once')
+        self.assertIn('已被新内容取代', out)
+        self.assertEqual((P.get(self.me, pid) or {}).get('status'), 'superseded')
+        self.assertEqual(sch.by_ref(ref)['brief'], '旧任务')
+
+    def test_keyed_sensitive_update_supersedes_old_pending(self):
+        """同一键待批内容再变：旧权限单作废，旧编号不能再执行；新单批准后生效。"""
+        self.add('Max', line='运营')
+        sch = self.t._mod('scheduler'); P = self.t._mod('perms')
+        ctx = dict(self.ctx)
+        self.assertTrue(self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sup', text='旧任务')[0])
+        ref = ctx['_receipt']['ref']
+        for text, verify in (('候选一', 'echo one'), ('候选二', 'echo two')):
+            c = dict(self.ctx)
+            ok, msg = self.cmd('trigger', c, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sup', text=text, verify=verify)
+            self.assertTrue(ok, msg)
+        cur = sch.by_ref(ref); p2 = cur['pending_update']['perm']; p1 = 'p1'
+        old = P.get(self.me, p1)
+        self.assertEqual(old['status'], 'superseded')
+        out = self.b.perm_decide(p1, 'once')
+        self.assertIn('已被新内容取代', out)
+        self.assertEqual(sch.by_ref(ref)['brief'], '旧任务')
+        out = self.b.perm_decide(p2, 'once')
+        cur = sch.by_ref(ref)
+        self.assertEqual((cur['brief'], cur['verify']), ('候选二', 'echo two'))
+
 
 
 class DocsTest(Base):

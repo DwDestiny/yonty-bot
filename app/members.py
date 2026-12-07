@@ -1042,6 +1042,11 @@ def _sched(tk):
                  session=sc.get("session") or ("接着" if not sc.get("member") and sc.get("ref") in leg else "")) for sc in scs]
 
 
+def spec_version(tk, spec):
+    """键控内容的一小段版本指纹：list 用它区分已生效版和待批版，不展示密钥或长篇任务书。"""
+    return tk._mod("perms").content_fp(spec or {})[:8]
+
+
 def trigger_add(tk, req, ctx, creator):
     """给成员挂触发器：--when 是定时，--source 是外部事件。会话方式：接着（进成员的长期会话）或新开（每次一个新会话）。"""
     m = get(tk, req.get("member"))
@@ -1063,6 +1068,8 @@ def trigger_add(tk, req, ctx, creator):
     sess = req.get("session") or ("接着" if m.get("session") == "接着" else "新开")
     if sess not in SESSIONS: return False, "会话只能是 接着 或 新开"
     if bool(req.get("when")) == bool(req.get("source")): return False, "写 --when（定时）或 --source（外部事件），二选一"
+    key = str(req.get("key") or "")
+    if "key" in req and (e := tk.ops.key_error(key)): return False, e
     brief = (req.get("text") or "").strip()
     if req.get("when") and not brief: return False, "任务书是空的：每次来了要它做什么，从标准输入交"
     if m.get("template") != "协调" and m.get("perms") is None:   # 触发器自己跑，没人盯着：成员从此带范围跑（默认只到项目）
@@ -1074,9 +1081,16 @@ def trigger_add(tk, req, ctx, creator):
         srcs = (wh.conf(tk.CFG, tk.ROOT).get("sources") or {})
         if req["source"] not in srcs: return False, f"没有来源 {req['source']}：config.json 的 webhook.sources 里有：{'、'.join(srcs) or '（还没配）'}"
         if m.get("template") == "评审" and srcs[req["source"]].get("kind") != "github": return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
-        w = wh.add(tk.ROOT, m.get("project") or "w", req["source"], 0, req.get("match") or "", brief[:500], ctx.get("by", ""), member=m["name"], session=sess,
-                   origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
-        tk.decide("挂触发器", member=m["name"], ref=w["ref"], via="外部事件")
+        kw = dict(member=m["name"], session=sess, origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
+        if key:
+            spec = {"kind": "source", "member": m["name"], "project": m.get("project") or "w", "source": req["source"],
+                    "match": req.get("match") or "", "note": brief[:500], "session": sess}
+            w, changed = wh.add(tk.ROOT, m.get("project") or "w", req["source"], 0, req.get("match") or "", brief[:500], ctx.get("by", ""),
+                                key=key, key_spec=spec, **kw)
+            ctx["_receipt"] = {"ref": w["ref"], "changed": changed, "status": w.get("status")}
+        else:
+            w = wh.add(tk.ROOT, m.get("project") or "w", req["source"], 0, req.get("match") or "", brief[:500], ctx.get("by", ""), **kw)
+        tk.decide("挂触发器", member=m["name"], ref=w["ref"], via="外部事件", **({"key": key, "changed": changed} if key else {}))
         return True, f"{w['ref']} 挂在 {m['name']} 身上：{req['source']} 来了事件" + (f"（含“{req['match']}”）" if req.get("match") else "") + f"就交给它，会话{sess}，权限照成员的。"
     sch = tk._mod("scheduler")
     e = effective(tk, m)
@@ -1086,23 +1100,62 @@ def trigger_add(tk, req, ctx, creator):
          "范围-设备": " ".join(e["devices"]), "范围-动作": " ".join(e["actions"]), "探针": req.get("probe") or "", "探针频率": req.get("probe-every") or ""}
     made = []
     # 项目外的部分主人已经批过（成员权限）：按主人给的身份建，不再走同事那套“定时任务要批”
-    ok, msg = sch.create(tk, {k: v for k, v in f.items() if v != ""}, dict(creator, owner=True, private=True), made)
+    F = {x: tk.plabel("sched_field", x, "zh") for x in ("name", "title", "brief", "role", "model", "effort", "verify", "to", "read", "tools", "mcp", "devices", "actions", "probe", "probe_every")}
+    spec = {"kind": "schedule", "member": m["name"], "session": sess, "repo": m["repo"], "when": req["when"], "name": f[F["name"]], "title": f[F["title"]],
+            "brief": brief, "role": f[F["role"]], "model": f[F["model"]], "effort": f[F["effort"]], "verify": tk.norm_verify(f[F["verify"]]), "to": f[F["to"]],
+            "read": sorted((f[F["read"]] or "").split()), "tools": sorted((f[F["tools"]] or "").split()), "mcp": sorted((f[F["mcp"]] or "").split()),
+            "devices": sorted((f[F["devices"]] or "").split()), "actions": sorted((f[F["actions"]] or "").split()),
+            "probe": f[F["probe"]], "probe_every": f[F["probe_every"]], "probe_sig": sch.probe_sig(f[F["probe"]], m["repo"])}
+    outcome = {} if key else None
+    P = tk._mod("perms")
+
+    def issue_perm(ref, cand, fields):
+        sep = "、" if tk.LANG == "zh" else ", "
+        none = tk.tr("common.none")
+        lines = [tk.tr("trigger.perm.intro", ref=ref, member=m["name"], stable_key=key),
+                 tk.tr("trigger.perm.sensitive", fields=sep.join(fields)),
+                 tk.tr("trigger.perm.old_live"),
+                 tk.tr("trigger.perm.when", when=req["when"]), tk.tr("trigger.perm.brief", brief=brief[:1200]),
+                 tk.tr("trigger.perm.verify", verify=tk.norm_verify(f[F['verify']]) or none), tk.tr("trigger.perm.probe", probe=f[F['probe']] or none),
+                 tk.tr("trigger.perm.read", items=sep.join(spec.get("read") or [])), tk.tr("trigger.perm.tools", items=sep.join(spec.get("tools") or [])),
+                 tk.tr("trigger.perm.mcp", items=sep.join(spec.get("mcp") or [])), tk.tr("trigger.perm.devices", items=sep.join(spec.get("devices") or [])), tk.tr("trigger.perm.actions", items=sep.join(spec.get("actions") or []))]
+        exspec = sch.keyed_exec_spec(ref, key, spec)
+        ex = {"type": "schedupd", "ref": ref, "spec": exspec}
+        if caller and isinstance(cand, dict):
+            cand.update(creator=dict(creator, owner=False, private=False, name=caller, member=caller), to_member=to_member)
+        gen = int((cand or {}).get("generation") or 0) if isinstance(cand, dict) else 0
+        _, pid = P.ask_keyed(tk, tk.plabel("perm", "config", "zh"), tk.tr("trigger.perm.title", by=ctx.get("by") or tk.plabel("layer", "ctrl", "zh"), ref=ref), lines,
+                             ex, ref, key, spec, subject=tk.plabel("layer", "ctrl", "zh"), by=ctx.get("by") or "", _in_lock=True, gen=gen)
+        rq = P.get(tk, pid) or {}
+        return {"pid": pid, "fp": P.spec_fp(ex), "gen": int(rq.get("gen") or gen or 0)}
+
+    def withdraw_pending(ref0):
+        if ref0: P.supersede_keyed(tk, "schedupd", ref0, key, _in_lock=True)
+
+    ok, msg = sch.create(tk, {k: v for k, v in f.items() if v != ""}, dict(creator, owner=True, private=True), made,
+                         key=key, key_member=m["name"], key_session=sess, key_spec=spec, outcome=outcome,
+                         keyed_perm=issue_perm if key else None, keyed_withdraw=withdraw_pending if key else None)
     if not ok: return False, msg
     sc = made[-1]
-    sch.patch(tk, sc["id"], member=m["name"], session=sess,
-              **({"creator": dict(creator, owner=False, private=False, name=caller, member=caller), "to_member": to_member} if caller else {}))   # 创建者记成员，不带主人身份
-    tk.decide("挂触发器", member=m["name"], ref=sc["ref"], via="定时", **({"by_member": caller} if caller else {}))
-    return True, msg + f" 挂在 {m['name']} 身上，会话{sess}，权限照成员的。"
+    ref = (outcome or {}).get("ref") or sc["ref"]
+    if key:
+        ctx["_receipt"] = {"ref": ref, "changed": outcome.get("changed") or "created", "status": outcome.get("status") or sc.get("status")}
+        if outcome.get("pending") and outcome.get("pid"): msg = tk.tr("trigger.perm.reply", ref=ref, pid=outcome["pid"])
+    if not key or (outcome.get("changed") != "none" and not outcome.get("pending")):
+        sch.patch(tk, sc["id"], member=m["name"], session=sess,
+                  **({"creator": dict(creator, owner=False, private=False, name=caller, member=caller), "to_member": to_member} if caller else {}))   # 创建者记成员，不带主人身份
+    tk.decide("挂触发器", member=m["name"], ref=sc["ref"], via="定时", **({"by_member": caller} if caller else {}), **({"key": key, "changed": outcome.get("changed")} if key else {}))
+    return True, msg + ("" if (outcome or {}).get("pending") else f" 挂在 {m['name']} 身上，会话{sess}，权限照成员的。")
 
 
 def stop_triggers(tk, name):
     sch, wh = tk._mod("scheduler"), tk._mod("webhook")
     for sc in _sched(tk):
         if sc.get("member") == name and sc["status"] in ("active", "paused", "proposed"):
-            try: sch.patch(tk, sc["id"], status="stopped")
+            try: sch.stop_schedule(tk, sc["id"], by=tk.plabel("actor", "system", "zh"), why=tk.plabel("trigger", "member_exit", "zh"))
             except Exception: pass
     for w in wh.watches(tk.ROOT):
-        if w.get("member") == name and w["status"] == "active": wh.set_status(tk.ROOT, w["ref"], "stopped")
+        if w.get("member") == name and w["status"] == "active": wh.set_status(tk.ROOT, w["ref"], "stopped", by=tk.plabel("actor", "system", "zh"), why=tk.plabel("trigger", "member_exit", "zh"))
 
 
 class FireRefusal:
@@ -1514,9 +1567,11 @@ def command(tk, op, req, ctx):
     if op == "project": return project_command(tk, req, ctx)
     if op == "trigger":
         if do == "list":
-            out = [f"- {x['ref']} 定时 {x['when']} → {x['member']}（{x.get('session') or '新开'}，{x['status']}）" for x in _sched(tk) if x.get("member")
+            sep = "、" if tk.LANG == "zh" else ", "
+            out = [f"- {x['ref']} 定时 {x['when']} → {x['member']}（{x.get('session') or '新开'}，{x['status']}" + (tk.tr("trigger.list.key", stable_key=x["key"]) if x.get("key") else "")
+                   + (tk.tr("trigger.list.pending", live=spec_version(tk, x.get('key_spec')), pending=spec_version(tk, (x.get('pending_update') or {}).get('spec')), fields=sep.join((x.get('pending_update') or {}).get('fields') or [])) if x.get("pending_update") else "") + "）" for x in _sched(tk) if x.get("member")
                    and (not ctx.get("project") or x.get("project") == ctx["project"])]
-            out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{w['status']}）" for w in tk._mod("webhook").watches(tk.ROOT)
+            out += [f"- {w['ref']} 外部事件 {w['source']} → {w['member']}（{w.get('session') or '接着'}，{w['status']}" + (tk.tr("trigger.list.key", stable_key=w["key"]) if w.get("key") else "") + "）" for w in tk._mod("webhook").watches(tk.ROOT)
                     if w.get("member") and (not ctx.get("project") or w.get("project") == ctx["project"])]
             return True, "\n".join(out) or "成员身上还没挂触发器。"
         if not ctx.get("write"): return False, "触发器只由主人私聊这条链上的主控，或带团队的成员挂"
@@ -1530,8 +1585,11 @@ def command(tk, op, req, ctx):
             if caller and not in_scope(tk, caller, (sc or {}).get("member") or wm or "", self_ok=True): return False, f"{ref} 挂的成员不在你的团队里，不能停"
             if sc:
                 if ctx.get("project") and sc.get("project") != ctx["project"]: return False, f"{ref} 不是 {ctx['project']} 的"
-                tk._mod("scheduler").patch(tk, sc["id"], status="stopped"); return True, f"{ref} 停了。"
-            w = tk._mod("webhook").set_status(tk.ROOT, ref, "stopped") if ref else None
+                who = caller or OWNER_PARENT
+                tk._mod("scheduler").stop_schedule(tk, sc["id"], by=who, why="trigger --do stop")
+                return True, f"{ref} 停了。"
+            who = caller or OWNER_PARENT
+            w = tk._mod("webhook").set_status(tk.ROOT, ref, "stopped", by=who, why="trigger --do stop") if ref else None
             return (True, f"{ref} 停了。") if w else (False, f"没有挂在成员身上的 {ref}")
         return False, "--do 只能是 add、stop、list"
     return False, f"不认识 {op}"
