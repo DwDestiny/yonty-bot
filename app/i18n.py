@@ -184,6 +184,7 @@ TEXT = {
     "members.set.done": {"zh": "{name} 改好了（{fields}）。", "en": "{name} updated ({fields})."},
     "members.set.done_next": {"zh": "{name} 改好了（{fields}），下一次开工生效。", "en": "{name} updated ({fields}); it takes effect on the next run."},
     "actions.scope_waiting": {"zh": "已在等主人批准，批下来后直接重试（{pid}）；别再交一份。", "en": "It is already waiting for owner approval; retry directly after approval ({pid}); do not submit another copy."},
+    "actions.scope_revoked": {"zh": "动作 {name} 不在这个成员当前的有效权限范围里，没执行", "en": "action {name} is outside this member's current effective scope; it was not executed"},
     "ops.skillhub.help": {"zh": "SkillHub：登记项目的 skill，挂载或卸载到项目；list 都能看，写操作只在主人私聊这条链上用", "en": "SkillHub: register project skills and mount or unmount them for projects; list is readable, changes only on the owner's private controller chain"},
     "ops.skillhub.do": {"zh": "register 登记；list 列出；mount/unmount 挂载/卸载；delete 删除", "en": "register, list, mount, unmount or delete"},
     "ops.skillhub.name": {"zh": "skill 名：小写字母、数字、短横线，1 到 40 字", "en": "skill name: lowercase letters, digits and hyphens, 1-40 characters"},

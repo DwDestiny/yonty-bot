@@ -162,6 +162,7 @@ class ReviewPostTest(ReviewBase):
 
     def test_comment_goes_through_registered_action_with_values_in_env_only(self):
         self.action()
+        self.approve_review_action()
         t = self.done_task()
         said = self.t._mod('review').post(self.me, t, '结论：有问题\n"; touch /tmp/pwned #\n$(whoami) token=ghp_abcdefghijk1234')
         self.assertIn('pr-review', said)
@@ -177,29 +178,61 @@ class ReviewPostTest(ReviewBase):
         self.assertIn('没贴到', said); self.assertIn('actions/_pr-review.json', said)
         self.assertTrue(any(d.get('pr') == f'{SLUG}#7' for d in self.decisions('评审没发出')))
 
-    def test_dangerous_action_waits_for_owner_unless_member_approved(self):
+    def test_dangerous_action_outside_member_scope_is_not_posted_or_asked(self):
+        """评审成员当前有效范围里没有 pr-review：服务不代贴，也不另发动作权限请求绕过成员范围。"""
         self.action(danger='对外')
         t = self.done_task()
         said = self.t._mod('review').post(self.me, t, '意见')
-        self.assertFalse(self.out.exists(), '没批的成员：不直接发，发权限请求'); self.assertIn('权限请求', said)
+        self.assertFalse(self.out.exists(), said); self.assertIn('没贴到', said); self.assertIn('不在', said)
         reqs = [r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act']
-        self.assertEqual(len(reqs), 1)
-        self.t.update(t['id'], status='done', _force=True)
-        n_ev, n_tasks = len(self.t.events(t['id'])), len(self.t.all_tasks())
-        self.b.perm_command(self.e.ev(f"/allow {reqs[0]['id']}"), f"/allow {reqs[0]['id']}", True)   # 主人点允许：服务执行动作，贴一次
-        self.assertTrue(self.out.exists()); first = self.out.read_text(); self.assertIn('意见', first)
-        self.e.tick(); self.e.tick()
-        self.assertEqual(self.out.read_text(), first, '只贴一次')
-        self.assertEqual((self.t.load(t['id'])['status'], len(self.t.all_tasks())), ('done', n_tasks), '批准的结果进评审任务的收件箱，不叫醒它再评一轮、不另起任务')
-        self.assertEqual(len([r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act']), 1, '没有第二个权限请求')
+        self.assertEqual(reqs, [], '成员有效范围外不发起会绕过范围的动作批准')
 
     def test_member_with_approved_action_posts_directly(self):
         self.action(danger='对外')
-        d = self.M.load(self.me); d['members']['评审员']['approved'] = {'actions': ['pr-review'], 'agent': 'devin'}; self.M.save(self.me, d)
+        d = self.M.load(self.me); d['members']['评审员']['approved'] = {'actions': ['pr-review'], 'agent': 'devin'}; d['members']['评审员'].setdefault('perms', {})['actions'] = ['pr-review']; self.M.save(self.me, d)
         t = self.done_task()
         said = self.t._mod('review').post(self.me, t, '意见2')
         self.assertTrue(self.out.exists(), said); self.assertIn('意见2', self.out.read_text())
         self.assertEqual([r for r in self.t._mod('perms').load(self.me)['reqs'] if r['exec']['type'] == 'act'], [], '成员已获批这个动作：不再问主人')
+
+
+    def narrow_review_member(self):
+        p = Path(self.e.inst) / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['members']['评审员'].setdefault('perms', {})['actions'] = ['x-other']
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def approve_review_action(self):
+        p = Path(self.e.inst) / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        m = d['members']['评审员']
+        m.setdefault('perms', {})['actions'] = ['pr-review']
+        m['approved'] = {'actions': ['pr-review'], 'agent': 'devin', 'by': '测试', 'at': 1}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def test_revoked_member_action_scope_blocks_service_post(self):
+        """主人把成员动作范围收窄后，历史 approved 里即使还留着 pr-review，服务代贴评论也不执行。"""
+        self.action(danger='对外')
+        self.approve_review_action()
+        t = self.done_task()
+        self.t._mod('review').post(self.me, t, '批准时意见')
+        self.assertTrue(self.out.exists()); self.out.unlink()
+        self.narrow_review_member()
+        said = self.t._mod('review').post(self.me, t, '收回后意见')
+        self.assertFalse(self.out.exists(), said)
+        self.assertIn('没贴到', said); self.assertIn('不在', said)
+
+    def test_always_rule_does_not_widen_review_member_scope(self):
+        """“总是允许”只是在范围内不用再问：成员当前有效范围里没有 pr-review 时，服务代贴评论仍不执行。"""
+        self.action(danger='对外')
+        self.approve_review_action()
+        pp = Path(self.e.inst) / 'state' / 'perms.json'
+        pp.write_text(json.dumps({'seq': 0, 'reqs': [], 'superseded': [], 'rules': {'评审员': [{'kind': '对外', 'key': 'pr-review', 'by': '主人', 'at': 1, 'pid': 'p0', 'agent': 'devin', 'fp': ''}]}}, ensure_ascii=False), encoding='utf-8')
+        t = self.done_task()
+        self.narrow_review_member()
+        said = self.t._mod('review').post(self.me, t, '收回后意见')
+        self.assertFalse(self.out.exists(), said)
+        self.assertIn('没贴到', said); self.assertIn('不在', said)
 
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
@@ -224,7 +257,7 @@ class ReviewHardBlockTest(ReviewBase):
         self.widen_member()   # 成员自己的权限、模板写了 Bash、Edit、Write：评审任务照样不给
         t = self.fire_task()
         sc = json.loads(Path(t['scope']).read_text())
-        self.assertEqual((sc['tools'], sc['mcp'], sc['devices'], sc['actions']), (['Read', 'Grep', 'Glob'], [], [], []))
+        self.assertEqual((sc['tools'], sc['mcp'], sc['devices'], sc['actions']), (['Read', 'Grep', 'Glob'], [], [], ['pr-review']))
         self.assertNotEqual(Path(t['scope']).name, 'scope.json', '单独一份文件，不和成员平时那份互相覆盖')
         for tool, ti in (('Bash', {'command': 'git diff origin/main...HEAD'}), ('Bash', {'command': 'python3 -m unittest discover tests'}), ('Bash', {'command': 'gh pr review 7 --approve'}),
                          ('Write', {'file_path': str(self.e.repo / 'x.txt'), 'content': 'x'}), ('Edit', {'file_path': str(self.e.repo / 'c0.txt'), 'old_string': 'a', 'new_string': 'b'}),

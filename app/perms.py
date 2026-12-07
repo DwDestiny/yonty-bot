@@ -108,6 +108,17 @@ def rule_for(tk, subject, kind, key, agent=None):
     return None
 
 
+def act_scope_ok(tk, exec_, to, key):
+    """“总是允许”只表示在范围内不用再问。服务代成员执行动作时，先查这个任务当前的有效范围；判不了就当不在范围内。"""
+    if (exec_ or {}).get("type") != "act" or not (to or {}).get("task"): return True
+    try:
+        t = tk.load(int((to or {}).get("task"))) or {}
+        es = tk.members.effective_scope(tk._me(), t)
+        return not es.get("restricted") or key in (es.get("actions") or [])
+    except Exception:
+        return False
+
+
 def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, agent=None, by="", channel=None):
     """记一条请求。主体有盖得住的“总是允许”就返回 ("auto", 规则)，由调用方当场照批了办；不然落单等 bridge 发给主人，返回 ("pending", pN)。
     exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。"""
@@ -116,7 +127,7 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
     fp = spec_fp(exec_)
     if can_always:
         r = rule_for(tk, subject, kind, key, agent)
-        if r and (r.get("fp") or "") == fp:
+        if r and (r.get("fp") or "") == fp and act_scope_ok(tk, exec_, to, key):
             tk.decide("权限自动允许", subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
             return "auto", r
         if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))

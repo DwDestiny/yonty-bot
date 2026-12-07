@@ -498,18 +498,9 @@ def _read_scope(tk, path):
 
 
 def _scope_kind(t, sc):
-    """范围是成员底稿还是任务自己的一份。新任务写在任务和范围文件里；旧快照只按内容里的明确线索认，不认 scheduler 为回报补的 member。"""
-    tk_kind, sc_kind = t.get("scope_kind") or "", sc.get("scope_kind") or ""
-    if tk_kind and sc_kind and tk_kind != sc_kind: return "bad"
-    k = tk_kind or sc_kind
-    if k in ("member", "task"): return k
-    if k: return "bad"
-    if t.get("schedule") or t.get("review"): return "task"
-    live = sc.get("live")
-    if isinstance(live, list): return "member" if any(x in live for x in LIVE_SCOPE_KEYS) else "task"
-    if not sc.get("member"): return "task"
-    base = os.path.basename(t.get("scope") or "")
-    return "member" if base == "scope.json" else "task"
+    """范围种类只认任务记录里服务写下的 scope_kind。没有这个字段的旧任务一律按最窄的任务自带范围处理，绝不用成员、文件名或 live 猜成成员现读。"""
+    k = t.get("scope_kind") or "task"
+    return k if k in ("member", "task") else "bad"
 
 
 def effective_scope(tk, task, sc=None):
@@ -520,6 +511,11 @@ def effective_scope(tk, task, sc=None):
     if t.get("schedule") and not t.get("scope"): _scope_refuse(tk, "schedule scope file is missing")
     if not t.get("member") and not t.get("scope"):
         return {"read": [], "tools": [], "mcp": [], "actions": None, "devices": None, "to": "", "restricted": False, "scope_kind": "none", "member": ""}
+    if t.get("scope") and not t.get("scope_kind") and sc is None:
+        freezer = getattr(tk, "freeze_legacy_scope", None)
+        if not callable(freezer): _scope_refuse(tk, "legacy scope has no scope kind")
+        t = freezer(t) or {}
+        if not t: _scope_refuse(tk, "legacy scope could not be frozen")
     sc = _read_scope(tk, t.get("scope")) if t.get("scope") and sc is None else dict(sc or {})
     if t.get("scope"):
         bad = _scope_shape(sc)
@@ -1392,7 +1388,8 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if schedule: kw["schedule"] = schedule
     task_round = tools is not None or bool(schedule) or not (extra or {}).get("chat")
     given_scope = (extra or {}).get("scope")
-    if not given_scope:
+    if given_scope: kw["scope"] = given_scope
+    else:
         if tools is not None: kw["scope"] = scope_file(tk, m, schedule, to, tools=tools, tag="forced")
         elif scoped(m) or schedule: kw["scope"] = scope_file(tk, m, schedule, to, task_scope=task_round)
     if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"

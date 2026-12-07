@@ -520,6 +520,34 @@ def _freeze_scope(n, fields):
     fields["scope"] = dst
 
 
+def freeze_legacy_scope(t):
+    """升级前建的任务没有 scope_kind：按最窄的解释补成任务自带范围，并把当时那份范围复制进本任务目录。
+    返回补好的任务；读不到或复制不成返回 None（调用方按拒绝处理）。已带 scope_kind 的原样返回。"""
+    if not t or not t.get("scope") or t.get("scope_kind"): return t
+    tid = t.get("id")
+    if not isinstance(tid, int): return None
+    lock = os.path.join(tdir(tid), ".scope-freeze.lock")
+    try:
+        with _Lock(lock):
+            cur = load(tid) or dict(t)
+            if cur.get("scope_kind"): return cur
+            src = cur.get("scope") or ""
+            try:
+                with open(src, encoding="utf-8") as f: txt = f.read()
+            except (OSError, UnicodeDecodeError): return None
+            dst = os.path.join(tdir(tid), "scope-legacy.json")
+            if os.path.realpath(dst) != os.path.realpath(src) and not os.path.exists(dst): fsio.write(dst, txt)
+            try: sc = json.loads(txt)
+            except ValueError: sc = {}
+            kv = {"scope": dst, "scope_kind": "task"}
+            if "scope_member" not in cur:
+                owner = (sc.get("scope_member") or sc.get("member") or "") if isinstance(sc, dict) else ""
+                if not owner and cur.get("member") and not cur.get("schedule"): owner = cur.get("member") or ""
+                kv["scope_member"] = owner
+            return update(tid, _force=True, _touch=False, **kv)
+    except (OSError, ValueError): return None
+
+
 def create(**fields):
     r = roles().get(fields.get("role") or "")
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
@@ -546,6 +574,8 @@ def create(**fields):
             if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
         if fields.get("scope") and not fields.get("scope_kind"):
             fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
+        if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
+            raise ValueError("task scope_kind must be member or task")
         if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
             fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
         _freeze_scope(n, fields)
@@ -628,6 +658,8 @@ def migrate():
             kv = dict(project=proj, num=next_num(proj, done), legacy=t["id"])
             update(t["id"], _force=True, _touch=False, **kv)
             done.append(dict(t, **kv))
+        for t in tasks_:
+            if t.get("scope") and not t.get("scope_kind"): freeze_legacy_scope(t)   # 升级时先把旧范围定格，不等到批准后第一次调用
         return len(todo)
 
 def _append(tid, name, obj):

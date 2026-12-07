@@ -304,6 +304,12 @@ def approve(tk, aid, yes=True, why=""):
     a = get(tk, x["name"])
     if not a: return f"动作 {x['name']} 已经不在登记里了。"
     if yes:
+        if x.get("task"):
+            t = tk.load(int(x["task"])) or {}
+            base = tk._me() if callable(getattr(tk, "_me", None)) else tk
+            es = tk.members.effective_scope(base, t)
+            if es.get("restricted") and x["name"] not in (es.get("actions") or []):
+                raise ValueError(tk.tr("actions.scope_revoked", name=x["name"]))
         rc, out, xid = execute(tk, a, x["params"], x["name"], x["by"], x.get("subject", ""))
         x.update(status="done", rc=rc, run=xid)
         msg = f"{why or '主人允许了'}动作 {x['name']}，服务已执行（{xid}，退出码 {rc}）：\n{shown(tk, out)}"

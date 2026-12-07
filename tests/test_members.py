@@ -365,6 +365,58 @@ class LiveScopeTest(Base):
             self.outbox_act(t, 'x-post')
 
 
+    def test_legacy_tasks_without_scope_kind_freeze_as_task_scope_on_upgrade(self):
+        """升级前没有 scope_kind 的在跑任务：第一次判定时把当时那份范围复制进任务目录，补成 task；主人后来加权限不放大。"""
+        self.act('x-post')
+        for kind in ('member', 'trigger', 'schedule', 'review'):
+            with self.subTest(kind=kind):
+                name = 'L' + kind
+                self.add(name, actions='x-post', tools='Read Bash')
+                sc = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': [], 'actions': [], 'to': '主控', 'member': name}
+                if kind == 'schedule': sc['schedule'] = 'proj#S991'
+                sp = self.e.work / f'legacy-{kind}.json'; sp.write_text(json.dumps(sc), encoding='utf-8')
+                req = {'channel': 'feishu', 'id': 'schedule' if kind == 'schedule' else 'trigger', 'name': kind, 'owner': False}
+                kw = {'schedule': 'proj#S991'} if kind == 'schedule' else {}
+                if kind == 'review': kw['review'] = {'pr': 1}
+                t = self.e.task(member=name, thing='旧-' + kind, status='running', owner=False, requester=req, scope=str(sp), **kw)
+                tp = Path(self.t.tdir(t['id'])) / 'task.json'
+                obj = json.loads(tp.read_text(encoding='utf-8'))
+                obj.pop('scope_kind', None); obj.pop('scope_member', None); obj['scope'] = str(sp)   # origin/main 的形状：共享范围文件，任务记录没有范围种类
+                tp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+                    self.outbox_act(t, 'x-post')
+                mig = self.t.load(t['id'])
+                self.assertEqual((mig.get('scope_kind'), mig.get('scope_member')), ('task', name))
+                self.assertEqual(Path(mig['scope']).name, 'scope-legacy.json')
+                aid = [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending' and a.get('member') == name][-1]['id']
+                self.assertIn('批了', self.M.approve(self.me, aid))
+                sc['actions'] = ['x-post']; sp.write_text(json.dumps(sc), encoding='utf-8')   # 旧共享文件后来被重写，也不能影响已冻结的这一轮
+                with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+                    self.outbox_act(t, 'x-post')
+
+
+    def test_legacy_frozen_scope_keeps_existing_actions_but_revocation_tightens(self):
+        """旧任务冻结的是升级时已有的快照：当时已批的动作仍可用；成员后来被收回，交集马上收紧。"""
+        self.act('x-post')
+        self.add('Keep', actions='x-post', tools='Read Bash')
+        aid = [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending' and a.get('member') == 'Keep'][-1]['id']
+        self.M.approve(self.me, aid)
+        sc = {'read': [], 'tools': ['Read', 'Bash'], 'mcp': [], 'devices': [], 'actions': ['x-post'], 'to': '主控', 'member': 'Keep'}
+        sp = self.e.work / 'legacy-keep.json'; sp.write_text(json.dumps(sc), encoding='utf-8')
+        t = self.e.task(member='Keep', thing='旧-保留', status='running', owner=False, requester={'channel': 'feishu', 'id': 'trigger', 'name': '触发', 'owner': False}, scope=str(sp))
+        tp = Path(self.t.tdir(t['id'])) / 'task.json'
+        obj = json.loads(tp.read_text(encoding='utf-8'))
+        obj.pop('scope_kind', None); obj.pop('scope_member', None); obj['scope'] = str(sp)
+        tp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        self.assertIn('跑完了', self.outbox_act(t, 'x-post'))
+        mp = Path(self.e.inst) / 'state' / 'members.json'
+        d = json.loads(mp.read_text(encoding='utf-8'))
+        d['members']['Keep']['perms']['actions'] = []
+        mp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.outbox_act(t, 'x-post')
+
+
 class HandOverTest(Base):
     def test_scoped_vendor_member_fails_with_reason_not_lost(self):
         """带权限的 agy 成员沙箱没搭成：不换 Claude 接手，按失败收、写明原因，上级看得到。"""

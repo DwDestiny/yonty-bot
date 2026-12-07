@@ -29,6 +29,17 @@ class Base(unittest.TestCase):
     def act(self, name, **spec):
         (self.e.inst / 'actions' / f'{name}.json').write_text(json.dumps(spec), encoding='utf-8')
 
+    def fake_members(self, names=('Max', 'Kid'), actions=('post', 'fix', 'grantish')):
+        """动作权限测试里手工造的任务要对应真实成员：成员档案最小形状，动作已在当前有效范围内。"""
+        p = self.e.inst / 'state' / 'members.json'
+        try: d = json.loads(p.read_text(encoding='utf-8'))
+        except Exception: d = {}
+        d.setdefault('members', {}); d.setdefault('approvals', []); d.setdefault('seq', 0)
+        for n in names:
+            d['members'][n] = {'name': n, 'status': 'active', 'agent': 'claude', 'project': '', 'repo': '', 'session': '接着',
+                               'perms': {'actions': list(actions)}, 'approved': {'actions': list(actions), 'agent': 'claude', 'by': '测试', 'at': 1}}
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
     def owner(self, text, sender=OWNER):
         return self.b.perm_command(self.e.ev(text, sender=sender), text, sender == OWNER)
 
@@ -57,6 +68,7 @@ class ActionPermTest(Base):
         super().setUp()
         self.act('post', script='echo "POSTED $ACT_TEXT" >> posted.txt; echo UNDO_REF=r-$ACT_TEXT', params={'text': r'[\s\S]{1,50}'},
                  danger='对外', daily=3, deny={'text': ['保证']}, undo={'script': 'echo "UNDONE $ACT_REF" >> posted.txt'})
+        self.fake_members()
         self.task = self.e.task(owner=True, member='Max', thing='主线')
         self.me = self.t.dl.task_sender(self.tk, self.task)
 
@@ -97,6 +109,18 @@ class ActionPermTest(Base):
         self.assertEqual(self.lines(), ['POSTED a'], '同时按两次只办一次')
         self.assertIn('已允许，不用再办', self.owner('/allow p1'))
 
+    def test_approval_rechecks_current_effective_scope_before_execution(self):
+        """等主人批准期间成员动作范围被收回：点允许也不执行，说明原因，不拿批准时的旧范围放行。"""
+        self.acts.request(self.tk, 'post', {'text': 'a'}, self.me)
+        p = self.e.inst / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['members']['Max']['perms']['actions'] = []
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        r = self.owner('/allow p1')
+        self.assertIn('没办成', r); self.assertIn('不在', r)
+        self.assertEqual(self.lines(), [], '收回后批准也不执行')
+        self.assertEqual(self.req('p1')['status'], 'pending')
+
     def test_legacy_category(self):
         self.act('fix', script='echo FIX >> posted.txt', category='修补')
         self.act('grantish', script='echo G >> posted.txt', category='授权')
@@ -109,6 +133,7 @@ class ActionPermTest(Base):
 class TimeoutTest(Base):
     def test_timeout_denies_holds_and_late_allow_resumes(self):
         self.act('post', script='echo POSTED >> posted.txt', danger='花钱')
+        self.fake_members(('Max',))
         t = self.e.task(owner=True, member='Max', thing='主线', status='waiting')
         self.acts.request(self.tk, 'post', {}, self.t.dl.task_sender(self.tk, t))
         with self.P._lock(self.tk):
@@ -170,6 +195,7 @@ class CardTest(Base):
         self.act('post', script='echo POSTED >> posted.txt', danger='对外')
 
     def test_click_only_by_owner_with_nonce(self):
+        self.fake_members(('Max',))
         self.acts.request(self.tk, 'post', {}, self.t.dl.task_sender(self.tk, self.e.task(owner=True, member='Max', thing='主线')))
         self.b.perm_tick()
         x = self.req('p1'); self.assertEqual(x['how'], 'card'); self.assertTrue(x['nonce'])
@@ -206,6 +232,7 @@ class EntryTest(Base):
     """新命令从真的入口进（dispatch），服务当场回，不起模型的一轮。"""
     def test_commands_answered_by_service(self):
         self.act('post', script='echo POSTED >> posted.txt', danger='对外')
+        self.fake_members(('Max',))
         me = self.t.dl.task_sender(self.tk, self.e.task(owner=True, member='Max', thing='主线'))
         for i in range(3): self.acts.request(self.tk, 'post', {}, me)
         cases = [('/perms', {}), ('/allow p1', {}), ('/always p2', {}), ('/deny p3', {}),
@@ -499,6 +526,21 @@ class ScopeMatrixTest(Base):
         dev = (root / 'devices.py').read_text(encoding='utf-8')
         self.assertNotIn('members.json", encoding', dev, '设备钩子不再自己读成员档案')
         self.assertIn('effective_scope', dev)
+
+
+    def test_always_action_rule_is_checked_against_current_effective_scope(self):
+        """perms 判“总是允许”时先查任务当前有效范围：范围收回后只返回待批，不自动放行；恢复范围内才自动。"""
+        t = self.e.task(owner=True, member='M', thing='矩阵-总是允许', status='running')
+        ex = {'type': 'act', 'ref': 'm.a1'}
+        st, pid = self.P.ask(self.tk, '对外', '要做动作 note', [], ex, subject='M', key='note', to={'task': t['id']}, agent='claude')
+        self.assertEqual(st, 'pending')
+        self.P.decide(self.tk, pid, 'always', '主人', {'act': lambda tk, x, yes, why: 'ok'})
+        self.set_approved('M', actions=(), devices=())
+        st2, pid2 = self.P.ask(self.tk, '对外', '要做动作 note', [], dict(ex, ref='m.a2'), subject='M', key='note', to={'task': t['id']}, agent='claude')
+        self.assertEqual(st2, 'pending', '有效范围外：总是允许不能自动执行')
+        self.set_approved('M', actions=('note',), devices=('testbox',))
+        st3, rule = self.P.ask(self.tk, '对外', '要做动作 note', [], dict(ex, ref='m.a3'), subject='M', key='note', to={'task': t['id']}, agent='claude')
+        self.assertEqual(st3, 'auto', '回到有效范围内：总是允许才不用再问')
 
 
 if __name__ == '__main__':
