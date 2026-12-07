@@ -505,6 +505,7 @@ class SetupWizardTest(unittest.TestCase):
                                 ("feishu", {"app_id": {"app_id": "x"}}, "app_id"),
                                 ("generate", {"instance_dir": "x", "name": ["ok", 5]}, "name"),
                                 ("generate", "x", "generate"), ("credentials", "x", "credentials"), ("feishu", "x", "feishu"),
+                                ("api_base", {"url": "https://example.invalid"}, "api_base"), ("api_base", 5, "api_base"),
                                 ("steps", {"generate": {"instance": ["x"]}}, "instance")):
             with self.subTest(key=key, val=val):
                 with self.assertRaisesRegex(ValueError, named): self.run_wizard(self.answers(**{key: val}))

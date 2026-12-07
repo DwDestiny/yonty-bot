@@ -79,6 +79,7 @@ class AnswerBook:
         "bot_open_id": ("bot_open_id", "bot_id_open", "机器人open_id"),
         "owner_userid": ("owner_userid", "wecom_owner", "主人userid"),
         "app_id": ("app_id", "appId", "appid", "feishu_app_id"),
+        "api_base": ("api_base",),
         "app_secret": ("app_secret", "appSecret", "secret", "feishu_app_secret"),
         "bot_id": ("bot_id", "wecom_bot_id"),
         "bot_secret": ("bot_secret", "wecom_secret", "wecom_bot_secret", "secret"),
@@ -639,7 +640,6 @@ class Wizard:
                 raise StepFailure(self.T("setup.model_not_in_list", model=model), self.T("setup.model_not_in_list_how", agent=row["label"]))
             self.say(self.T("setup.agent_model_chosen", agent=row["label"], model=model))
         agent_explicit = bool(typed) if self.interactive else bool(self.answers.peek("agent", "controller"))
-        self.answer_explicit[("controller", "agent")] = agent_explicit
         self.data["controller"] = {"agent": raw, "model": model, "agent_explicit": agent_explicit, "model_explicit": model_explicit}
         self.data["steps"]["controller"] = "done"
 
