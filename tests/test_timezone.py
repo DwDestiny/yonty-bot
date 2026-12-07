@@ -135,6 +135,7 @@ class ScaffoldTimezoneTest(unittest.TestCase):
 
     def test_existing_instance_upgrade_fills_beijing_timezone(self):
         """低于 6.0 的实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
+        self.test_timezone_write_rereads_config_before_patching()
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -162,6 +163,13 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.inst / 'config.json').read_bytes(), before)
         self.assertNotIn('补了 Asia/Shanghai', r.stdout)
+
+    def test_timezone_write_rereads_config_before_patching(self):
+        """升级写 timezone 前必须重读 config.json；删掉重读后，主人刚写入的合法 timezone 会被补写盖掉。"""
+        src = (ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8')
+        body = src[src.index('def write_timezone_cfg(value):'):src.index('TZ_WRITTEN = ""')]
+        self.assertLess(body.index('with open(CFG_FILE, encoding="utf-8") as f: current = json.load(f)'), body.index('cur = current.get("timezone")'))
+        self.assertIn('if isinstance(cur, str) and cur.strip(): return ""', body)
 
     def test_previous_version_upgrade_keeps_schedule_clock(self):
         """上一版实例升级到本版：同一个每天 09:00，升级前后算出的下次运行时刻一致。"""
@@ -446,6 +454,19 @@ class TokyoDisplayMutationTest(unittest.TestCase):
             e.b.retro_tick(now=1798819200)     # 2027-01-01 16:00 UTC；东京已是周六 01:00，UTC 还在周五
             return str(e.b.load(e.b.RETRO_LAST, {}).get('last'))
 
+        cross = 1798819200   # 2027-01-01 16:00 UTC；东京已经是 2027-01-02 01:00，正好跨日
+
+        def spend_probe():
+            os.makedirs(e.t.STORE, exist_ok=True)
+            with open(os.path.join(e.t.STORE, 'spend.jsonl'), 'w', encoding='utf-8') as f:
+                f.write(json.dumps({'day': '2027-01-01', 'at': cross, 'task': 'old', 'usd': 5.0}) + '\n')
+                f.write(json.dumps({'day': '2027-01-02', 'at': cross, 'task': 'new', 'usd': 2.0}) + '\n')
+            with mock.patch('time.time', return_value=cross): return str(e.t.spent_today())
+
+        def progress_probe():
+            with mock.patch('time.time', return_value=cross):
+                return e.t.dl.progress_key(e.t._me(), e.task(schedule='proj#S1'))
+
         rows = [
             ('留言箱时间', lambda: e.t.members.mail_text([{'who': '负责人', 'ts': ts, 'text': '看看'}], e.t.CFG), want, wrong),
             ('抄送账', lambda: (e.t.fsio.write(e.b.CC_FILE, json.dumps({'ts': ts, 'who': '成员甲', 'dir': '回主人', 'text': '账'}, ensure_ascii=False) + '\n'), e.b.cc_text())[1], '17:40', '08:40'),
@@ -455,8 +476,10 @@ class TokyoDisplayMutationTest(unittest.TestCase):
             ('权限卡片', perm_probe, want, wrong),
             ('/quota 恢复', lambda: (quota_seed(), quota_probe())[1], want, wrong),
             ('retro_tick', retro_probe, '2027-01-02', '2027-01-01'),
+            ('日花费的“今天”', spend_probe, '2.0', '5.0'),
+            ('定时进度日键', progress_probe, 'sched:proj#S1:2027-01-02', 'sched:proj#S1:2027-01-01'),
         ]
-        self.assertEqual(8, len(rows))
+        self.assertEqual(10, len(rows))
         for name, probe, good, bad in rows:
             with self.subTest(point=name):
                 out = probe()
