@@ -1192,6 +1192,50 @@ class QuoteAfterRenames(AN.WithMax):
         self.assertEqual((TB.member_key(self.t, "Lin"), TB.member_key(self.t, "Ann")), ("Kid", "Max"))
 
 
+# ---------- 任务里照任务书写的“成员 X”：按名字认到的成员比这个任务建得晚，不投给它 ----------
+class LateMember(AN.WithMax):
+    """Kid 的任务书里写着“用 tasks.py send --to 成员 Bo 把结果交给 Bo”。底座本身没有测试。"""
+
+    def setUp(self):
+        super().setUp()
+        self.M, self.me = self.t.members, self.t._me()
+        self.added("Bo", title="文案", parent="Max")
+        self.added("Kid", title="助理", parent="Max")
+        self.task = self.e.task(member="Kid", thing="成员-Kid", status="running", title="照任务书投结果", brief="做完以后用 tasks.py send --to 成员 Bo --kind 留言 把结果交给 Bo。")
+
+    def says(self, to, mark):
+        return self.t.dl.submit(self.me, dict(self.t.dl.task_sender(self.me, self.t.load(self.task["id"])), owner=False), to, "留言", mark)
+
+    def landed(self, mark):
+        return sorted({(x.get("member"), x["id"]) for x in self.t.all_tasks() if any(mark in (i.get("text") or "") for i in self.t.inbox_items(x["id"]))})
+
+    def test_name_that_went_to_a_member_built_after_the_task_goes_to_the_upper(self):
+        """任务书写下的时候 Bo 是最早那个；Bo 退场、又来了一个叫 Bo 的（建得比任务晚）：照任务书投“成员 Bo”不落到新的 Bo 手里，
+        交上级，回执里说清并给出能用的写法；照着写 =键 就投给它。"""
+        self.assertIs(self.turn(["member", "--do", "retire", "--name", "Bo", "--why", "走了"])[0]["ok"], True)
+        self.added("Bo", title="新来的", parent="Max")
+        self.assertEqual(TB.member_key(self.t, "Bo"), "Bo-2")
+        out = self.says("成员 Bo", "照任务书交给Bo")
+        self.assertRegex(out, r"^没投给成员 Bo：它是这个任务建了以后才建的")
+        self.assertIn("这次交给上级 Max", out); self.assertIn("写 send --to 成员 =Bo-2", out)
+        self.assertEqual([m for m, _ in self.landed("照任务书交给Bo")], ["Max"], "交上级，不落到新的 Bo 手里")
+        out = self.says("成员 =Bo-2", "明确指名给新Bo")
+        self.assertIn("已送到 Bo", out, out)
+        self.assertEqual([m for m, _ in self.landed("明确指名给新Bo")], ["Bo-2"], "写 =键 的是明确指人，放行")
+
+    def test_member_that_was_there_when_the_task_was_written_is_reached_by_any_of_its_names(self):
+        """任务书写下时就在的成员：照它现在的名字、改名前的名字（键）写都投得到（新任务、改过名都一样），不受这条规矩影响。"""
+        self.assertIs(self.M.rename(self.me, "Bo", "Bao")[0], True)
+        for to, mark in (("成员 Bao", "现在的名字"), ("成员 Bo", "改名前的名字"), ("成员 =Bo", "写 =键")):
+            with self.subTest(to):
+                self.assertIn("已送到 Bao", self.says(to, mark), to)
+                self.assertEqual([m for m, _ in self.landed(mark)], ["Bo"])
+        later = self.e.task(member="Kid", thing="成员-Kid", status="running", title="后来建的任务", brief="之后再投")
+        self.t.update(self.task["id"], status="done", _force=True)
+        self.assertIn("已送到 Bao", self.t.dl.submit(self.me, dict(self.t.dl.task_sender(self.me, later), owner=False), "成员 Bao", "留言", "后来建的"))
+        self.assertEqual([m for m, _ in self.landed("后来建的")], ["Bo"])
+
+
 # ---------- 约定 8：退回上一个版本 ----------
 class RollbackReads(AlwaysRule, AN.WithMax):
     """升级到这个版本、改过名、建过成员、派过活、挂过触发器、批过权限之后退回上一个版本：上一个版本的代码读同一份状态，

@@ -514,6 +514,8 @@ TEXT = {
     "member.ref_gone": {"zh": "“发给”里写的 {raw} 已经找不到原来的成员，按原成员已退场办：这次的结果交给上级 {who}",
                         "en": "the member written as {raw} in this “to” is gone, so it is treated as retired: this result goes to the upper {who}"},
     "member.ref_gone_short": {"zh": "上级 {who}（“发给”里写的 {raw} 已经找不到原来的成员）", "en": "its upper {who} ({raw} in the “to” can no longer be found)"},
+    "member.ref_late": {"zh": "没投给成员 {raw}：它是这个任务建了以后才建的（现在的名字 {name}，内部标识 {ident}），任务书写下时指的不是它。这次交给上级 {who}；确实要给它，写 send --to 成员 ={ident}。",
+                         "en": "Not delivered to member {raw}: it was created after this task (now named {name}, identifier {ident}), so it is not who the brief meant. Handed to the upper {who}; to reach it on purpose write send --to 成员 ={ident}."},
     "deliver.scope_only": {"zh": "这个定时任务只能投给 {to}（范围里的“发给”），没送", "en": "This scheduled run may only deliver to {to} (the “to” in its scope file); not sent"},
     "perms.subject_gone": {"zh": "成员 {ident}（档案不在了；按内部标识写 ={ident}）", "en": "member {ident} (record removed; write ={ident} for its identifier)"},
     "perms.subject_retired": {"zh": "成员 {name}（已退场；按内部标识写 ={ident}）", "en": "member {name} (retired; write ={ident} for its identifier)"},

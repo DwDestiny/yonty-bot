@@ -94,10 +94,11 @@ def task_sender(tk, t):
 
 
 
+UPPER = "上级"   # 成员的上级（主人或另一个成员）：成员任务往上交的写法，服务按成员档案算
 def parse_target(s, sender):
     s = (s or "").strip()
     if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}
-    if s == "上级": return {"to": "上级"}   # 5.0：成员的上级（主人或另一个成员），服务按成员档案算
+    if s == UPPER: return {"to": UPPER}   # 5.0：成员的上级（主人或另一个成员），服务按成员档案算
     m = re.match(r"成员\s+(\S+)$", s)
     if m: return {"to": MEMBER, "name": m.group(1)}
     m = re.match(r"事\s+([^/\s]+)/(\S+)$", s)
@@ -187,12 +188,16 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if kind not in CATS: raise ValueError(f"类别只能是：{'、'.join(CATS)}")
     tg = parse_target(to_s, sender)
     if not tg: raise ValueError(f"目标只能是：{TARGETS}")
+    late = ""
     if tg["to"] == MEMBER:   # 写的“成员 X”：经名字入口换成键再往下走。先认现在叫这个名字的在岗成员，认不到再当改名前的名字（照旧任务书、旧范围文件写的）；都没有就当场拒，话里列相近的名字
-        k = tk.members.locate(tk._me(), tg["name"])
-        if not k: raise ValueError(tk.members.missing(tk._me(), tg["name"]))
+        k, late = tk.members.typed_target(tk._me(), tg["name"], tk.load(sender["task"]) if sender.get("task") else None)   # 按名字认到的成员比这个任务建得晚：不投给它（late 里说明）
+        if not k and not late: raise ValueError(tk.members.missing(tk._me(), tg["name"]))
         tg["name"] = k
     text = (text or "").strip()
     if not text: raise ValueError("正文是空的")
+    if late:   # 任务书写下时指的不是它：交上级，回执里说清（写 =键 的明确指人，不走到这里）
+        r = upper_gate(tk, sender, {"to": UPPER}, kind, text, sender.get("label"), (extra or {}).get("idem") or "")
+        return f"{late}\n{r}" if r is not None else late
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
         if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
     if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError("主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）")

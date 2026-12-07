@@ -220,6 +220,19 @@ def scoped_target(tk, m, to, r, at=None):
     raise ValueError(tk.tr("deliver.scope_only", to=r["shown"]))
 
 
+def typed_target(tk, s, task=None):
+    """任务里照任务书写的一条投递（send --to 成员 X）认成谁的键，返回 (键, 说明)。locate 的规矩：先认现在叫这个名字的在岗成员，认不到再当改名前的名字；
+    =键 是明确指人，照键认。任务书是存下来的指令：按名字认到的成员是在这个任务建了以后才建的（task 是发这条投递的任务），任务书写下时指的不是它——
+    不投给它，返回 ("", 说明)，调用方交上级、在回执里说清。找不到返回 (None, "")。"""
+    name, task = (s or "").strip(), task or {}
+    k = locate(tk, name)
+    if not k: return None, ""
+    m = get(tk, task.get("member")) if task.get("member") else None
+    born = (get(tk, k) or {}).get("created") or 0
+    if not m or m.get("status") != "active" or name.startswith("=") or not task.get("created") or not born or born <= task["created"]: return k, ""
+    return "", tk.tr("member.ref_late", raw=_member_word(name), name=display(get(tk, k)), ident=k, who=name_of(tk, parent_of(tk, m)))
+
+
 def stored_to(tk, m, to=""):
     """写进范围文件的“发给”（给机器读的，投递前按它核）：写给成员的存键（“成员 键”），主人、聊天、记录、短名#N 这些照原样。
     不写名字：名字会换、会给别人；也不写“主控”这个字面目标。给人读的那句另写名字（shown_ref）。"""
