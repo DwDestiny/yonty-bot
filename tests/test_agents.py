@@ -222,6 +222,30 @@ class RegistryTest(unittest.TestCase):
                                 {'by': '测试', 'project': ''})
         self.assertFalse(ok); self.assertIn('demo', msg)
 
+    def test_foreign_git_lookup_distinguishes_not_repo_from_git_error(self):
+        """agents._foreign：不是 git 仓库就不往上扫；git 自己出错要带回原因，调用方拒绝开工。"""
+        e = Inst(self, lead=False); ag = e.t.agents
+        root = tempfile.mkdtemp(prefix='yb-foreign-'); self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, '.agents')); ws = os.path.join(root, 'ws'); os.makedirs(ws)
+        real = ag.subprocess.run
+        class R:
+            def __init__(self, rc, err): self.returncode, self.stdout, self.stderr = rc, '', err
+        try:
+            ag.subprocess.run = lambda *a, **k: R(128, 'fatal: not a git repository')
+            self.assertEqual(ag.Agy({})._foreign(ws), ('', ''), '不是仓库：不往上查，也不报错')
+            self.assertEqual(ag.Devin.foreign(ws), ('', ''))
+            ag.subprocess.run = lambda *a, **k: R(128, 'fatal: bad object config')
+            hit, err = ag.Agy({})._foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse', err); self.assertIn('bad object config', err)
+            hit, err = ag.Devin.foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('bad object config', err)
+            def boom(*a, **k): raise OSError('No such file or directory')
+            ag.subprocess.run = boom
+            hit, err = ag.Agy({})._foreign(ws)
+            self.assertEqual(hit, ''); self.assertIn('git rev-parse could not run', err)
+        finally:
+            ag.subprocess.run = real
+
     def test_help_lists_agent_registry(self):
         """tasks.py help dispatch / help member 的 --agent 名单就是 agents.AGENTS 的名单。"""
         e = Inst(self, lead=False)

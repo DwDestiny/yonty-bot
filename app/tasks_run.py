@@ -181,14 +181,14 @@ def check_repo(path):
         return None, tk.tr("repo.outside_workdir", workdir=tk.present.short_path(tk.WORKDIR))
     if p == tk.ROOT or p.startswith(tk.ROOT + os.sep) or p.startswith(os.path.realpath(tk.X(tk.T["root"]))):
         return None, tk.tr("repo.inside_bot")
+    try:
+        if tk.is_private(p, tk.private_rules()): return None, tk.tr("repo.private")
+    except ValueError as e:
+        return None, str(e)   # 私密正则写错：仓库检查失败关闭，不按“没有命中”放行
     for pat in tk.CFG.get("private", {}).get("paths", []):
-        if pat.startswith("~") or pat.startswith("/") and not re.search(r"[\\(|]", pat):
+        if (pat.startswith("~") or pat.startswith("/")) and not re.search(r"[\\(|]", pat):
             pp = os.path.realpath(tk.X(pat))
             if p == pp or p.startswith(pp + os.sep): return None, tk.tr("repo.private")
-        else:
-            try:
-                if re.search(pat, p): return None, tk.tr("repo.private")
-            except re.error: pass
     if tk.named_private(tk.X(path.strip().strip(chr(96)))): return None, tk.tr("repo.private")   # 经私密名字的软链接过来的
     r = subprocess.run(["git", "-C", p, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if r.returncode != 0:

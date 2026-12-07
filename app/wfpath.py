@@ -1,11 +1,11 @@
 """工作流正文的唯一读取入口，以及私密路径的判断。
 
-Input:  实例目录、config.json 的 private.paths 和 credential_paths、工作流设置里写的原始值
-Output: 私密路径规则；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
+Input:  实例目录、config.json 的 private.paths 和 credential_paths、正则驱动的护栏配置、工作流设置里写的原始值
+Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
 Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
 """
-import errno, os, re, secrets, shlex, stat, unicodedata
+import errno, importlib.util, os, re, secrets, shlex, stat, unicodedata
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
 
@@ -42,13 +42,140 @@ def under(p, ds):
     return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
 
 
+_I18N = None
+
+
+def _i18n():
+    """同目录 i18n.py 按路径加载：一个服务进程里可能有几份实例，不能走 sys.modules 缓存。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_wfpath_i18n_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        _I18N = m
+    return _I18N
+
+
+def cfg_lang(cfg):
+    """错误文案用的实例语言。language 本身写错时，安全判断不受影响，只按中文报错。"""
+    lang = (cfg or {}).get("language", "zh") if isinstance(cfg, dict) else "zh"
+    return lang if lang in ("zh", "en") else "zh"
+
+
+def tr_cfg(key, cfg=None, **params):
+    return _i18n().tr(cfg_lang(cfg) if cfg is not None else "zh", key, **params)
+
+
+def _rx_compile(key, pat, lang="zh"):
+    """编译配置里的正则；写错抛带改法的 ValueError，任何地方都不悄悄跳过。"""
+    try: return re.compile(pat)
+    except re.error as e:
+        raise ValueError(tr_cfg("cfgregex.compile", {"language": lang}, cfgkey=regex_problem_key({"key": key}, lang), error=e)) from None
+
+
+def regex_problems(cfg):
+    """config.json 里由正则驱动的护栏配置，逐项编译检查。返回结构化问题；空列表是没有写错的。
+    这里只认会决定安全边界的几项：private.paths、command_guard[].match、devices[].match、irreversible。
+    feature/effect 是稳定机器键，给人看的文字统一在 regex_problem_lines 里按实例语言生成。"""
+    out = []
+
+    def add(key, pat, err, feature, effect):
+        out.append({"key": key, "pattern": safe_display(pat, 120), "error": str(err), "feature": feature, "effect": effect})
+
+    def check(key, pat, feature, effect):
+        try: re.compile(str(pat))
+        except re.error as e: add(key, pat, e, feature, effect)
+
+    def shape(key, shape_key, feature, effect):
+        out.append({"key": key, "pattern": "", "shape": shape_key, "error": shape_key, "feature": feature, "effect": effect})
+
+    missing = object()
+    priv = (cfg or {}).get("private", {}) if isinstance(cfg, dict) else {}
+    pv = [] if not isinstance(priv, dict) or "paths" not in priv else priv.get("paths", [])
+    if not isinstance(priv, dict) or not isinstance(pv, list): shape("private.paths", "string_list", "private_paths", "private_closed")
+    else:
+        for i, pat in enumerate(pv, 1):
+            key = f"private.paths[{i}]"
+            if not isinstance(pat, str): shape(key, "string", "private_paths", "private_closed")
+            else: check(key, X(pat), "private_paths", "private_closed")
+    cg = (cfg or {}).get("command_guard", missing) if isinstance(cfg, dict) else missing
+    cg = [] if cg is missing else cg
+    if not isinstance(cg, list): shape("command_guard", "rule_list", "command_guard", "command_closed")
+    else:
+        for i, row in enumerate(cg, 1):
+            key = f"command_guard[{i}]"
+            if not isinstance(row, dict) or not isinstance(row.get("match"), str): shape(key, "command_rule", "command_guard", "command_closed")
+            else: check(key + ".match", row.get("match") or "(?!)", "command_guard", "command_closed")
+    ds = (cfg or {}).get("devices", missing) if isinstance(cfg, dict) else missing
+    ds = [] if ds is missing else ds
+    if not isinstance(ds, list): shape("devices", "device_list", "devices", "devices_closed")
+    else:
+        for i, row in enumerate(ds, 1):
+            key = f"devices[{i}]"
+            if not isinstance(row, dict) or not isinstance(row.get("match"), str): shape(key, "device_rule", "devices", "devices_closed")
+            else: check(key + ".match", row.get("match"), "devices", "devices_closed")
+    irr = (cfg or {}).get("irreversible", missing) if isinstance(cfg, dict) else missing
+    irr = [] if irr is missing else irr
+    if not isinstance(irr, list): shape("irreversible", "regex_list", "irreversible", "irreversible_closed")
+    else:
+        for i, pat in enumerate(irr, 1):
+            key = f"irreversible[{i}]"
+            if not isinstance(pat, str): shape(key, "regex_string", "irreversible", "irreversible_closed")
+            else: check(key, pat, "irreversible", "irreversible_closed")
+    return out
+
+
+def regex_problem_key(p, lang="zh"):
+    """结构化问题的配置键，按界面语言写成主人看得懂的第几条。"""
+    key = str(p.get("key") or "")
+    m = re.fullmatch(r"(private\.paths|command_guard|devices|irreversible)\[(\d+)\](\.match)?", key)
+    if not m: return key
+    names = {"private.paths": "private.paths", "command_guard": "command_guard", "devices": "devices", "irreversible": "irreversible"}
+    base = names[m.group(1)]
+    return _i18n().tr(lang, "cfgregex.key_entry", base=base, index=m.group(2)) + (" match" if m.group(3) else "")
+
+
+def regex_problem_error(p, lang="zh"):
+    """形状错误按语言解释；编译错误保留 Python 的原始错误文字（正则细节不改写）。"""
+    shape = str(p.get("shape") or "")
+    if shape: return _i18n().tr(lang, "cfgregex.shape." + shape)
+    return str(p.get("error") or "")
+
+
+def regex_problem_line(p, lang="zh"):
+    """一条配置正则错误的用户可见写法，带影响和改法。"""
+    return _i18n().tr(lang, "cfgregex.line", cfgkey=regex_problem_key(p, lang), error=regex_problem_error(p, lang),
+                      feature=_i18n().tr(lang, "cfgregex.feature." + str(p.get("feature") or "")),
+                      effect=_i18n().tr(lang, "cfgregex.effect." + str(p.get("effect") or "")))
+
+
+def regex_problem_fix(p, lang="zh"):
+    """给 scaffold 的短改法，不重复写配置键。"""
+    return _i18n().tr(lang, "cfgregex.fix", error=regex_problem_error(p, lang))
+
+
+def regex_problem_lines(cfg, lang=None):
+    """配置正则错误的用户可见写法，一条一行，带改法。"""
+    lang = cfg_lang(cfg) if lang is None else lang
+    return [regex_problem_line(p, lang) for p in regex_problems(cfg)]
+
+
+def config_read_line(error, lang="zh"):
+    """config.json 本身读不了时，钩子失败关闭的统一说法。"""
+    return _i18n().tr(lang, "config.read_failed", error=safe_display(error, 160))
+
+
 def private_rules(cfg):
-    """config.json 的 private.paths 拆成（字面路径的真实路径，正则）。字面路径按存在的算，正则照样编进去（字面路径当正则也匹配自己）。"""
-    pats = [X(p) for p in ((cfg or {}).get("private") or {}).get("paths") or []]
-    rx = []
-    for p in pats:
-        try: rx.append(re.compile(p))
-        except re.error: pass
+    """config.json 的 private.paths 拆成（字面路径的真实路径，正则）。字面路径按存在的算，正则照样编进去（字面路径当正则也匹配自己）。
+    正则写错抛 ValueError：私密路径是安全边界，不能编不过就当这条不存在。"""
+    priv = (cfg or {}).get("private", {}) if isinstance(cfg, dict) else {}
+    raw = priv.get("paths", []) if isinstance(priv, dict) else []
+    lang = cfg_lang(cfg)
+    if not isinstance(priv, dict) or not isinstance(raw, list): raise ValueError(_i18n().tr(lang, "cfgregex.shape.private_list"))
+    for i, p in enumerate(raw, 1):
+        if not isinstance(p, str): raise ValueError(_i18n().tr(lang, "cfgregex.shape.private_item", index=i))
+    pats = [X(p) for p in raw]
+    rx = [_rx_compile(f"private.paths[{i}]", p, lang) for i, p in enumerate(pats, 1)]
     lits = [os.path.realpath(p) for p in pats if p.startswith("/") and os.path.lexists(p)]
     return lits, rx
 
@@ -604,4 +731,4 @@ def validate(v, inst, cfg):
     """保存和安装时的同源校验。返回（逐级确认过的设置路径，错误文字）；错误为空就是能用。"""
     try: return read_secure(v, inst, cfg).setting_path, ""
     except ShapeError as e: return "", str(e)
-    except WorkflowError as e: return os.path.normpath(_absolute(v, inst)), str(e)
+    except (WorkflowError, ValueError) as e: return os.path.normpath(_absolute(v, inst)), str(e)

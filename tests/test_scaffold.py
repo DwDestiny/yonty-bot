@@ -104,6 +104,29 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(g(o, 'rg -n wecom ~/work/app'), 0, '代码里出现 wecom 字样不拦')
         self.assertEqual(g(o, 'cat node_modules/@wecom/cli-linux-x64/bin/wecom mail'), 2)
 
+    def test_invalid_guard_regex_configs_fail_closed(self):
+        """config.json 的护栏正则写错：钩子不当这条规则不存在，命令先拦下，stderr 写明哪项和怎么改。"""
+        cfgp = self.inst / 'config.json'; orig = cfgp.read_text(encoding='utf-8')
+        cases = [
+            ({'command_guard': [{'match': '[', 'allow': ['owner_private']}]}, 'command_guard.py', 'command_guard 第 1 条'),
+            ({'devices': [{'name': 'x', 'match': '['}]}, 'device_guard.py', 'devices 第 1 条'),
+            ({'private': {'paths': ['[']}}, 'private_guard.py', 'private.paths 第 1 条'),
+        ]
+        try:
+            for patch, hook, key in cases:
+                cfg = json.loads(orig); cfg.update(patch)
+                cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+                r = self.bash(hook, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, 'echo hi')
+                self.assertEqual(r.returncode, 2, (hook, r.stderr))
+                self.assertIn(key, r.stderr); self.assertIn('重启服务', r.stderr)
+            cfgp.write_text('{bad json', encoding='utf-8')
+            for hook in ('command_guard.py', 'device_guard.py', 'private_guard.py'):
+                r = self.bash(hook, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, 'echo hi')
+                self.assertEqual(r.returncode, 2, (hook, r.stderr))
+                self.assertIn('config.json 读不了', r.stderr)
+        finally:
+            cfgp.write_text(orig, encoding='utf-8')
+
     def test_cross_im_read_switch(self):
         cfgp = self.inst / 'config.json'
         orig = cfgp.read_text(encoding='utf-8')

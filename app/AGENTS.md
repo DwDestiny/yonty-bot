@@ -64,7 +64,7 @@
 | `upgrade.py` | `/upgrade` 起的升级单元，新服务起不来就回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关，`bridge_channels.py` 起的子进程 |
-| `wfpath.py` | 工作流正文的安全读取入口、workflow 形状归一、软链接/硬链接和私密/凭据/系统目录判断，以及逐级 dir_fd 打开、原子写和安全删除助手，`members.py`、`team.py`、`tasks_box.py`、`scaffold.py`、`private_guard`、`skillhub.py`、`pack.py` 共用 |
+| `wfpath.py` | 工作流正文的安全读取入口、workflow 形状归一、软链接/硬链接和私密/凭据/系统目录判断、正则护栏配置校验，以及逐级 dir_fd 打开、原子写和安全删除助手，`members.py`、`team.py`、`tasks_box.py`、`scaffold.py`、护栏钩子、`skillhub.py`、`pack.py` 共用 |
 
 ## 子目录
 

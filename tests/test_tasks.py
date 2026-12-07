@@ -645,6 +645,16 @@ class TaskTest(unittest.TestCase):
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
         finally: f.unlink(missing_ok=True)
 
+    def test_invalid_private_regex_is_visible_and_repo_check_refuses(self):
+        """private.paths 的正则写错：/status 明说怎么改，仓库检查失败关闭，不把这条规则当不存在。"""
+        bp, tp = list(self.b.CFG.get('private', {}).get('paths', [])), list(self.t.CFG.get('private', {}).get('paths', []))
+        self.addCleanup(lambda: (self.b.CFG['private'].__setitem__('paths', bp), self.t.CFG['private'].__setitem__('paths', tp)))
+        self.b.CFG['private']['paths'] = bp + ['[']; self.t.CFG['private']['paths'] = tp + ['[']
+        st = self.b.status_text(self.ev('/status', chat_type='p2p'))
+        self.assertIn('private.paths 第 2 条', st); self.assertIn('重启服务', st)
+        repo, err = self.t.check_repo(str(self.repo))
+        self.assertIsNone(repo); self.assertIn('private.paths 第 2 条', err); self.assertIn('重启服务', err)
+
     def test_status_warns_when_agy_controller_prompt_is_too_long(self):
         """S9：主控是 agy、守则太长：/status 里写出来（各节多大），不等 agy 拒绝开工才发现。没超就一个字不加。"""
         ev = self.ev('/status', chat_type='p2p')

@@ -87,6 +87,8 @@ for k in ("credential_paths", "deny_extra", "allow_extra"):
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v): bad(k, '要写成字符串列表，例如 ["…"]'); CFG[k] = []
 _pv = sub(CFG, "private", "private").get("paths", [])
 if not isinstance(_pv, list) or not all(isinstance(x, str) for x in _pv): bad("private.paths", '要写成字符串列表，例如 ["…"]')
+for _rxbad in wfpath.regex_problems(CFG):
+    bad(wfpath.regex_problem_key(_rxbad, wfpath.cfg_lang(CFG)), wfpath.regex_problem_fix(_rxbad, wfpath.cfg_lang(CFG)))
 
 
 def read_project_workflows():
@@ -196,7 +198,8 @@ def workflow_values():
 _TEAM_WF, _WF_ALL = workflow_values()
 for _raw in dict.fromkeys(_WF_ALL):
     if _raw in WF_SPECIAL: continue
-    _p, _err = wfpath.validate(_raw, INST, CFG)
+    try: _p, _err = wfpath.validate(_raw, INST, CFG)
+    except ValueError as e: _p, _err = "", str(e)   # 私密正则已经在前面的配置错误里列出；这里不抛 Traceback
     if _err:
         _rp = wfpath.resolved_path(_raw, INST) if "软链接" in _err else ""
         _rem = wfpath.symlink_remedy(_raw, INST) if _rp else ""

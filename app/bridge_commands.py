@@ -149,6 +149,8 @@ def need_list(act=None):
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     miss = br.deps_missing()
     if miss: need.insert(0, "缺系统依赖：" + upg.deps_text(miss))
+    try: need = list(br.config_problem_lines()) + need
+    except Exception: br.log.exception("config regex problems not listed")
     try: need += br.workflow_problem_lines()
     except Exception: br.log.exception("workflow problems not listed")
     try: need += [f"{r['from'].get('ref') or r['from'].get('label')} 问你：{br.short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())

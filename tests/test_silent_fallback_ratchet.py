@@ -1,0 +1,312 @@
+"""静默兜底棘轮（B 类：显式请求满足不了时换默认，用户不知道）。
+
+Input:  app/**/*.py 的 AST；本文件里的登记表 REGISTRY
+Output: unittest 结果；红的时候每条带位置和改法
+Pos:    tests/ 下的静态棘轮，不连任何服务
+
+扫的是 except 分支里的三种静默兜底：pass、continue、return 一个空默认值
+（None、False、0、空串、空列表/字典/集合，或全由这些值组成的元组）。
+return None, "原因" 这类带用户可见原因的返回值不算；抛错、决定日志、回执里写明原因的也不算。
+
+登记表每条是 (文件, 函数, 种类, 源码片段) -> 次数。存量只许减：
+- 新增或变多：先改成报错，或把原因写进用户看得见的回执/决策日志；确实只能静默的，评审后在登记表补原因并单独放行。
+- 删掉或改写后：把登记表对应条目减掉，不留死登记。
+"""
+import ast
+import collections
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'app'
+
+FIX = ('改法：1) 让错误继续抛出；2) 返回带错误/原因的值（例如 None, "原因" 或 {"error": ...}），并让它到用户看得见的回执、状态或决策日志；'
+       '3) 确实只能静默的，在 REGISTRY 登记为什么。不要把失败换成空默认值继续跑。')
+
+REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
+ ('app/actions.py', '_log', 'return-default', 'return []'): 1,
+ ('app/actions.py', 'get', 'return-default', 'return None'): 1,
+ ('app/agent_updates.py', 'acp_probe', 'pass', 'pass'): 1,
+ ('app/agent_updates.py', 'call', 'continue', 'continue'): 1,
+ ('app/agent_updates.py', 'entries', 'return-default', 'return {}'): 1,
+ ('app/agent_updates.py', 'hook_rows', 'continue', 'continue'): 1,
+ ('app/agent_updates.py', 'hook_rows', 'return-default', 'return [], 0'): 1,
+ ('app/agent_updates.py', 'run_group', 'pass', 'pass'): 1,
+ ('app/agents.py', '_agy_hook_row', 'return-default', 'return None'): 1,
+ ('app/agents.py', '_cli_meta', 'pass', 'pass'): 1,
+ ('app/agents.py', '_env', 'pass', 'pass'): 1,
+ ('app/agents.py', '_epoch', 'return-default', 'return None'): 1,
+ ('app/agents.py', '_hooked', 'return-default', 'return False'): 1,
+ ('app/agents.py', '_hooked', 'return-default', 'return []'): 1,
+ ('app/agents.py', '_hooked_ids', 'return-default', 'return {}'): 1,
+ ('app/agents.py', '_program', 'return-default', 'return ""'): 1,
+ ('app/agents.py', '_project_repo', 'pass', 'pass'): 1,
+ ('app/agents.py', 'call', 'continue', 'continue'): 1,
+ ('app/agents.py', 'cancel', 'pass', 'pass'): 1,
+ ('app/agents.py', 'devin_acp', 'pass', 'pass'): 1,
+ ('app/agents.py', 'go', 'pass', 'pass'): 1,
+ ('app/agents.py', 'on_term', 'pass', 'pass'): 1,
+ ('app/agents.py', 'paused', 'return-default', 'return ""'): 1,
+ ('app/agents.py', 'reattach', 'continue', 'continue'): 2,
+ ('app/agents.py', 'rescrub', 'pass', 'pass'): 1,
+ ('app/agents.py', 'summary', 'continue', 'continue'): 1,
+ ('app/agents.py', 'summary', 'pass', 'pass'): 1,
+ ('app/agents.py', 'summary', 'return-default', 'return ""'): 1,
+ ('app/agents.py', 'usage', 'continue', 'continue'): 1,
+ ('app/agents.py', 'write_json', 'pass', 'pass'): 1,
+ ('app/bridge.py', 'kill_tree', 'continue', 'continue'): 1,
+ ('app/bridge.py', 'kill_tree', 'pass', 'pass'): 1,
+ ('app/bridge_ambient.py', 'amb_parse', 'return-default', 'return None'): 1,
+ ('app/bridge_ambient.py', 'ambient_flush', 'return-default', 'return'): 1,
+ ('app/bridge_ambient.py', 'ambient_judge', 'pass', 'pass'): 1,
+ ('app/bridge_ambient.py', 'ambient_poll_once', 'continue', 'continue'): 1,
+ ('app/bridge_ambient.py', 'cache_check_run', 'pass', 'pass'): 1,
+ ('app/bridge_channels.py', 'feishu_task_loop', 'continue', 'continue'): 1,
+ ('app/bridge_channels.py', 'ftask_notify', 'return-default', 'return None, None'): 1,
+ ('app/bridge_channels.py', 'ftask_post', 'return-default', 'return ""'): 1,
+ ('app/bridge_channels.py', 'react', 'return-default', 'return None'): 1,
+ ('app/bridge_channels.py', 'wecom_clean_inbox', 'pass', 'pass'): 1,
+ ('app/bridge_channels.py', 'wecom_loop', 'continue', 'continue'): 1,
+ ('app/bridge_channels.py', 'wecom_send', 'return-default', 'return False'): 1,
+ ('app/bridge_commands.py', 'owner_welcome', 'return-default', 'return'): 3,
+ ('app/bridge_commands.py', 'welcome_backfill', 'return-default', 'return False'): 1,
+ ('app/bridge_marks.py', 'box_sweep', 'pass', 'pass'): 1,
+ ('app/bridge_marks.py', 'box_sweep', 'return-default', 'return'): 1,
+ ('app/bridge_marks.py', 'box_take', 'pass', 'pass'): 1,
+ ('app/bridge_marks.py', 'ident_start', 'pass', 'pass'): 1,
+ ('app/bridge_marks.py', 'loop', 'return-default', 'return'): 1,
+ ('app/bridge_marks.py', 'peer_pid', 'return-default', 'return None'): 1,
+ ('app/bridge_perms.py', 'card_handle', 'return-default', 'return'): 1,
+ ('app/bridge_perms.py', 'card_send', 'return-default', 'return ""'): 1,
+ ('app/bridge_relay.py', 'cc_rows', 'return-default', 'return []'): 1,
+ ('app/bridge_relay.py', 'task_relay', 'return-default', 'return'): 1,
+ ('app/bridge_routing.py', 'answer', 'return-default', 'return'): 3,
+ ('app/bridge_routing.py', 'deps_missing', 'return-default', 'return []'): 1,
+ ('app/bridge_routing.py', 'handover', 'continue', 'continue'): 2,
+ ('app/bridge_routing.py', 'hook_staged', 'pass', 'pass'): 1,
+ ('app/bridge_routing.py', 'workflow_problem_lines', 'return-default', 'return []'): 1,
+ ('app/bridge_turns.py', '_ts', 'return-default', 'return 0'): 1,
+ ('app/bridge_turns.py', 'dispatch', 'pass', 'pass'): 1,
+ ('app/bridge_turns.py', 'fetch_context', 'return-default', 'return [], None'): 1,
+ ('app/bridge_turns.py', 'pend_put', 'return-default', 'return'): 1,
+ ('app/bridge_turns.py', 'run_claude', 'pass', 'pass'): 1,
+ ('app/bridge_turns.py', 'run_claude_once', 'return-default', 'return None'): 2,
+ ('app/bridge_turns.py', 'stream_claude', 'continue', 'continue'): 1,
+ ('app/bridge_turns.py', 'stream_claude', 'pass', 'pass'): 1,
+ ('app/bridge_watch.py', 'plan_sync', 'continue', 'continue'): 1,
+ ('app/bridge_watch.py', 'v2_tick', 'pass', 'pass'): 1,
+ ('app/decide.py', 'rows', 'return-default', 'return []'): 1,
+ ('app/delivery.py', 'load', 'return-default', 'return []'): 1,
+ ('app/delivery.py', 'to_member', 'pass', 'pass'): 1,
+ ('app/devices.py', '_expand', 'pass', 'pass'): 1,
+ ('app/devices.py', '_task', 'return-default', 'return None'): 1,
+ ('app/devices.py', 'lease', 'return-default', 'return None'): 1,
+ ('app/devices.py', 'release', 'pass', 'pass'): 1,
+ ('app/devices.py', 'release', 'return-default', 'return None'): 1,
+ ('app/feishu_tasks.py', 'refill', 'continue', 'continue'): 1,
+ ('app/fsio.py', 'create', 'pass', 'pass'): 1,
+ ('app/fsio.py', 'write', 'pass', 'pass'): 1,
+ ('app/gate.py', '_hist', 'return-default', 'return {}'): 1,
+ ('app/gate.py', 'failed_names', 'return-default', 'return []'): 1,
+ ('app/gate.py', 'family', 'pass', 'pass'): 1,
+ ('app/gate.py', 'lock', 'return-default', 'return None'): 1,
+ ('app/gate.py', 'reap', 'pass', 'pass'): 2,
+ ('app/gate.py', 'tail', 'return-default', 'return ""'): 1,
+ ('app/grants.py', '_load', 'return-default', 'return []'): 1,
+ ('app/hooks/agent_hook.py', 'main', 'continue', 'continue'): 1,
+ ('app/hooks/hook_supervisor.py', 'kill_group', 'pass', 'pass'): 1,
+ ('app/hooks/hook_supervisor.py', 'run_entry', 'pass', 'pass'): 1,
+ ('app/hooks/irreversible_gate.py', 'commands', 'return-default', 'return None'): 1,
+ ('app/hooks/lark_identity.py', 'is_help', 'return-default', 'return False'): 1,
+ ('app/hooks/task_inbox.py', '<module>', 'pass', 'pass'): 1,
+ ('app/hooks/wire_check.py', 'run_supervisor', 'pass', 'pass'): 2,
+ ('app/hooks/wire_check.py', 'run_supervisor', 'return-default', 'return None, b""'): 2,
+ ('app/keyed.py', 'generation_of', 'return-default', 'return 0'): 1,
+ ('app/keyed.py', 'request_generation', 'return-default', 'return 0'): 1,
+ ('app/members.py', '_pm_leftovers', 'return-default', 'return ""'): 1,
+ ('app/members.py', '_projects5', 'pass', 'pass'): 1,
+ ('app/members.py', '_sched', 'return-default', 'return []'): 1,
+ ('app/members.py', 'agent_warnings', 'pass', 'pass'): 1,
+ ('app/members.py', 'migrate', 'pass', 'pass'): 1,
+ ('app/members.py', 'projects_file_error', 'return-default', 'return ""'): 1,
+ ('app/members.py', 'stop_triggers', 'pass', 'pass'): 1,
+ ('app/outbox.py', '_rows', 'continue', 'continue'): 1,
+ ('app/outbox.py', '_rows', 'return-default', 'return []'): 1,
+ ('app/outbox.py', 'handled', 'pass', 'pass'): 1,
+ ('app/outbox.py', 'in_box', 'return-default', 'return None'): 1,
+ ('app/pack.py', '_file_text', 'return-default', 'return None'): 1,
+ ('app/pack.py', '_plan_pack_impl', 'pass', 'pass'): 1,
+ ('app/pack.py', 'read_pack_dir', 'continue', 'continue'): 4,
+ ('app/perms.py', 'act_scope_ok', 'return-default', 'return False'): 1,
+ ('app/present.py', '_cfg', 'return-default', 'return {}'): 1,
+ ('app/resources.py', '_meminfo', 'pass', 'pass'): 1,
+ ('app/resources.py', '_psi', 'return-default', 'return {}'): 1,
+ ('app/resources.py', 'snapshot', 'pass', 'pass'): 1,
+ ('app/retro.py', '_load_cfg', 'return-default', 'return {}'): 1,
+ ('app/retro.py', 'results', 'continue', 'continue'): 1,
+ ('app/retro.py', 'results', 'pass', 'pass'): 1,
+ ('app/review.py', 'fetch', 'pass', 'pass'): 1,
+ ('app/review.py', 'load', 'return-default', 'return {}'): 1,
+ ('app/review.py', 'start', 'pass', 'pass'): 1,
+ ('app/scheduler.py', '_load1', 'return-default', 'return None'): 1,
+ ('app/scheduler.py', 'all_', 'pass', 'pass'): 1,
+ ('app/scheduler.py', 'cron_next', 'return-default', 'return None'): 1,
+ ('app/scheduler.py', 'probe_files', 'pass', 'pass'): 1,
+ ('app/scheduler.py', 'probe_sig', 'pass', 'pass'): 1,
+ ('app/scheduler.py', 'state_text', 'pass', 'pass'): 1,
+ ('app/skillhub.py', '_remove_at', 'pass', 'pass'): 1,
+ ('app/skillhub.py', '_stat_at', 'return-default', 'return None'): 1,
+ ('app/skillhub.py', 'mark_alert', 'return-default', 'return False'): 1,
+ ('app/skillhub.py', 'prepare_worktree', 'return-default', 'return [], []'): 3,
+ ('app/skillhub.py', 'prompt_rows', 'return-default', 'return []'): 1,
+ ('app/skillhub.py', 'register', 'pass', 'pass'): 2,
+ ('app/skillhub.py', 'release_alert_pending', 'return-default', 'return False'): 1,
+ ('app/skillhub.py', 'summary_of', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', '_cgroup', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', '_file_text', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', '_freeze_scope', 'return-default', 'return'): 1,
+ ('app/tasks.py', '_inbox_state', 'pass', 'pass'): 1,
+ ('app/tasks.py', '_read', 'return-default', 'return []'): 2,
+ ('app/tasks.py', '_stat', 'return-default', 'return []'): 1,
+ ('app/tasks.py', 'ask_bridge', 'return-default', 'return None'): 1,
+ ('app/tasks.py', 'charter', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', 'docs_oneliner', 'pass', 'pass'): 1,
+ ('app/tasks.py', 'freeze_legacy_scope', 'return-default', 'return None'): 4,
+ ('app/tasks.py', 'load', 'return-default', 'return None'): 2,
+ ('app/tasks.py', 'note_agent_model', 'pass', 'pass'): 1,
+ ('app/tasks.py', 'overview', 'pass', 'pass'): 1,
+ ('app/tasks.py', 'persona_parts', 'pass', 'pass'): 1,
+ ('app/tasks.py', 'seen_agent_model', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', 'shared_sections', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', 'unit_show', 'return-default', 'return {}'): 1,
+ ('app/tasks_box.py', '_outbox_ack', 'pass', 'pass'): 1,
+ ('app/tasks_box.py', '_private_cover', 'continue', 'continue'): 1,
+ ('app/tasks_box.py', '_scope', 'return-default', 'return {}'): 1,
+ ('app/tasks_box.py', 'alive', 'pass', 'pass'): 1,
+ ('app/tasks_box.py', 'alive', 'return-default', 'return False'): 1,
+ ('app/tasks_box.py', 'box_config', 'return-default', 'return ""'): 1,
+ ('app/tasks_box.py', 'charge_killed', 'continue', 'continue'): 1,
+ ('app/tasks_box.py', 'charge_killed', 'pass', 'pass'): 1,
+ ('app/tasks_box.py', 'marks_drain', 'return-default', 'return 0'): 1,
+ ('app/tasks_box.py', 'offset', 'return-default', 'return 0'): 1,
+ ('app/tasks_box.py', 'outbox_drain', 'return-default', 'return 0'): 1,
+ ('app/tasks_box.py', 'probe_box', 'return-default', 'return None'): 1,
+ ('app/tasks_box.py', 'sandbox', 'return-default', 'return None'): 1,
+ ('app/tasks_box.py', 'stop', 'pass', 'pass'): 1,
+ ('app/tasks_finish.py', '_gate_once', 'pass', 'pass'): 1,
+ ('app/tasks_finish.py', 'diag_text', 'pass', 'pass'): 1,
+ ('app/tasks_finish.py', 'recent_errors', 'return-default', 'return 0'): 1,
+ ('app/tasks_quota.py', 'quota', 'return-default', 'return {}'): 1,
+ ('app/tasks_quota.py', 'quota_park', 'return-default', 'return None'): 1,
+ ('app/tasks_quota.py', 'quota_paused', 'return-default', 'return None'): 1,
+ ('app/tasks_quota.py', 'spent_since', 'continue', 'continue'): 1,
+ ('app/tasks_quota.py', 'spent_since', 'pass', 'pass'): 1,
+ ('app/tasks_quota.py', 'spent_today', 'pass', 'pass'): 1,
+ ('app/tasks_run.py', '_run', 'return-default', 'return'): 1,
+ ('app/tasks_run.py', 'agent_events', 'continue', 'continue'): 1,
+ ('app/tasks_run.py', 'own_peak', 'return-default', 'return 0'): 1,
+ ('app/tasks_run.py', 'run_accept', 'continue', 'continue'): 1,
+ ('app/tasks_run.py', 'stray_scopes', 'continue', 'continue'): 1,
+ ('app/tasks_team.py', 'all_siblings', 'continue', 'continue'): 1,
+ ('app/tasks_team.py', 'handback_take', 'pass', 'pass'): 1,
+ ('app/tasks_team.py', 'handover_take', 'pass', 'pass'): 1,
+ ('app/tasks_team.py', 'sibling', 'return-default', 'return {}'): 1,
+ ('app/tasks_team.py', 'sibling_notes', 'return-default', 'return ""'): 1,
+ ('app/team.py', 'builtin_wf', 'return-default', 'return False'): 1,
+ ('app/team.py', 'load', 'return-default', 'return {}'): 1,
+ ('app/team.py', 'rec_of', 'return-default', 'return None'): 1,
+ ('app/team.py', 'shipped', 'return-default', 'return ""'): 1,
+ ('app/team.py', 'workflow_issues', 'continue', 'continue'): 2,
+ ('app/team.py', 'workflow_issues', 'return-default', 'return []'): 2,
+ ('app/updates.py', 'check_bot', 'pass', 'pass'): 1,
+ ('app/updates.py', 'current', 'return-default', 'return ""'): 1,
+ ('app/updates.py', 'state', 'return-default', 'return {}'): 1,
+ ('app/upgrade.py', 'current', 'return-default', 'return ""'): 1,
+ ('app/upgrade.py', 'restore_state', 'pass', 'pass'): 1,
+ ('app/webhook.py', '_json', 'return-default', 'return None'): 1,
+ ('app/webhook.py', '_load', 'return-default', 'return []'): 1,
+ ('app/webhook.py', 'watches', 'return-default', 'return []'): 1,
+ ('app/wfpath.py', '__init__', 'continue', 'continue'): 2,
+ ('app/wfpath.py', '_open_one', 'pass', 'pass'): 1,
+ ('app/wfpath.py', 'open_dir_fd', 'pass', 'pass'): 1,
+ ('app/wfpath.py', 'remove_tree_at', 'return-default', 'return'): 4,
+ ('app/wfpath.py', 'resolved_path', 'return-default', 'return ""'): 1,
+ ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 2}
+
+
+def is_default(n):
+    if n is None: return True
+    if isinstance(n, ast.Constant) and n.value in (None, False, 0, '', b''): return True
+    if isinstance(n, (ast.List, ast.Dict, ast.Set)) and not (getattr(n, 'elts', []) or getattr(n, 'keys', [])): return True
+    if isinstance(n, ast.Tuple) and n.elts and all(is_default(x) for x in n.elts): return True
+    return False
+
+
+def scan_text(text, rel='<memory>'):
+    """一份源码里的命中点 [(文件, 函数, 种类, 源码片段, 行号)]。嵌套函数里的 except 归嵌套函数，不算外层的。"""
+    tree = ast.parse(text)
+    parent = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    rows = []
+    for n in ast.walk(tree):
+        kind = ''
+        if isinstance(n, ast.Pass): kind = 'pass'
+        elif isinstance(n, ast.Continue): kind = 'continue'
+        elif isinstance(n, ast.Return) and is_default(n.value): kind = 'return-default'
+        else: continue
+        x, handler, boundary = n, None, False
+        while id(x) in parent:
+            x = parent[id(x)]
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                boundary = True; break
+            if isinstance(x, ast.ExceptHandler):
+                handler = x; break
+            if isinstance(x, ast.Try):
+                break   # 嵌套 try 的 try/finally/else 不是外层 except 分支
+        if handler is None or boundary: continue
+        x, scope = n, '<module>'
+        while id(x) in parent:
+            x = parent[id(x)]
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope = x.name; break
+        src = (ast.get_source_segment(text, n) or ast.unparse(n)).strip().replace('\n', ' ')
+        rows.append((rel, scope, kind, ' '.join(src.split())[:100], n.lineno))
+    return rows
+
+
+def scan_app():
+    rows = []
+    for p in sorted(APP.rglob('*.py')):
+        rows += scan_text(p.read_text(encoding='utf-8'), p.relative_to(ROOT).as_posix())
+    return rows
+
+
+def counts(rows):
+    return collections.Counter((path, func, kind, src) for path, func, kind, src, _ in rows)
+
+
+class SilentFallbackRatchetTest(unittest.TestCase):
+    def test_scanner_finds_only_silent_except_branches(self):
+        src = 'def f():\n    try: x()\n    except ValueError: pass\n'
+        self.assertEqual(counts(scan_text(src)), collections.Counter({('<memory>', 'f', 'pass', 'pass'): 1}))
+        loud = 'def f():\n    try: x()\n    except ValueError: return None, "为什么不行"\n'
+        self.assertEqual(counts(scan_text(loud)), collections.Counter())
+        nested = 'def f():\n    try: x()\n    except ValueError:\n        def g():\n            try: y()\n            except ValueError: pass\n'
+        self.assertEqual(counts(scan_text(nested)), collections.Counter({('<memory>', 'g', 'pass', 'pass'): 1}))
+
+    def test_registry_only_shrinks(self):
+        now = counts(scan_app())
+        old = collections.Counter(REGISTRY)
+        extra = now - old
+        missing = old - now
+        problems = []
+        for key, n in sorted(extra.items()):
+            rows = [r for r in scan_app() if r[:4] == key]
+            at = rows[0][-1] if rows else 0
+            problems.append(f'新增 {n} 处 {key[0]}:{key[1]} 第 {at} 行 {key[2]} `{key[3]}`。{FIX}')
+        for key, n in sorted(missing.items()):
+            problems.append(f'少了 {n} 处 {key[0]}:{key[1]} {key[2]} `{key[3]}`：这是好事，把 REGISTRY 对应条数减掉；不是删掉失败的原因。')
+        self.assertEqual(problems, [], '\n'.join(problems))
+
+
+if __name__ == '__main__':
+    unittest.main()

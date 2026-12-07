@@ -26,6 +26,11 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
+CFG_REGEX_PROBLEMS = tasks._mod("wfpath").regex_problems(CFG)   # 配置加载时校验：正则写错在启动和 /status 里报，运行时失败关闭
+
+def config_problem_lines():
+    """config.json 里正则驱动的护栏配置错误，一条一行（带改法）。/status、待办和启动体检共用。"""
+    return tasks._mod("wfpath").regex_problem_lines(CFG)
 X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
@@ -444,6 +449,10 @@ def main():
     if miss:
         log.warning("missing deps: %s", upg.deps_text(miss))
         owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
+    cfg_bad = config_problem_lines()
+    if cfg_bad:
+        log.warning("config regex problems: %s", "；".join(cfg_bad))
+        owner_say(tasks.tr("cfgregex.startup", lines="\n".join("· " + x for x in cfg_bad)))
     try: workflow_watch(force=True)
     except Exception: log.exception("workflow watch failed")
     try: startup_check()   # 启动体检：在用的主控、成员的规则文件装不装得下、现在能不能用：不行先告诉主人，不悄悄换智能体

@@ -18,7 +18,7 @@ def guard_check(cmd, t):
     try:
         with open(tk.SETTINGS) as f: groups = json.load(f).get("hooks", {}).get("PreToolUse", [])
     except Exception:
-        return None if owner else "读不到钩子配置，非主人任务的验证命令不跑"
+        return "读不到钩子配置，验证命令不跑"
     o = t["origin"]
     env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel", "feishu"), t["id"])
     data = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t["worktree"]})
@@ -26,7 +26,7 @@ def guard_check(cmd, t):
         m = g.get("matcher") or "*"
         if m != "*":
             try: hit = re.fullmatch(m, "Bash")
-            except re.error: hit = None
+            except re.error: hit = True   # matcher 写错按命中处理：钩子该跑就跑，不因配置坏了跳过护栏
             if not hit: continue
         for h in g.get("hooks", []):
             r = subprocess.run(h["command"], shell=True, input=data, capture_output=True, text=True, env=env, cwd=tk.ROOT if t.get("clone") or not os.path.isdir(t["worktree"]) else t["worktree"])

@@ -488,6 +488,17 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 HOOK_LOG_TARGET_MAX = 500
 
 
+def repo_root(ws):
+    """git 工作区的根：(根, 错误)。不是仓库是 ("", "")；git 自己没跑成或报了别的错是 ("", 原因)，调用方按拒绝处理。"""
+    try: r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError as e: return "", f"git rev-parse could not run ({e.strerror or type(e).__name__})"
+    if r.returncode == 0 and r.stdout.strip(): return os.path.realpath(r.stdout.strip()), ""
+    detail = (r.stderr or r.stdout or "").strip()
+    low = detail.lower()
+    if "not a git repository" in low or "not a git repo" in low: return "", ""
+    return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
+
+
 def foreign_above(ws):
     """ws 的每一级上级（一直查到根）里有没有 agy、Devin 会一并加载的配置目录，有就返回它的路径。
     给实例目录外的临时工作区用（零工具单轮）：上级不一定属于主人，别人放的 .agents、.devin 不能让它加载。ws 自己由适配器开工前查。"""
@@ -988,16 +999,17 @@ class Agy:
         return got
 
     def _foreign(self, ws):
-        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录。agy 会一并加载（实测会读上级仓库根的 .agents），同名钩子能关掉我们的。"""
+        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
+        取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
         ws = os.path.realpath(ws)
-        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        top, err = repo_root(ws)
+        if err or not top: return "", err
         d = ws
         while d != top and d.startswith(top + os.sep):
             d = os.path.dirname(d)
             for n in AGY_DOTDIRS:
-                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
-        return ""
+                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
+        return "", ""
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
@@ -1007,7 +1019,8 @@ class Agy:
         except (OSError, ValueError): mine = {}
         if now is None: return "工作区里 agy 的配置目录有软链接"
         if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-        up = self._foreign(ws)
+        up, up_err = self._foreign(ws)
+        if up_err: return tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
         if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
@@ -1855,14 +1868,15 @@ class Devin:
 
     @staticmethod
     def foreign(ws):
-        """ws 本身和往上到仓库根的 .devin 目录：仓库自带的 Devin 配置（钩子、MCP）Devin 会照样加载，钩子在本机直接跑、不过护栏（2026-12-04 实测）。有就不开工。"""
+        """ws 本身和往上到仓库根的 .devin 目录：(命中的路径, git 错误)。仓库自带的 Devin 配置会照样加载，钩子不过护栏。
+        取不到仓库根时不往上扫：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
         ws = os.path.realpath(ws)
-        r = subprocess.run(["git", "-C", ws, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        top = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ws
+        top, err = repo_root(ws)
+        if err or not top: return "", err
         d = ws
         while True:
-            if os.path.lexists(os.path.join(d, ".devin")): return os.path.join(d, ".devin")
-            if d == top or not d.startswith(top + os.sep): return ""
+            if os.path.lexists(os.path.join(d, ".devin")): return os.path.join(d, ".devin"), ""
+            if d == top or not d.startswith(top + os.sep): return "", ""
             d = os.path.dirname(d)
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
@@ -1925,14 +1939,16 @@ class Devin:
             cwd = os.path.join(tk.tdir(t["id"]), "devin-cloud-cwd"); os.makedirs(cwd, exist_ok=True)   # 云端会话的工作目录给一个空的
             cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), "")   # 实例守则不写进云端会话能读到的配置里
             return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), cloud=dc, cwd=cwd), prompt
-        f = self.foreign(t["worktree"])
-        self.refused = f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else ""
+        f, ferr = self.foreign(t["worktree"])
+        self.refused = (tr("agents.git_error.devin_command", getattr(tk, "LANG", "zh"), error=ferr) if ferr else
+                        f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else "")
         if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
         return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), review=t.get("role") == "评审"), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
-        f = self.foreign(ws)
+        f, ferr = self.foreign(ws)
+        if ferr: return None, "", tr("agents.git_error.devin_chat", getattr(tk, "LANG", "zh"), error=ferr)
         if f: return None, "", f"工作区里有不是服务写的 Devin 配置（{f}），它的钩子不过护栏，不起 Devin"
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
