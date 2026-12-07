@@ -23,6 +23,10 @@ LONG13, LONG20 = "LongerName13x", "LongNameBeforeUpgrad"   # 升级前就有的�
 NEW12, NEW13, NEW20 = "TwelveChar12", "ThirteenChar1", "TwentyCharsLongName1"   # 新起的：新规则的上限 12、超了的 13 和 20
 WIDE = "Ａｍｙ"   # Amy 的全角写法
 OLD_MAX = "升级前就有的Max"   # 退回那条里 Max 的介绍：按它认人
+# 退回那条里升级后新建的成员、改名改成的名字都带数字：约定 2 说不给名字时服务从内置名字表里取，表里有哪些名字约定没说，
+# 自动起名的成员先占了哪个名字都不该碍事（第一版用了“小林”，正是名字表里的名字，撞上了）。最后三个是介绍，按它认人。
+LIN, BOB, MAX2, LEAD2 = "Lin7", "Bob7", "Max2", "Feng2"
+NEW_LIN, NEW_BOB, AUTO = "升级后新建的成员一", "升级后新建的成员二", "自动起名的成员"
 
 # 用实例此刻指着的哪版代码读这个实例（子进程里新加载 bridge.py）。boot：像服务起来那样做迁移；probe：以主人的身份对某个成员说一句话，看落到谁的任务里。
 # 名字本身不比：每样东西归谁，由这一版自己的函数解析成“那个成员的介绍”再交回去。
@@ -298,12 +302,31 @@ class Base(PrevVersion, MT.Base):
         return rec
 
     def tag(self, name):
+        """档案里叫这个名字的成员的介绍（夹具自己的看法，走 members.get）。它只用来认没改过名的老名字：
+        改名后的名字档案里存在哪个键是实现自己的事（约定 8 允许旧版显示回原来的名字），认人走公开的 shown_tag。"""
         return (self.mem(name) or {}).get("intro") or ""
 
-    def shown_as(self, name, tag):
-        """member --do show --name name 认出来的那个成员，介绍或头衔里带着 tag 的记号。"""
+    def shown(self, name):
         ok, text = self.M.command(self.me, "member", {"do": "show", "name": name}, self.ro)
-        return bool(ok) and (tag in text or tag.replace("旧成员", "旧头衔", 1) in text)
+        return bool(ok), text or ""
+
+    @staticmethod
+    def heads(text, name):
+        """回话是不是以名字 name 开头（约定 3：成员详情跟名单一样以名字开头；开头的项目符号、加粗记号不算，Amy2 也不算以 Amy 开头）。"""
+        return bool(re.match(r"\s*[·\-\*\s]*\**" + re.escape(name) + r"(?!\w)", text))
+
+    def shown_tag(self, name):
+        """公开办法认人：member --do show --name name，拿回话里的记号对在岗成员的介绍（记号在介绍里，头衔里也有一份）。认不出、对上不止一个，返回空串。"""
+        ok, text = self.shown(name)
+        if not ok: return ""
+        hit = {m["intro"] for m in self.M.live(self.me) if m.get("intro") and (m["intro"] in text or m["intro"].replace("旧成员", "旧头衔", 1) in text)}
+        return next(iter(hit)) if len(hit) == 1 else ""
+
+    def shown_as(self, name, tag, head=False):
+        """member --do show --name name 认出来的那个成员，介绍或头衔里带着 tag 的记号。
+        head=True 还要求回话以 name 开头：断定“没有叫这个名字的成员”时用，认不出名字的回话里就算提到了别的成员也不算。"""
+        ok, text = self.shown(name)
+        return bool(ok) and (not head or self.heads(text, name)) and (tag in text or tag.replace("旧成员", "旧头衔", 1) in text)
 
     def rename_fields(self):
         """操作表里 member 命令中管改名的字段（约定 4 的第二种写法：现有成员设置命令加改名字段）。"""
@@ -311,10 +334,11 @@ class Base(PrevVersion, MT.Base):
         hit = [k for k in ("rename", "new-name") if k in args]
         return hit + [k for k, a in args.items() if k not in hit and k not in ("name", "do") and re.search(r"改名|新名字|新的名字", str((a or {}).get("help") or ""))]
 
-    def rename(self, old, new):
+    def rename(self, old, new, tag=""):
         """主人给成员改名，返回 (成了没有, 交上去没有, 服务回的话)。约定 4 让实现二选一：/member rename 旧 新，或 member --do set 加改名字段，这里两种都认。
-        成没成看“新名字下认出来的是原来那个成员”，不看档案里的名字存在哪个键。带空白的新名字斜杠命令写不下，只走 member --do set。"""
-        tag = self.tag(old)
+        成没成看“新名字下认出来的是原来那个成员”（公开办法：member --do show），不看档案里的名字存在哪个键。
+        tag 是这个成员的介绍，调用方手里有就传进来（改过名的成员用新名字去查档案未必查得到）；没传就现认。带空白的新名字斜杠命令写不下，只走 member --do set。"""
+        tag = tag or self.shown_tag(old) or self.tag(old)
         self.assertTrue(tag, f"改名前没有叫 {old} 的在岗成员")
         said, sent, tried = "", False, []
         if not re.search(r"\s", new):
@@ -365,7 +389,7 @@ class FixtureNames(unittest.TestCase):
     def test_names_have_the_meant_lengths(self):
         """夹具里的名字按字符数算（不按字节）：13、12、20 各就各位，孪生只差全半角。"""
         self.assertEqual([len(x) for x in (LONG13, NEW13)], [13, 13]); self.assertEqual(len(NEW12), 12)
-        self.assertEqual([len(x) for x in (LONG20, NEW20)], [20, 20]); self.assertLessEqual(len("Maxim"), 12)
+        self.assertEqual([len(x) for x in (LONG20, NEW20)], [20, 20]); self.assertLessEqual(len(MAX2), 12)
         self.assertEqual(("".join(chr(ord(c) - 0xFEE0) for c in WIDE), len(WIDE)), ("Amy", 3))
 
 
@@ -466,15 +490,16 @@ class OldNames(Base):
     def test_rename_to_a_name_breaking_new_rules_is_rejected(self):
         """改名后的名字守新规则：超 12 个字符、带 @、跟别人只差大小写或全半角、已被别人占用，都拒，拒了原名不动。
         带空白的名字斜杠命令写不下，只有 member --do set 那种写法在的时候才交得上。"""
-        ok, sent, why = self.rename("Max", "Maxine"); self.assertTrue(ok, f"对照：合规的名字改得动。{why}")
-        tag = self.tag("Maxine")
+        tag = self.tag("Max")   # 记号在改名前取好，带着走：改过名以后再拿新名字去查档案，是实现自己的事
+        ok, sent, why = self.rename("Max", "Maxine", tag); self.assertTrue(ok, f"对照：合规的名字改得动。{why}")
+        self.assertTrue(self.shown_as("Maxine", tag), "对照：改完以后新名字下是原来那个成员")
         for bad in (NEW13, "Ma@x", "Ma#x", "Ma/x", "MAX", "Ｍａｘ", "ＡＭＹ", "max", "Amy"):
-            ok, sent, why = self.rename("Maxine", bad)
+            ok, sent, why = self.rename("Maxine", bad, tag)
             self.assertTrue(sent, why); self.assertFalse(ok, f"把 Maxine 改成 {bad!r} 不该成：{why}")
             self.assertTrue(self.shown_as("Maxine", tag), f"改成 {bad!r} 被拒以后原名不动")
-            self.assertFalse(self.shown_as(bad, tag), f"改成 {bad!r} 不该生效")
+            self.assertFalse(self.shown_as(bad, tag, head=True), f"改成 {bad!r} 不该生效")
         if self.rename_fields():
-            ok, sent, why = self.rename("Maxine", "Ma x")
+            ok, sent, why = self.rename("Maxine", "Ma x", tag)
             self.assertTrue(sent); self.assertFalse(ok, f"把 Maxine 改成带空白的名字不该成：{why}")
             self.assertTrue(self.shown_as("Maxine", tag), "改成带空白的名字被拒以后原名不动")
 
@@ -497,10 +522,11 @@ class Rollback(Base):
 
     def fresh(self):
         """被测版本带没带这次的改动（议题 #134）。两个信号有一个就算带了：建成员不给名字服务自己起（约定 2）；13 个字符的新名字被拒（约定 7）。
-        main 上两样都没有。探这一下，带了不建成员；没带会建出一个长名字的普通成员（旧规则本来就收）。返回 (带了没有, 自动起出来的名字或空串)。"""
-        auto = self.add(None, intro="自动起名的成员", ok=False)
+        main 上两样都没有。探这一下会建出一个成员：带了改动的是自动起名的那位（名字从名字表来，可能是任何人名），
+        没带的是 13 个字符的长名字成员（旧规则本来就收）。返回 (带了没有, 自动起出来的名字或空串)。"""
+        auto = self.add(None, intro=AUTO, ok=False)
         long = self.add(NEW13, ok=False)
-        named = next((m["name"] for m in self.M.live(self.me) if m.get("intro") == "自动起名的成员"), "") if auto["ok"] else ""
+        named = next((m["name"] for m in self.M.live(self.me) if m.get("intro") == AUTO), "") if auto["ok"] else ""
         return (bool(auto["ok"]) or not long["ok"]), named
 
     def evolve(self, lead_rename=False):
@@ -509,25 +535,25 @@ class Rollback(Base):
         fresh, auto = self.fresh()
         f = {"renamed": False, "who": "Max"}
         if fresh:
-            ok, sent, why = self.rename("Max", "Maxim")
+            ok, sent, why = self.rename("Max", MAX2)
             self.assertTrue(ok, f"被测版本上改不了名：{why}")
-            f.update(renamed=True, who="Maxim")
-        self.assertTrue(self.add("小林", intro="新成员小林")["ok"])
+            f.update(renamed=True, who=MAX2)
+        self.assertTrue(self.add(LIN, intro=NEW_LIN)["ok"])
         self.dispatch("升级后给它的活", "--member", f["who"]); self.t_who = self.made("升级后给它的活")["id"]
-        self.dispatch("给小林的活", "--member", "小林")
+        self.dispatch("给新成员一的活", "--member", LIN)
         if auto: self.dispatch("给自动起名成员的活", "--member", auto)
         self.assertTrue(self.go("trigger", "--do", "add", "--member", f["who"], "--when", "每 45 分钟", "--session", "新开", "--name", "升级后挂的定时", text="定时看一眼")["ok"])
-        self.assertTrue(self.go("trigger", "--do", "add", "--member", "小林", "--when", "每 45 分钟", "--name", "小林的定时", text="再看一眼")["ok"])
+        self.assertTrue(self.go("trigger", "--do", "add", "--member", LIN, "--when", "每 45 分钟", "--name", "新成员一的定时", text="再看一眼")["ok"])
         for c in (self.b.CFG, self.t.CFG): c["webhook"] = {"sources": {"gh": {"kind": "hmac", "secret": "s" * 32}}}
-        self.assertTrue(self.go("trigger", "--do", "add", "--member", "小林", "--source", "gh", "--match", "@me", "--session", "接着", text="有人提到就回")["ok"])
+        self.assertTrue(self.go("trigger", "--do", "add", "--member", LIN, "--source", "gh", "--match", "@me", "--session", "接着", text="有人提到就回")["ok"])
         had = set(self.M.pending_ids(self.me))
-        self.assertTrue(self.add("Bob", "--devices", "testbox", "--why", "要用测试盒子", intro="新成员Bob")["ok"])
+        self.assertTrue(self.add(BOB, "--devices", "testbox", "--why", "要用测试盒子", intro=NEW_BOB)["ok"])
         new = set(self.M.pending_ids(self.me)) - had
         self.assertEqual(len(new), 1, "建带项目外权限的成员，应该有一条申请等主人批")
         self.say(f"/approve {new.pop()}")
-        self.assertIn("testbox", self.M.effective(self.me, self.mem("Bob"))["devices"])
+        self.assertIn("testbox", self.M.effective(self.me, self.mem(BOB))["devices"])
         if lead_rename and fresh:
-            ok, sent, why = self.rename(LEAD, "阿峰"); self.assertTrue(ok, why)
+            ok, sent, why = self.rename(LEAD, LEAD2); self.assertTrue(ok, why)
             self.assertEqual((self.M.lead_of(self.me, "proj") or {}).get("intro"), "测试用的项目负责人", "改了名的主负责人还是这个项目的主负责人")
         return f
 
@@ -569,7 +595,7 @@ class Rollback(Base):
         """已批的项目外权限（升级前批的、升级后批的）都在成员手里，实际能用；申请记录还指着原来那个成员。"""
         self.evolve(); self.rollback()
         self.assertIn(str(self.e.work / "shared"), rec(self.before, OLD_MAX)["effective"]["read"], "升级前批的读权限先要在")
-        self.assertEqual(rec(self.before, "新成员Bob")["approved"]["devices"], ["testbox"], "升级后批的设备权限先要在")
+        self.assertEqual(rec(self.before, NEW_BOB)["approved"]["devices"], ["testbox"], "升级后批的设备权限先要在")
         self.assertEqual(perm_problems(self.before, self.after), [])
 
     def test_previous_version_boots_and_reads_without_rewriting(self):
