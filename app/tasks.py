@@ -726,11 +726,9 @@ def create(**fields):
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
     if fields.get("member") and "agent_req" not in fields:   # 调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）
-        try:
-            mm0 = members.get(_me(), fields["member"]) or {}
-            mreq0 = members.bound_agent_req(_me(), mm0)
-            if mreq0: fields["agent_req"] = mreq0
-        except Exception: pass
+        mm0 = members.get(_me(), fields["member"]) or {}
+        mreq0 = members.bound_agent_req(_me(), mm0)   # 成员绑定解析不出来就停下：不能把按它那一家批的权限悄悄换成不点名
+        if mreq0: fields["agent_req"] = mreq0
     req = str(fields.get("agent_req") or "").strip()
     if req:
         req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"))

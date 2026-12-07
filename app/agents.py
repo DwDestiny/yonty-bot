@@ -588,19 +588,18 @@ def _own_pgid():
 
 
 def _kill_group(pgid):
-    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
+    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。
+    组已经不在是收尾的正常抢尾；权限不够、系统调用自己出错都交给调用方写进失败原因，不能当杀成了。"""
     if not pgid or pgid == _own_pgid(): return False
     try: os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError): pass
+    except ProcessLookupError: pass
     return True
 
 
 def _kids_of(pid):
-    """/proc 里父进程是 pid 的进程号。"""
+    """/proc 里父进程是 pid 的进程号。/proc 整个读不到不是“没有孩子”：交给调用方写进失败原因。"""
     out = []
-    try: names = os.listdir("/proc")
-    except OSError: return out
-    for d in names:
+    for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         try: ppid = int(open("/proc/%s/stat" % d, "rb").read().rpartition(b")")[2].split()[1])
         except (OSError, ValueError, IndexError): continue
@@ -648,10 +647,10 @@ class _JsonObjects:
                 if len(self.buf) - self.start > self.cap: self.reason = tr("agents.zero_too_long", cap=self.cap)
                 break
             try: o = json.loads(self.buf[self.start:self.pos + 1])
-            except ValueError:
-                self.reason = tr("agents.zero_bad_json"); break
-            objs.append(o)
-            self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
+            except ValueError: self.reason = tr("agents.zero_bad_json")
+            else:
+                objs.append(o)
+                self.buf, self.pos, self.depth = self.buf[self.pos + 1:], 0, 0
         return objs, self.reason
 
     def finish(self):
@@ -682,22 +681,30 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
     tail, err, last, why, target = bytearray(), bytearray(), [], [], [0]
     stop = threading.Event()
     def kill_pid(pid):
-        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。"""
+        """按进程号结束一个进程（我们自己除外）：组杀不到它时用。进程已经退出是收尾的正常抢尾；别的错误交给 kill() 写进失败原因。"""
         if pid and pid != os.getpid():
             try: os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError): pass
+            except ProcessLookupError: pass
     def kill():
         """杀被测程序那一组（它自己 setsid 过的组；组号没报上来就先找看护的孩子），再按进程号补一刀（它自己又换过组时组杀不到它）。
         看护进程留着：被测程序一死，它那些成了孤儿的后代（setsid 出去的也是）归看护，由看护逐个杀掉，所以这里不动看护。
-        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。"""
-        pg = target[0]
-        if not pg:   # 组号没报上来：看护的孩子就是被测程序
-            for kid in _kids_of(p.pid):
-                if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
-                kill_pid(kid)
-            return
-        if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
-        kill_pid(pg)
+        要杀的组就是我们自己所在的组时不杀它，记成失败：绝不杀到护栏自己那一组。杀不动也不是清干净了：同样记成失败。"""
+        try:
+            pg = target[0]
+            if not pg:   # 组号没报上来：看护的孩子就是被测程序
+                for kid in _kids_of(p.pid):
+                    if not _kill_group(kid): why.insert(0, tr("agents.zero_own_group", pgid=kid))   # 记在最前面：这一轮没跑成的原因就是它
+                    kill_pid(kid)
+                return
+            if not _kill_group(pg): why.insert(0, tr("agents.zero_own_group", pgid=pg))
+            kill_pid(pg)
+        except OSError as e:
+            why.insert(0, tr("agents.zero_kill_failed", error=e))
+    def pipe_failed(stream, error):
+        """管道读写自己出错：不是 EOF，也不是对端正常离场；这一轮按没跑成交回。"""
+        if stop.is_set(): return
+        why.append(tr("agents.zero_pipe_error", agent=agent, stream=stream, error=error))
+        kill(); stop.set()
     def feed_in():
         """提示交给被测程序就关写端（读到 EOF 才开工的程序等着它）。写端只归这个线程关。"""
         data = stdin.encode("utf-8")
@@ -707,7 +714,8 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                 try: n = os.write(in_w, data[:65536])
                 except BlockingIOError: continue
                 data = data[n:]
-        except OSError: pass   # 对面不读就关了管道：提示送不到也不卡住这边
+        except BrokenPipeError: pass   # 对面不读就关了管道：它交回什么由读端判，提示写端不卡住这边
+        except OSError as e: pipe_failed("stdin", e)
         finally:
             try: os.close(in_w)
             except OSError: pass
@@ -736,7 +744,7 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                     for x in feed.feed(o):
                         if x.get("type") == "result": last[:] = [x]
                     if feed.trouble: why.append(feed.trouble); kill(); stop.set(); return
-        except OSError: pass   # 管道断了
+        except OSError as e: pipe_failed("stdout", e)
         finally:
             try: os.close(out_r)
             except OSError: pass
@@ -749,7 +757,7 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
                 except BlockingIOError: continue
                 if not data: return
                 err.extend(data); del err[:-2000]
-        except OSError: pass
+        except OSError as e: pipe_failed("stderr", e)
         finally:
             try: os.close(err_r)
             except OSError: pass
@@ -757,10 +765,13 @@ def zero_launch(cmd, stdin, env, feed, cwd, limit, agent=""):
     others = [threading.Thread(target=feed_in, daemon=True), threading.Thread(target=drain, daemon=True)]
     for t in [judge_th] + others: t.start()
     try:
-        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来
+        if rep_w in keep:   # 看护 fork 完就把被测程序的进程号（也是它那一组的组号）报上来；报不上来不能当围栏边界已经确认
+            report_bad = False
             try:
                 if select.select([rep_r], [], [], 2.0)[0]: target[0] = int(os.read(rep_r, 64) or 0)
-            except (OSError, ValueError): pass
+            except (OSError, ValueError): report_bad = True
+            if report_bad or not target[0]: why.append(tr("agents.zero_report_missing", agent=agent))
+        else: target[0] = p.pid   # 没有看护进程的系统：被测程序自己开了新会话，进程号就是组号
         judge_th.join(limit)
         if judge_th.is_alive(): why.append(tr("tasks.zero_timeout", agent=agent, minutes=int(limit // 60)))
     finally:

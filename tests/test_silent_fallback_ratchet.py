@@ -348,6 +348,21 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'link_hops', 'break', 'break'): 1,
 }
 
+# #163 零工具单轮的正常收尾抢尾：对方已经退出、非阻塞管道 select 后偶发未就绪、收尾时 fd 已关上。
+# 这些不是把失败换成空结果接着跑；每一条只登记它自己的场景，别把新兜底塞进这一段。
+REGISTRY.update({
+    ('app/agents.py', '_kids_of', 'continue', 'continue'): 1,   # 扫 /proc 时那个进程先退出或 stat 还没读完：死了的不用杀，跳过它
+    ('app/agents.py', '_kill_group', 'pass', 'pass'): 1,   # 要杀的进程组已经退出：收尾目标已经达到
+    ('app/agents.py', 'drain', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents.py', 'drain', 'pass', 'pass'): 1,   # stderr 读端收尾时已经关上：只归这个线程关，重复关无害
+    ('app/agents.py', 'feed_in', 'continue', 'continue'): 1,   # 非阻塞写在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents.py', 'feed_in', 'pass', 'pass'): 2,   # 被测程序先关闭 stdin（BrokenPipe）或写端收尾时已经关上
+    ('app/agents.py', 'judge', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents.py', 'judge', 'pass', 'pass'): 1,   # stdout 读端收尾时已经关上：只归这个线程关，重复关无害
+    ('app/agents.py', 'kill_pid', 'pass', 'pass'): 1,   # 要补刀的进程已经退出：收尾目标已经达到
+    ('app/agents.py', 'zero_launch', 'pass', 'pass'): 2,   # 起进程失败时关闭还没交出去的管道；收尾关闭报告管道，重复关无害
+})
+
 
 def is_default(n):
     if n is None: return True
