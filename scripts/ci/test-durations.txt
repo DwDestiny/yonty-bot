@@ -87,3 +87,4 @@ test_i18n_static 5 3
 test_private_guard 10 3
 test_stateguard 168 7
 test_acc_noclaude_chat 49 24
+test_acc_pack 60 65
