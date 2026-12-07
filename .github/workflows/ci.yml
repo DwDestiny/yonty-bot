@@ -161,7 +161,7 @@ jobs:
             sleep 5
             "$@"
           }
-          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
           echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
           sudo rm -f /var/lib/man-db/auto-update
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
@@ -390,7 +390,7 @@ jobs:
             sleep 5
             "$@"
           }
-          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
           echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
           sudo rm -f /var/lib/man-db/auto-update
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。
@@ -507,7 +507,7 @@ jobs:
             sleep 5
             "$@"
           }
-          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。
+          # 关掉 man-db 的自动更新。装带手册页的包会触发 mandb 重建手册索引，它在 ubuntu-24.04 的机器上卡过几分钟。CI 不看手册。触发器只认标记文件，删它才管用；debconf 是防 man-db 之后被重新配置。
           echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
           sudo rm -f /var/lib/man-db/auto-update
           # bounded <秒> <名字> <命令…>：超时就杀掉，退出码 124。输出写进 ci-install/<名字>.<第几次>.log，不丢，没过就打最后 40 行。

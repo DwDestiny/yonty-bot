@@ -79,16 +79,16 @@ apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等
 已核实的：
 
 - 这两步是全仓唯一跑 `apt-get install` 的步骤。原来 `-qq` 加 `> /dev/null` 丢掉了全部输出，命令又没有自己的时限，所以一卡就等到步骤上限，日志看不出停在哪一行。
-- man-db 触发器在 `ubuntu-24.04` 上拖慢装包，有公开记录：[actions/runner #4030](https://github.com/actions/runner/issues/4030)。日志停在 `Processing triggers for man-db`，常见 77 秒，长的超过 7 分钟。原因是为新装的手册页重建手册索引（`mandb`）。装系统包这一步装的 `bubblewrap`、`ripgrep`、`python3-venv` 都带手册页，会触发它。帖子里确认有效的办法是删掉 `/var/lib/man-db/auto-update`。
-- 字体触发器要为新字体重建字体缓存（`fc-cache`）。`fonts-noto-cjk` 的字体很大，Arch 的记录 [FS#80103](https://bugs.archlinux.org/task/80103) 说整个扫一遍要花几分钟。
+- man-db 触发器在 `ubuntu-24.04` 上拖慢装包，有公开记录：[actions/runner #4030](https://github.com/actions/runner/issues/4030)。日志停在 `Processing triggers for man-db`，常见 77 秒，长的超过 7 分钟。原因是为手册页重建手册索引（`mandb`）。测试片装系统包这一步装的 `bubblewrap`、`ripgrep` 带手册页，会触发它；`python3-venv` 和字体不带（本机 Ubuntu 24.04 上用 `dpkg -L` 查过）。`man-db.postinst` 的触发器段只认标记文件：`/var/lib/man-db/auto-update` 在就跑 `mandb`，不在就直接返回，不读 debconf。帖子里确认有效的办法正是删掉这个文件。
+- `fontconfig` 包声明了对 `/usr/share/fonts` 的触发器，触发时跑 `fc-cache -s -v` 重建全部字体缓存，输出进 `/var/log/fontconfig.log`（本机 `fontconfig.postinst` 原文）。装字体那一步装的 `fonts-noto-cjk` 会触发它。它本身不重：本机把四个 Noto CJK 字体文件各扫一遍，合计 0.26 秒。
 - 抢 dpkg 锁在自带机器上可以排除。镜像的构建脚本 `images/ubuntu/scripts/build/configure-apt.sh` 停掉并禁用了 `apt-daily` 和 `apt-daily-upgrade` 的定时器和服务，还卸载了 `unattended-upgrades`。本仓库的 apt 命令也带了 `DPkg::Lock::Timeout=60`，真被锁住会在两分钟左右报错，不会不响。
-- 镜像慢或连不上会让 `apt-get update`、下载不响（[runner-images #14594](https://github.com/actions/runner-images/issues/14594)、[community #205360](https://github.com/orgs/community/discussions/205360)）。缓存精确命中时安装不用下载，这一条不像是这两步的主因。
+- 镜像慢或连不上会让 `apt-get update`、下载不响（[runner-images #14594](https://github.com/actions/runner-images/issues/14594)、[community #205360](https://github.com/orgs/community/discussions/205360)）。缓存精确命中时安装不用下载，这一条不像是这两步的主因。pip 带 `-q` 连不上也会打 `WARNING: Retrying` 和 `ERROR`（本机试过），不会一声不响。
 
-判断，没有用本仓库的运行日志核实：卡在解包之后的触发器上。装系统包那一步是 man-db，装字体那一步是 fontconfig，碰上当时慢的机器就拖到上限。依据是缓存命中时 apt 不联网，锁也排除了，剩下真正干重活的就是这两个触发器，而且恰好只有这两步挂。排查时沙箱里读不到运行日志，只能说“最像”。#4030 里镜像方说 2025-11 修过（runner-images #13268），我读到的三个构建脚本里没有关 man-db 的设置，现在还卡不卡没能核实。
+判断，没有用本仓库的运行日志核实：装系统包那一步最像卡在 man-db 触发器上，机制对得上，拖慢有公开记录。装字体那一步没找到对得上的已知机制：它不触发 man-db，`fc-cache` 很轻，pip、下载和 dpkg 锁要么有超时，要么会报错。能确定的只有两步的共同点：都跑 `apt-get install`，输出都进了 `/dev/null`，都没有自己的时限。再往下只能说那台机器当时整体慢。排查时沙箱里读不到运行日志，这些都没有对着日志核实过。#4030 里镜像方说 2025-11 修过（runner-images #13268），我读到的三个构建脚本里没有关 man-db 的设置，现在还卡不卡没能核实。
 
 现在的做法：
 
-1. 每个装包步骤开头关掉 man-db 自动更新：debconf 设成 `false`，并删掉 `/var/lib/man-db/auto-update`。CI 不看手册页，重复关没有副作用。
+1. 每个装包步骤开头关掉 man-db 自动更新：删掉 `/var/lib/man-db/auto-update`，这一句起作用；debconf 同时设成 `false`，防着 man-db 之后被重新配置时把标记文件建回来。CI 不看手册页，重复关没有副作用。
 2. 每条装包命令都经 `bounded` 跑：带自己的时限，超时就杀掉，退出码 124。输出写进 `$RUNNER_TEMP/ci-install/<名字>.<第几次>.log`，不再进 `/dev/null`。过了只打一行用时；没过就打退出码和输出的最后 40 行。重试不变。补救（清缓存、重下）只在安装报错时走；安装超时就直接让作业红，不重下。步骤的上限没有调大。
 3. 一条命令跑满 30 秒还没完，趁它还卡着把负载和装包相关进程记进日志。慢但最后过了的也留得下现场。
 
