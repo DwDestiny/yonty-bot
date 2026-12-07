@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试；不联网、不起真智能体、不连真 I
 """
 import contextlib
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -14,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -353,6 +355,75 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(tree(self.inst, touched=False), before, "备份不见了的那一条被删了，或者别的没还原")
         self.assertEqual(len(holder), 1, "有没还原的说明时，带着备份的暂存目录该留着")
         shutil.rmtree(os.path.join(self.root, holder[0]))
+
+    def test_swap_in_killed_by_sigkill_is_rolled_back_by_the_journal_on_the_next_run(self):
+        """换入到第 2 条后进程被 SIGKILL（回滚代码根本没跑到）：实例里留着换入日志，实例是半截的。
+        下一次运行开头先按日志只用 rename 还原：这一次随后的生成失败时，实例和被杀之前逐字节一样，日志和残留的暂存目录都清掉；
+        暂存目录里从头到尾没有凭据明文；再跑一次照常生成成功。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
+        site, moves, check = self.root / "site", self.root / "moves.jsonl", self.root / "check.py"
+        site.mkdir()
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        # 真进程里的故障注入：换进实例的第 2 条 rename 做完就 SIGKILL 自己
+        (site / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "_real = os.rename\n"
+            f"INST, MOVES = {str(self.inst)!r}, {str(moves)!r}\n"
+            "def rename(src, dst, *a, **k):\n"
+            "    r = _real(src, dst, *a, **k)\n"
+            "    if str(dst).startswith(INST + os.sep):\n"
+            "        with open(MOVES, 'a') as f: f.write(dst + '\\n'); f.flush(); os.fsync(f.fileno())\n"
+            "        if sum(1 for _ in open(MOVES)) == int(os.environ.get('YB_TEST_KILL_AT') or 0): os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return r\n"
+            "os.rename = rename\n", encoding="utf-8")
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check", YB_TEST_KILL_AT="2")
+        def go(answers, **extra):
+            path = self.root / "answers.json"
+            path.write_text(json.dumps(answers), encoding="utf-8")
+            e = dict(env); e.update(extra)
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=e, capture_output=True, text=True, timeout=90)
+        killed = go(self.answers(name="新名字"))
+        self.assertEqual(killed.returncode, -9, killed.stderr)
+        self.assertEqual(moves.read_text(encoding="utf-8").splitlines(), [str(self.inst / "config.json"), str(self.inst / "current")])
+        self.assertTrue((self.inst / ".yb-setup-journal.json").is_file(), "被杀之后换入日志该留在实例里")
+        holders = [x for x in os.listdir(self.root) if "yb-setup" in x]
+        self.assertEqual(len(holders), 1)
+        for d, _dirs, files in os.walk(self.root / holders[0]):
+            for n in files:
+                p = os.path.join(d, n)
+                if not os.path.islink(p): self.assertNotIn(b"feishu-secret-1", Path(p).read_bytes(), f"暂存目录里有凭据明文：{p}")
+        blocker = self.root / "blocker"
+        blocker.write_text("file", encoding="utf-8")
+        blocked = go(self.answers(name="新名字", workdir=str(blocker / "sub")), YB_TEST_KILL_AT="0")
+        self.assertNotEqual(blocked.returncode, 0)
+        out = blocked.stdout + blocked.stderr
+        self.assertIn("先按换入日志回滚", out)
+        self.assertIn("实例已回滚到上次换入之前的样子", out)
+        self.assertIn("清掉了上次被打断的运行留下的暂存目录", out)
+        self.assertEqual(tree(self.inst, touched=False), before, "按日志回滚后实例没回到被杀之前的样子")
+        self.assertFalse(os.path.lexists(self.inst / ".yb-setup-journal.json"), "全部还原后换入日志该删掉")
+        self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "残留的暂存目录该清掉")
+        good = go(self.answers(name="新名字"))
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["name"], "新名字")
+        self.assertEqual(stat.S_IMODE((self.inst / "state" / "feishu-credentials.json").stat().st_mode), 0o600)
+
+    def test_second_install_on_a_locked_instance_refuses_and_touches_nothing(self):
+        """另一个安装/升级正拿着实例目录本身的锁：向导不往下做，说清原因，实例一个字节不动。"""
+        self.inst.mkdir()
+        before = tree(self.inst)
+        fd = os.open(self.inst, os.O_RDONLY)
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: self.skipTest("这个文件系统不支持 flock")
+        self.addCleanup(os.close, fd)
+        got = self.run_wizard(self.answers())
+        self.assertFalse(got["ok"])
+        self.assertIn("另一个安装/升级正在跑", self.err.getvalue())
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertEqual(tree(self.inst), before, "被挡下的安装不该动实例")
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
 
     def test_generated_files_name_the_instance_not_the_staging_copy(self):
         """实例是对着暂存副本生成的：服务文件、钩子命令、守则里写的得是实例目录，不能留着暂存目录的路径。"""
