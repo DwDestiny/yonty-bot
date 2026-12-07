@@ -1184,7 +1184,7 @@ def dispatch_one(ev, d, to_owner=None):
                 + f"\n任务书：\n{brief}")
         st, pid = br.perm_task_ask(t, f"{name}（{'群里' if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + '私聊'}）", snap)   # 4.1：同事请求走权限请求
         if st == "auto": return (head + f"\n\n{tasks.members.name_of(tasks._me(), t.get('member') or '')} 有{br.OWNER_NAME}的“总是允许”，排上了，任务 {n}。").strip()
-        return (head + tasks.tr("task.coworker.pending", owner=br.OWNER_NAME, pid=pid, ref=n)).strip()
+        return (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.OWNER_NAME, pid=pid, ref=n)).strip()
 
 
 def plan_thing(ev, d, plan=None):
