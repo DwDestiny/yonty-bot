@@ -5,11 +5,13 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的测试。假 /etc/localtime 用指向 zoneinfo 路径的软链接模拟；scaffold 的系统时区用 TZ 环境变量模拟
 """
 import importlib.util
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -87,12 +89,26 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.home = self.base / 'home'; self.home.mkdir()
         self.inst = self.home / 'bots' / 'tzcase'
 
-    def run_scaffold(self, tz=None):
+    def run_scaffold(self, tz=None, inst=None, script=None):
         env = dict(os.environ, HOME=str(self.home))
         if tz is None: env.pop('TZ', None)
         else: env['TZ'] = tz
-        return subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
+        return subprocess.run([sys.executable, str(script or ROOT / 'scripts' / 'scaffold.py'), str(inst or self.inst), '--no-npm'],
                               capture_output=True, text=True, env=env, timeout=90)
+
+    def extract_tree(self, commit, dest):
+        """把某个提交里的 app、scripts、VERSION 取到临时目录，用来跑上一版的 scaffold。"""
+        r = subprocess.run(['git', '-C', str(ROOT), 'archive', commit, 'app', 'scripts', 'VERSION'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(r.returncode, 0, r.stderr.decode('utf-8', 'replace'))
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf: tf.extractall(dest)
+
+    def next_run(self, inst, cfg, after=1798765200):
+        """实例目录里的 scheduler 算出的 cron 0 9 * * * 下次运行；after 定在 2027-01-01 08:40 UTC。"""
+        spec = importlib.util.spec_from_file_location('test_tz_scheduler', inst / 'scheduler.py')
+        sch = importlib.util.module_from_spec(spec); spec.loader.exec_module(sch)
+        parsed = sch.parse_when('cron 0 9 * * *', cfg)
+        self.assertTrue(parsed)
+        return sch.next_time(parsed, after, cfg)
 
     def read_cfg(self):
         return json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
@@ -114,8 +130,8 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertEqual(self.read_cfg().get('timezone'), 'Asia/Shanghai')
         self.assertNotIn('时区：Europe/Berlin（按这台机器的系统时区写入）', r.stdout)
 
-    def test_existing_instance_is_not_migrated_or_rewritten(self):
-        """已有实例重跑 scaffold（升级）不补写、不改写 timezone。"""
+    def test_existing_instance_upgrade_fills_beijing_timezone(self):
+        """已有实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -123,7 +139,35 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn('timezone', self.read_cfg())
+        self.assertEqual(self.read_cfg().get('timezone'), 'Asia/Shanghai')
+        self.assertIn('补了 Asia/Shanghai', r.stdout)
+        self.assertIn('定时任务钟点不变', r.stdout)
+        self.assertIn('Europe/Berlin', r.stdout)
+
+    def test_previous_version_upgrade_keeps_schedule_clock(self):
+        """上一版实例升级到本版：同一个每天 09:00，升级前后算出的下次运行时刻一致。"""
+        oldroot = self.base / 'old-tree'; oldroot.mkdir()
+        self.extract_tree('3d7d100', oldroot)   # 时区改动进 main 前的上一版
+        inst = self.home / 'bots' / 'oldcase'
+        cfg = json.loads((oldroot / 'app' / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.base / 'old-work'))
+        cfg.pop('timezone', None)
+        (self.base / 'old-work').mkdir()
+        inst.mkdir(parents=True)
+        (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        r = self.run_scaffold(None, inst=inst, script=oldroot / 'scripts' / 'scaffold.py')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        before_cfg = json.loads((inst / 'config.json').read_text(encoding='utf-8'))
+        self.assertNotIn('timezone', before_cfg)
+        before = self.next_run(inst, before_cfg)
+        r = self.run_scaffold('Europe/Berlin', inst=inst)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after_cfg = json.loads((inst / 'config.json').read_text(encoding='utf-8'))
+        after = self.next_run(inst, after_cfg)
+        self.assertEqual(after_cfg.get('timezone'), 'Asia/Shanghai')
+        self.assertEqual(after, before)
+        self.assertEqual(datetime.fromtimestamp(before, timezone.utc).strftime('%Y-%m-%d %H:%M'), '2027-01-02 01:00')
+        self.assertIn('定时任务钟点不变', r.stdout)
 
     def test_invalid_configured_timezone_is_rejected_before_install(self):
         configured(self.inst, timezone='Mars/Olympus')

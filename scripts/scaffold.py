@@ -70,12 +70,13 @@ META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
 ERRORS, NOTES = [], []   # 必须先改的；只提醒的，最后的“完成”会带上
-TZ_WRITE, TZ_FALLBACK = "", False   # 新实例：配置没写 timezone 时，生成成功就把它探测到的系统时区写进 config.json；已有实例不迁移、不改写
-if not INSTALLED:
-    _tz0 = CFG.get("timezone")
-    if "timezone" not in CFG or (isinstance(_tz0, str) and not _tz0.strip()):
-        TZ_WRITE, TZ_FALLBACK = tzone.system_source()
-        CFG["timezone"] = TZ_WRITE
+TZ_WRITE, TZ_FALLBACK, TZ_SYSTEM, TZ_UPGRADE = "", False, "", False   # 新实例写探测到的系统时区；老实例没写过的补 Asia/Shanghai，升级不把原来的北京钟点改掉
+_tz0 = CFG.get("timezone")
+if _tz0 is None or (isinstance(_tz0, str) and not _tz0.strip()):
+    TZ_SYSTEM, TZ_SYSTEM_FALLBACK = tzone.system_source()
+    if INSTALLED: TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
+    else: TZ_WRITE, TZ_FALLBACK = TZ_SYSTEM, TZ_SYSTEM_FALLBACK
+    CFG["timezone"] = TZ_WRITE
 
 def soft(msg): (NOTES if INSTALLED else ERRORS).append(msg)
 def bad(key, how): ERRORS.append(f"{CFG_FILE} 的 {key} {how}")
@@ -587,6 +588,9 @@ if TZ_WRITE:
     _cfg_out = json.loads(json.dumps(CFG_ORIG, ensure_ascii=False))
     _cfg_out["timezone"] = TZ_WRITE
     write_atomic(CFG_FILE, json.dumps(_cfg_out, ensure_ascii=False, indent=2) + "\n")
-    print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
+    if TZ_UPGRADE:
+        print(f"时区：补了 {TZ_WRITE}，定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
+    else:
+        print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
 if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
 else: print(f"完成（Yonty Bot v{VERSION}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")
