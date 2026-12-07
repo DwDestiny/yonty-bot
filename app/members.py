@@ -565,10 +565,13 @@ def effective_scope(tk, task, sc=None):
 
 
 def bound_agent_req(tk, m):
-    """成员档案里点名的智能体。带范围的成员（perms 不是 None，范围是按它这一家批的）它这一家也就是点名，即使它是 Claude：
+    """成员档案里点名的智能体（agent_req：建成员、改成员时有人写下的那家）。档案里的 agent 本身只是偏好，不在这里合成点名：
+    没有已批权限范围的成员，它偏好的那家接不了这件活时，派活和触发器照 tasks.may_switch_agent 换别家，回执写明换了谁、为什么；
+    只有派活时点名的、/model 换过的、带已批范围的才拒绝。
+    带范围的成员（perms 不是 None，范围是按它这一家批的）它这一家也就是点名，即使它是 Claude：
     派活、触发器、定时任务都不沿缺省链改派别家，这一家不可用就按点名不可用拒绝（#160 起范围按已批的现判，换了家就换了一批权限）。"""
     ag = (m or {}).get("agent") or "claude"
-    return (m or {}).get("agent_req") or (ag if ag != "claude" or scoped(m) else "")
+    return (m or {}).get("agent_req") or (ag if scoped(m) else "")
 
 
 def cloud_on(tk, m):
@@ -1486,8 +1489,17 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
         if not r["ok"]: return refuse(r["why"])
         kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
-        if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……），就不建，跟换智能体是同一个核对
-            return fire_refused(tk, m, title, why)
+        if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……）
+            # 是不是点名只看 may_switch_agent：带已批范围的才拒。按成员现生成的任务范围这会儿还没落到记录上、分不分得出“只为搭沙箱”，所以只按成员档案判；
+            # 调用方给的、已批的任务范围（given_scope）照算带着权限范围
+            probe = {k: v for k, v in kw.items() if k not in ("scope", "scope_kind", "scope_member")}
+            if given_scope or tk.may_switch_agent(probe, why=why): return fire_refused(tk, m, title, tk.may_switch_agent(kw, why=why) or why)
+            # 档案里写的只是偏好：这件活换别家做。任务上记下偏好和原因（agent_first、agent_why，/why 看得到），智能体由 create 按缺省链定
+            for k in ("agent", "agent_first", "agent_model_owner"): kw.pop(k, None)
+            kw.update(agent_first=ag, agent_why=why, model="", effort="", auto_model=True, agent_req="")   # agent_req 明写成空：档案里点过的那家这次也只是偏好
+            t = tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify", "agent_req")})
+            tk.task_agent_unfit(t); tk._note_takeover(tk.load(t["id"]), why)
+            return tk.load(t["id"])
     return tk.create(**{k: v for k, v in kw.items() if v != "" or k in ("brief", "verify")})
 
 
@@ -1615,7 +1627,10 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         return "unusable", None, f"没叫醒 {name}：{why}"
     n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")
-    return "fired", t, f"已送到 {name}（起了 {tk.ref(t)}）"
+    note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
+    if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):
+        note = tk.tr("bridge.dispatch_fallback", label=tk.agents.AGENTS[t["agent_first"]].label, why=t["agent_why"].rstrip("\u3002"), fallback=tk.agents.AGENTS[t.get("agent") or "claude"].label)
+    return "fired", t, f"已送到 {name}（起了 {tk.ref(t)}）" + note
 
 
 def lead_member(tk, t):

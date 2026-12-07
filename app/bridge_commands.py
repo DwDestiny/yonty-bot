@@ -1030,6 +1030,7 @@ def dispatch_one(ev, d, to_owner=None):
     mf = mf or {}
     with FreshMembers(before) as fresh:   # 没建成任务（被拒、建任务出错）就撤掉这次派活新建的临时成员，成员表跟派活前一致
         how = mf.get("_how", "")
+        block_named = bool(d.get("agent_req"))   # 派活块自己点名了智能体；成员档案带出来的 agent_req 不算（下面按 d 里有没有它判偏好）
         if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_req", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
         req0 = str(d.get("agent_req") or "").strip()
         if req0:
@@ -1054,16 +1055,23 @@ def dispatch_one(ev, d, to_owner=None):
             if not ai["usable"]: return dispatch_failed(head, tasks.agents.refusal(ai))
         ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
         pm = dict(pm, **ag)
-        if d.get("agent_req") and d.get("agent_req") != "claude" and not ag:   # 点名的智能体接不了：拒绝并说明，绝不沿缺省链改投别家
+        if block_named and pm.get("agent"): pm["agent_auto"] = False   # 派活时点名的：任务上记着，以后换不换家由 may_switch_agent 按它判
+        pref = not block_named and d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and bool(tasks.rules_fit(d["agent"], dict(d, repo=repo, **({"member": mf["member"]} if mf.get("member") else {}))))   # 成员档案带来的那家只是装不下规则文件（没人在派活块里点名）：偏好；装不了、不可用那些照点名不可用拒
+        if not pref and d.get("agent_req") and d.get("agent_req") != "claude" and not ag:   # 点名的智能体接不了：拒绝并说明，绝不沿缺省链改投别家
             label = tasks.agents.AGENTS.get(d["agent_req"], tasks.agents.AGENTS.get("claude")).label if d.get("agent_req") in tasks.agents.AGENTS else d["agent_req"]
             why = ag_why or tasks.tr("agents.task_out_of_scope")
             avail = "、".join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
             return (head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip()
+        pref_note = None
+        if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（带已批范围的成员在这里拒）
+            if no := tasks.may_switch_agent(dict(pm, agent=d["agent"], member=mf.get("member")), why=ag_why): return dispatch_failed(head, no)
+            d = dict(d, agent_req="")   # 档案里点过的那家这次也只是偏好：建任务时 agent_req 明写成空，create 不再按成员档案把它绑回点名
+            pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么
         with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
             if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
             ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm,
                          verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
-                         **({"agent_req": d["agent_req"]} if d.get("agent_req") else {}),
+                         **({"agent_req": d["agent_req"]} if d.get("agent_req") else ({"agent_req": ""} if pref_note else {})),
                          **({"member": mf["member"]} if mf.get("member") else {}),
                          **({"craft": d["craft"]} if d.get("craft") else {}),
                          budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True,
@@ -1088,6 +1096,9 @@ def dispatch_one(ev, d, to_owner=None):
         if switched:   # 系统自己选的那家装不下：换成内置的那家接手，回执写明
             t = tasks.load(t["id"]); cloud_note += br.unfit_note(tasks.agents.AGENTS[named].label, why)
         elif why: cloud_note += tasks.tr("model.named_stays", label=tasks.agents.AGENTS[named].label, why=why)   # 定下来的那家（建完任务才挂上的版本负责人的档案把它顶过了上限）：不换别家，说清
+        if pref_note:   # 成员偏好的那家装不下：这件活已经在别家上了，回执写明换了谁、为什么
+            t = tasks.load(t["id"]); cloud_note += tasks.tr("bridge.dispatch_fallback", label=pref_note[0], why=pref_note[1], fallback=tasks.agents.AGENTS[t.get("agent") or "claude"].label)
+            tasks._note_takeover(t, pref_note[1])
         if t.get("jev"): dm.record("task", task=t["id"], model=t["model"], effort=t["effort"], **t["jev"])
         if t.get("craft"): tasks.decide("画面活起步", task=tasks.ref(t), why=f"{name} 派的，写了“画面: {t['craft'][:60]}”，起步 {t['model']}/{t['effort']}")
         if not bym: br.note_briefed(br.session_key(ev), t["id"])   # 任务书是这个会话自己写的，回报时不用再贴；成员写的不算主控会话见过

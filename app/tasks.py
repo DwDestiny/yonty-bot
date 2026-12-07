@@ -148,15 +148,18 @@ def rules_fit(agent, t=None):
 def may_switch_agent(t, new_agent=None, why="", named=False):
     """换不换家只问这里：这条任务的智能体能不能换成 new_agent。许换返回空串，不许换返回说给主人的话（为什么不许、这次要换的原因 why）。
     new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。named：下一家是有人点的（/model）。
+    是不是点名也只在这里判：派活时点名的、/model 换过的（任务上记着 agent_auto=False）、带已批范围的，才算定下来；成员档案里写的智能体只是偏好
+    （没有已批权限范围的成员，它偏好的那家装不下规则文件时照这里的许换分支换别家）。
     不许换：
-    - 任务带着权限范围（member_perm_scope：成员已批的，或任务自己被批、强制的；只为搭沙箱写的 box_scope 不算）：权限是按它现在这家批的，不跨智能体。
-      换成同一家不算换家（只换模型、换会话）。
+    - 任务带着权限范围（member_perm_scope：成员已批的，或任务自己被批、强制的；只为搭沙箱写的 box_scope 不算），或者任务属于带已批项目外权限的成员：
+      权限是按它现在这家批的，不跨智能体。换成同一家不算换家（只换模型、换会话）。
     - 系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
     许换：同一家；系统自己选的那家（agent_auto=True，或者任务上没写来源——按缺省解析出来的、成员档案带出来的、升级前的老任务）。
     派活（launch_refusal、task_agent_unfit）、交接（hand_over）、额度挪（to_agent）、/model（retier）、开工时按缺省解析（_run）都先问它。"""
     cur = agent_of(t).name
     nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
-    if member_perm_scope(t):
+    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
+    if member_perm_scope(t) or (m and members.approved(_me(), m)):   # 建任务之前任务记录上还没有范围文件：带已批项目外权限的成员按成员档案判
         if nxt is not None and nxt == cur: return ""
         return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
                   member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude") + why
@@ -693,7 +696,7 @@ def create(**fields):
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
-    if fields.get("member") and not fields.get("agent_req"):
+    if fields.get("member") and "agent_req" not in fields:   # 调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）
         try:
             mm0 = members.get(_me(), fields["member"]) or {}
             mreq0 = members.bound_agent_req(_me(), mm0)
