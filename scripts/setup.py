@@ -312,6 +312,16 @@ class Wizard:
         loc = str(self.answers.peek("language", "language") or self.env.get("LC_ALL") or self.env.get("LC_MESSAGES") or self.env.get("LANG") or locale.getlocale()[0] or "").lower()
         self.lang = "en" if loc.startswith("en") else "zh"
         self.secrets = []
+        # --answers 文件/stdin 一进来，里面的 secret 就已经是“已知秘密”：校验器报错哪怕把另一次重试的值也带出来，也要整串遮住。
+        secret_names = {"secret", "appsecret", "botsecret"}
+        def collect_secrets(box):
+            if isinstance(box, dict):
+                for k, v in box.items():
+                    if isinstance(v, str) and AnswerBook.norm(k) in secret_names and v: self.secrets.append(v)
+                    elif isinstance(v, (dict, list)): collect_secrets(v)
+            elif isinstance(box, list):
+                for v in box: collect_secrets(v)
+        collect_secrets(answers or {})
         self._wecom_secret = ""
         self._feishu_secret = ""
         self._lark_snap = MISSING
