@@ -231,10 +231,10 @@ def keyed_stale(tk, x):
 
 def text_of(tk, x, owner="主人"):
     """发给主人的文字版（没开卡片、企业微信、卡片发不出去时用）。"""
-    h = max(1, round(x["ttl"] / 3600))
+    h = tk.present.fmt_duration(x["ttl"], tk.LANG)
     head = f"【权限请求 {x['id']} · {x['kind']}】{x['title']}"
     how = (f"回 /allow {x['id']} 允许一次" + (f"，/always {x['id']} 总是允许（{subject_label(x['subject'])}以后同类的不再问）" if x["can_always"] else "")
-           + f"，/deny {x['id']} 拒绝。{h} 小时内没回自动拒绝并挂起，之后还能补批。")
+           + f"，/deny {x['id']} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
     return "\n".join([head, how] + x["lines"])   # 怎么回放在第二行：长的申请也一眼看到
 
 
@@ -244,8 +244,8 @@ def _claim(tk, pid, now):
         x = next((y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid), None)
         if not x: return None, f"没有 {pid} 这条请求。"
         if x["status"] == SUPERSEDED: return None, superseded_text(tk)
-        if x["status"] == "deciding": return None, f"{pid} 正在办，稍等。"
-        if x["status"] in ("allowed", "denied"): return None, f"{pid} 已经{'允许' if x['status'] == 'allowed' else '拒绝'}过了。"
+        if x["status"] == "deciding": return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，稍等。"
+        if x["status"] in ("allowed", "denied"): return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，不用再办。"
         if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, f"{pid} 超时太久了，作废，要的话让它重新申请。"
         was = x["status"]; x["status"] = "deciding"; x["was"] = was; x["claimed"] = now
         save(tk, d)
@@ -360,7 +360,7 @@ def list_text(tk, now=None):
     out = ["等你定的权限请求：" if wait else "没有等你定的权限请求。"]
     for x in wait:
         left = x["ttl"] - (now - x["ts"])
-        out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {max(1, int(left // 60))} 分钟" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
+        out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {tk.present.fmt_duration(left, tk.LANG)}" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
     out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
     for s, rs in d["rules"].items():
         for i, r in enumerate(rs, 1): out.append(f"- {subject_label(s)} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")

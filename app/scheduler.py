@@ -19,11 +19,8 @@ def _fsio():
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 fsio = _fsio()
-LABEL = {"active": "在跑", "proposed": "提议中（等主人批）", "paused": "暂停", "stopped": "停了", "done": "跑完了"}
-
-
 def tz(cfg): return ZoneInfo(cfg.get("timezone") or "Asia/Shanghai")
-def fmt(ts, cfg): return datetime.fromtimestamp(ts, tz(cfg)).strftime("%m-%d %H:%M") if ts else "无"
+def word(tk, status): return tk.present.status_word("schedule", status, tk.LANG)
 def split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x and x not in ("无", "-", "—")]
 
 
@@ -263,7 +260,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
         elif not key and not old and (f.get("名字") or f.get("标题")):
             dup = next((x for x in allx if x["project"] == proj and x["name"] == name and x["status"] in LIVE), None)
             if dup:
-                return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{dup['when']}，{LABEL.get(dup['status'], dup['status'])}）。"
+                return False, (f"定时任务没建：{proj} 已经有一个「{name}」，是 {dup['ref']}（{dup['when']}，{word(tk, dup['status'])}）。"
                                f"要改它，加 --replace {dup['ref']} 重交，内容整份换成这次的；真要另建一个，换个名字。")
         sid = old["id"] if old else 1 + max([int(x.split(".")[0]) for x in os.listdir(DIR) if x.split(".")[0].isdigit()] or [0])   # 按文件名算：读不出来的也占着号
         ref = old["ref"] if old else f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
@@ -342,9 +339,9 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     if key and same_live:
         return True, tk.tr("schedule.keyed.noop", ref=ref, name=sc["name"])
     if sc["status"] == "active": tail = ""
-    elif key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=sc["status"])
+    elif key and sc["status"] in ("stopped", "paused"): tail = tk.tr("schedule.keyed.state_kept", status=word(tk, sc["status"]))
     else: tail = f"同事建的，主人发 /schedule approve {ref} 批了才跑。"
-    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {fmt(nxt, cfg)}（{cfg.get('timezone') or 'Asia/Shanghai'}）。" + tail)
+    return True, (f"定时任务 {ref}「{sc['name']}」{'改好了，内容整份换成了这次的' if old else '建好了'}：{sc['when']}，下次 {tk.present.fmt_time(nxt, tk.LANG)}。" + tail)
 
 
 class StaleKeyedUpdate(Exception): pass
@@ -629,7 +626,7 @@ def list_text(tk, project="", full=False, keep=None):
     if not xs: return (f"{project} 没有定时任务。" if project else "还没有定时任务。") + "主控用 tasks.py schedule 就能建。"
     out = []
     for x in xs:
-        s = (f"{x['ref']}「{x['name']}」｜{x['when']}｜{LABEL.get(x['status'], x['status'])}｜下次 {fmt(x.get('next'), tk.CFG)}"
+        s = (f"{x['ref']}「{x['name']}」｜{x['when']}｜{word(tk, x['status'])}｜下次 {tk.present.fmt_time(x.get('next'), tk.LANG)}"
              f"｜跑过 {x.get('runs', 0)} 次")
         if full: s += f"｜连续失败 {x.get('fails', 0)} 次｜验证：{x.get('verify') or '无'}"
         out.append(s)
@@ -666,7 +663,7 @@ def _command(tk, verb, s, owner, actor=None, why=""):
             for k in ("paused_by", "pause_reason", "paused_at", "stopped_by", "stopped_why", "stopped_at"): sc.pop(k, None)
         if st == "active" and (not sc.get("next") or sc["next"] < time.time()): sc["next"] = next_time(sc["spec"], time.time(), tk.CFG) or sc.get("next")
         save(sc); tk.decide("定时开关", schedule=sc["ref"], to=st, by="主人" if owner else (actor or {}).get("key", ""), why=why[:200])
-    return True, f"{sc['ref']}「{sc['name']}」现在是：{LABEL[sc['status']]}。"
+    return True, f"{sc['ref']}「{sc['name']}」现在是：{word(tk, sc['status'])}。"
 
 
 def watchdog():

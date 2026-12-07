@@ -473,7 +473,7 @@ class QuotaTest(Base):
     def test_text(self):
         f, now = self.t.quota_text, 1_000_000
         q = lambda r, at=now: {'at': at, 'windows': {'five_hour': {'utilization': 0.79, 'resetsAt': r}}}
-        for d, w in ((30, '不到 1 分钟后刷新'), (3600, '1 小时后刷新'), (6480, '1 小时 48 分后刷新'), (180000, '2 天 2 小时后刷新')):
+        for d, w in ((30, '不到 1 分钟后刷新'), (3600, '1 小时后刷新'), (6480, '1 小时 48 分钟后刷新'), (180000, '2 天 2 小时后刷新')):
             self.assertIn('剩 21%，' + w, f(q(now + d), now))
         self.assertIn('已经刷新', f(q(now - 5), now)); self.assertEqual(f({}, now), '')
         self.assertNotIn('前的数据', f(q(now + 60), now)); self.assertIn('1 小时前的数据', f(q(now + 60, now - 3600), now))

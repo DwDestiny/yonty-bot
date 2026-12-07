@@ -486,7 +486,7 @@ class ProbeTest(V2Base):
         self.assertEqual(now['status'], 'paused')
         self.assertTrue([c for a, b, c in self.e.sent if a == 'lark' and '探针内容变了' in c])
         r = self.e.b.task_command(self.e.ev(f"/schedule approve {sc['ref']}"))
-        self.assertIn('在跑', r)
+        self.assertIn('已启用', r)
         self.e.tick()
         self.assertEqual(len(self.runs()), 1)
 

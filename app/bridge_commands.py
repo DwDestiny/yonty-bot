@@ -83,8 +83,7 @@ def short(s, n=28):
 
 
 def age_text(t):
-    m = br.mins(t) if t.get("started") else 0
-    return f"{m} 分钟" if m < 120 else f"{m // 60} 小时"
+    return tasks.present.fmt_duration((br.mins(t) if t.get("started") else 0) * 60, tasks.LANG)
 
 
 def task_line(t, who=False):
@@ -771,7 +770,7 @@ def talk_command(ev, text, owner):
     if not name:
         cur = br.talk_get(key)
         if not cur: return "现在没有在跟成员对话。/talk 成员名 开始；/members 看有谁。"
-        return f"正在跟 {cur} 对话（{time.strftime('%H:%M', time.localtime(br.talk_until(key)))} 前不说话就过期）。/back 回主控。"
+        return f"正在跟 {cur} 对话（{tasks.present.fmt_time(br.talk_until(key), tasks.LANG)} 前不说话就过期）。/back 回主控。"
     err = br.talk_set(key, name)
     if err: return f"没设成：{err}。"
     tasks.decide("对话中", member=name, why="/talk")

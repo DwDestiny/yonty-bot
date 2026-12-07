@@ -133,12 +133,8 @@ def to_agent(tid, name="zcode"):
 
 
 def left_text(sec):
-    """还剩多久：2 天 3 小时、1 小时 48 分、12 分、不到 1 分钟。"""
-    m = int(sec // 60)
-    if m < 1: return "不到 1 分钟"
-    d, h, m = m // 1440, m // 60 % 24, m % 60
-    if d: return f"{d} 天" + (f" {h} 小时" if h else "")
-    return (f"{h} 小时" + (f" {m} 分" if m else "")) if h else f"{m} 分"
+    """还剩多久：统一走 present.fmt_duration（2 天 3 小时、1 小时 48 分钟、12 分钟、不到 1 分钟）。"""
+    return tk.present.fmt_duration(sec, tk.LANG)
 
 
 def quota_text(q=None, now=None):
