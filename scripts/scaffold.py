@@ -78,13 +78,25 @@ META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
 ERRORS, NOTES = [], []   # 必须先改的；只提醒的，最后的“完成”会带上
+TZ_SYSTEM_VERSION = (6, 0, 0)   # “跟系统时区”进 6.0：低于它的实例升级时补 Asia/Shanghai，留住原来的北京钟点
+
+def version_tuple(v):
+    """发布版本号换成可比较的三段；认不出按 0 算（老实例宁可补北京时区，不悄悄换钟点）。"""
+    try: parts = [int(x) for x in str(v or "").split(".")[:3]]
+    except (TypeError, ValueError): parts = []
+    return tuple((parts + [0, 0, 0])[:3])
+
+def has_system_timezone(meta):
+    """生成这个实例的版本是不是已经有“跟系统时区”，只按 META.version 判断。"""
+    return version_tuple(meta.get("version")) >= TZ_SYSTEM_VERSION
+
 TZ_WRITE, TZ_FALLBACK, TZ_SYSTEM, TZ_UPGRADE = "", False, "", False   # 新实例写探测到的系统时区；老实例没写过的补 Asia/Shanghai，升级不把原来的北京钟点改掉
 _tz0 = CFG.get("timezone")
 if _tz0 is None or (isinstance(_tz0, str) and not _tz0.strip()):
     TZ_SYSTEM, TZ_SYSTEM_FALLBACK = tzone.system_source()
-    if INSTALLED: TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
-    else: TZ_WRITE, TZ_FALLBACK = TZ_SYSTEM, TZ_SYSTEM_FALLBACK
-    CFG["timezone"] = TZ_WRITE
+    if INSTALLED and not has_system_timezone(META): TZ_WRITE, TZ_UPGRADE = "Asia/Shanghai", True
+    elif not INSTALLED: TZ_WRITE, TZ_FALLBACK = TZ_SYSTEM, TZ_SYSTEM_FALLBACK
+    if TZ_WRITE: CFG["timezone"] = TZ_WRITE
 
 def soft(msg): (NOTES if INSTALLED else ERRORS).append(msg)
 def bad(key, how): ERRORS.append(f"{CFG_FILE} 的 {key} {how}")

@@ -342,7 +342,9 @@ class SystemZone(ZoneCase):
         """补充 7：老实例的配置里没写 timezone（升级前按北京时间跑）：升级时补写 Asia/Shanghai，定时任务的钟点不变——这台机器的系统时区是纽约，
         升级后定时任务还按北京时间的钟点开运行；config.json 除了多出 timezone=Asia/Shanghai 这一项，别的键和值都不动；
         升级输出里说补了哪个时区、钟点不变、要跟系统改成哪个、怎么改。"""
-        def upgrade(e):   # 生成之后、服务起来之前：配置里没有 timezone（老版本生成的样子），对同一个实例目录再跑一遍 scaffold（升级）
+        def upgrade(e):   # 生成之后、服务起来之前：配置里没有 timezone，生成记录按 6.0 以前的老实例改，再跑一遍 scaffold（升级）
+            mp = e.inst / 'yonty-bot.json'; meta = json.loads(mp.read_text(encoding='utf-8')); meta['version'] = '5.0.3'
+            mp.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
             p = e.inst / 'config.json'; before = json.loads(p.read_text(encoding='utf-8'))
             r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(e.inst), '--no-npm'],
                                capture_output=True, text=True, env=e.env, timeout=120)

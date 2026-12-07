@@ -134,10 +134,13 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertNotIn('时区：Europe/Berlin（按这台机器的系统时区写入）', r.stdout)
 
     def test_existing_instance_upgrade_fills_beijing_timezone(self):
-        """已有实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
+        """低于 6.0 的实例升级时没写 timezone：补 Asia/Shanghai，留住升级前按北京时间跑的钟点。"""
         configured(self.inst, timezone='Asia/Shanghai')
         r = self.run_scaffold('Europe/Berlin')
         self.assertEqual(r.returncode, 0, r.stderr)
+        meta_p = self.inst / 'yonty-bot.json'
+        meta = json.loads(meta_p.read_text(encoding='utf-8')); meta['version'] = '5.0.3'
+        meta_p.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
         cfg = self.read_cfg(); del cfg['timezone']
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         r = self.run_scaffold('Europe/Berlin')
@@ -146,6 +149,19 @@ class ScaffoldTimezoneTest(unittest.TestCase):
         self.assertIn('补了 Asia/Shanghai', r.stdout)
         self.assertIn('定时任务钟点不变', r.stdout)
         self.assertIn('Europe/Berlin', r.stdout)
+
+    def test_system_timezone_instance_owner_cleared_timezone_is_left_alone(self):
+        """6.0 起生成的实例，主人把 timezone 清空跟系统：升级不再补回 Asia/Shanghai。"""
+        configured(self.inst, timezone='Asia/Shanghai')
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = self.read_cfg(); cfg['timezone'] = ''
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        before = (self.inst / 'config.json').read_bytes()
+        r = self.run_scaffold('Europe/Berlin')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.inst / 'config.json').read_bytes(), before)
+        self.assertNotIn('补了 Asia/Shanghai', r.stdout)
 
     def test_previous_version_upgrade_keeps_schedule_clock(self):
         """上一版实例升级到本版：同一个每天 09:00，升级前后算出的下次运行时刻一致。"""
