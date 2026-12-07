@@ -104,11 +104,11 @@ jobs:
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
           fp=""
           for pkg in python3-venv; do
-            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { print $2; exit }')"
+            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
             if [ -z "$v" ] || [ "$v" = "(none)" ]; then echo "apt 里没有 $pkg" >&2; exit 1; fi
             fp="$fp$pkg=$v;"
           done
-          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { print $2; exit }')"
+          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { v = $2 } END { print v }')"
           if [ -z "$fv" ] || [ "$fv" = "(none)" ]; then echo "apt 里没有 fonts-noto-cjk" >&2; exit 1; fi
           week="$(date -u +%G-W%V)"
           sysd="$(printf '%s' "$fp" | sha256sum | cut -c1-16)"
@@ -129,6 +129,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/apt-archives
           key: ${{ steps.aptkey.outputs.system_key }}
+          restore-keys: |
+            ci-v1-apt-debs-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 恢复字体缓存
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -136,6 +138,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/fonts-noto-cjk
           key: ${{ steps.aptkey.outputs.fonts_key }}
+          restore-keys: |
+            ci-v1-fonts-noto-cjk-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 恢复浏览器缓存
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -143,6 +147,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/chrome-stable
           key: ${{ steps.aptkey.outputs.browser_key }}
+          restore-keys: |
+            ci-v1-chrome-stable-deb-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 装页面检查要的字体和浏览器
         id: page-deps
@@ -156,34 +162,63 @@ jobs:
             "$@"
           }
           shopt -s nullglob
+          pkgs=(python3-venv)
+          download_system() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install "${pkgs[@]}" > /dev/null
+          }
+          install_system() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "${pkgs[@]}" > /dev/null
+          }
+          save_system_debs() {
+            local fresh=(/var/cache/apt/archives/*.deb)
+            if ((${#fresh[@]})); then
+              sudo cp -f "${fresh[@]}" "$HOME/.cache/yonty-ci/apt-archives/"
+              sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/yonty-ci/apt-archives"
+            fi
+          }
           mkdir -p "$HOME/.cache/yonty-ci/apt-archives"
           cached=("$HOME"/.cache/yonty-ci/apt-archives/*.deb)
           if ((${#cached[@]})); then sudo cp -f "${cached[@]}" /var/cache/apt/archives/; fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install python3-venv > /dev/null
-          fresh=(/var/cache/apt/archives/*.deb)
-          if ((${#fresh[@]})); then
-            sudo cp -f "${fresh[@]}" "$HOME/.cache/yonty-ci/apt-archives/"
-            sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/yonty-ci/apt-archives"
+          retry_once download_system
+          save_system_debs
+          if ! retry_once install_system; then
+            echo "apt 包安装失败，清掉缓存里的 .deb，重下一次再装" >&2
+            rm -f "$HOME"/.cache/yonty-ci/apt-archives/*.deb
+            sudo rm -f /var/cache/apt/archives/*.deb
+            retry_once download_system
+            save_system_debs
+            retry_once install_system
           fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq python3-venv > /dev/null
 
           fontdir="$HOME/.cache/yonty-ci/fonts-noto-cjk"
           fontdeb="$fontdir/fonts-noto-cjk.deb"
+          fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          install_fonts() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+          }
+          download_fonts() {
+            rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
+            (cd "$fonttmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+          }
+          cache_fonts_deb() {
+            mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
+          }
           if [ -f "$fontdeb" ]; then
             v="$(dpkg-deb -f "$fontdeb" Version 2>/dev/null || true)"
             if [ "$v" != "${{ steps.aptkey.outputs.fonts_version }}" ]; then rm -f "$fontdeb"; fi
           fi
           if [ ! -s "$fontdeb" ]; then
-            tmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
-            download_fonts() {
-              rm -f "$tmp"/fonts-noto-cjk_*_all.deb
-              (cd "$tmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$tmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
-            }
             retry_once download_fonts
-            mv "$tmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
+            cache_fonts_deb
           fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+          if ! retry_once install_fonts; then
+            echo "字体包安装失败，删掉缓存里的包，重下一次再装" >&2
+            rm -f "$fontdeb"
+            retry_once download_fonts
+            cache_fonts_deb
+            retry_once install_fonts
+          fi
 
           python3 -m venv "$RUNNER_TEMP/venv"
           retry_once "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary=:all: fonttools==4.46.0
@@ -192,16 +227,25 @@ jobs:
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            install_chrome() {
+              sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+            }
+            download_chrome() {
+              curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
+                dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
+            }
             if [ -f "$chromedeb" ] && ! dpkg-deb --info "$chromedeb" >/dev/null 2>&1; then rm -f "$chromedeb"; fi
             if [ ! -s "$chromedeb" ]; then
-              download_chrome() {
-                curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
-                  dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
-              }
               retry_once download_chrome
               mv "$chromedeb.tmp" "$chromedeb"
             fi
-            retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+            if ! retry_once install_chrome; then
+              echo "Chrome 包安装失败，删掉缓存里的包，重下一次再装" >&2
+              rm -f "$chromedeb"
+              retry_once download_chrome
+              mv "$chromedeb.tmp" "$chromedeb"
+              retry_once install_chrome
+            fi
             chrome="$(command -v google-chrome)"
           fi
           echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
@@ -240,7 +284,7 @@ jobs:
     name: tests-${{ matrix.shard }}
     runs-on: ubuntu-24.04
     needs: shards
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -277,11 +321,11 @@ jobs:
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 update -qq
           fp=""
           for pkg in bubblewrap ripgrep python3-venv; do
-            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { print $2; exit }')"
+            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
             if [ -z "$v" ] || [ "$v" = "(none)" ]; then echo "apt 里没有 $pkg" >&2; exit 1; fi
             fp="$fp$pkg=$v;"
           done
-          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { print $2; exit }')"
+          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { v = $2 } END { print v }')"
           if [ -z "$fv" ] || [ "$fv" = "(none)" ]; then echo "apt 里没有 fonts-noto-cjk" >&2; exit 1; fi
           week="$(date -u +%G-W%V)"
           sysd="$(printf '%s' "$fp" | sha256sum | cut -c1-16)"
@@ -301,6 +345,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/apt-archives
           key: ${{ steps.aptkey.outputs.system_key }}
+          restore-keys: |
+            ci-v1-apt-debs-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 装系统包和页面检查依赖的系统部分
         timeout-minutes: 6
@@ -312,16 +358,33 @@ jobs:
             "$@"
           }
           shopt -s nullglob
+          pkgs=(bubblewrap ripgrep python3-venv)
+          download_system() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install "${pkgs[@]}" > /dev/null
+          }
+          install_system() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "${pkgs[@]}" > /dev/null
+          }
+          save_system_debs() {
+            local fresh=(/var/cache/apt/archives/*.deb)
+            if ((${#fresh[@]})); then
+              sudo cp -f "${fresh[@]}" "$HOME/.cache/yonty-ci/apt-archives/"
+              sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/yonty-ci/apt-archives"
+            fi
+          }
           mkdir -p "$HOME/.cache/yonty-ci/apt-archives"
           cached=("$HOME"/.cache/yonty-ci/apt-archives/*.deb)
           if ((${#cached[@]})); then sudo cp -f "${cached[@]}" /var/cache/apt/archives/; fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 --download-only -y -qq install bubblewrap ripgrep python3-venv > /dev/null
-          fresh=(/var/cache/apt/archives/*.deb)
-          if ((${#fresh[@]})); then
-            sudo cp -f "${fresh[@]}" "$HOME/.cache/yonty-ci/apt-archives/"
-            sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/yonty-ci/apt-archives"
+          retry_once download_system
+          save_system_debs
+          if ! retry_once install_system; then
+            echo "apt 包安装失败，清掉缓存里的 .deb，重下一次再装" >&2
+            rm -f "$HOME"/.cache/yonty-ci/apt-archives/*.deb
+            sudo rm -f /var/cache/apt/archives/*.deb
+            retry_once download_system
+            save_system_debs
+            retry_once install_system
           fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq bubblewrap ripgrep python3-venv > /dev/null
 
       - name: 放开非特权用户命名空间，试沙箱
         run: |
@@ -359,6 +422,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/fonts-noto-cjk
           key: ${{ steps.aptkey.outputs.fonts_key }}
+          restore-keys: |
+            ci-v1-fonts-noto-cjk-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 恢复浏览器缓存
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -366,6 +431,8 @@ jobs:
         with:
           path: ~/.cache/yonty-ci/chrome-stable
           key: ${{ steps.aptkey.outputs.browser_key }}
+          restore-keys: |
+            ci-v1-chrome-stable-deb-ubuntu-24.04-${{ runner.arch }}-
 
       - name: 装页面检查要的字体和浏览器
         timeout-minutes: 10
@@ -378,21 +445,33 @@ jobs:
           }
           fontdir="$HOME/.cache/yonty-ci/fonts-noto-cjk"
           fontdeb="$fontdir/fonts-noto-cjk.deb"
+          fonttmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
           mkdir -p "$fontdir"
+          install_fonts() {
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+          }
+          download_fonts() {
+            rm -f "$fonttmp"/fonts-noto-cjk_*_all.deb
+            (cd "$fonttmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$fonttmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
+          }
+          cache_fonts_deb() {
+            mv "$fonttmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
+          }
           if [ -f "$fontdeb" ]; then
             v="$(dpkg-deb -f "$fontdeb" Version 2>/dev/null || true)"
             if [ "$v" != "${{ steps.aptkey.outputs.fonts_version }}" ]; then rm -f "$fontdeb"; fi
           fi
           if [ ! -s "$fontdeb" ]; then
-            tmp="$(mktemp -d "$RUNNER_TEMP/fonts-noto-cjk.XXXXXX")"
-            download_fonts() {
-              rm -f "$tmp"/fonts-noto-cjk_*_all.deb
-              (cd "$tmp" && apt-get download fonts-noto-cjk) && dpkg-deb --info "$tmp"/fonts-noto-cjk_*_all.deb >/dev/null 2>&1
-            }
             retry_once download_fonts
-            mv "$tmp"/fonts-noto-cjk_*_all.deb "$fontdeb"
+            cache_fonts_deb
           fi
-          retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$fontdeb" > /dev/null
+          if ! retry_once install_fonts; then
+            echo "字体包安装失败，删掉缓存里的包，重下一次再装" >&2
+            rm -f "$fontdeb"
+            retry_once download_fonts
+            cache_fonts_deb
+            retry_once install_fonts
+          fi
 
           python3 -m venv "$RUNNER_TEMP/venv"
           retry_once "$RUNNER_TEMP/venv/bin/pip" install -q --only-binary=:all: fonttools==4.46.0
@@ -401,16 +480,25 @@ jobs:
             chromedir="$HOME/.cache/yonty-ci/chrome-stable"
             chromedeb="$chromedir/google-chrome-stable_amd64.deb"
             mkdir -p "$chromedir"
+            install_chrome() {
+              sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+            }
+            download_chrome() {
+              curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
+                dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
+            }
             if [ -f "$chromedeb" ] && ! dpkg-deb --info "$chromedeb" >/dev/null 2>&1; then rm -f "$chromedeb"; fi
             if [ ! -s "$chromedeb" ]; then
-              download_chrome() {
-                curl -fsSL --connect-timeout 20 --max-time 240 -o "$chromedeb.tmp" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &&
-                  dpkg-deb --info "$chromedeb.tmp" >/dev/null 2>&1
-              }
               retry_once download_chrome
               mv "$chromedeb.tmp" "$chromedeb"
             fi
-            retry_once sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$chromedeb" > /dev/null
+            if ! retry_once install_chrome; then
+              echo "Chrome 包安装失败，删掉缓存里的包，重下一次再装" >&2
+              rm -f "$chromedeb"
+              retry_once download_chrome
+              mv "$chromedeb.tmp" "$chromedeb"
+              retry_once install_chrome
+            fi
             chrome="$(command -v google-chrome)"
           fi
           echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"

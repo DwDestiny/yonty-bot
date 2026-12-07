@@ -58,13 +58,17 @@ apt 索引每次现更新，不缓存索引。缓存的是下载后的 `.deb`。
 
 | 缓存 | 键 | 路径 | 内容 |
 | --- | --- | --- | --- |
-| apt `.deb` | `ci-v1-apt-debs-ubuntu-24.04-<架构>-<ISO 年和周>-<候选版本摘要>` | `~/.cache/yonty-ci/apt-archives` | `docs` 作业的 `python3-venv`；测试片的 `bubblewrap`、`ripgrep`、`python3-venv` 和依赖。摘要是直接包名加候选版本的 sha256 前 16 位；年周让依赖缓存定期换新 |
+| apt `.deb` | `ci-v1-apt-debs-ubuntu-24.04-<架构>-<ISO 年和周>-<候选版本摘要>` | `~/.cache/yonty-ci/apt-archives` | `docs` 作业的 `python3-venv`；测试片的 `bubblewrap`、`ripgrep`、`python3-venv` 和依赖。摘要是直接包名加候选版本的 sha256 前 16 位；年周让键定期换名，实际安装哪个版本由每次新更新的索引决定 |
 | 字体 | `ci-v1-fonts-noto-cjk-ubuntu-24.04-<架构>-<候选版本摘要>` | `~/.cache/yonty-ci/fonts-noto-cjk` | Ubuntu 官方源的 `fonts-noto-cjk` `.deb` |
-| 浏览器 | `ci-v1-chrome-stable-deb-ubuntu-24.04-<架构>-<ISO 年和周>` | `~/.cache/yonty-ci/chrome-stable` | 机器镜像没有 Chrome 或 Chromium 时用的 Google Chrome `.deb`；下载地址是滚动版本，所以按周换新 |
+| 浏览器 | `ci-v1-chrome-stable-deb-ubuntu-24.04-<架构>-<ISO 年和周>` | `~/.cache/yonty-ci/chrome-stable` | 机器镜像没有 Chrome 或 Chromium 时用的 Google Chrome `.deb`；下载地址是滚动版本，键按周换名 |
 
-apt 命中时先把 `.deb` 复制回 `/var/cache/apt/archives`，再跑安装；没命中时先 `--download-only` 下载，把新 `.deb` 复制进用户缓存，再跑同一个安装命令。字体和浏览器直接用缓存里的 `.deb` 安装；`.deb` 的版本和键对不上，或文件损坏时，删掉重下。
+每个缓存都写 `restore-keys`。apt 和浏览器用 ISO 年周前面的前缀，字体用候选版本摘要前面的前缀。精确键没命中时，`actions/cache` 恢复同前缀最近的一份缓存。需要保存时，作业结束仍按本周的精确键另存。这样每周头一趟能用上周的 `.deb`。apt 索引每次现更新，版本变了的包仍按新版本补下。
 
-apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等 5 秒自动重试一次。第二次失败照样让作业红。现在的上限是：更新索引 4 分钟，测试片装系统包 6 分钟，装字体和浏览器 10 分钟，测试片整个作业 20 分钟。它们是兜底线，不是预期时长。缓存命中时，准备应远低于这些上限。
+apt 命中时先把 `.deb` 复制回 `/var/cache/apt/archives`，再跑安装。没命中时先 `--download-only` 下载，把新 `.deb` 复制进用户缓存，再跑同一个安装命令。字体和浏览器直接用缓存里的 `.deb` 安装。
+
+字体 `.deb` 的版本和键对不上，或包头坏了，先删掉重下。浏览器 `.deb` 的包头坏了，也先删掉重下。包头能读但安装或解包失败时，apt、字体和浏览器都删掉缓存里的包，重下一次再装。第二次安装仍失败，作业红。
+
+apt 索引更新、apt 安装、pip 安装和 Chrome 下载第一次失败后等 5 秒自动重试一次。第二次失败照样让作业红。现在的上限是：更新索引 4 分钟，测试片装系统包 6 分钟，装字体和浏览器 10 分钟，测试步骤 8 分钟，测试片整个作业 30 分钟。三个准备步骤的上限相加 20 分钟。即使全部用满，测试步骤仍有 8 分钟，余下 2 分钟给检出和小步骤。它们是兜底线，不是预期时长。缓存命中时，准备应远低于这些上限。
 
 `actions/cache` 按 GitHub 的分支隔离规则共享：`main` 写出的缓存能被 `ci/<名字>` 分支恢复，不同的 `ci/<名字>` 分支之间不共享。第一次在新分支上没命中不是错误，装完会按同一分支保存。
 
