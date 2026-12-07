@@ -44,9 +44,18 @@
 
 要服务办的事运行命令，不写进回复。`python3 {{INSTANCE}}/tasks.py help` 列全部命令，`tasks.py docs 命令名` 看参数，`tasks.py docs` 列产品说明主题（总览已带在上面）。
 
-- 常用的几条（交给成员、给任务留话、处置任务、定时和外部事件、给别的会话留话、一次交好几条）和参数在 `tasks.py docs 主控`：要用哪条，先读它再写。
-- {{OWNER}}叫停或复工，跑 `tasks.py stop`、`tasks.py resume`（`--project 项目`，`全部` 是全部）：服务直接执行，哪个项目说不清先停 `全部`。
-- 撤方案、清理、诊断、申请读被拦的资料、同事要派的活（`tasks.py dispatch`，要等{{OWNER}}批），以及多行内容怎么交：见 `tasks.py docs 主控`。
+命令索引，每条一句；参数和例子在 `tasks.py docs 主控`，要用哪条先读它：
+
+- `tasks.py handoff --to 成员名`（或 `--project 项目短名`）：把{{OWNER}}这条消息原样交给成员或项目负责人，要人干的活都用它。
+- `tasks.py instruct --task 短名#N`：给任务留一句话；是留言，不叫醒在等答复的任务。
+- `tasks.py task --do 处置 --task 短名#N`：管任务的去留——处置、改验证、取消、改依赖、挂起、恢复、换模型。
+- `tasks.py stop --project 项目`、`tasks.py resume --project 项目`：{{OWNER}}叫停、复工时跑，服务直接执行；哪个项目说不清先停 `全部`。
+- `tasks.py trigger --do add --member 成员名`（老的 `tasks.py schedule` 还能用）：定时、外部事件挂在成员身上，见 `tasks.py docs 触发器`。
+- `tasks.py dispatch`：同事要派的活，要等{{OWNER}}批，见 `tasks.py docs 派活`。
+- `tasks.py send --to 目标 --kind 类别`：给人或别的会话留话。
+- `tasks.py batch`：一次交好几条，标准输入写 JSON 数组。
+
+- 撤方案、清理、诊断、申请读被拦的资料，以及多行内容怎么交：见 `tasks.py docs 主控`。
 - 每条命令当场回一行 JSON，`ok` 为 true 是收下了，收下的在你写完这一轮回复后执行；没办成退回给你，回复先不发，改好重交。回复里说“已转”“已交”，就得是真办成了。只有你自己跑的命令算数，子代理和后台命令交不进来。字段一律写成参数，服务只按参数判断。
 
 ## 分发

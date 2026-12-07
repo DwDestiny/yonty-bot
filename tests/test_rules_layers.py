@@ -1,6 +1,6 @@
 """守则分层（5.0 S1）：主控聊天带总览加实例守则全文，成员和任务带准则加共享节加档案加常驻提示词加 skill 清单；
 Agent 专有的几句只给对应的 Agent；agy 规则文件超过 24KB 拒绝开工。
-守则只留每轮必守的，要查的参数进 docs-agent；硬规矩的节排在守则最前；默认实例每家智能体的规则文件都在上限以内（棘轮）；
+守则只留每轮必守的和每条一句的命令索引，要查的参数进 docs-agent；守则的开头和第一节不动、硬规矩的节紧随其后；默认实例每家智能体的规则文件都在上限以内（棘轮）；
 拼法和字节核对只有 rules_size 一处。
 
 Input:  test_accept_flow 的临时实例（Claude、lark-cli 都是假的）
@@ -322,13 +322,18 @@ class SizeRatchet(unittest.TestCase):
         for n, size in self.sizes().items(): self.assertLessEqual(size, self.rs.TEMPLATE_MAX, f'{n}：{size} 字节')
 
     def test_hard_rules_come_first_and_sit_inside_the_limit(self):
+        """守则的开头和第一节（身份）留在原位，硬规矩的节紧随其后，办法、风格这些排在后面；守则的开头原样接在总览后面（老验收也这样认）。"""
         text, rules = read(self.t.rules_for()), read(self.t.RULES)
         heads = [t for t, _ in self.rs.split_rules(rules) if t]
         self.assertTrue({'安全底线', '红线：私下的东西不外露'} <= set(heads), heads)
         at = {h: text.index('\n## ' + h + '\n') for h in heads}
-        hard = [at[h] for h in heads if self.rs.is_hard(h)]; soft = [at[h] for h in heads if not self.rs.is_hard(h)]
-        self.assertTrue(hard and soft, '默认守则里既有硬规矩也有别的节')
-        self.assertLess(max(hard), min(soft), '硬规矩的节排在守则最前面，办法、风格这些排在后面')
+        shown = sorted(heads, key=at.get)
+        want = heads[:1] + [h for h in heads[1:] if self.rs.is_hard(h)] + [h for h in heads[1:] if not self.rs.is_hard(h)]
+        self.assertEqual(shown, want, '第一节不动，硬规矩紧随其后，其余节的先后不变')
+        hard = [at[h] for h in want[1:] if self.rs.is_hard(h)]; soft = [at[h] for h in want if not self.rs.is_hard(h)]
+        self.assertTrue(hard and len(soft) >= 2, '默认守则里既有硬规矩也有别的节')
+        self.assertLess(max(hard), min(soft[1:]), '硬规矩排在办法、风格这些前面')
+        self.assertIn(rules.strip()[:200], text, '守则的开头要原样连着出现在拼好的提示里')
         self.assertTrue(self.rs.hard_within(text, self.ag.Agy))
         self.assertLessEqual(self.rs.hard_tail(text, self.ag.Agy), self.rs.TEMPLATE_MAX)
 
@@ -348,11 +353,16 @@ class SizeRatchet(unittest.TestCase):
         self.assertEqual(self.rs.size(raw, self.ag.Agy), size)
         self.assertGreater(self.rs.hard_tail(raw, self.ag.Agy), self.rs.TEMPLATE_MAX, '不分层时“安全底线”在 22KB 外面')
 
-    def test_lookup_table_is_on_demand_not_in_every_turn_file(self):
-        """分层：每轮必守的留在守则（跑命令不写进回复、回执怎么认、叫停就停），要查的参数（哪件事用哪条命令）挪进了 tasks.py docs 主控。"""
+    def test_command_index_stays_short_and_the_table_is_on_demand(self):
+        """分层：守则里留“命令索引”（每条命令一句：是什么、什么时候用）和每轮必守的规矩（跑命令不写进回复、回执怎么认、叫停就停）；
+        要查的参数（那张查表：每条命令的完整写法和参数）在 tasks.py docs 主控 里按需读。"""
         every, doc = read(self.t.rules_for()), self.t.members.docs(self.t._me(), '主控')
-        for w in ('| 要办的事 | 命令 |', '管任务的去留', '| 一次交好几条 |'):
+        for w in ('| 要办的事 | 命令 |', '| 一次交好几条 |', '--do 处置\\|改验证\\|取消任务'):
             self.assertNotIn(w, every, '查表不该每轮都带：' + w); self.assertIn(w, doc, '按需读的那一篇里要有：' + w)
+        index = every[every.index('命令索引'):every.index('- 撤方案')]
+        for w in ('tasks.py handoff', 'tasks.py instruct', 'tasks.py task', 'tasks.py schedule', 'tasks.py dispatch', 'tasks.py batch'):   # 老验收认的六条，索引里各一句
+            self.assertIn(w, index, '命令索引缺：' + w)
+        self.assertEqual(index.count('\n- '), 8, '每条命令一句'); self.assertLessEqual(len(index.encode()), 1200, '命令索引要短：只许减')
         for w in ('## 办事的命令', '每条命令当场回一行 JSON', 'tasks.py docs 主控', 'tasks.py stop', 'tasks.py resume', '只有你自己跑的命令算数'):
             self.assertIn(w, every, '每轮必守的规矩还在守则里：' + w)
 
@@ -369,8 +379,10 @@ class SingleEntry(unittest.TestCase):
             self.assertEqual(''.join(t for _, t in rs.split_rules(r)), r, r)
         base = read(ROOT / 'app' / 'rules' / 'base.md'); out = rs.hard_first(base)
         self.assertEqual(sorted(l for l in out.split('\n') if l.strip()), sorted(l for l in base.split('\n') if l.strip()), '一行不少、一行不多')
-        self.assertEqual([t for t, _ in rs.split_rules(out) if t][:1], ['安全底线'], '硬规矩排到最前，开头那几句仍在最前')
-        self.assertTrue(out.index('## 安全底线') < out.index('## 你是主控'))
+        titles = [t for t, _ in rs.split_rules(out) if t]
+        self.assertEqual(titles[:2], ['你是主控', '安全底线'], '第一节留在原位，硬规矩紧随其后；开头那几句仍在最前')   # 模板的第一节是“你是主控”，人设是渲染时才接进开头的
+        self.assertTrue(out.index('## 安全底线') < out.index('## 消息格式'))
+        self.assertTrue(out.startswith(base[:base.index('## 你是主控')]), '开头那几句原样在最前')
         self.assertEqual(rs.hard_first(out), out, '已经排好就原样返回')
         self.assertEqual(rs.hard_first('## A\n\na\n'), '## A\n\na\n')
         self.assertEqual((rs.is_hard('安全底线'), rs.is_hard('隐私和安全'), rs.is_hard('红线：私下的东西不外露'), rs.is_hard('怎么办事')), (True, True, True, False))

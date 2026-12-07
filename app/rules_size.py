@@ -1,4 +1,4 @@
-"""规则文件的拼法和字节核对，只有这一处。主控聊天按 准则 → 总览 → 守则（硬规矩的节排在守则最前）→ 常驻提示词；
+"""规则文件的拼法和字节核对，只有这一处。主控聊天按 准则 → 总览 → 守则（开头和第一节不动，硬规矩的节紧随其后）→ 常驻提示词；
 成员和任务按 准则 → 守则里的共享节 → 成员档案 → 常驻提示词 → skill 清单。每家智能体拿到多大的文件、硬规矩到哪一字节、装不装得下，也只在这里算。
 
 Input:  准则、总览、守则的文本，常驻提示词 [(标题, 正文)]；智能体的适配器类（读它上面的 rules_max、rules_head），或者直接给上限和文件头
@@ -41,19 +41,20 @@ def is_hard(title):
 
 
 def hard_first(rules):
-    """硬规矩的节排到守则最前面（开头那几句仍在最前），其余节的先后不变。规则文件是按字节从头读的：万一被截断，
-    先截掉的该是办法、风格这些，不是隐私和安全。已经是这个顺序就原样返回。"""
+    """守则的开头（第一个 ## 之前的几句）和第一节留在原位，硬规矩的节紧随其后，其余节的先后不变。
+    开头和第一节原样接在准则、总览后面：守则的开头是身份，不挪（老验收也认它，拼好的提示里要原样找得到守则的开头）。
+    规则文件是按字节从头读的：万一被截断，先截掉的该是办法、风格这些，不是隐私和安全。已经是这个顺序就原样返回。"""
     secs = split_rules(rules)
     head = [x for x in secs if not x[0]]
     rest = [x for x in secs if x[0]]
-    ordered = head + [x for x in rest if is_hard(x[0])] + [x for x in rest if not is_hard(x[0])]
+    ordered = head + rest[:1] + [x for x in rest[1:] if is_hard(x[0])] + [x for x in rest[1:] if not is_hard(x[0])]
     if ordered == secs: return rules
     return "".join(t.rstrip("\n") + ("\n" if i == len(ordered) - 1 else "\n\n") for i, (_, t) in enumerate(ordered))
 
 
 def join_chat(charter, overview, rules, parts=()):
     """准则和总览放最前面：守则长，规则文件超过上限会截断后面的，截掉的该是主人自己加的那部分，不是准则。
-    守则里面硬规矩的节排在最前（hard_first），常驻提示词排在守则后面。"""
+    守则的开头和第一节不动，硬规矩的节紧随其后（hard_first），常驻提示词排在守则后面。"""
     head = "".join(x.strip() + "\n\n" for x in (charter, overview) if x and x.strip())
     return head + hard_first(rules).rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
 
