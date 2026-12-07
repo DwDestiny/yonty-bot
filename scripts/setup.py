@@ -164,12 +164,16 @@ def answer_type_errors(raw):
         for name in names: canon[AnswerBook.norm(name)] = field
     structural = {"steps", "credentials", "instance", "im"}
     bad = []
+    def containerish(obj):
+        """这个字典像不像答案容器（里面有向导认得的键）；像就继续往下走，不像就是类型错的值。"""
+        return any(AnswerBook.norm(k) in canon or AnswerBook.norm(k) in structural for k in obj)
+
     def walk(box, trail=()):
         if not isinstance(box, dict): return
         for key, val in box.items():
             norm = AnswerBook.norm(key)
             field = canon.get(norm)
-            if isinstance(val, dict) and (not field or norm in structural):
+            if isinstance(val, dict) and (not field or norm in structural or containerish(val)):
                 walk(val, trail + (str(key),)); continue
             if not field: continue
             vals = val if isinstance(val, list) else [val]
