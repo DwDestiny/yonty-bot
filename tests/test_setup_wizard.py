@@ -283,7 +283,7 @@ class SetupWizardTest(unittest.TestCase):
 
     def test_interactive_secret_uses_hidden_input(self):
         prompts, secret_prompts = [], []
-        vals = iter(["feishu", "cli_hidden"])
+        vals = iter(["feishu", str(self.inst), "cli_hidden"])
         def visible(prompt):
             prompts.append(prompt)
             return next(vals)
