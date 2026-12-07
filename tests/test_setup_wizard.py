@@ -336,6 +336,15 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(S.load_answers(str(p))["app_id"], "cli_test")
         self.assertEqual(S.load_answers(json.dumps({"language": "en"}))["language"], "en")
 
+    def test_lark_config_restore_leaves_no_new_config_dir(self):
+        wiz = S.Wizard(answers={"language": "zh"}, interactive=False, env=dict(self.env), im_validator=self.validator)
+        cf = self.home / ".lark-cli" / "config.json"
+        wiz.snapshot_lark_config()
+        cf.parent.mkdir(parents=True)
+        cf.write_text('{"appId":"new"}', encoding="utf-8")
+        self.assertEqual(wiz.restore_lark_config(), "")
+        self.assertFalse(cf.parent.exists(), "中断回滚后，lark-cli 这次新建的 .lark-cli 目录也不能留下")
+
     def test_rerun_with_same_secret_does_not_run_lark_config_init(self):
         answers = self.answers()
         self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())

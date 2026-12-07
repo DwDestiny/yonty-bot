@@ -634,22 +634,26 @@ class Wizard:
     def snapshot_lark_config(self):
         if self._lark_snap is not MISSING: return
         cf = self.lark_config_file()
+        parent_existed = os.path.isdir(os.path.dirname(cf))
         try:
             with open(cf, "rb") as f: data = f.read()
-            self._lark_snap = (data, os.stat(cf).st_mode & 0o7777)
+            self._lark_snap = (parent_existed, data, os.stat(cf).st_mode & 0o7777)
         except OSError:
-            self._lark_snap = None
+            self._lark_snap = (parent_existed, None, 0)
 
     def restore_lark_config(self):
         if self._lark_snap is MISSING: return ""
         cf, snap = self.lark_config_file(), self._lark_snap
         self._lark_snap = MISSING
+        parent_existed, data, mode = snap
         try:
-            if snap is None:
+            if data is None:
                 try: os.unlink(cf)
                 except FileNotFoundError: pass
+                if not parent_existed:
+                    try: os.rmdir(os.path.dirname(cf))
+                    except OSError: pass
             else:
-                data, mode = snap
                 os.makedirs(os.path.dirname(cf), exist_ok=True)
                 fsio.write(cf, data.decode("utf-8", errors="replace"), mode=mode or 0o600)
                 try: os.chmod(cf, mode)
