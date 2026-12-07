@@ -1,6 +1,6 @@
-"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件，也不点名 app/ 下的模块文件，AGENTS.md 单个不超过 8KB。
+"""仓库文档：链接、版本号、目录地图对得上，L1 不点名单个测试文件，也不点名 app/ 下的模块文件，AGENTS.md 单个不超过 8KB，仓库里没有真实 ID。
 
-Input:  仓库里的文档（含每份 AGENTS.md 的字节数）；app/ 下的文件名
+Input:  仓库里的文档、每份 AGENTS.md 的字节数、仓库文件里有没有真实 ID 和实例数据；app/ 下的文件名
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
@@ -57,17 +57,33 @@ def named_app_modules(text, names):
 
 
 L2_MAX = 8192   # AGENTS.md 单个文件的上限（8KB）：只写目录职责和成员清单，不按任务累积说明
+SKIPPED_DIRS = ('.git', '_tmp')   # 扫仓库时不进去的目录：按相对仓库根的目录名认
+SCAN_SUFFIXES = ('.md', '.py', '.sh', '.json', '.yaml', '.yml', '.mjs')
+REAL_ID = re.compile(r'\b(ou|oc|cli)_[0-9a-f]{12,}\b')   # 飞书的用户、群、应用 ID 的样子
+
+
+def repo_files(root):
+    """仓库里的每个文件。不进去的目录（SKIPPED_DIRS）按相对仓库根的目录名认，不按绝对路径：仓库检出在名叫 _tmp 的目录下时
+    （园丁的工作树就是），按绝对路径判断会把整个仓库都跳掉，什么都不扫。"""
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in SKIPPED_DIRS)
+        for name in sorted(files): yield Path(d) / name
 
 
 def agents_md_sizes(root):
-    """仓库里每份 AGENTS.md 的字节数：{相对路径: 字节}。各层目录都算；仓库里面的 .git 和 _tmp 目录不进去（它们下面的不算），
-    仓库自己放在名叫 _tmp 的目录下不受影响。"""
-    out = {}
-    for d, dirs, files in os.walk(root):
-        dirs[:] = [x for x in dirs if x not in ('.git', '_tmp')]
-        if 'AGENTS.md' in files:
-            p = Path(d) / 'AGENTS.md'; out[str(p.relative_to(root))] = p.stat().st_size
-    return out
+    """仓库里每份 AGENTS.md 的字节数：{相对路径: 字节}。各层目录都算；不进去的目录见 repo_files。"""
+    return {f.relative_to(root).as_posix(): f.stat().st_size for f in repo_files(root) if f.name == 'AGENTS.md'}
+
+
+def repo_file_hits(root, words):
+    """仓库里像真实 ID 或含实例数据的文件：[(相对路径, 说明)]。words 是实例数据的样子：主人名字、用户名、设备名、家目录。"""
+    hits = []
+    for f in repo_files(root):
+        if f.suffix not in SCAN_SUFFIXES: continue
+        text = f.read_text(encoding='utf-8'); rel = f.relative_to(root).as_posix()
+        if REAL_ID.search(text): hits.append((rel, '含疑似真实 ID'))
+        hits += [(rel, '含实例数据') for w in words if w in text]
+    return hits
 
 
 def oversized_agents_md(root):
@@ -182,15 +198,24 @@ class RepoDocsTest(unittest.TestCase):
             self.assertTrue(s.read_text(encoding='utf-8').startswith('<!-- label: '), s.name)
 
     def test_no_real_ids_in_repo(self):
-        pat = re.compile(r'\b(ou|oc|cli)_[0-9a-f]{12,}\b')
         sys.path.insert(0, str(ROOT / 'tests')); from test_accept_static import instance_words
-        words = instance_words()   # 主人名字、用户名、设备名、家目录：整个仓库（含 tests）都不能有
-        for f in ROOT.rglob('*'):
-            if '.git' in f.parts or '_tmp' in f.parts: continue
-            if f.is_file() and f.suffix in ('.md', '.py', '.sh', '.json', '.yaml', '.yml', '.mjs'):
-                text = f.read_text(encoding='utf-8')
-                self.assertIsNone(pat.search(text), f'{f} 含疑似真实 ID')
-                for w in words: self.assertNotIn(w, text, f'{f.relative_to(ROOT)} 含实例数据')
+        hits = repo_file_hits(ROOT, instance_words())   # 主人名字、用户名、设备名、家目录：整个仓库（含 tests）都不能有
+        self.assertEqual([], hits, '\n'.join(f'{rel} {why}' for rel, why in hits))
+
+    def test_id_scan_reads_a_checkout_under_tmp(self):
+        """自测：造一个临时仓库，放在名叫 _tmp 的目录下（园丁的工作树就是），里面放一个带假真实 ID 的文件和一个含实例词的文件，
+        扫描要报出这两个；仓库自己的 .git、_tmp 目录下面的不算，仓库所在的 _tmp 不影响。"""
+        fake = 'ou' + '_0f1e2d3c4b5a'   # 拼出来写，免得这个文件自己被扫到
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / '_tmp' / 'wt'
+            for rel in ('README.md', 'app/bridge.py', 'docs/guide.md', '.git/objects/x.md', '_tmp/verify/x.json'):
+                p = root / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('干净的\n', encoding='utf-8')
+            self.assertEqual([], repo_file_hits(root, ['主人名字']))
+            (root / 'app' / 'bridge.py').write_text(f'OWNER = "{fake}"\n', encoding='utf-8')
+            (root / 'docs' / 'guide.md').write_text('主人名字装的\n', encoding='utf-8')
+            (root / '.git' / 'objects' / 'x.md').write_text(f'{fake} 主人名字\n', encoding='utf-8')
+            (root / '_tmp' / 'verify' / 'x.json').write_text(f'"{fake}"\n', encoding='utf-8')
+            self.assertEqual([('app/bridge.py', '含疑似真实 ID'), ('docs/guide.md', '含实例数据')], sorted(repo_file_hits(root, ['主人名字'])))
 
 
 if __name__ == '__main__':
