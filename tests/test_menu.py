@@ -142,11 +142,24 @@ class LayoutTest(MenuBase):
         self.assertEqual([g['content'] for g in got], ['/members'])
         self.assertEqual(got[0]['reply_chat'], 'oc_p', '合成的事件带聊天 ID，回话不靠假消息 ID')
 
-    def test_help_lists_new_commands_within_48_chars(self):
-        h = self.b.help_text(self.e.ev('/help'), True)
-        for c in ('/members', '/projects', '/todo', '/talk 成员名'): self.assertIn(c, h)
-        self.assertTrue(all(len(l) <= 48 for l in h.split('\n')))
-        self.assertNotIn('/members', self.b.help_text(self.e.ev('/help', sender=MATE), False), '成员名单只给主人')
+    def test_help_groups_cover_the_command_registry(self):
+        """PR1：/help 首屏按意图分组、不超过 12 行；组里能展开；登记表里的命令都在某一组。"""
+        ev = self.e.ev('/help')
+        h = self.b.help_text(ev, True)
+        self.assertLessEqual(len(h.split('\n')), 12)
+        for g in ('派活', '看进度', '管成员', '定时和外部事件', '权限', '智能体和模型', '系统'): self.assertIn(g, h)
+        self.assertIn('/help 组名', h)
+        detail = self.b.help_text(ev, True, '管成员')
+        for c in ('/members [全部]', '/projects', '/talk 成员名', '/back', '/bind 项目短名'): self.assertIn(c, detail)
+        auto = self.b.help_text(ev, True, '定时和外部事件')
+        for c in ('/schedules', '/schedule pause|resume|stop|approve 短名#SN', '来源 的事件交给 成员名'): self.assertIn(c, auto)
+        self.assertIn('/tasks', self.b.help_text(ev, True, 'progress'), '英文组名也认')
+        mate = self.b.help_text(self.e.ev('/help', sender=MATE), False)
+        self.assertTrue(mate.startswith('你能直接问代码和进度；改代码、跑任务会先请主人批准。\n下面这些是你能用的；别的命令只有主人能用。'))
+        self.assertNotIn('/members', mate); self.assertNotIn('/upgrade', mate)
+        commands, groups = self.b.help_registry()
+        covered = {c for ids in groups.values() for c in ids}
+        self.assertEqual(set(commands), covered, '命令登记表里的每条命令都要出现在某个组里')
 
 
 class MenuEventTest(MenuBase):
@@ -265,7 +278,7 @@ class TalkButtonTest(MenuBase):
         self.assertEqual(self.b.talk_get('p2p:oc_p'), 'Kid', '键和主人在这个私聊里发消息的会话键一样')
         to, card = self.sent_cards()[-1]
         self.assertEqual(to, 'oc_p'); self.assertEqual(card['header']['title']['content'], '对话中')
-        body = json.dumps(card, ensure_ascii=False); self.assertIn('Kid', body); self.assertIn('自动退出', body)
+        body = json.dumps(card, ensure_ascii=False); self.assertIn('Kid', body); self.assertIn('前不说话会退出', body)
         self.assertEqual(self.buttons(card), [{'back': 1}]); self.check_layout(card)
         self.say('卡片设了对话中，这句直达')
         t = self.mine('Kid')[0]

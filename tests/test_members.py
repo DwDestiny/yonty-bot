@@ -94,6 +94,40 @@ class MemberTest(Base):
         self.assertFalse(ok); self.assertIn('没收的任务', msg)
 
 
+class OnboardingCommandTest(Base):
+    def test_projects_init_creates_member_and_project_lead(self):
+        """/projects init：一步建成员并指定主负责人；重复发不再建第二个。"""
+        repo = self.e.work / 'other'
+        A.git_repo(repo, self.e.base / 'other.git')
+        r = self.b.service_command(self.e.ev(f'/projects init {repo} Nova'))
+        self.assertIn('主负责人 Nova 建好了', r); self.assertIn('下一步', r)
+        self.assertEqual((self.M.lead_of(self.me, 'other') or {}).get('name'), 'Nova')
+        self.assertEqual((self.M.get(self.me, 'Nova') or {}).get('repo'), str(repo))
+        again = self.b.service_command(self.e.ev(f'/projects init {repo} Nova'))
+        self.assertIn('已经有主负责人 Nova', again)
+        self.assertEqual(len([m for m in self.M.live(self.me) if m['project'] == 'other']), 1)
+
+    def test_projects_init_is_owner_private_only(self):
+        repo = self.e.work / 'other2'
+        A.git_repo(repo, self.e.base / 'other2.git')
+        self.assertIn('只有', self.b.service_command(self.e.ev(f'/projects init {repo}', sender='ou_mate')))
+        self.assertIn('私聊', self.b.service_command(self.e.ev(f'/projects init {repo}', chat='oc_g', chat_type='group')))
+        self.assertIsNone(self.M.lead_of(self.me, 'other2'))
+
+
+class EmptyStateTest(unittest.TestCase):
+    def test_empty_states_give_the_next_step(self):
+        """没有成员、项目、任务、定时任务和团队记录时，回执都带一句下一步。"""
+        e = A.Inst(self, lead=False)
+        for text in (e.b.members_text(), e.b.projects_text()):
+            self.assertIn('下一步', text); self.assertIn('/projects init', text)
+        self.assertIn('下一步', e.b.tasks_text([]))
+        st = e.b.status_text(e.ev('/status'))
+        self.assertIn('下一步', st); self.assertIn('/projects init', st)
+        team = e.b.team_view()
+        self.assertIn('下一步', team); self.assertIn('先派一件事', team)
+
+
 class LineTest(Base):
     def test_dispatch_line_goes_to_member_and_unknown_line_rejected(self):
         self.add('Max', agent='devin', model='swe-2-1-max', effort='medium', line='X运营')

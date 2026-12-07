@@ -569,6 +569,7 @@ class ScheduleTest(unittest.TestCase):
         r = self.e.b.task_command(self.e.ev('/schedules'))
         self.assertIsNotNone(r, '/schedules 命令没有实现')
         self.assertNotRegex(r, r'#S\d')
+        self.assertIn('下一步', r)
 
     def test_create_lists_and_writes_scope(self):
         """6.1、6.6：[定时] 建好后有编号 短名#S1、状态文件、scope.json，/schedules 列得出来。"""

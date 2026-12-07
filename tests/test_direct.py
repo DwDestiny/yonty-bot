@@ -104,6 +104,18 @@ class RouteTest(DirectBase):
         self.assertIsNone(self.b.talk_get('p2p:oc_p'), '成员退场，对话中作废')
 
 
+    def test_first_private_message_gets_service_welcome_once(self):
+        """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。"""
+        self.say('你好')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertTrue(any('已就位' in x and '现在就能做三件事' in x and '/projects init' in x for x in replies), replies)
+        self.assertEqual(len(self.e.streams), 1)
+        self.assertIn('你好', self.e.streams[0]['prompt'])
+        self.assertTrue((self.e.inst / 'state' / 'owner-welcome.json').exists())
+        self.e.sent.clear(); self.say('第二句')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertFalse(any('已就位' in x for x in replies), replies)
+
 class TalkCommandTest(DirectBase):
     """/talk 成员名、/back：进出“对话中”（规格 12.1）。从 b.dispatch 进，不起主控的模型。"""
 
@@ -124,11 +136,11 @@ class TalkCommandTest(DirectBase):
         self.say('/back'); self.assertIn('本来就没', self.said())
         self.e.sent.clear(); self.say('/talk'); self.assertIn('没有在跟成员对话', self.said())
         self.e.sent.clear(); self.say('/talk Max'); self.e.sent.clear(); self.say('/talk')
-        self.assertIn('正在跟 Max 对话', self.said()); self.assertEqual(self.e.streams, [])
+        self.assertIn('正在和 Max 直接对话', self.said()); self.assertEqual(self.e.streams, [])
 
     def test_talk_unknown_member_or_no_lead_is_refused(self):
         self.say('/talk 没这个人')
-        self.assertIsNone(self.b.talk_get('p2p:oc_p')); self.assertIn('没设成', self.said()); self.assertEqual(self.e.streams, [])
+        self.assertIsNone(self.b.talk_get('p2p:oc_p')); self.assertIn('没有这个在岗成员', self.said()); self.assertIn('/members', self.said()); self.assertEqual(self.e.streams, [])
 
     def test_talk_only_for_owner_in_private(self):
         self.say('/talk Max', chat='oc_g', chat_type='group')
@@ -138,10 +150,11 @@ class TalkCommandTest(DirectBase):
         self.assertEqual(self.e.streams, [])
 
     def test_help_lists_talk_and_back(self):
-        h = self.b.help_text(self.e.ev('/help'), True)
+        ev = self.e.ev('/help')
+        self.assertLessEqual(len(self.b.help_text(ev, True).split('\n')), 12)
+        h = self.b.help_text(ev, True, '管成员')
         self.assertIn('/talk 成员名', h); self.assertIn('/back', h)
-        self.assertIn('`外部事件` 用 webhook 接；接通后说交给谁', h)
-        self.assertTrue(all(len(l) <= 48 for l in h.split('\n')), '/help 每行不超过 48 个字符')
+        self.assertIn('来源 的事件交给 成员名', self.b.help_text(ev, True, '定时和外部事件'))
 
 
 class ChatTurnNoShipTest(DirectBase):

@@ -588,14 +588,19 @@ class TaskTest(unittest.TestCase):
         sc = lambda text, **k: self.b.service_command(self.ev(text, **k))
         self.assertIn('/tasks', sc('/help', sender='ou_x'))
         self.assertNotIn('/upgrade', sc('/help', sender='ou_x'))           # 同事看不到主人的命令
-        self.assertIn('/upgrade', sc('/help', chat_type='p2p'))
+        self.assertIn('/upgrade', sc('/help 系统', chat_type='p2p'))
         self.assertIn('只有', sc('/status', sender='ou_x', chat_type='p2p'))
         self.assertIn('私聊', sc('/status'))                               # 主人在群里：不带出日志
         self.assertIn('在跑的任务', sc('/status', chat_type='p2p'))
         self.assertIn('只有', sc('/upgrade', sender='ou_x', chat_type='p2p'))
         self.assertIn('私聊', sc('/upgrade'))
-        self.assertIsNone(sc('/statusx'))
+        self.assertIsNone(sc('/statusx'), 'typo 候选由 task_command 统一给，service_command 本身仍只认准确命令')
         self.assertIsNone(sc('随便聊聊'))
+        tc = lambda text: self.b.task_command(self.ev(text, chat_type='p2p'))
+        self.assertIn('/status', tc('/statusx'))
+        self.assertIn('/help', tc('/hepl'))
+        self.assertIn('/members', tc('/membrs'))
+        self.assertIsNone(tc('/completely-different'), '离所有命令都远的照旧交给主控')
 
     def test_upgrade_reports_progress_once(self):
         f = Path(self.b.UPGRADE_FILE)
