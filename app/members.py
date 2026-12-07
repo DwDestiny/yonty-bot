@@ -528,6 +528,14 @@ def _merge(a, extra, agent, by):
     return out
 
 
+def fixed_next_note(tk, member, fixed):
+    """启动时固定的权限改完后，给主人的生效说明：哪几类从下一个任务起算，哪些在跑任务还按旧快照。"""
+    running = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == member and t.get("status") in tk.ACTIVE]
+    tail = tk.tr("members.perm.running", items="、".join(running)) if running else tk.tr("members.perm.no_running")
+    names = "、".join(tk.plabel("sched_field", k) for k in fixed)
+    return tk.tr("members.perm.fixed_next", fixed=names, running=tail) + "。"
+
+
 def approve(tk, aid, yes=True, late=False, why=""):
     """主人批或不批一条成员权限申请（经权限请求 pN）。返回给主人的话。late：超时自动拒绝以后补批。"""
     with _lock(tk):
@@ -547,12 +555,8 @@ def approve(tk, aid, yes=True, late=False, why=""):
     tk.decide("成员权限审批", id=aid, member=x["member"], approved=yes)
     if not yes: return f"没批 {aid}，{x['member']} 照旧只用项目内的权限。"
     msg = tk.tr("members.perm.approved", aid=aid, member=x["member"])
-    fixed = [k for k in ("read", "mcp") if (x.get("want") or {}).get(k)]
-    if fixed:
-        running = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == x["member"] and t.get("status") in tk.ACTIVE]
-        tail = tk.tr("members.perm.running", items="、".join(running)) if running else tk.tr("members.perm.no_running")
-        names = "、".join(tk.plabel("sched_field", k) for k in fixed)
-        msg += tk.tr("members.perm.fixed_next", fixed=names, running=tail) + "。"
+    fixed = [k for k in FIXED_SCOPE_KEYS if (x.get("want") or {}).get(k)]
+    if fixed: msg += fixed_next_note(tk, x["member"], fixed)
     return msg
 
 
@@ -852,7 +856,14 @@ def set_(tk, req, ctx):
         d = load(tk); d["members"][name].update(ch); d["members"][name]["updated"] = time.time(); save(tk, d)
     tk.decide("改成员", member=name, fields=",".join(ch), by=ctx.get("by", ""))
     m = get(tk, name)
-    msg = tk.tr("members.set.done_next", name=name, fields="、".join(ch)) if "perms" not in ch else tk.tr("members.set.done", name=name, fields="、".join(ch)) + tk.tr("members.perm.timing")
+    if "perms" in ch:
+        msg = tk.tr("members.set.done", name=name, fields="、".join(ch))
+        live = [k for k in LIVE_SCOPE_KEYS if req.get(k)]
+        fixed = [k for k in FIXED_SCOPE_KEYS if req.get(k)]
+        if live: msg += tk.tr("members.perm.live_now", live="、".join(tk.plabel("sched_field", k) for k in live))
+        if fixed: msg += fixed_next_note(tk, name, fixed)
+    else:
+        msg = tk.tr("members.set.done_next", name=name, fields="、".join(ch))
     if "perms" in ch or "agent" in ch:
         st, pm = request(tk, m, m.get("perms") or {}, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         if st != "ok" or "perms" in ch: msg += f"权限：{pm}。"
