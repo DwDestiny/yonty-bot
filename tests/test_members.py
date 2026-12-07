@@ -34,7 +34,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         def patch(c):
-            c['tasks'].setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium'}
+            c['tasks'].setdefault('agents', {})['agy'] = {'model': 'gemini-4-neon-medium', 'repos': ['*']}
             c['webhook'] = {'sources': {'gh': {'kind': 'hmac', 'secret': 's' * 32}}}
             if self.LANG: c['language'] = self.LANG
         self.e = A.Inst(self, patch)
@@ -569,6 +569,14 @@ class HandOverTest(Base):
         t = self.t.load(t['id'])
         self.assertEqual((t['status'], t.get('agent')), ('failed', 'agy'))
         self.assertIn('不自动换 Claude 接手', self.t.events(t['id'])[-1]['text'])
+
+    def test_owner_retier_cannot_cross_approved_member_permissions(self):
+        """主人 /model <任务> <智能体> 也不能让带已批权限的成员任务跨智能体；回执说正确做法。"""
+        self.add('Ann', agent='agy', line='L', tools='Read')
+        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='failed')
+        out = self.t.retier(t['id'], '主人', '主人用 /model 换的', agent='claude')
+        self.assertIn('重新走权限批准', out)
+        self.assertEqual(self.t.load(t['id']).get('agent'), 'agy')
 
     def test_scoped_member_that_hands_back_failed_is_not_swapped(self):
         """带权限的成员自己按失败交回：不走换 Claude 接手那条路（走了会报错，成员写的正文就丢了），原样交回上级（5.0.2）。"""

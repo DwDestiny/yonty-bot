@@ -25,7 +25,7 @@ def git(cwd, *a, check=True):
 class ReviewBase(unittest.TestCase):
     def setUp(self):
         def patch(c):
-            c['tasks'].setdefault('agents', {})['devin'] = {'model': 'swe-2-1-max'}
+            c['tasks'].setdefault('agents', {})['devin'] = {'model': 'swe-2-1-max', 'repos': ['*']}
             c['webhook'] = {'sources': {'gh': {'kind': 'github', 'secret': 's' * 32}, 'plain': {'kind': 'hmac', 'secret': 'p' * 32}}}
         self.e = A.Inst(self, patch)
         A.vendor_fakes(self.e, ('devin',))   # 评审员用 devin：夹具装假程序、种好默认模型，member add 才判可用
@@ -330,7 +330,7 @@ class ReviewFireBlockedNoticeTest(ReviewBase):
         A.vendor_fakes(self.e, ('agy',))
         p = self.e.inst / 'state' / 'members.json'
         d = json.loads(p.read_text(encoding='utf-8'))
-        d['members']['评审员'].update(agent='agy', model='gemini-4-neon-medium', effort='', model_owner=False)
+        d['members']['评审员'].update(agent='agy', agent_req='agy', model='gemini-4-neon-medium', effort='', model_owner=False)
         p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
 
     def owner_texts(self):

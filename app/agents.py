@@ -2536,11 +2536,41 @@ def default_task_choice(tk, d, pm, skip=()):
                     "auto_model": False, "agent_back": {"model": pm.get("model", ""), "effort": pm.get("effort", "")}, "tried_agents": [name]}
     return ch
 
+def task_agent_availability(tk, repo=None):
+    """这个项目现在能用的智能体名字（展示用）：本机可用，且仓库在配置范围里。"""
+    out = []
+    for name, cls in AGENTS.items():
+        info = profile(tk, name, probe=False)
+        if not info.get("usable") or paused(tk, name): continue
+        if repo and not _in_repo(tk, info, repo): continue
+        out.append(info.get("label") or getattr(cls, "label", name))
+    return out
+
+
+def explicit_agent_error(tk, want, repo=None):
+    """点名智能体能不能用。能返回 (规范名, 空串)；不能返回 (空串, 给人看的原因和现在可用的)。
+    空 agent 是“没点名”，绝不进这里；点名的不可用也不在这里改投别家。"""
+    raw = str(want or "").strip()
+    name = ALIAS.get(raw.lower())
+    if not name:
+        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        return "", tk.tr("agents.explicit_unknown", name=raw or "empty", avail=avail)
+    cls, info = AGENTS.get(name), profile(tk, name, probe=False)
+    bad = ""
+    if not cls or not info.get("usable"): bad = refusal(info)
+    elif paused(tk, name): bad = paused(tk, name)
+    elif repo and not _in_repo(tk, info, repo): bad = tk.tr("agents.not_in_project")
+    if bad:
+        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        return "", tk.tr("agents.explicit_unavailable", label=info.get("label") or name, why=bad, avail=avail)
+    return name, ""
+
+
 def pick(tk, d, pm, owner, ex):
     """派活时定智能体，返回要并进任务的字段和没选上的原因。主人派的、本机跑、有验证命令、没配独立验收的开发活才考虑；
     没点名智能体时，前端、高风险、Jev 判风险不低的留给 Claude。"""
     import re
-    want = d.get("agent") or ""
+    want = d.get("agent_req") or d.get("agent") or ""
     def no_choice(why):
         """试点没选上时，没点名的活按缺省链走；点名的照旧把原因交回派活处。"""
         if want: return {}, why

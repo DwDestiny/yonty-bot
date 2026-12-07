@@ -8,6 +8,7 @@
 test_acc_agent_registry 3 7
 test_acc_model_label 4 7
 test_agent_choice 8 9
+test_agent_required 11 3
 test_accept_flow 80 37
 test_accept_static 0 21
 test_agent_updates 10 35

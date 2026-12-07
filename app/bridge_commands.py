@@ -974,7 +974,17 @@ def dispatch_one(ev, d):
     if merr: return (head + f"\n\n（派活没成：{merr}。）").strip()
     mf = mf or {}
     how = mf.get("_how", "")
-    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
+    if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_req", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
+    req0 = str(d.get("agent_req") or "").strip()
+    if req0:
+        req0, req_err = tasks.agents.explicit_agent_error(tasks._me(), req0, repo or ev.get("proj"))
+        if req_err: return (head + f"\n\n（派活没成：{req_err}。）").strip()
+        d["agent_req"] = req0
+        if mf.get("member") and how != "temp":
+            mm = tasks.members.get(tasks._me(), mf["member"]) or {}
+            mag = mm.get("agent") or "claude"
+            if req0 != mag and tasks.members.approved(tasks._me(), mm):
+                return (head + "\n\n" + tasks.tr("bridge.member_agent_conflict", member=mf['member'], mag=mag, req=req0)).strip()
     redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
     pm = tasks.pick_model(d.get("role", ""), d.get("verify", ""), ex, d["model"], d["effort"], (d.get("forced") and (owner or bool(mf.get("model")))) or (redo and (owner or bool(bym))), d.get("craft", ""))   # 上一个没达成、重派的：听主负责人写的模型（成员派的也听；强行指定模型成员派不了，task_cmd 已拒）
     if pm["auto_model"]: pm = br.task_judge(d, pm)
@@ -988,21 +998,16 @@ def dispatch_one(ev, d):
         if not ai["usable"]: return (head + f"\n\n（派活没成：{tasks.agents.refusal(ai)}。）").strip()
     ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
     pm = dict(pm, **ag)
-    if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude" and not ag:   # 点名的智能体接不了：说清原因，沿缺省链找下一家，绝不换到不可用的一家
-        label = tasks.agents.AGENTS[d["agent"]].label
-        why = ag_why or "本机没配它"
-        ch = tasks.agents.default_task_choice(tasks._me(), dict(d, repo=repo), pm, skip=[d["agent"]])
-        if ch.get("ok"):
-            if ch.get("fields"): pm.update(ch["fields"])
-            cls = tasks.agents.AGENTS[ch["agent"]]
-            fb = getattr(cls, "short_label", getattr(cls, "label", ch["agent"]))
-            cloud_note += tasks.tr("bridge.dispatch_fallback", label=label, why=why, fallback=fb)
-        else:
-            return (head + f"\n\n（派活没成：" + tasks.tr("bridge.dispatch_no_default", label=label, why=why, fallback_why=ch.get("error") or "") + "）").strip()
+    if d.get("agent_req") and d.get("agent_req") != "claude" and not ag:   # 点名的智能体接不了：拒绝并说明，绝不沿缺省链改投别家
+        label = tasks.agents.AGENTS.get(d["agent_req"], tasks.agents.AGENTS.get("claude")).label if d.get("agent_req") in tasks.agents.AGENTS else d["agent_req"]
+        why = ag_why or tasks.tr("agents.task_out_of_scope")
+        avail = "、".join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
+        return (head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip()
     with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
         if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
         t = tasks.create(title=d["title"], repo=repo, brief=d["brief"], **pm,
                      verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
+                     **({"agent_req": d["agent_req"]} if d.get("agent_req") else {}),
                      **({"member": mf["member"]} if mf.get("member") else {}),
                      **({"craft": d["craft"]} if d.get("craft") else {}),
                      budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True,

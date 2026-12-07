@@ -79,8 +79,14 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     if model is not None: kv["model"] = model
     if effort is not None: kv["effort"] = effort
     new_ag = agent if agent is not None else None
+    if new_ag is not None:
+        new_ag = agents.ALIAS.get(str(new_ag).lower(), str(new_ag))
     if new_ag is not None and new_ag != (t.get("agent") or "claude"):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
+        canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
+        if req_err: return req_err
+        new_ag = canon
+        if block := tk.agent_change_block(t, new_ag): return block
         if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
             cls = agents.AGENTS.get(new_ag)
             info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
@@ -92,7 +98,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
             if why_not: return f"不能换给 {new_ag}：{why_not}"
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
-        kv.update(agent="" if new_ag == "claude" else new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
+        kv.update(agent="" if new_ag == "claude" else new_ag, agent_req=new_ag, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)
         if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
         if new_ag != "claude" and effort is None and not t.get("effort") and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
     if not kv: return "要写换成什么"
@@ -202,7 +208,7 @@ def directive_of(r):
     return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
-            "agent": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",
+            "agent": agents.ALIAS.get(agent_in, ""), "agent_req": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",
             "model": model if model in tk.MODELS else "", "forced": bool(r.get("forced")),
             "agent_model_req": model if model and agents.ALIAS.get(agent_in) not in ("", "claude") else "",
             "effort": r.get("effort") if r.get("effort") in tk.EFFORTS else "", "target": "" if bad else target, "base_branch": "" if bad else base_branch, "branch_err": f"分支名 {bad[0]} 不合规矩" if bad else "", "mem_est": mem[0], "mem_why": mem[1],
@@ -360,6 +366,11 @@ def run_accept(tid):
     if "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or []): return give_up(f"{t['role']}是只读角色，不配独立验收")
 
     want = tk.members.pref_agent(tk._me(), t.get("project") or "", "accept_agent")   # 5.0：验收用哪个 Agent 记在项目上（projects.json 的 accept_agent）
+    explicit_accept = bool((tk.members.pload(tk._me()).get(t.get("project") or "") or {}).get("accept_agent") or tk.T.get("accept_agent"))
+    if explicit_accept:
+        canon, req_err = agents.explicit_agent_error(tk._me(), want, t.get("repo") or t.get("project"))
+        if req_err: return give_up(req_err, "not_done")
+        want = canon
     want_cls = agents.AGENTS.get(want)
     want_info = agents.profile(tk._me(), want, probe=False) if want_cls else {"usable": False, "why": "unknown", "label": want, "conf": {}}
     want_builtin = bool(getattr(want_cls, "builtin", False))
@@ -683,6 +694,11 @@ def _run(tid):
     if not t.get("agent"):
         ch = agents.default_task_choice(tk._me(), t, {"model": t.get("model", ""), "effort": t.get("effort", "")})
         if ch.get("fields"):
+            nxt0 = ch["fields"].get("agent") or "claude"
+            if block0 := tk.agent_change_block(t, nxt0):
+                tk.update(tid, status="failed")
+                tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=block0))
+                return
             t = tk.update(tid, **ch["fields"])
         elif not ch.get("ok"):
             tk.update(tid, status="failed")
