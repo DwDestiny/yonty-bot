@@ -95,10 +95,6 @@ def waiting_for(tk, types, ref):
     return xs[-1] if xs else None
 
 
-def subject_label(s):
-    return "主控" if s == "主控" else f"成员 {s}"
-
-
 CONTROLLER = "主控"   # “总是允许”的主体：主控，或成员的键
 
 
