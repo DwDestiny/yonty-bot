@@ -1326,11 +1326,11 @@ class RefsCheckedAtWrite(AN.WithMax):
 
     def refused(self, what, save, stored, field):
         """save 经真的保存函数写盘；stored 是那个文件。要被拒（ValueError，说清字段、值、该怎么写），盘上的文件一字不变。"""
-        before = pathlib.Path(stored).read_bytes() if stored else None
+        before = pathlib.Path(stored).read_bytes() if stored and pathlib.Path(stored).exists() else None
         with self.assertRaises(ValueError) as cm: save()
         msg = str(cm.exception)
         self.assertIn(field, msg, msg); self.assertIn("Lin", msg, msg); self.assertIn("=Max", msg, "说清该怎么写（按内部标识 =Max）")
-        if stored: self.assertEqual(pathlib.Path(stored).read_bytes(), before, f"{what}：拒写了，盘上没变")
+        if stored: self.assertEqual(pathlib.Path(stored).read_bytes() if before is not None else pathlib.Path(stored).exists(), before if before is not None else False, f"{what}：拒写了，盘上没变（原来没有这个文件的，也没建出来）")
 
     def sched(self, poison):
         sc = dict(self.S.all_() and [x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0])
@@ -1389,6 +1389,31 @@ class RefsCheckedAtWrite(AN.WithMax):
         d = self.M.pload(self.me); d["proj"]["lead"] = "Max"; self.M.psave(self.me, d)
         sc = dict([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0], to="成员 Max"); self.S.save(sc)
         self.assertEqual([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0]["to"], "成员 Max")
+
+    def test_the_places_the_sixth_review_found(self):
+        """复审第六轮找到的漏点（上一版一个个保存函数去接时漏的）：都在落盘口被拒，盘上不变。"""
+        st = pathlib.Path(self.t.ROOT) / "state"
+        recs = self.t.dl.load(self.me)
+        rec = {"id": 990001, "ts": time.time(), "from": {"type": "task", "task": 1, "ref": "proj#1", "hop": 0, "key": "p2p:x"}, "to": {"to": "成员", "name": "Lin"},
+               "kind": "留言", "text": "R6-NESTED-TO", "full": "R6-NESTED-TO", "hop": 1, "need": False, "status": "new"}
+        self.refused("投递记录里投递目标的里面", lambda: self.t.dl.save(self.me, recs + [rec]), st / "deliveries" / "records.json", "投递目标里的成员")
+        wh = self.t._mod("webhook")
+        self.refused("外部事件来源挂在成员上", lambda: wh.add(self.t.ROOT, "proj", "github", 0, "", "R6 webhook", "复审", member="Lin", session="接着"), st / "watches.json", "member")
+        acts = self.t._mod("actions")
+        self.refused("动作记录追加的一行", lambda: acts.execute(self.me, {"script": "true"}, {}, name="r6probe", by="复审", subject="Lin"), st / "actions_log.jsonl", "subject")
+
+    def test_mailbox_is_keyed_by_the_member_key(self):
+        """留言箱以成员的键为键：拿名字来存，换成键再存（不拒）；老数据里按名字存的，按键读得到，下一次写回并到键下面。"""
+        self.M.mail_add(self.me, "Lin", "小王", "给 Lin 的", idem="m1")
+        with open(self.M._mail_p(self.me), encoding="utf-8") as f: d = json.load(f)
+        self.assertEqual(list(d), ["Max"], "按名字来存，落在键 Max 下面")
+        self.assertEqual([len(self.M.mail_unread(self.me, x)) for x in ("Max", "Lin")], [1, 1])
+        d["Lin"] = [{"n": 1, "ts": time.time(), "who": "老版本", "text": "按名字存的老数据", "idem": "", "read": 0}]   # 模拟老数据
+        with open(self.M._mail_p(self.me), "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False)
+        self.assertEqual(sorted(x["text"] for x in self.M.mail_unread(self.me, "Max")), sorted(["给 Lin 的", "按名字存的老数据"]), "按键读得到按名字存的老数据")
+        self.assertEqual(len(self.M.mail_take(self.me, "Max")), 2)
+        with open(self.M._mail_p(self.me), encoding="utf-8") as f: d = json.load(f)
+        self.assertEqual(list(d), ["Max"], "写回以后只在键下面")
 
     def test_a_reference_that_was_already_on_disk_is_not_judged_again(self):
         """老数据里悬空的写法（原来那个成员的档案没了、键空着，后来又有人叫这个名字）：同一个位置上原来就有的值不重新判，

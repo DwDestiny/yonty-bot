@@ -1971,32 +1971,54 @@ def _mail_save(tk, d):
     tk.fsio.write_json(_mail_p(tk), d, 1)
 
 
+def _mail_key(tk, name):
+    """留言箱以成员的键为键：给的是它现在的名字就换成键（先当键认，认不到再当现在的名字认）。"""
+    name = (name or "").strip()
+    return (name if get(tk, name) else resolve(tk, name)) or name
+
+
+def _mail_box(tk, d, key):
+    """成员 key 的留言：键下面的，加上老数据里按它现在的名字存的那一份（读时兼容）。"""
+    box = list(d.get(key) or [])
+    m = get(tk, key)
+    if m and display(m) != key and isinstance(d.get(display(m)), list): box += [x for x in d[display(m)] if x not in box]
+    return sorted(box, key=lambda x: x.get("n") or 0)
+
+
+def _mail_fold(tk, d, key):
+    """老数据里按名字存的留言并到键下面（以后只按键存）。"""
+    m = get(tk, key)
+    if m and display(m) != key and display(m) in d: d.pop(display(m), None)
+
+
 def mail_add(tk, name, who, text, idem=None):
-    """留言放进成员 name 的留言箱，返回编号 n。同一个 idem 只放一次（返回已有的编号）。"""
+    """留言放进成员 name 的留言箱，返回编号 n。同一个 idem 只放一次（返回已有的编号）。留言箱以成员的键为键。"""
     now = time.time()
+    key = _mail_key(tk, name)
     with _mail_lock(tk):
-        d = _mail_load(tk); box = d.get(name) or []
+        d = _mail_load(tk); box = _mail_box(tk, d, key)
         if idem and (hit := next((x for x in box if x.get("idem") == idem), None)): return hit["n"]
         n = 1 + max([x["n"] for x in box] or [0])
         box.append({"n": n, "ts": now, "who": who, "text": text, "idem": idem or "", "read": 0})
         box = [x for x in box if not x["read"] or now - x["read"] < MAIL_READ_DAYS * 86400]
         while len(box) > MAIL_KEEP: box.pop(next((i for i, x in enumerate(box) if x["read"]), 0))
-        d[name] = box; _mail_save(tk, d)
+        _mail_fold(tk, d, key); d[key] = box; _mail_save(tk, d)
     return n
 
 
 def mail_unread(tk, name):
-    return [x for x in _mail_load(tk).get(name) or [] if not x.get("read")]
+    return [x for x in _mail_box(tk, _mail_load(tk), _mail_key(tk, name)) if not x.get("read")]
 
 
 def mail_take(tk, name, only=None):
     """取走成员 name 没读过的留言（标已读）；only 给了编号就只标这几条。返回条目列表，没有返回空表。"""
     if not mail_unread(tk, name): return []
+    key = _mail_key(tk, name)
     with _mail_lock(tk):
-        d = _mail_load(tk); box, now, out = d.get(name) or [], time.time(), []
+        d = _mail_load(tk); box, now, out = _mail_box(tk, d, key), time.time(), []
         for x in box:
             if not x.get("read") and (only is None or x["n"] in only): x["read"] = now; out.append(dict(x))
-        if out: d[name] = box; _mail_save(tk, d)
+        if out: _mail_fold(tk, d, key); d[key] = box; _mail_save(tk, d)
     return out
 
 
