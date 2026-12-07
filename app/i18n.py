@@ -517,6 +517,7 @@ TEXT = {
     "member.ref_late": {"zh": "没投给成员 {raw}：它是这个任务建了以后才建的（现在的名字 {name}，内部标识 {ident}），任务书写下时指的不是它。这次交给上级 {who}；确实要给它，写 send --to 成员 ={ident}。",
                          "en": "Not delivered to member {raw}: it was created after this task (now named {name}, identifier {ident}), so it is not who the brief meant. Handed to the upper {who}; to reach it on purpose write send --to 成员 ={ident}."},
     "member.where_state": {"zh": "状态文件 {file}", "en": "state file {file}"},
+    "member.state_not_json": {"zh": "要写进 {file} 的内容不是 JSON（{err}），里面的成员引用没法核，没写", "en": "Content for {file} is not JSON ({err}); the member references in it cannot be checked, so nothing was written"},
     "member.target_name": {"zh": "投递目标里的成员（name）", "en": "the member in the delivery target (name)"},
     "member.mail_left_point": {"zh": "留言箱老数据", "en": "legacy mailbox"},
     "member.mail_left": {"zh": "按名字存的 {n} 条留言比它建得早，不是它的（以前叫 {name} 的成员的），留在原处没动", "en": "{n} messages stored by name are older than this member, so they are not theirs (they belong to whoever was called {name} before); left in place"},

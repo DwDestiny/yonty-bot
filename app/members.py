@@ -305,6 +305,11 @@ def check_state(tk, path, obj, appended=False):
     return obj
 
 
+def state_not_json(tk, path, err):
+    """fsio 的落盘口用：要写进 state 的 json、jsonl 内容不是 JSON，里面的成员引用核不了，就不让写（话给调用方看）。"""
+    return _i18n_tr(tk, "member.state_not_json", file=_state_rel(path), err=str(err)[:120])
+
+
 def _read(p):
     """盘上原来那份：json 读成对象，jsonl 读成每一行的对象（整份重写时逐行对得上，原来就有的不算新写的）。"""
     try:

@@ -15,22 +15,24 @@ def check_state(path, text, appended=False):
     """state/ 下的 json、jsonl 落盘前核成员引用字段（members.check_state，按“文件 → 字段表”查，容器里面递归）。
     这里是实例状态唯一的写入口（write、append、create 都先过它；wfpath.write_atomic 也调它），所以核在这一个口上：
     一个个保存函数去接总会漏。text 是要写的文字；write_json 直接给要写的对象，省得再解析一遍。
-    不是 state/ 下的、不是 json 的、解析不出的照写。拒写抛 ValueError，盘上不变。
+    不是 state/ 下的、不是 json 的照写；要写进 state 的 json、jsonl 内容不是 JSON 的拒写（核不了就不写，不照写一份坏的）。
+    拒写抛 ValueError，盘上不变。
     appended：追加一行（jsonl）——这一行一定是新写的，不用读盘上原来那份（大文件逐行追加时不至于每行都读全文）。"""
     p = str(path).replace(os.sep, "/")
     if not p.endswith((".json", ".jsonl")) or "/state/" not in p and not p.startswith("state/"): return
-    if isinstance(text, (str, bytes)):
-        try:
-            body = text.decode("utf-8") if isinstance(text, bytes) else text
-            obj = [json.loads(x) for x in body.splitlines() if x.strip()] if p.endswith(".jsonl") else json.loads(body)
-        except ValueError: return
-    else: obj = text
     if not _MOD:
         src = os.path.join(os.path.dirname(os.path.realpath(__file__)), "members.py")   # members.py 不 import 这里，按路径加载
         spec = importlib.util.spec_from_file_location("yb_members_fsio", src)
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); _MOD.append(mod)
     root = p[:p.find("/state/")] if "/state/" in p else "."
-    _MOD[0].check_state(types.SimpleNamespace(ROOT=root), path, obj, appended)
+    tk = types.SimpleNamespace(ROOT=root)
+    if isinstance(text, (str, bytes)):
+        try:
+            body = text.decode("utf-8") if isinstance(text, bytes) else text
+            obj = [json.loads(x) for x in body.splitlines() if x.strip()] if p.endswith(".jsonl") else json.loads(body)
+        except ValueError as e: raise ValueError(_MOD[0].state_not_json(tk, path, e)) from e
+    else: obj = text
+    _MOD[0].check_state(tk, path, obj, appended)
 
 
 def write(path, text, mode=0o666, _checked=False):

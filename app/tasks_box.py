@@ -281,9 +281,9 @@ def _scope(t):
 
 
 def _ref_time(t):
-    """范围里的“发给”是建这条定时任务的时候写下的。返回那个时间；查不到返回 None（按“建立时间不知道”办）。"""
-    try: return (tk._mod("scheduler").by_ref(t.get("schedule") or "") or {}).get("created") or None
-    except Exception: return None
+    """范围里的“发给”是建这条定时任务的时候写下的。返回那个时间；触发器记录删了、没建档时间的返回 None（按“建立时间不知道”办：
+    by_ref 对不知道时间的名字引用一律不认）。读触发器记录出错就让错抛出去，这次投递不办，不把“读不到”当成“不知道”。"""
+    return (tk._mod("scheduler").by_ref(t.get("schedule") or "") or {}).get("created") or None
 
 
 def _to_ok(t, to):
@@ -305,10 +305,8 @@ def _to_ok(t, to):
 def _to_note(t):
     """定时运行的范围里那条“发给”有没有要说明的（它指的成员退场了、名字给了后来才建的成员）：有就返回那段话，跟着投递的回执一起给任务。"""
     if not t.get("schedule"): return ""
-    try:
-        m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
-        return (tk.members.ref_dest(tk._me(), m, tk._scope(t).get("to") or "", at=_ref_time(t)) or {}).get("note") or "" if m else ""
-    except Exception: return ""
+    m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
+    return (tk.members.ref_dest(tk._me(), m, tk._scope(t).get("to") or "", at=_ref_time(t)) or {}).get("note") or "" if m else ""
 
 
 def _outbox_do(t, r):
@@ -320,10 +318,10 @@ def _outbox_do(t, r):
                     devices=(es.get("devices") if es.get("restricted") else []) or [])
     if op == "send":
         to = tk._to_ok(t, r.get("to", ""))
+        note = tk._to_note(t) if to else ""   # 先算说明再投：算不出来这次请求就失败、不投，不会投了却没说明
         rp = r.get("reply")
         receipt = dl.submit(tk._me(), me, to if to is not None else r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
                             {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
-        note = tk._to_note(t) if to else ""
         return receipt + (f"\n{note}" if note else "")
     if op == "agents":
         req = {k: v for k, v in r.items() if k not in ("rid", "op")}

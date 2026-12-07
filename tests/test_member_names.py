@@ -1291,6 +1291,28 @@ class StaleNameRef(ScopeFile, AN.WithMax):
         run = self.S.fire(self.me, self.sc)
         self.assertIn("结果投递给：成员 Bo（成员 Bo 已经退场：这次的结果交给上级 Max）", run["brief"])
 
+    def test_a_note_that_cannot_be_figured_out_stops_the_delivery(self):
+        """交上级时跟去的说明算不出来（定下该投给谁以后、再算说明时出错）：这次投递就失败，不悄悄投了却不说明。"""
+        self.second_bo()
+        run = self.S.fire(self.me, self.sc); self.t.update(run["id"], status="running")
+        real, need = self.M.ref_dest, []
+        def counting(*a, **kw): need.append(1); return real(*a, **kw)
+        self.M.ref_dest = counting
+        try: self.t._to_ok(self.t.load(run["id"]), "成员 Bo")
+        finally: self.M.ref_dest = real
+        seen = []
+        def flaky(*a, **kw):
+            seen.append(1)
+            if len(seen) > len(need): raise OSError("范围文件这会儿读不了")
+            return real(*a, **kw)
+        self.M.ref_dest = flaky
+        try:
+            with self.assertRaises(OSError) as cm: self.box_send(run, "成员 Bo", "SREF-没说明")
+        finally: self.M.ref_dest = real
+        self.assertIn("读不了", str(cm.exception))
+        self.assertGreater(len(seen), len(need), "错出在定下该投给谁以后（算说明的那一次）")
+        self.assertEqual(self.landed("SREF-没说明"), [], "没投")
+
     def test_writing_upper_still_follows_the_members_own_recipient(self):
         """范围里写的是“主控”（建定时任务的时候成员没另设结果发给谁）：任务写“上级”“主控”照老规矩走成员自己的“结果发给谁”——
         后来给它设了 --to，就发给那个人；不是硬指它的上级。"""
@@ -1535,6 +1557,20 @@ class RefsCheckedAtWrite(AN.WithMax):
         d = self.M.pload(self.me); d["proj"]["lead"] = "Max"; self.M.psave(self.me, d)
         sc = dict([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0], to="成员 Max"); self.S.save(sc)
         self.assertEqual([x for x in self.S.all_() if x.get("ref") == self.sc["ref"]][0]["to"], "成员 Max")
+
+    def test_text_that_is_not_json_is_refused_at_the_write_point(self):
+        """往 state 的 json、jsonl 里写的不是 JSON（核不了里面有没有名字）：不照写，话说清哪个文件、哪儿坏了，盘上不变，原来没有的也不建出来；写得对的照存。"""
+        F = self.t._mod("fsio")
+        f = self.S._p(self.sc["id"]); before = pathlib.Path(f).read_bytes(); d = pathlib.Path(f).parent
+        for what, save, path in (("整份重写", lambda: F.write(f, "成员 Lin"), pathlib.Path(f)), ("逐级确认的原子写", lambda: self.t._mod("wfpath").write_atomic(f, "{ 坏了"), pathlib.Path(f)),
+                                 ("独占新建", lambda: F.create(d / "新.json", "文本"), d / "新.json"), ("追加一行", lambda: F.append(d / "新.jsonl", "不是 JSON"), d / "新.jsonl")):
+            with self.subTest(what):
+                with self.assertRaises(ValueError) as cm: save()
+                self.assertIn("不是 JSON", str(cm.exception)); self.assertIn(path.name, str(cm.exception), "说清是哪个文件")
+                if path == pathlib.Path(f): self.assertEqual(pathlib.Path(f).read_bytes(), before, "拒写了，盘上没变")
+                else: self.assertFalse(path.exists(), "原来没有这个文件的，也没建出来")
+        F.append(d / "新.jsonl", json.dumps({"to": "Kid"}) + "\n")
+        self.assertEqual((d / "新.jsonl").read_text(encoding="utf-8"), json.dumps({"to": "Kid"}) + "\n", "写得对的照存")
 
     def test_the_places_the_sixth_review_found(self):
         """复审第六轮找到的漏点（上一版一个个保存函数去接时漏的）：都在落盘口被拒，盘上不变。"""
