@@ -85,19 +85,19 @@ def usable_hook_command(h):
 def _hook_shape_problem(data):
     """claude-settings.json 里 PreToolUse 这一段的形状错；返回写给主人看的位置。缺钩子不是形状错，按没有可用钩子报。"""
     hooks = data.get("hooks")
-    if hooks is not None and not isinstance(hooks, dict): return "hooks 要写成对象"
+    if hooks is not None and not isinstance(hooks, dict): return tr("hooksettings.shape.hooks_object")
     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-    if pre is not None and not isinstance(pre, list): return "hooks.PreToolUse 要写成列表"
+    if pre is not None and not isinstance(pre, list): return tr("hooksettings.shape.pre_list")
     for gi, g in enumerate(pre or [], 1):
-        if not isinstance(g, dict): return f"hooks.PreToolUse 第 {gi} 组要写成对象"
-        if g.get("matcher") is not None and not isinstance(g.get("matcher"), str): return f"hooks.PreToolUse 第 {gi} 组的 matcher 要写成字符串"
+        if not isinstance(g, dict): return tr("hooksettings.shape.group_object", group=gi)
+        if g.get("matcher") is not None and not isinstance(g.get("matcher"), str): return tr("hooksettings.shape.matcher_string", group=gi)
         hs = g.get("hooks")
-        if hs is not None and not isinstance(hs, list): return f"hooks.PreToolUse 第 {gi} 组的 hooks 要写成列表"
+        if hs is not None and not isinstance(hs, list): return tr("hooksettings.shape.group_hooks_list", group=gi)
         for hi, h in enumerate(hs or [], 1):
-            if not isinstance(h, dict): return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子要写成对象"
-            if "type" in h and not isinstance(h.get("type"), str): return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子的 type 要写成字符串"
+            if not isinstance(h, dict): return tr("hooksettings.shape.hook_object", group=gi, index=hi)
+            if "type" in h and not isinstance(h.get("type"), str): return tr("hooksettings.shape.hook_type_string", group=gi, index=hi)
             if "command" in h and h.get("command") is not None and not isinstance(h.get("command"), str):
-                return f"hooks.PreToolUse 第 {gi} 组第 {hi} 条钩子的 command 要写成字符串"
+                return tr("hooksettings.shape.hook_command_string", group=gi, index=hi)
     return ""
 
 
