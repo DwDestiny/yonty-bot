@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -135,6 +136,43 @@ class Watch(unittest.TestCase):
         self.assertEqual(len(self.t.inbox_items(t["id"])), 1)
 
 
+class ConcurrentWatches(unittest.TestCase):
+    """多进程同键 add：真起子进程，8 轮 × 2 进程；同内容和不同内容各一组。"""
+
+    SCRIPT = r"""
+import importlib.util, json, sys
+root, app, val = sys.argv[1:4]
+sp = importlib.util.spec_from_file_location('whc', app)
+w = importlib.util.module_from_spec(sp); sp.loader.exec_module(w)
+spec = {'kind': 'source', 'member': 'M', 'session': '接着', 'source': 's', 'match': val, 'note': val}
+out = w.add(root, 'p', 's', 0, val, val, 'test', member='M', key='pack.concurrent', key_spec=spec)
+print(out[1] if isinstance(out, tuple) else 'plain')
+"""
+
+    def round(self, vals):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'state'))
+            padding = [{'id': i + 1000, 'ref': f'p#W{i + 1000}', 'source': 'pad', 'match': '', 'task': 0, 'note': 'x' * 80,
+                        'by': 'test', 'created': time.time(), 'status': 'active', 'fired': 0, 'last': 0, 'project': 'p'} for i in range(1500)]
+            with open(os.path.join(d, 'state', 'watches.json'), 'w') as f: json.dump(padding, f)
+            app = str(Path(__file__).resolve().parents[1] / 'app' / 'webhook.py')
+            ps = [subprocess.Popen([sys.executable, '-c', self.SCRIPT, d, app, v], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for v in vals]
+            outs = []
+            for p in ps:
+                o, e = p.communicate(timeout=20); self.assertEqual(p.returncode, 0, e); outs.append(o.strip())
+            with open(os.path.join(d, 'state', 'watches.json')) as f: xs = json.load(f)
+            keyed = [x for x in xs if x.get('key') == 'pack.concurrent']
+            self.assertEqual(len(keyed), 1, outs)
+            self.assertEqual(len([x for x in xs if x.get('source') == 'pad']), 1500, '并发写不能丢别的记录')
+            return sorted(outs)
+
+    def test_eight_rounds_same_and_changed_content(self):
+        for i in range(8):
+            self.assertEqual(self.round(('same', 'same')), ['created', 'none'], f'同内容第 {i + 1} 轮')
+        for i in range(8):
+            self.assertEqual(self.round(('one', 'two')), ['created', 'updated'], f'不同内容第 {i + 1} 轮')
+
+
 class Managed(OC.Harness):
     """4.2（#112）：外部事件来源由主控在主人私聊里提，主人允许了服务来配，当场生效，不用上终端。公网入口是项目自己搭的，不归服务。"""
     def setUp(self):
@@ -221,9 +259,6 @@ class Managed(OC.Harness):
         self.assertEqual(self.t._mod('perms').get(self.t._me(), 'p1')['status'], 'pending')
         self.assertNotIn('fwd3', json.loads((self.e.inst / 'state' / 'webhook-secrets.json').read_text() if (self.e.inst / 'state' / 'webhook-secrets.json').exists() else '{}'))
         self.assertNotIn('fwd3', self.b.WH['sources'])
-
-
-
 
 
 if __name__ == "__main__":

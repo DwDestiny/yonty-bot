@@ -296,6 +296,9 @@ def _outbox_do(t, r):
         if not tk.MEMBER_CMD: raise ValueError("服务这边没接这类命令")
         rr = tk.MEMBER_CMD(me, op, {k: v for k, v in r.items() if k != "op"})
         if rr.get("err"): raise ValueError(rr["err"])
+        allow = (tk.ops.OPS.get(op, {}).get("out") or {})
+        extra = {k: v for k, v in rr.items() if k in allow}
+        if extra: r["_receipt"] = extra   # 服务回执里的机器字段（ref、changed）照原样写回箱里的回执
         return rr.get("ok") or "办成了"
     if op == "fetched":
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError("收件箱里没有这一条")
@@ -390,7 +393,7 @@ def _outbox_ack(tid, r, ok, msg):
         except Exception: pass
     if r.get("rid"): fsio.append(os.path.join(tk.tdir(tid), "outbox.ack.jsonl"),
                                  json.dumps({"rid": r["rid"], "op": r.get("op"), "device": r.get("device"), "turn": (tk.load(tid) or {}).get("turn"),
-                                             "ok": ok, "msg": msg, "ts": time.time()}, ensure_ascii=False) + "\n")
+                                             "ok": ok, "msg": msg, "ts": time.time(), **(r.get("_receipt") or {})}, ensure_ascii=False) + "\n")
 
 
 def marks_drain(tid):

@@ -39,6 +39,19 @@ class Base(unittest.TestCase):
     def req(self, pid): return self.P.get(self.tk, pid)
 
 
+class FingerprintTest(Base):
+    def test_unicode_nfc_and_integer_floats_normalize(self):
+        fp = self.P.spec_fp
+        a = {'spec': {'text': 'caf\u00e9', 'n': 1, 'items': ['x', 'y']}}
+        b = {'spec': {'text': 'cafe\u0301', 'n': 1.0, 'items': ['x', 'y']}}
+        self.assertEqual(fp(a), fp(b))
+        c = {'spec': {'text': 'caf\u00e9', 'n': 1, 'items': ['y', 'x']}}
+        self.assertNotEqual(fp(a), fp(c), '清单顺序仍有意义')
+        d = {'spec': {'caf\u00e9': 1.0}}
+        e = {'spec': {'cafe\u0301': 1}}
+        self.assertEqual(fp(d), fp(e))
+
+
 class ActionPermTest(Base):
     def setUp(self):
         super().setUp()
@@ -232,6 +245,20 @@ class RuleTest(Base):
         self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Max', key='/data/notes/a.md', agent='agy')[0], 'pending', '换了 Agent 不算')
         self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Kid', key='/data/notes/a.md', agent='claude')[0], 'pending', '别的成员不算')
         self.assertEqual(self.P.ask(self.tk, '改配置', 't', [], ex, subject='Max', key='x', can_always=False)[0], 'pending')
+
+
+class AlwaysFingerprintTest(Base):
+    def test_always_rule_does_not_cover_changed_spec(self):
+        """“总是允许”也过内容指纹：同一语义键下，spec 变了就不能照老规则自动执行。"""
+        ex1 = {'type': 'noop', 'ref': 'x1', 'spec': {'v': 1}}
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], ex1, subject='Max', key='same-key', can_always=True)
+        self.assertEqual(st, 'pending')
+        msg, x = self.P.decide(self.tk, pid, 'always', '主人', {'noop': lambda tk, x, yes, why: 'ok'})
+        self.assertEqual(self.P.get(self.tk, pid)['status'], 'allowed')
+        st, rule = self.P.ask(self.tk, '改配置', 't', [], dict(ex1, ref='x2'), subject='Max', key='same-key', can_always=True)
+        self.assertEqual(st, 'auto', '同内容仍命中总是允许')
+        st, pid2 = self.P.ask(self.tk, '改配置', 't', [], {'type': 'noop', 'ref': 'x3', 'spec': {'v': 2}}, subject='Max', key='same-key', can_always=True)
+        self.assertEqual((st, pid2 if st == 'pending' else ''), ('pending', 'p2'), '内容变了必须重新问主人')
 
 
 class ChainTest(Base):

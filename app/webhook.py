@@ -12,10 +12,13 @@ Pos:    app/ 下的服务模块，bridge 起监听线程、投递给任务；只
 同一个投递号只收一次；正文超过 max_bytes（默认 256 KB）拒收；每个来源每分钟最多 rate_per_min 次（默认 60）。
 """
 import base64
+import fcntl
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
+import secrets
 import threading
 import time
 
@@ -33,6 +36,26 @@ DEFAULT_LISTEN = "127.0.0.1:8787"   # 服务管的来源只听本机；公网怎
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,40}"
 
 
+_I18N = None
+
+
+def _fixed(ns, ident):
+    """稳定内部词的现行写法；webhook 常被测试按路径单独加载，不拿实例配置。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_i18n_webhook_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+    return _I18N.label(ns, ident, "zh")
+
+
+def _keyed():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyed.py")
+    spec = importlib.util.spec_from_file_location("yb_keyed_webhook_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
 def managed(root):
     try:
         with open(os.path.join(root, MANAGED), encoding="utf-8") as f: d = json.load(f)
@@ -45,7 +68,7 @@ def managed(root):
 def _write_private(path, text):
     """只给本用户读写（0600），先写临时文件再换名。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
     os.replace(tmp, path)
@@ -144,12 +167,12 @@ class Gate:
 
     def first(self, key):
         """第一次见到这个投递号就记下、返回 True。"""
-        with self.lock:
+        with self.lock, file_lock(self.path):
             seen = self._load()
             if key in seen: return False
             seen = (seen + [key])[-SEEN_MAX:]
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
+            tmp = self.path + "." + secrets.token_hex(8) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f: json.dump(seen, f)
             os.replace(tmp, self.path)
             return True
@@ -167,6 +190,21 @@ class Gate:
 # 一条记录：{id, ref, source, match, task, note, by, created, status(active/stopped), fired, last}
 # 主人交代：盯着某个来源，来了（正文里含 match，不写就是都算）就交给接这件工作的任务。
 
+class file_lock:
+    """跨进程状态文件锁（flock）。调用方拿住它再做读-改-写；写文件本身仍走唯一临时名加 os.replace。"""
+    def __init__(self, path): self.path = path + ".lock"
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+    def __exit__(self, *a):
+        fcntl.flock(self.fd, fcntl.LOCK_UN); os.close(self.fd)
+
+
+def state_lock(root): return file_lock(os.path.join(root, "state", "webhook-state"))
+
+
 def _wpath(root): return os.path.join(root, "state", "watches.json")
 
 
@@ -180,7 +218,7 @@ def watches(root):
 
 def _save(root, xs):
     os.makedirs(os.path.dirname(_wpath(root)), exist_ok=True)
-    tmp = _wpath(root) + ".tmp"
+    tmp = _wpath(root) + "." + secrets.token_hex(8) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f: json.dump(xs, f, ensure_ascii=False, indent=1)
     os.replace(tmp, _wpath(root))
 
@@ -188,30 +226,56 @@ def _save(root, xs):
 _WLOCK = threading.Lock()
 
 
-def add(root, project, source, task_id, match, note, by, member="", session="", origin=None):
-    """挂一条盯着的工作：交给任务（task_id），或交给成员（member，4.0 起；来了按成员的身份跑一次，会话接着或新开）。"""
-    with _WLOCK:
+def add(root, project, source, task_id, match, note, by, member="", session="", origin=None, key="", key_spec=None):
+    """挂一条盯着的工作：交给任务（task_id），或交给成员（member，4.0 起；来了按成员的身份跑一次，会话接着或新开）。
+    key：同一成员下同一把稳定键只占一条；在跨进程锁里查建/改，内容相同不动。带键返回 (记录, changed)。"""
+    with _WLOCK, state_lock(root):
         xs = watches(root)
+        if key:
+            K = _keyed()
+            new_fp = K.content_fp(key_spec or {})
+            old = next((x for x in xs if x.get("member") == member and x.get("key") == key), None)
+            if old:
+                old_fp = K.content_fp(old.get("key_spec") or {})
+                gen = K.register(root, "watch", old["ref"], key, new_fp, base=K.generation_of(old), base_fp=old_fp)["generation"]
+                same = old_fp == new_fp
+                old.update(source=source, match=match or "", task=task_id, note=note or "", by=by, project=project,
+                           key=key, key_spec=key_spec or {}, generation=gen)   # 同键只换内容：status 和停止/暂停信息一概不碰
+                if member: old.update(member=member, session=session or _fixed("session", "continue"), origin=origin or {})
+                _save(root, xs)
+                return old, "none" if same else "updated"   # 规范化后同内容也是 none；原文仍按最后交来的写法落盘
         n = max([x["id"] for x in xs] + [0]) + 1
         w = {"id": n, "ref": f"{project}#W{n}", "source": source, "match": match or "", "task": task_id, "note": note or "",
              "by": by, "created": time.time(), "status": "active", "fired": 0, "last": 0, "project": project,
-             **({"member": member, "session": session or "接着", "origin": origin or {}} if member else {})}
+             **({"member": member, "session": session or "接着", "origin": origin or {}} if member else {}),
+             **({"key": key, "key_spec": key_spec or {}} if key else {})}
+        if key:
+            K = _keyed()
+            w["generation"] = K.register(root, "watch", w["ref"], key, K.content_fp(key_spec or {}))["generation"]
         _save(root, xs + [w])
-        return w
+        return (w, "created") if key else w
 
 
-def set_status(root, ref, status):
-    with _WLOCK:
+def set_status(root, ref, status, by="", why=""):
+    with _WLOCK, state_lock(root):
         xs = watches(root)
         w = next((x for x in xs if x["ref"] == ref or str(x["id"]) == ref), None)
         if not w: return None
+        if status == "stopped" and w.get("status") in ("stopped", "paused"): return w   # stop 幂等：暂停不能被覆写成停用
+        if w.get("status") == status: return w
         w["status"] = status
+        if status in ("stopped", "paused"):
+            w["stopped_by"] = by or w.get("stopped_by") or _fixed("actor", "system")
+            w["stopped_why"] = why or w.get("stopped_why") or ""
+            w["stopped_at"] = time.time()
+        elif status == "active":
+            for k in ("stopped_by", "stopped_why", "stopped_at"): w.pop(k, None)
         _save(root, xs)
         return w
 
 
 def fired(root, wid):
-    with _WLOCK:
+    with _WLOCK, state_lock(root):
         xs = watches(root)
         for x in xs:
             if x["id"] == wid: x["fired"] = x.get("fired", 0) + 1; x["last"] = time.time()

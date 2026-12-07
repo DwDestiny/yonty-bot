@@ -73,8 +73,18 @@ def _ex_hook(tk, x, yes, why):
     return br.hook_apply(x["exec"]["ref"], x["exec"]["spec"], x["id"])
 
 
+def _ex_schedupd(tk, x, yes, why):
+    ref = x["exec"]["ref"]
+    if not yes:
+        return br.sch.drop_keyed_update(tk, ref, x["id"], expired=why == tk.plabel("perm", "timeout_auto_deny", "zh")) or tk.tr("schedule.keyed.denied", ref=ref)
+    try:
+        return br.sch.apply_keyed_update(tk, ref, ((x["exec"] or {}).get("spec") or {}).get("key_spec"), x["id"], fp=tk._mod("perms").fp_of(x), gen=int(x.get("gen") or 0))
+    except br.sch.StaleKeyedUpdate as e:
+        return {"superseded": True, "msg": str(e)}
+
+
 def perm_execs():
-    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "reg": _ex_reg, "hook": _ex_hook}
+    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook}
 
 
 # ---------- 发给主人 ----------
