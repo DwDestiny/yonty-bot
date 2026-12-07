@@ -2,7 +2,7 @@
 
 Input:  app/**/*.py、tests/i18n_baseline.json
 Output: unittest 结果；--update 重写基线
-Pos:    i18n 迁移期的 ratchet。AST 只数字符串字面量：docstring 不算，注释不在 AST 里；app/i18n.py 自己不算，
+Pos:    i18n 迁移期的 ratchet，不是行为测试。AST 只数字符串字面量：docstring 不算，注释不在 AST 里；app/i18n.py 自己不算，
         名字叫 LEGACY_ALIASES / PROTOCOL_ALIASES / TOKEN_ALIASES（可带大写前缀）的明确别名表不算。
 
 用法：

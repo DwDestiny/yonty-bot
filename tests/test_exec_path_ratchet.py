@@ -2,10 +2,10 @@
 
 Input:  app/ 下的 Python 源码（*.py，加上按 shebang 认出的没有扩展名的 Python 脚本）的 AST、app/**/*.sh
 Output: unittest 结果
-Pos:    棘轮，外加钩子外壳的行为测试。起外部程序只认绝对真实路径：按名字起的，PATH 里有空项、点号或相对项时跑的是工作区里的
+Pos:    棘轮，外加钩子外壳不从 PATH 取程序的行为测试（PATH 上什么都没有时用 bash --posix -x 追踪外壳）。起外部程序只认绝对真实路径：按名字起的，PATH 里有空项、点号或相对项时跑的是工作区里的
         假程序；PATH 里有用户可写的目录（服务把 lark-cli、node、claude 所在的目录，通常是 ~/.local/bin，排最前）时跑的是别人
         放进去的假程序。出过两次：#135 的 agy 钩子外壳从 PATH 取 timeout；#145 的自动发现把 PATH 里的相对项当真。
-        入口只有一个：app/agents.py 的 _exe(名字)——PATH 只认绝对项，返回真实路径；找不到返回空串，起不来，不会退回按名字找。
+        新代码的智能体程序只走这一个入口：app/agents.py 的 _exe(名字)——PATH 只认绝对项，返回真实路径；找不到返回空串，起不来，不会退回按名字找。
         智能体的程序经 profile() 拿到并写进 conf["bin"]。
         三类写法只许在 LEGACY 登记过的位置出现，每条登记写一句为什么留着：
         - which：shutil.which 的任何引用（调用、起别名、默认参数、from import、mod.__dict__["which"]、getattr(mod, "which")），

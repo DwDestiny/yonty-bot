@@ -166,11 +166,11 @@ class DocsTest(unittest.TestCase):
         self.assertRegex(read(ROOT / 'README.en.md').lower(), r'/talk')
 
     def test_schedules_doc_and_directory_map(self):
-        """15.2：docs/schedules.md 讲怎么建、怎么配权限范围、怎么看、怎么停；根 AGENTS.md 目录地图加新文件。"""
+        """15.2：docs/schedules.md 讲怎么建、怎么配权限范围、怎么看、怎么停；目录地图加新文件（app/ 的模块清单在 L2，两处一起看）。"""
         s = read(ROOT / 'docs' / 'schedules.md')
         for w in ('[定时]', '范围', '/schedules', '[下次]'):
             self.assertIn(w, s, f'schedules.md 缺 {w}')
-        agents = read(ROOT / 'AGENTS.md')
+        agents = read(ROOT / 'AGENTS.md') + read(ROOT / 'app' / 'AGENTS.md')
         for w in ('delivery.py', 'scheduler.py', 'schedules.md'):
             self.assertIn(w, agents, f'AGENTS.md 目录地图缺 {w}')
 
