@@ -505,6 +505,21 @@ def agent_publish(t, text):
         return "服务已推送分支并建草稿合并请求：" + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else [])).strip()
     except (SystemExit, Exception) as e: return f"服务已推送分支 {b}，合并请求没建成：{str(e)[:200]}"
 
+def _freeze_scope(n, fields):
+    """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。"""
+    src = fields.get("scope")
+    if not src: return
+    try:
+        with open(src, encoding="utf-8") as f: txt = f.read()
+    except (OSError, UnicodeDecodeError): return
+    base = os.path.basename(src)
+    if not base: return
+    dst = os.path.join(tdir(n), base)
+    if os.path.realpath(dst) == os.path.realpath(src): return
+    fsio.write(dst, txt)
+    fields["scope"] = dst
+
+
 def create(**fields):
     r = roles().get(fields.get("role") or "")
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
@@ -517,9 +532,6 @@ def create(**fields):
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
         try: fields["profile"] = members.profile(_me(), fields["member"])
         except Exception: fields["profile"] = ""   # 档案渲染不出来不拦开工；_task_rules 没存的会现渲染
-    if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
-        mm = members; m = mm.get(_me(), fields["member"])
-        if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
@@ -529,6 +541,10 @@ def create(**fields):
         num = next_num(proj, existing)
         fields.update(id=n, project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
                       branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))
+        if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
+            mm = members; m = mm.get(_me(), fields["member"])
+            if mm.scoped(m): fields["scope"] = mm.scope_file(_me(), m)
+        _freeze_scope(n, fields)
         return update(n, **fields)
 
 def all_tasks():

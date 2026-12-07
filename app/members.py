@@ -3,7 +3,7 @@
 成员：有名字的智能体身份。记它用哪个 Agent（Claude Code、agy、Pi、Devin、ZCode）、模型、思考档、负责哪条线、上级是谁、权限、会话方式、token 设置。
 线：一个负责人从头做到尾的一条工作。版本线有结束的一天，常驻线没有。线就是原来那件“事”的档案，多记几个字段（kind、member、open）。
 触发器：定时任务、外部事件，挂在成员身上；来了按成员的身份、权限跑一次，会话接着或新开。
-权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。
+权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
@@ -421,6 +421,27 @@ def effective(tk, m):
 def scoped(m): return bool(m and m.get("perms") is not None)
 
 
+LIVE_SCOPE_KEYS = ("actions", "devices")
+FIXED_SCOPE_KEYS = ("read", "mcp", "tools")
+
+
+def runtime_scope(tk, t, sc=None):
+    """这次服务侧调用按哪份范围判。成员的动作和设备现读成员当前的有效范围；启动时固定的读、MCP、工具仍用任务范围文件。
+    老的成员范围文件没有 live 标记：正常的 scope.json、sched-*.json 按动作和设备现判兼容升级；scope-forced 这类单独强制的一份不放开。"""
+    sc = dict(sc or {})
+    if not t or not t.get("member") or not t.get("scope"): return sc
+    m = get(tk, t.get("member"))
+    if not m or not scoped(m): return sc
+    live = sc.get("live")
+    if live is None:
+        base = os.path.basename(t.get("scope") or "")
+        live = list(LIVE_SCOPE_KEYS) if base == "scope.json" or base.startswith("sched-") else []
+    e = effective(tk, m)
+    for k in LIVE_SCOPE_KEYS:
+        if k in live: sc[k] = list(e.get(k) or [])
+    return sc
+
+
 def cloud_on(tk, m):
     """Devin 成员的任务会不会上云（9.4 第 5 条）：成员自己的 cloud.on 写了以它为准，没写看总开关 tasks.agents.devin.cloud.on（跟 tasks_cloud.dcloud_plan 同一个判法）。
     上云返回平台名（成员的 cloud.platform，没有看总开关里的，再没有 linux）；不上云返回 None。评审成员、带范围的成员的任务本机跑，也返回 None。"""
@@ -437,10 +458,13 @@ def cloud_on(tk, m):
 
 
 def scope_file(tk, m, schedule="", to="", tools=None, tag=""):
-    """成员的范围文件（沙箱和钩子按它守）。每次开工重写一份，权限改了马上生效。
+    """成员范围文件的当期底稿：开工时复制进任务目录。读、MCP、工具在这一轮启动时固定；动作和设备不写进任务快照，服务每次调用现读成员当前的有效范围。
     tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
     e = effective(tk, m)
-    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[])
+    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[])
+    else:
+        e["live"] = list(LIVE_SCOPE_KEYS)
+        for k in LIVE_SCOPE_KEYS: e.pop(k, None)
     d_ = target_dest(tk, m, to) if to else dest_of(tk, m)   # 5.0：范围文件里的 to 写成换算好的收件人（“主人”或“成员 名”），不写“主控”这个字面目标
     e["to"] = to if d_ is None else d_ if d_ == OWNER_PARENT else f"成员 {d_}"   # 聊天、记录、短名#N 这类认不出是成员的，照原样写
     e.update(member=m["name"], repo=_rp(m["repo"]))
@@ -521,7 +545,15 @@ def approve(tk, aid, yes=True, late=False, why=""):
         if yes: m["approved"] = _merge(approved(tk, m), x["want"], agent=m.get("agent") or "claude", by=f"主人批 {aid}")
         save(tk, d)
     tk.decide("成员权限审批", id=aid, member=x["member"], approved=yes)
-    return f"批了 {aid}：{x['member']} 现在能用这些项目外的权限了。" if yes else f"没批 {aid}，{x['member']} 照旧只用项目内的权限。"
+    if not yes: return f"没批 {aid}，{x['member']} 照旧只用项目内的权限。"
+    msg = tk.tr("members.perm.approved", aid=aid, member=x["member"])
+    fixed = [k for k in ("read", "mcp") if (x.get("want") or {}).get(k)]
+    if fixed:
+        running = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == x["member"] and t.get("status") in tk.ACTIVE]
+        tail = tk.tr("members.perm.running", items="、".join(running)) if running else tk.tr("members.perm.no_running")
+        names = "、".join(tk.plabel("sched_field", k) for k in fixed)
+        msg += tk.tr("members.perm.fixed_next", fixed=names, running=tail) + "。"
+    return msg
 
 
 def pending_ids(tk): return [a["id"] for a in load(tk)["approvals"] if a["status"] == "pending"]
@@ -820,7 +852,7 @@ def set_(tk, req, ctx):
         d = load(tk); d["members"][name].update(ch); d["members"][name]["updated"] = time.time(); save(tk, d)
     tk.decide("改成员", member=name, fields=",".join(ch), by=ctx.get("by", ""))
     m = get(tk, name)
-    msg = f"{name} 改好了（{'、'.join(ch)}），下一次开工生效。"
+    msg = tk.tr("members.set.done_next", name=name, fields="、".join(ch)) if "perms" not in ch else tk.tr("members.set.done", name=name, fields="、".join(ch)) + tk.tr("members.perm.timing")
     if "perms" in ch or "agent" in ch:
         st, pm = request(tk, m, m.get("perms") or {}, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         if st != "ok" or "perms" in ch: msg += f"权限：{pm}。"

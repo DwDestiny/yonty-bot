@@ -3,7 +3,7 @@
 
 Input:  同目录 config.json 的顶层 language（缺省 zh）；调用方给的语言、文案键和命名参数
 Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；language() 的 zh/en
-Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
+Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执和动作待批提示已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
 """
 import json
 import os
@@ -175,6 +175,14 @@ TEXT = {
     "perms.superseded": {"zh": "这条已被新内容取代，请看新的那条", "en": "This request has been superseded by newer content; see the newer one"},
     "perms.fp_result": {"zh": "内容指纹不一致，拒绝执行", "en": "content fingerprint mismatch; execution refused"},
     "perms.fp_reply": {"zh": "{pid} 的内容指纹跟主人看到的那一份不一致，已拒绝执行；请让它重新提交。", "en": "The content fingerprint of {pid} does not match what the owner saw, so execution was refused; ask the requester to submit it again."},
+    "members.perm.approved": {"zh": "批了 {aid}：{member} 现在能用这些项目外的权限了。", "en": "Approved {aid}: {member} can now use these outside-project permissions."},
+    "members.perm.fixed_next": {"zh": "其中{fixed}从这个成员的下一个任务起生效{running}", "en": "Of these, {fixed} take effect from this member's next task{running}"},
+    "members.perm.running": {"zh": "；正在跑的任务：{items}", "en": "; active tasks: {items}"},
+    "members.perm.no_running": {"zh": "；现在没有正在跑的任务", "en": "; there are no active tasks"},
+    "members.perm.timing": {"zh": "动作和设备马上按新范围判；项目外读目录、MCP、工具名单从下一个任务起生效。", "en": "Actions and devices use the new scope immediately; outside-project read paths, MCP and the tool list take effect from the next task."},
+    "members.set.done": {"zh": "{name} 改好了（{fields}）。", "en": "{name} updated ({fields})."},
+    "members.set.done_next": {"zh": "{name} 改好了（{fields}），下一次开工生效。", "en": "{name} updated ({fields}); it takes effect on the next run."},
+    "actions.scope_waiting": {"zh": "已在等主人批准，批下来后直接重试（{pid}）；别再交一份。", "en": "It is already waiting for owner approval; retry directly after approval ({pid}); do not submit another copy."},
     "ops.skillhub.help": {"zh": "SkillHub：登记项目的 skill，挂载或卸载到项目；list 都能看，写操作只在主人私聊这条链上用", "en": "SkillHub: register project skills and mount or unmount them for projects; list is readable, changes only on the owner's private controller chain"},
     "ops.skillhub.do": {"zh": "register 登记；list 列出；mount/unmount 挂载/卸载；delete 删除", "en": "register, list, mount, unmount or delete"},
     "ops.skillhub.name": {"zh": "skill 名：小写字母、数字、短横线，1 到 40 字", "en": "skill name: lowercase letters, digits and hyphens, 1-40 characters"},

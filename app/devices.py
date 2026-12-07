@@ -290,12 +290,28 @@ def _task(tid):
         return None
 
 
+def _member_devices(t):
+    """成员这一次调用能用的设备：现读成员当前的有效范围。服务在箱外是权威判定；这里只是尽早把话说清楚。"""
+    if not t.get("member") or not t.get("scope"): return None
+    try:
+        with open(os.path.join(ROOT, "state", "members.json"), encoding="utf-8") as f: d = json.load(f)
+        m = (d.get("members") or {}).get(t.get("member"))
+        if not m or m.get("perms") is None: return None
+        return set(_mod("members").effective(None, m).get("devices") or [])
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return set()
+
+
 def who(env):
     """(占用者, 显示名, 是不是聊天, 能用的设备（None 是都能用）, 拒绝理由)。身份看任务记录和服务填的环境变量，不看命令文字。"""
     tid = env.get("FCB_TASK_ID")
     if tid:
         t = _task(tid) or {}
         label = f"{t.get('project') or 'task'}#{t.get('num') or tid}"
+        allow = _member_devices(t)
+        if allow is not None: return f"task:{tid}", label, False, allow, None
         if t.get("schedule"):
             try:
                 with open(t.get("scope") or "") as f: allow = set(json.load(f).get("devices") or [])
@@ -363,8 +379,9 @@ def box_lease(tid, name, allow):
     if allow is not None and name not in allow: return 2, f"{name} 不在这个定时任务的权限范围里。"
     t = _task(tid) or {}
     d = os.path.join(ROOT, "state", "tasks", str(tid))
-    if any(a.get("op") == "lease" and a.get("device") == name and a.get("ok") and a.get("turn") == t.get("turn")
-           for a in outbox._rows(os.path.join(d, "outbox.ack.jsonl"))): return 0, ""
+    live_member = bool(t.get("member") and t.get("scope"))
+    if not live_member and any(a.get("op") == "lease" and a.get("device") == name and a.get("ok") and a.get("turn") == t.get("turn")
+                               for a in outbox._rows(os.path.join(d, "outbox.ack.jsonl"))): return 0, ""
     try: a = outbox.request(d, {"op": "lease", "device": name}, min(40, float((config().get("tasks") or {}).get("outbox_wait_s", 40))))
     except OSError as e: return 2, f"{name} 的租约请求写不进发件箱：{e}"
     if a is None: return 2, f"{name} 的租约请求还没等到服务的回执，先不放行；先做别的，过一会儿再试。"

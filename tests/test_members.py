@@ -276,6 +276,95 @@ class PermTest(Base):
         self.assertFalse(plain.get('scope')); self.assertNotIn('FCB_SCOPE', self.t.run_env(plain))   # 不是成员的照旧
 
 
+class LiveScopeTest(Base):
+    """议题 #129：动作和设备由服务每次调用时现读成员当前的有效范围；读、MCP、工具仍是任务启动时固定的快照。"""
+
+    def act(self, name, script='echo LIVE', **spec):
+        d = Path(self.e.inst) / 'actions'; d.mkdir(exist_ok=True)
+        (d / f'{name}.json').write_text(json.dumps({'script': script, **spec}), encoding='utf-8')
+
+    def outbox_act(self, t, name):
+        return self.t._outbox_do(self.t.load(t['id']), {'op': 'act', 'name': name, 'params': {}})
+
+    def test_action_approval_and_revoke_apply_to_running_task(self):
+        self.act('x-post'); self.act('x-other')
+        self.add('Max', actions='x-post x-other', tools='Read Bash')
+        t = self.e.task(member='Max', thing='x')
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.outbox_act(t, 'x-post')
+        msg = self.b.perm_decide('p1', 'once')
+        self.assertIn('批了 m1', msg)
+        self.assertIn('跑完了', self.outbox_act(t, 'x-post'), '批准后正在跑的任务下一次调用就能用')
+        ok, msg = self.cmd('member', do='set', name='Max', actions='x-other')
+        self.assertTrue(ok, msg)
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.outbox_act(t, 'x-post')
+        self.assertIn('跑完了', self.outbox_act(t, 'x-other'), '留下的动作不受影响')
+        self.assertEqual(self.t.load(t['id']).get('profile'), t.get('profile'), '权限变化不改任务建立时冻结的档案')
+
+    def test_live_scope_is_per_member(self):
+        self.act('x-post')
+        self.add('Max', actions='x-post', tools='Read Bash')
+        self.add('Kid', actions='x-post', tools='Read Bash')
+        mt = self.e.task(member='Max', thing='x'); kt = self.e.task(member='Kid', thing='x')
+        self.M.approve(self.me, 'm1')
+        self.assertIn('跑完了', self.outbox_act(mt, 'x-post'))
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.outbox_act(kt, 'x-post')
+
+    def test_pending_member_action_hint_and_no_duplicate_request(self):
+        self.act('x-post')
+        self.add('Max', actions='x-post', tools='Read Bash')
+        t = self.e.task(member='Max', thing='x')
+        before = len(self.me._mod('perms').load(self.me)['reqs'])
+        with self.assertRaisesRegex(ValueError, '已在等主人批准，批下来后直接重试'):
+            self.outbox_act(t, 'x-post')
+        after = len(self.me._mod('perms').load(self.me)['reqs'])
+        self.assertEqual((before, after), (1, 1), '已有待批的成员权限请求时不重复申请')
+
+    def test_fixed_scope_snapshot_and_receipt_names_running_tasks(self):
+        self.add('Max', read=self.shared, mcp='x1', actions='x-post', tools='Read Bash')
+        t = self.e.task(member='Max', thing='x')
+        frozen = json.loads(Path(self.t.load(t['id'])['scope']).read_text())
+        msg = self.M.approve(self.me, 'm1')
+        self.assertIn('从这个成员的下一个任务起生效', msg)
+        self.assertIn(self.t.ref(t), msg)
+        ok, msg = self.cmd('member', do='set', name='Max', tools='Read')
+        self.assertTrue(ok, msg)
+        t2 = self.e.task(member='Max', thing='x')
+        now = json.loads(Path(self.t.load(t['id'])['scope']).read_text())
+        self.assertEqual((now.get('read'), now.get('mcp'), now.get('tools')), (frozen.get('read'), frozen.get('mcp'), frozen.get('tools')),
+                         '读目录、MCP、工具名单仍按任务启动时的快照')
+        self.assertNotIn('actions', now, '动作不写进启动快照，服务每次现读成员当前范围')
+        sc2 = json.loads(Path(self.t.load(t2['id'])['scope']).read_text())
+        self.assertEqual((sc2.get('read'), sc2.get('mcp'), sc2.get('tools')), ([os.path.realpath(self.shared)], ['x1'], ['Read']))
+        self.assertEqual(now.get('tools'), frozen.get('tools'))
+        msg = self.M.approve(self.me, 'm1')
+        self.assertIn('已经批过', msg)
+
+    def test_device_approval_and_revoke_apply_to_running_task(self):
+        self.add('Max', devices='testbox otherbox', tools='Read Bash')
+        t = self.e.task(member='Max', thing='x')
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.t._outbox_do(self.t.load(t['id']), {'op': 'lease', 'device': 'testbox'})
+        self.M.approve(self.me, 'm1')
+        self.assertEqual(self.t._outbox_do(self.t.load(t['id']), {'op': 'lease', 'device': 'testbox'}), '租约给了')
+        ok, msg = self.cmd('member', do='set', name='Max', devices='otherbox')
+        self.assertTrue(ok, msg)
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.t._outbox_do(self.t.load(t['id']), {'op': 'lease', 'device': 'testbox'})
+
+    def test_forced_review_scope_does_not_open_live_actions(self):
+        self.act('x-post')
+        self.add('Max', actions='x-post', tools='Read Bash')
+        self.M.approve(self.me, 'm1')
+        m = self.M.get(self.me, 'Max')
+        sp = self.M.scope_file(self.me, m, tools=['Read', 'Grep', 'Glob'], tag='forced')
+        t = self.e.task(member='Max', thing='x', scope=sp)
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            self.outbox_act(t, 'x-post')
+
+
 class HandOverTest(Base):
     def test_scoped_vendor_member_fails_with_reason_not_lost(self):
         """带权限的 agy 成员沙箱没搭成：不换 Claude 接手，按失败收、写明原因，上级看得到。"""

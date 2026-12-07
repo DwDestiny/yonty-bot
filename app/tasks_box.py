@@ -228,7 +228,7 @@ def _sandbox(t):
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
     st = os.path.join(tk.ROOT, "state")
     fs = tk.box_files(t, ag.boxed)
-    a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(p)), [])
+    a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in dict.fromkeys(x for x in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(x))), [])
     a += ["--bind", fs["outbox.jsonl"], fs["outbox.jsonl"]] + ([] if ag.boxed else ["--bind", fs["claude.json"], os.path.join(home, ".claude.json")])
     a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
@@ -284,7 +284,8 @@ def _to_ok(t, to):
 
 def _outbox_do(t, r):
     """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。"""
-    op, sc, me = r.get("op") or "send", tk._scope(t), dict(dl.task_sender(tk._me(), t), owner=False)
+    op, me = r.get("op") or "send", dict(dl.task_sender(tk._me(), t), owner=False)
+    sc = tk.members.runtime_scope(tk._me(), t, tk._scope(t)) if t.get("member") else tk._scope(t)
     if op == "send":
         tk._to_ok(t, r.get("to", ""))
         rp = r.get("reply")
