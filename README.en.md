@@ -127,13 +127,19 @@ When the prerequisites are ready:
    git clone https://github.com/DwDestiny/yonty-bot.git && cd yonty-bot
    ```
 
-2. Open Claude Code in the repo and say "Follow docs/guide.md and set up a Feishu bot for me". It asks you a few things as the guide says, then generates the instance.
-3. Install the service with the commands that the script prints. The script only generates files and prints commands. It does not start the service for you.
-4. Follow the acceptance checklist in [docs/guide.md](docs/guide.md) and try each item in a real chat.
+2. Run the command-line setup wizard:
 
-Cloning and generating an instance have been run in an isolated environment. Letting Claude Code do the install, and real Feishu and WeCom message flow, have not been re-tested from scratch.
+   ```bash
+   python3 scripts/setup.py
+   ```
 
-The full manual install commands are in [docs/quickstart.md](docs/quickstart.md). Install `claude` and `lark-cli` before you generate the instance. If you change an install location, generate the instance again.
+   It detects installed and signed-in agents, validates Feishu or WeCom credentials, generates the instance and checks runtime dependencies. It never signs in for you; it only prints the login command you should run yourself.
+3. Install the service with the commands printed by the wizard. The wizard only generates files and prints commands. It does not start the service for you.
+4. Send the first message printed by the wizard, then follow [docs/quickstart.md](docs/quickstart.md) to verify the setup in a real chat.
+
+The wizard, cloning and instance generation have been run in an isolated environment. Real Feishu and WeCom message flow has not yet been re-tested end to end from the wizard.
+
+The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/quickstart.md](docs/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) and install it with you.
 
 **Patch versions install automatically by default.** Yonty Bot, `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. For Claude Code updates and non-patch versions, it asks you first. Set `updates.enabled` to `false` to turn this off.
 

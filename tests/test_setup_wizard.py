@@ -1,0 +1,339 @@
+"""命令行上手向导：固定步骤、非交互答案、凭据保密和失败重试的行为测试。
+
+Input:  scripts/setup.py；临时目录里的假 claude/lark-cli/系统命令；注入的假 IM 校验和 scaffold
+Output: unittest 结果
+Pos:    tests/ 下的行为测试；不联网、不起真智能体、不连真 IM
+"""
+import importlib.util
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sp = importlib.util.spec_from_file_location("yb_setup_wizard_test", ROOT / "scripts" / "setup.py")
+S = importlib.util.module_from_spec(sp)
+sp.loader.exec_module(S)
+
+
+def exe(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+CLAUDE = r'''#!%s
+import json, os, sys
+from pathlib import Path
+root = Path(sys.argv[0]).resolve().parent.parent
+with open(root / "calls.jsonl", "a", encoding="utf-8") as f: f.write(json.dumps({"cmd": "claude", "args": sys.argv[1:]}) + "\n")
+if sys.argv[1:] == ["auth", "status"]:
+    if (root / "claude.loggedin").exists():
+        print("Logged in as owner")
+        raise SystemExit(0)
+    print("Not logged in. Run claude auth login", file=sys.stderr)
+    raise SystemExit(1)
+if sys.argv[1:] == ["auth", "login"]:
+    print("wizard must not run this", file=sys.stderr)
+    raise SystemExit(99)
+raise SystemExit(0)
+'''
+
+LARK = r'''#!%s
+import json, os, sys
+from pathlib import Path
+root = Path(sys.argv[0]).resolve().parent.parent
+with open(root / "calls.jsonl", "a", encoding="utf-8") as f: f.write(json.dumps({"cmd": "lark-cli", "args": sys.argv[1:]}) + "\n")
+args = sys.argv[1:]
+home = Path(os.environ.get("HOME", str(root / "home")))
+cf = home / ".lark-cli" / "config.json"
+if args[:2] == ["config", "init"]:
+    app = ""
+    for i, x in enumerate(args):
+        if x == "--app-id" and i + 1 < len(args): app = args[i + 1]
+    secret = sys.stdin.read().strip()
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(cf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump({"appId": app, "appSecret": secret}, f)
+    print("ok")
+    raise SystemExit(0)
+if args[:2] == ["config", "show"]:
+    if not cf.exists(): raise SystemExit(1)
+    d = json.loads(cf.read_text(encoding="utf-8")); d["appSecret"] = "****"
+    print(json.dumps(d))
+    print("Config file path: " + str(cf))
+    raise SystemExit(0)
+if args[:2] == ["auth", "status"]:
+    if cf.exists():
+        print(json.dumps({"identities": {"user": {"available": True, "openId": "ou_owner", "userName": "Owner"}}}))
+    else:
+        print(json.dumps({"identities": {"user": {"available": False}}}))
+    raise SystemExit(0)
+if args and args[0] == "api":
+    print("ou_bot")
+    raise SystemExit(0)
+raise SystemExit(0)
+'''
+
+
+class SetupWizardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-setup-test-")
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"; self.bin.mkdir()
+        self.home = self.root / "home"; self.home.mkdir()
+        (self.root / "claude.loggedin").write_text("1", encoding="utf-8")
+        exe(self.bin / "claude", CLAUDE % sys.executable)
+        exe(self.bin / "lark-cli", LARK % sys.executable)
+        for name in ("git", "bwrap", "systemd-run", "node"):
+            exe(self.bin / name, "#!/bin/sh\nexit 0\n")
+        (self.root / "calls.jsonl").write_text("", encoding="utf-8")
+        self.env = {"PATH": str(self.bin), "HOME": str(self.home), "LANG": "zh_CN.UTF-8", "USER": "owner"}
+        self.inst = self.root / "inst"
+        self.work = self.root / "work"
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.scaffold_calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def answers(self, **extra):
+        d = {
+            "language": "zh", "agent": "claude", "im": "feishu",
+            "app_id": "cli_test", "app_secret": "feishu-secret-1",
+            "instance_dir": str(self.inst), "workdir": str(self.work),
+            "name": "测试助手", "owner_name": "主人",
+        }
+        d.update(extra)
+        return d
+
+    def validator(self, channel, creds, context):
+        return {"ok": True, "data": {"bot_open_id": "ou_bot", "bot_name": "测试助手"}}
+
+    def scaffold(self, inst, env):
+        self.scaffold_calls.append((inst, dict(env)))
+        Path(inst, "scaffolded").write_text("yes", encoding="utf-8")
+        return 0, "scaffold ok", ""
+
+    def run_wizard(self, answers=None, **kw):
+        args = dict(interactive=False, out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+        args.update(kw)
+        return S.run(answers if answers is not None else self.answers(), **args)
+
+    def calls(self):
+        return [json.loads(x) for x in (self.root / "calls.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def test_feishu_happy_path_noninteractive(self):
+        got = self.run_wizard()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertEqual(got["steps"], {"language": "done", "agents": "done", "controller": "done", "im": "done", "generate": "done", "health": "done", "next": "done"})
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((cfg["language"], cfg["owner_open_id"], cfg["bot_open_id"]), ("zh", "ou_owner", "ou_bot"))
+        self.assertTrue(cfg["channels"]["feishu"]["enabled"])
+        rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
+        self.assertEqual(rt["ctrl"], {"agent": "claude"})
+        self.assertEqual(len(self.scaffold_calls), 1)
+        output = self.out.getvalue() + self.err.getvalue() + json.dumps(self.calls(), ensure_ascii=False)
+        self.assertNotIn("feishu-secret-1", output)
+        self.assertIn("/projects init", self.out.getvalue())
+        self.assertIn("/tasks", self.out.getvalue())
+        self.assertIn("/status", self.out.getvalue())
+
+
+    def test_real_scaffold_is_called_for_feishu_instance(self):
+        got = self.run_wizard(scaffold_runner=None)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertTrue((self.inst / "yonty-bot.json").exists())
+        self.assertTrue((self.inst / "current").is_symlink())
+        self.assertTrue((self.inst / "bridge.py").exists() or (self.inst / "current" / "bridge.py").exists())
+        self.assertTrue((self.inst / "state" / "runtime.json").exists())
+
+    def test_unusable_agent_is_rejected_and_login_is_not_started(self):
+        (self.root / "claude.loggedin").unlink()
+        got = self.run_wizard()
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "agents")
+        self.assertIn("claude auth login", self.err.getvalue() + self.out.getvalue())
+        self.assertFalse((self.inst / "config.json").exists())
+        self.assertFalse(self.inst.exists(), "Ctrl-C 时连空目录也不留下")
+        self.assertFalse(any(c["cmd"] == "claude" and c["args"][:2] == ["auth", "login"] for c in self.calls()))
+
+
+    def test_discovered_agy_can_be_controller_and_runtime_carries_model(self):
+        exe(self.bin / "agy", "#!/bin/sh\nif [ \"$1\" = models ]; then printf 'gemini-free\tGemini Free\n'; exit 0; fi\nexit 1\n")
+        answers = self.answers(agent="agy")
+        got = self.run_wizard(answers)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
+        self.assertEqual(rt["ctrl"], {"agent": "agy", "model": "gemini-free"})
+        row = next(x for x in got["agents"] if x["name"] == "agy")
+        self.assertTrue(row["usable"], row)
+        cat = json.loads((self.inst / "state" / "agents-models.json").read_text(encoding="utf-8"))
+        self.assertEqual(cat["defaults"]["agy"]["model"], "gemini-free")
+        self.assertTrue(cat["agents"]["agy"]["ok"])
+
+
+
+    def test_language_default_follows_injected_locale(self):
+        answers = self.answers()
+        answers.pop("language", None)
+        env = dict(self.env, LANG="en_US.UTF-8")
+        got = self.run_wizard(answers, env=env)
+        self.assertEqual(got["language"], "en")
+        self.assertIn("Setup wizard complete.", self.out.getvalue())
+
+    def test_agy_login_failure_lists_command_without_running_it(self):
+        exe(self.bin / "agy", "#!/bin/sh\nif [ \"$1\" = models ]; then echo 'Not logged in. Run agy auth login' >&2; exit 1; fi\nif [ \"$1\" = auth ] && [ \"$2\" = login ]; then echo login-started >> \"$0.login-ran\"; exit 99; fi\nexit 1\n")
+        answers = self.answers(agent="claude")
+        got = self.run_wizard(answers)
+        self.assertTrue(got["ok"], self.err.getvalue())   # Claude 仍可用；agy 只是列成没登录
+        text = self.out.getvalue() + self.err.getvalue()
+        self.assertIn("agy auth login", text)
+        self.assertFalse((self.bin / "agy.login-ran").exists())
+
+    def test_im_failure_retries_only_im_step(self):
+        count = {"n": 0}
+        def flaky(channel, creds, context):
+            count["n"] += 1
+            return {"ok": count["n"] > 1, "message": "bad secret bad-secret", "data": {"bot_open_id": "ou_bot"}}
+        answers = self.answers(app_secret=["bad-secret", "feishu-secret-2"])
+        got = self.run_wizard(answers, im_validator=flaky)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertEqual(count["n"], 2)
+        self.assertEqual(len(self.scaffold_calls), 1)
+        self.assertIn("******", self.err.getvalue())
+        self.assertNotIn("bad-secret", self.err.getvalue() + self.out.getvalue())
+
+    def test_scaffold_failure_rolls_back_half_instance(self):
+        def bad_scaffold(inst, env):
+            Path(inst, "releases").mkdir(exist_ok=True)
+            Path(inst, "half").write_text("x", encoding="utf-8")
+            return 1, "", "boom"
+        got = self.run_wizard(scaffold_runner=bad_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertFalse((self.inst / "releases").exists())
+        self.assertFalse((self.inst / "half").exists())
+        self.assertFalse((self.inst / "yonty-bot.json").exists())
+        self.assertFalse(self.inst.exists(), "新实例生成失败时连空目录也不留下")
+
+    def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
+        writes = []
+        real_write = S.fsio.write
+        def watching_write(path, text, mode=0o666):
+            writes.append((str(path), mode))
+            return real_write(path, text, mode=mode)
+        S.fsio.write = watching_write
+        try:
+            answers = self.answers(im="wecom", app_id="", app_secret="", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")
+            got = self.run_wizard(answers)
+            self.assertTrue(got["ok"], self.err.getvalue())
+            cred = self.inst / "state" / "wecom-credentials.json"
+            self.assertEqual(stat.S_IMODE(cred.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(cred.read_text(encoding="utf-8"))["secret"], "wecom-secret-1")
+            cred_writes = [x for x in writes if x[0].endswith("wecom-credentials.json")]
+            self.assertEqual(len(cred_writes), 1)
+            self.assertEqual(cred_writes[0][1], 0o600, "凭据必须一创建就是 0600，不能先 0644 再 chmod")
+            cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["channels"]["wecom"]["credentials"], str(cred))
+            writes.clear()
+            again = dict(answers)
+            again.pop("bot_secret")   # 重跑不给 secret：从实例原凭据取缺省，不提示、不重写
+            got2 = self.run_wizard(again)
+            self.assertTrue(got2["ok"], self.err.getvalue())
+            self.assertFalse([x for x in writes if x[0].endswith("wecom-credentials.json")], "secret 没改时不许重写凭据文件")
+        finally:
+            S.fsio.write = real_write
+        self.assertNotIn("wecom-secret-1", self.out.getvalue() + self.err.getvalue())
+
+
+    def test_ctrl_c_during_scaffold_rolls_back_half_instance(self):
+        def interrupting_scaffold(inst, env):
+            Path(inst, "half").write_text("x", encoding="utf-8")
+            raise KeyboardInterrupt()
+        got = self.run_wizard(scaffold_runner=interrupting_scaffold)
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["aborted"], "keyboard")
+        self.assertFalse((self.inst / "half").exists())
+        self.assertFalse((self.inst / "config.json").exists())
+
+
+    def test_interactive_failure_retries_same_step_and_completes(self):
+        count = {"validate": 0, "detect": 0}
+        def flaky(channel, creds, context):
+            count["validate"] += 1
+            return {"ok": count["validate"] > 1, "message": "first failure", "data": {"bot_open_id": "ou_bot"}}
+        def visible(prompt):
+            if "连接哪个 IM" in prompt: return "feishu"
+            if "App ID" in prompt: return "cli_interactive"
+            if "实例目录" in prompt: return str(self.inst)
+            return ""
+        def hidden(prompt):
+            return "interactive-secret"
+        wiz = S.Wizard(answers={}, interactive=True, input_func=visible, secret_func=hidden, out=self.out, err=self.err,
+                       env=dict(self.env), im_validator=flaky, scaffold_runner=self.scaffold)
+        got = wiz.run()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertEqual(count["validate"], 2)
+        self.assertEqual(len(self.scaffold_calls), 1)
+        self.assertNotIn("interactive-secret", self.out.getvalue() + self.err.getvalue())
+
+    def test_interactive_secret_uses_hidden_input(self):
+        prompts, secret_prompts = [], []
+        vals = iter(["feishu", "cli_hidden"])
+        def visible(prompt):
+            prompts.append(prompt)
+            return next(vals)
+        def hidden(prompt):
+            secret_prompts.append(prompt)
+            return "hidden-secret"
+        wiz = S.Wizard(answers={}, interactive=True, input_func=visible, secret_func=hidden, out=self.out, err=self.err,
+                       env=dict(self.env), im_validator=self.validator)
+        wiz.lang = "zh"
+        wiz.step_im()
+        self.assertTrue(secret_prompts)
+        self.assertFalse(any("Secret" in x or "secret" in x for x in prompts), "secret 必须走 getpass，不走普通 input")
+        wiz.close()
+
+    def test_rerun_unchanged_config_is_not_rewritten(self):
+        writes = []
+        real = S.fsio.write_json
+        def watching_write_json(path, obj, indent=1):
+            writes.append(str(path))
+            return real(path, obj, indent=indent)
+        answers = self.answers()
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        S.fsio.write_json = watching_write_json
+        try:
+            self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+        finally:
+            S.fsio.write_json = real
+        self.assertNotIn(str(self.inst / "config.json"), writes)
+
+
+    def test_answers_accept_step_and_credentials_nesting(self):
+        nested = {
+            "steps": {
+                "language": {"language": "zh"},
+                "controller": {"agent": "claude"},
+                "im": {"channel": "feishu", "credentials": {"app_id": "cli_test", "app_secret": "feishu-secret-1"}},
+                "generate": {"instance_dir": str(self.inst), "workdir": str(self.work), "name": "测试助手", "owner_name": "主人"},
+            }
+        }
+        got = self.run_wizard(nested)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["language"], "zh")
+
+    def test_answers_can_be_file_or_json_text(self):
+        p = self.root / "answers.json"
+        p.write_text(json.dumps(self.answers(), ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(S.load_answers(str(p))["app_id"], "cli_test")
+        self.assertEqual(S.load_answers(json.dumps({"language": "en"}))["language"], "en")
+
+
+if __name__ == "__main__":
+    unittest.main()

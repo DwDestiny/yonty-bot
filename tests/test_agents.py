@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1052,7 +1053,9 @@ class PiTest(OtherAgentBase):
         for f in ('-ne', '--no-approve', '--no-mcp', '-ns', '-np'): self.assertIn(f, a)
         self.assertEqual(a[a.index('--tools') + 1], 'bash,read,write,edit'); self.assertEqual(a[a.index('--model') + 1], PI_MODEL)
         self.assertTrue(a[a.index('-e') + 1].endswith('pi_guard.mjs'))
-        self.assertEqual(json.loads((Path(a[a.index('--agent-dir') + 1]) / 'models.json').read_text())['providers']['og']['apiKey'], '$OG_KEY', 'key 不写进文件')
+        models_file = Path(a[a.index('--agent-dir') + 1]) / 'models.json'
+        self.assertEqual(json.loads(models_file.read_text())['providers']['og']['apiKey'], '$OG_KEY', 'key 不写进文件')
+        self.assertEqual(stat.S_IMODE(models_file.stat().st_mode), 0o600, 'Pi 提供方配置可能含凭据，必须 0600')
         self.assertIn('守则', c['rules'] or '守则')
         self.assertEqual(t['agent_usage']['output'], 12)
         self.assertNotEqual(self.t.run_env(t).get('HOME'), str(Path(self.t.TASK_ROOT) / 'agents' / str(t['id'])), 'HOME 只给 pi 进程，服务的 git 照常')

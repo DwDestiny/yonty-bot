@@ -1353,7 +1353,7 @@ class Pi:
     def _agent_dir(self, tk, d, rules_file):
         """Pi 的配置目录：models.json（主人配的提供方）、settings.json、守则。每轮重写。"""
         os.makedirs(d, mode=0o700, exist_ok=True)
-        tk.fsio.write(os.path.join(d, "models.json"), json.dumps({"providers": self.conf.get("providers") or {}}))
+        tk.fsio.write(os.path.join(d, "models.json"), json.dumps({"providers": self.conf.get("providers") or {}}), 0o600)
         tk.fsio.write(os.path.join(d, "settings.json"), json.dumps({"defaultProjectTrust": "deny", "quietStartup": True}))
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词

@@ -125,13 +125,19 @@
    git clone https://github.com/DwDestiny/yonty-bot.git && cd yonty-bot
    ```
 
-2. 在仓库里打开 Claude Code，说“照 docs/guide.md 帮我搭一个飞书机器人”。它会照指南问你几件事，然后生成实例。
-3. 照脚本打印的命令装好服务。脚本只生成文件、打印命令，不替你启动服务。
-4. 照 [docs/guide.md](docs/guide.md) 的验收清单，在聊天里逐条试。
+2. 跑命令行上手向导：
 
-克隆和生成实例在隔离环境里跑过。让 Claude Code 代装、真实飞书和企业微信的收发，还没有从头复测。
+   ```bash
+   python3 scripts/setup.py
+   ```
 
-手动安装的完整命令见 [docs/quickstart.md](docs/quickstart.md)。先装好 `claude` 和 `lark-cli` 再生成实例，换了安装位置要重新生成。
+   它会检测已装、已登录的智能体，校验飞书或企业微信凭据，生成实例并做依赖体检。它只告诉你该自己跑哪条登录命令，不替你登录。
+3. 照向导打印的命令装好服务。向导只生成文件、打印命令，不替你启动服务。
+4. 在聊天里发向导打印的第一句话，再按 [docs/quickstart.md](docs/quickstart.md) 逐条验收。
+
+向导、克隆和生成实例在隔离环境里跑过。真实飞书和企业微信的收发，还没有从向导开始从头复测。
+
+完整步骤、非交互 `--answers` 模式和手工排障见 [docs/quickstart.md](docs/quickstart.md)。先装好并登录要用的智能体；换了 CLI 安装位置要重新生成实例。也可以让 Claude Code 照 [docs/guide.md](docs/guide.md) 帮你装。
 
 **补丁版默认自动装**：Yonty Bot、`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的更新和非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。
 

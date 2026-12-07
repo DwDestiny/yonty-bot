@@ -1,6 +1,18 @@
-# 安装：运行位置、飞书应用、后台配置
+# 安装：上手向导、运行位置、飞书应用、后台配置
 
-> 5.0.2 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
+
+## 0. 先跑命令行上手向导
+
+新实例从这条命令开始：
+
+```bash
+python3 scripts/setup.py
+```
+
+向导依次选语言、检测智能体、选主控、校验飞书或企业微信凭据、调用 `scripts/scaffold.py` 生成实例、做依赖体检，并打印第一句该发什么和三条常用命令。交互输入 secret 不回显；企业微信凭据文件是 `0600`。它只检测智能体登录态，不替你执行任何登录命令；哪一步没过会写原因和修法，修好后只重试那一步。
+
+测试、CI 或无人值守安装用 `python3 scripts/setup.py --answers <json文件或JSON字符串>`，答案键和示例见 [quickstart.md](quickstart.md) 第 3 节。本文后面各节是向导背后的准备项和排障依据；向导报飞书、依赖或生成错误时回到对应小节处理。
 
 ## 1. 跑在服务器还是本机
 
@@ -112,9 +124,9 @@ agy 和 Devin 装好并登录就行，不用写配置：服务会自动发现，
 
 ## 6. 生成实例之后的检查
 
-1. scaffold 打印的“还差几样”逐条补齐；补齐后重跑一次 `python3 scripts/scaffold.py <实例目录>`。
+1. 向导或 scaffold 打印的“还差几样”逐条补齐；补齐后重跑 `python3 scripts/setup.py`（同一个实例目录会沿用现值），或按提示只重跑 `python3 scripts/scaffold.py <实例目录>`。
 2. `python3 bridge.py --cache-check 3` 通过再装服务。它会调用真实的 Claude Code，花一点额度。
 3. 服务文件按 scaffold 打印的命令安装。Linux 的 `loginctl enable-linger` 要 sudo；没有 sudo 权限就先跳过，机器重启后手动 `systemctl --user start <服务名>`。
 4. 启动后看 `logs/bridge.log`。`/status` 里列出的缺依赖和配置问题先处理。
 
-最短安装路径见 [quickstart.md](quickstart.md)。
+最短安装路径见 [quickstart.md](quickstart.md)；手工排障时才直接调 `scripts/scaffold.py`。
