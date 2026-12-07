@@ -1,10 +1,10 @@
-"""fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）。
+"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）。
 
 Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不连任何服务
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的
+Pos:    tests/ 下的行为测试，内容全是虚构的。write 是实例状态原子写的唯一入口，tests/test_state_atomic_ratchet.py 靠它
 """
-import importlib.util, os, sys, tempfile, unittest
+import importlib.util, os, stat, sys, tempfile, unittest
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent / 'app'
@@ -16,6 +16,38 @@ def load(name):
 
 
 F = load('fsio')
+
+
+class WriteTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dir, self.p = Path(d.name), Path(d.name) / 'state.json'
+
+    def mode(self, p): return oct(stat.S_IMODE(os.stat(p).st_mode))
+
+    def test_replaces_whole_file_and_leaves_no_temp(self):
+        self.p.write_text('old', encoding='utf-8')
+        F.write(self.p, '新内容')
+        self.assertEqual(self.p.read_text(encoding='utf-8'), '新内容')
+        self.assertEqual(os.listdir(self.dir), ['state.json'])
+
+    def test_private_mode_applies_to_new_and_replaced_files(self):
+        old = os.umask(0o022); self.addCleanup(os.umask, old)
+        F.write(self.p, 'a', 0o600)
+        self.assertEqual(self.mode(self.p), '0o600')
+        F.write(self.p, 'b')
+        self.assertEqual(self.mode(self.p), '0o644', '不传权限时跟 open 的默认值一样')
+        F.write(self.p, 'c', 0o600)   # 换上去的是新建的文件：权限取这次的参数，不沿用被换掉的那个
+        self.assertEqual(self.mode(self.p), '0o600')
+        F.write_json(self.p, {'k': 'v'}, 1)
+        self.assertEqual(self.p.read_text(encoding='utf-8'), '{\n "k": "v"\n}')
+
+    def test_symlink_target_is_replaced_not_followed(self):
+        victim = self.dir / 'victim.txt'; victim.write_text('keep', encoding='utf-8')
+        os.symlink(victim, self.p)
+        F.write(self.p, 'new')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'keep', '软链接指的文件不能被写')
+        self.assertFalse(self.p.is_symlink()); self.assertEqual(self.p.read_text(encoding='utf-8'), 'new')
 
 
 class BumpTest(unittest.TestCase):

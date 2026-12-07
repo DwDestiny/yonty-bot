@@ -9,7 +9,6 @@ import fcntl
 import importlib.util
 import json
 import os
-import secrets
 import time
 
 STATE = os.path.join("state", "keyed.json")
@@ -22,6 +21,14 @@ def _perms():
     return m
 
 
+def _fsio():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+    spec = importlib.util.spec_from_file_location("yb_fsio_for_keyed_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+_fsio = _fsio()   # state/keyed.json 只经它写：随机临时名、O_EXCL、再换上去
 content_fp = _perms().content_fp   # 同一个函数对象：内容身份的算法只在 perms.py 里定义
 
 
@@ -62,9 +69,7 @@ def _load(root):
 
 def _save(root, d):
     os.makedirs(os.path.dirname(_path(root)), exist_ok=True)
-    tmp = _path(root) + "." + secrets.token_hex(8) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, _path(root))
+    _fsio.write_json(_path(root), d, 1)
 
 
 def _kid(typ, source, key):

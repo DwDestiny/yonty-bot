@@ -18,7 +18,6 @@ import hmac
 import importlib.util
 import json
 import os
-import secrets
 import threading
 import time
 
@@ -56,6 +55,16 @@ def _keyed():
     return m
 
 
+def _fsio():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+    spec = importlib.util.spec_from_file_location("yb_fsio_webhook_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+fsio = _fsio()   # 来源、密钥、盯事的记录、投递号都只经它写：随机临时名、O_EXCL、再换上去
+
+
 def managed(root):
     try:
         with open(os.path.join(root, MANAGED), encoding="utf-8") as f: d = json.load(f)
@@ -66,12 +75,9 @@ def managed(root):
 
 
 def _write_private(path, text):
-    """只给本用户读写（0600），先写临时文件再换名。"""
+    """只给本用户读写（0600）：走 fsio.write，新文件的权限传 0o600。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
-    os.replace(tmp, path)
+    fsio.write(path, text, 0o600)
 
 
 def managed_save(root, d): _write_private(os.path.join(root, MANAGED), json.dumps(d, ensure_ascii=False, indent=1))
@@ -172,9 +178,7 @@ class Gate:
             if key in seen: return False
             seen = (seen + [key])[-SEEN_MAX:]
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + "." + secrets.token_hex(8) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f: json.dump(seen, f)
-            os.replace(tmp, self.path)
+            fsio.write(self.path, json.dumps(seen))
             return True
 
     def rate_ok(self, name, per_min, now=None):
@@ -191,7 +195,7 @@ class Gate:
 # 主人交代：盯着某个来源，来了（正文里含 match，不写就是都算）就交给接这件工作的任务。
 
 class file_lock:
-    """跨进程状态文件锁（flock）。调用方拿住它再做读-改-写；写文件本身仍走唯一临时名加 os.replace。"""
+    """跨进程状态文件锁（flock）。调用方拿住它再做读-改-写；写文件走 fsio（随机临时名加 os.replace）。"""
     def __init__(self, path): self.path = path + ".lock"
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -218,9 +222,7 @@ def watches(root):
 
 def _save(root, xs):
     os.makedirs(os.path.dirname(_wpath(root)), exist_ok=True)
-    tmp = _wpath(root) + "." + secrets.token_hex(8) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(xs, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, _wpath(root))
+    fsio.write_json(_wpath(root), xs, 1)
 
 
 _WLOCK = threading.Lock()

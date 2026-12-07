@@ -16,6 +16,15 @@ updates = None      # bridge 加载后放进来：Claude Code 的版本和装法
 adapters = None     # bridge 加载后放进来：智能体登记表在 tasks.agents，发现、清单、可用性只认那一处
 
 
+def _fsio():
+    sp = importlib.util.spec_from_file_location("fcb_fsio_for_updates", os.path.join(ROOT, "fsio.py"))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    return m
+
+
+fsio = _fsio()      # state/agents-versions.json 只经它写：随机临时名、O_EXCL、再换上去
+
+
 def agent_adapters():
     global adapters
     if adapters is None:
@@ -66,9 +75,7 @@ def state():
 
 def save(d):
     os.makedirs(os.path.dirname(F), exist_ok=True)
-    tmp = f"{F}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, F)
+    fsio.write_json(F, d, 1)
 
 
 def note(name, **kw):

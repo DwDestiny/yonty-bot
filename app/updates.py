@@ -4,12 +4,20 @@ Input:  bridge 的服务线程每分钟调 tick()；主人私聊的 /updates；�
 Output: 装好的工具、state/updates.json 里的记录、给主人的提醒
 Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态
 """
-import json, logging, os, re, shutil, subprocess, sys, threading, time, urllib.request
+import importlib.util, json, logging, os, re, secrets, shutil, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "updates.json")
 log = logging.getLogger("bridge")
 lock, busy = threading.RLock(), threading.Lock()
+
+def _fsio():
+    spec = importlib.util.spec_from_file_location("fcb_fsio_updates", os.path.join(ROOT, "fsio.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+fsio = _fsio()   # state/updates.json 只经它写：随机临时名、O_EXCL、再换上去
+
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
 TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": {"npm": "@wecom/cli", "bin": "wecom-cli"},
@@ -34,9 +42,7 @@ def state():
 
 def put(**kw):
     with lock:
-        s = state(); s.update(kw); tmp = f"{F}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f: json.dump(s, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, F)
+        s = state(); s.update(kw); fsio.write_json(F, s, 1)
     return s
 
 def note(field, tool, value):
@@ -129,7 +135,7 @@ def fetch_claude(v):
     d = claude_dir(v)
     exe = os.path.join(claude_exe(v), "claude")
     if not os.path.exists(exe):
-        tmp = f"{d}.{os.getpid()}.tmp"; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+        tmp = f"{d}.{secrets.token_hex(8)}.tmp"; os.makedirs(tmp)   # 随机名：谁同时在装都不会写进同一个暂存目录
         rc, out = run(["npm", "install", "--no-audit", "--no-fund", "--registry", REG, "--prefix", tmp, f"{TOOLS['claude']['pkg']}@{v}"], 900)
         if rc: shutil.rmtree(tmp, ignore_errors=True); return False, out.strip()[-300:]
         shutil.rmtree(d, ignore_errors=True); os.replace(tmp, d)
