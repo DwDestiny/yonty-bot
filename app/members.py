@@ -250,8 +250,9 @@ def name_not_key(tk, s):
     return _is_name_not_key(load(tk)["members"], s)
 
 
-def check_state(tk, path, obj):
-    """唯一的落盘口（fsio 的 write、append、create）写 state/ 下的 json、jsonl 之前调它；obj 是这次要落盘的内容（jsonl 是这一行的对象）。
+def check_state(tk, path, obj, appended=False):
+    """唯一的落盘口（fsio 的 write、append、create）写 state/ 下的 json、jsonl 之前调它；obj 是这次要落盘的内容（jsonl 是这一行的对象；
+    appended 是逐行追加，这一行一定是新写的，不去读盘上原来那份）。
     按“文件 → 成员引用字段表”（STATE_FIELDS）核对：字段表里的字段，值是某个成员的名字却不是键，或者写了 =键 却没有这个键，抛 ValueError 拒写，
     说清哪个文件、哪个字段、什么值、该怎么写。字典、列表逐层看；成员引用字段的值是容器时，容器里面也查（投递目标 to={"to": "成员", "name": 键} 里的 name）；
     以成员为键的字典（KEYED_BY_MEMBER：权限规则的主体、留言箱）查键。
@@ -263,7 +264,7 @@ def check_state(tk, path, obj):
     fields = STATE_FIELDS.get(name, STATE_FIELDS["*"])
     ms = load(tk)["members"]
     where = _i18n_tr(tk, "member.where_state", file=rel)
-    old = _read(path)
+    old = None if appended else _read(path)
 
     def check(field, v):
         if v is None or isinstance(v, (bool, int, float, list, tuple, dict)): return
