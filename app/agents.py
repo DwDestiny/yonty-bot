@@ -973,9 +973,10 @@ class Pi:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or shutil.which("pi") or "/nonexistent/pi"))
+    # 程序和 node 都走 _which_secure：PATH 里的空项、点号和相对项不看（agy、Devin 的 bin() 同一规矩）
+    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
 
-    def node(self): return os.path.realpath(shutil.which("node") or "/nonexistent/node")
+    def node(self): return os.path.realpath(_which_secure("node") or "/nonexistent/node")
 
     def argv0(self): return [self.node(), self.cli()] if self.cli().endswith((".js", ".mjs")) else [self.cli()]
 

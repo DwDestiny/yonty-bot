@@ -121,13 +121,13 @@ def label(name): return (entries().get(name) or {}).get("label") or name
 
 
 def argv0(name, conf):
-    """这家程序怎么起：配置里的 bin 优先，否则按名字在 PATH 里找；Pi 的 cli.js 要经 node。找不到返回 []。"""
+    """这家程序怎么起：配置里的 bin 优先，否则按名字在 PATH 里找（只认绝对项）；Pi 的 cli.js 要经 node。找不到返回 []。"""
     conf = conf or {}
     b = os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
     if not b or not os.path.exists(b): return []
     b = os.path.realpath(b)
     if b.endswith((".js", ".mjs")):
-        node = shutil.which("node")
+        node = agent_adapters()._which_secure("node")
         return [os.path.realpath(node), b] if node else []
     return [b]
 

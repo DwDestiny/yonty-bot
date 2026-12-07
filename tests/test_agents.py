@@ -1735,6 +1735,26 @@ class ModelGovernanceTest(GovernanceHarness):
         finally:
             os.environ['PATH'] = old_path
 
+    def test_pi_program_lookup_ignores_relative_path_entries(self):
+        """Pi 的 cli 和 node 跟 agy、devin 的 bin() 同一规矩：PATH 里的点号和相对项不看，工作目录里的假 pi、假 node 不当真；绝对项照常认。"""
+        old_path = os.environ['PATH']
+        cwd = Path(tempfile.mkdtemp(prefix='yb-pi-path-')).resolve(); self.addCleanup(lambda: shutil.rmtree(cwd, ignore_errors=True))
+        (cwd / 'bin').mkdir()
+        for p in (cwd / 'pi', cwd / 'node', cwd / 'bin' / 'pi', cwd / 'bin' / 'node'):
+            p.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8'); p.chmod(0o755)
+        old_cwd = os.getcwd(); os.chdir(cwd)
+        try:
+            for path in ('.:/usr/bin:/bin', 'bin:/usr/bin:/bin', '/usr/bin:/bin:.'):
+                os.environ['PATH'] = path
+                ag = self.t.agents.Pi({'model': 'm', 'providers': {}})
+                self.assertFalse(ag.cli().startswith(str(cwd) + os.sep), (path, ag.cli()))
+                self.assertFalse(ag.node().startswith(str(cwd) + os.sep), (path, ag.node()))
+            os.environ['PATH'] = f'{cwd}/bin:/usr/bin:/bin'
+            ag = self.t.agents.Pi({'model': 'm', 'providers': {}})
+            self.assertEqual((ag.cli(), ag.node()), (str(cwd / 'bin' / 'pi'), str(cwd / 'bin' / 'node')), '绝对项里的程序照常认')
+        finally:
+            os.chdir(old_cwd); os.environ['PATH'] = old_path
+
     def test_review_member_devin_uses_owner_default_when_present(self):
         """评审成员自动建 Devin：主人定了 Devin 模型就用主人定的；没定保持原来的免费档。"""
         self.assertEqual(self.t.members._review_model(self.t._me(), 'devin', '评审'), 'swe-2-1-max')
