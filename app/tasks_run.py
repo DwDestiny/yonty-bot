@@ -902,7 +902,7 @@ def _run(tid):
                         continue
                     verdict = "missing"
             can_up, up = tk.swap_plan(cur, ag.boxed)
-            if verdict == "failed" and ag.boxed and not can_up:   # 带权限的成员不换 Claude 接手（5.0.2）：它写的原样交回，后面注一句
+            if verdict == "failed" and ag.boxed and not can_up:   # 带权限的成员不换智能体接手（5.0.2）：它写的原样交回，后面注一句
                 note += "\n\n（服务注：成员带着权限，不自动换别的智能体接手，交回上级定。）"
             if verdict == "failed" and can_up and (cur.get("verify_round") or ag.boxed):   # 便宜模型认输：换贵的再来一次
                 prompt, resume = up(tid, "验证没过、它修不了" if cur.get("verify_round") else "它按失败交回", cur.get("verify_out", ""), text), False

@@ -124,7 +124,7 @@ def watch_turn(tid, p, st, limit, over):
             if c and c["act"] == "按失败收":
                 tk.update(tid, status="failed", **({} if (tk.load(tid) or {}).get("agent_out") else {"agent_out": "infra"})); tk.event(tid, "failed", f"结论：BLOCKED（{c.get('who', '上级')}让按失败收：{c.get('why')}）"); p.terminate(); return
             if c or (level and now - asked > hard_after):
-                st.trouble = tk.tr("tasks.turn_timeout", minutes=int(limit // 60)) + "，" + (f"{c.get('who', '上级')}让换人重来" if c else "没人处置"); p.terminate(); return
+                st.trouble = tk.tr("tasks.turn_timeout", duration=tk.present.fmt_duration(limit, tk.LANG)) + "，" + (f"{c.get('who', '上级')}让换人重来" if c else "没人处置"); p.terminate(); return
             if now < due: continue
             if not level: asked, level = now, 1
             elif level == 1 and now - asked >= gate.ASK_MIN * 60: level = 2
@@ -136,8 +136,8 @@ def watch_turn(tid, p, st, limit, over):
                 cls = tk.agents.AGENTS.get(choice["agent"])
                 tail = tk.tr("tasks.timeout_builtin") if getattr(cls, "builtin", False) else tk.tr("tasks.timeout_next", agent=getattr(cls, "label", choice["agent"]))
             else: tail = tk.tr("tasks.timeout_none")
-            tk.event(tid, "overdue" if level == 1 else "overdue2", f"{tk.agent_of(x).label} 这一轮超过 {int(limit // 60)} 分钟，没停，等你处置。已调工具 {x.get('tools', 0)} 次，"
-                  f"最近一次 {x.get('last_tool') or '没有'}（{int((now - (x.get('last_tool_at') or now)) // 60)} 分钟前）。" + tail)
+            tk.event(tid, "overdue" if level == 1 else "overdue2", f"{tk.agent_of(x).label} 这一轮超过 {tk.present.fmt_duration(limit, tk.LANG)}，没停，等你处置。已调工具 {x.get('tools', 0)} 次，"
+                  f"最近一次 {x.get('last_tool') or '没有'}（{tk.present.fmt_time(x.get('last_tool_at'), tk.LANG, now=now)}）。" + tail)
     finally:
         if (tk.load(tid) or {}).get("turn_over"): tk.update(tid, _touch=False, turn_over=None)
 

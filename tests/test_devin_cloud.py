@@ -387,7 +387,7 @@ class DevinCloudTest(CloudBase):
                 n0 = len(self.calls())
                 self.t.run(tid)
                 t = self.t.load(tid)
-                if ver == 'devin-2-5': self.assertEqual(t['status'], 'failed'); self.assertIn(why, ' '.join(e['text'] for e in self.t.events(tid)))   # 带权限的成员不自动换 Claude，按失败交回
+                if ver == 'devin-2-5': self.assertEqual(t['status'], 'failed'); self.assertIn(why, ' '.join(e['text'] for e in self.t.events(tid)))   # 带权限的成员不自动换别的智能体，按失败交回
                 else: self.assertEqual(t['agent'], 'claude', self.t.events(tid)); self.assertIn(why, t['agent_why'])
                 self.assertEqual(len(self.calls()), n0, 'devin 一次都没起'); self.assertEqual(self.prompts(), [], '提示一次都没发')
             self.cconf.pop('versions', None)
