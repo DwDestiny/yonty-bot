@@ -560,13 +560,19 @@ def hook_command(do, req, by="主控"):
     m, cfg_src = wh.managed(root), (br.CFG.get("webhook") or {}).get("sources") or {}
     name, why = str(req.get("name") or ""), str(req.get("why") or "").strip()
     if do == "list":
+        names = sorted(set(cfg_src) | set(m["sources"]))
         out = []
-        for k in sorted(set(cfg_src) | set(m["sources"])):
+        for k in names:
             v = cfg_src.get(k) or m["sources"].get(k) or {}
-            out.append(f"- {k}｜{v.get('kind', 'hmac')}｜{'config.json 里的' if k in cfg_src else '服务管的'}｜"
-                       + (tasks.present.status_word('source', 'active' if k in br.WH["sources"] and br.WH_SRV else 'inactive', tasks.LANG) + ("" if k in br.WH["sources"] and br.WH_SRV else "（缺密钥或监听没起来）")) + f"｜/hook/{k}")
-        out.append(f"本机监听：{br.WH.get('listen') or '没有'}" + ("，在听" if br.WH_SRV else "，没在听"))
-        return True, ("外部事件来源：\n" if len(out) > 2 else "还没有外部事件来源。\n") + "\n".join(out)
+            origin = tasks.tr("hook.origin.config" if k in cfg_src else "hook.origin.managed")
+            active = bool(k in br.WH["sources"] and br.WH_SRV)
+            state = tasks.present.status_word("source", "active" if active else "inactive", tasks.LANG)
+            if not active: state += tasks.tr("hook.state.detail")
+            out.append(tasks.tr("hook.list.row", name=k, kind=v.get('kind', 'hmac'), origin=origin, state=state))
+        listen_state = tasks.present.status_word("source", "active" if br.WH_SRV else "inactive", tasks.LANG)
+        listen = br.WH.get('listen') or tasks.tr("hook.listen.none")
+        out.append(tasks.tr("hook.listen", listen=listen, state=tasks.tr("hook.listen.state", state=listen_state)))
+        return True, (tasks.tr("hook.list.head") if names else tasks.tr("hook.list.none")) + "\n" + "\n".join(out)
     if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
     if do == "add":
         if not re.fullmatch(wh.NAME_RE, name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
@@ -582,10 +588,22 @@ def hook_command(do, req, by="主控"):
         if re.search(r"\s", sec) or len(sec) < (16 if kind == "x" else 32):
             return False, "密钥不能带空白；hmac、github 至少 32 个字符（python3 -c \"import secrets; print(secrets.token_hex(32))\"）"
         sid = _stage(sec)
-        lines = [f"来源名：{name}（地址路径 /hook/{name}）", f"验法：{kind}" + ("（X 直推，服务自己答 CRC）" if kind == "x" else ""), f"每分钟最多收 {rate} 次",
-                 f"密钥：{by}交来的，指纹 {_fp(sec)}，只存服务的 state/，不进这条记录",
-                 f"本机监听：{br.WH.get('listen') or wh.DEFAULT_LISTEN}（只听本机）", f"用途：{why}",
-                 "外部事件只当材料，不带任何权限；要有人接，还要另挂 tasks.py watch 或成员的触发器。"]
+        kind_label = tasks.tr(f"hook.kind.{kind}")
+        cfg_listen = (br.CFG.get("webhook") or {}).get("listen")
+        if br.WH_SRV and br.WH.get("listen"):
+            change_key, listen = "hook.perm.change_existing", br.WH["listen"]
+        elif cfg_listen:
+            change_key, listen = "hook.perm.change_fixed", cfg_listen
+        else:
+            change_key, listen = "hook.perm.change_auto", br.WH.get('listen') or wh.DEFAULT_LISTEN
+        xnote = tasks.tr("hook.perm.xnote") if kind == "x" else ""
+        lines = [tasks.tr("hook.perm.what", kind_label=kind_label, name=name),
+                 tasks.tr("hook.perm.service", rate=rate),
+                 tasks.tr(change_key, listen=listen),
+                 tasks.tr("hook.perm.risk"),
+                 tasks.tr("hook.perm.why", why=why),
+                 tasks.tr("hook.perm.detail", kind=kind, xnote=xnote, fingerprint=_fp(sec)),
+                 tasks.tr("hook.perm.next")]
         st, pid = P.ask(tk, "改配置", f"{by} 要接外部事件来源 {name}", lines, {"type": "hook", "ref": sid, "spec": {"do": "add", "name": name, "kind": kind, "rate": rate}},
                         subject="主控", can_always=False, by=by)
         return True, f"交给{br.OWNER_NAME}了（权限请求 {pid}），允许了服务当场开始收，不用重启。密钥你那份留着填给对方。"
@@ -615,6 +633,7 @@ def hook_apply(sid, sp, pid):
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
         br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
-        return (f"来源 {name} 接上了：本机 http://{br.WH['listen']}/hook/{name} 在收（项目的公网入口指到这个端口）。公网地址怎么转进来由项目自己搭；"
-                "要有人接，还要挂 tasks.py watch 或成员的触发器。")
+        example = tasks.tr("hook.apply.example_github" if sp["kind"] == "github" else "hook.apply.example_other", name=name)
+        return (tasks.tr("hook.apply.connected", name=name, url=f"http://{br.WH['listen']}/hook/{name}")
+                + "\n" + tasks.tr("hook.apply.next", name=name, example=example))
     raise ValueError(f"不认识的配置：{sp.get('do')}")
