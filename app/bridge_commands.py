@@ -610,9 +610,9 @@ def model_command(args, private=True):
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
         yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
-            if name == "claude": yes.append(f"{cls.label}（{name}）"); continue
             info = tasks.agents.profile(tasks._me(), name, probe=False)
             if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
+            if getattr(cls, "builtin", False): yes.append(f"{cls.label}（{name}）"); continue
             yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
         return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
                           + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
@@ -634,13 +634,13 @@ def model_command(args, private=True):
         if not ag and "agent" not in kv:
             eff0 = br.ctrl_effective()
             if eff0.get("ok"): ag = eff0["runtime"].get("agent") or ""
-        info = None
-        if ag and ag != "claude":
+        info, conf = None, {}
+        if ag:
             cls = tasks.agents.AGENTS.get(ag)
             info = tasks.agents.profile(tasks._me(), ag, probe=False)
-            if not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
+            if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return f"{ag} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换"
             if not info["usable"]: return tasks.agents.refusal(info) + "，先不换"
-            if kv.get("model") and kv["model"] != (info.get("model") or ""):
+            if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
                 return f"模型由主人定：{info.get('label') or ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
             conf = info["conf"]
         if "agent" in kv and (kv["agent"] or "claude") != (cur["agent"] or "claude") and "model" not in kv: kv["model"] = ""   # 换了智能体，原来的模型名对它没意义

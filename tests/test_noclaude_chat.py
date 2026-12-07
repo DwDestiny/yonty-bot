@@ -59,7 +59,9 @@ class AgyOnlyChatTest(CleanPath, TT.Base):
         self.assertIn('智能体换回 Antigravity（agy）', out)
         self.assertNotIn('换回 Claude', out)
         out = self.cmd('/model 主控 claude')
-        self.assertIn('下一轮生效', out, '显式指定仍照主人的话存下；下一轮启动失败时才降级说明')
+        self.assertIn('没装', out)
+        self.assertNotIn('下一轮生效', out, '没装的 Claude 当场拒掉，不存成下一次必失败的指定')
+        self.t.set_runtime('ctrl', '小王', '测试遗留指定', agent='claude', model='', effort='')   # 原来是 Claude、后来卸载：这一轮降级说明也不能露内部错误
         self.say('你好')
         out = self.said()
         self.assertIn('启动不了', out)
@@ -80,6 +82,14 @@ class AgyOnlyChatTest(CleanPath, TT.Base):
         self.assertIn('不支持会话压缩', st)
         self.assertIn('自动跳过', st)
 
+    def test_ambient_auto_off_without_structured_output(self):
+        self.b.AMB['enabled'] = True
+        out = self.b.ambient_cmd('oc_g', '/listen on')
+        self.assertIn('支持结构化输出', out)
+        self.assertNotIn('oc_g', self.b.ambient_chats())
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('旁听：已自动关闭', st)
+
     def test_retro_analysis_uses_default_retro_agent(self):
         got = self.b.retro_ask('只回答 OK', 'opus')
         self.assertIn('AGY-REPLY FIRST', got)
@@ -95,8 +105,8 @@ class DevinOnlyChatTest(CleanPath, TT.Base):
         self.rec = {n: self.e.home / f'{n}.jsonl' for n in ('pi', 'devin')}
         os.environ.update(FCB_PI_REC=str(self.rec['pi']), FCB_DEVIN_REC=str(self.rec['devin']))
         self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('FCB_PI_REC', 'FCB_DEVIN_REC', 'FCB_MODE')])
-        self.t.T.setdefault('agents', {}).update(pi={'bin': str(d / 'pi'), 'model': PI_MODEL, 'providers': {'og': {'baseUrl': 'http://127.0.0.1:9'}}},
-                                                 devin={'bin': str(d / 'devin'), 'model': DEVIN_MODEL})
+        self.pi_conf = {'bin': str(d / 'pi'), 'model': PI_MODEL, 'providers': {'og': {'baseUrl': 'http://127.0.0.1:9'}}}
+        self.t.T.setdefault('agents', {}).update(devin={'bin': str(d / 'devin'), 'model': DEVIN_MODEL})   # devin-only：pi 的假程序在，但没配好，不算可用
         self.b.stream_claude = self.e.real_stream
         self.hide_claude()
 
@@ -114,12 +124,21 @@ class DevinOnlyChatTest(CleanPath, TT.Base):
         self.assertNotIn('/model 主控 claude', out)
         self.assertTrue('/model 主控 pi' in out or '/agents' in out, out)
 
+    def test_ambient_auto_off_without_structured_output(self):
+        self.b.AMB['enabled'] = True
+        out = self.b.ambient_cmd('oc_g', '/listen on')
+        self.assertIn('支持结构化输出', out)
+        self.assertNotIn('oc_g', self.b.ambient_chats())
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('旁听：已自动关闭', st)
+
     def test_retro_analysis_uses_default_retro_agent(self):
         got = self.b.retro_ask('只回答 OK', 'opus')
         self.assertIn('DEVIN-REPLY CTRL', got)
         self.assertTrue(self.calls('devin'), '复盘分析真的交给了 Devin，而不是 Claude')
 
-    def test_agents_use_only_affects_new_sessions(self):
+    def test_agents_use_only_affects_new_sessions_and_model_still_wins(self):
+        self.t.T['agents']['pi'] = self.pi_conf   # 这一条专门造“Devin 和 Pi 都可用”：核对主人改缺省只影响新会话
         self.say('第一句')
         self.assertIn('DEVIN-REPLY CTRL', self.said())
         out = self.cmd('/agents use pi')
@@ -128,6 +147,10 @@ class DevinOnlyChatTest(CleanPath, TT.Base):
         self.assertEqual([c['method'] for c in self.calls('devin')], ['session/new', 'session/load'], '旧会话继续原来的 Devin')
         self.say('新会话', chat='oc_new')
         self.assertTrue(self.calls('pi'), '新会话改用 /agents use 定下的 Pi')
+        self.assertIn('下一轮生效', self.cmd('/model 主控 devin'))
+        before = len(self.calls('devin'))
+        self.say('显式指定', chat='oc_explicit')
+        self.assertGreater(len(self.calls('devin')), before, '/model 主控 显式指定的优先于 /agents use')
 
 
 class NoAgentChatTest(CleanPath, TT.Base):
@@ -146,6 +169,11 @@ class NoAgentChatTest(CleanPath, TT.Base):
         self.assertEqual(len(self.e.streams), before, '一家都没有时不调模型、不重试刷屏')
         st = self.b.status_text(self.e.ev('/status'))
         self.assertIn('没有可用的主控智能体', st)
+        for bad in ('FileNotFoundError', 'Errno', 'Traceback', 'No such file'):
+            self.assertNotIn(bad, st)
+        listing = self.b.service_command(self.e.ev('/model'))
+        usable = next((x for x in listing.splitlines() if x.startswith('可用：')), '')
+        self.assertNotIn('Claude', usable, '没装 Claude 时 /model 不能把它列成可用')
         out = self.b.service_command(self.e.ev('/model 主控 默认'))
         self.assertIn('换回缺省', out)
         self.assertNotIn('Claude Code', out)
@@ -169,6 +197,18 @@ class NoAgentChatTest(CleanPath, TT.Base):
         st = self.b.status_text(self.e.ev('/status'))
         self.assertIn('旁听：已自动关闭', st)
 
+    def test_legacy_claude_session_does_not_compact_without_claude(self):
+        key = 'p2p:oc_p'
+        s = self.b.get_session(key)
+        now = time.time()
+        s.update(started=True, id='legacy-claude', ctx=200000, last=now - 51 * 60)   # 升级前的会话没写 agent：那时是 Claude
+        before = len(self.e.enq)
+        self.b.compact_sweep(now)
+        self.assertEqual(len(self.e.enq), before, 'Claude 不在 PATH 里时，遗留 Claude 会话也不排压缩')
+        s['compacting'] = now
+        self.b.compact_chat(key)
+        self.assertEqual(len(self.e.enq), before, '已经排进队列的也硬拦住，不碰不存在的 claude')
+
     def test_retro_is_data_only_with_explanation(self):
         self.t.event(self.seed['id'], 'done')
         out = self.b.retro_run(7)
@@ -191,6 +231,19 @@ class FakeClaudeRegressionTest(CleanPath, TT.Base):
         self.assertIn('--resume', cmds[1], '有 Claude 时第二条仍续接同一会话')
         out = self.cmd('/model 主控 默认')
         self.assertTrue(out.startswith('智能体换回 Claude。'), out)
+
+    def test_ambient_stays_on_structured_output_agent_when_ctrl_is_explicit_other(self):
+        self.t.set_runtime('ctrl', '小王', '测试显式指定', agent='agy', model='', effort='')
+        cmds = []
+        old = self.b.stream_claude
+        self.b.stream_claude = lambda cmd, prompt, env, on_extra=None: (cmds.append(list(cmd)), ({'result': '{"speak": false}', 'session_id': 's'}, '{"speak": false}', 0, ''))[1]
+        try:
+            self.b.run_claude_once('amb:oc_g', self.b.get_session('amb:oc_g'), 'x', False, False, 'oc_g', quiet=True)
+        finally:
+            self.b.stream_claude = old
+            self.t.set_runtime('ctrl', '小王', '测试收尾', agent='', model='', effort='')
+        self.assertTrue(cmds and '--json-schema' in cmds[0], '旁听不受主控显式换家影响，仍按 structured_output 能力选')
+        self.assertTrue(any(x.endswith('claude') or x == 'claude' for x in cmds[0][:1]), cmds[0])
 
 
 if __name__ == '__main__':

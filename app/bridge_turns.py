@@ -151,6 +151,16 @@ def base_cmd(stream=False):
     return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
 
 
+def _builtin_agent_name():
+    """适配层里内置的那一家（现在是 Claude）；判断“是不是内置”用适配器声明，不写名字分支。"""
+    return next((n for n, cls in tasks.agents.AGENTS.items() if getattr(cls, "builtin", False)), "")
+
+
+def _session_agent(s):
+    """会话现在在哪家。升级前已经开着的会话没写 agent：那时只有内置适配器。"""
+    return (s.get("agent") or (_builtin_agent_name() if s.get("started") else "")) if s is not None else ""
+
+
 def ctrl_effective(s=None):
     """主控这一轮实际用谁：/model 显式指定的优先；没指定就按 ctrl_chat 的缺省智能体。
     已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。"""
@@ -161,7 +171,7 @@ def ctrl_effective(s=None):
     if not d.get("ok"):
         return {"ok": False, "runtime": rt, "explicit": False, "default": d}
     eff = dict(rt)
-    cur = (s.get("agent") or ("claude" if s.get("started") else "")) if s is not None else ""   # 升级前已经开着的会话没写 agent：那就是 Claude
+    cur = _session_agent(s)
     sticky = bool(cur and cur != d["agent"])
     eff["agent"] = cur if sticky else d["agent"]
     if not sticky:
@@ -190,15 +200,18 @@ def rotate_ctrl_sessions(agent):
     with br.lock:
         for key, s in br.sessions.items():
             if key.startswith("amb:"): continue
-            if s.get("agent") and s.get("agent") != agent:
+            cur = _session_agent(s)
+            if cur and cur != agent:
                 s.pop("agent", None); s.update(id=str(uuid.uuid4()), started=False)
         br.save(br.SESS_FILE, br.sessions)
 
 
 def _session_can_compact(s):
-    """这条会话用的智能体有没有 compact 能力。没写 agent 的是升级前的 Claude 会话。"""
-    name = s.get("agent") or "claude"
-    return tasks.agents.caps_of(tasks.agents.AGENTS.get(name)).get("compact")
+    """这条会话用的智能体声明了 compact、而且现在真的能用。没写 agent 的是升级前的内置适配器会话。"""
+    name = _session_agent(s) or _builtin_agent_name()
+    cls = tasks.agents.AGENTS.get(name)
+    if not tasks.agents.caps_of(cls).get("compact"): return False
+    return bool(tasks.agents.profile(tasks._me(), name, probe=False, bootstrap=False).get("usable"))
 
 
 class AgentTrouble(Exception): pass
@@ -498,17 +511,22 @@ def chat_tier():
 def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, box=None):
     rt = tasks.runtime("ctrl")
     cls = tasks.agents.AGENTS.get(rt["agent"])
-    if not key.startswith("amb:"):
+    if key.startswith("amb:"):
+        d = tasks.agents.default_for(tasks._me(), "ambient")
+        if not d.get("ok"): return None   # 旁听的开启和节拍已先拦；这里是硬兜底，绝不退到没有 structured_output 的一家
+        rt = {"agent": d["agent"], "model": d.get("model") or "", "effort": d.get("effort") or ""}
+        cls = tasks.agents.AGENTS.get(rt["agent"])
+    else:
         eff = br.ctrl_effective(s)
         if not eff.get("ok"):
             return None if quiet else tasks.tr("ctrl.no_agent")
         rt = eff["runtime"]
         cls = tasks.agents.AGENTS.get(rt["agent"])
-        if not getattr(cls, "builtin", False):   # 通用入口按智能体分派；Claude 专用的命令和续会话留在下面这条内置适配器路径
-            return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box)
+    if not getattr(cls, "builtin", False):   # 通用入口按智能体分派；内置适配器专用的命令和续会话留在下面这条路径
+        return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box)
     if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()
     with br.lock:
-        if s.get("agent") and s.get("agent") != "claude":   # 上一段是别家智能体的会话：换回 Claude 开新会话
+        if s.get("agent") and s.get("agent") != _builtin_agent_name():   # 上一段是别家智能体的会话：换回内置适配器开新会话
             s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
         sid, started = s["id"], s["started"]
     if not started and br.PRIME_ON:
@@ -655,6 +673,7 @@ def compact_chat(key):
         if not s or not s.get("compacting"): return
         sid, last = s["id"], s.get("last", 0)
     try:
+        if not br._session_can_compact(s): return   # 排队期间换了家、或这家已经不可用：不压，也不报启动错误
         if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None): return   # 排队期间来过消息、已经不够条件：不压了
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):
