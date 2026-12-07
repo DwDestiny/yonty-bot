@@ -105,16 +105,54 @@ class RouteTest(DirectBase):
 
 
     def test_first_private_message_gets_service_welcome_once(self):
-        """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。"""
+        """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。欢迎不替主人猜仓库路径。"""
         self.say('你好')
         replies = [c for a, _, c in self.e.sent if a == 'reply']
-        self.assertTrue(any('已就位' in x and '现在就能做三件事' in x and '/projects init' in x for x in replies), replies)
+        welcome = next((x for x in replies if '已就位' in x), '')
+        self.assertTrue(welcome and '现在就能做三件事' in welcome and '/projects init <仓库路径> [成员名]' in welcome, replies)
+        self.assertNotIn(str(self.e.repo), welcome); self.assertIn('已有项目：proj', welcome)
         self.assertEqual(len(self.e.streams), 1)
         self.assertIn('你好', self.e.streams[0]['prompt'])
-        self.assertTrue((self.e.inst / 'state' / 'owner-welcome.json').exists())
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        self.assertTrue(state.exists())
         self.e.sent.clear(); self.say('第二句')
         replies = [c for a, _, c in self.e.sent if a == 'reply']
         self.assertFalse(any('已就位' in x for x in replies), replies)
+        state.unlink()
+        self.e.sent.clear(); self.say('第三句')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertFalse(any('已就位' in x for x in replies), ('进程内已发集合兜底，状态被删也不刷屏', replies))
+
+    def test_welcome_corrupt_or_unwritable_state_never_spams(self):
+        """欢迎状态损坏按已发过处理；状态写失败就不发。两种情况下原话都照常进主控。"""
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        state.parent.mkdir(exist_ok=True)
+        state.write_text('{broken', encoding='utf-8')
+        self.say('第一句')
+        self.assertFalse(any('已就位' in c for a, _, c in self.e.sent if a == 'reply'))
+        self.assertEqual(len(self.e.streams), 1)
+
+    def test_welcome_write_failure_means_no_welcome(self):
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        state.mkdir()
+        self.say('第一句'); self.say('第二句')
+        self.assertFalse(any('已就位' in c for a, _, c in self.e.sent if a == 'reply'))
+        self.assertEqual(len(self.e.streams), 2, '写失败只是不发欢迎，不吞原话')
+
+    def test_typo_hint_is_extra_and_original_message_reaches_controller(self):
+        """打错命令：只在主人私聊给附加提示；别的机器人式的斜杠文本不提示，原话都照常交主控。"""
+        state = self.e.inst / 'state' / 'owner-welcome.json'
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        self.say('/hepl')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertTrue(any('你是不是想用' in x and '/help' in x for x in replies), replies)
+        self.assertEqual(len(self.e.streams), 1); self.assertIn('/hepl', self.e.streams[0]['prompt'])
+        for text, kw in (('/project', {}), ('/helpme', {}), ('/upgrde', {'sender': 'ou_mate'}), ('/statusx', {'chat': 'oc_g', 'chat_type': 'group'})):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text, **kw)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertFalse(any('你是不是想用' in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n + 1, text)
 
 class TalkCommandTest(DirectBase):
     """/talk 成员名、/back：进出“对话中”（规格 12.1）。从 b.dispatch 进，不起主控的模型。"""

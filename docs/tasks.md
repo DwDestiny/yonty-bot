@@ -36,7 +36,7 @@
 | `/approve 短名#N` / `/reject 短名#N` | 主人 | 审批 |
 | `/bind 短名` / `/unbind` | 主人 | 把这个群绑到项目 / 解绑 |
 | `/why 短名#N` | 主人 | 看放行或改投的理由（`state/decisions.jsonl`） |
-| `/projects init 仓库 [成员名]` | 主人（私聊） | 一步给仓库建成员并指定项目主负责人；成员名不写就用默认名 |
+| `/projects init <仓库路径> [成员名]` | 主人（私聊） | 一步给仓库建成员并指定项目主负责人；成员名不写就用默认名 |
 | `/schedules` | 主人 | 定时任务，见 [schedules.md](schedules.md) |
 | `/approve 短名#N.aK` | 主人 | 批准要主人定的动作（`tasks.py act` 提出的第 K 个），等于 `/allow` 对应的权限请求 |
 | `/allow` `/always` `/deny pN`、`/perms` | 主人 | 权限请求，见 boundary.md 4.3 |

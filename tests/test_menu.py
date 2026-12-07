@@ -161,8 +161,40 @@ class LayoutTest(MenuBase):
         covered = {c for ids in groups.values() for c in ids}
         self.assertEqual(set(commands), covered, '命令登记表里的每条命令都要出现在某个组里')
 
+    def test_help_examples_are_accepted_by_implementations(self):
+        """/help 里登记的每个斜杠例子按具体参数发出去，得到的都不是“用法”错误。task 帮助写实现认可的 action-first 顺序。"""
+        detail = self.b.help_text(self.e.ev('/help 看进度'), True, '看进度')
+        self.assertIn('/task [info|diff|brief|cancel|clean] 短名#N', detail)
+        self.assertNotIn('/task 短名#N [info|diff|brief|cancel|clean]', detail)
+        examples = {
+            'help': '/help', 'projects_init': f'/projects init {self.e.work / "missing"} HelpLead',
+            'approve': '/approve proj#1', 'reject': '/reject proj#1 不做', 'tasks': '/tasks', 'task': '/task proj#1',
+            'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
+            'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
+            'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
+            'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
+            'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj', 'resume': '/resume proj',
+            'upgrade': '/upgrade', 'updates': '/updates', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
+        }
+        commands, _groups = self.b.help_registry()
+        slash_ids = [cid for cid in commands if tasks_example_usage(self.b, cid).startswith('/')]
+        missing = [cid for cid in slash_ids if cid not in examples]
+        self.assertEqual(missing, [], '帮助登记表里的斜杠命令都要有可发送例子')
+        for cid, text in examples.items():
+            with self.subTest(cid=cid, text=text):
+                ev = self.e.ev(text)
+                r = self.b.service_command(ev)
+                if r is None: r = self.b.task_command(ev)
+                if r is None: return   # /cancel、/new 这类在队列层处理；这里只验证不会产生“用法”错误
+                self.assertNotRegex(r, r'^(用法|Usage)[:：]', r[:300])
+
+
+def tasks_example_usage(b, cid):
+    return b.tasks.tr(b.help_registry()[0][cid]['usage'], listen=b.AMB['command']).split()[0]
+
 
 class MenuEventTest(MenuBase):
+
     def test_owner_gets_each_card_in_private_chat(self):
         self.cards_ready()
         self.e.task(title='写稿', member='Max', thing='主线', status='running')
