@@ -232,9 +232,13 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 
 
 # 摸底报告第 1 节把写死位置归成 19 类；这里把一类里分处几行/几个调用点的拆成可逐字匹配的 33 个位置，
-# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 23 处匹配，只许减少不许增加。
-HARDCODED_CLAUDE_BASELINE = 23
+# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 26 处匹配（22 处写死名字，另 4 处 agent=""：语义上回落内置那家，单列在表尾），只许减少不许增加。
+HARDCODED_CLAUDE_BASELINE = 26
 HARDCODED_CLAUDE_POSITIONS = (
+    ('接不了回落内置那家', 'app/tasks.py', 'update(t["id"], agent="", '),   # 下面四行是 agent=""：语义上的兜底，跟写死名字一样只许减
+    ('换回内置那家写空', 'app/tasks_run.py', 'kv.update(agent="" if new_ag == "claude" else new_ag'),
+    ('模型命令默认写空', 'app/tasks_run.py', 'out = {"agent": "", "model": "", "effort": ""}'),
+    ('缺省链没选成就写空', 'app/agents.py', 'ch.update(ok=False, error=rmodel.get("why") or ch.get("error") or "", agent="")'),
     ('缺省主控聊天命令', 'app/bridge_turns.py', 'return tasks.claude_args(rules)'),
     ('Claude 命令本身写死程序名', 'app/tasks.py', 'cmd = ["claude", "-p"'),
     ('Claude 被当系统依赖', 'app/deps.json', '"cmd": "claude"'),
@@ -282,7 +286,7 @@ class HardcodedClaudeRatchetTest(unittest.TestCase):
             if not rel.endswith('.py'): continue
             with open(os.path.join(root, 'app', rel), encoding='utf-8') as f: text = f.read()
             for line in text.splitlines():
-                if line.lstrip().startswith('#'): continue
+                if line.lstrip().startswith(('#', 'def ')): continue   # 注释和函数参数的缺省值（agent=""）不算
                 for _ in pat.finditer(line): found.add('app/' + rel)
         registered = {rel for _, rel, _ in HARDCODED_CLAUDE_POSITIONS}
         self.assertEqual(sorted(found - registered), [], '这些文件里有 agent="" 的兜底写法，没在 HARDCODED_CLAUDE_POSITIONS 里登记')

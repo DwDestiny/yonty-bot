@@ -122,7 +122,7 @@ class ExplicitAgentMatrixTest(acc.NoClaudeTask):
 
 
 class GuardedAgentUpdateStructureTest(unittest.TestCase):
-    """枚举任务 agent 的 update 赋值点：跨智能体的三处必须先过 agent_change_block。"""
+    """枚举任务 agent 的 update 赋值点：跨智能体的三处必须先过 may_switch_agent（换不换家的唯一入口，含权限范围那一条）。"""
 
     def test_all_task_agent_assignment_paths_are_guarded_or_initial_only(self):
         root = Path(__file__).resolve().parents[1] / 'app'
@@ -156,13 +156,13 @@ class GuardedAgentUpdateStructureTest(unittest.TestCase):
             a = src.index('def ' + fn + '(')
             b = src.find('\ndef ', a + 1)
             body = src[a:b if b >= 0 else len(src)]
-            guard = body.index('agent_change_block')
+            guard = body.index('may_switch_agent')
             upd = body.index('agent=nxt' if rel == 'tasks.py' else 'agent=name')
-            self.assertLess(guard, upd, f'{rel}:{fn} 里改任务 agent 前没有先过 agent_change_block')
+            self.assertLess(guard, upd, f'{rel}:{fn} 里改任务 agent 前没有先过 may_switch_agent')
         rr = (root / 'tasks_run.py').read_text(encoding='utf-8')
         a = rr.index('def retier('); b = rr.find('\ndef ', a + 1); body = rr[a:b]
         self.assertIn('kv.update(agent=', body, 'retier 改 agent 的写法变了，结构测试要跟着重新枚举')
-        self.assertLess(body.index('agent_change_block'), body.index('kv.update(agent='), 'retier 写 agent 前没有先过 agent_change_block')
+        self.assertLess(body.index('may_switch_agent'), body.index('kv.update(agent='), 'retier 写 agent 前没有先过 may_switch_agent')
         run_src = rr
         a = run_src.index('def _run(tid):')
         self.assertIn('if not t.get("agent"):', run_src[a:a + 900], '_run 里的缺省解析只能是空 agent 存量任务的初始解析')

@@ -766,6 +766,7 @@ def zero_turn(tk, choice, prompt, schema=None):
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
+    if why := tk.rules_fit(name): raise RuntimeError(why)   # 跟主控对话轮同一个核对、同一份数据（主控聊天的规则文件）：装不下就不起它
     limit = float(tk.CFG.get("claude_timeout_min", 40)) * 60
     with tempfile.TemporaryDirectory(prefix="yonty-zero-") as ws:
         up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
@@ -2920,7 +2921,7 @@ def pick(tk, d, pm, owner, ex):
             return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换模型，主人发 /agents default。"
         rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
         if not rmodel["ok"]: return {}, rmodel["why"]
-        return {"agent": want, "agent_first": want, "model": rmodel["model"], "agent_auto": False,   # 成员用哪家是上级定的
+        return {"agent": want, "agent_first": want, "model": rmodel["model"],
                 "effort": rmodel["effort"] or z.conf.get("effort", "high"), "auto_model": False, "agent_back": {"model": pm["model"], "effort": pm["effort"]},
                 **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode

@@ -145,24 +145,30 @@ def rules_fit(agent, t=None):
         return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
     return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
 
-def may_switch_agent(t, why=""):
-    """这条任务的智能体换不换得了别家——换不换家只在这里判断，派活（task_agent_unfit）和交接（hand_over）都先问它。
-    许换返回空串；不许换返回说给主人的话（为什么不许、这次要换的原因 why）。不许换：智能体是定下来的（成员用哪家是上级在档案里定的，
-    项目外权限也按这家批；主人、主控派活时点名的）。许换：本来就在内置那家（换的还是它），或者系统自己选的那家（任务上记着 agent_auto）。"""
-    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
-    if m and members.scoped(m):   # 带权限范围的成员：交接会把它挪出成员的权限范围，不管现在用哪家都不换人接手，交给上级定
-        return tr("model.no_switch_scoped", name=t["member"], why=why)
-    cur = t.get("agent") or ""
-    if not cur or getattr(agents.AGENTS.get(cur), "builtin", False) or t.get("agent_auto") is True: return ""
-    if "agent_auto" not in t and not _agent_decided(t): return ""   # 升级前的老任务没写来源：按系统选的算，除非智能体其实是有人定下来的
+def may_switch_agent(t, new_agent=None, why="", named=False):
+    """换不换家只问这里：这条任务的智能体能不能换成 new_agent。许换返回空串，不许换返回说给主人的话（为什么不许、这次要换的原因 why）。
+    new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。named：下一家是有人点的（/model）。
+    不许换：
+    - 任务带着权限范围（member_perm_scope：成员已批的，或任务自己被批、强制的；只为搭沙箱写的 box_scope 不算）：权限是按它现在这家批的，不跨智能体。
+      换成同一家不算换家（只换模型、换会话）。
+    - 系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
+    许换：同一家；系统自己选的那家（agent_auto=True，或者任务上没写来源——按缺省解析出来的、成员档案带出来的、升级前的老任务）。
+    派活（launch_refusal、task_agent_unfit）、交接（hand_over）、额度挪（to_agent）、/model（retier）、开工时按缺省解析（_run）都先问它。"""
+    cur = agent_of(t).name
+    nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
+    if member_perm_scope(t):
+        if nxt is not None and nxt == cur: return ""
+        return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
+                  member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude") + why
+    if nxt is not None and nxt == cur: return ""
+    if named or t.get("agent_auto") is True: return ""
+    if "agent_auto" not in t and not _agent_decided(t): return ""
     label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
-    key = "model.no_switch_member" if t.get("member") else "model.no_switch_task"
-    return tr(key, name=t.get("member") or "", label=label, why=why)
+    return tr("model.no_switch_task", label=label, why=why)
 
 def _agent_decided(t):
-    """没写来源的老任务，智能体是不是有人定下来的：任务属于带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型。"""
-    m = t.get("member") and members.get(_me(), t["member"])
-    if m and (m.get("agent") or "claude") not in ("", "claude"): return True   # 带权限范围的成员在 may_switch_agent 里已经拦了
+    """没写来源的老任务，智能体是不是有人为这件任务点下来的：主人给这家定过模型。成员档案带出来的不算（#163：成员没有已批的项目外权限，
+    它的任务照交接链走；有权限范围的在 may_switch_agent 里先拦）。"""
     return bool(t.get("agent_model_owner") or t.get("agent_model_req"))
 
 def task_agent_unfit(t):
@@ -171,8 +177,8 @@ def task_agent_unfit(t):
     定下来的那家不许换，任务照旧带着它、记一笔决策（开工时适配器还会拦），返回 (原因, False)。装得下是 ("", False)。"""
     why = rules_fit(t.get("agent") or "", t)
     if not why: return "", False
-    if may_switch_agent(t, why):
-        decide("点名的智能体装不下", task=ref(t), why=why)
+    if may_switch_agent(t, why=why):   # 定下来的那家不许换：任务照旧带着它，原因记在任务上（/task 看），开工时适配器还会拦
+        update(t["id"], agent_why=why)
         return why, False
     back = t.get("agent_back") or TIERS[0]
     update(t["id"], agent="", model=back.get("model") or t.get("model") or "", effort=back.get("effort") or t.get("effort") or "", auto_model=True, agent_why=why)
@@ -183,7 +189,7 @@ def launch_refusal(fields):
     """建任务之前先问一遍（派活入口用）：这份要建的任务，它的智能体装不装得下开工要用的规则文件（核对输入就是交给 create 的这些字段，跟存下来的是同一份）。
     装不下、又不许换别家（may_switch_agent）：返回拒绝的话（原因、精简办法），入口据此不建任务。装得下、或许换的，返回空串。"""
     why = rules_fit(fields.get("agent") or "", fields)
-    return may_switch_agent(fields, why) if why else ""
+    return may_switch_agent(fields, why=why) if why else ""
 
 def _note_takeover(t, why):
     """换智能体接手（开工前就知道用不了，或者跑到一半换人）记一笔决策，/why、/decide 看。"""
@@ -535,14 +541,6 @@ def member_perm_scope(t):
     return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
 
 
-def agent_change_block(t, new_agent):
-    """带已批项目外权限的任务能不能换到另一个智能体；空串是能（换成同一家也算能）。所有改任务 agent 的入口先问它。"""
-    if not member_perm_scope(t): return ""
-    cur = agent_of(t).name
-    nxt = agents.ALIAS.get(str(new_agent or "").lower()) or str(new_agent or "").strip()
-    if nxt == cur: return ""
-    return tr("tasks.agent_change_block", member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude")
-
 def hand_over(tid, why, out, text, ask=True):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
     并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
@@ -550,10 +548,8 @@ def hand_over(tid, why, out, text, ask=True):
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
-    if member_perm_scope(first):
-        raise RuntimeError(tr("tasks.agent_change_block_any", member=first.get("member") or first.get("scope_member"), cur=cur0) + why)
+    if no := may_switch_agent(first, why=why): raise RuntimeError(no)   # 换不换家只问它：带权限范围的、这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
     note, started = "", first.get("session_started")
-    if no := may_switch_agent(first, why): raise RuntimeError(no)   # 智能体是定下来的（成员的权限按它的 Agent 批、派活时点名的）：不换成别的接手，拒绝并说清；只有系统自己选的那家才换
     if ask and started:
         box = sandbox(first)
         if box: note = agents.summary(_me(), first, box, dict(run_env(first), **agent_of(first).env(_me(), first)))
@@ -577,7 +573,7 @@ def hand_over(tid, why, out, text, ask=True):
             raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
         nxt = choice["agent"]
         if nxt not in tried: tried.append(nxt)
-        if block := agent_change_block(t, nxt): raise RuntimeError(f"{block}{why}")
+        if block := may_switch_agent(t, nxt, why): raise RuntimeError(block)
         err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
         if err: raise RuntimeError(f"换人没成：{err}。{why}")
         cls, old = agents.AGENTS.get(nxt), agent_of(t).label
@@ -592,7 +588,7 @@ def hand_over(tid, why, out, text, ask=True):
                    auto_model=builtin, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
-    decide("换智能体接手", task=ref(t), why=why)
+    _note_takeover(t, why)
     if builtin: event(tid, "progress", f"{why}，换 {back['model']} 接手。")
     else: event(tid, "progress", tr("tasks.handover_event", why=why, old=old, new=getattr(cls, "label", nxt)))
     return first_prompt(t, t.get("base", ""), False)
@@ -728,6 +724,7 @@ def create(**fields):
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
         try: fields["profile"] = members.profile(_me(), fields["member"])
         except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
+    if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])

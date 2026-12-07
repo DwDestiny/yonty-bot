@@ -442,7 +442,10 @@ AGENT_ENTRIES = {
     ("bridge_watch.py", "agents_command"): "rules_refusal",       # /agents use X
     ("bridge_watch.py", "startup_check"): "rules_fit",            # 启动体检：在用的主控、在岗成员
     ("bridge_turns.py", "run_agent_once"): "rules_fit",           # 主控每一轮开工
-    ("bridge_turns.py", "zero_agent_turn"): "rules_fit",          # 复盘、旁听的零工具单轮（同一份主控聊天的规则文件）
+    ("bridge_turns.py", "zero_agent_turn"): "zero_turn",           # 复盘、旁听的零工具单轮：开工、核对都在 agents.zero_turn 里（#163 起两边共用）
+    ("agents.py", "zero_turn"): "rules_fit",                       # 零工具单轮开工前核对（同一份主控聊天的规则文件）
+    ("tasks.py", "create"): "launch_refusal",                      # 建任务：定下来的智能体装不下规则文件就不建（别的入口的兜底；派活、触发器进来之前已经问过）
+    ("tasks.py", "launch_refusal"): "rules_fit",                   # 建任务之前的核对：读的就是交给 create 的那份字段
     ("members.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
     ("members.py", "add"): "_rules_refusal",                     # member add --agent
     ("members.py", "set_"): "_rules_refusal",                    # member set --agent
@@ -461,6 +464,7 @@ AGENT_ENTRIES = {
 # 扫描器按规矩不点的：换成 Claude 的（hand_over、task_agent_unfit 里那一句）不算“用别家开工”；只查缺省智能体是谁的（agents.default_for）不开工，
 # 它的结果在 run_agent_once、agents_command、startup_check 三处开工前都会核对。
 AGENT_ENTRIES_EXEMPT = {
+    ("agents.py", "default_task_choice"): "只给没指定智能体的任务按缺省链挑一家，不改已有任务的智能体；挑出来的那家装不下规则文件时系统选的许换，开工前 task_agent_unfit、交接链 hand_over 都经 may_switch_agent",
     ("members.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
     ("members.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
     ("members.py", "lead_member"): "版本负责人是建完任务才挂上的，派活在 dispatch_one 建好任务以后核对；这个成员以后开工经 members.fire 核对",
@@ -548,7 +552,7 @@ class AgentEntries(unittest.TestCase):
 
     def test_registry_count_is_pinned(self):
         """登记表的条数钉住：报告、文档里写的数跟这里对得上（复审时作者报 21 条、实际 20 条）。"""
-        self.assertEqual(len(AGENT_ENTRIES), 21, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
+        self.assertEqual(len(AGENT_ENTRIES), 24, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
         self.assertEqual(len(set(AGENT_ENTRIES)), len(AGENT_ENTRIES))
 
     def test_check_and_start_read_one_launch_input(self):

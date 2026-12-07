@@ -1484,7 +1484,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if ag != "claude":
         r = tk.agents.resolve_launch_model(tk._me(), ag, m.get("model") or "", m.get("effort") or "", bool(m.get("model_owner")))
         if not r["ok"]: return refuse(r["why"])
-        kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False, agent_auto=False,
+        kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
         if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……），就不建，跟换智能体是同一个核对
             return fire_refused(tk, m, title, why)

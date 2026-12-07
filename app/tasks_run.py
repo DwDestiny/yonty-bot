@@ -86,7 +86,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
         if req_err: return req_err
         new_ag = canon
-        if block := tk.agent_change_block(t, new_ag): return block
+        if block := tk.may_switch_agent(t, new_ag, named=True): return block   # /model 是有人点的下一家：只受权限范围那一条管
         if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
             cls = agents.AGENTS.get(new_ag)
             info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
@@ -721,7 +721,7 @@ def _run(tid):
         ch = agents.default_task_choice(tk._me(), t, {"model": t.get("model", ""), "effort": t.get("effort", "")})
         if ch.get("fields"):
             nxt0 = ch["fields"].get("agent") or "claude"
-            if block0 := tk.agent_change_block(t, nxt0):
+            if block0 := tk.may_switch_agent(t, nxt0):
                 tk.update(tid, status="failed")
                 tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=block0))
                 return

@@ -102,7 +102,7 @@ def to_agent(tid, name="zcode"):
     t = tk.load(tid)
     why = agents.movable(tk._me(), t, name)
     if why: return why
-    if block := tk.agent_change_block(t, name): return block
+    if block := tk.may_switch_agent(t, name): return block
     if t["status"] != "approved": return "不在排队"
     if tk.alive(t):
         tk.stop(t)

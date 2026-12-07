@@ -427,7 +427,7 @@ class ExactInput(TT.Base):
         self.assertEqual(self.t.agents.unfit(tk, self.agy(), dict(d, repo=str(self.e.repo)), True, ''), '', '夹具：开工前那道核对没有临时成员的档案，放行了')
         out = self.b.dispatch_one(self.e.ev('派'), d)
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '小活'], [], '不建任务：建了也开不了工，又不许换别家')
-        for w in ('派活没成', '不自动换 Claude 接手', 'Antigravity', '超过 agy 的', '精简 rules.shared'): self.assertIn(w, out, w)
+        for w in ('派活没成', '不换别家接手', 'Antigravity', '超过 agy 的', '精简 rules.shared'): self.assertIn(w, out, w)
         self.assertNotIn('改用', out); self.assertNotIn('排上了', out)
 
     def test_system_chosen_agent_is_switched_and_says_so(self):
@@ -446,10 +446,10 @@ class ExactInput(TT.Base):
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '换智能体接手')
         self.assertEqual(tk.may_switch_agent(dict(base, agent_auto=True)), '', '系统自己选的：许换'); self.assertIn('点名的', tk.may_switch_agent(dict(base, agent_auto=False)), '写着是点名的：不许换')
         self.assertEqual(tk.may_switch_agent(dict(base)), '', '没写来源的老任务：按系统选的算')
-        t2 = tk.create(**base, thing='线', member=self.lead(), agent_auto=False); got = tk.load(t2['id'])   # 新建的任务写着来源：点名的
-        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(got))
-        self.assertFalse(tk.task_agent_unfit(got)[1], '定下来的那家：不换'); self.assertEqual(tk.load(t2['id']).get('agent'), 'agy', '任务照旧带着它')
-        self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '点名的智能体装不下')
+        n0 = len(self.t.all_tasks())
+        with self.assertRaises(ValueError) as cm: tk.create(**base, thing='线', member=self.lead(), agent_auto=False)   # 直接建任务也先问：装不下就不建
+        for w in ('不换别家接手', '超过 agy 的'): self.assertIn(w, str(cm.exception))
+        self.assertEqual(len(self.t.all_tasks()), n0, '没建任务')
 
     def test_dispatch_to_a_member_whose_rules_do_not_fit_is_refused(self):
         """复审场景：成员用 agy（权限按 agy 批），派活块只写交给它、智能体来自成员档案。它的规则文件装不下时，开工前那道核对拦下：
@@ -460,7 +460,7 @@ class ExactInput(TT.Base):
         d = self.t.directive_of({'title': '复审', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '目标'})
         out = self.b.dispatch_one(self.e.ev('派'), d)
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '复审'], [], '不建任务：没有换成 Claude 的任务')
-        for w in ('派活没成', 'Antigravity 接不了这件活', '超过 agy 的', '精简'): self.assertIn(w, out, w)
+        for w in ('派活没成', '点名要 Antigravity', '超过 agy 的', '精简'): self.assertIn(w, out, w)   # #163 的回执措辞
         self.assertNotIn('改用', out)
         self.assertEqual([x for x in self.t.all_tasks() if not (x.get('agent') or 'x')], [], '没有 agent 留空的新任务')
 
@@ -479,10 +479,13 @@ class ExactInput(TT.Base):
         pend = [x for x in tk.members.load(tk)['approvals'] if x.get('member') == '有权' and x.get('status') == 'pending']
         self.assertTrue(pend, '夹具：项目外权限要主人批'); tk.members.approve(tk, pend[-1]['id'], True)
         self.assertTrue(tk.members.scoped(tk.members.get(tk, '有权')) and tk.members.get(tk, '有权').get('approved'), '夹具：这个成员带已批的权限范围')
-        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(tk.create(**dict(kw, title='带权限的成员', member='有权'))), '带已批权限范围的成员：不许换')
+        scoped = tk.create(**dict(kw, title='带权限的成员', member='有权'))
+        for w in ('已批的项目外权限', '不能跨智能体', '重新走权限批准'): self.assertIn(w, tk.may_switch_agent(scoped), w)   # #163 的措辞
+        self.assertIn('不能跨智能体到 devin', tk.may_switch_agent(scoped, 'devin'), '点名要换去哪一家也说清')
+        self.assertEqual(tk.may_switch_agent(scoped, 'agy'), '', '还是同一家：只换会话，不算换家')
         ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '档案', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, ctx); self.assertTrue(ok, msg)
-        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(tk.create(**dict(kw, title='成员档案写着别家', member='档案'))), '成员档案上写着别家：不许换')
-        self.assertIn('不自动换 Claude 接手', tk.may_switch_agent(dict(old, agent_model_owner=True)), '主人给这家定过模型：不许换')
+        self.assertEqual(tk.may_switch_agent(tk.create(**dict(kw, title='成员档案写着别家', member='档案'))), '', '成员档案带出来的不算为这件任务点的：没有已批的项目外权限就照交接链走（#163）')
+        self.assertIn('不换别家接手', tk.may_switch_agent(dict(old, agent_model_owner=True)), '主人给这家定过模型：不许换')
 
     def test_dispatch_refusal_removes_the_temp_member_it_created(self):
         """派活没成（被拒、建任务出错）：这次 dispatch_fields 新建的临时成员撤掉，成员表跟派活前一致；派活前就有的临时成员不动。"""
@@ -533,7 +536,7 @@ class ExactInput(TT.Base):
         self.assertEqual(((t.get('agent') or ''), t.get('agent_auto')), ('agy', False), '任务照旧带着点名的智能体，没换别家')
         for w in ('Antigravity 接不了', '没换别家', '精简好以后再派'): self.assertIn(w, out, w)
         self.assertNotIn('改用', out)
-        self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '点名的智能体装不下')
+        self.assertIn('超过 agy 的', tk.load(t['id']).get('agent_why') or '', '原因记在任务上')
 
     def test_dispatch_project_prompt_is_part_of_the_check(self):
         """项目的常驻提示词也太长时同样：开工前那道核对（agents.pick）就拦下了。点名的智能体接不了：不建任务、不换别家，回执说清原因和精简办法
@@ -642,7 +645,7 @@ class ExactInput(TT.Base):
         for what, (name, at_entry) in cases.items():
             with self.subTest(entry=what):
                 at_fire, task = fires(name)
-                self.assertIs(task.get('agent_auto'), False, f'{what}：触发器建的任务写着来源（成员档案定的），不是系统选的')
+                self.assertNotIn('agent_auto', task, f'{what}：成员档案带出来的不算为这件任务点的（#163：没有已批权限的成员任务照交接链走）')
                 self.assertEqual((at_entry, at_fire), (at_fire, start(task)), f'{what}：核对时读的那份和开工时读的不是同一份')
                 self.assertEqual(Path(self.t.rules_for_task(task)).read_text(encoding='utf-8'), self.t.task_text(*at_entry))
         with self.subTest(entry='派活点名 agy（临时成员）'):
