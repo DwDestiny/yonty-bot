@@ -368,11 +368,11 @@ def task_detail(t, owner, full=False, private=False):
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
     base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1]
-    lines.append(tasks.tr("task.repo", repo=br.BT + display_path(t["repo"]) + br.BT))
+    lines.append(tasks.tr("task.repo", repo=br.BT + br.display_path(t["repo"]) + br.BT))
     if not tasks.is_chat_task(t):   # 没开工、派活时也没写基准的：还不知道从哪条分支切出来，只说合并到哪，不拿“还没开工”当分支名
         target = br.BT + (t.get("target") or tasks.default_branch(t['repo'])) + br.BT
         lines.append(tasks.tr("task.cut_merge", base=br.BT + base + br.BT, target=target) if base else tasks.tr("task.merge_to", target=target))
-        lines.append(tasks.tr("task.worktree", path=br.BT + display_path(wt) + br.BT) + ("" if wt and os.path.isdir(wt) else tasks.tr("task.worktree.gone") if t.get("session_started") or t.get("cleaned") else tasks.tr("task.worktree.later")))
+        lines.append(tasks.tr("task.worktree", path=br.BT + br.display_path(wt) + br.BT) + ("" if wt and os.path.isdir(wt) else tasks.tr("task.worktree.gone") if t.get("session_started") or t.get("cleaned") else tasks.tr("task.worktree.later")))
     lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
     if exec_note := tasks.exec_request_text(t): lines.append(exec_note)
     if t.get("legacy"): lines.append(tasks.tr("task.legacy", n=t["legacy"]))
@@ -682,7 +682,7 @@ def project_init_command(ev, text, owner):
         br.log.exception("project lead assignment failed")
         ok, msg = False, f"{type(e).__name__}"
     if ok:
-        return tasks.tr("project_init.success", project=proj, name=shown, repo=display_path(repo)) + ((" " if tasks.LANG == "en" else "") + tasks.tr("member.auto_named", name=shown) if auto else "")
+        return tasks.tr("project_init.success", project=proj, name=shown, repo=br.display_path(repo)) + ((" " if tasks.LANG == "en" else "") + tasks.tr("member.auto_named", name=shown) if auto else "")
     try: rolled = M.rollback_add(tk, made.get("name", name), made.get("created") or 0)
     except Exception:
         br.log.exception("rollback of project-init member failed")
