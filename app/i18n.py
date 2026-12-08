@@ -17,6 +17,17 @@ TEXT = {
     "fakeim.watchdog_skip": {"zh": "看门狗：{msg}（假 IM 实例，不发给真 IM）", "en": "Watchdog: {msg} (fake IM instance; not sent to a real IM)"},
     "fakeim.registry_missing": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表没装上（{path} 不存在）。服务不启动，也不退回真渠道：重跑 scripts/scaffold.py 修好实例；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but the instance channels/ registry is not installed ({path} does not exist). The service does not start and does not fall back to real channels: rerun scripts/scaffold.py to repair the instance; to fall back temporarily, turn channels.fake.enabled off first."},
     "fakeim.registry_broken": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表导入失败（{error}）。服务不启动，也不退回真渠道：修好 channels/ 或重跑 scripts/scaffold.py；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but importing the instance channels/ registry failed ({error}). The service does not start and does not fall back to real channels: fix channels/ or rerun scripts/scaffold.py; to fall back temporarily, turn channels.fake.enabled off first."},
+    "platform.unsupported_host": {
+        "zh": "{host} 还不支持自动建合并请求，把分支名告诉派活人",
+        "en": "{host} cannot create merge requests automatically yet; send the branch name to the dispatcher",
+    },
+    "platform.same_branch": {"zh": "源分支和目标分支一样", "en": "the source and target branches are the same"},
+    "platform.codeup.repo_not_found": {"zh": "查不到仓库", "en": "repository not found"},
+    "platform.codeup.api_error": {"zh": "Codeup 接口 {code}：{detail}", "en": "Codeup API {code}: {detail}"},
+    "platform.codeup.mr_created": {
+        "zh": "草稿合并请求 !{number}：{source} → {target}\n{url}",
+        "en": "draft merge request !{number}: {source} → {target}\n{url}",
+    },
     "model.current": {
         "zh": "{who}：{agent} · {model}{effort}",
         "en": "{who}: {agent} · {model}{effort}",

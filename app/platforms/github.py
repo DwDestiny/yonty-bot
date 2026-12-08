@@ -1,0 +1,100 @@
+"""GitHub 适配器：远端地址、gh CLI 形状、pull_request 事件和云端克隆地址。
+
+Input:  GitHub 远端 URL、合并请求参数、webhook 的 pull_request payload；进程执行器由调用方注入
+Output: RepoRef、MergeRequest、ReviewEvent、动作模板和只读 CI 命令能力
+Pos:    app/platforms/ 的平台适配器。MR-C1 只登记能力，不改现有调用处；这里不自己按 PATH 找 gh
+"""
+
+import json
+import re
+
+from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent
+
+
+class GitHubPlatform(Platform):
+    name = "github"
+    label = "GitHub"
+    caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
+                review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True)
+
+    def parse_remote(self, url):
+        text = str(url or "").strip()
+        m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", text, re.I)
+        if not m: return None
+        path = m.group(1).strip("/")
+        if path.endswith(".git"): path = path[:-4]
+        if not path or any(x.isspace() for x in path): return None
+        web = "https://github.com/" + path
+        return RepoRef(platform=self.name, host="github.com", path=path, slug=path,
+                       web_url=web, clone_url=web + ".git")
+
+    def credential_paths(self, cfg):
+        return ["~/.config/gh", "~/.git-credentials"]
+
+    def mr_command(self, source, target, title, body, draft=True):
+        """建草稿合并请求的 gh 参数形状。执行器不在这里找，避免平台层经 PATH 起程序。"""
+        cmd = ["gh", "pr", "create"]
+        if draft: cmd.append("--draft")
+        cmd += ["--head", source, "--title", title, "--body", body or title]
+        if target: cmd += ["--base", target]
+        return cmd
+
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd=""):
+        ref = self.ensure_ref(repo)
+        if run is None: raise RuntimeError("GitHub merge-request creation needs an injected process runner")
+        cmd = self.mr_command(source, target, title, body, draft)
+        kw = {"capture_output": True, "text": True}
+        if cwd: kw["cwd"] = cwd
+        r = run(cmd, **kw)
+        out = (getattr(r, "stdout", "") + getattr(r, "stderr", "")).strip()
+        if getattr(r, "returncode", 1): raise SystemExit(out or getattr(r, "returncode", 1))
+        url = next((x for x in out.split() if x.startswith("https://")), "")
+        return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
+                            body=body, draft=draft, url=url, text=out, raw=out)
+
+    def merged_by_mr(self, repo, branch, tip, run=None, cwd=""):
+        """True=平台确认这个 tip 已被合并请求合入；False=平台答得上但没有；None=平台答不了。"""
+        self.ensure_ref(repo)
+        if run is None: return None
+        cmd = ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
+        kw = {"capture_output": True, "text": True}
+        if cwd: kw["cwd"] = cwd
+        try:
+            r = run(cmd, **kw)
+            prs = json.loads(getattr(r, "stdout", "") or "[]") if getattr(r, "returncode", 1) == 0 else []
+        except (OSError, ValueError): return None
+        if not isinstance(prs, list): return None
+        return any(p.get("headRefOid") == tip for p in prs if isinstance(p, dict))
+
+    def review_event(self, kind, payload):
+        if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None
+        pr = payload.get("pull_request") or {}
+        repo = payload.get("repository") or {}
+        slug = str(repo.get("full_name") or "")
+        try: number = int(payload.get("number") or pr.get("number") or 0)
+        except (TypeError, ValueError): number = 0
+        user = pr.get("user") or {}
+        head = pr.get("head") or {}
+        base = pr.get("base") or {}
+        login = str(user.get("login") or "")
+        return ReviewEvent(platform=self.name, kind=self.name, event="pull_request",
+                           action=str(payload.get("action") or ""), slug=slug, number=number,
+                           title=str(pr.get("title") or ""),
+                           url=("https://github.com/" + slug + "/pull/" + str(number)) if slug and number else "",
+                           author=login, head=str(head.get("sha") or ""), head_ref=str(head.get("ref") or ""),
+                           base_ref=str(base.get("ref") or ""), draft=bool(pr.get("draft")),
+                           bot=user.get("type") == "Bot" or login.endswith("[bot]"), payload=payload)
+
+    def review_action(self, event):
+        """评审评论动作的模板和参数形状；登记与否由实例 actions/ 决定。"""
+        return {"script": 'gh pr review "$ACT_PR" --repo "$ACT_REPO" --comment --body-file "$ACT_FILE"',
+                "params": {"repo": r"[\w.-]+/[\w.-]+", "pr": r"[0-9]{1,7}", "file": r"/[\w./ -]{1,300}\.md"},
+                "values": {"repo": getattr(event, "slug", ""), "pr": str(getattr(event, "number", "") or "")}}
+
+    def cloud_clone_url(self, ref):
+        ref = self.ensure_ref(ref)
+        return "https://github.com/" + ref.slug
+
+    def ci_commands(self):
+        return {"pr_checks": ["gh", "pr", "checks"], "run_view": ["gh", "run", "view"],
+                "run_list": ["gh", "run", "list"], "run_watch": ["gh", "run", "watch"]}
