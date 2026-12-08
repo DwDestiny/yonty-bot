@@ -180,15 +180,15 @@ def quota_alerts(q=None, now=None):
 
 def budget_basis(role, model):
     done = [t for t in tk.all_tasks() if t.get("status") == "done" and (t.get("cost") or 0) > 0]
-    follow = "跟随 Claude Code 自身设置"
-    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or '没分角色'}·{model or follow}"),
+    follow = tk.tr("budget.basis.follow_cc")
+    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or tk.tr('budget.basis.no_role')}·{model or follow}"),
              (lambda t: t.get("model") == model, model or follow))
     for ok, what in pools:
         c = sorted(t["cost"] for t in [t for t in done if ok(t)][-10:])
         if len(c) >= 2:
             med = c[len(c) // 2]
-            return max(1.0, round(med * tk.T["budget_factor"], 1)), f"同类（{what}）最近 {len(c)} 个任务花费中位数 {med:.1f}，乘 {tk.T['budget_factor']}"
-    return float(tk.T["budget_default"]), "还没有同类任务的记录，先用默认值"
+            return max(1.0, round(med * tk.T["budget_factor"], 1)), tk.tr("budget.basis.median", what=what, n=len(c), med=f"{med:.1f}", factor=tk.T["budget_factor"])
+    return float(tk.T["budget_default"]), tk.tr("budget.basis.default")
 
 
 def _intent_re(ident):

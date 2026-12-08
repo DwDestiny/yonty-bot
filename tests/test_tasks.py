@@ -2261,6 +2261,18 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         self.assertIn(text, approval)
         self.assertIn('形成花钱上限', approval)
 
+    def test_english_instance_budget_basis_is_english(self):
+        """英文实例：检查点依据（没记录的默认句、同类中位数句、没分角色的标签）都走 i18n，不露中文。"""
+        e = Inst(self, lambda c: c.__setitem__('language', 'en'))
+        n, basis = e.t.budget_basis('产品', 'sonnet')
+        self.assertIn('no record of similar tasks', basis)
+        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
+        for c in (2.0, 4.0): e.task(title='done', status='done', cost=c, role='', model='sonnet')
+        n, basis = e.t.budget_basis('', 'sonnet')
+        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
+        self.assertIn('median', basis)
+        self.assertIn('no role', basis)
+
     def test_budget_why_identifies_manual_continue_and_escalation(self):
         e = Inst(self)
         x = e.task(title='检查点来源', budget=10, budget_why='测试', cost=9, checkpoint=True)

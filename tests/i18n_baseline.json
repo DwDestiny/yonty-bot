@@ -44,7 +44,7 @@
   "app/tasks_box.py": 69,
   "app/tasks_cloud.py": 85,
   "app/tasks_finish.py": 118,
-  "app/tasks_quota.py": 45,
+  "app/tasks_quota.py": 38,
   "app/tasks_run.py": 236,
   "app/tasks_team.py": 78,
   "app/team.py": 240,
