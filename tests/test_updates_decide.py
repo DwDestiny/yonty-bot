@@ -535,11 +535,30 @@ class PackUpstreamTest(Base):
         self.assertEqual(self.ran, [], '主人回 send 之前谁都不提交')
 
     def test_issue_draft_scrubs_private_paths_from_the_selfcheck_output(self):
-        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/a token=abc123 {self.e.inst}/state/x')
+        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'
+        self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/a token=abc123\nOPEN {self.e.inst}/state/x')
         self.tick(); r = self.u.pack_issue_draft('sf', self.meta); self.assertNotIn('abc123', r)
         body = (self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8')
-        self.assertIn(f'FAILED ~/a token=*** ~/bots/demo/state/x', body); self.assertIn('<实例目录>', self.u.tr("packs.issue.instance_ph"))
+        self.assertIn('FAILED <家目录>/a token=***\nOPEN <实例目录>/state/x', body); self.assertIn('<实例目录>', self.u.tr("packs.issue.instance_ph"))
         for private in (str(self.e.home), str(self.e.inst), 'abc123'): self.assertNotIn(private, body)
+
+    def test_issue_draft_scrubs_whole_secret_values_and_every_absolute_path(self):
+        """Authorization: Bearer 后面真正的密钥、单独的 Bearer、key= 这类后面的值整段遮掉；实例目录、源码目录、家目录和别的绝对路径一律换成记号，
+        网址、@用户名、飞书的 ID 也换（规矩同批 A）。上游仓库的公开网址、依据的上游文件的相对路径、写死的复现命令照写；本地仓库的地址照脱敏。"""
+        secret = 'sk-live-secret-123'; self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"
+        self.u.pack_selfcheck = lambda src: (False, 'output Authorization: Bearer ' + secret + ' token=abc123\nBearer ' + secret + ' api_key=k-123 x=1'
+            + f'\nFAILED {self.src}/tests/test_pack.py {self.e.inst}/state/x {self.e.home}/w'
+            + '\nGET https://x.invalid/a?u=1 from /srv/private-src/yonty-bot/tests/test_pack.py and ~/proj/a/b.ts by ou_abc123 @bob')
+        self.tick(); self.u.pack_issue_draft('sf', self.meta)
+        body = (self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8')
+        self.assertIn('| 说明 | output Authorization: ***\nBearer *** api_key=***\nFAILED <源码目录>/tests/test_pack.py <实例目录>/state/x <家目录>/w\n'
+                      'GET <链接> from <路径> and <家目录>/proj/a/b.ts by <ID> <用户名> |', body)
+        self.assertEqual(len(body.strip().splitlines()), 14, '四行说明换掉原来的一行，别的行数不变')
+        for w in ('| 哪个模式包 | 软件工厂模式（包 sf；上游仓库 https://example.invalid/cursor/plugins 的 pstack/ 目录） |', '| 复现用的命令 | /packs check |'): self.assertIn(w, body)
+        for private in (secret, 'abc123', 'k-123', 'x=1', str(self.e.home), str(self.e.inst), str(self.src), '/srv/private-src', 'ou_abc123', '@bob', 'x.invalid'): self.assertNotIn(private, body)
+        m = {"id": "sf", "upstream": dict(self.UP, repo="file://" + str(self.e.base / 'up'))}
+        fail = {"v": "0.15.52", "from": "0.15.51", "step": "selfcheck", "detail": "FAILED /srv/private-src/yonty-bot/tests/test_pack.py"}
+        self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', self.u.pack_issue_text(m, fail, {})); self.assertIn('FAILED <路径>', self.u.pack_issue_text(m, fail, {}))
 
     def test_issue_send_needs_a_draft_a_repo_and_gh(self):
         self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()

@@ -540,10 +540,22 @@ def packs_text(ups):
                       state=tr("packs.state_new") if newer(rec.get("latest"), cur) else ""))
     return "\n".join(out + [tr("packs.usage", names=", ".join(sorted(ups)))])
 
-def scrub(text):
-    """议题草稿里不留私人路径和密钥类的串：家目录、实例目录换成记号。"""
-    s = str(text or "").replace(os.path.expanduser("~") or "\0", "~").replace(ROOT, tr("packs.issue.instance_ph"))
-    return re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)\S+", r"\1***", s, flags=re.I)
+MARK = "\0up\0"   # 上游仓库是公开的网址时照写：先占位，这一行脱敏完再放回去
+
+def scrub(text, source=None):
+    """议题草稿里不留私人路径和密钥类的串，规矩同批 A 的 agent_updates.scrub（合并时收拢成一份）：网址、@用户名、飞书的 ID 换成记号；
+    实例目录、源码目录（source）、家目录换成各自的记号，别的绝对路径一律换成 <路径>；
+    token=、key=、Authorization: 这类后面的值到行尾整段遮掉（Authorization: Bearer 后面真正的密钥也在内），单独的 Bearer / Basic 后面那一段也遮。
+    依据的上游文件的相对路径（workflow/plan.md 这样）不是绝对路径，照写：草稿本来要说哪几个文件变了。"""
+    s = re.sub(r"https?://\S+", tr("packs.issue.url_ph"), str(text or ""))
+    for path, key in ((ROOT, "instance"), (source, "source"), (os.path.expanduser("~") or "", "home")):
+        if path: s = s.replace(path, tr(f"packs.issue.{key}_ph"))
+    s = re.sub(r"(?<![\w<>.\-])~(?=/)", tr("packs.issue.home_ph"), s)
+    s = re.sub(r"(?<![\w<>.\-])(?:/[\w.\-~@+%]+)+/?", tr("packs.issue.path_ph"), s)
+    s = re.sub(r"\b(?:ou|oc|om|on)_\w{4,}", tr("packs.issue.id_ph"), s)
+    s = re.sub(r"(?<![\w@])@[\w.\-]{2,}", tr("packs.issue.user_ph"), s)
+    s = re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)[^\n]*", r"\1***", s, flags=re.I)
+    return re.sub(r"(\b(?:bearer|basic)\s+)\S+", r"\1***", s, flags=re.I)
 
 def issue_path(pid, v): return os.path.join(ISSUE_DIR, f"{pid}-{v}.md")
 
@@ -556,18 +568,24 @@ def pack_fail(pid):
 
 def pack_issue_text(m, fail, meta):
     """议题草稿的正文（规矩同批 A 第 9 条）：只有哪个模式包、上游仓库和目录、从哪版到哪版、系统和架构、哪一步没过和说明、
-    哪几个文件有变化、复现用的命令、Yonty Bot 的版本。"""
+    哪几个文件有变化、复现用的命令、Yonty Bot 的版本。除了写死的复现命令，每一格都过 scrub（标题也过）；
+    上游仓库是公开的网址时照写（草稿本来就要写它），是本地仓库的路径就照脱敏。"""
     up = m.get("upstream") or {}
+    src = (meta or {}).get("source")
+    row = lambda k, v: "| " + tr(k) + " | " + scrub(v, src) + " |"
     files = [tr("packs.issue.f_" + k, files=", ".join(fail.get(k) or [])) for k in ("changed", "unrecorded", "missing") if fail.get(k)]
-    row = lambda k, v: "| " + tr(k) + " | " + scrub(v) + " |"
-    return "\n".join(["# " + tr("packs.issue.title", pack=pack_name(m, lang()), upstream=up.get("name", ""), v=fail["v"]), "",
-                      "| " + tr("packs.issue.head") + " | --- |",
-                      row("packs.issue.row_pack", tr("packs.issue.v_pack", pack=pack_name(m, lang()), id=m.get("id") or "", repo=up.get("repo", ""), dir=up.get("dir", ""))),
+    repo = up.get("repo") or ""
+    public = re.match(r"https?://", repo)
+    pack_row = lambda: row("packs.issue.row_pack", tr("packs.issue.v_pack", pack=pack_name(m, lang()), id=m.get("id") or "",
+                                                   repo=MARK if public else repo, dir=up.get("dir", ""))).replace(MARK, repo)
+    return "\n".join(["# " + scrub(tr("packs.issue.title", pack=pack_name(m, lang()), upstream=up.get("name", ""), v=fail["v"]), src), "",
+                      "| " + tr("packs.issue.head") + " | --- |", pack_row(),
                       row("packs.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
                       row("packs.issue.row_os", f"{platform.system()} {platform.machine()}"),
                       row("packs.issue.row_step", tr("packs.issue.step_" + fail.get("step", "files"))),
                       row("packs.issue.row_detail", fail.get("detail") or ""), row("packs.issue.row_files", "; ".join(files)),
-                      row("packs.issue.row_drill", "/packs check"), row("packs.issue.row_bot", meta.get("version") or "")])
+                      "| " + tr("packs.issue.row_drill") + " | /packs check |",   # 写死的命令，不过脱敏（同批 A）
+                      row("packs.issue.row_bot", (meta or {}).get("version") or "")])
 
 def pack_issue_draft(pid, meta, tell=None, cfg=None):
     """/packs issue 包：按最近一次没跟上的记录写一份议题草稿，存进实例目录，并私聊发给主人（规矩同批 A 第 9 条）。
