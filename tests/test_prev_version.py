@@ -218,7 +218,7 @@ class OriginMainNotPreviousStructure(unittest.TestCase):
 
 
 class PreviousRefBoundaryStructure(unittest.TestCase):
-    def scan(self, text, name='test_compat_sample.py'):
+    def scan(self, text, name='test_sample.py'):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / name
@@ -234,6 +234,19 @@ class PreviousRefBoundaryStructure(unittest.TestCase):
         bad = self.scan(text)
         self.assertEqual(len(bad), 1, bad)
         self.assertIn('没写为什么', bad[0][1])
+
+    def test_scanner_rejects_unexplained_previous_release_ref_in_a_compat_file(self):
+        text = 'def test_x():\n    ref = TB.previous_release_ref(repo)\n'
+        bad = self.scan(text, name='test_acc_member_names_compat.py')
+        self.assertEqual(len(bad), 1, bad)
+
+    def test_scanner_ignores_previous_release_ref_outside_boundary_tests(self):
+        text = (
+            'class PreviousReleaseRef:\n'
+            '    def test_x(self):\n'
+            '        ref = TB.previous_release_ref(repo)\n'
+        )
+        self.assertEqual(self.scan(text), [])
 
     def test_scanner_accepts_release_before_with_a_specific_version(self):
         text = (
