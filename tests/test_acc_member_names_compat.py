@@ -1,7 +1,7 @@
 """成员名字的兼容（议题 #134 约定 7、8）：老名字升级后照旧能用；升级、改名、建成员、派活、挂触发器之后还能退回上一个版本。
 
 Input:  test_member_team.Base（临时实例，项目 proj 有主负责人“负责人”，命令从它的任务里交）；
-        “上一个版本”＝git worktree 把 origin/main 检出到临时目录（YB_UNDER_TEST 指的那个仓库的 origin/main）
+        “上一个版本”＝tests/bases.py 的 previous_release_ref 在 YB_UNDER_TEST 指的仓库里找到的最近发布 tag，用 git worktree 检出到临时目录
 Output: unittest 结果
 Pos:    tests/ 下的盲验收用行为测试：只按约定和 main 上现有的公开入口写（命令、tasks.py 子命令、tests/bases.py 夹具），没看实现分支，内容全是虚构的。
         被测版本的代码路径用环境变量 YB_UNDER_TEST 传，默认当前仓库。换被测版本就在放着这份测试的仓库根目录跑：
@@ -219,16 +219,17 @@ def old_view_problems(after):
 
 
 class PrevVersion:
-    """上一个版本的代码：每个测试类用 git worktree 把 origin/main 检出到一个临时目录，类跑完删掉。"""
+    """上一个版本的代码：每个测试类用 git worktree 把最近的发布 tag 检出到一个临时目录，类跑完删掉。"""
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        ref = TB.previous_release_ref(UNDER)
         prev = Path(tempfile.mkdtemp(prefix="yb-prev-")).resolve()
         cls.addClassCleanup(drop_worktree, UNDER, prev)
-        r = subprocess.run(["git", "-C", str(UNDER), "worktree", "add", "--detach", str(prev), "origin/main"], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(UNDER), "worktree", "add", "--detach", str(prev), ref], capture_output=True, text=True)
         if r.returncode:
-            raise AssertionError(f"没法把 origin/main 检出成上一个版本（{UNDER}）：{(r.stderr or r.stdout).strip()[-400:]}")
+            raise AssertionError(f"没法把 {ref} 检出成上一个版本（{UNDER}）：{(r.stderr or r.stdout).strip()[-400:]}")
         cls.prev = prev
 
 
