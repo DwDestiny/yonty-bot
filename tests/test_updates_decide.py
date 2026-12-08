@@ -577,7 +577,7 @@ class PackUpstreamTest(Base):
         self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/a token=abc123\nOPEN {self.e.inst}/state/x')
         self.tick(); r = self.u.pack_issue_draft('sf', self.meta); self.assertNotIn('abc123', r)
         body = (self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8')
-        self.assertIn('FAILED <家目录>/a token=***\nOPEN <实例目录>/state/x', body); self.assertIn('<实例目录>', self.u.tr("packs.issue.instance_ph"))
+        self.assertIn('FAILED <家目录>/a token=***\nOPEN <实例目录>/state/x', body); self.assertIn('<实例目录>', self.u.tr("scrub.instance_ph"))
         for private in (str(self.e.home), str(self.e.inst), 'abc123'): self.assertNotIn(private, body)
 
     def test_issue_draft_scrubs_whole_secret_values_and_every_absolute_path(self):
@@ -597,6 +597,31 @@ class PackUpstreamTest(Base):
         m = {"id": "sf", "upstream": dict(self.UP, repo="file://" + str(self.e.base / 'up'))}
         fail = {"v": "0.15.52", "from": "0.15.51", "step": "selfcheck", "detail": "FAILED /srv/private-src/yonty-bot/tests/test_pack.py"}
         self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', self.u.pack_issue_text(m, fail, {})); self.assertIn('FAILED <路径>', self.u.pack_issue_text(m, fail, {}))
+
+    def test_scrub_masks_standalone_tokens_and_eats_whole_paths(self):
+        """脱敏兜底集中成 app/scrub.py（批 A 合并后两批共用）：单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-…、Google 的、JWT）和私钥块打码，
+        "api_key": "…" 这种带引号的写法也遮到行尾；绝对路径整段吃掉：带空格、冒号、括号的不留后半段，两行里的两条路径不并成一条。
+        依据的上游文件的相对路径照写；英文实例的记号也是英文；普通词（task-free、desk-based、太短的 sk-）不动。草稿的每一格都过它。"""
+        sc = lambda text, source=None: self.u.scrub(text, source)
+        for token in ('sk-live-secret-123', 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz', 'ghp_' + 'a1b2c3d4e5' * 3, 'gho_' + 'b1c2d3e4f5' * 3, 'github_pat_' + 'x1y2z3' * 6,
+                      'AKIAABCDEFGHIJKLMNOP', 'xoxb-123456789012-abcdefghijkl', 'AIza' + 'q' * 35, 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.eyJzaWciOiJhYmNkZWZnaGlr'):
+            self.assertEqual(sc('FAILED credential seen: ' + token + ' tail'), 'FAILED credential seen: *** tail', token)
+        self.assertEqual(sc('-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\nafter'), '***\nafter')
+        self.assertEqual(sc('{"api_key": "abc", "n": 1}\nX-Token: q w'), '{"api_key": ***\nX-Token: ***')
+        self.assertEqual(sc('task-free desk-based risk-taker sk-ab ghp_short AKza0123456789ABCDEF'), 'task-free desk-based risk-taker sk-ab ghp_short AKza0123456789ABCDEF')
+        for p in ('/srv/private dir/prod-credential.txt', '/srv/colon:dir/prod-credential.txt', '/srv/paren(dir)/prod-credential.txt', f'/srv/x {self.e.base}/w/y z/w.md'):
+            self.assertEqual(sc('FAILED ' + p + '\nnext line'), 'FAILED <路径>\nnext line', p)
+        self.assertEqual(sc('a /srv/x b/c.py:12 d\n/srv/e/f'), 'a <路径>:12 d\n<路径>')
+        for same in ('变了：workflow/plan.md, pstack/a.md', 'ou_x oc_y @x on_ab om_abc key value'):   # 写死的复现命令那一行不过脱敏
+            self.assertEqual(sc(same), same)
+        self.assertEqual(sc(f'see {self.src}/tests/test_pack.py {self.e.inst}/state/x {self.e.home}/w ~/proj/a/b.ts', str(self.src)), 'see <源码目录>/tests/test_pack.py <实例目录>/state/x <家目录>/w <家目录>/proj/a/b.ts')
+        self.assertEqual(sc('file:///srv/up 的 pstack/ 目录 by ou_abc123 @bob from https://x.invalid/a?u=1'), 'file://<路径> 的 pstack/ 目录 by <ID> <用户名> from <链接>')
+        self.assertEqual(self.u.scrubber.scrub('see /srv/private dir/x.py in ~/a by ou_abc123 @bob from https://x.invalid', 'en'), 'see <path> in <home>/a by <ID> <username> from <URL>')
+        m = {"id": "sf", "upstream": {"name": "pstack", "repo": "file:///srv/private dir/up", "dir": "pstack"}}
+        fail = {"v": "0.15.52", "from": "0.15.51", "step": "files", "changed": ["kit/ghp_" + 'a1b2c3d4e5' * 3 + ".md", "/srv/private dir/prod-credential.txt"], "unrecorded": [], "missing": []}
+        body = self.u.pack_issue_text(m, fail, {})
+        self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', body); self.assertIn('| 有变化的文件 | 变了：kit/***.md, <路径> |', body)
+        for private in ('ghp_', 'a1b2c3d4e5', 'prod-credential.txt', '/srv', 'private'): self.assertNotIn(private, body)
 
     def test_issue_send_needs_a_draft_a_repo_and_gh(self):
         self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()

@@ -536,20 +536,16 @@ def packs_text(ups):
 
 MARK = "\0up\0"   # 上游仓库是公开的网址时照写：先占位，这一行脱敏完再放回去
 
+def _scrub():
+    spec = importlib.util.spec_from_file_location("fcb_scrub_updates", os.path.join(ROOT, "scrub.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+scrubber = _scrub()
+
 def scrub(text, source=None):
-    """议题草稿里不留私人路径和密钥类的串，规矩同批 A 的 agent_updates.scrub（合并时收拢成一份）：网址、@用户名、飞书的 ID 换成记号；
-    实例目录、源码目录（source）、家目录换成各自的记号，别的绝对路径一律换成 <路径>；
-    token=、key=、Authorization: 这类后面的值到行尾整段遮掉（Authorization: Bearer 后面真正的密钥也在内），单独的 Bearer / Basic 后面那一段也遮。
-    依据的上游文件的相对路径（workflow/plan.md 这样）不是绝对路径，照写：草稿本来要说哪几个文件变了。"""
-    s = re.sub(r"https?://\S+", tr("packs.issue.url_ph"), str(text or ""))
-    for path, key in ((ROOT, "instance"), (source, "source"), (os.path.expanduser("~") or "", "home")):
-        if path: s = s.replace(path, tr(f"packs.issue.{key}_ph"))
-    s = re.sub(r"(?<![\w<>.\-])~(?=/)", tr("packs.issue.home_ph"), s)
-    s = re.sub(r"(?<![\w<>.\-])(?:/[\w.\-~@+%]+)+/?", tr("packs.issue.path_ph"), s)
-    s = re.sub(r"\b(?:ou|oc|om|on)_\w{4,}", tr("packs.issue.id_ph"), s)
-    s = re.sub(r"(?<![\w@])@[\w.\-]{2,}", tr("packs.issue.user_ph"), s)
-    s = re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)[^\n]*", r"\1***", s, flags=re.I)
-    return re.sub(r"(\b(?:bearer|basic)\s+)\S+", r"\1***", s, flags=re.I)
+    """议题草稿的一格过脱敏兜底（网址、ID、用户名、实例目录、源码目录、家目录、别的绝对路径换成记号，密钥类的串打码）：规矩和实现都在 scrub.py，
+    批 A 合并后两批共用那一份。依据的上游文件的相对路径（workflow/plan.md 这样）不是绝对路径，照写：草稿本来要说哪几个文件变了。"""
+    return scrubber.scrub(text, lang(), ROOT, source)
 
 def issue_path(pid, v): return os.path.join(ISSUE_DIR, f"{pid}-{v}.md")
 

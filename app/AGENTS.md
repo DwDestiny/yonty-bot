@@ -58,6 +58,7 @@
 | `rules_size.py` | 规则文件拼法和字节核对 |
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
+| `scrub.py` | 议题草稿脱敏的兜底：私人路径、ID、密钥类的串换成记号或打码 |
 | `setupjournal.py` | 换入日志和回滚事务记录 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tz.py` | 实例时区入口 |
