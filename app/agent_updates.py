@@ -10,7 +10,7 @@ Pos:    只由服务进程用，会话和任务触发不了。检测不装东西
         在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程；Claude Code 也是这一份，updates.use_claude 经 claude_live 写）；
         清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）。
 """
-import importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
+import copy, importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -89,15 +89,56 @@ def tup(v): return tuple(int(x) for x in v.split("."))
 def newer(a, b): return bool(a and b) and tup(a) > tup(b)
 
 
-def state():
+class RecordBroken(RuntimeError):
+    """state/agents-versions.json 在、读不出来（不是 JSON、不是一个对象、读的时候出错）。不吞成空记录：吞了的话下一次写盘就把在用的那一版（live）盖没了。
+    读坏了这份记录就不能信——写的一律停（改记录都先读盘，读不出来就抛，不拿内存里的盖掉盘上那一份），换版本、删旧版也不做，tick 每一拍告诉主人坏了、在哪、怎么办，
+    直到修好。agents.py 读同一份文件抛同名的那一种（live_bin），任务 runner 按失败收尾。"""
+
+
+_GOOD = {}   # 这个进程最后一次读好的那一份。盘上的读不出来以后只读的查法（在用的是哪一版、/agents 列表）按它答；写的不用它
+_BROKEN = [""]   # 已经告诉过主人的那次坏法（原因原文）：同一句不每分钟发一遍；读好了以后清掉，下次再坏再告诉
+
+
+def _read():
+    """读盘上那一份。文件不在（头一回）是空记录；在、读不出来抛 RecordBroken。读好了留一份深的拷贝在 _GOOD。"""
     try:
         with open(F, encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError): return {"agents": {}, "history": []}
+    except FileNotFoundError: return {"agents": {}, "history": []}
+    except (OSError, ValueError) as e: raise RecordBroken(f"{type(e).__name__}: {e}"[:200]) from e
+    if not isinstance(d, dict): raise RecordBroken("not an object"[:200])
     d.setdefault("agents", {}); d.setdefault("history", [])
+    _GOOD.clear(); _GOOD.update(copy.deepcopy(d))
     return d
 
 
+def state():
+    """盘上那一份。读不出来抛 RecordBroken（不许静默当空：空记录写回去就丢了在用的那一版）。"""
+    return _read()
+
+
+def good():
+    """只读的查法用的那一份：盘上的读不出来，就用这个进程最后一次读好的；从来没读好过照抛。"""
+    try: return _read()
+    except RecordBroken:
+        if _GOOD: return copy.deepcopy(_GOOD)
+        raise
+
+
+def broken_why():
+    """记录现在坏没坏：坏了返回原因原文，没坏是空串。"""
+    try: state()
+    except RecordBroken as e: return str(e)
+    return ""
+
+
+def broken_tell(tell, lang, e):
+    """告诉主人版本记录坏了、在哪、怎么办（agent_updates.tick 每一拍都走到这里）：同一次坏法只发一遍，发成了才记；修好以后清掉。"""
+    if _BROKEN[0] != str(e) and tell(tr("agents.record.broken", lang, path=F, why=e)): _BROKEN[0] = str(e)
+    return False
+
+
 def save(d):
+    _read()   # 盘上那一份读不出来就不写（RecordBroken）：坏文件留着给主人看，不拿内存里的盖掉它
     os.makedirs(os.path.dirname(F), exist_ok=True)
     fsio.write_json(F, d, 1)
 
@@ -162,7 +203,7 @@ def label(name): return (entries().get(name) or {}).get("label") or name
 def live(name, d=None):
     """这家在用的独立目录版本 {v, bin, prev}（更新闭环换上的，约定 6）：新起的任务和会话用它。没换过、文件没了返回 {}。
     记在实例状态文件里，智能体登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务进程的内存。Claude Code 也是这一份（updates.use_claude 经 claude_live 写）。"""
-    a = ((d or state())["agents"].get(name) or {}).get("live") or {}
+    a = ((d or good())["agents"].get(name) or {}).get("live") or {}   # 盘上的读不出来按最后一次读好的答（good）：这是只读的查法；删不删另由 prune、drop_ready、fetch_isolated 先读盘定
     b = a.get("bin") or ""
     return a if b and os.path.exists(b) else {}
 
@@ -635,6 +676,7 @@ def drop_ready(name, rdy=None):
     Claude Code 的目录一并删：updates.py 只按在用的和上一版留，待切换的不在其中，不删就会一代代积累。"""
     rdy = rdy if rdy is not None else (state()["agents"].get(name) or {}).get("ready") or {}
     if not rdy: return
+    state()   # 版本记录读不出来就不删（RecordBroken）：note 下面也会拦，这里先拦下，记录不动
     note(name, ready=None)
     v = rdy.get("v") or ""
     if not v: return
@@ -689,6 +731,7 @@ def prune(name, keep=KEEP):
     """独立目录只留最近几版：在用的和上一版总留着（约定 6：上一版的目录留着）；还没结束的任务钉住的那一版也留着，等任务结束了下一次清理再删（pinned_dirs）。
     Claude Code 的目录归 updates.py 管（同一个规矩），这里不动。"""
     if name == "claude": return
+    state()   # 版本记录读不出来就不删（RecordBroken）：哪一版在用、哪一版是上一版都拿不准
     lv = live(name)
     hold = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
     old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(os.path.dirname(iso_dir(name, "0"))) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]
@@ -893,7 +936,9 @@ def resume(name, agents_conf):
 # ---------- 看 ----------
 def rows(agents_conf):
     """每家一行数据：给 /agents、/status 和飞书卡片用。只读已存的记录，不查、不跑程序。"""
-    d, out = state(), []
+    try: d = good()
+    except RecordBroken: d = {"agents": {}, "history": []}   # 坏了、这个进程也没读过好的：列“还没查”，不装、不给按钮；坏的话由 list_text、status_line 说
+    out = []
     for n in configured(agents_conf):
         a, ent = d["agents"].get(n) or {}, entries()[n]
         cur, new = a.get("installed") or "", a.get("latest") or ""
@@ -909,17 +954,20 @@ def rows(agents_conf):
     return out
 
 
-def status_line(agents_conf):
-    """/status 里的一行；还没查过就是空串。"""
+def status_line(agents_conf, lang="zh"):
+    """/status 里的一行；还没查过就是空串。版本记录坏了（读不出来）这一行就说坏了、在哪、怎么办，别的照旧。"""
+    head = "Agent 程序："
+    if broken := broken_why(): return head + tr("agents.record.broken", lang, path=F, why=broken)
     rs = [r for r in rows(agents_conf) if r["checked"]]
     if not rs: return ""
     def one(r):
         if not r["installed"]: return f"{r['label']} 没装好" + r["how"]
         return f"{r['label']} {r['installed']}" + (f"（有新版 {r['latest']}）" if r["new"] else "") + (f"（暂停派活）" if r["paused"] else "")
-    return "Agent 程序：" + "；".join(one(r) for r in rs) + ("，/agents 看详情" if any(r["new"] or r["paused"] for r in rs) else "")
+    return head + "；".join(one(r) for r in rs) + ("，/agents 看详情" if any(r["new"] or r["paused"] for r in rs) else "")
 
 
 def list_text(agents_conf, lang="zh"):
+    if broken := broken_why(): return tr("agents.record.broken", lang, path=F, why=broken)
     rs = rows(agents_conf)
     if not any(r["checked"] for r in rs): return "还没查过 Agent 程序的版本，发 /agents check 现在查。"
     last = state().get("last") or 0
@@ -955,6 +1003,8 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。
     “没有在跑的任务”要查过才算：没拿到 running 就用服务自己查的那个（running_tasks），查不了当作有在跑、这次不开始，记一条决策日志。"""
     if not cfg.get("enabled", True): return
+    try: state()
+    except RecordBroken as e: return broken_tell(tell, lang, e)   # 版本记录坏了：这一拍什么都不做（不查、不换、不删），告诉主人坏了、在哪、怎么办
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
     for r in rows(agents_conf):
@@ -1082,7 +1132,14 @@ def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
 
 
 def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None, lang="zh"):
-    """/agents …：不带参数列出；check 现在查；update 名字、resume 名字只有主人能用，耗时的放到后台做，做完再说。"""
+    """/agents …：不带参数列出；check 现在查；update 名字、resume 名字只有主人能用，耗时的放到后台做，做完再说。
+    版本记录坏了（RecordBroken）：哪个命令都不做，回话就是“坏了、在哪、怎么办”。"""
+    if broken := broken_why(): return tr("agents.record.broken", lang, path=F, why=broken)   # 先说清楚再决定放不放后台：check 是放后台的，坏文件在后台才读到就只剩一条日志
+    try: return _command(text, agents_conf, owner, running, meta, tell, decide, tasks_conf, lang)
+    except RecordBroken as e: return tr("agents.record.broken", lang, path=F, why=e)
+
+
+def _command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None, lang="zh"):
     a = text.split()[1:]
     aa = agent_adapters()
     if not a:
@@ -1117,7 +1174,13 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_co
 
 
 def request_update(name, agents_conf, running, meta, tell, decide=None, lang="zh"):
-    """更新入口，斜杠命令和飞书卡片的按钮共用：先同步查得了的条件，过了就放到后台装，做完用 tell 报结果。返回 (开始了没有, 回话)。"""
+    """更新入口，斜杠命令和飞书卡片的按钮共用：先同步查得了的条件，过了就放到后台装，做完用 tell 报结果。返回 (开始了没有, 回话)。
+    版本记录坏了（RecordBroken）：不开始，回话就是“坏了、在哪、怎么办”。"""
+    try: return _request_update(name, agents_conf, running, meta, tell, decide, lang)
+    except RecordBroken as e: return False, tr("agents.record.broken", lang, path=F, why=e)
+
+
+def _request_update(name, agents_conf, running, meta, tell, decide=None, lang="zh"):
     ent = entries().get(name) or {}
     if not ent.get("update"): return False, f"{ent.get('label') or name} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
     busy, unknown = running_tasks(name, running, decide, lang)

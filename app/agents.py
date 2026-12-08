@@ -101,15 +101,24 @@ VERSIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "ag
 _LIVE = {}   # 读过的那一份：VERSIONS 的 (inode, 修改时间, 大小) -> 各家在用的独立目录版程序 {家: 真实路径}。文件换了一次才重读
 
 
+class RecordBroken(RuntimeError):
+    """agents-versions.json 在、读不出来（不是 JSON、不是一个对象、读的时候出错）。不吞成“没换过”：吞了任务就按 PATH 里那一版开工，钉进任务记录的也不是在用的那一版。
+    抛出这一种，任务 runner 按失败收尾（tasks_run.run），不留在 running。"""
+
+
 def live_bin(name):
     """这家在用的独立目录版程序（更新闭环换上的：VERSIONS 里这家记的 live.bin）。以盘上的为准，每次都核对文件换没换：
     任务 runner（python tasks.py run）是另一个进程，看不到服务进程的内存——换版以后新开的任务读盘就拿到新版，钉进任务记录的也是它；服务重启后也不用谁再放回来。
-    没换过、那一份程序已经不在了返回空串（照原来的查法）。记录文件坏了就让它抛出来，不吞成“没换过”。"""
+    没换过、那一份程序已经不在了返回空串（照原来的查法）。记录文件坏了抛 RecordBroken，不吞成“没换过”。"""
     if not os.path.exists(VERSIONS): return ""
     st = os.stat(VERSIONS)
     key = (st.st_ino, st.st_mtime_ns, st.st_size)
     if _LIVE.get("key") != key:
-        with open(VERSIONS, encoding="utf-8") as f: d = json.load(f)
+        try:
+            with open(VERSIONS, encoding="utf-8") as f: d = json.load(f)
+        except (OSError, ValueError) as e:
+            _LIVE.clear(); raise RecordBroken(f"{VERSIONS}: {type(e).__name__}: {e}"[:300]) from e
+        if not isinstance(d, dict): _LIVE.clear(); raise RecordBroken(f"{VERSIONS}: not an object"[:300])
         _LIVE.clear(); _LIVE["key"] = key
         _LIVE["bins"] = {n: os.path.realpath(x["live"]["bin"]) for n, x in (d.get("agents") or {}).items()
                          if isinstance(x, dict) and isinstance(x.get("live"), dict) and isinstance(x["live"].get("bin"), str) and x["live"]["bin"]}

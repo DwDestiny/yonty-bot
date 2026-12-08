@@ -772,6 +772,9 @@ def run(tid):
     try: return tk._run(tid)
     except tk.StaleTurn as e:
         tk.decide("旧轮次丢弃", task=tk.ref(t), why=str(e)[:300])
+    except agents.RecordBroken as e:   # 开工前解析在用的程序，版本记录读不出来（拿不准是哪一版就不开工）：按失败交回、带上原因，不留在 running
+        tk.update(tid, status="failed")
+        tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.record_broken_why", why=str(e)[:300])))
     finally: tk.FENCE.pop(tid, None)
 
 
@@ -808,7 +811,7 @@ def _run(tid):
             return
         if (t.get("model") or "") != rmodel["model"] or (t.get("effort") or "") != rmodel["effort"]:
             t = tk.update(tid, model=rmodel["model"], effort=rmodel["effort"])
-    if not agents.task_pin(t, ag0) and (pin := agents.pin_path(ag0)): t = tk.update(tid, prog={"agent": ag0.name, "path": pin})   # 开工时记下用的程序路径（换了智能体、文件没了就重记；Claude Code 也记）：更新闭环换了版本，这个任务后面每一轮还用开工时这一份
+    if not agents.task_pin(t, ag0) and (pin := agents.pin_path(ag0)): t = tk.update(tid, prog={"agent": ag0.name, "path": pin})   # 更新闭环换了版本，这个任务后面每一轮还用开工时这一份
     if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = t["origin"]
