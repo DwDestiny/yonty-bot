@@ -6,7 +6,7 @@ Pos:    scripts/ 下的共享清单；改实例顶层结构只改这里
 """
 
 CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json")
-CODE_DIRS = ("channels",)   # 代码目录另列：CODE 里只放文件，实例和测试夹具都照它逐个 read_text/copy
+CODE_DIRS = ("channels", "platforms")   # 代码目录另列：CODE 里只放文件，实例和测试夹具都照它逐个 read_text/copy
 HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 # scaffold 在实例顶层建的软链：顶层的 current 另有专门处理，不在这份清单里

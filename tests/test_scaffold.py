@@ -46,8 +46,32 @@ class ScaffoldTest(unittest.TestCase):
     def test_scaffold_succeeds(self):
         self.assertEqual(self.out.returncode, 0, self.out.stderr)
         for f in ['bridge.py', 'rules.md', 'claude-settings.json', 'hooks/lark_identity.py', 'hooks/private_guard.py',
-                  'hooks/wecom_guard.py']:
+                  'hooks/wecom_guard.py', 'platforms/__init__.py', 'platforms/base.py', 'platforms/github.py', 'platforms/codeup.py']:
             self.assertTrue((self.inst / f).exists(), f)
+        self.assertEqual(os.readlink(self.inst / 'platforms'), 'current/platforms')
+        self.assertEqual((self.inst / 'platforms' / '__init__.py').read_text(encoding='utf-8'),
+                         (ROOT / 'app' / 'platforms' / '__init__.py').read_text(encoding='utf-8'))
+
+    def test_plain_directories_with_same_names_are_moved_aside_not_deleted(self):
+        """实例顶层已经有主人自己放的 platforms/、hooks/ 普通目录：换成软链前挪到 <名字>.before-<时间戳>/，内容保留，输出说清挪到了哪。"""
+        with tempfile.TemporaryDirectory() as d:
+            home, inst = Path(d) / 'home', Path(d) / 'home' / 'bots' / 'plain-dirs'
+            inst.mkdir(parents=True); (home / 'work').mkdir()
+            cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+            (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            for name in ('platforms', 'hooks'):
+                (inst / name).mkdir()
+                (inst / name / 'keep.txt').write_text('keep ' + name + '\n', encoding='utf-8')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=dict(os.environ, HOME=str(home)))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for name in ('platforms', 'hooks'):
+                backups = list(inst.glob(name + '.before-*'))
+                self.assertEqual(len(backups), 1, name)
+                self.assertEqual((backups[0] / 'keep.txt').read_text(encoding='utf-8'), 'keep ' + name + '\n')
+                self.assertEqual(os.readlink(inst / name), 'current/' + name)
+                self.assertIn(str(backups[0]), r.stdout)
+            self.assertIn('内容没有删', r.stdout)
 
     def test_rules_rendered(self):
         rules = (self.inst / 'rules.md').read_text(encoding='utf-8')
