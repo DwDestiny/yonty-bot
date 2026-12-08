@@ -15,6 +15,10 @@ class FeishuChannel(Channel):
                 quote_by_id=True, topics=True, key_prefix="", addressed_only=False, fold=True,
                 async_send=False, max_chars=18000, max_bytes=None, id_kind="open_id")
 
+    def __init__(self, host, cfg=None):
+        super().__init__(host, cfg)
+        self.caps.max_chars = getattr(host, "MAX_REPLY_CHARS", self.caps.max_chars)
+
     @property
     def owner_id(self):
         return getattr(self.host, "OWNER_OPEN_ID", "")

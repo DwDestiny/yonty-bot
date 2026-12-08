@@ -43,7 +43,8 @@ class FakeChannel(Channel):
         return "fake_out" + str(self._n)
 
     def _entry(self, op, to="", text="", key=None, **extra):
-        row = {"channel": self.name, "op": op, "to": to, "text": text, "key": key}
+        row = {"channel": self.name, "op": op, "to": to, "text": text, "key": key,
+               "chat_id": None, "user_id": None, "message_id": None, "question": None}
         row.update(extra)
         self._out.append(row)
         return row
@@ -55,10 +56,7 @@ class FakeChannel(Channel):
         self._out.clear()
 
     def _would_send(self):
-        if self.fail_next:
-            self.fail_next = False
-            return False
-        return True
+        return not self.fail_next
 
     def reply(self, msg, text, in_thread=False, key=None):
         if not self._would_send(): return False

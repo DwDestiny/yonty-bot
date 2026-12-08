@@ -17,6 +17,10 @@ class WecomChannel(Channel):
                 quote_by_id=False, topics=False, key_prefix="wx:", addressed_only=True, fold=False,
                 async_send=True, max_chars=None, max_bytes=20000, id_kind="userid")
 
+    def __init__(self, host, cfg=None):
+        super().__init__(host, cfg)
+        self.caps.max_bytes = getattr(host, "WECOM_MAX_BYTES", self.caps.max_bytes)
+
     @property
     def owner_id(self):
         return (getattr(self.host, "WECOM", {}) or {}).get("owner_userid", "")
