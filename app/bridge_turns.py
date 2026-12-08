@@ -229,7 +229,7 @@ def _session_can_compact(s):
 class AgentTrouble(Exception): pass
 
 
-def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None):
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
     否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。
@@ -244,7 +244,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          cwd=cwd or br.WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
     if act:
-        act["p"] = p
+        act["p"] = p; act["term_first"] = term_first
         if act.get("cancel"): br.cancel_turn(act)   # 起进程的瞬间被撤回
     # 命令行（tasks.py send/act）问 bridge 认出是哪个会话（不带主人身份）：登记只在本进程内存里，环境变量、文件都不算数
     br.grant(p.pid, {"key": env.get("FCB_SESSION_KEY", ""), "hop": int(env.get("FCB_HOP") or 0),
@@ -269,11 +269,11 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
             try: line = q.get(timeout=max(0.1, wait))
             except queue.Empty: line = ""
             if line == "" and time.time() >= deadline:
-                p.kill(); p.wait(); flush()
+                (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise subprocess.TimeoutExpired(cmd, br.CLAUDE_TIMEOUT)
             if line is None: break
             if line == "" and st["idle"] and st["bg"] and yield_to and yield_to():   # 一秒没动静才看：有新输出先读完，模型可能正接着说
-                br.kill_tree(p.pid); p.wait()
+                br.kill_tree(p.pid, term_first=term_first); p.wait()
                 st["cut"] = st["bgd"] or ["后台任务"]
                 break
             if not line: continue
@@ -282,7 +282,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
             except ValueError: continue
             objs = feed.feed(o) if feed is not None else [o]   # 别家智能体的事件先翻成 Claude 的形状
             if feed is not None and feed.trouble:   # 护栏没管到某一步、模型不对、请求超限：立刻停
-                p.kill(); p.wait(); flush()
+                (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
                 if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
@@ -660,7 +660,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
-    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws)
+    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws, term_first=(name == "agy" and conf.get("transport") == "acp"))
     except br.AgentTrouble as e: trouble, tail = str(e), ""
     except OSError as e:
         br.log.error("%s %s did not start: %s", name, key, e)
