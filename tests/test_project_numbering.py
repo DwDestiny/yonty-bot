@@ -27,7 +27,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import legacy_marks  # noqa: E402
-from bases import repo_files  # noqa: E402
+from bases import copy_code_dirs, repo_files  # noqa: E402
 import uuid
 from pathlib import Path
 
@@ -94,6 +94,7 @@ class Env:
         (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         for f in (p for p in repo_files('app') if p.parent == TEMPLATES and p.suffix == '.py'):   # 负责人可能新增模块，整个 app/*.py 都带上
             (self.inst / f.name).write_text(f.read_text(encoding='utf-8'), encoding='utf-8')
+        copy_code_dirs(self.inst)   # 整个 app/*.py 都带上，app/ 下的代码目录（app/channels/）也带上：发消息走渠道对象
         shutil.copytree(TEMPLATES / 'roles', self.inst / 'roles')
         gh = self.inst / 'hooks' / 'git'; gh.mkdir(parents=True)
         shutil.copy(TEMPLATES / 'hooks' / 'git' / 'fcb-githook', gh / 'fcb-githook')

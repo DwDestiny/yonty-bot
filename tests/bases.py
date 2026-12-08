@@ -52,6 +52,13 @@ def scaffold_code():
     return scaffold_manifest().CODE
 
 
+def copy_code_dirs(inst):
+    """把代码目录（清单里的 CODE_DIRS，现在是 app/channels/）整份拷进手工搭的实例。发消息走渠道对象，实例里没有渠道层，一发就报错。"""
+    import shutil
+    for d in scaffold_manifest().CODE_DIRS:
+        shutil.copytree(TEMPLATES / d, Path(inst) / d)
+
+
 def scaffold_hooks():
     """实例里要放的钩子文件。"""
     return scaffold_manifest().HOOKS
