@@ -315,7 +315,8 @@ class AgentTest(unittest.TestCase):
         r = subprocess.run(['git', '-C', str(self.e.repo), 'ls-remote', '--heads', 'origin', t['branch']], capture_output=True, text=True).stdout
         self.assertIn(t['branch'], r, '沙箱里没有凭据，由服务推分支')
         self.assertNotIn('GLM-5.4', self.t.sibling(t).get('heads') or {}, '不能分叉的会话不当负责人会话')
-        self.assertIn('一次过 1 个', self.t.agents.report(self.t._me()))
+        rep = self.t.agents.report(self.t._me())
+        self.assertIn('一次过 1 个', rep); self.assertNotIn('试点', rep)
 
     def test_failed_verify_hands_over_with_summary(self):
         t = self.go('bad')
@@ -345,8 +346,10 @@ class AgentTest(unittest.TestCase):
         pm = {'model': 'sonnet', 'effort': 'high', 'auto_model': True}
         f = lambda owner=True, pm=pm, **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, owner, '')[0].get('agent')
         self.assertEqual(f(), 'zcode')
-        for k in ({'agent': 'claude'}, {'verify': ''}, {'role': '评审'}, {'accept': True}, {'repo': '/x'}, {'title': '改登录'}, {'files': ['a.vue']}):
+        for k in ({'agent': 'claude'}, {'verify': ''}, {'role': '评审'}, {'accept': True}, {'title': '改登录'}, {'files': ['a.vue']}):
             self.assertIsNone(f(**k), k)
+        self.assertEqual(f(repo='/x'), 'zcode', '仓库不按智能体划：权限跟成员走，没点名的活也不看智能体配置里的仓库')
+        self.assertEqual(f(role='评审', agent='zcode'), 'zcode', '点名了，角色就不是闸门')
         self.assertEqual(f(owner=False), 'zcode', '同事派的也一样：服务是主人一个人的助理'); self.assertIsNone(f(pm=dict(pm, auto_model=False))); self.assertIsNone(f(pm=dict(pm, jev={'risk': 0.8}))); self.assertIsNone(f(pm=dict(pm, jev={'risk': 0.35})))   # 以前 0.35 起用 opus、不给 ZCode，这条线没动
         self.assertEqual(f(title='改登录', agent='zcode'), 'zcode', '点名了就不按关键词挡')
         self.e.task(agent_first='zcode', status='cancelled'); self.e.task(agent_first='zcode', agent_out='infra', status='done')
@@ -874,11 +877,34 @@ time.sleep(30)
         self.assertEqual(self.t.agents.ALIAS['antigravity'], 'agy')
         self.assertEqual((f(agent='agy').get('agent'), f(agent='agy').get('model')), ('agy', AGY_MODEL))
         self.assertIsNone(f().get('agent'), '没点名不自动派给 agy')
-        self.assertIsNone(f(agent='agy', role='宣发').get('agent'), '默认只接开发类')
-        self.conf['roles'] = ['宣发']
-        self.assertEqual(f(agent='agy', role='宣发').get('agent'), 'agy', '配置 roles 后能接宣发')
+        self.assertEqual(f(agent='agy', role='宣发').get('agent'), 'agy', '角色不看：权限跟成员走，tasks.agents.<家>.roles 已停用')
         self.t.T['agents'] = {'zcode': {'cmd': ['/bin/true'], 'model': 'GLM-5.4', 'repos': [str(self.e.repo)]}}
         self.assertIsNone(f(agent='agy').get('agent'), '点名 agy 但没配：留给 Claude，不变成 ZCode')
+
+    def test_repos_and_roles_lists_do_not_gate_agy(self):
+        """权限跟成员走，不按智能体划：tasks.agents.agy 的 repos 是空名单、roles 不含开发，点名 agy 的活照样接，缺省、选用、可用清单都不看名单。"""
+        tk = self.t._me()
+        self.conf.update(repos=[], roles=['宣发'])
+        base = {'role': '开发', 'verify': 'true', 'title': '加接口', 'brief': '后端', 'repo': str(self.e.repo)}
+        pm = {'model': 'sonnet', 'effort': 'high', 'auto_model': True}
+        got, why = self.t.agents.pick(tk, dict(base, agent='agy'), pm, True, '')
+        self.assertEqual((got.get('agent'), why), ('agy', ''))
+        z = self.t.agents.Agy(self.t.agents.profile(tk, 'agy', probe=False).get('conf') or {})
+        self.assertEqual(self.t.agents.unfit(tk, z, dict(base), True, ''), '')
+        self.assertEqual(self.t.agents.unfit(tk, z, dict(base, repo='/somewhere/else', role='宣发'), True, ''), '')
+        self.assertEqual(tk.agents.explicit_agent_error(tk, 'agy', str(self.e.repo)), ('agy', ''))
+        self.assertEqual(tk.agents.explicit_agent_error(tk, 'antigravity', '别的项目'), ('agy', ''))
+        self.assertEqual([x['name'] for x in tk.agents.available(tk, '/somewhere/else') if x['usable'] and x['in_repo']], ['claude', 'agy'])
+        avail = self.t.agents.task_agent_availability(tk, '/somewhere/else')
+        self.assertTrue(any('agy' in a.lower() or 'antigravity' in a.lower() for a in avail), avail)
+        d = tk.agents.default_for(tk, 'task_run', '/somewhere/else', skip=())
+        self.assertNotIn('not_in_repo', [s['status'] for s in d.get('skipped') or []], d)
+        # 接不了的原因里只说能力：没有“试点”“可用范围”
+        self.t.T['agents'] = {'agy': {'model': AGY_MODEL, 'bin': str(self.e.base / 'no-such-agy'), 'repos': [str(self.e.repo)]}}
+        name, why = tk.agents.explicit_agent_error(tk, 'agy', str(self.e.repo))
+        self.assertEqual(name, '')
+        for w in ('试点', '可用范围', '不在'): self.assertNotIn(w, why)
+        self.assertIn('agy', why.lower())
 
 
 FAKE_PI = textwrap.dedent('''
@@ -1157,7 +1183,7 @@ class PiTest(OtherAgentBase):
         f = lambda **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, True, '')[0]
         self.assertEqual((f(agent='pi').get('agent'), f(agent='pi').get('model')), ('pi', PI_MODEL))
         self.assertIsNone(f().get('agent'), '没点名不自动派')
-        self.assertIsNone(f(agent='pi', repo='/x').get('agent'), '不在配置 repos 里的仓库不接')
+        self.assertEqual(f(agent='pi', repo='/x').get('agent'), 'pi', '仓库不按智能体划：权限跟成员走，配置里的 repos 名单不参与判断')
         u = self.t.agents.Pi(self.conf).usage(self.t._me()); self.assertFalse(u['ok']); self.assertIn('第三方', u['note'])
 
 

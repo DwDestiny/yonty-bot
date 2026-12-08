@@ -90,8 +90,8 @@ class ListCommandTest(ChoiceBase):
         r, x = self.run_agents('--do', 'list', '--repo', 'proj')
         got = {x['name']: x for x in x['agents']}
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse(got['agy']['in_repo'], 'repos 空名单不含这个项目')
-        self.assertTrue(got['devin']['in_repo'], '项目短名要解析成仓库真实路径再比')
+        self.assertTrue(got['agy']['in_repo'], 'repos 空名单不参与判断：权限跟成员走，智能体不按仓库划')
+        self.assertTrue(got['devin']['in_repo'])
         self.assertTrue(got['claude']['in_repo'])
         self.assertFalse((self.dir / 'calls.jsonl').exists(), '两条命令都不能执行假 CLI')
 
@@ -144,7 +144,8 @@ class ChooseLogicTest(ChoiceBase):
             if position == 'prefer': return self.t.agents.resolve_choice(self.t._me(), target, repo='proj')
             return self.t.agents.resolve_choice(self.t._me(), filler, [target], repo='proj')
 
-    def test_every_status_by_repo_and_prefer_fallback_position(self):
+    def test_every_status_by_prefer_fallback_position(self):
+        """每种状态、点名还是备选：结果只看状态。repos 名单写着本仓库还是别处（in_repo）不影响：权限跟成员走，智能体不按仓库划。"""
         for status in STATUSES:
             for in_repo in (True, False):
                 for pos in ('prefer', 'fallback'):
@@ -153,14 +154,13 @@ class ChooseLogicTest(ChoiceBase):
                         r = self.choose_with_matrix(target, status, in_repo, pos)
                         mine = [x for x in r['tried'] if x['name'] == target]
                         self.assertEqual(len(mine), 1, r)
-                        if status == 'ok' and in_repo:
+                        if status == 'ok':
                             self.assertTrue(r['ok'], r); self.assertEqual(r['agent'], target)
                             self.assertEqual(r['fell_back'], pos == 'fallback')
                             self.assertEqual(mine[0]['status'], 'ok')
                         else:
                             self.assertFalse(r['ok'], r)
-                            want = status if status != 'ok' else 'not_in_repo'
-                            self.assertEqual(mine[0]['status'], want, r)
+                            self.assertEqual(mine[0]['status'], status, r)
                             self.assertIn(target, r['error'])
 
     def test_alias_duplicate_unknown_and_note(self):

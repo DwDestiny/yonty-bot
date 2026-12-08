@@ -259,7 +259,7 @@ Yonty Bot 是独立项目，与 Anthropic 无关。它是驱动本机官方命�
 
 ## 现在的限制
 
-- 主线是 Claude Code。Antigravity（agy）、Devin、Pi 能当成员和任务的智能体，细节见 [docs/config.md](docs/config.md)；ZCode 是默认关闭的试点，启动器要自己提供。Codex 还没有实现。
+- 主线是 Claude Code。Antigravity（agy）、Devin、Pi 能当成员和任务的智能体，细节见 [docs/config.md](docs/config.md)；ZCode 默认关闭，启动器要自己提供。Codex 还没有实现。
 - Devin 云端会话（可选）按套餐额度计，不过本机的钩子；云端免费档官方不让服务开的会话用。
 - 没写验证命令的任务，服务不复核。只读角色没有提交时也不跑验证。
 - 固定负责人的记录、先写验收测试，在真实项目上的数据还在积累。

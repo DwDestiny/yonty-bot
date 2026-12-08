@@ -182,13 +182,14 @@ class PurposeCapabilityTest(DefaultAgentCase):
 
 
 class RepoAndFailureTest(DefaultAgentCase):
-    def test_in_repo_is_part_of_the_same_judgment(self):
+    def test_repos_list_is_not_part_of_the_judgment(self):
+        """权限跟成员走，智能体不按仓库划：agy 的 repos 是空名单，带项目查缺省时照样选它，skipped 里没有它。"""
         self.set_agents({'agy': {'bin': str(self.dir / 'agy'), 'model': 'gemini-4-neon-high', 'repos': []},
                          'devin': {'bin': str(self.dir / 'devin'), 'model': 'swe-2-1-max', 'repos': [str(self.e.repo)]}})
         self.set_tasks(agents_order=['agy', 'devin', 'claude', 'pi', 'zcode'])
         d = self.direct('task_run', 'proj')
-        self.assertEqual((d['ok'], d['agent']), (True, 'devin'), d)
-        self.assertEqual((d['skipped'][0]['name'], d['skipped'][0]['status']), ('agy', 'not_in_repo'), d)
+        self.assertEqual((d['ok'], d['agent']), (True, 'agy'), d)
+        self.assertEqual(d['skipped'], [], d)
 
     def test_all_unavailable_failure_lists_every_candidate(self):
         self.hide_claude()

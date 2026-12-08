@@ -16,7 +16,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from bases import BOT, OWNER, ROOT, TEMPLATES  # noqa: E402
+import agents as harness  # noqa: E402  迁移后“这一家算不算主人配过”以运行代码的 profile 为准
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -411,6 +413,83 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(self.bash('private_guard.py', p, 'find ~/notes/kb -name x').returncode, 2)
         self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb'}).returncode, 2)
         self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb/concepts'}).returncode, 0)
+
+
+class HarnessListsMigrationTest(unittest.TestCase):
+    """升级迁移：tasks.agents.<家> 的 repos、roles 是按智能体划的名单，已停用（权限跟成员走）。升级（scaffold 重跑已装好的实例）时从 config.json 删掉这两个键：
+    经 fsio.patch_json 只动它们，别的字节（排版、键顺序、其余配置）原样留下；tasks.agents.devin.cloud.repos 是云端机器要挂的仓库，不是名单，保留；
+    删完说一声。没写这两个键的实例什么都不动、也不提。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / 'home'
+        self.inst = self.home / 'bots' / 'lists'
+        self.inst.mkdir(parents=True)
+        (self.home / 'work').mkdir()
+        cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.home / 'work'), timezone='Asia/Shanghai')
+        self.write(cfg)
+        self.env = dict(os.environ, HOME=str(self.home))
+        self.fresh = self.run_scaffold()
+
+    def write(self, cfg):
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    def read(self):
+        return (self.inst / 'config.json').read_text(encoding='utf-8')
+
+    def run_scaffold(self):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
+                              capture_output=True, text=True, env=self.env, timeout=120)
+
+    def meta(self):
+        return json.loads((self.inst / 'yonty-bot.json').read_text(encoding='utf-8'))
+
+    def add_lists(self):
+        """老实例的样子：按智能体划的名单还写在配置里。"""
+        cfg = json.loads(self.read()); ag = cfg['tasks']['agents']
+        ag['agy'] = {'model': 'gemini-4-neon-low', 'repos': [], 'roles': ['宣发']}   # 名单之外还有别的键：删完这一家还在
+        ag['zcode'] = {'repos': ['/elsewhere'], 'roles': []}   # 只写了名单：删完这一家留成空对象 {}，还是“主人显式配过”
+        ag['pi'].update(repos=[], roles=[])
+        ag['devin'] = {'model': 'swe-2-1-max', 'repos': [], 'roles': [], 'tools': ['ls'], 'cloud': {'on': False, 'repos': ['owner/name']}}
+        self.write(cfg)
+        return cfg
+
+    def test_upgrade_drops_lists_keeps_every_other_byte_and_tells(self):
+        self.assertEqual(self.fresh.returncode, 0, self.fresh.stderr + self.fresh.stdout)
+        self.assertNotIn('已停用', self.fresh.stdout, '新实例没写名单：不提')
+        cfg = self.add_lists()
+        want = json.loads(json.dumps(cfg)); wa = want['tasks']['agents']
+        wa['zcode'] = {}
+        for n in ('agy', 'devin', 'pi'):
+            for k in ('repos', 'roles'): wa[n].pop(k)
+        r = self.run_scaffold()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        after = self.read()
+        self.assertEqual(re.sub(r'\{\s*\}', '{}', after), json.dumps(want, ensure_ascii=False, indent=2) + '\n',
+                         '只少了那两个键，别的字节逐字不变（删空的那一家只留下原来的缩进和换行）')
+        self.assertEqual(json.loads(after), want)
+        self.assertEqual(json.loads(after)['tasks']['agents']['devin']['cloud']['repos'], ['owner/name'], 'cloud.repos 不是权限名单，保留')
+        self.assertEqual(json.loads(after)['tasks']['agents']['agy'], {'model': 'gemini-4-neon-low'})
+        # 只写了名单的那家删完是 {}，不删家：“主人显式配过”的语义不变（删了家就变成自动发现的那一类）
+        agents = json.loads(after)['tasks']['agents']
+        self.assertEqual(agents['zcode'], {})
+        info = harness.profile({'agents': agents}, 'zcode', probe=False)
+        self.assertTrue(info['configured'], '迁移后还是主人显式配过的那一家'); self.assertFalse(info['discovered'])
+        gone = dict(agents); del gone['zcode']
+        self.assertFalse(harness.profile({'agents': gone}, 'zcode', probe=False)['configured'], '对照：整家删了才算没配')
+        # 按配置里的顺序：智能体排在样例里的先后会变（样例后来加了 agy 一段），照写进去的配置算，不写死名单
+        dropped = [f'tasks.agents.{n}.{k}' for n, v in cfg['tasks']['agents'].items() if isinstance(v, dict) for k in ('repos', 'roles')]
+        self.assertEqual(sorted(dropped), sorted(f'tasks.agents.{n}.{k}' for n in ('pi', 'agy', 'zcode', 'devin') for k in ('repos', 'roles')), '四家的两个键都记了')
+        self.assertEqual(self.meta().get('harness_lists_dropped'), dropped, '生成记录里记下删了哪些：/upgrade 的回执从这里取')
+        self.assertIn('按智能体划的仓库、角色名单已停用，权限跟成员走', r.stdout)
+        for k in dropped: self.assertIn(k, r.stdout)
+        # 再升一次：没有名单可删，配置一个字不动，也不再提
+        r2 = self.run_scaffold()
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertEqual(self.read(), after)
+        self.assertNotIn('已停用', r2.stdout)
+        self.assertEqual(self.meta().get('harness_lists_dropped'), [])
 
 
 class ProjectWorkflowDenyTest(unittest.TestCase):

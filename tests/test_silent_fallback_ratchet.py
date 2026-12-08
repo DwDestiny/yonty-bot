@@ -70,7 +70,6 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/agents.py', '_valid', 'return-default', 'return False'): 1,   # 形状不符就是拒绝这条上报，结果显式回给钩子
  ('app/agents.py', 'close', 'pass', 'pass'): 3,   # 临时套接字已经关掉或删掉是收尾竞态
  ('app/agents.py', '_program', 'return-default', 'return ""'): 1,
- ('app/agents.py', '_project_repo', 'pass', 'pass'): 1,
  ('app/agents.py', 'go', 'pass', 'pass'): 1,
  ('app/agents.py', 'paused', 'return-default', 'return ""'): 1,
  ('app/agents.py', 'permission', 'assign-default', 'allow = False'): 1,   # ACP 权限复核本身出错必须往严的方向答拒绝；应答就是这次工具的拒绝结果，不把异常吞成放行或继续跑
