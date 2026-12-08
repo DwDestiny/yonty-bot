@@ -644,14 +644,16 @@ class PackUpstreamTest(Base):
 
     def test_gh_path_follows_the_program_lookup_rule(self):
         """提交议题用的 gh 按 agents._exe 找（和智能体的程序同一个入口）：PATH 只认绝对项，取到的是真实路径，排在后面的真 gh 轮不到；
-        找不到给空串，不退回按名字找。PATH 由测试给全，本机装没装 gh 不关测试的事。"""
+        找不到给空串，不退回按名字找。PATH 由测试给全，本机装没装 gh 不关测试的事：系统底座里装着 gh 的目录不带
+        （CI 的 /usr/bin 里就有一个还登录着的），所以“找不到”那一格在装了 gh 的机器上也找不到。"""
         real = self.e.base / 'looks-real'; real.mkdir(); decoy = real / 'gh'   # 冒充真 gh：被起过会留下 USED
         decoy.write_text('#!/bin/sh\ntouch ' + str(real / 'USED') + '\n', encoding='utf-8'); decoy.chmod(0o755)
+        base = os.pathsep.join(d for d in A.sys_path().split(os.pathsep) if not os.path.exists(os.path.join(d, 'gh')))   # 不带装着 gh 的目录的系统底座
         old = os.environ['PATH']
         try:
-            for path, want in ((f'{self.gh.parent}:relative/dir::{real}:{A.sys_path()}', os.path.realpath(str(self.gh))),   # 假的排在前，真的排在后
-                               (f'relative/dir::{real}:{A.sys_path()}', os.path.realpath(str(decoy))),                          # 只有相对项和空项的不算，绝对项里的第一个才算
-                               (f'relative/dir::{A.sys_path()}', '')):
+            for path, want in ((f'{self.gh.parent}:relative/dir::{real}:{base}', os.path.realpath(str(self.gh))),   # 假的排在前，真的排在后
+                               (f'relative/dir::{real}:{base}', os.path.realpath(str(decoy))),                          # 只有相对项和空项的不算，绝对项里的第一个才算
+                               (f'relative/dir::{base}', '')):
                 os.environ['PATH'] = path; self.assertEqual(self.real_gh_path(), want, path)
         finally: os.environ['PATH'] = old
         self.assertFalse((real / 'USED').exists(), '只找路径，不起程序')
