@@ -2,7 +2,7 @@
 
 Input:  服务线程每分钟调 tick()；/agents 及其子命令（check、update、resume、drill、skip、issue，后五个里只有 check 以外都只有主人）；
         app/deps.json 里带 agent 的项（怎么查版本、怎么更新、独立目录装法 isolated、探针 probe）；config.json 的 tasks.agents、updates.enabled、updates.issue_repo
-Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、暂停原因、更新历史）、
+Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、已装好待切换的那一版 ready、暂停原因、更新历史）、
         state/agent-update-issues/家-版本.md（议题草稿）、~/.local/share/yonty-bot/<家>/<版本>/（各家的新版）、给主人的提醒、/status 和 /agents 的文字
 Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
