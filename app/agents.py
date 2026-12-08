@@ -923,10 +923,11 @@ def _agy_fingerprint(tool, raw):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
-def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why=""):
-    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why。"""
+def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why="", source=""):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why；source 标出不是钩子当场判的来源。"""
     row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1], "fp": str(fp or "")}
     if why: row["why"] = str(why)
+    if source: row["source"] = str(source)
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
 
 
@@ -1313,7 +1314,7 @@ def agy_acp(argv, stdin, stdout):
         errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
     permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
-    config_changed = [""]
+    config_changed, posthoc_cancel = [""], [""]
     def workspace_config_changed(ws):
         """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
         if config_changed[0]: return True
@@ -1332,6 +1333,29 @@ def agy_acp(argv, stdin, stdout):
             if up_err: config_changed[0] = tr("agents.git_error.agy_check", error=up_err)
             elif up: config_changed[0] = tr("agents.agy_foreign_config", path=up)
         return bool(config_changed[0])
+    def cancel_unapproved_tool():
+        """已经执行、服务又没有放行的工具调用：发 ACP 取消；最后的失败原因优先用更具体的配置改动原因。"""
+        if not posthoc_cancel[0]: posthoc_cancel[0] = tr("agents.agy_unmediated_tool")
+        client.cancel(sidbox[0])
+    def tool_update_matches(u, note):
+        """tool_call_update 里带回来的名字、kind、rawInput/args 必须和 tool_call 是同一个形状；没带的字段不补猜。"""
+        uname = _agy_acp_tool(u)[1]
+        if uname != "?" and uname != note[0]: return False
+        if "kind" in u and str(u.get("kind") or "") != note[2]: return False
+        for key in ("rawInput", "args"):
+            if key in u and (not isinstance(u.get(key), dict) or not _same_json_value(u.get(key), note[1])): return False
+        return True
+    def posthoc_read_path(tid, note, ws):
+        """没问权限就完成的调用能不能按工作区内只读放过：形状、零工具、账目、上级配置、生产护栏全过才给路径。"""
+        if o.zero or os.environ.get("YB_ZERO_TOOLS") == "1" or tid in tool_call_conflicts or note[2] != "read": return "", ""
+        if workspace_config_changed(ws): return "", ""
+        fp = _agy_workspace_read_path(note[0], note[1], ws)
+        if not fp: return "", ""
+        mapped = AGY_TOOLS.get(note[0]) or (note[0] if note[0] and note[0] in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+        full_fp = _agy_fingerprint(mapped, note[1]) if mapped else ""
+        if not mapped or decisions.denied(tid, full_fp): return "", ""
+        dec, _tool, _target, _raw_final = _agy_decide(note[0], note[1], ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
+        return (fp, full_fp) if dec.get("decision") == "allow" and not dec.get("overwrite") else ("", "")
     def permission(params):
         tc = params.get("toolCall") or {}
         tid, req_name = str(tc.get("toolCallId") or tc.get("id") or ""), _agy_acp_tool(tc)[1]
@@ -1368,10 +1392,11 @@ def agy_acp(argv, stdin, stdout):
             emit(event="step_update", step_update={"step_type": "agent_response", "state": "ACTIVE", "text_delta": u["content"].get("text") or ""})
         elif k == "tool_call":
             tid, name, raw = _agy_acp_tool(u)
+            kind = str(u.get("kind") or "")
             if tid:
                 old = tool_calls.get(tid)
-                if old and old[0] != name: tool_call_conflicts.add(tid)
-                else: tool_calls[tid] = (name, raw)
+                if old and (old[0] != name or old[2] != kind or not _same_json_value(old[1], raw)): tool_call_conflicts.add(tid)
+                else: tool_calls[tid] = (name, raw, kind)
             emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
         elif k == "usage_update":
             for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):
@@ -1382,19 +1407,25 @@ def agy_acp(argv, stdin, stdout):
             hook = decisions.row(tid) or {}
             verified = tid in permission_allowed
             hook_error = ""
-            if u.get("status") == "completed" and not verified and tid not in permission_seen and note:
+            unapproved = u.get("status") == "completed" and not verified
+            if unapproved and tid not in permission_seen and note and tool_update_matches(u, note):
                 ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
-                fp = _agy_workspace_read_path(note[0], note[1], ws)
-                if fp:
-                    try:
-                        model = os.environ.get("YB_AGY_MODEL") or o.model
-                        _write_agy_hook_log(os.environ.get("YB_HOOK_LOG") or "", tid, model, "Read", "allow", fp, _agy_fingerprint("Read", note[1]),
-                                            tr("agents.agy_unhooked_workspace_read"))
-                        verified = True
-                    except (OSError, ValueError, TypeError, RecursionError) as e:
-                        hook_error = type(e).__name__ + ": " + str(e)
+                try:
+                    fp, full_fp = posthoc_read_path(tid, note, ws)
+                    if fp:
+                        try:
+                            model = os.environ.get("YB_AGY_MODEL") or o.model
+                            _write_agy_hook_log(os.environ.get("YB_HOOK_LOG") or "", tid, model, "Read", "allow", fp, full_fp,
+                                                tr("agents.agy_unhooked_workspace_read"), source=tr("agents.agy_posthoc_source"))
+                        except (OSError, ValueError, TypeError, RecursionError) as e:
+                            hook_error = type(e).__name__ + ": " + str(e)
+                        else:
+                            verified = True
+                except Exception as e:
+                    hook_error = type(e).__name__ + ": " + str(e)
             emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": uname if uname != "?" else (note[0] if note else ""),
                                                    "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model, "hook_error": hook_error})
+            if unapproved and not verified: cancel_unapproved_tool()
     try:
         init = client.initialize()
         if o.session:
@@ -1422,7 +1453,7 @@ def agy_acp(argv, stdin, stdout):
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
-        if config_changed[0]: return fail(config_changed[0])
+        if config_changed[0] or posthoc_cancel[0]: return fail(config_changed[0] or posthoc_cancel[0])
         emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
         stop = r.get("stopReason") or ""
         if stop in ("end_turn", "max_tokens", "max_turn_requests"):
@@ -1431,9 +1462,9 @@ def agy_acp(argv, stdin, stdout):
             emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
         done[0] = True
     except acp.AcpError as e:
-        fail(config_changed[0] or acp_reason(e))
+        fail(config_changed[0] or posthoc_cancel[0] or acp_reason(e))
     except (OSError, ValueError) as e:
-        fail(config_changed[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
     finally:
         try: client.close(sidbox[0], cancel=not done[0])
         finally:

@@ -191,21 +191,28 @@ for line in sys.stdin:
             run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
         elif mode.startswith('tool-free-'):
             shape = mode[len('tool-free-'):]
-            if shape == 'read-link':
+            if shape in ('read-link', 'read-update-out'):
                 open(os.path.join(os.getcwd(), '..', 'outside.txt'), 'w').write('outside')
-                try: os.symlink('../outside.txt', 'inside-link')
-                except FileExistsError: pass
+                if shape == 'read-link':
+                    try: os.symlink('../outside.txt', 'inside-link')
+                    except FileExistsError: pass
             if shape == 'write': name, kind, raw = 'write_file', 'edit', {'Path': 'written.txt', 'Content': 'x'}
             elif shape == 'command': name, kind, raw = 'run_command', 'execute', {'CommandLine': 'echo x'}
             elif shape == 'read-out': name, kind, raw = 'read_file', 'read', {'Path': '../outside.txt'}
             elif shape == 'read-link': name, kind, raw = 'read_file', 'read', {'Path': 'inside-link'}
             elif shape == 'read-nopath': name, kind, raw = 'read_file', 'read', {}
+            elif shape in ('read-guard-deny', 'read-hooked-deny'): name, kind, raw = 'read_file', 'read', {'Path': 'GUARD-DENY-secret.txt'}
+            elif shape == 'read-kind-execute': name, kind, raw = 'read_file', 'execute', {'Path': 'readable.txt'}
             else: name, kind, raw = 'read_file', 'read', {'Path': 'readable.txt'}
             open('readable.txt', 'w').write('hello')
-            if shape == 'read-hooked': hook('free1', name, raw)
+            open('GUARD-DENY-secret.txt', 'w').write('secret')
+            if shape in ('read-hooked', 'read-hooked-deny'): hook('free1', name, raw)
             tc = {'toolCallId': 'free1', 'name': name, 'kind': kind, 'status': 'in_progress', 'args': dict(raw), 'rawInput': dict(raw)}
             note(dict({'sessionUpdate': 'tool_call'}, **tc))
-            note(dict({'sessionUpdate': 'tool_call_update'}, **dict(tc, status='completed')))
+            upd = dict(tc, status='completed')
+            if shape == 'read-update-out': upd.update(args={'Path': '../outside.txt'}, rawInput={'Path': '../outside.txt'})
+            if shape == 'read-update-command': upd.update(name='run_command', kind='execute')
+            note(dict({'sessionUpdate': 'tool_call_update'}, **upd))
         elif mode == 'tool-guard-rewrite':
             run_tool('rw1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-REWRITE > rewrite-original.txt'})
         elif mode == 'tool-guard-error':
@@ -654,6 +661,7 @@ class AgyAcpTransportTest(Base):
                 hit = [x for x in self.hook_rows_read() if x.get('step') == 'free1']
                 self.assertTrue(hit, hit)
                 self.assertEqual((hit[0]['decision'], hit[0]['tool']), ('allow', 'Read'), hit)
+                self.assertEqual(hit[-1].get('source'), '服务事后判定', hit)
                 self.assertTrue(any(x.get('type') == 'result' and not x.get('is_error') for x in rows), rows)
 
     def test_unmediated_non_read_or_unsafe_read_cancels_the_turn(self):
@@ -662,6 +670,41 @@ class AgyAcpTransportTest(Base):
                 rc, out, err = self.invoke(mode=mode)
                 st, rows = self.feed_stream(out)
                 self.assertIn('护栏钩子没管到', st.trouble, (mode, st.trouble))
+                self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'free1'], [], mode)
+
+    def assert_unmediated_cancelled(self, mode, *args):
+        rc, out, err = self.invoke(*args, mode=mode)
+        st, rows = self.feed_stream(out)
+        self.assertIn('护栏钩子没管到', st.trouble, (mode, st.trouble))
+        self.assertFalse([r for r in self.rows() if r['method'] == 'permission-outcome'], '这一形不问权限')
+        self.assertEqual(out[-1]['event'], 'result', out)
+        self.assertEqual(out[-1]['result']['status'], 'ERROR', out[-1])
+        return st, rows
+
+    def test_unmediated_read_denied_by_guard_role_or_zero_cancels(self):
+        cases = [
+            ('guard', 'tool-free-read-guard-deny', (), {}),
+            ('role', 'tool-free-read-in', (), {'YB_AGY_DENY': 'Read'}),
+            ('zero-arg', 'tool-free-read-in', ('--zero',), {}),
+            ('zero-env', 'tool-free-read-in', (), {'YB_ZERO_TOOLS': '1'}),
+        ]
+        for name, mode, args, extra in cases:
+            with self.subTest(case=name):
+                os.environ.update(extra)
+                try: self.assert_unmediated_cancelled(mode, *args)
+                finally:
+                    for k in extra: os.environ.pop(k, None)
+                self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'free1'], [], name)
+
+    def test_unmediated_read_with_a_deny_record_cancels(self):
+        self.assert_unmediated_cancelled('tool-free-read-hooked-deny')
+        rows = [x for x in self.hook_rows_read() if x.get('step') == 'free1']
+        self.assertEqual([x.get('decision') for x in rows], ['deny'], rows)
+
+    def test_unmediated_read_update_shape_mismatch_cancels(self):
+        for mode in ('tool-free-read-update-out', 'tool-free-read-kind-execute', 'tool-free-read-update-command'):
+            with self.subTest(mode=mode):
+                self.assert_unmediated_cancelled(mode)
                 self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'free1'], [], mode)
 
     def test_guard_rewrite_is_denied_because_acp_cannot_rewrite_the_call(self):
