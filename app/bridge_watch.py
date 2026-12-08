@@ -386,7 +386,7 @@ def quota_command(ev, text):
         if re.match(r"^(?:都|全)?(?:换|换成|改用|用)\s*zcode[吧了。.!！]*$", text, re.I): arg = "zcode"
         elif re.match(r"^(?:不换|不用换|先不换|等恢复)[吧了。.!！]*$", text): return f"好，不换。{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
         else: return None
-    if not br.is_owner(ev): return f"/quota 只有{br.OWNER_NAME}能用。"
+    if not br.is_owner(ev): return br.owner_refusal("/quota")
     if ev.get("chat_type") != "p2p": return "请在私聊里发。"
     if not arg: return br.quota_text(p, time.time()) if p else (tasks.quota_text() or "额度：还没有数据。")
     if arg == "go":
@@ -409,9 +409,11 @@ def quota_command(ev, text):
     ok, bad = [], []
     for t in pick:
         try: why = tasks.to_agent(t["id"])
-        except Exception as e: br.log.exception("switch agent failed"); why = f"出错 {type(e).__name__}"
+        except Exception:
+            br.log.exception("switch agent failed")
+            why = tasks.tr("error.internal_short")
         (bad if why else ok).append(tasks.ref(t) + (f"（{why}）" if why else ""))
-    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + (["没换成：" + "、".join(bad)] if bad else []))
+    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + ([tasks.tr("quota.switch_failed", bad="、".join(bad), next=tasks.tr("quota.switch_next"))] if bad else []))
 
 
 def stuck_step(t, now):
@@ -655,7 +657,7 @@ def how_to_answer(r, t, channel):
     if not r.get("need"): return ""
     code = tasks.dl.qid(r["from"], r["q"]) if r.get("q") else r["from"].get("ref") if r["from"].get("task") else None
     if not code: return ""
-    only = f"只认{br.OWNER_NAME}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
+    only = f"只认{br.owner_as(False)}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
     return f"\n（{only}{'引用这条回，或者' if channel == 'feishu' else '回这条就'}发：{code} 你的答复）"
 
 
@@ -939,7 +941,7 @@ def retro_label(rows):
 def _retro_data_only(rows, days):
     """没有能做分析的智能体：只给数据统计，开头写明原因和下一步。"""
     labels = br.load(br.RETRO_LABELS, {})
-    head = retro.report(retro.pick(rows, labels, days), days)
+    head = retro.report(retro.pick(rows, labels, days), days, full=True)
     return f"{tasks.tr('retro.no_agent')}\n\n{head}"
 
 
@@ -952,12 +954,12 @@ def retro_run(days):
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
     prev = [x for x in prev if x[1]["end"] <= now - days * 86400]
-    head = retro.report(xs, days)
+    head = retro.report(xs, days, full=True)
     if not xs: return head
     ids = {t["id"] for t, _ in xs}
     ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
-    prompt = retro.review_prompt(head, retro.report(prev, days), ex)
+    prompt = retro.review_prompt(head, retro.report(prev, days, full=True), ex)
     try: say = br.retro_ask(prompt, "opus")
     except br.RetroNoAgent: return _retro_data_only(rows, days)
     except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"

@@ -32,7 +32,7 @@ def apply_taskcmds(text, fn):
 
 def ctl_drop(arg, why, who, own, told, idem):
     """[撤方案]：主控写 项目短名 名称。只认主人身份的一轮。返回 (没办成的原因, 要说的话)。"""
-    if not own: return f"只有{br.OWNER_NAME}的会话能撤", ""
+    if not own: return br.owner_refusal(tasks.tr("owner.drop_plan"), "do"), ""
     project, name = (arg.split(None, 1) + ["", ""])[:2]
     if not name: return "要写 [撤方案] 项目短名 名称", ""
     if project not in (team.load().get("plans") or {}): return f"没有项目 {project} 的方案，要写 [撤方案] 项目短名 名称", ""
@@ -71,13 +71,13 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         if rec["op"] == "drop-plan":   # 名称、理由按字段
             arg = f"{rec['project']} {rec['name']}" if rec.get("project") else rec["name"]
             try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, own, told, idem)
-            except Exception as x: br.log.exception("plan drop failed"); e, say = f"出错了（{type(x).__name__}）", ""
+            except Exception as x: br.log.exception("plan drop failed"); e, say = tasks.tr("error.internal_short"), ""
             if e: bad.append(f"撤方案 {rec['name']}：{e}，没撤")
             if say: keep.append(f"（{say}。）")
             continue
         what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
-        if what == "改验证" and not own: bad.append(f"[改验证] {s}：只有{br.OWNER_NAME}能换，没办"); continue
+        if what == "改验证" and not own: bad.append(f"[改验证] {s}：" + br.owner_refusal(tasks.tr("owner.change_verify"), "do") + "，没办"); continue
         t, cands = tasks.resolve(s, pool)
         if not t: bad.append(f"[{what}] {s}：" + (br.ambiguous(s, cands) if len(cands) > 1 else "不归这边管") + "，没办"); continue
         key = f"{idem}:c{n}" if idem else ""
@@ -85,7 +85,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
         try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
-        except Exception as x: br.log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
+        except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
         if e: bad.append(f"[{what}] {tasks.ref(t)}：{e}，没办"); continue

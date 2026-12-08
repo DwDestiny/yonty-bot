@@ -692,6 +692,29 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn('AUTH-要占前台五分钟', out)
         self.assertRegex(out, r'\[[^\]\n]*proj#\d+[^\]\n]*授权[^\]\n]*q\d+[^\]\n]*\]')
 
+    def test_coworker_task_delivery_reaches_owner_requester_and_chat(self):
+        """主线回归：同事派的活往外投递，完成回报发回派活人的会话；派活人、聊天、主人三种收件路都真发出去。"""
+        cases = [
+            ('派活人', '完成', 'DONE-TO-REQUESTER', 'oc_mate', 'p2p'),
+            ('聊天', '进展', 'PROGRESS-TO-CHAT', 'oc_group', 'group'),
+            ('主人', '授权', 'AUTH-TO-OWNER', 'oc_mate', 'p2p'),
+        ]
+        for to, kind, marker, chat, chat_type in cases:
+            with self.subTest(收件人=to):
+                t = self.e.task(owner=False, chat=chat, chat_type=chat_type, title=marker)
+                self.send(t, to, kind, marker)
+                self.e.t.update(t['id'], status='done', finished=time.time())
+                self.e.tick()
+                rec = next(r for r in self.e.t.dl.load(self.e.t._me()) if r['text'] == marker)
+                self.assertNotEqual(rec['status'], 'new', f'{to} 的投递还留着没发：{rec}')
+                if to == '主人':
+                    hit = [(args, text) for a, args, text in self.e.sent if a == 'lark' and marker in text]
+                    self.assertTrue(hit, f'发给主人的 {marker} 没进主人私聊：\n{self.e.out()}')
+                    self.assertIn('--user-id', hit[-1][0]); self.assertIn(OWNER, hit[-1][0])
+                else:
+                    hit = [text for a, mid, text in self.e.sent if a == 'reply' and mid == t['origin']['message_id'] and marker in text]
+                    self.assertTrue(hit, f'{marker} 没发回来源会话 {t["origin"]["message_id"]}：\n{self.e.out()}')
+
     def test_owner_gets_one_pending_request_per_sender_in_order(self):
         """7.5.3：每个发送方同一时间只有一条要回复的请求挂在主人那里，后面的逐条排队，发送方收到“排在第 N”。"""
         t = self.e.task()

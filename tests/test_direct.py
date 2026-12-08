@@ -116,8 +116,10 @@ class RouteTest(DirectBase):
         self.say('你好')
         replies = [c for a, _, c in self.e.sent if a == 'reply']
         welcome = next((x for x in replies if '已就位' in x), '')
-        self.assertTrue(welcome and '现在就能做三件事' in welcome and '/projects init <仓库路径> [成员名]' in welcome, replies)
+        self.assertTrue(welcome and '可以直接对负责人说' in welcome and 'Max：看一下 proj' in welcome, replies)
+        self.assertNotIn('建一个项目负责人', welcome); self.assertNotIn('先给一个仓库建项目负责人', welcome)
         self.assertNotIn(str(self.e.repo), welcome); self.assertIn('已有项目：proj', welcome)
+        self.assertFalse(any(x.strip() in ('收到', '收到。') for x in replies), ('欢迎当轮不刷空泛“收到”', replies))
         self.assertEqual(len(self.e.streams), 1)
         self.assertIn('你好', self.e.streams[0]['prompt'])
         self.assertTrue(state.exists())
@@ -146,20 +148,62 @@ class RouteTest(DirectBase):
         self.assertFalse(any('已就位' in c for a, _, c in self.e.sent if a == 'reply'))
         self.assertEqual(len(self.e.streams), 2, '写失败只是不发欢迎，不吞原话')
 
-    def test_typo_hint_is_extra_and_original_message_reaches_controller(self):
-        """打错命令：只在主人私聊给附加提示；别的机器人式的斜杠文本不提示，原话都照常交主控。"""
+    def test_unknown_slash_command_gets_service_error_everywhere(self):
+        """不认识的斜杠命令：服务直接回“没有这条命令”和下一步，主人、同事、群里都不起主控。"""
         state = self.e.inst / 'state' / 'owner-welcome.json'
         state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
-        self.say('/hepl')
-        replies = [c for a, _, c in self.e.sent if a == 'reply']
-        self.assertTrue(any('你是不是想用' in x and '/help' in x for x in replies), replies)
-        self.assertEqual(len(self.e.streams), 1); self.assertIn('/hepl', self.e.streams[0]['prompt'])
-        for text, kw in (('/project', {}), ('/helpme', {}), ('/upgrde', {'sender': 'ou_mate'}), ('/statusx', {'chat': 'oc_g', 'chat_type': 'group'})):
+        for text, kw, near in (('/hepl', {}, '/help'), ('/foobar', {'sender': 'ou_mate'}, '/help'),
+                               ('/statusx', {'chat': 'oc_g', 'chat_type': 'group'}, '/help')):
             self.e.sent.clear(); n = len(self.e.streams)
             self.say(text, **kw)
             replies = [c for a, _, c in self.e.sent if a == 'reply']
-            self.assertFalse(any('你是不是想用' in x for x in replies), (text, replies))
+            self.assertTrue(any('没有' in x and '这条命令' in x for x in replies), (text, replies))
+            self.assertTrue(any('去掉开头' in x for x in replies), (text, replies))
+            self.assertTrue(any(('你是不是想用' if text == '/hepl' else '/help') in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n, text)
+
+    def test_slash_command_names_are_case_insensitive(self):
+        """/STATUS、/STOP 按小写命令处理；大写拼错的 /STATU 同样给 /status 候选，都不起主控。"""
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        for text, want in (('/STATUS', '在跑的任务'), ('/STOP', '现在没有在干的项目')):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertTrue(any(want in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n, text)
+        self.e.sent.clear(); n = len(self.e.streams)
+        self.say('/STATU')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertTrue(any('没有' in x and '这条命令' in x and '/status' in x for x in replies), replies)
+        self.assertEqual(len(self.e.streams), n)
+
+    def test_unknown_slash_prose_goes_to_controller_but_arguments_do_not(self):
+        """不认识的斜杠词后面接着正文（/data is full、/foobar fix it）：照常交主控；单独一个词或参数样的东西仍由服务说明。"""
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        for text in ('/data is full', '/srv is down', '/foobar fix it'):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
             self.assertEqual(len(self.e.streams), n + 1, text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertFalse(any('没有' in x and '这条命令' in x for x in replies), (text, replies))
+        for text in ('/foobar', '/foobar output=/tmp/x --alpha'):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertTrue(any('没有' in x and '这条命令' in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n, text)
+
+    def test_service_command_error_is_plain_result_why_next(self):
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        with unittest.mock.patch.object(self.b, 'service_command', side_effect=TypeError('boom')):
+            self.say('/status')
+        text = '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
+        self.assertIn('这条命令服务没办成', text); self.assertIn('原因', text); self.assertIn('/status log', text)
+        self.assertNotIn('TypeError', text); self.assertNotIn('请看日志', text)
+
 
 class WelcomeMigrationTest(TB.ProductThreadsCase):
     """从旧版本升级上来的实例：启动时已经有主人聊天、成员档案或任务，就把“已欢迎”补上，第一条私聊不刷新手引导。"""

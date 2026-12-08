@@ -288,7 +288,8 @@ class MarksTest(Base):
         self.assertEqual([k for k, _, _ in R.rework_items([(t, ev, ib, '')], {'7:4': '下一步'})], ['7:3'])
         self.assertEqual(R.parse_labels('标 7:3 做错\n标 9:9 做错\n标 7:4 乱写', ['7:3', '7:4']), {'7:3': '做错'})
         xs = R.pick([(t, ev, ib, '/nope')], {'7:4': '下一步'}, 1, now=100); out = R.report(xs, 1)
-        self.assertIn('返工 1 轮（另有 1 轮', out); self.assertIn('开发·sonnet·high：1 个', out); self.assertIn('样本少', out)
+        self.assertIn('返工 1 轮（另有 1 轮', out); self.assertNotIn('开发·sonnet·high：1 个', out, '默认只给人话摘要')
+        full = R.report(xs, 1, full=True); self.assertIn('开发·sonnet·high：1 个', full); self.assertIn('样本少', full)
         self.assertEqual(R.pick([(dict(t, schedule='s'), ev, ib, '')], {}, 1, now=100), [])
 
     def test_retro_weekly_once_and_enough(self):
@@ -300,7 +301,12 @@ class MarksTest(Base):
 
     def test_retro_command_owner_private_only(self):
         ev = lambda **k: dict({'channel': 'feishu', 'sender_id': self.b.OWNER_OPEN_ID, 'chat_type': 'p2p', 'chat_id': 'oc_p', 'message_id': 'm', 'content': '/retro 3', 'text': '/retro 3', 'message_type': 'text'}, **k)
-        self.assertIn('最近 3 天', self.b.service_command(ev())); self.assertIn('私聊', self.b.service_command(ev(chat_type='group')))
+        out = self.b.service_command(ev())
+        self.assertIn('最近 3 天', out); self.assertIn('/retro full', out); self.assertNotIn('按角色、模型、思考等级', out)
+        t = self.run_task(title='甲', cost=1); self.t.event(t['id'], 'done', '好'); self.t.update(t['id'], _force=True, status='done')
+        full = self.b.service_command(ev(text='/retro full 3', content='/retro full 3'))
+        self.assertIn('按角色、模型、思考等级', full)
+        self.assertIn('私聊', self.b.service_command(ev(chat_type='group')))
         self.assertIn('只有', self.b.service_command(ev(sender_id='ou_x')))
 
     def test_feishu_fields_from_events(self):
@@ -315,7 +321,7 @@ class MarksTest(Base):
     def test_coworker_cannot_loosen_gate(self):
         m = self.run_task(status='approved', verify='npm test', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
         out = self.b.relay_followups(m, f"[改验证] {self.t.ref(m)} npm run a\n理由：x")
-        self.assertIn('只有小王能换', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
+        self.assertIn('只有主人能做', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
 
     def test_ctl_scope_follows_who_dispatched_the_reporting_task(self):
         """主控处置命令（取消任务）的范围跟着叫醒这一轮的任务的派活人走（规格 12.6 邻近、apply_ctl 的 pool）：同事派的任务叫醒的一轮只管同一个人派的任务，动不了主人和别的同事的；主人派的任务叫醒的一轮管得到同事的；命令行投递叫起来的一轮什么都不管。"""

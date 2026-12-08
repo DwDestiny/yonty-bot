@@ -38,7 +38,7 @@ def parse_tier(words):
     for w in words:
         lw = w.strip().lower()
         if not lw: continue
-        if lw in ("默认", "default", "reset"): out = {"agent": "", "model": "", "effort": ""}; continue
+        if tk.i18n.canon("reset", w) or lw == "reset": out = {"agent": "", "model": "", "effort": ""}; continue
         if lw in tk.EFFORTS: out["effort"] = lw; continue
         ag = agents.ALIAS.get(lw)
         if ag: out["agent"] = ag; continue
@@ -242,7 +242,7 @@ def tier_label(t, target=""):
         if len(missing) == 2: bits.append(tk.tr("model.unfixed_both", label=ag.label))
         elif missing == ["model"]: bits.append(tk.tr("model.unfixed_model", label=ag.label))
         else: bits.append(tk.tr("model.unfixed_effort", label=ag.label))
-        who = target or (tk.ref(t) if isinstance(t, dict) and (t.get("num") or t.get("id")) else "主控")
+        who = target or (tk.ref(t) if isinstance(t, dict) and (t.get("num") or t.get("id")) else tk.plabel("layer", "ctrl"))
         if ag.name == "claude":
             cmd = f"/model {who} {model or 'opus'} {effort or 'xhigh'}"
         else:

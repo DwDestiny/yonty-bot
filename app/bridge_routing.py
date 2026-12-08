@@ -233,7 +233,7 @@ def member_turn(ev, name):
     meta = {}
     try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev), meta=meta)
     except Exception as e:
-        br.log.exception("member deliver failed"); st, t, msg = "error", None, f"出错了（{type(e).__name__}）"
+        br.log.exception("member deliver failed"); st, t, msg = "error", None, tasks.tr("error.internal_short")
     if st in ("answered", "held"):
         if st == "held": br.cc_note(name, CC_OWNER_MEMBER, text)
         return br.reply(ev, msg, br.in_topic(ev))
@@ -404,17 +404,17 @@ def handover(ev, result, errs=None):
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
             meta = {}
             try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta)
-            except Exception as e: br.log.exception("handoff deliver failed"); bad.append(f"转交 {what} 没成：出错了（{type(e).__name__}）"); continue
+            except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
-            except Exception as e: br.log.exception("handoff memo failed"); bad.append(f"留言给 {what} 没成：出错了（{type(e).__name__}）"); continue
+            except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)
-        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.OWNER_NAME}的消息可转，只能写协调留言（标准输入）")
+        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）")
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)

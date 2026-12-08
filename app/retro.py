@@ -5,7 +5,7 @@ Input:  任务 dict、事件、收件箱、stream.log；人或模型标的返工
 Output: facts() 一个任务的指标；report() 汇总文字；rework_items() 要标原因的返工；label_prompt()/parse_labels()、review_prompt()
 Pos:    bridge.py 加载：/retro、每周复盘、多维表格的返工字段。只给建议，不改任何配置
 """
-import json, os, re, statistics, time
+import importlib.util, json, os, re, statistics, time
 from collections import Counter, defaultdict
 
 # 原因 -> 主要该看哪个环节
@@ -23,6 +23,19 @@ def _load_cfg():
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), encoding="utf-8") as f: return json.load(f)
     except (OSError, ValueError): return {}
+
+def _load_i18n():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("i18n_retro_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+i18n = _load_i18n()
+LANG = i18n.language(_load_cfg())
+
+
+def tr(key, **kw): return i18n.tr(LANG, key, **kw)
+
 
 CAUSES = causes_from(_load_cfg())
 LINE = re.compile(r"^\s*原因\s*[:：]\s*(" + "|".join(map(re.escape, CAUSES)) + r")", re.M)
@@ -106,17 +119,32 @@ def part_of(t):
     return ("负责人" if t.get("lead") else "评审" if t.get("role") == "评审" else "另开" if t.get("extra")
             else "老方案的收口" if t.get("closing") else "老方案的开发" if t.get("plan") else "不在方案里")
 
-def report(xs, days):
-    if not xs: return f"最近 {days} 天没有结束的任务。"
+def noteworthy(xs, causes):
+    """默认摘要里最值得注意的一条：先看返工原因，再看没做成和验证；都没问题就提醒样本量。"""
+    if causes:
+        cause, n = causes.most_common(1)[0]
+        return tr("retro.note.unmarked" if cause == "没标" else "retro.note.cause", cause=cause, n=n)
+    failed = sum(t["status"] != "done" for t, _ in xs)
+    if failed: return tr("retro.note.failed", n=failed)
+    verify = sum(f["verify_fails"] for _, f in xs)
+    if verify: return tr("retro.note.verify", n=verify)
+    return tr("retro.note.clean_few" if len(xs) < 5 else "retro.note.clean", n=len(xs))
+
+
+def report(xs, days, full=False):
+    if not xs: return tr("retro.no_finished", days=days)
     c = Counter()
     for _, f in xs: c.update(f["causes"])
     n, cost = len(xs), lambda ts: sum(t.get("cost") or 0 for t in ts)
     total = cost(t for t, _ in xs) or 1
     op, cr = [t for t, _ in xs if "opus" in (t.get("model") or "")], [t for t, _ in xs if t.get("craft")]
-    return "\n".join([f"最近 {days} 天结束 {n} 个任务：一次过 {sum(f['clean'] for _, f in xs)}，没做成 {sum(t['status'] != 'done' for t, _ in xs)}，返工 {sum(f['redo'] for _, f in xs)} 轮（另有 {sum(f['next'] for _, f in xs)} 轮是正常下一步，不算），花费 {sum(t.get('cost') or 0 for t, _ in xs):.1f} 美元当量。",
-                      "返工原因（按轮，一轮可有几个）：" + ("、".join(f"{a} {b}" for a, b in c.most_common()) or "无"),
-                      f"用 Opus 的 {len(op)} 个，占花费 {cost(op) / total:.0%}；写了“画面:”、从 Opus 起步的 {len(cr)} 个，占花费 {cost(cr) / total:.0%}。",
-                      "按角色、模型、思考等级："] + table(xs, lambda t: f"{t.get('role') or '没写角色'}·{t.get('model') or '默认'}·{t.get('effort') or '默认'}")
+    head = [tr("retro.head", days=days, n=n, clean=sum(f['clean'] for _, f in xs), failed=sum(t['status'] != 'done' for t, _ in xs),
+               redo=sum(f['redo'] for _, f in xs), next=sum(f['next'] for _, f in xs), cost=f"{sum(t.get('cost') or 0 for t, _ in xs):.1f}"),
+            tr("retro.causes", causes=("、".join(f"{a} {b}" for a, b in c.most_common()) or tr("common.none"))),
+            tr("retro.opus_craft", opus_n=len(op), opus_share=f"{cost(op) / total:.0%}", craft_n=len(cr), craft_share=f"{cost(cr) / total:.0%}"),
+            tr("retro.note", text=noteworthy(xs, c))]
+    if not full: return "\n".join(head)
+    return "\n".join(head + ["按角色、模型、思考等级："] + table(xs, lambda t: f"{t.get('role') or '没写角色'}·{t.get('model') or '默认'}·{t.get('effort') or '默认'}")
                      + ["按方案里的分工："] + table(xs, part_of) + ["按项目："] + table(xs, lambda t: t.get("project") or "（无）"))
 
 def review_prompt(now_text, prev_text, samples):

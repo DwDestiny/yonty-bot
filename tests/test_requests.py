@@ -665,7 +665,7 @@ class CoworkerActionTest(RequestBase):
         t = self.mate(status='waiting'); self.send(t, 'ACT-1'); self.send(t, 'AUTH-1', '授权')
         a, b = self.says('ACT-1')[0][1], self.says('AUTH-1')[0][1]
         self.assertIn(f'{self.t.ref(t)} 你的答复', a); self.assertNotIn('只认', a)
-        self.assertIn('只认小王', b)
+        self.assertIn('只认主人', b); self.assertNotIn(self.b.OWNER_NAME, b)
         u = self.e.task(); self.send(u, 'AUTH-2', '授权'); self.assertNotIn('只认', self.says('AUTH-2')[0][1])
 
 

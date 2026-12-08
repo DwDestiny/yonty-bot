@@ -2463,6 +2463,7 @@ def topics(tk):
 def docs(tk, what=""):
     """tasks.py docs [主题|命令名]：没写列出主题和命令；写主题给那一篇；写命令给参数、谁能调（从操作表出）。"""
     what = (what or "").strip()
+    if tk.i18n.canon("layer", what) == "ctrl": what = tk.plabel("layer", "ctrl", "zh")   # docs-agent 篇名仍是中文系统词；英文别名集中走协议词表
     ops = tk.ops
     if not what:
         return ("Yonty Bot 的产品说明。主题（tasks.py docs 主题）：" + "、".join(topics(tk)) +

@@ -1896,9 +1896,10 @@ class LeftoverJournalNoticeTest(InstBase):
         self.b.install_problem_lines = broken
         try:
             st = self.b.status_text(self.e.ev("/status", chat_type="p2p"))
-            self.assertIn("换入日志检查没跑成", st); self.assertIn("RuntimeError", st)
+            self.assertIn("配置体检没跑成，服务已记录", st); self.assertIn("/status log", st); self.assertNotIn("RuntimeError", st)
             self.b.install_leftover_notice()
-            self.assertWords(said[1], ("上次安装/升级没收尾", "换入日志检查没跑成", "RuntimeError"))
+            self.assertWords(said[1], ("配置体检没跑成，服务已记录", "/status log"))
+            self.assertNotIn("RuntimeError", said[1])
         finally:
             self.b.install_problem_lines = real
 

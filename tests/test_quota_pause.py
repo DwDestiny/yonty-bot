@@ -103,7 +103,7 @@ class QuotaPause(unittest.TestCase):
 
     def test_colleague_cannot_switch(self):
         self.use(0.96); self.tick(); self.b.dispatch(self.e.ev('/quota go', sender=A.MATE, chat='oc_m')); self.e.drain()
-        self.assertTrue(self.t.quota_paused()); self.assertIn('只有小王能用', self.e.sent[-1][2])
+        self.assertTrue(self.t.quota_paused()); self.assertIn('只有主人能用', self.e.sent[-1][2])
 
     def test_switch_to_zcode_keeps_work(self):
         self.t.T['agents'] = {'zcode': {'cmd': ['/bin/true'], 'repos': [str(self.e.repo)], 'model': 'GLM-5.4'}}

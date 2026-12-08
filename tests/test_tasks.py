@@ -245,13 +245,13 @@ class TaskTest(unittest.TestCase):
         out = self.b.task_directive(ev, self.directive())
         ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         n = self.t.resolve(ref)[0]['id']
-        self.assertIn('已请小王批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
+        self.assertIn('已请主人批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
         self.assertNotRegex(out, r'/(?:allow|always|deny|approve|reject)\b')
         detail = self.b.task_detail(self.t.load(n), True)
         self.assertRegex(detail, r'/allow p\d+')
         self.assertNotRegex(detail, r'/(?:approve|reject)\b')
         self.assertEqual(self.t.load(n)['status'], 'pending')
-        self.assertIn('只有小王能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
+        self.assertIn('只有主人能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
         self.assertEqual(self.t.load(n)['status'], 'pending')
         self.assertIn('排上了', self.b.task_command(self.ev(f'@_user_1 /approve {ref}')))
         self.assertEqual(self.t.load(n)['status'], 'approved')
@@ -605,8 +605,10 @@ class TaskTest(unittest.TestCase):
         self.assertIn('用法', cmd('/task'))
         self.assertIn('用法', cmd(f'/task stop {r}'))
         self.assertIn('用法', cmd('/approve'))
-        for old in (f'/任务 {r}', f'/任务{r}', '/团队', f'批 {r}', '/taskmanager', '/tasks please'):   # 中文写法去掉了，交给聊天
+        for old in (f'/任务 {r}', f'/任务{r}', '/团队', f'批 {r}', '/tasks please'):   # 中文写法去掉了，交给聊天
             self.assertIsNone(cmd(old), old)
+        out = cmd('/taskmanager')
+        self.assertIn('没有 `/taskmanager` 这条命令', out); self.assertIn('/help', out)
 
     def test_service_commands(self):
         sc = lambda text, **k: self.b.service_command(self.ev(text, **k))
@@ -628,16 +630,15 @@ class TaskTest(unittest.TestCase):
         self.assertIn('ZCode：派了 1 个，结束 1 个，一次过 1 个', out)
         self.assertNotIn('试点', out); self.assertNotIn('可用范围', out)
         tc = lambda text: self.b.task_command(self.ev(text, chat_type='p2p'))
-        self.assertIsNone(tc('/hepl'))
-        self.assertTrue(any('/help' in text and '你是不是想用' in text for _, text, _ in self.sent), self.sent)
-        self.sent.clear()
-        self.assertIsNone(tc('/membrs'))
-        self.assertTrue(any('/members' in text for _, text, _ in self.sent), self.sent)
-        self.sent.clear()
-        self.assertIsNone(tc('/statusx'), '多一个尾字符、和命令互为前缀的按普通斜杠文本处理')
-        self.assertFalse(any('你是不是想用' in text for _, text, _ in self.sent), self.sent)
-        self.assertIsNone(tc('/completely-different'), '离所有命令都远的照旧交给主控')
-        self.assertFalse(any('你是不是想用' in text for _, text, _ in self.sent), self.sent)
+        out = tc('/hepl')
+        self.assertIn('没有 `/hepl` 这条命令', out); self.assertIn('/help', out); self.assertIn('你是不是想用', out)
+        out = tc('/membrs')
+        self.assertIn('没有 `/membrs` 这条命令', out); self.assertIn('/members', out)
+        out = tc('/statusx')
+        self.assertIn('没有 `/statusx` 这条命令', out); self.assertNotIn('你是不是想用', out)
+        out = tc('/completely-different')
+        self.assertIn('没有 `/completely-different` 这条命令', out); self.assertIn('/help', out); self.assertNotIn('你是不是想用', out)
+        self.assertIsNone(tc('/tasks please'), '认得第一个词的斜杠文本仍按普通消息处理')
 
     def test_upgrade_receipt_tells_harness_lists_dropped(self):
         """升级删掉了按智能体划的仓库、角色名单：回执里说一句“已停用，权限跟成员走”，带上删了哪些键。
@@ -1192,9 +1193,10 @@ class TaskTest(unittest.TestCase):
         self.b.config_problem_lines = broken
         try:
             lines = self.b.config_problem_lines_or_error()
-            self.assertEqual(len(lines), 1); self.assertIn('配置护栏检查没跑成', lines[0]); self.assertIn('RuntimeError', lines[0])
+            self.assertEqual(len(lines), 1); self.assertIn('配置体检没跑成，服务已记录', lines[0]); self.assertIn('/status log', lines[0])
+            self.assertNotIn('RuntimeError', lines[0])
             st = self.b.status_text(self.ev('/status', chat_type='p2p'))
-            self.assertIn('配置护栏检查没跑成', st); self.assertIn('RuntimeError', st)
+            self.assertIn('配置体检没跑成，服务已记录', st); self.assertIn('/status log', st); self.assertNotIn('RuntimeError', st)
         finally:
             self.b.config_problem_lines = real
 
@@ -2020,7 +2022,7 @@ class TerminalAttachTest(unittest.TestCase):
         for out in outs.values():
             for x in (mine, mate, group): self.assertNotIn(x['worktree'], out); self.assertNotIn(x['session_id'], out)
         self.assertEqual(self.handoff_line(outs['群里主人问']), '终端接手：你可以在私聊里拿到接手命令')
-        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：小王可以在私聊里拿到接手命令')
+        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：主人可以在私聊里拿到接手命令')
 
     def test_unattachable_tasks_get_no_handoff_line(self):
         chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
@@ -2078,18 +2080,18 @@ class WhyTextTest(unittest.TestCase):
             self.assertEqual(self.why(n)[:4], [head, '能做的：', f'· 换一家智能体接着干：`/quota zcode {n}`', '· 看额度、把剩下的用完：`/quota`'])
             self.assertEqual(self.why(self.t.ref(self.t.all_tasks()[-1]))[2], f'· 换一家智能体接着干：`/quota zcode {self.t.ref(self.t.all_tasks()[-1])}`')
             mate = self.why(self.t.ref(self.t.all_tasks()[-1]), sender='ou_' + '2' * 32)
-            self.assertIn('· 想让它早点干：请小王换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
+            self.assertIn('· 想让它早点干：请主人换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
         finally:
             os.remove(self.t.PAUSE)
 
     def test_waiting_and_pending_and_ended_tasks(self):
         ask = self.e.task(title='问', status='running'); self.t.update(ask['id'], status='waiting')
-        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等小王回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
+        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等你回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
         pend = self.e.task(title='批', status='pending')
         self.assertEqual(self.why(self.t.ref(pend)), [f'{self.t.ref(pend)} 在等你批，批了才排上。', '能做的：', f'· 批或不批：`/approve {self.t.ref(pend)}`、`/reject {self.t.ref(pend)}`'])
         self.t.update(pend['id'], perm='p7')
         self.assertEqual(self.why(self.t.ref(pend))[-1], '· 批或不批：`/allow p7`、`/deny p7`')
-        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等小王批，批了才排上。')
+        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等主人批，批了才排上。')
         fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
         self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
 

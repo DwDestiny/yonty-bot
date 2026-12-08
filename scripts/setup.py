@@ -304,6 +304,11 @@ def secret_forms(sec):
     return {sec, json.dumps(sec, ensure_ascii=False)[1:-1], json.dumps(sec)[1:-1], re.escape(sec)}
 
 
+def plain_error(e):
+    """安装向导给人看的意外错误：保留系统说明，不写异常类名。"""
+    return str(e) or "unknown error"
+
+
 def redact(text, secrets):
     """长的写法先遮：两串 secret 互为子串、或同一个 secret 的几种写法互为子串时，先遮短的会剩下一条尾巴。"""
     out = str(text or "")
@@ -391,7 +396,7 @@ class Wizard:
         self.im_checker_error = ""
         if self.im_validator is None:
             try: self.im_validator = load_im_checker(self.env.get("YB_SETUP_IM_CHECK"))
-            except Exception as e: self.im_checker_error = f"{type(e).__name__}: {e}"
+            except Exception as e: self.im_checker_error = plain_error(e)
         self.scaffold_runner = scaffold_runner
         self.dep_which = dep_which
         self.command_runner = command_runner
@@ -483,7 +488,7 @@ class Wizard:
                 return subprocess.run(argv, input=input_text, **kw)
             return subprocess.run(argv, stdin=subprocess.DEVNULL, **kw)
         except OSError as e:
-            return subprocess.CompletedProcess(argv, 127, "", f"{type(e).__name__}: {e}")
+            return subprocess.CompletedProcess(argv, 127, "", plain_error(e))
         except subprocess.TimeoutExpired as e:
             return subprocess.CompletedProcess(argv, 124, e.stdout or "", (e.stderr or "") + " timeout")
 
@@ -547,7 +552,7 @@ class Wizard:
                 try:
                     info = agents.profile(confsrc, name, probe=True, probe_configured=True, wait_probe=True, bootstrap=True)
                 except Exception as e:
-                    info = {"installed": False, "status": "unusable", "why": f"{type(e).__name__}: {e}", "catalog": {}, "models": [], "program": ""}
+                    info = {"installed": False, "status": "unusable", "why": plain_error(e), "catalog": {}, "models": [], "program": ""}
                 entry = info.get("catalog") or {}
                 program = info.get("program") or agents._exe(agents._deps_bin(name))
                 installed = bool(program)
@@ -702,7 +707,7 @@ class Wizard:
             try:
                 return norm_validation(call_validator(fn, "feishu", creds, {"wizard": self}))
             except Exception as e:
-                return False, redact(f"{type(e).__name__}: {e}", self.secrets), {}
+                return False, redact(plain_error(e), self.secrets), {}
         if not creds.get("app_secret"):
             r = self.run_cmd(["lark-cli", "api", "GET", "/open-apis/bot/v3/info", "--as", "bot", "--jq", ".data.open_id"], timeout=30)
             if r.returncode or not (r.stdout or "").strip() or "null" in (r.stdout or "").strip().lower():
@@ -722,7 +727,7 @@ class Wizard:
             data = info.get("data") or info.get("bot") or {}
             return True, "", {"bot_open_id": data.get("open_id") or "", "bot_name": data.get("app_name") or data.get("name") or ""}
         except Exception as e:
-            return False, f"{type(e).__name__}: {e}", {}
+            return False, plain_error(e), {}
 
     def lark_config_file(self):
         return os.path.join(os.path.expanduser(self.env.get("HOME", "~")), ".lark-cli", "config.json")
@@ -756,7 +761,7 @@ class Wizard:
                 except OSError: pass
             return ""
         except OSError as e:
-            return f"{type(e).__name__}: {e}"
+            return plain_error(e)
 
     def read_feishu_user(self):
         obj, _ = self.json_cmd(["lark-cli", "auth", "status", "--json"])
@@ -780,7 +785,7 @@ class Wizard:
             try:
                 if os.path.exists(cf): os.chmod(cf, 0o600)
             except OSError as e:
-                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), self.T("setup.im_config_mode_how", why=f"{type(e).__name__}: {e}")) from e
+                raise StepFailure(self.T("setup.im_config_failed", im="feishu"), self.T("setup.im_config_mode_how", why=plain_error(e))) from e
         return self.read_feishu_user()
 
     def validate_wecom(self, creds):
@@ -790,7 +795,7 @@ class Wizard:
             try:
                 return norm_validation(call_validator(fn, "wecom", creds, {"wizard": self}))
             except Exception as e:
-                return False, redact(f"{type(e).__name__}: {e}", self.secrets), {}
+                return False, redact(plain_error(e), self.secrets), {}
         # 真实校验走官方 SDK 的长连接认证。SDK 还没装时先装进用户缓存；这不动实例，也不保存明文以外的状态。
         try:
             node = shutil.which("node", path=self.env.get("PATH")) or "node"
@@ -834,7 +839,7 @@ class Wizard:
             except ValueError: obj = {"ok": r.returncode == 0, "message": redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip()}
             return bool(obj.get("ok")), redact(obj.get("message") or "", self.secrets), {}
         except Exception as e:
-            return False, f"{type(e).__name__}: {e}", {}
+            return False, plain_error(e), {}
 
     def probable_instance_dir(self):
         raw = self.answers.peek("instance_dir", "generate")
@@ -1346,7 +1351,7 @@ class Wizard:
                                 journal.marker(inst, j, self.note_rollback, self.T))
         if not left or not all(e.get("bak") is None or os.path.lexists(e["bak"]) for e, _why in left):
             try: os.unlink(journal.path(inst))
-            except OSError as e: self.note_rollback(self.T("setup.rollback_failed", path=journal.path(inst), why=f"{type(e).__name__}: {e}"))
+            except OSError as e: self.note_rollback(self.T("setup.rollback_failed", path=journal.path(inst), why=plain_error(e)))
 
     def recover_journal(self, inst):
         """实例里有上次被打断的换入留下的日志：先按它回滚，还原不了就不动实例。"""
@@ -1359,7 +1364,7 @@ class Wizard:
         self.inst_dir, self.inst_made = inst, not os.path.lexists(inst)
         try: os.makedirs(inst, exist_ok=True)
         except OSError as e:
-            raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+            raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=plain_error(e)), self.T("setup.mkdir_failed_how")) from e
         try:
             self.inst_lock = os.open(inst, os.O_RDONLY)
             fcntl.flock(self.inst_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1392,7 +1397,7 @@ class Wizard:
                 if not n.startswith(prefix) or journal.own_tmp().fullmatch(n): continue
                 p = os.path.join(d, n)
                 try: shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
-                except OSError as e: self.say(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"), error=True)
+                except OSError as e: self.say(self.T("setup.rollback_failed", path=p, why=plain_error(e)), error=True)
                 else: self.say(self.T("setup.residue_cleaned", path=p))
 
     def note_rollback(self, why):
@@ -1415,7 +1420,7 @@ class Wizard:
             self.say(self.T("setup.rollback_backup_kept", path=os.path.join(holder, "backup")), error=True)
             return
         try: shutil.rmtree(holder)
-        except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
+        except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=plain_error(e)), error=True)
 
     def confirm_parents(self, root, final):
         """动手（换入的 rename、mkdir，往暂存里写）之前，把 final 的每一级上级目录再逐级确认一遍（wfpath.open_rel：从 root 一级一级 O_NOFOLLOW 打开）：
@@ -1434,7 +1439,7 @@ class Wizard:
 
     def write_why(self, e, inst=""):
         """写入层（wfpath 的逐级助手）为什么拒，按类翻译成给主人看的一句：卡在哪一级（相对实例根的拼回完整路径）、它指向哪里。"""
-        if not isinstance(e, wfpath.WriteRefused): return f"{type(e).__name__}: {e}"
+        if not isinstance(e, wfpath.WriteRefused): return plain_error(e)
         where = e.where if os.path.isabs(e.where) or not inst else os.path.join(inst, e.where)
         return self.T("setup.write_kind." + e.kind, where=where, target=e.detail, nlink=e.detail)
 
@@ -1534,12 +1539,12 @@ class Wizard:
             try:
                 os.makedirs(vals["workdir"], exist_ok=True)
             except OSError as e:
-                raise StepFailure(self.T("setup.mkdir_failed", path=getattr(e, "filename", "") or vals["workdir"], why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+                raise StepFailure(self.T("setup.mkdir_failed", path=getattr(e, "filename", "") or vals["workdir"], why=plain_error(e)), self.T("setup.mkdir_failed_how")) from e
             self.stage, self.outside = "", []
             try:
                 holder = self.open_stage(inst)
             except OSError as e:
-                raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
+                raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=plain_error(e)), self.T("setup.mkdir_failed_how")) from e
             # 到这里为止实例还没动过。接下来所有要写的文件都落在暂存目录里。
             self.copy_into(inst, self.stage, holder, top=True)
             self.assert_no_links(self.stage)
@@ -1588,7 +1593,7 @@ class Wizard:
             try:
                 self.commit_stage(holder, inst)
             except (OSError, ValueError) as e:
-                raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=self.write_why(e, inst) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), self.T("setup.commit_failed_how")) from e
+                raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=self.write_why(e, inst) if isinstance(e, ValueError) else plain_error(e)), self.T("setup.commit_failed_how")) from e
             committed = True
             # 凭据不进暂存目录（暂存里不留明文）：换入完成后直接写进实例，一创建就是 0600
             credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
@@ -1599,7 +1604,7 @@ class Wizard:
             except ValueError as e:   # 写入层拒了（预检之后有人换了软链或硬链接进来）：实例外的文件没动
                 raise StepFailure(self.T("setup.credentials_refused", path=credential_path, why=self.write_why(e, inst)), self.T("setup.credentials_failed_how")) from e
             except OSError as e:
-                raise StepFailure(self.T("setup.credentials_failed", path=credential_path, why=f"{type(e).__name__}: {e}"),
+                raise StepFailure(self.T("setup.credentials_failed", path=credential_path, why=plain_error(e)),
                                   self.T("setup.credentials_failed_how")) from e
         except KeyboardInterrupt:
             if not committed:
@@ -1610,11 +1615,11 @@ class Wizard:
             raise
         except Exception as e:
             self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)
-            raise StepFailure(self.T("setup.generate_error", why=f"{type(e).__name__}: {e}"), self.T("setup.generate_error_how")) from e
+            raise StepFailure(self.T("setup.generate_error", why=plain_error(e)), self.T("setup.generate_error_how")) from e
         self.say(self.T("setup.generated", instance=inst))
         if holder:
             try: shutil.rmtree(holder)
-            except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
+            except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=plain_error(e)), error=True)
         self.data["instance_dir"] = inst
         self.data["config"] = {"path": os.path.join(inst, "config.json"), "workdir": vals["workdir"], "name": vals["name"], "owner_name": vals["owner_name"]}
         self.data["steps"]["generate"] = "done"
@@ -1709,7 +1714,7 @@ class Wizard:
         except Exception as e:
             self.data["ok"] = False
             self.data["failed_step"] = self.data.get("failed_step") or "unknown"
-            self.say(self.T("setup.unexpected_error", why=f"{type(e).__name__}: {e}"), error=True)
+            self.say(self.T("setup.unexpected_error", why=plain_error(e)), error=True)
             self.say(self.T("setup.unexpected_error_how"), error=True)
             return self.data
         finally:

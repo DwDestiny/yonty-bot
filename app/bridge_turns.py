@@ -408,11 +408,12 @@ def service_run(line):
                 else: raw = argv[3]
                 try: spec = json.loads(raw)
                 except ValueError as e: return f"登记不是 JSON：{e}"
-                return acts.register(tasks._me(), argv[1], spec, me)
+                try: return acts.register(tasks._me(), argv[1], spec, me)
+                except ValueError as e: return tasks.tr("actions.register_invalid", why=str(e))
             return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
         return f"不认识的命令 {name}：只有 diag、mr、act。"
     except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"
-    except Exception as e: return f"没办成：{e or type(e).__name__}"
+    except Exception: return tasks.tr("error.controller", next=tasks.tr("error.next_owner"))
 
 
 def service_once(line, sess, turn, used):
@@ -748,20 +749,20 @@ def handle(ev):
     if ev.get("deliver"): return br.delivery_turn(ev)
     key = br.session_key(ev)
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    text = (ev.get("content") or "").strip()
+    text = br.plain(ev)                  # 这里只拿它认 /new、/listen；交给主控的原文仍在 ev["content"]
     in_thread = br.in_topic(ev)          # 默认引用原消息直接回在群里；原消息在话题里才回在话题里
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
         br.reply(ev, "好，翻篇了，新话题请讲。", False); return
     try: sr = br.service_command(ev)
     except Exception:
-        br.log.exception("service command failed"); sr = "命令出岔子了，请看日志。"
+        br.log.exception("service command failed"); sr = br.internal_error(ev, "service_command")
     if sr is not None:
         br.reply(ev, sr, in_thread); return
     if br.TASKS_ON:
         try: tr = br.task_command(ev)
         except Exception:
-            br.log.exception("task command failed"); tr = "任务命令出岔子了，请看日志。"
+            br.log.exception("task command failed"); tr = br.internal_error(ev, "task_command")
         if tr is not None:
             br.reply(ev, tr, in_thread); return
     if br.AMB["enabled"] and ev.get("channel") == "feishu" and ev.get("chat_type") != "p2p" and br.is_owner(ev):
@@ -797,7 +798,7 @@ def handle(ev):
         result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
     except Exception as e:
         br.log.exception("handle failed")
-        result = f"出岔子了：{type(e).__name__}，请看日志。"
+        result = br.internal_error(ev, "controller")
     if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
     cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
     if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
@@ -831,7 +832,7 @@ def run_marks(ev, result, steps):
     for what, fn in steps:
         try: result = fn(result)
         except Exception:
-            br.log.exception("%s failed", what); result += f"\n\n（{what}没成，请看日志。）"
+            br.log.exception("%s failed", what); result += "\n\n" + br.internal_error(ev, "controller")
     return result
 
 
@@ -867,12 +868,20 @@ def with_retry(ev, key, result, redo, follow=True):
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 
 
+def empty_ack(text):
+    """主控的空泛短回：收到、好的、OK 这类没有信息量的一句。"""
+    x = re.sub(r"[\s。\.，,！!？?～~]+", "", (text or "").strip()).lower()
+    return x in {w.lower() for w in tasks.tr("chat.empty_acks").split("|") if w}
+
+
 def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
     if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
     result = team.visible(result or "")
+    if ev.get("welcome_sent") and empty_ack(result): return   # 欢迎已经说了下一步：主控只回“收到”时不再刷一条空泛回执
     if not result:
+        if ev.get("welcome_sent"): return
         if not sent and not ev.get("idem") and not ev.get("no_route") and ev.get("channel") == "wecom": result = "收到。"   # 企微的“思考中”要有收尾
         else: return
     n = len(sent); sent.append(1)

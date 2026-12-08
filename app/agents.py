@@ -8,10 +8,11 @@ Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个
         “这家用不了、怎么办”只有一个来源：每家在适配器类上登记登录命令 login_cmd，how_to 给装法（deps.json 的 install）和登录命令，
         refusal(info, then) 把原因和它接成一句，说这家不能用的回执都从它出
 """
-import codecs, hashlib, json, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import codecs, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
+log = logging.getLogger(__name__)
 
 
 def _finite_json(obj):
@@ -1483,7 +1484,7 @@ def agy_acp(argv, stdin, stdout):
     except acp.AcpError as e:
         fail(config_changed[0] or posthoc_cancel[0] or acp_reason(e))
     except (OSError, ValueError) as e:
-        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error"))
     finally:
         try: client.close(sidbox[0], cancel=not done[0])
         finally:
@@ -1692,7 +1693,9 @@ class Agy:
     def usage(self, tk):
         """agy usage 的输出：分组、窗口、剩余百分比、刷新时间，制表符分隔。刷新时间是 1970 的表示这组模型没在用。"""
         try: r = subprocess.run([self.bin(), "usage"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as e: return _usage(self, note=f"agy usage 没跑成（{type(e).__name__}）")
+        except (OSError, subprocess.TimeoutExpired):
+            log.exception("agy usage probe failed")
+            return _usage(self, note=tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="agy usage", label=self.label))
         if r.returncode: return _usage(self, note=f"agy usage 出错（{r.returncode}）：{(r.stderr or r.stdout).strip()[-200:]}")
         ws = []
         for line in r.stdout.splitlines():
@@ -2555,7 +2558,9 @@ class Devin:
 
     def usage(self, tk):
         try: r = subprocess.run([self.bin(), "auth", "status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as e: return _usage(self, note=f"devin auth status 没跑成（{type(e).__name__}）")
+        except (OSError, subprocess.TimeoutExpired):
+            log.exception("devin auth status probe failed")
+            return _usage(self, note=tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="devin auth status", label=self.label))
         plan = next((l.split(":", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("Plan:")), "")
         return _usage(self, note=(f"套餐 {plan}；" if plan else "") + "Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时")
 

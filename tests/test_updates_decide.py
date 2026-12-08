@@ -336,6 +336,14 @@ class DecideTest(Base):
         out = self.d.report_task({1: {'id': 1, 'status': 'done', 'cost': 3, 'escalated': True, 'verify_fails': 2}}, {'mode': 'on'})
         self.assertIn('验证一次过 0 个，换 opus 1 个，平均 3.0', out)
 
+    def test_decide_first_screen_is_plain_summary_and_detail_has_metrics(self):
+        self.mode('shadow'); self.flush()
+        out = self.b.service_command(self.e.ev('/decide'))
+        self.assertIn('决策点实验', out); self.assertIn('只记录便宜模型会怎么判断', out); self.assertIn('/decide detail', out)
+        self.assertNotIn('毫秒', out); self.assertNotIn('美元', out)
+        detail = self.b.service_command(self.e.ev('/decide detail'))
+        self.assertIn('判断花了', detail); self.assertIn('毫秒', detail)
+
     def test_key_not_in_session_env(self):
         self.flush(); self.assertFalse([k for s in self.e.streams for k in s['env'] if 'JEV' in k or 'KEY' in k.upper() and 'SESSION' not in k])
 
