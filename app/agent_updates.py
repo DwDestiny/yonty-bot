@@ -697,7 +697,9 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                     if busy_now(): raise updates.Hold(steps[-1]["detail"])   # 只是这一刻不能换：updates.py 不记成“装过没成”
                     return ""
                 ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
-                steps.insert(0, step_row(tr("agents.step.install", lang), ok, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
+                # 推迟（pre 抛了 Hold）：装、完整测试和缓存检查都是过的，只是这一刻不能换——安装这一步记成过的，留着的结果下一拍直接用
+                installed_ok = ok or bool(steps) and steps[-1]["step"] == tr("agents.step.switch", lang)
+                steps.insert(0, step_row(tr("agents.step.install", lang), installed_ok, "" if installed_ok else text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
                 if ok: now, got, done = new, new, True
             else:
                 argv, got, why = fetch_isolated(name, new, lang)

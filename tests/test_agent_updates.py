@@ -773,6 +773,7 @@ class RollTest(Base):
         self.au.check(self.conf, self.decide); ok, text = self.roll('claude', running=lambda n: ['proj#1'] if len(self.calls) == 1 else [])   # 装好、测完才发现有任务在跑
         self.assertFalse(ok); self.assertIn('切换的时候名下有 1 个任务在跑', text)
         self.assertEqual(self.calls, [{'v': '2.2.0', 'tested': False, 'pre': True}]); self.assertEqual(self.waiting('claude'), ('2.2.0', new)); self.assertEqual(self.have['claude'], '2.1.337')
+        self.assertEqual([(x['step'], x['ok']) for x in self.au.state()['history'][-1]['steps']], [('安装', True), ('版本号', True), ('--help', True), ('切换在用的版本', None)], '装、完整测试和缓存检查都过了：推迟不是安装没成')
         ok, text = self.roll('claude', running=lambda n: [])
         self.assertTrue(ok, text); self.assertIn('Claude Code 2.1.337 → 2.2.0', text)
         self.assertEqual(self.calls[1], {'v': '2.2.0', 'tested': True, 'pre': False}, '只让 updates.py 换：不装、不带自检')
