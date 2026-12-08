@@ -900,6 +900,42 @@ def _agy_hook_row(line):
     return row
 
 
+def _agy_decide(name, args, cwd, model, sid, env):
+    """一次 agy 工具调用按生产的同一套翻译和实例护栏判。返回 (agy 的决定, Claude 工具名, 展示摘要, 护栏改写后的 agy 参数)。
+    agy 的钩子入口和 ACP 权限应答都用这里；记账只由真正的钩子入口做。"""
+    no = lambda why: {"decision": "deny", "reason": why}
+    tool, target, raw_final = name or "?", "", dict(args)
+    out = lambda dec: (dec, tool, target, raw_final)
+    if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
+        return out(no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {model}"))
+    if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
+    mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
+    if not mapped: return out(no(f"{name} 不在放行的工具里"))
+    tool = mapped
+    cl, conflict = _merge_aliases(args, _agy_keymap(tool))
+    if conflict: return out(no("参数有两种写法且内容不一致：" + "、".join(conflict)))
+    target = _hook_target_text(tool, cl)
+    if tool in (env.get("YB_AGY_DENY") or "").split(","): return out(no(f"这个角色不能用 {tool}"))
+    if tool in ("Read", "Write", "Edit"):
+        if not cl.get("file_path"): return out(no("认不出要读写的路径，按拦下处理"))
+        fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
+        if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no("agy 的配置目录不能改"))
+        g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
+        if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
+    if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
+    ok, why, upd = _guard(tool, cl, cwd, sid or "", env)
+    if not ok: return out(no(why))
+    if not upd: return out({"decision": "allow"})
+    back = _agy_backmap(tool, args)
+    if any(k not in back and k not in args for k in upd): return out(no("护栏改了参数，换不回 agy 的写法"))
+    overwrite = {back.get(k, k): v for k, v in upd.items()}
+    dec = {"decision": "allow", "overwrite": overwrite}
+    _finite_json(dec["overwrite"])
+    raw_final.update(overwrite)
+    target = _hook_target_text(tool, dict(cl, **upd))
+    return out(dec)
+
+
 def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
     结果翻回 agy 的 decision。出任何错都明确回“拒绝”；这条链只注册 PreToolUse，别的事件也拒绝，不再用 {} 透传。
@@ -916,33 +952,7 @@ def agy_hook(stdin, env=None):
         tool, target, raw_final = name or "?", "", dict(args)
         dec = no("没跑完")
         try:
-            if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
-                dec = no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}"); return dec
-            if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
-            mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
-            if not mapped: dec = no(f"{name} 不在放行的工具里"); return dec
-            tool = mapped
-            cl, conflict = _merge_aliases(args, _agy_keymap(tool))
-            if conflict: dec = no("参数有两种写法且内容不一致：" + "、".join(conflict)); return dec
-            target = _hook_target_text(tool, cl)
-            if tool in (env.get("YB_AGY_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
-            if tool in ("Read", "Write", "Edit"):
-                if not cl.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
-                fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
-                if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): dec = no("agy 的配置目录不能改"); return dec
-                g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-                if fp == g or fp.startswith(g + os.sep): dec = no("agy 自己的目录（含登录凭据）不能碰"); return dec
-            if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): dec = no("不能碰 agy 的登录凭据"); return dec
-            ok, why, upd = _guard(tool, cl, cwd, d.get("conversationId") or "", env)
-            if not ok: dec = no(why); return dec
-            if not upd: dec = {"decision": "allow"}; return dec
-            back = _agy_backmap(tool, args)
-            if any(k not in back and k not in args for k in upd): dec = no("护栏改了参数，换不回 agy 的写法"); return dec
-            overwrite = {back.get(k, k): v for k, v in upd.items()}
-            dec = {"decision": "allow", "overwrite": overwrite}
-            _finite_json(dec["overwrite"])
-            raw_final.update(overwrite)
-            target = _hook_target_text(tool, dict(cl, **upd))
+            dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
@@ -1027,7 +1037,8 @@ def _agy_acp_tool(u):
 
 def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
-    权限请求只有在钩子账里找得到同一步已放行才 allow_once，否则 reject_once；协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    权限请求当场按生产的同一套护栏判这一次的工具名和完整 rawInput：放行且不改写参数才 allow_once；拒绝、要改写、判不出、出错、
+    通知和请求里的工具名不一致、同号第二次请求都 reject_once。钩子账只做展示和对账，不参与放行。协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
     import argparse, signal, tempfile
     acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
@@ -1042,20 +1053,24 @@ def agy_acp(argv, stdin, stdout):
     def fail(msg):
         errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
-    def rows():
-        try:
-            with open(os.environ.get("YB_HOOK_LOG") or "/nonexistent", encoding="utf-8") as f: return [r for r in (_agy_hook_row(x) for x in f) if r]
-        except OSError: return []
-    permission_seen = set()
+    permission_seen, tool_calls, tool_call_conflicts = set(), {}, set()
     def permission(params):
         tc = params.get("toolCall") or {}
-        tid, raw = str(tc.get("toolCallId") or tc.get("id") or ""), tc.get("rawInput")
+        tid, req_name = str(tc.get("toolCallId") or tc.get("id") or ""), _agy_acp_tool(tc)[1]
+        raw = tc.get("rawInput")
         repeated = tid in permission_seen
         permission_seen.add(tid)
-        hooked = [r for r in rows() if r["step"] == tid and r["decision"] == "allow" and agy_model_ok(o.model, r["model"])]
-        mine = hooked[0] if len(hooked) == 1 else None
-        fp = _agy_fingerprint(mine["tool"], raw) if mine and isinstance(raw, dict) else ""
-        allow = bool(mine) and mine.get("fp") == fp and not repeated and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
+        allow = False
+        try:
+            note = tool_calls.get(tid)
+            if (not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name and isinstance(raw, dict)
+                    and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero):
+                env = dict(os.environ, YB_HOOK_LOG="/dev/null")   # 这次只是复核，不往真钩子账里写；账只记 agy 真经过钩子的调用
+                env.setdefault("YB_AGY_MODEL", o.model)
+                dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, os.getcwd(), o.model, sidbox[0], env)
+                allow = dec.get("decision") == "allow" and not dec.get("overwrite")
+        except Exception:
+            allow = False
         return _perm_outcome(params, allow)
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)
@@ -1067,6 +1082,10 @@ def agy_acp(argv, stdin, stdout):
             emit(event="step_update", step_update={"step_type": "agent_response", "state": "ACTIVE", "text_delta": u["content"].get("text") or ""})
         elif k == "tool_call":
             tid, name, raw = _agy_acp_tool(u)
+            if tid:
+                old = tool_calls.get(tid)
+                if old and old[0] != name: tool_call_conflicts.add(tid)
+                else: tool_calls[tid] = (name, raw)
             emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
         elif k == "usage_update":
             for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):

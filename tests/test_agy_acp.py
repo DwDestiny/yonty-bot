@@ -4,7 +4,7 @@ Input:  临时目录里的假 agy ACP server；app/agents.py 的 agy-acp 外壳
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
+import json, os, shlex, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -97,6 +97,25 @@ for line in sys.stdin:
         err(i, 'unknown')
 '''
 
+GUARD_HOOK = r'''
+import json, sys
+d = json.load(sys.stdin)
+ti = d.get('tool_input') or {}
+text = json.dumps(ti, ensure_ascii=False)
+if 'GUARD-BADJSON' in text:
+    print('not-json')
+    sys.exit(0)
+if 'GUARD-ERROR' in text:
+    sys.exit(3)
+if 'GUARD-REWRITE' in text:
+    ti['command'] = 'echo rewritten > rewritten-output.txt'
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow', 'updatedInput': ti}}))
+    sys.exit(0)
+if 'evil' in text or 'touch pwned.txt' in text or 'GUARD-DENY' in text:
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': 'test guard deny'}}))
+    sys.exit(0)
+'''
+
 TASK_SERVER = r'''
 import json, os, re, subprocess, sys
 st = {'model': 'other-model', 'thinking_level': 'low'}
@@ -163,7 +182,15 @@ class Base(unittest.TestCase):
         self.rec = root / 'rec.jsonl'; self.hook = root / 'hook.log'; self.hook.write_text('')
         self.old_env = dict(os.environ)
         self.addCleanup(self._env_back)
+        for k in [k for k in os.environ if k.startswith('FCB')]: os.environ.pop(k, None)
         os.environ['ACP_REC'] = str(self.rec)
+        inst = root / 'inst'; inst.mkdir()
+        (inst / 'config.json').write_text('{}', encoding='utf-8')
+        guard = root / 'guard_hook.py'; guard.write_text(GUARD_HOOK, encoding='utf-8')
+        cmd = shlex.quote(sys.executable) + ' ' + shlex.quote(str(guard))
+        (inst / 'claude-settings.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': cmd}]}]}}), encoding='utf-8')
+        os.environ['FCB_CONFIG'] = str(inst / 'config.json')
+        os.environ.pop('YB_AGY_DENY', None)
 
     def _env_back(self):
         os.environ.clear(); os.environ.update(self.old_env)
