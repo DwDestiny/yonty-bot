@@ -408,7 +408,8 @@ def service_run(line):
                 else: raw = argv[3]
                 try: spec = json.loads(raw)
                 except ValueError as e: return f"登记不是 JSON：{e}"
-                return acts.register(tasks._me(), argv[1], spec, me)
+                try: return acts.register(tasks._me(), argv[1], spec, me)
+                except ValueError as e: return tasks.tr("actions.register_invalid", why=str(e))
             return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
         return f"不认识的命令 {name}：只有 diag、mr、act。"
     except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"
