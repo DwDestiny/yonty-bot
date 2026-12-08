@@ -960,7 +960,7 @@ class TaskPinTest(Base):
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
     ('用户名', '小王'), ('群 ID', 'oc_secret_group'), ('用户 ID', 'ou_secret_user'), ('@用户名', '@xiaowang'),
-    ('凭据路径', '/home/ubuntu/.aws/credentials'), ('凭据文件', '/mnt/private/credentials.toml'),
+    ('凭据路径', '/home/nobody/.aws/credentials'), ('凭据文件', '/mnt/private/credentials.toml'),
     ('聊天内容', 'SECRET-CHAT-CONTENT'), ('任务内容', 'SECRET-TASK-BRIEF'), ('凭据', 'SECRET-TOKEN')]
 
 ACP_ERROR = """#!%s
