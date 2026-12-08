@@ -570,6 +570,27 @@ class AgyAcpTransportTest(Base):
         self.assertEqual(self.outcome()['optionId'], 'yes', (out[-1], err))
         self.assertEqual(out[-1]['result']['status'], 'SUCCESS', out[-1])
 
+    def test_foreign_config_scan_stops_at_instance_root_outside_git(self):
+        """工作区不在 git 仓库里：上级配置查到实例根（含实例根）为止；再上面的家目录配置不拦。"""
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        outer = tempfile.TemporaryDirectory(prefix='yb-agy-inst-boundary-'); self.addCleanup(outer.cleanup)
+        home = Path(outer.name) / 'home'; inst = home / 'inst'; ws = inst / 'chat' / 'ws'
+        ws.mkdir(parents=True)
+        (home / '.agents').mkdir()
+        (inst / 'config.json').write_text('{}', encoding='utf-8')
+        old = os.environ.get('FCB_CONFIG')
+        os.environ['FCB_CONFIG'] = str(inst / 'config.json')
+        try:
+            self.assertEqual(agents.agy_foreign_above(str(ws)), ('', ''), '家目录的 .agents 在实例根上面，不拦')
+            (inst / '.agents').mkdir()
+            hit, err = agents.agy_foreign_above(str(ws))
+            self.assertEqual(err, '')
+            self.assertEqual(hit, str(inst / '.agents'), '实例根下的 .agents 照样拦')
+        finally:
+            if old is None: os.environ.pop('FCB_CONFIG', None)
+            else: os.environ['FCB_CONFIG'] = old
+
     def test_permission_denies_in_zero_turn(self):
         self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])
         self.assertEqual(self.outcome()['optionId'], 'no')

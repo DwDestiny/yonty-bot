@@ -550,18 +550,38 @@ def repo_root(ws):
     return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
 
 
-def agy_foreign_above(ws):
-    """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
-    取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
+def _instance_root_from_env():
+    """FCB_CONFIG 推出实例根目录；没有这份环境就是不是服务的一轮，返回空串。"""
+    cfg = os.environ.get("FCB_CONFIG") or ""
+    if not cfg: return ""
+    try: return os.path.realpath(os.path.dirname(os.path.realpath(os.path.expanduser(cfg))))
+    except (OSError, ValueError): return ""
+
+
+def _agy_scan_to_boundary(ws, boundary):
+    """扫 ws 的上级到 boundary（含 boundary）里的 agy 配置目录。ws 自己的配置由开工前核对，不在这里算外来。"""
+    d = os.path.dirname(ws)
+    while _under(d, boundary):
+        for n in AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+        if d == boundary: break
+        up = os.path.dirname(d)
+        if up == d: break
+        d = up
+    return ""
+
+
+def agy_foreign_above(ws, inst_root=""):
+    """ws 上级的别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
+    在 git 仓库里查到仓库根；不在仓库里只查到实例根（含实例根），不再往上碰主人自己的全局配置。实例根由服务给，
+    外壳里没有时从初始环境 FCB_CONFIG 推；既不归仓库也不归实例的临时目录不在这里扫（零工具单轮另有 foreign_above 查到根）。"""
     ws = os.path.realpath(ws)
     top, err = repo_root(ws)
-    if err or not top: return "", err
-    d = ws
-    while d != top and d.startswith(top + os.sep):
-        d = os.path.dirname(d)
-        for n in AGY_DOTDIRS:
-            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
-    return "", ""
+    if err: return "", err
+    if top: return _agy_scan_to_boundary(ws, top), ""
+    inst = os.path.realpath(inst_root) if inst_root else _instance_root_from_env()
+    if not inst or not _under(ws, inst): return "", ""
+    return _agy_scan_to_boundary(ws, inst), ""
 
 
 def foreign_above(ws):
@@ -1534,9 +1554,9 @@ class Agy:
         """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
         return _agy_config_hashes(wt)
 
-    def _foreign(self, ws):
-        """工作区上级到仓库根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
-        return agy_foreign_above(ws)
+    def _foreign(self, ws, inst_root=""):
+        """工作区上级到仓库根或实例根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
+        return agy_foreign_above(ws, inst_root)
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
@@ -1546,7 +1566,7 @@ class Agy:
         except (OSError, ValueError): mine = {}
         if now is None: return "工作区里 agy 的配置目录有软链接"
         if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-        up, up_err = self._foreign(ws)
+        up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""))
         if up_err: return tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
         if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
         try:
