@@ -131,11 +131,15 @@ class ActionPermTest(Base):
             return real(tk_, xs)
         self.acts._save = flaky
         self.addCleanup(setattr, self.acts, '_save', real)
-        out = self.owner('/allow p1')
+        with self.assertLogs('bridge', level='WARNING') as logs:
+            out = self.owner('/allow p1')
         self.assertIn('结果不确定', out)
+        self.assertIn('磁盘满了', out)
         self.assertIn('可能已经办', out)
         self.assertIn('不会再自动执行', out)
         self.assertNotIn('还没有执行', out)
+        self.assertNotIn('No space left on device', out)
+        self.assertTrue(any('No space left on device' in x for x in logs.output), '异常原文要进服务日志')
         self.assertEqual(self.lines(), ['POSTED a'])
         self.assertEqual(self.req('p1')['status'], 'uncertain')
         again = self.owner('/allow p1')
@@ -151,6 +155,51 @@ class ActionPermTest(Base):
         self.assertIn('权限请求', self.acts.request(self.tk, 'grantish', {}, self.me)[1])   # 授权：当对外，问主人
         mate = self.t.dl.task_sender(self.tk, self.e.task(owner=False))
         self.assertIn('同事请求', self.acts.request(self.tk, 'fix', {}, mate)[1])   # 同事派的任务：不危险的也要主人定
+
+
+class ErrorReasonTest(Base):
+    """权限执行和结局落盘异常：主人只看归类原因，原文进服务日志。"""
+
+    def ask_noop(self, ref):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'noop', 'ref': ref, 'spec': {'v': ref}}, subject='主控', can_always=False)
+        self.assertEqual(st, 'pending')
+        return pid
+
+    def test_executor_exception_is_classified_without_raw_error(self):
+        rows = [
+            (OSError('No space left on device'), '磁盘满了'),
+            (PermissionError('Permission denied'), '权限不够'),
+            (TimeoutError('timed out'), '执行超时'),
+            (RuntimeError('disk locked.'), '服务执行时出错'),
+        ]
+        for i, (exc, want) in enumerate(rows):
+            with self.subTest(exc=type(exc).__name__, text=str(exc)):
+                pid = self.ask_noop(f'x{i}')
+                def boom(tk_, x_, yes_, why_): raise exc
+                with self.assertLogs('bridge', level='WARNING') as logs:
+                    msg, _ = self.P.decide(self.tk, pid, 'once', '主人', {'noop': boom})
+                self.assertIn(want, msg)
+                self.assertIn('还能再批', msg)
+                self.assertNotIn(str(exc), msg)
+                self.assertNotIn(type(exc).__name__, msg)
+                self.assertTrue(any(str(exc) in x for x in logs.output), '异常原文要进服务日志')
+                self.assertEqual(self.req(pid)['status'], 'pending')
+
+    def test_outcome_save_failure_is_classified_without_raw_error(self):
+        pid = self.ask_noop('outcome')
+        real = self.P._finish
+        def flaky(tk_, pid_, **kv):
+            if kv.get('status') == 'allowed': raise OSError('No space left on device')
+            return real(tk_, pid_, **kv)
+        self.P._finish = flaky
+        self.addCleanup(setattr, self.P, '_finish', real)
+        with self.assertLogs('bridge', level='WARNING') as logs:
+            msg, _ = self.P.decide(self.tk, pid, 'once', '主人', {'noop': lambda tk_, x_, yes_, why_: 'ok'})
+        self.assertIn('结果不确定', msg)
+        self.assertIn('存结果失败：磁盘满了', msg)
+        self.assertNotIn('No space left on device', msg)
+        self.assertTrue(any('No space left on device' in x for x in logs.output), '异常原文要进服务日志')
+        self.assertEqual(self.req(pid)['status'], 'uncertain')
 
 
 class TimeoutTest(Base):
@@ -619,7 +668,8 @@ class ExecutionFailureTest(Base):
             raise RuntimeError('boom')
         msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': boom})
         self.assertIn('没办成', msg)
-        self.assertIn('boom', msg)
+        self.assertIn('服务执行时出错', msg)
+        self.assertNotIn('boom', msg)
         self.assertNotIn('RuntimeError', msg)
         self.assertIn('重试', msg)
         self.assertIn('撤销', msg)
