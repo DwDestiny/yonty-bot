@@ -554,8 +554,7 @@ def _instance_root_from_env():
     """FCB_CONFIG 推出实例根目录；没有这份环境就是不是服务的一轮，返回空串。"""
     cfg = os.environ.get("FCB_CONFIG") or ""
     if not cfg: return ""
-    try: return os.path.realpath(os.path.dirname(os.path.realpath(os.path.expanduser(cfg))))
-    except (OSError, ValueError): return ""
+    return os.path.realpath(os.path.dirname(os.path.realpath(os.path.expanduser(cfg))))
 
 
 def _agy_scan_to_boundary(ws, boundary):
