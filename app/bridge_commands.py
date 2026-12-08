@@ -877,6 +877,11 @@ def service_command(ev):
                 cfg = dm.conf(br.CFG.get("decide"), point)
                 mode = cfg.get("mode") or "off"
                 lines.append("· " + tasks.tr("decide.summary_line", point=tasks.tr("decide." + point), mode=tasks.tr("decide.mode." + mode), mean=tasks.tr("decide.mean." + ("off" if mode == "off" else mode + "." + point))))
+                recorded = dm.rows(point)
+                fb = sum(bool(r.get("fallback")) for r in recorded)
+                if fb:
+                    normal = [r for r in recorded if not r.get("fallback")]
+                    lines.append("· " + tasks.tr("decide.summary_fallback", n=fb, judged=len(normal), errors=sum(bool(r.get("error")) for r in normal)))
             return "\n".join(lines + [tasks.tr("decide.detail_hint")])
         if text.startswith("/retro"):
             parts, analyze, full, days, bad = text.split()[1:], False, False, None, False
