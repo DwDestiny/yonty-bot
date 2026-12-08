@@ -34,6 +34,7 @@
 | `actions.py` | 动作 |
 | `agent_updates.py` | 底层 Agent 程序的版本检测、`/agents update` 一键更新、更新后自检，自检不过暂停派活 |
 | `agents.py` | 智能体适配层；“这家用不了、怎么办”的来源（`login_cmd`、`how_to`、`refusal`） |
+| `acp.py` | ACP v1 stdio JSON-RPC 客户端内核：握手、会话、选项、提示、取消、权限应答、事件读流和协议硬检查 |
 | `config.example.json` | 实例配置样例，字段见 [docs/config.md](../docs/config.md) |
 | `decide.py` | 决策点和影子记录 |
 | `delivery.py` | 投递 |

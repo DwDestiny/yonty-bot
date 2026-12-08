@@ -1698,94 +1698,88 @@ def devin_hook(stdin, env=None):
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
 
+_ACP_CORE = None
+
+
+def _acp_core():
+    """同目录的 acp.py 按路径加载：agents.py 在实例里是独立文件，不能靠仓库的包结构。"""
+    global _ACP_CORE
+    if _ACP_CORE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.py")
+        spec = importlib.util.spec_from_file_location("yb_acp_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        _ACP_CORE = m
+    return _ACP_CORE
+
+
+def acp_reason(e):
+    """ACP 协议错误翻成给人看的一句；对端返回的原文接在后面。"""
+    key = {"bad_json": "agents.acp_bad_json", "too_long": "agents.acp_too_long", "eof": "agents.acp_eof",
+           "id_mismatch": "agents.acp_id_mismatch", "protocol_version": "agents.acp_protocol_version",
+           "cancelled": "agents.acp_cancelled", "io": "agents.acp_io"}.get(getattr(e, "code", ""), "agents.acp_error")
+    return tr(key, detail=(getattr(e, "detail", "") or "")[:200])
+
+
 def devin_acp(argv, stdin, stdout):
-    """服务和 devin acp 之间的小客户端（ACP 是双向的 JSON-RPC，服务读的是单向的流）：开会话或接着原来的会话、发提示、
-    权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。
-    --cloud：云端会话（devin acp --cloud）：每次都显式设 platform、devin_version、repos 并核对，核对不过不发提示；事件落日志前去掉发起人的姓名邮箱；
-    申请显卡要人在网页点同意，同意后这一次提示以 refusal 结束，用 session/load 重接同一个会话，看到 blocked 才算这一轮结束。"""
+    """服务和 devin acp 之间的小客户端：传输走 acp.py 的 JSON-RPC 内核；这里只留 Devin 的云端、模型和事件适配。
+    --cloud：每次都显式设 platform、devin_version、repos 并核对；事件和日志落盘前去掉发起人的姓名邮箱；显卡同意后重接同一个会话。"""
     import argparse, queue, threading
     import signal
+    acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--xdg"); a.add_argument("--session", default=""); a.add_argument("--stderr", default="")
     a.add_argument("--cloud", action="store_true"); a.add_argument("--platform", default=""); a.add_argument("--cversion", default=""); a.add_argument("--repos", default=""); a.add_argument("--cwd", default="")
     a.add_argument("--agent-type", default="")
     o = a.parse_args(argv)
     prompt = stdin.read()
-    env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))   # Devin 跑的命令由钩子换回原来的
-    def die_with_me():   # 服务停这一轮时 devin 跟着死，不留孤儿（SIGKILL 也算）
+    env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))
+    def die_with_me():
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
-    errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)   # Devin 的日志（stderr，大量 INFO）单独存，不进任务流；出错时才带末尾几行
+    errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)
     cwd = o.cwd or os.getcwd()
     cmd = [o.bin, "--config", o.config, "acp"] + (["--cloud"] if o.cloud else ["--model", o.model]) + (["--agent-type", o.agent_type] if o.agent_type else [])
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf, text=True, cwd=cwd,
-                         env=env, preexec_fn=die_with_me)
+    proc = _spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf,
+                        cwd=cwd, env=env, preexec_fn=die_with_me)
+    client = acp.Client(proc)
     names, sidbox, cp = set(), [""], [None]
-    def rescrub():   # 云端：这一轮写进 Devin 日志的部分按最后认得的姓名整段再过一遍（正常收尾和被服务停掉都要过；SIGKILL 过不了）
+    def rescrub():
         if not (o.cloud and cp[0] and o.stderr): return
         cp[0].join(1)
         try:
             with open(o.stderr, "r+b") as f:
                 f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
         except OSError: pass
-    def cancel():   # 云端会话关了终端也不停（按额度计）：不再等它的时候（服务停这一轮、重接超时）先告诉它取消
-        if o.cloud and sidbox[0]:
-            try: p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sidbox[0]}}) + "\n"); p.stdin.flush(); time.sleep(0.3)
-            except Exception: pass
-    def on_term(*_):
-        cancel()
-        p.kill()
-        try: p.wait(2)
-        except Exception: pass
-        rescrub(); os._exit(143)
+    def on_term(*_): client.interrupt()
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k):
         if o.cloud: k = cloud_scrub(k, names)
         stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
-    if o.cloud and errf:   # 云端的 Devin 日志里可能有发起人的姓名邮箱：过一遍再存（姓名要先在事件里出现才认得，所以收尾时再整段过一遍）
+    if o.cloud and errf:
         def cp_err():
-            for line in p.stderr: errf.write(cloud_redact(line, names)); errf.flush()
+            for line in client.p.stderr: errf.write(cloud_redact(line.decode("utf-8", "replace") if isinstance(line, bytes) else line, names)); errf.flush()
         cp[0] = threading.Thread(target=cp_err, daemon=True); cp[0].start()
-    def fail(msg):   # 出错才把 Devin 日志的末尾几行带进错误信息（原因的文字先截，日志末尾接在后面，不会被截掉）
+    def fail(msg):
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
         except OSError: rows = []
         emit(ev="error", msg=str(msg)[:300] + (f"（Devin 日志末尾：{' ｜ '.join(rows)[-400:]}）" if rows else ""))
-    nid, lock = [0], threading.Lock()
-    def send(obj):
-        with lock: p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
-    q = queue.Queue()
-    def reader():
-        for line in p.stdout: q.put(line)
-        q.put(None)
-    threading.Thread(target=reader, daemon=True).start()
-    status, gpu, use = [""], [False], {}
-    wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)   # 重接后最多等多久（测试里调短）
-    def handle(m, on_update):
-        if o.cloud: cloud_names(m, names)
-        if "method" in m and "id" in m:   # Devin 来问的
-            if m["method"] == "session/request_permission":
-                opts = (m.get("params") or {}).get("options") or []
-                if os.environ.get("YB_ZERO_TOOLS") == "1":
-                    pick = next((x for x in opts if x.get("kind") == "reject_once"), None)
-                else:
-                    pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
-                send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
-            else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
-        elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
+    def permission(params):
+        opts = params.get("options") or []
+        if os.environ.get("YB_ZERO_TOOLS") == "1":
+            pick = next((x for x in opts if x.get("kind") == "reject_once"), None)
+        else:
+            pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
+        return {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
     def call(method, params, on_update=None):
-        nid[0] += 1; i = nid[0]
-        send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
-        while True:
-            line = q.get()
-            if line is None: return {"error": {"message": "devin acp 没回话就退出了"}}
-            try: m = json.loads(line)
-            except ValueError: continue
-            if m.get("id") == i and "method" not in m: return m
-            handle(m, on_update)
+        try: return client.call(method, params, permission=permission, on_update=on_update)
+        except acp.AcpError as e: return {"error": {"message": acp_reason(e)}}
     buf = []
     def flush():
         if buf: emit(ev="text", text="".join(buf)); buf.clear()
-    def update(u):   # 逐字的文字攒成一段再发，日志不碎
+    status, gpu, use = [""], [False], {}
+    wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)
+    def update(u, _params=None):
+        if o.cloud: cloud_names(u, names)
         k = u.get("sessionUpdate")
         if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text": buf.append(u["content"].get("text") or "")
         elif k == "tool_call":
@@ -1799,33 +1793,31 @@ def devin_acp(argv, stdin, stdout):
             if g is not None and not gpu[0]: gpu[0] = True; emit(ev="gpu", url=g)
             for kk, vv in cloud_acu(u).items(): use[kk] = max(use.get(kk, 0.0), vv)
     def reattach():
-        """显卡同意后机器重启，这一次提示以 refusal 结束：重接同一个会话（重放的历史不往外发），等看到 blocked 才算这一轮结束。返回 stop 值，出错返回 None。"""
         r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
         if "error" in r: fail(f"重接云端会话失败：{(r.get('error') or {}).get('message')}"); return None
         status[0] = ""
         end = time.time() + wait_s
         while time.time() < end:
-            try: line = q.get(timeout=max(0.05, min(120, end - time.time())))
+            try: kind, m = client.q.get(timeout=max(0.05, min(120, end - time.time())))
             except queue.Empty: continue
-            if line is None: fail("重接云端会话后 devin acp 退出了"); return None
-            try: m = json.loads(line)
-            except ValueError: continue
-            handle(m, update)
+            if kind == "fatal": fail(acp_reason(m)); return None
+            client._dispatch(m, permission, update)
             if status[0] == "blocked": return "blocked"
-        cancel()   # 不再等了：云端会话照样在跑、照样计额度，退出前先让它停（9.4 第 7 条）
+        client.cancel(sidbox[0])
         fail(f"重接云端会话 {wait_s / 60:g} 分钟没等到结束的信号（blocked）"); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
         if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")
+        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(f"初始化失败：" + tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
         if o.session:
-            r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})   # 会话历史会重放一遍，不往外发
+            r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
         sidbox[0] = sid
         if "error" in r or not sid: return fail(f"开会话失败：{(r.get('error') or {}).get('message') or r}")
         cur, vals = devin_options(r.get("result"))
-        if o.cloud:   # 云端：三个选项每次都显式设（platform、repos 值不一样才设；devin_version 无条件设，不靠“默认智能体”），设完以返回的全部选项为准
+        if o.cloud:
             want = {"platform": o.platform, "version": o.cversion, "repos": cloud_repos(o.repos)}
             opts = {x.get("id"): x for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
             def setopt(k, v):
@@ -1839,32 +1831,29 @@ def devin_acp(argv, stdin, stdout):
                 setopt("repos", want["repos"] if lst else ",".join(want["repos"]))
             got = {"platform": cur.get("platform"), "devin_version": cur.get("devin_version"), "repos": cloud_repos(cur.get("repos")), "versions": vals.get("devin_version") or []}
             emit(ev="init", sid=sid, cloud=got)
-            if cloud_check(want, got): return   # 选项不对（平台、档、仓库）不发提示：原因由服务那边的 DevinStream 按同一个核对说明
+            if cloud_check(want, got): return
         else:
-            if o.session:   # 接着的会话按它存的选项开：model、thought_level、speed 三个分开设成要的（直接设 swe-2-1-high 这种名字会被拒 Invalid value）。
-                want = devin_want(o.model, vals.get("model"))   # 换 model 会把 thought_level 重置成该系列的默认，所以先设 model 再设另两个；每次设完以返回的全部选项为准
+            if o.session:
+                want = devin_want(o.model, vals.get("model"))
                 for k in ("model", "thought_level", "speed"):
                     if want[k] and k in cur and cur[k] != want[k]:
                         s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": want[k]})
                         if "error" not in s: cur.update(devin_options(s.get("result"))[0])
             got = {"model": cur.get("model"), "thought_level": cur.get("thought_level"), "speed": cur.get("speed"), "models": vals.get("model") or []}
             emit(ev="init", sid=sid, **got)
-            if devin_check(o.model, got): return   # 选项不对（模型、思考档、速度）不发提示：ultrafast 一发就开始收费。原因由服务那边的 DevinStream 按同一个核对说明
+            if devin_check(o.model, got): return
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
         flush()
         if "error" in r: return fail(r["error"].get("message"))
         res = r.get("result") or {}
         stop = res.get("stopReason")
-        for _ in range(3):   # 云端：同意显卡后这次提示以 refusal 结束，不是失败；本机的 refusal 照旧算没正常结束
+        for _ in range(3):
             if not (o.cloud and gpu[0] and stop == "refusal"): break
             stop = reattach(); flush()
             if stop is None: return
         emit(ev="result", stop=stop, usage=res.get("usage") or {}, **({"cloud_use": use} if use else {}))
     finally:
-        try: p.stdin.close()
-        except OSError: pass
-        try: p.terminate(); p.wait(10)
-        except Exception: p.kill()
+        client.close(sidbox[0])
         if cp[0]: cp[0].join(3)
         rescrub()
         if errf: errf.close()

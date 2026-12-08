@@ -478,7 +478,6 @@ LEGACY = {
     ('app/agents.py', 'repo_root', 'spawn', 'git'): (1, BY_NAME),
     ('app/agents.py', 'Agy.usage', 'spawn', 'self.bin()'): (1, BIN),
     ('app/agents.py', 'Pi.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
-    ('app/agents.py', 'devin_acp', 'spawn', 'cmd'): (1, '程序是启动参数 --bin 传进来的 self.bin()；' + BIN),
     ('app/agents.py', 'Devin.ready', 'which', 'shutil.which("bwrap")'): (1, GATE),
     ('app/agents.py', 'Devin.usage', 'spawn', 'self.bin()'): (1, BIN),
     ('app/agents.py', 'summary', 'spawn', 'cmd'): (1, WRAP + '：智能体的命令由适配器的 command() 拼，别家是 bin() 的真实路径，Claude ' + CLAUDE),
@@ -550,7 +549,7 @@ LEGACY = {
     ('app/upgrade.py', 'sh', 'spawn', 'cmd'): (1, WRAP + '：调用方按名字起 git，另有两处是 sys.executable'),
     ('app/upgrade.py', 'missing_deps', 'which', 'shutil.which'): (1, '依赖检查只问装没装，不起程序'),
 }
-COUNT = 88   # 登记的总处数，等于 LEGACY 里处数的和。只许减
+COUNT = 87   # 登记的总处数，等于 LEGACY 里处数的和。只许减
 
 
 class ScannerRulesTest(unittest.TestCase):
