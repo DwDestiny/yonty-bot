@@ -976,9 +976,20 @@ def create(**fields):
         _freeze_scope(n, fields)
         return update(n, **fields)
 
-def all_tasks():
+class UnreadableTask(RuntimeError):
+    """一份任务记录在、读不出来（all_tasks(strict=True) 抛）。查“哪些目录被没结束的任务钉住”的时候它不是“没有这个任务”：那个任务可能正钉着一版，只是查不到。"""
+
+
+def all_tasks(strict=False):
+    """全部任务，按编号。strict：有一份任务记录在（task.json 在）却读不出来就抛 UnreadableTask，不当成没有这个任务——
+    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。"""
     if not os.path.isdir(STORE): return []
-    return [t for t in (load(int(d)) for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int)) if t]
+    out = []
+    for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
+        t = load(int(d))
+        if t: out.append(t)
+        elif strict and os.path.lexists(os.path.join(STORE, d, "task.json")): raise UnreadableTask(f"task record #{d} is unreadable"[:200])
+    return out
 
 # ---------- 任务编号：一个仓库是一个项目，短名取仓库目录名小写（tasks.project_alias 可改），项目内从 1 编 ----------
 ALIASES = {os.path.realpath(X(k)): v for k, v in (T.get("project_alias") or {}).items() if k and v}

@@ -656,7 +656,8 @@ def fetch_isolated(name, want, lang="zh"):
             lv = live(name)
             keep = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
             held = pinned_dirs([d])
-            if held is None or d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
+            if held is None: return [], "", tr("agents.roll.retry_unknown", lang, v=got, why=pins_broken())   # 查不全（有任务记录读不了）：拿不准就不换，说清原因
+            if d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
         shutil.rmtree(os.path.join(root, "home"), ignore_errors=True)
         aside = ""   # 重装：旧的先挪开，新的换上正式的名字，换上了才删旧的（没换上把旧的挪回来）。不先删再装
         if os.path.lexists(d):
@@ -704,16 +705,22 @@ def tasks_mod():
 def task_pins():
     """还没结束的任务（等批、排队、在跑、等待）开工时记下的程序路径（任务记录的 prog）：这些任务后面每一轮（续跑）还用那一份，清理旧版目录时不能删。
     服务给了查的函数（service_pins）就用它；没给（不在 bridge 里：单独装的模块、工具）就自己按路径读任务记录，口径同 bridge_watch.agents_pins——
-    不靠 bridge 那一行接线才查得了，待切换的旧目录才不会因为“查不了”永远不删。返回 (路径, 查不了的原因)：读不了就是查不了，调用方按“都有任务钉着”处理。"""
+    不靠 bridge 那一行接线才查得了，待切换的旧目录才不会因为“查不了”永远不删。返回 (路径, 查不了的原因)：查不了就是查不了，调用方按“都有任务钉着”处理。
+    有一份任务记录读不出来（all_tasks(strict=True) 抛 UnreadableTask）也算查不了：那个任务可能正钉着一版，只是查不到——不当成没人钉。"""
     try:
         if service_pins is not None: return [p for p in service_pins() if isinstance(p, str) and p], ""
         tk = tasks_mod()
         if not tk.T.get("enabled"): return [], ""   # 没开任务：没有任务钉着（agents_pins 同一口径）
-        return [t["prog"]["path"] for t in tk.all_tasks() if t.get("status") in tk.ACTIVE + ("pending",)
+        return [t["prog"]["path"] for t in tk.all_tasks(strict=True) if t.get("status") in tk.ACTIVE + ("pending",)
                 and isinstance(t.get("prog"), dict) and isinstance(t["prog"].get("path"), str) and t["prog"]["path"]], ""
     except Exception as e:
         log.warning("pinned program paths of unfinished tasks not checked: %s", e)
         return [], f"{type(e).__name__}: {e}"[:200]
+
+def pins_broken():
+    """钉住的程序路径为什么查不全（task_pins 的第二项）；查得全是空串。"""
+    return task_pins()[1]
+
 
 def pinned_dirs(dirs):
     """这些版本目录里，程序被还没结束的任务钉住的那几个（按真实路径比：钉住的程序在目录里面就算）。清理旧版时跳过它们，等任务结束了下一次清理再删。

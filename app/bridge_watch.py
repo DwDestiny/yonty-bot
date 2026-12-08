@@ -129,7 +129,7 @@ def agents_pins():
     """还没结束的任务（等批、排队、在跑、等待）开工时记下的程序路径（任务记录的 prog）：这些任务后面每一轮还用那一份，
     清理旧版目录时跳过它们钉住的那一版（agent_updates.pinned_dirs），等任务结束了下一次清理再删。"""
     out = []
-    for t in (tasks.all_tasks() if br.TASKS_ON else []):
+    for t in (tasks.all_tasks(strict=True) if br.TASKS_ON else []):   # strict：有一份任务记录读不出来就抛（task_pins 当“查不了”，一个目录都不删）
         pin = t.get("prog")
         if t.get("status") in tasks.ACTIVE + ("pending",) and isinstance(pin, dict) and isinstance(pin.get("path"), str) and pin["path"]: out.append(pin["path"])
     return out
