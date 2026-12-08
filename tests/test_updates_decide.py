@@ -163,10 +163,29 @@ class DecideTest(Base):
         self.d.BACKENDS['fake'] = lambda p, f, o, c: (seen.append(self.d.ask(p, c)['q']), (0.1, 1))[1]
         self.flush(); self.assertIn('群聊旁听', seen[0])
 
+    def test_missing_key_falls_back_to_rules_and_logs_one_line(self):
+        missing = str(self.e.base / 'no-such-key')
+        for backend, path in (('jev', missing), ('openai', str(self.e.base))):
+            with self.assertLogs(self.d.log, level='WARNING') as cm:
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {'backend': backend, 'key_file': path})
+            self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+            self.assertEqual(len(cm.output), 1)
+            self.assertIn(f'backend {backend}', cm.output[0]); self.assertIn(path, cm.output[0]); self.assertIn('using rules', cm.output[0])
+
+    def test_status_shows_missing_key_fallback_and_how_to_fix(self):
+        path = str(self.e.base / 'missing-jev-key')
+        self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))
+        self.b.CFG['decide'].update(backend='jev', key_file=path)
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('判断后端 jev 没配钥匙，现在用本机规则', st)
+        self.assertIn(path, st); self.assertIn('只写密钥一行', st)
+        with open(path, 'w', encoding='utf-8') as f: f.write('key\n')
+        self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))
+
     def test_errors_fall_back_and_remind_once(self):
         self.p = urllib.error.HTTPError('u', 402, 'x', {}, None); told = []
         for _ in range(3): r = self.d.decide('ambient', 'x', ['a', 'b'], {'backend': 'fake'}, told.append)
-        self.assertIsNone(r['option']); self.assertEqual(len(told), 1)
+        self.assertIsNone(r['option']); self.assertEqual(len(told), 1); self.assertNotIn('HTTPError', told[0])
 
     def test_on_skips_low_and_samples(self):
         self.msgs = [dict(self.msgs[0], content='今天食堂不错')]

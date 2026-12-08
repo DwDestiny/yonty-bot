@@ -32,8 +32,46 @@ def _post(url, body, key, timeout):
     req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "decide/1"})
     with urllib.request.urlopen(req, timeout=timeout) as r: return json.loads(r.read().decode())
 
+KEY_FILE = "~/.config/yonty-bot/jev-api-key"
+KEYED = ("jev", "openai")
+
+class KeyMissing(Exception):
+    """key_file 不存在、读不出或是空的：这不是外部后端的调用错误，decide 这次换本机规则。"""
+    def __init__(self, info):
+        super().__init__("decide backend key unavailable")
+        self.info = info
+
+def key_path(cfg):
+    return os.path.expanduser(cfg.get("key_file") or KEY_FILE)
+
+def key_required(cfg):
+    """jev/openai 要接口密钥。haiku 走主人已登录的 Claude CLI，没有 key_file。"""
+    return backend_of(cfg) in KEYED
+
+def _key_info(cfg, why):
+    return {"backend": backend_of(cfg), "path": key_path(cfg), "why": why}
+
+def _read_key(cfg):
+    path = key_path(cfg)
+    try:
+        with open(path, encoding="utf-8") as f: key = f.read().strip()
+    except (OSError, UnicodeError) as e: raise KeyMissing(_key_info(cfg, type(e).__name__)) from None
+    if not key: raise KeyMissing(_key_info(cfg, "empty"))
+    return key
+
+def key_missing(cfg):
+    """/status 用：这个后端该有钥匙但现在读不到，返回 backend/path/why；读得到或不需要钥匙返回 None。"""
+    if not key_required(cfg): return None
+    try: _read_key(cfg)
+    except KeyMissing as e: return e.info
+    return None
+
+def in_use(cfg):
+    """decide 总开关开着、至少一个决策点不是 off：钥匙缺不缺才影响现在的判断。"""
+    return bool((cfg or {}).get("enabled")) and any(v != "off" for v in ((cfg or {}).get("points") or {}).values())
+
 def _key(cfg):
-    with open(os.path.expanduser(cfg.get("key_file") or "~/.config/yonty-bot/jev-api-key"), encoding="utf-8") as f: return f.read().strip()
+    return _read_key(cfg)
 
 def jev(point, facts, options, cfg):
     p = ask(point, cfg)
@@ -77,10 +115,15 @@ def decide(point, facts, options, cfg, remind=None):
     """返回 {"option", "p", "ms", "tokens", "error"}。超时、出错：option 是 None，调用方照原来的路走。"""
     t0, out = time.time(), {"option": None, "p": None, "tokens": 0, "error": ""}
     try:
+        if key_required(cfg): _key(cfg)   # 先核钥匙：jev/openai 缺钥匙时不进后端函数，这次直接用本机规则
         p, n = BACKENDS[backend_of(cfg)](point, clean(facts)[:20000], options, cfg)
         if not 0 <= p <= 1: raise ValueError("概率超出范围")
         out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
         REMIND["at"] = 0
+    except KeyMissing as e:
+        p, n = rules(point, clean(facts)[:20000], options, cfg)
+        out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
+        log.warning("decide %s backend %s key unavailable at %s (%s); using rules", point, e.info["backend"], e.info["path"], e.info["why"])
     except Exception as e:
         code = getattr(e, "code", "")
         out["error"] = f"{type(e).__name__} {code}".strip()   # 不记返回正文，免得带出密钥或原文

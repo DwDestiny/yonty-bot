@@ -763,6 +763,10 @@ TEXT = {
     "model.back_to_agent": {"zh": "智能体换回 {label}（{name}）。", "en": "Agent switched back to {label} ({name})."},
     "model.back_to_none": {"zh": "智能体换回缺省，但现在还没有可用的智能体；发 /agents 看原因。", "en": "Agent switched back to the default, but no agent is available yet; send /agents to see why."},
     "status.ambient_off": {"zh": "旁听：已自动关闭（现在没有支持结构化输出的可用智能体；/agents 查看原因）。", "en": "Ambient listening: automatically off (no usable agent supports structured output; see /agents)."},
+    "status.decide_key_missing": {
+        "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
+        "en": "Decision backend {backend} has no key configured, so local rules are used now. Put the key file at {path}, with only the key on one line; the next decision will use it.",
+    },
     "status.compact_unsupported": {"zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。", "en": "Compression: {label} does not support session compaction, so it is skipped when due."},
     "status.compact_no_agent": {"zh": "压缩：现在没有可用的主控智能体，压缩不会运行。", "en": "Compression: no usable controller agent now, so compression will not run."},
     "retro.no_agent": {"zh": "没有可用的智能体做分析，只看数据；发 /agents 看原因。", "en": "No agent is available for analysis, so this is data only; send /agents to see why."},
