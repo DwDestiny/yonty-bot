@@ -172,6 +172,10 @@ class TaskTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
+        # 上一条测试报完“升级好了”以后，升级后自测在后台线程里接着跑（claude --help 在 CI 上要好几秒），它说完的话会落进下一条测试的 sent：
+        # 开工前先等它说完。实例和 sent 是整个类共用的
+        for th in self.b.tasks.agents.background_threads():
+            if th.name == 'yb-bg-agents-after-upgrade': th.join(60)
         self.sent.clear(); self.wx.clear()
 
     def ev(self, text, sender=OWNER, chat='oc_g', chat_type='group', channel='feishu', mid=None):
