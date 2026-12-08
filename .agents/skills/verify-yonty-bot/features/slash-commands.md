@@ -1,12 +1,12 @@
 # 斜杠命令
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-08 · 维护：Yonty Bot contributors
 
 ## 子功能
 
 - `/help`：首屏按想做的事分七组（派活、看进度、管成员、定时和外部事件、权限、智能体和模型、系统），每组一句话和一个例子，每行不超过 48 个字符；`/help 组名` 展开这一组，`/help all` 看全部
 - `/model`：看或换主控、任务的智能体、模型、思考档
-- `/status`：要主人处理的、在干的、额度
+- `/status`：要主人处理的、在干的、额度；判断后端缺钥匙或缺 Claude Code 时，说明现在用本机规则和怎么修
 - `/agents`：各家 Agent 程序的版本
 - `/members`：成员名单（飞书里带按钮，假 IM 里看文字）
 - `/tasks`：任务列表
@@ -38,6 +38,29 @@
 - `/model` 的回执里有「主控：claude」和换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务
+
+### 判断后端缺 Claude Code 时的 `/status`
+
+主人在实例配置里选 `decide.backend: haiku`；机器上没有可执行的 Claude Code 时，本次判断退回本机规则，`/status` 要写清。判断结果本身由 `tests/test_acc_decide_default.py` 验收；这里走 `/status` 这条真实用户路径。`--cfg` 是启动验证实例前的配置补丁，和主人改完 `config.json` 再启动等价：
+
+```bash
+START=$(./.agents/skills/verify-yonty-bot/ctl start --name decide-missing \
+  --cfg '{"decide":{"enabled":true,"backend":"haiku","points":{"ambient":"shadow"}}}' \
+  --out _tmp/verify/evidence/decide-missing-start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+BIN=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['fake_bin'])")
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/decide-missing-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/decide-missing-welcome.json
+chmod a-x "$BIN/claude"   # 假 Claude 还在原处但不可执行：对服务来说就是 PATH 里找不到能用的 Claude Code
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/status' --out _tmp/verify/evidence/decide-missing-status.json
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/decide-missing-stop.json
+```
+
+看到这些才算好的：
+
+- `/status` 的回执 `model_calls_added` 是 0，文字里有「判断后端 haiku 没找到 Claude Code，现在用本机规则」。
+- 同一处不写「没配钥匙」，也不写异常类名。
+- `stop` 的回执里 `pid_exited`、`instance_dir_deleted`、`run_dir_deleted` 都是 true。
 
 ## 容易看错的地方
 

@@ -763,6 +763,25 @@ TEXT = {
     "model.back_to_agent": {"zh": "智能体换回 {label}（{name}）。", "en": "Agent switched back to {label} ({name})."},
     "model.back_to_none": {"zh": "智能体换回缺省，但现在还没有可用的智能体；发 /agents 看原因。", "en": "Agent switched back to the default, but no agent is available yet; send /agents to see why."},
     "status.ambient_off": {"zh": "旁听：已自动关闭（现在没有支持结构化输出的可用智能体；/agents 查看原因）。", "en": "Ambient listening: automatically off (no usable agent supports structured output; see /agents)."},
+    "decide.why.key_missing": {"zh": "没配钥匙", "en": "no key configured"},
+    "decide.why.program_missing": {"zh": "没找到 {program}", "en": "{program} not found"},
+    "decide.why.bad_key_file": {"zh": "key_file 写得不对", "en": "key_file is misconfigured"},
+    "decide.report_fallback": {
+        "zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在，这些没算进上面的判断）。",
+        "en": "Fell back to local rules {n} times (what the backend needs was missing; these are not counted above).",
+    },
+    "status.decide_key_missing": {
+        "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
+        "en": "Decision backend {backend} has no key configured, so local rules are used now. Put the key file at {path}, with only the key on one line; the next decision will use it.",
+    },
+    "status.decide_key_bad": {
+        "zh": "判断后端 {backend} 的 key_file 写得不对（要写钥匙文件的路径），现在用本机规则。改好 config.json 后下一次判断就会用。",
+        "en": "The key_file of decision backend {backend} is misconfigured (it must be the path to the key file), so local rules are used now. Fix config.json and the next decision will use it.",
+    },
+    "status.decide_program_missing": {
+        "zh": "判断后端 {backend} 没找到 {program}，现在用本机规则。装好并登录 {program} 后，下一次判断就会用。",
+        "en": "Decision backend {backend} cannot find {program}, so local rules are used now. Install {program} and log in; the next decision will use it.",
+    },
     "status.compact_unsupported": {"zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。", "en": "Compression: {label} does not support session compaction, so it is skipped when due."},
     "status.compact_no_agent": {"zh": "压缩：现在没有可用的主控智能体，压缩不会运行。", "en": "Compression: no usable controller agent now, so compression will not run."},
     "retro.no_agent": {"zh": "没有可用的智能体做分析，只看数据；发 /agents 看原因。", "en": "No agent is available for analysis, so this is data only; send /agents to see why."},

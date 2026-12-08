@@ -120,6 +120,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/bridge_turns.py', 'stream_claude', 'pass', 'pass'): 1,
  ('app/bridge_watch.py', 'plan_sync', 'continue', 'continue'): 1,
  ('app/bridge_watch.py', 'v2_tick', 'pass', 'pass'): 1,
+ ('app/decide.py', '_jev_key_usable', 'return-default', 'return False'): 1,   # 读不出钥匙就返回“不沿用 jev”是这条函数本身的定义（rules 是没写 backend 时的缺省后端，不是失败的替代品）；配置成外部后端后钥匙读不出走 KeyMissing，日志、/status、fallback 标记都写明
  ('app/decide.py', 'rows', 'return-default', 'return []'): 1,
  ('app/delivery.py', 'load', 'return-default', 'return []'): 1,
  ('app/delivery.py', 'to_member', 'pass', 'pass'): 1,

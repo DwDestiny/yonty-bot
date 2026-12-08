@@ -130,6 +130,17 @@ class DecideTest(Base):
     def flush(self): self.b.ambient_flush('oc_g', self.msgs)
     def mode(self, m): self.b.CFG['decide']['points']['ambient'] = m
 
+    def test_default_backend_is_local_rules(self):
+        seen = []
+        old = self.d.BACKENDS['rules']
+        self.d.BACKENDS['rules'] = lambda point, facts, options, cfg: (seen.append(facts), (0.9, 0))[1]
+        try: r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {})
+        finally: self.d.BACKENDS['rules'] = old
+        self.assertEqual((r['option'], r['p'], r['error'], len(seen)), ('叫醒', 0.9, '', 1))
+        cfg = json.loads((A.APP / 'config.example.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg['decide']['backend'], 'rules')
+        self.assertNotIn('key_file', cfg['decide'])
+
     def test_shadow_input_is_identical(self):
         import re
         self.mode('off'); self.flush(); self.mode('shadow'); self.flush()
@@ -152,10 +163,137 @@ class DecideTest(Base):
         self.d.BACKENDS['fake'] = lambda p, f, o, c: (seen.append(self.d.ask(p, c)['q']), (0.1, 1))[1]
         self.flush(); self.assertIn('群聊旁听', seen[0])
 
+    def test_missing_key_falls_back_to_rules_and_logs_one_line(self):
+        missing = str(self.e.base / 'no-such-key')
+        fifo = str(self.e.base / 'fifo-key'); os.mkfifo(fifo)
+        for backend, path in (('jev', missing), ('openai', str(self.e.base)), ('jev', fifo)):
+            with self.assertLogs(self.d.log, level='WARNING') as cm:
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {'backend': backend, 'key_file': path})
+            self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+            self.assertEqual(len(cm.output), 1)
+            self.assertIn(f'backend {backend}', cm.output[0]); self.assertIn(path, cm.output[0]); self.assertIn('using rules', cm.output[0])
+
+    def test_fallback_is_marked_in_records_and_counted_separately(self):
+        """缺钥匙退回 rules 的判断：jsonl 里带 fallback 标记写明从哪个后端退回、为什么；/decide 单列“退回本机规则 N 次”，不算进正常判断。"""
+        missing = str(self.e.base / 'no-such-key')
+        self.b.CFG['decide'].update(backend='jev', key_file=missing)
+        self.flush()
+        rows = self.d.rows('ambient')
+        self.assertTrue(rows, '影子模式要记录')
+        for r in rows: self.assertEqual(r.get('fallback'), 'jev→rules: 没配钥匙', r)
+        rep = self.b.service_command(self.e.ev('/decide'))
+        self.assertIn('退回本机规则 1 次', rep)
+        self.assertIn('判了 0 批', rep, '退回的不算正常判断')
+        normal = [l for l in rep.splitlines() if '出错' in l]
+        self.assertTrue(normal and '出错 0 次' in normal[0], '退回不算出错')
+
+    def test_normal_judgment_has_no_fallback_and_counts(self):
+        """后端正常判的：没有 fallback 标记，照数进“判了 N 批”，不出退回行。"""
+        self.flush()
+        rows = self.d.rows('ambient')
+        self.assertTrue(rows); self.assertNotIn('fallback', rows[0])
+        rep = self.d.report('ambient', {'mode': 'shadow'})
+        self.assertIn('判了 1 批', rep); self.assertNotIn('退回本机规则', rep)
+
+    def test_unwritten_backend_uses_jev_only_when_key_usable(self):
+        """老实例兼容：没写 backend 时，jev 钥匙在且读得出照旧用 jev；不在、空文件、目录、key_file 写得不对，才用 rules。
+        明写 rules（新实例模板）的，钥匙在也不用 jev。"""
+        key = self.e.base / 'k'; key.write_text('fake-key-0123456789\n', encoding='utf-8')
+        seen = []
+        old_jev, old_rules = self.d.BACKENDS['jev'], self.d.BACKENDS['rules']
+        self.d.BACKENDS['jev'] = lambda *a: (seen.append('jev'), (0.05, 7))[1]
+        self.d.BACKENDS['rules'] = lambda *a: (seen.append('rules'), (0.4, 0))[1]
+        self.addCleanup(lambda: self.d.BACKENDS.update({'jev': old_jev, 'rules': old_rules}))
+        empty = self.e.base / 'empty'; empty.write_text('', encoding='utf-8')
+        for name, cfg, want in (
+            ('钥匙在', {'key_file': str(key), 'timeout': 1}, 'jev'),
+            ('钥匙不在', {'key_file': str(self.e.base / 'no-such'), 'timeout': 1}, 'rules'),
+            ('空文件', {'key_file': str(empty), 'timeout': 1}, 'rules'),
+            ('路径是目录', {'key_file': str(self.e.base), 'timeout': 1}, 'rules'),
+            ('key_file 写得不对', {'key_file': 123, 'timeout': 1}, 'rules'),
+            ('没写 key_file、缺省位置也没有', {'timeout': 1}, 'rules'),
+            ('钥匙在但明写 rules', {'backend': 'rules', 'key_file': str(key), 'timeout': 1}, 'rules'),
+        ):
+            with self.subTest(情形=name):
+                seen.clear()
+                r = self.d.decide('ambient', '今天食堂不错', ['叫醒', '不用'], dict(cfg))
+                self.assertEqual(seen, [want], r)
+                self.assertEqual(r['error'], '')
+
+    def test_unwritten_backend_default_key_location(self):
+        """没写 backend 也没写 key_file：缺省位置 ~/.config/yonty-bot/jev-api-key 的钥匙在，照样用 jev。"""
+        d = self.e.home / '.config' / 'yonty-bot'; d.mkdir(parents=True)
+        (d / 'jev-api-key').write_text('fake-key-0123456789\n', encoding='utf-8')
+        seen = []
+        old_jev = self.d.BACKENDS['jev']
+        self.d.BACKENDS['jev'] = lambda *a: (seen.append('jev'), (0.05, 7))[1]
+        self.addCleanup(lambda: self.d.BACKENDS.update({'jev': old_jev}))
+        r = self.d.decide('ambient', '今天食堂不错', ['叫醒', '不用'], {'timeout': 1})
+        self.assertEqual(seen, ['jev'], r)
+
+    def test_bad_key_file_value_falls_back_without_crash(self):
+        """key_file 写成数字、列表、含 NUL：当成没配好钥匙退回 rules，不抛异常；/status 说 key_file 写得不对。"""
+        for bad in (123, ['a'], 'a\x00b'):
+            with self.subTest(bad=repr(bad)):
+                cfg = {'backend': 'jev', 'key_file': bad, 'timeout': 1}
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], dict(cfg))
+                self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+                self.assertEqual(r.get('fallback'), 'jev→rules: key_file 写得不对')
+                self.assertEqual(self.d.key_missing(cfg).get('why'), 'bad_value')
+        for bad in (123, ['x'], 'a\x00b'):
+            with self.subTest(bad=repr(bad)):
+                self.b.CFG['decide'].update(backend='jev', key_file=bad)
+                try: st = self.b.status_text(self.e.ev('/status'))
+                except Exception as ex: self.fail(f'/status 抛了 {type(ex).__name__}: {ex}')
+                self.assertIn('key_file 写得不对', st)
+                self.assertNotIn('没配钥匙', st)
+
+    def test_secret_written_into_key_file_is_redacted_everywhere(self):
+        """误把密钥本身写进 key_file：日志、key_missing 信息、/status 都不许带出原值，只留 [略]。"""
+        secret = 'sk-live-abcdef0123456789abcdef0123456789'
+        cfg = {'backend': 'jev', 'key_file': secret, 'timeout': 1}
+        with self.assertLogs(self.d.log, level='WARNING') as cm:
+            r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], dict(cfg))
+        self.assertEqual((r['option'], r['error']), ('叫醒', ''))
+        self.assertTrue(cm.output, '退回要记一行日志')
+        for line in cm.output: self.assertNotIn(secret, line, '日志不许带密钥原文')
+        self.assertIn('[略]', cm.output[0])
+        info = self.d.key_missing(cfg)
+        self.assertIsNotNone(info); self.assertNotIn(secret, json.dumps(info, ensure_ascii=False)); self.assertIn('[略]', info['path'])
+        self.b.CFG['decide'].update(backend='jev', key_file=secret)
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertNotIn(secret, st, '/status 不许带密钥原文'); self.assertIn('没配钥匙', st)
+
+    def test_status_shows_missing_key_fallback_and_how_to_fix(self):
+        path = str(self.e.base / 'missing-jev-key')
+        self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))
+        self.b.CFG['decide'].update(backend='jev', key_file=path)
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('判断后端 jev 没配钥匙，现在用本机规则', st)
+        self.assertIn(path, st); self.assertIn('只写密钥一行', st)
+        with open(path, 'w', encoding='utf-8') as f: f.write('key\n')
+        self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))
+
+    def test_haiku_without_claude_falls_back_and_status_names_program(self):
+        old = os.environ.get('PATH'); os.environ['PATH'] = A.sys_path()
+        try:
+            with self.assertLogs(self.d.log, level='WARNING') as cm:
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {'backend': 'haiku', 'timeout': 1})
+            self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+            self.assertEqual(len(cm.output), 1)
+            self.assertIn('backend haiku', cm.output[0]); self.assertIn('Claude Code', cm.output[0]); self.assertIn('using rules', cm.output[0])
+            self.b.CFG['decide'].update(backend='haiku')
+            st = self.b.status_text(self.e.ev('/status'))
+            self.assertIn('判断后端 haiku 没找到 Claude Code，现在用本机规则', st)
+            self.assertNotIn('判断后端 haiku 没配钥匙', st)
+        finally:
+            if old is None: os.environ.pop('PATH', None)
+            else: os.environ['PATH'] = old
+
     def test_errors_fall_back_and_remind_once(self):
         self.p = urllib.error.HTTPError('u', 402, 'x', {}, None); told = []
         for _ in range(3): r = self.d.decide('ambient', 'x', ['a', 'b'], {'backend': 'fake'}, told.append)
-        self.assertIsNone(r['option']); self.assertEqual(len(told), 1)
+        self.assertIsNone(r['option']); self.assertEqual(len(told), 1); self.assertNotIn('HTTPError', told[0])
 
     def test_on_skips_low_and_samples(self):
         self.msgs = [dict(self.msgs[0], content='今天食堂不错')]

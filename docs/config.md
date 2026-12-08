@@ -1,8 +1,8 @@
 # config.json 字段
 
-> 4.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 4.0.1 · 2026-12-08 · 维护：Yonty Bot contributors
 
-本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
+本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
 `private.paths`、`command_guard[].match`、`devices[].match`、`irreversible` 这些正则驱动的护栏配置在生成实例和服务加载配置时校验。写错不会被当成“没有这条规则”跳过：启动和 `/status` 写明哪一项、怎么改，依赖它的护栏按失败关闭（先拦下或拒绝开工），改好后重启服务。
 
@@ -48,7 +48,7 @@
 | `tasks.sibling_max_ctx` | `150000` | 上个会话的上下文超过这么多 token 就不再接着，新开会话读档案 |
 | `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
 | `updates.enabled` | `true` | 每天查新版；补丁版空闲时自动装，别的问主人。主人私聊 `/updates` 看和控制 |
-| `decide` | 关 | 决策点。`backend`：`jev`、`openai`（要 `url`）、`haiku`、`rules`；`key_file`：`jev`/`openai` 后端读接口密钥的文件，默认 `~/.config/yonty-bot/jev-api-key`，文件里只放密钥一行，别提交进仓库也别写进实例的配置文件（`app/decide.py:35`）；`points.ambient`：`off`、`shadow`（只记录）、`on`（低于 `skip_below`，默认 0.19，不叫醒；点到机器人、主人名字或 `wake` 里的词一定叫醒；头 20 次抽查按 20% 抽，之后 5%；抽查满 5 批、漏超过 15% 自动停用）；`points.task`：`off`、`shadow`（只记）、`on`（有验证命令的开发活按 jev 打分定起步的模型和思考档，出错用 sonnet/high；只支持 `jev`）。`enabled` 默认 `false`；总开关一打开，模板里的 `points.ambient: shadow` 就开始发。每批旁听群消息发给后端的有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字（单条截到 `context.max_chars`，整批截 2 万字），另有守则里“群聊旁听”一节的前 3000 字（`bridge.ambient_judge`）。只有消息文字这部分按格式替换密钥类内容（`decide.clean`，`app/decide.py:28`、`72`），手机号、邮箱、IP 原样发出；守则那一节原文直接放进问题（`decide.ask`，`app/decide.py:17-20`），不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。`task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书，同样替换密钥、截 2 万字。后端选 `haiku` 时内容发给 Anthropic（这是主人显式选择的 Claude 后端；机器上没装 Claude 时该后端报不可用，旁听仍走它自己的结构化输出智能体），`jev`、`openai` 发到各自的地址，`rules` 只在本地判断。关：`enabled` 设 `false`，或对应的 `points.*` 设 `off`，重启 |
+| `decide` | 关 | 决策点。没写 `backend` 时 jev 钥匙在就用 jev、不在用 `rules`（本机规则，不联网）；字段、钥匙、退回和费用见下面“decide”一节 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
 | `tasks.verify_retries` | `2` | 派活写了 `--verify` 时，验证没过最多退回返工几次 |
@@ -110,6 +110,51 @@
 `team.workflow` 的版本差异：缺省工作流在 5.0.2 里还不开闸门；本未发布节对应的版本起生效，项目没单独设时用它开闸门。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
+
+## decide
+
+`decide` 是决策点配置。`enabled` 默认 `false`。`points.ambient` 和 `points.task` 各自写 `off`、`shadow` 或 `on`。总开关打开后，模板里的 `points.ambient: shadow` 才开始判断；模板的 `rules` 后端只在本机判断，内容不外发，配置成外部后端才会发出，发什么见下文。
+
+### 后端、钥匙和费用
+
+没写 `decide.backend` 时：jev 钥匙文件（`key_file` 指的，或缺省的 `~/.config/yonty-bot/jev-api-key`）在、是普通文件、读得出非空密钥，照旧用 `jev`——老实例兼容，它们之前没写后端就是用 jev；钥匙不在才用 `rules`。新实例的模板明写 `rules`，不走这条。老实例已经写了 `backend` 时，升级和重跑安装向导都不改它。
+
+| `backend` | 判断在哪里跑 | 要什么钥匙 | 费用 |
+|---|---|---|---|
+| `rules` | 本机规则，不联网 | 不要 | 不花钱 |
+| `jev` | Typesafe Jev 接口 | `key_file` | 按接口计费；代码按 2026-11-23 官方价记输入每百万 token 0.042 美元，输出免费 |
+| `openai` | `url` 指定的 OpenAI 兼容接口 | `key_file`，还要配 `url` 和 `model` | 按所配服务和模型计费 |
+| `haiku` | 主人已登录的 Claude CLI | 不用 `key_file`；要装好并登录 Claude CLI | 用主人 Claude 账号的额度，是否付费取决于 Claude 方案 |
+
+`key_file` 默认是 `~/.config/yonty-bot/jev-api-key`。文件里只放密钥一行。不要把密钥写进 `config.json`，也不要提交进仓库。
+
+后端用不了时，本次判断改用 `rules`：
+
+- `jev` 或 `openai`：钥匙文件不存在、读不出、是空文件，或 `key_file` 写得不对（不是路径，例如写成了数字）。
+- `haiku`：PATH 里找不到可执行的 Claude CLI。
+
+服务不报错、不卡住，日志写一行原因。主人的 `/status` 会写清原因：
+
+- `jev` 或 `openai`：“判断后端 X 没配钥匙，现在用本机规则”，并写出钥匙文件该放哪里。
+- `haiku`：“判断后端 haiku 没找到 Claude Code，现在用本机规则”。
+
+放好钥匙文件，或装好并登录 Claude CLI 后，下一次判断自动用它。
+
+后端超时或调用出错时保持原有退回：旁听这一次不由 `decide` 截留，仍交给旁听自己的结构化输出智能体；任务打分用任务原来的起步档。异常类名不进 IM。HTTP 401、402、403、429 只私聊提醒主人一次，消息写状态码。
+
+### 决策点和发送内容
+
+`points.ambient`：`off` 不问；`shadow` 只记录；`on` 低于 `skip_below`（默认 0.19）不叫醒。点到机器人、主人名字或 `wake` 里的词一定叫醒。头 20 次抽查按 20% 抽，之后按 5% 抽。抽查满 5 批、漏超过 15% 时自动停用。
+
+`points.task`：`off` 不问；`shadow` 只记录；`on` 记录风险、跨模块、设计和机械化程度。只有 `jev` 后端能一次问多题。起步的模型和思考档按当前统一规则定，出错时用任务原来的起步档。
+
+每批旁听群消息发给后端的内容有：机器人和主人的名字、每条的时分、发送人名字、用户类发送人的 open_id、消息文字。单条前文先按 `context.max_chars` 截断，整批最多 2 万字。守则里“群聊旁听”一节的前 3000 字放进问题。
+
+整批事实先按格式替换密钥类内容（`decide.clean`），再发给后端。手机号、邮箱、IP 不去掉。守则那一节不经过替换，所以别在那一节写密钥。点到机器人或主人名字的批次也会发。
+
+`points.task` 开了（`on`、`shadow` 都算）还会发新任务的标题和完整任务书。内容同样替换密钥类内容，最多 2 万字。
+
+`haiku` 把内容发给 Anthropic。`jev`、`openai` 发到各自配置的地址。`rules` 只在本地判断。关闭：`enabled` 设 `false`，或把对应的 `points.*` 设 `off`，然后重启服务。
 
 ## 成员往下带团队的护栏（5.0）
 

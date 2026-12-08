@@ -167,6 +167,7 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(got["steps"], {"language": "done", "agents": "done", "controller": "done", "im": "done", "generate": "done", "health": "done", "next": "done"})
         cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
         self.assertEqual((cfg["language"], cfg["owner_open_id"], cfg["bot_open_id"]), ("zh", "ou_owner", "ou_bot"))
+        self.assertEqual(cfg["decide"]["backend"], "rules")
         self.assertTrue(cfg["channels"]["feishu"]["enabled"])
         rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
         self.assertEqual(rt["ctrl"], {"agent": "claude"})
@@ -176,6 +177,18 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn("/projects init", self.out.getvalue())
         self.assertIn("/tasks", self.out.getvalue())
         self.assertIn("/status", self.out.getvalue())
+
+    def test_existing_decide_backend_is_preserved_on_rerun(self):
+        """老实例已经写了 decide.backend：重跑安装向导只更新向导管的字段，不把它换回缺省。"""
+        self.assertTrue(self.run_wizard()["ok"], self.err.getvalue())
+        path = self.inst / "config.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg["decide"]["backend"] = "jev"
+        cfg["decide"]["key_file"] = "~/jev-key"
+        path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(self.run_wizard()["ok"], self.err.getvalue())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["decide"]["backend"], cfg["decide"]["key_file"]), ("jev", "~/jev-key"))
 
 
     def test_real_scaffold_is_called_for_feishu_instance(self):
