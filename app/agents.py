@@ -100,6 +100,12 @@ def tr(key, lang="zh", **kw):
 LIVE = {}   # 各家在用的独立目录版（agent_updates.sync_live 从实例 state/agents-versions.json 放进来）：更新闭环换上以后，新起的任务和会话用它；没有就走原来的查法
 
 
+def _pinned(ag):
+    """任务开工时记下的那一份程序（任务记录的 prog，get 放进适配器的 pinned）：更新闭环换了版本，这个任务后面每一轮还用它。没记过、换了智能体、文件已经不在了，返回空串（照现在的查法）。"""
+    p = getattr(ag, "pinned", "")
+    return p if p and os.path.exists(p) else ""
+
+
 def _bad_display_char(c):
     """显示文本里不能留的字符：控制字符、双向控制字符和零宽字符。"""
     o = ord(c)
@@ -1536,7 +1542,7 @@ class Agy:
 
     def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
-    def bin(self): return os.path.realpath(os.path.expanduser(LIVE.get("agy") or self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
+    def bin(self): return os.path.realpath(os.path.expanduser(_pinned(self) or LIVE.get("agy") or self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
@@ -1887,7 +1893,7 @@ class Pi:
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
     # 程序和 node 都走 _which_secure：PATH 里的空项、点号和相对项不看（agy、Devin 的 bin() 同一规矩）
-    def cli(self): return os.path.realpath(os.path.expanduser(LIVE.get("pi") or self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
+    def cli(self): return os.path.realpath(os.path.expanduser(_pinned(self) or LIVE.get("pi") or self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
 
     def node(self): return os.path.realpath(_which_secure("node") or "/nonexistent/node")
 
@@ -2467,7 +2473,7 @@ class Devin:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def bin(self): return os.path.realpath(os.path.expanduser(LIVE.get("devin") or self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
+    def bin(self): return os.path.realpath(os.path.expanduser(_pinned(self) or LIVE.get("devin") or self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
@@ -3469,8 +3475,29 @@ def paused(tk, name):
 
 
 def get(tk, t):
+    """这个任务的适配器。任务开工时记下的程序路径（任务记录的 prog：{"agent", "path"}，tasks_run 开工那一下写的）放进去：这家后面换了版本，在跑的任务后续每一轮还用开工时那一份。"""
     n = (t or {}).get("agent") or "claude"
-    return AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
+    z = AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
+    pin = (t or {}).get("prog")
+    if isinstance(pin, dict) and pin.get("agent") == n and isinstance(pin.get("path"), str): z.pinned = pin["path"]
+    return z
+
+
+def pin_path(ag):
+    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。"""
+    try:
+        if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]: return ""
+        if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
+        if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
+    except Exception:
+        return ""
+    return ""
+
+
+def task_pin(t, ag):
+    """任务记录里的 prog 还算不算数：是这家自己的、文件还在。"""
+    pin = (t or {}).get("prog")
+    return isinstance(pin, dict) and pin.get("agent") == ag.name and isinstance(pin.get("path"), str) and bool(os.path.exists(pin["path"]))
 
 
 # ---------- 自动选：没点名智能体的活，哪些交给便宜的智能体 ----------

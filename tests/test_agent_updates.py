@@ -50,7 +50,7 @@ class Base(TB.ProductThreadsCase):
             p = os.path.join(self.dir, n)
             with open(p, 'w') as f: f.write(SCRIPT_ACP % (['model', 'thought_level', 'speed'],) if n == 'devin' else '#!/bin/sh\n')   # 假 devin 照 ACP 说话
             os.chmod(p, 0o755); self.bins[n] = p
-        self.conf = {n: {'bin': p, 'model': 'm'} for n, p in self.bins.items()}
+        self.conf = {n: {'bin': p, 'model': 'm'} for n, p in self.bins.items()}; self.orig = dict(self.bins)   # orig：配置里指的那一份（同一版装第二次时 bins 已经换成独立目录里的了）
         self.b.tasks.T['agents'] = self.conf
         self.have = {'claude': '2.1.337', 'agy': '1.5.25', 'devin': '3000.16.16', 'pi': '1.7.0', 'zcode': '0.16.9'}
         self.new = {'agy': '1.5.25', 'devin': '3000.16.16', 'pi': '1.7.0'}   # 官方发布源上的最新；zcode 没有
@@ -72,7 +72,7 @@ class Base(TB.ProductThreadsCase):
         self.real_fetch = self.au.fetch_isolated; self.au.fetch_isolated = self.fake_fetch_isolated
         self.au.ISO_BASE = os.path.join(self.dir, 'iso')
 
-    def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
+    def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + list(self.orig.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
 
     def fake_run(self, cmd, timeout=60, cwd=None):
         self.ran.append(list(cmd[1:]) if len(cmd) > 1 else [])
@@ -91,7 +91,9 @@ class Base(TB.ProductThreadsCase):
         self.iso.append((name, want)); self.iso_seen.append(self.au.paused_why(name))
         if self.iso_fail: return [], '', self.iso_fail
         d = os.path.join(self.dir, 'iso', name, want); os.makedirs(d, exist_ok=True)
-        p = os.path.join(d, name); shutil.copy(self.bins[name], p); os.chmod(p, 0o755); self.bins[name] = p; self.extra.append((name, p, want)); self.have[name] = want
+        p = os.path.join(d, name)
+        if os.path.realpath(self.bins[name]) != os.path.realpath(p): shutil.copy(self.bins[name], p); os.chmod(p, 0o755)   # 同一版再装一次（上次切换被推迟）：文件已经在，不自己拷给自己
+        self.bins[name] = p; self.extra.append((name, p, want)); self.have[name] = want
         return [p], want, ''
 
     def fake_fetch(self, url):
@@ -590,6 +592,35 @@ class RollTest(Base):
         self.assertEqual(self.au.state()['agents']['devin']['tried'], ['3000.17.0']); self.assertEqual(self.au.paused_why('devin'), '')
         self.assertEqual(guard, [], '版本号不对就不花额度做护栏自检')
 
+    def test_task_that_starts_while_the_new_version_is_installed_blocks_the_switch(self):
+        """审查“不能合”第 1 条：开工前查过没有在跑的，装和测的这几分钟里这家开了工——切换在用的那一份之前再查一次，有在跑的就不换、不算试过，等下一拍。"""
+        self.new['devin'] = '3000.17.0'; checks, busy = [], self.running.setdefault('devin', [])
+        def running(n): checks.append(list(busy)); return list(busy)
+        real = self.fake_fetch_isolated
+        def fetch(name, want, lang='zh'): r = real(name, want, lang); busy.append('proj#1'); return r   # 安装期间这家照常派活：一个任务开工了
+        self.au.fetch_isolated = fetch
+        self.au.check(self.conf, self.decide); ok, text = self.au.roll('devin', self.conf, running, {}, self.decide)
+        self.assertFalse(ok)
+        self.assertIn('Devin 3000.17.0 装好了、自测都过，但切换的时候名下有 1 个任务在跑，这次没换，在用的还是 3000.16.16。', text)
+        self.assertNotIn('/agents skip', text, '不是自测没过，不给那两个选项')
+        self.assertEqual(checks, [[], ['proj#1']], '开工前查一次，切换之前再查一次'); self.assertEqual(self.iso, [('devin', '3000.17.0')], '新版照常装进独立目录')
+        self.assertEqual(self.au.live('devin'), {}); self.assertFalse(self.b.tasks.agents.LIVE, '同一个适配器下一轮解析到的还是开工时那一份')
+        self.assertIsNone(self.au.state()['agents']['devin'].get('tried'), '没换不算试过：跑完以后服务自己再换'); self.assertIsNone(self.au.state()['agents']['devin'].get('fail'))
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['ok'], h['to']), (False, '3000.16.16')); self.assertEqual([(x['step'], x['ok']) for x in h['steps']], [('安装', True), ('版本号', True), ('ACP 会话', True), ('护栏自检', True), ('切换在用的版本', None)])
+        self.assertEqual([k for k, _ in self.decided if k == 'Agent 新版自测都过、切换前发现在跑的任务，这次没换'], ['Agent 新版自测都过、切换前发现在跑的任务，这次没换'])
+
+    def test_switch_is_also_put_off_when_running_tasks_cannot_be_checked_at_that_moment(self):
+        self.new['devin'] = '3000.17.0'; answers = iter([[], OSError('task store unreadable')])
+        def running(n):
+            x = next(answers)
+            if isinstance(x, Exception): raise x
+            return x
+        self.au.check(self.conf, self.decide); ok, text = self.au.roll('devin', self.conf, running, {}, self.decide)
+        self.assertFalse(ok); self.assertIn('但切换的时候查不了名下有没有任务在跑，当作有在跑，这次没换，在用的还是 3000.16.16。', text)
+        self.assertEqual(self.au.live('devin'), {}); self.assertIsNone(self.au.state()['agents']['devin'].get('tried'))
+        self.assertEqual(self.au.state()['history'][-1]['steps'][-1]['detail'], 'Devin 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update devin。')
+
     def test_install_failure_changes_nothing(self):
         self.new['devin'] = '3000.17.0'; self.iso_fail = 'curl: no net'
         ok, text = self.roll()
@@ -710,6 +741,20 @@ class AutoTest(Base):
         self.running.clear(); self.service_tick(); self.assertTrue(self.wait(lambda: self.iso))
 
     def devin_history(self): return [h for h in self.au.state()['history'] if h.get('agent') == 'devin']
+
+    def test_a_put_off_switch_is_done_by_a_later_tick_once_the_tasks_finish(self):
+        """审查“不能合”第 1 条：切换那一刻有任务在跑就没换；任务还在跑时下一拍只提醒不装，跑完以后服务自己换成新版。"""
+        self.new['devin'] = '3000.17.0'; busy = self.running.setdefault('devin', [])
+        real = self.fake_fetch_isolated
+        def fetch(name, want, lang='zh'): r = real(name, want, lang); busy.append('proj#1'); return r
+        self.au.fetch_isolated = fetch
+        self.tick(); self.assertTrue(self.wait(lambda: self.devin_history()))
+        self.assertEqual(self.au.live('devin'), {}); self.assertIn('切换的时候名下有 1 个任务在跑', self.last())
+        self.have['devin'] = '3000.16.16'   # 没换：配置指的那一份（主人终端里的）还是旧版
+        self.tick(); self.assertEqual(len(self.devin_history()), 1, '任务还在跑：只提醒，不再装')
+        busy.clear(); self.au.fetch_isolated = real
+        self.tick(); self.assertTrue(self.wait(lambda: self.au.live('devin').get('v') == '3000.17.0'), '任务跑完以后服务自己换')
+        self.assertEqual([h['ok'] for h in self.devin_history()], [False, True]); self.assertEqual(self.au.state()['agents']['devin']['tried'], ['3000.17.0'])
 
     def test_nothing_starts_when_running_tasks_cannot_be_checked(self):
         """查不了（服务自己查的那个出错，或者根本没放进来）：当作有在跑、这次不开始，记一条决策日志；查得了才开始。"""
@@ -863,6 +908,54 @@ class OneInstallTest(Base):
         self.assertFalse(self.au.claim('devin'))
         self.au.note('devin', rolling=time.time() - self.au.ROLL_S - 1)
         self.assertTrue(self.au.claim('devin'), '标记过了期的当作服务中途停了，可以再认')
+
+
+class TaskPinTest(Base):
+    """审查“不能合”第 1 条：任务开工时记下用的程序路径（任务记录的 prog）；这家换了版本以后，在跑的任务后面每一轮还用开工时那一份，新起的任务和会话用新版。"""
+
+    def setUp(self):
+        super().setUp()
+        self.old = self.bins['agy']; self.tid = self.e.task(agent='agy', status='running')['id']
+        self.ag = self.b.tasks.agents
+
+    def switch_agy(self):
+        self.new['agy'] = '1.6.0'; self.au.check(self.conf, self.decide)
+        ok, text = self.au.roll('agy', self.conf, lambda n: [], {}, self.decide); self.assertTrue(ok, text); return self.au.live('agy')['bin']
+
+    def test_a_running_task_keeps_the_program_it_started_with_in_later_rounds(self):
+        started = self.ag.get(self.b.tasks._me(), self.b.tasks.load(self.tid))
+        self.assertEqual(started.bin(), os.path.realpath(self.old)); self.assertFalse(getattr(started, 'pinned', ''), '还没记过：照现在的查法')
+        pin = self.ag.pin_path(started); self.assertEqual(pin, os.path.realpath(self.old), '开工时记下的就是在用的那一份程序')
+        self.b.tasks.update(self.tid, prog={'agent': 'agy', 'path': pin})   # tasks_run 开工那一下写的
+        new = self.switch_agy(); self.assertNotEqual(new, self.old)
+        z = self.ag.get(self.b.tasks._me(), self.b.tasks.load(self.tid))
+        self.assertEqual(z.bin(), os.path.realpath(self.old), '在跑的任务后面每一轮还用开工时那一份')
+        self.assertEqual(self.ag.Agy(self.conf['agy']).bin(), os.path.realpath(new), '新起的任务和会话用新版')
+        self.assertEqual(self.ag.get(self.b.tasks._me(), self.e.task(agent='agy', status='approved')).bin(), os.path.realpath(new), '刚起的任务还没记：用新版')
+
+    def test_the_pin_counts_only_for_the_same_agent_while_the_file_is_there(self):
+        """换了智能体的任务、文件已经不在的不认旧记号：照现在的查法，开工时重记。"""
+        good = {'agent': 'agy', 'path': self.old}
+        self.assertTrue(self.ag.task_pin({'agent': 'agy', 'prog': good}, self.ag.Agy(self.conf['agy'])))
+        for bad in (dict(good, agent='devin'), dict(good, path=5), 'x', None):
+            t = {'agent': 'agy', 'prog': bad}
+            self.assertFalse(self.ag.task_pin(t, self.ag.Agy(self.conf['agy'])), bad)
+            self.assertFalse(getattr(self.ag.get(self.b.tasks._me(), t), 'pinned', ''), bad)
+        for bad in ('x', None, {'agent': 'pi', 'path': self.old}, {'path': self.old}):
+            self.assertFalse(getattr(self.ag.get(self.b.tasks._me(), {'agent': 'devin', 'prog': bad}), 'pinned', ''), bad)
+        gone = {'agent': 'agy', 'path': '/nonexistent/agy'}
+        self.assertFalse(self.ag.task_pin({'agent': 'agy', 'prog': gone}, self.ag.Agy(self.conf['agy'])))
+        self.assertEqual(self.ag.get(self.b.tasks._me(), {'agent': 'agy', 'prog': gone}).bin(), os.path.realpath(self.old), '记下的文件没了：用的时候照现在的查法')
+        self.assertEqual(self.ag.get(self.b.tasks._me(), {'agent': 'agy', 'prog': good}).pinned, self.old)
+        self.assertEqual(self.ag.get(self.b.tasks._me(), {'agent': 'pi', 'prog': {'agent': 'pi', 'path': self.bins['pi']}}).cli(), os.path.realpath(self.bins['pi']))
+        self.assertEqual(self.ag.get(self.b.tasks._me(), {'agent': 'devin', 'prog': {'agent': 'devin', 'path': self.bins['devin']}}).bin(), os.path.realpath(self.bins['devin']))
+        self.assertEqual(self.ag.pin_path(self.ag.ZCode({'cmd': ['zcode'], 'model': 'm'})), '', '按 cmd 起的家不记')
+
+    def test_an_old_pin_whose_file_is_gone_falls_back_to_the_version_in_use(self):
+        t = self.e.task(agent='agy', status='running'); self.b.tasks.update(t['id'], prog={'agent': 'agy', 'path': self.old})
+        new = self.switch_agy()
+        os.remove(self.old)   # 记下的那一份没了
+        self.assertEqual(self.ag.get(self.b.tasks._me(), self.b.tasks.load(t['id'])).bin(), os.path.realpath(new))
 
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身

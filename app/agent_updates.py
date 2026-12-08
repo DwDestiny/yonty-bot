@@ -657,11 +657,19 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
         return stop(tr("agents.roll.busy_other", lang))
     if not claimed and not claim(name): return False, tr("agents.roll.busy_self", lang, label=lb, name=name)
-    prev, steps, now, done, got, back, wrong = live(name), [], old, False, "", False, ""
+    prev, steps, now, done, got, back, wrong, held = live(name), [], old, False, "", False, "", {"n": 0, "unknown": False}
     try:
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) | {new}))
         if name == "claude":
-            pre = lambda argv: steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang)) or probe_reason(steps)   # 新版还在独立目录里时就测：全过 updates.py 才换
+            def pre(argv):   # 新版还在独立目录里时就测：全过、而且这一刻这家没有在跑的任务，updates.py 才换
+                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))
+                why = probe_reason(steps)
+                if why: return why
+                busy, unknown = running_tasks(name, running, decide, lang)   # 切换在用的那一份之前再查一次
+                if not (busy or unknown): return ""
+                held["n"], held["unknown"] = len(busy), bool(unknown)
+                steps.append(step_row(tr("agents.step.switch", lang), None, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name), False, "", lang, name))
+                return steps[-1]["detail"]
             ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
             steps.insert(0, step_row(tr("agents.step.install", lang), ok, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
             if ok: now, got, done = new, new, True
@@ -671,7 +679,11 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
             if argv:
                 steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
                 if all(x["ok"] is True for x in steps):
-                    note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
+                    busy, unknown = running_tasks(name, running, decide, lang)   # 切换在用的那一份之前再查一次：装和测的这几分钟里这家可能开了工
+                    if busy or unknown:
+                        why = tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name)
+                        steps.append(step_row(tr("agents.step.switch", lang), None, why, False, "", lang, name)); held["n"], held["unknown"] = len(busy), bool(unknown)
+                    else: note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
             back = wrong != new
@@ -680,6 +692,11 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         log.exception("agent roll %s failed", name); steps.append(step_row(tr("agents.step.install", lang), False, f"{type(e).__name__}: {e}"[:200], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
     finally:
         note(name, rolling=None)
+    if steps and steps[-1]["step"] == tr("agents.step.switch", lang):   # 装好了、自测都过，只是切换那一刻这家有任务在跑（或者查不了）：不换、不算试过，等它们跑完下一拍再换
+        note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
+        record(name, old, old, False, steps, "isolated")
+        if decide: decide(tr("agents.decide.deferred", lang), agent=name, why=steps[-1]["detail"][:200])
+        return False, tr("agents.roll.deferred_unknown" if held["unknown"] else "agents.roll.deferred", lang, label=lb, old=old, new=new, n=held["n"])
     bad = probe_reason(steps)
     record(name, old, got if done and not back else old, done and not back, steps, "isolated")
     if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
