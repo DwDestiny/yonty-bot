@@ -331,355 +331,165 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
         self.assertGreater(k, 1, "换入至少该有两步，不然这个测试什么都没试到")
 
-    # 实例的 config.json 是软链的四种样子：绝对/相对 × 指向实例里/实例外
-    CONFIG_LINKS = ("abs-in", "rel-in", "abs-out", "rel-out")
-
-    def link_config(self, kind, text=None):
-        """生成过的实例：把 config.json 的内容挪到真文件里（text 给了就换成这份内容），原位置留一个软链。返回真文件的路径。"""
-        p = self.inst / "config.json"
-        if text is None: text = p.read_text(encoding="utf-8")
-        p.unlink()
-        real = {"abs-in": self.inst / "config-real.json", "rel-in": self.inst / "conf" / "real.json",
-                "abs-out": self.root / "shared" / "real-config.json", "rel-out": self.root / "real-config.json"}[kind]
-        real.parent.mkdir(parents=True, exist_ok=True)
-        real.write_text(text, encoding="utf-8")
-        os.symlink(str(real) if kind.startswith("abs") else os.path.relpath(real, p.parent), p)
-        return real
-
     def quiet(self):
         self.out.seek(0); self.out.truncate(0); self.err.seek(0); self.err.truncate(0)
 
     def holders(self, name="inst"):
         return [x for x in os.listdir(self.root) if x.startswith(f".{name}.yb-setup-")]
 
-    def test_symlinked_config_is_patched_only_in_the_stage_so_a_failed_run_leaves_the_real_file_alone(self):
-        """实例的 config.json 是软链（绝对或相对，指向实例里或外面）：向导改的只是暂存里的普通副本，暂存阶段真文件一个字节不动
-        （以前软链照抄进暂存，patch 顺着它写到了实例的真文件上；相对软链还在暂存旁边另建了一份残缺的配置）。
-        scaffold 失败后真文件、软链、整个实例都和生成前一样，提示照旧说“已有实例一个字节都没动”——这句得是真的。"""
-        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
-        for kind in self.CONFIG_LINKS:
-            with self.subTest(kind=kind):
-                real = self.link_config(kind)
-                os.chmod(real, 0o640)
-                before, before_tree, seen = real.read_bytes(), tree(self.inst, touched=False), {}
-                def staging_scaffold(inst, env):
-                    seen["real_untouched"] = real.read_bytes() == before
-                    staged = Path(inst, "config.json")
-                    seen["staged_is_a_plain_file"] = staged.is_file() and not staged.is_symlink()
-                    seen["new_name_in_stage"] = json.loads(staged.read_text(encoding="utf-8"))["name"] == "软链后名字"
-                    return 1, "", "boom"
-                self.quiet()
-                got = self.run_wizard(self.answers(name="软链后名字"), scaffold_runner=staging_scaffold)
-                self.assertFalse(got["ok"])
-                self.assertEqual(got["failed_step"], "generate")
-                self.assertEqual(seen, {"real_untouched": True, "staged_is_a_plain_file": True, "new_name_in_stage": True})
-                text = self.out.getvalue() + self.err.getvalue()
-                self.assertIn("已有实例一个字节都没动", text)
-                self.assertNotIn("Traceback", text)
-                self.assertEqual(real.read_bytes(), before, "生成没成，软链指向的真文件却变了")
-                self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
-                self.assertEqual(tree(self.inst, touched=False), before_tree, "生成没成，实例却变了")
-                self.assertEqual(self.holders(), [], "实例旁边留下了暂存目录")
-                self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [])
-
-    def test_real_scaffold_rejecting_the_config_leaves_the_file_behind_a_symlink_alone(self):
-        """复审第八轮的复现：真文件里有一处 scaffold 必拒的配置（private.paths 是坏的），config.json 换成指向它的软链后重跑。
-        以前向导在 scaffold 之前就把真文件改成了新名字，scaffold 才拒，提示却说实例没动。"""
-        for kind in ("abs-in", "rel-out"):
-            with self.subTest(kind=kind):
-                self.inst = self.root / f"inst-{kind}"
-                self.quiet()
-                self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-                obj = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
-                obj["private"] = dict(obj.get("private") or {}, paths=["["])
-                real = self.link_config(kind, json.dumps(obj, ensure_ascii=False, indent=4) + "\n")
-                before = real.read_bytes()
-                self.quiet()
-                got = self.run_wizard(self.answers(name="软链后名字"), scaffold_runner=None)
-                self.assertFalse(got["ok"])
-                text = self.out.getvalue() + self.err.getvalue()
-                self.assertIn("private.paths", text, "原因照旧是 scaffold 自己报的那一句")
-                self.assertIn("没有生成，实例没动", text)
-                self.assertEqual(real.read_bytes(), before, "提示说实例没动，软链指向的真文件却变了")
-                self.assertNotIn("软链后名字", real.read_text(encoding="utf-8"))
-
-    def test_symlinked_config_is_updated_through_the_link_and_the_link_stays(self):
-        """成功时：软链还在、还指着原来那个目标，真文件是新的内容（排版和权限留下，config.json 读出来就是它）；
-        改个名字再跑照样换得进去（复审里相对软链的那份连重跑都过不了 scaffold）；没改动的重跑不碰真文件。"""
-        self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-        for kind in self.CONFIG_LINKS:
-            with self.subTest(kind=kind):
-                p = self.inst / "config.json"
-                obj = json.loads(p.read_text(encoding="utf-8"))
-                real = self.link_config(kind, json.dumps(obj, ensure_ascii=False, indent=4) + "\n")
-                target = os.readlink(p)
-                os.chmod(real, 0o640)
-                for name in ("软链后名字", "再改一次"):
-                    self.quiet()
-                    got = self.run_wizard(self.answers(name=name), scaffold_runner=None)
-                    self.assertTrue(got["ok"], self.err.getvalue())
-                    self.assertTrue(p.is_symlink(), "软链被普通文件顶掉了")
-                    self.assertEqual(os.readlink(p), target)
-                    out = real.read_text(encoding="utf-8")
-                    self.assertEqual(json.loads(out)["name"], name)
-                    self.assertEqual(json.loads(p.read_text(encoding="utf-8")), json.loads(out))
-                    self.assertIn('\n    "owner_name"', out, "原文件的排版该留下")
-                    self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
-                st = real.stat()
-                self.quiet()
-                self.assertTrue(self.run_wizard(self.answers(name="再改一次"))["ok"], self.err.getvalue())
-                self.assertEqual((real.stat().st_ino, real.stat().st_mtime_ns), (st.st_ino, st.st_mtime_ns), "没改动的重跑把真文件重写了一遍")
-                self.assertEqual(os.readlink(p), target)
-
-    def test_commit_failing_after_the_symlinked_config_was_swapped_restores_the_file_behind_the_link(self):
-        """换入中途失败：新内容已经换到软链指向的真文件上之后才失败，回滚按换入日志把这个真文件从备份还原
-        （日志记的就是这个目标和它的备份），软链不动；真文件在实例外面时也一样。每个失败的位置都试一遍。"""
-        self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-        for kind in ("abs-in", "rel-out"):
-            with self.subTest(kind=kind):
-                p = self.inst / "config.json"
-                real = self.link_config(kind)
-                target, hit = os.readlink(p), []
-                for k in range(1, 7):
-                    with self.subTest(k=k):
-                        before, outside = tree(self.inst, touched=False), real.read_bytes()
-                        moves, real_rename = [], os.rename
-                        def no_space(src, dst):
-                            moves.append(str(dst))
-                            if len(moves) == k: raise OSError(errno.ENOSPC, "No space left on device", dst)
-                            return real_rename(src, dst)
-                        with mock.patch.object(S.os, "rename", no_space):
-                            got = self.run_wizard(self.answers(name=f"改名后{k}"), scaffold_runner=None)
-                        if got["ok"]: break        # 换入只有不到 k 步：后面的位置不存在
-                        self.assertFalse(got["ok"])
-                        self.assertEqual(got["failed_step"], "generate")
-                        hit.append(str(real) in moves[:k - 1])
-                        self.assertEqual(tree(self.inst, touched=False), before, f"第 {k} 步失败后实例没回到生成前的样子")
-                        self.assertEqual(real.read_bytes(), outside, f"第 {k} 步失败后软链指向的真文件没还原")
-                        self.assertEqual(os.readlink(p), target)
-                        self.assertEqual(self.holders(), [], "还原成功后不该留下暂存目录")
-                self.assertTrue(any(hit), "没有一次是新内容换到真文件上之后才失败的")
-                self.assertGreater(k, 1)
-
-    def test_a_kill_right_after_the_file_behind_a_symlinked_config_was_swapped_is_rolled_back_by_the_journal(self):
-        """新内容刚换到软链指向的真文件上，向导进程就被 SIGKILL（回滚代码根本没跑到）：换入日志里记着这个真文件和它的备份，
-        下一次运行开头按日志把真文件还原成原来的字节，软链从头到尾没动；之后照常生成成功。四种软链各来一遍。"""
-        check, site = self.root / "check.py", self.root / "site"
-        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
-        site.mkdir()
-        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
-        for kind in self.CONFIG_LINKS:
-            with self.subTest(kind=kind):
-                self.inst = self.root / f"inst-{kind}"
-                self.quiet()
-                self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-                real = self.link_config(kind)
-                p, before = self.inst / "config.json", real.read_bytes()
-                target, before_tree = os.readlink(p), tree(self.inst, touched=False)
-                # 真进程里的故障注入：YB_TEST_KILL=1 时，新内容 rename 到真文件上那一下之后 SIGKILL（回滚是把备份 rename 回去，那一回不算）
-                (site / "sitecustomize.py").write_text(
-                    "import os, signal\n"
-                    f"REAL, ON = {str(real)!r}, os.environ.get('YB_TEST_KILL')\n"
-                    "_rename = os.rename\n"
-                    "def rename(src, dst, *a, **k):\n"
-                    "    r = _rename(src, dst, *a, **k)\n"
-                    "    if ON and str(dst) == REAL and os.sep + 'backup' + os.sep not in str(src): os.kill(os.getpid(), signal.SIGKILL)\n"
-                    "    return r\n"
-                    "os.rename = rename\n", encoding="utf-8")
-                def go(answers, **extra):
-                    path = self.root / f"answers-{kind}.json"
-                    path.write_text(json.dumps(answers), encoding="utf-8")
-                    e = dict(env); e.update(extra)
-                    return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=e, capture_output=True, text=True, timeout=90)
-                killed = go(self.answers(name="新名字"), YB_TEST_KILL="1")
-                self.assertEqual(killed.returncode, -9, killed.stderr)
-                self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "新名字", "该是新内容换到真文件上之后才被杀")
-                self.assertEqual(os.readlink(p), target)
-                j = json.loads((self.inst / ".yb-setup-journal.json").read_text(encoding="utf-8"))
-                entry = next(e for e in j["entries"] if e["final"] == str(real))
-                self.assertTrue(entry.get("bak") and os.path.lexists(entry["bak"]), "换入日志该记着这个真文件和它的备份（杀在 rename 之后、记 done 之前，靠内容比对认出它换过了）")
-                self.assertNotIn(str(p), [e["final"] for e in j["entries"]], "软链自己不该被换，日志里不该有它")
-                blocker = self.root / f"blocker-{kind}"
-                blocker.write_text("file", encoding="utf-8")
-                blocked = go(self.answers(name="新名字", workdir=str(blocker / "sub")))
-                self.assertNotEqual(blocked.returncode, 0)
-                out = blocked.stdout + blocked.stderr
-                self.assertIn("先按换入日志回滚", out)
-                self.assertIn("实例已回滚到上次换入之前的样子", out)
-                self.assertEqual(real.read_bytes(), before, "按日志回滚后真文件没回到被杀之前的样子")
-                self.assertEqual(os.readlink(p), target)
-                self.assertEqual(tree(self.inst, touched=False), before_tree, "按日志回滚后实例没回到被杀之前的样子")
-                self.assertFalse(os.path.lexists(self.inst / ".yb-setup-journal.json"), "全部还原后换入日志该删掉")
-                self.assertEqual(self.holders(f"inst-{kind}"), [], "残留的暂存目录该清掉")
-                good = go(self.answers(name="新名字"))
-                self.assertEqual(good.returncode, 0, good.stderr)
-                self.assertEqual(os.readlink(p), target)
-                self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "新名字")
-
-    def test_a_chained_config_symlink_is_resolved_to_the_file_it_points_at(self):
-        """软链套软链（config.json -> mid.json -> real.json）：写到最后那个真文件上，两层软链都留着。
-        （断掉的软链现在开工前就拒，见 test_symlink_shapes_either_work_or_are_refused_before_touching_anything。）"""
-        self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-        for kind in ("chain",):
-            with self.subTest(kind=kind):
-                p = self.inst / "config.json"
-                text = p.read_text(encoding="utf-8")
-                p.unlink()
-                mid, real = self.inst / "mid.json", self.inst / "real.json"
-                real.write_text(text, encoding="utf-8"); mid.symlink_to("real.json"); p.symlink_to("mid.json")
-                self.quiet()
-                got = self.run_wizard(self.answers(name="断链后名字"), scaffold_runner=None)
-                self.assertTrue(got["ok"], self.err.getvalue())
-                self.assertTrue(p.is_symlink() and real.is_file() and not real.is_symlink())
-                self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "断链后名字")
-                self.assertEqual(json.loads(p.read_text(encoding="utf-8"))["name"], "断链后名字")
-                if kind == "chain": self.assertEqual(os.readlink(mid), "real.json")
-                self.assertEqual(self.holders(), [], "实例旁边留下了暂存目录")
-                self.quiet()
-                self.assertTrue(self.run_wizard(self.answers(name="断链后名字"))["ok"], self.err.getvalue())
-                self.assertTrue(p.is_symlink() and real.is_file())
-
-    # 软链的各种形状。第九轮复审的两个场景都在表里：directory-rel 是 config.json -> ../../escape-target 指向目录（以前 rc=0 说“完成”，配置却读不出），
-    # decoy 是同一条相对软链在暂存里会解析到的那份无关 JSON（以前向导把新名字写进了它）。
-    def test_symlink_shapes_either_work_or_are_refused_before_touching_anything(self):
-        """实例里要抄进暂存的软链，逐个形状跑向导，只许两种结果：
-        成功——新内容在开工前解析出的真实目标里，软链还指着原处；或者开工前就拒——说清哪个文件、指向哪里、怎么改，
-        整个实例和实例旁边的文件树逐字节（连 inode、时间）不变，实例外的目标文件不变，不建工作目录、不留暂存目录、不跑 scaffold。
-        表里：指向普通文件（绝对/相对、实例里/实例外、套 2 层、套满 8 层、嵌在子目录里、state 里的、凭据文件）、指向目录（绝对/相对）、
-        目标不在（绝对/相对）、转圈、套 9 层、读不了、目录写不了、子目录自己是软链、指向管道、顶层 state 自己是软链（指向目录或文件）；跨文件系统两行——沙箱里挂不了盘，
-        按“目标在另一块盘上”模拟：从外面直接 rename 进去报 EXDEV，只认同目录临时文件的那一步。root 下权限位的行不跑。"""
+    # 软链：向导不处理。外来软链逐个形状跑向导，只许“开工前拒”；scaffold 自建的链接照常完成。复审第十轮的三个复现都在表里：
+    # code-outside（bridge.py → 实例外的重要文件：以前 rc=0 说完成，原文件的字节丢了、bridge.py 变断链）、
+    # config-alias-service（config.json → fcb-inst.service：以前 rc=0，读出来的配置是服务文件）、
+    # rules-current（rules.md → current/rules-target.md：以前按 current/ 前缀豁免，软链被普通文件顶掉）；config-current 也在。
+    def test_foreign_symlinks_are_refused_before_touching_anything(self):
+        """实例里有 scaffold 没建的软链，逐个形状跑向导，只许一种结果——开工前拒：generate 这一步没过（命令行 rc 非 0），
+        逐条说清哪个文件、指向哪里、换成普通文件后重跑；整个实例和实例旁边的文件树逐字节（连 inode、时间）不变，实例外的目标文件不变，
+        不建工作目录、不留暂存目录、不跑 scaffold。
+        表里：config.json 指向普通文件（绝对/相对、实例里/实例外、套 2 层）、指向目录（绝对/相对，含 ../../escape-target 和它旁边那份无关 JSON）、
+        目标不在（绝对/相对）、转圈、指向管道、指向服务文件、指向 current/ 下的文件；守则（实例外的、current/ 下的）；prompts 里的文件，
+        prompts、actions 目录自己，roles 里的文件和它的子目录；凭据文件；state 里的 runtime.json、agents-models.json、projects.json，顶层 state 自己
+        （指向目录或文件）；scaffold 管的代码名指向实例外、current/ 下别的名字、写成绝对路径，hooks 指向实例外；current 指向实例外、别的目录、
+        带 .. 的路径；releases 自己、logs 里的文件。"""
         case = self.root / "case"; case.mkdir()
         self.inst, self.work = case / "inst", case / "work"
-        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())     # 真 scaffold：实例里有它自己建的那套链接
         base = self.root / "base"; shutil.copytree(self.inst, base, symlinks=True)
-        cfg, text = self.inst / "config.json", (base / "config.json").read_text(encoding="utf-8")
-        shared, far = self.root / "shared", self.root / "shared" / "far"; far.mkdir(parents=True)   # far：“另一块盘”上的目录
-        decoy, real_dir, other_prompts = case / "escape-target", self.root / "escape-target", self.root / "prompts-real"
-        root_user = os.geteuid() == 0; self.maxDiff = None
+        cfg, rules, text = self.inst / "config.json", self.inst / "rules.md", (base / "config.json").read_text(encoding="utf-8")
+        cur = self.inst / "current"       # current 指向的目录：scaffold 建的 release
+        shared, outside = self.root / "shared", self.root / "outside"; shared.mkdir()
+        decoy, real_dir, other = case / "escape-target", self.root / "escape-target", self.root / "elsewhere"
 
         def put(path, body, mode=None):
             path.parent.mkdir(parents=True, exist_ok=True); path.write_text(body, encoding="utf-8")
             if mode is not None: os.chmod(path, mode)
             return path
-        def link(p, real, absolute=True):
-            if p.is_symlink() or p.exists(): p.unlink()
-            p.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(str(real) if absolute else os.path.relpath(real, p.parent), p)
+        def raw(p, target):
+            """p 链到 target（原样写进链接）。"""
+            if p.is_symlink() or p.is_file(): p.unlink()
+            elif p.exists(): shutil.rmtree(p)
+            p.parent.mkdir(parents=True, exist_ok=True); os.symlink(target, p)
+        def link(p, real, absolute=True): raw(p, str(real) if absolute else os.path.relpath(real, p.parent))
         def chain(p, real, n):
             """p 起 n 层软链到 real（n-1 个中间链接）。"""
             for i in range(n - 1, 0, -1): link(put(p.parent / f"mid{i}.json", ""), p.parent / f"mid{i - 1}.json" if i > 1 else real)
             link(p, p.parent / f"mid{n - 1}.json")
-        def links(root):
-            return {x: os.readlink(x) for x in root.rglob("*") if x.is_symlink()}
-        def outside():
+        def foreign_links():
+            """实例里不是 scaffold 建成样子的软链：路径 → 指向（不跟着走）。releases/ 里是 scaffold 自己建的钩子链接，预检不进去。"""
+            out = {}
+            for d, dirs, files in os.walk(self.inst, followlinks=False):
+                if d == str(self.inst): dirs[:] = [x for x in dirs if not (x == "releases" and not os.path.islink(os.path.join(d, x)))]
+                for n in dirs + files:
+                    p = os.path.join(d, n)
+                    if os.path.islink(p) and not (d == str(self.inst) and S.Wizard.scaffold_link(S.Wizard, n, p)): out[p] = os.readlink(p)
+            return out
+        def outside_state():
             """实例外要盯的每一个文件：正文、权限（软链是指向）。"""
             out = {}
-            for d in (shared, other_prompts, real_dir):
+            for d in (shared, outside, other, real_dir):
                 for x in ([d] if d.is_file() else sorted(d.rglob("*")) if d.exists() else []):
                     out[x] = os.readlink(x) if x.is_symlink() else (x.read_bytes(), stat.S_IMODE(x.stat().st_mode)) if x.is_file() else None
             return out
-        def out_real(absolute, faraway=False):
-            real = put((far if faraway else shared) / "real-config.json", text); link(cfg, real, absolute); return real
+        def out_real(absolute): real = put(shared / "real-config.json", text); link(cfg, real, absolute); return real
         def directory_rel():
             put(real_dir / "marker.txt", "marker\n"); put(decoy, '{\n  "keep": "sentinel"\n}\n'); link(cfg, real_dir, False)
-        def nested():
-            put(self.inst / "real.md", "# 守则\n"); link(self.inst / "prompts" / "a.md", self.inst / "real.md", False)
-        def runtime():
-            put(self.inst / "runtime-real.json", "{}\n"); link(self.inst / "state" / "runtime.json", self.inst / "runtime-real.json", False)
-        def creds():
-            put(self.inst / "creds-real.json", "{}\n"); link(self.inst / "state" / "feishu-credentials.json", self.inst / "creds-real.json", False)
-        def loop():
-            link(put(self.inst / "b.json", ""), cfg); link(cfg, self.inst / "b.json")
-        def unreadable():
-            link(cfg, put(self.inst / "locked.json", text))
-        def unwritable():
-            d = self.inst / "locked-dir"; link(cfg, put(d / "real.json", text))
-        def dir_link():
-            put(other_prompts / "a.md", "# x\n"); link(self.inst / "prompts", other_prompts)
-        def fifo():
-            f = self.inst / "pipe"; os.mkfifo(f); link(cfg, f)
+        def loop(): link(put(self.inst / "b.json", ""), cfg); link(cfg, self.inst / "b.json")
+        def fifo(): f = self.inst / "pipe"; os.mkfifo(f); link(cfg, f)
         def state_link(to_dir=True):
-            shutil.move(self.inst / "state", other_prompts / "state")       # state 挪到实例外，原位置留软链：指向目录，或者指向一个普通文件
-            link(self.inst / "state", other_prompts / "state" if to_dir else put(self.inst / "state-file.txt", "x"))
+            shutil.move(self.inst / "state", other / "state")       # state 挪到实例外，原位置留软链：指向目录，或者指向一个普通文件
+            link(self.inst / "state", other / "state" if to_dir else put(self.inst / "state-file.txt", "x"))
 
         rows = [
-            ("abs-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text)), True, False),
-            ("rel-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text), False), True, False),
-            ("abs-out", lambda: out_real(True), True, False), ("rel-out", lambda: out_real(False), True, False),
-            ("chain-2", lambda: chain(cfg, put(self.inst / "real.json", text), 2), True, False),
-            ("chain-8", lambda: chain(cfg, put(self.inst / "real.json", text), 8), True, False),
-            ("nested", nested, True, False), ("state-runtime", runtime, True, False), ("credentials", creds, True, False),
-            ("xdev-ok", lambda: out_real(True, faraway=True), True, True),
-            ("directory-abs", lambda: link(cfg, shared), False, False), ("directory-rel", directory_rel, False, False),
-            ("dangling-abs", lambda: link(cfg, self.root / "elsewhere" / "config.json"), False, False),
-            ("dangling-rel", lambda: link(cfg, self.root / "elsewhere" / "config.json", False), False, False),
-            ("loop", loop, False, False), ("chain-9", lambda: chain(cfg, put(self.inst / "real.json", text), 9), False, False),
-            ("unreadable", unreadable, False, False), ("unwritable", unwritable, False, False),
-            ("dir-link", dir_link, False, False), ("fifo", fifo, False, False),
-            ("state-link", state_link, False, False), ("state-to-file", lambda: state_link(False), False, False),
-            ("xdev-refuse", lambda: (out_real(True, faraway=True), os.chmod(far, 0o500)), False, True),
+            ("config-abs-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text))),
+            ("config-rel-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text), False)),
+            ("config-abs-out", lambda: out_real(True)), ("config-rel-out", lambda: out_real(False)),
+            ("config-chain-2", lambda: chain(cfg, put(self.inst / "real.json", text), 2)),
+            ("config-directory-abs", lambda: link(cfg, shared)), ("config-directory-rel", directory_rel),
+            ("config-dangling-abs", lambda: link(cfg, other / "config.json")), ("config-dangling-rel", lambda: link(cfg, other / "config.json", False)),
+            ("config-loop", loop), ("config-fifo", fifo),
+            ("config-alias-service", lambda: raw(cfg, "fcb-inst.service")),
+            ("config-current", lambda: link(cfg, put(cur / "config-real.json", text))),
+            ("rules-outside", lambda: link(rules, put(outside / "rules-real.md", "# x\n"))),
+            ("rules-current", lambda: link(rules, put(cur / "rules-target.md", ""))),
+            ("prompts-file", lambda: link(self.inst / "prompts" / "a.md", put(self.inst / "real.md", "# 守则\n"), False)),
+            ("prompts-dir", lambda: link(self.inst / "prompts", put(other / "prompts-real" / "a.md", "# x\n").parent)),
+            ("actions-dir", lambda: link(self.inst / "actions", other / "actions-real")),
+            ("roles-file", lambda: link(self.inst / "roles" / "extra.md", put(outside / "role-real.md", "# x\n"))),
+            ("roles-subdir", lambda: link(self.inst / "roles" / "sub", other / "roles-sub")),
+            ("credentials", lambda: link(self.inst / "state" / "feishu-credentials.json", put(self.inst / "creds-real.json", "{}\n"), False)),
+            ("state-runtime", lambda: link(self.inst / "state" / "runtime.json", put(self.inst / "runtime-real.json", "{}\n"), False)),
+            ("state-agents-models", lambda: link(self.inst / "state" / "agents-models.json", put(self.inst / "cat-real.json", "{}\n"), False)),
+            ("state-projects", lambda: link(self.inst / "state" / "projects.json", put(self.inst / "projects-real.json", "{}\n"), False)),
+            ("state-link", state_link), ("state-to-file", lambda: state_link(False)),
+            ("code-outside", lambda: link(self.inst / "bridge.py", put(outside / "important.py", "important\n"))),
+            ("code-wrong-name", lambda: raw(self.inst / "bridge.py", "current/tasks.py")),
+            ("code-absolute", lambda: link(self.inst / "bridge.py", cur / "bridge.py")),
+            ("hooks-outside", lambda: link(self.inst / "hooks", other / "hooks-real")),
+            ("current-outside", lambda: link(self.inst / "current", other / "code")),
+            ("current-elsewhere", lambda: raw(self.inst / "current", "code")),
+            ("current-dotdot", lambda: raw(self.inst / "current", "releases/../releases/0001-x")),
+            ("releases-link", lambda: (shutil.rmtree(self.inst / "releases"), link(self.inst / "releases", other / "releases-real"))),
+            ("logs-file", lambda: link(self.inst / "logs" / "bridge.log", put(outside / "log-real.txt", "x\n"))),
         ]
-        far_s, orig_dev, orig_rename = str(far) + os.sep, S.Wizard.other_device, os.rename
-        def rename_cross(src, dst, *a, **k):   # “另一块盘”：从外面直接 rename 进去报 EXDEV；它自己目录里的临时文件 rename 得过去
-            if str(dst).startswith(far_s) and not str(src).startswith(far_s):
-                raise OSError(errno.EXDEV, "Invalid cross-device link", dst, None, src)
-            return orig_rename(src, dst, *a, **k)
-        for name, make, ok, xdev in rows:
-            if root_user and name in ("unreadable", "unwritable", "xdev-refuse"): continue
-            far.chmod(0o755)
-            for d in (self.inst, real_dir, other_prompts, self.work):
+        for name, make in rows:
+            for d in (self.inst, real_dir, other, self.work):
                 if d.is_symlink() or d.exists(): shutil.rmtree(d)
             for f in sorted(shared.rglob("*"), reverse=True):
                 if f.is_file(): f.unlink()
             shutil.copytree(base, self.inst, symlinks=True)
             make()
-            loose = name in ("unreadable", "unwritable")      # 这两行锁权限会动 ctime：比正文、权限、修改时间和软链指向
-            snap = (lambda: tree(case)) if not loose else (lambda: tree(case, touched=False))
-            before, before_out, before_links = snap(), outside(), links(self.inst)
-            locked, keep = self.inst / "locked.json", 0o644
-            if name == "unreadable":      # 指纹先记好再锁；跑完先解回原权限再比
-                keep = stat.S_IMODE(locked.stat().st_mode); locked.chmod(0o000)
-            if name == "unwritable": (self.inst / "locked-dir").chmod(0o500)
+            planted, before, before_out = foreign_links(), tree(case), outside_state()
+            self.assertTrue(planted, "这一行没放进外来软链")
             self.scaffold_calls.clear(); self.quiet()
-            if xdev:
-                S.Wizard.other_device = staticmethod(lambda staged, d: os.path.abspath(d) == str(far)); os.rename = rename_cross
-            try: got = self.run_wizard(self.answers(name="新名字"))
-            finally:
-                S.Wizard.other_device, os.rename = staticmethod(orig_dev), orig_rename
-                far.chmod(0o755)
-                if name == "unreadable": locked.chmod(keep)
-                if name == "unwritable": (self.inst / "locked-dir").chmod(0o755)
+            got = self.run_wizard(self.answers(name="新名字"))
             err = self.err.getvalue()
             with self.subTest(shape=name):
                 self.assertNotIn("Traceback", self.out.getvalue() + err)
-                self.assertEqual(got["ok"], ok, (self.out.getvalue() + err)[-1500:])
-                self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
-                self.assertEqual([x.name for x in far.iterdir() if x.name.startswith(".yb-setup-")], [], "目标目录里留下了临时文件")
-                if ok:
-                    after = links(self.inst)
-                    for x, t in before_links.items(): self.assertEqual(after.get(x), t, f"软链没留着：{x}")
-                    self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["name"], "新名字")
-                    if name == "credentials":
-                        self.assertEqual(json.loads((self.inst / "creds-real.json").read_text(encoding="utf-8"))["app_id"], "cli_test")
-                    elif name == "state-runtime":
-                        self.assertEqual(json.loads((self.inst / "runtime-real.json").read_text(encoding="utf-8"))["ctrl"], {"agent": "claude"})
-                    elif name != "nested":   # config.json 是软链的：新内容在它指向的真文件里
-                        self.assertEqual(json.loads(cfg.resolve().read_text(encoding="utf-8"))["name"], "新名字", "新内容没写到真实目标里")
-                        self.assertFalse(cfg.resolve().is_symlink())
-                    continue
-                # 开工前拒：说清哪个文件、指向哪里、怎么改；实例、实例旁边、实例外的目标一个字节没动
+                self.assertFalse(got["ok"], (self.out.getvalue() + err)[-1500:])
                 self.assertEqual(got["failed_step"], "generate")
-                self.assertEqual(snap(), before, "开工前拒绝，实例和它旁边的文件树却变了")
-                self.assertEqual(outside(), before_out, "开工前拒绝，实例外的文件却变了")
+                self.assertEqual(tree(case), before, "开工前拒绝，实例和它旁边的文件树却变了")
+                self.assertEqual(outside_state(), before_out, "开工前拒绝，实例外的文件却变了")
                 self.assertFalse(self.work.exists(), "被拒了却建了工作目录")
                 self.assertEqual(self.scaffold_calls, [], "被拒了却跑了 scaffold")
-                self.assertIn(str(self.inst) + os.sep, err)
-                self.assertTrue(any(t in err for t in before_links.values()), err)
-                self.assertIn("换成普通文件", err)
-                if name == "directory-rel":   # 复审的场景：无关的那份 JSON 还是 sentinel，实例里的 config.json 读不出配置这件事要说出来说清
+                self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
+                self.assertIn("没有开始生成，实例没有改动", err)
+                for p, t in planted.items(): self.assertIn(f"{p} → {t}", err)
+                self.assertIn("换成普通文件后重跑", err)
+                if name == "config-directory-rel":   # 无关的那份 JSON 还是 sentinel
                     self.assertEqual(json.loads(decoy.read_text(encoding="utf-8")), {"keep": "sentinel"})
-                    self.assertEqual(sorted(x.name for x in real_dir.iterdir()), ["marker.txt"])
-                    self.assertIn("../../escape-target", err)
+
+    def test_scaffold_own_links_are_not_foreign_and_a_rerun_completes(self):
+        """scaffold 自己建的链接不算外来软链：重跑照常完成，顶层还是它那套（current → releases/<序号>-<提交>，代码和钩子 → current/<同名>），
+        新内容照常写进实例里的普通文件；老 release 里它建的钩子链接也还是链接（换入时不换它们）。"""
+        self.assertTrue(self.run_wizard(self.answers(name="第一次"), scaffold_runner=None)["ok"], self.err.getvalue())
+        own = S.scaffold_links()
+        def release_links():
+            return {os.path.join(d, n): os.readlink(os.path.join(d, n)) for d, dirs, files in os.walk(self.inst / "releases", followlinks=False) for n in dirs + files if os.path.islink(os.path.join(d, n))}
+        old = release_links()
+        self.assertTrue(old, "release 里该有 scaffold 建的钩子链接")
+        self.quiet()
+        got = self.run_wizard(self.answers(name="第二次"), scaffold_runner=None)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertRegex(os.readlink(self.inst / "current"), S.Wizard.SCAFFOLD_CURRENT)
+        for name in own: self.assertEqual(os.readlink(self.inst / name), os.path.join("current", name), name)
+        self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["name"], "第二次")
+        after = release_links()
+        for p, t in old.items(): self.assertEqual(after.get(p), t, f"老 release 里 scaffold 建的链接被换了：{p}")
+        self.assertEqual(self.holders(), [], "成功之后不该留下暂存目录")
+
+    def test_the_command_line_exits_non_zero_when_a_foreign_symlink_is_refused(self):
+        """命令行入口走一遍复审第十轮的复现（bridge.py 链到实例外的重要文件）：rc 非 0，提示点名这条软链和它指向哪里，重要文件和实例都没动。"""
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())
+        real = self.root / "outside" / "important.py"; real.parent.mkdir(); real.write_text("important\n", encoding="utf-8")
+        p = self.inst / "bridge.py"; p.unlink(); p.symlink_to(real)
+        before = tree(self.inst)
+        path = self.root / "answers.json"; path.write_text(json.dumps(self.answers(name="新名字")), encoding="utf-8")
+        self.quiet()
+        rc = S.main(["--answers", str(path)], out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+        self.assertNotEqual(rc, 0)
+        self.assertIn(f"{p} → {real}", self.err.getvalue())
+        self.assertEqual(real.read_text(encoding="utf-8"), "important\n")
+        self.assertEqual(tree(self.inst), before)
+        self.assertEqual(self.scaffold_calls, [])
 
     def test_rollback_never_deletes_a_swapped_file_whose_backup_is_missing(self):
         """换入中途失败，回滚时发现某个已经换成新的文件的备份不见了：那一份绝不删（留着新值），别的照常还原；
