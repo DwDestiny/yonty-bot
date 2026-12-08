@@ -36,6 +36,25 @@
       "sonnet",
       "opus"
     ],
+    "agents_order": [
+      "claude",
+      "agy",
+      "devin",
+      "pi",
+      "zcode"
+    ],
+    "model_policy": {
+      "tiers": [
+        {"model": "sonnet", "effort": "medium"},
+        {"model": "opus", "effort": "medium"},
+        {"model": "opus", "effort": "xhigh"}
+      ],
+      "auto_roles": ["", "开发"],
+      "cap": {"sonnet": "high", "opus": "medium"},
+      "opus_start": {"allow_roles": ["评审"], "fallback": {"model": "sonnet", "effort": "high"}},
+      "craft": {"model": "opus", "effort": "medium", "keep_efforts": ["xhigh", "max"]},
+      "escalation_budget": {"model": "opus", "xhigh_factor": 2}
+    },
     "budget_default": 20,
     "budget_factor": 1.5,
     "quota_alert": {
@@ -85,6 +104,7 @@
       "max_units": 8,
       "default_build_gb": 4,
       "default_light_gb": 1,
+      "default_small_gb": 2,
       "freeze_gb": 0.75,
       "freeze_pressure_pct": 60,
       "thaw_after_s": 60
@@ -93,6 +113,13 @@
   "updates": {
     "enabled": true,
     "auto_patch": false
+  },
+  "team": {
+    "max_parallel": 4,
+    "max_tasks": 8,
+    "max_reviews": 2,
+    "brief_check": true,
+    "workflow": ""
   },
   "decide": {
     "enabled": false,

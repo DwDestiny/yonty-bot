@@ -551,19 +551,123 @@ def cap_tier(model, effort):
     return model, effort
 
 AUTO_ROLES = ("", "开发")   # 这些角色的模型由服务定：有验证命令、在本机跑的先用 sonnet，验证过不了再换 opus
+
+REVIEW = "评审"
+# 上面几条规矩的缺省值，代码里只有这一份。实例的 tasks.model_policy 写了哪项就盖哪项；形状不对的整段按这份走，/status 和启动报配置错（policy_problem_lines）。
+# 云端不自动升档、不换人是执行方式的边界，不在这里；角色的起步模型只在 实例/roles/<角色>.md，也不在这里
+MODEL_POLICY = {"tiers": TIERS, "auto_roles": AUTO_ROLES, "cap": {"sonnet": "high", "opus": "medium"},
+                "opus_start": {"allow_roles": (REVIEW,), "fallback": {"model": "sonnet", "effort": "high"}},   # 这些角色写了 opus 才听；别的改成 fallback
+                "craft": {"model": "opus", "effort": "medium", "keep_efforts": ("xhigh", "max")},   # 画面活的起步；写明这几档的不盖掉
+                "escalation_budget": {"model": "opus", "xhigh_factor": 2}}   # 升档时预算按这个模型估，升到 xhigh 再乘几
+AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
+
+def _is_num(x, low=None, high=None, integer=False):
+    """配置里的数字：布尔不算，可以带上下界、要求整数。"""
+    return (isinstance(x, (int, float)) and not isinstance(x, bool) and (low is None or x >= low) and (high is None or x <= high)
+            and (not integer or float(x).is_integer()))
+
+def _is_strs(x):
+    return isinstance(x, list) and all(isinstance(y, str) for y in x)
+
+def _rx_bad(p):
+    """这段正则编不过时把错误交回去（编得过返回空串）：配置体检拿它报给主人，不悄悄当成没问题。"""
+    try: re.compile(p); return ""
+    except re.error as e: return e
+
+def _policy_problems(cfg):
+    """tasks.model_policy、tasks.auto_assign 的形状错误，一条一个 (配置键, 文案键, 参数)；空列表是没问题。只看传进来的这份配置，不读盘。"""
+    t = cfg.get("tasks") if isinstance(cfg, dict) else None
+    t = t if isinstance(t, dict) else {}
+    models = [str(m).lower() for m in t["models"]] if isinstance(t.get("models"), list) and t["models"] else ["haiku", "sonnet", "opus"]
+    out = []
+    def bad(key, ident, **kw): out.append((key, ident, kw))
+    def model_effort(key, x):
+        """一档 {model, effort}：模型要在 tasks.models 里，思考档要在 EFFORTS 里。"""
+        if not isinstance(x, dict) or set(x) != {"model", "effort"}: bad(key, "tier"); return
+        if str(x["model"]).lower() not in models: bad(key + ".model", "model", got=x["model"])
+        if x["effort"] not in EFFORTS: bad(key + ".effort", "effort", got=x["effort"])
+    mp = t.get("model_policy")
+    if "model_policy" in t:
+        K = "tasks.model_policy"
+        if not isinstance(mp, dict): bad(K, "object")
+        else:
+            for k in mp:
+                if k not in MODEL_POLICY: bad(f"{K}.{k}", "unknown_key")
+            if "tiers" in mp:
+                ts = mp["tiers"]
+                if not isinstance(ts, list): bad(K + ".tiers", "list")
+                elif not 1 <= len(ts) <= 4: bad(K + ".tiers", "tiers", n=len(ts))
+                else:
+                    for i, x in enumerate(ts, 1): model_effort(f"{K}.tiers[{i}]", x)
+            if "auto_roles" in mp and not _is_strs(mp["auto_roles"]): bad(K + ".auto_roles", "string_list")
+            if "cap" in mp:
+                if not isinstance(mp["cap"], dict): bad(K + ".cap", "object")
+                else:
+                    for m, e in mp["cap"].items():
+                        if str(m).lower() not in models: bad(f"{K}.cap.{m}", "model", got=m)
+                        if e not in EFFORTS: bad(f"{K}.cap.{m}", "effort", got=e)
+            if "opus_start" in mp:
+                o = mp["opus_start"]
+                if not isinstance(o, dict) or set(o) != {"allow_roles", "fallback"}: bad(K + ".opus_start", "keys", keys="allow_roles, fallback")
+                else:
+                    if not _is_strs(o["allow_roles"]): bad(K + ".opus_start.allow_roles", "string_list")
+                    model_effort(K + ".opus_start.fallback", o["fallback"])
+            if "craft" in mp:
+                c = mp["craft"]
+                if not isinstance(c, dict) or set(c) != {"model", "effort", "keep_efforts"}: bad(K + ".craft", "keys", keys="model, effort, keep_efforts")
+                else:
+                    if str(c["model"]).lower() not in models: bad(K + ".craft.model", "model", got=c["model"])
+                    if c["effort"] not in EFFORTS: bad(K + ".craft.effort", "effort", got=c["effort"])
+                    if not isinstance(c["keep_efforts"], list) or not c["keep_efforts"] or not all(e in EFFORTS for e in c["keep_efforts"]): bad(K + ".craft.keep_efforts", "efforts")
+            if "escalation_budget" in mp:
+                e = mp["escalation_budget"]
+                if not isinstance(e, dict) or set(e) != {"model", "xhigh_factor"}: bad(K + ".escalation_budget", "keys", keys="model, xhigh_factor")
+                else:
+                    if str(e["model"]).lower() not in models: bad(K + ".escalation_budget.model", "model", got=e["model"])
+                    if not _is_num(e["xhigh_factor"]) or e["xhigh_factor"] <= 0: bad(K + ".escalation_budget.xhigh_factor", "number", want="positive", got=e["xhigh_factor"])
+    aa = t.get("auto_assign")
+    if "auto_assign" in t:
+        K = "tasks.auto_assign"
+        if not isinstance(aa, dict): bad(K, "object")
+        else:
+            for k in aa:
+                if k not in AUTO_ASSIGN_KEYS: bad(f"{K}.{k}", "unknown_key")
+            if "candidates" in aa:
+                if not isinstance(aa["candidates"], list): bad(K + ".candidates", "list")
+                else:
+                    for i, x in enumerate(aa["candidates"], 1):
+                        key = f"{K}.candidates[{i}]"
+                        if not isinstance(x, dict) or set(x) != {"agent", "trial", "min_pass"}: bad(key, "keys", keys="agent, trial, min_pass"); continue
+                        if not isinstance(x["agent"], str) or not agents._canon_name(x["agent"]): bad(key + ".agent", "agent", got=x["agent"])
+                        if not _is_num(x["trial"], low=0, integer=True): bad(key + ".trial", "number", want="int0", got=x["trial"])
+                        if not _is_num(x["min_pass"], low=0, high=1): bad(key + ".min_pass", "number", want="rate", got=x["min_pass"])
+            if "roles" in aa and not _is_strs(aa["roles"]): bad(K + ".roles", "string_list")
+            for k in ("front_pattern", "risk_pattern"):
+                if k in aa and (not isinstance(aa[k], str) or _rx_bad(aa[k])): bad(f"{K}.{k}", "regex")
+            if "risk_above" in aa and not _is_num(aa["risk_above"], low=0, high=1): bad(K + ".risk_above", "number", want="rate", got=aa["risk_above"])
+            if "infra_stop" in aa and not _is_num(aa["infra_stop"], low=1, integer=True): bad(K + ".infra_stop", "number", want="int1", got=aa["infra_stop"])
+            if "lead" in aa and aa["lead"] != "builtin": bad(K + ".lead", "enum", allowed="builtin", got=aa["lead"])
+    return out
+
+def policy_problem_lines(cfg, lang=None):
+    """策略配置（tasks.model_policy、tasks.auto_assign）写错的人话，一条一行：哪个键、怎么错、按内置缺省处理。"""
+    lang = lang or LANG
+    return [i18n.tr(lang, "policy.line", cfgkey=key, error=i18n.tr(lang, "policy.err." + ident, **{k: i18n.tr(lang, "policy.want." + v) if k == "want" else v for k, v in kw.items()}))
+            for key, ident, kw in _policy_problems(cfg)]
+
 def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     """派活时定模型和思考档，返回 {model, effort, auto_model}。本机跑、有验证命令的开发活不听会话写的，先用 sonnet（历史上 19 个这样的活 16 个写了 opus，占 165 美元当量），
     除非主人的话派的、写明“主人指定”。别的活写了听写的、没写用角色模板，但除评审外写 opus 的改成 sonnet high；auto_up 是验证不过、被退回两次可以升档。云端跑的没有自动换人的机会。
     craft 是派活写的“画面:”（界面、图、动效、视频这类要看质感的活）：从 opus medium 起步。2026-11-26 主人定，起因：推广片三条样片，全程 sonnet 的两条和第一版首屏演示都被否，
     最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。"""
-    craft = craft and role != "评审" and "opus" in MODELS
+    craft = craft and role != REVIEW and "opus" in MODELS
     hard = effort if effort in ("xhigh", "max") else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
     if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {"sonnet", "opus"} <= set(MODELS):
         if not forced:
             model, effort = cap_tier(model or ((roles().get(role) or {}).get("model") or "" if effort else ""), effort)   # 只写思考档的，按角色的模型算
             if craft: model, effort = "opus", hard or "medium"
-            elif model == "opus" and role != "评审": model, effort = "sonnet", "high"   # 除评审、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
-        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role != "评审" and ex != "cloud" else {})}
+            elif model == "opus" and role != REVIEW: model, effort = "sonnet", "high"   # 除评审、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
+        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role != REVIEW and ex != "cloud" else {})}
     return dict(TIERS[1], effort=hard or "medium", auto_model=True) if craft else dict(TIERS[0], auto_model=True)
 
 def craft_of(v):

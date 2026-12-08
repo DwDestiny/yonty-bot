@@ -2246,6 +2246,82 @@ class ExecRequestNoticeTest(unittest.TestCase):
         self.assertNotIn('执行配置和请求不同', e.b.task_command(e.ev(f"/task info {e.t.ref(t)}")))
 
 
+def policy_module(test, patch=None):
+    """按给定的配置搭一个最小实例、加载 tasks 模块：只测 pick_model、next_tier、cap_tier、policy_problem_lines 这些不碰任务状态的策略函数。"""
+    import importlib.util
+    base = Path(tempfile.mkdtemp()); test.addCleanup(shutil.rmtree, base, True)
+    inst = base / 'inst'; inst.mkdir()
+    cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+    cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(base),
+               tasks={'enabled': True, 'root': str(base / 'tasks'), 'identity_fallback': True})
+    if patch: patch(cfg)
+    (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+    for f in scaffold_code():   # 跟脚手架同一份清单：模块不漏
+        (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+    shutil.copytree(TEMPLATES / 'roles', inst / 'roles')
+    spec = importlib.util.spec_from_file_location('fcb_model_policy_' + uuid.uuid4().hex[:8], inst / 'tasks.py')
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+class ModelPolicyTest(unittest.TestCase):
+    """tasks.model_policy：缺省的三档链、自动起步角色、封顶、画面活起步、升档预算。不配时和以前逐例相同；写坏了 /status 报键名、按内置缺省走，不拦启动。"""
+
+    def test_no_policy_keeps_the_old_three_tiers(self):
+        """MR-A1 句 1：不配 tasks.model_policy，pick_model 逐例等于旧三档规则：有验证、本机、无角色的活从 sonnet medium 起步；sonnet 升 opus medium，opus medium 升 opus xhigh，xhigh、max 到顶。"""
+        t = policy_module(self); pm = t.pick_model
+        self.assertEqual(pm('', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(pm('开发', 'npm test', '', 'opus', 'xhigh'), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        for cur, want in ((('sonnet', 'medium'), {'model': 'opus', 'effort': 'medium'}), (('sonnet', 'high'), {'model': 'opus', 'effort': 'medium'}),
+                          (('opus', 'medium'), {'model': 'opus', 'effort': 'xhigh'}), (('opus', 'xhigh'), None), (('opus', 'max'), None), (('haiku', 'low'), {'model': 'sonnet', 'effort': 'medium'})):
+            self.assertEqual(t.next_tier({'model': cur[0], 'effort': cur[1]}), want, cur)
+        self.assertEqual(pm('开发', 'x', '', craft='首屏动效'), {'model': 'opus', 'effort': 'medium', 'auto_model': True})
+        for role in ('', '产品', '排查', '验收'):   # MR-A2 句 2：非评审、非画面活手写 opus 改成 sonnet high
+            r = pm(role, '', '', 'opus', 'medium'); self.assertEqual((r['model'], r['effort'], r['auto_model']), ('sonnet', 'high', False), role)
+        self.assertEqual((pm('评审', 'x', '', 'opus', 'high')['model'], pm('评审', 'x', '', 'opus', 'high')['effort']), ('opus', 'medium'))
+        r = pm('开发', 'npm test', '', '', 'xhigh', craft='宣传片'); self.assertEqual((r['model'], r['effort'], r['auto_model']), ('opus', 'xhigh', True))
+        self.assertEqual(pm('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})
+
+    def test_agents_order_is_in_the_example_and_defaults_to_the_builtin_order(self):
+        """MR-A1 句 2：样例配置里有 tasks.agents_order；agents.agents_order 对空配置给出内置顺序。"""
+        ex = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        self.assertEqual(ex['tasks']['agents_order'], ['claude', 'agy', 'devin', 'pi', 'zcode'])
+        self.assertEqual(tuple(policy_module(self).agents.agents_order({})), ('claude', 'agy', 'devin', 'pi', 'zcode'))
+
+    def test_example_lists_small_task_default_and_team_section_like_the_docs(self):
+        """MR-A1 句 3：样例补上 tasks.resources.default_small_gb、team 段和完整的 tasks.model_policy，默认值和 docs/config.md 一致。"""
+        ex = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        self.assertEqual(ex['tasks']['resources']['default_small_gb'], 2)
+        self.assertEqual(ex['team'], {'max_parallel': 4, 'max_tasks': 8, 'max_reviews': 2, 'brief_check': True, 'workflow': ''})
+        self.assertEqual(ex['tasks']['model_policy'], {'tiers': [{'model': 'sonnet', 'effort': 'medium'}, {'model': 'opus', 'effort': 'medium'}, {'model': 'opus', 'effort': 'xhigh'}],
+                         'auto_roles': ['', '开发'], 'cap': {'sonnet': 'high', 'opus': 'medium'},
+                         'opus_start': {'allow_roles': ['评审'], 'fallback': {'model': 'sonnet', 'effort': 'high'}},
+                         'craft': {'model': 'opus', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}, 'escalation_budget': {'model': 'opus', 'xhigh_factor': 2}})
+        doc = (TEMPLATES.parent / 'docs' / 'config.md').read_text(encoding='utf-8')
+        for text in ('`tasks.resources.default_small_gb` | `2`', '`max_parallel` 4', '`max_tasks` 8', '`max_reviews` 2', '`brief_check` true', '`tasks.model_policy`', '`tasks.auto_assign`'):
+            self.assertIn(text, doc)
+        self.assertEqual(Inst(self).b.config_problem_lines(), [], '样例配置本身要能通过配置体检')
+
+    def test_bad_policy_is_reported_by_key_and_runs_on_the_defaults(self):
+        """MR-A1 句 4：写了坏的 model_policy、auto_assign：config_problem_lines 至少一条、带着键名，/status 看得到；服务照样起来，策略按内置缺省走，不放宽。"""
+        def bad(cfg):
+            cfg['tasks']['model_policy'] = {'tiers': [{'model': 'gpt', 'effort': 'medium'}], 'cap': {'opus': 'ultra'}, 'tier': []}
+            cfg['tasks']['auto_assign'] = {'candidates': [{'agent': 'nobody', 'trial': 10, 'min_pass': 0.7}], 'risk_pattern': '('}
+        e = Inst(self, cfg_patch=bad)
+        joined = '\n'.join(e.b.config_problem_lines())
+        for key in ('tasks.model_policy.tiers[1].model', 'tasks.model_policy.cap.opus', 'tasks.model_policy.tier', 'tasks.auto_assign.candidates[1].agent', 'tasks.auto_assign.risk_pattern'):
+            self.assertIn(key, joined)
+        self.assertIn('tasks.model_policy.tiers[1].model', e.b.status_text(e.ev('/status', chat_type='p2p')))
+        self.assertIn('tasks.auto_assign.risk_pattern', e.b.status_text(e.ev('/status', chat_type='p2p')))
+        self.assertEqual(e.t.pick_model('开发', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(e.t.pick_model('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})   # 主人点名的照旧，坏配置不改权限
+        for cfg, key in (({'model_policy': 5}, 'tasks.model_policy 写错了'), ({'model_policy': {'tiers': []}}, 'tasks.model_policy.tiers'),
+                         ({'model_policy': {'tiers': [{'model': 'sonnet', 'effort': 'turbo'}]}}, 'tasks.model_policy.tiers[1].effort'),
+                         ({'auto_assign': {'risk_above': 3}}, 'tasks.auto_assign.risk_above'), ({'auto_assign': {'lead': 'zcode'}}, 'tasks.auto_assign.lead'),
+                         ({'auto_assign': {'infra_stop': 0}}, 'tasks.auto_assign.infra_stop')):
+            self.assertTrue(any(key in x for x in policy_module(self, lambda c, cfg=cfg: c['tasks'].update(cfg)).policy_problem_lines({'tasks': cfg})), key)
+
+
 class BudgetCheckpointNoticeTest(unittest.TestCase):
     """体验批 D：检查点说明在 /task info 和同事审批快照用同一份，金额、依据、触发和改法都在同屏。"""
 
