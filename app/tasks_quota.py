@@ -307,7 +307,7 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
 def budget_snapshot_text(t, approval=False):
     """检查点同一份说明：/task info 和同事审批快照都用它。金额、估计依据、什么时候触发、怎么改在一处拼。"""
     amount = t.get("budget") or tk.T["budget_default"]
-    why = t.get("budget_why") or tk.budget_basis(t.get("role"), t.get("model"))[1]
+    why = t.get("budget_why") or tk.tr("budget.basis.unrecorded")
     nxt = max(round(float(amount) + 5, 1), round(float(amount) * 1.5, 1))
     command = tk.tr("budget.command", ref=tk.ref(t), amount=_money(nxt))
     out = tk.tr("budget.snapshot", amount=_money(amount), why=why, command=command)

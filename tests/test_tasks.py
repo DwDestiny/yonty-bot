@@ -2261,6 +2261,20 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         self.assertIn(text, approval)
         self.assertIn('形成花钱上限', approval)
 
+    def test_legacy_empty_budget_why_is_reported_as_unrecorded(self):
+        """旧任务的 budget_why 是空：/task info 不拿现在的历史现算一个和金额对不上的依据，照实写没记录。"""
+        e = Inst(self)
+        x = e.task(title='旧检查点', budget=20, budget_why='')
+        full = e.t.load(x['id'])
+        for cost in (40, 44, 48): e.task(title='已有花费记录', status='done', cost=cost, role=full.get('role'), model=full.get('model'))
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('检查点：20 美元当量', text)
+        self.assertIn('这个检查点的依据没记录', text)
+        self.assertNotIn('中位数', text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn('这个检查点的依据没记录', info)
+        self.assertNotIn('中位数', info)
+
     def test_english_instance_budget_basis_is_english(self):
         """英文实例：检查点依据（没记录的默认句、同类中位数句、没分角色的标签）都走 i18n，不露中文。"""
         e = Inst(self, lambda c: c.__setitem__('language', 'en'))
