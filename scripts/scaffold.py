@@ -278,8 +278,8 @@ HARNESS_LIST_KEYS = ("repos", "roles")   # tasks.agents.<家> 上按智能体划
 
 def drop_harness_lists():
     """升级迁移：把 tasks.agents.<家> 的 repos、roles 从 config.json 删掉（写了也不再生效）。
-    只经 fsio.patch_json 动这两个键，别的字节原样留下；config.json 是软链时写它指向的真文件。删完这家成了空对象就把这家也删掉，
-    等同于“没写”（装好就自动发现），不留一个看着像“主人显式配过”的空壳。返回删掉的键（tasks.agents.<家>.<键>，按配置里的顺序）。
+    只经 fsio.patch_json 动这两个键，别的字节原样留下；config.json 是软链时写它指向的真文件。这一家只写了这两个键的，删完留一个空对象 {}：
+    “主人显式配过”的语义不变（configured 照旧是 True），不能当成没写、连家一起删（那样会变成自动发现）。返回删掉的键（tasks.agents.<家>.<键>，按配置里的顺序）。
     删不成不挡升级（新代码本来就不看这两个键），抛 RuntimeError 给调用点说一声。"""
     real = os.path.realpath(CFG_FILE)
     where = CFG_FILE if real == CFG_FILE else f"{CFG_FILE}（实际文件 {real}）"
@@ -295,8 +295,6 @@ def drop_harness_lists():
     if not hit: return []
     try:
         fsio.patch_json(CFG_FILE, {"tasks": {"agents": {n: {k: fsio.DELETE for k in ks} for n, ks in hit.items()}}})
-        empty = [n for n, ks in hit.items() if len(ks) == len(agents[n])]
-        if empty: fsio.patch_json(CFG_FILE, {"tasks": {"agents": {n: fsio.DELETE for n in empty}}})
     except RuntimeError: raise
     except (OSError, ValueError) as e:
         raise RuntimeError(f"按智能体划的名单要从 {where} 删掉，没删成：{e}") from e

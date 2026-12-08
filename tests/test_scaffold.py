@@ -16,7 +16,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from bases import BOT, OWNER, ROOT, TEMPLATES  # noqa: E402
+import agents as harness  # noqa: E402  迁移后“这一家算不算主人配过”以运行代码的 profile 为准
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -447,7 +449,7 @@ class HarnessListsMigrationTest(unittest.TestCase):
         """老实例的样子：按智能体划的名单还写在配置里。"""
         cfg = json.loads(self.read()); ag = cfg['tasks']['agents']
         ag['agy'] = {'model': 'gemini-4-neon-low', 'repos': [], 'roles': ['宣发']}   # 名单之外还有别的键：删完这一家还在
-        ag['zcode'] = {'repos': ['/elsewhere'], 'roles': []}   # 只写了名单：删完成空对象，整家删掉，等于“不写”
+        ag['zcode'] = {'repos': ['/elsewhere'], 'roles': []}   # 只写了名单：删完这一家留成空对象 {}，还是“主人显式配过”
         ag['pi'].update(repos=[], roles=[])
         ag['devin'] = {'model': 'swe-2-1-max', 'repos': [], 'roles': [], 'tools': ['ls'], 'cloud': {'on': False, 'repos': ['owner/name']}}
         self.write(cfg)
@@ -458,15 +460,24 @@ class HarnessListsMigrationTest(unittest.TestCase):
         self.assertNotIn('已停用', self.fresh.stdout, '新实例没写名单：不提')
         cfg = self.add_lists()
         want = json.loads(json.dumps(cfg)); wa = want['tasks']['agents']
-        del wa['zcode']
+        wa['zcode'] = {}
         for n in ('agy', 'devin', 'pi'):
             for k in ('repos', 'roles'): wa[n].pop(k)
         r = self.run_scaffold()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         after = self.read()
-        self.assertEqual(after, json.dumps(want, ensure_ascii=False, indent=2) + '\n', '只少了那两个键，别的字节逐字不变')
+        self.assertEqual(re.sub(r'\{\s*\}', '{}', after), json.dumps(want, ensure_ascii=False, indent=2) + '\n',
+                         '只少了那两个键，别的字节逐字不变（删空的那一家只留下原来的缩进和换行）')
+        self.assertEqual(json.loads(after), want)
         self.assertEqual(json.loads(after)['tasks']['agents']['devin']['cloud']['repos'], ['owner/name'], 'cloud.repos 不是权限名单，保留')
         self.assertEqual(json.loads(after)['tasks']['agents']['agy'], {'model': 'gemini-4-neon-low'})
+        # 只写了名单的那家删完是 {}，不删家：“主人显式配过”的语义不变（删了家就变成自动发现的那一类）
+        agents = json.loads(after)['tasks']['agents']
+        self.assertEqual(agents['zcode'], {})
+        info = harness.profile({'agents': agents}, 'zcode', probe=False)
+        self.assertTrue(info['configured'], '迁移后还是主人显式配过的那一家'); self.assertFalse(info['discovered'])
+        gone = dict(agents); del gone['zcode']
+        self.assertFalse(harness.profile({'agents': gone}, 'zcode', probe=False)['configured'], '对照：整家删了才算没配')
         # 按配置里的顺序：智能体排在样例里的先后会变（样例后来加了 agy 一段），照写进去的配置算，不写死名单
         dropped = [f'tasks.agents.{n}.{k}' for n, v in cfg['tasks']['agents'].items() if isinstance(v, dict) for k in ('repos', 'roles')]
         self.assertEqual(sorted(dropped), sorted(f'tasks.agents.{n}.{k}' for n in ('pi', 'agy', 'zcode', 'devin') for k in ('repos', 'roles')), '四家的两个键都记了')
