@@ -28,6 +28,7 @@ def opts(): return [
 def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
 def err(i, msg): w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': msg}})
 perm_n = [0]
+pending_prompt = [None]
 def ask(params):
     perm_n[0] += 1; rid = 'perm-' + str(perm_n[0])
     w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': params})
@@ -259,13 +260,20 @@ for line in sys.stdin:
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
         note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
+        if mode == 'cancel-hang': pending_prompt[0] = i; continue
         if mode in ('hang', 'hangignore'): continue
         ans(i, {'stopReason': 'end_turn'})
     elif meth == 'session/cancel':
         log({'method': 'cancel-seen'})
-        if mode != 'hangignore': sys.exit(0)
+        if mode == 'cancel-hang' and pending_prompt[0] is not None:
+            w({'jsonrpc': '2.0', 'id': pending_prompt[0], 'result': {'stopReason': 'cancelled'}})
+            log({'method': 'cancel-replied'})
+        elif mode != 'hangignore': sys.exit(0)
     elif meth:
         err(i, 'unknown')
+log({'method': 'stdin-eof'})
+if mode == 'cancel-hang':
+    while True: time.sleep(1)
 '''
 
 GUARD_HOOK = r'''
@@ -679,6 +687,23 @@ class AgyAcpTransportTest(Base):
         out, err = p.communicate(timeout=10)
         self.assertLess(time.time() - start, 7)
         self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+
+    def test_stop_closes_stdin_after_cancelled_then_kills_at_five_seconds(self):
+        os.environ['ACP_MODE'] = 'cancel-hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
+        cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p.stdin.write('hi'); p.stdin.close(); p.stdin = None
+        time.sleep(0.8); start = time.time(); p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=12)
+        elapsed = time.time() - start
+        rows = self.rows()
+        order = [r['method'] for r in rows]
+        for x in ('cancel-seen', 'cancel-replied', 'stdin-eof'):
+            self.assertIn(x, order, rows)
+        self.assertLess(order.index('cancel-seen'), order.index('cancel-replied'), rows)
+        self.assertLess(order.index('cancel-replied'), order.index('stdin-eof'), rows)
+        self.assertGreater(elapsed, 3.0, elapsed)
+        self.assertLess(elapsed, 10.0, elapsed)
 
     def test_protocol_errors_are_turn_failures_without_fallback(self):
         for mode in ('badjson', 'wrongid', 'crash', 'badver', 'large'):
