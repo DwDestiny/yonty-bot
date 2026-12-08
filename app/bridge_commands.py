@@ -325,8 +325,8 @@ def task_detail(t, owner, full=False, private=False):
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
-    if t["status"] == "approved" and t.get("wait_why"): st += f"（{t['wait_why']}）"
-    lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (f"，已经 {br.age_text(t)}" if t.get("started") and t["status"] in tasks.ACTIVE else "")]
+    if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=t["wait_why"])
+    lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if tasks.gate_text(t): lines.append(tasks.gate_text(t, True))
     who = br.owner_as(owner)   # 主人自己问主人：说“你”；同事问：说主人的名字
     if not owner:
@@ -338,24 +338,25 @@ def task_detail(t, owner, full=False, private=False):
         else:
             yes, no = tasks.present.approval_cmd('approve', n), tasks.present.approval_cmd('reject', n)
         pending_need = tasks.tr("task.need.pending", owner=who, allow=br.BT + yes + br.BT, deny=br.BT + no + br.BT)
-    need = {"pending": pending_need, "waiting": f"等人答：回 {br.BT}{n} 你的意见{br.BT}",
-            "failed": f"要接着干就回 {br.BT}{n} 继续{br.BT}", "lost": f"要接着干就回 {br.BT}{n} 继续{br.BT}"}.get(t["status"])
-    if t.get("held"): need = f"停工中，{br.BT}/resume {t.get('project')}{br.BT} 复工"
-    wait = {"pending": f"等{who}批", "waiting": f"等{t['requester']['name']}回答"}.get(t["status"])   # #106：卡在谁那儿
+    go = br.BT + n + " " + tasks.tr("why.continue_word") + br.BT   # 要它接着干的那句话
+    need = {"pending": pending_need, "waiting": tasks.tr("task.need.reply", cmd=br.BT + n + " " + tasks.tr("why.reply_word") + br.BT),
+            "failed": tasks.tr("task.need.go_on", cmd=go), "lost": tasks.tr("task.need.go_on", cmd=go)}.get(t["status"])
+    if t.get("held"): need = tasks.tr("task.need.resume", cmd=br.BT + "/resume " + (t.get("project") or "") + br.BT)
+    wait = {"pending": tasks.tr("task.wait.owner", who=who), "waiting": tasks.tr("task.wait.reply", who=t["requester"]["name"])}.get(t["status"])   # #106：卡在谁那儿
     if wait and not t.get("held"): lines.append(wait)
     if need: lines.append(need)
     evs = tasks.events(t["id"])
     q = [e for e in evs if e["kind"] == "question"]
-    if t["status"] == "waiting" and q: lines.append("问的是：" + q[-1]["text"][:300])
+    if t["status"] == "waiting" and q: lines.append(tasks.tr("task.asked", text=q[-1]["text"][:300]))
     mark = {"completed": "✔", "in_progress": "▶"}
     todos = t.get("todos") or []
-    if todos: lines += ["计划："] + [f"{mark.get(x.get('status'), '·')} {x.get('content', '')}" for x in todos[:12]]
+    if todos: lines += [tasks.tr("task.plan")] + [f"{mark.get(x.get('status'), '·')} {x.get('content', '')}" for x in todos[:12]]
     prog = [e for e in evs if e["kind"] == "progress"]
-    if prog: lines.append("最近进展：" + prog[-1]["text"])
-    if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(f"花费 {tasks.money_text(t.get('cost') or 0)}，检查点 {tasks.money_text(t.get('budget') or 0)} 美元当量")
+    if prog: lines.append(tasks.tr("task.progress", text=prog[-1]["text"]))
+    if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or 0)))
     if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if not full:
-        more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"
+        more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else tasks.tr("task.more", info=br.BT + "/task info " + n + br.BT, diff=br.BT + "/task diff " + n + br.BT)
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
     base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1]
@@ -365,10 +366,10 @@ def task_detail(t, owner, full=False, private=False):
         lines.append(tasks.tr("task.cut_merge", base=br.BT + base + br.BT, target=target) if base else tasks.tr("task.merge_to", target=target))
         lines.append(tasks.tr("task.worktree", path=br.BT + display_path(wt) + br.BT) + ("" if wt and os.path.isdir(wt) else tasks.tr("task.worktree.gone") if t.get("session_started") or t.get("cleaned") else tasks.tr("task.worktree.later")))
     lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
-    if t.get("legacy"): lines.append(f"升级前的 {t['legacy']} 号")
-    if owner and t.get("budget_why") and not tasks.is_chat_task(t): lines.append(f"检查点依据：{t['budget_why']}")
+    if t.get("legacy"): lines.append(tasks.tr("task.legacy", n=t["legacy"]))
+    if owner and t.get("budget_why") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.budget_why", why=t["budget_why"]))
     if owner and t.get("forked_from"): lines.append(f"接着“{t.get('thing') or tasks.MAIN_THING}”负责人上次的会话干")
-    if t.get("verify"): lines.append(f"验证命令：{br.BT}{t['verify']}{br.BT}")
+    if t.get("verify"): lines.append(tasks.tr("task.verify", cmd=br.BT + t["verify"] + br.BT))
     box = tasks.inbox_items(t["id"])[-6:]
     if box: lines += ["收件箱："] + [f"i{x['n']} {x['kind']}（{x['who']}）：{'已取' if x['fetched'] else '没取'}" + (f"，{x['ack']}" if x.get("ack") else "")
                                     for x in box]
