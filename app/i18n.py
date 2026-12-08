@@ -3,7 +3,7 @@
 
 Input:  同目录 config.json 的顶层 language（缺省 zh）；调用方给的语言、文案键和命名参数
 Output: tr() 的一种语言文案；canon() 的稳定英文协议标识；label() 的当前语言写法；aliases() 的别名清单；language() 的 zh/en
-Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执、动作待批提示、动作和设备的范围拒绝提示、预算和定时/派活批准文案已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
+Pos:    运行代码的双语地基。agents.py 的自动发现与模型清单文案、成员权限生效回执、动作待批提示、动作和设备的范围拒绝提示、预算和定时/派活批准文案、升级测试重跑提示与失败原因已接入；其余模块迁移时按仓库约定经 tk./br. 取配置和本模块
 """
 import json
 import os
@@ -42,6 +42,18 @@ TEXT = {
     "chat.not_delivery": {
         "zh": "这是成员对话，不是交付任务。",
         "en": "This is a member conversation, not a delivery task.",
+    },
+    "upgrade.tests_failed": {
+        "zh": "测试没过，源码退回原来的版本：\n{detail}",
+        "en": "Tests failed; the source tree was restored to the previous version:\n{detail}",
+    },
+    "upgrade.test_retry_failed_file": {
+        "zh": "{file} 第一遍没过，单独重跑还是没过。\n第一遍输出尾部：\n{first}\n第二遍输出尾部：\n{second}",
+        "en": "{file} failed in the first run and failed again when rerun alone.\nFirst-run output tail:\n{first}\nSecond-run output tail:\n{second}",
+    },
+    "upgrade.flaky_tests": {
+        "zh": "提醒：这些测试第一遍失败、单独重跑通过：{files}。高负载下可能不稳。",
+        "en": "Note: these test files failed in the first run but passed when rerun alone: {files}. They may be flaky under load.",
     },
     "chat.active": {"zh": "对话中", "en": "in conversation"},
     "chat.member_conversation": {"zh": "成员对话", "en": "member conversation"},

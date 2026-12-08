@@ -7,6 +7,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 import importlib.util, json, os, subprocess, sys, time, unittest, uuid
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import wait_until  # noqa: E402
 import test_accept_flow as A
 
 
@@ -115,6 +116,56 @@ class SwitchTest(Base):
             self.state(status=st, updated=time.time(), **kw); self.assertEqual(bool(self.b.upgrading()), want, st)
 
 
+class UpgradeRetryTest(Base):
+    """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""
+
+    def make_case(self, body):
+        base = self.e.base / 'upgrade-case'; src, origin = base / 'src', base / 'origin.git'
+        A.git_repo(src, origin)
+        g = lambda *a, cwd=src: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        old = g('rev-parse', 'HEAD')
+        marker = base / 'runs.txt'
+        def w(path, text):
+            p = src / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+        w('VERSION', '1.1.0\n'); w('UPGRADE.json', '{}\n'); w('app/deps.json', '[]\n')
+        w('scripts/scaffold.py',
+          'import os, sys\nsrc = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n'
+          'open(os.path.join(sys.argv[1], "gen.txt"), "w").write(open(os.path.join(src, "VERSION")).read())\n')
+        w('tests/test_flaky.py', 'import unittest\nfrom pathlib import Path\n'
+          f'm = Path({str(marker)!r})\nn = int(m.read_text() or "0") + 1 if m.exists() else 1\nm.write_text(str(n))\n'
+          'class T(unittest.TestCase):\n    def test_x(self):\n' + body + '\n')
+        g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'target'); g('push', '-q', 'origin', 'main')
+        up = load_up(self.inst); restarts = []
+        up.restart = lambda slug: restarts.append(slug)
+        up.healthy = lambda *a, **k: True
+        up.task_units = lambda slug: []
+        meta = json.loads((self.inst / 'yonty-bot.json').read_text())
+        meta.update(source=str(src), version='1.0.0', commit=old, service='svc', flags=[])
+        (self.inst / 'yonty-bot.json').write_text(json.dumps(meta))
+        f = Path(self.b.UPGRADE_FILE); f.parent.mkdir(exist_ok=True)
+        origin = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
+        f.write_text(json.dumps({'status': 'queued', 'token': 'tk', 'announced': True, 'origin': origin}))
+        os.environ['FCB_UPGRADE_TOKEN'] = 'tk'
+        try: up.main()
+        finally: os.environ.pop('FCB_UPGRADE_TOKEN')
+        return json.loads(f.read_text()), marker, restarts
+
+    def test_first_red_second_green_continues_and_names_the_file(self):
+        s, marker, restarts = self.make_case('        if n == 1: self.fail("FIRST")')
+        self.assertEqual((s['status'], s.get('flaky_tests')), ('done', ['test_flaky.py']), s)
+        self.assertEqual(marker.read_text(), '2'); self.assertEqual(restarts, ['svc'])
+        self.b.upgrade_tick()
+        said = [x[2] for x in self.e.sent if x[0] == 'reply' and x[1] == 'om_up']
+        self.assertTrue(any('test_flaky.py' in x and '单独重跑通过' in x for x in said), said)
+
+    def test_twice_red_fails_with_both_tails(self):
+        s, marker, restarts = self.make_case('        self.fail("FIRST" if n == 1 else "SECOND")')
+        self.assertEqual(s['status'], 'failed', s)
+        self.assertIn('test_flaky.py', s['detail']); self.assertIn('第一遍输出尾部', s['detail']); self.assertIn('第二遍输出尾部', s['detail'])
+        self.assertIn('AssertionError: FIRST', s['detail']); self.assertIn('AssertionError: SECOND', s['detail'])
+        self.assertEqual(marker.read_text(), '2'); self.assertEqual(restarts, [])
+
+
 class ResumeTest(Base):
     def test_message_survives_restart(self):
         ev = self.e.ev('帮我看看')
@@ -133,7 +184,8 @@ class ResumeTest(Base):
         self.assertTrue([s for s in self.e.sent if '重新发一下' in s[2]])
 
     def test_normal_turn_leaves_nothing(self):
-        self.b.dispatch(self.e.ev('你好')); self.e.drain(); time.sleep(0.1)
+        self.b.dispatch(self.e.ev('你好')); self.e.drain()
+        wait_until(self, lambda: self.b.load(self.b.PEND_FILE, None) == {})
         self.assertEqual(self.b.load(self.b.PEND_FILE, None), {})
 
 

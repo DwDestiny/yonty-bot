@@ -6,11 +6,11 @@ Input:  环境变量 FCB_UPGRADE_TOKEN（要和 state/upgrade.json 里的一致�
 Output: 进度和结果写进 state/upgrade.json（status 依次是 running、announce、restarting，最后 done / failed / rolled_back / uptodate），
         服务读这个文件，向主人回报
 Pos:    实例目录的 upgrade.py，由 scaffold.py 从 app/upgrade.py 复制
-步骤：源码仓库干净、在 main → 只做快进 → 跑测试 → 备份实例（不等任务：代码按版本放，只换一个链接；发布说明写了要等的、3.1 之前升上来的才等） → 先让服务回一句再重启 → 重新生成（守则只合并模板改动）
+步骤：源码仓库干净、在 main → 只做快进 → 跑测试（第一遍没过的文件单独重跑一次） → 备份实例（不等任务：代码按版本放，只换一个链接；发布说明写了要等的、3.1 之前升上来的才等） → 先让服务回一句再重启 → 重新生成（守则只合并模板改动）
       → 重启服务 → 新服务写出 state/started.json 且版本对上就算好，否则用备份回滚。
 """
 from concurrent.futures import ThreadPoolExecutor
-import fcntl, json, os, shutil, subprocess, sys, tarfile, tempfile, time, uuid
+import fcntl, importlib.util, json, os, shutil, subprocess, sys, tarfile, tempfile, time, uuid
 
 INST = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(INST, "state")
@@ -18,10 +18,21 @@ F = os.path.join(STATE, "upgrade.json")
 BACKUP = os.path.join(STATE, "upgrade-backup.tgz")
 SKIP = {"releases", "current", "state", "logs", "inbox", "node_modules", "_tmp", "__pycache__", "chat-ws"}
 
+
+def _app_mod(name):
+    p = os.path.join(INST, name + ".py")
+    spec = importlib.util.spec_from_file_location("upgrade_" + name + "_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 def load(p, d=None):
     try:
         with open(p) as f: return json.load(f)
     except Exception: return d
+
+def tr(key, **kw):
+    i18n = _app_mod("i18n")
+    return i18n.tr(i18n.language(load(os.path.join(INST, "config.json"), {})), key, **kw)
 
 def put(**kw):
     s = load(F, {}); s.update(kw, updated=time.time())
@@ -47,11 +58,24 @@ def run_file(src, f):
     return r
 
 def run_tests(src):
-    """每个测试文件一个进程，最多 3 个一起跑（单进程全量要 7 分钟）；有没过的，返回第一个没过的结果。"""
+    """每个测试文件一个进程，最多 3 个一起跑（单进程全量要 7 分钟）。第一遍没过的文件逐个单独重跑；重跑过的文件名记在 retried_green。"""
     fs = sorted((f for f in os.listdir(os.path.join(src, "tests")) if f.startswith("test") and f.endswith(".py")), key=lambda f: -os.path.getsize(os.path.join(src, "tests", f)))
     with ThreadPoolExecutor(3) as ex:
-        rs = list(ex.map(lambda f: run_file(src, f), fs))
-    return next((r for r in rs if r.returncode), rs[0] if rs else sh(sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q", cwd=src))
+        rs = list(ex.map(lambda f: (f, run_file(src, f)), fs))
+    retried_green, second_bad = [], []
+    for f, r in [x for x in rs if x[1].returncode]:
+        r2 = run_file(src, f)
+        if r2.returncode: second_bad.append((f, r, r2))
+        else: retried_green.append(f)
+    if second_bad:
+        out = "\n\n".join(tr("upgrade.test_retry_failed_file", file=f, first=tail(r), second=tail(r2)) for f, r, r2 in second_bad)
+        res = subprocess.CompletedProcess(second_bad[0][2].args, 1, out, "")
+        res.detail = out
+    else:
+        good = next((r for _, r in rs if not r.returncode), None)
+        res = good or (subprocess.CompletedProcess([], 0, "", "") if rs else sh(sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q", cwd=src))
+    res.retried_green = retried_green
+    return res
 
 def task_units(slug):
     r = sh("systemctl", "--user", "list-units", "--type=service", "--state=active", "--plain", "--no-legend", f"{slug}-task-*")
@@ -153,7 +177,7 @@ def main():
     hf.close()
     if r.returncode:
         if old != new: git(src, "reset", "-q", "--hard", old)
-        return put(status="failed", detail="测试没过，源码退回原来的版本：\n" + tail(r))
+        return put(status="failed", detail=tr("upgrade.tests_failed", detail=getattr(r, "detail", "") or tail(r)), flaky_tests=r.retried_green)
     rules = meta.get("commit") and sh("git", "-C", src, "diff", "--quiet", meta["commit"], new, "--", "app/rules").returncode == 1
     if must_wait(src, cur):
         end = time.time() + 6 * 3600
@@ -161,7 +185,7 @@ def main():
             if time.time() > end: return put(status="failed", detail="等了 6 小时任务还没跑完，这次不升了")
             put(stage="等任务跑完：" + "、".join(task_units(slug)), waiting=True); time.sleep(30)
     backup()
-    put(status="announce", stage="通知后重启", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current())
+    put(status="announce", stage="通知后重启", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green)
     switch(load(F, {}), meta)
 
 def switch(s, meta):
