@@ -125,8 +125,12 @@ def ancestors():
         if pid <= 1: break
     return out
 def stall():
-    while sys.stdin.readline(): pass   # 不理取消：等被杀
-    os._exit(0)
+    while True:   # 不理取消：等被杀；中间来的（比如取消）照权限等待循环那样记账
+        line = sys.stdin.readline()
+        if not line: os._exit(0)
+        try: r = json.loads(line)
+        except ValueError: continue
+        if r.get('method') == 'session/cancel': rec('cancel', sid=(r.get('params') or {}).get('sessionId'))
 def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
     cid, title = str(step), args.get('CommandLine') or json.dumps(args)
     note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': args})
