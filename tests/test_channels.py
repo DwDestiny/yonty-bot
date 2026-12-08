@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
-from bases import OWNER, app_python_sources  # noqa: E402
+from bases import OWNER, TEMPLATES, app_python_sources, scaffold_code  # noqa: E402
 import test_accept_flow as A  # noqa: E402
 
 
@@ -137,6 +137,10 @@ class ChannelsTest(unittest.TestCase):
         settings = json.loads((e.inst / 'claude-settings.json').read_text(encoding='utf-8'))
         deny = settings['permissions']['deny']
         self.assertIn(f'Edit(/{e.inst}/channels/**)', deny)
+
+    def test_scaffold_code_manifest_contains_only_files(self):
+        for f in scaffold_code():
+            self.assertTrue((TEMPLATES / f).is_file(), f'CODE 清单里放了目录，老夹具逐个 read_text 会炸：{f}')
 
 
 if __name__ == '__main__':
