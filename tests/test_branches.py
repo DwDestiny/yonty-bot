@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+from test_tasks import run_in_bash  # noqa: E402
 
 
 def g(repo, *a):
@@ -61,8 +62,9 @@ class Branches(unittest.TestCase):
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True); t = self.t.load(t['id'])
         info = self.b.task_detail(t, True, True, private=True)
         self.assertIn(f"工作树 `<任务工作树>/{os.path.basename(t['worktree'])}`", info)   # 给人看的路径短写
-        self.assertRegex(info, r'终端接手：`cd <实例> && python3 tasks\.py attach proj#1`')   # 体验批 C：IM 里只给一条可复制的命令，路径短写，不带会话号
-        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
+        cmd = f"cd {t['worktree']} && claude --resume {t['session_id']}"
+        self.assertIn(f'终端接手：`{cmd}`', info)   # 主人私聊里给真实路径的接手命令；照字面在 bash 里执行一次（假 claude）真能跑
+        self.assertEqual(run_in_bash(cmd), (0, '', [t['worktree'], t['session_id']]))
         self.assertIn('从 `feat-x` 切出，合并到 `main`', info)
         self.assertIn('分支', self.b.task_detail(t, True))
         self.assertIn(t['branch'], self.b.tasks_text([t]))                  # /tasks 一行里带分支

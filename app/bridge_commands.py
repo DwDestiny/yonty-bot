@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "attach_hint", "fold_detail", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -315,7 +315,7 @@ def diff_text(t, path=""):
 
 def task_detail(t, owner, full=False, private=False):
     """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。
-    private：这句话是不是主人在私聊里问的。完整路径只在这时候给，放在末尾的折叠详情里；群里、同事那边不给。"""
+    private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
     if t["status"] == "approved" and t.get("wait_why"): st += f"（{t['wait_why']}）"
@@ -365,22 +365,16 @@ def task_detail(t, owner, full=False, private=False):
     box = tasks.inbox_items(t["id"])[-6:]
     if box: lines += ["收件箱："] + [f"i{x['n']} {x['kind']}（{x['who']}）：{'已取' if x['fetched'] else '没取'}" + (f"，{x['ack']}" if x.get("ack") else "")
                                     for x in box]
-    if owner and t["origin"]["chat_type"] == "p2p" and t.get("session_started") and not t.get("clone") and not tasks.is_chat_task(t):
-        lines.append(tasks.tr("task.attach", cmd=br.BT + br.attach_hint(t) + br.BT))
-        if private: lines += br.fold_detail([tasks.tr("task.full_worktree", path=t.get("worktree") or "")], 1, title=tasks.tr("task.full_path_title"))
+    cmd, _ = tasks.attach_command(t) if t.get("session_started") and not t.get("clone") and not tasks.is_chat_task(t) else ("", "")
+    if cmd:   # 终端接手：真命令（完整路径、会话号）只在主人私聊里给；同事和群里不给命令，只说主人能在私聊里拿到
+        lines.append(tasks.tr("task.attach", cmd=br.BT + cmd + br.BT) if owner and private else tasks.tr("task.attach_owner_only", owner=br.owner_as(owner)))
     return "\n".join(lines)
 
 
 def fold_detail(lines, limit, more="", title=""):
     """折叠详情：先一行“折叠详情：”标记，后面是 present.fold 折过的行（超了留“还有 N 行”）。聊天里没有真正的折叠：
-    标记以后的就是折叠的部分，首屏只看标记以前的——完整路径、内部算术都放这儿，别写进首屏。"""
+    标记以后的就是折叠的部分，首屏只看标记以前的——内部算术放这儿，别写进首屏。企微没有折叠，不调用它（见 why_text）。"""
     return [tasks.tr("fold.detail_head") + title] + tasks.present.fold(lines, limit, more)
-
-
-def attach_hint(t):
-    """IM 里给的终端接手命令：只有这一条可复制的，进实例目录、让 tasks.py 按编号解析；路径用短写，不带会话号和完整路径。
-    完整的工作树路径另放在主人私聊里的折叠详情里（见 task_detail），不外露给同事和群。"""
-    return f"cd {display_path(tasks.ROOT)} && python3 tasks.py attach {tasks.ref(t)}"
 
 
 HELP_ORDER = ("assign", "progress", "members", "automation", "perms", "agents", "system")

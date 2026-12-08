@@ -871,10 +871,12 @@ class TaskTest(unittest.TestCase):
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True
-        info = self.b.task_detail(t, True, True, private=True)   # 体验批 C：IM 里只给一条可复制的接手命令，完整命令由 tasks.py attach 解析
-        self.assertIn(f'终端接手：`cd <实例> && python3 tasks.py attach {self.t.ref(t)}`', info)
-        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
-        self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
+        info = self.b.task_detail(t, True, True, private=True)   # 主人私聊里给真实路径的接手命令
+        cmd = f"cd {t['worktree']} && claude --resume {t['session_id']}"
+        self.assertIn(f'终端接手：`{cmd}`', info)
+        rc0, err0, seen0 = run_in_bash(cmd)   # 照字面在 bash 里执行一次，claude 是假的：不报语法错，进了工作树，带着会话号
+        self.assertEqual((rc0, err0), (0, ''), err0); self.assertEqual(seen0, [t['worktree'], t['session_id']])
+        self.assertNotIn('终端接手', self.b.task_detail(t, True))
         n2 = self.new_task()   # agents-seen.json 写不进去也只是少一行展示：任务这一轮照常跑完
         seen.unlink()
         real = self.t.fsio.write_json
@@ -1912,8 +1914,21 @@ class TaskBranchDisplayTest(unittest.TestCase):
         self.assertRegex(self.b.task_detail(t, True, True), r'从 `[^`]+` 切出，合并到 `main`')
 
 
+def run_in_bash(cmd):
+    """照字面在 bash 里执行这条命令，claude 换成假的：记下当时的目录和第二个参数。返回 (退出码, 标准错误, 假 claude 记到的行)。"""
+    bindir = Path(tempfile.mkdtemp()); fake = bindir / 'claude'
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PWD" "$2" > "{bindir}/seen"\n'); fake.chmod(0o755)
+    r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}'))
+    return r.returncode, r.stderr.strip(), (bindir / 'seen').read_text().splitlines()
+
+
 class TerminalAttachTest(unittest.TestCase):
-    """体验批 C：终端接手。IM 里只给一条可复制的命令（路径短写、不带会话号），完整命令由 tasks.py attach 在终端里解析（只读）。"""
+    """终端接手（体验批 C，对抗审查后改）：真命令（完整路径、会话号）只在主人私聊里给，给的命令在 bash 里真能跑；
+    同事和群里不给命令。tasks.py attach 只认主人私聊会话（FCB_OWNER=1 且 FCB_PRIVATE=1），别的环境什么都拿不到。"""
+    OWNER_PRIVATE = dict(FCB_OWNER='1', FCB_PRIVATE='1')
+    MATE = 'ou_' + '2' * 32   # 派活的那位同事
+    REFUSED = '接手命令只在主人的私聊会话里能给。'
 
     def setUp(self):
         self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
@@ -1923,54 +1938,69 @@ class TerminalAttachTest(unittest.TestCase):
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
         return self.t.load(t['id'])
 
-    def test_im_gives_one_copyable_command_and_full_path_only_in_the_folded_detail(self):
-        t = self.started()
-        info = self.b.task_detail(t, True, True, private=True)
-        line = [l for l in info.splitlines() if '终端接手' in l]
-        self.assertEqual(len(line), 1, info)
-        self.assertEqual(re.findall(r'`([^`]+)`', line[0]), [f'cd <实例> && python3 tasks.py attach {self.t.ref(t)}'], line)   # 一条命令：路径短写，不带会话号
-        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
-        lines = info.splitlines(); i = lines.index(line[0])
-        self.assertEqual(lines[i + 1:], ['折叠详情：完整路径', f"工作树完整路径：{t['worktree']}"], info)   # 完整路径在折叠详情里
-        first = '\n'.join(lines[:i + 1])
-        self.assertNotIn(t['worktree'], first); self.assertNotIn(str(self.e.inst), first)   # 首屏没有完整路径
-        self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
+    def handoff_line(self, text):
+        return next((l for l in text.splitlines() if l.startswith('终端接手')), '')
 
-    def test_attach_is_owner_private_chat_only(self):
-        t = self.started()
-        for owner, chat_type in ((False, 'p2p'), (True, 'group')):
-            x = dict(t, origin=dict(t['origin'], chat_type=chat_type))
-            self.assertNotIn('终端接手', self.b.task_detail(x, owner, True), (owner, chat_type))
-        x = dict(t, clone=True); self.assertNotIn('终端接手', self.b.task_detail(x, True, True))   # 沙箱里的 clone 不给（照旧）
+    def run_in_bash(self, cmd):
+        return run_in_bash(cmd)
+
+    def test_owner_private_chat_gets_a_command_that_really_runs(self):
+        t = self.started(); want = f"cd {t['worktree']} && claude --resume {t['session_id']}"
+        out = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}'))   # 主人私聊里给真实路径的命令，只有这一条
+        self.assertEqual(re.findall(r'`([^`]+)`', self.handoff_line(out)), [want], out)
+        rc, err, seen = run_in_bash(want)   # 照字面在 bash 里执行一次：不报语法错，进了工作树，带着会话号
+        self.assertEqual((rc, err), (0, ''), err); self.assertEqual(seen, [t['worktree'], t['session_id']])
+        self.assertNotIn('终端接手', self.b.task_command(self.e.ev(f'/task {self.t.ref(t)}')))   # 简略的 /task 不带
+
+    def test_group_and_coworker_get_no_command(self):
+        """同事私聊、群里（哪怕是主人在问）：不给接手命令，不给路径和会话号，只说主人可以在私聊里拿到。"""
+        mine = self.started(); mate = self.started(owner=False, chat='oc_m'); group = self.started(owner=False, chat='oc_g', chat_type='group')
+        info = self.b.task_command
+        outs = {'同事私聊': info(self.e.ev(f'/task info {self.t.ref(mate)}', sender=self.MATE, chat='oc_m')),
+                '群里同事问': info(self.e.ev(f'/task info {self.t.ref(group)}', sender=self.MATE, chat='oc_g', chat_type='group')),
+                '群里主人问': info(self.e.ev(f'/task info {self.t.ref(group)}', chat='oc_g', chat_type='group'))}
+        for where, out in outs.items():
+            with self.subTest(where):
+                self.assertIn('可以在私聊里拿到接手命令', self.handoff_line(out), out); self.assertNotIn('`', self.handoff_line(out))
+        for out in outs.values():
+            for x in (mine, mate, group): self.assertNotIn(x['worktree'], out); self.assertNotIn(x['session_id'], out)
+        self.assertEqual(self.handoff_line(outs['群里主人问']), '终端接手：你可以在私聊里拿到接手命令')
+        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：小王可以在私聊里拿到接手命令')
+
+    def test_unattachable_tasks_get_no_handoff_line(self):
         chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
-        self.t.update(chat['id'], _force=True, chat='p2p:oc_p'); self.assertNotIn('终端接手', self.b.task_detail(self.t.load(chat['id']), True, True))
+        self.t.update(chat['id'], _force=True, chat='p2p:oc_p', session_started=True)
+        todo = self.e.task(title='没开工', status='approved')
+        for t in (self.t.load(chat['id']), self.started(clone=True), todo):   # 对话轮、沙箱里的 clone、没开工的
+            self.assertNotIn('终端接手', self.b.task_detail(t, True, True, private=True))
 
-    def test_full_worktree_path_is_given_only_when_the_owner_asks_in_private(self):
-        """主人私聊里派给自己的活：主人在群里问 /task info，接手命令照旧给，完整路径不给（只在私聊里的折叠详情给）。"""
-        t = self.started()
-        in_group = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}', chat='oc_g', chat_type='group'))
-        self.assertIn('终端接手：`cd <实例> && python3 tasks.py attach', in_group)
-        for text in (in_group, self.b.task_detail(t, True, True)):
-            self.assertNotIn(t['worktree'], text); self.assertNotIn('折叠详情', text); self.assertNotIn(t['session_id'], text)
-        in_private = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}'))
-        self.assertEqual(in_private.splitlines()[-1], f"工作树完整路径：{t['worktree']}")
-
-    def test_cli_resolves_the_full_command_read_only(self):
-        t = self.started(); before = self.t.load(t['id'])
-        r = self.e.cli('attach', self.t.ref(t))
+    def test_cli_only_answers_the_owner_private_session(self):
+        t = self.started(); before = self.t.load(t['id']); n = self.t.ref(t)
+        r = self.e.cli('attach', n, **self.OWNER_PRIVATE)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, f"cd {t['worktree']} && claude --resume {t['session_id']}\n", ''), r.stderr)
         self.assertEqual(self.t.load(t['id']), before, '只读：任务记录没动')
-        self.assertEqual(r.stdout.count('\n'), 1, '只打印这一条命令')
+        for env in ({}, {'FCB_OWNER': '0', 'FCB_PRIVATE': '0'}, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, {'FCB_OWNER': '0', 'FCB_PRIVATE': '1'}):
+            for ref in (n, 'proj#99'):   # 同事、群、没身份：一律拒，连编号在不在都不说，不给路径和会话号
+                with self.subTest(env=env, ref=ref):
+                    r = self.e.cli('attach', ref, **env)
+                    self.assertEqual((r.returncode, r.stdout), (1, ''), r.stderr); self.assertEqual(r.stderr.strip(), self.REFUSED)
+                    out = r.stdout + r.stderr
+                    for secret in (t['worktree'], t['session_id'], str(self.e.inst)): self.assertNotIn(secret, out)
+        # 审查的探针：同事会话（FCB_OWNER=0、FCB_PRIVATE=0）按 bash 字面跑真实路径的命令
+        r = subprocess.run(['bash', '-c', f'cd {self.e.inst} && python3 tasks.py attach {n}'], capture_output=True, text=True,
+                           env=self.e.clean_env(FCB_OWNER='0', FCB_PRIVATE='0', FCB_TASK_ID='999'), cwd=str(self.e.inst))
+        self.assertEqual((r.returncode, r.stdout), (1, ''), r.stderr); self.assertEqual(r.stderr.strip(), self.REFUSED)
+        self.assertNotIn(t['worktree'], r.stdout + r.stderr); self.assertNotIn(t['session_id'], r.stdout + r.stderr)
 
     def test_cli_says_why_it_cannot_attach(self):
-        todo = self.e.task(title='没开工', status='approved')
-        cases = {self.e.cli('attach', 'proj#99'): '没有这个任务：proj#99', self.e.cli('attach', f'{self.t.ref(todo)}'): '还没开工',
-                 self.e.cli('attach', self.t.ref(todo).lower(), 'x'): '用法：', self.e.cli('attach'): '用法：',
-                 self.e.cli('attach', '任务'): '用法：'}
+        todo = self.e.task(title='没开工', status='approved'); mine = self.OWNER_PRIVATE
+        cases = {self.e.cli('attach', 'proj#99', **mine): '没有这个任务：proj#99', self.e.cli('attach', f'{self.t.ref(todo)}', **mine): '还没开工',
+                 self.e.cli('attach', self.t.ref(todo).lower(), 'x', **mine): '用法：', self.e.cli('attach', **mine): '用法：',
+                 self.e.cli('attach', '任务', **mine): '用法：'}
         for r, why in cases.items():
             self.assertEqual((r.returncode, r.stdout), (1, ''), why); self.assertIn(why, r.stderr)
         gone = self.started(); shutil.rmtree(gone['worktree'])
-        self.assertIn('工作树不在了', self.e.cli('attach', self.t.ref(gone)).stderr)
+        self.assertIn('工作树不在了', self.e.cli('attach', self.t.ref(gone), **mine).stderr)
 
 
 class WhyTextTest(unittest.TestCase):
