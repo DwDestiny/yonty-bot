@@ -12,6 +12,8 @@ import string
 LANGS = ("zh", "en")
 PACK_TOPIC = "模式包"   # docs-agent 的主题文件名；主控专用，不进成员和任务的主题清单
 TEXT = {
+    "fakeim.status": {"zh": "假 IM 实例：只收发假 IM，不和真 IM 说话。", "en": "Fake IM instance: only fake IM is received or sent; real IM is not used."},
+    "fakeim.log_tag": {"zh": "假 IM 实例", "en": "fake IM instance"},
     "model.current": {
         "zh": "{who}：{agent} · {model}{effort}",
         "en": "{who}: {agent} · {model}{effort}",

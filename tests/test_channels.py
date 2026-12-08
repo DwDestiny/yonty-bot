@@ -101,25 +101,74 @@ class ChannelsTest(unittest.TestCase):
         self.assertFalse(e.b.is_owner(default), '缺省发送人不能是主人')
         e.drain()
 
-    def test_fake_turns_use_fake_transport_even_when_bridge_senders_are_real(self):
+    def real_senders(self, b):
+        """把测试夹具换掉的 host 传输换回 bridge_channels 里的真函数：开了假 IM 时，真函数自己也必须先转进假传输。"""
+        g = next(getattr(b, n) for n in ('_lark_post', 'delivered_mark', 'react') if hasattr(b, n)).__globals__
+        b.reply, b.lark, b.wecom_send = g['reply'], g['lark'], g['wecom_send']
+
+    def real_calls(self, e, name='lark_cli'):
+        f = e.logs[name]
+        return [x for x in f.read_text(encoding='utf-8').splitlines() if x.strip()] if f.exists() else []
+
+    def fake_task(self, e, **kw):
+        origin = {'channel': 'fake', 'chat_id': 'fake_p', 'chat_type': 'p2p', 'message_id': 'fake_src', 'key': 'fake:p2p:fake_p'}
+        requester = {'channel': 'fake', 'id': OWNER, 'name': '小王', 'owner': True}
+        return e.task(owner=True, chat='fake_p', chat_type='p2p', origin=origin, requester=requester, **kw)
+
+    def test_fake_instance_isolates_the_whole_process_even_when_bridge_senders_are_real(self):
         e = self.inst(fake_on)
         b, fake = e.b, e.b.channels.get('fake')
-        g = next(getattr(b, n) for n in ('_lark_post', 'delivered_mark', 'react') if hasattr(b, n)).__globals__
-        b.reply, b.lark = g['reply'], g['lark']
+        self.real_senders(b)
         fake.receive('你好', sender=OWNER, chat='fake_p')
         e.drain()
-        log = e.logs['lark_cli'].read_text(encoding='utf-8') if e.logs['lark_cli'].exists() else ''
-        self.assertEqual('', log.strip(), '假 IM 的一轮一次也不能起 PATH 里的 lark-cli')
-        calls = [json.loads(row[1]) for row in fake.transport.sent if row[0] == 'lark']
-        self.assertTrue(any('reactions' in args for args in calls), '表情回应落到假传输')
-        self.assertTrue(any('+chat-messages-list' in args for args in calls), '读前文落到假传输')
-        self.assertTrue(any('+messages-reply' in args for args in calls), '回复落到假传输')
+        self.assertEqual([], self.real_calls(e), '假 IM 实例一轮一次也不能起 PATH 里的 lark-cli')
+        self.assertEqual([], self.real_calls(e, 'wecom_cli'), '真企微网关一次也不能起')
         self.assertTrue(any(row['op'] == 'reply' and row['text'] == '收到' for row in fake.outbox()))
-        before = len(fake.transport.sent)
-        b.lark(['im', '+messages-send'])
-        self.assertEqual(before, len(fake.transport.sent), '假传输只吃 fake 一轮，不吃渠道外的调用')
-        log = e.logs['lark_cli'].read_text(encoding='utf-8') if e.logs['lark_cli'].exists() else ''
-        self.assertEqual(1, len([x for x in log.splitlines() if x.strip()]), '渠道外照原样走 host 的传输')
+        self.assertTrue(any('收到' in json.dumps(row, ensure_ascii=False) for row in fake.transport.sent), '同一发送也进假传输录音')
+
+        before = len(fake.outbox())
+        b._lark_post(['im', '+messages-send', '--as', 'bot', '--user-id', OWNER, '--markdown', '-'], 'DIRECT-OWNER')
+        b.wecom_send({'op': 'send', 'chatid': 'boss', 'content': 'DIRECT-WECOM', 'ref': 'k'})
+        rows = fake.outbox()[before:]
+        self.assertIn('DIRECT-OWNER', json.dumps(rows, ensure_ascii=False), 'tick/看门狗常走的底层飞书发送也折进 outbox')
+        self.assertIn('DIRECT-WECOM', json.dumps(rows, ensure_ascii=False), '底层企微发送也折进 outbox')
+        self.assertEqual([], self.real_calls(e), 'fake 事件之外、别的线程调同一个传输也不许碰真 lark-cli')
+
+        b.dispatch(e.ev('真渠道不该进来', sender=OWNER, chat='oc_real', channel='feishu'))
+        e.drain()
+        self.assertEqual(1, len(e.streams), '假 IM 实例只收假 IM；真渠道事件直接丢掉')
+        self.assertIn('假 IM 实例', b.status_text({'chat_type': 'p2p', 'sender_id': OWNER, 'channel': 'fake'}))
+
+    def test_fake_instance_task_report_delivery_and_schedule_stay_in_outbox(self):
+        e = self.inst(fake_on)
+        b, t, fake = e.b, e.t, e.b.channels.get('fake')
+        self.real_senders(b)
+        b.RELAY_ON = False
+        try:
+            x = self.fake_task(e, status='done')
+            t.event(x['id'], 'done', 'REPORT-MARK')
+            b.task_tick()
+            self.assertIn('REPORT-MARK', json.dumps(fake.outbox(), ensure_ascii=False), '任务回报只进假 IM outbox')
+
+            tk, dl = t._me(), t.dl
+            dl.submit(tk, dl.task_sender(tk, t.load(x['id'])), '聊天', '进展', 'DELIVERY-MARK')
+            st = dl.limits(tk); st['merge'] = {}; dl.limits_save(tk, st)
+            b.delivery_tick()
+            self.assertIn('DELIVERY-MARK', json.dumps(fake.outbox(), ensure_ascii=False), '投递只进假 IM outbox')
+
+            sd = e.inst / 'state' / 'schedules'; sd.mkdir(parents=True, exist_ok=True)
+            (sd / '1.json').write_text(json.dumps({'id': 1, 'ref': 'proj#S1', 'project': 'proj', 'name': '看日志', 'title': '看日志',
+                                                   'when': '每 30 分钟', 'spec': {'kind': 'every', 'sec': 1800}, 'status': 'active', 'fails': 2},
+                                                  ensure_ascii=False), encoding='utf-8')
+            y = self.fake_task(e, status='failed', schedule='proj#S1', title='定时运行')
+            t.event(y['id'], 'failed', '结论：没做成（SCHEDULE-MARK）')
+            b.task_tick()
+            rows = json.dumps(fake.outbox(), ensure_ascii=False)
+            self.assertIn('SCHEDULE-MARK', rows, '定时任务看门狗的提醒只进假 IM outbox')
+            self.assertEqual([], self.real_calls(e), '三类后台外发一次也不能起真 lark-cli')
+            self.assertEqual([], self.real_calls(e, 'wecom_cli'), '三类后台外发一次也不能起真网关')
+        finally:
+            b.RELAY_ON = True
 
     def test_fake_click_goes_through_card_handle_and_non_owner_cannot_decide(self):
         e = self.inst(fake_on)

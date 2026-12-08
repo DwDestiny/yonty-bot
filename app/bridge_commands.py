@@ -58,14 +58,14 @@ def rules_refusal(agent, who, use=False):
 
 
 def task_say(t, text, key):
-    """往任务的原会话发一条：飞书引用派活的那条消息，企微推到原会话。"""
-    o = t["origin"]; chat = br.origin_chat(o)
-    if o.get("channel") == "wecom":
+    """往任务的原会话发一条：飞书引用派活的那条消息，企微推到原会话；假 IM 实例里 host.reply 已整进程转进假传输。"""
+    o = t["origin"]; chat = br.origin_chat(o); ch = o.get("channel") or "feishu"
+    if ch == "wecom":
         return br.wecom_send({"op": "send", "chatid": chat, "content": br.wecom_trim(text), "ref": key})
     if not o.get("message_id"):   # 主控代建的定时任务、触发器：来源只有会话键，没有可引用的消息（5.0.1）。按聊天发，连聊天都没有就私聊主人
-        if not chat: return br.owner_post("feishu", text, key)[1]
-        return br.reply({"channel": "feishu", "message_id": "", "reply_chat": chat}, text, False, key=key)
-    return br.reply({"channel": "feishu", "message_id": o["message_id"]}, text, o.get("thread", False), key=key)
+        if not chat: return br.owner_post(ch, text, key)[1]
+        return br.reply({"channel": ch, "message_id": "", "reply_chat": chat, "chat_id": chat}, text, False, key=key)
+    return br.reply({"channel": ch, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
 
 
 def owner_dm(channel, text):
@@ -75,6 +75,8 @@ def owner_dm(channel, text):
 
 def owner_channel(channel, tries=0):
     """私聊主人实际走哪个渠道，一个都没配返回 None。tries：前面没送到几次，两个渠道都配了就轮着试。"""
+    fake = br.fake_im() if hasattr(br, "fake_im") else None
+    if fake is not None: return "fake" if fake.owner_id else None
     on = {"wecom": br.WECOM["enabled"] and br.WECOM["owner_userid"], "feishu": br.FEISHU_ON and br.OWNER_OPEN_ID}
     cs = [c for c in (["wecom", "feishu"] if channel == "wecom" else ["feishu", "wecom"]) if on[c]]
     return cs[tries % len(cs)] if cs else None
@@ -83,6 +85,9 @@ def owner_channel(channel, tries=0):
 def owner_post(channel, text, key=None, tries=0):
     """私聊主人，返回 (渠道, 结果)：结果是消息 ID；True、None 是发出去了但没有 ID；False 是没发出去。key：重发不重复的幂等键。"""
     c = br.owner_channel(channel, tries)
+    if c == "fake":
+        fake = br.fake_im()
+        return c, fake.send_user(fake.owner_id, text, key=key) if fake else False
     if c == "wecom":
         return c, br.wecom_send({"op": "send", "chatid": br.WECOM["owner_userid"], "content": br.wecom_trim(text), "ref": key or "approve"})
     if c == "feishu":
@@ -203,6 +208,7 @@ def status_text(ev):
     act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
     run = [t for t in act if t["status"] == "running"]
     out = [br.need_text(br.need_list(act))]
+    if br.FAKE_ON: out.insert(0, tasks.tr("fakeim.status"))
     out.append("在跑的任务：" + (f"{len(run)} 个" if run else "没有")); out += ["· " + br.task_line(t) for t in run]
     held = sorted(team.load().get("held") or {})
     if held: out.append("停工中：" + "、".join(held) + f"，{br.BT}/resume{br.BT} 复工")

@@ -13,6 +13,8 @@ __all__ = ["lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_a
 
 
 def lark(args, stdin=None, timeout=60):
+    fake = br.fake_im() if hasattr(br, "fake_im") else None
+    if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     r = subprocess.run(["lark-cli", *args], input=stdin, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         br.log.warning("lark-cli %s failed: %s", args[:3], (r.stdout + r.stderr)[-500:])
@@ -57,6 +59,8 @@ def no_at_all(text):
 
 def reply(ev, text, in_thread, key=None):
     """回复 ev 那条消息。key：同一条消息要回多次时（长任务的进度）用不同的 key，否则飞书按幂等键去重。"""
+    fake = br.fake_im() if hasattr(br, "fake_im") else None
+    if fake is not None: return fake._process_reply(ev, text, in_thread, key=key)
     if ev.get("channel") == "wecom": return br.wecom_reply(ev, text)
     text = text.strip() or "（空回复，再问一次？）"
     text = br.no_at_all(text)
@@ -88,6 +92,8 @@ def _lark_post(args, text):
 
 def wecom_send(cmd):
     """给网关发一条指令（thinking / reply / send）。网关没在跑时记日志返回 False，不抛异常。"""
+    fake = br.fake_im() if hasattr(br, "fake_im") else None
+    if fake is not None: return fake._process_wecom(cmd)
     with br.wecom_lock:
         p = br.wecom_proc
         if not p or p.poll() is not None:

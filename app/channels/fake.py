@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .base import Caps, Channel
-from .testing import isolate_turns
+from .testing import Transport
 
 
 class FakeChannel(Channel):
@@ -34,6 +34,7 @@ class FakeChannel(Channel):
         self._questions = {}
         self._n = 0
         self._wrapped = {}
+        self.transport = Transport()
 
     @property
     def owner_id(self):
@@ -51,7 +52,11 @@ class FakeChannel(Channel):
         row = {"channel": self.name, "op": op, "to": TARGET, "text": text, "key": key,
                "chat_id": None, "user_id": None, "message_id": None, "question": None}
         row.update(extra)
+        if extra.get("mirrored") and self._out:   # 整进程隔离时 reply 已经走渠道对象记过一条；镜像包装只补夹具替换 host.reply 的缺口
+            sig = lambda x: (x.get("op"), x.get("to"), x.get("text"), x.get("key"), x.get("chat_id"), x.get("user_id"), x.get("in_reply_to"))
+            if sig(self._out[-1]) == sig(row): return self._out[-1]
         self._out.append(row)
+        self.transport.sent.append(("fake", op, json.dumps(row, ensure_ascii=False, default=str)))   # 假传输也留原始录音：审查能核对它确实没碰真传输
         return row
 
     def outbox(self):
@@ -136,10 +141,8 @@ class FakeChannel(Channel):
         self._wrapped[name] = wrapper
 
     def _attach_host(self):
-        """桥接期核心还不认识 fake：在它回复时把同一条发送也录进 outbox，再调原函数；
-        一轮里的传输换成假传输。只包公开入口，不改调用处。"""
+        """桥接期核心还不认识 fake：在它回复时把同一条发送也录进 outbox，再调原函数。只包公开入口，不改调用处。"""
         host = self.host
-        isolate_turns(host, self)
 
         def reply(ev, text, in_thread=False, key=None):
             inner = getattr(reply, "_fake_channel_inner")
@@ -172,6 +175,67 @@ class FakeChannel(Channel):
             return inner(ev)
         card_handle._fake_channel_wrap = True
         self._wrap("card_handle", card_handle)
+
+
+    # ---------- 整进程隔离 ----------
+    def _process_reply(self, ev, text, in_thread=False, key=None):
+        """开了假 IM 的实例里，host.reply 无论原来要回哪个真渠道，都只进假 IM。卡片合成的 reply_chat 按聊天发。"""
+        ev = dict(ev or {})
+        chat = ev.get("reply_chat") or ev.get("chat_id") or ""
+        if ev.get("reply_chat") or not ev.get("message_id"):
+            return self.send(chat, text, key=key) if chat else False
+        return self.reply(ev, text, in_thread, key=key)
+
+    def _record_lark(self, args, stdin):
+        """把底层飞书发送折算成中立 outbox 记录；查询、表情只进 Transport.sent，不占 outbox。"""
+        args = list(args or [])
+        def after(flag):
+            return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else ""
+        text = stdin if stdin is not None else after("--content")
+        key = after("--idempotency-key") or None
+        if "+messages-reply" in args:
+            mid = after("--message-id")
+            self._entry("reply", "", text or "", key, message_id="", in_reply_to=mid, transport=True)
+        elif "+messages-send" in args:
+            if after("--user-id"):
+                self._entry("send_user", after("--user-id"), text or "", key, user_id=after("--user-id"), message_id="", transport=True)
+            elif after("--chat-id"):
+                self._entry("send", after("--chat-id"), text or "", key, chat_id=after("--chat-id"), message_id="", transport=True)
+
+    def _process_lark(self, args, stdin=None, timeout=60):
+        r = self.transport.lark(args, stdin=stdin, timeout=timeout)
+        self._record_lark(args, stdin)
+        return r
+
+    def _process_wecom(self, cmd):
+        out = self.transport.wecom_send(cmd)
+        cmd = dict(cmd or {})
+        text = cmd.get("content") or ""
+        if cmd.get("op") == "send" and cmd.get("chatid"):
+            self._entry("send", cmd.get("chatid"), text, cmd.get("ref"), chat_id=cmd.get("chatid"), message_id="", transport=True)
+        elif cmd.get("op") == "reply" and cmd.get("msgid"):
+            self._entry("reply", "", text, cmd.get("ref"), message_id="", in_reply_to=cmd.get("msgid"), transport=True)
+        return out
+
+    def install_process(self):
+        """把这个服务进程的真 IM 传输整体换成假传输：host.reply/lark/wecom_send 之后无论被哪条后台线程调，都不碰真 lark-cli 或真网关。"""
+        if not self.cfg.get("enabled", False): return self
+        host = self.host
+
+        def reply(ev, text, in_thread=False, key=None):
+            return self._process_reply(ev, text, in_thread, key=key)
+        def lark(args, stdin=None, timeout=60):
+            return self._process_lark(args, stdin=stdin, timeout=timeout)
+        def wecom_send(cmd):
+            return self._process_wecom(cmd)
+
+        for name, fn in (("reply", reply), ("lark", lark), ("wecom_send", wecom_send)):
+            cur = getattr(host, name, None)
+            if cur is None or getattr(cur, "_fake_process_wrap", False): continue
+            fn._fake_process_wrap = True
+            fn._fake_process_inner = cur
+            setattr(host, name, fn)
+        return self
 
     def _option_value(self, mid, option):
         if isinstance(option, dict): return option

@@ -342,7 +342,7 @@ def card_handle(ev):
     cmd = v.get("cmd")
     if cmd in MENU and chat:   # 固定的几条命令；身份、聊天类型取事件里的，不信按钮值
         if not _p2p(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
-        br.dispatch({"channel": "feishu", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
+        br.dispatch({"channel": ev.get("channel") or "feishu", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
                      "reply_chat": chat,   # 合成的消息 ID 不是真的，回话按聊天 ID 发（reply 认这个字段）
                      "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
 

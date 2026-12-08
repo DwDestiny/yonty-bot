@@ -59,6 +59,7 @@ CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡�
 MENU_READY = {"at": 0}   # 5.0：菜单事件（application.bot.menu_v6）的接收进程；独立于 CARD_READY，一个退出不清另一个
 MENU_SEEN = []           # 5.0：处理过的菜单事件号（去重，留最近 200 个）
 WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **CHANNELS.get("wecom", {}))
+FAKE_ON = bool((CHANNELS.get("fake") or {}).get("enabled"))   # 开了假 IM 的实例就是测试实例：不收发真 IM
 OWNER_OPEN_ID = CFG.get("owner_open_id", "")
 OWNER_NAME = CFG.get("owner_name", "主人")
 BOT_OPEN_ID = CFG.get("bot_open_id", "")
@@ -446,10 +447,11 @@ def main():
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     loops = []
-    if FEISHU_ON: loops.append(feishu_loop)   # 飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
-    if WECOM["enabled"]: loops.append(wecom_loop)
-    if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
-    if not loops: sys.exit("config.json 里没有启用任何渠道")
+    if not FAKE_ON:
+        if FEISHU_ON: loops.append(feishu_loop)   # 飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
+        if WECOM["enabled"]: loops.append(wecom_loop)
+        if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
+    if not loops and not FAKE_ON: sys.exit("config.json 里没有启用任何渠道")
     if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线；5.0：每个项目定主负责人、成员补档案字段。都在起渠道线程之前做：第一条消息进来时路由和闸门看到的就是迁移后的
         try:
             heal_err = tasks.skillhub.self_heal(tasks._me())
@@ -461,9 +463,9 @@ def main():
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
         except Exception: log.exception("interrupted permission recovery failed")
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
-    if FEISHU_ON and AMB["enabled"]:
+    if not FAKE_ON and FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()
-    if FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
+    if not FAKE_ON and FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
         threading.Thread(target=card_loop, args=(stopping,), daemon=True).start()
         threading.Thread(target=menu_loop, args=(stopping,), daemon=True).start()   # 5.0：菜单点击；没在开发者后台订阅就一直收不到，文字命令照用
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
@@ -494,7 +496,8 @@ def main():
     except Exception: log.exception("workflow watch failed")
     try: startup_check()   # 启动体检：在用的主控、成员的规则文件装不装得下、现在能不能用：不行先告诉主人，不悄悄换智能体
     except Exception: log.exception("rules startup check failed")
-    log.info("bridge started: %s v%s (%s)", NAME, META.get("version", "?"), "+".join(f.__name__.split("_")[0] for f in loops))
+    mode = "+".join(f.__name__.split("_")[0] for f in loops) or "fake"
+    log.info("bridge started: %s v%s (%s)%s", NAME, META.get("version", "?"), mode, " " + tasks.tr("fakeim.log_tag") if FAKE_ON else "")
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass
     log.info("bridge stopping")
@@ -544,6 +547,14 @@ def _load_channels():
 channels = _load_channels()
 if channels is not None:
     channels.bind(_Owner(globals()), CFG)   # host 上的名字调用时现取：测试加载后替换 reply/lark，渠道对象看到的是同一份
+    if FAKE_ON: channels.get("fake").install_process()
+
+
+def fake_im():
+    """整进程假 IM 的渠道对象；没开或老实例没有 channels/ 时是 None。"""
+    if not FAKE_ON or channels is None: return None
+    try: return channels.get("fake")
+    except Exception: return None
 
 try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
 except Exception: log.exception("owner welcome backfill failed")
