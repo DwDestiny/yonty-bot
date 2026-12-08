@@ -516,21 +516,17 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual(os.readlink(p), target)
                 self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "新名字")
 
-    def test_a_dangling_or_chained_config_symlink_is_resolved_to_the_file_it_points_at(self):
-        """断掉的软链（目标文件还没有，绝对或相对）：新配置写到它指向的那个位置上，软链留着，实例从此是完整的；
-        软链套软链（config.json -> mid.json -> real.json）：写到最后那个真文件上，两层软链都留着。"""
+    def test_a_chained_config_symlink_is_resolved_to_the_file_it_points_at(self):
+        """软链套软链（config.json -> mid.json -> real.json）：写到最后那个真文件上，两层软链都留着。
+        （断掉的软链现在开工前就拒，见 test_symlink_shapes_either_work_or_are_refused_before_touching_anything。）"""
         self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
-        for kind in ("dangling-abs", "dangling-rel", "chain"):
+        for kind in ("chain",):
             with self.subTest(kind=kind):
                 p = self.inst / "config.json"
                 text = p.read_text(encoding="utf-8")
                 p.unlink()
-                if kind == "chain":
-                    mid, real = self.inst / "mid.json", self.inst / "real.json"
-                    real.write_text(text, encoding="utf-8"); mid.symlink_to("real.json"); p.symlink_to("mid.json")
-                else:
-                    real = self.root / "elsewhere" / "config.json"
-                    os.symlink(str(real) if kind == "dangling-abs" else os.path.relpath(real, p.parent), p)
+                mid, real = self.inst / "mid.json", self.inst / "real.json"
+                real.write_text(text, encoding="utf-8"); mid.symlink_to("real.json"); p.symlink_to("mid.json")
                 self.quiet()
                 got = self.run_wizard(self.answers(name="断链后名字"), scaffold_runner=None)
                 self.assertTrue(got["ok"], self.err.getvalue())

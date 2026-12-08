@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -988,7 +989,9 @@ class Wizard:
     # ---------- 步骤 5：生成实例 ----------
     def read_existing_config(self, inst):
         try:
-            with open(os.path.join(inst, "config.json"), encoding="utf-8") as f: d = json.load(f)
+            # 不带阻塞地打开：config.json 指到管道、设备上时读不到就当没有（普通 open 会一直等写入的一方，向导卡死在这里）
+            fd = os.open(os.path.join(inst, "config.json"), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, encoding="utf-8") as f: d = json.load(f)
             return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             return {}
@@ -1049,38 +1052,116 @@ class Wizard:
         self.stage = stage
         return holder
 
+    LINK_DEPTH = 8          # 软链套软链最多跟这么多层，再深的（或者转圈的）开工前就拒
+    LINK_WHY = {"directory": "setup.link_why_directory", "missing": "setup.link_why_missing", "unreadable": "setup.link_why_unreadable",
+                "deep": "setup.link_why_deep", "broken": "setup.link_why_broken", "unwritable": "setup.link_why_unwritable"}
+
     @staticmethod
-    def config_real(inst):
-        """实例里的 config.json 是软链时，它解析出的真实目标（按实例里的位置解析，可能在实例外面；目标文件还没有也算）。
-        暂存里只放它的普通副本，向导只改这份；换入时新内容换到这个真实目标上，软链本身留着。
-        不是软链、或者指的不是普通文件（目录、转圈的软链）返回 None：照普通的办法处理。"""
-        p = os.path.join(inst, "config.json")
-        if not os.path.islink(p): return None
-        real = os.path.realpath(p)
-        return None if os.path.lexists(real) and not os.path.isfile(real) else real
+    def scaffold_link(name, p):
+        """实例顶层的这一条软链是 scaffold 自己的（current，或者指向 current/… 的代码、钩子）：scaffold 每次都在暂存里重建它，
+        向导不抄进暂存、不往里写，所以不在软链这套规矩里。别的软链都要过 link_check。"""
+        return name == "current" or os.readlink(p).startswith("current/")
+
+    @staticmethod
+    def follow_links(path, limit):
+        """path 的真实路径：路径上一段是软链就跟着走（相对的软链按它自己所在的目录解析），最多 limit 层，超过抛 ValueError。
+        返回 (真实路径, 跟过的层数)。"""
+        done, rest, n = [], [x for x in os.path.abspath(path).split(os.sep) if x], 0
+        while rest:
+            name = rest.pop(0)
+            if name == ".": continue
+            if name == "..":
+                if done: done.pop()
+                continue
+            p = os.sep + os.sep.join(done + [name])
+            if not os.path.islink(p): done.append(name); continue
+            n += 1
+            if n > limit: raise ValueError("too many levels of symbolic links")
+            target = os.readlink(p)
+            if os.path.isabs(target): done = []
+            rest = [x for x in target.split(os.sep) if x] + rest
+        return os.sep + os.sep.join(done), n
+
+    def link_check(self, inst, extra=()):
+        """开工前（动任何文件之前）把要抄进暂存的每一项过一遍：copy_into 抄的那些，加上 extra 点名的文件（凭据文件）。
+        软链只收“最终解析到一个读得了的普通文件、它所在的目录写得了”的（新内容以后要写进那个文件；它在别的文件系统上时
+        换入走同目录的临时文件，所以要的只是那个目录写得了）。指向目录、目标不在、读不了、链套链超过 LINK_DEPTH 层、解析不出的，
+        这里就拒：说清哪个文件、指向哪里、怎么改，实例一个字节没动。
+        收下的记进 self.link_real（实例里的路径 → 真实目标）。暂存和换入只认这里记下的，不在换入时重新解析（那期间链接可能变了）。"""
+        self.link_real, bad = {}, []
+
+        def check(p):
+            if not os.path.islink(p): return
+            why, real = "", ""
+            try: real, _n = self.follow_links(p, self.LINK_DEPTH)
+            except (OSError, ValueError): why = "deep"
+            if not why:
+                try: st = os.stat(real)
+                except FileNotFoundError: why = "missing"
+                except OSError: why = "broken"
+                else:
+                    if not stat.S_ISREG(st.st_mode): why = "directory" if stat.S_ISDIR(st.st_mode) else "broken"
+                    else:
+                        try:
+                            with open(real, "rb"): pass
+                        except PermissionError: why = "unreadable"
+                        except OSError: why = "broken"
+                        else:
+                            if not os.access(os.path.dirname(real), os.W_OK | os.X_OK): why = "unwritable"
+            if why:
+                bad.append(self.T("setup.link_line", path=p, target=os.readlink(p), why=self.T(self.LINK_WHY[why])))
+            else: self.link_real[os.path.abspath(p)] = real
+
+        def walk(d, top=False):
+            for name in sorted(os.listdir(d)):
+                s = os.path.join(d, name)
+                if top and (name in self.STAGE_SKIP or name == "state"): continue
+                if os.path.islink(s):
+                    if not (top and self.scaffold_link(name, s)): check(s)
+                elif os.path.isdir(s): walk(s)
+            if top and os.path.isdir(os.path.join(d, "state")):
+                for name in self.STAGE_STATE: check(os.path.join(d, "state", name))
+        walk(inst, top=True)
+        for p in extra: check(p)
+        if bad:
+            raise StepFailure(self.T("setup.link_rejected", lines="\n".join(bad)), self.T("setup.link_how"))
 
     def copy_into(self, src, dst, holder, top=False):
-        """把现有实例拷一份进暂存目录，scaffold 在这份上生成：软链照抄，普通文件连权限和时间一起拷。
-        实例的 config.json 是软链时不抄软链，抄成普通文件：内容按它在实例里解析出的真实目标读（config_real）。
-        软链照抄的话，向导 patch 暂存里的 config.json 会顺着软链写到实例的真文件上（fsio.patch_json 写软链指向的真文件），
-        相对软链在暂存里还解析到暂存目录旁边去了。"""
+        """把现有实例拷一份进暂存目录，scaffold 在这份上生成：普通文件连权限和时间一起拷。
+        软链不进暂存：link_check 放行过的按内容抄成普通文件，内容按开工前记下的真实目标读（self.link_real）。
+        软链照抄的话，向导和 scaffold 在暂存里写它会顺着软链写到别处（fsio.patch_json 写软链指向的真文件），相对软链在暂存里还会解析到暂存旁边去。
+        没放行过的软链走到这里就是内部错误，关掉（实例还没动）。scaffold 自己的顶层软链（current、指向 current/… 的）不抄：scaffold 在暂存里重建。"""
         if not os.path.isdir(src): return
         os.makedirs(dst, exist_ok=True)
         for name in sorted(os.listdir(src)):
             s, d = os.path.join(src, name), os.path.join(dst, name)
             if s == holder or (top and (name in self.STAGE_SKIP or name == "state")): continue
-            real = self.config_real(src) if top and name == "config.json" else None
-            if real and os.path.isfile(real): shutil.copy2(real, d)      # 目标还没有的（断掉的软链）：暂存里先不放，向导 patch 时新建
-            elif real: continue
-            elif os.path.islink(s): os.symlink(os.readlink(s), d)
+            if os.path.islink(s):
+                if top and self.scaffold_link(name, s): continue
+                shutil.copy2(self.cleared(s), d)
             elif os.path.isdir(s): self.copy_into(s, d, holder)
             elif os.path.isfile(s): shutil.copy2(s, d)
         if top and os.path.isdir(os.path.join(src, "state")):
             for name in self.STAGE_STATE:
                 s = os.path.join(src, "state", name)
-                if os.path.isfile(s) and not os.path.islink(s):
+                if os.path.islink(s): s = self.cleared(s)
+                if s and os.path.isfile(s):
                     os.makedirs(os.path.join(dst, "state"), exist_ok=True)
                     shutil.copy2(s, os.path.join(dst, "state", name))
+
+    def cleared(self, p):
+        """p 是软链时它开工前记下的真实目标（link_check 放行过的）。没放行过的软链走到这里就是内部错误，关掉（实例还没动）。"""
+        real = self.link_real.get(os.path.abspath(p))
+        if real is None: raise RuntimeError(f"symlink not cleared by link_check: {p}")
+        return real
+
+    @staticmethod
+    def assert_no_links(stage):
+        """暂存里不许有任何软链：抄进来的都按内容抄成了普通文件。有就是内部错误，关掉（实例还没动）。scaffold 跑完之后暂存里的是它自己建的，不再查。"""
+        for d, dirs, files in os.walk(stage, followlinks=False):
+            for name in dirs + files:
+                p = os.path.join(d, name)
+                if os.path.islink(p): raise RuntimeError(f"symlink in the stage: {p}")
 
     def staged_path(self, final, inst):
         """一个最终路径在暂存目录里的对应物。实例目录里的按相对位置放，换入时按目录树逐个对；
@@ -1095,9 +1176,11 @@ class Wizard:
             self.outside.append((staged, final))
         os.makedirs(os.path.dirname(staged), exist_ok=True)   # 新实例的 state/ 是 scaffold 不建的
         # 暂存里还没有的，先把实例里的现值拷过来：没改动的文件就不写，换进实例时也就不换，实例里的那份连 inode 都不变。
-        if (not os.path.lexists(staged) and os.path.isfile(final) and not os.path.islink(final)):
+        # 是软链的只认 link_check 开工前记下的真实目标（按内容抄成普通文件）
+        src = self.link_real.get(os.path.abspath(final), "") if os.path.islink(final) else final
+        if not os.path.lexists(staged) and src and os.path.isfile(src):
             os.makedirs(os.path.dirname(staged), exist_ok=True)
-            shutil.copy2(final, staged)
+            shutil.copy2(src, staged)
         return staged
 
     def reroot(self, stage, inst):
@@ -1142,11 +1225,12 @@ class Wizard:
             entries.append({"staged": staged, "final": final, "kind": kind, "whole": whole, "bak": None, "sha": None})
             if had: entries[-1].update(bak=os.path.join(backup, f"{len(entries) - 1:04d}-{os.path.basename(final)}"), sha=journal.digest(final))
 
-        # 实例的 config.json 是软链：暂存里的新内容不顶掉软链，换到它解析出的真实目标上（换入日志记的就是这个目标和它的备份，
-        # 回滚同样还原它），软链本身不动。别的软链照旧按软链比、按软链换。
-        cfg_real = self.config_real(inst)
+        # 实例里那一项是软链（link_check 放行过、开工前记下了真实目标的）：暂存里的新内容不顶掉软链，换到那个真实目标上——
+        # 只认开工前记下的，不在这里重新解析（换入日志记的就是这个目标和它的备份，回滚同样还原它），软链本身不动。
+        # scaffold 自己的软链（current、指向 current/… 的）照旧按软链比、按软链换。
+        link_real = getattr(self, "link_real", {})
         def plan(staged, final):
-            if final == os.path.join(inst, "config.json") and cfg_real: final = cfg_real
+            final = link_real.get(os.path.abspath(final)) or final
             if os.path.islink(staged) or os.path.isfile(staged):
                 if not self.same_entry(staged, final): add(staged, final)
             elif is_dir(final):
@@ -1175,6 +1259,8 @@ class Wizard:
                 os.symlink(os.readlink(e["staged"]), tmp)
                 os.rename(tmp, final)
                 return
+            # 真实目标和暂存不在同一个文件系统上（实例外、别的盘）：rename 过不去，在目标自己的目录里先写出一个临时文件再 rename 换上去
+            if self.other_device(e["staged"], os.path.dirname(final)): self.swap_across(e); return
             os.rename(e["staged"], final)
 
         jpath, cur = journal.path(inst), os.path.join(inst, "current")
@@ -1209,6 +1295,26 @@ class Wizard:
                 try: signal.pthread_sigmask(signal.SIG_SETMASK, mask[0])
                 except KeyboardInterrupt:
                     if not done: raise        # 换入成功那一刻按下的 Ctrl-C：实例已经完整，不算中断
+
+    @staticmethod
+    def other_device(staged, final_dir):
+        """暂存里的这份和 final_dir 是不是不在同一个文件系统上（rename 过不去）。"""
+        return os.lstat(staged).st_dev != os.stat(final_dir).st_dev
+
+    @staticmethod
+    def swap_across(e):
+        """换一条在另一个文件系统上的（真实目标所在的目录开工前核过写得了）：同目录的随机临时名写满、带上暂存那份的权限，再 rename 换上去，中间没有缺口。
+        写到一半出错就把临时名拿掉再抛。被杀在写和 rename 之间会留下一个 .yb-setup- 开头的临时文件（实例里的，下次运行开头清掉）。"""
+        final = e["final"]
+        fd, tmp = tempfile.mkstemp(prefix=".yb-setup-", dir=os.path.dirname(final))
+        try:
+            with os.fdopen(fd, "wb") as f, open(e["staged"], "rb") as src: shutil.copyfileobj(src, f)
+            os.chmod(tmp, stat.S_IMODE(os.stat(e["staged"]).st_mode))
+            os.rename(tmp, final)
+        except BaseException:
+            try: os.unlink(tmp)
+            except OSError: pass
+            raise
 
     def rollback_journal(self, inst):
         """按实例里的换入日志倒着还原，只用 rename，每还原一条记一笔（回滚自己被打断，下次靠它和 sha 接着还原）。
@@ -1266,7 +1372,7 @@ class Wizard:
             for n in names:
                 if not n.startswith(prefix) or journal.own_tmp().fullmatch(n): continue
                 p = os.path.join(d, n)
-                try: shutil.rmtree(p)
+                try: shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)   # 换到别的文件系统上的目标时写了一半的临时文件也是这个名字
                 except OSError as e: self.say(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"), error=True)
                 else: self.say(self.T("setup.residue_cleaned", path=p))
 
@@ -1293,7 +1399,9 @@ class Wizard:
         except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
 
     def write_credentials_if_changed(self, path, obj):
-        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。"""
+        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。
+        凭据文件是软链（link_check 放行过、开工前记下了真实目标的）：写进那个真文件，软链留着。"""
+        path = getattr(self, "link_real", {}).get(os.path.abspath(path), path)
         old = self.read_json(path)
         if old == obj and os.path.exists(path):
             try:
@@ -1342,6 +1450,8 @@ class Wizard:
         self.recover_journal(inst)      # 上次被打断的换入：先按日志回滚到换入前，再谈别的
         self.clean_residue(inst)
         existing = self.read_existing_config(inst)
+        # 开工前（下面要写 lark-cli 的全局配置、建工作目录和暂存）：要抄进暂存的软链只收解析得到普通文件的，别的一律拒，实例一个字节不动
+        self.link_check(inst, [self.credential_path(inst, channel, existing)])
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
         # 非交互模式没有真正待确认的人手输入；为了沿用原来的 owner_open_id 发现，允许先写全局配置。
@@ -1391,6 +1501,7 @@ class Wizard:
                 raise StepFailure(self.T("setup.stage_failed", path=os.path.dirname(inst), why=f"{type(e).__name__}: {e}"), self.T("setup.mkdir_failed_how")) from e
             # 到这里为止实例还没动过。接下来所有要写的文件都落在暂存目录里。
             self.copy_into(inst, self.stage, holder, top=True)
+            self.assert_no_links(self.stage)
             cfg = self.make_config(inst, vals)
             updates = json_diff(existing, cfg) if existing else (cfg if cfg else MISSING)
             if updates is not MISSING and updates:
