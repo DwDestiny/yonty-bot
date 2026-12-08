@@ -1109,10 +1109,10 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     写了独立目录装法的（约定 3）：有新版、这家名下没有在跑的任务、同一时间没有别家在换、/updates 没关，服务自己开始换版本，不等主人发命令；
     同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。
     “没有在跑的任务”要查过才算：没拿到 running 就用服务自己查的那个（running_tasks），查不了当作有在跑、这次不开始，记一条决策日志。"""
-    if not cfg.get("enabled", True): return
     try: state()
     except RecordBroken as e: return broken_tell(tell, lang, e)   # 版本记录坏了：这一拍什么都不做（不查、不换、不删），告诉主人坏了、在哪、怎么办
-    shared_note(tell, lang)   # 共用 Agent 版本目录的实例不止一个：旧版本不自动清理，告诉主人一次
+    shared_note(tell, lang)   # 先于 /updates 开关：共用着 Agent 版本目录的实例每一拍都登记自己（关了自动更新的实例照样有任务钉着某一版），共用着就告诉主人一次
+    if not cfg.get("enabled", True): return
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
     for r in rows(agents_conf):
@@ -1293,7 +1293,7 @@ def _request_update(name, agents_conf, running, meta, tell, decide=None, lang="z
     if unknown: return False, tr("agents.roll.running_unknown", lang, label=ent.get("label") or name, name=name)   # 查不了当作有在跑：不开始
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
     if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
-        shared_note(tell, lang)   # 换完要清理旧版本：共用着目录就不清，说一次（/updates 关着时 tick 不说，这里也说）
+        shared_note(tell, lang)   # 换完要清理旧版本：共用着目录就不清，说一次（tick 还没说到时命令先说）
         if not claim(name): return False, tr("agents.roll.busy_self", lang, label=ent.get("label") or name, name=name)   # 服务已经自己开始了、或上一次的命令还在装
         try: bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
         except Exception: note(name, rolling=None); raise

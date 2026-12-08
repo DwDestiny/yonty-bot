@@ -1564,6 +1564,16 @@ class SharedInstancesTest(Base):
         self.au.prune('agy', keep=2)
         self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, {'1.4.0', '1.5.0'}, '只剩这一个实例：照原规矩清')
 
+    def test_an_instance_with_updates_switched_off_registers_too(self):
+        """/updates off 的实例不自动换版本，可它的任务照样钉着某一版：每一拍照样登记自己，共用着也照样说一次。"""
+        self.iso_bins(); told = []
+        self.au.tick({'enabled': False}, self.conf, lambda t: told.append(t) or True, self.decide)
+        self.assertIn(os.path.realpath(self.au.ROOT), self.registry(), '关了自动更新也登记')
+        self.assertEqual(told, [], '只登记着这一个实例：没什么可说')
+        self.other_instance()
+        self.au.tick({'enabled': False}, self.conf, lambda t: told.append(t) or True, self.decide); self.au.tick({'enabled': False}, self.conf, lambda t: told.append(t) or True, self.decide)
+        self.assertEqual([x for x in told if self.SENTENCE in x], [told[0]], '共用着：说一次')
+
     def test_the_owner_is_told_once(self):
         self.other_instance(); told = []
         tick = lambda send: self.au.tick({'enabled': True}, self.conf, lambda t: told.append(t) or send, self.decide)
