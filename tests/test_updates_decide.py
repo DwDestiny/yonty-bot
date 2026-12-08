@@ -195,6 +195,23 @@ class DecideTest(Base):
         rep = self.d.report('ambient', {'mode': 'shadow'})
         self.assertIn('判了 1 批', rep); self.assertNotIn('退回本机规则', rep)
 
+    def test_bad_key_file_value_falls_back_without_crash(self):
+        """key_file 写成数字、列表、含 NUL：当成没配好钥匙退回 rules，不抛异常；/status 说 key_file 写得不对。"""
+        for bad in (123, ['a'], 'a\x00b'):
+            with self.subTest(bad=repr(bad)):
+                cfg = {'backend': 'jev', 'key_file': bad, 'timeout': 1}
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], dict(cfg))
+                self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+                self.assertEqual(r.get('fallback'), 'jev→rules: key_file 写得不对')
+                self.assertEqual(self.d.key_missing(cfg).get('why'), 'bad_value')
+        for bad in (123, ['x'], 'a\x00b'):
+            with self.subTest(bad=repr(bad)):
+                self.b.CFG['decide'].update(backend='jev', key_file=bad)
+                try: st = self.b.status_text(self.e.ev('/status'))
+                except Exception as ex: self.fail(f'/status 抛了 {type(ex).__name__}: {ex}')
+                self.assertIn('key_file 写得不对', st)
+                self.assertNotIn('没配钥匙', st)
+
     def test_secret_written_into_key_file_is_redacted_everywhere(self):
         """误把密钥本身写进 key_file：日志、key_missing 信息、/status 都不许带出原值，只留 [略]。"""
         secret = 'sk-live-abcdef0123456789abcdef0123456789'

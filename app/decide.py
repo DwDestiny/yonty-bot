@@ -53,6 +53,12 @@ class KeyMissing(Exception):
 def key_path(cfg):
     return os.path.expanduser(cfg.get("key_file") or KEY_FILE)
 
+def bad_key_file(cfg):
+    """key_file 写得不对：写了却不是字符串（数字、列表），或字符串里含 NUL（os.stat 会抛 ValueError）。
+    没写、写空串不算：空串按没写走缺省路径，和 key_path 的取舍一致。"""
+    v = (cfg or {}).get("key_file")
+    return bool(v) and (not isinstance(v, str) or "\0" in v)
+
 def key_required(cfg):
     """jev/openai 要接口密钥。haiku 走主人已登录的 Claude CLI，没有 key_file。"""
     return backend_of(cfg) in KEYED
@@ -62,6 +68,7 @@ def _key_info(cfg, why):
     return {"backend": backend_of(cfg), "path": clean(key_path(cfg)), "why": clean(why)}
 
 def _read_key(cfg):
+    if bad_key_file(cfg): raise KeyMissing({"backend": backend_of(cfg), "path": "", "why": "bad_value"})
     path = key_path(cfg)
     try:
         if not stat.S_ISREG(os.stat(path).st_mode): raise KeyMissing(_key_info(cfg, "not_regular"))
@@ -153,6 +160,9 @@ def decide(point, facts, options, cfg, remind=None):
         if e.info.get("kind") == "program":
             why_text = _tr("decide.why.program_missing", program=e.info["label"])
             log.warning("decide %s backend %s unavailable: %s (%s) not found; using rules", point, e.info["backend"], e.info["label"], e.info["path"])
+        elif e.info.get("why") == "bad_value":
+            why_text = _tr("decide.why.bad_key_file")
+            log.warning("decide %s backend %s key_file value is not a usable path; using rules", point, e.info["backend"])   # 值本身不回显：可能是误写的密钥
         else:
             why_text = _tr("decide.why.key_missing")
             log.warning("decide %s backend %s key unavailable at %s (%s); using rules", point, e.info["backend"], e.info["path"], e.info["why"])
