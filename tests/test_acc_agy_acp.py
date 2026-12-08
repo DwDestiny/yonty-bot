@@ -247,6 +247,11 @@ class AgyAcp(TT.Base):
 
     # ---- 小工具 ----
     def mode(self, name): (self.fdir / 'acp.mode').write_text(name, encoding='utf-8')
+    def fresh_ledger(self):
+        """现有账本改名存档，后面的调用记进新账本：同一测试里连跑几个场景时各算各的（旧账本里的进程号先记下，收尾照旧要等它们）。"""
+        self.rows()
+        p = self.fdir / 'calls.jsonl'
+        if p.exists(): p.rename(self.fdir / ('calls.%d.jsonl' % time.time_ns()))
     def rows(self, kind=None):
         p = self.fdir / 'calls.jsonl'
         out = [json.loads(l) for l in p.read_text(encoding='utf-8').splitlines() if l.strip()] if p.exists() else []
@@ -437,7 +442,7 @@ class AgyAcp(TT.Base):
         self.b.CLAUDE_TIMEOUT = 20
         for m in ('garbage', 'badid', 'huge', 'exit', 'badver'):
             with self.subTest(mode=m):
-                self.mode(m); self.to_agy(); n = len(self.e.sent); t0 = time.time()
+                self.fresh_ledger(); self.mode(m); self.to_agy(); n = len(self.e.sent); t0 = time.time()
                 self.say('PROMPT-BAD-' + m)
                 out = '\n'.join(self.replies(n))
                 self.assertLess(time.time() - t0, 12, '出错当场停，不等到超时')
