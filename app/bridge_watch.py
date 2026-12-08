@@ -72,11 +72,11 @@ def owner_say(text):
 
 def install_leftover_notice():
     """启动后给主人的第一条消息：实例里还留着上次被打断的换入日志。服务单元的 ExecStartPre 带 - ，没还原干净也不挡启动，
-    所以这里读到残留日志就先说清：上次安装/升级没收尾、哪些文件可能是新旧混的、怎么办（跟 /status 是同一个来源）。
+    所以这里读到残留日志就先说清：上次安装/升级没收尾、哪些文件可能是新旧混的、怎么办（跟 /status 是同一组行，第一行自己就是标题）。
     每次启动都说，不记“说过了”：日志还在就是还没收尾。返回发出去的话；没有残留日志或没发出去返回空串。"""
     lines = br.install_problem_lines_or_error()
     if not lines: return ""
-    text = tasks.tr("setupjournal.startup", lines="\n".join("· " + x for x in lines))
+    text = "\n".join(lines)
     return text if br.owner_say(text) else ""
 
 
