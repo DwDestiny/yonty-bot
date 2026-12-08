@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bases  # noqa: E402
 from test_accept_flow import Inst, MATE, OWNER  # noqa: E402
 
-TIME_AGO = re.compile(r"刚才|不到\s*1\s*分钟|\d+\s*分钟(?:前)?|\d+\s*小时(?:前)?|\d+\s*天(?:前)?|minute|hour|day|ago", re.I)
+TIME_AGO = re.compile(r"刚刚|刚才|不到\s*1\s*分钟|\d+\s*分钟(?:前)?|\d+\s*小时(?:前)?|\d+\s*天(?:前)?|just\s+now|minute|hour|day|ago", re.I)
 BRANCH_LINE = re.compile(r"^\s*(?:分支|branch)\b", re.I)
 HANDOFF_HEAD = re.compile(r"^\s*(?:终端接手|terminal handoff)\s*[:：]", re.I)
 DETAIL_PATTERNS = [
@@ -254,7 +254,7 @@ class WhyView(Base):
         first = first_line(out)
         with self.subTest(看='先一句结论'):
             self.assertRegex(first, r'内存|资源|memory|resource', f'第一句要直接说在等什么：\n{out}')
-            self.assertRegex(first, r'预计|估计|大概|约|expected|likely', f'第一句要说预计何时轮到：\n{out}')
+            self.assertRegex(first, r"预计|估计|大概|约|expected|likely|说不准|不确定|无法预计|can't tell", f'第一句要说预计何时轮到；时间不可知时要明说说不准：\n{out}')
             self.assertRegex(first, r'轮到|开工|开始|跑完|释放|够用|turn|start|finish|enough', f'“预计何时轮到”要落到什么时候能开工：\n{out}')
         with self.subTest(看='再给能做的事'):
             rest = '\n'.join(out.splitlines()[1:])
