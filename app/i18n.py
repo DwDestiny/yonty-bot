@@ -119,6 +119,8 @@ TEXT = {
     "packs.private": {"zh": "请在私聊里发。", "en": "Please send this in a private chat."},
     "help.usage.packs": {"zh": "/packs", "en": "/packs"},
     "help.cmd.packs": {"zh": "模式包的上游有没有新版", "en": "new upstream versions of packs"},
+    "upd.pack_version_bad": {"zh": "上游版本号读不出来：{where} 取回来的内容里没有 x.y.z 形式的版本号（version_url 只认 JSON 的 version），当查不到", "en": "Could not read the upstream version: what {where} returned has no x.y.z version (version_url only accepts the version field of JSON), so it counts as not found"},
+    "upd.pack_version_big": {"zh": "上游版本号读不出来：{where} 取回来的超过 {n} 字节，不像版本号文件，当查不到", "en": "Could not read the upstream version: {where} returned more than {n} bytes, which does not look like a version file, so it counts as not found"},
     "packs.issue.instance_ph": {"zh": "<实例目录>", "en": "<instance dir>"},
     "packs.issue.title": {"zh": "{pack}模式：上游 {upstream} {v} 有变化，还没跟上", "en": "{pack} pack: upstream {upstream} {v} changed and is not followed yet"},
     "packs.issue.head": {"zh": "项", "en": "Item"},

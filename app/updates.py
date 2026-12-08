@@ -329,10 +329,12 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
 PACK_TESTS = "test_pack.py"   # 包的自检跑的测试文件：里面有四个样例包的格式校验和能离线跑的测试
 ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
 ISSUE_DIR = os.path.join(ROOT, "state", "pack-update-issues")   # 议题草稿：包-版本.md
+MAX_BYTES = 4 * 1024 * 1024   # 一个上游文件最多取这么多字节
+VERSION_MAX = 256 * 1024      # 版本号那份内容最多这么大：再大的（整页网页之类）当查不到
 
 def fetch_bytes(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "update-check"}), timeout=20) as r:
-        return r.read(4 * 1024 * 1024)
+        return r.read(MAX_BYTES)
 
 def fetch_or_why(url):
     """取一个只读的公开地址：返回 (内容, 查不到的原因)。原因给调用方记日志，不在这里咽掉。"""
@@ -402,13 +404,26 @@ def pack_name(m, lang_="zh"):
     """包给人看的名字：按实例语言取 pack.json 的 name。"""
     return (m.get("i18n") or {}).get("zh-CN" if lang_ == "zh" else "en-US", {}).get("name") or m.get("id") or ""
 
+def version_in(data, json_only=False):
+    """上游版本那份内容里的版本号：是 JSON 就读它的 version（json_only 时不是 JSON 的不算，错误页里带着 x.y.z 也不认）；
+    不是 JSON 就把整份当版本号文件。两种都只认 x.y.z（去掉首尾空白后从头到尾就是三段数字），别的写法给空串。"""
+    text = data.decode("utf-8", "replace")
+    try: d = json.loads(text)
+    except ValueError: d = None
+    if isinstance(d, dict): text = d["version"] if isinstance(d.get("version"), str) else ""
+    elif json_only: return ""
+    return text.strip() if re.fullmatch(r"\d+\.\d+\.\d+", text.strip()) else ""
+
 def pack_latest(up):
-    """上游现在的版本号：取 version_url；没写就读仓库里的 version_file。返回 (版本, 查不到的原因)。"""
+    """上游现在的版本号：取 version_url（只认不超大的 JSON、version 是 x.y.z；错误页、别的东西都当查不到）；没写就读仓库里的
+    version_file（纯文本的版本号文件或 JSON 都行，同样只认 x.y.z）。返回 (版本, 查不到的原因)，原因给调用方记日志和决策日志。"""
     where = up.get("version_url") or ""
     if not where and not up.get("version_file"): return "", "no version_url or version_file in the manifest"
     data, why = fetch_or_why(where) if where else upstream_read(up, up["version_file"])
-    v = "" if why else ver(data.decode("utf-8", "replace"))
-    return v, why or ("" if v else "no version number at " + (where or up["version_file"]))
+    if why: return "", why
+    if len(data) > VERSION_MAX: return "", tr("upd.pack_version_big", where=where or up["version_file"], n=VERSION_MAX)
+    v = version_in(data, json_only=bool(where))
+    return v, "" if v else tr("upd.pack_version_bad", where=where or up["version_file"])
 
 def pack_selfcheck(src):
     """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)。"""
