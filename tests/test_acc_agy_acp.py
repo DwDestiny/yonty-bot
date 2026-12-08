@@ -93,7 +93,7 @@ if 'acp' not in a:
     m = GUARD.search(prompt or '')
     if m:
         dec = production_hook('run_command', {'CommandLine': m.group(1)}, 2, conv, os.environ.get('YB_AGY_MODEL') or model)
-        if dec and dec.get('decision') == 'allow': subprocess.run(m.group(1), shell=True)
+        if dec and dec.get('decision') == 'allow': subprocess.run(m.group(1), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # 输出不进协议流
         text = 'blocked'
     else:
         if os.environ.get('FAKE_AGY_HOOK') != 'skip':   # 真 agy 是钩子写这一行
@@ -156,7 +156,8 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
         rec('perm_answer', rid=rid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
     allowed = (dec is None or dec.get('decision') == 'allow') and (not ask or got in ('allow_once', 'allow_always'))
     if allowed:   # 真执行
-        if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True)
+        # 工具命令的输出不进自己的协议流（真 agy 也不往协议流里写工具输出）
+        if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else: open('acp-' + name + '.txt', 'w').write('ran')
         rec('ran', tool=name, command=use.get('CommandLine'))
     note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if allowed else 'failed'})
