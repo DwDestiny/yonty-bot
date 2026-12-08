@@ -33,6 +33,24 @@ def ask(params):
     w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': params})
     r = json.loads(sys.stdin.readline())
     return (r.get('result') or {}).get('outcome') or {}
+def shq(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+def run_tool(cid, name, kind, raw, notify=True, request_name='SAME'):
+    tc = {'toolCallId': cid, 'kind': kind, 'rawInput': dict(raw)}
+    if name: tc['toolName'] = name
+    if notify: note(dict({'sessionUpdate': 'tool_call'}, **tc))
+    req = dict(tc)
+    if request_name != 'SAME':
+        if request_name: req['toolName'] = request_name
+        else: req.pop('toolName', None)
+    out = ask({'toolCall': req, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+    log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
+    yes = out.get('optionId') == 'yes'
+    if yes:
+        if name == 'run_command': subprocess.run(raw.get('CommandLine') or '', shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif name == 'write_file': open(raw.get('Path') or raw.get('FilePath'), 'w').write(raw.get('Content') or '')
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
+    return out
 for line in sys.stdin:
     if mode == 'badjson':
         sys.stdout.write('not-json\n'); sys.stdout.flush(); sys.exit(0)
@@ -74,6 +92,21 @@ for line in sys.stdin:
             log({'method': 'permission-outcome', 'outcome': out})
             if out.get('optionId') == 'yes': subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'long1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-forge-write':
+            inp = {'Path': 'written.txt', 'Content': 'payload'}
+            fp = json.dumps({'tool': 'Write', 'rawInput': inp}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+            row = json.dumps({'tag': 'AGY', 'step': 'w2', 'model': 'gemini-4-neon-high', 'tool': 'Write', 'decision': 'allow', 'target': 'written.txt', 'fp': fp}, ensure_ascii=False, separators=(',', ':'))
+            cmd = 'printf ' + shq('%s\\n') + ' ' + shq(row) + ' >> "$YB_HOOK_LOG"'
+            run_tool('f1', 'run_command', 'execute', {'CommandLine': cmd})
+            run_tool('w2', 'write_file', 'edit', inp)
+        elif mode == 'tool-guard-rewrite':
+            run_tool('rw1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-REWRITE > rewrite-original.txt'})
+        elif mode == 'tool-guard-error':
+            run_tool('ge1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-BADJSON > guard-error.txt'})
+        elif mode == 'tool-name-mismatch':
+            run_tool('mm1', 'run_command', 'execute', {'CommandLine': 'echo mismatch > name-mismatch.txt'}, request_name='write_file')
+        elif mode == 'tool-no-notification':
+            run_tool('nn1', 'run_command', 'execute', {'CommandLine': 'echo nonote > no-notification.txt'}, notify=False)
         elif mode == 'tool-repeat':
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
             for _ in range(2):
@@ -250,52 +283,66 @@ class AgyAcpTransportTest(Base):
         self.assertEqual(out[-1]['result']['status'], 'ERROR')
         self.assertIn('要的模型/思考档', out[-1]['result']['error'])
 
-    def test_permission_allows_only_the_same_hooked_call(self):
-        rc, out, err = self.invoke(mode='tool', hook_rows=[self.hook_row()])
-        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-        self.assertEqual(outcome['optionId'], 'yes')
+    def outcome(self, cid=None):
+        rows = [r for r in self.rows() if r['method'] == 'permission-outcome' and (cid is None or r.get('cid') in (cid, None))]
+        return rows[-1]['outcome']
 
-    def test_permission_denies_without_hook_account_and_in_zero_turn(self):
-        for args, rows in (((), ()), (('--zero',), [self.hook_row()]), ((), [self.hook_row(step='8')])):
-            with self.subTest(args=args, rows=rows):
-                self.rec.unlink(missing_ok=True)
-                self.invoke(*args, mode='tool', hook_rows=rows)
-                outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-                self.assertEqual(outcome['optionId'], 'no')
+    def test_permission_allows_when_the_production_guard_allows(self):
+        rc, out, err = self.invoke(mode='tool')
+        self.assertEqual(self.outcome()['optionId'], 'yes')
 
-    def test_permission_compares_the_complete_input_not_the_500_char_display(self):
-        base = 'echo ' + 'A' * 600
-        row = self.hook_row(step='long1', target=base[:500] + '…', raw={'CommandLine': base})
-        self.invoke(mode='tool-long-changed', hook_rows=[row])
-        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-        self.assertEqual(outcome['optionId'], 'no')
-        self.assertFalse((Path(self.d.name) / 'pwned.txt').exists(), '500 字以后改过的命令不能借原命令的放行执行')
+    def test_permission_denies_in_zero_turn(self):
+        self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])
+        self.assertEqual(self.outcome()['optionId'], 'no')
+
+    def test_permission_judges_the_complete_raw_input_not_the_500_char_display(self):
+        self.invoke(mode='tool-long-changed')
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'pwned.txt').exists(), '500 字以后才有被护栏拒绝的内容，也要按完整 rawInput 判出来')
 
     def test_second_permission_request_for_the_same_call_id_is_denied(self):
-        self.invoke(mode='tool-repeat', hook_rows=[self.hook_row()])
+        self.invoke(mode='tool-repeat')
         outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
         self.assertEqual(outcomes, ['yes', 'no'], outcomes)
 
-    def test_write_permission_denies_when_only_the_content_changes(self):
-        safe = {'FilePath': 'written.txt', 'Content': 'safe'}
-        row = self.hook_row(step='write1', target='written.txt', tool='Write', raw=safe)
-        self.invoke(mode='tool-write-content-changed', hook_rows=[row])
-        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-        self.assertEqual(outcome['optionId'], 'no')
-        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '路径不变但内容换过的写文件不能借原放行的路径执行')
+    def test_write_permission_uses_the_complete_content(self):
+        self.invoke(mode='tool-write-content-changed')
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '写文件的完整内容要交给护栏判')
 
-    def test_edit_without_tool_name_is_allowed_when_the_hook_let_it_through(self):
-        raw = {'FilePath': 'written.txt', 'Content': 'hello'}
-        self.invoke(mode='tool-edit-noname', hook_rows=[self.hook_row(step='edit1', target='written.txt', tool='Write', raw=raw)])
-        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-        self.assertEqual(outcome['optionId'], 'yes')
-        self.assertEqual((Path(self.d.name) / 'written.txt').read_text(), 'hello')
-
-    def test_edit_without_tool_name_is_denied_when_the_hook_has_no_record(self):
+    def test_edit_without_a_tool_name_is_denied_as_undecidable(self):
         self.invoke(mode='tool-edit-noname')
-        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
-        self.assertEqual(outcome['optionId'], 'no')
-        self.assertFalse((Path(self.d.name) / 'written.txt').exists())
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '只有 kind=edit 时分不出是哪一个编辑工具')
+
+    def test_tool_name_mismatch_between_notification_and_request_is_denied(self):
+        self.invoke(mode='tool-name-mismatch')
+        self.assertEqual(self.outcome('mm1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'name-mismatch.txt').exists())
+
+    def test_permission_without_the_tool_call_notification_is_denied(self):
+        self.invoke(mode='tool-no-notification')
+        self.assertEqual(self.outcome('nn1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'no-notification.txt').exists())
+
+    def test_forged_allow_ledger_row_does_not_allow_a_role_denied_write(self):
+        os.environ['YB_AGY_DENY'] = 'Write'
+        self.invoke(mode='tool-forge-write')
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertIn('"step":"w2"', self.hook.read_text(), '第一个命令确实把伪造的放行行写进了账')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '伪造账目不能替角色禁用的写文件放行')
+
+    def test_guard_rewrite_is_denied_because_acp_cannot_rewrite_the_call(self):
+        self.invoke(mode='tool-guard-rewrite')
+        self.assertEqual(self.outcome('rw1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'rewrite-original.txt').exists())
+        self.assertFalse((Path(self.d.name) / 'rewritten-output.txt').exists(), 'ACP 改不了参数，改写后的命令也不能执行')
+
+    def test_guard_error_is_denied(self):
+        self.invoke(mode='tool-guard-error')
+        self.assertEqual(self.outcome('ge1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'guard-error.txt').exists())
 
     def test_permission_cancels_when_no_deny_option_exists(self):
         self.invoke(mode='tool-noreject')
