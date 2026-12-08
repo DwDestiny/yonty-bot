@@ -556,8 +556,8 @@ FOREIGN_SLASH_WORDS = {"retry", "project", "helpme", "compact", "init", "login",
 
 
 def typo_hits(token, cands):
-    """只差一两个字符的候选。输入是某条命令的前缀（或反过来）、或属于别的编程 CLI / 机器人常见命令时整体不猜。"""
-    if any(token.startswith(c) or c.startswith(token) for c in cands): return []
+    """只差一两个字符的候选。输入在已知命令后面多尾巴、或属于别的编程 CLI / 机器人常见命令时整体不猜。"""
+    if any(token.startswith(c) for c in cands): return []
     if token[1:].lower() in FOREIGN_SLASH_WORDS: return []
     out = []
     for c in cands:
@@ -581,7 +581,7 @@ def unknown_command(ev, text):
     if token in KNOWN_SLASH_TOKENS: return None   # 认识的命令写错参数由它自己的用法提示管；/tasks please 这类也照常给主控
     owner, private = br.is_owner(ev), ev.get("chat_type") == "p2p"
     hit = typo_hits(token, slash_candidates(owner, private))
-    shown = join_words(f"{br.BT}{x}{br.BT}" for x in hit)
+    shown = join_words(hit)
     choices = tasks.tr("help.suggest", choices=shown) if hit else tasks.tr("help.unknown_help", help=br.BT + "/help" + br.BT)
     return tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=choices, plain=tasks.tr("help.unknown_plain"))
 
