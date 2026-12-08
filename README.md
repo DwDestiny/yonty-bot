@@ -235,7 +235,7 @@
 
 - 会话内容、读到的代码、前文和旁听消息，由 `claude` 发给 Anthropic。飞书群默认带最近 2 小时最多 20 条前文，私聊带 24 小时。企业微信没有前文。
 - 每天查一次更新，访问官方 npm 源、GitHub 和源码仓库。
-- 可选的判断接口（配置里叫 `decide`）默认关。`decide.enabled` 一改成 `true`，模板里的 `points.ambient` 是 `shadow`，**旁听判断就开始外发**。`shadow` 的意思是结果只记录、不生效，内容照样发出去。
+- 可选的判断接口（配置里叫 `decide`）默认关。`decide.enabled` 一改成 `true`，模板里的 `points.ambient` 是 `shadow`，旁听判断就开始跑；缺省后端 `rules` 在本机判断，不外发。`shadow` 的意思是结果只记录、不生效；换成外部后端时，内容照样发出去。
 
 <details>
 <summary><b>判断接口打开后发什么、发到哪里、怎么关</b></summary>
@@ -244,7 +244,7 @@
 - **`points.task`（派活，模板里没有，要自己加）**：任务标题和完整任务书，最多 2 万字。只有 `jev` 后端会发，只对服务自动定模型的开发活。同事派的，你批准之前就会发。
 
 - 消息文字和任务书里的密钥按格式替换。手机号、邮箱、IP 原样发。
-- 后端选 `jev` 发给外部接口，这是默认值。选 `openai` 发给你填的地址，选 `haiku` 时旁听内容由本机 `claude` 发给 Anthropic，选 `rules` 只在本地判断。
+- 缺省后端 `rules` 只在本地判断。选 `jev` 发给外部接口，选 `openai` 发给你填的地址，选 `haiku` 时旁听内容由本机 `claude` 发给 Anthropic。
 - 要关：把 `decide.enabled` 设成 `false`，或者把对应的 `points.*` 改成 `off`，然后重启服务。
 
 </details>

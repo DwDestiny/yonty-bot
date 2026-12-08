@@ -237,7 +237,7 @@ How jobs move and report back:
 
 - Session content, code it has read, earlier messages and listen-mode messages are sent by `claude` to Anthropic. A Feishu group gets up to 20 messages from the last 2 hours by default, and a private chat gets 24 hours. WeCom has no earlier messages.
 - It checks for updates once a day, which reaches the official npm registry, GitHub and the source repository.
-- The optional decision API (called `decide` in the config) is off by default. As soon as `decide.enabled` is changed to `true`, the template has `points.ambient` set to `shadow`, and **listen-mode decisions start going out**. `shadow` means the result is only recorded and has no effect, but the content is still sent.
+- The optional decision API (called `decide` in the config) is off by default. As soon as `decide.enabled` is changed to `true`, the template has `points.ambient` set to `shadow`, and listen-mode decisions start running. The default `rules` backend decides locally and sends nothing out. `shadow` means the result is only recorded and has no effect; if you switch to an external backend, the content is still sent.
 
 <details>
 <summary><b>What the decision API sends, where it goes, and how to turn it off</b></summary>
@@ -246,7 +246,7 @@ How jobs move and report back:
 - **`points.task` (task dispatch; not in the template, add it yourself):** The task title and the full task brief, at most 20,000 characters. Sent only by the `jev` backend, and only for development jobs where the service picks the model. For a task a teammate gave, it is sent before you approve.
 
 - Secrets in message text and task briefs are replaced by pattern. Phone numbers, email addresses and IPs are sent as they are.
-- The `jev` backend sends to an external API, and this is the default. `openai` sends to the address you set. With `haiku`, listen-mode content is sent to Anthropic by the local `claude`. `rules` decides locally only.
+- The default `rules` backend decides locally only. `jev` sends to an external API, and `openai` sends to the address you set. With `haiku`, listen-mode content is sent to Anthropic by the local `claude`.
 - To turn it off: set `decide.enabled` to `false`, or set the matching `points.*` to `off`, then restart the service.
 
 </details>
