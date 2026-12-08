@@ -3038,6 +3038,7 @@ def models_text(src, name="", refresh=False):
         if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
         else: out.append(head + f"{state}；模型 {sel}")
         if info.get("program"): out.append("  程序：" + info["program"])
+        if info.get("transport"): out.append("  " + tr("agents.transport", transport=info["transport"]))
         if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
         elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
         if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
