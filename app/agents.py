@@ -1381,7 +1381,7 @@ def agy_acp(argv, stdin, stdout):
             note = tool_calls.get(tid)
             hook = decisions.row(tid) or {}
             verified = tid in permission_allowed
-            if u.get("status") == "completed" and not verified and tid not in permission_seen and not hook and note:
+            if u.get("status") == "completed" and not verified and tid not in permission_seen and note:
                 ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
                 fp = _agy_workspace_read_path(note[0], note[1], ws)
                 if fp:
