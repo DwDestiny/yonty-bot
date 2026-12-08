@@ -550,31 +550,37 @@ def repo_root(ws):
     return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
 
 
-def agy_foreign_above(ws):
-    """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
-    取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
+def _instance_root_from_env():
+    """FCB_CONFIG 推出实例根目录；没有这份环境就是不是服务的一轮，返回空串。"""
+    cfg = os.environ.get("FCB_CONFIG") or ""
+    if not cfg: return ""
+    return os.path.realpath(os.path.dirname(os.path.realpath(os.path.expanduser(cfg))))
+
+
+def _agy_scan_to_boundary(ws, boundary):
+    """扫 ws 的上级到 boundary（含 boundary）里的 agy 配置目录。ws 自己的配置由开工前核对，不在这里算外来。"""
+    d = os.path.dirname(ws)
+    while _under(d, boundary):
+        for n in AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+        if d == boundary: break
+        up = os.path.dirname(d)
+        if up == d: break
+        d = up
+    return ""
+
+
+def agy_foreign_above(ws, inst_root=""):
+    """ws 上级的别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
+    在 git 仓库里查到仓库根；不在仓库里只查到实例根（含实例根），不再往上碰主人自己的全局配置。实例根由服务给，
+    外壳里没有时从初始环境 FCB_CONFIG 推；既不归仓库也不归实例的临时目录不在这里扫（零工具单轮另有 foreign_above 查到根）。"""
     ws = os.path.realpath(ws)
     top, err = repo_root(ws)
-    if err or not top: return "", err
-    d = ws
-    while d != top and d.startswith(top + os.sep):
-        d = os.path.dirname(d)
-        for n in AGY_DOTDIRS:
-            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
-    return "", ""
-
-
-def agy_foreign_deep(ws):
-    """权限应答前的保守上级检查：先按仓库根的口径查；没查到再从工作区的上一级一路查到根。工作区自己的 .agents 是服务钉下的，不算外来。"""
-    hit, err = agy_foreign_above(ws)
-    if hit or err: return hit, err
-    d = os.path.dirname(os.path.realpath(ws))
-    while True:
-        for n in AGY_DOTDIRS:
-            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
-        up = os.path.dirname(d)
-        if up == d: return "", ""
-        d = up
+    if err: return "", err
+    if top: return _agy_scan_to_boundary(ws, top), ""
+    inst = os.path.realpath(inst_root) if inst_root else _instance_root_from_env()
+    if not inst or not _under(ws, inst): return "", ""
+    return _agy_scan_to_boundary(ws, inst), ""
 
 
 def foreign_above(ws):
@@ -936,10 +942,11 @@ def _agy_fingerprint(tool, raw):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
-def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why=""):
-    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why。"""
+def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why="", source=""):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why；source 标出不是钩子当场判的来源。"""
     row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1], "fp": str(fp or "")}
     if why: row["why"] = str(why)
+    if source: row["source"] = str(source)
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
 
 
@@ -1228,7 +1235,7 @@ def agy_hook_spec():
     return {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
 
 
-AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
+AGY_TIERS = ("low", "medium", "high", "xhigh")
 AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
 AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
 # 每家的规则文件有没有上限、文件头，写在适配器类的 rules_max / rules_head 上，给 rules_size 读（拼法和字节核对只有它一处）。
@@ -1284,7 +1291,19 @@ def _agy_acp_tool(u):
     name = u.get("toolName") or u.get("name") or meta.get("antigravity/toolName") or meta.get("toolName") or ""
     kind = u.get("kind") or ""
     if not name: name = {"execute": "run_command", "read": "read_file"}.get(kind, kind)
-    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), (u.get("rawInput") or {}) if isinstance(u.get("rawInput"), dict) else {}
+    raw = u.get("rawInput") if isinstance(u.get("rawInput"), dict) else u.get("args")
+    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), dict(raw) if isinstance(raw, dict) else {}
+
+
+def _agy_workspace_read_path(name, raw, ws):
+    """没问权限、没过钩子就已经跑完的调用里，唯一能放过的形状：Read 类工具读本轮工作区内的文件。
+    路径按本轮工作区归一并取 realpath：软链指出工作区、.. 出去、参数别名打架、认不出路径都判不出来，返回空串。"""
+    if AGY_TOOLS.get(name or "") != "Read" or not isinstance(raw, dict): return ""
+    cl, conflict = _merge_aliases(raw, _agy_keymap("Read"))
+    if conflict or not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return ""
+    ws = os.path.realpath(ws)
+    fp = os.path.realpath(os.path.join(ws, os.path.expanduser(cl["file_path"])))
+    return fp if _under(fp, ws) else ""
 
 
 def agy_acp(argv, stdin, stdout):
@@ -1314,7 +1333,7 @@ def agy_acp(argv, stdin, stdout):
         errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
     permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
-    config_changed = [""]
+    config_changed, posthoc_cancel = [""], [""]
     def workspace_config_changed(ws):
         """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
         if config_changed[0]: return True
@@ -1329,10 +1348,33 @@ def agy_acp(argv, stdin, stdout):
         if not expected or current != expected:
             config_changed[0] = tr("agents.agy_workspace_changed")
         if not config_changed[0]:
-            up, up_err = agy_foreign_deep(ws)
+            up, up_err = agy_foreign_above(ws)
             if up_err: config_changed[0] = tr("agents.git_error.agy_check", error=up_err)
             elif up: config_changed[0] = tr("agents.agy_foreign_config", path=up)
         return bool(config_changed[0])
+    def cancel_unapproved_tool():
+        """已经执行、服务又没有放行的工具调用：发 ACP 取消；最后的失败原因优先用更具体的配置改动原因。"""
+        if not posthoc_cancel[0]: posthoc_cancel[0] = tr("agents.agy_unmediated_tool")
+        client.cancel(sidbox[0])
+    def tool_update_matches(u, note):
+        """tool_call_update 里带回来的名字、kind、rawInput/args 必须和 tool_call 是同一个形状；没带的字段不补猜。"""
+        uname = _agy_acp_tool(u)[1]
+        if uname != "?" and uname != note[0]: return False
+        if "kind" in u and str(u.get("kind") or "") != note[2]: return False
+        for key in ("rawInput", "args"):
+            if key in u and (not isinstance(u.get(key), dict) or not _same_json_value(u.get(key), note[1])): return False
+        return True
+    def posthoc_read_path(tid, note, ws):
+        """没问权限就完成的调用能不能按工作区内只读放过：形状、零工具、账目、上级配置、生产护栏全过才给路径。"""
+        if o.zero or os.environ.get("YB_ZERO_TOOLS") == "1" or tid in tool_call_conflicts or note[2] != "read": return "", ""
+        if workspace_config_changed(ws): return "", ""
+        fp = _agy_workspace_read_path(note[0], note[1], ws)
+        if not fp: return "", ""
+        mapped = AGY_TOOLS.get(note[0]) or (note[0] if note[0] and note[0] in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+        full_fp = _agy_fingerprint(mapped, note[1]) if mapped else ""
+        if not mapped or decisions.denied(tid, full_fp): return "", ""
+        dec, _tool, _target, _raw_final = _agy_decide(note[0], note[1], ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
+        return (fp, full_fp) if dec.get("decision") == "allow" and not dec.get("overwrite") else ("", "")
     def permission(params):
         tc = params.get("toolCall") or {}
         tid, req_name = str(tc.get("toolCallId") or tc.get("id") or ""), _agy_acp_tool(tc)[1]
@@ -1369,19 +1411,40 @@ def agy_acp(argv, stdin, stdout):
             emit(event="step_update", step_update={"step_type": "agent_response", "state": "ACTIVE", "text_delta": u["content"].get("text") or ""})
         elif k == "tool_call":
             tid, name, raw = _agy_acp_tool(u)
+            kind = str(u.get("kind") or "")
             if tid:
                 old = tool_calls.get(tid)
-                if old and old[0] != name: tool_call_conflicts.add(tid)
-                else: tool_calls[tid] = (name, raw)
+                if old and (old[0] != name or old[2] != kind or not _same_json_value(old[1], raw)): tool_call_conflicts.add(tid)
+                else: tool_calls[tid] = (name, raw, kind)
             emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
         elif k == "usage_update":
             for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):
                 usage[dk] = max(usage[dk], u.get(sk) or u.get(dk) or 0)
         elif k == "tool_call_update" and u.get("status") in ("completed", "failed"):
-            tid = str(u.get("toolCallId") or u.get("id") or "")
+            tid, uname = str(u.get("toolCallId") or u.get("id") or ""), _agy_acp_tool(u)[1]
+            note = tool_calls.get(tid)
             hook = decisions.row(tid) or {}
-            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": u.get("toolName") or "",
-                                                   "hook_verified": tid in permission_allowed, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
+            verified = tid in permission_allowed
+            hook_error = ""
+            unapproved = u.get("status") == "completed" and not verified
+            if unapproved and tid not in permission_seen and note and tool_update_matches(u, note):
+                ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+                try:
+                    fp, full_fp = posthoc_read_path(tid, note, ws)
+                    if fp:
+                        try:
+                            model = os.environ.get("YB_AGY_MODEL") or o.model
+                            _write_agy_hook_log(os.environ.get("YB_HOOK_LOG") or "", tid, model, "Read", "allow", fp, full_fp,
+                                                tr("agents.agy_unhooked_workspace_read"), source=tr("agents.agy_posthoc_source"))
+                        except (OSError, ValueError, TypeError, RecursionError) as e:
+                            hook_error = type(e).__name__ + ": " + str(e)
+                        else:
+                            verified = True
+                except Exception as e:
+                    hook_error = type(e).__name__ + ": " + str(e)
+            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": uname if uname != "?" else (note[0] if note else ""),
+                                                   "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model, "hook_error": hook_error})
+            if unapproved and not verified: cancel_unapproved_tool()
     try:
         init = client.initialize()
         if o.session:
@@ -1409,7 +1472,7 @@ def agy_acp(argv, stdin, stdout):
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
-        if config_changed[0]: return fail(config_changed[0])
+        if config_changed[0] or posthoc_cancel[0]: return fail(config_changed[0] or posthoc_cancel[0])
         emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
         stop = r.get("stopReason") or ""
         if stop in ("end_turn", "max_tokens", "max_turn_requests"):
@@ -1418,9 +1481,9 @@ def agy_acp(argv, stdin, stdout):
             emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
         done[0] = True
     except acp.AcpError as e:
-        fail(config_changed[0] or acp_reason(e))
+        fail(config_changed[0] or posthoc_cancel[0] or acp_reason(e))
     except (OSError, ValueError) as e:
-        fail(config_changed[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
     finally:
         try: client.close(sidbox[0], cancel=not done[0])
         finally:
@@ -1490,9 +1553,9 @@ class Agy:
         """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
         return _agy_config_hashes(wt)
 
-    def _foreign(self, ws):
-        """工作区上级到仓库根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
-        return agy_foreign_above(ws)
+    def _foreign(self, ws, inst_root=""):
+        """工作区上级到仓库根或实例根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
+        return agy_foreign_above(ws, inst_root)
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
@@ -1502,7 +1565,7 @@ class Agy:
         except (OSError, ValueError): mine = {}
         if now is None: return "工作区里 agy 的配置目录有软链接"
         if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-        up, up_err = self._foreign(ws)
+        up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""))
         if up_err: return tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
         if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
         try:

@@ -424,7 +424,7 @@ FAKE_AGY = textwrap.dedent('''
         'status': subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True).stdout}) + '\\n')
     prompt = json.loads(sys.stdin.readline())['message']['content']   # 官方 --input-format stream-json：提示从标准输入来
     m0, eff = a[a.index('--model') + 1], (a[a.index('--effort') + 1] if '--effort' in a else '')
-    if eff and m0.rpartition('-')[2] in ('low', 'medium', 'high', 'xhigh', 'max'):   # 真 agy：模型名自带档位又给 --effort，拒收（#127）
+    if eff and m0.rpartition('-')[2] in ('low', 'medium', 'high', 'xhigh'):   # 真 agy：模型名自带档位又给 --effort，拒收（#127）
         print('invalid model selection (--model "%s" --effort "%s")' % (m0, eff), file=sys.stderr); sys.exit(2)
     mode, model = os.environ.get('FCB_MODE', 'ok').replace('hookmodel', 'ok'), os.environ.get('FCB_MODEL') or (m0 + '-' + eff if eff else m0)   # 不带档位的按 --effort 补上
     cid = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv_1'

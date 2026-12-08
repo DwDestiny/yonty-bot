@@ -26,6 +26,7 @@ class Client:
         self.p = proc
         self.q, self._send_lock, self._nid, self._closed = queue.Queue(), threading.Lock(), [0], False
         self._cancel_sent = set()
+        self._cancel_replied = threading.Event()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
@@ -49,6 +50,8 @@ class Client:
                     self._fatal(AcpError("bad_json")); return
                 if not isinstance(obj, dict):
                     self._fatal(AcpError("bad_json")); return
+                r = obj.get("result")
+                if isinstance(r, dict) and r.get("stopReason") == "cancelled": self._cancel_replied.set()
                 self.q.put(("msg", obj))
         except (OSError, ValueError) as e:
             self._fatal(AcpError("io", str(e)))
@@ -127,12 +130,17 @@ class Client:
         os.write(self.p.stdin.fileno(), data)
 
     def stop(self, sid=""):
-        """停这一轮：先 cancel，等最多 5 秒；还活着就杀整个进程组。"""
+        """停这一轮：先 cancel；对端回报 stopReason=cancelled 后关 stdin。总共最多等 5 秒，还活着就杀整个进程组。"""
         self.cancel(sid)
         end = time.time() + CANCEL_WAIT_S
+        stdin_closed = False
         while time.time() < end:
             if self.p.poll() is not None: return
+            if not stdin_closed and self._cancel_replied.is_set() and not self.p.stdin.closed:
+                self.p.stdin.close()
+                stdin_closed = True
             time.sleep(0.05)
+        if not stdin_closed and not self.p.stdin.closed: self.p.stdin.close()
         self.kill_group()
 
     def kill_group(self):
