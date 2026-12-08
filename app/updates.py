@@ -29,12 +29,6 @@ def _tzmod():
 
 tzone = _tzmod()
 
-def tr(key, **kw):
-    i18n = importlib.import_module("i18n") if "i18n" in sys.modules else _tzmod()
-    if not hasattr(i18n, "tr"):
-        spec = importlib.util.spec_from_file_location("fcb_i18n_updates", os.path.join(ROOT, "i18n.py")); i18n = importlib.util.module_from_spec(spec); spec.loader.exec_module(i18n)
-    return i18n.tr(i18n.language(inst_cfg()), key, **kw)
-
 
 def _i18n():
     spec = importlib.util.spec_from_file_location("fcb_i18n_updates", os.path.join(ROOT, "i18n.py"))
