@@ -835,6 +835,7 @@ TEXT = {
     "agents.zero_pipe_error": {"zh": "{agent} 的 {stream} 管道读写出错（{error}），零工具单轮按没跑成交回", "en": "the {stream} pipe of {agent} failed ({error}); the zero-tool turn is reported as not finished"},
     "agents.zero_report_missing": {"zh": "{agent} 的看护进程没报上被测程序的进程组，不能确认围栏边界；这一轮按没跑成交回", "en": "the supervisor of {agent} did not report the tested program's process group, so the fence boundary cannot be confirmed; this turn is reported as not finished"},
     "agents.none_available": {"zh": "没有", "en": "none"},
+    "agents.auto_dev_roles_only": {"zh": "自动选只接开发的活", "en": "auto-selection only takes development work"},
     "agents.explicit_unknown": {"zh": "点名要 {name}，但没有这个智能体。现在可用于这个项目的有：{avail}。", "en": "{name} was explicitly requested, but there is no such agent. Available for this project: {avail}."},
     "agents.explicit_unavailable": {"zh": "点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。", "en": "{label} was explicitly requested, but {why}. Available for this project: {avail}."},
     "agents.task_out_of_scope": {"zh": "这件活不在它的接手范围里", "en": "this task is outside what it can take"},

@@ -345,8 +345,10 @@ class AgentTest(unittest.TestCase):
         pm = {'model': 'sonnet', 'effort': 'high', 'auto_model': True}
         f = lambda owner=True, pm=pm, **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, owner, '')[0].get('agent')
         self.assertEqual(f(), 'zcode')
-        for k in ({'agent': 'claude'}, {'verify': ''}, {'role': '评审'}, {'accept': True}, {'repo': '/x'}, {'title': '改登录'}, {'files': ['a.vue']}):
+        for k in ({'agent': 'claude'}, {'verify': ''}, {'role': '评审'}, {'accept': True}, {'title': '改登录'}, {'files': ['a.vue']}):
             self.assertIsNone(f(**k), k)
+        self.assertEqual(f(repo='/x'), 'zcode', '仓库不按智能体划：权限跟成员走，没点名的活也不看智能体配置里的仓库')
+        self.assertEqual(f(role='评审', agent='zcode'), 'zcode', '点名了，角色就不是闸门')
         self.assertEqual(f(owner=False), 'zcode', '同事派的也一样：服务是主人一个人的助理'); self.assertIsNone(f(pm=dict(pm, auto_model=False))); self.assertIsNone(f(pm=dict(pm, jev={'risk': 0.8}))); self.assertIsNone(f(pm=dict(pm, jev={'risk': 0.35})))   # 以前 0.35 起用 opus、不给 ZCode，这条线没动
         self.assertEqual(f(title='改登录', agent='zcode'), 'zcode', '点名了就不按关键词挡')
         self.e.task(agent_first='zcode', status='cancelled'); self.e.task(agent_first='zcode', agent_out='infra', status='done')
@@ -892,7 +894,8 @@ time.sleep(30)
         self.assertEqual(tk.agents.explicit_agent_error(tk, 'agy', str(self.e.repo)), ('agy', ''))
         self.assertEqual(tk.agents.explicit_agent_error(tk, 'antigravity', '别的项目'), ('agy', ''))
         self.assertEqual([x['name'] for x in tk.agents.available(tk, '/somewhere/else') if x['usable'] and x['in_repo']], ['claude', 'agy'])
-        self.assertTrue(all('agy' in (x or '').lower() or 'Antigravity' in (x or '') for x in [self.t.agents.task_agent_availability(tk, '/somewhere/else')][1:2]))
+        avail = self.t.agents.task_agent_availability(tk, '/somewhere/else')
+        self.assertTrue(any('agy' in a.lower() or 'antigravity' in a.lower() for a in avail), avail)
         d = tk.agents.default_for(tk, 'task_run', '/somewhere/else', skip=())
         self.assertNotIn('not_in_repo', [s['status'] for s in d.get('skipped') or []], d)
         # 接不了的原因里只说能力：没有“试点”“可用范围”

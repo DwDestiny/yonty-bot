@@ -3514,6 +3514,7 @@ def pick(tk, d, pm, owner, ex):
     if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return no_choice("")
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
     if hard: return no_choice(hard)
+    if not want and (d.get("role") or "") not in tk.AUTO_ROLES: return no_choice(tr("agents.auto_dev_roles_only"))   # 自动选只拿开发的活（系统自己挑活时的保守规矩，不是按智能体划的权限）；点名的只看边界
     if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice("要用更强的模型")
     if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，自动选只拿小活比
     if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice("没跑成的满 5 个，先查原因")
