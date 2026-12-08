@@ -884,6 +884,22 @@ def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why=""):
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
 
 
+def _agy_hook_workspace(env):
+    """agy 钩子这一轮的工作区：(路径判断用的 cwd, 能不能拿它核对 agy 报的 cwd)。
+    生产上由服务写进 YB_AGY_WORKSPACE（任务轮是任务工作树，对话轮是这个会话自己的工作区）。没有这份环境时，只有钩子进程的 cwd
+    是工作区配置目录（实测是 <工作区>/.agents）才能推出工作区；别的直接调用没有可靠基准，只判路径、不判 cwd 不一致。"""
+    configured = str(env.get("YB_AGY_WORKSPACE") or "")
+    if configured: return os.path.realpath(os.path.expanduser(configured)), True
+    here = os.path.realpath(os.getcwd())
+    if os.path.basename(here) in AGY_DOTDIRS: return os.path.realpath(os.path.dirname(here)), True
+    return here, False
+
+
+def _agy_reported_workspace(reported, workspace):
+    """agy 报来的 cwd 归一成真实路径；相对路径按这轮的工作区算，不按钩子进程当时所在的目录算。"""
+    return os.path.realpath(os.path.join(workspace, os.path.expanduser(reported)))
+
+
 def _agy_hook_row(line):
     """一行结构化 agy 钩子账；不是 JSON、不是这套字段都不算。"""
     try: row = json.loads(line)
@@ -945,14 +961,13 @@ def agy_hook(stdin, env=None):
         if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
         name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
-        cwd = os.path.realpath(os.getcwd())   # 服务给这轮会话的工作区就是外壳的 cwd；agy 报的 cwd 只用来核对，不能拿它改判路径
+        cwd, check_cwd = _agy_hook_workspace(env)   # 路径判断只用服务给这轮的工作区；agy 报的 cwd 只用来核对，不能拿它改判路径
+        mismatched = check_cwd and bool(reported_cwd) and _agy_reported_workspace(reported_cwd, cwd) != cwd   # 没报 cwd：按工作区算，不拒
         tool, target, raw_final = name or "?", "", dict(args)
         dec = no("没跑完")
         try:
-            if os.path.realpath(os.path.expanduser(reported_cwd)) != cwd:
-                dec = no(tr("agents.agy_cwd_mismatch"))
-            else:
-                dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
+            dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
+            if mismatched and dec.get("decision") == "allow": dec = no(tr("agents.agy_cwd_mismatch"))   # 护栏已经拒的，保留护栏更具体的原因
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
@@ -1067,7 +1082,8 @@ def agy_acp(argv, stdin, stdout):
                     and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero):
                 env = dict(os.environ, YB_HOOK_LOG="/dev/null")   # 这次只是复核，不往真钩子账里写；账只记 agy 真经过钩子的调用
                 env.setdefault("YB_AGY_MODEL", o.model)
-                dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, os.getcwd(), o.model, sidbox[0], env)
+                ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+                dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, o.model, sidbox[0], env)
                 allow = dec.get("decision") == "allow" and not dec.get("overwrite")
         except Exception:
             allow = False
@@ -1171,7 +1187,7 @@ class Agy:
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
-    def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
+    def __init__(self, conf=None): self.conf, self.refused, self.workspace = conf or {}, "", ""
 
     def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
@@ -1276,7 +1292,9 @@ class Agy:
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
              "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
-        return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+        out = dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+        out["YB_AGY_WORKSPACE"] = os.path.realpath(t["worktree"])   # 护栏核对工作区的基准只能由服务定，配置里额外带的 env 不能盖掉
+        return out
 
     def command(self, tk, t, prompt, resume, fork, box):
         """原样的 agy -p，不套 bwrap（box 只给服务自己的验证和 git 用）。工作树里的配置不对就不起 agy，Stream 带着原因，服务按没跑成换 Claude。"""
@@ -1306,6 +1324,7 @@ class Agy:
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
+        self.workspace = os.path.realpath(ws)
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
@@ -1314,6 +1333,7 @@ class Agy:
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
         （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
+        self.workspace = os.path.realpath(ws)
         if schema and self.transport() == "acp": return None, "", tr("agents.acp_no_structured")
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
@@ -1321,7 +1341,9 @@ class Agy:
         return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True), self.stdin(prompt), ""
 
     def chat_env(self, model, hook_log):
-        return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+        if self.workspace: e["YB_AGY_WORKSPACE"] = self.workspace
+        return e
 
     def zero_env(self, model, hook_log):
         """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""

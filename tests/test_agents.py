@@ -786,22 +786,37 @@ time.sleep(30)
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
 
     def test_agy_hook_denies_reported_cwd_mismatch_and_accounts_why(self):
-        """工作目录以这轮外壳的 cwd（服务给的会话工作区）为准：agy 报的另一个目录，哪怕只是下一层，也拒；账目里写明原因。"""
+        """工作目录以服务写给这轮的环境为准：agy 报的另一个目录，哪怕只是下一层，也拒；没报不拒；软链按真实路径核对；账目里写明原因。"""
         log = self.e.base / 'cwd-mismatch.log'; log.write_text('')
         child = self.e.repo / 'subdir'; child.mkdir(exist_ok=True)
-        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home)
+        (self.e.repo / '.agents').mkdir(exist_ok=True)
+        link = self.e.base / 'repo-link'; os.symlink(self.e.repo, link, target_is_directory=True)
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
         def run(reported):
-            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(reported)})
-            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=data, capture_output=True, text=True, env=env, cwd=str(self.e.repo))
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL}
+            if reported is not None: ev['cwd'] = str(reported)
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo / '.agents'))
             return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
         good = run(self.e.repo)
         self.assertEqual(good['decision'], 'allow', good)
+        missing = run(None)
+        self.assertEqual(missing['decision'], 'allow', missing)
+        linked = run(link)
+        self.assertEqual(linked['decision'], 'allow', linked)
         bad = run(child)
         self.assertEqual(bad['decision'], 'deny', bad)
         self.assertIn('工作目录', bad.get('reason') or '')
+        ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git push origin bot/x'}}, 'stepIdx': 8, 'modelName': AGY_MODEL, 'cwd': str(child)}
+        r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True,
+                           env=dict(env, FCB_CHAT='1'), cwd=str(self.e.repo / '.agents'))
+        guarded = strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        self.assertEqual(guarded['decision'], 'deny', guarded)
+        self.assertIn('对话', guarded.get('reason') or '', guarded)
+        self.assertNotIn('工作目录', guarded.get('reason') or '', guarded)
         rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
-        self.assertEqual(rows[-1]['decision'], 'deny')
-        self.assertIn('工作目录', rows[-1].get('why') or '', rows[-1])
+        mismatch_row = next(x for x in rows if x['step'] == '7' and x['decision'] == 'deny')
+        self.assertIn('工作目录', mismatch_row.get('why') or '', mismatch_row)
+        self.assertIn('对话', rows[-1].get('why') or '', rows[-1])
 
     def test_agy_alias_collision_is_denied_in_both_orders(self):
         """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""
