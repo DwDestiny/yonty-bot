@@ -871,8 +871,8 @@ class TaskTest(unittest.TestCase):
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True
-        info = self.b.task_detail(t, True, True)   # 体验批 C：IM 里只给一条可复制的接手命令，完整命令由 tasks.py attach 解析
-        self.assertIn(f'终端接手：`<实例>/tasks.py attach {self.t.ref(t)}`', info)
+        info = self.b.task_detail(t, True, True, private=True)   # 体验批 C：IM 里只给一条可复制的接手命令，完整命令由 tasks.py attach 解析
+        self.assertIn(f'终端接手：`cd <实例> && python3 tasks.py attach {self.t.ref(t)}`', info)
         self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
         self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
         n2 = self.new_task()   # agents-seen.json 写不进去也只是少一行展示：任务这一轮照常跑完
@@ -1923,13 +1923,17 @@ class TerminalAttachTest(unittest.TestCase):
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
         return self.t.load(t['id'])
 
-    def test_im_gives_one_copyable_command_without_session_id(self):
+    def test_im_gives_one_copyable_command_and_full_path_only_in_the_folded_detail(self):
         t = self.started()
-        info = self.b.task_detail(t, True, True)
+        info = self.b.task_detail(t, True, True, private=True)
         line = [l for l in info.splitlines() if '终端接手' in l]
         self.assertEqual(len(line), 1, info)
-        self.assertRegex(line[0], r'^终端接手：`<实例>[^`]*tasks\.py attach proj#1`', line)   # 路径短写，不带会话号
-        self.assertEqual(line[0].count('`'), 2, '只给一条可复制的命令'); self.assertNotIn(str(self.e.inst), info)
+        self.assertEqual(re.findall(r'`([^`]+)`', line[0]), [f'cd <实例> && python3 tasks.py attach {self.t.ref(t)}'], line)   # 一条命令：路径短写，不带会话号
+        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
+        lines = info.splitlines(); i = lines.index(line[0])
+        self.assertEqual(lines[i + 1:], ['折叠详情：完整路径', f"工作树完整路径：{t['worktree']}"], info)   # 完整路径在折叠详情里
+        first = '\n'.join(lines[:i + 1])
+        self.assertNotIn(t['worktree'], first); self.assertNotIn(str(self.e.inst), first)   # 首屏没有完整路径
         self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
 
     def test_attach_is_owner_private_chat_only(self):
@@ -1940,6 +1944,16 @@ class TerminalAttachTest(unittest.TestCase):
         x = dict(t, clone=True); self.assertNotIn('终端接手', self.b.task_detail(x, True, True))   # 沙箱里的 clone 不给（照旧）
         chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
         self.t.update(chat['id'], _force=True, chat='p2p:oc_p'); self.assertNotIn('终端接手', self.b.task_detail(self.t.load(chat['id']), True, True))
+
+    def test_full_worktree_path_is_given_only_when_the_owner_asks_in_private(self):
+        """主人私聊里派给自己的活：主人在群里问 /task info，接手命令照旧给，完整路径不给（只在私聊里的折叠详情给）。"""
+        t = self.started()
+        in_group = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}', chat='oc_g', chat_type='group'))
+        self.assertIn('终端接手：`cd <实例> && python3 tasks.py attach', in_group)
+        for text in (in_group, self.b.task_detail(t, True, True)):
+            self.assertNotIn(t['worktree'], text); self.assertNotIn('折叠详情', text); self.assertNotIn(t['session_id'], text)
+        in_private = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}'))
+        self.assertEqual(in_private.splitlines()[-1], f"工作树完整路径：{t['worktree']}")
 
     def test_cli_resolves_the_full_command_read_only(self):
         t = self.started(); before = self.t.load(t['id'])
@@ -1960,7 +1974,9 @@ class TerminalAttachTest(unittest.TestCase):
 
 
 class WhyTextTest(unittest.TestCase):
-    """体验批 C：/why 先一句结论（在等什么、预计何时轮到），再列能做的事；决策记录是内部怎么算的，折在后面，写“全部”才展开。"""
+    """体验批 C：/why 首屏只有一句结论（在等什么、预计何时轮到）和能做的事，不留内部算术；决策记录整段在末尾的折叠详情里，写“全部”才展开。"""
+    HEAD = '折叠详情：决策记录（内部怎么算的）'
+    ARITHMETIC = r'可用\s*\d|预计剩|底线\s*\d|还会涨\s*\d|本拍已放行'
 
     def setUp(self):
         self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
@@ -1968,16 +1984,21 @@ class WhyTextTest(unittest.TestCase):
     def why(self, text, **kw):
         return self.b.task_command(self.e.ev(f'/why {text}', **kw)).splitlines()
 
+    def assert_first_screen_clean(self, out):
+        first = '\n'.join(out[:out.index(self.HEAD)])
+        self.assertNotRegex(first, self.ARITHMETIC, first)
+
     def test_running_task_gets_conclusion_action_then_folded_records(self):
         t = self.e.task(title='丁', status='running', started=time.time() - 120); n = self.t.ref(t)
-        for i in range(5): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍算过')
+        for i in range(5): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍算过，可用 9G')
         out = self.why(n)
-        self.assertEqual(out[:4], [f'{n} 在跑，没在等什么，已经 2 分钟。', '能做的：', f'· 停掉它：`/task cancel {n}`', '决策记录（内部怎么算的）：'], out)
-        self.assertEqual(len(out), 8, out)   # 结论、能做的、一条、记录标题、最近 3 条、“还有 2 行”
+        self.assertEqual(out[:4], [f'{n} 在跑，没在等什么，已经 2 分钟。', '能做的：', f'· 停掉它：`/task cancel {n}`', self.HEAD], out)
+        self.assertEqual(len(out), 8, out)   # 结论、能做的、一条、折叠详情标记、最近 3 条、“还有 2 行”
         self.assertEqual(out[-1], f'…还有 2 行，`/why {n} 全部` 看全部')
-        self.assertTrue(out[-2].endswith('放行：第 2 拍算过'), out[-2])   # 最近的在前（第 4、3、2 拍）；原因开头已经写着“放行”，不再重复成“放行：放行”
+        self.assertTrue(out[-2].endswith('放行：第 2 拍算过，可用 9G'), out[-2])   # 最近的在前（第 4、3、2 拍）；原因开头已经写着“放行”，不再重复成“放行：放行”
+        self.assert_first_screen_clean(out)
         full = self.why(f'{n} 全部')
-        self.assertEqual(len(full), 9, full); self.assertNotIn('看全部', '\n'.join(full))
+        self.assertEqual(len(full), 9, full); self.assertNotIn('看全部', '\n'.join(full)); self.assert_first_screen_clean(full)
         self.assertEqual(self.why(f'{n} all'), full)
 
     def test_queue_wait_says_what_and_how_to_get_it_started(self):
@@ -1985,8 +2006,9 @@ class WhyTextTest(unittest.TestCase):
         t = self.e.task(title='己', status='approved', wait_why='等内存'); n = self.t.ref(t)
         self.t.decide('等待', task=n, why='等内存：可用 3G，底线 4G')
         out = self.why(n)
-        self.assertEqual(out[:3], [f'{n} 还没开工，等内存。等到了自动轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {self.t.ref(run)}`'], out)
+        self.assertEqual(out[:3], [f'{n} 还没开工，等内存。预计等到了就轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {self.t.ref(run)}`'], out)
         self.assertTrue(out[-1].endswith(' 等内存：可用 3G，底线 4G'), out[-1])   # 不再写“等待：等内存…”
+        self.assert_first_screen_clean(out)
         soon = self.e.task(title='刚排上', status='approved')
         self.assertEqual(self.why(self.t.ref(soon))[0], f'{self.t.ref(soon)} 排着队，下一拍就轮到它开。')
 
@@ -2019,8 +2041,8 @@ class WhyTextTest(unittest.TestCase):
         t = self.e.task(title='主人的活', status='running'); n = self.t.ref(t)
         self.t.decide('放行', task=n, why='放行：内存够'); self.t.decide('放行', task=n, why='内存够')
         out = self.why(n, sender='ou_x', chat='oc_other')
-        self.assertEqual(len(out), 2, out)
-        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
+        self.assertEqual(out[0], self.HEAD, out); self.assertEqual(len(out), 3, out)   # 也放在折叠详情里
+        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out[1:]), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
         self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
 
 

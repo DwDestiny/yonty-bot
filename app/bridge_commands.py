@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "attach_hint", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "attach_hint", "fold_detail", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -313,8 +313,9 @@ def diff_text(t, path=""):
     return f"{n} 改了 {len(rows)} 个文件：\n" + "\n".join(body) + more + f"\n看某个文件：{br.BT}/task diff {n} 路径{br.BT}"
 
 
-def task_detail(t, owner, full=False):
-    """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。"""
+def task_detail(t, owner, full=False, private=False):
+    """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。
+    private：这句话是不是主人在私聊里问的。完整路径只在这时候给，放在末尾的折叠详情里；群里、同事那边不给。"""
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
     if t["status"] == "approved" and t.get("wait_why"): st += f"（{t['wait_why']}）"
@@ -366,13 +367,20 @@ def task_detail(t, owner, full=False):
                                     for x in box]
     if owner and t["origin"]["chat_type"] == "p2p" and t.get("session_started") and not t.get("clone") and not tasks.is_chat_task(t):
         lines.append(tasks.tr("task.attach", cmd=br.BT + br.attach_hint(t) + br.BT))
+        if private: lines += br.fold_detail([tasks.tr("task.full_worktree", path=t.get("worktree") or "")], 1, title=tasks.tr("task.full_path_title"))
     return "\n".join(lines)
 
 
+def fold_detail(lines, limit, more="", title=""):
+    """折叠详情：先一行“折叠详情：”标记，后面是 present.fold 折过的行（超了留“还有 N 行”）。聊天里没有真正的折叠：
+    标记以后的就是折叠的部分，首屏只看标记以前的——完整路径、内部算术都放这儿，别写进首屏。"""
+    return [tasks.tr("fold.detail_head") + title] + tasks.present.fold(lines, limit, more)
+
+
 def attach_hint(t):
-    """IM 里给的终端接手命令：只有这一条可复制的，路径用短写，不带会话号。完整命令由服务在终端里解析（tasks.py attach 短名#N，只读）。
-    只在主人私聊里的 /task info 出现（见 task_detail），不外露给同事和群。"""
-    return f"{display_path(os.path.join(tasks.ROOT, 'tasks.py'))} attach {tasks.ref(t)}"
+    """IM 里给的终端接手命令：只有这一条可复制的，进实例目录、让 tasks.py 按编号解析；路径用短写，不带会话号和完整路径。
+    完整的工作树路径另放在主人私聊里的折叠详情里（见 task_detail），不外露给同事和群。"""
+    return f"cd {display_path(tasks.ROOT)} && python3 tasks.py attach {tasks.ref(t)}"
 
 
 HELP_ORDER = ("assign", "progress", "members", "automation", "perms", "agents", "system")
@@ -870,7 +878,7 @@ def task_command(ev):
         if not t: return err
         n = tasks.ref(t)
         if len(arg) == 1: return br.task_detail(t, owner)
-        if arg[0] == "info": return br.task_detail(t, owner, True)
+        if arg[0] == "info": return br.task_detail(t, owner, True, private=ev.get("chat_type") == "p2p")
         if arg[0] == "brief": return f"{n} {t['title']} 的任务书：\n{t['brief']}"
         if arg[0] == "cancel":
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.OWNER_NAME}。"
@@ -1383,20 +1391,17 @@ def why_facts(t, ev):
 
 
 def why_text(s, ev, full=False):
-    """/why 短名#N：先一句结论（在等什么、预计何时轮到），再列能做的事；决策记录是内部怎么算的，折在后面（最近的在前，只留 3 条），写“全部”才展开。
-    找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，照旧只给决策记录。"""
+    """/why 短名#N：首屏只有一句结论（在等什么、预计何时轮到）和能做的事。决策记录是内部怎么算的，整段放在末尾的折叠详情里
+    （最近的在前，只留 3 条），写“全部”才展开。找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，只给决策记录。"""
     t, cands = tasks.resolve(s, tasks.all_tasks())
     rows = br.decision_rows(s)
+    title = tasks.tr("why.records")
     if not t or not br.can_see(t, ev):
-        return "\n".join(br.why_row(r) for r in rows[-8:]) or tasks.tr("why.no_records", ref=s)
+        return "\n".join(br.fold_detail([br.why_row(r) for r in rows[-8:][::-1]], 8, title=title)) if rows else tasks.tr("why.no_records", ref=s)
     n, BT = tasks.ref(t), br.BT
     concl, acts = br.why_facts(t, ev)
     out = [concl, tasks.tr("why.can")] + ["· " + x for x in acts] if acts else [concl, tasks.tr("why.do_nothing")]
     if rows:
-        recs = [br.why_row(r) for r in rows[-20:]][::-1]   # 最近的在前：fold 留前面的几行，留到的就是最近的
-        more = BT + f"/why {n} " + tasks.tr("why.all") + BT
-        out.append(tasks.tr("why.records"))
-        shown = recs if full else tasks.present.fold(recs, 3, more)
-        kept = len(shown) if full or len(shown) == len(recs) else len(shown) - 1   # 折叠提示那一行（“还有 N 行”）不带项目符号
-        out += ["· " + x for x in shown[:kept]] + shown[kept:]
+        more = "" if full else BT + f"/why {n} " + tasks.tr("why.all") + BT
+        out += br.fold_detail([br.why_row(r) for r in rows[-20:][::-1]], 20 if full else 3, more, title=title)   # 最近的在前：fold 留前面的几行，留到的就是最近的
     return "\n".join(out)
