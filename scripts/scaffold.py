@@ -30,6 +30,18 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
+
+def _load_manifest():
+    """软链清单只认 scripts/scaffold_manifest.py：setup 向导按文件路径读同一份，不靠 import 路径或语法树。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scaffold_manifest.py")
+    spec = importlib.util.spec_from_file_location("scaffold_manifest", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+manifest = _load_manifest()
+CODE, CODE_DIRS, HOOKS, INSTANCE_LINKS = manifest.CODE, manifest.CODE_DIRS, manifest.HOOKS, manifest.INSTANCE_LINKS
+
+
 def _load_app(name):
     p = os.path.join(T, name + ".py")
     spec = importlib.util.spec_from_file_location("scaffold_" + name, p)
@@ -357,11 +369,6 @@ except RuntimeError as e: print(f"{e}。这两个键写了也不再生效（权�
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json")
-CODE_DIRS = ("channels",)   # 代码目录另列：CODE 里只放文件，实例和测试夹具都照它逐个 read_text/copy
-HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
-         "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
-
 def swap_link(target, path):
     """path 换成指向 target 的软链，原来是文件的一步换掉；原来是目录的先挪开。"""
     tmp = f"{path}.{os.getpid()}.lnk"
@@ -406,7 +413,7 @@ RELEASE = build_release()
 try: _prev = os.path.basename(os.readlink(os.path.join(INST, "current")))
 except OSError: _prev = ""
 swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
-for f in CODE + CODE_DIRS + ("hooks", "workflows", "docs-agent"):
+for f in INSTANCE_LINKS:
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
 # current 和 scaffold-meta 同步换到新 release：后面任何一步中断，回读到的版本指针都是一致的

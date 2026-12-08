@@ -39,17 +39,22 @@ def repo_files(pattern=None):
     return [p for rel in rels if (p := ROOT / rel).exists() or p.is_symlink()]
 
 
+def scaffold_manifest():
+    """scripts/scaffold_manifest.py 的共享清单：scaffold 和 setup 认的是同一份，测试夹具也读它。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('yb_test_scaffold_manifest', ROOT / 'scripts' / 'scaffold_manifest.py')
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
 def scaffold_code():
-    """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
-    import ast
-    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
-    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CODE' for t in n.targets))
+    """实例里要放的代码文件。"""
+    return scaffold_manifest().CODE
+
 
 def scaffold_hooks():
-    """scripts/scaffold.py 的 HOOKS：实例里要放的钩子文件。按语法树取，不运行脚手架。"""
-    import ast
-    tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
-    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'HOOKS' for t in n.targets))
+    """实例里要放的钩子文件。"""
+    return scaffold_manifest().HOOKS
 
 
 def app_python_sources():

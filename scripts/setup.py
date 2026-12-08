@@ -14,7 +14,6 @@ Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 
 用法:   python3 scripts/setup.py [--answers answers.json]
         --answers 也可以直接给一段不含 secret 的 JSON；带 secret 只收文件或 stdin。答案键见 docs/quickstart.md；嵌套在 steps、im、credentials、instance 下的同名键也认。
 """
-import ast
 import copy
 import fcntl
 import getpass
@@ -72,21 +71,15 @@ _SCAFFOLD_LINKS = None
 
 
 def scaffold_links():
-    """scaffold 会在实例顶层建成的软链的名字，按 scripts/scaffold.py 里的同一份清单算出来，不另抄一份：
-    代码（CODE）和它循环里加的那几个（hooks、workflows、docs-agent），每个都链到 current/<同名>；另外就是 current 自己。
-    scaffold.py 一 import 就开始生成，只能读源码：取不到清单就抛错（宁可不跑，也不按一份猜的清单放行软链）。"""
+    """scaffold 会在实例顶层建成的软链的名字，读 scripts/scaffold_manifest.py 这一份共享清单，不靠语法树猜 scaffold 的写法。
+    清单取不到就抛错（宁可不跑，也不按一份猜的清单放行软链）。"""
     global _SCAFFOLD_LINKS
     if _SCAFFOLD_LINKS is None:
-        with open(os.path.join(ROOT, "scripts", "scaffold.py"), encoding="utf-8") as f: tree = ast.parse(f.read())
-        code = [n for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CODE"]
-        if not code: raise RuntimeError("CODE list not found in scripts/scaffold.py")
-        names = list(ast.literal_eval(code[0].value))
-        for n in tree.body:   # for f in CODE + ("hooks", "workflows", "docs-agent"): … swap_link(os.path.join("current", f), p)
-            it = getattr(n, "iter", None)
-            if isinstance(n, ast.For) and isinstance(it, ast.BinOp) and isinstance(it.op, ast.Add) and isinstance(it.left, ast.Name) and it.left.id == "CODE" \
-                    and any(isinstance(x, ast.Call) and getattr(x.func, "id", "") == "swap_link" for x in ast.walk(n)):
-                names += ast.literal_eval(it.right)
-        _SCAFFOLD_LINKS = tuple(names)
+        path = os.path.join(ROOT, "scripts", "scaffold_manifest.py")
+        spec = importlib.util.spec_from_file_location("yb_setup_scaffold_manifest", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SCAFFOLD_LINKS = tuple(mod.INSTANCE_LINKS)
     return _SCAFFOLD_LINKS
 
 
