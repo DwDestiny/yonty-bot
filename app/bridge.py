@@ -559,7 +559,6 @@ if channels is not None:
         if FAKE_ON: channels.get("fake").install_process()
     except Exception as e:
         if not FAKE_ON: raise
-        channels = None
         CHANNELS_PROBLEM = tasks.tr("fakeim.registry_broken", error=str(e))
 
 

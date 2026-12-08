@@ -22,7 +22,7 @@ from bases import app_python_sources  # noqa: E402
 
 CHANNEL_NAMES = {'feishu', 'wecom'}
 JUDGMENT_BASELINE = 54
-HARD_CODED_BASELINE = 139
+HARD_CODED_BASELINE = 138
 
 
 def scan_source(text):
