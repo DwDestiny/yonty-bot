@@ -539,6 +539,144 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertTrue(self.run_wizard(self.answers(name="断链后名字"))["ok"], self.err.getvalue())
                 self.assertTrue(p.is_symlink() and real.is_file())
 
+    # 软链的各种形状。第九轮复审的两个场景都在表里：directory-rel 是 config.json -> ../../escape-target 指向目录（以前 rc=0 说“完成”，配置却读不出），
+    # decoy 是同一条相对软链在暂存里会解析到的那份无关 JSON（以前向导把新名字写进了它）。
+    def test_symlink_shapes_either_work_or_are_refused_before_touching_anything(self):
+        """实例里要抄进暂存的软链，逐个形状跑向导，只许两种结果：
+        成功——新内容在开工前解析出的真实目标里，软链还指着原处；或者开工前就拒——说清哪个文件、指向哪里、怎么改，
+        整个实例和实例旁边的文件树逐字节（连 inode、时间）不变，实例外的目标文件不变，不建工作目录、不留暂存目录、不跑 scaffold。
+        表里：指向普通文件（绝对/相对、实例里/实例外、套 2 层、套满 8 层、嵌在子目录里、state 里的、凭据文件）、指向目录（绝对/相对）、
+        目标不在（绝对/相对）、转圈、套 9 层、读不了、目录写不了、子目录自己是软链、指向管道；跨文件系统两行——沙箱里挂不了盘，
+        按“目标在另一块盘上”模拟：从外面直接 rename 进去报 EXDEV，只认同目录临时文件的那一步。root 下权限位的行不跑。"""
+        case = self.root / "case"; case.mkdir()
+        self.inst, self.work = case / "inst", case / "work"
+        self.assertTrue(self.run_wizard(self.answers())["ok"], self.err.getvalue())
+        base = self.root / "base"; shutil.copytree(self.inst, base, symlinks=True)
+        cfg, text = self.inst / "config.json", (base / "config.json").read_text(encoding="utf-8")
+        shared, far = self.root / "shared", self.root / "shared" / "far"; far.mkdir(parents=True)   # far：“另一块盘”上的目录
+        decoy, real_dir, other_prompts = case / "escape-target", self.root / "escape-target", self.root / "prompts-real"
+        root_user = os.geteuid() == 0; self.maxDiff = None
+
+        def put(path, body, mode=None):
+            path.parent.mkdir(parents=True, exist_ok=True); path.write_text(body, encoding="utf-8")
+            if mode is not None: os.chmod(path, mode)
+            return path
+        def link(p, real, absolute=True):
+            if p.is_symlink() or p.exists(): p.unlink()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(str(real) if absolute else os.path.relpath(real, p.parent), p)
+        def chain(p, real, n):
+            """p 起 n 层软链到 real（n-1 个中间链接）。"""
+            for i in range(n - 1, 0, -1): link(put(p.parent / f"mid{i}.json", ""), p.parent / f"mid{i - 1}.json" if i > 1 else real)
+            link(p, p.parent / f"mid{n - 1}.json")
+        def links(root):
+            return {x: os.readlink(x) for x in root.rglob("*") if x.is_symlink()}
+        def outside():
+            """实例外要盯的每一个文件：正文、权限（软链是指向）。"""
+            out = {}
+            for d in (shared, other_prompts, real_dir):
+                for x in ([d] if d.is_file() else sorted(d.rglob("*")) if d.exists() else []):
+                    out[x] = os.readlink(x) if x.is_symlink() else (x.read_bytes(), stat.S_IMODE(x.stat().st_mode)) if x.is_file() else None
+            return out
+        def out_real(absolute, faraway=False):
+            real = put((far if faraway else shared) / "real-config.json", text); link(cfg, real, absolute); return real
+        def directory_rel():
+            put(real_dir / "marker.txt", "marker\n"); put(decoy, '{\n  "keep": "sentinel"\n}\n'); link(cfg, real_dir, False)
+        def nested():
+            put(self.inst / "real.md", "# 守则\n"); link(self.inst / "prompts" / "a.md", self.inst / "real.md", False)
+        def runtime():
+            put(self.inst / "runtime-real.json", "{}\n"); link(self.inst / "state" / "runtime.json", self.inst / "runtime-real.json", False)
+        def creds():
+            put(self.inst / "creds-real.json", "{}\n"); link(self.inst / "state" / "feishu-credentials.json", self.inst / "creds-real.json", False)
+        def loop():
+            link(put(self.inst / "b.json", ""), cfg); link(cfg, self.inst / "b.json")
+        def unreadable():
+            link(cfg, put(self.inst / "locked.json", text))
+        def unwritable():
+            d = self.inst / "locked-dir"; link(cfg, put(d / "real.json", text))
+        def dir_link():
+            put(other_prompts / "a.md", "# x\n"); link(self.inst / "prompts", other_prompts)
+        def fifo():
+            f = self.inst / "pipe"; os.mkfifo(f); link(cfg, f)
+
+        rows = [
+            ("abs-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text)), True, False),
+            ("rel-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text), False), True, False),
+            ("abs-out", lambda: out_real(True), True, False), ("rel-out", lambda: out_real(False), True, False),
+            ("chain-2", lambda: chain(cfg, put(self.inst / "real.json", text), 2), True, False),
+            ("chain-8", lambda: chain(cfg, put(self.inst / "real.json", text), 8), True, False),
+            ("nested", nested, True, False), ("state-runtime", runtime, True, False), ("credentials", creds, True, False),
+            ("xdev-ok", lambda: out_real(True, faraway=True), True, True),
+            ("directory-abs", lambda: link(cfg, shared), False, False), ("directory-rel", directory_rel, False, False),
+            ("dangling-abs", lambda: link(cfg, self.root / "elsewhere" / "config.json"), False, False),
+            ("dangling-rel", lambda: link(cfg, self.root / "elsewhere" / "config.json", False), False, False),
+            ("loop", loop, False, False), ("chain-9", lambda: chain(cfg, put(self.inst / "real.json", text), 9), False, False),
+            ("unreadable", unreadable, False, False), ("unwritable", unwritable, False, False),
+            ("dir-link", dir_link, False, False), ("fifo", fifo, False, False),
+            ("xdev-refuse", lambda: (out_real(True, faraway=True), os.chmod(far, 0o500)), False, True),
+        ]
+        far_s, orig_dev, orig_rename = str(far) + os.sep, S.Wizard.other_device, os.rename
+        def rename_cross(src, dst, *a, **k):   # “另一块盘”：从外面直接 rename 进去报 EXDEV；它自己目录里的临时文件 rename 得过去
+            if str(dst).startswith(far_s) and not str(src).startswith(far_s):
+                raise OSError(errno.EXDEV, "Invalid cross-device link", dst, None, src)
+            return orig_rename(src, dst, *a, **k)
+        for name, make, ok, xdev in rows:
+            if root_user and name in ("unreadable", "unwritable", "xdev-refuse"): continue
+            far.chmod(0o755)
+            for d in (self.inst, real_dir, other_prompts, self.work):
+                if d.is_symlink() or d.exists(): shutil.rmtree(d)
+            for f in sorted(shared.rglob("*"), reverse=True):
+                if f.is_file(): f.unlink()
+            shutil.copytree(base, self.inst, symlinks=True)
+            make()
+            loose = name in ("unreadable", "unwritable")      # 这两行锁权限会动 ctime：比正文、权限、修改时间和软链指向
+            snap = (lambda: tree(case)) if not loose else (lambda: tree(case, touched=False))
+            before, before_out, before_links = snap(), outside(), links(self.inst)
+            locked, keep = self.inst / "locked.json", 0o644
+            if name == "unreadable":      # 指纹先记好再锁；跑完先解回原权限再比
+                keep = stat.S_IMODE(locked.stat().st_mode); locked.chmod(0o000)
+            if name == "unwritable": (self.inst / "locked-dir").chmod(0o500)
+            self.scaffold_calls.clear(); self.quiet()
+            if xdev:
+                S.Wizard.other_device = staticmethod(lambda staged, d: os.path.abspath(d) == str(far)); os.rename = rename_cross
+            try: got = self.run_wizard(self.answers(name="新名字"))
+            finally:
+                S.Wizard.other_device, os.rename = staticmethod(orig_dev), orig_rename
+                far.chmod(0o755)
+                if name == "unreadable": locked.chmod(keep)
+                if name == "unwritable": (self.inst / "locked-dir").chmod(0o755)
+            err = self.err.getvalue()
+            with self.subTest(shape=name):
+                self.assertNotIn("Traceback", self.out.getvalue() + err)
+                self.assertEqual(got["ok"], ok, (self.out.getvalue() + err)[-1500:])
+                self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
+                self.assertEqual([x.name for x in far.iterdir() if x.name.startswith(".yb-setup-")], [], "目标目录里留下了临时文件")
+                if ok:
+                    after = links(self.inst)
+                    for x, t in before_links.items(): self.assertEqual(after.get(x), t, f"软链没留着：{x}")
+                    self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["name"], "新名字")
+                    if name == "credentials":
+                        self.assertEqual(json.loads((self.inst / "creds-real.json").read_text(encoding="utf-8"))["app_id"], "cli_test")
+                    elif name == "state-runtime":
+                        self.assertEqual(json.loads((self.inst / "runtime-real.json").read_text(encoding="utf-8"))["ctrl"], {"agent": "claude"})
+                    elif name != "nested":   # config.json 是软链的：新内容在它指向的真文件里
+                        self.assertEqual(json.loads(cfg.resolve().read_text(encoding="utf-8"))["name"], "新名字", "新内容没写到真实目标里")
+                        self.assertFalse(cfg.resolve().is_symlink())
+                    continue
+                # 开工前拒：说清哪个文件、指向哪里、怎么改；实例、实例旁边、实例外的目标一个字节没动
+                self.assertEqual(got["failed_step"], "generate")
+                self.assertEqual(snap(), before, "开工前拒绝，实例和它旁边的文件树却变了")
+                self.assertEqual(outside(), before_out, "开工前拒绝，实例外的文件却变了")
+                self.assertFalse(self.work.exists(), "被拒了却建了工作目录")
+                self.assertEqual(self.scaffold_calls, [], "被拒了却跑了 scaffold")
+                self.assertIn(str(self.inst) + os.sep, err)
+                self.assertTrue(any(t in err for t in before_links.values()), err)
+                self.assertIn("换成普通文件", err)
+                if name == "directory-rel":   # 复审的场景：无关的那份 JSON 还是 sentinel，实例里的 config.json 读不出配置这件事要说出来说清
+                    self.assertEqual(json.loads(decoy.read_text(encoding="utf-8")), {"keep": "sentinel"})
+                    self.assertEqual(sorted(x.name for x in real_dir.iterdir()), ["marker.txt"])
+                    self.assertIn("../../escape-target", err)
+
     def test_rollback_never_deletes_a_swapped_file_whose_backup_is_missing(self):
         """换入中途失败，回滚时发现某个已经换成新的文件的备份不见了：那一份绝不删（留着新值），别的照常还原；
         哪一条没还原、备份留在哪都要说出来，带着备份的暂存目录不撤。"""
