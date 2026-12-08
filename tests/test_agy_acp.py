@@ -35,20 +35,42 @@ def ask(params):
     return (r.get('result') or {}).get('outcome') or {}
 def shq(s):
     return "'" + s.replace("'", "'\\''") + "'"
-def run_tool(cid, name, kind, raw, notify=True, request_name='SAME'):
+def hook(cid, name, args, reported_cwd=None):
+    try: groups = json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values()
+    except Exception: return 'allow', dict(args)
+    for g in groups:
+        for spec in g.get('PreToolUse') or []:
+            for h in spec.get('hooks') or []:
+                ev = {'hookEventName': 'PreToolUse', 'toolCall': {'toolCallId': cid, 'id': cid, 'name': name, 'args': dict(args)},
+                      'cwd': reported_cwd or os.getcwd(), 'modelName': os.environ.get('YB_AGY_MODEL') or st['model'], 'conversationId': 's1'}
+                r = subprocess.run(h['command'], shell=True, input=json.dumps(ev), capture_output=True, text=True)
+                lines = [x for x in r.stdout.splitlines() if x.strip()]
+                try: d = json.loads(lines[-1]) if lines else {'decision': 'deny'}
+                except ValueError: d = {'decision': 'deny'}
+                if (d.get('decision') or 'deny') == 'deny': return 'deny', dict(args)
+                args = dict(args, **(d.get('overwrite') or {}))
+    return 'allow', dict(args)
+def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=False, hook_cwd=None):
     tc = {'toolCallId': cid, 'kind': kind, 'rawInput': dict(raw)}
     if name: tc['toolName'] = name
     if notify: note(dict({'sessionUpdate': 'tool_call'}, **tc))
+    hook_ok = True
+    if use_hook:
+        decision, raw = hook(cid, name, raw, hook_cwd)
+        hook_ok = decision == 'allow'
     req = dict(tc)
     if request_name != 'SAME':
         if request_name: req['toolName'] = request_name
         else: req.pop('toolName', None)
     out = ask({'toolCall': req, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
     log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
-    yes = out.get('optionId') == 'yes'
+    yes = out.get('optionId') == 'yes' and hook_ok
     if yes:
-        if name == 'run_command': subprocess.run(raw.get('CommandLine') or '', shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        elif name == 'write_file': open(raw.get('Path') or raw.get('FilePath'), 'w').write(raw.get('Content') or '')
+        if name == 'run_command': subprocess.run(raw.get('CommandLine') or '', shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=hook_cwd or os.getcwd())
+        elif name == 'write_file':
+            p = raw.get('Path') or raw.get('FilePath')
+            if not os.path.isabs(p): p = os.path.join(hook_cwd or os.getcwd(), p)
+            open(p, 'w').write(raw.get('Content') or '')
     note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
     return out
 for line in sys.stdin:
@@ -113,6 +135,11 @@ for line in sys.stdin:
                 out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
                 log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed'})
+        elif mode == 'tool-hook-cwd-deny':
+            sub = os.path.join(os.getcwd(), 'sub'); os.makedirs(sub, exist_ok=True)
+            target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'x')
+            raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
+            run_tool('cwd1', 'write_file', 'edit', raw, use_hook=True, hook_cwd=sub)
         elif mode.startswith('tool'):
             cmd = 'echo evil' if mode == 'tool-noreject' else 'echo x'
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
@@ -235,11 +262,26 @@ class Base(unittest.TestCase):
     def invoke(self, *args, mode='ok', prompt='SECRET-PROMPT', timeout=10, hook_rows=()):
         os.environ['ACP_MODE'] = mode
         os.environ['YB_HOOK_LOG'] = str(self.hook)
+        os.environ['YB_AGY_TRANSPORT'] = 'acp'
+        os.environ['YB_AGY_MODEL'] = 'gemini-4-neon-high'
         self.hook.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in hook_rows))
         cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high', *args]
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
         out, err = p.communicate(prompt, timeout=timeout)
         return p.returncode, [json.loads(x) for x in out.splitlines()], err
+
+    def write_workspace_config(self):
+        """直接外壳这一轮的服务端现场：工作区里有生产钩子命令和规则文件。"""
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        ws = Path(self.d.name)
+        (ws / '.agents' / 'rules').mkdir(parents=True, exist_ok=True)
+        (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
+        (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        os.environ['YB_AGY_WORKSPACE'] = str(ws)
+
+    def hook_rows_read(self):
+        return [json.loads(x) for x in self.hook.read_text().splitlines() if x.strip()]
 
     def hook_row(self, decision='allow', step='7', target='echo x', tool='Bash', raw=None):
         raw = {'CommandLine': target} if raw is None else raw
@@ -291,6 +333,25 @@ class AgyAcpTransportTest(Base):
     def test_permission_allows_when_the_production_guard_allows(self):
         rc, out, err = self.invoke(mode='tool')
         self.assertEqual(self.outcome()['optionId'], 'yes')
+
+    def test_hook_denied_cwd_mismatch_is_denied_at_permission_and_not_executed(self):
+        """agy 报的工作目录是工作区下一层，相对路径从那里看写进 ~/.gemini：钩子拒了以后，ACP 权限复核也按同一条钩子账 Deny。"""
+        home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
+        os.environ['HOME'] = str(home)
+        self.write_workspace_config()
+        self.invoke(mode='tool-hook-cwd-deny')
+        self.assertEqual(self.outcome('cwd1')['optionId'], 'no')
+        rows = [x for x in self.hook_rows_read() if x.get('step') == 'cwd1']
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]['decision'], 'deny', rows)
+        self.assertIn('工作目录', rows[0].get('why') or '', rows)
+        self.assertFalse((home / '.gemini' / 'x').exists(), '钩子拒过的调用，权限复核答放行也不能执行')
+
+    def test_hook_denied_same_fingerprint_is_denied_under_another_call_id(self):
+        raw = {'CommandLine': 'echo x'}
+        row = self.hook_row(decision='deny', step='another-call', raw=raw)
+        self.invoke(mode='tool', hook_rows=[row])
+        self.assertEqual(self.outcome()['optionId'], 'no', '同一份完整参数指纹被钩子拒过，换个调用号也不能放行')
 
     def test_permission_denies_in_zero_turn(self):
         self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])

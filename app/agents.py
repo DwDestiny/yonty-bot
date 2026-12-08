@@ -912,6 +912,17 @@ def _agy_hook_row(line):
     return row
 
 
+def _agy_hook_denied(log, step, fp):
+    """钩子账里同一个调用号、或同一份完整参数指纹，有没有拒过。账目会话自己写得进去：伪造 deny 只会更严，可以信；伪造 allow 本来就不作凭据。"""
+    try:
+        with open(log or "", encoding="utf-8") as f: rows = f.readlines()
+    except OSError: return False
+    for line in rows:
+        row = _agy_hook_row(line)
+        if row and row.get("decision") == "deny" and ((step and row.get("step") == step) or (fp and row.get("fp") == fp)): return True
+    return False
+
+
 def _agy_decide(name, args, cwd, model, sid, env):
     """一次 agy 工具调用按生产的同一套翻译和实例护栏判。返回 (agy 的决定, Claude 工具名, 展示摘要, 护栏改写后的 agy 参数)。
     agy 的钩子入口和 ACP 权限应答都用这里；记账只由真正的钩子入口做。"""
@@ -1053,7 +1064,8 @@ def _agy_acp_tool(u):
 def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
     权限请求当场按生产的同一套护栏判这一次的工具名和完整 rawInput：放行且不改写参数才 allow_once；拒绝、要改写、判不出、出错、
-    通知和请求里的工具名不一致、同号第二次请求都 reject_once。钩子账只做展示和对账，不参与放行。协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    通知和请求里的工具名不一致、同号第二次请求都 reject_once。答之前查钩子账：同一个调用号或同一份完整参数指纹被钩子拒过，一律 reject_once；
+    账里的 allow 不作凭据。协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
     import argparse, signal, tempfile
     acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
@@ -1078,7 +1090,10 @@ def agy_acp(argv, stdin, stdout):
         allow = False
         try:
             note = tool_calls.get(tid)
-            if (not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name and isinstance(raw, dict)
+            mapped = AGY_TOOLS.get(req_name) or (req_name if req_name and req_name in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+            fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
+            hook_denied = _agy_hook_denied(os.environ.get("YB_HOOK_LOG"), tid, fp)
+            if (not hook_denied and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name and isinstance(raw, dict)
                     and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero):
                 env = dict(os.environ, YB_HOOK_LOG="/dev/null")   # 这次只是复核，不往真钩子账里写；账只记 agy 真经过钩子的调用
                 env.setdefault("YB_AGY_MODEL", o.model)
