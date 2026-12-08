@@ -225,7 +225,7 @@ class OwnerUseCommandTest(DefaultAgentCase):
         self.set_tasks(default_agent='')
 
         out = self.cmd('/agents use devin', sender='ou_not_owner')
-        self.assertIn('只有小王能用', out)
+        self.assertIn('只有主人能用', out)
         self.assertIsNone(self.owner_default(), '不是主人本人发的斜杠命令不能定缺省智能体')
 
     def test_owner_use_rejects_unavailable_without_overwriting_existing_choice(self):

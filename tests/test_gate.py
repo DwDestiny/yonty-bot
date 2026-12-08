@@ -315,7 +315,7 @@ class MarksTest(Base):
     def test_coworker_cannot_loosen_gate(self):
         m = self.run_task(status='approved', verify='npm test', requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
         out = self.b.relay_followups(m, f"[改验证] {self.t.ref(m)} npm run a\n理由：x")
-        self.assertIn('只有小王能换', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
+        self.assertIn('只有主人能做', out); self.assertEqual(self.t.load(m['id'])['verify'], 'npm test')
 
     def test_ctl_scope_follows_who_dispatched_the_reporting_task(self):
         """主控处置命令（取消任务）的范围跟着叫醒这一轮的任务的派活人走（规格 12.6 邻近、apply_ctl 的 pool）：同事派的任务叫醒的一轮只管同一个人派的任务，动不了主人和别的同事的；主人派的任务叫醒的一轮管得到同事的；命令行投递叫起来的一轮什么都不管。"""

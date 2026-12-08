@@ -32,7 +32,7 @@ def apply_taskcmds(text, fn):
 
 def ctl_drop(arg, why, who, own, told, idem):
     """[撤方案]：主控写 项目短名 名称。只认主人身份的一轮。返回 (没办成的原因, 要说的话)。"""
-    if not own: return f"只有{br.OWNER_NAME}的会话能撤", ""
+    if not own: return br.owner_refusal(tasks.tr("owner.drop_plan"), "do"), ""
     project, name = (arg.split(None, 1) + ["", ""])[:2]
     if not name: return "要写 [撤方案] 项目短名 名称", ""
     if project not in (team.load().get("plans") or {}): return f"没有项目 {project} 的方案，要写 [撤方案] 项目短名 名称", ""
@@ -77,7 +77,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
             continue
         what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
-        if what == "改验证" and not own: bad.append(f"[改验证] {s}：只有{br.OWNER_NAME}能换，没办"); continue
+        if what == "改验证" and not own: bad.append(f"[改验证] {s}：" + br.owner_refusal(tasks.tr("owner.change_verify"), "do") + "，没办"); continue
         t, cands = tasks.resolve(s, pool)
         if not t: bad.append(f"[{what}] {s}：" + (br.ambiguous(s, cands) if len(cands) > 1 else "不归这边管") + "，没办"); continue
         key = f"{idem}:c{n}" if idem else ""

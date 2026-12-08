@@ -116,8 +116,10 @@ class RouteTest(DirectBase):
         self.say('你好')
         replies = [c for a, _, c in self.e.sent if a == 'reply']
         welcome = next((x for x in replies if '已就位' in x), '')
-        self.assertTrue(welcome and '现在就能做三件事' in welcome and '/projects init <仓库路径> [成员名]' in welcome, replies)
+        self.assertTrue(welcome and '可以直接对负责人说' in welcome and 'Max：看一下 proj' in welcome, replies)
+        self.assertNotIn('建一个项目负责人', welcome); self.assertNotIn('先给一个仓库建项目负责人', welcome)
         self.assertNotIn(str(self.e.repo), welcome); self.assertIn('已有项目：proj', welcome)
+        self.assertFalse(any(x.strip() in ('收到', '收到。') for x in replies), ('欢迎当轮不刷空泛“收到”', replies))
         self.assertEqual(len(self.e.streams), 1)
         self.assertIn('你好', self.e.streams[0]['prompt'])
         self.assertTrue(state.exists())

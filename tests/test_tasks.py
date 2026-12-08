@@ -245,13 +245,13 @@ class TaskTest(unittest.TestCase):
         out = self.b.task_directive(ev, self.directive())
         ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         n = self.t.resolve(ref)[0]['id']
-        self.assertIn('已请小王批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
+        self.assertIn('已请主人批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
         self.assertNotRegex(out, r'/(?:allow|always|deny|approve|reject)\b')
         detail = self.b.task_detail(self.t.load(n), True)
         self.assertRegex(detail, r'/allow p\d+')
         self.assertNotRegex(detail, r'/(?:approve|reject)\b')
         self.assertEqual(self.t.load(n)['status'], 'pending')
-        self.assertIn('只有小王能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
+        self.assertIn('只有主人能批', self.b.task_command(self.ev(f'@_user_1 /approve {ref}', sender='ou_mate')))
         self.assertEqual(self.t.load(n)['status'], 'pending')
         self.assertIn('排上了', self.b.task_command(self.ev(f'@_user_1 /approve {ref}')))
         self.assertEqual(self.t.load(n)['status'], 'approved')
@@ -2019,7 +2019,7 @@ class TerminalAttachTest(unittest.TestCase):
         for out in outs.values():
             for x in (mine, mate, group): self.assertNotIn(x['worktree'], out); self.assertNotIn(x['session_id'], out)
         self.assertEqual(self.handoff_line(outs['群里主人问']), '终端接手：你可以在私聊里拿到接手命令')
-        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：小王可以在私聊里拿到接手命令')
+        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：主人可以在私聊里拿到接手命令')
 
     def test_unattachable_tasks_get_no_handoff_line(self):
         chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
@@ -2077,18 +2077,18 @@ class WhyTextTest(unittest.TestCase):
             self.assertEqual(self.why(n)[:4], [head, '能做的：', f'· 换一家智能体接着干：`/quota zcode {n}`', '· 看额度、把剩下的用完：`/quota`'])
             self.assertEqual(self.why(self.t.ref(self.t.all_tasks()[-1]))[2], f'· 换一家智能体接着干：`/quota zcode {self.t.ref(self.t.all_tasks()[-1])}`')
             mate = self.why(self.t.ref(self.t.all_tasks()[-1]), sender='ou_' + '2' * 32)
-            self.assertIn('· 想让它早点干：请小王换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
+            self.assertIn('· 想让它早点干：请主人换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
         finally:
             os.remove(self.t.PAUSE)
 
     def test_waiting_and_pending_and_ended_tasks(self):
         ask = self.e.task(title='问', status='running'); self.t.update(ask['id'], status='waiting')
-        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等小王回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
+        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等你回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
         pend = self.e.task(title='批', status='pending')
         self.assertEqual(self.why(self.t.ref(pend)), [f'{self.t.ref(pend)} 在等你批，批了才排上。', '能做的：', f'· 批或不批：`/approve {self.t.ref(pend)}`、`/reject {self.t.ref(pend)}`'])
         self.t.update(pend['id'], perm='p7')
         self.assertEqual(self.why(self.t.ref(pend))[-1], '· 批或不批：`/allow p7`、`/deny p7`')
-        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等小王批，批了才排上。')
+        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等主人批，批了才排上。')
         fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
         self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
 

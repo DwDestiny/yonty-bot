@@ -867,12 +867,20 @@ def with_retry(ev, key, result, redo, follow=True):
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 
 
+def empty_ack(text):
+    """主控的空泛短回：收到、好的、OK 这类没有信息量的一句。"""
+    x = re.sub(r"[\s。\.，,！!？?～~]+", "", (text or "").strip()).lower()
+    return x in {w.lower() for w in tasks.tr("chat.empty_acks").split("|") if w}
+
+
 def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
     if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
     result = team.visible(result or "")
+    if ev.get("welcome_sent") and empty_ack(result): return   # 欢迎已经说了下一步：主控只回“收到”时不再刷一条空泛回执
     if not result:
+        if ev.get("welcome_sent"): return
         if not sent and not ev.get("idem") and not ev.get("no_route") and ev.get("channel") == "wecom": result = "收到。"   # 企微的“思考中”要有收尾
         else: return
     n = len(sent); sent.append(1)
