@@ -59,11 +59,13 @@ class GitHubPlatform(Platform):
         cmd = ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
         kw = {"capture_output": True, "text": True}
         if cwd: kw["cwd"] = cwd
+        error = None
         try:
             r = run(cmd, **kw)
             prs = json.loads(getattr(r, "stdout", "") or "[]") if getattr(r, "returncode", 1) == 0 else []
-        except (OSError, ValueError): return None
-        if not isinstance(prs, list): return None
+        except (OSError, ValueError) as e:
+            error = e
+        if error is not None or not isinstance(prs, list): return None
         return any(p.get("headRefOid") == tip for p in prs if isinstance(p, dict))
 
     def review_event(self, kind, payload):
@@ -71,8 +73,10 @@ class GitHubPlatform(Platform):
         pr = payload.get("pull_request") or {}
         repo = payload.get("repository") or {}
         slug = str(repo.get("full_name") or "")
-        try: number = int(payload.get("number") or pr.get("number") or 0)
-        except (TypeError, ValueError): number = 0
+        raw_number = payload.get("number") or pr.get("number")
+        if isinstance(raw_number, int): number = raw_number
+        elif isinstance(raw_number, str) and raw_number.isdigit(): number = int(raw_number)
+        else: return None
         user = pr.get("user") or {}
         head = pr.get("head") or {}
         base = pr.get("base") or {}
