@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -103,6 +103,11 @@ def short(s, n=28):
 
 def age_text(t):
     return tasks.present.fmt_duration((br.mins(t) if t.get("started") else 0) * 60, tasks.LANG)
+
+
+def started(t):
+    """任务开工了没有：开过会话，或者现在正在跑。没开工的任务还没有分支，详情里不显示分支那一行。"""
+    return bool(t.get("session_started") or t["status"] == "running")
 
 
 def task_line(t, who=False):
@@ -340,15 +345,16 @@ def task_detail(t, owner, full=False):
     prog = [e for e in evs if e["kind"] == "progress"]
     if prog: lines.append("最近进展：" + prog[-1]["text"])
     if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(f"花费 {tasks.money_text(t.get('cost') or 0)}，检查点 {tasks.money_text(t.get('budget') or 0)} 美元当量")
-    if t.get("branch") and not tasks.is_chat_task(t): lines.append(f"分支 {br.BT}{t['branch']}{br.BT}")
+    if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(f"分支 {br.BT}{t['branch']}{br.BT}")
     if not full:
         more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
-    base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1] or "还没开工"
+    base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1]
     lines.append(f"仓库 {br.BT}{display_path(t['repo'])}{br.BT}")
-    if not tasks.is_chat_task(t):
-        lines.append(f"从 {br.BT}{base}{br.BT} 切出，合并到 {br.BT}{t.get('target') or tasks.default_branch(t['repo'])}{br.BT}")
+    if not tasks.is_chat_task(t):   # 没开工、派活时也没写基准的：还不知道从哪条分支切出来，只说合并到哪，不拿“还没开工”当分支名
+        target = br.BT + (t.get("target") or tasks.default_branch(t['repo'])) + br.BT
+        lines.append(f"从 {br.BT}{base}{br.BT} 切出，合并到 {target}" if base else tasks.tr("task.merge_to", target=target))
         lines.append(f"工作树 {br.BT}{display_path(wt)}{br.BT}" + ("" if wt and os.path.isdir(wt) else "（不在了）" if t.get("session_started") or t.get("cleaned") else "（开工时建）"))
     lines.append(f"{tasks.model_label(t)}，调用工具 {t.get('tools', 0)} 次")
     if t.get("legacy"): lines.append(f"升级前的 {t['legacy']} 号")

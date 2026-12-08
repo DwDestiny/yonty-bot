@@ -1885,5 +1885,30 @@ class TaskNotFoundTest(unittest.TestCase):
         self.assertEqual(self.b.not_found('b#9', pool).splitlines()[2], '· b#2 乙')
 
 
+class TaskBranchDisplayTest(unittest.TestCase):
+    """体验批 C：没开工的任务详情里不显示分支那一行（不拿“还没开工”当分支名），开工以后才显示。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_unstarted_task_has_no_branch_line(self):
+        t = self.e.task(title='甲', status='approved')
+        for text in (self.b.task_detail(t, True), self.b.task_detail(t, True, True), self.b.tasks_text([t])):
+            self.assertNotIn(t['branch'], text, text)
+            self.assertNotIn('分支 `', text, text)
+        self.assertNotIn('还没开工', self.b.task_detail(t, True, True))
+        self.assertIn('合并到 `main`（开工时才切出分支）', self.b.task_detail(t, True, True))
+        named = self.e.task(title='乙', status='approved', base_branch='main')   # 派活时写了基准：从哪切是知道的
+        info = self.b.task_detail(named, True, True)
+        self.assertIn('从 `main` 切出，合并到 `main`', info); self.assertNotIn(named['branch'], info); self.assertNotIn('分支 `', info)
+
+    def test_started_task_shows_branch_line(self):
+        t = self.e.task(title='丁', status='approved')
+        self.assertNotIn('分支 `', self.b.task_detail(t, True))
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True); t = self.t.load(t['id'])
+        self.assertIn(f"分支 `{t['branch']}`", self.b.task_detail(t, True))
+        self.assertRegex(self.b.task_detail(t, True, True), r'从 `[^`]+` 切出，合并到 `main`')
+
+
 if __name__ == '__main__':
     unittest.main()

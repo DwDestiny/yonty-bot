@@ -62,6 +62,7 @@ TEXT = {
     "task.not_found": {"zh": "没有这个任务：找的是“{ref}”。\n最近动过的 {count} 个：", "en": "No such task: looked for “{ref}”.\nThe {count} most recently changed:"},
     "task.not_found_none": {"zh": "没有这个任务：找的是“{ref}”。", "en": "No such task: looked for “{ref}”."},
     "task.not_found_next": {"zh": "发 {cmd} 看全部。", "en": "Send {cmd} to see everything."},
+    "task.merge_to": {"zh": "合并到 {target}（开工时才切出分支）", "en": "Merges into {target} (the branch is cut when work starts)"},
     "team.temp_member": {"zh": "临时：{doing}", "en": "temporary: {doing}"},
     "model.no_chat_adapter": {
         "zh": "{agent} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换",
