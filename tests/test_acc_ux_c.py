@@ -2,7 +2,7 @@
 
 约定 5 条：/tasks 把交付任务和成员对话轮分开，对话轮单列“在对话的成员”（谁、和谁、多久前），不说“在干”；
 /task 找不到时说清找的是哪个写法、列最近 5 个相近任务并给 /tasks 这个下一步；未开工的任务不显示分支名那一行；
-终端接手在 IM 里只给一条可复制的服务解析命令，路径短写、session id 不外露，完整路径只在主人私聊的折叠详情里；
+终端接手在主人私聊里只给一条真能在 bash 里跑的接手命令（可带真实路径，session id 只为续接出现）；同事和群里不给命令，只说主人能在私聊里拿；
 /why 先一句结论，再给能做的事，内部算术放进折叠详情，去掉重复词。
 
 Input:  test_accept_flow.Inst 生成的临时实例（假 Claude、假 IM，不连任何真服务）；主人私聊、同事私聊、群里发 /tasks、/task、/why 都走 bridge.dispatch；
@@ -11,16 +11,22 @@ Output: unittest 结果
 Pos:    tests/ 下的验收用行为测试，只按约定写、不看实现；断言写意思，不抠整句措辞；内容全是虚构的
 
 假设的入口：
-1. 终端接手的服务解析入口按约定里的例子假定为 `python3 <实例>/tasks.py attach 短名#N`：只读解析，退出码 0，
-   输出里给得出工作树和会话信息；它不启动 claude，不改任务状态。
+1. 终端接手的服务解析入口按约定里的例子假定为 `python3 <实例>/tasks.py attach 短名#N`：只读解析；在机器人会话里调用、
+   服务核过是主人私聊时退出码 0，输出里给得出工作树和会话信息；它不启动 claude，不改任务状态。同事会话（即使自设
+   FCB_OWNER/FCB_PRIVATE）、群里、脱离会话的终端调用都返回非 0，不输出路径和 session id。
 2. IM 里的“折叠详情”不限定实现写法：`<details>`、`【详情】`、`详情：`、“完整路径”、“内部算术”这类分节标记后面的内容按折叠部分算；
    折叠部分以前的内容按首屏算。
 """
+import json
 import os
 import re
+import socket
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bases  # noqa: E402
@@ -184,58 +190,125 @@ class TerminalHandoff(Base):
         self.t.update(t['id'], **up)
         return self.t.load(t['id'])
 
+    def start_ident(self):
+        """开身份套接字：tasks.py attach 是不是在机器人会话里由服务核。"""
+        srv = self.b.ident_start()
+        self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))
+
+    def attach_in_robot_chat(self, ref, sender=OWNER, chat='oc_p', chat_type='p2p', **extra_env):
+        """把 tasks.py attach 当成机器人这一轮里的 Bash 调用跑（假 Claude 真的起子进程）；返回子进程结果。"""
+        got = []
+
+        def respond(prompt, stream_env, cmd):
+            tok = stream_env.get('FCB_BOX')
+            self.assertTrue(tok, '机器人这一轮要有收件格标记，才像是在会话里调用')
+            self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+            self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash',
+                                                              'input': {'command': 'python3 tasks.py attach ' + ref}}]}})
+            try:
+                got.append(self.e.cli('attach', ref, **extra_env))
+            finally:
+                self.b.ungrant(os.getpid())
+            return '看过'
+
+        old = self.e.respond
+        self.e.respond = respond
+        try:
+            self.say('给我接手命令', sender=sender, chat=chat, chat_type=chat_type)
+        finally:
+            self.e.respond = old
+        self.assertEqual(len(got), 1, '机器人这一轮里应当真的调用一次 tasks.py attach')
+        return got[0]
+
+    def run_in_bash(self, cmd):
+        """照字面在 bash 里跑接手命令；假 claude 记下当时的目录和参数，不交接任务状态。"""
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = self.e.clean_env(FAKE_STATE=state.name, FAKE_MODE='no-handback')
+        r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=30)
+        calls = sorted(Path(state.name).glob('call*.json'))
+        call = json.loads(calls[0].read_text(encoding='utf-8')) if calls else {}
+        return r, call
+
     def assert_handoff_command(self, out, t):
-        """这一段只有一条可复制命令：路径短写，用 attach 服务解析，不直接暴露 session id，也不直接拼 claude --resume。"""
+        """主人私聊里这一段只有一条可复制命令；这条命令真能进工作树、续上原会话。"""
         part = handoff_part(out)
         self.assertTrue(part, f'/task info 里要有终端接手这一段：\n{out}')
         cmds = re.findall(r'`([^`\n]+)`', part)
         self.assertEqual(len(cmds), 1, f'终端接手只给一条可复制的命令：\n{part}')
         cmd = cmds[0]
-        ref = self.ref(t)
-        with self.subTest(看='由服务解析任务编号'):
-            self.assertIn('tasks.py', cmd, f'接手命令要用 tasks.py 的服务解析入口：\n{cmd}')
-            self.assertRegex(cmd, r'\battach\b', f'接手命令要用 attach 这类解析入口：\n{cmd}')
-            self.assertIn(ref, cmd, f'接手命令里写任务编号，不写 session id：\n{cmd}')
-        with self.subTest(看='不直接暴露会话和原始拼接'):
-            self.assertNotIn(t['session_id'], out, f'IM 里不该直接出现 session id：\n{out}')
-            self.assertNotRegex(cmd, r'claude\s+--resume', f'IM 里的命令不该直接拼 claude --resume 和 session id：\n{cmd}')
-        with self.subTest(看='路径短写'):
-            first = main_part(out)
-            self.assertNotIn(t['worktree'], first, f'首屏不该出现完整工作树路径：\n{out}')
-            self.assertNotIn(str(self.e.inst), first, f'首屏不该出现完整实例路径：\n{out}')
-            detail = out[len(first):]
-            self.assertIn(t['worktree'], detail, f'主人私聊里完整工作树路径要放在折叠详情里：\n{out}')
-            m = re.search(r'\bcd\s+([^\s&]+)', cmd)
-            self.assertTrue(m, f'接手命令里要有可进入工作树的 cd：\n{cmd}')
-            self.assertRegex(m.group(1), r'^(?:<[^>]+>|~)(?:/|$)', f'cd 的目标要用 display_path 短写，不用完整路径：\n{cmd}')
+        with self.subTest(看='命令真能跑'):
+            r, call = self.run_in_bash(cmd)
+            self.assertEqual(r.returncode, 0, f'接手命令在 bash 里跑不该报错（假 claude 在 PATH 里）：\n{cmd}\n{r.stdout}{r.stderr}')
+            self.assertNotRegex(r.stderr, r'syntax error|语法错误', f'接手命令不该有 shell 语法错：\n{cmd}\n{r.stderr}')
+            self.assertTrue(call, f'接手命令要真的调到 claude：\n{cmd}\n{r.stdout}{r.stderr}')
+            self.assertEqual(os.path.realpath(call.get('cwd') or ''), os.path.realpath(t['worktree']),
+                             f'接手命令要进入任务工作树：\n{cmd}\n{call}')
+            argv = call.get('argv') or []
+            self.assertTrue(any(a == '--resume' or a.startswith('--resume=') for a in argv),
+                            f'接手命令要续接原会话（--resume）：\n{cmd}\n{call}')
+            self.assertTrue(any(t['session_id'] in a for a in argv),
+                            f'主人私聊里的接手命令可以带原 session id，续接要靠它：\n{cmd}\n{call}')
+        with self.subTest(看='不外露别的内部信息'):
+            self.assertNotIn(str(self.e.inst), out, f'主人私聊可以给真实工作树路径，但不该露实例内部路径：\n{out}')
+            self.assertNotRegex(out, r'\bFCB_[A-Z0-9_]+', f'IM 里不该露机器人内部环境变量：\n{out}')
+            self.assertEqual(out.count(t['session_id']), cmd.count(t['session_id']),
+                             f'session id 只该为这条接手命令出现，不该在别处再露一次：\n{out}')
         return cmd
 
-    def test_owner_private_task_info_has_one_short_attach_command_and_attach_resolves(self):
-        """主人私聊 /task info：终端接手只有一条可复制命令；命令里的 tasks.py attach 短名#N 真有只读解析入口。"""
+    def assert_attach_refused(self, r, t):
+        """attach 没给：非 0，路径和 session id 都不漏。"""
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, f'不是服务核过的主人私聊机器人会话，attach 不该给：\n{out}')
+        self.assertNotIn(t['worktree'], out, f'attach 被拒时不该输出工作树路径：\n{out}')
+        self.assertNotIn(str(self.e.inst), out, f'attach 被拒时不该输出实例路径：\n{out}')
+        self.assertNotIn(t['session_id'], out, f'attach 被拒时不该输出 session id：\n{out}')
+
+    def test_owner_private_task_info_has_one_runnable_command_and_attach_checks_the_robot_chat(self):
+        """主人私聊 /task info：接手命令真能跑；tasks.py attach 只在服务核过的主人私聊机器人会话里给，同事、群、脱离会话的终端都拒。"""
         t = self.handoff_task(make=True)
         ref = self.ref(t)
         out = self.say(f'/task info {ref}')
         self.assert_handoff_command(out, t)
 
-        r = self.e.cli('attach', ref)
-        self.assertEqual(r.returncode, 0, f'缺少只读解析入口 tasks.py attach 短名#N：\n{r.stdout}{r.stderr}')
+        self.start_ident()
+        r = self.attach_in_robot_chat(ref)
         resolved = r.stdout + r.stderr
-        self.assertIn(t['worktree'], resolved, f'attach 要把任务编号解析成工作树：\n{resolved}')
-        self.assertIn(t['session_id'], resolved, f'attach 要把任务编号解析成会话信息：\n{resolved}')
+        self.assertEqual(r.returncode, 0, f'主人私聊机器人会话里的 tasks.py attach 要给接手命令：\n{resolved}')
+        self.assertIn(t['worktree'], resolved, f'attach 要给得出工作树：\n{resolved}')
+        self.assertIn(t['session_id'], resolved, f'attach 要给得出续接会话需要的信息：\n{resolved}')
 
-    def test_full_path_never_shown_in_group_or_coworker_private(self):
-        """完整路径只在主人私聊的折叠详情里：群里和同事私聊的 /task info，整段都不出现完整路径；session id 也不出现。"""
-        mate_task = self.handoff_task(owner=False, chat='oc_m', chat_type='p2p')
-        out = self.say(f'/task info {self.ref(mate_task)}', sender=MATE, chat='oc_m', chat_type='p2p')
-        self.assertNotIn(mate_task['worktree'], out, f'同事私聊不该出现完整工作树路径：\n{out}')
-        self.assertNotIn(str(self.e.inst), out, f'同事私聊不该出现完整实例路径：\n{out}')
-        self.assertNotIn(mate_task['session_id'], out, f'同事私聊不该出现 session id：\n{out}')
+        with self.subTest(看='同事会话自设主人环境也拒'):
+            r = self.attach_in_robot_chat(ref, sender=MATE, chat='oc_m', FCB_OWNER='1', FCB_PRIVATE='1')
+            self.assert_attach_refused(r, t)
+        with self.subTest(看='群里机器人会话也拒'):
+            r = self.attach_in_robot_chat(ref, sender=OWNER, chat='oc_g', chat_type='group')
+            self.assert_attach_refused(r, t)
+        for extra in ({}, {'FCB_OWNER': '1', 'FCB_PRIVATE': '1'}):
+            with self.subTest(看='脱离会话的终端调用也拒', 环境=extra):
+                self.assert_attach_refused(self.e.cli('attach', ref, **extra), t)
 
-        group_task = self.handoff_task(owner=False, chat='oc_g', chat_type='group')
-        out = self.say(f'/task info {self.ref(group_task)}', sender=OWNER, chat='oc_g', chat_type='group')
-        self.assertNotIn(group_task['worktree'], out, f'群里不该出现完整工作树路径，哪怕发问的是主人：\n{out}')
-        self.assertNotIn(str(self.e.inst), out, f'群里不该出现完整实例路径：\n{out}')
-        self.assertNotIn(group_task['session_id'], out, f'群里不该出现 session id：\n{out}')
+    def test_group_or_coworker_private_gets_no_handoff_command_or_secret(self):
+        """同事私聊、群里（哪怕是主人在问）：不给接手命令，只说主人可以在私聊里拿；路径和 session id 都不出现。"""
+        mate_task = self.handoff_task(owner=False, chat='oc_m', chat_type='p2p', make=True)
+        outs = []
+        outs.append(('同事私聊', mate_task, self.say(f'/task info {self.ref(mate_task)}', sender=MATE, chat='oc_m', chat_type='p2p')))
+
+        group_task = self.handoff_task(owner=True, chat='oc_g', chat_type='group', make=True)
+        outs.append(('群里主人问', group_task, self.say(f'/task info {self.ref(group_task)}', sender=OWNER, chat='oc_g', chat_type='group')))
+
+        for where, t, out in outs:
+            with self.subTest(看=where):
+                part = handoff_part(out)
+                self.assertTrue(part, f'{where}也要说明终端接手去哪里拿：\n{out}')
+                self.assertIn('私聊', part, f'{where}只说主人可以在私聊里拿接手命令：\n{part}')
+                self.assertRegex(part, r'小王|主人|你', f'{where}要点明是主人能拿，不给在场的人命令：\n{part}')
+                self.assertRegex(part, r'拿|取|看|要|给', f'{where}要说清主人能在私聊里拿到：\n{part}')
+                self.assertNotRegex(part, r'\bclaude\b|--resume|\battach\b|\bcd\s+',
+                                    f'{where}不给任何终端接手命令：\n{part}')
+                self.assertNotIn(t['worktree'], out, f'{where}不该出现工作树路径：\n{out}')
+                self.assertNotIn(str(self.e.inst), out, f'{where}不该出现实例路径：\n{out}')
+                self.assertNotIn(t['session_id'], out, f'{where}不该出现 session id：\n{out}')
 
 
 class WhyView(Base):
