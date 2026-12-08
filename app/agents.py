@@ -1313,7 +1313,7 @@ def agy_acp(argv, stdin, stdout):
     def fail(msg):
         errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
-    permission_seen, tool_calls, tool_call_conflicts = set(), {}, set()
+    permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
     config_changed = [""]
     def workspace_config_changed(ws):
         """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
@@ -1356,6 +1356,7 @@ def agy_acp(argv, stdin, stdout):
         except Exception:
             allow = False
         outcome = _perm_outcome(params, allow)
+        if allow and outcome.get("outcome") == "selected": permission_allowed.add(tid)
         if config_changed[0]: return outcome, lambda: client.stop(sidbox[0])   # 先答这次权限，再按取消约定收这一轮
         return outcome
     def call(method, params, on_update=None):
@@ -1380,7 +1381,7 @@ def agy_acp(argv, stdin, stdout):
             tid = str(u.get("toolCallId") or u.get("id") or "")
             hook = decisions.row(tid) or {}
             emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": u.get("toolName") or "",
-                                                   "hook_verified": bool(hook), "hook_model": hook.get("model") or ""})
+                                                   "hook_verified": tid in permission_allowed, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
     try:
         init = client.initialize()
         if o.session:
@@ -1695,7 +1696,7 @@ class AgyStream:
                     for key in conflict: cl.pop(key, None)   # 事件流没有拒绝通道：两种写法打架时两边都不准下游看见
                     out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": cl}]))
                 elif s.get("state") in ("DONE", "ERROR"):
-                    out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 真跑了的一步得经过我们的钩子；ACP 由外壳按内存账标明，stream-json 看钩子日志
+                    out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 真跑了的一步得经过护栏；ACP 由外壳按它当场的权限判定标明，stream-json 看钩子日志
                     bad_model = lambda actual: f"要的模型是 {self.model}，实际用了 {actual}"
                     missed = "护栏钩子没管到第 %s 步（%s）"
                     if "hook_verified" in s:
