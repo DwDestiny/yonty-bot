@@ -195,6 +195,42 @@ class DecideTest(Base):
         rep = self.d.report('ambient', {'mode': 'shadow'})
         self.assertIn('判了 1 批', rep); self.assertNotIn('退回本机规则', rep)
 
+    def test_unwritten_backend_uses_jev_only_when_key_usable(self):
+        """老实例兼容：没写 backend 时，jev 钥匙在且读得出照旧用 jev；不在、空文件、目录、key_file 写得不对，才用 rules。
+        明写 rules（新实例模板）的，钥匙在也不用 jev。"""
+        key = self.e.base / 'k'; key.write_text('fake-key-0123456789\n', encoding='utf-8')
+        seen = []
+        old_jev, old_rules = self.d.BACKENDS['jev'], self.d.BACKENDS['rules']
+        self.d.BACKENDS['jev'] = lambda *a: (seen.append('jev'), (0.05, 7))[1]
+        self.d.BACKENDS['rules'] = lambda *a: (seen.append('rules'), (0.4, 0))[1]
+        self.addCleanup(lambda: self.d.BACKENDS.update({'jev': old_jev, 'rules': old_rules}))
+        empty = self.e.base / 'empty'; empty.write_text('', encoding='utf-8')
+        for name, cfg, want in (
+            ('钥匙在', {'key_file': str(key), 'timeout': 1}, 'jev'),
+            ('钥匙不在', {'key_file': str(self.e.base / 'no-such'), 'timeout': 1}, 'rules'),
+            ('空文件', {'key_file': str(empty), 'timeout': 1}, 'rules'),
+            ('路径是目录', {'key_file': str(self.e.base), 'timeout': 1}, 'rules'),
+            ('key_file 写得不对', {'key_file': 123, 'timeout': 1}, 'rules'),
+            ('没写 key_file、缺省位置也没有', {'timeout': 1}, 'rules'),
+            ('钥匙在但明写 rules', {'backend': 'rules', 'key_file': str(key), 'timeout': 1}, 'rules'),
+        ):
+            with self.subTest(情形=name):
+                seen.clear()
+                r = self.d.decide('ambient', '今天食堂不错', ['叫醒', '不用'], dict(cfg))
+                self.assertEqual(seen, [want], r)
+                self.assertEqual(r['error'], '')
+
+    def test_unwritten_backend_default_key_location(self):
+        """没写 backend 也没写 key_file：缺省位置 ~/.config/yonty-bot/jev-api-key 的钥匙在，照样用 jev。"""
+        d = self.e.home / '.config' / 'yonty-bot'; d.mkdir(parents=True)
+        (d / 'jev-api-key').write_text('fake-key-0123456789\n', encoding='utf-8')
+        seen = []
+        old_jev = self.d.BACKENDS['jev']
+        self.d.BACKENDS['jev'] = lambda *a: (seen.append('jev'), (0.05, 7))[1]
+        self.addCleanup(lambda: self.d.BACKENDS.update({'jev': old_jev}))
+        r = self.d.decide('ambient', '今天食堂不错', ['叫醒', '不用'], {'timeout': 1})
+        self.assertEqual(seen, ['jev'], r)
+
     def test_bad_key_file_value_falls_back_without_crash(self):
         """key_file 写成数字、列表、含 NUL：当成没配好钥匙退回 rules，不抛异常；/status 说 key_file 写得不对。"""
         for bad in (123, ['a'], 'a\x00b'):

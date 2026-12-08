@@ -136,9 +136,22 @@ def rules(point, facts, options, cfg):
 
 BACKENDS = {"jev": jev, "openai": openai, "haiku": haiku, "rules": rules}
 
+def _jev_key_usable(cfg):
+    """没写 backend 的老实例沿不沿用 jev，只看 jev 钥匙在不在、读不读得出：key_file 指的或缺省位置是普通文件、
+    读得出非空密钥。读不出就用 rules——这不是出错的静默兜底：rules 本来就是没写 backend 时的缺省后端，
+    配置成外部后端后钥匙读不出怎么报，走 KeyMissing 那条路（日志、/status、fallback 标记）。"""
+    if bad_key_file(cfg): return False
+    try:
+        path = key_path(cfg)
+        if not stat.S_ISREG(os.stat(path).st_mode): return False
+        with open(path, encoding="utf-8") as f: return bool(f.read().strip())
+    except (OSError, UnicodeError, ValueError): return False
+
 def backend_of(cfg):
-    """配置没写 backend 时的缺省：rules（本机规则，不联网）。"""
-    return (cfg or {}).get("backend") or "rules"
+    """配置写了 backend 照写的来。没写时的缺省：jev 钥匙在且读得出，照旧用 jev（老实例兼容：之前没写 backend 就是用 jev，
+    钥匙配好的实例不能因为升级变得不会判）；钥匙不在才用 rules。新实例模板明写 rules，不走这条。"""
+    if (cfg or {}).get("backend"): return cfg["backend"]
+    return "jev" if _jev_key_usable(cfg) else "rules"
 
 def conf(cfg, point):
     c = dict(cfg or {}); c["mode"] = (c.get("points") or {}).get(point, "off") if c.get("enabled") else "off"
