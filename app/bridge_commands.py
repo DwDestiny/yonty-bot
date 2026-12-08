@@ -379,8 +379,9 @@ def task_detail(t, owner, full=False, private=False):
     if not tasks.is_chat_task(t): lines.append(tasks.budget_snapshot_text(t))
     if owner and t.get("forked_from"): lines.append(f"接着“{t.get('thing') or tasks.MAIN_THING}”负责人上次的会话干")
     if owner and private and not tasks.is_chat_task(t):
-        detail = [tasks.tr("path.detail_repo", path=t["repo"])]
-        if wt: detail.append(tasks.tr("path.detail_worktree", path=wt))
+        full_path = lambda p: tasks.tr("path.private") if p and tasks.named_private(p) else p
+        detail = [tasks.tr("path.detail_repo", path=full_path(t["repo"]))]
+        if wt: detail.append(tasks.tr("path.detail_worktree", path=full_path(wt)))
         lines += br.fold_detail(detail, 8, title=tasks.tr("path.detail_head"))
     if t.get("verify"): lines.append(tasks.tr("task.verify", cmd=br.BT + t["verify"] + br.BT))
     box = tasks.inbox_items(t["id"])[-6:]
