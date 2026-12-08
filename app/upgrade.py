@@ -200,7 +200,7 @@ def switch(s, meta):
             r = sh(sys.executable, os.path.join(src, "scripts", "scaffold.py"), INST, *meta.get("flags", []), timeout=900)
             if r.returncode: return rollback(s, meta, "重新生成失败，已恢复原来的文件：\n" + tail(r))
         nm = load(os.path.join(INST, "yonty-bot.json"), {})   # 没合进守则的模板改动
-        put(rules_left=nm.get("rules_left") or [], rules_oversize=nm.get("rules_oversize") or "")
+        put(rules_left=nm.get("rules_left") or [], rules_oversize=nm.get("rules_oversize") or "", harness_lists_dropped=nm.get("harness_lists_dropped") or [])
         t0 = time.time()
         restart(slug)
         if healthy(slug, ver, t0): return put(status="done")

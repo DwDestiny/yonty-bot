@@ -632,6 +632,30 @@ class TaskTest(unittest.TestCase):
         self.assertIsNone(tc('/completely-different'), '离所有命令都远的照旧交给主控')
         self.assertFalse(any('你是不是想用' in text for _, text, _ in self.sent), self.sent)
 
+    def test_upgrade_receipt_tells_harness_lists_dropped(self):
+        """升级删掉了按智能体划的仓库、角色名单：回执里说一句“已停用，权限跟成员走”，带上删了哪些键。
+        第一次带这条的升级跑的是升级前装好的旧 upgrade.py，记录里没有这个键：新服务起来后看生成记录（yonty-bot.json）。没删就不提。"""
+        f = Path(self.b.UPGRADE_FILE)
+        o = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
+        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc'}
+        old = dict(self.b.META)
+        try:
+            f.write_text(json.dumps(dict(base, harness_lists_dropped=['tasks.agents.agy.repos', 'tasks.agents.pi.roles'])))
+            self.b.upgrade_tick()
+            self.assertIn('按智能体划的仓库、角色名单已停用，权限跟成员走', self.sent[-1][1])
+            self.assertIn('tasks.agents.agy.repos', self.sent[-1][1]); self.assertIn('tasks.agents.pi.roles', self.sent[-1][1])
+            self.b.META['harness_lists_dropped'] = ['tasks.agents.devin.roles']
+            f.write_text(json.dumps(base))
+            self.b.upgrade_tick()
+            self.assertIn('tasks.agents.devin.roles', self.sent[-1][1], '记录里没有这个键：看生成记录')
+            self.b.META.clear(); self.b.META.update(old)
+            f.write_text(json.dumps(dict(base, harness_lists_dropped=[])))
+            self.b.upgrade_tick()
+            self.assertNotIn('已停用', self.sent[-1][1])
+        finally:
+            self.b.META.clear(); self.b.META.update(old)
+            f.write_text(json.dumps({'status': 'running', 'origin': o, 'updated': time.time()}))
+
     def test_upgrade_reports_progress_once(self):
         f = Path(self.b.UPGRADE_FILE)
         o = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}

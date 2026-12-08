@@ -224,6 +224,9 @@ def upgrade_tick():
         # 4.2.3 升 5.0 这一跳跑的是升级前装好的旧 upgrade.py，记录里没有 rules_oversize 这个键：新服务起来后自己再算一遍
         over = up["rules_oversize"] if "rules_oversize" in up else tasks.rules_overrun()
         if over: text += "\n" + over
+        # 同理，第一次带这条的升级跑的是旧 upgrade.py，记录里没有 harness_lists_dropped：新服务起来后看生成记录（scaffold 删了键就记在那儿）
+        dropped = up["harness_lists_dropped"] if "harness_lists_dropped" in up else (br.META.get("harness_lists_dropped") or [])
+        if dropped: text += "\n" + tasks.tr("upgrade.harness_lists_dropped", keys=("、" if tasks.LANG == "zh" else ", ").join(dropped))
     elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
     elif st == "rolled_back": text = "升级没成，已回滚。\n" + (up.get("detail") or "")
     else: text = "升级没成。\n" + (up.get("detail") or "")

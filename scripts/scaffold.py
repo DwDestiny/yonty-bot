@@ -274,6 +274,34 @@ def write_timezone_cfg(value):
         raise RuntimeError(f"时区要写进 {where}，没写成：{e}") from e
     return value if changed else ""
 
+HARNESS_LIST_KEYS = ("repos", "roles")   # tasks.agents.<家> 上按智能体划的名单：已停用，权限跟成员走。tasks.agents.devin.cloud.repos 是云端机器要挂的仓库，不是名单，不动
+
+def drop_harness_lists():
+    """升级迁移：把 tasks.agents.<家> 的 repos、roles 从 config.json 删掉（写了也不再生效）。
+    只经 fsio.patch_json 动这两个键，别的字节原样留下；config.json 是软链时写它指向的真文件。删完这家成了空对象就把这家也删掉，
+    等同于“没写”（装好就自动发现），不留一个看着像“主人显式配过”的空壳。返回删掉的键（tasks.agents.<家>.<键>，按配置里的顺序）。
+    删不成不挡升级（新代码本来就不看这两个键），抛 RuntimeError 给调用点说一声。"""
+    real = os.path.realpath(CFG_FILE)
+    where = CFG_FILE if real == CFG_FILE else f"{CFG_FILE}（实际文件 {real}）"
+    try:
+        with open(CFG_FILE, encoding="utf-8") as f: current = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
+        raise RuntimeError(f"按智能体划的名单要从 {where} 删掉，没删成：{e}") from e
+    tasks = current.get("tasks") if isinstance(current, dict) else None
+    agents = tasks.get("agents") if isinstance(tasks, dict) else None
+    agents = agents if isinstance(agents, dict) else {}
+    hit = {n: [k for k in HARNESS_LIST_KEYS if k in v] for n, v in agents.items() if isinstance(v, dict)}
+    hit = {n: ks for n, ks in hit.items() if ks}
+    if not hit: return []
+    try:
+        fsio.patch_json(CFG_FILE, {"tasks": {"agents": {n: {k: fsio.DELETE for k in ks} for n, ks in hit.items()}}})
+        empty = [n for n, ks in hit.items() if len(ks) == len(agents[n])]
+        if empty: fsio.patch_json(CFG_FILE, {"tasks": {"agents": {n: fsio.DELETE for n in empty}}})
+    except RuntimeError: raise
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"按智能体划的名单要从 {where} 删掉，没删成：{e}") from e
+    return [f"tasks.agents.{n}.{k}" for n, ks in hit.items() for k in ks]
+
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 def render(read, version):
@@ -325,6 +353,9 @@ if TZ_WRITE:
     try: TZ_WRITTEN = write_timezone_cfg(TZ_WRITE)
     except RuntimeError as e:
         die(f"{e}。怎么办：让运行用户能写这个文件（或把 config.json 的软链指向可写的真文件），再重跑；实例留在旧版本，current 没换")
+HARNESS_LISTS_DROPPED = []
+try: HARNESS_LISTS_DROPPED = drop_harness_lists()
+except RuntimeError as e: print(f"{e}。这两个键写了也不再生效（权限跟成员走），可以自己删；升级照常进行。")
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
@@ -365,9 +396,10 @@ def build_release():
     os.rename(d, os.path.join(rel, name))
     return name
 
-def write_meta(rules_commit="", rules_left=(), rules_oversize=""):
+def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_dropped=()):
     write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": rules_oversize, "service": SLUG,
-                                        "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
+                                        "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)],
+                                        "harness_lists_dropped": list(harness_lists_dropped)}, ensure_ascii=False, indent=1))
 
 
 RELEASE = build_release()
@@ -378,7 +410,7 @@ for f in CODE + ("hooks", "workflows", "docs-agent"):
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
 # current 和 scaffold-meta 同步换到新 release：后面任何一步中断，回读到的版本指针都是一致的
-write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "")
+write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "", HARNESS_LISTS_DROPPED)
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
 _rels = sorted(os.listdir(os.path.join(INST, "releases")))   # 以点开头的是没做完的半成品，排最前
 for x in _rels[:-3] + [x for x in _rels[-3:] if x.startswith(".")]:
@@ -618,7 +650,7 @@ if not IS_MAC:
                 f"WorkingDirectory={INST}\nEnvironment=PATH={path_env}\nExecStart={PY} {os.path.join(INST, 'scheduler.py')} watchdog\n")
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
-write_meta(rules_commit, rules_left, RULES_OVERSIZE)
+write_meta(rules_commit, rules_left, RULES_OVERSIZE, HARNESS_LISTS_DROPPED)
 open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:
@@ -627,6 +659,8 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     except OSError as e: err = str(e)
     print("npm install:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
+if HARNESS_LISTS_DROPPED:   # /upgrade 的回执另由服务从生成记录里取这一条（bridge_watch.upgrade_tick）
+    print("智能体配置：" + _jt("upgrade.harness_lists_dropped", keys="、".join(HARNESS_LISTS_DROPPED)))
 if TZ_WRITE:
     if TZ_WRITTEN and TZ_UPGRADE:
         print(f"时区：补了 {TZ_WRITE}（上一版没写或写空都按北京时间），定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
