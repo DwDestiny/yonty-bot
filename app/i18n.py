@@ -47,7 +47,7 @@ TEXT = {
     "execdiff.what.exec": {"zh": "执行位置", "en": "execution location"},
     "execdiff.exec.cloud": {"zh": "云端", "en": "cloud"},
     "execdiff.exec.local": {"zh": "本机", "en": "local machine"},
-    "execdiff.why.cap": {"zh": "服务把过高的写法收进支持的档位，不让它直接从疑难档起步", "en": "the service caps this request at a supported level instead of starting directly at the hard-problem level"},
+    "execdiff.why.cap": {"zh": "服务按上限把过高的写法收进支持的档位，不让它直接从疑难档起步", "en": "the service caps this request at the supported maximum instead of starting directly at the hard-problem level"},
     "execdiff.why.local_verify": {"zh": "这是本机跑且带验证命令的开发活，服务先用较低档；验证或返工两次没过会自动升档", "en": "this is local development work with a verification command, so the service starts at a lower tier; it escalates automatically after two failed verification or rework rounds"},
     "execdiff.why.opus_start": {"zh": "除评审和画面活外不从 opus 起步，先用 sonnet；验证或返工两次没过会自动升档", "en": "except review and craft work, tasks do not start on opus; they start on sonnet and escalate automatically after two failed verification or rework rounds"},
     "execdiff.why.craft": {"zh": "这是要看画面质感的活，服务从 opus 起步", "en": "this work depends on visual craft, so the service starts on opus"},
