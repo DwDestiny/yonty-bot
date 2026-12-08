@@ -1850,6 +1850,39 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         for x in running + queued: self.t.update(x['id'], _force=True, status='done', finished=time.time())
         out = self.b.task_command(self.e.ev('/tasks'))
         self.assertEqual(out.splitlines()[0], 'Delivery tasks: none')
+        self.assertIn('Members in conversation: none', out.splitlines())
+
+
+class TaskNotFoundTest(unittest.TestCase):
+    """体验批 C：/task 找不到时说清找的是哪个写法，列最近动过的 5 个相近任务，给下一步；别处的任务不外露。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_not_found_says_what_was_looked_up_and_lists_five_nearest(self):
+        for i in range(7):
+            x = self.e.task(title=f'活{i}'); self.t.update(x['id'], updated=1000 + i, _touch=False)
+        for cmd in (f'/task proj#99', f'/task info proj#99', f'/task diff proj#99', f'/task brief proj#99'):
+            lines = self.b.task_command(self.e.ev(cmd)).splitlines()
+            self.assertEqual(lines[:2], ['没有这个任务：找的是“proj#99”。', '最近动过的 5 个：'], cmd)
+            self.assertEqual(len(lines), 8, cmd)
+            self.assertEqual(lines[-1], '发 `/tasks` 看全部。')
+            self.assertEqual(lines[2], '· proj#7 活6', '最近动过的在前')
+            self.assertNotIn('活1', '\n'.join(lines), '只列 5 个')
+
+    def test_not_found_lists_only_what_this_chat_can_see(self):
+        self.e.task(title='主人的活')
+        self.e.task(title='群里的活', chat='oc_g', chat_type='group', owner=False)
+        out = self.b.task_command(self.e.ev('/task proj#9', sender='ou_x', chat='oc_other'))
+        self.assertEqual(out, '没有这个任务：找的是“proj#9”。\n发 `/tasks` 看全部。')
+        mate = 'ou_' + '2' * 32   # 派活的那位同事
+        out = self.b.task_command(self.e.ev('/task proj#9', sender=mate, chat='oc_g', chat_type='group'))
+        self.assertIn('· proj#2 群里的活', out); self.assertNotIn('主人的活', out)
+
+    def test_not_found_keeps_to_the_project_written_and_skips_chat_turns(self):
+        pool = [{'project': 'a', 'num': 1, 'title': '甲', 'updated': 5}, {'project': 'b', 'num': 2, 'title': '乙', 'updated': 4},
+                {'project': 'b', 'num': 1, 'title': '丙', 'chat': 'p2p:x', 'updated': 9}]
+        self.assertEqual(self.b.not_found('b#9', pool).splitlines()[2], '· b#2 乙')
 
 
 if __name__ == '__main__':

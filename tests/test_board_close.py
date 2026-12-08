@@ -268,7 +268,7 @@ class UnknownRefTest(Base):
     def test_unknown_number_goes_to_chat_whole(self):
         for text in ('#4321 首页的按钮  又歪了\n第二行 #9', 'proj#4321 首页的按钮又歪了'):
             p = self.chat(text); self.assertEqual(len(p), 1, text); self.assertIn(text, p[0])
-        self.assertEqual(self.command('/task #4321'), '没有这个任务。')
+        self.assertTrue(self.command('/task #4321').startswith('没有这个任务：找的是“#4321”。'), '/task 找不到要说清找的是哪个写法')
 
     def test_known_goes_to_task_and_ambiguous_lists(self):
         t = self.run_task(); n = t['num']; self.assertEqual(self.chat(f'#{n} 接着改'), [])

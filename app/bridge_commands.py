@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "diff_text", "task_detail", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -279,7 +279,18 @@ def find_task(s, pool):
     """(任务, 回给人的话)：找到了话是 None；没找到或有歧义时任务是 None。"""
     t, cands = tasks.resolve(s, pool)
     if t: return t, None
-    return None, (br.ambiguous(s, cands) if len(cands) > 1 else "没有这个任务。")
+    return None, (br.ambiguous(s, cands) if len(cands) > 1 else br.not_found(s, pool))
+
+
+def not_found(s, pool):
+    """/task 找不到：说清找的是哪个写法，列最近动过的 5 个相近任务（写了短名就只列这个项目的），给下一步。
+    只从 pool（这个人在这个聊天里看得到的）里列，别处的任务不外露；成员对话轮不是交付任务，不列。"""
+    p = tasks.parse_ref(s) if isinstance(s, str) else s
+    proj = p[0] if p else None
+    near = sorted((t for t in pool if not tasks.is_chat_task(t) and (not proj or t.get("project") == proj)),
+                  key=lambda t: -(t.get("updated") or t.get("created") or 0))[:5]
+    return "\n".join([tasks.tr("task.not_found" if near else "task.not_found_none", ref=s, count=len(near))]
+                     + [f"· {tasks.ref(t)} {br.short(t['title'], 24)}" for t in near] + [tasks.tr("task.not_found_next", cmd=br.BT + "/tasks" + br.BT)])
 
 
 def diff_text(t, path=""):
