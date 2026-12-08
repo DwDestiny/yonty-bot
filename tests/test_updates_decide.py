@@ -297,7 +297,7 @@ class PackUpstreamTest(Base):
         self.fetched, self.ran, self.checks = [], [], []
         self.u.fetch_bytes = lambda url: self.fetched.append(url) or self.net[url]
         self.real_run, self.u.run = self.u.run, lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')
-        self.real_selfcheck, self.u.pack_selfcheck = self.u.pack_selfcheck, lambda src: self.checks.append(src) or (True, '')
+        self.real_selfcheck, self.u.pack_selfcheck = self.u.pack_selfcheck, lambda src, facts=None: self.checks.append(src) or (True, '')
         # gh 只认注入的假的：临时目录里一个真的起得来的假 gh（绝对路径，参数记进 self.gh_log）。这个类里 gh_path 一律指向它，本机装没装 gh、
         # 登没登录（CI 上装了、还登录着）都不关测试的事，夹具的 bin/ 里没有 gh，不打桩的话 CI 上真找得到。真去找的 self.real_gh_path
         # 只有测找程序规矩的那一条用，PATH 由它自己给全
@@ -348,13 +348,16 @@ class PackUpstreamTest(Base):
         self.assertEqual(self.real_selfcheck(str(src)), (True, ''))
         self.assertEqual(files(), before, '源码树里没有多出 .pyc 或别的文件'); self.assertEqual(list((self.e.inst / 'state').glob('selfcheck-*')), [])
         (src / 'junk.txt').write_text('x', encoding='utf-8')
-        ok, detail = self.real_selfcheck(str(src))
+        ok, detail = self.real_selfcheck(str(src), facts := {})
         self.assertEqual((ok, '跑自检前就有的：?? junk.txt' in detail, '不干净' in detail), (False, True, True))
+        self.assertEqual(facts, {'why': 'tree_dirty', 'rc': 0, 'ran': 1, 'failed': 0, 'new': 0, 'old': 1}, '记下的是结构化字段：哪一项没过、条数，不带文件名')
         (src / 'junk.txt').unlink(); shutil.rmtree(src); src = self.git_tree("import unittest\nclass T(unittest.TestCase):\n    def test_w(self):\n        open('written-by-test.txt', 'w').write('x')\n")
-        ok, detail = self.real_selfcheck(str(src))
+        ok, detail = self.real_selfcheck(str(src), facts := {})
         self.assertEqual((ok, '跑自检时出现的：?? written-by-test.txt' in detail), (False, True), detail)
+        self.assertEqual(facts, {'why': 'tree_dirty', 'rc': 0, 'ran': 1, 'failed': 0, 'new': 1, 'old': 0})
         plain = self.e.base / 'plain'; (plain / 'tests').mkdir(parents=True); (plain / 'tests' / 'test_pack.py').write_text('import unittest\n', encoding='utf-8')
-        ok, detail = self.real_selfcheck(str(plain))
+        ok, detail = self.real_selfcheck(str(plain), facts := {})
+        self.assertEqual(facts, {'why': 'tree_unknown'})
         self.assertEqual((ok, detail.startswith('源码树的 git status 没跑成，核对不了干不干净，自检按没过算：')), (False, True), '不是 git 仓库，核对不了：按没过算')
 
     def test_selfcheck_failure_reasons_follow_instance_language(self):
@@ -417,7 +420,7 @@ class PackUpstreamTest(Base):
         self.assertEqual(self.u.state()['packs']['sf']['fail']['missing'], ['workflow/plan.md']); self.assertIn('· 取不到：workflow/plan.md', self.told[0])
 
     def test_selfcheck_failure_is_not_followed_and_keeps_the_output(self):
-        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/tests/test_x.py')
+        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.u.pack_selfcheck = lambda src, facts=None: (False, f'FAILED {self.e.home}/tests/test_x.py')
         self.tick()
         fail = self.u.state()['packs']['sf']['fail']
         self.assertEqual((fail['step'], fail['changed']), ('selfcheck', []))
@@ -551,6 +554,7 @@ class PackUpstreamTest(Base):
         self.assertIn('pack sf manifest unreadable', logs.output[0])
         self.assertEqual((self.checks, self.fetched), ([], [self.UP["version_url"]]))   # 格式校验没过：不再跑包里的测试，也不核对文件
         rec = self.u.state()['packs']['sf']; self.assertNotIn('followed', rec); self.assertEqual((rec['fail']['step'], rec['fail']['v']), ('selfcheck', '0.15.52'))
+        self.assertEqual(rec['fail']['facts'], {'why': 'manifest'}); self.assertIn('JSONDecodeError', rec['fail']['detail'], '原文只给主人看，草稿里不进')
         self.assertTrue(self.told[0].startswith('sf模式的上游 pstack 从 0.15.51 到 0.15.52，没有跟：这个包的自检没过（读这个包的 pack.json（格式校验））。' + chr(10) + 'JSONDecodeError'), self.told[0])
         self.assertNotIn('已跟上', self.told[0]); self.assertIn('· /packs skip sf：这一版先不跟，不再提醒', self.told[0])
         self.assertEqual(self.u.packs_command('/packs', self.meta, self.tell).splitlines()[0], '· sf模式：上游 pstack，跟着 0.15.51，上游最新 0.15.52（有新版没跟）')
@@ -572,31 +576,66 @@ class PackUpstreamTest(Base):
         for private in (str(self.e.home), str(self.e.inst), A.OWNER, str(self.src)): self.assertNotIn(private, body)
         self.assertEqual(self.ran, [], '主人回 send 之前谁都不提交')
 
-    def test_issue_draft_scrubs_private_paths_from_the_selfcheck_output(self):
-        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'
-        self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/a token=abc123\nOPEN {self.e.inst}/state/x')
-        self.tick(); r = self.u.pack_issue_draft('sf', self.meta); self.assertNotIn('abc123', r)
-        body = (self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8')
-        self.assertIn('FAILED <家目录>/a token=***\nOPEN <实例目录>/state/x', body); self.assertIn('<实例目录>', self.u.tr("scrub.instance_ph"))
-        for private in (str(self.e.home), str(self.e.inst), 'abc123'): self.assertNotIn(private, body)
+    def test_issue_draft_has_no_raw_selfcheck_output_only_fixed_sentences(self):
+        """议题草稿的说明不放自检输出的原文（规矩同批 A）：真跑一次自检，测试的断言消息里放着没有固定形状的聊天内容、主人名字、任务内容——
+        主人私聊里看得到原文，草稿里一个字都没有（连失败的测试名也不进）；说明那一格只有写死的句子和结构化字段（哪一项没过、退出码、跑了几个、几个没过）。
+        记录里没有能用的结构化字段（老记录，或测试、复现脚本手拼的）、原因认不得、数字不是整数，都是“原文不进议题”那句；英文实例是英文。"""
+        secret = 'SECRET-CHAT-CONTENT 小王 SECRET-TASK-BRIEF'
+        self.u.run, self.u.pack_selfcheck = self.real_run, self.real_selfcheck   # 真跑自检：真的起 git 和 python
+        src = self.git_tree("import unittest\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.fail('" + secret + "')\n")
+        facts = {}
+        ok, detail = self.real_selfcheck(str(src), facts)
+        self.assertEqual((ok, secret in detail), (False, True), '主人看的说明带着原文')
+        self.assertEqual(facts, {"why": "tests_failed", "rc": 1, "ran": 1, "failed": 1})
+        self.meta['source'] = str(src); m = {"id": "sf", "upstream": self.u.norm_upstream(self.UP)}; rec = {}
+        told = self.u.pack_follow('sf', m, rec, '0.15.51', '0.15.52', self.meta)
+        self.assertIn(secret, told, '主人私聊里看得到原文')
+        self.assertIn('这个包的自检没过（在源码仓库里跑 tests/test_pack.py）。', told)
+        fail = rec['fail']
+        self.assertEqual((fail['step'], fail['facts'], secret in fail['detail']), ('selfcheck', {"why": "tests_failed", "rc": 1, "ran": 1, "failed": 1}, True))
+        body = self.u.pack_issue_text(m, fail, self.meta)
+        self.assertIn('| 说明 | 在源码仓库里跑 tests/test_pack.py没过：退出码 1，跑了 1 个测试，1 个没过。自检输出的原文不进议题，本机发 /packs check 能重看。 |', body)
+        self.assertEqual(len(body.strip().splitlines()), 11, '说明只有一行')
+        for private in (secret, 'SECRET-', '小王', 'test_bad', 'AssertionError', str(src)): self.assertNotIn(private, body)
+        ups, self.u.pack_upstreams = self.u.pack_upstreams, (lambda meta: {'sf': m})
+        try: self.u.put(packs={'sf': rec}); self.u.pack_issue_draft('sf', self.meta)
+        finally: self.u.pack_upstreams = ups
+        self.assertEqual((self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8'), body, '存下并私聊给主人的草稿就是这一份')
+        hidden = '| 说明 | 这一步的说明带着自检输出的原文，不进议题；本机发 /packs check 能重看。 |'
+        for bad in ({"v": "0.15.52", "from": "0.15.51", "step": "selfcheck", "detail": secret}, dict(fail, facts={"why": "made-up", "rc": secret}),
+                    dict(fail, facts={"why": "tests_failed", "rc": secret, "ran": "1", "failed": 1}), dict(fail, facts="x"), dict(fail, facts=[1])):
+            text = self.u.pack_issue_text(m, bad, self.meta)
+            self.assertIn(hidden, text); self.assertNotIn(secret, text)
+        step = '在源码仓库里跑 tests/test_pack.py没过：'
+        for facts, want in (({"why": "tree_dirty", "new": 2, "old": 1, "rc": 0}, '跑完源码树的 git status 不干净：跑自检时出现 2 条，跑之前就有 1 条'),
+                            ({"why": "tree_dirty", "new": 1, "old": 0, "rc": 1, "ran": 3, "failed": 2}, '跑完源码树的 git status 不干净：跑自检时出现 1 条，跑之前就有 0 条；退出码 1，跑了 3 个测试，2 个没过'),
+                            ({"why": "tree_unknown"}, '源码树的 git status 没跑成，核对不了干不干净'), ({"why": "scratch_failed"}, '实例状态目录下建不了自检用的临时目录，自检没跑'),
+                            ({"why": "nosrc"}, '源码仓库里没有 tests/，自检没跑')):
+            self.assertIn('| 说明 | ' + step + want + '。自检输出的原文不进议题，本机发 /packs check 能重看。 |', self.u.pack_issue_text(m, dict(fail, facts=facts), self.meta), facts)
+        self.assertIn('| 说明 | 读这个包的 pack.json（格式校验）没过：pack.json 读不出来或不是合法的 JSON。自检输出的原文不进议题，本机发 /packs check 能重看。 |',
+                      self.u.pack_issue_text(m, dict(fail, facts={"why": "manifest"}), self.meta))
+        real = self.u.inst_cfg
+        try:
+            self.u.inst_cfg = lambda: {'language': 'en'}
+            self.assertEqual(next(l for l in self.u.pack_issue_text(m, fail, self.meta).splitlines() if l.startswith('| Detail |')),
+                             '| Detail | running tests/test_pack.py in the source repository failed: exit code 1; tests run: 1, failed: 1. The raw self-check output is left out of the issue; run /packs check locally to see it. |')
+            self.assertIn('| Detail | This step\'s explanation contains raw self-check output and is left out of the issue; run /packs check locally to see it. |', self.u.pack_issue_text(m, {"step": "selfcheck", "v": "0.15.52"}, self.meta))
+        finally: self.u.inst_cfg = real
 
     def test_issue_draft_scrubs_whole_secret_values_and_every_absolute_path(self):
-        """Authorization: Bearer 后面真正的密钥、单独的 Bearer、key= 这类后面的值整段遮掉；实例目录、源码目录、家目录和别的绝对路径一律换成记号，
-        网址、@用户名、飞书的 ID 也换（规矩同批 A）。上游仓库的公开网址、依据的上游文件的相对路径、写死的复现命令照写；本地仓库的地址照脱敏。"""
-        secret = 'sk-live-secret-123'; self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"
-        self.u.pack_selfcheck = lambda src: (False, 'output Authorization: Bearer ' + secret + ' token=abc123\nBearer ' + secret + ' api_key=k-123 x=1'
-            + f'\nFAILED {self.src}/tests/test_pack.py {self.e.inst}/state/x {self.e.home}/w'
-            + '\nGET https://x.invalid/a?u=1 from /srv/private-src/yonty-bot/tests/test_pack.py and ~/proj/a/b.ts by ou_abc123 @bob')
-        self.tick(); self.u.pack_issue_draft('sf', self.meta)
-        body = (self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md').read_text(encoding='utf-8')
-        self.assertIn('| 说明 | output Authorization: ***\nBearer *** api_key=***\nFAILED <源码目录>/tests/test_pack.py <实例目录>/state/x <家目录>/w\n'
-                      'GET <链接> from <路径> and <家目录>/proj/a/b.ts by <ID> <用户名> |', body)
-        self.assertEqual(len(body.strip().splitlines()), 14, '四行说明换掉原来的一行，别的行数不变')
-        for w in ('| 哪个模式包 | 软件工厂模式（包 sf；上游仓库 https://example.invalid/cursor/plugins 的 pstack/ 目录） |', '| 复现用的命令 | /packs check |'): self.assertIn(w, body)
-        for private in (secret, 'abc123', 'k-123', 'x=1', str(self.e.home), str(self.e.inst), str(self.src), '/srv/private-src', 'ou_abc123', '@bob', 'x.invalid'): self.assertNotIn(private, body)
-        m = {"id": "sf", "upstream": dict(self.UP, repo="file://" + str(self.e.base / 'up'))}
-        fail = {"v": "0.15.52", "from": "0.15.51", "step": "selfcheck", "detail": "FAILED /srv/private-src/yonty-bot/tests/test_pack.py"}
-        self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', self.u.pack_issue_text(m, fail, {})); self.assertIn('FAILED <路径>', self.u.pack_issue_text(m, fail, {}))
+        """草稿的每一格都过脱敏兜底（写死的复现命令那一行除外）：包名、上游的名字、目录、有变化的文件、Yonty Bot 的版本里混进密钥或私人路径也换掉
+        （自检输出的原文本来就不进草稿，见上一条）。上游仓库是公开的网址时照写（草稿本来就要写它），是本地仓库的路径就照脱敏；依据的上游文件的相对路径照写。"""
+        secret = 'sk-live-secret-123'
+        m = {"id": "sf", "i18n": {"zh-CN": {"name": "软件工厂"}}, "upstream": dict(self.UP, name="pstack /srv/private dir/up", dir="pstack " + secret)}
+        fail = {"v": "0.15.52", "from": "0.15.51", "step": "files", "changed": ["kit/" + secret + ".md", "/srv/private dir/prod-credential.txt"], "unrecorded": [], "missing": ["ghp_" + 'a1b2c3d4e5' * 3]}
+        body = self.u.pack_issue_text(m, fail, dict(self.meta, version="5.2.0 " + str(self.e.inst)))
+        self.assertEqual(body, '\n'.join([
+            '# 软件工厂模式：上游 pstack <路径> 0.15.52 有变化，还没跟上', '', '| 项 | --- |', '| 哪个模式包 | 软件工厂模式（包 sf；上游仓库 https://example.invalid/cursor/plugins 的 pstack ***/ 目录） |',
+            '| 从哪版到哪版 | 0.15.51 → 0.15.52 |', f'| 操作系统和机器架构 | {platform.system()} {platform.machine()} |', '| 哪一步没过 | 核对依据的上游文件 |', '| 说明 |  |',
+            '| 有变化的文件 | 变了：kit/***.md, <路径>; 取不到：*** |', '| 复现用的命令 | /packs check |', f'| Yonty Bot 的版本 | 5.2.0 <实例目录> |']))
+        for private in (secret, 'prod-credential.txt', '/srv', 'private', 'ghp_', str(self.e.inst)): self.assertNotIn(private, body)
+        local = {"id": "sf", "upstream": dict(self.UP, repo="file://" + str(self.e.base / 'up'))}
+        self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', self.u.pack_issue_text(local, fail, {}))
 
     def test_scrub_masks_standalone_tokens_and_eats_whole_paths(self):
         """脱敏兜底集中成 app/scrub.py（批 A 合并后两批共用）：单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-…、Google 的、JWT）和私钥块打码，

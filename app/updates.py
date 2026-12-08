@@ -441,24 +441,33 @@ def run_env(tmp, base=None):
     env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=tmp)
     return env
 
-def pack_selfcheck(src):
-    """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)。
+def pack_selfcheck(src, facts=None):
+    """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)，
+    说明给主人私聊看，可以带自检输出的原文。
     自检不往源码仓库里写：不写 .pyc（-B 和 PYTHONDONTWRITEBYTECODE=1），临时文件放实例状态目录下跑完就删的随机目录；跑完核对源码树的 git status，
-    不干净就当自检没过并说明是哪些（跑自检时出现的还是之前就有的），核对不了也算没过。"""
-    if not src or not os.path.isdir(os.path.join(src, "tests")): return False, tr("upd.pack_nosrc")
+    不干净就当自检没过并说明是哪些（跑自检时出现的还是之前就有的），核对不了也算没过。
+    给了 facts（一个字典）就往里记议题草稿用的结构化字段（规矩同批 A）：why 是哪一项没过（nosrc、tree_unknown、scratch_failed、tests_failed、tree_dirty），
+    rc 退出码，ran 跑了几个测试，failed 几个没过，new / old 是源码树里跑自检时出现的、之前就有的条数。议题草稿的说明只拿这些拼写死的句子
+    （selfcheck_public），说明里的原文一个字不进草稿。"""
+    facts = {} if facts is None else facts
+    facts.clear()
+    if not src or not os.path.isdir(os.path.join(src, "tests")): facts.update(why="nosrc"); return False, tr("upd.pack_nosrc")
     before, why = tree_dirty(src)
-    if why: return False, why
+    if why: facts.update(why="tree_unknown"); return False, why
     try: tmp = scratch_dir()
-    except OSError as e: return False, tr("upd.pack_scratch_failed", err=str(e))
+    except OSError as e: facts.update(why="scratch_failed"); return False, tr("upd.pack_scratch_failed", err=str(e))
     try:
         rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, run_env(tmp), src)
     finally: shutil.rmtree(tmp, ignore_errors=True)
+    ran, failed = re.search(r"^Ran (\d+) tests? in ", out, re.M), re.search(r"^FAILED \((.*)\)", out, re.M)   # 只取数字：unittest 最后那两行里的
+    facts.update(why="tests_failed", rc=rc, ran=int(ran.group(1)) if ran else 0, failed=sum(int(x) for x in re.findall(r"(?:failures|errors)=(\d+)", failed.group(1))) if failed else 0)
     text = "" if not rc else out.strip()[-600:]
     after, why = tree_dirty(src)
-    if why: return False, why + (("\n" + text) if text else "")
+    if why: facts.update(why="tree_unknown"); return False, why + (("\n" + text) if text else "")
     if not after: return not rc, text
-    old = before.splitlines()
-    rows = "\n".join(tr("upd.pack_row_new" if l not in old else "upd.pack_row_old") + l for l in after.splitlines()[:20])
+    old, rows = before.splitlines(), after.splitlines()
+    facts.update(why="tree_dirty", new=sum(l not in old for l in rows), old=sum(l in old for l in rows))
+    rows = "\n".join(tr("upd.pack_row_new" if l not in old else "upd.pack_row_old") + l for l in rows[:20])
     return False, tr("upd.pack_tree_dirty", rows=rows) + (("\n" + text) if text else "")
 
 def pack_files(up):
@@ -475,13 +484,14 @@ def pack_follow(pid, m, rec, cur, new, meta=None):
     """上游出了比记下的新的版本：先跑这个包的自检，再核对依据的上游文件。都没问题才把记下的版本改成新版（rec["followed"]）；
     哪一步有问题都不动，把没过的记进 rec["fail"]（议题草稿用它）。两种都返回给主人的话。"""
     up = m["upstream"]
-    ok, detail = (False, m["broken"]) if m.get("broken") else pack_selfcheck((meta or {}).get("source"))
+    facts = {"why": "manifest"}   # 自检没过时记的是哪一项没过、退出码这些结构化字段：议题草稿只用它们拼说明，原文不进（同批 A）
+    ok, detail = (False, m["broken"]) if m.get("broken") else pack_selfcheck((meta or {}).get("source"), facts)
     changed, unrecorded, missing = ([], [], []) if not ok else pack_files(up)
     who = dict(pack=pack_name(m, lang()), upstream=up.get("name", ""), cur=cur, new=new)
     if ok and up.get("files") and not (changed or unrecorded or missing):
         rec["followed"] = new; rec.pop("fail", None)
         return tr("upd.pack_followed", **who)
-    rec["fail"] = {"v": new, "from": cur, "step": "selfcheck" if not ok else "files", "detail": detail,
+    rec["fail"] = {"v": new, "from": cur, "step": "selfcheck" if not ok else "files", "detail": detail, **({"facts": dict(facts)} if not ok else {}),
                    "changed": changed, "unrecorded": unrecorded, "missing": missing}
     if not ok: text = tr("upd.pack_fail_self", step=tr("upd.pack_step_manifest") if m.get("broken") else tr("upd.pack_step_self", file=PACK_TESTS), detail=detail, **who)
     else:
@@ -534,7 +544,8 @@ def packs_text(ups):
                       state=tr("packs.state_new") if newer(rec.get("latest"), cur) else ""))
     return "\n".join(out + [tr("packs.usage", names=", ".join(sorted(ups)))])
 
-MARK = "\0up\0"   # 上游仓库是公开的网址时照写：先占位，这一行脱敏完再放回去
+MARK = "\0up\0"   # 上游仓库是公开的网址时照写：先占位，这一行脱敏完再放回去（说明里写死的 /packs check 也是）
+PACK_CHECK = "/packs check"   # 草稿里写死的复现命令，不过脱敏（同批 A）
 
 def _scrub():
     spec = importlib.util.spec_from_file_location("fcb_scrub_updates", os.path.join(ROOT, "scrub.py"))
@@ -556,9 +567,30 @@ def issue_repo(cfg=None):
 def pack_fail(pid):
     return ((state().get("packs") or {}).get(pid) or {}).get("fail") or {}
 
+WHY = {"nosrc": ("upd.pack_nosrc",), "tree_unknown": ("packs.issue.why_tree_unknown",), "scratch_failed": ("packs.issue.why_scratch_failed",),
+       "manifest": ("packs.issue.why_manifest",), "tests_failed": ("packs.issue.why_tests_failed",), "tree_dirty": ("packs.issue.why_tree_dirty", "packs.issue.why_tests_failed")}
+
+def selfcheck_public(m, fail):
+    """议题草稿“说明”那一格在自检没过时写什么（规矩同批 A）：只用写死的句子和记录里的结构化字段（pack_selfcheck 记的 facts）拼——哪一项没过、
+    退出码、跑了几个测试、几个没过、源码树里多了几条。数字只认整数，原因只认 WHY 里的几个，别的都不取；自检输出的原文（fail 的 detail，只给主人私聊看）
+    一个字不进。记录里没有能用的 facts（老记录，或测试、复现脚本手拼的）、原因认不得、要用的数不是整数，都是“原文不进议题”那句。"""
+    f = fail.get("facts") if isinstance(fail.get("facts"), dict) else {}
+    keys = WHY.get(f.get("why")) if isinstance(f.get("why"), str) else None
+    need = ("rc", "ran", "failed") if f.get("why") == "tests_failed" else ("new", "old", "rc") if f.get("why") == "tree_dirty" else ()
+    if f.get("why") == "tree_dirty" and f.get("rc"): need += ("ran", "failed")   # 测试没跑完的也算上
+    cmd = {"cmd": MARK}   # 写死的 /packs check 同复现命令那一行：先占位，这一格脱敏完再放回去
+    if not keys or any(type(f.get(k)) is not int for k in need): return tr("packs.issue.detail_hidden", **cmd)
+    if f["why"] == "tree_dirty" and not f["rc"]: keys = keys[:1]
+    said = {"packs.issue.why_tests_failed": lambda: tr("packs.issue.why_tests_failed", rc=f["rc"], ran=f["ran"], failed=f["failed"]),
+            "packs.issue.why_tree_dirty": lambda: tr("packs.issue.why_tree_dirty", new=f["new"], old=f["old"])}
+    why = tr("packs.issue.join").join(said.get(k, lambda: tr(k))() for k in keys)
+    step = tr("upd.pack_step_manifest") if f["why"] == "manifest" else tr("upd.pack_step_self", file=PACK_TESTS)
+    return tr("packs.issue.selfcheck_public", step=step, why=why, **cmd)
+
 def pack_issue_text(m, fail, meta):
     """议题草稿的正文（规矩同批 A 第 9 条）：只有哪个模式包、上游仓库和目录、从哪版到哪版、系统和架构、哪一步没过和说明、
-    哪几个文件有变化、复现用的命令、Yonty Bot 的版本。除了写死的复现命令，每一格都过 scrub（标题也过）；
+    哪几个文件有变化、复现用的命令、Yonty Bot 的版本。说明那一格：自检没过时是 selfcheck_public 拼的（写死的句子和结构化字段，自检输出的原文不进），
+    核对上游文件没过时是空的（哪几个文件变了另有一行）。除了写死的复现命令，每一格都过 scrub 兜底（标题也过）；
     上游仓库是公开的网址时照写（草稿本来就要写它），是本地仓库的路径就照脱敏。"""
     up = m.get("upstream") or {}
     src = (meta or {}).get("source")
@@ -573,8 +605,9 @@ def pack_issue_text(m, fail, meta):
                       row("packs.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
                       row("packs.issue.row_os", f"{platform.system()} {platform.machine()}"),
                       row("packs.issue.row_step", tr("packs.issue.step_" + fail.get("step", "files"))),
-                      row("packs.issue.row_detail", fail.get("detail") or ""), row("packs.issue.row_files", "; ".join(files)),
-                      "| " + tr("packs.issue.row_drill") + " | /packs check |",   # 写死的命令，不过脱敏（同批 A）
+                      (row("packs.issue.row_detail", selfcheck_public(m, fail)).replace(MARK, PACK_CHECK) if fail.get("step") == "selfcheck" else row("packs.issue.row_detail", "")),
+                      row("packs.issue.row_files", "; ".join(files)),
+                      "| " + tr("packs.issue.row_drill") + " | " + PACK_CHECK + " |",   # 写死的命令，不过脱敏（同批 A）
                       row("packs.issue.row_bot", (meta or {}).get("version") or "")])
 
 def pack_issue_draft(pid, meta, tell=None, cfg=None):
