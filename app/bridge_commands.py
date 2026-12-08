@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -1325,7 +1325,7 @@ def v2_command(ev, text, owner):
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "动作只有主人能批。"
     m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text)
-    if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in ("all", tasks.tr("why.all").lower()))
+    if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in {"all", "detail", "details"} | {tasks.tr("why.all").lower(), tasks.tr("why.detail").lower()})
     m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text)
     if m:
         if not owner: return "绑定只有主人能改。"
@@ -1386,18 +1386,37 @@ def why_facts(t, ev):
     return concl, acts
 
 
+def why_body(t, ev):
+    """/why 的首屏：一句结论，接着是能做的事（没有就说不用做什么）。"""
+    concl, acts = br.why_facts(t, ev)
+    return [concl, tasks.tr("why.can")] + ["· " + x for x in acts] if acts else [concl, tasks.tr("why.do_nothing")]
+
+
+def why_records(rows, full, ref, plain=False):
+    """/why 的决策记录（内部怎么算的），最近的在前。默认折叠：只留 3 条，末尾提示怎么看全部；展开最多 20 条，超了在标题里写明只显示了多少、一共多少。
+    plain（企微，没有折叠）：不写“折叠详情”标记，当一条单独的详情消息。"""
+    recs = [br.why_row(r) for r in rows[::-1]]
+    if not full: return br.fold_detail(recs, 3, br.BT + f"/why {ref} " + tasks.tr("why.all") + br.BT, title=tasks.tr("why.records"))
+    shown, total = recs[:20], len(recs)
+    head = tasks.tr("why.plain_head" if plain else "fold.detail_head") + tasks.tr("why.records")
+    if total > len(shown): head += tasks.tr("why.shown_of_total", shown=len(shown), total=total)
+    return [head] + shown
+
+
 def why_text(s, ev, full=False):
-    """/why 短名#N：首屏只有一句结论（在等什么、预计何时轮到）和能做的事。决策记录是内部怎么算的，整段放在末尾的折叠详情里
-    （最近的在前，只留 3 条），写“全部”才展开。找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，只给决策记录。"""
+    """/why 短名#N：首屏只有一句结论（在等什么、预计何时轮到）和能做的事。决策记录是内部怎么算的，放在末尾的折叠详情里
+    （最近的在前，只留 3 条），写“全部”或“详情”才展开（最多 20 条，超了写明一共多少条）。
+    企微没有折叠：默认只发结论和能做的事，详情要用“/why 短名#N 详情”单独看。
+    找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，只给决策记录。"""
     t, cands = tasks.resolve(s, tasks.all_tasks())
     rows = br.decision_rows(s)
-    title = tasks.tr("why.records")
-    if not t or not br.can_see(t, ev):
-        return "\n".join(br.fold_detail([br.why_row(r) for r in rows[-8:][::-1]], 8, title=title)) if rows else tasks.tr("why.no_records", ref=s)
-    n, BT = tasks.ref(t), br.BT
-    concl, acts = br.why_facts(t, ev)
-    out = [concl, tasks.tr("why.can")] + ["· " + x for x in acts] if acts else [concl, tasks.tr("why.do_nothing")]
-    if rows:
-        more = "" if full else BT + f"/why {n} " + tasks.tr("why.all") + BT
-        out += br.fold_detail([br.why_row(r) for r in rows[-20:][::-1]], 20 if full else 3, more, title=title)   # 最近的在前：fold 留前面的几行，留到的就是最近的
+    plain, seen = ev.get("channel") == "wecom", bool(t and br.can_see(t, ev))
+    ref = tasks.ref(t) if t else s
+    if plain and not full:   # 企微：详情不带出去，只留一句怎么单独要
+        out = br.why_body(t, ev) if seen else ([] if rows else [tasks.tr("why.no_records", ref=s)])
+        return "\n".join(out + [tasks.tr("why.detail_hint", cmd=br.BT + f"/why {ref} " + tasks.tr("why.detail") + br.BT)] if rows else out)
+    if not seen or plain:   # 看不到的任务只给决策记录；企微要详情时单独给详情这一条，不重复结论
+        return "\n".join(br.why_records(rows, full, ref, plain)) if rows else tasks.tr("why.no_records", ref=s)
+    out = br.why_body(t, ev)
+    if rows: out += br.why_records(rows, full, ref, plain)
     return "\n".join(out)

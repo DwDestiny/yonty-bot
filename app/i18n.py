@@ -75,6 +75,10 @@ TEXT = {
     "attach.no_worktree": {"zh": "{ref} 的工作树不在了，没有目录可以进去接手。", "en": "The worktree of {ref} is gone, so there is no directory to enter."},
     # /why：先结论，再能做的事，决策记录折在后面
     "why.all": {"zh": "全部", "en": "all"},
+    "why.detail": {"zh": "详情", "en": "details"},
+    "why.detail_hint": {"zh": "详情：发 {cmd} 单独看", "en": "Details: send {cmd} to see them separately"},
+    "why.plain_head": {"zh": "详情：", "en": "details: "},
+    "why.shown_of_total": {"zh": "（只显示最近 {shown} 条，共 {total} 条）", "en": " (showing the latest {shown} of {total})"},
     "why.no_records": {"zh": "{ref} 还没有决策记录（放行、改投、去重、排队都会记）。", "en": "{ref} has no decision records yet (admission, rerouting, deduplication and queueing are all logged)."},
     "why.pending": {"zh": "{ref} 在等{owner}批，批了才排上。", "en": "{ref} is waiting for {owner} to approve it; it is queued only after that."},
     "why.queued": {"zh": "{ref} 排着队，下一拍就轮到它开。", "en": "{ref} is queued and starts on the next scheduler tick."},

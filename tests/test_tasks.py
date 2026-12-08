@@ -2075,6 +2075,28 @@ class WhyTextTest(unittest.TestCase):
         self.assertTrue(all(x.endswith(' 放行：内存够') for x in out[1:]), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
         self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
 
+    def test_full_view_says_how_many_of_how_many_it_shows(self):
+        """/why 全部 不悄悄截到 20 条：超了就在标题里写明只显示最近 20 条、一共多少条。"""
+        t = self.e.task(title='丁', status='running'); n = self.t.ref(t)
+        for i in range(25): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍')
+        full = self.why(f'{n} 全部')
+        self.assertEqual(full[3], '折叠详情：决策记录（内部怎么算的）（只显示最近 20 条，共 25 条）', full)
+        self.assertEqual(len(full), 24, full); self.assertEqual(sum('放行：第' in x for x in full), 20)
+        self.assertNotIn('第 4 拍', '\n'.join(full)); self.assertIn('第 24 拍', full[4]); self.assertIn('第 5 拍', full[-1])   # 最近的 20 条
+        self.assertEqual(self.why(f'{n} 详情'), full)   # 详情和全部一个意思
+
+    def test_wecom_has_no_folded_detail_and_detail_is_a_separate_command(self):
+        """企微没有折叠：/why 只发结论和能做的事，不带内部算术；详情用 /why 短名#N 详情 单独看。"""
+        e = Inst(self, cfg_patch=lambda c: c['channels']['wecom'].update(owner_userid='ou_' + '0' * 32)); t_, b = e.t, e.b
+        run = e.task(title='在跑的', status='running'); q = e.task(title='己', status='approved', wait_why='等内存'); n = t_.ref(q)
+        t_.decide('等待', task=n, why='等内存：可用 3G，底线 4G')
+        why = lambda text: b.task_command(e.ev(f'/why {text}', channel='wecom')).splitlines()   # noqa: E731
+        out = why(n)
+        self.assertEqual(out, [f'{n} 还没开工，等内存。预计等到了就轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {t_.ref(run)}`', f'详情：发 `/why {n} 详情` 单独看'], out)
+        detail = why(f'{n} 详情')
+        self.assertEqual(detail, ['详情：决策记录（内部怎么算的）', detail[1]], detail); self.assertTrue(detail[1].endswith(' 等内存：可用 3G，底线 4G'))
+        self.assertTrue(why(f'{n} 全部')[0].startswith('详情：'))
+
 
 if __name__ == '__main__':
     unittest.main()
