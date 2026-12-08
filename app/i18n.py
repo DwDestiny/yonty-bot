@@ -977,6 +977,8 @@ TEXT = {
     "setup.journal_bad_bool": {"zh": '{field} 该是 true 或 false', "en": '{field} should be true or false'},
     "setup.journal_bad_sha": {"zh": '原来那份的内容指纹（sha）写得不对', "en": 'the content fingerprint (sha) of the original is not a valid value'},
     "setup.journal_bad_tmp": {"zh": '临时名（tmp）不是本实例里面的路径，或者不在 current 那一条上', "en": 'the temporary name (tmp) is not a path inside this instance, or is not on the current entry'},
+    "setup.journal_link": {"zh": '按换入日志回滚要经过软链接 {path}（→ {target}），会动到实例外：一条都没回滚，日志和备份都留着。', "en": 'Rolling back by the swap journal would go through the symlink {path} (→ {target}) and touch something outside the instance: nothing was rolled back, and the journal and backups are kept.'},
+    "setup.journal_link_how": {"zh": '把这一级（共 {n} 处）换成普通文件或目录后，重跑同一条安装/升级命令，或重启服务（启动前会接着按日志回滚）。', "en": 'Replace {n} such level(s) with regular files or directories, then rerun the same install/upgrade command or restart the service (it retries the rollback by the journal before starting).'},
     "setup.journal_tmp_left": {"zh": '换入日志的临时文件 {path} 没删掉（{why}）：那是写了一半的旧进度，不影响回滚，可以手工删掉。', "en": 'The temporary file {path} of the swap journal could not be removed ({why}): it is a half-written old progress record, it does not affect the rollback, and it can be deleted by hand.'},
     "setup.journal_not_saved": {"zh": '还原的进度没记进换入日志 {path}（{why}）：已经还原的不受影响，重跑会接着还原。', "en": 'The rollback progress could not be recorded in the swap journal {path} ({why}); what is already restored stays restored, and the next run continues the rollback.'},
     "setup.lock_busy": {"zh": '另一个安装/升级正在跑：{instance}', "en": 'Another install/upgrade is already running: {instance}'},

@@ -6,6 +6,8 @@ Output: 回滚后的实例（只用 rename 把备份换回去，每还原一条�
         （日志自己的半截临时文件 .yb-setup-journal.json.<hex>.tmp 顺手清掉，清不掉的说一声）；
         全部还原退出码 0；有没还原的退出码 1，日志和备份都留着，下次向导或 scaffold 开头接着还原；
         日志有条目不合格（比如替换的条目 bak 坏成 null）：按损坏处理，一个文件都不动，退出码 1，原因写清，日志留着
+        日志合格、但按它回滚要经过软链（回滚或删除要经过的路径里有一级是软链，会动到实例外的文件和目录）：整份不动，退出码 1，
+        原因点名卡在哪一级、指向哪里，日志留着（setupjournal.recover 开头的 through_links，向导和 scaffold 开头的回滚同一处）
 Pos:    scripts/scaffold.py 生成的 systemd 单元用 ExecStartPre 调它（起 bridge 之前）。只用标准库，不 import bridge：
         实例里的代码换到一半也跑得起来。向导和 scaffold 拿着同一把实例锁，锁被拿着时不碰日志（那是正在跑的安装自己的）
 用法:   python3 scripts/recover_install.py <实例目录>

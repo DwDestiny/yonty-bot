@@ -784,6 +784,70 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(cfg.read_text(encoding="utf-8"), '{"name": "改到一半"}\n', "替换过的文件原样留着")
         self.assertFalse(os.path.lexists(self.inst / "added.json"), "kind 明确是新增的才拿掉")
 
+    def test_rollback_by_the_journal_refuses_to_go_through_a_symlinked_level(self):
+        """按换入日志回滚之前，把回滚要经过的每条路径从实例根一级一级看一遍（复审第十二轮复现：actions 是指向实例外的软链时，
+        恢复脚本按日志把实例外的文件、整个目录删掉了）：任何一级是软链就整份不动——实例里的文件、实例外的文件和目录连 inode 时间都不变，
+        日志和备份留着，退出码不是 0，原因点名卡在哪一级、指向哪里。恢复脚本（服务单元的 ExecStartPre）和向导开头都这样；
+        把那一级换成普通目录后重跑，照常回滚。"""
+        recover = lambda: subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=self.env, capture_output=True, text=True, timeout=60)
+        journal_file, old, new = self.inst / ".yb-setup-journal.json", '{"name": "原来"}\n', '{"name": "改到一半"}\n'
+        for why, leaf in (("新增的文件", "newfile"), ("新增的整个目录", "newdir"), ("替换的文件", "replaced.json")):
+            with self.subTest(哪一条=why):
+                shutil.rmtree(self.inst, ignore_errors=True); self.inst.mkdir()
+                (self.inst / "config.json").write_text(new, encoding="utf-8")
+                bak_dir = self.root / ".inst.yb-setup-test0000" / "backup"; shutil.rmtree(bak_dir.parent, ignore_errors=True); bak_dir.mkdir(parents=True)
+                outside = self.root / "outside-actions"; shutil.rmtree(outside, ignore_errors=True); outside.mkdir()
+                victim = outside / leaf
+                if leaf == "newdir": victim.mkdir(); (victim / "inner").write_text("VICTIM\n", encoding="utf-8")
+                elif leaf == "newfile": victim.write_text("VICTIM\n", encoding="utf-8")
+                else: victim.write_text(new, encoding="utf-8"); (bak_dir / "0000-replaced.json").write_text(old, encoding="utf-8")
+                os.symlink(outside, self.inst / "actions")
+                final = self.inst / "actions" / leaf
+                journal_file.write_text(json.dumps({"inst": str(self.inst), "backup": str(bak_dir), "entries": [
+                    {"final": str(final), "bak": str(bak_dir / "0000-replaced.json") if leaf == "replaced.json" else None,
+                     "kind": "file" if leaf == "replaced.json" else None, "whole": False, "done": True}]}), encoding="utf-8")
+                before, was_outside, was_link = tree(self.inst), tree(outside), os.readlink(self.inst / "actions")
+                got = recover()
+                self.assertNotEqual(got.returncode, 0, why); self.assertEqual(got.stderr, "", why)
+                self.assertEqual(len(got.stdout.splitlines()), 1, "原因只写一行：" + got.stdout)
+                for word in ("服务启动前", "软链接", str(self.inst / "actions"), was_link, "实例外", "普通文件或目录"):
+                    self.assertIn(word, got.stdout, word)
+                self.assertEqual(tree(self.inst), before, f"{why}：恢复脚本不该动实例里的任何东西"); self.assertEqual(tree(outside), was_outside, f"{why}：实例外的{leaf}不该被删")
+                self.out.seek(0); self.out.truncate(0); self.err.seek(0); self.err.truncate(0)
+                self.assertFalse(self.run_wizard(self.answers())["ok"], why)
+                for word in ("软链接", str(self.inst / "actions"), was_link, "这次不动实例"): self.assertIn(word, self.err.getvalue(), word)
+                self.assertEqual((tree(self.inst), tree(outside)), (before, was_outside), f"{why}：向导拒跑时也不该动实例和实例外的东西")
+                os.unlink(self.inst / "actions"); (self.inst / "actions").mkdir(); shutil.move(str(victim), str(final))   # 换成普通目录后重跑
+                again = recover()
+                self.assertEqual((again.returncode, again.stderr), (0, ""), again.stdout); self.assertFalse(os.path.lexists(journal_file), "照常回滚完日志该删掉")
+                if leaf == "replaced.json": self.assertEqual(final.read_text(encoding="utf-8"), old, "备份换回去了")
+                else: self.assertFalse(os.path.lexists(final), f"{leaf} 该拿掉")
+        with self.subTest(哪一条="备份所在的目录"):
+            shutil.rmtree(self.inst, ignore_errors=True); self.inst.mkdir()
+            (self.inst / "config.json").write_text(new, encoding="utf-8")
+            holder = self.root / ".inst.yb-setup-test0000"; bak_dir = holder / "backup"; shutil.rmtree(holder, ignore_errors=True); bak_dir.mkdir(parents=True)
+            final = self.inst / "config.json"
+            journal_file.write_text(json.dumps({"inst": str(self.inst), "backup": str(bak_dir), "entries": [
+                {"final": str(final), "bak": str(bak_dir / "0000-config.json"), "kind": "file", "whole": False, "done": True}]}), encoding="utf-8")
+            outside = self.root / "outside-backup"; outside.mkdir(); (outside / "0000-config.json").write_text(old, encoding="utf-8")
+            bak_dir.rmdir(); os.symlink(outside, bak_dir)     # 备份目录成了指向实例外的软链：按日志 rename 会把实例外的文件挪走
+            before, was_outside = tree(self.inst), tree(outside)
+            got = recover()
+            self.assertNotEqual(got.returncode, 0); self.assertEqual(got.stderr, "", got.stdout)
+            self.assertIn(str(bak_dir) + "（→ " + str(outside) + "）", got.stdout)
+            self.assertEqual((tree(self.inst), tree(outside), final.read_text(encoding="utf-8")), (before, was_outside, new))
+        shutil.rmtree(self.inst, ignore_errors=True); shutil.rmtree(self.root / "outside-actions", ignore_errors=True); shutil.rmtree(self.root / "outside-backup", ignore_errors=True)
+        self.inst.mkdir(); (self.inst / "config.json").write_text('{"name": "改到一半"}\n', encoding="utf-8")   # 新实例第一次装到一半：current、指向 current/ 的那几个本来就是软链，回滚只拿掉链接自己
+        (self.inst / "current").symlink_to("releases/0001-abc"); (self.inst / "bridge.py").symlink_to("current/bridge.py")
+        (self.inst / ".current.4321.lnk").symlink_to("releases/0001-abc")
+        journal_file.write_text(json.dumps({"inst": str(self.inst), "backup": str(self.root / ".inst.yb-setup-x" / "backup"), "entries": [
+            {"final": str(self.inst / "releases" / "0001-abc"), "bak": None, "kind": "newdir", "done": True},
+            {"final": str(self.inst / "current"), "bak": None, "kind": None, "whole": False, "done": True, "tmp": str(self.inst / ".current.4321.lnk")},
+            {"final": str(self.inst / "bridge.py"), "bak": None, "kind": None, "whole": False, "done": True}]}), encoding="utf-8")
+        got = recover()
+        self.assertEqual((got.returncode, got.stderr), (0, ""), got.stdout)
+        self.assertEqual([n for n in os.listdir(self.inst) if n in ("current", "bridge.py", ".current.4321.lnk", ".yb-setup-journal.json")], [], "新放进来的软链照常拿掉，日志删掉")
+
     def test_journal_with_a_wrong_type_or_unknown_field_is_corrupt_and_nothing_is_touched(self):
         """换入日志是白名单整份校验（复审第七轮复现两处：restored 写成字符串 "yes"，tmp 写成数字 123）：
         每条的每个字段（必选和可选）都按固定的类型和取值核对，全在动任何文件之前做完。

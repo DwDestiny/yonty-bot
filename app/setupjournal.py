@@ -7,6 +7,7 @@ Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（�
         tmp（切软链时先建出来的临时名，只有 current 这一条有）
 Output: recover() 先核对整份日志（白名单：顶层和每条的每个字段，必选和可选的，都按固定的类型和取值核；有不认识的字段、类型不对
         就是不合格；全在动任何文件之前做完，回滚里不再出类型错误）：有一处不合格就按损坏处理，一个文件都不动；合格才按它把实例回滚到换入前，
+        合格的还要过 through_links：回滚要经过的路径哪一级是软链（会动到实例外）也整份不动、日志留着；
         每还原一条记一笔，全部还原才删日志，有没还原的留着下次再试；日志自己的临时文件（写了一半的旧进度）在没有日志时和全部还原后清掉；
         leftover_lines() 只读：日志还在就是上次安装/升级没收尾，说清哪些文件可能是新旧混的、怎么办（/status 和启动后给主人的第一条消息）
 Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
@@ -14,7 +15,7 @@ Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实�
         回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去。
         回滚自己被打断也认得出来：备份已经被上一次回滚用掉（rename 过去就没 bak 了）而实例里的内容和 sha 一样，就是已经还原过
 """
-import hashlib, importlib.util, json, os, re, shutil
+import hashlib, importlib.util, json, os, re, shutil, stat
 
 NAME = ".yb-setup-journal.json"
 REPLACE = ("file", "link", "dir")   # 替换原来的东西；None 是原来没有（这次新放进来的），newdir 是这次新建的上级目录
@@ -231,6 +232,66 @@ def clear_tmp(inst):
     return removed, left
 
 
+def _through_level(fd, parts, shown, link_leaf):
+    """从已经打开的根目录 fd 一级一级往下看 parts：任何一级是软链就返回 (这一级的完整路径, 它指向哪里)，没有返回 None。
+    link_leaf：最后一级是软链算不算问题（这一条本来就是软链、或这次新放进来的就是软链时不算：回滚只动链接自己，不跟着走）。
+    哪一级不在了、或该是目录的一级不是目录：回滚到那里自己会停，不经软链，返回 None。只读，不动盘上的东西。"""
+    fd = os.dup(fd)
+    try:
+        for n, part in enumerate(parts):
+            try: st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except OSError: return None
+            if stat.S_ISLNK(st.st_mode):
+                return None if n == len(parts) - 1 and link_leaf else (shown + part, os.readlink(part, dir_fd=fd))
+            if not stat.S_ISDIR(st.st_mode): return None
+            try: nxt = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=fd)
+            except OSError: return None
+            os.close(fd); fd, shown = nxt, shown + part + os.sep
+        return None
+    finally: os.close(fd)
+
+
+def through_links(inst, j):
+    """按这份（已经合格的）日志回滚要经过的每条路径，从实例根一级一级看下去（_through_level）：回滚和删除都按路径做，
+    哪一级是软链就会动到实例外。返回 [(卡在哪一级, 它指向哪里)]，去重；空列表就是哪条都不经软链，可以放心回滚。
+    查的是回滚会碰的：每条的 final 和 tmp（实例里面的从实例根往下看；实例外面的——自定义的凭据路径——从 / 往下看），
+    以及备份所在的那两级（实例旁边或实例里面的暂存目录、它下面的 backup/）。实例根上面的级别不在此列（macOS 的 /var、/tmp 自己就是软链）。
+    已经还原过的条目（restored）回滚不再碰，不查。只读。"""
+    top = _norm(inst)
+    try: root = os.open(inst, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError: return []
+    parts = lambda rel: [x for x in rel.split(os.sep) if x and x != "."]
+    out = []
+    def look(fd, rel, shown, link_leaf):
+        hit = _through_level(fd, parts(rel), shown, link_leaf)
+        if hit and hit not in out: out.append(hit)
+    try:
+        for e in j["entries"]:
+            if not isinstance(e, dict) or e.get("restored") or not _abs(e.get("final")): continue
+            link_leaf = e.get("kind") in (None, "link")     # 这次放进来的就是软链（current、指向 current/ 的那几个）：回滚只拿掉链接自己
+            for key in ("final", "tmp"):
+                p = e.get(key)
+                if not _abs(p): continue
+                p = _norm(p)
+                if _inside(p, top): look(root, os.path.relpath(p, top), top + os.sep, link_leaf)
+                else:                                           # 实例外面的路径：和向导换入前一样，从 / 一级一级看
+                    try: fd = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    except OSError: continue
+                    try: look(fd, p.lstrip(os.sep), os.sep, link_leaf)
+                    finally: os.close(fd)
+            bak = e.get("bak")
+            if not _abs(bak): continue
+            holder = os.path.dirname(os.path.dirname(_norm(bak)))
+            if _inside(holder, top): look(root, os.path.join(os.path.relpath(holder, top), "backup"), top + os.sep, False)
+            else:                                               # 实例旁边的暂存目录：它的持有目录在实例根上面，按路径打开（不跟最后一级以外的软链），往下的两级逐级看
+                try: fd = os.open(holder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                except OSError: continue
+                try: look(fd, "backup", holder.rstrip(os.sep) + os.sep, False)
+                finally: os.close(fd)
+        return out
+    finally: os.close(root)
+
+
 def recover(inst, say, warn, tr):
     """实例里有上次被打断的换入留下的日志：先核对，再按它把实例回滚到换入前，再谈别的。
     say 收进度，warn 收没还原的每一条，tr(key, **kw) 翻译。返回 (这次有没有回滚, 没还原的条数)；
@@ -251,6 +312,11 @@ def recover(inst, say, warn, tr):
         return 1, len(j["bad"])
     undone = sum(1 for e in j["entries"] if isinstance(e, dict) and e.get("done"))
     say(tr("setup.journal_found", n=undone, path=path(inst)))
+    links = through_links(inst, j)
+    if links:                                       # 按日志回滚要经过软链：会动到实例外，整份不动（日志和备份都留着），把卡在哪一级说清
+        for where, target in links: warn(tr("setup.journal_link", path=where, target=target))
+        warn(tr("setup.journal_link_how", n=len(links)))
+        return 1, len(links)
     def problem(e, why):
         warn(tr("setup.rollback_failed", path=e.get("final"), why=tr("setup.rollback_backup_missing") if why == "backup_missing" else why))
     left = rollback(j["entries"], problem, marker(inst, j, warn, tr))
@@ -280,6 +346,7 @@ def leftover_lines(inst, tr):
     ents = [e for e in j["entries"] if isinstance(e, dict) and isinstance(e.get("final"), str)]
     swapped = [shown(e) for e in ents if e.get("done") and not e.get("restored")]
     out = [tr("setupjournal.startup_head", path=path(inst))]
+    for where, target in through_links(inst, j): out.append(tr("setup.journal_link", path=where, target=target))   # 启动前是因为要经过软链才没回滚的：原因也说清
     if swapped: out.append(tr("setupjournal.startup_swapped", n=len(swapped), files=", ".join(swapped)))
     old = [shown(e) for e in ents if not e.get("done") or e.get("restored")]
     if old: out.append(tr("setupjournal.startup_old", n=len(old), files=", ".join(old)))
