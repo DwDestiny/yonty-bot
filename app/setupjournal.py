@@ -5,7 +5,8 @@ Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（�
         kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）、
         sha（原来那份的内容指纹，替换的条目才有）、restored（回滚时已经还原过）、
         tmp（切软链时先建出来的临时名，只有 current 这一条有）
-Output: recover() 先核对整份日志：有一条不合格就按损坏处理，一个文件都不动；合格才按它把实例回滚到换入前，
+Output: recover() 先核对整份日志（白名单：顶层和每条的每个字段，必选和可选的，都按固定的类型和取值核；有不认识的字段、类型不对
+        就是不合格；全在动任何文件之前做完，回滚里不再出类型错误）：有一处不合格就按损坏处理，一个文件都不动；合格才按它把实例回滚到换入前，
         每还原一条记一笔，全部还原才删日志，有没还原的留着下次再试；
         leftover_lines() 只读：日志还在就是上次安装/升级没收尾，说清哪些文件可能是新旧混的、怎么办（/status 和启动后给主人的第一条消息）
 Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
@@ -13,10 +14,15 @@ Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实�
         回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去。
         回滚自己被打断也认得出来：备份已经被上一次回滚用掉（rename 过去就没 bak 了）而实例里的内容和 sha 一样，就是已经还原过
 """
-import hashlib, importlib.util, json, os, shutil
+import hashlib, importlib.util, json, os, re, shutil
 
 NAME = ".yb-setup-journal.json"
 REPLACE = ("file", "link", "dir")   # 替换原来的东西；None 是原来没有（这次新放进来的），newdir 是这次新建的上级目录
+TOP = frozenset(("inst", "backup", "entries"))           # 日志顶层认识的字段
+ENTRY = frozenset(("final", "kind", "bak", "whole", "sha", "done", "restored", "tmp"))   # 条目里认识的字段；whole/sha 替换和新增的才有，tmp 只有 current 那一条有
+BOOLS = ("done", "restored", "whole")                     # 这几个只认 true/false
+SHA = re.compile(r"(tree:)?[0-9a-f]{64}|link:.+")         # digest() 给得出的三种样子：文件、目录树、软链
+TMP = re.compile(re.escape(NAME) + r"\.[0-9a-f]{16}\.tmp")   # 日志自己的临时文件（fsio.write 的随机临时名）：写了一半、没换上去的那份
 _FSIO = None
 
 
@@ -40,38 +46,70 @@ def own_backup_dir(inst, backup):
            (made.startswith(".yb-setup-") and same_dir(parent, _norm(inst)))
 
 
+def _abs(p):
+    return isinstance(p, str) and bool(p) and os.path.isabs(p)
+
+
+def _inside(p, top):
+    """p（已经规整过）在 top 下面，不是 top 自己。"""
+    return p != top and os.path.commonpath([p, top]) == top
+
+
+def bad_top(j):
+    """日志顶层不合格的地方：(0, "", "top", 哪些字段)。顶层只认 inst、backup、entries，inst 和 backup 要是非空的字符串。"""
+    wrong = sorted(set(j) - TOP) + [k for k in ("inst", "backup") if not (isinstance(j.get(k), str) and j[k])]
+    return [(0, "", "top", ", ".join(wrong))] if wrong else []
+
+
 def bad_entries(j, inst):
-    """日志里不合格的条目：(第几条, 哪个路径, 原因的后半截，拼在 setup.journal_bad_ 后面)。空列表就是整份都合格。
-    每条都要有明确的 kind：None 是这次新放进来的，不带备份；file/link/dir 是替换原来的，bak 必须是本实例备份目录里的一个路径；
-    newdir 是这次新建的上级目录。不合格的日志会把实例弄坏（比如 bak 坏成 null 时把被替换的文件当成新增的删掉），所以有一条不合格整份都不信。"""
-    backup, own, bad = j.get("backup"), False, []
+    """日志里不合格的条目：(第几条, 哪个路径, 原因的后半截（拼在 setup.journal_bad_ 后面), 说的是哪个字段)。空列表就是条目都合格。
+    白名单，整份校验，动任何文件之前做完：条目里只认 ENTRY 这几个字段，多出来的、类型不对的、取值不对的都不合格。
+    每条都要有明确的 kind：None 是这次新放进来的，不带备份；file/link/dir 是替换原来的，bak 必须是本实例备份目录里的一个绝对路径；
+    newdir 是这次新建的上级目录。done/restored/whole 只认 true/false；sha 只认 digest() 给得出的样子；tmp 只认本实例里面的一个绝对路径，
+    而且只有 current 那一条可以有。不合格的日志会把实例弄坏（比如 bak 坏成 null 时把被替换的文件当成新增的删掉，
+    restored 写成 "yes" 时没还原的就当还原过了，tmp 写成数字时回滚到一半才抛类型错误），所以有一条不合格整份都不信。"""
+    backup, own, bad, top = j.get("backup"), False, [], _norm(inst)
     if isinstance(backup, str) and backup: own = own_backup_dir(inst, backup)
     for n, e in enumerate(j["entries"], 1):
-        why = None
+        why = field = None
         if not isinstance(e, dict): why = "entry"
-        elif not (isinstance(e.get("final"), str) and e["final"]): why = "final"
+        elif not _abs(e.get("final")): why = "final"
         elif "kind" not in e or (e["kind"] is not None and e["kind"] != "newdir" and e["kind"] not in REPLACE): why = "kind"
-        elif e["kind"] in (None, "newdir"):
-            if e.get("bak") is not None: why = "new"
-        elif not (isinstance(e.get("bak"), str) and e["bak"]): why = "bak"
-        elif not (own and os.path.dirname(_norm(e["bak"])) == _norm(backup)): why = "bakdir"
-        if why: bad.append((n, e.get("final") if isinstance(e, dict) else e, why))
+        else:
+            new, kind = e["kind"] in (None, "newdir"), e["kind"]
+            current = _norm(e["final"]) == os.path.join(top, "current")
+            allowed = {"final", "kind", "bak", "done", "restored"} | (set() if kind == "newdir" else {"whole", "sha"}) | ({"tmp"} if current else set())
+            extra = sorted(set(e) - allowed)
+            if extra: why, field = "field", ", ".join(extra)
+            elif [k for k in BOOLS if k in e and type(e[k]) is not bool]: why, field = "bool", ", ".join(k for k in BOOLS if k in e and type(e[k]) is not bool)
+            elif new and e.get("bak") is not None: why = "new"
+            elif kind is None and e.get("sha") is not None: why, field = "field", "sha"
+            elif kind in REPLACE and not _abs(e.get("bak")): why = "bak"
+            elif kind in REPLACE and not (own and os.path.dirname(_norm(e["bak"])) == _norm(backup)): why = "bakdir"
+            elif kind in REPLACE and "sha" in e and not (isinstance(e["sha"], str) and SHA.fullmatch(e["sha"])): why = "sha"
+            elif "tmp" in e and not (_abs(e["tmp"]) and _inside(_norm(e["tmp"]), top) and _norm(e["tmp"]) != _norm(e["final"])): why = "tmp"
+        if why: bad.append((n, e.get("final") if isinstance(e, dict) else e, why, field))
     return bad
 
 
 def bad_lines(j, tr):
-    """不合格的条目一条一句：第几条、哪个路径、为什么。"""
-    return [tr("setup.journal_entry_bad", n=n, path=p, why=tr("setup.journal_bad_" + why)) for n, p, why in j.get("bad", [])]
+    """不合格的地方一条一句：第几条、哪个路径、为什么（说得出字段的说上是哪个字段）；顶层的问题说整份不合格。"""
+    out = []
+    for n, p, why, f in j.get("bad", []):
+        if why == "top": out.append(tr("setup.journal_top_bad", why=tr("setup.journal_bad_top", field=f)))
+        else: out.append(tr("setup.journal_entry_bad", n=n, path=p, why=tr("setup.journal_bad_" + why, field=f) if f else tr("setup.journal_bad_" + why)))
+    return out
 
 
 def read(inst):
-    """实例里的换入日志；没有返回 None，读不了、形状不对或者有条目不合格返回带 broken 的空壳（不合格的条目在 bad 里）。"""
+    """实例里的换入日志；没有返回 None，读不了、形状不对或者有不合格的地方返回带 broken 的空壳（不合格的在 bad 里）。
+    校验是白名单、整份做：顶层（bad_top）和每条的每个字段（bad_entries）都在这里核完，调用方拿着合格的了才会去动文件。"""
     try:
         with open(path(inst), encoding="utf-8") as f: d = json.load(f)
     except FileNotFoundError: return None   # 没有换入日志：上次安装收尾干净，没东西要回滚（登记在静默兜底棘轮里）
     except (OSError, ValueError): return {"broken": True, "entries": []}
     if not (isinstance(d, dict) and isinstance(d.get("entries"), list)): return {"broken": True, "entries": []}
-    bad = bad_entries(d, inst)
+    bad = bad_top(d) + bad_entries(d, inst)
     return dict(d, broken=True, entries=[], bad=bad) if bad else d
 
 

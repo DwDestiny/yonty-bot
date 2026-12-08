@@ -549,6 +549,74 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(cfg.read_text(encoding="utf-8"), '{"name": "改到一半"}\n', "替换过的文件原样留着")
         self.assertFalse(os.path.lexists(self.inst / "added.json"), "kind 明确是新增的才拿掉")
 
+    def test_journal_with_a_wrong_type_or_unknown_field_is_corrupt_and_nothing_is_touched(self):
+        """换入日志是白名单整份校验（复审第七轮复现两处：restored 写成字符串 "yes"，tmp 写成数字 123）：
+        每条的每个字段（必选和可选）都按固定的类型和取值核对，全在动任何文件之前做完。
+        restored:"yes" 不再被当成还原过了（原来退出码 0、删了日志，被替换的文件还是新的）；tmp:123 不再先删掉后面的新增文件、再抛类型错误。
+        有不认识的字段、类型不对、取值不对：整份按损坏处理——退出码不是 0、没有回溯、实例和备份一个字节不动、日志留着，原因说上是哪个字段。
+        最后是对照：同样的条目字段都写对了（带着 tmp、sha）就照常回滚。"""
+        self.inst.mkdir()
+        cfg = self.inst / "config.json"; cfg.write_text('{"name": "改到一半"}\n', encoding="utf-8")
+        (self.inst / "added.json").write_text("new\n", encoding="utf-8")
+        (self.inst / "releases" / "old").mkdir(parents=True)
+        os.symlink("releases/new", self.inst / "current")
+        lnk = self.inst / ".current.4242.lnk"; os.symlink("releases/new", lnk)     # 切软链时先建出来的临时名：杀在 rename 之前留下的
+        holder = self.root / ".inst.yb-setup-test0000"; self.bak_dir = holder / "backup"; self.bak_dir.mkdir(parents=True)
+        old = '{"name": "原来的"}\n'.encode("utf-8")
+        (self.bak_dir / "0000-config.json").write_bytes(old)
+        os.symlink("releases/old", self.bak_dir / "0000-current")
+        journal_file = self.inst / ".yb-setup-journal.json"
+        file = lambda final, **kw: dict(final=final, kind="file", whole=False, done=True, **kw)
+        def entries():
+            return [file(str(cfg), bak=str(self.bak_dir / "0000-config.json"), sha=hashlib.sha256(old).hexdigest()),
+                    dict(final=str(self.inst / "current"), kind="link", whole=False, done=True, bak=str(self.bak_dir / "0000-current"), sha="link:releases/old", tmp=str(lnk)),
+                    {"final": str(self.inst / "added.json"), "bak": None, "kind": None, "whole": False, "sha": None, "done": True}]
+        def journal(): return {"inst": str(self.inst), "backup": str(self.bak_dir), "entries": entries()}
+        def put(i, key, value): return lambda j: j["entries"][i].__setitem__(key, value)
+        bad = {"restored 写成字符串 yes": (put(0, "restored", "yes"), "restored"), "tmp 写成数字 123": (put(1, "tmp", 123), "tmp"),
+               "tmp 指到实例外面": (put(1, "tmp", "/tmp/.current.1.lnk"), "tmp"), "不是 current 的条目带着 tmp": (put(0, "tmp", str(lnk)), "tmp"),
+               "done 写成 1": (put(0, "done", 1), "done"), "whole 写成字符串": (put(0, "whole", "no"), "whole"),
+               "多出不认识的字段": (put(0, "staged", "/elsewhere/staged"), "staged"), "新增的条目带着 sha": (put(2, "sha", "x"), "sha"),
+               "sha 写成数字": (put(0, "sha", 123), "sha"), "sha 的样子不对": (put(0, "sha", "abc"), "sha"),
+               "备份路径不是绝对路径": (put(0, "bak", "backup/0000-config.json"), None), "最终路径不是绝对路径": (put(0, "final", "config.json"), None),
+               "新建的上级目录带着 whole": (lambda j: j["entries"].insert(0, {"final": str(self.inst / "state"), "bak": None, "kind": "newdir", "whole": False}), "whole"),
+               "顶层多出不认识的字段": (lambda j: j.update(extra=1), "extra"), "顶层没写 inst": (lambda j: j.pop("inst"), "inst"),
+               "顶层的 backup 不是路径": (lambda j: j.update(backup=None), "backup")}
+        def run():
+            before = (tree(self.inst), tree(holder))
+            got = subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=self.env, capture_output=True, text=True, timeout=60)
+            return before, got
+        for why, (break_it, field) in bad.items():
+            with self.subTest(why=why):
+                j = journal(); break_it(j)
+                journal_file.write_text(json.dumps(j), encoding="utf-8")
+                before, got = run()
+                self.assertNotEqual(got.returncode, 0, why)
+                self.assertEqual(got.stderr, "", f"{why}：校验该在动文件之前做完，不该带着回溯退出")
+                self.assertIn("不合格", got.stdout, why); self.assertIn(str(journal_file), got.stdout, why); self.assertIn("一个都没动", got.stdout, why)
+                if field: self.assertIn(field, got.stdout, f"{why}：原因里要说上是哪个字段")
+                self.assertEqual((tree(self.inst), tree(holder)), before, f"{why}：按损坏处理的日志不该动实例和备份里的任何文件")
+                self.assertTrue((self.inst / "added.json").is_file(), f"{why}：新增的文件不该先被删掉")
+                self.assertEqual(json.loads(journal_file.read_text(encoding="utf-8")), j, f"{why}：日志该原样留着")
+        for why in ("restored 写成字符串 yes", "tmp 写成数字 123"):
+            with self.subTest(向导=why):
+                j = journal(); bad[why][0](j)
+                journal_file.write_text(json.dumps(j), encoding="utf-8")
+                before = (tree(self.inst), tree(holder))
+                self.out.seek(0); self.out.truncate(0); self.err.seek(0); self.err.truncate(0)
+                wizard = self.run_wizard(self.answers())
+                self.assertFalse(wizard["ok"], why)
+                self.assertIn("不合格", self.err.getvalue(), why)
+                self.assertEqual((tree(self.inst), tree(holder)), before, f"{why}：向导拒跑时也不该动实例和备份")
+        journal_file.write_text(json.dumps(journal()), encoding="utf-8")
+        _before, good = run()
+        self.assertEqual((good.returncode, good.stderr), (0, ""), good.stdout)
+        self.assertFalse(os.path.lexists(journal_file), "字段都写对了就是合格的日志：全部还原后删掉")
+        self.assertEqual(cfg.read_bytes(), old, "被替换的文件换回原来那份")
+        self.assertEqual(os.readlink(self.inst / "current"), "releases/old", "软链换回原来那份")
+        self.assertFalse(os.path.lexists(lnk), "切软链的临时名跟着这一条还原")
+        self.assertFalse(os.path.lexists(self.inst / "added.json"), "新增的文件拿掉")
+
     def test_rollback_killed_after_its_first_rename_resumes_and_the_wizard_runs_again(self):
         """回滚自己被打断（复审复现）：换入后被 SIGKILL，服务启动前的恢复脚本按日志回滚，回滚的第一次 rename 之后又被 SIGKILL。
         那一条的备份已经用掉、日志还没来得及记：第二、三次都不再报“备份找不到了”，rc=0，实例回到换入之前逐字节的样子，日志删掉，
