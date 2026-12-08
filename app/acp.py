@@ -51,6 +51,8 @@ class Client:
                 self.q.put(("msg", obj))
         except (OSError, ValueError) as e:
             self._fatal(AcpError("io", str(e)))
+        finally:
+            self.p.stdout.close()
 
     def send(self, obj):
         data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")

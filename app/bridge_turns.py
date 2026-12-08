@@ -250,9 +250,19 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     br.grant(p.pid, {"key": env.get("FCB_SESSION_KEY", ""), "hop": int(env.get("FCB_HOP") or 0),
                               "box": box})
     q, err = queue.Queue(), []
-    br.threading.Thread(target=lambda: [q.put(l) for l in p.stdout] + [q.put(None)], daemon=True).start()
-    br.threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
-    try: p.stdin.write(prompt); p.stdin.close()
+    def read_stdout():
+        try:
+            for line in p.stdout: q.put(line)
+        finally: p.stdout.close()
+        q.put(None)
+    def read_stderr():
+        try: err.extend(p.stderr)
+        finally: p.stderr.close()
+    br.threading.Thread(target=read_stdout, daemon=True).start()
+    br.threading.Thread(target=read_stderr, daemon=True).start()
+    try:
+        try: p.stdin.write(prompt)
+        finally: p.stdin.close()
     except OSError: pass
     deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None}
     tail = []

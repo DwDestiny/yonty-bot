@@ -441,6 +441,7 @@ def acp_probe(argv, need, timeout=60):
         except OSError: pass
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
+        p.stdout.close()
         shutil.rmtree(cwd, ignore_errors=True)
 
 
