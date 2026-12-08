@@ -551,10 +551,9 @@ if channels is not None:
 
 
 def fake_im():
-    """整进程假 IM 的渠道对象；没开或老实例没有 channels/ 时是 None。"""
+    """整进程假 IM 的渠道对象；没开或老实例没有 channels/ 时是 None。登记表本身的错误不吞：服务要当场暴露，不静默退回真渠道。"""
     if not FAKE_ON or channels is None: return None
-    try: return channels.get("fake")
-    except Exception: return None
+    return channels.get("fake")
 
 try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
 except Exception: log.exception("owner welcome backfill failed")
