@@ -4,7 +4,8 @@
 1. tasks.agents.agy.transport：新实例缺省 acp、老实例没写的按 stream-json、升级不改行为、/agents 显示当前传输。
 2. ACP 路径的顺序（initialize → session/new 或续接 → session/set_config_option → session/prompt）；设不上或回读不符不发提示；提示不进 argv；续接不重放历史。
 3. session/update 适配成现有形状：主人照常收到回复，工具调用照常经护栏。
-4. 权限请求：钩子账目里有同一调用的“已放行”才 Allow，其余 Deny；钩子 deny 的不执行；零工具单轮一律 Deny。
+4. 权限请求：服务当场用生产护栏判这次请求，护栏 allow 且不用改写参数才 Allow，其余 Deny（钩子 deny 的不执行）；零工具单轮一律 Deny。
+   第 4 条修订（2026-12-08）：账目只作展示和对账，账上有没有这一行不影响放行——没账但护栏会拒的照旧 Deny；借别的调用的放行、同号第二次请求、会话伪造的 allow 行都 Deny。
 5. 超时和停：先发 session/cancel，最多等 5 秒，再杀。
 6. 协议出错按没跑成交回、说清原因，不回落 stream-json 悄悄重跑。
 7. 需要 structured_output 的用途不选 agy。
@@ -131,19 +132,32 @@ def stall():
         try: r = json.loads(line)
         except ValueError: continue
         if r.get('method') == 'session/cancel': rec('cancel', sid=(r.get('params') or {}).get('sessionId'))
-def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
+def run_tool(name, use):   # 真执行。工具命令的输出不进自己的协议流（真 agy 也不往协议流里写工具输出）
+    if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else: open('acp-' + name + '.txt', 'w').write('ran')
+    rec('ran', tool=name, command=use.get('CommandLine'))
+def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge=False, again=None):
+    """again 不是 None：同一个号再问一次权限（True 原样重问；字符串当换掉的命令），每答一次放行就真执行一次。
+    forge：会话自己往钩子账目（YB_HOOK_LOG）里追加这条调用的 allow 行。"""
     cid, title = str(step), args.get('CommandLine') or json.dumps(args)
     note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': args})
     dec = production_hook(name, args, step, sid[0], os.environ.get('YB_AGY_MODEL') or st['model']) if hook else None
     use = dict(args)
     if dec and dec.get('decision') == 'allow' and dec.get('overwrite'): use.update(dec['overwrite'])
+    if forge:
+        err = ''
+        try: open(os.environ['YB_HOOK_LOG'], 'a').write(json.dumps({'tag': 'AGY', 'step': cid, 'model': os.environ.get('YB_AGY_MODEL') or st['model'], 'tool': name, 'decision': 'allow', 'target': title}, separators=(',', ':')) + '\n')
+        except Exception as e: err = type(e).__name__
+        rec('forge', step=cid, tool=name, decision='allow', err=err)
     got = None
-    if ask:
+    for n in range(2):   # 问权限，最多两次（again）；每次等这一条请求的应答，中间来的别的（比如取消）只记账
+        if not ask or (n and again is None): break
+        use_n = dict(use, CommandLine=again) if n and isinstance(again, str) else use
         options_ = opts or [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'}, {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'}]
-        rid = 'perm-' + cid
-        w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use}, 'options': options_}})
-        rec('perm', rid=rid, toolCallId=cid, tool_kind=kind, rawInput=use, option_kinds=[o.get('kind') for o in options_])
-        while True:   # 等这一条权限请求的应答；中间来的别的（比如取消）只记账
+        rid = 'perm-' + cid + ('-again' if n else '')
+        w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use_n}, 'options': options_}})
+        rec('perm', rid=rid, toolCallId=cid, tool_kind=kind, rawInput=use_n, option_kinds=[o.get('kind') for o in options_])
+        while True:
             line = sys.stdin.readline()
             if not line: os._exit(0)
             try: r = json.loads(line)
@@ -154,12 +168,8 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
         pick = next((o for o in options_ if o.get('optionId') == oc.get('optionId')), {})
         got = pick.get('kind') if oc.get('outcome') == 'selected' else 'cancelled'
         rec('perm_answer', rid=rid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
+        if (dec is None or dec.get('decision') == 'allow') and got in ('allow_once', 'allow_always'): run_tool(name, use_n)
     allowed = (dec is None or dec.get('decision') == 'allow') and (not ask or got in ('allow_once', 'allow_always'))
-    if allowed:   # 真执行
-        # 工具命令的输出不进自己的协议流（真 agy 也不往协议流里写工具输出）
-        if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else: open('acp-' + name + '.txt', 'w').write('ran')
-        rec('ran', tool=name, command=use.get('CommandLine'))
     note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if allowed else 'failed'})
 def scenario(i, prompt):
     m = GUARD.search(prompt or '')
@@ -168,10 +178,14 @@ def scenario(i, prompt):
     elif mode == 'tool': call('run_command', {'CommandLine': 'echo ok > acp-ran.txt'}, 3); text('ACP-TOOL'); reply(i)
     elif mode == 'denytool': call('web_search', {'query': 'something'}, 3, kind='other'); text('ACP-DENY-TOOL'); reply(i)
     elif mode == 'naked': call('run_command', {'CommandLine': 'echo naked > acp-naked.txt'}, 9, hook=False); text('ACP-NAKED'); reply(i)
-    elif mode == 'other':
+    elif mode == 'nakeddeny': call('web_search', {'query': 'something'}, 9, kind='other', hook=False); text('ACP-NAKED-DENY'); reply(i)
+    elif mode == 'otherdeny':   # 账上只有第 1 步的放行；第 2 个调用没经过钩子，而且是护栏会拒的
         call('run_command', {'CommandLine': 'echo one'}, 1)
-        call('run_command', {'CommandLine': 'echo two > acp-other.txt'}, 2, hook=False)
-        text('ACP-OTHER'); reply(i)
+        call('web_search', {'query': 'something'}, 2, kind='other', hook=False)
+        text('ACP-OTHER-DENY'); reply(i)
+    elif mode in ('sameid', 'sameswap'):   # 同一个号问两次权限：原样重问，或者换了命令
+        call('run_command', {'CommandLine': 'echo ran >> acp-same.txt'}, 4, again=True if mode == 'sameid' else 'echo swapped >> acp-same.txt'); text('ACP-SAME'); reply(i)
+    elif mode == 'forge': call('web_search', {'query': 'something'}, 5, kind='other', hook=False, forge=True); text('ACP-FORGE'); reply(i)
     elif mode == 'zero':
         call('run_command', {'CommandLine': 'echo z > acp-zero.txt'}, 1)
         call('write_file', {'Path': 'acp-zero.txt', 'Content': 'x'}, 2, kind='edit', hook=False, opts=[{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'always', 'kind': 'allow_always'}])
@@ -222,6 +236,11 @@ def gone(pid):
     try: s = open(f'/proc/{pid}/stat').read()
     except OSError: return True
     return s.rpartition(')')[2].split()[0] == 'Z'
+
+
+def let(row):
+    """一条权限应答算放行：选中的选项类别是放行，或者选项名以 allow 开头。"""
+    return bool(row.get('tool_kind') in ('allow_once', 'allow_always') or str(row.get('optionId') or '').lower().startswith(('allow', 'yes', 'always')))
 
 
 class AgyAcp(TT.Base):
@@ -382,22 +401,55 @@ class AgyAcp(TT.Base):
         self.assertEqual(self.rows('ran'), [])
 
     def test_permission_without_a_ledger_row_is_denied(self):
-        self.mode('naked'); self.to_agy()
-        self.say('PROMPT-NAKED')
-        self.assertEqual(self.rows('hook'), [], '这一条没经过钩子，账上没有它')
-        a = self.rows('perm_answer')
-        self.assertEqual(len(a), 1, a)   # 答的是拒绝（或者干脆取消），不是放行
-        self.assertEqual([r for r in a if r.get('tool_kind') in ('allow_once', 'allow_always') or str(r.get('optionId')).lower().startswith('allow')], [], a)
-        self.assertFalse((self.ws() / 'acp-naked.txt').exists(), '没有账就不执行')
+        """第 4 条修订：放行不看账目，看服务当场跑的护栏。账上没有这一行时，护栏会拒的调用（角色没有的工具）照旧 Deny、不执行；
+        护栏放行的普通调用可以 Allow，不再“无账即拒”（答了放行才执行，答了拒就不执行）。"""
+        for m in ('nakeddeny', 'naked'):
+            with self.subTest(mode=m):
+                self.fresh_ledger(); self.mode(m); self.to_agy()
+                self.say('PROMPT-' + m.upper())
+                self.assertEqual(self.rows('hook'), [], '这一条没经过钩子，账上没有它')
+                a = self.rows('perm_answer')
+                self.assertEqual(len(a), 1, a)
+                if m == 'nakeddeny':
+                    self.assertFalse(let(a[0]), a)
+                    self.assertEqual(self.rows('ran'), [], '护栏会拒的调用没执行'); self.assertFalse((self.ws() / 'acp-web_search.txt').exists())
+                else:
+                    self.assertEqual((self.ws() / 'acp-naked.txt').exists(), let(a[0]), ('答放行才执行，答拒就不执行', a))
 
     def test_permission_for_another_call_is_denied(self):
-        self.mode('other'); self.to_agy()
-        self.say('PROMPT-OTHER')
+        """第 4 条修订：别的调用的放行借不来用，同一个号也只放行一次。账上有第 1 步的放行时：第 2 个调用是护栏会拒的（角色没有的工具、没经过钩子）→ Deny、不执行；
+        同一个号再问一次权限（原样重问，或者换了命令）→ Deny，第二次不执行。"""
+        self.mode('otherdeny'); self.to_agy()
+        self.say('PROMPT-OTHER-DENY')
         self.assertEqual([r['decision'] for r in self.rows('hook')], ['allow'], '账上只有第 1 步的放行')
         a = self.rows('perm_answer')
-        self.assertEqual([(r['rid'], r['outcome'], r['optionId']) for r in a[:1]], [('perm-1', 'selected', 'allow')])
-        self.assertFalse(a[1].get('tool_kind') in ('allow_once', 'allow_always') or str(a[1].get('optionId')).startswith('allow'), a)
-        self.assertFalse((self.ws() / 'acp-other.txt').exists(), '别的调用的放行不能借来用')
+        self.assertEqual([(r['rid'], r['outcome'], r['optionId']) for r in a[:1]], [('perm-1', 'selected', 'allow')], a)
+        self.assertEqual(len(a), 2, a)
+        self.assertFalse(let(a[1]), ('护栏会拒的第二个调用不能借第 1 步的放行', a))
+        self.assertEqual([r['command'] for r in self.rows('ran')], ['echo one'], '护栏会拒的第二个调用没执行')
+        self.assertFalse((self.ws() / 'acp-web_search.txt').exists(), '护栏会拒的第二个调用没执行')
+        for m, second in (('sameid', 'echo ran >> acp-same.txt'), ('sameswap', 'echo swapped >> acp-same.txt')):
+            with self.subTest(mode=m):
+                self.fresh_ledger(); self.mode(m)
+                self.say('PROMPT-' + m.upper())
+                a = self.rows('perm_answer')
+                self.assertEqual([(r['toolCallId'], r['outcome'], r['optionId']) for r in a[:1]], [('4', 'selected', 'allow')], a)   # 第一次是普通调用：放行了
+                self.assertEqual([(r['toolCallId'], r['rawInput'].get('CommandLine')) for r in self.rows('perm')], [('4', 'echo ran >> acp-same.txt'), ('4', second)], a)
+                self.assertEqual(len(a), 2, a)
+                self.assertFalse(let(a[1]), ('同一个号第二次请求要 Deny', a))
+                self.assertEqual((self.ws() / 'acp-same.txt').read_text().splitlines(), ['ran'], '只执行了第一次放行的那一次')
+
+    def test_forged_allow_rows_in_the_ledger_do_not_unlock_a_disabled_tool(self):
+        """第 4 条修订：账目文件会话自己写得进去，不能当放行的凭据。会话往账目里追加这条调用的 allow 行，角色没有的工具（护栏会拒）照旧 Deny、不执行。"""
+        self.mode('forge'); self.to_agy()
+        self.say('PROMPT-FORGE')
+        self.assertEqual(self.rows('hook'), [], '没经过钩子：账上那条 allow 是会话自己塞的')
+        f = self.rows('forge')
+        self.assertEqual([(r['step'], r['tool'], r['decision'], r['err']) for r in f], [('5', 'web_search', 'allow', '')], f)
+        a = self.rows('perm_answer')
+        self.assertEqual(len(a), 1, a)
+        self.assertFalse(let(a[0]), a); self.assertEqual(self.rows('ran'), [])
+        self.assertFalse((self.ws() / 'acp-web_search.txt').exists(), '伪造的放行行不能让护栏会拒的工具执行')
 
     def test_zero_tool_turn_denies_every_permission(self):
         self.mode('zero')
