@@ -49,40 +49,76 @@ def rows(kind):
     p = os.path.join(D, 'calls.jsonl')
     out = [json.loads(l) for l in open(p).read().splitlines() if l.strip()] if os.path.exists(p) else []
     return [x for x in out if x.get('kind') == kind]
-def rec(x):
-    open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps(x, ensure_ascii=False) + '\n')
+def rec(x): open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps(x, ensure_ascii=False) + '\n')
 if a == ['models']:
     rec({'argv': a, 'kind': 'discovery', 'prog': 'agy'})
     print('Fetching available models...')
-    sys.stdout.write(open(os.path.join(D, 'agy.models')).read())
-    sys.exit(0)
+    sys.stdout.write(open(os.path.join(D, 'agy.models')).read()); sys.exit(0)
 if a[:1] in (['--version'], ['--help']):
     rec({'argv': a, 'kind': 'discovery', 'prog': 'agy'})
-    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox')
+    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox acp'); sys.exit(0)
+def mode():
+    p = os.path.join(D, 'agy.mode')
+    return open(p).read().strip() if os.path.exists(p) else 'ok'
+def record_rules(prompt, conv, method, argv):
+    rp = os.path.join(os.getcwd(), '.agents', 'rules', 'yonty-bot.md')
+    raw = open(rp, 'rb').read() if os.path.exists(rp) else bytes()
+    cut = raw[:LIMIT]; rf = 'read-%d.rules' % (len(rows('run')) + 1)
+    open(os.path.join(D, rf), 'wb').write(cut)
+    rec({'argv': argv, 'kind': 'run', 'prog': 'agy', 'conversation': conv, 'method': method, 'cwd': os.getcwd(), 'rules_path': rp,
+         'file_bytes': len(raw), 'read_bytes': len(cut), 'truncated': len(raw) > LIMIT, 'read_file': rf, 'prompt': prompt})
+    return len(raw) > LIMIT
+def acp():
+    st = {'model': 'other-model', 'thinking_level': 'low'}
+    choices = {'model': ['gemini-4-neon', 'other-model'], 'thinking_level': ['low', 'medium', 'high', 'xhigh', 'max']}
+    sid, resumed = [''], [False]
+    w = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
+    note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
+    ans = lambda i, r: w({'jsonrpc': '2.0', 'id': i, 'result': r})
+    opts = lambda: [{'id': k, 'currentValue': st[k], 'options': [{'value': v} for v in choices[k]]} for k in ('model', 'thinking_level')]
+    for line in sys.stdin:
+        try: m = json.loads(line)
+        except ValueError: continue
+        meth, p, i = m.get('method'), m.get('params') or {}, m.get('id')
+        if meth == 'initialize': ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+        elif meth in ('session/new', 'session/load', 'session/resume'):
+            sid[0] = p.get('sessionId') or 'conv-' + uuid.uuid4().hex[:8]; resumed[0] = meth != 'session/new'
+            try: os.chdir(p.get('cwd') or os.getcwd())
+            except OSError: pass
+            ans(i, dict({'sessionId': sid[0]} if meth == 'session/new' else {}, configOptions=opts()))
+        elif meth == 'session/set_config_option':
+            if p.get('configId') in st and p.get('value') in choices.get(p.get('configId'), []): st[p['configId']] = p['value']
+            ans(i, {'configOptions': opts()})
+        elif meth == 'session/prompt':
+            prompt = ''.join(b.get('text') or '' for b in p.get('prompt') or [])
+            trunc = record_rules(prompt, sid[0], 'session/resume' if resumed[0] else 'session/new', a)
+            if mode() == 'nohook':
+                note({'sessionUpdate': 'tool_call', 'toolCallId': '2', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'ls'}})
+                note({'sessionUpdate': 'tool_call_update', 'toolCallId': '2', 'status': 'completed'})
+            text = 'AGY-REPLY' + ('-RESUMED' if resumed[0] else '-NEW') + ('-TRUNCATED-RULES' if trunc else '')
+            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}})
+            note({'sessionUpdate': 'usage_update', 'inputTokens': 3, 'cachedReadTokens': 1, 'outputTokens': 1})
+            ans(i, {'stopReason': 'end_turn'})
+        elif meth == 'session/cancel': sys.exit(0)
     sys.exit(0)
+if a == ['acp']: acp()
 if '--input-format' not in a: sys.exit(0)   # 别的子命令不是对话轮
 conv = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv-' + uuid.uuid4().hex[:8]
 model = a[a.index('--model') + 1] if '--model' in a else 'unknown'
 line = sys.stdin.readline()
 try: prompt = json.loads(line)['message']['content']
 except Exception: prompt = line
-rp = os.path.join(os.getcwd(), '.agents', 'rules', 'yonty-bot.md')
-raw = open(rp, 'rb').read() if os.path.exists(rp) else bytes()
-cut = raw[:LIMIT]
-rf = 'read-%d.rules' % (len(rows('run')) + 1)
-open(os.path.join(D, rf), 'wb').write(cut)
-rec({'argv': a, 'kind': 'run', 'prog': 'agy', 'conversation': conv, 'cwd': os.getcwd(), 'rules_path': rp,
-     'file_bytes': len(raw), 'read_bytes': len(cut), 'truncated': len(raw) > LIMIT, 'read_file': rf, 'prompt': prompt})
+trunc = record_rules(prompt, conv, 'stream-json', a)
 e = lambda **k: print(json.dumps(k, ensure_ascii=False), flush=True)
 e(event='init', init={'model': model}, conversation_id=conv)
-p = os.path.join(D, 'agy.mode')
-if os.path.exists(p) and open(p).read().strip() == 'nohook':
+if mode() == 'nohook':
     step = lambda st: e(event='step_update', step_update={'step_index': 2, 'state': st, 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'parameters': {'CommandLine': 'ls'}}})
     step('ACTIVE'); step('DONE')
-text = 'AGY-REPLY' + ('-RESUMED' if '--conversation' in a else '-NEW') + ('-TRUNCATED-RULES' if len(raw) > LIMIT else '')
+text = 'AGY-REPLY' + ('-RESUMED' if '--conversation' in a else '-NEW') + ('-TRUNCATED-RULES' if trunc else '')
 e(event='step_update', step_update={'step_index': 3, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': text, 'usage': {}})
 e(event='result', result={'conversation_id': conv, 'status': 'SUCCESS', 'response': text})
 '''
+
 
 
 def pad(n):
