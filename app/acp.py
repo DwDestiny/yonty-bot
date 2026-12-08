@@ -25,6 +25,7 @@ class Client:
         """proc 由适配层用已核过的绝对路径起好（stdin/stdout 都是管道，二进制模式）。这里只管协议。"""
         self.p = proc
         self.q, self._send_lock, self._nid, self._closed = queue.Queue(), threading.Lock(), [0], False
+        self._cancel_sent = set()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
@@ -108,14 +109,17 @@ class Client:
         return r
 
     def cancel(self, sid):
-        """ACP 的取消是通知，不等响应。没开会话、管道已经断了都不再把收尾弄砸。"""
-        if not sid: return
-        try: self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+        """ACP 的取消是通知，不等响应。同一个会话只发一次：调用方先取消、close 收尾再取消，不能变成两次。没开会话、管道已经断了都不再把收尾弄砸。"""
+        if not sid or sid in self._cancel_sent: return
+        try:
+            self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+            self._cancel_sent.add(sid)
         except AcpError: pass
 
     def cancel_signal(self, sid):
-        """信号处理器里尽最大努力发取消：不能拿写锁（同一个线程可能正拿着它），单行直接写管道。写失败由调用方立即走硬杀收尾。"""
-        if not sid: return
+        """信号处理器里尽最大努力发取消：不能拿写锁（同一个线程可能正拿着它），单行直接写管道。同一个会话只发一次；写失败由调用方立即走硬杀收尾。"""
+        if not sid or sid in self._cancel_sent: return
+        self._cancel_sent.add(sid)
         data = (json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         os.write(self.p.stdin.fileno(), data)
 
