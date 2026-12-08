@@ -1778,7 +1778,7 @@ class ChatTaskDisplayTest(unittest.TestCase):
         # 体验批 C：对话轮单列一组“在对话的成员”，一行写谁、和谁、多久前，不说“在干”
         lines = out.splitlines()
         self.assertEqual(lines[lines.index(chat_lines[0]) - 1], '在对话的成员（对话中 1 个）：', out)
-        self.assertEqual(chat_lines[0], f'· {ref} 负责人 和 小王，刚刚', out)
+        self.assertEqual(chat_lines[0], f'· {ref} 负责人 和 小王，不到 1 分钟前', out)
 
         detail = self.b.task_detail(chat, True, True)
         self.assertEqual(detail.splitlines()[0], '这是成员对话，不是交付任务。')
@@ -1802,6 +1802,9 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.t.update(chat['id'], status='running', started=time.time() - 300, updated=time.time() - 300, _touch=False)
         line = [l for l in self.b.task_command(self.e.ev('/tasks')).splitlines() if self.t.ref(chat) in l]
         self.assertEqual(line, [f'· {self.t.ref(chat)} 阿远 和 小王，5 分钟前'], line)
+        for secs, ago in ((5 * 3600, '5 小时前'), (2 * 86400 + 3 * 3600, '2 天 3 小时前')):   # 超过 1 小时也写多久前，不写成钟点
+            self.t.update(chat['id'], updated=time.time() - secs, _touch=False)
+            self.assertTrue(self.b.chat_line(self.t.load(chat['id'])).endswith(f'，{ago}'), self.b.chat_line(self.t.load(chat['id'])))
         self.assertNotIn('在干', '\n'.join(line))
 
     def test_stop_word_with_only_a_chat_turn_stops_it(self):

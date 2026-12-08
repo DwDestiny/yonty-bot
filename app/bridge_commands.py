@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -150,6 +150,11 @@ def tasks_text(mine):
     return "\n".join(out)
 
 
+def age_ago(ts):
+    """“多久前”：一律相对写法（不到 1 分钟前、3 小时前、2 天前），不写成钟点。"""
+    return tasks.tr("time.ago", text=tasks.present.fmt_duration(time.time() - ts, tasks.LANG))
+
+
 def chat_line(t):
     """/tasks 里“在对话的成员”的一行：谁（成员）、和谁（跟它说话的人）、多久前。对话轮不是交付任务：不说“在干”，不带分支。
     成员的名字经名字入口取。没有成员、不知道跟谁说（升级前的老记录）：照列表里普通一行的样子写。"""
@@ -157,7 +162,7 @@ def chat_line(t):
     member = tasks.members.name_of(tasks._me(), t["member"]) if t.get("member") else ""
     if not (member and who): return br.task_line(t)
     return tasks.tr("tasks.chat_line", ref=tasks.ref(t), member=member, who=who,
-                    ago=tasks.present.fmt_time(t.get("updated") or t.get("started") or t["created"], tasks.LANG, cfg=tasks.CFG))
+                    ago=br.age_ago(t.get("updated") or t.get("started") or t["created"]))
 
 def need_list(act=None):
     """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""

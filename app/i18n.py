@@ -604,6 +604,7 @@ TEXT = {
     "projects.file_unreadable": {"zh": "读不了或已经损坏（{err}）", "en": "cannot be read or is corrupted ({err})"},
     "projects.file_shape": {"zh": "形状不对（{err}）", "en": "has an invalid shape ({err})"},
     "time.none": {"zh": "无", "en": "none"},
+    "time.ago": {"zh": "{text}前", "en": "{text} ago"},
     "time.today": {"zh": "今天 {hm}", "en": "today at {hm}"},
     "time.tomorrow": {"zh": "明天 {hm}", "en": "tomorrow at {hm}"},
     "time.yesterday": {"zh": "昨天 {hm}", "en": "yesterday at {hm}"},
