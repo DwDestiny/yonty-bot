@@ -675,7 +675,7 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。
     这里说的都是缺省值：档位链、哪些角色由服务定、封顶、哪些角色能从 opus 起步、画面活起步都在 tasks.model_policy（生效的是 MP），见 MODEL_POLICY。"""
     start, allow, cr, fb = MP["tiers"], MP["opus_start"]["allow_roles"], MP["craft"], MP["opus_start"]["fallback"]
-    craft = craft and role not in allow and cr["model"] in {x["model"] for x in start}   # 画面活的起步模型不在档位链里就不另起
+    craft = craft and role not in allow and cr["model"] in {x["model"] for x in start} and cr["model"] in MODELS   # 画面活的起步模型不在档位链里、或不在 tasks.models 里就不另起
     hard = effort if effort in cr["keep_efforts"] else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
     if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {x["model"] for x in start} <= set(MODELS):
         if not forced:

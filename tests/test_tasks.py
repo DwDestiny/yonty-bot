@@ -2317,6 +2317,31 @@ class ModelPolicyTest(unittest.TestCase):
             self.assertEqual(t.next_tier(task), legacy_next_tier(task), task)
         self.assertGreater(n, 3000)
 
+    def test_no_policy_matches_the_hard_coded_rules_whatever_tasks_models_lists(self):
+        """不配 tasks.model_policy 时，tasks.models 怎么写（少 opus、少 sonnet、只剩一个、大小写混写、空）pick_model、next_tier、cap_tier 都逐例等于写死的旧规则：
+        tasks.models 不含 opus 时画面活不另起，跟以前一样按手写的走。"""
+        def old(models):
+            return lambda c: c['tasks'].update({} if models is None else {'models': models})
+        n = 0
+        for models in (None, ['haiku', 'sonnet'], ['haiku', 'opus'], ['opus'], ['sonnet'], ['haiku'], ['Haiku', 'SONNET', 'Opus'], [], ['haiku', 'sonnet', 'opus', 'gpt']):
+            with self.subTest(models=models):
+                t = policy_module(self, old(models))
+                for role in ('', '开发', '评审', '产品', '不存在'):
+                    for verify in ('', 'npm test'):
+                        for ex in ('', 'cloud'):
+                            for model in ('', 'haiku', 'sonnet', 'opus', None):
+                                for effort in ('', 'low', 'high', 'xhigh', 'max', None):
+                                    for forced in (False, True):
+                                        for craft in ('', '宣传片'):
+                                            args = (role, verify, ex, model, effort, forced, craft)
+                                            self.assertEqual(t.pick_model(*args), legacy_pick_model(t, *args), (models, args)); n += 1
+                for model in ('', 'haiku', 'sonnet', 'opus', None):
+                    for effort in ('', 'low', 'medium', 'high', 'xhigh', 'max', None):
+                        task = {'model': model, 'effort': effort}
+                        self.assertEqual(t.next_tier(task), legacy_next_tier(task), (models, task))
+                        self.assertEqual(t.cap_tier(model, effort), legacy_cap_tier(model, effort), (models, model, effort))
+        self.assertGreater(n, 20000)
+
     """tasks.model_policy：缺省的三档链、自动起步角色、封顶、画面活起步、升档预算。不配时和以前逐例相同；写坏了 /status 报键名、按内置缺省走，不拦启动。"""
 
     def test_no_policy_keeps_the_old_three_tiers(self):
