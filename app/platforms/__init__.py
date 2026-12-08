@@ -3,7 +3,9 @@
 Input:  git origin 的远端地址、平台名、实例配置
 Output: get / detect / of_repo / ref / caps；平台对象和 RepoRef
 Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 app/platforms/<名字>.py；登记表里没有的名字抛 KeyError，
-        没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理
+        没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理。
+        已知边界：本地仓库只按字面读 .git/config 里 [remote "origin"] 的 url；段头带注释的写法认不出，
+        url.<base>.insteadOf 改写不展开，所以 detect 反映配置里写的地址，不等同 git remote get-url 展开后的有效地址
 """
 
 import os
