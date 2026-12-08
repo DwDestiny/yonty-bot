@@ -775,7 +775,8 @@ def handle(ev):
         act = br.ACTIVE[ev["message_id"]] = {"chat": ev.get("chat_id"), "sender": ev.get("sender_id"), "cancel": ev["message_id"] in br.RECALLED, "p": None}
     br.TL.act = act
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
-    rid = br.wecom_send({"op": "thinking", "msgid": ev["message_id"]}) if ev.get("channel") == "wecom" else br.react(ev["message_id"])
+    stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
+    rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
         if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
@@ -803,7 +804,7 @@ def handle(ev):
     cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
     if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
     if stuck:
-        if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
+        if not stream: br.unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
             br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
@@ -814,15 +815,15 @@ def handle(ev):
         try: br.deliver(ev, key, result, in_thread, sent, redo)
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
-    if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
+    if not stream: br.unreact(ev["message_id"], rid)
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
 
 
 def turn_cancelled_end(ev, rid, why, said=False):
     """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
-    if ev.get("channel") == "wecom":
-        if not said: br.wecom_send({"op": "reply", "msgid": ev["message_id"], "content": "（这一轮已中止，没有回复。）"})
+    if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
+        if not said: br.channels.of(ev).reply(ev, "（这一轮已中止，没有回复。）")
     elif rid: br.unreact(ev["message_id"], rid)
     tasks.decide("聊天中止", session=br.session_key(ev), why=f"{why}：{ev.get('message_id')}")
     return None
@@ -882,11 +883,11 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     if ev.get("welcome_sent") and empty_ack(result): return   # 欢迎已经说了下一步：主控只回“收到”时不再刷一条空泛回执
     if not result:
         if ev.get("welcome_sent"): return
-        if not sent and not ev.get("idem") and not ev.get("no_route") and ev.get("channel") == "wecom": result = "收到。"   # 企微的“思考中”要有收尾
+        if not sent and not ev.get("idem") and not ev.get("no_route") and br.channels.of(ev).caps.typing == "stream": result = "收到。"   # 流式的“在想”（企微）要有收尾
         else: return
     n = len(sent); sent.append(1)
-    if n and ev.get("channel") == "wecom":
-        out_id = br.wecom_send({"op": "send", "chatid": ev["chat_id"], "content": br.wecom_trim(result), "ref": f"x{n}"})
+    if n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
+        out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
     else:
         out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
     with br.lock: cur_s = br.sessions.get(key)
