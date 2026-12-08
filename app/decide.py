@@ -10,6 +10,15 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(ROOT, "state", "decide")
 log = logging.getLogger("bridge")
 agents = None   # bridge 加载后放进来：按名字找程序只走 agents._exe（PATH 只认绝对项，返回真实路径），本模块不自己查 PATH
+tr = None      # bridge 加载后放进来（tasks.tr，按实例语言取文案）；没有的独立用法按 zh 直取同目录的词表
+_I18N = {}
+
+def _tr(key, **kw):
+    if tr: return tr(key, **kw)
+    if "m" not in _I18N:
+        spec = importlib.util.spec_from_file_location("yb_i18n_decide", os.path.join(ROOT, "i18n.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N["m"] = m
+    return _I18N["m"].tr("zh", key, **kw)
 PRICE = 0.042 / 1e6          # Jev 输入每 token 美元，输出免费（2026-11-23 官方价）
 SAMPLE, SKIP = 0.05, 0.19   # 切换后照走原路的比例（头 20 次抽查用 0.2）；低于多少不叫醒
 POINTS = {"ambient": {"q": "The assistant is a silent member of this work group chat. Should it speak up now, because someone asks a question it could answer, requests work, or states a factual error that matters?",
@@ -142,9 +151,12 @@ def decide(point, facts, options, cfg, remind=None):
         p, n = rules(point, clean(facts)[:20000], options, cfg)
         out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
         if e.info.get("kind") == "program":
+            why_text = _tr("decide.why.program_missing", program=e.info["label"])
             log.warning("decide %s backend %s unavailable: %s (%s) not found; using rules", point, e.info["backend"], e.info["label"], e.info["path"])
         else:
+            why_text = _tr("decide.why.key_missing")
             log.warning("decide %s backend %s key unavailable at %s (%s); using rules", point, e.info["backend"], e.info["path"], e.info["why"])
+        out["fallback"] = f"{e.info['backend']}→rules: {why_text}"   # 影子记录带进 jsonl：这次不是后端判的，/decide 单列
     except Exception as e:
         code = getattr(e, "code", "")
         out["error"] = f"{type(e).__name__} {code}".strip()   # 不记返回正文，免得带出密钥或原文
@@ -219,13 +231,19 @@ def report_task(ts, cfg):
     return "\n".join(out)
 
 def report(point, cfg):
-    rs, all_ = good(point), rows(point)
-    if not all_: return f"{point}：还没有样本。"
-    skipped, sampled = [r for r in all_ if r.get("skipped")], sampled_rows(point)
+    recorded = rows(point)
+    if not recorded: return f"{point}：还没有样本。"
+    fb = sum(bool(r.get("fallback")) for r in recorded)   # 退回本机规则的次不算后端判断：单列，不进下面的统计
+    all_ = [r for r in recorded if not r.get("fallback")]
+    rs = [r for r in good(point) if not r.get("fallback")]
+    skipped, sampled = [r for r in all_ if r.get("skipped")], [r for r in sampled_rows(point) if not r.get("fallback")]
     t = skip_below(cfg); fee = sum(r.get("tokens", 0) for r in all_) * PRICE
     low = [r for r in rs if r["p"] < t and not r.get("named")]
     bad = sum(bool(r.get("error")) for r in all_)
-    return "\n".join([f"{point}：现在是 {cfg['mode']}，低于 {t:.2f} 不叫醒" + ("；抽查漏得太多，已自动停用" if drifting(point) else "") + "。",
-                      f"判了 {len(all_)} 批，没叫醒 {len(skipped)} 批；叫醒的里开口 {sum(bool(r['actual']) for r in rs)} 批。",
-                      f"有答案的 {len(rs)} 批里低于阈值 {len(low)} 批，其中其实该开口 {sum(bool(r['actual']) for r in low)} 批；切换后抽查 {len(sampled)} 批，漏 {sum(bool(r['actual']) for r in sampled)} 批。",
-                      f"判断花了 {fee:.4f} 美元，出错 {bad} 次，平均 {sum(r.get('ms', 0) for r in all_) / len(all_):.0f} 毫秒。"])
+    avg = sum(r.get("ms", 0) for r in all_) / len(all_) if all_ else 0
+    lines = [f"{point}：现在是 {cfg['mode']}，低于 {t:.2f} 不叫醒" + ("；抽查漏得太多，已自动停用" if drifting(point) else "") + "。",
+             f"判了 {len(all_)} 批，没叫醒 {len(skipped)} 批；叫醒的里开口 {sum(bool(r['actual']) for r in rs)} 批。",
+             f"有答案的 {len(rs)} 批里低于阈值 {len(low)} 批，其中其实该开口 {sum(bool(r['actual']) for r in low)} 批；切换后抽查 {len(sampled)} 批，漏 {sum(bool(r['actual']) for r in sampled)} 批。",
+             f"判断花了 {fee:.4f} 美元，出错 {bad} 次，平均 {avg:.0f} 毫秒。"]
+    if fb: lines.append(_tr("decide.report_fallback", n=fb))
+    return "\n".join(lines)

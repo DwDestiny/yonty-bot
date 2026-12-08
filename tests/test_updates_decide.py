@@ -173,6 +173,28 @@ class DecideTest(Base):
             self.assertEqual(len(cm.output), 1)
             self.assertIn(f'backend {backend}', cm.output[0]); self.assertIn(path, cm.output[0]); self.assertIn('using rules', cm.output[0])
 
+    def test_fallback_is_marked_in_records_and_counted_separately(self):
+        """缺钥匙退回 rules 的判断：jsonl 里带 fallback 标记写明从哪个后端退回、为什么；/decide 单列“退回本机规则 N 次”，不算进正常判断。"""
+        missing = str(self.e.base / 'no-such-key')
+        self.b.CFG['decide'].update(backend='jev', key_file=missing)
+        self.flush()
+        rows = self.d.rows('ambient')
+        self.assertTrue(rows, '影子模式要记录')
+        for r in rows: self.assertEqual(r.get('fallback'), 'jev→rules: 没配钥匙', r)
+        rep = self.b.service_command(self.e.ev('/decide'))
+        self.assertIn('退回本机规则 1 次', rep)
+        self.assertIn('判了 0 批', rep, '退回的不算正常判断')
+        normal = [l for l in rep.splitlines() if '出错' in l]
+        self.assertTrue(normal and '出错 0 次' in normal[0], '退回不算出错')
+
+    def test_normal_judgment_has_no_fallback_and_counts(self):
+        """后端正常判的：没有 fallback 标记，照数进“判了 N 批”，不出退回行。"""
+        self.flush()
+        rows = self.d.rows('ambient')
+        self.assertTrue(rows); self.assertNotIn('fallback', rows[0])
+        rep = self.d.report('ambient', {'mode': 'shadow'})
+        self.assertIn('判了 1 批', rep); self.assertNotIn('退回本机规则', rep)
+
     def test_secret_written_into_key_file_is_redacted_everywhere(self):
         """误把密钥本身写进 key_file：日志、key_missing 信息、/status 都不许带出原值，只留 [略]。"""
         secret = 'sk-live-abcdef0123456789abcdef0123456789'

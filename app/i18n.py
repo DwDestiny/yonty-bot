@@ -763,6 +763,12 @@ TEXT = {
     "model.back_to_agent": {"zh": "智能体换回 {label}（{name}）。", "en": "Agent switched back to {label} ({name})."},
     "model.back_to_none": {"zh": "智能体换回缺省，但现在还没有可用的智能体；发 /agents 看原因。", "en": "Agent switched back to the default, but no agent is available yet; send /agents to see why."},
     "status.ambient_off": {"zh": "旁听：已自动关闭（现在没有支持结构化输出的可用智能体；/agents 查看原因）。", "en": "Ambient listening: automatically off (no usable agent supports structured output; see /agents)."},
+    "decide.why.key_missing": {"zh": "没配钥匙", "en": "no key configured"},
+    "decide.why.program_missing": {"zh": "没找到 {program}", "en": "{program} not found"},
+    "decide.report_fallback": {
+        "zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在，这些没算进上面的判断）。",
+        "en": "Fell back to local rules {n} times (what the backend needs was missing; these are not counted above).",
+    },
     "status.decide_key_missing": {
         "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
         "en": "Decision backend {backend} has no key configured, so local rules are used now. Put the key file at {path}, with only the key on one line; the next decision will use it.",
