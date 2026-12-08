@@ -9,6 +9,7 @@ import errno
 import fcntl
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -1118,6 +1119,91 @@ class SetupWizardTest(unittest.TestCase):
         self.assertTrue(any("Bot ID" in p for p in prompts), "该去问企微的 Bot ID：\n" + "\n".join(prompts))
         cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
         self.assertEqual((cfg["channels"]["wecom"]["enabled"], cfg["channels"]["feishu"]["enabled"]), (True, False))
+
+
+# ---------- 服务这一头：启动时读到残留的换入日志（服务单元的 ExecStartPre 带 - ，没还原干净也不挡启动） ----------
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import InstBase  # noqa: E402
+
+JOURNAL_WORDS = ("上次安装/升级没收尾", "新旧混", "已经换成新的 2 条：current, hooks", "还是旧的、没换到的 2 条：config.json, /home/o/.claude/settings.json", "怎么办", "/keep/backup")
+
+
+class LeftoverJournalNoticeTest(InstBase):
+    """实例里留着上次没还原干净的换入日志：/status 和启动后给主人的第一条消息都说清上次安装/升级没收尾、
+    哪些文件可能是新旧混的（已换入的是新的，没换到的还是旧的）、怎么办；只读，不动日志和实例。"""
+
+    def setUp(self):
+        super().setUp()
+        self.b, self.inst = self.e.b, self.e.inst
+        self.journal = self.inst / ".yb-setup-journal.json"
+        self.addCleanup(lambda: self.journal.unlink(missing_ok=True))
+
+    def leave_journal(self):
+        """换到一半被打断的样子：current、hooks 已经是新的，config.json 和实例外的一份还是旧的。"""
+        inst = str(self.inst)
+        self.journal.write_text(json.dumps({"inst": inst, "backup": "/keep/backup", "entries": [
+            {"final": os.path.join(inst, "current"), "bak": "/keep/backup/0002-current", "kind": "link", "whole": False, "done": True},
+            {"final": os.path.join(inst, "hooks"), "bak": None, "kind": None, "whole": True, "done": True},
+            {"final": os.path.join(inst, "config.json"), "bak": "/keep/backup/0003-config.json", "kind": "file", "whole": False},
+            {"final": "/home/o/.claude/settings.json", "bak": "/keep/backup/0004-settings.json", "kind": "file", "whole": False},
+        ]}), encoding="utf-8")
+
+    def assertWords(self, text, words=JOURNAL_WORDS):
+        for w in words: self.assertIn(w, text, w)
+
+    def test_status_names_the_leftover_journal_and_what_is_mixed(self):
+        """/status：上次安装/升级没收尾、哪两条是新的、哪两条还是旧的、备份在哪、怎么办；日志一个字节不动。"""
+        self.leave_journal()
+        before = self.journal.read_bytes()
+        self.assertWords(self.b.status_text(self.e.ev("/status", chat_type="p2p")))
+        self.assertEqual(self.journal.read_bytes(), before, "只读：/status 不动换入日志")
+
+    def test_startup_message_is_the_first_thing_the_owner_hears(self):
+        """启动后给主人的第一条消息：别的启动消息（升级没收尾、缺依赖、配置护栏、启动体检）之前先说它。"""
+        self.leave_journal()
+        said = []; self.b.owner_say = lambda text: said.append(text) or True
+        text = self.b.install_leftover_notice()
+        self.assertEqual(said, [text])
+        self.assertWords(text)
+        src = inspect.getsource(self.b.main)
+        first = src.index("install_leftover_notice()")
+        for later in ("updates.recover()", "deps_missing()", "config_problem_lines_or_error()", "startup_check()"):
+            self.assertLess(first, src.index(later), f"启动消息里它要排在 {later} 前面")
+
+    def test_no_journal_means_nothing_is_said(self):
+        """收尾干净的实例：/status 里没有这一项，启动后也不多发这条消息。"""
+        self.assertNotIn("上次安装/升级没收尾", self.b.status_text(self.e.ev("/status", chat_type="p2p")))
+        said = []; self.b.owner_say = lambda text: said.append(text) or True
+        self.assertEqual(self.b.install_leftover_notice(), ""); self.assertEqual(said, [])
+
+    def test_unreadable_journal_and_a_broken_check_are_both_spelled_out(self):
+        """日志读不了：说清是哪一份、怎么办；这一项检查自己出错：/status 和启动消息里也不许悄悄没有。"""
+        self.journal.write_text("{not json", encoding="utf-8")
+        unreadable = ("上次安装/升级没收尾", "读不了", "查不出来", ".yb-setup-journal.json", "新旧混", "手工核对还原")
+        self.assertWords(self.b.status_text(self.e.ev("/status", chat_type="p2p")), unreadable)
+        said = []; self.b.owner_say = lambda text: said.append(text) or True
+        self.b.install_leftover_notice(); self.assertWords(said[0], unreadable)
+        real = self.b.install_problem_lines
+        def broken(): raise RuntimeError("注入：检查坏了")
+        self.b.install_problem_lines = broken
+        try:
+            st = self.b.status_text(self.e.ev("/status", chat_type="p2p"))
+            self.assertIn("换入日志检查没跑成", st); self.assertIn("RuntimeError", st)
+            self.b.install_leftover_notice()
+            self.assertWords(said[1], ("上次安装/升级没收尾", "换入日志检查没跑成", "RuntimeError"))
+        finally:
+            self.b.install_problem_lines = real
+
+    def test_english_says_the_same_thing(self):
+        """英文：同样说清没收尾、哪两条新的、哪两条旧的、怎么办。"""
+        self.leave_journal()
+        i18n = importlib.util.spec_from_file_location("yb_setup_wizard_test_i18n", ROOT / "app" / "i18n.py")
+        i18n = importlib.util.module_from_spec(i18n); i18n.__loader__.exec_module(i18n)
+        sj = importlib.util.spec_from_file_location("yb_setup_wizard_test_journal", ROOT / "app" / "setupjournal.py")
+        sj = importlib.util.module_from_spec(sj); sj.__loader__.exec_module(sj)
+        text = "\n".join(sj.leftover_lines(str(self.inst), lambda key, **kw: i18n.tr("en", key, **kw)))
+        for w in ("did not finish", "mix of old and new", "2 already swapped to the new version: current, hooks", "2 still the old version, not swapped: config.json, /home/o/.claude/settings.json", "What to do", "/keep/backup"):
+            self.assertIn(w, text, w)
 
 
 if __name__ == "__main__":

@@ -4,9 +4,10 @@
 Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（最终路径）、bak（备份，原来没有的是 None）、
         kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）、
         tmp（切软链时先建出来的临时名，只有 current 这一条有）
-Output: recover() 按日志把实例回滚到换入前；全部还原才删日志，有没还原的留着下次再试
+Output: recover() 按日志把实例回滚到换入前；全部还原才删日志，有没还原的留着下次再试；
+        leftover_lines() 只读：日志还在就是上次安装/升级没收尾，说清哪些文件可能是新旧混的、怎么办（/status 和启动后给主人的第一条消息）
 Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
-        服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）
+        服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）；bridge 启动后读到残留日志调 leftover_lines()
         回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去
 """
 import json, os, shutil
@@ -100,3 +101,22 @@ def recover(inst, say, warn, tr):
         return 1, 1
     say(tr("setup.journal_recovered", n=undone))
     return 1, 0
+
+
+def leftover_lines(inst, tr):
+    """实例里还留着换入日志（服务启动前的回滚没还原干净，服务单元的 ExecStartPre 带 - 不挡启动）：一条一行说清
+    上次安装/升级没收尾、哪些文件可能是新旧混的（已换入的是新的，没换到的还是旧的）、怎么办。
+    只读：不回滚、不拿实例锁，那是拿着锁的向导、scaffold 和 recover_install 的事。没有日志返回空列表。"""
+    j = read(inst)
+    if not j: return []
+    if j.get("broken"): return [tr("setupjournal.startup_broken", path=path(inst))]   # 读不了日志：哪些换过查不出来，也照样说清是没收尾、怎么办
+    def shown(e):
+        rel = os.path.relpath(e["final"], inst)
+        return e["final"] if rel.startswith("..") else rel
+    ents = [e for e in j["entries"] if isinstance(e, dict) and isinstance(e.get("final"), str)]
+    swapped = [shown(e) for e in ents if e.get("done")]
+    out = [tr("setupjournal.startup_head", path=path(inst))]
+    if swapped: out.append(tr("setupjournal.startup_swapped", n=len(swapped), files=", ".join(swapped)))
+    old = [shown(e) for e in ents if not e.get("done")]
+    if old: out.append(tr("setupjournal.startup_old", n=len(old), files=", ".join(old)))
+    return out + [tr("setupjournal.startup_how", backup=j.get("backup") or "")]

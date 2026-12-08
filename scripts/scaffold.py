@@ -574,7 +574,8 @@ if IS_MAC:
     print(f"服务文件：{svc}\n安装：mkdir -p ~/Library/LaunchAgents && ln -sf {shlex.quote(svc)} ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.{SLUG}.plist")
 else:
     # 起服务之前先按换入日志回滚（上次向导把文件换进实例到一半被杀）；只用标准库的 scripts/recover_install.py，不走实例里的 current。
-    # 前面的 - ：脚本没了、没还原干净都不挡服务启动，原因那一行写在系统日志里
+    # 前面的 - ：脚本没了、没还原干净都不挡服务启动，原因那一行写在系统日志里；
+    # 没还原干净时日志留在实例里，bridge 启动后读得到：启动后给主人的第一条消息和 /status 里说清哪些文件可能是新旧混的、怎么办
     recover = os.path.join(ROOT, "scripts", "recover_install.py")
     open(svc, "w").write(f"""[Unit]
 Description=Feishu Claude bot {CFG['name']}

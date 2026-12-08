@@ -171,7 +171,7 @@ def need_list(act=None):
     live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
     miss = br.deps_missing()
     if miss: need.insert(0, "缺系统依赖：" + upg.deps_text(miss))
-    need = list(br.config_problem_lines_or_error()) + need
+    need = list(br.install_problem_lines_or_error()) + list(br.config_problem_lines_or_error()) + need   # 上次安装/升级没收尾排最前：实例里的文件可能是新旧混的
     try: need += br.workflow_problem_lines()
     except Exception: br.log.exception("workflow problems not listed")
     who = lambda r: r["from"].get("label") if r["from"].get("type") == "member" else r["from"].get("ref") or r["from"].get("label")   # 成员发的写名字（记录里 ref 是键）

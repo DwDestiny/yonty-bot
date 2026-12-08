@@ -9,7 +9,7 @@ import hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "startup_check", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -68,6 +68,16 @@ def owner_say(text):
     """给主人发一条；False 是没发出去（没配渠道或发送失败），True/消息 ID/None 都算交给渠道了。"""
     c, r = br.owner_post("feishu" if br.FEISHU_ON else "wecom", text)
     return bool(c) and r is not False
+
+
+def install_leftover_notice():
+    """启动后给主人的第一条消息：实例里还留着上次被打断的换入日志。服务单元的 ExecStartPre 带 - ，没还原干净也不挡启动，
+    所以这里读到残留日志就先说清：上次安装/升级没收尾、哪些文件可能是新旧混的、怎么办（跟 /status 是同一个来源）。
+    每次启动都说，不记“说过了”：日志还在就是还没收尾。返回发出去的话；没有残留日志或没发出去返回空串。"""
+    lines = br.install_problem_lines_or_error()
+    if not lines: return ""
+    text = tasks.tr("setupjournal.startup", lines="\n".join("· " + x for x in lines))
+    return text if br.owner_say(text) else ""
 
 
 def workflow_watch(force=False):
