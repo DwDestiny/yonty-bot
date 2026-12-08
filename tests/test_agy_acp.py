@@ -51,9 +51,10 @@ for line in sys.stdin:
     elif meth == 'session/prompt':
         if mode == 'crash': sys.exit(3)
         if mode == 'wrongid': w({'jsonrpc': '2.0', 'id': i + 99, 'result': {'stopReason': 'end_turn'}}); continue
-        if mode == 'tool':
+        if mode.startswith('tool'):
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
-            out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            choices = [{'optionId': 'yes', 'kind': 'allow_once'}] + ([] if mode == 'tool-noreject' else [{'optionId': 'no', 'kind': 'reject_once'}])
+            out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': choices})
             log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
@@ -203,6 +204,11 @@ class AgyAcpTransportTest(Base):
                 self.invoke(*args, mode='tool', hook_rows=rows)
                 outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
                 self.assertEqual(outcome['optionId'], 'no')
+
+    def test_permission_cancels_when_no_deny_option_exists(self):
+        self.invoke(mode='tool-noreject')
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome, {'outcome': 'cancelled'})
 
     def test_sigterm_cancels_before_killing(self):
         os.environ['ACP_MODE'] = 'hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)

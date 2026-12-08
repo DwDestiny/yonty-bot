@@ -1040,11 +1040,11 @@ def agy_acp(argv, stdin, stdout):
         tid, name, raw = _agy_acp_tool(tc)
         mapped = AGY_TOOLS.get(name, name)
         cl, conflict = _merge_aliases(raw, _agy_keymap(mapped)) if isinstance(raw, dict) else ({}, [])
-        if conflict: return {"outcome": "selected", "optionId": _perm_option(params, False)}
+        if conflict: return _perm_outcome(params, False)
         target = _hook_target_text(mapped, cl)
         mine = any(r["step"] == str(tid) and r["decision"] == "allow" and r["tool"] == mapped and r["target"] == target and agy_model_ok(o.model, r["model"]) for r in rows())
         allow = mine and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
-        return {"outcome": "selected", "optionId": _perm_option(params, allow)}
+        return _perm_outcome(params, allow)
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)
     text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
@@ -1103,11 +1103,11 @@ def agy_acp(argv, stdin, stdout):
         client.close(sidbox[0], cancel=not done[0])
 
 
-def _perm_option(params, allow):
-    """权限选项里挑 allow_once 或 reject_once；没有可选项返回空串，对端会按这次取消处理。"""
+def _perm_outcome(params, allow):
+    """权限选项里挑 allow_once 或 reject_once；没有对应选项就取消这次请求，不编一个空 optionId。"""
     kind = "allow_once" if allow else "reject_once"
     x = next((x for x in (params.get("options") or []) if x.get("kind") == kind), None)
-    return str((x or {}).get("optionId") or "")
+    return {"outcome": "selected", "optionId": str(x.get("optionId") or "")} if x else {"outcome": "cancelled"}
 
 
 class Agy:
