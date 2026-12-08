@@ -908,13 +908,14 @@ def service_command(ev):
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")
         if not private: return "请在私聊里发。"
+        out = br.agents_command(text, owner)
         if text == "/agents":
             try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响后面的文字
                 ch = br.channels.of(ev)
-                q = _display_question("agents_update", br.agents_command(text, owner))
+                q = _display_question("agents_update", out)
                 if ch.caps.cards and ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
             except Exception: br.log.exception("agents card not sent")
-        return br.agents_command(text, owner)
+        return out
     if text == "/status" or text.startswith("/status "):
         if not owner: return br.owner_refusal("/status", "view")
         if not private: return tasks.tr("owner.group_private", cmd="/status")
