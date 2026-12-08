@@ -570,6 +570,25 @@ class RollTest(Base):
         self.assertEqual(self.au.state()['agents']['pi']['tried'], ['1.8.0'], '同一版记下试过了')
         self.assertIn('Agent 更新自检没过', [k for k, _ in self.decided])
 
+    def test_version_read_back_that_is_not_the_target_fails_the_self_test(self):
+        """期望值是发布源给的目标版本：目标 3000.17.0，装出来的程序读出来是 3000.99.0，“版本号”这一步不过、不换；后面的自测不再做。"""
+        self.new['devin'] = '3000.17.0'
+        real = self.fake_fetch_isolated
+        def other_version(name, want, lang='zh'):
+            argv, got, why = real(name, '3000.99.0', lang); self.iso[-1] = (name, want)   # 要的是目标版本，装出来的是别的版本
+            return argv, got, why
+        self.au.fetch_isolated = other_version
+        guard = []; self.au.guard_probe = lambda *a, **k: guard.append(a) or self.guard
+        ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('Devin 3000.17.0 没换成：版本号，读出来是 3000.99.0，不是 3000.17.0。', text); self.assertIn('在用的还是 3000.16.16，照常派活', text)
+        self.assertEqual(self.iso, [('devin', '3000.17.0')], '装的还是目标那一版')
+        self.assertEqual(self.au.live('devin'), {}); self.assertFalse(self.b.tasks.agents.LIVE)
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['ok'], h['to'], [(x['step'], x['ok']) for x in h['steps']]),
+                         (False, '3000.16.16', [('安装', True), ('版本号', False), ('ACP 会话', True), ('护栏自检', None)]))
+        self.assertEqual(self.au.state()['agents']['devin']['tried'], ['3000.17.0']); self.assertEqual(self.au.paused_why('devin'), '')
+        self.assertEqual(guard, [], '版本号不对就不花额度做护栏自检')
+
     def test_install_failure_changes_nothing(self):
         self.new['devin'] = '3000.17.0'; self.iso_fail = 'curl: no net'
         ok, text = self.roll()

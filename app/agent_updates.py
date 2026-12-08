@@ -612,8 +612,8 @@ def running_tasks(name, running, decide=None, lang="zh"):
 
 
 def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
-    """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测 → 全过才换 → 换完经在用的那条路再读一次版本号，不对就换回上一版。
-    没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
+    """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测（版本号这一步的期望值是发布源给的目标版本 new，不是装完读出来的 got）→ 全过才换
+    → 换完经在用的那条路再读一次版本号，不是目标版本就换回上一版。没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
     换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
@@ -638,12 +638,12 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
             argv, got, why = fetch_isolated(name, new, lang)
             steps.append({"step": tr("agents.step.install", lang), "ok": bool(argv), "detail": why})
             if argv:
-                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=got, lang=lang))
+                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
                 if all(x["ok"] is True for x in steps):
                     note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
-            back = wrong != got
+            back = wrong != new
             steps.append({"step": tr("agents.step.verify", lang), "ok": not back, "detail": tr("agents.probe.version_other", lang, got=wrong or "?", want=got) if back else ""})
     except Exception as e:
         log.exception("agent roll %s failed", name); steps.append({"step": tr("agents.step.install", lang), "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
