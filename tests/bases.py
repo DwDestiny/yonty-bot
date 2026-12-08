@@ -42,6 +42,34 @@ def app_python_sources():
 
 
 
+# ---- 上一个发布版本：退回测试的老代码一律从这里取，不把 origin/main 当上一个版本 ----
+def _git_ref_commit(repo, ref):
+    r = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', '--quiet', ref + '^{commit}'], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ''
+
+
+def previous_release_ref(repo=ROOT):
+    """从 HEAD 往回找、最近的、不指向 HEAD 本身的发布 tag（v 开头的版本号）。找不到抛 unittest.SkipTest。"""
+    def git(*args):
+        return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+    head = _git_ref_commit(repo, 'HEAD')
+    if not head: raise unittest.SkipTest(f'{repo} 里没有 HEAD，拿不到上一个发布版本的代码')
+    r = git('tag', '--merged', 'HEAD', '--list', 'v[0-9]*')
+    if r.returncode: raise unittest.SkipTest(f'读不到 {repo} 的发布 tag：{(r.stderr or r.stdout).strip()[-200:]}')
+    rows = []
+    for tag in (x.strip() for x in r.stdout.splitlines()):
+        if not re.fullmatch(r'v\d+(?:\.\d+)*', tag): continue
+        commit = _git_ref_commit(repo, tag)
+        if not commit or commit == head: continue
+        d = git('rev-list', '--count', tag + '..HEAD')
+        if d.returncode: continue
+        parts = tuple(int(x) for x in tag[1:].split('.'))
+        key = tuple(-x for x in parts + (0,) * max(0, 4 - len(parts)))
+        rows.append((int(d.stdout.strip() or 0), key, tag))
+    if not rows: raise unittest.SkipTest(f'{repo} 里没有不指向 HEAD 的发布 tag，拿不到上一个版本的代码')
+    return sorted(rows)[0][2]
+
+
 # ---- 成员：测试里按名字取成员一律走这里（经服务的名字入口），不直接下标 members.json ----
 def member(t, name):
     """按名字取成员记录：经 members.by_name（名字 → 键 → 记录），和命令、直达找人是同一个入口。没有这个名字返回 None。

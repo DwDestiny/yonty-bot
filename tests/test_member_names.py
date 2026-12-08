@@ -1,6 +1,6 @@
 """成员的名字（#134）：成员表的键不动，名字是记录里的字段；按键取人、按名字找人、给人看的名字都只走 members.py 的“名字入口”。
 
-Input:  test_acc_member_names 的底座（临时实例：scaffold 生成，Claude、lark-cli 都是假的）；退回测试用 git worktree 检出 origin/main 的代码
+Input:  test_acc_member_names 的底座（临时实例：scaffold 生成，Claude、lark-cli 都是假的）；退回测试用 git worktree 检出上一个发布 tag 的代码
 Output: unittest 结果
 Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约定写、不许改；这里是实现这一侧补的：
         名字入口自己的规矩（键不变、新名字的规则和唯一、默认名字、占位名、找不到时不猜）、改掉的名字在每一个入口都不认、
@@ -1623,7 +1623,7 @@ class RefsCheckedAtWrite(AN.WithMax):
 # ---------- 约定 8：退回上一个版本 ----------
 class RollbackReads(AlwaysRule, AN.WithMax):
     """升级到这个版本、改过名、建过成员、派过活、挂过触发器、批过权限之后退回上一个版本：上一个版本的代码读同一份状态，
-    每个成员、任务、触发器、权限都在，还指着原来那个成员。上一个版本用 git worktree 检出 origin/main，用它的 scaffold 生成实例，再把这里的配置和状态拷过去。"""
+    每个成员、任务、触发器、权限都在，还指着原来那个成员。上一个版本用 git worktree 检出最近的发布 tag，用它的 scaffold 生成实例，再把这里的配置和状态拷过去。"""
 
     def setUp(self):
         super().setUp()
@@ -1636,9 +1636,7 @@ class RollbackReads(AlwaysRule, AN.WithMax):
 
     def old_version(self):
         repo = TB.ROOT
-        rev = lambda r: subprocess.run(["git", "rev-parse", "--verify", "--quiet", r + "^{commit}"], cwd=repo, capture_output=True)
-        ref = next((r for r in ("origin/main", "main") if rev(r).returncode == 0), None)
-        if not ref: self.skipTest("这个检出里没有 origin/main，拿不到上一个版本的代码")
+        ref = TB.previous_release_ref(repo)
         wt = tempfile.mkdtemp(prefix="yb-old-")
         self.addCleanup(lambda: subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=repo, capture_output=True))
         r = subprocess.run(["git", "worktree", "add", "--detach", wt, ref], cwd=repo, capture_output=True, text=True)
@@ -1708,7 +1706,7 @@ class RollbackReads(AlwaysRule, AN.WithMax):
         self.assertIn("名字：Max", ot.members.profile(ome, "Max"))
 
     def test_rolled_back_run_cannot_reach_a_new_same_named_member(self):
-        """本版把 Max 改名 Lin 以后建的一次定时运行（范围文件里给机器读的“发给”存的是键）→ 退回 origin/main → 旧版照名单新建一个 Lin：
+        """本版把 Max 改名 Lin 以后建的一次定时运行（范围文件里给机器读的“发给”存的是键）→ 退回上一个版本 → 旧版照名单新建一个 Lin：
         这次运行投“成员 Lin”不能落到新的 Lin 手里（旧版按范围文件拒了）；照范围文件写的（成员 Max）和“上级”照旧送到原来那个人。"""
         r = self.turn(["trigger", "--do", "add", "--member", "Kid", "--to", "成员 Lin", "--when", "每 30 分钟", "--session", "新开"], stdin="看一眼")[0]
         self.assertIs(r["ok"], True, r)
