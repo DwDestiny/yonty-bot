@@ -2210,3 +2210,35 @@ class AttachIdentityTest(OC.Harness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecRequestNoticeTest(unittest.TestCase):
+    """体验批 D：服务改了任务书写明的执行配置时，派活回执、开工通知和 /task info 同屏说全请求值、实际值、原因和固定写法。"""
+
+    def test_effort_cap_is_explained_in_all_three_receipts(self):
+        e = Inst(self)
+        d = e.t.directive_of({'title': '配置差异', 'repo': str(e.repo), 'text': '做一下', 'verify': 'true',
+                              'role': '产品', 'model': 'sonnet', 'effort': 'xhigh'})
+        out = e.b.dispatch_one(e.ev('派'), d)
+        t = e.t.all_tasks()[-1]
+        self.assertEqual((t['model'], t['effort']), ('sonnet', 'high'))
+        texts = [out, e.b.task_event_text(t, {'kind': 'start'}), e.b.task_command(e.ev(f"/task info {e.t.ref(t)}"))]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertIn('执行配置和请求不同', text)
+                self.assertIn('思考档', text)
+                self.assertIn('请求 xhigh', text)
+                self.assertIn('实际 high', text)
+                self.assertIn('收进支持的档位', text)
+                self.assertIn(f"/model {e.t.ref(t)} sonnet xhigh", text)
+
+    def test_no_difference_adds_no_noise(self):
+        e = Inst(self)
+        d = e.t.directive_of({'title': '配置一致', 'repo': str(e.repo), 'text': '做一下', 'verify': 'true',
+                              'role': '产品', 'model': 'sonnet', 'effort': 'high'})
+        out = e.b.dispatch_one(e.ev('派'), d)
+        t = e.t.all_tasks()[-1]
+        self.assertEqual((t['model'], t['effort']), ('sonnet', 'high'))
+        self.assertNotIn('执行配置和请求不同', out)
+        self.assertNotIn('执行配置和请求不同', e.b.task_event_text(t, {'kind': 'start'}))
+        self.assertNotIn('执行配置和请求不同', e.b.task_command(e.ev(f"/task info {e.t.ref(t)}")))
