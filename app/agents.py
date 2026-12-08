@@ -884,9 +884,10 @@ def _agy_fingerprint(tool, raw):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
-def _write_agy_hook_log(path, step, model, tool, decision, target, fp):
-    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。"""
+def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why=""):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why。"""
     row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1], "fp": str(fp or "")}
+    if why: row["why"] = str(why)
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
 
 
@@ -898,6 +899,7 @@ def _agy_hook_row(line):
     if row.get("decision") not in ("allow", "deny"): return None
     if not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")): return None
     if "fp" in row and not isinstance(row.get("fp"), str): return None
+    if "why" in row and not isinstance(row.get("why"), str): return None
     return row
 
 
@@ -949,16 +951,20 @@ def agy_hook(stdin, env=None):
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
         if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
-        name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
+        name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
+        cwd = os.path.realpath(os.getcwd())   # 服务给这轮会话的工作区就是外壳的 cwd；agy 报的 cwd 只用来核对，不能拿它改判路径
         tool, target, raw_final = name or "?", "", dict(args)
         dec = no("没跑完")
         try:
-            dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
+            if os.path.realpath(os.path.expanduser(reported_cwd)) != cwd:
+                dec = no(tr("agents.agy_cwd_mismatch"))
+            else:
+                dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
             fp = _agy_fingerprint(tool, raw_final)   # 输入已按严格 JSON 解析；这里失败说明事件或改写本身坏了，外层明确拒绝，不写无法核对的账
-            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("toolCallId") or call.get("id") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp)   # ACP 按 toolCallId、stream-json 按步号核对；自检按工具、决定和被判的命令核对
+            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("toolCallId") or call.get("id") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp, dec.get("reason") or "")   # ACP 按 toolCallId、stream-json 按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 

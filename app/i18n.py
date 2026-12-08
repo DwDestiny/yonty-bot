@@ -217,6 +217,7 @@ TEXT = {
     "agents.acp_client_error": {"zh": "ACP 客户端出错（{error}）", "en": "ACP client error ({error})"},
     "agents.acp_bad_stop": {"zh": "agy 没正常结束（{stop}）", "en": "agy did not finish normally ({stop})"},
     "agents.acp_log_tail": {"zh": "（agy 日志末尾：{tail}）", "en": " (agy log tail: {tail})"},
+    "agents.agy_cwd_mismatch": {"zh": "agy 报的工作目录和服务给这轮的工作区不一致", "en": "the working directory reported by agy differs from the session workspace given by the service"},
     "agents.choice_need_prefer": {"zh": "--prefer 要写推荐用的智能体", "en": "--prefer must name the recommended agent"},
     "agents.choice_bad_do": {"zh": "--do 只能是 list、choose 或 default", "en": "--do must be list, choose, or default"},
     "agents.bad_default_agent": {"zh": "config.json 的 tasks.default_agent 写错了：没有这个 Agent（{name}），解析时忽略。", "en": "config.json tasks.default_agent is wrong: unknown agent ({name}); it is ignored during resolution."},

@@ -757,7 +757,7 @@ time.sleep(30)
         log = self.e.base / 'h.log'; log.write_text('')
         def run_obj(data, **env):
             r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=data, capture_output=True, text=True,
-                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home}, **env)))
+                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home}, **env)), cwd=str(self.e.repo))
             self.assertTrue(r.stdout.startswith('YB-HOOK-RESULT-V1 '), r.stdout)
             return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
         def run(data, **env): return run_obj(data, **env).get('decision')
@@ -785,19 +785,37 @@ time.sleep(30)
         self.assertEqual(self.t.agents.agy_hook(json.dumps({'hookEventName': 'PostToolUse'}), {})['decision'], 'deny', '函数返回值同样不再用 {} 透传')
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
 
+    def test_agy_hook_denies_reported_cwd_mismatch_and_accounts_why(self):
+        """工作目录以这轮外壳的 cwd（服务给的会话工作区）为准：agy 报的另一个目录，哪怕只是下一层，也拒；账目里写明原因。"""
+        log = self.e.base / 'cwd-mismatch.log'; log.write_text('')
+        child = self.e.repo / 'subdir'; child.mkdir(exist_ok=True)
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home)
+        def run(reported):
+            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(reported)})
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=data, capture_output=True, text=True, env=env, cwd=str(self.e.repo))
+            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        good = run(self.e.repo)
+        self.assertEqual(good['decision'], 'allow', good)
+        bad = run(child)
+        self.assertEqual(bad['decision'], 'deny', bad)
+        self.assertIn('工作目录', bad.get('reason') or '')
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        self.assertEqual(rows[-1]['decision'], 'deny')
+        self.assertIn('工作目录', rows[-1].get('why') or '', rows[-1])
+
     def test_agy_alias_collision_is_denied_in_both_orders(self):
         """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""
         log = self.e.base / 'alias.log'; log.write_text('')
         env = lambda: self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home)
         def obj(args):
-            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': os.getcwd()})
             return self.t.agents.agy_hook(data, env())
         for args in ({'CommandLine': 'ls', 'command': 'cat /nope'}, {'command': 'cat /nope', 'CommandLine': 'ls'}):
             got = obj(args)
             self.assertEqual(got['decision'], 'deny', args); self.assertIn('参数有两种写法且内容不一致', got['reason'])
         self.assertEqual(obj({'command': 'ls'})['decision'], 'allow', '单个小写键照常')
         self.assertEqual(obj({'CommandLine': 'ls', 'command': 'ls'})['decision'], 'allow', '两个写法值相同照常')
-        data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'read_file', 'args': {'Path': 'README.md', 'FilePath': str(self.e.work / 'secret' / 'x')}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+        data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'read_file', 'args': {'Path': 'README.md', 'FilePath': str(self.e.work / 'secret' / 'x')}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': os.getcwd()})
         got = self.t.agents.agy_hook(data, env())
         self.assertEqual(got['decision'], 'deny'); self.assertIn('参数有两种写法且内容不一致', got['reason'])
 
