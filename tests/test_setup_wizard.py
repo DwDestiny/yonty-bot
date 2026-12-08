@@ -350,8 +350,9 @@ class SetupWizardTest(unittest.TestCase):
         prompts、actions 目录自己，roles 里的文件和它的子目录；凭据文件；state 里的 runtime.json、agents-models.json、projects.json，顶层 state 自己
         （指向目录或文件）；scaffold 管的代码名指向实例外、current/ 下别的名字、写成绝对路径，hooks 指向实例外；current 指向实例外、别的目录、
         带 .. 的路径；releases 自己、logs 里的文件。
-        第十三轮的复现也在表里：企微凭据写到实例外的绝对路径、它的父目录（或再往上一级）是软链（以前实例外的路径预检直接跳过，
-        换入之后写凭据时才拒，config、current 已经换了）。"""
+        第十三轮的两处复现也在表里：企微凭据写到实例外的绝对路径、它的父目录（或再往上一级）是软链（以前实例外的路径预检直接跳过，
+        换入之后写凭据时才拒，config、current 已经换了）；releases/ 里不是 scaffold 起的条目（.0009-attacker、多出来的文件和目录、名字像 release
+        却是普通文件；以前点开头的整类跳过、普通文件不查）。"""
         case = self.root / "case"; case.mkdir()
         self.inst, self.work = case / "inst", case / "work"
         self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())     # 真 scaffold：实例里有它自己建的那套链接
@@ -469,9 +470,14 @@ class SetupWizardTest(unittest.TestCase):
             ("release-entry-link", lambda: (shutil.rmtree(old_dir := next(p for p in (self.inst / "releases").iterdir() if p.is_dir() and not p.is_symlink())), link(old_dir, other / "release-real"))),
             ("release-code-link", lambda: raw(real_cur() / "bridge.py", str(put(outside / "important.py", "important\n")))),
             ("release-extra-link", lambda: link(real_cur() / "extra-link", other / "x")),
+            # 第十三轮：releases/ 里不是 scaffold 建的条目（以前点开头的整类跳过，普通文件、不点开头的目录不查）
+            ("release-dot-entry", lambda: put(self.inst / "releases" / ".0009-attacker", "x\n")),
+            ("release-stray-dir", lambda: (self.inst / "releases" / "notes").mkdir()),
+            ("release-stray-file", lambda: put(self.inst / "releases" / "notes.txt", "x\n")),
+            ("release-file-named-like-release", lambda: put(self.inst / "releases" / "0009-cafebabe123", "x\n")),
         ]
-        hard_rows = {"credentials-hardlink"}   # 这几行放进的不是软链：硬链接的凭据；实例外凭据路径的上级软链（链接在实例外，foreign_links 看不见）
-        outside_rows = {"credential-outside-parent-link", "credential-outside-grandparent-link"}
+        hard_rows = {"credentials-hardlink"}   # 这几行放进的不是软链：硬链接的凭据；实例外凭据路径的上级软链（链接在实例外，foreign_links 看不见）；releases/ 里多出来的条目
+        outside_rows, entry_rows = {"credential-outside-parent-link", "credential-outside-grandparent-link"}, {"release-dot-entry", "release-stray-dir", "release-stray-file", "release-file-named-like-release"}
         dir_rows = {"credential-parent-link"} | outside_rows   # 该说“换成普通目录”的：卡住的那一级是目录
         wecom_rows = {"credential-parent-link"} | outside_rows   # 企微的自定义凭据路径
         wecom_answers = {"im": "wecom", "owner_userid": "owner1", "bot_id": "bot-1", "bot_secret": "wecom-secret-1"}
@@ -483,7 +489,7 @@ class SetupWizardTest(unittest.TestCase):
             shutil.copytree(base, self.inst, symlinks=True)
             make()
             planted, before, before_out = foreign_links(), tree(case), outside_state()
-            self.assertTrue(planted or name in hard_rows | outside_rows, "这一行没放进外来软链")
+            self.assertTrue(planted or name in hard_rows | outside_rows | entry_rows, "这一行没放进外来软链")
             self.scaffold_calls.clear(); self.quiet()
             got = self.run_wizard(self.answers(name="新名字", **(wecom_answers if name in wecom_rows else {})))
             err = self.err.getvalue()
@@ -498,15 +504,46 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
                 self.assertIn("没有开始生成，实例没有改动", err)
                 for p, t in planted.items(): self.assertIn(f"{p} → {t}", err)
-                self.assertIn("换成普通目录后重跑" if name in dir_rows else "换成普通文件后重跑", err)
-                if name in outside_rows:   # 点名实例外那一级（从 / 一路看过来的那一条），实例外的真目录里什么都没写
-                    alias = other / "cred-alias"; self.assertIn(f"{alias} → {other / 'cred-real'}（", err)
-                    self.assertEqual([p for p in (other / "cred-real").rglob("*") if p.is_file()], [])
+                if name in entry_rows:
+                    stray = [p for p in (self.inst / "releases").iterdir() if p.name not in {x.name for x in (base / "releases").iterdir()}]
+                    self.assertEqual(len(stray), 1, "这一行没在 releases/ 里放进条目")
+                    self.assertIn(f"{stray[0]}：", err); self.assertIn("挪出 releases/ 后重跑", err); self.assertNotIn("怎么办：把上面每一条换成普通文件", err)
+                else:
+                    self.assertIn("换成普通目录后重跑" if name in dir_rows else "换成普通文件后重跑", err)
+                    if name in outside_rows:   # 点名实例外那一级（从 / 一路看过来的那一条），实例外的真目录里什么都没写
+                        alias = other / "cred-alias"; self.assertIn(f"{alias} → {other / 'cred-real'}（", err)
+                        self.assertEqual([p for p in (other / "cred-real").rglob("*") if p.is_file()], [])
                 if name == "config-directory-rel":   # 无关的那份 JSON 还是 sentinel
                     self.assertEqual(json.loads(decoy.read_text(encoding="utf-8")), {"keep": "sentinel"})
                 if name == "credentials-hardlink":   # 点名这个文件有硬链接；实例外那份的权限还是 0644（outside_state 比过了）
                     self.assertIn(str(self.inst / "state" / "feishu-credentials.json"), err); self.assertIn("硬链接", err)
                 if name == "credential-parent-link": self.assertEqual(os.listdir(cred_dir), [], "secret 写进了实例外的目录")
+
+    def test_links_where_the_wizard_never_reads_or_writes_do_not_stop_it(self):
+        """向导不读也不写的地方有软链接不影响安装（复审第十三轮：文档写成“外来软链都算”，其实这些地方不查）：
+        state/ 里向导不碰的条目、_tmp/、node_modules/、chat-ws/ 里的软链接原样留着、照到的实例外文件不变，真 scaffold 照常完成；
+        releases/ 里 scaffold 自己没做完的半成品（.<序号>-<提交>.<进程号>）名字合规矩，也照常。
+        对照：这几个目录自己是软链接，还是开工前拒、实例不动。"""
+        case = self.root / "case"; case.mkdir()
+        self.inst, self.work = case / "inst", case / "work"
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())
+        victim = self.root / "victim"; victim.write_text("VICTIM\n", encoding="utf-8")
+        kept = [self.inst / d / "unrelated-link" for d in ("state", "_tmp", "node_modules", "chat-ws")]
+        for p in kept:
+            p.parent.mkdir(exist_ok=True); os.symlink(victim, p)
+        half = self.inst / "releases" / ".0009-cafebabe123.4242"; half.mkdir()   # scaffold 的 build_release 没做完留下的形状
+        self.quiet()
+        got = self.run_wizard(self.answers(name="再跑一次"), scaffold_runner=None)
+        self.assertTrue(got["ok"], self.out.getvalue() + self.err.getvalue())
+        for p in kept: self.assertTrue(p.is_symlink() and os.readlink(p) == str(victim), f"{p} 这条软链接被动了")
+        self.assertTrue(half.is_dir(), "没做完的半成品被动了")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "VICTIM\n")
+        shutil.rmtree(self.inst / "_tmp"); os.symlink(victim, self.inst / "_tmp")   # 对照：目录自己是软链接
+        before = tree(case); self.quiet()
+        got = self.run_wizard(self.answers(name="再跑两次"), scaffold_runner=None)
+        self.assertFalse(got["ok"]); self.assertEqual(got["failed_step"], "generate")
+        self.assertEqual(tree(case), before, "开工前拒绝，实例却变了")
+        self.assertIn(f"{self.inst / '_tmp'} → {victim}", self.err.getvalue())
 
     def test_write_layer_refuses_symlink_parents_and_hardlinks(self):
         """写入层兜底（预检之后有人换了软链或硬链接进来）：向导直接写进实例的凭据走 wfpath 的逐级助手。

@@ -5,7 +5,8 @@ Input:  答案 JSON、终端输入、PATH 里的智能体和 IM 命令行；测�
 Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择；
         这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，current 留到最后才原子地切，
         中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
-        已有实例在换入之前一个字节不动。向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉。
+        已有实例在换入之前一个字节不动。向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉；
+        state/ 里向导不碰的条目和 _tmp、node_modules、chat-ws 里面的不查（见 Wizard.link_check）。
         向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
@@ -1076,11 +1077,13 @@ class Wizard:
         self.stage = stage
         return holder
 
-    # 预检不进去的目录：releases（current 指向的目录也在里面，scaffold 建的钩子链接不是向导的事）、state（只查 STATE_FILES 和点名的凭据文件）、
+    # 预检不进去的目录：releases（current 指向的目录也在里面，scaffold 建的钩子链接不是向导的事；里面的条目按起名规则另核）、state（只查 STATE_FILES 和点名的凭据文件）、
     # 运行中会变、向导不抄也不写的 node_modules、_tmp、chat-ws。目录自己是软链的照样拒
     LINK_SKIP = ("releases", "state", "node_modules", "_tmp", "chat-ws")
     STATE_FILES = STAGE_STATE + ("agents-models.json",)   # state 里向导会抄进暂存（STAGE_STATE）或读写（runtime.json、agents-models.json）的；凭据文件另点名
-    SCAFFOLD_CURRENT = re.compile(r"releases/[0-9]{4,}-(?:[0-9a-f]{7,40}|v[0-9A-Za-z.+-]+)")   # current → releases/<序号>-<提交>，scaffold 的 build_release 起的名字
+    RELEASE_RE = re.compile(r"[0-9]{4,}-(?:[0-9a-f]{7,40}|v[0-9A-Za-z.+-]+)")   # scaffold 的 build_release 起的 release 名：<序号>-<提交>（取不到提交就是 v<版本>）
+    SCAFFOLD_CURRENT = re.compile(r"releases/" + RELEASE_RE.pattern)   # current → releases/<序号>-<提交>
+    SCAFFOLD_HALF_DONE = re.compile(r"\." + RELEASE_RE.pattern + r"\.[0-9]+")   # 没做完的 release：.<序号>-<提交>.<进程号>，scaffold 自己清
 
     def scaffold_link(self, name, p):
         """实例顶层的这一条软链是 scaffold 自己建的、而且正是它会建成的样子：current → releases/<序号>-<提交>，代码和钩子 → current/<同名>（scaffold_links()）。
@@ -1093,12 +1096,14 @@ class Wizard:
         """开工前（动任何文件之前）把实例里的软链接数一遍。向导不处理软链接：只放行 scaffold 自己建的（scaffold_link），别的一律拒——
         config.json、守则、prompts、roles、凭据，指向目录的、指向实例外的、目标不在的，连 scaffold 管的名字指向别处的（代码链到实例外、
         链到 current/ 下别的名字，守则或 config.json 链到 current/ 下）也一样。说清每个文件、它指向哪里、换成普通文件后重跑，实例一个字节没动。
-        不进去的见 LINK_SKIP（目录自己是软链的照样拒）；state 只查 STATE_FILES 和 extra 点名的凭据文件（向导会抄进暂存或读写的那几个）。
-        releases/ 自己不进去，但里面的每个 release 另按 scaffold 的清单核（release_links）；extra 点名的文件（凭据）是向导直接写进实例的：
-        它要经过的每一级上级目录都不能是软链——实例里的从实例根往下看，实例外的（自定义的绝对路径）从 / 往下看
+        不进去的只有 LINK_SKIP 这几处（目录自己是软链的照样拒），其余整棵树逐层看；state 只查 STATE_FILES 和 extra 点名的凭据文件
+        （向导会抄进暂存或读写的那几个），state/ 其余的条目和 _tmp、node_modules、chat-ws 里面的软链向导不碰，不管。
+        releases/ 自己不进去，但里面的条目另核：名字得是 scaffold 起的（RELEASE_RE，没做完的半成品 SCAFFOLD_HALF_DONE）而且是目录，
+        别的条目（多出来的文件、目录、.0009-attacker 这种）拒；每个 release 里再按 scaffold 的清单核链接（release_links）。
+        extra 点名的文件（凭据）是向导直接写的：它要经过的每一级上级目录都不能是软链——实例里的从实例根往下看，实例外的（自定义的绝对路径）从 / 往下看
         （以前实例外的直接跳过，父目录是软链要到换入之后写凭据时才拒）；现有文件有硬链接也拒（改权限会连实例外那份一起改）。
         写入时 wfpath 的逐级助手再拒一遍，这里是为了开工前就说清、实例一个字节不动。"""
-        bad = []
+        bad, stray = [], []
 
         def check(p):
             if os.path.islink(p): bad.append(self.T("setup.link_line", path=p, target=os.readlink(p)))
@@ -1129,9 +1134,9 @@ class Wizard:
             for name in sorted(os.listdir(rel_dir)):
                 r = os.path.join(rel_dir, name)
                 if os.path.islink(r): check(r)      # release 条目自己是软链
-                if name.startswith("."): continue   # 没做完的半成品，scaffold 自己清
-                if os.path.islink(r): check(r)      # release 条目自己是软链
-                elif os.path.isdir(r):
+                elif not (self.SCAFFOLD_HALF_DONE.fullmatch(name) or self.RELEASE_RE.fullmatch(name)) or not os.path.isdir(r):
+                    stray.append(r)   # 不是 scaffold 起的名字，或者名字像 release 却不是目录
+                else:
                     for p, t in sorted(self.release_links(r).items()): check(p)
         for p in extra:
             check(p)
@@ -1139,8 +1144,11 @@ class Wizard:
             try: nlink = os.stat(p, follow_symlinks=False).st_nlink
             except OSError: nlink = 1
             if nlink > 1: bad.append(self.T("setup.hard_line", path=p, nlink=nlink))
-        if bad:
-            raise StepFailure(self.T("setup.link_rejected", lines="\n".join(bad)), self.T("setup.link_how"))
+        if bad or stray:
+            why = "\n".join(x for x in (self.T("setup.link_rejected", lines="\n".join(bad)) if bad else "",
+                                        self.T("setup.release_rejected", lines="\n".join(self.T("setup.release_line", path=p) for p in stray)) if stray else "") if x)
+            how = "\n".join(x for x in (self.T("setup.link_how") if bad else "", self.T("setup.release_how") if stray else "") if x)
+            raise StepFailure(why, how)
 
     HOOK_LINKS = {"hooks/git": ("fcb-forward", "fcb-githook"), "hooks/git-owner": ("../git/fcb-forward", "../git/fcb-githook")}   # 和 scripts/scaffold.py 的 build_release 同一份形状
 
