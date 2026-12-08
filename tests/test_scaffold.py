@@ -46,8 +46,11 @@ class ScaffoldTest(unittest.TestCase):
     def test_scaffold_succeeds(self):
         self.assertEqual(self.out.returncode, 0, self.out.stderr)
         for f in ['bridge.py', 'rules.md', 'claude-settings.json', 'hooks/lark_identity.py', 'hooks/private_guard.py',
-                  'hooks/wecom_guard.py']:
+                  'hooks/wecom_guard.py', 'platforms/__init__.py', 'platforms/base.py', 'platforms/github.py', 'platforms/codeup.py']:
             self.assertTrue((self.inst / f).exists(), f)
+        self.assertEqual(os.readlink(self.inst / 'platforms'), 'current/platforms')
+        self.assertEqual((self.inst / 'platforms' / '__init__.py').read_text(encoding='utf-8'),
+                         (ROOT / 'app' / 'platforms' / '__init__.py').read_text(encoding='utf-8'))
 
     def test_rules_rendered(self):
         rules = (self.inst / 'rules.md').read_text(encoding='utf-8')
