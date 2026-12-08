@@ -131,7 +131,9 @@ class KeptTest(Base):
 
     def test_old_instance_config_not_rewritten(self):
         """老实例：配置里写着 backend（jev）。服务起来、主人看过 /status 之后，配置文件一个字没被改。"""
-        f = self.e.inst / 'config.json'; before = f.read_text(encoding='utf-8')
+        f = self.e.inst / 'config.json'
+        self.b.tasks.fsio.patch_json(f, {'decide': {'backend': 'jev'}})   # 实例配置照模板生成，模板的 backend 跟着约定走；老实例写的是 jev，先写上
+        before = f.read_text(encoding='utf-8')
         self.assertEqual(json.loads(before)['decide']['backend'], 'jev')
         self.status()
         self.assertEqual(f.read_text(encoding='utf-8'), before, '看状态、升级都不改配置')
