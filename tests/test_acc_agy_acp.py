@@ -400,11 +400,15 @@ class AgyAcp(TT.Base):
         self.assertEqual(self.rows('ran'), [])
 
     # ---- 5. 超时和停 ----
-    def cancelled_then_killed(self, sid, pid):
-        self.wait(lambda: gone(pid), 12, '不理取消的进程要在宽限之后被杀')
+    def cancelled_then_killed(self):
+        """先核这一轮走了 ACP（asked），再核：取消发给了这个会话，不理取消的进程在宽限之后被杀。"""
+        p = self.asked()
+        sess = [r for r in self.rows('session') if r['pid'] == p['pid']]
+        self.assertTrue(sess, sess)
+        self.wait(lambda: gone(p['pid']), 12, '不理取消的进程要在宽限之后被杀')
         c = self.rows('cancel')
         self.assertTrue(c, '先发 session/cancel')
-        self.assertEqual(c[-1]['sid'], sid)
+        self.assertEqual(c[-1]['sid'], sess[-1]['sid'])
         self.assertLessEqual(time.time() - c[-1]['at'], 10, 'cancel 之后最多等 5 秒就杀')
         self.no_fallback()
         self.assertEqual(len(self.rows('prompt')), 1, '不悄悄重跑')
@@ -414,16 +418,15 @@ class AgyAcp(TT.Base):
         self.b.CLAUDE_TIMEOUT = 4
         self.say('PROMPT-STALL')
         self.assertNotIn('ACP-REPLY', self.said())
-        self.cancelled_then_killed(self.rows('session')[-1]['sid'], self.asked()['pid'])
+        self.cancelled_then_killed()
 
     def test_cancel_sends_session_cancel_first_then_kills(self):
         self.mode('stall'); self.to_agy()
         ev = self.e.ev('PROMPT-CANCEL'); self.b.dispatch(ev)
-        self.wait(lambda: self.rows('prompt'))
-        sid, pid = self.rows('session')[-1]['sid'], self.asked()['pid']
+        self.wait(lambda: self.rows('prompt'), 20, '假 agy 一直没收到 session/prompt：这一轮没走 ACP')
         self.say('/cancel')
         self.wait(lambda: ev['message_id'] not in self.b.ACTIVE)
-        self.cancelled_then_killed(sid, pid)
+        self.cancelled_then_killed()
 
     # ---- 6. 协议出错 ----
     def test_protocol_errors_fail_the_turn_without_falling_back(self):
