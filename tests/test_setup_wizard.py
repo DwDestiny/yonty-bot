@@ -617,6 +617,58 @@ class SetupWizardTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(lnk), "切软链的临时名跟着这一条还原")
         self.assertFalse(os.path.lexists(self.inst / "added.json"), "新增的文件拿掉")
 
+    def test_recovery_killed_before_its_progress_lands_leaves_no_journal_temp_file(self):
+        """回滚每还原一条记一笔，记这一笔是写临时文件再 os.replace 换上去（复审第七轮复现）：恢复时杀在“临时文件写完、os.replace 之前”。
+        那份 .yb-setup-journal.json.<hex>.tmp 是半截的旧进度，没有用处：重跑时恢复脚本清掉它——rc=0、实例回到换入之前逐字节的样子、不留临时文件；
+        向导开头也清（日志和临时文件一起留着的时候，和只剩临时文件的时候），不再把它当暂存目录报 NotADirectoryError。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
+        site, check = self.root / "site", self.root / "check.py"
+        site.mkdir()
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        # 故障注入：YB_TEST_KILL=config.json 是把 config.json 换进实例之后杀向导（同前面的测试）；=journal_tmp 是恢复脚本把记进度的那份临时文件写完、os.replace 之前杀恢复脚本
+        (site / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "_rename, _replace = os.rename, os.replace\n"
+            f"INST, MODE = {str(self.inst)!r}, os.environ.get('YB_TEST_KILL')\n"
+            "def rename(src, dst, *a, **k):\n"
+            "    r = _rename(src, dst, *a, **k)\n"
+            "    if str(dst).startswith(INST + os.sep) and os.path.basename(dst) == MODE: os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return r\n"
+            "def replace(src, dst, *a, **k):\n"
+            "    if MODE == 'journal_tmp' and str(dst) == INST + os.sep + '.yb-setup-journal.json': os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return _replace(src, dst, *a, **k)\n"
+            "os.rename, os.replace = rename, replace\n", encoding="utf-8")
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
+        def wizard(mode, name="新名字"):
+            path = self.root / "answers.json"
+            path.write_text(json.dumps(self.answers(name=name)), encoding="utf-8")
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=dict(env, YB_TEST_KILL=mode), capture_output=True, text=True, timeout=90)
+        def recover(mode=""):   # 服务单元的 ExecStartPre 那一行，原样起一个真进程
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=dict(env, YB_TEST_KILL=mode), capture_output=True, text=True, timeout=60)
+        journal_file = self.inst / ".yb-setup-journal.json"
+        tmps = lambda: [x for x in os.listdir(self.inst) if x.startswith(".yb-setup-journal.json.") and x.endswith(".tmp")]
+        for goes_on in ("恢复脚本", "向导"):
+            with self.subTest(接着跑=goes_on):
+                self.assertEqual(wizard("config.json").returncode, -9)
+                killed = recover("journal_tmp")
+                self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+                self.assertTrue(journal_file.is_file() and len(tmps()) == 1, "杀在写完临时文件、换上去之前：日志和那一份临时文件都该留着")
+                if goes_on == "恢复脚本":
+                    again = recover()
+                    self.assertEqual((again.returncode, again.stderr), (0, ""), again.stdout)
+                else:
+                    again = wizard("")
+                    self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                    self.assertIn("已回滚到上次换入之前", again.stdout + again.stderr)
+                self.assertNotIn("NotADirectoryError", again.stdout + again.stderr)
+                self.assertEqual(tmps(), [], f"{goes_on}：半截的临时文件该清掉，不留临时文件")
+                self.assertFalse(os.path.lexists(journal_file), "全部还原后换入日志该删掉")
+                if goes_on == "恢复脚本": self.assertEqual(tree(self.inst, touched=False), before, "重跑后实例没回到换入之前的样子")
+        (self.inst / ".yb-setup-journal.json.0123456789abcdef.tmp").write_text("{\"inst\": ", encoding="utf-8")     # 只剩临时文件、没有日志（复审原样：上一次恢复收尾时被杀）
+        only = wizard("")
+        self.assertEqual((only.returncode, "NotADirectoryError" in only.stdout + only.stderr, tmps()), (0, False, []), only.stdout + only.stderr)
+
     def test_rollback_killed_after_its_first_rename_resumes_and_the_wizard_runs_again(self):
         """回滚自己被打断（复审复现）：换入后被 SIGKILL，服务启动前的恢复脚本按日志回滚，回滚的第一次 rename 之后又被 SIGKILL。
         那一条的备份已经用掉、日志还没来得及记：第二、三次都不再报“备份找不到了”，rc=0，实例回到换入之前逐字节的样子，日志删掉，

@@ -7,7 +7,7 @@ Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（�
         tmp（切软链时先建出来的临时名，只有 current 这一条有）
 Output: recover() 先核对整份日志（白名单：顶层和每条的每个字段，必选和可选的，都按固定的类型和取值核；有不认识的字段、类型不对
         就是不合格；全在动任何文件之前做完，回滚里不再出类型错误）：有一处不合格就按损坏处理，一个文件都不动；合格才按它把实例回滚到换入前，
-        每还原一条记一笔，全部还原才删日志，有没还原的留着下次再试；
+        每还原一条记一笔，全部还原才删日志，有没还原的留着下次再试；日志自己的临时文件（写了一半的旧进度）在没有日志时和全部还原后清掉；
         leftover_lines() 只读：日志还在就是上次安装/升级没收尾，说清哪些文件可能是新旧混的、怎么办（/status 和启动后给主人的第一条消息）
 Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
         服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）；bridge 启动后读到残留日志调 leftover_lines()
@@ -22,8 +22,7 @@ TOP = frozenset(("inst", "backup", "entries"))           # 日志顶层认识的
 ENTRY = frozenset(("final", "kind", "bak", "whole", "sha", "done", "restored", "tmp"))   # 条目里认识的字段；whole/sha 替换和新增的才有，tmp 只有 current 那一条有
 BOOLS = ("done", "restored", "whole")                     # 这几个只认 true/false
 SHA = re.compile(r"(tree:)?[0-9a-f]{64}|link:.+")         # digest() 给得出的三种样子：文件、目录树、软链
-TMP = re.compile(re.escape(NAME) + r"\.[0-9a-f]{16}\.tmp")   # 日志自己的临时文件（fsio.write 的随机临时名）：写了一半、没换上去的那份
-_FSIO = None
+_FSIO = _OWN_TMP = None
 
 
 def path(inst):
@@ -153,14 +152,26 @@ def drop(p):
     elif os.path.lexists(p): os.unlink(p)
 
 
-def save(inst, j):
-    """把日志原子地重写一遍（只经 fsio.write_json）：还原一条记一笔。fsio 按文件路径取：向导、scaffold、recover_install、bridge
-    都是按路径加载本模块的，app/ 不在 sys.path 上。"""
+def _fsio():
+    """app/ 的 fsio，按文件路径取：向导、scaffold、recover_install、bridge 都是按路径加载本模块的，app/ 不在 sys.path 上。"""
     global _FSIO
     if _FSIO is None:
         spec = importlib.util.spec_from_file_location("yb_setupjournal_fsio", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
         _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
-    _FSIO.write_json(path(inst), j)
+    return _FSIO
+
+
+def own_tmp():
+    """认日志自己的临时文件的正则：日志名.16 位十六进制，再加 fsio.write 的临时名结尾（fsio.write 写到一半、没换上去的那份）。
+    结尾只在 fsio 里定，这里现取，不另写一遍。"""
+    global _OWN_TMP
+    if _OWN_TMP is None: _OWN_TMP = re.compile(re.escape(NAME) + r"\.[0-9a-f]{16}" + re.escape(_fsio().TMP_TAIL))
+    return _OWN_TMP
+
+
+def save(inst, j):
+    """把日志原子地重写一遍（只经 fsio.write_json）：还原一条记一笔。"""
+    _fsio().write_json(path(inst), j)
 
 
 def marker(inst, j, warn, tr):
@@ -204,12 +215,33 @@ def rollback(entries, problem, mark=None):
     return left
 
 
+def clear_tmp(inst):
+    """清掉日志自己的临时文件（own_tmp() 那种名字的：fsio.write 写到一半、还没换上去的旧进度）。日志本身才是唯一依据，这些半截的没有用处，
+    可以删。只删这一种名字的普通文件，别的不碰。返回 (删掉的路径, 没删掉的 (路径, 原因))：删不掉不算回滚没还原，说一声就行。
+    调用方都拿着实例锁（向导、scaffold、recover_install），没有别人正写着日志。"""
+    removed, left, own = [], [], own_tmp()
+    try: names = os.listdir(inst)
+    except OSError as x: return removed, [(path(inst), f"{type(x).__name__}: {x}")]
+    for n in names:
+        p = os.path.join(inst, n)
+        if not own.fullmatch(n) or os.path.islink(p) or not os.path.isfile(p): continue
+        try: os.unlink(p)
+        except OSError as x: left.append((p, f"{type(x).__name__}: {x}"))
+        else: removed.append(p)
+    return removed, left
+
+
 def recover(inst, say, warn, tr):
     """实例里有上次被打断的换入留下的日志：先核对，再按它把实例回滚到换入前，再谈别的。
     say 收进度，warn 收没还原的每一条，tr(key, **kw) 翻译。返回 (这次有没有回滚, 没还原的条数)；
-    没还原的条数不是 0 时日志留着，下次启动还会再试；日志不合格（损坏）也是这样，但一个文件都不动。"""
+    没还原的条数不是 0 时日志留着，下次启动还会再试；日志不合格（损坏）也是这样，但一个文件都不动。
+    日志自己的临时文件（写了一半的旧进度）在没有日志的时候和全部还原之后清掉；日志不合格、没还原干净的场合一个文件都不动，它们也留着。"""
+    def sweep():
+        for p, why in clear_tmp(inst)[1]: warn(tr("setup.journal_tmp_left", path=p, why=why))
     j = read(inst)
-    if not j: return 0, 0
+    if not j:
+        sweep()
+        return 0, 0
     if j.get("broken"):
         if not j.get("bad"):
             warn(tr("setup.journal_broken", path=path(inst)))
@@ -229,6 +261,7 @@ def recover(inst, say, warn, tr):
     except OSError as x:
         warn(tr("setup.rollback_failed", path=path(inst), why=f"{type(x).__name__}: {x}"))
         return 1, 1
+    sweep()
     say(tr("setup.journal_recovered", n=undone))
     return 1, 0
 

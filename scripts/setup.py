@@ -1235,13 +1235,15 @@ class Wizard:
 
     def clean_residue(self, inst):
         """上次被打断的运行留下的暂存目录（实例旁边的 .<名字>.yb-setup-* 和实例里面的 .yb-setup-*）清掉。
-        排在按日志回滚之后：备份在暂存目录里，回滚完它才没用。别的实例的暂存目录不动。"""
+        排在按日志回滚之后：备份在暂存目录里，回滚完它才没用。别的实例的暂存目录不动。
+        日志自己的临时文件（.yb-setup-journal.json.<hex>.tmp，名字也以 .yb-setup- 开头）是写了一半的旧进度、不是目录：
+        开头的 recover() 已经清过，这里跳过它，不拿它当目录删（会报 NotADirectoryError）。"""
         name = os.path.basename(inst.rstrip(os.sep)) or "inst"
         for d, prefix in ((os.path.dirname(inst), f".{name}.yb-setup-"), (inst, ".yb-setup-")):
             try: names = os.listdir(d)
             except OSError: continue
             for n in names:
-                if not n.startswith(prefix): continue
+                if not n.startswith(prefix) or journal.own_tmp().fullmatch(n): continue
                 p = os.path.join(d, n)
                 try: shutil.rmtree(p)
                 except OSError as e: self.say(self.T("setup.rollback_failed", path=p, why=f"{type(e).__name__}: {e}"), error=True)

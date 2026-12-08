@@ -15,6 +15,8 @@ class _Delete:
 
 DELETE = _Delete()   # patch_json 的 updates 里用它当值：删掉这个键（回滚用；JSON 本身没有“删除”这个值）
 
+TMP_TAIL = ".tmp"   # write() 临时名的结尾，只在这里定；别的模块要认出自己写了一半的临时文件（setupjournal.clear_tmp）从这里取，不另写一遍
+
 _MOD = []
 
 
@@ -46,7 +48,7 @@ def write(path, text, mode=0o666, _checked=False):
     """写到同目录的随机临时名，再换上去。目标是软链接时换掉的是链接本身，不写它指的文件。调用方先建好上级目录。
     state/ 下的 json、jsonl 落盘前先过 check_state（write_json 已经核过的传 _checked）。"""
     if not _checked: check_state(path, text)
-    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
@@ -260,7 +262,7 @@ _NO_EXPECT = object()
 def _write_exact_mode(path, text, mode):
     """write() 的同类写法，但换上去之前把权限调成和原文件完全一样；patch_json 专用。
     patch_json 在本线程登记了读到的原文时，换上之前再核一次；不一致就不换，交给调用方按新内容重试。"""
-    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try: os.fchmod(fd, mode)

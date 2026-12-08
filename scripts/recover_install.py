@@ -2,7 +2,8 @@
 """服务启动前把实例滚回上次换入之前的样子：实例里有换入日志就按日志回滚，写一行原因。
 
 Input:  实例目录；实例里的 .yb-setup-journal.json（向导把生成的文件换进实例到一半被杀时留下的，格式见 app/setupjournal.py）
-Output: 回滚后的实例（只用 rename 把备份换回去，每还原一条在日志里记一笔），全部还原才删日志；标准输出一行原因。没有日志什么都不说，退出码 0；
+Output: 回滚后的实例（只用 rename 把备份换回去，每还原一条在日志里记一笔），全部还原才删日志；标准输出一行原因。没有日志什么都不说，退出码 0
+        （日志自己的半截临时文件 .yb-setup-journal.json.<hex>.tmp 顺手清掉，清不掉的说一声）；
         全部还原退出码 0；有没还原的退出码 1，日志和备份都留着，下次向导或 scaffold 开头接着还原；
         日志有条目不合格（比如替换的条目 bak 坏成 null）：按损坏处理，一个文件都不动，退出码 1，原因写清，日志留着
 Pos:    scripts/scaffold.py 生成的 systemd 单元用 ExecStartPre 调它（起 bridge 之前）。只用标准库，不 import bridge：
@@ -51,7 +52,9 @@ def recover(inst, out):
         undone = sum(1 for e in (j or {}).get("entries", []) if isinstance(e, dict) and e.get("done"))
         notes = []
         found, left = journal.recover(inst, lambda _text: None, notes.append, T)
-        if not found: return 0
+        if not found:
+            if notes: print(" ".join(notes), file=out, flush=True)     # 没有日志时只会有一种：日志自己的临时文件没删掉（不影响实例，服务照常启动）
+            return 0
         if left: print(T("setup.recover_left", path=journal.path(inst), n=left, why=" ".join(notes)), file=out, flush=True); return 1
         print(T("setup.recover_done", path=journal.path(inst), n=undone), file=out, flush=True)
         return 0
