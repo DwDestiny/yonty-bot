@@ -1095,7 +1095,8 @@ class Wizard:
         链到 current/ 下别的名字，守则或 config.json 链到 current/ 下）也一样。说清每个文件、它指向哪里、换成普通文件后重跑，实例一个字节没动。
         不进去的见 LINK_SKIP（目录自己是软链的照样拒）；state 只查 STATE_FILES 和 extra 点名的凭据文件（向导会抄进暂存或读写的那几个）。
         releases/ 自己不进去，但里面的每个 release 另按 scaffold 的清单核（release_links）；extra 点名的文件（凭据）是向导直接写进实例的：
-        它要经过的每一级上级目录都不能是软链（以前只看叶子，父目录是软链就把 secret 写进了实例外），现有文件有硬链接也拒（改权限会连实例外那份一起改）。
+        它要经过的每一级上级目录都不能是软链——实例里的从实例根往下看，实例外的（自定义的绝对路径）从 / 往下看
+        （以前实例外的直接跳过，父目录是软链要到换入之后写凭据时才拒）；现有文件有硬链接也拒（改权限会连实例外那份一起改）。
         写入时 wfpath 的逐级助手再拒一遍，这里是为了开工前就说清、实例一个字节不动。"""
         bad = []
 
@@ -1103,10 +1104,11 @@ class Wizard:
             if os.path.islink(p): bad.append(self.T("setup.link_line", path=p, target=os.readlink(p)))
 
         def parent_links(p):
-            """实例里的 p 要经过的上级目录里，哪些是软链。"""
-            if os.path.commonpath([os.path.abspath(p), inst]) != inst: return []
-            out, q = [], inst
-            for part in os.path.relpath(os.path.dirname(os.path.abspath(p)), inst).split(os.sep):
+            """p 要经过的上级目录里，哪些是软链：实例里的从实例根往下看，实例外的（自定义到实例外的绝对凭据路径）从 / 往下看。"""
+            p = os.path.abspath(p)
+            start = inst if os.path.commonpath([p, inst]) == inst else os.sep
+            out, q = [], start
+            for part in os.path.relpath(os.path.dirname(p), start).split(os.sep):
                 if part in ("", "."): continue
                 q = os.path.join(q, part)
                 if os.path.islink(q): out.append(q)
@@ -1126,6 +1128,7 @@ class Wizard:
         if os.path.isdir(rel_dir) and not os.path.islink(rel_dir):
             for name in sorted(os.listdir(rel_dir)):
                 r = os.path.join(rel_dir, name)
+                if os.path.islink(r): check(r)      # release 条目自己是软链
                 if name.startswith("."): continue   # 没做完的半成品，scaffold 自己清
                 if os.path.islink(r): check(r)      # release 条目自己是软链
                 elif os.path.isdir(r):
