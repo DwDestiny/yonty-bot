@@ -70,8 +70,9 @@ def scaffold_links():
     global _SCAFFOLD_LINKS
     if _SCAFFOLD_LINKS is None:
         with open(os.path.join(ROOT, "scripts", "scaffold.py"), encoding="utf-8") as f: tree = ast.parse(f.read())
-        names, code = [], next(n for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CODE")
-        names += ast.literal_eval(code.value)
+        code = [n for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CODE"]
+        if not code: raise RuntimeError("CODE list not found in scripts/scaffold.py")
+        names = list(ast.literal_eval(code[0].value))
         for n in tree.body:   # for f in CODE + ("hooks", "workflows", "docs-agent"): … swap_link(os.path.join("current", f), p)
             it = getattr(n, "iter", None)
             if isinstance(n, ast.For) and isinstance(it, ast.BinOp) and isinstance(it.op, ast.Add) and isinstance(it.left, ast.Name) and it.left.id == "CODE" \
@@ -1078,7 +1079,7 @@ class Wizard:
     # 运行中会变、向导不抄也不写的 node_modules、_tmp、chat-ws。目录自己是软链的照样拒
     LINK_SKIP = ("releases", "state", "node_modules", "_tmp", "chat-ws")
     STATE_FILES = STAGE_STATE + ("agents-models.json",)   # state 里向导会抄进暂存（STAGE_STATE）或读写（runtime.json、agents-models.json）的；凭据文件另点名
-    SCAFFOLD_CURRENT = re.compile(r"releases/[0-9]{4,}-(?:[0-9a-f]{7,40}|v[0-9A-Za-z.]+)")   # current → releases/<序号>-<提交>，scaffold 的 build_release 起的名字
+    SCAFFOLD_CURRENT = re.compile(r"releases/[0-9]{4,}-(?:[0-9a-f]{7,40}|v[0-9A-Za-z.+-]+)")   # current → releases/<序号>-<提交>，scaffold 的 build_release 起的名字
 
     def scaffold_link(self, name, p):
         """实例顶层的这一条软链是 scaffold 自己建的、而且正是它会建成的样子：current → releases/<序号>-<提交>，代码和钩子 → current/<同名>（scaffold_links()）。
