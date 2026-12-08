@@ -303,7 +303,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 | `on` | 总开关，成员的 `cloud`（`on`/`off`）没写时用它。默认关。靠它打开的，成员档案和 `member show` 同样写明在云端跑、在哪个平台（评审成员、带范围的成员的任务本机跑，不写） |
 | `repos` | **只有主人列在这里的 GitHub 仓库（owner/name）能上云**。只认这个配置文件；成员的 `--cloud-repos` 只能比它更窄，不能多。仓库要先在 Devin 后台接好 |
 | `platform` | linux（默认）、macos、windows。成员可用 `--cloud-platform` 改 |
-| `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
+| `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。两处都没写时用内置的 `devin-swe21-max`。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
 | `gpu` | 要不要显卡。开了任务书先让 Devin 用 `request_gpu` 申请 T4（只有 Linux、Windows 有）；申请要主人在 Devin 的网页或 App 里点同意，服务把会话链接私聊主人，同意后机器重启，服务用 `session/load` 重接同一个会话 |
 
 怎么跑：
