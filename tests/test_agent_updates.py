@@ -70,7 +70,7 @@ class Base(TB.ProductThreadsCase):
         self.b.agents_running = lambda name: self.running.get(name, [])
         self.iso, self.iso_fail, self.iso_seen, self.extra = [], '', [], []   # extra：独立目录里装出来的各版程序 (家, 路径)
         self.real_fetch = self.au.fetch_isolated; self.au.fetch_isolated = self.fake_fetch_isolated
-        self.real_iso_base = self.au.iso_base; self.au.iso_base = lambda: os.path.join(self.dir, 'iso')   # 各家的新版装进实例自己的目录（iso_base）；测试换到临时目录
+        self.real_iso_base, self.au.ISO_BASE = self.au.ISO_BASE, os.path.join(self.dir, 'iso')   # 各家新版的共享目录（ISO_BASE）测试里指到临时目录，不落缺省值
         self.real_base, self.b.updates.BASE = self.b.updates.BASE, os.path.join(self.dir, 'iso', 'claude')   # Claude Code 的版本根目录（updates.BASE）同理，不落缺省值
 
     def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + list(self.orig.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
@@ -1293,7 +1293,7 @@ class FailClosedTest(Base):
     """第三轮审查（主幕僚裁定：拿不准就不删、不换，并把原因告诉主人）：版本记录读坏了、有一份任务记录读不出来，都不当空、不删、不换。"""
 
     def iso_bins(self, name, versions):
-        """独立目录里的几版假程序（测试自己的 iso_base 下）；返回 版本 -> 程序路径。"""
+        """独立目录里的几版假程序（测试自己的 ISO_BASE 下）；返回 版本 -> 程序路径。"""
         out = {}
         for v in versions:
             p = os.path.join(self.au.iso_dir(name, v), name); os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -1425,42 +1425,41 @@ class FailClosedTest(Base):
         self.assertEqual(os.stat(prog).st_ino, inode, '目录没动'); self.assertNotIn('pi', self.iso, '没重装')
 
 
-class OwnInstanceDirTest(Base):
-    """第三轮审查第 3 条：各家的新版装进实例自己的目录（<实例目录>/agents/<家>/<版本>/），不跨实例共享——两个实例共用一份时，一个实例按自己的任务清理旧版，
-    会删掉另一个实例的任务正钉着的那一版。老位置（~/.local/share/yonty-bot/<家>/<版本>/）已有的目录不动。"""
+class SharedDirTest(Base):
+    """版本目录在约定的共享位置 ~/.local/share/yonty-bot/<家>/<版本>/（Claude Code 是 …/claude/<版本>/，归 updates.py 管）：同一个系统用户下的实例共用一份，
+    不挪进实例目录。"""
 
-    def test_new_versions_go_under_the_instance_dir(self):
-        self.assertEqual(self.real_iso_base(), os.path.join(self.au.ROOT, 'agents'))
-        self.au.iso_base = self.real_iso_base
-        self.assertEqual(self.au.iso_dir('agy', '1.6.0'), os.path.join(self.au.ROOT, 'agents', 'agy', '1.6.0'))
-        self.au.ISO_BASE = '/nonexistent/shared-iso'   # 以前是模块里的一个固定位置（家目录下几个实例共用）：现在不起作用
-        self.assertEqual(self.au.iso_dir('devin', '3000.0.0'), os.path.join(self.au.ROOT, 'agents', 'devin', '3000.0.0'))
+    def test_new_versions_go_under_the_shared_dir_by_convention(self):
+        self.assertTrue(self.real_iso_base.endswith(os.path.join('.local', 'share', 'yonty-bot')), self.real_iso_base)
+        self.assertEqual(self.real_base, os.path.join(self.real_iso_base, 'claude'), 'Claude Code 的版本根目录是同一个共享目录下的 claude/')
+        self.au.ISO_BASE = self.real_iso_base; self.b.updates.BASE = self.real_base
+        self.assertEqual(self.au.iso_dir('agy', '1.6.0'), os.path.join(self.real_iso_base, 'agy', '1.6.0'))
+        self.assertEqual(self.au.iso_dir('devin', '3000.0.0'), os.path.join(self.real_iso_base, 'devin', '3000.0.0'))
+        self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(self.real_base, '2.2.0'))
 
-    def test_dirs_in_the_old_shared_location_are_left_alone(self):
-        """老位置已有的目录不动：在用的那一版记的是它的路径，照用；清理只看实例自己的目录。还没装过的实例（自己的目录不存在）清理不出错。"""
-        old = {}
+    def test_the_live_version_is_whatever_path_the_record_names(self):
+        """在用的那一版认记录里的路径：不在版本根目录下的也照用；清理只看版本根目录下的。还没装过的（根目录不存在）清理不出错。"""
+        outside = {}
         for v in ('1.1.0', '1.2.0', '1.5.0'):
-            p = os.path.join(self.dir, 'old-share', 'agy', v, 'agy'); os.makedirs(os.path.dirname(p))
+            p = os.path.join(self.dir, 'elsewhere', 'agy', v, 'agy'); os.makedirs(os.path.dirname(p))
             with open(p, 'w') as f: f.write('#!/bin/sh\n')
-            os.chmod(p, 0o755); old[v] = p
-        self.au.iso_base = self.real_iso_base
-        self.au.note('agy', live={'v': '1.5.0', 'bin': old['1.5.0'], 'prev': {'v': '1.2.0', 'bin': old['1.2.0']}})
-        self.au.prune('agy', keep=1)   # 这个实例自己的目录还没有：不出错
-        self.assertTrue(all(os.path.exists(p) for p in old.values()), '老位置的目录不动')
-        self.assertEqual(self.au.argv0('agy', self.conf['agy']), [os.path.realpath(old['1.5.0'])], '在用的还是老位置的那一版')
+            os.chmod(p, 0o755); outside[v] = p
+        self.au.note('agy', live={'v': '1.5.0', 'bin': outside['1.5.0'], 'prev': {'v': '1.2.0', 'bin': outside['1.2.0']}})
+        self.au.prune('agy', keep=1)   # 版本根目录下还没有这一家：不出错
+        self.assertTrue(all(os.path.exists(p) for p in outside.values()))
+        self.assertEqual(self.au.argv0('agy', self.conf['agy']), [os.path.realpath(outside['1.5.0'])])
 
-    def test_claude_code_versions_go_under_the_instance_dir_too(self):
-        """Claude Code 的独立目录（updates.py 管）同一规矩：装进实例自己的 agents/claude/<版本>/；老位置在用的那一版不动、照用。"""
-        up, orig = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
-        self.assertEqual(self.real_base, os.path.join(up.ROOT, 'agents', 'claude')); up.BASE = self.real_base; self.addCleanup(setattr, up, 'BASE', os.path.join(self.dir, 'iso', 'claude'))
-        self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(up.ROOT, 'agents', 'claude', '2.2.0'))
-        old = os.path.join(self.dir, 'old-share', 'claude', '2.1.0', 'node_modules', '.bin')   # 老位置在用的那一版
+    def test_claude_code_live_version_outside_the_base_is_still_used_and_left_alone(self):
+        """Claude Code（updates.py 管）同一规矩：记录里的 claude_bin 指向版本根目录以外的目录也照用，换上一版时它的目录不动。"""
+        up, path0 = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', path0)
+        self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(up.BASE, '2.2.0'))
+        old = os.path.join(self.dir, 'elsewhere', 'claude', '2.1.0', 'node_modules', '.bin')
         os.makedirs(old); open(os.path.join(old, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(old, 'claude'), 0o755)
         up.put(claude_bin=old)
         new = up.claude_exe('2.2.0'); os.makedirs(new); open(os.path.join(new, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(new, 'claude'), 0o755)
         up.use_claude('2.2.0')
-        self.assertTrue(os.path.exists(os.path.join(old, 'claude')), '老位置的目录不动')
-        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': os.path.join(new, 'claude'), 'prev': None}, '在用的记新位置的那一版；老位置的上一版不当成可退的上一版')
+        self.assertTrue(os.path.exists(os.path.join(old, 'claude')), '上一版的目录不动')
+        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': os.path.join(new, 'claude'), 'prev': None}, '在用的是新换上的那一版')
 
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身

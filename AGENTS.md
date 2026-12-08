@@ -25,7 +25,7 @@
 | `.claude/skills/` | 指向 `.agents/skills/` 的相对软链接（兼容 Claude 系工具），不另放内容 | 是 |
 | `_tmp/verify/evidence/` | 验证证据：照验证 skill 自证留下的 JSON 回执。合并请求正文贴关键证据，证据文件不提交 | 否 |
 | `_tmp/` | 临时产物，任务结束即删 | 否 |
-| 实例目录 | 配置、守则、`prompts/`（常驻提示词，见 [docs/config.md](docs/config.md)）、聊天和任务状态、`agents/`（更新闭环装的各家独立目录版程序，一个实例一份）。在仓库外，不进 Git | 否 |
+| 实例目录 | 配置、守则、`prompts/`（常驻提示词，见 [docs/config.md](docs/config.md)）、聊天和任务状态。在仓库外，不进 Git | 否 |
 
 ## 退出标准（第一阶段）
 
