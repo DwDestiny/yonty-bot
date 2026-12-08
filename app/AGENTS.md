@@ -32,7 +32,7 @@
 | 文件 | 管什么 |
 |---|---|
 | `actions.py` | 动作 |
-| `agent_updates.py` | Agent 版本检测、一键更新和自检 |
+| `agent_updates.py` | Agent 版本检测、更新闭环（独立目录装新版、自测过了才换）和自检 |
 | `agents.py` | 智能体适配层；不可用原因的来源 |
 | `acp.py` | ACP v1 stdio JSON-RPC 客户端内核 |
 | `config.example.json` | 实例配置样例 |
