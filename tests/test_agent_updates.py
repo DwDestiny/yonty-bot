@@ -508,7 +508,7 @@ class CommandTest(Base):
         self.assertNotIn('Agent 程序', self.b.status_text(self.e.ev('/status')))
         self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
         t = self.cmd('/agents')
-        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25，已是最新', t)
+        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25（传输 stream-json），已是最新', t)
         self.assertIn('ZCode 0.16.9，只报已装版本', t)
         st = self.b.status_text(self.e.ev('/status'))
         self.assertIn('Agent 程序：', st); self.assertIn('Devin 3000.16.16（有新版 3000.17.0）', st)

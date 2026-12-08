@@ -590,9 +590,16 @@ def _own_pgid():
 
 
 def _kill_group(pgid):
-    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。
-    组已经不在是收尾的正常抢尾；权限不够、系统调用自己出错都交给调用方写进失败原因，不能当杀成了。"""
+    """停一个进程组：先 SIGTERM（ACP 外壳有机会发 session/cancel），最多等 5 秒再 SIGKILL。
+    要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
     if not pgid or pgid == _own_pgid(): return False
+    try: os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError: return True
+    end = time.time() + 5
+    while time.time() < end:
+        try: os.killpg(pgid, 0)
+        except ProcessLookupError: return True
+        time.sleep(0.05)
     try: os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError: pass
     return True
@@ -926,7 +933,7 @@ def agy_hook(stdin, env=None):
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
-            _write_agy_hook_log(env["YB_HOOK_LOG"], d.get("stepIdx"), d.get("modelName"), tool, decision, target)   # 服务按步号核对；自检按工具、决定和被判的命令核对
+            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("id") or call.get("toolCallId") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target)   # ACP 按调用号、stream-json 按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -963,6 +970,140 @@ def agy_model_ok(want, got):
     return bool(want) and not agy_tiered(want) and got.startswith(want + "-") and got[len(want) + 1:] in AGY_TIERS
 
 
+def _acp_cap(obj, name):
+    """ACP initialize 结果里递归找会话能力：agy 把 resume/load 放在自己的扩展位置时也能认。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            lk = str(k).lower().replace("_", "")
+            if lk in (name.lower(), name.lower() + "session") and v: return True
+            if _acp_cap(v, name): return True
+    elif isinstance(obj, list):
+        return any(_acp_cap(x, name) for x in obj)
+    if isinstance(obj, str): return obj.lower().replace("_", "") in (name.lower(), name.lower() + "session")
+    return False
+
+
+def _acp_options(result):
+    """configOptions → ({id: 当前值}, {id: 可选值列表})。"""
+    cur, vals = {}, {}
+    for x in (result or {}).get("configOptions") or []:
+        if not isinstance(x, dict) or not x.get("id"): continue
+        cur[x["id"]] = x.get("currentValue")
+        vals[x["id"]] = [(v.get("value") if isinstance(v, dict) else v) for v in x.get("options") or []]
+    return cur, vals
+
+
+def _agy_acp_ids(cur):
+    """agy 的 Model / Thinking level 两个会话选项的 id；真版本改名字时按名字里的 model/thinking 认。"""
+    ids = list(cur)
+    model = "model" if "model" in cur else next((x for x in ids if "model" in x.lower()), "")
+    thought = next((x for x in ids if x in ("thinking_level", "thought_level", "thinking", "effort")), "")
+    thought = thought or next((x for x in ids if x != model and ("think" in x.lower() or "thought" in x.lower() or "effort" in x.lower())), "")
+    return model, thought
+
+
+def _agy_acp_tool(u):
+    """ACP tool_call 里的 agy 工具名、调用号和原始参数。标准 kind 只做保守映射；认不出名字也原样给上层，钩子账对不上就会拒。"""
+    meta = u.get("_meta") or {}
+    name = u.get("toolName") or u.get("name") or meta.get("antigravity/toolName") or meta.get("toolName") or ""
+    kind = u.get("kind") or ""
+    if not name: name = {"execute": "run_command", "read": "read_file"}.get(kind, kind)
+    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), (u.get("rawInput") or {}) if isinstance(u.get("rawInput"), dict) else {}
+
+
+def agy_acp(argv, stdin, stdout):
+    """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
+    权限请求只有在钩子账里找得到同一步已放行才 allow_once，否则 reject_once；协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    import argparse, signal, tempfile
+    acp = _acp_core()
+    a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
+    o = a.parse_args(argv)
+    prompt = stdin.read()
+    errf = tempfile.TemporaryFile()
+    proc = _spawn_group([o.bin, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=os.getcwd(), env=dict(os.environ))
+    client, sidbox, done = acp.Client(proc), [""], [False]
+    def on_term(*_): client.interrupt()
+    signal.signal(signal.SIGTERM, on_term)
+    def emit(**k): stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
+    def fail(msg):
+        errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
+        emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
+    def rows():
+        try:
+            with open(os.environ.get("YB_HOOK_LOG") or "/nonexistent", encoding="utf-8") as f: return [r for r in (_agy_hook_row(x) for x in f) if r]
+        except OSError: return []
+    def permission(params):
+        tc = params.get("toolCall") or {}
+        tid, name, raw = _agy_acp_tool(tc)
+        mapped = AGY_TOOLS.get(name, name)
+        cl, conflict = _merge_aliases(raw, _agy_keymap(mapped)) if isinstance(raw, dict) else ({}, [])
+        if conflict: return {"outcome": "selected", "optionId": _perm_option(params, False)}
+        target = _hook_target_text(mapped, cl)
+        mine = any(r["step"] == str(tid) and r["decision"] == "allow" and r["tool"] == mapped and r["target"] == target and agy_model_ok(o.model, r["model"]) for r in rows())
+        allow = mine and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
+        return {"outcome": "selected", "optionId": _perm_option(params, allow)}
+    def call(method, params, on_update=None):
+        return client.result(method, params, permission=permission, on_update=on_update)
+    text = []
+    def update(u, _params=None):
+        k = u.get("sessionUpdate")
+        if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text":
+            text.append(u["content"].get("text") or "")
+            emit(event="step_update", step_update={"step_type": "agent_response", "state": "ACTIVE", "text_delta": u["content"].get("text") or ""})
+        elif k == "tool_call":
+            tid, name, raw = _agy_acp_tool(u)
+            emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
+        elif k == "tool_call_update" and u.get("status") in ("completed", "failed"):
+            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": u.get("toolCallId") or u.get("id") or "", "tool_name": u.get("toolName") or ""})
+    try:
+        init = client.initialize()
+        if o.session:
+            if _acp_cap(init, "resume"): r = call("session/resume", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+            elif _acp_cap(init, "load") or _acp_cap(init, "loadSession"): r = call("session/load", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+            else: raise acp.AcpError("rpc_error", "session resume/load is not available")
+            sid = o.session
+        else:
+            r = call("session/new", {"cwd": os.getcwd(), "mcpServers": []}); sid = r.get("sessionId") or ""
+        sidbox[0] = sid
+        if not sid: raise acp.AcpError("rpc_error", "session id is empty")
+        cur, vals = _acp_options(r)
+        mid, tid = _agy_acp_ids(cur)
+        if not mid or not tid: raise acp.AcpError("rpc_error", "model/thinking session options are missing")
+        want_model, want_th = o.model, o.effort if o.effort in AGY_TIERS else ""
+        if agy_tiered(o.model): want_model, _sep, want_th = o.model.rpartition("-")
+        def setopt(k, v):
+            nonlocal cur
+            s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": v})
+            cur.update(_acp_options(s)[0])
+        if cur.get(mid) != want_model: setopt(mid, want_model)
+        if cur.get(tid) != want_th: setopt(tid, want_th)
+        got_model, got_th = cur.get(mid), cur.get(tid)
+        if got_model != want_model or (want_th and got_th != want_th): return fail(tr("agents.acp_model_mismatch", want_model=want_model, want_th=want_th or "default", got_model=got_model, got_th=got_th or "default"))
+        full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
+        emit(event="init", conversation_id=sid, init={"model": full})
+        r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
+        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": {}})
+        stop = r.get("stopReason") or ""
+        if stop in ("end_turn", "max_tokens", "max_turn_requests"):
+            emit(event="result", result={"status": "SUCCESS", "response": "".join(text), "conversation_id": sid})
+        else:
+            emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
+        done[0] = True
+    except acp.AcpError as e:
+        fail(acp_reason(e))
+    except (OSError, ValueError) as e:
+        fail(tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+    finally:
+        client.close(sidbox[0], cancel=not done[0])
+
+
+def _perm_option(params, allow):
+    """权限选项里挑 allow_once 或 reject_once；没有可选项返回空串，对端会按这次取消处理。"""
+    kind = "allow_once" if allow else "reject_once"
+    x = next((x for x in (params.get("options") or []) if x.get("kind") == kind), None)
+    return str((x or {}).get("optionId") or "")
+
+
 class Agy:
     """Google 的 Antigravity CLI（agy），用主人自己登录的 Google 账号额度。服务是主人一个人的助理，用主人自己的账号做主人的工作。
     按官方条款（antigravity.google/docs/faq、/terms 第 6 条、/docs/cli/headless，2026-12-03 读）只做允许的事：原样调用官方的无头模式，
@@ -994,11 +1135,13 @@ class Agy:
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
+    def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
+
     def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
+    def ready(self): return self.conf.get("transport", "stream-json") in ("stream-json", "acp") and bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
     def probe_models(self):
         """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
@@ -1094,7 +1237,7 @@ class Agy:
         n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
-             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
+             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
         return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
 
     def command(self, tk, t, prompt, resume, fork, box):
@@ -1105,9 +1248,14 @@ class Agy:
         cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""))
         return cmd, self.stdin(prompt)
 
-    def _cmd(self, model, effort, conv, skip_permissions=True):
-        """官方无头模式（antigravity.google/docs/cli/headless）的参数：提示走标准输入（--input-format stream-json），不进命令行，别的进程从 /proc 看不到。
-        放行交给钩子：每个工具调用都过实例的护栏。零工具单轮不传 --dangerously-skip-permissions（skip_permissions=False），不自动批准任何工具。"""
+    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False):
+        """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。"""
+        if self.transport() == "acp":
+            cmd = [sys.executable, os.path.abspath(__file__), "agy-acp", "--bin", self.bin(), "--model", model]
+            if effort in AGY_TIERS or agy_tiered(model): cmd += ["--effort", effort]
+            if conv: cmd += ["--session", conv]
+            if zero: cmd += ["--zero"]
+            return cmd
         cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model]
         if skip_permissions: cmd += ["--dangerously-skip-permissions"]
         cmd += ["--sandbox"]
@@ -1115,8 +1263,8 @@ class Agy:
         if conv: cmd += ["--conversation", conv]
         return cmd
 
-    @staticmethod
-    def stdin(prompt): return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+    def stdin(self, prompt):
+        return prompt if self.transport() == "acp" else json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
@@ -1128,13 +1276,14 @@ class Agy:
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
         （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
+        if schema and self.transport() == "acp": return None, "", tr("agents.acp_no_structured")
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
-        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False), self.stdin(prompt), ""
+        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True), self.stdin(prompt), ""
 
     def chat_env(self, model, hook_log):
-        return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
+        return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
 
     def zero_env(self, model, hook_log):
         """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""
@@ -2432,7 +2581,8 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             "disabled": disabled, "config_error": config_error, "discovered": discovered, "program": program, "installed": installed, "catalog": entry,
             "models": rows, "efforts": efforts_avail, "model": model, "effort": effort, "default_bad": default_bad,
             "model_source": source, "config_locked": bool(base.get("model")), "missing": missing, "paused": pw, "ready": ready,
-            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
+            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying")),
+            "transport": conf.get("transport", "stream-json") if name == "agy" else ""}
 
 
 def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False, bootstrap=True):
@@ -3108,3 +3258,5 @@ elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:
         os._exit(rc)
 elif __name__ == "__main__" and sys.argv[1:2] == ["devin-acp"]:
     devin_acp(sys.argv[2:], sys.stdin, sys.stdout)
+elif __name__ == "__main__" and sys.argv[1:2] == ["agy-acp"]:
+    agy_acp(sys.argv[2:], sys.stdin, sys.stdout)

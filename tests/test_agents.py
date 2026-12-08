@@ -1192,6 +1192,7 @@ class DevinTest(OtherAgentBase):
         ag = self.t.agents
         dst = self.e.base / ('devin-hook-entry-' + label)
         shutil.copytree(Path(ag.__file__).parent / 'hooks', dst / 'hooks')
+        shutil.copy2(Path(ag.__file__).parent / 'acp.py', dst / 'acp.py')
         src = Path(ag.__file__).read_text()
         old = ('elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:\n'
                '    rc, o = 2, ""\n'
