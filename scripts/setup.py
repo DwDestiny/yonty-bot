@@ -58,6 +58,11 @@ def tr(lang, key, **kw):
     return i18n.tr(lang, key, **kw)
 
 
+def tr_pair(key, **kw):
+    """语言还没问出来之前的错误：一次取中英两种语言。"""
+    return tr("zh", key, **kw), tr("en", key, **kw)
+
+
 # 测试注入点：monkeypatch 这个全局函数即可把真实飞书/企微换成本地假 IM。
 # 形状：validate_im(channel, credentials, context) -> bool | (ok, message) | {"ok": bool, "message": str, "data": dict}
 validate_im = None
@@ -98,7 +103,8 @@ class StepAbort(Exception):
 
 
 class AnswerBook:
-    """非交互答案。值是列表时，每次取下一项：同一步失败后可只重试这一步。"""
+    """非交互答案。值是列表时，每次取下一项：同一步失败后可只重试这一步。
+    add_dirs、search_roots 例外：列表就是答案本身（跟 config.json 同形），不当重试候选。"""
     FIELD_ALIASES = {
         "language": ("language", "lang", "语言"),
         "agent": ("agent", "controller", "main_agent", "master", "主控", "主控智能体"),
@@ -106,6 +112,8 @@ class AnswerBook:
         "im": ("im", "channel", "channel_type", "IM", "渠道"),
         "instance_dir": ("instance_dir", "instance", "dir", "path", "target", "实例目录"),
         "workdir": ("workdir", "work_dir", "工作目录"),
+        "add_dirs": ("add_dirs", "extra_dirs", "额外目录"),
+        "search_roots": ("search_roots", "search_root", "知识库目录"),
         "name": ("name", "bot_name", "机器人名字"),
         "owner_name": ("owner_name", "owner", "主人名字"),
         "owner_open_id": ("owner_open_id", "owner_id", "主人open_id"),
@@ -117,6 +125,14 @@ class AnswerBook:
         "bot_id": ("bot_id", "wecom_bot_id"),
         "bot_secret": ("bot_secret", "wecom_secret", "wecom_bot_secret", "secret"),
     }
+    CONFIG_LIST_FIELDS = {"add_dirs", "search_roots"}
+
+    @classmethod
+    def field_for(cls, key):
+        norm = cls.norm(key)
+        for field, names in cls.FIELD_ALIASES.items():
+            if norm in {cls.norm(x) for x in names}: return field
+        return ""
 
     def __init__(self, raw):
         self.raw = copy.deepcopy(raw) if isinstance(raw, dict) else {}
@@ -146,15 +162,21 @@ class AnswerBook:
 
     @staticmethod
     def is_answer(val):
-        """答案只收字符串，或留给同一步重试的字符串列表；字典是答案对象，不是答案，读的时候跳过它去找。"""
+        """答案只收字符串或列表。普通键的列表是重试候选；add_dirs、search_roots 的列表是配置值本身。字典是答案对象，不是答案，读的时候跳过它去找。"""
         return isinstance(val, (str, list))
+
+    @classmethod
+    def blank_config_answer(cls, field, val):
+        """add_dirs/search_roots 的空串或纯空白不算答案：老实例重跑时不能因此清空现值。"""
+        return field in cls.CONFIG_LIST_FIELDS and isinstance(val, str) and not val.strip()
 
     def get(self, field, step, default=MISSING, channel=""):
         names = {self.norm(x) for x in self.aliases(field)}
         for box in self.containers(step, channel):
             for key, val in box.items():
                 if self.norm(key) not in names or not self.is_answer(val): continue
-                if isinstance(val, list):
+                if self.blank_config_answer(field, val): continue
+                if isinstance(val, list) and field not in self.CONFIG_LIST_FIELDS:
                     if not val: continue
                     self.used_lists.add((step, field))
                     return val.pop(0)
@@ -162,11 +184,11 @@ class AnswerBook:
         return default
 
     def can_retry(self, step):
-        """答案里还有留给这一步的下一份候选值。"""
+        """答案里还有留给这一步的下一份候选值。配置形状的列表是答案本身，不是候选值。"""
         channel = str(self.raw.get("im") or self.raw.get("channel") or "")
         for box in self.containers(step, channel):
-            for val in box.values():
-                if isinstance(val, list) and val: return True
+            for key, val in box.items():
+                if isinstance(val, list) and val and self.field_for(key) not in self.CONFIG_LIST_FIELDS: return True
         return False
 
     def peek(self, field, step, channel=""):
@@ -175,7 +197,8 @@ class AnswerBook:
         for box in self.containers(step, channel):
             for key, val in box.items():
                 if self.norm(key) not in names or not self.is_answer(val): continue
-                if isinstance(val, list):
+                if self.blank_config_answer(field, val): continue
+                if isinstance(val, list) and field not in self.CONFIG_LIST_FIELDS:
                     if val: return val[0]
                     continue
                 return val
@@ -216,6 +239,8 @@ def answer_shape():
     """答案的形状表：向导认得的键，和每个键下面只收什么。
 
     text：   字符串答案，或留给同一步重试的字符串列表。
+    dirs：   add_dirs 的答案：一个字符串，或与 config.json 同形的字符串列表。
+    roots：  search_roots 的答案：一个字符串，或与 config.json 的 private.search_roots 同形的对象列表。
     answer： 只收一个字符串（im、instance 的列表分不清是重试答案还是别的，不收）。
     box：    答案对象：字典，且里面至少有一个表里的键。
     table：  步骤表：字典，里面每一步的值都是答案对象。
@@ -225,6 +250,8 @@ def answer_shape():
     def put(names, kinds):
         for name in names: shape[AnswerBook.norm(name)] = kinds
     for names in AnswerBook.FIELD_ALIASES.values(): put(names, ("text",))
+    put(AnswerBook.FIELD_ALIASES["add_dirs"], ("dirs",))
+    put(AnswerBook.FIELD_ALIASES["search_roots"], ("roots",))
     put(("instance", "im"), ("answer", "box"))
     put(("language", "controller"), ("text", "box"))
     put(("credentials", "feishu", "wecom") + tuple(s for s in Wizard.STEPS if s not in ("language", "controller", "im")), ("box",))
@@ -250,6 +277,20 @@ def answer_type_errors(raw):
     def is_text(val):
         return isinstance(val, str) or (isinstance(val, list) and all(isinstance(x, str) for x in val))
 
+    def is_dirs(val):
+        return is_text(val)
+
+    def is_roots(val):
+        if isinstance(val, str): return True
+        if not isinstance(val, list): return False
+        for item in val:
+            if not isinstance(item, dict): return False
+            root = item.get("root")
+            if not isinstance(root, str) or not root.strip(): return False
+            exclude = item.get("exclude", [])
+            if not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude): return False
+        return True
+
     def walk(box):
         for key, val in box.items():
             norm = AnswerBook.norm(key)
@@ -264,7 +305,8 @@ def answer_type_errors(raw):
                 if "box" not in kinds: bad.append((fields.get(norm, str(key)), str(key), "string"))
                 elif is_box(val): walk(val)
                 else: bad.append((str(key), str(key), "object"))
-            elif not (("text" in kinds and is_text(val)) or ("answer" in kinds and isinstance(val, str))):
+            elif not (("text" in kinds and is_text(val)) or ("dirs" in kinds and is_dirs(val)) or ("roots" in kinds and is_roots(val))
+                      or ("answer" in kinds and isinstance(val, str))):
                 if fields.get(norm): bad.append((fields[norm], str(key), "string"))
                 else: bad.append((str(key), str(key), "object"))
     walk(raw)
@@ -384,7 +426,11 @@ class Wizard:
             if kind == "object":
                 raise ValueError(f'answers key "{key}" has the wrong shape: give a string or an object with keys the wizard knows / '
                                  f'答案键 {key} 的形状不对：要是字符串答案，或是键为向导认得的名字的答案对象（见 docs/quickstart.md）')
-            raise ValueError(f'answers key "{key}" ({field}) must be a string / 答案键 {key} 要是字符串')
+            expect_key = "setup.answer_expect." + (field if field in AnswerBook.CONFIG_LIST_FIELDS else "string")
+            expect_zh, expect_en = tr_pair(expect_key)
+            wrong_zh = tr("zh", "setup.answer_shape", name=key, field=field, expect=expect_zh)
+            wrong_en = tr("en", "setup.answer_shape", name=key, field=field, expect=expect_en)
+            raise ValueError(wrong_zh + " / " + wrong_en)
         self.answers = AnswerBook(answers or {})
         self.interactive = bool(interactive)
         self.input = input_func or input
@@ -1027,6 +1073,25 @@ class Wizard:
         except (OSError, ValueError):
             return {}
 
+    @staticmethod
+    def path_list_answer(value):
+        """add_dirs 的答案归一成 config.json 的字符串列表；字符串写法沿用英文逗号分隔。"""
+        if isinstance(value, list): return [str(x).strip() for x in value if str(x).strip()]
+        return [x.strip() for x in str(value).split(",") if x.strip()]
+
+    @staticmethod
+    def search_roots_answer(value):
+        """search_roots 的答案归一成 config.json 的对象列表；字符串写法只给根目录，exclude 为空。"""
+        if isinstance(value, list):
+            out = []
+            for item in value:
+                row = copy.deepcopy(item)
+                row["root"] = str(row.get("root") or "").strip()
+                row["exclude"] = [str(x).strip() for x in row.get("exclude", []) if str(x).strip()]
+                out.append(row)
+            return out
+        return [{"root": x.strip(), "exclude": []} for x in str(value).split(",") if x.strip()]
+
     def make_config(self, inst, vals):
         example = os.path.join(APP, "config.example.json")
         with open(example, encoding="utf-8") as f: base = json.load(f)
@@ -1048,6 +1113,12 @@ class Wizard:
         if self.data["im"]["channel"] == "wecom":
             wx["owner_userid"] = vals["owner_userid"]
             wx["credentials"] = vals["credentials_file"]
+        add_dirs = self.answers.get("add_dirs", "generate", MISSING)
+        if add_dirs is not MISSING:
+            cfg["add_dirs"] = self.path_list_answer(add_dirs)
+        roots = self.answers.get("search_roots", "generate", MISSING)
+        if roots is not MISSING:
+            cfg.setdefault("private", {})["search_roots"] = self.search_roots_answer(roots)
         tasks = cfg.setdefault("tasks", {})
         tasks["default_agent"] = (self.data.get("controller") or {}).get("agent") or tasks.get("default_agent") or "claude"
         root = str(tasks.get("root") or "")

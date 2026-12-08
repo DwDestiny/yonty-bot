@@ -816,7 +816,7 @@ def _run(tid):
         if t.get("checkpoint") and (t.get("cost") or 0) >= budget:   # 停在检查点、没人加预算就又被拉起来：再交回主控
             tk.update(tid, status="waiting"); tk.event(tid, "question", tk.checkpoint_text(t, t.get("cost")))
             return
-        if t.get("cleaned"):   # 工作树和分支已经按 tasks.py cleanup 删了：再起会从旧的起点切分支，丢掉合进去的改动（termvia#55）
+        if t.get("cleaned"):   # 工作树和分支已经按 tasks.py cleanup 删了：再起会从旧的起点切分支，丢掉合进去的改动
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读

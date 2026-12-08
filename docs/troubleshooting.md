@@ -63,7 +63,7 @@
 
 - 看到：scaffold 报“找不到 …/config.json”“是空的”“第 N 行第 M 列不是合法 JSON”“name 还没填”“owner_open_id 还没填”。当前版本会指出是哪个文件、哪里错，并且什么都不写。实测时的旧版本（3.15.1）这些情况抛 `Traceback`（FileNotFoundError、JSONDecodeError），不说是哪个文件。
 - 为什么：`config.json` 没建、复制错了地方、少了逗号，或样例里的占位值没改。
-- 怎么办：照 `app/config.example.json` 补；改完用 `python3 -m json.tool <实例目录>/config.json` 查语法。字段说明见 [config.md](config.md)。样例里的 `~/work`、`~/wiki`、`~/notes/kb` 是作者的目录，要换成你自己的。样例里的 `小助理`、`张三` 这类占位名字不会被拦，自己别漏改。
+- 怎么办：照 `app/config.example.json` 补；改完用 `python3 -m json.tool <实例目录>/config.json` 查语法。字段说明见 [config.md](config.md)。样例里的示例目录只是占位，要换成你自己的；额外目录和全库搜索默认是空的。样例里的 `小助理`、`张三` 这类占位名字不会被拦，自己别漏改。
 - `workdir` 写了不存在的目录：新装会停下；`--cache-check` 报找不到那个目录。
 
 ## 7. 没有 bwrap

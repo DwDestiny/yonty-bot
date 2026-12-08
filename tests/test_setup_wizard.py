@@ -168,6 +168,7 @@ class SetupWizardTest(unittest.TestCase):
         cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
         self.assertEqual((cfg["language"], cfg["owner_open_id"], cfg["bot_open_id"]), ("zh", "ou_owner", "ou_bot"))
         self.assertEqual(cfg["decide"]["backend"], "rules")
+        self.assertEqual((cfg["add_dirs"], cfg["private"]["search_roots"]), ([], []))
         self.assertTrue(cfg["channels"]["feishu"]["enabled"])
         rt = json.loads((self.inst / "state" / "runtime.json").read_text(encoding="utf-8"))
         self.assertEqual(rt["ctrl"], {"agent": "claude"})
@@ -177,6 +178,60 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn("/projects init", self.out.getvalue())
         self.assertIn("/tasks", self.out.getvalue())
         self.assertIn("/status", self.out.getvalue())
+
+    def test_directory_answers_are_written_only_when_given(self):
+        """没答 add_dirs/search_roots 时新实例这两处为空；答案显式给了目录才写入（列表与 config.json 同形，字符串兼容逗号分隔），重跑省略答案沿用现值。"""
+        self.assertTrue(self.run_wizard()["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((cfg["add_dirs"], cfg["private"]["search_roots"]), ([], []))
+
+        shutil.rmtree(self.inst)
+        got = self.run_wizard(self.answers(add_dirs="~/kb, ~/shared", search_roots="~/kb, ~/references"))
+        self.assertTrue(got["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["add_dirs"], ["~/kb", "~/shared"])
+        self.assertEqual(cfg["private"]["search_roots"], [{"root": "~/kb", "exclude": []}, {"root": "~/references", "exclude": []}])
+
+        again = self.answers()
+        self.assertTrue(self.run_wizard(again)["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["add_dirs"], ["~/kb", "~/shared"])
+        self.assertEqual(cfg["private"]["search_roots"], [{"root": "~/kb", "exclude": []}, {"root": "~/references", "exclude": []}])
+
+        shutil.rmtree(self.inst)
+        root = {"root": "~/notes", "exclude": ["**/people/**", "**/drafts/**"]}
+        got = self.run_wizard(self.answers(add_dirs=["~/notes", "~/shared"], search_roots=[root]))
+        self.assertTrue(got["ok"], self.err.getvalue())
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["add_dirs"], ["~/notes", "~/shared"])
+        self.assertEqual(cfg["private"]["search_roots"], [root])
+
+    def test_blank_directory_answers_are_treated_as_not_given_on_rerun(self):
+        """add_dirs/search_roots 写成空串或纯空白时按没给处理：老实例重跑沿用现值，不清空。"""
+        root = {"root": "~/notes", "exclude": ["**/people/**"]}
+        got = self.run_wizard(self.answers(add_dirs=["~/notes"], search_roots=[root]))
+        self.assertTrue(got["ok"], self.err.getvalue())
+        path = self.inst / "config.json"
+        for blank in ("", " \t\n  "):
+            with self.subTest(blank=repr(blank)):
+                got = self.run_wizard(self.answers(add_dirs=blank, search_roots=blank))
+                self.assertTrue(got["ok"], self.err.getvalue())
+                cfg = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(cfg["add_dirs"], ["~/notes"])
+                self.assertEqual(cfg["private"]["search_roots"], [root])
+
+    def test_config_shape_directory_lists_are_not_retry_candidates(self):
+        """add_dirs/search_roots 的列表是配置值本身：原样取出、显式空列表能清空，也不再被当成失败后重试的下一组答案。"""
+        root = {"root": "~/notes", "exclude": ["**/people/**"]}
+        book = S.AnswerBook({"add_dirs": ["~/notes", "~/shared"], "search_roots": [root]})
+        self.assertEqual(book.get("add_dirs", "generate"), ["~/notes", "~/shared"])
+        self.assertEqual(book.get("search_roots", "generate"), [root])
+        self.assertFalse(book.can_retry("generate"))
+        self.assertTrue(S.AnswerBook({"name": ["甲", "乙"]}).can_retry("generate"))
+
+        empty = S.AnswerBook({"add_dirs": [], "search_roots": []})
+        self.assertEqual(empty.get("add_dirs", "generate", S.MISSING), [])
+        self.assertEqual(empty.get("search_roots", "generate", S.MISSING), [])
 
     def test_existing_decide_backend_is_preserved_on_rerun(self):
         """老实例已经写了 decide.backend：重跑安装向导只更新向导管的字段，不把它换回缺省。"""
@@ -1612,6 +1667,9 @@ class SetupWizardTest(unittest.TestCase):
                                 ("im", {"channel": {"channel": "feishu"}}, "channel"),
                                 ("feishu", {"app_id": {"app_id": "x"}}, "app_id"),
                                 ("generate", {"instance_dir": "x", "name": ["ok", 5]}, "name"),
+                                ("generate", {"add_dirs": ["~/x", 5]}, "add_dirs"),
+                                ("generate", {"search_roots": [{"root": "~/x", "exclude": "**/private/**"}]}, "search_roots"),
+                                ("generate", {"search_roots": [{"exclude": []}]}, "search_roots"),
                                 ("generate", "x", "generate"), ("credentials", "x", "credentials"), ("feishu", "x", "feishu"),
                                 ("api_base", {"url": "https://example.invalid"}, "api_base"), ("api_base", 5, "api_base"),
                                 ("steps", {"generate": {"instance": ["x"]}}, "instance")):

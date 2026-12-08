@@ -32,6 +32,8 @@ class ScaffoldTest(unittest.TestCase):
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir='~/work',
                    allow_extra=['Bash(gh release delete build-*)'])
+        cfg['private']['paths'].insert(0, '~/personal')
+        cfg['private']['search_roots'] = [{'root': '~/notes', 'exclude': ['**/people/**', '**/entities/People*', '**/daily/**', '**/drafts/**']}]
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         cls.env = dict(os.environ, HOME=str(cls.home))
         cls.out = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(cls.inst)],
@@ -404,15 +406,15 @@ class ScaffoldTest(unittest.TestCase):
 
     def test_wiki_search_rewritten(self):
         p = {'FCB_PRIVATE': '0'}
-        r = self.bash('private_guard.py', p, 'rg -l foo ~/notes/kb')
+        r = self.bash('private_guard.py', p, 'rg -l foo ~/notes')
         self.assertEqual(r.returncode, 0)
         cmd = json.loads(r.stdout)['hookSpecificOutput']['updatedInput']['command']
         self.assertIn("--glob '!**/people/**'", cmd)
-        r = self.bash('private_guard.py', p, f'grep -rl foo {self.home}/notes/kb/')
+        r = self.bash('private_guard.py', p, f'grep -rl foo {self.home}/notes/')
         self.assertIn('--exclude-dir=people', json.loads(r.stdout)['hookSpecificOutput']['updatedInput']['command'])
-        self.assertEqual(self.bash('private_guard.py', p, 'find ~/notes/kb -name x').returncode, 2)
-        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb'}).returncode, 2)
-        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/kb/concepts'}).returncode, 0)
+        self.assertEqual(self.bash('private_guard.py', p, 'find ~/notes -name x').returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes'}).returncode, 2)
+        self.assertEqual(self.hook('private_guard.py', p, 'Grep', {'pattern': 'x', 'path': f'{self.home}/notes/concepts'}).returncode, 0)
 
 
 class HarnessListsMigrationTest(unittest.TestCase):

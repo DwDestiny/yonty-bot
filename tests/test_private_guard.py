@@ -70,6 +70,18 @@ class WorkflowGuardTest(unittest.TestCase):
         self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
         self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
 
+    def test_empty_search_roots_mean_no_full_text_search_rule(self):
+        """search_roots 为空就是没配全库搜索：搜索命令不被改写，Grep 也不按全库搜索拦。"""
+        cfgp = self.e.inst / 'config.json'
+        cfg = json.loads(cfgp.read_text(encoding='utf-8'))
+        cfg.setdefault('private', {})['search_roots'] = []
+        cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        r = self.e.bash('private_guard.py', 'rg -l foo ~/notes', FCB_PRIVATE='0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, '', '没配 search_roots 时不该改写搜索命令')
+        r = self.e.hook('private_guard.py', 'Grep', {'pattern': 'x', 'path': str(self.e.home / 'notes')}, FCB_PRIVATE='0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_internal_error_fails_closed_without_traceback(self):
         """private_guard 依赖 hook_failclosed：坏 JSON 是内部异常，exit 2、不吐 traceback，原因写异常类型和具体消息。"""
         r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input='not json',
