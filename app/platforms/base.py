@@ -75,14 +75,28 @@ class ReviewEvent:
     payload: object = None
 
 
+def _sibling_i18n():
+    """按路径读 platforms/ 旁边的那一份 i18n.py。"""
+    import importlib.util, os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "i18n.py")
+    spec = importlib.util.spec_from_file_location("platforms_sibling_i18n", path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 def tr(lang, key, **params):
-    """取实例文案。platforms 被 scaffold 拷到实例根旁的 platforms/ 里，i18n.py 总在同一级。"""
-    import i18n
+    """取实例文案。platforms 被 scaffold 拷到实例根旁的 platforms/ 里，i18n.py 总在同一级：先按名字导入；导不进（tasks.py 被按路径加载、
+    实例目录不在 sys.path）就读同级的那一份，不依赖调用方怎么摆 sys.path。"""
+    try:
+        import i18n
+    except ImportError:
+        i18n = _sibling_i18n()
     return i18n.tr(lang, key, **params)
 
 
 class Platform:
-    """代码平台接口的默认实现。子类只写这个平台真正不同的部分。"""
+    """代码平台接口的默认实现。子类只写这个平台真正不同的部分。
+    调用方（tasks_finish）给什么：run 是起程序的执行器（subprocess.run 一类，起得了 gh 的那一层才给）、cwd 是仓库目录、cfg 是实例配置
+    （凭据路径、接口地址）。平台用不着的参数照收不误，调用方就不用按平台分支。"""
 
     name = ""
     label = ""
@@ -100,7 +114,7 @@ class Platform:
     def credential_paths(self, cfg):
         return []
 
-    def create_mr(self, repo, source, target, title, body, draft=True):
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         raise NotImplementedError(self.name or self.__class__.__name__)
 
     def merged_by_mr(self, repo, branch, tip):

@@ -529,7 +529,7 @@ LEGACY = {
     ('app/tasks_box.py', 'clone_fetch', 'spawn', 'git'): (1, BY_NAME),
     ('app/tasks_cloud.py', 'cloud_launch', 'spawn', 'claude'): (1, CLAUDE),
     ('app/tasks_finish.py', 'merged_why', 'spawn', 'gh'): (1, BY_NAME),
-    ('app/tasks_finish.py', 'create_mr', 'spawn', 'cmd'): (1, WRAP + '：cmd 的头是字面量 gh；' + BY_NAME),
+    ('app/tasks_finish.py', 'create_mr', 'spawn', 'subprocess.run'): (1, WRAP + '：subprocess.run 当执行器交给平台对象，它拼的 gh pr create 头是字面量 gh（app/platforms/github.py）；' + BY_NAME),
     ('app/tasks_run.py', 'compact_task', 'spawn', 'box'): (1, BWRAP + '；不是定时任务时 box 是空列表，这时头是 cmd 的，也就是按名字起的 claude'),
     ('app/tasks_run.py', 'cpu_ns', 'spawn', 'systemctl'): (1, BY_NAME),
     ('app/tasks_run.py', 'check_repo', 'spawn', 'git'): (1, BY_NAME),

@@ -39,7 +39,7 @@ class GitHubPlatform(Platform):
         if target: cmd += ["--base", target]
         return cmd
 
-    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd=""):
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         ref = self.ensure_ref(repo)
         if run is None: raise RuntimeError("GitHub merge-request creation needs an injected process runner")
         cmd = self.mr_command(source, target, title, body, draft)

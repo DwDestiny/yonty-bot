@@ -1,15 +1,27 @@
-"""代码平台登记表：GitHub / Codeup 适配器的公开行为（MR-C1，只加不换）。
+"""代码平台登记表：GitHub / Codeup 适配器的公开行为（MR-C1，只加不换），和建合并请求、查合并状态经平台对象的 tasks_finish（MR-C2）。
 
-Input:  app/platforms/ 的公开入口；假进程执行器和假 Codeup API，不联网、不起子进程
+Input:  app/platforms/ 的公开入口；假进程执行器和假 Codeup API，不联网、不起子进程。
+        tasks_finish 那几类用临时实例（app/ 的代码文件、指向 app/platforms 的顶层软链、最小 config.json）和本地裸仓库当 origin
 Output: unittest 结果
-Pos:    tests/ 下按功能放的行为测试
+Pos:    tests/ 下按功能放的行为测试。tasks_finish 的测试碰不到真 gh（PATH 里只有记录调用的假 gh，末尾的诱饵 gh 碰到就红）
+        和真网络（进程里的连接一律拒绝；命令行子进程里的 git 也是假的，不出网）
 """
+import importlib.util
+import io
+import json
 import os
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import platforms  # noqa: E402
@@ -142,6 +154,235 @@ class CodeupAdapterTest(unittest.TestCase):
         self.assertEqual((body['sourceBranch'], body['targetBranch'], body['workInProgress']), ('bot/x', 'master', True))
         self.assertEqual((mr.number, mr.target, mr.url), ('7', 'master', 'https://codeup.example/mr/7'))
         self.assertIn('草稿合并请求 !7', mr.text)
+
+
+GH_URL, CU_URL, OTHER_URL = 'https://github.com/a/b.git', 'https://codeup.aliyun.com/org/path/repo.git', 'https://gitlab.com/a/b.git'
+GH_CREATE = ['gh', 'pr', 'create', '--draft', '--head', 'bot/x-1', '--title', '标题', '--body', '说明正文\n']
+GH_LIST = ['gh', 'pr', 'list', '--head', 'bot/x-1', '--state', 'merged', '--json', 'number,headRefOid', '--limit', '10']
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8").write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}, ensure_ascii=False) + "\n")
+mode = os.environ.get("FAKE_GH_MODE", "ok")
+if mode == "fail":
+    sys.stderr.write("gh: 没登录 (HTTP 401)\n"); sys.exit(1)
+if mode == "fail-empty": sys.exit(3)
+if sys.argv[1:3] == ["pr", "create"]: print("https://github.com/a/b/pull/12"); sys.exit(0)
+if sys.argv[1:3] == ["pr", "list"]: print(os.environ.get("FAKE_GH_JSON", "[]")); sys.exit(0)
+sys.exit(9)
+'''
+DECOY_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8").write(json.dumps({"decoy": True, "argv": sys.argv[1:]}) + "\n")
+sys.exit(99)
+'''
+FAKE_GIT = r'''#!/usr/bin/env python3
+import os, subprocess, sys
+a = sys.argv[1:]
+repo = a[1] if a[:1] == ["-C"] else ""
+if a[:1] == ["-C"]: a = a[2:]
+if a[:3] == ["remote", "get-url", "origin"]: print(os.environ.get("FAKE_ORIGIN", "https://github.com/a/b.git")); sys.exit(0)
+if a[:1] == ["ls-remote"]: sys.exit(0)   # 远端有没有这个分支：测试里当有
+sys.exit(subprocess.run(["__REAL_GIT__", "-C", repo, *a]).returncode)
+'''
+
+
+class SharedArgumentsTest(unittest.TestCase):
+    """MR-C2：调用方给所有平台同一组参数（执行器、仓库目录、实例配置），平台用不着的照收；merged 的回答分四种。"""
+
+    def test_create_mr_takes_run_cwd_and_cfg_on_every_platform(self):
+        calls = []
+        def run(cmd, **kw):
+            calls.append(('run', cmd, kw)); return types.SimpleNamespace(returncode=0, stdout='https://github.com/a/b/pull/12\n', stderr='')
+        cfg = {'platforms': {'codeup': {'token': '~/tok'}}}
+        gh = platforms.get('github').create_mr(platforms.ref(GH_URL), 'bot/x', 'main', '标题', '正文', run=run, cwd='/repo', cfg=cfg)
+        self.assertEqual(calls, [('run', ['gh', 'pr', 'create', '--draft', '--head', 'bot/x', '--title', '标题', '--body', '正文', '--base', 'main'],
+                                  {'capture_output': True, 'text': True, 'cwd': '/repo'})])
+        self.assertEqual(gh.text, 'https://github.com/a/b/pull/12')
+        def api(method, url, body=None, token_path=''):
+            calls.append(('api', method, token_path)); return {'id': 1} if method == 'GET' else {'localId': 5, 'detailUrl': 'https://x/mr/5'}
+        cu = platforms.get('codeup').create_mr(platforms.ref(CU_URL), 'bot/x', '', '标题', '正文', run=run, cwd='/repo', cfg=cfg, api=api)
+        self.assertEqual(calls[1:], [('api', 'GET', '~/tok'), ('api', 'POST', '~/tok')])
+        self.assertEqual(cu.text, '草稿合并请求 !5：bot/x → main\nhttps://x/mr/5')   # 回执沿用命令行原来的印法
+
+    def test_mr_receipt_prints_missing_number_and_address_like_before(self):
+        """POST 没回编号、没回地址时印出来的和迁移前的 f-string 一样：缺号印 None，缺地址是空行。"""
+        def api(method, url, body=None, token_path=''): return {'id': 1} if method == 'GET' else {'title': 'x'}
+        cu = platforms.get('codeup').create_mr(platforms.ref(CU_URL), 'bot/x', '', '标题', '正文', run=lambda *a, **k: None, api=api)
+        self.assertEqual(cu.text, '草稿合并请求 !None：bot/x → main\n')
+        self.assertEqual((cu.number, cu.url), ('', ''))
+
+    def test_texts_load_without_i18n_importable(self):
+        """tasks.py 按路径加载时实例目录不在 sys.path，i18n 按名字导不进：文案改读 platforms/ 旁边的 i18n.py，报错照旧带 host 名。"""
+        with mock.patch.dict(sys.modules, {'i18n': None}):
+            with self.assertRaises(ValueError) as cm: platforms.of_repo(OTHER_URL)
+        self.assertEqual(str(cm.exception), 'gitlab.com 还不支持自动建合并请求，把分支名告诉派活人')
+
+
+class TasksCase(unittest.TestCase):
+    """临时实例：app/ 的代码文件、指向 app/platforms 的顶层软链（scaffold 也这样摆）、最小 config.json；本地裸仓库当 origin。
+    tasks.py 按路径加载，实例目录不进 sys.path。HOME 换成临时目录；PATH 里只有记录调用的假 gh、假 git 和系统目录，末尾是碰到就红的诱饵 gh。"""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix='p2c2-'); self.addCleanup(t.cleanup)
+        self.root = Path(t.name); self.home = self.root / 'home'; self.inst = self.root / 'inst'; self.bin = self.root / 'bin'
+        for d in (self.home, self.inst, self.bin, self.bin / 'decoy'): d.mkdir(parents=True)
+        app = Path(platforms.__file__).resolve().parent.parent
+        for f in app.glob('*.py'): shutil.copy(f, self.inst / f.name)
+        os.symlink(app / 'platforms', self.inst / 'platforms')
+        self.log = self.root / 'gh.log'
+        self.real_git = shutil.which('git', path='/usr/bin:/bin')
+        for name, text in (('gh', FAKE_GH), ('decoy/gh', DECOY_GH), ('git', FAKE_GIT.replace('__REAL_GIT__', self.real_git))):
+            (self.bin / name).write_text(text, encoding='utf-8'); (self.bin / name).chmod(0o755)
+        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin:{self.bin / "decoy"}', 'FAKE_GH_LOG': str(self.log), 'FAKE_GH_MODE': 'ok'}
+        patcher = mock.patch.dict(os.environ, env); patcher.start(); self.addCleanup(patcher.stop)
+        self.refuse_net()
+        self.tok = {'tok-default': self.home / '.config' / 'codeup' / 'token', 'tok-old': self.root / 'tok-old', 'tok-new': self.root / 'tok-new'}
+        for text, path in self.tok.items(): path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text + '\n', encoding='utf-8')
+        # 本地裸仓库当 origin：main 上一个提交；bot/x-1 领先一个提交（没合）；bot/gone 是 main 的祖先（合了）
+        origin, self.repo = self.root / 'origin.git', self.root / 'repo'
+        self.git('init', '-q', '--bare', str(origin), repo=None); self.git('clone', '-q', str(origin), str(self.repo), repo=None)
+        (self.repo / 'a').write_text('a\n'); self.git_in('add', 'a'); self.git_in('commit', '-q', '-m', 'c1'); self.git_in('branch', '-M', 'main')
+        self.git_in('push', '-q', 'origin', 'main'); self.git_in('checkout', '-q', '-b', 'bot/gone'); self.git_in('checkout', '-q', 'main')
+        self.git_in('checkout', '-q', '-b', 'bot/x-1'); (self.repo / 'b').write_text('b\n'); self.git_in('add', 'b'); self.git_in('commit', '-q', '-m', 'c2')
+        self.git_in('push', '-q', 'origin', 'bot/x-1'); self.git_in('push', '-q', 'origin', 'bot/gone'); self.git_in('checkout', '-q', 'main')
+        self.body = self.root / 'body.md'; self.body.write_text('说明正文\n', encoding='utf-8')
+
+    def refuse_net(self):
+        def refuse(*a, **k): raise AssertionError('不许连真网络：' + repr(a[1:2]))   # noqa: E731
+        old = socket.socket.connect; socket.socket.connect = refuse
+        self.addCleanup(setattr, socket.socket, 'connect', old)
+
+    def git(self, *a, repo='default'):
+        """建仓库用真 git（不走 PATH 上的假的）；repo=None 时不带 -C。"""
+        where = [self.real_git] + ([] if repo is None else ['-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@x'])
+        subprocess.run([*where, *a], check=True, capture_output=True)
+    def git_in(self, *a): self.git(*a)
+
+    def load(self, extra=None):
+        """照配置重建实例的 tasks：extra 并进 config.json 的顶层。"""
+        cfg = {'service_name': 'p2c2', 'owner_name': '主人', 'workdir': str(self.root), 'tasks': {'root': str(self.root / 'bot-tasks')}}
+        cfg.update(extra or {})
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        spec = importlib.util.spec_from_file_location('p2c2_tasks_' + uuid.uuid4().hex[:8], self.inst / 'tasks.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+    def origin(self, url):
+        """这个测试里 git remote get-url origin 的输出（PATH 上的假 git 给）。"""
+        os.environ['FAKE_ORIGIN'] = url; self.addCleanup(os.environ.pop, 'FAKE_ORIGIN', None)
+
+    def gh_calls(self):
+        self.log.write_text('', encoding='utf-8'); return lambda: [json.loads(x) for x in self.log.read_text(encoding='utf-8').splitlines() if x.strip()]
+
+    def mr_args(self, *extra, branch='bot/x-1'):
+        return ['--title', '标题', '--body-file', str(self.body), '--repo', str(self.repo), '--branch', branch, *extra]
+
+    def fake_run(self, behave):
+        """进程里的假 subprocess.run：只拦 gh（交给 behave），别的照真跑。返回记录到的 (命令, 关键字)。"""
+        calls, real = [], subprocess.run
+        def run(cmd, **kw):
+            if not (isinstance(cmd, list) and cmd[:1] == ['gh']): return real(cmd, **kw)
+            calls.append((cmd, kw)); return behave(cmd, **kw)
+        patcher = mock.patch.object(subprocess, 'run', run); patcher.start(); self.addCleanup(patcher.stop); return calls
+
+    def fake_http(self, replies):
+        """假 Codeup 接口：按顺序回 replies（{"error": 码} 或返回的 JSON），记下 (方法, 地址, 令牌, 正文)。"""
+        calls = []
+        def open_url(req, timeout=None):
+            calls.append((req.get_method(), req.full_url, req.headers['X-yunxiao-token'], req.headers['Content-type'], json.loads(req.data) if req.data else None))
+            step = replies.pop(0) if replies else {}
+            if 'error' in step: raise urllib.error.HTTPError(req.full_url, step['error'], 'err', {}, io.BytesIO(step.get('bytes', '').encode()))
+            data = json.dumps(step).encode()
+            class R:
+                def __enter__(s): return s
+                def __exit__(s, *x): return False
+                def read(s): return data
+            return R()
+        patcher = mock.patch.object(urllib.request, 'urlopen', open_url); patcher.start(); self.addCleanup(patcher.stop); return calls
+
+
+class CreateMrViaPlatformTest(TasksCase):
+    """tasks.py mr（tasks_finish.create_mr）经平台对象：gh 的参数顺序、目标分支、回执和报错文字，Codeup 的两次请求和草稿标记，
+    token 文件的优先级，未知 host 的文字，都和迁移前逐字节相同。"""
+
+    def setUp(self):
+        super().setUp(); self.t = self.load()
+
+    def test_github_runs_the_same_gh_create_draft_command(self):
+        calls = self.gh_calls()
+        self.assertEqual(self.t.create_mr(self.mr_args('--target', 'develop')), 'https://github.com/a/b/pull/12')
+        self.assertEqual(calls(), [{'argv': ['pr', 'create', '--draft', '--head', 'bot/x-1', '--title', '标题', '--body', '说明正文\n', '--base', 'develop'],
+                                    'cwd': os.path.realpath(self.repo)}])
+
+    def test_github_without_target_sends_no_base_and_title_is_the_body_by_default(self):
+        calls = self.gh_calls()
+        self.assertEqual(self.t.create_mr(['--title', '只有标题', '--repo', str(self.repo), '--branch', 'bot/x-1']), 'https://github.com/a/b/pull/12')
+        self.assertEqual([c['argv'] for c in calls()], [['pr', 'create', '--draft', '--head', 'bot/x-1', '--title', '只有标题', '--body', '只有标题']])
+
+    def test_github_ssh_remote_and_failure_raise_the_same_text(self):
+        self.origin('git@github.com:a/b.git')
+        with mock.patch.dict(os.environ, {'FAKE_GH_MODE': 'fail'}):
+            with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+            self.assertEqual(c.exception.code, 'gh: 没登录 (HTTP 401)')
+            (self.root / 'gh.log').write_text('', encoding='utf-8')
+            with mock.patch.dict(os.environ, {'FAKE_GH_MODE': 'fail-empty'}):
+                with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+        self.assertEqual(c.exception.code, 3)   # 什么都没输出时退出码原样交出去
+
+    def test_codeup_gets_the_repository_then_posts_a_draft_change_request(self):
+        self.origin(CU_URL)
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}])
+        calls = self.gh_calls()
+        self.assertEqual(self.t.create_mr(self.mr_args('--target', 'develop')), '草稿合并请求 !7：bot/x-1 → develop\nhttps://codeup.example/mr/7')
+        base = 'https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations'
+        self.assertEqual(http, [('GET', base + '/org/repositories/org%2Fpath%2Frepo', 'tok-default', 'application/json', None),
+                                ('POST', base + '/org/repositories/42/changeRequests', 'tok-default', 'application/json',
+                                 {'title': '标题', 'description': '说明正文\n', 'sourceBranch': 'bot/x-1', 'targetBranch': 'develop',
+                                  'sourceProjectId': 42, 'targetProjectId': 42, 'workInProgress': True})])
+        self.assertEqual(calls(), [])   # Codeup 不起 gh
+
+    def test_codeup_default_branch_fallbacks_and_failures(self):
+        self.origin(CU_URL); self.assertEqual(self.t.platforms.caps('codeup').merge_request_create, True)   # 实例里有登记表
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7}])
+        self.assertEqual(self.t.create_mr(['--title', '只有标题', '--repo', str(self.repo), '--branch', 'bot/x-1']), '草稿合并请求 !7：bot/x-1 → master\n')
+        for replies, code in (([{'name': 'x'}], '查不到仓库'), ([{'id': 42}], '源分支和目标分支一样'),
+                              ([{'error': 404, 'bytes': '{"errorMessage":"not found"}'}], 'Codeup 接口 404：{"errorMessage":"not found"}'),
+                              ([{'id': 42}, {'error': 403, 'bytes': 'denied'}], 'Codeup 接口 403：denied')):
+            with self.subTest(code=code):
+                http = self.fake_http(list(replies))
+                with self.assertRaises(SystemExit) as c:
+                    self.t.create_mr(self.mr_args(*(['--target', 'bot/x-1'] if '一样' in code else [])))
+                self.assertEqual(c.exception.code, code)
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7}])
+        self.t.create_mr(['--title', '只有标题', '--repo', str(self.repo), '--branch', 'bot/x-1'])
+        self.assertEqual(http[1][4]['description'], '只有标题')   # 没给正文时描述就是标题
+
+    def test_codeup_token_file_platforms_key_then_tasks_key_then_default(self):
+        self.origin(CU_URL)
+        for extra, want in ((None, 'tok-default'), ({'tasks': {'codeup_token': str(self.tok['tok-old'])}}, 'tok-old'),
+                            ({'tasks': {'codeup_token': str(self.tok['tok-old'])}, 'platforms': {'codeup': {'token': str(self.tok['tok-new'])}}}, 'tok-new'),
+                            ({'platforms': {'codeup': {'token': str(self.tok['tok-new'])}}}, 'tok-new')):
+            with self.subTest(want=want):
+                t = self.load(extra)
+                http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7}])
+                self.assertTrue(t.create_mr(self.mr_args()).startswith('草稿合并请求 !7'))
+                self.assertEqual(sorted({row[2] for row in http}), [want])
+
+    def test_unknown_host_and_unreadable_remote_keep_their_messages(self):
+        for url, code in ((OTHER_URL, 'gitlab.com 还不支持自动建合并请求，把分支名告诉派活人'),
+                          ('git@gitlab.com:a/b.git', 'gitlab.com 还不支持自动建合并请求，把分支名告诉派活人'),
+                          ('/srv/git/x', '认不出远端地址'), ('file:///srv/git/x', '认不出远端地址'), ('ssh://git@github.com/a/b.git', '认不出远端地址')):
+            with self.subTest(url=url):
+                self.origin(url); calls = self.gh_calls()
+                with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+                self.assertEqual(c.exception.code, code); self.assertEqual(calls(), [])
+
+    def test_command_line_script_imports_the_registry_through_the_instance_link(self):
+        """真的起 python3 tasks.py mr：脚本方式运行时 platforms 从实例顶层的软链导入，gh 照旧按 PATH 上的假货起。"""
+        calls = self.gh_calls()
+        r = subprocess.run([sys.executable, str(self.inst / 'tasks.py'), 'mr', '--title', '标题', '--body', '说明正文', '--repo', str(self.repo), '--branch', 'bot/x-1'],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'https://github.com/a/b/pull/12\n', ''), r.stderr)
+        self.assertEqual([c['argv'] for c in calls()], [['pr', 'create', '--draft', '--head', 'bot/x-1', '--title', '标题', '--body', '说明正文']])
 
 
 if __name__ == '__main__':
