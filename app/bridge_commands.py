@@ -572,12 +572,29 @@ KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/t
                       "/model", "/agents", "/usage", "/quota", "/cancel", "/new", "/stop", "/resume", "/upgrade", "/updates", "/retro", "/decide", "/persona"}
 
 
+PATH_SLASH_PREFIXES = ("/tmp", "/home", "/etc", "/var", "/usr", "/opt")
+ARG_WORD = re.compile(r"(?:--?[A-Za-z][A-Za-z0-9_-]*(?:[=:][^\s]+)?|[A-Za-z0-9_.,=:+@~/-]+)")
+
+
+def unknown_slash_token(text):
+    """这条消息是不是在敲一个命令：只有第一个词是小写命令样，且整条短、或后面只有参数样的东西才算。
+    路径开头和后面接正文的一律不是命令，照常交给主控。"""
+    words = text.split()
+    if not words or not words[0].startswith("/"): return ""
+    token = words[0]
+    if text.startswith(PATH_SLASH_PREFIXES): return ""
+    if not re.fullmatch(r"/[a-z][a-z0-9_-]*", token): return ""
+    rest = text[len(token):].strip()
+    if not rest: return token
+    if len(words) > 5 or re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff，。！？；：、“”‘’]", rest): return ""
+    if len(text) <= 32: return token
+    return token if all(ARG_WORD.fullmatch(w) for w in rest.split()) else ""
+
+
 def unknown_command(ev, text):
     """服务不认识的斜杠命令：当场说明，不伪装成普通消息交给主控。返回回执；不是斜杠命令返回 None。"""
-    words = text.split()
-    if not words or not words[0].startswith("/"): return None
-    token = words[0]
-    if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9_-]*", token): return None
+    token = unknown_slash_token(text)
+    if not token: return None
     if token in KNOWN_SLASH_TOKENS: return None   # 认识的命令写错参数由它自己的用法提示管；/tasks please 这类也照常给主控
     owner, private = br.is_owner(ev), ev.get("chat_type") == "p2p"
     hit = typo_hits(token, slash_candidates(owner, private))

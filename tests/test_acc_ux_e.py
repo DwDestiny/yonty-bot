@@ -309,6 +309,17 @@ class UnknownSlash(Base):
                 self.assertFalse(streamed, f'不认识的命令不该照常交给主控：\n{text}')
                 self.assertNotRegex(text, r"(?m)^\s*(?:收到|好的|OK)\s*$", f'不能只回一句“收到”：\n{text}')
 
+    def test_paths_and_long_text_after_a_slash_word_go_to_the_controller(self):
+        """/tmp 这类路径开头、斜杠词后面接着正文，都不是命令：照常交给主控；短参数样的未知命令仍由服务当场说明。"""
+        for text in ('/tmp 下面那个日志删了吧', '/home/ubuntu/x 看一下为什么变大', '/foobar 请把这个下面的日志删掉，先看看有没有报错再处理'):
+            with self.subTest(话=text):
+                out, streamed = self.say(text)
+                self.assertTrue(streamed, f'这句话要照常交给主控，不该被未知命令拦下：\n{out}')
+                self.assertNotRegex('\n'.join(out), NO_SUCH.pattern, f'不该回“没有这个命令”：\n{out}')
+        out, streamed = self.say('/foobar --verbose output=/tmp/x')
+        self.assertFalse(streamed, '整条都是命令加参数样的内容，仍按未知命令当场说明')
+        self.assertRegex('\n'.join(out), NO_SUCH.pattern, '\n'.join(out))
+
     def test_near_miss_gives_at_most_two_candidates_without_the_controller(self):
         """拼错一两个字母（/statu）：回“没有这个命令”，最多给 2 个候选且其中有 /status；别的 CLI 的命令（/retry）没有相近的，就给 /help。都不交给主控。"""
         out, streamed = self.say('/statu')
