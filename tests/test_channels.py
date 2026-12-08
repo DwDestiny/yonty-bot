@@ -77,6 +77,50 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(('fake', 'reply', 'fake_p', '收到'), (row['channel'], row['op'], row['to'], row['text']))
         self.assertEqual(msg['message_id'], row['in_reply_to'])
 
+    def test_fake_receive_and_click_require_the_channel_to_be_enabled(self):
+        e = self.inst()
+        fake = e.b.channels.get('fake')
+        with self.assertRaises(RuntimeError): fake.receive('你好')
+        with self.assertRaises(RuntimeError): fake.click('fake_card')
+        e.drain()
+        self.assertEqual([], e.streams)
+
+    def test_fake_owner_is_only_the_configured_fake_owner_id(self):
+        e = self.inst(lambda cfg: cfg['channels'].__setitem__('fake', {'enabled': True}))
+        fake = e.b.channels.get('fake')
+        self.assertEqual('', fake.owner_id)
+        msg = fake.receive('你好', sender=OWNER, chat='fake_owner_check')
+        self.assertFalse(e.b.is_owner(msg), 'fake 没配 owner_id 时，撞上 owner_open_id 也不是主人')
+        e.drain()
+        fake.cfg['owner_id'] = 'fake_owner'
+        mine = fake.receive('你好', sender='fake_owner', chat='fake_owner_check')
+        self.assertTrue(e.b.is_owner(mine))
+        e.drain()
+        default = fake.receive('你好', chat='fake_owner_check')
+        self.assertEqual('fake_user', default['sender_id'])
+        self.assertFalse(e.b.is_owner(default), '缺省发送人不能是主人')
+        e.drain()
+
+    def test_fake_turns_use_fake_transport_even_when_bridge_senders_are_real(self):
+        e = self.inst(fake_on)
+        b, fake = e.b, e.b.channels.get('fake')
+        g = next(getattr(b, n) for n in ('_lark_post', 'delivered_mark', 'react') if hasattr(b, n)).__globals__
+        b.reply, b.lark = g['reply'], g['lark']
+        fake.receive('你好', sender=OWNER, chat='fake_p')
+        e.drain()
+        log = e.logs['lark_cli'].read_text(encoding='utf-8') if e.logs['lark_cli'].exists() else ''
+        self.assertEqual('', log.strip(), '假 IM 的一轮一次也不能起 PATH 里的 lark-cli')
+        calls = [json.loads(row[1]) for row in fake.transport.sent if row[0] == 'lark']
+        self.assertTrue(any('reactions' in args for args in calls), '表情回应落到假传输')
+        self.assertTrue(any('+chat-messages-list' in args for args in calls), '读前文落到假传输')
+        self.assertTrue(any('+messages-reply' in args for args in calls), '回复落到假传输')
+        self.assertTrue(any(row['op'] == 'reply' and row['text'] == '收到' for row in fake.outbox()))
+        before = len(fake.transport.sent)
+        b.lark(['im', '+messages-send'])
+        self.assertEqual(before, len(fake.transport.sent), '假传输只吃 fake 一轮，不吃渠道外的调用')
+        log = e.logs['lark_cli'].read_text(encoding='utf-8') if e.logs['lark_cli'].exists() else ''
+        self.assertEqual(1, len([x for x in log.splitlines() if x.strip()]), '渠道外照原样走 host 的传输')
+
     def test_fake_click_goes_through_card_handle_and_non_owner_cannot_decide(self):
         e = self.inst(fake_on)
         fake = e.b.channels.get('fake')
@@ -92,6 +136,25 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(1, len(seen), 'click 走 card_handle 同一条路')
         self.assertEqual({'operator_id': A.MATE, 'message_id': 'om_card'}, {k: seen[0][k] for k in ('operator_id', 'message_id')})
         self.assertEqual('pending', P.get(tk, pid)['status'], '不是主人点的权限按钮不生效')
+
+    def test_fake_owner_click_uses_fake_owner_id_not_owner_open_id(self):
+        e = self.inst(lambda cfg: cfg['channels'].__setitem__('fake', {'enabled': True, 'owner_id': 'fake_owner'}))
+        fake = e.b.channels.get('fake')
+        tk, P = e.t._me(), e.t._mod('perms')
+        t = e.task(status='pending', title='办证书')
+        st, pid = P.ask(tk, '授权', '同事想派个活', [], {'type': 'task', 'ref': str(t['id'])}, subject='测试', can_always=False)
+        self.assertEqual('pending', st)
+        import time, types
+        e.b.lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(
+            returncode=0, stdout=json.dumps({'data': {'message_id': 'om_card1', 'chat_mode': 'p2p'}}), stderr='')
+        e.b.CARD_READY['at'] = time.time(); self.addCleanup(e.b.CARD_READY.update, at=0)
+        e.b.perm_tick()
+        x = P.get(tk, pid)
+        button = {'perm': pid, 'c': 'once', 'n': x['nonce']}
+        fake.click('om_card', button, by=OWNER)
+        self.assertEqual('pending', P.get(tk, pid)['status'], '飞书主人 ID 在假 IM 里不是主人')
+        fake.click('om_card', button, by='fake_owner')
+        self.assertEqual('allowed', P.get(tk, pid)['status'], '配置进来的 fake owner_id 才是主人')
 
     def test_fake_failure_injection_and_native_outbox(self):
         e = self.inst(fake_on)

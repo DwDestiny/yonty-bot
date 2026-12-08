@@ -10,6 +10,7 @@ import time
 import uuid
 
 from .base import Caps, Channel
+from .testing import isolate_turns
 
 
 class FakeChannel(Channel):
@@ -36,7 +37,10 @@ class FakeChannel(Channel):
 
     @property
     def owner_id(self):
-        return str(self.cfg.get("owner_id") or getattr(self.host, "OWNER_OPEN_ID", "") or "owner")
+        return str(self.cfg.get("owner_id") or "")
+
+    def _require_enabled(self):
+        if not self.cfg.get("enabled", False): raise RuntimeError("fake channel is not enabled")
 
     def _mid(self):
         self._n += 1
@@ -112,7 +116,8 @@ class FakeChannel(Channel):
 
     def receive(self, text, sender=None, chat="fake_p", chat_type="p2p", **extra):
         """拼一条完整的进群消息并交给 host.dispatch。返回这条消息，调用方能拿 message_id 核对后续。"""
-        msg = {"channel": self.name, "sender_id": sender or self.owner_id, "sender_type": "user",
+        self._require_enabled()
+        msg = {"channel": self.name, "sender_id": sender or "fake_user", "sender_type": "user",
                "chat_id": chat, "chat_type": chat_type, "content": text,
                "message_id": "fake_in_" + uuid.uuid4().hex[:10], "create_time": str(int(time.time() * 1000)),
                "message_type": "text", "mentions": extra.pop("mentions", [])}
@@ -131,8 +136,10 @@ class FakeChannel(Channel):
         self._wrapped[name] = wrapper
 
     def _attach_host(self):
-        """桥接期核心还不认识 fake：在它回复时把同一条发送也录进 outbox，再调原函数。只包公开入口，不改调用处。"""
+        """桥接期核心还不认识 fake：在它回复时把同一条发送也录进 outbox，再调原函数；
+        一轮里的传输换成假传输。只包公开入口，不改调用处。"""
         host = self.host
+        isolate_turns(host, self)
 
         def reply(ev, text, in_thread=False, key=None):
             inner = getattr(reply, "_fake_channel_inner")
@@ -145,6 +152,27 @@ class FakeChannel(Channel):
         reply._fake_channel_wrap = True
         self._wrap("reply", reply)
 
+        def is_owner(ev):
+            inner = getattr(is_owner, "_fake_channel_inner")
+            if ev.get("channel") == self.name: return Channel.is_owner(self, ev)
+            return inner(ev)
+        is_owner._fake_channel_wrap = True
+        self._wrap("is_owner", is_owner)
+
+        def card_handle(ev):
+            inner = getattr(card_handle, "_fake_channel_inner")
+            if ev.get("channel") == self.name:
+                ev = dict(ev)
+                who = ev.get("operator_id") or ""
+                if self.owner_id and who == self.owner_id:
+                    ev["operator_id"] = getattr(host, "OWNER_OPEN_ID", "")
+                    ev["_fake_owner_mapped"] = True
+                elif who == getattr(host, "OWNER_OPEN_ID", "") and not ev.get("_fake_owner_mapped"):
+                    ev["operator_id"] = "fake_user"
+            return inner(ev)
+        card_handle._fake_channel_wrap = True
+        self._wrap("card_handle", card_handle)
+
     def _option_value(self, mid, option):
         if isinstance(option, dict): return option
         q = (self._questions.get(mid) or {}).get("question") or {}
@@ -155,10 +183,12 @@ class FakeChannel(Channel):
 
     def click(self, mid, option=1, by=None, chat=None):
         """点一张提问卡片。option 是 1 起始的选项序号，或直接给按钮值 dict；不绕过 card_handle 的核对。"""
+        self._require_enabled()
+        self._attach_host()
         value = self._option_value(mid, option)
         stored = self._questions.get(mid) or {}
         to = stored.get("to") or {}
-        ev = {"event_id": "fake_click_" + uuid.uuid4().hex[:10], "operator_id": by or self.owner_id,
+        ev = {"event_id": "fake_click_" + uuid.uuid4().hex[:10], "operator_id": by or "fake_user", "channel": self.name,
               "chat_id": chat or to.get("chat_id") or to.get("user_id") or self.owner_id,
               "message_id": mid, "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True)}
         self.host.card_handle(ev)
