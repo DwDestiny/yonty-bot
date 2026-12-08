@@ -306,6 +306,14 @@ def tick(cfg, meta, idle, tell, upgrade):
         tell(("自动更新：" if ok else "自动更新没成：") + text)
         if not idle(): return
 
+# ---------- /status ----------
+def status_line(meta):
+    """/status 里 Yonty Bot 自己有新版的那一行；没有新版、或停在现在的版本，返回空串。只读已存的记录，不跑程序。
+    跟在跑的版本（yonty-bot.json 的 version）比，不跟记录里的 current 比：升完重启以后记录要到下次查才更新。"""
+    s = state(); x = (s.get("info") or {}).get("yonty-bot") or {}
+    if "yonty-bot" in (s.get("pin") or {}) or not newer(x.get("latest"), meta.get("version")): return ""
+    return tr("upd.status_new", v=x["latest"])
+
 # ---------- /updates ----------
 def list_text():
     s = state(); info = s.get("info") or {}

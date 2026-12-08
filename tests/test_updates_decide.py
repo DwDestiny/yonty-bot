@@ -122,6 +122,24 @@ class UpdatesTest(Base):
         self.assertEqual(len(up), 1); self.assertIn('自动升级没启动成：OSError: systemd-run 没了', self.told[-1])
         self.assertIn('这一版不再自动试', self.told[-1])
 
+    # ---------- 自动更新批 B 第 3 条：/status 里的一行 ----------
+    def test_status_shows_new_version_only_for_owner_in_private(self):
+        st = lambda **k: self.b.status_text(self.e.ev('/status', **k))
+        self.u.put(info={'yonty-bot': {'current': '5.2.0', 'latest': '5.2.0', 'manual': '', 'wait': False, 'points': []}})
+        self.assertNotIn('有新版', st())   # 没有新版不显示
+        self.u.put(info={'yonty-bot': {'current': '5.1.9', 'latest': '5.2.1', 'manual': '', 'wait': False, 'points': []}})
+        self.assertIn('有新版 5.2.1，发 /upgrade 升', st())
+        self.assertNotIn('有新版 5.2.1', st(sender=A.MATE)); self.assertNotIn('有新版 5.2.1', st(chat_type='group'))
+        self.u.command('/updates pin yonty-bot', {}, None, None); self.assertNotIn('有新版 5.2.1', st())   # 停在现在的版本就不提
+
+    def test_status_compares_with_the_running_version(self):
+        """记录还是升级前查的（current 5.1.9、latest 5.2.0），实例已经在跑 5.2.0：不算有新版。"""
+        meta = dict(self.b.META)
+        self.u.put(info={'yonty-bot': {'current': '5.1.9', 'latest': meta['version'], 'manual': '', 'wait': False, 'points': []}})
+        self.assertEqual(self.u.status_line(meta), '')
+        self.u.put(info={'yonty-bot': {'current': '5.1.9', 'latest': '99.0.0', 'manual': '', 'wait': False, 'points': []}})
+        self.assertEqual(self.u.status_line(meta), '有新版 99.0.0，发 /upgrade 升')
+
     def bot(self, latest, manual='', wait=False):
         self.u.check_bot = lambda m: {'current': '3.2.0', 'latest': latest, 'changes': '', 'manual': manual, 'wait': wait, 'points': []}
 
