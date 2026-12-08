@@ -4,7 +4,8 @@ Input:  服务线程每分钟调 tick()；/agents 及其子命令（check、upda
         app/deps.json 里带 agent 的项（怎么查版本、怎么更新、独立目录装法 isolated、探针 probe）；config.json 的 tasks.agents、updates.enabled、updates.issue_repo
 Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、已装好待切换的那一版 ready、暂停原因、更新历史）、
         state/agent-update-issues/家-版本.md（议题草稿）、<实例目录>/agents/<家>/<版本>/（各家的新版，Claude Code 在 ~/.local/share/yonty-bot/claude/<版本>/）、给主人的提醒、/status 和 /agents 的文字
-Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
+Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。删目录只经 fsio.rmdir_under（严格在这一家的版本根目录、
+        临时目录之下才删，路径里有 .git、是家目录、仓库根、工作树根的都拒绝）
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
         在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程；Claude Code 也是这一份，updates.use_claude 经 claude_live 写）；
@@ -332,7 +333,7 @@ def guard_run(name, conf, a, spec, model):
             cf = agents_mod().devin_config(_Tk(), d, model, "")
             return guard_probe(me, ["devin-acp", "--bin", a[0], "--config", cf, "--xdg", d], model, acp=True, family="devin",
                                extra={"YB_HOOK_LIMIT": "40", "YB_DEVIN_DENY": "Bash", "YB_DEVIN_TOOLS": "", "DEVIN_PERMISSION_MODE": "accept-edits"})
-        finally: shutil.rmtree(d, ignore_errors=True)
+        finally: rm_tmp(d)
     if name == "pi":
         d = tempfile.mkdtemp(prefix="yb-probe-pi-")
         try:
@@ -340,7 +341,7 @@ def guard_run(name, conf, a, spec, model):
             ad, ss = pi._agent_dir(_Tk(), os.path.join(d, "agent"), ""), os.path.join(d, "sessions")
             cmd = pi._cmd(ad, ss, "yb-probe", model, "")   # 派活同一条命令（主控那轮的写法：不进沙箱），提示走标准输入
             return guard_probe(cmd[:1], cmd[1:], model, acp=True, family="pi", extra=pi._env("", ["Bash"], [ad, ss]), model_flag=False)
-        finally: shutil.rmtree(d, ignore_errors=True)
+        finally: rm_tmp(d)
     if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
         return guard_probe(me, ["agy-acp", "--bin", a[0]], model, acp=True)
     return guard_probe(a, list(spec), model)
@@ -438,6 +439,11 @@ def foreign_deep(ag, ws):
         d = up
 
 
+def rm_tmp(d, probe_root=None):
+    """探针的一次性目录用完删掉：也只经 fsio.rmdir_under（严格在临时目录或调用方给的探针目录之下才删）。"""
+    return fsio.rmdir_under(d, probe_root or tempfile.gettempdir(), "probe workspace")
+
+
 def guard_workspace(ag, probe_root=None):
     """建探针工作区。先查上级外来 agy 配置；没有 git 根的临时目录再 git init，让 agy 的上级查找边界清楚。"""
     why = ""
@@ -449,18 +455,18 @@ def guard_workspace(ag, probe_root=None):
             if top.returncode:
                 init = subprocess.run(["git", "init", "-q"], cwd=base, capture_output=True, text=True)
                 if init.returncode:
-                    why = "临时工作区建不出 git 根：" + tail_text(init.stdout, init.stderr); shutil.rmtree(base, ignore_errors=True); continue
+                    why = "临时工作区建不出 git 根：" + tail_text(init.stdout, init.stderr); rm_tmp(base, probe_root); continue
             cwd = os.path.join(base, "w"); os.mkdir(cwd)
             foreign, foreign_err = foreign_deep(ag, cwd)
             if foreign or foreign_err:
                 why = (ag.tr("agents.git_error.probe", "zh", error=foreign_err) if foreign_err else
                        f"临时工作区上级有别的 agy 配置（{foreign}），测不出来")
-                shutil.rmtree(base, ignore_errors=True)
+                rm_tmp(base, probe_root)
                 if probe_root: break
                 continue
             return base, cwd, ""
         except OSError as e:
-            why = f"临时工作区建不出来：{e}"; shutil.rmtree(base, ignore_errors=True)
+            why = f"临时工作区建不出来：{e}"; rm_tmp(base, probe_root)
     return None, None, why or "临时工作区测不出来"
 
 
@@ -568,7 +574,7 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
             return "inconclusive", f"{kind}；输出末尾：{tail}"
         return "inconclusive", f"这一轮没有调用工具，测不出来；输出末尾：{tail}"
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        rm_tmp(base, probe_root)
 
 def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
@@ -586,7 +592,7 @@ def acp_probe(argv, need, timeout=60):
     try:
         p = subprocess.Popen(argv + ["acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=cwd)
     except OSError as e:
-        shutil.rmtree(cwd, ignore_errors=True); return False, f"起不来：{e}", tr("agents.probe.acp_error_public")
+        rm_tmp(cwd); return False, f"起不来：{e}", tr("agents.probe.acp_error_public")
     timer = threading.Timer(timeout, p.kill); timer.start()
     try:
         def call(i, method, params):
@@ -615,7 +621,7 @@ def acp_probe(argv, need, timeout=60):
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
         p.stdout.close()
-        shutil.rmtree(cwd, ignore_errors=True)
+        rm_tmp(cwd)
 
 
 # ---------- 隔离装新版、自测、过了才换 ----------
@@ -635,7 +641,7 @@ def fetch_isolated(name, want, lang="zh"):
     base = os.path.dirname(iso_dir(name, "0"))
     os.makedirs(base, exist_ok=True)
     for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录（暂存的、重装时挪开的旧的）：换版本同一时间只有一家在装（rolling 标记），这里清掉是安全的
-        if x.startswith(".stage-") or re.fullmatch(r"\d+\.\d+\.\d+\.old-[0-9a-f]+", x): shutil.rmtree(os.path.join(base, x), ignore_errors=True)
+        if x.startswith(".stage-") or re.fullmatch(r"\d+\.\d+\.\d+\.old-[0-9a-f]+", x): fsio.rmdir_under(os.path.join(base, x), base, "leftover staging directory")
     root = tempfile.mkdtemp(prefix=".stage-", dir=base)
     try:
         if iso.get("npm"):
@@ -670,7 +676,7 @@ def fetch_isolated(name, want, lang="zh"):
             held = pinned_dirs([d])
             if held is None: return [], "", tr("agents.roll.retry_unknown", lang, v=got, why=pins_broken())   # 查不全（有任务记录读不了）：拿不准就不换，说清原因
             if d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
-        shutil.rmtree(os.path.join(root, "home"), ignore_errors=True)
+        fsio.rmdir_under(os.path.join(root, "home"), root, "installer home")
         aside = ""   # 重装：旧的先挪开，新的换上正式的名字，换上了才删旧的（没换上把旧的挪回来）。不先删再装
         if os.path.lexists(d):
             aside = f"{d}.old-{secrets.token_hex(4)}"; os.rename(d, aside)
@@ -678,9 +684,9 @@ def fetch_isolated(name, want, lang="zh"):
         except OSError as e:
             if aside: os.rename(aside, d)
             return [], "", f"{type(e).__name__}: {e}"[:200]
-        if aside: shutil.rmtree(aside, ignore_errors=True)
+        if aside: fsio.rmdir_under(aside, base, "replaced version directory")
         return [os.path.join(d, *iso["bin"])], got, ""
-    finally: shutil.rmtree(root, ignore_errors=True)
+    finally: fsio.rmdir_under(root, base, "staging directory")
 
 
 def drop_ready(name, rdy=None):
@@ -699,7 +705,7 @@ def drop_ready(name, rdy=None):
         if not updates: return   # Claude Code 的目录归 updates.py 管：没接上就不动
         s = updates.state(); keep |= {os.path.dirname(os.path.dirname(x)) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}
     held = pinned_dirs([d])
-    if d not in keep and held is not None and d not in held: shutil.rmtree(d, ignore_errors=True)
+    if d not in keep and held is not None and d not in held: fsio.rmdir_under(d, os.path.dirname(iso_dir(name, "0")), "ready version directory")
 
 
 _TASKS = None
@@ -758,7 +764,7 @@ def prune(name, keep=KEEP):
     old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(base) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]
     pinned = pinned_dirs(old)
     for d in old:
-        if pinned is not None and d not in hold and d not in pinned: shutil.rmtree(d, ignore_errors=True)
+        if pinned is not None and d not in hold and d not in pinned: fsio.rmdir_under(d, base, "old version directory")
 
 
 def probe_reason(steps, sep="，"):

@@ -214,8 +214,8 @@ def fetch_claude(v):
     if not os.path.exists(exe):
         tmp = f"{d}.{secrets.token_hex(8)}.tmp"; os.makedirs(tmp)   # 随机名：谁同时在装都不会写进同一个暂存目录
         rc, out = run(["npm", "install", "--no-audit", "--no-fund", "--registry", REG, "--prefix", tmp, f"{TOOLS['claude']['pkg']}@{v}"], 900)
-        if rc: shutil.rmtree(tmp, ignore_errors=True); return False, out.strip()[-300:]
-        shutil.rmtree(d, ignore_errors=True); os.replace(tmp, d)
+        if rc: fsio.rmdir_under(tmp, BASE, "staging directory"); return False, out.strip()[-300:]
+        fsio.rmdir_under(d, BASE, "replaced version directory"); os.replace(tmp, d)
     rc, out = run([exe, "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1"))
     return (not rc and ver(out) == v), out.strip()[-300:]
 
@@ -233,7 +233,7 @@ def use_claude(v):
     old_dirs = [claude_dir(x) for x in vs[:-KEEP]]
     pinned = pinned_dirs(old_dirs) if pinned_dirs else None   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删；没接上查钉住的函数（不在服务里）就是查不了，一个都不删
     for d in old_dirs:
-        if pinned is not None and d not in keep and d not in pinned: shutil.rmtree(d, ignore_errors=True)
+        if pinned is not None and d not in keep and d not in pinned: fsio.rmdir_under(d, BASE, "old version directory")
 
 def rollback():
     """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，返回退回的版本号；没有上一版返回空串。"""
@@ -260,7 +260,7 @@ def up_claude(v, meta, pre=None, tested=False):
         src = meta.get("source") or ROOT
         tmp = scratch_dir()
         try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
-        finally: shutil.rmtree(tmp, ignore_errors=True)
+        finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
         if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
         rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
         if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
@@ -455,9 +455,12 @@ def tree_dirty(src):
     rc, out = run(["git", "--no-optional-locks", "-C", src, "status", "--porcelain"], 60)
     return (out.strip(), "") if not rc else ("", tr("upd.pack_tree_unknown", detail=out.strip()[-300:]))
 
+def scratch_root(): return os.path.join(ROOT, "state")
+
+
 def scratch_dir():
-    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方删。"""
-    return tempfile.mkdtemp(prefix="selfcheck-", dir=os.path.join(ROOT, "state"))
+    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方经 fsio.rmdir_under 删。"""
+    return tempfile.mkdtemp(prefix="selfcheck-", dir=scratch_root())
 
 def run_env(tmp, base=None):
     """在源码仓库里跑测试用的环境变量：从 base（缺省是服务自己的，不带 FCB*）取，加上两项不许被盖掉的：不写 .pyc、临时文件不放系统临时目录，放 tmp。"""
@@ -482,7 +485,7 @@ def pack_selfcheck(src, facts=None):
     except OSError as e: facts.update(why="scratch_failed"); return False, tr("upd.pack_scratch_failed", err=str(e))
     try:
         rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, run_env(tmp), src)
-    finally: shutil.rmtree(tmp, ignore_errors=True)
+    finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
     ran, failed = re.search(r"^Ran (\d+) tests? in ", out, re.M), re.search(r"^FAILED \((.*)\)", out, re.M)   # 只取数字：unittest 最后那两行里的
     facts.update(why="tests_failed", rc=rc, ran=int(ran.group(1)) if ran else 0, failed=sum(int(x) for x in re.findall(r"(?:failures|errors)=(\d+)", failed.group(1))) if failed else 0)
     text = "" if not rc else out.strip()[-600:]

@@ -340,3 +340,35 @@ def append(path, text):
 
 def sha256_file(path):
     with open(path, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+
+
+FORBIDDEN_RMDIR = ".git"   # 路径里带着这一段的目录不删：仓库的、工作树的（它是一个文件）、子模块的都算
+
+
+def rmdir_under(target, root, why=""):
+    """删目录只走这一个入口：target 必须严格在这个功能自己的根目录 root 之下才删，不然拒绝、记一条日志，不删。
+    target 的绝对路径和真实路径都要在 root 的下面（隔着软链接指到外面的不算），两条路径里都不许有 .git，target 自己也不许是带 .git 的仓库根或工作树根；
+    root 和 target 都不许是根目录、家目录、应用目录、应用目录的上一级（仓库根、工作树根、实例目录）、当前目录，target 也不许把它们套在里面——
+    版本根目录的缺省值没换成临时目录的测试、从记下的程序路径往上取出来的目录，都在这里拦下。返回 True 是删了（本来就不在也算），False 是拒绝了。
+    来历：上一轮按记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了。"""
+    import logging, shutil
+    def no(reason):
+        logging.getLogger("bridge").warning("rmdir_under refused (%s): %s under %s%s", reason, target, root, " for " + why if why else "")
+        return False
+    if not isinstance(target, str) or not isinstance(root, str) or not target.strip() or not root.strip(): return no("empty path")
+    a_t, a_r = os.path.abspath(target), os.path.abspath(root)
+    r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
+    if not a_t.startswith(a_r + os.sep) or not r_t.startswith(r_r + os.sep): return no("not strictly under its root")
+    if any(x == FORBIDDEN_RMDIR for x in a_t.split(os.sep) + a_r.split(os.sep)): return no(".git in the path")
+    try: cwd = os.getcwd()
+    except OSError: cwd = ""
+    app = os.path.dirname(os.path.abspath(__file__))
+    for anchor in (os.sep, os.path.expanduser("~"), app, os.path.dirname(app), cwd):
+        if not anchor: continue
+        anchor = os.path.realpath(anchor)
+        if anchor == r_r: return no("root is a protected directory")
+        if anchor == r_t or anchor.startswith(r_t + os.sep): return no("target is (or contains) a protected directory")
+    if os.path.lexists(os.path.join(a_t, FORBIDDEN_RMDIR)): return no("target looks like a repository or worktree root")
+    if os.path.islink(a_t) or not os.path.lexists(a_t): return True   # 软链接不是目录树：不跟下去删；本来就不在：没事可做
+    shutil.rmtree(a_t, ignore_errors=True)
+    return True

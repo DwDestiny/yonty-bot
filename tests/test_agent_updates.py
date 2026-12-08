@@ -71,6 +71,7 @@ class Base(TB.ProductThreadsCase):
         self.iso, self.iso_fail, self.iso_seen, self.extra = [], '', [], []   # extra：独立目录里装出来的各版程序 (家, 路径)
         self.real_fetch = self.au.fetch_isolated; self.au.fetch_isolated = self.fake_fetch_isolated
         self.real_iso_base = self.au.iso_base; self.au.iso_base = lambda: os.path.join(self.dir, 'iso')   # 各家的新版装进实例自己的目录（iso_base）；测试换到临时目录
+        self.real_base, self.b.updates.BASE = self.b.updates.BASE, os.path.join(self.dir, 'iso', 'claude')   # Claude Code 的版本根目录（updates.BASE）同理，不落缺省值
 
     def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + list(self.orig.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
 
@@ -1439,7 +1440,7 @@ class OwnInstanceDirTest(Base):
     def test_claude_code_versions_go_under_the_instance_dir_too(self):
         """Claude Code 的独立目录（updates.py 管）同一规矩：装进实例自己的 agents/claude/<版本>/；老位置在用的那一版不动、照用。"""
         up, orig = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
-        self.assertEqual(up.BASE, os.path.join(up.ROOT, 'agents', 'claude'))
+        self.assertEqual(self.real_base, os.path.join(up.ROOT, 'agents', 'claude')); up.BASE = self.real_base; self.addCleanup(setattr, up, 'BASE', os.path.join(self.dir, 'iso', 'claude'))
         self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(up.ROOT, 'agents', 'claude', '2.2.0'))
         old = os.path.join(self.dir, 'old-share', 'claude', '2.1.0', 'node_modules', '.bin')   # 老位置在用的那一版
         os.makedirs(old); open(os.path.join(old, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(old, 'claude'), 0o755)
@@ -1796,6 +1797,61 @@ class SaveFormatTest(unittest.TestCase):
             finally: m.F = old
             text = Path(d, 'agents-versions.json').read_text(encoding='utf-8')
         self.assertEqual(text, '{\n "agents": {\n  "devin": {\n   "paused": "更新后自检没过：探针"\n  }\n },\n "history": []\n}')
+
+
+class SafeRmdirTest(Base):
+    """安全删除入口 fsio.rmdir_under（第四轮重做第 0 条）：产品代码删目录只走它。目标真实路径必须严格在这个功能自己的根目录下，路径里不许有 .git，
+    不许是家目录、仓库根、工作树根；不满足就拒绝、不删。上一轮新代码从记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了。
+    这里拿来当目标的都在临时目录里：万一入口拦不住，删掉的也只是测试自己的东西。"""
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.dir, 'versions'); os.makedirs(self.root)
+        self.rmd = self.au.fsio.rmdir_under
+
+    def test_deletes_only_what_is_strictly_under_its_own_root(self):
+        d = os.path.join(self.root, '1.2.3', 'node_modules'); os.makedirs(d)
+        self.assertTrue(self.rmd(d, self.root)); self.assertFalse(os.path.lexists(d))
+        self.assertTrue(self.rmd(d, self.root), '本来就不在：没事可做')
+        outside = os.path.join(self.dir, 'elsewhere'); os.makedirs(outside)
+        self.assertFalse(self.rmd(outside, self.root)); self.assertTrue(os.path.exists(outside), '根目录外的不删')
+        sibling = self.root + '-evil'; os.makedirs(sibling)
+        self.assertFalse(self.rmd(sibling, self.root)); self.assertTrue(os.path.exists(sibling), '只是前缀相同的兄弟目录不算在根目录下')
+        self.assertFalse(self.rmd(self.root, self.root)); self.assertTrue(os.path.exists(self.root), '根目录自己不删')
+
+    def test_refuses_dot_git_and_repository_or_worktree_roots(self):
+        for d in (os.path.join(self.root, '.git'), os.path.join(self.root, '1.0.0', '.git'), os.path.join(self.root, 'pkg', '.git', 'objects')):
+            os.makedirs(d)
+            self.assertFalse(self.rmd(d, self.root), d); self.assertTrue(os.path.exists(d), d)
+        repo = os.path.join(self.root, 'clone'); os.makedirs(os.path.join(repo, '.git'))
+        self.assertFalse(self.rmd(repo, self.root), '自己是仓库根的目录不删'); self.assertTrue(os.path.exists(repo))
+        wt = os.path.join(self.root, 'wt'); os.makedirs(wt)
+        with open(os.path.join(wt, '.git'), 'w') as f: f.write('gitdir: elsewhere\n')
+        self.assertFalse(self.rmd(wt, self.root), '自己是工作树根的目录不删'); self.assertTrue(os.path.exists(wt))
+
+    def test_refuses_home_instance_dir_and_current_dir_even_under_a_wider_root(self):
+        base = str(self.e.base)
+        for d in (self.e.home, self.e.inst, self.au.ROOT):
+            self.assertFalse(self.rmd(d, base), d); self.assertTrue(os.path.exists(d), d)
+        here = os.path.join(self.dir, 'here'); os.makedirs(here)
+        cwd = os.getcwd(); os.chdir(here); self.addCleanup(os.chdir, cwd)
+        self.assertFalse(self.rmd(here, self.dir)); self.assertTrue(os.path.exists(here), '当前目录不删')
+        self.assertFalse(self.rmd(self.dir, os.path.dirname(self.dir))); self.assertTrue(os.path.exists(self.dir), '把当前目录套在里面的也不删')
+
+    def test_refuses_bad_roots_and_symlinks_out_of_the_root(self):
+        d = os.path.join(self.root, '1.0.0'); os.makedirs(d)
+        for bad in (os.sep, self.e.home, self.au.ROOT, os.path.dirname(self.au.ROOT)):
+            self.assertFalse(self.rmd(d, bad), bad)
+        self.assertTrue(os.path.exists(d), '根目录不对：目标留着')
+        elsewhere = os.path.join(self.dir, 'elsewhere', 'x'); os.makedirs(elsewhere)
+        link = os.path.join(self.root, 'link'); os.symlink(os.path.dirname(elsewhere), link)
+        self.assertFalse(self.rmd(link, self.root), '软链接指到根目录外：拒绝'); self.assertTrue(os.path.exists(elsewhere)); self.assertTrue(os.path.islink(link))
+        self.assertFalse(self.rmd(os.path.join(link, 'x'), self.root), '隔着软链接指到外面的路径：拒绝'); self.assertTrue(os.path.exists(elsewhere))
+
+    def test_product_modules_delete_directories_only_through_it(self):
+        for name in ('agent_updates.py', 'updates.py', 'fsio.py'):
+            src = (APP / name).read_text(encoding='utf-8')
+            self.assertEqual(src.count('rmtree('), 1 if name == 'fsio.py' else 0, name + ' 里还有绕开安全删除入口的 rmtree')
 
 
 if __name__ == '__main__':

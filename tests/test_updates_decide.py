@@ -23,6 +23,7 @@ print("created https://github.com/DwDestiny/yonty-bot/issues/7")
 class Base(unittest.TestCase):
     def setUp(self):
         self.e = A.Inst(self, self.cfg); self.b, self.u, self.d = self.e.b, self.e.b.updates, self.e.b.dm
+        self.u.BASE = str(self.e.base / 'cc')   # Claude Code 的版本根目录测试里指到临时目录，不落缺省值
         self.told = []
         (self.e.inst / 'state').mkdir(exist_ok=True)
 
