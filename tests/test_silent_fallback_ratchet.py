@@ -45,6 +45,12 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/agent_updates.py', 'hook_rows', 'continue', 'continue'): 1,
  ('app/agent_updates.py', 'hook_rows', 'return-default', 'return [], 0'): 1,
  ('app/agent_updates.py', 'run_group', 'pass', 'pass'): 1,
+ ('app/acp.py', '_dispatch', 'pass', 'pass'): 1,   # 权限应答发不出去时本轮已经按协议失败交回，不能让收尾错误盖住原因
+ ('app/acp.py', '_read', 'return-default', 'return'): 2,   # 读流线程把 bad_json/too_long/eof 放进 fatal 队列后才结束；调用方拿到的是明确协议错误
+ ('app/acp.py', '_reply_error', 'pass', 'pass'): 1,   # 对端管道已断时没法再通知对端；当前请求会走 eof/io 错误交回
+ ('app/acp.py', 'cancel', 'pass', 'pass'): 1,   # cancel 是收尾通知，管道已断时继续走硬杀，不能制造第二种失败
+ ('app/acp.py', 'close', 'pass', 'pass'): 3,   # 进程退出竞态下的 reap；本轮结果已经由协议层或调用方交回
+ ('app/acp.py', 'kill_group', 'pass', 'pass'): 2,   # 进程组已经退出是杀尾的正常竞态；权限错误也不能替代本轮原本的失败原因
  ('app/agents.py', '_agy_hook_row', 'return-default', 'return None'): 1,
  ('app/agents.py', '_cli_meta', 'pass', 'pass'): 1,
  ('app/agents.py', '_env', 'pass', 'pass'): 1,
@@ -54,14 +60,11 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/agents.py', '_hooked_ids', 'return-default', 'return {}'): 1,
  ('app/agents.py', '_program', 'return-default', 'return ""'): 1,
  ('app/agents.py', '_project_repo', 'pass', 'pass'): 1,
- ('app/agents.py', 'call', 'continue', 'continue'): 1,
- ('app/agents.py', 'cancel', 'pass', 'pass'): 1,
- ('app/agents.py', 'devin_acp', 'pass', 'pass'): 1,
  ('app/agents.py', 'go', 'pass', 'pass'): 1,
- ('app/agents.py', 'on_term', 'pass', 'pass'): 1,
  ('app/agents.py', 'paused', 'return-default', 'return ""'): 1,
- ('app/agents.py', 'reattach', 'continue', 'continue'): 2,
+ ('app/agents.py', 'reattach', 'continue', 'continue'): 1,
  ('app/agents.py', 'rescrub', 'pass', 'pass'): 1,
+ ('app/agents.py', 'rows', 'return-default', 'return []'): 1,   # ACP 权限核账读不到日志时按没有已放行账处理，结果是拒绝这次工具，已经体现在事件里
  ('app/agents.py', 'summary', 'continue', 'continue'): 1,
  ('app/agents.py', 'summary', 'pass', 'pass'): 1,
  ('app/agents.py', 'summary', 'return-default', 'return ""'): 1,

@@ -227,7 +227,7 @@ def probe(name, conf, agents_conf=None):
         miss = [f for f in p["help"] if f not in out]
         if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss), True
     if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
-        ok, why = acp_probe(a, ["model", ("thinking_level", "thought_level", "thinking", "effort")])
+        ok, why = acp_probe(a + ["acp"], ["model", ("thinking_level", "thought_level", "thinking", "effort")])
         if not ok: return ok, why, True
         model, why, okm = _guard_model(agents_conf, name, conf)
         if not okm: return False, why, False

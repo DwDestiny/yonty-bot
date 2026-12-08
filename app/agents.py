@@ -288,14 +288,16 @@ NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 # 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
 
 
-def caps_of(cls):
-    """适配器类声明的能力表；缺键一律按没有。"""
-    return {k: bool((getattr(cls, "caps", None) or {}).get(k, False)) for k in CAP_KEYS}
+def caps_of(cls, conf=None):
+    """适配器类声明的能力表；缺键一律按没有。agy 按传输分表：ACP 明确没有 structured_output。"""
+    base = getattr(cls, "caps", None) or {}
+    if getattr(cls, "name", "") == "agy" and (conf or {}).get("transport") == "acp": base = getattr(cls, "caps_acp", base)
+    return {k: bool(base.get(k, False)) for k in CAP_KEYS}
 
 
-def missing_caps(cls, needs):
+def missing_caps(cls, needs, conf=None):
     """needs 里这家没声明的能力，按 needs 的顺序。缺省解析（_default_skip）和派发前的复核共用这一个判断，不在别处再手写能力名。"""
-    caps = caps_of(cls)
+    caps = caps_of(cls, conf)
     return [x for x in (needs or ()) if not caps.get(x)]
 
 
@@ -805,9 +807,10 @@ def zero_turn(tk, choice, prompt, schema=None):
     返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
     name = choice["agent"]
     cls = AGENTS.get(name)
-    if not cls or not caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    if not cls: raise RuntimeError(f"{name} has no zero-tool one-shot capability")
     info = profile(tk._me(), name, probe=False, bootstrap=False)
     if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    if not caps_of(cls, info.get("conf") or {}).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
@@ -1044,7 +1047,7 @@ def agy_acp(argv, stdin, stdout):
         return {"outcome": "selected", "optionId": _perm_option(params, allow)}
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)
-    text = []
+    text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
     def update(u, _params=None):
         k = u.get("sessionUpdate")
         if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text":
@@ -1053,6 +1056,9 @@ def agy_acp(argv, stdin, stdout):
         elif k == "tool_call":
             tid, name, raw = _agy_acp_tool(u)
             emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
+        elif k == "usage_update":
+            for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):
+                usage[dk] = max(usage[dk], u.get(sk) or u.get(dk) or 0)
         elif k == "tool_call_update" and u.get("status") in ("completed", "failed"):
             emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": u.get("toolCallId") or u.get("id") or "", "tool_name": u.get("toolName") or ""})
     try:
@@ -1082,7 +1088,7 @@ def agy_acp(argv, stdin, stdout):
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
-        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": {}})
+        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
         stop = r.get("stopReason") or ""
         if stop in ("end_turn", "max_tokens", "max_turn_requests"):
             emit(event="result", result={"status": "SUCCESS", "response": "".join(text), "conversation_id": sid})
@@ -1132,6 +1138,7 @@ class Agy:
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
+    caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -2658,7 +2665,7 @@ def available(src, repo=None):
         out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
                     "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
                     "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo),
-                    "caps": caps_of(cls) if cls else dict(NO_CAPS)})
+                    "caps": caps_of(cls, info.get("conf") or {}) if cls else dict(NO_CAPS)})
     return out
 
 
@@ -2856,7 +2863,7 @@ def _default_skip(src, info, repo, need):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
     if not _in_repo(src, info, repo):
         return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
-    missing = missing_caps(info.get("cls"), need)
+    missing = missing_caps(info.get("cls"), need, info.get("conf"))
     if missing:
         return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
     return None

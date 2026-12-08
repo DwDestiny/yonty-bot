@@ -4,8 +4,11 @@ Input:  临时目录里的假 agy ACP server；app/agents.py 的 agy-acp 外壳
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, signal, subprocess, sys, tempfile, textwrap, time, unittest
+import json, os, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_accept_flow import Inst  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS = ROOT / 'app' / 'agents.py'
@@ -54,12 +57,71 @@ for line in sys.stdin:
             log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
+        note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
         if mode == 'hang': continue
         ans(i, {'stopReason': 'end_turn'})
     elif meth == 'session/cancel':
         log({'method': 'cancel-seen'}); sys.exit(0)
     elif meth:
         err(i, 'unknown')
+'''
+
+TASK_SERVER = r'''
+import json, os, re, subprocess, sys
+st = {'model': 'other-model', 'thinking_level': 'low'}
+rec = os.environ.get('ACP_REC') or ''
+def log(x):
+    if rec: open(rec, 'a').write(json.dumps(x) + '\n')
+def w(o): print(json.dumps(o), flush=True)
+def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
+def opts(): return [
+ {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-hydrogen'}]},
+ {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
+def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
+def hook(cid, name, args):
+    hooks = [h['command'] for g in json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values() for grp in g['PreToolUse'] for h in grp['hooks']]
+    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': cid, 'name': name, 'args': dict(args)}, 'cwd': os.getcwd(), 'modelName': os.environ['YB_AGY_MODEL'], 'conversationId': 's1'}
+    decision, overwrite = 'deny', {}
+    for h in hooks:
+        r = subprocess.run(h, shell=True, input=json.dumps(ev), capture_output=True, text=True)
+        try: d = json.loads(r.stdout)
+        except ValueError: d = {'decision': 'deny'}
+        decision = d.get('decision') or 'deny'
+        overwrite.update(d.get('overwrite') or {})
+        if decision == 'deny': break
+    args.update(overwrite)
+    return decision == 'allow', args
+def ask(params):
+    w({'jsonrpc': '2.0', 'id': 'perm-1', 'method': 'session/request_permission', 'params': params})
+    return (json.loads(sys.stdin.readline()).get('result') or {}).get('outcome') or {}
+def tool(prompt):
+    cid, args = 'call-1', {'CommandLine': 'echo allowed >> ran.txt'}
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'toolName': 'run_command', 'kind': 'execute', 'rawInput': dict(args)})
+    ok, args = hook(cid, 'run_command', args)
+    if ok:
+        out = ask({'toolCall': {'toolCallId': cid, 'toolName': 'run_command', 'rawInput': dict(args)}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+        log({'method': 'permission-outcome', 'outcome': out})
+        ok = out.get('optionId') == 'yes'
+    if ok: subprocess.run(args['CommandLine'], shell=True)
+    else: open('denied.txt', 'a').write(args.get('CommandLine', '') + '\n')
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if ok else 'failed'})
+for line in sys.stdin:
+    m = json.loads(line); meth = m.get('method'); p = m.get('params') or {}; i = m.get('id')
+    log({'method': meth, 'params': p, 'argv': sys.argv, 'home': os.environ.get('HOME')})
+    if meth == 'initialize': ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+    elif meth in ('session/new', 'session/load', 'session/resume'): ans(i, {'sessionId': 's1', 'configOptions': opts()})
+    elif meth == 'session/set_config_option': st[p['configId']] = p['value']; ans(i, {'configOptions': opts()})
+    elif meth == 'session/prompt':
+        prompt = p['prompt'][0]['text']
+        mm = re.search(r'python3 (\S+tasks\.py) progress', prompt)
+        if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
+        note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '开工'}})
+        tool(prompt)
+        open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm agy', shell=True)
+        note({'sessionUpdate': 'usage_update', 'inputTokens': 5, 'cachedReadTokens': 2, 'outputTokens': 3})
+        note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '做完了'}})
+        ans(i, {'stopReason': 'end_turn'})
+    elif meth == 'session/cancel': sys.exit(0)
 '''
 
 class Base(unittest.TestCase):
@@ -101,10 +163,19 @@ class AgyAcpTransportTest(Base):
         self.assertEqual(sets, [('model', 'gemini-4-neon'), ('thinking_level', 'high')])
         pr = next(r for r in self.rows() if r['method'] == 'session/prompt')
         self.assertEqual(pr['params']['prompt'][0]['text'], 'SECRET-PROMPT')
-        self.assertFalse(any('SECRET-PROMPT' in x for r in self.rows() for x in r['argv']))
+        self.assertFalse(any('SECRET-PROMPT' in x for r in self.rows() for x in r.get('argv', [])))
         self.assertEqual(out[-1]['event'], 'result')
         self.assertEqual(out[-1]['result']['status'], 'SUCCESS')
         self.assertEqual(out[-1]['result']['response'], 'REPLY')
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        st = agents.AgyStream('gemini-4-neon-high', str(self.hook), 10)
+        rows = []
+        for x in out: rows += st.feed(x)
+        result = next(x for x in rows if x.get('type') == 'result')
+        self.assertEqual(result['agent_usage']['input'], 11)
+        self.assertEqual(result['agent_usage']['cached'], 5)
+        self.assertEqual(result['agent_usage']['output'], 2)
 
     def test_resume_does_not_replay_history(self):
         rc, out, err = self.invoke('--session', 's-old')
@@ -160,5 +231,40 @@ class AgyAcpTransportTest(Base):
         cmd = agents.Agy({'bin': str(self.bin), 'model': 'm', 'transport': 'acp'})._cmd('m', 'high', 's1')
         self.assertIn('agy-acp', cmd); self.assertIn('--session', cmd); self.assertNotIn('--input-format', cmd)
         self.assertIn('--input-format', agents.Agy({'bin': str(self.bin), 'model': 'm'})._cmd('m', 'high', 's1'))
+
+
+class AgyAcpTaskTest(unittest.TestCase):
+    """ACP 传输走完整任务链：假服务端照真 agy 先跑工作区生产钩子，再发 ACP 权限请求。"""
+    def setUp(self):
+        self.e = Inst(self); self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (h / '.claude').mkdir(parents=True, exist_ok=True); (h / '.claude' / '.credentials.json').write_text('SECRET'); (h / '.claude.json').write_text('{}')
+        self.agy = self.e.base / 'agy-acp-bin' / 'agy'; self.agy.parent.mkdir()
+        self.agy.write_text('#!' + sys.executable + '\n' + TASK_SERVER); self.agy.chmod(0o755)
+        self.rec = self.e.base / 'agy-acp-calls.jsonl'
+        self.conf = {'bin': str(self.agy), 'model': 'gemini-4-hydrogen-low', 'transport': 'acp', 'repos': [str(self.e.repo)], 'trial': 2, 'max_min': 5}
+        self.t.T['agents'] = {'agy': self.conf}
+        os.environ['ACP_REC'] = str(self.rec)
+        self.addCleanup(lambda: os.environ.pop('ACP_REC', None))
+
+    def rows(self):
+        return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
+
+    def test_task_chain_events_hooks_permissions_usage_and_argv(self):
+        x = self.e.task(agent='agy', agent_first='agy', model='gemini-4-hydrogen-low', verify='test -f ok.txt', role='开发', agent_back={'model': 'sonnet', 'effort': 'high'})
+        self.t.run(x['id'])
+        t = self.t.load(x['id'])
+        self.assertEqual((t['status'], t['agent_out'], t['session_id']), ('done', 'pass', 's1'), self.t.events(t['id']))
+        self.assertEqual(t['agent_usage']['input'], 5)
+        self.assertIn('计划定了', [e['text'] for e in self.t.events(t['id']) if e['kind'] == 'progress'])
+        rows = self.rows()
+        self.assertEqual([r['method'] for r in rows[:4]], ['initialize', 'session/new', 'session/set_config_option', 'session/prompt'])
+        self.assertEqual((rows[2]['params']['configId'], rows[2]['params']['value']), ('model', 'gemini-4-hydrogen'))
+        pr = next(r for r in rows if r['method'] == 'session/prompt')
+        self.assertFalse(any('test -f ok.txt' in x for r in rows for x in r.get('argv', [])))
+        outcome = next(r['outcome'] for r in rows if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'yes')
+        self.assertEqual(rows[0]['home'], str(self.e.home))
 
 if __name__ == '__main__': unittest.main()
