@@ -57,6 +57,38 @@ class PreviousReleaseRef(unittest.TestCase):
         self.assertIn('没有不指向 HEAD 的发布 tag', str(cm.exception))
 
 
+class ReleaseBefore(unittest.TestCase):
+    def repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        git(repo, 'init', '-q', '-b', 'main')
+        return repo
+
+    def test_picks_the_highest_release_strictly_before_the_feature_boundary(self):
+        repo = self.repo()
+        commit(repo, 'one'); git(repo, 'tag', 'v1.0.0')
+        commit(repo, 'two'); git(repo, 'tag', 'v5.0.3')
+        commit(repo, 'three'); git(repo, 'tag', 'v5.1.0')
+        commit(repo, 'four')
+        self.assertEqual(TB.release_before('5.1.0', repo), 'v5.0.3')
+        self.assertEqual(TB.release_before('5.0.3', repo), 'v1.0.0')
+        self.assertEqual(TB.release_before('5.1.1', repo), 'v5.1.0')
+
+    def test_version_order_wins_over_git_distance(self):
+        repo = self.repo()
+        commit(repo, 'one'); git(repo, 'tag', 'v2.0.0')
+        commit(repo, 'two'); git(repo, 'tag', 'v1.9.0')   # 离 HEAD 更近，但版本号低于 2.0.0
+        self.assertEqual(TB.release_before('2.1.0', repo), 'v2.0.0')
+
+    def test_no_release_before_the_boundary_skips_with_a_clear_reason(self):
+        repo = self.repo()
+        commit(repo, 'one'); git(repo, 'tag', 'v1.0.0')
+        with self.assertRaises(unittest.SkipTest) as cm:
+            TB.release_before('1.0.0', repo)
+        self.assertIn('没有严格小于 v1.0.0 的发布 tag', str(cm.exception))
+
+
 def docstring_ids(tree):
     """语法树里当文档字符串用的 Constant 节点 id：里面的 origin/main 是说人的话，不是代码引用。"""
     out = set()
