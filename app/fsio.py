@@ -363,7 +363,7 @@ def rmdir_under(target, root, why=""):
     if not a_t.startswith(a_r + os.sep) or not r_t.startswith(r_r + os.sep): return no("not strictly under its root")
     if any(x == FORBIDDEN_RMDIR for x in a_t.split(os.sep) + a_r.split(os.sep)): return no(".git in the path")
     try: cwd = os.getcwd()
-    except OSError: cwd = ""
+    except OSError as e: return no("current directory unknown (" + type(e).__name__ + ")")   # 当前目录都拿不准：核不了“目标是不是把它套在里面”，不删
     app = os.path.dirname(os.path.abspath(__file__))
     for anchor in (os.sep, os.path.expanduser("~"), app, os.path.dirname(app), cwd):
         if not anchor: continue

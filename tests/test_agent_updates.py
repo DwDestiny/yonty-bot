@@ -18,6 +18,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -2013,6 +2014,13 @@ class SafeRmdirTest(Base):
         cwd = os.getcwd(); os.chdir(here); self.addCleanup(os.chdir, cwd)
         self.assertFalse(self.rmd(here, self.dir)); self.assertTrue(os.path.exists(here), '当前目录不删')
         self.assertFalse(self.rmd(self.dir, os.path.dirname(self.dir))); self.assertTrue(os.path.exists(self.dir), '把当前目录套在里面的也不删')
+
+    def test_refuses_when_the_current_directory_cannot_be_read(self):
+        """取不到当前目录（比如它已经被删了）：核不了“目标是不是把它套在里面”，拒绝、不删；不拿空串当当前目录接着删。拿得到时照常删。"""
+        d = os.path.join(self.root, '1.0.0'); os.makedirs(d)
+        with mock.patch('os.getcwd', side_effect=OSError('No such file or directory')): self.assertFalse(self.rmd(d, self.root))
+        self.assertTrue(os.path.exists(d), '当前目录拿不准：不删')
+        self.assertTrue(self.rmd(d, self.root)); self.assertFalse(os.path.exists(d), '拿得到时照常删')
 
     def test_refuses_bad_roots_and_symlinks_out_of_the_root(self):
         d = os.path.join(self.root, '1.0.0'); os.makedirs(d)
