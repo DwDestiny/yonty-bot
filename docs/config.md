@@ -371,14 +371,14 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 |---|---|---|---|---|
 | Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、跑完整测试和缓存检查、过了才换；适配自测也在换之前做 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
 | agy | `agy --version` | 官方安装脚本用的发布清单 `…/manifests/<平台>.json` 官方安装脚本带 `-d`，装进 `~/.local/share/yonty-bot/agy/<版本>/`（自测过了才换） | `--help` 里还有无头模式要的参数 |
-| Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` 官方安装脚本，只给它单独的 `HOME` 和 `XDG_DATA_HOME`，装进 `~/.local/share/yonty-bot/devin/<版本>/`（自测过了才换） | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在 |
-| Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` npm 装进 `~/.local/share/yonty-bot/pi/<版本>/`（自测过了才换） | `--help` 里还有护栏要的参数 |
+| Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` 官方安装脚本，只给它单独的 `HOME` 和 `XDG_DATA_HOME`，装进 `~/.local/share/yonty-bot/devin/<版本>/`（自测过了才换） | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在；再经服务自己的小客户端 `devin-acp` 真跑一轮护栏自检 |
+| Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` npm 装进 `~/.local/share/yonty-bot/pi/<版本>/`（自测过了才换） | `--help` 里还有护栏要的参数；再带上服务的护栏扩展真跑一轮护栏自检 |
 | ZCode | `zcode --version` | 没有官方查法：只报已装版本 | 没有官方的命令行更新，在 ZCode 里更新 | `--help` 里还有 `--mode`、`--prompt` |
 
 用法（只在私聊里）：
 
 - `/status` 里有一行“Agent 程序”，列每家的已装版本、有没有新版、有没有暂停；`/agents` 单独列，`/agents check` 现在查。
-- 发现新版时给主人私聊一条，同一个版本只发一次（Claude Code 的新版提醒仍由 `/updates` 那条发，不重复）。
+- 发现新版时给主人私聊一条，同一个版本只发一次（Claude Code 的新版提醒仍由 `/updates` 那条发，不重复；那句怎么办跟别家一样写“没任务在跑时自动更新”，`/updates off` 之后才写要主人自己发命令）。
 - `/agents update 名字`：只有主人能用。这家名下有在跑的任务时不更新，回话说明有哪几个，等跑完再发。更新在后台做，期间这家不接新活；做完发结果。
 - 更新后自动自检：版本号变了、探针过了；护栏自检用的模型跟开工一样经过收口，所以只用 `/agents default` 定过、配置里没写 `model` 的实例也能测。探针不过就明确说哪一步不对，并**暂停这家派活**（成员、任务、主控聊天、`/model` 都不再选它，任务照现有规则换别家），Claude Code 是兜底的那家，从不暂停：有上一版就退回上一版，没有就只告诉主人。修好后发 `/agents resume 名字` 重测，过了恢复。版本号没变但探针过了（命令没装上）：只告诉主人，不暂停，老版本照用。
 - 5.3.0 起是闭环（`deps.json` 里写了 `isolated` 的家：Claude Code、agy、Devin、Pi）：有新版、这家名下没有在跑的任务、同一时间没有别家在换、`/updates` 没关，服务自己开始，不等主人发命令；`/agents update 名字` 和飞书卡片上的“更新”按钮走同一条路。同一版只自动试一次；主人发 `/updates off` 之后只提醒、不自动开始。没写 `isolated` 的家只提醒，`/agents update 名字` 照旧原地更新、更新后自检、不过就暂停派活。
@@ -389,7 +389,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - `/agents issue 家`：按最近一次没过的记录写一份 Markdown 草稿，存在实例 `state/agent-update-issues/家-版本.md` 并发给主人。只有哪家程序、从哪版到哪版、系统和架构、哪一步没过和说明、演练命令、Yonty Bot 的版本；私人路径换成记号。看过没问题回 `/agents issue 家 send` 才用本机的 `gh` 提交到 `updates.issue_repo`；没配仓库、`gh` 没装或没登录都只给草稿。主人回之前谁都不提交（提醒、定时、任务、智能体都不行）。
 - `/agents drill 家`：对在用的版本跑一遍适配自测，每一步逐条告诉主人；不装、不换、不改记录，更新历史里标明是演练。有没过的照上面给两个选项。
 - `/upgrade` 升完、新服务起来以后，对每家装了的家在用的版本跑一遍适配自测并告诉主人：只报告，不换、不暂停。
-- Devin、Claude Code、Pi 的护栏自检还没加（`deps.json` 里这三家的 `probe` 没有 `guard`），现在只有 agy 做。
+- Claude Code 的护栏自检还没加（`deps.json` 里它的 `probe` 没有 `guard`），现在 agy、Devin、Pi 做。Devin、Pi 的钩子日志是一行一条“标签 调用号 决定 工具”，不记命令本身，所以这两家的自检只看“跑命令的工具被拒了、标记文件没建出来”。
 - agy、Pi、ZCode 服务没有写这类开关，它们自己的后台更新（如果有）管不到。
 
 ## Yonty Bot 自己的新版和模式包的上游
