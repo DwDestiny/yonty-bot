@@ -527,6 +527,21 @@ _bind(_part("bridge_ambient"))
 _bind(_part("bridge_perms"))
 _bind(_part("bridge_menu"))
 
+
+def _load_channels():
+    """加载实例里的渠道登记表。每个实例一份独立的包副本：测试同时装几个实例时，host 和配置不互相串。"""
+    path = os.path.join(ROOT, "channels", "__init__.py")
+    name = "fcb_channels_" + uuid.uuid4().hex[:8]
+    sp = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[os.path.dirname(path)])
+    m = importlib.util.module_from_spec(sp)
+    sys.modules[name] = m
+    sp.loader.exec_module(m)
+    return m
+
+
+channels = _load_channels()
+channels.bind(_Owner(globals()), CFG)   # host 上的名字调用时现取：测试加载后替换 reply/lark，渠道对象看到的是同一份
+
 try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
 except Exception: log.exception("owner welcome backfill failed")
 

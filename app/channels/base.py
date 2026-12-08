@@ -1,0 +1,204 @@
+"""渠道层的中立模型、能力表和 Channel 基类。
+
+Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel
+Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改
+"""
+
+from dataclasses import dataclass, replace
+import json
+
+# 三个模型都是字典。这里只登记字段，不把字典包成类。
+MESSAGE_REQUIRED = (
+    "channel", "message_id", "chat_id", "chat_type", "sender_id", "sender_type",
+    "content", "create_time", "message_type",
+)
+MESSAGE_OPTIONAL = (
+    "sender_name", "files", "quoted", "mentions", "thread_id", "root_id", "reply_to", "parent_id",
+    "reply_chat", "relay", "compact", "deliver", "task", "event", "ftask", "no_route", "idem", "resumed", "proj",
+)
+CLICK_REQUIRED = ("event_id", "operator_id", "chat_id", "message_id", "action_value")
+IDENTITY_REQUIRED = ("channel", "id", "name", "owner")
+QUESTION_REQUIRED = ("id", "kind", "title", "body", "tone", "options", "hint")
+
+Message = dict
+Click = dict
+Identity = dict
+Question = dict
+
+
+def missing_fields(d, required):
+    """按字段登记表核对一个中立模型字典，返回缺的字段。只核对形状，不判断内容。"""
+    return [k for k in required if k not in d]
+
+
+def message_missing(msg):
+    return missing_fields(msg, MESSAGE_REQUIRED)
+
+
+def click_missing(ev):
+    return missing_fields(ev, CLICK_REQUIRED)
+
+
+def identity_missing(who):
+    return missing_fields(who, IDENTITY_REQUIRED)
+
+
+def question_missing(q):
+    return missing_fields(q, QUESTION_REQUIRED)
+
+
+@dataclass
+class Caps:
+    """一个渠道做不到什么、怎么做，上层只问这张表，不按渠道名分支。"""
+
+    cards: bool = False
+    card_update: bool = False
+    reactions: bool = False
+    typing: str = "none"          # reaction / stream / transient / none
+    history: bool = False
+    quote_by_id: bool = False
+    topics: bool = False
+    key_prefix: str = ""
+    addressed_only: bool = False
+    fold: bool = False
+    async_send: bool = False
+    max_chars: int | None = None
+    max_bytes: int | None = None
+    id_kind: str = "user"
+
+
+def caps_copy(caps):
+    return replace(caps)
+
+
+def question_text(q):
+    """提问的文字版：标题、正文、选项和提示。文字内容都来自 q 本身，不在这里新增给人看的固定文案。"""
+    lines = []
+    if q.get("title"): lines.append(str(q["title"]))
+    lines += [str(x) for x in q.get("body") or []]
+    for i, op in enumerate(q.get("options") or [], 1):
+        label = str((op or {}).get("label") or i)
+        value = (op or {}).get("value")
+        suffix = " " + json.dumps(value, ensure_ascii=False, sort_keys=True) if isinstance(value, (dict, list)) else ""
+        lines.append(f"{i}. {label}{suffix}")
+    if q.get("hint"): lines.append(str(q["hint"]))
+    return "\n".join(lines)
+
+
+class Channel:
+    """渠道接口的默认实现。子类只写这个平台真正不同的部分；host 的名字全部调用时现取，测试加载后替换仍能生效。"""
+
+    name = ""
+    id_kind = "user"
+    caps = Caps()
+
+    def __init__(self, host, cfg=None):
+        self.host = host
+        self.cfg = dict(cfg or {})
+        self.caps = caps_copy(self.caps)
+
+    @property
+    def owner_id(self):
+        return str(self.cfg.get("owner_id") or "")
+
+    @property
+    def label(self):
+        labels = getattr(self.host, "CHANNEL_LABEL", {}) or {}
+        return labels.get(self.name, self.name)
+
+    # 生命周期
+    def loops(self):
+        return []
+
+    # 收
+    def normalize(self, raw):
+        if raw is None: return None
+        msg = dict(raw)
+        msg.setdefault("channel", self.name)
+        return msg
+
+    def session_key(self, msg):
+        kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"
+        key = f"{kind}:{msg.get('chat_id', '')}"
+        if self.caps.topics and kind == "grp" and msg.get("thread_id"):
+            key += ":" + str(msg["thread_id"])
+        return self.caps.key_prefix + key
+
+    def owner_session_key(self):
+        return self.caps.key_prefix + "p2p:" + self.owner_id
+
+    def addressed_to_bot(self, msg):
+        if msg.get("sender_type") != "user": return False
+        if self.caps.addressed_only: return bool(msg.get("content") or msg.get("files"))
+        if msg.get("chat_type") == "p2p": return True
+        bot = getattr(self.host, "BOT_OPEN_ID", "")
+        return any((m or {}).get("id") == bot for m in (msg.get("mentions") or []))
+
+    def fetch_context(self, msg, session):
+        return [], msg.get("quoted")
+
+    # 身份
+    def is_owner(self, msg):
+        return bool(self.owner_id) and msg.get("sender_id") == self.owner_id
+
+    def user_name(self, user_id):
+        return str(user_id)
+
+    def mention(self, user_id, name):
+        return f"<@{user_id}>"
+
+    def owner_ref(self):
+        return self.mention(self.owner_id, getattr(self.host, "OWNER_NAME", self.owner_id))
+
+    def chat_is_private(self, chat_id):
+        return bool(chat_id)
+
+    def hook_channel(self):
+        return self.name
+
+    # 发
+    def reply(self, msg, text, in_thread=False, key=None):
+        raise NotImplementedError
+
+    def send(self, chat_id, text, key=None):
+        raise NotImplementedError
+
+    def send_user(self, user_id, text, key=None):
+        raise NotImplementedError
+
+    def thinking_on(self, msg):
+        return None
+
+    def thinking_off(self, msg, handle):
+        return None
+
+    def limit(self, text):
+        if self.caps.max_chars is not None and len(text) > self.caps.max_chars:
+            return text[:self.caps.max_chars]
+        if self.caps.max_bytes is not None:
+            raw = text.encode("utf-8")
+            if len(raw) > self.caps.max_bytes:
+                return raw[:self.caps.max_bytes].decode("utf-8", "ignore")
+        return text
+
+    def _question_target(self, to):
+        to = dict(to or {})
+        if to.get("owner"):
+            return {"user_id": self.owner_id}
+        return to
+
+    def _send_text(self, text, to, key=None):
+        to = self._question_target(to)
+        if to.get("chat_id"): return self.send(to["chat_id"], text, key=key)
+        if to.get("user_id"): return self.send_user(to["user_id"], text, key=key)
+        if self.owner_id: return self.send_user(self.owner_id, text, key=key)
+        return False
+
+    # 提问
+    def ask(self, q, to, key=None):
+        mid = self._send_text(question_text(q), to, key=key)
+        return {"how": "text" if mid is not False else "failed", "mid": mid if isinstance(mid, str) else None, "channel": self.name}
+
+    def resolve(self, q, mid, state_line):
+        return False

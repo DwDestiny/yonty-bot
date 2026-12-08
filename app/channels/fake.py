@@ -1,0 +1,174 @@
+"""假 IM 渠道：不连网、不起线程，收消息和点卡片都走 bridge 的公开入口。
+
+Input:  bridge 模块（host）、config.json 的 channels.fake；receive(text, …) 和 click(mid, …)
+Output: 内存 outbox() 里的中立发送记录；receive 拼出的消息进 host.dispatch，click 拼出的点击进 host.card_handle
+Pos:    新验收和验证 skill 用的内置渠道。能力从配置读，测试可当场改 caps；不依赖 lark-cli、node 或真 IM
+"""
+
+import json
+import time
+import uuid
+
+from .base import Caps, Channel
+
+
+class FakeChannel(Channel):
+    name = "fake"
+    id_kind = "user"
+    caps = Caps(cards=True, card_update=True, reactions=True, typing="reaction", history=False,
+                quote_by_id=True, topics=False, key_prefix="fake:", addressed_only=False, fold=False,
+                async_send=False, max_chars=None, max_bytes=None, id_kind="user")
+
+    def __init__(self, host, cfg=None):
+        super().__init__(host, cfg)
+        self.caps.cards = bool(self.cfg.get("cards", True))
+        self.caps.card_update = bool(self.cfg.get("cards", True))
+        self.caps.reactions = bool(self.cfg.get("reactions", True))
+        self.caps.typing = "reaction" if self.caps.reactions else "none"
+        self.caps.history = bool(self.cfg.get("history", False))
+        self.caps.fold = bool(self.cfg.get("fold", False))
+        self.caps.async_send = bool(self.cfg.get("async_send", False))
+        self.fail_next = bool(self.cfg.get("fail_next", False))
+        self._out = []
+        self._questions = {}
+        self._n = 0
+        self._wrapped = {}
+
+    @property
+    def owner_id(self):
+        return str(self.cfg.get("owner_id") or getattr(self.host, "OWNER_OPEN_ID", "") or "owner")
+
+    def _mid(self):
+        self._n += 1
+        return "fake_out" + str(self._n)
+
+    def _entry(self, op, to="", text="", key=None, **extra):
+        row = {"channel": self.name, "op": op, "to": to, "text": text, "key": key}
+        row.update(extra)
+        self._out.append(row)
+        return row
+
+    def outbox(self):
+        return [dict(x) for x in self._out]
+
+    def clear(self):
+        self._out.clear()
+
+    def _would_send(self):
+        return not self.fail_next
+
+    def reply(self, msg, text, in_thread=False, key=None):
+        if not self._would_send(): return False
+        mid = self._mid()
+        self._entry("reply", msg.get("chat_id", ""), text, key, chat_id=msg.get("chat_id", ""),
+                    message_id=mid, in_reply_to=msg.get("message_id", ""), in_thread=bool(in_thread))
+        return mid
+
+    def send(self, chat_id, text, key=None):
+        if not self._would_send(): return False
+        mid = self._mid()
+        self._entry("send", chat_id, text, key, chat_id=chat_id, message_id=mid)
+        return mid
+
+    def send_user(self, user_id, text, key=None):
+        if not self._would_send(): return False
+        mid = self._mid()
+        self._entry("send_user", user_id, text, key, user_id=user_id, message_id=mid)
+        return mid
+
+    def thinking_on(self, msg):
+        if not self.caps.reactions: return None
+        handle = "think-" + msg.get("message_id", "")
+        self._entry("thinking_on", msg.get("chat_id", ""), "", None, message_id=msg.get("message_id", ""), handle=handle)
+        return handle
+
+    def thinking_off(self, msg, handle):
+        if handle:
+            self._entry("thinking_off", msg.get("chat_id", ""), "", None, message_id=msg.get("message_id", ""), handle=handle)
+
+    def ask(self, q, to, key=None):
+        to = self._question_target(to)
+        if not self.caps.cards:
+            return super().ask(q, to, key=key)
+        if not self._would_send(): return {"how": "failed", "mid": None, "channel": self.name}
+        mid = self._mid()
+        self._questions[mid] = {"question": dict(q), "to": dict(to)}
+        self._entry("ask", to.get("chat_id") or to.get("user_id") or "", q.get("title", ""), key,
+                    message_id=mid, question=dict(q))
+        return {"how": "card", "mid": mid, "channel": self.name}
+
+    def resolve(self, q, mid, state_line):
+        if not self.caps.card_update: return False
+        self._entry("resolve", "", state_line, None, message_id=mid, question=dict(q))
+        return True
+
+    def normalize(self, raw):
+        if raw is None: return None
+        msg = dict(raw)
+        msg.setdefault("channel", self.name)
+        return msg
+
+    def receive(self, text, sender=None, chat="fake_p", chat_type="p2p", **extra):
+        """拼一条完整的进群消息并交给 host.dispatch。返回这条消息，调用方能拿 message_id 核对后续。"""
+        msg = {"channel": self.name, "sender_id": sender or self.owner_id, "sender_type": "user",
+               "chat_id": chat, "chat_type": chat_type, "content": text,
+               "message_id": "fake_in_" + uuid.uuid4().hex[:10], "create_time": str(int(time.time() * 1000)),
+               "message_type": "text", "mentions": extra.pop("mentions", [])}
+        msg.update(extra)
+        self._attach_host()
+        self.host.dispatch(msg)
+        return msg
+
+    def _wrap(self, name, wrapper):
+        cur = getattr(self.host, name, None)
+        if cur is None: return
+        if getattr(cur, "_fake_channel_wrap", False): return
+        setattr(wrapper, "_fake_channel_wrap", True)
+        setattr(wrapper, "_fake_channel_inner", cur)
+        setattr(self.host, name, wrapper)
+        self._wrapped[name] = wrapper
+
+    def _attach_host(self):
+        """桥接期核心还不认识 fake：在它回复时把同一条发送也录进 outbox，再调原函数。只包公开入口，不改调用处。"""
+        host = self.host
+
+        def reply(ev, text, in_thread=False, key=None):
+            inner = getattr(reply, "_fake_channel_inner")
+            out = inner(ev, text, in_thread, key=key)
+            if ev.get("channel") == self.name and out is not False:
+                self._entry("reply", ev.get("chat_id", ""), text, key, chat_id=ev.get("chat_id", ""),
+                            message_id=out if isinstance(out, str) else "", in_reply_to=ev.get("message_id", ""),
+                            in_thread=bool(in_thread), mirrored=True)
+            return out
+        reply._fake_channel_wrap = True
+        self._wrap("reply", reply)
+
+    def _option_value(self, mid, option):
+        if isinstance(option, dict): return option
+        if isinstance(option, str):
+            try:
+                value = json.loads(option)
+                if isinstance(value, dict): return value
+            except ValueError:
+                pass
+        q = (self._questions.get(mid) or {}).get("question") or {}
+        options = q.get("options") or []
+        if isinstance(option, int) and 1 <= option <= len(options):
+            return dict((options[option - 1] or {}).get("value") or {})
+        return {}
+
+    def click(self, mid, option=1, by=None, chat=None):
+        """点一张提问卡片。option 是 1 起始的选项序号，或直接给按钮值 dict；不绕过 card_handle 的核对。"""
+        value = self._option_value(mid, option)
+        stored = self._questions.get(mid) or {}
+        to = stored.get("to") or {}
+        ev = {"event_id": "fake_click_" + uuid.uuid4().hex[:10], "operator_id": by or self.owner_id,
+              "chat_id": chat or to.get("chat_id") or to.get("user_id") or self.owner_id,
+              "message_id": mid, "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True)}
+        self.host.card_handle(ev)
+        return ev
+
+    def send_result(self, ref, ok=True, error=""):
+        ev = {"type": "sent", "ref": ref, "ok": ok}
+        if error: ev["error"] = error
+        return self.host.wecom_sent(ev)

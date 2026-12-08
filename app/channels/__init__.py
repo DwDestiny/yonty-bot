@@ -1,0 +1,103 @@
+"""渠道登记表：一个 IM 一行；对外的模块级入口。
+
+Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
+Output: get/of/by_key/owner_default/owner_channel/enabled/start/text_of
+Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字抛 KeyError，不悄悄退回飞书
+"""
+
+import threading
+
+from .base import Channel, Caps, question_text
+from .feishu import FeishuChannel
+from .wecom import WecomChannel
+from .fake import FakeChannel
+
+CHANNELS = {"feishu": FeishuChannel, "wecom": WecomChannel, "fake": FakeChannel}   # 加一个 IM 就是加一行
+
+_HOST = None
+_CFG = {}
+_OBJECTS = {}
+
+
+def bind(host, cfg=None):
+    """把登记表绑到一个实例的 bridge 上。每个实例加载自己的 channels 包副本，所以这里的模块级状态不跨实例串。"""
+    global _HOST, _CFG
+    _HOST = host
+    _CFG = cfg or {}
+    _OBJECTS.clear()
+
+
+def _host():
+    if _HOST is None: raise RuntimeError("channels registry is not bound")
+    return _HOST
+
+
+def _channel_cfg(name):
+    return dict(((_CFG.get("channels") or {}).get(name)) or {})
+
+
+def get(name):
+    """按登记表取渠道对象；没有这个名字抛 KeyError。"""
+    if name not in CHANNELS: raise KeyError(name)
+    if name not in _OBJECTS:
+        _OBJECTS[name] = CHANNELS[name](_host(), _channel_cfg(name))
+    return _OBJECTS[name]
+
+
+def of(d, default="feishu"):
+    """事件 / origin / requester 字典 → 渠道。没有 channel 字段时按今天的缺省取飞书。"""
+    return get((d or {}).get("channel") or default)
+
+
+def by_key(key):
+    """会话键 → 渠道：wx: 企微、fake: 假 IM；不带前缀的是飞书。"""
+    key = key or ""
+    if key.startswith("wx:"): return get("wecom")
+    if key.startswith("fake:"): return get("fake")
+    return get("feishu")
+
+
+def owner_default():
+    """主人的默认渠道：飞书开着是 feishu，不然 wecom（保留今天两种缺省里的主人缺省）。"""
+    return "feishu" if getattr(_host(), "FEISHU_ON", False) else "wecom"
+
+
+def owner_channel(preferred, tries=0):
+    """私聊主人实际走哪个渠道，一个都没配返回 None。逻辑就是今天 bridge_commands.owner_channel 的。"""
+    host = _host()
+    wecom = getattr(host, "WECOM", {}) or {}
+    on = {"wecom": wecom.get("enabled") and wecom.get("owner_userid"),
+          "feishu": getattr(host, "FEISHU_ON", False) and getattr(host, "OWNER_OPEN_ID", "")}
+    order = ["wecom", "feishu"] if preferred == "wecom" else ["feishu", "wecom"]
+    cs = [c for c in order if on[c]]
+    return cs[tries % len(cs)] if cs else None
+
+
+def enabled():
+    """实例配置里开了的渠道，顺序照配置；登记表里有而配置没写的排在后面。飞书缺省开，其余缺省关。"""
+    host = _host()
+    cfg = getattr(host, "CHANNELS", {}) or {}
+    names = list(cfg)
+    names += [n for n in CHANNELS if n not in names]
+    out = []
+    for name in names:
+        if name not in CHANNELS: continue
+        if (cfg.get(name) or {}).get("enabled", name == "feishu"):
+            out.append(get(name))
+    return out
+
+
+def start(stopping):
+    """起各开了的渠道声明的常驻线程。MR1 不把 main 换到这里；这个入口先给后续合并请求用。"""
+    threads = []
+    for ch in enabled():
+        for fn in ch.loops():
+            t = threading.Thread(target=fn, args=(stopping,), daemon=True)
+            t.start()
+            threads.append(t)
+    return threads
+
+
+def text_of(q):
+    """提问的文字版（退化用）。"""
+    return question_text(q)
