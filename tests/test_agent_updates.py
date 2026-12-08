@@ -4,9 +4,11 @@ Input:  test_accept_flow 的临时实例；各家程序的 --version、--help、
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 import shutil
@@ -1450,7 +1452,7 @@ class SharedDirTest(Base):
         self.assertEqual(self.au.argv0('agy', self.conf['agy']), [os.path.realpath(outside['1.5.0'])])
 
     def test_claude_code_live_version_outside_the_base_is_still_used_and_left_alone(self):
-        """Claude Code（updates.py 管）同一规矩：记录里的 claude_bin 指向版本根目录以外的目录也照用，换上一版时它的目录不动。"""
+        """Claude Code（updates.py 管）同一规矩：记录里的 claude_bin 指向版本根目录以外的目录也照用，换上一版时它的目录不动（清理只看版本根目录下的）。"""
         up, path0 = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', path0)
         self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(up.BASE, '2.2.0'))
         old = os.path.join(self.dir, 'elsewhere', 'claude', '2.1.0', 'node_modules', '.bin')
@@ -1459,7 +1461,7 @@ class SharedDirTest(Base):
         new = up.claude_exe('2.2.0'); os.makedirs(new); open(os.path.join(new, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(new, 'claude'), 0o755)
         up.use_claude('2.2.0')
         self.assertTrue(os.path.exists(os.path.join(old, 'claude')), '上一版的目录不动')
-        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': os.path.join(new, 'claude'), 'prev': None}, '在用的是新换上的那一版')
+        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': os.path.join(new, 'claude'), 'prev': {'v': '2.1.0', 'bin': os.path.join(old, 'claude')}}, '在用的是新换上的那一版；上一版按记下的路径记（版本号从路径尾巴取），回滚时换回它')
 
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
@@ -1474,6 +1476,78 @@ for line in sys.stdin:
     r = {'error': {'message': %r}} if m['method'] == 'session/new' else {'result': {'protocolVersion': 1}}
     print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], **r}), flush=True)
 """
+
+
+class SharedInstancesTest(Base):
+    """第五轮第 B 条：版本目录是同一个系统用户下的实例共用的一份。每个实例在共享目录的 .instances/ 下登记自己；登记着的不止一个实例（目录都还在）时，
+    清理旧版本一个都不删（别的实例在用哪一版、它的任务钉着哪一版这里查不到），告诉主人一次；只有一个实例（别的登记的目录已经没了）照常清。"""
+    SENTENCE = '同一用户下有几个实例在共用 Agent 版本目录，旧版本不自动清理'
+
+    def iso_bins(self, name='agy', versions=('1.1.0', '1.2.0', '1.4.0', '1.5.0')):
+        out = {}
+        for v in versions:
+            p = os.path.join(self.au.iso_dir(name, v), name); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); out[v] = p
+        return out
+
+    def registry(self):
+        """共享目录下登记着的 实例目录 -> 文件名。"""
+        d = os.path.join(self.au.ISO_BASE, self.au.INSTANCES)
+        return {open(os.path.join(d, f)).read().strip(): f for f in os.listdir(d) if re.fullmatch(r'[0-9a-f]{16}', f)} if os.path.isdir(d) else {}
+
+    def other_instance(self, sub='other'):
+        """共用这个目录的另一个实例：登记一个文件（名字是它实例目录真实路径的哈希、内容是真实路径），实例目录在。"""
+        p = os.path.join(self.dir, sub); os.makedirs(p, exist_ok=True)
+        d = os.path.join(self.au.ISO_BASE, self.au.INSTANCES); os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, hashlib.sha1(os.path.realpath(p).encode()).hexdigest()[:16]), 'w') as f: f.write(os.path.realpath(p))
+        return p
+
+    def test_this_instance_registers_itself_and_a_single_instance_cleans_up_as_usual(self):
+        pins = self.iso_bins(); self.au.service_pins = lambda: []
+        self.assertEqual(self.registry(), {}, '还没往共享目录里装过的：不去建登记目录')
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0'], 'prev': {'v': '1.4.0', 'bin': pins['1.4.0']}})
+        self.au.prune('agy', keep=2)
+        self.assertEqual(self.registry(), {os.path.realpath(self.au.ROOT): hashlib.sha1(os.path.realpath(self.au.ROOT).encode()).hexdigest()[:16]}, '清理时把自己登记上：实例目录的真实路径')
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, {'1.4.0', '1.5.0'}, '只登记着这一个实例：照原规矩清')
+
+    def test_nothing_is_cleaned_up_while_another_instance_shares_the_directory(self):
+        pins = self.iso_bins(); self.au.service_pins = lambda: []
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0'], 'prev': {'v': '1.4.0', 'bin': pins['1.4.0']}})
+        rdy = os.path.join(self.au.iso_dir('agy', '1.6.0'), 'agy'); os.makedirs(os.path.dirname(rdy))
+        with open(rdy, 'w') as f: f.write('#!/bin/sh\n')
+        self.other_instance()
+        self.assertTrue(self.au.shared_hold(), '别的实例的目录还在：算共用')
+        self.au.prune('agy', keep=2); self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, set(pins), '清理旧版：一个都不删')
+        self.au.note('agy', ready={'v': '1.6.0', 'bin': rdy, 'steps': []}); self.au.drop_ready('agy')
+        self.assertIsNone(self.au.state()['agents']['agy'].get('ready'), '自己的记录照旧丢'); self.assertTrue(os.path.exists(rdy), '别的实例可能正在用这个目录：不删')
+
+    def test_claude_code_cleanup_stops_too(self):
+        """Claude Code（updates.use_claude 清理，经 bridge 接上的 updates.shared_hold）同一规矩：共用着一个都不删；别的实例的目录没了，照常只留两代。"""
+        up, orig = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        bins = {v: os.path.join(up.claude_exe(v), 'claude') for v in ('2.1.0', '2.2.0', '2.3.0')}
+        for p in bins.values(): os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'w').write('#!/bin/sh\n')
+        up.use_claude('2.1.0'); up.use_claude('2.2.0'); self.other_instance(); up.use_claude('2.3.0')
+        self.assertTrue(os.path.exists(bins['2.1.0']), '共用着：两代以外的旧版目录也不删')
+        shutil.rmtree(os.path.join(self.au.ISO_BASE, self.au.INSTANCES)); shutil.rmtree(self.other_instance('removed'))
+        up.use_claude('2.2.0')
+        self.assertFalse(os.path.exists(bins['2.1.0']), '别的实例的目录没了：照常只留两代')
+
+    def test_a_registered_instance_whose_dir_is_gone_does_not_count(self):
+        pins = self.iso_bins(); self.au.service_pins = lambda: []
+        p = self.other_instance('removed'); shutil.rmtree(p)
+        self.assertFalse(self.au.shared_hold(), '登记着、实例目录已经没了：不算共用')
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0'], 'prev': {'v': '1.4.0', 'bin': pins['1.4.0']}})
+        self.au.prune('agy', keep=2)
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, {'1.4.0', '1.5.0'}, '只剩这一个实例：照原规矩清')
+
+    def test_the_owner_is_told_once(self):
+        self.other_instance(); told = []
+        tick = lambda send: self.au.tick({'enabled': True}, self.conf, lambda t: told.append(t) or send, self.decide)
+        tick(False); self.assertEqual(len(told), 1); self.assertIn(self.SENTENCE, told[0])
+        self.assertFalse(self.au.state().get('shared_told'), '没发成不记')
+        tick(True); tick(True)
+        self.assertEqual([x for x in told if self.SENTENCE in x], [told[0], told[1]], '没发成的那一次不算：发成了记下，以后不再发'); self.assertTrue(self.au.state().get('shared_told'))
 
 
 class IssueDraftTest(Base):

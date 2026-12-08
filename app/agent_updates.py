@@ -9,9 +9,10 @@ Pos:    只由服务进程用，会话和任务触发不了。检测不装东西
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
         在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程；Claude Code 也是这一份，updates.use_claude 经 claude_live 写）；
-        清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）。
+        清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）；
+        版本目录是同一个系统用户下的实例共用的一份：共用着的实例不止一个（共享目录 .instances/ 下登记的）就一个都不删，告诉主人一次（shared_hold、shared_note）。
 """
-import copy, importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
+import copy, hashlib, importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -235,6 +236,40 @@ def configured(agents_conf):
 
 
 def label(name): return (entries().get(name) or {}).get("label") or name
+
+
+def inst_key():
+    """这个实例登记进共用目录的身份：实例目录的真实路径，和它对应的文件名（路径的哈希前 16 位）。一个实例一个文件，各写各的，不用锁。"""
+    r = os.path.realpath(ROOT)
+    return r, hashlib.sha1(r.encode("utf-8")).hexdigest()[:16]
+
+
+def shared_hold():
+    """共用 Agent 版本目录（ISO_BASE；Claude Code 的 BASE 在同一个共享目录下）的实例是不是不止一个：是就返回 True，清理旧版本这一轮一个都不删——
+    别的实例在用哪一版、它的任务钉着哪一版这里查不到，删了就是删掉它正在用的。每个实例在 <共享目录>/.instances/ 下登记自己（inst_key）；
+    登记了、而且实例目录还在的才算数（目录没了的是拆掉的实例）。共享目录还不存在（这个用户下还没装过独立目录版）不算共用，也不去建它。
+    登记不上、读不出来：拿不准，当作共用（不删）。每次调用顺手把自己登记上、登记变了的（实例目录挪过）重写。"""
+    if not os.path.isdir(ISO_BASE): return False
+    me, key = inst_key()
+    d = os.path.join(ISO_BASE, INSTANCES)
+    mine = os.path.join(d, key)
+    try:
+        os.makedirs(d, exist_ok=True)
+        if not os.path.exists(mine) or fsio.read(mine).decode("utf-8") != me: fsio.write(mine, me)
+        for f in os.listdir(d):
+            if not re.fullmatch(r"[0-9a-f]{16}", f) or f == key: continue   # 自己的那一个、写到一半的临时名（结尾 .tmp）不算
+            p = fsio.read(os.path.join(d, f)).decode("utf-8").strip()
+            if not p or os.path.isdir(p): return True
+        return False
+    except OSError as e:
+        log.warning("instances sharing the Agent version directory not checked: %s", e)
+        return True
+
+
+def shared_note(tell, lang):
+    """共用着（shared_hold）就告诉主人一次“同一用户下有几个实例在共用 Agent 版本目录，旧版本不自动清理”：发成了才记（记录顶上的 shared_told），以后不再发。"""
+    if state().get("shared_told") or not shared_hold(): return
+    if tell(tr("agents.shared.hold", lang)): put_top(shared_told=time.time())
 
 
 def live(name, d=None):
@@ -740,6 +775,7 @@ def drop_ready(name, rdy=None):
     note(name, ready=None)
     d, lv = ver_dir(name, rdy), live(name)
     if not d: return   # 记录里的程序路径对不上任何一处版本目录：拿不准目录在哪，不删
+    if shared_hold(): return   # 共用这个版本目录的实例不止一个：别的实例可能正在用它，不删（同 prune）
     keep = held_dirs(name, lv)
     if name == "claude":
         if not updates: return   # Claude Code 的目录归 updates.py 管：没接上就不动
@@ -797,6 +833,7 @@ def prune(name, keep=KEEP):
     Claude Code 的目录归 updates.py 管（同一个规矩），这里不动。"""
     if name == "claude": return
     state()   # 版本记录读不出来就不删（RecordBroken）：哪一版在用、哪一版是上一版都拿不准
+    if shared_hold(): return   # 共用这个版本目录的实例不止一个：别的实例在用哪一版、它的任务钉着哪一版这里查不到，旧版本这一轮一个都不删（tick 会告诉主人一次）
     lv = live(name)
     hold = held_dirs(name, lv)
     base = os.path.dirname(iso_dir(name, "0"))
@@ -1072,6 +1109,7 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     if not cfg.get("enabled", True): return
     try: state()
     except RecordBroken as e: return broken_tell(tell, lang, e)   # 版本记录坏了：这一拍什么都不做（不查、不换、不删），告诉主人坏了、在哪、怎么办
+    shared_note(tell, lang)   # 共用 Agent 版本目录的实例不止一个：旧版本不自动清理，告诉主人一次
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
     for r in rows(agents_conf):
@@ -1252,6 +1290,7 @@ def _request_update(name, agents_conf, running, meta, tell, decide=None, lang="z
     if unknown: return False, tr("agents.roll.running_unknown", lang, label=ent.get("label") or name, name=name)   # 查不了当作有在跑：不开始
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
     if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
+        shared_note(tell, lang)   # 换完要清理旧版本：共用着目录就不清，说一次（/updates 关着时 tick 不说，这里也说）
         if not claim(name): return False, tr("agents.roll.busy_self", lang, label=ent.get("label") or name, name=name)   # 服务已经自己开始了、或上一次的命令还在装
         try: bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
         except Exception: note(name, rolling=None); raise

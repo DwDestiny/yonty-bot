@@ -52,6 +52,7 @@ TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": 
          "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": "随 yonty-bot 的版本走"}, "gh": {"bin": "gh", "note": "在终端按官方说明装"}}
 KEEP = 2   # Claude Code 独立目录留几个版本
 BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")   # Claude Code 的各版装进 <这里>/<版本>/：跟 agent_updates.ISO_BASE 同一个共享目录，同一个系统用户下的实例共用一份
+shared_hold = None   # bridge 加载后放进来（agent_updates.shared_hold）：共用这个版本目录的实例不止一个就返回 True——清理旧版本一个都不删；没接上（不在服务里）就是查不了，同样不删
 pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
 live_note = None   # bridge 加载后放进来（agent_updates.claude_live）：换上的这一版记进 state/agents-versions.json 的 live——在用的版本记在盘上，任务 runner 读盘取，不靠服务起它时的 PATH
 
@@ -246,6 +247,7 @@ def use_claude(v, exe_dir=None):
     path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not p.startswith(BASE + os.sep)]
     os.environ["PATH"] = os.pathsep.join([exe] + path)
     if not os.path.isdir(BASE): return   # 约定位置下还没有装过任何一版：没什么可清
+    if shared_hold is None or shared_hold(): return   # 共用这个版本目录的实例不止一个：别的实例在用哪一版这里查不到，一个都不删；没接上查的函数（不在服务里）就是查不了，同样不删
     s = state()
     keep = {ver_dir(x) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}   # 在用的、上一版的版本目录：按记下的路径
     vs = sorted((x for x in os.listdir(BASE) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)
