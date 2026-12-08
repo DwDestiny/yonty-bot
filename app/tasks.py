@@ -559,10 +559,13 @@ REVIEW = "评审"
 # 模型策略的缺省值，代码里只有这一份。实例的 tasks.model_policy 写了哪项就盖哪项；形状不对的整段按这份走（_effective_policy），/status 和启动报配置错（policy_problem_lines）。
 # 三档：1 sonnet medium，从这里起步；2 opus medium，验证没过两次或被退回两次才升，画面活从这里起步；3 opus xhigh，前两档解决不了的疑难（max 只在主人点名时用）。风险分只记录，不定档
 # auto_roles：这些角色的模型由服务定，有验证命令、在本机跑的先用第一档，验证过不了再升
+# 三件事各管各的键：手写 opus 留不留看 opus_start.allow_roles，画面活起步对哪些角色不用看 craft_skip_roles，验证没过能不能自动升档看 auto_up_skip_roles
 # 云端不自动升档、不换人是执行方式的边界，不在这里；角色的起步模型只在 实例/roles/<角色>.md，也不在这里
 MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "opus", "effort": "medium"}, {"model": "opus", "effort": "xhigh"}), "auto_roles": ("", "开发"), "cap": {"sonnet": "high", "opus": "medium"},
-                "opus_start": {"allow_roles": (REVIEW,), "fallback": {"model": "sonnet", "effort": "high"}},   # 这些角色写了 opus 才听；别的改成 fallback
+                "opus_start": {"allow_roles": (REVIEW,), "fallback": {"model": "sonnet", "effort": "high"}},   # 这些角色手写 opus 才照写；别的改成 fallback。只管这一件事
                 "craft": {"model": "opus", "effort": "medium", "keep_efforts": ("xhigh", "max")},   # 画面活的起步；写明这几档的不盖掉
+                "craft_skip_roles": (REVIEW,),   # 画面活起步不对这些角色用：照它自己写的走
+                "auto_up_skip_roles": (REVIEW,),   # 这些角色验证没过、被退回也不自动升档
                 "escalation_budget": {"model": "opus", "xhigh_factor": 2}}   # 升档时预算按这个模型估，升到 xhigh 再乘几
 AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
 
@@ -599,14 +602,15 @@ def _policy_problems(cfg):
         if not isinstance(mp, dict): bad(K, "object")
         else:
             for k in mp:
-                if k not in MODEL_POLICY: bad(f"{K}.{k}", "unknown_key")
+                if k not in MODEL_POLICY and not str(k).startswith("_"): bad(f"{K}.{k}", "unknown_key")   # 下划线开头的是注释（_说明），跟 tasks.agents 一样
             if "tiers" in mp:
                 ts = mp["tiers"]
                 if not isinstance(ts, list): bad(K + ".tiers", "list")
                 elif not 1 <= len(ts) <= 4: bad(K + ".tiers", "tiers", n=len(ts))
                 else:
                     for i, x in enumerate(ts, 1): model_effort(f"{K}.tiers[{i}]", x)
-            if "auto_roles" in mp and not _is_strs(mp["auto_roles"]): bad(K + ".auto_roles", "string_list")
+            for k in ("auto_roles", "craft_skip_roles", "auto_up_skip_roles"):
+                if k in mp and not _is_strs(mp[k]): bad(K + "." + k, "string_list")
             if "cap" in mp:
                 if not isinstance(mp["cap"], dict): bad(K + ".cap", "object")
                 else:
@@ -663,9 +667,10 @@ def policy_problem_lines(cfg, lang=None):
             for key, ident, kw in _policy_problems(cfg)]
 
 def _effective_policy(t):
-    """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。"""
+    """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。下划线开头的键是注释，不带上。"""
     mp = t.get("model_policy")
-    return dict(MODEL_POLICY, **mp) if isinstance(mp, dict) and not _policy_problems({"tasks": {"model_policy": mp, "models": t.get("models")}}) else MODEL_POLICY
+    mp = {k: v for k, v in mp.items() if not str(k).startswith("_")} if isinstance(mp, dict) else mp
+    return {**MODEL_POLICY, **mp} if isinstance(mp, dict) and not _policy_problems({"tasks": {"model_policy": mp, "models": t.get("models")}}) else MODEL_POLICY
 
 MP = _effective_policy(T)   # 生效的模型策略；TIERS、AUTO_ROLES 是它的两个视图
 TIERS, AUTO_ROLES = tuple(MP["tiers"]), tuple(MP["auto_roles"])
@@ -677,14 +682,14 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。
     这里说的都是缺省值：档位链、哪些角色由服务定、封顶、哪些角色能从 opus 起步、画面活起步都在 tasks.model_policy（生效的是 MP），见 MODEL_POLICY。"""
     start, allow, cr, fb = MP["tiers"], MP["opus_start"]["allow_roles"], MP["craft"], MP["opus_start"]["fallback"]
-    craft = craft and role not in allow and cr["model"] in {x["model"] for x in start} and cr["model"] in MODELS   # 画面活的起步模型不在档位链里、或不在 tasks.models 里就不另起
+    craft = craft and role not in MP["craft_skip_roles"] and cr["model"] in {x["model"] for x in start} and cr["model"] in MODELS   # 画面活起步不对 craft_skip_roles 里的角色用；起步模型不在档位链里、或不在 tasks.models 里就不另起
     hard = effort if effort in cr["keep_efforts"] else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
     if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {x["model"] for x in start} <= set(MODELS):
         if not forced:
             model, effort = cap_tier(model or ((roles().get(role) or {}).get("model") or "" if effort else ""), effort)   # 只写思考档的，按角色的模型算
             if craft: model, effort = cr["model"], hard or cr["effort"]
-            elif model == "opus" and role not in allow: model, effort = fb["model"], fb["effort"]   # 除 opus_start.allow_roles、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
-        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role not in allow and ex != "cloud" else {})}
+            elif model == "opus" and role not in allow: model, effort = fb["model"], fb["effort"]   # 手写 opus 只在 opus_start.allow_roles 里的角色照写，别的改成 fallback；要 opus 靠验证不过升档，或主人指定
+        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role not in MP["auto_up_skip_roles"] and ex != "cloud" else {})}   # 能不能自动升档只看 auto_up_skip_roles（云端一律不升）
     return {"model": cr["model"], "effort": hard or cr["effort"], "auto_model": True} if craft else dict(start[0], auto_model=True)
 
 def craft_of(v):

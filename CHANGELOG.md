@@ -13,7 +13,7 @@
 ## [未发布]
 
 ### 新增
-- 模型策略进配置：`tasks.model_policy` 管服务自动定档和升档，不用再改代码。`tiers` 是档位链（1 到 4 档），`auto_roles` 是模型由服务定的角色，`cap` 是思考档的封顶，`opus_start` 是哪些角色能从 opus 起步、别的角色改成哪一档，`craft` 是画面活的起步，`escalation_budget` 是升档时按哪个模型估预算、升到 xhigh 再乘几。不写时和以前逐例相同，完整样例在 `app/config.example.json`，字段见 [docs/config.md](docs/config.md)。写错不拦启动：`/status` 和启动后给主人的第一条消息报哪个键错，这一段整段按内置缺省处理。云端任务不自动升档是执行方式的边界，不进配置。
+- 模型策略进配置：`tasks.model_policy` 管服务自动定档和升档，不用再改代码。`tiers` 是档位链（1 到 4 档），`auto_roles` 是模型由服务定的角色，`cap` 是思考档的封顶，`opus_start` 是手写 opus 对哪些角色照写、别的角色改成哪一档（只管这一件事），`craft` 是画面活的起步，`craft_skip_roles`、`auto_up_skip_roles` 是哪些角色不做画面活起步、不自动升档（三件事各看各的键，缺省都只有评审），`escalation_budget` 是升档时按哪个模型估预算、升到 xhigh 再乘几。不写时和以前逐例相同，完整样例在 `app/config.example.json`，字段见 [docs/config.md](docs/config.md)。写错不拦启动：`/status` 和启动后给主人的第一条消息报哪个键错，这一段整段按内置缺省处理。云端任务不自动升档是执行方式的边界，不进配置。
 - `tasks.auto_assign`（自动选智能体的候选、角色、前端和风险词表、风险分阈值、熔断数）：现在只校验形状，写了不生效，自动选仍按内置规矩；写错照样在 `/status` 报。
 - Yonty Bot 自己有新版的提醒写全了：从哪版到哪版、这一版在更新日志里的前几条、升级等不等在跑的任务、有没有人工步骤，发 `/upgrade` 升。主人私聊的 `/status` 里也多一行“有新版 X，发 /upgrade 升”。每天查一次源码仓库的 `VERSION`、`UPGRADE.json`，查不到只记一条决策日志、保留上次的结果。
 - 新开关 `updates.auto_patch`（缺省关）：开了以后，Yonty Bot 自己的补丁版在没有人工步骤、`UPGRADE.json` 不要求等任务（或者已经没有在跑的任务）、没有对话在用时自动走 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。

@@ -2370,10 +2370,14 @@ class ModelPolicyTest(unittest.TestCase):
         ex = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
         self.assertEqual(ex['tasks']['resources']['default_small_gb'], 2)
         self.assertEqual(ex['team'], {'max_parallel': 4, 'max_tasks': 8, 'max_reviews': 2, 'brief_check': True, 'workflow': ''})
-        self.assertEqual(ex['tasks']['model_policy'], {'tiers': [{'model': 'sonnet', 'effort': 'medium'}, {'model': 'opus', 'effort': 'medium'}, {'model': 'opus', 'effort': 'xhigh'}],
+        self.assertEqual(ex['tasks']['model_policy'], {'_说明': ex['tasks']['model_policy']['_说明'],
+                         'tiers': [{'model': 'sonnet', 'effort': 'medium'}, {'model': 'opus', 'effort': 'medium'}, {'model': 'opus', 'effort': 'xhigh'}],
                          'auto_roles': ['', '开发'], 'cap': {'sonnet': 'high', 'opus': 'medium'},
                          'opus_start': {'allow_roles': ['评审'], 'fallback': {'model': 'sonnet', 'effort': 'high'}},
-                         'craft': {'model': 'opus', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}, 'escalation_budget': {'model': 'opus', 'xhigh_factor': 2}})
+                         'craft': {'model': 'opus', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}, 'craft_skip_roles': ['评审'], 'auto_up_skip_roles': ['评审'],
+                         'escalation_budget': {'model': 'opus', 'xhigh_factor': 2}})
+        self.assertEqual(set(policy_module(self).MODEL_POLICY), set(ex['tasks']['model_policy']) - {'_说明'})   # 样例把每个键都列全，缺省值和代码里的一份相同
+        for k in ('craft_skip_roles', 'auto_up_skip_roles'): self.assertEqual(list(policy_module(self).MODEL_POLICY[k]), ex['tasks']['model_policy'][k])
         doc = (TEMPLATES.parent / 'docs' / 'config.md').read_text(encoding='utf-8')
         for text in ('`tasks.resources.default_small_gb` | `2`', '`max_parallel` 4', '`max_tasks` 8', '`max_reviews` 2', '`brief_check` true', '`tasks.model_policy`', '`tasks.auto_assign`'):
             self.assertIn(text, doc)
@@ -2420,6 +2424,37 @@ class ModelPolicyTest(unittest.TestCase):
                          ({'auto_assign': {'risk_above': nan}}, 'tasks.auto_assign.risk_above'),
                          ({'auto_assign': {'infra_stop': inf}}, 'tasks.auto_assign.infra_stop')):
             self.assertTrue(any(key in x for x in policy_module(self).policy_problem_lines({'tasks': cfg})), key)
+
+    def test_opus_start_allow_roles_only_governs_written_opus(self):
+        """审查 3：opus_start.allow_roles 只管“手写 opus 留不留”，不连带画面活起步和自动升档；三件事各看各的键，改一个不带另外两个。"""
+        def policy(**kw):
+            return policy_module(self, lambda c: c['tasks'].update(model_policy=kw))
+        craft_up, craft = {'model': 'opus', 'effort': 'medium', 'auto_model': False, 'auto_up': True}, {'model': 'opus', 'effort': 'medium', 'auto_model': False}
+        fb = {'model': 'sonnet', 'effort': 'high'}
+        pm = policy(opus_start={'allow_roles': ['评审', '产品'], 'fallback': fb}).pick_model
+        self.assertEqual(pm('产品', '', '', 'opus', 'medium'), {'model': 'opus', 'effort': 'medium', 'auto_model': False, 'auto_up': True})   # 手写 opus 留下；加进名单不等于关掉自动升档
+        self.assertEqual(pm('产品', 'npm test', '', craft='宣传片'), craft_up)   # 也不等于关掉画面活起步
+        self.assertEqual(pm('产品', 'npm test', 'cloud', craft='宣传片'), craft)
+        pm = policy(opus_start={'allow_roles': [], 'fallback': fb}).pick_model
+        self.assertEqual(pm('评审', '', '', 'opus', 'medium'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})   # 移出名单：手写 opus 改成 fallback
+        self.assertEqual(pm('评审', 'x', '', craft='宣传片'), {'model': '', 'effort': '', 'auto_model': False})   # 评审照旧不做画面活起步（craft_skip_roles 没动）
+        self.assertEqual(pm('产品', '', '', 'opus', 'medium'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False, 'auto_up': True})   # 评审照旧不升档，产品照旧能升：都不随 allow_roles 变
+        pm = policy(craft_skip_roles=['开发'], auto_up_skip_roles=[]).pick_model
+        self.assertEqual(pm('评审', 'x', '', craft='宣传片'), craft_up)   # 评审的画面活起步只看 craft_skip_roles
+        self.assertEqual(pm('开发', 'npm test', '', craft='宣传片'), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(pm('评审', '', '', 'opus', 'high'), {'model': 'opus', 'effort': 'medium', 'auto_model': False, 'auto_up': True})   # 评审能不能升档只看 auto_up_skip_roles；手写 opus 留不留还是看 allow_roles
+        self.assertEqual(pm('评审', 'npm test', 'cloud'), {'model': '', 'effort': '', 'auto_model': False})   # 云端一律不自动升档，哪个键都改不了
+        pm = policy(craft_skip_roles=[], auto_up_skip_roles=['产品']).pick_model
+        self.assertEqual(pm('开发', 'npm test', '', craft='宣传片'), {'model': 'opus', 'effort': 'medium', 'auto_model': True})   # 自动定档的角色也看 craft_skip_roles
+        self.assertEqual(pm('产品', 'npm test', '', craft='宣传片'), craft)
+        self.assertEqual(pm('产品', '', '', 'sonnet', 'high'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})
+        self.assertEqual(pm('排查', '', '', 'sonnet', 'high'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False, 'auto_up': True})
+        for cfg, key in (({'craft_skip_roles': '评审'}, 'tasks.model_policy.craft_skip_roles'), ({'auto_up_skip_roles': [1]}, 'tasks.model_policy.auto_up_skip_roles')):
+            self.assertTrue(any(key in x for x in policy_module(self).policy_problem_lines({'tasks': {'model_policy': cfg}})), key)
+        noted = {'craft_skip_roles': '评审', '_说明': '注释不算键'}
+        lines = policy_module(self).policy_problem_lines({'tasks': {'model_policy': noted}})
+        self.assertEqual(len(lines), 1); self.assertIn('tasks.model_policy.craft_skip_roles', lines[0])   # 下划线开头的是注释，不报错
+        self.assertEqual(policy(_说明='注释').MP, policy_module(self).MP)   # 也不进生效的策略
 
     def test_two_custom_tiers_replace_the_chain(self):
         """MR-A2 句 3：tiers 改成两档 sonnet low → sonnet high 后，自动起步和 next_tier 只用这两档，不出现 opus。"""
