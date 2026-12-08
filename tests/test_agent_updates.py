@@ -967,6 +967,7 @@ class AutoTest(Base):
         self.tick(); self.assertEqual(len(self.devin_history()), 1, '任务还在跑：只提醒，不再装')
         busy.clear(); self.au.fetch_isolated = real
         self.tick(); self.assertTrue(self.wait(lambda: self.au.live('devin').get('v') == '3000.17.0'), '任务跑完以后服务自己换')
+        self.assertTrue(self.wait(lambda: len(self.devin_history()) == 2), '记录写在换上之后（中间还有换后复读版本号）：等它落盘')   # 机器负载重时先读到新版、记录还没写：以前在这里偶发红
         self.assertEqual([h['ok'] for h in self.devin_history()], [False, True]); self.assertEqual(self.au.state()['agents']['devin']['tried'], ['3000.17.0'])
         self.assertEqual(len(self.iso), 1, '换的时候用的是推迟那一拍装好的目录：不重装'); self.assertEqual(len(guards), 1, '自测结果留着：不重跑护栏自检')
 
