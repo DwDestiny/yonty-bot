@@ -1,7 +1,7 @@
 {
   "app/actions.py": 133,
   "app/agent_updates.py": 128,
-  "app/agents.py": 209,
+  "app/agents.py": 208,
   "app/bridge.py": 79,
   "app/bridge_ambient.py": 35,
   "app/bridge_channels.py": 83,

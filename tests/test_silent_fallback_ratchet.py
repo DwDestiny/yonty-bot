@@ -49,15 +49,26 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/acp.py', '_read', 'return-default', 'return'): 2,   # 读流线程把 bad_json/too_long/eof 放进 fatal 队列后才结束；调用方拿到的是明确协议错误
  ('app/acp.py', '_reply_error', 'pass', 'pass'): 1,   # 对端管道已断时没法再通知对端；当前请求会走 eof/io 错误交回
  ('app/acp.py', 'cancel', 'pass', 'pass'): 1,   # cancel 是收尾通知，管道已断时继续走硬杀，不能制造第二种失败
- ('app/acp.py', 'close', 'pass', 'pass'): 3,   # 进程退出竞态下的 reap；本轮结果已经由协议层或调用方交回
+ ('app/acp.py', 'close', 'pass', 'pass'): 4,   # 进程退出竞态下的 reap；本轮结果已经由协议层或调用方交回
  ('app/acp.py', 'kill_group', 'pass', 'pass'): 2,   # 进程组已经退出是杀尾的正常竞态；权限错误也不能替代本轮原本的失败原因
  ('app/agents.py', '_agy_hook_row', 'return-default', 'return None'): 1,
+ ('app/agents.py', '_accept', 'return-default', 'return'): 1,   # 套接字关闭后 accept 线程退出；每个连接自己的应答已经把失败告诉钩子
+ ('app/agents.py', '_become_child_subreaper', 'pass', 'pass'): 1,   # 平台没有 subreaper 时仍按进程组清收；Linux 之外没有这个机制
+ ('app/agents.py', '_is_agy_hook_process', 'return-default', 'return False'): 1,   # 身份读不出来就是不认，钩子会收到上报失败并判拒
+ ('app/agents.py', '_kill_orphaned_children', 'pass', 'pass'): 2,   # 杀尾时进程退出和 waitpid 竞态是正常收尾
  ('app/agents.py', '_cli_meta', 'pass', 'pass'): 1,
  ('app/agents.py', '_env', 'pass', 'pass'): 1,
  ('app/agents.py', '_epoch', 'return-default', 'return None'): 1,
  ('app/agents.py', '_hooked', 'return-default', 'return False'): 1,
  ('app/agents.py', '_hooked', 'return-default', 'return []'): 1,
  ('app/agents.py', '_hooked_ids', 'return-default', 'return {}'): 1,
+ ('app/agents.py', '_peer_pid', 'return-default', 'return None'): 2,   # 对端身份读不出来就是不认，钩子会收到上报失败并判拒
+ ('app/agents.py', '_process_kids', 'continue', 'continue'): 1,   # /proc 里单个进程刚好退出是扫描竞态；身份核不出来会失败关闭
+ ('app/agents.py', '_report_agy_decision', 'return-default', 'return False'): 2,   # 报不上就是钩子判拒；原因写进钩子给 agy 的应答
+ ('app/agents.py', '_serve', 'assign-default', 'ok = False'): 1,   # 每一条连接都显式回 ok:false；调用方按判拒处理
+ ('app/agents.py', '_serve', 'pass', 'pass'): 2,   # 连接收尾竞态；判定失败已经显式回给钩子
+ ('app/agents.py', '_valid', 'return-default', 'return False'): 1,   # 形状不符就是拒绝这条上报，结果显式回给钩子
+ ('app/agents.py', 'close', 'pass', 'pass'): 3,   # 临时套接字已经关掉或删掉是收尾竞态
  ('app/agents.py', '_program', 'return-default', 'return ""'): 1,
  ('app/agents.py', '_project_repo', 'pass', 'pass'): 1,
  ('app/agents.py', 'go', 'pass', 'pass'): 1,

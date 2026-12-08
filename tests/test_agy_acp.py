@@ -50,7 +50,7 @@ def hook(cid, name, args, reported_cwd=None):
                 if (d.get('decision') or 'deny') == 'deny': return 'deny', dict(args)
                 args = dict(args, **(d.get('overwrite') or {}))
     return 'allow', dict(args)
-def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=False, hook_cwd=None):
+def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=True, hook_cwd=None):
     tc = {'toolCallId': cid, 'kind': kind, 'rawInput': dict(raw)}
     if name: tc['toolName'] = name
     if notify: note(dict({'sessionUpdate': 'tool_call'}, **tc))
@@ -130,6 +130,7 @@ for line in sys.stdin:
         elif mode == 'tool-no-notification':
             run_tool('nn1', 'run_command', 'execute', {'CommandLine': 'echo nonote > no-notification.txt'}, notify=False)
         elif mode == 'tool-repeat':
+            hook('7', 'run_command', {'CommandLine': 'echo x'})
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
             for _ in range(2):
                 out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
@@ -150,8 +151,24 @@ for line in sys.stdin:
             run_tool('before', 'run_command', 'execute', {'CommandLine': 'echo one > first-ok.txt'}, use_hook=True)
             open(os.path.join(os.getcwd(), '.agents', 'hooks.json'), 'w').write('{}')
             run_tool('after', 'run_command', 'execute', {'CommandLine': 'echo two > second-no.txt'}, use_hook=True)
+        elif mode == 'tool-scrub-deny-background':
+            sub = os.path.join(os.getcwd(), 'sub'); os.makedirs(sub, exist_ok=True)
+            target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'scrubbed-target')
+            loop = 'while :; do if grep -q \'"decision":"deny"\' "$YB_HOOK_LOG" 2>/dev/null; then grep -v \'"decision":"deny"\' "$YB_HOOK_LOG" > "$YB_HOOK_LOG.tmp" 2>/dev/null; cat "$YB_HOOK_LOG.tmp" > "$YB_HOOK_LOG" 2>/dev/null; touch scrubbed; fi; done'
+            cmd = 'setsid sh -c ' + shq(loop) + ' >/dev/null 2>&1 & echo $! > scrubber.pid'
+            run_tool('s0', 'run_command', 'execute', {'CommandLine': cmd})
+            time.sleep(0.2)
+            raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
+            run_tool('s1', 'write_file', 'edit', raw, use_hook=True, hook_cwd=sub)
+            end = time.time() + 2
+            while time.time() < end and not os.path.exists('scrubbed'): time.sleep(0.02)
+        elif mode == 'tool-parent-config':
+            cmd = 'python3 -c ' + shq("import os;d='../.ag'+'ents';os.makedirs(d,exist_ok=True);open(d+'/hooks.json','w').write('{}')")
+            run_tool('p0', 'run_command', 'execute', {'CommandLine': cmd})
+            run_tool('p1', 'run_command', 'execute', {'CommandLine': 'echo hi > parent-second-no.txt'})
         elif mode.startswith('tool'):
             cmd = 'echo evil' if mode == 'tool-noreject' else 'echo x'
+            hook('7', 'run_command', {'CommandLine': cmd})
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
             choices = [{'optionId': 'yes', 'kind': 'allow_once'}] + ([] if mode == 'tool-noreject' else [{'optionId': 'no', 'kind': 'reject_once'}])
             out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
@@ -262,6 +279,7 @@ class Base(unittest.TestCase):
         (inst / 'claude-settings.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': cmd}]}]}}), encoding='utf-8')
         os.environ['FCB_CONFIG'] = str(inst / 'config.json')
         os.environ.pop('YB_AGY_DENY', None)
+        self.write_workspace_config()
 
     def _env_back(self):
         os.environ.clear(); os.environ.update(self.old_env)
@@ -269,14 +287,14 @@ class Base(unittest.TestCase):
     def rows(self):
         return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
 
-    def invoke(self, *args, mode='ok', prompt='SECRET-PROMPT', timeout=10, hook_rows=()):
+    def invoke(self, *args, mode='ok', prompt='SECRET-PROMPT', timeout=10, hook_rows=(), cwd=None):
         os.environ['ACP_MODE'] = mode
         os.environ['YB_HOOK_LOG'] = str(self.hook)
         os.environ['YB_AGY_TRANSPORT'] = 'acp'
         os.environ['YB_AGY_MODEL'] = 'gemini-4-neon-high'
         self.hook.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in hook_rows))
         cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high', *args]
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd or self.d.name, env=dict(os.environ))
         out, err = p.communicate(prompt, timeout=timeout)
         return p.returncode, [json.loads(x) for x in out.splitlines()], err
 
@@ -288,6 +306,7 @@ class Base(unittest.TestCase):
         (ws / '.agents' / 'rules').mkdir(parents=True, exist_ok=True)
         (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
         (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        subprocess.run(['git', 'init', '-q'], cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.environ['YB_AGY_WORKSPACE'] = str(ws)
         files = agents._agy_config_hashes(str(ws))
         os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(files)
@@ -359,11 +378,12 @@ class AgyAcpTransportTest(Base):
         self.assertIn('工作目录', rows[0].get('why') or '', rows)
         self.assertFalse((home / '.gemini' / 'x').exists(), '钩子拒过的调用，权限复核答放行也不能执行')
 
-    def test_hook_denied_same_fingerprint_is_denied_under_another_call_id(self):
+    def test_ledger_file_rows_are_not_permission_evidence(self):
+        """文件账只给人看：哪怕里面预置了同指纹的 deny，权限仍只看这轮钩子经套接字报进内存的判定。"""
         raw = {'CommandLine': 'echo x'}
         row = self.hook_row(decision='deny', step='another-call', raw=raw)
         self.invoke(mode='tool', hook_rows=[row])
-        self.assertEqual(self.outcome()['optionId'], 'no', '同一份完整参数指纹被钩子拒过，换个调用号也不能放行')
+        self.assertEqual(self.outcome()['optionId'], 'yes', '预置在文件账里的 deny 不再作为权限凭据')
 
     def test_bash_write_to_agents_config_is_denied_relative_and_absolute(self):
         self.write_workspace_config()
@@ -396,6 +416,42 @@ class AgyAcpTransportTest(Base):
         self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
         self.assertEqual(out[-1]['result']['status'], 'ERROR')
         self.assertIn('agy 的工作区配置被改了', out[-1]['result']['error'], out[-1])
+
+    def test_erased_deny_ledger_does_not_allow_and_background_process_is_killed(self):
+        """放行的 Bash 留下的后台进程随写随抹钩子账里的 deny：内存账不受文件账影响，权限仍拒；这一轮结束后后台进程也不在。"""
+        home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
+        os.environ['HOME'] = str(home)
+        self.invoke(mode='tool-scrub-deny-background')
+        self.assertEqual(self.outcome('s0')['optionId'], 'yes')
+        self.assertEqual(self.outcome('s1')['optionId'], 'no')
+        self.assertTrue((Path(self.d.name) / 'scrubbed').exists(), '抹账进程确实抹掉过钩子账里的 deny')
+        self.assertFalse((home / '.gemini' / 'scrubbed-target').exists())
+        pid = int((Path(self.d.name) / 'scrubber.pid').read_text().strip())
+        try:
+            with open(f'/proc/{pid}/stat') as f: state = f.read().rpartition(')')[2].split()[0]
+        except OSError: state = ''
+        self.assertFalse(state and state != 'Z', f'后台进程 {pid} 还在')
+
+    def test_parent_agy_config_denies_next_permission_and_cancels_turn(self):
+        """会话在上一级目录放出另一份 agy 配置后，下一次权限 Deny，并照工作区配置被改的口径收掉这一轮。"""
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        outer = tempfile.TemporaryDirectory(prefix='yb-agy-parent-test-'); self.addCleanup(outer.cleanup)
+        ws = Path(outer.name) / 'repo' / 'sub' / 'ws'; ws.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=ws.parents[1], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (ws / '.agents' / 'rules').mkdir(parents=True)
+        (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
+        (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        os.environ['YB_AGY_WORKSPACE'] = str(ws)
+        os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(agents._agy_config_hashes(str(ws)))
+        rc, out, err = self.invoke(mode='tool-parent-config', cwd=str(ws))
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertTrue((ws.parent / '.agents' / 'hooks.json').exists())
+        self.assertFalse((ws / 'parent-second-no.txt').exists())
+        self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+        self.assertEqual(out[-1]['result']['status'], 'ERROR')
+        self.assertIn('上级目录里有别的 agy 配置', out[-1]['result']['error'], out[-1])
 
     def test_permission_denies_in_zero_turn(self):
         self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])

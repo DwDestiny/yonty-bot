@@ -137,7 +137,7 @@ class Client:
 
     def kill_group(self):
         try:
-            if self.p.poll() is None: os.killpg(self.p.pid, signal.SIGKILL)
+            os.killpg(self.p.pid, signal.SIGKILL)   # 根进程自己先退了也照杀：进程组还在，会话留下的后台进程不能靠根先退活下来
         except (ProcessLookupError, PermissionError, OSError): pass
         try: self.p.kill()
         except (ProcessLookupError, PermissionError, OSError): pass
@@ -152,5 +152,6 @@ class Client:
         try: self.p.terminate()
         except (ProcessLookupError, PermissionError, OSError): pass
         try: self.p.wait(10)
-        except subprocess.TimeoutExpired: self.kill_group()
+        except subprocess.TimeoutExpired: pass
         except (ProcessLookupError, PermissionError, OSError): pass
+        self.kill_group()   # 正常、超时、出错都一样：这一组里会话留下的后台进程不能活过这一轮
