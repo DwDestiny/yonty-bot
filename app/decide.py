@@ -65,6 +65,10 @@ def rules(point, facts, options, cfg):
 
 BACKENDS = {"jev": jev, "openai": openai, "haiku": haiku, "rules": rules}
 
+def backend_of(cfg):
+    """配置没写 backend 时的缺省：rules（本机规则，不联网）。"""
+    return (cfg or {}).get("backend") or "rules"
+
 def conf(cfg, point):
     c = dict(cfg or {}); c["mode"] = (c.get("points") or {}).get(point, "off") if c.get("enabled") else "off"
     return c
@@ -73,7 +77,7 @@ def decide(point, facts, options, cfg, remind=None):
     """返回 {"option", "p", "ms", "tokens", "error"}。超时、出错：option 是 None，调用方照原来的路走。"""
     t0, out = time.time(), {"option": None, "p": None, "tokens": 0, "error": ""}
     try:
-        p, n = BACKENDS[cfg.get("backend", "jev")](point, clean(facts)[:20000], options, cfg)
+        p, n = BACKENDS[backend_of(cfg)](point, clean(facts)[:20000], options, cfg)
         if not 0 <= p <= 1: raise ValueError("概率超出范围")
         out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
         REMIND["at"] = 0
@@ -82,7 +86,7 @@ def decide(point, facts, options, cfg, remind=None):
         out["error"] = f"{type(e).__name__} {code}".strip()   # 不记返回正文，免得带出密钥或原文
         log.warning("decide %s failed: %s", point, out["error"])
         if code in (401, 402, 403, 429) and remind and not REMIND["at"]:
-            REMIND["at"] = time.time(); remind(f"决策后端 {cfg.get('backend', 'jev')} 用不了（{code}，可能欠费或密钥失效）。旁听照原来的方式走，不受影响。")
+            REMIND["at"] = time.time(); remind(f"决策后端 {backend_of(cfg)} 用不了（{code}，可能欠费或密钥失效）。旁听照原来的方式走，不受影响。")
     out["ms"] = int((time.time() - t0) * 1000)
     return out
 
@@ -125,7 +129,7 @@ TASK_Q = {"cross": "这个任务要改多个模块，或跨系统协同吗？", 
           "design": "做这个任务要自己定设计或方案吗（任务书没写清怎么做）？", "mech": "这是照清单做的机械活吗（改名、整理、搜集、按模板补文件）？"}
 def score(facts, cfg):
     """一次请求问几个小问题（笼统一问没有区分力）。只有 jev 后端。"""
-    if cfg.get("backend", "jev") != "jev": raise ValueError("只有 jev 后端能一次问多题")
+    if backend_of(cfg) != "jev": raise ValueError("只有 jev 后端能一次问多题")
     r = _post(cfg.get("url") or "https://api.typesafe.ai/v1/systemone", {"model": cfg.get("model") or "jev-1.14.0", "state": clean(facts)[:20000],
               "questions": {k: {"type": "noul", "instructions": v} for k, v in TASK_Q.items()}}, _key(cfg), cfg.get("timeout", 5))
     return {k: float(r["answers"][k]["noul"]) for k in TASK_Q}

@@ -95,9 +95,7 @@
   },
   "decide": {
     "enabled": false,
-    "backend": "jev",
-    "model": "jev-1.14.0",
-    "key_file": "~/.config/yonty-bot/jev-api-key",
+    "backend": "rules",
     "timeout": 5,
     "points": {
       "ambient": "shadow"

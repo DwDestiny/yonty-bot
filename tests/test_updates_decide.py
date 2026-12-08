@@ -130,6 +130,17 @@ class DecideTest(Base):
     def flush(self): self.b.ambient_flush('oc_g', self.msgs)
     def mode(self, m): self.b.CFG['decide']['points']['ambient'] = m
 
+    def test_default_backend_is_local_rules(self):
+        seen = []
+        old = self.d.BACKENDS['rules']
+        self.d.BACKENDS['rules'] = lambda point, facts, options, cfg: (seen.append(facts), (0.9, 0))[1]
+        try: r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {})
+        finally: self.d.BACKENDS['rules'] = old
+        self.assertEqual((r['option'], r['p'], r['error'], len(seen)), ('叫醒', 0.9, '', 1))
+        cfg = json.loads((A.APP / 'config.example.json').read_text(encoding='utf-8'))
+        self.assertEqual(cfg['decide']['backend'], 'rules')
+        self.assertNotIn('key_file', cfg['decide'])
+
     def test_shadow_input_is_identical(self):
         import re
         self.mode('off'); self.flush(); self.mode('shadow'); self.flush()
