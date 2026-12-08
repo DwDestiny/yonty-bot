@@ -157,16 +157,11 @@ def label(name): return (entries().get(name) or {}).get("label") or name
 
 
 def live(name, d=None):
-    """这家在用的独立目录版本 {v, bin, prev}（更新闭环换上的，约定 6）：新起的任务和会话用它。没换过、文件没了返回 {}。"""
+    """这家在用的独立目录版本 {v, bin, prev}（更新闭环换上的，约定 6）：新起的任务和会话用它。没换过、文件没了返回 {}。
+    记在实例状态文件里，智能体登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务进程的内存。"""
     a = ((d or state())["agents"].get(name) or {}).get("live") or {}
     b = a.get("bin") or ""
     return a if b and os.path.exists(b) else {}
-
-
-def sync_live():
-    """把各家在用的独立目录版本放进智能体登记表（agents.LIVE）：新起的任务和会话用它。服务重启后由 bridge 和每分钟的 tick 重新放进去。"""
-    ag = agent_adapters()
-    ag.LIVE.clear(); ag.LIVE.update({n: live(n)["bin"] for n in list(state()["agents"]) if live(n)})
 
 
 def prog_argv(b):
@@ -685,7 +680,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
             steps, got, held["bin"] = list(rdy["steps"]), new, rdy["bin"]
             if not busy_now():
                 if name == "claude": ok, text = updates.apply("claude", new, meta, tested=True) if updates else (False, tr("agents.roll.no_method", lang))
-                else: note(name, live={"v": got, "bin": rdy["bin"], "prev": prev or None}); sync_live(); ok, text = True, ""
+                else: note(name, live={"v": got, "bin": rdy["bin"], "prev": prev or None}); ok, text = True, ""
                 if ok: now, done = new, True
                 else: steps.append(step_row(tr("agents.step.switch", lang), False, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
         else:
@@ -710,7 +705,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                     held["bin"] = argv[0]
                     steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
                     if all(x["ok"] is True for x in steps) and not busy_now():   # 装和测的这几分钟里这家可能开了工
-                        note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
+                        note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); now, done = got, True
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
             back = wrong != new
@@ -730,7 +725,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
         rolled = updates.rollback() if name == "claude" and updates else ""
         if name != "claude":
-            note(name, live=prev or None); sync_live(); rolled = installed(name, conf) or (prev.get("v") or "")
+            note(name, live=prev or None); rolled = installed(name, conf) or (prev.get("v") or "")
         note(name, installed=rolled or old, fail=fail_row(steps[-1], new))
         return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
                          options=tr("agents.roll.options", lang, name=name))
@@ -884,7 +879,6 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。
     “没有在跑的任务”要查过才算：没拿到 running 就用服务自己查的那个（running_tasks），查不了当作有在跑、这次不开始，记一条决策日志。"""
     if not cfg.get("enabled", True): return
-    sync_live()
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
     for r in rows(agents_conf):

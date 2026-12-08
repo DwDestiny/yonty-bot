@@ -339,7 +339,6 @@ dm.tr = tasks.tr           # 退回标记、/decide 统计里的文案按实例�
 updates.bg_start = tasks.agents.bg_start   # /updates 的有限后台线程也进同一个实例级登记
 agent_updates = _mod("agent_updates"); agent_updates.updates = updates; agent_updates.adapters = tasks.agents   # 底层 Agent 程序的版本检测和一键更新（5.0 S8）；Claude Code 的装法走 updates
 agent_updates.service_running = lambda name: agents_running(name)   # 换版本前没拿到 running：用服务自己查在跑任务的那个（现取，测试和别处改 bridge 的名字这里也看得到）
-agent_updates.sync_live()   # 上次换上的独立目录版重新放回智能体登记表：重启后新起的任务和会话照旧用它
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM, inst=ROOT, cfg=CFG)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
 ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))

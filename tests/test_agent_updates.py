@@ -552,13 +552,35 @@ class RollTest(Base):
         self.assertIn('Agent 已更新', [k for k, _ in self.decided])
 
     def test_new_tasks_use_the_isolated_version(self):
-        """换上以后智能体登记表起程序就用独立目录里的那一份（跟配置里的 bin 无关）；重启后 sync_live 照样放回去。"""
+        """换上以后智能体登记表起程序就用独立目录里的那一份（跟配置里的 bin 无关）：读的是实例状态文件，读过的那一份清掉再读还是它。"""
         self.new['agy'] = '1.6.0'; self.roll('agy')
         ag = self.b.tasks.agents
         self.assertEqual(ag.Agy({'bin': self.bins['claude']}).bin(), os.path.realpath(self.au.live('agy')['bin']))
-        ag.LIVE.clear(); self.au.sync_live()
+        ag._LIVE.clear()
         self.assertEqual(ag.Agy({}).bin(), os.path.realpath(self.au.live('agy')['bin']))
         self.assertEqual(ag.AGENTS['devin'](self.conf['devin']).bin(), os.path.realpath(self.bins['devin']), '没换过的照旧')
+
+    def test_task_runner_in_another_process_reads_the_version_in_use_from_disk(self):
+        """第二轮审查“不能合”第 1 条：在用的那一版记在实例状态文件里；任务 runner（python tasks.py run）是另一个进程，没有服务进程的内存。
+        新起的进程读盘就拿到新版，开工钉进任务记录的也是它；盘上换了、那一份文件没了，读盘的都跟着变。"""
+        self.new['agy'] = '1.6.0'; ok, text = self.roll('agy'); self.assertTrue(ok, text)
+        ag = self.b.tasks.agents
+        code = ('import importlib.util, json, sys\n'
+                'sp = importlib.util.spec_from_file_location("yb_runner_agents", sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)\n'
+                'z = m.Agy({"bin": sys.argv[2], "model": "m"})\n'
+                'print(json.dumps({"bin": z.bin(), "pin": m.pin_path(z)}))\n')
+        def runner():   # 刚起的任务 runner 进程：新进程里加载智能体登记表，配置里的 bin 和 PATH 上都是旧版
+            r = subprocess.run([sys.executable, '-c', code, ag.__file__, self.orig['agy']], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=os.path.dirname(self.orig['agy']) + os.pathsep + os.environ.get('PATH', '')))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        new = os.path.realpath(self.au.live('agy')['bin'])
+        self.assertEqual(runner(), {'bin': new, 'pin': new}, '另一个进程里读盘拿到的是在用的独立目录版，不是配置里（和 PATH 里）的旧版')
+        newer = os.path.join(self.au.iso_dir('agy', '1.7.0'), 'agy'); os.makedirs(os.path.dirname(newer)); shutil.copy(self.orig['agy'], newer)
+        self.au.note('agy', live={'v': '1.7.0', 'bin': newer, 'prev': self.au.live('agy')})
+        self.assertEqual((ag.Agy({}).bin(), runner()['bin']), (os.path.realpath(newer),) * 2, '服务进程和别的进程都读盘：换了就都看到新版')
+        os.remove(newer)
+        self.assertEqual(runner(), {'bin': os.path.realpath(self.orig['agy']), 'pin': os.path.realpath(self.orig['agy'])}, '在用的那一份文件没了：照原来的查法')
 
     def test_failed_step_keeps_the_old_version_and_dispatch_goes_on(self):
         self.new['pi'] = '1.8.0'; self.help_ok = False; old_bin = self.bins['pi']
@@ -585,7 +607,7 @@ class RollTest(Base):
         ok, text = self.roll()
         self.assertFalse(ok); self.assertIn('Devin 3000.17.0 没换成：版本号，读出来是 3000.99.0，不是 3000.17.0。', text); self.assertIn('在用的还是 3000.16.16，照常派活', text)
         self.assertEqual(self.iso, [('devin', '3000.17.0')], '装的还是目标那一版')
-        self.assertEqual(self.au.live('devin'), {}); self.assertFalse(self.b.tasks.agents.LIVE)
+        self.assertEqual(self.au.live('devin'), {}); self.assertEqual(self.b.tasks.agents.live_bin('devin'), '')
         h = self.au.state()['history'][-1]
         self.assertEqual((h['ok'], h['to'], [(x['step'], x['ok']) for x in h['steps']]),
                          (False, '3000.16.16', [('安装', True), ('版本号', False), ('ACP 会话', True), ('护栏自检', None)]))
@@ -604,7 +626,7 @@ class RollTest(Base):
         self.assertIn('Devin 3000.17.0 装好了、自测都过，但切换的时候名下有 1 个任务在跑，这次没换，在用的还是 3000.16.16。', text)
         self.assertNotIn('/agents skip', text, '不是自测没过，不给那两个选项')
         self.assertEqual(checks, [[], ['proj#1']], '开工前查一次，切换之前再查一次'); self.assertEqual(self.iso, [('devin', '3000.17.0')], '新版照常装进独立目录')
-        self.assertEqual(self.au.live('devin'), {}); self.assertFalse(self.b.tasks.agents.LIVE, '同一个适配器下一轮解析到的还是开工时那一份')
+        self.assertEqual(self.au.live('devin'), {}); self.assertEqual(self.b.tasks.agents.live_bin('devin'), '', '同一个适配器下一轮解析到的还是开工时那一份')
         self.assertIsNone(self.au.state()['agents']['devin'].get('tried'), '没换不算试过：跑完以后服务自己再换'); self.assertIsNone(self.au.state()['agents']['devin'].get('fail'))
         h = self.au.state()['history'][-1]
         self.assertEqual((h['ok'], h['to']), (False, '3000.16.16')); self.assertEqual([(x['step'], x['ok']) for x in h['steps']], [('安装', True), ('版本号', True), ('ACP 会话', True), ('护栏自检', True), ('切换在用的版本', None)])
