@@ -139,7 +139,7 @@
 
 完整步骤、非交互 `--answers` 模式和手工排障见 [docs/quickstart.md](docs/quickstart.md)。先装好并登录要用的智能体；换了 CLI 安装位置要重新生成实例。也可以让 Claude Code 照 [docs/guide.md](docs/guide.md) 帮你装。
 
-**补丁版默认自动装**：Yonty Bot、`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的更新和非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。
+**补丁版默认自动装**：`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的更新和非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。Yonty Bot 自己有新版只私聊提醒你，发 `/upgrade` 升；想让它自己升补丁版，开 `updates.auto_patch`。
 
 ## 它怎么干活
 

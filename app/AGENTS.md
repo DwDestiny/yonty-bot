@@ -58,10 +58,11 @@
 | `rules_size.py` | 规则文件拼法和字节核对 |
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
+| `scrub.py` | 议题草稿脱敏的兜底：私人路径、ID、密钥类的串换成记号或打码 |
 | `setupjournal.py` | 换入日志和回滚事务记录 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tz.py` | 实例时区入口 |
-| `updates.py` | 查更新、装更新 |
+| `updates.py` | 查更新、装更新；Yonty Bot 自己的新版提醒和补丁版自动升；模式包的上游有没有新版 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |

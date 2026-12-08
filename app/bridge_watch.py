@@ -9,7 +9,7 @@ import hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "quiet_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -64,6 +64,14 @@ def idle_now():
         and (not up.get("status") or up["status"] in br.UP_FINAL)
 
 
+def quiet_now():
+    """没人在用：没有对话在跑、没有排队的事件、没有升级在做（idle_now 去掉任务那一项）。不算任务：Yonty Bot 自己的补丁版不在 wait_below 要求等任务的范围时，
+    /upgrade 那条路自己处理在跑的任务，这样也算空闲（updates.tick 的 quiet）。"""
+    with br.lock: busy = br.inflight
+    up = br.load(br.UPGRADE_FILE, {})
+    return not busy and not br.pending and (not up.get("status") or up["status"] in br.UP_FINAL)
+
+
 def owner_say(text):
     """给主人发一条；False 是没发出去（没配渠道或发送失败），True/消息 ID/None 都算交给渠道了。"""
     c, r = br.owner_post("feishu" if br.FEISHU_ON else "wecom", text)
@@ -106,7 +114,7 @@ def updates_kick():
     """查更新、装更新在单独线程里，不挡任务检查。"""
     if tasks.quota_paused() or not br.upd_run.acquire(blocking=False): return
     def go():
-        try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade)
+        try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade, decide=tasks.decide, quiet=br.quiet_now)
         except Exception: br.log.exception("updates tick failed")
         try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide)   # 底层 Agent 程序每天查一次（S8）
         except Exception: br.log.exception("agent versions tick failed")

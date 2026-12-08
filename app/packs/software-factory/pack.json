@@ -7,6 +7,24 @@
     "publisher": "Yonty Bot",
     "uri": "builtin://packs/software-factory"
   },
+  "upstream": {
+    "name": "pstack",
+    "repo": "https://github.com/cursor/plugins",
+    "dir": "pstack",
+    "version": "0.15.51",
+    "version_url": "https://raw.githubusercontent.com/cursor/plugins/main/pstack/plugin.json",
+    "raw_url": "https://raw.githubusercontent.com/cursor/plugins/main/pstack/",
+    "files": {
+      "skills/correct/SKILL.md": "sha256:e347045d00c967a0b831ef883cc6ac79d21329aa10b5968637df95de7febf0ba",
+      "skills/create-verification-skill/SKILL.md": "sha256:d353973547bf8ad8977eca645f4cd4feaed0d32f4b43d1448f906b0a76c4d694",
+      "skills/create-verification-skill/references/feature-map-example/README.md": "sha256:cb7bd782cf89968a4ba3d58a5151db837430db92d19a6f52a906973b77b516ba",
+      "skills/maintain-verification-skill/SKILL.md": "sha256:515c0eaa054b3f6be1b1fb06f2c2f173c80fddb58bbcac57576f89c479bc68e8",
+      "skills/poteto-mode/SKILL.md": "sha256:7aa026dc1fad7db0ea1ff39171e6b768ee99d03a7f46d0b9cd38973511251d81",
+      "skills/poteto-mode/playbooks/autonomous-run.md": "sha256:613c7b3079779ecfa27e1fb41a082711b5a1207e720b87f75c3aaa9b25aac480",
+      "skills/poteto-mode/playbooks/multi-phase-plan.md": "sha256:98e0ed1acc5410fd23ed52cc399346c7c3f83f9f6f7068f8cc52d95ff84ab653",
+      "agents/poteto-agent.md": "sha256:369065b46c217a5898cb1a400652c3399449252f4d5dbf8937eb8d4922d3cf6b"
+    }
+  },
   "i18n": {
     "zh-CN": {
       "name": "软件工厂",

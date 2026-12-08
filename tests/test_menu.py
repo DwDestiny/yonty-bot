@@ -176,7 +176,7 @@ class LayoutTest(MenuBase):
             'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
             'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
             'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj', 'resume': '/resume proj',
-            'upgrade': '/upgrade', 'updates': '/updates', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
+            'upgrade': '/upgrade', 'updates': '/updates', 'packs': '/packs', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
         }
         commands, _groups = self.b.help_registry()
         slash_ids = [cid for cid in commands if tasks_example_usage(self.b, cid).startswith('/')]

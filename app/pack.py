@@ -23,6 +23,8 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SKILL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 ACTION_NAME_RE = re.compile(r"^[a-z0-9][\w.-]{0,40}$")
+URL_RE = re.compile(r"https?://\S+")
+SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
 FEATURES = {"skillhub/v1", "webhook/v1", "actions/v1", "review/v1"}
 QUESTION_TYPES = {"string", "path", "choice", "boolean", "secret_file", "agent"}
 SOURCE_TYPES = {"builtin", "local", "community"}
@@ -241,6 +243,27 @@ def _arr(errors, tr, v, path, strings=True, unique=False, maxlen=None):
             else: seen.add(mark)
     if maxlen is not None and len(v) > maxlen: err(errors, tr, path, "E_VALUE", len(v)); ok = False
     return ok
+
+
+def _upstream(errors, tr, u):
+    """Optional provenance of a pack rewritten from an upstream project: where the upstream lives, which upstream version this pack was
+    written against, and the upstream files it was based on with their sha256. An empty hash means "not recorded yet": the daily upstream
+    check (updates.py) then refuses to say the files are unchanged. The validator never fetches these addresses."""
+    if not isinstance(u, dict): err(errors, tr, "upstream", "E_TYPE", "object"); return
+    _unknown(errors, tr, u, {"name", "repo", "dir", "version", "version_url", "raw_url", "files"}, "upstream")
+    for key, maxlen in (("name", 40), ("repo", 200), ("dir", 200)):
+        v, ok = _req(errors, tr, u, key, "upstream")
+        if ok: _str(errors, tr, v, "upstream." + key, 1, maxlen, URL_RE if key == "repo" else None)
+    if isinstance(u.get("dir"), str) and not _posix_rel(u["dir"]): err(errors, tr, "upstream.dir", "E_FILE", u["dir"])
+    v, ok = _req(errors, tr, u, "version", "upstream")
+    if ok and not (isinstance(v, str) and SEMVER_RE.fullmatch(v)): err(errors, tr, "upstream.version", "E_VALUE", v)
+    for key in ("version_url", "raw_url"):
+        if key in u: _str(errors, tr, u[key], "upstream." + key, 1, 500, URL_RE)
+    if not isinstance(u.get("files"), dict): err(errors, tr, "upstream.files", "E_TYPE", "object"); return
+    if len(u["files"]) > MAX_FILES: err(errors, tr, "upstream.files", "E_LIMIT", len(u["files"]))
+    for path, sha in u["files"].items():
+        if not _posix_rel(path): err(errors, tr, "upstream.files", "E_FILE", path)
+        if not isinstance(sha, str) or not (sha == "" or SHA256_RE.fullmatch(sha)): err(errors, tr, "upstream.files", "E_VALUE", sha if isinstance(sha, str) else type(sha).__name__)
 
 
 def _ltext(errors, tr, v, path):
@@ -614,7 +637,7 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
     if not isinstance(m, dict):
         err(errors, tr, "pack.json", "E_PACK_JSON", "not object"); return errors, {}
     _unsupported_scan(errors, tr, m)
-    top = {"schema", "id", "version", "source", "i18n", "requires", "setup_questions", "vars", "agent_policy", "members", "triggers", "webhook_sources", "skills", "project", "prompts", "actions", "files", "policy", "healthcheck", "uninstall"}
+    top = {"schema", "id", "version", "source", "i18n", "requires", "setup_questions", "vars", "agent_policy", "members", "triggers", "webhook_sources", "skills", "project", "prompts", "actions", "files", "policy", "healthcheck", "uninstall", "upstream"}
     _unknown(errors, tr, m, top, "")
     schema, ok = _req(errors, tr, m, "schema", "")
     if ok and schema != "yonty.pack/v1": err(errors, tr, "schema", "E_SCHEMA", schema)
@@ -632,6 +655,7 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             pub, o2 = _req(errors, tr, source, "publisher", "source")
             if o2: _str(errors, tr, pub, "source.publisher", 1, 80)
             if "uri" in source: _str(errors, tr, source.get("uri"), "source.uri", 0, 500)
+    if "upstream" in m: _upstream(errors, tr, m["upstream"])
     i18n, ok = _req(errors, tr, m, "i18n", "")
     if ok:
         if not isinstance(i18n, dict): err(errors, tr, "i18n", "E_TYPE", "object")
