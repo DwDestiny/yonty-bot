@@ -4,7 +4,7 @@ Input:  bridge 给的最少事实；config.json 的 decide；密钥文件（只�
 Output: decide() 的选项和概率；state/decide/<点>.jsonl 的记录；report() 的对比
 Pos:    只由服务进程用。不做身份、审批、设备、不可逆、合并、对外发送、私密判断；内容不限（主人 2026-11-23 放开），送之前去掉密钥、令牌、密码、验证码
 """
-import importlib.util, json, logging, os, random, re, subprocess, time, urllib.request, urllib.error, uuid
+import importlib.util, json, logging, os, random, re, stat, subprocess, time, urllib.request, urllib.error, uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(ROOT, "state", "decide")
@@ -54,6 +54,7 @@ def _key_info(cfg, why):
 def _read_key(cfg):
     path = key_path(cfg)
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode): raise KeyMissing(_key_info(cfg, "not_regular"))
         with open(path, encoding="utf-8") as f: key = f.read().strip()
     except (OSError, UnicodeError) as e: raise KeyMissing(_key_info(cfg, type(e).__name__)) from None
     if not key: raise KeyMissing(_key_info(cfg, "empty"))

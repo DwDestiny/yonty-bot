@@ -165,7 +165,8 @@ class DecideTest(Base):
 
     def test_missing_key_falls_back_to_rules_and_logs_one_line(self):
         missing = str(self.e.base / 'no-such-key')
-        for backend, path in (('jev', missing), ('openai', str(self.e.base))):
+        fifo = str(self.e.base / 'fifo-key'); os.mkfifo(fifo)
+        for backend, path in (('jev', missing), ('openai', str(self.e.base)), ('jev', fifo)):
             with self.assertLogs(self.d.log, level='WARNING') as cm:
                 r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {'backend': backend, 'key_file': path})
             self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
