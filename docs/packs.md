@@ -114,6 +114,8 @@
 
 服务每天查一次上游有没有新版本，跟上以后记在实例的状态里（源码仓库里的 `upstream.version` 不动），有变化时给主人 `/packs skip`、`/packs issue` 两个命令，见 [config.md](config.md) 的“Yonty Bot 自己的新版和模式包的上游”。
 
+服务读清单时还认下面这些写法，给校验器不查的清单用（`pack.json` 的 `upstream` 仍按上表写，多出的键校验器会报 `E_UNKNOWN_FIELD`；比如放在包目录里 `NOTICE.md` 旁的 `upstream.json`）：仓库地址写成 `repository`、目录写成 `directory`；没有 `version_url` 时用 `version_file`（或 `version_path`）写版本号文件在仓库里的路径；`files` 也可以写成数组，每项是 `{"path": 仓库相对路径, "sha256": …}`（或 `hash`）；没写 `raw_url` 时按仓库地址加仓库相对路径，从打得开的本地仓库（`file://` 或绝对路径，带工作树）里读，别的地址要写 `raw_url`。
+
 ## 5. setup_questions 项
 
 | 字段 | 类型 | 必填 | 规则 | 编号 |
