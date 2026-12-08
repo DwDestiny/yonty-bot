@@ -13,7 +13,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
         登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
 """
-import errno, hashlib, json, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -567,8 +567,10 @@ MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "op
 AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
 
 def _is_num(x, low=None, high=None, integer=False):
-    """配置里的数字：布尔不算，可以带上下界、要求整数。"""
-    return (isinstance(x, (int, float)) and not isinstance(x, bool) and (low is None or x >= low) and (high is None or x <= high)
+    """配置里的数字：布尔不算，NaN、正负无穷大不算（JSON 里写得出来，乘进预算就成了无穷大），可以带上下界、要求整数。"""
+    try: ok = isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    except OverflowError: ok = False   # 大到转不成浮点数的整数
+    return (ok and (low is None or x >= low) and (high is None or x <= high)
             and (not integer or float(x).is_integer()))
 
 def _is_strs(x):

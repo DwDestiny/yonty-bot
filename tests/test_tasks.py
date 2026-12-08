@@ -2401,6 +2401,25 @@ class ModelPolicyTest(unittest.TestCase):
                          ({'auto_assign': {'infra_stop': 0}}, 'tasks.auto_assign.infra_stop')):
             self.assertTrue(any(key in x for x in policy_module(self, lambda c, cfg=cfg: c['tasks'].update(cfg)).policy_problem_lines({'tasks': cfg})), key)
 
+    def test_numbers_that_are_not_finite_are_reported_by_key_and_run_on_the_defaults(self):
+        """审查 2：策略里的数值键写了 NaN、Infinity、负数、0：报得出键名，整段按内置缺省走，升档预算不会变成无穷大。"""
+        nan, inf = float('nan'), float('inf')
+        key = 'tasks.model_policy.escalation_budget.xhigh_factor'
+        for value in (nan, inf, -inf, -1, 0):
+            cfg = {'tasks': {'model_policy': {'escalation_budget': {'model': 'opus', 'xhigh_factor': value}}}}
+            t = policy_module(self, lambda c: c['tasks'].update(cfg['tasks']))
+            lines = t.policy_problem_lines(cfg)
+            self.assertTrue(any(key in x and 'xhigh_factor' in x for x in lines), (value, lines))
+            self.assertEqual(t.MP, t.MODEL_POLICY, value)
+            e = Inst(self, lambda c: c['tasks'].update(cfg['tasks']))
+            self.assertTrue(any(key in x for x in e.b.config_problem_lines()), value)
+            x = e.task(title='倍数不是有限数', budget=10, budget_why='测试', cost=9, model='opus', effort='medium', verify='true')
+            e.t.escalate(x['id'], '验证两次没过', '', '做完了')
+            self.assertEqual(e.t.load(x['id'])['budget'], 49, value)   # 缺省的 2 倍：预算是有限数
+        for cfg, key in (({'auto_assign': {'candidates': [{'agent': 'zcode', 'trial': 10 ** 400, 'min_pass': nan}]}}, 'tasks.auto_assign.candidates[1].min_pass'),
+                         ({'auto_assign': {'risk_above': nan}}, 'tasks.auto_assign.risk_above'),
+                         ({'auto_assign': {'infra_stop': inf}}, 'tasks.auto_assign.infra_stop')):
+            self.assertTrue(any(key in x for x in policy_module(self).policy_problem_lines({'tasks': cfg})), key)
 
     def test_two_custom_tiers_replace_the_chain(self):
         """MR-A2 句 3：tiers 改成两档 sonnet low → sonnet high 后，自动起步和 next_tier 只用这两档，不出现 opus。"""
