@@ -494,13 +494,17 @@ class PackUpstreamTest(Base):
         del cfg['updates']['issue_repo']; cfg_file.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg={'updates': {'issue_repo': ''}}), f'没配 updates.issue_repo，没提交。草稿在 {path}，请自己贴到仓库。',
                          '运行中的配置优先于磁盘上的')
-        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg={}), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。', '运行中的配置没写这个键：本产品的仓库')
-        self.u.gh_path = lambda: ''
+        self.u.gh_path = lambda: ''   # 这台机器装没装 gh 不关测试的事（CI 的机器上装了）：装没装只认这个桩
+        for cfg in ({}, {'updates': {}}):
+            self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg=cfg), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
         self.u.gh_path = lambda: '/fake/bin/gh'
         self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((1, 'not logged in') if 'auth' in cmd else (0, ''))
         self.assertIn('gh 没装或没登录', self.u.packs_command('/packs issue sf send', self.meta, self.tell))
         self.assertFalse(any('create' in c for c in self.ran), self.ran)   # 没草稿、没配仓库、没装、没登录：一次都没提交（只可能问过登录状态）
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')   # 运行中的配置没写这个键：本产品的仓库
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg={}), '议题已提交：DwDestiny/yonty-bot')
+        create = self.ran[-1]; self.assertEqual(create[create.index('--repo') + 1], 'DwDestiny/yonty-bot')
 
     def test_issue_send_after_owner_reply_submits_with_gh(self):
         self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick(); self.u.pack_issue_draft('sf', self.meta)
