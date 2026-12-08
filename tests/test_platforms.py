@@ -6,6 +6,7 @@ Pos:    tests/ 下按功能放的行为测试
 """
 import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -31,6 +32,15 @@ class RegistryTest(unittest.TestCase):
         p = platforms.detect('https://codeup.aliyun.com/org/path/repo.git')
         self.assertIsNotNone(p)
         self.assertEqual((p.name, p.platform, p.slug, p.host), ('codeup', 'codeup', 'org/path/repo', 'codeup.aliyun.com'))
+
+    def test_detect_reads_local_origin_config_without_starting_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            git = Path(td) / '.git'; git.mkdir()
+            (git / 'config').write_text('[remote "origin"]\n\turl = git@github.com:a/b.git\n', encoding='utf-8')
+            p = platforms.detect(td)
+            self.assertIsNotNone(p)
+            self.assertEqual((p.name, p.slug), ('github', 'a/b'))
+            self.assertEqual(platforms.ref(td).slug, 'a/b')
 
     def test_unknown_host_is_not_github_by_default(self):
         self.assertIsNone(platforms.detect('https://git.example.com/a/b.git'))

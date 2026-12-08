@@ -6,6 +6,7 @@ Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 
         没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理
 """
 
+import os
 import re
 
 from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, tr
@@ -32,18 +33,62 @@ def _with_ref(platform, ref):
     return platform
 
 
+def _looks_remote(text):
+    return "://" in text or bool(re.match(r"^[^/@\s]+@[^:/\s]+:", text))
+
+
+def _git_config_path(path):
+    """本地仓库的 git 配置路径；支持普通仓库、裸仓库和 git worktree 的 .git 指针。"""
+    dot = os.path.join(path, ".git")
+    if os.path.isfile(os.path.join(path, "config")) and os.path.exists(os.path.join(path, "HEAD")): return os.path.join(path, "config")
+    if os.path.isdir(dot): return os.path.join(dot, "config")
+    if not os.path.isfile(dot): return ""
+    gitdir = ""
+    with open(dot, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("gitdir:"): gitdir = line.split(":", 1)[1].strip(); break
+    if not gitdir: return ""
+    if not os.path.isabs(gitdir): gitdir = os.path.normpath(os.path.join(path, gitdir))
+    common = os.path.join(gitdir, "commondir")
+    if os.path.isfile(common):
+        with open(common, encoding="utf-8") as f: base = f.read().strip()
+        gitdir = base if os.path.isabs(base) else os.path.normpath(os.path.join(gitdir, base))
+    return os.path.join(gitdir, "config")
+
+
+def origin_url(repo):
+    """repo 本身是远端 URL 就原样返回；是本地仓库路径就只读 .git/config 里的 origin，不起 git、不发请求。"""
+    text = str(repo or "").strip()
+    if not text or _looks_remote(text): return text
+    path = os.path.abspath(os.path.expanduser(text))
+    cfg = _git_config_path(path)
+    if not cfg or not os.path.isfile(cfg): return text
+    inside = False
+    with open(cfg, encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if stripped.startswith("["):
+                inside = stripped.lower() in ('[remote "origin"]', "[remote 'origin']")
+                continue
+            if inside:
+                m = re.match(r"url\s*=\s*(\S+)", stripped, re.I)
+                if m: return m.group(1).strip('"')
+    return text
+
+
 def detect(repo):
-    """按 origin URL 认出平台，只解析字符串，不发请求。返回平台对象，身上带本次解析出的 RepoRef 字段。"""
+    """按 origin URL 认出平台；repo 可以是远端 URL 或本地仓库路径。只解析字符串/配置，不发请求。"""
+    url = origin_url(repo)
     for cls in PLATFORMS.values():
         platform = cls()
-        ref = platform.parse_remote(repo)
+        ref = platform.parse_remote(url)
         if ref is not None: return _with_ref(platform, ref)
     return None
 
 
 def remote_host(repo):
-    """远端地址里的 host；认不出返回空串。只看写法，不联网。"""
-    text = str(repo or "").strip()
+    """远端地址里的 host；认不出返回空串。只看写法/配置，不联网。"""
+    text = origin_url(repo)
     m = re.match(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^/@]+@)?([^/:]+)[/:]", text, re.I)
     return m.group(1).lower() if m else ""
 
@@ -58,9 +103,10 @@ def of_repo(repo, required=True):
 
 
 def ref(repo):
-    """远端地址 → RepoRef；未注册 host 返回 None。"""
+    """远端地址或本地仓库路径 → RepoRef；未注册 host 返回 None。"""
+    url = origin_url(repo)
     for cls in PLATFORMS.values():
-        got = cls().parse_remote(repo)
+        got = cls().parse_remote(url)
         if got is not None: return got
     return None
 
@@ -70,4 +116,4 @@ def caps(name):
 
 
 __all__ = ["PLATFORMS", "Caps", "MergeRequest", "Platform", "RepoRef", "ReviewEvent",
-           "get", "detect", "of_repo", "ref", "caps", "remote_host"]
+           "get", "detect", "of_repo", "ref", "caps", "remote_host", "origin_url"]
