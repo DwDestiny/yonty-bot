@@ -19,7 +19,7 @@ st = {'model': 'other-model', 'thinking_level': 'low'}
 rec = os.environ.get('ACP_REC') or ''
 mode = os.environ.get('ACP_MODE', 'ok')
 def log(x):
-    if rec: open(rec, 'a').write(json.dumps(x) + '\n')
+    if rec: open(rec, 'a').write(json.dumps(dict(x, pid=os.getpid(), at=time.time())) + '\n')
 def w(o): print(json.dumps(o), flush=True)
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
 def opts(): return [
@@ -58,10 +58,11 @@ for line in sys.stdin:
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
         note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
-        if mode == 'hang': continue
+        if mode in ('hang', 'hangignore'): continue
         ans(i, {'stopReason': 'end_turn'})
     elif meth == 'session/cancel':
-        log({'method': 'cancel-seen'}); sys.exit(0)
+        log({'method': 'cancel-seen'})
+        if mode != 'hangignore': sys.exit(0)
     elif meth:
         err(i, 'unknown')
 '''
@@ -231,6 +232,51 @@ class AgyAcpTransportTest(Base):
         cmd = agents.Agy({'bin': str(self.bin), 'model': 'm', 'transport': 'acp'})._cmd('m', 'high', 's1')
         self.assertIn('agy-acp', cmd); self.assertIn('--session', cmd); self.assertNotIn('--input-format', cmd)
         self.assertIn('--input-format', agents.Agy({'bin': str(self.bin), 'model': 'm'})._cmd('m', 'high', 's1'))
+
+
+class AgyAcpChatCancelTest(unittest.TestCase):
+    """聊天一轮经 bridge 停止：ACP 服务端先收到 session/cancel；不理取消时在宽限后连进程组一起杀。"""
+    def setUp(self):
+        self.e = Inst(self)
+        root = Path(self.e.base)
+        self.bin = root / 'fake-agy-acp-cancel'
+        self.bin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(SERVER))
+        self.bin.chmod(0o755)
+        self.rec = root / 'acp-cancel-rec.jsonl'
+        os.environ['ACP_REC'] = str(self.rec)
+        os.environ['ACP_MODE'] = 'hangignore'
+        self.addCleanup(lambda: (os.environ.pop('ACP_REC', None), os.environ.pop('ACP_MODE', None)))
+        self.t, self.b = self.e.t, self.e.b
+        self.t.T.setdefault('agents', {})['agy'] = {'bin': str(self.bin), 'model': 'gemini-4-neon-high', 'transport': 'acp'}
+        self.b.stream_claude = self.e.real_stream
+
+    def rows(self):
+        return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
+
+    def wait(self, cond, sec=12, why='等不到'):
+        end = time.time() + sec
+        while time.time() < end and not cond(): time.sleep(0.05)
+        self.assertTrue(cond(), why)
+
+    @staticmethod
+    def gone(pid):
+        try:
+            with open(f'/proc/{pid}/stat') as f: s = f.read()
+        except OSError: return True
+        return s.rpartition(')')[2].split()[0] == 'Z'
+
+    def test_chat_cancel_reaches_acp_before_the_hard_kill(self):
+        self.assertIn('下一轮生效', self.b.service_command(self.e.ev('/model 主控 agy')))
+        ev = self.e.ev('HANG-ON-PROMPT')
+        self.b.dispatch(ev)
+        self.wait(lambda: any(r.get('method') == 'session/prompt' for r in self.rows()), why='没发出 session/prompt')
+        self.b.dispatch(self.e.ev('/cancel'))
+        self.wait(lambda: any(r.get('method') == 'cancel-seen' for r in self.rows()), why='ACP 服务端没收到 session/cancel')
+        prompt = next(r for r in self.rows() if r.get('method') == 'session/prompt')
+        cancel = next(r for r in self.rows() if r.get('method') == 'cancel-seen')
+        self.assertLess(prompt['at'], cancel['at'])
+        self.wait(lambda: ev['message_id'] not in self.b.ACTIVE, why='这一轮没有收尾')
+        self.wait(lambda: self.gone(cancel['pid']), why='不理 cancel 的 ACP 进程没有被杀')
 
 
 class AgyAcpTaskTest(unittest.TestCase):

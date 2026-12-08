@@ -135,7 +135,7 @@ def cancel_turn(a):
 
 
 def kill_tree(pid, term_first=False):
-    """杀掉一个进程和它所有后代。term_first=True 时先给 5 秒 SIGTERM（ACP 外壳用它发 session/cancel），再按原样硬杀。后台 Bash 自己开了进程会话（setsid），只杀 claude 的进程组杀不到它，会留成孤儿接着跑（2026-12-04 实测）。
+    """杀掉一个进程和它所有后代。term_first=True 时先只给根进程 5 秒 SIGTERM（ACP 外壳用它发 session/cancel；整棵树一起收 SIGTERM 会先把对端打死），再按原样硬杀。后台 Bash 自己开了进程会话（setsid），只杀 claude 的进程组杀不到它，会留成孤儿接着跑（2026-12-04 实测）。
     先按 /proc 记下整棵树再杀：claude 一死，后代就挂到 init 下面，再找就找不到了。服务自己的进程组不整组杀。"""
     kids = {}
     for d in os.listdir("/proc"):
@@ -155,10 +155,12 @@ def kill_tree(pid, term_first=False):
                 else: os.kill(x, sig)
             except (ProcessLookupError, PermissionError): pass
     if term_first:
-        hit(signal.SIGTERM)
+        try: os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError): pass
         end = time.time() + 5
         while time.time() < end:
-            try: zombie = open(f"/proc/{pid}/stat", encoding="utf-8").read().rpartition(")")[2].split()[0] == "Z"
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as f: zombie = f.read().rpartition(")")[2].split()[0] == "Z"
             except (OSError, IndexError): break
             if zombie: break
             time.sleep(0.05)
