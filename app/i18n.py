@@ -1008,6 +1008,7 @@ TEXT = {
     "agents.roll.no_latest": {"zh": "{label} 查不到最新版本，这里不更新。", "en": "{label}: the latest version is unknown, so it is not updated."},
     "agents.roll.tasks_running": {"zh": "{label} 名下还有 {n} 个任务在跑，等它们跑完再发 /agents update {name}。", "en": "{label} still has {n} running task(s); wait for them to finish, then send /agents update {name}."},
     "agents.roll.busy_other": {"zh": "已经有一个在更新，等它做完。", "en": "Another update is in progress; wait for it to finish."},
+    "agents.roll.busy_self": {"zh": "{label} 正在更新，做完会告诉你，不用再发命令。", "en": "{label} is being updated; you will be told when it finishes. There is no need to send the command again."},
     "agents.roll.running_unknown": {"zh": "{label} 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update {name}。", "en": "{label} was not updated this time: running tasks could not be checked, so it is treated as busy. Send /agents update {name} again later."},
     "agents.decide.running_unknown": {"zh": "Agent 更新前查不了在跑的任务", "en": "Running tasks could not be checked before the Agent update"},
     "agents.running_unknown.no_check": {"zh": "没有查在跑任务的函数", "en": "no function to check running tasks"},

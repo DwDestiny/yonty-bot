@@ -113,6 +113,16 @@ def put_top(**kw):
     with lock: d = state(); d.update(kw); save(d)
 
 
+def claim(name):
+    """更新闭环的锁：同一时间一家只让一个入口装（服务自动开始和主人的命令共用）。认到了写下 rolling 标记，返回 True；别的入口正拿着（标记还没过 ROLL_S）返回 False。
+    查标记、写标记放在 lock 里（已登记的那把：这个文件的读-改-写只归服务进程）：两个入口同时到这儿也只成一个；标记过了 ROLL_S 当作服务中途停了，可以再认。"""
+    with lock:
+        d = state()
+        if ((d["agents"].get(name) or {}).get("rolling") or 0) > time.time() - ROLL_S: return False
+        d["agents"][name] = dict(d["agents"].get(name) or {}, rolling=time.time()); save(d)
+    return True
+
+
 def history(row):
     with lock:
         d = state(); d["history"] = (d["history"] + [row])[-HISTORY:]; save(d)
@@ -611,24 +621,30 @@ def running_tasks(name, running, decide=None, lang="zh"):
     return busy, why
 
 
-def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
+def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False):
     """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测（版本号这一步的期望值是发布源给的目标版本 new，不是装完读出来的 got）→ 全过才换
     → 换完经在用的那条路再读一次版本号，不是目标版本就换回上一版。没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
-    换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。"""
+    换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。
+    同一家同一时间只装一个（claim）：调用方已经认领过（claimed，tick 和 request_update 先认领再交给后台线程）就不再认；别的入口正装着就回“正在更新”。
+    “这一版试过了”在开始安装之前就落盘：装到一半服务停了，这一版也不再自动试第二次。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
     new = a.get("latest") or ""
-    if not new: return False, tr("agents.roll.no_latest", lang, label=lb)
+    def stop(text):   # 调用方认领过了，可是这次没开始装（下面哪一条预检没过）：把锁放掉，下一拍、下一次命令还能来
+        if claimed: note(name, rolling=None)
+        return False, text
+    if not new: return stop(tr("agents.roll.no_latest", lang, label=lb))
     old = installed(name, conf)
-    if not old: return False, tr("agents.update.not_installed", lang, label=lb)
+    if not old: return stop(tr("agents.update.not_installed", lang, label=lb))
     busy, unknown = running_tasks(name, running, decide, lang)
-    if unknown: return False, tr("agents.roll.running_unknown", lang, label=lb, name=name)   # 查不了在跑的任务：当作有在跑，这次不换；也不算试过
-    if busy: return False, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name)   # 有在跑的任务就等它跑完，不中断任务；也不算试过
+    if unknown: return stop(tr("agents.roll.running_unknown", lang, label=lb, name=name))   # 查不了在跑的任务：当作有在跑，这次不换；也不算试过
+    if busy: return stop(tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name))   # 有在跑的任务就等它跑完，不中断任务；也不算试过
     if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
-        return False, tr("agents.roll.busy_other", lang)
-    note(name, rolling=time.time())
+        return stop(tr("agents.roll.busy_other", lang))
+    if not claimed and not claim(name): return False, tr("agents.roll.busy_self", lang, label=lb, name=name)
     prev, steps, now, done, got, back, wrong = live(name), [], old, False, "", False, ""
     try:
+        note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) | {new}))
         if name == "claude":
             pre = lambda argv: steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang)) or probe_reason(steps)   # 新版还在独立目录里时就测：全过 updates.py 才换
             ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
@@ -648,7 +664,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
     except Exception as e:
         log.exception("agent roll %s failed", name); steps.append({"step": tr("agents.step.install", lang), "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
     finally:
-        note(name, rolling=None, tried=sorted(set(a.get("tried") or []) | {new}))
+        note(name, rolling=None)
     bad = probe_reason(steps)
     record(name, old, got if done and not back else old, done and not back, steps, "isolated")
     if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
@@ -823,7 +839,8 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
         if not r["isolated"] or not r["new"] or r["paused"] or r["skipped"] or r["latest"] in (a.get("tried") or []): continue
         busy, unknown = running_tasks(r["name"], running, decide, lang)
         if unknown or busy or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue   # 查不了在跑的任务（没传 running、服务自己的也查不了）：当作有在跑的，这次不开始（roll 里同样处理）
-        bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang)[1]))
+        if not claim(r["name"]): continue   # 主人刚发了命令、或上一次的后台线程还在装：同一家同一时间只装一个
+        bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
         break   # 同一时间只装一家
 
 
@@ -954,7 +971,7 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_co
         if len(a) == 3: return issue_send(n, lang)
         ok, text = issue_draft(n, meta, lang)
         return text + "\n\n" + (tr("agents.issue.no_repo_draft", lang) if not issue_repo() else tr("agents.issue.confirm", lang, name=n, repo=issue_repo())) if ok else text
-    ok, why = request_update(n, agents_conf, running, meta, tell, decide)
+    ok, why = request_update(n, agents_conf, running, meta, tell, decide, lang=lang)
     return why
 
 
@@ -966,7 +983,9 @@ def request_update(name, agents_conf, running, meta, tell, decide=None, lang="zh
     if unknown: return False, tr("agents.roll.running_unknown", lang, label=ent.get("label") or name, name=name)   # 查不了当作有在跑：不开始
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
     if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
-        bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide)[1]))
+        if not claim(name): return False, tr("agents.roll.busy_self", lang, label=ent.get("label") or name, name=name)   # 服务已经自己开始了、或上一次的命令还在装
+        try: bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
+        except Exception: note(name, rolling=None); raise
         return True, tr("agents.roll.started", lang, label=ent.get("label") or name, version=state()["agents"].get(name, {}).get("latest") or "")
     bg_start(f"yb-bg-agent-update-{name}", lambda: tell(("更新好了：" if (r := update(name, agents_conf, running, meta, decide))[0] else "没更新成：") + r[1]))
     return True, f"开始更新 {ent.get('label') or name}" + ("，要跑完整测试和缓存检查，十来分钟。" if name == "claude" else "。")

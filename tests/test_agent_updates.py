@@ -12,6 +12,7 @@ import sys
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -784,6 +785,84 @@ class AutoTest(Base):
         self.assertEqual(self.iso, []); self.assertEqual([self.au.paused_why(n) for n in self.conf], [''] * 5)
         self.help_ok = False; self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))
         self.assertIn('不过', self.last()); self.assertIn('/agents skip pi', self.last())
+
+
+class OneInstallTest(Base):
+    """审查“不能合”第 3 条：同一家同一时间只装一个——服务自动开始和主人的命令共用一把锁；“这一版试过了”在开始安装之前就落盘。"""
+
+    def setUp(self):
+        super().setUp()
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        self.entered, self.release, self.seen = threading.Event(), threading.Event(), []
+        real = self.au.fetch_isolated
+        def slow(name, want, lang='zh'):   # 第一个入口装到一半停住，等用例放行
+            self.seen.append((want, self.au.state()['agents']['devin'].get('tried'), self.au.paused_why('devin')))
+            self.entered.set(); self.release.wait(5)
+            return real(name, want, lang)
+        self.au.fetch_isolated = slow
+
+    def history(self): return [h for h in self.au.state()['history'] if h.get('agent') == 'devin']
+
+    def wait(self, cond):
+        for _ in range(200):
+            if cond(): return True
+            time.sleep(0.05)
+        return False
+
+    def auto(self):
+        self.au.put_top(last=time.time())
+        self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decide, running=lambda n: [], meta={'version': '5.3.0'})
+
+    def test_auto_entry_and_owner_command_install_the_same_family_only_once(self):
+        self.auto()
+        try:
+            self.assertTrue(self.entered.wait(5), '前提：服务自己已经开始装')
+            self.assertEqual(self.seen[0][1], ['3000.17.0'], '开始安装之前，“这一版试过了”已经落盘')
+            self.assertEqual(self.seen[0][2], '', '装的过程中这家照常派活')
+            self.assertFalse(self.au.request_update('devin', self.conf, lambda n: [], {}, lambda t: self.told.append(t), self.decide)[0], '主人的命令这时候不能再起一个')
+            self.assertEqual(self.au.request_update('devin', self.conf, lambda n: [], {}, lambda t: self.told.append(t), self.decide), (False, 'Devin 正在更新，做完会告诉你，不用再发命令。'))
+            self.assertEqual(self.au.roll('devin', self.conf, lambda n: [], {}, self.decide), (False, 'Devin 正在更新，做完会告诉你，不用再发命令。'), '直接调闭环的入口也是同一把锁')
+            self.assertFalse(any('已换上' in t or '没换成' in t for t in self.told), '拿不到锁就不另起后台线程')
+            self.auto()
+            self.assertEqual([x.name for x in self.b.tasks.agents.background_threads() if 'devin' in x.name], ['yb-bg-agent-roll-devin'], '下一拍巡检也不另起一个')
+        finally: self.release.set()
+        self.assertTrue(self.wait(lambda: any('自测都过' in (t or '') for t in self.told)), '认领到的那个入口照常做完')
+        self.assertEqual(self.iso, [('devin', '3000.17.0')], '同一版只装了一次'); self.assertEqual(len(self.history()), 1)
+        self.assertTrue(self.history()[0]['ok']); self.assertEqual(self.au.live('devin').get('v'), '3000.17.0')
+        self.assertFalse(self.au.state()['agents']['devin'].get('rolling'), '做完把锁放掉')
+        self.assertEqual(self.au.state()['agents']['devin']['tried'], ['3000.17.0'])
+
+    def test_owner_command_first_then_the_service_tick(self):
+        """反过来也一样：主人先发命令，下一拍巡检不再起一个。"""
+        self.assertEqual(self.au.request_update('devin', self.conf, lambda n: [], {'version': '5.3.0'}, lambda t: self.told.append(t), self.decide)[0], True)
+        try:
+            self.assertTrue(self.entered.wait(5), '前提：命令起的后台线程已经开始装')
+            self.auto()
+            self.assertEqual([x.name for x in self.b.tasks.agents.background_threads() if 'devin' in x.name], ['yb-bg-agent-update-devin'])
+            self.assertFalse(any('已换上' in t or '没换成' in t for t in self.told), '巡检只提醒有新版，不另起一个')
+        finally: self.release.set()
+        self.assertTrue(self.wait(lambda: any('已换上' in t for t in self.told)))
+        self.assertEqual(self.iso, [('devin', '3000.17.0')]); self.assertEqual(len(self.history()), 1)
+
+    def test_claim_is_released_when_the_background_roll_does_not_start(self):
+        """命令先认领、再交给后台线程；线程里发现这家有任务在跑、没开始装：锁放掉，也不算试过，之后照常能再发。"""
+        answers = [[], ['proj#3'], [], []]
+        running = lambda n: answers.pop(0)
+        self.assertEqual(self.au.request_update('devin', self.conf, running, {}, lambda t: self.told.append(t), self.decide)[0], True)
+        self.assertTrue(self.wait(lambda: self.told)); self.assertFalse(self.entered.is_set(), '没开始装')
+        self.assertEqual(self.told, ['Devin 名下还有 1 个任务在跑，等它们跑完再发 /agents update devin。'])
+        self.assertFalse(self.au.state()['agents']['devin'].get('rolling')); self.assertIsNone(self.au.state()['agents']['devin'].get('tried'))
+        self.assertEqual(self.history(), [])
+        self.release.set()
+        self.assertEqual(self.au.request_update('devin', self.conf, running, {}, lambda t: self.told.append(t), self.decide)[0], True)
+        self.assertTrue(self.wait(lambda: any('自测都过' in (t or '') for t in self.told)))
+        self.assertEqual(self.iso, [('devin', '3000.17.0')], '第一次没开始装，不算'); self.assertEqual(self.au.live('devin').get('v'), '3000.17.0')
+
+    def test_claim_is_per_family_and_a_stale_marker_can_be_claimed_again(self):
+        self.assertTrue(self.au.claim('devin')); self.assertTrue(self.au.claim('agy'), '一家一把锁，别家不受影响')
+        self.assertFalse(self.au.claim('devin'))
+        self.au.note('devin', rolling=time.time() - self.au.ROLL_S - 1)
+        self.assertTrue(self.au.claim('devin'), '标记过了期的当作服务中途停了，可以再认')
 
 
 class PausedAgreeTest(Base):
