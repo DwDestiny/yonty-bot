@@ -6,7 +6,9 @@ Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道�
 """
 import json
 import os
+import subprocess
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -139,6 +141,26 @@ class ChannelsTest(unittest.TestCase):
         e.drain()
         self.assertEqual(1, len(e.streams), '假 IM 实例只收假 IM；真渠道事件直接丢掉')
         self.assertIn('假 IM 实例', b.status_text({'chat_type': 'p2p', 'sender_id': OWNER, 'channel': 'fake'}))
+
+    def test_fake_watchdog_logs_alerts_without_real_lark_cli(self):
+        e = self.inst(fake_on)
+        run = lambda: subprocess.run([sys.executable, str(e.inst / 'scheduler.py'), 'watchdog'], capture_output=True, text=True,
+                                     env=e.clean_env(), cwd=str(e.inst), stdin=subprocess.DEVNULL, timeout=30)
+        st_p = e.inst / 'state' / 'watchdog.json'
+
+        down = run()
+        self.assertEqual(down.returncode, 0, down.stderr)
+        self.assertIn('假 IM 实例', down.stdout + down.stderr, '告警只写日志，并写明没发给真 IM')
+        self.assertIn('没心跳', down.stdout + down.stderr)
+        self.assertEqual([], self.real_calls(e), '假 IM 实例的独立看门狗一次也不能起真 lark-cli')
+        self.assertTrue(json.loads(st_p.read_text(encoding='utf-8'))['alerted'], '没心跳的告警状态要记下，恢复时才说恢复')
+
+        e.b.tasks.fsio.write(str(e.inst / 'state' / 'heartbeat'), str(int(time.time())))
+        up = run()
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertIn('恢复了', up.stdout + up.stderr)
+        self.assertEqual([], self.real_calls(e), '恢复提醒也不许起真 lark-cli')
+        self.assertFalse(json.loads(st_p.read_text(encoding='utf-8'))['alerted'])
 
     def test_fake_instance_task_report_delivery_and_schedule_stay_in_outbox(self):
         e = self.inst(fake_on)

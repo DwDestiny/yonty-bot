@@ -14,6 +14,9 @@ PACK_TOPIC = "模式包"   # docs-agent 的主题文件名；主控专用，不�
 TEXT = {
     "fakeim.status": {"zh": "假 IM 实例：只收发假 IM，不和真 IM 说话。", "en": "Fake IM instance: only fake IM is received or sent; real IM is not used."},
     "fakeim.log_tag": {"zh": "假 IM 实例", "en": "fake IM instance"},
+    "fakeim.watchdog_skip": {"zh": "看门狗：{msg}（假 IM 实例，不发给真 IM）", "en": "Watchdog: {msg} (fake IM instance; not sent to a real IM)"},
+    "fakeim.registry_missing": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表没装上（{path} 不存在）。服务不启动，也不退回真渠道：重跑 scripts/scaffold.py 修好实例；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but the instance channels/ registry is not installed ({path} does not exist). The service does not start and does not fall back to real channels: rerun scripts/scaffold.py to repair the instance; to fall back temporarily, turn channels.fake.enabled off first."},
+    "fakeim.registry_broken": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表导入失败（{error}）。服务不启动，也不退回真渠道：修好 channels/ 或重跑 scripts/scaffold.py；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but importing the instance channels/ registry failed ({error}). The service does not start and does not fall back to real channels: fix channels/ or rerun scripts/scaffold.py; to fall back temporarily, turn channels.fake.enabled off first."},
     "model.current": {
         "zh": "{who}：{agent} · {model}{effort}",
         "en": "{who}: {agent} · {model}{effort}",
