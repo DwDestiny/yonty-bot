@@ -331,32 +331,57 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
         self.assertGreater(k, 1, "换入至少该有两步，不然这个测试什么都没试到")
 
-    def test_rollback_never_deletes_a_file_whose_backup_is_missing(self):
-        """换入中途失败，回滚时发现某个被覆盖文件的备份不见了：那一条绝不删（它还没被换，原文件还在），别的照常还原；
+    def test_rollback_never_deletes_a_swapped_file_whose_backup_is_missing(self):
+        """换入中途失败，回滚时发现某个已经换成新的文件的备份不见了：那一份绝不删（留着新值），别的照常还原；
         哪一条没还原、备份留在哪都要说出来，带着备份的暂存目录不撤。"""
         self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
         before = tree(self.inst, touched=False)
+        real, holder, victim = os.rename, [], []
+        self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "上一次成功之后不该留暂存目录")
+        jp = self.inst / ".yb-setup-journal.json"
+        def lose_backup_then_fail(src, dst):
+            # 第 3 次换入时：日志里已经换过、有备份的最后那一条，把它的备份拿掉，再让这一下换入失败
+            swapped = [e for e in json.loads(jp.read_text(encoding="utf-8"))["entries"] if e.get("done") and e.get("bak")] if os.path.isfile(jp) else []
+            if not holder and len(swapped) >= 2:
+                holder[:] = [x for x in os.listdir(self.root) if "yb-setup" in x]
+                victim.append(swapped[-1]); os.unlink(swapped[-1]["bak"])
+                raise OSError(errno.ENOSPC, "No space left on device", dst)
+            return real(src, dst)
+        with mock.patch.object(S.os, "rename", lose_backup_then_fail):
+            got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=None)
+        self.assertTrue(victim, "没等到有两条换过的：故障没注入上")
+        self.assertFalse(got["ok"])
+        self.assertEqual(got["failed_step"], "generate")
+        self.assertIn("备份找不到了", self.err.getvalue(), "没还原的那一条要点名")
+        self.assertIn(os.path.basename(victim[0]["final"]), self.err.getvalue(), "点名的是丢了备份的那一个")
+        self.assertIn("留在这里", self.err.getvalue(), "备份留在哪要说清")
+        self.assertIn("没还原的见上面的回滚提示", self.err.getvalue())
+        after, rel = tree(self.inst, touched=False), os.path.relpath(victim[0]["final"], self.inst)
+        self.assertNotEqual(after.pop(rel), before.pop(rel), "备份不见了的那一份被删了或者被改了：该留着换进来的新值")
+        self.assertEqual(after, before, "别的没还原")
+        self.assertEqual(len(holder), 1, "有没还原的说明时，带着备份的暂存目录该留着")
+        shutil.rmtree(os.path.join(self.root, holder[0]))
+
+    def test_a_missing_backup_for_an_unswapped_file_counts_as_restored(self):
+        """备份不见了、可那一条还没换到（实例里就是原来那份，指纹对得上）：算已经还原，不报备份找不到，实例回到生成前，不留暂存目录。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
         real, moves = os.rename, []
-        holder = [x for x in os.listdir(self.root) if "yb-setup" in x]
-        self.assertEqual(holder, [], "上一次成功之后不该留暂存目录")
         def lose_backup_then_fail(src, dst):
             moves.append(dst)
             if len(moves) == 2:
-                holder[:] = [x for x in os.listdir(self.root) if "yb-setup" in x]
-                for bak in os.listdir(os.path.join(self.root, holder[0], "backup")):
-                    if bak.endswith("-" + os.path.basename(dst)): os.unlink(os.path.join(self.root, holder[0], "backup", bak))
+                holder = [x for x in os.listdir(self.root) if "yb-setup" in x]
+                victim = next(e for e in json.loads((self.inst / ".yb-setup-journal.json").read_text(encoding="utf-8"))["entries"] if e["final"] == str(dst))
+                self.assertTrue(victim["bak"] and victim["done"] is False and os.path.lexists(victim["bak"]), "这一下要换的是一个还没换的、有备份的文件")
+                os.unlink(victim["bak"])
                 raise OSError(errno.ENOSPC, "No space left on device", dst)
             return real(src, dst)
         with mock.patch.object(S.os, "rename", lose_backup_then_fail):
             got = self.run_wizard(self.answers(name="改名后"), scaffold_runner=None)
         self.assertFalse(got["ok"])
-        self.assertEqual(got["failed_step"], "generate")
-        self.assertIn("备份找不到了", self.err.getvalue(), "没还原的那一条要点名")
-        self.assertIn("留在这里", self.err.getvalue(), "备份留在哪要说清")
-        self.assertIn("没还原的见上面的回滚提示", self.err.getvalue())
-        self.assertEqual(tree(self.inst, touched=False), before, "备份不见了的那一条被删了，或者别的没还原")
-        self.assertEqual(len(holder), 1, "有没还原的说明时，带着备份的暂存目录该留着")
-        shutil.rmtree(os.path.join(self.root, holder[0]))
+        self.assertNotIn("备份找不到了", self.err.getvalue())
+        self.assertEqual(tree(self.inst, touched=False), before)
+        self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
 
     def test_swap_in_killed_by_sigkill_is_rolled_back_by_the_journal_on_the_next_run(self):
         """换入到第 2 条后进程被 SIGKILL（回滚代码根本没跑到）：实例里留着换入日志，实例是半截的。
@@ -489,6 +514,93 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual(os.listdir(self.inst / "releases"), [old_dir.name])
                 self.assertFalse(os.path.lexists(journal_file), "全部还原后换入日志该删掉")
                 self.assertEqual([n for n in os.listdir(self.inst) if n.startswith(".current.")], [], "切 current 的临时名没清掉")
+
+    def test_journal_with_an_invalid_entry_is_corrupt_and_nothing_is_touched(self):
+        """换入日志合法 JSON 但有条目不合格（复审复现：替换的条目 bak 坏成 null）：恢复脚本不把这一条当成新增的删掉，
+        整份按损坏处理：实例里的文件一个都不动，退出码不是 0，原因说清是哪一条、为什么，日志留着；向导照这样拒跑、也不动实例。
+        新增的条目（kind 明确是 null）照旧拿掉。"""
+        self.inst.mkdir()
+        cfg = self.inst / "config.json"; cfg.write_text('{"name": "改到一半"}\n', encoding="utf-8")
+        (self.inst / "added.json").write_text("new\n", encoding="utf-8")
+        self.bak_dir = os.path.join(self.root, ".inst.yb-setup-test0000", "backup"); os.makedirs(self.bak_dir)
+        journal_file = self.inst / ".yb-setup-journal.json"
+        def entry(**kw): return {"final": str(cfg), "kind": "file", "whole": False, "done": True, **kw}
+        bad = {"bak 坏成 null": entry(bak=None), "没写 kind": {"final": str(cfg), "bak": None, "done": True},
+               "备份不在本实例的备份目录里": entry(bak="/etc/passwd"), "备份目录不是这个实例的": entry(bak=os.path.join(self.root, "elsewhere", "backup", "0000-config.json")),
+               "新增的却带着备份": entry(kind=None, bak=os.path.join(self.bak_dir, "0000-config.json")), "kind 不认识": entry(kind="weird", bak=os.path.join(self.bak_dir, "0000-config.json"))}
+        for why, e in bad.items():
+            with self.subTest(why=why):
+                journal_file.write_text(json.dumps({"inst": str(self.inst), "backup": self.bak_dir, "entries": [e, {"final": str(self.inst / "added.json"), "bak": None, "kind": None, "done": True}]}), encoding="utf-8")
+                before = tree(self.inst)
+                got = subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=self.env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(got.returncode, 0, why)
+                self.assertEqual(got.stderr, "", why)
+                self.assertIn("不合格", got.stdout, why); self.assertIn(str(journal_file), got.stdout, why)
+                self.assertIn("一个都没动", got.stdout, why)
+                self.assertEqual(tree(self.inst), before, f"{why}：按损坏处理的日志不该动实例里的任何文件")
+                wizard = self.run_wizard(self.answers())
+                self.assertFalse(wizard["ok"], why)
+                self.assertIn("不合格", self.err.getvalue(), why)
+                self.assertEqual(tree(self.inst), before, f"{why}：向导拒跑时也不该动实例")
+        journal_file.write_text(json.dumps({"inst": str(self.inst), "backup": self.bak_dir, "entries": [
+            {"final": str(self.inst / "added.json"), "bak": None, "kind": None, "done": True}]}), encoding="utf-8")
+        got = subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((got.returncode, got.stderr), (0, ""), got.stdout)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), '{"name": "改到一半"}\n', "替换过的文件原样留着")
+        self.assertFalse(os.path.lexists(self.inst / "added.json"), "kind 明确是新增的才拿掉")
+
+    def test_rollback_killed_after_its_first_rename_resumes_and_the_wizard_runs_again(self):
+        """回滚自己被打断（复审复现）：换入后被 SIGKILL，服务启动前的恢复脚本按日志回滚，回滚的第一次 rename 之后又被 SIGKILL。
+        那一条的备份已经用掉、日志还没来得及记：第二、三次都不再报“备份找不到了”，rc=0，实例回到换入之前逐字节的样子，日志删掉，
+        向导照常能再跑。靠的是日志里记下的原来那份的指纹和每还原一条记一笔。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        before = tree(self.inst, touched=False)
+        site, moves, check = self.root / "site", self.root / "moves.jsonl", self.root / "check.py"
+        site.mkdir()
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        # 故障注入：YB_TEST_KILL=config.json 是把 config.json 换进实例之后杀向导（同前面两个测试）；=rollback 是回滚把备份 rename 回去之后杀恢复脚本
+        (site / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "_rename = os.rename\n"
+            f"INST, MOVES, MODE = {str(self.inst)!r}, {str(moves)!r}, os.environ.get('YB_TEST_KILL')\n"
+            "def rename(src, dst, *a, **k):\n"
+            "    r = _rename(src, dst, *a, **k)\n"
+            "    if os.sep + 'backup' + os.sep in str(src):   # 回滚是把备份 rename 回去\n"
+            "        if MODE == 'rollback': os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    elif str(dst).startswith(INST + os.sep) and os.path.basename(dst) == MODE:\n"
+            "        with open(MOVES, 'a') as f: f.write(dst + '\\n'); f.flush(); os.fsync(f.fileno())\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return r\n"
+            "os.rename = rename\n", encoding="utf-8")
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
+        def go(mode, name="新名字"):
+            path = self.root / "answers.json"
+            path.write_text(json.dumps(self.answers(name=name)), encoding="utf-8")
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=dict(env, YB_TEST_KILL=mode), capture_output=True, text=True, timeout=90)
+        def recover():   # 服务单元的 ExecStartPre 那一行，原样起一个真进程
+            return subprocess.run([sys.executable, str(ROOT / "scripts" / "recover_install.py"), str(self.inst)], env=dict(env, YB_TEST_KILL="rollback"), capture_output=True, text=True, timeout=60)
+        journal_file = self.inst / ".yb-setup-journal.json"
+        self.assertEqual(go("config.json").returncode, -9)
+        j = json.loads(journal_file.read_text(encoding="utf-8"))
+        cfg = next(e for e in j["entries"] if e["final"] == str(self.inst / "config.json"))
+        old = Path(cfg["bak"]).read_bytes()      # 备份就是换入之前的那份
+        self.assertEqual(cfg["sha"], hashlib.sha256(old).hexdigest(), "换入前要记下原来那份的指纹")
+        old = json.loads(old)["name"]
+        first = recover()
+        self.assertEqual(first.returncode, -9, first.stdout + first.stderr)
+        self.assertTrue(journal_file.is_file(), "被杀之后换入日志该留着")
+        self.assertFalse(os.path.lexists(cfg["bak"]), "回滚的第一次 rename 把 config.json 的备份用掉了")
+        self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["name"], old, "config.json 已经换回原来那份")
+        for nth in (2, 3):
+            with self.subTest(run=nth):
+                again = recover()
+                self.assertEqual((again.returncode, again.stderr), (0, ""), again.stdout)
+                self.assertEqual(tree(self.inst, touched=False), before, f"第 {nth} 次回滚后实例没回到换入之前的样子")
+                self.assertFalse(os.path.lexists(journal_file), "全部还原后换入日志该删掉")
+        self.assertEqual(recover().returncode, 0)
+        good = go("", name="再跑一次")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertEqual(json.loads((self.inst / "config.json").read_text(encoding="utf-8"))["name"], "再跑一次")
 
     def test_second_install_on_a_locked_instance_refuses_and_touches_nothing(self):
         """另一个安装/升级正拿着实例目录本身的锁：向导不往下做，说清原因，实例一个字节不动。"""
@@ -1125,7 +1237,7 @@ class SetupWizardTest(unittest.TestCase):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import InstBase  # noqa: E402
 
-JOURNAL_WORDS = ("上次安装/升级没收尾", "新旧混", "已经换成新的 2 条：current, hooks", "还是旧的、没换到的 2 条：config.json, /home/o/.claude/settings.json", "怎么办", "/keep/backup")
+JOURNAL_WORDS = ("上次安装/升级没收尾", "新旧混", "已经换成新的 2 条：current, hooks", "还是旧的、没换到的 2 条：config.json, /home/o/.claude/settings.json", "怎么办")
 
 
 class LeftoverJournalNoticeTest(InstBase):
@@ -1137,19 +1249,21 @@ class LeftoverJournalNoticeTest(InstBase):
         self.b, self.inst = self.e.b, self.e.inst
         self.journal = self.inst / ".yb-setup-journal.json"
         self.addCleanup(lambda: self.journal.unlink(missing_ok=True))
+        # 备份在本实例的暂存目录里（实例旁边的 .<名字>.yb-setup-*）：别处的日志按不合格处理
+        self.bak_dir = os.path.join(os.path.dirname(str(self.inst)), f".{self.inst.name}.yb-setup-test0000", "backup")
 
     def leave_journal(self):
         """换到一半被打断的样子：current、hooks 已经是新的，config.json 和实例外的一份还是旧的。"""
         inst = str(self.inst)
-        self.journal.write_text(json.dumps({"inst": inst, "backup": "/keep/backup", "entries": [
-            {"final": os.path.join(inst, "current"), "bak": "/keep/backup/0002-current", "kind": "link", "whole": False, "done": True},
+        self.journal.write_text(json.dumps({"inst": inst, "backup": self.bak_dir, "entries": [
+            {"final": os.path.join(inst, "current"), "bak": os.path.join(self.bak_dir, "0002-current"), "kind": "link", "whole": False, "done": True},
             {"final": os.path.join(inst, "hooks"), "bak": None, "kind": None, "whole": True, "done": True},
-            {"final": os.path.join(inst, "config.json"), "bak": "/keep/backup/0003-config.json", "kind": "file", "whole": False},
-            {"final": "/home/o/.claude/settings.json", "bak": "/keep/backup/0004-settings.json", "kind": "file", "whole": False},
+            {"final": os.path.join(inst, "config.json"), "bak": os.path.join(self.bak_dir, "0003-config.json"), "kind": "file", "whole": False},
+            {"final": "/home/o/.claude/settings.json", "bak": os.path.join(self.bak_dir, "0004-settings.json"), "kind": "file", "whole": False},
         ]}), encoding="utf-8")
 
-    def assertWords(self, text, words=JOURNAL_WORDS):
-        for w in words: self.assertIn(w, text, w)
+    def assertWords(self, text, words=None):
+        for w in (JOURNAL_WORDS + (self.bak_dir,)) if words is None else words: self.assertIn(w, text, w)
 
     def test_status_names_the_leftover_journal_and_what_is_mixed(self):
         """/status：上次安装/升级没收尾、哪两条是新的、哪两条还是旧的、备份在哪、怎么办；日志一个字节不动。"""
@@ -1202,8 +1316,18 @@ class LeftoverJournalNoticeTest(InstBase):
         sj = importlib.util.spec_from_file_location("yb_setup_wizard_test_journal", ROOT / "app" / "setupjournal.py")
         sj = importlib.util.module_from_spec(sj); sj.__loader__.exec_module(sj)
         text = "\n".join(sj.leftover_lines(str(self.inst), lambda key, **kw: i18n.tr("en", key, **kw)))
-        for w in ("did not finish", "mix of old and new", "2 already swapped to the new version: current, hooks", "2 still the old version, not swapped: config.json, /home/o/.claude/settings.json", "What to do", "/keep/backup"):
+        for w in ("did not finish", "mix of old and new", "2 already swapped to the new version: current, hooks", "2 still the old version, not swapped: config.json, /home/o/.claude/settings.json", "What to do", self.bak_dir):
             self.assertIn(w, text, w)
+
+    def test_journal_with_an_invalid_entry_is_called_corrupt_and_listed(self):
+        """日志有条目不合格（替换的条目 bak 坏成 null）：/status 和启动消息按损坏处理说清是哪一份、哪一条、为什么、怎么办。"""
+        self.leave_journal()
+        j = json.loads(self.journal.read_text(encoding="utf-8")); j["entries"][2]["bak"] = None
+        self.journal.write_text(json.dumps(j), encoding="utf-8")
+        before = self.journal.read_bytes()
+        words = ("上次安装/升级没收尾", "不合格", "第 3 条", "config.json", "却没有备份路径", "新旧混", "手工核对还原")
+        self.assertWords(self.b.status_text(self.e.ev("/status", chat_type="p2p")), words)
+        self.assertEqual(self.journal.read_bytes(), before, "只读：/status 不动换入日志")
 
 
 if __name__ == "__main__":

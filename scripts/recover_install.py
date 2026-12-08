@@ -2,8 +2,9 @@
 """服务启动前把实例滚回上次换入之前的样子：实例里有换入日志就按日志回滚，写一行原因。
 
 Input:  实例目录；实例里的 .yb-setup-journal.json（向导把生成的文件换进实例到一半被杀时留下的，格式见 app/setupjournal.py）
-Output: 回滚后的实例（只用 rename 把备份换回去），日志删掉；标准输出一行原因。没有日志什么都不说，退出码 0；
-        全部还原退出码 0；有没还原的退出码 1，日志和备份都留着，下次向导或 scaffold 开头接着还原
+Output: 回滚后的实例（只用 rename 把备份换回去，每还原一条在日志里记一笔），全部还原才删日志；标准输出一行原因。没有日志什么都不说，退出码 0；
+        全部还原退出码 0；有没还原的退出码 1，日志和备份都留着，下次向导或 scaffold 开头接着还原；
+        日志有条目不合格（比如替换的条目 bak 坏成 null）：按损坏处理，一个文件都不动，退出码 1，原因写清，日志留着
 Pos:    scripts/scaffold.py 生成的 systemd 单元用 ExecStartPre 调它（起 bridge 之前）。只用标准库，不 import bridge：
         实例里的代码换到一半也跑得起来。向导和 scaffold 拿着同一把实例锁，锁被拿着时不碰日志（那是正在跑的安装自己的）
 用法:   python3 scripts/recover_install.py <实例目录>
@@ -44,7 +45,10 @@ def recover(inst, out):
         except BlockingIOError:
             print(T("setup.lock_busy", instance=inst), file=out, flush=True); return 0
         except OSError: pass            # 这种文件系统不支持锁
-        undone = sum(1 for e in (journal.read(inst) or {}).get("entries", []) if isinstance(e, dict) and e.get("done"))
+        j = journal.read(inst)
+        if j and j.get("bad"):     # 日志有条目不合格：按损坏处理，一个文件都不动，日志留着
+            print(T("setup.recover_corrupt", path=journal.path(inst), n=len(j["bad"]), why=" ".join(journal.bad_lines(j, T))), file=out, flush=True); return 1
+        undone = sum(1 for e in (j or {}).get("entries", []) if isinstance(e, dict) and e.get("done"))
         notes = []
         found, left = journal.recover(inst, lambda _text: None, notes.append, T)
         if not found: return 0

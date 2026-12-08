@@ -1113,7 +1113,7 @@ class Wizard:
         实例里原来有、暂存里没有的（比如 scaffold 清掉的旧 release）不删。没还原回去的说明马上打出来，记进 self.rollback_left：
         换入抛错往外走的时候它也带得出去，收尾和中止时据此说清还留下了什么。"""
         stage, backup = self.stage, os.path.join(holder, "backup")
-        entries = []          # {"staged", "final", "bak", "kind", "whole"}：kind 是 file/link/dir 或 None（原来没有），newdir 是这次新建的上级目录
+        entries = []          # {"staged", "final", "bak", "kind", "whole", "sha"}：kind 是 file/link/dir 或 None（原来没有），newdir 是这次新建的上级目录；sha 是原来那份的内容指纹
         is_dir = journal.is_tree
 
         def add(staged, final, whole=False):
@@ -1122,8 +1122,8 @@ class Wizard:
             for d in reversed(missing): entries.append({"final": d, "bak": None, "kind": "newdir"})
             had = os.path.lexists(final)
             kind = ("dir" if is_dir(final) else "link" if os.path.islink(final) else "file") if had else None
-            entries.append({"staged": staged, "final": final, "kind": kind, "whole": whole,
-                            "bak": os.path.join(backup, f"{len(entries):04d}-{os.path.basename(final)}") if had else None})
+            entries.append({"staged": staged, "final": final, "kind": kind, "whole": whole, "bak": None, "sha": None})
+            if had: entries[-1].update(bak=os.path.join(backup, f"{len(entries) - 1:04d}-{os.path.basename(final)}"), sha=journal.digest(final))
 
         def plan(staged, final):
             if os.path.islink(staged) or os.path.isfile(staged):
@@ -1190,12 +1190,14 @@ class Wizard:
                     if not done: raise        # 换入成功那一刻按下的 Ctrl-C：实例已经完整，不算中断
 
     def rollback_journal(self, inst):
-        """按实例里的换入日志倒着还原，只用 rename。没还原的条目备份还在的，日志留着，下次运行开头接着还原；
-        备份都没了的只留下上面的说明（说清备份在哪），日志删掉。"""
+        """按实例里的换入日志倒着还原，只用 rename，每还原一条记一笔（回滚自己被打断，下次靠它和 sha 接着还原）。
+        没还原的条目备份还在的，日志留着，下次运行开头接着还原；备份都没了的只留下上面的说明（说清备份在哪），日志删掉。
+        日志不合格的（有 broken）一个文件都不动：交给下次开头的 recover_journal 报给主人。"""
         j = journal.read(inst)
         if not j or j.get("broken"): return
         why_text = lambda why: self.T("setup.rollback_backup_missing") if why == "backup_missing" else why
-        left = journal.rollback(j["entries"], lambda e, why: self.note_rollback(self.T("setup.rollback_failed", path=e["final"], why=why_text(why))))
+        left = journal.rollback(j["entries"], lambda e, why: self.note_rollback(self.T("setup.rollback_failed", path=e["final"], why=why_text(why))),
+                                journal.marker(inst, j, self.note_rollback, self.T))
         if not left or not all(e.get("bak") is None or os.path.lexists(e["bak"]) for e, _why in left):
             try: os.unlink(journal.path(inst))
             except OSError as e: self.note_rollback(self.T("setup.rollback_failed", path=journal.path(inst), why=f"{type(e).__name__}: {e}"))

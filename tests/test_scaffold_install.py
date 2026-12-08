@@ -257,7 +257,7 @@ class ServiceTest(Base):
         quiet = run(); self.assertEqual((quiet.returncode, quiet.stdout, quiet.stderr), (0, '', ''), '没有换入日志就什么都不说')
         # 换进实例到一半被杀的样子：日志说 config.json 换过了（备份是原来那份），current 还没换到
         cfg, old_release, journal = self.inst / 'config.json', os.readlink(self.inst / 'current'), self.inst / '.yb-setup-journal.json'
-        bak = self.d / 'backup'; bak.mkdir()
+        bak = self.inst.parent / '.demo.yb-setup-test0000' / 'backup'; bak.mkdir(parents=True)   # 备份在本实例的暂存目录里：别处的日志按不合格处理
         old = cfg.read_bytes(); os.link(cfg, bak / '0000-config.json'); cfg.with_name('.config.json.new').write_text('{"name": "改到一半"}', encoding='utf-8')
         os.replace(cfg.with_name('.config.json.new'), cfg)   # 换进实例是 rename，备份的硬链接还是原来那份
         os.link(self.inst / 'current', bak / '0001-current', follow_symlinks=False)

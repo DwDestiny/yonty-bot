@@ -3,29 +3,96 @@
 
 Input:  实例目录、实例里的 .yb-setup-journal.json；每条记 final（最终路径）、bak（备份，原来没有的是 None）、
         kind（file/link/dir 是原来的是什么，None 是原来没有，newdir 是这次新建的上级目录）、done（换没换）、
+        sha（原来那份的内容指纹，替换的条目才有）、restored（回滚时已经还原过）、
         tmp（切软链时先建出来的临时名，只有 current 这一条有）
-Output: recover() 按日志把实例回滚到换入前；全部还原才删日志，有没还原的留着下次再试；
+Output: recover() 先核对整份日志：有一条不合格就按损坏处理，一个文件都不动；合格才按它把实例回滚到换入前，
+        每还原一条记一笔，全部还原才删日志，有没还原的留着下次再试；
         leftover_lines() 只读：日志还在就是上次安装/升级没收尾，说清哪些文件可能是新旧混的、怎么办（/status 和启动后给主人的第一条消息）
 Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实例锁之后调 recover()，
         服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）；bridge 启动后读到残留日志调 leftover_lines()
-        回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去
+        回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去。
+        回滚自己被打断也认得出来：备份已经被上一次回滚用掉（rename 过去就没 bak 了）而实例里的内容和 sha 一样，就是已经还原过
 """
-import json, os, shutil
+import hashlib, importlib.util, json, os, shutil
 
 NAME = ".yb-setup-journal.json"
+REPLACE = ("file", "link", "dir")   # 替换原来的东西；None 是原来没有（这次新放进来的），newdir 是这次新建的上级目录
+_FSIO = None
 
 
 def path(inst):
     return os.path.join(inst, NAME)
 
 
+def _norm(p):
+    return os.path.normpath(os.path.abspath(os.path.expanduser(p)))
+
+
+def own_backup_dir(inst, backup):
+    """backup 是不是这个实例的备份目录：暂存目录是实例旁边的 .<名字>.yb-setup-*，或者实例里面的 .yb-setup-*（实例自己是挂载点时），
+    备份在它下面的 backup/。只比路径，不要求它还在（日志不合格的时候备份目录早就没了也照样判）。"""
+    name = os.path.basename(str(inst).rstrip(os.sep)) or "inst"
+    holder, base = os.path.split(_norm(backup))
+    if base != "backup": return False
+    parent, made = os.path.split(holder)
+    def same_dir(a, b): return a == b or os.path.realpath(a) == os.path.realpath(b)   # 两边写法不一样（软链、相对路径）时比真实路径
+    return (made.startswith(f".{name}.yb-setup-") and same_dir(parent, os.path.dirname(_norm(inst)))) or \
+           (made.startswith(".yb-setup-") and same_dir(parent, _norm(inst)))
+
+
+def bad_entries(j, inst):
+    """日志里不合格的条目：(第几条, 哪个路径, 原因的后半截，拼在 setup.journal_bad_ 后面)。空列表就是整份都合格。
+    每条都要有明确的 kind：None 是这次新放进来的，不带备份；file/link/dir 是替换原来的，bak 必须是本实例备份目录里的一个路径；
+    newdir 是这次新建的上级目录。不合格的日志会把实例弄坏（比如 bak 坏成 null 时把被替换的文件当成新增的删掉），所以有一条不合格整份都不信。"""
+    backup, own, bad = j.get("backup"), False, []
+    if isinstance(backup, str) and backup: own = own_backup_dir(inst, backup)
+    for n, e in enumerate(j["entries"], 1):
+        why = None
+        if not isinstance(e, dict): why = "entry"
+        elif not (isinstance(e.get("final"), str) and e["final"]): why = "final"
+        elif "kind" not in e or (e["kind"] is not None and e["kind"] != "newdir" and e["kind"] not in REPLACE): why = "kind"
+        elif e["kind"] in (None, "newdir"):
+            if e.get("bak") is not None: why = "new"
+        elif not (isinstance(e.get("bak"), str) and e["bak"]): why = "bak"
+        elif not (own and os.path.dirname(_norm(e["bak"])) == _norm(backup)): why = "bakdir"
+        if why: bad.append((n, e.get("final") if isinstance(e, dict) else e, why))
+    return bad
+
+
+def bad_lines(j, tr):
+    """不合格的条目一条一句：第几条、哪个路径、为什么。"""
+    return [tr("setup.journal_entry_bad", n=n, path=p, why=tr("setup.journal_bad_" + why)) for n, p, why in j.get("bad", [])]
+
+
 def read(inst):
-    """实例里的换入日志；没有返回 None，读不了或形状不对返回带 broken 的空壳。"""
+    """实例里的换入日志；没有返回 None，读不了、形状不对或者有条目不合格返回带 broken 的空壳（不合格的条目在 bad 里）。"""
     try:
         with open(path(inst), encoding="utf-8") as f: d = json.load(f)
     except FileNotFoundError: return None   # 没有换入日志：上次安装收尾干净，没东西要回滚（登记在静默兜底棘轮里）
     except (OSError, ValueError): return {"broken": True, "entries": []}
-    return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else {"broken": True, "entries": []}
+    if not (isinstance(d, dict) and isinstance(d.get("entries"), list)): return {"broken": True, "entries": []}
+    bad = bad_entries(d, inst)
+    return dict(d, broken=True, entries=[], bad=bad) if bad else d
+
+
+def digest(p):
+    """一份东西的内容指纹：软链是它指向的路径，普通文件是内容的 sha256，目录是里面每一样（按名字排）。
+    换入前记下原来那份的 sha；回滚自己被打断时，备份已经用掉而实例里的这份指纹一样，就是已经还原过了。"""
+    if os.path.islink(p): return "link:" + os.readlink(p)
+    if not os.path.isdir(p):
+        with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+    h = hashlib.sha256()
+    def walk(p, rel):
+        if os.path.islink(p): h.update(b"L" + rel.encode() + b"\0" + os.readlink(p).encode() + b"\0")
+        elif os.path.isdir(p):
+            h.update(b"D" + rel.encode() + b"\0")
+            for n in sorted(os.listdir(p)): walk(os.path.join(p, n), f"{rel}/{n}")
+        else:
+            h.update(b"F" + rel.encode() + b"\0")
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    walk(p, "")
+    return "tree:" + h.hexdigest()
 
 
 def same(a, b):
@@ -48,29 +115,51 @@ def drop(p):
     elif os.path.lexists(p): os.unlink(p)
 
 
-def rollback(entries, problem):
-    """按日志倒着还原。还原不了的那一条绝不删，交给 problem(entry, why)；why 是 backup_missing 或一句异常。
-    返回没还原的 (entry, why)。只动得了 rename 和 unlink：磁盘满的时候也走得通。"""
+def save(inst, j):
+    """把日志原子地重写一遍（只经 fsio.write_json）：还原一条记一笔。fsio 按文件路径取：向导、scaffold、recover_install、bridge
+    都是按路径加载本模块的，app/ 不在 sys.path 上。"""
+    global _FSIO
+    if _FSIO is None:
+        spec = importlib.util.spec_from_file_location("yb_setupjournal_fsio", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
+    _FSIO.write_json(path(inst), j)
+
+
+def marker(inst, j, warn, tr):
+    """给 rollback 用的 mark：还原一条记一笔。记不上（磁盘满）不影响已经还原的（下一次靠 sha 也认得出来），只说一声。"""
+    def mark(e):
+        e["restored"] = True
+        try: save(inst, j)
+        except OSError as x: warn(tr("setup.journal_not_saved", path=path(inst), why=f"{type(x).__name__}: {x}"))
+    return mark
+
+
+def rollback(entries, problem, mark=None):
+    """按日志倒着还原，每还原一条调一次 mark(entry) 把这一笔记进日志。还原不了的那一条绝不删，交给 problem(entry, why)；
+    why 是 backup_missing 或一句异常。返回没还原的 (entry, why)。只动得了 rename 和 unlink：磁盘满的时候也走得通。"""
     left = []
-    for e in reversed(entries):
+    for e in reversed([e for e in entries if not e.get("restored")]):   # 上一次回滚已经记下还原过了的，不再动
         final, bak, kind = e.get("final"), e.get("bak"), e.get("kind")
         try:
             if e.get("tmp") and os.path.lexists(e["tmp"]):   # 切软链那一下被杀在“建出临时名”和“rename”之间：临时名跟着这一条还原
                 os.unlink(e["tmp"])
             if kind == "newdir":                    # 已经不在了就是回滚后该有的样子；删不掉（里面还有别的东西）抛出去，按没还原报给主人
                 if os.path.lexists(final): os.rmdir(final)
-            elif bak is None:                        # 这次放进来的：拿掉
+            elif kind is None:                     # 这次放进来的（日志里明确 kind 是 None 才算）：拿掉
                 if os.path.lexists(final): drop(final)
+            elif not os.path.lexists(bak) and e.get("sha") and digest(final) == e["sha"]:
+                pass                                 # 备份已经被上一次回滚用掉了（rename 过去就没 bak 了），实例里的这份就是原来那份：已经还原过了
             elif not os.path.lexists(bak):
-                problem(e, "backup_missing"); left.append((e, "backup_missing"))
+                problem(e, "backup_missing"); left.append((e, "backup_missing")); continue
             elif kind == "dir":
                 if os.path.lexists(final): drop(final)
                 os.rename(bak, final)
             elif same(bak, final):
-                continue                             # 还没换到它：不动，连 inode 都不变
+                pass                                 # 还没换到它：不动，连 inode 都不变
             else:
                 if is_tree(final): shutil.rmtree(final)
                 os.rename(bak, final)
+            if mark: mark(e)                         # 还原了一条：先记进日志再动下一条，中间被杀下次靠 sha 和这一笔接着还原
         except OSError as x:
             why = f"{type(x).__name__}: {x}"
             problem(e, why); left.append((e, why))
@@ -78,20 +167,23 @@ def rollback(entries, problem):
 
 
 def recover(inst, say, warn, tr):
-    """实例里有上次被打断的换入留下的日志：先按它把实例回滚到换入前，再谈别的。
+    """实例里有上次被打断的换入留下的日志：先核对，再按它把实例回滚到换入前，再谈别的。
     say 收进度，warn 收没还原的每一条，tr(key, **kw) 翻译。返回 (这次有没有回滚, 没还原的条数)；
-    没还原的条数不是 0 时日志留着，下次启动还会再试。"""
+    没还原的条数不是 0 时日志留着，下次启动还会再试；日志不合格（损坏）也是这样，但一个文件都不动。"""
     j = read(inst)
     if not j: return 0, 0
     if j.get("broken"):
-        warn(tr("setup.journal_broken", path=path(inst)))
-        return 1, 1
+        if not j.get("bad"):
+            warn(tr("setup.journal_broken", path=path(inst)))
+            return 1, 1
+        warn(tr("setup.journal_corrupt", path=path(inst), n=len(j["bad"])))
+        for line in bad_lines(j, tr): warn(line)
+        return 1, len(j["bad"])
     undone = sum(1 for e in j["entries"] if isinstance(e, dict) and e.get("done"))
     say(tr("setup.journal_found", n=undone, path=path(inst)))
     def problem(e, why):
         warn(tr("setup.rollback_failed", path=e.get("final"), why=tr("setup.rollback_backup_missing") if why == "backup_missing" else why))
-    entries = [e for e in j["entries"] if isinstance(e, dict)]
-    left = rollback(entries, problem)
+    left = rollback(j["entries"], problem, marker(inst, j, warn, tr))
     if left:
         warn(tr("setup.journal_left", n=len(left), journal=path(inst), backup=j.get("backup") or ""))
         return 1, len(left)
@@ -105,18 +197,19 @@ def recover(inst, say, warn, tr):
 
 def leftover_lines(inst, tr):
     """实例里还留着换入日志（服务启动前的回滚没还原干净，服务单元的 ExecStartPre 带 - 不挡启动）：一条一行说清
-    上次安装/升级没收尾、哪些文件可能是新旧混的（已换入的是新的，没换到的还是旧的）、怎么办。
+    上次安装/升级没收尾、哪些文件可能是新旧混的（已换入的还是新的，没换到的和已经还原回去的是旧的）、怎么办。
     只读：不回滚、不拿实例锁，那是拿着锁的向导、scaffold 和 recover_install 的事。没有日志返回空列表。"""
     j = read(inst)
     if not j: return []
+    if j.get("bad"): return [tr("setupjournal.startup_corrupt", path=path(inst), why=" ".join(bad_lines(j, tr)))]
     if j.get("broken"): return [tr("setupjournal.startup_broken", path=path(inst))]   # 读不了日志：哪些换过查不出来，也照样说清是没收尾、怎么办
     def shown(e):
         rel = os.path.relpath(e["final"], inst)
         return e["final"] if rel.startswith("..") else rel
     ents = [e for e in j["entries"] if isinstance(e, dict) and isinstance(e.get("final"), str)]
-    swapped = [shown(e) for e in ents if e.get("done")]
+    swapped = [shown(e) for e in ents if e.get("done") and not e.get("restored")]
     out = [tr("setupjournal.startup_head", path=path(inst))]
     if swapped: out.append(tr("setupjournal.startup_swapped", n=len(swapped), files=", ".join(swapped)))
-    old = [shown(e) for e in ents if not e.get("done")]
+    old = [shown(e) for e in ents if not e.get("done") or e.get("restored")]
     if old: out.append(tr("setupjournal.startup_old", n=len(old), files=", ".join(old)))
     return out + [tr("setupjournal.startup_how", backup=j.get("backup") or "")]
