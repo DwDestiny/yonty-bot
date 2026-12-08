@@ -41,7 +41,7 @@
 | `deps.json` | 系统依赖和 Agent 装法清单 |
 | `devices.py` | 设备租约 |
 | `feishu_tasks.py` | 飞书任务同步 |
-| `fsio.py` | 实例状态原子写入口 |
+| `fsio.py` | 实例状态原子写入口；删目录的安全入口 rmdir_under |
 | `gate.py` | 验证闸门 |
 | `grants.py` | 读权限申请 |
 | `i18n.py` | 中英双语文案、协议词别名和实例语言地基 |
