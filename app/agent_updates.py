@@ -286,6 +286,18 @@ def guard_run(name, conf, a, spec, model):
     return guard_probe(a, list(spec), model)
 
 
+def step_row(step, ok, detail="", pause=None, public=None, lang="zh", name=""):
+    """自测的一步。detail 是给主人看的说明，可以带程序输出的原文；public 是这一步进议题草稿的说明（约定 9）：只能由写死的句子和安全参数拼。
+    没给 public 就是“原文不进议题”那句——新写一步忘了给，也不会把原文带进草稿。"""
+    return {"step": step, "ok": ok, "detail": detail, "pause": pause,
+            "public": "" if ok is True else public if public is not None else tr("agents.issue.detail_hidden", lang, name=name)}
+
+
+def fail_row(bad, v, **kw):
+    """记一次自测没过：bad 是没过的那一步。detail 给主人看（带着原文），public 进议题草稿。"""
+    return dict({"v": v, "step": bad["step"], "detail": bad["detail"], "public": bad.get("public") if isinstance(bad.get("public"), str) else "", "ts": time.time()}, **kw)
+
+
 def probe_steps(name, conf, agents_conf=None, argv=None, want="", lang="zh"):
     """一家的适配自测，按 deps.json 这一项 probe 里写的顺序一步一步做（约定 5）。每步一行 {step, ok, detail, pause}：
     ok 是 True 过、False 不过、None 没做成，说明写在 detail。argv 是要测的那一份程序（不给就是在用的）；want 是期望 --version 读出来的版本号，给了才做“版本号”这一步。
@@ -293,28 +305,30 @@ def probe_steps(name, conf, agents_conf=None, argv=None, want="", lang="zh"):
     护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
     a, p = argv or argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
     steps = []
-    def add(step, ok, detail="", pause=None): steps.append({"step": step, "ok": ok, "detail": detail, "pause": pause})
-    if not a: add(tr("agents.step.program", lang), False, tr("agents.probe.no_program", lang)); return steps
+    def add(step, ok, detail="", pause=None, public=None): steps.append(step_row(step, ok, detail, pause, public, lang, name))
+    if not a: add(tr("agents.step.program", lang), False, tr("agents.probe.no_program", lang), public=tr("agents.probe.no_program", lang)); return steps
     if want:
         rc, out = run(a + ["--version"], 30); got = "" if rc else ver(out)
+        unreadable = tr("agents.probe.version_unreadable", lang, tail=tail_text(out))
         if got == want: add(tr("agents.step.version", lang), True)
-        else: add(tr("agents.step.version", lang), None if not got else False, tr("agents.probe.version_unreadable", lang, tail=tail_text(out)) if not got else tr("agents.probe.version_other", lang, got=got, want=want))
+        else: add(tr("agents.step.version", lang), None if not got else False, unreadable if not got else tr("agents.probe.version_other", lang, got=got, want=want),
+                  public=tr("agents.probe.version_unreadable_public", lang) if not got else tr("agents.probe.version_other", lang, got=got, want=want))
     for key, need in p.items():
         if key == "help":
             rc, out = run(a + ["--help"], 60)
-            if rc and not out.strip(): add("--help", None, tr("agents.probe.help_broken", lang), True); continue
-            miss = [f for f in need if f not in out]
-            add("--help", not miss, tr("agents.probe.help_missing", lang, miss="、".join(miss)) if miss else "", True)
+            if rc and not out.strip(): add("--help", None, tr("agents.probe.help_broken", lang), True, tr("agents.probe.help_broken", lang)); continue
+            miss = [f for f in need if f not in out]   # 缺的参数是 deps.json 里写的那些（安全参数），可以进议题
+            add("--help", not miss, tr("agents.probe.help_missing", lang, miss="、".join(miss)) if miss else "", True, tr("agents.probe.help_missing", lang, miss="、".join(miss)) if miss else "")
         elif key == "acp":
             if name == "agy" and not (isinstance(conf, dict) and conf.get("transport") == "acp"): continue
-            ok, why = acp_probe(a, need)
-            add(tr("agents.step.acp", lang), ok, why, not ok)
+            ok, why, public = acp_probe(a, need)
+            add(tr("agents.step.acp", lang), ok, why, not ok, public)
         elif key == "guard":
-            if any(s["ok"] is not True for s in steps): add(tr("agents.step.guard", lang), None, tr("agents.probe.guard_skipped", lang), False); continue   # 前面有一步没过：不花额度做护栏自检
+            if any(s["ok"] is not True for s in steps): add(tr("agents.step.guard", lang), None, tr("agents.probe.guard_skipped", lang), False, tr("agents.probe.guard_skipped", lang)); continue   # 前面有一步没过：不花额度做护栏自检
             model, why, okm = _guard_model(agents_conf, name, conf)
-            if not okm: add(tr("agents.step.guard", lang), None, why, False); continue
+            if not okm: add(tr("agents.step.guard", lang), None, why, False, why); continue   # 这句是收口模型时我们自己写的，不带程序输出
             ok, why, pause = guard_run(name, conf, a, need, model)
-            add(tr("agents.step.guard", lang), ok, why, pause)
+            add(tr("agents.step.guard", lang), ok, why, pause, "" if ok else tr("agents.probe.guard_failed_public", lang))   # why 带着程序输出的末尾：不进议题
     return steps
 
 
@@ -507,12 +521,12 @@ def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, fam
     return False, "护栏自检：连续两次测不出来。第一次：" + misses[0] + "；第二次：" + misses[1], True
 
 def acp_probe(argv, need, timeout=60):
-    """开一个 ACP 会话（initialize、session/new），核对 configOptions 里有要的选项，然后关掉。不发提示。"""
+    """开一个 ACP 会话（initialize、session/new），核对 configOptions 里有要的选项，然后关掉。不发提示。返回 (过没过, 给主人看的说明, 进议题草稿的说明)。"""
     cwd = tempfile.mkdtemp(prefix="yb-probe-")
     try:
         p = subprocess.Popen(argv + ["acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=cwd)
     except OSError as e:
-        shutil.rmtree(cwd, ignore_errors=True); return False, f"起不来：{e}"
+        shutil.rmtree(cwd, ignore_errors=True); return False, f"起不来：{e}", tr("agents.probe.acp_error_public")
     timer = threading.Timer(timeout, p.kill); timer.start()
     try:
         def call(i, method, params):
@@ -525,14 +539,15 @@ def acp_probe(argv, need, timeout=60):
             return {"error": {"message": "没回话就退出了"}}
         try:
             r = call(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
-            if "error" in r: return False, "ACP 初始化失败：" + str(r["error"].get("message"))[:100]
+            if "error" in r: return False, "ACP 初始化失败：" + str(r["error"].get("message"))[:100], tr("agents.probe.acp_error_public")
             r = call(2, "session/new", {"cwd": cwd, "mcpServers": []})
-        except OSError as e: return False, f"ACP 通信失败：{e}"
-        if "error" in r: return False, "ACP 开会话失败：" + str(r["error"].get("message"))[:100]
+        except OSError as e: return False, f"ACP 通信失败：{e}", tr("agents.probe.acp_error_public")
+        if "error" in r: return False, "ACP 开会话失败：" + str(r["error"].get("message"))[:100], tr("agents.probe.acp_error_public")
         got = {x.get("id") for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
         alt = lambda x: x if isinstance(x, (tuple, list)) else None   # 一组里任一个在就行（deps.json 里写成数组，代码里给元组）
         miss = [x[0] if alt(x) else x for x in need if not ((any(y in got for y in x)) if alt(x) else x in got)]
-        return (False, "ACP 会话的选项里没有：" + "、".join(miss)) if miss else (True, "")
+        why = "ACP 会话的选项里没有：" + "、".join(miss)   # 缺的选项是 deps.json 里写的那些：可以进议题
+        return (False, why, why) if miss else (True, "", "")
     finally:
         timer.cancel()
         try: p.stdin.close()
@@ -648,11 +663,11 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         if name == "claude":
             pre = lambda argv: steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang)) or probe_reason(steps)   # 新版还在独立目录里时就测：全过 updates.py 才换
             ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
-            steps.insert(0, {"step": tr("agents.step.install", lang), "ok": ok, "detail": text[-300:]})
+            steps.insert(0, step_row(tr("agents.step.install", lang), ok, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
             if ok: now, got, done = new, new, True
         else:
             argv, got, why = fetch_isolated(name, new, lang)
-            steps.append({"step": tr("agents.step.install", lang), "ok": bool(argv), "detail": why})
+            steps.append(step_row(tr("agents.step.install", lang), bool(argv), why, public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
             if argv:
                 steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
                 if all(x["ok"] is True for x in steps):
@@ -660,9 +675,9 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
             back = wrong != new
-            steps.append({"step": tr("agents.step.verify", lang), "ok": not back, "detail": tr("agents.probe.version_other", lang, got=wrong or "?", want=got) if back else ""})
+            steps.append(step_row(tr("agents.step.verify", lang), not back, tr("agents.probe.version_other", lang, got=wrong or "?", want=new) if back else "", lang=lang, name=name))
     except Exception as e:
-        log.exception("agent roll %s failed", name); steps.append({"step": tr("agents.step.install", lang), "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
+        log.exception("agent roll %s failed", name); steps.append(step_row(tr("agents.step.install", lang), False, f"{type(e).__name__}: {e}"[:200], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
     finally:
         note(name, rolling=None)
     bad = probe_reason(steps)
@@ -671,14 +686,14 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         rolled = updates.rollback() if name == "claude" and updates else ""
         if name != "claude":
             note(name, live=prev or None); sync_live(); rolled = installed(name, conf) or (prev.get("v") or "")
-        note(name, installed=rolled or old, fail={"v": new, "step": tr("agents.step.verify", lang), "detail": steps[-1]["detail"], "ts": time.time()})
+        note(name, installed=rolled or old, fail=fail_row(steps[-1], new))
         return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
                          options=tr("agents.roll.options", lang, name=name))
     if done:
         note(name, installed=now, fail=None); prune(name)
         if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
         return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps="、".join(x["step"] for x in steps))
-    note(name, fail={"v": new, "from": old, "step": bad.split("，", 1)[0], "detail": bad.partition("，")[2], "ts": time.time()})
+    note(name, fail=fail_row(next(x for x in steps if x["ok"] is not True), new, **{"from": old}))
     if decide: decide(tr("agents.decide.probe_failed", lang), agent=name, why=bad[:200])
     return False, tr("agents.roll.failed", lang, label=lb, v=new, step=bad.partition("，")[0], detail=bad.partition("，")[2], old=old,
                      options=tr("agents.roll.options", lang, name=name))
@@ -854,8 +869,14 @@ def skip(name, agents_conf, lang="zh"):
 
 
 def scrub(text, lang="zh"):
-    """议题草稿里不留私人路径和密钥类的串：家目录、实例目录换成记号。"""
-    s = str(text or "").replace(os.path.expanduser("~") or "\0", "~").replace(ROOT, tr("agents.issue.instance_ph", lang))
+    """议题草稿的兜底（约定 9；说明本来只由写死的句子和安全参数拼）：路径（家目录、实例目录、凭据文件）、网址、飞书群和用户的 ID、@用户名换成记号，密钥类的串打码。
+    演练命令那一行不过这里（/agents drill 家 本来就要带斜杠）。"""
+    s = str(text or "")
+    s = re.sub(r"https?://\S+", tr("agents.issue.url_ph", lang), s)
+    s = re.sub(r"(?<![\w<>/.\-])/?[\w.\-~@+%]+(?:/[\w.\-~@+%]+)+/?", tr("agents.issue.path_ph", lang), s)
+    s = s.replace(os.path.expanduser("~") or "\0", tr("agents.issue.home_ph", lang)).replace(ROOT, tr("agents.issue.instance_ph", lang))
+    s = re.sub(r"\b(?:ou|oc|om|on)_\w{4,}", tr("agents.issue.id_ph", lang), s)
+    s = re.sub(r"(?<![\w@])@[\w.\-]{2,}", tr("agents.issue.user_ph", lang), s)
     return re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)\S+", r"\1***", s, flags=re.I)
 
 
@@ -868,13 +889,15 @@ def issue_repo():
 
 
 def issue_text(name, fail, meta, lang="zh"):
-    """议题草稿的正文（约定 9）：只有哪家程序、从哪版到哪版、系统和架构、哪一步没过和说明、演练命令、Yonty Bot 的版本。"""
+    """议题草稿的正文（约定 9）：只由这几项拼——哪家程序、从哪版到哪版、系统和架构、哪一步没过、说明、演练命令、Yonty Bot 的版本。
+    说明只取没过那一步的 public（写死的句子和安全参数）；老记录没有它、或不像是字符串，就写“原文不进议题”那句。日志、自测输出的原文（detail）不进草稿。"""
     row = lambda k, v: "| " + tr(k, lang) + " | " + scrub(v, lang) + " |"
+    public = fail.get("public") if isinstance(fail.get("public"), str) and fail.get("public") else tr("agents.issue.detail_hidden", lang, name=name)
     return "\n".join(["# " + tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "",
                       "| " + tr("agents.issue.head", lang), "| --- | --- |",
                       row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
                       row("agents.issue.row_os", f"{platform.system()} {platform.machine()}"), row("agents.issue.row_step", fail.get("step") or ""),
-                      row("agents.issue.row_detail", fail.get("detail") or ""), row("agents.issue.row_drill", f"/agents drill {name}"),
+                      row("agents.issue.row_detail", public), "| " + tr("agents.issue.row_drill", lang) + " | " + f"/agents drill {name}" + " |",
                       row("agents.issue.row_bot", meta.get("version") or "")])
 
 
@@ -919,7 +942,7 @@ def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     record(name, v, v, bad is None, steps, "drill")
     text = tr("agents.drill.head", lang, label=label(name), v=v or "?") + "\n" + "\n".join(step_lines(steps, lang))
     if not bad: return text
-    note(name, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
+    note(name, fail=fail_row(bad, v, **{"from": v}))
     if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{bad['step']}，{bad['detail']}"[:200])
     return text + "\n" + tr("agents.drill.failed", lang) + tr("agents.roll.options", lang, name=name)
 
@@ -934,7 +957,7 @@ def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
         record(n, v, v, bad is None, steps, "after-upgrade")
         lines.append(tr("agents.after_upgrade.line", lang, label=label(n), result="\n".join("  " + x for x in step_lines(steps, lang))))
         if bad:
-            note(n, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
+            note(n, fail=fail_row(bad, v, **{"from": v}))
             lines.append(tr("agents.roll.options", lang, name=n))
     if decide: decide(tr("agents.decide.after_upgrade", lang), why=version)
     return tell(tr("agents.after_upgrade.head", lang, v=version) + "\n" + "\n".join(lines))

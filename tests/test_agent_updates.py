@@ -594,7 +594,7 @@ class RollTest(Base):
         self.new['devin'] = '3000.17.0'; self.iso_fail = 'curl: no net'
         ok, text = self.roll()
         self.assertFalse(ok); self.assertIn('没换成：安装，curl: no net', text); self.assertEqual(self.iso_seen, [''])
-        self.assertEqual(self.au.state()['history'][-1]['steps'], [{'step': '安装', 'ok': False, 'detail': 'curl: no net'}])
+        self.assertEqual(self.au.state()['history'][-1]['steps'], [{'step': '安装', 'ok': False, 'detail': 'curl: no net', 'pause': None, 'public': '没装成（安装程序的输出原文不进议题）'}])
 
     def test_dispatch_is_not_paused_while_the_new_version_is_installed_and_tested(self):
         self.new['devin'] = '3000.17.0'
@@ -865,6 +865,112 @@ class OneInstallTest(Base):
         self.assertTrue(self.au.claim('devin'), '标记过了期的当作服务中途停了，可以再认')
 
 
+PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
+    ('用户名', '小王'), ('群 ID', 'oc_secret_group'), ('用户 ID', 'ou_secret_user'), ('@用户名', '@xiaowang'),
+    ('凭据路径', '/home/ubuntu/.aws/credentials'), ('凭据文件', '/mnt/private/credentials.toml'),
+    ('聊天内容', 'SECRET-CHAT-CONTENT'), ('任务内容', 'SECRET-TASK-BRIEF'), ('凭据', 'SECRET-TOKEN')]
+
+ACP_ERROR = """#!%s
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    r = {'error': {'message': %r}} if m['method'] == 'session/new' else {'result': {'protocolVersion': 1}}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], **r}), flush=True)
+"""
+
+
+class IssueDraftTest(Base):
+    """审查“不能合”第 4 条：议题草稿只用约定 9 列的字段拼；自测的说明进草稿之前脱敏——程序输出的原文、报错原文一律不进，每一类私人信息都造到。"""
+
+    def setUp(self):
+        super().setUp()
+        self.private = PRIVATE + [('实例路径', self.au.ROOT), ('家目录', os.path.expanduser('~'))]
+        self.sensitive = ' '.join(x for _, x in self.private)
+
+    def assert_clean(self, name='pi', v='1.8.0', versions='| 1.7.0 → 1.8.0 |'):
+        ok, draft = self.au.issue_draft(name, {'version': '5.3.0'})
+        self.assertTrue(ok, draft)
+        for kind, x in self.private: self.assertNotIn(x, draft, kind + '进了议题草稿')
+        self.assertNotIn('SECRET-', draft); self.assertNotIn('secret_', draft)
+        body = open(os.path.join(self.au.ISSUE_DIR, f'{name}-{v}.md'), encoding='utf-8').read()
+        self.assertEqual(draft, body, '发给主人的就是存下来的这一份')
+        self.assertIn(f'/agents drill {name}', body); self.assertIn(versions, body); self.assertIn('不进议题', body)
+        self.assertEqual([l[2:].split(' | ')[0].strip() for l in body.splitlines()[4:]], ['哪家程序', '从哪版到哪版', '操作系统和机器架构', '哪一步没过', '说明', '复现用的演练命令', 'Yonty Bot 的版本'])
+        return body
+
+    def failing_version(self):
+        """装出来的那一份 --version 读不出版本号：输出原文里什么私人信息都有。"""
+        real = self.fake_run
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, 'pi: ' + self.sensitive) if cmd[1:] == ['--version'] and any(os.path.realpath(pp) == cmd[0] for _, pp, _ in self.extra) else real(cmd, timeout, cwd)
+
+    def test_raw_output_in_a_version_step_never_reaches_the_draft(self):
+        self.new['pi'] = '1.8.0'; self.failing_version()
+        self.au.check(self.conf, self.decide); ok, text = self.au.roll('pi', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('版本号，读不出版本号（', text); self.assertIn('SECRET-CHAT-CONTENT', text, '前提：给主人看的说明带着输出原文，主人排错要看')
+        body = self.assert_clean()
+        self.assertIn('| 哪一步没过 | 版本号 |', body); self.assertIn('| 说明 | 读不出版本号（程序输出的原文不进议题） |', body)
+        self.assertIn('SECRET-CHAT-CONTENT', self.au.state()['agents']['pi']['fail']['detail'], '本机记录里原文照留')
+
+    def test_raw_output_from_the_installer_never_reaches_the_draft(self):
+        self.new['devin'] = '3000.17.0'; self.iso_fail = self.sensitive
+        self.au.check(self.conf, self.decide); ok, text = self.au.roll('devin', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('没换成：安装，' + self.sensitive[:5], text)
+        body = self.assert_clean('devin', '3000.17.0', '| 3000.16.16 → 3000.17.0 |')
+        self.assertIn('| 说明 | 没装成（安装程序的输出原文不进议题） |', body)
+
+    def test_raw_output_from_the_guard_probe_never_reaches_the_draft(self):
+        self.new['devin'] = '3000.17.0'
+        self.au.guard_probe = lambda *a, **k: (False, '护栏自检：护栏失效——钩子回了拒绝，命令还是执行了；输出末尾：' + self.sensitive, True)
+        self.au.check(self.conf, self.decide); ok, text = self.au.roll('devin', self.conf, lambda n: [], {}, self.decide)
+        self.assertFalse(ok); self.assertIn('oc_secret_group', text)
+        body = self.assert_clean('devin', '3000.17.0', '| 3000.16.16 → 3000.17.0 |')
+        self.assertIn('| 哪一步没过 | 护栏自检 |', body); self.assertIn('| 说明 | 护栏自检没过或没测成（程序输出的原文不进议题） |', body)
+
+    def test_raw_error_from_the_acp_handshake_never_reaches_the_draft_but_missing_options_do(self):
+        """ACP 回的错误原文不进草稿；缺哪个选项是 deps.json 里写的名字，是公开事实，照写。"""
+        conf = {'bin': self.dir, 'model': 'm'}
+        p = os.path.join(self.dir, 'acp-rude'); open(p, 'w').write(ACP_ERROR % (sys.executable, 'not logged in as 小王; ' + self.sensitive)); os.chmod(p, 0o755); self.bins['devin'] = p
+        steps = self.au.probe_steps('devin', dict(conf, bin=p), {'devin': dict(conf, bin=p)}, argv=[p], want='3000.16.16')
+        acp = next(x for x in steps if x['step'] == 'ACP 会话')
+        self.assertFalse(acp['ok']); self.assertIn('小王', acp['detail'], '前提：给主人看的说明带着报错原文')
+        self.assertEqual(acp['public'], 'ACP 没握上手或没开成会话（程序回的报错原文不进议题）')
+        self.au.note('devin', fail=dict(self.au.fail_row(acp, '3000.17.0'), **{'from': '3000.16.16'}))
+        body = self.assert_clean('devin', '3000.17.0', '| 3000.16.16 → 3000.17.0 |')
+        self.assertIn('| 说明 | ACP 没握上手或没开成会话（程序回的报错原文不进议题） |', body)
+        p2 = os.path.join(self.dir, 'acp-few'); open(p2, 'w').write(SCRIPT_ACP % (['model'],)); os.chmod(p2, 0o755); self.bins['devin'] = p2
+        steps = self.au.probe_steps('devin', dict(conf, bin=p2), {'devin': dict(conf, bin=p2)}, argv=[p2], want='3000.16.16')
+        acp = next(x for x in steps if x['step'] == 'ACP 会话')
+        self.assertEqual((acp['ok'], acp['detail']), (False, 'ACP 会话的选项里没有：thought_level、speed'))
+        self.assertEqual(acp['public'], acp['detail'], '缺的选项是公开事实')
+
+    def test_drill_and_after_upgrade_records_are_drafted_the_same_way(self):
+        """演练、升级后自测记下的没过记录走同一个写法：草稿只取 public。"""
+        self.au.guard_probe = lambda *a, **k: (False, '护栏自检：护栏失效——钩子回了拒绝，命令还是执行了；输出末尾：' + self.sensitive, True)
+        text = self.au.drill('devin', self.conf, {'version': '5.3.0'}, self.decide)
+        self.assertIn('ou_secret_user', text, '前提：给主人看的带着原文'); self.assertIn('| 说明 | 护栏自检没过或没测成', self.assert_clean('devin', '3000.16.16', '| 3000.16.16 → 3000.16.16 |'))
+        self.au.after_upgrade(self.conf, '5.3.0', lambda t: True, self.decide)
+        self.assertIn('| 说明 | 护栏自检没过或没测成', self.assert_clean('devin', '3000.16.16', '| 3000.16.16 → 3000.16.16 |'))
+
+    def test_draft_uses_only_the_public_fields_and_never_old_details(self):
+        """草稿只由约定 9 列的那几项拼：记录里别的键、历史都不拷；老记录没有 public 的，说明写“不进议题”那句，不拿 detail 顶。"""
+        self.au.note('pi', fail={"v": "1.8.0", "from": "1.7.0", "step": "--help", "detail": self.sensitive, "ts": time.time(), "log": self.sensitive, "output": self.sensitive})
+        self.au.record('pi', self.sensitive, self.sensitive, False, [{"detail": self.sensitive}])
+        body = self.assert_clean()
+        self.assertIn('| 说明 | 这一步的说明带着程序输出的原文，不进议题；本机发 /agents drill pi 能重看。 |', body)
+        self.au.note('pi', fail={"v": "1.8.0", "step": "--help", "detail": "x", "public": ["不是字符串"], "ts": time.time()}); self.assert_clean(versions='| ? → 1.8.0 |')
+
+    def test_scrub_is_the_last_line_of_defence_for_each_private_kind(self):
+        scrub = lambda x: self.au.scrub(x, 'zh')
+        for kind, x in self.private:   # 光靠样子认得出的这几类；光认不出的（用户名、聊天和任务内容）靠上面那几条：原文根本不进说明
+            if kind in ('用户名', '聊天内容', '任务内容', '凭据'): continue
+            out = scrub('前 ' + x + ' 后')
+            self.assertNotIn(x, out, kind); self.assertRegex(out, r'^前 <[^<>]+> 后$', (kind, out))
+        self.assertNotIn('https://x.invalid/a?b=1', scrub('见 https://x.invalid/a?b=1'))
+        self.assertEqual(scrub('token=abc password: xy'), 'token=*** password: ***')
+        for keep in ('读出来是 3000.99.0，不是 3000.17.0', '没有我们要用的参数：--agent-dir、--session-dir', 'ACP 会话的选项里没有：model、thought_level'):
+            self.assertEqual(scrub(keep), keep)
+
+
 class PausedAgreeTest(Base):
     """agents.paused（派活那边读）和 agent_updates.paused_why（/agents 那边读）读同一份文件，各写了一份判断：这里锁住两边一致。"""
 
@@ -957,10 +1063,10 @@ class AcpProbeTest(Base):
         return [p]
 
     def test_three_options_present(self):
-        self.assertEqual(self.au.acp_probe(self.acp(['model', 'thought_level', 'speed', 'x']), ['model', 'thought_level', 'speed'], 20), (True, ''))
+        self.assertEqual(self.au.acp_probe(self.acp(['model', 'thought_level', 'speed', 'x']), ['model', 'thought_level', 'speed'], 20)[:2], (True, ''))
 
     def test_missing_option_fails_with_name(self):
-        ok, why = self.au.acp_probe(self.acp(['model', 'thought_level']), ['model', 'thought_level', 'speed'], 20)
+        ok, why = self.au.acp_probe(self.acp(['model', 'thought_level']), ['model', 'thought_level', 'speed'], 20)[:2]
         self.assertFalse(ok); self.assertIn('speed', why)
 
     def test_no_prompt_is_sent(self):
@@ -972,7 +1078,7 @@ class AcpProbeTest(Base):
 
     def test_dead_process_fails(self):
         p = os.path.join(self.dir, 'dead'); open(p, 'w').write('#!/bin/sh\nexit 3\n'); os.chmod(p, 0o755)
-        ok, why = self.au.acp_probe([p], ['model'], 20)
+        ok, why = self.au.acp_probe([p], ['model'], 20)[:2]
         self.assertFalse(ok)
 
 
