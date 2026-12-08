@@ -60,8 +60,9 @@ class Branches(unittest.TestCase):
         t = self.e.task(title='丁', base_branch='feat-x', status='running')
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True); t = self.t.load(t['id'])
         info = self.b.task_detail(t, True, True)
-        self.assertIn(f"工作树 `<任务工作树>/{os.path.basename(t['worktree'])}`", info)   # 给人看的路径短写；可复制接手命令里仍是完整路径
-        self.assertIn(f"cd {t['worktree']} && claude --resume", info)
+        self.assertIn(f"工作树 `<任务工作树>/{os.path.basename(t['worktree'])}`", info)   # 给人看的路径短写
+        self.assertRegex(info, r'终端接手：`<实例>[^`]*tasks\.py attach proj#1`')             # 体验批 C：IM 里只给一条可复制的命令，路径短写，不带会话号和完整路径
+        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
         self.assertIn('从 `feat-x` 切出，合并到 `main`', info)
         self.assertIn('分支', self.b.task_detail(t, True))
         self.assertIn(t['branch'], self.b.tasks_text([t]))                  # /tasks 一行里带分支

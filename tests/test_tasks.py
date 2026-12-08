@@ -871,8 +871,10 @@ class TaskTest(unittest.TestCase):
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True
-        self.assertIn('claude --resume', self.b.task_detail(t, True, True))   # 接手命令在 /task info 里
-        self.assertNotIn('claude --resume', self.b.task_detail(t, True))
+        info = self.b.task_detail(t, True, True)   # 体验批 C：IM 里只给一条可复制的接手命令，完整命令由 tasks.py attach 解析
+        self.assertIn(f'终端接手：`<实例>/tasks.py attach {self.t.ref(t)}`', info)
+        self.assertNotIn(t['session_id'], info); self.assertNotIn('claude --resume', info)
+        self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
         n2 = self.new_task()   # agents-seen.json 写不进去也只是少一行展示：任务这一轮照常跑完
         seen.unlink()
         real = self.t.fsio.write_json
@@ -1908,6 +1910,53 @@ class TaskBranchDisplayTest(unittest.TestCase):
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True); t = self.t.load(t['id'])
         self.assertIn(f"分支 `{t['branch']}`", self.b.task_detail(t, True))
         self.assertRegex(self.b.task_detail(t, True, True), r'从 `[^`]+` 切出，合并到 `main`')
+
+
+class TerminalAttachTest(unittest.TestCase):
+    """体验批 C：终端接手。IM 里只给一条可复制的命令（路径短写、不带会话号），完整命令由 tasks.py attach 在终端里解析（只读）。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def started(self, **kw):
+        t = self.e.task(title='丁', status='approved', **kw)
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
+        return self.t.load(t['id'])
+
+    def test_im_gives_one_copyable_command_without_session_id(self):
+        t = self.started()
+        info = self.b.task_detail(t, True, True)
+        line = [l for l in info.splitlines() if '终端接手' in l]
+        self.assertEqual(len(line), 1, info)
+        self.assertRegex(line[0], r'^终端接手：`<实例>[^`]*tasks\.py attach proj#1`', line)   # 路径短写，不带会话号
+        self.assertEqual(line[0].count('`'), 2, '只给一条可复制的命令'); self.assertNotIn(str(self.e.inst), info)
+        self.assertNotIn('tasks.py attach', self.b.task_detail(t, True))
+
+    def test_attach_is_owner_private_chat_only(self):
+        t = self.started()
+        for owner, chat_type in ((False, 'p2p'), (True, 'group')):
+            x = dict(t, origin=dict(t['origin'], chat_type=chat_type))
+            self.assertNotIn('终端接手', self.b.task_detail(x, owner, True), (owner, chat_type))
+        x = dict(t, clone=True); self.assertNotIn('终端接手', self.b.task_detail(x, True, True))   # 沙箱里的 clone 不给（照旧）
+        chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
+        self.t.update(chat['id'], _force=True, chat='p2p:oc_p'); self.assertNotIn('终端接手', self.b.task_detail(self.t.load(chat['id']), True, True))
+
+    def test_cli_resolves_the_full_command_read_only(self):
+        t = self.started(); before = self.t.load(t['id'])
+        r = self.e.cli('attach', self.t.ref(t))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, f"cd {t['worktree']} && claude --resume {t['session_id']}\n", ''), r.stderr)
+        self.assertEqual(self.t.load(t['id']), before, '只读：任务记录没动')
+        self.assertEqual(r.stdout.count('\n'), 1, '只打印这一条命令')
+
+    def test_cli_says_why_it_cannot_attach(self):
+        todo = self.e.task(title='没开工', status='approved')
+        cases = {self.e.cli('attach', 'proj#99'): '没有这个任务：proj#99', self.e.cli('attach', f'{self.t.ref(todo)}'): '还没开工',
+                 self.e.cli('attach', self.t.ref(todo).lower(), 'x'): '用法：', self.e.cli('attach'): '用法：',
+                 self.e.cli('attach', '任务'): '用法：'}
+        for r, why in cases.items():
+            self.assertEqual((r.returncode, r.stdout), (1, ''), why); self.assertIn(why, r.stderr)
+        gone = self.started(); shutil.rmtree(gone['worktree'])
+        self.assertIn('工作树不在了', self.e.cli('attach', self.t.ref(gone)).stderr)
 
 
 if __name__ == '__main__':

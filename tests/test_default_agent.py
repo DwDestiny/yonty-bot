@@ -288,7 +288,7 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'tool_dir("claude")'),
     ('实例写 Claude 设置文件', 'scripts/scaffold.py', '_st = os.path.join(INST, "claude-settings.json")'),
     ('服务名固定 Claude', 'scripts/scaffold.py', 'Description=Feishu Claude bot'),
-    ('终端接手只写 Claude', 'app/bridge_commands.py', 'claude --resume'),
+    ('终端接手只写 Claude', 'app/tasks.py', 'claude --resume'),
     ('更新体系把 Claude 当兜底', 'app/agent_updates.py', 'Claude Code 是兜底的那家'),
 )
 

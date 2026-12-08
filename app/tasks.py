@@ -2,7 +2,7 @@
 """长任务：派活、审批状态、后台运行、进度事件。
 
 Input:  同目录 config.json；bridge.py 调用本模块的函数；python3 tasks.py run <id>（后台单元的入口）；
-        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res
+        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res；attach 短名#N 给人打印终端接手的命令（只读，见 attach_text）
 Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（要发回聊天的事件）、inbox.jsonl（追加指令）、
         stream.log（Claude 原始输出）；state/agents-seen.json（各智能体自报的实际模型）；任务工作树 <tasks.root>/<服务名>/<id>，分支 bot/<短名>-<N>-<月日>
         <id> 是内部句柄（目录名、单元名、FCB_TASK_ID）；对人一律显示“短名#N”：每个项目（仓库）各自从 1 编，见 ref()
@@ -1377,8 +1377,27 @@ def op_cli(name, argv):
     try: return out(True, task_op(load(int(me["task"])), name, req))
     except ValueError as e: return out(False, str(e))
 
+def attach_text(s):
+    """终端接手（体验批 C）：把 短名#N 解析成“进任务工作树、接着这个任务的会话”的命令，python3 tasks.py attach 短名#N 打印它。
+    只读：不改任务状态、不起程序。IM 里只给这一条命令，完整路径和会话号不进聊天。
+    找不到、接不了（对话轮、这家不能在终端接手、没开工、工作树不在了）抛 LookupError，原因是一句话。"""
+    t, cands = resolve(s)
+    if not t and len(cands) > 1:
+        raise LookupError(tr("attach.ambiguous", n=parse_ref(s)[1], shown=tr("misc.join").join(f"{ref(x)}（{cut(x['title'], 20)}）" for x in cands), example=ref(cands[0])))
+    if not t: raise LookupError(tr("attach.not_found", ref=s))
+    if is_chat_task(t): raise LookupError(tr("attach.is_chat", ref=ref(t)))
+    a = agent_of(t)
+    if not agents.caps_of(a).get("terminal_handoff"): raise LookupError(tr("attach.no_terminal", ref=ref(t), label=getattr(a, "label", "") or t.get("agent") or ""))
+    if not t.get("session_started"): raise LookupError(tr("attach.not_started", ref=ref(t)))
+    if not os.path.isdir(t.get("worktree") or ""): raise LookupError(tr("attach.no_worktree", ref=ref(t)))
+    return f"cd {shlex.quote(t['worktree'])} && claude --resume {t['session_id']}"
+
 def cli(cmd, argv):
-    if cmd == "inbox":
+    if cmd == "attach":   # 终端接手：只读解析，见 attach_text
+        if len(argv) != 1 or not parse_ref(argv[0]): sys.exit(tr("attach.usage"))
+        try: print(attach_text(argv[0]))
+        except LookupError as e: sys.exit(str(e))
+    elif cmd == "inbox":
         me = whoami()
         if not me or me["type"] not in ("task", "schedule"): sys.exit("tasks.py inbox 只在任务里用，读的是本任务的收件箱")
         tid = me["task"]
@@ -1444,7 +1463,7 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         if not svc_turn("mr", sys.argv[2:]): print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs") or sys.argv[1] in ops.OPS):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs", "attach") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     else:
         sys.exit("用法：python3 tasks.py run <id>（由 bridge 启动）；python3 tasks.py mr --title T [--body-file F] [--target 分支]；"
