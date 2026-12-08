@@ -1116,9 +1116,10 @@ def request(tk, m, want, why, by, notify=None):
         d["approvals"] = [x for x in d["approvals"] if x["status"] == "pending"] + [x for x in d["approvals"] if x["status"] != "pending"][-200:]
         save(tk, d)
     ag = m.get("agent") or "claude"
+    shown_read = [path_text(tk, x) for x in extra["read"]]
     lines = [f"成员：{display(m)}（{m.get('project')} · {m.get('template') or '无模板'} · 上级 {name_of(tk, parent_of(tk, m))}）",
              f"Agent：{tk.agents.AGENTS.get(ag).label if ag in tk.agents.AGENTS else ag}" + (f"。它读到的内容会发给 {VENDOR[ag]}" if ag in VENDOR else ""),
-             "要的项目外权限："] + [f"- {k}：{'、'.join(v)}" for k, v in (("读", extra["read"]), ("MCP", extra["mcp"]), ("设备", extra["devices"]), ("动作", extra["actions"])) if v] \
+             "要的项目外权限："] + [f"- {k}：{'、'.join(v)}" for k, v in (("读", shown_read), ("MCP", extra["mcp"]), ("设备", extra["devices"]), ("动作", extra["actions"])) if v] \
         + [f"为什么：{why or '没写'}", f"提的人：{by}"]
     st, pid = tk._mod("perms").ask(tk, "项目外权限", f"成员 {display(m)} 要项目外的权限（{aid}）", lines, {"type": "member", "ref": aid},
                                    subject=m["name"], can_always=False, by=by)   # 批了本身就是长期的，没有“总是允许”
@@ -1852,7 +1853,7 @@ def trigger_add(tk, req, ctx, creator):
                  tk.tr("trigger.perm.old_live"),
                  tk.tr("trigger.perm.when", when=req["when"]), tk.tr("trigger.perm.brief", brief=brief[:1200]),
                  tk.tr("trigger.perm.verify", verify=tk.norm_verify(f[F['verify']]) or none), tk.tr("trigger.perm.probe", probe=f[F['probe']] or none),
-                 tk.tr("trigger.perm.read", items=sep.join(spec.get("read") or [])), tk.tr("trigger.perm.tools", items=sep.join(spec.get("tools") or [])),
+                 tk.tr("trigger.perm.read", items=sep.join(path_text(tk, x) for x in (spec.get("read") or []))), tk.tr("trigger.perm.tools", items=sep.join(spec.get("tools") or [])),
                  tk.tr("trigger.perm.mcp", items=sep.join(spec.get("mcp") or [])), tk.tr("trigger.perm.devices", items=sep.join(spec.get("devices") or [])), tk.tr("trigger.perm.actions", items=sep.join(spec.get("actions") or []))]
         exspec = sch.keyed_exec_spec(ref, key, spec)
         ex = {"type": "schedupd", "ref": ref, "spec": exspec}

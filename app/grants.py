@@ -88,7 +88,7 @@ def request(tk, sender, req, to, where):
         if not size: raise ValueError(f"{p} 不是普通文件或目录")
         inner = [r for r in roots(tk) if r != rp and _under(r, rp)]
         if size == "目录" and inner: raise ValueError(f"{p} 里面有不能给的东西（比如 {inner[0]}），申请更具体的子目录或文件")
-        real.append(rp); lines.append(f"- {rp}（{size}）" + (f"，申请时写的是 {p}" if rp != os.path.normpath(x) else ""))
+        real.append(rp); lines.append(f"- {tk.present.short_path(rp)}（{size}）" + (f"，申请时写的是 {tk.present.short_path(p)}" if rp != os.path.normpath(x) else ""))
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)
         n = tk.fsio.bump(_sp(tk)[:-5] + ".seq.json", "g", [int(x["id"][1:]) for x in xs])
