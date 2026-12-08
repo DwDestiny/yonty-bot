@@ -113,14 +113,14 @@ _BROKEN = [""]   # 已经告诉过主人的那次坏法（原因原文）：同�
 
 
 def _read():
-    """读盘上那一份。文件不在（头一回）是空记录；在、读不出来抛 RecordBroken。读好了留一份深的拷贝在 _GOOD。"""
+    """读盘上那一份。文件不在（头一回）是空记录；在、读不出来抛 RecordBroken。读好了留一份深的拷贝在 _GOOD，并把“已经告诉过主人”的那次坏法清掉（broken_tell）。"""
     try:
         with open(F, encoding="utf-8") as f: d = json.load(f)
     except FileNotFoundError: return {"agents": {}, "history": []}
     except (OSError, ValueError) as e: raise RecordBroken(f"{type(e).__name__}: {e}"[:200]) from e
     if not isinstance(d, dict): raise RecordBroken("not an object"[:200])
     d.setdefault("agents", {}); d.setdefault("history", [])
-    _GOOD.clear(); _GOOD.update(copy.deepcopy(d))
+    _GOOD.clear(); _GOOD.update(copy.deepcopy(d)); _BROKEN[0] = ""   # 读好了：上一次报过的坏法不算数了，再坏（哪怕是同一种坏法）再告诉
     return d
 
 

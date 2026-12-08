@@ -1343,6 +1343,18 @@ class FailClosedTest(Base):
         self.au.tick({'enabled': True}, self.conf, lambda text: told.append(text) or True, decide)
         self.assertFalse(any('坏了' in x for x in told[1:]), '修好以后不再说坏了'); self.assertTrue(self.fetched, '照常查版本')
 
+    def test_the_owner_is_told_again_when_the_record_breaks_again_after_a_recovery(self):
+        """第四轮重做第 3 条：记录恢复可读以后清掉“已报过”；再坏——哪怕是同一种坏法——再报一次（以前修好以后没清，同一种坏法就再也不报了）。"""
+        told = []
+        self.broken_record()
+        for _ in range(3): self.au.tick({'enabled': True}, self.conf, lambda text: told.append(text) or True, None)
+        self.assertEqual(len(told), 1, '同一次坏法只发一遍')
+        with open(self.au.F, 'w') as f: json.dump({'agents': {}, 'history': []}, f)   # 修好：读得出来了
+        self.au.state()
+        self.broken_record()   # 同一种坏法又来一次
+        for _ in range(2): self.au.tick({'enabled': True}, self.conf, lambda text: told.append(text) or True, None)
+        self.assertEqual(len(told), 2, '修好以后再坏，再告诉一次'); self.assertEqual(told[0], told[1], '还是那句坏了、在哪、怎么办')
+
     def test_the_task_runner_fails_the_task_when_the_record_is_broken(self):
         """第 1 条：任务 runner 开工前解析在用的程序，版本记录读坏了按失败收尾（走 tasks.update，事件里带原因和办法），不留在 running、不带着拿不准的版本开工。"""
         tk = self.b.tasks
