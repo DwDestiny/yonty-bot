@@ -1021,7 +1021,8 @@ def _kill_orphaned_children():
 
 
 class _AgyDecisionService:
-    """一轮 ACP 的钩子判定内存账。Unix 套接字只收这一轮 agy 进程树里 agy-hook 入口进程的一行上报；文件账只给人看，权限不读。"""
+    """一轮 ACP 的钩子报告内存账。套接字报告只能加拒绝：deny 记下后同号、同指纹都拒；allow 只留作展示，绝不当放行依据。
+    进程树和 argv 核对只是少收噪声，不是身份边界：同用户同进程树的进程分不出真假钩子，权限放行不能靠这份账。"""
 
     def __init__(self):
         self.rows, self.root = [], 0
@@ -1083,10 +1084,6 @@ class _AgyDecisionService:
     def denied(self, step, fp):
         """同一个调用号、或同一份完整参数指纹，有没有在这一轮的内存账里拒过。"""
         return any(r.get("decision") == "deny" and ((step and r.get("step") == step) or (fp and r.get("fp") == fp)) for r in self.rows)
-
-    def allowed(self, step, fp):
-        """这一次调用号加完整参数指纹，有没有被钩子原样放行（带改写的放行不算：ACP 改不了请求参数）。"""
-        return bool(step and fp) and any(r.get("decision") == "allow" and not r.get("rewrite") and r.get("step") == step and r.get("fp") == fp for r in self.rows)
 
     def close(self):
         try: self.sock.close()
@@ -1292,10 +1289,12 @@ def _agy_acp_tool(u):
 
 def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
-    钩子入口把每次判定（调用号、工具、完整参数、放行/拒绝、原因）经这一轮自己的 Unix 套接字报进内存账；权限只按这份内存账答：
-    同一调用号加完整参数指纹被钩子原样放行才 allow_once；没账、判不出、带改写、同一调用号或同一指纹拒过、通知和请求里的工具名不一致、
-    同号第二次请求都 reject_once。文件账只给人看，权限不读。每次答权限前还核对工作区里的 agy 配置和服务这一轮写进去的 hash 一致；
-    不一致就拒绝这次、发 session/cancel 收掉这一轮。协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    钩子入口把每次判定（调用号、工具、完整参数、放行/拒绝、原因）经这一轮自己的 Unix 套接字报进内存账；这份账只能加拒绝：
+    同一调用号或同一指纹报过 deny 就 reject_once，allow 只作展示，不作放行依据。Allow 的唯一依据是服务当场用生产护栏链判这次请求：
+    工具名取 tool_call 通知和请求本身（两处一致），参数取请求里的完整 rawInput，工作区、身份、角色、会话用服务自己知道的值；
+    护栏 allow 且不改写参数才 allow_once。没通知、工具名不一致、同号第二次请求、零工具单轮、判不出都 reject_once。
+    每次答权限前还核对工作区里的 agy 配置和服务这一轮写进去的 hash 一致、上级目录没有外来配置；不一致就拒绝这次、发 session/cancel 收掉这一轮。
+    协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
     import argparse, signal, tempfile
     acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
@@ -1347,10 +1346,13 @@ def agy_acp(argv, stdin, stdout):
             changed = workspace_config_changed(ws)
             mapped = AGY_TOOLS.get(req_name) or (req_name if req_name and req_name in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
             fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
-            hook_denied = decisions.denied(tid, fp)
-            hook_allowed = decisions.allowed(tid, fp)
-            allow = bool(not changed and not hook_denied and hook_allowed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
-                         and isinstance(raw, dict) and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
+            shape_ok = bool(not changed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
+                            and isinstance(raw, dict) and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
+            if shape_ok and not decisions.denied(tid, fp):
+                # 放行只看服务当场跑的生产护栏链：cwd 是服务给这一轮的工作区，模型、身份、角色和会话环境都是外壳自己这份；
+                # agy 报来的 cwd、套接字报告里的字段、工作区里会话能写的配置都不当依据。护栏要改写参数时 ACP 改不了请求，按拒绝。
+                dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
+                allow = bool(dec.get("decision") == "allow" and not dec.get("overwrite"))
         except Exception:
             allow = False
         outcome = _perm_outcome(params, allow)
