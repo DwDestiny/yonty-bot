@@ -141,7 +141,7 @@ The wizard, cloning and instance generation have been run in an isolated environ
 
 The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/quickstart.md](docs/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) and install it with you.
 
-**Patch versions install automatically by default.** Yonty Bot, `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. For Claude Code updates and non-patch versions, it asks you first. Set `updates.enabled` to `false` to turn this off.
+**Patch versions install automatically by default.** `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. For Claude Code updates and non-patch versions, it asks you first. Set `updates.enabled` to `false` to turn this off. A new Yonty Bot version only gets a private reminder; send `/upgrade` to upgrade, or turn on `updates.auto_patch` to let it upgrade patch versions by itself.
 
 ## How it works
 

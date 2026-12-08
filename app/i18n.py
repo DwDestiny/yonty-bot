@@ -88,6 +88,8 @@ TEXT = {
     "upd.bot_manual": {"zh": "有人工步骤：{notes}", "en": "Manual steps: {notes}"},
     "upd.bot_nomanual": {"zh": "没有人工步骤", "en": "no manual steps"},
     "upd.bot_how": {"zh": "。发 /upgrade 升", "en": ". Send /upgrade to upgrade"},
+    "upd.bot_auto": {"zh": "Yonty Bot {cur} → {new} 是补丁版、没有人工步骤、现在空闲，自动升级（跟 /upgrade 同一条路：先跑全量测试，新服务起不来就回滚），升完告诉你。", "en": "Yonty Bot {cur} → {new} is a patch version with no manual steps and the bot is idle, so it is upgrading automatically (same path as /upgrade: full tests first, rolls back if the new service does not start). You will be told when it finishes."},
+    "upd.bot_auto_failed": {"zh": "Yonty Bot {cur} → {new} 自动升级没启动成：{why}。这一版不再自动试，要升发 /upgrade。", "en": "The automatic upgrade of Yonty Bot {cur} → {new} did not start: {why}. This version will not be retried automatically; send /upgrade to upgrade."},
     "upgrade.flaky_tests": {
         "zh": "提醒：这些测试第一遍失败、单独重跑通过：{files}。高负载下可能不稳。",
         "en": "Note: these test files failed in the first run but passed when rerun alone: {files}. They may be flaky under load.",

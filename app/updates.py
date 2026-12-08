@@ -167,11 +167,13 @@ def check(meta):
         except Exception as e: log.warning("update check %s failed: %s", name, e)
     return put(info=info, last=time.time())["info"]
 
-def kind(name, x, s):
-    """这一项该怎么办：''（没有新版、钉住、失败过）、auto、ask、tell（只提醒）。"""
+def kind(name, x, s, patch_on=False):
+    """这一项该怎么办：''（没有新版、钉住、失败过）、auto、ask、tell（只提醒）。
+    产品自身（yonty-bot）只有 updates.auto_patch 开了（patch_on）才是 auto，而且要同时是补丁版、没有人工步骤；缺省只提醒。"""
     if not newer(x.get("latest"), x.get("current")) or name in (s.get("pin") or {}): return ""
     if x["latest"] in (s.get("failed") or {}).get(name, []): return ""
     if TOOLS.get(name, {}).get("note"): return "tell"
+    if name == "yonty-bot": return "auto" if patch_on and s.get("auto", True) and patch(x["current"], x["latest"]) and not x.get("manual") else "ask"
     if name == "claude" or x.get("manual") or not patch(x["current"], x["latest"]): return "ask"
     return "auto" if s.get("auto", True) else "ask"
 
@@ -276,7 +278,7 @@ def tick(cfg, meta, idle, tell, upgrade):
     if time.time() - s.get("last", 0) > 24 * 3600: check(meta); baseline(); s = state()
     auto, asks = [], []
     for name, x in (s.get("info") or {}).items():
-        k = kind(name, x, s)
+        k = kind(name, x, s, bool(cfg.get("auto_patch")))   # 产品自己的补丁版要不要自动升：updates.auto_patch，缺省关
         if k == "auto": auto.append(name)
         elif k and (s.get("told") or {}).get(name) != x["latest"]: asks.append((name, k, x))
     if asks:
@@ -292,8 +294,14 @@ def tick(cfg, meta, idle, tell, upgrade):
     for name in auto:
         v = s["info"][name]["latest"]
         if name == "yonty-bot":
+            # 走到这里 idle() 已经成立：没有在跑的任务，所以 wait_below 要等的也等到了。走的是 /upgrade 同一条路（升完或回滚由 upgrade_tick 告诉主人）
             note("failed", name, (state().get("failed") or {}).get(name, []) + [v])   # 只自动试一次：没升成的不再自动试
-            return upgrade()
+            tell(tr("upd.bot_auto", cur=s["info"][name]["current"] or "?", new=v))
+            try: return upgrade()
+            except Exception as e:   # 没启动起来：主人要知道，这一版也不再自动试
+                log.exception("auto upgrade %s failed", v)
+                tell(tr("upd.bot_auto_failed", cur=s["info"][name]["current"] or "?", new=v, why=f"{type(e).__name__}: {e}"))
+                return
         ok, text = apply(name, v, meta)
         tell(("自动更新：" if ok else "自动更新没成：") + text)
         if not idle(): return

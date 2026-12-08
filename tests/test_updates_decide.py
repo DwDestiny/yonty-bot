@@ -36,9 +36,9 @@ class UpdatesTest(Base):
         self.u.run = lambda *a, **k: (0, '')
         self.idle = True
 
-    def tick(self, again=True):
+    def tick(self, again=True, cfg=None):
         if again: self.u.put(last=0)
-        self.u.tick({'enabled': True}, {}, lambda: self.idle, lambda t: self.told.append(t) or True, lambda: self.ups.append(1))
+        self.u.tick({'enabled': True, **(cfg or {})}, {}, lambda: self.idle, lambda t: self.told.append(t) or True, lambda: self.ups.append(1))
 
     def test_no_update(self):
         self.tick(); self.assertEqual((self.told, self.installs), ([], []))
@@ -82,11 +82,47 @@ class UpdatesTest(Base):
         self.assertEqual(self.installs, []); self.assertEqual(len(self.told), 1)
         self.u.command('/updates on', {}, None, None); self.tick(); self.assertEqual(len(self.installs), 1)
 
-    def test_bot_itself(self):
-        self.u.check_bot = lambda m: {'current': '3.2.0', 'latest': '3.2.1', 'changes': '', 'manual': ''}
-        self.tick(); self.assertEqual(len(self.ups), 1); self.tick(); self.assertEqual(len(self.ups), 1, '没升成的不再自动试')
-        self.u.check_bot = lambda m: {'current': '3.2.0', 'latest': '3.2.2', 'changes': '', 'manual': '先改配置'}
-        self.tick(); self.assertEqual(len(self.ups), 1); self.assertIn('先改配置', self.told[-1])
+    # ---------- 自动更新批 B 第 2 条：updates.auto_patch，缺省关 ----------
+    ON = {'auto_patch': True}
+
+    def test_auto_patch_off_by_default_only_reminds(self):
+        self.bot("3.2.1"); self.tick()   # 不写 auto_patch
+        self.tick(); self.assertEqual((self.ups, len(self.told)), ([], 1))
+
+    def test_auto_patch_upgrades_a_patch_once_and_tells(self):
+        self.bot('3.2.1'); self.tick(cfg=self.ON); self.tick(cfg=self.ON)
+        self.assertEqual(len(self.ups), 1, '同一版只自动试一次'); self.assertEqual(len(self.told), 1)   # 升完、回滚由 upgrade_tick 另行告诉主人
+        self.assertTrue(self.told[0].startswith('Yonty Bot 3.2.0 → 3.2.1 是补丁版'), self.told[0])
+        self.bot('3.2.2'); self.tick(cfg=self.ON); self.assertEqual(len(self.ups), 2, '出了更新的版本照常再走一遍')
+
+    def test_auto_patch_waits_for_idle_even_when_no_wait_below(self):
+        self.bot('3.2.1', wait=False); self.idle = False; self.tick(cfg=self.ON)
+        self.assertEqual((self.ups, self.told), ([], []))
+        self.idle = True; self.tick(cfg=self.ON); self.assertEqual(len(self.ups), 1)
+
+    def test_auto_patch_only_reminds_minor_manual_or_after_updates_off(self):
+        self.bot('3.3.0'); self.tick(cfg=self.ON)                                        # 不是补丁版
+        self.u.put(failed={}); self.bot('3.2.2', manual='先改配置'); self.tick(cfg=self.ON)   # 有人工步骤
+        self.u.put(failed={}); self.bot('3.2.3'); self.u.put(auto=False); self.tick(cfg=self.ON)   # /updates off 之后不自动开始
+        self.assertEqual(self.ups, []); self.assertEqual(len(self.told), 3)
+        for text in self.told: self.assertIn('发 /upgrade 升', text)
+
+    def test_auto_patch_wait_below_waits_for_tasks(self):
+        """wait_below 要等任务而现在就在跑任务：不升、不提醒（到空闲时自己升），也不算试过。"""
+        self.bot('3.2.1', wait=True); self.idle = False; self.tick(cfg=self.ON)
+        self.assertEqual((self.ups, self.told), ([], []))
+        self.idle = True; self.tick(cfg=self.ON); self.assertEqual(len(self.ups), 1)
+
+    def test_auto_patch_launch_failure_is_told_and_not_retried(self):
+        self.bot('3.2.1'); up = []
+        def boom(): up.append(1); raise OSError('systemd-run 没了')
+        self.u.put(last=0); self.u.tick({'enabled': True, **self.ON}, {}, lambda: True, lambda t: self.told.append(t) or True, boom)
+        self.u.put(last=0); self.u.tick({'enabled': True, **self.ON}, {}, lambda: True, lambda t: self.told.append(t) or True, boom)
+        self.assertEqual(len(up), 1); self.assertIn('自动升级没启动成：OSError: systemd-run 没了', self.told[-1])
+        self.assertIn('这一版不再自动试', self.told[-1])
+
+    def bot(self, latest, manual='', wait=False):
+        self.u.check_bot = lambda m: {'current': '3.2.0', 'latest': latest, 'changes': '', 'manual': manual, 'wait': wait, 'points': []}
 
     # ---------- 自动更新批 B 第 1 条：产品自身的新版提醒 ----------
     def source(self, notes):
