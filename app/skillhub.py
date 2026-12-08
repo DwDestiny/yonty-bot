@@ -548,9 +548,7 @@ def list_payload(tk):
 
 def project_repo(tk, project):
     if project not in tk.members.all_projects(tk): return None, ""
-    ent = tk.members.pload(tk).get(project) or {}
-    repo = ent.get("repo") or next((m.get("repo") for m in tk.members.load(tk)["members"].values() if m.get("project") == project and m.get("repo")), "")
-    if not repo: repo = next((x.get("repo") for x in tk.all_tasks() if x.get("project") == project and x.get("repo")), "")
+    repo = tk.members.repo_of_project(tk, project)   # 成员表只在 members.py 里碰（名字入口的棘轮）
     return project, os.path.realpath(os.path.expanduser(repo)) if repo else ""
 
 

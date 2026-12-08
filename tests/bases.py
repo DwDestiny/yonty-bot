@@ -41,6 +41,32 @@ def app_python_sources():
         if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
 
 
+
+# ---- 成员：测试里按名字取成员一律走这里（经服务的名字入口），不直接下标 members.json ----
+def member(t, name):
+    """按名字取成员记录：经 members.by_name（名字 → 键 → 记录），和命令、直达找人是同一个入口。没有这个名字返回 None。
+    t 是实例的 tasks 模块或它的 _me()。"""
+    return t.members.by_name(t._me(), name)
+
+
+def member_key(t, name):
+    """成员的名字对应的键（members.resolve）；没有这个名字返回 None。"""
+    return t.members.resolve(t._me(), name)
+
+
+DROP = object()   # edit_member 里值写成 DROP 的项：从记录里删掉
+
+
+def edit_member(t, name, **fields):
+    """造场景：按名字找到成员，改它记录里的几个字段（拿状态锁，经成员表自己的 editing）。值写 DROP 的项删掉。返回改后的记录；没有这个名字返回 None。"""
+    key = member_key(t, name)
+    if not key: return None
+    M, me = t.members, t._me()
+    with M.editing(me) as (ms, d):
+        ms[key].update({k: v for k, v in fields.items() if v is not DROP})
+        for k, v in fields.items():
+            if v is DROP: ms[key].pop(k, None)
+    return M.get(me, key)
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 PRODUCT_THREAD_PREFIX = 'yb-bg-'

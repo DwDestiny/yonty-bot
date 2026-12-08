@@ -229,8 +229,10 @@ def may_switch_agent(t, new_agent=None, why="", named=False):
     m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
     if member_perm_scope(t) or (m and members.approved(_me(), m)):   # 建任务之前任务记录上还没有范围文件：带已批项目外权限的成员按成员档案判
         if nxt is not None and nxt == cur: return ""
+        shown = t.get("member") or t.get("scope_member") or ""   # 提示里写成员现在的名字（任务记录里存的是键）
+        if isinstance(m, dict) and m.get("name") and callable(getattr(members, "name_of", None)): shown = members.name_of(_me(), m["name"])
         return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
-                  member=t.get("member") or t.get("scope_member"), cur=cur, nxt=nxt or "claude") + why
+                  member=shown, cur=cur, nxt=nxt or "claude") + why
     if nxt is not None and nxt == cur: return ""
     if named or t.get("agent_auto") is True: return ""
     if "agent_auto" not in t and not _agent_decided(t): return ""
@@ -1366,9 +1368,9 @@ def op_cli(name, argv):
     if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
         if not str(req.get("text") or "").strip(): return out(False, "要说的话是空的：从标准输入交，或写 --text")
         try:
-            if me["type"] == "schedule": _to_ok(load(me["task"]), req.get("to", ""))
+            to = _to_ok(load(me["task"]), req.get("to", "")) if me["type"] == "schedule" else None
             rp = req.get("reply")
-            return out(True, dl.submit(_me(), me, req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
+            return out(True, dl.submit(_me(), me, to or req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
         except ValueError as e: return out(False, str(e))
     if not me or me.get("type") not in ("task", "schedule"): return out(False, f"认不出调用方：tasks.py {name} 只在任务里用，环境变量不算数。")
     if name == "skillhub": return print_wire(skillhub.wire(_me(), req, {"write": False, "caller": me.get("ref") or "task"}))

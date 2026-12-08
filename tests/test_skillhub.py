@@ -42,6 +42,7 @@ class Members:
     def all_projects(self, tk): return ['proj']
     def pload(self, tk): return {'proj': {'repo': self.repo}}
     def load(self, tk): return {'members': {}}
+    def repo_of_project(self, tk, proj): return self.pload(tk).get(proj, {}).get('repo') or ''
 
 
 class TK:

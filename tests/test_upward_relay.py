@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的。原来在 test_pm_re
 """
 import os, sys, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 
 LEAD, SUB = '负责人', '小乙'
@@ -55,7 +56,7 @@ class SubReportsGoUp(Base):
         x = self.work(SUB); self.finish(x, 'done', '页面改好了 CC-UP', body='页面改好了 CC-UP')
         rows = [r for r in self.b.cc_rows() if 'CC-UP' in r['text']]
         self.assertEqual([(r['who'], r['dir']) for r in rows], [(SUB, f'→{LEAD}')], self.b.cc_rows())
-        d = self.t.members.load(self.t._me()); d['members'][LEAD]['status'] = 'retired'; self.t.members.save(self.t._me(), d)   # 上级退场：送不到，交主控，不记 →负责人
+        TB.edit_member(self.t, LEAD, status='retired')   # 上级退场：送不到，交主控，不记 →负责人
         y = self.work(SUB, title='再来'); self.finish(y, 'done', '又做完了 CC-NO', body='又做完了 CC-NO')
         self.assertEqual([r for r in self.b.cc_rows() if 'CC-NO' in r['text'] and r['dir'] == f'→{LEAD}'], [])
 
@@ -85,7 +86,7 @@ class FallbackToController(Base):
     def test_retired_member_report_wakes_the_controller_once(self):
         """成员已经退场、回报送不到：兜底叫醒主控转述，主人至少收到一次（规格 12.3）；不是静默丢掉。"""
         x = self.work(SUB); n = len(self.e.streams)
-        M = self.t.members; d = M.load(self.me); d['members'][SUB]['status'] = 'retired'; M.save(self.me, d)
+        TB.edit_member(self.t, SUB, status='retired')
         self.finish(x, 'done', '结论：做完了 FALLBACK-1', body='结论：做完了 FALLBACK-1')
         self.assertGreater(len(self.e.streams), n, '主控被叫起来了')
         self.assertEqual((self.direct(), [i for i in self.lead_items() if 'FALLBACK-1' in i['text']]), ([], []))

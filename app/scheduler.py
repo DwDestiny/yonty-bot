@@ -186,7 +186,7 @@ def all_():
     return out
 
 
-def save(sc):
+def save(sc, tk=None):   # tk：上一版把核对接在这里时要传，复审的探针还这么调；核对已经挪到落盘口（fsio.write → members.check_state），这个参数不用了
     fsio.write_json(_p(sc["id"]), sc, 1)
 
 
@@ -315,7 +315,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     if not creator.get("owner"):   # MCP 跟聊天里一样：同事只能给 mcp_open_to 里的服务器
         bad = [m for m in mcp if m not in (cfg.get("mcp_open_to") or [])]
         if bad: over.append(f"范围-MCP {'、'.join(bad)} 只有主人能给（同事能用的只有 mcp_open_to 里的）")
-    to = f.get("发给") or "主控"
+    to = tk.members.ref_text(tk, f.get("发给") or "主控")   # 存下来的引用：成员写键（“成员 键”）。名字会换、会给别人，日后按它找人的不存名字
     if not tk.dl.parse_target(to, {"project": None}) or to.startswith("事"):
         over.append(f"发给 {to} 不是能投递的目标（{tk.dl.TARGETS}，事 除外）")
     for p in probe_files(f.get("探针", ""), repo):   # 探针提到的文件会只读放进沙箱：只能是仓库或范围-读里的
@@ -477,14 +477,14 @@ def drop_keyed_update(tk, ref, pid, expired=False):
     return ""
 
 
-def scope_text(sc):
-    """审批私聊里给主人看的范围：一项一行。"""
+def scope_text(sc, tk):
+    """审批私聊里给主人看的范围：一项一行。“发给”写成员现在的名字（tk 是调用方的 tasks 模块）。"""
     try:
         with open(os.path.join(DIR, str(sc["id"]), "scope.json")) as f: s = json.load(f)
     except (OSError, ValueError): s = {}
     j = lambda xs: "、".join(xs) or "无"
     return (f"范围-读：{j(s.get('read') or [])}\n范围-工具：{j(s.get('tools') or [])}\n范围-MCP：{j(s.get('mcp') or [])}\n"
-            f"范围-设备：{j(s.get('devices') or [])}\n范围-动作：{j(s.get('actions') or [])}\n发给：{s.get('to', '主控')}\n"
+            f"范围-设备：{j(s.get('devices') or [])}\n范围-动作：{j(s.get('actions') or [])}\n发给：{tk.members.shown_ref(tk, s.get('to') or '主控')}\n"
             f"探针：{sc.get('probe') or '无'}\n验证：{sc.get('verify') or '无'}")
 
 
@@ -492,20 +492,24 @@ def fire(tk, sc, extra=""):
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
     pace = (f"\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {sc['spec']['min'] // 60} 分钟到 {sc['spec']['max'] // 60} 分钟之间；"
             "想更快要主人同意，慢下来随时可以。") if sc["spec"]["kind"] == "self" else ""
+    mm = tk.members   # “发给”存的是键（成员的）：范围文件照它给机器读；任务书里给人读的那句写它现在的名字
+    shown_to = mm.shown_ref(tk, sc.get("to") or "")
+    owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
+    who = mm.get(tk, sc.get("member")) if sc.get("member") else None
+    who = who if who and who.get("status") == "active" else owner_m   # 这次运行算谁的：它投递时“上级”是按它算的
+    r = mm.ref_dest(tk, who, sc.get("to") or "", at=sc.get("created")) if who else {}
     brief = (f"{sc['brief']}\n\n这是定时任务 {sc['ref']}「{sc['name']}」的一次运行（{sc['when']}）。权限只到范围文件为止。"
-             f"结果投递给：{sc['to']}（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。{pace}{extra}")
+             f"结果投递给：{shown_to}" + (f"（{r['note']}）" if r.get("note") else "") + "（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。" + f"{pace}{extra}")
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel", "feishu"), "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = f"定时-{sc['ref']}"   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
-    mm = tk.members
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None
     if m and m.get("status") == "active":   # 4.0：挂在成员身上的定时任务，按成员的身份、Agent、权限跑；会话接着成员的线，或每次新开
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
         return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
                        extra={"verify": kw.get("verify") or "", "requester": req, "scope": sp, "scope_kind": "task", "scope_member": m["name"]})
-    owner_m = next((x for x in mm.live(tk, sc.get("project")) if x.get("legacy_schedule") == sc["ref"]), None) or mm.lead_of(tk, sc.get("project") or "", sc.get("repo") or "")
     if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
     kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）
     if sc.get("agent"): kw.update(agent=sc["agent"], agent_auto=False)   # 定时记录上写了智能体的照它跑，这是定的；老记录没有这个字段，照旧是内置那家
@@ -731,7 +735,7 @@ def list_text(tk, project="", full=False, keep=None):
         return tk.tr("empty.project_schedules", project=project) if project else tk.tr("empty.schedules")
     out = []
     for x in xs:
-        member = x.get("member") or tk.tr("schedule.executor.lead")
+        member = tk.members.name_of(tk, x["member"]) if x.get("member") else tk.tr("schedule.executor.lead")   # 记的是成员的键，写给人看的是名字
         s = tk.tr("schedule.row", ref=x["ref"], name=x.get("name") or "", title=x.get("title") or x.get("name") or "",
                   when=when_text(tk, x.get("when"), x.get("spec")), status=state_text(tk, x), member=member,
                   next=next_display(tk, x, agent=full), runs=x.get("runs", 0))

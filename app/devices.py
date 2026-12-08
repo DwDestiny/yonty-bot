@@ -266,6 +266,8 @@ def lease(name):
 
 
 def _write(name, obj):
+    """租约文件里没有成员引用：name 是设备名，holder 是 "task:任务号"，label 是任务短名，queue 里排的也是 holder。
+    所以不接 members.check_refs（它按成员引用字段表查）；租约归谁看任务记录，不看成员。"""
     os.makedirs(DIR, exist_ok=True)
     fsio.write_json(_path(name), obj)
 

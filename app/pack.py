@@ -750,7 +750,8 @@ def validate_manifest(tk, pack, m, tr, resolved=False):
             else: mkeys.append(key)
         name, has = _req(errors, tr, mm, "name", p)
         if has and isinstance(name, str):
-            if (resolved or not _has_var(name)) and sibling("members").member_name_error(tk, name): err(errors, tr, _path(p, "name"), "E_VALUE", name)
+            # 还带着 {{…}} 的（答案是单遍替换，答案里的占位符原样留着）不按成员名的规矩判：那是包里的写法，真建成员时服务命令自己会拒
+            if not _has_var(name) and sibling("members").member_name_error(tk, name): err(errors, tr, _path(p, "name"), "E_VALUE", name)
             _cli_check(errors, tr, name, _path(p, "name"), resolved)
         elif has: err(errors, tr, _path(p, "name"), "E_TYPE", "string")
         if "template" in mm and not _defer(mm["template"], resolved) and mm["template"] not in (L.explore, L.execute, L.review, L.research): err(errors, tr, _path(p, "template"), "E_VALUE", mm["template"])

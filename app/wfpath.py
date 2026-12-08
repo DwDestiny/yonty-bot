@@ -551,8 +551,18 @@ def open_file_fd(path, flags, mode=0o666, create_parent=False):
     finally: os.close(pfd)
 
 
+def _fsio():
+    """同目录的 fsio.py，按路径加载（这里不 import 它）。"""
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fsio.py")
+    spec = importlib.util.spec_from_file_location("yb_fsio_wfpath", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 def write_atomic(path, text, create_parent=False):
-    """在确认过的父目录里写随机临时文件并 renameat 落位；父路径任何一级软链接都拒绝。"""
+    """在确认过的父目录里写随机临时文件并 renameat 落位；父路径任何一级软链接都拒绝。
+    state/ 下的 json、jsonl 落盘前先过 fsio.check_state（成员引用字段的核对，和 fsio.write 是同一个）。"""
+    if "/state/" in str(path).replace(os.sep, "/") and str(path).endswith((".json", ".jsonl")):
+        _fsio().check_state(path, text if isinstance(text, (str, bytes)) else str(text))
     pfd, name = parent_fd(path, create=create_parent)
     token = f".{name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     data = text if isinstance(text, bytes) else str(text).encode("utf-8")

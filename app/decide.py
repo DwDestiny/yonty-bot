@@ -4,7 +4,7 @@ Input:  bridge 给的最少事实；config.json 的 decide；密钥文件（只�
 Output: decide() 的选项和概率；state/decide/<点>.jsonl 的记录；report() 的对比
 Pos:    只由服务进程用。不做身份、审批、设备、不可逆、合并、对外发送、私密判断；内容不限（主人 2026-11-23 放开），送之前去掉密钥、令牌、密码、验证码
 """
-import json, logging, os, random, re, subprocess, time, urllib.request, urllib.error, uuid
+import importlib.util, json, logging, os, random, re, subprocess, time, urllib.request, urllib.error, uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(ROOT, "state", "decide")
@@ -86,9 +86,16 @@ def decide(point, facts, options, cfg, remind=None):
     out["ms"] = int((time.time() - t0) * 1000)
     return out
 
+def _fsio():
+    """同目录的 fsio.py，按路径加载（这里不 import 它）：实例状态只经它落盘。"""
+    p = os.path.join(ROOT, "fsio.py")
+    spec = importlib.util.spec_from_file_location("yb_fsio_decide_" + uuid.uuid4().hex[:6], p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 def record(point, **kw):
     os.makedirs(D, exist_ok=True)
-    with open(os.path.join(D, point + ".jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps(dict(ts=time.time(), id=uuid.uuid4().hex[:8], **kw), ensure_ascii=False) + "\n")
+    _fsio().append(os.path.join(D, point + ".jsonl"), json.dumps(dict(ts=time.time(), id=uuid.uuid4().hex[:8], **kw), ensure_ascii=False) + "\n")   # state/ 下的 jsonl：经 fsio 追加（成员引用字段的核对在那儿）
 
 def rows(point):
     try:

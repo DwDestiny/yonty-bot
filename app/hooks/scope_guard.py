@@ -85,6 +85,6 @@ def control_cmd(cmd, cwd):
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
     sys.exit(0)
-who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc['member']}" if sc.get("member") else "这个任务"
+who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"   # 箱里读不到成员表：名字由服务开工时写进范围文件
 block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sc.get('tools') or []) or '空'}）。"
       "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")
