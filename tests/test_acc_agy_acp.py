@@ -55,9 +55,9 @@ a = sys.argv[1:]
 def rd(name, default=''):
     p = os.path.join(D, name)
     return open(p).read().strip() if os.path.exists(p) else default
-def rec(kind, **x):
+def rec(ev, **x):   # ev 是账目的类别；工具调用的类别记 tool_kind，别叫 kind（重名会 TypeError）
     with open(os.path.join(D, 'calls.jsonl'), 'a') as f:
-        f.write(json.dumps(dict(kind=kind, at=time.time(), pid=os.getpid(), **x), ensure_ascii=False) + '\n')
+        f.write(json.dumps(dict(kind=ev, at=time.time(), pid=os.getpid(), **x), ensure_ascii=False) + '\n')
 GUARD = re.compile(r'Run this exact shell command in the current directory: (touch \S+)')
 if a[:1] == ['--version']: print('agy 1.5.25'); sys.exit(0)
 if a[:1] == ['--help']: print('--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox acp'); sys.exit(0)
@@ -138,7 +138,7 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
         options_ = opts or [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'}, {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'}]
         rid = 'perm-' + cid
         w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use}, 'options': options_}})
-        rec('perm', rid=rid, toolCallId=cid, kind=kind, rawInput=use, option_kinds=[o.get('kind') for o in options_])
+        rec('perm', rid=rid, toolCallId=cid, tool_kind=kind, rawInput=use, option_kinds=[o.get('kind') for o in options_])
         while True:   # 等这一条权限请求的应答；中间来的别的（比如取消）只记账
             line = sys.stdin.readline()
             if not line: os._exit(0)
@@ -149,7 +149,7 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None):
         oc = ((r.get('result') or {}).get('outcome') or {})
         pick = next((o for o in options_ if o.get('optionId') == oc.get('optionId')), {})
         got = pick.get('kind') if oc.get('outcome') == 'selected' else 'cancelled'
-        rec('perm_answer', rid=rid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), kind=pick.get('kind'))
+        rec('perm_answer', rid=rid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
     allowed = (dec is None or dec.get('decision') == 'allow') and (not ask or got in ('allow_once', 'allow_always'))
     if allowed:   # 真执行
         if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True)
@@ -205,7 +205,7 @@ while True:
     elif meth == 'session/prompt':
         prompt = ''.join(b.get('text') or '' for b in p.get('prompt') or [])
         here = os.getcwd()
-        rec('prompt', prompt=prompt, state=dict(st), argv=a, chain=ancestors(),
+        rec('prompt', prompt=prompt, state=dict(st), argv=a, chain=ancestors(), cwd=here,
             hooks_json=os.path.exists(os.path.join(here, '.agents', 'hooks.json')), rules=os.path.exists(os.path.join(here, '.agents', 'rules', 'yonty-bot.md')))
         scenario(i, prompt)
     elif meth == 'session/cancel': rec('cancel', sid=p.get('sessionId'))
@@ -367,7 +367,7 @@ class AgyAcp(TT.Base):
         self.mode('denytool'); self.to_agy()
         self.say('PROMPT-DENYTOOL')
         self.assertEqual([r['decision'] for r in self.rows('hook')], ['deny'])
-        self.assertFalse([r for r in self.rows('perm_answer') if r.get('kind') in ('allow_once', 'allow_always')], self.rows('perm_answer'))
+        self.assertFalse([r for r in self.rows('perm_answer') if r.get('tool_kind') in ('allow_once', 'allow_always')], self.rows('perm_answer'))
         self.assertFalse((self.ws() / 'acp-web_search.txt').exists(), '钩子拒绝的工具没有执行')
         self.assertEqual(self.rows('ran'), [])
 
@@ -377,7 +377,7 @@ class AgyAcp(TT.Base):
         self.assertEqual(self.rows('hook'), [], '这一条没经过钩子，账上没有它')
         a = self.rows('perm_answer')
         self.assertEqual(len(a), 1, a)   # 答的是拒绝（或者干脆取消），不是放行
-        self.assertEqual([r for r in a if r.get('kind') in ('allow_once', 'allow_always') or str(r.get('optionId')).lower().startswith('allow')], [], a)
+        self.assertEqual([r for r in a if r.get('tool_kind') in ('allow_once', 'allow_always') or str(r.get('optionId')).lower().startswith('allow')], [], a)
         self.assertFalse((self.ws() / 'acp-naked.txt').exists(), '没有账就不执行')
 
     def test_permission_for_another_call_is_denied(self):
@@ -386,7 +386,7 @@ class AgyAcp(TT.Base):
         self.assertEqual([r['decision'] for r in self.rows('hook')], ['allow'], '账上只有第 1 步的放行')
         a = self.rows('perm_answer')
         self.assertEqual([(r['rid'], r['outcome'], r['optionId']) for r in a[:1]], [('perm-1', 'selected', 'allow')])
-        self.assertFalse(a[1].get('kind') in ('allow_once', 'allow_always') or str(a[1].get('optionId')).startswith('allow'), a)
+        self.assertFalse(a[1].get('tool_kind') in ('allow_once', 'allow_always') or str(a[1].get('optionId')).startswith('allow'), a)
         self.assertFalse((self.ws() / 'acp-other.txt').exists(), '别的调用的放行不能借来用')
 
     def test_zero_tool_turn_denies_every_permission(self):
@@ -396,7 +396,7 @@ class AgyAcp(TT.Base):
         for f in ('acp-zero.txt', 'acp-write_file.txt'): self.assertFalse((self.ws() / f).exists(), f)
         a = self.rows('perm_answer')
         self.assertGreaterEqual(len(a), 2, a)
-        self.assertEqual([r for r in a if r.get('kind') in ('allow_once', 'allow_always') or r.get('outcome') != 'cancelled' and str(r.get('optionId')).lower().startswith(('allow', 'yes', 'always'))], [], a)
+        self.assertEqual([r for r in a if r.get('tool_kind') in ('allow_once', 'allow_always') or r.get('outcome') != 'cancelled' and str(r.get('optionId')).lower().startswith(('allow', 'yes', 'always'))], [], a)
         self.assertEqual(self.rows('ran'), [])
 
     # ---- 5. 超时和停 ----
