@@ -376,7 +376,7 @@ TEXT = {
     "schedule.stopped.no_need": {"zh": "{ref} 已经停掉了，这条不用再批。", "en": "{ref} has already been stopped; this approval is no longer needed."},
     "schedule.keyed.denied": {"zh": "{ref} 这次更新没批，旧内容继续生效。", "en": "This update to {ref} was not approved; the old content stays live."},
     "perms.superseded": {"zh": "这条已被新内容取代，请看新的那条", "en": "This request has been superseded by newer content; see the newer one"},
-    "perms.exec_retry": {"zh": "{pid} 没办成：{why}。还没有执行；可以回 {allow} 重试，或回 {deny} 撤销。", "en": "{pid} could not be completed: {why}. Nothing was executed; reply {allow} to retry, or {deny} to withdraw it."},
+    "perms.exec_retry": {"zh": "{pid} 没办成：{why}。还没有执行；{pid} 还能再批：修好原因后回 {allow} 重试，或回 {deny} 撤销。", "en": "{pid} could not be completed: {why}. Nothing was executed; {pid} can still be approved again: after fixing the cause, reply {allow} to retry, or {deny} to withdraw it."},
     "perms.exec_failed": {"zh": "{pid} 没办成：{why} 这条已标成失败，不会再执行。下一步：{next}", "en": "{pid} could not be completed: {why} It is now marked failed and will not be executed. Next step: {next}"},
     "perms.executor_missing": {"zh": "负责办这类请求的执行器不在了", "en": "the executor responsible for this kind of request no longer exists"},
     "perms.next_resubmit": {"zh": "让发起人重新提交；不需要的话回 {deny} 撤销", "en": "ask the requester to submit it again; if it is no longer needed, reply {deny} to withdraw it"},
