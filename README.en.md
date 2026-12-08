@@ -261,7 +261,7 @@ Details are in [docs/boundary.md](docs/boundary.md). Config, chat state and task
 
 ## Current limits
 
-- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md). ZCode is a pilot that is off by default, and you have to supply the launcher. Codex is not implemented yet.
+- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md). ZCode is off by default, and you have to supply the launcher. Codex is not implemented yet.
 - Devin cloud sessions (optional) count against the plan quota and do not pass the local hooks. The free cloud mode is not available to sessions that the service starts, because Devin does not allow it.
 - A task with no verify command is not re-checked by the service. A read-only role that made no commit also gets no verification run.
 - Data from real projects on fixed-lead records and on writing acceptance tests first is still being collected.

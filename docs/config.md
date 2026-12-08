@@ -31,7 +31,7 @@
 | `tasks.outbox_batch_s` | `3` | 发件箱每个任务一拍最多办多少秒，没办完的下一拍接着 |
 | `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
-| `tasks.agents.zcode` | 没有 | 试点用的 ZCode：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`trial`（先试几个，默认 10）、`min_pass`（一次通过率低于它就停，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
+| `tasks.agents.zcode` | 没有 | ZCode（配好后，没点名智能体的部分开发小活由自动选交给它，见下“智能体的权限跟成员走”）：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`trial`（自动选先试几个，默认 10）、`min_pass`（自动选的一次通过率低于它就先不派，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
 | `tasks.agents.agy` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）、`transport`（`acp` 或 `stream-json`；新实例样例写 `acp`，老实例没写这项仍按 `stream-json`，升级不换传输）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
 | `tasks.agents.pi` | 不写就不用（Pi 不自动发现）；样例里是填法示例，换成真的才用 | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
 | `tasks.agents.devin` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
@@ -207,7 +207,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 
 一家智能体（Claude Code、agy、Pi、Devin、ZCode）能不能接某件活、能不能当某个成员（含主控、负责人）的智能体，只看能力边界：本机装好且可用、没暂停、要结构化输出的用途有这能力、规则文件装得下、要上云端的有云端能力。**不按智能体划仓库和角色**：仓库和读写范围只跟成员（负责人）已批的范围走（见 [members.md](members.md) 的权限请求），没有成员的老路径任务由任务自己的仓库和服务沙箱定。
 
-老实例配置里的 `tasks.agents.<家>.repos`、`roles` 是早期试点留下的名单，已停用：写了不再生效、不报错，升级时服务从 `config.json` 删掉这两个键（回执里说一声），别的配置不动。`tasks.agents.devin.cloud.repos` 是云端机器要挂哪些 GitHub 仓库，不是权限名单，照旧有效（见下面“Devin 云端会话”）。
+老配置里按智能体划仓库、角色的两个键 `tasks.agents.<家>.repos`、`roles` 已停用：写了不再生效、不报错；老配置里的这两个键升级时服务会从 `config.json` 删掉（回执里说一声），别的配置不动。`tasks.agents.devin.cloud.repos` 是云端机器要挂哪些 GitHub 仓库，不是权限名单，照旧有效（见下面“Devin 云端会话”）。
 
 ## agy（Antigravity CLI）的边界
 
