@@ -235,17 +235,17 @@ def clear_tmp(inst):
 def _through_level(fd, parts, shown, link_leaf):
     """从已经打开的根目录 fd 一级一级往下看 parts：任何一级是软链就返回 (这一级的完整路径, 它指向哪里)，没有返回 None。
     link_leaf：最后一级是软链算不算问题（这一条本来就是软链、或这次新放进来的就是软链时不算：回滚只动链接自己，不跟着走）。
-    哪一级不在了、或该是目录的一级不是目录：回滚到那里自己会停，不经软链，返回 None。只读，不动盘上的东西。"""
+    哪一级不在了、或该是目录的一级不是目录：回滚到那里自己会停，不经软链，返回 None。别的读不了（没权限这种）照常抛出去，
+    由调用方按“没能核”处理，不当作没有软链。只读，不动盘上的东西。"""
     fd = os.dup(fd)
     try:
         for n, part in enumerate(parts):
-            try: st = os.stat(part, dir_fd=fd, follow_symlinks=False)
-            except OSError: return None
+            if part not in os.listdir(fd): return None     # 这一级不在了：回滚到那里自己会停。存在性看目录清单，stat 自己出错照常抛（同 wfpath._lstat_at）
+            st = os.stat(part, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISLNK(st.st_mode):
                 return None if n == len(parts) - 1 and link_leaf else (shown + part, os.readlink(part, dir_fd=fd))
             if not stat.S_ISDIR(st.st_mode): return None
-            try: nxt = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=fd)
-            except OSError: return None
+            nxt = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=fd)
             os.close(fd); fd, shown = nxt, shown + part + os.sep
         return None
     finally: os.close(fd)
@@ -256,10 +256,9 @@ def through_links(inst, j):
     哪一级是软链就会动到实例外。返回 [(卡在哪一级, 它指向哪里)]，去重；空列表就是哪条都不经软链，可以放心回滚。
     查的是回滚会碰的：每条的 final 和 tmp（实例里面的从实例根往下看；实例外面的——自定义的凭据路径——从 / 往下看），
     以及备份所在的那两级（实例旁边或实例里面的暂存目录、它下面的 backup/）。实例根上面的级别不在此列（macOS 的 /var、/tmp 自己就是软链）。
-    已经还原过的条目（restored）回滚不再碰，不查。只读。"""
+    已经还原过的条目（restored）回滚不再碰，不查。只读。要看的路径看不了（打不开、没权限）照常抛 OSError：调用方按“没能核”处理，不当成没有软链。"""
     top = _norm(inst)
-    try: root = os.open(inst, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
-    except OSError: return []
+    root = os.open(inst, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
     parts = lambda rel: [x for x in rel.split(os.sep) if x and x != "."]
     out = []
     def look(fd, rel, shown, link_leaf):
@@ -275,19 +274,17 @@ def through_links(inst, j):
                 p = _norm(p)
                 if _inside(p, top): look(root, os.path.relpath(p, top), top + os.sep, link_leaf)
                 else:                                           # 实例外面的路径：和向导换入前一样，从 / 一级一级看
-                    try: fd = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                    except OSError: continue
+                    fd = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
                     try: look(fd, p.lstrip(os.sep), os.sep, link_leaf)
                     finally: os.close(fd)
             bak = e.get("bak")
             if not _abs(bak): continue
             holder = os.path.dirname(os.path.dirname(_norm(bak)))
             if _inside(holder, top): look(root, os.path.join(os.path.relpath(holder, top), "backup"), top + os.sep, False)
-            else:                                               # 实例旁边的暂存目录：它的持有目录在实例根上面，按路径打开（不跟最后一级以外的软链），往下的两级逐级看
-                try: fd = os.open(holder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                except OSError: continue
-                try: look(fd, "backup", holder.rstrip(os.sep) + os.sep, False)
-                finally: os.close(fd)
+            else:                                               # 实例旁边的暂存目录：它和它下面的 backup/ 两级逐级看（暂存目录自己成了软链也算）；它的上级在实例根上面，按路径打开
+                pfd = os.open(os.path.dirname(holder), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try: look(pfd, os.path.join(os.path.basename(holder), "backup"), os.path.dirname(holder) + os.sep, False)
+                finally: os.close(pfd)
         return out
     finally: os.close(root)
 
@@ -312,7 +309,9 @@ def recover(inst, say, warn, tr):
         return 1, len(j["bad"])
     undone = sum(1 for e in j["entries"] if isinstance(e, dict) and e.get("done"))
     say(tr("setup.journal_found", n=undone, path=path(inst)))
-    links = through_links(inst, j)
+    try: links = through_links(inst, j)
+    except OSError as x:                                       # 要核的路径看不了：不当作没有软链，同样整份不动
+        warn(tr("setup.journal_link_check_failed", path=path(inst), why=f"{type(x).__name__}: {x}")); return 1, 1
     if links:                                       # 按日志回滚要经过软链：会动到实例外，整份不动（日志和备份都留着），把卡在哪一级说清
         for where, target in links: warn(tr("setup.journal_link", path=where, target=target))
         warn(tr("setup.journal_link_how", n=len(links)))

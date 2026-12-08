@@ -836,6 +836,15 @@ class SetupWizardTest(unittest.TestCase):
             self.assertNotEqual(got.returncode, 0); self.assertEqual(got.stderr, "", got.stdout)
             self.assertIn(str(bak_dir) + "（→ " + str(outside) + "）", got.stdout)
             self.assertEqual((tree(self.inst), tree(outside), final.read_text(encoding="utf-8")), (before, was_outside, new))
+            bak_dir.unlink(); holder.rmdir(); os.symlink(outside, holder)     # 暂存目录自己成了指向实例外的软链：一样拒
+            before = tree(self.inst)
+            got = recover()
+            self.assertNotEqual(got.returncode, 0); self.assertIn(str(holder) + "（→ " + str(outside) + "）", got.stdout)
+            self.assertEqual(tree(self.inst), before)
+            os.unlink(holder)   # 暂存目录被手工删了：不算核不了，照常按日志回滚，这一条由回滚自己按备份丢了报出来
+            got = recover()
+            self.assertNotEqual(got.returncode, 0); self.assertNotIn("看不了", got.stdout); self.assertIn("没能还原", got.stdout); self.assertIn(str(final) + "（备份找不到了）", got.stdout)
+            self.assertEqual(final.read_text(encoding="utf-8"), new); self.assertTrue(os.path.lexists(journal_file), "没还原干净的日志留着")
         shutil.rmtree(self.inst, ignore_errors=True); shutil.rmtree(self.root / "outside-actions", ignore_errors=True); shutil.rmtree(self.root / "outside-backup", ignore_errors=True)
         self.inst.mkdir(); (self.inst / "config.json").write_text('{"name": "改到一半"}\n', encoding="utf-8")   # 新实例第一次装到一半：current、指向 current/ 的那几个本来就是软链，回滚只拿掉链接自己
         (self.inst / "current").symlink_to("releases/0001-abc"); (self.inst / "bridge.py").symlink_to("current/bridge.py")
@@ -844,6 +853,11 @@ class SetupWizardTest(unittest.TestCase):
             {"final": str(self.inst / "releases" / "0001-abc"), "bak": None, "kind": "newdir", "done": True},
             {"final": str(self.inst / "current"), "bak": None, "kind": None, "whole": False, "done": True, "tmp": str(self.inst / ".current.4321.lnk")},
             {"final": str(self.inst / "bridge.py"), "bak": None, "kind": None, "whole": False, "done": True}]}), encoding="utf-8")
+        sj = importlib.util.module_from_spec(importlib.util.spec_from_file_location("yb_setup_wizard_test_journal_link", ROOT / "app" / "setupjournal.py")); sj.__loader__.exec_module(sj)
+        notes = []
+        with mock.patch.object(os, "open", side_effect=PermissionError(13, "denied")):   # 要核的路径看不了：不当作没有软链，照样整份不动
+            self.assertEqual(sj.recover(str(self.inst), lambda _text: None, notes.append, lambda key, **kw: key), (1, 1))
+        self.assertEqual(notes, ["setup.journal_link_check_failed"])
         got = recover()
         self.assertEqual((got.returncode, got.stderr), (0, ""), got.stdout)
         self.assertEqual([n for n in os.listdir(self.inst) if n in ("current", "bridge.py", ".current.4321.lnk", ".yb-setup-journal.json")], [], "新放进来的软链照常拿掉，日志删掉")
