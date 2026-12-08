@@ -289,7 +289,9 @@ def _claim(tk, pid, now):
         if x["status"] == SUPERSEDED: return None, superseded_text(tk)
         if x["status"] == "deciding": return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，稍等。"
         if x["status"] in ("allowed", "denied"): return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，不用再办。"
-        if x["status"] in ("failed", "executing", "uncertain"): return None, tk.tr("perms.already_processed", pid=pid)
+        if x["status"] == "executing": return None, tk.tr("perms.executing_reply", pid=pid)
+        if x["status"] == "uncertain": return None, tk.tr("perms.uncertain_reply", pid=pid)
+        if x["status"] == "failed": return None, tk.tr("perms.already_processed", pid=pid)
         if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, f"{pid} 超时太久了，作废，要的话让它重新申请。"
         was = x["status"]; x["status"] = "deciding"; x["was"] = was; x["claimed"] = now
         save(tk, d)
@@ -306,6 +308,22 @@ def _finish(tk, pid, **kv):
         if rule: d["rules"].setdefault(x["subject"], []).append(rule)
         save(tk, d)
         return dict(x)
+
+
+def recover_interrupted(tk, now=None):
+    """服务启动时收回上次进程留下的“执行中”：执行器随旧进程消失，结果不可能再写回，只能按结果不确定处理。返回改写的请求。"""
+    now = now or time.time()
+    with _lock(tk):
+        d = load(tk)
+        xs = [x for x in d["reqs"] if x.get("status") == "executing"]
+        for x in xs:
+            x["status"] = "uncertain"
+            x["uncertain_at"] = now
+            x["result"] = tk.tr("perms.interrupted_result")
+        if xs: save(tk, d)
+    for x in xs:
+        tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=x["id"], why=tk.tr("perms.interrupted_result"))
+    return [dict(x) for x in xs]
 
 
 def _save_outcome(tk, pid, **kv):
@@ -448,10 +466,14 @@ def list_text(tk, now=None):
     now = now or time.time()
     d = load(tk)
     wait = [x for x in d["reqs"] if x["status"] in ("pending", "expired")]
+    uncertain = [x for x in d["reqs"] if x["status"] == "uncertain"]
     out = ["等你定的权限请求：" if wait else "没有等你定的权限请求。"]
     for x in wait:
         left = x["ttl"] - (now - x["ts"])
         out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {tk.present.fmt_duration(left, tk.LANG)}" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
+    if uncertain:
+        out.append(tk.tr("perms.list_uncertain_head"))
+        for x in uncertain[-10:]: out.append(tk.tr("perms.list_uncertain_item", pid=x["id"], kind=x["kind"], title=x["title"][:80]))
     out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
     for s, rs in d["rules"].items():
         for i, r in enumerate(rs, 1): out.append(f"- {subject_label(tk, s, d['rules'])} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")

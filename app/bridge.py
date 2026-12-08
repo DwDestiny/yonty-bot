@@ -457,6 +457,10 @@ def main():
             if heal_err: log.warning("SkillHub startup self-heal failed closed: %s", heal_err)
         except Exception: log.exception("SkillHub startup self-heal failed")
         migrate_start()
+        try:
+            interrupted = tasks._mod("perms").recover_interrupted(tasks._me())
+            if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
+        except Exception: log.exception("interrupted permission recovery failed")
     for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
     if FEISHU_ON and AMB["enabled"]:
         threading.Thread(target=ambient_loop, daemon=True).start()

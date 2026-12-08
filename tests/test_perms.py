@@ -143,7 +143,9 @@ class ActionPermTest(Base):
         self.assertEqual(self.lines(), ['POSTED a'])
         self.assertEqual(self.req('p1')['status'], 'uncertain')
         again = self.owner('/allow p1')
-        self.assertIn('已经处理过', again)
+        self.assertIn('结果不确定', again)
+        self.assertIn('不会再自动执行', again)
+        self.assertNotIn('已经处理过', again)
         self.assertEqual(self.lines(), ['POSTED a'])
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.req('p1')['status'], 'uncertain')
@@ -700,8 +702,8 @@ class ExecutionFailureTest(Base):
         self.assertEqual(calls, [True], '已标成失败的请求再批不能重新调执行器')
         self.assertEqual(self.req(pid)['status'], 'failed')
 
-    def test_executing_state_is_terminal_for_owner_commands(self):
-        """服务在执行器里中断会留下 executing：主人再点允许只得到“已经处理过”，不能靠再批把动作跑第二次。"""
+    def test_executing_state_waits_while_executor_is_running(self):
+        """执行器还在本进程里跑：主人再点允许只得到“正在执行”，不会再调一次执行器。"""
         st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
         with self.P._lock(self.tk):
             d = self.P.load(self.tk)
@@ -711,6 +713,32 @@ class ExecutionFailureTest(Base):
         calls = []
         def run(tk, x, yes, why): calls.append(yes); return '办好了'
         msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': run})
-        self.assertIn('已经处理过', msg)
+        self.assertIn('正在执行', msg)
+        self.assertNotIn('已经处理过', msg)
         self.assertEqual(calls, [])
         self.assertEqual(self.req(pid)['status'], 'executing')
+
+    def test_interrupted_executing_recovers_as_uncertain_and_is_listed(self):
+        """服务在执行器里中断后重启：启动恢复把 executing 改成结果不确定，/perms 列出来；再 /allow 照实说结果不确定且不执行。"""
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1
+            self.P.save(self.tk, d)
+        got = self.P.recover_interrupted(self.tk)
+        self.assertEqual([x['id'] for x in got], [pid])
+        self.assertEqual(self.req(pid)['status'], 'uncertain')
+        listing = self.P.list_text(self.tk)
+        self.assertIn('结果不确定、要你核对', listing)
+        self.assertIn(pid, listing)
+        self.assertIn('动作可能已经办了', listing)
+        calls = []
+        def run(tk, x, yes, why): calls.append(yes); return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': run})
+        self.assertIn('结果不确定', msg)
+        self.assertIn('动作可能已经办了', msg)
+        self.assertIn('不会再自动执行', msg)
+        self.assertNotIn('已经处理过', msg)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.req(pid)['status'], 'uncertain')
