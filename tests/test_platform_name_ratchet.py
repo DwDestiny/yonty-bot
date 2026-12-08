@@ -26,7 +26,6 @@ NAMES = ('github', 'codeup')
 HOST_LITERAL_BASELINE = {
     'app/review.py': 1,
     'app/tasks_cloud.py': 3,
-    'app/tasks_finish.py': 1,   # MR-C2 归零
 }
 NAME_COMPARISON_BASELINE = {
     'app/bridge_routing.py': 1,

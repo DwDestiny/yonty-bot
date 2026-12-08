@@ -117,8 +117,16 @@ class Platform:
     def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         raise NotImplementedError(self.name or self.__class__.__name__)
 
-    def merged_by_mr(self, repo, branch, tip):
+    def merged_answer(self, repo, branch, tip, run=None, cwd=""):
+        """平台对“这个分支头是不是经合并请求合进去了”的回答，四选一：
+        "merged"（有合并请求的头正是这个分支头）、"stale"（这个分支有已合并的合并请求，但头不是它：合完又提交了）、
+        "none"（查到了，没有）、None（平台答不了：不查、起不了程序、回了看不懂的东西）。调用方拿到 None 就当没问过。"""
         return None
+
+    def merged_by_mr(self, repo, branch, tip, run=None, cwd=""):
+        """True=平台确认这个 tip 已被合并请求合入；False=平台答得上但没有；None=平台答不了。"""
+        answer = self.merged_answer(repo, branch, tip, run=run, cwd=cwd)
+        return None if answer is None else answer == "merged"
 
     def review_event(self, kind, payload):
         return None

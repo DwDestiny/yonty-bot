@@ -52,21 +52,25 @@ class GitHubPlatform(Platform):
         return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
                             body=body, draft=draft, url=url, text=out, raw=out)
 
-    def merged_by_mr(self, repo, branch, tip, run=None, cwd=""):
-        """True=平台确认这个 tip 已被合并请求合入；False=平台答得上但没有；None=平台答不了。"""
+    def merged_list_command(self, branch):
+        """问 gh 这个分支有哪些已合并的合并请求（一条只读查询）。"""
+        return ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
+
+    def merged_answer(self, repo, branch, tip, run=None, cwd=""):
         self.ensure_ref(repo)
         if run is None: return None
-        cmd = ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
         kw = {"capture_output": True, "text": True}
         if cwd: kw["cwd"] = cwd
         error = None
         try:
-            r = run(cmd, **kw)
+            r = run(self.merged_list_command(branch), **kw)
             prs = json.loads(getattr(r, "stdout", "") or "[]") if getattr(r, "returncode", 1) == 0 else []
         except (OSError, ValueError) as e:
             error = e
         if error is not None or not isinstance(prs, list): return None
-        return any(p.get("headRefOid") == tip for p in prs if isinstance(p, dict))
+        prs = [p for p in prs if isinstance(p, dict)]
+        if any(p.get("headRefOid") == tip for p in prs): return "merged"
+        return "stale" if prs else "none"
 
     def review_event(self, kind, payload):
         if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None

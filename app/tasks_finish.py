@@ -173,27 +173,31 @@ def gate_text(t, full=False):
     return f"第 {g['n']} 次验证" + ("超时等处置" if g.get("asked") else "中") + (f"，{m} 分钟" + (f"，跑到 {seg[0]}" if seg[0] else "") if full else "")
 
 
+def _gh(cmd, **kw):
+    """平台对象查合并状态时的进程执行器：gh 的一条只读查询。60 秒没回按答不了交回（非零退出码），调用方照旧退回提交记录和内容比较。"""
+    try: return subprocess.run(cmd, timeout=60, **kw)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124)
+
+
 def _platform(origin):
     """远端地址 → 平台对象；没登记的 host、实例里没装登记表（老实例、只拷了代码文件的测试夹具）都算没有平台，返回 None。"""
     return tk.platforms.of_repo(origin, required=False) if tk.platforms else None
 
 
 def merged_why(t):
-    """任务分支合进去了没有：先问代码平台（squash 合并在 git 里看不出来，要合并请求的头正好是现在的分支头），再看分支头是不是目标分支的祖先。
-    合进去了返回空串，否则返回原因。"""
+    """任务分支合进去了没有：先问代码平台里声明了能查合并状态的那一家（squash 合并在 git 里看不出来，要合并请求的头正好是现在的分支头；
+    平台答不了就不添这一次判断），再看分支头是不是目标分支的祖先。合进去了返回空串，否则返回原因。"""
     repo, b = t["repo"], t["branch"]
     tk.git(repo, "fetch", "--quiet", "origin")
     tip = (tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + b + "^{commit}").stdout.strip()
            or tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + b + "^{commit}").stdout.strip())
     if not tip: return ""   # 分支本地、远端都没了：只剩工作树要删
-    if "github.com" in tk.git(repo, "remote", "get-url", "origin").stdout:   # 跟 create_mr 一样认 GitHub
-        try:
-            r = subprocess.run(["gh", "pr", "list", "--head", b, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"],
-                               cwd=repo, capture_output=True, text=True, timeout=60)
-            prs = json.loads(r.stdout or "[]") if r.returncode == 0 else []
-        except (OSError, ValueError, subprocess.TimeoutExpired): prs = []
-        if any(p.get("headRefOid") == tip for p in prs): return ""
-        if prs: return "的合并请求合进去以后，分支上又有新提交"
+    origin = tk.git(repo, "remote", "get-url", "origin").stdout
+    platform = _platform(origin)
+    if platform is not None and platform.caps.merge_request_status:
+        answer = platform.merged_answer(origin, b, tip, run=_gh, cwd=repo)
+        if answer == "merged": return ""
+        if answer == "stale": return "的合并请求合进去以后，分支上又有新提交"
     tg = tk.default_branch(repo, t.get("target"))
     ref_ = tk.branch_ref(repo, tg)
     if tk.git(repo, "merge-base", "--is-ancestor", tip, ref_).returncode == 0: return ""

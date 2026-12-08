@@ -520,7 +520,7 @@ REGISTRY = (
      CLEAN + 'systemctl show，问一句就返回'),
     ('P', 'app/tasks_cloud.py', 'cloud_launch', 'subprocess.run(["claude", "-p", "--model", "haiku"',
      CLEAN + '云端例程创建的 Claude 单轮，--allowedTools 只有 Read 和 RemoteTrigger，没有 Bash'),
-    ('P', 'app/tasks_finish.py', 'merged_why', 'subprocess.run(["gh", "pr", "list"',
+    ('P', 'app/tasks_finish.py', '_gh', 'subprocess.run(cmd, timeout=60',
      CLEAN + 'gh pr list，一条客户端命令'),
     ('P', 'app/tasks_run.py', 'compact_task', 'subprocess.run(box + cmd, input=tk.COMPACT_KEEP',
      DEBT + '任务会话的压缩，Claude 带工具（可能在沙箱里），超时只直接杀最外面一层；没改'),

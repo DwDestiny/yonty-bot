@@ -211,6 +211,21 @@ class SharedArgumentsTest(unittest.TestCase):
         self.assertEqual(cu.text, '草稿合并请求 !None：bot/x → main\n')
         self.assertEqual((cu.number, cu.url), ('', ''))
 
+    def test_merged_answer_is_one_of_four(self):
+        gh, ref = platforms.get('github'), platforms.ref(GH_URL)
+        def runner(out, rc=0):
+            return lambda cmd, **kw: types.SimpleNamespace(returncode=rc, stdout=out, stderr='')
+        self.assertEqual(gh.merged_answer(ref, 'bot/x', 'tip', run=runner('[{"number": 1, "headRefOid": "tip"}]')), 'merged')
+        self.assertEqual(gh.merged_answer(ref, 'bot/x', 'tip', run=runner('[{"number": 1, "headRefOid": "other"}]')), 'stale')
+        self.assertEqual(gh.merged_answer(ref, 'bot/x', 'tip', run=runner('[]')), 'none')
+        self.assertEqual(gh.merged_answer(ref, 'bot/x', 'tip', run=runner('[{"headRefOid": "tip"}]', rc=1)), 'none')
+        for out in ('{oops', '{"number": 1}', '["x"]'):
+            self.assertEqual(gh.merged_answer(ref, 'bot/x', 'tip', run=runner(out)), 'none' if out == '["x"]' else None, out)
+        def dead(cmd, **kw): raise OSError('gh 起不来')
+        self.assertIsNone(gh.merged_answer(ref, 'bot/x', 'tip', run=dead))
+        self.assertIsNone(gh.merged_answer(ref, 'bot/x', 'tip'))
+        self.assertIsNone(platforms.get('codeup').merged_answer(ref, 'bot/x', 'tip', run=runner('[]')))   # 不查合并状态的平台答不了
+
     def test_texts_load_without_i18n_importable(self):
         """tasks.py 按路径加载时实例目录不在 sys.path，i18n 按名字导不进：文案改读 platforms/ 旁边的 i18n.py，报错照旧带 host 名。"""
         with mock.patch.dict(sys.modules, {'i18n': None}):
@@ -383,6 +398,70 @@ class CreateMrViaPlatformTest(TasksCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'https://github.com/a/b/pull/12\n', ''), r.stderr)
         self.assertEqual([c['argv'] for c in calls()], [['pr', 'create', '--draft', '--head', 'bot/x-1', '--title', '标题', '--body', '说明正文']])
+
+
+class MergedWhyViaPlatformTest(TasksCase):
+    """tasks.merged_why 经平台对象：GitHub 只在合并请求的头等于分支 tip 时认定平台已合并；平台答不了时退回提交记录和内容比较；
+    Codeup、没登记的 host 不添网络查询。行为和迁移前相同。"""
+    NOT_MERGED = '的分支 bot/x-1 还没合进 main（查过合并请求、提交记录和内容）'
+    STALE = '的合并请求合进去以后，分支上又有新提交'
+
+    def setUp(self):
+        super().setUp(); self.t = self.load()
+        self.tip = subprocess.run([self.real_git, '-C', str(self.repo), 'rev-parse', 'refs/heads/bot/x-1'], capture_output=True, text=True).stdout.strip()
+
+    def merged(self, branch='bot/x-1'):
+        return self.t.merged_why({'id': 't1', 'repo': str(self.repo), 'branch': branch, 'target': ''})
+
+    @staticmethod
+    def answered(out, rc=0):
+        return lambda cmd, **kw: types.SimpleNamespace(returncode=rc, stdout=out, stderr='')
+
+    def test_github_merged_only_when_a_merge_request_head_is_the_branch_tip(self):
+        calls = self.fake_run(self.answered(json.dumps([{'number': 1, 'headRefOid': self.tip}])))
+        self.assertEqual(self.merged(), '')
+        self.assertEqual(calls, [(GH_LIST, {'capture_output': True, 'text': True, 'cwd': os.path.realpath(self.repo), 'timeout': 60})])
+        calls = self.fake_run(self.answered(json.dumps([{'number': 1, 'headRefOid': 'deadbeef'}])))
+        self.assertEqual(self.merged(), self.STALE); self.assertEqual(len(calls), 1)
+
+    def test_github_without_merge_requests_falls_back_to_git(self):
+        stale = json.dumps([{'number': 1, 'headRefOid': 'deadbeef'}])
+        for out, rc, want in (('[]', 0, self.NOT_MERGED), (stale, 0, self.STALE), (stale, 1, self.NOT_MERGED), ('{oops', 0, self.NOT_MERGED),
+                              ('{"number": 1}', 0, self.NOT_MERGED), ('["x"]', 0, self.NOT_MERGED)):
+            with self.subTest(out=out, rc=rc):
+                calls = self.fake_run(self.answered(out, rc=rc))
+                self.assertEqual(self.merged(), want)
+                # 平台没认定已合并（或答不了）的，照旧看提交记录和内容：bot/gone 是 main 的祖先，算合了
+                self.assertEqual(self.merged('bot/gone'), '' if want == self.NOT_MERGED else self.STALE)
+                self.assertEqual(len(calls), 2)
+        for error in (OSError('gh 起不来'), subprocess.TimeoutExpired(GH_LIST, 60)):
+            with self.subTest(error=type(error).__name__):
+                def dead(cmd, **kw): raise error
+                self.fake_run(dead)
+                self.assertEqual(self.merged(), self.NOT_MERGED); self.assertEqual(self.merged('bot/gone'), '')
+
+    def test_github_merge_request_output_survives_a_real_process(self):
+        """走真进程：PATH 上的假 gh 回一份头等于 tip 的清单，认定已合并，不再往下比较。"""
+        os.environ['FAKE_GH_JSON'] = json.dumps([{'number': 1, 'headRefOid': self.tip}])
+        (self.repo / 'unrelated-change').write_text('让提交记录和内容都对不上\n'); self.git_in('add', 'unrelated-change'); self.git_in('commit', '-q', '-m', 'c3')
+        self.assertNotEqual(self.tip, '')   # tip 仍是 rev-parse 时的 bot/x-1：下面对比的是内容合并前的判定，故先确认 tip 不是当前提交
+        self.assertEqual(self.merged('bot/x-1'), '')
+        os.environ['FAKE_GH_JSON'] = '[]'; self.assertNotEqual(self.merged('bot/x-1'), '')
+
+    def test_platforms_that_cannot_answer_add_no_network_query(self):
+        """Codeup 没声明能查合并状态、没登记的 host 没有平台：不起 gh、不发请求，直接看提交记录和内容。"""
+        real, seen = subprocess.run, []
+        def only_git(cmd, **kw):
+            if isinstance(cmd, list) and cmd[:1] == ['gh']: seen.append(cmd); raise AssertionError('不该起 gh：' + repr(cmd))
+            return real(cmd, **kw)
+        def never_http(req, timeout=None): raise AssertionError('不该发请求：' + req.full_url)
+        for url in (CU_URL, OTHER_URL, 'https://my-github.com/a/b.git'):
+            with self.subTest(url=url):
+                self.origin(url)
+                with mock.patch.object(subprocess, 'run', only_git), mock.patch.object(urllib.request, 'urlopen', never_http):
+                    self.assertEqual(self.merged(), self.NOT_MERGED); self.assertEqual(self.merged('bot/gone'), '')
+        self.assertEqual(seen, [])
+        self.assertEqual(self.t.platforms.caps('codeup').merge_request_status, False)
 
 
 if __name__ == '__main__':
