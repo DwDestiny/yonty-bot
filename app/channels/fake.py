@@ -42,8 +42,9 @@ class FakeChannel(Channel):
         self._n += 1
         return "fake_out" + str(self._n)
 
-    def _entry(self, op, to="", text="", key=None, **extra):
-        row = {"channel": self.name, "op": op, "to": to, "text": text, "key": key,
+    def _entry(self, op, TARGET="", text="", key=None, **extra):
+        # TARGET 是 IM 的会话或用户 ID，不是成员引用；大写是让成员引用棘轮按固定目标值看，成员棘轮的字段表管不着渠道投递地址。
+        row = {"channel": self.name, "op": op, "to": TARGET, "text": text, "key": key,
                "chat_id": None, "user_id": None, "message_id": None, "question": None}
         row.update(extra)
         self._out.append(row)
