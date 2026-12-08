@@ -573,7 +573,7 @@ KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/t
 
 
 PATH_SLASH_PREFIXES = ("/tmp", "/home", "/etc", "/var", "/usr", "/opt")
-ARG_WORD = re.compile(r"(?:--?[A-Za-z][A-Za-z0-9_-]*(?:[=:][^\s]+)?|[A-Za-z0-9_.,=:+@~/-]+)")
+ARG_WORD = re.compile(r"(?:--?[A-Za-z][A-Za-z0-9_-]*(?:[=:][^\s]+)?|(?=\S*[0-9_.,=:+@~/#-])\S+)")
 
 
 def unknown_slash_token(text):
@@ -586,7 +586,7 @@ def unknown_slash_token(text):
     if not re.fullmatch(r"/[a-z][a-z0-9_-]*", token): return ""
     rest = text[len(token):].strip()
     if not rest: return token
-    if len(words) > 5 or re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff，。！？；：、“”‘’]", rest): return ""
+    if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff，。！？；：、“”‘’]", rest): return ""
     if len(text) <= 32: return token
     return token if all(ARG_WORD.fullmatch(w) for w in rest.split()) else ""
 
