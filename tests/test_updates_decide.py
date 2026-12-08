@@ -65,6 +65,16 @@ class UpdatesTest(Base):
         self.assertNotIn('/updates up gh', self.told[0])
         self.new['mcporter'] = '0.4.0'; self.tick(); self.assertEqual(len(self.told), 2)
 
+    def test_claude_reminder_matches_the_automatic_roll(self):
+        """Claude Code 也走自动换（agent_updates.roll）：提醒里那句怎么办跟别家写独立目录装法的家是同一句；/updates off 之后才要主人自己发命令。"""
+        self.new['claude'] = '2.1.2'; self.tick()
+        line = next(x for x in self.told[0].splitlines() if x.startswith('· claude '))
+        self.assertIn('2.1.1 → 2.1.2', line); self.assertIn(self.b.agent_updates.tr('agents.tick.auto'), line); self.assertNotIn('/updates up claude', line)
+        self.told.clear(); self.new['claude'] = '2.1.3'; self.u.command('/updates off', {}, lambda t: None, lambda: None)
+        self.tick(); self.assertEqual(len(self.told), 1)
+        line = next(x for x in self.told[0].splitlines() if x.startswith('· claude '))
+        self.assertIn('发 /updates up claude 装', line); self.assertNotIn('自动更新', line)
+
     def test_check_failure_only_logged(self):
         def bad(t): raise OSError('断网')
         self.u.latest = bad; self.tick(); self.assertEqual((self.told, self.installs), ([], []))

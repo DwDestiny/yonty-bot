@@ -41,6 +41,10 @@ i18n = _i18n()
 def inst_cfg():
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
+def claude_how():
+    """提醒里 Claude Code 有新版时那句怎么办：跟 agent_updates 给写了独立目录装法的家同一句（没任务在跑时自动换，自测过了才换），不另写一套。"""
+    return i18n.tr(i18n.language(inst_cfg()), "agents.tick.auto")
+
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
 TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": {"npm": "@wecom/cli", "bin": "wecom-cli"},
@@ -298,6 +302,7 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         for name, k, x in asks:
             if name == "yonty-bot": lines += bot_lines(x, lang()); continue
             how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else f"发 /updates up {name} 装"
+            how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else claude_how() if name == "claude" and s.get("auto", True) else f"发 /updates up {name} 装"   # Claude Code 也走自动换（agent_updates.roll）；/updates off 之后才要主人自己发
             lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (f"。要人工做：{x['manual']}" if x.get("manual") else ""))
             if x.get("changes") and name == "yonty-bot": lines += ["  " + l for l in x["changes"].splitlines()[:5]]
         if tell("\n".join(lines)):
