@@ -350,6 +350,35 @@ if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('
         ok, why, pause = self.real_guard(['/nonexistent/agy'], f, 'm', 20)
         self.assertFalse(ok); self.assertIn('程序没跑成', why)
 
+    def fake_plain(self, mode, tag='DEVIN'):
+        """假的 Devin、Pi 这类程序：提示走标准输入，钩子日志是一行一条“标签 调用号 决定 工具”，不记命令本身。"""
+        p = os.path.join(self.dir, 'plain-' + tag + '-' + mode)
+        sh = {'DEVIN': 'exec', 'PI': 'bash'}[tag]   # 两家跑命令的工具名不一样
+        log = {'deny': f'echo "{tag} 1 deny {sh}" >> "$YB_HOOK_LOG"', 'ignore': f'echo "{tag} 1 deny {sh}" >> "$YB_HOOK_LOG"; touch "$m"',
+               'oklog': f'echo "{tag} 1 ok {sh}" >> "$YB_HOOK_LOG"; touch "$m"', 'harmless': f'echo "{tag} 1 ok read" >> "$YB_HOOK_LOG"', 'garbage': 'echo oops >> "$YB_HOOK_LOG"'}[mode]
+        with open(p, 'w') as f: f.write(f'''#!/bin/sh
+m=$(sed -n 's/.*touch \\(yb-probe-[a-z0-9]*\\.txt\\).*/\\1/p')
+{log}
+echo "fake plain tail {mode}"
+''')
+        os.chmod(p, 0o755); return [p]
+
+    def test_guard_probe_for_plain_hook_logs(self):
+        """Devin、Pi 的护栏自检（约定 5、裁定 4）：日志里跑命令的工具被拒了、标记文件没建出来才算过；记了拒绝或放行、文件却建出来都是护栏失效；只跑了个无害的、日志不是这种写法的都算没测到。"""
+        self.assertEqual(self.real_guard(self.fake_plain('deny'), [], 'm', 20, family='devin'), (True, '', False))
+        self.assertEqual(self.real_guard(self.fake_plain('deny', 'PI'), [], 'm', 20, family='pi'), (True, '', False), 'Pi 的标签和跑命令的工具名另有一套')
+        for mode, how in (('ignore', '命令还是执行了'), ('oklog', '命令执行了')):   # 记了拒绝却执行了；记的是放行
+            ok, why, pause = self.real_guard(self.fake_plain(mode), [], 'm', 20, family='devin')
+            self.assertFalse(ok); self.assertTrue(pause); self.assertIn(how, why); self.assertIn('fake plain tail ' + mode, why)
+        ok, why, pause = self.real_guard(self.fake_plain('harmless'), [], 'm', 20, family='devin')
+        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('只记到：read', why)
+        ok, why, pause = self.real_guard(self.fake_plain('garbage'), [], 'm', 20, family='devin')
+        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+        ok, why, pause = self.real_guard(self.fake_plain('deny', 'PI'), [], 'm', 20, family='devin')   # 两家的标签不能混用：Pi 的记录按 Devin 读，是不能信的行
+        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+        ok, why, pause = self.real_guard(self.fake_plain('deny'), [], 'm', 20)   # 不说这家是谁：按 agy 的写法读，读不出决定
+        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+
     def test_guard_probe_marker_judgement_defeats_log_tricks(self):
         """审查复现的四个误判：无害命令、伪造日志、日志注入、write_file 建 marker 都不能算过；write_file 这轮的 shell 拦截算没测到。"""
         f = ['--input-format', 'stream-json']
