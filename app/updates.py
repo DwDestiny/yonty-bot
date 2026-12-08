@@ -320,7 +320,6 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         lines = ["有新版："]
         for name, k, x in asks:
             if name == "yonty-bot": lines += bot_lines(x, lang()); continue
-            how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else f"发 /updates up {name} 装"
             how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else claude_how() if name == "claude" and s.get("auto", True) else f"发 /updates up {name} 装"   # Claude Code 也走自动换（agent_updates.roll）；/updates off 之后才要主人自己发
             lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (f"。要人工做：{x['manual']}" if x.get("manual") else ""))
             if x.get("changes") and name == "yonty-bot": lines += ["  " + l for l in x["changes"].splitlines()[:5]]
