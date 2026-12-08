@@ -36,6 +36,8 @@
 | `tasks.agents.pi` | 不写就不用（Pi 不自动发现）；样例里是填法示例，换成真的才用 | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
 | `tasks.agents.devin` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
+| `tasks.model_policy` | 见说明 | 服务自动定档和升档的策略。缺省值和以前写死的逐项相同，完整样例见 app/config.example.json；写错不拦启动：`/status` 和启动报哪个键错，这一段整段按内置缺省处理，改好后重启服务。`tiers`：档位链，1 到 4 档，每档 `{"model", "effort"}`，模型要在 `tasks.models` 里（别名不分大小写，这一段里到处写的模型名都先按小写算）；缺省 `sonnet medium → opus medium → opus xhigh`，验证没过两次或被退回两次升一档，到顶不再升。`auto_roles`：这些角色的模型由服务定（本机跑、有验证命令的从第一档起步），缺省 `["", "开发"]`；只管服务定不定模型，不授权角色。`cap`：会话或角色模板写的思考档的封顶，缺省 `{"sonnet": "high", "opus": "medium"}`：高于封顶的降到封顶，`xhigh`、`max` 只在档位链顶端的模型上照写。`opus_start`：`allow_roles`（缺省 `["评审"]`）里的角色手写了 `opus` 才照写，别的角色改成 `fallback`（缺省 `sonnet high`）；这个名单只管手写 opus 留不留。`craft`：派活写了“画面:”的活从哪起步，缺省 `opus medium`；写明 `keep_efforts`（缺省 `["xhigh", "max"]`）里的档不盖掉，跟 `cap` 同一个规矩：起步模型是档位链顶端的模型才照写，不是的话按 `cap` 封顶，`cap` 里没这个模型就用起步档。画面活起步只在 `craft.model` 同时在 `tiers` 和 `tasks.models` 里时才另起，所以只改 `tiers` 要留意：新链里没有 `craft.model`（缺省 opus）时画面活起步不生效，画面活按普通活走（自动定档的角色从第一档起步，别的角色按手写的走），配置体检不报这一条；要画面活从哪起步，把 `craft.model` 也写成新链里的模型；`craft_skip_roles`（缺省 `["评审"]`）里的角色不做画面活起步，照自己写的走。`auto_up_skip_roles`（缺省 `["评审"]`）：这些角色验证没过、被退回也不自动升档，别的角色可以升一档。手写 opus 留不留、画面活起不起步、能不能自动升档是三件事，各看各的键，改一个不带另外两个。`escalation_budget`：升档时预算按 `model`（缺省 `opus`）的同类历史估，升到 xhigh 再乘 `xhigh_factor`（缺省 2）。不进配置的边界：云端任务不自动升档、不换人；角色的起步模型只在 `实例/roles/<角色>.md`，这一段只管服务自动定档和升档 |
+| `tasks.auto_assign` | 不写 | 自动选智能体（没点名的开发小活交给便宜智能体）的 `candidates`、`roles`、`front_pattern`、`risk_pattern`、`risk_above`、`infra_stop`、`lead`。现在只校验形状，写了不生效：自动选仍按内置规矩，读它的改动另发；写错照样在 `/status` 报，不影响别的配置 |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件 |
 | `tasks.heartbeat_min` | `30` | 飞书任务多久没动静发一次心跳；`0` 关闭。企微不发 |
@@ -301,7 +303,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 | `on` | 总开关，成员的 `cloud`（`on`/`off`）没写时用它。默认关。靠它打开的，成员档案和 `member show` 同样写明在云端跑、在哪个平台（评审成员、带范围的成员的任务本机跑，不写） |
 | `repos` | **只有主人列在这里的 GitHub 仓库（owner/name）能上云**。只认这个配置文件；成员的 `--cloud-repos` 只能比它更窄，不能多。仓库要先在 Devin 后台接好 |
 | `platform` | linux（默认）、macos、windows。成员可用 `--cloud-platform` 改 |
-| `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
+| `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。两处都没写时用内置的 `devin-swe21-max`。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
 | `gpu` | 要不要显卡。开了任务书先让 Devin 用 `request_gpu` 申请 T4（只有 Linux、Windows 有）；申请要主人在 Devin 的网页或 App 里点同意，服务把会话链接私聊主人，同意后机器重启，服务用 `session/load` 重接同一个会话 |
 
 怎么跑：

@@ -30,7 +30,7 @@ def config_problem_lines():
         with open(CFG_PATH, encoding="utf-8") as f: cur = json.load(f)
     except Exception as e:
         return [wf.config_read_line(e, wf.cfg_lang(CFG))]
-    return wf.regex_problem_lines(cur) + tasks.settings_problem_lines()
+    return wf.regex_problem_lines(cur) + tasks.policy_problem_lines(cur, wf.cfg_lang(CFG)) + tasks.settings_problem_lines()
 
 
 def config_problem_lines_or_error():

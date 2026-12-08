@@ -40,7 +40,7 @@
   "app/review.py": 57,
   "app/rules_size.py": 3,
   "app/scheduler.py": 178,
-  "app/tasks.py": 171,
+  "app/tasks.py": 169,
   "app/tasks_box.py": 69,
   "app/tasks_cloud.py": 85,
   "app/tasks_finish.py": 118,

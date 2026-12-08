@@ -36,6 +36,28 @@
       "sonnet",
       "opus"
     ],
+    "agents_order": [
+      "claude",
+      "agy",
+      "devin",
+      "pi",
+      "zcode"
+    ],
+    "model_policy": {
+      "_说明": "三件事各用各的键：opus_start.allow_roles 只管手写的 opus 留不留（名单里的角色照写，别的角色改成 fallback）；craft_skip_roles 管画面活起步对哪些角色不用；auto_up_skip_roles 管哪些角色验证没过、被退回也不自动升档（云端任务一律不自动升档）。缺省都只有评审。模型别名不分大小写，写 Opus、opus 一样。只改 tiers 时留意：craft.model（缺省 opus）不在新链里，画面活起步就不生效、按普通活走（配置体检不报这一条）；要保留就把 craft.model 也写成新链里的模型。各项写法见 docs/config.md。",
+      "tiers": [
+        {"model": "sonnet", "effort": "medium"},
+        {"model": "opus", "effort": "medium"},
+        {"model": "opus", "effort": "xhigh"}
+      ],
+      "auto_roles": ["", "开发"],
+      "cap": {"sonnet": "high", "opus": "medium"},
+      "opus_start": {"allow_roles": ["评审"], "fallback": {"model": "sonnet", "effort": "high"}},
+      "craft": {"model": "opus", "effort": "medium", "keep_efforts": ["xhigh", "max"]},
+      "craft_skip_roles": ["评审"],
+      "auto_up_skip_roles": ["评审"],
+      "escalation_budget": {"model": "opus", "xhigh_factor": 2}
+    },
     "budget_default": 20,
     "budget_factor": 1.5,
     "quota_alert": {
@@ -85,6 +107,7 @@
       "max_units": 8,
       "default_build_gb": 4,
       "default_light_gb": 1,
+      "default_small_gb": 2,
       "freeze_gb": 0.75,
       "freeze_pressure_pct": 60,
       "thaw_after_s": 60
@@ -93,6 +116,13 @@
   "updates": {
     "enabled": true,
     "auto_patch": false
+  },
+  "team": {
+    "max_parallel": 4,
+    "max_tasks": 8,
+    "max_reviews": 2,
+    "brief_check": true,
+    "workflow": ""
   },
   "decide": {
     "enabled": false,
