@@ -903,7 +903,7 @@ def service_command(ev):
     if text == "/packs" or text.startswith("/packs "):   # 模式包的上游有没有新版（自动更新批 B）：只有主人私聊
         if not owner: return tasks.tr("packs.owner_only", owner=br.OWNER_NAME)
         if not private: return tasks.tr("packs.private")
-        return updates.packs_command(text, br.META, br.owner_say)
+        return updates.packs_command(text, br.META, br.owner_say, br.CFG)
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")
         if not private: return "请在私聊里发。"
