@@ -1109,12 +1109,14 @@ class Wizard:
             if os.path.islink(p): bad.append(self.T("setup.link_line", path=p, target=os.readlink(p)))
 
         def parent_links(p):
-            """p 要经过的上级目录里，哪些是软链：实例里的从实例根往下看，实例外的（自定义到实例外的绝对凭据路径）从 / 往下看。"""
-            p = os.path.abspath(p)
-            start = inst if os.path.commonpath([p, inst]) == inst else os.sep
-            out, q = [], start
-            for part in os.path.relpath(os.path.dirname(p), start).split(os.sep):
+            """p 要经过的上级目录里，哪些是软链：实例里的从实例根往下看，实例外的（自定义到实例外的绝对凭据路径）从 / 往下看。
+            不先化简 ..：软链后面的 .. 物理上落到它指向的那个目录的上一级，照化简后的路径看就漏了这级软链，所以照写的顺序逐级看。"""
+            p, root = (os.path.abspath(p) if not os.path.isabs(p) else p), inst.rstrip(os.sep) or os.sep
+            d, out = os.path.dirname(p), []
+            q = root if d == root or d.startswith(root + os.sep) else os.sep
+            for part in d[len(q):].split(os.sep):
                 if part in ("", "."): continue
+                if part == "..": q = os.path.dirname(q); continue
                 q = os.path.join(q, part)
                 if os.path.islink(q): out.append(q)
                 elif not os.path.isdir(q): break

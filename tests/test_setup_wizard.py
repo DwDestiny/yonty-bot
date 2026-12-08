@@ -351,7 +351,8 @@ class SetupWizardTest(unittest.TestCase):
         （指向目录或文件）；scaffold 管的代码名指向实例外、current/ 下别的名字、写成绝对路径，hooks 指向实例外；current 指向实例外、别的目录、
         带 .. 的路径；releases 自己、logs 里的文件。
         第十三轮的两处复现也在表里：企微凭据写到实例外的绝对路径、它的父目录（或再往上一级）是软链（以前实例外的路径预检直接跳过，
-        换入之后写凭据时才拒，config、current 已经换了）；releases/ 里不是 scaffold 起的条目（.0009-attacker、多出来的文件和目录、名字像 release
+        换入之后写凭据时才拒，config、current 已经换了）；相对路径里软链后面的 ..（state/credlink/../wecom-credentials.json：
+        以前 .. 先被化简掉，漏了那级软链，向导照样跑完）；releases/ 里不是 scaffold 起的条目（.0009-attacker、多出来的文件和目录、名字像 release
         却是普通文件；以前点开头的整类跳过、普通文件不查）。"""
         case = self.root / "case"; case.mkdir()
         self.inst, self.work = case / "inst", case / "work"
@@ -460,6 +461,8 @@ class SetupWizardTest(unittest.TestCase):
             # release 里的钩子链接被改指实例外、release 条目自己、release 里的代码被换成链接、多出来的链接（以前 releases/ 整个跳过）、
             # 凭据文件有硬链接（以前内容没变也 chmod 0600，实例外同一个 inode 的权限跟着变）
             ("credential-parent-link", lambda: (set_wecom_credentials("state/credlink/wecom-credentials.json"), cred_dir.mkdir(parents=True), link(self.inst / "state" / "credlink", cred_dir))),
+            # 软链后面的 ..：物理上落到它指向的那个目录的上一级，按化简后的路径看就漏了这级软链
+            ("credential-parent-link-dotdot", lambda: (set_wecom_credentials("state/credlink/../wecom-credentials.json"), cred_dir.mkdir(parents=True), link(self.inst / "state" / "credlink", cred_dir))),
             ("credential-outside-parent-link", lambda: outside_credentials(1)),
             ("credential-outside-grandparent-link", lambda: outside_credentials(2)),
             ("credentials-hardlink", lambda: hardlink(self.inst / "state" / "feishu-credentials.json", outside / "hard-target.json")),
@@ -478,8 +481,8 @@ class SetupWizardTest(unittest.TestCase):
         ]
         hard_rows = {"credentials-hardlink"}   # 这几行放进的不是软链：硬链接的凭据；实例外凭据路径的上级软链（链接在实例外，foreign_links 看不见）；releases/ 里多出来的条目
         outside_rows, entry_rows = {"credential-outside-parent-link", "credential-outside-grandparent-link"}, {"release-dot-entry", "release-stray-dir", "release-stray-file", "release-file-named-like-release"}
-        dir_rows = {"credential-parent-link"} | outside_rows   # 该说“换成普通目录”的：卡住的那一级是目录
-        wecom_rows = {"credential-parent-link"} | outside_rows   # 企微的自定义凭据路径
+        dir_rows = {"credential-parent-link", "credential-parent-link-dotdot"} | outside_rows   # 该说“换成普通目录”的：卡住的那一级是目录
+        wecom_rows = {"credential-parent-link", "credential-parent-link-dotdot"} | outside_rows   # 企微的自定义凭据路径
         wecom_answers = {"im": "wecom", "owner_userid": "owner1", "bot_id": "bot-1", "bot_secret": "wecom-secret-1"}
         for name, make in rows:
             for d in (self.inst, real_dir, other, self.work):
