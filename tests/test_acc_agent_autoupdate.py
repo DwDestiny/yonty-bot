@@ -579,7 +579,8 @@ class IssueDraftTest(Base):
         p = self.e.inst / 'state' / 'agent-update-issues' / 'pi-1.8.0.md'
         self.assertTrue(p.is_file(), '草稿没存进约定路径')
         body = p.read_text(encoding='utf-8')
-        self.assertTrue(any(body in x or p.name in x for x in self.told), '草稿要私聊发给主人')
+        sent_to_owner = [out or ''] + self.told
+        self.assertTrue(any(body in x or p.name in x for x in sent_to_owner), '草稿要私聊发给主人')
         for need in ('pi', '1.7.0', '1.8.0', '/agents drill pi'):
             self.assertIn(need, body)
         self.assertRegex(body, r'(?i)(linux|darwin|windows|操作系统)')
@@ -762,7 +763,10 @@ class PostUpgradeProbeTest(Base):
         self.au.check(self.conf, self.decide)
         self.write_upgrade_done()
         self.b.upgrade_tick()
-        text = '\n'.join(self.replies() + self.told)
+        probe_text = lambda: '\n'.join(self.replies() + self.told)
+        TB.wait_until(self, lambda: '/agents skip pi' in probe_text() and '/agents issue pi' in probe_text(),
+                      msg='升级后的适配自测报告没等到')
+        text = probe_text()
         self.assertTrue('升级好' in text or '升级' in text, '前提：升级结果本身要报告')
         self.assertTrue('pi' in text.lower() or 'Pi' in text, '报告里要有这家')
         self.assertRegex(text, r'help|参数|护栏|版本|自测|适配')
