@@ -70,6 +70,12 @@ TEXT = {
         "zh": "按智能体划的仓库、角色名单已停用，权限跟成员走；已从 config.json 删掉 {keys}，别的配置没动。",
         "en": "The per-agent repository and role lists are discontinued; permissions follow the member. Removed {keys} from config.json; nothing else in the config was touched.",
     },
+    "upgrade.error_unknown": {"zh": "执行出错", "en": "execution error"},
+    "update.rollback_bad": {"zh": "退回 {old} 也没成，当前可能不可用；请重新安装 {tool} 或恢复备份后重试", "en": "rolling back to {old} failed too and it may be unavailable; reinstall {tool} or restore the backup, then retry"},
+    "upgrade.launch_failed": {"zh": "升级没开始：{detail} 当前服务仍是 {version}，正在运行。下一步：修好上面的原因后再发 /upgrade。", "en": "The upgrade did not start: {detail} The current service is still {version} and running. Next step: fix the cause above, then send /upgrade again."},
+    "upgrade.failed_current": {"zh": "升级没成。当前服务仍是 {version}，正在运行；没有切换，不用回滚。原因：{detail} 下一步：修好原因后再发 /upgrade。", "en": "The upgrade failed. The current service is still {version} and running; nothing was switched, so no rollback was needed. Cause: {detail} Next step: fix the cause and send /upgrade again."},
+    "upgrade.rolledback_ok": {"zh": "升级没成，已回滚。当前服务已恢复旧版 {version}，正在运行。原因：{detail} 下一步：修好原因后再发 /upgrade。", "en": "The upgrade failed and was rolled back. The service is back on old version {version} and running. Cause: {detail} Next step: fix the cause and send /upgrade again."},
+    "upgrade.rolledback_bad": {"zh": "升级没成。已尝试回滚，但旧版也没确认起来。原因：{detail} 下一步：先发 /status；如果没有回应，需要主人到机器上重启服务。", "en": "The upgrade failed. Rollback was attempted, but the old version did not come up either. Cause: {detail} Next step: send /status first; if there is no response, the owner needs to restart the service on the machine."},
     "upgrade.flaky_tests": {
         "zh": "提醒：这些测试第一遍失败、单独重跑通过：{files}。高负载下可能不稳。",
         "en": "Note: these test files failed in the first run but passed when rerun alone: {files}. They may be flaky under load.",

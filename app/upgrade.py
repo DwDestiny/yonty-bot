@@ -34,6 +34,9 @@ def tr(key, **kw):
     i18n = _app_mod("i18n")
     return i18n.tr(i18n.language(load(os.path.join(INST, "config.json"), {})), key, **kw)
 
+def errtext(e):
+    return str(e) or tr("upgrade.error_unknown")
+
 def put(**kw):
     s = load(F, {}); s.update(kw, updated=time.time())
     tmp = f"{F}.{uuid.uuid4().hex}.tmp"   # 随机临时名，不跟软链接（fsio 可能正在被换，这里不依赖它）
@@ -214,11 +217,11 @@ def rollback(s, meta, why):
     try:
         back = restore_state(s.get("from") or meta.get("version"), s.get("to"))
         if back: why += "\n成员、会话、团队状态已按 state/backup-5.0/ 还原：" + "、".join(back)
-    except Exception as e: why += f"\n还原 state/backup-5.0/ 失败（{type(e).__name__}: {e}），请上机器看"
+    except Exception as e: why += f"\n还原 state/backup-5.0/ 失败（{errtext(e)}）"
     if s.get("old") and s.get("old") != s.get("new"): sh("git", "-C", meta["source"], "reset", "-q", "--hard", s["old"])
     t1 = time.time(); restart(meta["service"])
     ok = healthy(meta["service"], s.get("from") or meta.get("version"), t1)
-    put(status="rolled_back", detail=why + ("" if ok else "\n旧版本也没确认起来，请上机器看。"))
+    put(status="rolled_back", detail=why, recovered=bool(ok))
 
 if __name__ == "__main__":
     s0 = load(F, {})
@@ -229,5 +232,5 @@ if __name__ == "__main__":
     except Exception as e:
         s1 = load(F, {})
         if s1.get("status") in ("announce", "restarting", "rolling_back") and os.path.exists(BACKUP):   # 已经动了实例：恢复
-            rollback(s1, load(os.path.join(INST, "yonty-bot.json"), {}), f"升级中途出错，已恢复原来的文件：{type(e).__name__}: {e}")
-        else: put(status="failed", detail=f"{type(e).__name__}: {e}")
+            rollback(s1, load(os.path.join(INST, "yonty-bot.json"), {}), f"升级中途出错，已恢复原来的文件：{errtext(e)}")
+        else: put(status="failed", detail=errtext(e))

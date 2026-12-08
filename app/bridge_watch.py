@@ -30,7 +30,7 @@ def upgrade_request(ev):
     if r.returncode:
         br.save(br.UPGRADE_FILE, {"status": "failed", "origin": o, "detail": (r.stdout + r.stderr)[-300:], "reported": True})
         br.log.error("upgrade launch failed: %s", (r.stdout + r.stderr)[-500:])
-        return "升级单元没起来，请看日志。"
+        return br.tasks.tr("upgrade.launch_failed", detail=(r.stdout + r.stderr).strip()[-300:] or br.tasks.tr("upgrade.error_unknown"), version=br.META.get("version"))
     br.log.info("upgrade requested by owner, unit started")
     busy = [t for t in tasks.all_tasks() if t["status"] == "running"]
     return (f"开始升级（现在 {br.META.get('version')}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。"
@@ -198,6 +198,9 @@ def migrate_late():
     _migrate([(tasks.members.migrate5, "members migrate5")])
 
 
+def clean_upgrade_detail(text):
+    return re.sub(r"\\b(?:[A-Za-z_][\\w.]*?(?:Error|Exception|TimeoutExpired)):\\s*", "", str(text or ""))
+
 def upgrade_tick():
     try: br.migrate_late()
     except Exception: br.log.exception("migrate_late failed")
@@ -228,8 +231,10 @@ def upgrade_tick():
         dropped = up["harness_lists_dropped"] if "harness_lists_dropped" in up else (br.META.get("harness_lists_dropped") or [])
         if dropped: text += "\n" + tasks.tr("upgrade.harness_lists_dropped", keys=("、" if tasks.LANG == "zh" else ", ").join(dropped))
     elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
-    elif st == "rolled_back": text = "升级没成，已回滚。\n" + (up.get("detail") or "")
-    else: text = "升级没成。\n" + (up.get("detail") or "")
+    elif st == "rolled_back":
+        key = "upgrade.rolledback_ok" if up.get("recovered", True) else "upgrade.rolledback_bad"
+        text = br.tasks.tr(key, version=br.META.get("version"), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
+    else: text = br.tasks.tr("upgrade.failed_current", version=br.META.get("version"), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
     flaky = up.get("flaky_tests") or []
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, text, "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])

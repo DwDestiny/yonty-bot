@@ -109,7 +109,7 @@ class SwitchTest(Base):
         self.b.unit_alive = lambda u: False
         self.state(status='restarting', unit='x', updated=time.time() - 600, origin={'channel': 'feishu', 'chat_id': 'o', 'message_id': 'om_x'})
         self.assertTrue(json.loads(self.f.read_text())['status'] == 'restarting'); self.b.upgrade_tick()
-        self.assertFalse(self.b.upgrading()); self.assertIn('升级没成', self.e.sent[-1][2])
+        self.assertFalse(self.b.upgrading()); self.assertIn('升级没成', self.e.sent[-1][2]); self.assertIn('当前服务仍是', self.e.sent[-1][2]); self.assertIn('下一步', self.e.sent[-1][2])
 
     def test_launch_only_pauses_while_switching(self):
         for st, kw, want in (('running', {}, False), ('running', {'waiting': True}, True), ('announce', {}, True), ('restarting', {}, True), ('done', {}, False)):

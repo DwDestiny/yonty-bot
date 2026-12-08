@@ -2282,21 +2282,21 @@ class ApprovalPathDisplayTest(unittest.TestCase):
 
     def test_task_info_short_by_default_and_full_only_in_owner_private_detail(self):
         e = Inst(self)
-        x = e.task(title='路径披露', repo='/home/ubuntu/work/example-repo', worktree='/home/ubuntu/work/example-repo/.wt')
+        x = e.task(title='路径披露', repo='/home/demo/work/example-repo', worktree='/home/demo/work/example-repo/.wt')
         owner_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
         self.assertIn('仓库 `~/work/example-repo`', owner_text)
         self.assertIn('完整路径详情（仅主人私聊可见）', owner_text)
-        self.assertIn('/home/ubuntu/work/example-repo', owner_text)
+        self.assertIn('/home/demo/work/example-repo', owner_text)
         mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
         self.assertIn('~/work/example-repo', mate_text)
-        self.assertNotIn('/home/ubuntu/work/example-repo', mate_text)
+        self.assertNotIn('/home/demo/work/example-repo', mate_text)
         self.assertNotIn('完整路径详情', mate_text)
 
     def test_schedule_scope_text_shortens_read_paths(self):
         e = Inst(self)
         d = Path(e.b.sch.DIR) / '1'
         d.mkdir(parents=True, exist_ok=True)
-        (d / 'scope.json').write_text(json.dumps({'read': ['/home/ubuntu/work/example-repo/docs'], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
+        (d / 'scope.json').write_text(json.dumps({'read': ['/home/demo/work/example-repo/docs'], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
         text = e.b.sch.scope_text({'id': 1, 'probe': '', 'verify': ''}, e.t)
         self.assertIn('~/work/example-repo/docs', text)
-        self.assertNotIn('/home/ubuntu/work/example-repo/docs', text)
+        self.assertNotIn('/home/demo/work/example-repo/docs', text)
