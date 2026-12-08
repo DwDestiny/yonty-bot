@@ -865,13 +865,13 @@ def service_command(ev):
         if ev.get("chat_type") != "p2p": return "请在私聊里发。"
         if text.startswith("/decide"):
             arg = text[len("/decide"):].strip().lower()
-            if arg not in ("", "detail"): return tasks.tr("help.usage.decide")
+            if arg not in ("", "detail"): return tasks.tr("decide.usage")
             if arg == "detail": return dm.report("ambient", dm.conf(br.CFG.get("decide"), "ambient")) + "\n" + dm.report_task({t["id"]: t for t in tasks.all_tasks()}, dm.conf(br.CFG.get("decide"), "task"))
             lines = [tasks.tr("decide.summary_head")]
             for point in ("ambient", "task"):
                 cfg = dm.conf(br.CFG.get("decide"), point)
                 mode = cfg.get("mode") or "off"
-                lines.append("· " + tasks.tr("decide." + point) + "：" + tasks.tr("decide.mode." + mode) + "。" + tasks.tr("decide.mean." + ("off" if mode == "off" else mode + "." + point)))
+                lines.append("· " + tasks.tr("decide.summary_line", point=tasks.tr("decide." + point), mode=tasks.tr("decide.mode." + mode), mean=tasks.tr("decide.mean." + ("off" if mode == "off" else mode + "." + point))))
             return "\n".join(lines + [tasks.tr("decide.detail_hint")])
         if text.startswith("/retro"):
             parts, analyze, full, days, bad = text.split()[1:], False, False, None, False

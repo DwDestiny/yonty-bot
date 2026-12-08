@@ -867,6 +867,8 @@ TEXT = {
     "status.compact_unsupported": {"zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。", "en": "Compression: {label} does not support session compaction, so it is skipped when due."},
     "status.compact_no_agent": {"zh": "压缩：现在没有可用的主控智能体，压缩不会运行。", "en": "Compression: no usable controller agent now, so compression will not run."},
     "decide.summary_head": {"zh": "决策点实验：", "en": "Decision-point experiments:"},
+    "decide.summary_line": {"zh": "{point}：{mode}。{mean}", "en": "{point}: {mode}. {mean}"},
+    "decide.usage": {"zh": "用法：/decide 看摘要；/decide detail 看具体数字", "en": "Usage: /decide for a summary; /decide detail for the figures"},
     "decide.mode.off": {"zh": "关着", "en": "turned off"},
     "decide.mode.shadow": {"zh": "只记录", "en": "shadow"},
     "decide.mode.on": {"zh": "开", "en": "on"},

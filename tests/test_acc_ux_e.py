@@ -379,6 +379,22 @@ class Decide(Base):
         self.assertRegex(detail, r"判了\s*\d+\s*批|\d+\s*批|\d+\s+(?:samples?|batches)|sample|batch", f'/decide detail 要给样本数这些细节：\n{detail}')
 
 
+class DecideEnglish(Base):
+    """英文实例的 /decide：标点、用法提示也按英文界面写全。"""
+
+    lang = 'en'
+    cfg_patch = staticmethod(decide_off)
+
+    def test_english_decide_first_screen_has_no_chinese_punctuation_and_usage_is_complete(self):
+        out = self.text('/decide')
+        main = main_part(out)
+        self.assertNotIn('：', main, f'英文首屏不该用中文冒号：\n{out}')
+        self.assertNotIn('。', main, f'英文首屏不该用中文句号：\n{out}')
+        usage = self.text('/decide foo')
+        self.assertIn('/decide detail', usage, f'写错参数要补全 /decide detail 的用法：\n{usage}')
+        self.assertNotEqual(usage.strip(), '/decide', f'用法不能只回光秃秃的 /decide：\n{usage}')
+
+
 class Retro(Base):
     """约定 6 的 /retro。"""
 
