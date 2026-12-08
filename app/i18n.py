@@ -977,7 +977,7 @@ TEXT = {
     "rules.trim_task": {"zh": "成员的规则文件只有准则、守则里的共享节、成员档案、常驻提示词和产品说明清单：精简 rules.shared 指的节、成员的设定或常驻提示词", "en": "A member's rules file holds only the charter, the shared rules sections, the member profile, standing prompts and the docs list: trim the sections named by rules.shared, the member's persona, or the standing prompts"},
     "rules.and": {"zh": "，", "en": " "},
     "rules.end": {"zh": "。", "en": "."},
-    "rules.back_claude": {"zh": "或者 /model 主控 claude 换回 Claude。", "en": "Or send /model 主控 claude to switch back to Claude."},
+    "rules.back_claude": {"zh": "或者 /model 主控 claude 换回 Claude。", "en": "Or send /model controller claude to switch back to Claude."},
     "model.rules_refuse": {"zh": "先不换：{label} 装不下{who}的规则文件，换了下一轮也开不了工。{why}", "en": "Not switched: {label} cannot hold the rules file for {who}, so it could not start on the next turn. {why}"},
     "model.rules_refuse_use": {"zh": "先不换：缺省智能体不改成 {label}，它装不下{who}的规则文件，换了新会话也开不了工。{why}", "en": "Not switched: the default agent stays, because {label} cannot hold the rules file for {who} and a new session could not start. {why}"},
     "model.rules_stays": {"zh": "{who}照旧，没动。", "en": "{who} is unchanged."},
