@@ -470,7 +470,7 @@ AGENT_ENTRIES_EXEMPT = {
     ("members.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
     ("members.py", "lead_member"): "版本负责人是建完任务才挂上的，派活在 dispatch_one 建好任务以后核对；这个成员以后开工经 members.fire 核对",
     ("pack.py", "_plan_pack_impl"): "只出启用计划，不起任务",
-    ("agent_updates.py", "command"): "/agents use 只经 bridge_watch.agents_command 进来，核对在那里",
+    ("agent_updates.py", "_command"): "/agents use 只经 bridge_watch.agents_command 进来，核对在那里（command 先核版本记录读不读得出，再交给 _command）",
     ("bridge_turns.py", "ctrl_effective"): "只算这一轮该用谁；开工的核对在 run_agent_once",
     ("tasks_run.py", "parse_tier"): "只解析 /model 的参数",
 }
