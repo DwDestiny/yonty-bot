@@ -3484,13 +3484,11 @@ def get(tk, t):
 
 
 def pin_path(ag):
-    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。"""
-    try:
-        if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]: return ""
-        if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
-        if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
-    except Exception:
-        return ""
+    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。
+    解析程序路径出了错就让它抛出去：这里不吞——同一个查法下一步起程序还要用，路径都解析不出的任务本来也开不了工。"""
+    if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]: return ""
+    if callable(getattr(ag, "bin", None)): return _exe(ag.bin())
+    if callable(getattr(ag, "cli", None)): return _exe(ag.cli(), script_ok=True)
     return ""
 
 
