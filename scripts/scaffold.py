@@ -369,14 +369,28 @@ except RuntimeError as e: print(f"{e}。这两个键写了也不再生效（权�
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
+def note_moved_aside(path, backup):
+    """记下并说出主人自己的目录挪到了哪。向导经 YB_SCAFFOLD_REPORT 拿到同一份路径，换成实例里的最终路径再说一遍。"""
+    report = os.environ.get("YB_SCAFFOLD_REPORT")
+    if report:
+        with open(report, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"path": path, "backup": backup}, ensure_ascii=False) + "\n")
+    print(_jt("setup.scaffold_moved_aside", path=path, backup=backup))
+
+
 def swap_link(target, path):
-    """path 换成指向 target 的软链，原来是文件的一步换掉；原来是目录的先挪开。"""
+    """path 换成指向 target 的软链，原来是文件的一步换掉；原来是目录的先挪开，内容保留。"""
     tmp = f"{path}.{os.getpid()}.lnk"
     if os.path.lexists(tmp): os.remove(tmp)
     os.symlink(target, tmp)
     if os.path.isdir(path) and not os.path.islink(path):
-        old = f"{path}.{os.getpid()}.old"
-        os.rename(path, old); os.replace(tmp, path); shutil.rmtree(old)
+        stamp = tzone.now(CFG).strftime("%Y%m%d-%H%M%S-%f")
+        backup = f"{path}.before-{stamp}"
+        n = 2
+        while os.path.lexists(backup):
+            backup = f"{path}.before-{stamp}-{n}"; n += 1
+        os.rename(path, backup); os.replace(tmp, path)
+        note_moved_aside(path, backup)
     else: os.replace(tmp, path)
 
 def build_release():

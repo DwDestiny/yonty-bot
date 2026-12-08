@@ -1519,11 +1519,11 @@ class Wizard:
             return
         wfpath.write_atomic_under(root, path, json.dumps(obj, ensure_ascii=False), mode=0o600)
 
-    def run_scaffold(self, inst):
+    def run_scaffold(self, inst, env=None):
         """生成只能由 scripts/scaffold.py 做。Ctrl-C 时子进程也收尾，不把它留成孤儿。"""
         argv = [sys.executable, os.path.join(ROOT, "scripts", "scaffold.py"), inst]
         p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             env=dict(self.env), stdin=subprocess.DEVNULL)
+                             env=dict(env or self.env), stdin=subprocess.DEVNULL)
         try:
             out, err = p.communicate(timeout=600)
             return p.returncode, out or "", err or ""
@@ -1541,6 +1541,26 @@ class Wizard:
             except OSError: pass
             out, err = p.communicate()
             return 124, out or "", (err or "") + " timeout"
+
+    def scaffold_move_messages(self, report, stage, inst):
+        """scaffold 在暂存目录里挪开的主人目录，换成实例里的最终路径后给向导输出。报告坏了不猜：没有挪开报告就没有这些行。"""
+        def final(path):
+            try:
+                if os.path.commonpath([path, stage]) == stage:
+                    return os.path.join(inst, os.path.relpath(path, stage))
+            except (OSError, ValueError): pass
+            return path
+        rows = []
+        try:
+            with open(report, encoding="utf-8") as f: lines = f.readlines()
+        except FileNotFoundError: return []
+        for line in lines:
+            try: row = json.loads(line)
+            except ValueError: continue
+            path, backup = str(row.get("path") or ""), str(row.get("backup") or "")
+            if path and backup:
+                rows.append(self.T("setup.scaffold_moved_aside", path=final(path), backup=final(backup)))
+        return rows
 
     def default_workdir(self, inst, existing):
         if existing.get("workdir"): return str(existing["workdir"])
@@ -1617,16 +1637,20 @@ class Wizard:
             if updates is not MISSING and updates:
                 fsio.patch_json(os.path.join(self.stage, "config.json"), updates)
             self.say(self.T("setup.generating"))
+            scaffold_env = dict(self.env)
+            move_report = os.path.join(holder, "scaffold-moves.jsonl")
+            scaffold_env["YB_SCAFFOLD_REPORT"] = move_report
             if self.scaffold_runner:
-                got = self.scaffold_runner(self.stage, dict(self.env))
+                got = self.scaffold_runner(self.stage, scaffold_env)
                 if isinstance(got, subprocess.CompletedProcess): rc, out, err = got.returncode, got.stdout, got.stderr
                 elif isinstance(got, (tuple, list)): rc, out, err = (list(got) + [0, "", ""])[:3]
                 else: rc, out, err = int(bool(got) is False), "", ""
             else:
-                rc, out, err = self.run_scaffold(self.stage)
+                rc, out, err = self.run_scaffold(self.stage, scaffold_env)
             if rc:
                 why = redact((err or out or "").strip()[-1000:], self.secrets)
                 raise StepFailure(self.T("setup.scaffold_failed", why=why), self.T("setup.scaffold_failed_how"))
+            move_messages = self.scaffold_move_messages(move_report, self.stage, inst)
             self.reroot(self.stage, inst)
             runtime_file = os.path.join(inst, "state", "runtime.json")
             runtime = self.read_json(runtime_file)
@@ -1680,6 +1704,7 @@ class Wizard:
         except Exception as e:
             self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)
             raise StepFailure(self.T("setup.generate_error", why=plain_error(e)), self.T("setup.generate_error_how")) from e
+        for message in move_messages: self.say(message)
         self.say(self.T("setup.generated", instance=inst))
         if holder:
             try: shutil.rmtree(holder)

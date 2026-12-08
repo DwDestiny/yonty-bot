@@ -254,6 +254,19 @@ class SetupWizardTest(unittest.TestCase):
         self.assertTrue((self.inst / "bridge.py").exists() or (self.inst / "current" / "bridge.py").exists())
         self.assertTrue((self.inst / "state" / "runtime.json").exists())
 
+    def test_wizard_preserves_plain_platforms_directory_and_says_where_it_went(self):
+        """实例里主人自己放的 platforms/ 普通目录，向导重跑生成时不许丢：scaffold 在暂存里挪开，换入后还在，向导输出说清挪到了哪。"""
+        (self.inst / "platforms").mkdir(parents=True)
+        (self.inst / "platforms" / "keep.txt").write_text("主人自己的文件\n", encoding="utf-8")
+        got = self.run_wizard(scaffold_runner=None)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        backups = list(self.inst.glob("platforms.before-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "keep.txt").read_text(encoding="utf-8"), "主人自己的文件\n")
+        self.assertEqual(os.readlink(self.inst / "platforms"), "current/platforms")
+        self.assertIn(str(backups[0]), self.out.getvalue())
+        self.assertIn("内容没有删", self.out.getvalue())
+
     def test_unusable_agent_is_rejected_and_login_is_not_started(self):
         (self.root / "claude.loggedin").unlink()
         got = self.run_wizard()

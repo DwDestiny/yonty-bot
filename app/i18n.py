@@ -1199,6 +1199,7 @@ TEXT = {
     "setup.owner_userid_prompt": {"zh": '主人企业微信 userid[{default}]', "en": 'Owner WeCom userid [{default}]'},
     "setup.generating": {"zh": '正在生成实例……', "en": 'Generating the instance...'},
     "setup.generated": {"zh": '实例已生成：{instance}', "en": 'Instance generated: {instance}'},
+    "setup.scaffold_moved_aside": {"zh": '实例里原有的目录 {path} 已挪到 {backup}；内容没有删。', "en": 'The existing directory {path} was moved aside to {backup}; its contents were not deleted.'},
     "setup.scaffold_failed": {"zh": '实例生成失败：{why}', "en": 'Instance generation failed: {why}'},
     "setup.scaffold_failed_how": {"zh": '已有实例一个字节都没动，也没留下半成品。修正上面的原因后，本轮只重试生成步骤；重跑向导时原值作缺省。', "en": 'The existing instance was not touched and no half-created files were left. After fixing the cause, only the generation step is retried in this run; if you rerun the wizard, old values become defaults.'},
     "setup.generate_error": {"zh": '准备实例文件失败：{why}', "en": 'Preparing instance files failed: {why}'},
