@@ -162,6 +162,38 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual([], self.real_calls(e), '恢复提醒也不许起真 lark-cli')
         self.assertFalse(json.loads(st_p.read_text(encoding='utf-8'))['alerted'])
 
+    def test_fake_missing_registry_refuses_service_and_fails_closed(self):
+        def missing(e):
+            (e.inst / 'channels').unlink()
+
+        e = Inst(self, cfg_patch=fake_on, before_start=missing, lead=False)
+        self.assertIn('channels.fake', e.b.CHANNELS_PROBLEM)
+        self.assertIn('不退回真渠道', e.b.CHANNELS_PROBLEM)
+        self.real_senders(e.b)
+        out = e.b.reply({'channel': 'feishu', 'message_id': 'om_half', 'chat_id': 'oc_p'}, 'HALF-OPEN', False)
+        self.assertFalse(out, '半开的假实例回复要失败关闭，不能走真飞书')
+        self.assertIsNone(e.b.owner_channel('feishu'), '半开的假实例连主人的渠道也不能选真渠道')
+        self.assertEqual([], self.real_calls(e), '半开的假实例一次也不能起真 lark-cli')
+
+        r = subprocess.run([sys.executable, str(e.inst / 'bridge.py')], capture_output=True, text=True,
+                           env=e.clean_env(), cwd=str(e.inst), stdin=subprocess.DEVNULL, timeout=10)
+        self.assertNotEqual(r.returncode, 0, '真实服务入口要拒绝启动')
+        self.assertIn('channels.fake', r.stderr)
+        self.assertIn('服务不启动', r.stderr)
+        self.assertIn('不退回真渠道', r.stderr)
+        self.assertEqual([], self.real_calls(e), '拒绝启动前也不许碰真 lark-cli')
+
+    def test_fake_broken_registry_is_reported_and_never_falls_back(self):
+        def broken(e):
+            (e.inst / 'channels' / 'fake.py').write_text('def broken(:\n', encoding='utf-8')
+
+        e = Inst(self, cfg_patch=fake_on, before_start=broken, lead=False)
+        self.assertIn('导入失败', e.b.CHANNELS_PROBLEM)
+        self.assertIn('不退回真渠道', e.b.CHANNELS_PROBLEM)
+        self.real_senders(e.b)
+        self.assertFalse(e.b.reply({'channel': 'feishu', 'message_id': 'om_half', 'chat_id': 'oc_p'}, 'HALF-OPEN', False))
+        self.assertEqual([], self.real_calls(e), '登记表导入失败也不许碰真 lark-cli')
+
     def test_fake_instance_task_report_delivery_and_schedule_stay_in_outbox(self):
         e = self.inst(fake_on)
         b, t, fake = e.b, e.t, e.b.channels.get('fake')

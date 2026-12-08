@@ -76,7 +76,7 @@ def owner_dm(channel, text):
 def owner_channel(channel, tries=0):
     """私聊主人实际走哪个渠道，一个都没配返回 None。tries：前面没送到几次，两个渠道都配了就轮着试。"""
     fake = br.fake_im() if hasattr(br, "fake_im") else None
-    if fake is not None: return "fake" if fake.owner_id else None
+    if br.FAKE_ON: return "fake" if fake is not None and fake.owner_id else None   # 半开的假实例不选真渠道
     on = {"wecom": br.WECOM["enabled"] and br.WECOM["owner_userid"], "feishu": br.FEISHU_ON and br.OWNER_OPEN_ID}
     cs = [c for c in (["wecom", "feishu"] if channel == "wecom" else ["feishu", "wecom"]) if on[c]]
     return cs[tries % len(cs)] if cs else None

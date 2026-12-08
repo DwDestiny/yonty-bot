@@ -440,6 +440,9 @@ BOARD = None
 
 def main():
     """每个渠道一个线程，各自断线重连；一个渠道挂了不影响另一个，也不打断正在跑的 Claude。"""
+    if FAKE_ON and CHANNELS_PROBLEM:
+        log.error("%s", CHANNELS_PROBLEM)
+        sys.exit(CHANNELS_PROBLEM)
     stopping = threading.Event()
     def stop(*_):
         stopping.set(); STOPPING.set()
@@ -533,21 +536,31 @@ _bind(_part("bridge_menu"))
 
 def _load_channels():
     """加载实例里的渠道登记表。每个实例一份独立的包副本：测试同时装几个实例时，host 和配置不互相串。
-    老夹具只照 CODE 逐个拷文件、没有 channels/：渠道层是 MR1 新加的旁路，缺了不影响原有路径。"""
+    老夹具只照 CODE 逐个拷文件、没有 channels/：没开假 IM 时不影响原有路径；开了假 IM 时装不上要明说，main 拒绝启动。"""
     path = os.path.join(ROOT, "channels", "__init__.py")
-    if not os.path.exists(path): return None
+    if not os.path.exists(path):
+        if FAKE_ON: return None, tasks.tr("fakeim.registry_missing", path=os.path.dirname(path))
+        return None, ""
     name = "fcb_channels_" + uuid.uuid4().hex[:8]
     sp = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[os.path.dirname(path)])
     m = importlib.util.module_from_spec(sp)
     sys.modules[name] = m
-    sp.loader.exec_module(m)
-    return m
+    try: sp.loader.exec_module(m)
+    except Exception as e:
+        if FAKE_ON: return None, tasks.tr("fakeim.registry_broken", error=str(e))
+        raise
+    return m, ""
 
 
-channels = _load_channels()
+channels, CHANNELS_PROBLEM = _load_channels()
 if channels is not None:
-    channels.bind(_Owner(globals()), CFG)   # host 上的名字调用时现取：测试加载后替换 reply/lark，渠道对象看到的是同一份
-    if FAKE_ON: channels.get("fake").install_process()
+    try:
+        channels.bind(_Owner(globals()), CFG)   # host 上的名字调用时现取：测试加载后替换 reply/lark，渠道对象看到的是同一份
+        if FAKE_ON: channels.get("fake").install_process()
+    except Exception as e:
+        if not FAKE_ON: raise
+        channels = None
+        CHANNELS_PROBLEM = tasks.tr("fakeim.registry_broken", error=str(e))
 
 
 def fake_im():
