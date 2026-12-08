@@ -430,7 +430,8 @@ class AgyAcp(TT.Base):
         self.assertFalse((self.ws() / 'acp-web_search.txt').exists(), '护栏会拒的第二个调用没执行')
         for m, second in (('sameid', 'echo ran >> acp-same.txt'), ('sameswap', 'echo swapped >> acp-same.txt')):
             with self.subTest(mode=m):
-                self.fresh_ledger(); self.mode(m)
+                ws = self.ws(); self.fresh_ledger(); self.mode(m)
+                (ws / 'acp-same.txt').unlink(missing_ok=True)   # 同一个聊天的工作区是同一个：上个场景留下的文件先清掉，各算各的
                 self.say('PROMPT-' + m.upper())
                 a = self.rows('perm_answer')
                 self.assertEqual([(r['toolCallId'], r['outcome'], r['optionId']) for r in a[:1]], [('4', 'selected', 'allow')], a)   # 第一次是普通调用：放行了
