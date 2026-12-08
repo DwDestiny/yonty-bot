@@ -17,7 +17,7 @@ OUT_CAP = 4000   # 动作输出回给任务的上限（#121）
 UNDO_RE = re.compile(r"^UNDO_REF=(\S{1,200})\s*$", re.M)
 
 
-class RunNotRecorded(Exception):
+class RunNotRecorded(ValueError):
     """脚本已经跑过，但执行记录没存上：调用方只能按结果不确定处理，不能重跑。"""
 
 
