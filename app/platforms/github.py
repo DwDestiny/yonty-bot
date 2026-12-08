@@ -19,7 +19,7 @@ class GitHubPlatform(Platform):
 
     def parse_remote(self, url):
         text = str(url or "").strip()
-        m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", text, re.I)
+        m = re.match(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", text, re.I)
         if not m: return None
         path = m.group(1).strip("/")
         if path.endswith(".git"): path = path[:-4]

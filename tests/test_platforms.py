@@ -33,6 +33,33 @@ class RegistryTest(unittest.TestCase):
         self.assertIsNotNone(p)
         self.assertEqual((p.name, p.platform, p.slug, p.host), ('codeup', 'codeup', 'org/path/repo', 'codeup.aliyun.com'))
 
+    def test_detect_https_with_port_and_userinfo(self):
+        """https 地址带端口、用户名或 user:token@ 时仍按真实 host 认平台；归一后的 RepoRef 不带用户名、令牌和端口。"""
+        cases = [
+            ('https://github.com:443/a/b.git', 'github', 'a/b', 'https://github.com/a/b'),
+            ('https://user@github.com/a/b.git', 'github', 'a/b', 'https://github.com/a/b'),
+            ('https://user:token-123@github.com:8443/a/b.git', 'github', 'a/b', 'https://github.com/a/b'),
+            ('https://codeup.aliyun.com:443/org/path/repo.git', 'codeup', 'org/path/repo', 'https://codeup.aliyun.com/org/path/repo'),
+            ('https://user@codeup.aliyun.com/org/path/repo.git', 'codeup', 'org/path/repo', 'https://codeup.aliyun.com/org/path/repo'),
+            ('https://user:token-123@codeup.aliyun.com:8443/org/path/repo.git', 'codeup', 'org/path/repo', 'https://codeup.aliyun.com/org/path/repo'),
+        ]
+        for url, name, slug, web in cases:
+            with self.subTest(url=url):
+                p = platforms.detect(url)
+                self.assertIsNotNone(p)
+                self.assertEqual((p.name, p.slug, p.web_url, p.clone_url), (name, slug, web, web + '.git'))
+                self.assertNotIn('token-123', p.web_url + p.clone_url)
+
+    def test_error_for_unknown_host_does_not_echo_userinfo_token(self):
+        url = 'https://user:token-123@git.example.com:8443/a/b.git'
+        self.assertIsNone(platforms.detect(url))
+        with self.assertRaises(ValueError) as cm:
+            platforms.of_repo(url)
+        message = str(cm.exception)
+        self.assertIn('git.example.com', message)
+        self.assertNotIn('token-123', message)
+        self.assertNotIn('user:token-123@', message)
+
     def test_detect_reads_local_origin_config_without_starting_git(self):
         with tempfile.TemporaryDirectory() as td:
             git = Path(td) / '.git'; git.mkdir()

@@ -89,18 +89,32 @@ def detect(repo):
 
 
 def remote_host(repo):
-    """远端地址里的 host；认不出返回空串。只看写法/配置，不联网。"""
+    """远端地址里的 host；认不出返回空串。只看写法/配置，不联网；https 的用户名、令牌和端口都不是 host。"""
     text = origin_url(repo)
-    m = re.match(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^/@]+@)?([^/:]+)[/:]", text, re.I)
-    return m.group(1).lower() if m else ""
+    m = re.match(r"^[a-z][a-z0-9+.-]*://([^/\s?#]*)", text, re.I)
+    if m:
+        authority = m.group(1).rsplit("@", 1)[-1]
+        if authority.startswith("["):
+            end = authority.find("]")
+            return (authority[1:end] if end != -1 else authority).lower()
+        return authority.split(":", 1)[0].lower()
+    m = re.match(r"^([^/:]+)[:/]", text)
+    return m.group(1).rsplit("@", 1)[-1].lower() if m else ""
+
+
+def _without_userinfo(text):
+    """报错要用的地址字面：scheme://user:token@host 里的 user:token 去掉，host 和路径留下。"""
+    text = str(text or "")
+    m = re.match(r"^([a-z][a-z0-9+.-]*://)[^/@\s]+@", text, re.I)
+    return m.group(1) + text[m.end():] if m else text
 
 
 def of_repo(repo, required=True):
-    """远端地址 → 平台对象。required=False 时未知 host 返回 None；否则抛带 host 名的 ValueError。"""
+    """远端地址 → 平台对象。required=False 时未知 host 返回 None；否则抛带 host 名的 ValueError，错误里不带用户名或令牌。"""
     found = detect(repo)
     if found is not None: return found
     if not required: return None
-    host = remote_host(repo) or str(repo or "")
+    host = remote_host(repo) or _without_userinfo(repo)
     raise ValueError(tr("zh", "platform.unsupported_host", host=host))
 
 
