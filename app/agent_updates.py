@@ -7,7 +7,8 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
-        在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程）；清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）。
+        在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程；Claude Code 也是这一份，updates.use_claude 经 claude_live 写）；
+        清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）。
 """
 import importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -160,10 +161,20 @@ def label(name): return (entries().get(name) or {}).get("label") or name
 
 def live(name, d=None):
     """这家在用的独立目录版本 {v, bin, prev}（更新闭环换上的，约定 6）：新起的任务和会话用它。没换过、文件没了返回 {}。
-    记在实例状态文件里，智能体登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务进程的内存。"""
+    记在实例状态文件里，智能体登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务进程的内存。Claude Code 也是这一份（updates.use_claude 经 claude_live 写）。"""
     a = ((d or state())["agents"].get(name) or {}).get("live") or {}
     b = a.get("bin") or ""
     return a if b and os.path.exists(b) else {}
+
+
+def claude_live(v):
+    """updates.use_claude 换上了 v 这一版（bridge 接上 updates.live_note）：Claude Code 跟别的家同一规矩，在用的那一版记进本文件的 live，
+    登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务起它时的 PATH。上一版取 updates.py 同一刻记下的 claude_prev，文件已经不在了就不记。"""
+    if not updates: return
+    pd = updates.state().get("claude_prev") or ""
+    pv = os.path.basename(os.path.dirname(os.path.dirname(pd))) if pd.startswith(updates.BASE + os.sep) else ""
+    pb = os.path.join(pd, "claude")
+    note("claude", live={"v": v, "bin": os.path.join(updates.claude_exe(v), "claude"), "prev": {"v": pv, "bin": pb} if re.fullmatch(r"\d+\.\d+\.\d+", pv) and os.path.exists(pb) else None})
 
 
 def prog_argv(b):
@@ -176,10 +187,9 @@ def prog_argv(b):
 
 
 def argv0(name, conf):
-    """这家在用的程序怎么起：更新闭环换上的独立目录版优先，其次配置里的 bin，否则按名字在 PATH 里找（只认绝对项）；Pi 的 cli.js 要经 node。找不到返回 []。
-    Claude Code 不看独立目录版：它在用的那一份一直是 updates.py 排在 PATH 最前的独立目录。"""
+    """这家在用的程序怎么起：更新闭环换上的独立目录版优先（盘上记的 live，Claude Code 也是），其次配置里的 bin，否则按名字在 PATH 里找（只认绝对项）；Pi 的 cli.js 要经 node。找不到返回 []。"""
     conf = conf or {}
-    b = ("" if name == "claude" else live(name).get("bin") or "") or os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
+    b = live(name).get("bin") or os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
     return prog_argv(b) if b and os.path.exists(b) else []
 
 

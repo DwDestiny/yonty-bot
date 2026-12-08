@@ -344,9 +344,10 @@ class Claude:
     def __init__(self, conf=None): self.conf = conf or {}
 
     def bin(self):
-        """Claude Code 在用的那一份程序：任务开工时记下的（pinned）优先，它也会被自动换；否则按 claude 在 PATH 的绝对项里找——排在最前的是 updates.py
-        换上的独立目录版。找不到返回空串（起程序时照旧按名字写，跟以前一样）。"""
-        p = _pinned(self) or _which_secure("claude")
+        """Claude Code 在用的那一份程序：任务开工时记下的（pinned）优先，它也会被自动换；其次是盘上记的在用版（live_bin：更新闭环换上的那一版，
+        updates.use_claude 写的，跟别的家同一份记录——任务 runner 读盘取，不靠服务起它时的 PATH）；没记过再按 claude 在 PATH 的绝对项里找
+        （排在最前的是 updates.py 换上的独立目录版）。找不到返回空串（起程序时照旧按名字写，跟以前一样）。"""
+        p = _pinned(self) or live_bin("claude") or _which_secure("claude")
         return os.path.realpath(os.path.expanduser(p)) if p else ""
 
     def session_command(self, tk, t):
@@ -3508,7 +3509,7 @@ def get(tk, t):
 
 
 def pin_path(ag):
-    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()，Claude Code 也按 bin()：PATH 最前的独立目录版）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。
+    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()，Claude Code 也按 bin()：盘上记的在用版，没记过才是 PATH 最前的独立目录版）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。
     解析程序路径出了错就让它抛出去：这里不吞——同一个查法下一步起程序还要用，路径都解析不出的任务本来也开不了工。"""
     if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]: return ""
     if callable(getattr(ag, "bin", None)): return _exe(ag.bin())

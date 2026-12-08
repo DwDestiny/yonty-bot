@@ -53,6 +53,7 @@ TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": 
 KEEP = 2   # Claude Code 独立目录留几个版本
 BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
 pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
+live_note = None   # bridge 加载后放进来（agent_updates.claude_live）：换上的这一版记进 state/agents-versions.json 的 live——在用的版本记在盘上，任务 runner 读盘取，不靠服务起它时的 PATH
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
@@ -221,6 +222,9 @@ def use_claude(v):
     """把机器人用的 Claude Code 换成独立目录里的这一版：新起的会话和任务用它，在跑的不受影响，终端里的不动。"""
     d, old = claude_exe(v), state().get("claude_bin") or ""
     put(claude_bin=d, claude_prev=old if old != d else state().get("claude_prev", ""))
+    if live_note:
+        try: live_note(v)   # 跟别的家同一规矩：在用的这一版记进 agents-versions.json（任务 runner 是另一个进程，从盘上读）。记不上不影响这次换：登记表照旧按 PATH 找
+        except Exception: log.exception("claude live version not noted")
     path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not p.startswith(BASE + os.sep)]
     os.environ["PATH"] = os.pathsep.join([d] + path)
     keep = {claude_dir(v), os.path.dirname(os.path.dirname(old)) if old.startswith(BASE) else ""}

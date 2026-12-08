@@ -1187,6 +1187,37 @@ class TaskPinTest(Base):
         up.use_claude('2.4.0')
         self.assertEqual({v for v, p in bins.items() if os.path.exists(p)}, {'2.3.0', '2.4.0'}, '任务结束了：下一次清理删掉')
 
+    def claude_bins(self, versions):
+        """独立目录里的几版 Claude Code（假程序）；返回 版本 -> 程序路径。PATH 由调用方保存、恢复。"""
+        up = self.b.updates; up.BASE = os.path.join(self.dir, 'iso', 'claude'); bins = {}
+        for v in versions:
+            p = os.path.join(up.claude_exe(v), 'claude'); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); bins[v] = p
+        return bins
+
+    def test_claude_in_use_version_is_on_disk_and_read_by_the_task_runner(self):
+        """续做 1：Claude Code 跟别的家同一规矩——在用的那一版记在同一个状态文件（agents-versions.json 的 live，上一版也记）。任务 runner 是另一个进程，
+        它的 PATH 里还是旧版（没有服务进程排上去的独立目录）：读盘拿到在用的那一版，开工钉进任务记录的也是它。"""
+        up, ag, orig = self.b.updates, self.ag, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        bins = self.claude_bins(('2.1.0', '2.2.0'))
+        up.use_claude('2.1.0'); up.use_claude('2.2.0')   # 更新闭环换了两次
+        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': bins['2.2.0'], 'prev': {'v': '2.1.0', 'bin': bins['2.1.0']}}, '记在同一个状态文件里：在用的和上一版')
+        code = ('import importlib.util, json, sys\n'
+                'sp = importlib.util.spec_from_file_location("yb_runner_agents_claude", sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)\n'
+                'z = m.Claude({})\n'
+                'print(json.dumps({"bin": z.bin(), "pin": m.pin_path(z)}))\n')
+        def runner():   # 刚起的任务 runner 进程：PATH 最前是主人终端里的那一份（旧版），没有服务进程排上去的独立目录
+            r = subprocess.run([sys.executable, '-c', code, ag.__file__], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=os.path.dirname(self.orig['claude']) + os.pathsep + orig))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        self.assertEqual(runner(), {'bin': os.path.realpath(bins['2.2.0']), 'pin': os.path.realpath(bins['2.2.0'])}, '另一个进程读盘：用的是在用的 2.2.0，钉进任务记录的也是它，不是 PATH 里的旧版')
+        self.assertEqual(ag.Claude({}).bin(), os.path.realpath(bins['2.2.0']))
+        self.extra.append(('claude', bins['2.2.0'], '2.2.0')); self.assertEqual(self.au.installed('claude', {}), '2.2.0', '查已装版本也走盘上记的那一份')
+        os.remove(bins['2.2.0'])
+        self.assertEqual(runner()['bin'], os.path.realpath(self.orig['claude']), '在用的那一份文件没了：照原来的查法')
+
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
     ('用户名', '小王'), ('群 ID', 'oc_secret_group'), ('用户 ID', 'ou_secret_user'), ('@用户名', '@xiaowang'),
