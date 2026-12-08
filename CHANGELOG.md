@@ -19,7 +19,7 @@
 - 新开关 `updates.auto_patch`（缺省关）：开了以后，Yonty Bot 自己的补丁版在没有人工步骤、`UPGRADE.json` 不要求等任务（或者已经没有在跑的任务）、没有对话在用时自动走 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。
 - 模式包能记上游了：`pack.json` 新增可选的 `upstream`（上游仓库、目录、依据的版本、依据的上游文件和各自的哈希，写法见 [docs/packs.md](docs/packs.md) 4.4）。服务每天查一次上游有没有新版（跟查 Yonty Bot 自己的新版同一拍）：先跑这个包的自检（这个包的格式校验和 `tests/test_pack.py`），再核对依据的文件，都没问题才跟上；哪一步有问题都不动，私聊你并给 `/packs skip 包`、`/packs issue 包` 两个命令。`/packs` 只有主人私聊能用。`/packs issue 包` 生成议题草稿并私聊你，要你回 `/packs issue 包 send` 才提交到 `updates.issue_repo`，回之前谁都不提交。软件工厂模式包记了 pstack 0.15.51 和依据的 8 个文件的哈希。
 - 底层 Agent 程序的更新闭环：`app/deps.json` 里写了独立目录装法的家（Claude Code、agy、Devin、Pi）有新版、这家名下没有在跑的任务时，服务自己把新版装进实例目录下的 `agents/<家>/<版本>/`（一个实例一份，不跨实例共享），按 `probe` 里写的顺序跑适配自测（版本号、`--help`、ACP 会话、护栏自检），全过才换；换完经在用的那条路再读一次版本号，不对就换回上一版。没过不换、不暂停派活，同一版只自动试一次。主人发 `/updates off` 之后只提醒。`/agents update 名字` 走同一条路。护栏自检 agy、Devin、Pi 做（Devin 经 `devin-acp`，Pi 经服务的护栏扩展），Claude Code 的这一版还没加。
-- `/agents skip 家`：自测没过的那一版先不升，不再提醒、也不再自动试。`/agents issue 家`：生成一份议题草稿（只有哪家程序、从哪版到哪版、系统和架构、哪一步没过、演练命令、Yonty Bot 的版本），主人回 `/agents issue 家 send` 才用本机的 `gh` 提交到 `updates.issue_repo`。这几条都只有主人能在私聊里用。
+- `/agents skip 家`：自测没过的那一版先不升，不再提醒、也不再自动试。`/agents issue 家`：生成一份议题草稿（只有哪家程序、从哪版到哪版、系统和架构、哪一步没过、演练命令、Yonty Bot 的版本；脱敏和模式包的议题草稿共用同一份，不各写一套），主人回 `/agents issue 家 send` 才用本机的 `gh` 提交到 `updates.issue_repo`。这几条都只有主人能在私聊里用。
 - `/agents drill 家`：对在用的版本跑一遍适配自测，每一步逐条告诉主人，不装、不换。`/upgrade` 升完以后，对新服务里各家在用的版本各跑一遍，只报告。
 - 配置 `updates.issue_repo`：议题提交到哪个仓库，缺省 `DwDestiny/yonty-bot`，改成空串是只给草稿。
 

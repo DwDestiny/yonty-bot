@@ -40,6 +40,14 @@ def _tzmod():
 tzone = _tzmod()
 
 
+def _scrub():
+    sp = importlib.util.spec_from_file_location("fcb_scrub_agent_updates", os.path.join(ROOT, "scrub.py"))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+
+
+scrubber = _scrub()   # 议题草稿脱敏的兜底：和模式包的议题草稿（updates.scrub）共用 app/scrub.py 这一份
+
+
 def inst_cfg():
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
@@ -1050,15 +1058,10 @@ def skip(name, agents_conf, lang="zh"):
 
 
 def scrub(text, lang="zh"):
-    """议题草稿的兜底（约定 9；说明本来只由写死的句子和安全参数拼）：路径（家目录、实例目录、凭据文件）、网址、飞书群和用户的 ID、@用户名换成记号，密钥类的串打码。
+    """议题草稿的一格过脱敏兜底（约定 9；说明本来只由写死的句子和安全参数拼）：和模式包的议题草稿共用 app/scrub.py 那一份——网址、飞书群和用户的 ID、
+    @用户名换成记号，实例目录、家目录换成记号（后面的相对部分照留），别的绝对路径整段换成记号，密钥类的串打码到行尾。
     演练命令那一行不过这里（/agents drill 家 本来就要带斜杠）。"""
-    s = str(text or "")
-    s = re.sub(r"https?://\S+", tr("agents.issue.url_ph", lang), s)
-    s = re.sub(r"(?<![\w<>/.\-])/?[\w.\-~@+%]+(?:/[\w.\-~@+%]+)+/?", tr("agents.issue.path_ph", lang), s)
-    s = s.replace(os.path.expanduser("~") or "\0", tr("agents.issue.home_ph", lang)).replace(ROOT, tr("agents.issue.instance_ph", lang))
-    s = re.sub(r"\b(?:ou|oc|om|on)_\w{4,}", tr("agents.issue.id_ph", lang), s)
-    s = re.sub(r"(?<![\w@])@[\w.\-]{2,}", tr("agents.issue.user_ph", lang), s)
-    return re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)\S+", r"\1***", s, flags=re.I)
+    return scrubber.scrub(text, lang, ROOT)
 
 
 def issue_path(name, v): return os.path.join(ISSUE_DIR, f"{name}-{v}.md")
@@ -1073,12 +1076,15 @@ def issue_text(name, fail, meta, lang="zh"):
     """议题草稿的正文（约定 9）：只由这几项拼——哪家程序、从哪版到哪版、系统和架构、哪一步没过、说明、演练命令、Yonty Bot 的版本。
     说明只取没过那一步的 public（写死的句子和安全参数）；老记录没有它、或不像是字符串，就写“原文不进议题”那句。日志、自测输出的原文（detail）不进草稿。"""
     row = lambda k, v: "| " + tr(k, lang) + " | " + scrub(v, lang) + " |"
-    public = fail.get("public") if isinstance(fail.get("public"), str) and fail.get("public") else tr("agents.issue.detail_hidden", lang, name=name)
+    # 说明那一格：记录里有 public（数据）就过脱敏兜底；没有就写词表里那句固定的话——它带着命令 /agents drill 家，整句过兜底会把 /agents 当成
+    # 一条路径换成记号（同演练命令那一行：写死的命令不过兜底），只把它带进去的家名过一遍
+    public = fail.get("public") if isinstance(fail.get("public"), str) and fail.get("public") else None
+    detail = scrub(public, lang) if public is not None else tr("agents.issue.detail_hidden", lang, name=scrub(name, lang))
     return "\n".join(["# " + tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "",
                       "| " + tr("agents.issue.head", lang), "| --- | --- |",
                       row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
                       row("agents.issue.row_os", f"{platform.system()} {platform.machine()}"), row("agents.issue.row_step", fail.get("step") or ""),
-                      row("agents.issue.row_detail", public), "| " + tr("agents.issue.row_drill", lang) + " | " + f"/agents drill {name}" + " |",
+                      "| " + tr("agents.issue.row_detail", lang) + " | " + detail + " |", "| " + tr("agents.issue.row_drill", lang) + " | " + f"/agents drill {name}" + " |",
                       row("agents.issue.row_bot", meta.get("version") or "")])
 
 
