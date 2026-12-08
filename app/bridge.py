@@ -147,24 +147,22 @@ def kill_tree(pid, term_first=False):
     tree, i = [pid], 0
     while i < len(tree): tree += kids.get(tree[i], []); i += 1
     mine = os.getpgid(0)
-    def hit(sig):
-        for x in tree:
+    waves = [(signal.SIGTERM, [pid]), (signal.SIGKILL, tree)] if term_first else [(signal.SIGKILL, tree)]
+    for sig, nodes in waves:
+        for x in nodes:
             try:
                 g = os.getpgid(x)
                 if g != mine: os.killpg(g, sig)
                 else: os.kill(x, sig)
             except (ProcessLookupError, PermissionError): pass
-    if term_first:
-        try: os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError): pass
+        if sig != signal.SIGTERM: continue
         end = time.time() + 5
         while time.time() < end:
             try:
                 with open(f"/proc/{pid}/stat", encoding="utf-8") as f: zombie = f.read().rpartition(")")[2].split()[0] == "Z"
-            except (OSError, IndexError): break
+            except (OSError, IndexError): zombie = True
             if zombie: break
             time.sleep(0.05)
-    hit(signal.SIGKILL)
 
 def turn_cancelled():
     a = getattr(TL, "act", None)
