@@ -291,7 +291,8 @@ NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 def caps_of(cls, conf=None):
     """适配器类声明的能力表；缺键一律按没有。agy 按传输分表：ACP 明确没有 structured_output。"""
     base = getattr(cls, "caps", None) or {}
-    if getattr(cls, "name", "") == "agy" and (conf or {}).get("transport") == "acp": base = getattr(cls, "caps_acp", base)
+    acp = getattr(cls, "caps_acp", None)
+    if acp is not None and (conf or {}).get("transport") == "acp": base = acp
     return {k: bool(base.get(k, False)) for k in CAP_KEYS}
 
 
