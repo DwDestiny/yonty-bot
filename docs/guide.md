@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.1.0 · 2026-12-08 · 维护：Yonty Bot contributors
+> 5.2.0 · 2026-12-08 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,19 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.2.0（2026-12-08）按 CHANGELOG 5.2.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.2.0`（智能体适配层抽出 ACP 内核、Devin 停止流程改了，跑到一半的任务不能带着旧代码继续）。
+  - ACP 内核：`app/acp.py` 是 Agent Client Protocol（ACP v1）的 stdio JSON-RPC 客户端，只放双向传输和协议硬检查：一条消息上限 8 MB（`MAX_LINE`），收尾先 `session/cancel`、最多等 5 秒（`CANCEL_WAIT_S`）再杀整个进程组。Devin 适配层改用这份内核，模型、云端和事件核对仍在 `agents.py`。
+  - agy 走 ACP：`tasks.agents.agy.transport` 写 `"acp"` 时经 `agents.agy_acp` 走 `initialize → session/new`（续接用 `session/resume` 或 `session/load`）`→ session/set_config_option → session/prompt`，模型和思考档设完回读核对，不符不发提示；没写仍走 stream-json，新实例的样例配置写 `acp`。`Agy.transport()` 区分两种传输，能力表按它取：ACP 的 agy 没有 `structured_output`；`/agents models` 和更新自检都认当前的传输。
+  - 权限只认服务自己的护栏判定：ACP 的权限请求由服务当场跑和钩子入口同一份护栏（`agy_acp` 里的 `permission`），参数用请求里的完整 `rawInput`，工具名要和 `tool_call` 通知一致，护栏放行且不改写参数才 Allow；会话可写的钩子账目不当凭据。真 agy 不问权限、不过钩子就做完的工作区内只读，由服务事后跑同一套护栏判（`posthoc_read_path`），放不过立即取消这一轮；写、命令、工作区外的读和判不出路径的照旧按“没经过护栏”取消。
+  - 钩子判定经套接字、只能加拒绝：钩子把判定经本轮的 Unix 套接字报给服务（固定落在 `/tmp` 的短路径），服务用 `agents._peer_pid` 取来访进程的凭据，再按进程树和钩子入口的身份核验；报 deny 只作加拒绝（同号或同参数指纹此后都 Deny），报 allow 只用于展示。工作区的 `.agents` 配置写入时记下哈希（`Agy.config_digest`），每次答权限前重算，被改就 Deny 并取消这一轮；上级目录里的外来配置每次应答前复查（`Agy._foreign`），仓库工作区查到仓库根，不在仓库里的查到实例根。账读不到、命令切不开、哈希核不出都往严的方向走。
+  - 停止收尾：agy 回报已取消后先关它的 stdin 让它自行退出，从取消起最多等 5 秒，不退再杀整个进程组；轮尾连 `setsid` 逃出进程组的后代一起清。
+  - 安装向导的事务：`scripts/setup.py` 拿着实例目录本身的 `flock` 干活，先在实例旁的暂存目录（`.<实例名>.yb-setup-*`，实例自己是挂载点时建在实例里面）生成，全部成功才换入。换入记进 `app/setupjournal.py` 的换入日志（实例里的 `.yb-setup-journal.json`，每条记最终路径、备份、原来那份的内容指纹、换没换、还原没还原），备份打硬链接不复制，回滚只用 rename 和 unlink；`current` 留到 release 目录落地后先软链到临时名再 rename 切过去。日志按白名单整份校验，有一处不合格就整份不动；回滚前 `through_links` 把要经过的路径从实例根逐级看一遍，哪一级是软链也整份不动。
+  - 启动前回滚：scaffold 生成的服务单元用 `ExecStartPre=-` 调 `scripts/recover_install.py`（只用标准库，不 import bridge），有残留日志先按它回滚，脚本没了、没还原干净都不挡服务启动；向导和 `scaffold.py` 拿到实例锁后先做同一件事。日志还在就是上次安装或升级没收尾，bridge 启动后用 `setupjournal.leftover_lines()` 只读它，在给主人的第一条消息和 `/status` 里说清。
+  - 向导的写入层：实例 `config.json` 的局部改动只经 `fsio.patch_json`；直接写进实例的凭据走 `wfpath.write_atomic_under`、`fchmod_under`（`open_rel` 等逐级 `O_NOFOLLOW` 的助手从实例根往下打开，上级目录是软链、文件是软链或硬链接都拒）；凭据不进暂存目录，换入完成后以 0600 直接写进实例。外来软链、硬链接的凭据、凭据路径要经过软链上级目录，这三种布局开工前就拒，实例一个字节不动。
+  - 不稳的测试：`tests/bases.py` 的 `wait_until(test, cond, timeout, interval)` 按条件轮询到满足或超时，超时算断言失败；原先按固定时间等的几处测试改用它。
+  - 升级时失败的文件重跑：`upgrade.run_tests` 每个测试文件一个进程、最多 3 个一起跑，第一遍没过的文件逐个单独重跑一次。重跑过了的记进 `retried_green`，随升级状态的 `flaky_tests` 在回执里提醒；两次都没过才按 `upgrade.test_retry_failed_file` 停在“跑测试”。
+  - repos/roles 迁移：`scaffold.drop_harness_lists()` 经 `fsio.patch_json` 只删 `tasks.agents.<家>` 下的 `repos`、`roles`，别的字节不动；只写了这两个键的那一家删完留 `{}`（仍是主人显式配过），`tasks.agents.devin.cloud.repos` 不动。删掉的键记进生成记录，`/upgrade` 回执带说明；`agents._in_repo` 和可用清单、选用、缺省里的名单闸门去掉，`in_repo` 键留着恒为 true。
+  - 体验批 C：`tasks.py attach 短名#N` 进只给主人的操作表，命令行经身份套接字问服务，bridge 用 `SO_PEERCRED` 拿来访进程号、在自己的登记表里找到这一轮，只认服务启动这一轮时写下的“主人私聊”标记，环境变量不看。`/why` 的决策记录经 `fold_detail` 折叠（默认 3 条，`全部` 展开最多 20 条），企微没有折叠，走单独的详情消息。
 - 5.1.1（2026-12-08）按 CHANGELOG 5.1.1。仓库扫描类测试统一走 `tests/bases.py` 的 `repo_files`（`git ls-files`），`/upgrade` 在源码检出里有未跟踪目录时不再停在“跑测试”；成员键兼容测试用 `release_before("5.1.0")` 钉老版本。
 - 5.1.0（2026-12-08）按 CHANGELOG 5.1.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.1.0`。
   - 成员名字和引用：成员表的键是永久内部标识，显示名是 `display`；`members.resolve`、`locate`、`display` 是名字入口。`perms.to`、定时任务和触发器的“发给”、范围文件里机器读的“发给”存键，`/member rename` 只改 `display`；任务书按名字认到比任务晚建的人时不投递，交上级，写 `=键` 是明确指人。
