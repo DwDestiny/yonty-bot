@@ -4,9 +4,10 @@ Input:  test_accept_flow 的临时实例；更新源、npm、决策后端都是�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, sys, threading, time, unittest, urllib.error
+import json, os, subprocess, sys, threading, time, unittest, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
+import test_updates_pure as P
 
 
 class Base(unittest.TestCase):
@@ -86,6 +87,70 @@ class UpdatesTest(Base):
         self.tick(); self.assertEqual(len(self.ups), 1); self.tick(); self.assertEqual(len(self.ups), 1, '没升成的不再自动试')
         self.u.check_bot = lambda m: {'current': '3.2.0', 'latest': '3.2.2', 'changes': '', 'manual': '先改配置'}
         self.tick(); self.assertEqual(len(self.ups), 1); self.assertIn('先改配置', self.told[-1])
+
+    # ---------- 自动更新批 B 第 1 条：产品自身的新版提醒 ----------
+    def source(self, notes):
+        """一个源码仓库加它的远端：在用的那版是 5.2.0（或 meta 写的版本），远端已经是 5.3.1。"""
+        d, bare = self.e.base / 'src', self.e.base / 'src.git'
+        git = lambda *a, cwd=None: subprocess.run(['git', *a], cwd=cwd, capture_output=True, text=True, check=True)
+        git('init', '-q', '--bare', str(bare)); git('init', '-q', '-b', 'main', str(d))
+        (d / 'UPGRADE.json').write_text(json.dumps({'wait_below': '5.2.0', 'notes': notes}), encoding='utf-8')
+        (d / 'CHANGELOG.md').write_text('# 更新日志\n\n## [5.2.0] - 2026-12-08\n\n### 新增\n- 旧的要点\n', encoding='utf-8')
+        (d / 'VERSION').write_text('5.2.0\n', encoding='utf-8')
+        git('add', '-A', cwd=d); git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', '5.2.0', cwd=d)
+        git('remote', 'add', 'origin', str(bare), cwd=d); git('push', '-q', '-u', 'origin', 'main', cwd=d)
+        old = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=d, capture_output=True, text=True).stdout.strip()
+        (d / 'VERSION').write_text('5.3.1\n', encoding='utf-8')
+        (d / 'CHANGELOG.md').write_text('# 更新日志\n\n## [5.3.1] - 2026-12-20 **升级会等任务跑完**\n\n### 新增\n- 要点一\n- 要点二\n- 要点三\n- 要点四\n\n### 修复\n- 修了一处\n'
+                                    '\n## [5.3.0] - 2026-12-15 **需要人工步骤**\n\n### 变更\n- 上一版的要点\n\n## [5.2.0] - 2026-12-08\n\n### 新增\n- 旧的要点\n', encoding='utf-8')
+        git('add', '-A', cwd=d); git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', '5.3.1', cwd=d)
+        git('push', '-q', 'origin', 'main', cwd=d)
+        return {'source': str(d), 'version': '5.2.0', 'commit': old}
+
+    def test_check_bot_reads_version_upgrade_json_and_changelog(self):
+        m = P.load('updates'); meta = self.source({'5.3.0': '先改配置'})
+        x = m.check_bot(meta)
+        self.assertEqual((x['current'], x['latest'], x['wait'], x['manual']), ('5.2.0', '5.3.1', False, '先改配置'))
+        self.assertEqual(x['points'], ['要点一', '要点二', '要点三'])   # 只要这一版的前三条，不要别的版本那一节的
+        meta['version'] = '5.1.0'; self.assertTrue(m.check_bot(meta)['wait'])   # 在用的低于 wait_below：升级要等任务
+
+    def test_check_bot_unreachable_keeps_last_result_and_only_logs(self):
+        self.u.check_bot = lambda m: {'current': '5.2.0', 'latest': '5.3.0', 'changes': '', 'manual': '', 'wait': False, 'points': ['旧的要点']}
+        self.u.put(last=0); self.u.check({'version': '5.2.0'}); self.assertEqual(self.u.state()['info']['yonty-bot']['points'], ['旧的要点'])
+        def bad(m): raise RuntimeError("取不到源码仓库的更新：断网")
+        self.u.check_bot = bad
+        with self.assertLogs('bridge', level='WARNING') as logs: self.u.put(last=0); self.u.check({'version': '5.2.0'})
+        self.assertEqual(len(logs.records), 1); self.assertIn('update check yonty-bot failed', logs.records[0].getMessage())
+        self.assertEqual(self.u.state()['info']['yonty-bot']['latest'], '5.3.0')   # 上次的结果还在
+        self.assertEqual(self.told, [])
+
+    def test_disabled_means_no_check_at_all(self):
+        self.u.check_bot = lambda m: self.fail('updates.enabled 关了就不查')
+        self.u.put(last=0); self.u.tick({'enabled': False}, {}, lambda: True, lambda t: True, lambda: None)
+
+    def test_bot_itself_is_told_once_with_points_wait_manual_and_how(self):
+        self.u.check_bot = lambda m: {'current': '5.2.0', 'latest': '5.3.0', 'changes': '', 'manual': '先改配置', 'wait': True, 'points': ['要点一', '要点二']}
+        self.tick(); self.tick()
+        self.assertEqual((len(self.told), self.ups), (1, []), '缺省只提醒，不自己升')
+        text = self.told[0]
+        for w in ('5.2.0 → 5.3.0', '要点一', '要点二', '升级要等在跑的任务结束', '有人工步骤：先改配置', '发 /upgrade 升'): self.assertIn(w, text)
+        self.u.check_bot = lambda m: {'current': '5.2.0', 'latest': '5.3.1', 'changes': '', 'manual': '', 'wait': False, 'points': []}
+        self.tick()
+        self.assertEqual(len(self.told), 2); self.assertIn('升级不用等在跑的任务，没有人工步骤。发 /upgrade 升', self.told[1])
+
+    def test_bot_lines_follow_instance_language(self):
+        x = {'current': '5.2.0', 'latest': '5.3.0', 'manual': '', 'wait': False, 'points': ['point one']}
+        self.assertEqual(self.u.bot_lines(x, 'en'), ['· yonty-bot 5.2.0 → 5.3.0', '  · point one',
+                                                    'The upgrade does not wait for running tasks; no manual steps. Send /upgrade to upgrade'])
+
+    def test_changelog_points_only_that_section_and_shortened(self):
+        ch = '# 更新日志\n\n## [1.2.3] - 2026-01-01\n\n### 新增\n- ' + '很长的要点' * 60 + '\n- 第二条\n- 第三条\n- 第四条\n\n## [1.2.2]\n- 旧版本的要点\n'
+        pts = self.u.changelog_points(ch, '1.2.3')
+        self.assertEqual((len(pts), pts[1:]), (3, ['第二条', '第三条'])); self.assertTrue(len(pts[0]) <= 161 and pts[0].endswith('…'), pts[0])
+        self.assertEqual(self.u.changelog_points(ch, '1.2.2'), ['旧版本的要点'])
+        self.assertEqual(self.u.changelog_points(ch, '9.9.9'), []); self.assertEqual(self.u.changelog_points('', '1.2.3'), [])
+        self.assertEqual(self.u.changelog_points('## [1.2.3]\n- 安装向导：一条命令装好。它按固定顺序走七步。还有第三句。\n', '1.2.3'),
+                         ['安装向导：一条命令装好。它按固定顺序走七步。还有第三句。'])   # 不超过宽度就整条留着
 
     def test_interrupted_install_goes_back(self):
         self.have['lark-cli'] = '0.0.0'; self.u.put(doing={'tool': 'lark-cli', 'from': '1.0.1', 'to': '1.0.5'})

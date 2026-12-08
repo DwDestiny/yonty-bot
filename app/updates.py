@@ -33,6 +33,14 @@ def tr(key, **kw):
     return i18n.tr(i18n.language(inst_cfg()), key, **kw)
 
 
+def _i18n():
+    spec = importlib.util.spec_from_file_location("fcb_i18n_updates", os.path.join(ROOT, "i18n.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+i18n = _i18n()
+
+
 def inst_cfg():
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
@@ -106,13 +114,42 @@ def check_bot(meta):
     if rc: raise RuntimeError("取不到源码仓库的更新：" + out[-200:])
     g = lambda *a: run(["git", "-C", src, *a])[1].strip()
     new = ver(g("show", "@{u}:VERSION"))
-    notes = {}
-    try: notes = json.loads(g("show", "@{u}:UPGRADE.json")).get("notes") or {}
+    notes, wait = {}, ""
+    try: up = json.loads(g("show", "@{u}:UPGRADE.json")); notes, wait = up.get("notes") or {}, up.get("wait_below") or ""
     except ValueError: pass
     cur = meta.get("version") or ""
     manual = [v for v in notes if newer(v, cur) and not newer(v, new)]
     return {"current": cur, "latest": new, "changes": g("log", "--format=%s", f"{meta.get('commit') or 'HEAD'}..@{{u}}")[:600],
-            "manual": "；".join(notes[v] for v in manual)}
+            "manual": "；".join(notes[v] for v in manual), "wait": newer(wait, cur),
+            "points": changelog_points(g("show", "@{u}:CHANGELOG.md"), new)}
+
+def gist(text, width=160):
+    """一条要点太长时只留到一句完（按句号切），切不出一句就截断加省略号。"""
+    s = re.sub(r"\s+", " ", text or "").strip()
+    if len(s) <= width: return s
+    head = s[:width]; end = max(head.rfind("。"), head.rfind(". "))
+    return head[:end + 1] if end >= width // 4 else head.rstrip() + "…"
+
+def changelog_points(text, version, n=3, width=160):
+    """CHANGELOG 里 [version] 那一节的前 n 条要点：只认 "- " 开头的条目，到下一节（下一个 "## ["）为止。找不到这一节给空表。"""
+    m = re.search(r"^## \[" + re.escape(version or "") + r"\][^\n]*\n(.*?)(?=^## \[|\Z)", text or "", re.S | re.M)
+    out = []
+    for line in (m.group(1) if m else "").splitlines():
+        if not line.startswith("- "): continue
+        out.append(gist(line[2:], width))
+        if len(out) == n: break
+    return out
+
+def lang(): return i18n.language(inst_cfg())
+
+def tr(key, **kw): return i18n.tr(lang(), key, **kw)
+
+def bot_lines(x, lang_="zh"):
+    """产品自身有新版时提醒的那几行：从哪版到哪版、CHANGELOG 这一版的前几条、升的时候等不等任务、有没有人工步骤、怎么升。"""
+    t = lambda key, **kw: i18n.tr(lang_, key, **kw)
+    out = [t("upd.bot_head", cur=x.get("current") or "?", new=x["latest"])] + [t("upd.bot_point", text=p) for p in x.get("points") or []]
+    return out + [t("upd.bot_wait" if x.get("wait") else "upd.bot_nowait") + t("upd.bot_sep")
+                  + (t("upd.bot_manual", notes=x["manual"]) if x.get("manual") else t("upd.bot_nomanual")) + t("upd.bot_how")]
 
 def check(meta):
     """查一遍。某一项查不到只写日志，保留上次的结果。"""
@@ -245,6 +282,7 @@ def tick(cfg, meta, idle, tell, upgrade):
     if asks:
         lines = ["有新版："]
         for name, k, x in asks:
+            if name == "yonty-bot": lines += bot_lines(x, lang()); continue
             how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else f"发 /updates up {name} 装"
             lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (f"。要人工做：{x['manual']}" if x.get("manual") else ""))
             if x.get("changes") and name == "yonty-bot": lines += ["  " + l for l in x["changes"].splitlines()[:5]]
