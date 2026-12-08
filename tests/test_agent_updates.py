@@ -891,7 +891,7 @@ class OneInstallTest(Base):
 
     def test_claim_is_released_when_the_background_roll_does_not_start(self):
         """命令先认领、再交给后台线程；线程里发现这家有任务在跑、没开始装：锁放掉，也不算试过，之后照常能再发。"""
-        answers = [[], ['proj#3'], [], []]
+        answers = [[], ['proj#3'], [], [], []]   # 命令查一次、后台预查一次；再发：命令一次、后台预查一次、切换之前再一次
         running = lambda n: answers.pop(0)
         self.assertEqual(self.au.request_update('devin', self.conf, running, {}, lambda t: self.told.append(t), self.decide)[0], True)
         self.assertTrue(self.wait(lambda: self.told)); self.assertFalse(self.entered.is_set(), '没开始装')
