@@ -446,12 +446,15 @@ class AutoUpdateTest(Base):
     def test_running_task_defers_start_then_manual_update_uses_same_isolated_path(self):
         """3：这家有任务在跑时不开始、不中断；跑完后再来。主人 /agents update 走同一条隔离装法。"""
         self.latest['pi'] = '1.8.0'
-        self.running['pi'] = ['proj#3']
+        running = self.e.task(agent='pi', status='running')
+        ref = self.e.t.ref(running)
+        self.assertIn(ref, self.b.agents_running('pi'), '前提：服务自己看得到这家有任务在跑')
         self.tick()
         self.assertFalse(self.npm_installs(), '有任务在跑就开始装了')
         self.assertFalse(self.hist('pi'), '没开始就不该记“试过”')
-        self.running['pi'] = []
-        out = self.cmd('/agents update pi')
+        self.e.t.update(running['id'], status='done', finished=time.time())
+        self.assertNotIn(ref, self.b.agents_running('pi'), '前提：任务跑完后服务看得到这家空下来了')
+        out = self.service_cmd('/agents update pi')
         self.assertIsNotNone(out)
         self.assertTrue(self.npm_installs(), '主人命令也该走独立目录装法')
         self.assertFalse([r for r in self.pi_calls() if 'update' in r['argv']])
