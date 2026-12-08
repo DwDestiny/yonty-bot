@@ -118,6 +118,11 @@ def history(row):
         d = state(); d["history"] = (d["history"] + [row])[-HISTORY:]; save(d)
 
 
+def record(name, old, now, ok, steps, kind=""):
+    """更新历史的一行，各家各条路（闭环、原地更新、议题、演练、升级后自测）都经这里写。"""
+    history({"ts": time.time(), "agent": name, "from": old, "to": now, "ok": ok, "steps": steps, **({"kind": kind} if kind else {})})
+
+
 # ---------- 清单 ----------
 def entries():
     """deps.json 里带 agent 的项：名字 -> {label, bin, latest, update, probe, note}。这些项没有 cmd 键，老版本的 upgrade.py 不把它们当必装的系统依赖。"""
@@ -645,7 +650,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
     finally:
         note(name, rolling=None, tried=sorted(set(a.get("tried") or []) | {new}))
     bad = probe_reason(steps)
-    history({"ts": time.time(), "agent": name, "from": old, "to": got if done and not back else old, "ok": done and not back, "steps": steps, "kind": "isolated"})
+    record(name, old, got if done and not back else old, done and not back, steps, "isolated")
     if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
         rolled = updates.rollback() if name == "claude" and updates else ""
         if name != "claude":
@@ -704,7 +709,7 @@ def update(name, agents_conf, running, meta, decide=None):
         if name != "claude": gate.release()
     bad = next((s for s in steps if not s["ok"]), None)
     probe_bad = next((s for s in steps if s["step"] == "探针" and not s["ok"]), None)
-    history({"ts": time.time(), "agent": name, "from": old, "to": now, "ok": bad is None, "steps": steps})
+    record(name, old, now, bad is None, steps)
     if probe_bad and probe_bad.get("pause", True):
         reason = f"更新后自检没过：探针，{probe_bad['detail']}"
         rolled = updates.rollback() if name == "claude" and updates and hasattr(updates, "rollback") else ""   # Claude Code 有上一版可退：退回去，不暂停
@@ -878,7 +883,7 @@ def issue_send(name, lang="zh"):
     if not gh or run([gh, "auth", "status"], 30)[0]: return tr("agents.issue.gh_missing", lang, path=path)
     rc, out = run([gh, "issue", "create", "--repo", repo, "--title", tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "--body-file", path], 60)
     if rc: return tr("agents.issue.gh_failed", lang, tail=tail_text(out, 300))
-    history({"ts": time.time(), "agent": name, "from": fail.get("from") or "", "to": fail["v"], "ok": True, "steps": [], "kind": "issue"})
+    record(name, fail.get("from") or "", fail["v"], True, [], "issue")
     return tr("agents.issue.submitted", lang, url=next((w for w in out.split() if w.startswith("http")), repo))
 
 
@@ -894,7 +899,7 @@ def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     conf, v = (agents_conf or {}).get(name), installed(name, (agents_conf or {}).get(name))
     steps = probe_steps(name, conf, agents_conf, want=v, lang=lang)
     bad = next((x for x in steps if x["ok"] is not True), None)
-    history({"ts": time.time(), "agent": name, "from": v, "to": v, "ok": bad is None, "steps": steps, "kind": "drill"})
+    record(name, v, v, bad is None, steps, "drill")
     text = tr("agents.drill.head", lang, label=label(name), v=v or "?") + "\n" + "\n".join(step_lines(steps, lang))
     if not bad: return text
     note(name, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
@@ -909,7 +914,7 @@ def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
         conf, v = (agents_conf or {}).get(n), installed(n, (agents_conf or {}).get(n))
         steps = probe_steps(n, conf, agents_conf, want=v, lang=lang)
         bad = next((x for x in steps if x["ok"] is not True), None)
-        history({"ts": time.time(), "agent": n, "from": v, "to": v, "ok": bad is None, "steps": steps, "kind": "after-upgrade"})
+        record(n, v, v, bad is None, steps, "after-upgrade")
         lines.append(tr("agents.after_upgrade.line", lang, label=label(n), result="\n".join("  " + x for x in step_lines(steps, lang))))
         if bad:
             note(n, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
