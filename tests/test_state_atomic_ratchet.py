@@ -424,8 +424,8 @@ REGISTRY = (
     ('L', 'app/agent_updates.py', 'update', 'gate = updates.busy if updates else threading.Lock()',
      '同一时间只更新一个程序的互斥，产品里走的是 updates.busy（bridge 加载这个模块时就接上了 updates）。'
      '冒号后面是没接上 updates 时的退路：每次现起一把新锁，谁也挡不住，等于不互斥；bridge 起的实例和测试夹具都走不到它'),
-    ('L', 'app/agents.py', 'devin_acp', 'nid, lock = [0], threading.Lock()',
-     '一个 Devin 会话里多线程往同一个 stdin 写 JSON-RPC 的互斥；管道是进程内的东西，没有文件'),
+    ('L', 'app/acp.py', '__init__', 'self.q, self._send_lock, self._nid, self._closed = queue.Queue(), threading.Lock()',
+     '一个 ACP 会话里多线程往同一个 stdin 写 JSON-RPC 的互斥；管道是进程内的东西，没有文件'),
     ('L', 'app/agents.py', '<module>', '_CAT_LOCK = threading.RLock()',
      DEBT_LOCK + '模型清单缓存 state/agents-models.json 的读-改-写只有这把进程内的锁，没有 flock。服务进程在 /agents use、/agents default 里写它，'
      '任务进程冷启动补探测时也写它：两边同时读改写，后写的把先写的整份盖掉，丢的可能是主人刚定的缺省模型或一次探测结果。'

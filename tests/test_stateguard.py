@@ -102,7 +102,6 @@ POPEN_INVENTORY = {
     ('bridge_perms.py', 'event_loop'): '权限卡片事件子进程（非模型）',
     ('agent_updates.py', 'run_group'): '智能体更新后的护栏自检探针',
     ('agent_updates.py', 'acp_probe'): '智能体更新后的 ACP 自检探针',
-    ('agents.py', 'devin_acp'): 'Devin 本地或云端会话的实际子进程',
     ('agents.py', '_spawn_group'): '智能体子进程共用的启动入口：自成进程组，超时或判出不对时整组杀掉（它起的子进程、孙进程不能留下）。两种用处。'
                                    ' (1) 智能体自动发现的只读清单/登录子命令（_cli_meta：agy models、devin auth status、devin models list）：不是模型会话、不带提示词、由服务进程直接起、不进箱。'
                                    '无 shell，stdin 关闭，stdout/stderr 写匿名临时文件（stdout 最多读 cap 字节、stderr 最多读 64000 字节）；未传 env/cwd，被起进程继承服务进程环境和实例根工作目录，'
