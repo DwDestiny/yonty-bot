@@ -167,7 +167,7 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge
         oc = ((r.get('result') or {}).get('outcome') or {})
         pick = next((o for o in options_ if o.get('optionId') == oc.get('optionId')), {})
         got = pick.get('kind') if oc.get('outcome') == 'selected' else 'cancelled'
-        rec('perm_answer', rid=rid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
+        rec('perm_answer', rid=rid, toolCallId=cid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
         if (dec is None or dec.get('decision') == 'allow') and got in ('allow_once', 'allow_always'): run_tool(name, use_n)
     allowed = (dec is None or dec.get('decision') == 'allow') and (not ask or got in ('allow_once', 'allow_always'))
     note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if allowed else 'failed'})
