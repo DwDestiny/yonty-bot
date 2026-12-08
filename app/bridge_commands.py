@@ -886,7 +886,8 @@ def service_command(ev):
         if not arg: return br.status_text(ev)
         try: return tasks.diag_text("" if arg == "log" else arg)
         except LookupError as e: return str(e)
-    full_list = text in ("/members 全部", "/members all")   # 文字版的全部介绍（成员多时卡片每人只写一行）
+    parts = text.split()
+    full_list = len(parts) == 2 and parts[0] == "/members" and tasks.i18n.canon("scope", parts[1]) == "all"   # 文字版的全部介绍（成员多时卡片每人只写一行）
     if full_list: text = "/members"
     if text == "/member" or text.startswith("/member "):   # /member rename 旧名字 新名字：主人给成员改名（#134），服务直接办，不经模型
         if not owner: return tasks.tr("member.rename_owner", owner=br.owner_as(False))
