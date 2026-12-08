@@ -326,9 +326,16 @@ class Claude:
 
     def __init__(self, conf=None): self.conf = conf or {}
 
+    def bin(self):
+        """Claude Code 在用的那一份程序：任务开工时记下的（pinned）优先，它也会被自动换；否则按 claude 在 PATH 的绝对项里找——排在最前的是 updates.py
+        换上的独立目录版。找不到返回空串（起程序时照旧按名字写，跟以前一样）。"""
+        p = _pinned(self) or _which_secure("claude")
+        return os.path.realpath(os.path.expanduser(p)) if p else ""
+
     def session_command(self, tk, t):
-        """Claude 自己的会话命令；模型、思考档、角色禁用的工具、常驻提示词整个任务不变。"""
+        """Claude 自己的会话命令；模型、思考档、角色禁用的工具、常驻提示词整个任务不变。程序写绝对真实路径（bin()）：开工时记下的那一份。"""
         cmd = tk.claude_args(tk.rules_for_task(t))
+        if (b := self.bin()): cmd[0] = b
         if t.get("model"): cmd += ["--model", t["model"]]
         if t.get("effort"): cmd += ["--effort", t["effort"]]
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
@@ -3484,7 +3491,7 @@ def get(tk, t):
 
 
 def pin_path(ag):
-    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。
+    """开工时记进任务记录的程序路径：这家按 bin()（Pi 按 cli()，Claude Code 也按 bin()：PATH 最前的独立目录版）现在解析出来的那一份。按 cmd 起的家不记（它的程序不走这条查法）。
     解析程序路径出了错就让它抛出去：这里不吞——同一个查法下一步起程序还要用，路径都解析不出的任务本来也开不了工。"""
     if isinstance(ag.conf.get("cmd"), list) and ag.conf["cmd"]: return ""
     if callable(getattr(ag, "bin", None)): return _exe(ag.bin())

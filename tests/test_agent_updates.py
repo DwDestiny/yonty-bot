@@ -1037,6 +1037,27 @@ class TaskPinTest(Base):
         self.assertEqual(self.ag.get(self.b.tasks._me(), {'agent': 'devin', 'prog': {'agent': 'devin', 'path': self.bins['devin']}}).bin(), os.path.realpath(self.bins['devin']))
         self.assertEqual(self.ag.pin_path(self.ag.ZCode({'cmd': ['zcode'], 'model': 'm'})), '', '按 cmd 起的家不记')
 
+    def test_claude_tasks_also_keep_the_program_they_started_with(self):
+        """续做 2：Claude Code 也会被自动换——开工时同样记下用的程序路径（PATH 最前的独立目录版），任务命令写它的绝对路径；
+        换了以后在跑的任务后面每一轮（续跑、压缩都走 session_cmd）还用开工时那一份，新开的任务用新版。"""
+        ag, me = self.ag, self.b.tasks._me()
+        old, new = os.path.join(self.dir, 'c-old', 'claude'), os.path.join(self.dir, 'c-new', 'claude')
+        for p in (old, new): os.makedirs(os.path.dirname(p)); open(p, 'w').write('#!/bin/sh\n'); os.chmod(p, 0o755)
+        orig = os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        os.environ['PATH'] = os.path.dirname(old) + os.pathsep + orig   # 在用的那一份：updates.py 排在 PATH 最前的独立目录版
+        tid = self.e.task(status='running')['id']; t = self.b.tasks.load(tid); started = ag.get(me, t)
+        self.assertEqual(started.bin(), os.path.realpath(old)); self.assertFalse(getattr(started, 'pinned', ''), '还没记过：照现在的查法')
+        pin = ag.pin_path(started); self.assertEqual(pin, os.path.realpath(old), '开工时记下的就是在用的那一份程序')
+        self.assertEqual(self.b.tasks.session_cmd(dict(t, prog={'agent': 'claude', 'path': pin}))[0], os.path.realpath(old), '任务命令写的是记下的那一份的绝对路径，不按名字找')
+        self.b.tasks.update(tid, prog={'agent': 'claude', 'path': pin})   # tasks_run 开工那一下写的
+        os.environ['PATH'] = os.path.dirname(new) + os.pathsep + os.environ['PATH']   # 更新闭环换上了：updates.use_claude 把新版的目录排到 PATH 最前
+        self.assertEqual(self.b.tasks.session_cmd(self.b.tasks.load(tid))[0], os.path.realpath(old), '在跑的任务后面每一轮还用开工时那一份')
+        self.assertEqual(ag.Claude().bin(), os.path.realpath(new)); self.assertEqual(self.b.tasks.session_cmd(self.e.task(status='running'))[0], os.path.realpath(new), '新开的任务用新版')
+        self.b.tasks.update(tid, prog={'agent': 'agy', 'path': old}); self.assertEqual(self.b.tasks.session_cmd(self.b.tasks.load(tid))[0], os.path.realpath(new), '记号不是这家的：照现在的查法')
+        os.remove(new); self.assertEqual(ag.Claude().bin(), os.path.realpath(old), '新版目录没了（退回上一版）：PATH 最前又是旧版，照现在的查法')
+        os.environ['PATH'] = ''.join(p for p in orig.split(os.pathsep) if not p or not os.path.isabs(p))   # PATH 里没有绝对项：找不到程序
+        self.assertEqual(ag.Claude({}).bin(), ''); self.assertEqual(ag.Claude({}).session_command(me, self.b.tasks.load(tid))[0], 'claude', '找不到就照旧按名字写（跟以前一样），不写一个起不来的路径')
+
     def test_an_old_pin_whose_file_is_gone_falls_back_to_the_version_in_use(self):
         t = self.e.task(agent='agy', status='running'); self.b.tasks.update(t['id'], prog={'agent': 'agy', 'path': self.old})
         new = self.switch_agy()
