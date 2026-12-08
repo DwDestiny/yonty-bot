@@ -593,16 +593,9 @@ def _own_pgid():
 
 
 def _kill_group(pgid):
-    """停一个进程组：先 SIGTERM（ACP 外壳有机会发 session/cancel），最多等 5 秒再 SIGKILL。
-    要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。"""
+    """杀一个进程组（SIGKILL；零工具单轮停的是不可信程序，不给 SIGTERM 处理器跑的机会）。要杀的组就是我们自己所在的组时不杀、返回 False：
+    宁可这一轮按失败交回，也绝不杀到护栏自己。组已经不在是收尾的正常抢尾；别的错误交给调用方写进失败原因。"""
     if not pgid or pgid == _own_pgid(): return False
-    try: os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError: return True
-    end = time.time() + 5
-    while time.time() < end:
-        try: os.killpg(pgid, 0)
-        except ProcessLookupError: return True
-        time.sleep(0.05)
     try: os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError: pass
     return True
