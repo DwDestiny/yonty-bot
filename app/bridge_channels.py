@@ -1,15 +1,17 @@
-"""通道：飞书（lark-cli 收发、事件、飞书任务和看板）和企业微信（wecom_gateway.mjs 子进程）的收发。
+"""通道的底层传输：飞书起 lark-cli（收事件、发消息、表情回应、飞书任务和看板），企业微信起 wecom_gateway.mjs 子进程。
 
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
-Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
+Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到。
+        回复、往会话发、私聊主人的做法在 app/channels/ 的渠道对象里；这里的 reply、wecom_reply 只是一行转发，
+        lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
 import json, os, re, subprocess, time
 
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_trim", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 
 def lark(args, stdin=None, timeout=60):
@@ -44,8 +46,8 @@ def react(message_id, emoji=None):
 
 
 def delivered_mark(ev):
-    """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。飞书以外的渠道、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
-    if ev.get("channel") == "wecom" or not ev.get("message_id") or not br.FEISHU_ON: return False
+    """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。渠道不支持表情回应、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
+    if not br.channels.of(ev).caps.reactions or not ev.get("message_id") or not br.FEISHU_ON: return False
     return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI))
 
 
@@ -60,22 +62,11 @@ def no_at_all(text):
 
 
 def reply(ev, text, in_thread, key=None):
-    """回复 ev 那条消息。key：同一条消息要回多次时（长任务的进度）用不同的 key，否则飞书按幂等键去重。"""
+    """回复 ev 那条消息，做法由消息来的渠道定（app/channels/）。key：同一条消息要回多次时（长任务的进度）用不同的 key，否则飞书按幂等键去重。"""
     fake = br.fake_im() if hasattr(br, "fake_im") else None
     if fake is not None: return fake._process_reply(ev, text, in_thread, key=key)
     if br.FAKE_ON: return False   # 半开的假实例失败关闭：不回真渠道
-    if ev.get("channel") == "wecom": return br.wecom_reply(ev, text)
-    text = text.strip() or "（空回复，再问一次？）"
-    text = br.no_at_all(text)
-    if len(text) > br.MAX_REPLY_CHARS:
-        text = text[:br.MAX_REPLY_CHARS] + "\n\n……太长了，后面截掉了。"
-    if ev.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
-        return br._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", ev["reply_chat"], "--markdown", "-",
-                              "--idempotency-key", ("fcb-" + (key or "") + ev["message_id"])[:50]], text)
-    args = ["im", "+messages-reply", "--as", "bot", "--message-id", ev["message_id"], "--markdown", "-",
-            "--idempotency-key", ("fcb-" + (key or "") + ev["message_id"])[:50]]
-    if in_thread: args.append("--reply-in-thread")
-    return br._lark_post(args, text)
+    return br.channels.of(ev).reply(ev, text, in_thread, key=key)
 
 
 def _lark_post(args, text):
@@ -109,17 +100,9 @@ def wecom_send(cmd):
     return True   # 交给网关了；真正发没发出去看日志 wecom sent 行
 
 
-def wecom_trim(text):
-    b = text.encode("utf-8")
-    if len(b) <= br.WECOM_MAX_BYTES: return text
-    return b[:br.WECOM_MAX_BYTES - 200].decode("utf-8", "ignore") + "\n\n……太长了，后面截掉了。"
-
-
 def wecom_reply(ev, text):
-    text = (text or "").strip() or "（空回复，再问一次？）"
-    text = re.sub(r"<@all>|@all\b", "@所有人", text)   # 不许 @所有人
-    br.wecom_send({"op": "reply", "msgid": ev["message_id"], "content": br.wecom_trim(text)})
-    return None
+    """按消息来的渠道回复（现在的调用方只有企微消息）；做法在渠道对象里，和 reply(ev, text, False) 一样。"""
+    return br.reply(ev, text, False)
 
 
 def wecom_event(raw):
