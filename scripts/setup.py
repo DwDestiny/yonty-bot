@@ -7,6 +7,7 @@ Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py�
         中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
         已有实例在换入之前一个字节不动。向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉；
         state/ 里向导不碰的条目和 _tmp、node_modules、chat-ws 里面的不查（见 Wizard.link_check）。
+        凭据路径（企微等，实例里、实例外都算）必须是绝对路径、任何一段都不是 . 或 ..，预检和写入用同一个路径字面：带 . 或 .. 的开工前就拒，让主人改 config.json。
         向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
@@ -1102,11 +1103,20 @@ class Wizard:
         别的条目（多出来的文件、目录、.0009-attacker 这种）拒；每个 release 里再按 scaffold 的清单核链接（release_links）。
         extra 点名的文件（凭据）是向导直接写的：它要经过的每一级上级目录都不能是软链——实例里的从实例根往下看，实例外的（自定义的绝对路径）从 / 往下看
         （以前实例外的直接跳过，父目录是软链要到换入之后写凭据时才拒）；现有文件有硬链接也拒（改权限会连实例外那份一起改）。
-        写入时 wfpath 的逐级助手再拒一遍，这里是为了开工前就说清、实例一个字节不动。"""
-        bad, stray = [], []
+        写入时 wfpath 的逐级助手再拒一遍，这里是为了开工前就说清、实例一个字节不动。
+        extra 点名的凭据路径还得是绝对路径、任何一段都不是 . 或 ..：预检照写的字面逐级看，写入层先化简 ..，带 .. 的两边走的不是同一条路
+        （第十四轮复现：missing/../credlink/x.json 预检在 missing 处停扫，漏了化简后的软链父目录，换入之后写凭据才拒，config、current 已经换了）。
+        预检和写入用同一个路径字面，不各自化简；带 . 或 .. 的开工前就拒，改的是 config.json 里的那一段。"""
+        bad, stray, faulty = [], [], []
 
         def check(p):
             if os.path.islink(p): bad.append(self.T("setup.link_line", path=p, target=os.readlink(p)))
+
+        def path_faults(p):
+            """凭据路径本身不合要求的各处：不是绝对路径、哪一段是 . 或 ..。一类说一行（.. 和 . 各算一类），照原样点名整条路径。"""
+            parts = str(p).split(os.sep)
+            return ([] if os.path.isabs(p) else [self.T("setup.path_relative_line", path=p)]) + [
+                self.T("setup.path_dot_line", path=p, part=seg) for seg in ("..", ".") if seg in parts]
 
         def parent_links(p):
             """p 要经过的上级目录里，哪些是软链：实例里的从实例根往下看，实例外的（自定义到实例外的绝对凭据路径）从 / 往下看。
@@ -1142,14 +1152,19 @@ class Wizard:
                     for p, t in sorted(self.release_links(r).items()): check(p)
         for p in extra:
             check(p)
+            # 带 .. 或 . 的照旧把软链、硬链接也查一遍、逐条点名：改掉那一段之后还剩什么，一次说全。软链后面的 .. 物理上落到它指向的目录的上一级，
+            # 这里点的就是那一级（parent_links 照写的顺序看）；写入层化简后走的是另一条路，所以这类路径下面一并拒，不让两边各看各的
+            faulty += path_faults(p)
             for q in parent_links(p): bad.append(self.T("setup.link_parents_line", path=q, target=os.readlink(q), file=p))
             try: nlink = os.stat(p, follow_symlinks=False).st_nlink
             except OSError: nlink = 1
             if nlink > 1: bad.append(self.T("setup.hard_line", path=p, nlink=nlink))
-        if bad or stray:
+        if bad or stray or faulty:
             why = "\n".join(x for x in (self.T("setup.link_rejected", lines="\n".join(bad)) if bad else "",
-                                        self.T("setup.release_rejected", lines="\n".join(self.T("setup.release_line", path=p) for p in stray)) if stray else "") if x)
-            how = "\n".join(x for x in (self.T("setup.link_how") if bad else "", self.T("setup.release_how") if stray else "") if x)
+                                        self.T("setup.release_rejected", lines="\n".join(self.T("setup.release_line", path=p) for p in stray)) if stray else "",
+                                        self.T("setup.path_rejected", lines="\n".join(faulty)) if faulty else "") if x)
+            how = "\n".join(x for x in (self.T("setup.link_how") if bad else "", self.T("setup.release_how") if stray else "",
+                                        self.T("setup.path_how") if faulty else "") if x)
             raise StepFailure(why, how)
 
     HOOK_LINKS = {"hooks/git": ("fcb-forward", "fcb-githook"), "hooks/git-owner": ("../git/fcb-forward", "../git/fcb-githook")}   # 和 scripts/scaffold.py 的 build_release 同一份形状
@@ -1474,8 +1489,10 @@ class Wizard:
         self.recover_journal(inst)      # 上次被打断的换入：先按日志回滚到换入前，再谈别的
         self.clean_residue(inst)
         existing = self.read_existing_config(inst)
+        # 凭据路径预检和写入用同一个字面（下面 vals 里放的、最后写凭据的都是它），不各自化简：带 . 或 .. 的在 link_check 里开工前就拒
+        credential = self.credential_path(inst, channel, existing)
         # 开工前（下面要写 lark-cli 的全局配置、建工作目录和暂存）：实例里有 scaffold 没建的软链接就拒，实例一个字节不动
-        self.link_check(inst, [self.credential_path(inst, channel, existing)])
+        self.link_check(inst, [credential])
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
         # 非交互模式没有真正待确认的人手输入；为了沿用原来的 owner_open_id 发现，允许先写全局配置。
@@ -1500,10 +1517,10 @@ class Wizard:
                 owner_default = existing.get("owner_open_id") or hints.get("owner_open_id") or ""
                 vals["owner_open_id"] = self.ask("owner_open_id", "generate", "setup.owner_open_id_prompt", default=owner_default)
                 vals["bot_open_id"] = self.ask("bot_open_id", "generate", "setup.bot_open_id_prompt", default=existing.get("bot_open_id") or validation.get("bot_open_id") or "")
-                vals["feishu_credentials_file"] = self.credential_path(inst, "feishu", existing)
+                vals["feishu_credentials_file"] = credential
             else:
                 vals["owner_userid"] = self.ask("owner_userid", "generate", "setup.owner_userid_prompt", default=existing.get("channels", {}).get("wecom", {}).get("owner_userid") or "")
-                vals["credentials_file"] = self.credential_path(inst, "wecom", existing)
+                vals["credentials_file"] = credential
         except BaseException:
             lark_err = self.restore_lark_config()
             if lark_err: self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)

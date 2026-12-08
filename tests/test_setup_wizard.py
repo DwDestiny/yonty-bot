@@ -353,7 +353,8 @@ class SetupWizardTest(unittest.TestCase):
         第十三轮的两处复现也在表里：企微凭据写到实例外的绝对路径、它的父目录（或再往上一级）是软链（以前实例外的路径预检直接跳过，
         换入之后写凭据时才拒，config、current 已经换了）；相对路径里软链后面的 ..（state/credlink/../wecom-credentials.json：
         以前 .. 先被化简掉，漏了那级软链，向导照样跑完）；releases/ 里不是 scaffold 起的条目（.0009-attacker、多出来的文件和目录、名字像 release
-        却是普通文件；以前点开头的整类跳过、普通文件不查）。"""
+        却是普通文件；以前点开头的整类跳过、普通文件不查）。第十四轮：凭据路径带 .. 或 .（实例外的 missing/../credlink/x.json：以前预检在 missing 处停扫，
+        漏了化简后的软链父目录，换入之后写凭据才拒，config、current 已经换了；现在一律开工前拒）。"""
         case = self.root / "case"; case.mkdir()
         self.inst, self.work = case / "inst", case / "work"
         self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())     # 真 scaffold：实例里有它自己建的那套链接
@@ -478,11 +479,26 @@ class SetupWizardTest(unittest.TestCase):
             ("release-stray-dir", lambda: (self.inst / "releases" / "notes").mkdir()),
             ("release-stray-file", lambda: put(self.inst / "releases" / "notes.txt", "x\n")),
             ("release-file-named-like-release", lambda: put(self.inst / "releases" / "0009-cafebabe123", "x\n")),
+            # 第十四轮：凭据路径带 .. 或 .（以前 missing/../credlink/x.json 预检在 missing 处停扫，漏了化简后的软链父目录，换入之后写凭据才拒）。
+            # 实例外的绝对写法（前面一段不在、再上一级是软链；路上没有软链）、带 . 的，实例里的相对写法：都开工前拒
+            ("credential-outside-dotdot-missing", lambda: ((other / "cred-real").mkdir(parents=True), os.symlink(other / "cred-real", other / "credlink"),
+                                                           set_wecom_credentials(str(other / "missing" / ".." / "credlink" / "wecom-credentials.json")))),
+            ("credential-outside-dotdot-plain", lambda: ((other / "cred-real").mkdir(parents=True), set_wecom_credentials(str(other / "cred-real" / ".." / "cred-real" / "wecom-credentials.json")))),
+            ("credential-outside-dot", lambda: ((other / "cred-real").mkdir(parents=True), set_wecom_credentials(str(other / "cred-real") + "/./wecom-credentials.json"))),   # 字符串拼：pathlib 的 / 会吞掉 . 段
+            ("credential-in-dotdot", lambda: ((self.inst / "state" / "credlink").mkdir(), set_wecom_credentials("state/credlink/../wecom-credentials.json"))),
+            ("credential-in-dot", lambda: set_wecom_credentials("state/./wecom-credentials.json")),
         ]
         hard_rows = {"credentials-hardlink"}   # 这几行放进的不是软链：硬链接的凭据；实例外凭据路径的上级软链（链接在实例外，foreign_links 看不见）；releases/ 里多出来的条目
         outside_rows, entry_rows = {"credential-outside-parent-link", "credential-outside-grandparent-link"}, {"release-dot-entry", "release-stray-dir", "release-stray-file", "release-file-named-like-release"}
+        # 只因凭据路径带 .. 或 . 就拒的几行（路上没有软链、没有硬链接）：→ 预检点名的那一段；dotted 是预检点名的整条路径（相对写法按实例目录拼出来的那个字面）
+        dot_rows = {"credential-outside-dotdot-missing": "..", "credential-outside-dotdot-plain": "..", "credential-outside-dot": ".", "credential-in-dotdot": "..", "credential-in-dot": "."}
+        dotted = {"credential-outside-dotdot-missing": other / "missing" / ".." / "credlink" / "wecom-credentials.json",
+                  "credential-outside-dotdot-plain": other / "cred-real" / ".." / "cred-real" / "wecom-credentials.json",
+                  "credential-outside-dot": str(other / "cred-real") + "/./wecom-credentials.json",   # 用字符串拼、不套 Path：pathlib 会吞掉 . 段
+                  "credential-in-dotdot": self.inst / "state" / "credlink" / ".." / "wecom-credentials.json",
+                  "credential-in-dot": str(self.inst / "state") + "/./wecom-credentials.json"}
         dir_rows = {"credential-parent-link", "credential-parent-link-dotdot"} | outside_rows   # 该说“换成普通目录”的：卡住的那一级是目录
-        wecom_rows = {"credential-parent-link", "credential-parent-link-dotdot"} | outside_rows   # 企微的自定义凭据路径
+        wecom_rows = {"credential-parent-link", "credential-parent-link-dotdot"} | outside_rows | set(dot_rows)   # 企微的自定义凭据路径
         wecom_answers = {"im": "wecom", "owner_userid": "owner1", "bot_id": "bot-1", "bot_secret": "wecom-secret-1"}
         for name, make in rows:
             for d in (self.inst, real_dir, other, self.work):
@@ -492,7 +508,7 @@ class SetupWizardTest(unittest.TestCase):
             shutil.copytree(base, self.inst, symlinks=True)
             make()
             planted, before, before_out = foreign_links(), tree(case), outside_state()
-            self.assertTrue(planted or name in hard_rows | outside_rows | entry_rows, "这一行没放进外来软链")
+            self.assertTrue(planted or name in hard_rows | outside_rows | entry_rows | dot_rows.keys(), "这一行没放进外来软链")
             self.scaffold_calls.clear(); self.quiet()
             got = self.run_wizard(self.answers(name="新名字", **(wecom_answers if name in wecom_rows else {})))
             err = self.err.getvalue()
@@ -511,11 +527,18 @@ class SetupWizardTest(unittest.TestCase):
                     stray = [p for p in (self.inst / "releases").iterdir() if p.name not in {x.name for x in (base / "releases").iterdir()}]
                     self.assertEqual(len(stray), 1, "这一行没在 releases/ 里放进条目")
                     self.assertIn(f"{stray[0]}：", err); self.assertIn("挪出 releases/ 后重跑", err); self.assertNotIn("怎么办：把上面每一条换成普通文件", err)
+                elif name in dot_rows:   # 只因凭据路径带 .. 或 . 就拒（路上没有软链、没有硬链接）：点名整条路径和那一段，实例外什么都没写
+                    self.assertIn(f"{dotted[name]}：凭据路径不能带 .. 或 .（有一段是 {dot_rows[name]}）", err)
+                    self.assertNotIn("换成普通", err)
+                    for d in (other, real_dir):
+                        self.assertEqual([p for p in d.rglob("*") if p.is_file()] if d.exists() else [], [])
                 else:
                     self.assertIn("换成普通目录后重跑" if name in dir_rows else "换成普通文件后重跑", err)
                     if name in outside_rows:   # 点名实例外那一级（从 / 一路看过来的那一条），实例外的真目录里什么都没写
                         alias = other / "cred-alias"; self.assertIn(f"{alias} → {other / 'cred-real'}（", err)
                         self.assertEqual([p for p in (other / "cred-real").rglob("*") if p.is_file()], [])
+                if name == "credential-parent-link-dotdot":   # 软链后面的 ..：软链照旧点名，.. 本身也拒
+                    self.assertIn("凭据路径不能带 .. 或 .（有一段是 ..）", err)
                 if name == "config-directory-rel":   # 无关的那份 JSON 还是 sentinel
                     self.assertEqual(json.loads(decoy.read_text(encoding="utf-8")), {"keep": "sentinel"})
                 if name == "credentials-hardlink":   # 点名这个文件有硬链接；实例外那份的权限还是 0644（outside_state 比过了）
@@ -547,6 +570,74 @@ class SetupWizardTest(unittest.TestCase):
         self.assertFalse(got["ok"]); self.assertEqual(got["failed_step"], "generate")
         self.assertEqual(tree(case), before, "开工前拒绝，实例却变了")
         self.assertIn(f"{self.inst / '_tmp'} → {victim}", self.err.getvalue())
+
+    def test_credential_path_with_dot_or_dotdot_is_refused_before_touching_anything(self):
+        """凭据路径带 .. 或 .：开工前拒、实例一个字节不动（复审第十四轮的复现：企微凭据写到实例外的绝对路径
+        <目录>/missing/../credlink/wecom-credentials.json，missing 不存在、credlink 是软链——写入层先把 .. 化简，预检却在 missing 处停扫，
+        漏了化简后的软链父目录，换入之后写凭据才拒，rc=1 而 config、current 已经换了）。
+        裁定：凭据路径必须是绝对路径，任何一段是 . 或 .. 就在预检拒收，原因说清“凭据路径不能带 .. 或 .”；预检和写入用同一个路径字面，不各自化简。
+        实例里的相对写法（state/credlink/../x.json）、实例外的绝对写法、带 . 的、路上根本没有软链的，都一样：generate 没过、实例和实例外逐字节不变、
+        不建工作目录、不留暂存目录、不跑 scaffold、secret 哪儿都没落盘。对照：不带 .. 和 . 的普通路径照常完成，凭据按 config 里写的那个字面写进去、一创建就是 0600。"""
+        case = self.root / "case"; case.mkdir()
+        self.inst, self.work = case / "inst", case / "work"
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())     # 真 scaffold：实例里有它自己建的那套链接
+        base, cfg, other = self.root / "base", self.inst / "config.json", self.root / "elsewhere"
+        shutil.copytree(self.inst, base, symlinks=True)
+        real, wecom = other / "cred-real", {"im": "wecom", "owner_userid": "owner1", "bot_id": "bot-1", "bot_secret": "wecom-secret-1"}
+
+        def set_credentials(value):
+            """config.json 里企微的自定义凭据路径。"""
+            c = json.loads(cfg.read_text(encoding="utf-8")); c["channels"]["wecom"]["credentials"] = value
+            cfg.write_text(json.dumps(c, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        def secret_on_disk():
+            return [p for d in (case, other) if d.exists() for p in d.rglob("*") if p.is_file() and not p.is_symlink() and b"wecom-secret-1" in p.read_bytes()]
+        shapes = [   # 名字 → （实例外怎么摆，config.json 里凭据路径的写法）
+            ("outside-missing-dotdot", lambda: os.symlink(real, other / "credlink"), str(other / "missing" / ".." / "credlink" / "wecom-credentials.json")),   # 复现的原样
+            ("outside-dotdot", lambda: None, str(real / ".." / "cred-real" / "wecom-credentials.json")),   # 路上没有软链也拒
+            ("outside-dot", lambda: None, str(real) + "/./wecom-credentials.json"),   # 用字符串拼：pathlib 的 / 会把 . 段吞掉
+            ("inside-dotdot", lambda: (self.inst / "state" / "credlink").mkdir(), "state/credlink/../wecom-credentials.json"),   # 相对写法按实例目录拼
+            ("inside-dot", lambda: None, "state/./wecom-credentials.json"),
+        ]
+        for name, arrange, value in shapes:
+            for d in (self.inst, other, self.work):
+                if d.is_symlink() or d.exists(): shutil.rmtree(d)
+            shutil.copytree(base, self.inst, symlinks=True)
+            real.mkdir(parents=True); arrange(); set_credentials(value)
+            shown = value if os.path.isabs(value) else os.path.join(self.inst, value)     # 预检点名的字面：相对写法按实例目录拼出来的那个
+            seg = ".." if ".." in shown.split(os.sep) else "."
+            before, before_out = tree(case), tree(other)
+            self.scaffold_calls.clear(); self.quiet()
+            got = self.run_wizard(self.answers(name="新名字", **wecom))
+            out, err = self.out.getvalue(), self.err.getvalue()
+            with self.subTest(shape=name):
+                self.assertNotIn("Traceback", out + err)
+                self.assertFalse(got["ok"], (out + err)[-1500:]); self.assertEqual(got["failed_step"], "generate")
+                self.assertEqual(tree(case), before, "开工前拒绝，实例却变了"); self.assertEqual(tree(other), before_out, "开工前拒绝，实例外的文件却变了")
+                self.assertFalse(self.work.exists(), "被拒了却建了工作目录")
+                self.assertEqual(self.scaffold_calls, [], "被拒了却跑了 scaffold")
+                self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
+                self.assertEqual(secret_on_disk(), [], "被拒了却把 secret 落了盘")
+                self.assertNotIn("实例已生成，但凭据没写进去", err)   # 不是换入之后才拒
+                self.assertIn(f"{shown}：凭据路径不能带 .. 或 .（有一段是 {seg}）：在 config.json 里去掉那一段后重跑", err)
+                self.assertIn("没有开始生成，实例没有改动", err); self.assertIn("不带 .. 和 . 的路径后重跑", err)
+                self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["channels"]["wecom"]["credentials"], value, "config.json 被改了")
+        # 对照：同一个目录、不带 .. 和 . 的普通路径照常完成；预检和写入是同一个字面——config.json 里记的、盘上写的就是它
+        for d in (self.inst, other, self.work):
+            if d.is_symlink() or d.exists(): shutil.rmtree(d)
+        shutil.copytree(base, self.inst, symlinks=True)
+        plain = str(real / "wecom-credentials.json"); real.mkdir(parents=True); set_credentials(plain)
+        got = self.run_wizard(self.answers(name="对照", **wecom))
+        self.assertTrue(got["ok"], self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["channels"]["wecom"]["credentials"], plain)
+        self.assertEqual(sorted(os.listdir(real)), ["wecom-credentials.json"])
+        written = real / "wecom-credentials.json"
+        self.assertEqual(json.loads(written.read_text(encoding="utf-8")), {"bot_id": "bot-1", "secret": "wecom-secret-1"})
+        self.assertEqual(stat.S_IMODE(written.stat().st_mode), 0o600)
+        # 不是绝对路径的凭据路径也拒（向导里实例目录总是绝对路径、相对写法按它拼，走不到这里；直接点名 link_check）
+        wiz = S.Wizard(answers=self.answers(), interactive=False, out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator)
+        self.addCleanup(wiz.close)
+        with self.assertRaises(S.StepFailure) as cm: wiz.link_check(str(self.inst), ["state/../wecom-credentials.json"])
+        self.assertIn("state/../wecom-credentials.json：凭据路径必须是绝对路径", cm.exception.why); self.assertIn("凭据路径不能带 .. 或 .", cm.exception.why)
 
     def test_write_layer_refuses_symlink_parents_and_hardlinks(self):
         """写入层兜底（预检之后有人换了软链或硬链接进来）：向导直接写进实例的凭据走 wfpath 的逐级助手。
