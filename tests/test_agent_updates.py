@@ -1632,7 +1632,7 @@ class IssueDraftTest(Base):
 
     def test_scrub_is_the_last_line_of_defence_for_each_private_kind(self):
         """兜底和模式包的议题草稿共用 app/scrub.py 那一份（批 B 合进来以后不再各写一套）：同一类私人信息换出同一个记号；密钥类的串遮到行尾；
-        单独出现的常见令牌打码；带空格的绝对路径整段吃掉；实例目录换成记号、后面的相对部分照留。"""
+        单独出现的常见令牌打码；带空格的绝对路径整段吃掉；实例目录、以家目录或 ~ 开头的路径整段换成记号，不留后半段。"""
         scrub = lambda x: self.au.scrub(x, 'zh')
         for kind, x in self.private:   # 光靠样子认得出的这几类；光认不出的（用户名、聊天和任务内容）靠上面那几条：原文根本不进说明
             if kind in ('用户名', '聊天内容', '任务内容', '凭据'): continue
@@ -1642,10 +1642,23 @@ class IssueDraftTest(Base):
         self.assertEqual(scrub('token=abc password: xy\nkey: z'), 'token=***\nkey: ***')   # 遮到行尾：同一行后面跟着的也不留
         self.assertEqual(scrub('FAILED credential seen: sk-live-secret-123 tail'), 'FAILED credential seen: *** tail')
         self.assertEqual(scrub('at /srv/private dir/prod-credential.txt then'), 'at <路径> then')
-        self.assertEqual(scrub(self.au.ROOT + '/state/x'), '<实例目录>/state/x')
-        self.assertEqual(self.au.scrub('see ~/a by ou_abc123 @bob', 'en'), 'see <home>/a by <ID> <username>')   # 英文实例的记号也是英文
+        self.assertEqual(scrub(self.au.ROOT + '/state/x'), '<实例目录>')
+        self.assertEqual(scrub(os.path.expanduser('~') + '/.aws/credentials 后失败'), '<家目录> 后失败')   # 以家目录开头的整段换：凭据文件名那一截不留
+        self.assertEqual(self.au.scrub('see ~/a by ou_abc123 @bob', 'en'), 'see <home> by <ID> <username>')   # 英文实例的记号也是英文
         for keep in ('读出来是 3000.99.0，不是 3000.17.0', '没有我们要用的参数：--agent-dir、--session-dir', 'ACP 会话的选项里没有：model、thought_level'):
             self.assertEqual(scrub(keep), keep)
+
+    def test_issue_draft_never_keeps_the_tail_of_a_home_path(self):
+        """第四轮审查复现 repro_issue_scrub_home_suffix：说明那一格里以家目录开头的路径以前只换前缀，<家目录>/.aws/credentials 的后半段照留进草稿。
+        现在整段换成家目录的记号；实例目录、源码目录、~ 开头的、临时目录下的同样不留后半段。"""
+        home = os.path.expanduser('~')
+        for public, want in (('读到 ' + home + '/.aws/credentials 后失败', '读到 <家目录> 后失败'), (self.au.ROOT + '/state/x', '<实例目录>'),
+                             ('见 ' + home + '/private-upstream/repo', '见 <家目录>'), ('见 ~/.ssh/id_rsa 和 /tmp/yb-x/credentials.toml', '见 <家目录> 和 <家目录>')):
+            self.au.note('pi', fail={"v": "1.8.0", "from": "1.7.0", "step": "版本号", "detail": "raw output", "public": public, "ts": time.time()})
+            ok, draft = self.au.issue_draft('pi', {'version': '5.3.0'}); self.assertTrue(ok, draft)   # 记录里有 public：说明那一格就是它过兜底的结果（不走 assert_clean，它要的是“不进议题”那句）
+            self.assertIn('| 说明 | ' + want + ' |', draft)
+            for kind, x in self.private: self.assertNotIn(x, draft, kind)
+            self.assertNotIn(home, draft); self.assertNotIn('.aws', draft); self.assertNotIn('private-upstream', draft)
 
 
 class PausedAgreeTest(Base):
