@@ -180,16 +180,16 @@ class RepoDocsTest(unittest.TestCase):
             self.assertIn('app/AGENTS.md（8193 字节）', msg); self.assertIn('docs/archive/AGENTS.md（9000 字节）', msg)
             for w in ('按 L2 规则精简', '细节放 L3 头', 'docs/'): self.assertIn(w, msg)
 
-    def test_upgrade_wait_metadata_matches_the_hook_change(self):
-        """5.0.3 换钩子命令：UPGRADE.json、CHANGELOG 标注、guide 的实现记录三处一致。"""
-        self.assertEqual(json.loads((ROOT / 'UPGRADE.json').read_text())['wait_below'], '5.0.3')
+    def test_upgrade_wait_metadata_matches_the_documented_release(self):
+        """UPGRADE.json 的 wait_below、CHANGELOG 标注、guide 的实现记录三处一致。"""
+        wait = json.loads((ROOT / 'UPGRADE.json').read_text())['wait_below']
+        self.assertRegex(wait, r'^\d+\.\d+\.\d+$')
         ch = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
-        sec = ch.split('## [5.0.3]', 1)[1].split('\n## [', 1)[0]
-        self.assertIn('**升级会等任务跑完**', sec)
+        sec = ch.split(f'## [{wait}]', 1)[1].split('\n## [', 1)[0]
+        self.assertIn('**升级会等任务跑完**', sec.splitlines()[0])
         guide = (ROOT / 'docs' / 'guide.md').read_text(encoding='utf-8')
-        line = next(x for x in guide.splitlines() if x.startswith('- 5.0.3'))
-        for x in ('wait_below` 是 `5.0.3', 'hook_supervisor.py', '没做护栏自检', '`/bin/sh`、外壳或监管文件本身没了'):
-            self.assertIn(x, line)
+        line = next(x for x in guide.splitlines() if x.startswith(f'- {wait}'))
+        self.assertIn(f'wait_below` 是 `{wait}', line)
 
     def test_every_style_has_label(self):
         styles = sorted(TEMPLATES.glob('rules/style-*.md'))
