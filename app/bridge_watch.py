@@ -655,7 +655,7 @@ def how_to_answer(r, t, channel):
     if not r.get("need"): return ""
     code = tasks.dl.qid(r["from"], r["q"]) if r.get("q") else r["from"].get("ref") if r["from"].get("task") else None
     if not code: return ""
-    only = f"只认{br.OWNER_NAME}的答复：" if t and not br.owner_refusal(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
+    only = f"只认{br.OWNER_NAME}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
     return f"\n（{only}{'引用这条回，或者' if channel == 'feishu' else '回这条就'}发：{code} 你的答复）"
 
 
@@ -687,7 +687,7 @@ def not_sent(rs, now, why, over=False):
     kv = {}
     if br.origin_gone(dict(r, send_fail=n), t) and not br.origin_gone(r, t):
         tasks.inbox_add(t["id"], "服务", False, f"{dl.head(r)} 回不到派活的那条消息（{why}），接着改发{br.OWNER_NAME}的私聊。", kind="留言")
-    if t and br.owner_refusal(r, t) and not r.get("fail_told") and (over or n >= 3):
+    if t and br.owner_only(r, t) and not r.get("fail_told") and (over or n >= 3):
         kv = {"fail_told": True, **({} if br.origin_gone(r, t) else {"tell": {"text": f"{tasks.ref(t)}：有件事要主人定，还没送到主人那里（{why}），留着接着发。"}})}
         tasks.inbox_add(t["id"], "服务", False, f"给主人的 {dl.head(r)} 还没送到（{why}），服务留着接着发，送到之前别当主人看过了。", kind="留言")
     for x in rs:
@@ -756,7 +756,7 @@ def delivery_tick():
             if r["kind"] == "进展" and t:
                 v = dl.progress_gate(tk, t, r["text"], now)
                 if v != "send": dl.update(tk, r["id"], status="held" if v == "hold" else "dropped"); continue
-            dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_refusal(r, t) else dl.origin_key(t)
+            dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_only(r, t) else dl.origin_key(t)
             if r.get("need"): groups[("one", r["id"])] = [r]; continue   # 要回复的不合并：每条有自己的编号和引用回复
             groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
         elif to == "主控":
@@ -776,7 +776,7 @@ def delivery_tick():
                 if len(rs) > 1: tasks.decide("合并", sender=fr["ref"], to=g[2], why=f"{len(rs)} 条合成一轮处理")
             else:
                 t = tasks.load(fr.get("task") or r.get("about")) if (fr.get("task") or r.get("about")) else None
-                to_owner = r["to"]["to"] == "主人" or br.owner_refusal(r, t) or (t["origin"].get("chat_type") == "p2p" and t["requester"].get("owner"))
+                to_owner = r["to"]["to"] == "主人" or br.owner_only(r, t) or (t["origin"].get("chat_type") == "p2p" and t["requester"].get("owner"))
                 if to_owner and not dl.owner_room(tk, now):
                     if r.get("need"):
                         if not r.get("capped"):
@@ -785,7 +785,7 @@ def delivery_tick():
                     else:
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
-                dm, tries = br.owner_refusal(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
+                dm, tries = br.owner_only(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
                 ch = br.owner_channel(t["origin"]["channel"] if t else "feishu", tries) if dm else t["origin"]["channel"]
                 by = br.asked_by(t) if dm and t else ""   # 主人在自己私聊里看到的：写明哪个任务、谁派的
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
