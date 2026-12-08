@@ -18,7 +18,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -592,11 +592,14 @@ def charge_killed(tid):
     except Exception as e: tk.decide("没跑完的一轮没记账", task=tid, why=f"{type(e).__name__}: {e}")
 
 
+def tzfmt(fmt="%m-%d %H:%M", ts=None):
+    """按实例时区格式化时间；服务器时区是 UTC 也不影响按天算的限额、给人看的时间。"""
+    return tk.tz.strftime(fmt, tk.CFG, ts)
+
+
 def bjtime(fmt="%m-%d %H:%M", ts=None):
-    """按实例的 timezone（默认北京时间）格式化时间；服务器时区是 UTC 也不影响按天算的限额、给人看的时间。"""
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    return datetime.fromtimestamp(time.time() if ts is None else ts, ZoneInfo(tk.CFG.get("timezone") or "Asia/Shanghai")).strftime(fmt)
+    """旧名字；新代码用 tzfmt。"""
+    return tk.tzfmt(fmt, ts)
 
 
 def git(repo, *a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)

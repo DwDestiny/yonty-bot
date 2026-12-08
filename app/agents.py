@@ -1166,7 +1166,10 @@ class Agy:
 def _epoch(s):
     """ISO 时间 → 时间戳；1970 年（没在用）、认不出来的给 None。"""
     import datetime
-    try: v = datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    try:
+        moment = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if moment.utcoffset() is None: return None   # 没有偏移量的 ISO 时间不能按机器本地时间猜
+        v = moment.timestamp()
     except ValueError: return None
     return v if v > 86400 else None
 

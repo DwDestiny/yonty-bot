@@ -815,6 +815,8 @@ time.sleep(30)
         self.assertAlmostEqual(w['Gemini Models 7 天']['left'], 0.93)
         self.assertEqual(w['Gemini Models 7 天']['resets_at'], 1796806834)
         self.assertIsNone(w['Claude and GPT models 5 小时']['resets_at'], '1970 是没在用，不是早就刷新了')
+        self.assertIsNone(ag._epoch('2026-12-12T04:00:00'), '没有偏移量的 ISO 时间不能按机器本地时间猜')
+        self.assertEqual(ag._epoch('2026-12-12T04:00:00Z'), 1797048000)
         os.environ['FCB_USAGE'] = 'fail'
         u = ag.Agy(self.conf).usage(self.t._me())
         self.assertEqual((u['ok'], u['windows']), (False, [])); self.assertIn('not signed in', u['note'])

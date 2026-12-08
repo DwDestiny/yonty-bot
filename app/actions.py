@@ -2,7 +2,7 @@
 """动作（方案第 8 节，4.1 改）：实例登记好的脚本，服务在箱外替智能体跑。危不危险由登记时写的 danger 定，危险的走权限请求（perms）。
 
 Input:  实例 actions/<名字>.json：{"script", "params": {参数名: 正则}, "danger": ""|花钱|对外|读私密|不可逆|改配置, "deny": {参数名: [禁用正则]},
-        "daily": 每天（北京时间）成功执行的上限, "daily_per": "member" 按主体分开数, "undo": {"script", "danger"}, "why"}。
+        "daily": 每天（实例时区）成功执行的上限, "daily_per": "member" 按主体分开数, "undo": {"script", "danger"}, "why"}。
         老字段 category（修补|授权|花钱|方向）照映射读：修补 -> 不危险，花钱 -> 花钱，其余 -> 对外；coworker_ok 不再用。
         tk 是调用方加载的 tasks 模块；调用方由 tk.whoami() 认，只用来署名和查范围，不带主人权限
 Output: request() 给命令行、发件箱、[服务命令] 共用：不危险的在主人这条链上直接执行；危险的、同事那边来的写审批单 state/actions.json（编号 短名#N.aK）
@@ -94,7 +94,7 @@ def _log(tk):
     except FileNotFoundError: return []
 
 
-def _day(tk, ts=None): return tk.bjtime("%Y-%m-%d", ts)
+def _day(tk, ts=None): return tk.tzfmt("%Y-%m-%d", ts)
 
 
 def used_today(tk, name, subject=None):

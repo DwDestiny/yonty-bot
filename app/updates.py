@@ -18,6 +18,18 @@ def _fsio():
 
 fsio = _fsio()   # state/updates.json 只经它写：随机临时名、O_EXCL、再换上去
 
+
+def _tzmod():
+    spec = importlib.util.spec_from_file_location("fcb_tz_updates", os.path.join(ROOT, "tz.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+tzone = _tzmod()
+
+
+def inst_cfg():
+    with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
+
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
 TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": {"npm": "@wecom/cli", "bin": "wecom-cli"},
@@ -244,7 +256,7 @@ def list_text():
     for n, x in info.items():
         pin, bad = (s.get("pin") or {}).get(n), x.get("latest") in (s.get("failed") or {}).get(n, [])
         out.append(f"· {n} {x['current'] or '？'}" + (f" → {x['latest']}" if n in todo else "") + ("（不自动更新）" if pin else "（装过没成）" if bad and n in todo else ""))
-    out.append(f"自动装补丁版：{'开' if s.get('auto', True) else '关'}，上次查 {time.strftime('%m-%d %H:%M', time.localtime(s.get('last', 0)))}")
+    out.append(f"自动装补丁版：{'开' if s.get('auto', True) else '关'}，上次查 {tzone.strftime('%m-%d %H:%M', inst_cfg(), s.get('last', 0))}")
     out.append("/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字")
     return "\n".join(out)
 

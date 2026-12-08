@@ -15,8 +15,6 @@ Pos:    实例目录里唯一的服务进程，由 systemd 用户服务或 launc
 """
 import contextlib, hashlib, json, os, random, re, shlex, shutil, subprocess, sys, threading, time, uuid, queue, logging, signal, socket, struct, secrets
 import importlib.util
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 # 长任务层（同目录 tasks.py），同时提供聊天和任务共用的 Claude 参数、钩子环境。按文件路径加载，不走 sys.path 缓存
 _spec = importlib.util.spec_from_file_location("fcb_tasks_" + uuid.uuid4().hex[:8],
                                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks.py"))
@@ -409,7 +407,6 @@ feishu_proc = None
 FT, ftask_proc = None, None
 
 
-CST = timezone(timedelta(hours=8))
 
 
 MR_URL = re.compile(r"https?://[^\s)）]+/(?:pull|merge_requests|change)/\d+")

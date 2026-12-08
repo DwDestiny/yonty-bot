@@ -40,7 +40,7 @@
 | `deps.json` | 系统依赖清单；带 `agent` 的项还登记 Agent 程序的装法 `install`。见 [docs/config.md](../docs/config.md) |
 | `devices.py` | 设备租约 |
 | `feishu_tasks.py` | 飞书任务同步 |
-| `fsio.py` | 实例状态原子写的唯一入口（`write`、`create`、`read`，不跟软链接） |
+| `fsio.py` | 实例状态原子写的唯一入口（`write`、`create`、`read`、`patch_json`，不跟软链接）；细节见文件头 |
 | `gate.py` | 验证闸门怎么跑 |
 | `grants.py` | 读权限申请：主人批了服务替智能体读 |
 | `i18n.py` | 中英双语文案、协议词别名和实例语言的地基；哪些模块已接入见文件头 |
@@ -58,6 +58,7 @@
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 的登记、哈希、挂载、完整性和提示清单 |
 | `team.py` | 方案、看板、停工、派活闸门：一个版本一个负责人 |
+| `tz.py` | 实例时区的唯一入口：配置优先，其次系统时区，最后 UTC |
 | `updates.py` | 查更新、装更新 |
 | `upgrade.py` | `/upgrade` 起的升级单元，新服务起不来就回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |

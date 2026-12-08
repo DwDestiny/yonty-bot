@@ -98,7 +98,7 @@
 | `processing_emoji` | `OnIt` | 处理中表情 |
 | `delivered_emoji` | `DONE` | 直达送到了：给你那条消息加的表情回应（飞书的 emoji_type） |
 | `new_session_commands` | `["/new"]` | 私聊里发这些词开新会话 |
-| `timezone` | `Asia/Shanghai` | 定时任务和时间显示用的时区 |
+| `timezone` | 空（跟运行机器的系统时区） | 定时任务、时间显示和交给智能体的 `TZ` 用的 IANA 时区，如 `Asia/Shanghai`、`UTC`。新建实例时 scaffold 会把探测到的系统时区写进来；不写或写空才按系统，取不到用 `UTC` |
 | `devices` | `[]` | 设备列表。每项 `name`、`match`（调用命令的正则，开头写 `^`；命令里任何一个词的位置都会试着匹配，套着、拆开的写法见 boundary.md）、`reset`、`release`、`idle_max_min`、`mcp`（这台设备的 MCP 服务器名，按它查参数）。模板为空，设备名是实例配置，见 boundary.md 4.1 |
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |

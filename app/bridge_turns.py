@@ -27,8 +27,10 @@ def in_topic(ev):
 
 
 def _ts(m):
-    try: return time.mktime(time.strptime(m.get("create_time", ""), "%Y-%m-%d %H:%M"))
-    except Exception: return 0
+    try: return tasks.tz.parse_system_naive(m.get("create_time", ""), "%Y-%m-%d %H:%M")   # lark-cli 的前文时间是按系统本地时间格式化的机器输入
+    except (TypeError, ValueError, OverflowError, OSError) as e:
+        br.log.warning("message %s has unreadable create_time %r: %s", m.get("message_id"), m.get("create_time"), e)
+        return None
 
 
 def fetch_context(ev, s):
@@ -58,6 +60,7 @@ def fetch_context(ev, s):
         mid = m.get("message_id")
         if not mid or mid == cur or mid in seen_ids or m.get("deleted"): continue
         t = br._ts(m)
+        if t is None: continue
         if t > cur_t + 60: continue
         if window and t and cur_t - t > window: break
         if floor and t and t < floor - 60: break
@@ -446,7 +449,7 @@ def service_unfinished():
     with br.SVC_LOCK:
         todo = {k: v for k, v in br.load(br.SVC_FILE, {}).items() if v.get("res") is None and v.get("ts", 0) < br.BOOT and not v.get("noted")}
     if not todo: return
-    rows = "\n".join(f"- {tasks.bjtime('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
+    rows = "\n".join(f"- {tasks.tzfmt('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
     if br.owner_post("feishu", f"服务上次停的时候，这些动作没等到结果，不知道成没成，没有重跑：\n{rows}\n先核实，确实要再跑就在私聊里重新说一次。")[1] is False: return
     with br.SVC_LOCK:
         st = br.load(br.SVC_FILE, {})
@@ -792,7 +795,7 @@ def handle(ev):
         if ev.get("channel") != "wecom": br.unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
-            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.bjtime('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
         raise br.QuotaOut()
     if result or (not sent and not ev.get("proj") and not ev.get("no_route")):

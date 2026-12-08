@@ -1,4 +1,4 @@
-"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接、写失败抛错且不留临时文件、write_json 不转义中文；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）；fsio.read / fsio.create：读不跟软链接，独占新建不覆盖。
+"""fsio.write：原子换掉整个文件、0600 权限、不跟软链接、写失败抛错且不留临时文件、write_json 不转义中文；fsio.bump：只增不减的编号，计数文件没了或写坏时不回退（#49）；fsio.read / fsio.create：读不跟软链接，独占新建不覆盖；patch_json：只补/换点名的键，排版和权限留下。
 
 Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不连任何服务
 Output: unittest 结果
@@ -201,6 +201,93 @@ class ReadCreateTest(unittest.TestCase):
         fifo = self.d / 'fifo'; os.mkfifo(fifo)
         with self.assertRaises(OSError): F.read(fifo)   # 管道：不挂住
         with self.assertRaises(OSError): F.read(self.d / 'missing.json')
+
+
+class PatchJsonTest(unittest.TestCase):
+    """patch_json：只改点名的键；其它键的字节、顺序、空行和权限留下；软链接写它指向的真文件。"""
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d, self.p = Path(d.name), Path(d.name) / 'config.json'
+
+    def mode(self, p): return oct(stat.S_IMODE(os.stat(p).st_mode))
+
+    def test_missing_key_reuses_owner_layout_without_reflowing_it(self):
+        """主人自己的排版（键之间空行、4 空格缩进）只插入 timezone：原键的顺序、空行数和缩进不变，第一行是有缩进的新键。"""
+        text = '{\n\n    "name": "小助理",\n\n    "owner_name": "小王",\n\n    "channels": {"feishu": {"enabled": true}}\n\n}\n'
+        self.p.write_text(text, encoding='utf-8')
+        self.assertTrue(F.patch_json(self.p, {'timezone': 'Europe/Berlin'}))
+        out = self.p.read_text(encoding='utf-8')
+        want = '{\n    "timezone": "Europe/Berlin",\n\n    "name": "小助理",\n\n    "owner_name": "小王",\n\n    "channels": {"feishu": {"enabled": true}}\n\n}\n'
+        self.assertEqual(out, want)
+        self.assertEqual(out.count('\n\n'), text.count('\n\n'))
+        self.assertEqual(len(out.splitlines()[1]) - len(out.splitlines()[1].lstrip()), 4)
+
+    def test_nested_patch_preserves_layout_order_blank_lines_and_mode(self):
+        text = '{\n    "name": "旧",\n\n    "channels": {\n        "feishu": {"enabled": true, "cards": true},\n        "wecom": {"enabled": false}\n    },\n    "z": [1, 2]\n}\n'
+        self.p.write_text(text, encoding='utf-8'); os.chmod(self.p, 0o600)
+        self.assertTrue(F.patch_json(self.p, {'name': '新', 'channels': {'wecom': {'enabled': True}}}))
+        out = self.p.read_text(encoding='utf-8')
+        self.assertIn('"name": "新",\n\n    "channels"', out)
+        self.assertLess(out.index('"feishu"'), out.index('"wecom"'))
+        self.assertTrue(json.loads(out)['channels']['wecom']['enabled'])
+        self.assertEqual(self.mode(self.p), '0o600')
+
+    def test_missing_keys_do_not_reformat_existing_members(self):
+        self.p.write_text('{\n  "a": 1,\n\n  "nested": {"x": 1}\n}\n', encoding='utf-8')
+        F.patch_json(self.p, {'nested': {'y': 2}, 'tail': {'甲': '乙'}})
+        out = self.p.read_text(encoding='utf-8')
+        self.assertIn('"a": 1,\n\n  "nested"', out)
+        self.assertEqual(json.loads(out)['nested'], {'y': 2, 'x': 1})
+        self.assertEqual(json.loads(out)['tail'], {'甲': '乙'})
+
+    def test_symlink_writes_real_file_and_keeps_its_mode(self):
+        real = self.d / 'real.json'; real.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(real, 0o640)
+        link = self.d / 'link.json'; os.symlink(real, link)
+        F.patch_json(link, {'a': 2})
+        self.assertEqual(json.loads(real.read_text(encoding='utf-8'))['a'], 2)
+        self.assertTrue(link.is_symlink()); self.assertEqual(self.mode(real), '0o640')
+
+    def test_noop_does_not_rewrite_file(self):
+        self.p.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(self.p, 0o600)
+        st = os.stat(self.p)
+        self.assertFalse(F.patch_json(self.p, {'a': 1}))
+        st2 = os.stat(self.p)
+        self.assertEqual((st.st_ino, st.st_mtime_ns, st.st_ctime_ns), (st2.st_ino, st2.st_mtime_ns, st2.st_ctime_ns))
+
+    def test_missing_file_is_created_private(self):
+        self.assertTrue(F.patch_json(self.p, {'a': {'b': 1}}))
+        self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {'a': {'b': 1}})
+        self.assertEqual(self.mode(self.p), '0o600')
+
+    def test_bool_and_number_are_different_values(self):
+        """True 不等于 1、False 不等于 0：撞上这种值也要替换，不当成没变。"""
+        self.p.write_text('{"flag": 1, "off": 0}\n', encoding='utf-8')
+        self.assertTrue(F.patch_json(self.p, {'flag': True, 'off': False}))
+        out = json.loads(self.p.read_text(encoding='utf-8'))
+        self.assertIs(out['flag'], True); self.assertIs(out['off'], False)
+
+    def test_read_only_file_is_refused_without_replacing_it(self):
+        self.p.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(self.p, 0o444)
+        before = self.p.read_bytes()
+        with self.assertRaisesRegex(PermissionError, 'read-only'):
+            F.patch_json(self.p, {'a': 2})
+        self.assertEqual(self.p.read_bytes(), before)
+        self.assertEqual(self.mode(self.p), '0o444')
+
+    def test_concurrent_change_is_merged_on_retry(self):
+        """读完后别人先写进另一个键：不盖掉别人的改动，按新内容重算后两个改动都在。"""
+        self.p.write_text('{"a": 1}\n', encoding='utf-8')
+        real_write = F._write_exact_mode
+        def interleaved(path, text, mode):
+            cur = json.loads(Path(path).read_text(encoding='utf-8'))
+            if 'owner_note' not in cur:
+                cur['owner_note'] = 'concurrent'
+                real_write(path, json.dumps(cur, ensure_ascii=False) + '\n', mode)
+            return real_write(path, text, mode)
+        with mock.patch.object(F, '_write_exact_mode', side_effect=interleaved):
+            self.assertTrue(F.patch_json(self.p, {'timezone': 'UTC'}))
+        out = json.loads(self.p.read_text(encoding='utf-8'))
+        self.assertEqual(out['owner_note'], 'concurrent'); self.assertEqual(out['timezone'], 'UTC')
 
 
 if __name__ == '__main__': unittest.main()

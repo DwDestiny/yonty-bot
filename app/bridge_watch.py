@@ -5,8 +5,6 @@ Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处�
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
 import hashlib, json, os, re, shutil, subprocess, sys, time, uuid
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
@@ -308,7 +306,7 @@ def quota_text(p, now):
     end, names = p["until"], "、".join(br.QUOTA_NAME.get(k, k) for k in p["keys"])
     parked, mov = br.quota_targets()
     cloud = [t for t in tasks.all_tasks() if t["status"] == "running" and t.get("exec") == "cloud"]
-    out = [f"Claude {names}额度" + ("用完了" if p.get("out") else f"只剩 {max(0, round((1 - p['used']) * 100))}%") + f"，任务都暂停了，{tasks.bjtime('%m-%d %H:%M', end)} 恢复（还有 {tasks.left_text(max(0, end - now))}）。"]
+    out = [f"Claude {names}额度" + ("用完了" if p.get("out") else f"只剩 {max(0, round((1 - p['used']) * 100))}%") + f"，任务都暂停了，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复（还有 {tasks.left_text(max(0, end - now))}）。"]
     if parked: out.append(f"停下 {len(parked)} 个：" + "、".join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in parked[:10]) + (" 等" if len(parked) > 10 else ""))
     if cloud: out.append(f"云端的 {len(cloud)} 个停不了，照跑：" + "、".join(tasks.ref(t) for t in cloud))
     if mov:
@@ -358,14 +356,14 @@ def quota_command(ev, text):
     if not m:
         if not p or not br.is_owner(ev) or ev.get("chat_type") != "p2p": return None
         if re.match(r"^(?:都|全)?(?:换|换成|改用|用)\s*zcode[吧了。.!！]*$", text, re.I): arg = "zcode"
-        elif re.match(r"^(?:不换|不用换|先不换|等恢复)[吧了。.!！]*$", text): return f"好，不换。{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
+        elif re.match(r"^(?:不换|不用换|先不换|等恢复)[吧了。.!！]*$", text): return f"好，不换。{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
         else: return None
     if not br.is_owner(ev): return f"/quota 只有{br.OWNER_NAME}能用。"
     if ev.get("chat_type") != "p2p": return "请在私聊里发。"
     if not arg: return br.quota_text(p, time.time()) if p else (tasks.quota_text() or "额度：还没有数据。")
     if arg == "go":
         if not p: return "现在没有因为额度暂停。"
-        if p.get("out"): return f"额度已经用完，接不了。{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
+        if p.get("out"): return f"额度已经用完，接不了。{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
         br.save(tasks.PAUSE, {"on": False, "go": dict(p.get("go") or {}, **{x[0]: x[1] for x in tasks.quota_over(on=p["keys"])})})
         return "好，接着干，用完了再停。"
     w = arg.split()
@@ -952,7 +950,7 @@ def retro_tick(now=None):
     """每周到点复盘一次；任务太少不跑。先记再跑，重启不重发。"""
     c = retro.conf(br.CFG)
     if not c["enabled"] or tasks.quota_paused(): return
-    d = datetime.fromtimestamp(now or time.time(), ZoneInfo(br.CFG.get("timezone") or "Asia/Shanghai"))
+    d = tasks.tz.at(now or time.time(), br.CFG)
     if d.weekday() != c["weekday"] or d.hour < c["hour"]: return
     day = d.strftime("%Y-%m-%d")
     if br.load(br.RETRO_LAST, {}).get("last") == day: return

@@ -52,6 +52,13 @@ class QuoteTest(unittest.TestCase):
         self.assertEqual((quoted or {}).get('message_id'), 'om_bot')
         self.assertFalse(any('+messages-mget' in c for c in self.calls), '前文里已经有，不用再取')
 
+    def test_bad_context_timestamp_is_skipped(self):
+        """前文里有一条 create_time 坏了：这条不进上下文，不能当成 epoch 0 骗过时间窗。"""
+        self.listed = [msg('om_good', '正常'), msg('om_bad', '坏了', t='bad-time')]
+        ctx, quoted = self.b.fetch_context(self.ev(None), {})
+        self.assertEqual([m['message_id'] for m in ctx], ['om_good'])
+        self.assertIsNone(quoted)
+
     def test_no_quote(self):
         ctx, quoted = self.b.fetch_context(self.ev(None), {})
         self.assertIsNone(quoted)

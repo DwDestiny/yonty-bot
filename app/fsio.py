@@ -2,11 +2,11 @@
 """读写状态文件：不跟着预先摆好的软链接走。写是随机临时名加 O_EXCL|O_NOFOLLOW 再换上去；独占新建和读也带着 O_NOFOLLOW。
 
 Input:  目标路径和内容
-Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错
+Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
 """
-import errno, hashlib, importlib.util, json, os, secrets, stat, types
+import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
 _MOD = []
 
@@ -76,6 +76,207 @@ def read(path):
         if not stat.S_ISREG(os.fstat(fd).st_mode): raise OSError(errno.EINVAL, "not a regular file", path)
         with os.fdopen(fd, "rb", closefd=False) as f: return f.read()
     finally: os.close(fd)
+
+
+def _jws(text, i):
+    while i < len(text) and text[i] in " \t\r\n": i += 1
+    return i
+
+
+def _jstring(text, i):
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\": j += 2
+        elif text[j] == '"': return j + 1
+        else: j += 1
+    raise ValueError("JSON string is not closed")
+
+
+def _jvalue(text, i):
+    i = _jws(text, i)
+    start = i
+    if i >= len(text): raise ValueError("JSON value is missing")
+    if text[i] == '"': return {"kind": "string", "start": start, "end": _jstring(text, i)}
+    if text[i] == "{": return _jobject(text, i)
+    if text[i] == "[":
+        i += 1
+        while True:
+            i = _jws(text, i)
+            if i < len(text) and text[i] == "]": return {"kind": "array", "start": start, "end": i + 1}
+            v = _jvalue(text, i); i = _jws(text, v["end"])
+            if i < len(text) and text[i] == ",": i += 1; continue
+            if i < len(text) and text[i] == "]": return {"kind": "array", "start": start, "end": i + 1}
+            raise ValueError("JSON array is not closed")
+    j = i
+    while j < len(text) and text[j] not in ",}] \t\r\n": j += 1
+    if j == i: raise ValueError("JSON value is missing")
+    return {"kind": "scalar", "start": start, "end": j}
+
+
+def _jobject(text, i):
+    start = i
+    i += 1
+    entries = []
+    while True:
+        i = _jws(text, i)
+        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "entries": entries}
+        ks = i
+        if i >= len(text) or text[i] != '"': raise ValueError("JSON object key is missing")
+        ke = _jstring(text, i)
+        key = json.loads(text[ks:ke])
+        i = _jws(text, ke)
+        if i >= len(text) or text[i] != ":": raise ValueError("JSON object colon is missing")
+        val = _jvalue(text, i + 1)
+        entries.append({"key": key, "key_start": ks, "value": val})
+        i = _jws(text, val["end"])
+        if i < len(text) and text[i] == ",": i += 1; continue
+        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "entries": entries}
+        raise ValueError("JSON object is not closed")
+
+
+def _jmerge(old, updates):
+    if isinstance(old, dict) and isinstance(updates, dict):
+        out = dict(old)
+        for k, v in updates.items():
+            out[k] = _jmerge(out.get(k), v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
+        return out
+    return copy.deepcopy(updates)
+
+
+def _jsame(a, b):
+    """JSON 值的严格相等：Python 里 True == 1，但配置里布尔和数字不是一回事。"""
+    if type(a) is not type(b): return False
+    if isinstance(a, dict): return set(a) == set(b) and all(_jsame(a[k], b[k]) for k in a)
+    if isinstance(a, list): return len(a) == len(b) and all(_jsame(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _jindent(text):
+    widths = []
+    for line in text.splitlines():
+        n = len(line) - len(line.lstrip(" "))
+        if n and line.strip(): widths.append(n)
+    return functools.reduce(math.gcd, widths) if widths else 2
+
+
+def _jrender(value, level, unit):
+    text = json.dumps(value, ensure_ascii=False, indent=unit)
+    if "\n" not in text: return text
+    pad = (unit if isinstance(unit, str) else " " * unit) * level
+    lines = text.split("\n")
+    return lines[0] + "".join("\n" + pad + x for x in lines[1:])
+
+
+def _jpatch_text(text, updates):
+    """按位置改原文：替换只盖掉原值那一段；没有的成员插在对象开头，原来在第一个成员前的空白原样留下，成了新成员和旧成员之间的间隔。"""
+    root = _jvalue(text, 0)
+    if root.get("kind") != "object": raise ValueError("top-level JSON value must be an object")
+    unit = _jindent(text)
+    edits = []
+
+    def patch_obj(node, current, upd, depth):
+        missing = []
+        for key, val in upd.items():
+            found = [m for m in node["entries"] if m["key"] == key]
+            if not found:
+                missing.append((key, val)); continue
+            member, old = found[-1], (current or {}).get(key)
+            child = member["value"]
+            if isinstance(val, dict) and isinstance(old, dict) and child.get("kind") == "object":
+                patch_obj(child, old, val, depth + 1)
+            elif not _jsame(old, val):
+                edits.append((child["start"], child["end"], _jrender(val, depth + 1, unit)))
+        if not missing: return
+        pad = (" " * unit if isinstance(unit, int) else unit) * (depth + 1)
+        closepad = (" " * unit if isinstance(unit, int) else unit) * depth
+        parts = [json.dumps(k, ensure_ascii=False) + ": " + _jrender(v, depth + 1, unit) for k, v in missing]
+        first = node["entries"][0] if node["entries"] else None
+        leading = text[node["start"] + 1:first["key_start"]] if first else text[node["start"] + 1:node["close"]]
+        pretty = "\n" in leading or "\r" in leading
+        if not first:
+            body = ("{\n" + pad + (",\n" + pad).join(parts) + "\n" + closepad + "}") if pretty else ("{" + ", ".join(parts) + "}")
+            edits.append((node["start"], node["end"], body)); return
+        if pretty:
+            nl = "\r\n" if "\r\n" in leading else "\n"
+            line_start = leading.rfind("\n") + 1
+            indent = leading[line_start:]
+            if indent.strip(): indent = pad
+            addition = nl + indent + ("," + nl + indent).join(parts) + ","
+        else:
+            addition = ",".join(parts) + ","
+        pos = node["start"] + 1
+        edits.append((pos, pos, addition))
+
+    data = json.loads(text)
+    patch_obj(root, data, updates, 0)
+    out = text
+    for a, b, chunk in sorted(edits, key=lambda x: x[0], reverse=True): out = out[:a] + chunk + out[b:]
+    return out
+
+
+class _PatchRace(Exception):
+    """patch_json 读完后、换上前，目标文件内容变了。"""
+
+
+_PATCH_EXPECT = threading.local()
+_NO_EXPECT = object()
+
+
+def _write_exact_mode(path, text, mode):
+    """write() 的同类写法，但换上去之前把权限调成和原文件完全一样；patch_json 专用。
+    patch_json 在本线程登记了读到的原文时，换上之前再核一次；不一致就不换，交给调用方按新内容重试。"""
+    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try: os.fchmod(fd, mode)
+        except (AttributeError, OSError): os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
+        expect = getattr(_PATCH_EXPECT, "value", _NO_EXPECT)
+        if expect is not _NO_EXPECT:
+            try:
+                with open(path, "rb") as f: now = f.read()
+            except FileNotFoundError: now = None
+            if now != expect: raise _PatchRace(path)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+
+def patch_json(path, updates):
+    """只改 JSON 对象里 updates 点名的键，别的字节（缩进、空行、键顺序）原样留下。
+    updates 里值是对象且原值也是对象时递归补；没写的键不碰。路径是软链接时写它指向的真文件，权限保持原样；文件不存在时按 0600 新建。
+    每次调用都在写前重新读文件，调用方不要拿旧对象自己拼整份再写；读到换之间文件变了就按新内容重算重试。返回有没有真的写。"""
+    if not isinstance(updates, dict): raise TypeError("patch_json updates must be a dict")
+    path = os.fspath(path)
+    real = os.path.realpath(path)
+    for _attempt in range(5):
+        try:
+            st = os.stat(real)
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o222 == 0:
+                raise PermissionError(errno.EACCES, "target file is read-only (no write permission bits); chmod it writable or point the symlink at a writable file", real)
+            with open(real, "rb") as f: raw = f.read()
+            text = raw.decode("utf-8")
+            data = json.loads(text)
+            if not isinstance(data, dict): raise ValueError("top-level JSON value must be an object")
+            exists = True
+        except FileNotFoundError:
+            mode, text, data, exists, raw = 0o600, "", {}, False, None
+        merged = _jmerge(data, updates)
+        if _jsame(merged, data): return False
+        out = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n") if not exists else _jpatch_text(text, updates)
+        if not _jsame(json.loads(out), merged): raise ValueError("patch_json internal mismatch")
+        _PATCH_EXPECT.value = raw
+        try:
+            _write_exact_mode(real, out, mode)
+        except _PatchRace:
+            continue
+        finally:
+            _PATCH_EXPECT.value = _NO_EXPECT
+        return True
+    raise RuntimeError(f"patch_json target keeps changing while patching: {real}")
 
 
 def bump(path, key, seen=()):

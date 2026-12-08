@@ -323,7 +323,7 @@ def diag_text(s=""):
         out.append(f"{tk.ref(t)} {t['title']}：{tk.LABEL.get(t['status'], t['status'])}，第 {t.get('turn', 0)} 轮，"
                    f"单元 {t.get('unit') or '无'}" + (f"，结束原因 {res}" if res else "") + (f"，内存峰值 {peak}" if peak else "")
                    + f"，已用 {t.get('cost') or 0} 美元当量")
-        out += [f"  {tk.bjtime('%H:%M', e.get('ts') or 0)} {e['kind']}：{(e.get('text') or '').splitlines()[0][:120] if e.get('text') else ''}"
+        out += [f"  {tk.tzfmt('%H:%M', e.get('ts') or 0)} {e['kind']}：{(e.get('text') or '').splitlines()[0][:120] if e.get('text') else ''}"
                 for e in tk.events(t["id"])[-8:]]
     else:
         act = [t for t in tk.all_tasks() if t["status"] in tk.ACTIVE]

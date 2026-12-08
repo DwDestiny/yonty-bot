@@ -8,8 +8,6 @@ Pos:    各模块共用的纯函数。人可见的状态词在 i18n.py 的 PROTO
         /allow、/deny、/approve、/schedule approve 这类批准、拒绝命令只由 approval_cmd 拼
 """
 import hashlib, importlib.util, json, os, time
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -23,6 +21,15 @@ def _load_i18n():
 i18n = _load_i18n()
 
 
+def _load_tz():
+    name = "fcb_present_tz_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "tz.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+tz = _load_tz()
+
+
 def _cfg():
     try:
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
@@ -34,8 +41,6 @@ def _lang(cfg):
     except (OSError, ValueError): return "zh"
 
 
-def _tz(cfg): return ZoneInfo(cfg.get("timezone") or "Asia/Shanghai")
-
 
 def status_word(kind, status, lang):
     """一类东西的内部状态 -> 这个语言里给主人看的词。认不出的状态不原样外露，统一写“状态未知”。"""
@@ -43,12 +48,12 @@ def status_word(kind, status, lang):
     except KeyError: return i18n.tr(lang, "status.unknown")
 
 
-def fmt_time(ts, lang, now=None):
+def fmt_time(ts, lang, now=None, cfg=None):
     """一个时刻按实例时区写给主人看：过去一小时内写相对时间，其余写今天/明天/昨天或日期。"""
     if not ts: return i18n.tr(lang, "time.none")
-    cfg, ts, now = _cfg(), float(ts), time.time() if now is None else float(now)
-    z, hm = _tz(cfg), "%H:%M"
-    dt, nd = datetime.fromtimestamp(ts, z), datetime.fromtimestamp(now, z)
+    cfg, ts, now = (_cfg() if cfg is None else cfg), float(ts), time.time() if now is None else float(now)
+    hm = "%H:%M"
+    dt, nd = tz.at(ts, cfg), tz.at(now, cfg)
     delta = now - ts
     if 0 <= delta < 45: return i18n.tr(lang, "time.just_now")
     if 0 <= delta < 3600:

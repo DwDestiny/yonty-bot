@@ -295,7 +295,7 @@ class MarksTest(Base):
         b = self.b; ran = []; sun = 1795953600 + 12 * 3600   # 周日 20:00 以后（北京时间）
         with mock.patch.object(b, 'retro_go', lambda *a: ran.append(a) or True), mock.patch.object(b.retro, 'pick', lambda *a: [1] * 5):
             b.retro_tick(sun); self.assertEqual(ran, [])                       # 默认关
-            b.CFG['retro'] = {'enabled': True, 'weekday': b.datetime.fromtimestamp(sun, b.CST).weekday(), 'hour': 0}
+            b.CFG['retro'] = {'enabled': True, 'weekday': b.tasks.tz.at(sun, b.CFG).weekday(), 'hour': 0}
             b.retro_tick(sun); b.retro_tick(sun); self.assertEqual(len(ran), 1)
 
     def test_retro_command_owner_private_only(self):

@@ -9,7 +9,6 @@ Pos:    bridge 解析 [定时]、每拍调 tick()、任务结束调 after_run()�
 """
 import copy, hashlib, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(ROOT, "state", "schedules")
@@ -19,7 +18,14 @@ def _fsio():
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 fsio = _fsio()
-def tz(cfg): return ZoneInfo(cfg.get("timezone") or "Asia/Shanghai")
+
+
+def _load_tz():
+    spec = importlib.util.spec_from_file_location("fcb_tz_scheduler", os.path.join(ROOT, "tz.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+tzone = _load_tz()
 def word(tk, status): return tk.present.status_word("schedule", status, tk.LANG)
 def split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x and x not in ("无", "-", "—")]
 
@@ -38,9 +44,9 @@ def parse_when(s, cfg, now=None):
         return None
     if s.startswith("cron"):
         expr = s[4:].strip()
-        return {"kind": "cron", "expr": expr} if len(expr.split()) == 5 and cron_next(expr, time.time(), tz(cfg)) else None
+        return {"kind": "cron", "expr": expr} if len(expr.split()) == 5 and cron_next(expr, time.time(), tzone.zone(cfg)) else None
     m = re.match(r"一次\s+(\d{4}-\d\d-\d\d \d\d?:\d\d)$", s)
-    if m: return {"kind": "once", "at": datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=tz(cfg)).timestamp()}
+    if m: return {"kind": "once", "at": tzone.parse_naive(m.group(1), "%Y-%m-%d %H:%M", cfg)}
     if s.startswith("每"):
         return {"kind": "every", "sec": dur(s)} if dur(s) >= 60 else None
     if s.startswith("自定"):   # 自定 最短 10 分钟 最长 1 天：每次运行用 [下次 N 分钟] 说下次多久后，服务夹在上下限之间
@@ -83,7 +89,7 @@ def cron_next(expr, after, zone):
 
 def next_time(spec, after, cfg):
     k = spec["kind"]
-    if k == "cron": return cron_next(spec["expr"], after, tz(cfg))
+    if k == "cron": return cron_next(spec["expr"], after, tzone.zone(cfg))
     if k == "once": return None
     return after + (spec["sec"] if k == "every" else spec["cur"])
 
@@ -91,8 +97,7 @@ def next_time(spec, after, cfg):
 
 def tz_label(tk):
     """实例时区写成主人看得懂的名字；北京时区写“北京时间”，其他时区保留标准名。"""
-    name = (tk.CFG.get("timezone") or "Asia/Shanghai")
-    return tk.tr("timezone.beijing") if name == "Asia/Shanghai" else tk.tr("timezone.other", name=name)
+    return tzone.label(tk.CFG, tk.LANG)
 
 
 def cron_human(tk, expr):
@@ -131,7 +136,7 @@ def when_text(tk, when, spec):
 
 def next_text(tk, ts):
     """下次运行时间：统一实例时区；没有的写未定。"""
-    return tk.tr("schedule.next", time=tk.present.fmt_time(ts, tk.LANG), tz=tz_label(tk)) if ts else tk.tr("schedule.next.none")
+    return tk.tr("schedule.next", time=tk.present.fmt_time(ts, tk.LANG, cfg=tk.CFG), tz=tz_label(tk)) if ts else tk.tr("schedule.next.none")
 
 
 def next_display(tk, sc, agent=False):
@@ -573,7 +578,7 @@ def probe(tk, sc, alerts, now):
     try: box = tk.probe_box(os.path.join(DIR, str(sc["id"]), "scope.json"), sc["repo"], probe_files(sc["probe"], sc["repo"]))
     except Exception as e: why = f"沙箱没搭成：{e}"
     env = {k: os.environ[k] for k in ("PATH", "LANG", "HOME") if k in os.environ}
-    env.update(TZ=tk.CFG.get("timezone") or "Asia/Shanghai", FCB_SCHEDULE=sc["ref"])
+    env.update(TZ=tzone.name(tk.CFG), FCB_SCHEDULE=sc["ref"])
     mem = int(c.get("probe_mem_mb", 1024)) * 1024 * 1024
     err, out = "", None
     if box is None:

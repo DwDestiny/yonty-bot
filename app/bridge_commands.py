@@ -173,7 +173,7 @@ def status_text(ev):
     held = sorted(team.load().get("held") or {})
     if held: out.append("停工中：" + "、".join(held) + f"，{br.BT}/resume{br.BT} 复工")
     p = tasks.quota_paused()
-    if p: out.append(f"额度暂停中，{tasks.bjtime('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
+    if p: out.append(f"额度暂停中，{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
     w = tasks.rules_overrun()   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     eff = br.ctrl_effective()
@@ -645,7 +645,7 @@ def usage_text():
         except Exception as e: u = {"ok": False, "windows": [], "note": f"查的时候出错（{type(e).__name__}）"}
         lab = getattr(cls, "label", name)
         if not u.get("ok"): out.append(f"{lab}：{u.get('note') or '查不到'}"); continue
-        out.append(f"{lab}：" + "；".join(f"{w['name']} 剩 {round(w['left'] * 100)}%" + (f"（{time.strftime('%m-%d %H:%M', time.localtime(w['resets_at']))} 刷新）" if w.get("resets_at") else "") for w in u["windows"]))
+        out.append(f"{lab}：" + "；".join(f"{w['name']} 剩 {round(w['left'] * 100)}%" + (f"（{tasks.tzfmt('%m-%d %H:%M', w['resets_at'])} 刷新）" if w.get("resets_at") else "") for w in u["windows"]))
     return "\n".join(["各家额度："] + out)
 
 
@@ -1250,7 +1250,7 @@ def talk_command(ev, text, owner):
     if not name:
         cur = br.talk_get(key)   # 对话中记的是成员的键，给人看的是名字
         if not cur: return tasks.tr("talk.none")
-        return tasks.tr("talk.status", name=M.name_of(tk, cur), until=tasks.present.fmt_time(br.talk_until(key), tasks.LANG))
+        return tasks.tr("talk.status", name=M.name_of(tk, cur), until=tasks.present.fmt_time(br.talk_until(key), tasks.LANG, cfg=tasks.CFG))
     err = br.talk_set(key, name)
     if err:
         close = M.near(tk, name, n=1)   # 写错了：列相近的名字给人挑（找名字只经名字入口）
@@ -1293,7 +1293,7 @@ def v2_command(ev, text, owner):
             with open(tasks.DECISIONS) as f: rows = [json.loads(l) for l in f if l.strip()]
         except FileNotFoundError: rows = []
         hit = [r for r in rows if m.group(1) in (r.get("task"), r.get("sender"), r.get("schedule"))][-8:]
-        return "\n".join(f"{tasks.bjtime('%m-%d %H:%M', r['ts'])} {r['kind']}：{r.get('why') or r.get('to') or ''}" for r in hit) \
+        return "\n".join(f"{tasks.tzfmt('%m-%d %H:%M', r['ts'])} {r['kind']}：{r.get('why') or r.get('to') or ''}" for r in hit) \
             or f"{m.group(1)} 还没有决策记录（放行、改投、去重、排队都会记）。"
     m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text)
     if m:

@@ -83,7 +83,7 @@ def tasks_card(who):
 def talk_card(name, until=None, title=""):
     """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
     t = f"{name}" + (f"（{title}）" if title else "")
-    tail = br.tasks.tr("menu.talk_until", until=br.tasks.present.fmt_time(until, br.tasks.LANG)) if until else ""
+    tail = br.tasks.tr("menu.talk_until", until=br.tasks.present.fmt_time(until, br.tasks.LANG, cfg=br.tasks.CFG)) if until else ""
     return _card("对话中", [_md(br.tasks.tr("menu.talk_card", name=t, until=tail))]
                  + br.btn_rows([br.card_btn("回到主控", {"back": 1}, "primary")]), "green")
 

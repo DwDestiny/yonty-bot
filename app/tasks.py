@@ -63,7 +63,7 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
-fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present")
+fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present, tz = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present"), _mod("tz")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
 LANG = i18n.language(CFG)
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
@@ -420,7 +420,7 @@ def hook_env(owner, private, chat_id, channel="feishu", task_id=None):
     if task_id is not None:
         env["FCB_TASK_ID"] = str(task_id)
     else:
-        env["TZ"] = CFG.get("timezone") or "Asia/Shanghai"   # 主控说的时间是人的时间；任务不设，免得改了项目测试的时区
+        env["TZ"] = tz.name(CFG)   # 主控说的时间是人的时间；任务不设，免得改了项目测试的时区
     env["MCP_CONNECTION_NONBLOCKING"] = "0"   # 等 MCP 连上再发第一个请求，工具列表才稳定（见上面 MCP 一节）
     return env
 
@@ -804,7 +804,7 @@ def create(**fields):
         proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
         num = next_num(proj, existing)
         fields.update(id=n, project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
-                      branch=f"bot/{proj}-{num}-{time.strftime('%m%d')}", worktree=os.path.join(TASK_ROOT, str(n)))
+                      branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
         if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
             mm = members; m = mm.get(_me(), fields["member"])
             if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
