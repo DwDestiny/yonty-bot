@@ -546,7 +546,7 @@ class SetupWizardTest(unittest.TestCase):
         成功——新内容在开工前解析出的真实目标里，软链还指着原处；或者开工前就拒——说清哪个文件、指向哪里、怎么改，
         整个实例和实例旁边的文件树逐字节（连 inode、时间）不变，实例外的目标文件不变，不建工作目录、不留暂存目录、不跑 scaffold。
         表里：指向普通文件（绝对/相对、实例里/实例外、套 2 层、套满 8 层、嵌在子目录里、state 里的、凭据文件）、指向目录（绝对/相对）、
-        目标不在（绝对/相对）、转圈、套 9 层、读不了、目录写不了、子目录自己是软链、指向管道；跨文件系统两行——沙箱里挂不了盘，
+        目标不在（绝对/相对）、转圈、套 9 层、读不了、目录写不了、子目录自己是软链、指向管道、顶层 state 自己是软链（指向目录或文件）；跨文件系统两行——沙箱里挂不了盘，
         按“目标在另一块盘上”模拟：从外面直接 rename 进去报 EXDEV，只认同目录临时文件的那一步。root 下权限位的行不跑。"""
         case = self.root / "case"; case.mkdir()
         self.inst, self.work = case / "inst", case / "work"
@@ -598,6 +598,9 @@ class SetupWizardTest(unittest.TestCase):
             put(other_prompts / "a.md", "# x\n"); link(self.inst / "prompts", other_prompts)
         def fifo():
             f = self.inst / "pipe"; os.mkfifo(f); link(cfg, f)
+        def state_link(to_dir=True):
+            shutil.move(self.inst / "state", other_prompts / "state")       # state 挪到实例外，原位置留软链：指向目录，或者指向一个普通文件
+            link(self.inst / "state", other_prompts / "state" if to_dir else put(self.inst / "state-file.txt", "x"))
 
         rows = [
             ("abs-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text)), True, False),
@@ -613,6 +616,7 @@ class SetupWizardTest(unittest.TestCase):
             ("loop", loop, False, False), ("chain-9", lambda: chain(cfg, put(self.inst / "real.json", text), 9), False, False),
             ("unreadable", unreadable, False, False), ("unwritable", unwritable, False, False),
             ("dir-link", dir_link, False, False), ("fifo", fifo, False, False),
+            ("state-link", state_link, False, False), ("state-to-file", lambda: state_link(False), False, False),
             ("xdev-refuse", lambda: (out_real(True, faraway=True), os.chmod(far, 0o500)), False, True),
         ]
         far_s, orig_dev, orig_rename = str(far) + os.sep, S.Wizard.other_device, os.rename

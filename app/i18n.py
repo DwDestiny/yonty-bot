@@ -948,6 +948,7 @@ TEXT = {
     "setup.link_why_deep": {"zh": '软链套软链超过 8 层，或者转圈解析不出', "en": 'more than 8 levels of symbolic links, or a loop'},
     "setup.link_why_broken": {"zh": '解析不到一个普通文件', "en": 'does not resolve to a regular file'},
     "setup.link_why_unwritable": {"zh": '新内容要写进它指向的文件，那个目录没有写权限', "en": 'the new content goes into the file it points at, and that directory is not writable'},
+    "setup.link_why_state": {"zh": '实例的 state 是软链，向导要往 state 里写文件，不跟着它走', "en": 'the instance state directory is a symlink, and the wizard writes files into state'},
     "setup.link_how": {"zh": '把它换成普通文件（照着它指向的文件抄一份，再删掉软链接），或者把链接修好、指向一个读得了的普通文件，然后重跑同一条命令。', "en": 'Replace it with a regular file (copy the file it points at and remove the link), or fix the link so it points at a readable regular file, then rerun the same command.'},
     "setup.mkdir_failed": {"zh": '目录建不出来：{path}（{why}）', "en": 'Could not create directory: {path} ({why})'},
     "setup.mkdir_failed_how": {"zh": '检查上级目录权限和挂载状态；修好以后重试，不会留下半个实例。', "en": 'Check permissions and mount state of the parent directory; retry after fixing it. No half-created instance is kept.'},

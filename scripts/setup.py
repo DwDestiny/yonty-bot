@@ -1054,7 +1054,8 @@ class Wizard:
 
     LINK_DEPTH = 8          # 软链套软链最多跟这么多层，再深的（或者转圈的）开工前就拒
     LINK_WHY = {"directory": "setup.link_why_directory", "missing": "setup.link_why_missing", "unreadable": "setup.link_why_unreadable",
-                "deep": "setup.link_why_deep", "broken": "setup.link_why_broken", "unwritable": "setup.link_why_unwritable"}
+                "deep": "setup.link_why_deep", "broken": "setup.link_why_broken", "unwritable": "setup.link_why_unwritable",
+                "state": "setup.link_why_state"}
 
     @staticmethod
     def scaffold_link(name, p):
@@ -1086,13 +1087,14 @@ class Wizard:
         """开工前（动任何文件之前）把要抄进暂存的每一项过一遍：copy_into 抄的那些，加上 extra 点名的文件（凭据文件）。
         软链只收“最终解析到一个读得了的普通文件、它所在的目录写得了”的（新内容以后要写进那个文件；它在别的文件系统上时
         换入走同目录的临时文件，所以要的只是那个目录写得了）。指向目录、目标不在、读不了、链套链超过 LINK_DEPTH 层、解析不出的，
-        这里就拒：说清哪个文件、指向哪里、怎么改，实例一个字节没动。
+        顶层 state 自己是软链的也一样（向导要往 state 里写文件）。这些都在这里拒：说清哪个文件、指向哪里、怎么改，实例一个字节没动。
         收下的记进 self.link_real（实例里的路径 → 真实目标）。暂存和换入只认这里记下的，不在换入时重新解析（那期间链接可能变了）。"""
         self.link_real, bad = {}, []
 
-        def check(p):
+        def check(p, forced=""):
+            """p 是软链：跟到底，看是不是一个读得了、写得进的普通文件。forced 给了就是不管指向什么都拒的原因（state 自己是软链）。"""
             if not os.path.islink(p): return
-            why, real = "", ""
+            why, real = forced, ""
             try: real, _n = self.follow_links(p, self.LINK_DEPTH)
             except (OSError, ValueError): why = "deep"
             if not why:
@@ -1115,10 +1117,12 @@ class Wizard:
         def walk(d, top=False):
             for name in sorted(os.listdir(d)):
                 s = os.path.join(d, name)
-                if top and (name in self.STAGE_SKIP or name == "state"): continue
+                if top and name in self.STAGE_SKIP: continue      # 不抄、向导也不往里写的目录：是软链也不管
                 if os.path.islink(s):
-                    if not (top and self.scaffold_link(name, s)): check(s)
-                elif os.path.isdir(s): walk(s)
+                    if top and name == "state": check(s, "state")   # state 自己是软链：向导要往 state 里写文件，不跟着它走
+                    elif not (top and self.scaffold_link(name, s)): check(s)
+                elif os.path.isdir(s):
+                    if not (top and name == "state"): walk(s)        # state 里只抄 STAGE_STATE 那几个，下面单独查
             if top and os.path.isdir(os.path.join(d, "state")):
                 for name in self.STAGE_STATE: check(os.path.join(d, "state", name))
         walk(inst, top=True)
