@@ -1,10 +1,13 @@
-"""每天检查自己和工具有没有新版，补丁版空闲时自动装，其余问主人（#10）。
+"""每天检查自己和工具有没有新版；工具的补丁版空闲时自动装，其余问主人（#10）。
+Yonty Bot 自己的新版缺省只提醒，updates.auto_patch 开了才自动升；模式包每天查一次上游有没有新版（自动更新批 B）。
 
-Input:  bridge 的服务线程每分钟调 tick()；主人私聊的 /updates；官方 npm 源、GitHub、本机源码仓库
-Output: 装好的工具、state/updates.json 里的记录、给主人的提醒
-Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态
+Input:  bridge 的服务线程每分钟调 tick()；主人私聊的 /updates、/packs；/status 里读一行；官方 npm 源、GitHub、源码仓库
+        （VERSION、UPGRADE.json、CHANGELOG.md）、模式包 pack.json 的 upstream 里写的只读公开地址
+Output: 装好的工具、state/updates.json 里的记录（info、packs）、state/pack-update-issues/ 里的议题草稿、给主人的提醒
+Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态。
+        不自动向外部仓库发任何东西：议题草稿只在主人私聊回了 send 才用本机 gh 提交
 """
-import importlib.util, json, logging, os, re, secrets, shutil, subprocess, sys, threading, time, urllib.request
+import hashlib, importlib.util, json, logging, os, platform, re, secrets, shutil, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "updates.json")
@@ -276,6 +279,7 @@ def tick(cfg, meta, idle, tell, upgrade):
     if not cfg.get("enabled", True): return
     s = state()
     if time.time() - s.get("last", 0) > 24 * 3600: check(meta); baseline(); s = state()
+    packs_tick(meta, tell)   # 模式包的上游也是每天查一次（自己记时间，查不到只记日志）
     auto, asks = [], []
     for name, x in (s.get("info") or {}).items():
         k = kind(name, x, s, bool(cfg.get("auto_patch")))   # 产品自己的补丁版要不要自动升：updates.auto_patch，缺省关
@@ -305,6 +309,206 @@ def tick(cfg, meta, idle, tell, upgrade):
         ok, text = apply(name, v, meta)
         tell(("自动更新：" if ok else "自动更新没成：") + text)
         if not idle(): return
+
+# ---------- 模式包的上游（自动更新批 B 第 5 条） ----------
+PACK_TESTS = "test_pack.py"   # 包的自检跑的测试文件：里面有四个样例包的格式校验和能离线跑的测试
+PACK_DAY = 24 * 3600
+ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
+ISSUE_DIR = os.path.join(ROOT, "state", "pack-update-issues")   # 议题草稿：包-版本.md
+
+def fetch_bytes(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "update-check"}), timeout=20) as r:
+        return r.read(4 * 1024 * 1024)
+
+def fetch_or_why(url):
+    """取一个只读的公开地址：返回 (内容, 查不到的原因)。原因给调用方记日志，不在这里咽掉。"""
+    try: return fetch_bytes(url), ""
+    except Exception as e: return b"", f"{type(e).__name__}: {e}"
+
+def read_json(path):
+    """读一份 JSON：返回 (内容, 读不到的原因)。"""
+    try:
+        with open(path, encoding="utf-8") as f: return json.load(f), ""
+    except (OSError, ValueError) as e: return None, f"{type(e).__name__}: {e}"
+
+def pack_upstreams(meta):
+    """源码仓库里记了 upstream 的模式包：{包名: pack.json 的内容}。没记 upstream 的包（不是改写来的）不算；读不了的那份记一条日志。"""
+    root = os.path.join(meta.get("source") or "", "app", "packs")
+    names, why = [], ""
+    try: names = sorted(os.listdir(root))
+    except OSError as e: why = f"{type(e).__name__}: {e}"
+    if why: log.warning("pack upstreams not listed: %s", why)
+    out = {}
+    for n in names:
+        m, why = read_json(os.path.join(root, n, "pack.json"))
+        if why: log.warning("pack %s manifest unreadable: %s", n, why)
+        elif isinstance(m.get("upstream"), dict): out[n] = m
+    return out
+
+def pack_name(m, lang_="zh"):
+    """包给人看的名字：按实例语言取 pack.json 的 name。"""
+    return (m.get("i18n") or {}).get("zh-CN" if lang_ == "zh" else "en-US", {}).get("name") or m.get("id") or ""
+
+def pack_latest(up):
+    """上游现在的版本号：取 version_url，从里面读出第一个版本号。返回 (版本, 查不到的原因)。"""
+    data, why = fetch_or_why(up["version_url"])
+    v = ver(data.decode("utf-8", "replace"))
+    return v, why or ("" if v else "no version number at " + up["version_url"])
+
+def pack_selfcheck(src):
+    """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)。"""
+    if not src or not os.path.isdir(os.path.join(src, "tests")): return False, tr("upd.pack_nosrc")
+    env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}   # 跟 up_claude 一样：服务自己的环境变量不带给测试
+    rc, out = run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, env, src)
+    return not rc, "" if not rc else out.strip()[-600:]
+
+def pack_files(up):
+    """依据的上游文件现在的样子：(哈希对不上的, 还没记哈希的, 取不到的)。一个文件都没记时三个都是空表，调用方按“没记”处理，不说“没变”。"""
+    changed, unrecorded, missing = [], [], []
+    for path, sha in sorted((up.get("files") or {}).items()):
+        if not sha: unrecorded.append(path); continue
+        data, why = fetch_or_why(up.get("raw_url", "") + path)
+        if why: log.warning("pack upstream file %s not fetched: %s", path, why); missing.append(path)
+        elif "sha256:" + hashlib.sha256(data).hexdigest() != sha: changed.append(path)
+    return changed, unrecorded, missing
+
+def pack_follow(pid, m, rec, cur, new, meta=None):
+    """上游出了比记下的新的版本：先跑这个包的自检，再核对依据的上游文件。都没问题才把记下的版本改成新版（rec["followed"]）；
+    哪一步有问题都不动，把没过的记进 rec["fail"]（议题草稿用它）。两种都返回给主人的话。"""
+    up = m["upstream"]
+    ok, detail = pack_selfcheck((meta or {}).get("source"))
+    changed, unrecorded, missing = ([], [], []) if not ok else pack_files(up)
+    who = dict(pack=pack_name(m, lang()), upstream=up.get("name", ""), cur=cur, new=new)
+    if ok and up.get("files") and not (changed or unrecorded or missing):
+        rec["followed"] = new; rec.pop("fail", None)
+        return tr("upd.pack_followed", **who)
+    rec["fail"] = {"v": new, "from": cur, "step": "selfcheck" if not ok else "files", "detail": detail,
+                   "changed": changed, "unrecorded": unrecorded, "missing": missing}
+    if not ok: text = tr("upd.pack_fail_self", step=tr("upd.pack_step_self", file=PACK_TESTS), detail=detail, **who)
+    else:
+        text = tr("upd.pack_fail_files", **who)
+        if not up.get("files"): text += "\n" + tr("upd.pack_no_files")
+        for key, rows in (("changed", changed), ("unrecorded", unrecorded), ("missing", missing)):
+            if rows: text += "\n" + tr("upd.pack_" + key, files=", ".join(rows))
+    return text + "".join("\n" + tr("upd.pack_opt_" + k, id=pid) for k in ("skip", "issue"))
+
+def packs_tick(meta, tell, force=False):
+    """每天查一次模式包的上游。有比记下的新的版本：跑自检、核对依据的文件，都没问题才把记下的版本改成新版；有问题不动。
+    两种都告诉主人，同一版只说一次；主人说先不跟的那一版不再提（/packs check 是主人自己要看，同一版再说一次）。
+    查不到只记一条日志，保留上次的结果。实例没有源码仓库（yonty-bot.json 没写 source）就没有内置的模式包，不查。"""
+    if not meta.get("source"): return
+    if not force and time.time() - state().get("packs_last", 0) < PACK_DAY: return
+    ps = dict(state().get("packs") or {})
+    try:
+        for pid, m in pack_upstreams(meta).items():
+            new, why = pack_latest(m["upstream"])
+            if why: log.warning("pack %s upstream check failed: %s", pid, why); continue
+            rec = dict(ps.get(pid) or {}); rec["latest"] = new; ps[pid] = rec
+            cur = rec.get("followed") or m["upstream"].get("version") or ""
+            if not newer(new, cur) or new == rec.get("skipped") or (not force and new == rec.get("told")): continue
+            text = pack_follow(pid, m, rec, cur, new, meta)
+            if text and tell(text): rec["told"] = new
+    finally: put(packs=ps, packs_last=time.time())   # 中途出错也记下查过的时间：错误由调用方记日志，不每分钟重来一遍
+
+def pack_note(pid, **kw):
+    """改一个包的记录里的几个键，别的包和别的键不动。"""
+    with lock:
+        ps = state().get("packs") or {}
+        put(packs={**ps, pid: {**(ps.get(pid) or {}), **kw}})
+
+def packs_text(ups):
+    """/packs 的正文：每个记了上游的包一行，跟着哪一版、上游最新是哪一版。"""
+    if not ups: return tr("packs.none")
+    ps, out = state().get("packs") or {}, []
+    for pid, m in sorted(ups.items()):
+        rec, up = ps.get(pid) or {}, m["upstream"]
+        cur = rec.get("followed") or up.get("version") or ""
+        out.append(tr("packs.row", pack=pack_name(m, lang()), upstream=up.get("name", ""), cur=cur, new=rec.get("latest") or "?",
+                      state=tr("packs.state_new") if newer(rec.get("latest"), cur) else ""))
+    return "\n".join(out + [tr("packs.usage", names=", ".join(sorted(ups)))])
+
+def scrub(text):
+    """议题草稿里不留私人路径和密钥类的串：家目录、实例目录换成记号。"""
+    s = str(text or "").replace(os.path.expanduser("~") or "\0", "~").replace(ROOT, tr("packs.issue.instance_ph"))
+    return re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)\S+", r"\1***", s, flags=re.I)
+
+def issue_path(pid, v): return os.path.join(ISSUE_DIR, f"{pid}-{v}.md")
+
+def issue_repo():
+    """议题提交到哪个仓库：updates.issue_repo。没写这个键是本产品的仓库，写了空串是不要仓库（只给草稿）。"""
+    return str(((inst_cfg().get("updates") or {}).get("issue_repo", ISSUE_REPO)) or "").strip()
+
+def pack_fail(pid):
+    return ((state().get("packs") or {}).get(pid) or {}).get("fail") or {}
+
+def pack_issue_text(m, fail, meta):
+    """议题草稿的正文（规矩同批 A 第 9 条）：只有哪个模式包、上游仓库和目录、从哪版到哪版、系统和架构、哪一步没过和说明、
+    哪几个文件有变化、复现用的命令、Yonty Bot 的版本。"""
+    up = m["upstream"]
+    files = [tr("packs.issue.f_" + k, files=", ".join(fail.get(k) or [])) for k in ("changed", "unrecorded", "missing") if fail.get(k)]
+    row = lambda k, v: "| " + tr(k) + " | " + scrub(v) + " |"
+    return "\n".join(["# " + tr("packs.issue.title", pack=pack_name(m, lang()), upstream=up.get("name", ""), v=fail["v"]), "",
+                      "| " + tr("packs.issue.head") + " | --- |",
+                      row("packs.issue.row_pack", tr("packs.issue.v_pack", pack=pack_name(m, lang()), repo=up.get("repo", ""), dir=up.get("dir", ""))),
+                      row("packs.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
+                      row("packs.issue.row_os", f"{platform.system()} {platform.machine()}"),
+                      row("packs.issue.row_step", tr("packs.issue.step_" + fail.get("step", "files"))),
+                      row("packs.issue.row_detail", fail.get("detail") or ""), row("packs.issue.row_files", "; ".join(files)),
+                      row("packs.issue.row_drill", "/packs check"), row("packs.issue.row_bot", meta.get("version") or "")])
+
+def pack_issue_draft(pid, meta):
+    """/packs issue 包：按最近一次没跟上的记录写一份议题草稿，存进实例目录。不提交：提交只认主人的 send。"""
+    m, fail = pack_upstreams(meta).get(pid) or {"id": pid}, pack_fail(pid)
+    if not fail: return tr("packs.issue.none", pack=pack_name(m, lang()), id=pid)
+    text = pack_issue_text(m, fail, meta or {})
+    os.makedirs(ISSUE_DIR, exist_ok=True); fsio.write(issue_path(pid, fail["v"]), text)
+    repo = issue_repo()
+    return text + "\n\n" + (tr("packs.issue.no_repo_draft") if not repo else tr("packs.issue.confirm", id=pid, repo=repo))
+
+def gh_path():
+    """本机 gh 的绝对路径，只认 agents 的入口（PATH 里只认绝对项，返回真实路径）；找不到返回空串，不按名字去 PATH 找。"""
+    spec = importlib.util.spec_from_file_location("fcb_agents_for_updates", os.path.join(ROOT, "agents.py"))
+    a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+    return a._exe("gh") or ""
+
+def pack_issue_send(pid):
+    """/packs issue 包 send：主人看过草稿、在私聊里回了才到这里，用本机的 gh 把存着的草稿提交到 updates.issue_repo。
+    没草稿、没配仓库、gh 没装或没登录：都不提交，说清怎么办。"""
+    fail = pack_fail(pid)
+    path = issue_path(pid, fail.get("v") or "")
+    if not fail or not os.path.exists(path): return tr("packs.issue.no_draft", id=pid)
+    repo = issue_repo()
+    if not repo: return tr("packs.issue.no_repo", path=path)
+    gh = gh_path()
+    if not gh or run([gh, "auth", "status"], 30)[0]: return tr("packs.issue.gh_missing", path=path)
+    with open(path, encoding="utf-8") as f: title = f.readline().strip().lstrip("#").strip()
+    rc, out = run([gh, "issue", "create", "--repo", repo, "--title", title, "--body-file", path], 60)
+    if rc: return tr("packs.issue.gh_failed", tail=out.strip()[-300:])
+    pack_note(pid, submitted=fail["v"])
+    return tr("packs.issue.submitted", url=next((w for w in out.split() if w.startswith("http")), repo))
+
+def packs_command(text, meta, tell):
+    """/packs、/packs check、/packs skip 包、/packs issue 包 [send]。只有主人私聊能用：bridge_commands 先拦，这里不认身份。"""
+    a = text.split()[1:]
+    ups = pack_upstreams(meta)
+    if not a: return packs_text(ups)
+    if (a[0] not in ("check", "skip", "issue") or (a[0] == "check" and len(a) != 1)
+            or (a[0] != "check" and (len(a) < 2 or a[1] not in ups)) or (a[0] == "skip" and len(a) != 2)
+            or (a[0] == "issue" and (len(a) not in (2, 3) or (len(a) == 3 and a[2] != "send")))):
+        return tr("packs.usage", names=", ".join(sorted(ups)))
+    if a[0] == "check":
+        go = lambda: (packs_tick(meta, tell, force=True), tell(tr("packs.checked") + "\n" + packs_text(pack_upstreams(meta))))[1]
+        start = globals().get("bg_start")
+        if start: start("yb-bg-packs-check", go)
+        else: threading.Thread(target=go, daemon=True, name="yb-bg-packs-check").start()
+        return tr("packs.checking")
+    pid = a[1]
+    if a[0] == "issue": return pack_issue_send(pid) if len(a) == 3 else pack_issue_draft(pid, meta)
+    rec, new = ((state().get("packs") or {}).get(pid) or {}), (((state().get("packs") or {}).get(pid) or {}).get("latest")) or ""
+    cur = rec.get("followed") or ups[pid]["upstream"].get("version") or ""
+    if not newer(new, cur): return tr("packs.skip_none", pack=pack_name(ups[pid], lang()))
+    pack_note(pid, skipped=new)
+    return tr("packs.skip_done", pack=pack_name(ups[pid], lang()), v=new)
 
 # ---------- /status ----------
 def status_line(meta):

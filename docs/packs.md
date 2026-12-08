@@ -112,6 +112,8 @@
 
 写错了分别报 `E_MISSING_FIELD`、`E_TYPE`、`E_VALUE`、`E_FILE`、`E_UNKNOWN_FIELD`、`E_LIMIT`。空串的意思是“这一份依据的文件还没记哈希”：查上游时服务不说“依据的文件没变”，只提醒主人先补上。
 
+服务每天查一次上游有没有新版本，跟上以后记在实例的状态里（源码仓库里的 `upstream.version` 不动），有变化时给主人 `/packs skip`、`/packs issue` 两个命令，见 [config.md](config.md) 的“Yonty Bot 自己的新版和模式包的上游”。
+
 ## 5. setup_questions 项
 
 | 字段 | 类型 | 必填 | 规则 | 编号 |

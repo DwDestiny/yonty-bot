@@ -4,7 +4,7 @@ Input:  test_accept_flow 的临时实例；更新源、npm、决策后端都是�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, subprocess, sys, threading, time, unittest, urllib.error
+import hashlib, json, os, platform, subprocess, sys, threading, time, unittest, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_updates_pure as P
@@ -232,6 +232,181 @@ class UpdatesTest(Base):
         self.assertIn('只有', c(sender=A.MATE)); self.assertIn('私聊', c(chat='oc_g', chat_type='group')); self.assertIn('还没查过', c())
         deny = json.loads((self.e.inst / 'claude-settings.json').read_text())['permissions']['deny']
         for p in ('updates.py', 'decide.py', 'state/**'): self.assertIn(f'Edit(/{self.e.inst}/{p})', deny)
+
+
+class PackUpstreamTest(Base):
+    """自动更新批 B 第 5 条：模式包的上游。源码仓库、上游地址、自检、gh 都是假的，不联网。"""
+    UP = {"name": "pstack", "repo": "https://example.invalid/cursor/plugins", "dir": "pstack", "version": "0.15.51",
+          "version_url": "https://up.example.invalid/pstack/package.json", "raw_url": "https://up.example.invalid/pstack/",
+          "files": {"workflow/plan.md": "sha256:" + hashlib.sha256(b"plan v1").hexdigest()}}
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.e.base / 'src'; (self.src / 'app' / 'packs' / 'sf').mkdir(parents=True)
+        self.meta = {'source': str(self.src), 'version': '5.2.0'}
+        self.net = {self.UP["version_url"]: b'{"version": "0.15.51"}', self.UP["raw_url"] + "workflow/plan.md": b"plan v1"}
+        self.fetched, self.ran, self.checks = [], [], []
+        self.u.fetch_bytes = lambda url: self.fetched.append(url) or self.net[url]
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')
+        self.real_selfcheck, self.u.pack_selfcheck = self.u.pack_selfcheck, lambda src: self.checks.append(src) or (True, '')
+        self.tell = lambda t: self.told.append(t) or True
+        self.write_pack()
+
+    def write_pack(self, **edit):
+        (self.src / 'app' / 'packs' / 'sf' / 'pack.json').write_text(json.dumps({
+            "id": "sf", "i18n": {"zh-CN": {"name": "软件工厂"}, "en-US": {"name": "Software factory"}}, "upstream": dict(self.UP, **edit)}), encoding='utf-8')
+
+    def test_selfcheck_runs_the_pack_tests_in_the_source_tree(self):
+        seen = []
+        self.u.run = lambda cmd, *a, **k: seen.append((cmd, a)) or (0, '')
+        (self.src / 'tests').mkdir()
+        self.assertEqual(self.real_selfcheck(str(self.src)), (True, ''))
+        cmd, (timeout, env, cwd) = seen[0]
+        self.assertEqual(cmd[1:], ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_pack.py', '-q'])
+        self.assertEqual((cwd, timeout), (str(self.src), 900)); self.assertIsInstance(env, dict)
+        self.assertEqual(self.real_selfcheck(''), (False, '源码仓库里没有 tests/，自检没跑'))
+
+    def tick(self, force=False, again=True):
+        """again：把上次查的时间清掉，装作过了一天（force 是主人发 /packs check：同一版再说一次）。"""
+        if again: self.u.put(packs_last=0)
+        self.u.packs_tick(self.meta, self.tell, force=force)
+
+    def test_new_upstream_selfcheck_ok_files_unchanged_follows_once(self):
+        self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'
+        self.tick()
+        self.assertEqual(self.checks, [str(self.src)])   # 先跑了这个包的自检
+        rec = self.u.state()['packs']['sf']
+        self.assertEqual((rec['followed'], rec['latest']), ('0.15.52', '0.15.52')); self.assertNotIn('fail', rec)
+        self.assertEqual(self.told, ['软件工厂模式的上游 pstack 从 0.15.51 到 0.15.52，依据的文件没变，已跟上。'])
+        self.tick(again=False); self.assertEqual(self.checks, [str(self.src)])   # 一天之内不再查
+        self.tick(); self.assertEqual(len(self.told), 1)    # 再查也没有比记下的新
+
+    def test_changed_upstream_file_is_not_followed_and_offers_two_options(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"
+        self.tick()
+        rec = self.u.state()['packs']['sf']
+        self.assertNotIn('followed', rec)
+        self.assertEqual({k: rec['fail'][k] for k in ('v', 'from', 'step', 'changed', 'unrecorded', 'missing')},
+                         {'v': '0.15.52', 'from': '0.15.51', 'step': 'files', 'changed': ['workflow/plan.md'], 'unrecorded': [], 'missing': []})
+        self.assertEqual(len(self.told), 1)
+        for w in ('软件工厂模式的上游 pstack 从 0.15.51 到 0.15.52，没有跟：依据的上游文件有变化。', '· 变了：workflow/plan.md',
+                  '· /packs skip sf：这一版先不跟，不再提醒', '· /packs issue sf：生成议题草稿'): self.assertIn(w, self.told[0])
+        self.tick(); self.assertEqual(len(self.told), 1, '同一版只说一次'); self.assertEqual(rec['told'], '0.15.52')
+        self.tick(force=True); self.assertEqual(len(self.told), 2, '/packs check 是主人自己要看')
+
+    def test_unrecorded_hashes_never_count_as_unchanged(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'
+        self.write_pack(files={"workflow/plan.md": "", "kit/a.md": ""}); self.fetched.clear()
+        self.tick(); self.assertNotIn('followed', self.u.state()['packs']['sf'])
+        self.assertIn('· 还没记哈希，核对不了：kit/a.md, workflow/plan.md', self.told[-1]); self.assertEqual(self.fetched, [self.UP["version_url"]])
+        self.u.put(packs={}); self.write_pack(files={}); self.told.clear()   # 另一次：一个文件都没记
+        self.tick(); self.assertNotIn('followed', self.u.state()['packs']['sf'])
+        self.assertIn('· 依据的上游文件还没记（pack.json 的 upstream.files 是空的），核对不了', self.told[-1])
+
+    def test_file_that_cannot_be_fetched_is_not_followed(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; del self.net[self.UP["raw_url"] + "workflow/plan.md"]
+        with self.assertLogs('bridge', level='WARNING') as logs: self.tick()
+        self.assertIn('pack upstream file workflow/plan.md not fetched', logs.records[0].getMessage())
+        self.assertEqual(self.u.state()['packs']['sf']['fail']['missing'], ['workflow/plan.md']); self.assertIn('· 取不到：workflow/plan.md', self.told[0])
+
+    def test_selfcheck_failure_is_not_followed_and_keeps_the_output(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/tests/test_x.py')
+        self.tick()
+        fail = self.u.state()['packs']['sf']['fail']
+        self.assertEqual((fail['step'], fail['changed']), ('selfcheck', []))
+        for w in ('这个包的自检没过（在源码仓库里跑 tests/test_pack.py）', f'FAILED {self.e.home}/tests/test_x.py'): self.assertIn(w, self.told[0])
+        self.assertNotIn(self.UP["raw_url"] + "workflow/plan.md", self.fetched)   # 自检没过就不再核对文件
+
+    def test_unreachable_upstream_only_logs_and_keeps_the_last_result(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.tick(); self.assertEqual(self.u.state()['packs']['sf']['followed'], '0.15.52')
+        self.tick(); self.assertEqual(self.u.state()['packs']['sf']['followed'], '0.15.52')
+        self.net.clear(); self.told.clear(); self.checks.clear()
+        with self.assertLogs('bridge', level='WARNING') as logs: self.tick()
+        self.assertEqual(len(logs.records), 1); self.assertIn('pack sf upstream check failed', logs.records[0].getMessage())
+        self.assertEqual((self.told, self.checks, self.u.state()['packs']['sf']['followed']), ([], [], '0.15.52'))
+
+    def test_same_or_older_upstream_and_no_source_are_quiet(self):
+        self.tick(force=True); self.assertEqual((self.told, self.checks), ([], []))
+        self.net[self.UP["version_url"]] = b'0.15.50'; self.tick(); self.assertEqual((self.told, self.checks), ([], []))
+        self.u.packs_tick({}, self.tell, force=True); self.assertEqual(self.u.state().get('packs'), {'sf': {'latest': '0.15.50'}})   # 没有源码仓库：不查，记录不动
+
+    def test_skip_quiets_that_version_and_a_newer_one_is_checked_again(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()
+        self.assertEqual(self.u.packs_command('/packs skip sf', self.meta, self.tell), '软件工厂模式的上游 0.15.52 这一版先不跟，不再提醒。')
+        self.tick(); self.assertEqual(len(self.told), 1)
+        self.net[self.UP["version_url"]] = b'0.15.53'; self.tick()
+        self.assertEqual(len(self.told), 2); self.assertIn('从 0.15.51 到 0.15.53，没有跟', self.told[1])
+
+    def test_packs_lists_and_rejects_bad_writing(self):
+        text = self.u.packs_command('/packs', self.meta, self.tell)
+        self.assertEqual(text, '· 软件工厂模式：上游 pstack，跟着 0.15.51，上游最新 ?\n写法：/packs｜/packs check｜/packs skip 名字｜/packs issue 名字 [send]。名字：sf')
+        for bad in ('/packs bogus', '/packs skip nope', '/packs skip sf extra', '/packs issue sf extra', '/packs check now'):
+            self.assertEqual(self.u.packs_command(bad, self.meta, self.tell), text.splitlines()[-1])
+
+    def test_packs_is_owner_private_only(self):
+        c = lambda **k: self.b.service_command(self.e.ev('/packs', **k))
+        self.assertIn('只有', c(sender=A.MATE)); self.assertIn('私聊', c(chat_type='group'))
+        self.assertIn('跟着 0.15.51', c())
+        self.assertIn('/packs', self.b.help_text(self.e.ev('/help'), True, 'system'))   # 进了“系统”那一组
+
+    def test_packs_check_runs_now_and_tells(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'
+        self.assertEqual(self.u.packs_command('/packs check', self.meta, self.tell), '在查，查完私聊你。')
+        end = time.time() + 30
+        while len(self.told) < 2 and time.time() < end: time.sleep(0.1)
+        self.assertEqual(len(self.told), 2, self.told); self.assertIn('依据的文件没变，已跟上', self.told[0])
+        self.assertTrue(self.told[1].startswith('查完了：\n· 软件工厂模式：上游 pstack，跟着 0.15.52，上游最新 0.15.52'), self.told[1])
+
+    def test_daily_tick_also_checks_pack_upstreams(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.u.check_bot = lambda m: None; self.u.current = lambda t: ''
+        self.u.put(last=0); self.u.tick({'enabled': True}, self.meta, lambda: True, self.tell, lambda: None)
+        self.assertEqual(self.u.state()['packs']['sf']['followed'], '0.15.52')
+
+    def test_issue_draft_is_stored_scrubbed_and_nothing_is_submitted(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()
+        self.assertEqual(self.u.pack_issue_draft('none', self.meta), 'none没有没跟上的记录，没东西可写。要现在查一遍发 /packs check。')
+        r = self.u.packs_command('/packs issue sf', self.meta, self.tell)
+        path = self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md'
+        body = path.read_text(encoding='utf-8')
+        self.assertEqual(r, body + '\n\n看过没问题就在私聊回 /packs issue sf send，提交到 DwDestiny/yonty-bot；要改就自己贴。你回之前谁都不提交。')
+        for w in ('# 软件工厂模式：上游 pstack 0.15.52 有变化，还没跟上', '| 哪个模式包 | 软件工厂模式（上游仓库 https://example.invalid/cursor/plugins 的 pstack/ 目录） |',
+                  '| 从哪版到哪版 | 0.15.51 → 0.15.52 |', '| 哪一步没过 | 核对依据的上游文件 |', '| 有变化的文件 | 变了：workflow/plan.md |',
+                  '| 复现用的命令 | /packs check |', '| Yonty Bot 的版本 | 5.2.0 |', f'| 操作系统和机器架构 | {platform.system()} {platform.machine()} |'):
+            self.assertIn(w, body)
+        self.assertEqual(len(body.strip().splitlines()), 11)   # 标题、空行、表头、分隔行、八行：没有别的
+        for private in (str(self.e.home), str(self.e.inst), A.OWNER, str(self.src)): self.assertNotIn(private, body)
+        self.assertEqual(self.ran, [], '主人回 send 之前谁都不提交')
+
+    def test_issue_draft_scrubs_private_paths_from_the_selfcheck_output(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.u.pack_selfcheck = lambda src: (False, f'FAILED {self.e.home}/a token=abc123 {self.e.inst}/state/x')
+        self.tick(); body = self.u.pack_issue_draft('sf', self.meta)
+        self.assertIn(f'FAILED ~/a token=*** ~/bots/demo/state/x', body); self.assertIn('<实例目录>', self.u.tr("packs.issue.instance_ph"))
+        for private in (str(self.e.home), str(self.e.inst), 'abc123'): self.assertNotIn(private, body)
+
+    def test_issue_send_needs_a_draft_a_repo_and_gh(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()
+        self.assertEqual(self.u.pack_issue_draft('sf', self.meta).splitlines()[-1], '看过没问题就在私聊回 /packs issue sf send，提交到 DwDestiny/yonty-bot；要改就自己贴。你回之前谁都不提交。')
+        path = str(self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md')
+        cfg_file = self.e.inst / 'config.json'; cfg = json.loads(cfg_file.read_text(encoding='utf-8'))
+        cfg['updates']['issue_repo'] = ''; cfg_file.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), f'没配 updates.issue_repo，没提交。草稿在 {path}，请自己贴到仓库。')
+        del cfg['updates']['issue_repo']; cfg_file.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        self.u.gh_path = lambda: ''
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
+        self.u.gh_path = lambda: '/fake/bin/gh'
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((1, 'not logged in') if 'auth' in cmd else (0, ''))
+        self.assertIn('gh 没装或没登录', self.u.packs_command('/packs issue sf send', self.meta, self.tell))
+        self.assertFalse(any('create' in c for c in self.ran), self.ran)   # 没草稿、没配仓库、没装、没登录：一次都没提交（只可能问过登录状态）
+
+    def test_issue_send_after_owner_reply_submits_with_gh(self):
+        self.net[self.UP["version_url"]] = b'0.15.52'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick(); self.u.pack_issue_draft('sf', self.meta)
+        path = str(self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md'); self.u.gh_path = lambda: '/fake/bin/gh'
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((0, 'created https://github.com/DwDestiny/yonty-bot/issues/7\n') if 'create' in cmd else (0, ''))
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), '议题已提交：https://github.com/DwDestiny/yonty-bot/issues/7')
+        self.assertEqual(self.ran[1], ['/fake/bin/gh', 'issue', 'create', '--repo', 'DwDestiny/yonty-bot', '--title', '软件工厂模式：上游 pstack 0.15.52 有变化，还没跟上', '--body-file', path])
+        self.assertEqual(self.u.state()['packs']['sf']['submitted'], '0.15.52')
+        self.ran.clear(); self.u.run = lambda cmd, *a, **k: (1, 'gh: boom') if 'create' in cmd else (0, '')
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), 'gh 没提交成：gh: boom')
 
 
 class DecideTest(Base):

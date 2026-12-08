@@ -254,6 +254,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/listen on｜off｜status` | 你（飞书群里 @ 它） | 旁听开关 |
 | `/quota` | 你（私聊） | 额度和暂停后的选择 |
 | `/status` | 你（私聊） | 额度、在跑的任务、最近报错；Yonty Bot 有新版时多一行 |
+| `/packs` | 你（私聊） | 模式包的上游有没有新版；`/packs skip 包` 先不跟，`/packs issue 包` 生成议题草稿 |
 | `/new` | 私聊 | 换新会话 |
 | `/members`、`/projects`、`/todo` | 你（私聊） | 成员名单（飞书上每人一个“对话”按钮）、项目和主负责人、等你处理的事；飞书底部菜单点一下也一样，配法见 [feishu-menu.md](feishu-menu.md) |
 | `/projects init <仓库路径> [成员名]` | 你（私聊） | 一步给仓库建成员并指定主负责人；成员名不写就用默认名 |
