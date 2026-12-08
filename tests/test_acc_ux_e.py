@@ -246,13 +246,21 @@ class Welcome(Base):
         self.assertNotRegex(text, LEAD_SUGGEST.pattern, f'已经有负责人了，不要再建议先建负责人：\n{text}')
         self.assertRegex(text, TALK_EXAMPLE.pattern, f'要给一个直接对负责人说话的例子：\n{text}')
 
+    def without_lead(self):
+        """换一个没种负责人的实例。底座默认给项目种了在岗负责人，种上以后没有公开入口能去掉（主负责人不能退场，主负责人只有“指定”没有“取消”），
+        要“没有负责人”的起步状态只能照底座的办法另起一个（lead=False）。"""
+        self.e = Inst(self, lead=False, welcomed=self.welcomed)
+        self.b, self.t = self.e.b, self.e.t
+
     def test_welcome_without_a_project_suggests_creating_a_lead(self):
         """一个项目都没有时第一次私聊：欢迎建议先建项目负责人。"""
+        self.without_lead()
         text = self.welcome_of(self.first_private())
         self.assertRegex(text, LEAD_SUGGEST.pattern, f'没有项目时要建议先建负责人：\n{text}')
 
     def test_welcome_with_a_project_but_no_lead_suggests_adding_one(self):
         """有项目但没有负责人时第一次私聊：欢迎建议给这个项目补负责人。"""
+        self.without_lead()
         self.e.task(title='早就派过的活', status='done', finished=time.time())
         text = self.welcome_of(self.first_private())
         self.assertRegex(text, ADD_LEAD.pattern, f'有项目缺负责人时要建议补上：\n{text}')
@@ -289,7 +297,8 @@ class UnknownSlash(Base):
         text = '\n'.join(out)
         self.assertRegex(text, NO_SUCH.pattern, f'要明说没有这个命令：\n{text}')
         self.assertFalse(streamed, f'拼错的命令不该交给主控：\n{text}')
-        cands = set(re.findall(r"(?<![\w`])/[A-Za-z][\w-]*", re.sub(r'`?/statu`?', '', text))) - {'/help'}
+        # 去掉对方发的那条要带边界：候选 /status 的前半截也是 /statu，不带边界会连候选一起删掉
+        cands = set(re.findall(r"(?<![\w`])/[A-Za-z][\w-]*", re.sub(r"`?/statu`?(?![A-Za-z0-9_-])", '', text))) - {'/help'}
         self.assertIn('/status', cands, f'拼写接近 /status，要把它列为候选：\n{text}')
         self.assertLessEqual(len(cands), 2, f'候选最多 2 个，多了刷屏：\n{text}')
 
