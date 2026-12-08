@@ -136,7 +136,8 @@
     "model",
     "thought_level",
     "speed"
-   ]
+   ],
+   "guard": []
   }
  },
  {
@@ -169,7 +170,8 @@
     "--no-approve",
     "--tools",
     "--append-system-prompt"
-   ]
+   ],
+   "guard": []
   }
  },
  {

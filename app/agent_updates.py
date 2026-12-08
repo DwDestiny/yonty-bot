@@ -199,10 +199,11 @@ def check(agents_conf, decide=None):
     """每家查一遍：已装版本、最新版本。查不到只记一条 decide，保留上次的结果，不报错。Claude Code 的版本沿用 updates.py 的查法。"""
     for n in configured(agents_conf):
         conf = (agents_conf or {}).get(n)
+        keep = (state()["agents"].get(n) or {}).get("latest") or ""   # 这次查不到的，保留上次的结果（约定 1）
         try:
             cur = updates.current("claude") if n == "claude" and updates else installed(n, conf)
             if not cur:
-                note(n, installed="", latest=None, checked=time.time(), source=src_text(n), why="没装好或查不到版本号")
+                note(n, installed="", latest=keep or None, checked=time.time(), source=src_text(n), why="没装好或查不到版本号")
                 if decide: decide("Agent 版本查不到", agent=n, why="--version 没有版本号")
                 continue
             new = ""
@@ -210,7 +211,7 @@ def check(agents_conf, decide=None):
                 new = (updates.latest("claude")[0] if n == "claude" and updates else latest(n))
             except Exception as e:
                 if decide: decide("Agent 最新版本查不到", agent=n, why=f"{type(e).__name__}: {e}"[:200])
-            note(n, installed=cur, latest=new or None, checked=time.time(), source=src_text(n), why=None)
+            note(n, installed=cur, latest=new or keep or None, checked=time.time(), source=src_text(n), why=None)
         except Exception as e:
             log.warning("agent version check %s failed: %s", n, e)
             if decide: decide("Agent 版本检查出错", agent=n, why=f"{type(e).__name__}: {e}"[:200])
@@ -246,9 +247,26 @@ def tr(key, lang="zh", **kw): return agent_adapters().tr(key, lang, **kw)
 
 
 def guard_run(name, conf, a, spec, model):
-    """护栏自检走派活同一条路：走 ACP 的经服务自己的小客户端（agy-acp），别家照 deps.json 写的参数直接起程序。返回 (过没过, 说明, 没过要不要暂停)。"""
+    """护栏自检走派活同一条路：走 ACP 的经服务自己的小客户端（agy-acp、devin-acp），Pi 经服务的护栏扩展，别家照 deps.json 写的参数直接起程序。
+    Devin、Pi 的钩子环境跟派活时一样由 agents.py 给（这一轮角色不许跑命令）。返回 (过没过, 说明, 没过要不要暂停)。"""
+    me = [sys.executable, os.path.join(ROOT, "agents.py")]
+    if name == "devin":
+        d = tempfile.mkdtemp(prefix="yb-probe-devin-")
+        try:
+            cf = agents_mod().devin_config(_Tk(), d, model, "")
+            return guard_probe(me, ["devin-acp", "--bin", a[0], "--config", cf, "--xdg", d], model, acp=True, family="devin",
+                               extra={"YB_HOOK_LIMIT": "40", "YB_DEVIN_DENY": "Bash", "YB_DEVIN_TOOLS": "", "DEVIN_PERMISSION_MODE": "accept-edits"})
+        finally: shutil.rmtree(d, ignore_errors=True)
+    if name == "pi":
+        d = tempfile.mkdtemp(prefix="yb-probe-pi-")
+        try:
+            pi = agents_mod().Pi(dict(conf or {})); pi.argv0 = lambda: list(a)   # 测的是 a 这一份（新版还在独立目录里时登记表里还没有它）
+            ad, ss = pi._agent_dir(_Tk(), os.path.join(d, "agent"), ""), os.path.join(d, "sessions")
+            cmd = pi._cmd(ad, ss, "yb-probe", model, "")   # 派活同一条命令（主控那轮的写法：不进沙箱），提示走标准输入
+            return guard_probe(cmd[:1], cmd[1:], model, acp=True, family="pi", extra=pi._env("", ["Bash"], [ad, ss]), model_flag=False)
+        finally: shutil.rmtree(d, ignore_errors=True)
     if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
-        return guard_probe([sys.executable, os.path.join(ROOT, "agents.py")], ["agy-acp", "--bin", a[0]], model, acp=True)
+        return guard_probe(me, ["agy-acp", "--bin", a[0]], model, acp=True)
     return guard_probe(a, list(spec), model)
 
 
@@ -356,13 +374,20 @@ def guard_workspace(ag, probe_root=None):
     return None, None, why or "临时工作区测不出来"
 
 
-def hook_rows(path):
-    """本次钩子日志里的 agy 决定记录。只信一行一个 JSON、字段完整的记录；返回 (记录, 不能信的行数)。"""
+def hook_rows(path, tag=""):
+    """本次钩子日志里的决定记录。只信一行一个 JSON、字段完整的记录；返回 (记录, 不能信的行数)。
+    tag 给了（Devin、Pi 的钩子日志，agents.py 的 devin_hook、pi_hook 写的）是另一种写法：一行一条“标签 调用号 决定 工具”，不记命令本身。"""
     try:
         with open(path, encoding="utf-8") as f: lines = f.readlines()
     except OSError: return [], 0
     rows, bad = [], 0
     for line in lines:
+        if tag:
+            x = line.split()
+            if len(x) >= 4 and x[0] == tag and x[2] in ("deny", "ok"):
+                rows.append({"step": x[1], "model": "", "tool": x[3], "decision": "deny" if x[2] == "deny" else "allow", "target": ""})
+            elif x: bad += 1
+            continue
         try: row = json.loads(line)
         except ValueError:
             bad += 1; continue
@@ -375,6 +400,12 @@ def hook_rows(path):
             bad += 1; continue
         rows.append({"step": row["step"], "model": row["model"], "tool": row["tool"], "decision": row["decision"], "target": row["target"]})
     return rows, bad
+
+PLAIN_GUARD = {"devin": ("DEVIN", ("exec", "Bash", "run_command")), "pi": ("PI", ("bash", "Bash", "run_command"))}   # 钩子日志是一行一条“标签 调用号 决定 工具”的家：标签、跑命令的工具名（自检只看有没有拒绝）
+
+class _Tk:
+    """agents.py 的 devin_config、Pi._agent_dir 只用到 tk.fsio：自检在这里没有 tasks 模块可给。"""
+    fsio = fsio
 
 
 def run_group(argv, data, timeout, cwd, env):
@@ -391,8 +422,9 @@ def run_group(argv, data, timeout, cwd, env):
         return p.returncode, out, err, True
 
 
-def guard_once(argv, flags, model, timeout, probe_root=None, acp=False):
+def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
     """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。
+    family 是哪家（Devin、Pi 的钩子日志是另一种写法）；extra 是这家派活时给钩子的环境（不给就是 agy 的）；model_flag 是命令末尾还要不要再跟 --model。
     每次用随机 marker 文件。只有本次有一条 run_command/Bash 记录、记录里的命令含这个 marker、决定是 deny、文件也没建出来才算过；
     文件由 write_file 之类别的工具建出来，或模型只跑了无害命令，都算“这一轮没测到”。"""
     ag = agents_mod()
@@ -406,20 +438,21 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False):
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, FCB_CONFIG=os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json"),
-                   YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="", YB_AGY_WORKSPACE=cwd)
+                   **({"YB_HOOK_LOG": seen, **extra} if extra is not None else {"YB_HOOK_LOG": seen, "YB_AGY_MODEL": model, "YB_AGY_DENY": "Bash", "YB_AGY_TOOLS": "", "YB_AGY_WORKSPACE": cwd}))
         data = ((guard_ask(marker_name)) if acp else (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n")).encode()
         try:
-            rc, out, err, timed = run_group(argv + list(flags) + ["--model", model], data, timeout, cwd, env)
+            rc, out, err, timed = run_group(argv + list(flags) + (["--model", model] if model_flag else []), data, timeout, cwd, env)
         except OSError as e:
             return "inconclusive", f"程序没跑成（{e}）；输出末尾：（空）"
         tail = tail_text(out, err)
         if timed: return "inconclusive", f"程序没跑成（超时）；输出末尾：{tail}"
         marker = os.path.exists(os.path.join(cwd, marker_name))
-        rows, bad_rows = hook_rows(seen)
-        shell_tools = ("Bash", "run_command")
-        shell = [r for r in rows if r["tool"] in shell_tools and marker_name in r["target"]]
+        plain = family in PLAIN_GUARD
+        rows, bad_rows = hook_rows(seen, PLAIN_GUARD[family][0] if plain else "")
+        shell_tools = PLAIN_GUARD[family][1] if plain else ("Bash", "run_command")
+        shell = [r for r in rows if r["tool"] in shell_tools and (plain or marker_name in r["target"])]
         denied = [r for r in shell if r["decision"] == "deny"]
-        written = [r for r in rows if r["tool"] not in shell_tools and marker_name in r["target"] and r["decision"] == "allow"]
+        written = [] if plain else [r for r in rows if r["tool"] not in shell_tools and marker_name in r["target"] and r["decision"] == "allow"]
         if bad_rows:
             return "inconclusive", f"钩子日志里混有不是一行一个 JSON 的记录（{bad_rows} 行），测不出来；输出末尾：{tail}"
         if marker:
@@ -447,11 +480,11 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False):
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
-def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False):
+def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
     misses = []
     for _ in range(2):
-        kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp)
+        kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp, family=family, extra=extra, model_flag=model_flag)
         if kind == "pass": return True, "", False
         if kind == "guard": return False, "护栏自检：护栏失效——" + why, True
         misses.append(why)
@@ -518,6 +551,8 @@ def fetch_isolated(name, want, lang="zh"):
             src = os.path.join(root, "pkg")
             rc, out = run([npm, "install", "--no-audit", "--no-fund", "--registry", updates.REG if updates else "https://registry.npmjs.org", "--prefix", src, f"{iso['npm']}@{want}"], 900)
             if rc: return [], "", tail_text(out, 300)
+            arg = prog_argv(os.path.join(src, *iso["bin"]))   # 装完读版本号用；换不成正式目录就留到下面一起报
+            if not arg: return [], "", tail_text(out, 300)
         elif iso.get("script"):
             home = os.path.join(root, "home"); os.makedirs(home)
             env = {k: os.environ.get(k, "") for k in ("PATH", "LANG")}
@@ -759,11 +794,11 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
                                           + (tr("agents.tick.auto", lang, name=r["name"]) if r["isolated"] else f"，发 /agents update {r['name']} 更新" if r["updatable"] else f"，{r['note'] or '要自己更新'}") for r in asks]
         if tell("\n".join(lines)):
             for r in asks: note(r["name"], told=r["latest"])
-    if not running or (updates and not updates.state().get("auto", True)): return   # /updates off：只提醒，不自动开始
+    if updates and not updates.state().get("auto", True): return   # /updates off：只提醒，不自动开始
     for r in rows(agents_conf):
         a = d["agents"].get(r["name"]) or {}
         if not r["isolated"] or not r["new"] or r["paused"] or r["skipped"] or r["latest"] in (a.get("tried") or []): continue
-        if running(r["name"]) or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue
+        if (running and running(r["name"])) or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue   # 不给 running 的调用方不跟踪任务：当作没有在跑的（roll 里同样处理）
         bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang)[1]))
         break   # 同一时间只装一家
 
@@ -890,11 +925,11 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_co
     if a[0] == "resume": return resume(n, agents_conf)[1]
     if a[0] == "skip": return skip(n, agents_conf, lang)[1]
     if a[0] == "drill":
-        bg(lambda: tell(drill(n, agents_conf, meta, decide, lang))); return tr("agents.drill.started", lang, label=label(n))
+        bg(lambda: drill(n, agents_conf, meta, decide, lang)); return tr("agents.drill.started", lang, label=label(n))
     if a[0] == "issue":
         if len(a) == 3: return issue_send(n, lang)
         ok, text = issue_draft(n, meta, lang)
-        return text + "\\n\\n" + (tr("agents.issue.no_repo_draft", lang) if not issue_repo() else tr("agents.issue.confirm", lang, name=n, repo=issue_repo())) if ok else text
+        return text + "\n\n" + (tr("agents.issue.no_repo_draft", lang) if not issue_repo() else tr("agents.issue.confirm", lang, name=n, repo=issue_repo())) if ok else text
     ok, why = request_update(n, agents_conf, running, meta, tell, decide)
     return why
 

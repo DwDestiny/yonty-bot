@@ -162,6 +162,10 @@ class CheckTest(Base):
 
 
 class TickTest(Base):
+    def setUp(self):
+        super().setUp()
+        real = self.b.updates.state; self.b.updates.state = lambda: dict(real(), auto=False)   # /updates off：这一组只测提醒，不让服务自己开始换（开始换是 AutoTest）
+
     def test_new_version_told_once(self):
         self.new['devin'] = '3000.17.0'
         self.tick()
@@ -455,7 +459,8 @@ class ProbeStepsTest(Base):
         conf = {'bin': p, 'model': 'm', 'transport': 'acp'}
         steps = self.au.probe_steps('agy', conf, {'agy': conf}, want=self.have['agy'])
         self.assertEqual([(s['step'], s['ok']) for s in steps], [('版本号', True), ('--help', True), ('ACP 会话', True), ('护栏自检', True)])
-        self.assertEqual([s['step'] for s in self.au.probe_steps('devin', self.conf['devin'], self.conf, want=self.have['devin'])], ['版本号', 'ACP 会话'])
+        self.assertEqual([s['step'] for s in self.au.probe_steps('devin', self.conf['devin'], self.conf, want=self.have['devin'])], ['版本号', 'ACP 会话', '护栏自检'])
+        self.assertEqual([s['step'] for s in self.au.probe_steps('pi', self.conf['pi'], self.conf, want=self.have['pi'])], ['版本号', '--help', '护栏自检'])   # 裁定 4：Pi 也做护栏自检
 
     def test_old_transport_skips_the_acp_step(self):
         steps = self.au.probe_steps('agy', self.conf['agy'], self.conf)
@@ -497,7 +502,7 @@ class RollTest(Base):
         self.assertEqual(self.iso, [('devin', '3000.17.0')]); self.assertEqual(self.updated, [], '不走原地更新')
         h = self.au.state()['history'][-1]
         self.assertEqual((h['agent'], h['from'], h['to'], h['ok'], h['kind']), ('devin', '3000.16.16', '3000.17.0', True, 'isolated'))
-        self.assertEqual([(x['step'], x['ok']) for x in h['steps']], [('安装', True), ('版本号', True), ('ACP 会话', True), ('换后复读版本号', True)])
+        self.assertEqual([(x['step'], x['ok']) for x in h['steps']], [('安装', True), ('版本号', True), ('ACP 会话', True), ('护栏自检', True), ('换后复读版本号', True)])
         self.assertEqual(self.au.installed('devin', self.conf['devin']), '3000.17.0', '经在用的那条路读出来是新版')
         self.assertTrue(self.au.argv0('devin', self.conf['devin'])[0].startswith(os.path.join(self.dir, 'iso', 'devin', '3000.17.0')))
         self.assertEqual({x['name']: x for x in self.au.rows(self.conf)}['devin']['new'], False)
@@ -520,7 +525,7 @@ class RollTest(Base):
         self.assertEqual(self.au.argv0('pi', self.conf['pi']), [os.path.realpath(old_bin)], '在用的那一份没变')
         self.assertEqual(self.au.paused_why('pi'), ''); self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'pi'), '')
         h = self.au.state()['history'][-1]
-        self.assertEqual((h['ok'], h['to'], [x['ok'] for x in h['steps']]), (False, '1.7.0', [True, True, False]))
+        self.assertEqual((h['ok'], h['to'], [x['ok'] for x in h['steps']]), (False, '1.7.0', [True, True, False, None]))   # --help 没过：护栏自检不花额度，记成没做成
         self.assertEqual(self.au.state()['agents']['pi']['fail']['step'], '--help')
         self.assertEqual(self.au.state()['agents']['pi']['tried'], ['1.8.0'], '同一版记下试过了')
         self.assertIn('Agent 更新自检没过', [k for k, _ in self.decided])
