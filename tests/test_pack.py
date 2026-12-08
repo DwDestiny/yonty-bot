@@ -7,6 +7,7 @@ Pos:    app/pack.py、ops/tasks/bridge 的 pack 命令行为测试；不联网�
 import copy
 import json
 import os
+import re
 import random
 import shutil
 import time
@@ -575,6 +576,15 @@ class SamplePackTest(PackBase):
                 self.assertTrue(plan["ok"], plan)
                 self.assertRegex(plan["plan"]["digest"], r"^sha256:[0-9a-f]{64}$")
                 self.assertEqual(plan["plan"]["digest"], golden[name])
+
+    def test_notice_names_the_directories_the_pack_really_has(self):
+        """自动更新批 B 第 6 条：NOTICE.md 里点名的目录跟包里实际的顶层目录对得上。"""
+        p = Path(__file__).resolve().parents[1] / "app" / "packs" / "software-factory"
+        have = sorted(x.name for x in p.iterdir() if x.is_dir())
+        self.assertEqual(have, ["briefs", "members", "prompts", "seed", "skills"])
+        line = next(x for x in (p / "NOTICE.md").read_text(encoding="utf-8").splitlines() if x.startswith("这个包里"))
+        named = re.findall(r"`([a-z]+)/`", line.split("改写自")[0])   # 只看“这个包里 …”那一段，不看后面说的上游目录 pstack/
+        self.assertEqual(sorted(set(named)), have)
 
 
 if __name__ == "__main__":
