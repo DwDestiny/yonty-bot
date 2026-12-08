@@ -4,7 +4,7 @@ Input:  test_accept_flow 的临时实例；更新源、npm、决策后端都是�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import hashlib, json, os, platform, subprocess, sys, threading, time, unittest, urllib.error
+import hashlib, json, os, platform, shutil, subprocess, sys, threading, time, unittest, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_updates_pure as P
@@ -286,7 +286,7 @@ class PackUpstreamTest(Base):
         self.net = {self.UP["version_url"]: b'{"version": "0.15.51"}', self.UP["raw_url"] + "workflow/plan.md": b"plan v1"}
         self.fetched, self.ran, self.checks = [], [], []
         self.u.fetch_bytes = lambda url: self.fetched.append(url) or self.net[url]
-        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')
+        self.real_run, self.u.run = self.u.run, lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')
         self.real_selfcheck, self.u.pack_selfcheck = self.u.pack_selfcheck, lambda src: self.checks.append(src) or (True, '')
         self.tell = lambda t: self.told.append(t) or True
         self.write_pack()
@@ -300,10 +300,42 @@ class PackUpstreamTest(Base):
         self.u.run = lambda cmd, *a, **k: seen.append((cmd, a)) or (0, '')
         (self.src / 'tests').mkdir()
         self.assertEqual(self.real_selfcheck(str(self.src)), (True, ''))
-        cmd, (timeout, env, cwd) = seen[0]
-        self.assertEqual(cmd[1:], ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_pack.py', '-q'])
+        self.assertEqual(seen[0][0][1:], ['--no-optional-locks', '-C', str(self.src), 'status', '--porcelain'], '跑之前先看源码树干不干净')
+        cmd, (timeout, env, cwd) = seen[1]
+        self.assertEqual(cmd[1:], ['-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_pack.py', '-q'])   # -B：不往源码仓库里写 .pyc
         self.assertEqual((cwd, timeout), (str(self.src), 900)); self.assertIsInstance(env, dict)
+        self.assertEqual((env['PYTHONDONTWRITEBYTECODE'], env['TMPDIR'].startswith(str(self.e.inst / 'state') + '/')), ('1', True))   # 临时文件放实例状态目录
+        self.assertEqual(seen[2][0][1:], seen[0][0][1:], '跑完再核对一次'); self.assertEqual(list((self.e.inst / 'state').glob('selfcheck-*')), [], '用完就删')
         self.assertEqual(self.real_selfcheck(''), (False, '源码仓库里没有 tests/，自检没跑'))
+
+    def git_tree(self, body):
+        """一个真的 git 仓库当源码树：tests/test_pack.py 的内容由测试给。"""
+        src = self.e.base / 'tree'; (src / 'tests').mkdir(parents=True)
+        (src / 'tests' / 'test_pack.py').write_text(body, encoding='utf-8'); self.commit(src)
+        return src
+
+    def commit(self, src):
+        for a in (('init', '-q'), ('add', '.'), ('-c', 'user.email=t@e.invalid', '-c', 'user.name=t', 'commit', '-qm', 'init')):
+            self.assertEqual(subprocess.run(['git', '-C', str(src), *a], capture_output=True, text=True, timeout=60).returncode, 0)
+
+    def test_selfcheck_writes_nothing_into_the_source_tree_and_a_dirty_tree_fails_it(self):
+        """自检不往源码仓库里写：不写 .pyc，测试里的临时文件落进实例状态目录下跑完就删的目录；跑完核对源码树的 git status，不干净（跑之前就不干净的也算）
+        或核对不了（不是 git 仓库）都当自检没过，说明里写清是哪些、是跑自检时出现的还是之前就有的。真的起 git 和 python，源码树是临时目录里的仓库。"""
+        self.u.run = self.real_run
+        src = self.git_tree("import unittest, tempfile\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertIn('selfcheck-', tempfile.gettempdir())\n")
+        files = lambda: sorted(str(p.relative_to(src)) for p in src.rglob('*') if p.is_file())
+        before = files()
+        self.assertEqual(self.real_selfcheck(str(src)), (True, ''))
+        self.assertEqual(files(), before, '源码树里没有多出 .pyc 或别的文件'); self.assertEqual(list((self.e.inst / 'state').glob('selfcheck-*')), [])
+        (src / 'junk.txt').write_text('x', encoding='utf-8')
+        ok, detail = self.real_selfcheck(str(src))
+        self.assertEqual((ok, '跑自检前就有的：?? junk.txt' in detail, '不干净' in detail), (False, True, True))
+        (src / 'junk.txt').unlink(); shutil.rmtree(src); src = self.git_tree("import unittest\nclass T(unittest.TestCase):\n    def test_w(self):\n        open('written-by-test.txt', 'w').write('x')\n")
+        ok, detail = self.real_selfcheck(str(src))
+        self.assertEqual((ok, '跑自检时出现的：?? written-by-test.txt' in detail), (False, True), detail)
+        plain = self.e.base / 'plain'; (plain / 'tests').mkdir(parents=True); (plain / 'tests' / 'test_pack.py').write_text('import unittest\n', encoding='utf-8')
+        ok, detail = self.real_selfcheck(str(plain))
+        self.assertEqual((ok, detail.startswith('source tree git status failed:')), (False, True), '不是 git 仓库，核对不了：按没过算')
 
     def tick(self, force=False, again=True):
         """每天查一次由 tick 决定（那一拍里跟产品自己的新版一起查）；这里直接查一遍。force 是主人发 /packs check：同一版再说一次。"""

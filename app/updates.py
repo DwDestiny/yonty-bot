@@ -7,7 +7,7 @@ Output: 装好的工具、state/updates.json 里的记录（info、packs）、st
 Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态。
         不自动向外部仓库发任何东西：议题草稿只在主人私聊回了 send 才用本机 gh 提交
 """
-import glob, hashlib, importlib.util, json, logging, os, platform, re, secrets, shutil, subprocess, sys, threading, time, urllib.request
+import glob, hashlib, importlib.util, json, logging, os, platform, re, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "updates.json")
@@ -243,7 +243,9 @@ def up_claude(v, meta):
     env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
     env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
     src = meta.get("source") or ROOT
-    rc, out = run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], 2400, env, src)
+    tmp = scratch_dir()
+    try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
+    finally: shutil.rmtree(tmp, ignore_errors=True)
     if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
     rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
     if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
@@ -430,12 +432,40 @@ def pack_latest(up):
     v = version_in(data, json_only=bool(where))
     return v, "" if v else tr("upd.pack_version_bad", where=where or up["version_file"])
 
+def tree_dirty(src):
+    """源码树 git status --porcelain 的结果（一行一条，干净是空串）。返回 (结果, 核对不了的原因)。"""
+    rc, out = run(["git", "--no-optional-locks", "-C", src, "status", "--porcelain"], 60)
+    return (out.strip(), "") if not rc else ("", "source tree git status failed: " + out.strip()[-300:])
+
+def scratch_dir():
+    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方删。"""
+    return tempfile.mkdtemp(prefix="selfcheck-", dir=os.path.join(ROOT, "state"))
+
+def run_env(tmp, base=None):
+    """在源码仓库里跑测试用的环境变量：从 base（缺省是服务自己的，不带 FCB*）取，加上两项不许被盖掉的：不写 .pyc、临时文件不放系统临时目录，放 tmp。"""
+    env = {k: x for k, x in (base or os.environ).items() if not k.startswith("FCB")}
+    env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=tmp)
+    return env
+
 def pack_selfcheck(src):
-    """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)。"""
+    """一个包的自检：在源码仓库里跑 tests/test_pack.py，里面有四个样例包（含这一个）的格式校验和能离线跑的那部分测试。返回 (过没过, 没过的说明)。
+    自检不往源码仓库里写：不写 .pyc（-B 和 PYTHONDONTWRITEBYTECODE=1），临时文件放实例状态目录下跑完就删的随机目录；跑完核对源码树的 git status，
+    不干净就当自检没过并说明是哪些（跑自检时出现的还是之前就有的），核对不了也算没过。"""
     if not src or not os.path.isdir(os.path.join(src, "tests")): return False, tr("upd.pack_nosrc")
-    env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}   # 跟 up_claude 一样：服务自己的环境变量不带给测试
-    rc, out = run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, env, src)
-    return not rc, "" if not rc else out.strip()[-600:]
+    before, why = tree_dirty(src)
+    if why: return False, why
+    try: tmp = scratch_dir()
+    except OSError as e: return False, f"cannot create a scratch directory under the instance state directory: {e}"
+    try:
+        rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, run_env(tmp), src)
+    finally: shutil.rmtree(tmp, ignore_errors=True)
+    text = "" if not rc else out.strip()[-600:]
+    after, why = tree_dirty(src)
+    if why: return False, why + (("\n" + text) if text else "")
+    if not after: return not rc, text
+    old = before.splitlines()
+    rows = "\n".join(tr("upd.pack_row_new" if l not in old else "upd.pack_row_old") + l for l in after.splitlines()[:20])
+    return False, tr("upd.pack_tree_dirty", rows=rows) + (("\n" + text) if text else "")
 
 def pack_files(up):
     """依据的上游文件现在的样子：(哈希对不上的, 还没记哈希的, 取不到的)。一个文件都没记时三个都是空表，调用方按“没记”处理，不说“没变”。"""
