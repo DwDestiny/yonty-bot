@@ -7,6 +7,7 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
+        在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程）；清理旧版目录时跳过还没结束的任务钉住的那一版（pinned_dirs，Claude Code 经 updates.use_claude 同一规矩）。
 """
 import importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
