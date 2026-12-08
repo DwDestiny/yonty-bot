@@ -774,6 +774,44 @@ class RollTest(Base):
         self.assertEqual(self.iso, [('devin', '3000.17.0'), ('devin', '3000.18.0')]); self.assertEqual(len(guards), 2, '新版本重跑自测')
         self.assertFalse(os.path.exists(b), '丢弃的那一版目录删掉了'); self.assertEqual(self.waiting(), (None, None)); self.assertEqual(self.au.live('devin')['v'], '3000.18.0')
 
+    def test_a_newer_version_drops_the_dir_of_the_claude_code_version_that_was_waiting(self):
+        """第二轮审查“不能合”第 3 条：更高版本顶替 Claude Code 的“已装好待切换”时，旧的待切换目录一并删掉（它从没换上过，updates.py 不按两代留它）。
+        连续顶替三代（每一代都因为切换那一刻有任务在跑而待切换）不留目录：只剩最新待切换的那一版。"""
+        up, orig = self.b.updates, self.b.updates.BASE; up.BASE = os.path.join(self.dir, 'iso', 'claude'); self.addCleanup(setattr, up, 'BASE', orig)
+        def exe(v):
+            p = os.path.join(up.claude_exe(v), 'claude'); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); return p
+        def apply(tool, v, meta, pre=None, tested=False):   # 跟真的 updates.apply 同一套约定：装好了，自测和“这一刻能不能换”由调用方的 pre 管，pre 抛 Hold（这一刻不能换）就不换
+            try: why = pre([exe(v)])
+            except up.Hold as e: return False, str(e)
+            return (False, why) if why else (True, 'ok')
+        up.apply = apply
+        self.au.probe_steps = lambda *a, **kw: [{'step': '版本号', 'ok': True, 'detail': '', 'pause': False}]
+        old = exe('2.2.0'); self.au.note('claude', ready={'v': '2.2.0', 'bin': old, 'steps': [], 'bot': '', 'ts': time.time()})   # 上一拍待切换的是 2.2.0
+        dirs = lambda: sorted(x for x in os.listdir(up.BASE) if os.path.isdir(os.path.join(up.BASE, x, 'node_modules')))
+        for v in ('2.3.0', '2.4.0', '2.5.0'):
+            self.new['claude'] = v; answers = [[], ['proj#1']]   # 预查没任务；装测完、切换前这家有任务在跑：这一版也待切换
+            ok, text = self.roll('claude', running=lambda n: answers.pop(0))
+            self.assertFalse(ok, text); self.assertIn('这次没换', text)
+            self.assertEqual(dirs(), [v], '被顶替的待切换目录删掉了，只留这一拍待切换的'); self.assertEqual(self.waiting('claude'), (v, os.path.join(up.claude_exe(v), 'claude')))
+        self.assertFalse(os.path.exists(old), '最早待切换的 2.2.0 没留下来')
+
+    def test_dropping_a_waiting_version_checks_the_dirs_unfinished_tasks_pin_first(self):
+        """照清理旧版的规矩核过再删：待切换的那一版被还没结束的任务钉着、查不了，都不删（记录照样丢掉）；在用的、上一版照旧不删；核过了没人钉才删。"""
+        pins = {'1.0.0': self.bins['agy'], '1.1.0': os.path.join(self.au.iso_dir('agy', '1.1.0'), 'agy'), '1.2.0': os.path.join(self.au.iso_dir('agy', '1.2.0'), 'agy')}
+        for p in pins.values(): os.makedirs(os.path.dirname(p), exist_ok=True)
+        shutil.copy(self.bins['agy'], pins['1.1.0']); shutil.copy(self.bins['agy'], pins['1.2.0'])
+        live = {'v': '1.1.0', 'bin': pins['1.1.0'], 'prev': {'v': '1.0.0', 'bin': pins['1.0.0']}}
+        def ready(v): self.au.note('agy', live=live, ready={'v': v, 'bin': pins[v], 'steps': [], 'bot': '', 'ts': time.time()})
+        def broken(): raise OSError('task store unreadable')
+        self.au.service_pins = lambda: [pins['1.2.0']]; ready('1.2.0'); self.au.drop_ready('agy')
+        self.assertTrue(os.path.exists(pins['1.2.0']), '被没结束的任务钉着：目录不删'); self.assertEqual(self.waiting('agy'), (None, None), '记录照样丢掉')
+        self.au.service_pins = broken; ready('1.2.0'); self.au.drop_ready('agy'); self.assertTrue(os.path.exists(pins['1.2.0']), '查不了：不删')
+        ready('1.0.0'); self.au.drop_ready('agy'); self.assertTrue(os.path.exists(pins['1.0.0']), '它是上一版：不删')
+        self.au.service_pins = lambda: []; ready('1.2.0'); self.au.drop_ready('agy')
+        self.assertFalse(os.path.exists(pins['1.2.0']), '核过了没人钉：删'); self.assertTrue(all(os.path.exists(p) for v, p in pins.items() if v != '1.2.0'))
+
     def test_a_waiting_version_is_installed_and_tested_again_after_the_bot_itself_is_upgraded(self):
         """自测结果是按那一版 Yonty Bot（它的代码和 deps.json）测的：Yonty Bot 自己升过级，待切换的那一版不算数，重装、重测。"""
         busy, guards = self.put_off(); v, b = self.waiting(); busy.clear()

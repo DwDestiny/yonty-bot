@@ -605,12 +605,21 @@ def fetch_isolated(name, want, lang="zh"):
 
 
 def drop_ready(name, rdy=None):
-    """丢掉“已装好待切换”的那一版（又出了更高的版本、Yonty Bot 升过级、主人 skip 了这一版，或者装好的那一份已经不在了）：记录删掉。
-    独立目录里的版本目录也删掉；Claude Code 的目录归 updates.py 管（它按在用的和上一版留），这里不动。"""
+    """丢掉“已装好待切换”的那一版（又出了更高的版本、Yonty Bot 升过级、主人 skip 了这一版，或者装好的那一份已经不在了）：记录删掉，独立目录里的版本目录也删掉。
+    它从没换上过，本不该有任务钉着；删之前照清理旧版的规矩再核一遍（pinned_dirs）：在用的、上一版、被还没结束的任务钉住的、查不了的都不删。
+    Claude Code 的目录一并删：updates.py 只按在用的和上一版留，待切换的不在其中，不删就会一代代积累。"""
     rdy = rdy if rdy is not None else (state()["agents"].get(name) or {}).get("ready") or {}
     if not rdy: return
     note(name, ready=None)
-    if name != "claude" and rdy.get("v") and rdy["v"] != (live(name).get("v") or ""): shutil.rmtree(iso_dir(name, rdy["v"]), ignore_errors=True)
+    v = rdy.get("v") or ""
+    if not v: return
+    d, lv = iso_dir(name, v), live(name)
+    keep = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+    if name == "claude":
+        if not updates: return   # Claude Code 的目录归 updates.py 管：没接上就不动
+        s = updates.state(); keep |= {os.path.dirname(os.path.dirname(x)) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}
+    held = pinned_dirs([d])
+    if d not in keep and held is not None and d not in held: shutil.rmtree(d, ignore_errors=True)
 
 
 def task_pins():
