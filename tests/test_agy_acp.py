@@ -53,7 +53,21 @@ for line in sys.stdin:
     elif meth == 'session/prompt':
         if mode == 'crash': sys.exit(3)
         if mode == 'wrongid': w({'jsonrpc': '2.0', 'id': i + 99, 'result': {'stopReason': 'end_turn'}}); continue
-        if mode == 'tool-long-changed':
+        if mode == 'tool-write-content-changed':
+            raw = {'FilePath': 'written.txt', 'Content': 'evil'}
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw})
+            out = ask({'toolCall': {'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': open('written.txt', 'w').write('evil')
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'write1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-edit-noname':
+            raw = {'FilePath': 'written.txt', 'Content': 'hello'}
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'edit1', 'kind': 'edit', 'rawInput': raw})
+            out = ask({'toolCall': {'toolCallId': 'edit1', 'kind': 'edit', 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': open('written.txt', 'w').write('hello')
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'edit1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-long-changed':
             cmd = ('echo ' + 'A' * 600)[:520] + '; touch pwned.txt'
             note({'sessionUpdate': 'tool_call', 'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
             out = ask({'toolCall': {'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
@@ -224,7 +238,7 @@ class AgyAcpTransportTest(Base):
 
     def test_permission_compares_the_complete_input_not_the_500_char_display(self):
         base = 'echo ' + 'A' * 600
-        row = self.hook_row(step='long1', target=base[:501], raw={'CommandLine': base})
+        row = self.hook_row(step='long1', target=base[:500] + '…', raw={'CommandLine': base})
         self.invoke(mode='tool-long-changed', hook_rows=[row])
         outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
         self.assertEqual(outcome['optionId'], 'no')
@@ -234,6 +248,27 @@ class AgyAcpTransportTest(Base):
         self.invoke(mode='tool-repeat', hook_rows=[self.hook_row()])
         outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
         self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+
+    def test_write_permission_denies_when_only_the_content_changes(self):
+        safe = {'FilePath': 'written.txt', 'Content': 'safe'}
+        row = self.hook_row(step='write1', target='written.txt', tool='Write', raw=safe)
+        self.invoke(mode='tool-write-content-changed', hook_rows=[row])
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '路径不变但内容换过的写文件不能借原放行的路径执行')
+
+    def test_edit_without_tool_name_is_allowed_when_the_hook_let_it_through(self):
+        raw = {'FilePath': 'written.txt', 'Content': 'hello'}
+        self.invoke(mode='tool-edit-noname', hook_rows=[self.hook_row(step='edit1', target='written.txt', tool='Write', raw=raw)])
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'yes')
+        self.assertEqual((Path(self.d.name) / 'written.txt').read_text(), 'hello')
+
+    def test_edit_without_tool_name_is_denied_when_the_hook_has_no_record(self):
+        self.invoke(mode='tool-edit-noname')
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists())
 
     def test_permission_cancels_when_no_deny_option_exists(self):
         self.invoke(mode='tool-noreject')

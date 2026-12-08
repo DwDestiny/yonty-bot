@@ -1050,15 +1050,13 @@ def agy_acp(argv, stdin, stdout):
     permission_seen = set()
     def permission(params):
         tc = params.get("toolCall") or {}
-        tid, name, raw = _agy_acp_tool(tc)
-        repeated = str(tid) in permission_seen
-        permission_seen.add(str(tid))
-        mapped = AGY_TOOLS.get(name, name)
-        cl, conflict = _merge_aliases(raw, _agy_keymap(mapped)) if isinstance(raw, dict) else ({}, [])
-        if conflict: return _perm_outcome(params, False)
-        fp = _agy_fingerprint(mapped, raw) if isinstance(raw, dict) else ""
-        mine = any(r["step"] == str(tid) and r["decision"] == "allow" and r["tool"] == mapped and r.get("fp") == fp and agy_model_ok(o.model, r["model"]) for r in rows())
-        allow = mine and not repeated and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
+        tid, raw = str(tc.get("toolCallId") or tc.get("id") or ""), tc.get("rawInput")
+        repeated = tid in permission_seen
+        permission_seen.add(tid)
+        hooked = [r for r in rows() if r["step"] == tid and r["decision"] == "allow" and agy_model_ok(o.model, r["model"])]
+        mine = hooked[0] if len(hooked) == 1 else None
+        fp = _agy_fingerprint(mine["tool"], raw) if mine and isinstance(raw, dict) else ""
+        allow = bool(mine) and mine.get("fp") == fp and not repeated and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
         return _perm_outcome(params, allow)
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)
