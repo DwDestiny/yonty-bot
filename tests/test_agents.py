@@ -767,6 +767,10 @@ time.sleep(30)
         rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
         self.assertEqual(rows[-1], {'tag': 'AGY', 'step': '7', 'model': AGY_MODEL, 'tool': 'Bash', 'decision': 'allow', 'target': 'ls',
                                     'fp': self.t.agents._agy_fingerprint('Bash', {'CommandLine': 'ls'})}, '钩子账是一行一个 JSON，带被判命令和完整参数指纹')
+        acp_ev = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'id': 'inner', 'toolCallId': 'acp-9', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+        self.assertEqual(run(acp_ev, YB_AGY_TRANSPORT='acp'), 'allow')
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        self.assertEqual(rows[-1]['step'], 'acp-9', 'ACP 的钩子账按 toolCallId 记，两个号都带着时不拿内部 id')
         self.assertEqual(run(ev(CommandLine=f'cat {self.e.work}/secret/x')), 'deny', '实例的护栏照样拦')
         self.assertEqual(run(ev('read_file', Path=f'{self.e.work}/secret/x')), 'deny', '文件工具按 Claude 的 Read 过护栏')
         self.assertEqual(run(ev('read_file', Path=str(self.e.repo / 'README.md'))), 'allow')

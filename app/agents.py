@@ -948,7 +948,7 @@ def agy_hook(stdin, env=None):
             decision = "allow" if dec.get("decision") == "allow" else "deny"
             try: fp = _agy_fingerprint(tool, raw_final)
             except (TypeError, ValueError, RecursionError): fp = ""
-            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("id") or call.get("toolCallId") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp)   # ACP 按调用号、stream-json 按步号核对；自检按工具、决定和被判的命令核对
+            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("toolCallId") or call.get("id") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp)   # ACP 按 toolCallId、stream-json 按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
