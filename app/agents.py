@@ -946,8 +946,7 @@ def agy_hook(stdin, env=None):
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
-            try: fp = _agy_fingerprint(tool, raw_final)
-            except (TypeError, ValueError, RecursionError): fp = ""
+            fp = _agy_fingerprint(tool, raw_final)   # 输入已按严格 JSON 解析；这里失败说明事件或改写本身坏了，外层明确拒绝，不写无法核对的账
             _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("toolCallId") or call.get("id") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp)   # ACP 按 toolCallId、stream-json 按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
@@ -1919,7 +1918,11 @@ def devin_acp(argv, stdin, stdout):
                 f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
         except OSError: pass
     def on_term(*_):
-        if o.cloud: client.cancel_signal(sidbox[0]); time.sleep(0.3)   # 云端会话关掉终端也不停：先给它取消，再杀本机客户端
+        if o.cloud:
+            try: client.cancel_signal(sidbox[0])
+            except (BrokenPipeError, OSError, ValueError):
+                client.kill_group(); rescrub(); os._exit(143)   # 取消写不进去时立刻硬杀，不把异常盖成静默成功
+            time.sleep(0.3)   # 云端会话关掉终端也不停：先给它取消，再杀本机客户端
         client.kill_group()
         rescrub()
         os._exit(143)
