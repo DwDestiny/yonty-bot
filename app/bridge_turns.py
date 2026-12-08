@@ -27,7 +27,10 @@ def in_topic(ev):
 
 
 def _ts(m):
-    return tasks.tz.parse_system_naive(m.get("create_time", ""), "%Y-%m-%d %H:%M")   # lark-cli 的前文时间是按系统本地时间格式化的机器输入
+    try: return tasks.tz.parse_system_naive(m.get("create_time", ""), "%Y-%m-%d %H:%M")   # lark-cli 的前文时间是按系统本地时间格式化的机器输入
+    except (TypeError, ValueError, OverflowError, OSError) as e:
+        br.log.warning("message %s has unreadable create_time %r: %s", m.get("message_id"), m.get("create_time"), e)
+        return None
 
 
 def fetch_context(ev, s):
@@ -57,6 +60,7 @@ def fetch_context(ev, s):
         mid = m.get("message_id")
         if not mid or mid == cur or mid in seen_ids or m.get("deleted"): continue
         t = br._ts(m)
+        if t is None: continue
         if t > cur_t + 60: continue
         if window and t and cur_t - t > window: break
         if floor and t and t < floor - 60: break

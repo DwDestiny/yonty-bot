@@ -89,7 +89,8 @@ def ambient_poll_once():
             if not st["init"]: continue                                   # 刚开旁听：之前的消息只记下，不处理
             snd = m.get("sender") or {}
             if m.get("deleted") or snd.get("sender_type") != "user": continue    # 不理机器人（包括自己）
-            if br._ts(m) and now - br._ts(m) > br.STALE_SECONDS: continue              # 停机期间的旧消息不补
+            ts = br._ts(m)
+            if ts is None or now - ts > br.STALE_SECONDS: continue                     # 停机期间的旧消息不补
             if any((x or {}).get("id") == br.BOT_OPEN_ID for x in m.get("mentions") or []): continue   # @ 我的走正常流程
             fresh.append(m)
         st["init"] = True

@@ -89,6 +89,12 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(self.tz.label({'timezone': 'Europe/Berlin'}, 'zh'), 'Europe/Berlin')
         self.assertEqual(self.tz.label({'timezone': 'Europe/Berlin'}, 'en'), 'Europe/Berlin')
 
+    def test_parse_system_naive_rejects_bad_machine_input(self):
+        """机器输入的时间串缺了或坏了就抛错：不能当成 epoch 0 混进消息排序。"""
+        for bad in ('', 'not-a-time', '2026-02-30 10:00'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.tz.parse_system_naive(bad, '%Y-%m-%d %H:%M')
+
 
 class ScaffoldTimezoneTest(unittest.TestCase):
     def setUp(self):

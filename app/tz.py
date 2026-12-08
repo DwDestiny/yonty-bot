@@ -74,7 +74,7 @@ def _canonical_names():
             p = os.path.join(base, tab)
             try:
                 with open(p, encoding="utf-8") as f: lines = f.readlines()
-            except OSError: continue
+            except FileNotFoundError: continue
             for line in lines:
                 if line.startswith("#"): continue
                 parts = line.rstrip("\n").split("\t")
@@ -88,7 +88,7 @@ def _canonical_names():
 def _read_file(path, limit=None):
     try:
         with open(path, "rb") as f: return f.read() if limit is None else f.read(limit)
-    except OSError: return b""
+    except FileNotFoundError: return b""
 
 
 def _canonical_by_content(data):
@@ -227,7 +227,7 @@ _LOCALTIME_CACHE = {}
 def _localtime_copy_name(path, data):
     """/etc/localtime 是复制出来的文件时，按内容在系统 tzdata 里找规范名；找不到返回空串。"""
     try: st = os.stat(path)
-    except OSError: return ""
+    except FileNotFoundError: return ""
     key = (os.path.realpath(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
     if key in _LOCALTIME_CACHE: return _LOCALTIME_CACHE[key]
     found = _canonical_by_content(data)
@@ -236,13 +236,12 @@ def _localtime_copy_name(path, data):
 
 
 def _localtime_name(path):
-    try: target = os.path.realpath(path)
-    except OSError: return ""
+    target = os.path.realpath(path)
     name = canonical_name(_clean_name(target))
     if name and valid_name(name): return name
     try:
         with open(path, "rb") as f: data = f.read()
-    except OSError: return ""
+    except FileNotFoundError: return ""
     return _localtime_copy_name(path, data) if data else ""
 
 
@@ -303,9 +302,7 @@ def parse_naive(text, fmt, cfg=None):
 def parse_system_naive(text, fmt):
     """外部命令已经按运行机器的系统本地时间格式化好的无时区字符串，解析回 epoch 秒。
     只给机器输入用；给人看的时间、定时和实例内生成的时间一律用 parse_naive/epoch/format。"""
-    if not text: return 0
-    try: return datetime.strptime(text, fmt).timestamp()
-    except (ValueError, OverflowError, OSError): return 0
+    return datetime.strptime(text, fmt).timestamp()
 
 
 def _fixed_label(n):
@@ -324,4 +321,4 @@ def label(cfg, lang="zh"):
     return _fixed_label(n) or i18n.tr(lang, "timezone.other", name=n)
 
 
-__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "zone", "at", "now", "strftime", "parse_naive", "label"]
+__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "label"]

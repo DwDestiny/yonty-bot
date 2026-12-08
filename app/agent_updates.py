@@ -34,9 +34,7 @@ tzone = _tzmod()
 
 
 def inst_cfg():
-    try:
-        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
-    except (OSError, ValueError): return {}
+    with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
 
 def agent_adapters():

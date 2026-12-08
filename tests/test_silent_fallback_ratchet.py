@@ -98,7 +98,6 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/bridge_routing.py', 'handover', 'continue', 'continue'): 2,
  ('app/bridge_routing.py', 'hook_staged', 'pass', 'pass'): 1,
  ('app/bridge_routing.py', 'workflow_problem_lines', 'return-default', 'return []'): 1,
- ('app/bridge_turns.py', '_ts', 'return-default', 'return 0'): 1,
  ('app/bridge_turns.py', 'dispatch', 'pass', 'pass'): 1,
  ('app/bridge_turns.py', 'fetch_context', 'return-default', 'return [], None'): 1,
  ('app/bridge_turns.py', 'pend_put', 'return-default', 'return'): 1,
@@ -375,6 +374,21 @@ REGISTRY.update({
 # #134 成员引用的落盘核对（fsio.check_state → members.check_state）：原来盘上那份只用来分“哪些是新写的”，读不到时往严的方向办，不放行
 REGISTRY.update({
     ('app/members.py', '_read', 'return-default', 'return None'): 2,   # 这个文件还没建过，或盘上原来那份不是 JSON：分不出新旧，按“全是新写的”逐个核（更严）；要写的内容本身不是 JSON 的在 fsio 那边已经拒写
+})
+
+# 时区和 patch_json 的探测阴性、并发重试与正常收尾：空值只表示“没有这个文件/这条规则”，并发冲突会重读重试；
+# 时区探测里权限等真错误不在这里吞。坏消息时间戳已经写进日志，调用方跳过那条消息，不再把它当成 epoch 0。
+REGISTRY.update({
+    ('app/bridge_turns.py', '_ts', 'return-default', 'return None'): 1,   # create_time 不是约定的系统本地时间：warning 进日志，fetch_context/ambient 跳过这条消息
+    ('app/fsio.py', '_write_exact_mode', 'assign-default', 'now = None'): 1,   # None 是“换上之前目标仍不存在”的哨兵，和 patch_json 读到的 raw=None 对比；不是失败结果
+    ('app/fsio.py', '_write_exact_mode', 'pass', 'pass'): 1,   # 原写入已经报错时清理临时文件不能再盖住原错；临时文件先被别人删掉也算收尾完成
+    ('app/fsio.py', 'patch_json', 'continue', 'continue'): 1,   # 读到换上之间目标变了：放弃这次临时文件，按新内容重算重试
+    ('app/tz.py', '_canonical_names', 'continue', 'continue'): 1,   # TZPATH 里某个 zone1970.tab/zone.tab 不存在是正常探测阴性，继续看下一个；权限等其它 OSError 会抛出
+    ('app/tz.py', '_localtime_copy_name', 'return-default', 'return ""'): 1,   # localtime 不存在表示机器没有这份文件，按探测链继续退到 UTC；权限等其它 OSError 会抛出
+    ('app/tz.py', '_localtime_name', 'return-default', 'return ""'): 1,   # localtime 不存在或悬空是正常探测阴性，按探测链继续退到 UTC；权限等其它 OSError 会抛出
+    ('app/tz.py', '_read_file', 'return-default', 'return b""'): 1,   # 扫 tzdata 时候选文件刚好不存在：这份按不匹配处理；权限等其它 OSError 会抛出
+    ('app/tz.py', '_rule_date', 'return-default', 'return None'): 1,   # POSIX 规则串里的日期规则不合法：这个 TZ 认不出，按探测链继续退；None 是解析阴性的合同
+    ('app/tz.py', 'valid_name', 'return-default', 'return False'): 1,   # 这是“能不能加载”的谓词：ZoneInfoNotFoundError/ValueError 的答案是 False，不是失败被吞
 })
 
 
