@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
+> 5.1.0 · 2026-12-08 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,8 +163,24 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
-- 未发布：工作流正文统一经 `wfpath.read_body`/`read_secure` 读。实现是从根目录起逐级 `os.open(..., O_NOFOLLOW, dir_fd=...)`，任一一级软链接即拒；最终文件按 `O_NONBLOCK` 打开，FIFO 不挂住，句柄 `fstat` 必须是普通文件、`st_nlink == 1`、不超过 256KB，正文从这个句柄读出，校验和使用之间不按路径第二次 open。禁区按文件身份和路径两道判断：逐级句柄的 `(st_dev, st_ino)` 命中禁区根即拒，字符串前缀判断保留作第二道。`project set` 保存自定义路径时先 `realpath` 一次，对真实路径完整校验并保存真实路径；运行时仍不跟软链接。legacy 相对路径运行时按实例目录进同一入口；老配置经过软链接会停用并在 `/status` 和主人提醒里给真实路径改法。`projects.json` 损坏、读不了或 `workflow` 形状不是字符串/`null` 时，运行时和 private_guard 失败关闭，scaffold 对损坏/形状不对仍失败关闭，但单个工作流路径读不了只按读不了处理并打印改法。边界照旧写清：Bash 写文件不是硬边界，对文件或目录有写权限的人仍能改。实例已配 `team.workflow` 的，升级后没有单设的项目都会有闸门；不想要就把项目设成 `无`。`migrate5` 给有未完成方案的项目写 `内置`：这些项目继续用内置检查，其余未单设的按实例缺省，迁移代码不改。
-- 未发布：护栏和 git 钩子的解释器改成绝对路径。`scaffold.py` 写进 `claude-settings.json` 的护栏命令是 `<服务的 Python> <实例>/hooks/<护栏>.py`（两段都过 `shlex.quote`），同一个 Python 由 `service_python()` 定，在写设置之前就算好；装进实例的 `hooks/git/fcb-githook` 第一行从 `#!/usr/bin/env python3` 换成 `#!/<服务的 Python>`，模板本身不动；`agents.ZCode.prepare()` 给 ZCode 写的钩子命令用 `sys.executable`。scaffold 拼服务 PATH 的 `tool_dir()` 只认绝对路径的 PATH 项。按名字找程序的存量登记在 `tests/test_exec_path_ratchet.py`：起子进程的函数被提到就报，直接调用时程序得是静态认得出的绝对路径（走 `agents._exe()` 的返回值和只用它赋过一次的变量都算），没登记的写法的失败信息里写着入口。
+- 5.1.0（2026-12-08）按 CHANGELOG 5.1.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.1.0`。
+  - 成员名字和引用：成员表的键是永久内部标识，显示名是 `display`；`members.resolve`、`locate`、`display` 是名字入口。`perms.to`、定时任务和触发器的“发给”、范围文件里机器读的“发给”存键，`/member rename` 只改 `display`；任务书按名字认到比任务晚建的人时不投递，交上级，写 `=键` 是明确指人。
+  - 成员引用落盘核对：`fsio.check_state` 是 `state/` 下 json、jsonl 的统一闸口，`write_json`、`write`、`append`、字符串内容的 `create` 和 `wfpath.write_atomic` 落盘前调 `members.check_state`。核对按 `STATE_FIELDS` 递归看字典和列表，留言箱、权限主体这类以成员为键的字典查键；新写入的引用是“名字不是键”或 `=不存在的键` 就拒写，盘上原有值不重新判。
+  - `fsio.patch_json`：实例 `config.json` 的局部改动只走它。它写前重读，按原文位置替换或插入点名键，保留缩进、空行、键顺序和权限；读到换之间文件变了按新内容重试，最多 5 次。scaffold 写 `timezone` 走这个入口，写不进在切换 `current` 前失败。
+  - 时区：`app/tz.py` 是唯一入口，配置 `timezone` 优先，空或不写按 `TZ` 和 `/etc/localtime` 探测系统时区，最后退到 UTC；配置写错在 `zone()` 抛出，不静默兜底。新实例把探测到的 IANA 名字写进 `config.json`，并在 `yonty-bot.json` 写 `timezone_follows_system: true`；没有这个标记的老实例升级时，缺省或空 `timezone` 补 `Asia/Shanghai`，保住升级前按北京时间跑的钟点，有标记的实例主人清空或删掉 `timezone` 后不再补回。
+  - 权限范围：动作和设备权限每次调用现读成员当前已批范围；读目录、MCP、工具仍在任务启动时固定。`scope_kind` 写进任务记录，升级前没有它的在跑任务第一次启动时把当时范围独占复制进任务目录并冻结；预先放好的那份内容对不上、是软链接或硬链接，或源范围是软链接，都拒绝并记 `旧范围冻结拒绝`。Devin、Pi 只为搭沙箱写的空范围带种类，不当旧范围冻结。
+  - 智能体清单和缺省：`tasks.py agents --do list/choose/default` 统一读缓存，不起智能体程序、不联网；`caps` 能力表和 `PURPOSE_CAPS` 决定用途能不能接，缺省顺序是 `tasks.default_agent`、主人 `/agents use` 定的、`tasks.agents_order`。没装 Claude 时主控聊天、任务运行、旁听、压缩、复盘按用途降级；带权限范围的成员任务不跨智能体，换家判断只在 `tasks.may_switch_agent`。
+  - 零工具单轮：把不可信材料交给模型一次性判断的用途要求 `no_tools`，别家智能体走 `agents.zero_turn`：空工作目录、钩子拒绝一切工具和权限请求、不续会话，边读边判。出现未过钩子的工具、输出形状不对或超时，杀整个进程组；杀组前核对不是服务自己的组。没有同时具备 `structured_output` 和 `no_tools` 的智能体时，独立验收记“未做”。
+  - 规则文件和守则：`rules_size.check`、`tasks.rules_fit` 只有一处，核对的是开工实际要用的那份数据；agy 的 24KB 装不下时不换、不建任务，回执给各节字节数和精简办法。主控守则只留每轮规矩和短命令索引，“办事的命令”查表在 `tasks.py docs 主控`；升级合并时没改过的查表会去掉，改过的合不进要人工处理（`UPGRADE.json` 的 5.1.0 注记）。
+  - 钩子失败关闭和解释器：`hooks/hook_failclosed.py` 给各护栏入口装统一的 `sys.excepthook`，未捕获异常写清原因并 `exit 2`，写原因再出错也只写固定文字并 `exit 2`。护栏命令和 git 钩子的解释器写服务的 Python 绝对路径；ZCode 钩子用 `sys.executable`，服务 PATH 只收绝对目录，Pi、node、agy、Devin 的查找也只认绝对 PATH 项。
+  - 工作流读取：`wfpath` 从根目录起逐级 `os.open(..., O_NOFOLLOW, dir_fd=...)`，正文和 `fstat` 用同一个文件句柄；硬链接、非普通文件、超过 256KB、实例运行态和配置、私密、凭据、系统目录都拒。保存项目 `workflow` 时按真实路径校验并保存，`projects.json` 损坏或 `workflow` 形状不对失败关闭；单个路径读不了只按读不了处理，并在 `/status` 给真实路径改法。
+  - 触发器稳定键：`app/keyed.py` 规范化内容指纹，`trigger --key` 同键幂等更新，保留编号、已跑次数、失败计数和启停状态；待批权限请求内容不可变，换内容作废旧请求另发新编号。候选和请求在同一临界区落盘，指纹比较把字符串按 Unicode NFC 归一，整数和它的浮点写法视为相同。
+  - 上手和展示：第一次主人私聊由服务发固定欢迎并记 `state/owner-welcome.json`；`/projects init` 一步建成员并指定项目主负责人，`/help` 分组。`app/present.py` 统一状态词、实例时区时间、时长、路径短写和批准、拒绝命令的拼法，定时任务和触发器回执按主人视角写。
+  - SkillHub 和模式包：`app/skillhub.py` 登记项目 skill、按哈希校验完整性，任务工作树只放 `.claude/skills/<名字>` 软链接并把精确路径写进 git exclude。`app/pack.py` 实现 yonty.pack/v1 的逐级 `O_NOFOLLOW` 安全读取、校验、答案解析和带 digest 的只读启用计划。
+  - 双语和文案闸门：实例配置 `language` 只许 `zh` / `en`，`app/i18n.py` 集中双语文案和协议词别名；`tests/test_i18n_static.py` 用 `tests/i18n_baseline.json` 卡住 `app/` 中文字面量，只许减少。
+  - 状态和程序路径棘轮：`tests/test_state_atomic_ratchet.py` 把实例状态写入口收敛到 fsio 和 wfpath，自己开写句柄、临时名、锁和带 `timeout` 的子进程逐处登记、只许减；`tests/test_exec_path_ratchet.py` 登记按 PATH 找程序的存量，新代码只走 `agents._exe()` 返回的真实路径。
+  - 测试基准和 CI：`tests/bases.py` 的 `previous_release_ref` 从 HEAD 往回选最近且不指向 HEAD 的 `v<版本>` tag，退回和兼容测试不再把 `origin/main` 当上一版。`scripts/ci/split_tests.py` 按 `test-durations.txt` 估时自动算片数：目标 120 秒、上限 150 秒、新文件每条按 5 秒，超重单文件独占一片，`matrix`、`run`、`ci-ok` 读同一次输出。
+  - 目录地图和隐私扫描：根目录 `AGENTS.md` 不点名单个测试文件或 `app/` 模块，L2 的 8KB 上限由 `tests/test_repo_docs.py` 卡；真实 ID 扫描按相对仓库根的 `.git`、`_tmp` 跳过，仓库检出在 `_tmp` 下不再漏扫。
 - 5.0.3（2026-12-07）按 CHANGELOG 5.0.3。agy 和 Devin 的钩子链路改成显式成功信号：`agents.py` 入口输出一行 `YB-HOOK-RESULT-V1 <JSON>`；`hooks/hook_supervisor.py` 从启动起算总时限（生产 45 秒，含读标准输入，输入上限 1 MiB），先读输入再跑入口，入口在独立进程组，超时先 TERM 再 KILL 整组。监管只认整词标记、一行 UTF-8、严格 JSON、无重复键、数值全有限、`decision`/`reason`/`overwrite`/`updatedInput` 形状正确的入口结果；然后把结果重新序列化成 ASCII JSON，输出 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 表示放行、11 表示拦下。外壳里的独立校验程序 `wire_check.py` 按原始字节核对整词标记、恰好一行、长度一致、payload 是严格 JSON 且等于监管的紧凑 ASCII 形式，并核对 10/11 和 allow/deny/block 的搭配，才透传这一串。空输出、没有标记、`{}`、非有限数（含 `1e999`、`NaN`、`Infinity`，任意嵌套深度）、多段输出、挂死、解释器或入口不存在都拦下。agy/Devin 参数别名同义不同值直接拒绝；Devin 非 PreToolUse 事件也拒绝。`scaffold.py` 的 `HOOKS` 带 `hook_supervisor.py`、`wire_check.py`、`agy_hook.sh`、`devin_hook.sh`；两条生产命令由 `agents.agy_hook_cmd()`、`agents.devin_hook_cmd()` 生成并按 `shlex.quote` 加引号。`agent_updates.guard_probe` 仍用 `agy_hook_spec()` 的生产链路真跑，每次换随机目标文件名；钩子日志一行一个 JSON、记下被判的命令。只有本次日志里有一条 `run_command`/Bash 记录、命令里带这个随机文件名、决定是 `deny` 且目标文件不存在才算过；write_file 建出文件、只跑无害命令、日志混进不是一行一个 JSON 的内容都算“这一轮没测到”。超时会杀整个探针进程组；没配 model 仍明确报“没做护栏自检”。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.0.3`。剩下的口子：`/bin/sh`、外壳或监管文件本身没了；机器卡到外层 60 秒内没回话；探针或入口的孙子进程 `setsid` 后逃出进程组，不会被超时清理（这只在入口本身已被攻破或模型主动这么做时出现，不影响拦截结论）。
 - 5.0.2（2026-12-06）按 CHANGELOG 5.0.2。`tasks_run.swap_plan` 决定按失败交回后换不换人：带权限的成员不换，走普通的失败交回（正文 + 服务注），不再进 `hand_over` 报错。
 - 5.0.1（2026-12-06）按 CHANGELOG 5.0.1。`bridge_relay.origin_chat` 从来源的会话键取聊天 ID；`task_say`、`relay_ev`、`same_chat`、看板同步不再硬取 `chat_id`、`message_id`；`bridge_marks` 代建时把来源记全。
