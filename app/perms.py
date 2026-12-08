@@ -305,14 +305,23 @@ def decide(tk, pid, choice, by, execs):
         tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
         return superseded_text(tk), y
     fn = execs.get(x["exec"]["type"])
-    try: msg = fn(tk, x, yes, "主人" + CHOICES[choice]) if fn else f"{pid} 的执行器 {x['exec']['type']} 不在了"
-    except Exception as e:
-        if keyed_stale(tk, x):
-            _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=superseded_text(tk), superseded_at=now)
-            tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
-            return superseded_text(tk), None
-        _finish(tk, pid, status=x["was"]); tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
-        return f"{pid} 没办成（{e or type(e).__name__}），还在等你定。", None
+    if not fn: msg = {"failed": True, "final": True, "msg": tk.tr("perms.executor_missing"), "next": tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid))}
+    else:
+        try: msg = fn(tk, x, yes, "主人" + CHOICES[choice])
+        except Exception as e:
+            if keyed_stale(tk, x):
+                _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=superseded_text(tk), superseded_at=now)
+                tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
+                return superseded_text(tk), None
+            why_text = str(e) or tk.tr("perms.unknown_error")
+            _finish(tk, pid, status=x["was"], result=why_text[:500]); tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
+            return tk.tr("perms.exec_retry", pid=pid, why=why_text,
+                         allow=tk.present.approval_cmd("allow", pid), deny=tk.present.approval_cmd("deny", pid)), None
+    if isinstance(msg, dict) and msg.get("failed"):
+        why_text = str(msg.get("msg") or tk.tr("perms.unknown_error"))
+        y = _finish(tk, pid, status="failed", choice=choice, decided_by=by, at=now, result=why_text[:500])
+        tk.decide("权限请求办失败", id=pid, why=why_text[:200])
+        return tk.tr("perms.exec_failed", pid=pid, why=why_text, next=str(msg.get("next") or tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid)))), y
     if isinstance(msg, dict) and msg.get("superseded"):
         y = _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=str(msg.get("msg") or superseded_text(tk))[:500], superseded_at=now)
         tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by)

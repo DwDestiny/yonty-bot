@@ -583,3 +583,40 @@ class ScopeMatrixTest(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecutionFailureTest(Base):
+    """体验批 D：权限执行器失败时，回执说结果、原因和下一步；能重试的保持待批，不可能成功的标失败。"""
+
+    def test_exception_is_retryable_without_python_class_name_and_second_allow_runs_once(self):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        calls = []
+        def boom(tk, x, yes, why):
+            calls.append('boom')
+            raise RuntimeError('boom')
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': boom})
+        self.assertIn('没办成', msg)
+        self.assertIn('boom', msg)
+        self.assertNotIn('RuntimeError', msg)
+        self.assertIn('重试', msg)
+        self.assertIn('撤销', msg)
+        self.assertEqual(self.req(pid)['status'], 'pending')
+        def ok(tk, x, yes, why):
+            calls.append('ok')
+            return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': ok})
+        self.assertIn('办好了', msg)
+        self.assertEqual(calls, ['boom', 'ok'])
+        again, _ = self.P.decide(self.tk, pid, 'once', '主人', {'custom': ok})
+        self.assertIn('不用再办', again)
+        self.assertEqual(calls, ['boom', 'ok'])
+
+    def test_impossible_failure_is_final_and_has_next_step(self):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        def impossible(tk, x, yes, why):
+            return {'failed': True, 'final': True, 'msg': '目标已经不在了', 'next': '重新提交'}
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': impossible})
+        self.assertIn('标成失败', msg)
+        self.assertIn('目标已经不在了', msg)
+        self.assertIn('重新提交', msg)
+        self.assertEqual(self.req(pid)['status'], 'failed')

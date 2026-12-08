@@ -455,7 +455,7 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
         if int(gen or 0) != curgen or int((pu.get("gen") if pu.get("gen") is not None else gen) or 0) != curgen:
             raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
         cand = json.loads(json.dumps(pu.get("candidate") or {}, ensure_ascii=False))
-        if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.candidate_missing"))
         if cand.get("probe") and probe_sig(cand.get("probe"), cand.get("repo")) != (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig")):
             raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
         carry_runtime(cand, cur, keyed=True)

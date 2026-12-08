@@ -34,7 +34,7 @@
   "app/members.py": 605,
   "app/ops.py": 240,
   "app/outbox.py": 8,
-  "app/perms.py": 65,
+  "app/perms.py": 62,
   "app/resources.py": 37,
   "app/retro.py": 74,
   "app/review.py": 57,
