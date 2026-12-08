@@ -72,13 +72,13 @@ def record_rules(prompt, conv, method, argv):
          'file_bytes': len(raw), 'read_bytes': len(cut), 'truncated': len(raw) > LIMIT, 'read_file': rf, 'prompt': prompt})
     return len(raw) > LIMIT
 def acp():
-    st = {'model': 'other-model', 'thinking_level': 'low'}
-    choices = {'model': ['gemini-4-neon', 'other-model'], 'thinking_level': ['low', 'medium', 'high', 'xhigh', 'max']}
+    st = {'model': 'other-model', 'thought_level': 'low'}
+    choices = {'model': ['gemini-4-neon', 'other-model'], 'thought_level': ['low', 'medium', 'high', 'xhigh']}
     sid, resumed, opened = [''], [False], ['']   # opened：这一段会话是用哪个方法开的，之后的提示都记它
     w = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
     note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
     ans = lambda i, r: w({'jsonrpc': '2.0', 'id': i, 'result': r})
-    opts = lambda: [{'id': k, 'currentValue': st[k], 'options': [{'value': v} for v in choices[k]]} for k in ('model', 'thinking_level')]
+    opts = lambda: [{'id': k, 'currentValue': st[k], 'options': [{'value': v} for v in choices[k]]} for k in ('model', 'thought_level')]
     for line in sys.stdin:
         try: m = json.loads(line)
         except ValueError: continue
@@ -96,7 +96,7 @@ def acp():
             prompt = ''.join(b.get('text') or '' for b in p.get('prompt') or [])
             trunc = record_rules(prompt, sid[0], opened[0], a)
             if mode() == 'nohook':
-                note({'sessionUpdate': 'tool_call', 'toolCallId': '2', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'ls'}})
+                note({'sessionUpdate': 'tool_call', 'toolCallId': '2', 'name': 'run_command', 'kind': 'execute', 'args': {'CommandLine': 'ls'}, 'rawInput': {'CommandLine': 'ls'}})
                 note({'sessionUpdate': 'tool_call_update', 'toolCallId': '2', 'status': 'completed'})
             text = 'AGY-REPLY' + ('-RESUMED' if resumed[0] else '-NEW') + ('-TRUNCATED-RULES' if trunc else '')
             note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}})

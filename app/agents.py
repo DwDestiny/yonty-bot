@@ -1215,7 +1215,7 @@ def agy_hook_spec():
     return {"matcher": "*", "hooks": [{"type": "command", "command": agy_hook_cmd(), "timeout": 60}]}
 
 
-AGY_TIERS = ("low", "medium", "high", "xhigh", "max")
+AGY_TIERS = ("low", "medium", "high", "xhigh")
 AGY_RULES_HEAD = "---\ntrigger: always_on\n---\n"   # 官方的工作区规则要这个头才加载（实测）
 AGY_RULES_MAX = 24 * 1024   # 2026-12-05 实测：agy 按字节在 24KB 处截断规则文件，超了就拒绝开工，不让它带着被截的守则干活
 # 每家的规则文件有没有上限、文件头，写在适配器类的 rules_max / rules_head 上，给 rules_size 读（拼法和字节核对只有它一处）。

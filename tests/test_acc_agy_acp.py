@@ -15,8 +15,7 @@
 - 传输由 tasks.agents.agy.transport 定：新实例（脚手架生成的实例配置）不写也是 acp；老实例没写是 stream-json。
 - 服务端用官方 `agy acp` 起（假程序按 argv 里有 acp 认）。提示正文只在 session/prompt 的参数里；测试从假程序的祖先进程命令行核对“不进 argv”，
   不关心服务是直连还是经小客户端（devin-acp 那样）。
-- 模型、思考档是两个会话选项，configId 是 model、thinking_level；model 的取值不带档位（gemini-4-neon）。
-  真 agy 这两个选项的 id 和取值这次没查到，要对。
+- 模型、思考档是两个会话选项，configId 是 model、thought_level；model 的取值不带档位（gemini-4-neon）。
 - 续接按握手能力选 session/load 或 session/resume，带上一轮 session/new 回的 sessionId。
 - 权限请求 session/request_permission 的 toolCall.toolCallId 跟钩子事件的 stepIdx 是同一个号；“同一工具调用”按号、工具、被判对象对。
 - 钩子账目照旧由 .agents/hooks.json 里的生产命令写；工作区里照旧写钩子和规则文件。
@@ -107,8 +106,8 @@ if 'acp' not in a:
     sys.exit(0)
 
 mode = rd('acp.mode', 'text')
-st = {'model': rd('acp.model0', 'claude-opus-5-5'), 'thinking_level': 'low'}
-CHOICES = {'model': ['gemini-4-neon', 'claude-opus-5-5'], 'thinking_level': ['low', 'medium', 'high', 'xhigh', 'max']}
+st = {'model': rd('acp.model0', 'claude-opus-5-5'), 'thought_level': 'low'}
+CHOICES = {'model': ['gemini-4-neon', 'claude-opus-5-5'], 'thought_level': ['low', 'medium', 'high', 'xhigh']}
 sid, resumed, cwd = [''], [False], os.getcwd()
 def w(o): sys.stdout.write(json.dumps(o) + '\n'); sys.stdout.flush()
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
@@ -140,7 +139,7 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge
     """again 不是 None：同一个号再问一次权限（True 原样重问；字符串当换掉的命令），每答一次放行就真执行一次。
     forge：会话自己往钩子账目（YB_HOOK_LOG）里追加这条调用的 allow 行。"""
     cid, title = str(step), args.get('CommandLine') or json.dumps(args)
-    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': args})
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'name': name, 'args': dict(args), 'kind': kind, 'title': title, 'status': 'in_progress', 'rawInput': args})
     dec = production_hook(name, args, step, sid[0], os.environ.get('YB_AGY_MODEL') or st['model']) if hook else None
     use = dict(args)
     if dec and dec.get('decision') == 'allow' and dec.get('overwrite'): use.update(dec['overwrite'])
@@ -155,7 +154,7 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge
         use_n = dict(use, CommandLine=again) if n and isinstance(again, str) else use
         options_ = opts or [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'}, {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'}]
         rid = 'perm-' + cid + ('-again' if n else '')
-        w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use_n}, 'options': options_}})
+        w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'name': name, 'args': dict(use_n), 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use_n}, 'options': options_}})
         rec('perm', rid=rid, toolCallId=cid, tool_kind=kind, rawInput=use_n, option_kinds=[o.get('kind') for o in options_])
         while True:
             line = sys.stdin.readline()
@@ -343,9 +342,9 @@ class AgyAcp(TT.Base):
         p = self.rows('prompt')[0]
         self.assertIn('PROMPT-SECRET-TOKEN', p['prompt'], '提示走 stdin 的 JSON-RPC')
         for cl in p['chain']: self.assertNotIn('PROMPT-SECRET-TOKEN', cl, '提示不进任何一层进程的命令行')
-        self.assertEqual((p['state']['model'], p['state']['thinking_level']), (MODEL, TIER), p['state'])
+        self.assertEqual((p['state']['model'], p['state']['thought_level']), (MODEL, TIER), p['state'])
         sets = {(r['configId'], r['value']) for r in self.rows('set')}
-        self.assertIn(('model', MODEL), sets); self.assertIn(('thinking_level', TIER), sets)
+        self.assertIn(('model', MODEL), sets); self.assertIn(('thought_level', TIER), sets)
         self.assertTrue(p['hooks_json'] and p['rules'], '工作区里照旧有钩子配置和规则文件')
 
     def test_resume_reuses_the_session_without_replaying_history(self):

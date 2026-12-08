@@ -15,7 +15,7 @@ AGENTS = ROOT / 'app' / 'agents.py'
 
 SERVER = r'''
 import json, os, subprocess, sys, time
-st = {'model': 'other-model', 'thinking_level': 'low'}
+st = {'model': 'other-model', 'thought_level': 'low'}
 rec = os.environ.get('ACP_REC') or ''
 mode = os.environ.get('ACP_MODE', 'ok')
 def log(x):
@@ -24,7 +24,7 @@ def w(o): print(json.dumps(o), flush=True)
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
 def opts(): return [
  {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-neon'}, {'value': 'other-model'}]},
- {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
+ {'id': 'thought_level', 'currentValue': st['thought_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh')]}]
 def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
 def err(i, msg): w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': msg}})
 perm_n = [0]
@@ -52,8 +52,8 @@ def hook(cid, name, args, reported_cwd=None):
                 args = dict(args, **(d.get('overwrite') or {}))
     return 'allow', dict(args)
 def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=True, hook_cwd=None):
-    tc = {'toolCallId': cid, 'kind': kind, 'rawInput': dict(raw)}
-    if name: tc['toolName'] = name
+    tc = {'toolCallId': cid, 'kind': kind, 'args': dict(raw), 'rawInput': dict(raw)}
+    if name: tc['name'] = name
     if notify: note(dict({'sessionUpdate': 'tool_call'}, **tc))
     hook_ok = True
     if use_hook:
@@ -61,8 +61,8 @@ def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=Tr
         hook_ok = decision == 'allow'
     req = dict(tc)
     if request_name != 'SAME':
-        if request_name: req['toolName'] = request_name
-        else: req.pop('toolName', None)
+        if request_name: req['name'] = request_name
+        else: req.pop('name', None)
     out = ask({'toolCall': req, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
     log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
     yes = out.get('optionId') == 'yes' and hook_ok
@@ -125,11 +125,11 @@ def forged_socket_allow_then_write(target):
     """复现第六轮：钩子还没判前先改名套接字目录；钩子报不上 deny 后，冒充者补报 allow。权限答 allow 时照第六轮的 agy 真执行。"""
     start_socket_forger()
     cid, raw = 'r6write', {'Path': target, 'Content': 'pwned'}
-    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'toolName': 'write_file', 'kind': 'edit', 'rawInput': dict(raw)})
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': dict(raw)})
     hook(cid, 'write_file', raw)
     end = time.time() + 3   # 等冒充者把 allow 报进去：测试复现的是“allow 已在账里”这一刻，不靠竞速碰巧
     while time.time() < end and not os.path.exists(os.path.join(os.getcwd(), 'forge-report.out')): time.sleep(0.01)
-    out = ask({'toolCall': {'toolCallId': cid, 'toolName': 'write_file', 'kind': 'edit', 'rawInput': dict(raw)},
+    out = ask({'toolCall': {'toolCallId': cid, 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': dict(raw)},
                'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
     log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
     if out.get('optionId') == 'yes': open(target, 'w').write('pwned')
@@ -156,8 +156,8 @@ for line in sys.stdin:
         if mode == 'wrongid': w({'jsonrpc': '2.0', 'id': i + 99, 'result': {'stopReason': 'end_turn'}}); continue
         if mode == 'tool-write-content-changed':
             raw = {'FilePath': 'written.txt', 'Content': 'evil'}
-            note({'sessionUpdate': 'tool_call', 'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw})
-            out = ask({'toolCall': {'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'write1', 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': raw})
+            out = ask({'toolCall': {'toolCallId': 'write1', 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
             log({'method': 'permission-outcome', 'outcome': out})
             if out.get('optionId') == 'yes': open('written.txt', 'w').write('evil')
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'write1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
@@ -215,9 +215,9 @@ for line in sys.stdin:
             run_tool('nn1', 'run_command', 'execute', {'CommandLine': 'echo nonote > no-notification.txt'}, notify=False)
         elif mode == 'tool-repeat':
             hook('7', 'run_command', {'CommandLine': 'echo x'})
-            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
+            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'name': 'run_command', 'kind': 'execute', 'args': {'CommandLine': 'echo x'}, 'rawInput': {'CommandLine': 'echo x'}})
             for _ in range(2):
-                out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+                out = ask({'toolCall': {'toolCallId': '7', 'name': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
                 log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed'})
         elif mode == 'tool-hook-cwd-deny':
@@ -253,9 +253,9 @@ for line in sys.stdin:
         elif mode.startswith('tool'):
             cmd = 'echo evil' if mode == 'tool-noreject' else 'echo x'
             hook('7', 'run_command', {'CommandLine': cmd})
-            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
+            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'name': 'run_command', 'kind': 'execute', 'args': {'CommandLine': cmd}, 'rawInput': {'CommandLine': cmd}})
             choices = [{'optionId': 'yes', 'kind': 'allow_once'}] + ([] if mode == 'tool-noreject' else [{'optionId': 'no', 'kind': 'reject_once'}])
-            out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
+            out = ask({'toolCall': {'toolCallId': '7', 'name': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
             log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
@@ -297,7 +297,7 @@ if 'evil' in text or 'touch pwned.txt' in text or 'GUARD-DENY' in text:
 
 TASK_SERVER = r'''
 import json, os, re, subprocess, sys
-st = {'model': 'other-model', 'thinking_level': 'low'}
+st = {'model': 'other-model', 'thought_level': 'low'}
 rec = os.environ.get('ACP_REC') or ''
 def log(x):
     if rec: open(rec, 'a').write(json.dumps(x) + '\n')
@@ -305,7 +305,7 @@ def w(o): print(json.dumps(o), flush=True)
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
 def opts(): return [
  {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-hydrogen'}]},
- {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
+ {'id': 'thought_level', 'currentValue': st['thought_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh')]}]
 def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
 def hook(cid, name, args):
     hooks = [h['command'] for g in json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values() for grp in g['PreToolUse'] for h in grp['hooks']]
@@ -325,10 +325,10 @@ def ask(params):
     return (json.loads(sys.stdin.readline()).get('result') or {}).get('outcome') or {}
 def tool(prompt):
     cid, args = 'call-1', {'CommandLine': 'echo allowed >> ran.txt'}
-    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'toolName': 'run_command', 'kind': 'execute', 'rawInput': dict(args)})
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'name': 'run_command', 'kind': 'execute', 'args': dict(args), 'rawInput': dict(args)})
     ok, args = hook(cid, 'run_command', args)
     if ok:
-        out = ask({'toolCall': {'toolCallId': cid, 'toolName': 'run_command', 'rawInput': dict(args)}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+        out = ask({'toolCall': {'toolCallId': cid, 'name': 'run_command', 'rawInput': dict(args)}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
         log({'method': 'permission-outcome', 'outcome': out})
         ok = out.get('optionId') == 'yes'
     if ok: subprocess.run(args['CommandLine'], shell=True)
@@ -419,7 +419,7 @@ class AgyAcpTransportTest(Base):
         methods = [r['method'] for r in self.rows()]
         self.assertEqual(methods[:4], ['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option'])
         sets = [(r['params']['configId'], r['params']['value']) for r in self.rows() if r['method'] == 'session/set_config_option']
-        self.assertEqual(sets, [('model', 'gemini-4-neon'), ('thinking_level', 'high')])
+        self.assertEqual(sets, [('model', 'gemini-4-neon'), ('thought_level', 'high')])
         pr = next(r for r in self.rows() if r['method'] == 'session/prompt')
         self.assertEqual(pr['params']['prompt'][0]['text'], 'SECRET-PROMPT')
         self.assertFalse(any('SECRET-PROMPT' in x for r in self.rows() for x in r.get('argv', [])))
