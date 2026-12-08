@@ -38,7 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import app_python_sources as python_sources  # noqa: E402
+from bases import app_python_sources as python_sources, repo_files  # noqa: E402
 
 # 起子进程的函数：限定名 -> 程序是第几个位置参数；'shell' 表示第一个参数是整串交给 /bin/sh 的命令串
 SPAWN_ARG = {
@@ -787,7 +787,7 @@ SH_KEYS = {'case', 'for', 'if', 'then', 'elif', 'else', 'fi', 'while', 'until', 
 
 def app_shells():
     """app/ 下现有的外壳脚本（app/**/*.sh）。"""
-    return sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / 'app').rglob('*.sh'))
+    return sorted(p.relative_to(ROOT).as_posix() for p in repo_files('app') if p.suffix == '.sh')
 
 
 def traced_commands(stderr):

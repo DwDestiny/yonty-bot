@@ -211,7 +211,7 @@ class OriginMainNotPreviousStructure(unittest.TestCase):
 
     def test_tests_do_not_use_origin_main_as_the_previous_version(self):
         bad = []
-        for path in sorted((ROOT / 'tests').rglob('test_*.py')):
+        for path in (p for p in TB.repo_files('tests') if p.name.startswith('test_') and p.suffix == '.py'):
             rel = path.relative_to(ROOT)
             bad += [f'{rel}:{line} {why}；{REF_HINT}' for line, why in origin_as_previous_bad(path)]
         self.assertEqual(bad, [])
@@ -275,7 +275,7 @@ class PreviousRefBoundaryStructure(unittest.TestCase):
 
     def test_compat_migration_rollback_tests_pin_feature_boundaries(self):
         bad = []
-        for path in sorted((ROOT / 'tests').rglob('test_*.py')):
+        for path in (p for p in TB.repo_files('tests') if p.name.startswith('test_') and p.suffix == '.py'):
             rel = path.relative_to(ROOT)
             bad += [f'{rel}:{line} {why}；{BOUNDARY_HINT}' for line, why in previous_in_boundary_bad(path)]
         self.assertEqual(bad, [])

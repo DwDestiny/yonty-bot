@@ -22,6 +22,23 @@ import test_accept_flow as A  # noqa: E402
 BODY = 'BODY-要不要花钱买证书'
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / 'app'
+
+
+def repo_files(pattern=None):
+    """当前仓库里 git 管的文件，按仓库相对路径排序，返回绝对 Path。只取 git index（git ls-files -z：已提交的和已 git add 的新文件都在）；
+    不加 --others --exclude-standard：还没 git add 的文件不是仓库内容，工作树里的 .claude/worktrees、临时检出和别的本机文件不该影响仓库扫描；
+    要扫新文件先 git add。index 里有但工作树里已经删掉的不返回。pattern 是传给 git ls-files 的 pathspec（一个字符串或一串字符串），None 是全仓库。
+    不在 git 仓库里（或 git 用不了）抛 unittest.SkipTest。"""
+    cmd = ['git', '-C', str(ROOT), 'ls-files', '-z']
+    if pattern is not None: cmd += ['--', *([pattern] if isinstance(pattern, str) else list(pattern))]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode:
+        why = (r.stderr or r.stdout).decode('utf-8', 'replace').strip()[-200:]
+        raise unittest.SkipTest(f'{ROOT} 不是能列出文件的 git 仓库，仓库扫描类测试跳过：{why}')
+    rels = sorted(os.fsdecode(x) for x in r.stdout.split(b'\0') if x)
+    return [p for rel in rels if (p := ROOT / rel).exists() or p.is_symlink()]
+
+
 def scaffold_code():
     """scripts/scaffold.py 的 CODE：实例里要放的代码文件。按语法树取，不运行脚手架。"""
     import ast
@@ -37,7 +54,7 @@ def scaffold_hooks():
 
 def app_python_sources():
     """app/ 下要按 Python 源码扫的文件：*.py，和第一行 shebang 认得出是 Python 的脚本（git 钩子 fcb-githook 没有 .py）。"""
-    for p in sorted((ROOT / 'app').rglob('*')):
+    for p in repo_files('app'):
         if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
 
 

@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import app_python_sources  # noqa: E402
+from bases import app_python_sources, repo_files  # noqa: E402
 
 FIX = ('改法：1) 让错误继续抛出；2) 返回带错误/原因的值（例如 None, "原因" 或 {"error": ...}），并让它到用户看得见的回执、状态或决策日志；'
        '3) 确实只能静默的，在 REGISTRY 登记为什么。不要把失败换成空默认值继续跑。')
@@ -558,6 +558,11 @@ def scan_text(text, rel='<memory>'):
 SUPPORT_HOOKS = {'hook_failclosed.py', 'hook_supervisor.py', 'wire_check.py'}
 
 
+def tracked_py(dirpath):
+    """dirpath 这一层 git 管的 Python 文件（不递归到子目录）。"""
+    return [p for p in repo_files('app') if p.parent == dirpath and p.suffix == '.py']
+
+
 def scaffold_wired_hooks():
     """scaffold 的 settings 里 hook("x.py") 接进去的钩子清单。清单只是盘点，安全断言靠下面的真实运行。"""
     tree = ast.parse((ROOT / 'scripts' / 'scaffold.py').read_text(encoding='utf-8'))
@@ -572,7 +577,7 @@ def scaffold_wired_hooks():
 
 def guard_hook_inventory():
     """行为结构测试管所有 Python 护栏入口：app/hooks/ 下的，加上 scaffold 接进 settings 的。支撑进程和兜底模块不是入口。"""
-    disk = {p.name for p in (APP / 'hooks').glob('*.py')} - SUPPORT_HOOKS
+    disk = {p.name for p in tracked_py(APP / 'hooks')} - SUPPORT_HOOKS
     return sorted(disk | {x for x in scaffold_wired_hooks() if x.endswith('.py')} - SUPPORT_HOOKS)
 
 
@@ -598,8 +603,8 @@ def hook_behavior_instance(td):
     """把 app/ 的代码和护栏模板复制成一份最小实例：钩子的相对 import、tasks.py 读同目录 config.json 都和线上一致。"""
     inst = td / 'inst'
     (inst / 'hooks').mkdir(parents=True)
-    for p in APP.glob('*.py'): shutil.copy2(p, inst / p.name)
-    for p in (APP / 'hooks').glob('*.py'): shutil.copy2(p, inst / 'hooks' / p.name)
+    for p in tracked_py(APP): shutil.copy2(p, inst / p.name)
+    for p in tracked_py(APP / 'hooks'): shutil.copy2(p, inst / 'hooks' / p.name)
     (inst / 'claude-settings.json').write_text('{"hooks": {"PreToolUse": []}}', encoding='utf-8')
     return inst
 

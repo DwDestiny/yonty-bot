@@ -8,6 +8,7 @@ import io, os, subprocess, sys, tempfile, unittest, contextlib
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
+from bases import repo_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 IDS = ROOT / 'scripts' / 'ids.sh'
@@ -129,7 +130,7 @@ class CacheCheck(unittest.TestCase):
 
     def test_hint_points_to_existing_file(self):
         self.assertTrue((ROOT / 'docs' / 'cache.md').exists())
-        src = ''.join(p.read_text(encoding='utf-8') for p in (ROOT / 'app').glob('bridge*.py'))   # 3.31 起 bridge 拆成多个文件
+        src = ''.join(p.read_text(encoding='utf-8') for p in repo_files('app') if p.parent == ROOT / 'app' and p.name.startswith('bridge') and p.suffix == '.py')   # 3.31 起 bridge 拆成多个文件
         self.assertNotIn('references/cache.md', src)
         code, out = self.check([cp('{"usage":{"cache_creation_input_tokens":9000}}'), cp(RESULT),
                                 cp('{"usage":{"cache_creation_input_tokens":9000}}'), cp(RESULT)], n=2)

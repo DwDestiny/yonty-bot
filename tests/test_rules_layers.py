@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+from bases import repo_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BANNED = ('说话风格', 'Claude', 'sonnet', 'opus', 'haiku', 'Bash', '子代理', 'advisor', '项目经理')   # 非主控会话的系统提示里不能有
@@ -424,7 +425,7 @@ class SingleEntry(unittest.TestCase):
 
     def test_no_module_compares_the_byte_limit_on_its_own(self):
         """静态守着：上限和文件头的常量只在适配层，比字节的只在 rules_size；tasks、bridge、members 只调 rules_fit / check。"""
-        for p in sorted((ROOT / 'app').glob('*.py')):
+        for p in app_top_py():
             src = p.read_text(encoding='utf-8')
             if p.name != 'agents.py': self.assertNotRegex(src, r'AGY_RULES_(MAX|HEAD)', p.name)
             if p.name not in ('agents.py', 'rules_size.py'): self.assertNotRegex(src, r'rules_max|rules_head', p.name)
@@ -495,10 +496,16 @@ def _writes_agent(n):
     return False
 
 
+def app_top_py(root=None):
+    """app 顶层自己的 .py：真仓库只取 git 管的文件；root 是合成夹具时才按目录遍历。"""
+    if root is None: return [p for p in repo_files('app') if p.parent == ROOT / 'app' and p.suffix == '.py']
+    return sorted(root.glob('*.py'))
+
+
 def scan_agent_sites(root=None):
     """app/*.py（或给的目录）：{(文件, 函数): 函数节点}（类里的记成 类.方法，嵌套函数归最外层）和 {(文件, 函数): [写智能体的行号…]}。"""
     funcs, sites = {}, {}
-    for p in sorted((root or ROOT / 'app').glob('*.py')):
+    for p in app_top_py(root):
         tree = ast.parse(p.read_text(encoding='utf-8'), str(p))
         def visit(node, cls, top):
             for ch in ast.iter_child_nodes(node):
@@ -586,7 +593,7 @@ class AgentEntries(unittest.TestCase):
     def test_rules_fit_is_called_with_the_data_itself(self):
         """app/ 里调核对只许 tasks.rules_fit(agent)（主控聊天）或 tasks.rules_fit(agent, 那份数据)：不一个个传 project、role、member，免得漏掉哪一样。"""
         bad = []
-        for p in sorted((ROOT / 'app').glob('*.py')):
+        for p in app_top_py():
             for n in ast.walk(ast.parse(p.read_text(encoding='utf-8'), str(p))):
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_fit':
                     if n.keywords or not 1 <= len(n.args) <= 2: bad.append(f"{p.name} 第 {n.lineno} 行")

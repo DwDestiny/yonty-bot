@@ -58,6 +58,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 BEGIN, END = "# <名字入口>", "# </名字入口>"
 
 
+def app_py_files(root):
+    """要扫的 app/**/*.py：真仓库只取 git 管的文件；root 是合成夹具时才按目录遍历。"""
+    if root == ROOT: return [p for p in TB.repo_files('app') if p.suffix == '.py']
+    return sorted((root / 'app').rglob('*.py'))
+
+
 # ---------- 静态棘轮：扫 app/ 里“摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串”的写法 ----------
 # 每个文件查两遍：按行跑正则（RULES 里带正则的条目），再按语法树看一层变量的来历（RULES 里 scope 是 ast 的条目，实现在 _ast_hits）。
 # 看得见的（看不见的写在文件头）：
@@ -305,7 +311,7 @@ def _ast_hits(tree, rel, entry, exc, raw):
 def scan(root):
     """扫 root/app 下的 .py，返回 (文件, 行号, 规矩, 那一行)，名字入口段里的和登记了的例外不算。"""
     out = []
-    for p in sorted((root / "app").rglob("*.py")):
+    for p in app_py_files(root):
         rel = p.relative_to(root).as_posix()
         raw = p.read_text(encoding="utf-8").splitlines()
         entry, on = set(), False
@@ -479,7 +485,7 @@ def ref_scan(root):
     """扫 root/app 下的 .py（app/i18n.py 不算），返回 (文件, 行号, 规矩, 那一行)：写进成员引用字段（REF_FIELDS）的值不是键、又没登记的，
     和任何字典里写了名字、那个键又不是登记过的给人看的键的。"""
     out = []
-    for p in sorted((root / "app").rglob("*.py")):
+    for p in app_py_files(root):
         rel = p.relative_to(root).as_posix()
         if rel == "app/i18n.py": continue
         raw = p.read_text(encoding="utf-8").splitlines()
@@ -538,7 +544,7 @@ def _write_kind(n):
 def direct_writes(root):
     """扫 root/app 下的 .py，返回 (文件, 行号, 规矩, 那一行)：自己开写句柄、又没登记的。"""
     out = []
-    for p in sorted((root / "app").rglob("*.py")):
+    for p in app_py_files(root):
         rel = p.relative_to(root).as_posix()
         raw = p.read_text(encoding="utf-8").splitlines()
         exc = [frag for f, frag, _ in DIRECT_WRITES if f == rel]

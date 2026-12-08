@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_flow import Inst  # noqa: E402
 from test_agents import LAUNCHER, CLI, FAKE_PI, PI_MODEL  # noqa: E402
+from bases import repo_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
@@ -298,7 +299,7 @@ def run_hook_matrix(e, cases, worktree):
 
 def ast_calls():
     popen, boxes, runs = set(), set(), {}
-    for path in sorted(APP.glob('*.py')):
+    for path in (p for p in repo_files('app') if p.parent == APP and p.suffix == '.py'):
         tree = ast.parse(path.read_text(encoding='utf-8'))
         class V(ast.NodeVisitor):
             def __init__(self): self.stack = []
