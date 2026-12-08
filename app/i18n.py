@@ -1029,6 +1029,7 @@ TEXT = {
     "agents.decide.running_unknown": {"zh": "Agent 更新前查不了在跑的任务", "en": "Running tasks could not be checked before the Agent update"},
     "agents.running_unknown.no_check": {"zh": "没有查在跑任务的函数", "en": "no function to check running tasks"},
     "agents.roll.no_npm": {"zh": "没装成：找不到 npm", "en": "Not installed: npm not found"},
+    "agents.roll.retry_held": {"zh": "{v} 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次", "en": "{v}: this version's directory is still used by unfinished tasks (or is the version in use or the previous one), so it is not reinstalled now; send it again after they finish"},
     "agents.roll.install_timeout": {"zh": "安装超时，没装成", "en": "Install timed out; not installed"},
     "agents.roll.no_method": {"zh": "deps.json 没给这家写独立目录的装法", "en": "deps.json has no isolated install method for this agent"},
     "agents.roll.done": {"zh": "{label} {old} → {new}，自测都过（{steps}），已换上。新起的任务和会话用它，在跑的不受影响。", "en": "{label} {old} → {new}: every self-test passed ({steps}); switched over. New tasks and sessions use it; running ones are unaffected."},

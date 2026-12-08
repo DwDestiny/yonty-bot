@@ -575,12 +575,14 @@ def exe(prog): return agent_adapters()._exe(prog)
 def fetch_isolated(name, want, lang="zh"):
     """把 want 这一版装进它自己的目录（deps.json 这一项的 isolated；裁定 3 的实测，2026-12-08）。返回 (这一版的程序怎么起, 实际版本, 说明)，没装成前两项是空。
     装的过程中在用的那一份、主人终端里的那一份都不动（约定 4）：先装进暂存目录，读出版本号才整个换成正式的版本目录，没装成只在暂存目录里。
-    官方脚本只认单独给的 HOME（Devin 再给 XDG_DATA_HOME）、固定装最新版，Devin 末尾的 setup 在没登录的 HOME 里退出码是 1：退出码不作数，只看装出来的程序读出的版本号。"""
+    官方脚本只认单独给的 HOME（Devin 再给 XDG_DATA_HOME）、固定装最新版，Devin 末尾的 setup 在没登录的 HOME 里退出码是 1：退出码不作数，只看装出来的程序读出的版本号。
+    这一版的目录已经在（手动重试同一版）：目录被还没结束的任务钉住、在用的、上一版、查不了，就不重装（说清等任务跑完再试）；没被钉住的照旧重装——
+    新的先装进暂存目录，旧的挪开、新的换上正式的名字，换上了才删旧的。"""
     iso = (entries().get(name) or {}).get("isolated") or {}
     base = os.path.dirname(iso_dir(name, "0"))
     os.makedirs(base, exist_ok=True)
-    for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录：换版本同一时间只有一家在装（rolling 标记），这里清掉是安全的
-        if x.startswith(".stage-"): shutil.rmtree(os.path.join(base, x), ignore_errors=True)
+    for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录（暂存的、重装时挪开的旧的）：换版本同一时间只有一家在装（rolling 标记），这里清掉是安全的
+        if x.startswith(".stage-") or re.fullmatch(r"\d+\.\d+\.\d+\.old-[0-9a-f]+", x): shutil.rmtree(os.path.join(base, x), ignore_errors=True)
     root = tempfile.mkdtemp(prefix=".stage-", dir=base)
     try:
         if iso.get("npm"):
@@ -609,8 +611,20 @@ def fetch_isolated(name, want, lang="zh"):
         got = "" if rc else ver(out)
         if not got: return [], "", tr("agents.probe.version_unreadable", lang, tail=tail_text(out))
         d = iso_dir(name, got)
-        shutil.rmtree(d, ignore_errors=True); shutil.rmtree(os.path.join(root, "home"), ignore_errors=True)
-        os.replace(src, d)
+        if os.path.lexists(d):   # 手动重试同一版：这一版的目录已经在。被还没结束的任务钉住、在用的、上一版、查不了，都不动它——删了、换了，钉着它的任务下一轮就不是开工时那一份了
+            lv = live(name)
+            keep = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+            held = pinned_dirs([d])
+            if held is None or d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
+        shutil.rmtree(os.path.join(root, "home"), ignore_errors=True)
+        aside = ""   # 重装：旧的先挪开，新的换上正式的名字，换上了才删旧的（没换上把旧的挪回来）。不先删再装
+        if os.path.lexists(d):
+            aside = f"{d}.old-{secrets.token_hex(4)}"; os.rename(d, aside)
+        try: os.replace(src, d)
+        except OSError as e:
+            if aside: os.rename(aside, d)
+            return [], "", f"{type(e).__name__}: {e}"[:200]
+        if aside: shutil.rmtree(aside, ignore_errors=True)
         return [os.path.join(d, *iso["bin"])], got, ""
     finally: shutil.rmtree(root, ignore_errors=True)
 

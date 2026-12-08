@@ -728,6 +728,45 @@ class RollTest(Base):
         self.assertFalse(envs[0]['HOME'].startswith(os.path.expanduser('~')), '安装脚本的 HOME 是暂存目录里单独给的'); self.assertNotIn('XDG_DATA_HOME', envs[0])
         self.assertEqual(self.bins['agy'], old_bin)
 
+    def test_retrying_the_same_version_never_removes_the_dir_unfinished_tasks_pin(self):
+        """续做 4：手动重试同一版时这一版的目录已经在。被还没结束的任务钉住（比如退回上一版以后，钉着它的任务还在跑）、查不了：不删、不重装，
+        说清等任务跑完再试；在用的、上一版同样不动。没被钉住的照旧重装：旧的先挪开、新的换上正式的名字才删旧的；没换上就把旧的挪回来。"""
+        self.au.fetch_isolated = self.real_fetch
+        bash = os.path.join(self.dir, 'bash')
+        with open(bash, 'w') as f: f.write('\n'.join(['#!/bin/sh', 'mkdir -p "$4"', 'printf "#!/bin/sh\\necho agy 1.6.0\\n" > "$4/agy"', 'echo fresh > "$4/.fresh"', 'chmod +x "$4/agy"', '']))
+        os.chmod(bash, 0o755)
+        self.au.exe = lambda prog: bash
+        self.au.run = lambda cmd, timeout=60, cwd=None: (0, 'agy 1.6.0\n') if cmd[0].startswith(os.path.join(self.dir, 'iso')) else self.fake_run(cmd, timeout, cwd)
+        class Page:   # 假的 urlopen：只给一段脚本正文
+            def read(self, n): return b'script'
+            def __enter__(self): return self
+            def __exit__(self, *a): return None
+        self.au.urllib.request.urlopen = lambda *a, **k: Page()
+        base, prog, real_pins = os.path.join(self.dir, 'iso', 'agy'), os.path.join(self.dir, 'iso', 'agy', '1.6.0', 'agy'), self.au.service_pins
+        self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([prog], '1.6.0', ''))
+        inode = os.stat(prog).st_ino
+        t = self.e.task(agent='agy', status='waiting'); self.b.tasks.update(t['id'], prog={'agent': 'agy', 'path': os.path.realpath(prog)})   # 钉着这一版的任务还没结束
+        def broken(): raise OSError('task store unreadable')
+        for pins in (real_pins, broken):   # 被没结束的任务钉着；查不了
+            self.au.service_pins = pins
+            self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([], '', '1.6.0 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次'))
+            self.assertEqual(os.stat(prog).st_ino, inode, '目录没动')
+        self.au.service_pins = real_pins
+        self.au.note('agy', live={'v': '1.5.0', 'bin': self.orig['agy'], 'prev': {'v': '1.6.0', 'bin': prog}})   # 它是上一版：也不动
+        self.assertEqual(self.au.fetch_isolated('agy', '1.6.0')[:2], ([], '')); self.assertEqual(os.stat(prog).st_ino, inode)
+        self.au.note('agy', live=None); self.b.tasks.update(t['id'], status='cancelled')   # 任务结束了，也没人把它当在用的、上一版
+        with open(os.path.join(base, '1.6.0', '.stale'), 'w'): pass
+        real_replace = os.replace
+        def no_replace(a, b): raise OSError('disk full')
+        os.replace = no_replace
+        try: argv, got, why = self.au.fetch_isolated('agy', '1.6.0')
+        finally: os.replace = real_replace
+        self.assertEqual((argv, got, why), ([], '', 'OSError: disk full'), '没换上：报错')
+        self.assertEqual(os.listdir(base), ['1.6.0'], '挪开的旧目录挪回来了，没留下别的'); self.assertTrue(os.path.exists(os.path.join(base, '1.6.0', '.stale')), '旧的那一份原样在')
+        os.makedirs(os.path.join(base, '1.6.0.old-0a1b2c3d'))   # 上次重装到一半服务停了留下的
+        self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([prog], '1.6.0', ''), '没被钉住：照旧重装')
+        self.assertEqual(os.listdir(base), ['1.6.0']); self.assertEqual(sorted(os.listdir(os.path.join(base, '1.6.0'))), ['.fresh', 'agy'], '换上的是新装的那一份，旧的删了')
+
     def put_off(self, name='devin'):
         """装和测的这几分钟里这家开了一个工：切换被推迟，新版留在独立目录里。返回 (在跑任务列表, 护栏自检跑了几次)。"""
         self.new[name] = {'devin': '3000.17.0', 'pi': '1.8.0'}[name]; busy, guards = self.running.setdefault(name, []), []
