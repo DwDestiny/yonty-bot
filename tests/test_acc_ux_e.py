@@ -211,7 +211,7 @@ class OwnerOnlyAddressing(Base):
                 if where == '群里' and cmd not in ('/model', '/status', '/team'): continue
                 with self.subTest(哪儿=where, 命令=cmd):
                     out = self.text(cmd, **kw)
-                    self.assertNotIn('小王', out, f'对同事不要写主人的名字：\n{out}')
+                    self.assertNotIn(self.b.OWNER_NAME, out, f'对同事不要写主人的名字：\n{out}')
                     self.assertRegex(out, r'主人|owner', f'要用“主人”这个角色称呼：\n{out}')
                     self.assertNotIn('私下的活', out)
                     self.assertTrue(next_steps(out, cmd), f'拒绝要带一个下一步（请主人办、转告，或用同事能用的命令）：\n{out}')
@@ -220,13 +220,13 @@ class OwnerOnlyAddressing(Base):
         """转交失败说明、同事会话里“只认谁答复”的提示：都不写主人姓名，只写“主人”这个角色。"""
         rec = self.b.team.rec_line({'op': 'handoff', 'to': '负责人'})
         out = self.b.handover(dict(self.e.ev('', chat='oc_m', sender=MATE), message_id='', content=''), rec)
-        self.assertNotIn('小王', out, f'转交说明不写主人姓名：\n{out}')
+        self.assertNotIn(self.b.OWNER_NAME, out, f'转交说明不写主人姓名：\n{out}')
         self.assertIn('主人', out, f'转交说明要写“主人”这个角色：\n{out}')
         task = self.e.task(owner=False, chat='oc_m', chat_type='p2p')
         t = self.t.load(task['id'])
         req = {'need': True, 'q': 1, 'from': {'ref': 'x1', 'task': task['id']}, 'kind': '授权', 'to': {'to': '派活人'}}
         hint = self.b.how_to_answer(req, t, 'feishu')
-        self.assertNotIn('小王', hint, f'同事看到的答复提示不写主人姓名：\n{hint}')
+        self.assertNotIn(self.b.OWNER_NAME, hint, f'同事看到的答复提示不写主人姓名：\n{hint}')
         self.assertIn('主人', hint, f'同事看到的答复提示写“主人”这个角色：\n{hint}')
 
     def test_owner_private_waits_on_the_owner_with_you(self):
@@ -236,8 +236,8 @@ class OwnerOnlyAddressing(Base):
         for cmd in (f'/task {ref}', f'{ref} 怎么样了'):
             with self.subTest(命令=cmd):
                 out = self.text(cmd)
-                self.assertNotIn('小王', out, f'主人本人看自己的事不写第三人称姓名：\n{out}')
-                self.assertNotRegex(out, r'(?:等|找|由|告诉)[^\n]{0,6}(?:小王)', out)
+                self.assertNotIn(self.b.OWNER_NAME, out, f'主人本人看自己的事不写第三人称姓名：\n{out}')
+                self.assertNotRegex(out, r'(?:等|找|由|告诉)[^\n]{0,6}(?:' + re.escape(self.b.OWNER_NAME) + ')', out)
                 if cmd.startswith(ref):
                     self.assertRegex(out, r'你', f'等的是主人本人，要说“你”：\n{out}')
                     self.assertRegex(out, r'等[^\n]{0,12}批|waiting[^\n]{0,24}approv', f'要说清它在等主人批准：\n{out}')
@@ -324,7 +324,7 @@ class UnknownSlash(Base):
 
     def test_paths_and_long_text_after_a_slash_word_go_to_the_controller(self):
         """/tmp 这类路径开头、斜杠词后面接着正文，都不是命令：照常交给主控；短参数样的未知命令仍由服务当场说明。"""
-        for text in ('/tmp 下面那个日志删了吧', '/home/ubuntu/x 看一下为什么变大', '/foobar 请把这个下面的日志删掉，先看看有没有报错再处理'):
+        for text in ('/tmp 下面那个日志删了吧', '/home/alice/x 看一下为什么变大', '/foobar 请把这个下面的日志删掉，先看看有没有报错再处理'):
             with self.subTest(话=text):
                 out, streamed = self.say(text)
                 self.assertTrue(streamed, f'这句话要照常交给主控，不该被未知命令拦下：\n{out}')
