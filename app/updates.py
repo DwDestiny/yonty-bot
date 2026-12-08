@@ -46,7 +46,9 @@ BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e: return 1, f"{type(e).__name__}: {e}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("update run failed: %s: %s", type(e).__name__, e)   # 类名只进日志：输出会拼进给主人的回执
+        return 1, str(e)
     return r.returncode, r.stdout + r.stderr
 
 def fetch(url):

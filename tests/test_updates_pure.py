@@ -66,4 +66,22 @@ class PutFormatTest(unittest.TestCase):
         self.assertNotIn('\\u', text)
 
 
+class RunTest(unittest.TestCase):
+    def test_exception_class_name_goes_to_log_not_output(self):
+        """子进程起不来、超时：输出只带人看得懂的原因不带 Python 异常类名，类名进日志。"""
+        import subprocess
+        real = subprocess.run
+        for exc in (subprocess.TimeoutExpired(cmd=['x-tool'], timeout=600), OSError('No space left on device')):
+            def boom(*a, **k): raise exc
+            subprocess.run = boom
+            try:
+                with self.assertLogs('bridge', level='WARNING') as logs:
+                    rc, out = U.run(['x-tool', '--version'])
+            finally: subprocess.run = real
+            self.assertEqual(rc, 1)
+            self.assertNotIn(type(exc).__name__, out, f'输出不该带异常类名：{out}')
+            self.assertNotRegex(out, r"\b[A-Z][A-Za-z0-9]*(?:Error|Exception|Warning)\b(?![a-z])")
+            self.assertTrue(any(type(exc).__name__ in x for x in logs.output), '异常类名要进日志')
+
+
 if __name__ == '__main__': unittest.main()
