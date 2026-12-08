@@ -235,33 +235,44 @@ def rollback():
     use_claude(v)
     return v
 
-def up_claude(v, meta, pre=None):
-    ok, why = fetch_claude(v)
-    if not ok: return False, "Claude Code 没下好：" + why
-    env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
-    env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
-    src = meta.get("source") or ROOT
-    tmp = scratch_dir()
-    try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
-    finally: shutil.rmtree(tmp, ignore_errors=True)
-    if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
-    rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
-    if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
+class Hold(Exception):
+    """调用方说这一刻不能换（agent_updates：切换之前发现这家有任务在跑）：不算装失败，apply 不把它记进 failed。"""
+
+
+def up_claude(v, meta, pre=None, tested=False):
+    """tested：这一版上次已经装好、完整测试和缓存检查都过了（agent_updates 记着“已装好待切换”，只是那一刻有任务在跑），
+    这次只核对独立目录里的程序还在就换，不重装、不重跑那两样。"""
+    if tested:
+        if not os.path.exists(os.path.join(claude_exe(v), "claude")): return False, i18n.tr("zh", "updates.claude.gone")
+    else:
+        ok, why = fetch_claude(v)
+        if not ok: return False, "Claude Code 没下好：" + why
+        env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
+        env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
+        src = meta.get("source") or ROOT
+        tmp = scratch_dir()
+        try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
+        finally: shutil.rmtree(tmp, ignore_errors=True)
+        if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
+        rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
+        if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
     if pre and (why := pre([os.path.join(claude_exe(v), "claude")])): return False, why   # 装好了、还没换：调用方的适配自测没过就不换，原因也由调用方给
     old = current("claude"); use_claude(v)
     return True, f"Claude Code {old} → {v}（测试和缓存检查都过了）"
 
-def apply(tool, v, meta, pre=None):
-    """装一个；同一时间只装一个。失败的版本记下来，不自动重试。"""
+def apply(tool, v, meta, pre=None, tested=False):
+    """装一个；同一时间只装一个。失败的版本记下来，不自动重试；调用方说“这一刻不能换”（pre 抛 Hold）的不算失败。"""
     if not busy.acquire(blocking=False): return False, "已经有一个在装，等它装完。"
     try:
-        ok, text = up_claude(v, meta, pre) if tool == "claude" else up_npm(tool, v)
+        ok, text = up_claude(v, meta, pre, tested) if tool == "claude" else up_npm(tool, v)
         if ok:
             with lock:
                 i = state().get("info") or {}
                 if tool in i: i[tool]["current"] = v; put(info=i)
         else: note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
         return ok, text
+    except Hold as e:
+        return False, str(e)
     except Exception as e:
         log.exception("update %s failed", tool); note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
         return False, f"{tool} {v} 没装成：{e or tr('upgrade.error_unknown')}"

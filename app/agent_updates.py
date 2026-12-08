@@ -608,6 +608,15 @@ def fetch_isolated(name, want, lang="zh"):
     finally: shutil.rmtree(root, ignore_errors=True)
 
 
+def drop_ready(name, rdy=None):
+    """丢掉“已装好待切换”的那一版（又出了更高的版本、主人 skip 了这一版，或者装好的那一份已经不在了）：记录删掉。
+    独立目录里的版本目录也删掉；Claude Code 的目录归 updates.py 管（它按在用的和上一版留），这里不动。"""
+    rdy = rdy if rdy is not None else (state()["agents"].get(name) or {}).get("ready") or {}
+    if not rdy: return
+    note(name, ready=None)
+    if name != "claude" and rdy.get("v") and rdy["v"] != (live(name).get("v") or ""): shutil.rmtree(iso_dir(name, rdy["v"]), ignore_errors=True)
+
+
 def prune(name, keep=KEEP):
     """独立目录只留最近几版：在用的和上一版总留着（约定 6：上一版的目录留着）。Claude Code 的目录归 updates.py 管，这里不动。"""
     if name == "claude": return
@@ -641,7 +650,9 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     → 换完经在用的那条路再读一次版本号，不是目标版本就换回上一版。没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
     换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。
     同一家同一时间只装一个（claim）：调用方已经认领过（claimed，tick 和 request_update 先认领再交给后台线程）就不再认；别的入口正装着就回“正在更新”。
-    “这一版试过了”在开始安装之前就落盘：装到一半服务停了，这一版也不再自动试第二次。"""
+    “这一版试过了”在开始安装之前就落盘：装到一半服务停了，这一版也不再自动试第二次。
+    推迟的那一版记成 ready（“已装好待切换”：这一版的程序、自测每一步的结果）：下一拍只重查在跑的任务，没有就直接换，不重装、不重跑自测；
+    又出了更高的版本、主人 skip 了这一版，或者装好的那一份已经不在了，才丢掉它（drop_ready）重装。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
     new = a.get("latest") or ""
@@ -657,42 +668,55 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
         return stop(tr("agents.roll.busy_other", lang))
     if not claimed and not claim(name): return False, tr("agents.roll.busy_self", lang, label=lb, name=name)
-    prev, steps, now, done, got, back, wrong, held = live(name), [], old, False, "", False, "", {"n": 0, "unknown": False}
+    prev, steps, now, done, got, back, wrong, held = live(name), [], old, False, "", False, "", {"n": 0, "unknown": False, "bin": ""}
+    def busy_now():   # 切换在用的那一份之前再查一次：有在跑的任务（或查不了）就记下这一步、返回 True；没有返回 False
+        busy, unknown = running_tasks(name, running, decide, lang)
+        if not (busy or unknown): return False
+        held["n"], held["unknown"] = len(busy), bool(unknown)
+        steps.append(step_row(tr("agents.step.switch", lang), None, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name), False, "", lang, name))
+        return True
+    rdy, held_back = a.get("ready") or {}, False   # held_back：装好了、自测都过，只是切换那一刻不能换
     try:
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) | {new}))
-        if name == "claude":
-            def pre(argv):   # 新版还在独立目录里时就测：全过、而且这一刻这家没有在跑的任务，updates.py 才换
-                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))
-                why = probe_reason(steps)
-                if why: return why
-                busy, unknown = running_tasks(name, running, decide, lang)   # 切换在用的那一份之前再查一次
-                if not (busy or unknown): return ""
-                held["n"], held["unknown"] = len(busy), bool(unknown)
-                steps.append(step_row(tr("agents.step.switch", lang), None, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name), False, "", lang, name))
-                return steps[-1]["detail"]
-            ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
-            steps.insert(0, step_row(tr("agents.step.install", lang), ok, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
-            if ok: now, got, done = new, new, True
+        if rdy.get("v") == new and rdy.get("bin") and os.path.exists(rdy["bin"]):
+            # 已装好待切换（上一拍装好、自测全过，只是切换那一刻这家有任务在跑）：不重装、不重跑自测，只重查在跑的任务，没有就直接换
+            steps, got, held["bin"] = list(rdy["steps"]), new, rdy["bin"]
+            if not busy_now():
+                if name == "claude": ok, text = updates.apply("claude", new, meta, tested=True) if updates else (False, tr("agents.roll.no_method", lang))
+                else: note(name, live={"v": got, "bin": rdy["bin"], "prev": prev or None}); sync_live(); ok, text = True, ""
+                if ok: now, done = new, True
+                else: steps.append(step_row(tr("agents.step.switch", lang), False, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
         else:
-            argv, got, why = fetch_isolated(name, new, lang)
-            steps.append(step_row(tr("agents.step.install", lang), bool(argv), why, public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
-            if argv:
-                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
-                if all(x["ok"] is True for x in steps):
-                    busy, unknown = running_tasks(name, running, decide, lang)   # 切换在用的那一份之前再查一次：装和测的这几分钟里这家可能开了工
-                    if busy or unknown:
-                        why = tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name)
-                        steps.append(step_row(tr("agents.step.switch", lang), None, why, False, "", lang, name)); held["n"], held["unknown"] = len(busy), bool(unknown)
-                    else: note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
+            if rdy: drop_ready(name, rdy)   # 又出了更高的版本，或者装好的那一份已经不在了：丢掉待切换的这一版，照常重装
+            if name == "claude":
+                def pre(argv):   # 新版还在独立目录里时就测：全过、而且这一刻这家没有在跑的任务，updates.py 才换
+                    held["bin"] = argv[0]
+                    steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))
+                    why = probe_reason(steps)
+                    if why: return why
+                    if busy_now(): raise updates.Hold(steps[-1]["detail"])   # 只是这一刻不能换：updates.py 不记成“装过没成”
+                    return ""
+                ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
+                steps.insert(0, step_row(tr("agents.step.install", lang), ok, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
+                if ok: now, got, done = new, new, True
+            else:
+                argv, got, why = fetch_isolated(name, new, lang)
+                steps.append(step_row(tr("agents.step.install", lang), bool(argv), why, public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
+                if argv:
+                    held["bin"] = argv[0]
+                    steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
+                    if all(x["ok"] is True for x in steps) and not busy_now():   # 装和测的这几分钟里这家可能开了工
+                        note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
             back = wrong != new
             steps.append(step_row(tr("agents.step.verify", lang), not back, tr("agents.probe.version_other", lang, got=wrong or "?", want=new) if back else "", lang=lang, name=name))
+        held_back = bool(steps) and steps[-1]["step"] == tr("agents.step.switch", lang) and steps[-1]["ok"] is None
     except Exception as e:
         log.exception("agent roll %s failed", name); steps.append(step_row(tr("agents.step.install", lang), False, f"{type(e).__name__}: {e}"[:200], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
-    finally:
-        note(name, rolling=None)
-    if steps and steps[-1]["step"] == tr("agents.step.switch", lang):   # 装好了、自测都过，只是切换那一刻这家有任务在跑（或者查不了）：不换、不算试过，等它们跑完下一拍再换
+    finally:   # 推迟了就记下“已装好待切换”（ready：这一版的程序、自测每一步的结果），下一拍不重装、不重跑自测；换了、没换成都没这一项
+        note(name, rolling=None, ready={"v": new, "bin": held["bin"], "steps": steps[:-1], "ts": time.time()} if held_back and held["bin"] else None)
+    if held_back:   # 装好了、自测都过，只是切换那一刻这家有任务在跑（或者查不了）：不换、不算试过，等它们跑完下一拍再换
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
         record(name, old, old, False, steps, "isolated")
         if decide: decide(tr("agents.decide.deferred", lang), agent=name, why=steps[-1]["detail"][:200])
@@ -707,7 +731,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
                          options=tr("agents.roll.options", lang, name=name))
     if done:
-        note(name, installed=now, fail=None); prune(name)
+        note(name, installed=now, fail=None); prune(name)   # 换上了：ready 在上面 finally 里已经清掉
         if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
         return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps="、".join(x["step"] for x in steps))
     note(name, fail=fail_row(next(x for x in steps if x["ok"] is not True), new, **{"from": old}))
@@ -805,7 +829,8 @@ def rows(agents_conf):
                     "how": agent_adapters().with_how("", n, st) if st else "",
                     "checked": a.get("checked") or 0, "source": a.get("source") or "", "why": a.get("why") or "",
                     "updatable": bool(ent.get("update")), "note": ent.get("note") or "", "isolated": bool(ent.get("isolated")),
-                    "skipped": a.get("skipped") or "" if new and a.get("skipped") == new else ""})
+                    "skipped": a.get("skipped") or "" if new and a.get("skipped") == new else "",
+                    "ready": a.get("ready") or {}})   # 已装好待切换的那一版（更新闭环推迟了切换）：{v, bin, steps, ts}；没有是 {}
     return out
 
 
@@ -829,7 +854,8 @@ def list_text(agents_conf, lang="zh"):
         if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号" + r["how"]); continue
         s = f"· {r['label']} {r['installed']}"
         if r.get("transport"): s += "（" + agents_mod().tr("agents.transport", transport=r["transport"]) + "）"
-        s += (tr("agents.list.new_skipped", lang, new=r["latest"]) if r["skipped"] else tr("agents.list.new_auto", lang, new=r["latest"]) if r["isolated"]
+        s += (tr("agents.list.new_skipped", lang, new=r["latest"]) if r["skipped"] else tr("agents.list.new_ready", lang, new=r["latest"]) if r.get("ready")
+              else tr("agents.list.new_auto", lang, new=r["latest"]) if r["isolated"]
               else f"，有新版 {r['latest']}（/agents update {r['name']}）") if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
         if r["paused"]: s += f"。暂停派活：{r['paused']}"
         out.append(s)
@@ -881,6 +907,7 @@ def skip(name, agents_conf, lang="zh"):
     """/agents skip 家（约定 8）：最新那一版先不升——之后不再提醒这一版，也不再自动试这一版。出了更新的版本照常再走一遍。"""
     v = (state()["agents"].get(name) or {}).get("latest") or ""
     if not v or not newer(v, installed(name, (agents_conf or {}).get(name))): return False, tr("agents.skip.none", lang, label=label(name))
+    if ((state()["agents"].get(name) or {}).get("ready") or {}).get("v") == v: drop_ready(name)   # 已装好待切换的正是这一版：不再自动换它，装好的那份丢掉
     note(name, skipped=v)
     return True, tr("agents.skip.done", lang, label=label(name), v=v)
 

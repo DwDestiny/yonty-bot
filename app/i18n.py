@@ -970,6 +970,8 @@ TEXT = {
     "agents.tick.auto": {"zh": "，没任务在跑时自动更新（装进独立目录、自测过了才换）", "en": ", updates automatically when no task is running (installed into its own directory, switched over only if the self-tests pass)"},
     "agents.list.new_auto": {"zh": "，有新版 {new}（没任务在跑时自动更新）", "en": ", new version {new} (updates automatically when no task is running)"},
     "agents.list.new_skipped": {"zh": "，有新版 {new}（这一版先不升）", "en": ", new version {new} (skipped for now)"},
+    "updates.claude.gone": {"zh": "Claude Code 独立目录里的这一版不在了，没换。", "en": "This Claude Code version is no longer in its own directory, so it was not switched."},
+    "agents.list.new_ready": {"zh": "，有新版 {new}（已装好、自测都过，等名下任务跑完就换）", "en": ", new version {new} (installed and self-tested; switched over once this agent's running tasks finish)"},
     "agents.skip.none": {"zh": "{label} 现在没有待升的新版。", "en": "{label} has no pending new version."},
     "agents.skip.done": {"zh": "{label} {v} 先不升：不再提醒这一版，也不再自动试这一版。", "en": "{label} {v} is skipped: no more reminders and no automatic retry for this version."},
     "agents.issue.instance_ph": {"zh": "<实例目录>", "en": "<instance dir>"},
