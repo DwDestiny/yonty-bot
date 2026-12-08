@@ -9,6 +9,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_updates_pure as P
 
+# 假 gh：真的起得来，整条 argv（头是它自己的绝对路径）一行一条记进同目录的 calls.jsonl；同目录下的标记文件决定它怎么答（logged-out 是没登录，fail-create 是建议题失败）。
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+d = os.path.dirname(os.path.realpath(__file__))
+with open(os.path.join(d, "calls.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps(sys.argv, ensure_ascii=False) + "\n")
+if sys.argv[1:3] == ["auth", "status"]: sys.exit(1 if os.path.exists(os.path.join(d, "logged-out")) else 0)
+if os.path.exists(os.path.join(d, "fail-create")): print("gh: boom"); sys.exit(1)
+print("created https://github.com/DwDestiny/yonty-bot/issues/7")
+'''
+
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -288,12 +298,22 @@ class PackUpstreamTest(Base):
         self.u.fetch_bytes = lambda url: self.fetched.append(url) or self.net[url]
         self.real_run, self.u.run = self.u.run, lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')
         self.real_selfcheck, self.u.pack_selfcheck = self.u.pack_selfcheck, lambda src: self.checks.append(src) or (True, '')
+        # gh 只认注入的假的：临时目录里一个真的起得来的假 gh（绝对路径，参数记进 self.gh_log）。这个类里 gh_path 一律指向它，本机装没装 gh、
+        # 登没登录（CI 上装了、还登录着）都不关测试的事，夹具的 bin/ 里没有 gh，不打桩的话 CI 上真找得到。真去找的 self.real_gh_path
+        # 只有测找程序规矩的那一条用，PATH 由它自己给全
+        fake = self.e.base / 'fake-gh'; fake.mkdir(); self.gh_log = fake / 'calls.jsonl'; self.gh_log.touch(); self.gh = fake / 'gh'
+        self.gh.write_text(FAKE_GH, encoding='utf-8'); self.gh.chmod(0o755)
+        self.real_gh_path, self.u.gh_path = self.u.gh_path, lambda: str(self.gh)
         self.tell = lambda t: self.told.append(t) or True
         self.write_pack()
 
     def write_pack(self, **edit):
         (self.src / 'app' / 'packs' / 'sf' / 'pack.json').write_text(json.dumps({
             "id": "sf", "i18n": {"zh-CN": {"name": "软件工厂"}, "en-US": {"name": "Software factory"}}, "upstream": dict(self.UP, **edit)}), encoding='utf-8')
+
+    def gh_calls(self):
+        """假 gh 被起过的参数，一次一条。"""
+        return [json.loads(l) for l in self.gh_log.read_text(encoding='utf-8').splitlines()]
 
     def test_selfcheck_runs_the_pack_tests_in_the_source_tree(self):
         seen = []
@@ -588,27 +608,53 @@ class PackUpstreamTest(Base):
         del cfg['updates']['issue_repo']; cfg_file.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg={'updates': {'issue_repo': ''}}), f'没配 updates.issue_repo，没提交。草稿在 {path}，请自己贴到仓库。',
                          '运行中的配置优先于磁盘上的')
-        self.u.gh_path = lambda: ''   # 这台机器装没装 gh 不关测试的事（CI 的机器上装了）：装没装只认这个桩
+        self.u.gh_path = lambda: ''   # 没装：这台机器装没装 gh 不关测试的事（CI 的机器上装了、还登录着），装没装只认这个桩
         for cfg in ({}, {'updates': {}}):
             self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg=cfg), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
-        self.u.gh_path = lambda: '/fake/bin/gh'
-        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((1, 'not logged in') if 'auth' in cmd else (0, ''))
+        self.u.gh_path = lambda: str(self.gh)   # 装了：注入的假 gh
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((1, 'not logged in') if 'auth' in cmd else (0, '')); self.ran.clear()
         self.assertIn('gh 没装或没登录', self.u.packs_command('/packs issue sf send', self.meta, self.tell))
         self.assertFalse(any('create' in c for c in self.ran), self.ran)   # 没草稿、没配仓库、没装、没登录：一次都没提交（只可能问过登录状态）
-        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or (0, '')   # 运行中的配置没写这个键：本产品的仓库
+        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or (0, ''); self.ran.clear()   # 运行中的配置没写这个键：本产品的仓库
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell, cfg={}), '议题已提交：DwDestiny/yonty-bot')
-        create = self.ran[-1]; self.assertEqual(create[create.index('--repo') + 1], 'DwDestiny/yonty-bot')
+        self.assertEqual(self.ran, [[str(self.gh), 'auth', 'status'], [str(self.gh), 'issue', 'create', '--repo', 'DwDestiny/yonty-bot', '--title', '软件工厂模式：上游 pstack 0.15.52 有变化，还没跟上', '--body-file', path]],
+                         '起的只有注入的假 gh（绝对路径）：先问登录状态，再建议题到 --repo 写的仓库')
 
     def test_issue_send_after_owner_reply_submits_with_gh(self):
+        """主人回了 send 才提交：用的就是注入的假 gh（绝对路径，这里真的把它起起来），先问登录状态再建议题；没登录、gh 报错都不说提交了，也不记提交过。"""
         self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick(); self.u.pack_issue_draft('sf', self.meta)
-        path = str(self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md'); self.u.gh_path = lambda: '/fake/bin/gh'
-        self.u.run = lambda cmd, *a, **k: self.ran.append(cmd) or ((0, 'created https://github.com/DwDestiny/yonty-bot/issues/7\n') if 'create' in cmd else (0, ''))
-        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), '议题已提交：https://github.com/DwDestiny/yonty-bot/issues/7')
-        self.assertEqual(self.ran[1], ['/fake/bin/gh', 'issue', 'create', '--repo', 'DwDestiny/yonty-bot', '--title', '软件工厂模式：上游 pstack 0.15.52 有变化，还没跟上', '--body-file', path])
-        self.assertEqual(self.u.state()['packs']['sf']['submitted'], '0.15.52')
-        self.ran.clear(); self.u.run = lambda cmd, *a, **k: (1, 'gh: boom') if 'create' in cmd else (0, '')
+        path = str(self.e.inst / 'state' / 'pack-update-issues' / 'sf-0.15.52.md'); self.u.run = self.real_run
+        gh, mark = str(self.gh), lambda name: self.gh.parent / name
+        used = self.e.base / 'REAL-GH-USED'; decoy = self.e.bin / 'gh'   # 冒充本机装的、登录着的真 gh，放在夹具 PATH 的第一项上（CI 就是这样的机器）：被起过会留痕
+        decoy.write_text('#!/bin/sh\ntouch ' + str(used) + '\n', encoding='utf-8'); decoy.chmod(0o755)
+        self.assertEqual(self.gh_calls(), [], '主人回 send 之前一次都没起过 gh')
+        mark('logged-out').touch()
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), f'本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。')
+        self.assertEqual(self.gh_calls(), [[gh, 'auth', 'status']], '没登录：只问过登录状态，没建议题')
+        mark('logged-out').unlink(); mark('fail-create').touch()
         self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), 'gh 没提交成：gh: boom')
+        self.assertNotIn('submitted', self.u.state()['packs']['sf'], '没提交成不记提交过')
+        mark('fail-create').unlink()
+        self.assertEqual(self.u.packs_command('/packs issue sf send', self.meta, self.tell), '议题已提交：https://github.com/DwDestiny/yonty-bot/issues/7')
+        self.assertEqual(self.gh_calls()[-2:], [[gh, 'auth', 'status'], [gh, 'issue', 'create', '--repo', 'DwDestiny/yonty-bot', '--title', '软件工厂模式：上游 pstack 0.15.52 有变化，还没跟上', '--body-file', path]])
+        self.assertTrue(all(c[0] == gh for c in self.gh_calls()), '起过的 gh 只有注入的那一个')
+        self.assertFalse(used.exists(), 'PATH 第一项上冒充的真 gh 一次都没被起过：这个类里找 gh 只认注入的桩')
+        self.assertEqual(self.u.state()['packs']['sf']['submitted'], '0.15.52')
+
+    def test_gh_path_follows_the_program_lookup_rule(self):
+        """提交议题用的 gh 按 agents._exe 找（和智能体的程序同一个入口）：PATH 只认绝对项，取到的是真实路径，排在后面的真 gh 轮不到；
+        找不到给空串，不退回按名字找。PATH 由测试给全，本机装没装 gh 不关测试的事。"""
+        real = self.e.base / 'looks-real'; real.mkdir(); decoy = real / 'gh'   # 冒充真 gh：被起过会留下 USED
+        decoy.write_text('#!/bin/sh\ntouch ' + str(real / 'USED') + '\n', encoding='utf-8'); decoy.chmod(0o755)
+        old = os.environ['PATH']
+        try:
+            for path, want in ((f'{self.gh.parent}:relative/dir::{real}:{A.sys_path()}', os.path.realpath(str(self.gh))),   # 假的排在前，真的排在后
+                               (f'relative/dir::{real}:{A.sys_path()}', os.path.realpath(str(decoy))),                          # 只有相对项和空项的不算，绝对项里的第一个才算
+                               (f'relative/dir::{A.sys_path()}', '')):
+                os.environ['PATH'] = path; self.assertEqual(self.real_gh_path(), want, path)
+        finally: os.environ['PATH'] = old
+        self.assertFalse((real / 'USED').exists(), '只找路径，不起程序')
 
 
 class DecideTest(Base):
