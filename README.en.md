@@ -207,7 +207,7 @@ How jobs move and report back:
 - A background task stops at its estimated cost and hands back, and the coordinator can decide whether to continue. Chat has no such cap.
 - If subscription quota is being used fast, or a plan has gone over its estimate, it sends you a private message. It only warns. It does not stop work.
 - When any quota window reaches 95%, or a limit is hit, the service pauses Claude tasks automatically, tells you in a private chat, and resumes when the quota refreshes. Tasks running in the Claude cloud cannot be paused. `tasks.quota_pause` sets this line, and 0 turns it off.
-- The optional decision API is off by default, and its default backend is an external paid API. ZCode tasks use your own configuration.
+- The optional decision API is off by default. The default `rules` backend decides locally, with no network traffic and no cost. Instances upgraded from older versions that never set a backend keep using jev (an external paid API) only if its key file is already in place. ZCode tasks use your own configuration.
 
 ## Security boundaries
 

@@ -113,7 +113,7 @@
 
 ## decide
 
-`decide` 是决策点配置。`enabled` 默认 `false`。`points.ambient` 和 `points.task` 各自写 `off`、`shadow` 或 `on`。总开关打开后，模板里的 `points.ambient: shadow` 才开始发。
+`decide` 是决策点配置。`enabled` 默认 `false`。`points.ambient` 和 `points.task` 各自写 `off`、`shadow` 或 `on`。总开关打开后，模板里的 `points.ambient: shadow` 才开始判断；模板的 `rules` 后端只在本机判断，内容不外发，配置成外部后端才会发出，发什么见下文。
 
 ### 后端、钥匙和费用
 

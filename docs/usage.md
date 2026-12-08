@@ -182,7 +182,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - 旁听会话按“不是你”的权限跑，即使批里有你的发言。
 - 企业微信没有旁听：平台只推私聊和群里 @ 机器人的消息。
 
-> **注意**：可选的“决策点”（`decide`）默认关。你把 `decide.enabled` 改成 `true`，模板里的旁听判断就开始向你配置的后端发送旁听群的消息：发送人名字、用户 ID 和文字，加上机器人和你的名字、守则里“群聊旁听”那一节。手机号、邮箱、IP 不会去掉。`haiku` 后端会把这些内容发给 Anthropic，`rules` 后端只在本地判断，`jev` 和 `openai` 发到对应的地址。要关，把 `decide.enabled` 设成 `false`，重启服务。字段见 [config.md](config.md)。
+> **注意**：可选的“决策点”（`decide`）默认关。你把 `decide.enabled` 改成 `true`，旁听判断开始跑；模板的后端是 `rules`，只在本机判断，内容不外发。配置成外部后端（`jev`、`openai`、`haiku`）才会把旁听群的消息发出去：发送人名字、用户 ID 和文字，加上机器人和你的名字、守则里“群聊旁听”那一节。手机号、邮箱、IP 不会去掉。`haiku` 后端会把这些内容发给 Anthropic，`jev` 和 `openai` 发到对应的地址。要关，把 `decide.enabled` 设成 `false`，重启服务。字段见 [config.md](config.md)。
 
 ## 9. 定时任务
 
