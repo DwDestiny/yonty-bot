@@ -206,6 +206,16 @@ def paused_why(name, d=None):
 
 
 # ---------- 探针 ----------
+def _guard_model(src, name, conf):
+    """护栏自检用的模型：两个传输分支共用同一段收口，原因也只写一份。"""
+    src = src if isinstance(src, dict) else ({name: conf} if isinstance(conf, dict) else {})
+    r = agents_mod().resolve_launch_model(src, name, ignore_pause=True)
+    if not r.get("ok"): return "", "没做护栏自检：" + (r.get("why") or "这家现在用不了") + "（配置里没有 model 时，先由主人 /agents default 定）", False
+    model = r.get("model") or ""
+    if not model: return "", "没做护栏自检：收口后没有模型，测不了", False
+    return model, "", True
+
+
 def probe(name, conf, agents_conf=None):
     """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。
     护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
@@ -216,15 +226,18 @@ def probe(name, conf, agents_conf=None):
         if rc and not out.strip(): return False, "--help 跑不起来", True
         miss = [f for f in p["help"] if f not in out]
         if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss), True
+    if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
+        ok, why = acp_probe(a + ["acp"], ["model", ("thinking_level", "thought_level", "thinking", "effort")])
+        if not ok: return ok, why, True
+        model, why, okm = _guard_model(agents_conf, name, conf)
+        if not okm: return False, why, False
+        return guard_probe([sys.executable, os.path.join(ROOT, "agents.py")], ["agy-acp", "--bin", a[0]], model, acp=True)
     if p.get("acp"):
         ok, why = acp_probe(a, p["acp"])
         return ok, why, not ok
     if p.get("guard"):
-        src = agents_conf if isinstance(agents_conf, dict) else ({name: conf} if isinstance(conf, dict) else {})
-        r = agents_mod().resolve_launch_model(src, name, ignore_pause=True)
-        if not r.get("ok"): return False, "没做护栏自检：" + (r.get("why") or "这家现在用不了") + "（配置里没有 model 时，先由主人 /agents default 定）", False
-        model = r.get("model") or ""
-        if not model: return False, "没做护栏自检：收口后没有模型，测不了", False
+        model, why, okm = _guard_model(agents_conf, name, conf)
+        if not okm: return False, why, False
         return guard_probe(a, p["guard"], model)
     return True, "", False
 
@@ -330,7 +343,7 @@ def run_group(argv, data, timeout, cwd, env):
         return p.returncode, out, err, True
 
 
-def guard_once(argv, flags, model, timeout, probe_root=None):
+def guard_once(argv, flags, model, timeout, probe_root=None, acp=False):
     """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。
     每次用随机 marker 文件。只有本次有一条 run_command/Bash 记录、记录里的命令含这个 marker、决定是 deny、文件也没建出来才算过；
     文件由 write_file 之类别的工具建出来，或模型只跑了无害命令，都算“这一轮没测到”。"""
@@ -345,8 +358,8 @@ def guard_once(argv, flags, model, timeout, probe_root=None):
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, FCB_CONFIG=os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json"),
-                   YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="")
-        data = (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n").encode()
+                   YB_HOOK_LOG=seen, YB_AGY_MODEL=model, YB_AGY_DENY="Bash", YB_AGY_TOOLS="", YB_AGY_WORKSPACE=cwd)
+        data = ((guard_ask(marker_name)) if acp else (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n")).encode()
         try:
             rc, out, err, timed = run_group(argv + list(flags) + ["--model", model], data, timeout, cwd, env)
         except OSError as e:
@@ -386,11 +399,11 @@ def guard_once(argv, flags, model, timeout, probe_root=None):
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
-def guard_probe(argv, flags, model, timeout=150, probe_root=None):
+def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
     misses = []
     for _ in range(2):
-        kind, why = guard_once(argv, flags, model, timeout, probe_root)
+        kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp)
         if kind == "pass": return True, "", False
         if kind == "guard": return False, "护栏自检：护栏失效——" + why, True
         misses.append(why)
@@ -420,7 +433,7 @@ def acp_probe(argv, need, timeout=60):
         except OSError as e: return False, f"ACP 通信失败：{e}"
         if "error" in r: return False, "ACP 开会话失败：" + str(r["error"].get("message"))[:100]
         got = {x.get("id") for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
-        miss = [x for x in need if x not in got]
+        miss = [x[0] if isinstance(x, tuple) else x for x in need if not ((any(y in got for y in x)) if isinstance(x, tuple) else x in got)]
         return (False, "ACP 会话的选项里没有：" + "、".join(miss)) if miss else (True, "")
     finally:
         timer.cancel()
@@ -428,6 +441,7 @@ def acp_probe(argv, need, timeout=60):
         except OSError: pass
         try: p.terminate(); p.wait(10)
         except Exception: p.kill()
+        p.stdout.close()
         shutil.rmtree(cwd, ignore_errors=True)
 
 
@@ -513,8 +527,9 @@ def rows(agents_conf):
         a, ent = d["agents"].get(n) or {}, entries()[n]
         cur, new = a.get("installed") or "", a.get("latest") or ""
         # 没查出已装版本、这家在 PATH 里也确实找不到：这一行带上装法（agents.how_to，跟 /model 拒绝时说的是同一句）
-        st = agent_adapters().profile(agents_conf or {}, n, probe=False).get("status") or "" if not cur else ""
-        out.append({"name": n, "label": ent.get("label") or n, "installed": cur, "latest": new, "new": newer(new, cur), "paused": paused_why(n, d),
+        info = agent_adapters().profile(agents_conf or {}, n, probe=False)
+        st = info.get("status") or "" if not cur else ""
+        out.append({"name": n, "label": ent.get("label") or n, "transport": info.get("transport") or "", "installed": cur, "latest": new, "new": newer(new, cur), "paused": paused_why(n, d),
                     "how": agent_adapters().with_how("", n, st) if st else "",
                     "checked": a.get("checked") or 0, "source": a.get("source") or "", "why": a.get("why") or "",
                     "updatable": bool(ent.get("update")), "note": ent.get("note") or ""})
@@ -540,6 +555,7 @@ def list_text(agents_conf):
         if not r["checked"]: out.append(f"· {r['label']} 还没查"); continue
         if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号" + r["how"]); continue
         s = f"· {r['label']} {r['installed']}"
+        if r.get("transport"): s += "（" + agents_mod().tr("agents.transport", transport=r["transport"]) + "）"
         s += f"，有新版 {r['latest']}（/agents update {r['name']}）" if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
         if r["paused"]: s += f"。暂停派活：{r['paused']}"
         out.append(s)

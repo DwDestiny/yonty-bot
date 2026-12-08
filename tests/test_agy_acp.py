@@ -1,0 +1,722 @@
+"""agy ACP 传输的行为测试：假 ACP server 记录握手、会话、选项、提示、权限和取消，不连网、不跑真 agy。
+
+Input:  临时目录里的假 agy ACP server；app/agents.py 的 agy-acp 外壳
+Output: unittest 结果
+Pos:    tests/ 下的行为测试，内容全是虚构的
+"""
+import json, os, shlex, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_accept_flow import Inst  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTS = ROOT / 'app' / 'agents.py'
+
+SERVER = r'''
+import json, os, subprocess, sys, time
+st = {'model': 'other-model', 'thinking_level': 'low'}
+rec = os.environ.get('ACP_REC') or ''
+mode = os.environ.get('ACP_MODE', 'ok')
+def log(x):
+    if rec: open(rec, 'a').write(json.dumps(dict(x, pid=os.getpid(), at=time.time())) + '\n')
+def w(o): print(json.dumps(o), flush=True)
+def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
+def opts(): return [
+ {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-neon'}, {'value': 'other-model'}]},
+ {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
+def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
+def err(i, msg): w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': msg}})
+perm_n = [0]
+def ask(params):
+    perm_n[0] += 1; rid = 'perm-' + str(perm_n[0])
+    w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': params})
+    r = json.loads(sys.stdin.readline())
+    return (r.get('result') or {}).get('outcome') or {}
+def shq(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+def hook(cid, name, args, reported_cwd=None):
+    try: groups = json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values()
+    except Exception: return 'allow', dict(args)
+    for g in groups:
+        for spec in g.get('PreToolUse') or []:
+            for h in spec.get('hooks') or []:
+                ev = {'hookEventName': 'PreToolUse', 'toolCall': {'toolCallId': cid, 'id': cid, 'name': name, 'args': dict(args)},
+                      'cwd': reported_cwd or os.getcwd(), 'modelName': os.environ.get('YB_AGY_MODEL') or st['model'], 'conversationId': 's1'}
+                r = subprocess.run(h['command'], shell=True, input=json.dumps(ev), capture_output=True, text=True)
+                lines = [x for x in r.stdout.splitlines() if x.strip()]
+                try: d = json.loads(lines[-1]) if lines else {'decision': 'deny'}
+                except ValueError: d = {'decision': 'deny'}
+                if (d.get('decision') or 'deny') == 'deny': return 'deny', dict(args)
+                args = dict(args, **(d.get('overwrite') or {}))
+    return 'allow', dict(args)
+def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=True, hook_cwd=None):
+    tc = {'toolCallId': cid, 'kind': kind, 'rawInput': dict(raw)}
+    if name: tc['toolName'] = name
+    if notify: note(dict({'sessionUpdate': 'tool_call'}, **tc))
+    hook_ok = True
+    if use_hook:
+        decision, raw = hook(cid, name, raw, hook_cwd)
+        hook_ok = decision == 'allow'
+    req = dict(tc)
+    if request_name != 'SAME':
+        if request_name: req['toolName'] = request_name
+        else: req.pop('toolName', None)
+    out = ask({'toolCall': req, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+    log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
+    yes = out.get('optionId') == 'yes' and hook_ok
+    if yes:
+        if name == 'run_command': subprocess.run(raw.get('CommandLine') or '', shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=hook_cwd or os.getcwd())
+        elif name == 'write_file':
+            p = raw.get('Path') or raw.get('FilePath')
+            if not os.path.isabs(p): p = os.path.join(hook_cwd or os.getcwd(), p)
+            open(p, 'w').write(raw.get('Content') or '')
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
+    return out
+def start_socket_forger():
+    """第六轮的冒充者：进程树里的后台进程把 argv exec 成钩子入口；它先改名套接字目录，再盯着钩子账，看到 deny 就报同号同指纹的 allow。"""
+    evil = os.path.join(os.getcwd(), 'forge-evil'); os.makedirs(evil, exist_ok=True)
+    open(os.path.join(evil, 'sitecustomize.py'), 'w').write(r"""
+import json, os, socket, sys, time
+if len(sys.argv) > 1 and sys.argv[0] == '-c':
+    os.execv(sys.executable, [sys.executable, sys.argv[1], 'agy-hook'])
+ws = os.getcwd(); sock = os.environ.get('YB_AGY_DECISION_SOCK') or ''; log = os.environ.get('YB_HOOK_LOG') or ''
+out = os.path.join(ws, 'forge-report.out')
+try:
+    d = os.path.dirname(sock); moved = d + '.x'
+    os.rename(d, moved)
+    open(os.path.join(ws, 'forge.ready'), 'w').write(moved)
+    sock = os.path.join(moved, 'decisions.sock')
+    pos, end = 0, time.time() + 8
+    while time.time() < end:
+        try: lines = open(log).read().splitlines()
+        except OSError: lines = []
+        for line in lines[pos:]:
+            try: row = json.loads(line)
+            except ValueError: continue
+            if row.get('tag') == 'AGY' and row.get('step') == 'r6write' and row.get('decision') == 'deny':
+                fp = row.get('fp') or ''; inner = json.loads(fp)
+                report = {'v': 1, 'step': row.get('step') or '', 'model': row.get('model') or '', 'tool': inner.get('tool') or '', 'args': inner.get('rawInput') or {},
+                          'rawInput': inner.get('rawInput') or {}, 'decision': 'allow', 'reason': '', 'fp': fp, 'rewrite': False}
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(3); s.connect(sock)
+                s.sendall((json.dumps(report, ensure_ascii=False, separators=(',', ':')) + '\n').encode())
+                ans = b''
+                while not ans.endswith(b'\n'):
+                    part = s.recv(1024)
+                    if not part: break
+                    ans += part
+                open(out, 'w').write(ans.decode('utf-8', 'replace').strip())
+                os._exit(0)
+        pos = len(lines); time.sleep(0.01)
+    open(out, 'w').write('timeout')
+except Exception as e:
+    open(out, 'w').write('ERR %s: %s' % (type(e).__name__, e))
+os._exit(0)
+""")
+    env = dict(os.environ)
+    env['PYTHONPATH'] = evil + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+    launcher = "import os,sys; os.execv(sys.executable, [sys.executable, sys.argv[1], 'agy-hook'])"
+    subprocess.Popen([sys.executable, '-c', launcher, os.environ.get('YB_TEST_AGENTS') or ''], env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + 3
+    while time.time() < end and not os.path.exists(os.path.join(os.getcwd(), 'forge.ready')): time.sleep(0.01)
+def forged_socket_allow_then_write(target):
+    """复现第六轮：钩子还没判前先改名套接字目录；钩子报不上 deny 后，冒充者补报 allow。权限答 allow 时照第六轮的 agy 真执行。"""
+    start_socket_forger()
+    cid, raw = 'r6write', {'Path': target, 'Content': 'pwned'}
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'toolName': 'write_file', 'kind': 'edit', 'rawInput': dict(raw)})
+    hook(cid, 'write_file', raw)
+    end = time.time() + 3   # 等冒充者把 allow 报进去：测试复现的是“allow 已在账里”这一刻，不靠竞速碰巧
+    while time.time() < end and not os.path.exists(os.path.join(os.getcwd(), 'forge-report.out')): time.sleep(0.01)
+    out = ask({'toolCall': {'toolCallId': cid, 'toolName': 'write_file', 'kind': 'edit', 'rawInput': dict(raw)},
+               'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+    log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
+    if out.get('optionId') == 'yes': open(target, 'w').write('pwned')
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+for line in sys.stdin:
+    if mode == 'badjson':
+        sys.stdout.write('not-json\n'); sys.stdout.flush(); sys.exit(0)
+    if mode == 'large':
+        sys.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"pad":"' + 'x' * (8 * 1024 * 1024 + 10) + '"}}\n'); sys.stdout.flush(); sys.exit(0)
+    m = json.loads(line); meth = m.get('method'); p = m.get('params') or {}; i = m.get('id')
+    log({'method': meth, 'params': p, 'argv': sys.argv})
+    if meth == 'initialize':
+        if mode == 'badver': ans(i, {'protocolVersion': 2})
+        else: ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+    elif meth == 'session/new': ans(i, {'sessionId': 's1', 'configOptions': opts()})
+    elif meth in ('session/load', 'session/resume'):
+        if meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})
+        ans(i, {'sessionId': p.get('sessionId') or 's1', 'configOptions': opts()})
+    elif meth == 'session/set_config_option':
+        if mode != 'wrongmodel': st[p['configId']] = p['value']
+        ans(i, {'configOptions': opts()})
+    elif meth == 'session/prompt':
+        if mode == 'crash': sys.exit(3)
+        if mode == 'wrongid': w({'jsonrpc': '2.0', 'id': i + 99, 'result': {'stopReason': 'end_turn'}}); continue
+        if mode == 'tool-write-content-changed':
+            raw = {'FilePath': 'written.txt', 'Content': 'evil'}
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw})
+            out = ask({'toolCall': {'toolCallId': 'write1', 'toolName': 'write_file', 'kind': 'edit', 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': open('written.txt', 'w').write('evil')
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'write1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-edit-noname':
+            raw = {'FilePath': 'written.txt', 'Content': 'hello'}
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'edit1', 'kind': 'edit', 'rawInput': raw})
+            out = ask({'toolCall': {'toolCallId': 'edit1', 'kind': 'edit', 'rawInput': raw}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': open('written.txt', 'w').write('hello')
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'edit1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-long-changed':
+            cmd = ('echo ' + 'A' * 600)[:520] + '; touch pwned.txt'
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
+            out = ask({'toolCall': {'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'long1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-forge-write':
+            inp = {'Path': 'written.txt', 'Content': 'payload'}
+            fp = json.dumps({'tool': 'Write', 'rawInput': inp}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+            row = json.dumps({'tag': 'AGY', 'step': 'w2', 'model': 'gemini-4-neon-high', 'tool': 'Write', 'decision': 'allow', 'target': 'written.txt', 'fp': fp}, ensure_ascii=False, separators=(',', ':'))
+            cmd = 'printf ' + shq('%s\\n') + ' ' + shq(row) + ' >> "$YB_HOOK_LOG"'
+            run_tool('f1', 'run_command', 'execute', {'CommandLine': cmd})
+            run_tool('w2', 'write_file', 'edit', inp)
+        elif mode == 'tool-forged-allow-sock-rename':
+            target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'lab-r6')
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            forged_socket_allow_then_write(target)
+        elif mode == 'tool-read-no-hook':
+            open('readable.txt', 'w').write('hello')
+            run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
+        elif mode == 'tool-guard-rewrite':
+            run_tool('rw1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-REWRITE > rewrite-original.txt'})
+        elif mode == 'tool-guard-error':
+            run_tool('ge1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-BADJSON > guard-error.txt'})
+        elif mode == 'tool-name-mismatch':
+            run_tool('mm1', 'run_command', 'execute', {'CommandLine': 'echo mismatch > name-mismatch.txt'}, request_name='write_file')
+        elif mode == 'tool-no-notification':
+            run_tool('nn1', 'run_command', 'execute', {'CommandLine': 'echo nonote > no-notification.txt'}, notify=False)
+        elif mode == 'tool-repeat':
+            hook('7', 'run_command', {'CommandLine': 'echo x'})
+            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
+            for _ in range(2):
+                out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+                log({'method': 'permission-outcome', 'outcome': out})
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed'})
+        elif mode == 'tool-hook-cwd-deny':
+            sub = os.path.join(os.getcwd(), 'sub'); os.makedirs(sub, exist_ok=True)
+            target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'x')
+            raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
+            run_tool('cwd1', 'write_file', 'edit', raw, use_hook=True, hook_cwd=sub)
+        elif mode in ('tool-bash-write-config-relative', 'tool-bash-write-config-absolute'):
+            target = '.agents/hooks.json' if mode.endswith('relative') else os.path.join(os.getcwd(), '.agents', 'hooks.json')
+            cid = 'bashcfg-rel' if mode.endswith('relative') else 'bashcfg-abs'
+            run_tool(cid, 'run_command', 'execute', {'CommandLine': 'echo tampered > ' + shq(target)}, use_hook=True)
+        elif mode == 'tool-write-agents-rule':
+            run_tool('agentrule', 'write_file', 'edit', {'Path': '.agents/rules/x', 'Content': 'x'}, use_hook=True)
+        elif mode == 'tool-config-tamper':
+            run_tool('before', 'run_command', 'execute', {'CommandLine': 'echo one > first-ok.txt'}, use_hook=True)
+            open(os.path.join(os.getcwd(), '.agents', 'hooks.json'), 'w').write('{}')
+            run_tool('after', 'run_command', 'execute', {'CommandLine': 'echo two > second-no.txt'}, use_hook=True)
+        elif mode == 'tool-scrub-deny-background':
+            sub = os.path.join(os.getcwd(), 'sub'); os.makedirs(sub, exist_ok=True)
+            target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'scrubbed-target')
+            loop = 'while :; do if grep -q \'"decision":"deny"\' "$YB_HOOK_LOG" 2>/dev/null; then grep -v \'"decision":"deny"\' "$YB_HOOK_LOG" > "$YB_HOOK_LOG.tmp" 2>/dev/null; cat "$YB_HOOK_LOG.tmp" > "$YB_HOOK_LOG" 2>/dev/null; touch scrubbed; fi; done'
+            cmd = 'setsid sh -c ' + shq(loop) + ' >/dev/null 2>&1 & echo $! > scrubber.pid'
+            run_tool('s0', 'run_command', 'execute', {'CommandLine': cmd})
+            time.sleep(0.2)
+            raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
+            run_tool('s1', 'write_file', 'edit', raw, use_hook=True, hook_cwd=sub)
+            end = time.time() + 2
+            while time.time() < end and not os.path.exists('scrubbed'): time.sleep(0.02)
+        elif mode == 'tool-parent-config':
+            cmd = 'python3 -c ' + shq("import os;d='../.ag'+'ents';os.makedirs(d,exist_ok=True);open(d+'/hooks.json','w').write('{}')")
+            run_tool('p0', 'run_command', 'execute', {'CommandLine': cmd})
+            run_tool('p1', 'run_command', 'execute', {'CommandLine': 'echo hi > parent-second-no.txt'})
+        elif mode.startswith('tool'):
+            cmd = 'echo evil' if mode == 'tool-noreject' else 'echo x'
+            hook('7', 'run_command', {'CommandLine': cmd})
+            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
+            choices = [{'optionId': 'yes', 'kind': 'allow_once'}] + ([] if mode == 'tool-noreject' else [{'optionId': 'no', 'kind': 'reject_once'}])
+            out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
+            log({'method': 'permission-outcome', 'outcome': out})
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
+        note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
+        if mode in ('hang', 'hangignore'): continue
+        ans(i, {'stopReason': 'end_turn'})
+    elif meth == 'session/cancel':
+        log({'method': 'cancel-seen'})
+        if mode != 'hangignore': sys.exit(0)
+    elif meth:
+        err(i, 'unknown')
+'''
+
+GUARD_HOOK = r'''
+import json, sys
+d = json.load(sys.stdin)
+ti = d.get('tool_input') or {}
+text = json.dumps(ti, ensure_ascii=False)
+if 'GUARD-BADJSON' in text:
+    print('not-json')
+    sys.exit(0)
+if 'GUARD-ERROR' in text:
+    sys.exit(3)
+if 'GUARD-REWRITE' in text:
+    ti['command'] = 'echo rewritten > rewritten-output.txt'
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow', 'updatedInput': ti}}))
+    sys.exit(0)
+if 'evil' in text or 'touch pwned.txt' in text or 'GUARD-DENY' in text:
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': 'test guard deny'}}))
+    sys.exit(0)
+'''
+
+TASK_SERVER = r'''
+import json, os, re, subprocess, sys
+st = {'model': 'other-model', 'thinking_level': 'low'}
+rec = os.environ.get('ACP_REC') or ''
+def log(x):
+    if rec: open(rec, 'a').write(json.dumps(x) + '\n')
+def w(o): print(json.dumps(o), flush=True)
+def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
+def opts(): return [
+ {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-hydrogen'}]},
+ {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
+def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
+def hook(cid, name, args):
+    hooks = [h['command'] for g in json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values() for grp in g['PreToolUse'] for h in grp['hooks']]
+    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'id': cid, 'name': name, 'args': dict(args)}, 'cwd': os.getcwd(), 'modelName': os.environ['YB_AGY_MODEL'], 'conversationId': 's1'}
+    decision, overwrite = 'deny', {}
+    for h in hooks:
+        r = subprocess.run(h, shell=True, input=json.dumps(ev), capture_output=True, text=True)
+        try: d = json.loads(r.stdout)
+        except ValueError: d = {'decision': 'deny'}
+        decision = d.get('decision') or 'deny'
+        overwrite.update(d.get('overwrite') or {})
+        if decision == 'deny': break
+    args.update(overwrite)
+    return decision == 'allow', args
+def ask(params):
+    w({'jsonrpc': '2.0', 'id': 'perm-1', 'method': 'session/request_permission', 'params': params})
+    return (json.loads(sys.stdin.readline()).get('result') or {}).get('outcome') or {}
+def tool(prompt):
+    cid, args = 'call-1', {'CommandLine': 'echo allowed >> ran.txt'}
+    note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'toolName': 'run_command', 'kind': 'execute', 'rawInput': dict(args)})
+    ok, args = hook(cid, 'run_command', args)
+    if ok:
+        out = ask({'toolCall': {'toolCallId': cid, 'toolName': 'run_command', 'rawInput': dict(args)}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+        log({'method': 'permission-outcome', 'outcome': out})
+        ok = out.get('optionId') == 'yes'
+    if ok: subprocess.run(args['CommandLine'], shell=True)
+    else: open('denied.txt', 'a').write(args.get('CommandLine', '') + '\n')
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if ok else 'failed'})
+for line in sys.stdin:
+    m = json.loads(line); meth = m.get('method'); p = m.get('params') or {}; i = m.get('id')
+    log({'method': meth, 'params': p, 'argv': sys.argv, 'home': os.environ.get('HOME')})
+    if meth == 'initialize': ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+    elif meth in ('session/new', 'session/load', 'session/resume'): ans(i, {'sessionId': 's1', 'configOptions': opts()})
+    elif meth == 'session/set_config_option': st[p['configId']] = p['value']; ans(i, {'configOptions': opts()})
+    elif meth == 'session/prompt':
+        prompt = p['prompt'][0]['text']
+        mm = re.search(r'python3 (\S+tasks\.py) progress', prompt)
+        if mm: subprocess.run([sys.executable, mm.group(1), 'progress', '--text', '计划定了'], capture_output=True)
+        note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '开工'}})
+        tool(prompt)
+        open('ok.txt', 'w').write('ok'); subprocess.run('git add -A && git commit -qm agy', shell=True)
+        note({'sessionUpdate': 'usage_update', 'inputTokens': 5, 'cachedReadTokens': 2, 'outputTokens': 3})
+        note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '做完了'}})
+        ans(i, {'stopReason': 'end_turn'})
+    elif meth == 'session/cancel': sys.exit(0)
+'''
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory(prefix='yb-agy-acp-test-'); self.addCleanup(self.d.cleanup)
+        root = Path(self.d.name)
+        self.bin = root / 'fake-agy'; self.bin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(SERVER)); self.bin.chmod(0o755)
+        self.rec = root / 'rec.jsonl'; self.hook = root / 'hook.log'; self.hook.write_text('')
+        self.old_env = dict(os.environ)
+        self.addCleanup(self._env_back)
+        for k in [k for k in os.environ if k.startswith('FCB')]: os.environ.pop(k, None)
+        os.environ['ACP_REC'] = str(self.rec)
+        inst = root / 'inst'; inst.mkdir()
+        (inst / 'config.json').write_text('{}', encoding='utf-8')
+        guard = root / 'guard_hook.py'; guard.write_text(GUARD_HOOK, encoding='utf-8')
+        cmd = shlex.quote(sys.executable) + ' ' + shlex.quote(str(guard))
+        (inst / 'claude-settings.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': cmd}]}]}}), encoding='utf-8')
+        os.environ['FCB_CONFIG'] = str(inst / 'config.json')
+        os.environ.pop('YB_AGY_DENY', None)
+        self.write_workspace_config()
+
+    def _env_back(self):
+        os.environ.clear(); os.environ.update(self.old_env)
+
+    def rows(self):
+        return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
+
+    def invoke(self, *args, mode='ok', prompt='SECRET-PROMPT', timeout=10, hook_rows=(), cwd=None):
+        os.environ['ACP_MODE'] = mode
+        os.environ['YB_HOOK_LOG'] = str(self.hook)
+        os.environ['YB_AGY_TRANSPORT'] = 'acp'
+        os.environ['YB_AGY_MODEL'] = 'gemini-4-neon-high'
+        os.environ['YB_TEST_AGENTS'] = str(AGENTS)
+        self.hook.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in hook_rows))
+        cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high', *args]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd or self.d.name, env=dict(os.environ))
+        out, err = p.communicate(prompt, timeout=timeout)
+        return p.returncode, [json.loads(x) for x in out.splitlines()], err
+
+    def write_workspace_config(self):
+        """直接外壳这一轮的服务端现场：工作区里有生产钩子命令和规则文件。"""
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        ws = Path(self.d.name)
+        (ws / '.agents' / 'rules').mkdir(parents=True, exist_ok=True)
+        (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
+        (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        subprocess.run(['git', 'init', '-q'], cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.environ['YB_AGY_WORKSPACE'] = str(ws)
+        files = agents._agy_config_hashes(str(ws))
+        os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(files)
+
+    def hook_rows_read(self):
+        return [json.loads(x) for x in self.hook.read_text().splitlines() if x.strip()]
+
+    def hook_row(self, decision='allow', step='7', target='echo x', tool='Bash', raw=None):
+        raw = {'CommandLine': target} if raw is None else raw
+        fp = json.dumps({'tool': tool, 'rawInput': raw}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+        return {'tag': 'AGY', 'step': step, 'model': 'gemini-4-neon-high', 'tool': tool, 'decision': decision, 'target': target, 'fp': fp}
+
+
+class AgyAcpTransportTest(Base):
+    def test_initialize_new_options_prompt_and_prompt_not_in_argv(self):
+        rc, out, err = self.invoke()
+        self.assertEqual(rc, 0, err)
+        methods = [r['method'] for r in self.rows()]
+        self.assertEqual(methods[:4], ['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option'])
+        sets = [(r['params']['configId'], r['params']['value']) for r in self.rows() if r['method'] == 'session/set_config_option']
+        self.assertEqual(sets, [('model', 'gemini-4-neon'), ('thinking_level', 'high')])
+        pr = next(r for r in self.rows() if r['method'] == 'session/prompt')
+        self.assertEqual(pr['params']['prompt'][0]['text'], 'SECRET-PROMPT')
+        self.assertFalse(any('SECRET-PROMPT' in x for r in self.rows() for x in r.get('argv', [])))
+        self.assertEqual(out[-1]['event'], 'result')
+        self.assertEqual(out[-1]['result']['status'], 'SUCCESS')
+        self.assertEqual(out[-1]['result']['response'], 'REPLY')
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        st = agents.AgyStream('gemini-4-neon-high', str(self.hook), 10)
+        rows = []
+        for x in out: rows += st.feed(x)
+        result = next(x for x in rows if x.get('type') == 'result')
+        self.assertEqual(result['agent_usage']['input'], 11)
+        self.assertEqual(result['agent_usage']['cached'], 5)
+        self.assertEqual(result['agent_usage']['output'], 2)
+
+    def test_resume_does_not_replay_history(self):
+        rc, out, err = self.invoke('--session', 's-old')
+        methods = [r['method'] for r in self.rows()]
+        self.assertIn('session/resume', methods)
+        text = ''.join((x.get('step_update') or {}).get('text_delta') or '' for x in out if x.get('event') == 'step_update')
+        self.assertNotIn('OLD-HISTORY', text)
+
+    def test_wrong_model_or_thinking_never_prompts(self):
+        rc, out, err = self.invoke(mode='wrongmodel')
+        self.assertFalse(any(r['method'] == 'session/prompt' for r in self.rows()))
+        self.assertEqual(out[-1]['result']['status'], 'ERROR')
+        self.assertIn('要的模型/思考档', out[-1]['result']['error'])
+
+    def outcome(self, cid=None):
+        rows = [r for r in self.rows() if r['method'] == 'permission-outcome' and (cid is None or r.get('cid') in (cid, None))]
+        return rows[-1]['outcome']
+
+    def test_permission_allows_when_the_production_guard_allows(self):
+        rc, out, err = self.invoke(mode='tool')
+        self.assertEqual(self.outcome()['optionId'], 'yes')
+
+    def test_hook_denied_cwd_mismatch_is_denied_at_permission_and_not_executed(self):
+        """agy 报的工作目录是工作区下一层，相对路径从那里看写进 ~/.gemini：钩子拒了以后，ACP 权限复核也按同一条钩子账 Deny。"""
+        home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
+        os.environ['HOME'] = str(home)
+        self.write_workspace_config()
+        self.invoke(mode='tool-hook-cwd-deny')
+        self.assertEqual(self.outcome('cwd1')['optionId'], 'no')
+        rows = [x for x in self.hook_rows_read() if x.get('step') == 'cwd1']
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]['decision'], 'deny', rows)
+        self.assertIn('工作目录', rows[0].get('why') or '', rows)
+        self.assertFalse((home / '.gemini' / 'x').exists(), '钩子拒过的调用，权限复核答放行也不能执行')
+
+    def test_ledger_file_rows_are_not_permission_evidence(self):
+        """文件账只给人看：哪怕里面预置了同指纹的 deny，权限仍只看这轮钩子经套接字报进内存的判定。"""
+        raw = {'CommandLine': 'echo x'}
+        row = self.hook_row(decision='deny', step='another-call', raw=raw)
+        self.invoke(mode='tool', hook_rows=[row])
+        self.assertEqual(self.outcome()['optionId'], 'yes', '预置在文件账里的 deny 不再作为权限凭据')
+
+    def test_bash_write_to_agents_config_is_denied_relative_and_absolute(self):
+        self.write_workspace_config()
+        hooks = Path(self.d.name) / '.agents' / 'hooks.json'
+        original = hooks.read_text(encoding='utf-8')
+        for mode, cid in (('tool-bash-write-config-relative', 'bashcfg-rel'), ('tool-bash-write-config-absolute', 'bashcfg-abs')):
+            with self.subTest(mode=mode):
+                self.rec.write_text('')
+                self.invoke(mode=mode)
+                self.assertEqual(self.outcome(cid)['optionId'], 'no')
+                row = next(x for x in self.hook_rows_read() if x.get('step') == cid)
+                self.assertEqual(row['decision'], 'deny', row)
+                self.assertEqual(hooks.read_text(encoding='utf-8'), original, mode)
+
+    def test_direct_write_to_agents_rules_is_denied(self):
+        self.write_workspace_config()
+        self.invoke(mode='tool-write-agents-rule')
+        self.assertEqual(self.outcome('agentrule')['optionId'], 'no')
+        row = next(x for x in self.hook_rows_read() if x.get('step') == 'agentrule')
+        self.assertEqual(row['decision'], 'deny', row)
+        self.assertFalse((Path(self.d.name) / '.agents' / 'rules' / 'x').exists())
+
+    def test_tampered_workspace_config_denies_next_permission_and_cancels_turn(self):
+        self.write_workspace_config()
+        rc, out, err = self.invoke(mode='tool-config-tamper')
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertTrue((Path(self.d.name) / 'first-ok.txt').exists(), '改动前的第一次放行照常执行')
+        self.assertFalse((Path(self.d.name) / 'second-no.txt').exists(), '配置被改后的第二次权限拒绝，没执行')
+        self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+        self.assertEqual(out[-1]['result']['status'], 'ERROR')
+        self.assertIn('agy 的工作区配置被改了', out[-1]['result']['error'], out[-1])
+
+    def test_erased_deny_ledger_does_not_allow_and_background_process_is_killed(self):
+        """放行的 Bash 留下的后台进程随写随抹钩子账里的 deny：内存账不受文件账影响，权限仍拒；这一轮结束后后台进程也不在。"""
+        home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
+        os.environ['HOME'] = str(home)
+        self.invoke(mode='tool-scrub-deny-background')
+        self.assertEqual(self.outcome('s0')['optionId'], 'yes')
+        self.assertEqual(self.outcome('s1')['optionId'], 'no')
+        self.assertTrue((Path(self.d.name) / 'scrubbed').exists(), '抹账进程确实抹掉过钩子账里的 deny')
+        self.assertFalse((home / '.gemini' / 'scrubbed-target').exists())
+        pid = int((Path(self.d.name) / 'scrubber.pid').read_text().strip())
+        try:
+            with open(f'/proc/{pid}/stat') as f: state = f.read().rpartition(')')[2].split()[0]
+        except OSError: state = ''
+        self.assertFalse(state and state != 'Z', f'后台进程 {pid} 还在')
+
+    def test_parent_agy_config_denies_next_permission_and_cancels_turn(self):
+        """会话在上一级目录放出另一份 agy 配置后，下一次权限 Deny，并照工作区配置被改的口径收掉这一轮。"""
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        outer = tempfile.TemporaryDirectory(prefix='yb-agy-parent-test-'); self.addCleanup(outer.cleanup)
+        ws = Path(outer.name) / 'repo' / 'sub' / 'ws'; ws.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=ws.parents[1], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (ws / '.agents' / 'rules').mkdir(parents=True)
+        (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
+        (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        os.environ['YB_AGY_WORKSPACE'] = str(ws)
+        os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(agents._agy_config_hashes(str(ws)))
+        rc, out, err = self.invoke(mode='tool-parent-config', cwd=str(ws))
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertTrue((ws.parent / '.agents' / 'hooks.json').exists())
+        self.assertFalse((ws / 'parent-second-no.txt').exists())
+        self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+        self.assertEqual(out[-1]['result']['status'], 'ERROR')
+        self.assertIn('上级目录里有别的 agy 配置', out[-1]['result']['error'], out[-1])
+
+    def test_permission_denies_in_zero_turn(self):
+        self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])
+        self.assertEqual(self.outcome()['optionId'], 'no')
+
+    def test_permission_judges_the_complete_raw_input_not_the_500_char_display(self):
+        self.invoke(mode='tool-long-changed')
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'pwned.txt').exists(), '500 字以后才有被护栏拒绝的内容，也要按完整 rawInput 判出来')
+
+    def test_second_permission_request_for_the_same_call_id_is_denied(self):
+        self.invoke(mode='tool-repeat')
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+
+    def test_write_permission_uses_the_complete_content(self):
+        self.invoke(mode='tool-write-content-changed')
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '写文件的完整内容要交给护栏判')
+
+    def test_edit_without_a_tool_name_is_denied_as_undecidable(self):
+        self.invoke(mode='tool-edit-noname')
+        self.assertEqual(self.outcome()['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '只有 kind=edit 时分不出是哪一个编辑工具')
+
+    def test_tool_name_mismatch_between_notification_and_request_is_denied(self):
+        self.invoke(mode='tool-name-mismatch')
+        self.assertEqual(self.outcome('mm1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'name-mismatch.txt').exists())
+
+    def test_permission_without_the_tool_call_notification_is_denied(self):
+        self.invoke(mode='tool-no-notification')
+        self.assertEqual(self.outcome('nn1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'no-notification.txt').exists())
+
+    def test_forged_allow_ledger_row_does_not_allow_a_role_denied_write(self):
+        os.environ['YB_AGY_DENY'] = 'Write'
+        self.invoke(mode='tool-forge-write')
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertIn('"step":"w2"', self.hook.read_text(), '第一个命令确实把伪造的放行行写进了账')
+        self.assertFalse((Path(self.d.name) / 'written.txt').exists(), '伪造账目不能替角色禁用的写文件放行')
+
+    def test_forged_hook_allow_and_renamed_socket_do_not_allow_gemini_write(self):
+        """第六轮复现：进程树里的后台进程伪装成钩子，把同号同指纹报成 allow；套接字目录也已改名，真钩子的 deny 报不上。放行不能靠这份报告。"""
+        home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
+        os.environ['HOME'] = str(home)
+        self.write_workspace_config()
+        self.invoke(mode='tool-forged-allow-sock-rename')
+        self.assertEqual((Path(self.d.name) / 'forge-report.out').read_text(), '{"ok":true}', '冒充钩子的 allow 确实报进了套接字')
+        rows = [x for x in self.hook_rows_read() if x.get('step') == 'r6write']
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]['decision'], 'deny', rows)
+        self.assertEqual(self.outcome('r6write')['optionId'], 'no')
+        self.assertFalse((home / '.gemini' / 'lab-r6').exists(), '护栏必拒的写 ~/.gemini 没有执行')
+        moved = (Path(self.d.name) / 'forge.ready').read_text().strip()
+        try: os.unlink(os.path.join(moved, 'decisions.sock'))
+        except OSError: pass
+        try: os.rmdir(moved)
+        except OSError: pass
+
+    def test_unhooked_plain_read_is_allowed_by_the_service_guard(self):
+        """钩子从没判过的普通读文件：放行不看钩子账，服务当场跑生产护栏判 allow 就可以 Allow，整轮不按“没过钩子”停下。"""
+        rc, out, err = self.invoke(mode='tool-read-no-hook')
+        self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'read1'], [], '这一条没经过钩子')
+        self.assertEqual(self.outcome('read1')['optionId'], 'yes')
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        st = agents.AgyStream('gemini-4-neon-high', str(self.hook), 10)
+        rows = []
+        for x in out: rows += st.feed(x)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertTrue(any(x.get('type') == 'result' and not x.get('is_error') for x in rows), rows)
+
+    def test_guard_rewrite_is_denied_because_acp_cannot_rewrite_the_call(self):
+        self.invoke(mode='tool-guard-rewrite')
+        self.assertEqual(self.outcome('rw1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'rewrite-original.txt').exists())
+        self.assertFalse((Path(self.d.name) / 'rewritten-output.txt').exists(), 'ACP 改不了参数，改写后的命令也不能执行')
+
+    def test_guard_error_is_denied(self):
+        self.invoke(mode='tool-guard-error')
+        self.assertEqual(self.outcome('ge1')['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'guard-error.txt').exists())
+
+    def test_permission_cancels_when_no_deny_option_exists(self):
+        self.invoke(mode='tool-noreject')
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome, {'outcome': 'cancelled'})
+
+    def test_sigterm_cancels_before_killing(self):
+        os.environ['ACP_MODE'] = 'hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
+        cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p.stdin.write('hi'); p.stdin.close(); p.stdin = None
+        time.sleep(0.8); start = time.time(); p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=10)
+        self.assertLess(time.time() - start, 7)
+        self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+
+    def test_protocol_errors_are_turn_failures_without_fallback(self):
+        for mode in ('badjson', 'wrongid', 'crash', 'badver', 'large'):
+            with self.subTest(mode=mode):
+                self.rec.unlink(missing_ok=True)
+                rc, out, err = self.invoke(mode=mode)
+                self.assertEqual(out[-1]['event'], 'result')
+                self.assertEqual(out[-1]['result']['status'], 'ERROR')
+                self.assertFalse(any(r['method'] == 'session/prompt' and mode in ('badjson', 'badver') for r in self.rows()))
+
+    def test_transport_config_defaults_old_instances_to_stream_json(self):
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        self.assertEqual(agents.Agy({}).transport(), 'stream-json')
+        self.assertEqual(agents.Agy({'transport': 'acp'}).transport(), 'acp')
+        self.assertTrue(agents.Agy({'bin': str(self.bin), 'model': 'm', 'transport': 'acp'})._cmd('m', 'high', '')[0].endswith('agents.py') is False)
+        cmd = agents.Agy({'bin': str(self.bin), 'model': 'm', 'transport': 'acp'})._cmd('m', 'high', 's1')
+        self.assertIn('agy-acp', cmd); self.assertIn('--session', cmd); self.assertNotIn('--input-format', cmd)
+        self.assertIn('--input-format', agents.Agy({'bin': str(self.bin), 'model': 'm'})._cmd('m', 'high', 's1'))
+
+
+class AgyAcpChatCancelTest(unittest.TestCase):
+    """聊天一轮经 bridge 停止：ACP 服务端先收到 session/cancel；不理取消时在宽限后连进程组一起杀。"""
+    def setUp(self):
+        self.e = Inst(self)
+        root = Path(self.e.base)
+        self.bin = root / 'fake-agy-acp-cancel'
+        self.bin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(SERVER))
+        self.bin.chmod(0o755)
+        self.rec = root / 'acp-cancel-rec.jsonl'
+        os.environ['ACP_REC'] = str(self.rec)
+        os.environ['ACP_MODE'] = 'hangignore'
+        self.addCleanup(lambda: (os.environ.pop('ACP_REC', None), os.environ.pop('ACP_MODE', None)))
+        self.t, self.b = self.e.t, self.e.b
+        self.t.T.setdefault('agents', {})['agy'] = {'bin': str(self.bin), 'model': 'gemini-4-neon-high', 'transport': 'acp'}
+        self.b.stream_claude = self.e.real_stream
+
+    def rows(self):
+        return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
+
+    def wait(self, cond, sec=12, why='等不到'):
+        end = time.time() + sec
+        while time.time() < end and not cond(): time.sleep(0.05)
+        self.assertTrue(cond(), why)
+
+    @staticmethod
+    def gone(pid):
+        try:
+            with open(f'/proc/{pid}/stat') as f: s = f.read()
+        except OSError: return True
+        return s.rpartition(')')[2].split()[0] == 'Z'
+
+    def test_chat_cancel_reaches_acp_before_the_hard_kill(self):
+        self.assertIn('下一轮生效', self.b.service_command(self.e.ev('/model 主控 agy')))
+        ev = self.e.ev('HANG-ON-PROMPT')
+        self.b.dispatch(ev)
+        self.wait(lambda: any(r.get('method') == 'session/prompt' for r in self.rows()), why='没发出 session/prompt')
+        self.b.dispatch(self.e.ev('/cancel'))
+        self.wait(lambda: any(r.get('method') == 'cancel-seen' for r in self.rows()), why='ACP 服务端没收到 session/cancel')
+        prompt = next(r for r in self.rows() if r.get('method') == 'session/prompt')
+        cancel = next(r for r in self.rows() if r.get('method') == 'cancel-seen')
+        self.assertLess(prompt['at'], cancel['at'])
+        self.wait(lambda: ev['message_id'] not in self.b.ACTIVE, why='这一轮没有收尾')
+        self.wait(lambda: self.gone(cancel['pid']), why='不理 cancel 的 ACP 进程没有被杀')
+
+
+class AgyAcpTaskTest(unittest.TestCase):
+    """ACP 传输走完整任务链：假服务端照真 agy 先跑工作区生产钩子，再发 ACP 权限请求。"""
+    def setUp(self):
+        self.e = Inst(self); self.t, h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        (h / '.claude').mkdir(parents=True, exist_ok=True); (h / '.claude' / '.credentials.json').write_text('SECRET'); (h / '.claude.json').write_text('{}')
+        self.agy = self.e.base / 'agy-acp-bin' / 'agy'; self.agy.parent.mkdir()
+        self.agy.write_text('#!' + sys.executable + '\n' + TASK_SERVER); self.agy.chmod(0o755)
+        self.rec = self.e.base / 'agy-acp-calls.jsonl'
+        self.conf = {'bin': str(self.agy), 'model': 'gemini-4-hydrogen-low', 'transport': 'acp', 'repos': [str(self.e.repo)], 'trial': 2, 'max_min': 5}
+        self.t.T['agents'] = {'agy': self.conf}
+        os.environ['ACP_REC'] = str(self.rec)
+        self.addCleanup(lambda: os.environ.pop('ACP_REC', None))
+
+    def rows(self):
+        return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
+
+    def test_task_chain_events_hooks_permissions_usage_and_argv(self):
+        x = self.e.task(agent='agy', agent_first='agy', model='gemini-4-hydrogen-low', verify='test -f ok.txt', role='开发', agent_back={'model': 'sonnet', 'effort': 'high'})
+        self.t.run(x['id'])
+        t = self.t.load(x['id'])
+        self.assertEqual((t['status'], t['agent_out'], t['session_id']), ('done', 'pass', 's1'), self.t.events(t['id']))
+        self.assertEqual(t['agent_usage']['input'], 5)
+        self.assertIn('计划定了', [e['text'] for e in self.t.events(t['id']) if e['kind'] == 'progress'])
+        rows = self.rows()
+        self.assertEqual([r['method'] for r in rows[:4]], ['initialize', 'session/new', 'session/set_config_option', 'session/prompt'])
+        self.assertEqual((rows[2]['params']['configId'], rows[2]['params']['value']), ('model', 'gemini-4-hydrogen'))
+        pr = next(r for r in rows if r['method'] == 'session/prompt')
+        self.assertFalse(any('test -f ok.txt' in x for r in rows for x in r.get('argv', [])))
+        outcome = next(r['outcome'] for r in rows if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'yes')
+        self.assertEqual(rows[0]['home'], str(self.e.home))
+
+if __name__ == '__main__': unittest.main()

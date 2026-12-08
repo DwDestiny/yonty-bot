@@ -221,6 +221,26 @@ class UpdateTest(Base):
         self.assertTrue((ok, not pause), (why, pause))
         self.assertEqual(seen, ['resolved-default-m'])
 
+    def test_agy_acp_probe_uses_acp_options_then_production_hook_guard(self):
+        """ACP 传输：先做 ACP 握手/模型选项探针，再照原样走生产钩子命令做护栏探针。"""
+        acp_called, guard_called = [], []
+        self.au.acp_probe = lambda argv, opts: acp_called.append((argv, opts)) or (True, '')
+        self.au.guard_probe = lambda argv, flags, model, **kw: guard_called.append((argv, flags, model, kw)) or (True, '', False)
+        conf = {'bin': self.bins['agy'], 'model': 'm', 'transport': 'acp'}
+        ok, why, pause = self.au.probe('agy', conf, {'agy': conf})
+        self.assertTrue((ok, not pause), (why, pause))
+        self.assertEqual(acp_called, [([self.bins['agy'], 'acp'], ['model', ('thinking_level', 'thought_level', 'thinking', 'effort')])])
+        self.assertEqual(guard_called[0][1], ['agy-acp', '--bin', os.path.realpath(self.bins['agy'])])
+        self.assertTrue(guard_called[0][3].get('acp'))
+
+    def test_agy_acp_probe_failure_skips_guard_probe(self):
+        self.au.acp_probe = lambda *a: (False, 'missing thought_level')
+        called = []
+        self.au.guard_probe = lambda *a, **k: called.append(a) or (True, '', False)
+        conf = {'bin': self.bins['agy'], 'model': 'm', 'transport': 'acp'}
+        ok, why, pause = self.au.probe('agy', conf, {'agy': conf})
+        self.assertFalse(ok); self.assertIn('missing thought_level', why); self.assertTrue(pause); self.assertEqual(called, [])
+
     def test_failed_probe_pauses_the_agent(self):
         """更新后探针不过：说明哪一步不对，这家暂停派活，别家顶上；记进历史和决策日志。"""
         self.new['agy'] = '1.6.0'; self.install_to = '1.6.0'
@@ -508,8 +528,10 @@ class CommandTest(Base):
         self.assertNotIn('Agent 程序', self.b.status_text(self.e.ev('/status')))
         self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
         t = self.cmd('/agents')
-        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25，已是最新', t)
+        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25（传输 stream-json），已是最新', t)
         self.assertIn('ZCode 0.16.9，只报已装版本', t)
+        self.conf['agy']['transport'] = 'acp'
+        self.assertIn('Antigravity 1.5.25（传输 acp），已是最新', self.cmd('/agents'))
         st = self.b.status_text(self.e.ev('/status'))
         self.assertIn('Agent 程序：', st); self.assertIn('Devin 3000.16.16（有新版 3000.17.0）', st)
 

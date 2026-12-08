@@ -8,7 +8,7 @@ Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个
         “这家用不了、怎么办”只有一个来源：每家在适配器类上登记登录命令 login_cmd，how_to 给装法（deps.json 的 install）和登录命令，
         refusal(info, then) 把原因和它接成一句，说这家不能用的回执都从它出
 """
-import codecs, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import codecs, hashlib, json, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -288,14 +288,17 @@ NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 # 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
 
 
-def caps_of(cls):
-    """适配器类声明的能力表；缺键一律按没有。"""
-    return {k: bool((getattr(cls, "caps", None) or {}).get(k, False)) for k in CAP_KEYS}
+def caps_of(cls, conf=None):
+    """适配器类声明的能力表；缺键一律按没有。agy 按传输分表：ACP 明确没有 structured_output。"""
+    base = getattr(cls, "caps", None) or {}
+    acp = getattr(cls, "caps_acp", None)
+    if acp is not None and (conf or {}).get("transport") == "acp": base = acp
+    return {k: bool(base.get(k, False)) for k in CAP_KEYS}
 
 
-def missing_caps(cls, needs):
+def missing_caps(cls, needs, conf=None):
     """needs 里这家没声明的能力，按 needs 的顺序。缺省解析（_default_skip）和派发前的复核共用这一个判断，不在别处再手写能力名。"""
-    caps = caps_of(cls)
+    caps = caps_of(cls, conf)
     return [x for x in (needs or ()) if not caps.get(x)]
 
 
@@ -490,6 +493,38 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 HOOK_LOG_TARGET_MAX = 500
 
 
+def _agy_config_hashes(ws):
+    """工作区里 agy 会认的配置目录下全部文件的 {相对路径: sha256}；任何一级是软链接返回 None。"""
+    got = {}
+    for d in AGY_DOTDIRS:
+        p = os.path.join(ws, d)
+        if os.path.islink(p): return None
+        for root, dirs, files in os.walk(p):
+            for n in dirs + files:
+                if os.path.islink(os.path.join(root, n)): return None
+            for n in files:
+                f = os.path.join(root, n)
+                with open(f, "rb") as h: got[os.path.relpath(f, ws)] = hashlib.sha256(h.read()).hexdigest()
+    return got
+
+
+def _agy_config_digest(files):
+    """一份配置文件哈希表的稳定指纹：路径和内容差一个字节都不同。"""
+    return hashlib.sha256(json.dumps(files or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _agy_bash_refs_config(command):
+    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法则五花八门，提到就按不能改拦下。"""
+    s = str(command or "")
+    if any(d in s for d in AGY_DOTDIRS): return True
+    try: parts = shlex.split(s)
+    except ValueError: return True   # 命令切不开就往严的方向按提到配置目录拦；误判只是拒绝
+    for tok in parts:
+        tok = re.sub(r"^\d*>>?", "", tok)
+        if any(p in AGY_DOTDIRS for p in os.path.normpath(tok).split(os.sep)): return True
+    return False
+
+
 def _git_marker(ws):
     """ws 或它的上级里有没有 .git：(有, 查这件事本身出的错)。只用文件系统事实，不看 git 的提示文字。"""
     d = os.path.realpath(ws)
@@ -513,6 +548,33 @@ def repo_root(ws):
     detail = (r.stderr or r.stdout or "").strip()
     if r.returncode == 128 and not marker: return "", ""
     return "", f"git rev-parse failed (exit {r.returncode}): {detail or 'no output'}"
+
+
+def agy_foreign_above(ws):
+    """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
+    取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
+    ws = os.path.realpath(ws)
+    top, err = repo_root(ws)
+    if err or not top: return "", err
+    d = ws
+    while d != top and d.startswith(top + os.sep):
+        d = os.path.dirname(d)
+        for n in AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
+    return "", ""
+
+
+def agy_foreign_deep(ws):
+    """权限应答前的保守上级检查：先按仓库根的口径查；没查到再从工作区的上一级一路查到根。工作区自己的 .agents 是服务钉下的，不算外来。"""
+    hit, err = agy_foreign_above(ws)
+    if hit or err: return hit, err
+    d = os.path.dirname(os.path.realpath(ws))
+    while True:
+        for n in AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
+        up = os.path.dirname(d)
+        if up == d: return "", ""
+        d = up
 
 
 def foreign_above(ws):
@@ -590,8 +652,8 @@ def _own_pgid():
 
 
 def _kill_group(pgid):
-    """杀一个进程组（SIGKILL）。要杀的组就是我们自己所在的组时不杀、返回 False：宁可这一轮按失败交回，也绝不杀到护栏自己。
-    组已经不在是收尾的正常抢尾；权限不够、系统调用自己出错都交给调用方写进失败原因，不能当杀成了。"""
+    """杀一个进程组（SIGKILL；零工具单轮停的是不可信程序，不给 SIGTERM 处理器跑的机会）。要杀的组就是我们自己所在的组时不杀、返回 False：
+    宁可这一轮按失败交回，也绝不杀到护栏自己。组已经不在是收尾的正常抢尾；别的错误交给调用方写进失败原因。"""
     if not pgid or pgid == _own_pgid(): return False
     try: os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError: pass
@@ -798,9 +860,10 @@ def zero_turn(tk, choice, prompt, schema=None):
     返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
     name = choice["agent"]
     cls = AGENTS.get(name)
-    if not cls or not caps_of(cls).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    if not cls: raise RuntimeError(f"{name} has no zero-tool one-shot capability")
     info = profile(tk._me(), name, probe=False, bootstrap=False)
     if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
+    if not caps_of(cls, info.get("conf") or {}).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
@@ -866,10 +929,207 @@ def _hook_target_text(tool, args):
     return v[:HOOK_LOG_TARGET_MAX] + ("…" if len(v) > HOOK_LOG_TARGET_MAX else "")
 
 
-def _write_agy_hook_log(path, step, model, tool, decision, target):
-    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录。"""
-    row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1]}
+def _agy_fingerprint(tool, raw):
+    """权限核对用的完整指纹：工具名加完整 rawInput，JSON 键排序、无空白；键顺序不同不算改参数，内容差一个字节都不同。"""
+    obj = {"tool": str(tool or ""), "rawInput": raw}
+    _finite_json(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _write_agy_hook_log(path, step, model, tool, decision, target, fp, why=""):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。拒绝的原因写在 why。"""
+    row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1], "fp": str(fp or "")}
+    if why: row["why"] = str(why)
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
+
+
+AGY_DECISION_MAX = 2 * 1024 * 1024   # 一条钩子判定上报的硬上限：钩子入口自己的事件上限是 1 MiB
+
+
+def _peer_pid(conn):
+    """Unix 套接字对端的进程号；不是同一个用户的连接不认。"""
+    if hasattr(socket, "SO_PEERCRED"):
+        try: pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        except OSError: return None
+        return pid if uid == os.getuid() else None
+    if sys.platform == "darwin":
+        try: return struct.unpack("i", conn.getsockopt(0, 0x002, 4))[0]
+        except OSError: return None
+    return None
+
+
+def _process_kids():
+    """/proc 的父进程 → 子进程表。读不到的单个进程跳过；/proc 本身不可用返回空表（身份核对会失败关闭）。"""
+    kids = {}
+    try: names = os.listdir("/proc")
+    except OSError: return kids
+    for x in names:
+        if not x.isdigit(): continue
+        try:
+            with open(f"/proc/{x}/stat", "rb") as f: ppid = int(f.read().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError): continue
+        kids.setdefault(ppid, []).append(int(x))
+    return kids
+
+
+def _in_process_tree(pid, root):
+    """pid 是不是 root 这一轮拉起的进程树里的进程。"""
+    if not pid or not root: return False
+    if pid == root: return True
+    kids, seen, stack = _process_kids(), {root}, [root]
+    while stack:
+        cur = stack.pop()
+        for x in kids.get(cur, []):
+            if x == pid: return True
+            if x not in seen:
+                seen.add(x); stack.append(x)
+    return False
+
+
+def _is_agy_hook_process(pid):
+    """对端是不是 agents.py 的 agy-hook 入口进程（再看进程树；光在树里的任意 Bash 不算）。"""
+    try:
+        parts = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except OSError: return False
+    if len(parts) < 4 or parts[-1] != b"": return False
+    args = [x.decode("utf-8", "replace") for x in parts if x]
+    if len(args) != 3 or args[2] != "agy-hook": return False
+    return os.path.realpath(args[1]) == os.path.realpath(__file__)
+
+
+def _become_child_subreaper():
+    """Linux 上让本进程收养这一轮里被遗弃的后代：后台进程 setsid 逃出进程组，也 still 会在父进程退出后落回这里。"""
+    if not sys.platform.startswith("linux"): return
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER
+    except (AttributeError, OSError): pass
+
+
+def _kill_orphaned_children():
+    """清掉因 subreaper 落到本进程名下的孤儿后代；逐轮杀，后代再落回来再杀。只在本轮根进程收尾后调用。"""
+    me = os.getpid()
+    for _ in range(20):
+        kids = _process_kids().get(me, [])
+        if not kids: return
+        for pid in kids:
+            try: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
+            try: os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OSError): pass
+        time.sleep(0.02)
+
+
+class _AgyDecisionService:
+    """一轮 ACP 的钩子报告内存账。套接字报告只能加拒绝：deny 记下后同号、同指纹都拒；allow 只留作展示，绝不当放行依据。
+    进程树和 argv 核对只是少收噪声，不是身份边界：同用户同进程树的进程分不出真假钩子，权限放行不能靠这份账。"""
+
+    def __init__(self):
+        self.rows, self.root = [], 0
+        self.dir = tempfile.mkdtemp(prefix="yb-agy-decisions-", dir="/tmp")   # AF_UNIX 路径最多一百来字节：不能跟这一轮可能很深的 TMPDIR
+        self.path = os.path.join(self.dir, "decisions.sock")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try: self.sock.bind(self.path)
+        finally: os.umask(old)
+        self.sock.listen(32)
+        self.thread = threading.Thread(target=self._accept, daemon=True)
+        self.thread.start()
+
+    def _accept(self):
+        while True:
+            try: conn, _ = self.sock.accept()
+            except OSError: return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _trusted(self, conn):
+        pid = _peer_pid(conn)
+        return bool(pid and _in_process_tree(pid, self.root) and _is_agy_hook_process(pid))
+
+    def _valid(self, obj):
+        if not isinstance(obj, dict): return False
+        if set(obj) != {"v", "step", "model", "tool", "args", "rawInput", "decision", "reason", "fp", "rewrite"}: return False
+        if obj.get("v") != 1 or obj.get("decision") not in ("allow", "deny") or not isinstance(obj.get("rewrite"), bool): return False
+        if not all(isinstance(obj.get(k), str) for k in ("step", "model", "tool", "reason", "fp")): return False
+        if not isinstance(obj.get("args"), dict) or not isinstance(obj.get("rawInput"), dict): return False
+        try: return obj["fp"] == _agy_fingerprint(obj["tool"], obj["rawInput"])
+        except (TypeError, ValueError, RecursionError): return False
+
+    def _serve(self, conn):
+        try:
+            conn.settimeout(3)
+            ok, data = False, b""
+            if self._trusted(conn):
+                while len(data) <= AGY_DECISION_MAX and not data.endswith(b"\n"):
+                    part = conn.recv(65536)
+                    if not part: break
+                    data += part
+                if len(data) <= AGY_DECISION_MAX and data.endswith(b"\n"):
+                    try:
+                        obj = _loads_strict(data[:-1].decode("utf-8"))
+                        ok = self._valid(obj)
+                        if ok: self.rows.append({k: obj[k] for k in ("step", "model", "tool", "args", "rawInput", "decision", "reason", "fp", "rewrite")})
+                    except (UnicodeDecodeError, ValueError, RecursionError): ok = False
+            conn.sendall((b'{"ok":true}\n' if ok else b'{"ok":false}\n'))
+        except OSError: pass
+        finally:
+            try: conn.close()
+            except OSError: pass
+
+    def row(self, step):
+        """同一个调用号最近一次判定；没有是 None。"""
+        hit = [r for r in self.rows if step and r.get("step") == step]
+        return hit[-1] if hit else None
+
+    def denied(self, step, fp):
+        """同一个调用号、或同一份完整参数指纹，有没有在这一轮的内存账里拒过。"""
+        return any(r.get("decision") == "deny" and ((step and r.get("step") == step) or (fp and r.get("fp") == fp)) for r in self.rows)
+
+    def close(self):
+        try: self.sock.close()
+        except OSError: pass
+        try: os.unlink(self.path)
+        except OSError: pass
+        try: os.rmdir(self.dir)
+        except OSError: pass
+
+
+def _report_agy_decision(env, row):
+    """钩子入口把这一次判定同步报给这一轮 ACP 外壳的内存账。ACP 里报不上就是这次钩子判拒；stream-json 没有这条通道。"""
+    if env.get("YB_AGY_TRANSPORT") != "acp": return True
+    path = env.get("YB_AGY_DECISION_SOCK") or ""
+    if not path: return False
+    try:
+        data = (_canonical(dict(row, v=1)) + "\n").encode("utf-8")
+        if len(data) > AGY_DECISION_MAX: return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(3)
+            s.connect(path)
+            s.sendall(data)
+            ans = b""
+            while not ans.endswith(b"\n") and len(ans) < 1024:
+                part = s.recv(1024)
+                if not part: break
+                ans += part
+        try: return bool(_loads_strict(ans.decode("utf-8").strip()).get("ok"))
+        except (UnicodeDecodeError, ValueError, AttributeError): return False
+    except (OSError, ValueError, TypeError, RecursionError): return False
+
+
+def _agy_hook_workspace(env):
+    """agy 钩子这一轮的工作区：(路径判断用的 cwd, 能不能拿它核对 agy 报的 cwd)。
+    生产上由服务写进 YB_AGY_WORKSPACE（任务轮是任务工作树，对话轮是这个会话自己的工作区）。没有这份环境时，只有钩子进程的 cwd
+    是工作区配置目录（实测是 <工作区>/.agents）才能推出工作区；别的直接调用没有可靠基准，只判路径、不判 cwd 不一致。"""
+    configured = str(env.get("YB_AGY_WORKSPACE") or "")
+    if configured: return os.path.realpath(os.path.expanduser(configured)), True
+    here = os.path.realpath(os.getcwd())
+    if os.path.basename(here) in AGY_DOTDIRS: return os.path.realpath(os.path.dirname(here)), True
+    return here, False
+
+
+def _agy_reported_workspace(reported, workspace):
+    """agy 报来的 cwd 归一成真实路径；相对路径按这轮的工作区算，不按钩子进程当时所在的目录算。"""
+    return os.path.realpath(os.path.join(workspace, os.path.expanduser(reported)))
 
 
 def _agy_hook_row(line):
@@ -879,7 +1139,46 @@ def _agy_hook_row(line):
     if not isinstance(row, dict) or row.get("tag") != "AGY": return None
     if row.get("decision") not in ("allow", "deny"): return None
     if not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")): return None
+    if "fp" in row and not isinstance(row.get("fp"), str): return None
+    if "why" in row and not isinstance(row.get("why"), str): return None
     return row
+
+
+def _agy_decide(name, args, cwd, model, sid, env):
+    """一次 agy 工具调用按生产的同一套翻译和实例护栏判。返回 (agy 的决定, Claude 工具名, 展示摘要, 护栏改写后的 agy 参数)。
+    agy 的钩子入口和 ACP 权限应答都用这里；记账只由真正的钩子入口做。"""
+    no = lambda why: {"decision": "deny", "reason": why}
+    tool, target, raw_final = name or "?", "", dict(args)
+    out = lambda dec: (dec, tool, target, raw_final)
+    if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
+        return out(no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {model}"))
+    if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
+    mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
+    if not mapped: return out(no(f"{name} 不在放行的工具里"))
+    tool = mapped
+    cl, conflict = _merge_aliases(args, _agy_keymap(tool))
+    if conflict: return out(no("参数有两种写法且内容不一致：" + "、".join(conflict)))
+    target = _hook_target_text(tool, cl)
+    if tool in (env.get("YB_AGY_DENY") or "").split(","): return out(no(f"这个角色不能用 {tool}"))
+    if tool in ("Read", "Write", "Edit"):
+        if not cl.get("file_path"): return out(no("认不出要读写的路径，按拦下处理"))
+        fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
+        if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
+        g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
+        if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
+    if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
+    if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
+    ok, why, upd = _guard(tool, cl, cwd, sid or "", env)
+    if not ok: return out(no(why))
+    if not upd: return out({"decision": "allow"})
+    back = _agy_backmap(tool, args)
+    if any(k not in back and k not in args for k in upd): return out(no("护栏改了参数，换不回 agy 的写法"))
+    overwrite = {back.get(k, k): v for k, v in upd.items()}
+    dec = {"decision": "allow", "overwrite": overwrite}
+    _finite_json(dec["overwrite"])
+    raw_final.update(overwrite)
+    target = _hook_target_text(tool, dict(cl, **upd))
+    return out(dec)
 
 
 def agy_hook(stdin, env=None):
@@ -894,39 +1193,23 @@ def agy_hook(stdin, env=None):
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
         if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
-        name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
-        tool, target = name or "?", ""
-        dec = no("没跑完")
+        name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
+        cwd, check_cwd = _agy_hook_workspace(env)   # 路径判断只用服务给这轮的工作区；agy 报的 cwd 只用来核对，不能拿它改判路径
+        mismatched = check_cwd and bool(reported_cwd) and _agy_reported_workspace(reported_cwd, cwd) != cwd   # 没报 cwd：按工作区算，不拒
+        tool, target, raw_final = name or "?", "", dict(args)
         try:
-            if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
-                dec = no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {d.get('modelName')}"); return dec
-            if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
-            mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
-            if not mapped: dec = no(f"{name} 不在放行的工具里"); return dec
-            tool = mapped
-            cl, conflict = _merge_aliases(args, _agy_keymap(tool))
-            if conflict: dec = no("参数有两种写法且内容不一致：" + "、".join(conflict)); return dec
-            target = _hook_target_text(tool, cl)
-            if tool in (env.get("YB_AGY_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
-            if tool in ("Read", "Write", "Edit"):
-                if not cl.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
-                fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
-                if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): dec = no("agy 的配置目录不能改"); return dec
-                g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-                if fp == g or fp.startswith(g + os.sep): dec = no("agy 自己的目录（含登录凭据）不能碰"); return dec
-            if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): dec = no("不能碰 agy 的登录凭据"); return dec
-            ok, why, upd = _guard(tool, cl, cwd, d.get("conversationId") or "", env)
-            if not ok: dec = no(why); return dec
-            if not upd: dec = {"decision": "allow"}; return dec
-            back = _agy_backmap(tool, args)
-            if any(k not in back and k not in args for k in upd): dec = no("护栏改了参数，换不回 agy 的写法"); return dec
-            dec = {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in upd.items()}}
-            _finite_json(dec["overwrite"])
-            target = _hook_target_text(tool, dict(cl, **upd))
-            return dec
-        finally:
+            dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)
+            if mismatched and dec.get("decision") == "allow": dec = no(tr("agents.agy_cwd_mismatch"))   # 护栏已经拒的，保留护栏更具体的原因
             decision = "allow" if dec.get("decision") == "allow" else "deny"
-            _write_agy_hook_log(env["YB_HOOK_LOG"], d.get("stepIdx"), d.get("modelName"), tool, decision, target)   # 服务按步号核对；自检按工具、决定和被判的命令核对
+            fp = _agy_fingerprint(tool, raw_final)   # 输入已按严格 JSON 解析；这里失败说明事件或改写本身坏了，外层明确拒绝，不写无法核对的账
+            step = (call.get("toolCallId") or call.get("id") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx")
+            _write_agy_hook_log(env["YB_HOOK_LOG"], step, d.get("modelName"), tool, decision, target, fp, dec.get("reason") or "")   # ACP 按 toolCallId、stream-json 按步号核对；自检按工具、决定和被判的命令核对
+            row = {"step": str(step or ""), "model": str(d.get("modelName") or ""), "tool": str(tool or ""), "args": dict(args), "rawInput": dict(raw_final),
+                   "decision": decision, "reason": str(dec.get("reason") or ""), "fp": fp, "rewrite": bool(dec.get("overwrite"))}
+            if not _report_agy_decision(env, row): dec = no(tr("agents.agy_decision_report_failed"))
+            return dec
+        except Exception:
+            raise
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -963,6 +1246,195 @@ def agy_model_ok(want, got):
     return bool(want) and not agy_tiered(want) and got.startswith(want + "-") and got[len(want) + 1:] in AGY_TIERS
 
 
+def _acp_cap(obj, name):
+    """ACP initialize 结果里递归找会话能力：agy 把 resume/load 放在自己的扩展位置时也能认。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            lk = str(k).lower().replace("_", "")
+            if lk in (name.lower(), name.lower() + "session") and v: return True
+            if _acp_cap(v, name): return True
+    elif isinstance(obj, list):
+        return any(_acp_cap(x, name) for x in obj)
+    if isinstance(obj, str): return obj.lower().replace("_", "") in (name.lower(), name.lower() + "session")
+    return False
+
+
+def _acp_options(result):
+    """configOptions → ({id: 当前值}, {id: 可选值列表})。"""
+    cur, vals = {}, {}
+    for x in (result or {}).get("configOptions") or []:
+        if not isinstance(x, dict) or not x.get("id"): continue
+        cur[x["id"]] = x.get("currentValue")
+        vals[x["id"]] = [(v.get("value") if isinstance(v, dict) else v) for v in x.get("options") or []]
+    return cur, vals
+
+
+def _agy_acp_ids(cur):
+    """agy 的 Model / Thinking level 两个会话选项的 id；真版本改名字时按名字里的 model/thinking 认。"""
+    ids = list(cur)
+    model = "model" if "model" in cur else next((x for x in ids if "model" in x.lower()), "")
+    thought = next((x for x in ids if x in ("thinking_level", "thought_level", "thinking", "effort")), "")
+    thought = thought or next((x for x in ids if x != model and ("think" in x.lower() or "thought" in x.lower() or "effort" in x.lower())), "")
+    return model, thought
+
+
+def _agy_acp_tool(u):
+    """ACP tool_call 里的 agy 工具名、调用号和原始参数。标准 kind 只做保守映射；认不出名字也原样给上层，权限复核判不出就拒。"""
+    meta = u.get("_meta") or {}
+    name = u.get("toolName") or u.get("name") or meta.get("antigravity/toolName") or meta.get("toolName") or ""
+    kind = u.get("kind") or ""
+    if not name: name = {"execute": "run_command", "read": "read_file"}.get(kind, kind)
+    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), (u.get("rawInput") or {}) if isinstance(u.get("rawInput"), dict) else {}
+
+
+def agy_acp(argv, stdin, stdout):
+    """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
+    钩子入口把每次判定（调用号、工具、完整参数、放行/拒绝、原因）经这一轮自己的 Unix 套接字报进内存账；这份账只能加拒绝：
+    同一调用号或同一指纹报过 deny 就 reject_once，allow 只作展示，不作放行依据。Allow 的唯一依据是服务当场用生产护栏链判这次请求：
+    工具名取 tool_call 通知和请求本身（两处一致），参数取请求里的完整 rawInput，工作区、身份、角色、会话用服务自己知道的值；
+    护栏 allow 且不改写参数才 allow_once。没通知、工具名不一致、同号第二次请求、零工具单轮、判不出都 reject_once。
+    每次答权限前还核对工作区里的 agy 配置和服务这一轮写进去的 hash 一致、上级目录没有外来配置；不一致就拒绝这次、发 session/cancel 收掉这一轮。
+    协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    import argparse, signal, tempfile
+    acp = _acp_core()
+    a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
+    o = a.parse_args(argv)
+    prompt = stdin.read()
+    errf = tempfile.TemporaryFile()
+    decisions = _AgyDecisionService()
+    env = dict(os.environ, YB_AGY_TRANSPORT="acp", YB_AGY_DECISION_SOCK=decisions.path)
+    _become_child_subreaper()
+    proc = _spawn_group([o.bin, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=os.getcwd(), env=env)
+    decisions.root = proc.pid
+    client, sidbox, done = acp.Client(proc), [""], [False]
+    def on_term(*_): client.interrupt()
+    signal.signal(signal.SIGTERM, on_term)
+    def emit(**k): stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
+    def fail(msg):
+        errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
+        emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
+    permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
+    config_changed = [""]
+    def workspace_config_changed(ws):
+        """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
+        if config_changed[0]: return True
+        expected = os.environ.get("YB_AGY_CONFIG_SHA256") or ""
+        if not expected and not os.environ.get("YB_AGY_WORKSPACE"): return False   # 测试直接起外壳、不是服务的一轮：没有可核对的基准
+        current = ""
+        if expected:
+            try:
+                files = _agy_config_hashes(ws)
+                current = _agy_config_digest(files) if files is not None else ""
+            except (OSError, ValueError): current = "read-error"   # 核不出来就等于不一致：拒绝并取消这一轮
+        if not expected or current != expected:
+            config_changed[0] = tr("agents.agy_workspace_changed")
+        if not config_changed[0]:
+            up, up_err = agy_foreign_deep(ws)
+            if up_err: config_changed[0] = tr("agents.git_error.agy_check", error=up_err)
+            elif up: config_changed[0] = tr("agents.agy_foreign_config", path=up)
+        return bool(config_changed[0])
+    def permission(params):
+        tc = params.get("toolCall") or {}
+        tid, req_name = str(tc.get("toolCallId") or tc.get("id") or ""), _agy_acp_tool(tc)[1]
+        raw = tc.get("rawInput")
+        repeated = tid in permission_seen
+        permission_seen.add(tid)
+        allow = False
+        try:
+            note = tool_calls.get(tid)
+            ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+            changed = workspace_config_changed(ws)
+            mapped = AGY_TOOLS.get(req_name) or (req_name if req_name and req_name in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+            fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
+            shape_ok = bool(not changed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
+                            and isinstance(raw, dict) and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
+            if shape_ok and not decisions.denied(tid, fp):
+                # 放行只看服务当场跑的生产护栏链：cwd 是服务给这一轮的工作区，模型、身份、角色和会话环境都是外壳自己这份；
+                # agy 报来的 cwd、套接字报告里的字段、工作区里会话能写的配置都不当依据。护栏要改写参数时 ACP 改不了请求，按拒绝。
+                dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
+                allow = bool(dec.get("decision") == "allow" and not dec.get("overwrite"))
+        except Exception:
+            allow = False
+        outcome = _perm_outcome(params, allow)
+        if allow and outcome.get("outcome") == "selected": permission_allowed.add(tid)
+        if config_changed[0]: return outcome, lambda: client.stop(sidbox[0])   # 先答这次权限，再按取消约定收这一轮
+        return outcome
+    def call(method, params, on_update=None):
+        return client.result(method, params, permission=permission, on_update=on_update)
+    text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
+    def update(u, _params=None):
+        k = u.get("sessionUpdate")
+        if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text":
+            text.append(u["content"].get("text") or "")
+            emit(event="step_update", step_update={"step_type": "agent_response", "state": "ACTIVE", "text_delta": u["content"].get("text") or ""})
+        elif k == "tool_call":
+            tid, name, raw = _agy_acp_tool(u)
+            if tid:
+                old = tool_calls.get(tid)
+                if old and old[0] != name: tool_call_conflicts.add(tid)
+                else: tool_calls[tid] = (name, raw)
+            emit(event="step_update", step_update={"step_type": "tool", "state": "ACTIVE", "step_index": tid, "tool_name": name, "tool_info": {"parameters": raw}})
+        elif k == "usage_update":
+            for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):
+                usage[dk] = max(usage[dk], u.get(sk) or u.get(dk) or 0)
+        elif k == "tool_call_update" and u.get("status") in ("completed", "failed"):
+            tid = str(u.get("toolCallId") or u.get("id") or "")
+            hook = decisions.row(tid) or {}
+            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": u.get("toolName") or "",
+                                                   "hook_verified": tid in permission_allowed, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
+    try:
+        init = client.initialize()
+        if o.session:
+            if _acp_cap(init, "resume"): r = call("session/resume", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+            elif _acp_cap(init, "load") or _acp_cap(init, "loadSession"): r = call("session/load", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+            else: raise acp.AcpError("rpc_error", "session resume/load is not available")
+            sid = o.session
+        else:
+            r = call("session/new", {"cwd": os.getcwd(), "mcpServers": []}); sid = r.get("sessionId") or ""
+        sidbox[0] = sid
+        if not sid: raise acp.AcpError("rpc_error", "session id is empty")
+        cur, vals = _acp_options(r)
+        mid, tid = _agy_acp_ids(cur)
+        if not mid or not tid: raise acp.AcpError("rpc_error", "model/thinking session options are missing")
+        want_model, want_th = o.model, o.effort if o.effort in AGY_TIERS else ""
+        if agy_tiered(o.model): want_model, _sep, want_th = o.model.rpartition("-")
+        def setopt(k, v):
+            nonlocal cur
+            s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": v})
+            cur.update(_acp_options(s)[0])
+        if cur.get(mid) != want_model: setopt(mid, want_model)
+        if cur.get(tid) != want_th: setopt(tid, want_th)
+        got_model, got_th = cur.get(mid), cur.get(tid)
+        if got_model != want_model or (want_th and got_th != want_th): return fail(tr("agents.acp_model_mismatch", want_model=want_model, want_th=want_th or "default", got_model=got_model, got_th=got_th or "default"))
+        full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
+        emit(event="init", conversation_id=sid, init={"model": full})
+        r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
+        if config_changed[0]: return fail(config_changed[0])
+        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
+        stop = r.get("stopReason") or ""
+        if stop in ("end_turn", "max_tokens", "max_turn_requests"):
+            emit(event="result", result={"status": "SUCCESS", "response": "".join(text), "conversation_id": sid})
+        else:
+            emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
+        done[0] = True
+    except acp.AcpError as e:
+        fail(config_changed[0] or acp_reason(e))
+    except (OSError, ValueError) as e:
+        fail(config_changed[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+    finally:
+        try: client.close(sidbox[0], cancel=not done[0])
+        finally:
+            _kill_orphaned_children()
+            decisions.close()
+
+
+def _perm_outcome(params, allow):
+    """权限选项里挑 allow_once 或 reject_once；没有对应选项就取消这次请求，不编一个空 optionId。"""
+    kind = "allow_once" if allow else "reject_once"
+    x = next((x for x in (params.get("options") or []) if x.get("kind") == kind), None)
+    return {"outcome": "selected", "optionId": str(x.get("optionId") or "")} if x else {"outcome": "cancelled"}
+
+
 class Agy:
     """Google 的 Antigravity CLI（agy），用主人自己登录的 Google 账号额度。服务是主人一个人的助理，用主人自己的账号做主人的工作。
     按官方条款（antigravity.google/docs/faq、/terms 第 6 条、/docs/cli/headless，2026-12-03 读）只做允许的事：原样调用官方的无头模式，
@@ -976,7 +1448,7 @@ class Agy:
       所以 hooks.json 里写的是外壳 hooks/agy_hook.sh 和监管进程 hooks/hook_supervisor.py，入口出什么岔子都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
-      钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
+      钩子名每轮随机；写这些目录的文件工具和提到这些目录的 Bash 都在钩子里拦；运行中每次答权限前按服务写时记下的 hash 再核一遍配置没被动过；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
     服务这边按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude），agy 进程本身不进 bwrap（那要把凭据挂进去）。"""
     name, label = "agy", "Antigravity"
     discover = True
@@ -991,14 +1463,17 @@ class Agy:
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
+    caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
-    def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
+    def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
+
+    def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
     def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
+    def ready(self): return self.conf.get("transport", "stream-json") in ("stream-json", "acp") and bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
     def probe_models(self):
         """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
@@ -1013,30 +1488,11 @@ class Agy:
 
     def _files(self, tk, wt):
         """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
-        got = {}
-        for d in AGY_DOTDIRS:
-            p = os.path.join(wt, d)
-            if os.path.islink(p): return None
-            for root, dirs, files in os.walk(p):
-                for n in dirs + files:
-                    if os.path.islink(os.path.join(root, n)): return None
-                for n in files:
-                    f = os.path.join(root, n)
-                    got[os.path.relpath(f, wt)] = tk.fsio.sha256_file(f)
-        return got
+        return _agy_config_hashes(wt)
 
     def _foreign(self, ws):
-        """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
-        取不到仓库根时绝不把上级一路扫下去：不是 git 仓库按没有上级配置；git 自己出错由调用方拒绝开工并说清。"""
-        ws = os.path.realpath(ws)
-        top, err = repo_root(ws)
-        if err or not top: return "", err
-        d = ws
-        while d != top and d.startswith(top + os.sep):
-            d = os.path.dirname(d)
-            for n in AGY_DOTDIRS:
-                if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
-        return "", ""
+        """工作区上级到仓库根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
+        return agy_foreign_above(ws)
 
     def _write_ws(self, tk, ws, rules_file, manifest):
         """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
@@ -1059,7 +1515,9 @@ class Agy:
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
-        tk.fsio.write(manifest, json.dumps(self._files(tk, ws)))
+        files = self._files(tk, ws)
+        tk.fsio.write(manifest, json.dumps(files))
+        self.config_digest = _agy_config_digest(files)
         return ""
 
     def prepare(self, tk, t):
@@ -1075,7 +1533,9 @@ class Agy:
         except OSError: old = ""
         if ".agents/" not in old.split("\n"):
             os.makedirs(os.path.dirname(ex), exist_ok=True); tk.fsio.write(ex, old + ("" if not old or old.endswith("\n") else "\n") + ".agents/\n")
-        tk.fsio.write(self._manifest(tk, t), json.dumps(self._files(tk, wt)))
+        files = self._files(tk, wt)
+        tk.fsio.write(self._manifest(tk, t), json.dumps(files))
+        self.config_digest = _agy_config_digest(files)
         return ""
 
     def reads(self): return [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
@@ -1094,8 +1554,16 @@ class Agy:
         n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
-             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
-        return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+        out = dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
+        out["YB_AGY_WORKSPACE"] = os.path.realpath(t["worktree"])   # 护栏核对工作区的基准只能由服务定，配置里额外带的 env 不能盖掉
+        out.pop("YB_AGY_CONFIG_SHA256", None)
+        if self.config_digest: out["YB_AGY_CONFIG_SHA256"] = self.config_digest
+        return out
+
+    def prepared_env(self, tk, t):
+        """command() 写完这一轮工作区配置以后补进进程环境的值；hash 只在 agy-acp 进程的初始环境里，会话改不了它。"""
+        return {"YB_AGY_CONFIG_SHA256": self.config_digest} if self.config_digest else {}
 
     def command(self, tk, t, prompt, resume, fork, box):
         """原样的 agy -p，不套 bwrap（box 只给服务自己的验证和 git 用）。工作树里的配置不对就不起 agy，Stream 带着原因，服务按没跑成换 Claude。"""
@@ -1105,9 +1573,14 @@ class Agy:
         cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""))
         return cmd, self.stdin(prompt)
 
-    def _cmd(self, model, effort, conv, skip_permissions=True):
-        """官方无头模式（antigravity.google/docs/cli/headless）的参数：提示走标准输入（--input-format stream-json），不进命令行，别的进程从 /proc 看不到。
-        放行交给钩子：每个工具调用都过实例的护栏。零工具单轮不传 --dangerously-skip-permissions（skip_permissions=False），不自动批准任何工具。"""
+    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False):
+        """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。"""
+        if self.transport() == "acp":
+            cmd = [sys.executable, os.path.abspath(__file__), "agy-acp", "--bin", self.bin(), "--model", model]
+            if effort in AGY_TIERS or agy_tiered(model): cmd += ["--effort", effort]
+            if conv: cmd += ["--session", conv]
+            if zero: cmd += ["--zero"]
+            return cmd
         cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model]
         if skip_permissions: cmd += ["--dangerously-skip-permissions"]
         cmd += ["--sandbox"]
@@ -1115,11 +1588,12 @@ class Agy:
         if conv: cmd += ["--conversation", conv]
         return cmd
 
-    @staticmethod
-    def stdin(prompt): return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+    def stdin(self, prompt):
+        return prompt if self.transport() == "acp" else json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
+        self.workspace = os.path.realpath(ws)
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
@@ -1128,13 +1602,18 @@ class Agy:
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
         （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
+        self.workspace = os.path.realpath(ws)
+        if schema and self.transport() == "acp": return None, "", tr("agents.acp_no_structured")
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
-        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False), self.stdin(prompt), ""
+        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True), self.stdin(prompt), ""
 
     def chat_env(self, model, hook_log):
-        return {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or [])}
+        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+        if self.workspace: e["YB_AGY_WORKSPACE"] = self.workspace
+        if self.config_digest: e["YB_AGY_CONFIG_SHA256"] = self.config_digest
+        return e
 
     def zero_env(self, model, hook_log):
         """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""
@@ -1217,12 +1696,20 @@ class AgyStream:
                     for key in conflict: cl.pop(key, None)   # 事件流没有拒绝通道：两种写法打架时两边都不准下游看见
                     out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": cl}]))
                 elif s.get("state") in ("DONE", "ERROR"):
-                    out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 钩子记的模型得对（钩子拦下的那步也看）；真跑了的一步得经过我们的钩子
-                    seen = self._hooked()
-                    bad = [m for _, m in seen if not agy_model_ok(self.model, m or "")]
-                    if bad: self.trouble = f"要的模型是 {self.model}，实际用了 {bad[0]}"
-                    elif s.get("state") == "DONE" and str(s.get("step_index")) not in {i for i, _ in seen}:
-                        self.trouble = "护栏钩子没管到第 %s 步（%s）" % (s.get("step_index"), s.get("tool_name")) if seen else "护栏钩子一次都没触发"
+                    out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 真跑了的一步得经过护栏；ACP 由外壳按它当场的权限判定标明，stream-json 看钩子日志
+                    bad_model = lambda actual: f"要的模型是 {self.model}，实际用了 {actual}"
+                    missed = "护栏钩子没管到第 %s 步（%s）"
+                    if "hook_verified" in s:
+                        if s.get("state") == "DONE" and not s.get("hook_verified"):
+                            self.trouble = missed % (s.get("step_index"), s.get("tool_name"))
+                        elif s.get("hook_verified") and not agy_model_ok(self.model, s.get("hook_model") or ""):
+                            self.trouble = bad_model(s.get("hook_model"))
+                    else:
+                        seen = self._hooked()
+                        bad = [m for _, m in seen if not agy_model_ok(self.model, m or "")]
+                        if bad: self.trouble = bad_model(bad[0])
+                        elif s.get("state") == "DONE" and str(s.get("step_index")) not in {i for i, _ in seen}:
+                            self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else "护栏钩子一次都没触发"
         elif ev == "result":
             r = o.get("result") or {}
             if r.get("status") != "SUCCESS": self.trouble = self.trouble or f"agy 报错：{(r.get('error') or r.get('status') or '')[:200]}"
@@ -1698,94 +2185,96 @@ def devin_hook(stdin, env=None):
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
 
+_ACP_CORE = None
+
+
+def _acp_core():
+    """同目录的 acp.py 按路径加载：agents.py 在实例里是独立文件，不能靠仓库的包结构。"""
+    global _ACP_CORE
+    if _ACP_CORE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.py")
+        spec = importlib.util.spec_from_file_location("yb_acp_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        _ACP_CORE = m
+    return _ACP_CORE
+
+
+def acp_reason(e):
+    """ACP 协议错误翻成给人看的一句；对端返回的原文接在后面。"""
+    key = {"bad_json": "agents.acp_bad_json", "too_long": "agents.acp_too_long", "eof": "agents.acp_eof",
+           "id_mismatch": "agents.acp_id_mismatch", "protocol_version": "agents.acp_protocol_version",
+           "cancelled": "agents.acp_cancelled", "io": "agents.acp_io"}.get(getattr(e, "code", ""), "agents.acp_error")
+    return tr(key, detail=(getattr(e, "detail", "") or "")[:200])
+
+
 def devin_acp(argv, stdin, stdout):
-    """服务和 devin acp 之间的小客户端（ACP 是双向的 JSON-RPC，服务读的是单向的流）：开会话或接着原来的会话、发提示、
-    权限请求只按 allow_once 答（护栏在钩子里，认不出的选项一律拒）、把 Devin 的通知翻成一行一个的简单事件给 DevinStream。
-    --cloud：云端会话（devin acp --cloud）：每次都显式设 platform、devin_version、repos 并核对，核对不过不发提示；事件落日志前去掉发起人的姓名邮箱；
-    申请显卡要人在网页点同意，同意后这一次提示以 refusal 结束，用 session/load 重接同一个会话，看到 blocked 才算这一轮结束。"""
+    """服务和 devin acp 之间的小客户端：传输走 acp.py 的 JSON-RPC 内核；这里只留 Devin 的云端、模型和事件适配。
+    --cloud：每次都显式设 platform、devin_version、repos 并核对；事件和日志落盘前去掉发起人的姓名邮箱；显卡同意后重接同一个会话。"""
     import argparse, queue, threading
     import signal
+    acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin"); a.add_argument("--model"); a.add_argument("--config"); a.add_argument("--xdg"); a.add_argument("--session", default=""); a.add_argument("--stderr", default="")
     a.add_argument("--cloud", action="store_true"); a.add_argument("--platform", default=""); a.add_argument("--cversion", default=""); a.add_argument("--repos", default=""); a.add_argument("--cwd", default="")
     a.add_argument("--agent-type", default="")
     o = a.parse_args(argv)
     prompt = stdin.read()
-    env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))   # Devin 跑的命令由钩子换回原来的
-    def die_with_me():   # 服务停这一轮时 devin 跟着死，不留孤儿（SIGKILL 也算）
+    env = dict(os.environ, XDG_CONFIG_HOME=o.xdg, YB_XDG_ORIG=os.environ.get("XDG_CONFIG_HOME", ""))
+    def die_with_me():
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
-    errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)   # Devin 的日志（stderr，大量 INFO）单独存，不进任务流；出错时才带末尾几行
+    errf, err0 = (open(o.stderr, "a"), os.path.getsize(o.stderr)) if o.stderr else (None, 0)
     cwd = o.cwd or os.getcwd()
     cmd = [o.bin, "--config", o.config, "acp"] + (["--cloud"] if o.cloud else ["--model", o.model]) + (["--agent-type", o.agent_type] if o.agent_type else [])
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf, text=True, cwd=cwd,
-                         env=env, preexec_fn=die_with_me)
+    proc = _spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if o.cloud and errf else errf,
+                        cwd=cwd, env=env, preexec_fn=die_with_me)
+    client = acp.Client(proc)
     names, sidbox, cp = set(), [""], [None]
-    def rescrub():   # 云端：这一轮写进 Devin 日志的部分按最后认得的姓名整段再过一遍（正常收尾和被服务停掉都要过；SIGKILL 过不了）
+    def rescrub():
         if not (o.cloud and cp[0] and o.stderr): return
         cp[0].join(1)
         try:
             with open(o.stderr, "r+b") as f:
                 f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
         except OSError: pass
-    def cancel():   # 云端会话关了终端也不停（按额度计）：不再等它的时候（服务停这一轮、重接超时）先告诉它取消
-        if o.cloud and sidbox[0]:
-            try: p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sidbox[0]}}) + "\n"); p.stdin.flush(); time.sleep(0.3)
-            except Exception: pass
     def on_term(*_):
-        cancel()
-        p.kill()
-        try: p.wait(2)
-        except Exception: pass
-        rescrub(); os._exit(143)
+        if o.cloud:
+            try: client.cancel_signal(sidbox[0])
+            except (BrokenPipeError, OSError, ValueError):
+                client.kill_group(); rescrub(); os._exit(143)   # 取消写不进去时立刻硬杀，不把异常盖成静默成功
+            time.sleep(0.3)   # 云端会话关掉终端也不停：先给它取消，再杀本机客户端
+        client.kill_group()
+        rescrub()
+        os._exit(143)
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k):
         if o.cloud: k = cloud_scrub(k, names)
         stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
-    if o.cloud and errf:   # 云端的 Devin 日志里可能有发起人的姓名邮箱：过一遍再存（姓名要先在事件里出现才认得，所以收尾时再整段过一遍）
+    if o.cloud and errf:
         def cp_err():
-            for line in p.stderr: errf.write(cloud_redact(line, names)); errf.flush()
+            for line in client.p.stderr: errf.write(cloud_redact(line.decode("utf-8", "replace") if isinstance(line, bytes) else line, names)); errf.flush()
         cp[0] = threading.Thread(target=cp_err, daemon=True); cp[0].start()
-    def fail(msg):   # 出错才把 Devin 日志的末尾几行带进错误信息（原因的文字先截，日志末尾接在后面，不会被截掉）
+    def fail(msg):
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
         except OSError: rows = []
         emit(ev="error", msg=str(msg)[:300] + (f"（Devin 日志末尾：{' ｜ '.join(rows)[-400:]}）" if rows else ""))
-    nid, lock = [0], threading.Lock()
-    def send(obj):
-        with lock: p.stdin.write(json.dumps(obj) + "\n"); p.stdin.flush()
-    q = queue.Queue()
-    def reader():
-        for line in p.stdout: q.put(line)
-        q.put(None)
-    threading.Thread(target=reader, daemon=True).start()
-    status, gpu, use = [""], [False], {}
-    wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)   # 重接后最多等多久（测试里调短）
-    def handle(m, on_update):
-        if o.cloud: cloud_names(m, names)
-        if "method" in m and "id" in m:   # Devin 来问的
-            if m["method"] == "session/request_permission":
-                opts = (m.get("params") or {}).get("options") or []
-                if os.environ.get("YB_ZERO_TOOLS") == "1":
-                    pick = next((x for x in opts if x.get("kind") == "reject_once"), None)
-                else:
-                    pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
-                send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}}})
-            else: send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}})
-        elif m.get("method") == "session/update" and on_update: on_update((m.get("params") or {}).get("update") or {})
+    def permission(params):
+        opts = params.get("options") or []
+        if os.environ.get("YB_ZERO_TOOLS") == "1":
+            pick = next((x for x in opts if x.get("kind") == "reject_once"), None)
+        else:
+            pick = next((x for x in opts if x.get("kind") == "allow_once"), None) or next((x for x in opts if x.get("kind") == "reject_once"), None)
+        return {"outcome": "selected", "optionId": pick["optionId"]} if pick else {"outcome": "cancelled"}
     def call(method, params, on_update=None):
-        nid[0] += 1; i = nid[0]
-        send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
-        while True:
-            line = q.get()
-            if line is None: return {"error": {"message": "devin acp 没回话就退出了"}}
-            try: m = json.loads(line)
-            except ValueError: continue
-            if m.get("id") == i and "method" not in m: return m
-            handle(m, on_update)
+        try: return client.call(method, params, permission=permission, on_update=on_update)
+        except acp.AcpError as e: return {"error": {"message": acp_reason(e)}}
     buf = []
     def flush():
         if buf: emit(ev="text", text="".join(buf)); buf.clear()
-    def update(u):   # 逐字的文字攒成一段再发，日志不碎
+    status, gpu, use, done = [""], [False], {}, [False]
+    wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)
+    def update(u, _params=None):
+        if o.cloud: cloud_names(u, names)
         k = u.get("sessionUpdate")
         if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text": buf.append(u["content"].get("text") or "")
         elif k == "tool_call":
@@ -1799,33 +2288,31 @@ def devin_acp(argv, stdin, stdout):
             if g is not None and not gpu[0]: gpu[0] = True; emit(ev="gpu", url=g)
             for kk, vv in cloud_acu(u).items(): use[kk] = max(use.get(kk, 0.0), vv)
     def reattach():
-        """显卡同意后机器重启，这一次提示以 refusal 结束：重接同一个会话（重放的历史不往外发），等看到 blocked 才算这一轮结束。返回 stop 值，出错返回 None。"""
         r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
         if "error" in r: fail(f"重接云端会话失败：{(r.get('error') or {}).get('message')}"); return None
         status[0] = ""
         end = time.time() + wait_s
         while time.time() < end:
-            try: line = q.get(timeout=max(0.05, min(120, end - time.time())))
+            try: kind, m = client.q.get(timeout=max(0.05, min(120, end - time.time())))
             except queue.Empty: continue
-            if line is None: fail("重接云端会话后 devin acp 退出了"); return None
-            try: m = json.loads(line)
-            except ValueError: continue
-            handle(m, update)
+            if kind == "fatal": fail(acp_reason(m)); return None
+            client._dispatch(m, permission, update)
             if status[0] == "blocked": return "blocked"
-        cancel()   # 不再等了：云端会话照样在跑、照样计额度，退出前先让它停（9.4 第 7 条）
+        client.cancel(sidbox[0])
         fail(f"重接云端会话 {wait_s / 60:g} 分钟没等到结束的信号（blocked）"); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
         if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")
+        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(f"初始化失败：" + tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
         if o.session:
-            r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})   # 会话历史会重放一遍，不往外发
+            r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
         sidbox[0] = sid
         if "error" in r or not sid: return fail(f"开会话失败：{(r.get('error') or {}).get('message') or r}")
         cur, vals = devin_options(r.get("result"))
-        if o.cloud:   # 云端：三个选项每次都显式设（platform、repos 值不一样才设；devin_version 无条件设，不靠“默认智能体”），设完以返回的全部选项为准
+        if o.cloud:
             want = {"platform": o.platform, "version": o.cversion, "repos": cloud_repos(o.repos)}
             opts = {x.get("id"): x for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
             def setopt(k, v):
@@ -1839,32 +2326,30 @@ def devin_acp(argv, stdin, stdout):
                 setopt("repos", want["repos"] if lst else ",".join(want["repos"]))
             got = {"platform": cur.get("platform"), "devin_version": cur.get("devin_version"), "repos": cloud_repos(cur.get("repos")), "versions": vals.get("devin_version") or []}
             emit(ev="init", sid=sid, cloud=got)
-            if cloud_check(want, got): return   # 选项不对（平台、档、仓库）不发提示：原因由服务那边的 DevinStream 按同一个核对说明
+            if cloud_check(want, got): return
         else:
-            if o.session:   # 接着的会话按它存的选项开：model、thought_level、speed 三个分开设成要的（直接设 swe-2-1-high 这种名字会被拒 Invalid value）。
-                want = devin_want(o.model, vals.get("model"))   # 换 model 会把 thought_level 重置成该系列的默认，所以先设 model 再设另两个；每次设完以返回的全部选项为准
+            if o.session:
+                want = devin_want(o.model, vals.get("model"))
                 for k in ("model", "thought_level", "speed"):
                     if want[k] and k in cur and cur[k] != want[k]:
                         s = call("session/set_config_option", {"sessionId": sid, "configId": k, "value": want[k]})
                         if "error" not in s: cur.update(devin_options(s.get("result"))[0])
             got = {"model": cur.get("model"), "thought_level": cur.get("thought_level"), "speed": cur.get("speed"), "models": vals.get("model") or []}
             emit(ev="init", sid=sid, **got)
-            if devin_check(o.model, got): return   # 选项不对（模型、思考档、速度）不发提示：ultrafast 一发就开始收费。原因由服务那边的 DevinStream 按同一个核对说明
+            if devin_check(o.model, got): return
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
         flush()
         if "error" in r: return fail(r["error"].get("message"))
         res = r.get("result") or {}
         stop = res.get("stopReason")
-        for _ in range(3):   # 云端：同意显卡后这次提示以 refusal 结束，不是失败；本机的 refusal 照旧算没正常结束
+        for _ in range(3):
             if not (o.cloud and gpu[0] and stop == "refusal"): break
             stop = reattach(); flush()
             if stop is None: return
         emit(ev="result", stop=stop, usage=res.get("usage") or {}, **({"cloud_use": use} if use else {}))
+        done[0] = True
     finally:
-        try: p.stdin.close()
-        except OSError: pass
-        try: p.terminate(); p.wait(10)
-        except Exception: p.kill()
+        client.close(sidbox[0], cancel=bool(o.cloud and not done[0]))
         if cp[0]: cp[0].join(3)
         rescrub()
         if errf: errf.close()
@@ -2443,7 +2928,8 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             "disabled": disabled, "config_error": config_error, "discovered": discovered, "program": program, "installed": installed, "catalog": entry,
             "models": rows, "efforts": efforts_avail, "model": model, "effort": effort, "default_bad": default_bad,
             "model_source": source, "config_locked": bool(base.get("model")), "missing": missing, "paused": pw, "ready": ready,
-            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying"))}
+            "usable": status == "ok", "status": status, "why": why, "catalog_stale": bool(entry.get("stale")), "requerying": bool(entry.get("requerying")),
+            "transport": conf.get("transport", "stream-json") if name == "agy" else ""}
 
 
 def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=False, ignore_pause=False, bootstrap=True):
@@ -2519,7 +3005,7 @@ def available(src, repo=None):
         out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
                     "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
                     "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo),
-                    "caps": caps_of(cls) if cls else dict(NO_CAPS)})
+                    "caps": caps_of(cls, info.get("conf") or {}) if cls else dict(NO_CAPS)})
     return out
 
 
@@ -2717,7 +3203,7 @@ def _default_skip(src, info, repo, need):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
     if not _in_repo(src, info, repo):
         return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
-    missing = missing_caps(info.get("cls"), need)
+    missing = missing_caps(info.get("cls"), need, info.get("conf"))
     if missing:
         return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
     return None
@@ -2892,6 +3378,7 @@ def models_text(src, name="", refresh=False):
         if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
         else: out.append(head + f"{state}；模型 {sel}")
         if info.get("program"): out.append("  程序：" + info["program"])
+        if info.get("transport"): out.append("  " + tr("agents.transport", transport=info["transport"]))
         if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
         elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
         if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
@@ -3119,3 +3606,5 @@ elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:
         os._exit(rc)
 elif __name__ == "__main__" and sys.argv[1:2] == ["devin-acp"]:
     devin_acp(sys.argv[2:], sys.stdin, sys.stdout)
+elif __name__ == "__main__" and sys.argv[1:2] == ["agy-acp"]:
+    agy_acp(sys.argv[2:], sys.stdin, sys.stdout)

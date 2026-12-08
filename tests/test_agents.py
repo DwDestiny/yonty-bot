@@ -757,7 +757,7 @@ time.sleep(30)
         log = self.e.base / 'h.log'; log.write_text('')
         def run_obj(data, **env):
             r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=data, capture_output=True, text=True,
-                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home}, **env)))
+                               env=self.e.clean_env(**dict({'YB_HOOK_LOG': log, 'FCB_OWNER': 1, 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home}, **env)), cwd=str(self.e.repo))
             self.assertTrue(r.stdout.startswith('YB-HOOK-RESULT-V1 '), r.stdout)
             return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
         def run(data, **env): return run_obj(data, **env).get('decision')
@@ -765,7 +765,12 @@ time.sleep(30)
             return json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': args}, 'stepIdx': 7, 'modelName': model, 'cwd': str(self.e.repo)})
         self.assertEqual(run(ev(CommandLine='ls')), 'allow')
         rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
-        self.assertEqual(rows[-1], {'tag': 'AGY', 'step': '7', 'model': AGY_MODEL, 'tool': 'Bash', 'decision': 'allow', 'target': 'ls'}, '钩子账是一行一个 JSON，带被判命令')
+        self.assertEqual(rows[-1], {'tag': 'AGY', 'step': '7', 'model': AGY_MODEL, 'tool': 'Bash', 'decision': 'allow', 'target': 'ls',
+                                    'fp': self.t.agents._agy_fingerprint('Bash', {'CommandLine': 'ls'})}, '钩子账是一行一个 JSON，带被判命令和完整参数指纹')
+        acp_ev = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'id': 'inner', 'toolCallId': 'acp-9', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+        self.assertEqual(run(acp_ev, YB_AGY_TRANSPORT='acp'), 'deny', 'ACP 下没有这一轮内存账套接字，钩子不能把判定落进去，必须拒')
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        self.assertEqual(rows[-1]['step'], 'acp-9', 'ACP 的钩子账按 toolCallId 记，两个号都带着时不拿内部 id')
         self.assertEqual(run(ev(CommandLine=f'cat {self.e.work}/secret/x')), 'deny', '实例的护栏照样拦')
         self.assertEqual(run(ev('read_file', Path=f'{self.e.work}/secret/x')), 'deny', '文件工具按 Claude 的 Read 过护栏')
         self.assertEqual(run(ev('read_file', Path=str(self.e.repo / 'README.md'))), 'allow')
@@ -780,19 +785,52 @@ time.sleep(30)
         self.assertEqual(self.t.agents.agy_hook(json.dumps({'hookEventName': 'PostToolUse'}), {})['decision'], 'deny', '函数返回值同样不再用 {} 透传')
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
 
+    def test_agy_hook_denies_reported_cwd_mismatch_and_accounts_why(self):
+        """工作目录以服务写给这轮的环境为准：agy 报的另一个目录，哪怕只是下一层，也拒；没报不拒；软链按真实路径核对；账目里写明原因。"""
+        log = self.e.base / 'cwd-mismatch.log'; log.write_text('')
+        child = self.e.repo / 'subdir'; child.mkdir(exist_ok=True)
+        (self.e.repo / '.agents').mkdir(exist_ok=True)
+        link = self.e.base / 'repo-link'; os.symlink(self.e.repo, link, target_is_directory=True)
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
+        def run(reported):
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'ls'}}, 'stepIdx': 7, 'modelName': AGY_MODEL}
+            if reported is not None: ev['cwd'] = str(reported)
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo / '.agents'))
+            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        good = run(self.e.repo)
+        self.assertEqual(good['decision'], 'allow', good)
+        missing = run(None)
+        self.assertEqual(missing['decision'], 'allow', missing)
+        linked = run(link)
+        self.assertEqual(linked['decision'], 'allow', linked)
+        bad = run(child)
+        self.assertEqual(bad['decision'], 'deny', bad)
+        self.assertIn('工作目录', bad.get('reason') or '')
+        ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'git push origin bot/x'}}, 'stepIdx': 8, 'modelName': AGY_MODEL, 'cwd': str(child)}
+        r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True,
+                           env=dict(env, FCB_CHAT='1'), cwd=str(self.e.repo / '.agents'))
+        guarded = strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        self.assertEqual(guarded['decision'], 'deny', guarded)
+        self.assertIn('对话', guarded.get('reason') or '', guarded)
+        self.assertNotIn('工作目录', guarded.get('reason') or '', guarded)
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        mismatch_row = next(x for x in rows if x['step'] == '7' and x['decision'] == 'deny')
+        self.assertIn('工作目录', mismatch_row.get('why') or '', mismatch_row)
+        self.assertIn('对话', rows[-1].get('why') or '', rows[-1])
+
     def test_agy_alias_collision_is_denied_in_both_orders(self):
         """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""
         log = self.e.base / 'alias.log'; log.write_text('')
         env = lambda: self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home)
         def obj(args):
-            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+            data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': os.getcwd()})
             return self.t.agents.agy_hook(data, env())
         for args in ({'CommandLine': 'ls', 'command': 'cat /nope'}, {'command': 'cat /nope', 'CommandLine': 'ls'}):
             got = obj(args)
             self.assertEqual(got['decision'], 'deny', args); self.assertIn('参数有两种写法且内容不一致', got['reason'])
         self.assertEqual(obj({'command': 'ls'})['decision'], 'allow', '单个小写键照常')
         self.assertEqual(obj({'CommandLine': 'ls', 'command': 'ls'})['decision'], 'allow', '两个写法值相同照常')
-        data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'read_file', 'args': {'Path': 'README.md', 'FilePath': str(self.e.work / 'secret' / 'x')}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)})
+        data = json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': 'read_file', 'args': {'Path': 'README.md', 'FilePath': str(self.e.work / 'secret' / 'x')}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': os.getcwd()})
         got = self.t.agents.agy_hook(data, env())
         self.assertEqual(got['decision'], 'deny'); self.assertIn('参数有两种写法且内容不一致', got['reason'])
 
@@ -1192,6 +1230,7 @@ class DevinTest(OtherAgentBase):
         ag = self.t.agents
         dst = self.e.base / ('devin-hook-entry-' + label)
         shutil.copytree(Path(ag.__file__).parent / 'hooks', dst / 'hooks')
+        shutil.copy2(Path(ag.__file__).parent / 'acp.py', dst / 'acp.py')
         src = Path(ag.__file__).read_text()
         old = ('elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:\n'
                '    rc, o = 2, ""\n'
@@ -1419,6 +1458,48 @@ class DevinTest(OtherAgentBase):
         self.assertIn('认不出', ag.devin_check('swe-2-1-high-lightning', dict(got('swe-2-1-medium', 'high'), speed=None)), '要快档但选项里没有 speed：认不出')
         self.assertEqual(ag.devin_check('swe-2-1-high', dict(got('swe-2-1-medium', 'high'), speed=None)), '', '要 standard 而选项里没有 speed：没有花钱的可能')
         self.assertIn('不在 Devin 的模型选项里', ag.devin_check('swe-3-high', got('swe-2-1-medium', 'high')))
+
+    def test_cloud_sigterm_cancels_cloud_session_before_kill(self):
+        """服务停云端一轮：小客户端先把 session/cancel 写给 devin acp，再杀本机进程；退出码和原来一样是 143。"""
+        root = Path(self.e.base) / 'devin-cloud-stop'; root.mkdir()
+        rec, errlog = root / 'calls.jsonl', root / 'devin.err'
+        fake = root / 'devin-cloud'
+        fake.write_text('#!' + sys.executable + '\n' + textwrap.dedent(r'''
+            import json, os, sys, time
+            rec = os.environ['DREC']
+            def log(method):
+                open(rec, 'a').write(json.dumps({'method': method, 'at': time.time(), 'pid': os.getpid()}) + '\n')
+            def w(o): sys.stdout.write(json.dumps(o) + '\n'); sys.stdout.flush()
+            def opts():
+                return [dict(id=k, name=k, type='select', currentValue=v, options=[{'value': v, 'name': v}]) for k, v in
+                        (('platform', 'linux'), ('devin_version', '9.3'), ('repos', 'a/b'))]
+            for line in sys.stdin:
+                m = json.loads(line); i, meth, p = m.get('id'), m.get('method'), m.get('params') or {}
+                if meth == 'initialize': w({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1}})
+                elif meth == 'session/new':
+                    log(meth); w({'jsonrpc': '2.0', 'id': i, 'result': {'sessionId': 'cloud-s1', 'configOptions': opts()}})
+                elif meth == 'session/set_config_option': w({'jsonrpc': '2.0', 'id': i, 'result': {'configOptions': opts()}})
+                elif meth == 'session/prompt': log(meth)   # 不回响应：这一轮还在跑
+                elif meth == 'session/cancel': log(meth); sys.exit(0)
+        '''), encoding='utf-8')
+        fake.chmod(0o755)
+        errlog.write_text('', encoding='utf-8')
+        agents_py = Path(self.t.agents.__file__).resolve()
+        cmd = [sys.executable, str(agents_py), 'devin-acp', '--bin', str(fake), '--model', 'swe-2-1-medium', '--config', str(root / 'cfg'), '--xdg', str(root / 'xdg'),
+               '--cloud', '--platform', 'linux', '--cversion', '9.3', '--repos', 'a/b', '--stderr', str(errlog)]
+        env = dict(os.environ, DREC=str(rec))
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=root, env=env)
+        p.stdin.write('cloud prompt'); p.stdin.close(); p.stdin = None
+        end = time.time() + 8
+        rows = lambda: [json.loads(x) for x in rec.read_text().splitlines()] if rec.exists() else []
+        while time.time() < end and not [r for r in rows() if r['method'] == 'session/prompt']: time.sleep(0.05)
+        self.assertTrue([r for r in rows() if r['method'] == 'session/prompt'], '假 devin 没收到 session/prompt')
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=10)
+        self.assertEqual(p.returncode, 143, (p.returncode, out, err))
+        methods = [r['method'] for r in rows()]
+        self.assertIn('session/cancel', methods, rows())
+        self.assertLess(methods.index('session/prompt'), methods.index('session/cancel'), rows())
 
     def test_devin_log_tail_only_on_error(self):
         """5：Devin 的 stderr 单独存；出错时错误信息带末尾几行（接在 300 字的截断后面，不会被截掉）。"""

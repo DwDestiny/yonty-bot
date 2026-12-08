@@ -38,7 +38,10 @@ WHY_NOT_LOGGED_IN = r'没登录|未登录|没登陆|not logged'
 NOT_USABLE_WHY = r'没登录|未登录|没登陆|没装|未安装|not logged|not installed'   # 查“怎么办”前先去掉这些说原因的字样
 NEXT_STEP = r'/agents\b|/model\b|装好|安装|装上|登录|再发|再试|重发|精简|删|缩短|改短|换回|改用'   # “怎么办”：给主人一个能做的下一步
 
-# 假 agy：对话轮先把工作区里的规则文件按字节截到 24KB，记下文件多大、读到多少、读到了什么（存一份截下来的字节），再照官方无头模式的样子回话。
+# 假 agy：对话轮先把工作区里的规则文件按字节截到 24KB，记下文件多大、读到多少、读到了什么（存一份截下来的字节），再照官方的样子回话。
+# 两种传输都记两种行：start（对话进程起到哪一步，起了才有）和 run（对话轮，发了提示才记）。`agy acp` 走 ACP：initialize 握手记 start，
+# session/new、session/resume、session/load 开会话，之后每个 session/prompt 是一轮，method 记的是开会话用的那一个；
+# 带 --input-format stream-json 的是官方无头模式，没有握手，进程一起就记 start。
 # 带 --conversation 的是续接；agy.mode 写 nohook 时有一步工具没经过护栏钩子（真 agy 是钩子写钩子账，这里不写）。
 FAKE_AGY = r'''
 import json, os, sys, uuid
@@ -49,40 +52,77 @@ def rows(kind):
     p = os.path.join(D, 'calls.jsonl')
     out = [json.loads(l) for l in open(p).read().splitlines() if l.strip()] if os.path.exists(p) else []
     return [x for x in out if x.get('kind') == kind]
-def rec(x):
-    open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps(x, ensure_ascii=False) + '\n')
+def rec(x): open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps(x, ensure_ascii=False) + '\n')
 if a == ['models']:
     rec({'argv': a, 'kind': 'discovery', 'prog': 'agy'})
     print('Fetching available models...')
-    sys.stdout.write(open(os.path.join(D, 'agy.models')).read())
-    sys.exit(0)
+    sys.stdout.write(open(os.path.join(D, 'agy.models')).read()); sys.exit(0)
 if a[:1] in (['--version'], ['--help']):
     rec({'argv': a, 'kind': 'discovery', 'prog': 'agy'})
-    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox')
+    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox acp'); sys.exit(0)
+def mode():
+    p = os.path.join(D, 'agy.mode')
+    return open(p).read().strip() if os.path.exists(p) else 'ok'
+def record_rules(prompt, conv, method, argv):
+    rp = os.path.join(os.getcwd(), '.agents', 'rules', 'yonty-bot.md')
+    raw = open(rp, 'rb').read() if os.path.exists(rp) else bytes()
+    cut = raw[:LIMIT]; rf = 'read-%d.rules' % (len(rows('run')) + 1)
+    open(os.path.join(D, rf), 'wb').write(cut)
+    rec({'argv': argv, 'kind': 'run', 'prog': 'agy', 'conversation': conv, 'method': method, 'cwd': os.getcwd(), 'rules_path': rp,
+         'file_bytes': len(raw), 'read_bytes': len(cut), 'truncated': len(raw) > LIMIT, 'read_file': rf, 'prompt': prompt})
+    return len(raw) > LIMIT
+def acp():
+    st = {'model': 'other-model', 'thinking_level': 'low'}
+    choices = {'model': ['gemini-4-neon', 'other-model'], 'thinking_level': ['low', 'medium', 'high', 'xhigh', 'max']}
+    sid, resumed, opened = [''], [False], ['']   # opened：这一段会话是用哪个方法开的，之后的提示都记它
+    w = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
+    note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
+    ans = lambda i, r: w({'jsonrpc': '2.0', 'id': i, 'result': r})
+    opts = lambda: [{'id': k, 'currentValue': st[k], 'options': [{'value': v} for v in choices[k]]} for k in ('model', 'thinking_level')]
+    for line in sys.stdin:
+        try: m = json.loads(line)
+        except ValueError: continue
+        meth, p, i = m.get('method'), m.get('params') or {}, m.get('id')
+        if meth == 'initialize': rec({'argv': a, 'kind': 'start', 'prog': 'agy', 'method': meth}); ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+        elif meth in ('session/new', 'session/load', 'session/resume'):
+            sid[0] = p.get('sessionId') or 'conv-' + uuid.uuid4().hex[:8]; resumed[0] = meth != 'session/new'; opened[0] = meth
+            try: os.chdir(p.get('cwd') or os.getcwd())
+            except OSError: pass
+            ans(i, dict({'sessionId': sid[0]} if meth == 'session/new' else {}, configOptions=opts()))
+        elif meth == 'session/set_config_option':
+            if p.get('configId') in st and p.get('value') in choices.get(p.get('configId'), []): st[p['configId']] = p['value']
+            ans(i, {'configOptions': opts()})
+        elif meth == 'session/prompt':
+            prompt = ''.join(b.get('text') or '' for b in p.get('prompt') or [])
+            trunc = record_rules(prompt, sid[0], opened[0], a)
+            if mode() == 'nohook':
+                note({'sessionUpdate': 'tool_call', 'toolCallId': '2', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'ls'}})
+                note({'sessionUpdate': 'tool_call_update', 'toolCallId': '2', 'status': 'completed'})
+            text = 'AGY-REPLY' + ('-RESUMED' if resumed[0] else '-NEW') + ('-TRUNCATED-RULES' if trunc else '')
+            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}})
+            note({'sessionUpdate': 'usage_update', 'inputTokens': 3, 'cachedReadTokens': 1, 'outputTokens': 1})
+            ans(i, {'stopReason': 'end_turn'})
+        elif meth == 'session/cancel': sys.exit(0)
     sys.exit(0)
+if a == ['acp']: acp()
 if '--input-format' not in a: sys.exit(0)   # 别的子命令不是对话轮
+rec({'argv': a, 'kind': 'start', 'prog': 'agy', 'method': 'stream-json'})
 conv = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv-' + uuid.uuid4().hex[:8]
 model = a[a.index('--model') + 1] if '--model' in a else 'unknown'
 line = sys.stdin.readline()
 try: prompt = json.loads(line)['message']['content']
 except Exception: prompt = line
-rp = os.path.join(os.getcwd(), '.agents', 'rules', 'yonty-bot.md')
-raw = open(rp, 'rb').read() if os.path.exists(rp) else bytes()
-cut = raw[:LIMIT]
-rf = 'read-%d.rules' % (len(rows('run')) + 1)
-open(os.path.join(D, rf), 'wb').write(cut)
-rec({'argv': a, 'kind': 'run', 'prog': 'agy', 'conversation': conv, 'cwd': os.getcwd(), 'rules_path': rp,
-     'file_bytes': len(raw), 'read_bytes': len(cut), 'truncated': len(raw) > LIMIT, 'read_file': rf, 'prompt': prompt})
+trunc = record_rules(prompt, conv, 'stream-json', a)
 e = lambda **k: print(json.dumps(k, ensure_ascii=False), flush=True)
 e(event='init', init={'model': model}, conversation_id=conv)
-p = os.path.join(D, 'agy.mode')
-if os.path.exists(p) and open(p).read().strip() == 'nohook':
+if mode() == 'nohook':
     step = lambda st: e(event='step_update', step_update={'step_index': 2, 'state': st, 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'parameters': {'CommandLine': 'ls'}}})
     step('ACTIVE'); step('DONE')
-text = 'AGY-REPLY' + ('-RESUMED' if '--conversation' in a else '-NEW') + ('-TRUNCATED-RULES' if len(raw) > LIMIT else '')
+text = 'AGY-REPLY' + ('-RESUMED' if '--conversation' in a else '-NEW') + ('-TRUNCATED-RULES' if trunc else '')
 e(event='step_update', step_update={'step_index': 3, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': text, 'usage': {}})
 e(event='result', result={'conversation_id': conv, 'status': 'SUCCESS', 'response': text})
 '''
+
 
 
 def pad(n):
@@ -149,6 +189,7 @@ class Base(TB.ProductThreadsCase):
         return [r for r in rows if r.get('prog') == agent and r.get('kind') == kind]
 
     def runs(self, agent): return self.rows(agent, 'run')
+    def starts(self, agent): return self.rows(agent, 'start')   # 对话进程起到哪一步：起了才有行。只看 run 分不出“没发提示”和“没起”
 
     def read_rules(self, run):
         """假 agy 这一轮读到的规则文件（按字节截到 24KB 之后的原样字节）。"""
@@ -224,6 +265,17 @@ class DefaultInstanceFit(Base):
                 self.assertIn(reply, out, f'换成 {name} 以后下一轮没开工。主人收到：{out!r}')
                 self.assertEqual(self.started(name), n + 1, f'下一轮应当由 {name} 接')
 
+    def test_agy_turn_goes_over_acp(self):
+        """约定 1（钉住传输）：默认实例里主控换成 agy，下一轮走 ACP——`agy acp` 起进程、握上手（initialize）以后新开会话（session/new），提示从这个会话发。
+        缺省退回 stream-json 也照样开工、照样读规则，这个文件里别的测试分不出来，这里认死。"""
+        self.install('agy'); self.ready('agy')
+        receipt, out = self.cmd('/model 主控 agy'), self.say('你好')
+        self.assertIn('AGY-REPLY', out, f'默认实例里主控换成 agy 以后没开工。回执：{receipt!r}；主人收到：{out!r}')
+        self.assertEqual([r['method'] for r in self.starts('agy')], ['initialize'], 'agy 这一轮没经 ACP 握手就开工了')
+        run = self.runs('agy')[-1]
+        self.assertEqual(run['argv'], ['acp'], f'agy 这一轮不是 `agy acp` 起的：{run["argv"]!r}')
+        self.assertEqual(run['method'], 'session/new', f'agy 这一轮不是新开的 ACP 会话（退回了 stream-json？）：{run["method"]!r}')
+
     def test_default_rules_file_fits_in_22k_with_hard_rules_first(self):
         """约定 1：默认实例（没改守则）里 agy 读到的规则文件不超过 22KB、没被截断；隐私和安全这类硬规矩都在前 22KB 里。"""
         self.install('agy'); self.ready('agy')
@@ -257,7 +309,7 @@ class SwitchTimeCheck(Base):
         self.install('agy'); self.ready('agy'); self.owner_adds(30 * KB)
         self.refuses(self.cmd('/model 主控 agy'), WHY_RULES, '规则装不下')
         self.still_on_claude('规则装不下')
-        self.assertEqual(self.runs('agy'), [], '规则装不下就不该起 agy')
+        self.assertEqual((self.starts('agy'), self.runs('agy')), ([], []), '规则装不下就不该起 agy')
 
     def test_said_switched_means_next_turn_really_starts(self):
         """约定 2：回执说“换成了”，下一轮就真能开工。默认实例和主人加了装不下的长期要求的实例各试一次：
@@ -283,7 +335,7 @@ class SwitchTimeCheck(Base):
         """约定 2：没装时 /model 主控 agy 当场拒：不说换成了，说清为什么、怎么办，原来的主控照旧。"""
         self.refuses(self.cmd('/model 主控 agy'), WHY_NOT_INSTALLED, '没装')   # 这台机器上没装 agy
         self.still_on_claude('没装')
-        self.assertEqual(self.runs('agy'), [])
+        self.assertEqual((self.starts('agy'), self.runs('agy')), ([], []), '没装就不该起 agy')
 
     def test_not_logged_in_refused_at_switch(self):
         """约定 2：装了没登录时 /model 主控 devin 当场拒：不说换成了，说清为什么、怎么办，原来的主控照旧。"""
@@ -329,10 +381,10 @@ class OverrunHandling(Base):
         self.assertIn('AGY-REPLY', self.say('第一句'))
         p = self.e.inst / 'rules.md'; before = p.read_text(encoding='utf-8')
         self.owner_adds(30 * KB)
-        n_agy, n_cl = len(self.runs('agy')), len(self.claude_calls())
+        n_start, n_run, n_cl = len(self.starts('agy')), len(self.runs('agy')), len(self.claude_calls())
         out = self.say('主人加完长期要求以后的一句')
         self.assertNotIn('AGY-REPLY', out, 'agy 带着被截断的规则文件开了工')
-        self.assertEqual((len(self.runs('agy')), len(self.claude_calls())), (n_agy, n_cl), '这一轮不该起 agy，也不该悄悄换成 Claude 接')
+        self.assertEqual((len(self.starts('agy')), len(self.runs('agy')), len(self.claude_calls())), (n_start, n_run, n_cl), '这一轮不该起 agy（进程没多起、提示没多发），也不该悄悄换成 Claude 接')
         self.assertTrue(re.search(WHY_RULES, out), f'这一轮没说清为什么没开工。主人收到：{out!r}')
         self.assertTrue(has_next_step(out), f'这一轮没说清怎么办。主人收到：{out!r}')
         self.assertRegex(self.controller(), r'(?i)agy|antigravity', '主控被悄悄换走了')

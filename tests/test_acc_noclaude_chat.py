@@ -24,39 +24,76 @@ a = sys.argv[1:]
 def rec(x):
     x['prog'] = 'agy'
     open(os.path.join(D, 'calls.jsonl'), 'a').write(json.dumps(x, ensure_ascii=False) + '\n')
+def rows(kind='run'):
+    p = os.path.join(D, 'calls.jsonl')
+    out = [json.loads(l) for l in open(p).read().splitlines() if l.strip()] if os.path.exists(p) else []
+    return [x for x in out if x.get('prog') == 'agy' and x.get('kind') == kind]
 def mode():
     p = os.path.join(D, 'agy.mode')
     return open(p).read().strip() if os.path.exists(p) else 'ok'
 if a == ['models']:
     rec({'argv': a, 'kind': 'discovery'})
     print('Fetching available models...')
-    sys.stdout.write(open(os.path.join(D, 'agy.models')).read())
-    sys.exit(0)
+    sys.stdout.write(open(os.path.join(D, 'agy.models')).read()); sys.exit(0)
 if a[:1] in (['--version'], ['--help']):
     rec({'argv': a, 'kind': 'discovery'})
-    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox')
+    print('agy 1.0.0' if a[:1] == ['--version'] else '--input-format --output-format --conversation --model --effort --sandbox acp'); sys.exit(0)
+def record_run(prompt, conv, method, argv):
+    n = len(rows()) + 1
+    rec({'argv': argv, 'stdin': prompt, 'cwd': os.getcwd(), 'kind': 'run', 'conversation': conv, 'method': method})
+    return n
+def behavior():
+    m = mode()
+    if m == 'fail': sys.stderr.write('agy upstream failed\n'); sys.exit(2)
+    if m == 'timeout': time.sleep(8); sys.exit(0)
+def text_for(prompt, run_no):
+    base = 'AGY-REPLY ' + ('FIRST' if run_no == 1 else 'SECOND')
+    return base + ' AGY-RETRO-ANALYSIS' if '复盘' in prompt or 'retro' in prompt.lower() else base
+def acp():
+    st = {'model': 'other-model', 'thinking_level': 'low'}
+    choices = {'model': ['gemini-4-neon', 'other-model'], 'thinking_level': ['low', 'medium', 'high', 'xhigh', 'max']}
+    sid, resumed = [''], [False]
+    w = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
+    note = lambda u: w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
+    ans = lambda i, r: w({'jsonrpc': '2.0', 'id': i, 'result': r})
+    opts = lambda: [{'id': k, 'currentValue': st[k], 'options': [{'value': v} for v in choices[k]]} for k in ('model', 'thinking_level')]
+    for line in sys.stdin:
+        try: m = json.loads(line)
+        except ValueError: continue
+        meth, p, i = m.get('method'), m.get('params') or {}, m.get('id')
+        if meth == 'initialize': ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
+        elif meth in ('session/new', 'session/load', 'session/resume'):
+            sid[0] = p.get('sessionId') or 'conv-' + uuid.uuid4().hex[:8]; resumed[0] = meth != 'session/new'
+            try: os.chdir(p.get('cwd') or os.getcwd())
+            except OSError: pass
+            ans(i, dict({'sessionId': sid[0]} if meth == 'session/new' else {}, configOptions=opts()))
+        elif meth == 'session/set_config_option':
+            if p.get('configId') in st and p.get('value') in choices.get(p.get('configId'), []): st[p['configId']] = p['value']
+            ans(i, {'configOptions': opts()})
+        elif meth == 'session/prompt':
+            prompt = ''.join(b.get('text') or '' for b in p.get('prompt') or [])
+            run_no = record_run(prompt, sid[0], 'session/resume' if resumed[0] else 'session/new', a)
+            behavior()
+            note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text_for(prompt, run_no)}})
+            note({'sessionUpdate': 'usage_update', 'inputTokens': 3, 'cachedReadTokens': 1, 'outputTokens': 1})
+            ans(i, {'stopReason': 'end_turn'})
+        elif meth == 'session/cancel': sys.exit(0)
     sys.exit(0)
+if a == ['acp']: acp()
 conv = a[a.index('--conversation') + 1] if '--conversation' in a else 'conv-' + uuid.uuid4().hex[:8]
 line = sys.stdin.readline()
-rec({'argv': a, 'stdin': line, 'cwd': os.getcwd(), 'kind': 'run', 'conversation': conv})
-m = mode()
-if m == 'fail':
-    sys.stderr.write('agy upstream failed\n')
-    sys.exit(2)
-if m == 'timeout':
-    time.sleep(8)
-    sys.exit(0)
 model = a[a.index('--model') + 1] if '--model' in a else 'unknown'
 try: prompt = json.loads(line)['message']['content']
 except Exception: prompt = line
-run_no = sum(1 for l in open(os.path.join(D, 'calls.jsonl')) if json.loads(l).get('prog') == 'agy' and json.loads(l).get('kind') == 'run')
-base = 'AGY-REPLY ' + ('FIRST' if run_no == 1 else 'SECOND')
-text = base + ' AGY-RETRO-ANALYSIS' if '复盘' in prompt or 'retro' in prompt.lower() else base
+run_no = record_run(line, conv, 'stream-json', a)
+behavior()
+text = text_for(prompt, run_no)
 e = lambda **k: print(json.dumps(k, ensure_ascii=False), flush=True)
 e(event='init', init={'model': model}, conversation_id=conv)
 e(event='step_update', step_update={'step_index': 1, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': text, 'usage': {}})
 e(event='result', result={'conversation_id': conv, 'status': 'SUCCESS', 'response': text, 'usage': {}})
 '''
+
 
 DEVIN = r'''
 import json, os, sys, time
@@ -283,7 +320,7 @@ class CtrlChatTest(Base):
         self.assertIn('AGY-REPLY SECOND', out, self.e.out()[-1200:])
         runs = self.runs('agy')
         self.assertEqual(len(runs), 2, self.rows('agy'))
-        self.assertIn('--conversation', runs[-1]['argv'], '第二条应当是续接调用')
+        self.assertIn(runs[-1].get('method'), ('session/load', 'session/resume'), '第二条应当是续接调用')
         self.assertEqual(runs[-1].get('conversation'), runs[0]['conversation'], '第二条应当接第一条的同一个会话')
         self.assertEqual(self.runs('devin'), [])
         self.assert_clean(out + '\n' + self.cmd('/status'))
