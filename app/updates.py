@@ -301,7 +301,7 @@ def tick(cfg, meta, idle, tell, upgrade):
             except Exception as e:   # 没启动起来：主人要知道，这一版也不再自动试
                 log.exception("auto upgrade %s failed", v)
                 tell(tr("upd.bot_auto_failed", cur=s["info"][name]["current"] or "?", new=v, why=f"{type(e).__name__}: {e}"))
-                return
+                raise   # 错误照常往上抛（updates_kick 记日志），不在这里咽掉
         ok, text = apply(name, v, meta)
         tell(("自动更新：" if ok else "自动更新没成：") + text)
         if not idle(): return

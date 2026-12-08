@@ -116,7 +116,8 @@ class UpdatesTest(Base):
     def test_auto_patch_launch_failure_is_told_and_not_retried(self):
         self.bot('3.2.1'); up = []
         def boom(): up.append(1); raise OSError('systemd-run 没了')
-        self.u.put(last=0); self.u.tick({'enabled': True, **self.ON}, {}, lambda: True, lambda t: self.told.append(t) or True, boom)
+        with self.assertLogs('bridge', level='ERROR'):   # 错误照常往上抛（updates_kick 记日志），主人也被告诉
+            with self.assertRaises(OSError): self.u.put(last=0); self.u.tick({'enabled': True, **self.ON}, {}, lambda: True, lambda t: self.told.append(t) or True, boom)
         self.u.put(last=0); self.u.tick({'enabled': True, **self.ON}, {}, lambda: True, lambda t: self.told.append(t) or True, boom)
         self.assertEqual(len(up), 1); self.assertIn('自动升级没启动成：OSError: systemd-run 没了', self.told[-1])
         self.assertIn('这一版不再自动试', self.told[-1])
