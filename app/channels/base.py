@@ -1,8 +1,9 @@
 """渠道层的中立模型、能力表和 Channel 基类。
 
 Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
-Output: Message / Click / Identity / Question 的字典约定、Caps、Channel
-Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现）
+Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
+        发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象
 """
 
 from dataclasses import dataclass, replace
@@ -166,6 +167,18 @@ class Channel:
 
     def send_user(self, user_id, text, key=None):
         raise NotImplementedError
+
+    def to_origin(self, o, chat, text, key):
+        """往一条记录（任务的 origin）指的会话发一句：有原消息就回它，没有就往会话发（定时任务、触发器），连会话都没有就私聊主人。"""
+        if o.get("message_id"):
+            return self.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+        if chat: return self.send(chat, text, key=key)
+        return self.host.owner_post(self.name, text, key)[1]
+
+    def say_origin(self, o, text, key):
+        """服务替自己起头的一句收尾（自动更新的回话）：有原消息回在原处，没有就私聊主人。"""
+        if not o.get("message_id"): return self.host.owner_dm(self.name, text)
+        return self.host.reply({"channel": self.name, "message_id": o["message_id"]}, text, False, key=key)
 
     def thinking_on(self, msg):
         return None

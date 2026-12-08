@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks, wait_until  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -123,6 +123,7 @@ class TaskTest(unittest.TestCase):
         (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
         for f in scaffold_code():   # 跟脚手架用同一份清单：新加的模块不会漏
             (cls.inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+        copy_code_dirs(cls.inst)   # 也要像脚手架生成的实例一样有渠道层（app/channels/）：发消息走渠道对象
         for f in scaffold_hooks():   # 这个类手工搭实例，也要像脚手架生成的实例一样有钩子和 settings；验证闸读不到 settings 会按线上语义失败关闭
             d = cls.inst / 'hooks' / f; d.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(TEMPLATES / 'hooks' / f, d)
         import shlex

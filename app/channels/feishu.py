@@ -1,8 +1,9 @@
-"""飞书渠道对象：能力表和桥接期的方法。
+"""飞书渠道对象：能力表，回复、往会话发、私聊主人、表情回应的实现。
 
-Input:  bridge 模块（host）；lark-cli 收发仍由 host 上现有公开函数完成
+Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；给人看的文字取 host.tasks.tr
 Output: FeishuChannel
-Pos:    app/channels/ 的飞书实现。MR1 只登记能力、不改调用处；发送实现暂时委托 host，后续合并请求再把实现搬进来
+Pos:    app/channels/ 的飞书实现。host.reply 是一行转发，落到这里的 reply；host 上的名字全部调用时现取，测试加载后替换仍能生效。
+        往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口
 """
 
 from .base import Caps, Channel
@@ -48,17 +49,39 @@ class FeishuChannel(Channel):
     def chat_is_private(self, chat_id):
         return bool(self.host._p2p(chat_id))
 
+    def _text(self, text):
+        """飞书回复的正文：空回复换一句提示、不许 @所有人、超长截断（提示接在截断处后面）。"""
+        host = self.host
+        text = text.strip() or host.tasks.tr("send.empty")
+        text = host.no_at_all(text)
+        if len(text) > host.MAX_REPLY_CHARS: text = text[:host.MAX_REPLY_CHARS] + "\n\n" + host.tasks.tr("send.too_long")
+        return text
+
     def reply(self, msg, text, in_thread=False, key=None):
-        return self.host.reply(msg, text, in_thread, key=key)
+        host, text = self.host, self._text(text)
+        if msg.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
+            return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
+                                    "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
+        args = ["im", "+messages-reply", "--as", "bot", "--message-id", msg["message_id"], "--markdown", "-",
+                "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]]
+        if in_thread: args.append("--reply-in-thread")
+        return host._lark_post(args, text)
+
+    def to_origin(self, o, chat, text, key):
+        """任务来源会话：有原消息引用回复它（原消息在话题里就回在话题里）；没有原消息按聊天发，连聊天都没有就私聊主人。"""
+        if o.get("message_id"):
+            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+        if not chat: return self.host.owner_post(self.name, text, key)[1]
+        return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat}, text, False, key=key)
 
     def send(self, chat_id, text, key=None):
         args = ["im", "+messages-send", "--as", "bot", "--chat-id", chat_id, "--markdown", "-"]
-        if key: args += ["--idempotency-key", ("fcb-" + str(key))[:50]]
+        if key: args += ["--idempotency-key", ("fcb-" + key)[:50]]
         return self.host._lark_post(args, text)
 
     def send_user(self, user_id, text, key=None):
-        args = ["im", "+messages-send", "--as", "bot", "--user-id", user_id, "--markdown", "-"]
-        if key: args += ["--idempotency-key", ("fcb-" + str(key))[:50]]
+        """私聊一个人（主人）：--user-id 发；key 是重发不重复的幂等键。返回值约定同 host.owner_post 的第二个值。"""
+        args = ["im", "+messages-send", "--as", "bot", "--user-id", user_id, "--markdown", "-"] + (["--idempotency-key", ("fcb-" + key)[:50]] if key else [])
         return self.host._lark_post(args, text)
 
     def thinking_on(self, msg):

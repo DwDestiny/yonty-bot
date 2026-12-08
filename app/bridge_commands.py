@@ -58,14 +58,10 @@ def rules_refusal(agent, who, use=False):
 
 
 def task_say(t, text, key):
-    """往任务的原会话发一条：飞书引用派活的那条消息，企微推到原会话；假 IM 实例里 host.reply 已整进程转进假传输。"""
-    o = t["origin"]; chat = br.origin_chat(o); ch = o.get("channel") or "feishu"
-    if ch == "wecom":
-        return br.wecom_send({"op": "send", "chatid": chat, "content": br.wecom_trim(text), "ref": key})
-    if not o.get("message_id"):   # 主控代建的定时任务、触发器：来源只有会话键，没有可引用的消息（5.0.1）。按聊天发，连聊天都没有就私聊主人
-        if not chat: return br.owner_post(ch, text, key)[1]
-        return br.reply({"channel": ch, "message_id": "", "reply_chat": chat, "chat_id": chat}, text, False, key=key)
-    return br.reply({"channel": ch, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+    """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
+    主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
+    o = t["origin"]
+    return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
 
 
 def owner_dm(channel, text):
@@ -77,23 +73,15 @@ def owner_channel(channel, tries=0):
     """私聊主人实际走哪个渠道，一个都没配返回 None。tries：前面没送到几次，两个渠道都配了就轮着试。"""
     fake = br.fake_im() if hasattr(br, "fake_im") else None
     if br.FAKE_ON: return "fake" if fake is not None and fake.owner_id else None   # 半开的假实例不选真渠道
-    on = {"wecom": br.WECOM["enabled"] and br.WECOM["owner_userid"], "feishu": br.FEISHU_ON and br.OWNER_OPEN_ID}
-    cs = [c for c in (["wecom", "feishu"] if channel == "wecom" else ["feishu", "wecom"]) if on[c]]
-    return cs[tries % len(cs)] if cs else None
+    return br.channels.owner_channel(channel, tries)
 
 
 def owner_post(channel, text, key=None, tries=0):
     """私聊主人，返回 (渠道, 结果)：结果是消息 ID；True、None 是发出去了但没有 ID；False 是没发出去。key：重发不重复的幂等键。"""
     c = br.owner_channel(channel, tries)
-    if c == "fake":
-        fake = br.fake_im()
-        return c, fake.send_user(fake.owner_id, text, key=key) if fake else False
-    if c == "wecom":
-        return c, br.wecom_send({"op": "send", "chatid": br.WECOM["owner_userid"], "content": br.wecom_trim(text), "ref": key or "approve"})
-    if c == "feishu":
-        return c, br._lark_post(["im", "+messages-send", "--as", "bot", "--user-id", br.OWNER_OPEN_ID, "--markdown", "-"]
-                             + (["--idempotency-key", ("fcb-" + key)[:50]] if key else []), text)
-    return None, False
+    if c is None: return None, False
+    ch = br.channels.get(c)   # 发到这个渠道主人的私聊：飞书 --user-id，企微往 owner_userid 发
+    return c, ch.send_user(ch.owner_id, text, key=key)
 
 
 def same_chat(t, ev):
@@ -1516,7 +1504,7 @@ def why_text(s, ev, full=False):
     找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，只给决策记录。"""
     t, cands = tasks.resolve(s, tasks.all_tasks())
     rows = br.decision_rows(s)
-    plain, seen = ev.get("channel") == "wecom", bool(t and br.can_see(t, ev))
+    plain, seen = not br.channels.of(ev).caps.fold, bool(t and br.can_see(t, ev))   # 不支持折叠的渠道（企微）不带折叠详情
     ref = tasks.ref(t) if t else s
     if plain and not full:   # 企微：详情不带出去，只留一句怎么单独要
         out = br.why_body(t, ev) if seen else ([] if rows else [tasks.tr("why.no_records", ref=s)])

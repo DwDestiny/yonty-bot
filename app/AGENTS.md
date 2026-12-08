@@ -9,7 +9,7 @@
 | 文件 | 管什么 |
 |---|---|
 | `bridge.py` | 配置、状态和入口 |
-| `bridge_channels.py` | 飞书企微收发 |
+| `bridge_channels.py` | 通道的底层传输：lark-cli、企微网关子进程、飞书任务和看板；回复转发给渠道对象 |
 | `bridge_turns.py` | 聊天一轮 |
 | `bridge_marks.py` | 命令记录和身份套接字 |
 | `bridge_commands.py` | 人发的命令和派活 |
@@ -72,7 +72,7 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `channels/` | 渠道登记表、中立模型、渠道对象、假 IM 和假传输 |
+| `channels/` | 渠道登记表、中立模型、能力表、渠道对象（回复、往来源会话发、私聊主人、“在想”的做法）、假 IM 和假传输 |
 | `platforms/` | 代码平台登记表、中立模型和 GitHub / Codeup 适配器 |
 | `docs-agent/` | 给智能体读的产品说明和主题篇 |
 | `hooks/` | 护栏钩子，见下一节 |

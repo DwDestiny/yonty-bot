@@ -38,10 +38,8 @@ def upgrade_request(ev):
 
 
 def say_origin(o, text, key):
-    if o.get("channel") == "wecom":
-        return br.wecom_send({"op": "send", "chatid": o["chat_id"], "content": br.wecom_trim(text), "ref": key})
-    if not o.get("message_id"): return br.owner_dm("feishu", text)   # 自动更新：没有原消息，私聊主人
-    return br.reply({"channel": "feishu", "message_id": o["message_id"]}, text, False, key=key)
+    """回升级请求来的地方，怎么发由那个渠道定：有原消息回原处；自动更新没有原消息，私聊主人。"""
+    return br.channels.of(o).say_origin(o, text, key)
 
 
 def upgrading():
@@ -666,7 +664,8 @@ def how_to_answer(r, t, channel):
     code = tasks.dl.qid(r["from"], r["q"]) if r.get("q") else r["from"].get("ref") if r["from"].get("task") else None
     if not code: return ""
     only = f"只认{br.owner_as(False)}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
-    return f"\n（{only}{'引用这条回，或者' if channel == 'feishu' else '回这条就'}发：{code} 你的答复）"
+    quote = bool(channel) and channel in br.channels.CHANNELS and br.channels.get(channel).caps.quote_by_id   # 引用带不带得了原消息 ID，问渠道的能力表
+    return f"\n（{only}{'引用这条回，或者' if quote else '回这条就'}发：{code} 你的答复）"
 
 
 def origin_gone(r, t):
@@ -811,7 +810,7 @@ def delivery_tick():
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
                 if isinstance(out, str): br.post_note(out, r["id"])
-                told = {"tell": {"text": f"{tasks.ref(t)}：有件事要主人定，已转给主人。", "wait": ch == "wecom"}} if dm and t and fr.get("task") and r.get("need") and not t["requester"].get("owner") else {}
+                told = {"tell": {"text": f"{tasks.ref(t)}：有件事要主人定，已转给主人。", "wait": bool(ch) and ch in br.channels.CHANNELS and br.channels.get(ch).caps.async_send}} if dm and t and fr.get("task") and r.get("need") and not t["requester"].get("owner") else {}
                 with br.SENT_LOCK:
                     for x in rs:
                         dl.update(tk, x["id"], status="open" if x.get("need") else "sent", sent_key=key, **told,

@@ -536,7 +536,8 @@ _bind(_part("bridge_menu"))
 
 def _load_channels():
     """加载实例里的渠道登记表。每个实例一份独立的包副本：测试同时装几个实例时，host 和配置不互相串。
-    老夹具只照 CODE 逐个拷文件、没有 channels/：没开假 IM 时不影响原有路径；开了假 IM 时装不上要明说，main 拒绝启动。"""
+    老夹具只照 CODE 逐个拷文件、没有 channels/：没开假 IM 时加载不报错，但发消息走渠道对象，一发就失败，手工搭实例的夹具要把代码目录也拷进去；
+    开了假 IM 时装不上要明说，main 拒绝启动。"""
     path = os.path.join(ROOT, "channels", "__init__.py")
     if not os.path.exists(path):
         if FAKE_ON: return None, tasks.tr("fakeim.registry_missing", path=os.path.dirname(path))
