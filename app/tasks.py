@@ -570,11 +570,10 @@ MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "op
 AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
 
 def _is_num(x, low=None, high=None, integer=False):
-    """配置里的数字：布尔不算，NaN、正负无穷大不算（JSON 里写得出来，乘进预算就成了无穷大），可以带上下界、要求整数。"""
-    try: ok = isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-    except OverflowError: ok = False   # 大到转不成浮点数的整数
-    return (ok and (low is None or x >= low) and (high is None or x <= high)
-            and (not integer or float(x).is_integer()))
+    """配置里的数字：布尔不算，NaN、正负无穷大不算（JSON 里写得出来，乘进预算就成了无穷大），可以带上下界、要求整数。整数都是有限数，只有浮点数要查。"""
+    return (isinstance(x, (int, float)) and not isinstance(x, bool) and not (isinstance(x, float) and not math.isfinite(x))
+            and (low is None or x >= low) and (high is None or x <= high)
+            and (not integer or isinstance(x, int) or x.is_integer()))   # 整数不转浮点数：大到转不成的整数也是整数
 
 def _is_strs(x):
     return isinstance(x, list) and all(isinstance(y, str) for y in x)
