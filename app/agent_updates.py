@@ -1,9 +1,12 @@
-"""底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的更新检测和一键更新（5.0 S8）。
+"""底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的更新检测和更新闭环（5.0 S8；5.3 起自动换）。
 
-Input:  服务线程每分钟调 tick()；/agents、/agents update 名字（只有主人）；app/deps.json 里带 agent 的项（怎么查版本、怎么更新、探针）；config.json 的 tasks.agents
-Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、暂停原因、更新历史）、给主人的提醒、/status 和 /agents 的文字
-Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
-        检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
+Input:  服务线程每分钟调 tick()；/agents 及其子命令（check、update、resume、drill、skip、issue，后五个里只有 check 以外都只有主人）；
+        app/deps.json 里带 agent 的项（怎么查版本、怎么更新、独立目录装法 isolated、探针 probe）；config.json 的 tasks.agents、updates.enabled、updates.issue_repo
+Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、暂停原因、更新历史）、
+        state/agent-update-issues/家-版本.md（议题草稿）、~/.local/share/yonty-bot/<家>/<版本>/（各家的新版）、给主人的提醒、/status 和 /agents 的文字
+Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
+        写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
+        没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
 """
 import importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -519,7 +522,7 @@ def fetch_isolated(name, want, lang="zh"):
             home = os.path.join(root, "home"); os.makedirs(home)
             env = {k: os.environ.get(k, "") for k in ("PATH", "LANG")}
             env.update(HOME=home, TERM="dumb")
-            if iso.get("xdg"): env["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
+            if iso.get("xdg"): env["XDG_DATA_HOME"] = os.path.join(root, ".local", "share")   # 暂存目录的 .local/share 就是安装根（deps.json 的 bin 从这里数）
             try:
                 with urllib.request.urlopen(urllib.request.Request(iso["script"], headers={"User-Agent": "agent-update"}), timeout=30) as r: script = r.read(1 << 20)
             except OSError as e: return [], "", f"{type(e).__name__}: {e}"[:200]

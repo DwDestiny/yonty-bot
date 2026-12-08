@@ -51,6 +51,7 @@
 | `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
 | `updates.enabled` | `true` | 每天查新版。主人私聊 `/updates` 看和控制 |
 | `updates.auto_patch` | `false` | Yonty Bot 自己的补丁版（只变 z）要不要空闲时自动升：开了才升，走的是 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。有人工步骤的版本、小版本和大版本照旧只提醒。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版不受这个键管，照旧自动装 |
+| `updates.issue_repo` | `DwDestiny/yonty-bot` | Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴 |
 | `decide` | 关 | 决策点。没写 `backend` 时 jev 钥匙在就用 jev、不在用 `rules`（本机规则，不联网）；字段、钥匙、退回和费用见下面“decide”一节 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |
@@ -368,10 +369,10 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 
 | Agent | 已装版本 | 最新版本从哪来 | 一键更新用 | 自检探针 |
 |---|---|---|---|---|
-| Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、跑完整测试和缓存检查、过了才换 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
-| agy | `agy --version` | 官方安装脚本用的发布清单 `…/manifests/<平台>.json` | `agy update` | `--help` 里还有无头模式要的参数 |
-| Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` | `devin update` | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在 |
-| Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` | `pi update --self` | `--help` 里还有护栏要的参数 |
+| Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、跑完整测试和缓存检查、过了才换；适配自测也在换之前做 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
+| agy | `agy --version` | 官方安装脚本用的发布清单 `…/manifests/<平台>.json` 官方安装脚本带 `-d`，装进 `~/.local/share/yonty-bot/agy/<版本>/`（自测过了才换） | `--help` 里还有无头模式要的参数 |
+| Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` 官方安装脚本，只给它单独的 `HOME` 和 `XDG_DATA_HOME`，装进 `~/.local/share/yonty-bot/devin/<版本>/`（自测过了才换） | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在 |
+| Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` npm 装进 `~/.local/share/yonty-bot/pi/<版本>/`（自测过了才换） | `--help` 里还有护栏要的参数 |
 | ZCode | `zcode --version` | 没有官方查法：只报已装版本 | 没有官方的命令行更新，在 ZCode 里更新 | `--help` 里还有 `--mode`、`--prompt` |
 
 用法（只在私聊里）：
@@ -380,7 +381,16 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 - 发现新版时给主人私聊一条，同一个版本只发一次（Claude Code 的新版提醒仍由 `/updates` 那条发，不重复）。
 - `/agents update 名字`：只有主人能用。这家名下有在跑的任务时不更新，回话说明有哪几个，等跑完再发。更新在后台做，期间这家不接新活；做完发结果。
 - 更新后自动自检：版本号变了、探针过了；护栏自检用的模型跟开工一样经过收口，所以只用 `/agents default` 定过、配置里没写 `model` 的实例也能测。探针不过就明确说哪一步不对，并**暂停这家派活**（成员、任务、主控聊天、`/model` 都不再选它，任务照现有规则换别家），Claude Code 是兜底的那家，从不暂停：有上一版就退回上一版，没有就只告诉主人。修好后发 `/agents resume 名字` 重测，过了恢复。版本号没变但探针过了（命令没装上）：只告诉主人，不暂停，老版本照用。
-- 服务自己不自动更新：只检测和提醒，更新要主人发命令。服务起的 Claude Code 会话带 `DISABLE_AUTOUPDATER=1`，Devin 任务配置里 `auto_update` 是 false；agy、Pi、ZCode 服务没有写这类开关，它们自己的后台更新（如果有）管不到。
+- 5.3.0 起是闭环（`deps.json` 里写了 `isolated` 的家：Claude Code、agy、Devin、Pi）：有新版、这家名下没有在跑的任务、同一时间没有别家在换、`/updates` 没关，服务自己开始，不等主人发命令；`/agents update 名字` 和飞书卡片上的“更新”按钮走同一条路。同一版只自动试一次；主人发 `/updates off` 之后只提醒、不自动开始。没写 `isolated` 的家只提醒，`/agents update 名字` 照旧原地更新、更新后自检、不过就暂停派活。
+  1. 新版装进它自己的目录（见上表；装和自测的过程中在用的那一份、主人终端里的那一份都不变，这家照常派活）。
+  2. 对新版跑适配自测，步骤和顺序写在 `deps.json` 这一项的 `probe` 里：`--version` 读出来是新版号、`--help` 里要用的参数都在、走 ACP 的开得起 `initialize` 和 `session/new` 且要的选项都在、靠钩子拦工具的真跑一轮护栏自检。每一步记过、不过、没做成和说明；前面有一步没过就不做护栏自检（不花额度）。
+  3. 全过才换：新起的任务和会话用新版，在跑的不受影响，上一版的目录留着；换完经在用的那条路再读一次 `--version`，读出来的不是新版就换回上一版并告诉主人。记一条更新历史。
+  4. 没过就不换：在用的还是旧版，不暂停派活，更新历史里写明哪一步没过。私聊告诉主人哪一版、哪一步没过，给两个命令：`/agents skip 家`（这一版先不升，不再提醒、也不再自动试）、`/agents issue 家`（议题草稿）。
+- `/agents issue 家`：按最近一次没过的记录写一份 Markdown 草稿，存在实例 `state/agent-update-issues/家-版本.md` 并发给主人。只有哪家程序、从哪版到哪版、系统和架构、哪一步没过和说明、演练命令、Yonty Bot 的版本；私人路径换成记号。看过没问题回 `/agents issue 家 send` 才用本机的 `gh` 提交到 `updates.issue_repo`；没配仓库、`gh` 没装或没登录都只给草稿。主人回之前谁都不提交（提醒、定时、任务、智能体都不行）。
+- `/agents drill 家`：对在用的版本跑一遍适配自测，每一步逐条告诉主人；不装、不换、不改记录，更新历史里标明是演练。有没过的照上面给两个选项。
+- `/upgrade` 升完、新服务起来以后，对每家装了的家在用的版本跑一遍适配自测并告诉主人：只报告，不换、不暂停。
+- Devin、Claude Code、Pi 的护栏自检还没加（`deps.json` 里这三家的 `probe` 没有 `guard`），现在只有 agy 做。
+- agy、Pi、ZCode 服务没有写这类开关，它们自己的后台更新（如果有）管不到。
 
 ## Yonty Bot 自己的新版和模式包的上游
 

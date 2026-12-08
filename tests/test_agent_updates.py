@@ -735,6 +735,20 @@ class WiringTest(Base):
         # 带的是实例运行中的 updates 配置（config.example.json 的 updates 有什么就带什么，比如 auto_patch、issue_repo），不是写死的一份
         self.assertEqual(got, [(dict(self.b.CFG['updates']), sorted(self.conf), True, ['lang', 'meta', 'running'], True)]); self.assertIsNot(got[0][0], self.b.CFG['updates'])
 
+    def test_upgrade_done_runs_the_self_test_on_every_agent_once(self):
+        """约定 13：升级完成、结果报给主人以后，新服务对各家在用的版本跑一遍适配自测；一次升级只跑一遍。"""
+        b = self.b
+        b.save(b.UPGRADE_FILE, {"status": "done", "origin": {"channel": "feishu", "chat_id": "", "message_id": "", "sender_id": ""}, "from": "5.2.0", "to": "5.3.0",
+                                "requested": time.time(), "updated": time.time()})
+        b.upgrade_tick()
+        self.assertTrue(b.load(b.UPGRADE_FILE, {}).get("agents_probed"))
+        for _ in range(200):
+            if len(self.au.state()["history"]) == 5: break
+            time.sleep(0.05)
+        self.assertEqual(sorted(h["kind"] for h in self.au.state()["history"]), ["after-upgrade"] * 5)
+        b.upgrade_tick()
+        self.assertEqual(len(self.au.state()["history"]), 5, "一次升级只跑一遍")
+
     def test_claude_rollback_goes_back_to_previous_dir(self):
         """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
         u, used = self.b.updates, []

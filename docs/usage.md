@@ -260,7 +260,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/projects init <仓库路径> [成员名]` | 你（私聊） | 一步给仓库建成员并指定主负责人；成员名不写就用默认名 |
 | `/talk 成员名`、`/back` | 你（私聊） | 进入和这个成员的直接对话：之后的话直接给他，他空下来后回复，30 分钟没说话会退出；`/back` 回到主控。群里不开，见 [members.md](members.md) |
 | `/team`、`/schedules`、`/updates`、`/upgrade`、`/retro` | 你 | 角色、定时任务、更新、升级、复盘数据 |
-| `/agents`、`/agents check`、`/agents update 名字`、`/agents resume 名字` | 你（私聊） | 底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的已装和最新版本；一键更新，更新后自检，不过暂停这家派活。见 [config.md](config.md) 末尾 |
+| `/agents`、`/agents check`、`/agents update 名字`、`/agents resume 名字`、`/agents drill 名字`、`/agents skip 名字`、`/agents issue 名字 [send]` | 你（私聊） | 底层 Agent 程序（Claude Code、agy、Devin、Pi、ZCode）的已装和最新版本；有新版自动装进独立目录、自测过了才换，没过不换并给 skip、issue 两个选项；`drill` 对在用的版本演练一遍。见 [config.md](config.md) 末尾 |
 | `/agents models [名字]`、`/agents default 名字 模型 [思考档]`、`/agents refresh` | 你（私聊） | 各家智能体的模型清单和思考档；给一家定模型（存实例 state，不改 config.json）；重查清单。见 [config.md](config.md) 的“智能体自动发现和模型清单” |
 | `/model`、`/model 谁 换成什么` | 你 | 看或换主控、某个任务的智能体、模型、思考档，见第 15 节 |
 | `/persona` | 你 | 看有哪些常驻提示词，见第 15 节 |
