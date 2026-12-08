@@ -117,8 +117,35 @@ def _read():
     except (OSError, ValueError) as e: raise RecordBroken(f"{type(e).__name__}: {e}"[:200]) from e
     if not isinstance(d, dict): raise RecordBroken("not an object"[:200])
     d.setdefault("agents", {}); d.setdefault("history", [])
+    if _filled(d):
+        with lock: fsio.write_json(F, d, 1)   # 老记录只有版本号：按约定的位置补上程序路径，写回一次（下一次读到的是补过的）
     _GOOD.clear(); _GOOD.update(copy.deepcopy(d)); _BROKEN[0] = ""   # 读好了：上一次报过的坏法不算数了，再坏（哪怕是同一种坏法）再告诉
     return d
+
+
+def bin_rel(name):
+    """独立目录版里程序在版本目录下的那几段（deps.json 这一项的 isolated.bin；Claude Code 是 node_modules/.bin/claude）。"""
+    return ("node_modules", ".bin", "claude") if name == "claude" else tuple(((entries().get(name) or {}).get("isolated") or {}).get("bin") or ()) or (name,)
+
+
+def _filled(d):
+    """老记录只有版本号的（live、prev、ready 没有程序路径；prev 只是一个版本号）：按约定的位置（这一家的版本根目录下这一版的目录）补上程序的绝对路径。返回补了几格；
+    只补这一项，别的键不动；已经有路径的一格原样。"""
+    n = 0
+    def one(name, x):
+        nonlocal n
+        if isinstance(x, str) and re.fullmatch(r"\d+\.\d+\.\d+", x): x = {"v": x}
+        if not isinstance(x, dict) or not re.fullmatch(r"\d+\.\d+\.\d+", str(x.get("v") or "")) or (isinstance(x.get("bin"), str) and x["bin"]): return x, False
+        n += 1; return dict(x, bin=os.path.join(iso_dir(name, x["v"]), *bin_rel(name))), True
+    for name, a in list(d["agents"].items()):
+        if not isinstance(a, dict): continue
+        for k in ("live", "ready"):
+            y, new = one(name, a.get(k))
+            if new: a[k] = y
+        if isinstance(a.get("live"), dict):
+            y, new = one(name, a["live"].get("prev"))
+            if new: a["live"]["prev"] = y
+    return n
 
 
 def state():
@@ -218,14 +245,31 @@ def live(name, d=None):
     return a if b and os.path.exists(b) else {}
 
 
-def claude_live(v):
-    """updates.use_claude 换上了 v 这一版（bridge 接上 updates.live_note）：Claude Code 跟别的家同一规矩，在用的那一版记进本文件的 live，
-    登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务起它时的 PATH。上一版取 updates.py 同一刻记下的 claude_prev，文件已经不在了就不记。"""
+def claude_live(v, exe_dir=None):
+    """updates.use_claude 换上了 v 这一版（exe_dir 是这一版程序所在的目录）（bridge 接上 updates.live_note）：Claude Code 跟别的家同一规矩，在用的那一版记进本文件的 live，
+    登记表每次读盘取（agents.live_bin）：任务 runner 是另一个进程，不靠服务起它时的 PATH。在用的和上一版都按 updates.py 记下的路径（claude_bin、claude_prev）和版本号
+    （claude_v、claude_prev_v）记，不从路径反推；上一版的程序已经不在了就不记。"""
     if not updates: return
-    pd = updates.state().get("claude_prev") or ""
-    pv = os.path.basename(os.path.dirname(os.path.dirname(pd))) if pd.startswith(updates.BASE + os.sep) else ""
-    pb = os.path.join(pd, "claude")
-    note("claude", live={"v": v, "bin": os.path.join(updates.claude_exe(v), "claude"), "prev": {"v": pv, "bin": pb} if re.fullmatch(r"\d+\.\d+\.\d+", pv) and os.path.exists(pb) else None})
+    s = updates.state(); pd = s.get("claude_prev") or ""
+    pb, pv = os.path.join(pd, "claude"), s.get("claude_prev_v") or ""
+    note("claude", live={"v": v, "bin": os.path.join(exe_dir or updates.claude_exe(v), "claude"), "prev": {"v": pv, "bin": pb} if re.fullmatch(r"\d+\.\d+\.\d+", pv) and os.path.exists(pb) else None})
+
+
+def ver_dir(name, x):
+    """记录里的一格（live、prev、ready：{v, bin}）说的那一版的版本目录：按记下的程序路径算，不按版本号拼。
+    程序在约定位置（这一家的版本根目录下、这一版的目录里）就是那个目录；不在的，去掉程序在版本目录下的那几段（bin_rel）。
+    都对不上返回空串：位置拿不准的目录，清理时不去动它。"""
+    b, v = (x or {}).get("bin") or "", str((x or {}).get("v") or "")
+    if not b or not re.fullmatch(r"\d+\.\d+\.\d+", v): return ""
+    d = iso_dir(name, v)
+    if b == d or b.startswith(d + os.sep): return d
+    rel = os.path.join(*bin_rel(name))
+    return b[:-len(rel) - 1] if b.endswith(os.sep + rel) else ""
+
+
+def held_dirs(name, lv):
+    """清理旧版时要留的版本目录：在用的那一版的、上一版的（都按记录里的路径算，ver_dir）。"""
+    return {ver_dir(name, x) for x in (lv, lv.get("prev") or {})} - {""}
 
 
 def prog_argv(b):
@@ -669,7 +713,7 @@ def fetch_isolated(name, want, lang="zh"):
         d = iso_dir(name, got)
         if os.path.lexists(d):   # 手动重试同一版：这一版的目录已经在。被还没结束的任务钉住、在用的、上一版、查不了，都不动它——删了、换了，钉着它的任务下一轮就不是开工时那一份了
             lv = live(name)
-            keep = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+            keep = held_dirs(name, lv)
             held = pinned_dirs([d])
             if held is None: return [], "", tr("agents.roll.retry_unknown", lang, v=got, why=pins_broken())   # 查不全（有任务记录读不了）：拿不准就不换，说清原因
             if d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
@@ -694,13 +738,12 @@ def drop_ready(name, rdy=None):
     if not rdy: return
     state()   # 版本记录读不出来就不删（RecordBroken）：note 下面也会拦，这里先拦下，记录不动
     note(name, ready=None)
-    v = rdy.get("v") or ""
-    if not v: return
-    d, lv = iso_dir(name, v), live(name)
-    keep = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+    d, lv = ver_dir(name, rdy), live(name)
+    if not d: return   # 记录里的程序路径对不上任何一处版本目录：拿不准目录在哪，不删
+    keep = held_dirs(name, lv)
     if name == "claude":
         if not updates: return   # Claude Code 的目录归 updates.py 管：没接上就不动
-        s = updates.state(); keep |= {os.path.dirname(os.path.dirname(x)) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}
+        s = updates.state(); keep |= {updates.ver_dir(x) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}   # claude_bin、claude_prev 是 …/<版本>/node_modules/.bin
     held = pinned_dirs([d])
     if d not in keep and held is not None and d not in held: fsio.rmdir_under(d, os.path.dirname(iso_dir(name, "0")), "ready version directory")
 
@@ -755,7 +798,7 @@ def prune(name, keep=KEEP):
     if name == "claude": return
     state()   # 版本记录读不出来就不删（RecordBroken）：哪一版在用、哪一版是上一版都拿不准
     lv = live(name)
-    hold = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+    hold = held_dirs(name, lv)
     base = os.path.dirname(iso_dir(name, "0"))
     if not os.path.isdir(base): return   # 还没装过：共享目录里没有这一家，没什么可清
     old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(base) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]

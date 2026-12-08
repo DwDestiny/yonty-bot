@@ -218,16 +218,36 @@ def fetch_claude(v):
     rc, out = run([exe, "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1"))
     return (not rc and ver(out) == v), out.strip()[-300:]
 
-def use_claude(v):
-    """把机器人用的 Claude Code 换成独立目录里的这一版：新起的会话和任务用它，在跑的不受影响，终端里的不动。"""
-    d, old = claude_exe(v), state().get("claude_bin") or ""
-    put(claude_bin=d, claude_prev=old if old != d else state().get("claude_prev", ""))
+def ver_dir(exe_dir):
+    """记下的程序目录（…/<版本>/node_modules/.bin）说的版本目录（上两级）。"""
+    return os.path.dirname(os.path.dirname(exe_dir))
+
+def path_ver(exe_dir):
+    """记录里的程序目录（…/<版本>/node_modules/.bin）说的是哪一版：尾巴对不上这个样子返回空串。只用来给记下的路径补版本号，不反过来拼路径。"""
+    v = os.path.basename(os.path.dirname(os.path.dirname(exe_dir or "")))
+    return v if re.fullmatch(r"\d+\.\d+\.\d+", v) else ""
+
+def exe_ver(exe_dir):
+    """这一版程序自己报的版本号（claude --version）；起不来、读不出来返回空串。"""
+    rc, out = run([os.path.join(exe_dir, "claude"), "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1"))
+    return "" if rc else ver(out)
+
+def use_claude(v, exe_dir=None):
+    """把机器人用的 Claude Code 换成独立目录里的这一版：新起的会话和任务用它，在跑的不受影响，终端里的不动。
+    exe_dir 是这一版程序所在的目录（缺省是约定位置 BASE/<版本>/node_modules/.bin）。换了哪一版、上一版是哪一版，路径和版本号都记下来
+    （claude_bin、claude_v、claude_prev、claude_prev_v）：回滚（rollback）、任务 runner、清理旧版都用记下的路径，不按版本号重拼。"""
+    exe = exe_dir or claude_exe(v)
+    s = state(); old = s.get("claude_bin") or ""
+    if old != exe: put(claude_bin=exe, claude_v=v, claude_prev=old, claude_prev_v=s.get("claude_v") or path_ver(old))   # 上一版的版本号：老记录没记，就从记下的路径尾巴取
+    else: put(claude_bin=exe, claude_v=v)
     if live_note:
-        try: live_note(v)   # 跟别的家同一规矩：在用的这一版记进 agents-versions.json（任务 runner 是另一个进程，从盘上读）。记不上不影响这次换：登记表照旧按 PATH 找
+        try: live_note(v, exe)   # 跟别的家同一规矩：在用的这一版记进 agents-versions.json（任务 runner 是另一个进程，从盘上读）。记不上不影响这次换：登记表照旧按 PATH 找
         except Exception: log.exception("claude live version not noted")
     path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not p.startswith(BASE + os.sep)]
-    os.environ["PATH"] = os.pathsep.join([d] + path)
-    keep = {claude_dir(v), os.path.dirname(os.path.dirname(old)) if old.startswith(BASE) else ""}
+    os.environ["PATH"] = os.pathsep.join([exe] + path)
+    if not os.path.isdir(BASE): return   # 约定位置下还没有装过任何一版：没什么可清
+    s = state()
+    keep = {ver_dir(x) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}   # 在用的、上一版的版本目录：按记下的路径
     vs = sorted((x for x in os.listdir(BASE) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)
     old_dirs = [claude_dir(x) for x in vs[:-KEEP]]
     pinned = pinned_dirs(old_dirs) if pinned_dirs else None   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删；没接上查钉住的函数（不在服务里）就是查不了，一个都不删
@@ -235,11 +255,13 @@ def use_claude(v):
         if pinned is not None and d not in keep and d not in pinned: fsio.rmdir_under(d, BASE, "old version directory")
 
 def rollback():
-    """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，返回退回的版本号；没有上一版返回空串。"""
-    prev = state().get("claude_prev") or ""
-    v = os.path.basename(os.path.dirname(os.path.dirname(prev))) if prev else ""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", v) or not os.path.isdir(prev): return ""
-    use_claude(v)
+    """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，用记下的上一版路径（claude_prev），不按版本号重拼；返回退回的版本号。
+    没有上一版（没记过、那一版的程序已经不在了、读不出它是哪一版）返回空串。"""
+    s = state(); prev = s.get("claude_prev") or ""
+    if not prev or not os.path.exists(os.path.join(prev, "claude")): return ""
+    v = s.get("claude_prev_v") or path_ver(prev) or exe_ver(prev)   # 版本号先看记录；老记录没记：从路径尾巴取，再不行问程序
+    if not re.fullmatch(r"\d+\.\d+\.\d+", v): return ""
+    use_claude(v, exe_dir=prev)
     return v
 
 class Hold(Exception):

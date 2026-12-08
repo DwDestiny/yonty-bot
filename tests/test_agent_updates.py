@@ -1668,13 +1668,69 @@ class WiringTest(Base):
         os.remove(exe); ran.clear(); self.assertFalse(u.apply('claude', '2.2.0', {}, tested=True)[0]); self.assertEqual(ran, [], '装好的那一份不在了：不换，也不去装')
 
     def test_claude_rollback_goes_back_to_previous_dir(self):
-        """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
+        """updates.rollback：有上一版就换回去——换回记下的上一版路径（claude_prev），不按版本号重拼；没有（目录没了、那一版的程序没了）返回空串。"""
         u, used = self.b.updates, []
-        u.use_claude = lambda v: used.append(v)
+        u.use_claude = lambda v, exe_dir=None: used.append((v, exe_dir))
         prev = os.path.join(self.dir, 'claude-dist', '2.1.0', 'node_modules', '.bin')
         u.put(claude_prev=prev); self.assertEqual(self.orig_rollback(), ''); self.assertEqual(used, [])
-        os.makedirs(prev); self.assertEqual(self.orig_rollback(), '2.1.0'); self.assertEqual(used, ['2.1.0'])
+        os.makedirs(prev); self.assertEqual(self.orig_rollback(), ''); self.assertEqual(used, [])
+        with open(os.path.join(prev, 'claude'), 'w') as f: f.write('#!/bin/sh\n')
+        self.assertEqual(self.orig_rollback(), '2.1.0'); self.assertEqual(used, [('2.1.0', prev)], '换回的是记下的那个目录')
         u.put(claude_prev=''); self.assertEqual(self.orig_rollback(), '')
+
+    def test_rollback_switches_back_to_the_recorded_path_and_a_fresh_runner_finds_it(self):
+        """第四轮审查复现 repro_claude_rollback_old_shared_dir：上一版的程序目录不在版本根目录下（记录里记的是它的路径）。换上新版后回滚，
+        要换回记下的那个目录（以前按版本号在版本根目录下重拼，拼出一个不存在的目录：回滚“成功”了，新起的任务 runner 却找不到 Claude Code）。"""
+        up, ag, orig = self.b.updates, self.b.tasks.agents, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        old = os.path.join(self.dir, 'elsewhere', 'claude', '2.1.0', 'node_modules', '.bin'); os.makedirs(old)
+        with open(os.path.join(old, 'claude'), 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(os.path.join(old, 'claude'), 0o755)
+        up.put(claude_bin=old)   # 在用的是这个目录里的那一版：老记录只有路径，没记版本号
+        new = up.claude_exe('2.2.0'); os.makedirs(new)
+        with open(os.path.join(new, 'claude'), 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(os.path.join(new, 'claude'), 0o755)
+        up.use_claude('2.2.0')
+        self.assertEqual((up.state().get('claude_prev'), up.state().get('claude_prev_v')), (old, '2.1.0'), '上一版的路径和版本号都记下来')
+        self.assertEqual(self.orig_rollback(), '2.1.0')   # Base 里 updates.rollback 换成了假的（lambda: self.rolled）：这里走真的那一条
+        self.assertEqual(up.state().get('claude_bin'), old, '换回记下的那个目录，不在版本根目录下重拼')
+        self.assertEqual(self.au.live('claude'), {'v': '2.1.0', 'bin': os.path.join(old, 'claude'), 'prev': {'v': '2.2.0', 'bin': os.path.join(new, 'claude')}}, '记录跟着换：在用的是退回去的那一版')
+        code = ('import importlib.util, json, sys\n'
+                'sp = importlib.util.spec_from_file_location("yb_runner_agents_rollback", sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)\n'
+                'print(json.dumps({"bin": m.Claude({}).bin()}))\n')
+        empty = os.path.join(self.dir, 'empty-bin'); os.makedirs(empty)   # 刚起的任务 runner 进程：PATH 里没有 Claude Code，只靠读盘
+        r = subprocess.run([sys.executable, '-c', code, ag.__file__], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=empty))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), {'bin': os.path.realpath(os.path.join(old, 'claude'))}, '新起的任务 runner 读盘拿到退回去的那一版')
+
+    def test_old_records_with_only_a_version_number_get_the_path_filled_in_once(self):
+        """老记录只有版本号（live、prev、ready 没有程序路径，prev 只是一个版本号）：读的时候按约定的位置补上绝对路径，写回一次；清理、同版重试按补上的路径认在用的和上一版。"""
+        base = self.au.ISO_BASE
+        for v in ('1.1.0', '1.2.0', '1.5.0', '1.6.0'):
+            p = os.path.join(base, 'agy', v, 'agy'); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755)
+        with open(self.au.F, 'w') as f:
+            json.dump({'agents': {'agy': {'live': {'v': '1.5.0', 'prev': '1.4.0'}, 'ready': {'v': '1.6.0', 'steps': []}},
+                                  'pi': {'live': {'v': '1.7.0', 'prev': None}}}, 'history': []}, f)
+        d = self.au.state()
+        self.assertEqual(d['agents']['agy']['live'], {'v': '1.5.0', 'bin': os.path.join(base, 'agy', '1.5.0', 'agy'), 'prev': {'v': '1.4.0', 'bin': os.path.join(base, 'agy', '1.4.0', 'agy')}}, 'prev 原来只是一个版本号')
+        self.assertEqual(d['agents']['agy']['ready'], {'v': '1.6.0', 'bin': os.path.join(base, 'agy', '1.6.0', 'agy'), 'steps': []}, '别的键不动')
+        self.assertEqual(d['agents']['pi']['live'], {'v': '1.7.0', 'bin': os.path.join(base, 'pi', '1.7.0', 'node_modules', '.bin', 'pi'), 'prev': None}, '按 deps.json 的装法')
+        with open(self.au.F) as f: on_disk = json.load(f)
+        self.assertEqual(on_disk, d, '补过的写回盘上')
+        mt = os.stat(self.au.F).st_mtime_ns; self.au.state(); self.assertEqual(os.stat(self.au.F).st_mtime_ns, mt, '只写一次：再读不改盘')
+        self.au.service_pins = lambda: []
+        self.au.prune('agy', keep=2)   # 在用的是 1.5.0、上一版是 1.4.0（目录不在）：按补上的路径留
+        self.assertTrue(os.path.exists(os.path.join(base, 'agy', '1.5.0', 'agy')), '在用的那一版留着'); self.assertFalse(os.path.exists(os.path.join(base, 'agy', '1.1.0', 'agy')))
+        self.au.drop_ready('agy')   # 待切换的 1.6.0：按补上的路径找到目录，丢掉
+        self.assertFalse(os.path.exists(os.path.join(base, 'agy', '1.6.0', 'agy')), 'ready 补上的路径就是目录'); self.assertIsNone(self.au.state()['agents']['agy'].get('ready'))
+        prog = os.path.join(base, 'pi', '1.7.0', 'node_modules', '.bin', 'pi'); os.makedirs(os.path.dirname(prog))
+        with open(prog, 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(prog, 0o755)
+        self.au.fetch_isolated = self.real_fetch; self.au.exe = lambda prog: '/nonexistent/fake-npm'   # 同版重试走真的那一条：假的 npm、假的 --version（同 FailClosedTest 那一条）
+        self.au.run = lambda cmd, timeout=60, cwd=None: (0, 'pi 1.7.0\n') if cmd[1:] == ['--version'] else (0, 'added 1 package')
+        self.assertEqual(self.au.fetch_isolated('pi', '1.7.0')[2], '1.7.0 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次')
+        self.assertTrue(os.path.exists(prog), '在用的那一版没重装')
 
 
 class AcpProbeTest(Base):
