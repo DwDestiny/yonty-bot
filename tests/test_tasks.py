@@ -2275,3 +2275,28 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         why = e.t.load(y['id'])['budget_why']
         self.assertIn('服务因', why)
         self.assertIn('自动升档', why)
+
+
+class ApprovalPathDisplayTest(unittest.TestCase):
+    """体验批 D：审批和任务快照默认只给短路径；完整路径只进主人私聊里明确标记的详情段。"""
+
+    def test_task_info_short_by_default_and_full_only_in_owner_private_detail(self):
+        e = Inst(self)
+        x = e.task(title='路径披露', repo='/home/ubuntu/work/example-repo', worktree='/home/ubuntu/work/example-repo/.wt')
+        owner_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn('仓库 `~/work/example-repo`', owner_text)
+        self.assertIn('完整路径详情（仅主人私聊可见）', owner_text)
+        self.assertIn('/home/ubuntu/work/example-repo', owner_text)
+        mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
+        self.assertIn('~/work/example-repo', mate_text)
+        self.assertNotIn('/home/ubuntu/work/example-repo', mate_text)
+        self.assertNotIn('完整路径详情', mate_text)
+
+    def test_schedule_scope_text_shortens_read_paths(self):
+        e = Inst(self)
+        d = Path(e.b.sch.DIR) / '1'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'scope.json').write_text(json.dumps({'read': ['/home/ubuntu/work/example-repo/docs'], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
+        text = e.b.sch.scope_text({'id': 1, 'probe': '', 'verify': ''}, e.t)
+        self.assertIn('~/work/example-repo/docs', text)
+        self.assertNotIn('/home/ubuntu/work/example-repo/docs', text)
