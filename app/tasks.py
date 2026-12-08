@@ -537,17 +537,18 @@ def update(tid, _force=False, _touch=True, _from=None, **kv):
 
 def next_tier(t):
     """验证没过、认输之后换到哪一档；到顶了返回 None。按生效策略的 tiers 往后走：同一个模型里思考档不高于现在的最后一档算“现在”，下一档在它后面；
-    不在档位链里的模型（haiku）从第一档重来。"""
+    haiku 不在档位链里，回到第一档重来；别的链外模型（没写模型、别家的模型名）按站在第一档算。"""
     m, e = t.get("model"), t.get("effort")
     rank = EFFORTS.index(e) if e in EFFORTS else -1
     tiers = MP["tiers"]
+    if m == "haiku": return dict(tiers[0])
     same = [i for i, x in enumerate(tiers) if x["model"] == m]
-    if not same: return dict(tiers[0])
+    if not same: same, rank = [0], EFFORTS.index(tiers[0]["effort"])
     cur = max([i for i in same if EFFORTS.index(tiers[i]["effort"]) <= rank] or same[:1])
     return dict(tiers[cur + 1]) if cur + 1 < len(tiers) else None
 
 def cap_tier(model, effort):
-    """会话写的模型和思考档收进档位：sonnet 最高 high（产品、排查这类要多想的用）；opus 写 high 改成 medium。xhigh、max 是疑难档，照写的。
+    """会话写的模型和思考档收进档位。封顶表和疑难档读 tasks.model_policy 的 cap、craft.keep_efforts（下面是缺省）：sonnet 最高 high（产品、排查这类要多想的用）；opus 写 high 改成 medium。xhigh、max 是疑难档，照写的。
     2026-11-25 主人定：从 sonnet 起步，验证不过、被退回再升，隐私和密钥靠推送前扫描和最后的评审拦。2026-11-26 主人定：画面、质感类的活从 opus 起步（见 pick_model）。"""
     top = MP["cap"].get(model)
     hard = effort in MP["craft"]["keep_efforts"] and model == MP["tiers"][-1]["model"]   # 疑难档只认档位链顶端的模型（缺省 opus）写的
@@ -671,7 +672,8 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     """派活时定模型和思考档，返回 {model, effort, auto_model}。本机跑、有验证命令的开发活不听会话写的，先用 sonnet（历史上 19 个这样的活 16 个写了 opus，占 165 美元当量），
     除非主人的话派的、写明“主人指定”。别的活写了听写的、没写用角色模板，但除评审外写 opus 的改成 sonnet high；auto_up 是验证不过、被退回两次可以升档。云端跑的没有自动换人的机会。
     craft 是派活写的“画面:”（界面、图、动效、视频这类要看质感的活）：从 opus medium 起步。2026-11-26 主人定，起因：推广片三条样片，全程 sonnet 的两条和第一版首屏演示都被否，
-    最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。"""
+    最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。
+    这里说的都是缺省值：档位链、哪些角色由服务定、封顶、哪些角色能从 opus 起步、画面活起步都在 tasks.model_policy（生效的是 MP），见 MODEL_POLICY。"""
     start, allow, cr, fb = MP["tiers"], MP["opus_start"]["allow_roles"], MP["craft"], MP["opus_start"]["fallback"]
     craft = craft and role not in allow and cr["model"] in {x["model"] for x in start}   # 画面活的起步模型不在档位链里就不另起
     hard = effort if effort in cr["keep_efforts"] else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）

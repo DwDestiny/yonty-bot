@@ -2264,7 +2264,59 @@ def policy_module(test, patch=None):
     return m
 
 
+LEGACY_TIERS = ({"model": "sonnet", "effort": "medium"}, {"model": "opus", "effort": "medium"}, {"model": "opus", "effort": "xhigh"})
+
+
+def legacy_next_tier(t):
+    if t.get("model") == "haiku": return LEGACY_TIERS[0]
+    if t.get("model") != "opus": return LEGACY_TIERS[1]
+    return None if t.get("effort") in ("xhigh", "max") else LEGACY_TIERS[2]
+
+
+def legacy_cap_tier(model, effort):
+    if model == "sonnet" and effort in ("xhigh", "max"): return "sonnet", "high"
+    if model == "opus" and effort == "high": return "opus", "medium"
+    return model, effort
+
+
+def legacy_pick_model(t, role, verify, ex, model="", effort="", forced=False, craft=""):
+    """策略进配置以前写死的规则，原样照抄：不配 tasks.model_policy 时新实现要逐例等于它。"""
+    craft = craft and role != "评审" and "opus" in t.MODELS
+    hard = effort if effort in ("xhigh", "max") else ""
+    if forced and model or role not in ("", "开发") or not verify or ex == "cloud" or not {"sonnet", "opus"} <= set(t.MODELS):
+        if not forced:
+            model, effort = legacy_cap_tier(model or ((t.roles().get(role) or {}).get("model") or "" if effort else ""), effort)
+            if craft: model, effort = "opus", hard or "medium"
+            elif model == "opus" and role != "评审": model, effort = "sonnet", "high"
+        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role != "评审" and ex != "cloud" else {})}
+    return dict(LEGACY_TIERS[1], effort=hard or "medium", auto_model=True) if craft else dict(LEGACY_TIERS[0], auto_model=True)
+
+
 class ModelPolicyTest(unittest.TestCase):
+    def test_default_policy_equals_the_hard_coded_rules_case_by_case(self):
+        """MR-A1 句 1、MR-A2 句 1、2：不配 tasks.model_policy，pick_model、next_tier、cap_tier 和写死的旧规则全组合逐例相等（角色模板的全部角色加几个不在模板里的）。"""
+        t = policy_module(self)
+        roles = sorted(t.roles()) + ['', '开发', '评审', '产品', '不存在', '验收', '排查']
+        n = 0
+        for role in roles:
+            for verify in ('', 'npm test'):
+                for ex in ('', 'cloud'):
+                    for model in ('', 'haiku', 'sonnet', 'opus', 'OPUS'):
+                        for effort in ('', 'low', 'medium', 'high', 'xhigh', 'max'):
+                            for forced in (False, True):
+                                for craft in ('', '宣传片'):
+                                    args = (role, verify, ex, model, effort, forced, craft)
+                                    got, want = t.pick_model(*args), legacy_pick_model(t, *args)
+                                    self.assertEqual(got, want, args); self.assertEqual(sorted(got), sorted(want), args); n += 1
+        for model in ('', 'haiku', 'sonnet', 'opus', 'gpt', 'SONNET', None):
+            for effort in ('', 'low', 'medium', 'high', 'xhigh', 'max', None):
+                task = {'model': model, 'effort': effort}
+                self.assertEqual(t.next_tier(task), legacy_next_tier(task), task)
+                self.assertEqual(t.cap_tier(model, effort), legacy_cap_tier(model, effort), (model, effort))
+        for task in ({}, {'model': 'sonnet'}, {'effort': 'max'}):
+            self.assertEqual(t.next_tier(task), legacy_next_tier(task), task)
+        self.assertGreater(n, 3000)
+
     """tasks.model_policy：缺省的三档链、自动起步角色、封顶、画面活起步、升档预算。不配时和以前逐例相同；写坏了 /status 报键名、按内置缺省走，不拦启动。"""
 
     def test_no_policy_keeps_the_old_three_tiers(self):
@@ -2313,6 +2365,8 @@ class ModelPolicyTest(unittest.TestCase):
             self.assertIn(key, joined)
         self.assertIn('tasks.model_policy.tiers[1].model', e.b.status_text(e.ev('/status', chat_type='p2p')))
         self.assertEqual((e.t.pick_model('开发', 'x', '', 'opus', 'ultra')['model'], e.t.next_tier({'model': 'opus', 'effort': 'medium'})['model']), ('sonnet', 'opus'))   # 坏配置不改封顶、不改档位链
+        en = policy_module(self).policy_problem_lines({'language': 'en', 'tasks': {'model_policy': {'tiers': []}}}, 'en')
+        self.assertEqual(en, ['config.json tasks.model_policy.tiers is wrong: tiers needs 1 to 4 entries; it has 0. This section uses the built-in defaults; restart the service after changing config.json'])
         self.assertIn('tasks.auto_assign.risk_pattern', e.b.status_text(e.ev('/status', chat_type='p2p')))
         self.assertEqual(e.t.pick_model('开发', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
         self.assertEqual(e.t.pick_model('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})   # 主人点名的照旧，坏配置不改权限
