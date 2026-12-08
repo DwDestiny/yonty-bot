@@ -7,6 +7,15 @@
     "publisher": "Yonty Bot",
     "uri": "builtin://packs/software-factory"
   },
+  "upstream": {
+    "name": "pstack",
+    "repo": "https://github.com/cursor/plugins",
+    "dir": "pstack",
+    "version": "0.15.51",
+    "version_url": "https://raw.githubusercontent.com/cursor/plugins/main/pstack/package.json",
+    "raw_url": "https://raw.githubusercontent.com/cursor/plugins/main/pstack/",
+    "files": {}
+  },
   "i18n": {
     "zh-CN": {
       "name": "软件工厂",

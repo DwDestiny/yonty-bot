@@ -191,6 +191,40 @@ class ValidationTest(PackBase):
         self.assertNotIn("OUTSIDE-SECRET", data)
 
 
+class UpstreamTest(PackBase):
+    """自动更新批 B 第 4 条：pack.json 的 upstream 记下改写自哪个上游、依据的版本和依据的文件（带哈希）。"""
+
+    GOOD = {"name": "pstack", "repo": "https://github.com/cursor/plugins", "dir": "pstack", "version": "0.15.51",
+            "version_url": "https://example.invalid/pstack/package.json", "raw_url": "https://example.invalid/pstack/",
+            "files": {"workflow/plan.md": "sha256:" + "a" * 64, "kit/context.md": ""}}
+
+    def with_upstream(self, **edit):
+        up = dict(self.GOOD, **edit)
+        return self.make_pack(lambda m, p: m.__setitem__("upstream", up))
+
+    def test_valid_upstream_passes_and_the_sample_records_pstack(self):
+        out = self.validate(self.with_upstream()); self.assertTrue(out["ok"], out)
+        up = json.loads((Path(__file__).resolve().parents[1] / "app" / "packs" / "software-factory" / "pack.json").read_text(encoding="utf-8"))["upstream"]
+        self.assertEqual((up["name"], up["repo"], up["dir"], up["version"]), ("pstack", "https://github.com/cursor/plugins", "pstack", "0.15.51"))
+        for key in ("version_url", "raw_url", "files"): self.assertIn(key, up)
+
+    def test_bad_upstream_is_reported_by_path_and_code(self):
+        def bad(**edit):
+            out = self.validate(self.with_upstream(**edit))
+            return {(x["path"], x["code"]) for x in out["errors"]}
+        self.assertIn(("upstream.repo", "E_MISSING_FIELD"), bad(repo=None))
+        self.assertIn(("upstream.version", "E_VALUE"), bad(version="0.15"))
+        self.assertIn(("upstream.repo", "E_VALUE"), bad(repo="cursor/plugins"))
+        self.assertIn(("upstream.dir", "E_FILE"), bad(dir="../pstack"))
+        self.assertIn(("upstream.raw_url", "E_VALUE"), bad(raw_url="file:///etc/passwd"))
+        self.assertIn(("upstream.files", "E_VALUE"), bad(files={"a.md": "md5:abc"}))
+        self.assertIn(("upstream.files", "E_FILE"), bad(files={"/abs/a.md": ""}))
+        self.assertIn(("upstream.files", "E_TYPE"), bad(files=["a.md"]))
+        self.assertIn(("upstream.extra", "E_UNKNOWN_FIELD"), bad(extra=1))
+        out = self.validate(self.make_pack(lambda m, p: m.__setitem__("upstream", [])))
+        self.assertEqual([(x["path"], x["code"]) for x in out["errors"]], [("upstream", "E_TYPE")])
+
+
 class PlanTest(PackBase):
     def good_plan(self, answers=None):
         p = self.make_pack()
