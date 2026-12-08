@@ -217,6 +217,8 @@ def upgrade_tick():
     elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
     elif st == "rolled_back": text = "升级没成，已回滚。\n" + (up.get("detail") or "")
     else: text = "升级没成。\n" + (up.get("detail") or "")
+    flaky = up.get("flaky_tests") or []
+    if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, text, "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
     up["reported"] = True; up.pop("token", None); br.save(br.UPGRADE_FILE, up)
 

@@ -640,10 +640,11 @@ class TaskTest(unittest.TestCase):
             self.b.upgrade_tick(); self.b.upgrade_tick()
             self.assertEqual([s[1] for s in self.sent if s[0] == 'om_up'].__len__(), 1)
             self.assertIn('马上重启', self.sent[-1][1])
-            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True); f.write_text(json.dumps(st))
+            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py']); f.write_text(json.dumps(st))
             self.b.upgrade_tick(); self.b.upgrade_tick()
             done = [s[1] for s in self.sent if s[0] == 'om_up']
             self.assertEqual(len(done), 2); self.assertIn('1.2.1 → 1.3.0', done[-1]); self.assertIn('守则模板有改动', done[-1])
+            self.assertIn('test_flaky.py', done[-1]); self.assertIn('单独重跑通过', done[-1])
             self.assertIn('已合进', done[-1])
             st = json.loads(f.read_text()); st.update(reported=False, rules_left=['- 某条']); f.write_text(json.dumps(st))
             self.b.upgrade_tick(); self.assertIn('- 某条', self.sent[-1][1])
