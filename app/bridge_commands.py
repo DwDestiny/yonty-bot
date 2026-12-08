@@ -838,6 +838,11 @@ def model_command(args, private=True):
     return prefix + f"{tasks.ref(after)} 换成 {tasks.model_label(after)}，下一轮生效。"
 
 
+def _display_question(kind, text):
+    """一条纯展示提问：正文由调用处既有的文字版给出；渠道层按 kind 拼迁移前的卡片。"""
+    return {"id": kind, "kind": kind, "title": "", "body": [], "tone": "info", "options": [], "hint": "", "text": text}
+
+
 def service_command(ev):
     """/help、/status、/upgrade：服务自己答，不经过 Claude，不花 token。不是这些就返回 None。"""
     text, owner = br.plain(ev), br.is_owner(ev)
@@ -903,9 +908,11 @@ def service_command(ev):
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")
         if not private: return "请在私聊里发。"
-        if text == "/agents" and ev.get("channel", "feishu") == "feishu" and br.cards_on():
-            try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响下面的文字
-                if c := br.agents_view_card(): br.card_send(c, chat_id=ev.get("chat_id"))
+        if text == "/agents":
+            try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响后面的文字
+                ch = br.channels.of(ev)
+                q = _display_question("agents_update", br.agents_command(text, owner))
+                if ch.caps.cards and ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
             except Exception: br.log.exception("agents card not sent")
         return br.agents_command(text, owner)
     if text == "/status" or text.startswith("/status "):
@@ -929,11 +936,14 @@ def service_command(ev):
         if not private: return tasks.tr("owner.group_private", cmd=text)
         if full_list: return br.members_text()
         if text == "/todo": return br.need_text(br.need_list())
-        card = None
-        if ev.get("channel") == "feishu" and br.cards_on():   # 飞书有卡片就发卡片（成员卡片上有“对话”按钮），文字版给企微和卡片发不出去的时候
-            try: card = br.members_card() if text == "/members" else br.projects_card()
+        ch = br.channels.of(ev)
+        if ch.caps.cards:   # 渠道有卡片就发卡片（成员卡片上有“对话”按钮），文字版给没卡片和卡片发不出去的时候
+            try:
+                text_out = br.members_text() if text == "/members" else br.projects_text()
+                q = _display_question("members" if text == "/members" else "projects", text_out)
+                if ch.can_card(q) and ch.ask(q, {"chat_id": ev.get("chat_id")}).get("how") == "card":
+                    return tasks.tr("menu.members_sent") if text == "/members" else "上面是名单。"
             except Exception: br.log.exception("%s card failed", text)
-            if card and br.card_send(card, chat_id=ev.get("chat_id")): return tasks.tr("menu.members_sent") if text == "/members" else "上面是名单。"
         return br.members_text() if text == "/members" else br.projects_text()
     if text == "/upgrade" or text.startswith("/upgrade "):
         if not owner: return br.owner_refusal("/upgrade")

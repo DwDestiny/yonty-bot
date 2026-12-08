@@ -17,8 +17,8 @@
 | `bridge_routing.py` | 路由和成员直达 |
 | `bridge_relay.py` | 任务回报交上级 |
 | `bridge_ambient.py` | 旁听 |
-| `bridge_perms.py` | 权限执行器、飞书卡片收发、`btn_rows` |
-| `bridge_menu.py` | 飞书菜单卡片和“对话”按钮 |
+| `bridge_perms.py` | 权限执行器、卡片和菜单公开入口转发、卡片事件接收进程 |
+| `bridge_menu.py` | 菜单卡片和“对话”按钮公开入口转发 |
 | `tasks.py` | 任务数据、状态机、存储和命令行 |
 | `tasks_quota.py` | 花费额度 |
 | `tasks_team.py` | 负责人和档案 |

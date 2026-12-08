@@ -428,11 +428,13 @@ def tick(tk, execs, now=None):
     return out
 
 
-def mark_notified(tk, pid, mid=None, how=""):
+def mark_notified(tk, pid, mid=None, how="", channel=""):
     with _lock(tk):
         d = load(tk)
         for x in d["reqs"]:
-            if x["id"] == pid: x["notified"] = True; x["mid"] = mid; x["how"] = how
+            if x["id"] == pid:
+                x["notified"] = True; x["mid"] = mid; x["how"] = how
+                if channel: x["notified_channel"] = channel
         save(tk, d)
 
 

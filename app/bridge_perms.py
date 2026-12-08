@@ -2,24 +2,13 @@
 """bridge 的权限请求（#114，4.1）：把各处的请求发给主人（卡片或文字），主人的选择交执行器办；超时自动拒绝并挂起；/allow /always /deny /perms。
 
 Input:  perms.py 的请求；主人的文字命令；飞书卡片按钮回调（card.action.trigger，lark-cli 收）
-Output: 执行器表 br.perm_execs()；perm_send、perm_tick（task_loop 每拍调）；perm_command；卡片的发、改、收（event_loop 收一类事件，card_loop 收按钮、menu_loop 收菜单点击，各有就绪标记）；
-        统一排按钮 card_btn、btn_rows（所有带按钮的卡片都走它，窄屏换行）；more_card（“更多”菜单卡片）
+Output: 执行器表 br.perm_execs()；perm_send、perm_tick（task_loop 每拍调）；perm_command；卡片和菜单的旧公开名字一行转发到渠道层；event_loop 收一类事件，card_loop 收按钮、menu_loop 收菜单点击，各有就绪标记
 Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按 __all__ 绑回 bridge
 """
 import json, os, re, secrets, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
            "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
-
-# “更多”卡片的按钮：只放不带参数、可撤回的命令（5.0 规格 7 节 S5）；带参数的和不可逆的（/upgrade /stop /task clean 等）不做按钮。
-# 白名单写死在代码里，card_handle 只认这里有的命令，不信按钮值。按钮名最长 6 个汉字（BTN_MAX，测试卡住）。
-MENU_GROUPS = (("看事情", {"/todo": "待办", "/tasks": "任务", "/schedules": "定时任务", "/status": "状态"}),
-               ("看人和项目", {"/members": "成员", "/projects": "项目", "/team": "团队"}),
-               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/agents": "程序版本", "/help": "全部命令"}))
-MENU = {k: v for _, g in MENU_GROUPS for k, v in g.items()}
-MENU_OTHERS = ("/tasks", "/help")   # 不是主人看到的
-BTN_MAX, BTN_PER_ROW, FLEX = 6, 3, "flow"   # 按钮名字数上限；一排最多几个；窄屏的排法（飞书卡片 2.0 column_set 的 flex_mode，见 docs/feishu-menu.md）
-
 
 def P(): return br.tasks._mod("perms")
 
@@ -98,82 +87,65 @@ def perm_execs():
 
 
 # ---------- 发给主人 ----------
+def _perm_question(x):
+    """一条权限请求的中立提问。data 是权限请求本身：飞书靠它拼出和迁移前逐字节相同的卡片；文字版用perms.py迁移前的全文。
+    按钮文字不在核心再拼一份：fake 点击时由 fake 渠道按选项序号从同一份权限选择关系还原。"""
+    return {"id": x["id"], "kind": "perm", "title": x["title"], "body": list(x["lines"]), "tone": "warn",
+            "options": [], "hint": "", "text": P().text_of(br.tasks._me(), x), "data": dict(x)}
+
+
 def cards_on():
-    """开了卡片（feishu.cards，默认开）、飞书通着、回调的消费进程起来了。"""
-    return bool(br.FEISHU_ON and br.CHANNELS.get("feishu", {}).get("cards", True) and br.CARD_READY["at"])
+    return br.channels.card_ui().cards_on()
 
 
 def card_btn(text, value, kind="default"):
-    """一个回调按钮。名字最长 6 个汉字（BTN_MAX）：窄屏上再长也会被截。"""
-    return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,
-            "behaviors": [{"type": "callback", "value": value}]}
+    return br.channels.card_ui().card_btn(text, value, kind)
 
 
 def btn_rows(btns, per=None):
-    """把按钮排成行：返回 column_set 的列表，放进卡片 body.elements。所有带按钮的卡片都走它，不各自拼 column_set。
-    flex_mode 取 FLEX（flow）：窄屏（手机）一行放不下时整列换到下一行，按钮名不被压成省略号；默认的 none 是按比例压窄，字就被截了。
-    每列 width 写 auto（飞书文档：width 只在 flex_mode 为 none 时生效，别的模式下被忽略，写着无害）。一排最多 BTN_PER_ROW 个。"""
-    per = per or BTN_PER_ROW
-    return [{"tag": "column_set", "flex_mode": FLEX, "horizontal_spacing": "small",
-             "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in btns[i:i + per]]} for i in range(0, len(btns), per)]
+    return br.channels.card_ui().btn_rows(btns, per)
 
 
 def perm_card(x, state=""):
-    """权限请求的卡片。state：空是等你定；不然是定了以后的结果一行（按钮去掉；超时的留着按钮能补批）。"""
-    tmpl = {"": "orange", "expired": "grey", "allowed": "green", "denied": "red"}.get(x["status"] if state else "", "blue")
-    body = [{"tag": "markdown", "content": "\n".join(x["lines"]) or " "}]   # 不截：长的 perm_send 改发文字
-    if state: body.append({"tag": "markdown", "content": f"**{state}**"})
-    if not state or x["status"] == "expired":
-        v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
-        btns = [br.card_btn("允许一次", v("once"), "primary")] + ([br.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [br.card_btn("拒绝", v("deny"), "danger")]
-        body.extend(br.btn_rows(btns))
-        tip = f"总是允许：{P().subject_label(br.tasks._me(), x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
-        cmd = lambda verb: br.tasks.present.approval_cmd(verb, x["id"])
-        tip += f"按钮没反应就回 {cmd('allow')}" + (f"、{cmd('always')}" if x["can_always"] else "") + f" 或 {cmd('deny')}。"   # 卡片回调没到时文字照样能定
-        body.append({"tag": "markdown", "content": tip, "text_size": "notation"})
-    return {"schema": "2.0", "config": {"update_multi": True},
-            "header": {"title": {"tag": "plain_text", "content": f"权限请求 {x['id']} · {x['kind']}"}, "subtitle": {"tag": "plain_text", "content": x["title"][:60]},
-                       "template": tmpl},
-            "body": {"elements": body}}
+    return br.channels.card_ui().perm_card(x, state)
 
 
 def card_send(card, open_id=None, chat_id=None):
-    """发一张卡片，返回消息 ID；没发出去返回空。"""
-    to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or br.OWNER_OPEN_ID]
-    r = br.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
-    try: return json.loads(r.stdout)["data"]["message_id"]
-    except Exception:
-        br.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
+    return br.channels.card_ui().card_send(card, open_id=open_id, chat_id=chat_id)
 
 
 def card_update(mid, card):
-    r = br.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
-    ok = getattr(r, "returncode", 1) == 0
-    if not ok: br.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
-    return ok
+    return br.channels.card_ui().card_update(mid, card)
 
 
 def perm_send(x):
-    """把一条请求发给主人：开了卡片发卡片，发不出去、没开的发文字。返回发没发出去。"""
+    """把一条请求发给主人：渠道支持且卡片可用时发卡片；不支持、不可用或发不出去时发同一个提问的文字版。"""
     tk = br.tasks._me()
-    ch = x.get("channel") or ("feishu" if br.FEISHU_ON else "wecom")   # 发到请求来的那个渠道上主人的私聊
-    if br.cards_on() and ch == "feishu" and len("\n".join(x["lines"])) <= 6000:   # 卡片放不下的发文字，主人要看得到全部
+    preferred = x.get("channel") or br.channels.owner_default()   # 发到请求来的那个渠道上主人的私聊；没配时 owner_channel 照老规矩换能用的
+    cname = br.owner_channel(preferred)
+    if not cname: return False
+    ch = br.channels.get(cname)
+    q = _perm_question(x)
+    if ch.can_card(q):
         nonce = secrets.token_hex(6)
         with P()._lock(tk):
             d = P().load(tk)
             for y in d["reqs"]:
                 if y["id"] == x["id"]: y["nonce"] = nonce
             P().save(tk, d)
-        mid = br.card_send(br.perm_card(dict(x, nonce=nonce)))
-        if mid: P().mark_notified(tk, x["id"], mid, "card"); return True
-    ch, res = br.owner_post(ch, P().text_of(tk, x), "perm-" + x["id"])
-    if ch and res is not False: P().mark_notified(tk, x["id"], res if isinstance(res, str) else None, "text"); return True
-    return False
+        x = dict(x, nonce=nonce)
+        q = _perm_question(x)
+    ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
+    if ans.get("how") == "failed": return False
+    P().mark_notified(tk, x["id"], ans.get("mid"), ans.get("how") or "", ans.get("channel") or cname)
+    return True
 
 
 def perm_card_done(x, line):
     if x and x.get("how") == "card" and x.get("mid"):
-        try: br.card_update(x["mid"], br.perm_card(x, line))
+        try:
+            cname = x.get("notified_channel") or x.get("channel") or br.channels.owner_default()
+            br.channels.get(cname).resolve(_perm_question(x), x["mid"], line)
         except Exception: br.log.exception("card update failed")
 
 
@@ -210,7 +182,9 @@ def perm_tick():
             br.perm_hold(x)
             line = f"超时没人定，自动拒绝并挂起（{x.get('result') or ''}）。还能补批。"
             if x.get("how") == "card": br.perm_card_done(x, line)
-            else: br.owner_post("feishu" if br.FEISHU_ON else "wecom", f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"])
+            else:
+                preferred = x.get("notified_channel") or x.get("channel") or br.channels.owner_default()
+                br.owner_post(preferred, f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"])
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 
@@ -287,64 +261,15 @@ def perm_command(ev, text, owner):
 
 # ---------- 卡片回调 ----------
 def more_card(owner):
-    """“更多”卡片（菜单的 more 键和 /help 都发它）：现有的无参命令做成按钮，分组排；非主人只有 /tasks 和 /help。"""
-    els = []
-    for name, g in MENU_GROUPS:
-        btns = [br.card_btn(v, {"cmd": k}) for k, v in g.items() if owner or k in MENU_OTHERS]
-        if btns: els += [{"tag": "markdown", "content": f"**{name}**"}] + br.btn_rows(btns)
-    return {"schema": "2.0", "config": {"update_multi": True},
-            "header": {"title": {"tag": "plain_text", "content": "常用命令"}, "template": "blue"},
-            "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
+    return br.channels.card_ui().more_card(owner)
 
 
 def agents_view_card():
-    """“Agent 程序”卡片（规格第 10 节）：每家一行版本；有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None（文字够了）。"""
-    rows = br.agents_card()
-    if not any(r["button"] for r in rows): return None
-    els = []
-    for r in rows:
-        els.append({"tag": "markdown", "content": r["text"]})
-        if r["button"]: els += br.btn_rows([br.card_btn(r["button"], {"agent_update": r["name"]}, "primary")])
-    return {"schema": "2.0", "config": {"update_multi": True},
-            "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
-            "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
-
-
-def _p2p(chat):
-    """这个聊天是不是私聊（按钮在群里被点，不能当成主人私聊里的操作）。"""
-    try: info = json.loads(br.lark(["im", "chats", "get", "--as", "bot", "--params", json.dumps({"chat_id": chat})]).stdout or "{}").get("data") or {}
-    except Exception: info = {}
-    return info.get("chat_mode") == "p2p"
+    return br.channels.card_ui().agents_view_card()
 
 
 def card_handle(ev):
-    """一次按钮点击。权限按钮只认主人本人按的、随机码对得上的；菜单按钮按点的人的身份、在卡片所在的聊天里当作他发了那条命令。"""
-    try: v = json.loads(ev.get("action_value") or "{}")
-    except ValueError: return
-    who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
-    if not isinstance(v, dict) or not who: return
-    if v.get("perm"):
-        tk = br.tasks._me()
-        x = P().get(tk, str(v["perm"]))
-        if who != br.OWNER_OPEN_ID or not x or not x.get("nonce") or v.get("n") != x["nonce"] or v.get("c") not in P().CHOICES:
-            br.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:]); return
-        msg = br.perm_decide(x["id"], v["c"], br.OWNER_NAME)
-        br.owner_post("feishu", msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])   # 每次点击一个编号：没办成的再点要再说一次
-        return
-    if v.get("talk") or v.get("back"):   # 5.0：成员卡片的“对话”、确认卡片的“回到主控”：只认主人在私聊里点的；按钮值只带成员名，权限不看按钮值
-        if who != br.OWNER_OPEN_ID or not chat or not _p2p(chat): br.log.warning("talk click ignored by %s", who[-6:]); return
-        return br.talk_click(v, chat, ev)
-    if v.get("agent_update"):   # “Agent 程序”卡片的“更新”：只认主人在私聊里点的；装哪家只按名字在配置里找，不信按钮里别的值
-        if who != br.OWNER_OPEN_ID or not chat or not _p2p(chat): br.log.warning("agent update click ignored by %s", who[-6:]); return
-        _, msg = br.agents_update(str(v["agent_update"]))
-        br.owner_post("feishu", msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
-        return
-    cmd = v.get("cmd")
-    if cmd in MENU and chat:   # 固定的几条命令；身份、聊天类型取事件里的，不信按钮值
-        if not _p2p(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
-        br.dispatch({"channel": ev.get("channel") or "feishu", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
-                     "reply_chat": chat,   # 合成的消息 ID 不是真的，回话按聊天 ID 发（reply 认这个字段）
-                     "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
+    return br.channels.of(ev).card_handle(ev)
 
 
 def event_loop(stopping, key, handler, ready, tag):

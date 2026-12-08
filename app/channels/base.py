@@ -74,7 +74,9 @@ def caps_copy(caps):
 
 
 def question_text(q):
-    """提问的文字版：标题、正文、选项和提示。文字内容都来自 q 本身，不在这里新增给人看的固定文案。"""
+    """提问的文字版：标题、正文、选项和提示。文字内容都来自 q 本身，不在这里新增给人看的固定文案。
+    q 带 text 时是提问生成处按既有文案拼好的全文（权限请求要和迁移前逐字相同），这里原样用。"""
+    if q.get("text"): return str(q["text"])
     lines = []
     if q.get("title"): lines.append(str(q["title"]))
     lines += [str(x) for x in q.get("body") or []]
@@ -161,6 +163,16 @@ class Channel:
 
     def hook_channel(self):
         return self.name
+
+    def owns(self, identity):
+        """这个身份是不是这个渠道上的：只比较登记表键，不展开成渠道名分支。"""
+        return (identity or {}).get("channel") == self.name
+
+    def cards_on(self):
+        return bool(self.caps.cards)
+
+    def can_card(self, q):
+        return self.cards_on()
 
     # 发
     def reply(self, msg, text, in_thread=False, key=None):
