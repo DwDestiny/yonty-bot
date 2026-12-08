@@ -2306,23 +2306,44 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
 class ApprovalPathDisplayTest(unittest.TestCase):
     """体验批 D：审批和任务快照默认只给短路径；完整路径只进主人私聊里明确标记的详情段。"""
 
-    def test_task_info_short_by_default_and_full_only_in_owner_private_detail(self):
+    def path_case(self, own_home):
         e = Inst(self)
-        x = e.task(title='路径披露', repo='/home/demo/work/example-repo', worktree='/home/demo/work/example-repo/.wt')
+        root = os.environ['HOME'] if own_home else '/home/someone-else'
+        short = '~' if own_home else '<其他用户目录>'
+        return e, os.path.join(root, 'work', 'example-repo'), short
+
+    def assert_task_info_paths(self, own_home):
+        e, repo, short = self.path_case(own_home)
+        x = e.task(title='路径披露', repo=repo)
         owner_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
-        self.assertIn('仓库 `<其他用户目录>/work/example-repo`', owner_text)
+        self.assertIn(f'仓库 `{short}/work/example-repo`', owner_text)
         self.assertIn('完整路径详情（仅主人私聊可见）', owner_text)
-        self.assertIn('/home/demo/work/example-repo', owner_text)
+        self.assertIn(repo, owner_text)
+        self.assertIn(x['worktree'], owner_text)
         mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
-        self.assertIn('<其他用户目录>/work/example-repo', mate_text)
-        self.assertNotIn('/home/demo/work/example-repo', mate_text)
+        self.assertIn(f'{short}/work/example-repo', mate_text)
+        self.assertNotIn(repo, mate_text)
+        self.assertNotIn(x['worktree'], mate_text)
         self.assertNotIn('完整路径详情', mate_text)
 
-    def test_schedule_scope_text_shortens_read_paths(self):
-        e = Inst(self)
+    def assert_schedule_scope_path(self, own_home):
+        e, repo, short = self.path_case(own_home)
+        read = repo + '/docs'
         d = Path(e.b.sch.DIR) / '1'
         d.mkdir(parents=True, exist_ok=True)
-        (d / 'scope.json').write_text(json.dumps({'read': ['/home/demo/work/example-repo/docs'], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
+        (d / 'scope.json').write_text(json.dumps({'read': [read], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
         text = e.b.sch.scope_text({'id': 1, 'probe': '', 'verify': ''}, e.t)
-        self.assertIn('~/work/example-repo/docs', text)
-        self.assertNotIn('/home/demo/work/example-repo/docs', text)
+        self.assertIn(f'范围-读：{short}/work/example-repo/docs', text)
+        self.assertNotIn(read, text)
+
+    def test_task_info_shortens_service_home_path_and_full_only_in_owner_private_detail(self):
+        self.assert_task_info_paths(own_home=True)
+
+    def test_task_info_marks_other_user_home_and_full_only_in_owner_private_detail(self):
+        self.assert_task_info_paths(own_home=False)
+
+    def test_schedule_scope_text_shortens_service_home_read_path(self):
+        self.assert_schedule_scope_path(own_home=True)
+
+    def test_schedule_scope_text_marks_other_user_home_read_path(self):
+        self.assert_schedule_scope_path(own_home=False)
