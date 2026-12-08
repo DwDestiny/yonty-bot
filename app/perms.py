@@ -290,13 +290,11 @@ def _finish(tk, pid, **kv):
 
 
 def _save_outcome(tk, pid, **kv):
-    """执行器已经返回后写结局。写不进去时把请求留成“结果不确定”（写这一步也失败时，停在此前已落盘的 executing），返回不确定原因。"""
+    """执行器已经返回后写结局。写不进去时把请求改写成“结果不确定”并返回不确定原因（回执照实说）；改写也失败就让它抛：盘上已是 executing 终态，不会再执行，错误不能咽下去。"""
     try: return _finish(tk, pid, **kv), ""
     except Exception as e:
         why = tk.tr("perms.result_save_failed", why=str(e) or tk.tr("perms.unknown_error"))
-        try:
-            y = _finish(tk, pid, status="uncertain", choice=kv.get("choice"), decided_by=kv.get("decided_by"), at=kv.get("at") or time.time(), result=why[:500])
-        except Exception: y = None
+        y = _finish(tk, pid, status="uncertain", choice=kv.get("choice"), decided_by=kv.get("decided_by"), at=kv.get("at") or time.time(), result=why[:500])
         return y, why
 
 
@@ -321,8 +319,7 @@ def decide(tk, pid, choice, by, execs):
         try: _finish(tk, pid, status="executing", executing_at=now)
         except Exception as e:
             why_text = str(e) or tk.tr("perms.unknown_error")
-            try: _finish(tk, pid, status=x["was"], result=why_text[:500])
-            except Exception: pass
+            _finish(tk, pid, status=x["was"], result=why_text[:500])   # 还没执行过，写回待批；这也写不进就抛给上面（deciding 到点由 tick 退回），不能装作没发生
             return tk.tr("perms.exec_retry", pid=pid, why=why_text,
                          allow=tk.present.approval_cmd("allow", pid), deny=tk.present.approval_cmd("deny", pid)), None
     if not fn: msg = {"failed": True, "final": True, "msg": tk.tr("perms.executor_missing"), "next": tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid))}
@@ -334,15 +331,11 @@ def decide(tk, pid, choice, by, execs):
                 tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
                 return superseded_text(tk), None
             why_text = str(e) or tk.tr("perms.unknown_error")
-            try:
-                _finish(tk, pid, status=x["was"], result=why_text[:500])
-            except Exception as save_e:
-                save_why = tk.tr("perms.result_save_failed", why=str(save_e) or tk.tr("perms.unknown_error"))
-                try: y = _finish(tk, pid, status="uncertain", choice=choice, decided_by=by, at=now, result=save_why[:500])
-                except Exception: y = None
-                tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_why[:200])
-                return tk.tr("perms.exec_uncertain", pid=pid, why=save_why), y
+            y, save_err = _save_outcome(tk, pid, status=x["was"], result=why_text[:500])
             tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
+            if save_err:
+                tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
+                return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
             return tk.tr("perms.exec_retry", pid=pid, why=why_text,
                          allow=tk.present.approval_cmd("allow", pid), deny=tk.present.approval_cmd("deny", pid)), None
     if isinstance(msg, dict) and msg.get("uncertain"):
