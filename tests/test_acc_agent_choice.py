@@ -223,11 +223,13 @@ class Choice(OC.Harness):
         self.assertEqual((by['agy']['status'], by['agy']['model'], by['agy']['billing']), ('ok', AGY_B, 'subscription'), by['agy'])
         self.assertEqual((by['devin']['status'], by['devin']['model'], by['devin']['billing']), ('ok', FREE2, 'per_model'), by['devin'])
 
-    def test_list_in_repo_follows_repos_config(self):
-        """带 --repo：配置的 repos 名单含这个项目是 true，不含是 false；Claude 是 true。usable/status 不受 --repo 影响。不带 --repo 时 in_repo 恒为 true。"""
+    def test_list_in_repo_ignores_repos_list(self):
+        """带 --repo：in_repo 恒为 true。配置里留着 repos 名单（哪怕写着别的仓库、空名单）也不参与判断：权限跟成员走，智能体不按仓库划。
+        usable/status 不受 --repo 影响。不带 --repo 时 in_repo 也是 true。"""
         self.set_agents({'agy': self.cfg('agy', AGY_A, [str(self.e.repo)]), 'devin': self.cfg('devin', FREE, [self.other_repo()])}); self.requery()
         by = self.by_name('--repo', 'proj')
-        self.assertEqual({n: by[n]['in_repo'] for n in ('claude', 'agy', 'devin')}, {'claude': True, 'agy': True, 'devin': False})
+        self.assertEqual({n: by[n]['in_repo'] for n in ('claude', 'agy', 'devin')}, {'claude': True, 'agy': True, 'devin': True})
+        self.assertNotIn('可用范围', json.dumps(by, ensure_ascii=False)); self.assertNotIn('试点', json.dumps(by, ensure_ascii=False))
         self.assertEqual((by['devin']['usable'], by['devin']['status']), (True, 'ok'), '不在这个项目的名单里，不改它本身能不能用')
         self.assertEqual({a['in_repo'] for a in self.listing()}, {True}, '不带 --repo 恒为 true')
 
@@ -315,14 +317,13 @@ class Choice(OC.Harness):
         self.assertEqual(self.choose('agy', 'devin,claude')['agent'], 'devin')
         self.assertEqual(self.choose('agy', 'claude,devin')['agent'], 'claude')
 
-    def test_choose_skips_agent_not_in_repo(self):
-        """带 --repo：能用但不在这个项目名单里的那家跳过（tried 里记着它没选上的原因），退到下一家；不带 --repo 时照选它。"""
+    def test_choose_ignores_repos_list(self):
+        """带 --repo：repos 名单写着别的仓库的那家照选，不退到下一家，tried 里只有它、状态是 ok；回执里没有“可用范围”“试点”。不带 --repo 时一样。"""
         self.set_agents({'agy': self.cfg('agy', AGY_A, [self.other_repo()]), 'devin': self.cfg('devin', FREE, [str(self.e.repo)])}); self.requery()
         d = self.choose('agy', 'devin,claude', '--repo', 'proj')
-        self.assertEqual((d['ok'], d['agent'], d['fell_back']), (True, 'devin', True), d)
-        self.assertEqual([t['name'] for t in d['tried']], ['agy', 'devin'])
-        self.assertNotEqual(d['tried'][0]['status'], 'ok', d); self.assertTrue(d['tried'][0]['why'].strip(), d)
-        self.assertEqual(d['tried'][1]['status'], 'ok')
+        self.assertEqual((d['ok'], d['agent'], d['fell_back']), (True, 'agy', False), d)
+        self.assertEqual(self.tried(d), [('agy', 'ok')], d)
+        self.assertNotIn('可用范围', json.dumps(d, ensure_ascii=False)); self.assertNotIn('试点', json.dumps(d, ensure_ascii=False))
         d = self.choose('agy', 'devin,claude')
         self.assertEqual((d['agent'], d['fell_back']), ('agy', False), d)
 
@@ -334,14 +335,13 @@ class Choice(OC.Harness):
         self.assertEqual(self.tried(d), [('devin', 'not_logged_in'), ('agy', 'disabled'), ('zcode', 'not_configured')])
         self.assert_names(d['error'], 'devin', 'agy', 'zcode')
 
-    def test_choose_all_unavailable_in_repo(self):
-        """候选都能用但都不在这个项目的名单里：一样是 ok false。"""
+    def test_choose_all_usable_with_lists_elsewhere(self):
+        """候选都能用、repos 名单都写着别的仓库：带 --repo 照选第一家（权限跟成员走），不是 ok false。"""
         self.set_agents({'agy': self.cfg('agy', AGY_A, [self.other_repo()]), 'devin': self.cfg('devin', FREE, [self.other_repo()])}); self.requery()
         d = self.choose('agy', 'devin', '--repo', 'proj')
-        self.assertIs(d['ok'], False, d)
-        self.assertEqual([t['name'] for t in d['tried']], ['agy', 'devin'])
-        self.assertNotIn('ok', [t['status'] for t in d['tried']])
-        self.assert_names(d['error'], 'devin', 'agy')
+        self.assertIs(d['ok'], True, d)
+        self.assertEqual((d['agent'], d['fell_back']), ('agy', False), d)
+        self.assertEqual(self.tried(d), [('agy', 'ok')])
 
     # ================= choose：名字 =================
     def test_choose_accepts_alias_and_answers_formal_name(self):

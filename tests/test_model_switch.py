@@ -408,6 +408,30 @@ class ExactInput(TT.Base):
 
     def agy(self): return self.t.agents.Agy(self.t.agents.profile(self.t._me(), 'agy', probe=False).get('conf') or {})
 
+    def test_harness_lists_do_not_gate_member_switch_or_named_dispatch(self):
+        """权限跟成员走，不按智能体划：配置里 agy 的 repos 是空名单、roles 只许宣发（老实例留下的写法），主人照样把负责人换成 agy、
+        照样建 agy 的成员、照样派点名 agy 的活（仓库不在名单里、角色不在 roles 里都一样）。接不了的原因里只说能力，不说“试点”“可用范围”。"""
+        self.ready_agy(); self.t.T['agents']['agy'].update(repos=[], roles=['宣发'])
+        lead = self.lead(); ctx = self.ctx(); tk = self.t._me()
+        out = self.cmd(f'/model {lead} agy gemini-4-neon-medium')
+        self.assertIn('定下了', out); self.assertEqual(self.t.members.get(tk, lead)['agent'], 'agy')
+        ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '新人', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测试', 'objective': '做好'}, ctx)
+        self.assertTrue(ok, msg); self.assertEqual(tk.members.get(tk, '新人')['agent'], 'agy')
+        d = self.t.directive_of({'title': '名单外的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy', 'role': '宣发'})
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        made = [x for x in self.t.all_tasks() if x['title'] == '名单外的活']
+        self.assertEqual([(x.get('agent'), x.get('agent_first')) for x in made], [('agy', 'agy')], out)
+        for text in (out, msg): self.assertNotIn('试点', text); self.assertNotIn('可用范围', text)
+        # 接不了的原因只说能力：点名的这家没装好，就是“没装”，不是名单的事
+        self.t.T['agents']['agy'] = {'repos': [str(self.e.repo)], 'model': 'gemini-4-neon-medium', 'bin': str(self.e.base / 'no-such-agy')}
+        name, why = tk.agents.explicit_agent_error(tk, 'agy', str(self.e.repo))
+        self.assertEqual(name, ''); self.assertTrue(why.strip())
+        for w in ('试点', '可用范围', '名单'): self.assertNotIn(w, why)
+        d = self.t.directive_of({'title': '派不成的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
+        out = self.b.dispatch_one(self.e.ev('派'), d)
+        self.assertIn('派活没成', out)
+        for w in ('试点', '可用范围'): self.assertNotIn(w, out)
+
     def plain(self):   # 没有成员档案的一份派活字段：项目、角色、仓库、验证都有
         return {'project': 'proj', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true'}
 

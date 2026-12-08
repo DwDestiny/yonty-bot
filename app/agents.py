@@ -1804,7 +1804,7 @@ class Pi:
     - 每次工具调用由服务的扩展 hooks/pi_guard.mjs 交给实例护栏（tool_call 事件能拦，2026-12-04 实测：扩展抛错也按拦下）；
       -ne 关掉别的扩展，--no-approve 不加载项目里的 .pi 配置，--no-mcp、-ns、-np 不加载 MCP、技能、模板，--tools 只给四个工具。
     - 配置目录（--agent-dir，模型和提供方）每轮由服务重写，文件工具改它由护栏拦；会话在任务自己的目录。按调用号核对每一步都经过了护栏，模型不对、超请求数就停。
-    配置：bin（pi 的 cli.js 或 .bin/pi）、model（provider/id）、providers（写进 models.json，key 用 "$变量名" 从 env 取）、env、env_file、repos、roles、max_min、max_requests。"""
+    配置：bin（pi 的 cli.js 或 .bin/pi）、model（provider/id）、providers（写进 models.json，key 用 "$变量名" 从 env 取）、env、env_file、max_min、max_requests。"""
     name, label = "pi", "Pi"
     discover = False   # 没有官方的列模型命令：要写配置才可用
     login_cmd = None    # 用配置里 providers 的密钥，不用登录
@@ -2366,7 +2366,7 @@ class Devin:
     - 成员的线接着同一段会话（session/load，cont）。Devin 的日志（stderr）写进任务目录的 devin-stderr.log，不进任务流。
     - 云端会话（devin acp --cloud，成员或 tasks.agents.devin 的 cloud 配置，默认关）：开工时 tasks_cloud.dcloud_start 定，只有主人列进名单的 GitHub 仓库能上云；
       云端机器自己从 GitHub 克隆、不过本机的钩子；结果是分支，服务拉回本机沙箱复验再收尾。每次显式设 platform、devin_version、repos 并核对，极速和免费档不开工。
-    配置：bin、model、repos、roles、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
+    配置：bin、model、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
     discover = True
     login_cmd = "devin auth login"   # devin auth status 不以 Logged in 开头时，它自己提示的就是这条
@@ -2856,7 +2856,6 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     try: installed = bool(program)
     except Exception: installed = False
     discovered = bool(not configured and not disabled and not config_error and installed and getattr(cls, "discover", False))
-    if discovered: conf.setdefault("repos", ["*"])   # 自动发现没写范围：边界不设额外仓库名单；显式写配置（哪怕 repos 空）照旧以配置为准
     full_config = bool(configured and base.get("model"))
     need_probe = bool(getattr(cls, "discover", False) and installed and not disabled and not config_error and (probe or refresh) and (not full_config or probe_configured))
     entry = _catalog_entry(name, cls, conf, installed, refresh, need_probe, wait_probe, program, discovered and bootstrap) if getattr(cls, "discover", False) else {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
@@ -2958,53 +2957,19 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
 
 
 # ---------- 可用清单和按顺序选用（只读缓存，不触发探测） ----------
-def _realish(src, path):
-    """按 tasks._real 的同一套展开/真实路径规则；单元测试只给配置字典时用本机规则。"""
-    fn = getattr(src, "_real", None)
-    return fn(path) if callable(fn) else (os.path.realpath(os.path.expanduser(str(path))) if path else "")
-
-
-def _project_repo(src, repo):
-    """--repo 写的是项目短名时，经 members 的项目表找仓库；找不到就按原值比。"""
-    repo = str(repo or "").strip()
-    if repo and os.sep not in repo and not repo.startswith("~"):
-        fn = getattr(getattr(src, "members", None), "repo_of_project", None)
-        if callable(fn):
-            try:
-                found = fn(src, repo)
-                if found: return found
-            except Exception: pass
-    return repo
-
-
-def _in_repo(src, info, repo):
-    """这家按配置能不能用于这个项目。Claude 是内置兜底，没有 repos 边界；别家的空名单就是不用在这个项目。"""
-    if not repo or getattr(info.get("cls"), "builtin", False): return True
-    conf = info.get("conf") if isinstance(info.get("conf"), dict) else {}
-    entries = conf.get("repos") or []
-    if isinstance(entries, str): entries = [entries]
-    if not isinstance(entries, (list, tuple)): entries = []
-    want_real = _realish(src, _project_repo(src, repo))
-    for x in entries:
-        x = str(x or "").strip()
-        if not x: continue
-        if x == "*" or x == str(repo): return True
-        if want_real and _realish(src, x) == want_real: return True
-    return False
-
-
 def _choice_profiles(src):
     return {n: profile(src, n, probe=False, bootstrap=False) for n in AGENTS}
 
 
 def available(src, repo=None):
-    """登记表里各家的当前可用性，顺序和 /agents models 的总览一致。只读已有清单缓存，绝不触发探测。"""
+    """登记表里各家的当前可用性，顺序和 /agents models 的总览一致。只读已有清单缓存，绝不触发探测。
+    in_repo 恒为 True，键留着是让照它写的东西不坏：一家智能体不按仓库划（权限跟成员走），repo 参数不再参与判断。"""
     out = []
     for n, info in _choice_profiles(src).items():
         cls = info.get("cls")
         out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
                     "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
-                    "billing": getattr(cls, "billing", "") if cls else "", "in_repo": _in_repo(src, info, repo),
+                    "billing": getattr(cls, "billing", "") if cls else "", "in_repo": True,
                     "caps": caps_of(cls, info.get("conf") or {}) if cls else dict(NO_CAPS)})
     return out
 
@@ -3078,7 +3043,8 @@ def _tried_reason(x):
 
 
 def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=None):
-    """按 prefer、fallback 的顺序选第一家 usable 且 in_repo 的。模型覆盖先过 check_member_model 的代办闸门，最终值仍由 resolve_launch_model 收口。"""
+    """按 prefer、fallback 的顺序选第一家 usable 的。模型覆盖先过 check_member_model 的代办闸门，最终值仍由 resolve_launch_model 收口。
+    repo 只留着兼容调用方，不参与判断：权限跟成员走，不按智能体划仓库。"""
     if not str(prefer or "").strip(): return {"ok": False, "error": tr("agents.choice_need_prefer"), "tried": []}
     names, bad = _candidate_names(prefer, fallback)
     if bad: return {"ok": False, "error": tr("agents.unknown", name=bad), "tried": []}
@@ -3089,8 +3055,6 @@ def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=Non
         status, why = info.get("status") or "", info.get("why") or ""
         if not info.get("usable"):
             tried.append(dict(row, status=status, why=why)); continue
-        if not _in_repo(src, info, repo):
-            tried.append(dict(row, status="not_in_repo", why=tr("agents.not_in_repo", label=info.get("label") or name, repo=repo))); continue
         want, want_effort = models.get(name, ""), efforts.get(name, "")
         if want and name == "claude":
             legal = list(getattr(src, "MODELS", ()) or ())
@@ -3197,12 +3161,10 @@ def set_owner_default(src, name):
 
 
 def _default_skip(src, info, repo, need):
-    """候选不满足要求的第一原因：可用性沿用 list 的同一判断，再看仓库和能力。"""
+    """候选不满足要求的第一原因：可用性沿用 list 的同一判断，再看能力。不看仓库（权限跟成员走），repo 参数留着兼容调用方。"""
     name, label = info.get("name") or "", info.get("label") or info.get("name") or ""
     if not info.get("usable"):
         return {"name": name, "status": info.get("status") or "unusable", "why": info.get("why") or ""}
-    if not _in_repo(src, info, repo):
-        return {"name": name, "status": "not_in_repo", "why": tr("agents.not_in_repo", label=label, repo=repo)}
     missing = missing_caps(info.get("cls"), need, info.get("conf"))
     if missing:
         return {"name": name, "status": "no_capability", "why": tr("agents.no_capability", label=label, capability=", ".join(missing))}
@@ -3440,12 +3402,12 @@ def get(tk, t):
     return AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
 
 
-# ---------- 试点：哪些活交给便宜的智能体 ----------
+# ---------- 自动选：没点名智能体的活，哪些交给便宜的智能体 ----------
 FRONT = r"前端|界面|页面|样式|布局|交互稿|视觉|frontEnd/|\.(vue|tsx|jsx|css|scss|less|html|svelte)\b"
 RISKY = r"权限|鉴权|登录|支付|付款|账单|订阅|密钥|凭据|加密|数据迁移|并发|生产环境|billing|payment|\bauth"
 
 def stats(tk, name="zcode"):
-    """试点成绩：开了几个、结束几个、一次过几个。取消的、没跑成的（拥堵、沙箱、护栏没触发，跟质量无关）不算。"""
+    """自动选的成绩：开了几个、结束几个、一次过几个。取消的、没跑成的（拥堵、沙箱、护栏没触发，跟质量无关）不算。"""
     ts = [t for t in tk.all_tasks() if t.get("agent_first") == name and t.get("status") != "cancelled" and t.get("agent_out") != "infra"]
     end = [t for t in ts if t.get("agent_out") or t.get("status") == "failed"]
     return len(ts), len(end), sum(t.get("agent_out") == "pass" for t in end)
@@ -3459,20 +3421,21 @@ def report(tk, name="zcode"):
     return f"{AGENTS[name].label} 试点：派了 {n} 个，结束 {end} 个，一次过 {ok} 个，没跑成（不算成绩）{bad} 个；用量：输入 {g('input')}（缓存 {g('cached')}），输出 {g('output')}。"
 
 def unfit(tk, z, d, owner, ex):
-    """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。能接哪些角色默认是开发类（AUTO_ROLES），配置里 roles 可以改（比如让 agy 接宣发）。"""
+    """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。
+    只看能力边界：没暂停、本机可用、规则文件装得下、云端和定时这类用途撑不撑得住。不看仓库和角色：权限跟成员走（成员已批的范围），
+    没有成员的任务由任务自己的仓库和服务沙箱定。"""
     if why := paused(tk, z.name): return f"{z.label} {why}"   # 更新后自检没过、或正在更新（S8）：谁派的都不接，换别家
     info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
     if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
-    repos = [tk._real(r) for r in z.conf.get("repos") or []]
-    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope") else "这个角色的活不接" if (d.get("role") or "") not in (z.conf.get("roles") or tk.AUTO_ROLES)
+    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope")
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
-            else "这个仓库不在试点里" if "*" not in (z.conf.get("repos") or []) and tk._real(d.get("repo")) not in repos else "本机没装好" if not z.ready() else "")
+            else "本机没装好" if not z.ready() else "")
 
 def movable(tk, t, name="zcode"):
-    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看试点的前端、风险那几条，只看边界。"""
+    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条，只看边界。"""
     info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
     if name != "zcode" or not info.get("configured"): return f"没配 {name}"
     if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
@@ -3496,19 +3459,18 @@ def default_task_choice(tk, d, pm, skip=()):
     return ch
 
 def task_agent_availability(tk, repo=None):
-    """这个项目现在能用的智能体名字（展示用）：本机可用，且仓库在配置范围里。"""
+    """这个项目现在能用的智能体名字（展示用）：本机可用、没暂停。不看仓库（权限跟成员走），repo 留着兼容调用方。"""
     out = []
     for name, cls in AGENTS.items():
         info = profile(tk, name, probe=False)
         if not info.get("usable") or paused(tk, name): continue
-        if repo and not _in_repo(tk, info, repo): continue
         out.append(info.get("label") or getattr(cls, "label", name))
     return out
 
 
 def explicit_agent_error(tk, want, repo=None):
     """点名智能体能不能用。能返回 (规范名, 空串)；不能返回 (空串, 给人看的原因和现在可用的)。
-    空 agent 是“没点名”，绝不进这里；点名的不可用也不在这里改投别家。"""
+    空 agent 是“没点名”，绝不进这里；点名的不可用也不在这里改投别家。只说能力原因：权限跟成员走，不看仓库。"""
     raw = str(want or "").strip()
     name = ALIAS.get(raw.lower())
     if not name:
@@ -3518,7 +3480,6 @@ def explicit_agent_error(tk, want, repo=None):
     bad = ""
     if not cls or not info.get("usable"): bad = refusal(info)
     elif paused(tk, name): bad = paused(tk, name)
-    elif repo and not _in_repo(tk, info, repo): bad = tk.tr("agents.not_in_project")
     if bad:
         avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
         return "", tk.tr("agents.explicit_unavailable", label=info.get("label") or name, why=bad, avail=avail)
@@ -3531,11 +3492,11 @@ def pick(tk, d, pm, owner, ex):
     import re
     want = d.get("agent_req") or d.get("agent") or ""
     def no_choice(why):
-        """试点没选上时，没点名的活按缺省链走；点名的照旧把原因交回派活处。"""
+        """自动选没选上时，没点名的活按缺省链走；点名的照旧把原因交回派活处。"""
         if want: return {}, why
         ch = default_task_choice(tk, d, pm)
         return (ch["fields"], "") if ch.get("fields") else ({}, why)
-    if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走试点的条件，只看边界（4.0）
+    if d.get("member") and want in AGENTS and want != "claude":   # 成员的 Agent 是上级定的：不走自动选的条件，只看边界（4.0）
         z = AGENTS[want](profile(tk, want, probe=False).get("conf") or {})
         why = unfit(tk, z, d, owner, ex)
         if why: return {}, why
@@ -3554,11 +3515,11 @@ def pick(tk, d, pm, owner, ex):
     hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
     if hard: return no_choice(hard)
     if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice("要用更强的模型")
-    if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，试点只拿小活比
+    if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，自动选只拿小活比
     if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice("没跑成的满 5 个，先查原因")
     n, end, ok = stats(tk, name); trial, floor = int(z.conf.get("trial", 10)), float(z.conf.get("min_pass", 0.7))
-    if end >= trial and ok / end < floor: return no_choice(f"试点停了：{end} 个里一次过 {ok} 个，不到 {floor:.0%}")
-    if n >= trial and end < trial: return no_choice("试点名额满了，等结果")
+    if end >= trial and ok / end < floor: return no_choice(f"先不自动派给它：{end} 个里一次过 {ok} 个，不到 {floor:.0%}")
+    if n >= trial and end < trial: return no_choice("先接着的几个还没出结果，等一等")
     if not want:
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
         if re.search(FRONT, where, re.I): return no_choice("前端活")
@@ -3571,7 +3532,7 @@ def pick(tk, d, pm, owner, ex):
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
             "agent_back": {"model": pm["model"], "effort": pm["effort"]},
-            **({"agent_auto": True} if not want else {"agent_auto": False}),   # 点名的是定下来的；没点名、试点条件挑中的是系统自己选的   # 没点名、试点条件挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
+            **({"agent_auto": True} if not want else {"agent_auto": False}),   # 点名的是定下来的；没点名、自动选挑中的是系统自己选的：这家接不了时 tasks.may_switch_agent 才许换别家
             **({"agent_model_owner": True} if d.get("agent_model_owner") else {})}, ""
 
 

@@ -206,7 +206,7 @@ class NoClaudeTask(OC.Harness):
         return {a['name']: a for a in d['agents']}
 
     def configure_devin_outside_project(self):
-        """两家都显式配置；devin 的 repos 写的是另一个项目，所以它可用但不能用于 proj。"""
+        """两家都显式配置；devin 的 repos 写的是另一个项目（老实例留下的名单，已停用：权限跟成员走，不影响它能不能接 proj 的活）。"""
         other = self.e.work / 'elsewhere'; os.makedirs(other, exist_ok=True)
         conf = {
             'agy': {'bin': str(self.fdir / 'agy'), 'model': AGY_MODEL, 'repos': [str(self.e.repo)]},
@@ -350,17 +350,18 @@ class NoClaudeTask(OC.Harness):
         self.assertNotIn('claude', [r['prog'] for r in self.rows()])
         self.assert_blocked_cleanly(ref, 'agy')
 
-    def test_handover_skips_agent_that_cannot_serve_this_project(self):
-        """下一家本身可用，但 repos 名单不含这个项目：不算可交接，不能换过去。"""
+    def test_handover_ignores_stale_repos_list_of_next_agent(self):
+        """下一家本身可用，配置里留着的 repos 名单写的是另一个项目：名单已停用（权限跟成员走），照样算可交接，失败后换过去；文字里不说“可用范围”“试点”。"""
         self.environment('agy', 'devin')
         self.configure_devin_outside_project()
         d = self.agents_default('task_run', 'proj'); self.assertEqual((d['ok'], d['agent']), (True, 'agy'), d)
         self.mode('agy', 'crash')
-        ref, _, _ = self.dispatch_task('下一家不在本项目')
+        ref, _, _ = self.dispatch_task('下一家名单写着别处')
         self.run_task(ref)
-        self.assertEqual(self.attempt_seq(), ['agy'], self.rows())
-        self.assertNotIn('devin', [r['prog'] for r in self.attempts()])
-        self.assert_blocked_cleanly(ref, 'agy')
+        text = self.visible(ref)
+        self.assertIn('完成', self.slash_task(ref, full=False), text)
+        self.assertEqual(self.attempt_seq(), ['agy', 'devin'], self.rows())
+        self.assertNotIn('可用范围', text); self.assertNotIn('试点', text)
 
     # ---------- 3：没有可交接的，干净地卡住 ----------
     def test_all_candidates_failed_blocks_with_tried_agents_and_no_traceback(self):

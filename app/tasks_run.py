@@ -87,7 +87,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         if req_err: return req_err
         new_ag = canon
         if block := tk.may_switch_agent(t, new_ag, named=True): return block   # /model 是有人点的下一家：只受权限范围那一条管
-        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端、不在试点里的仓库……）
+        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端……）
             cls = agents.AGENTS.get(new_ag)
             info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
             conf = info.get("conf") or {}

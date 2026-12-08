@@ -201,7 +201,6 @@ class DefaultAgent(OC.Harness):
     def why_not(a, need):
         out = []
         if not a['usable']: out.append(a['status'])
-        if not a['in_repo']: out.append('not_in_repo')
         if any(not a['caps'][cap] for cap in need): out.append('no_capability')
         return out
     def expect(self, by, purpose='task_run', cfg=None, owner=None, order=()):
@@ -354,31 +353,30 @@ class DefaultAgent(OC.Harness):
         self.assertEqual(d['agent'], 'agy', d)
         self.assertEqual([(s['name'], s['status']) for s in d['skipped']], [('devin', 'not_logged_in')], d)
 
-    # ================= in_repo =================
-    def test_repo_skips_agent_not_in_that_project(self):
-        """带 --repo：可用但不在这个项目名单里的那家跳过（status 是 not_in_repo），落到下一家；不带 --repo 时照选它。"""
+    # ================= in_repo：权限跟成员走，智能体不按仓库划 =================
+    def test_repo_does_not_skip_agent_whose_list_names_elsewhere(self):
+        """带 --repo：可用、但 repos 名单写着别的仓库的那家照选，skipped 里没有它，不算降级（权限跟成员走）；不带 --repo 时一样。"""
         self.set_tasks(agents_order=['agy', 'devin', 'claude'])
         self.set_agents({'agy': self.cfg('agy', AGY_A, [self.other_repo()]), 'devin': self.cfg('devin', FREE, [str(self.e.repo)])}); self.requery()
         by = self.listing('proj')
-        self.assertEqual((by['agy']['usable'], by['agy']['in_repo'], by['devin']['in_repo']), (True, False, True), by)
+        self.assertEqual((by['agy']['usable'], by['agy']['in_repo'], by['devin']['in_repo']), (True, True, True), by)
         d = self.ok(repo='proj')
-        self.assertEqual((d['agent'], d['source'], d['degraded']), ('devin', 'order', False), d)
-        self.assertEqual([(s['name'], s['status']) for s in d['skipped']], [('agy', 'not_in_repo')], d)
+        self.assertEqual((d['agent'], d['source'], d['degraded']), ('agy', 'order', False), d)
+        self.assertEqual(d['skipped'], [], d)
         d = self.ok()
         self.assertEqual((d['agent'], d['skipped']), ('agy', []), d)
 
-    def test_repo_applies_to_owner_and_config_choice_too(self):
-        """主人定的、配置定的那家也要能用于该项目：不在名单里就落到下一步，算降级，why 提到它；不带 --repo 时照选它。"""
+    def test_list_elsewhere_does_not_degrade_owner_and_config_choice(self):
+        """主人定的、配置定的那家：repos 名单写着别的仓库也照选，不算降级，skipped 是空的。"""
         self.set_agents({'agy': self.cfg('agy', AGY_A, [self.other_repo()]), 'devin': self.cfg('devin', FREE, [str(self.e.repo)])}); self.requery()
         by = self.listing('proj')
         self.use('agy')
         d = self.ok(repo='proj')
-        self.assertEqual((d['degraded'], d['skipped'][0]['name'], d['skipped'][0]['status']), (True, 'agy', 'not_in_repo'), d)
-        self.mentions(d['why'], by, 'agy')
+        self.assertEqual((d['agent'], d['source'], d['degraded'], d['skipped']), ('agy', 'owner', False, []), d)
         self.check(d, self.expect(by, owner='agy'), by)
         self.cmd('/agents use auto'); self.set_tasks(default_agent='agy')
         d = self.ok(repo='proj')
-        self.assertEqual((d['source'], d['degraded'], d['skipped'][0]['name'], d['skipped'][0]['status']), ('order', True, 'agy', 'not_in_repo'), d)
+        self.assertEqual((d['agent'], d['source'], d['degraded'], d['skipped']), ('agy', 'config', False, []), d)
         d = self.ok()
         self.assertEqual((d['agent'], d['source'], d['degraded']), ('agy', 'config', False), d)
 
