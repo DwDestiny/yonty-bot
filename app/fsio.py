@@ -116,10 +116,10 @@ def _jvalue(text, i):
 def _jobject(text, i):
     start = i
     i += 1
-    members = []
+    entries = []
     while True:
         i = _jws(text, i)
-        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "members": members}
+        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "entries": entries}
         ks = i
         if i >= len(text) or text[i] != '"': raise ValueError("JSON object key is missing")
         ke = _jstring(text, i)
@@ -127,10 +127,10 @@ def _jobject(text, i):
         i = _jws(text, ke)
         if i >= len(text) or text[i] != ":": raise ValueError("JSON object colon is missing")
         val = _jvalue(text, i + 1)
-        members.append({"key": key, "key_start": ks, "value": val})
+        entries.append({"key": key, "key_start": ks, "value": val})
         i = _jws(text, val["end"])
         if i < len(text) and text[i] == ",": i += 1; continue
-        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "members": members}
+        if i < len(text) and text[i] == "}": return {"kind": "object", "start": start, "end": i + 1, "close": i, "entries": entries}
         raise ValueError("JSON object is not closed")
 
 
@@ -177,7 +177,7 @@ def _jpatch_text(text, updates):
     def patch_obj(node, current, upd, depth):
         missing = []
         for key, val in upd.items():
-            found = [m for m in node["members"] if m["key"] == key]
+            found = [m for m in node["entries"] if m["key"] == key]
             if not found:
                 missing.append((key, val)); continue
             member, old = found[-1], (current or {}).get(key)
@@ -190,7 +190,7 @@ def _jpatch_text(text, updates):
         pad = (" " * unit if isinstance(unit, int) else unit) * (depth + 1)
         closepad = (" " * unit if isinstance(unit, int) else unit) * depth
         parts = [json.dumps(k, ensure_ascii=False) + ": " + _jrender(v, depth + 1, unit) for k, v in missing]
-        first = node["members"][0] if node["members"] else None
+        first = node["entries"][0] if node["entries"] else None
         leading = text[node["start"] + 1:first["key_start"]] if first else text[node["start"] + 1:node["close"]]
         pretty = "\n" in leading or "\r" in leading
         if not first:
