@@ -372,6 +372,15 @@ class LeadCmdTest(Base):
             ins = [x for t in self.t.all_tasks() if t.get('member') == n for x in self.t.inbox_items(t['id'])]
             self.assertEqual([(x['kind'], x['text'], x['owner']) for x in ins], [('指令', '两边都看一下', True), ('留言', f'给{n}的背景', False)], n)
 
+    def test_handoff_internal_error_is_plain_result_why_next(self):
+        first = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        ev = self.e.ev('请接手这件事')
+        res = '好\n' + self.b.team.rec_line({'op': 'handoff', 'to': first, 'text': '背景'})
+        with mock.patch.object(self.t.members, 'deliver', side_effect=KeyError('boom')):
+            out = self.b.handover(ev, res)
+        self.assertIn('转交没办成', out); self.assertIn('原因', out); self.assertIn('/status log', out)
+        self.assertNotIn('KeyError', out); self.assertNotIn('请看日志', out)
+
     def test_small_task_done_goes_only_to_the_upper_member(self):
         """原 test_small_task_done_is_absorbed：下级（上级是成员）的任务做完，回报只进上级成员的收件箱，不发主人、不叫醒主控。"""
         self.wake_lead(); lt = self.e.lead_task()

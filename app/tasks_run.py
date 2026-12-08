@@ -38,7 +38,7 @@ def parse_tier(words):
     for w in words:
         lw = w.strip().lower()
         if not lw: continue
-        if lw in ("默认", "default", "reset"): out = {"agent": "", "model": "", "effort": ""}; continue
+        if tk.i18n.canon("reset", w) or lw == "reset": out = {"agent": "", "model": "", "effort": ""}; continue
         if lw in tk.EFFORTS: out["effort"] = lw; continue
         ag = agents.ALIAS.get(lw)
         if ag: out["agent"] = ag; continue

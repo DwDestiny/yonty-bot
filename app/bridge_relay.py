@@ -71,7 +71,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         if rec["op"] == "drop-plan":   # 名称、理由按字段
             arg = f"{rec['project']} {rec['name']}" if rec.get("project") else rec["name"]
             try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, own, told, idem)
-            except Exception as x: br.log.exception("plan drop failed"); e, say = f"出错了（{type(x).__name__}）", ""
+            except Exception as x: br.log.exception("plan drop failed"); e, say = tasks.tr("error.internal_short"), ""
             if e: bad.append(f"撤方案 {rec['name']}：{e}，没撤")
             if say: keep.append(f"（{say}。）")
             continue
@@ -85,7 +85,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
         try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
-        except Exception as x: br.log.exception("ctl failed"); e = f"出错了（{type(x).__name__}）"
+        except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
         if e: bad.append(f"[{what}] {tasks.ref(t)}：{e}，没办"); continue

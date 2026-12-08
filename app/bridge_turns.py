@@ -412,7 +412,7 @@ def service_run(line):
             return acts.request(tasks._me(), argv[0], acts.parse_params(argv[1:]), me, None, direct=True)[1]
         return f"不认识的命令 {name}：只有 diag、mr、act。"
     except SystemExit as e: return f"没办成：{e.code if isinstance(e.code, str) else '参数不对'}"
-    except Exception as e: return f"没办成：{e or type(e).__name__}"
+    except Exception: return tasks.tr("error.controller", next=tasks.tr("error.next_owner"))
 
 
 def service_once(line, sess, turn, used):
@@ -755,13 +755,13 @@ def handle(ev):
         br.reply(ev, "好，翻篇了，新话题请讲。", False); return
     try: sr = br.service_command(ev)
     except Exception:
-        br.log.exception("service command failed"); sr = "命令出岔子了，请看日志。"
+        br.log.exception("service command failed"); sr = br.internal_error(ev, "service_command")
     if sr is not None:
         br.reply(ev, sr, in_thread); return
     if br.TASKS_ON:
         try: tr = br.task_command(ev)
         except Exception:
-            br.log.exception("task command failed"); tr = "任务命令出岔子了，请看日志。"
+            br.log.exception("task command failed"); tr = br.internal_error(ev, "task_command")
         if tr is not None:
             br.reply(ev, tr, in_thread); return
     if br.AMB["enabled"] and ev.get("channel") == "feishu" and ev.get("chat_type") != "p2p" and br.is_owner(ev):
@@ -797,7 +797,7 @@ def handle(ev):
         result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
     except Exception as e:
         br.log.exception("handle failed")
-        result = f"出岔子了：{type(e).__name__}，请看日志。"
+        result = br.internal_error(ev, "controller")
     if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
     cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
     if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
@@ -831,7 +831,7 @@ def run_marks(ev, result, steps):
     for what, fn in steps:
         try: result = fn(result)
         except Exception:
-            br.log.exception("%s failed", what); result += f"\n\n（{what}没成，请看日志。）"
+            br.log.exception("%s failed", what); result += "\n\n" + br.internal_error(ev, "controller")
     return result
 
 

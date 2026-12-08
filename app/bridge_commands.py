@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -31,6 +31,12 @@ def owner_ref(channel):
 def owner_as(to_owner):
     """对主人说话时怎么称呼主人：主人私聊里用“你”；同事、群和智能体面前用“主人”这个角色称呼。"""
     return tasks.tr("common.you") if to_owner else tasks.plabel("actor", "owner")
+
+
+def internal_error(ev, kind):
+    """IM 用户可见的内部错误统一格式：结果、为什么、下一步；不暴露异常类名和堆栈。"""
+    nxt = tasks.tr("error.next_owner" if br.is_owner(ev) else "error.next_mate")
+    return tasks.tr("error." + kind, next=nxt)
 
 
 def owner_refusal(thing, kind="use"):
@@ -698,7 +704,7 @@ def project_init_command(ev, text, owner):
     try: ok, msg = M.command(tk, "project", {"do": "set", "project": proj, "member": shown}, ctx)
     except Exception as e:
         br.log.exception("project lead assignment failed")
-        ok, msg = False, f"{type(e).__name__}"
+        ok, msg = False, tasks.tr("error.internal_short")
     if ok:
         return tasks.tr("project_init.success", project=proj, name=shown, repo=br.display_path(repo)) + ((" " if tasks.LANG == "en" else "") + tasks.tr("member.auto_named", name=shown) if auto else "")
     try: rolled = M.rollback_add(tk, made.get("name", name), made.get("created") or 0)
@@ -716,7 +722,7 @@ def usage_text():
         info = ag.profile(tasks._me(), name, probe=False)
         if name != "claude" and not (info.get("configured") or info.get("discovered")): continue
         try: u = cls(info.get("conf") or {}).usage(tasks)
-        except Exception as e: u = {"ok": False, "windows": [], "note": f"查的时候出错（{type(e).__name__}）"}
+        except Exception as e: u = {"ok": False, "windows": [], "note": tasks.tr("error.internal_short")}
         lab = getattr(cls, "label", name)
         if not u.get("ok"): out.append(f"{lab}：{u.get('note') or '查不到'}"); continue
         out.append(f"{lab}：" + "；".join(f"{w['name']} 剩 {round(w['left'] * 100)}%" + (f"（{tasks.tzfmt('%m-%d %H:%M', w['resets_at'])} 刷新）" if w.get("resets_at") else "") for w in u["windows"]))
@@ -726,10 +732,12 @@ def usage_text():
 def model_command(args, private=True):
     """/model：看或换主控、某个任务用的智能体、模型、思考档。服务自己办，不花额度。"""
     if not args:
+        ctrl_key = next(iter(tasks.RUNTIME_LAYERS))
         def line(n):
-            if n != "主控": return f"{n}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
+            shown = tasks.plabel("layer", "ctrl") if n == ctrl_key else n
+            if n != ctrl_key: return f"{shown}：{tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))}"
             eff = br.ctrl_effective()
-            return f"{n}：{tasks.tier_label(eff['runtime'])}" if eff.get("ok") else tasks.tr("model.ctrl_no_agent")
+            return f"{shown}：{tasks.tier_label(eff['runtime'])}" if eff.get("ok") else tasks.tr("model.ctrl_no_agent")
         live = [f"{tasks.ref(t)}：{tasks.model_label(t)}" for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
         yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
@@ -737,13 +745,13 @@ def model_command(args, private=True):
             if not info["usable"]: no.append(f"{cls.label}（{name}）"); continue
             if getattr(cls, "builtin", False): yes.append(f"{cls.label}（{name}）"); continue
             yes.append(f"{cls.label}（{name}，{'配置模型 ' if info.get('model_source') == 'config' else ''}{info['model']}" + "）")
-        return "\n".join([line("主控")] + (["在干的任务："] + live if live else [])
+        return "\n".join([line(ctrl_key)] + (["在干的任务："] + live if live else [])
                           + ["能选的智能体：", "可用：" + "、".join(yes), "还没配置：" + ("、".join(no) if no else "没有"),
                              f"Claude 模型别名：{'、'.join(tasks.MODELS)}（也可以写 claude- 开头的完整名字）",
                              f"思考档：{'、'.join(tasks.EFFORTS)}",
-                             f"换：{br.BT}/model 主控 opus xhigh{br.BT}、{br.BT}/model 短名#N agy{br.BT}、{br.BT}/model 主控 默认{br.BT}"])
+                             tasks.tr("model.usage")])
     who, rest = args[0], args[1:]
-    if who.lower() == "controller": who = "主控"
+    if tasks.i18n.canon("layer", who) == "ctrl": who = next(iter(tasks.RUNTIME_LAYERS))
     mem = tasks.members.by_name(tasks._me(), who)
     if mem and mem.get("status") == "active" and who not in tasks.RUNTIME_LAYERS:
         if not private: return "给成员定模型只能在主人私聊里发。"
@@ -777,7 +785,8 @@ def model_command(args, private=True):
         if ag and ag != "claude" and "effort" not in kv and not cur["effort"] and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         r = tasks.set_runtime(tasks.RUNTIME_LAYERS[who], br.OWNER_NAME, "主人用 /model 换的", **kv)
         shown = br.ctrl_effective()
-        out = f"{who}换成 {tasks.tier_label(shown['runtime'])}，下一轮生效。" if shown.get("ok") else tasks.tr("model.reset_default", who=who)
+        disp_who = tasks.plabel("layer", "ctrl") if who in tasks.RUNTIME_LAYERS else who
+        out = f"{disp_who}换成 {tasks.tier_label(shown['runtime'])}，下一轮生效。" if shown.get("ok") else tasks.tr("model.reset_default", who=disp_who)
         prefix = ""
         if kv.get("agent") == "":
             if shown.get("ok"):
@@ -791,7 +800,7 @@ def model_command(args, private=True):
             prefix = BACK_CLAUDE
         return prefix + out
     t, cands = tasks.resolve(who, tasks.all_tasks())
-    if not t: return br.ambiguous(who, cands) if len(cands) > 1 else f"没有 {who}：写 主控，或任务的 短名#N"
+    if not t: return br.ambiguous(who, cands) if len(cands) > 1 else tasks.tr("model.no_target", target=who, ctrl=tasks.plabel("layer", "ctrl"))
     before = t.get("agent") or "claude"
     e = br.ctl_retier(t, " ".join(rest), "主人用 /model 换的", br.OWNER_NAME, False)
     if e: return e
@@ -837,15 +846,30 @@ def service_command(ev):
     if re.match(r"^/(updates|decide|retro)(\s|$)", text):
         if not owner: return br.owner_refusal(text.split()[0])
         if ev.get("chat_type") != "p2p": return "请在私聊里发。"
-        if text.startswith("/decide"): return dm.report("ambient", dm.conf(br.CFG.get("decide"), "ambient")) + "\n" + dm.report_task({t["id"]: t for t in tasks.all_tasks()}, dm.conf(br.CFG.get("decide"), "task"))
+        if text.startswith("/decide"):
+            arg = text[len("/decide"):].strip().lower()
+            if arg not in ("", "detail"): return tasks.tr("help.usage.decide")
+            if arg == "detail": return dm.report("ambient", dm.conf(br.CFG.get("decide"), "ambient")) + "\n" + dm.report_task({t["id"]: t for t in tasks.all_tasks()}, dm.conf(br.CFG.get("decide"), "task"))
+            lines = [tasks.tr("decide.summary_head")]
+            for point in ("ambient", "task"):
+                cfg = dm.conf(br.CFG.get("decide"), point)
+                mode = cfg.get("mode") or "off"
+                lines.append("· " + tasks.tr("decide." + point) + "：" + tasks.tr("decide.mode." + mode) + "。" + tasks.tr("decide.mean." + ("off" if mode == "off" else mode + "." + point)))
+            return "\n".join(lines + [tasks.tr("decide.detail_hint")])
         if text.startswith("/retro"):
-            m = re.match(r"^/retro(?:\s+(复盘))?(?:\s+(\d+))?\s*$", text)
-            if not m: return "用法：/retro [天数] 看数据；/retro 复盘 [天数] 让模型分析一次"
-            days = max(1, min(365, int(m.group(2) or retro.conf(br.CFG)["days"])))
-            if m.group(1):
+            parts, analyze, full, days, bad = text.split()[1:], False, False, None, False
+            for w in parts:
+                if tasks.i18n.canon("review", w): analyze = True
+                elif tasks.i18n.canon("scope", w) == "all": full = True
+                elif w.isdigit() and days is None: days = int(w)
+                else: bad = True
+            if bad: return tasks.tr("retro.usage")
+            days = max(1, min(365, days or retro.conf(br.CFG)["days"]))
+            if analyze:
                 if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return br.retro_run(days)
                 return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
-            return retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days)
+            out = retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days, full=full)
+            return out if full else out + "\n" + tasks.tr("retro.summary_hint")
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")

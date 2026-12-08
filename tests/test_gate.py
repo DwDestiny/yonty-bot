@@ -288,7 +288,8 @@ class MarksTest(Base):
         self.assertEqual([k for k, _, _ in R.rework_items([(t, ev, ib, '')], {'7:4': '下一步'})], ['7:3'])
         self.assertEqual(R.parse_labels('标 7:3 做错\n标 9:9 做错\n标 7:4 乱写', ['7:3', '7:4']), {'7:3': '做错'})
         xs = R.pick([(t, ev, ib, '/nope')], {'7:4': '下一步'}, 1, now=100); out = R.report(xs, 1)
-        self.assertIn('返工 1 轮（另有 1 轮', out); self.assertIn('开发·sonnet·high：1 个', out); self.assertIn('样本少', out)
+        self.assertIn('返工 1 轮（另有 1 轮', out); self.assertNotIn('开发·sonnet·high：1 个', out, '默认只给人话摘要')
+        full = R.report(xs, 1, full=True); self.assertIn('开发·sonnet·high：1 个', full); self.assertIn('样本少', full)
         self.assertEqual(R.pick([(dict(t, schedule='s'), ev, ib, '')], {}, 1, now=100), [])
 
     def test_retro_weekly_once_and_enough(self):
@@ -300,7 +301,12 @@ class MarksTest(Base):
 
     def test_retro_command_owner_private_only(self):
         ev = lambda **k: dict({'channel': 'feishu', 'sender_id': self.b.OWNER_OPEN_ID, 'chat_type': 'p2p', 'chat_id': 'oc_p', 'message_id': 'm', 'content': '/retro 3', 'text': '/retro 3', 'message_type': 'text'}, **k)
-        self.assertIn('最近 3 天', self.b.service_command(ev())); self.assertIn('私聊', self.b.service_command(ev(chat_type='group')))
+        out = self.b.service_command(ev())
+        self.assertIn('最近 3 天', out); self.assertIn('/retro full', out); self.assertNotIn('按角色、模型、思考等级', out)
+        t = self.run_task(title='甲', cost=1); self.t.event(t['id'], 'done', '好'); self.t.update(t['id'], _force=True, status='done')
+        full = self.b.service_command(ev(text='/retro full 3', content='/retro full 3'))
+        self.assertIn('按角色、模型、思考等级', full)
+        self.assertIn('私聊', self.b.service_command(ev(chat_type='group')))
         self.assertIn('只有', self.b.service_command(ev(sender_id='ou_x')))
 
     def test_feishu_fields_from_events(self):

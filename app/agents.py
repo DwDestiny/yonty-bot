@@ -1483,7 +1483,7 @@ def agy_acp(argv, stdin, stdout):
     except acp.AcpError as e:
         fail(config_changed[0] or posthoc_cancel[0] or acp_reason(e))
     except (OSError, ValueError) as e:
-        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error"))
     finally:
         try: client.close(sidbox[0], cancel=not done[0])
         finally:

@@ -106,17 +106,18 @@ def part_of(t):
     return ("负责人" if t.get("lead") else "评审" if t.get("role") == "评审" else "另开" if t.get("extra")
             else "老方案的收口" if t.get("closing") else "老方案的开发" if t.get("plan") else "不在方案里")
 
-def report(xs, days):
+def report(xs, days, full=False):
     if not xs: return f"最近 {days} 天没有结束的任务。"
     c = Counter()
     for _, f in xs: c.update(f["causes"])
     n, cost = len(xs), lambda ts: sum(t.get("cost") or 0 for t in ts)
     total = cost(t for t, _ in xs) or 1
     op, cr = [t for t, _ in xs if "opus" in (t.get("model") or "")], [t for t, _ in xs if t.get("craft")]
-    return "\n".join([f"最近 {days} 天结束 {n} 个任务：一次过 {sum(f['clean'] for _, f in xs)}，没做成 {sum(t['status'] != 'done' for t, _ in xs)}，返工 {sum(f['redo'] for _, f in xs)} 轮（另有 {sum(f['next'] for _, f in xs)} 轮是正常下一步，不算），花费 {sum(t.get('cost') or 0 for t, _ in xs):.1f} 美元当量。",
-                      "返工原因（按轮，一轮可有几个）：" + ("、".join(f"{a} {b}" for a, b in c.most_common()) or "无"),
-                      f"用 Opus 的 {len(op)} 个，占花费 {cost(op) / total:.0%}；写了“画面:”、从 Opus 起步的 {len(cr)} 个，占花费 {cost(cr) / total:.0%}。",
-                      "按角色、模型、思考等级："] + table(xs, lambda t: f"{t.get('role') or '没写角色'}·{t.get('model') or '默认'}·{t.get('effort') or '默认'}")
+    head = [f"最近 {days} 天结束 {n} 个任务：一次过 {sum(f['clean'] for _, f in xs)}，没做成 {sum(t['status'] != 'done' for t, _ in xs)}，返工 {sum(f['redo'] for _, f in xs)} 轮（另有 {sum(f['next'] for _, f in xs)} 轮是正常下一步，不算），花费 {sum(t.get('cost') or 0 for t, _ in xs):.1f} 美元当量。",
+            "返工原因（按轮，一轮可有几个）：" + ("、".join(f"{a} {b}" for a, b in c.most_common()) or "无"),
+            f"用 Opus 的 {len(op)} 个，占花费 {cost(op) / total:.0%}；写了“画面:”、从 Opus 起步的 {len(cr)} 个，占花费 {cost(cr) / total:.0%}。"]
+    if not full: return "\n".join(head)
+    return "\n".join(head + ["按角色、模型、思考等级："] + table(xs, lambda t: f"{t.get('role') or '没写角色'}·{t.get('model') or '默认'}·{t.get('effort') or '默认'}")
                      + ["按方案里的分工："] + table(xs, part_of) + ["按项目："] + table(xs, lambda t: t.get("project") or "（无）"))
 
 def review_prompt(now_text, prev_text, samples):

@@ -162,6 +162,16 @@ class RouteTest(DirectBase):
             self.assertTrue(any(('你是不是想用' if text == '/hepl' else '/help') in x for x in replies), (text, replies))
             self.assertEqual(len(self.e.streams), n, text)
 
+    def test_service_command_error_is_plain_result_why_next(self):
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        with unittest.mock.patch.object(self.b, 'service_command', side_effect=TypeError('boom')):
+            self.say('/status')
+        text = '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
+        self.assertIn('这条命令服务没办成', text); self.assertIn('原因', text); self.assertIn('/status log', text)
+        self.assertNotIn('TypeError', text); self.assertNotIn('请看日志', text)
+
+
 class WelcomeMigrationTest(TB.ProductThreadsCase):
     """从旧版本升级上来的实例：启动时已经有主人聊天、成员档案或任务，就把“已欢迎”补上，第一条私聊不刷新手引导。"""
 

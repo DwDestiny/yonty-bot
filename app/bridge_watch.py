@@ -939,7 +939,7 @@ def retro_label(rows):
 def _retro_data_only(rows, days):
     """没有能做分析的智能体：只给数据统计，开头写明原因和下一步。"""
     labels = br.load(br.RETRO_LABELS, {})
-    head = retro.report(retro.pick(rows, labels, days), days)
+    head = retro.report(retro.pick(rows, labels, days), days, full=True)
     return f"{tasks.tr('retro.no_agent')}\n\n{head}"
 
 
@@ -952,12 +952,12 @@ def retro_run(days):
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
     prev = [x for x in prev if x[1]["end"] <= now - days * 86400]
-    head = retro.report(xs, days)
+    head = retro.report(xs, days, full=True)
     if not xs: return head
     ids = {t["id"] for t, _ in xs}
     ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
-    prompt = retro.review_prompt(head, retro.report(prev, days), ex)
+    prompt = retro.review_prompt(head, retro.report(prev, days, full=True), ex)
     try: say = br.retro_ask(prompt, "opus")
     except br.RetroNoAgent: return _retro_data_only(rows, days)
     except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"
