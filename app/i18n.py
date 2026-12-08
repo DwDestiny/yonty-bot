@@ -836,6 +836,7 @@ TEXT = {
     "agents.zero_report_missing": {"zh": "{agent} 的看护进程没报上被测程序的进程组，不能确认围栏边界；这一轮按没跑成交回", "en": "the supervisor of {agent} did not report the tested program's process group, so the fence boundary cannot be confirmed; this turn is reported as not finished"},
     "agents.none_available": {"zh": "没有", "en": "none"},
     "agents.auto_dev_roles_only": {"zh": "自动选只接开发的活", "en": "auto-selection only takes development work"},
+    "agents.report": {"zh": "{label}：派了 {n} 个，结束 {end} 个，一次过 {ok} 个，没跑成（不算成绩）{bad} 个；用量：输入 {input}（缓存 {cached}），输出 {output}。", "en": "{label}: {n} dispatched, {end} finished, {ok} passed first time, {bad} did not run (not counted); usage: input {input} (cached {cached}), output {output}."},
     "agents.explicit_unknown": {"zh": "点名要 {name}，但没有这个智能体。现在可用于这个项目的有：{avail}。", "en": "{name} was explicitly requested, but there is no such agent. Available for this project: {avail}."},
     "agents.explicit_unavailable": {"zh": "点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。", "en": "{label} was explicitly requested, but {why}. Available for this project: {avail}."},
     "agents.task_out_of_scope": {"zh": "这件活不在它的接手范围里", "en": "this task is outside what it can take"},

@@ -620,6 +620,13 @@ class TaskTest(unittest.TestCase):
         self.assertIn('私聊', sc('/upgrade'))
         self.assertIsNone(sc('/statusx'), 'typo 候选由 task_command 统一给，service_command 本身仍只认准确命令')
         self.assertIsNone(sc('随便聊聊'))
+
+    def test_status_log_reports_auto_pick_without_trial_wording(self):
+        """/status log 里自动选的成绩写“<家>：派了 N 个……”，不说“试点”“可用范围”：接活和权限都不按智能体划。"""
+        self.new_task(agent_first='zcode', agent_out='pass', status='done')
+        out = self.b.service_command(self.ev('/status log', chat_type='p2p'))
+        self.assertIn('ZCode：派了 1 个，结束 1 个，一次过 1 个', out)
+        self.assertNotIn('试点', out); self.assertNotIn('可用范围', out)
         tc = lambda text: self.b.task_command(self.ev(text, chat_type='p2p'))
         self.assertIsNone(tc('/hepl'))
         self.assertTrue(any('/help' in text and '你是不是想用' in text for _, text, _ in self.sent), self.sent)
@@ -1896,6 +1903,13 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         self.assertEqual(out.splitlines()[1], 'Waiting for people:')
         self.assertEqual(out.splitlines()[-1], f'Recently finished: proj#4 {self.t.LABEL["done"]} old job')
         self.assertIsNone(re.search(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]', out), out)
+
+    def test_status_log_reports_auto_pick_in_english(self):
+        """/status log 里自动选的成绩那句跟着实例语言走：英文实例写“ZCode: 1 dispatched …”，不说 pilot。"""
+        self.e.task(title='auto-picked job', agent_first='zcode', agent_out='pass', status='done')
+        out = self.b.service_command(self.e.ev('/status log', chat_type='p2p'))
+        self.assertIn('ZCode: 1 dispatched, 1 finished, 1 passed first time, 0 did not run (not counted); usage: input 0 (cached 0), output 0.', out)
+        self.assertNotIn('试点', out); self.assertNotIn('pilot', out.lower())
 
 
 class TaskNotFoundTest(unittest.TestCase):

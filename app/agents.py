@@ -3418,7 +3418,8 @@ def report(tk, name="zcode"):
     us = [t["agent_usage"] for t in tk.all_tasks() if t.get("agent_first") == name and t.get("agent_usage")]
     g = lambda k: sum(u.get(k) or 0 for u in us)
     bad = sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name)
-    return f"{AGENTS[name].label} 试点：派了 {n} 个，结束 {end} 个，一次过 {ok} 个，没跑成（不算成绩）{bad} 个；用量：输入 {g('input')}（缓存 {g('cached')}），输出 {g('output')}。"
+    return tr("agents.report", getattr(tk, "LANG", "zh"), label=AGENTS[name].label, n=n, end=end, ok=ok, bad=bad,
+              input=g('input'), cached=g('cached'), output=g('output'))
 
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。

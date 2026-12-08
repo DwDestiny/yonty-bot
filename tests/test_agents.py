@@ -315,7 +315,8 @@ class AgentTest(unittest.TestCase):
         r = subprocess.run(['git', '-C', str(self.e.repo), 'ls-remote', '--heads', 'origin', t['branch']], capture_output=True, text=True).stdout
         self.assertIn(t['branch'], r, '沙箱里没有凭据，由服务推分支')
         self.assertNotIn('GLM-5.4', self.t.sibling(t).get('heads') or {}, '不能分叉的会话不当负责人会话')
-        self.assertIn('一次过 1 个', self.t.agents.report(self.t._me()))
+        rep = self.t.agents.report(self.t._me())
+        self.assertIn('一次过 1 个', rep); self.assertNotIn('试点', rep)
 
     def test_failed_verify_hands_over_with_summary(self):
         t = self.go('bad')
