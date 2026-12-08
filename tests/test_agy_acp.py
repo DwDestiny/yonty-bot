@@ -537,6 +537,23 @@ class AgyAcpTransportTest(Base):
         self.assertEqual(out[-1]['result']['status'], 'ERROR')
         self.assertIn('上级目录里有别的 agy 配置', out[-1]['result']['error'], out[-1])
 
+    def test_home_agy_config_outside_the_repo_does_not_deny_permission(self):
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        outer = tempfile.TemporaryDirectory(prefix='yb-agy-home-test-'); self.addCleanup(outer.cleanup)
+        home = Path(outer.name) / 'home'; repo = home / 'repo'; ws = repo / 'sub' / 'ws'
+        ws.mkdir(parents=True)
+        (home / '.agents').mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (ws / '.agents' / 'rules').mkdir(parents=True)
+        (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
+        (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
+        os.environ['YB_AGY_WORKSPACE'] = str(ws)
+        os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(agents._agy_config_hashes(str(ws)))
+        rc, out, err = self.invoke(mode='tool', cwd=str(ws))
+        self.assertEqual(self.outcome()['optionId'], 'yes', (out[-1], err))
+        self.assertEqual(out[-1]['result']['status'], 'SUCCESS', out[-1])
+
     def test_permission_denies_in_zero_turn(self):
         self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])
         self.assertEqual(self.outcome()['optionId'], 'no')
