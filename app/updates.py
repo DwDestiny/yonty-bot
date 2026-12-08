@@ -230,7 +230,7 @@ def use_claude(v):
     keep = {claude_dir(v), os.path.dirname(os.path.dirname(old)) if old.startswith(BASE) else ""}
     vs = sorted((x for x in os.listdir(BASE) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)
     old_dirs = [claude_dir(x) for x in vs[:-KEEP]]
-    pinned = pinned_dirs(old_dirs) if pinned_dirs else set()   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删
+    pinned = pinned_dirs(old_dirs) if pinned_dirs else None   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删；没接上查钉住的函数（不在服务里）就是查不了，一个都不删
     for d in old_dirs:
         if pinned is not None and d not in keep and d not in pinned: shutil.rmtree(d, ignore_errors=True)
 

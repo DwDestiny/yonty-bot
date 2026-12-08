@@ -1218,6 +1218,18 @@ class TaskPinTest(Base):
         os.remove(bins['2.2.0'])
         self.assertEqual(runner()['bin'], os.path.realpath(self.orig['claude']), '在用的那一份文件没了：照原来的查法')
 
+    def test_claude_code_cleanup_keeps_everything_when_pinned_dirs_cannot_be_checked(self):
+        """续做 2：Claude Code 的清理（只留两代）跟别的家同一规矩——查不了还有哪些任务钉着就一个都不删。不在服务里用 updates.py（没人接查钉住的函数）
+        就是查不了；以前当成“没有任务钉着”，任务钉住的那一版第二次换版就被删掉，下一轮静默换成新版。"""
+        up = self.b.updates; real, orig = up.pinned_dirs, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        up.pinned_dirs = None; self.addCleanup(setattr, up, 'pinned_dirs', real)
+        bins = self.claude_bins(('2.1.0', '2.2.0', '2.3.0', '2.4.0'))
+        up.use_claude('2.1.0'); up.use_claude('2.2.0'); up.use_claude('2.3.0')
+        self.assertTrue(all(os.path.exists(p) for v, p in bins.items() if v != '2.4.0'), '查不了：一个都不删')
+        up.pinned_dirs = real   # 服务里 bridge 接上的那一个
+        up.use_claude('2.4.0')
+        self.assertEqual({v for v, p in bins.items() if os.path.exists(p)}, {'2.3.0', '2.4.0'}, '查得了、没有任务钉着：照常只留两代')
+
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
     ('用户名', '小王'), ('群 ID', 'oc_secret_group'), ('用户 ID', 'ou_secret_user'), ('@用户名', '@xiaowang'),
