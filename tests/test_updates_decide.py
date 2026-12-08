@@ -173,6 +173,22 @@ class DecideTest(Base):
             self.assertEqual(len(cm.output), 1)
             self.assertIn(f'backend {backend}', cm.output[0]); self.assertIn(path, cm.output[0]); self.assertIn('using rules', cm.output[0])
 
+    def test_secret_written_into_key_file_is_redacted_everywhere(self):
+        """误把密钥本身写进 key_file：日志、key_missing 信息、/status 都不许带出原值，只留 [略]。"""
+        secret = 'sk-live-abcdef0123456789abcdef0123456789'
+        cfg = {'backend': 'jev', 'key_file': secret, 'timeout': 1}
+        with self.assertLogs(self.d.log, level='WARNING') as cm:
+            r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], dict(cfg))
+        self.assertEqual((r['option'], r['error']), ('叫醒', ''))
+        self.assertTrue(cm.output, '退回要记一行日志')
+        for line in cm.output: self.assertNotIn(secret, line, '日志不许带密钥原文')
+        self.assertIn('[略]', cm.output[0])
+        info = self.d.key_missing(cfg)
+        self.assertIsNotNone(info); self.assertNotIn(secret, json.dumps(info, ensure_ascii=False)); self.assertIn('[略]', info['path'])
+        self.b.CFG['decide'].update(backend='jev', key_file=secret)
+        st = self.b.status_text(self.e.ev('/status'))
+        self.assertNotIn(secret, st, '/status 不许带密钥原文'); self.assertIn('没配钥匙', st)
+
     def test_status_shows_missing_key_fallback_and_how_to_fix(self):
         path = str(self.e.base / 'missing-jev-key')
         self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))

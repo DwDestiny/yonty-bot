@@ -49,7 +49,8 @@ def key_required(cfg):
     return backend_of(cfg) in KEYED
 
 def _key_info(cfg, why):
-    return {"backend": backend_of(cfg), "path": key_path(cfg), "why": why}
+    """要进日志、/status、/status log 的钥匙信息：路径和原因先过 clean，误把密钥本身写进 key_file 也不外露。"""
+    return {"backend": backend_of(cfg), "path": clean(key_path(cfg)), "why": clean(why)}
 
 def _read_key(cfg):
     path = key_path(cfg)
