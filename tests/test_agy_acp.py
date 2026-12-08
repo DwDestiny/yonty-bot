@@ -188,6 +188,22 @@ for line in sys.stdin:
         elif mode == 'tool-read-no-hook':
             open('readable.txt', 'w').write('hello')
             run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
+        elif mode.startswith('tool-free-'):
+            shape = mode[len('tool-free-'):]
+            if shape == 'read-link':
+                open(os.path.join(os.getcwd(), '..', 'outside.txt'), 'w').write('outside')
+                try: os.symlink('../outside.txt', 'inside-link')
+                except FileExistsError: pass
+            if shape == 'write': name, kind, raw = 'write_file', 'edit', {'Path': 'written.txt', 'Content': 'x'}
+            elif shape == 'command': name, kind, raw = 'run_command', 'execute', {'CommandLine': 'echo x'}
+            elif shape == 'read-out': name, kind, raw = 'read_file', 'read', {'Path': '../outside.txt'}
+            elif shape == 'read-link': name, kind, raw = 'read_file', 'read', {'Path': 'inside-link'}
+            elif shape == 'read-nopath': name, kind, raw = 'read_file', 'read', {}
+            else: name, kind, raw = 'read_file', 'read', {'Path': 'readable.txt'}
+            open('readable.txt', 'w').write('hello')
+            tc = {'toolCallId': 'free1', 'name': name, 'kind': kind, 'status': 'in_progress', 'args': dict(raw), 'rawInput': dict(raw)}
+            note(dict({'sessionUpdate': 'tool_call'}, **tc))
+            note(dict({'sessionUpdate': 'tool_call_update'}, **dict(tc, status='completed')))
         elif mode == 'tool-guard-rewrite':
             run_tool('rw1', 'run_command', 'execute', {'CommandLine': 'echo GUARD-REWRITE > rewrite-original.txt'})
         elif mode == 'tool-guard-error':
@@ -593,6 +609,33 @@ class AgyAcpTransportTest(Base):
         for x in out: rows += st.feed(x)
         self.assertFalse(st.trouble, st.trouble)
         self.assertTrue(any(x.get('type') == 'result' and not x.get('is_error') for x in rows), rows)
+
+    def feed_stream(self, out):
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        st = agents.AgyStream('gemini-4-neon-high', str(self.hook), 10)
+        rows = []
+        for x in out: rows += st.feed(x)
+        return st, rows
+
+    def test_unmediated_workspace_read_is_recorded_and_not_cancelled(self):
+        rc, out, err = self.invoke(mode='tool-free-read-in')
+        st, rows = self.feed_stream(out)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertFalse([r for r in self.rows() if r['method'] == 'permission-outcome'], '这一形不问权限')
+        hit = [x for x in self.hook_rows_read() if x.get('step') == 'free1']
+        self.assertEqual(len(hit), 1, hit)
+        self.assertEqual((hit[0]['decision'], hit[0]['tool']), ('allow', 'Read'), hit)
+        self.assertIn('没问权限', hit[0].get('why') or '', hit)
+        self.assertTrue(any(x.get('type') == 'result' and not x.get('is_error') for x in rows), rows)
+
+    def test_unmediated_non_read_or_unsafe_read_cancels_the_turn(self):
+        for mode in ('tool-free-write', 'tool-free-command', 'tool-free-read-out', 'tool-free-read-link', 'tool-free-read-nopath'):
+            with self.subTest(mode=mode):
+                rc, out, err = self.invoke(mode=mode)
+                st, rows = self.feed_stream(out)
+                self.assertIn('护栏钩子没管到', st.trouble, (mode, st.trouble))
+                self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'free1'], [], mode)
 
     def test_guard_rewrite_is_denied_because_acp_cannot_rewrite_the_call(self):
         self.invoke(mode='tool-guard-rewrite')

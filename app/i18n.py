@@ -219,6 +219,7 @@ TEXT = {
     "agents.acp_no_structured": {"zh": "agy 的 ACP 传输没有结构化输出能力", "en": "agy's ACP transport has no structured output capability"},
     "agents.acp_model_mismatch": {"zh": "要的模型/思考档是 {want_model}/{want_th}，实际是 {got_model}/{got_th}", "en": "wanted model/thinking {want_model}/{want_th}, got {got_model}/{got_th}"},
     "agents.acp_client_error": {"zh": "ACP 客户端出错（{error}）", "en": "ACP client error ({error})"},
+    "agents.agy_unhooked_workspace_read": {"zh": "agy 没问权限也没过钩子；只读工作区内文件，记下后放过", "en": "agy neither asked permission nor ran the hook; read-only file inside the workspace, recorded and allowed"},
     "agents.acp_bad_stop": {"zh": "agy 没正常结束（{stop}）", "en": "agy did not finish normally ({stop})"},
     "agents.acp_log_tail": {"zh": "（agy 日志末尾：{tail}）", "en": " (agy log tail: {tail})"},
     "agents.agy_cwd_mismatch": {"zh": "agy 报的工作目录和服务给这轮的工作区不一致", "en": "the working directory reported by agy differs from the session workspace given by the service"},

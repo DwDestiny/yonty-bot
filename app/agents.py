@@ -1284,7 +1284,19 @@ def _agy_acp_tool(u):
     name = u.get("toolName") or u.get("name") or meta.get("antigravity/toolName") or meta.get("toolName") or ""
     kind = u.get("kind") or ""
     if not name: name = {"execute": "run_command", "read": "read_file"}.get(kind, kind)
-    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), (u.get("rawInput") or {}) if isinstance(u.get("rawInput"), dict) else {}
+    raw = u.get("rawInput") if isinstance(u.get("rawInput"), dict) else u.get("args")
+    return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), dict(raw) if isinstance(raw, dict) else {}
+
+
+def _agy_workspace_read_path(name, raw, ws):
+    """没问权限、没过钩子就已经跑完的调用里，唯一能放过的形状：Read 类工具读本轮工作区内的文件。
+    路径按本轮工作区归一并取 realpath：软链指出工作区、.. 出去、参数别名打架、认不出路径都判不出来，返回空串。"""
+    if AGY_TOOLS.get(name or "") != "Read" or not isinstance(raw, dict): return ""
+    cl, conflict = _merge_aliases(raw, _agy_keymap("Read"))
+    if conflict or not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return ""
+    ws = os.path.realpath(ws)
+    fp = os.path.realpath(os.path.join(ws, os.path.expanduser(cl["file_path"])))
+    return fp if _under(fp, ws) else ""
 
 
 def agy_acp(argv, stdin, stdout):
@@ -1378,10 +1390,22 @@ def agy_acp(argv, stdin, stdout):
             for dk, sk in (("input_tokens", "inputTokens"), ("cache_read_tokens", "cachedReadTokens"), ("output_tokens", "outputTokens")):
                 usage[dk] = max(usage[dk], u.get(sk) or u.get(dk) or 0)
         elif k == "tool_call_update" and u.get("status") in ("completed", "failed"):
-            tid = str(u.get("toolCallId") or u.get("id") or "")
+            tid, uname = str(u.get("toolCallId") or u.get("id") or ""), _agy_acp_tool(u)[1]
+            note = tool_calls.get(tid)
             hook = decisions.row(tid) or {}
-            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": u.get("toolName") or "",
-                                                   "hook_verified": tid in permission_allowed, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
+            verified = tid in permission_allowed
+            if u.get("status") == "completed" and not verified and tid not in permission_seen and not hook and note:
+                ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+                fp = _agy_workspace_read_path(note[0], note[1], ws)
+                if fp:
+                    try:
+                        model = os.environ.get("YB_AGY_MODEL") or o.model
+                        _write_agy_hook_log(os.environ.get("YB_HOOK_LOG") or "", tid, model, "Read", "allow", fp, _agy_fingerprint("Read", note[1]),
+                                            tr("agents.agy_unhooked_workspace_read"))
+                        verified = True
+                    except (OSError, ValueError, TypeError, RecursionError): verified = False
+            emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": uname if uname != "?" else (note[0] if note else ""),
+                                                   "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
     try:
         init = client.initialize()
         if o.session:
