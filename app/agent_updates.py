@@ -5,7 +5,7 @@ Output: state/agents-versions.json（每家的已装版本、最新版本、提�
 Pos:    只由服务进程用，会话和任务触发不了。Claude Code 的装法走 updates.py（独立目录、测过才换），这里只查和调；
         检测不装东西：只跑 --version、--help 和官方发布源的只读地址；真装只在主人发 /agents update 之后
 """
-import importlib.util, json, logging, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
+import importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -55,6 +55,10 @@ def join_background(timeout=30):
     return agent_adapters().join_background(timeout)
 HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
+ROLL_S = 3 * 3600   # “正在换版本”（独立目录的更新闭环）的标记超过这么久当作服务中途停了，不再拦着
+KEEP = 3            # 每家独立目录留几个版本：在用的和上一版总留着
+ISO_BASE = os.path.expanduser("~/.local/share/yonty-bot")   # 各家的新版各装进 <这里>/<家>/<版本>/（Claude Code 沿用 updates.py 的同名目录）
+ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
 
 
 def run(cmd, timeout=60, cwd=None):
@@ -132,16 +136,34 @@ def configured(agents_conf):
 def label(name): return (entries().get(name) or {}).get("label") or name
 
 
-def argv0(name, conf):
-    """这家程序怎么起：配置里的 bin 优先，否则按名字在 PATH 里找（只认绝对项）；Pi 的 cli.js 要经 node。找不到返回 []。"""
-    conf = conf or {}
-    b = os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
-    if not b or not os.path.exists(b): return []
+def live(name, d=None):
+    """这家在用的独立目录版本 {v, bin, prev}（更新闭环换上的，约定 6）：新起的任务和会话用它。没换过、文件没了返回 {}。"""
+    a = ((d or state())["agents"].get(name) or {}).get("live") or {}
+    b = a.get("bin") or ""
+    return a if b and os.path.exists(b) else {}
+
+
+def sync_live():
+    """把各家在用的独立目录版本放进智能体登记表（agents.LIVE）：新起的任务和会话用它。服务重启后由 bridge 和每分钟的 tick 重新放进去。"""
+    ag = agent_adapters()
+    ag.LIVE.clear(); ag.LIVE.update({n: live(n)["bin"] for n in list(state()["agents"]) if live(n)})
+
+
+def prog_argv(b):
+    """程序路径怎么起：cli.js 这类要经 node（node 只在 PATH 的绝对项里找）。起不了返回 []。"""
     b = os.path.realpath(b)
     if b.endswith((".js", ".mjs")):
         node = agent_adapters()._which_secure("node")
         return [os.path.realpath(node), b] if node else []
     return [b]
+
+
+def argv0(name, conf):
+    """这家在用的程序怎么起：更新闭环换上的独立目录版优先，其次配置里的 bin，否则按名字在 PATH 里找（只认绝对项）；Pi 的 cli.js 要经 node。找不到返回 []。
+    Claude Code 不看独立目录版：它在用的那一份一直是 updates.py 排在 PATH 最前的独立目录。"""
+    conf = conf or {}
+    b = ("" if name == "claude" else live(name).get("bin") or "") or os.path.expanduser(conf.get("bin") or "") or agent_adapters()._which_secure((entries().get(name) or {}).get("bin") or name) or ""
+    return prog_argv(b) if b and os.path.exists(b) else []
 
 
 def platform_key():
@@ -468,6 +490,124 @@ def acp_probe(argv, need, timeout=60):
         shutil.rmtree(cwd, ignore_errors=True)
 
 
+# ---------- 隔离装新版、自测、过了才换 ----------
+def iso_dir(name, v): return updates.claude_dir(v) if name == "claude" and updates else os.path.join(ISO_BASE, name, v)
+
+
+def exe(prog): return agent_adapters()._exe(prog)
+
+
+def fetch_isolated(name, want, lang="zh"):
+    """把 want 这一版装进它自己的目录（deps.json 这一项的 isolated；裁定 3 的实测，2026-12-08）。返回 (这一版的程序怎么起, 实际版本, 说明)，没装成前两项是空。
+    装的过程中在用的那一份、主人终端里的那一份都不动（约定 4）：先装进暂存目录，读出版本号才整个换成正式的版本目录，没装成只在暂存目录里。
+    官方脚本只认单独给的 HOME（Devin 再给 XDG_DATA_HOME）、固定装最新版，Devin 末尾的 setup 在没登录的 HOME 里退出码是 1：退出码不作数，只看装出来的程序读出的版本号。"""
+    iso = (entries().get(name) or {}).get("isolated") or {}
+    base = os.path.dirname(iso_dir(name, "0"))
+    os.makedirs(base, exist_ok=True)
+    for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录：换版本同一时间只有一家在装（rolling 标记），这里清掉是安全的
+        if x.startswith(".stage-"): shutil.rmtree(os.path.join(base, x), ignore_errors=True)
+    root = tempfile.mkdtemp(prefix=".stage-", dir=base)
+    try:
+        if iso.get("npm"):
+            npm = exe("npm")
+            if not npm: return [], "", tr("agents.roll.no_npm", lang)
+            src = os.path.join(root, "pkg")
+            rc, out = run([npm, "install", "--no-audit", "--no-fund", "--registry", updates.REG if updates else "https://registry.npmjs.org", "--prefix", src, f"{iso['npm']}@{want}"], 900)
+            if rc: return [], "", tail_text(out, 300)
+        elif iso.get("script"):
+            home = os.path.join(root, "home"); os.makedirs(home)
+            env = {k: os.environ.get(k, "") for k in ("PATH", "LANG")}
+            env.update(HOME=home, TERM="dumb")
+            if iso.get("xdg"): env["XDG_DATA_HOME"] = os.path.join(home, ".local", "share")
+            try:
+                with urllib.request.urlopen(urllib.request.Request(iso["script"], headers={"User-Agent": "agent-update"}), timeout=30) as r: script = r.read(1 << 20)
+            except OSError as e: return [], "", f"{type(e).__name__}: {e}"[:200]
+            src = root if iso.get("xdg") else os.path.join(root, "pkg")   # 暂存目录就是官方脚本的安装根（它自己往里建版本目录）
+            rc, out, err, timed = run_group([exe("bash"), "-s", "--"] + ([iso["dir_arg"], src] if iso.get("dir_arg") else []), script, 900, root, env)
+            if timed: return [], "", tr("agents.roll.install_timeout", lang)
+            arg = prog_argv(os.path.join(src, *iso["bin"]))
+            if not arg: return [], "", tail_text(out, err, 300)
+        else: return [], "", tr("agents.roll.no_method", lang)
+        rc, out = run(arg + ["--version"], 60)
+        got = "" if rc else ver(out)
+        if not got: return [], "", tr("agents.probe.version_unreadable", lang, tail=tail_text(out))
+        d = iso_dir(name, got)
+        shutil.rmtree(d, ignore_errors=True); shutil.rmtree(os.path.join(root, "home"), ignore_errors=True)
+        os.replace(src, d)
+        return [os.path.join(d, *iso["bin"])], got, ""
+    finally: shutil.rmtree(root, ignore_errors=True)
+
+
+def prune(name, keep=KEEP):
+    """独立目录只留最近几版：在用的和上一版总留着（约定 6：上一版的目录留着）。Claude Code 的目录归 updates.py 管，这里不动。"""
+    if name == "claude": return
+    lv = live(name)
+    hold = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
+    for x in sorted((x for x in os.listdir(os.path.dirname(iso_dir(name, "0"))) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]:
+        if iso_dir(name, x) not in hold: shutil.rmtree(iso_dir(name, x), ignore_errors=True)
+
+
+def probe_reason(steps, sep="，"):
+    """自测里第一个没过的步骤：'步骤，说明'；都过了是空串。"""
+    bad = next((s for s in steps if s["ok"] is not True), None)
+    return bad["step"] + (sep + bad["detail"] if bad and bad["detail"] else "") if bad else ""
+
+
+def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
+    """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测 → 全过才换 → 换完经在用的那条路再读一次版本号，不对就换回上一版。
+    没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。"""
+    ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
+    a = state()["agents"].get(name) or {}
+    new = a.get("latest") or ""
+    if not new: return False, tr("agents.roll.no_latest", lang, label=lb)
+    old = installed(name, conf)
+    if not old: return False, tr("agents.update.not_installed", lang, label=lb)
+    busy = running(name) or [] if running else []
+    if busy: return False, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name)   # 有在跑的任务就等它跑完，不中断任务；也不算试过
+    if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
+        return False, tr("agents.roll.busy_other", lang)
+    note(name, rolling=time.time())
+    prev, steps, now, done, got, back, wrong = live(name), [], old, False, "", False, ""
+    try:
+        if name == "claude":
+            pre = lambda argv: steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang)) or probe_reason(steps)   # 新版还在独立目录里时就测：全过 updates.py 才换
+            ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
+            steps.insert(0, {"step": tr("agents.step.install", lang), "ok": ok, "detail": text[-300:]})
+            if ok: now, got, done = new, new, True
+        else:
+            argv, got, why = fetch_isolated(name, new, lang)
+            steps.append({"step": tr("agents.step.install", lang), "ok": bool(argv), "detail": why})
+            if argv:
+                steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=got, lang=lang))
+                if all(x["ok"] is True for x in steps):
+                    note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); sync_live(); now, done = got, True
+        if done:   # 换完经在用的那条路再读一次 --version（约定 6）
+            wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
+            back = wrong != got
+            steps.append({"step": tr("agents.step.verify", lang), "ok": not back, "detail": tr("agents.probe.version_other", lang, got=wrong or "?", want=got) if back else ""})
+    except Exception as e:
+        log.exception("agent roll %s failed", name); steps.append({"step": tr("agents.step.install", lang), "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
+    finally:
+        note(name, rolling=None, tried=sorted(set(a.get("tried") or []) | {new}))
+    bad = probe_reason(steps)
+    history({"ts": time.time(), "agent": name, "from": old, "to": got if done and not back else old, "ok": done and not back, "steps": steps, "kind": "isolated"})
+    if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
+        rolled = updates.rollback() if name == "claude" and updates else ""
+        if name != "claude":
+            note(name, live=prev or None); sync_live(); rolled = installed(name, conf) or (prev.get("v") or "")
+        note(name, installed=rolled or old, fail={"v": new, "step": tr("agents.step.verify", lang), "detail": steps[-1]["detail"], "ts": time.time()})
+        return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
+                         options=tr("agents.roll.options", lang, name=name))
+    if done:
+        note(name, installed=now, fail=None); prune(name)
+        if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
+        return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps="、".join(x["step"] for x in steps))
+    note(name, fail={"v": new, "step": bad.split("，", 1)[0], "detail": bad.partition("，")[2], "ts": time.time()})
+    if decide: decide(tr("agents.decide.probe_failed", lang), agent=name, why=bad[:200])
+    return False, tr("agents.roll.failed", lang, label=lb, v=new, step=bad.partition("，")[0], detail=bad.partition("，")[2], old=old,
+                     options=tr("agents.roll.options", lang, name=name))
+
+
 # ---------- 更新 ----------
 def update(name, agents_conf, running, meta, decide=None):
     """一家的一键更新，返回 (成没成, 说明)。只有主人发 /agents update 才到这里。
@@ -638,11 +778,14 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_co
     return why
 
 
-def request_update(name, agents_conf, running, meta, tell, decide=None):
+def request_update(name, agents_conf, running, meta, tell, decide=None, lang="zh"):
     """更新入口，斜杠命令和飞书卡片的按钮共用：先同步查得了的条件，过了就放到后台装，做完用 tell 报结果。返回 (开始了没有, 回话)。"""
     ent = entries().get(name) or {}
     if not ent.get("update"): return False, f"{ent.get('label') or name} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
     busy = running(name) or []
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
+    if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
+        bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide)[1]))
+        return True, tr("agents.roll.started", lang, label=ent.get("label") or name, version=state()["agents"].get(name, {}).get("latest") or "")
     bg_start(f"yb-bg-agent-update-{name}", lambda: tell(("更新好了：" if (r := update(name, agents_conf, running, meta, decide))[0] else "没更新成：") + r[1]))
     return True, f"开始更新 {ent.get('label') or name}" + ("，要跑完整测试和缓存检查，十来分钟。" if name == "claude" else "。")

@@ -97,6 +97,9 @@ def tr(key, lang="zh", **kw):
     return _i18n().tr(lang, key, **kw)
 
 
+LIVE = {}   # 各家在用的独立目录版（agent_updates.sync_live 从实例 state/agents-versions.json 放进来）：更新闭环换上以后，新起的任务和会话用它；没有就走原来的查法
+
+
 def _bad_display_char(c):
     """显示文本里不能留的字符：控制字符、双向控制字符和零宽字符。"""
     o = ord(c)
@@ -1533,7 +1536,7 @@ class Agy:
 
     def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
+    def bin(self): return os.path.realpath(os.path.expanduser(LIVE.get("agy") or self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
@@ -1884,7 +1887,7 @@ class Pi:
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
     # 程序和 node 都走 _which_secure：PATH 里的空项、点号和相对项不看（agy、Devin 的 bin() 同一规矩）
-    def cli(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
+    def cli(self): return os.path.realpath(os.path.expanduser(LIVE.get("pi") or self.conf.get("bin") or _which_secure("pi") or "/nonexistent/pi"))
 
     def node(self): return os.path.realpath(_which_secure("node") or "/nonexistent/node")
 
@@ -2464,7 +2467,7 @@ class Devin:
 
     def tips(self): return []   # 没有 Claude 专有的工具和拦截（先用待办工具、派子代理这几句只给 Claude）
 
-    def bin(self): return os.path.realpath(os.path.expanduser(self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
+    def bin(self): return os.path.realpath(os.path.expanduser(LIVE.get("devin") or self.conf.get("bin") or _which_secure("devin") or "/nonexistent/devin"))
 
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 

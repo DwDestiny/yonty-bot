@@ -67,19 +67,31 @@ class Base(TB.ProductThreadsCase):
         self.b.owner_say = lambda text: self.told.append(text) or True
         self.running = {}
         self.b.agents_running = lambda name: self.running.get(name, [])
+        self.iso, self.iso_fail, self.iso_seen, self.extra = [], '', [], []   # extra：独立目录里装出来的各版程序 (家, 路径)
+        self.real_fetch = self.au.fetch_isolated; self.au.fetch_isolated = self.fake_fetch_isolated
+        self.au.ISO_BASE = os.path.join(self.dir, 'iso')
 
-    def name_of(self, argv0): return next(n for n, p in self.bins.items() if os.path.realpath(p) == argv0)
+    def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
 
     def fake_run(self, cmd, timeout=60, cwd=None):
         self.ran.append(list(cmd[1:]) if len(cmd) > 1 else [])
         n = self.name_of(cmd[0])
-        if cmd[1:] == ['--version']: return 0, f'{n} {self.have[n]}\n'
+        if cmd[1:] == ['--version']:   # 独立目录里的各版程序各报自己的版本号
+            v = next((v for nn, pp, v in self.extra if os.path.realpath(pp) == cmd[0]), self.have[n]); return 0, f'{n} {v}\n'
         if cmd[1:] == ['--help']: return 0, HELP.get(n, '') if self.help_ok else 'nothing'
         if cmd[1] == 'update':
             self.updated.append(n)
             if getattr(self, 'install_to', None): self.have[n] = self.install_to
             return 0, 'ok'
         raise AssertionError(cmd)
+
+    def fake_fetch_isolated(self, name, want, lang='zh'):
+        """假的独立目录安装：新版的程序是独立目录里的另一份文件，之后 --version 报新版号；装的过程中这家照常派活。"""
+        self.iso.append((name, want)); self.iso_seen.append(self.au.paused_why(name))
+        if self.iso_fail: return [], '', self.iso_fail
+        d = os.path.join(self.dir, 'iso', name, want); os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, name); shutil.copy(self.bins[name], p); os.chmod(p, 0o755); self.bins[name] = p; self.extra.append((name, p, want)); self.have[name] = want
+        return [p], want, ''
 
     def fake_fetch(self, url):
         self.fetched.append(url)
@@ -422,7 +434,7 @@ if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('
         self.b.updates.apply = apply; self.rolled = '2.1.337'; self.help_ok = False
         ok, text = self.go('claude')
         self.assertFalse(ok); self.assertEqual(self.au.paused_why('claude'), '')
-        self.assertTrue(text.startswith('Claude Code 2.1.337 → 2.2.0 后自检没过：探针，--help 里没有我们要用的参数'), text)
+        self.assertTrue(text.startswith('Claude Code 2.1.337 → 2.2.0 后自检没过：探针，--help，没有我们要用的参数'), text)
         self.assertTrue(text.endswith('，已退回 2.1.337。'), text)
 
     def test_claude_failed_probe_without_previous_is_not_paused(self):
@@ -469,6 +481,122 @@ class ProbeStepsTest(Base):
         steps = self.au.probe_steps('agy', self.conf['agy'], self.conf)
         s = steps[-1]
         self.assertEqual((s['step'], s['ok'], s['pause']), ('护栏自检', None, False)); self.assertIn('没做护栏自检', s['detail'])
+
+
+class RollTest(Base):
+    """约定 4、6、7：新版装进独立目录、对新版跑自测、全过才换；没过不换、不暂停派活，同一版只试一次。"""
+
+    def roll(self, name='devin', running=None):
+        self.au.check(self.conf, self.decide)
+        return self.au.roll(name, self.conf, running or (lambda n: self.running.get(n, [])), {}, self.decide)
+
+    def test_all_steps_pass_switches_the_version_in_use(self):
+        self.new['devin'] = '3000.17.0'
+        ok, text = self.roll()
+        self.assertTrue(ok, text); self.assertIn('Devin 3000.16.16 → 3000.17.0，自测都过', text); self.assertIn('已换上', text)
+        self.assertEqual(self.iso, [('devin', '3000.17.0')]); self.assertEqual(self.updated, [], '不走原地更新')
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['agent'], h['from'], h['to'], h['ok'], h['kind']), ('devin', '3000.16.16', '3000.17.0', True, 'isolated'))
+        self.assertEqual([(x['step'], x['ok']) for x in h['steps']], [('安装', True), ('版本号', True), ('ACP 会话', True), ('换后复读版本号', True)])
+        self.assertEqual(self.au.installed('devin', self.conf['devin']), '3000.17.0', '经在用的那条路读出来是新版')
+        self.assertTrue(self.au.argv0('devin', self.conf['devin'])[0].startswith(os.path.join(self.dir, 'iso', 'devin', '3000.17.0')))
+        self.assertEqual({x['name']: x for x in self.au.rows(self.conf)}['devin']['new'], False)
+        self.assertIn('Agent 已更新', [k for k, _ in self.decided])
+
+    def test_new_tasks_use_the_isolated_version(self):
+        """换上以后智能体登记表起程序就用独立目录里的那一份（跟配置里的 bin 无关）；重启后 sync_live 照样放回去。"""
+        self.new['agy'] = '1.6.0'; self.roll('agy')
+        ag = self.b.tasks.agents
+        self.assertEqual(ag.Agy({'bin': self.bins['claude']}).bin(), os.path.realpath(self.au.live('agy')['bin']))
+        ag.LIVE.clear(); self.au.sync_live()
+        self.assertEqual(ag.Agy({}).bin(), os.path.realpath(self.au.live('agy')['bin']))
+        self.assertEqual(ag.AGENTS['devin'](self.conf['devin']).bin(), os.path.realpath(self.bins['devin']), '没换过的照旧')
+
+    def test_failed_step_keeps_the_old_version_and_dispatch_goes_on(self):
+        self.new['pi'] = '1.8.0'; self.help_ok = False; old_bin = self.bins['pi']
+        ok, text = self.roll('pi')
+        self.assertFalse(ok); self.assertIn('Pi 1.8.0 没换成：--help，没有我们要用的参数：--agent-dir', text)
+        self.assertIn('在用的还是 1.7.0，照常派活', text); self.assertIn('/agents skip pi', text); self.assertIn('/agents issue pi', text)
+        self.assertEqual(self.au.argv0('pi', self.conf['pi']), [os.path.realpath(old_bin)], '在用的那一份没变')
+        self.assertEqual(self.au.paused_why('pi'), ''); self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'pi'), '')
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['ok'], h['to'], [x['ok'] for x in h['steps']]), (False, '1.7.0', [True, True, False]))
+        self.assertEqual(self.au.state()['agents']['pi']['fail']['step'], '--help')
+        self.assertEqual(self.au.state()['agents']['pi']['tried'], ['1.8.0'], '同一版记下试过了')
+        self.assertIn('Agent 更新自检没过', [k for k, _ in self.decided])
+
+    def test_install_failure_changes_nothing(self):
+        self.new['devin'] = '3000.17.0'; self.iso_fail = 'curl: no net'
+        ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('没换成：安装，curl: no net', text); self.assertEqual(self.iso_seen, [''])
+        self.assertEqual(self.au.state()['history'][-1]['steps'], [{'step': '安装', 'ok': False, 'detail': 'curl: no net'}])
+
+    def test_dispatch_is_not_paused_while_the_new_version_is_installed_and_tested(self):
+        self.new['devin'] = '3000.17.0'
+        self.roll()
+        self.assertEqual(self.iso_seen, [''], '装的过程中不写 updating：这家照常派活')
+        self.assertFalse(self.au.state()['agents']['devin'].get('rolling'))
+
+    def test_running_tasks_are_waited_for_and_only_one_rolls_at_a_time(self):
+        self.new['devin'] = '3000.17.0'
+        self.au.note('agy', rolling=time.time())
+        ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('已经有一个在更新', text); self.assertEqual(self.iso, [])
+        self.au.note('agy', rolling=None); self.running['devin'] = ['proj#3']
+        ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('名下还有 1 个任务在跑', text); self.assertEqual(self.iso, [])
+        self.assertEqual(self.au.state()['agents']['devin'].get('tried'), None, '没开始就不算试过')
+
+    def test_version_read_back_wrong_switches_back_to_the_previous_one(self):
+        self.new['agy'] = '1.6.0'; self.assertTrue(self.roll('agy')[0]); first = self.au.live('agy')['bin']
+        self.new['agy'] = '1.7.0'; self.au.check(self.conf, self.decide)
+        real = self.au.installed
+        def installed(name, conf):   # 新版换上以后经在用的那条路读出来的不是新版
+            return '0.0.1' if name == 'agy' and self.au.live('agy').get('v') == '1.7.0' else real(name, conf)
+        self.au.installed = installed
+        ok, text = self.roll('agy')
+        self.assertFalse(ok); self.assertIn('Antigravity 换上 1.7.0 以后，在用的那条路读出来的是 0.0.1，已换回 1.6.0', text)
+        self.assertEqual(self.au.live('agy')['bin'], first, '换回上一版的目录')
+        self.assertFalse(self.au.state()['history'][-1]['ok'])
+
+    def test_claude_is_tested_before_updates_switches_it(self):
+        self.new['claude'] = '2.2.0'; calls = []
+        new = os.path.join(self.dir, 'claude-new'); open(new, 'w').write('#!/bin/sh\n'); os.chmod(new, 0o755)
+        self.bins['claude'] = new; self.conf['claude'] = dict(self.conf['claude'], bin=new)
+        def apply(tool, v, meta, pre=None):   # 假的 updates.apply：新版已经在独立目录里，pre 没过就不换
+            self.have['claude'] = v; calls.append(pre([new]))
+            return (False, calls[-1]) if calls[-1] else (True, 'ok')
+        self.b.updates.apply = apply
+        ok, text = self.roll('claude')
+        self.assertTrue(ok, text); self.assertEqual(calls, ['']); self.assertIn('Claude Code 2.1.337 → 2.2.0', text)
+        self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '换后复读版本号'])
+        self.assertEqual(self.iso, [], 'Claude Code 的装法归 updates.py')
+        calls.clear(); self.help_ok = False
+        ok, text = self.roll('claude')
+        self.assertFalse(ok); self.assertTrue(calls[0].startswith('--help，没有我们要用的参数：--output-format'), calls)
+        self.assertIn('没换成：安装，--help', text)
+
+    def test_official_script_installs_into_the_isolated_dir_with_its_own_home(self):
+        """官方脚本（实测：固定装最新版、要自己给 HOME）：装进暂存目录的安装根，读出版本号才换成正式的版本目录；在用的那份和真实的家目录都不动。"""
+        self.au.fetch_isolated = self.real_fetch
+        bash = os.path.join(self.dir, 'bash')
+        with open(bash, 'w') as f: f.write('\n'.join(['#!/bin/sh', 'mkdir -p "$4"', 'printf "#!/bin/sh\\necho agy 1.6.0\\n" > "$4/agy"', 'chmod +x "$4/agy"', '']))
+        os.chmod(bash, 0o755)
+        self.au.exe = lambda prog: bash
+        self.au.run = lambda cmd, timeout=60, cwd=None: (0, 'agy 1.6.0\n') if cmd[0].startswith(os.path.join(self.dir, 'iso')) else self.fake_run(cmd, timeout, cwd)
+        class Page:   # 假的 urlopen：只给一段脚本正文
+            def read(self, n): return b'script'
+            def __enter__(self): return self
+            def __exit__(self, *a): return None
+        self.au.urllib.request.urlopen = lambda *a, **k: Page()
+        real_group, envs = self.au.run_group, []
+        self.au.run_group = lambda argv, data, timeout, cwd, env: envs.append(env) or real_group(argv, data, timeout, cwd, env)
+        old_bin = self.bins['agy']
+        argv, got, why = self.au.fetch_isolated('agy', '1.6.0')
+        self.assertEqual((got, why), ('1.6.0', ''), why); self.assertEqual(argv, [os.path.join(self.dir, 'iso', 'agy', '1.6.0', 'agy')])
+        self.assertEqual(os.listdir(os.path.join(self.dir, 'iso', 'agy')), ['1.6.0'], '暂存目录换成了正式的版本目录')
+        self.assertFalse(envs[0]['HOME'].startswith(os.path.expanduser('~')), '安装脚本的 HOME 是暂存目录里单独给的'); self.assertNotIn('XDG_DATA_HOME', envs[0])
+        self.assertEqual(self.bins['agy'], old_bin)
 
 
 class PausedAgreeTest(Base):
@@ -585,11 +713,11 @@ class CommandTest(Base):
         for t in ('/agents check', '/agents resume devin'): self.assertIn('只有主人', self.cmd(t, owner=False))
         ev = self.e.ev('/agents update devin', sender=A.MATE); self.b.dispatch(ev); self.e.drain()
         self.assertEqual(self.updated, []); self.assertIn('只有', '\n'.join(c for a, _, c in self.e.sent if a == 'reply'))
-        self.assertIn('开始更新 Devin', self.cmd('/agents update devin'))
+        self.assertIn('开始更新 Devin 3000.17.0', self.cmd('/agents update devin'))
         for _ in range(100):
-            if self.updated: break
+            if self.iso: break
             time.sleep(0.05)
-        self.assertEqual(self.updated, ['devin'])
+        self.assertEqual(self.iso, [('devin', '3000.17.0')], '写了独立目录装法的走闭环，不跑原地更新')
 
     def test_bad_usage(self):
         self.assertIn('写法', self.cmd('/agents update')); self.assertIn('写法', self.cmd('/agents update nobody')); self.assertIn('写法', self.cmd('/agents frob'))

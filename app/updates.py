@@ -231,7 +231,7 @@ def rollback():
     use_claude(v)
     return v
 
-def up_claude(v, meta):
+def up_claude(v, meta, pre=None):
     ok, why = fetch_claude(v)
     if not ok: return False, "Claude Code 没下好：" + why
     env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
@@ -243,14 +243,15 @@ def up_claude(v, meta):
     if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
     rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
     if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
+    if pre and (why := pre([os.path.join(claude_exe(v), "claude")])): return False, why   # 装好了、还没换：调用方的适配自测没过就不换，原因也由调用方给
     old = current("claude"); use_claude(v)
     return True, f"Claude Code {old} → {v}（测试和缓存检查都过了）"
 
-def apply(tool, v, meta):
+def apply(tool, v, meta, pre=None):
     """装一个；同一时间只装一个。失败的版本记下来，不自动重试。"""
     if not busy.acquire(blocking=False): return False, "已经有一个在装，等它装完。"
     try:
-        ok, text = up_claude(v, meta) if tool == "claude" else up_npm(tool, v)
+        ok, text = up_claude(v, meta, pre) if tool == "claude" else up_npm(tool, v)
         if ok:
             with lock:
                 i = state().get("info") or {}

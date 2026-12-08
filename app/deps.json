@@ -39,6 +39,9 @@
   "update": {
    "via": "updates"
   },
+  "isolated": {
+   "via": "updates"
+  },
   "probe": {
    "help": [
     "--output-format",
@@ -61,6 +64,13 @@
   "update": {
    "argv": [
     "update"
+   ]
+  },
+  "isolated": {
+   "script": "https://antigravity.google/cli/install.sh",
+   "dir_arg": "-d",
+   "bin": [
+    "agy"
    ]
   },
   "probe": {
@@ -107,6 +117,20 @@
     "update"
    ]
   },
+  "isolated": {
+   "script": "https://cli.devin.ai/install.sh",
+   "xdg": true,
+   "bin": [
+    ".local",
+    "share",
+    "devin",
+    "cli",
+    "_versions",
+    "current",
+    "bin",
+    "devin"
+   ]
+  },
   "probe": {
    "acp": [
     "model",
@@ -128,6 +152,14 @@
    "argv": [
     "update",
     "--self"
+   ]
+  },
+  "isolated": {
+   "npm": "@earendil-works/pi-coding-agent",
+   "bin": [
+    "node_modules",
+    ".bin",
+    "pi"
    ]
   },
   "probe": {
