@@ -2312,6 +2312,7 @@ class ModelPolicyTest(unittest.TestCase):
         for key in ('tasks.model_policy.tiers[1].model', 'tasks.model_policy.cap.opus', 'tasks.model_policy.tier', 'tasks.auto_assign.candidates[1].agent', 'tasks.auto_assign.risk_pattern'):
             self.assertIn(key, joined)
         self.assertIn('tasks.model_policy.tiers[1].model', e.b.status_text(e.ev('/status', chat_type='p2p')))
+        self.assertEqual((e.t.pick_model('开发', 'x', '', 'opus', 'ultra')['model'], e.t.next_tier({'model': 'opus', 'effort': 'medium'})['model']), ('sonnet', 'opus'))   # 坏配置不改封顶、不改档位链
         self.assertIn('tasks.auto_assign.risk_pattern', e.b.status_text(e.ev('/status', chat_type='p2p')))
         self.assertEqual(e.t.pick_model('开发', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
         self.assertEqual(e.t.pick_model('开发', 'x', '', 'opus', 'max', True), {'model': 'opus', 'effort': 'max', 'auto_model': False})   # 主人点名的照旧，坏配置不改权限
@@ -2320,6 +2321,44 @@ class ModelPolicyTest(unittest.TestCase):
                          ({'auto_assign': {'risk_above': 3}}, 'tasks.auto_assign.risk_above'), ({'auto_assign': {'lead': 'zcode'}}, 'tasks.auto_assign.lead'),
                          ({'auto_assign': {'infra_stop': 0}}, 'tasks.auto_assign.infra_stop')):
             self.assertTrue(any(key in x for x in policy_module(self, lambda c, cfg=cfg: c['tasks'].update(cfg)).policy_problem_lines({'tasks': cfg})), key)
+
+
+    def test_two_custom_tiers_replace_the_chain(self):
+        """MR-A2 句 3：tiers 改成两档 sonnet low → sonnet high 后，自动起步和 next_tier 只用这两档，不出现 opus。"""
+        t = policy_module(self, lambda c: c['tasks'].update(model_policy={'tiers': [{'model': 'sonnet', 'effort': 'low'}, {'model': 'sonnet', 'effort': 'high'}]}))
+        self.assertEqual(t.pick_model('', 'npm test', ''), {'model': 'sonnet', 'effort': 'low', 'auto_model': True})
+        self.assertEqual(t.pick_model('开发', 'npm test', '', craft='首屏动效'), {'model': 'sonnet', 'effort': 'low', 'auto_model': True})   # 画面活写的是 opus，链里没有：照第一档起步
+        self.assertEqual(t.pick_model('产品', '', '', 'opus', 'medium')['model'], 'sonnet')
+        self.assertEqual(t.next_tier({'model': 'sonnet', 'effort': 'low'}), {'model': 'sonnet', 'effort': 'high'})
+        self.assertIsNone(t.next_tier({'model': 'sonnet', 'effort': 'high'}))
+        self.assertEqual(t.next_tier({'model': 'haiku', 'effort': 'low'}), {'model': 'sonnet', 'effort': 'low'})
+
+    def test_auto_roles_narrowed_leaves_other_roles_alone(self):
+        """MR-A2 句 4：auto_roles 只含开发：无角色的活即使本机有验证也不自动定档，按角色模板、手写的模型走。"""
+        t = policy_module(self, lambda c: c['tasks'].update(model_policy={'auto_roles': ['开发']}))
+        self.assertEqual(t.pick_model('开发', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(t.pick_model('', 'npm test', ''), {'model': '', 'effort': '', 'auto_model': False, 'auto_up': True})
+        self.assertEqual(t.pick_model('', 'npm test', '', 'opus', 'medium'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False, 'auto_up': True})
+        self.assertEqual(t.pick_model('', 'npm test', '', 'sonnet', 'high', True), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})
+
+    def test_escalation_budget_follows_the_configured_factor(self):
+        """MR-A2 句 5：升档到 xhigh 时预算按配置的倍数算；xhigh_factor 从 2 改成 1 后，不比普通的 opus 升档多乘 2。"""
+        def budgets(factor):
+            e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'model': 'opus', 'xhigh_factor': factor}})))
+            out = []
+            for model in ('opus', 'sonnet'):   # opus medium 升到 xhigh；sonnet medium 升到 opus medium
+                x = e.task(title=f'升档 {model} {factor}', budget=10, budget_why='测试', cost=9, model=model, effort='medium', verify='true')
+                e.t.escalate(x['id'], '验证两次没过', '', '做完了'); out.append(e.t.load(x['id'])['budget'])
+            return out
+        self.assertEqual(budgets(2), [49, 29])
+        self.assertEqual(budgets(1), [29, 29])
+
+    def test_cloud_tasks_never_escalate_whatever_the_policy_says(self):
+        """MR-A2 句 6：云端任务不自动定档、不自动升档；model_policy 改不了这条。"""
+        t = policy_module(self, lambda c: c['tasks'].update(model_policy={'auto_roles': ['产品', '排查']}))
+        self.assertEqual(t.pick_model('产品', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        r = t.pick_model('产品', 'npm test', 'cloud')
+        self.assertEqual((r['model'], r['auto_model'], r.get('auto_up')), ('', False, None))
 
 
 class BudgetCheckpointNoticeTest(unittest.TestCase):

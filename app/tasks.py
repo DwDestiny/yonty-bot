@@ -535,27 +535,31 @@ def update(tid, _force=False, _touch=True, _from=None, **kv):
     with _Lock(os.path.join(tdir(tid), ".lock")):
         return _update_now(tid, _force=_force, _touch=_touch, _from=_from, **kv)
 
-# 三档：1 sonnet medium，从这里起步；2 opus medium，验证没过两次或被退回两次才升，画面活从这里起步；3 opus xhigh，前两档解决不了的疑难（max 只在主人点名时用）。风险分只记录，不定档
-TIERS = ({"model": "sonnet", "effort": "medium"}, {"model": "opus", "effort": "medium"}, {"model": "opus", "effort": "xhigh"})
 def next_tier(t):
-    """验证没过、认输之后换到哪一档；到顶了返回 None。"""
-    if t.get("model") == "haiku": return TIERS[0]
-    if t.get("model") != "opus": return TIERS[1]
-    return None if t.get("effort") in ("xhigh", "max") else TIERS[2]
+    """验证没过、认输之后换到哪一档；到顶了返回 None。按生效策略的 tiers 往后走：同一个模型里思考档不高于现在的最后一档算“现在”，下一档在它后面；
+    不在档位链里的模型（haiku）从第一档重来。"""
+    m, e = t.get("model"), t.get("effort")
+    rank = EFFORTS.index(e) if e in EFFORTS else -1
+    tiers = MP["tiers"]
+    same = [i for i, x in enumerate(tiers) if x["model"] == m]
+    if not same: return dict(tiers[0])
+    cur = max([i for i in same if EFFORTS.index(tiers[i]["effort"]) <= rank] or same[:1])
+    return dict(tiers[cur + 1]) if cur + 1 < len(tiers) else None
 
 def cap_tier(model, effort):
     """会话写的模型和思考档收进档位：sonnet 最高 high（产品、排查这类要多想的用）；opus 写 high 改成 medium。xhigh、max 是疑难档，照写的。
     2026-11-25 主人定：从 sonnet 起步，验证不过、被退回再升，隐私和密钥靠推送前扫描和最后的评审拦。2026-11-26 主人定：画面、质感类的活从 opus 起步（见 pick_model）。"""
-    if model == "sonnet" and effort in ("xhigh", "max"): return "sonnet", "high"
-    if model == "opus" and effort == "high": return "opus", "medium"
+    top = MP["cap"].get(model)
+    hard = effort in MP["craft"]["keep_efforts"] and model == MP["tiers"][-1]["model"]   # 疑难档只认档位链顶端的模型（缺省 opus）写的
+    if top in EFFORTS and effort in EFFORTS and EFFORTS.index(effort) > EFFORTS.index(top) and not hard: return model, top
     return model, effort
 
-AUTO_ROLES = ("", "开发")   # 这些角色的模型由服务定：有验证命令、在本机跑的先用 sonnet，验证过不了再换 opus
-
 REVIEW = "评审"
-# 上面几条规矩的缺省值，代码里只有这一份。实例的 tasks.model_policy 写了哪项就盖哪项；形状不对的整段按这份走，/status 和启动报配置错（policy_problem_lines）。
+# 模型策略的缺省值，代码里只有这一份。实例的 tasks.model_policy 写了哪项就盖哪项；形状不对的整段按这份走（_effective_policy），/status 和启动报配置错（policy_problem_lines）。
+# 三档：1 sonnet medium，从这里起步；2 opus medium，验证没过两次或被退回两次才升，画面活从这里起步；3 opus xhigh，前两档解决不了的疑难（max 只在主人点名时用）。风险分只记录，不定档
+# auto_roles：这些角色的模型由服务定，有验证命令、在本机跑的先用第一档，验证过不了再升
 # 云端不自动升档、不换人是执行方式的边界，不在这里；角色的起步模型只在 实例/roles/<角色>.md，也不在这里
-MODEL_POLICY = {"tiers": TIERS, "auto_roles": AUTO_ROLES, "cap": {"sonnet": "high", "opus": "medium"},
+MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "opus", "effort": "medium"}, {"model": "opus", "effort": "xhigh"}), "auto_roles": ("", "开发"), "cap": {"sonnet": "high", "opus": "medium"},
                 "opus_start": {"allow_roles": (REVIEW,), "fallback": {"model": "sonnet", "effort": "high"}},   # 这些角色写了 opus 才听；别的改成 fallback
                 "craft": {"model": "opus", "effort": "medium", "keep_efforts": ("xhigh", "max")},   # 画面活的起步；写明这几档的不盖掉
                 "escalation_budget": {"model": "opus", "xhigh_factor": 2}}   # 升档时预算按这个模型估，升到 xhigh 再乘几
@@ -655,20 +659,29 @@ def policy_problem_lines(cfg, lang=None):
     return [i18n.tr(lang, "policy.line", cfgkey=key, error=i18n.tr(lang, "policy.err." + ident, **{k: i18n.tr(lang, "policy.want." + v) if k == "want" else v for k, v in kw.items()}))
             for key, ident, kw in _policy_problems(cfg)]
 
+def _effective_policy(t):
+    """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。"""
+    mp = t.get("model_policy")
+    return dict(MODEL_POLICY, **mp) if isinstance(mp, dict) and not _policy_problems({"tasks": {"model_policy": mp, "models": t.get("models")}}) else MODEL_POLICY
+
+MP = _effective_policy(T)   # 生效的模型策略；TIERS、AUTO_ROLES 是它的两个视图
+TIERS, AUTO_ROLES = tuple(MP["tiers"]), tuple(MP["auto_roles"])
+
 def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     """派活时定模型和思考档，返回 {model, effort, auto_model}。本机跑、有验证命令的开发活不听会话写的，先用 sonnet（历史上 19 个这样的活 16 个写了 opus，占 165 美元当量），
     除非主人的话派的、写明“主人指定”。别的活写了听写的、没写用角色模板，但除评审外写 opus 的改成 sonnet high；auto_up 是验证不过、被退回两次可以升档。云端跑的没有自动换人的机会。
     craft 是派活写的“画面:”（界面、图、动效、视频这类要看质感的活）：从 opus medium 起步。2026-11-26 主人定，起因：推广片三条样片，全程 sonnet 的两条和第一版首屏演示都被否，
     最接近能用的那条是 sonnet 做不成、升到 opus 才做出来的。谁标的、标的什么记在任务的 craft 里，复盘按它看 opus 占比。"""
-    craft = craft and role != REVIEW and "opus" in MODELS
-    hard = effort if effort in ("xhigh", "max") else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
-    if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {"sonnet", "opus"} <= set(MODELS):
+    start, allow, cr, fb = MP["tiers"], MP["opus_start"]["allow_roles"], MP["craft"], MP["opus_start"]["fallback"]
+    craft = craft and role not in allow and cr["model"] in {x["model"] for x in start}   # 画面活的起步模型不在档位链里就不另起
+    hard = effort if effort in cr["keep_efforts"] else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
+    if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {x["model"] for x in start} <= set(MODELS):
         if not forced:
             model, effort = cap_tier(model or ((roles().get(role) or {}).get("model") or "" if effort else ""), effort)   # 只写思考档的，按角色的模型算
-            if craft: model, effort = "opus", hard or "medium"
-            elif model == "opus" and role != REVIEW: model, effort = "sonnet", "high"   # 除评审、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
-        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role != REVIEW and ex != "cloud" else {})}
-    return dict(TIERS[1], effort=hard or "medium", auto_model=True) if craft else dict(TIERS[0], auto_model=True)
+            if craft: model, effort = cr["model"], hard or cr["effort"]
+            elif model == "opus" and role not in allow: model, effort = fb["model"], fb["effort"]   # 除 opus_start.allow_roles、画面活外不从 opus 起步；要 opus 靠验证不过升档，或主人指定
+        return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role not in allow and ex != "cloud" else {})}
+    return {"model": cr["model"], "effort": hard or cr["effort"], "auto_model": True} if craft else dict(start[0], auto_model=True)
 
 def craft_of(v):
     """派活里“画面:”写的：要看质感的是什么画面。没写、写了不是、照抄了模板的返回空串。"""
@@ -698,7 +711,7 @@ def escalate(tid, why, out, text):
     if (t.get("budget_why") or "").startswith("主控估"):
         kw = {}
     else:
-        nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), "opus")[0] * (2 if up["effort"] == "xhigh" else 1)), 1)
+        nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
         kw = {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
     t = update(tid, **up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, verify_round=0, session_id=str(uuid.uuid4()), session_started=False,
                forked_from="", cost_base=-cost, takeover=note, **kw)
