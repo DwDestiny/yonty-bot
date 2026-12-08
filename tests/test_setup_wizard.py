@@ -869,9 +869,9 @@ class SetupWizardTest(unittest.TestCase):
     def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
         writes = []
         real_write = S.fsio.write
-        def watching_write(path, text, mode=0o666):
+        def watching_write(path, text, mode=0o666, _checked=False):     # write_json 调 write 时带 _checked（#172 起核 state/ 的成员引用），原样转交
             writes.append((str(path), mode))
-            return real_write(path, text, mode=mode)
+            return real_write(path, text, mode=mode, _checked=_checked)
         S.fsio.write = watching_write
         try:
             answers = self.answers(im="wecom", app_id="", app_secret="", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")
