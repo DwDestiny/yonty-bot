@@ -420,7 +420,7 @@ FAKE_AGY = textwrap.dedent('''
         print('Claude and GPT models\\tWeekly Limit Remaining\\t100%\\t1970-01-01T00:00:00Z')
         print('Claude and GPT models\\tFive Hour Limit Remaining\\t100%\\t1970-01-01T00:00:00Z')
         sys.exit()
-    open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'home': os.environ.get('HOME'), 'cwd': os.getcwd(),
+    open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'bin': os.path.realpath(sys.argv[0]), 'home': os.environ.get('HOME'), 'cwd': os.getcwd(),
         'status': subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True).stdout}) + '\\n')
     prompt = json.loads(sys.stdin.readline())['message']['content']   # 官方 --input-format stream-json：提示从标准输入来
     m0, eff = a[a.index('--model') + 1], (a[a.index('--effort') + 1] if '--effort' in a else '')
@@ -532,6 +532,24 @@ class AgyTest(unittest.TestCase):
             t = self.go(mode, thing=mode + model)
             self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), (mode, self.t.events(t['id'])))
             self.assertIn(why, t['agent_why'])
+
+    def test_a_task_keeps_the_program_it_started_with_after_the_version_switch(self):
+        """自动换版本 + 任务开工记程序（端到端）：真开工（tasks_run）→ 期间换了版本 → 同一任务下一轮还用开工时那一份程序；新开的任务用新版。
+        换版本照更新闭环换上的那一下写：state 里记 live，sync_live 放进智能体登记表（装和自测在 test_agent_updates 里测）。"""
+        t = self.go(thing='round1'); old = os.path.realpath(self.agy)
+        self.assertEqual(self.t.load(t['id']).get('prog'), {'agent': 'agy', 'path': old}, '开工那一下记下用的程序')
+        self.assertEqual([c['bin'] for c in self.calls()], [old])
+        new = self.e.base / 'iso' / 'agy' / '1.6.0' / 'agy'; new.parent.mkdir(parents=True); shutil.copy(self.agy, new); new.chmod(0o755)
+        au = self.e.b.agent_updates; au.note('agy', live={'v': '1.6.0', 'bin': str(new), 'prev': None}); au.sync_live()   # 换上了：登记表里在用的换成独立目录里的新版
+        self.assertEqual(self.t.agent_of(self.t.load(t['id'])).bin(), old, '同一个任务解析到的还是开工时那一份')
+        self.t.update(t['id'], status='approved'); self.t.update(t['id'], status='running')   # 追加要求后再排一轮（done → approved → running）
+        self.t.run(t['id'])   # 同一任务的下一轮：真起一轮
+        self.assertEqual([c['bin'] for c in self.calls()], [old, old], '下一轮还用开工时那一份程序')
+        self.assertEqual(self.t.load(t['id']).get('prog'), {'agent': 'agy', 'path': old})
+        x = self.e.task(agent='agy', agent_first='agy', model=AGY_MODEL, verify='test -f ok.txt', role='开发', agent_back={'model': 'sonnet', 'effort': 'high'}, thing='new-task')
+        self.t.run(x['id'])   # 新开的任务
+        self.assertEqual([c['bin'] for c in self.calls()][-1], os.path.realpath(new), '新开的任务用新版')
+        self.assertEqual(self.t.load(x['id']).get('prog'), {'agent': 'agy', 'path': os.path.realpath(new)}, '开工时记下的是新版')
 
     def test_tier_in_model_name_and_effort_do_not_clash(self):
         """#127：模型名自带档位（gemini-4-hydrogen-low）时不再加 --effort；不带档位的（gemini-4-neon）加 --effort，agy 实际报 gemini-4-neon-high 也认。"""
