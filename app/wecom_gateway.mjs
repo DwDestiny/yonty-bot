@@ -11,7 +11,7 @@
  *         {"type":"sent","ref","ok","error"} send 指令的结果
  *         stderr 写日志（bridge.py 转进 bridge.log）
  * Pos:    实例目录里由 bridge.py 启动的子进程；一个机器人同时只能有一条长连接，新连接会把旧的挤掉
- * 来源:   feishu-claude-bot skill 的 assets/templates/wecom_gateway.mjs，依赖 @wecom/aibot-node-sdk（官方）
+ * 依赖:   @wecom/aibot-node-sdk（官方）
  */
 import AiBot, { generateReqId } from '@wecom/aibot-node-sdk';
 import { createDecipheriv } from 'node:crypto';

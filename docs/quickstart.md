@@ -137,7 +137,7 @@ chmod 600 answers.json
 python3 scripts/setup.py --answers answers.json
 ```
 
-企业微信把 `im` 写成 `wecom`，凭据键用 `bot_id`、`bot_secret`，主人键用 `owner_userid`。某一步要准备多组答案时，对应值可以写成列表；失败后向导取下一组，只重试这一步。`im`、`instance` 和容器键 `steps`、`credentials` 例外：它们只收字符串或答案对象，给成别的形状（列表，或里面没有向导认得的键的字典）向导不往下跑，退出码 2 并点名那个键。答案键下面再套一层字典也算类型错，哪怕里面的键向导认得（比如 `instance` 里再写一层 `instance_dir` 对象）；`--answers -` 读到的不是 JSON 对象（`null`、数组、字符串）同样退出码 2。
+企业微信把 `im` 写成 `wecom`，凭据键用 `bot_id`、`bot_secret`，主人键用 `owner_userid`。要给机器人额外可读写的目录，答案里写 `add_dirs`；要配全库搜索目录，写 `search_roots`。这两个键按 `config.json` 的形状写列表：`add_dirs` 是字符串列表，`search_roots` 是对象列表（`{"root": "...", "exclude": [...]}`，`exclude` 可省）。也接受单个字符串；字符串里多个目录仍可用英文逗号分隔，这时 `search_roots` 的 `exclude` 为空。没写这两个答案时它们保持为空；重跑已有实例时没写就沿用现值。某一步要准备多组答案时，对应值可以写成列表；失败后向导取下一组，只重试这一步。`add_dirs`、`search_roots` 例外：它们的列表就是答案本身，不是重试候选。`im`、`instance` 和容器键 `steps`、`credentials` 也只收字符串或答案对象，给成别的形状（列表，或里面没有向导认得的键的字典）向导不往下跑，退出码 2 并点名那个键。答案键下面再套一层字典也算类型错，哪怕里面的键向导认得（比如 `instance` 里再写一层 `instance_dir` 对象）；`--answers -` 读到的不是 JSON 对象（`null`、数组、字符串）同样退出码 2。
 
 ## 4. 验证缓存，装服务并启动
 

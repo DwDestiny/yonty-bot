@@ -105,9 +105,7 @@
   "persona": "work",
   "style": "veteran",
   "workdir": "~/work",
-  "add_dirs": [
-    "~/wiki"
-  ],
+  "add_dirs": [],
   "permission_mode": "auto",
   "identity": {
     "owner": "user_no_speak",
@@ -134,22 +132,11 @@
   },
   "private": {
     "paths": [
-      "~/personal",
       "/\\.private(/|\\b)",
       "~/.claude/projects",
       "~/.claude/history"
     ],
-    "search_roots": [
-      {
-        "root": "~/notes/kb",
-        "exclude": [
-          "**/people/**",
-          "**/entities/People*",
-          "**/daily/**",
-          "**/drafts/**"
-        ]
-      }
-    ]
+    "search_roots": []
   },
   "deny_extra": [],
   "allow_extra": [],

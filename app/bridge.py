@@ -11,7 +11,6 @@ Pos:    实例目录里唯一的服务进程，由 systemd 用户服务或 launc
 功能:   私聊全收；群里只收 @ 机器人的；旁听白名单群（飞书，主人在群里发 “@机器人 /listen on|off” 开关）不 @ 也读，由 Claude 决定插不插话
 用法:   python3 bridge.py                 # 常驻服务
         python3 bridge.py --cache-check 3 # 用服务同款参数开 3 个新会话，检查缓存是否跨会话命中
-来源:   feishu-claude-bot skill 的 assets/templates/bridge.py
 """
 import contextlib, hashlib, json, os, random, re, shlex, shutil, subprocess, sys, threading, time, uuid, queue, logging, signal, socket, struct, secrets
 import importlib.util
