@@ -9,7 +9,7 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def skillhub_notices(tid, alerts):
@@ -258,6 +258,58 @@ def model_label(t):
     head = [x for x in (t.get("member") and "成员 " + tk.members.name_of(tk._me(), t["member"]), t.get("role")) if x]   # 任务记的是成员的键，写给人看的是名字
     s = " · ".join(head + [tk.tier_label(t)])
     return s + ("，云端执行" if t.get("exec") == "cloud" else "")
+
+
+def _exec_req_labels(req):
+    ag = str((req or {}).get("agent") or "").strip()
+    label = getattr(agents.AGENTS.get(ag), "label", ag) if ag else ""
+    return ag, label or ag
+
+
+def _exec_pin_command(t, req, field):
+    """这条已建任务要固定成请求值时，主人可直接发的 /model 写法；执行位置不能在任务中途改，另走 execdiff.fix.cloud。"""
+    ref, req = tk.ref(t), req or {}
+    req_agent, _ = _exec_req_labels(req)
+    agent = req_agent or tk.agent_of(t).name
+    if agent == "claude":
+        model = req.get("model") or t.get("model") or "opus"
+        effort = req.get("effort") or t.get("effort") or "high"
+        return f"/model {ref} {model} {effort}".strip()
+    parts = ["/model", ref, agent]
+    if req.get("model"): parts.append(str(req["model"]))
+    if req.get("effort"): parts.append(str(req["effort"]))
+    return " ".join(parts)
+
+
+def _exec_req_why(t, req, field):
+    if field == "exec": return str(req.get("exec_why") or tk.tr("execdiff.why.cloud"))
+    if field == "agent": return str(t.get("agent_why") or req.get("agent_why") or tk.tr("execdiff.why.agent"))
+    if t.get("craft") and field == "model": return tk.tr("execdiff.why.craft")
+    if field == "effort" and req.get("effort") in ("xhigh", "max") and t.get("effort") == "high": return tk.tr("execdiff.why.cap")
+    if req.get("model") == "opus" and req.get("effort") == "high" and t.get("effort") == "medium": return tk.tr("execdiff.why.cap")
+    if t.get("verify") and (t.get("role") or "") in tk.AUTO_ROLES and t.get("exec") != "cloud": return tk.tr("execdiff.why.local_verify")
+    if req.get("model") == "opus" and t.get("model") == "sonnet": return tk.tr("execdiff.why.opus_start")
+    return tk.tr("execdiff.why.local_verify")
+
+
+def exec_request_text(t):
+    """派活写明的智能体、模型、思考档、执行位置被服务改掉时，一段说全：请求值、实际值、为什么、怎么固定。没改返回空串。"""
+    req0 = t.get("exec_req") if isinstance(t.get("exec_req"), dict) else {}
+    if not req0: return ""
+    rows = []
+    req_agent, req_agent_label = _exec_req_labels(req0)
+    actual_agent, actual_label = tk.agent_of(t).name, tk.agent_of(t).label
+    if req_agent and req_agent != actual_agent:
+        rows.append(("agent", req_agent_label, actual_label, _exec_pin_command(t, req0, "agent")))
+    if req0.get("model") and str(req0["model"]) != str(t.get("model") or ""):
+        rows.append(("model", str(req0["model"]), str(t.get("model") or ""), _exec_pin_command(t, req0, "model")))
+    if req0.get("effort") and str(req0["effort"]) != str(t.get("effort") or ""):
+        rows.append(("effort", str(req0["effort"]), str(t.get("effort") or ""), _exec_pin_command(t, req0, "effort")))
+    if req0.get("exec") == "cloud" and t.get("exec") != "cloud":
+        rows.append(("exec", tk.tr("execdiff.exec.cloud"), tk.tr("execdiff.exec.local"), tk.tr("execdiff.fix.cloud")))
+    if not rows: return ""
+    return tk.tr("execdiff.head") + "\n" + "\n".join(tk.tr("execdiff.row", what=tk.tr("execdiff.what." + f), req=a, act=b,
+                                                        why=_exec_req_why(t, req0, f), fix=fix) for f, a, b, fix in rows)
 
 
 def stray_scopes():

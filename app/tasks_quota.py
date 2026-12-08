@@ -13,7 +13,7 @@ INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
 INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
 INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold"]
 
 
 def spend_add(tid, usd):
@@ -180,15 +180,15 @@ def quota_alerts(q=None, now=None):
 
 def budget_basis(role, model):
     done = [t for t in tk.all_tasks() if t.get("status") == "done" and (t.get("cost") or 0) > 0]
-    follow = "跟随 Claude Code 自身设置"
-    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or '没分角色'}·{model or follow}"),
+    follow = tk.tr("budget.basis.follow_cc")
+    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or tk.tr('budget.basis.no_role')}·{model or follow}"),
              (lambda t: t.get("model") == model, model or follow))
     for ok, what in pools:
         c = sorted(t["cost"] for t in [t for t in done if ok(t)][-10:])
         if len(c) >= 2:
             med = c[len(c) // 2]
-            return max(1.0, round(med * tk.T["budget_factor"], 1)), f"同类（{what}）最近 {len(c)} 个任务花费中位数 {med:.1f}，乘 {tk.T['budget_factor']}"
-    return float(tk.T["budget_default"]), "还没有同类任务的记录，先用默认值"
+            return max(1.0, round(med * tk.T["budget_factor"], 1)), tk.tr("budget.basis.median", what=what, n=len(c), med=f"{med:.1f}", factor=tk.T["budget_factor"])
+    return float(tk.T["budget_default"]), tk.tr("budget.basis.default")
 
 
 def _intent_re(ident):
@@ -302,6 +302,17 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
         tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.followup", who=who, amount=nb))
         return {"old": budget, "new": nb, "kind": "followup", "who": who}
     return None
+
+
+def budget_snapshot_text(t, approval=False):
+    """检查点同一份说明：/task info 和同事审批快照都用它。金额、估计依据、什么时候触发、怎么改在一处拼。"""
+    amount = t.get("budget") or tk.T["budget_default"]
+    why = t.get("budget_why") or tk.tr("budget.basis.unrecorded")
+    nxt = max(round(float(amount) + 5, 1), round(float(amount) * 1.5, 1))
+    command = tk.tr("budget.command", ref=tk.ref(t), amount=_money(nxt))
+    out = tk.tr("budget.snapshot", amount=_money(amount), why=why, command=command)
+    if approval: out += "\n" + tk.tr("budget.snapshot.approval")
+    return out
 
 
 def budget_adjust_text(adj, ref):

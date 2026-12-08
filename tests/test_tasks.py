@@ -2210,3 +2210,140 @@ class AttachIdentityTest(OC.Harness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecRequestNoticeTest(unittest.TestCase):
+    """体验批 D：服务改了任务书写明的执行配置时，派活回执、开工通知和 /task info 同屏说全请求值、实际值、原因和固定写法。"""
+
+    def test_effort_cap_is_explained_in_all_three_receipts(self):
+        e = Inst(self)
+        d = e.t.directive_of({'title': '配置差异', 'repo': str(e.repo), 'text': '做一下', 'verify': 'true',
+                              'role': '产品', 'model': 'sonnet', 'effort': 'xhigh'})
+        out = e.b.dispatch_one(e.ev('派'), d)
+        t = e.t.all_tasks()[-1]
+        self.assertEqual((t['model'], t['effort']), ('sonnet', 'high'))
+        texts = [out, e.b.task_event_text(t, {'kind': 'start'}), e.b.task_command(e.ev(f"/task info {e.t.ref(t)}"))]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertIn('执行配置和请求不同', text)
+                self.assertIn('思考档', text)
+                self.assertIn('请求 xhigh', text)
+                self.assertIn('实际 high', text)
+                self.assertIn('收进支持的档位', text)
+                self.assertIn(f"/model {e.t.ref(t)} sonnet xhigh", text)
+
+    def test_no_difference_adds_no_noise(self):
+        e = Inst(self)
+        d = e.t.directive_of({'title': '配置一致', 'repo': str(e.repo), 'text': '做一下', 'verify': 'true',
+                              'role': '产品', 'model': 'sonnet', 'effort': 'high'})
+        out = e.b.dispatch_one(e.ev('派'), d)
+        t = e.t.all_tasks()[-1]
+        self.assertEqual((t['model'], t['effort']), ('sonnet', 'high'))
+        self.assertNotIn('执行配置和请求不同', out)
+        self.assertNotIn('执行配置和请求不同', e.b.task_event_text(t, {'kind': 'start'}))
+        self.assertNotIn('执行配置和请求不同', e.b.task_command(e.ev(f"/task info {e.t.ref(t)}")))
+
+
+class BudgetCheckpointNoticeTest(unittest.TestCase):
+    """体验批 D：检查点说明在 /task info 和同事审批快照用同一份，金额、依据、触发和改法都在同屏。"""
+
+    def test_snapshot_has_default_basis_trigger_and_copyable_command(self):
+        e = Inst(self)
+        x = e.task(title='检查点说明')
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('检查点：20 美元当量', text)
+        self.assertIn('还没有同类任务的记录，先用默认值', text)
+        self.assertIn('累计花费到这个数时停下', text)
+        self.assertIn(f"{e.t.ref(x)} 预算加到 30", text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn(text, info)
+        approval = e.t.budget_snapshot_text(e.t.load(x['id']), approval=True)
+        self.assertIn(text, approval)
+        self.assertIn('形成花钱上限', approval)
+
+    def test_legacy_empty_budget_why_is_reported_as_unrecorded(self):
+        """旧任务的 budget_why 是空：/task info 不拿现在的历史现算一个和金额对不上的依据，照实写没记录。"""
+        e = Inst(self)
+        x = e.task(title='旧检查点', budget=20, budget_why='')
+        full = e.t.load(x['id'])
+        for cost in (40, 44, 48): e.task(title='已有花费记录', status='done', cost=cost, role=full.get('role'), model=full.get('model'))
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('检查点：20 美元当量', text)
+        self.assertIn('这个检查点的依据没记录', text)
+        self.assertNotIn('中位数', text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn('这个检查点的依据没记录', info)
+        self.assertNotIn('中位数', info)
+
+    def test_english_instance_budget_basis_is_english(self):
+        """英文实例：检查点依据（没记录的默认句、同类中位数句、没分角色的标签）都走 i18n，不露中文。"""
+        e = Inst(self, lambda c: c.__setitem__('language', 'en'))
+        n, basis = e.t.budget_basis('产品', 'sonnet')
+        self.assertIn('no record of similar tasks', basis)
+        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
+        for c in (2.0, 4.0): e.task(title='done', status='done', cost=c, role='', model='sonnet')
+        n, basis = e.t.budget_basis('', 'sonnet')
+        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
+        self.assertIn('median', basis)
+        self.assertIn('no role', basis)
+
+    def test_budget_why_identifies_manual_continue_and_escalation(self):
+        e = Inst(self)
+        x = e.task(title='检查点来源', budget=10, budget_why='测试', cost=9, checkpoint=True)
+        adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续')
+        self.assertEqual(adj['kind'], 'continue')
+        self.assertIn('主人让接着干', e.t.load(x['id'])['budget_why'])
+        adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续，预算加到 40')
+        self.assertEqual(adj['kind'], 'manual')
+        self.assertIn('主人调到 40', e.t.load(x['id'])['budget_why'])
+        y = e.task(title='升档来源', budget=10, budget_why='测试', cost=9, model='sonnet', effort='medium', verify='true')
+        e.t.escalate(y['id'], '验证两次没过', '', '做完了')
+        why = e.t.load(y['id'])['budget_why']
+        self.assertIn('服务因', why)
+        self.assertIn('自动升档', why)
+
+
+class ApprovalPathDisplayTest(unittest.TestCase):
+    """体验批 D：审批和任务快照默认只给短路径；完整路径只进主人私聊里明确标记的详情段。"""
+
+    def path_case(self, own_home):
+        e = Inst(self)
+        root = os.environ['HOME'] if own_home else '/home/someone-else'
+        short = '~' if own_home else '<其他用户目录>'
+        return e, os.path.join(root, 'work', 'example-repo'), short
+
+    def assert_task_info_paths(self, own_home):
+        e, repo, short = self.path_case(own_home)
+        x = e.task(title='路径披露', repo=repo)
+        owner_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn(f'仓库 `{short}/work/example-repo`', owner_text)
+        self.assertIn('完整路径详情（仅主人私聊可见）', owner_text)
+        self.assertIn(repo, owner_text)
+        self.assertIn(x['worktree'], owner_text)
+        mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
+        self.assertIn(f'{short}/work/example-repo', mate_text)
+        self.assertNotIn(repo, mate_text)
+        self.assertNotIn(x['worktree'], mate_text)
+        self.assertNotIn('完整路径详情', mate_text)
+
+    def assert_schedule_scope_path(self, own_home):
+        e, repo, short = self.path_case(own_home)
+        read = repo + '/docs'
+        d = Path(e.b.sch.DIR) / '1'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'scope.json').write_text(json.dumps({'read': [read], 'tools': [], 'mcp': [], 'devices': [], 'actions': [], 'to': ''}), encoding='utf-8')
+        text = e.b.sch.scope_text({'id': 1, 'probe': '', 'verify': ''}, e.t)
+        self.assertIn(f'范围-读：{short}/work/example-repo/docs', text)
+        self.assertNotIn(read, text)
+
+    def test_task_info_shortens_service_home_path_and_full_only_in_owner_private_detail(self):
+        self.assert_task_info_paths(own_home=True)
+
+    def test_task_info_marks_other_user_home_and_full_only_in_owner_private_detail(self):
+        self.assert_task_info_paths(own_home=False)
+
+    def test_schedule_scope_text_shortens_service_home_read_path(self):
+        self.assert_schedule_scope_path(own_home=True)
+
+    def test_schedule_scope_text_marks_other_user_home_read_path(self):
+        self.assert_schedule_scope_path(own_home=False)

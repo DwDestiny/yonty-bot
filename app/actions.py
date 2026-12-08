@@ -17,6 +17,18 @@ OUT_CAP = 4000   # 动作输出回给任务的上限（#121）
 UNDO_RE = re.compile(r"^UNDO_REF=(\S{1,200})\s*$", re.M)
 
 
+class RunNotRecorded(ValueError):
+    """脚本已经跑过，但执行记录没存上：调用方只能按结果不确定处理，不能重跑。"""
+
+
+def _perm_error(tk, e, where):
+    return tk._mod("perms").error_reason(tk, e, where)
+
+
+def _public_error(msg):
+    e = ValueError(msg); e.perm_public = True; return e
+
+
 def _dir(tk): return os.path.join(tk.ROOT, "actions")
 def _sp(tk): return os.path.join(tk.ROOT, "state", "actions.json")
 def _lp(tk): return os.path.join(tk.ROOT, "state", "actions_log.jsonl")
@@ -112,13 +124,16 @@ def execute(tk, a, params, name="", by="", subject="", script=None, extra_env=No
     except Exception as e:
         rc, out = 1, str(e)
     ref = UNDO_RE.findall(out)
-    with tk._Lock(_lp(tk) + ".lock"):
-        n = tk.fsio.bump(_lp(tk)[:-6] + ".seq.json", "x", [])
-        xid = f"x{n}"
-        tk.fsio.append(_lp(tk), json.dumps({"id": xid, "name": name, "params": {k: v[:300] for k, v in params.items()}, "by": by, "subject": subject,
-                                            "rc": rc, "out": out[-1500:], "ref": ref[-1] if ref else "", "ts": time.time(),
-                                            **({"undo_of": (extra_env or {}).get("ACT_UNDO_OF")} if (extra_env or {}).get("ACT_UNDO_OF") else {})},
-                                           ensure_ascii=False) + "\n")
+    try:
+        with tk._Lock(_lp(tk) + ".lock"):
+            n = tk.fsio.bump(_lp(tk)[:-6] + ".seq.json", "x", [])
+            xid = f"x{n}"
+            tk.fsio.append(_lp(tk), json.dumps({"id": xid, "name": name, "params": {k: v[:300] for k, v in params.items()}, "by": by, "subject": subject,
+                                                "rc": rc, "out": out[-1500:], "ref": ref[-1] if ref else "", "ts": time.time(),
+                                                **({"undo_of": (extra_env or {}).get("ACT_UNDO_OF")} if (extra_env or {}).get("ACT_UNDO_OF") else {})},
+                                               ensure_ascii=False) + "\n")
+    except Exception as e:
+        raise RunNotRecorded(str(e) or "unknown") from e
     return rc, out, xid
 
 
@@ -318,8 +333,10 @@ def approve(tk, aid, yes=True, why=""):
             es = tk.members.effective_scope(base, t)
             # 只为搭沙箱的空范围（box_only）不拦：发件箱和命令行都被空名单拒了，提不出这种任务的动作请求，能等到批准的只有服务代贴评审意见的那条，照 origin/main 由主人定
             if es.get("restricted") and not es.get("box_only") and x["name"] not in (es.get("actions") or []):
-                raise ValueError(tk.tr("actions.scope_revoked", name=x["name"]))
-        rc, out, xid = execute(tk, a, x["params"], x["name"], x["by"], x.get("subject", ""))
+                raise _public_error(tk.tr("actions.scope_revoked", name=x["name"]))
+        try: rc, out, xid = execute(tk, a, x["params"], x["name"], x["by"], x.get("subject", ""))
+        except RunNotRecorded as e:
+            return {"uncertain": True, "msg": tk.tr("perms.result_save_failed", why=_perm_error(tk, e, "action run record"))}
         x.update(status="done", rc=rc, run=xid)
         msg = f"{why or '主人允许了'}动作 {x['name']}，服务已执行（{xid}，退出码 {rc}）：\n{shown(tk, out)}"
     else:
@@ -327,8 +344,12 @@ def approve(tk, aid, yes=True, why=""):
         x["status"] = "expired" if timeout else "rejected"
         msg = (f"动作 {x['name']} 的权限请求超时没人定，自动拒绝并挂起；主人之后允许了会再叫你。" if timeout
                else f"主人没允许动作 {x['name']}，别做了，按不做的路子接着干。")
-    with tk._Lock(_sp(tk) + ".lock"):   # 执行要一会儿，这期间可能又提交了新的审批：重读再改这一条
-        _save(tk, [x if y["id"] == aid and y["ts"] == x["ts"] else y for y in _load(tk)])
+    try:
+        with tk._Lock(_sp(tk) + ".lock"):   # 执行要一会儿，这期间可能又提交了新的审批：重读再改这一条
+            _save(tk, [x if y["id"] == aid and y["ts"] == x["ts"] else y for y in _load(tk)])
+    except Exception as e:
+        if yes: return {"uncertain": True, "msg": tk.tr("perms.result_save_failed", why=_perm_error(tk, e, "action outcome save"))}
+        raise
     tk.decide("动作审批", action=x["name"], id=aid, approved=yes, why=why)
     if x.get("task"):   # 允许了的结果照老规矩按主人的指令进收件箱（叫醒、解挂起）；超时的只留言
         tk.inbox_add(x["task"], tk.OWNER_NAME, not why == "超时自动拒绝", msg, **({"kind": "留言"} if why == "超时自动拒绝" else {}))

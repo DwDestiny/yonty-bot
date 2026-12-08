@@ -121,6 +121,35 @@ class ActionPermTest(Base):
         self.assertEqual(self.lines(), [], '收回后批准也不执行')
         self.assertEqual(self.req('p1')['status'], 'pending')
 
+    def test_result_save_failure_after_execution_is_uncertain_and_never_reruns(self):
+        """动作跑完后登记结果失败：这条权限请求标成结果不确定；再 /allow 不再调执行器，也不能说“还没有执行”。"""
+        self.acts.request(self.tk, 'post', {'text': 'a'}, self.me)
+        real, calls = self.acts._save, []
+        def flaky(tk_, xs):
+            calls.append(1)
+            if len(calls) == 1: raise OSError('No space left on device')
+            return real(tk_, xs)
+        self.acts._save = flaky
+        self.addCleanup(setattr, self.acts, '_save', real)
+        with self.assertLogs('bridge', level='WARNING') as logs:
+            out = self.owner('/allow p1')
+        self.assertIn('结果不确定', out)
+        self.assertIn('磁盘满了', out)
+        self.assertIn('可能已经办', out)
+        self.assertIn('不会再自动执行', out)
+        self.assertNotIn('还没有执行', out)
+        self.assertNotIn('No space left on device', out)
+        self.assertTrue(any('No space left on device' in x for x in logs.output), '异常原文要进服务日志')
+        self.assertEqual(self.lines(), ['POSTED a'])
+        self.assertEqual(self.req('p1')['status'], 'uncertain')
+        again = self.owner('/allow p1')
+        self.assertIn('结果不确定', again)
+        self.assertIn('不会再自动执行', again)
+        self.assertNotIn('已经处理过', again)
+        self.assertEqual(self.lines(), ['POSTED a'])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.req('p1')['status'], 'uncertain')
+
     def test_legacy_category(self):
         self.act('fix', script='echo FIX >> posted.txt', category='修补')
         self.act('grantish', script='echo G >> posted.txt', category='授权')
@@ -128,6 +157,51 @@ class ActionPermTest(Base):
         self.assertIn('权限请求', self.acts.request(self.tk, 'grantish', {}, self.me)[1])   # 授权：当对外，问主人
         mate = self.t.dl.task_sender(self.tk, self.e.task(owner=False))
         self.assertIn('同事请求', self.acts.request(self.tk, 'fix', {}, mate)[1])   # 同事派的任务：不危险的也要主人定
+
+
+class ErrorReasonTest(Base):
+    """权限执行和结局落盘异常：主人只看归类原因，原文进服务日志。"""
+
+    def ask_noop(self, ref):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'noop', 'ref': ref, 'spec': {'v': ref}}, subject='主控', can_always=False)
+        self.assertEqual(st, 'pending')
+        return pid
+
+    def test_executor_exception_is_classified_without_raw_error(self):
+        rows = [
+            (OSError('No space left on device'), '磁盘满了'),
+            (PermissionError('Permission denied'), '权限不够'),
+            (TimeoutError('timed out'), '执行超时'),
+            (RuntimeError('disk locked.'), '服务执行时出错'),
+        ]
+        for i, (exc, want) in enumerate(rows):
+            with self.subTest(exc=type(exc).__name__, text=str(exc)):
+                pid = self.ask_noop(f'x{i}')
+                def boom(tk_, x_, yes_, why_): raise exc
+                with self.assertLogs('bridge', level='WARNING') as logs:
+                    msg, _ = self.P.decide(self.tk, pid, 'once', '主人', {'noop': boom})
+                self.assertIn(want, msg)
+                self.assertIn('还能再批', msg)
+                self.assertNotIn(str(exc), msg)
+                self.assertNotIn(type(exc).__name__, msg)
+                self.assertTrue(any(str(exc) in x for x in logs.output), '异常原文要进服务日志')
+                self.assertEqual(self.req(pid)['status'], 'pending')
+
+    def test_outcome_save_failure_is_classified_without_raw_error(self):
+        pid = self.ask_noop('outcome')
+        real = self.P._finish
+        def flaky(tk_, pid_, **kv):
+            if kv.get('status') == 'allowed': raise OSError('No space left on device')
+            return real(tk_, pid_, **kv)
+        self.P._finish = flaky
+        self.addCleanup(setattr, self.P, '_finish', real)
+        with self.assertLogs('bridge', level='WARNING') as logs:
+            msg, _ = self.P.decide(self.tk, pid, 'once', '主人', {'noop': lambda tk_, x_, yes_, why_: 'ok'})
+        self.assertIn('结果不确定', msg)
+        self.assertIn('存结果失败：磁盘满了', msg)
+        self.assertNotIn('No space left on device', msg)
+        self.assertTrue(any('No space left on device' in x for x in logs.output), '异常原文要进服务日志')
+        self.assertEqual(self.req(pid)['status'], 'uncertain')
 
 
 class TimeoutTest(Base):
@@ -583,3 +657,88 @@ class ScopeMatrixTest(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecutionFailureTest(Base):
+    """体验批 D：权限执行器失败时，回执说结果、原因和下一步；能重试的保持待批，不可能成功的标失败。"""
+
+    def test_exception_is_retryable_without_python_class_name_and_second_allow_runs_once(self):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        calls = []
+        def boom(tk, x, yes, why):
+            calls.append('boom')
+            raise RuntimeError('boom')
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': boom})
+        self.assertIn('没办成', msg)
+        self.assertIn('服务执行时出错', msg)
+        self.assertNotIn('boom', msg)
+        self.assertNotIn('RuntimeError', msg)
+        self.assertIn('重试', msg)
+        self.assertIn('撤销', msg)
+        self.assertEqual(self.req(pid)['status'], 'pending')
+        def ok(tk, x, yes, why):
+            calls.append('ok')
+            return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': ok})
+        self.assertIn('办好了', msg)
+        self.assertEqual(calls, ['boom', 'ok'])
+        again, _ = self.P.decide(self.tk, pid, 'once', '主人', {'custom': ok})
+        self.assertIn('不用再办', again)
+        self.assertEqual(calls, ['boom', 'ok'])
+
+    def test_impossible_failure_is_final_and_has_next_step(self):
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        calls = []
+        def impossible(tk, x, yes, why):
+            calls.append(yes)
+            return {'failed': True, 'final': True, 'msg': '目标已经不在了', 'next': '重新提交'}
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': impossible})
+        self.assertIn('标成失败', msg)
+        self.assertIn('目标已经不在了', msg)
+        self.assertIn('重新提交', msg)
+        self.assertEqual(self.req(pid)['status'], 'failed')
+        again, _ = self.P.decide(self.tk, pid, 'once', '主人', {'custom': impossible})
+        self.assertIn('已经处理过', again)
+        self.assertEqual(calls, [True], '已标成失败的请求再批不能重新调执行器')
+        self.assertEqual(self.req(pid)['status'], 'failed')
+
+    def test_executing_state_waits_while_executor_is_running(self):
+        """执行器还在本进程里跑：主人再点允许只得到“正在执行”，不会再调一次执行器。"""
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1; x['execution_pid'] = os.getpid()
+            self.P.save(self.tk, d)
+        calls = []
+        def run(tk, x, yes, why): calls.append(yes); return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': run})
+        self.assertIn('正在执行', msg)
+        self.assertNotIn('已经处理过', msg)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.req(pid)['status'], 'executing')
+
+    def test_interrupted_executing_recovers_as_uncertain_and_is_listed(self):
+        """服务在执行器里中断后重启：启动恢复把 executing 改成结果不确定，/perms 列出来；再 /allow 照实说结果不确定且不执行。"""
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1
+            self.P.save(self.tk, d)
+        got = self.P.recover_interrupted(self.tk)
+        self.assertEqual([x['id'] for x in got], [pid])
+        self.assertEqual(self.req(pid)['status'], 'uncertain')
+        listing = self.P.list_text(self.tk)
+        self.assertIn('结果不确定、要你核对', listing)
+        self.assertIn(pid, listing)
+        self.assertIn('动作可能已经办了', listing)
+        calls = []
+        def run(tk, x, yes, why): calls.append(yes); return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': run})
+        self.assertIn('结果不确定', msg)
+        self.assertIn('动作可能已经办了', msg)
+        self.assertIn('不会再自动执行', msg)
+        self.assertNotIn('已经处理过', msg)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.req(pid)['status'], 'uncertain')

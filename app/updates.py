@@ -26,6 +26,12 @@ def _tzmod():
 
 tzone = _tzmod()
 
+def tr(key, **kw):
+    i18n = importlib.import_module("i18n") if "i18n" in sys.modules else _tzmod()
+    if not hasattr(i18n, "tr"):
+        spec = importlib.util.spec_from_file_location("fcb_i18n_updates", os.path.join(ROOT, "i18n.py")); i18n = importlib.util.module_from_spec(spec); spec.loader.exec_module(i18n)
+    return i18n.tr(i18n.language(inst_cfg()), key, **kw)
+
 
 def inst_cfg():
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
@@ -40,7 +46,14 @@ BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e: return 1, f"{type(e).__name__}: {e}"
+    except subprocess.TimeoutExpired as e:
+        minutes = timeout / 60
+        minutes = int(minutes) if minutes == int(minutes) else round(minutes, 1)
+        log.warning("update run timed out: %s: %s", type(e).__name__, e)   # 命令原文和原始报错只进日志：输出会拼进给主人的回执
+        return 1, tr("update.run_timeout_one" if minutes == 1 else "update.run_timeout", minutes=minutes)
+    except OSError as e:
+        log.warning("update run failed: %s: %s", type(e).__name__, e)   # 类名只进日志：输出会拼进给主人的回执
+        return 1, str(e)
     return r.returncode, r.stdout + r.stderr
 
 def fetch(url):
@@ -138,7 +151,7 @@ def up_npm(tool, v):
     npm_install(t["npm"], old)
     back = current(tool) == old
     put(doing=None)
-    return False, f"{tool} {v} 没装成，" + (f"已退回 {old}" if back else f"退回 {old} 也没成，请上机器看") + (f"。{out.strip()[-200:]}" if rc else "。")
+    return False, f"{tool} {v} 没装成，" + (f"已退回 {old}" if back else tr("update.rollback_bad", old=old, tool=tool)) + (f"。{out.strip()[-200:]}" if rc else "。")
 
 def claude_dir(v): return os.path.join(BASE, v)
 def claude_exe(v): return os.path.join(claude_dir(v), "node_modules", ".bin")
@@ -199,7 +212,7 @@ def apply(tool, v, meta):
         return ok, text
     except Exception as e:
         log.exception("update %s failed", tool); note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
-        return False, f"{tool} {v} 没装成：{type(e).__name__}"
+        return False, f"{tool} {v} 没装成：{e or tr('upgrade.error_unknown')}"
     finally: busy.release()
 
 def recover():

@@ -455,7 +455,7 @@ def apply_keyed_update(tk, ref, spec, pid, fp="", gen=0):
         if int(gen or 0) != curgen or int((pu.get("gen") if pu.get("gen") is not None else gen) or 0) != curgen:
             raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
         cand = json.loads(json.dumps(pu.get("candidate") or {}, ensure_ascii=False))
-        if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.stale"))
+        if not cand: raise StaleKeyedUpdate(tk.tr("schedule.keyed.candidate_missing"))
         if cand.get("probe") and probe_sig(cand.get("probe"), cand.get("repo")) != (cand.get("key_spec") or {}).get("probe_sig", cand.get("probe_sig")):
             raise RuntimeError(tk.tr("schedule.keyed.probe_changed"))
         carry_runtime(cand, cur, keyed=True)
@@ -488,7 +488,8 @@ def scope_text(sc, tk):
         with open(os.path.join(DIR, str(sc["id"]), "scope.json")) as f: s = json.load(f)
     except (OSError, ValueError): s = {}
     j = lambda xs: "、".join(xs) or "无"
-    return (f"范围-读：{j(s.get('read') or [])}\n范围-工具：{j(s.get('tools') or [])}\n范围-MCP：{j(s.get('mcp') or [])}\n"
+    shown = lambda x: tk.tr("path.private") if str(x).startswith(("/", "~")) and tk.named_private(x) else (tk.present.short_path(x) if str(x).startswith(("/", "~")) else str(x))
+    return (f"范围-读：{j([shown(x) for x in (s.get('read') or [])])}\n范围-工具：{j(s.get('tools') or [])}\n范围-MCP：{j(s.get('mcp') or [])}\n"
             f"范围-设备：{j(s.get('devices') or [])}\n范围-动作：{j(s.get('actions') or [])}\n发给：{tk.members.shown_ref(tk, s.get('to') or '主控')}\n"
             f"探针：{sc.get('probe') or '无'}\n验证：{sc.get('verify') or '无'}")
 

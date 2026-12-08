@@ -279,6 +279,17 @@ class PermTest(Base):
         self.add('Kid2', parent='Boss', read=str(self.e.work / 'other'))
         self.assertEqual(len(self.notes), n + 1)   # 超出上级的：再批
 
+    def test_outside_perm_request_short_writes_read_paths(self):
+        """项目外权限请求发给主人的文字里，读范围统一走短写：不露机器内的绝对路径，还看得出是哪个目录。"""
+        self.add('Max', read=self.shared)
+        note = self.notes[-1]
+        raw = os.path.realpath(self.shared)
+        short = self.me.present.short_path(raw)
+        self.assertNotEqual(short, raw, '夹具：这个路径在实例里要能短写')
+        self.assertNotIn(raw, note)
+        self.assertIn(short, note)
+        self.assertIn('shared', short, '短写还看得出读的是哪个目录')
+
     def test_never_give_instance_dir(self):
         ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, read=str(self.e.inst), intro='x', objective='y')
         self.assertTrue(ok)
@@ -855,6 +866,25 @@ class TriggerTest(Base):
         self.assertEqual((cur['brief'], cur['verify'], cur['runs'], cur['fails'], cur['status']), ('新任务', 'echo ok', 4, 2, 'active'))
         self.assertFalse(cur.get('pending_update'))
         self.assertFalse((cur.get('creator') or {}).get('owner'), '成员链提交的待批更新，批准后也不能借主人身份')
+
+    def test_keyed_update_perm_text_short_writes_read_paths(self):
+        """keyed 定时更新审批的读范围同样走短写：发给主人的审批文字不露机器内的绝对路径。"""
+        self.add('Max', read=self.shared, line='运营')
+        self.M.approve(self.me, 'm1')
+        sch, P = self.t._mod('scheduler'), self.t._mod('perms')
+        ctx = dict(self.ctx)
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sec', text='旧任务')
+        self.assertTrue(ok, msg); ref = ctx['_receipt']['ref']
+        c2 = dict(self.ctx, caller='Max')
+        ok, msg = self.cmd('trigger', c2, do='add', member='Max', when='每 30 分钟', session='新开', key='pack.sec', text='新任务', verify='echo ok')
+        self.assertTrue(ok, msg)
+        cur = sch.by_ref(ref); x = P.get(self.me, cur['pending_update']['perm'])
+        text = P.text_of(self.me, x)
+        raw = os.path.realpath(self.shared)
+        short = self.me.present.short_path(raw)
+        self.assertNotEqual(short, raw, '夹具：这个路径在实例里要能短写')
+        self.assertIn(short, text)
+        self.assertNotIn(raw, text)
 
     def test_stop_paused_trigger_is_idempotent_and_keeps_pause(self):
         """暂停着的触发器再 stop 回 ok，但状态、暂停原因和暂停信息不被覆写成停用。"""

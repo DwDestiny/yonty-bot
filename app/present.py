@@ -7,7 +7,7 @@ Pos:    各模块共用的纯函数。人可见的状态词在 i18n.py 的 PROTO
         别处不另写一套。fold(lines, limit, more="") 返回行清单，超限时最后一行是统一的“还有 N 行”提示；
         /allow、/deny、/approve、/schedule approve 这类批准、拒绝命令只由 approval_cmd 拼
 """
-import hashlib, importlib.util, json, os, time
+import hashlib, importlib.util, json, os, re, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -94,7 +94,7 @@ def fmt_duration(seconds, lang):
 
 
 def short_path(path):
-    """实例目录、任务工作树、配置的工作目录和家目录写成主人看得懂的短写；其他路径原样返回。"""
+    """实例目录、任务工作树、配置的工作目录和服务用户的家目录写成主人看得懂的短写；其他路径原样返回。"""
     raw = str(path or "")
     if not raw or not raw.startswith(("/", "~")): return raw
     cfg = _cfg(); lang = _lang(cfg)
@@ -114,6 +114,10 @@ def short_path(path):
             return f"<{label}>" if rel == "." else f"<{label}>/{rel}"
     if p == home: return "~"
     if p.startswith(home.rstrip(os.sep) + os.sep): return "~/" + os.path.relpath(p, home)
+    m = re.match(r"^/home/[^/]+(?:/(.*))?$", p)
+    if m:
+        label = i18n.tr(lang, "path.other_home")
+        return f"<{label}>" + (("/" + m.group(1)) if m.group(1) else "")
     return p
 
 

@@ -16,6 +16,7 @@ def load(name):
 
 
 U = load('updates')
+U.inst_cfg = lambda: {}   # 纯函数测试没有实例 config.json；语言按默认中文
 
 
 class VerTest(unittest.TestCase):
@@ -64,6 +65,44 @@ class PutFormatTest(unittest.TestCase):
             text = Path(d, 'updates.json').read_text(encoding='utf-8')
         self.assertEqual(text, '{\n "info": {\n  "工具": {\n   "说明": "没查到"\n  }\n }\n}')
         self.assertNotIn('\\u', text)
+
+
+class RunTest(unittest.TestCase):
+    def test_exception_class_name_goes_to_log_not_output(self):
+        """子进程起不来、超时：输出只带人看得懂的原因不带 Python 异常类名，类名进日志。"""
+        import subprocess
+        real = subprocess.run
+        for exc in (subprocess.TimeoutExpired(cmd=['x-tool'], timeout=600), OSError('No space left on device')):
+            def boom(*a, **k): raise exc
+            subprocess.run = boom
+            try:
+                with self.assertLogs('bridge', level='WARNING') as logs:
+                    rc, out = U.run(['x-tool', '--version'])
+            finally: subprocess.run = real
+            self.assertEqual(rc, 1)
+            self.assertNotIn(type(exc).__name__, out, f'输出不该带异常类名：{out}')
+            self.assertNotRegex(out, r"\b[A-Z][A-Za-z0-9]*(?:Error|Exception|Warning)\b(?![a-z])")
+            self.assertTrue(any(type(exc).__name__ in x for x in logs.output), '异常类名要进日志')
+
+    def test_timeout_output_is_minutes_not_command_or_raw_error(self):
+        """安装命令超时：回执只写带分钟数的人话；命令原文和英文原始报错只进日志。"""
+        import subprocess
+        cmd = ['npm', 'install', '-g', 'pkg@9.9.9']
+        real = subprocess.run
+        def boom(*a, **k): raise subprocess.TimeoutExpired(cmd=cmd, timeout=600)
+        subprocess.run = boom
+        try:
+            with self.assertLogs('bridge', level='WARNING') as logs:
+                rc, out = U.run(cmd, timeout=600)
+        finally: subprocess.run = real
+        self.assertEqual(rc, 1)
+        self.assertIn('超过 10 分钟没完成', out)
+        self.assertNotIn('npm', out)
+        self.assertNotIn('install', out)
+        self.assertNotIn('timed out', out.lower())
+        joined = '\n'.join(logs.output)
+        self.assertIn('npm', joined)
+        self.assertIn('timed out after 600 seconds', joined)
 
 
 if __name__ == '__main__': unittest.main()

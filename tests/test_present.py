@@ -76,11 +76,14 @@ class PresentTest(unittest.TestCase):
         old_cfg = present._cfg
         present._cfg = lambda: {'workdir': '~/work', 'tasks': {'root': '~/work/.bot-tasks'}, 'service_name': 'fcb-app', 'language': 'zh'}
         self.addCleanup(setattr, present, '_cfg', old_cfg)
+        other_user = 'someone-else' if os.path.basename(home) != 'someone-else' else 'other-user'
         rows = [
             (os.path.join(app, 'state', 'x.json'), '<实例>/state/x.json'),
             (os.path.join(home, 'work', '.bot-tasks', 'fcb-app', '2'), '<任务工作树>/2'),
             (os.path.join(home, 'work', 'proj'), '<工作目录>/proj'),
             (os.path.join(home, 'other', 'x'), '~/other/x'),
+            (os.path.join('/home', other_user, 'Documents', 'clients'), '<其他用户目录>/Documents/clients'),
+            (os.path.join('/home', other_user), '<其他用户目录>'),
             ('relative/path/x', 'relative/path/x'), ('/etc/passwd', '/etc/passwd'),
         ]
         for path, want in rows:

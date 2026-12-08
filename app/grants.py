@@ -88,7 +88,7 @@ def request(tk, sender, req, to, where):
         if not size: raise ValueError(f"{p} 不是普通文件或目录")
         inner = [r for r in roots(tk) if r != rp and _under(r, rp)]
         if size == "目录" and inner: raise ValueError(f"{p} 里面有不能给的东西（比如 {inner[0]}），申请更具体的子目录或文件")
-        real.append(rp); lines.append(f"- {rp}（{size}）" + (f"，申请时写的是 {p}" if rp != os.path.normpath(x) else ""))
+        real.append(rp); lines.append(f"- {tk.present.short_path(rp)}（{size}）" + (f"，申请时写的是 {tk.present.short_path(p)}" if rp != os.path.normpath(x) else ""))
     with tk._Lock(_sp(tk) + ".lock"):
         xs = _load(tk)
         n = tk.fsio.bump(_sp(tk)[:-5] + ".seq.json", "g", [int(x["id"][1:]) for x in xs])
@@ -96,7 +96,8 @@ def request(tk, sender, req, to, where):
         xs.append({"id": gid, "paths": real, "why": why, "ttl": ttl, "by": sender.get("ref"), "to": to, "status": "pending", "ts": time.time()})
         _save(tk, xs)
     text = (f"【读权限申请 {gid}】{ttl} 分钟内回 {tk.present.approval_cmd('approve', gid)} 批准，{tk.present.approval_cmd('reject', gid)} 不批。\n{sender.get('label') or sender.get('ref')} 要读：\n" + "\n".join(lines)
-            + f"\n用途：{why}\n读到的内容交给：{where}\n服务替它读，单个文件最多 {FILE_CAP // 1000} KB、合计 {TOTAL_CAP // 1000} KB。")
+            + f"\n用途：{why}\n读到的内容交给：{where}\n服务替它读，单个文件最多 {FILE_CAP // 1000} KB、合计 {TOTAL_CAP // 1000} KB。\n"
+            + tk.tr("grant.full_paths") + "\n" + "\n".join(f"- {p}" for p in real))
     tk.decide("读权限申请", id=gid, by=sender.get("ref"), why=why, text="；".join(real)[:300])
     return gid, text, (f"申请已发给主人，编号 {gid}，{ttl} 分钟内有效。批了以后服务替你读，内容在" + ("你的收件箱" if to.get("task") else "你这个会话的下一轮开头")
                        + "；没批、过期就拿不到，别换路去读。先做别的，不用等。")

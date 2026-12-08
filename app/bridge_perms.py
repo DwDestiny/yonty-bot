@@ -81,9 +81,16 @@ def _ex_schedupd(tk, x, yes, why):
     if not yes:
         return br.sch.drop_keyed_update(tk, ref, x["id"], expired=why == tk.plabel("perm", "timeout_auto_deny", "zh")) or tk.tr("schedule.keyed.denied", ref=ref)
     try:
-        return br.sch.apply_keyed_update(tk, ref, ((x["exec"] or {}).get("spec") or {}).get("key_spec"), x["id"], fp=tk._mod("perms").fp_of(x), gen=int(x.get("gen") or 0))
+        msg = br.sch.apply_keyed_update(tk, ref, ((x["exec"] or {}).get("spec") or {}).get("key_spec"), x["id"], fp=tk._mod("perms").fp_of(x), gen=int(x.get("gen") or 0))
+        if msg == tk.tr("schedule.keyed.missing", ref=ref):
+            return {"failed": True, "final": True, "msg": msg, "next": tk.tr("perms.next_resubmit", deny=br.tasks.present.approval_cmd("deny", x["id"]))}
+        return msg
     except br.sch.StaleKeyedUpdate as e:
         return {"superseded": True, "msg": str(e)}
+    except RuntimeError as e:
+        if str(e) == tk.tr("schedule.keyed.probe_changed"):
+            return {"failed": True, "final": True, "msg": str(e), "next": tk.tr("perms.next_resubmit", deny=br.tasks.present.approval_cmd("deny", x["id"]))}
+        raise
 
 
 def perm_execs():
