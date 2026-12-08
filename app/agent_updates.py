@@ -59,6 +59,7 @@ ROLL_S = 3 * 3600   # “正在换版本”（独立目录的更新闭环）的�
 KEEP = 3            # 每家独立目录留几个版本：在用的和上一版总留着
 ISO_BASE = os.path.expanduser("~/.local/share/yonty-bot")   # 各家的新版各装进 <这里>/<家>/<版本>/（Claude Code 沿用 updates.py 的同名目录）
 ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
+ISSUE_DIR = os.path.join(ROOT, "state", "agent-update-issues")   # 议题草稿：家-版本.md
 
 
 def run(cmd, timeout=60, cwd=None):
@@ -602,7 +603,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
         note(name, installed=now, fail=None); prune(name)
         if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
         return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps="、".join(x["step"] for x in steps))
-    note(name, fail={"v": new, "step": bad.split("，", 1)[0], "detail": bad.partition("，")[2], "ts": time.time()})
+    note(name, fail={"v": new, "from": old, "step": bad.split("，", 1)[0], "detail": bad.partition("，")[2], "ts": time.time()})
     if decide: decide(tr("agents.decide.probe_failed", lang), agent=name, why=bad[:200])
     return False, tr("agents.roll.failed", lang, label=lb, v=new, step=bad.partition("，")[0], detail=bad.partition("，")[2], old=old,
                      options=tr("agents.roll.options", lang, name=name))
@@ -695,7 +696,8 @@ def rows(agents_conf):
         out.append({"name": n, "label": ent.get("label") or n, "transport": info.get("transport") or "", "installed": cur, "latest": new, "new": newer(new, cur), "paused": paused_why(n, d),
                     "how": agent_adapters().with_how("", n, st) if st else "",
                     "checked": a.get("checked") or 0, "source": a.get("source") or "", "why": a.get("why") or "",
-                    "updatable": bool(ent.get("update")), "note": ent.get("note") or ""})
+                    "updatable": bool(ent.get("update")), "note": ent.get("note") or "", "isolated": bool(ent.get("isolated")),
+                    "skipped": a.get("skipped") or "" if new and a.get("skipped") == new else ""})
     return out
 
 
@@ -709,7 +711,7 @@ def status_line(agents_conf):
     return "Agent 程序：" + "；".join(one(r) for r in rs) + ("，/agents 看详情" if any(r["new"] or r["paused"] for r in rs) else "")
 
 
-def list_text(agents_conf):
+def list_text(agents_conf, lang="zh"):
     rs = rows(agents_conf)
     if not any(r["checked"] for r in rs): return "还没查过 Agent 程序的版本，发 /agents check 现在查。"
     last = state().get("last") or 0
@@ -719,10 +721,11 @@ def list_text(agents_conf):
         if not r["installed"]: out.append(f"· {r['label']} 没装好或查不到版本号" + r["how"]); continue
         s = f"· {r['label']} {r['installed']}"
         if r.get("transport"): s += "（" + agents_mod().tr("agents.transport", transport=r["transport"]) + "）"
-        s += f"，有新版 {r['latest']}（/agents update {r['name']}）" if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
+        s += (tr("agents.list.new_skipped", lang, new=r["latest"]) if r["skipped"] else tr("agents.list.new_auto", lang, new=r["latest"]) if r["isolated"]
+              else f"，有新版 {r['latest']}（/agents update {r['name']}）") if r["new"] else "，已是最新" if r["latest"] else f"，只报已装版本（{r['source']}）"
         if r["paused"]: s += f"。暂停派活：{r['paused']}"
         out.append(s)
-    out.append("/agents check｜update 名字｜resume 名字。名字：" + "、".join(r["name"] for r in rs))
+    out.append("/agents check｜update 名字｜resume 名字｜drill 名字｜skip 名字｜issue 名字。名字：" + "、".join(r["name"] for r in rs))
     return "\n".join(out)
 
 
@@ -737,18 +740,125 @@ def card_rows(agents_conf):
 
 
 # ---------- 每天 ----------
-def tick(cfg, agents_conf, tell, decide=None):
-    """服务线程每分钟调。一天查一次；有新版给主人发一条，同一个版本只发一次。Claude Code 的提醒由 updates.py 发，这里不重复。"""
+def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"):
+    """服务线程每分钟调。一天查一次；有新版给主人发一条，同一个版本只发一次（Claude Code 的提醒由 updates.py 发，这里不重复）。
+    写了独立目录装法的（约定 3）：有新版、这家名下没有在跑的任务、同一时间没有别家在换、/updates 没关，服务自己开始换版本，不等主人发命令；
+    同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。"""
     if not cfg.get("enabled", True): return
+    sync_live()
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
     for r in rows(agents_conf):
-        if r["name"] == "claude" or not r["new"] or r["paused"]: continue
+        if r["name"] == "claude" or not r["new"] or r["paused"] or r["skipped"]: continue
         if (d["agents"].get(r["name"]) or {}).get("told") != r["latest"]: asks.append(r)
-    if not asks: return
-    lines = ["Agent 程序有新版："] + [f"· {r['label']} {r['installed']} → {r['latest']}" + (f"，发 /agents update {r['name']} 更新" if r["updatable"] else f"，{r['note'] or '要自己更新'}") for r in asks]
-    if tell("\n".join(lines)):
-        for r in asks: note(r["name"], told=r["latest"])
+    if asks:
+        lines = ["Agent 程序有新版："] + [f"· {r['label']} {r['installed']} → {r['latest']}"
+                                          + (tr("agents.tick.auto", lang, name=r["name"]) if r["isolated"] else f"，发 /agents update {r['name']} 更新" if r["updatable"] else f"，{r['note'] or '要自己更新'}") for r in asks]
+        if tell("\n".join(lines)):
+            for r in asks: note(r["name"], told=r["latest"])
+    if not running or (updates and not updates.state().get("auto", True)): return   # /updates off：只提醒，不自动开始
+    for r in rows(agents_conf):
+        a = d["agents"].get(r["name"]) or {}
+        if not r["isolated"] or not r["new"] or r["paused"] or r["skipped"] or r["latest"] in (a.get("tried") or []): continue
+        if running(r["name"]) or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue
+        bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang)[1]))
+        break   # 同一时间只装一家
+
+
+# ---------- skip、issue、drill、升级后自测 ----------
+def skip(name, agents_conf, lang="zh"):
+    """/agents skip 家（约定 8）：最新那一版先不升——之后不再提醒这一版，也不再自动试这一版。出了更新的版本照常再走一遍。"""
+    v = (state()["agents"].get(name) or {}).get("latest") or ""
+    if not v or not newer(v, installed(name, (agents_conf or {}).get(name))): return False, tr("agents.skip.none", lang, label=label(name))
+    note(name, skipped=v)
+    return True, tr("agents.skip.done", lang, label=label(name), v=v)
+
+
+def scrub(text, lang="zh"):
+    """议题草稿里不留私人路径和密钥类的串：家目录、实例目录换成记号。"""
+    s = str(text or "").replace(os.path.expanduser("~") or "\0", "~").replace(ROOT, tr("agents.issue.instance_ph", lang))
+    return re.sub(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*)\S+", r"\1***", s, flags=re.I)
+
+
+def issue_path(name, v): return os.path.join(ISSUE_DIR, f"{name}-{v}.md")
+
+
+def issue_repo():
+    """议题提交到哪个仓库：updates.issue_repo。没写这个键是本产品的仓库，写了空串是不要仓库（只给草稿）。"""
+    return str(((inst_cfg().get("updates") or {}).get("issue_repo", ISSUE_REPO)) or "").strip()
+
+
+def issue_text(name, fail, meta, lang="zh"):
+    """议题草稿的正文（约定 9）：只有哪家程序、从哪版到哪版、系统和架构、哪一步没过和说明、演练命令、Yonty Bot 的版本。"""
+    row = lambda k, v: "| " + tr(k, lang) + " | " + scrub(v, lang) + " |"
+    return "\n".join(["# " + tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "",
+                      "| " + tr("agents.issue.head", lang), "| --- | --- |",
+                      row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
+                      row("agents.issue.row_os", f"{platform.system()} {platform.machine()}"), row("agents.issue.row_step", fail.get("step") or ""),
+                      row("agents.issue.row_detail", fail.get("detail") or ""), row("agents.issue.row_drill", f"/agents drill {name}"),
+                      row("agents.issue.row_bot", meta.get("version") or "")])
+
+
+def issue_draft(name, meta, lang="zh"):
+    """/agents issue 家（约定 9）：按最近一次没过的记录写一份议题草稿，存进实例目录，返回 (有没有, 正文)。不提交：提交只认主人的 send。"""
+    fail = (state()["agents"].get(name) or {}).get("fail") or {}
+    if not fail: return False, tr("agents.issue.none", lang, label=label(name), name=name)
+    text = issue_text(name, fail, meta or {}, lang)
+    os.makedirs(ISSUE_DIR, exist_ok=True)
+    fsio.write(issue_path(name, fail["v"]), text)
+    return True, text
+
+
+def issue_send(name, lang="zh"):
+    """/agents issue 家 send（约定 10）：主人看过草稿、在私聊里回了才到这里，用本机的 gh 把存着的草稿提交到 updates.issue_repo。
+    没草稿、没配仓库、gh 没装或没登录：都不提交，说清怎么办。"""
+    fail = (state()["agents"].get(name) or {}).get("fail") or {}
+    path = issue_path(name, fail.get("v") or "")
+    if not fail or not os.path.exists(path): return tr("agents.issue.no_draft", lang, name=name)
+    repo = issue_repo()
+    if not repo: return tr("agents.issue.no_repo", lang, path=path)
+    gh = exe("gh")
+    if not gh or run([gh, "auth", "status"], 30)[0]: return tr("agents.issue.gh_missing", lang, path=path)
+    rc, out = run([gh, "issue", "create", "--repo", repo, "--title", tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "--body-file", path], 60)
+    if rc: return tr("agents.issue.gh_failed", lang, tail=tail_text(out, 300))
+    history({"ts": time.time(), "agent": name, "from": fail.get("from") or "", "to": fail["v"], "ok": True, "steps": [], "kind": "issue"})
+    return tr("agents.issue.submitted", lang, url=next((w for w in out.split() if w.startswith("http")), repo))
+
+
+def step_lines(steps, lang="zh"):
+    """自测的每一步一行：过、不过、没做成，后面带说明。"""
+    return [tr("agents.drill.ok", lang, step=x["step"]) if x["ok"] is True else tr("agents.drill.not_done", lang, step=x["step"], detail=x["detail"]) if x["ok"] is None
+            else tr("agents.drill.fail", lang, step=x["step"], detail=x["detail"]) for x in steps]
+
+
+def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
+    """/agents drill 家（约定 14）：对在用的版本按约定 5 跑一遍适配自测。不装、不换、不改记录里的版本；更新历史里记一条，标明是演练。
+    哪一步过、哪一步不过逐条告诉主人；有没过的记下这一步，照约定 8 给两个选项（只提醒，不暂停派活）。"""
+    conf, v = (agents_conf or {}).get(name), installed(name, (agents_conf or {}).get(name))
+    steps = probe_steps(name, conf, agents_conf, want=v, lang=lang)
+    bad = next((x for x in steps if x["ok"] is not True), None)
+    history({"ts": time.time(), "agent": name, "from": v, "to": v, "ok": bad is None, "steps": steps, "kind": "drill"})
+    text = tr("agents.drill.head", lang, label=label(name), v=v or "?") + "\n" + "\n".join(step_lines(steps, lang))
+    if not bad: return text
+    note(name, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
+    if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{bad['step']}，{bad['detail']}"[:200])
+    return text + "\n" + tr("agents.drill.failed", lang) + tr("agents.roll.options", lang, name=name)
+
+
+def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
+    """/upgrade 升完、新服务起来以后（约定 13）：对每家装了的家按约定 5 对在用的版本跑一遍适配自测，结果告诉主人。只报告，不换、不暂停。"""
+    lines = []
+    for n in configured(agents_conf):
+        conf, v = (agents_conf or {}).get(n), installed(n, (agents_conf or {}).get(n))
+        steps = probe_steps(n, conf, agents_conf, want=v, lang=lang)
+        bad = next((x for x in steps if x["ok"] is not True), None)
+        history({"ts": time.time(), "agent": n, "from": v, "to": v, "ok": bad is None, "steps": steps, "kind": "after-upgrade"})
+        lines.append(tr("agents.after_upgrade.line", lang, label=label(n), result="\n".join("  " + x for x in step_lines(steps, lang))))
+        if bad:
+            note(n, fail={"v": v, "from": v, "step": bad["step"], "detail": bad["detail"], "ts": time.time()})
+            lines.append(tr("agents.roll.options", lang, name=n))
+    if decide: decide(tr("agents.decide.after_upgrade", lang), why=version)
+    return tell(tr("agents.after_upgrade.head", lang, v=version) + "\n" + "\n".join(lines))
 
 
 def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_conf=None, lang="zh"):
@@ -768,12 +878,20 @@ def command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_co
             _ok, msg = aa.set_owner_default(tasks_conf or {}, a[1])
             return msg
         return aa.tr("agents.models_usage")
-    if a[0] not in ("check", "update", "resume") or (a[0] != "check" and (len(a) != 2 or a[1] not in names)) or (a[0] == "check" and len(a) != 1):
+    if (a[0] not in ("check", "update", "resume", "skip", "issue", "drill") or (a[0] not in ("check", "issue") and (len(a) != 2 or a[1] not in names))
+            or (a[0] == "check" and len(a) != 1) or (a[0] == "issue" and (len(a) not in (2, 3) or a[1] not in names or (len(a) == 3 and a[2] != "send")))):
         return aa.tr("agents.command_usage", names="、".join(names))
     if not owner: return f"/agents {a[0]} 只有主人能用。"
     if a[0] == "check": bg(lambda: (check(agents_conf, decide), list_text(agents_conf))[1]); return "在查。"
     n = a[1]
     if a[0] == "resume": return resume(n, agents_conf)[1]
+    if a[0] == "skip": return skip(n, agents_conf, lang)[1]
+    if a[0] == "drill":
+        bg(lambda: tell(drill(n, agents_conf, meta, decide, lang))); return tr("agents.drill.started", lang, label=label(n))
+    if a[0] == "issue":
+        if len(a) == 3: return issue_send(n, lang)
+        ok, text = issue_draft(n, meta, lang)
+        return text + "\\n\\n" + (tr("agents.issue.no_repo_draft", lang) if not issue_repo() else tr("agents.issue.confirm", lang, name=n, repo=issue_repo())) if ok else text
     ok, why = request_update(n, agents_conf, running, meta, tell, decide)
     return why
 

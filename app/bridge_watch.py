@@ -114,7 +114,7 @@ def updates_kick():
     def go():
         try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade, decide=tasks.decide, quiet=br.quiet_now)
         except Exception: br.log.exception("updates tick failed")
-        try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide)   # 底层 Agent 程序每天查一次（S8）
+        try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide, running=br.agents_running, meta=br.META, lang=tasks.LANG)   # 底层 Agent 程序每天查一次、有新版自己换（S8）
         except Exception: br.log.exception("agent versions tick failed")
         finally: br.upd_run.release()
     return tasks.agents.bg_start("yb-bg-bridge-updates-tick", go)
@@ -253,6 +253,9 @@ def upgrade_tick():
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, text, "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
     up["reported"] = True; up.pop("token", None); br.save(br.UPGRADE_FILE, up)
+    if st == "done" and not up.get("agents_probed"):   # 升完、新服务起来了：对在用的各家 Agent 程序跑一遍适配自测（只报告，不换、不暂停）
+        up["agents_probed"] = True; br.save(br.UPGRADE_FILE, up)
+        tasks.agents.bg_start("yb-bg-agents-after-upgrade", lambda: br.agent_updates.after_upgrade(tasks.T.get("agents"), up.get("to") or br.META.get("version") or "", br.owner_say, tasks.decide, lang=tasks.LANG))
 
 
 def last_activity(t):

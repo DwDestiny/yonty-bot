@@ -56,7 +56,7 @@ class Base(TB.ProductThreadsCase):
         self.help_ok = True
         self.ran, self.fetched, self.told, self.decided, self.updated = [], [], [], [], []
         self.fetch_fail = set()
-        self.au.run = self.fake_run
+        self.real_run = self.au.run; self.au.run = self.fake_run
         self.real_guard = self.au.guard_probe; self.guard = (True, '', False); self.au.guard_probe = lambda *a, **k: self.guard   # 真跑一轮的护栏自检另测
         self.au.fetch = self.fake_fetch
         self.b.updates.current = lambda t: self.have.get(t, '')
@@ -165,7 +165,7 @@ class TickTest(Base):
     def test_new_version_told_once(self):
         self.new['devin'] = '3000.17.0'
         self.tick()
-        self.assertEqual(len(self.told), 1); self.assertIn('Devin 3000.16.16 → 3000.17.0', self.told[0]); self.assertIn('/agents update devin', self.told[0])
+        self.assertEqual(len(self.told), 1); self.assertIn('Devin 3000.16.16 → 3000.17.0', self.told[0]); self.assertIn('自动更新', self.told[0])
         self.tick(); self.tick()
         self.assertEqual(len(self.told), 1, '同一个版本只提醒一次')
         self.new['devin'] = '3000.18.0'; self.tick()
@@ -599,6 +599,91 @@ class RollTest(Base):
         self.assertEqual(self.bins['agy'], old_bin)
 
 
+class AutoTest(Base):
+    """约定 3、8、9、10、13、14：有新版服务自己开始换；skip、issue（草稿、主人确认才提交）、drill、升级后的自测。"""
+
+    def tick(self):
+        self.au.check(self.conf, self.decide)
+        self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decide, running=lambda n: self.running.get(n, []), meta={'version': '5.3.0'})
+
+    def last(self): return next(t for t in reversed(self.told) if t)   # cmd() 的 tell 回 None
+
+    def wait(self, cond):
+        for _ in range(200):
+            if cond(): return True
+            time.sleep(0.05)
+        return False
+
+    def test_service_starts_the_roll_by_itself_and_only_once_per_version(self):
+        self.new['devin'] = '3000.17.0'
+        self.tick()
+        self.assertTrue(self.wait(lambda: any('自测都过' in (t or '') for t in self.told)), '不等主人发命令就开始')
+        self.assertIn('Devin 3000.16.16 → 3000.17.0，自测都过', self.last()); self.assertEqual(self.iso, [('devin', '3000.17.0')])
+        self.tick(); self.assertEqual(len(self.iso), 1, '同一版只自动试一次')
+        self.new['pi'] = '1.8.0'; self.tick()
+        self.assertTrue(self.wait(lambda: len(self.iso) == 2))
+
+    def test_waits_for_running_tasks_and_does_not_start_after_updates_off(self):
+        self.new['devin'] = '3000.17.0'; self.running['devin'] = ['proj#3']
+        self.tick(); self.assertIn('自动更新', self.last()); self.assertEqual(self.iso, [], '有在跑的任务就等它跑完，只提醒')
+        self.running.clear(); real_state = self.b.updates.state
+        self.b.updates.state = lambda: {'auto': False}   # /updates off
+        self.tick(); self.assertEqual(self.iso, [], '/updates off 之后只提醒，不自动开始')
+        self.b.updates.state = real_state
+        self.tick(); self.assertTrue(self.wait(lambda: self.iso))
+
+    def test_skip_stops_reminders_and_auto_roll_for_that_version(self):
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        self.assertEqual(self.cmd('/agents skip devin'), 'Devin 3000.17.0 先不升：不再提醒这一版，也不再自动试这一版。')
+        self.tick(); self.assertEqual(self.told, []); self.assertEqual(self.iso, [])
+        self.assertIn('这一版先不升', self.cmd('/agents'))
+        self.new['devin'] = '3000.18.0'; self.tick()
+        self.assertIn('3000.18.0', self.last(), '出了更新的版本照常再走一遍')
+        self.assertIn('没有待升的新版', self.cmd('/agents skip pi'))
+
+    def test_issue_draft_is_written_and_only_sent_on_the_owners_confirm(self):
+        self.new['pi'] = '1.8.0'; self.help_ok = False
+        self.au.check(self.conf, self.decide); self.assertFalse(self.au.roll('pi', self.conf, lambda n: [], {}, self.decide)[0])
+        text = self.cmd('/agents issue pi')
+        self.assertTrue(text.startswith('# Pi 1.8.0 的适配自测没过'), text); self.assertIn('| 哪一步没过 | --help |', text); self.assertIn('/agents drill pi', text)
+        self.assertIn('在私聊回 /agents issue pi send，提交到 DwDestiny/yonty-bot', text); self.assertIn('你回之前谁都不提交', text)
+        path = os.path.join(self.au.ISSUE_DIR, 'pi-1.8.0.md'); body = open(path, encoding='utf-8').read()
+        self.assertTrue(text.startswith(body), '草稿存在实例目录里，发给主人的就是这一份')
+        self.assertNotIn(os.path.expanduser('~'), body, '私人路径不进去')
+        self.assertEqual([l[2:].split(' | ')[0].strip() for l in body.splitlines()[4:]], ['哪家程序', '从哪版到哪版', '操作系统和机器架构', '哪一步没过', '说明', '复现用的演练命令', 'Yonty Bot 的版本'])
+        self.assertIn('| 1.7.0 → 1.8.0 |', body); self.assertIn('Linux x86_64', body)
+        gh = os.path.join(self.dir, 'gh')
+        with open(gh, 'w') as f: f.write('\n'.join(['#!/bin/sh', 'printf "%s\\n" "$@" >> ' + self.dir + '/gh.argv', 'echo "created https://github.com/x/y/issues/1"', '']))
+        os.chmod(gh, 0o755); self.au.exe = lambda prog: gh
+        self.au.run = lambda cmd, timeout=60, cwd=None: self.real_run(cmd, timeout, cwd) if cmd[0] == gh else self.fake_run(cmd, timeout, cwd)   # 假 gh 真的跑起来
+        self.assertEqual(self.cmd('/agents issue pi send'), '议题已提交：https://github.com/x/y/issues/1')
+        argv = open(os.path.join(self.dir, 'gh.argv'), encoding='utf-8').read().split('\n')
+        self.assertEqual(argv[argv.index('--repo') + 1], 'DwDestiny/yonty-bot'); self.assertEqual(argv[argv.index('--body-file') + 1], path)
+        self.assertEqual(self.au.state()['history'][-1]['kind'], 'issue')
+        self.au.inst_cfg = lambda: {'updates': {'issue_repo': ''}}
+        self.assertEqual(self.cmd('/agents issue pi send'), '没配 updates.issue_repo，没提交。草稿在 ' + path + '，请自己贴到仓库。')
+        self.au.inst_cfg = lambda: {'updates': {'issue_repo': 'someone/repo'}}; self.au.exe = lambda prog: ''
+        self.assertIn('gh 没装或没登录，没提交', self.cmd('/agents issue pi send'))
+        self.assertIn('没有自测没过的记录', self.cmd('/agents issue devin'))
+
+    def test_drill_reports_every_step_and_changes_nothing(self):
+        self.assertIn('在演练 Devin', self.cmd('/agents drill devin'))
+        self.assertTrue(self.wait(lambda: self.au.state()['history']))
+        self.assertTrue(self.last().startswith('Devin 3000.16.16 的适配自测（演练'), self.last()); self.assertIn('· 版本号：过', self.last()); self.assertIn('· ACP 会话：过', self.last())
+        self.assertEqual(self.au.state()['history'][-1]['kind'], 'drill'); self.assertEqual(self.au.live('devin'), {}); self.assertEqual(self.iso, [])
+        self.help_ok = False; self.cmd('/agents drill pi')
+        self.assertTrue(self.wait(lambda: len(self.au.state()['history']) == 2))
+        self.assertIn('· --help：不过（没有我们要用的参数', self.last()); self.assertIn('/agents skip pi', self.last()); self.assertEqual(self.au.paused_why('pi'), '')
+
+    def test_after_upgrade_reports_every_installed_agent(self):
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))
+        self.assertTrue(self.last().startswith('升到 5.3.0 以后'), self.last()); self.assertIn('Devin', self.last()); self.assertIn('过', self.last())
+        self.assertEqual(sorted(h['agent'] for h in self.au.state()['history'] if h['kind'] == 'after-upgrade'), ['agy', 'claude', 'devin', 'pi', 'zcode'])
+        self.assertEqual(self.iso, []); self.assertEqual([self.au.paused_why(n) for n in self.conf], [''] * 5)
+        self.help_ok = False; self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))
+        self.assertIn('不过', self.last()); self.assertIn('/agents skip pi', self.last())
+
+
 class PausedAgreeTest(Base):
     """agents.paused（派活那边读）和 agent_updates.paused_why（/agents 那边读）读同一份文件，各写了一份判断：这里锁住两边一致。"""
 
@@ -642,13 +727,13 @@ class WiringTest(Base):
         """服务每分钟的更新线程里带着 Agent 程序的检测（和 Claude Code 等工具的检测并排）。"""
         got = []
         self.b.updates.tick = lambda *a, **k: None
-        self.au.tick = lambda cfg, conf, tell, decide: got.append((cfg, sorted(conf), tell is self.b.owner_say))
+        self.au.tick = lambda cfg, conf, tell, decide, **kw: got.append((cfg, sorted(conf), tell is self.b.owner_say, sorted(kw), kw.get("running") is self.b.agents_running))
         self.b.updates_kick()
         for _ in range(100):
             if got: break
             time.sleep(0.05)
-        # 带的是实例运行中的 updates 配置（config.example.json 的 updates 有什么就带什么，比如 auto_patch），不是写死的一份
-        self.assertEqual(got, [(dict(self.b.CFG['updates']), sorted(self.conf), True)]); self.assertIsNot(got[0][0], self.b.CFG['updates'])
+        # 带的是实例运行中的 updates 配置（config.example.json 的 updates 有什么就带什么，比如 auto_patch、issue_repo），不是写死的一份
+        self.assertEqual(got, [(dict(self.b.CFG['updates']), sorted(self.conf), True, ['lang', 'meta', 'running'], True)]); self.assertIsNot(got[0][0], self.b.CFG['updates'])
 
     def test_claude_rollback_goes_back_to_previous_dir(self):
         """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
@@ -693,7 +778,7 @@ class CommandTest(Base):
         self.assertNotIn('Agent 程序', self.b.status_text(self.e.ev('/status')))
         self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
         t = self.cmd('/agents')
-        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（/agents update devin）', t); self.assertIn('Antigravity 1.5.25（传输 stream-json），已是最新', t)
+        self.assertIn('Devin 3000.16.16，有新版 3000.17.0（没任务在跑时自动更新）', t); self.assertIn('Antigravity 1.5.25（传输 stream-json），已是最新', t)
         self.assertIn('ZCode 0.16.9，只报已装版本', t)
         self.conf['agy']['transport'] = 'acp'
         self.assertIn('Antigravity 1.5.25（传输 acp），已是最新', self.cmd('/agents'))
@@ -710,7 +795,8 @@ class CommandTest(Base):
     def test_only_owner_can_update(self):
         self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'; self.au.check(self.conf, self.decide)
         self.assertIn('只有主人', self.cmd('/agents update devin', owner=False)); self.assertEqual(self.updated, [])
-        for t in ('/agents check', '/agents resume devin'): self.assertIn('只有主人', self.cmd(t, owner=False))
+        for t in ('/agents check', '/agents resume devin', '/agents drill devin', '/agents skip devin', '/agents issue devin', '/agents issue devin send'):
+            self.assertIn('只有主人', self.cmd(t, owner=False))
         ev = self.e.ev('/agents update devin', sender=A.MATE); self.b.dispatch(ev); self.e.drain()
         self.assertEqual(self.updated, []); self.assertIn('只有', '\n'.join(c for a, _, c in self.e.sent if a == 'reply'))
         self.assertIn('开始更新 Devin 3000.17.0', self.cmd('/agents update devin'))
