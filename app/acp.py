@@ -113,6 +113,14 @@ class Client:
         try: self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
         except AcpError: pass
 
+    def cancel_signal(self, sid):
+        """信号处理器里尽最大努力发取消：不能拿写锁（同一个线程可能正拿着它），单行直接写管道；写不进去也不再影响收尾。"""
+        if not sid: return
+        try:
+            data = (json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            os.write(self.p.stdin.fileno(), data)
+        except (BrokenPipeError, OSError, ValueError): pass
+
     def stop(self, sid=""):
         """停这一轮：先 cancel，等最多 5 秒；还活着就杀整个进程组。"""
         self.cancel(sid)

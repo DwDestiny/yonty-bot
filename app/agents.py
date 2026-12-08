@@ -1905,7 +1905,11 @@ def devin_acp(argv, stdin, stdout):
             with open(o.stderr, "r+b") as f:
                 f.seek(err0); raw = f.read().decode("utf-8", "replace"); f.seek(err0); f.truncate(); f.write(cloud_redact(raw, names).encode("utf-8"))
         except OSError: pass
-    def on_term(*_): client.interrupt()
+    def on_term(*_):
+        if o.cloud: client.cancel_signal(sidbox[0]); time.sleep(0.3)   # 云端会话关掉终端也不停：先给它取消，再杀本机客户端
+        client.kill_group()
+        rescrub()
+        os._exit(143)
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k):
         if o.cloud: k = cloud_scrub(k, names)
@@ -1932,7 +1936,7 @@ def devin_acp(argv, stdin, stdout):
     buf = []
     def flush():
         if buf: emit(ev="text", text="".join(buf)); buf.clear()
-    status, gpu, use = [""], [False], {}
+    status, gpu, use, done = [""], [False], {}, [False]
     wait_s = float(os.environ.get("YB_DEVIN_REATTACH_S") or 30 * 60)
     def update(u, _params=None):
         if o.cloud: cloud_names(u, names)
@@ -2008,8 +2012,9 @@ def devin_acp(argv, stdin, stdout):
             stop = reattach(); flush()
             if stop is None: return
         emit(ev="result", stop=stop, usage=res.get("usage") or {}, **({"cloud_use": use} if use else {}))
+        done[0] = True
     finally:
-        client.close(sidbox[0])
+        client.close(sidbox[0], cancel=bool(o.cloud and not done[0]))
         if cp[0]: cp[0].join(3)
         rescrub()
         if errf: errf.close()

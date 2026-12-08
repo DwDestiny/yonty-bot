@@ -1421,6 +1421,48 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(ag.devin_check('swe-2-1-high', dict(got('swe-2-1-medium', 'high'), speed=None)), '', '要 standard 而选项里没有 speed：没有花钱的可能')
         self.assertIn('不在 Devin 的模型选项里', ag.devin_check('swe-3-high', got('swe-2-1-medium', 'high')))
 
+    def test_cloud_sigterm_cancels_cloud_session_before_kill(self):
+        """服务停云端一轮：小客户端先把 session/cancel 写给 devin acp，再杀本机进程；退出码和原来一样是 143。"""
+        root = Path(self.e.base) / 'devin-cloud-stop'; root.mkdir()
+        rec, errlog = root / 'calls.jsonl', root / 'devin.err'
+        fake = root / 'devin-cloud'
+        fake.write_text('#!' + sys.executable + '\n' + textwrap.dedent(r'''
+            import json, os, sys, time
+            rec = os.environ['DREC']
+            def log(method):
+                open(rec, 'a').write(json.dumps({'method': method, 'at': time.time(), 'pid': os.getpid()}) + '\n')
+            def w(o): sys.stdout.write(json.dumps(o) + '\n'); sys.stdout.flush()
+            def opts():
+                return [dict(id=k, name=k, type='select', currentValue=v, options=[{'value': v, 'name': v}]) for k, v in
+                        (('platform', 'linux'), ('devin_version', '9.3'), ('repos', 'a/b'))]
+            for line in sys.stdin:
+                m = json.loads(line); i, meth, p = m.get('id'), m.get('method'), m.get('params') or {}
+                if meth == 'initialize': w({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1}})
+                elif meth == 'session/new':
+                    log(meth); w({'jsonrpc': '2.0', 'id': i, 'result': {'sessionId': 'cloud-s1', 'configOptions': opts()}})
+                elif meth == 'session/set_config_option': w({'jsonrpc': '2.0', 'id': i, 'result': {'configOptions': opts()}})
+                elif meth == 'session/prompt': log(meth)   # 不回响应：这一轮还在跑
+                elif meth == 'session/cancel': log(meth); sys.exit(0)
+        '''), encoding='utf-8')
+        fake.chmod(0o755)
+        errlog.write_text('', encoding='utf-8')
+        agents_py = Path(self.t.agents.__file__).resolve()
+        cmd = [sys.executable, str(agents_py), 'devin-acp', '--bin', str(fake), '--model', 'swe-2-1-medium', '--config', str(root / 'cfg'), '--xdg', str(root / 'xdg'),
+               '--cloud', '--platform', 'linux', '--cversion', '9.3', '--repos', 'a/b', '--stderr', str(errlog)]
+        env = dict(os.environ, DREC=str(rec))
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=root, env=env)
+        p.stdin.write('cloud prompt'); p.stdin.close(); p.stdin = None
+        end = time.time() + 8
+        rows = lambda: [json.loads(x) for x in rec.read_text().splitlines()] if rec.exists() else []
+        while time.time() < end and not [r for r in rows() if r['method'] == 'session/prompt']: time.sleep(0.05)
+        self.assertTrue([r for r in rows() if r['method'] == 'session/prompt'], '假 devin 没收到 session/prompt')
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=10)
+        self.assertEqual(p.returncode, 143, (p.returncode, out, err))
+        methods = [r['method'] for r in rows()]
+        self.assertIn('session/cancel', methods, rows())
+        self.assertLess(methods.index('session/prompt'), methods.index('session/cancel'), rows())
+
     def test_devin_log_tail_only_on_error(self):
         """5：Devin 的 stderr 单独存；出错时错误信息带末尾几行（接在 300 字的截断后面，不会被截掉）。"""
         t = self.go('crash')
