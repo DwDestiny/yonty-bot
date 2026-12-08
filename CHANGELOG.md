@@ -12,7 +12,14 @@
 
 ## [未发布]
 
+### 新增
+- Yonty Bot 自己有新版的提醒写全了：从哪版到哪版、这一版在更新日志里的前几条、升级等不等在跑的任务、有没有人工步骤，发 `/upgrade` 升。主人私聊的 `/status` 里也多一行“有新版 X，发 /upgrade 升”。每天查一次源码仓库的 `VERSION`、`UPGRADE.json`，查不到只记一条日志、保留上次的结果。
+- 新开关 `updates.auto_patch`（缺省关）：开了以后，Yonty Bot 自己的补丁版在没有人工步骤、没有任务在跑时自动走 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。
+- 模式包能记上游了：`pack.json` 新增可选的 `upstream`（上游仓库、目录、依据的版本、依据的上游文件和各自的哈希，写法见 [docs/packs.md](docs/packs.md) 4.4）。服务每天查一次上游有没有新版：先跑这个包的自检，再核对依据的文件，都没问题才跟上；哪一步有问题都不动，私聊你并给 `/packs skip 包`、`/packs issue 包` 两个命令。`/packs` 只有主人私聊能用。议题草稿要你回 `/packs issue 包 send` 才提交到 `updates.issue_repo`，回之前谁都不提交。软件工厂模式包先记了 pstack 0.15.51，依据的文件清单和哈希还没填，所以查到新版只会提醒“核对不了”，不会说已跟上。
+
 ### 变更
+- Yonty Bot 自己的补丁版不再默认自动升，默认只提醒；要它自己升，开 `updates.auto_patch`。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版照旧默认自动装。
+- 软件工厂模式包的 `NOTICE.md` 里写的目录名改成包里实际的目录（`briefs`、`members`、`prompts`、`seed`、`skills`），原来写的是改写前的 `workflow`、`kit`。
 - 判断后端（`decide`）没写 `backend` 时：jev 钥匙文件在、是普通文件、读得出非空密钥，照旧用 jev（钥匙配好的老实例行为不变）；钥匙不在才改用本机规则 `rules` 判断，不再每次判断报错退回。新实例的模板明写 `rules`，不受影响。选了 jev/openai/haiku 但钥匙或 Claude Code 不在时，退回本机规则的判断在影子记录里带 fallback 标记，`/decide` 单列“退回本机规则 N 次”；`key_file` 写得不对（不是路径）按没配好钥匙处理，`/status` 直说，不再抛异常。
 
 ## [5.2.0] - 2026-12-08 **需要人工步骤** **升级会等任务跑完**
