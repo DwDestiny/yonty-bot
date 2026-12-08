@@ -605,8 +605,10 @@ class TaskTest(unittest.TestCase):
         self.assertIn('用法', cmd('/task'))
         self.assertIn('用法', cmd(f'/task stop {r}'))
         self.assertIn('用法', cmd('/approve'))
-        for old in (f'/任务 {r}', f'/任务{r}', '/团队', f'批 {r}', '/taskmanager', '/tasks please'):   # 中文写法去掉了，交给聊天
+        for old in (f'/任务 {r}', f'/任务{r}', '/团队', f'批 {r}', '/tasks please'):   # 中文写法去掉了，交给聊天
             self.assertIsNone(cmd(old), old)
+        out = cmd('/taskmanager')
+        self.assertIn('没有 `/taskmanager` 这条命令', out); self.assertIn('/help', out)
 
     def test_service_commands(self):
         sc = lambda text, **k: self.b.service_command(self.ev(text, **k))
