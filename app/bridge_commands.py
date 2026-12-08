@@ -556,22 +556,23 @@ def typo_hits(token, cands):
     return [c for _, _, c in sorted(out)[:2]]
 
 
+KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/task", "/todo", "/status", "/why", "/team", "/talk", "/back",
+                      "/bind", "/unbind", "/listen", "/schedules", "/schedule", "/webhook", "/perms", "/allow", "/always", "/deny", "/approve", "/reject",
+                      "/model", "/agents", "/usage", "/quota", "/cancel", "/new", "/stop", "/resume", "/upgrade", "/updates", "/retro", "/decide", "/persona"}
+
+
 def unknown_command(ev, text):
-    """主人私聊里单个斜杠词打错时，另发一句候选；原话仍然照常交给主控，不在这里截断。"""
-    if not br.is_owner(ev) or ev.get("chat_type") != "p2p": return None
+    """服务不认识的斜杠命令：当场说明，不伪装成普通消息交给主控。返回回执；不是斜杠命令返回 None。"""
     words = text.split()
-    if not words or not words[0].startswith("/") or sum(x.startswith("/") for x in words) != 1: return None
+    if not words or not words[0].startswith("/"): return None
     token = words[0]
     if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9_-]*", token): return None
-    cands = slash_candidates(True, True)
-    if token in cands: return None
-    hit = typo_hits(token, cands)
-    if not hit: return None
+    if token in KNOWN_SLASH_TOKENS: return None   # 认识的命令写错参数由它自己的用法提示管；/tasks please 这类也照常给主控
+    owner, private = br.is_owner(ev), ev.get("chat_type") == "p2p"
+    hit = typo_hits(token, slash_candidates(owner, private))
     shown = join_words(f"{br.BT}{x}{br.BT}" for x in hit)
-    msg = tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=tasks.tr("help.suggest", choices=shown))
-    try: br.reply(ev, msg, br.in_topic(ev), key="typo-" + str(ev.get("message_id") or int(time.time() * 1000)))
-    except Exception: br.log.exception("command typo hint not sent")
-    return None
+    choices = tasks.tr("help.suggest", choices=shown) if hit else tasks.tr("help.unknown_help", help=br.BT + "/help" + br.BT)
+    return tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=choices, plain=tasks.tr("help.unknown_plain"))
 
 
 def display_path(path):
