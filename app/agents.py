@@ -1028,7 +1028,7 @@ def _agy_acp_ids(cur):
 
 
 def _agy_acp_tool(u):
-    """ACP tool_call 里的 agy 工具名、调用号和原始参数。标准 kind 只做保守映射；认不出名字也原样给上层，钩子账对不上就会拒。"""
+    """ACP tool_call 里的 agy 工具名、调用号和原始参数。标准 kind 只做保守映射；认不出名字也原样给上层，权限复核判不出就拒。"""
     meta = u.get("_meta") or {}
     name = u.get("toolName") or u.get("name") or meta.get("antigravity/toolName") or meta.get("toolName") or ""
     kind = u.get("kind") or ""
