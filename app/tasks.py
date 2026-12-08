@@ -2,7 +2,7 @@
 """长任务：派活、审批状态、后台运行、进度事件。
 
 Input:  同目录 config.json；bridge.py 调用本模块的函数；python3 tasks.py run <id>（后台单元的入口）；
-        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res；attach 短名#N 给人打印终端接手的命令（只读，见 attach_text）
+        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res；attach 短名#N 是操作表里的命令，服务核过主人私聊会话的身份才解析出终端接手的命令（见 attach_text）
 Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（要发回聊天的事件）、inbox.jsonl（追加指令）、
         stream.log（Claude 原始输出）；state/agents-seen.json（各智能体自报的实际模型）；任务工作树 <tasks.root>/<服务名>/<id>，分支 bot/<短名>-<N>-<月日>
         <id> 是内部句柄（目录名、单元名、FCB_TASK_ID）；对人一律显示“短名#N”：每个项目（仓库）各自从 1 编，见 ref()
@@ -1331,6 +1331,7 @@ def op_cli(name, argv):
     def extra(r):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
+    if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
@@ -1377,14 +1378,9 @@ def op_cli(name, argv):
     try: return out(True, task_op(load(int(me["task"])), name, req))
     except ValueError as e: return out(False, str(e))
 
-def attach_allowed():
-    """终端接手的解析只给主人的私聊会话用：认服务给这个会话的身份（hook_env 写进环境的 FCB_OWNER=1 且 FCB_PRIVATE=1）。
-    同事的会话、群里的会话、主人自己的终端、没身份的进程都不行。先查身份、后认编号：不认的时候连编号在不在都不说。"""
-    return os.environ.get("FCB_OWNER") == "1" and os.environ.get("FCB_PRIVATE") == "1"
-
 def attach_command(t):
     """终端接手的命令（进任务工作树、接着这个任务的会话）和接不了的原因，两个里总有一个是空的。只读：不改任务状态、不起程序。
-    命令里有完整路径和会话号：只给主人私聊里用（tasks.py attach 认身份，/task info 只在主人私聊里给），别处不外露。
+    命令里有完整路径和会话号：只给主人私聊里用（/task info 只在主人私聊里给；tasks.py attach 由服务核过来访进程以后才解析），别处不外露。
     接不了：对话轮、这家不能在终端接手、没开工、工作树不在了。"""
     if is_chat_task(t): return "", tr("attach.is_chat", ref=ref(t))
     a = agent_of(t)
@@ -1394,23 +1390,16 @@ def attach_command(t):
     return f"cd {shlex.quote(t['worktree'])} && claude --resume {t['session_id']}", ""
 
 def attach_text(s):
-    """python3 tasks.py attach 短名#N：主人的私聊会话把编号解析成终端接手的命令（attach_command）。不是主人私聊会话就不认，什么都不给。
-    找不到编号、有好几个同号抛 LookupError，原因是一句话（这时候身份已经认过，可以说编号的事）。"""
-    if not attach_allowed(): raise LookupError(tr("attach.refused"))
+    """终端接手的解析：把 短名#N 解析成接手的命令（attach_command），返回 (命令, 接不了的原因)，两个里总有一个是空的。
+    只给服务在核过来访进程以后调（bridge_marks.box_now）：命令里有完整路径和会话号，只给主人私聊那一轮的主控，别的会话、终端一律不给。"""
     t, cands = resolve(s)
     if not t and len(cands) > 1:
-        raise LookupError(tr("attach.ambiguous", n=parse_ref(s)[1], shown=tr("misc.join").join(f"{ref(x)}（{cut(x['title'], 20)}）" for x in cands), example=ref(cands[0])))
-    if not t: raise LookupError(tr("attach.not_found", ref=s))
-    cmd, why = attach_command(t)
-    if not cmd: raise LookupError(why)
-    return cmd
+        return "", tr("attach.ambiguous", n=parse_ref(s)[1], shown=tr("misc.join").join(f"{ref(x)}（{cut(x['title'], 20)}）" for x in cands), example=ref(cands[0]))
+    if not t: return "", tr("attach.not_found", ref=s)
+    return attach_command(t)
 
 def cli(cmd, argv):
-    if cmd == "attach":   # 终端接手：只读解析，只认主人私聊会话，见 attach_text
-        if len(argv) != 1 or not parse_ref(argv[0]): sys.exit(tr("attach.usage"))
-        try: print(attach_text(argv[0]))
-        except LookupError as e: sys.exit(str(e))
-    elif cmd == "inbox":
+    if cmd == "inbox":
         me = whoami()
         if not me or me["type"] not in ("task", "schedule"): sys.exit("tasks.py inbox 只在任务里用，读的是本任务的收件箱")
         tid = me["task"]
@@ -1476,7 +1465,7 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         if not svc_turn("mr", sys.argv[2:]): print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs", "attach") or sys.argv[1] in ops.OPS):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     else:
         sys.exit("用法：python3 tasks.py run <id>（由 bridge 启动）；python3 tasks.py mr --title T [--body-file F] [--target 分支]；"

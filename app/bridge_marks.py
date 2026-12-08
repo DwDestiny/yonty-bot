@@ -183,6 +183,7 @@ def box_now(pid, op, req):
                         "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                         "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
                         "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
+                        "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
                         "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
                         **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
     if op in tasks.ops.OPS:
@@ -199,6 +200,10 @@ def box_now(pid, op, req):
         time.sleep(0.1)
     else: return {"err": "没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
     try:
+        if op == "attach":   # 终端接手的命令里有完整路径和会话号：只给主人私聊这一轮的主控（这一轮启动时服务写下的 svc），别的会话一律拒。身份只按来访进程认，不看环境变量
+            if not svc: return {"err": tasks.tr("attach.refused")}
+            cmd, why = tasks.attach_text(str(req.get("task") or ""))
+            return {"ok": cmd} if cmd else {"err": why}
         if op == "cleanup":
             t, cands = tasks.resolve(str(req.get("task") or ""))
             if not t: return {"err": br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"没有 {req.get('task')} 这个任务"}

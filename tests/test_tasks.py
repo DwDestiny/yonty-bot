@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
 
 
 class TaskEdgeTest(unittest.TestCase):
@@ -1990,35 +1991,6 @@ class TerminalAttachTest(unittest.TestCase):
         for t in (self.t.load(chat['id']), self.started(clone=True), todo):   # 对话轮、沙箱里的 clone、没开工的
             self.assertNotIn('终端接手', self.b.task_detail(t, True, True, private=True))
 
-    def test_cli_only_answers_the_owner_private_session(self):
-        t = self.started(); before = self.t.load(t['id']); n = self.t.ref(t)
-        r = self.e.cli('attach', n, **self.OWNER_PRIVATE)
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, f"cd {t['worktree']} && claude --resume {t['session_id']}\n", ''), r.stderr)
-        self.assertEqual(self.t.load(t['id']), before, '只读：任务记录没动')
-        for env in ({}, {'FCB_OWNER': '0', 'FCB_PRIVATE': '0'}, {'FCB_OWNER': '1', 'FCB_PRIVATE': '0'}, {'FCB_OWNER': '0', 'FCB_PRIVATE': '1'}):
-            for ref in (n, 'proj#99'):   # 同事、群、没身份：一律拒，连编号在不在都不说，不给路径和会话号
-                with self.subTest(env=env, ref=ref):
-                    r = self.e.cli('attach', ref, **env)
-                    self.assertEqual((r.returncode, r.stdout), (1, ''), r.stderr); self.assertEqual(r.stderr.strip(), self.REFUSED)
-                    out = r.stdout + r.stderr
-                    for secret in (t['worktree'], t['session_id'], str(self.e.inst)): self.assertNotIn(secret, out)
-        # 审查的探针：同事会话（FCB_OWNER=0、FCB_PRIVATE=0）按 bash 字面跑真实路径的命令
-        r = subprocess.run(['bash', '-c', f'cd {self.e.inst} && python3 tasks.py attach {n}'], capture_output=True, text=True,
-                           env=self.e.clean_env(FCB_OWNER='0', FCB_PRIVATE='0', FCB_TASK_ID='999'), cwd=str(self.e.inst))
-        self.assertEqual((r.returncode, r.stdout), (1, ''), r.stderr); self.assertEqual(r.stderr.strip(), self.REFUSED)
-        self.assertNotIn(t['worktree'], r.stdout + r.stderr); self.assertNotIn(t['session_id'], r.stdout + r.stderr)
-
-    def test_cli_says_why_it_cannot_attach(self):
-        todo = self.e.task(title='没开工', status='approved'); mine = self.OWNER_PRIVATE
-        cases = {self.e.cli('attach', 'proj#99', **mine): '没有这个任务：proj#99', self.e.cli('attach', f'{self.t.ref(todo)}', **mine): '还没开工',
-                 self.e.cli('attach', self.t.ref(todo).lower(), 'x', **mine): '用法：', self.e.cli('attach', **mine): '用法：',
-                 self.e.cli('attach', '任务', **mine): '用法：'}
-        for r, why in cases.items():
-            self.assertEqual((r.returncode, r.stdout), (1, ''), why); self.assertIn(why, r.stderr)
-        gone = self.started(); shutil.rmtree(gone['worktree'])
-        self.assertIn('工作树不在了', self.e.cli('attach', self.t.ref(gone), **mine).stderr)
-
-
 class WhyTextTest(unittest.TestCase):
     """体验批 C：/why 首屏只有一句结论（在等什么、预计何时轮到）和能做的事，不留内部算术；决策记录整段在末尾的折叠详情里，写“全部”才展开。"""
     HEAD = '折叠详情：决策记录（内部怎么算的）'
@@ -2112,6 +2084,90 @@ class WhyTextTest(unittest.TestCase):
         detail = why(f'{n} 详情')
         self.assertEqual(detail, ['详情：决策记录（内部怎么算的）', detail[1]], detail); self.assertTrue(detail[1].endswith(' 等内存：可用 3G，底线 4G'))
         self.assertTrue(why(f'{n} 全部')[0].startswith('详情：'))
+
+
+class AttachIdentityTest(OC.Harness):
+    """attach 的身份由服务核对：身份套接字按来访进程认（不看环境变量），只认这一轮启动时服务写下的“主人私聊”标记。
+    同事、群、任务会话、核不出来是哪一轮的进程（终端、脱离了会话的进程）、服务连不上，一律拒，不输出路径和会话号。"""
+    MATE = 'ou_' + '2' * 32
+
+    def started(self):
+        t = self.e.task(title='丁', status='approved')
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
+        return self.t.load(t['id'])
+
+    def run_env(self, args, stdin='', **env):   # 跟 Harness.run_cmd 一样，只是可以带上调用方自己写的环境变量
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *args], input=stdin, capture_output=True, text=True,
+                           env=self.e.clean_env(**env), timeout=60)
+        self.outs.append(r); return r
+
+    def run_cmd(self, args, stdin=''):
+        return self.run_env(args, **getattr(self, 'extra_env', {}))
+
+    def assert_refused(self, out, t, mark='接手命令只在主人的私聊会话里'):
+        self.assertIn(mark, out, out)
+        for secret in (t['worktree'], t['session_id'], str(self.e.inst)): self.assertNotIn(secret, out, out)
+
+    def test_owner_private_turn_gets_the_command(self):
+        t = self.started(); n = self.t.ref(t)
+        self.turns([('给你', [(['attach', n], '')])])
+        self.say('给我接手命令')
+        r = self.receipts()[-1]; self.assertTrue(r['ok'], r)
+        self.assertEqual(r['msg'], f"cd {t['worktree']} && claude --resume {t['session_id']}")
+
+    def test_colleague_and_group_turns_refused_even_with_owner_env(self):
+        t = self.started(); n = self.t.ref(t)
+        self.extra_env = dict(FCB_OWNER='1', FCB_PRIVATE='1')   # 调用方自己写上主人和私聊的环境变量，不算数
+        self.turns([('看了', [(['attach', n], '')])])
+        self.say('给我接手命令', sender=self.MATE)
+        self.assert_refused(self.outs[-1].stdout + self.outs[-1].stderr, t)
+        self.turns([('看了', [(['attach', n], '')])])
+        self.say('给我接手命令', chat='oc_g', chat_type='group')   # 主人在群里问
+        self.assert_refused(self.outs[-1].stdout + self.outs[-1].stderr, t)
+
+    def test_task_session_is_refused(self):
+        t = self.started(); n = self.t.ref(t)
+        self.b.grant(os.getpid(), {'task': t['id']})   # 这个进程算任务的 runner：任务会话
+        r = self.run_env(['attach', n], FCB_OWNER='1', FCB_PRIVATE='1')
+        self.assert_refused(r.stdout + r.stderr, t)
+
+    def test_faking_outside_any_session_and_plain_terminal_are_refused(self):
+        """不在任何一轮里（没登记的进程，就像主人的终端）：拒，不给路径和会话号，只说去私聊里发 /task info。服务连不上也一样。"""
+        t = self.started(); n = self.t.ref(t)
+        for env in ({}, {'FCB_OWNER': '1', 'FCB_PRIVATE': '1'}):
+            r = self.run_env(['attach', n], **env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assert_refused(r.stdout + r.stderr, t, mark='/task info')
+        os.unlink(self.t.SOCK)   # 服务不在：核对不了，拒
+        r = self.run_env(['attach', n], FCB_OWNER='1', FCB_PRIVATE='1')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assert_refused(r.stdout + r.stderr, t, mark='服务没在跑')
+
+    def test_owner_private_turn_hears_why_it_cannot_attach(self):
+        """主人私聊那一轮里问：编号找不到、没开工、参数不对，回执里说清原因；这些都是核过身份以后才说的。"""
+        todo = self.e.task(title='没开工', status='approved')
+        self.turns([('看了', [(['attach', 'proj#99'], ''), (['attach', self.t.ref(todo)], ''), (['attach'], '')])])
+        self.say('给我接手命令')
+        errs = [r.get('error') for r in self.receipts()[-3:]]
+        self.assertTrue(errs[0].startswith('没有这个任务'), errs); self.assertIn('还没开工', errs[1]); self.assertIn('--task', errs[2] + json.dumps(self.receipts()[-1]))
+
+
+    def test_detached_child_of_a_colleague_turn_is_refused(self):
+        """同事那一轮里另起一个脱离会话的进程（自己的会话、不带环境变量）来问：一样拒。"""
+        t = self.started(); n = self.t.ref(t)
+        out = Path(tempfile.mkdtemp()) / 'out'
+        def respond(prompt, env, cmd):
+            tok = env.get('FCB_BOX')
+            self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+            with open(out, 'w') as fh:
+                subprocess.Popen(['setsid', sys.executable, str(self.e.inst / 'tasks.py'), 'attach', n], env=self.e.clean_env(),
+                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(40):
+                time.sleep(0.1)
+                if out.read_text().strip(): break
+            self.b.ungrant(os.getpid())
+            return '看了'
+        self.e.respond = respond
+        self.say('给我接手命令', sender=self.MATE)
+        self.assert_refused(out.read_text(), t)
 
 
 if __name__ == '__main__':
