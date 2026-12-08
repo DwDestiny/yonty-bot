@@ -73,6 +73,15 @@
     "--dangerously-skip-permissions",
     "--sandbox"
    ],
+   "acp": [
+    "model",
+    [
+     "thinking_level",
+     "thought_level",
+     "thinking",
+     "effort"
+    ]
+   ],
    "guard": [
     "--input-format",
     "stream-json",

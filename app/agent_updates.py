@@ -216,30 +216,52 @@ def _guard_model(src, name, conf):
     return model, "", True
 
 
-def probe(name, conf, agents_conf=None):
-    """一家的适配层探针。返回 (过没过, 哪一步不对, 没过要不要暂停派活)；护栏自检没做不是“过了”，也不算护栏失效。
-    护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
-    a, p = argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
-    if not a: return False, "找不到程序", True
-    if p.get("help"):
-        rc, out = run(a + ["--help"], 60)
-        if rc and not out.strip(): return False, "--help 跑不起来", True
-        miss = [f for f in p["help"] if f not in out]
-        if miss: return False, "--help 里没有我们要用的参数：" + "、".join(miss), True
+def tr(key, lang="zh", **kw): return agent_adapters().tr(key, lang, **kw)
+
+
+def guard_run(name, conf, a, spec, model):
+    """护栏自检走派活同一条路：走 ACP 的经服务自己的小客户端（agy-acp），别家照 deps.json 写的参数直接起程序。返回 (过没过, 说明, 没过要不要暂停)。"""
     if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
-        ok, why = acp_probe(a + ["acp"], ["model", ("thinking_level", "thought_level", "thinking", "effort")])
-        if not ok: return ok, why, True
-        model, why, okm = _guard_model(agents_conf, name, conf)
-        if not okm: return False, why, False
         return guard_probe([sys.executable, os.path.join(ROOT, "agents.py")], ["agy-acp", "--bin", a[0]], model, acp=True)
-    if p.get("acp"):
-        ok, why = acp_probe(a, p["acp"])
-        return ok, why, not ok
-    if p.get("guard"):
-        model, why, okm = _guard_model(agents_conf, name, conf)
-        if not okm: return False, why, False
-        return guard_probe(a, p["guard"], model)
-    return True, "", False
+    return guard_probe(a, list(spec), model)
+
+
+def probe_steps(name, conf, agents_conf=None, argv=None, want="", lang="zh"):
+    """一家的适配自测，按 deps.json 这一项 probe 里写的顺序一步一步做（约定 5）。每步一行 {step, ok, detail, pause}：
+    ok 是 True 过、False 不过、None 没做成，说明写在 detail。argv 是要测的那一份程序（不给就是在用的）；want 是期望 --version 读出来的版本号，给了才做“版本号”这一步。
+    agy 的 acp 只在 transport 写了 acp 时做。护栏自检没做不是“过了”，也不算护栏失效（pause 是 False）；
+    护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
+    a, p = argv or argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
+    steps = []
+    def add(step, ok, detail="", pause=None): steps.append({"step": step, "ok": ok, "detail": detail, "pause": pause})
+    if not a: add(tr("agents.step.program", lang), False, tr("agents.probe.no_program", lang)); return steps
+    if want:
+        rc, out = run(a + ["--version"], 30); got = "" if rc else ver(out)
+        if got == want: add(tr("agents.step.version", lang), True)
+        else: add(tr("agents.step.version", lang), None if not got else False, tr("agents.probe.version_unreadable", lang, tail=tail_text(out)) if not got else tr("agents.probe.version_other", lang, got=got, want=want))
+    for key, need in p.items():
+        if key == "help":
+            rc, out = run(a + ["--help"], 60)
+            if rc and not out.strip(): add("--help", None, tr("agents.probe.help_broken", lang), True); continue
+            miss = [f for f in need if f not in out]
+            add("--help", not miss, tr("agents.probe.help_missing", lang, miss="、".join(miss)) if miss else "", True)
+        elif key == "acp":
+            if name == "agy" and not (isinstance(conf, dict) and conf.get("transport") == "acp"): continue
+            ok, why = acp_probe(a, need)
+            add(tr("agents.step.acp", lang), ok, why, not ok)
+        elif key == "guard":
+            if any(s["ok"] is not True for s in steps): add(tr("agents.step.guard", lang), None, tr("agents.probe.guard_skipped", lang), False); continue   # 前面有一步没过：不花额度做护栏自检
+            model, why, okm = _guard_model(agents_conf, name, conf)
+            if not okm: add(tr("agents.step.guard", lang), None, why, False); continue
+            ok, why, pause = guard_run(name, conf, a, need, model)
+            add(tr("agents.step.guard", lang), ok, why, pause)
+    return steps
+
+
+def probe(name, conf, agents_conf=None, lang="zh"):
+    """probe_steps 的老接口（原地更新后的自检、/agents resume）：返回 (过没过, 哪一步不对, 没过要不要暂停派活)。"""
+    bad = next((s for s in probe_steps(name, conf, agents_conf, lang=lang) if not s["ok"]), None)
+    return (bad is None), (bad["step"] + ("，" + bad["detail"] if bad["detail"] else "") if bad else ""), (bad["pause"] if bad else False)
 
 
 def guard_ask(marker):
@@ -433,7 +455,8 @@ def acp_probe(argv, need, timeout=60):
         except OSError as e: return False, f"ACP 通信失败：{e}"
         if "error" in r: return False, "ACP 开会话失败：" + str(r["error"].get("message"))[:100]
         got = {x.get("id") for x in (r.get("result") or {}).get("configOptions") or [] if isinstance(x, dict)}
-        miss = [x[0] if isinstance(x, tuple) else x for x in need if not ((any(y in got for y in x)) if isinstance(x, tuple) else x in got)]
+        alt = lambda x: x if isinstance(x, (tuple, list)) else None   # 一组里任一个在就行（deps.json 里写成数组，代码里给元组）
+        miss = [x[0] if alt(x) else x for x in need if not ((any(y in got for y in x)) if alt(x) else x in got)]
         return (False, "ACP 会话的选项里没有：" + "、".join(miss)) if miss else (True, "")
     finally:
         timer.cancel()

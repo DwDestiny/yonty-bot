@@ -229,7 +229,7 @@ class UpdateTest(Base):
         conf = {'bin': self.bins['agy'], 'model': 'm', 'transport': 'acp'}
         ok, why, pause = self.au.probe('agy', conf, {'agy': conf})
         self.assertTrue((ok, not pause), (why, pause))
-        self.assertEqual(acp_called, [([self.bins['agy'], 'acp'], ['model', ('thinking_level', 'thought_level', 'thinking', 'effort')])])
+        self.assertEqual(acp_called, [([self.bins['agy']], ['model', ['thinking_level', 'thought_level', 'thinking', 'effort']])])   # acp 子命令由 acp_probe 自己接上：只起一次 agy acp
         self.assertEqual(guard_called[0][1], ['agy-acp', '--bin', os.path.realpath(self.bins['agy'])])
         self.assertTrue(guard_called[0][3].get('acp'))
 
@@ -433,6 +433,42 @@ if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('
         self.assertFalse(ok); self.assertIn('没有上一版可退', text); self.assertNotIn('暂停', text)
         self.assertEqual(self.au.paused_why('claude'), '')
         self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'claude'), '')
+
+
+class ProbeStepsTest(Base):
+    """约定 5：适配自测按 deps.json 这一项 probe 里写的顺序一步一步做，每步记过、不过、没做成和说明。"""
+
+    def test_steps_follow_the_written_order_and_pass(self):
+        p = os.path.join(self.dir, 'agy-acp'); open(p, 'w').write(SCRIPT_ACP % (['model', 'thought_level'],)); os.chmod(p, 0o755); self.bins['agy'] = p   # 假 agy 照 ACP 说话
+        conf = {'bin': p, 'model': 'm', 'transport': 'acp'}
+        steps = self.au.probe_steps('agy', conf, {'agy': conf}, want=self.have['agy'])
+        self.assertEqual([(s['step'], s['ok']) for s in steps], [('版本号', True), ('--help', True), ('ACP 会话', True), ('护栏自检', True)])
+        self.assertEqual([s['step'] for s in self.au.probe_steps('devin', self.conf['devin'], self.conf, want=self.have['devin'])], ['版本号', 'ACP 会话'])
+
+    def test_old_transport_skips_the_acp_step(self):
+        steps = self.au.probe_steps('agy', self.conf['agy'], self.conf)
+        self.assertNotIn('ACP 会话', [s['step'] for s in steps])
+
+    def test_version_that_does_not_match_is_a_failure_and_an_unreadable_one_is_not_done(self):
+        steps = self.au.probe_steps('devin', self.conf['devin'], self.conf, want='3000.99.0')
+        self.assertEqual((steps[0]['ok'], steps[0]['detail']), (False, '读出来是 3000.16.16，不是 3000.99.0'))
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, 'boom') if cmd[1:] == ['--version'] else self.fake_run(cmd, timeout, cwd)
+        steps = self.au.probe_steps('devin', self.conf['devin'], self.conf, want='3000.99.0')
+        self.assertIsNone(steps[0]['ok'], '读不出版本号是“没做成”，不是“不过”'); self.assertEqual(steps[0]['detail'], '读不出版本号（boom）')
+
+    def test_missing_flag_and_help_that_does_not_run(self):
+        self.help_ok = False
+        steps = self.au.probe_steps('pi', self.conf['pi'], self.conf)
+        self.assertEqual((steps[0]['step'], steps[0]['ok'], steps[0]['pause']), ('--help', False, True)); self.assertIn('--agent-dir', steps[0]['detail'])
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, '')
+        steps = self.au.probe_steps('pi', self.conf['pi'], self.conf)
+        self.assertEqual((steps[0]['ok'], steps[0]['detail']), (None, '--help 跑不起来'))
+
+    def test_guard_step_not_done_is_neither_pass_nor_guard_failure(self):
+        self.conf['agy'] = dict(self.conf['agy']); self.conf['agy'].pop('model')   # 跟 update 那条测试一样：实例配置里也没有 model
+        steps = self.au.probe_steps('agy', self.conf['agy'], self.conf)
+        s = steps[-1]
+        self.assertEqual((s['step'], s['ok'], s['pause']), ('护栏自检', None, False)); self.assertIn('没做护栏自检', s['detail'])
 
 
 class PausedAgreeTest(Base):
