@@ -721,6 +721,7 @@ TEXT = {
     "path.detail_head": {"zh": "完整路径详情（仅主人私聊可见）：", "en": "Full path details (owner private chat only):"},
     "path.detail_repo": {"zh": "仓库完整路径：{path}", "en": "Repository full path: {path}"},
     "path.detail_worktree": {"zh": "工作目录完整路径：{path}", "en": "Worktree full path: {path}"},
+    "grant.full_paths": {"zh": "完整路径：", "en": "Full paths:"},
     "projects.file_unreadable": {"zh": "读不了或已经损坏（{err}）", "en": "cannot be read or is corrupted ({err})"},
     "projects.file_shape": {"zh": "形状不对（{err}）", "en": "has an invalid shape ({err})"},
     "time.none": {"zh": "无", "en": "none"},
