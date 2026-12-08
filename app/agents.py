@@ -3509,7 +3509,8 @@ def paused(tk, name):
 
 
 def get(tk, t):
-    """这个任务的适配器。任务开工时记下的程序路径（任务记录的 prog：{"agent", "path"}，tasks_run 开工那一下写的）放进去：这家后面换了版本，在跑的任务后续每一轮还用开工时那一份。"""
+    """这个任务的适配器。任务开工时记下的程序路径（任务记录的 prog：{"agent", "path"}，tasks_run 开工那一下写的）放进去：这家后面换了版本，在跑的任务后续每一轮还用开工时那一份。
+    failed、lost 接着干时同样：prog 还是这家自己的、文件还在就沿用（旧程序还在就用旧的），不在了才记下现在在用的那一版（agents.task_pin、tasks_run._run）。"""
     n = (t or {}).get("agent") or "claude"
     z = AGENTS.get(n, Claude)(profile(tk, n, probe=False).get("conf") or {})
     pin = (t or {}).get("prog")

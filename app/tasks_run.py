@@ -811,7 +811,10 @@ def _run(tid):
             return
         if (t.get("model") or "") != rmodel["model"] or (t.get("effort") or "") != rmodel["effort"]:
             t = tk.update(tid, model=rmodel["model"], effort=rmodel["effort"])
-    if not agents.task_pin(t, ag0) and (pin := agents.pin_path(ag0)): t = tk.update(tid, prog={"agent": ag0.name, "path": pin})   # 更新闭环换了版本，这个任务后面每一轮还用开工时这一份
+    # 开工时记下用的程序路径（换了智能体、文件没了就重记；Claude Code 也记）：更新闭环换了版本，这个任务后面每一轮还用开工时这一份。
+    # failed、lost 接着干（重新开工）也是这一行，口径相同：任务记录里的 prog 还是这家自己的、文件还在，就接着用它——旧程序还在就用旧的，不换成现在在用的那一版；
+    # 旧程序不在了（目录被清掉等）才记下现在在用的那一版
+    if not agents.task_pin(t, ag0) and (pin := agents.pin_path(ag0)): t = tk.update(tid, prog={"agent": ag0.name, "path": pin})
     if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = t["origin"]
