@@ -582,10 +582,17 @@ class AgyAcpTransportTest(Base):
         except OSError: pass
 
     def test_unhooked_plain_read_is_allowed_by_the_service_guard(self):
-        """钩子从没判过的普通读文件：放行不看钩子账，服务当场跑生产护栏判 allow 就可以 Allow。"""
-        self.invoke(mode='tool-read-no-hook')
+        """钩子从没判过的普通读文件：放行不看钩子账，服务当场跑生产护栏判 allow 就可以 Allow，整轮不按“没过钩子”停下。"""
+        rc, out, err = self.invoke(mode='tool-read-no-hook')
         self.assertEqual([x for x in self.hook_rows_read() if x.get('step') == 'read1'], [], '这一条没经过钩子')
         self.assertEqual(self.outcome('read1')['optionId'], 'yes')
+        sys.path.insert(0, str(ROOT / 'app'))
+        import agents
+        st = agents.AgyStream('gemini-4-neon-high', str(self.hook), 10)
+        rows = []
+        for x in out: rows += st.feed(x)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertTrue(any(x.get('type') == 'result' and not x.get('is_error') for x in rows), rows)
 
     def test_guard_rewrite_is_denied_because_acp_cannot_rewrite_the_call(self):
         self.invoke(mode='tool-guard-rewrite')
