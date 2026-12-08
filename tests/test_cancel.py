@@ -71,7 +71,7 @@ class CancelTest(unittest.TestCase):
         self.wait(self.child_dead)                                      # 连子进程一起杀
         self.assertEqual(self.b.BOXES, {}); self.assertFalse(os.path.exists(self.b._box_file(ev['message_id'])))   # 收件格作废，落盘的也删
         self.assertEqual(len(self.runs), 1)                             # 没补跑
-        self.assertNotIn(f"p2p:oc_p|{ev['message_id']}", self.b.pending)  # 记成处理完
+        self.wait(lambda: f"p2p:oc_p|{ev['message_id']}" not in self.b.pending)   # 记成处理完
         self.say('你好'); self.wait(lambda: '好的' in self.replies())    # 下一条照常跑
 
     def test_cancel_nothing_running(self):

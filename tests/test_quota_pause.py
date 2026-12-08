@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json, os, subprocess, sys, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import wait_until  # noqa: E402
 import test_accept_flow as A
 
 LIMIT = "You've hit your 5-hour limit · resets 6:20am (UTC)"
@@ -36,7 +37,8 @@ class QuotaPause(unittest.TestCase):
     def test_pause_at_5pct_and_resume(self):
         a = self.e.task(thing='a')['id']; b = self.e.task(thing='b')['id']; q = self.e.task(thing='c', status='approved')['id']
         self.use(0.94); self.b.quota_tick(time.time()); self.assertEqual(self.st(a, b), ['running', 'running'])
-        self.use(0.95); self.tick(4); time.sleep(0.1)
+        self.use(0.95); self.tick(4)
+        wait_until(self, lambda: self.st(a, b) == ['approved'] * 2 and sorted(self.stopped) == [a, b])
         self.assertEqual(self.st(a, b, q), ['approved'] * 3); self.assertEqual(sorted(self.stopped), [a, b]); self.assertEqual(self.e.launched, [])
         self.assertEqual(len(self.dms), 1); self.assertIn('只剩 5%', self.dms[0])
         self.use(0.93); self.tick(); self.assertEqual(len(self.dms), 1, '没刷新、回落一点不算恢复')

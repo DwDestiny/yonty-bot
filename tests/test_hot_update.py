@@ -7,6 +7,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 import importlib.util, json, os, subprocess, sys, time, unittest, uuid
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import wait_until  # noqa: E402
 import test_accept_flow as A
 
 
@@ -133,7 +134,8 @@ class ResumeTest(Base):
         self.assertTrue([s for s in self.e.sent if '重新发一下' in s[2]])
 
     def test_normal_turn_leaves_nothing(self):
-        self.b.dispatch(self.e.ev('你好')); self.e.drain(); time.sleep(0.1)
+        self.b.dispatch(self.e.ev('你好')); self.e.drain()
+        wait_until(self, lambda: self.b.load(self.b.PEND_FILE, None) == {})
         self.assertEqual(self.b.load(self.b.PEND_FILE, None), {})
 
 

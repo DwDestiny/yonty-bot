@@ -128,6 +128,15 @@ def member_key(t, name):
 DROP = object()   # edit_member 里值写成 DROP 的项：从记录里删掉
 
 
+def wait_until(test, cond, timeout=10, interval=0.05, msg=''):
+    """按条件轮询直到满足或超时；超时用 test 断言失败。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond(): return
+        time.sleep(interval)
+    test.assertTrue(cond(), msg or f'等了 {timeout} 秒条件还没满足')
+
+
 def edit_member(t, name, **fields):
     """造场景：按名字找到成员，改它记录里的几个字段（拿状态锁，经成员表自己的 editing）。值写 DROP 的项删掉。返回改后的记录；没有这个名字返回 None。"""
     key = member_key(t, name)

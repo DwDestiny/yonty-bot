@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks, wait_until  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -525,8 +525,7 @@ class TaskTest(unittest.TestCase):
         out, text, _, _ = self.b.stream_claude(cmd, 'p', dict(os.environ), got.append, yield_to=lambda: True)
         self.assertLess(time.time() - t0, 15)
         self.assertEqual((got, text, out['yielded']), (['结论在这'], '', ['慢搜索']))
-        time.sleep(0.3)
-        self.assertFalse(self.alive(int(pidf.read_text())), '后台命令自开了进程会话，也要一起停掉，不留孤儿')
+        wait_until(self, lambda: not self.alive(int(pidf.read_text())), msg='后台命令自开了进程会话，也要一起停掉，不留孤儿')
 
     def test_no_yield_without_waiting_message_or_while_talking(self):
         """对照：没人在等就照旧等后台跑完；后台回来、模型正接着说话时有人来，也不打断。"""
