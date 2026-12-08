@@ -216,6 +216,17 @@ class UpdateTest(Base):
         self.assertFalse(ok); self.assertIn('还有 1 个任务在跑', text); self.assertIn('proj#3', text)
         self.assertEqual(self.updated, [])
 
+    def test_not_updated_when_running_tasks_cannot_be_checked(self):
+        """主幕僚裁定：查不了在跑的任务不能当成没有在跑的。原地更新同样：当作有在跑、不开始，记一条决策日志。"""
+        def broken(name): raise OSError('task store unreadable')
+        self.new['devin'] = '3000.17.0'; self.install_to = '3000.17.0'; self.au.check(self.conf, self.decide)
+        ok, text = self.au.update('devin', self.conf, broken, {}, self.decide)
+        self.assertFalse(ok); self.assertIn('查不了名下有没有任务在跑', text); self.assertEqual(self.updated, [])
+        self.au.service_running = None   # 没给 running，服务自己查的那个也没放进来
+        self.assertFalse(self.au.update('devin', self.conf, None, {}, self.decide)[0]); self.assertEqual(self.updated, [])
+        self.assertEqual([(k, v['why']) for k, v in self.decided if k == 'Agent 更新前查不了在跑的任务'],
+                         [('Agent 更新前查不了在跑的任务', 'OSError: task store unreadable'), ('Agent 更新前查不了在跑的任务', '没有查在跑任务的函数')])
+
     def test_no_update_when_already_latest(self):
         ok, text = self.go('agy')
         self.assertFalse(ok); self.assertIn('已经是最新', text); self.assertEqual(self.updated, [])
@@ -666,6 +677,44 @@ class AutoTest(Base):
         self.b.updates.state = real_state
         self.tick(); self.assertTrue(self.wait(lambda: self.iso))
 
+    def service_tick(self):
+        """服务自己那条路：不带 running。"""
+        self.au.check(self.conf, self.decide)
+        self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decide, meta={'version': '5.3.0'})
+
+    def test_without_running_the_service_check_is_used(self):
+        """主幕僚裁定：tick 没拿到 running 不能当成没有在跑的，用服务自己查在跑任务的那个函数。"""
+        self.new['devin'] = '3000.17.0'; self.running['devin'] = ['proj#3']
+        self.service_tick(); self.assertEqual(self.iso, [], '服务查到有在跑的：等它跑完，只提醒')
+        self.assertFalse([k for k, _ in self.decided if '在跑的任务' in k], '查得了就不记“查不了”')
+        self.running.clear(); self.service_tick(); self.assertTrue(self.wait(lambda: self.iso))
+
+    def devin_history(self): return [h for h in self.au.state()['history'] if h.get('agent') == 'devin']
+
+    def test_nothing_starts_when_running_tasks_cannot_be_checked(self):
+        """查不了（服务自己查的那个出错，或者根本没放进来）：当作有在跑、这次不开始，记一条决策日志；查得了才开始。"""
+        def broken(name): raise OSError('task store unreadable')
+        real, self.new['devin'] = self.au.service_running, '3000.17.0'
+        self.b.agents_running = broken
+        self.service_tick(); self.assertEqual(self.iso, [], '查不了就开始装了'); self.assertEqual(self.devin_history(), [], '没开始不算试过')
+        self.assertIn('自动更新', self.last(), '提醒照发')
+        self.au.service_running = None; self.b.agents_running = lambda name: []
+        self.service_tick(); self.assertEqual(self.iso, [], '没有查在跑任务的函数也开始装了')
+        self.assertEqual([(k, v['agent'], v['why']) for k, v in self.decided if k == 'Agent 更新前查不了在跑的任务'],
+                         [('Agent 更新前查不了在跑的任务', 'devin', 'OSError: task store unreadable'), ('Agent 更新前查不了在跑的任务', 'devin', '没有查在跑任务的函数')])
+        self.au.service_running = real
+        self.service_tick(); self.assertTrue(self.wait(lambda: self.iso), '查得了才自动开始')
+
+    def test_roll_without_running_waits_like_the_service_does(self):
+        """roll 是同样的规矩：没拿到 running 用服务自己查的；查不了当作有在跑、这次不换，也不算试过。"""
+        def broken(name): raise OSError('task store unreadable')
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide); self.running['devin'] = ['proj#3']
+        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (False, 'Devin 名下还有 1 个任务在跑，等它们跑完再发 /agents update devin。'))
+        self.b.agents_running = broken
+        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (False, 'Devin 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update devin。'))
+        self.assertEqual(self.iso, []); self.assertEqual(self.devin_history(), []); self.assertEqual(self.au.live('devin'), {})
+        self.assertEqual([v['why'] for k, v in self.decided if k == 'Agent 更新前查不了在跑的任务'], ['OSError: task store unreadable'])
+
     def test_skip_stops_reminders_and_auto_roll_for_that_version(self):
         self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
         self.assertEqual(self.cmd('/agents skip devin'), 'Devin 3000.17.0 先不升：不再提醒这一版，也不再自动试这一版。')
@@ -769,6 +818,15 @@ class WiringTest(Base):
         # 带的是实例运行中的 updates 配置（config.example.json 的 updates 有什么就带什么，比如 auto_patch、issue_repo），不是写死的一份
         self.assertEqual(got, [(dict(self.b.CFG['updates']), sorted(self.conf), True, ['lang', 'meta', 'running'], True)]); self.assertIsNot(got[0][0], self.b.CFG['updates'])
 
+    def test_service_check_is_wired_in_for_callers_that_pass_no_running(self):
+        """bridge 加载时把服务自己查在跑任务的函数放进来（现取，改 bridge 的名字这里也看得到）；调用方给了 running 就用调用方的。"""
+        calls = []
+        self.b.agents_running = lambda name: calls.append(name) or ['proj#3']
+        self.assertEqual(self.au.service_running('devin'), ['proj#3']); self.assertEqual(calls, ['devin'])
+        self.assertEqual(self.au.running_tasks('pi', None, self.decide), (['proj#3'], '')); self.assertEqual(calls, ['devin', 'pi'])
+        self.assertEqual(self.au.running_tasks('pi', lambda n: []), ([], '')); self.assertEqual(calls, ['devin', 'pi'], '调用方给了 running 就不用服务自己的')
+        self.assertEqual(self.decided, [])
+
     def test_upgrade_done_runs_the_self_test_on_every_agent_once(self):
         """约定 13：升级完成、结果报给主人以后，新服务对各家在用的版本跑一遍适配自测；一次升级只跑一遍。"""
         b = self.b
@@ -855,6 +913,14 @@ class CommandTest(Base):
 
     def test_bad_usage(self):
         self.assertIn('写法', self.cmd('/agents update')); self.assertIn('写法', self.cmd('/agents update nobody')); self.assertIn('写法', self.cmd('/agents frob'))
+
+    def test_update_request_does_not_start_when_running_cannot_be_checked(self):
+        """主人点名更新时查不了在跑的任务：同样当作有在跑、不起后台线程，回话说清，记一条决策日志。"""
+        def broken(name): raise OSError('task store unreadable')
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        self.assertEqual(self.au.command('/agents update devin', self.conf, True, broken, {}, lambda t: None, self.decide), 'Devin 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update devin。')
+        self.assertEqual(self.au.join_background(5), []); self.assertEqual(self.iso, [])
+        self.assertEqual([(k, v['agent'], v['why']) for k, v in self.decided if k == 'Agent 更新前查不了在跑的任务'], [('Agent 更新前查不了在跑的任务', 'devin', 'OSError: task store unreadable')])
 
     def test_help_lists_agents_line_within_width(self):
         h = self.b.help_text(self.e.ev('/help'), True, '智能体和模型')

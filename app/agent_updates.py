@@ -17,6 +17,7 @@ log = logging.getLogger("bridge")
 lock = threading.RLock()
 updates = None      # bridge 加载后放进来：Claude Code 的版本和装法走 updates.py
 adapters = None     # bridge 加载后放进来：智能体登记表在 tasks.agents，发现、清单、可用性只认那一处
+service_running = None   # bridge 加载后放进来：服务自己查在跑任务的那个函数（bridge_watch.agents_running）；换版本前没拿到 running 就用它
 
 
 def _fsio():
@@ -592,16 +593,31 @@ def probe_reason(steps, sep="，"):
     return bad["step"] + (sep + bad["detail"] if bad and bad["detail"] else "") if bad else ""
 
 
+def running_tasks(name, running, decide=None, lang="zh"):
+    """这家名下在跑的任务，换版本之前看（主幕僚裁定：查不了不能当成没有在跑的）。查的函数用调用方给的；没给就用服务自己的那个（service_running）。
+    返回 (在跑的任务, 查不了的原因)。原因非空就是查不了（两个函数都没有、查的时候出错）：调用方按有在跑的处理，这次不开始；这里记一条决策日志。"""
+    run, why, busy = running if running else service_running, "", []
+    if run is None: why = tr("agents.running_unknown.no_check", lang)
+    else:
+        try: busy = list(run(name))
+        except Exception as e:
+            log.warning("running tasks of agent %s not checked: %s", name, e); why = f"{type(e).__name__}: {e}"[:200]
+    if why and decide: decide(tr("agents.decide.running_unknown", lang), agent=name, why=why)
+    return busy, why
+
+
 def roll(name, agents_conf, running, meta, decide=None, lang="zh"):
     """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测 → 全过才换 → 换完经在用的那条路再读一次版本号，不对就换回上一版。
-    没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。"""
+    没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
+    换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
     new = a.get("latest") or ""
     if not new: return False, tr("agents.roll.no_latest", lang, label=lb)
     old = installed(name, conf)
     if not old: return False, tr("agents.update.not_installed", lang, label=lb)
-    busy = running(name) or [] if running else []
+    busy, unknown = running_tasks(name, running, decide, lang)
+    if unknown: return False, tr("agents.roll.running_unknown", lang, label=lb, name=name)   # 查不了在跑的任务：当作有在跑，这次不换；也不算试过
     if busy: return False, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name)   # 有在跑的任务就等它跑完，不中断任务；也不算试过
     if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
         return False, tr("agents.roll.busy_other", lang)
@@ -657,7 +673,8 @@ def update(name, agents_conf, running, meta, decide=None):
     conf, lb = (agents_conf or {}).get(name), ent.get("label") or name
     upd = ent.get("update") or {}
     if not upd: return False, f"{lb} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
-    busy = running(name) or []
+    busy, unknown = running_tasks(name, running, decide)
+    if unknown: return False, tr("agents.roll.running_unknown", label=lb, name=name)   # 查不了当作有在跑：不更新
     if busy: return False, f"{lb} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
     old = updates.current("claude") if name == "claude" and updates else installed(name, conf)
     if not old: return False, f"{lb} 没装好，查不到版本号，这里不更新。"
@@ -781,7 +798,8 @@ def card_rows(agents_conf):
 def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"):
     """服务线程每分钟调。一天查一次；有新版给主人发一条，同一个版本只发一次（Claude Code 的提醒由 updates.py 发，这里不重复）。
     写了独立目录装法的（约定 3）：有新版、这家名下没有在跑的任务、同一时间没有别家在换、/updates 没关，服务自己开始换版本，不等主人发命令；
-    同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。"""
+    同一版只自动试一次，/agents skip 过的那一版不再提醒、不再试。
+    “没有在跑的任务”要查过才算：没拿到 running 就用服务自己查的那个（running_tasks），查不了当作有在跑、这次不开始，记一条决策日志。"""
     if not cfg.get("enabled", True): return
     sync_live()
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
@@ -798,7 +816,8 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     for r in rows(agents_conf):
         a = d["agents"].get(r["name"]) or {}
         if not r["isolated"] or not r["new"] or r["paused"] or r["skipped"] or r["latest"] in (a.get("tried") or []): continue
-        if (running and running(r["name"])) or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue   # 不给 running 的调用方不跟踪任务：当作没有在跑的（roll 里同样处理）
+        busy, unknown = running_tasks(r["name"], running, decide, lang)
+        if unknown or busy or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue   # 查不了在跑的任务（没传 running、服务自己的也查不了）：当作有在跑的，这次不开始（roll 里同样处理）
         bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang)[1]))
         break   # 同一时间只装一家
 
@@ -938,7 +957,8 @@ def request_update(name, agents_conf, running, meta, tell, decide=None, lang="zh
     """更新入口，斜杠命令和飞书卡片的按钮共用：先同步查得了的条件，过了就放到后台装，做完用 tell 报结果。返回 (开始了没有, 回话)。"""
     ent = entries().get(name) or {}
     if not ent.get("update"): return False, f"{ent.get('label') or name} {ent.get('note') or '没有官方的命令行更新'}，这里不更新。"
-    busy = running(name) or []
+    busy, unknown = running_tasks(name, running, decide, lang)
+    if unknown: return False, tr("agents.roll.running_unknown", lang, label=ent.get("label") or name, name=name)   # 查不了当作有在跑：不开始
     if busy: return False, f"{ent.get('label') or name} 名下还有 {len(busy)} 个任务在跑（{'、'.join(busy[:3])}），等它们跑完再发 /agents update {name}。"
     if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
         bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide)[1]))
