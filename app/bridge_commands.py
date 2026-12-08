@@ -106,8 +106,10 @@ def age_text(t):
 
 
 def started(t):
-    """任务开工了没有：开过会话，或者现在正在跑。没开工的任务还没有分支，详情里不显示分支那一行。"""
-    return bool(t.get("session_started") or t["status"] == "running")
+    """任务开工了没有：开过会话、现在正在跑、跑过一轮、建过工作树，或者事件里有开工记录（升级前的老记录没有 session_started 这个标记）。
+    没开工的任务还没有分支，详情里不显示分支那一行。"""
+    if t.get("session_started") or t["status"] == "running" or (t.get("turn") or 0) > 0 or t.get("base"): return True
+    return any(e.get("kind") == "start" for e in tasks.events(t["id"])) if t.get("id") else False
 
 
 def task_line(t, who=False):
