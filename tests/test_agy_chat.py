@@ -168,7 +168,7 @@ class AgyChat(TT.Base):
         self.assertIn('你发 /model 主控 claude', out); self.assertNotIn(f'{self.b.OWNER_NAME}发', out)
         self.say('同事来问', sender=A.MATE)
         out = [c for a, _, c in self.e.sent if a == 'reply'][-1]   # 只看回给同事的这一句
-        self.assertIn(f'{self.b.OWNER_NAME}发 /model 主控 claude', out); self.assertNotIn('你发 /model', out)
+        self.assertIn('主人发 /model 主控 claude', out); self.assertNotIn(f'{self.b.OWNER_NAME}发', out); self.assertNotIn('你发 /model', out)
 
     def test_zero_tool_turn_checks_the_rules_before_it_starts(self):
         """复盘、旁听共用的零工具单轮：开工前跟主控对话轮一样核对规则文件（同一份主控聊天的规则），装不下就不起 agy，适配器的开工入口都不走到。"""
