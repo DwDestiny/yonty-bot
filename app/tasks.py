@@ -584,6 +584,20 @@ def _rx_bad(p):
     try: re.compile(p); return ""
     except re.error as e: return e
 
+def _norm_policy(mp):
+    """tasks.model_policy 里的模型别名不分大小写（tasks.models 那边也是小写比较）：校验和生效前统一小写。只动认得出形状的，别的原样留着，让校验报键名。"""
+    if not isinstance(mp, dict): return mp
+    low = lambda x: x.lower() if isinstance(x, str) else x
+    out = dict(mp)
+    if isinstance(out.get("tiers"), list): out["tiers"] = [dict(x, model=low(x["model"])) if isinstance(x, dict) and "model" in x else x for x in out["tiers"]]
+    if isinstance(out.get("cap"), dict): out["cap"] = {low(k): v for k, v in out["cap"].items()}
+    for k in ("opus_start", "craft", "escalation_budget"):
+        o = out.get(k)
+        if isinstance(o, dict) and "model" in o: out[k] = dict(o, model=low(o["model"]))
+    o = out.get("opus_start")
+    if isinstance(o, dict) and isinstance(o.get("fallback"), dict) and "model" in o["fallback"]: out["opus_start"] = dict(o, fallback=dict(o["fallback"], model=low(o["fallback"]["model"])))
+    return out
+
 def _policy_problems(cfg):
     """tasks.model_policy、tasks.auto_assign 的形状错误，一条一个 (配置键, 文案键, 参数)；空列表是没问题。只看传进来的这份配置，不读盘。"""
     t = cfg.get("tasks") if isinstance(cfg, dict) else None
@@ -596,7 +610,7 @@ def _policy_problems(cfg):
         if not isinstance(x, dict) or set(x) != {"model", "effort"}: bad(key, "tier"); return
         if str(x["model"]).lower() not in models: bad(key + ".model", "model", got=x["model"])
         if x["effort"] not in EFFORTS: bad(key + ".effort", "effort", got=x["effort"])
-    mp = t.get("model_policy")
+    mp = _norm_policy(t.get("model_policy"))   # 先统一小写再校验，报的键名也是小写的
     if "model_policy" in t:
         K = "tasks.model_policy"
         if not isinstance(mp, dict): bad(K, "object")
@@ -667,9 +681,9 @@ def policy_problem_lines(cfg, lang=None):
             for key, ident, kw in _policy_problems(cfg)]
 
 def _effective_policy(t):
-    """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。下划线开头的键是注释，不带上。"""
+    """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。模型别名先统一小写（_norm_policy）；下划线开头的键是注释，不带上。"""
     mp = t.get("model_policy")
-    mp = {k: v for k, v in mp.items() if not str(k).startswith("_")} if isinstance(mp, dict) else mp
+    mp = {k: v for k, v in _norm_policy(mp).items() if not str(k).startswith("_")} if isinstance(mp, dict) else mp
     return {**MODEL_POLICY, **mp} if isinstance(mp, dict) and not _policy_problems({"tasks": {"model_policy": mp, "models": t.get("models")}}) else MODEL_POLICY
 
 MP = _effective_policy(T)   # 生效的模型策略；TIERS、AUTO_ROLES 是它的两个视图

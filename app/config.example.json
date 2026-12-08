@@ -44,7 +44,7 @@
       "zcode"
     ],
     "model_policy": {
-      "_说明": "三件事各用各的键：opus_start.allow_roles 只管手写的 opus 留不留（名单里的角色照写，别的角色改成 fallback）；craft_skip_roles 管画面活起步对哪些角色不用；auto_up_skip_roles 管哪些角色验证没过、被退回也不自动升档（云端任务一律不自动升档）。缺省都只有评审。各项写法见 docs/config.md。",
+      "_说明": "三件事各用各的键：opus_start.allow_roles 只管手写的 opus 留不留（名单里的角色照写，别的角色改成 fallback）；craft_skip_roles 管画面活起步对哪些角色不用；auto_up_skip_roles 管哪些角色验证没过、被退回也不自动升档（云端任务一律不自动升档）。缺省都只有评审。模型别名不分大小写，写 Opus、opus 一样。各项写法见 docs/config.md。",
       "tiers": [
         {"model": "sonnet", "effort": "medium"},
         {"model": "opus", "effort": "medium"},

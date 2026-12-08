@@ -2479,6 +2479,32 @@ class ModelPolicyTest(unittest.TestCase):
             self.assertEqual(t('开发', 'npm test', '', 'sonnet', hard, craft='宣传片'), {'model': 'opus', 'effort': hard, 'auto_model': True})
             self.assertEqual(t('产品', '', '', 'sonnet', hard, craft='宣传片'), {'model': 'opus', 'effort': hard, 'auto_model': False, 'auto_up': True})
 
+    def test_model_names_in_the_policy_are_case_insensitive(self):
+        """审查 5：模型别名不分大小写：校验前统一小写，大写写法的档位链、封顶表、画面活起步、fallback、升档预算都照小写的生效；不认识的模型名照样报键名。"""
+        upper = {'tiers': [{'model': 'Sonnet', 'effort': 'medium'}, {'model': 'OPUS', 'effort': 'medium'}, {'model': 'Opus', 'effort': 'xhigh'}], 'cap': {'Opus': 'low', 'SONNET': 'medium'},
+                 'craft': {'model': 'Opus', 'effort': 'medium', 'keep_efforts': ['xhigh']}, 'opus_start': {'allow_roles': ['评审'], 'fallback': {'model': 'Haiku', 'effort': 'low'}},
+                 'escalation_budget': {'model': 'Opus', 'xhigh_factor': 3}}
+        lower = json.loads(json.dumps(upper).replace('Sonnet', 'sonnet').replace('OPUS', 'opus').replace('Opus', 'opus').replace('SONNET', 'sonnet').replace('Haiku', 'haiku'))
+        t, tl = policy_module(self, lambda c: c['tasks'].update(model_policy=upper)), policy_module(self, lambda c: c['tasks'].update(model_policy=lower))
+        self.assertEqual(t.policy_problem_lines({'tasks': {'model_policy': upper}}), [])
+        self.assertEqual(t.MP, tl.MP)
+        self.assertEqual(t.MP['tiers'][1]['model'], 'opus'); self.assertEqual(t.MP['cap'].get('opus'), 'low'); self.assertEqual(t.MP['opus_start']['fallback']['model'], 'haiku')
+        pm = t.pick_model
+        self.assertEqual(pm('', 'npm test', ''), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})   # 以前大写链不认，整条自动链不生效
+        self.assertEqual(pm('评审', '', '', 'opus', 'high'), {'model': 'opus', 'effort': 'low', 'auto_model': False})   # 以前封顶表不命中
+        self.assertEqual(pm('开发', 'npm test', '', craft='宣传片'), {'model': 'opus', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(pm('产品', '', '', 'sonnet', 'xhigh', craft='宣传片'), {'model': 'opus', 'effort': 'xhigh', 'auto_model': False, 'auto_up': True})   # 链顶是 Opus：疑难档照写
+        self.assertEqual(pm('产品', '', '', 'opus', 'medium'), {'model': 'haiku', 'effort': 'low', 'auto_model': False, 'auto_up': True})
+        self.assertEqual(t.next_tier({'model': 'sonnet', 'effort': 'medium'}), {'model': 'opus', 'effort': 'medium'})
+        self.assertEqual(t.cap_tier('sonnet', 'xhigh'), ('sonnet', 'medium'))
+        e = Inst(self, lambda c: c['tasks'].update(model_policy=upper))
+        self.assertEqual(e.b.config_problem_lines(), [], '大写写法是合法配置')
+        x = e.task(title='大写模型名', budget=10, budget_why='测试', cost=9, model='opus', effort='medium', verify='true')   # 以前大写链认不出 opus，升档升错
+        e.t.escalate(x['id'], '验证两次没过', '', '做完了'); self.assertEqual((e.t.load(x['id'])['model'], e.t.load(x['id'])['effort']), ('opus', 'xhigh'))
+        for cfg, part in (({'cap': {'GPT': 'medium'}}, 'tasks.model_policy.cap.gpt'), ({'tiers': [{'model': 'Gpt', 'effort': 'medium'}]}, 'tasks.model_policy.tiers[1].model')):
+            lines = policy_module(self).policy_problem_lines({'tasks': {'model_policy': cfg}})
+            self.assertEqual(len(lines), 1); self.assertIn(part, lines[0])
+
     def test_two_custom_tiers_replace_the_chain(self):
         """MR-A2 句 3：tiers 改成两档 sonnet low → sonnet high 后，自动起步和 next_tier 只用这两档，不出现 opus。"""
         t = policy_module(self, lambda c: c['tasks'].update(model_policy={'tiers': [{'model': 'sonnet', 'effort': 'low'}, {'model': 'sonnet', 'effort': 'high'}]}))
