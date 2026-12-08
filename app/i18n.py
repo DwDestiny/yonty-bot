@@ -47,7 +47,10 @@ TEXT = {
     "chat.member_conversation": {"zh": "成员对话", "en": "member conversation"},
     "hold.chat_count": {"zh": "对话 {count} 个", "en": "{count} chat turns"},
     "tasks.delivery_head": {"zh": "交付任务", "en": "Delivery tasks"},
-    "tasks.chat_head": {"zh": "对话中", "en": "In conversation"},
+    "tasks.chat_head": {"zh": "在对话的成员", "en": "Members in conversation"},
+    "tasks.chat_count": {"zh": "（对话中 {count} 个）：", "en": " ({count} in conversation):"},
+    "tasks.chat_none": {"zh": "：没有", "en": ": none"},
+    "tasks.chat_line": {"zh": "{ref} {member} 和 {who}，{ago}", "en": "{ref} {member} and {who}, {ago}"},
     "tasks.none_here": {"zh": "没有", "en": "none"},
     "tasks.count_colon": {"zh": "（{count} 个）：", "en": " ({count}):"},
     "tasks.live_head": {

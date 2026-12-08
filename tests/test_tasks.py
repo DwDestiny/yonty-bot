@@ -1769,8 +1769,12 @@ class ChatTaskDisplayTest(unittest.TestCase):
         ref = self.t.ref(chat)
         chat_lines = [l for l in out.splitlines() if ref in l]
         self.assertEqual(len(chat_lines), 1, out)
-        self.assertIn('对话中', chat_lines[0]); self.assertNotIn(chat.get('branch') or 'bot/', chat_lines[0])
+        self.assertNotIn(chat.get('branch') or 'bot/', chat_lines[0])
         self.assertLess(out.index('交付任务'), out.index('对话中'), out)
+        # 体验批 C：对话轮单列一组“在对话的成员”，一行写谁、和谁、多久前，不说“在干”
+        lines = out.splitlines()
+        self.assertEqual(lines[lines.index(chat_lines[0]) - 1], '在对话的成员（对话中 1 个）：', out)
+        self.assertEqual(chat_lines[0], f'· {ref} 负责人 和 小王，刚刚', out)
 
         detail = self.b.task_detail(chat, True, True)
         self.assertEqual(detail.splitlines()[0], '这是成员对话，不是交付任务。')
@@ -1786,6 +1790,15 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.assertEqual(chat_now['status'], 'waiting', '项目停工把正在跑的对话轮也停在原地')
         self.assertTrue(chat_now.get('held'))
         self.assertEqual(self.t.load(delivery['id'])['status'], 'waiting')
+
+    def test_chat_line_names_member_and_partner_and_age(self):
+        """/tasks 的对话轮一行：成员的名字经名字入口取，改名后跟着变；跟谁说话写派活人的名字；多久前按最近一次动的时间。"""
+        chat = self.chat_task()
+        self.t.members.rename(self.t._me(), '负责人', '阿远')   # 改名会动任务记录：时间要在改名以后再定
+        self.t.update(chat['id'], status='running', started=time.time() - 300, updated=time.time() - 300, _touch=False)
+        line = [l for l in self.b.task_command(self.e.ev('/tasks')).splitlines() if self.t.ref(chat) in l]
+        self.assertEqual(line, [f'· {self.t.ref(chat)} 阿远 和 小王，5 分钟前'], line)
+        self.assertNotIn('在干', '\n'.join(line))
 
     def test_stop_word_with_only_a_chat_turn_stops_it(self):
         """只有一轮成员对话在跑时，主人单发“停”也直接停工；回执不写对话轮编号，只写停了几轮对话。"""
