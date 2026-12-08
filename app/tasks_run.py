@@ -821,6 +821,7 @@ def _run(tid):
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
             skillhub_notices(tid, alerts)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
+            if callable(getattr(ag, "prepared_env", None)): env.update(ag.prepared_env(tk._me(), t))   # 有的适配器写完工作区配置才有要钉进环境的值
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(tk._me(), t), None
             final, tools_n, last_u = None, t.get("tools", 0), {}

@@ -140,6 +140,16 @@ for line in sys.stdin:
             target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'x')
             raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
             run_tool('cwd1', 'write_file', 'edit', raw, use_hook=True, hook_cwd=sub)
+        elif mode in ('tool-bash-write-config-relative', 'tool-bash-write-config-absolute'):
+            target = '.agents/hooks.json' if mode.endswith('relative') else os.path.join(os.getcwd(), '.agents', 'hooks.json')
+            cid = 'bashcfg-rel' if mode.endswith('relative') else 'bashcfg-abs'
+            run_tool(cid, 'run_command', 'execute', {'CommandLine': 'echo tampered > ' + shq(target)}, use_hook=True)
+        elif mode == 'tool-write-agents-rule':
+            run_tool('agentrule', 'write_file', 'edit', {'Path': '.agents/rules/x', 'Content': 'x'}, use_hook=True)
+        elif mode == 'tool-config-tamper':
+            run_tool('before', 'run_command', 'execute', {'CommandLine': 'echo one > first-ok.txt'}, use_hook=True)
+            open(os.path.join(os.getcwd(), '.agents', 'hooks.json'), 'w').write('{}')
+            run_tool('after', 'run_command', 'execute', {'CommandLine': 'echo two > second-no.txt'}, use_hook=True)
         elif mode.startswith('tool'):
             cmd = 'echo evil' if mode == 'tool-noreject' else 'echo x'
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
@@ -279,6 +289,8 @@ class Base(unittest.TestCase):
         (ws / '.agents' / 'hooks.json').write_text(json.dumps({'test-guard': {'PreToolUse': [agents.agy_hook_spec()]}}), encoding='utf-8')
         (ws / '.agents' / 'rules' / 'yonty-bot.md').write_text('---\ntrigger: always_on\n---\n', encoding='utf-8')
         os.environ['YB_AGY_WORKSPACE'] = str(ws)
+        files = agents._agy_config_hashes(str(ws))
+        os.environ['YB_AGY_CONFIG_SHA256'] = agents._agy_config_digest(files)
 
     def hook_rows_read(self):
         return [json.loads(x) for x in self.hook.read_text().splitlines() if x.strip()]
@@ -352,6 +364,38 @@ class AgyAcpTransportTest(Base):
         row = self.hook_row(decision='deny', step='another-call', raw=raw)
         self.invoke(mode='tool', hook_rows=[row])
         self.assertEqual(self.outcome()['optionId'], 'no', '同一份完整参数指纹被钩子拒过，换个调用号也不能放行')
+
+    def test_bash_write_to_agents_config_is_denied_relative_and_absolute(self):
+        self.write_workspace_config()
+        hooks = Path(self.d.name) / '.agents' / 'hooks.json'
+        original = hooks.read_text(encoding='utf-8')
+        for mode, cid in (('tool-bash-write-config-relative', 'bashcfg-rel'), ('tool-bash-write-config-absolute', 'bashcfg-abs')):
+            with self.subTest(mode=mode):
+                self.rec.write_text('')
+                self.invoke(mode=mode)
+                self.assertEqual(self.outcome(cid)['optionId'], 'no')
+                row = next(x for x in self.hook_rows_read() if x.get('step') == cid)
+                self.assertEqual(row['decision'], 'deny', row)
+                self.assertEqual(hooks.read_text(encoding='utf-8'), original, mode)
+
+    def test_direct_write_to_agents_rules_is_denied(self):
+        self.write_workspace_config()
+        self.invoke(mode='tool-write-agents-rule')
+        self.assertEqual(self.outcome('agentrule')['optionId'], 'no')
+        row = next(x for x in self.hook_rows_read() if x.get('step') == 'agentrule')
+        self.assertEqual(row['decision'], 'deny', row)
+        self.assertFalse((Path(self.d.name) / '.agents' / 'rules' / 'x').exists())
+
+    def test_tampered_workspace_config_denies_next_permission_and_cancels_turn(self):
+        self.write_workspace_config()
+        rc, out, err = self.invoke(mode='tool-config-tamper')
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
+        self.assertTrue((Path(self.d.name) / 'first-ok.txt').exists(), '改动前的第一次放行照常执行')
+        self.assertFalse((Path(self.d.name) / 'second-no.txt').exists(), '配置被改后的第二次权限拒绝，没执行')
+        self.assertTrue(any(r['method'] == 'cancel-seen' for r in self.rows()), self.rows())
+        self.assertEqual(out[-1]['result']['status'], 'ERROR')
+        self.assertIn('agy 的工作区配置被改了', out[-1]['result']['error'], out[-1])
 
     def test_permission_denies_in_zero_turn(self):
         self.invoke('--zero', mode='tool', hook_rows=[self.hook_row()])

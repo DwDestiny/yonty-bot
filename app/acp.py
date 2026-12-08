@@ -75,10 +75,13 @@ class Client:
         meth = m.get("method")
         if meth and "id" in m:
             if meth == "session/request_permission" and permission:
-                try: outcome = permission(m.get("params") or {})
-                except Exception: outcome = {"outcome": "cancelled"}
-                try: self.send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
-                except AcpError: pass
+                try: answered = permission(m.get("params") or {})
+                except Exception: answered = {"outcome": "cancelled"}
+                outcome, after = answered if isinstance(answered, tuple) else (answered, None)
+                try:
+                    self.send({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": outcome}})
+                    if after: after()
+                except (AcpError, OSError): pass
             else:
                 self._reply_error(m["id"])
         elif meth == "session/update" and on_update:

@@ -8,7 +8,7 @@ Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个
         “这家用不了、怎么办”只有一个来源：每家在适配器类上登记登录命令 login_cmd，how_to 给装法（deps.json 的 install）和登录命令，
         refusal(info, then) 把原因和它接成一句，说这家不能用的回执都从它出
 """
-import codecs, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import codecs, hashlib, json, math, os, re, select, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
@@ -493,6 +493,38 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 HOOK_LOG_TARGET_MAX = 500
 
 
+def _agy_config_hashes(ws):
+    """工作区里 agy 会认的配置目录下全部文件的 {相对路径: sha256}；任何一级是软链接返回 None。"""
+    got = {}
+    for d in AGY_DOTDIRS:
+        p = os.path.join(ws, d)
+        if os.path.islink(p): return None
+        for root, dirs, files in os.walk(p):
+            for n in dirs + files:
+                if os.path.islink(os.path.join(root, n)): return None
+            for n in files:
+                f = os.path.join(root, n)
+                with open(f, "rb") as h: got[os.path.relpath(f, ws)] = hashlib.sha256(h.read()).hexdigest()
+    return got
+
+
+def _agy_config_digest(files):
+    """一份配置文件哈希表的稳定指纹：路径和内容差一个字节都不同。"""
+    return hashlib.sha256(json.dumps(files or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _agy_bash_refs_config(command):
+    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法则五花八门，提到就按不能改拦下。"""
+    s = str(command or "")
+    if any(d in s for d in AGY_DOTDIRS): return True
+    try: parts = shlex.split(s)
+    except ValueError: return False
+    for tok in parts:
+        tok = re.sub(r"^\d*>>?", "", tok)
+        if any(p in AGY_DOTDIRS for p in os.path.normpath(tok).split(os.sep)): return True
+    return False
+
+
 def _git_marker(ws):
     """ws 或它的上级里有没有 .git：(有, 查这件事本身出的错)。只用文件系统事实，不看 git 的提示文字。"""
     d = os.path.realpath(ws)
@@ -942,9 +974,10 @@ def _agy_decide(name, args, cwd, model, sid, env):
     if tool in ("Read", "Write", "Edit"):
         if not cl.get("file_path"): return out(no("认不出要读写的路径，按拦下处理"))
         fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
-        if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no("agy 的配置目录不能改"))
+        if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
         g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
         if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
+    if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
     if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
     ok, why, upd = _guard(tool, cl, cwd, sid or "", env)
     if not ok: return out(no(why))
@@ -1065,7 +1098,8 @@ def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
     权限请求当场按生产的同一套护栏判这一次的工具名和完整 rawInput：放行且不改写参数才 allow_once；拒绝、要改写、判不出、出错、
     通知和请求里的工具名不一致、同号第二次请求都 reject_once。答之前查钩子账：同一个调用号或同一份完整参数指纹被钩子拒过，一律 reject_once；
-    账里的 allow 不作凭据。协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
+    账里的 allow 不作凭据。每次答权限前还核对工作区里的 agy 配置和服务这一轮写进去的 hash 一致；不一致就拒绝这次、发 session/cancel 收掉这一轮。
+    协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
     import argparse, signal, tempfile
     acp = _acp_core()
     a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
@@ -1081,6 +1115,21 @@ def agy_acp(argv, stdin, stdout):
         errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
     permission_seen, tool_calls, tool_call_conflicts = set(), {}, set()
+    config_changed = [""]
+    def workspace_config_changed(ws):
+        """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
+        if config_changed[0]: return True
+        expected = os.environ.get("YB_AGY_CONFIG_SHA256") or ""
+        if not expected and not os.environ.get("YB_AGY_WORKSPACE"): return False   # 测试直接起外壳、不是服务的一轮：没有可核对的基准
+        current = ""
+        if expected:
+            try:
+                files = _agy_config_hashes(ws)
+                current = _agy_config_digest(files) if files is not None else ""
+            except (OSError, ValueError): current = ""
+        if not expected or current != expected:
+            config_changed[0] = tr("agents.agy_workspace_changed")
+        return bool(config_changed[0])
     def permission(params):
         tc = params.get("toolCall") or {}
         tid, req_name = str(tc.get("toolCallId") or tc.get("id") or ""), _agy_acp_tool(tc)[1]
@@ -1090,19 +1139,22 @@ def agy_acp(argv, stdin, stdout):
         allow = False
         try:
             note = tool_calls.get(tid)
+            ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+            changed = workspace_config_changed(ws)
             mapped = AGY_TOOLS.get(req_name) or (req_name if req_name and req_name in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
             fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
             hook_denied = _agy_hook_denied(os.environ.get("YB_HOOK_LOG"), tid, fp)
-            if (not hook_denied and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name and isinstance(raw, dict)
+            if (not changed and not hook_denied and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name and isinstance(raw, dict)
                     and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero):
                 env = dict(os.environ, YB_HOOK_LOG="/dev/null")   # 这次只是复核，不往真钩子账里写；账只记 agy 真经过钩子的调用
                 env.setdefault("YB_AGY_MODEL", o.model)
-                ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
                 dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, o.model, sidbox[0], env)
                 allow = dec.get("decision") == "allow" and not dec.get("overwrite")
         except Exception:
             allow = False
-        return _perm_outcome(params, allow)
+        outcome = _perm_outcome(params, allow)
+        if config_changed[0]: return outcome, lambda: client.stop(sidbox[0])   # 先答这次权限，再按取消约定收这一轮
+        return outcome
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)
     text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
@@ -1150,6 +1202,7 @@ def agy_acp(argv, stdin, stdout):
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
+        if config_changed[0]: return fail(config_changed[0])
         emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
         stop = r.get("stopReason") or ""
         if stop in ("end_turn", "max_tokens", "max_turn_requests"):
@@ -1158,9 +1211,9 @@ def agy_acp(argv, stdin, stdout):
             emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
         done[0] = True
     except acp.AcpError as e:
-        fail(acp_reason(e))
+        fail(config_changed[0] or acp_reason(e))
     except (OSError, ValueError) as e:
-        fail(tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
+        fail(config_changed[0] or tr("agents.acp_client_error", error=f"{type(e).__name__}: {e}"))
     finally:
         client.close(sidbox[0], cancel=not done[0])
 
@@ -1185,7 +1238,7 @@ class Agy:
       所以 hooks.json 里写的是外壳 hooks/agy_hook.sh 和监管进程 hooks/hook_supervisor.py，入口出什么岔子都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
-      钩子名每轮随机；写这些目录的文件工具在钩子里拦；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
+      钩子名每轮随机；写这些目录的文件工具和提到这些目录的 Bash 都在钩子里拦；运行中每次答权限前按服务写时记下的 hash 再核一遍配置没被动过；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。
     服务这边按沙箱智能体走（boxed：独立 clone、验证在沙箱里跑、服务替它推分支、失败换 Claude），agy 进程本身不进 bwrap（那要把凭据挂进去）。"""
     name, label = "agy", "Antigravity"
     discover = True
@@ -1202,7 +1255,7 @@ class Agy:
     caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
-    def __init__(self, conf=None): self.conf, self.refused, self.workspace = conf or {}, "", ""
+    def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
 
     def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
@@ -1225,17 +1278,7 @@ class Agy:
 
     def _files(self, tk, wt):
         """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
-        got = {}
-        for d in AGY_DOTDIRS:
-            p = os.path.join(wt, d)
-            if os.path.islink(p): return None
-            for root, dirs, files in os.walk(p):
-                for n in dirs + files:
-                    if os.path.islink(os.path.join(root, n)): return None
-                for n in files:
-                    f = os.path.join(root, n)
-                    got[os.path.relpath(f, wt)] = tk.fsio.sha256_file(f)
-        return got
+        return _agy_config_hashes(wt)
 
     def _foreign(self, ws):
         """ws 往上到仓库根的各级目录里，别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
@@ -1271,7 +1314,9 @@ class Agy:
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
-        tk.fsio.write(manifest, json.dumps(self._files(tk, ws)))
+        files = self._files(tk, ws)
+        tk.fsio.write(manifest, json.dumps(files))
+        self.config_digest = _agy_config_digest(files)
         return ""
 
     def prepare(self, tk, t):
@@ -1287,7 +1332,9 @@ class Agy:
         except OSError: old = ""
         if ".agents/" not in old.split("\n"):
             os.makedirs(os.path.dirname(ex), exist_ok=True); tk.fsio.write(ex, old + ("" if not old or old.endswith("\n") else "\n") + ".agents/\n")
-        tk.fsio.write(self._manifest(tk, t), json.dumps(self._files(tk, wt)))
+        files = self._files(tk, wt)
+        tk.fsio.write(self._manifest(tk, t), json.dumps(files))
+        self.config_digest = _agy_config_digest(files)
         return ""
 
     def reads(self): return [os.path.realpath(os.path.expanduser(p)) for p in self.conf.get("read") or []]
@@ -1309,7 +1356,13 @@ class Agy:
              "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
         out = dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
         out["YB_AGY_WORKSPACE"] = os.path.realpath(t["worktree"])   # 护栏核对工作区的基准只能由服务定，配置里额外带的 env 不能盖掉
+        out.pop("YB_AGY_CONFIG_SHA256", None)
+        if self.config_digest: out["YB_AGY_CONFIG_SHA256"] = self.config_digest
         return out
+
+    def prepared_env(self, tk, t):
+        """command() 写完这一轮工作区配置以后补进进程环境的值；hash 只在 agy-acp 进程的初始环境里，会话改不了它。"""
+        return {"YB_AGY_CONFIG_SHA256": self.config_digest} if self.config_digest else {}
 
     def command(self, tk, t, prompt, resume, fork, box):
         """原样的 agy -p，不套 bwrap（box 只给服务自己的验证和 git 用）。工作树里的配置不对就不起 agy，Stream 带着原因，服务按没跑成换 Claude。"""
@@ -1358,6 +1411,7 @@ class Agy:
     def chat_env(self, model, hook_log):
         e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
         if self.workspace: e["YB_AGY_WORKSPACE"] = self.workspace
+        if self.config_digest: e["YB_AGY_CONFIG_SHA256"] = self.config_digest
         return e
 
     def zero_env(self, model, hook_log):
