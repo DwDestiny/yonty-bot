@@ -812,6 +812,22 @@ class RollTest(Base):
         self.au.service_pins = lambda: []; ready('1.2.0'); self.au.drop_ready('agy')
         self.assertFalse(os.path.exists(pins['1.2.0']), '核过了没人钉：删'); self.assertTrue(all(os.path.exists(p) for v, p in pins.items() if v != '1.2.0'))
 
+    def test_dropping_a_waiting_version_deletes_the_dir_without_the_service_hook(self):
+        """续做 3：查任务钉住了哪一版不只靠 bridge 接的那个函数（service_pins）——没接上（不在服务里用）就自己读任务记录，口径一样。
+        以前没接上当成查不了、一个都不删：Claude Code 被更高版本顶替的旧待切换目录没人删，连续推迟会一代代积累。被没结束的任务钉住的照旧不删。"""
+        up, orig = self.b.updates, self.b.updates.BASE; up.BASE = os.path.join(self.dir, 'iso', 'claude'); self.addCleanup(setattr, up, 'BASE', orig)
+        def exe(v):
+            p = os.path.join(up.claude_exe(v), 'claude'); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); return p
+        old, held = exe('2.2.0'), exe('2.3.0')
+        self.au.service_pins = None; self.au._TASKS = None; self.addCleanup(setattr, self.au, '_TASKS', None)   # 不在服务里：没人接查钉住的函数
+        self.au.note('claude', ready={'v': '2.2.0', 'bin': old, 'steps': [], 'bot': '', 'ts': time.time()})
+        self.au.drop_ready('claude'); self.assertFalse(os.path.exists(old), '没有任务钉着：旧待切换目录删掉')
+        t = self.e.task(status='waiting'); self.b.tasks.update(t['id'], prog={'agent': 'claude', 'path': os.path.realpath(held)})   # 一个等待中的任务钉住了这一版
+        self.au.note('claude', ready={'v': '2.3.0', 'bin': held, 'steps': [], 'bot': '', 'ts': time.time()})
+        self.au.drop_ready('claude'); self.assertTrue(os.path.exists(held), '被没结束的任务钉着：目录不删'); self.assertEqual(self.waiting('claude'), (None, None))
+
     def test_a_waiting_version_is_installed_and_tested_again_after_the_bot_itself_is_upgraded(self):
         """自测结果是按那一版 Yonty Bot（它的代码和 deps.json）测的：Yonty Bot 自己升过级，待切换的那一版不算数，重装、重测。"""
         busy, guards = self.put_off(); v, b = self.waiting(); busy.clear()

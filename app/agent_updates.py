@@ -633,11 +633,28 @@ def drop_ready(name, rdy=None):
     if d not in keep and held is not None and d not in held: shutil.rmtree(d, ignore_errors=True)
 
 
+_TASKS = None
+
+
+def tasks_mod():
+    """按路径加载同目录的 tasks.py（服务里一个进程可能有几份实例，不能靠 sys.modules）。只在服务没给 service_pins 时用（自己读任务记录）。"""
+    global _TASKS
+    if _TASKS is None:
+        spec = importlib.util.spec_from_file_location("yb_tasks_pins_" + str(abs(hash(ROOT))), os.path.join(ROOT, "tasks.py"))
+        _TASKS = importlib.util.module_from_spec(spec); spec.loader.exec_module(_TASKS)
+    return _TASKS
+
+
 def task_pins():
     """还没结束的任务（等批、排队、在跑、等待）开工时记下的程序路径（任务记录的 prog）：这些任务后面每一轮（续跑）还用那一份，清理旧版目录时不能删。
-    查的函数是服务给的（service_pins）。返回 (路径, 查不了的原因)：没接、查的时候出错就是查不了，调用方按“都有任务钉着”处理。"""
-    if service_pins is None: return [], "no task store"
-    try: return [p for p in service_pins() if isinstance(p, str) and p], ""
+    服务给了查的函数（service_pins）就用它；没给（不在 bridge 里：单独装的模块、工具）就自己按路径读任务记录，口径同 bridge_watch.agents_pins——
+    不靠 bridge 那一行接线才查得了，待切换的旧目录才不会因为“查不了”永远不删。返回 (路径, 查不了的原因)：读不了就是查不了，调用方按“都有任务钉着”处理。"""
+    try:
+        if service_pins is not None: return [p for p in service_pins() if isinstance(p, str) and p], ""
+        tk = tasks_mod()
+        if not tk.T.get("enabled"): return [], ""   # 没开任务：没有任务钉着（agents_pins 同一口径）
+        return [t["prog"]["path"] for t in tk.all_tasks() if t.get("status") in tk.ACTIVE + ("pending",)
+                and isinstance(t.get("prog"), dict) and isinstance(t["prog"].get("path"), str) and t["prog"]["path"]], ""
     except Exception as e:
         log.warning("pinned program paths of unfinished tasks not checked: %s", e)
         return [], f"{type(e).__name__}: {e}"[:200]
