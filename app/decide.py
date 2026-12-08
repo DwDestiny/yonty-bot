@@ -1,6 +1,6 @@
 """决策点：一句话的判断交给便宜的后端，影子记录对照，能切换，带抽查和自动停用（#11）。
 
-Input:  bridge 给的最少事实；config.json 的 decide；密钥文件（只在服务进程里读）
+Input:  bridge 给的最少事实；config.json 的 decide；密钥文件或 Claude Code 程序（只在服务进程里读、查）
 Output: decide() 的选项和概率；state/decide/<点>.jsonl 的记录；report() 的对比
 Pos:    只由服务进程用。不做身份、审批、设备、不可逆、合并、对外发送、私密判断；内容不限（主人 2026-11-23 放开），送之前去掉密钥、令牌、密码、验证码
 """
@@ -36,9 +36,9 @@ KEY_FILE = "~/.config/yonty-bot/jev-api-key"
 KEYED = ("jev", "openai")
 
 class KeyMissing(Exception):
-    """key_file 不存在、读不出或是空的：这不是外部后端的调用错误，decide 这次换本机规则。"""
+    """后端开跑前要用的东西不在（jev/openai 的钥匙，或 haiku 的 Claude Code）：这不是调用错误，decide 这次换本机规则。"""
     def __init__(self, info):
-        super().__init__("decide backend key unavailable")
+        super().__init__("decide backend prerequisite unavailable")
         self.info = info
 
 def key_path(cfg):
@@ -60,15 +60,30 @@ def _read_key(cfg):
     if not key: raise KeyMissing(_key_info(cfg, "empty"))
     return key
 
-def key_missing(cfg):
-    """/status 用：这个后端该有钥匙但现在读不到，返回 backend/path/why；读得到或不需要钥匙返回 None。"""
-    if not key_required(cfg): return None
-    try: _read_key(cfg)
-    except KeyMissing as e: return e.info
+def _claude_exe():
+    """haiku 要用的 Claude Code：按名字找程序只走 agents._exe，返回绝对真实路径；没装或 PATH 里找不到时是空串。"""
+    return agents._exe("claude") if agents else ""
+
+
+def _haiku_missing():
+    return {"backend": "haiku", "path": "claude", "why": "claude_missing", "kind": "program", "label": "Claude Code"}
+
+
+def prerequisite_missing(cfg):
+    """这个后端开跑前缺的东西：jev/openai 是钥匙，haiku 是 Claude Code；不缺或不需要时返回 None。"""
+    if key_required(cfg):
+        try: _read_key(cfg)
+        except KeyMissing as e: return e.info
+    elif backend_of(cfg) == "haiku" and not _claude_exe(): return _haiku_missing()
     return None
 
+
+def key_missing(cfg):
+    """/status 用：名字留着兼容已有调用，意思已经是 prerequisite_missing。"""
+    return prerequisite_missing(cfg)
+
 def in_use(cfg):
-    """decide 总开关开着、至少一个决策点不是 off：钥匙缺不缺才影响现在的判断。"""
+    """decide 总开关开着、至少一个决策点不是 off：后端开跑前要用的东西缺不缺才影响现在的判断。"""
     return bool((cfg or {}).get("enabled")) and any(v != "off" for v in ((cfg or {}).get("points") or {}).values())
 
 def _key(cfg):
@@ -91,9 +106,9 @@ def openai(point, facts, options, cfg):
     return _num(r["choices"][0]["message"]["content"]), (r.get("usage") or {}).get("prompt_tokens", 0)
 
 def haiku(point, facts, options, cfg):
-    """主人显式选的 haiku 后端（Claude 自己的模型名）。没装 Claude 时给 decide 一个干净错误，旁听照原路走。"""
-    exe = agents._exe("claude") if agents else ""   # 查到的是绝对真实路径，直接拿它起；查不到就报错，不退回按名字起
-    if not exe: raise RuntimeError("haiku backend requires claude")
+    """主人显式选的 haiku 后端（Claude 自己的模型名）。找不到 Claude Code 时按缺前置条件处理，这一次换本机规则。"""
+    exe = _claude_exe()   # 查到的是绝对真实路径，直接拿它起；查不到就报缺前置条件，不退回按名字起
+    if not exe: raise KeyMissing(_haiku_missing())
     r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
                        input=ASK.format(facts=facts, **ask(point, cfg)), capture_output=True, text=True, timeout=cfg.get("timeout", 60))
     return _num(r.stdout), 0
@@ -116,7 +131,8 @@ def decide(point, facts, options, cfg, remind=None):
     """返回 {"option", "p", "ms", "tokens", "error"}。超时、出错：option 是 None，调用方照原来的路走。"""
     t0, out = time.time(), {"option": None, "p": None, "tokens": 0, "error": ""}
     try:
-        if key_required(cfg): _key(cfg)   # 先核钥匙：jev/openai 缺钥匙时不进后端函数，这次直接用本机规则
+        missing = prerequisite_missing(cfg)   # 先核前置条件：jev/openai 缺钥匙、haiku 找不到 Claude Code 时不进后端函数，这次直接用本机规则
+        if missing: raise KeyMissing(missing)
         p, n = BACKENDS[backend_of(cfg)](point, clean(facts)[:20000], options, cfg)
         if not 0 <= p <= 1: raise ValueError("概率超出范围")
         out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
@@ -124,7 +140,10 @@ def decide(point, facts, options, cfg, remind=None):
     except KeyMissing as e:
         p, n = rules(point, clean(facts)[:20000], options, cfg)
         out.update(p=p, tokens=n, option=options[0] if p >= cfg.get("threshold", 0.3) else options[1])
-        log.warning("decide %s backend %s key unavailable at %s (%s); using rules", point, e.info["backend"], e.info["path"], e.info["why"])
+        if e.info.get("kind") == "program":
+            log.warning("decide %s backend %s unavailable: %s (%s) not found; using rules", point, e.info["backend"], e.info["label"], e.info["path"])
+        else:
+            log.warning("decide %s backend %s key unavailable at %s (%s); using rules", point, e.info["backend"], e.info["path"], e.info["why"])
     except Exception as e:
         code = getattr(e, "code", "")
         out["error"] = f"{type(e).__name__} {code}".strip()   # 不记返回正文，免得带出密钥或原文

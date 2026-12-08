@@ -183,6 +183,22 @@ class DecideTest(Base):
         with open(path, 'w', encoding='utf-8') as f: f.write('key\n')
         self.assertNotIn('没配钥匙', self.b.status_text(self.e.ev('/status')))
 
+    def test_haiku_without_claude_falls_back_and_status_names_program(self):
+        old = os.environ.get('PATH'); os.environ['PATH'] = A.sys_path()
+        try:
+            with self.assertLogs(self.d.log, level='WARNING') as cm:
+                r = self.d.decide('ambient', '这个怎么配？', ['叫醒', '不用'], {'backend': 'haiku', 'timeout': 1})
+            self.assertEqual((r['option'], r['p'], r['error']), ('叫醒', 0.9, ''))
+            self.assertEqual(len(cm.output), 1)
+            self.assertIn('backend haiku', cm.output[0]); self.assertIn('Claude Code', cm.output[0]); self.assertIn('using rules', cm.output[0])
+            self.b.CFG['decide'].update(backend='haiku')
+            st = self.b.status_text(self.e.ev('/status'))
+            self.assertIn('判断后端 haiku 没找到 Claude Code，现在用本机规则', st)
+            self.assertNotIn('判断后端 haiku 没配钥匙', st)
+        finally:
+            if old is None: os.environ.pop('PATH', None)
+            else: os.environ['PATH'] = old
+
     def test_errors_fall_back_and_remind_once(self):
         self.p = urllib.error.HTTPError('u', 402, 'x', {}, None); told = []
         for _ in range(3): r = self.d.decide('ambient', 'x', ['a', 'b'], {'backend': 'fake'}, told.append)

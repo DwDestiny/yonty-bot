@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 4.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 4.0.1 · 2026-12-08 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
@@ -128,7 +128,17 @@
 
 `key_file` 默认是 `~/.config/yonty-bot/jev-api-key`。文件里只放密钥一行。不要把密钥写进 `config.json`，也不要提交进仓库。
 
-后端是 `jev` 或 `openai`，而钥匙文件不存在、读不出或是空文件时，本次判断改用 `rules`。服务不报错、不卡住，日志写一行原因。主人的 `/status` 会写“判断后端 X 没配钥匙，现在用本机规则”，并写出钥匙文件该放哪里。放好文件后，下一次判断自动用它。
+后端用不了时，本次判断改用 `rules`：
+
+- `jev` 或 `openai`：钥匙文件不存在、读不出，或者是空文件。
+- `haiku`：PATH 里找不到可执行的 Claude CLI。
+
+服务不报错、不卡住，日志写一行原因。主人的 `/status` 会写清原因：
+
+- `jev` 或 `openai`：“判断后端 X 没配钥匙，现在用本机规则”，并写出钥匙文件该放哪里。
+- `haiku`：“判断后端 haiku 没找到 Claude Code，现在用本机规则”。
+
+放好钥匙文件，或装好并登录 Claude CLI 后，下一次判断自动用它。
 
 后端超时或调用出错时保持原有退回：旁听这一次不由 `decide` 截留，仍交给旁听自己的结构化输出智能体；任务打分用任务原来的起步档。异常类名不进 IM。HTTP 401、402、403、429 只私聊提醒主人一次，消息写状态码。
 

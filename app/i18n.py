@@ -767,6 +767,10 @@ TEXT = {
         "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
         "en": "Decision backend {backend} has no key configured, so local rules are used now. Put the key file at {path}, with only the key on one line; the next decision will use it.",
     },
+    "status.decide_program_missing": {
+        "zh": "判断后端 {backend} 没找到 {program}，现在用本机规则。装好并登录 {program} 后，下一次判断就会用。",
+        "en": "Decision backend {backend} cannot find {program}, so local rules are used now. Install {program} and log in; the next decision will use it.",
+    },
     "status.compact_unsupported": {"zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。", "en": "Compression: {label} does not support session compaction, so it is skipped when due."},
     "status.compact_no_agent": {"zh": "压缩：现在没有可用的主控智能体，压缩不会运行。", "en": "Compression: no usable controller agent now, so compression will not run."},
     "retro.no_agent": {"zh": "没有可用的智能体做分析，只看数据；发 /agents 看原因。", "en": "No agent is available for analysis, so this is data only; send /agents to see why."},

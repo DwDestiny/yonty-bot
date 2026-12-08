@@ -73,6 +73,14 @@ def call(run, cmd, args=None, timeout=120):
 
 
 def cmd_start(a):
+    patch = {}
+    if a.cfg:
+        try:
+            patch = json.loads(a.cfg)
+        except ValueError as e:
+            fail(f'--cfg 不是合法 JSON：{e}', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
+        if not isinstance(patch, dict):
+            fail('--cfg 要写成 JSON 对象', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
     name = a.name or 'run'
     stamp = time.strftime('%Y%m%d-%H%M%S')
     run = os.path.join(RUNS, f'{name}-{stamp}-{os.getpid()}-{(uuid.uuid4().hex)[:6]}')
@@ -80,6 +88,7 @@ def cmd_start(a):
     meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time()}
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'])
+    if patch: env['YONTY_VERIFY_CFG_PATCH'] = json.dumps(patch, ensure_ascii=False)
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, env=env)
@@ -97,7 +106,7 @@ def cmd_start(a):
                 ready = json.load(f)
             r = call(run, 'ping')
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'],
-                   'repo': r['repo'], 'port': ready['port'],
+                   'repo': r['repo'], 'port': ready['port'], 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
@@ -307,6 +316,13 @@ def task_brief(t, e):
             'chat': t.get('chat'), 'schedule': t.get('schedule'), 'verify': t.get('verify'), 'inbox': inbox}
 
 
+def merge_cfg(dst, patch):
+    """启动验证实例前把 --cfg 的补丁合进配置：dict 递归合并，其他类型整块替换。"""
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict): merge_cfg(dst[k], v)
+        else: dst[k] = v
+
+
 def serve(run):
     token = os.environ.get('YONTY_VERIFY_TOKEN', '')
     errp = os.path.join(run, 'error.json')
@@ -322,7 +338,10 @@ def serve(run):
         import test_accept_flow as A
 
         case = unittest.TestCase()
-        e = A.Inst(case, welcomed=False)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）
+        patch_text = os.environ.get('YONTY_VERIFY_CFG_PATCH') or ''
+        def cfg_patch(c):
+            if patch_text: merge_cfg(c, json.loads(patch_text))
+        e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）
         orig_respond = e.respond
         chat_queue = []
 
@@ -526,6 +545,7 @@ def main():
     p = sub.add_parser('start', help='起一个一次性的临时实例（假 Claude、假 IM，不连任何真服务）')
     p.add_argument('--name', help='运行目录的名字前缀（默认 run）')
     p.add_argument('--timeout', type=float, default=60, help='等实例就绪的秒数（默认 60）')
+    p.add_argument('--cfg', help='启动前合进实例 config.json 的 JSON 对象补丁，例如 \'{"decide":{"enabled":true}}\'')
     p.add_argument('--out', help='把输出 JSON 存到这个文件（证据）')
     p.set_defaults(fn=cmd_start)
 

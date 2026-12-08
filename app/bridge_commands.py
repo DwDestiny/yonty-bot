@@ -213,7 +213,10 @@ def status_text(ev):
         out.append(tasks.tr("status.ambient_off"))
     dc = br.CFG.get("decide") or {}
     if dm.in_use(dc) and (missing := dm.key_missing(dc)):
-        out.append(tasks.tr("status.decide_key_missing", backend=missing["backend"], path=missing["path"]))
+        if missing.get("kind") == "program":
+            out.append(tasks.tr("status.decide_program_missing", backend=missing["backend"], program=missing["label"]))
+        else:
+            out.append(tasks.tr("status.decide_key_missing", backend=missing["backend"], path=missing["path"]))
     if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     out += tasks.agents.config_warnings(tasks._me())
     try: out += tasks.members.agent_warnings(tasks._me())
