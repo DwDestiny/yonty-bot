@@ -564,6 +564,19 @@ def agy_foreign_above(ws):
     return "", ""
 
 
+def agy_foreign_deep(ws):
+    """权限应答前的保守上级检查：先按仓库根的口径查；没查到再从工作区的上一级一路查到根。工作区自己的 .agents 是服务钉下的，不算外来。"""
+    hit, err = agy_foreign_above(ws)
+    if hit or err: return hit, err
+    d = os.path.dirname(os.path.realpath(ws))
+    while True:
+        for n in AGY_DOTDIRS:
+            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n), ""
+        up = os.path.dirname(d)
+        if up == d: return "", ""
+        d = up
+
+
 def foreign_above(ws):
     """ws 的每一级上级（一直查到根）里有没有 agy、Devin 会一并加载的配置目录，有就返回它的路径。
     给实例目录外的临时工作区用（零工具单轮）：上级不一定属于主人，别人放的 .agents、.devin 不能让它加载。ws 自己由适配器开工前查。"""
@@ -1012,7 +1025,7 @@ class _AgyDecisionService:
 
     def __init__(self):
         self.rows, self.root = [], 0
-        self.dir = tempfile.mkdtemp(prefix="yb-agy-decisions-")
+        self.dir = tempfile.mkdtemp(prefix="yb-agy-decisions-", dir="/tmp")   # AF_UNIX 路径最多一百来字节：不能跟这一轮可能很深的 TMPDIR
         self.path = os.path.join(self.dir, "decisions.sock")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old = os.umask(0o177)
@@ -1317,7 +1330,7 @@ def agy_acp(argv, stdin, stdout):
         if not expected or current != expected:
             config_changed[0] = tr("agents.agy_workspace_changed")
         if not config_changed[0]:
-            up, up_err = agy_foreign_above(ws)
+            up, up_err = agy_foreign_deep(ws)
             if up_err: config_changed[0] = tr("agents.git_error.agy_check", error=up_err)
             elif up: config_changed[0] = tr("agents.agy_foreign_config", path=up)
         return bool(config_changed[0])
