@@ -5,7 +5,8 @@ Input:  答案 JSON、终端输入、PATH 里的智能体和 IM 命令行；测�
 Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择；
         这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，current 留到最后才原子地切，
         中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
-        已有实例在换入之前一个字节不动。向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
+        已有实例在换入之前一个字节不动（实例的 config.json 是软链时也一样：暂存里放的是普通副本，新内容换到软链指向的真文件上，软链留着）。
+        向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
 Pos:    scripts/ 下的安装入口；发现复用 app/agents.py，体检复用 app/upgrade.py 的 missing_deps
 
 用法:   python3 scripts/setup.py [--answers answers.json]
@@ -1048,14 +1049,30 @@ class Wizard:
         self.stage = stage
         return holder
 
+    @staticmethod
+    def config_real(inst):
+        """实例里的 config.json 是软链时，它解析出的真实目标（按实例里的位置解析，可能在实例外面；目标文件还没有也算）。
+        暂存里只放它的普通副本，向导只改这份；换入时新内容换到这个真实目标上，软链本身留着。
+        不是软链、或者指的不是普通文件（目录、转圈的软链）返回 None：照普通的办法处理。"""
+        p = os.path.join(inst, "config.json")
+        if not os.path.islink(p): return None
+        real = os.path.realpath(p)
+        return None if os.path.lexists(real) and not os.path.isfile(real) else real
+
     def copy_into(self, src, dst, holder, top=False):
-        """把现有实例拷一份进暂存目录，scaffold 在这份上生成：软链照抄，普通文件连权限和时间一起拷。"""
+        """把现有实例拷一份进暂存目录，scaffold 在这份上生成：软链照抄，普通文件连权限和时间一起拷。
+        实例的 config.json 是软链时不抄软链，抄成普通文件：内容按它在实例里解析出的真实目标读（config_real）。
+        软链照抄的话，向导 patch 暂存里的 config.json 会顺着软链写到实例的真文件上（fsio.patch_json 写软链指向的真文件），
+        相对软链在暂存里还解析到暂存目录旁边去了。"""
         if not os.path.isdir(src): return
         os.makedirs(dst, exist_ok=True)
         for name in sorted(os.listdir(src)):
             s, d = os.path.join(src, name), os.path.join(dst, name)
             if s == holder or (top and (name in self.STAGE_SKIP or name == "state")): continue
-            if os.path.islink(s): os.symlink(os.readlink(s), d)
+            real = self.config_real(src) if top and name == "config.json" else None
+            if real and os.path.isfile(real): shutil.copy2(real, d)      # 目标还没有的（断掉的软链）：暂存里先不放，向导 patch 时新建
+            elif real: continue
+            elif os.path.islink(s): os.symlink(os.readlink(s), d)
             elif os.path.isdir(s): self.copy_into(s, d, holder)
             elif os.path.isfile(s): shutil.copy2(s, d)
         if top and os.path.isdir(os.path.join(src, "state")):
@@ -1125,7 +1142,11 @@ class Wizard:
             entries.append({"staged": staged, "final": final, "kind": kind, "whole": whole, "bak": None, "sha": None})
             if had: entries[-1].update(bak=os.path.join(backup, f"{len(entries) - 1:04d}-{os.path.basename(final)}"), sha=journal.digest(final))
 
+        # 实例的 config.json 是软链：暂存里的新内容不顶掉软链，换到它解析出的真实目标上（换入日志记的就是这个目标和它的备份，
+        # 回滚同样还原它），软链本身不动。别的软链照旧按软链比、按软链换。
+        cfg_real = self.config_real(inst)
         def plan(staged, final):
+            if final == os.path.join(inst, "config.json") and cfg_real: final = cfg_real
             if os.path.islink(staged) or os.path.isfile(staged):
                 if not self.same_entry(staged, final): add(staged, final)
             elif is_dir(final):

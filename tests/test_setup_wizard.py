@@ -331,6 +331,191 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [], "还原成功后不该留下暂存目录")
         self.assertGreater(k, 1, "换入至少该有两步，不然这个测试什么都没试到")
 
+    # 实例的 config.json 是软链的四种样子：绝对/相对 × 指向实例里/实例外
+    CONFIG_LINKS = ("abs-in", "rel-in", "abs-out", "rel-out")
+
+    def link_config(self, kind, text=None):
+        """生成过的实例：把 config.json 的内容挪到真文件里（text 给了就换成这份内容），原位置留一个软链。返回真文件的路径。"""
+        p = self.inst / "config.json"
+        if text is None: text = p.read_text(encoding="utf-8")
+        p.unlink()
+        real = {"abs-in": self.inst / "config-real.json", "rel-in": self.inst / "conf" / "real.json",
+                "abs-out": self.root / "shared" / "real-config.json", "rel-out": self.root / "real-config.json"}[kind]
+        real.parent.mkdir(parents=True, exist_ok=True)
+        real.write_text(text, encoding="utf-8")
+        os.symlink(str(real) if kind.startswith("abs") else os.path.relpath(real, p.parent), p)
+        return real
+
+    def quiet(self):
+        self.out.seek(0); self.out.truncate(0); self.err.seek(0); self.err.truncate(0)
+
+    def holders(self, name="inst"):
+        return [x for x in os.listdir(self.root) if x.startswith(f".{name}.yb-setup-")]
+
+    def test_symlinked_config_is_patched_only_in_the_stage_so_a_failed_run_leaves_the_real_file_alone(self):
+        """实例的 config.json 是软链（绝对或相对，指向实例里或外面）：向导改的只是暂存里的普通副本，暂存阶段真文件一个字节不动
+        （以前软链照抄进暂存，patch 顺着它写到了实例的真文件上；相对软链还在暂存旁边另建了一份残缺的配置）。
+        scaffold 失败后真文件、软链、整个实例都和生成前一样，提示照旧说“已有实例一个字节都没动”——这句得是真的。"""
+        self.assertTrue(self.run_wizard(self.answers(), scaffold_runner=None)["ok"], self.err.getvalue())
+        for kind in self.CONFIG_LINKS:
+            with self.subTest(kind=kind):
+                real = self.link_config(kind)
+                os.chmod(real, 0o640)
+                before, before_tree, seen = real.read_bytes(), tree(self.inst, touched=False), {}
+                def staging_scaffold(inst, env):
+                    seen["real_untouched"] = real.read_bytes() == before
+                    staged = Path(inst, "config.json")
+                    seen["staged_is_a_plain_file"] = staged.is_file() and not staged.is_symlink()
+                    seen["new_name_in_stage"] = json.loads(staged.read_text(encoding="utf-8"))["name"] == "软链后名字"
+                    return 1, "", "boom"
+                self.quiet()
+                got = self.run_wizard(self.answers(name="软链后名字"), scaffold_runner=staging_scaffold)
+                self.assertFalse(got["ok"])
+                self.assertEqual(got["failed_step"], "generate")
+                self.assertEqual(seen, {"real_untouched": True, "staged_is_a_plain_file": True, "new_name_in_stage": True})
+                text = self.out.getvalue() + self.err.getvalue()
+                self.assertIn("已有实例一个字节都没动", text)
+                self.assertNotIn("Traceback", text)
+                self.assertEqual(real.read_bytes(), before, "生成没成，软链指向的真文件却变了")
+                self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
+                self.assertEqual(tree(self.inst, touched=False), before_tree, "生成没成，实例却变了")
+                self.assertEqual(self.holders(), [], "实例旁边留下了暂存目录")
+                self.assertEqual([x for x in os.listdir(self.root) if "yb-setup" in x], [])
+
+    def test_real_scaffold_rejecting_the_config_leaves_the_file_behind_a_symlink_alone(self):
+        """复审第八轮的复现：真文件里有一处 scaffold 必拒的配置（private.paths 是坏的），config.json 换成指向它的软链后重跑。
+        以前向导在 scaffold 之前就把真文件改成了新名字，scaffold 才拒，提示却说实例没动。"""
+        for kind in ("abs-in", "rel-out"):
+            with self.subTest(kind=kind):
+                self.inst = self.root / f"inst-{kind}"
+                self.quiet()
+                self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
+                obj = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+                obj["private"] = dict(obj.get("private") or {}, paths=["["])
+                real = self.link_config(kind, json.dumps(obj, ensure_ascii=False, indent=4) + "\n")
+                before = real.read_bytes()
+                self.quiet()
+                got = self.run_wizard(self.answers(name="软链后名字"), scaffold_runner=None)
+                self.assertFalse(got["ok"])
+                text = self.out.getvalue() + self.err.getvalue()
+                self.assertIn("private.paths", text, "原因照旧是 scaffold 自己报的那一句")
+                self.assertIn("没有生成，实例没动", text)
+                self.assertEqual(real.read_bytes(), before, "提示说实例没动，软链指向的真文件却变了")
+                self.assertNotIn("软链后名字", real.read_text(encoding="utf-8"))
+
+    def test_symlinked_config_is_updated_through_the_link_and_the_link_stays(self):
+        """成功时：软链还在、还指着原来那个目标，真文件是新的内容（排版和权限留下，config.json 读出来就是它）；
+        改个名字再跑照样换得进去（复审里相对软链的那份连重跑都过不了 scaffold）；没改动的重跑不碰真文件。"""
+        self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
+        for kind in self.CONFIG_LINKS:
+            with self.subTest(kind=kind):
+                p = self.inst / "config.json"
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                real = self.link_config(kind, json.dumps(obj, ensure_ascii=False, indent=4) + "\n")
+                target = os.readlink(p)
+                os.chmod(real, 0o640)
+                for name in ("软链后名字", "再改一次"):
+                    self.quiet()
+                    got = self.run_wizard(self.answers(name=name), scaffold_runner=None)
+                    self.assertTrue(got["ok"], self.err.getvalue())
+                    self.assertTrue(p.is_symlink(), "软链被普通文件顶掉了")
+                    self.assertEqual(os.readlink(p), target)
+                    out = real.read_text(encoding="utf-8")
+                    self.assertEqual(json.loads(out)["name"], name)
+                    self.assertEqual(json.loads(p.read_text(encoding="utf-8")), json.loads(out))
+                    self.assertIn('\n    "owner_name"', out, "原文件的排版该留下")
+                    self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
+                st = real.stat()
+                self.quiet()
+                self.assertTrue(self.run_wizard(self.answers(name="再改一次"))["ok"], self.err.getvalue())
+                self.assertEqual((real.stat().st_ino, real.stat().st_mtime_ns), (st.st_ino, st.st_mtime_ns), "没改动的重跑把真文件重写了一遍")
+                self.assertEqual(os.readlink(p), target)
+
+    def test_commit_failing_after_the_symlinked_config_was_swapped_restores_the_file_behind_the_link(self):
+        """换入中途失败：新内容已经换到软链指向的真文件上之后才失败，回滚按换入日志把这个真文件从备份还原
+        （日志记的就是这个目标和它的备份），软链不动；真文件在实例外面时也一样。每个失败的位置都试一遍。"""
+        self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
+        for kind in ("abs-in", "rel-out"):
+            with self.subTest(kind=kind):
+                p = self.inst / "config.json"
+                real = self.link_config(kind)
+                target, hit = os.readlink(p), []
+                for k in range(1, 7):
+                    with self.subTest(k=k):
+                        before, outside = tree(self.inst, touched=False), real.read_bytes()
+                        moves, real_rename = [], os.rename
+                        def no_space(src, dst):
+                            moves.append(str(dst))
+                            if len(moves) == k: raise OSError(errno.ENOSPC, "No space left on device", dst)
+                            return real_rename(src, dst)
+                        with mock.patch.object(S.os, "rename", no_space):
+                            got = self.run_wizard(self.answers(name=f"改名后{k}"), scaffold_runner=None)
+                        if got["ok"]: break        # 换入只有不到 k 步：后面的位置不存在
+                        self.assertFalse(got["ok"])
+                        self.assertEqual(got["failed_step"], "generate")
+                        hit.append(str(real) in moves[:k - 1])
+                        self.assertEqual(tree(self.inst, touched=False), before, f"第 {k} 步失败后实例没回到生成前的样子")
+                        self.assertEqual(real.read_bytes(), outside, f"第 {k} 步失败后软链指向的真文件没还原")
+                        self.assertEqual(os.readlink(p), target)
+                        self.assertEqual(self.holders(), [], "还原成功后不该留下暂存目录")
+                self.assertTrue(any(hit), "没有一次是新内容换到真文件上之后才失败的")
+                self.assertGreater(k, 1)
+
+    def test_a_kill_right_after_the_file_behind_a_symlinked_config_was_swapped_is_rolled_back_by_the_journal(self):
+        """新内容刚换到软链指向的真文件上，向导进程就被 SIGKILL（回滚代码根本没跑到）：换入日志里记着这个真文件和它的备份，
+        下一次运行开头按日志把真文件还原成原来的字节，软链从头到尾没动；之后照常生成成功。四种软链各来一遍。"""
+        check, site = self.root / "check.py", self.root / "site"
+        check.write_text("def check(channel, creds):\n    return {'ok': True, 'data': {'bot_open_id': 'ou_bot', 'bot_name': 'x'}}\n", encoding="utf-8")
+        site.mkdir()
+        env = dict(self.env, PYTHONPATH=str(site), YB_SETUP_IM_CHECK=f"{check}:check")
+        for kind in self.CONFIG_LINKS:
+            with self.subTest(kind=kind):
+                self.inst = self.root / f"inst-{kind}"
+                self.quiet()
+                self.assertTrue(self.run_wizard(self.answers(name="初始名字"), scaffold_runner=None)["ok"], self.err.getvalue())
+                real = self.link_config(kind)
+                p, before = self.inst / "config.json", real.read_bytes()
+                target, before_tree = os.readlink(p), tree(self.inst, touched=False)
+                # 真进程里的故障注入：YB_TEST_KILL=1 时，新内容 rename 到真文件上那一下之后 SIGKILL（回滚是把备份 rename 回去，那一回不算）
+                (site / "sitecustomize.py").write_text(
+                    "import os, signal\n"
+                    f"REAL, ON = {str(real)!r}, os.environ.get('YB_TEST_KILL')\n"
+                    "_rename = os.rename\n"
+                    "def rename(src, dst, *a, **k):\n"
+                    "    r = _rename(src, dst, *a, **k)\n"
+                    "    if ON and str(dst) == REAL and os.sep + 'backup' + os.sep not in str(src): os.kill(os.getpid(), signal.SIGKILL)\n"
+                    "    return r\n"
+                    "os.rename = rename\n", encoding="utf-8")
+                def go(answers, **extra):
+                    path = self.root / f"answers-{kind}.json"
+                    path.write_text(json.dumps(answers), encoding="utf-8")
+                    e = dict(env); e.update(extra)
+                    return subprocess.run([sys.executable, str(ROOT / "scripts" / "setup.py"), "--answers", str(path)], env=e, capture_output=True, text=True, timeout=90)
+                killed = go(self.answers(name="新名字"), YB_TEST_KILL="1")
+                self.assertEqual(killed.returncode, -9, killed.stderr)
+                self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "新名字", "该是新内容换到真文件上之后才被杀")
+                self.assertEqual(os.readlink(p), target)
+                j = json.loads((self.inst / ".yb-setup-journal.json").read_text(encoding="utf-8"))
+                entry = next(e for e in j["entries"] if e["final"] == str(real))
+                self.assertTrue(entry.get("bak") and os.path.lexists(entry["bak"]), "换入日志该记着这个真文件和它的备份（杀在 rename 之后、记 done 之前，靠内容比对认出它换过了）")
+                self.assertNotIn(str(p), [e["final"] for e in j["entries"]], "软链自己不该被换，日志里不该有它")
+                blocker = self.root / f"blocker-{kind}"
+                blocker.write_text("file", encoding="utf-8")
+                blocked = go(self.answers(name="新名字", workdir=str(blocker / "sub")))
+                self.assertNotEqual(blocked.returncode, 0)
+                out = blocked.stdout + blocked.stderr
+                self.assertIn("先按换入日志回滚", out)
+                self.assertIn("实例已回滚到上次换入之前的样子", out)
+                self.assertEqual(real.read_bytes(), before, "按日志回滚后真文件没回到被杀之前的样子")
+                self.assertEqual(os.readlink(p), target)
+                self.assertEqual(tree(self.inst, touched=False), before_tree, "按日志回滚后实例没回到被杀之前的样子")
+                self.assertFalse(os.path.lexists(self.inst / ".yb-setup-journal.json"), "全部还原后换入日志该删掉")
+                self.assertEqual(self.holders(f"inst-{kind}"), [], "残留的暂存目录该清掉")
+                good = go(self.answers(name="新名字"))
+                self.assertEqual(good.returncode, 0, good.stderr)
+                self.assertEqual(os.readlink(p), target)
+                self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["name"], "新名字")
+
     def test_rollback_never_deletes_a_swapped_file_whose_backup_is_missing(self):
         """换入中途失败，回滚时发现某个已经换成新的文件的备份不见了：那一份绝不删（留着新值），别的照常还原；
         哪一条没还原、备份留在哪都要说出来，带着备份的暂存目录不撤。"""
