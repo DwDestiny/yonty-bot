@@ -908,7 +908,7 @@ TEXT = {
     "cfgregex.shape.private_list": {"zh": "config.json 的 private.paths 要写成字符串列表；改 config.json 后重启服务", "en": "config.json private.paths must be a list of strings; restart the service after changing config.json"},
     "cfgregex.shape.private_item": {"zh": "config.json 的 private.paths 第 {index} 条要写成字符串；改 config.json 后重启服务", "en": "config.json private.paths entry {index} must be a string; restart the service after changing config.json"},
     "cfgregex.startup": {"zh": "config.json 的正则写错了，相关护栏按失败关闭：\n{lines}", "en": "config.json contains invalid regexes; the affected guards fail closed:\n{lines}"},
-    "configproblems.startup": {"zh": "配置护栏有问题，相关护栏按失败关闭：\n{lines}", "en": "The guard configuration has problems; the affected guards fail closed:\n{lines}"},
+    "configproblems.startup": {"zh": "配置有问题，先按稳妥的一侧处理（护栏按失败关闭，策略按内置缺省）：\n{lines}", "en": "The configuration has problems and is handled on the safe side for now (guards fail closed; policies use the built-in defaults):\n{lines}"},
     "configproblems.check_error": {"zh": "配置体检没跑成，服务已记录；发 /status log 看诊断。", "en": "The configuration health check did not run; the service has logged it. Send /status log for the diagnosis."},
     "hooksettings.problem.missing": {"zh": "缺失", "en": "is missing"},
     "hooksettings.problem.unreadable": {"zh": "读不了（{error}）", "en": "cannot be read ({error})"},
