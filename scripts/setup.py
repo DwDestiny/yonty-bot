@@ -49,6 +49,7 @@ i18n = load_app("i18n")
 fsio = load_app("fsio")
 upgrade = load_app("upgrade")
 journal = load_app("setupjournal")
+wfpath = load_app("wfpath")   # 逐级 dir_fd 写入助手：向导直接写进实例的文件（凭据）和换入时的 rename 都从这里走，父目录任何一级是软链、现有文件有硬链接都拒
 
 
 def tr(lang, key, **kw):
@@ -1092,11 +1093,25 @@ class Wizard:
         """开工前（动任何文件之前）把实例里的软链接数一遍。向导不处理软链接：只放行 scaffold 自己建的（scaffold_link），别的一律拒——
         config.json、守则、prompts、roles、凭据，指向目录的、指向实例外的、目标不在的，连 scaffold 管的名字指向别处的（代码链到实例外、
         链到 current/ 下别的名字，守则或 config.json 链到 current/ 下）也一样。说清每个文件、它指向哪里、换成普通文件后重跑，实例一个字节没动。
-        不进去的见 LINK_SKIP（目录自己是软链的照样拒）；state 只查 STATE_FILES 和 extra 点名的凭据文件（向导会抄进暂存或读写的那几个）。"""
+        不进去的见 LINK_SKIP（目录自己是软链的照样拒）；state 只查 STATE_FILES 和 extra 点名的凭据文件（向导会抄进暂存或读写的那几个）。
+        releases/ 自己不进去，但里面的每个 release 另按 scaffold 的清单核（release_links）；extra 点名的文件（凭据）是向导直接写进实例的：
+        它要经过的每一级上级目录都不能是软链（以前只看叶子，父目录是软链就把 secret 写进了实例外），现有文件有硬链接也拒（改权限会连实例外那份一起改）。
+        写入时 wfpath 的逐级助手再拒一遍，这里是为了开工前就说清、实例一个字节不动。"""
         bad = []
 
         def check(p):
             if os.path.islink(p): bad.append(self.T("setup.link_line", path=p, target=os.readlink(p)))
+
+        def parent_links(p):
+            """实例里的 p 要经过的上级目录里，哪些是软链。"""
+            if os.path.commonpath([os.path.abspath(p), inst]) != inst: return []
+            out, q = [], inst
+            for part in os.path.relpath(os.path.dirname(os.path.abspath(p)), inst).split(os.sep):
+                if part in ("", "."): continue
+                q = os.path.join(q, part)
+                if os.path.islink(q): out.append(q)
+                elif not os.path.isdir(q): break
+            return out
 
         def walk(d, top=False):
             for name in sorted(os.listdir(d)):
@@ -1107,9 +1122,35 @@ class Wizard:
                 elif os.path.isdir(s): walk(s)
         walk(inst, top=True)
         for name in self.STATE_FILES: check(os.path.join(inst, "state", name))
-        for p in extra: check(p)
+        rel_dir = os.path.join(inst, "releases")
+        if os.path.isdir(rel_dir) and not os.path.islink(rel_dir):
+            for name in sorted(os.listdir(rel_dir)):
+                r = os.path.join(rel_dir, name)
+                if name.startswith("."): continue   # 没做完的半成品，scaffold 自己清
+                if os.path.islink(r): check(r)      # release 条目自己是软链
+                elif os.path.isdir(r):
+                    for p, t in sorted(self.release_links(r).items()): check(p)
+        for p in extra:
+            check(p)
+            for q in parent_links(p): bad.append(self.T("setup.link_parents_line", path=q, target=os.readlink(q), file=p))
+            try: nlink = os.stat(p, follow_symlinks=False).st_nlink
+            except OSError: nlink = 1
+            if nlink > 1: bad.append(self.T("setup.hard_line", path=p, nlink=nlink))
         if bad:
             raise StepFailure(self.T("setup.link_rejected", lines="\n".join(bad)), self.T("setup.link_how"))
+
+    HOOK_LINKS = {"hooks/git": ("fcb-forward", "fcb-githook"), "hooks/git-owner": ("../git/fcb-forward", "../git/fcb-githook")}   # 和 scripts/scaffold.py 的 build_release 同一份形状
+
+    def release_links(self, release):
+        """一个 release 里不是 scaffold 建成样子的软链：路径 → 指向。scaffold 只在 hooks/git、hooks/git-owner 里建链接，指向本 release 里的
+        fcb-forward（pre-push 是 fcb-githook）；别处出现的、指向别的（改指实例外、指到别的 release、bridge.py 被换成链接）都算。"""
+        bad = {}
+        for d, dirs, files in os.walk(release, followlinks=False):
+            for name in dirs + files:
+                p = os.path.join(d, name)
+                if os.path.islink(p) and os.readlink(p) not in self.HOOK_LINKS.get(os.path.relpath(os.path.dirname(p), release), ()):
+                    bad[p] = os.readlink(p)
+        return bad
 
     def copy_into(self, src, dst, holder, top=False):
         """把现有实例拷一份进暂存目录，scaffold 在这份上生成：普通文件连权限和时间一起拷。
@@ -1170,6 +1211,7 @@ class Wizard:
                     if old not in data: continue
                     text = data.replace(old, new).decode("utf-8")
                 except (OSError, UnicodeDecodeError): continue
+                self.confirm_parents(os.path.dirname(stage), p)   # 写之前把这个文件要经过的每一级上级从暂存的持有目录逐级打开确认，不经过软链
                 fsio.write(p, text, mode=os.stat(p).st_mode & 0o7777)
 
     @staticmethod
@@ -1220,6 +1262,7 @@ class Wizard:
             """换一条。原来是目录的（或整目录换进来时原位置是文件）先挪掉，其余 rename 一步换掉，中间没有缺口。
             current 不一样：软链先建在临时名上，再 rename 过去（ln -s 到临时名再 rename）；临时名动手前就记进日志。"""
             final = e["final"]
+            self.confirm_parents(inst, final)   # 动手前把 final 的每一级上级再逐级确认一遍：哪一级成了软链就拒（wfpath.WriteRefused），不经过软链换入
             if e["kind"] == "newdir": os.mkdir(final); return
             if e["kind"] == "dir" or (e["whole"] and os.path.lexists(final) and not is_dir(final)): journal.drop(final)
             if final == cur:
@@ -1346,16 +1389,38 @@ class Wizard:
         try: shutil.rmtree(holder)
         except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=f"{type(e).__name__}: {e}"), error=True)
 
+    def confirm_parents(self, root, final):
+        """动手（换入的 rename、mkdir，往暂存里写）之前，把 final 的每一级上级目录再逐级确认一遍（wfpath.open_rel：从 root 一级一级 O_NOFOLLOW 打开）：
+        预检之后哪一级被换成软链就拒（wfpath.WriteRefused），rename、mkdir、写文件不经过软链。root 是实例、实例锁又在手上时从锁句柄打开，
+        别的 root（暂存的持有目录）只打开它自己；root 之外的路径从 / 逐级打开。"""
+        final, base = os.path.abspath(final), os.path.abspath(root)
+        rel = os.path.relpath(os.path.dirname(final), base)
+        if ".." not in rel.split(os.sep) and base == self.inst_dir and self.inst_lock is not None: rfd, mine = self.inst_lock, False
+        else: rfd, mine = (wfpath.root_fd_of(base) if ".." not in rel.split(os.sep) else wfpath.open_dir_fd(os.sep)), True   # 别的根：只打开它自己
+        try:
+            if ".." in rel.split(os.sep): pfd = wfpath.open_dir_fd(os.path.dirname(final))   # root 之外的路径：从 / 逐级打开
+            else: pfd = wfpath.open_rel(rfd, rel)[0]
+            os.close(pfd)
+        finally:
+            if mine: os.close(rfd)
+
+    def write_why(self, e, inst=""):
+        """写入层（wfpath 的逐级助手）为什么拒，按类翻译成给主人看的一句：卡在哪一级（相对实例根的拼回完整路径）、它指向哪里。"""
+        if not isinstance(e, wfpath.WriteRefused): return f"{type(e).__name__}: {e}"
+        where = e.where if os.path.isabs(e.where) or not inst else os.path.join(inst, e.where)
+        return self.T("setup.write_kind." + e.kind, where=where, target=e.detail, nlink=e.detail)
+
     def write_credentials_if_changed(self, path, obj):
-        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。"""
-        old = self.read_json(path)
-        if old == obj and os.path.exists(path):
+        """凭据只在内容变了或文件不存在时写；一创建就是 0600。没变时不重写文件。
+        写和改权限都走 wfpath 的逐级助手：从实例根一级一级打开，任何一级上级目录是软链就拒（不往实例外写）；现有文件有硬链接也拒
+        （fchmod 会连实例外同一个 inode 的那份一起改）。拒绝抛 wfpath.WriteRefused，盘上不变。"""
+        old, root = self.read_json(path), (self.inst_dir or os.path.dirname(path))
+        if old == obj and os.path.lexists(path):
             try:
-                if os.stat(path).st_mode & 0o077: os.chmod(path, 0o600)
-            except OSError: pass
+                if os.stat(path, follow_symlinks=False).st_mode & 0o077: wfpath.fchmod_under(root, path, 0o600)
+            except OSError: pass   # 这种文件系统不支持改权限：和以前一样只提醒不了
             return
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fsio.write(path, json.dumps(obj, ensure_ascii=False), mode=0o600)
+        wfpath.write_atomic_under(root, path, json.dumps(obj, ensure_ascii=False), mode=0o600)
 
     def run_scaffold(self, inst):
         """生成只能由 scripts/scaffold.py 做。Ctrl-C 时子进程也收尾，不把它留成孤儿。"""
@@ -1492,8 +1557,8 @@ class Wizard:
             # 全部生成成功，才开始换进实例。
             try:
                 self.commit_stage(holder, inst)
-            except OSError as e:
-                raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=f"{type(e).__name__}: {e}"), self.T("setup.commit_failed_how")) from e
+            except (OSError, ValueError) as e:
+                raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=self.write_why(e, inst) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), self.T("setup.commit_failed_how")) from e
             committed = True
             # 凭据不进暂存目录（暂存里不留明文）：换入完成后直接写进实例，一创建就是 0600
             credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
@@ -1501,6 +1566,8 @@ class Wizard:
             obj = ({"app_id": creds.get("app_id"), "app_secret": getattr(self, "_feishu_secret", "")} if channel == "feishu"
                    else {"bot_id": creds.get("bot_id"), "secret": getattr(self, "_wecom_secret", "")})
             try: self.write_credentials_if_changed(credential_path, obj)
+            except ValueError as e:   # 写入层拒了（预检之后有人换了软链或硬链接进来）：实例外的文件没动
+                raise StepFailure(self.T("setup.credentials_refused", path=credential_path, why=self.write_why(e, inst)), self.T("setup.credentials_failed_how")) from e
             except OSError as e:
                 raise StepFailure(self.T("setup.credentials_failed", path=credential_path, why=f"{type(e).__name__}: {e}"),
                                   self.T("setup.credentials_failed_how")) from e

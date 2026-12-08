@@ -374,13 +374,19 @@ class SetupWizardTest(unittest.TestCase):
             for i in range(n - 1, 0, -1): link(put(p.parent / f"mid{i}.json", ""), p.parent / f"mid{i - 1}.json" if i > 1 else real)
             link(p, p.parent / f"mid{n - 1}.json")
         def foreign_links():
-            """实例里不是 scaffold 建成样子的软链：路径 → 指向（不跟着走）。releases/ 里是 scaffold 自己建的钩子链接，预检不进去。"""
+            """实例里不是 scaffold 建成样子的软链：路径 → 指向（不跟着走）。releases/ 里只认 scaffold 自己建的那种钩子链接
+            （hooks/git、hooks/git-owner 指向本 release 里的 fcb-forward、fcb-githook）：release 条目自己是软链、钩子改指别处、别处多出来的链接都算。"""
             out = {}
             for d, dirs, files in os.walk(self.inst, followlinks=False):
                 if d == str(self.inst): dirs[:] = [x for x in dirs if not (x == "releases" and not os.path.islink(os.path.join(d, x)))]
                 for n in dirs + files:
                     p = os.path.join(d, n)
                     if os.path.islink(p) and not (d == str(self.inst) and S.Wizard.scaffold_link(S.Wizard, n, p)): out[p] = os.readlink(p)
+            rel = self.inst / "releases"
+            for r in (sorted(rel.iterdir()) if rel.is_dir() and not rel.is_symlink() else []):
+                if r.name.startswith("."): continue
+                if r.is_symlink(): out[str(r)] = os.readlink(r)
+                else: out.update(S.Wizard.release_links(S.Wizard, str(r)))
             return out
         def outside_state():
             """实例外要盯的每一个文件：正文、权限（软链是指向）。"""
@@ -398,6 +404,17 @@ class SetupWizardTest(unittest.TestCase):
             shutil.move(self.inst / "state", other / "state")       # state 挪到实例外，原位置留软链：指向目录，或者指向一个普通文件
             link(self.inst / "state", other / "state" if to_dir else put(self.inst / "state-file.txt", "x"))
 
+        def set_wecom_credentials(relpath):
+            """config.json 里企微的自定义凭据路径（相对实例目录）。"""
+            c = json.loads(cfg.read_text(encoding="utf-8")); c.setdefault("channels", {}).setdefault("wecom", {})["credentials"] = relpath
+            cfg.write_text(json.dumps(c, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        def hardlink(p, target, mode=0o644):
+            """p 和实例外的 target 是同一个 inode，权限带 group/other 位：以前向导会把它 chmod 0600。"""
+            os.link(p, target); os.chmod(target, mode)
+        def old_release():
+            """current 没指向的那个 release（跑过两次才有）。"""
+            return next(p for p in (self.inst / "releases").iterdir() if p.is_dir() and not p.is_symlink() and p.name != os.path.basename(os.readlink(self.inst / "current")))
+        cred_dir, real_cur = other / "cred-dir", (lambda: Path(os.path.realpath(cur)))   # current 真正指向的 release 目录
         rows = [
             ("config-abs-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text))),
             ("config-rel-in", lambda: link(cfg, put(self.inst / "conf" / "real.json", text), False)),
@@ -429,7 +446,21 @@ class SetupWizardTest(unittest.TestCase):
             ("current-dotdot", lambda: raw(self.inst / "current", "releases/../releases/0001-x")),
             ("releases-link", lambda: (shutil.rmtree(self.inst / "releases"), link(self.inst / "releases", other / "releases-real"))),
             ("logs-file", lambda: link(self.inst / "logs" / "bridge.log", put(outside / "log-real.txt", "x\n"))),
+            # 第十一轮（写入层封死之前的三个复现）：凭据路径的父目录是软链（以前只看叶子，secret 写进了实例外的目录）、
+            # release 里的钩子链接被改指实例外、release 条目自己、release 里的代码被换成链接、多出来的链接（以前 releases/ 整个跳过）、
+            # 凭据文件有硬链接（以前内容没变也 chmod 0600，实例外同一个 inode 的权限跟着变）
+            ("credential-parent-link", lambda: (set_wecom_credentials("state/credlink/wecom-credentials.json"), cred_dir.mkdir(parents=True), link(self.inst / "state" / "credlink", cred_dir))),
+            ("credentials-hardlink", lambda: hardlink(self.inst / "state" / "feishu-credentials.json", outside / "hard-target.json")),
+            ("release-hook-outside", lambda: raw(real_cur() / "hooks" / "git" / "pre-push", str(put(outside / "victim-hook", "#!/bin/sh\n")))),
+            ("release-hook-outside-old", lambda: (self.assertTrue(self.run_wizard(self.answers(name="再跑一次"), scaffold_runner=None)["ok"]), shutil.rmtree(self.work, ignore_errors=True), old_release(),
+                                                  raw(old_release() / "hooks" / "git" / "pre-push", str(put(outside / "victim-hook", "#!/bin/sh\n"))))),
+            ("release-hook-other-release", lambda: raw(real_cur() / "hooks" / "git-owner" / "pre-push", "../../0009-zzz/hooks/git/fcb-githook")),
+            ("release-entry-link", lambda: (shutil.rmtree(old_dir := next(p for p in (self.inst / "releases").iterdir() if p.is_dir() and not p.is_symlink())), link(old_dir, other / "release-real"))),
+            ("release-code-link", lambda: raw(real_cur() / "bridge.py", str(put(outside / "important.py", "important\n")))),
+            ("release-extra-link", lambda: link(real_cur() / "extra-link", other / "x")),
         ]
+        hard_rows = {"credentials-hardlink"}   # 这几行放进的不是软链
+        wecom_answers = {"im": "wecom", "owner_userid": "owner1", "bot_id": "bot-1", "bot_secret": "wecom-secret-1"}
         for name, make in rows:
             for d in (self.inst, real_dir, other, self.work):
                 if d.is_symlink() or d.exists(): shutil.rmtree(d)
@@ -438,9 +469,9 @@ class SetupWizardTest(unittest.TestCase):
             shutil.copytree(base, self.inst, symlinks=True)
             make()
             planted, before, before_out = foreign_links(), tree(case), outside_state()
-            self.assertTrue(planted, "这一行没放进外来软链")
+            self.assertTrue(planted or name in hard_rows, "这一行没放进外来软链")
             self.scaffold_calls.clear(); self.quiet()
-            got = self.run_wizard(self.answers(name="新名字"))
+            got = self.run_wizard(self.answers(name="新名字", **(wecom_answers if name == "credential-parent-link" else {})))
             err = self.err.getvalue()
             with self.subTest(shape=name):
                 self.assertNotIn("Traceback", self.out.getvalue() + err)
@@ -453,9 +484,53 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertEqual([x for x in os.listdir(case) if "yb-setup" in x], [], "留下了暂存目录")
                 self.assertIn("没有开始生成，实例没有改动", err)
                 for p, t in planted.items(): self.assertIn(f"{p} → {t}", err)
-                self.assertIn("换成普通文件后重跑", err)
+                self.assertIn("换成普通目录后重跑" if name == "credential-parent-link" else "换成普通文件后重跑", err)
                 if name == "config-directory-rel":   # 无关的那份 JSON 还是 sentinel
                     self.assertEqual(json.loads(decoy.read_text(encoding="utf-8")), {"keep": "sentinel"})
+                if name == "credentials-hardlink":   # 点名这个文件有硬链接；实例外那份的权限还是 0644（outside_state 比过了）
+                    self.assertIn(str(self.inst / "state" / "feishu-credentials.json"), err); self.assertIn("硬链接", err)
+                if name == "credential-parent-link": self.assertEqual(os.listdir(cred_dir), [], "secret 写进了实例外的目录")
+
+    def test_write_layer_refuses_symlink_parents_and_hardlinks(self):
+        """写入层兜底（预检之后有人换了软链或硬链接进来）：向导直接写进实例的凭据走 wfpath 的逐级助手。
+        凭据路径的父目录是软链、凭据文件有硬链接（内容没变只改权限、内容变了重写都一样）、现有文件是软链，一律拒（wfpath.WriteRefused），
+        实例外的文件正文和权限不变，实例里不留临时文件；普通文件照常写、照常改权限。"""
+        self.inst.mkdir(); (self.inst / "state").mkdir(); outside = self.root / "outside"; outside.mkdir()
+        wiz = S.Wizard(answers=self.answers(), interactive=False, out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator)
+        self.addCleanup(wiz.close); wiz.inst_dir = str(self.inst)
+        def outside_state():
+            return {str(x): (x.read_bytes(), stat.S_IMODE(x.stat().st_mode)) for x in sorted(outside.rglob("*")) if x.is_file()} | {"dirs": sorted(p.name for p in outside.iterdir())}
+        # 1) 父目录软链：state/credlink → 实例外目录（第十一轮复现：secret 写进了实例外）
+        os.symlink(outside, self.inst / "state" / "credlink"); before = outside_state()
+        with self.assertRaises(S.wfpath.WriteRefused) as cm:
+            wiz.write_credentials_if_changed(str(self.inst / "state" / "credlink" / "wecom-credentials.json"), {"bot_id": "b1", "secret": "wecom-secret-1"})
+        self.assertEqual((cm.exception.kind, cm.exception.where), ("symlink", "state/credlink"))
+        self.assertEqual(outside_state(), before, "父目录是软链，却往实例外写了")
+        self.assertEqual(sorted(os.listdir(self.inst / "state")), ["credlink"])
+        # 2) 硬链接，内容没变：以前 chmod 0600 把实例外同一个 inode 的权限也改了
+        cred = self.inst / "state" / "feishu-credentials.json"; body = json.dumps({"app_id": "cli_test", "app_secret": "feishu-secret-1"}, ensure_ascii=False)
+        cred.write_text(body, encoding="utf-8"); os.link(cred, outside / "hard.json"); os.chmod(cred, 0o644)
+        before = outside_state()
+        with self.assertRaises(S.wfpath.WriteRefused) as cm: wiz.write_credentials_if_changed(str(cred), json.loads(body))
+        self.assertEqual(cm.exception.kind, "hardlink")
+        # 3) 硬链接，内容变了：重写也拒
+        with self.assertRaises(S.wfpath.WriteRefused) as cm: wiz.write_credentials_if_changed(str(cred), {"app_id": "cli_test", "app_secret": "another-secret-2"})
+        self.assertEqual(cm.exception.kind, "hardlink")
+        self.assertEqual(outside_state(), before, "有硬链接的凭据，实例外那份却变了")
+        self.assertEqual(cred.read_text(encoding="utf-8"), body); self.assertEqual(stat.S_IMODE(cred.stat().st_mode), 0o644)
+        # 4) 现有文件是软链
+        (self.inst / "state" / "alias.json").symlink_to(outside / "hard.json")
+        with self.assertRaises(S.wfpath.WriteRefused) as cm: wiz.write_credentials_if_changed(str(self.inst / "state" / "alias.json"), {"a": 1})
+        self.assertEqual(cm.exception.kind, "symlink"); self.assertEqual(outside_state(), before)
+        # 对照：普通文件没变只改权限（inode 不变），新文件一创建就是 0600
+        plain = self.inst / "state" / "plain.json"; plain.write_text(body, encoding="utf-8"); os.chmod(plain, 0o644); ino = plain.stat().st_ino
+        wiz.write_credentials_if_changed(str(plain), json.loads(body))
+        self.assertEqual((plain.stat().st_ino, stat.S_IMODE(plain.stat().st_mode)), (ino, 0o600))
+        new = self.inst / "state" / "new" / "deep" / "wecom-credentials.json"
+        wiz.write_credentials_if_changed(str(new), {"bot_id": "b1", "secret": "wecom-secret-1"})
+        self.assertEqual(stat.S_IMODE(new.stat().st_mode), 0o600); self.assertEqual(json.loads(new.read_text(encoding="utf-8")), {"bot_id": "b1", "secret": "wecom-secret-1"})
+        self.assertEqual([x for x in os.listdir(self.inst / "state") if ".tmp" in x], [], "留下了临时文件")
+        self.assertEqual(outside_state(), before)
 
     def test_scaffold_own_links_are_not_foreign_and_a_rerun_completes(self):
         """scaffold 自己建的链接不算外来软链：重跑照常完成，顶层还是它那套（current → releases/<序号>-<提交>，代码和钩子 → current/<同名>），
@@ -1028,11 +1103,11 @@ class SetupWizardTest(unittest.TestCase):
 
     def test_wecom_credentials_are_0600_and_unchanged_secret_is_not_rewritten(self):
         writes = []
-        real_write = S.fsio.write
-        def watching_write(path, text, mode=0o666, _checked=False):     # write_json 调 write 时带 _checked（#172 起核 state/ 的成员引用），原样转交
+        real_write = S.wfpath.write_atomic_under   # 凭据走 wfpath 的逐级助手写（第十一轮起），从入口看传进去的权限
+        def watching_write(root, path, text, mode=None):
             writes.append((str(path), mode))
-            return real_write(path, text, mode=mode, _checked=_checked)
-        S.fsio.write = watching_write
+            return real_write(root, path, text, mode=mode)
+        S.wfpath.write_atomic_under = watching_write
         try:
             answers = self.answers(im="wecom", app_id="", app_secret="", bot_id="bot-1", bot_secret="wecom-secret-1", owner_userid="owner1")
             got = self.run_wizard(answers)
@@ -1052,7 +1127,7 @@ class SetupWizardTest(unittest.TestCase):
             self.assertTrue(got2["ok"], self.err.getvalue())
             self.assertFalse([x for x in writes if x[0].endswith("wecom-credentials.json")], "secret 没改时不许重写凭据文件")
         finally:
-            S.fsio.write = real_write
+            S.wfpath.write_atomic_under = real_write
         self.assertNotIn("wecom-secret-1", self.out.getvalue() + self.err.getvalue())
 
 
