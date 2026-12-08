@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bases import repo_files  # noqa: E402
 CMD = re.compile(r"/(?:approve|reject)\b|/schedule\s+approve\b|sched\s+--do\s+approve\b", re.I)
 
 
@@ -51,7 +53,7 @@ def template_hits():
 
 def rules_hits():
     out = []
-    for p in sorted((APP / "rules").glob("*.md")):
+    for p in (x for x in repo_files('app/rules') if x.parent == APP / 'rules' and x.suffix == '.md'):
         hits(p.read_text(encoding="utf-8"), p.relative_to(ROOT).as_posix(), out)
     return out
 

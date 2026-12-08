@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_acc_noclaude_task as acc  # noqa: E402
 from test_acc_noclaude_task import AGY_MODEL, DEVIN_MODEL  # noqa: E402
 import test_ops_cmds_b as OB  # noqa: E402
+from bases import repo_files  # noqa: E402
 
 
 def last_rec(r, case):
@@ -127,7 +128,7 @@ class GuardedAgentUpdateStructureTest(unittest.TestCase):
     def test_all_task_agent_assignment_paths_are_guarded_or_initial_only(self):
         root = Path(__file__).resolve().parents[1] / 'app'
         hits = []
-        for path in root.glob('*.py'):
+        for path in (p for p in repo_files('app') if p.parent == root and p.suffix == '.py'):
             tree = ast.parse(path.read_text(encoding='utf-8'))
             parents = {}
             for node in ast.walk(tree):

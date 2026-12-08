@@ -10,9 +10,11 @@ import re
 import shutil
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_agent_choice as AC  # noqa: E402
+from bases import repo_files  # noqa: E402
 
 CAPS = {'oneshot', 'structured_output', 'resume', 'compact', 'budget', 'cloud_control', 'terminal_handoff', 'quota', 'no_tools'}
 
@@ -309,9 +311,10 @@ class HardcodedClaudeRatchetTest(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         pat = re.compile(r"""agent\s*=\s*["']{2}|["']agent["']\s*:\s*["']{2}""")
         found = set()
-        for rel in sorted(os.listdir(os.path.join(root, 'app'))):
-            if not rel.endswith('.py'): continue
-            with open(os.path.join(root, 'app', rel), encoding='utf-8') as f: text = f.read()
+        for p in repo_files('app'):
+            if p.parent != Path(root) / 'app' or p.suffix != '.py': continue
+            rel = p.name
+            text = p.read_text(encoding='utf-8')
             for line in text.splitlines():
                 if line.lstrip().startswith(('#', 'def ')): continue   # 注释和函数参数的缺省值（agent=""）不算
                 for _ in pat.finditer(line): found.add('app/' + rel)

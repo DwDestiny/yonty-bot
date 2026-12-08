@@ -35,11 +35,15 @@ L 里明知有跨进程的缝、没改的以 DEBT_LOCK 开头。欠账的条数�
 """
 import ast
 import collections
+import os
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
 APP = ROOT / 'app'
 ENTRY = ('app/fsio.py', 'app/wfpath.py')   # 原子写的入口：临时名和写文件的旗标只在这里定
 ENTRY_FUNCS = {'wfpath': 'app/wfpath.py', 'fsio': 'app/fsio.py'}   # 算旗标的函数在这些模块里：回溯到它的 return
@@ -357,11 +361,11 @@ def scan_text(text, path='app/sample.py'):
     return sorted(s.sites, key=lambda x: (x.line, x.col, x.rule))
 
 
-def scan_app(root=APP):
+def scan_app():
     """app/**/*.py 的全部位置。"""
     out = []
-    for p in sorted(root.rglob('*.py')):
-        rel = p.relative_to(root.parent).as_posix()
+    for p in (x for x in repo_files('app') if x.suffix == '.py'):
+        rel = p.relative_to(ROOT).as_posix()
         out += scan_text(p.read_text(encoding='utf-8'), rel)
     return out
 

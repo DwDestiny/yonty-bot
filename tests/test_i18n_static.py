@@ -11,6 +11,7 @@ Pos:    i18n 迁移期的 ratchet，不是行为测试。AST 只数字符串字�
 """
 import ast
 import json
+import os
 import re
 import sys
 import unittest
@@ -18,6 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / 'tests' / 'i18n_baseline.json'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
 CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
 ALIAS_TABLE = re.compile(r'^(?:[A-Z0-9]+_)*(?:LEGACY|PROTOCOL|TOKEN)_ALIASES$')
 
@@ -62,7 +65,7 @@ def count_source(text, filename='<memory>'):
 def scan_all():
     """app/**/*.py 的当前计数。app/i18n.py 是词表本身，不算存量；没有中文的文件不写进结果，等价于基线 0。"""
     rows = {}
-    for p in sorted((ROOT / 'app').rglob('*.py')):
+    for p in (x for x in repo_files('app') if x.suffix == '.py'):
         rel = p.relative_to(ROOT).as_posix()
         if rel == 'app/i18n.py': continue
         n = count_source(p.read_text(encoding='utf-8'), str(p))

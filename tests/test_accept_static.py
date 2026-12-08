@@ -29,6 +29,9 @@ APP = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
 BOT = 'ou_' + '1' * 32
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
+
 
 def read(p):
     p = Path(p)
@@ -77,7 +80,7 @@ class VersionAndConfigTest(unittest.TestCase):
         self.assertFalse(cfg.get('devices'), 'devices 在模板里必须是空的，设备名是实例配置')
         bad = instance_words()   # 评审修复 8：真实值不写进公开仓，从本机和不进 Git 的 tests/.instance-words 取
         for sub in ('app', 'docs', 'scripts'):
-            for f in (ROOT / sub).rglob('*'):
+            for f in repo_files(sub):
                 if not f.is_file() or f.suffix not in ('.md', '.py', '.sh', '.json', '.mjs') or '__pycache__' in f.relative_to(ROOT).parts:   # 按相对仓库根的目录名跳，不按绝对路径
                     continue
                 text = read(f)
@@ -125,7 +128,7 @@ class RulesTemplateTest(unittest.TestCase):
 
     def test_rules_do_not_carry_task_side_protocol(self):
         """15.1：投递、[下次]、追加指令规范写进任务首条提示和项目经理的要求，不进守则（守则变长会重写缓存）。"""
-        for f in (APP / 'rules').glob('*.md'):
+        for f in (p for p in repo_files('app/rules') if p.parent == APP / 'rules' and p.suffix == '.md'):
             text = read(f)
             self.assertNotIn('[下次]', text, f.name)
             self.assertNotIn('tasks.py inbox', text, f.name)
@@ -185,7 +188,7 @@ class DocsTest(unittest.TestCase):
 
     def test_judgement_results_recorded(self):
         """完成标准 3：两处“判断”的实测结果写进文档（沙箱属性用了哪个方案、钩子配置进不进缓存前缀）。"""
-        blob = '\n'.join(read(f) for f in (ROOT / 'docs').glob('*.md'))
+        blob = '\n'.join(read(f) for f in repo_files('docs') if f.parent == ROOT / 'docs' and f.suffix == '.md')
         self.assertRegex(blob, r'ProtectHome|bwrap', '没有沙箱实测结论')
         self.assertRegex(blob, r'钩子配置.{0,40}缓存|缓存.{0,40}钩子配置', '没有“钩子配置会不会进缓存前缀”的实测结论')
 

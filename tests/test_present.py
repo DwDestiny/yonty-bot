@@ -7,12 +7,15 @@ Pos:    tests/ 下按功能放的测试。present 的函数是给人看的回执
 import importlib.util
 import os
 import re
+import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
 spec = importlib.util.spec_from_file_location('present_test', ROOT / 'app' / 'present.py')
 present = importlib.util.module_from_spec(spec); spec.loader.exec_module(present)
 Z = ZoneInfo('Asia/Shanghai')
@@ -108,7 +111,7 @@ class RawStatusRatchet(unittest.TestCase):
 
     def hits(self):
         out = []
-        for p in sorted((ROOT / 'app').glob('*.py')):
+        for p in (x for x in repo_files('app') if x.parent == ROOT / 'app' and x.suffix == '.py'):
             for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                 if self.CJK.search(line) and (self.RAW.search(line) or self.FALLBACK.search(line)):
                     out.append(f'{p.relative_to(ROOT)}:{n}: {line.strip()}')

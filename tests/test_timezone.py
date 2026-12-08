@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
+from bases import repo_files  # noqa: E402
 
 APP = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
@@ -613,7 +614,7 @@ TZ_ALLOW = {
 def timezone_ratchet_bad():
     """app/ 里现在的违例清单；tasks_finish 那处日志时间登记过一次，其它都不许有。"""
     out, used = [], set()
-    for f in sorted((ROOT / 'app').rglob('*.py')):
+    for f in (p for p in repo_files('app') if p.suffix == '.py'):
         rel = f.relative_to(ROOT).as_posix()
         if rel == ENTRY: continue
         try: src = f.read_text(encoding='utf-8')

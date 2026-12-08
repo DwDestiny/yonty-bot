@@ -15,7 +15,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import ROOT, TEMPLATES  # noqa: E402
+from bases import ROOT, TEMPLATES, repo_files as git_repo_files  # noqa: E402
+
+REAL_ROOT = ROOT   # 结构自测会临时改本模块的 ROOT；真仓库根按导入时认准
 
 ESCAPED = re.compile(r'\\([!-/:-@\[-`{-~])')   # Markdown 的反斜杠转义：反斜杠加一个 ASCII 标点，读出来是那个标点
 STEM = r'test_[A-Za-z0-9_]*[A-Za-z0-9]'       # 具体的测试模块名，以字母或数字收尾：test_acc_*、test_acc_ 这样的通配和前缀不算
@@ -47,8 +49,9 @@ def named_test_files(text):
 
 
 def app_module_files(root):
-    """app/ 下的模块文件名（.py、.mjs、.sh，各层目录都算），只要名字。"""
-    return {p.name for p in (root / 'app').rglob('*') if p.is_file() and p.name.endswith(APP_CODE)}
+    """app/ 下的模块文件名（.py、.mjs、.sh，各层目录都算），只要名字。真仓库只取 git 管的文件；root 是合成夹具时才按目录遍历。"""
+    files = git_repo_files('app') if root == REAL_ROOT else sorted((root / 'app').rglob('*'))
+    return {p.name for p in files if p.is_file() and p.name.endswith(APP_CODE)}
 
 
 def named_app_modules(text, names):
@@ -63,8 +66,11 @@ REAL_ID = re.compile(r'\b(ou|oc|cli)_[0-9a-f]{12,}\b')   # 飞书的用户、群
 
 
 def repo_files(root):
-    """仓库里的每个文件。不进去的目录（SKIPPED_DIRS）按相对仓库根的目录名认，不按绝对路径：仓库检出在名叫 _tmp 的目录下时
-    （园丁的工作树就是），按绝对路径判断会把整个仓库都跳掉，什么都不扫。"""
+    """要扫的仓库文件。真仓库只取 git 管的文件（bases.repo_files）；root 是合成夹具时才按目录遍历，
+    不进去的目录（SKIPPED_DIRS）按相对仓库根的目录名认，不按绝对路径：合成夹具也常放在名叫 _tmp 的目录下。"""
+    if root == REAL_ROOT:
+        yield from git_repo_files()
+        return
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIPPED_DIRS)
         for name in sorted(files): yield Path(d) / name
@@ -100,7 +106,8 @@ def size_message(over):
 
 class RepoDocsTest(unittest.TestCase):
     def test_linked_files_exist(self):
-        for doc in [ROOT / 'README.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md', ROOT / 'app' / 'AGENTS.md', *sorted((ROOT / 'docs').glob('*.md'))]:
+        for doc in [ROOT / 'README.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md', ROOT / 'app' / 'AGENTS.md',
+                    *(p for p in git_repo_files('docs') if p.parent == ROOT / 'docs' and p.suffix == '.md')]:
             text = doc.read_text(encoding='utf-8')
             for rel in re.findall(r'\]\(([^)#:]+)\)', text):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')
@@ -192,7 +199,7 @@ class RepoDocsTest(unittest.TestCase):
         self.assertIn(f'wait_below` 是 `{wait}', line)
 
     def test_every_style_has_label(self):
-        styles = sorted(TEMPLATES.glob('rules/style-*.md'))
+        styles = [p for p in git_repo_files('app/rules') if p.parent == TEMPLATES / 'rules' and p.name.startswith('style-') and p.suffix == '.md']
         self.assertGreaterEqual(len(styles), 4)
         for s in styles:
             self.assertTrue(s.read_text(encoding='utf-8').startswith('<!-- label: '), s.name)

@@ -54,7 +54,7 @@ def scaffold_hooks():
 
 def app_python_sources():
     """app/ 下要按 Python 源码扫的文件：*.py，和第一行 shebang 认得出是 Python 的脚本（git 钩子 fcb-githook 没有 .py）。"""
-    for p in sorted((ROOT / 'app').rglob('*')):
+    for p in repo_files('app'):
         if p.is_file() and (p.suffix == '.py' or re.match(rb'^#!.*\bpython', p.read_bytes()[:120])): yield p
 
 
