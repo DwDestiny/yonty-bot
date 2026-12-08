@@ -141,6 +141,24 @@ class ErrorFormat(Base):
             out = self.text('帮我看下登录页', **kw)
             self.refute(f'聊天一轮（{who}）', out)
 
+    def test_quota_switch_crash_names_no_exception_and_gives_next_step(self):
+        """额度暂停时 /quota zcode 换智能体，更换这一步抛 KeyError：回执不含异常类名，说清没换成并给下一步。"""
+        self.t.fsio.write_json(self.t.PAUSE, {'on': True, 'until': time.time() + 3600, 'keys': ['five_hour']}, 1)
+        task = self.e.task(status='approved')
+        ref = self.t.ref(task)
+        old = self.t.to_agent
+        def broken(tid, name='zcode'): raise KeyError('boom-quota')
+        self.t.to_agent = broken
+        self.addCleanup(setattr, self.t, 'to_agent', old)
+        out = self.text(f'/quota zcode {ref}')
+        self.refute('/quota zcode', out, f'/quota zcode {ref}')
+
+    def test_usage_agent_cli_missing_names_no_exception_and_gives_next_step(self):
+        """/usage 查 agy 额度，agy 程序不存在：回执不含 FileNotFoundError，说清没查成并给下一步。"""
+        self.t.T.setdefault('agents', {})['agy'] = {'bin': '/nonexistent/agy', 'model': 'gemini-test'}
+        out = self.text('/usage')
+        self.refute('/usage agy', out, '/usage', first=False)
+
     def test_handoff_crash_says_not_handed_and_next_step(self):
         """主控回话里要转交，转交办理抛 KeyError：主人看到的是没转成和下一步，不是异常类名，也不只是叫看日志。"""
         self.raising('handover', KeyError('project'))

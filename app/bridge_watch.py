@@ -409,9 +409,11 @@ def quota_command(ev, text):
     ok, bad = [], []
     for t in pick:
         try: why = tasks.to_agent(t["id"])
-        except Exception as e: br.log.exception("switch agent failed"); why = f"出错 {type(e).__name__}"
+        except Exception:
+            br.log.exception("switch agent failed")
+            why = tasks.tr("error.internal_short")
         (bad if why else ok).append(tasks.ref(t) + (f"（{why}）" if why else ""))
-    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + (["没换成：" + "、".join(bad)] if bad else []))
+    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + ([tasks.tr("quota.switch_failed", bad="、".join(bad), next=tasks.tr("quota.switch_next"))] if bad else []))
 
 
 def stuck_step(t, now):

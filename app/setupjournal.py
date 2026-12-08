@@ -170,6 +170,11 @@ def own_tmp():
     return _OWN_TMP
 
 
+def os_why(x):
+    """给人看的系统调用原因：errno 文字，不拼异常类名；类名由调用方写进日志。"""
+    return x.strerror or str(x) or "system call failed"
+
+
 def save(inst, j):
     """把日志原子地重写一遍（只经 fsio.write_json）：还原一条记一笔。"""
     _fsio().write_json(path(inst), j)
@@ -180,7 +185,7 @@ def marker(inst, j, warn, tr):
     def mark(e):
         e["restored"] = True
         try: save(inst, j)
-        except OSError as x: warn(tr("setup.journal_not_saved", path=path(inst), why=f"{type(x).__name__}: {x}"))
+        except OSError as x: warn(tr("setup.journal_not_saved", path=path(inst), why=os_why(x)))
     return mark
 
 
@@ -211,7 +216,7 @@ def rollback(entries, problem, mark=None):
                 os.rename(bak, final)
             if mark: mark(e)                         # 还原了一条：先记进日志再动下一条，中间被杀下次靠 sha 和这一笔接着还原
         except OSError as x:
-            why = f"{type(x).__name__}: {x}"
+            why = os_why(x)
             problem(e, why); left.append((e, why))
     return left
 
@@ -222,12 +227,12 @@ def clear_tmp(inst):
     调用方都拿着实例锁（向导、scaffold、recover_install），没有别人正写着日志。"""
     removed, left, own = [], [], own_tmp()
     try: names = os.listdir(inst)
-    except OSError as x: return removed, [(path(inst), f"{type(x).__name__}: {x}")]
+    except OSError as x: return removed, [(path(inst), os_why(x))]
     for n in names:
         p = os.path.join(inst, n)
         if not own.fullmatch(n) or os.path.islink(p) or not os.path.isfile(p): continue
         try: os.unlink(p)
-        except OSError as x: left.append((p, f"{type(x).__name__}: {x}"))
+        except OSError as x: left.append((p, os_why(x)))
         else: removed.append(p)
     return removed, left
 
@@ -311,7 +316,7 @@ def recover(inst, say, warn, tr):
     say(tr("setup.journal_found", n=undone, path=path(inst)))
     try: links = through_links(inst, j)
     except OSError as x:                                       # 要核的路径看不了：不当作没有软链，同样整份不动
-        warn(tr("setup.journal_link_check_failed", path=path(inst), why=f"{type(x).__name__}: {x}")); return 1, 1
+        warn(tr("setup.journal_link_check_failed", path=path(inst), why=os_why(x))); return 1, 1
     if links:                                       # 按日志回滚要经过软链：会动到实例外，整份不动（日志和备份都留着），把卡在哪一级说清
         for where, target in links: warn(tr("setup.journal_link", path=where, target=target))
         warn(tr("setup.journal_link_how", n=len(links)))
@@ -324,7 +329,7 @@ def recover(inst, say, warn, tr):
         return 1, len(left)
     try: os.unlink(path(inst))
     except OSError as x:
-        warn(tr("setup.rollback_failed", path=path(inst), why=f"{type(x).__name__}: {x}"))
+        warn(tr("setup.rollback_failed", path=path(inst), why=os_why(x)))
         return 1, 1
     sweep()
     say(tr("setup.journal_recovered", n=undone))
