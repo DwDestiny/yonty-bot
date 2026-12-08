@@ -52,6 +52,7 @@ TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": 
          "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": "随 yonty-bot 的版本走"}, "gh": {"bin": "gh", "note": "在终端按官方说明装"}}
 KEEP = 2   # Claude Code 独立目录留几个版本
 BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
+pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
@@ -224,8 +225,10 @@ def use_claude(v):
     os.environ["PATH"] = os.pathsep.join([d] + path)
     keep = {claude_dir(v), os.path.dirname(os.path.dirname(old)) if old.startswith(BASE) else ""}
     vs = sorted((x for x in os.listdir(BASE) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)
-    for x in vs[:-KEEP]:
-        if claude_dir(x) not in keep: shutil.rmtree(claude_dir(x), ignore_errors=True)
+    old_dirs = [claude_dir(x) for x in vs[:-KEEP]]
+    pinned = pinned_dirs(old_dirs) if pinned_dirs else set()   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删
+    for d in old_dirs:
+        if pinned is not None and d not in keep and d not in pinned: shutil.rmtree(d, ignore_errors=True)
 
 def rollback():
     """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，返回退回的版本号；没有上一版返回空串。"""

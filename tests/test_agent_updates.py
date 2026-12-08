@@ -1093,6 +1093,62 @@ class TaskPinTest(Base):
         os.remove(self.old)   # 记下的那一份没了
         self.assertEqual(self.ag.get(self.b.tasks._me(), self.b.tasks.load(t['id'])).bin(), os.path.realpath(new))
 
+    def iso_bins(self, name, versions):
+        out = {}
+        for v in versions:
+            p = os.path.join(self.au.iso_dir(name, v), name); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); out[v] = p
+        return out
+
+    def test_cleanup_skips_the_dirs_pinned_by_unfinished_tasks(self):
+        """第二轮审查“不能合”第 2 条：清理旧版目录时，跳过任何还没结束的任务（等待、续跑、排队）钉住的目录；钉住的目录等任务结束后下一次清理再删。
+        等待、排队里的任务不挡更新，可它们钉住的那一版会被“只留最近几版”清掉——清掉以后下一轮就静默换成新版。"""
+        tk, me, pins = self.b.tasks, self.b.tasks._me(), self.iso_bins('agy', ['1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0'])
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0'], 'prev': {'v': '1.4.0', 'bin': pins['1.4.0']}})
+        hold = {self.tid: '1.1.0', self.e.task(agent='agy', status='waiting')['id']: '1.2.0', self.e.task(agent='agy', status='approved')['id']: '1.3.0'}
+        for tid, v in hold.items(): tk.update(tid, prog={'agent': 'agy', 'path': os.path.realpath(pins[v])})   # tasks_run 开工那一下写的
+        ended = self.e.task(agent='agy', status='done'); tk.update(ended['id'], prog={'agent': 'agy', 'path': os.path.realpath(pins['1.2.0'])})   # 结束了的任务不钉
+        self.assertEqual(self.b.agents_pins(), [os.path.realpath(pins[v]) for v in ('1.1.0', '1.2.0', '1.3.0')], '在跑、等待、排队的算，结束了的不算')
+        self.au.prune('agy', keep=1)
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, set(pins), '钉住的旧版这一轮都不删')
+        self.assertEqual(self.ag.get(me, tk.load(self.tid)).bin(), os.path.realpath(pins['1.1.0']), '这个任务下一轮还是开工时那一份')
+        tk.update(self.tid, status='done')   # 在跑的那条跑完了
+        for tid in list(hold)[1:]: tk.update(tid, status='cancelled')   # 等待、排队的两条不要了
+        self.au.prune('agy', keep=1)
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, {'1.4.0', '1.5.0'}, '任务结束了：下一次清理删掉，在用的和上一版照旧留着')
+        self.assertEqual(self.ag.get(me, tk.load(self.tid)).bin(), os.path.realpath(pins['1.5.0']))
+
+    def test_cleanup_keeps_everything_when_pinned_dirs_cannot_be_checked(self):
+        """查不了还有哪些任务钉着旧版（任务记录读不出来）：这一轮一个都不删，多留几个目录不碍事。"""
+        pins = self.iso_bins('agy', ['1.1.0', '1.2.0', '1.5.0'])
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0']})
+        def broken(): raise OSError('task store unreadable')
+        self.au.service_pins = broken
+        self.au.prune('agy', keep=1)
+        self.assertTrue(all(os.path.exists(p) for p in pins.values()))
+        self.au.service_pins = lambda: []
+        self.au.prune('agy', keep=1)
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, {'1.5.0'})
+
+    def test_claude_code_cleanup_follows_the_same_rule(self):
+        """Claude Code 同一规矩：版本目录只留两代，可还没结束的任务钉住的那一版不删；任务结束了，下一次换版再删。"""
+        up = self.b.updates; orig = os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        up.BASE = os.path.join(self.dir, 'iso', 'claude'); bins = {}
+        for v in ('2.1.0', '2.2.0', '2.3.0', '2.4.0'):
+            p = os.path.join(up.claude_exe(v), 'claude'); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); bins[v] = p
+        up.use_claude('2.1.0')   # 任务开工时在用的是 2.1.0
+        tk, me = self.b.tasks, self.b.tasks._me()
+        t = self.e.task(status='waiting'); tk.update(t['id'], prog={'agent': 'claude', 'path': os.path.realpath(bins['2.1.0'])})   # 等输入的任务：不挡更新
+        up.use_claude('2.2.0'); up.use_claude('2.3.0')   # 再出两版：常规清理会删掉 2.1.0
+        self.assertTrue(os.path.exists(bins['2.1.0']), '等待中的任务钉住的目录不删'); self.assertFalse(os.path.exists(bins['2.2.0']), '没被钉住的旧版照常清掉')
+        self.assertEqual(self.ag.get(me, tk.load(t['id'])).bin(), os.path.realpath(bins['2.1.0']), '下一轮还是开工时那一份')
+        tk.update(t['id'], status='cancelled')
+        up.use_claude('2.4.0')
+        self.assertEqual({v for v, p in bins.items() if os.path.exists(p)}, {'2.3.0', '2.4.0'}, '任务结束了：下一次清理删掉')
+
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身
     ('用户名', '小王'), ('群 ID', 'oc_secret_group'), ('用户 ID', 'ou_secret_user'), ('@用户名', '@xiaowang'),

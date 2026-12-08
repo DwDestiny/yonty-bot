@@ -18,6 +18,7 @@ lock = threading.RLock()
 updates = None      # bridge 加载后放进来：Claude Code 的版本和装法走 updates.py
 adapters = None     # bridge 加载后放进来：智能体登记表在 tasks.agents，发现、清单、可用性只认那一处
 service_running = None   # bridge 加载后放进来：服务自己查在跑任务的那个函数（bridge_watch.agents_running）；换版本前没拿到 running 就用它
+service_pins = None     # bridge 加载后放进来：服务查“还没结束的任务开工时记下的程序路径”的那个函数（bridge_watch.agents_pins）；清理旧版目录时用（pinned_dirs）
 
 
 def _fsio():
@@ -612,13 +613,37 @@ def drop_ready(name, rdy=None):
     if name != "claude" and rdy.get("v") and rdy["v"] != (live(name).get("v") or ""): shutil.rmtree(iso_dir(name, rdy["v"]), ignore_errors=True)
 
 
+def task_pins():
+    """还没结束的任务（等批、排队、在跑、等待）开工时记下的程序路径（任务记录的 prog）：这些任务后面每一轮（续跑）还用那一份，清理旧版目录时不能删。
+    查的函数是服务给的（service_pins）。返回 (路径, 查不了的原因)：没接、查的时候出错就是查不了，调用方按“都有任务钉着”处理。"""
+    if service_pins is None: return [], "no task store"
+    try: return [p for p in service_pins() if isinstance(p, str) and p], ""
+    except Exception as e:
+        log.warning("pinned program paths of unfinished tasks not checked: %s", e)
+        return [], f"{type(e).__name__}: {e}"[:200]
+
+def pinned_dirs(dirs):
+    """这些版本目录里，程序被还没结束的任务钉住的那几个（按真实路径比：钉住的程序在目录里面就算）。清理旧版时跳过它们，等任务结束了下一次清理再删。
+    查不了返回 None：调用方这一轮一个都不删——多留几个目录不碍事，删掉任务下一轮要用的那一个才是事。Claude Code 和别的家同一规矩（updates.use_claude 也经这里）。"""
+    pins, why = task_pins()
+    if why: return None
+    real = [os.path.realpath(d) for d in dirs]
+    out = set()
+    for p in pins:
+        rp = os.path.realpath(p)
+        out |= {d for d, rd in zip(dirs, real) if rp == rd or rp.startswith(rd + os.sep)}
+    return out
+
 def prune(name, keep=KEEP):
-    """独立目录只留最近几版：在用的和上一版总留着（约定 6：上一版的目录留着）。Claude Code 的目录归 updates.py 管，这里不动。"""
+    """独立目录只留最近几版：在用的和上一版总留着（约定 6：上一版的目录留着）；还没结束的任务钉住的那一版也留着，等任务结束了下一次清理再删（pinned_dirs）。
+    Claude Code 的目录归 updates.py 管（同一个规矩），这里不动。"""
     if name == "claude": return
     lv = live(name)
     hold = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
-    for x in sorted((x for x in os.listdir(os.path.dirname(iso_dir(name, "0"))) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]:
-        if iso_dir(name, x) not in hold: shutil.rmtree(iso_dir(name, x), ignore_errors=True)
+    old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(os.path.dirname(iso_dir(name, "0"))) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]
+    pinned = pinned_dirs(old)
+    for d in old:
+        if pinned is not None and d not in hold and d not in pinned: shutil.rmtree(d, ignore_errors=True)
 
 
 def probe_reason(steps, sep="，"):
