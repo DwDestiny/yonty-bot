@@ -1853,11 +1853,24 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         queued = [self.e.task(title=f'queued job {i}', status='approved') for i in range(3)]
         out = self.b.task_command(self.e.ev('/tasks'))
         self.assertEqual(out.splitlines()[0], 'Delivery tasks: 2 running, 0 waiting for people, 3 queued.')
+        self.assertEqual(out.splitlines()[1], 'Running:', '分组的名字也跟着实例语言走')   # 任务那一行：状态词小写、多久了、标题、分支
 
         for x in running + queued: self.t.update(x['id'], _force=True, status='done', finished=time.time())
         out = self.b.task_command(self.e.ev('/tasks'))
         self.assertEqual(out.splitlines()[0], 'Delivery tasks: none')
         self.assertIn('Members in conversation: none', out.splitlines())
+
+    def test_tasks_view_has_no_chinese_in_english_instance(self):
+        """/tasks 这一屏在英文实例里不夹中文（任务标题、名字这些是数据，不算）。"""
+        self.e.task(title='running job', status='running')
+        self.e.task(title='waiting job', status='waiting')
+        self.e.task(title='queued job', status='approved')
+        old = self.e.task(title='old job', status='done')
+        self.t.update(old['id'], _force=True, status='done')
+        out = self.b.task_command(self.e.ev('/tasks'))
+        self.assertEqual(out.splitlines()[1], 'Waiting for people:')
+        self.assertEqual(out.splitlines()[-1], f'Recently finished: proj#4 {self.t.LABEL["done"]} old job')
+        self.assertIsNone(re.search(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]', out), out)
 
 
 class TaskNotFoundTest(unittest.TestCase):

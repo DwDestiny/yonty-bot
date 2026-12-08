@@ -139,14 +139,14 @@ def tasks_text(mine):
     else:
         head = tasks.tr("tasks.delivery_head") + ("：" if tasks.LANG == "zh" else ": ") + tasks.tr("tasks.none_here")
     out = [head]
-    groups = [x for x in (("等人处理", need), ("在干", run), ("排队", rest)) if x[1]]
+    groups = [x for x in ((tasks.tr("tasks.group.need"), need), (tasks.tr("tasks.group.run"), run), (tasks.tr("tasks.group.rest"), rest)) if x[1]]
     for name, ts in groups:
-        out.append(f"{name}：")
+        out.append(tasks.tr("tasks.group_head", name=name))
         for t in sorted(ts, key=lambda t: (t.get("project") or "", t.get("num") or 0)):
             out.append("· " + br.task_line(t, who))
     out.append(tasks.tr("tasks.chat_head") + (tasks.tr("tasks.chat_count", count=len(chats)) if chats else tasks.tr("tasks.chat_none")))
     for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append("· " + br.chat_line(t))
-    if done: out.append("最近结束：" + "、".join(f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])} {br.short(t['title'], 14)}" for t in done))
+    if done: out.append(tasks.tr("tasks.recent") + tasks.tr("misc.join").join(f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])} {br.short(t['title'], 14)}" for t in done))
     return "\n".join(out)
 
 
@@ -353,18 +353,18 @@ def task_detail(t, owner, full=False, private=False):
     prog = [e for e in evs if e["kind"] == "progress"]
     if prog: lines.append("最近进展：" + prog[-1]["text"])
     if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(f"花费 {tasks.money_text(t.get('cost') or 0)}，检查点 {tasks.money_text(t.get('budget') or 0)} 美元当量")
-    if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(f"分支 {br.BT}{t['branch']}{br.BT}")
+    if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if not full:
         more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else f"{br.BT}/task info {n}{br.BT} 看仓库、工作树、基准、验证、收件箱；{br.BT}/task diff {n}{br.BT} 看改了哪些文件"
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
     base = t.get("base_branch") or (t.get("base") or "").split("/", 1)[-1]
-    lines.append(f"仓库 {br.BT}{display_path(t['repo'])}{br.BT}")
+    lines.append(tasks.tr("task.repo", repo=br.BT + display_path(t["repo"]) + br.BT))
     if not tasks.is_chat_task(t):   # 没开工、派活时也没写基准的：还不知道从哪条分支切出来，只说合并到哪，不拿“还没开工”当分支名
         target = br.BT + (t.get("target") or tasks.default_branch(t['repo'])) + br.BT
-        lines.append(f"从 {br.BT}{base}{br.BT} 切出，合并到 {target}" if base else tasks.tr("task.merge_to", target=target))
-        lines.append(f"工作树 {br.BT}{display_path(wt)}{br.BT}" + ("" if wt and os.path.isdir(wt) else "（不在了）" if t.get("session_started") or t.get("cleaned") else "（开工时建）"))
-    lines.append(f"{tasks.model_label(t)}，调用工具 {t.get('tools', 0)} 次")
+        lines.append(tasks.tr("task.cut_merge", base=br.BT + base + br.BT, target=target) if base else tasks.tr("task.merge_to", target=target))
+        lines.append(tasks.tr("task.worktree", path=br.BT + display_path(wt) + br.BT) + ("" if wt and os.path.isdir(wt) else tasks.tr("task.worktree.gone") if t.get("session_started") or t.get("cleaned") else tasks.tr("task.worktree.later")))
+    lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
     if t.get("legacy"): lines.append(f"升级前的 {t['legacy']} 号")
     if owner and t.get("budget_why") and not tasks.is_chat_task(t): lines.append(f"检查点依据：{t['budget_why']}")
     if owner and t.get("forked_from"): lines.append(f"接着“{t.get('thing') or tasks.MAIN_THING}”负责人上次的会话干")
