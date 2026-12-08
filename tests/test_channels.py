@@ -98,7 +98,8 @@ class ChannelsTest(unittest.TestCase):
         fake = e.b.channels.get('fake')
         fake.fail_next = True
         self.assertFalse(fake.send('c1', 'x', key='k1'))
-        fake.fail_next = False
+        mid = fake.send('c1', 'x', key='k1')
+        self.assertIsInstance(mid, str, 'fail_next 只打倒下一次发送')
         mid = fake.send('c1', 'x', key='k1')
         self.assertIsInstance(mid, str)
         row = fake.outbox()[-1]

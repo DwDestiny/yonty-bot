@@ -61,8 +61,7 @@ class ChannelsAcceptanceTest(unittest.TestCase):
         fake = e.b.channels.get('fake')
         fake.fail_next = True
         self.assertIs(False, fake.send('fake_p', 'x'))
-        fake.fail_next = False
-        self.assertIsInstance(fake.send('fake_p', 'x'), str)
+        self.assertIsInstance(fake.send('fake_p', 'x'), str, 'fail_next 只打倒下一次发送')
 
     def test_generated_instance_contains_channels(self):
         e = Inst(self)

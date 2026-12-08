@@ -55,7 +55,10 @@ class FakeChannel(Channel):
         self._out.clear()
 
     def _would_send(self):
-        return not self.fail_next
+        if self.fail_next:
+            self.fail_next = False
+            return False
+        return True
 
     def reply(self, msg, text, in_thread=False, key=None):
         if not self._would_send(): return False
@@ -145,12 +148,6 @@ class FakeChannel(Channel):
 
     def _option_value(self, mid, option):
         if isinstance(option, dict): return option
-        if isinstance(option, str):
-            try:
-                value = json.loads(option)
-                if isinstance(value, dict): return value
-            except ValueError:
-                pass
         q = (self._questions.get(mid) or {}).get("question") or {}
         options = q.get("options") or []
         if isinstance(option, int) and 1 <= option <= len(options):
