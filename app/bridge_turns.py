@@ -748,7 +748,7 @@ def handle(ev):
     if ev.get("deliver"): return br.delivery_turn(ev)
     key = br.session_key(ev)
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    text = (ev.get("content") or "").strip()
+    text = br.plain(ev)                  # 这里只拿它认 /new、/listen；交给主控的原文仍在 ev["content"]
     in_thread = br.in_topic(ev)          # 默认引用原消息直接回在群里；原消息在话题里才回在话题里
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)

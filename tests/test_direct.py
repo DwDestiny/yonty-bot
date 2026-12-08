@@ -162,6 +162,39 @@ class RouteTest(DirectBase):
             self.assertTrue(any(('你是不是想用' if text == '/hepl' else '/help') in x for x in replies), (text, replies))
             self.assertEqual(len(self.e.streams), n, text)
 
+    def test_slash_command_names_are_case_insensitive(self):
+        """/STATUS、/STOP 按小写命令处理；大写拼错的 /STATU 同样给 /status 候选，都不起主控。"""
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        for text, want in (('/STATUS', '在跑的任务'), ('/STOP', '现在没有在干的项目')):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertTrue(any(want in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n, text)
+        self.e.sent.clear(); n = len(self.e.streams)
+        self.say('/STATU')
+        replies = [c for a, _, c in self.e.sent if a == 'reply']
+        self.assertTrue(any('没有' in x and '这条命令' in x and '/status' in x for x in replies), replies)
+        self.assertEqual(len(self.e.streams), n)
+
+    def test_unknown_slash_prose_goes_to_controller_but_arguments_do_not(self):
+        """不认识的斜杠词后面接着正文（/data is full、/foobar fix it）：照常交主控；单独一个词或参数样的东西仍由服务说明。"""
+        state = self.e.inst / WELCOME
+        state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
+        for text in ('/data is full', '/srv is down', '/foobar fix it'):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
+            self.assertEqual(len(self.e.streams), n + 1, text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertFalse(any('没有' in x and '这条命令' in x for x in replies), (text, replies))
+        for text in ('/foobar', '/foobar output=/tmp/x --alpha'):
+            self.e.sent.clear(); n = len(self.e.streams)
+            self.say(text)
+            replies = [c for a, _, c in self.e.sent if a == 'reply']
+            self.assertTrue(any('没有' in x and '这条命令' in x for x in replies), (text, replies))
+            self.assertEqual(len(self.e.streams), n, text)
+
     def test_service_command_error_is_plain_result_why_next(self):
         state = self.e.inst / WELCOME
         state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')

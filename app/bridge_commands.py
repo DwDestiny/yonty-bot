@@ -15,9 +15,10 @@ __all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "intern
 
 
 def plain(ev):
-    """去掉群消息开头的 @机器人，拿来匹配命令。"""
-    t = (ev.get("content") or "").strip()
-    return re.sub(r"^(@\S+\s*)+", "", t).strip()   # 飞书是 @_user_1，企微群消息带“@机器人名”
+    """去掉群消息开头的 @机器人，拿来匹配命令；斜杠命令名不分大小写，第一个词统一按小写比。"""
+    t = re.sub(r"^(@\S+\s*)+", "", (ev.get("content") or "").strip()).strip()   # 飞书是 @_user_1，企微群消息带“@机器人名”
+    m = re.match(r"^(/[A-Za-z][A-Za-z0-9_-]*)(?=\s|$)", t)
+    return m.group(1).lower() + t[m.end():] if m else t
 
 
 def mention(channel, uid, name):
@@ -577,27 +578,31 @@ ARG_WORD = re.compile(r"(?:--?[A-Za-z][A-Za-z0-9_-]*(?:[=:][^\s]+)?|(?=\S*[0-9_.
 
 
 def unknown_slash_token(text):
-    """这条消息是不是在敲一个命令：只有第一个词是小写命令样，且整条短、或后面只有参数样的东西才算。
-    路径开头和后面接正文的一律不是命令，照常交给主控。"""
+    """第一个词是不是命令样的斜杠词。路径开头不算；命令名在 plain() 里已统一成小写。"""
     words = text.split()
     if not words or not words[0].startswith("/"): return ""
     token = words[0]
     if text.startswith(PATH_SLASH_PREFIXES): return ""
-    if not re.fullmatch(r"/[a-z][a-z0-9_-]*", token): return ""
-    rest = text[len(token):].strip()
-    if not rest: return token
-    if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff，。！？；：、“”‘’]", rest): return ""
-    if len(text) <= 32: return token
-    return token if all(ARG_WORD.fullmatch(w) for w in rest.split()) else ""
+    return token if re.fullmatch(r"/[a-z][a-z0-9_-]*", token) else ""
+
+
+def prose_tail(rest):
+    """斜杠词后面跟着的是正文：几个普通词连成一句话，不是命令参数。中文和中文标点也算正文。"""
+    if not rest: return False
+    if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff，。！？；：、“”‘’]", rest): return True
+    words = rest.split()
+    return len(words) > 1 and not all(ARG_WORD.fullmatch(w) for w in words)
 
 
 def unknown_command(ev, text):
-    """服务不认识的斜杠命令：当场说明，不伪装成普通消息交给主控。返回回执；不是斜杠命令返回 None。"""
+    """服务不认识的斜杠命令：当场说明，不伪装成普通消息交给主控。返回回执；不是斜杠命令返回 None。
+    单独一个词、带参数样的东西，或有相近候选时按命令处理；没有相近候选、后面又接着正文的，照常交给主控。"""
     token = unknown_slash_token(text)
     if not token: return None
     if token in KNOWN_SLASH_TOKENS: return None   # 认识的命令写错参数由它自己的用法提示管；/tasks please 这类也照常给主控
     owner, private = br.is_owner(ev), ev.get("chat_type") == "p2p"
     hit = typo_hits(token, slash_candidates(owner, private))
+    if not hit and prose_tail(text[len(token):].strip()): return None
     shown = join_words(hit)
     choices = tasks.tr("help.suggest", choices=shown) if hit else tasks.tr("help.unknown_help", help=br.BT + "/help" + br.BT)
     return tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=choices, plain=tasks.tr("help.unknown_plain"))
