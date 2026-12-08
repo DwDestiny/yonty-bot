@@ -708,7 +708,7 @@ class ExecutionFailureTest(Base):
         with self.P._lock(self.tk):
             d = self.P.load(self.tk)
             for x in d['reqs']:
-                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1
+                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1; x['execution_pid'] = os.getpid()
             self.P.save(self.tk, d)
         calls = []
         def run(tk, x, yes, why): calls.append(yes); return '办好了'

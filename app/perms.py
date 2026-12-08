@@ -282,6 +282,7 @@ def text_of(tk, x, owner="主人"):
 
 
 def _claim(tk, pid, now):
+    recover_interrupted(tk, now)
     with _lock(tk):
         d = load(tk)
         x = next((y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid), None)
@@ -315,7 +316,7 @@ def recover_interrupted(tk, now=None):
     now = now or time.time()
     with _lock(tk):
         d = load(tk)
-        xs = [x for x in d["reqs"] if x.get("status") == "executing"]
+        xs = [x for x in d["reqs"] if x.get("status") == "executing" and x.get("execution_pid") != os.getpid()]
         for x in xs:
             x["status"] = "uncertain"
             x["uncertain_at"] = now
@@ -353,7 +354,7 @@ def decide(tk, pid, choice, by, execs):
         return superseded_text(tk), y
     fn = execs.get(x["exec"]["type"])
     if fn and yes:
-        try: _finish(tk, pid, status="executing", executing_at=now)
+        try: _finish(tk, pid, status="executing", executing_at=now, execution_pid=os.getpid())
         except Exception as e:
             why_text = error_reason(tk, e, "executing mark save")
             _finish(tk, pid, status=x["was"], result=why_text[:500])   # 还没执行过，写回待批；这也写不进就抛给上面（deciding 到点由 tick 退回），不能装作没发生
@@ -464,6 +465,7 @@ def subjects(tk): return list(load(tk)["rules"])
 
 def list_text(tk, now=None):
     now = now or time.time()
+    recover_interrupted(tk, now)
     d = load(tk)
     wait = [x for x in d["reqs"] if x["status"] in ("pending", "expired")]
     uncertain = [x for x in d["reqs"] if x["status"] == "uncertain"]
