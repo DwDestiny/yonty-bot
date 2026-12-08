@@ -2242,3 +2242,36 @@ class ExecRequestNoticeTest(unittest.TestCase):
         self.assertNotIn('执行配置和请求不同', out)
         self.assertNotIn('执行配置和请求不同', e.b.task_event_text(t, {'kind': 'start'}))
         self.assertNotIn('执行配置和请求不同', e.b.task_command(e.ev(f"/task info {e.t.ref(t)}")))
+
+
+class BudgetCheckpointNoticeTest(unittest.TestCase):
+    """体验批 D：检查点说明在 /task info 和同事审批快照用同一份，金额、依据、触发和改法都在同屏。"""
+
+    def test_snapshot_has_default_basis_trigger_and_copyable_command(self):
+        e = Inst(self)
+        x = e.task(title='检查点说明')
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('检查点：20 美元当量', text)
+        self.assertIn('还没有同类任务的记录，先用默认值', text)
+        self.assertIn('累计花费到这个数时停下', text)
+        self.assertIn(f"{e.t.ref(x)} 预算加到 30", text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn(text, info)
+        approval = e.t.budget_snapshot_text(e.t.load(x['id']), approval=True)
+        self.assertIn(text, approval)
+        self.assertIn('形成花钱上限', approval)
+
+    def test_budget_why_identifies_manual_continue_and_escalation(self):
+        e = Inst(self)
+        x = e.task(title='检查点来源', budget=10, budget_why='测试', cost=9, checkpoint=True)
+        adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续')
+        self.assertEqual(adj['kind'], 'continue')
+        self.assertIn('主人让接着干', e.t.load(x['id'])['budget_why'])
+        adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续，预算加到 40')
+        self.assertEqual(adj['kind'], 'manual')
+        self.assertIn('主人调到 40', e.t.load(x['id'])['budget_why'])
+        y = e.task(title='升档来源', budget=10, budget_why='测试', cost=9, model='sonnet', effort='medium', verify='true')
+        e.t.escalate(y['id'], '验证两次没过', '', '做完了')
+        why = e.t.load(y['id'])['budget_why']
+        self.assertIn('服务因', why)
+        self.assertIn('自动升档', why)

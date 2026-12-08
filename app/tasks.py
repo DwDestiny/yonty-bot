@@ -591,7 +591,11 @@ def escalate(tid, why, out, text):
             f"方向不对就改掉重来。\n" + (f"之前的负责人收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
             + f"验证命令：{t.get('verify')}\n最近一次输出末尾：\n{out[-1500:]}\n之前的负责人最后写的：\n{text[-1500:]}\n")
     cost, up = t.get("cost") or 0, next_tier(t)
-    kw = {} if (t.get("budget_why") or "").startswith("主控估") else {"budget": round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), "opus")[0] * (2 if up["effort"] == "xhigh" else 1)), 1)}
+    if (t.get("budget_why") or "").startswith("主控估"):
+        kw = {}
+    else:
+        nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), "opus")[0] * (2 if up["effort"] == "xhigh" else 1)), 1)
+        kw = {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
     t = update(tid, **up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, verify_round=0, session_id=str(uuid.uuid4()), session_started=False,
                forked_from="", cost_base=-cost, takeover=note, **kw)
     decide("换模型接手", task=ref(t), why=why)
@@ -656,7 +660,11 @@ def hand_over(tid, why, out, text, ask=True):
                     f"提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n"
                     + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                     + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
-        kw = {} if (t.get("budget_why") or "").startswith("主控估") else dict(zip(("budget", "budget_why"), budget_basis(t.get("role"), back["model"])))
+        if (t.get("budget_why") or "").startswith("主控估"):
+            kw = {}
+        else:
+            nb, basis = budget_basis(t.get("role"), back["model"])
+            kw = {"budget": nb, "budget_why": tr("budget.why.handover", amount=nb, basis=basis)}
         t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
                    auto_model=builtin, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,

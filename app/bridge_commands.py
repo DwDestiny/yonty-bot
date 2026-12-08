@@ -376,7 +376,7 @@ def task_detail(t, owner, full=False, private=False):
     lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
     if exec_note := tasks.exec_request_text(t): lines.append(exec_note)
     if t.get("legacy"): lines.append(tasks.tr("task.legacy", n=t["legacy"]))
-    if owner and t.get("budget_why") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.budget_why", why=t["budget_why"]))
+    if not tasks.is_chat_task(t): lines.append(tasks.budget_snapshot_text(t))
     if owner and t.get("forked_from"): lines.append(f"接着“{t.get('thing') or tasks.MAIN_THING}”负责人上次的会话干")
     if t.get("verify"): lines.append(tasks.tr("task.verify", cmd=br.BT + t["verify"] + br.BT))
     box = tasks.inbox_items(t["id"])[-6:]
@@ -1235,7 +1235,7 @@ def dispatch_one(ev, d, to_owner=None):
             return (head + f"\n\n排上了，任务 {n}。").strip()
         brief = d["brief"] if len(d["brief"]) <= 3000 else d["brief"][:3000] + f"\n……（后面还有 {len(d['brief']) - 3000} 字，{br.BT}/task brief {n}{br.BT} 看完整任务书）"
         snap = (f"{n} {d['title']}\n仓库：{br.BT}{repo}{br.BT}（{tasks.model_label(t)}）\n" + (f"验证：{br.BT}{t['verify']}{br.BT}\n" if t.get("verify") else "")
-                + f"检查点：{t['budget']} 美元当量（{t.get('budget_why', '')}）\n"
+                + tasks.budget_snapshot_text(t, approval=True) + "\n"
                 + ("独立验收：先由验收角色写测试，负责人不能改\n" if t.get("accept") else "")
                 + f"归到：“{t.get('thing') or tasks.MAIN_THING}”" + ("（新开的事）" if t.get("thing_new") else "（已有的事，接着它的负责人干）")
                 + f"\n任务书：\n{brief}")
