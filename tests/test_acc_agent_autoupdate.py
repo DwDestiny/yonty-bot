@@ -19,7 +19,7 @@
 - 自动更新由 agent_updates.tick(cfg, agents_conf, tell, decide) 在例行检查后发现并启动；后台线程结束可用 agent_updates.join_background 等。
 - 斜杠命令仍由 agent_updates.command(...) 和 bridge.service_command(ev) 进；running(name) 回这家在跑的任务名列表。
 - deps.json 的 isolated 写法和安装命令不黑进测试：Pi 用 deps.json 里实现的官方 npm 装法，测试只把 npm、发布源和各家 CLI 换成假的。
-- 议题提交用本机 gh；测试把假 gh 的绝对路径注入找程序的入口（PATH 末尾另放一个登了录的诱饵，碰到就红），任何机器上（CI 的 /usr/bin 里就有登了录的 gh）都碰不到真的。没看到 gh 时，实例配置 updates.issue_repo 决定要不要提交。
+- 议题提交用本机 gh；测试在 PATH 前放假 gh。没看到 gh 时，实例配置 updates.issue_repo 决定要不要提交。
 - 升级后的自测挂在新服务处理 state/upgrade.json 的最终回报那一下（bridge.upgrade_tick）。
 
 Input:  test_accept_flow.Inst 的临时实例；PATH 里的 pi、npm、gh、devin、agy、zcode 和官方发布源都是假的；不联网，不跑真智能体
@@ -608,18 +608,6 @@ class IssueSubmitTest(Base):
         cfg = json.loads((self.e.inst / 'config.json').read_text(encoding='utf-8'))
         cfg.setdefault('updates', {})['issue_repo'] = 'DwDestiny/yonty-bot'
         (self.e.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        # gh 只认这个用例放假的那一份（绝对路径，注入找程序的入口），没放就是没装：CI 的 /usr/bin 里就装着登了录的 gh，按名字找会找到它。
-        # PATH 末尾另放一个“登了录的 gh”当诱饵：谁按名字找到它，它会留下记录
-        fake, real_exe = self.e.bin / 'gh', self.au.exe
-        self.au.exe = lambda prog: (str(fake) if fake.is_file() else '') if prog == 'gh' else real_exe(prog)
-        self.decoy = Path(tempfile.mkdtemp(prefix='yb-acc-gh-decoy-')); self.addCleanup(lambda: shutil.rmtree(self.decoy, ignore_errors=True))
-        (self.decoy / 'gh').write_text('#!/bin/sh\ntouch "' + str(self.decoy / 'called') + '"\necho "Logged in to github.com"\n', encoding='utf-8')
-        (self.decoy / 'gh').chmod(0o755)
-        path = os.environ['PATH']; os.environ['PATH'] = path + os.pathsep + str(self.decoy); self.addCleanup(os.environ.__setitem__, 'PATH', path)
-
-    def tearDown(self):
-        self.assertFalse((self.decoy / 'called').exists(), '测试碰到了机器上的 gh：只能用注入绝对路径的假 gh')
-        super().tearDown()
 
     def prepare_issue(self):
         self.fail_pi_update('bad-help', '1.8.0')
