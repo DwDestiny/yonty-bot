@@ -98,14 +98,14 @@ raise SystemExit(1)
 '''
 
 
-def tree(root, touched=True):
+def tree(base, touched=True):
     """一个目录逐字节的样子：每个文件的正文指纹、inode、时间、权限，软链的指向，目录的 inode 和时间。不跟着软链走。
     touched=False 时只比正文、权限、修改时间和软链指向（从备份拷回来的文件 inode 和目录时间必然会变）。"""
     out = {}
-    for d, dirs, files in os.walk(root, followlinks=False):
-        out[os.path.relpath(d, root) + "/"] = ("dir", os.stat(d).st_ino, os.stat(d).st_mtime_ns) if touched else ("dir",)
+    for d, dirs, files in os.walk(base, followlinks=False):
+        out[os.path.relpath(d, base) + "/"] = ("dir", os.stat(d).st_ino, os.stat(d).st_mtime_ns) if touched else ("dir",)
         for n in sorted(dirs + files):
-            p, rel = os.path.join(d, n), os.path.relpath(os.path.join(d, n), root)
+            p, rel = os.path.join(d, n), os.path.relpath(os.path.join(d, n), base)
             if os.path.islink(p): out[rel] = ("link", os.readlink(p))
             elif os.path.isfile(p):
                 st = os.stat(p)
