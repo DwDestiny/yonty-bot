@@ -1353,6 +1353,31 @@ class FailClosedTest(Base):
         self.assertIn('BLOCKED', text); self.assertIn(self.au.F, text); self.assertIn('agents-versions.json', text)
         with open(self.au.F) as f: self.assertEqual(f.read(), '{bad json', 'runner 不写这份记录')
 
+    def test_one_corrupted_record_end_to_end_in_a_fresh_runner_process(self):
+        """同一个坏法从头走一遍，是上一轮的 check/corrupt.py 当回归测试写进来的（复现脚本 repro_corrupt_versions_state.py 按裁定不改成不复现：
+        它要求读坏以后 note 还把文件写成合法 JSON，跟“读坏就不写”相反）。版本记录先是好的、在用的是独立目录里的一版，读坏以后——在用的还是最后一次
+        读好的那一版，不当成没换过；另起一个任务 runner 进程（新进程里没有读好的那一份可依）照常把任务按失败收尾、留下带原因的 failed 事件，不留在 running；
+        改记录的入口读坏就抛、不盖盘上那一份；tick 两拍只告诉主人一次；/status、/agents 和命令都回这句话。"""
+        new = self.iso_bins('agy', ['1.6.0'])['1.6.0']
+        os.makedirs(os.path.dirname(self.au.F), exist_ok=True)
+        with open(self.au.F, 'w') as f: json.dump({'agents': {'agy': {'live': {'v': '1.6.0', 'bin': new, 'prev': None}}}, 'history': []}, f)
+        before = self.au.live('agy'); self.assertTrue(before, '前提：记录好的时候读到在用的那一版')
+        self.broken_record()
+        self.assertEqual(self.au.live('agy'), before, '在用的是哪一版：按最后一次读好的答，不当成没换过')
+        tk = self.b.tasks
+        t = self.e.task(agent='claude', status='running', session_started=True)   # 任务记录直接落盘：runner 是另一个进程，看不到这个进程里的任何东西
+        r = subprocess.run([sys.executable, os.path.abspath(tk.__file__), 'run', str(t['id'])], cwd=self.au.ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(tk.load(t['id'])['status'], 'failed', (r.returncode, r.stderr[-400:]))
+        text = '\n'.join(e['text'] for e in tk.events(t['id']) if e['kind'] == 'failed')
+        self.assertTrue(text, '要有 failed 事件'); self.assertIn(self.au.F, text)
+        with self.assertRaises(self.au.RecordBroken): self.au.note('agy', checked=123)
+        with open(self.au.F) as f: self.assertEqual(f.read(), '{bad json', '坏文件没被盖掉')
+        told = []
+        for _ in range(2): self.au.tick({'enabled': True}, {}, lambda text: told.append(text) or True, None)
+        self.assertEqual(len(told), 1, '同一次坏法只发一遍'); self.assertIn(self.au.F, told[0])
+        self.assertIn('坏了', self.au.status_line({}, lang='zh')); self.assertIn('坏了', self.au.list_text({}, lang='zh'))
+        self.assertIn('坏了', self.au.command('/agents check', {}, True, lambda n: [], {}, lambda text: True, None, lang='zh'))
+
     def test_an_unreadable_task_record_counts_as_pins_unknown_so_nothing_is_deleted(self):
         """第 2 条：有一份任务记录读不出来，钉住清单就算查不全（以前 all_tasks 静默跳过它，当成没人钉）：清理旧版一个都不删。"""
         tk = self.b.tasks
