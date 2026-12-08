@@ -1182,7 +1182,7 @@ class PiTest(OtherAgentBase):
         f = lambda **k: self.t.agents.pick(self.t._me(), dict(base, **k), pm, True, '')[0]
         self.assertEqual((f(agent='pi').get('agent'), f(agent='pi').get('model')), ('pi', PI_MODEL))
         self.assertIsNone(f().get('agent'), '没点名不自动派')
-        self.assertIsNone(f(agent='pi', repo='/x').get('agent'), '不在配置 repos 里的仓库不接')
+        self.assertEqual(f(agent='pi', repo='/x').get('agent'), 'pi', '仓库不按智能体划：权限跟成员走，配置里的 repos 名单不参与判断')
         u = self.t.agents.Pi(self.conf).usage(self.t._me()); self.assertFalse(u['ok']); self.assertIn('第三方', u['note'])
 
 
