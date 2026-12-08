@@ -124,6 +124,8 @@ TEXT = {
     "upd.pack_tree_dirty": {"zh": "源码树的 git status 不干净，自检按没过算（跑自检时或之前就有东西写进了源码仓库）：\n{rows}", "en": "The source tree's git status is not clean, so the self-check counts as failed (something was written into the source repository during the self-check or before it):\n{rows}"},
     "upd.pack_row_new": {"zh": "跑自检时出现的：", "en": "appeared during the self-check: "},
     "upd.pack_row_old": {"zh": "跑自检前就有的：", "en": "already there before the self-check: "},
+    "upd.pack_tree_unknown": {"zh": "源码树的 git status 没跑成，核对不了干不干净，自检按没过算：{detail}", "en": "The source tree's git status did not run, so whether it is clean cannot be checked; the self-check counts as failed: {detail}"},
+    "upd.pack_scratch_failed": {"zh": "实例状态目录下建不了自检用的临时目录，自检没跑：{err}", "en": "cannot create a scratch directory for the self-check under the instance state directory, so it did not run: {err}"},
     "packs.issue.instance_ph": {"zh": "<实例目录>", "en": "<instance dir>"},
     "packs.issue.source_ph": {"zh": "<源码目录>", "en": "<source dir>"},
     "packs.issue.home_ph": {"zh": "<家目录>", "en": "<home>"},

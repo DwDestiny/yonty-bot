@@ -429,7 +429,7 @@ def pack_latest(up):
 def tree_dirty(src):
     """源码树 git status --porcelain 的结果（一行一条，干净是空串）。返回 (结果, 核对不了的原因)。"""
     rc, out = run(["git", "--no-optional-locks", "-C", src, "status", "--porcelain"], 60)
-    return (out.strip(), "") if not rc else ("", "source tree git status failed: " + out.strip()[-300:])
+    return (out.strip(), "") if not rc else ("", tr("upd.pack_tree_unknown", detail=out.strip()[-300:]))
 
 def scratch_dir():
     """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方删。"""
@@ -449,7 +449,7 @@ def pack_selfcheck(src):
     before, why = tree_dirty(src)
     if why: return False, why
     try: tmp = scratch_dir()
-    except OSError as e: return False, f"cannot create a scratch directory under the instance state directory: {e}"
+    except OSError as e: return False, tr("upd.pack_scratch_failed", err=str(e))
     try:
         rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, run_env(tmp), src)
     finally: shutil.rmtree(tmp, ignore_errors=True)

@@ -335,7 +335,25 @@ class PackUpstreamTest(Base):
         self.assertEqual((ok, '跑自检时出现的：?? written-by-test.txt' in detail), (False, True), detail)
         plain = self.e.base / 'plain'; (plain / 'tests').mkdir(parents=True); (plain / 'tests' / 'test_pack.py').write_text('import unittest\n', encoding='utf-8')
         ok, detail = self.real_selfcheck(str(plain))
-        self.assertEqual((ok, detail.startswith('source tree git status failed:')), (False, True), '不是 git 仓库，核对不了：按没过算')
+        self.assertEqual((ok, detail.startswith('源码树的 git status 没跑成，核对不了干不干净，自检按没过算：')), (False, True), '不是 git 仓库，核对不了：按没过算')
+
+    def test_selfcheck_failure_reasons_follow_instance_language(self):
+        """自检没过的两句原因（源码树的 git status 没跑成、实例状态目录下建不了临时目录）是给主人看的：从词表取，跟着实例语言，不写死英文。"""
+        src = self.src; (src / 'tests').mkdir()
+        real = self.u.inst_cfg, self.u.run, self.u.scratch_dir
+        def boom(): raise OSError('disk full')
+        rows = (('zh', '源码树的 git status 没跑成，核对不了干不干净，自检按没过算：', '实例状态目录下建不了自检用的临时目录，自检没跑：disk full'),
+                ('en', "The source tree's git status did not run, so whether it is clean cannot be checked; the self-check counts as failed: ",
+                 'cannot create a scratch directory for the self-check under the instance state directory, so it did not run: disk full'))
+        try:
+            for lang_, tree, scratch in rows:
+                self.u.inst_cfg = lambda lang_=lang_: {'language': lang_}
+                self.u.run = lambda cmd, *a, **k: (128, 'fatal: not a git repository'); self.u.scratch_dir = real[2]
+                ok, detail = self.real_selfcheck(str(src))
+                self.assertEqual((ok, detail.startswith(tree), detail.endswith('fatal: not a git repository')), (False, True, True), detail)
+                self.u.run = lambda cmd, *a, **k: (0, ''); self.u.scratch_dir = boom
+                self.assertEqual(self.real_selfcheck(str(src)), (False, scratch))
+        finally: self.u.inst_cfg, self.u.run, self.u.scratch_dir = real
 
     def tick(self, force=False, again=True):
         """每天查一次由 tick 决定（那一拍里跟产品自己的新版一起查）；这里直接查一遍。force 是主人发 /packs check：同一版再说一次。"""
