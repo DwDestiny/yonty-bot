@@ -34,7 +34,9 @@ def tr(key, **kw):
 
 
 def inst_cfg():
-    with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
+    try:
+        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
+    except (OSError, ValueError): return {}
 
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
@@ -46,7 +48,12 @@ BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        minutes = timeout / 60
+        minutes = int(minutes) if minutes == int(minutes) else round(minutes, 1)
+        log.warning("update run timed out: %s: %s", type(e).__name__, e)   # 命令原文和原始报错只进日志：输出会拼进给主人的回执
+        return 1, tr("update.run_timeout_one" if minutes == 1 else "update.run_timeout", minutes=minutes)
+    except OSError as e:
         log.warning("update run failed: %s: %s", type(e).__name__, e)   # 类名只进日志：输出会拼进给主人的回执
         return 1, str(e)
     return r.returncode, r.stdout + r.stderr

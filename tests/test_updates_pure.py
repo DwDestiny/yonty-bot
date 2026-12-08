@@ -83,5 +83,25 @@ class RunTest(unittest.TestCase):
             self.assertNotRegex(out, r"\b[A-Z][A-Za-z0-9]*(?:Error|Exception|Warning)\b(?![a-z])")
             self.assertTrue(any(type(exc).__name__ in x for x in logs.output), '异常类名要进日志')
 
+    def test_timeout_output_is_minutes_not_command_or_raw_error(self):
+        """安装命令超时：回执只写带分钟数的人话；命令原文和英文原始报错只进日志。"""
+        import subprocess
+        cmd = ['npm', 'install', '-g', 'pkg@9.9.9']
+        real = subprocess.run
+        def boom(*a, **k): raise subprocess.TimeoutExpired(cmd=cmd, timeout=600)
+        subprocess.run = boom
+        try:
+            with self.assertLogs('bridge', level='WARNING') as logs:
+                rc, out = U.run(cmd, timeout=600)
+        finally: subprocess.run = real
+        self.assertEqual(rc, 1)
+        self.assertIn('超过 10 分钟没完成', out)
+        self.assertNotIn('npm', out)
+        self.assertNotIn('install', out)
+        self.assertNotIn('timed out', out.lower())
+        joined = '\n'.join(logs.output)
+        self.assertIn('npm', joined)
+        self.assertIn('timed out after 600 seconds', joined)
+
 
 if __name__ == '__main__': unittest.main()

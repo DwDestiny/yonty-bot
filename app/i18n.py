@@ -74,6 +74,8 @@ TEXT = {
     "upgrade.error_internal": {"zh": "内部错误", "en": "internal error"},
     "upgrade.rollback_down_legacy": {"zh": "旧版本也没确认起来", "en": "old version did not come up"},
     "update.rollback_bad": {"zh": "退回 {old} 也没成，当前可能不可用；请重新安装 {tool} 或恢复备份后重试", "en": "rolling back to {old} failed too and it may be unavailable; reinstall {tool} or restore the backup, then retry"},
+    "update.run_timeout": {"zh": "操作超过 {minutes} 分钟没完成", "en": "the operation did not finish within {minutes} minutes"},
+    "update.run_timeout_one": {"zh": "操作超过 1 分钟没完成", "en": "the operation did not finish within 1 minute"},
     "upgrade.launch_failed": {"zh": "升级没开始：{detail} 当前服务仍是 {version}，仍在跑；升级还没动，不需要回滚。下一步：修好上面的原因后再发 /upgrade。", "en": "The upgrade did not start: {detail} The current service is still {version} and still running; nothing was changed, so no rollback was needed. Next step: fix the cause above, then send /upgrade again."},
     "upgrade.failed_current": {"zh": "升级没成。当前服务仍是 {version}，仍在跑；没有切换，不需要回滚。原因：{detail} 下一步：修好原因后再发 /upgrade。", "en": "The upgrade failed. The current service is still {version} and still running; nothing was switched, so no rollback was needed. Cause: {detail} Next step: fix the cause and send /upgrade again."},
     "upgrade.rolledback_ok": {"zh": "升级没成，已回滚。当前服务已恢复旧版 {version}，正在运行。原因：{detail} 下一步：修好原因后再发 /upgrade。", "en": "The upgrade failed and was rolled back. The service is back on old version {version} and running. Cause: {detail} Next step: fix the cause and send /upgrade again."},
