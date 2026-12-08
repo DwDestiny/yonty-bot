@@ -2310,11 +2310,11 @@ class ApprovalPathDisplayTest(unittest.TestCase):
         e = Inst(self)
         x = e.task(title='路径披露', repo='/home/demo/work/example-repo', worktree='/home/demo/work/example-repo/.wt')
         owner_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
-        self.assertIn('仓库 `~/work/example-repo`', owner_text)
+        self.assertIn('仓库 `<其他用户目录>/work/example-repo`', owner_text)
         self.assertIn('完整路径详情（仅主人私聊可见）', owner_text)
         self.assertIn('/home/demo/work/example-repo', owner_text)
         mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
-        self.assertIn('~/work/example-repo', mate_text)
+        self.assertIn('<其他用户目录>/work/example-repo', mate_text)
         self.assertNotIn('/home/demo/work/example-repo', mate_text)
         self.assertNotIn('完整路径详情', mate_text)
 
