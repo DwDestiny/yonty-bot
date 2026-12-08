@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 5.1.0 · 2026-12-08 · MIT · [中文](README.md) | English
+> 5.1.1 · 2026-12-08 · MIT · [中文](README.md) | English
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 

@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.1.1（2026-12-08）按 CHANGELOG 5.1.1。仓库扫描类测试统一走 `tests/bases.py` 的 `repo_files`（`git ls-files`），`/upgrade` 在源码检出里有未跟踪目录时不再停在“跑测试”；成员键兼容测试用 `release_before("5.1.0")` 钉老版本。
 - 5.1.0（2026-12-08）按 CHANGELOG 5.1.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.1.0`。
   - 成员名字和引用：成员表的键是永久内部标识，显示名是 `display`；`members.resolve`、`locate`、`display` 是名字入口。`perms.to`、定时任务和触发器的“发给”、范围文件里机器读的“发给”存键，`/member rename` 只改 `display`；任务书按名字认到比任务晚建的人时不投递，交上级，写 `=键` 是明确指人。
   - 成员引用落盘核对：`fsio.check_state` 是 `state/` 下 json、jsonl 的统一闸口，`write_json`、`write`、`append`、字符串内容的 `create` 和 `wfpath.write_atomic` 落盘前调 `members.check_state`。核对按 `STATE_FIELDS` 递归看字典和列表，留言箱、权限主体这类以成员为键的字典查键；新写入的引用是“名字不是键”或 `=不存在的键` 就拒写，盘上原有值不重新判。
