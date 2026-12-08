@@ -235,6 +235,7 @@ class FakeChannel(Channel):
             fn._fake_process_wrap = True
             fn._fake_process_inner = cur
             setattr(host, name, fn)
+        self._attach_host()   # 主人身份和夹具镜像也从启动起装好，不等第一条 receive/click
         return self
 
     def _option_value(self, mid, option):

@@ -119,6 +119,7 @@ class ChannelsTest(unittest.TestCase):
         e = self.inst(fake_on)
         b, fake = e.b, e.b.channels.get('fake')
         self.real_senders(b)
+        self.assertTrue(b.is_owner({'channel': 'fake', 'sender_id': OWNER}), 'fake 主人身份从进程装好起就认，不等第一条消息')
         fake.receive('你好', sender=OWNER, chat='fake_p')
         e.drain()
         self.assertEqual([], self.real_calls(e), '假 IM 实例一轮一次也不能起 PATH 里的 lark-cli')
