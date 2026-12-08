@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "attach_hint", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "find_task", "not_found", "diff_text", "task_detail", "attach_hint", "decision_rows", "why_row", "why_facts", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -1320,14 +1320,8 @@ def v2_command(ev, text, owner):
     if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "成员权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "动作只有主人能批。"
-    m = re.match(r"^/why\s+(\S+)$", text)
-    if m:
-        try:
-            with open(tasks.DECISIONS) as f: rows = [json.loads(l) for l in f if l.strip()]
-        except FileNotFoundError: rows = []
-        hit = [r for r in rows if m.group(1) in (r.get("task"), r.get("sender"), r.get("schedule"))][-8:]
-        return "\n".join(f"{tasks.tzfmt('%m-%d %H:%M', r['ts'])} {r['kind']}：{r.get('why') or r.get('to') or ''}" for r in hit) \
-            or f"{m.group(1)} 还没有决策记录（放行、改投、去重、排队都会记）。"
+    m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text)
+    if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in ("all", tasks.tr("why.all").lower()))
     m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text)
     if m:
         if not owner: return "绑定只有主人能改。"
@@ -1337,3 +1331,72 @@ def v2_command(ev, text, owner):
         br.bindings[ev.get("chat_id", "")] = m.group(2); br.save(br.BIND_FILE, br.bindings)
         return f"绑好了：这个群的消息直接交给 {m.group(2)} 的主负责人。/unbind 解绑。"
     return None
+
+
+def decision_rows(s):
+    """决策日志里跟这个写法有关的记录（任务、定时任务、发消息的人），时间在前。日志还没有就是空的。"""
+    if not os.path.exists(tasks.DECISIONS): return []
+    with open(tasks.DECISIONS) as f: return [r for r in (json.loads(l) for l in f if l.strip()) if s in (r.get("task"), r.get("sender"), r.get("schedule"))]
+
+
+def why_row(r):
+    """决策记录的一行：时间、原因。原因开头已经写着这件事（“等待：等内存…”）就不再把名字重复一遍。"""
+    kind, why = r.get("kind") or "", str(r.get("why") or r.get("to") or "")
+    if kind and why and (why.startswith(kind) or kind[0] == why[0]): return f"{tasks.tzfmt('%m-%d %H:%M', r['ts'])} {why}"
+    return f"{tasks.tzfmt('%m-%d %H:%M', r['ts'])} {kind}：{why}"
+
+
+def why_facts(t, ev):
+    """/why 的结论和能做的事：(一句话结论, [能做的事])。结论先说在等什么、预计何时轮到；能做的事只列这个人真能发的命令，主人的命令不替同事写。"""
+    n, BT, owner, can = tasks.ref(t), br.BT, br.is_owner(ev), br.can_steer(t, ev)
+    st, why, proj = t["status"], t.get("wait_why") or "", t.get("project") or ""
+    cmd = lambda c: BT + c + BT
+    acts = []
+    if t.get("held") or team.held(proj):
+        concl = tasks.tr("why.held", ref=n, project=proj)
+        if owner: acts.append(tasks.tr("why.do_resume", cmd=cmd(f"/resume {proj}")))
+    elif st == "pending":
+        concl = tasks.tr("why.pending", ref=n, owner=br.owner_as(owner))
+        if owner:
+            verb, pid = ("allow", t["perm"]) if t.get("perm") else ("approve", n)
+            acts.append(tasks.tr("why.do_decide", allow=cmd(tasks.present.approval_cmd(verb, pid)), deny=cmd(tasks.present.approval_cmd("deny" if verb == "allow" else "reject", pid))))
+    elif st == "approved":
+        paused = tasks.quota_paused()
+        if paused and (t.get("quota_hold") or tasks.agent_of(t).name == "claude"):   # 跟放不放它开工的判断同一个条件（bridge_watch）
+            concl = tasks.tr("why.quota", ref=n, until=tasks.tzfmt('%m-%d %H:%M', paused["until"]))
+            if owner: acts += [tasks.tr("why.do_quota", cmd=cmd(f"/quota zcode {n}")), tasks.tr("why.do_quota_status", cmd=cmd("/quota"))]
+            else: acts.append(tasks.tr("why.do_ask_owner", owner=br.OWNER_NAME, cmd=cmd("/quota")))
+        else:
+            concl = tasks.tr("why.waiting", ref=n, why=why) if why else tasks.tr("why.queued", ref=n)
+            others = [tasks.ref(x) for x in tasks.all_tasks() if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev)][:3]
+            acts.append(tasks.tr("why.do_cancel", cmds=join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
+    elif st == "running":
+        concl = tasks.tr("why.running", ref=n, age=br.age_text(t))
+        if can: acts.append(tasks.tr("why.do_stop", cmd=cmd(f"/task cancel {n}")))
+    elif st == "waiting":
+        concl = tasks.tr("why.waiting_reply", ref=n, who=t["requester"]["name"])
+        if can: acts.append(tasks.tr("why.do_reply", cmd=cmd(f"{n} " + tasks.tr("why.reply_word"))))
+    else:
+        concl = tasks.tr("why.ended", ref=n, state=tasks.LABEL.get(st, st))
+        if st in ("failed", "lost") and can: acts.append(tasks.tr("why.do_continue", cmd=cmd(f"{n} " + tasks.tr("why.continue_word"))))
+    return concl, acts
+
+
+def why_text(s, ev, full=False):
+    """/why 短名#N：先一句结论（在等什么、预计何时轮到），再列能做的事；决策记录是内部怎么算的，折在后面（最近的在前，只留 3 条），写“全部”才展开。
+    找不到这个任务，或者说话的人看不到它（别的聊天的）：不说它的近况，照旧只给决策记录。"""
+    t, cands = tasks.resolve(s, tasks.all_tasks())
+    rows = br.decision_rows(s)
+    if not t or not br.can_see(t, ev):
+        return "\n".join(br.why_row(r) for r in rows[-8:]) or tasks.tr("why.no_records", ref=s)
+    n, BT = tasks.ref(t), br.BT
+    concl, acts = br.why_facts(t, ev)
+    out = [concl, tasks.tr("why.can")] + ["· " + x for x in acts] if acts else [concl, tasks.tr("why.do_nothing")]
+    if rows:
+        recs = [br.why_row(r) for r in rows[-20:]][::-1]   # 最近的在前：fold 留前面的几行，留到的就是最近的
+        more = BT + f"/why {n} " + tasks.tr("why.all") + BT
+        out.append(tasks.tr("why.records"))
+        shown = recs if full else tasks.present.fold(recs, 3, more)
+        kept = len(shown) if full or len(shown) == len(recs) else len(shown) - 1   # 折叠提示那一行（“还有 N 行”）不带项目符号
+        out += ["· " + x for x in shown[:kept]] + shown[kept:]
+    return "\n".join(out)

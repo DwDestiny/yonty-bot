@@ -1959,5 +1959,70 @@ class TerminalAttachTest(unittest.TestCase):
         self.assertIn('工作树不在了', self.e.cli('attach', self.t.ref(gone)).stderr)
 
 
+class WhyTextTest(unittest.TestCase):
+    """体验批 C：/why 先一句结论（在等什么、预计何时轮到），再列能做的事；决策记录是内部怎么算的，折在后面，写“全部”才展开。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def why(self, text, **kw):
+        return self.b.task_command(self.e.ev(f'/why {text}', **kw)).splitlines()
+
+    def test_running_task_gets_conclusion_action_then_folded_records(self):
+        t = self.e.task(title='丁', status='running', started=time.time() - 120); n = self.t.ref(t)
+        for i in range(5): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍算过')
+        out = self.why(n)
+        self.assertEqual(out[:4], [f'{n} 在跑，没在等什么，已经 2 分钟。', '能做的：', f'· 停掉它：`/task cancel {n}`', '决策记录（内部怎么算的）：'], out)
+        self.assertEqual(len(out), 8, out)   # 结论、能做的、一条、记录标题、最近 3 条、“还有 2 行”
+        self.assertEqual(out[-1], f'…还有 2 行，`/why {n} 全部` 看全部')
+        self.assertTrue(out[-2].endswith('放行：第 2 拍算过'), out[-2])   # 最近的在前（第 4、3、2 拍）；原因开头已经写着“放行”，不再重复成“放行：放行”
+        full = self.why(f'{n} 全部')
+        self.assertEqual(len(full), 9, full); self.assertNotIn('看全部', '\n'.join(full))
+        self.assertEqual(self.why(f'{n} all'), full)
+
+    def test_queue_wait_says_what_and_how_to_get_it_started(self):
+        run = self.e.task(title='在跑的', status='running')
+        t = self.e.task(title='己', status='approved', wait_why='等内存'); n = self.t.ref(t)
+        self.t.decide('等待', task=n, why='等内存：可用 3G，底线 4G')
+        out = self.why(n)
+        self.assertEqual(out[:3], [f'{n} 还没开工，等内存。等到了自动轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {self.t.ref(run)}`'], out)
+        self.assertTrue(out[-1].endswith(' 等内存：可用 3G，底线 4G'), out[-1])   # 不再写“等待：等内存…”
+        soon = self.e.task(title='刚排上', status='approved')
+        self.assertEqual(self.why(self.t.ref(soon))[0], f'{self.t.ref(soon)} 排着队，下一拍就轮到它开。')
+
+    def test_quota_wait_says_when_and_owner_only_commands_stay_with_owner(self):
+        until = time.time() + 3600
+        t = self.e.task(title='戊', status='approved', wait_why='等额度恢复'); n = self.t.ref(t)
+        self.e.task(title='同事的', status='approved', owner=False, wait_why='等额度恢复')
+        try:
+            self.t.fsio.write_json(self.t.PAUSE, {'on': True, 'until': until, 'keys': ['five_hour']}, 1)
+            head = f'{n} 在等额度恢复：{self.t.tzfmt("%m-%d %H:%M", until)} 恢复后轮到它。'
+            self.assertEqual(self.why(n)[:4], [head, '能做的：', f'· 换一家智能体接着干：`/quota zcode {n}`', '· 看额度、把剩下的用完：`/quota`'])
+            self.assertEqual(self.why(self.t.ref(self.t.all_tasks()[-1]))[2], f'· 换一家智能体接着干：`/quota zcode {self.t.ref(self.t.all_tasks()[-1])}`')
+            mate = self.why(self.t.ref(self.t.all_tasks()[-1]), sender='ou_' + '2' * 32)
+            self.assertIn('· 想让它早点干：请小王换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
+        finally:
+            os.remove(self.t.PAUSE)
+
+    def test_waiting_and_pending_and_ended_tasks(self):
+        ask = self.e.task(title='问', status='running'); self.t.update(ask['id'], status='waiting')
+        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等小王回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
+        pend = self.e.task(title='批', status='pending')
+        self.assertEqual(self.why(self.t.ref(pend)), [f'{self.t.ref(pend)} 在等你批，批了才排上。', '能做的：', f'· 批或不批：`/approve {self.t.ref(pend)}`、`/reject {self.t.ref(pend)}`'])
+        self.t.update(pend['id'], perm='p7')
+        self.assertEqual(self.why(self.t.ref(pend))[-1], '· 批或不批：`/allow p7`、`/deny p7`')
+        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等小王批，批了才排上。')
+        fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
+        self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
+
+    def test_task_this_chat_cannot_see_only_gets_its_records(self):
+        t = self.e.task(title='主人的活', status='running'); n = self.t.ref(t)
+        self.t.decide('放行', task=n, why='放行：内存够'); self.t.decide('放行', task=n, why='内存够')
+        out = self.why(n, sender='ou_x', chat='oc_other')
+        self.assertEqual(len(out), 2, out)
+        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
+        self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
+
+
 if __name__ == '__main__':
     unittest.main()
