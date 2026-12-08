@@ -1381,6 +1381,7 @@ def agy_acp(argv, stdin, stdout):
             note = tool_calls.get(tid)
             hook = decisions.row(tid) or {}
             verified = tid in permission_allowed
+            hook_error = ""
             if u.get("status") == "completed" and not verified and tid not in permission_seen and note:
                 ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
                 fp = _agy_workspace_read_path(note[0], note[1], ws)
@@ -1390,9 +1391,10 @@ def agy_acp(argv, stdin, stdout):
                         _write_agy_hook_log(os.environ.get("YB_HOOK_LOG") or "", tid, model, "Read", "allow", fp, _agy_fingerprint("Read", note[1]),
                                             tr("agents.agy_unhooked_workspace_read"))
                         verified = True
-                    except (OSError, ValueError, TypeError, RecursionError): verified = False
+                    except (OSError, ValueError, TypeError, RecursionError) as e:
+                        hook_error = type(e).__name__ + ": " + str(e)
             emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": uname if uname != "?" else (note[0] if note else ""),
-                                                   "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model})
+                                                   "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model, "hook_error": hook_error})
     try:
         init = client.initialize()
         if o.session:

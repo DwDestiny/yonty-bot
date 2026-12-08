@@ -136,14 +136,11 @@ class Client:
         stdin_closed = False
         while time.time() < end:
             if self.p.poll() is not None: return
-            if not stdin_closed and self._cancel_replied.is_set():
-                try: self.p.stdin.close()
-                except (BrokenPipeError, OSError, ValueError): pass
+            if not stdin_closed and self._cancel_replied.is_set() and not self.p.stdin.closed:
+                self.p.stdin.close()
                 stdin_closed = True
             time.sleep(0.05)
-        if not stdin_closed:
-            try: self.p.stdin.close()
-            except (BrokenPipeError, OSError, ValueError): pass
+        if not stdin_closed and not self.p.stdin.closed: self.p.stdin.close()
         self.kill_group()
 
     def kill_group(self):
