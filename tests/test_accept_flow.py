@@ -269,7 +269,8 @@ class Inst:
         with self.b.BOX_LOCK: box['blocks'].extend(r for r in recs if r not in box['blocks'])
         return head
 
-    def ev(self, text, sender=OWNER, chat='oc_p', chat_type='p2p', channel='feishu'):
+    def ev(self, text, sender=OWNER, chat='oc_p', chat_type='p2p', channel=None):
+        channel = channel or ('fake' if getattr(self.b, 'FAKE_ON', False) else 'feishu')
         return {'channel': channel, 'sender_id': sender, 'sender_type': 'user', 'chat_id': chat, 'chat_type': chat_type,
                 'content': text, 'message_id': 'om_' + uuid.uuid4().hex[:8], 'create_time': str(int(time.time() * 1000)),
                 'mentions': [{'id': BOT}] if chat_type != 'p2p' else []}

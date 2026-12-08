@@ -25,7 +25,19 @@ def _load_tz():
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
+def _load_i18n():
+    spec = importlib.util.spec_from_file_location("fcb_i18n_scheduler", os.path.join(ROOT, "i18n.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 tzone = _load_tz()
+i18n = _load_i18n()
+
+
+def tr_cfg(cfg, key, **kw):
+    return i18n.tr(i18n.language(cfg), key, **kw)
+
+
 def word(tk, status): return tk.present.status_word("schedule", status, tk.LANG)
 def split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x and x not in ("无", "-", "—")]
 
@@ -811,7 +823,7 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
 
 
 def watchdog():
-    """bridge 每拍写 state/heartbeat；超过 300 秒（5 分钟）没更新就用机器人身份私聊主人一次，恢复了再说一声。"""
+    """bridge 每拍写 state/heartbeat；超过 300 秒（5 分钟）没更新就用机器人身份私聊主人一次，恢复了再说一声。假 IM 实例只写日志，不起真 lark-cli。"""
     with open(os.path.join(ROOT, "config.json")) as f: cfg = json.load(f)
     st_p = os.path.join(ROOT, "state", "watchdog.json")
     try:
@@ -825,11 +837,16 @@ def watchdog():
     down, msg = age > 300, None
     if down and not st.get("alerted"): msg = f"{cfg.get('name', '机器人')}的服务 {int(age // 60)} 分钟没心跳了，定时任务和后台任务都停着。去终端看看服务。"
     elif not down and st.get("alerted"): msg = f"{cfg.get('name', '机器人')}的服务恢复了。"
-    if msg and cfg.get("owner_open_id"):
+    fake = bool(((cfg.get("channels") or {}).get("fake") or {}).get("enabled"))
+    if msg and fake:
+        print(tr_cfg(cfg, "fakeim.watchdog_skip", msg=msg), flush=True)
+    elif msg and cfg.get("owner_open_id"):
         subprocess.run(["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", cfg["owner_open_id"], "--text", msg],
                        capture_output=True, timeout=60)
-        os.makedirs(os.path.dirname(st_p), exist_ok=True)
-        fsio.write_json(st_p, {"alerted": down, "at": time.time()})
+    else:
+        return
+    os.makedirs(os.path.dirname(st_p), exist_ok=True)
+    fsio.write_json(st_p, {"alerted": down, "at": time.time()})
 
 
 if __name__ == "__main__":

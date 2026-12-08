@@ -1002,6 +1002,8 @@ def should_handle(ev):
 
 
 def dispatch(ev):
+    if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
+        br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
     if not br.should_handle(ev): return
     mid = ev.get("message_id")
     if not mid: return
