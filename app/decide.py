@@ -124,7 +124,7 @@ def openai(point, facts, options, cfg):
 
 def haiku(point, facts, options, cfg):
     """主人显式选的 haiku 后端（Claude 自己的模型名）。找不到 Claude Code 时按缺前置条件处理，这一次换本机规则。"""
-    exe = _claude_exe()   # 查到的是绝对真实路径，直接拿它起；查不到就报缺前置条件，不退回按名字起
+    exe = agents._exe("claude") if agents else ""   # 查到的是绝对真实路径，直接拿它起；查不到就报缺前置条件，不退回按名字起
     if not exe: raise KeyMissing(_haiku_missing())
     r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
                        input=ASK.format(facts=facts, **ask(point, cfg)), capture_output=True, text=True, timeout=cfg.get("timeout", 60))
