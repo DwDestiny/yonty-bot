@@ -2,7 +2,8 @@
 
 Input:  GitHub 远端 URL、合并请求参数、webhook 的 pull_request payload；进程执行器由调用方注入
 Output: RepoRef、MergeRequest、ReviewEvent、动作模板和只读 CI 命令能力
-Pos:    app/platforms/ 的平台适配器。MR-C1 只登记能力，不改现有调用处；这里不自己按 PATH 找 gh
+Pos:    app/platforms/ 的平台适配器。建合并请求、查合并状态由 tasks_finish 走这里（MR-C2）；评审、云端克隆的调用处还没换。
+        这里不自己按 PATH 找 gh：命令由这里拼，进程由调用方给的执行器起
 """
 
 import json

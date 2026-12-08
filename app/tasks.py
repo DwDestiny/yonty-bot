@@ -1307,7 +1307,7 @@ WALK_MAX = int(T.get("walk_max") or 1000000)
 BOX_WHY = {}   # 任务号 -> 沙箱为什么没搭成
 
 
-INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json", "docs-agent")
+INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json", "docs-agent", "platforms")
 
 
 ACTING, ACT_LOCK, ACT_MAX = {}, threading.Lock(), 4   # 任务号 -> 正在后台跑的动作数；到上限就先不往后读，下一拍再来

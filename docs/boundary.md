@@ -145,7 +145,7 @@ wecom-cli 带着主人的企微授权（读邮件、文档、日程、微盘）�
 
 - 整机只读（`--ro-bind / /`）。家目录、`/tmp`、`/run/user` 盖成空目录，`docker.sock` 盖掉。
 - 只读放回：仓库（连同它的 `.git`）、范围-读、`~/.claude`、git 配置、PATH 里的目录、每个 `claude` 的真实目录、Python 前缀、`tasks.sandbox_read`。
-- 实例目录盖成空目录，按白名单只读放回（`tasks.py` 的 `INST_KEEP`）：`*.py`、`hooks/`、`roles/`、`actions/`、守则、`config.json`、`claude-settings.json`、`yonty-bot.json`。`inbox/`（主人私聊的附件）、`logs/`、旁听名单、`_tmp/` 和以后新加的文件都看不到。`state` 只放回本任务目录和范围目录。盖上的目录最后变只读，放不进假模块。写在实例目录下的范围-读不放。
+- 实例目录盖成空目录，按白名单只读放回（`tasks.py` 的 `INST_KEEP`）：`*.py`、`hooks/`、`roles/`、`actions/`、`platforms/`（代码平台登记表，沙箱里的 `tasks.py mr` 要导入它）、守则、`config.json`、`claude-settings.json`、`yonty-bot.json`。`inbox/`（主人私聊的附件）、`logs/`、旁听名单、`_tmp/` 和以后新加的文件都看不到。`state` 只放回本任务目录和范围目录。盖上的目录最后变只读，放不进假模块。写在实例目录下的范围-读不放。
 - 可写：工作树；本任务的发件箱 `outbox.jsonl`；自己的会话记录目录；`tasks.sandbox_write`。`~/.claude.json` 换成本任务的副本。`state` 整个只读，锁文件盖成 `/dev/null`（只读文件也能加锁，看得见就能占着锁卡住服务）。进程号命名空间是单独的（`--unshare-pid`）。
 - 投递、动作、设备租约、收件箱回执都写进发件箱（`outbox.py`），服务在箱外办：归属只看是谁的发件箱，不信行里的字段；投递只能给范围里的 `发给`（和只进记录的），动作要在 `范围-动作`、参数合规，设备要在 `范围-设备`；定时运行的命令行投递一律不带主人身份。办完写回执 `outbox.ack.jsonl`（箱里只读），箱里的命令等到回执才说成功，等不到（`tasks.outbox_wait_s`，默认 60 秒）就说“不算办成”、非零退出。一行坏 JSON、类型不对、太长只跳过它自己；同一个请求重放不办两次，动作先记进 `outbox.claim` 再跑，同一拍写两行、跑到一半服务重启后重放都只跑一次。发件箱在单独线程里分批办：每个任务一拍最多 `tasks.outbox_batch_s` 秒（默认 3）、最多 4 个动作同时跑，没办完的留在发件箱里下一拍接着，投递和放行最多等它 1 秒。
 - 服务写状态文件都走 `fsio.py`：随机临时名加 `O_EXCL|O_NOFOLLOW`，再改名换上；追加和加锁也不跟软链接。它是实例状态原子写的唯一入口（要逐级确认父目录的用 `wfpath.write_atomic`）；入口之外自己拼临时名、自己换名的写法由 `tests/test_state_atomic_ratchet.py` 拦。

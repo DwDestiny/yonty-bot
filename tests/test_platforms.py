@@ -464,5 +464,24 @@ class MergedWhyViaPlatformTest(TasksCase):
         self.assertEqual(self.t.platforms.caps('codeup').merge_request_status, False)
 
 
+class RegistryInInstanceTest(TasksCase):
+    """实例里装没装登记表：装了，任务沙箱也看得到它（INST_KEEP）；没装（老实例），哪个 host 都算不支持，查合并状态不添网络查询。"""
+
+    def test_sandbox_whitelist_keeps_the_registry(self):
+        """任务沙箱里的 tasks.py mr 也要导入登记表：INST_KEEP 里有 platforms，_inst_files() 把实例里那一份算进去。"""
+        t = self.load()
+        self.assertIn('platforms', t.INST_KEEP)
+        self.assertIn(str(self.inst / 'platforms'), t._inst_files())
+
+    def test_instance_without_the_registry_treats_every_host_as_unsupported(self):
+        os.unlink(self.inst / 'platforms'); t = self.load(); calls = self.gh_calls()
+        self.assertIsNone(t.platforms)
+        with self.assertRaises(SystemExit) as c: t.create_mr(self.mr_args())
+        self.assertEqual(c.exception.code, 'github.com 还不支持自动建合并请求，把分支名告诉派活人')
+        why = t.merged_why({'id': 't1', 'repo': str(self.repo), 'branch': 'bot/x-1', 'target': ''})
+        self.assertEqual(why, '的分支 bot/x-1 还没合进 main（查过合并请求、提交记录和内容）')
+        self.assertEqual(calls(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

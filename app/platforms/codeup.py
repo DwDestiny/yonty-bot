@@ -1,8 +1,8 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI 和云端克隆能力按现状为无
-Pos:    app/platforms/ 的平台适配器。MR-C1 只登记能力，不改现有调用处
+Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI、合并状态和云端克隆能力按现状为无
+Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
 import json
