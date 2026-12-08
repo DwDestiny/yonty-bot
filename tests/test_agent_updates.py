@@ -1522,6 +1522,28 @@ class SharedInstancesTest(Base):
         self.au.note('agy', ready={'v': '1.6.0', 'bin': rdy, 'steps': []}); self.au.drop_ready('agy')
         self.assertIsNone(self.au.state()['agents']['agy'].get('ready'), '自己的记录照旧丢'); self.assertTrue(os.path.exists(rdy), '别的实例可能正在用这个目录：不删')
 
+    def test_retrying_the_same_version_does_not_touch_the_directory_while_shared(self):
+        """同版重试会挪开、换掉这一版的目录，开头还清暂存目录：别的实例可能正在用它、正在装，共用着一个都不动；只剩本实例时照旧重装、照旧清。"""
+        self.au.fetch_isolated = self.real_fetch; self.au.exe = lambda prog: '/nonexistent/fake-npm'   # 真的那一条：假的 npm、假的 --version
+        def fake_run(cmd, timeout=60, cwd=None):
+            if 'install' in cmd:
+                p = os.path.join(cmd[cmd.index('--prefix') + 1], 'node_modules', '.bin', 'pi'); os.makedirs(os.path.dirname(p))
+                with open(p, 'w') as f: f.write('#!/bin/sh\n')
+                os.chmod(p, 0o755); return 0, 'added 1 package'
+            return (0, 'pi 1.7.0\n') if cmd[1:] == ['--version'] else (0, '')
+        self.au.run = fake_run
+        prog = os.path.join(self.au.iso_dir('pi', '1.7.0'), 'node_modules', '.bin', 'pi'); os.makedirs(os.path.dirname(prog))
+        with open(prog, 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(prog, 0o755); inode = os.stat(prog).st_ino
+        stage = os.path.join(self.au.ISO_BASE, 'pi', '.stage-leftover'); os.makedirs(stage)   # 像是上次装到一半留下的暂存目录（也可能是别的实例正在装的）
+        other = self.other_instance()
+        self.assertEqual(self.au.fetch_isolated('pi', '1.7.0')[:2], ([], ''))
+        why = self.au.fetch_isolated('pi', '1.7.0')[2]; self.assertTrue(why.startswith('1.7.0') and '共用' in why, why)
+        self.assertEqual(os.stat(prog).st_ino, inode, '目录没动'); self.assertTrue(os.path.isdir(stage), '暂存目录也不清')
+        shutil.rmtree(os.path.join(self.au.ISO_BASE, self.au.INSTANCES)); shutil.rmtree(other)   # 只剩这一个实例了
+        self.assertEqual(self.au.fetch_isolated('pi', '1.7.0')[1:], ('1.7.0', ''), '没被钉住：照旧重装')
+        self.assertNotEqual(os.stat(prog).st_ino, inode, '换上了新装的'); self.assertFalse(os.path.isdir(stage), '照旧清掉暂存目录')
+
     def test_claude_code_cleanup_stops_too(self):
         """Claude Code（updates.use_claude 清理，经 bridge 接上的 updates.shared_hold）同一规矩：共用着一个都不删；别的实例的目录没了，照常只留两代。"""
         up, orig = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)

@@ -716,8 +716,10 @@ def fetch_isolated(name, want, lang="zh"):
     iso = (entries().get(name) or {}).get("isolated") or {}
     base = os.path.dirname(iso_dir(name, "0"))
     os.makedirs(base, exist_ok=True)
-    for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录（暂存的、重装时挪开的旧的）：换版本同一时间只有一家在装（rolling 标记），这里清掉是安全的
-        if x.startswith(".stage-") or re.fullmatch(r"\d+\.\d+\.\d+\.old-[0-9a-f]+", x): fsio.rmdir_under(os.path.join(base, x), base, "leftover staging directory")
+    shared = shared_hold()   # 共用这个版本目录的实例不止一个：下面删目录的两处（清暂存目录、同版重装时换掉旧目录）都不做——别的实例可能正在装、正在用
+    if not shared:
+        for x in os.listdir(base):   # 上次装到一半服务停了留下的暂存目录（暂存的、重装时挪开的旧的）：只有本实例在装（rolling 标记），这里清掉是安全的
+            if x.startswith(".stage-") or re.fullmatch(r"\d+\.\d+\.\d+\.old-[0-9a-f]+", x): fsio.rmdir_under(os.path.join(base, x), base, "leftover staging directory")
     root = tempfile.mkdtemp(prefix=".stage-", dir=base)
     try:
         if iso.get("npm"):
@@ -749,6 +751,7 @@ def fetch_isolated(name, want, lang="zh"):
         if os.path.lexists(d):   # 手动重试同一版：这一版的目录已经在。被还没结束的任务钉住、在用的、上一版、查不了，都不动它——删了、换了，钉着它的任务下一轮就不是开工时那一份了
             lv = live(name)
             keep = held_dirs(name, lv)
+            if shared: return [], "", tr("agents.roll.retry_shared", lang, v=got)   # 别的实例在用哪一版、它的任务钉着哪一版这里查不到：拿不准就不换这个目录
             held = pinned_dirs([d])
             if held is None: return [], "", tr("agents.roll.retry_unknown", lang, v=got, why=pins_broken())   # 查不全（有任务记录读不了）：拿不准就不换，说清原因
             if d in keep or d in held: return [], "", tr("agents.roll.retry_held", lang, v=got)
