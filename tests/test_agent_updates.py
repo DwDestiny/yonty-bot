@@ -483,7 +483,8 @@ class WiringTest(Base):
         for _ in range(100):
             if got: break
             time.sleep(0.05)
-        self.assertEqual(got, [({'enabled': True}, sorted(self.conf), True)])
+        # 带的是实例运行中的 updates 配置（config.example.json 的 updates 有什么就带什么，比如 auto_patch），不是写死的一份
+        self.assertEqual(got, [(dict(self.b.CFG['updates']), sorted(self.conf), True)]); self.assertIsNot(got[0][0], self.b.CFG['updates'])
 
     def test_claude_rollback_goes_back_to_previous_dir(self):
         """updates.rollback：有上一版就换回去，没有（或目录没了）返回空串。"""
