@@ -657,7 +657,7 @@ def how_to_answer(r, t, channel):
     if not r.get("need"): return ""
     code = tasks.dl.qid(r["from"], r["q"]) if r.get("q") else r["from"].get("ref") if r["from"].get("task") else None
     if not code: return ""
-    only = f"只认{br.OWNER_NAME}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
+    only = f"只认{br.owner_as(False)}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
     return f"\n（{only}{'引用这条回，或者' if channel == 'feishu' else '回这条就'}发：{code} 你的答复）"
 
 

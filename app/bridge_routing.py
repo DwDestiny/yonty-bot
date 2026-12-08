@@ -414,7 +414,7 @@ def handover(ev, result, errs=None):
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)
-        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.OWNER_NAME}的消息可转，只能写协调留言（标准输入）")
+        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）")
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)

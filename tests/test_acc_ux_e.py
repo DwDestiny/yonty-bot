@@ -216,6 +216,19 @@ class OwnerOnlyAddressing(Base):
                     self.assertNotIn('私下的活', out)
                     self.assertTrue(next_steps(out, cmd), f'拒绝要带一个下一步（请主人办、转告，或用同事能用的命令）：\n{out}')
 
+    def test_handoff_and_answer_notes_name_the_owner_role_not_the_owner_name(self):
+        """转交失败说明、同事会话里“只认谁答复”的提示：都不写主人姓名，只写“主人”这个角色。"""
+        rec = self.b.team.rec_line({'op': 'handoff', 'to': '负责人'})
+        out = self.b.handover(dict(self.e.ev('', chat='oc_m', sender=MATE), message_id='', content=''), rec)
+        self.assertNotIn('小王', out, f'转交说明不写主人姓名：\n{out}')
+        self.assertIn('主人', out, f'转交说明要写“主人”这个角色：\n{out}')
+        task = self.e.task(owner=False, chat='oc_m', chat_type='p2p')
+        t = self.t.load(task['id'])
+        req = {'need': True, 'q': 1, 'from': {'ref': 'x1', 'task': task['id']}, 'kind': '授权', 'to': {'to': '派活人'}}
+        hint = self.b.how_to_answer(req, t, 'feishu')
+        self.assertNotIn('小王', hint, f'同事看到的答复提示不写主人姓名：\n{hint}')
+        self.assertIn('主人', hint, f'同事看到的答复提示写“主人”这个角色：\n{hint}')
+
     def test_owner_private_waits_on_the_owner_with_you(self):
         """主人私聊看一件等自己批准的活：说“等你”，不出现第三人称的主人姓名。"""
         waiting = self.e.task(title='等批准的活', status='pending', turn=0)
