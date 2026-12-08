@@ -752,6 +752,12 @@ class RollTest(Base):
         self.assertEqual(self.iso, [('devin', '3000.17.0'), ('devin', '3000.18.0')]); self.assertEqual(len(guards), 2, '新版本重跑自测')
         self.assertFalse(os.path.exists(b), '丢弃的那一版目录删掉了'); self.assertEqual(self.waiting(), (None, None)); self.assertEqual(self.au.live('devin')['v'], '3000.18.0')
 
+    def test_a_waiting_version_is_installed_and_tested_again_after_the_bot_itself_is_upgraded(self):
+        """自测结果是按那一版 Yonty Bot（它的代码和 deps.json）测的：Yonty Bot 自己升过级，待切换的那一版不算数，重装、重测。"""
+        busy, guards = self.put_off(); v, b = self.waiting(); busy.clear()
+        ok, text = self.au.roll('devin', self.conf, lambda n: [], {'version': '5.4.0'}, self.decide)
+        self.assertTrue(ok, text); self.assertEqual(len(self.iso), 2, '升过级：重装'); self.assertEqual(len(guards), 2, '重跑自测'); self.assertEqual(self.au.live('devin')['v'], '3000.17.0')
+
     def test_skip_drops_the_version_that_was_waiting(self):
         busy, guards = self.put_off(); v, b = self.waiting(); busy.clear()
         self.assertEqual(self.au.skip('devin', self.conf, 'zh')[0], True)

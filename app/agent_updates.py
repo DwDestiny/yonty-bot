@@ -609,7 +609,7 @@ def fetch_isolated(name, want, lang="zh"):
 
 
 def drop_ready(name, rdy=None):
-    """丢掉“已装好待切换”的那一版（又出了更高的版本、主人 skip 了这一版，或者装好的那一份已经不在了）：记录删掉。
+    """丢掉“已装好待切换”的那一版（又出了更高的版本、Yonty Bot 升过级、主人 skip 了这一版，或者装好的那一份已经不在了）：记录删掉。
     独立目录里的版本目录也删掉；Claude Code 的目录归 updates.py 管（它按在用的和上一版留），这里不动。"""
     rdy = rdy if rdy is not None else (state()["agents"].get(name) or {}).get("ready") or {}
     if not rdy: return
@@ -652,7 +652,8 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     同一家同一时间只装一个（claim）：调用方已经认领过（claimed，tick 和 request_update 先认领再交给后台线程）就不再认；别的入口正装着就回“正在更新”。
     “这一版试过了”在开始安装之前就落盘：装到一半服务停了，这一版也不再自动试第二次。
     推迟的那一版记成 ready（“已装好待切换”：这一版的程序、自测每一步的结果）：下一拍只重查在跑的任务，没有就直接换，不重装、不重跑自测；
-    又出了更高的版本、主人 skip 了这一版，或者装好的那一份已经不在了，才丢掉它（drop_ready）重装。"""
+    又出了更高的版本、Yonty Bot 自己升过级（自测结果是按升级前的代码和 deps.json 测的）、主人 skip 了这一版，或者装好的那一份已经不在了，
+    才丢掉它（drop_ready）重装、重测。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
     new = a.get("latest") or ""
@@ -675,10 +676,11 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         held["n"], held["unknown"] = len(busy), bool(unknown)
         steps.append(step_row(tr("agents.step.switch", lang), None, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name), False, "", lang, name))
         return True
+    bot = (meta or {}).get("version") or ""   # 自测结果是按这一版 Yonty Bot 测的：它自己升过级，待切换的那一版要重测
     rdy, held_back = a.get("ready") or {}, False   # held_back：装好了、自测都过，只是切换那一刻不能换
     try:
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) | {new}))
-        if rdy.get("v") == new and rdy.get("bin") and os.path.exists(rdy["bin"]):
+        if rdy.get("v") == new and rdy.get("bin") and rdy.get("bot") == bot and os.path.exists(rdy["bin"]):
             # 已装好待切换（上一拍装好、自测全过，只是切换那一刻这家有任务在跑）：不重装、不重跑自测，只重查在跑的任务，没有就直接换
             steps, got, held["bin"] = list(rdy["steps"]), new, rdy["bin"]
             if not busy_now():
@@ -687,7 +689,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                 if ok: now, done = new, True
                 else: steps.append(step_row(tr("agents.step.switch", lang), False, text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
         else:
-            if rdy: drop_ready(name, rdy)   # 又出了更高的版本，或者装好的那一份已经不在了：丢掉待切换的这一版，照常重装
+            if rdy: drop_ready(name, rdy)   # 又出了更高的版本、Yonty Bot 升过级，或者装好的那一份已经不在了：丢掉待切换的这一版，照常重装、重测
             if name == "claude":
                 def pre(argv):   # 新版还在独立目录里时就测：全过、而且这一刻这家没有在跑的任务，updates.py 才换
                     held["bin"] = argv[0]
@@ -717,7 +719,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
     except Exception as e:
         log.exception("agent roll %s failed", name); steps.append(step_row(tr("agents.step.install", lang), False, f"{type(e).__name__}: {e}"[:200], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
     finally:   # 推迟了就记下“已装好待切换”（ready：这一版的程序、自测每一步的结果），下一拍不重装、不重跑自测；换了、没换成都没这一项
-        note(name, rolling=None, ready={"v": new, "bin": held["bin"], "steps": steps[:-1], "ts": time.time()} if held_back and held["bin"] else None)
+        note(name, rolling=None, ready={"v": new, "bin": held["bin"], "steps": steps[:-1], "bot": bot, "ts": time.time()} if held_back and held["bin"] else None)
     if held_back:   # 装好了、自测都过，只是切换那一刻这家有任务在跑（或者查不了）：不换、不算试过，等它们跑完下一拍再换
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
         record(name, old, old, False, steps, "isolated")
