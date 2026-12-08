@@ -2,7 +2,7 @@
 
 Input:  app/ 下 Python 源码的语法树（git 文件清单）
 Output: unittest 结果
-Pos:    P3 渠道层迁移期的静态棘轮，不是行为测试。判断＝和渠道名比较、或按 wx: 会话键前缀分支；写死＝比较之外把渠道名当值用，同一行几个字面量算一处
+Pos:    P3 渠道层迁移期的静态棘轮，不是行为测试。按字面量逐个计数：判断＝字面量出现在比较、成员判断、条件或正则匹配里（含 wx: 会话键前缀）；写死＝其余把渠道名当值用
 
 用法：
     python3 -m unittest tests.test_channel_name_ratchet
@@ -18,34 +18,57 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import app_python_sources  # noqa: E402
 
 CHANNEL_NAMES = {'feishu', 'wecom'}
-JUDGMENT_BASELINE = 43
-HARD_CODED_BASELINE = 64
+JUDGMENT_BASELINE = 51
+HARD_CODED_BASELINE = 82
 
 
 def scan_source(text):
-    """一份源码的 (判断处数, 写死处数)。写死按行去重：同一行写两个渠道名也是一处写法。"""
+    """一份源码的 (判断字面量数, 写字面量数)。同一个字面量出现几次算几次，不按行、不按写法合并。"""
     tree = ast.parse(text)
     parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
 
-    def inside_compare(node):
+    condition_constants = set()
+    for node in ast.walk(tree):
+        tests = []
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)): tests = [node.test]
+        elif isinstance(node, ast.comprehension): tests = list(node.ifs)
+        for test in tests:
+            for x in ast.walk(test):
+                if isinstance(x, ast.Constant): condition_constants.add(id(x))
+
+    def ancestors(node):
         while id(node) in parents:
             node = parents[id(node)]
-            if isinstance(node, ast.Compare): return True
+            yield node
+
+    def in_compare(node):
+        return any(isinstance(x, ast.Compare) for x in ancestors(node))
+
+    def in_startswith(node):
+        return any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == 'startswith' and node in x.args
+                   for x in ancestors(node))
+
+    def regex_use(node):
+        for x in ancestors(node):
+            if not isinstance(x, ast.Call): continue
+            f = x.func
+            if (isinstance(f, ast.Attribute) and f.attr in ('match', 'search', 'fullmatch', 'compile')
+                    and x.args and x.args[0] is node):
+                return True
         return False
 
-    judgment = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Compare):
-            parts = [node.left] + node.comparators
-            if any(isinstance(x, ast.Constant) and x.value in CHANNEL_NAMES for x in parts): judgment += 1
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'startswith':
-            if any(isinstance(x, ast.Constant) and x.value == 'wx:' for x in node.args): judgment += 1
+    def target(node):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str): return False
+        v = node.value
+        if v in CHANNEL_NAMES or v.startswith('wx:'): return True
+        return ('feishu' in v or 'wecom' in v) and regex_use(node)
 
-    hard_lines = set()
+    judgment = hard = 0
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and node.value in CHANNEL_NAMES and not inside_compare(node):
-            hard_lines.add(node.lineno)
-    return judgment, len(hard_lines)
+        if not target(node): continue
+        if id(node) in condition_constants or in_compare(node) or in_startswith(node) or regex_use(node): judgment += 1
+        else: hard += 1
+    return judgment, hard
 
 
 def scan_app():
@@ -72,11 +95,28 @@ class ChannelNameRatchet(unittest.TestCase):
 
     def test_scanner_counts_contract_shapes(self):
         src = '''\nif ev.get("channel") == "wecom": pass\nif key.startswith("wx:"): pass\nx = {"channel": "feishu", "alt": "wecom"}\ny = ev.get("channel", "feishu") == "feishu"\n'''
-        self.assertEqual((3, 1), scan_source(src))
+        self.assertEqual((4, 2), scan_source(src))
 
-    def test_scanner_counts_each_hard_coded_line_once(self):
+    def test_scanner_counts_each_literal_not_each_line(self):
         src = 'x = ["feishu", "wecom"]\ny = "feishu"\nif c == "feishu": z = "wecom"\n'
-        self.assertEqual((1, 3), scan_source(src))
+        self.assertEqual((1, 4), scan_source(src))
+
+    def test_scanner_counts_comparison_bypass_shapes(self):
+        cases = [
+            'if ch in ("feishu", "wecom"): pass\n',
+            'if ch in {"feishu", "wecom"}: pass\n',
+            'if ch not in ["feishu"]: pass\n',
+            'if ch == "feishu".upper(): pass\n',
+            'if ch == str("wecom"): pass\n',
+            'import re\nif re.match(r"^(feishu|wecom)$", ch): pass\n',
+            'if key[:3] == "wx:": pass\n',
+            'if "wx:" in key: pass\n',
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                j, h = scan_source(src)
+                self.assertGreater(j, 0, f'这种渠道名判断没数到：{src}')
+                self.assertEqual(0, h)
 
 
 if __name__ == '__main__':
