@@ -121,6 +121,29 @@ class ActionPermTest(Base):
         self.assertEqual(self.lines(), [], '收回后批准也不执行')
         self.assertEqual(self.req('p1')['status'], 'pending')
 
+    def test_result_save_failure_after_execution_is_uncertain_and_never_reruns(self):
+        """动作跑完后登记结果失败：这条权限请求标成结果不确定；再 /allow 不再调执行器，也不能说“还没有执行”。"""
+        self.acts.request(self.tk, 'post', {'text': 'a'}, self.me)
+        real, calls = self.acts._save, []
+        def flaky(tk_, xs):
+            calls.append(1)
+            if len(calls) == 1: raise OSError('No space left on device')
+            return real(tk_, xs)
+        self.acts._save = flaky
+        self.addCleanup(setattr, self.acts, '_save', real)
+        out = self.owner('/allow p1')
+        self.assertIn('结果不确定', out)
+        self.assertIn('可能已经办', out)
+        self.assertIn('不会再自动执行', out)
+        self.assertNotIn('还没有执行', out)
+        self.assertEqual(self.lines(), ['POSTED a'])
+        self.assertEqual(self.req('p1')['status'], 'uncertain')
+        again = self.owner('/allow p1')
+        self.assertIn('已经处理过', again)
+        self.assertEqual(self.lines(), ['POSTED a'])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.req('p1')['status'], 'uncertain')
+
     def test_legacy_category(self):
         self.act('fix', script='echo FIX >> posted.txt', category='修补')
         self.act('grantish', script='echo G >> posted.txt', category='授权')
@@ -613,10 +636,31 @@ class ExecutionFailureTest(Base):
 
     def test_impossible_failure_is_final_and_has_next_step(self):
         st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        calls = []
         def impossible(tk, x, yes, why):
+            calls.append(yes)
             return {'failed': True, 'final': True, 'msg': '目标已经不在了', 'next': '重新提交'}
         msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': impossible})
         self.assertIn('标成失败', msg)
         self.assertIn('目标已经不在了', msg)
         self.assertIn('重新提交', msg)
         self.assertEqual(self.req(pid)['status'], 'failed')
+        again, _ = self.P.decide(self.tk, pid, 'once', '主人', {'custom': impossible})
+        self.assertIn('已经处理过', again)
+        self.assertEqual(calls, [True], '已标成失败的请求再批不能重新调执行器')
+        self.assertEqual(self.req(pid)['status'], 'failed')
+
+    def test_executing_state_is_terminal_for_owner_commands(self):
+        """服务在执行器里中断会留下 executing：主人再点允许只得到“已经处理过”，不能靠再批把动作跑第二次。"""
+        st, pid = self.P.ask(self.tk, '改配置', 't', [], {'type': 'custom', 'ref': 'x'}, subject='主控', can_always=False)
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['status'] = 'executing'; x['was'] = 'pending'; x['claimed'] = 1
+            self.P.save(self.tk, d)
+        calls = []
+        def run(tk, x, yes, why): calls.append(yes); return '办好了'
+        msg, x = self.P.decide(self.tk, pid, 'once', '主人', {'custom': run})
+        self.assertIn('已经处理过', msg)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.req(pid)['status'], 'executing')

@@ -3,7 +3,7 @@
 
 Input:  tk 是调用方加载的 tasks 模块；ask() 由各处的申请方调（同事派活、同事建定时、读申请、成员项目外权限、动作、动作登记）；
         decide()、tick() 由 bridge 调，执行器表 execs 由 bridge 传入：{类型: fn(tk, 请求, yes, why) -> 说明}
-Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}, "superseded": [被取代的请求]}。请求的状态：pending 等主人、deciding 正在办、allowed、denied、expired（超时自动拒绝并挂起，还能补批）、superseded（被同键新内容取代，只留审计，不能执行）
+Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}, "superseded": [被取代的请求]}。请求的状态：pending 等主人、deciding 正在定、executing 执行中（服务中断留下的终态，不再自动执行）、uncertain 结果不确定、failed、allowed、denied、expired（超时自动拒绝并挂起，还能补批）、superseded（被同键新内容取代，只留审计，不能执行）
 Pos:    “总是允许”绑在主体上（成员名；主控记“主控”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
 """
 import hashlib, json, os, re, time, unicodedata
@@ -270,6 +270,7 @@ def _claim(tk, pid, now):
         if x["status"] == SUPERSEDED: return None, superseded_text(tk)
         if x["status"] == "deciding": return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，稍等。"
         if x["status"] in ("allowed", "denied"): return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，不用再办。"
+        if x["status"] in ("failed", "executing", "uncertain"): return None, tk.tr("perms.already_processed", pid=pid)
         if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, f"{pid} 超时太久了，作废，要的话让它重新申请。"
         was = x["status"]; x["status"] = "deciding"; x["was"] = was; x["claimed"] = now
         save(tk, d)
@@ -288,8 +289,19 @@ def _finish(tk, pid, **kv):
         return dict(x)
 
 
+def _save_outcome(tk, pid, **kv):
+    """执行器已经返回后写结局。写不进去时把请求留成“结果不确定”（写这一步也失败时，停在此前已落盘的 executing），返回不确定原因。"""
+    try: return _finish(tk, pid, **kv), ""
+    except Exception as e:
+        why = tk.tr("perms.result_save_failed", why=str(e) or tk.tr("perms.unknown_error"))
+        try:
+            y = _finish(tk, pid, status="uncertain", choice=kv.get("choice"), decided_by=kv.get("decided_by"), at=kv.get("at") or time.time(), result=why[:500])
+        except Exception: y = None
+        return y, why
+
+
 def decide(tk, pid, choice, by, execs):
-    """主人选了。先在锁里把请求从等着改成“正在办”（双击、卡片加文字同时到，只有一个办得成），再调执行器。返回 (给主人的话, 请求)。"""
+    """主人选了。先把请求从等着改成“正在定”（双击只有一个办得成）；真要执行前再把“执行中”落盘。返回 (给主人的话, 请求)。"""
     if choice not in CHOICES: return f"选项只有 {'、'.join(CHOICES)}。", None
     now = time.time()
     x, err = _claim(tk, pid, now)
@@ -305,6 +317,14 @@ def decide(tk, pid, choice, by, execs):
         tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
         return superseded_text(tk), y
     fn = execs.get(x["exec"]["type"])
+    if fn and yes:
+        try: _finish(tk, pid, status="executing", executing_at=now)
+        except Exception as e:
+            why_text = str(e) or tk.tr("perms.unknown_error")
+            try: _finish(tk, pid, status=x["was"], result=why_text[:500])
+            except Exception: pass
+            return tk.tr("perms.exec_retry", pid=pid, why=why_text,
+                         allow=tk.present.approval_cmd("allow", pid), deny=tk.present.approval_cmd("deny", pid)), None
     if not fn: msg = {"failed": True, "final": True, "msg": tk.tr("perms.executor_missing"), "next": tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid))}
     else:
         try: msg = fn(tk, x, yes, "主人" + CHOICES[choice])
@@ -314,25 +334,46 @@ def decide(tk, pid, choice, by, execs):
                 tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by, why="generation")
                 return superseded_text(tk), None
             why_text = str(e) or tk.tr("perms.unknown_error")
-            _finish(tk, pid, status=x["was"], result=why_text[:500]); tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
+            try:
+                _finish(tk, pid, status=x["was"], result=why_text[:500])
+            except Exception as save_e:
+                save_why = tk.tr("perms.result_save_failed", why=str(save_e) or tk.tr("perms.unknown_error"))
+                try: y = _finish(tk, pid, status="uncertain", choice=choice, decided_by=by, at=now, result=save_why[:500])
+                except Exception: y = None
+                tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_why[:200])
+                return tk.tr("perms.exec_uncertain", pid=pid, why=save_why), y
+            tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
             return tk.tr("perms.exec_retry", pid=pid, why=why_text,
                          allow=tk.present.approval_cmd("allow", pid), deny=tk.present.approval_cmd("deny", pid)), None
+    if isinstance(msg, dict) and msg.get("uncertain"):
+        why_text = str(msg.get("msg") or tk.tr("perms.unknown_error"))
+        y, save_err = _save_outcome(tk, pid, status="uncertain", choice=choice, decided_by=by, at=now, result=why_text[:500])
+        tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=(save_err or why_text)[:200])
+        return tk.tr("perms.exec_uncertain", pid=pid, why=save_err or why_text), y
     if isinstance(msg, dict) and msg.get("failed"):
         why_text = str(msg.get("msg") or tk.tr("perms.unknown_error"))
-        y = _finish(tk, pid, status="failed", choice=choice, decided_by=by, at=now, result=why_text[:500])
+        y, save_err = _save_outcome(tk, pid, status="failed", choice=choice, decided_by=by, at=now, result=why_text[:500])
+        if save_err:
+            tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
+            return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
         tk.decide("权限请求办失败", id=pid, why=why_text[:200])
         return tk.tr("perms.exec_failed", pid=pid, why=why_text, next=str(msg.get("next") or tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid)))), y
     if isinstance(msg, dict) and msg.get("superseded"):
-        y = _finish(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=str(msg.get("msg") or superseded_text(tk))[:500], superseded_at=now)
+        y, save_err = _save_outcome(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=str(msg.get("msg") or superseded_text(tk))[:500], superseded_at=now)
+        if save_err:
+            tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
+            return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
         tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=by)
         return str(msg.get("msg") or superseded_text(tk)), y
     rule = {"kind": x["kind"], "key": x["key"], "by": by, "at": now, "pid": pid, "agent": x.get("agent"), "fp": fp_of(x)} if choice == "always" else None
-    y = _finish(tk, pid, status="allowed" if yes else "denied", choice=choice, decided_by=by, at=now, result=str(msg)[:500],
-                **({"rule": rule} if rule else {}))
+    y, save_err = _save_outcome(tk, pid, status="allowed" if yes else "denied", choice=choice, decided_by=by, at=now, result=str(msg)[:500],
+                                **({"rule": rule} if rule else {}))
+    if save_err:
+        tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
+        return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
     tk.decide("权限请求定了", id=pid, choice=choice, by=by, late=x["was"] == "expired")
     tail = f"以后{subject_label(tk, x['subject'])}同类的不再问，/perms 里能撤。" if rule else ""
     return f"{pid} {CHOICES[choice]}。{msg}{tail}".strip(), y
-
 
 def tick(tk, execs, now=None):
     """超时的：自动拒绝并挂起（主人 2026-12-05 定）。执行器按“不批”走；挂起请求方由调用方按返回的请求办。返回这一拍超时的请求。"""
