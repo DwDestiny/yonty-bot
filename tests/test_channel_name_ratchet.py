@@ -2,13 +2,16 @@
 
 Input:  app/ 下 Python 源码的语法树（git 文件清单）
 Output: unittest 结果
-Pos:    P3 渠道层迁移期的静态棘轮，不是行为测试。按字面量逐个计数：判断＝字面量出现在比较、成员判断、条件或正则匹配里（含 wx: 会话键前缀）；写死＝其余把渠道名当值用
+Pos:    P3 渠道层迁移期的静态棘轮，不是行为测试。按 str/bytes 常量逐个计数：不分大小写，作为独立词出现的 feishu、wecom，
+        以及常量本身等于 wx 或以 wx: 开头的都计数；判断＝字面量出现在比较、成员判断、条件、match 语句的 case 模式或正则匹配里；
+        写死＝其余把渠道名当值用。已知边界：只数源码里的常量，不追变量拼接、运行时生成这类动态写法（交审查把关）。
 
 用法：
     python3 -m unittest tests.test_channel_name_ratchet
 """
 import ast
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -18,8 +21,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import app_python_sources  # noqa: E402
 
 CHANNEL_NAMES = {'feishu', 'wecom'}
-JUDGMENT_BASELINE = 51
-HARD_CODED_BASELINE = 82
+JUDGMENT_BASELINE = 54
+HARD_CODED_BASELINE = 139
 
 
 def scan_source(text):
@@ -57,17 +60,29 @@ def scan_source(text):
                 return True
         return False
 
-    def target(node):
-        if not isinstance(node, ast.Constant) or not isinstance(node.value, str): return False
-        v = node.value
-        if v in CHANNEL_NAMES or v.startswith('wx:'): return True
-        return ('feishu' in v or 'wecom' in v) and regex_use(node)
+    word = re.compile(r'(?<![A-Za-z0-9_])(?:feishu|wecom)(?![A-Za-z0-9_])', re.IGNORECASE)
+
+    def hits(node):
+        """这个常量里有几处渠道名：feishu/wecom 按独立词逐处数；wx 只数常量本身等于 wx 或以 wx: 开头。str、bytes 都数，不分大小写。"""
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, (str, bytes)): return 0
+        v = node.value.decode('latin1') if isinstance(node.value, bytes) else node.value
+        n = len(word.findall(v))
+        low = v.lower()
+        n += 1 if low == 'wx' or low.startswith('wx:') else 0
+        if not n and '[' in v and regex_use(node):   # 正则里的单字符类仍是静态写法：fei[s]hu 就是 feishu
+            v = re.sub(r'\[([^\]\\])\]', r'\1', v)
+            n = len(word.findall(v))
+        return n
+
+    def in_match_pattern(node):
+        return any(isinstance(x, (ast.MatchValue, ast.MatchSequence, ast.MatchMapping)) for x in ancestors(node))
 
     judgment = hard = 0
     for node in ast.walk(tree):
-        if not target(node): continue
-        if id(node) in condition_constants or in_compare(node) or in_startswith(node) or regex_use(node): judgment += 1
-        else: hard += 1
+        n = hits(node)
+        if not n: continue
+        if id(node) in condition_constants or in_compare(node) or in_startswith(node) or regex_use(node) or in_match_pattern(node): judgment += n
+        else: hard += n
     return judgment, hard
 
 
@@ -100,6 +115,17 @@ class ChannelNameRatchet(unittest.TestCase):
     def test_scanner_counts_each_literal_not_each_line(self):
         src = 'x = ["feishu", "wecom"]\ny = "feishu"\nif c == "feishu": z = "wecom"\n'
         self.assertEqual((1, 4), scan_source(src))
+
+    def test_scanner_counts_case_bytes_wx_and_match_case(self):
+        src = 'if ch.upper() == "FEISHU" and key.startswith("WX:"): pass\nif raw == b"wecom": pass\nmatch ch:\n    case "WeCom":\n        pass\n'
+        self.assertEqual((4, 0), scan_source(src))
+
+    def test_scanner_counts_single_character_regex_classes(self):
+        self.assertEqual((2, 0), scan_source('import re\nif re.fullmatch(r"fei[s]hu|w[e]com", ch): pass\n'))
+
+    def test_scanner_counts_only_independent_words(self):
+        src = 'x = "feishu_bot WECOMIZE"\nif c in "feishu wecom".split(): pass\n'
+        self.assertEqual((2, 0), scan_source(src))
 
     def test_scanner_counts_comparison_bypass_shapes(self):
         cases = [
