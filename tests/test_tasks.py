@@ -1191,9 +1191,10 @@ class TaskTest(unittest.TestCase):
         self.b.config_problem_lines = broken
         try:
             lines = self.b.config_problem_lines_or_error()
-            self.assertEqual(len(lines), 1); self.assertIn('配置护栏检查没跑成', lines[0]); self.assertIn('RuntimeError', lines[0])
+            self.assertEqual(len(lines), 1); self.assertIn('配置体检没跑成，服务已记录', lines[0]); self.assertIn('/status log', lines[0])
+            self.assertNotIn('RuntimeError', lines[0])
             st = self.b.status_text(self.ev('/status', chat_type='p2p'))
-            self.assertIn('配置护栏检查没跑成', st); self.assertIn('RuntimeError', st)
+            self.assertIn('配置体检没跑成，服务已记录', st); self.assertIn('/status log', st); self.assertNotIn('RuntimeError', st)
         finally:
             self.b.config_problem_lines = real
 

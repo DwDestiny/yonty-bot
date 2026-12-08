@@ -37,9 +37,9 @@ def config_problem_lines():
 def config_problem_lines_or_error():
     """配置体检自己出错也不许变成启动 traceback 或 /status 里悄悄没有这一项：记日志，同时把“检查没跑成”摆到主人眼前。"""
     try: return config_problem_lines()
-    except Exception as e:
+    except Exception:
         log.exception("config problem check failed")
-        return [tasks.tr("configproblems.check_error", error=type(e).__name__)]
+        return [tasks.tr("configproblems.check_error")]
 def install_problem_lines():
     """实例里还留着上次被打断的换入日志（服务启动前的回滚没还原干净）：一条一行，说清哪些文件可能是新旧混的、怎么办。
     /status 和启动后给主人的第一条消息共用；只读，不回滚。"""
@@ -49,9 +49,9 @@ def install_problem_lines():
 def install_problem_lines_or_error():
     """这一项自己出错也不许变成启动 traceback 或 /status 里悄悄没有：记日志，同时把“检查没跑成”摆到主人眼前。"""
     try: return install_problem_lines()
-    except Exception as e:
+    except Exception:
         log.exception("install journal check failed")
-        return [tasks.tr("setupjournal.check_error", error=type(e).__name__)]
+        return [tasks.tr("setupjournal.check_error")]
 X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
