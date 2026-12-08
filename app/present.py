@@ -94,7 +94,7 @@ def fmt_duration(seconds, lang):
 
 
 def short_path(path):
-    """实例目录、任务工作树、配置的工作目录和家目录写成主人看得懂的短写；其他路径原样返回。"""
+    """实例目录、任务工作树、配置的工作目录和服务用户的家目录写成主人看得懂的短写；其他路径原样返回。"""
     raw = str(path or "")
     if not raw or not raw.startswith(("/", "~")): return raw
     cfg = _cfg(); lang = _lang(cfg)
@@ -115,7 +115,9 @@ def short_path(path):
     if p == home: return "~"
     if p.startswith(home.rstrip(os.sep) + os.sep): return "~/" + os.path.relpath(p, home)
     m = re.match(r"^/home/[^/]+(?:/(.*))?$", p)
-    if m: return "~" + (("/" + m.group(1)) if m.group(1) else "")
+    if m:
+        label = i18n.tr(lang, "path.other_home")
+        return f"<{label}>" + (("/" + m.group(1)) if m.group(1) else "")
     return p
 
 
