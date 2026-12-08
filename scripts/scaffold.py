@@ -558,7 +558,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
 INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
-               "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
+               "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "agents", "agents/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
 deny += [f"Edit({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -672,7 +672,7 @@ if not IS_MAC:
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
 write_meta(rules_commit, rules_left, RULES_OVERSIZE, HARNESS_LISTS_DROPPED)
-open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
+open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nagents/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:
         r = subprocess.run(NPM, cwd=INST, capture_output=True, text=True)

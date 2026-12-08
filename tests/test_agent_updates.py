@@ -70,7 +70,7 @@ class Base(TB.ProductThreadsCase):
         self.b.agents_running = lambda name: self.running.get(name, [])
         self.iso, self.iso_fail, self.iso_seen, self.extra = [], '', [], []   # extra：独立目录里装出来的各版程序 (家, 路径)
         self.real_fetch = self.au.fetch_isolated; self.au.fetch_isolated = self.fake_fetch_isolated
-        self.au.ISO_BASE = os.path.join(self.dir, 'iso')
+        self.real_iso_base = self.au.iso_base; self.au.iso_base = lambda: os.path.join(self.dir, 'iso')   # 各家的新版装进实例自己的目录（iso_base）；测试换到临时目录
 
     def name_of(self, argv0): return next(n for n, p in list(self.bins.items()) + list(self.orig.items()) + [(n, p) for n, p, _ in self.extra] if os.path.realpath(p) == argv0)
 
@@ -747,10 +747,12 @@ class RollTest(Base):
         inode = os.stat(prog).st_ino
         t = self.e.task(agent='agy', status='waiting'); self.b.tasks.update(t['id'], prog={'agent': 'agy', 'path': os.path.realpath(prog)})   # 钉着这一版的任务还没结束
         def broken(): raise OSError('task store unreadable')
-        for pins in (real_pins, broken):   # 被没结束的任务钉着；查不了
-            self.au.service_pins = pins
-            self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([], '', '1.6.0 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次'))
-            self.assertEqual(os.stat(prog).st_ino, inode, '目录没动')
+        self.au.service_pins = real_pins   # 被没结束的任务钉着
+        self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([], '', '1.6.0 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次'))
+        self.assertEqual(os.stat(prog).st_ino, inode, '目录没动')
+        self.au.service_pins = broken   # 查不了（第三轮审查第 2 条）：同样不重装，原因也说出来
+        self.assertEqual(self.au.fetch_isolated('agy', '1.6.0'), ([], '', '1.6.0 这一版的目录已经在，但查不了哪些任务还钉着它（OSError: task store unreadable），这次不重装；修好以后再发一次'))
+        self.assertEqual(os.stat(prog).st_ino, inode, '目录没动')
         self.au.service_pins = real_pins
         self.au.note('agy', live={'v': '1.5.0', 'bin': self.orig['agy'], 'prev': {'v': '1.6.0', 'bin': prog}})   # 它是上一版：也不动
         self.assertEqual(self.au.fetch_isolated('agy', '1.6.0')[:2], ([], '')); self.assertEqual(os.stat(prog).st_ino, inode)
@@ -1284,6 +1286,143 @@ class TaskPinTest(Base):
         up.pinned_dirs = real   # 服务里 bridge 接上的那一个
         up.use_claude('2.4.0')
         self.assertEqual({v for v, p in bins.items() if os.path.exists(p)}, {'2.3.0', '2.4.0'}, '查得了、没有任务钉着：照常只留两代')
+
+
+class FailClosedTest(Base):
+    """第三轮审查（主幕僚裁定：拿不准就不删、不换，并把原因告诉主人）：版本记录读坏了、有一份任务记录读不出来，都不当空、不删、不换。"""
+
+    def iso_bins(self, name, versions):
+        """独立目录里的几版假程序（测试自己的 iso_base 下）；返回 版本 -> 程序路径。"""
+        out = {}
+        for v in versions:
+            p = os.path.join(self.au.iso_dir(name, v), name); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); out[v] = p
+        return out
+
+    def broken_record(self):
+        """把实例的版本记录写坏（不是 JSON）。"""
+        os.makedirs(os.path.dirname(self.au.F), exist_ok=True)
+        with open(self.au.F, 'w') as f: f.write('{bad json')
+
+    def unreadable(self, tid):
+        """把一份任务记录写坏（不是 JSON）。"""
+        with open(os.path.join(self.b.tasks.tdir(tid), 'task.json'), 'w') as f: f.write('{bad json')
+
+    def test_a_broken_version_record_is_not_read_as_empty_and_never_overwritten(self):
+        """第 1 条：state() 读不出来抛 RecordBroken（以前吞成空记录）；改记录的入口读坏就不写，盘上那一份原样留着（以前下一次写盘就把在用的 live 盖没了）；
+        只读的查法按这个进程最后一次读好的那一份答；清理旧版一个都不删。"""
+        self.au.note('agy', live={'v': '1.6.0', 'bin': self.bins['agy'], 'prev': None}); before = self.au.live('agy')
+        self.broken_record()
+        with self.assertRaises(self.au.RecordBroken): self.au.state()
+        for write in (lambda: self.au.note('agy', checked=1), lambda: self.au.put_top(last=1), lambda: self.au.claim('agy'), lambda: self.au.history({"ts": 1})):
+            with self.assertRaises(self.au.RecordBroken): write()
+        with open(self.au.F) as f: self.assertEqual(f.read(), '{bad json', '坏文件没被盖掉')
+        self.assertEqual(self.au.live('agy'), before, '在用的是哪一版：按最后一次读好的答，不当成没换过')
+        pins = self.iso_bins('agy', ['1.1.0', '1.2.0', '1.6.0'])
+        with self.assertRaises(self.au.RecordBroken): self.au.prune('agy', keep=1)
+        self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, set(pins), '版本记录坏了：不删任何版本目录')
+
+    def test_the_owner_is_told_the_record_is_broken_where_and_what_to_do(self):
+        """第 1 条：服务每一拍先读盘，坏了这一拍什么都不做，私聊主人一条“坏了、在哪、怎么办”，同一次坏法只发一遍；/agents 的命令、/status、列表、卡片按钮也回这句话。"""
+        told, decide = [], lambda kind, **kv: None
+        self.new['pi'] = '1.8.0'; self.have['pi'] = '1.7.0'
+        self.broken_record()
+        for _ in range(3): self.au.tick({'enabled': True}, self.conf, lambda text: told.append(text) or True, decide)
+        self.assertEqual(len(told), 1, '同一次坏法只发一遍')
+        for word in ('坏了', self.au.F, '/agents check'): self.assertIn(word, told[0])
+        self.assertEqual((self.iso, self.fetched), ([], []), '坏了就不查、不开始换版本')
+        self.assertIn(self.au.F, self.au.status_line(self.conf, lang='zh')); self.assertIn('坏了', self.au.list_text(self.conf, lang='zh'))
+        self.assertEqual(self.au.card_rows(self.conf), [], '不出卡片（没有“更新”按钮）')
+        self.assertIn('坏了', self.au.command('/agents check', self.conf, True, lambda n: [], {}, lambda text: told.append(text) or True, decide, lang='zh'))
+        self.assertEqual((self.iso, len(told)), ([], 1), '/agents check 不放后台')
+        ok, why = self.au.request_update('pi', self.conf, lambda n: [], {}, lambda text: told.append(text) or True, decide, lang='zh')
+        self.assertEqual((ok, '坏了' in why), (False, True), '卡片按钮、/agents update 也不开始')
+        os.remove(self.au.F)   # 修好（主人把坏文件挪走）：下一拍照常，再坏再告诉
+        self.au.tick({'enabled': True}, self.conf, lambda text: told.append(text) or True, decide)
+        self.assertFalse(any('坏了' in x for x in told[1:]), '修好以后不再说坏了'); self.assertTrue(self.fetched, '照常查版本')
+
+    def test_the_task_runner_fails_the_task_when_the_record_is_broken(self):
+        """第 1 条：任务 runner 开工前解析在用的程序，版本记录读坏了按失败收尾（走 tasks.update，事件里带原因和办法），不留在 running、不带着拿不准的版本开工。"""
+        tk = self.b.tasks
+        t = self.e.task(agent='claude', status='running'); self.broken_record()
+        tk.run(t['id'])
+        after = tk.load(t['id'])
+        self.assertEqual(after['status'], 'failed'); self.assertNotIn('prog', after, '拿不准是哪一版就不钉、不开工')
+        text = '\n'.join(e['text'] for e in tk.events(t['id']) if e['kind'] == 'failed')
+        self.assertIn('BLOCKED', text); self.assertIn(self.au.F, text); self.assertIn('agents-versions.json', text)
+        with open(self.au.F) as f: self.assertEqual(f.read(), '{bad json', 'runner 不写这份记录')
+
+    def test_an_unreadable_task_record_counts_as_pins_unknown_so_nothing_is_deleted(self):
+        """第 2 条：有一份任务记录读不出来，钉住清单就算查不全（以前 all_tasks 静默跳过它，当成没人钉）：清理旧版一个都不删。"""
+        tk = self.b.tasks
+        pins = self.iso_bins('agy', ['1.1.0', '1.2.0', '1.5.0'])
+        t = self.e.task(agent='agy', status='waiting'); tk.update(t['id'], prog={'agent': 'agy', 'path': os.path.realpath(pins['1.1.0'])})
+        self.assertEqual(self.b.agents_pins(), [os.path.realpath(pins['1.1.0'])])
+        self.au.note('agy', live={'v': '1.5.0', 'bin': pins['1.5.0']})
+        self.unreadable(t['id'])
+        self.assertEqual([x['id'] for x in tk.all_tasks()], [], '别的查法照旧跳过读不出来的')
+        with self.assertRaises(tk.UnreadableTask): tk.all_tasks(strict=True)
+        for hooked in (True, False):   # 服务里（bridge 接的查法）；不在服务里用（agent_updates 自己读任务记录）
+            self.au.service_pins = self.b.agents_pins if hooked else None
+            pins_now, why = self.au.task_pins()
+            self.assertEqual((pins_now, bool(why)), ([], True), '查不全：原因非空')
+            self.assertIsNone(self.au.pinned_dirs([self.au.iso_dir('agy', '1.1.0')]))
+            self.au.prune('agy', keep=1)
+            self.assertEqual({v for v, p in pins.items() if os.path.exists(p)}, set(pins), '拿不准：一个都不删')
+
+    def test_retrying_the_same_version_does_not_reinstall_while_a_task_record_is_unreadable(self):
+        """第 2 条：重装同一版会挪开、删掉旧目录——有一份任务记录读不出来就不知道有没有任务钉着它，不重装，说清原因。"""
+        self.au.fetch_isolated = self.real_fetch
+        self.au.exe = lambda prog: '/nonexistent/fake-npm'   # 假的 npm：装进暂存目录这一步不真跑（同版重试先装进暂存目录，读到版本号才看正式的目录在不在）
+        self.au.run = lambda cmd, timeout=60, cwd=None: (0, 'pi 1.7.0\n') if cmd[1:] == ['--version'] else (0, 'added 1 package')
+        prog = os.path.join(self.au.iso_dir('pi', '1.7.0'), 'node_modules', '.bin', 'pi'); os.makedirs(os.path.dirname(prog))
+        with open(prog, 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(prog, 0o755); inode = os.stat(prog).st_ino
+        t = self.e.task(agent='pi', status='waiting'); self.b.tasks.update(t['id'], prog={'agent': 'pi', 'path': os.path.realpath(prog)})
+        self.unreadable(t['id'])
+        self.assertEqual(self.au.fetch_isolated('pi', '1.7.0')[:2], ([], ''))
+        why = self.au.fetch_isolated('pi', '1.7.0')[2]
+        self.assertEqual(('查不了' in why, 'unreadable' in why), (True, True), why)
+        self.assertEqual(os.stat(prog).st_ino, inode, '目录没动'); self.assertNotIn('pi', self.iso, '没重装')
+
+
+class OwnInstanceDirTest(Base):
+    """第三轮审查第 3 条：各家的新版装进实例自己的目录（<实例目录>/agents/<家>/<版本>/），不跨实例共享——两个实例共用一份时，一个实例按自己的任务清理旧版，
+    会删掉另一个实例的任务正钉着的那一版。老位置（~/.local/share/yonty-bot/<家>/<版本>/）已有的目录不动。"""
+
+    def test_new_versions_go_under_the_instance_dir(self):
+        self.assertEqual(self.real_iso_base(), os.path.join(self.au.ROOT, 'agents'))
+        self.au.iso_base = self.real_iso_base
+        self.assertEqual(self.au.iso_dir('agy', '1.6.0'), os.path.join(self.au.ROOT, 'agents', 'agy', '1.6.0'))
+        self.au.ISO_BASE = '/nonexistent/shared-iso'   # 以前是模块里的一个固定位置（家目录下几个实例共用）：现在不起作用
+        self.assertEqual(self.au.iso_dir('devin', '3000.0.0'), os.path.join(self.au.ROOT, 'agents', 'devin', '3000.0.0'))
+
+    def test_dirs_in_the_old_shared_location_are_left_alone(self):
+        """老位置已有的目录不动：在用的那一版记的是它的路径，照用；清理只看实例自己的目录。还没装过的实例（自己的目录不存在）清理不出错。"""
+        old = {}
+        for v in ('1.1.0', '1.2.0', '1.5.0'):
+            p = os.path.join(self.dir, 'old-share', 'agy', v, 'agy'); os.makedirs(os.path.dirname(p))
+            with open(p, 'w') as f: f.write('#!/bin/sh\n')
+            os.chmod(p, 0o755); old[v] = p
+        self.au.iso_base = self.real_iso_base
+        self.au.note('agy', live={'v': '1.5.0', 'bin': old['1.5.0'], 'prev': {'v': '1.2.0', 'bin': old['1.2.0']}})
+        self.au.prune('agy', keep=1)   # 这个实例自己的目录还没有：不出错
+        self.assertTrue(all(os.path.exists(p) for p in old.values()), '老位置的目录不动')
+        self.assertEqual(self.au.argv0('agy', self.conf['agy']), [os.path.realpath(old['1.5.0'])], '在用的还是老位置的那一版')
+
+    def test_claude_code_versions_go_under_the_instance_dir_too(self):
+        """Claude Code 的独立目录（updates.py 管）同一规矩：装进实例自己的 agents/claude/<版本>/；老位置在用的那一版不动、照用。"""
+        up, orig = self.b.updates, os.environ.get('PATH', ''); self.addCleanup(os.environ.__setitem__, 'PATH', orig)
+        self.assertEqual(up.BASE, os.path.join(up.ROOT, 'agents', 'claude'))
+        self.assertEqual(self.au.iso_dir('claude', '2.2.0'), os.path.join(up.ROOT, 'agents', 'claude', '2.2.0'))
+        old = os.path.join(self.dir, 'old-share', 'claude', '2.1.0', 'node_modules', '.bin')   # 老位置在用的那一版
+        os.makedirs(old); open(os.path.join(old, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(old, 'claude'), 0o755)
+        up.put(claude_bin=old)
+        new = up.claude_exe('2.2.0'); os.makedirs(new); open(os.path.join(new, 'claude'), 'w').write('#!/bin/sh\n'); os.chmod(os.path.join(new, 'claude'), 0o755)
+        up.use_claude('2.2.0')
+        self.assertTrue(os.path.exists(os.path.join(old, 'claude')), '老位置的目录不动')
+        self.assertEqual(self.au.live('claude'), {'v': '2.2.0', 'bin': os.path.join(new, 'claude'), 'prev': None}, '在用的记新位置的那一版；老位置的上一版不当成可退的上一版')
 
 
 PRIVATE = [  # 议题草稿一条都不能带的几类（约定 9）：用户名、群和用户的 ID、凭据路径、实例路径、家目录、聊天内容、任务内容、凭据本身

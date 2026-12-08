@@ -51,7 +51,8 @@ TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": 
          "mcporter": {"npm": "mcporter", "bin": "mcporter"}, "claude": {"pkg": "@anthropic-ai/claude-code", "bin": "claude"},
          "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": "随 yonty-bot 的版本走"}, "gh": {"bin": "gh", "note": "在终端按官方说明装"}}
 KEEP = 2   # Claude Code 独立目录留几个版本
-BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
+BASE = os.path.join(ROOT, "agents", "claude")   # Claude Code 的各版装进 <实例目录>/agents/claude/<版本>/：一个实例一份，不跨实例共享（跟 agent_updates.iso_base 同一个规矩）。
+                                                    # 以前在 ~/.local/share/yonty-bot/claude/<版本>/：那里的目录不动（claude_bin 记的是它的路径，照用），新装的进这里
 pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
 live_note = None   # bridge 加载后放进来（agent_updates.claude_live）：换上的这一版记进 state/agents-versions.json 的 live——在用的版本记在盘上，任务 runner 读盘取，不靠服务起它时的 PATH
 

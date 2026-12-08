@@ -3,7 +3,7 @@
 Input:  服务线程每分钟调 tick()；/agents 及其子命令（check、update、resume、drill、skip、issue，后五个里只有 check 以外都只有主人）；
         app/deps.json 里带 agent 的项（怎么查版本、怎么更新、独立目录装法 isolated、探针 probe）；config.json 的 tasks.agents、updates.enabled、updates.issue_repo
 Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、已装好待切换的那一版 ready、暂停原因、更新历史）、
-        state/agent-update-issues/家-版本.md（议题草稿）、~/.local/share/yonty-bot/<家>/<版本>/（各家的新版）、给主人的提醒、/status 和 /agents 的文字
+        state/agent-update-issues/家-版本.md（议题草稿）、<实例目录>/agents/<家>/<版本>/（各家的新版，Claude Code 在 ~/.local/share/yonty-bot/claude/<版本>/）、给主人的提醒、/status 和 /agents 的文字
 Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
@@ -64,7 +64,11 @@ HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
 ROLL_S = 3 * 3600   # “正在换版本”（独立目录的更新闭环）的标记超过这么久当作服务中途停了，不再拦着
 KEEP = 3            # 每家独立目录留几个版本：在用的和上一版总留着
-ISO_BASE = os.path.expanduser("~/.local/share/yonty-bot")   # 各家的新版各装进 <这里>/<家>/<版本>/（Claude Code 沿用 updates.py 的同名目录）
+def iso_base():
+    """各家的新版各装进 <实例目录>/agents/<家>/<版本>/：一个实例一个目录，不跨实例共享（Claude Code 的目录归 updates.py 管，这里不管它）。
+    以前装在 ~/.local/share/yonty-bot/<家>/<版本>/，同一个系统用户下的几个实例共用一份：一个实例按自己实例的任务清理旧版，会删掉另一个实例的任务正钉着的那一版。
+    老位置已有的目录不动（在用的那一份在记录里记的是它的路径，照用），新装的进这里；钉住清单因此只查本实例就够了。"""
+    return os.path.join(ROOT, "agents")
 ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
 ISSUE_DIR = os.path.join(ROOT, "state", "agent-update-issues")   # 议题草稿：家-版本.md
 
@@ -607,7 +611,7 @@ def acp_probe(argv, need, timeout=60):
 
 
 # ---------- 隔离装新版、自测、过了才换 ----------
-def iso_dir(name, v): return updates.claude_dir(v) if name == "claude" and updates else os.path.join(ISO_BASE, name, v)
+def iso_dir(name, v): return updates.claude_dir(v) if name == "claude" and updates else os.path.join(iso_base(), name, v)
 
 
 def exe(prog): return agent_adapters()._exe(prog)
@@ -741,7 +745,9 @@ def prune(name, keep=KEEP):
     state()   # 版本记录读不出来就不删（RecordBroken）：哪一版在用、哪一版是上一版都拿不准
     lv = live(name)
     hold = {iso_dir(name, x) for x in (lv.get("v"), (lv.get("prev") or {}).get("v")) if x}
-    old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(os.path.dirname(iso_dir(name, "0"))) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]
+    base = os.path.dirname(iso_dir(name, "0"))
+    if not os.path.isdir(base): return   # 这个实例还没装过（老位置的目录不在这里列，不动）
+    old = [iso_dir(name, x) for x in sorted((x for x in os.listdir(base) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)[:-keep]]
     pinned = pinned_dirs(old)
     for d in old:
         if pinned is not None and d not in hold and d not in pinned: shutil.rmtree(d, ignore_errors=True)
@@ -943,9 +949,7 @@ def resume(name, agents_conf):
 # ---------- 看 ----------
 def rows(agents_conf):
     """每家一行数据：给 /agents、/status 和飞书卡片用。只读已存的记录，不查、不跑程序。"""
-    try: d = good()
-    except RecordBroken: d = {"agents": {}, "history": []}   # 坏了、这个进程也没读过好的：列“还没查”，不装、不给按钮；坏的话由 list_text、status_line 说
-    out = []
+    d, out = good(), []   # 版本记录读不出来、这个进程也没读过好的：照抛 RecordBroken（不换成空记录）。给主人看的几个入口（list_text、status_line、card_rows）自己先说坏了
     for n in configured(agents_conf):
         a, ent = d["agents"].get(n) or {}, entries()[n]
         cur, new = a.get("installed") or "", a.get("latest") or ""
@@ -994,7 +998,9 @@ def list_text(agents_conf, lang="zh"):
 
 
 def card_rows(agents_conf):
-    """飞书卡片用的数据：每家一个 {name, label, text, button}，有新版且能更新的才带 button（按钮点下去调 request_update）。"""
+    """飞书卡片用的数据：每家一个 {name, label, text, button}，有新版且能更新的才带 button（按钮点下去调 request_update）。
+    版本记录读不出来就不出卡片（空表：没有按钮就不画）：坏了的话文字那边说（/agents 列表、/status）。"""
+    if broken_why(): return []
     out = []
     for r in rows(agents_conf):
         txt = f"{r['label']} " + (r["installed"] or ("没装好" if r["checked"] else "还没查")) + (f" → {r['latest']}" if r["new"] else "")
