@@ -34,9 +34,7 @@ def tr(key, **kw):
 
 
 def inst_cfg():
-    try:
-        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
-    except (OSError, ValueError): return {}
+    with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒

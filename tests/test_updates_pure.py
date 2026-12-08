@@ -16,6 +16,7 @@ def load(name):
 
 
 U = load('updates')
+U.inst_cfg = lambda: {}   # 纯函数测试没有实例 config.json；语言按默认中文
 
 
 class VerTest(unittest.TestCase):
