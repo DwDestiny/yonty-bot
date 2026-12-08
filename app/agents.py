@@ -518,7 +518,7 @@ def _agy_bash_refs_config(command):
     s = str(command or "")
     if any(d in s for d in AGY_DOTDIRS): return True
     try: parts = shlex.split(s)
-    except ValueError: return False
+    except ValueError: return True   # 命令切不开就往严的方向按提到配置目录拦；误判只是拒绝
     for tok in parts:
         tok = re.sub(r"^\d*>>?", "", tok)
         if any(p in AGY_DOTDIRS for p in os.path.normpath(tok).split(os.sep)): return True
@@ -948,7 +948,7 @@ def _agy_hook_denied(log, step, fp):
     """钩子账里同一个调用号、或同一份完整参数指纹，有没有拒过。账目会话自己写得进去：伪造 deny 只会更严，可以信；伪造 allow 本来就不作凭据。"""
     try:
         with open(log or "", encoding="utf-8") as f: rows = f.readlines()
-    except OSError: return False
+    except OSError: return True   # 钩子账读不出来，就不能证明这次没被拒过：权限应答往严的方向走
     for line in rows:
         row = _agy_hook_row(line)
         if row and row.get("decision") == "deny" and ((step and row.get("step") == step) or (fp and row.get("fp") == fp)): return True
@@ -1126,7 +1126,7 @@ def agy_acp(argv, stdin, stdout):
             try:
                 files = _agy_config_hashes(ws)
                 current = _agy_config_digest(files) if files is not None else ""
-            except (OSError, ValueError): current = ""
+            except (OSError, ValueError): current = "read-error"   # 核不出来就等于不一致：拒绝并取消这一轮
         if not expected or current != expected:
             config_changed[0] = tr("agents.agy_workspace_changed")
         return bool(config_changed[0])
