@@ -2,7 +2,7 @@
 """长任务：派活、审批状态、后台运行、进度事件。
 
 Input:  同目录 config.json；bridge.py 调用本模块的函数；python3 tasks.py run <id>（后台单元的入口）；
-        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res
+        聊天会话用的命令行：send、act、do（标记块从标准输入交给 bridge，3.21）、inbox、res；attach 短名#N 是操作表里的命令，服务核过主人私聊会话的身份才解析出终端接手的命令（见 attach_text）
 Output: state/tasks/<id>/ 下的 task.json（任务状态）、events.jsonl（要发回聊天的事件）、inbox.jsonl（追加指令）、
         stream.log（Claude 原始输出）；state/agents-seen.json（各智能体自报的实际模型）；任务工作树 <tasks.root>/<服务名>/<id>，分支 bot/<短名>-<N>-<月日>
         <id> 是内部句柄（目录名、单元名、FCB_TASK_ID）；对人一律显示“短名#N”：每个项目（仓库）各自从 1 编，见 ref()
@@ -1331,6 +1331,7 @@ def op_cli(name, argv):
     def extra(r):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
+    if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
@@ -1376,6 +1377,26 @@ def op_cli(name, argv):
     if name == "skillhub": return print_wire(skillhub.wire(_me(), req, {"write": False, "caller": me.get("ref") or "task"}))
     try: return out(True, task_op(load(int(me["task"])), name, req))
     except ValueError as e: return out(False, str(e))
+
+def attach_command(t):
+    """终端接手的命令（进任务工作树、接着这个任务的会话）和接不了的原因，两个里总有一个是空的。只读：不改任务状态、不起程序。
+    命令里有完整路径和会话号：只给主人私聊里用（/task info 只在主人私聊里给；tasks.py attach 由服务核过来访进程以后才解析），别处不外露。
+    接不了：对话轮、这家不能在终端接手、没开工、工作树不在了。"""
+    if is_chat_task(t): return "", tr("attach.is_chat", ref=ref(t))
+    a = agent_of(t)
+    if not agents.caps_of(a).get("terminal_handoff"): return "", tr("attach.no_terminal", ref=ref(t), label=getattr(a, "label", "") or t.get("agent") or "")
+    if not t.get("session_started"): return "", tr("attach.not_started", ref=ref(t))
+    if not os.path.isdir(t.get("worktree") or ""): return "", tr("attach.no_worktree", ref=ref(t))
+    return f"cd {shlex.quote(t['worktree'])} && claude --resume {t['session_id']}", ""
+
+def attach_text(s):
+    """终端接手的解析：把 短名#N 解析成接手的命令（attach_command），返回 (命令, 接不了的原因)，两个里总有一个是空的。
+    只给服务在核过来访进程以后调（bridge_marks.box_now）：命令里有完整路径和会话号，只给主人私聊那一轮的主控，别的会话、终端一律不给。"""
+    t, cands = resolve(s)
+    if not t and len(cands) > 1:
+        return "", tr("attach.ambiguous", n=parse_ref(s)[1], shown=tr("misc.join").join(f"{ref(x)}（{cut(x['title'], 20)}）" for x in cands), example=ref(cands[0]))
+    if not t: return "", tr("attach.not_found", ref=s)
+    return attach_command(t)
 
 def cli(cmd, argv):
     if cmd == "inbox":

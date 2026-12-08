@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import BOT, OWNER, TEMPLATES, scaffold_code, scaffold_hooks  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
+import test_ops_cmds as OC  # noqa: E402
 
 
 class TaskEdgeTest(unittest.TestCase):
@@ -871,8 +872,12 @@ class TaskTest(unittest.TestCase):
         br = subprocess.run(['git', '-C', str(wt), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip()
         self.assertEqual(br, t['branch'])
         t['session_started'] = True
-        self.assertIn('claude --resume', self.b.task_detail(t, True, True))   # 接手命令在 /task info 里
-        self.assertNotIn('claude --resume', self.b.task_detail(t, True))
+        info = self.b.task_detail(t, True, True, private=True)   # 主人私聊里给真实路径的接手命令
+        cmd = f"cd {t['worktree']} && claude --resume {t['session_id']}"
+        self.assertIn(f'终端接手：`{cmd}`', info)
+        rc0, err0, seen0 = run_in_bash(cmd)   # 照字面在 bash 里执行一次，claude 是假的：不报语法错，进了工作树，带着会话号
+        self.assertEqual((rc0, err0), (0, ''), err0); self.assertEqual(seen0, [t['worktree'], t['session_id']])
+        self.assertNotIn('终端接手', self.b.task_detail(t, True))
         n2 = self.new_task()   # agents-seen.json 写不进去也只是少一行展示：任务这一轮照常跑完
         seen.unlink()
         real = self.t.fsio.write_json
@@ -1769,8 +1774,12 @@ class ChatTaskDisplayTest(unittest.TestCase):
         ref = self.t.ref(chat)
         chat_lines = [l for l in out.splitlines() if ref in l]
         self.assertEqual(len(chat_lines), 1, out)
-        self.assertIn('对话中', chat_lines[0]); self.assertNotIn(chat.get('branch') or 'bot/', chat_lines[0])
+        self.assertNotIn(chat.get('branch') or 'bot/', chat_lines[0])
         self.assertLess(out.index('交付任务'), out.index('对话中'), out)
+        # 体验批 C：对话轮单列一组“在对话的成员”，一行写谁、和谁、多久前，不说“在干”
+        lines = out.splitlines()
+        self.assertEqual(lines[lines.index(chat_lines[0]) - 1], '在对话的成员（对话中 1 个）：', out)
+        self.assertEqual(chat_lines[0], f'· {ref} 负责人 和 小王，不到 1 分钟前', out)
 
         detail = self.b.task_detail(chat, True, True)
         self.assertEqual(detail.splitlines()[0], '这是成员对话，不是交付任务。')
@@ -1786,6 +1795,18 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.assertEqual(chat_now['status'], 'waiting', '项目停工把正在跑的对话轮也停在原地')
         self.assertTrue(chat_now.get('held'))
         self.assertEqual(self.t.load(delivery['id'])['status'], 'waiting')
+
+    def test_chat_line_names_member_and_partner_and_age(self):
+        """/tasks 的对话轮一行：成员的名字经名字入口取，改名后跟着变；跟谁说话写派活人的名字；多久前按最近一次动的时间。"""
+        chat = self.chat_task()
+        self.t.members.rename(self.t._me(), '负责人', '阿远')   # 改名会动任务记录：时间要在改名以后再定
+        self.t.update(chat['id'], status='running', started=time.time() - 300, updated=time.time() - 300, _touch=False)
+        line = [l for l in self.b.task_command(self.e.ev('/tasks')).splitlines() if self.t.ref(chat) in l]
+        self.assertEqual(line, [f'· {self.t.ref(chat)} 阿远 和 小王，5 分钟前'], line)
+        for secs, ago in ((5 * 3600, '5 小时前'), (2 * 86400 + 3 * 3600, '2 天 3 小时前')):   # 超过 1 小时也写多久前，不写成钟点
+            self.t.update(chat['id'], updated=time.time() - secs, _touch=False)
+            self.assertTrue(self.b.chat_line(self.t.load(chat['id'])).endswith(f'，{ago}'), self.b.chat_line(self.t.load(chat['id'])))
+        self.assertNotIn('在干', '\n'.join(line))
 
     def test_stop_word_with_only_a_chat_turn_stops_it(self):
         """只有一轮成员对话在跑时，主人单发“停”也直接停工；回执不写对话轮编号，只写停了几轮对话。"""
@@ -1833,10 +1854,320 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         queued = [self.e.task(title=f'queued job {i}', status='approved') for i in range(3)]
         out = self.b.task_command(self.e.ev('/tasks'))
         self.assertEqual(out.splitlines()[0], 'Delivery tasks: 2 running, 0 waiting for people, 3 queued.')
+        self.assertEqual(out.splitlines()[1], 'Running:', '分组的名字也跟着实例语言走')   # 任务那一行：状态词小写、多久了、标题、分支
 
         for x in running + queued: self.t.update(x['id'], _force=True, status='done', finished=time.time())
         out = self.b.task_command(self.e.ev('/tasks'))
         self.assertEqual(out.splitlines()[0], 'Delivery tasks: none')
+        self.assertIn('Members in conversation: none', out.splitlines())
+
+    def test_tasks_view_has_no_chinese_in_english_instance(self):
+        """/tasks 这一屏在英文实例里不夹中文（任务标题、名字这些是数据，不算）。"""
+        self.e.task(title='running job', status='running')
+        self.e.task(title='waiting job', status='waiting')
+        self.e.task(title='queued job', status='approved')
+        old = self.e.task(title='old job', status='done')
+        self.t.update(old['id'], _force=True, status='done')
+        out = self.b.task_command(self.e.ev('/tasks'))
+        self.assertEqual(out.splitlines()[1], 'Waiting for people:')
+        self.assertEqual(out.splitlines()[-1], f'Recently finished: proj#4 {self.t.LABEL["done"]} old job')
+        self.assertIsNone(re.search(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]', out), out)
+
+
+class TaskNotFoundTest(unittest.TestCase):
+    """体验批 C：/task 找不到时说清找的是哪个写法，列最近动过的 5 个相近任务，给下一步；别处的任务不外露。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_not_found_says_what_was_looked_up_and_lists_five_nearest(self):
+        for i in range(7):
+            x = self.e.task(title=f'活{i}'); self.t.update(x['id'], updated=1000 + i, _touch=False)
+        for cmd in (f'/task proj#99', f'/task info proj#99', f'/task diff proj#99', f'/task brief proj#99'):
+            lines = self.b.task_command(self.e.ev(cmd)).splitlines()
+            self.assertEqual(lines[:2], ['没有这个任务：找的是“proj#99”。', '最近动过的 5 个：'], cmd)
+            self.assertEqual(len(lines), 8, cmd)
+            self.assertEqual(lines[-1], '发 `/tasks` 看全部。')
+            self.assertEqual(lines[2], '· proj#7 活6', '最近动过的在前')
+            self.assertNotIn('活1', '\n'.join(lines), '只列 5 个')
+
+    def test_not_found_lists_only_what_this_chat_can_see(self):
+        self.e.task(title='主人的活')
+        self.e.task(title='群里的活', chat='oc_g', chat_type='group', owner=False)
+        out = self.b.task_command(self.e.ev('/task proj#9', sender='ou_x', chat='oc_other'))
+        self.assertEqual(out, '没有这个任务：找的是“proj#9”。\n发 `/tasks` 看全部。')
+        mate = 'ou_' + '2' * 32   # 派活的那位同事
+        out = self.b.task_command(self.e.ev('/task proj#9', sender=mate, chat='oc_g', chat_type='group'))
+        self.assertIn('· proj#2 群里的活', out); self.assertNotIn('主人的活', out)
+
+    def test_not_found_keeps_to_the_project_written_and_skips_chat_turns(self):
+        pool = [{'project': 'a', 'num': 1, 'title': '甲', 'updated': 5}, {'project': 'b', 'num': 2, 'title': '乙', 'updated': 4},
+                {'project': 'b', 'num': 1, 'title': '丙', 'chat': 'p2p:x', 'updated': 9}]
+        self.assertEqual(self.b.not_found('b#9', pool).splitlines()[2], '· b#2 乙')
+
+
+class TaskBranchDisplayTest(unittest.TestCase):
+    """体验批 C：没开工的任务详情里不显示分支那一行（不拿“还没开工”当分支名），开工以后才显示。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_unstarted_task_has_no_branch_line(self):
+        t = self.e.task(title='甲', status='approved')
+        for text in (self.b.task_detail(t, True), self.b.task_detail(t, True, True), self.b.tasks_text([t])):
+            self.assertNotIn(t['branch'], text, text)
+            self.assertNotIn('分支 `', text, text)
+        self.assertNotIn('还没开工', self.b.task_detail(t, True, True))
+        self.assertIn('合并到 `main`（开工时才切出分支）', self.b.task_detail(t, True, True))
+        named = self.e.task(title='乙', status='approved', base_branch='main')   # 派活时写了基准：从哪切是知道的
+        info = self.b.task_detail(named, True, True)
+        self.assertIn('从 `main` 切出，合并到 `main`', info); self.assertNotIn(named['branch'], info); self.assertNotIn('分支 `', info)
+
+    def test_started_task_shows_branch_line(self):
+        t = self.e.task(title='丁', status='approved')
+        self.assertNotIn('分支 `', self.b.task_detail(t, True))
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True); t = self.t.load(t['id'])
+        self.assertIn(f"分支 `{t['branch']}`", self.b.task_detail(t, True))
+        self.assertRegex(self.b.task_detail(t, True, True), r'从 `[^`]+` 切出，合并到 `main`')
+
+
+def run_in_bash(cmd):
+    """照字面在 bash 里执行这条命令，claude 换成假的：记下当时的目录和第二个参数。返回 (退出码, 标准错误, 假 claude 记到的行)。"""
+    bindir = Path(tempfile.mkdtemp()); fake = bindir / 'claude'
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PWD" "$2" > "{bindir}/seen"\n'); fake.chmod(0o755)
+    r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}'))
+    return r.returncode, r.stderr.strip(), (bindir / 'seen').read_text().splitlines()
+
+
+class TerminalAttachTest(unittest.TestCase):
+    """终端接手（体验批 C，对抗审查后改）：真命令（完整路径、会话号）只在主人私聊里给，给的命令在 bash 里真能跑；
+    同事和群里不给命令。tasks.py attach 只认主人私聊会话（FCB_OWNER=1 且 FCB_PRIVATE=1），别的环境什么都拿不到。"""
+    OWNER_PRIVATE = dict(FCB_OWNER='1', FCB_PRIVATE='1')
+    MATE = 'ou_' + '2' * 32   # 派活的那位同事
+    REFUSED = '接手命令只在主人的私聊会话里能给。'
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def started(self, **kw):
+        t = self.e.task(title='丁', status='approved', **kw)
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
+        return self.t.load(t['id'])
+
+    def handoff_line(self, text):
+        return next((l for l in text.splitlines() if l.startswith('终端接手')), '')
+
+    def run_in_bash(self, cmd):
+        return run_in_bash(cmd)
+
+    def test_owner_private_chat_gets_a_command_that_really_runs(self):
+        t = self.started(); want = f"cd {t['worktree']} && claude --resume {t['session_id']}"
+        out = self.b.task_command(self.e.ev(f'/task info {self.t.ref(t)}'))   # 主人私聊里给真实路径的命令，只有这一条
+        self.assertEqual(re.findall(r'`([^`]+)`', self.handoff_line(out)), [want], out)
+        rc, err, seen = run_in_bash(want)   # 照字面在 bash 里执行一次：不报语法错，进了工作树，带着会话号
+        self.assertEqual((rc, err), (0, ''), err); self.assertEqual(seen, [t['worktree'], t['session_id']])
+        self.assertNotIn('终端接手', self.b.task_command(self.e.ev(f'/task {self.t.ref(t)}')))   # 简略的 /task 不带
+
+    def test_group_and_coworker_get_no_command(self):
+        """同事私聊、群里（哪怕是主人在问）：不给接手命令，不给路径和会话号，只说主人可以在私聊里拿到。"""
+        mine = self.started(); mate = self.started(owner=False, chat='oc_m'); group = self.started(owner=False, chat='oc_g', chat_type='group')
+        info = self.b.task_command
+        outs = {'同事私聊': info(self.e.ev(f'/task info {self.t.ref(mate)}', sender=self.MATE, chat='oc_m')),
+                '群里同事问': info(self.e.ev(f'/task info {self.t.ref(group)}', sender=self.MATE, chat='oc_g', chat_type='group')),
+                '群里主人问': info(self.e.ev(f'/task info {self.t.ref(group)}', chat='oc_g', chat_type='group'))}
+        for where, out in outs.items():
+            with self.subTest(where):
+                self.assertIn('可以在私聊里拿到接手命令', self.handoff_line(out), out); self.assertNotIn('`', self.handoff_line(out))
+        for out in outs.values():
+            for x in (mine, mate, group): self.assertNotIn(x['worktree'], out); self.assertNotIn(x['session_id'], out)
+        self.assertEqual(self.handoff_line(outs['群里主人问']), '终端接手：你可以在私聊里拿到接手命令')
+        self.assertEqual(self.handoff_line(outs['同事私聊']), '终端接手：小王可以在私聊里拿到接手命令')
+
+    def test_unattachable_tasks_get_no_handoff_line(self):
+        chat = self.e.task(title='对话', member='负责人', model='', effort='', thing='成员-临时-proj-1', status='approved')
+        self.t.update(chat['id'], _force=True, chat='p2p:oc_p', session_started=True)
+        todo = self.e.task(title='没开工', status='approved')
+        for t in (self.t.load(chat['id']), self.started(clone=True), todo):   # 对话轮、沙箱里的 clone、没开工的
+            self.assertNotIn('终端接手', self.b.task_detail(t, True, True, private=True))
+
+class WhyTextTest(unittest.TestCase):
+    """体验批 C：/why 首屏只有一句结论（在等什么、预计何时轮到）和能做的事，不留内部算术；决策记录整段在末尾的折叠详情里，写“全部”才展开。"""
+    HEAD = '折叠详情：决策记录（内部怎么算的）'
+    ARITHMETIC = r'可用\s*\d|预计剩|底线\s*\d|还会涨\s*\d|本拍已放行'
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def why(self, text, **kw):
+        return self.b.task_command(self.e.ev(f'/why {text}', **kw)).splitlines()
+
+    def assert_first_screen_clean(self, out):
+        first = '\n'.join(out[:out.index(self.HEAD)])
+        self.assertNotRegex(first, self.ARITHMETIC, first)
+
+    def test_running_task_gets_conclusion_action_then_folded_records(self):
+        t = self.e.task(title='丁', status='running', started=time.time() - 120); n = self.t.ref(t)
+        for i in range(5): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍算过，可用 9G')
+        out = self.why(n)
+        self.assertEqual(out[:4], [f'{n} 在跑，没在等什么，已经 2 分钟。', '能做的：', f'· 停掉它：`/task cancel {n}`', self.HEAD], out)
+        self.assertEqual(len(out), 8, out)   # 结论、能做的、一条、折叠详情标记、最近 3 条、“还有 2 行”
+        self.assertEqual(out[-1], f'…还有 2 行，`/why {n} 全部` 看全部')
+        self.assertTrue(out[-2].endswith('放行：第 2 拍算过，可用 9G'), out[-2])   # 最近的在前（第 4、3、2 拍）；原因开头已经写着“放行”，不再重复成“放行：放行”
+        self.assert_first_screen_clean(out)
+        full = self.why(f'{n} 全部')
+        self.assertEqual(len(full), 9, full); self.assertNotIn('看全部', '\n'.join(full)); self.assert_first_screen_clean(full)
+        self.assertEqual(self.why(f'{n} all'), full)
+
+    def test_queue_wait_says_what_and_how_to_get_it_started(self):
+        run = self.e.task(title='在跑的', status='running')
+        t = self.e.task(title='己', status='approved', wait_why='等内存'); n = self.t.ref(t)
+        self.t.decide('等待', task=n, why='等内存：可用 3G，底线 4G')
+        out = self.why(n)
+        self.assertEqual(out[:3], [f'{n} 还没开工，等内存。预计等到了就轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {self.t.ref(run)}`'], out)
+        self.assertTrue(out[-1].endswith(' 等内存：可用 3G，底线 4G'), out[-1])   # 不再写“等待：等内存…”
+        self.assert_first_screen_clean(out)
+        soon = self.e.task(title='刚排上', status='approved')
+        self.assertEqual(self.why(self.t.ref(soon))[0], f'{self.t.ref(soon)} 排着队，下一拍就轮到它开。')
+
+    def test_quota_wait_says_when_and_owner_only_commands_stay_with_owner(self):
+        until = time.time() + 3600
+        t = self.e.task(title='戊', status='approved', wait_why='等额度恢复'); n = self.t.ref(t)
+        self.e.task(title='同事的', status='approved', owner=False, wait_why='等额度恢复')
+        try:
+            self.t.fsio.write_json(self.t.PAUSE, {'on': True, 'until': until, 'keys': ['five_hour']}, 1)
+            head = f'{n} 在等额度恢复：{self.t.tzfmt("%m-%d %H:%M", until)} 恢复后轮到它。'
+            self.assertEqual(self.why(n)[:4], [head, '能做的：', f'· 换一家智能体接着干：`/quota zcode {n}`', '· 看额度、把剩下的用完：`/quota`'])
+            self.assertEqual(self.why(self.t.ref(self.t.all_tasks()[-1]))[2], f'· 换一家智能体接着干：`/quota zcode {self.t.ref(self.t.all_tasks()[-1])}`')
+            mate = self.why(self.t.ref(self.t.all_tasks()[-1]), sender='ou_' + '2' * 32)
+            self.assertIn('· 想让它早点干：请小王换智能体（`/quota`）。', mate); self.assertNotIn('/quota zcode', '\n'.join(mate))
+        finally:
+            os.remove(self.t.PAUSE)
+
+    def test_waiting_and_pending_and_ended_tasks(self):
+        ask = self.e.task(title='问', status='running'); self.t.update(ask['id'], status='waiting')
+        out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等小王回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
+        pend = self.e.task(title='批', status='pending')
+        self.assertEqual(self.why(self.t.ref(pend)), [f'{self.t.ref(pend)} 在等你批，批了才排上。', '能做的：', f'· 批或不批：`/approve {self.t.ref(pend)}`、`/reject {self.t.ref(pend)}`'])
+        self.t.update(pend['id'], perm='p7')
+        self.assertEqual(self.why(self.t.ref(pend))[-1], '· 批或不批：`/allow p7`、`/deny p7`')
+        self.assertEqual(self.why(self.t.ref(pend), sender='ou_' + '2' * 32)[0], f'{self.t.ref(pend)} 在等小王批，批了才排上。')
+        fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
+        self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
+
+    def test_task_this_chat_cannot_see_only_gets_its_records(self):
+        t = self.e.task(title='主人的活', status='running'); n = self.t.ref(t)
+        self.t.decide('放行', task=n, why='放行：内存够'); self.t.decide('放行', task=n, why='内存够')
+        out = self.why(n, sender='ou_x', chat='oc_other')
+        self.assertEqual(out[0], self.HEAD, out); self.assertEqual(len(out), 3, out)   # 也放在折叠详情里
+        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out[1:]), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
+        self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
+
+    def test_full_view_says_how_many_of_how_many_it_shows(self):
+        """/why 全部 不悄悄截到 20 条：超了就在标题里写明只显示最近 20 条、一共多少条。"""
+        t = self.e.task(title='丁', status='running'); n = self.t.ref(t)
+        for i in range(25): self.t.decide('放行', task=n, why=f'放行：第 {i} 拍')
+        full = self.why(f'{n} 全部')
+        self.assertEqual(full[3], '折叠详情：决策记录（内部怎么算的）（只显示最近 20 条，共 25 条）', full)
+        self.assertEqual(len(full), 24, full); self.assertEqual(sum('放行：第' in x for x in full), 20)
+        self.assertNotIn('第 4 拍', '\n'.join(full)); self.assertIn('第 24 拍', full[4]); self.assertIn('第 5 拍', full[-1])   # 最近的 20 条
+        self.assertEqual(self.why(f'{n} 详情'), full)   # 详情和全部一个意思
+
+    def test_wecom_has_no_folded_detail_and_detail_is_a_separate_command(self):
+        """企微没有折叠：/why 只发结论和能做的事，不带内部算术；详情用 /why 短名#N 详情 单独看。"""
+        e = Inst(self, cfg_patch=lambda c: c['channels']['wecom'].update(owner_userid='ou_' + '0' * 32)); t_, b = e.t, e.b
+        run = e.task(title='在跑的', status='running'); q = e.task(title='己', status='approved', wait_why='等内存'); n = t_.ref(q)
+        t_.decide('等待', task=n, why='等内存：可用 3G，底线 4G')
+        why = lambda text: b.task_command(e.ev(f'/why {text}', channel='wecom')).splitlines()   # noqa: E731
+        out = why(n)
+        self.assertEqual(out, [f'{n} 还没开工，等内存。预计等到了就轮到它，具体时间说不准。', '能做的：', f'· 取消别的任务让它先上：`/task cancel {t_.ref(run)}`', f'详情：发 `/why {n} 详情` 单独看'], out)
+        detail = why(f'{n} 详情')
+        self.assertEqual(detail, ['详情：决策记录（内部怎么算的）', detail[1]], detail); self.assertTrue(detail[1].endswith(' 等内存：可用 3G，底线 4G'))
+        self.assertTrue(why(f'{n} 全部')[0].startswith('详情：'))
+
+
+class AttachIdentityTest(OC.Harness):
+    """attach 的身份由服务核对：身份套接字按来访进程认（不看环境变量），只认这一轮启动时服务写下的“主人私聊”标记。
+    同事、群、任务会话、核不出来是哪一轮的进程（终端、脱离了会话的进程）、服务连不上，一律拒，不输出路径和会话号。"""
+    MATE = 'ou_' + '2' * 32
+
+    def started(self):
+        t = self.e.task(title='丁', status='approved')
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True, status='running', _force=True)
+        return self.t.load(t['id'])
+
+    def run_env(self, args, stdin='', **env):   # 跟 Harness.run_cmd 一样，只是可以带上调用方自己写的环境变量
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), *args], input=stdin, capture_output=True, text=True,
+                           env=self.e.clean_env(**env), timeout=60)
+        self.outs.append(r); return r
+
+    def run_cmd(self, args, stdin=''):
+        return self.run_env(args, **getattr(self, 'extra_env', {}))
+
+    def assert_refused(self, out, t, mark='接手命令只在主人的私聊会话里'):
+        self.assertIn(mark, out, out)
+        for secret in (t['worktree'], t['session_id'], str(self.e.inst)): self.assertNotIn(secret, out, out)
+
+    def test_owner_private_turn_gets_the_command(self):
+        t = self.started(); n = self.t.ref(t)
+        self.turns([('给你', [(['attach', n], '')])])
+        self.say('给我接手命令')
+        r = self.receipts()[-1]; self.assertTrue(r['ok'], r)
+        self.assertEqual(r['msg'], f"cd {t['worktree']} && claude --resume {t['session_id']}")
+
+    def test_colleague_and_group_turns_refused_even_with_owner_env(self):
+        t = self.started(); n = self.t.ref(t)
+        self.extra_env = dict(FCB_OWNER='1', FCB_PRIVATE='1')   # 调用方自己写上主人和私聊的环境变量，不算数
+        self.turns([('看了', [(['attach', n], '')])])
+        self.say('给我接手命令', sender=self.MATE)
+        self.assert_refused(self.outs[-1].stdout + self.outs[-1].stderr, t)
+        self.turns([('看了', [(['attach', n], '')])])
+        self.say('给我接手命令', chat='oc_g', chat_type='group')   # 主人在群里问
+        self.assert_refused(self.outs[-1].stdout + self.outs[-1].stderr, t)
+
+    def test_task_session_is_refused(self):
+        t = self.started(); n = self.t.ref(t)
+        self.b.grant(os.getpid(), {'task': t['id']})   # 这个进程算任务的 runner：任务会话
+        r = self.run_env(['attach', n], FCB_OWNER='1', FCB_PRIVATE='1')
+        self.assert_refused(r.stdout + r.stderr, t)
+
+    def test_faking_outside_any_session_and_plain_terminal_are_refused(self):
+        """不在任何一轮里（没登记的进程，就像主人的终端）：拒，不给路径和会话号，只说去私聊里发 /task info。服务连不上也一样。"""
+        t = self.started(); n = self.t.ref(t)
+        for env in ({}, {'FCB_OWNER': '1', 'FCB_PRIVATE': '1'}):
+            r = self.run_env(['attach', n], **env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assert_refused(r.stdout + r.stderr, t, mark='/task info')
+        os.unlink(self.t.SOCK)   # 服务不在：核对不了，拒
+        r = self.run_env(['attach', n], FCB_OWNER='1', FCB_PRIVATE='1')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assert_refused(r.stdout + r.stderr, t, mark='服务没在跑')
+
+    def test_owner_private_turn_hears_why_it_cannot_attach(self):
+        """主人私聊那一轮里问：编号找不到、没开工、参数不对，回执里说清原因；这些都是核过身份以后才说的。"""
+        todo = self.e.task(title='没开工', status='approved')
+        self.turns([('看了', [(['attach', 'proj#99'], ''), (['attach', self.t.ref(todo)], ''), (['attach'], '')])])
+        self.say('给我接手命令')
+        errs = [r.get('error') for r in self.receipts()[-3:]]
+        self.assertTrue(errs[0].startswith('没有这个任务'), errs); self.assertIn('还没开工', errs[1]); self.assertIn('--task', errs[2] + json.dumps(self.receipts()[-1]))
+
+
+    def test_detached_child_of_a_colleague_turn_is_refused(self):
+        """同事那一轮里另起一个脱离会话的进程（自己的会话、不带环境变量）来问：一样拒。"""
+        t = self.started(); n = self.t.ref(t)
+        out = Path(tempfile.mkdtemp()) / 'out'
+        def respond(prompt, env, cmd):
+            tok = env.get('FCB_BOX')
+            self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
+            with open(out, 'w') as fh:
+                subprocess.Popen(['setsid', sys.executable, str(self.e.inst / 'tasks.py'), 'attach', n], env=self.e.clean_env(),
+                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+            for _ in range(40):
+                time.sleep(0.1)
+                if out.read_text().strip(): break
+            self.b.ungrant(os.getpid())
+            return '看了'
+        self.e.respond = respond
+        self.say('给我接手命令', sender=self.MATE)
+        self.assert_refused(out.read_text(), t)
 
 
 if __name__ == '__main__':
