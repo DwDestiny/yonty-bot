@@ -675,6 +675,16 @@ def _effective_policy(t):
 MP = _effective_policy(T)   # 生效的模型策略；TIERS、AUTO_ROLES 是它的两个视图
 TIERS, AUTO_ROLES = tuple(MP["tiers"]), tuple(MP["auto_roles"])
 
+def _craft_tier(cr, effort):
+    """画面活的起步档，派活写了思考档 effort。写明 keep_efforts 里的疑难档（缺省 xhigh、max）：起步模型是档位链顶端的模型（缺省 opus）就照写
+    （#113：写了 xhigh 不能被画面活的 medium 盖掉）；不是链顶的模型，疑难档只按封顶表收（疑难档只链顶照写），封顶表没这个模型就用起步档。别的都用起步档。"""
+    m = cr["model"]
+    if effort in cr["keep_efforts"]:
+        if m == MP["tiers"][-1]["model"]: return m, effort
+        if MP["cap"].get(m) in EFFORTS: return cap_tier(m, effort)
+    return m, cr["effort"]
+
+
 def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     """派活时定模型和思考档，返回 {model, effort, auto_model}。本机跑、有验证命令的开发活不听会话写的，先用 sonnet（历史上 19 个这样的活 16 个写了 opus，占 165 美元当量），
     除非主人的话派的、写明“主人指定”。别的活写了听写的、没写用角色模板，但除评审外写 opus 的改成 sonnet high；auto_up 是验证不过、被退回两次可以升档。云端跑的没有自动换人的机会。
@@ -683,14 +693,16 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
     这里说的都是缺省值：档位链、哪些角色由服务定、封顶、哪些角色能从 opus 起步、画面活起步都在 tasks.model_policy（生效的是 MP），见 MODEL_POLICY。"""
     start, allow, cr, fb = MP["tiers"], MP["opus_start"]["allow_roles"], MP["craft"], MP["opus_start"]["fallback"]
     craft = craft and role not in MP["craft_skip_roles"] and cr["model"] in {x["model"] for x in start} and cr["model"] in MODELS   # 画面活起步不对 craft_skip_roles 里的角色用；起步模型不在档位链里、或不在 tasks.models 里就不另起
-    hard = effort if effort in cr["keep_efforts"] else ""   # 画面活写明疑难档的照写的（#113：写了 xhigh 不能被画面活的 medium 盖掉）
+    written = effort   # 会话原来写的思考档：画面活看的是它，不看封顶以后的
     if forced and model or role not in AUTO_ROLES or not verify or ex == "cloud" or not {x["model"] for x in start} <= set(MODELS):
         if not forced:
             model, effort = cap_tier(model or ((roles().get(role) or {}).get("model") or "" if effort else ""), effort)   # 只写思考档的，按角色的模型算
-            if craft: model, effort = cr["model"], hard or cr["effort"]
+            if craft: model, effort = _craft_tier(cr, written)
             elif model == "opus" and role not in allow: model, effort = fb["model"], fb["effort"]   # 手写 opus 只在 opus_start.allow_roles 里的角色照写，别的改成 fallback；要 opus 靠验证不过升档，或主人指定
         return {"model": model, "effort": effort, "auto_model": False, **({"auto_up": True} if not forced and role not in MP["auto_up_skip_roles"] and ex != "cloud" else {})}   # 能不能自动升档只看 auto_up_skip_roles（云端一律不升）
-    return {"model": cr["model"], "effort": hard or cr["effort"], "auto_model": True} if craft else dict(start[0], auto_model=True)
+    if craft: model, effort = _craft_tier(cr, written); return {"model": model, "effort": effort, "auto_model": True}
+    return dict(start[0], auto_model=True)
+
 
 def craft_of(v):
     """派活里“画面:”写的：要看质感的是什么画面。没写、写了不是、照抄了模板的返回空串。"""

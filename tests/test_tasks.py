@@ -2456,6 +2456,29 @@ class ModelPolicyTest(unittest.TestCase):
         self.assertEqual(len(lines), 1); self.assertIn('tasks.model_policy.craft_skip_roles', lines[0])   # 下划线开头的是注释，不报错
         self.assertEqual(policy(_说明='注释').MP, policy_module(self).MP)   # 也不进生效的策略
 
+    def test_craft_hard_efforts_are_capped_off_the_chain_top(self):
+        """审查 4：craft.model 不是档位链顶端的模型时，写明 xhigh、max 也按“只链顶照写”封顶：封顶表有这个模型的降到封顶，没有的用画面活起步档；起步模型就是链顶的照写，主人点名的照旧。"""
+        sonnet_craft = {'model': 'sonnet', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}
+        two = [{'model': 'sonnet', 'effort': 'medium'}, {'model': 'opus', 'effort': 'medium'}]
+        def policy(craft, **kw):
+            return policy_module(self, lambda c: c['tasks'].update(model_policy=dict(kw, craft=craft)))
+        t = policy(sonnet_craft, tiers=two).pick_model
+        self.assertEqual(t('开发', 'npm test', '', '', 'xhigh', craft='宣传片'), {'model': 'sonnet', 'effort': 'high', 'auto_model': True})   # 跟 cap_tier('sonnet', 'xhigh') 一样
+        self.assertEqual(t('产品', '', '', '', 'max', craft='宣传片'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False, 'auto_up': True})
+        self.assertEqual(t('产品', '', '', 'sonnet', 'xhigh', True, craft='宣传片'), {'model': 'sonnet', 'effort': 'xhigh', 'auto_model': False})   # 主人点名的照旧
+        self.assertEqual(t('产品', 'npm test', 'cloud', '', 'xhigh', craft='宣传片'), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})   # 云端不自动升档照旧
+        t = policy(sonnet_craft, tiers=two, cap={}).pick_model   # 封顶表没这个模型：用起步档，不照写
+        self.assertEqual(t('开发', 'npm test', '', '', 'max', craft='宣传片'), {'model': 'sonnet', 'effort': 'medium', 'auto_model': True})
+        self.assertEqual(t('产品', '', '', '', 'xhigh', craft='宣传片'), {'model': 'sonnet', 'effort': 'medium', 'auto_model': False, 'auto_up': True})
+        t = policy(sonnet_craft, tiers=two, cap={'sonnet': 'xhigh'}).pick_model   # 封顶表放行到哪一档就到哪一档
+        self.assertEqual(t('产品', '', '', '', 'max', craft='宣传片'), {'model': 'sonnet', 'effort': 'xhigh', 'auto_model': False, 'auto_up': True})
+        t = policy({'model': 'haiku', 'effort': 'low', 'keep_efforts': ['max']}, tiers=[{'model': 'haiku', 'effort': 'low'}, {'model': 'opus', 'effort': 'medium'}]).pick_model
+        self.assertEqual(t('产品', '', '', '', 'max', craft='宣传片'), {'model': 'haiku', 'effort': 'low', 'auto_model': False, 'auto_up': True})
+        t = policy_module(self).pick_model   # 起步模型就是链顶（缺省）：疑难档照写
+        for hard in ('xhigh', 'max'):
+            self.assertEqual(t('开发', 'npm test', '', 'sonnet', hard, craft='宣传片'), {'model': 'opus', 'effort': hard, 'auto_model': True})
+            self.assertEqual(t('产品', '', '', 'sonnet', hard, craft='宣传片'), {'model': 'opus', 'effort': hard, 'auto_model': False, 'auto_up': True})
+
     def test_two_custom_tiers_replace_the_chain(self):
         """MR-A2 句 3：tiers 改成两档 sonnet low → sonnet high 后，自动起步和 next_tier 只用这两档，不出现 opus。"""
         t = policy_module(self, lambda c: c['tasks'].update(model_policy={'tiers': [{'model': 'sonnet', 'effort': 'low'}, {'model': 'sonnet', 'effort': 'high'}]}))
