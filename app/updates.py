@@ -404,15 +404,20 @@ def pack_name(m, lang_="zh"):
     """包给人看的名字：按实例语言取 pack.json 的 name。"""
     return (m.get("i18n") or {}).get("zh-CN" if lang_ == "zh" else "en-US", {}).get("name") or m.get("id") or ""
 
+def parse_json(text):
+    """解一份 JSON 文本：返回 (内容, 解不了的原因)。"""
+    try: return json.loads(text), ""
+    except ValueError as e: return None, f"{type(e).__name__}: {e}"
+
+def x_y_z(text): return text.strip() if re.fullmatch(r"\d+\.\d+\.\d+", text.strip()) else ""
+
 def version_in(data, json_only=False):
     """上游版本那份内容里的版本号：是 JSON 就读它的 version（json_only 时不是 JSON 的不算，错误页里带着 x.y.z 也不认）；
     不是 JSON 就把整份当版本号文件。两种都只认 x.y.z（去掉首尾空白后从头到尾就是三段数字），别的写法给空串。"""
     text = data.decode("utf-8", "replace")
-    try: d = json.loads(text)
-    except ValueError: d = None
-    if isinstance(d, dict): text = d["version"] if isinstance(d.get("version"), str) else ""
-    elif json_only: return ""
-    return text.strip() if re.fullmatch(r"\d+\.\d+\.\d+", text.strip()) else ""
+    d, _ = parse_json(text)
+    if d is None: return "" if json_only else x_y_z(text)
+    return x_y_z(d["version"]) if isinstance(d, dict) and isinstance(d.get("version"), str) else ""
 
 def pack_latest(up):
     """上游现在的版本号：取 version_url（只认不超大的 JSON、version 是 x.y.z；错误页、别的东西都当查不到）；没写就读仓库里的
