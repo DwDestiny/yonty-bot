@@ -42,14 +42,40 @@ def app_python_sources():
 
 
 
-# ---- 上一个发布版本：退回测试的老代码一律从这里取，不把 origin/main 当上一个版本 ----
+# ---- 上一个发布版本和功能边界：退回测试的老代码一律从这里取，不把 origin/main 当上一个版本 ----
 def _git_ref_commit(repo, ref):
     r = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', '--quiet', ref + '^{commit}'], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ''
 
 
+def _release_tags(repo):
+    r = subprocess.run(['git', '-C', str(repo), 'tag', '--list', 'v[0-9]*'], capture_output=True, text=True)
+    if r.returncode: raise unittest.SkipTest(f'读不到 {repo} 的发布 tag：{(r.stderr or r.stdout).strip()[-200:]}')
+    return [x.strip() for x in r.stdout.splitlines() if re.fullmatch(r'v\d+(?:\.\d+)*', x.strip())]
+
+
+def release_before(feature_version, repo=ROOT):
+    """严格小于 feature_version 的最高版本发布 tag（v 开头的版本号）。按版本号比较，不看 HEAD、不看 git 祖先远近：
+    用来拿“某个功能进来之前”的老代码，例如 release_before('5.1.0') 在 5.1.0 发版后仍返回 v5.0.3。找不到抛 unittest.SkipTest。"""
+    text = feature_version[1:] if feature_version.startswith('v') else feature_version
+    if not re.fullmatch(r'\d+(?:\.\d+)*', text): raise ValueError(f'版本号不是数字点分形式：{feature_version}')
+    want0 = tuple(int(x) for x in text.split('.'))
+    rows = []
+    for tag in _release_tags(repo):
+        if not _git_ref_commit(repo, tag): continue
+        rows.append((tuple(int(x) for x in tag[1:].split('.')), tag))
+    width = max([3, len(want0)] + [len(p) for p, _ in rows])
+    norm = lambda p: p + (0,) * (width - len(p))
+    want = norm(want0)
+    rows = [(norm(p), tag) for p, tag in rows if norm(p) < want]
+    if not rows: raise unittest.SkipTest(f'{repo} 里没有严格小于 v{text} 的发布 tag，拿不到这个功能边界前的代码')
+    return max(rows)[1]
+
+
 def previous_release_ref(repo=ROOT):
-    """从 HEAD 往回找、最近的、不指向 HEAD 本身的发布 tag（v 开头的版本号）。找不到抛 unittest.SkipTest。"""
+    """从 HEAD 往回找、最近的、不指向 HEAD 本身的发布 tag（v 开头的版本号）。找不到抛 unittest.SkipTest。
+    它回答的是“相对当前 HEAD，上一个发布是什么”，只适合真要这个相对关系的测试。兼容、迁移、退回测试要的是
+    “某个功能进来之前”的固定边界时用 release_before(功能版本)：否则这个版本发布后，它会变成新代码，不再是老版本。"""
     def git(*args):
         return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
     head = _git_ref_commit(repo, 'HEAD')

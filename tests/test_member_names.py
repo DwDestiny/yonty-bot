@@ -1622,8 +1622,8 @@ class RefsCheckedAtWrite(AN.WithMax):
 
 # ---------- 约定 8：退回上一个版本 ----------
 class RollbackReads(AlwaysRule, AN.WithMax):
-    """升级到这个版本、改过名、建过成员、派过活、挂过触发器、批过权限之后退回上一个版本：上一个版本的代码读同一份状态，
-    每个成员、任务、触发器、权限都在，还指着原来那个成员。上一个版本用 git worktree 检出最近的发布 tag，用它的 scaffold 生成实例，再把这里的配置和状态拷过去。"""
+    """升级到这个版本、改过名、建过成员、派过活、挂过触发器、批过权限之后退回成员键进来之前的版本：老版本的代码读同一份状态，
+    每个成员、任务、触发器、权限都在，还指着原来那个成员。老版本用 git worktree 检出 release_before('5.1.0')，用它的 scaffold 生成实例，再把这里的配置和状态拷过去。"""
 
     def setUp(self):
         super().setUp()
@@ -1636,7 +1636,7 @@ class RollbackReads(AlwaysRule, AN.WithMax):
 
     def old_version(self):
         repo = TB.ROOT
-        ref = TB.previous_release_ref(repo)
+        ref = TB.release_before('5.1.0', repo)
         wt = tempfile.mkdtemp(prefix="yb-old-")
         self.addCleanup(lambda: subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=repo, capture_output=True))
         r = subprocess.run(["git", "worktree", "add", "--detach", wt, ref], cwd=repo, capture_output=True, text=True)
