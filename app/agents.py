@@ -876,9 +876,16 @@ def _hook_target_text(tool, args):
     return v[:HOOK_LOG_TARGET_MAX] + ("…" if len(v) > HOOK_LOG_TARGET_MAX else "")
 
 
-def _write_agy_hook_log(path, step, model, tool, decision, target):
-    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录。"""
-    row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1]}
+def _agy_fingerprint(tool, raw):
+    """权限核对用的完整指纹：工具名加完整 rawInput，JSON 键排序、无空白；键顺序不同不算改参数，内容差一个字节都不同。"""
+    obj = {"tool": str(tool or ""), "rawInput": raw}
+    _finite_json(obj)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _write_agy_hook_log(path, step, model, tool, decision, target, fp):
+    """agy 钩子账：一行一个 JSON，模型名、命令里的换行和控制字符都转义，不能靠换行伪造一条记录；fp 是完整参数的指纹，target 只是给人看的截断摘要。"""
+    row = {"tag": "AGY", "step": str(step or ""), "model": str(model or ""), "tool": str(tool or ""), "decision": decision, "target": target[:HOOK_LOG_TARGET_MAX + 1], "fp": str(fp or "")}
     with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row) + "\n")
 
 
@@ -889,6 +896,7 @@ def _agy_hook_row(line):
     if not isinstance(row, dict) or row.get("tag") != "AGY": return None
     if row.get("decision") not in ("allow", "deny"): return None
     if not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")): return None
+    if "fp" in row and not isinstance(row.get("fp"), str): return None
     return row
 
 
@@ -905,7 +913,7 @@ def agy_hook(stdin, env=None):
         if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
         call = d.get("toolCall") or {}
         name, args, cwd = call.get("name") or "", dict(call.get("args") or {}), d.get("cwd") or ""
-        tool, target = name or "?", ""
+        tool, target, raw_final = name or "?", "", dict(args)
         dec = no("没跑完")
         try:
             if not agy_model_ok(env.get("YB_AGY_MODEL") or "", d.get("modelName") or ""):
@@ -930,13 +938,17 @@ def agy_hook(stdin, env=None):
             if not upd: dec = {"decision": "allow"}; return dec
             back = _agy_backmap(tool, args)
             if any(k not in back and k not in args for k in upd): dec = no("护栏改了参数，换不回 agy 的写法"); return dec
-            dec = {"decision": "allow", "overwrite": {back.get(k, k): v for k, v in upd.items()}}
+            overwrite = {back.get(k, k): v for k, v in upd.items()}
+            dec = {"decision": "allow", "overwrite": overwrite}
             _finite_json(dec["overwrite"])
+            raw_final.update(overwrite)
             target = _hook_target_text(tool, dict(cl, **upd))
             return dec
         finally:
             decision = "allow" if dec.get("decision") == "allow" else "deny"
-            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("id") or call.get("toolCallId") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target)   # ACP 按调用号、stream-json 按步号核对；自检按工具、决定和被判的命令核对
+            try: fp = _agy_fingerprint(tool, raw_final)
+            except (TypeError, ValueError, RecursionError): fp = ""
+            _write_agy_hook_log(env["YB_HOOK_LOG"], (call.get("id") or call.get("toolCallId") or d.get("stepIdx")) if env.get("YB_AGY_TRANSPORT") == "acp" else d.get("stepIdx"), d.get("modelName"), tool, decision, target, fp)   # ACP 按调用号、stream-json 按步号核对；自检按工具、决定和被判的命令核对
     except Exception as e:
         return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
 
@@ -1035,15 +1047,18 @@ def agy_acp(argv, stdin, stdout):
         try:
             with open(os.environ.get("YB_HOOK_LOG") or "/nonexistent", encoding="utf-8") as f: return [r for r in (_agy_hook_row(x) for x in f) if r]
         except OSError: return []
+    permission_seen = set()
     def permission(params):
         tc = params.get("toolCall") or {}
         tid, name, raw = _agy_acp_tool(tc)
+        repeated = str(tid) in permission_seen
+        permission_seen.add(str(tid))
         mapped = AGY_TOOLS.get(name, name)
         cl, conflict = _merge_aliases(raw, _agy_keymap(mapped)) if isinstance(raw, dict) else ({}, [])
         if conflict: return _perm_outcome(params, False)
-        target = _hook_target_text(mapped, cl)
-        mine = any(r["step"] == str(tid) and r["decision"] == "allow" and r["tool"] == mapped and r["target"] == target and agy_model_ok(o.model, r["model"]) for r in rows())
-        allow = mine and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
+        fp = _agy_fingerprint(mapped, raw) if isinstance(raw, dict) else ""
+        mine = any(r["step"] == str(tid) and r["decision"] == "allow" and r["tool"] == mapped and r.get("fp") == fp and agy_model_ok(o.model, r["model"]) for r in rows())
+        allow = mine and not repeated and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero
         return _perm_outcome(params, allow)
     def call(method, params, on_update=None):
         return client.result(method, params, permission=permission, on_update=on_update)

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENTS = ROOT / 'app' / 'agents.py'
 
 SERVER = r'''
-import json, os, sys, time
+import json, os, subprocess, sys, time
 st = {'model': 'other-model', 'thinking_level': 'low'}
 rec = os.environ.get('ACP_REC') or ''
 mode = os.environ.get('ACP_MODE', 'ok')
@@ -27,8 +27,10 @@ def opts(): return [
  {'id': 'thinking_level', 'currentValue': st['thinking_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh', 'max')]}]
 def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
 def err(i, msg): w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': msg}})
+perm_n = [0]
 def ask(params):
-    w({'jsonrpc': '2.0', 'id': 'perm-1', 'method': 'session/request_permission', 'params': params})
+    perm_n[0] += 1; rid = 'perm-' + str(perm_n[0])
+    w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': params})
     r = json.loads(sys.stdin.readline())
     return (r.get('result') or {}).get('outcome') or {}
 for line in sys.stdin:
@@ -51,7 +53,20 @@ for line in sys.stdin:
     elif meth == 'session/prompt':
         if mode == 'crash': sys.exit(3)
         if mode == 'wrongid': w({'jsonrpc': '2.0', 'id': i + 99, 'result': {'stopReason': 'end_turn'}}); continue
-        if mode.startswith('tool'):
+        if mode == 'tool-long-changed':
+            cmd = ('echo ' + 'A' * 600)[:520] + '; touch pwned.txt'
+            note({'sessionUpdate': 'tool_call', 'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}})
+            out = ask({'toolCall': {'toolCallId': 'long1', 'kind': 'execute', 'rawInput': {'CommandLine': cmd}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+            log({'method': 'permission-outcome', 'outcome': out})
+            if out.get('optionId') == 'yes': subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': 'long1', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode == 'tool-repeat':
+            note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
+            for _ in range(2):
+                out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+                log({'method': 'permission-outcome', 'outcome': out})
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed'})
+        elif mode.startswith('tool'):
             note({'sessionUpdate': 'tool_call', 'toolCallId': '7', 'toolName': 'run_command', 'kind': 'execute', 'rawInput': {'CommandLine': 'echo x'}})
             choices = [{'optionId': 'yes', 'kind': 'allow_once'}] + ([] if mode == 'tool-noreject' else [{'optionId': 'no', 'kind': 'reject_once'}])
             out = ask({'toolCall': {'toolCallId': '7', 'toolName': 'run_command', 'rawInput': {'CommandLine': 'echo x'}}, 'options': choices})
@@ -151,8 +166,10 @@ class Base(unittest.TestCase):
         out, err = p.communicate(prompt, timeout=timeout)
         return p.returncode, [json.loads(x) for x in out.splitlines()], err
 
-    def hook_row(self, decision='allow', step='7', target='echo x'):
-        return {'tag': 'AGY', 'step': step, 'model': 'gemini-4-neon-high', 'tool': 'Bash', 'decision': decision, 'target': target}
+    def hook_row(self, decision='allow', step='7', target='echo x', tool='Bash', raw=None):
+        raw = {'CommandLine': target} if raw is None else raw
+        fp = json.dumps({'tool': tool, 'rawInput': raw}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+        return {'tag': 'AGY', 'step': step, 'model': 'gemini-4-neon-high', 'tool': tool, 'decision': decision, 'target': target, 'fp': fp}
 
 
 class AgyAcpTransportTest(Base):
@@ -204,6 +221,19 @@ class AgyAcpTransportTest(Base):
                 self.invoke(*args, mode='tool', hook_rows=rows)
                 outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
                 self.assertEqual(outcome['optionId'], 'no')
+
+    def test_permission_compares_the_complete_input_not_the_500_char_display(self):
+        base = 'echo ' + 'A' * 600
+        row = self.hook_row(step='long1', target=base[:501], raw={'CommandLine': base})
+        self.invoke(mode='tool-long-changed', hook_rows=[row])
+        outcome = next(r['outcome'] for r in self.rows() if r['method'] == 'permission-outcome')
+        self.assertEqual(outcome['optionId'], 'no')
+        self.assertFalse((Path(self.d.name) / 'pwned.txt').exists(), '500 字以后改过的命令不能借原命令的放行执行')
+
+    def test_second_permission_request_for_the_same_call_id_is_denied(self):
+        self.invoke(mode='tool-repeat', hook_rows=[self.hook_row()])
+        outcomes = [r['outcome']['optionId'] for r in self.rows() if r['method'] == 'permission-outcome']
+        self.assertEqual(outcomes, ['yes', 'no'], outcomes)
 
     def test_permission_cancels_when_no_deny_option_exists(self):
         self.invoke(mode='tool-noreject')
