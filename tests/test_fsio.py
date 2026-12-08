@@ -240,6 +240,14 @@ class PatchJsonTest(unittest.TestCase):
         self.assertEqual(json.loads(out)['nested'], {'y': 2, 'x': 1})
         self.assertEqual(json.loads(out)['tail'], {'甲': '乙'})
 
+    def test_missing_keys_are_appended_without_reformatting_existing_members(self):
+        self.p.write_text('{\n  "a": 1,\n\n  "nested": {"x": 1}\n}\n', encoding='utf-8')
+        F.patch_json(self.p, {'nested': {'y': 2}, 'tail': {'甲': '乙'}})
+        out = self.p.read_text(encoding='utf-8')
+        self.assertIn('"a": 1,\n\n  "nested"', out)
+        self.assertEqual(json.loads(out)['nested'], {'x': 1, 'y': 2})
+        self.assertEqual(json.loads(out)['tail'], {'甲': '乙'})
+
     def test_symlink_writes_real_file_and_keeps_its_mode(self):
         real = self.d / 'real.json'; real.write_text('{"a": 1}\n', encoding='utf-8'); os.chmod(real, 0o640)
         link = self.d / 'link.json'; os.symlink(real, link)
@@ -288,6 +296,18 @@ class PatchJsonTest(unittest.TestCase):
             self.assertTrue(F.patch_json(self.p, {'timezone': 'UTC'}))
         out = json.loads(self.p.read_text(encoding='utf-8'))
         self.assertEqual(out['owner_note'], 'concurrent'); self.assertEqual(out['timezone'], 'UTC')
+    def test_delete_removes_only_named_keys_and_can_undo_an_append_byte_for_byte(self):
+        text = '{\n  "a": 1,\n\n  "nested": {"x": 1}\n}\n'
+        self.p.write_text(text, encoding='utf-8')
+        F.patch_json(self.p, {'nested': {'y': 2}, 'tail': 3})
+        self.assertEqual(json.loads(self.p.read_text(encoding='utf-8'))['nested'], {'x': 1, 'y': 2})
+        F.patch_json(self.p, {'nested': {'y': F.DELETE}, 'tail': F.DELETE})
+        self.assertEqual(self.p.read_text(encoding='utf-8'), text)
+
+    def test_delete_first_middle_last_and_all_members_stays_valid(self):
+        self.p.write_text('{\n  "first": 1,\n  "middle": 2,\n  "last": 3\n}\n', encoding='utf-8')
+        F.patch_json(self.p, {'first': F.DELETE, 'middle': F.DELETE, 'last': F.DELETE})
+        self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {})
 
 
 if __name__ == '__main__': unittest.main()

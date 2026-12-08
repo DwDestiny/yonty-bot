@@ -8,6 +8,15 @@ Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和�
 """
 import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
+
+class _Delete:
+    def __deepcopy__(self, memo): return self
+
+
+DELETE = _Delete()   # patch_json 的 updates 里用它当值：删掉这个键（回滚用；JSON 本身没有“删除”这个值）
+
+TMP_TAIL = ".tmp"   # write() 临时名的结尾，只在这里定；别的模块要认出自己写了一半的临时文件（setupjournal.clear_tmp）从这里取，不另写一遍
+
 _MOD = []
 
 
@@ -39,7 +48,7 @@ def write(path, text, mode=0o666, _checked=False):
     """写到同目录的随机临时名，再换上去。目标是软链接时换掉的是链接本身，不写它指的文件。调用方先建好上级目录。
     state/ 下的 json、jsonl 落盘前先过 check_state（write_json 已经核过的传 _checked）。"""
     if not _checked: check_state(path, text)
-    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
@@ -138,7 +147,8 @@ def _jmerge(old, updates):
     if isinstance(old, dict) and isinstance(updates, dict):
         out = dict(old)
         for k, v in updates.items():
-            out[k] = _jmerge(out.get(k), v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
+            if v is DELETE: out.pop(k, None)
+            else: out[k] = _jmerge(out.get(k), v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
         return out
     return copy.deepcopy(updates)
 
@@ -174,18 +184,45 @@ def _jpatch_text(text, updates):
     unit = _jindent(text)
     edits = []
 
+    def delete_runs(node, indices):
+        """要删的成员按连续段换成文本区间。删中间/末尾时连同前一个逗号删；删开头一段时连同后一个逗号删。"""
+        entries = node["entries"]
+        indices = sorted(set(indices))
+        runs = []
+        for i in indices:
+            if not runs or i != runs[-1][-1] + 1: runs.append([i])
+            else: runs[-1].append(i)
+        for run in runs:
+            first, last = entries[run[0]], entries[run[-1]]
+            if run[0] > 0:
+                pos = first["key_start"] - 1
+                while pos > node["start"] and text[pos] in " \t\r\n": pos -= 1
+                if text[pos] == ",": yield pos, last["value"]["end"]
+            elif run[-1] == len(entries) - 1:
+                yield first["key_start"], last["value"]["end"]
+            else:
+                end = last["value"]["end"]
+                comma = _jws(text, end)
+                if comma < len(text) and text[comma] == ",": end = _jws(text, comma + 1)
+                else: end = comma
+                yield first["key_start"], end
+
     def patch_obj(node, current, upd, depth):
-        missing = []
+        missing, deleting = [], []
         for key, val in upd.items():
-            found = [m for m in node["entries"] if m["key"] == key]
+            found = [i for i, m in enumerate(node["entries"]) if m["key"] == key]
+            if val is DELETE:
+                if found: deleting.append(found[-1])
+                continue
             if not found:
                 missing.append((key, val)); continue
-            member, old = found[-1], (current or {}).get(key)
+            member, old = node["entries"][found[-1]], (current or {}).get(key)
             child = member["value"]
             if isinstance(val, dict) and isinstance(old, dict) and child.get("kind") == "object":
                 patch_obj(child, old, val, depth + 1)
             elif not _jsame(old, val):
                 edits.append((child["start"], child["end"], _jrender(val, depth + 1, unit)))
+        for a, b in delete_runs(node, deleting): edits.append((a, b, ""))
         if not missing: return
         pad = (" " * unit if isinstance(unit, int) else unit) * (depth + 1)
         closepad = (" " * unit if isinstance(unit, int) else unit) * depth
@@ -225,7 +262,7 @@ _NO_EXPECT = object()
 def _write_exact_mode(path, text, mode):
     """write() 的同类写法，但换上去之前把权限调成和原文件完全一样；patch_json 专用。
     patch_json 在本线程登记了读到的原文时，换上之前再核一次；不一致就不换，交给调用方按新内容重试。"""
-    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try: os.fchmod(fd, mode)
@@ -246,7 +283,7 @@ def _write_exact_mode(path, text, mode):
 
 def patch_json(path, updates):
     """只改 JSON 对象里 updates 点名的键，别的字节（缩进、空行、键顺序）原样留下。
-    updates 里值是对象且原值也是对象时递归补；没写的键不碰。路径是软链接时写它指向的真文件，权限保持原样；文件不存在时按 0600 新建。
+    updates 里值是对象且原值也是对象时递归补；没写的键不碰；值是 DELETE 时删掉这个键。路径是软链接时写它指向的真文件，权限保持原样；文件不存在时按 0600 新建。
     每次调用都在写前重新读文件，调用方不要拿旧对象自己拼整份再写；读到换之间文件变了就按新内容重算重试。返回有没有真的写。"""
     if not isinstance(updates, dict): raise TypeError("patch_json updates must be a dict")
     path = os.fspath(path)

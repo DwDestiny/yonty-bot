@@ -2,7 +2,7 @@
 """按 config.json 生成或更新一个 IM 机器人实例（飞书、企业微信，可同时启用）。
 
 Input:  实例目录（里面要有 config.json，样例见 app/config.example.json）
-Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务；macOS: launchd plist）；
+Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务，起 bridge 之前先用 ExecStartPre 调 scripts/recover_install.py 按换入日志回滚；macOS: launchd plist）；
         启用企微时另写 wecom_gateway.mjs、package.json 并安装 @wecom/aibot-node-sdk
 Pos:    Yonty Bot 的生成器
 用法:   python3 scaffold.py <实例目录> [--rules | --rules-done] [--no-npm] [--confirm-cross-im]
@@ -30,24 +30,13 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-
-def _load_tz():
-    p = os.path.join(T, "tz.py")
-    spec = importlib.util.spec_from_file_location("tz_scaffold", p)
+def _load_app(name):
+    p = os.path.join(T, name + ".py")
+    spec = importlib.util.spec_from_file_location("scaffold_" + name, p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
-
-tzone = _load_tz()
-
-
-def _load_fsio():
-    p = os.path.join(T, "fsio.py")
-    spec = importlib.util.spec_from_file_location("fsio_scaffold", p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-
-
-fsio = _load_fsio()
-
+tzone = _load_app("tz")
+fsio = _load_app("fsio")
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
 def die(*errs):
     sys.stderr.write("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs) + "\n")
@@ -74,6 +63,11 @@ except BlockingIOError:
     print("这个实例有另一个 scaffold 在跑，等它做完", flush=True); fcntl.flock(_lock, fcntl.LOCK_EX)
 except OSError: pass   # 这种文件系统不支持锁
 CFG = load_object(CFG_FILE, CFG_HINT)   # 等锁时可能改过
+# 上次被打断的换入（向导换进实例到一半被杀）会在实例里留下换入日志：拿到锁后先按日志只用 rename 回滚到换入前，还原不了就不动实例
+_sj, _i18n = _load_app("setupjournal"), _load_app("i18n")
+_jt = lambda key, **kw: _i18n.tr("zh", key, **kw)
+if _sj.recover(INST, print, lambda text: print(text, file=sys.stderr, flush=True), _jt)[1]:
+    sys.exit(_jt("setup.journal_unrecovered") + "\n" + _jt("setup.journal_unrecovered_how"))
 META_FILE = os.path.join(INST, "yonty-bot.json")
 META = load_object(META_FILE, "这是生成记录，从备份恢复；没有备份就删掉它重跑") if os.path.lexists(META_FILE) else {}
 INSTALLED = bool(META)   # 装好过的实例：/upgrade 也走这里，以前放得过去的问题只警告，不让升级失败
@@ -334,7 +328,7 @@ if TZ_WRITE:
 
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
-CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json")
+CODE = ("bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json")
 HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
          "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 
@@ -371,6 +365,11 @@ def build_release():
     os.rename(d, os.path.join(rel, name))
     return name
 
+def write_meta(rules_commit="", rules_left=(), rules_oversize=""):
+    write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": rules_oversize, "service": SLUG,
+                                        "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
+
+
 RELEASE = build_release()
 try: _prev = os.path.basename(os.readlink(os.path.join(INST, "current")))
 except OSError: _prev = ""
@@ -378,6 +377,8 @@ swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
 for f in CODE + ("hooks", "workflows", "docs-agent"):
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
+# current 和 scaffold-meta 同步换到新 release：后面任何一步中断，回读到的版本指针都是一致的
+write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "")
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
 _rels = sorted(os.listdir(os.path.join(INST, "releases")))   # 以点开头的是没做完的半成品，排最前
 for x in _rels[:-3] + [x for x in _rels[-3:] if x.startswith(".")]:
@@ -503,7 +504,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "review.py", "i18n.py", "present.py", "tz.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -572,12 +573,17 @@ if IS_MAC:
 """)
     print(f"服务文件：{svc}\n安装：mkdir -p ~/Library/LaunchAgents && ln -sf {shlex.quote(svc)} ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.{SLUG}.plist")
 else:
+    # 起服务之前先按换入日志回滚（上次向导把文件换进实例到一半被杀）；只用标准库的 scripts/recover_install.py，不走实例里的 current。
+    # 前面的 - ：脚本没了、没还原干净都不挡服务启动，原因那一行写在系统日志里；
+    # 没还原干净时日志留在实例里，bridge 启动后读得到：启动后给主人的第一条消息和 /status 里说清哪些文件可能是新旧混的、怎么办
+    recover = os.path.join(ROOT, "scripts", "recover_install.py")
     open(svc, "w").write(f"""[Unit]
 Description=Feishu Claude bot {CFG['name']}
 After=network-online.target
 
 [Service]
 WorkingDirectory={INST}
+ExecStartPre=-{PY} {recover} {INST}
 ExecStart={PY} {INST}/bridge.py
 Environment=PATH={path_env}
 Restart=always
@@ -612,8 +618,7 @@ if not IS_MAC:
                 f"WorkingDirectory={INST}\nEnvironment=PATH={path_env}\nExecStart={PY} {os.path.join(INST, 'scheduler.py')} watchdog\n")
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
-write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": RULES_OVERSIZE, "service": SLUG,
-                                    "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)]}, ensure_ascii=False, indent=1))
+write_meta(rules_commit, rules_left, RULES_OVERSIZE)
 open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:

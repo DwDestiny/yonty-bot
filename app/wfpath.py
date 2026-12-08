@@ -558,23 +558,23 @@ def _fsio():
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
-def write_atomic(path, text, create_parent=False):
+def write_atomic(path, text, create_parent=False, mode=None):
     """在确认过的父目录里写随机临时文件并 renameat 落位；父路径任何一级软链接都拒绝。
-    state/ 下的 json、jsonl 落盘前先过 fsio.check_state（成员引用字段的核对，和 fsio.write 是同一个）。"""
-    if "/state/" in str(path).replace(os.sep, "/") and str(path).endswith((".json", ".jsonl")):
-        _fsio().check_state(path, text if isinstance(text, (str, bytes)) else str(text))
-    pfd, name = parent_fd(path, create=create_parent)
+    state/ 下的 json、jsonl 落盘前先过 fsio.check_state（成员引用字段的核对，和 fsio.write 是同一个）。
+    现有文件是软链、硬链接（st_nlink > 1）或非普通文件也拒（check_target）；mode 为 None 的新文件按 umask，和 open 一样。"""
+    _state_check(path, text)
+    try: pfd, name = parent_fd(path, create=create_parent)
+    except ValueError as e: raise WriteRefused("symlink" if "symlink" in str(e) else "missing", str(path), str(e)) from None
     token = f".{name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     data = text if isinstance(text, bytes) else str(text).encode("utf-8")
     try:
-        try:
-            st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
-            if stat.S_ISLNK(st.st_mode): raise ValueError(f"final path is a symlink: {name}")
-        except FileNotFoundError: pass
+        check_target(pfd, name, str(path))
         fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o666, dir_fd=pfd)
         try:
+            if mode is not None: os.fchmod(fd, mode)
             off = 0
             while off < len(data): off += os.write(fd, data[off:])
+            check_target(pfd, name, str(path))
             os.rename(token, name, src_dir_fd=pfd, dst_dir_fd=pfd)
         finally: os.close(fd)
     except Exception:
@@ -583,6 +583,176 @@ def write_atomic(path, text, create_parent=False):
         raise
     finally:
         os.close(pfd)
+
+
+class WriteRefused(ValueError):
+    """逐级写入助手拒绝了一次写入或改权限。kind：symlink（某一级是软链，where 是那一级、detail 是它指向哪里）、hardlink（现有文件有硬链接，
+    detail 是 st_nlink）、notfile（那一级不是普通文件）、notdir（该是目录的那一级不是目录）、missing（父目录不存在且没让建）。
+    给人看的文字由调用方按 kind 翻译，这里只有机器可读的原因。"""
+
+    def __init__(self, kind, where, detail=""):
+        super().__init__(f"{kind}: {where}" + (f" ({detail})" if detail else ""))
+        self.kind, self.where, self.detail = kind, where, detail
+
+
+def rel_parts(rel):
+    """相对路径拆成各级；空段和 . 丢掉，.. 和 NUL 不要（助手只在根下面走，不出去）。"""
+    raw = os.fspath(rel)
+    if "\0" in raw: raise ValueError("path contains NUL")
+    if os.path.isabs(raw): raise ValueError("path must be relative to its root: " + raw)
+    parts = [x for x in raw.replace(os.sep, "/").split("/") if x not in ("", ".")]
+    if any(x == ".." for x in parts): raise ValueError("path must stay below its root: " + raw)
+    return parts
+
+
+def _lstat_at(fd, name):
+    """fd 下这一项的 lstat；没有这一项返回 None（存在性看目录清单，stat 自己出错照常抛）。"""
+    if name not in os.listdir(fd): return None
+    return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+
+def _mkdir_if_absent(fd, name, mode):
+    """fd 下建一级目录；已经有了（别人刚建出来）就接着用它，返回 False 的只有建完又看不见的。"""
+    try: os.mkdir(name, mode, dir_fd=fd)
+    except FileExistsError: return os.path.isdir(name, dir_fd=fd) and not os.path.islink(name, dir_fd=fd)
+    return True
+
+
+def _open_refused(fd, name, shown, e):
+    """逐级打开时 os.open 报错：按这一项现在的样子说清是软链还是不是目录（都不是就把系统的原因原样带上）。"""
+    try: st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except OSError: return WriteRefused("missing", shown, e.strerror or type(e).__name__)
+    if stat.S_ISLNK(st.st_mode): return WriteRefused("symlink", shown, os.readlink(name, dir_fd=fd))
+    return WriteRefused("notdir" if not stat.S_ISDIR(st.st_mode) or e.errno == errno.ENOTDIR else "missing", shown, e.strerror or type(e).__name__)
+
+
+def open_rel(root_fd, rel, create=False, mode=0o755):
+    """从已经打开的 root_fd（实例根这类已经确认过的目录）逐级打开一个相对路径，返回（最后一级目录的 fd, 逐级的展示路径）。
+    任何一级是软链都拒（WriteRefused("symlink")，说清是哪一级、指向哪里）；该是目录的一级不是目录也拒；create=True 时缺一级建一级。"""
+    flags = dir_open_flags()
+    fd, stack = os.dup(root_fd), []
+    try:
+        for part in rel_parts(rel):
+            shown = "/".join(stack + [part])
+            st = _lstat_at(fd, part)
+            if st is None:
+                if not create: raise WriteRefused("missing", shown)
+                if not _mkdir_if_absent(fd, part, mode): raise WriteRefused("missing", shown)   # 建了却看不见（刚被删掉）：按不存在报
+                st = _lstat_at(fd, part)
+            if st is not None and stat.S_ISLNK(st.st_mode): raise WriteRefused("symlink", shown, os.readlink(part, dir_fd=fd))
+            if st is not None and not stat.S_ISDIR(st.st_mode): raise WriteRefused("notdir", shown)
+            try: nxt = os.open(part, flags, dir_fd=fd)
+            except OSError as e:
+                raise _open_refused(fd, part, shown, e) from None
+            os.close(fd); fd = nxt; stack.append(part)
+        return fd, "/".join(stack)
+    except BaseException:
+        os.close(fd); raise
+
+
+def parent_rel(root_fd, rel, create=False):
+    """root_fd 下 rel 的父目录逐级打开。返回（父目录 fd, 最后一段名字, 这个文件的展示路径）；调用方负责关 fd。"""
+    parts = rel_parts(rel)
+    if not parts: raise ValueError("path has no final component")
+    fd, _ = open_rel(root_fd, "/".join(parts[:-1]), create=create)
+    try: return fd, parts[-1], "/".join(parts)
+    except BaseException: os.close(fd); raise
+
+
+def check_target(pfd, name, where):
+    """要改写或改权限的现有文件：软链、硬链接（st_nlink > 1，别的名字可能在实例外）、目录/管道/设备都拒。返回它的 stat；不存在返回 None。"""
+    st = _lstat_at(pfd, name)
+    if st is None: return None
+    if stat.S_ISLNK(st.st_mode): raise WriteRefused("symlink", where, os.readlink(name, dir_fd=pfd))
+    if not stat.S_ISREG(st.st_mode): raise WriteRefused("notfile", where)
+    if st.st_nlink != 1: raise WriteRefused("hardlink", where, f"st_nlink={st.st_nlink}")
+    return st
+
+
+def _state_check(path, text):
+    """state/ 下的 json、jsonl 落盘前先过 fsio.check_state（成员引用字段的核对，和 fsio.write 是同一个）。"""
+    if "/state/" in str(path).replace(os.sep, "/") and str(path).endswith((".json", ".jsonl")):
+        _fsio().check_state(path, text if isinstance(text, (str, bytes)) else str(text))
+
+
+def write_atomic_at(root_fd, rel, text, mode=None, create_parent=False, _checked=False):
+    """在从 root_fd 逐级确认过的父目录里写随机临时文件并 renameat 落位；父路径任何一级软链都拒（WriteRefused，盘上不变）。
+    现有文件是软链、硬链接或非普通文件也拒；mode 为 None 时沿用原文件的权限，原来没有就按 umask。
+    state/ 下的 json、jsonl 落盘前先过 fsio.check_state（和 fsio.write 是同一个；按绝对路径核，write_atomic_under 已经核过的传 _checked）。"""
+    if not _checked: _state_check(rel, text)
+    data = text if isinstance(text, bytes) else str(text).encode("utf-8")
+    pfd, name, shown = parent_rel(root_fd, rel, create=create_parent)
+    token, made = f".{name}.{os.getpid()}.{secrets.token_hex(8)}.tmp", False
+    try:
+        st = check_target(pfd, name, shown)   # 现有文件是软链、硬链接：到这里就拒，临时文件还没建
+        want = stat.S_IMODE(st.st_mode) if (mode is None and st is not None) else mode
+        fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o666, dir_fd=pfd)
+        made = True
+        try:
+            if want is not None: os.fchmod(fd, want)
+            off = 0
+            while off < len(data): off += os.write(fd, data[off:])
+            check_target(pfd, name, shown)   # 写的过程中目标被换成软链或硬链接也不换上去
+            os.rename(token, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+            made = False
+        finally: os.close(fd)
+    except BaseException:
+        if made: os.unlink(token, dir_fd=pfd)   # 清不掉就带着它的原因报出去：临时文件留在盘上比吞掉错误好认
+        raise
+    finally: os.close(pfd)
+
+
+def _fchmod_in(pfd, name, shown, mode):
+    """在已经逐级确认过的父目录里改一个文件的权限：O_NOFOLLOW 打开，在句柄上 fchmod。软链、硬链接（会连实例外同一个 inode 一起改）、非普通文件都拒。"""
+    check_target(pfd, name, shown)
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=pfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode): raise WriteRefused("notfile", shown)
+        if st.st_nlink != 1: raise WriteRefused("hardlink", shown, f"st_nlink={st.st_nlink}")
+        os.fchmod(fd, mode)
+    finally: os.close(fd)
+
+
+def fchmod_at(root_fd, rel, mode):
+    """改 root_fd 下一个现有普通文件的权限：逐级打开父目录，O_NOFOLLOW 打开文件，在句柄上 fchmod；不跟着任何软链走。"""
+    pfd, name, shown = parent_rel(root_fd, rel)
+    try: return _fchmod_in(pfd, name, shown, mode)
+    finally: os.close(pfd)
+
+
+def fchmod_under(root, path, mode):
+    """fchmod_at 的绝对路径写法：path 在 root 下面时从 root 的句柄逐级打开，否则从 / 逐级打开。"""
+    path, root = os.path.abspath(os.fspath(path)), os.path.abspath(os.fspath(root))
+    if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+        rfd = root_fd_of(root)
+        try: return fchmod_at(rfd, os.path.relpath(path, root), mode)
+        finally: os.close(rfd)
+    pfd, name = parent_fd(path)
+    try: return _fchmod_in(pfd, name, path, mode)
+    finally: os.close(pfd)
+
+
+def mkdir_at(root_fd, rel, mode=0o755):
+    """root_fd 下逐级建目录：已有的必须是目录、不是软链。返回展示路径。"""
+    fd, shown = open_rel(root_fd, rel, create=True, mode=mode)
+    os.close(fd); return shown
+
+
+def root_fd_of(path):
+    """一个绝对目录的句柄，当逐级助手的根（实例根、暂存目录的持有目录）。只打开它自己，不跟最后一级的软链。"""
+    return os.open(os.path.abspath(os.fspath(path)), dir_open_flags())
+
+
+def write_atomic_under(root, path, text, mode=None):
+    """write_atomic_at 的绝对路径写法：path 在 root 下面时从 root 的句柄逐级打开（root 自己可能是经软链写到的，不算），否则从 / 逐级打开。"""
+    path, root = os.path.abspath(os.fspath(path)), os.path.abspath(os.fspath(root))
+    if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+        _state_check(path, text)
+        rfd = root_fd_of(root)
+        try: return write_atomic_at(rfd, os.path.relpath(path, root), text, mode=mode, create_parent=True, _checked=True)
+        finally: os.close(rfd)
+    return write_atomic(path, text, create_parent=True, mode=mode)
 
 
 def remove_tree_at(parentfd, name):

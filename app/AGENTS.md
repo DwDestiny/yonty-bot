@@ -57,6 +57,7 @@
 | `rules_size.py` | 规则文件的拼法和字节核对，只有这一处 |
 | `scheduler.py` | 定时任务 |
 | `skillhub.py` | SkillHub 的登记、哈希、挂载、完整性和提示清单 |
+| `setupjournal.py` | 换入日志：生成的文件换进实例的唯一事务记录；`recover()` 先核无软链再按它只用 rename 回滚，向导、`scaffold.py`、服务启动前都先调；日志还在就是没收尾，`leftover_lines()` 给 /status 和启动消息说清哪些文件可能新旧混、怎么办 |
 | `team.py` | 方案、看板、停工、派活闸门：一个版本一个负责人 |
 | `tz.py` | 实例时区的唯一入口：配置优先，其次系统时区，最后 UTC |
 | `updates.py` | 查更新、装更新 |

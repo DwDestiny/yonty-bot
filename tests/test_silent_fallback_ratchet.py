@@ -243,7 +243,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'open_dir_fd', 'pass', 'pass'): 1,
  ('app/wfpath.py', 'remove_tree_at', 'return-default', 'return'): 4,
  ('app/wfpath.py', 'resolved_path', 'return-default', 'return ""'): 1,
- ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 2,
+ ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 1,
  ('app/agents.py', '_agent_dir', 'assign-default', 'rules = ""'): 1,
  ('app/agents.py', '_cat_load', 'assign-default', 'd = {}'): 1,
  ('app/agents.py', '_devin_internal_payload', 'assign-default', 'reason = ""'): 1,
@@ -388,6 +388,11 @@ REGISTRY.update({
     ('app/tz.py', '_read_file', 'return-default', 'return b""'): 1,   # 扫 tzdata 时候选文件刚好不存在：这份按不匹配处理；权限等其它 OSError 会抛出
     ('app/tz.py', '_rule_date', 'return-default', 'return None'): 1,   # POSIX 规则串里的日期规则不合法：这个 TZ 认不出，按探测链继续退；None 是解析阴性的合同
     ('app/tz.py', 'valid_name', 'return-default', 'return False'): 1,   # 这是“能不能加载”的谓词：ZoneInfoNotFoundError/ValueError 的答案是 False，不是失败被吞
+})
+
+# 上手向导的换入日志：两处是正常收尾和正常状态，不是把失败换成本地默认值继续跑（同文件里读不了、删不掉的都抛给调用方报主人）。
+REGISTRY.update({
+    ('app/setupjournal.py', 'read', 'return-default', 'return None'): 1,   # 实例里没有换入日志是正常状态（上次安装收尾干净）：没东西要回滚，不是失败
 })
 
 
