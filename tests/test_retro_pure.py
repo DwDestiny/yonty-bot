@@ -34,7 +34,7 @@ class CausesConfigTest(unittest.TestCase):
     def test_instance_config_drives_retro_and_ops(self):
         import json, shutil
         with tempfile.TemporaryDirectory() as d:
-            for n in ('retro.py', 'ops.py'): shutil.copy(APP / n, Path(d) / n)
+            for n in ('retro.py', 'ops.py', 'i18n.py'): shutil.copy(APP / n, Path(d) / n)
             (Path(d) / 'config.json').write_text(json.dumps({'retro': {'causes': {'CI机器': 'CI 机器出毛病'}}}, ensure_ascii=False), encoding='utf-8')
             def ld(n):
                 sp = importlib.util.spec_from_file_location('c_' + n, Path(d) / (n + '.py')); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m

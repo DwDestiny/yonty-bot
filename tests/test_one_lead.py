@@ -290,7 +290,7 @@ class Craft(TT.Base):
         ts = [dict(id=1, num=1, project='p', status='done', role='开发', model='opus', effort='medium', cost=6, plan='v', lead=True, craft='首屏'),
               dict(id=2, num=2, project='p', status='done', role='排查', model='sonnet', effort='medium', cost=2, plan='v', extra='检查：要分开看'),
               dict(id=3, num=3, project='p', status='done', role='评审', model='opus', effort='medium', cost=2, plan='v', wait_all=True)]
-        out = R.report(R.pick([(t, ev, [], '/nope') for t in ts], {}, 1, now=100), 1)
+        out = R.report(R.pick([(t, ev, [], '/nope') for t in ts], {}, 1, now=100), 1, full=True)
         self.assertIn('用 Opus 的 2 个，占花费 80%；写了“画面:”、从 Opus 起步的 1 个，占花费 60%', out)
         self.assertIn('负责人：1 个', out); self.assertIn('另开：1 个', out); self.assertIn('评审：1 个', out)
 
