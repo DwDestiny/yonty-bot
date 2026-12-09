@@ -1218,23 +1218,22 @@ def inbox_rescue(tid):
     target = members._chat_target(_me(), name)
     if target and target["id"] == tid: target = None
     if not target:
-        first = next((x for x in items if x.get("kind") == "指令"), items[0])
-        title = " ".join((first.get("text") or "").split())[:20] or "收件箱续办"
-        brief = (f"{ref(t)} 已{LABEL.get(t['status'], t['status'])}，它有 {len(items)} 条收件箱条目没读到，服务转到这里。"
-                 "开工先逐条用 tasks.py inbox 取出，按原来的发送人和类别处理；是材料的当材料，是指令的按指令办。")
+        first = next((x for x in items if x.get("kind") == INSTRUCTION_KIND), items[0])
+        title = " ".join((first.get("text") or "").split())[:20] or tr("task.inbox_rescue_title")
+        brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(items))
         try: target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
         except Exception: target = None
         if not target: return 0, None
     moved = 0
     for x in items:
         try:
-            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or "指令",
+            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
                       src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True)
             inbox_mark(tid, [x["n"]], "moved", target["id"])
             moved += 1
         except Exception:
             pass
-    if moved: decide("收件箱转移", task=ref(t), why=f"{moved} 条转到 {ref(target)}")
+    if moved: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_why", n=moved, ref=ref(target)))
     return moved, target if moved else None
 
 def inbox_hint(items, gate=False):

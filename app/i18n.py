@@ -18,6 +18,9 @@ TEXT = {
     "send.too_long": {"zh": "……太长了，后面截掉了。", "en": "…Too long, so the rest was cut off."},
     "send.at_all": {"zh": "@所有人", "en": "@everyone"},
     "task.inbox_moved": {"zh": "收件箱里 {n} 条已转到 {ref}", "en": "{n} unread inbox item(s) moved to {ref}"},
+    "task.inbox_rescue_title": {"zh": "收件箱续办", "en": "Inbox follow-up"},
+    "task.inbox_rescue_brief": {"zh": "{ref} 已{status}，它有 {n} 条收件箱条目没读到，服务转到这里。开工先逐条用 tasks.py inbox 取出，按原来的发送人和类别处理；是材料的当材料，是指令的按指令办。", "en": "{ref} is {status} and had {n} unread inbox item(s), so the service moved them here. At startup, fetch each item with tasks.py inbox and handle it by its original sender and kind: treat notes as material and instructions as instructions."},
+    "task.inbox_rescue_why": {"zh": "{n} 条转到 {ref}", "en": "{n} item(s) moved to {ref}"},
     "feishu.cancelled": {"zh": "（已取消）", "en": " (cancelled)"},
     "feishu.failed": {"zh": "（失败）", "en": " (failed)"},
     "feishu.cancel_why": {"zh": "任务已取消。原因：{why}", "en": "Task cancelled. Reason: {why}"},
@@ -1573,6 +1576,7 @@ PROTOCOL_ALIASES = {
         "schedule_keyed_approved": {"zh": ["定时按键更新批准"], "en": ["keyed schedule update approved"], "legacy": []},
         "schedule_perm_read_failed": {"zh": ["定时权限请求读失败"], "en": ["schedule permission request read failed"], "legacy": []},
         "legacy_scope_refused": {"zh": ["旧范围冻结拒绝"], "en": ["legacy scope freeze refused"], "legacy": []},
+        "inbox_rescue": {"zh": ["收件箱转移"], "en": ["inbox rescue"], "legacy": []},
     },
 }
 

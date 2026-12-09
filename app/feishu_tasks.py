@@ -6,7 +6,7 @@ Input:  lark-cli 的 task.task.update_user_access_v2 事件；任务详情和评
 Output: 交给主控的消息（bridge 排进主人私聊的会话）；飞书任务的执行状态、步骤、评论；state/feishu_tasks.json
 Pos:    bridge.py 的 feishu_task_loop 和 task_loop 用。只接主人建的、没有别的人参与的任务；评论只认主人写的
 """
-import hashlib, json, threading, time
+import hashlib, importlib.util, json, os, threading, time
 
 API = "/open-apis/task/v2"
 DOING, CONFIRM, FINISHED = 2, 3, 4          # 飞书的 agent_task_status：正在执行、待确认、执行完成
@@ -14,6 +14,24 @@ ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")
 SUB_ORDER = ("完成", "进行中", "待验收", "等答复", "排队", "未派", "没做成", "停工", "已取消")
 SUB_OVER = ("完成", "已取消", "不做了")
 GRACE_S = 300                               # 主控回了话、没派出任务，等这么久再标“待确认”；全部做完后等这么久看有没有后续
+_I18N = None
+
+
+def _i18n():
+    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；生产由 bridge 显式传 tasks.tr，这里是直接加载模块时的兜底。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_i18n_feishu_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+    return _I18N
+
+
+def _tr(key, **kw):
+    m = _i18n()
+    try: lang = m.language()
+    except OSError: lang = "zh"
+    return m.tr(lang, key, **kw)
 
 
 class FeishuTasks:
@@ -24,7 +42,7 @@ class FeishuTasks:
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
-        self.tr = tr or (lambda key, **kw: {"feishu.cancelled": "（已取消）", "feishu.failed": "（失败）", "feishu.cancel_why": "任务已取消。原因：{why}", "feishu.fail_why": "任务失败。原因：{why}"}[key].format(**kw))
+        self.tr = tr or _tr
         try:
             with open(self.lists_path, encoding="utf-8") as f: self.lists = json.load(f)
         except (OSError, ValueError): self.lists = {}
