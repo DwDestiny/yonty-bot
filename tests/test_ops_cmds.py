@@ -124,7 +124,6 @@ class Cmds(Harness):
 
     def test_launch_failure_does_not_create_inbox_chain(self):
         """后台单元起不来按失败收：task_tick 不一代接一代地起“收件箱续办”。"""
-        self.e.meminfo(64, 60)
         x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
         def broken_launch(tid):
             self.t.update(tid, status='running', turn=(self.t.load(tid).get('turn') or 0) + 1, launching=True)
@@ -312,7 +311,7 @@ class Cmds(Harness):
         self.t.inbox_add(x['id'], '主控', False, '取消前没读到的旧指令')
         ref = self.t.ref(self.t.load(x['id']))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
-                          (['handoff', '--project', 'proj', '--title', '重做这件活'], '重做这件活')])])
+                          (['handoff', '--project', 'proj'], '重做这件活')])])
         self.say('取消旧的，重开')
         self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
         self.assertEqual(self.t.load(x['id']).get('cancel_why'), '重开')

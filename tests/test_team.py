@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
         return ev
 
     def new(self):
-        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat') and t.get('kind') != '需求']   # 对话轮和需求根都不是派出去的活
+        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat')]   # 负责人被叫起来的对话轮（chat）不算派出去的活
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')

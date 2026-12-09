@@ -84,9 +84,7 @@ class DeliveryRetryTest(unittest.TestCase):
 # ================= 2. 防刷屏真的生效（方案 7.5）=================
 class RateLimitTest(V2Base):
     def send(self, t, to, kind, text):
-        self.e.b.grant(os.getpid(), {'task': t['id']})
-        try: r = self.e.cli('send', '--to', to, '--kind', kind, '--text', text, FCB_TASK_ID=t['id'])
-        finally: self.e.b.ungrant(os.getpid())
+        r = self.e.cli('send', '--to', to, '--kind', kind, '--text', text, FCB_TASK_ID=t['id'])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout
 
