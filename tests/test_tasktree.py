@@ -270,6 +270,27 @@ class TaskTreeMR2Test(TD.DirectBase):
         for gone in ('复工了，接着干', 'hunter2'):
             self.assertNotIn(gone, view)
 
+    def test_moved_add_keeps_the_same_idem(self):
+        """约定 2.11：转走的条目带着原来的幂等键进目标收件箱，目标节点 adds 里添的是同 idem 的一笔、标 moved_from；原节点的 adds 标 moved_to。
+        同一个幂等键已经在目标收件箱里的（同一个根下两个节点各带一条）不添重复的。"""
+        x, m = self.rescue_scene()
+        self.t.inbox_add(x['id'], '主人', True, '带幂等键的主人追加', idem='orig-idem-1', cls=self.t.NEED_CLS)
+        self.assertEqual([a.get('idem') for a in self.t.load(x['id'])['adds']], ['orig-idem-1'], '写进来的时候 adds 里那一笔就带同一个幂等键')
+        moved, target, stopped = self.b.cancel_task(x, '不要了')
+        self.assertEqual((moved, stopped), (1, 0))
+        inbox_hit = [i for i in self.t.inbox_items(target['id']) if i['text'] == '带幂等键的主人追加']
+        adds_hit = [a for a in self.t.load(target['id'])['adds'] if a['text'] == '带幂等键的主人追加']
+        self.assertEqual([i.get('idem') for i in inbox_hit], ['orig-idem-1'])
+        self.assertEqual([(a.get('idem'), a['n'], a.get('moved_from')) for a in adds_hit], [('orig-idem-1', inbox_hit[0]['n'], f"{self.t.ref(x)} i1")])
+        self.assertEqual([a.get('moved_to') for a in self.t.load(x['id'])['adds']], [f"{self.t.ref(target)} i{inbox_hit[0]['n']}"])
+        self.assertTrue(self.t.inbox_seen(target['id'], 'orig-idem-1'), '重送同一条时按原来的键就认得出已经送到')
+        y = self.t.create(title='同根的另一件', repo=self.repo, brief='任务书', verify='true', role='开发', member=m['name'], status='approved', chat=True, tree={'parent': x['id']})['id']
+        self.t.inbox_add(y, '主人', True, '带幂等键的主人追加', idem='orig-idem-1', cls=self.t.NEED_CLS)
+        moved, again, stopped = self.b.cancel_task(self.t.load(y), '不要了')
+        self.assertEqual((moved, again['id'], stopped), (1, target['id'], 0))
+        self.assertEqual(len([i for i in self.t.inbox_items(target['id']) if i.get('idem') == 'orig-idem-1']), 1, '不添重复的')
+        self.assertEqual([a.get('moved_to') for a in self.t.load(y)['adds']], [f"{self.t.ref(target)} i{inbox_hit[0]['n']}"])
+
     def test_inbox_rescue_prefers_a_live_node_of_the_same_root(self):
         """转去哪：先在同一个根的活节点里挑，不往这个成员别的根的在跑任务里转（哪怕那个更近动过）。"""
         x, m = self.rescue_scene()

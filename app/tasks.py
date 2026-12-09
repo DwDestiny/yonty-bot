@@ -1949,7 +1949,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         fsio.append(os.path.join(tdir(tid), "inbox.jsonl"),
                     json.dumps(dict(row, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {}), **({"moves": moves} if moves else {}),
                                     **({"notes": list(notes)} if notes else {})), ensure_ascii=False) + "\n")
-        row = dict(row, n=n)
+        row = dict(row, n=n, **({"idem": idem} if idem else {}))   # adds 里那一笔跟收件箱这条同一个 n、同一个 idem
     if kind == INSTRUCTION_KIND and cls not in (RECOVERY_CLS, MATERIAL_CLS) and (owner or cls == INSTRUCTION_CLS):
         # 进需求链的两类双写（MR2 2.11）：主人的话（owner=True）和上级成员的指令（cls=指令）在这个节点的 adds 里再记一笔，同一个 n、同一个 idem；
         # 恢复、材料两类只留在收件箱，重做不带、全貌不列。归属到根的原话（src 是 短名#R oN）只在根的 need.origin 里存一份
@@ -2072,9 +2072,10 @@ def inbox_rescue(tid):
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)
         for x in fresh:
-            nn = inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
-                           src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "",
-                           notes=x.get("notes") or None)
+            hit = next((y for y in inbox_items(target["id"]) if x.get("idem") and y.get("idem") == x["idem"]), None)   # 同一个幂等键已经在目标收件箱里（同一个根下两个节点各带一条）：不再添一条重复的
+            nn = hit["n"] if hit else inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
+                                                src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=x.get("idem"), keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "",
+                                                notes=x.get("notes") or None)   # 幂等键照原条目带过来（约定 2.11：同 idem），不另起一个
             inbox_mark(tid, [x["n"]], "moved", target["id"])
             _patch_add(tid, x["n"], moved_to=f"{ref(target)} i{nn}")
             _patch_add(target["id"], nn, moved_from=f"{ref(t)} i{x['n']}")
