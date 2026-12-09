@@ -697,8 +697,8 @@ def hook_apply(sid, sp, pid):
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
         br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
-        try: platform = tasks.platforms.get(sp["kind"] or "") if tasks.platforms else None
-        except KeyError: platform = None
+        kind = sp["kind"] or ""
+        platform = tasks.platforms.get(kind) if tasks.platforms and kind in tasks.platforms.PLATFORMS else None
         example_key = "hook.apply.example_github" if platform and platform.caps.review_events else "hook.apply.example_other"
         example = tasks.tr(example_key, name=name)
         return (tasks.tr("hook.apply.connected", name=name, url=f"http://{br.WH['listen']}/hook/{name}")

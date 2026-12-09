@@ -20,9 +20,8 @@ def github_slug(repo):
     ps = getattr(tk, "platforms", None)
     ref = ps.ref(url) if ps else None
     if not ref: return ""
-    try: platform = ps.get(ref.platform)
-    except KeyError: return ""
-    return ref.slug if platform.caps.cloud_clone else ""
+    platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
+    return ref.slug if platform and platform.caps.cloud_clone else ""
 
 
 def _cloud_ref(repo):
@@ -32,8 +31,8 @@ def _cloud_ref(repo):
     url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()   # 跟迁移前同一个来源：git 会展开 url.insteadOf；platforms.ref 只解析展开后的地址
     ref = ps.ref(url)
     if ref is not None:
-        try: platform = ps.get(ref.platform)
-        except KeyError: return None, None
+        platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
+        if not platform: return None, None
         return (platform, ref) if platform.caps.cloud_clone else (None, None)
     slug = tk.github_slug(repo)
     if not slug: return None, None

@@ -44,8 +44,9 @@ def _review_platform(tk, kind):
     """webhook 的 kind → 声明能接评审事件的平台对象；没注册、没这个能力都是 None。"""
     ps = getattr(tk, "platforms", None)
     if not ps: return None
-    try: p = ps.get(str(kind or ""))
-    except (KeyError, TypeError): return None
+    name = str(kind or "")
+    if name not in ps.PLATFORMS: return None
+    p = ps.get(name)
     return p if p.caps.review_events else None
 
 

@@ -50,8 +50,8 @@ def _platforms():
 def _platform_kind(name):
     ps = _platforms()
     if not ps: return None
-    try: p = ps.get(name)
-    except KeyError: return None
+    if name not in ps.PLATFORMS: return None
+    p = ps.get(name)
     return p if p.caps.review_events else None
 
 
