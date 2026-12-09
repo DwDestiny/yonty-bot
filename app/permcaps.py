@@ -226,9 +226,11 @@ def reverse_map(harness):
 
 
 def capability_of(harness, native_tool):
-    """一个原生工具名归一成哪个能力/内部决策；映射表外返回空串。返回空串不是放行，调用方必须按未知工具拒绝。"""
+    """一个原生工具名归一成哪个能力/决策；映射表外返回空串。返回空串不是放行，调用方必须按未知工具拒绝。"""
     if not isinstance(native_tool, str) or not native_tool: return ""
-    return reverse_map(harness).get(native_tool, "")
+    out = reverse_map(harness)
+    if native_tool in SCOPE_EXPAND_TOOLS.get(harness, ()): return SCOPE_EXPAND
+    return out.get(native_tool, "")
 
 
 def mapping_state(harness, capability):

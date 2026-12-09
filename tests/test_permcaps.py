@@ -174,7 +174,7 @@ class HarnessMapTest(unittest.TestCase):
         self.assertEqual(P.capability_of('pi', 'bash'), 'shell.exec')
         self.assertEqual(P.capability_of('zcode', 'Read'), 'fs.read.file')
         self.assertEqual(P.capability_of('agy', 'read_file2'), '')
-        self.assertEqual(P.capability_of('devin', 'request_scope'), '')
+        self.assertEqual(P.capability_of('devin', 'request_scope'), 'scope.expand')
         with self.assertRaises(ValueError):
             P.capability_of('unknown-harness', 'read')
         self.assertEqual(P.mapping_state('claude', 'web.fetch'), 'tools')
