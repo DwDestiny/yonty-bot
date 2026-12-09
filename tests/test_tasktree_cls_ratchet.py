@@ -21,9 +21,11 @@ CLASS = (("MATERIAL_CLS", "材料"), ("RECOVERY_CLS", "恢复"), ("INSTRUCTION_C
 # (文件, 所在函数, 类别) -> 处数。需求、指令两类进需求链；恢复、材料两类只留在那一个任务的收件箱里
 ALLOWED = Counter({
     ("app/bridge_commands.py", "task_follow", "需求"): 2,
+    ("app/bridge_commands.py", "task_follow", "指令"): 1,   # 主控的 instruct（替人转的留言）写指令（主幕僚裁定，MR2 审查后 1）：取消时转给下一轮，不进 adds
+    ("app/bridge_relay.py", "relay_followups", "指令"): 1,   # 同上，投递轮里主控写的追加话
     ("app/bridge_routing.py", "answer", "需求"): 2,
     ("app/members.py", "_owner_intent_intercept", "需求"): 1,
-    ("app/members.py", "deliver", "需求"): 3,
+    ("app/members.py", "deliver", "指令+需求"): 3,   # 主控 handoff 附的协调留言写指令（同上；kind 是留言，不进 adds）
     ("app/bridge_marks.py", "member_instruct", "指令"): 1,
     ("app/bridge_relay.py", "ctl_dispose", "恢复"): 1,
     ("app/bridge_relay.py", "ctl_deps", "恢复"): 1,
@@ -34,18 +36,16 @@ ALLOWED = Counter({
 # 不写 cls 的调用处（留言、投递、回报、主控的留言）：不进需求链；多一处、少一处同样要来改这张表。
 # 其中 tasks.inbox_rescue 是转移：带着原条目的 cls 照抄，类别看条目自己
 NO_CLASS = {
-    ("app/bridge_commands.py", "task_follow"), ("app/bridge_perms.py", "perm_hold"), ("app/bridge_relay.py", "ctl_resume"),
-    ("app/bridge_relay.py", "relay_followups"), ("app/bridge_routing.py", "watch_fire"), ("app/bridge_watch.py", "direct_out"),
+    ("app/bridge_perms.py", "perm_hold"), ("app/bridge_relay.py", "ctl_resume"), ("app/bridge_routing.py", "watch_fire"), ("app/bridge_watch.py", "direct_out"),
     ("app/bridge_watch.py", "not_sent"), ("app/bridge_watch.py", "v2_tick"), ("app/delivery.py", "submit"),
     ("app/grants.py", "approve"), ("app/tasks.py", "inbox_rescue"), ("app/tasks_box.py", "_outbox_ack"),
 }
 
 
 def kind_of(expr):
-    """cls= 的表达式属于哪一类：只认协议常量；别的（空串、变量）算没写。"""
+    """cls= 的表达式写得出哪几类：只认协议常量，两类都写得出的按上面的顺序用 + 连起来；别的（空串、变量）算没写。"""
     words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expr))
-    hit = [k for w, k in CLASS if w in words]
-    return hit[0] if hit else ""
+    return "+".join(k for w, k in CLASS if w in words)
 
 
 def calls():
@@ -77,6 +77,7 @@ class ClsRatchet(unittest.TestCase):
         self.assertEqual(kind_of("tasks.NEED_CLS if br.is_owner(ev) else ''"), "需求")
         self.assertEqual(kind_of("tk.RECOVERY_CLS"), "恢复")
         self.assertEqual(kind_of("x.get('cls') or ''"), "")
+        self.assertEqual(kind_of("tk.NEED_CLS if owner else (tk.INSTRUCTION_CLS if memo else '')"), "指令+需求")
         self.assertEqual(calls() and True, True)
 
     def test_chain_and_box_classes_are_exactly_the_registered_sites(self):

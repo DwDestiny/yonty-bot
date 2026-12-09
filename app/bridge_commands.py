@@ -1164,7 +1164,7 @@ def task_follow(ev, t, text, idem=None, note=False):
     if not reopen and st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
     if not reopen and st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
     if note and not reopen:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
-        tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)
+        tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem, cls=tasks.INSTRUCTION_CLS)   # cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮（5.3.1 热修不回退）；kind 是留言，不进 adds
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
