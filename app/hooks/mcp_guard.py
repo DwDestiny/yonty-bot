@@ -22,14 +22,26 @@ if name.startswith("mcp__") and name.count("__") >= 2:   # 设备的 MCP：红�
     _dev = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_dev)
     _rc, _msg = _dev.mcp_check(name.split("__")[1], data.get("tool_input") or {})
     if _rc: sys.stderr.write(_msg + "\n"); sys.exit(2)
-if not name.startswith("mcp__") or (os.environ.get("FCB_OWNER") == "1" and not os.environ.get("FCB_SCOPE")):
+def _default_scope():
+    """FCB_SCOPE 指的是默认成员的范围（profile:"default"：成员没写任何权限字段）：MCP 按普通任务的规则判，主人触发的例外照旧。读不出、形状不对都按不是。"""
+    try:
+        with open(os.environ.get("FCB_SCOPE") or "") as f: sc = json.load(f)
+    except Exception:
+        return False
+    return (isinstance(sc, dict) and sc.get("profile") == "default" and sc.get("caps") == "*"
+            and isinstance(sc.get("caps_catalog"), str) and bool(sc["caps_catalog"]))
+
+
+sched = os.environ.get("FCB_SCHEDULE")
+scoped = bool(sched) or (bool(os.environ.get("FCB_SCOPE")) and not (not sched and _default_scope()))   # 带权限范围（定时运行、带范围的成员）才只放“范围-MCP”
+if not name.startswith("mcp__") or (os.environ.get("FCB_OWNER") == "1" and not scoped):
     sys.exit(0)
 try:
     with open(os.environ["FCB_CONFIG"]) as f: cfg = json.load(f)
 except Exception:
     cfg = {}
 server = name.split("__")[1] if name.count("__") >= 2 else ""
-if os.environ.get("FCB_SCHEDULE") or os.environ.get("FCB_SCOPE"):   # 定时任务：只放“范围-MCP”里列的服务器
+if scoped:   # 带权限范围的运行（定时任务、带范围的成员）：只放“范围-MCP”里列的服务器
     try:
         with open(os.environ.get("FCB_SCOPE") or "") as f: allow = json.load(f).get("mcp") or []
     except Exception:

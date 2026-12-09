@@ -892,7 +892,16 @@ def _freeze_scope(n, fields):
     fields["scope"] = dst
 
 
-BOX_SCOPE = {"read": [], "actions": [], "devices": []}   # 没有权限范围的 Devin、agy 任务开工时只为搭沙箱写的空范围（tasks_run._run）：不是权限范围
+BOX_SCOPE = {"read": [], "actions": [], "devices": []}   # 升级前没有权限范围的 Devin、agy 任务开工时只为搭沙箱写的空范围：不是权限范围，只是长得像
+BOX_SPEC = {"box_only": True, "read": [], "actions": [], "devices": []}   # 现在没有权限范围的非成员任务开工时只为搭沙箱写的（tasks_run._run）：显式写明 box_only
+
+
+def is_box_spec(sc):
+    """一份范围文件是不是只为搭沙箱写的（BoxSpec，不是权限范围）：精确的旧空范围，或者新写法（box_only 为真、没有工具名单、三个名单都空）。
+    形状差一点都不算：多一个字段、名单里多一项都按权限范围判，失败关闭。"""
+    if not isinstance(sc, dict): return False
+    return sc == dict(BOX_SCOPE) or (sc.get("box_only") is True and "tools" not in sc and "caps" not in sc
+                                     and all(sc.get(k) == [] for k in ("read", "actions", "devices")))
 
 
 def _legacy_freeze_refused(t, why):
@@ -923,7 +932,7 @@ def freeze_legacy_scope(t):
             except UnicodeDecodeError: return None
             try: sc = json.loads(txt)
             except ValueError: sc = {}
-            if isinstance(sc, dict) and sc == dict(BOX_SCOPE):
+            if is_box_spec(sc):
                 kv = {"scope_kind": "task", "box_scope": True}
             else:
                 try: fsio.create(dst, raw)

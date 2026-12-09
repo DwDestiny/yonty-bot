@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
+import test_agents as AG  # noqa: E402
 from bases import OWNER  # noqa: E402
 
 MATE = A.MATE
@@ -781,3 +782,75 @@ class ExecutionFailureTest(Base):
         self.assertNotIn('已经处理过', msg)
         self.assertEqual(calls, [])
         self.assertEqual(self.req(pid)['status'], 'uncertain')
+
+
+class BoxSpecNotPermScopeTest(AG.OtherAgentBase):
+    """P1b MR3（#199 的根因）：只为搭沙箱写的范围（BoxSpec）不是权限范围。
+    开工时给没有权限范围的 Devin、agy 任务写的文件显式写明 box_only，也不交给钩子；升级前已经在跑的任务，进程环境里的 FCB_SCOPE 撤不掉，
+    新钩子读到精确的旧空范围照样不当成空的工具白名单（不重启进程就恢复工具调用）。"""
+
+    NAME, FAKE, MODEL = AG.DevinTest.NAME, AG.DevinTest.FAKE, AG.DevinTest.MODEL
+
+    def setUp(self):
+        super().setUp()
+        self.conf = {'bin': str(self.bin), 'model': AG.DEVIN_MODEL, 'repos': [str(self.e.repo)], 'max_min': 5}
+        self.t.T['agents'] = {'devin': self.conf}
+        self.ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None,
+                    'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p'}}}
+
+    def add_member(self, name, **perm):
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict({'do': 'add', 'name': name, 'repo': str(self.e.repo), 'intro': '测', 'objective': '测'}, **perm), self.ctx)
+        self.assertTrue(ok, msg)
+        for a in self.t.members.load(self.t._me())['approvals']:
+            if a.get('status') == 'pending': self.assertIn('批了', self.t.members.approve(self.t._me(), a['id']))
+
+    def scope_file(self, sc, n=0):
+        p = self.e.base / f'boxscope-{n}.json'
+        p.write_text(sc if isinstance(sc, str) else json.dumps(sc), encoding='utf-8')
+        return str(p)
+
+    def guard(self, tool, ti=None, **env):
+        return self.e.hook('scope_guard.py', tool, ti or {'file_path': str(self.e.repo / 'README.md')}, **env)
+
+    def test_exact_legacy_box_scope_and_box_only_file_are_not_tool_whitelists(self):
+        """精确的旧空范围和现在的 box_only 写法都不产生工具白名单：Read、Bash 不再因“范围-工具：空”被拦。"""
+        calls = (('Read', None), ('Grep', {'pattern': 'x', 'path': str(self.e.repo)}),
+                 ('Edit', {'file_path': str(self.e.repo / 'a.md'), 'old_string': 'a', 'new_string': 'b'}), ('Bash', {'command': 'ls'}),
+                 ('TodoWrite', {'todos': []}))
+        for sc in (dict(self.t.BOX_SCOPE), dict(self.t.BOX_SPEC)):
+            for tool, ti in calls:
+                with self.subTest(sc=sc, tool=tool):
+                    r = self.guard(tool, ti, FCB_SCOPE=self.scope_file(sc))
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn('范围-工具：空', r.stderr)
+
+    def test_near_shapes_still_fail_closed(self):
+        """形状差一点都不算 BoxSpec：多一个字段、名单里多一项、坏文件、不是对象，都照权限范围判（失败关闭）；定时运行的范围不看这个例外。"""
+        read = {'file_path': str(self.e.repo / 'README.md')}
+        near = [dict(self.t.BOX_SCOPE, tools=[]), dict(self.t.BOX_SCOPE, member='m1'), {'read': [], 'actions': []},
+                dict(self.t.BOX_SPEC, read=[str(self.e.work)]), dict(self.t.BOX_SPEC, tools=['Read']), dict(self.t.BOX_SPEC, box_only=False),
+                dict(self.t.BOX_SPEC, caps='*'), {'profile': 'default', 'caps': ['fs.read.file'], 'caps_catalog': 'v1'},
+                {'profile': 'default', 'caps': '*', 'read': []}, '{bad json', '[]']
+        for i, sc in enumerate(near):
+            with self.subTest(sc=sc):
+                r = self.guard('Bash' if sc in (near[4], near[7]) else 'Read', {'command': 'ls'} if sc in (near[4], near[7]) else read,
+                               FCB_SCOPE=self.scope_file(sc, i))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        r = self.guard('Read', read, FCB_SCOPE=self.scope_file(dict(self.t.BOX_SCOPE), 99), FCB_SCHEDULE='s1')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_sandbox_only_scope_is_not_handed_to_hooks(self):
+        """没有权限范围的 Devin 任务开工时写的是显式的 box_only 文件，run_env 不把它交给钩子；带权限的成员范围照旧交给钩子、照旧拦。"""
+        t = self.go()
+        self.assertEqual((t['status'], t.get('box_scope'), t.get('scope_kind')), ('done', True, 'task'), self.t.events(t['id']))
+        with open(t['scope'], encoding='utf-8') as f: self.assertEqual(json.load(f), self.t.BOX_SPEC)
+        self.assertFalse(self.t.run_env(t).get('FCB_SCOPE'), '只为搭沙箱的范围不交给钩子')
+        self.assertEqual(self.guard('Read', FCB_SCOPE=t['scope']).returncode, 0, '就算环境里带着它，也不是工具白名单')
+        self.add_member('带范围', tools='Read', actions='note', devices='testbox')
+        s = self.go(member='带范围', thing='把一件事做好')
+        self.assertEqual(s['status'], 'done', self.t.events(s['id']))
+        self.assertTrue(s.get('scope')); self.assertFalse(s.get('box_scope'))
+        self.assertEqual(self.t.run_env(s)['FCB_SCOPE'], s['scope'])
+        self.assertEqual(self.guard('Read', FCB_SCOPE=s['scope']).returncode, 0)
+        r = self.guard('Edit', {'file_path': str(self.e.repo / 'a.md'), 'old_string': 'a', 'new_string': 'b'}, FCB_SCOPE=s['scope'])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

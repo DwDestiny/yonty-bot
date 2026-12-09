@@ -4,6 +4,8 @@
 Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE、FCB_SCOPE（范围文件）
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
+FCB_SCOPE 指的不一定是权限范围（P1b MR3，#199 的根因）：只为搭沙箱写的 BoxSpec（升级前的精确空范围，或新写法 box_only）和默认成员的
+默认范围（profile:"default"）都不是成员的工具白名单，这里直接放行，实例通用护栏照旧由别的钩子拦。
 """
 import json, os, re, sys
 import hook_failclosed as _hook_failclosed
@@ -20,13 +22,44 @@ def block(msg):
     sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
 
 
-path = os.environ.get("FCB_SCOPE")
-if not os.environ.get("FCB_SCHEDULE") and not path:
+def is_box_spec(sc):
+    """只为搭沙箱写的范围（BoxSpec）：精确的旧空范围，或者新写法（box_only 为真、没有工具名单、三个名单都空）。形状差一点都不算，下面照权限范围判。"""
+    if not isinstance(sc, dict): return False
+    return sc == {"read": [], "actions": [], "devices": []} or (sc.get("box_only") is True and "tools" not in sc and "caps" not in sc
+                                                               and all(sc.get(k) == [] for k in ("read", "actions", "devices")))
+
+
+def is_default_scope(sc):
+    """默认成员的范围：profile 写着 default、caps 是 *、词表版本非空。缺一样就不按默认范围放，照权限范围判（失败关闭）。"""
+    return (isinstance(sc, dict) and sc.get("profile") == "default" and sc.get("caps") == "*"
+            and isinstance(sc.get("caps_catalog"), str) and bool(sc["caps_catalog"]))
+
+
+def allowed_tools(sc):
+    """这份权限范围放行的工具名（Claude 形状）。旧文件写 tools；新文件只写 caps（原子能力）时按冻结的词表翻回 Claude 名，翻不出来的不放。"""
+    if "tools" in sc: return sc.get("tools") or []
+    caps, catalog = sc.get("caps"), sc.get("caps_catalog")
+    if not isinstance(catalog, str) or not catalog: return []
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，词表在它上一层
+    try:
+        spec = importlib.util.spec_from_file_location("fcb_permcaps_scope_guard", os.path.join(root, "permcaps.py"))
+        pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
+        return [n for cap in pc.expand_caps(caps, catalog) for n in pc.HARNESS_MAP["claude"].get(cap) or ()]
+    except Exception:
+        return []
+
+
+sched, path = os.environ.get("FCB_SCHEDULE"), os.environ.get("FCB_SCOPE")
+if not sched and not path:
     sys.exit(0)
 try:
     with open(path) as f: sc = json.load(f)
 except Exception:
     block("定时任务的范围文件读不了，这一轮什么工具都不放。")
+if not sched and (is_box_spec(sc) or is_default_scope(sc)):
+    sys.exit(0)   # 不是权限范围：升级前已经在跑的任务不用重启，进程环境里撤不掉的 FCB_SCOPE 也不再当成空的工具白名单
+allow = allowed_tools(sc)
 READS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
 if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）：不进服务的沙箱，读路径按成员的范围核（项目、工作树、获批的路径）
     ti, cwd = data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
@@ -41,7 +74,7 @@ if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）
     for p in (os.path.realpath(os.path.join(cwd, os.path.expanduser(c))) for c in cand):
         if any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots): continue
         block(f"{p} 不在这个成员的读范围里（项目、工作树和主人批过的路径）。要读，让上级用 tasks.py member --do set --read 申请。")
-if tool in ALWAYS or tool.startswith("mcp__") or tool in (sc.get("tools") or []):
+if tool in ALWAYS or tool.startswith("mcp__") or tool in allow:
     sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦
 
 
@@ -86,5 +119,5 @@ def control_cmd(cmd, cwd):
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
     sys.exit(0)
 who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"   # 箱里读不到成员表：名字由服务开工时写进范围文件
-block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sc.get('tools') or []) or '空'}）。"
+block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(allow) or '空'}）。"
       "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")

@@ -738,7 +738,7 @@ def run_env(t):
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
-    elif t.get("member") and t.get("scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）
+    elif t.get("member") and t.get("scope") and not t.get("box_scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）；只为搭沙箱写的（box_scope）不是权限范围，不交给钩子
     if tk.is_chat_task(t): env.update(FCB_CHAT="1")   # 5.0：对话的一轮不推分支、不建合并请求：钩子和 git 的推送钩子按它拦
     return env
 
@@ -827,8 +827,8 @@ def _run(tid):
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
-        if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里是空范围，只看得到仓库和工作树
-            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SCOPE))
+        if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里没有权限范围，写一份只为搭沙箱的 BoxSpec，只看得到仓库和工作树
+            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SPEC))
             # 种类由服务当场写明，box_scope 记着这份只为搭沙箱：不然没有 scope_kind 的任务会被当成升级前的旧权限范围冻结
             t = tk.update(tid, scope=sp, scope_kind="task", scope_member=t.get("member") or "", box_scope=True)
         saved = t.get("next_prompt")
