@@ -512,6 +512,16 @@ class CloudRepoRemoteTest(unittest.TestCase):
                 self.assertEqual((self.t.cloud_ok(str(repo), True), self.t.cloud_clone_url(str(repo))), ('云端只能拉 GitHub 仓库', ''), 'Claude 云端')
                 self.assertEqual(self.t.dcloud_plan(self.devin_task(repo)), (None, '云端只能拉 GitHub 仓库'), 'Devin 云端')
 
+    def test_old_task_brief_keeps_the_github_host_when_the_remote_is_not_recognized(self):
+        """升级前记下的 dcloud 字典只有 slug（那时只可能是 GitHub）：仓库现在的远端认不出平台、目录已经不在，任务书照旧写 github.com/<slug>。"""
+        mirror = self.e.base / 'mirror' / 'github.com' / 'acme' / 'widgets'
+        old = {'id': 2, 'title': 'T', 'brief': 'B', 'branch': 'bot/2',
+               'dcloud': {'platform': 'linux', 'version': 'v', 'repos': ['acme/widgets'], 'gpu': False, 'slug': 'acme/widgets', 'base': 'main'}}
+        for name, repo in (('远端是本地替身', str(self.repo(str(mirror)))), ('目录已不在', str(self.e.base / '已不存在的仓库'))):
+            with self.subTest(name):
+                self.assertEqual(next(x for x in self.t.dcloud_prompt(dict(old, repo=repo), '').splitlines() if x.startswith('仓库')),
+                                 '仓库：github.com/acme/widgets（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）')
+
 
 class BoxedHostCliTest(CloudBase):
     """Devin 不进 bwrap：它的 exec 跑的命令、独立验收起的 Claude 会话都在主机上带着任务身份跑，走得到箱外的 tasks.py act。
