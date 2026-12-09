@@ -506,11 +506,11 @@ def member_instruct(m, t, req):
     return {"ok": f"转给 {n} 了（署 {shown}，不带{br.OWNER_NAME}的身份）。"}
 
 
-MEMBER_CTL = ("取消任务", "挂起", "恢复")   # 成员只能处置下级的任务：取消、挂起、恢复（规格 12.6）；改验证、换模型、改依赖、处置（超时）、预算、验收都不行
+MEMBER_CTL = ("取消任务", "挂起", "恢复", tasks.REDO_DO)   # 成员只能处置下级的任务：取消、挂起、恢复、重做（MR2 2.13）；换人、改验证、换模型、改依赖、处置（超时）、预算、验收都不行
 
 
 def member_task_ctl(m, t, req):
-    """成员处置下级的任务（task --do 取消任务|挂起|恢复）：只对自己子树里成员的任务，不含自己和同级、上级、别的项目的。取消不替它给派活人发话（它的上级就是你）。返回 {"ok"|"err"}。"""
+    """成员处置下级的任务（task --do 取消任务|挂起|恢复|重做）：只对自己子树里成员的任务，不含自己和同级、上级、别的项目的。取消不替它给派活人发话（它的上级就是你）。返回 {"ok"|"err"}。"""
     tk, M, shown = tasks._me(), tasks.members, tasks.members.display(m)
     what = req.get("do")
     if what not in MEMBER_CTL: return {"err": f"成员的任务里 task 只能用 {'、'.join(MEMBER_CTL)}；{what} 要主控或{br.OWNER_NAME}定"}
@@ -518,8 +518,11 @@ def member_task_ctl(m, t, req):
     x, cands = tasks.resolve(str(req.get("task") or ""), pool)
     if not x: return {"err": (br.ambiguous(req.get("task"), cands) if len(cands) > 1 else f"{req.get('task')} 不是你下级的任务（只能处置自己下级的任务，同级、上级和别的项目的不行）") + "，没办"}
     arg, why = str(req.get("arg") or "").strip(), str(req.get("why") or "").strip()
-    e = {"取消任务": br.ctl_cancel, "挂起": br.ctl_hold, "恢复": br.ctl_resume}[what](x, arg, why, shown, False)
+    e = {"取消任务": br.ctl_cancel, "挂起": br.ctl_hold, "恢复": br.ctl_resume, tasks.REDO_DO: br.ctl_redo}[what](x, arg, why, shown, False)
     if e: return {"err": f"{tasks.ref(x)}：{e}，没办"}
+    if what == tasks.REDO_DO:   # 重做不经过模型：新节点已经排上，把它的编号告诉成员
+        new = tasks.load(tasks.load(x["id"]).get("superseded_by") or 0) or {}
+        return {"ok": tasks.tr("tree.redo.done", ref=tasks.ref(x), new=tasks.ref(new)) + tasks.redo_tier_note(new)} if new else {"err": tasks.tr("tree.redo.active", ref=tasks.ref(x))}
     tasks.decide(what, task=tasks.ref(x), why=f"{shown}：{arg} {why}".strip()[:300])
     return {"ok": f"{tasks.ref(x)} {what}办好了（{shown} 定的）。"}
 

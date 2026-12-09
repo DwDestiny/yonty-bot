@@ -2253,6 +2253,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     shown = name_of(tk, name)
     if not m or m.get("status") != "active": return "gone", None, f"成员 {shown} 不在岗"
     owner = bool(ev.get("owner")) and kind == "指令"
+    memo = handoff and kind != tk.INSTRUCTION_KIND   # 主控 handoff 附的协调留言：标 cls=指令（MR2 审查后裁定 1），取消时随主人话转给下一轮（5.3.1 热修不回退）；kind 是留言，不进 adds
     if lead_of(tk, m.get("project") or "", m.get("repo") or "") is None:   # 回给发话的人：主人自己对主人说“你”，同事那儿点名让主人来定
         return "nolead", None, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=owner)
     who = who or ev.get("sender_name") or getattr(tk, "OWNER_NAME", "主人")
@@ -2293,7 +2294,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         hit = _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "", notes=notes)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, t["id"], keep)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
@@ -2309,7 +2310,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "", notes=notes)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, x["id"], keep)
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
@@ -2337,7 +2338,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
         return "unusable", None, f"没叫醒 {shown}：{why}"
     src = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None
-    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "", notes=notes)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
+    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")
     note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
     if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):

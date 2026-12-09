@@ -703,7 +703,19 @@ def first_prompt(t, base, forked=False):
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
 {role}{team}{tk.rules_update_note(t)}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
 任务书：
-{t['brief']}{t.get('takeover', '')}"""
+{t['brief']}{t.get('takeover', '')}{redo_note(t)}"""
+
+
+def redo_note(t):
+    """重做、换人建的新节点开工时带的一段（MR2 4.4 第 7 句）：“重做自 短名#N”、上一份报告的摘录（建节点时存进 prior，不超过 PRIOR_CHARS）、
+    旧节点 adds 里没作废、没转走的追加（建节点时逐字抄进 adds，标来路）。恢复类、材料类只在旧节点的收件箱里，这里读不到。不是重做的节点返回空串。"""
+    if not t.get("redo_of"): return ""
+    rows = [tk.tr("tree.redo.from", ref=tk.tref(t["redo_of"]))]
+    if (t.get("prior") or {}).get("text"): rows.append(tk.tr("task.redo.report", text=t["prior"]["text"]))
+    if t.get("redo_tier"): rows.append(tk.tr("task.redo.tier", model=t.get("model"), effort=t.get("effort")))
+    live = [x for x in tk.need_adds(t) if x.get("text") and not x.get("void") and not x.get("moved_to")]
+    if live: rows.append(tk.tr("task.redo.adds") + "\n" + "\n".join(f"- {x.get('moved_from') or ''}：{x['text']}" for x in live))
+    return "\n\n" + "\n".join(rows) + "\n"
 
 
 def workflow_note(t):
@@ -837,7 +849,10 @@ def swap_plan(cur, boxed):
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
-    if no := tk.scope_owner_gone(t):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
+    blocked = ""
+    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、权限范围、用的智能体按现在的成员重算（记录上换人时只改了 member）。放在最前面：下面取智能体、起云端会话都要用重算以后的
+    except ValueError as e: blocked = str(e)   # 新成员那家装不下这个模型：不开工，走下面失败关闭那一条，原因写进失败回报
+    if no := (blocked or tk.scope_owner_gone(t)):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return

@@ -81,7 +81,7 @@ class Harness(TT.Base):
         x = self.e.task(status='approved', title=title, member=m['name'], thing='main', **({'untitled': True} if title == '' else {}))
         self.t.update(x['id'], chat=True)
         for s in items:
-            text, owner, cls = s if isinstance(s, tuple) else (s, False, '')
+            text, owner, cls = s if isinstance(s, tuple) else (s, False, self.t.INSTRUCTION_CLS)   # 只写字符串的照旧当主控指令，带 cls=指令（和生产一致，MR2 审查后裁定 1）
             self.t.inbox_add(x['id'], '主人' if owner else '主控', owner, text, cls=cls)
         return x, self.t.ref(self.t.load(x['id']))
 
@@ -187,7 +187,7 @@ class Cmds(Harness):
 
     def test_second_handoff_same_member_with_different_memo_is_not_deduped(self):
         """同一轮对同一成员写两次 handoff：内容不同的两条协调留言都按书写顺序送到；去重只挡完全相同的重送。"""
-        x, ref = self.queued_chat('等着取消', ('更早直达的指令A',))
+        x, ref = self.queued_chat('等着取消', (('更早直达的指令A', False, self.t.INSTRUCTION_CLS),))   # 主控指令带 cls=指令（和生产一致，MR2 审查后裁定 1）
         lead = self.t.members.lead_of(self.t._me(), 'proj')
         to = self.t.members.display(lead)
         self.turns([('好', [(['handoff', '--to', to], '第一段留言'),
@@ -318,7 +318,7 @@ class Cmds(Harness):
         m = self.t.members.lead_of(self.t._me(), 'proj')
         x = self.e.task(status='approved', title='旧排队任务', member=m['name'], thing='main')
         self.t.update(x['id'], chat=True)
-        self.t.inbox_add(x['id'], '主控', False, '取消前没读到的旧指令')
+        self.t.inbox_add(x['id'], '主控', False, '取消前没读到的旧指令', cls=self.t.INSTRUCTION_CLS)   # 主控指令带 cls=指令（和生产一致，MR2 审查后裁定 1）
         ref = self.t.ref(self.t.load(x['id']))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
                           (['handoff', '--project', 'proj'], '重做这件活')])])
