@@ -1409,6 +1409,27 @@ class HistoryTest(Base):
         self.assertEqual(self.t.ops.usage('history'), 'python3 tasks.py history [--task "…"] [--last "…"]')
         self.assertIn('history', self.t.ops.help_text()); self.assertIn('自己名下的任务', self.t.members.docs(self.t._me(), 'history'))
 
+    def test_need_root_is_never_counted_as_the_members_work(self):
+        """rebase 到任务树以后：需求根只存需求、不进运行队列。记录上带了成员（哪怕是硬写上去的）也不列、--task 也不给，换智能体的交接也不拿它充数；
+        根下成员自己干过的工作节点照列、照给。"""
+        root = self.t.create_need_root(self.repo, '重写价格表', '把价格表重写一遍', {'message_id': 'om_t'})
+        kid = self.t.create(title='做价格表', repo=self.repo, brief='b', status='approved', member=self.key, requester=root['requester'], origin=root['origin'],
+                            tree={'parent': root['id']})
+        self.assertTrue(self.t.is_need_root(self.t.load(root['id']))); self.assertFalse(self.t.is_need_root(kid))
+        self.t.update(root['id'], _force=True, member=self.key)
+        r = self.t.history_wire(self.me, self.key, {})
+        self.assertNotIn('err', r, r)
+        self.assertIn('最近 3 件', r['ok']); self.assertIn(self.t.ref(kid), r['ok'])
+        for gone in (self.t.ref(root), '重写价格表'): self.assertNotIn(gone, r['ok'])
+        self.assertEqual(self.t.history_wire(self.me, self.key, {'task': self.t.ref(root)}),
+                         {'err': f'{self.t.ref(root)} 不是你名下的任务：tasks.py history 只看得到自己名下的任务。'})
+        detail = self.t.history_wire(self.me, self.key, {'task': self.t.ref(kid)})
+        self.assertNotIn('err', detail, detail); self.assertIn('做价格表', detail['ok'])
+        self.assertTrue(self.M.agent_switch_note(self.me, self.M.get(self.me, self.key), 'agy'))
+        note = '\n'.join(x['text'] for x in self.M.mail_unread(self.me, self.key))
+        for want in (self.t.ref(kid), self.t.ref(self.a), self.t.ref(self.t2)): self.assertIn(want, note)
+        self.assertNotIn(self.t.ref(root), note)
+
 
 class AgentSwitchNoteTest(Base):
     """线上热修：成员换智能体以后，新会话看不到它以前的对话。换的时候服务给这个成员的留言箱写一条交接（几点起从哪家换成哪家、

@@ -480,8 +480,9 @@ def _h_notes(tk, t):
 def history_wire(tk, key, req):
     """tasks.py history：成员看自己名下的任务（key 是成员的键）。只读任务记录，只认 member 是它自己的：别人的任务、实例别处的一概不给。
     不带 --task：列最近几件，每件编号、标题、当时用的智能体、起止时间、结局；带 --task：那一件的主人原话、它交给主人的回复、交接记录、交回总结，
-    每段有界，超长截断并写明。对话记录本身不在这里（它读不到）。返回 {"ok": 文字} 或 {"err": 文字}。"""
-    mine = sorted((x for x in tk.all_tasks() if x.get("member") == key), key=lambda x: x.get("created") or 0, reverse=True)
+    每段有界，超长截断并写明。对话记录本身不在这里（它读不到）。返回 {"ok": 文字} 或 {"err": 文字}。
+    需求根不列：它只存需求、不进运行队列，不是成员干过的活（记录上带了成员也不算）；--task 指到它照“不是你名下的任务”拒。"""
+    mine = sorted((x for x in tk.all_tasks() if x.get("member") == key and not tk.is_need_root(x)), key=lambda x: x.get("created") or 0, reverse=True)
     ref = str(req.get("task") or "").strip()
     if not ref:
         last = HISTORY_LAST

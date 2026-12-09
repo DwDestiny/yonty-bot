@@ -1519,7 +1519,7 @@ def agent_switch_note(tk, m, before):
     没换（前后是同一家）不写。同一次换（这个成员、这两家、这一刻）只放一条：几个请求并发改同一个成员时不会写重。返回留言编号，没写返回 0。"""
     after = m.get("agent") or "claude"
     if before == after: return 0
-    recent = sorted((x for x in tk.all_tasks() if x.get("member") == m["name"]), key=lambda x: x.get("created") or 0, reverse=True)[:5]
+    recent = sorted((x for x in tk.all_tasks() if x.get("member") == m["name"] and not tk.is_need_root(x)), key=lambda x: x.get("created") or 0, reverse=True)[:5]   # 需求根只存需求、不干活：不当作它最近的活
     label = lambda n: getattr(tk.agents.AGENTS.get(n), "label", None) or ("Claude" if n == "claude" else str(n))
     text = tk.tr("member.switch_note", at=tk.tzfmt("%m-%d %H:%M"), old=label(before), new=label(after),
                  refs="、".join(tk.ref(x) for x in recent) or tk.tr("member.switch_note_none"))

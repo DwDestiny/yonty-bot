@@ -347,6 +347,23 @@ class DeliverTest(Base):
         self.assertEqual(own['text'], '看这张图\n（附件在工作树的 _tmp/附件/ 下：a.png、b.png）')
         self.assertEqual([a, b], self.t.load(t['id'])['attachments'])
 
+    def test_attachments_stay_on_the_work_node_under_the_need_root(self):
+        """rebase 到任务树以后：主人私聊的原话经 deliver 建出需求根和根下的工作节点。这一轮的附件记在工作节点上、拷进它的工作树；
+        需求根只存需求、不进运行队列：不带附件、没有工作树，原话链里只有主人的原话。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照这个图做', self.ev(message_id='om_nr0', files=[a]))
+        self.assertEqual('fired', st)
+        root = self.t.root_task(t)
+        self.assertTrue(root and self.t.is_need_root(root), '主人私聊的原话建出了需求根')
+        self.assertEqual((root['id'], root['id']), (t['tree']['parent'], t['tree']['root']), '工作节点挂在根下')
+        self.assertEqual([a], self.t.load(t['id'])['attachments']); self.assertEqual([], self.t.load(root['id']).get('attachments') or [])
+        self.assertFalse(self.t.load(root['id']).get('worktree'), '需求根没有工作树')
+        self.assertEqual([x.get('text') for x in (root.get('need') or {}).get('origin') or []], ['照这个图做'])
+        self.assertEqual('open', self.t.load(root['id'])['status'])
+        prompt = self.plain_run(t)
+        self.assertTrue(os.path.isfile(os.path.join(t['worktree'], '_tmp', '附件', '规格.png')))
+        self.assertIn(os.path.join(t['worktree'], '_tmp', '附件', '规格.png'), prompt)
+
     def test_attachments_are_copied_into_the_worktree_and_named_in_the_first_prompt(self):
         """开工时服务把这一轮带的附件拷进任务工作树的 _tmp/附件/，第一条提示写明路径；实例 inbox 一点不动。"""
         a = self.attach('规格.png')
