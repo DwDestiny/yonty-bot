@@ -1,6 +1,7 @@
 """P3 渠道层 MR3 盲验收：身份、会话键、收消息按约定归一到渠道层。
 
 Input:  contract.frozen.md §4“验收用的公开入口”和 MR3 第 1–8 条；test_accept_flow.Inst 生成的临时实例；
+        MR3 第 5 条口径：sender_type 只适用于飞书；企微不看这个字段，有文字或附件就收；
         只在进程内加载实例 bridge，并替换外部边界（lark-cli、企微网关 stdin、模型调用），不看 MR3 实现分支
 Output: unittest 结果
 Pos:    tests/ 下的黑盒验收测试；先于 MR3 实现写；不联网，不连 IM，不跑真 Claude
@@ -119,6 +120,10 @@ class ReceiveTest(MR3Base):
         h = self.box()
         group_no_at = ev('feishu', chat='oc_g', chat_type='group', text='字面')
         group_at = ev('feishu', chat='oc_g', chat_type='group', text='字面', mentions=[{'id': BOT}])
+        wecom_no_sender_type = ev('wecom', text='字面')
+        del wecom_no_sender_type['sender_type']
+        wecom_file_no_sender_type = ev('wecom', text='', files=['/inbox/a.bin'], message_type='file')
+        del wecom_file_no_sender_type['sender_type']
         cases = [
             (ev('wecom', text='字面'), True, '企微有文字就收'),
             (ev('wecom', text='', files=['/inbox/a.bin'], message_type='file'), True, '企微有附件就收'),
@@ -126,8 +131,10 @@ class ReceiveTest(MR3Base):
             (group_at, True, '飞书群消息 @ 了机器人才收'),
             (group_no_at, False, '飞书群消息没 @ 机器人不收'),
             (ev('feishu', sender_type='app'), False, '飞书 sender_type 不是 user 不收'),
-            (ev('wecom', sender_type='app'), False, '企微 sender_type 不是 user 不收'),
-            (ev('wecom', sender_type='app', files=['/inbox/a.bin'], message_type='file'), False, '附件也不放宽 sender_type'),
+            (ev('feishu', sender_type='app', text='', files=['/inbox/a.bin'], message_type='file'), False, '飞书附件也不放宽 sender_type'),
+            (ev('wecom', sender_type='app'), True, '企微不看 sender_type'),
+            (wecom_no_sender_type, True, '企微没有 sender_type 也照收'),
+            (wecom_file_no_sender_type, True, '企微附件没有 sender_type 也照收'),
         ]
         for x, want, label in cases:
             with self.subTest(label=label):
