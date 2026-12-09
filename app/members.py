@@ -1142,8 +1142,10 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     # 能力面不因成员身份再收窄，不带成员级读边界。词表版本和冻结号跟着这份快照走：词表以后加能力，旧快照里的 * 不自动获得
     pc = _pc()
     default = tools is None and not scoped(m) and not schedule
+    caps = "*" if default else pc.translate_legacy_tools(e.get("tools") or [])
+    if not default and e.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")   # 具体服务器名单仍在 mcp；caps 只放不放这种能力
     e.update(scope_version=SCOPE_VERSION, caps_catalog=pc.CATALOG_V1, freeze_id=uuid.uuid4().hex,
-             profile="default" if default else "scoped", caps="*" if default else pc.translate_legacy_tools(e.get("tools") or []))
+             profile="default" if default else "scoped", caps=caps)
     if default: e["tools"] = []
     if schedule: e["schedule"] = schedule
     # 别家 Agent 不进服务的沙箱：带读边界的范围（scoped、定时、强制）读路径由钩子按这份核。默认范围不写（#199）：它没有成员级读边界，

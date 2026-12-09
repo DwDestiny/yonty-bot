@@ -6,7 +6,7 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
-import json, os, re, sys
+import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -44,6 +44,32 @@ def _pc():
     return _PC[0]
 
 
+_I18N = []
+
+
+def _i18n():
+    """实例根目录的 i18n.py 按文件路径取一次；读不到返回 None，调用方按失败关闭处理。"""
+    if not _I18N:
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            spec = importlib.util.spec_from_file_location("fcb_i18n_scope_guard", os.path.join(root, "i18n.py"))
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N.append(m)
+        except Exception: _I18N.append(None)
+    return _I18N[0]
+
+
+def tr(key, **kw):
+    """钩子里的拦截原因。实例语言读不到时按中文；词表缺失是护栏故障，交给失败关闭外壳。"""
+    m = _i18n()
+    if m is None: raise RuntimeError("i18n catalog is unreadable")
+    lang = "zh"
+    cp = os.environ.get("FCB_CONFIG") or ""
+    if cp and os.path.isfile(cp):
+        with open(cp, encoding="utf-8") as f: lang = json.load(f).get("language", "zh")
+    return m.tr(lang if lang in ("zh", "en") else "zh", key, **kw)
+
+
 def is_default_scope(sc):
     """默认成员的范围：v2 头写全（版本 2、词表版本在册、冻结号），profile 是 default、caps 是 *，不带读边界和工具名单。"""
     if not isinstance(sc, dict) or sc.get("profile") != "default" or sc.get("caps") != "*" or sc.get("read") or sc.get("tools") or sc.get("enforce_read"): return False
@@ -67,7 +93,10 @@ def scope_caps(sc):
     if "caps" in sc:
         if sc.get("caps") == "*": return []   # 形状不对的 * 不当全量能力放；默认范围在前面已经单独放行
         return pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
-    if "tools" in sc: return pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
+    if "tools" in sc:
+        caps = pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
+        if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")   # 旧范围里已批的具体 MCP 名单不能因能力化变窄
+        return caps
     return []
 
 
@@ -120,16 +149,21 @@ def under(p, root):
 
 
 def event_paths(ti, cwd):
-    """结构化文件/搜索事件涉及的路径。写类只取目标路径；搜索类凡是像路径的参数都核。"""
+    """结构化文件/搜索事件涉及的路径。写类只取目标路径；搜索类凡是像路径的参数都核。
+    Glob/find_file_by_name 的 pattern/query 本身也能带目录：取通配符之前那一段按路径核；Grep 的搜索词不是路径。"""
     out = []
+
+    def add(v):
+        x = re.split(r"[*?\[{]", str(v), 1)[0]
+        if x.startswith(("/", "~")) or ".." in x.split("/"): out.append(realpath(x, cwd))
+
     for k in ("file_path", "path", "notebook_path"):
         if isinstance(ti.get(k), str) and ti.get(k): out.append(realpath(ti[k], cwd))
     if tool in ("Grep", "Glob", "LS"):
-        skip = {"pattern", "regex", "query", "glob_pattern"}
+        content_keys = {"pattern", "regex", "query"} if tool == "Grep" else set()
         for k, v in ti.items():
-            if k in skip or not isinstance(v, str): continue
-            x = re.split(r"[*?\[{]", v)[0]
-            if x.startswith(("/", "~")) or ".." in x.split("/"): out.append(realpath(x, cwd))
+            if k in content_keys or k in ("file_path", "path", "notebook_path") or not isinstance(v, str): continue
+            add(v)
     if not out and tool in ("Read", "Grep", "Glob", "LS", "NotebookRead"): out.append(os.path.realpath(cwd))
     return out
 
@@ -146,8 +180,77 @@ def private_shape(p, cfg, inst):
     return False
 
 
+PATH_RULE_CAPS = {
+    "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
+    "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
+}
+
+
+def _newline_masked(cmd):
+    """引号外的换行先当命令分隔符；引号里的换行照旧是字符串内容。"""
+    out, quote, esc = [], "", False
+    for c in str(cmd or ""):
+        if esc:
+            out.append(c); esc = False; continue
+        if c == "\\" and quote != "'":
+            out.append(c); esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            out.append(c); continue
+        if c in ("'", '"'):
+            quote = c; out.append(c); continue
+        out.append(";" if c == "\n" else c)
+    return "".join(out)
+
+
+def shell_segments(cmd):
+    """shell 命令拆成逐段命令开头。&&、||、;、|、换行、子 shell 括号都算边界；sh -c 里的命令递归拆。切不开返回 None。"""
+    try:
+        lex = shlex.shlex(_newline_masked(cmd), posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError as e:
+        raise ValueError("shell command cannot be segmented safely") from e
+    parts, cur = [], []
+    for tok in tokens:
+        if tok in {"&", "&&", "||", ";", "|", "(", ")"}:
+            if cur: parts.append(cur); cur = []
+        else:
+            cur.append(tok)
+    if cur: parts.append(cur)
+    out = []
+    for part in parts:
+        text = " ".join(part).strip()
+        if text: out.append(text)
+        shell = os.path.basename(part[0]) if part else ""
+        if shell in ("sh", "bash", "dash", "zsh", "ksh") and "-c" in part:
+            i = part.index("-c")
+            if i + 1 < len(part):
+                out.extend(shell_segments(part[i + 1]))
+    return out
+
+
+def shell_rule_match(spec, cmd):
+    """shell 规则逐段判：复合命令里任何一段命中都算命中；切不开按命中处理（拒绝规则失败关闭）。"""
+    import fnmatch
+    try: segments = shell_segments(cmd)
+    except ValueError: return True   # 切不开时 shell 拒绝规则按命中处理：失败关闭
+    if spec.endswith(":*"):
+        prefix = spec[:-2]
+        return any(x.startswith(prefix) for x in segments)
+    if "*" in spec: return any(fnmatch.fnmatchcase(x, spec) for x in segments)
+    return any(x == spec for x in segments)
+
+
+def rule_spec_judgable(cap, spec):
+    """这条带参数的规则能不能在中立事件上判。路径类能力的 fnmatch 和 shell 前缀能判；domain 这类没有中立目标语义的规则判不了。"""
+    if not spec: return True
+    if cap == "shell.exec": return True
+    return cap in PATH_RULE_CAPS
+
+
 def rule_match(rule, cap, ti, cwd):
-    """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; shell specs are literal prefixes before *."""
+    """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; shell prefixes apply to every compound command segment."""
     pc = _pc()
     if not pc: return False
     rcap, spec = pc.permission_rule(rule)
@@ -156,9 +259,7 @@ def rule_match(rule, cap, ti, cwd):
     import fnmatch
     if cap == "shell.exec":
         cmd = str((ti or {}).get("command") or (ti or {}).get("CommandLine") or "")
-        if spec.endswith(":*"): return cmd.startswith(spec[:-2])
-        if "*" in spec: return fnmatch.fnmatchcase(cmd, spec)
-        return cmd == spec
+        return shell_rule_match(spec, cmd)
     paths = event_paths(ti or {}, cwd)
     expanded = os.path.expanduser(spec)
     if expanded.startswith("//"): expanded = expanded[1:]
@@ -177,7 +278,7 @@ def workflow_roots(cfg, inst):
         if isinstance(projects, dict): vals += [(v or {}).get("workflow") for v in projects.values() if isinstance(v, dict)]
     out = []
     for v in vals:
-        if not isinstance(v, str) or not v.strip() or v.strip() in ("无", "默认", "内置", "版本负责人"): continue
+        if not isinstance(v, str) or not v.strip() or v.strip() in tr("scope.workflow_specials").split("|"): continue
         w = os.path.expanduser(v.strip())
         if not os.path.isabs(w): w = os.path.join(inst, w)
         w = w.rstrip(os.sep) or os.sep
@@ -186,7 +287,15 @@ def workflow_roots(cfg, inst):
 
 
 def extra_denied(cap, ti, cwd, cfg):
-    return any(rule_match(x, cap, ti, cwd) for x in cfg.get("deny_extra") or [] if isinstance(x, str))
+    """实例 deny_extra。规则和本次能力无关才跳过；有关但这类参数在中立层判不了时，整个能力拒（失败关闭）。"""
+    pc = _pc()
+    if not pc: return True
+    for rule in cfg.get("deny_extra") or []:
+        if not isinstance(rule, str): continue
+        rcap, spec = pc.permission_rule(rule)
+        if not rcap or rcap != cap: continue
+        if not rule_spec_judgable(rcap, spec) or rule_match(rule, cap, ti, cwd): return True
+    return False
 
 
 def read_boundary_ok(p, sc, cwd, cfg):
@@ -225,14 +334,12 @@ def default_native_allowed(sc):
 
 
 sched, path = os.environ.get("FCB_SCHEDULE"), os.environ.get("FCB_SCOPE")
-if not sched and not path:
-    sys.exit(0)
-try:
-    with open(path) as f: sc = json.load(f)
-except Exception:
-    block("定时任务的范围文件读不了，这一轮什么工具都不放。")
-if not sched and is_box_spec(sc):
-    sys.exit(0)
+sc = {}
+if sched or path:
+    try:
+        with open(path) as f: sc = json.load(f)
+    except Exception:
+        block("定时任务的范围文件读不了，这一轮什么工具都不放。")
 
 pc = _pc()
 harness = scope_harness(sc)
@@ -241,12 +348,34 @@ ti = data.get("tool_input") or {}
 cwd = data.get("cwd") or os.getcwd()
 cfg = config()
 inst = instance_root(cfg)
+paths = event_paths(ti, cwd)
 
-if is_internal(cap):
-    if not internal_shape_ok(): block("command_status must not carry a new command")
+WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"}
+
+
+def instance_policy():
+    """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。"""
+    if not paths: return
+    if any(private_shape(p, cfg, inst) for p in paths): block(tr("scope.instance_path"))
+    if cap in WRITE_CAPS or tool in WRITE:
+        if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
+        if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
+
+
+# 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
+instance_policy()
+if cap and extra_denied(cap, ti, cwd, cfg): block(tr("scope.deny_extra"))
+
+if not sched and not path:
+    sys.exit(0)
+if not sched and is_box_spec(sc):
     sys.exit(0)
 
-# 服务通道命令在任何能力判定之前仍按精确形状放行；形状差一点都不算。
+if is_internal(cap):
+    if not internal_shape_ok(): block(tr("scope.command_status_shape"))
+    sys.exit(0)
+
+# 服务通道命令在实例策略之后、能力白名单之前放行；形状差一点都不算。
 # 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
 # 不然这一轮必然“没交回结局”判失败。只放一条单独的、本实例 tasks.py 的这几个子命令，标准输入只认引号包住结束标记的 heredoc（不展开），
 # 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
@@ -291,7 +420,7 @@ if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", 
     sys.exit(0)
 
 if pc and cap == pc.SCOPE_EXPAND:
-    if not request_scope_ok(sc, cwd, cfg): block("requested path is outside the approved boundary")
+    if not request_scope_ok(sc, cwd, cfg): block(tr("scope.request_outside"))
     sys.exit(0)
 
 # Claude 的默认成员保持升级前行为：默认范围不做成员级工具白名单和读边界。
@@ -300,28 +429,27 @@ if not sched and is_default_scope(sc) and not harness:
 
 if not sched and is_default_scope(sc):
     deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
-    if pc and cap and cap in pc._deny_capabilities(deny_src): block(f"role deny covers capability {cap}")
-    if cap and extra_denied(cap, ti, cwd, cfg): block("instance deny_extra rule matched")
-    if not default_native_allowed(sc): block(f"unknown or unmapped tool for harness {harness}: {native_tool}")
+    if pc and cap and cap in pc._deny_capabilities(deny_src): block(tr("scope.role_deny", cap=cap))
+    if not default_native_allowed(sc): block(tr("scope.unmapped_default", harness=harness, tool=native_tool))
     sys.exit(0)
 
 if harness and cap:
     state = pc.mapping_state(harness, cap) if cap in pc.CAPS_V1 else "none"
-    if state != "tools": block(f"tool is not wired for harness {harness}: {native_tool}")
+    if state != "tools": block(tr("scope.not_wired", harness=harness, tool=native_tool))
 
 if not cap:
-    block(f"unknown tool: {native_tool}")
+    block(tr("scope.unknown_tool", tool=native_tool))
 
 deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
 if pc and cap in pc._deny_capabilities(deny_src):
-    block(f"role deny covers capability {cap}")
+    block(tr("scope.role_deny", cap=cap))
 
 if review_scope(sc) and cap not in ("fs.read.file", "fs.search.content", "fs.search.path", "fs.search.list"):
-    block(f"review scope does not allow capability {cap}")
+    block(tr("scope.review_deny", cap=cap))
 
 caps = set(scope_caps(sc))
 if cap == "mcp.use":
-    if "mcp.use" not in caps: block("scope does not allow capability mcp.use")
+    if "mcp.use" not in caps: block(tr("scope.mcp_deny"))
     sys.exit(0)   # 具体服务器仍由 mcp_guard 按范围名单判定
 
 if cap not in caps:
@@ -329,14 +457,8 @@ if cap not in caps:
     block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sorted(caps)) or '空'}）。"
           "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")
 
-paths = event_paths(ti, cwd)
-if paths:
-    if any(private_shape(p, cfg, inst) for p in paths): block("path is protected by the instance boundary")
-    if tool in WRITE and any(under(p, inst) for p in paths): block("instance files are outside the task write boundary")
-    if tool in WRITE and any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block("workflow files are outside the task write boundary")
-    if (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
-        for p in paths:
-            if not read_boundary_ok(p, sc, cwd, cfg): block("path is outside the approved read boundary")
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
+    for p in paths:
+        if not read_boundary_ok(p, sc, cwd, cfg): block(tr("scope.read_boundary"))
 
-if extra_denied(cap, ti, cwd, cfg): block("instance deny_extra rule matched")
 sys.exit(0)
