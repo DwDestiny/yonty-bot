@@ -243,7 +243,7 @@ def member_turn(ev, name):
         if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_touch(br.session_key(ev))   # 说一句续一次
         br.cc_note(shown, CC_OWNER_MEMBER, text)
         if st in ("inbox", "resumed") and br.delivered_mark(ev):
-            if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了也补一条文字
+            if meta.get("budget_adjusted") or meta.get("recorded"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了、记到了哪件需求也补一条文字（约定 2.8 的 G 行）
             return None
         return br.reply(ev, sentence(msg), br.in_topic(ev))
     tasks.decide("直达没送到", member=name, why=msg)
@@ -434,7 +434,9 @@ def handover(ev, result, errs=None):
             try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need=need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
+            if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
+            if meta.get("recorded"): budget_notes.append(tasks.tr("tree.handed.recorded", member=shown, recorded=meta["recorded"]))   # 办成以后回复末尾由服务补一行记到了哪（约定 4.5 第 18 句）
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令

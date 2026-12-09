@@ -86,6 +86,7 @@ rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PA
 LANG = i18n.language(CFG)
 platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查合并状态走它（tasks_finish）；实例里没装就是 None，那时哪个 host 都算不支持
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
+NOTE_KIND = i18n.label("inbox_kind", "note", "zh")
 NEED_KIND = i18n.label("tree_kind", "need", "zh")
 WORK_KIND = i18n.label("tree_kind", "work", "zh")
 NEED_CLS = i18n.label("tree_cls", "need", "zh")
@@ -1182,11 +1183,12 @@ def attempts_of(x, pool=None):
 
 
 def _add_mark(x):
-    """adds、原话一条的标记文字：作废、转走的、移进来的。"""
-    if x.get("void"): return tr("tree.adds.void") + (f"（{(x.get('void') or {}).get('why')}）" if (x.get("void") or {}).get("why") else "")
-    if x.get("moved_to"): return tr("tree.adds.moved_to", ref=x["moved_to"])
-    if x.get("moved_from"): return tr("tree.adds.moved_from", ref=x["moved_from"])
-    return ""
+    """adds、原话一条的标记文字：作废、转走的、移进来的；几样都有（移过来又作废的）就都写，去向和来路都看得到。"""
+    out = []
+    if x.get("void"): out.append(tr("tree.adds.void") + (f"（{(x.get('void') or {}).get('why')}）" if (x.get("void") or {}).get("why") else ""))
+    if x.get("moved_to"): out.append(tr("tree.adds.moved_to", ref=x["moved_to"]))
+    if x.get("moved_from"): out.append(tr("tree.adds.moved_from", ref=x["moved_from"]))
+    return tr("misc.join").join(out)
 
 
 def _marked(x):
@@ -1575,6 +1577,112 @@ def mark_origin_moved_from(root, old_ref, idem=""):
     return update(root["id"], need=dict(need, origin=rows))
 
 
+def _origin_row(root, n):
+    """需求根 need.origin 里编号 n 的那一条和它的位置；没有返回 (None, -1)。"""
+    rows = list(((root or {}).get("need") or {}).get("origin") or [])
+    try: k = int(n)
+    except (TypeError, ValueError): return None, -1
+    for i, x in enumerate(rows):
+        if int(x.get("n") or i + 1) == k: return x, i
+    return None, -1
+
+
+def _nodes_under(root):
+    """根下当前的节点（被顶替的旧尝试不算）和其中活着的。"""
+    kids = [x for x in all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"] and not x.get("superseded_by")]
+    return kids, [x for x in kids if x.get("status") in ACTIVE]
+
+
+def _service_note(x, text, wake=False):
+    """服务写给某个活节点的留言（署名服务、不带主人身份）：经成员的投递口进收件箱，不另开收件箱的写口。
+    wake=False 不叫醒它（等答复的照旧等着）；成员不在岗、项目没有主负责人就什么都不写。"""
+    m = members.get(_me(), x.get("member") or "") if x.get("member") else None
+    if not m or m.get("status") != "active": return False
+    st = members.deliver(_me(), m["name"], text, {"channel": DEFAULT_CHANNEL, "owner": False}, kind=NOTE_KIND, who=tr("tree.note.who"), wake=wake, task=x["id"])
+    return st[0] == "inbox"
+
+
+def _fire_under_root(root, text):
+    """根下没有活节点时在根下再起一轮（对话轮，任务书就是这句原话）：挂错的原话挪过来、根下都结束了以后又有话，都走这里。成员不在岗返回 None。"""
+    kids, _live = _nodes_under(root)
+    member = (max(kids, key=lambda x: x.get("created") or 0, default=None) or {}).get("member")
+    m = members.get(_me(), member) if member else None
+    if not m or m.get("status") != "active": return None
+    extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
+    origin = dict(root.get("origin") or {})
+    if root.get("title"): return members.fire(_me(), m, root["title"], text, origin, extra=extra)
+    return members.fire(_me(), m, "", text, origin, extra=extra, untitled=True)
+
+
+def need_move(src, n, dst, who=""):
+    """移动（约定 2.8“挂错了怎么改”）：src 根的 oN 挪到 dst 根；dst 是 "new" 就先建一件新根（需求根加它下面排队的一轮，标题空）。
+    src 上那条标 moved_to，dst 的 need.origin 添一条同 idem 的、标 moved_from：两边的文字都留着，不是删。
+    dst 下有活节点就给它留一条服务留言（等答复的叫醒），没有活节点就在 dst 下再起一轮；src 下还活着的节点收一条“别按它办”的留言，不叫醒。
+    返回 (回执文字, 错误)。"""
+    src = load(src["id"]) if src else None
+    row, i = _origin_row(src, n)
+    if not src or not is_need_root(src) or not row: return "", tr("tree.move.missing", ref=ref(src) if src else "", n=n)
+    if row.get("void"): return "", tr("tree.move.voided", ref=ref(src), n=n)
+    text, idem = row.get("text") or "", row.get("idem") or f"move-{src['id']}-o{n}"
+    fresh = dst == "new"
+    if fresh:
+        new = create_need_root(src.get("repo") or "", "", text, {"ref": "need-move"}, idem, src.get("requester"), src.get("origin"), "legacy")
+        rows, m = list((new.get("need") or {}).get("origin") or []), 1
+    else:
+        new = load(dst["id"]) if dst else None
+        if not new or not is_need_root(new) or new["id"] == src["id"]: return "", tr("tree.need.ref_bad")
+        if new.get("status") == "closed": new = update(new["id"], status="open")
+        need, rows = dict(new.get("need") or empty_need(True)), list((new.get("need") or {}).get("origin") or [])
+        if any(x.get("idem") == idem for x in rows): return "", tr("tree.need.ref_bad")
+        rows.append(dict(need_origin(text, row.get("src"), idem, row.get("ts")), n=len(rows) + 1, moved_from=f"{ref(src)} o{n}"))
+        m = len(rows)
+        new = update(new["id"], need=dict(need, origin=rows, origin_missing=False))
+    if fresh:
+        need = dict(new.get("need") or empty_need(True)); rows = list(need.get("origin") or [])
+        rows[0] = dict(rows[0], moved_from=f"{ref(src)} o{n}")
+        new = update(new["id"], need=dict(need, origin=rows))
+    sneed = dict(src.get("need") or empty_need(True)); srows = list(sneed.get("origin") or [])
+    srows[i] = dict(srows[i], moved_to=f"{ref(new)} o{m}")
+    src = update(src["id"], need=dict(sneed, origin=srows))
+    out = [tr("tree.move.done_new" if fresh else "tree.move.done", src=ref(src), n=n, dst=ref(new), m=m)]
+    _kids, live = _nodes_under(new)
+    if live:
+        _service_note(max(live, key=lambda x: x.get("updated") or x.get("created") or 0), tr("tree.move.note_dst", dst=ref(new), m=m, text=text[:200]), wake=True)
+    elif not _fire_under_root(new, text): out.append(tr("tree.move.no_member", ref=ref(new)))
+    else: out.append(tr("tree.move.round", dst=ref(new)))
+    for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
+    return "\n".join(out), ""
+
+
+def need_void(root, n, who="", why=""):
+    """作废（约定 2.8）：根的 oN 标 void{by, at, why}，原文留着。chain 里标“已作废”，重做不带、原件包不收。返回 (回执文字, 错误)。"""
+    root = load(root["id"]) if root else None
+    row, i = _origin_row(root, n)
+    if not root or not is_need_root(root) or not row: return "", tr("tree.move.missing", ref=ref(root) if root else "", n=n)
+    if not row.get("void"):
+        need = dict(root.get("need") or empty_need(True)); rows = list(need.get("origin") or [])
+        rows[i] = dict(rows[i], void={"by": who, "at": time.time(), "why": why})
+        root = update(root["id"], need=dict(need, origin=rows))
+    return tr("tree.void.done", ref=ref(root), n=n), ""
+
+
+def tree_full_text(root, pool=None):
+    """/tree 短名#R（约定 4.5 第 23 句）：树一行一个当前节点，下面是主人原话逐条（每条 200 字，作废和转走的标出来）和沿途的追加。
+    只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里。"""
+    if not root: return ""
+    pool = all_tasks() if pool is None else pool
+    cut = lambda x: _marked(dict(x, text=(x.get("text") or "")[:200]))
+    out = [tree_text(root, pool)]
+    if (root.get("need") or {}).get("origin"):
+        out.append(tr("tree.view.origin"))
+        out += [f"{ref(root)} o{x.get('n')} {cut(x)}" for x in root["need"]["origin"]]
+    rows = [(a, x) for a in tree_nodes(root["id"], pool) if not a.get("superseded_by") for x in need_adds(a)]
+    if rows:
+        out.append(tr("tree.view.adds"))
+        out += [f"{ref(a)} i{x.get('n')} {cut(x)}" for a, x in rows[-40:]]
+    return "\n".join(out)
+
+
 def need_command(req, task=None):
     """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds。返回 (ok, 文字)。"""
     root, err = tree_target(str(req.get("task") or ""), task)
@@ -1594,6 +1702,17 @@ def need_command(req, task=None):
     if do == "list-adds":
         rows = need_adds(root)
         return True, "\n".join(f"i{x.get('n')} {x.get('text') or ''}" for x in rows) or tr("tree.view.none")
+    if do in ("move", "void"):   # 移动、作废（约定 2.8）：只对需求根的原话；move 的 --to 写 短名#K 或 new
+        if not is_need_root(root): return False, tr("tree.need.not_root", ref=ref(root))
+        who = str(req.get("who") or "")
+        if do == "void":
+            msg, e = need_void(root, req.get("n"), who, str(req.get("text") or ""))
+            return (True, msg) if not e else (False, e)
+        to = str(req.get("to") or "").strip()
+        dst = "new" if to == "new" else resolve(to, all_tasks())[0]
+        if to != "new" and not dst: return False, tr("tree.need.ref_bad")
+        msg, e = need_move(root, req.get("n"), dst, who)
+        return (True, msg) if not e else (False, e)
     return False, tr("tree.usage.need")
 
 

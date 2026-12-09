@@ -550,7 +550,7 @@ def task_cmd(me, op, req):
     if e: return {"err": e}
     rid = req.get("rid")
     if op in ("need", "tree"):
-        if op == "need" and str(req.get("do") or "brief") in ("close",):
+        if op == "need" and str(req.get("do") or "brief") in ("close", "void"):   # 作废主人原话只有主人能办；移动上级也能办，但只能动自己所在的那件根（下面一句）
             return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
         cur = tasks.root_task(t)
         root, root_err = tasks.tree_target(str(req.get("task") or ""), t)

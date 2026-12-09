@@ -13,7 +13,7 @@ INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
 INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
 INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "pure_question", "tree_progress_text", "member_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
 
 
 def spend_add(tid, usd):
@@ -298,6 +298,58 @@ def owner_asks_progress(text, t=None):
         if not m or not _prefix_ok(m.groupdict().get("who"), t): continue
         if not mark or "?" in s or "？" in s: return True
     return False
+
+
+def pure_question(text, t=None):
+    """单纯问进度（约定 2.9、4.5）：以 owner_asks_progress 的封闭短句表为准，不放宽（主幕僚“MR3 开工前”裁定 1）。
+    句子里还有别的内容（问原因、问历史、追加指令、要东西）的不是：整句送成员或照路由走，不截、不拆、不吞。MR3 改的只是服务怎么答（照任务树答）。"""
+    return tk.owner_asks_progress(text, t)
+
+
+def tree_progress_text(root, node=None):
+    """照任务树答进度（约定 2.14 短版）：根目标一行，下面一行一个当前节点（被顶替的旧尝试不列），末尾是最近一份报告的结论。
+    node：问到的就是根下这个节点时，它那一行照旧是 owner_progress_text（状态加最近一条进展）；升级前的自根工作节点只有它自己这一行。"""
+    if not root: return tk.tr("owner.progress.none")
+    pool = tk.all_tasks()
+    nodes = [x for x in tk.tree_nodes(root["id"], pool) if not x.get("superseded_by")]
+    out = []
+    for x in nodes:
+        depth = max(int((x.get("tree") or {}).get("depth") or 0) - 1, 0) if x["id"] != root["id"] else 0
+        if node is not None and x["id"] == node["id"]: out.append(tk.owner_progress_text(x)); continue
+        st = tk.LABEL.get(x.get("status"), x.get("status") or "")
+        out.append("  " * depth + f"{tk.ref(x)} {st} · {tk.node_title(x)}")
+    hit, best = None, -1
+    for x in nodes:
+        for e in tk.events(x["id"]):
+            if e.get("kind") in ("done", "failed", "lost") and (e.get("ts") or 0) >= best: hit, best = (x, e), e.get("ts") or 0
+    if hit:
+        body = str(hit[1].get("body") or hit[1].get("text") or "")
+        out.append(tk.tr("tree.progress.last", ref=tk.ref(hit[0]), head=body.split("\n", 1)[0][:200]))
+    else: out.append(tk.tr("tree.progress.no_report"))
+    return "\n".join(out)
+
+
+def member_progress_text(member, t=None):
+    """点到成员的问进度（约定 2.9）：它名下有活节点的需求根，一件就展开，几件各一行；有问到的那件就先说它。
+    没有在办的就说它最近一件的状态和结论；一件任务都没有也照实说。问进度不建任务、不叫醒任何人。"""
+    shown = tk.members.name_of(tk._me(), member) or member
+    pool, active = tk.all_tasks(), tk.ACTIVE
+    mine = [x for x in pool if x.get("member") == member and not x.get("superseded_by")]
+    roots = []
+    for x in mine:
+        r = tk.root_task(x, pool)
+        if r is not None and x["status"] in active and r["id"] not in [y["id"] for y in roots]: roots.append(r)
+    if t is not None and len(roots) > 1: return tk.owner_progress_text(t) + "\n" + _root_rows(shown, roots, mine, pool, active)
+    if len(roots) == 1: return tk.tree_progress_text(roots[0], t)
+    if len(roots) > 1: return _root_rows(shown, roots, mine, pool, active)
+    last = max(mine, key=lambda x: x.get("updated") or x.get("created") or 0, default=None)
+    return tk.tree_progress_text(tk.root_task(last, pool), last) if last else tk.tr("tree.progress.none", name=shown)
+
+
+def _root_rows(shown, roots, mine, pool, active):
+    """几件需求在办：各一行（编号、目标、几件在办），由主人点明要问哪件。"""
+    rows = [tk.tr("tree.progress.root_row", ref=tk.ref(r), title=tk.node_title(r), k=sum(1 for x in mine if x["status"] in active and (tk.root_task(x, pool) or {}).get("id") == r["id"])) for r in roots]
+    return tk.tr("tree.progress.roots", name=shown, n=len(roots)) + "\n" + "\n".join(rows)
 
 
 def _continue_intent(text):

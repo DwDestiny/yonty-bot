@@ -1001,9 +1001,10 @@ def task_command(ev):
         t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
         if not t: return err
         root = t if tasks.is_need_root(t) else tasks.root_task(t)
-        return tasks.tree_text(root) if root else tasks.tr("tree.usage.slash")
+        return tasks.tree_full_text(root) if root else tasks.tr("tree.usage.slash")   # 树加下面的原话和追加（约定 4.5 第 23 句）
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
+        if arg and arg[0] in ("move", "void"): return task_move_void(arg, ev, owner)   # /task move 短名#R oN 短名#K|new；/task void 短名#R oN [原因]
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
             t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
             if not t: return err
@@ -1088,6 +1089,25 @@ def team_view():
     return "\n".join(out)
 
 
+def task_move_void(arg, ev, owner):
+    """/task move 短名#R oN 短名#K（或 new）、/task void 短名#R oN [原因]：记错了真的挪走、真的作废，两边的记录都留着（约定 2.8“挂错了怎么改”）。只有主人。"""
+    if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+    mv = arg[0] == "move"
+    shape = (bool(tasks.parse_ref(arg[1])) and bool(re.fullmatch(r"o\d+", arg[2]))
+             and ((len(arg) == 4 and (arg[3] == "new" or bool(tasks.parse_ref(arg[3])))) if mv else len(arg) >= 3))
+    if not shape: return tasks.tr("tree.move.usage" if mv else "tree.void.usage")
+    seen = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
+    t, err = br.find_task(arg[1], seen)
+    if not t: return err
+    if not tasks.is_need_root(t): return f"{tasks.ref(t)} {tasks.tr('tree.move.root_only')}"
+    who = ev.get("sender_name") or br.OWNER_NAME
+    dst = arg[3] if mv else ""
+    t2, cands = (None, []) if dst in ("", "new") else tasks.resolve(dst, seen)
+    if mv and dst != "new" and not t2: return br.ambiguous(dst, cands) if len(cands) > 1 else f"{tasks.tr('tree.need.ref_bad')}"
+    msg, e = tasks.need_move(t, arg[2][1:], dst if dst == "new" else t2, who) if mv else tasks.need_void(t, arg[2][1:], who, " ".join(arg[3:]))
+    return f"{tasks.ref(t)} {e}" if e else msg
+
+
 def task_reassign(ref, to, ev, owner):
     """/task reassign 短名#N --to 成员：只有主人。没开工的直接换人（别的字段不变）；开过工的旧节点停下、新节点给新的人。
     旧节点的收件箱不转给旧成员：进需求链的追加由新节点直接带上，恢复类、材料类留在旧节点那里。"""
@@ -1141,6 +1161,8 @@ def task_follow(ev, t, text, idem=None, note=False):
     n, tid = tasks.ref(t), t["id"]
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
+    if br.is_owner(ev) and tasks.pure_question(text, None if tasks.is_need_root(t) else t):   # 单纯问进度（约定 2.9）：排在归属之前，照任务树答，不往下发
+        return tasks.tree_progress_text(tasks.root_task(t), None if tasks.is_need_root(t) else t)
     reopen, src, said = None, None, ""   # reopen：(根, 落到的节点, 原本就活着)。主人对需求根说的话落到它下面的一个节点：写收件箱那一步和直达共用下面同一处调用（约定 2.11 登记的是两处）
     if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
         words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
@@ -1177,8 +1199,6 @@ def task_follow(ev, t, text, idem=None, note=False):
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
     if not reopen and br.is_owner(ev):
         intent = tasks.owner_intent(text)
-        if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
-            return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
         if intent == tasks.intent_hold():
             tasks.inbox_add(tid, name, True, text, idem=idem, cls=tasks.NEED_CLS)
             br.close_requests(ev, t)

@@ -3,10 +3,12 @@
 Input:  test_direct.DirectBase 生成的假 IM 临时实例
 Output: unittest 结果
 Pos:    任务树的行为测试。TaskTreeTest 断言 MR1 的结构；TaskTreeMR2Test 断言 MR2（contract.frozen.md §4.4）：
-        重做出来的新节点带什么、旧节点怎么折叠、取消时子节点和没取的收件箱条目去哪、换人换到哪；作废和移动是 MR3，不在这里
+        重做出来的新节点带什么、旧节点怎么折叠、取消时子节点和没取的收件箱条目去哪、换人换到哪。
+        TaskTreeMR3Test 断言 MR3（contract.frozen.md §4.5）：单纯问进度照任务树答、不建任务；直达记到当前所在的根；移动和作废
 """
 import os
 import sys
+import time
 import json
 import unittest
 
@@ -482,3 +484,137 @@ class TaskTreeMR2Test(TD.DirectBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TaskTreeMR3Test(TD.DirectBase):
+    """任务树 MR3（contract.frozen.md §4.5、主幕僚“MR3 开工前”裁定 1：什么算纯进度以 #213 为准，这里只改服务怎么答）。"""
+
+    def _done_long_ago(self, t, body='首页改完了\n验证命令都过了'):
+        self.t.event(t['id'], 'done', body.split('\n', 1)[0], body=body)
+        self.t.update(t['id'], _force=True, status='done', finished=time.time() - 26 * 3600)
+        self.t.update(t['id'], _force=True, _touch=False, updated=time.time() - 26 * 3600)
+
+    def _root_of(self, t):
+        return self.t.root_task(t)
+
+    def test_pure_progress_with_no_live_task_is_answered_by_the_tree_and_creates_nothing(self):
+        self.say('Max：把首页改版'); t = self.mine()[0]
+        self._done_long_ago(t)
+        n0, runs, inboxes = len(self.t.all_tasks()), len(self.e.streams), {x['id']: len(self.t.inbox_items(x['id'])) for x in self.t.all_tasks()}
+        for words in ('现在做到哪了？', '怎么样了', '怎么样了？', '进度如何', 'is it done?'):
+            self.e.sent.clear(); self.say('Max：' + words)
+            self.assertIn(self.t.ref(t), self.said(), words)
+            self.assertIn('首页改完了', self.said(), '末尾是最近一份报告的结论：' + words)
+        self.assertEqual(len(self.t.all_tasks()), n0, '问进度不建任务')
+        self.assertEqual(len(self.e.streams), runs, '主控的模型没被起')
+        self.assertEqual({x['id']: len(self.t.inbox_items(x['id'])) for x in self.t.all_tasks()}, inboxes, '没有任何收件箱多东西')
+
+    def test_member_with_no_task_at_all_is_told_so(self):
+        n0 = len(self.t.all_tasks())
+        self.say('Max：现在做到哪了？')
+        self.assertEqual(len(self.t.all_tasks()), n0)
+        self.assertIn('还没有任务', self.said())
+
+    def test_mixed_question_and_instruction_reach_the_member_whole(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把首页改版'); t = self.mine()[0]
+        self.t.update(t['id'], status='running')
+        n0 = len(self.t.inbox_items(t['id']))
+        # 约定第 24 句里不在主干 #213 封闭短句表的几句（做到哪了，现在／在吗）同样不放宽：整句送成员（主幕僚“MR3 开工前”裁定 1）
+        words_all = ['完成了？那把文案也改了', '进度如何，顺便把验证码改成阿里云', '之前我们聊了什么', '为什么这么改？', '做到哪了，现在', '在吗', '好了吗？好的']
+        for words in words_all:
+            self.say('Max：' + words)
+        got = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([x['text'] for x in got], words_all, '整句逐字、不截不拆')
+        self.assertTrue(all(self.t.personal(x) for x in got))
+        self.assertEqual(len(self.mine()), 1, '没有另起任务')
+
+    def test_direct_words_to_a_member_on_a_root_are_recorded_on_that_root(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        self.assertIn(f"记到 {self.t.ref(root)} o1", self.said(), '新根：回执末尾写记到了哪')
+        self.e.sent.clear()
+        ev = self.say('Max：验证码改用阿里云')
+        got = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令'][-1]
+        self.assertEqual(got['text'], '验证码改用阿里云'); self.assertTrue(self.t.personal(got))
+        origin = self.t.load(root['id'])['need']['origin']
+        self.assertEqual([x['text'] for x in origin], ['把官网做成英文', '验证码改用阿里云'])
+        self.assertEqual(origin[1]['src']['message_id'], ev['message_id'])
+        self.assertTrue(got['src'].endswith(' o2'), got['src'])
+        self.assertNotIn('验证码改用阿里云', [x.get('text') for x in self.t.load(t['id']).get('adds') or []], '归属到根的原话只在根上存一份')
+        self.assertIn(f"记到 {self.t.ref(root)} o2", self.said())
+
+    def test_task_ref_progress_question_is_answered_by_the_tree(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把首页改版'); t = self.mine()[0]
+        root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        n0, runs = len(self.t.inbox_items(t['id'])), len(self.e.streams)
+        out = self.b.task_command(self.e.ev(f'{self.t.ref(t)} 怎么样了'))
+        self.assertIn(self.t.ref(root), out.split('\n', 1)[0], '以根目标开头')
+        self.assertIn(self.t.ref(t), out)
+        self.assertTrue(out.rstrip().endswith('。') and ('最近一份报告' in out or '最近没有报告' in out), out)
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n0); self.assertEqual(len(self.e.streams), runs)
+
+    def test_handoff_of_a_pure_progress_question_builds_nothing_and_answers_the_owner(self):
+        n0 = len(self.t.all_tasks())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '看看进度'], '背景')])])
+        self.say('现在做到哪了？')
+        self.assertEqual(len(self.t.all_tasks()), n0, '不建根、不建任务')
+        self.assertTrue(any('还没有任务' in c for a, _, c in self.e.sent if a == 'reply'), self.e.sent[-3:])
+
+    def test_move_and_void_keep_records_on_both_sides(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        first = self.mine()[0]; r1 = self._root_of(first)
+        self.assertEqual(len(self.mine()), 1, 'handoff 建成一件根和它下面的第一件工作节点')
+        self._done_long_ago(first, '登录改好了')
+        self.say('Max：验证码用阿里云的')   # 跨天补一句：Max 当前不在任何根上，按新根办
+        r2node = self.mine()[-1]; r2 = self._root_of(r2node)
+        self.assertNotEqual(r2['id'], r1['id'])
+        self.assertIn(f"记到 {self.t.ref(r2)} o1", self.said())
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r2)} o1 {self.t.ref(r1)}'))
+        self.assertIn('两处都留着记录', out, out)
+        r1, r2 = self.t.load(r1['id']), self.t.load(r2['id'])
+        o1, o2 = r1['need']['origin']
+        self.assertEqual((o1['text'], o2['text']), ('把登录改成手机号', '验证码用阿里云的'))
+        self.assertEqual(o2['moved_from'], f"{self.t.ref(r2)} o1")
+        self.assertEqual(r2['need']['origin'][0]['moved_to'], f"{self.t.ref(r1)} o2")
+        self.assertEqual(r2['need']['origin'][0]['text'], '验证码用阿里云的', '原处的文字还在')
+        self.assertTrue(r2node['id'] != first['id'])
+        rounds = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('root') == r1['id'] and x['id'] != r1['id']]
+        self.assertEqual(len(rounds), 2, 'R1 下起了一轮')
+        left = [x for x in self.t.inbox_items(r2node['id']) if x['kind'] == '留言']
+        self.assertTrue(any('别按它办' in x['text'] for x in left), left)
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o2'))
+        self.assertIn('已作废', out, out)
+        o2 = self.t.load(r1['id'])['need']['origin'][1]
+        self.assertEqual(o2['text'], '验证码用阿里云的', '作废了原文还在'); self.assertEqual(o2['void']['by'], '小王')
+        tree = self.b.task_command(self.e.ev(f'/tree {self.t.ref(r1)}'))
+        self.assertIn('已作废', tree); self.assertIn('把登录改成手机号', tree); self.assertIn('移自', tree)
+
+    def test_move_new_splits_the_line_out_as_a_new_need(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 new'))
+        self.assertIn('新需求', out, out)
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual(len(roots), 2)
+        r1 = self.t.load(r1['id']); r2 = [x for x in roots if x['id'] != r1['id']][0]
+        self.assertEqual(r2['title'], ''); self.assertEqual(r2['need']['origin'][0]['text'], '验证码改用阿里云')
+        self.assertEqual(r2['need']['origin'][0]['moved_from'], f"{self.t.ref(r1)} o2")
+        self.assertTrue(any('别按它办' in x['text'] for x in self.t.inbox_items(t['id'])), '原在跑的节点收一条“别按它办”')
+        self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、没有被打断')
+
+    def test_move_and_void_refusals(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t)
+        self.assertIn('用法', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o9')))
+        self.assertNotIn('两处', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o1 {self.t.ref(r1)}')))
+        self.assertIn('没有第 9 条', self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o9')))
+        self.assertIn('不是需求根', self.b.task_command(self.e.ev(f'/task void {self.t.ref(t)} o1')))

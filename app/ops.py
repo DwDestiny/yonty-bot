@@ -329,8 +329,9 @@ OPS = {
     },
     "need": {
         "who": ("chat", "task"), "now": True,
-        "args": {"task": {"help": "i18n:ops.arg.need_root"}, "do": {"choices": ("brief", "close", "goal", "origin", "list-adds"), "help": "i18n:ops.need.help"},
-                 "text": {"help": "i18n:ops.need.help"}, "idem": {"help": "i18n:ops.need.help"}},
+        "args": {"task": {"help": "i18n:ops.arg.need_root"}, "do": {"choices": ("brief", "close", "goal", "origin", "list-adds", "move", "void"), "help": "i18n:ops.need.help"},
+                 "text": {"help": "i18n:ops.need.help"}, "idem": {"help": "i18n:ops.need.help"},
+                 "n": {"help": "i18n:ops.arg.need_n"}, "to": {"help": "i18n:ops.arg.need_to"}},
         "help": _otr("ops.need.help"),
     },
     "tree": {

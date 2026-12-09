@@ -2227,7 +2227,7 @@ def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
     intent = tk.owner_intent(text)
     if tk.owner_asks_progress(text, t):
         tk.decide(tk.tr("member.decide.direct_question"), member=name, task=tk.ref(t), why=tk.tr("member.direct.question_why"))
-        return "answered", t, tk.owner_progress_text(t)
+        return "answered", t, tk.member_progress_text(name, t)
     if intent == tk.intent_hold():
         n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, cls=tk.NEED_CLS)
         tk.decide(tk.tr("member.decide.direct_hold"), member=name, task=tk.ref(t), why=tk.tr("member.direct.hold_why", inbox=f"i{n}"))
@@ -2279,6 +2279,10 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {shown} 了"
+    hit = None if (owner and need) else _chat_target(tk, name, task)
+    if owner and kind == tk.INSTRUCTION_KIND and tk.pure_question(text, hit):   # 单纯问进度排在归属之前（约定 2.9）：不进任何根、不建任务、不叫醒任何人，服务照任务树答
+        tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
+        return "answered", hit, tk.member_progress_text(name, hit)
     root = None
     force_new = bool(owner and need)
     if force_new:
@@ -2292,18 +2296,28 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             if not root: return "unusable", None, why
             tk.append_need_origin(root, text, origin, idem)
     t = None if force_new else _chat_target(tk, name, task)
+
+    def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
+        r0 = tk.root_task(x)
+        if not (owner and kind == tk.INSTRUCTION_KIND and task is None and r0 and tk.is_need_root(r0)): return None, None, ""
+        r0 = tk.append_need_origin(r0, text, origin, idem) or r0
+        k = len((r0.get("need") or {}).get("origin") or [])
+        said = tk.tr("tree.recorded", ref=tk.ref(r0), n=k)
+        if meta is not None and said: meta["recorded"] = said
+        return {"ref": f"{tk.ref(r0)} o{k}"}, r0, "\n" + said
     if t:
         keep, body, notes = _with_files(t)
         hit = _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        src0, _r0, said0 = _on_root(t)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, t["id"], keep)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
-        return "inbox", tk.load(t["id"]), f"已送到 {shown}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "")
+        return "inbox", tk.load(t["id"]), f"已送到 {shown}（{tk.ref(t)} 在做，i{n}）" + (("\n" + note) if note else "") + said0
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
@@ -2313,13 +2327,14 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        src0, _r0, said0 = _on_root(x)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, x["id"], keep)
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
-        return "resumed", tk.load(x["id"]), f"已送到 {shown}（接着 {tk.ref(x)}，i{n}）" + (("\n" + note) if note else "")
+        return "resumed", tk.load(x["id"]), f"已送到 {shown}（接着 {tk.ref(x)}，i{n}）" + (("\n" + note) if note else "") + said0
     if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：存进成员自己的留言箱（规格 12.10），下次开工第一段提示带上
         keep, body, notes = _with_files({"requester": req, "origin": origin})   # 留言不挂任务：正文照这一条消息的来源算，附件没取到、超了上限的说明跟着这一条进留言箱
         n = mail_add(tk, name, who, body, idem=idem or None, notes=notes)
@@ -2346,7 +2361,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
     if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):
         note = tk.tr("bridge.dispatch_fallback", label=tk.agents.AGENTS[t["agent_first"]].label, why=t["agent_why"].rstrip("\u3002"), fallback=tk.agents.AGENTS[t.get("agent") or "claude"].label)
-    return "fired", t, f"已送到 {shown}（起了 {tk.ref(t)}）" + note
+    if root and meta is not None: meta["recorded"] = tk.tr("tree.recorded", ref=tk.ref(root), n=len((root.get('need') or {}).get('origin') or []))
+    return "fired", t, f"已送到 {shown}（起了 {tk.ref(t)}）" + note + (("\n" + meta["recorded"]) if root and meta is not None else "")
 
 
 def lead_member(tk, t):
