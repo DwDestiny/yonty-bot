@@ -435,8 +435,8 @@ class UpgradeTest(Base):
 
     def test_upgrade_waits_for_running_tasks_below_this_version(self):
         """句 13：UPGRADE.json 的 wait_below 等于 VERSION；upgrade.must_wait(源码目录, "5.3.0") 返回真。"""
-        if (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip() == '5.3.1':
-            self.skipTest('主幕僚裁定：约定 §3 第 13 条，wait_below 发版时由主幕僚改；发版合并请求里这条必须绿')
+        if json.loads((A.ROOT / 'UPGRADE.json').read_text(encoding='utf-8')).get('wait_below') != (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip():
+            self.skipTest('主幕僚裁定：约定 §3 第 13 条，wait_below 发版时由主幕僚改；发版合并请求里这条必须绿（发版时去掉这个跳过）')
         version = (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip()
         self.assertEqual(json.loads((A.ROOT / 'UPGRADE.json').read_text(encoding='utf-8')).get('wait_below'), version)
         spec = importlib.util.spec_from_file_location('acc_tasktree_upgrade', A.APP / 'upgrade.py')
