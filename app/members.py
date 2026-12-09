@@ -1098,7 +1098,8 @@ def cloud_on(tk, m):
 
 def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     """成员范围文件的当期底稿：开工时复制进任务目录。读、MCP、工具在这一轮启动时固定；动作和设备不写进任务快照，服务每次调用现读成员当前的有效范围。
-    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
+    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。
+    默认成员（没写任何权限字段，tools 也不是强制的，也不是定时）写的也是一份，只是默认范围（P1b MR3，见下面 v2 头那段）。"""
     e = effective(tk, m)
     if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[], scope_kind="task")
     else:
