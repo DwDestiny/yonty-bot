@@ -98,16 +98,25 @@ class FakeChannel(Channel):
         if handle:
             self._entry("thinking_off", msg.get("chat_id", ""), "", None, message_id=msg.get("message_id", ""), handle=handle)
 
+    def can_card(self, q):
+        if not super().can_card(q): return False
+        if q.get("kind") == "agents_update" and not q.get("options"): return False
+        return True
+
     def ask(self, q, to, key=None):
         to = self._question_target(to)
         if not self.caps.cards:
+            if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
             return super().ask(q, to, key=key)
         if self._would_send():
+            done = {r.get("message_id") for r in self._out if r.get("op") == "resolve"}
+            self._out = [r for r in self._out if not (r.get("op") == "ask" and r.get("message_id") in done and (r.get("question") or {}).get("kind") == q.get("kind"))]
             mid = self._mid()
             self._questions[mid] = {"question": dict(q), "to": dict(to)}
             self._entry("ask", to.get("chat_id") or to.get("user_id") or "", q.get("title", ""), key,
                         message_id=mid, question=dict(q))
             return {"how": "card", "mid": mid, "channel": self.name}
+        if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
         return super().ask(q, to, key=key)
 
     def resolve(self, q, mid, state_line):

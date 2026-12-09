@@ -174,6 +174,10 @@ class Channel:
     def can_card(self, q):
         return self.cards_on()
 
+    def roster_card_companion(self):
+        """名单卡片发出后还要不要补一句说明。中立卡片自己带完整内容；飞书迁移期保留迁移前那句。"""
+        return False
+
     # 发
     def reply(self, msg, text, in_thread=False, key=None):
         raise NotImplementedError

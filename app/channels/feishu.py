@@ -189,6 +189,7 @@ class FeishuChannel(Channel):
         if q.get("kind") == "members": return self.members_card()
         if q.get("kind") == "projects": return self.projects_card()
         if q.get("kind") == "agents_update": return self.agents_view_card()
+        if q.get("kind") == "more": return self.more_card(bool((q.get("data") or {}).get("owner")))
         body = [{"tag": "markdown", "content": "\n".join(q.get("body") or []) or " "}]
         if state_line: body.append({"tag": "markdown", "content": "**" + state_line + "**"})
         if not state_line:
@@ -209,11 +210,15 @@ class FeishuChannel(Channel):
         if q.get("kind") == "perm" and len("\n".join(q.get("body") or [])) > PERM_CARD_CHARS: return False
         return self.question_card(q) is not None
 
+    def roster_card_companion(self):
+        return True
+
     def ask(self, q, to, key=None):
         to = self._question_target(to)
         if self.can_card(q):
             mid = self.card_send(self._card(q), open_id=to.get("user_id"), chat_id=to.get("chat_id"))
             if mid: return {"how": "card", "mid": mid, "channel": self.name}
+        if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
         mid = self._send_text(question_text(q), to, key=key)
         return {"how": "text" if mid is not False else "failed", "mid": mid if isinstance(mid, str) else None, "channel": self.name}
 
@@ -222,6 +227,22 @@ class FeishuChannel(Channel):
         return bool(self.card_update(mid, self._card(q, state_line)))
 
     # ---------- 菜单和纯展示卡片 ----------
+    def question_options(self, kind, data=None):
+        """一种展示提问的中立按钮。飞书卡片仍按迁移前的 JSON 拼；fake 这类中立渠道直接把同一份按钮记进提问。"""
+        if kind == "more":
+            owner = bool((data or {}).get("owner"))
+            return [{"label": v, "kind": "default", "value": {"cmd": k}}
+                    for _, g in MENU_GROUPS for k, v in g.items() if owner or k in MENU_OTHERS]
+        if kind == "agents_update":
+            return [{"label": r["button"], "kind": "primary", "value": {"agent_update": r["name"]}}
+                    for r in self.host.agents_card() if r["button"]]
+        if kind == "members":
+            return [{"label": "对话", "kind": "primary", "value": {"talk": f["name"]}} for f in self.host.members_facts()]
+        if kind == "projects":
+            return [{"label": "找负责人", "kind": "default", "value": {"talk": p["lead_name"]}}
+                    for p in self.host.projects_facts() if p["lead_name"]]
+        return []
+
     def more_card(self, owner):
         """“更多”卡片：现有的无参命令做成按钮，分组排；非主人只有 /tasks 和 /help。"""
         els = []
@@ -236,10 +257,13 @@ class FeishuChannel(Channel):
         """“Agent 程序”卡片：有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None。"""
         rows = self.host.agents_card()
         if not any(r["button"] for r in rows): return None
+        opts = {o["value"]["agent_update"]: o for o in self.question_options("agents_update")}
         els = []
         for r in rows:
             els.append({"tag": "markdown", "content": r["text"]})
-            if r["button"]: els += self.btn_rows([self.card_btn(r["button"], {"agent_update": r["name"]}, "primary")])
+            if r["button"]:
+                o = opts[r["name"]]
+                els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         return {"schema": "2.0", "config": {"update_multi": True},
                 "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
                 "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
@@ -249,12 +273,14 @@ class FeishuChannel(Channel):
         fs = self.host.members_facts()
         if not fs or len(fs) > ROSTER_MAX: return None
         els, proj, full = [], None, len(fs) <= ROSTER_FULL
+        opts = {o["value"]["talk"]: o for o in self.question_options("members")}
         for f in fs:
             if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
             head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
             hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")
             els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
-            els += self.btn_rows([self.card_btn("对话", {"talk": f["name"]}, "primary")])
+            o = opts[f["name"]]
+            els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         els.append(self._md(self.host.tasks.tr("menu.members_footer") + ("" if full else self.host.tasks.tr("menu.members_full")), True))
         return self._fits(self._frame(f"成员（{len(fs)}）", els))
 
@@ -263,9 +289,12 @@ class FeishuChannel(Channel):
         ps = self.host.projects_facts()
         if not ps or len(ps) > ROSTER_MAX: return None
         els = []
+        opts = {o["value"]["talk"]: o for o in self.question_options("projects")}
         for p in ps:
             els.append(self._md(f"**{p['name']}**\n" + (f"主负责人：{p['lead_name']}" if p["lead_name"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
-            if p["lead_name"]: els += self.btn_rows([self.card_btn("找负责人", {"talk": p["lead_name"]})])
+            if p["lead_name"]:
+                o = opts[p["lead_name"]]
+                els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         return self._fits(self._frame(f"项目（{len(ps)}）", els))
 
     def todo_card(self):

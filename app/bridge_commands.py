@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -838,9 +838,15 @@ def model_command(args, private=True):
     return prefix + f"{tasks.ref(after)} 换成 {tasks.model_label(after)}，下一轮生效。"
 
 
-def _display_question(kind, text):
-    """一条纯展示提问：正文由调用处既有的文字版给出；渠道层按 kind 拼迁移前的卡片。"""
-    return {"id": kind, "kind": kind, "title": "", "body": [], "tone": "info", "options": [], "hint": "", "text": text}
+class CARD_ONLY:
+    """服务命令已经用卡片自足地回答了：bridge_turns 不再补一条文字回执。"""
+
+
+def _display_question(kind, text, data=None):
+    """一条纯展示提问：正文由调用处既有的文字版给出；渠道层按 kind 拼迁移前的卡片。按钮的中立形状从卡片界面的同一份按钮关系取。"""
+    data = dict(data or {})
+    return {"id": kind, "kind": kind, "title": "", "body": [], "tone": "info",
+            "options": br.channels.card_ui().question_options(kind, data), "hint": "", "text": text, "data": data, "fallback": False}
 
 
 def service_command(ev):
@@ -852,10 +858,14 @@ def service_command(ev):
     if r := br.project_init_command(ev, text, owner): return r
     m_help = re.match(r"^/help(?:\s+(\S+))?\s*$", text)
     if m_help:
-        if private and br.cards_on() and not m_help.group(1):
-            try: br.card_send(br.more_card(owner), chat_id=ev.get("chat_id"))
+        out = br.help_text(ev, owner, m_help.group(1) or "")
+        if private and not m_help.group(1):
+            try:
+                ch = br.channels.of(ev)
+                q = _display_question("more", out, {"owner": owner})
+                if ch.caps.cards and ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
             except Exception: br.log.exception("help card failed")
-        return br.help_text(ev, owner, m_help.group(1) or "")
+        return out
     if text == "/persona":
         if not owner: return br.owner_refusal(text.split()[0])
         ls = tasks.persona_list()
@@ -943,6 +953,7 @@ def service_command(ev):
                 text_out = br.members_text() if text == "/members" else br.projects_text()
                 q = _display_question("members" if text == "/members" else "projects", text_out)
                 if ch.can_card(q) and ch.ask(q, {"chat_id": ev.get("chat_id")}).get("how") == "card":
+                    if not ch.roster_card_companion(): return br.CARD_ONLY
                     return tasks.tr("menu.members_sent") if text == "/members" else "上面是名单。"
             except Exception: br.log.exception("%s card failed", text)
         return br.members_text() if text == "/members" else br.projects_text()
