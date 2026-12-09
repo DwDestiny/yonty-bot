@@ -182,6 +182,7 @@ class QuestionTest(FakeBase):
         self.cards_ready()
         for verb, status, word in (('allow', 'allowed', '允许一次'), ('deny', 'denied', '拒绝')):
             with self.subTest(verb=verb):
+                n = len(self.out('ask'))   # outbox 是记录，前面的子例发的卡片还在：只数本子例发出的
                 x, pid = self.sent_perm()
                 mid = x['mid']
                 self.receive(f'/{verb} {pid}')
@@ -190,7 +191,7 @@ class QuestionTest(FakeBase):
                 self.assertEqual(len(done), 1, f'{verb} 之后原卡片改成结果行：{self.fake.outbox()!r}')
                 self.assertEqual((str(done[0]['text']).count('\n'), str(done[0]['text']).strip() != ''), (0, True), '结果是一行')
                 self.assertIn(word, done[0]['text'])
-                self.assertEqual(len(self.out('ask')), 1, '定了以后不另发一张卡片')
+                self.assertEqual(len(self.out('ask')), n + 1, '定了以后不另发一张卡片')
 
     def test_click_allow_makes_the_request_allowed_like_a_real_card(self):
         self.cards_ready()
