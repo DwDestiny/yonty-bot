@@ -88,10 +88,13 @@ def perm_execs():
 
 # ---------- 发给主人 ----------
 def _perm_question(x):
-    """一条权限请求的中立提问。data 是权限请求本身：飞书靠它拼出和迁移前逐字节相同的卡片；文字版用perms.py迁移前的全文。
-    按钮文字不在核心再拼一份：fake 点击时由 fake 渠道按选项序号从同一份权限选择关系还原。"""
+    """一条权限请求的中立提问。data 是权限请求本身：飞书靠它拼出和迁移前逐字节相同的卡片；文字版用perms.py迁移前的全文。"""
+    value = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
+    options = [{"label": P().CHOICES["once"], "kind": "primary", "value": value("once")}]
+    if x.get("can_always"): options.append({"label": P().CHOICES["always"], "kind": "default", "value": value("always")})
+    options.append({"label": P().CHOICES["deny"], "kind": "danger", "value": value("deny")})
     return {"id": x["id"], "kind": "perm", "title": x["title"], "body": list(x["lines"]), "tone": "warn",
-            "options": [], "hint": "", "text": P().text_of(br.tasks._me(), x), "data": dict(x)}
+            "options": options, "hint": "", "text": P().text_of(br.tasks._me(), x), "data": dict(x)}
 
 
 def cards_on():
