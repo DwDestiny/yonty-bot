@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_MATRIX  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -1495,6 +1495,19 @@ class TaskTest(unittest.TestCase):
         for x in no:
             with self.subTest(text=x): self.assertFalse(self.t.owner_asks_progress(x), x)
         self.assertEqual([self.t.owner_intent(x) for x in ('之前我们聊了什么', '你上次跟我说到哪了')], ['只是问', '只是问'])
+
+    def test_owner_asks_progress_closed_table(self):
+        """Devin 审查矩阵 70 句（2026-12-09）：主幕僚裁定服务只在整句是纯进度问法时替成员回话。
+        去掉成员名前缀、称呼、语气词和标点以后整句落在封闭短句表里的算只问进度；句子里还有别的内容的（问原因、问设计、问历史、追加指令、要东西）不算，要送成员。
+        带时间指的几句和不带问号的“做完了”照“宁可多送、不许吞话”不算（表在 bases.OWNER_ASKS_MATRIX）。"""
+        self.assertEqual(len(OWNER_ASKS_MATRIX), 70)
+        for text, cat, want in OWNER_ASKS_MATRIX:
+            with self.subTest(text=text): self.assertEqual(self.t.owner_asks_progress(text), want == 'service', (text, cat))
+        # 称呼、语气词、成员名前缀、标点都不改变整句是不是只问进度；同一句带上别的内容就不算
+        for words in ('老铁，做到哪了？', '请问一下现在什么情况', 'Max：现在做到哪了？', '做完了吗啊？', 'is it done', '怎么样了？', 'hey, is it done yet?'):
+            with self.subTest(text=words): self.assertTrue(self.t.owner_asks_progress(words), words)
+        for words in ('做完了吗？另外补个说明', '好了吗？顺便问下为什么', '那个方案怎么样？', '状态：进行中', '做好', 'done', '怎么还没做完？'):
+            with self.subTest(text=words): self.assertFalse(self.t.owner_asks_progress(words), words)
 
     def test_done_task_progress_question_does_not_raise_or_restart(self):
         """做完的任务上只问进度：不续钱、不重跑，回的是进度。这个场景专管追加分支的 _status_inquiry。"""
