@@ -178,6 +178,20 @@ class Cmds(Harness):
         self.assertTrue(all(r['ok'] for r in self.receipts()), self.receipts())
         self.assertTrue(self.b.team.held('proj'))
 
+    def test_cancel_written_before_handoff_lands_first(self):
+        """同一轮先写取消、再写转交：严格按写下的顺序。取消先落地后，转交不再塞进旧任务，另起一轮。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        x = self.e.task(status='approved', title='旧排队任务', member=m['name'], thing='main')
+        self.t.update(x['id'], chat=True)
+        ref = self.t.ref(self.t.load(x['id']))
+        self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
+                          (['handoff', '--project', 'proj'], '重做这件活')])])
+        self.say('取消旧的，重开')
+        self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
+        self.assertEqual(self.t.inbox_items(x['id']), [], '转交没有抢在取消前写进旧任务')
+        new = [t for t in self.t.all_tasks() if t['id'] != x['id'] and t.get('member') == m['name'] and t.get('chat')]
+        self.assertTrue(new, '取消后转交另起了一轮')
+
     def test_batch(self):
         recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'project': 'proj', 'text': '先停，等我说'}]
         self.turns([('好', [(['batch'], json.dumps(recs, ensure_ascii=False))])])
