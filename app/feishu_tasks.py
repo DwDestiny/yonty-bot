@@ -416,14 +416,15 @@ class FeishuTasks:
             mark_key = "feishu.failed" if bad else "feishu.cancelled" if len(off) == len(ts) else ""
             if mark_key:
                 mark = self.tr(mark_key)
-                base = rec["title"]
+                base, already = rec["title"], rec["title"].startswith(mark)
                 for x in (self.tr("feishu.cancelled"), self.tr("feishu.failed")):
                     if base.startswith(x): base = base[len(x):]
-                if not base.startswith(mark):
+                if not already:
                     title = (mark + base)[:200]
                     self.api("PATCH", f"/tasks/{guid}", {"task": {"summary": title}, "update_fields": ["summary"]})
                     rec["title"] = title[:120]
-                why = (bad or ts[-1]).get("title", "")
+                end = bad or ts[-1]
+                why = (result(end) if bad else end.get("cancel_why") or result(end)) or end.get("title", "")
                 ckey = mark_key + "|" + sig
                 if rec.get("end_comment") != ckey:
                     self.comment(guid, self.tr("feishu.fail_why" if bad else "feishu.cancel_why", why=why))

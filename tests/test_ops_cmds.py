@@ -199,6 +199,7 @@ class Cmds(Harness):
                           (['handoff', '--project', 'proj'], '重做这件活')])])
         self.say('取消旧的，重开')
         self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
+        self.assertEqual(self.t.load(x['id']).get('cancel_why'), '重开')
         self.assertEqual(self.t.inbox_unfetched(x['id']), [], '取消前没读的条目不留在旧任务里等丢')
         moved = [t for t in self.t.all_tasks() if t['id'] != x['id'] and t.get('member') == m['name'] and t.get('chat')]
         self.assertTrue(moved, '取消后收件箱转到了新起的一轮')

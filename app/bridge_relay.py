@@ -190,10 +190,10 @@ def cancel_no(t):
     return f"已经{tasks.LABEL.get(t['status'])}了" + (f"，没有可取消的；结果没达成就用 {br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"" if t["status"] == "done" else "")
 
 
-def cancel_task(t):
+def cancel_task(t, why=""):
     t = tasks.load(t["id"]) or t
     ended = t["status"] in ("failed", "lost")
-    tasks.update(t["id"], status="cancelled", **({"cancelled_from": t["status"]} if ended else {}))
+    tasks.update(t["id"], status="cancelled", **({"cancelled_from": t["status"]} if ended else {}), **({"cancel_why": why} if why else {}))
     if t["status"] == "running": tasks.stop(t)
     try:
         if ended: tasks.dl.close_all(tasks._me(), t["id"])   # 失败留下的请求，带编号的、排队的也关
@@ -205,7 +205,7 @@ def cancel_task(t):
 def ctl_cancel(t, why, _, who, told):
     if not why: return "要写原因"
     if br.cancel_no(t): return br.cancel_no(t)
-    moved, target = br.cancel_task(t)
+    moved, target = br.cancel_task(t, why)
     extra = "\n" + tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) if moved and target else ""
     if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）{extra}", f"t{t['id']}cancel")
     return ""

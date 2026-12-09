@@ -625,6 +625,32 @@ class FeishuTaskTest(unittest.TestCase):
         self.tick([t]); self.tick([dict(t, status='done')])
         self.assertEqual(self.sent('/comments'), []); self.assertIn('结论', json.dumps(self.sent('append'), ensure_ascii=False))
 
+    def test_cancelled_own_task_gets_mark_and_reason_comment_once(self):
+        """服务自己同步出去的飞书任务取消后：标题前标（已取消），评论写真实取消原因；重复同步不重复写。"""
+        t = {'id': 1, 'status': 'running', 'turn': 1, 'title': '补工具权限', 'project': 'a', 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': 1}
+        self.tick([t])
+        dead = dict(t, status='cancelled', cancel_why='工具权限已补齐，重开', updated=2)
+        self.tick([dead]); self.tick([dead])
+        patches = [d for d in self.sent('/tasks/g1') if 'summary' in (d.get('task') or {})]
+        self.assertEqual(len(patches), 1, self.lark.calls)
+        self.assertEqual(patches[0]['task']['summary'], '（已取消）补工具权限')
+        comments = self.sent('/comments')
+        self.assertEqual(len(comments), 1, self.lark.calls)
+        self.assertEqual(comments[0]['content'], '任务已取消。原因：工具权限已补齐，重开')
+
+    def test_failed_own_task_gets_mark_and_failure_comment_once(self):
+        """服务自己同步出去的飞书任务失败后：标题前标（失败），评论写失败结论；重复同步不重复写。"""
+        t = {'id': 1, 'status': 'running', 'turn': 1, 'title': '修登录', 'project': 'a', 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': 1}
+        self.tick([t])
+        dead = dict(t, status='failed', updated=2)
+        self.tick([dead]); self.tick([dead])
+        patches = [d for d in self.sent('/tasks/g1') if 'summary' in (d.get('task') or {})]
+        self.assertEqual(len(patches), 1, self.lark.calls)
+        self.assertEqual(patches[0]['task']['summary'], '（失败）修登录')
+        comments = self.sent('/comments')
+        self.assertEqual(len(comments), 1, self.lark.calls)
+        self.assertEqual(comments[0]['content'], '任务失败。原因：结论')
+
     def test_no_section_permission_does_not_block(self):
         real = self.f.api
         def api(m, p, d=None, **k):
