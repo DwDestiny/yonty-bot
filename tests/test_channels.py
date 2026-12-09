@@ -562,6 +562,16 @@ class StartupAndStandaloneTest(unittest.TestCase):
         e = Inst(self, lead=False)
         self.assertEqual((e.b.channels.DEFAULT_CHANNEL, 'feishu'), (e.t.DEFAULT_CHANNEL, e.t.hook_env(True, True, 'c')['FCB_CHANNEL']), 'tasks 一族的缺省渠道和登记表是同一个值')
 
+    def test_records_without_a_known_channel_keep_the_old_defaults(self):
+        """记录里没写渠道名、或写了没登记的渠道名：取名字时原样给回、不查登记表；问渠道扩展时不算有。和迁移前的 .get("channel", "feishu")、== "feishu" 一样。"""
+        e = Inst(self); b, ch = e.b, e.b.channels
+        t = e.task(); r = {'to': {'to': '主人'}, 'send_fail': 3}
+        wx = dict(t, origin=dict(t['origin'], channel='wecom')); bare = dict(t, origin={k: v for k, v in t['origin'].items() if k != 'channel'})
+        self.assertEqual(('feishu', 'telegram'), (ch.name_of({}), ch.name_of({'channel': 'telegram'})))
+        self.assertEqual(('wecom', 'feishu'), (b.relay_ev(wx)['channel'], b.relay_ev(bare)['channel']))
+        self.assertEqual((True, False, False), (b.origin_gone(r, t), b.origin_gone(r, wx), b.origin_gone(r, bare)), '来源靠原消息回的渠道（飞书）回不了才换主人私聊')
+        self.assertEqual((False, False, True), (ch.has_ext({}, 'task_sync'), ch.has_ext({'channel': 'telegram'}, 'ambient'), ch.has_ext(t['origin'], 'task_sync')))
+
 
 if __name__ == '__main__':
     unittest.main()

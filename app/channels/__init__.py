@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_of/has_ext/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -51,6 +51,18 @@ def get(name):
 def of(d, default=None):
     """事件 / origin / requester 字典 → 渠道。没有 channel 字段时按今天的缺省取飞书。"""
     return get((d or {}).get("channel") or default or DEFAULT_CHANNEL)
+
+
+def name_of(d):
+    """一条记录（事件的 origin / requester、成员的身份）点名的渠道名：没写就是缺省渠道。只取名字、不查登记表，
+    存量记录里手写的、没登记的渠道名原样给回（和迁移前的 .get("channel", "feishu") 一样）。"""
+    return (d or {}).get("channel") or DEFAULT_CHANNEL
+
+
+def has_ext(d, name):
+    """一条记录点名的渠道有没有某项扩展（只飞书有的功能）。没写渠道名的不算，没登记的渠道名也不算，都不抛错：和迁移前的“== 飞书”一样。"""
+    ch = known((d or {}).get("channel"))
+    return bool(ch and ch.ext(name))
 
 
 def by_key(key):

@@ -208,7 +208,7 @@ def member_text(ev, name):
 def member_info(ev):
     """这条消息交给 members.deliver 的来源描述。主人身份只在主人私聊里成立；群里（含绑定的群）、同事私聊都不带。"""
     own = br.is_owner(ev)
-    return {"message_id": ev.get("message_id"), "channel": br.channels.of(ev).name, "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
+    return {"message_id": ev.get("message_id"), "channel": br.channels.name_of(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id"), "key": br.session_key(ev), "sender_id": ev.get("sender_id", ""),
             "sender_name": br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")), "owner": own and ev.get("chat_type") == "p2p",
             "files": ev.get("files") or []}
@@ -425,7 +425,7 @@ def schedule_directive(ev, result):
     """建定时任务：命令交来的可以有好几条，老写法的 [定时] 块一条回复一个。"""
     owner, out = br.is_owner(ev), []
     creator = {"owner": owner, "private": owner and ev.get("chat_type") == "p2p", "name": br.sender_name(ev.get("sender_id", "")),
-               "origin": {"channel": br.channels.of(ev).name, "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
+               "origin": {"channel": br.channels.name_of(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
                           "message_id": ev.get("message_id", ""), "key": br.session_key(ev)}}
     for _ in range(20):
         head, f = br.sched_block(result)
@@ -500,7 +500,7 @@ def _delivery_turn(ev):
             br.deliver(ev2, key, result, br.in_topic(ev2), [1])
         else:   # 在群里答复了别的会话的请求：那个会话的话不发进群，改发主人私聊；里面的派活、指令不执行
             said = br.talk_only(result)
-            br.owner_dm(br.channels.of(im).name, f"【主控 对你答复的回应】\n{said}"
+            br.owner_dm(br.channels.name_of(im), f"【主控 对你答复的回应】\n{said}"
                      + ("\n（里面的派活、任务指令没执行：不是在它自己的私聊里答复的。）" if said != result.strip() else ""))
     if t and result.strip() and result.strip() != br.AMB_SILENT:
         try: result = br.handover(dict(br.relay_ev(t), idem=idem, deliver=rec, message_id="", content=""), result)   # 这一轮没有主人的消息：handoff 只送协调留言（kind=留言、署主控、不带主人身份），记录标签不外露
@@ -554,7 +554,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in br.split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
             result = "\n".join(b for s, b in br.split_taskcmds(br.directive1(result)[0]) if s is None)
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
-                br.owner_dm(br.channels.of(t["origin"]).name, f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
+                br.owner_dm(br.channels.name_of(t["origin"]), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
                          f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result
     text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli)

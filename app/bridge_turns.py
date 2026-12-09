@@ -762,7 +762,7 @@ def handle(ev):
             br.log.exception("task command failed"); tr = br.internal_error(ev, "task_command")
         if tr is not None:
             br.reply(ev, tr, in_thread); return
-    if br.AMB["enabled"] and br.channels.of(ev).ext("ambient") and ev.get("chat_type") != "p2p" and br.is_owner(ev):
+    if br.AMB["enabled"] and br.channels.has_ext(ev, "ambient") and ev.get("chat_type") != "p2p" and br.is_owner(ev):
         cmd = re.sub(r"@\S+\s*", "", text).strip()
         c = br.AMB["command"]
         if cmd in (c, c + " on", c + " off", c + " status"):
