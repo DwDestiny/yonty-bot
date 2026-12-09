@@ -1652,6 +1652,8 @@ def need_move(src, n, dst, who=""):
         _service_note(max(live, key=lambda x: x.get("updated") or x.get("created") or 0), tr("tree.move.note_dst", dst=ref(new), m=m, text=text[:200]), wake=True)
     else:
         nt, e = _fire_under_root(new, text)
+        if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上带主人身份的这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds
+            FOLLOW_PUT(nt["id"], who or OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [])
         out.append(tr("tree.move.round", dst=ref(new)) if nt else tr(e, ref=ref(new), why=getattr(nt, "why", "")))
     for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
     return "\n".join(out), ""
@@ -2392,6 +2394,7 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
+FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
 MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history")
 
 def _stat(pid):

@@ -522,6 +522,8 @@ _bind(_part("bridge_turns"))
 _bind(_part("bridge_marks"))
 _bind(_part("bridge_commands"))
 _bind(_part("bridge_watch"))
+# 根下再起一轮时主人原话写进新节点的收件箱（/task move 挪过去的那一轮）：经 task_follow_put 已登记的那一处写，不另开写口
+tasks.FOLLOW_PUT = lambda tid, who, own, text, idem, src, out: task_follow_put(tid, who, own, text, idem, src, out)
 _bind(_part("bridge_routing"))
 _bind(_part("bridge_relay"))
 _bind(_part("bridge_ambient"))
