@@ -17,13 +17,14 @@ GRACE_S = 300                               # 主控回了话、没派出任务�
 
 
 class FeishuTasks:
-    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None):
+    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None):
         """post(chat_id, 富文本, 键) 发一条消息，返回消息 ID。
         notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
         synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
+        self.tr = tr or (lambda key, **kw: {"feishu.cancelled": "（已取消）", "feishu.failed": "（失败）", "feishu.cancel_why": "任务已取消。原因：{why}", "feishu.fail_why": "任务失败。原因：{why}"}[key].format(**kw))
         try:
             with open(self.lists_path, encoding="utf-8") as f: self.lists = json.load(f)
         except (OSError, ValueError): self.lists = {}
@@ -392,6 +393,24 @@ class FeishuTasks:
             if rec.get("own"): texts += [f"{ref(t)} 结论：{result(t)}" for t in ts if result(t)]   # 结果主控会在私聊里汇报，评论会再提醒主人一次，所以只写进步骤
             else: self.comment(guid, "\n".join(f"{ref(t)} {label(t)}：{t['title']}\n{result(t)}".strip() for t in ts))
             told = sig
+        if ts and not live and rec.get("own"):
+            bad = next((t for t in reversed(ts) if t["status"] in ("failed", "lost")), None)
+            mark_key = "feishu.failed" if bad else "feishu.cancelled" if len(off) == len(ts) else ""
+            if mark_key:
+                mark = self.tr(mark_key)
+                base = rec["title"]
+                for x in (self.tr("feishu.cancelled"), self.tr("feishu.failed")):
+                    if base.startswith(x): base = base[len(x):]
+                if not base.startswith(mark):
+                    title = (mark + base)[:200]
+                    self.api("PATCH", f"/tasks/{guid}", {"task": {"summary": title}, "update_fields": ["summary"]})
+                    rec["title"] = title[:120]
+                why = (bad or ts[-1]).get("title", "")
+                ckey = mark_key + "|" + sig
+                if rec.get("end_comment") != ckey:
+                    self.comment(guid, self.tr("feishu.fail_why" if bad else "feishu.cancel_why", why=why))
+                    rec["end_comment"] = ckey
+                self._save()
         self.put_in_section(guid, rec, ts[0].get("project") if ts else "", now)
         try: self.show(guid, rec, ts)
         except Exception as e: self.log.warning("task line failed: %s", str(e)[:200])
