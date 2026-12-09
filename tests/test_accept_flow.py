@@ -66,6 +66,8 @@ n = len([f for f in os.listdir(state) if f.startswith('call')])
 json.dump({'argv': sys.argv[1:], 'prompt': prompt, 'cwd': os.getcwd(),
            'env': {k: v for k, v in os.environ.items() if k.startswith('FCB')}}, open(os.path.join(state, f'call{n}.json'), 'w'))
 text = '做完了'
+own = os.path.join(state, 'reply-' + os.environ.get('FCB_TASK_ID', '') + '.txt')   # 场景测试给这一件任务排的回话（没有这个文件就是“做完了”）
+if os.path.exists(own): text = open(own, encoding='utf-8').read().rstrip('\n')
 if mode in ('late-never', 'late-fetch') and n == 0:
     sys.path.insert(0, inst)
     import tasks
@@ -78,14 +80,19 @@ if mode != 'no-handback':   # 3.23：结局用 tasks.py handback 交
     subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)
 p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
 p({'type': 'system', 'subtype': 'init'})
-p({'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)})
+res = {'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)}
+deny = os.path.join(state, 'deny-' + os.environ.get('FCB_TASK_ID', '') + '.json')   # 场景测试排的：这一轮结果里带的被拦工具调用
+if os.path.exists(deny): res['permission_denials'] = json.load(open(deny))
+p(res)
 '''
 RECORDER = '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_")], "a").write(json.dumps({"argv": sys.argv[1:], "stdin": ""}, ensure_ascii=False) + "\\n")\nprint("active" if "is-active" in sys.argv else "MemoryCurrent=0\\nMemoryPeak=0\\nCPUUsageNSec=0" if "show" in sys.argv else "{}")\n'
 
 # 假 lark-cli 的真身：npm 全局装的 @larksuite/cli 包里的那个程序（真包是 node 写的；沙箱和 CI 上不一定有 node，这里用 python 写，
 # 布局照 npm 的：~/.local/bin/lark-cli 是相对软链 → 包里的 bin 文件 → 包根的 package.json）。程序先读自己真身旁边的 package.json：
 # 沙箱只放回 PATH 目录、没放回包根时，这一步就失败，和线上的 npm 程序一样。默认的回包跟别的假命令一样是 {}；
-# 环境里有 FAKE_LARK_IDS 时，发送和表情回应给像样的 ID（引用回复靠它认发出去的那条）。
+# 环境里有 FAKE_LARK_IDS 时，发送和表情回应给像样的 ID（引用回复靠它认发出去的那条）；
+# 有 FAKE_LARK_IDS 和 FAKE_LARK_WORLD=<目录> 时，那个目录是这个假 IM 的“世界”：<目录>/messages.json 是群里的消息（取前文、按 ID 取被引用的那条），
+# <目录>/files/<file_key> 是消息带的文件（按 --output 下到指定目录）。
 NPM_LARK = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
 here = os.path.realpath(__file__)
@@ -102,10 +109,21 @@ log = os.environ.get("FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_
 if log:
     with open(log, "a") as f: f.write(json.dumps({"argv": a, "stdin": stdin, "version": meta.get("version")}, ensure_ascii=False) + "\n")
 out = {}
+def arg(k): return a[a.index(k) + 1] if k in a else ""
+world = os.environ.get("FAKE_LARK_WORLD")
+if world and any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")):
+    rows = json.load(open(os.path.join(world, "messages.json")))
+    out = {"data": {"messages": [m for m in rows if "+messages-mget" not in a or m.get("message_id") in arg("--message-ids").split(",")]}}
+elif world and "+messages-resources-download" in a:
+    src = os.path.join(world, "files", arg("--file-key"))
+    if os.path.isfile(src):
+        os.makedirs(arg("--output"), exist_ok=True)
+        open(os.path.join(arg("--output"), arg("--file-key")), "wb").write(open(src, "rb").read())
+    else: sys.stderr.write("file not found: " + arg("--file-key")); sys.exit(1)
 if os.environ.get("FAKE_LARK_IDS"):
     if any(x in a for x in ("+messages-send", "+messages-reply")): out = {"data": {"message_id": "om_" + uuid.uuid4().hex[:12]}}
     elif "reactions" in a and "create" in a: out = {"data": {"reaction_id": "rx_" + uuid.uuid4().hex[:8]}}
-    elif any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")): out = {"data": {"messages": []}}
+    elif not out and any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")): out = {"data": {"messages": []}}
 print(json.dumps(out, ensure_ascii=False))
 '''
 
