@@ -1134,24 +1134,37 @@ def _scope_dir(tk, m):
     return os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
 
 
+def _scope_object(p):
+    """读一份范围文件成对象，返回 (对象, "")；读不了、不是对象返回 (None, 原因)。"""
+    try:
+        with open(p, encoding="utf-8") as f: sc = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return None, f"{type(e).__name__}: {e}"
+    return (sc, "") if isinstance(sc, dict) else (None, "scope file is not an object")
+
+
 def revoke_scopes(tk, name):
     """成员退场时作废它的权限范围（P1b MR3）：当期底稿和它名下各任务目录里冻结的快照都改成什么都不放（tools、caps、MCP、读边界清空，记 retired）。
     钩子在箱里读不到成员表，只认范围文件：退场不写进文件，还没退干净的旧进程、以后重跑的旧任务就照冻结的工具放行。
     “发给”、成员、仓库这些投递和核对要用的照留，交回、进展这类通道命令照旧能跑；只为搭沙箱写的范围（任务记录带 box_scope）不是权限范围，
-    定时任务的范围不属于这个成员，都不动。只动实例 state 里的文件；读不了、不是对象的跳过。返回作废的份数。"""
+    定时任务的范围不属于这个成员，都不动。只动实例 state 里的文件。
+    读不了、不是对象的不动（范围文件读不了，钩子本来就什么都不放）：连同原因返回，调用方记进“成员退场”的决策日志。返回 (作废的份数, 没作废的 [(文件, 原因)])。"""
     files = [os.path.join(_scope_dir(tk, {"name": name}), b) for b in ("scope.json", "scope-forced.json")]
     files += [x["scope"] for x in tk.all_tasks() if x.get("member") == name and x.get("scope") and not x.get("schedule") and not x.get("box_scope")]
-    state, n = _rp(os.path.join(tk.ROOT, "state")), 0
+    state, n, left = _rp(os.path.join(tk.ROOT, "state")), 0, []
     for p in dict.fromkeys(files):
         if not _under(_rp(p), [state]): continue
-        try:
-            with open(p, encoding="utf-8") as f: sc = json.load(f)
-        except (OSError, UnicodeDecodeError, ValueError, RecursionError): continue
-        if not isinstance(sc, dict) or sc.get("retired") is True: continue
+        sc, why = _scope_object(p)
+        if why: left.append((p, why)); continue
+        if sc.get("retired") is True: continue
         sc.update(read=[], tools=[], mcp=[], retired=True)
         if "caps" in sc: sc["caps"] = []
         tk.fsio.write_json(p, sc, 1); n += 1
-    return n
+    return n, left
+
+
+def _retired_decided(tk, name, why, left):
+    """“成员退场”记进决策日志；有作废不了的范围文件（读不了、不是对象）一并写明是哪份、为什么。"""
+    tk.decide("成员退场", member=name, why=why, **({"scopes_not_revoked": [f"{p}: {w}" for p, w in left]} if left else {}))
 
 
 def never(tk, perms):
@@ -1598,9 +1611,9 @@ def retire(tk, name, ctx, why=""):
             and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
     if busy: return False, f"{display(m)} 还有没收的任务：{'、'.join(tk.ref(x) for x in busy)}。先收掉再退场"
     patch(tk, name, status="retired", retired=time.time(), retire_why=why[:200])
-    revoke_scopes(tk, name)
+    left = revoke_scopes(tk, name)[1]
     stop_triggers(tk, name)
-    tk.decide("成员退场", member=name, why=why[:200])
+    _retired_decided(tk, name, why[:200], left)
     return True, tk.tr("member.retired", name=display(m))
 
 
@@ -2411,7 +2424,7 @@ def sweep_temp(tk, now=None):
             for n in quitting:
                 if n in ms: ms[n].update(status="retired", retired=now, retire_why="一次活做完了"); gone.append(n)
             for n in stale: ms.pop(n, None)
-    for n in gone: revoke_scopes(tk, n); tk.decide("成员退场", member=n, why="临时成员，活做完了")
+    for n in gone: _retired_decided(tk, n, "临时成员，活做完了", revoke_scopes(tk, n)[1])
     return gone
 
 

@@ -1079,9 +1079,19 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual(self.read(bx['scope']), self.t.BOX_SPEC, '只为搭沙箱写的范围不是权限范围，不动')
         self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=bx['scope']).returncode, 0)
         before = self.read(sched)
-        self.t.members.revoke_scopes(self.t._me(), key)
+        self.assertEqual(self.t.members.revoke_scopes(self.t._me(), key), (0, []), '作废过的不再写一遍')
         self.assertEqual(self.read(sched), before, '定时任务的范围不属于这个成员，不动')
-        self.assertEqual(self.t.members.revoke_scopes(self.t._me(), key), 0, '作废过的不再写一遍')
+        with open(forced, 'w') as f: f.write('{bad json')   # 读不了的范围文件钩子本来就什么都不放：不动，原因带回去
+        self.assertEqual(self.t.members.revoke_scopes(self.t._me(), key)[0], 0)
+        self.assertIn('JSONDecodeError', self.t.members.revoke_scopes(self.t._me(), key)[1][0][1])
+
+        self.add_member('坏范围')
+        bad = self.t.members.scope_file(self.t._me(), TB.member(self.t, '坏范围'))
+        with open(bad, 'w') as f: f.write('{bad json')
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'retire', 'name': '坏范围', 'why': '测'}, self.ctx)
+        self.assertTrue(ok, msg)
+        rows = [json.loads(l) for l in (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+        self.assertTrue(any(r.get('member') == TB.member(self.t, '坏范围')['name'] and r.get('scopes_not_revoked') for r in rows), '退场的决策日志里写明哪份没作废、为什么')
 
         ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': '临时仔', 'repo': str(self.e.repo), 'intro': '测', 'objective': '测'}, self.ctx)
         self.assertTrue(ok, msg)
