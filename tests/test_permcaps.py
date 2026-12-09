@@ -183,5 +183,49 @@ class HarnessMapTest(unittest.TestCase):
         self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'unknown')
 
 
+class LegacyTranslationTest(unittest.TestCase):
+    def test_readonly_translation_exact(self):
+        got = P.translate_legacy_tools(['Read', 'Grep', 'Glob'])
+        self.assertEqual(got, ['fs.read.file', 'fs.search.content', 'fs.search.path'])
+        self.assertNotIn('fs.search.list', got)
+        self.assertNotIn('fs.read.notebook', got)
+
+    def test_execute_translation_exact(self):
+        got = P.translate_legacy_tools(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'])
+        self.assertEqual(got, ['fs.read.file', 'fs.search.content', 'fs.search.path', 'fs.edit.file', 'fs.write.file', 'shell.exec'])
+        for cap in ('fs.edit.file_multi', 'fs.edit.notebook', 'fs.search.list', 'fs.read.notebook'):
+            self.assertNotIn(cap, got)
+
+    def test_fine_grained_legacy_names_translate_only_when_explicit(self):
+        pairs = {
+            'LS': 'fs.search.list',
+            'NotebookRead': 'fs.read.notebook',
+            'MultiEdit': 'fs.edit.file_multi',
+            'NotebookEdit': 'fs.edit.notebook',
+        }
+        for tool, cap in pairs.items():
+            with self.subTest(tool=tool):
+                self.assertEqual(P.legacy_tool_cap(tool), cap)
+                self.assertEqual(P.translate_legacy_tools([tool]), [cap])
+        self.assertEqual(P.translate_legacy_tools(['Read']), ['fs.read.file'])
+
+    def test_other_legacy_names_and_order_translate_exactly(self):
+        tools = ['WebFetch', 'WebSearch', 'Task', 'Write', 'Edit', 'Bash']
+        self.assertEqual(P.translate_legacy_tools(tools), ['web.fetch', 'web.search', 'agent.spawn', 'fs.write.file', 'fs.edit.file', 'shell.exec'])
+        self.assertEqual(P.translate_legacy_tools(['Read', 'Read', 'Grep']), ['fs.read.file', 'fs.search.content'])
+
+    def test_internal_and_unknown_names_never_become_caps(self):
+        detail = P.translate_legacy_tools_detail(['TodoWrite', 'ToolSearch', 'Read2', 'fs.read'])
+        self.assertEqual(detail['caps'], [])
+        self.assertEqual(detail['internal'], ['TodoWrite', 'ToolSearch'])
+        self.assertEqual(detail['unknown'], ['Read2', 'fs.read'])
+        self.assertEqual(P.legacy_tool_cap('TodoWrite'), '')
+        self.assertEqual(P.legacy_tool_cap('Read2'), '')
+        self.assertEqual(P.translate_legacy_tools(['Read2']), [])
+        self.assertEqual(P.legacy_caps(['Read', 'Read2']), ['fs.read.file'])
+        with self.assertRaisesRegex(ValueError, 'Read2'):
+            P.translate_legacy_tools(['Read', 'Read2'], strict=True)
+
+
 if __name__ == '__main__':
     unittest.main()
