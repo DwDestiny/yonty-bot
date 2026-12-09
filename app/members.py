@@ -129,6 +129,24 @@ def name_of(tk, key):
     return display(m) if m else str(key)
 
 
+def scope_owner_gone(tk, key):
+    """按键问成员档案：它现在还能不能有 TaskScope（P1b MR3）。能，返回空串；不能，返回说给主人的原因。只有两种情况失败关闭：
+    成员明确已退场（成员表里有它的记录，状态不在岗），或者成员表文件在但读坏了（读不出、形状不对，或者这一条记录读坏）。
+    成员表里没有记录的名字（升级前按名派的旧任务、临时成员）、成员表文件根本不在，都不算：返回空串，调用方照原来的行为走——
+    补范围时取不到档案就不补，不新增拒绝（按“读不到”拒绝会误伤升级前派的任务）。成员表只认 strict_load：读坏了不当成没有这个成员。
+    成员表的路径、读法、记录的形状只在这一处看：tasks 那边只拿它返回的原因（补范围、建任务、开工都先问）。"""
+    key = (key or "").strip()   # 跟 get 同一个键：补范围按它取档案，这里就按它判
+    if not os.path.exists(_p(tk)): return ""   # 成员表文件不在：谈不上读坏，照原行为走（跟 load 读不到当空表一个口径）
+    try: d = strict_load(tk)
+    except ValueError: return _i18n_tr(tk, "tasks.scope_member_unreadable", member=key)   # 文件在但读不出来：失败关闭
+    if key not in d["members"]: return ""   # 成员表里没有这个记录：不拒绝，ensure_task_scope 取不到档案自然不补
+    m = at(d, key)
+    shown = display(m) if isinstance(m, dict) and m.get("name") else key
+    if not isinstance(m, dict) or _member_shape(m): return _i18n_tr(tk, "tasks.scope_member_unreadable", member=shown)
+    if m.get("status") != "active": return _i18n_tr(tk, "tasks.scope_member_retired", member=shown)
+    return ""
+
+
 def resolve(tk, name):
     """按名字找人，返回它的键；找不到返回 None，不回落到别的成员。名字要正好一样。
     先认在岗成员里叫这个名字的；没有在岗的叫这个名字，才认退场的（看档案用）。改过名的成员，原来的名字（现在是键）不认：要按内部标识找写“=键”。

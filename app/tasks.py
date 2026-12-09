@@ -802,23 +802,13 @@ def default_scope(t):
 
 
 def scope_owner_gone(t):
-    """这个成员任务现在还能不能有 TaskScope（P1b MR3）：能，返回空串；不能，返回说给主人的原因。只有两种情况失败关闭：
-    成员明确已退场（成员表里有它的记录，状态不在岗），或者成员表文件在但读坏了（读不出、形状不对，或者这一条记录读坏）。
+    """这个成员任务现在还能不能有 TaskScope（P1b MR3）：能，返回空串；不能，返回说给主人的原因。
+    成员在不在岗、档案读不读得出来只问 members.scope_owner_gone（成员表的路径、读法、记录的形状都只在它那里看）：只有成员明确已退场、
+    成员表文件在但读坏了才失败关闭；成员表里没有记录的名字、成员表文件根本不在都不算，返回空串，照原来的行为走。
     补范围（ensure_task_scope）、建任务（create）、开工（tasks_run._run）都先问它：退场的成员记录还在，按键取得到，不问就会按它重新发一份有效范围，
-    退场时作废的范围等于白作废（权限复活）。成员表只认 strict_load：读坏了不当成没有这个成员。
-    成员表里没有记录的名字（升级前按名派的旧任务、临时成员）、成员表文件根本不在，都不算：返回空串，照原来的行为走——补范围时取不到档案就不补，
-    不新增拒绝（按“读不到”拒绝会误伤升级前派的任务）。定时任务的范围不属于成员，不问。"""
+    退场时作废的范围等于白作废（权限复活）。定时任务的范围不属于成员，不问。"""
     if not isinstance(t, dict) or not t.get("member") or t.get("schedule"): return ""
-    key = (t["member"] or "").strip()   # 跟 members.get 同一个键：补范围按它取档案，这里就按它判
-    if not os.path.exists(members._p(_me())): return ""   # 成员表文件不在：谈不上读坏，照原行为走（跟 members.load 读不到当空表一个口径）
-    try: d = members.strict_load(_me())
-    except ValueError: return tr("tasks.scope_member_unreadable", member=key)   # 文件在但读不出来：失败关闭
-    if key not in d["members"]: return ""   # 成员表里没有这个记录：不拒绝，ensure_task_scope 取不到档案自然不补
-    m = members.at(d, key)
-    shown = members.display(m) if isinstance(m, dict) and m.get("name") else key
-    if not isinstance(m, dict) or members._member_shape(m): return tr("tasks.scope_member_unreadable", member=shown)
-    if m.get("status") != "active": return tr("tasks.scope_member_retired", member=shown)
-    return ""
+    return members.scope_owner_gone(_me(), t["member"])
 
 
 def ensure_task_scope(t):
