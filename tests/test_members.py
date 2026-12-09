@@ -760,6 +760,38 @@ class HandOverTest(Base):
             for w in self.OLD_WORDING: self.assertNotIn(w, text)
         self.assertEqual(len(self.t.SWITCH_REASONS), 8)
 
+    def test_switch_reason_codes_come_from_real_situations(self):
+        """句 3：8 个原因码不是只在枚举里摆着，各在它对应的情形下发出（agents.switch_unfit），拒绝的话里带着原因码。"""
+        ag, me = self.t.agents, self.me
+        def scoped(name, tools, agent='devin', **kw):
+            self.add(name, agent='agy', line='L', tools=tools)
+            kw.setdefault('status', 'failed')
+            return self.e.task(member=name, thing='L-' + name, agent='agy', agent_first='agy', model='gemini-4-neon-medium', **kw)
+        read = scoped('Cap', 'Read LS')   # 范围里有 fs.search.list：Devin 没有列目录的原生工具
+        self.assertEqual(ag.switch_unfit(me, 'devin', read)[0], 'CAPABILITY_MISSING'); self.assertIn('fs.search.list', ag.switch_unfit(me, 'devin', read)[1])
+        self.assertEqual(ag.switch_unfit(me, 'agy', read), ('', ''), '同一家有这个工具：能换')
+        cloud = scoped('Cld', 'Read'); self.t.update(cloud['id'], exec='cloud', forced=True)
+        self.assertEqual(ag.switch_unfit(me, 'devin', self.t.load(cloud['id']))[0], 'CLOUD_SCOPE_UNSUPPORTED')
+        chat = scoped('Chat', 'Read', status='waiting'); self.t.update(chat['id'], chat=True, forced=True)
+        self.assertEqual(ag.switch_unfit(me, 'devin', self.t.load(chat['id'])), ('', ''), '能续接会话的照换')
+        old = dict(ag.AGENTS['devin'].caps); ag.AGENTS['devin'].caps = dict(old, resume=False)
+        try:
+            code, why = ag.switch_unfit(me, 'devin', self.t.load(chat['id']))
+            self.assertEqual(code, 'RESUME_UNSUPPORTED')
+            out = self.t.switch_refused(self.t.load(chat['id']), code, why, 'devin')
+            self.assertIn('RESUME_UNSUPPORTED', out); self.assertEqual(self.t.load(chat['id'])['switch_refusal']['code'], 'RESUME_UNSUPPORTED')
+        finally: ag.AGENTS['devin'].caps = old
+        shell = scoped('Shl', 'Read Grep Glob Bash')   # 带读边界、又要跑 shell
+        self.t.T['agents']['agy']['transport'] = 'acp'
+        for flags, want in (('--input-format --dangerously-skip-permissions --sandbox', ''), ('--output-format --model', 'SHELL_BOUNDARY_UNSUPPORTED')):
+            with self.subTest(help=flags):
+                saved = ag._cli_meta; ag._cli_meta = lambda argv, timeout=None, cap=None: (0, flags, '', False)
+                try: self.assertEqual(ag.switch_unfit(me, 'agy', shell)[0], want)
+                finally: ag._cli_meta = saved
+        self.t.T['agents']['agy'].pop('transport')
+        self.assertEqual(ag.switch_unfit(me, 'agy', shell), ('', ''), 'stream-json 接法能改写 shell：能换')
+        self.assertEqual(ag.switch_unfit(me, 'nobody', shell)[0], 'AGENT_NOT_INSTALLED', '没登记的家：没装')
+
     def test_scoped_member_that_hands_back_failed_is_swapped(self):
         """带权限的成员按失败交回：跟别的任务一样走换智能体接手（权限跟成员走），原样换 Claude。"""
         t = self.scoped_ann(status='running')
