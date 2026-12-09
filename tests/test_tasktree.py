@@ -83,5 +83,21 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(os.stat(path).st_mtime_ns, mt)
 
 
+    def test_root_status_transitions_and_title_boundaries(self):
+        root = self.t.create_need_root(self.repo, '重写价格表', '把价格表重写一遍', {'message_id': 'om_t'})
+        with self.assertRaises(self.t.InvalidTransition): self.t.update(root['id'], status='approved')
+        closed, err = self.t.close_need_root(root)
+        self.assertTrue(closed)
+        self.assertEqual(self.t.update(root['id'], status='open')['status'], 'open')
+        child = self.t.create(title='做价格表', repo=self.repo, brief='b', status='approved', requester=root['requester'], origin=root['origin'],
+                              tree={'parent': root['id']})
+        with self.assertRaises(self.t.InvalidTransition): self.t.update(child['id'], status='open')
+        words = '把首页的价格表重写一遍，别动登录页。'
+        for title in (words, words[:20], '需求 abc#1', '和 Max 的对话', '收件箱续办'):
+            with self.assertRaises(ValueError, msg=title):
+                self.t.create(title=title, owner_text=words, repo=self.repo, brief='b', status='approved', requester=root['requester'], origin=root['origin'])
+        with self.assertRaises(ValueError): self.t.create(repo=self.repo, brief='b', status='approved', requester=root['requester'], origin=root['origin'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1498,6 +1498,9 @@ PROTOCOL_ALIASES = {
         "instruction": {"zh": ["[任务指令]"], "en": ["[TASK INSTRUCTION]"], "legacy": []},
     },    "tree_bad_start": {
         "seen": {"zh": ["我看到"], "en": ["I see"], "legacy": []},
+    },    "tree_placeholder": {
+        "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
+        "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},
     },
 
 

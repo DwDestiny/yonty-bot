@@ -126,7 +126,8 @@ def task_line(t, who=False):
     g = tasks.gate_text(t, True)
     why = "" if chat else f"：{t['wait_why']}" if t["status"] == "approved" and t.get("wait_why") else f"：{g}" if g else ""
     bn = "" if chat else f" · {br.BT}{t['branch']}{br.BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
-    return f"{tasks.ref(t)} {st} · {br.short(t['title'], 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
+    shown_title = t.get("title") or (tasks.tr("tree.goal.missing") if t.get("untitled") else "")
+    return f"{tasks.ref(t)} {st} · {br.short(shown_title, 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
 
 
 def tasks_text(mine):
@@ -168,8 +169,9 @@ def chat_line(t):
     who = (t.get("requester") or {}).get("name") or ""
     member = tasks.members.name_of(tasks._me(), t["member"]) if t.get("member") else ""
     if not (member and who): return br.task_line(t)
-    return tasks.tr("tasks.chat_line", ref=tasks.ref(t), member=member, who=who,
+    line = tasks.tr("tasks.chat_line", ref=tasks.ref(t), member=member, who=who,
                     ago=br.age_ago(t.get("updated") or t.get("started") or t["created"]))
+    return line + (" · " + tasks.tr("tree.goal.missing") if t.get("untitled") and not t.get("title") else "")
 
 def need_list(act=None):
     """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""

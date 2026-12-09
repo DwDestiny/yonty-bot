@@ -520,7 +520,7 @@ def load(tid):
 # 任务状态机：允许的转换只在这里。所有改状态的地方都经过 update，不在表里的转换直接报错，不会悄悄写进去。
 TRANSITIONS = {
     "open":      {"closed"},                                            # 需求根：只由人显式关闭，服务不自动关
-    "closed":    set(),
+    "closed":    {"open"},                                            # 需求根：人显式重开
     "pending":   {"approved", "rejected", "expired", "cancelled"},     # 同事派的等主人批
     "approved":  {"running", "cancelled"},                             # 排队，有名额就开工
     "running":   {"waiting", "done", "failed", "lost", "cancelled", "approved"},   # 跑一轮的结果；approved 是额度不够、退回排队等恢复
@@ -1018,7 +1018,11 @@ def check_title(title, owner_text=""):
     if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
     if re.fullmatch(r"(?:[^\s#]{1,40})?#\d+|\d+", x): return "tree.title.number"
     if x.endswith(("?", "？")): return "tree.title.question"
-    if owner_text and title_text(owner_text) == x: return "tree.title.copy"
+    if owner_text and (title_text(owner_text) == x or x == title_text(owner_text)[:20]): return "tree.title.copy"
+    for ph in i18n.aliases("tree_placeholder", "need") + i18n.aliases("tree_placeholder", "chat"):
+        pat = re.sub(r"[^\s\\]+\\#N", lambda _m: r"\S+#\d+", re.escape(ph)).replace(re.escape("X"), r"\S+")
+        if re.fullmatch(pat, x): return "tree.title.copy"
+    if x == tr("task.inbox_rescue_title"): return "tree.title.copy"
     if len(x) < TITLE_LEN_MIN: return "tree.title.short"
     if len(x) > TITLE_LEN_MAX: return "tree.title.long"
     return ""
@@ -1208,6 +1212,10 @@ def close_need_root(root):
     """人显式关一棵需求根；服务不自动关。closed 只经 update 写。"""
     if not is_need_root(root): return None, tr("tree.close.not_root", ref=ref(root))
     if root.get("status") == "closed": return None, tr("tree.close.already", ref=ref(root))
+    for x in all_tasks():
+        if x.get("id") != root["id"] and (x.get("tree") or {}).get("root") == root["id"] and x.get("status") in ACTIVE + ("pending",):
+            try: update(x["id"], status="cancelled")
+            except InvalidTransition: pass
     need = dict(root.get("need") or empty_need(True)); need["closed"] = time.time()
     t = update(root["id"], status="closed", need=need)
     return t, ""
@@ -1299,6 +1307,7 @@ def create(**fields):
         elif "title" not in fields:
             fields["title"] = ""
         fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
+        if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
         tree = normalize_tree_fields(fields, existing)
         if not tree["root"]: tree["root"] = n
         fields["tree"] = tree
