@@ -554,6 +554,18 @@ class OwnerAsksHistoryDay(Day):
         self.assertTrue(any(f'{self.t.ref(t)} 现在' in x for x in self.owner_saw()[n1:]), '只问进度：服务回一句进度：' + json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
         self.assertFalse([x for t in self.lead_rounds() for x in self.t.inbox_items(t['id']) if x['text'] == '现在做到哪了？'], '问进度不进收件箱')
 
+    def test_asking_progress_with_an_extra_instruction_reaches_the_lead_whole(self):
+        """来自：2026-12-09 Devin 对上面一幕的审查。主人说“现在做到哪了？顺便把结果发我一份”：原来前半句是进度问法，服务自己回一句进度，
+        后半句“顺便把结果发我一份”没进负责人的收件箱。现在整句逐字进负责人的收件箱、带主人身份，服务不替它答；只问进度的“现在做到哪了？”照旧由服务回。"""
+        words = '现在做到哪了？顺便把结果发我一份'
+        self.say(f'{LEAD}：{words}')
+        own = [(x['text'], self.t.personal(x)) for t in self.lead_rounds() for x in self.t.inbox_items(t['id']) if x['kind'] == '指令']
+        self.assertEqual(own, [(words, True)], self.table())
+        self.assertFalse([x for x in self.owner_saw() if '进展记录' in x], '服务不替负责人答：' + json.dumps(self.owner_saw(), ensure_ascii=False))
+        t = self.lead_rounds()[-1]; n1 = len(self.owner_saw())
+        self.say(f'{LEAD}：现在做到哪了？')
+        self.assertTrue(any(f'{self.t.ref(t)} 现在' in x for x in self.owner_saw()[n1:]), '只问进度：服务回一句进度：' + json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if x['text'] == '现在做到哪了？'], '问进度不进收件箱')
 
 if __name__ == '__main__':
     unittest.main()
