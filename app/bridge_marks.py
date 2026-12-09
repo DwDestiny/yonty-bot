@@ -453,7 +453,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree")   # 成员的任务能交的办事命令（5.0 S4）
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -559,6 +559,7 @@ def task_cmd(me, op, req):
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}
+    if op == "history": return tasks.history_wire(tk, m["name"], req)   # 自己名下的任务历史：在岗成员都能看，不用带团队
     if not M.can_lead(tk, m): return {"err": f"{shown} 不是项目 {m.get('project')} 的主负责人，名下也没有线：不能{ {'member': '建、改成员', 'line': '开、收线', 'trigger': '挂、停触发器', 'dispatch': '派活', 'instruct': '给任务下指令', 'plan': '登记方案', 'board': '更新看板', 'project': '改项目', 'task': '处置下级的任务'}.get(op, op)}。先让上级给你一条线，或让{br.OWNER_NAME}指定你做主负责人。"}
     try:
         if op in ("member", "line", "trigger", "project"):
@@ -633,6 +634,7 @@ def ident_serve(conn):
         elif req.get("op") in TASK_CMDS and me and me.get("type") in ("task", "schedule") and not (br.box_of(pid) if pid else None):   # 5.0：成员的任务办 member、dispatch 这些
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.task_cmd(me, req["op"], req)
+        elif req.get("op") == "history": out = {"err": tasks.tr("history.only_member_task")}   # 不在成员的任务里：认不出是谁名下的
         elif req.get("op") in tasks.ops.NOW:
             out = br.box_now(pid, req["op"], req)
         elif req.get("op") == "svc":   # tasks.py act / mr：主人私聊那一轮按主人身份办，别的照老规矩
