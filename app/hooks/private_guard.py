@@ -9,7 +9,7 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
   search_roots: [{"root": "~/notes", "exclude": ["**/private/**"]}]
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
-import importlib.util, json, os, re, sys
+import importlib.util, json, os, sys
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -91,78 +91,40 @@ if bad_private:
 # 只认单独一条（可带前面的 cd … &&）、参数都是普通单词或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
 # 读不读由服务那边按“永不批”清单和主人批不批来定。会带路径范围的命令（dispatch、member、plan、schedule 等）不在表里，照拦。
 TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")
-_W = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
-_TASK_CMD = re.compile(r"(?:cd[ \t]+(" + _W + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + _W + r")[ \t]+(?:" + "|".join(TASK_CMDS) + r")(?:[ \t]+" + _W + r")*")   # 词之间的空白只认空格和制表符：引号外的换行会接上第二条命令
-
-
-def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
 
 
 def is_task_cmd(cmd, cwd):
-    m = _TASK_CMD.fullmatch((cmd or "").strip())
-    if not m: return False
-    base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd
+    """单独一条本实例 tasks.py 的通道命令（判法在 wfpath.control_cmd，跟服务共用）。"""
     here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
-    p = os.path.expanduser(_unq(m.group(2)))
-    return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(os.path.join(here, "tasks.py"))
+    return wfpath.control_cmd(TASK_CMDS, cmd, cwd, os.path.join(here, "tasks.py"))
 
 
 if tool == "Bash" and is_task_cmd(ti.get("command"), data.get("cwd") or os.getcwd()):
     sys.exit(0)
-X = lambda p: HOME + p[1:] if p.startswith("~") else p
-text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
-for k in ("file_path", "path", "notebook_path"):   # 名字看不出来的软链接，落点也要看
-    if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
-text = text.replace("${HOME}", HOME).replace("$HOME", HOME)
-text = re.sub(r"(?<![\w/])~(?=/|\s|$)", HOME, text)
+
+X = lambda p: HOME + p[1:] if p.startswith("~") else p   # 范围-读里 ~ 的写法先换成家目录
 # 定时任务的一次运行（FCB_SCOPE）：“范围-读”里明确列的私密目录放行，别的私密路径照拦（方案 6.6）
 try:
     with open(os.environ.get("FCB_SCOPE") or "") as f: SCOPE_READ = [os.path.realpath(X(p)) for p in json.load(f).get("read") or []]
 except Exception:
     SCOPE_READ = []
-for r in SCOPE_READ:
-    text = re.sub(re.escape(r) + r"(?=/|\s|$|['\"])", "<范围内>", text)
+
 
 def block(msg):
     sys.stderr.write(REDLINE_PREFIX + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 " + os.path.join(inst or ".", "tasks.py")
                      + " grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n"); sys.exit(2)
 
-# 实例自己的运行态和主人私聊里收到的附件，一律按私密处理
-extra = [re.escape(os.path.join(inst, d)) for d in ("state", "logs", "inbox/private")] if inst else []
-for pat in list(cfg.get("paths", [])) + extra:
-    p = X(pat)
-    if p in text or re.search(p, text):
-        block("这个路径在当前场景不能读。")
 
-def grep_ex(globs):
-    out = []
-    for g in globs:
-        if g.endswith("/**"): out.append("--exclude-dir=" + g[:-3].split("/")[-1])
-        else: out.append("--exclude='" + g.split("/")[-1] + "'")
-    return " ".join(out)
-
-if tool == "Bash":
-    cmd = ti.get("command", "")
-    new = cmd
-    for sr in cfg.get("search_roots", []):
-        root = X(sr["root"]).rstrip("/")
-        whole = r"(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(?=[\s'\";&|)]|$)"
-        cd_root = re.search(r"\bcd\s+(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(\s|&|;|$)", cmd)
-        if not (re.search(whole, text) or cd_root):
-            continue
-        if re.search(r"\b(ag|ack|find|fd|tree|ls\s+-\w*R|cat\s+\*|xargs)\b", cmd):
-            block(f"对 {sr['root']} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。")
-        rg_ex = " ".join("--glob '!" + g + "'" for g in sr.get("exclude", []))
-        new = re.sub(r"\brg(\s)", lambda m: "rg " + rg_ex + m.group(1), new)
-        new = re.sub(r"\b(e?grep)(\s)", lambda m: m.group(1) + " " + grep_ex(sr.get("exclude", [])) + m.group(2), new)
-    if new != cmd:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                          "permissionDecisionReason": "搜索已自动跳过私密目录",
-                          "updatedInput": dict(ti, command=new)}}, ensure_ascii=False))
-        sys.exit(0)
-elif tool in ("Grep", "Glob"):
-    path = X(str(ti.get("path", "")).rstrip("/"))
-    for sr in cfg.get("search_roots", []):
-        if path and path == X(sr["root"]).rstrip("/"):
-            block(f"不能用 {tool} 对 {sr['root']} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。")
+# 按路径规则拦不拦只有一份判法（wfpath.private_hit）：入参里写到私密路径（config 的 private.paths、实例自己的运行态和主人私聊收到的附件），
+# 或者对搜索根目录整个翻、整个搜。失败回执的服务注（tasks_run.private_denied）用同一个函数分清是隐私规则拦的还是权限范围拦的，不另写一套。
+kind, hit = wfpath.private_hit(tool, ti, cfg, inst, HOME, SCOPE_READ)
+if kind == "path":
+    block("这个路径在当前场景不能读。")
+if kind == "root":
+    block(f"对 {hit['root']} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。" if tool == "Bash"
+          else f"不能用 {tool} 对 {hit['root']} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。")
+if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目录以后放行
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                      "permissionDecisionReason": "搜索已自动跳过私密目录",
+                      "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
 sys.exit(0)

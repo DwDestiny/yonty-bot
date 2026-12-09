@@ -264,6 +264,11 @@ OPS = {
                  "project": {"help": _otr("ops.skillhub.project")}, "replace": {"flag": True, "help": _otr("ops.skillhub.replace")}},
         "help": _otr("ops.skillhub.help"),
     },
+    "history": {
+        "who": ("task",),
+        "args": {"task": {"help": _otr("ops.history.task")}, "last": {"help": _otr("ops.history.last")}},
+        "help": _otr("ops.history.help"),
+    },
     "docs": {
         "who": ("chat", "task"), "now": True, "args": {"topic": {"help": "主题或命令名；不写列出全部"}},
         "help": "读 Yonty Bot 的产品说明：分主题的文档，或一条命令的参数和谁能调。派活、建成员、挂触发器前拿不准就先读。",

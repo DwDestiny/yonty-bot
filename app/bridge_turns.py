@@ -3,6 +3,7 @@
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
+        附件落盘问渠道对象（handle 取完前文后调 save_files，build_prompt 把取不到的说明接在附件那行后面）：这里不写渠道字面量，也不拼 lark-cli 的下载命令
 """
 import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, time, uuid
 
@@ -102,6 +103,7 @@ def build_prompt(ev, name, ctx=(), quoted=None):
              f"消息 ID：{ev.get('message_id')}；类型：{ev.get('message_type')}\n"]
     if ev.get("files"):
         parts.append("附件已存到本机：" + "、".join(ev["files"]) + "（图片可直接用 Read 看）\n")
+    if ev.get("file_notes"): parts.append("（" + "；".join(ev["file_notes"]) + "）\n")
     others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
     if others:
         parts.append("这条消息 @ 了：" + "、".join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
@@ -789,6 +791,8 @@ def handle(ev):
             owner = br.is_owner(ev)
             s = br.get_session(key)
             ctx, quoted = br.fetch_context(ev, s)
+            try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
+            except Exception: br.log.exception("save files failed")
             br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
                       int(ev.get("create_time", "0")) / 1000 or time.time())
             br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")

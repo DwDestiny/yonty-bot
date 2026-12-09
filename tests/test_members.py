@@ -233,6 +233,38 @@ class LineTest(Base):
         d = self.t.directive_of({'title': '老写法', 'repo': self.repo, 'text': 'x', 'verify': '无', 'thing': '杂事'})
         self.assertIn('--thing 是老写法', self.b.dispatch_one(self.e.ev('x'), d))
 
+    def test_dispatch_block_carries_this_rounds_attachments(self):
+        """[派活] 块建的任务也记下这一轮消息带的附件（开工时拷进工作树）；主人私聊里的附件不给同事发起的。"""
+        self.add('Max', line='文档', model='opus', effort='high')
+        d = self.t.directive_of({'title': '补两节', 'repo': self.repo, 'text': '把安装两节补上', 'verify': '无', 'line': '文档'})
+        pub = self.e.inst / 'inbox' / '群里的.png'; pub.parent.mkdir(parents=True, exist_ok=True); pub.write_bytes(b'PUB')
+        self.b.dispatch_one(dict(self.e.ev('x'), files=[str(pub)]), d)
+        t = [x for x in self.t.all_tasks() if x['title'] == '补两节'][-1]
+        self.assertEqual([str(pub)], t.get('attachments'))
+        sec = self.e.inst / 'inbox' / 'private' / '私密的.png'; sec.parent.mkdir(parents=True, exist_ok=True); sec.write_bytes(b'SEC')
+        d2 = self.t.directive_of({'title': '补三节', 'repo': self.repo, 'text': '把安装三节补上', 'verify': '无', 'line': '文档'})
+        self.b.dispatch_one(dict(self.e.ev('x', sender='ou_mate'), owner=False, files=[str(sec)]), d2)
+        t2 = [x for x in self.t.all_tasks() if x['title'] == '补三节'][-1]
+        self.assertEqual([], t2.get('attachments') or [], '同事发起的任务不带主人私聊里的附件')
+
+    def test_member_dispatch_inherits_the_parents_attachments(self):
+        """负责人再 [派活]：子任务沿用上级任务记的附件（开工时拷进自己的工作树、写进提示）；上级不是主人私聊发起的，主人私聊里的附件不沿下去。"""
+        self.add('Max', line='文档', model='opus', effort='high')
+        pub = self.e.inst / 'inbox' / '群里的.png'; pub.parent.mkdir(parents=True, exist_ok=True); pub.write_bytes(b'PUB')
+        d = self.t.directive_of({'title': '总活', 'repo': self.repo, 'text': '把安装两节补上', 'verify': '无', 'line': '文档'})
+        self.b.dispatch_one(dict(self.e.ev('x'), files=[str(pub)]), d)
+        parent = [x for x in self.t.all_tasks() if x['title'] == '总活'][-1]
+        self.assertEqual([str(pub)], parent.get('attachments'))
+        d2 = self.t.directive_of({'title': '子活', 'repo': self.repo, 'text': '写第一节', 'verify': '无', 'line': '文档'})
+        out = self.b.dispatch_one(self.b.member_ev(self.M.get(self.me, 'Max'), parent), d2)   # 成员派活：服务合成的消息，by_task 指向它自己做着的任务
+        child = next((x for x in self.t.all_tasks() if x['title'] == '子活'), None)
+        self.assertIsNotNone(child, out)
+        self.assertEqual([str(pub)], child.get('attachments'), '子任务带上上级记的附件')
+        o = parent['origin']; sec = str(self.e.inst / 'inbox' / 'private' / '私密的.png')
+        self.assertEqual([str(pub), sec], self.t.attach_inherit(dict(parent, attachments=[str(pub), sec]), dict(parent, attachments=[])) if parent['requester'].get('owner') else [str(pub)])
+        self.assertEqual([], self.t.attach_inherit({'attachments': [sec], 'requester': {'owner': False}, 'origin': o}, {'origin': o}), '上级不是主人私聊发起的：私聊附件不沿下去')
+        self.assertEqual([], self.t.attach_inherit(dict(parent), {'origin': dict(o, chat_id='oc_other')}), '下级任务的来源会话跟上级不是同一个：不沿')
+
     def test_one_member_one_line(self):
         self.add('Max', line='A')
         ok, msg = self.cmd('line', do='open', name='B', member='Max')
@@ -1295,6 +1327,174 @@ class ScopeGuardTest(Base):
             with self.subTest(bad): self.assertEqual(run('Grep', **bad), 2)
         for bad in (dict(pattern=out + '/**/*'), dict(pattern='../**/*.md'), dict(pattern='*', base_dir='/etc')):
             with self.subTest(bad): self.assertEqual(run('Glob', **bad), 2)
+
+
+class HistoryTest(Base):
+    """线上热修：成员换了智能体以后，新会话看不到它以前的对话。tasks.py history 让成员看自己名下的任务：列表（编号、标题、当时用的智能体、起止、结局），
+    单件的主人原话、它交给主人的回复、交接记录、交回总结。服务从任务记录里取（不放开 private_guard）；只看得到自己名下的；有界、截断写明；--last 校验。"""
+
+    def setUp(self):
+        super().setUp()
+        self.m = self.add('Bo')   # 不带线、不是主负责人：在岗成员都能看自己的
+        self.key = self.m['name']
+        self.other = self.add('Zed', template='调研', line='X运营', kind='常驻')
+        self.t0 = 1796000000.0
+        self.a = self.e.task(member=self.key, thing='旧活', title='旧活一', status='done')
+        self.t2 = self.e.task(member=self.key, thing='新活', title='新活二', status='running')
+        self.c = self.e.task(member=self.other['name'], thing='别人的', title='别人的活', status='done')
+        self.d = self.e.task(title='没挂成员的活', status='done')
+        self.agy, self.claude = (self.t.agents.AGENTS[n].label for n in ('agy', 'claude'))
+        for i, x in enumerate((self.a, self.t2, self.c, self.d)):
+            st = self.t0 + i * 3600
+            self.t.update(x['id'], _force=True, created=st, started=st + 60, finished=st + 600 if x['status'] == 'done' else None)
+        self.t.update(self.a['id'], _force=True, agent='agy', tried_agents=['agy'])
+        self.t.update(self.t2['id'], _force=True, agent='', tried_agents=['agy', 'claude'], handover={'from': 'agy', 'to': 'claude', 'at': self.t0 + 100, 'why': '沙箱没搭成'})
+
+    def test_list_shows_only_own_tasks_newest_first(self):
+        r = self.t.history_wire(self.me, self.key, {})
+        self.assertNotIn('err', r, r)
+        rows = r['ok'].split('\n')
+        self.assertEqual(len(rows), 3, r)
+        self.assertIn('最近 2 件', rows[0]); self.assertIn(self.t.TASKS_CMD + ' history --task 短名#N', rows[0])
+        self.assertIn(f'- {self.t.ref(self.t2)}｜新活二｜{self.claude}（这件先后用过：{self.agy}、{self.claude}）｜', rows[1]); self.assertIn('还没结束', rows[1])
+        self.assertIn(self.t.LABEL['running'], rows[1])
+        self.assertIn(f'- {self.t.ref(self.a)}｜旧活一｜{self.agy}｜', rows[2]); self.assertIn(' → ', rows[2]); self.assertIn(self.t.LABEL['done'], rows[2])
+        for gone in ('别人的活', '没挂成员的活', self.t.ref(self.c), self.t.ref(self.d)): self.assertNotIn(gone, r['ok'])
+        one = self.t.history_wire(self.me, self.key, {'last': '1'})['ok'].split('\n')
+        self.assertEqual((len(one), '最近 1 件' in one[0], self.t.ref(self.a) in one[1]), (2, True, False))
+        for bad in ('0', '51', 'abc', '-1', '2.5'):
+            self.assertEqual(self.t.history_wire(self.me, self.key, {'last': bad}), {'err': '--last 要写 1 到 50 的整数'})
+        self.add('Nia')
+        self.assertEqual(self.t.history_wire(self.me, self.M.get(self.me, 'Nia')['name'], {}), {'ok': '你名下还没有任务。'})
+
+    def test_detail_shows_owner_words_replies_handovers_and_summary(self):
+        tid = self.a['id']
+        self.t.inbox_add(tid, '小王', True, 'OWNER-WORDS-1'); self.t.inbox_add(tid, '主控', False, 'CONTROLLER-NOT-OWNER')
+        self.t.inbox_add(tid, '小王（替主人转）', True, 'FORWARDED-NOT-PERSONAL'); self.t.inbox_add(tid, '小王', True, 'OWNER-LONG-' + '长' * 900)
+        self.t.event(tid, 'progress', 'PROGRESS-1'); self.t.event(tid, 'done', 'REPLY-TURN-1', body='REPLY-TURN-1')
+        self.t.event(tid, 'done', 'SUMMARY-LAST\n\n（服务补的话）', body='SUMMARY-LAST', note='\n\n（服务补的话）')
+        self.t.update(tid, _force=True, handover={'from': 'agy', 'to': 'claude', 'at': self.t0 + 100, 'why': '沙箱没搭成'}, tried_agents=['agy', 'claude'], agent='')
+        p = Path(self.t._sib_path(self.a, '.md')); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"## {self.t.ref(self.c)} 别人的活（12-01）\nNOTES-OTHER\n\n## {self.t.ref(self.a)} 旧活一（12-02）\nNOTES-OWN\n", encoding='utf-8')
+        r = self.t.history_wire(self.me, self.key, {'task': self.t.ref(self.a)})
+        self.assertNotIn('err', r, r)
+        s = r['ok']
+        self.assertTrue(s.startswith(f'{self.t.ref(self.a)} 旧活一｜{self.claude}（这件先后用过：{self.agy}、{self.claude}）｜'), s)
+        for want in ('主人原话：', '- i1（', '，主人本人）：OWNER-WORDS-1', '它交给主人的回复', 'PROGRESS-1', 'REPLY-TURN-1', '交接记录：',
+                     f'从 {self.agy} 换到 {self.claude}：沙箱没搭成', 'NOTES-OWN', '交回总结', 'SUMMARY-LAST\n\n（服务补的话）', '后面截掉 311 字'):
+            self.assertIn(want, s)
+        for gone in ('CONTROLLER-NOT-OWNER', 'NOTES-OTHER', '别人的活'): self.assertNotIn(gone, s)
+        self.assertNotIn('，主人本人）：FORWARDED-NOT-PERSONAL', s)   # 替主人转的：是主人的话，但不标“主人本人”
+        self.assertLess(len(s), 8000)
+
+    def test_detail_refuses_other_members_tasks_and_ambiguous_refs(self):
+        self.assertEqual(self.t.history_wire(self.me, self.key, {'task': self.t.ref(self.c)}),
+                         {'err': f'{self.t.ref(self.c)} 不是你名下的任务：tasks.py history 只看得到自己名下的任务。'})
+        self.assertEqual(self.t.history_wire(self.me, self.key, {'task': self.t.ref(self.d)})['err'][:4], f'{self.t.ref(self.d)}'[:4])
+        self.assertIn('不是你名下的任务', self.t.history_wire(self.me, self.key, {'task': 'nope#7'})['err'])
+        self.t.update(self.t2['id'], _force=True, status='done', finished=self.t0 + 5000)
+        self.t.update(self.a['id'], _force=True, legacy=1); self.t.update(self.t2['id'], _force=True, legacy=1)
+        r = self.t.history_wire(self.me, self.key, {'task': '#1'})
+        self.assertEqual(r, {'err': f'有好几件对得上：{self.t.ref(self.t2)}、{self.t.ref(self.a)}。带上短名写成 短名#N。'})
+
+    def test_member_task_command_path_and_help(self):
+        """在岗成员在自己的任务里交 history：经 task_cmd 当场办，不用带团队；操作表、help、docs 里都有。"""
+        run = self.e.task(member=self.key, thing='旧活', title='在跑的活', status='running')
+        r = self.b.task_cmd({'task': run['id'], 'type': 'task'}, 'history', {})
+        self.assertNotIn('err', r, r); self.assertIn('最近 3 件', r['ok'])
+        self.assertEqual(self.b.task_cmd({'task': run['id'], 'type': 'task'}, 'history', {'task': self.t.ref(self.c)}),
+                         {'err': f'{self.t.ref(self.c)} 不是你名下的任务：tasks.py history 只看得到自己名下的任务。'})
+        self.assertIn('history', self.b.task_cmd.__globals__['TASK_CMDS']); self.assertIn('history', self.t.MEMBER_OPS)
+        self.assertEqual(self.t.ops.OPS['history']['who'], ('task',))
+        self.assertEqual(self.t.ops.usage('history'), 'python3 tasks.py history [--task "…"] [--last "…"]')
+        self.assertIn('history', self.t.ops.help_text()); self.assertIn('自己名下的任务', self.t.members.docs(self.t._me(), 'history'))
+
+    def test_need_root_is_never_counted_as_the_members_work(self):
+        """rebase 到任务树以后：需求根只存需求、不进运行队列。记录上带了成员（哪怕是硬写上去的）也不列、--task 也不给，换智能体的交接也不拿它充数；
+        根下成员自己干过的工作节点照列、照给。"""
+        root = self.t.create_need_root(self.repo, '重写价格表', '把价格表重写一遍', {'message_id': 'om_t'})
+        kid = self.t.create(title='做价格表', repo=self.repo, brief='b', status='approved', member=self.key, requester=root['requester'], origin=root['origin'],
+                            tree={'parent': root['id']})
+        self.assertTrue(self.t.is_need_root(self.t.load(root['id']))); self.assertFalse(self.t.is_need_root(kid))
+        self.t.update(root['id'], _force=True, member=self.key)
+        r = self.t.history_wire(self.me, self.key, {})
+        self.assertNotIn('err', r, r)
+        self.assertIn('最近 3 件', r['ok']); self.assertIn(self.t.ref(kid), r['ok'])
+        for gone in (self.t.ref(root), '重写价格表'): self.assertNotIn(gone, r['ok'])
+        self.assertEqual(self.t.history_wire(self.me, self.key, {'task': self.t.ref(root)}),
+                         {'err': f'{self.t.ref(root)} 不是你名下的任务：tasks.py history 只看得到自己名下的任务。'})
+        detail = self.t.history_wire(self.me, self.key, {'task': self.t.ref(kid)})
+        self.assertNotIn('err', detail, detail); self.assertIn('做价格表', detail['ok'])
+        self.assertTrue(self.M.agent_switch_note(self.me, self.M.get(self.me, self.key), 'agy'))
+        note = '\n'.join(x['text'] for x in self.M.mail_unread(self.me, self.key))
+        for want in (self.t.ref(kid), self.t.ref(self.a), self.t.ref(self.t2)): self.assertIn(want, note)
+        self.assertNotIn(self.t.ref(root), note)
+
+
+class AgentSwitchNoteTest(Base):
+    """线上热修：成员换智能体以后，新会话看不到它以前的对话。换的时候服务给这个成员的留言箱写一条交接（几点起从哪家换成哪家、
+    换之前的对话用 tasks.py history 查、最近几件任务的编号），下一次开工的提示带上，带过一次就清；没换不写。"""
+
+    def test_switch_writes_handover_note_that_next_start_carries(self):
+        m = self.add('Max', template='调研', line='X运营', kind='常驻')
+        a = self.e.task(member=m['name'], thing='旧活', title='旧活一', status='done')
+        self.t.update(a['id'], _force=True, agent='agy', tried_agents=['agy'])
+        agy, claude = (self.t.agents.AGENTS[n].label for n in ('agy', 'claude'))
+        unread = lambda: self.M.mail_unread(self.me, m['name'])
+        self.assertEqual(unread(), [])
+        ok, msg = self.cmd('member', do='set', name='Max', agent='claude')
+        self.assertTrue(ok, msg); self.assertEqual(unread(), [])   # 本来就是 Claude：没换，不写
+        ok, msg = self.cmd('member', do='set', name='Max', agent='agy')
+        self.assertTrue(ok, msg)
+        n = unread(); self.assertEqual(len(n), 1)
+        self.assertIn(f'起从 {claude} 换成 {agy}；换之前的对话用 tasks.py history 查。你最近的任务：{self.t.ref(a)}', n[0]['text'])
+        ok, msg = self.cmd('member', do='set', name='Max', model='x')   # 只改模型：不写
+        self.assertFalse(ok); self.assertEqual(len(unread()), 1)
+        ok, msg = self.M.set_model_owner(self.me, 'Max', 'claude', 'opus')   # 主人的 /model 换回 Claude：也写
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(unread()), 2); self.assertIn(f'起从 {agy} 换成 {claude}；', unread()[1]['text'])
+        self.assertIn(self.t.ref(a), unread()[1]['text'])
+        run = self.e.task(member=m['name'], thing='旧活', title='新活', status='running')
+        seen = []
+        prompt = self.t.mail_prompt(run, seen)   # 开工提示里带上，带过的编号记下
+        self.assertEqual(prompt.count('换之前的对话用 tasks.py history 查'), 2); self.assertEqual(prompt.count('[留言箱]'), 1)
+        self.assertEqual(sorted(seen), sorted(x['n'] for x in unread()))
+        self.t.mail_seen(run, seen); self.assertEqual(unread(), [])   # 这一轮出了结果：标已读，下次开工不再带
+        self.assertEqual(self.t.mail_prompt(run, []), '')
+
+    def test_member_with_no_tasks_gets_note_without_refs(self):
+        m = self.add('Bo')
+        ok, msg = self.cmd('member', do='set', name='Bo', agent='agy')
+        self.assertTrue(ok, msg)
+        self.assertTrue(unread := self.M.mail_unread(self.me, m['name']))
+        self.assertTrue(unread[0]['text'].endswith('你最近的任务：（还没有）'), unread[0]['text'])
+
+    def test_racing_switches_write_one_note(self):
+        """审查打回：两个 member set --agent 同时到，都先读到旧智能体再先后落盘，同一次换写过两条交接。
+        换之前是哪家以锁里读到的为准：只有真改掉的那一个写，另一个人家已经是这家了，不写。"""
+        m = self.add('Max', template='调研', line='X运营', kind='常驻')
+        orig, gate, hits = self.M.patch_agent, threading.Barrier(2), []
+        def synced(tk, key, **fields):
+            if fields.get('agent') == 'agy': gate.wait(10)   # 只同步时序：两个请求都读完了档案才落盘
+            return orig(tk, key, **fields)
+        self.M.patch_agent = synced
+        try:
+            out = []
+            def worker():
+                try: out.append(self.cmd('member', do='set', name='Max', agent='agy'))
+                except Exception as x: out.append(('exception', type(x).__name__))
+            ts = [threading.Thread(target=worker) for _ in range(2)]
+            for x in ts: x.start()
+            for x in ts: x.join(30)
+        finally:
+            self.M.patch_agent = orig
+        self.assertEqual([x[0] for x in out], [True, True], out)
+        self.assertEqual(self.M.get(self.me, 'Max').get('agent'), 'agy')
+        unread = self.M.mail_unread(self.me, m['name'])
+        self.assertEqual(len(unread), 1, [x['text'] for x in unread])
+        self.assertIn('换成 ' + self.t.agents.AGENTS['agy'].label, unread[0]['text'])
+        ok, msg = self.cmd('member', do='set', name='Max', agent='claude'); self.assertTrue(ok, msg)
+        self.assertEqual(len(self.M.mail_unread(self.me, m['name'])), 2, '真再换一次：另写一条')
 
 
 if __name__ == '__main__':

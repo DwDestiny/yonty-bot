@@ -125,7 +125,7 @@ def wecom_event(raw):
             except OSError: moved.append(f)
         files = moved
     q = raw.get("quote") or {}
-    quoted = {"content": q.get("text") or f"[{q.get('msgtype')}]", "sender": {}, "create_time": ""} if q else None
+    quoted = {"content": q.get("text") or f"[{q.get('msgtype')}]", "sender": {}, "create_time": "", "message_type": q.get("msgtype")} if q else None
     return {"channel": br.channels.WECOM, "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",
             "chat_id": raw.get("chatid") if group else uid, "sender_id": uid,
             "sender_name": br.OWNER_NAME if br.WECOM["owner_userid"] and uid == br.WECOM["owner_userid"] else uid,

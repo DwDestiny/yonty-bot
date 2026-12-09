@@ -6,6 +6,9 @@ Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局
         已知存量（不归自动更新批）：建工作树失败时删掉建了一半的目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
         沙箱开不开（P1b MR3）：看范围种类，不只看有没有范围文件。别家的智能体本来就在沙箱里跑（带着默认范围、沙箱范围照样搭）；
         Claude 下只有带权限范围的任务（定时、成员的已批范围、任务自带范围）才套 bwrap，默认成员的默认范围跟没有范围时一样不套
+        附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
+        实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读走 fsio，写从工作树根的句柄逐级确认父目录后原子落位（wfpath，_tmp 下有软链就不拷），
+        开工时把 _tmp/<附件目录>/ 写进 info/exclude；私聊附件给不给按要记进去的那件任务自己的来源判（attach_allowed），成员派活的子任务沿用上级记的（attach_inherit）
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -21,10 +24,38 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
+
+
+def _pkg_root(p):
+    """node_modules 下的一个文件或目录属于哪个包：从它所在的目录往上找带 package.json 的那层，到包的最外层（node_modules 的下一层，带范围的再下一层：
+    @范围/名字 的包最外层是 名字 这一层）还没有就用这一层，不越过 node_modules。不在 node_modules 里、落点就是 @范围 那一层（那是好几个包的目录，不是包），返回空串。"""
+    ps = p.split(os.sep)
+    if "node_modules" not in ps[1:-1]: return ""
+    j = len(ps) - 1 - ps[1:-1][::-1].index("node_modules")   # 离文件最近的那个 node_modules 的下一层（嵌套安装时属于里面那个包）
+    if ps[j].startswith("@"): j += 1   # 带范围的包：范围下面那一层才是包，整个 @范围 不放（同范围的别的包也在里面）
+    if j >= len(ps): return ""
+    top, cur = os.sep.join(ps[:j + 1]), p if os.path.isdir(p) else os.path.dirname(p)   # 软链直指包根目录时 p 自己就是目录
+    while len(cur) >= len(top):   # 最多到包的最外层
+        if cur == top or os.path.exists(os.path.join(cur, "package.json")): return cur
+        cur = os.path.dirname(cur)
+    return top
+
+
+def _pkg_roots(dirs):
+    """放回 PATH 里的目录时，里面的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令多是这样）：只放回那个目录软链是断的，
+    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。"""
+    out = []
+    for d in dirs:
+        if not os.path.isdir(d): continue
+        for n in sorted(os.listdir(d)):
+            if not os.path.islink(os.path.join(d, n)): continue
+            r = tk._pkg_root(os.path.realpath(os.path.join(d, n)))
+            if r: out.append(r)
+    return out
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
@@ -190,6 +221,71 @@ def box_files(t, no_claude=False):
     return fs
 
 
+def attach_private(p):
+    """这个落盘路径是不是主人私聊里收到的附件（实例 inbox/private/ 下）：只给主人私聊发起的任务，别的会话发起的任务不带。"""
+    return tk._under(os.path.realpath(tk.X(p)), [os.path.join(os.path.realpath(tk.ROOT), "inbox", "private")])
+
+
+def attach_allowed(t, f):
+    """这份附件能不能记到这件任务上（t 是任务记录，或是建任务时那一份字段）。主人私聊里的附件只给主人私聊发起的任务：按任务自己的记录判——
+    发起人是主人本人（requester.owner）、来源是私聊（origin.chat_type），不看这一条消息是从哪个会话来的。主人事后从私聊补的私聊附件，进不了群聊发起的任务。
+    别的附件不限。附件按来源会话登记，就是这一条：登记进哪件任务，由那件任务的来源定。"""
+    return not tk.attach_private(f) or bool((t.get("requester") or {}).get("owner") and (t.get("origin") or {}).get("chat_type") == "p2p")
+
+
+def attach_inherit(parent, t):
+    """上级任务（parent）记的附件里，下级任务（t）沿用的：负责人再派活时子任务带上父任务的附件登记，开工时照常拷进自己的工作树、写进提示。
+    成员派活的合成消息不带主人身份，私聊附件按上级自己的来源判；下级任务的来源会话要跟上级是同一个（成员派活时来源照上级的抄）。"""
+    po, o = parent.get("origin") or {}, t.get("origin") or {}
+    if (po.get("channel"), po.get("chat_id")) != (o.get("channel"), o.get("chat_id")): return []
+    return [f for f in dict.fromkeys(parent.get("attachments") or []) if f and tk.attach_allowed(parent, f)]
+
+
+def _attach_exclude(wt, rel):
+    """把工作树里的 _tmp/<附件目录>/ 写进这个工作树自己的 info/exclude：成员 git add . 时不把附件加进索引（它是材料，不进版本库）。
+    位置问 git（rev-parse --git-path info/exclude）；已经有这一行不重写。逐级确认父目录后原子写（wfpath.write_atomic）：工作树里的 .git 是成员写得着的地方，不跟着软链写。
+    返回写不成的原因（写好了是空串），写的时候出的错照常抛：都由 attach_stage 记进决策日志，不悄悄算附件拷成了。"""
+    line = "/".join(rel) + "/"
+    r = tk.git(wt, "rev-parse", "--git-path", "info/exclude")
+    if r.returncode != 0 or not r.stdout.strip(): return "git rev-parse --git-path info/exclude failed: " + (r.stderr.strip() or "git printed no path")[-200:]
+    p = r.stdout.strip()
+    path = os.path.realpath(p if os.path.isabs(p) else os.path.join(wt, p))
+    old = fsio.read(path) if os.path.lexists(path) else b""
+    if line.encode("utf-8") in old.splitlines(): return ""
+    wfpath.write_atomic(path, old + (b"" if not old or old.endswith(b"\n") else b"\n") + line.encode("utf-8") + b"\n", create_parent=True)
+    return ""
+
+
+def attach_stage(t):
+    """任务记的附件（attachments：实例 inbox 里的落盘路径）拷进工作树的 _tmp/<附件目录>/。为什么拷而不挂：沙箱里只有工作树是每家智能体都有的一块，
+    实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；工作树删了附件跟着走。
+    落盘只从工作树根的句柄往下逐级打开（wfpath）：_tmp、_tmp/<附件目录> 哪一级被换成软链、不是目录，就不拷，不跟着写出去；
+    工作树里同名的那份不是普通文件（软链、硬链接）也不当它已经在。同名的已经在就不重拷（每一段开工都调）；原文件不在了的返回说明。
+    返回 (工作树里的路径, 没拷成的文件名)。"""
+    srcs = t.get("attachments") or []
+    if not srcs or not t.get("worktree") or not os.path.isdir(tk._rp(t["worktree"])): return [], []
+    rel = ("_tmp", tk.tr("files.dir"))
+    try: rfd = wfpath.root_fd_of(tk._rp(t["worktree"]))   # 工作树根按真实路径开：它上面的软链是服务自己建工作树时就有的，不算；往下的一级都不跟
+    except OSError: return [], [os.path.basename(s) for s in srcs]
+    try:
+        try: why = _attach_exclude(t["worktree"], rel)
+        except (OSError, ValueError) as x: why = f"{type(x).__name__}: {x}"   # 排除没写进去不算附件没拷成，但也不吞：原因记进决策日志
+        if why: tk.decide("attach_exclude", task=tk.ref(t), why=why)
+        out, bad = [], []
+        for s in srcs:
+            name = os.path.basename(s)
+            try:
+                wfpath.mkdir_at(rfd, "/".join(rel))   # 逐级确认 _tmp、_tmp/<附件目录> 是真目录（缺的建出来）：哪一级是软链、不是目录就拒
+                pfd, _, shown = wfpath.parent_rel(rfd, "/".join(rel) + "/" + name)
+                try: have = wfpath.check_target(pfd, name, shown) is not None   # 已经有的那份是普通文件、不是链接才算在
+                finally: os.close(pfd)
+                if not have: wfpath.write_atomic_at(rfd, "/".join(rel) + "/" + name, fsio.read(s), create_parent=True)
+                out.append(os.path.join(t["worktree"], *rel, name))
+            except (OSError, ValueError): bad.append(name)
+        return out, bad
+    finally: os.close(rfd)
+
+
 def sandbox(t):
     """定时运行的沙箱，验证命令也在里面跑：整机只读，家目录、/tmp、/run/user 盖掉，只放回该看的（实例目录按白名单、仓库、
     范围-读、PATH、Claude 自己），可写的只有工作树（独立的 clone）、本任务的发件箱、本任务自己的会话记录目录（加 ~/.claude.json 的副本）。
@@ -222,6 +318,7 @@ def _sandbox(t):
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
     ro = [repo, *(ag.reads() if ag.boxed else [cdir]), tk._rp("~/.gitconfig"), tk._rp("~/.config/git")] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
          [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
+    ro += tk._pkg_roots(path)   # PATH 里是软链、落点在 node_modules 下某个包里的程序：整个包根目录放回，软链才走得通
     ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and tk._under(p, hidden)]
     covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
@@ -271,7 +368,7 @@ def probe_box(scope_path, repo=None, files=()):
     hidden = [d for d in (tk._rp("~"), tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
     path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
-    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path)
+    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path))
             if os.path.exists(p) and tk._under(p, hidden)]
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:

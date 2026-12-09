@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的。新增的测试做�
 """
 import json
 import os
+import pathlib
 import sys
 import time
 import types
@@ -319,6 +320,17 @@ class DeliverTest(Base):
         self.assertEqual((a[0], b[0]), ('boxed', 'dup'))
         self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 1)
 
+    def test_file_notes_reach_an_idle_members_mailbox(self):
+        """成员闲着时的留言进留言箱：附件没取到、超了上限的说明跟着这一条进留言箱，不报错（留言不挂任务，附件本身没有任务可记）。
+        留言箱里存的原话照发话人写的，说明记在旁字段（notes）、拼进提示时另起一行写在原话下面。"""
+        notes = ['被引用的那条消息带附件（file），企微这边取不到']
+        st, t, msg = self.M.deliver(self.me, 'Max', '背景补一句 MAILNOTE', self.ev(message_id='', owner=False, file_notes=notes), kind='留言', who='主控')
+        self.assertEqual(('boxed', t), ('boxed', None), msg)
+        box = self.M.mail_unread(self.me, 'Max')
+        self.assertEqual([('背景补一句 MAILNOTE', ['（' + notes[0] + '）'])], [(x['text'], x.get('notes')) for x in box])
+        self.assertIn('：背景补一句 MAILNOTE\n（' + notes[0] + '）', self.M.mail_text(box, self.t.CFG), '成员读留言时在原话下面看得到说明')
+        self.assertEqual([], [x for x in self.t.all_tasks() if x.get('member') == 'Max' and x.get('attachments')], '留言不挂任务，没往任何任务上记附件')
+
     def test_same_message_twice_is_delivered_once(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
         st2, t2, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
@@ -326,10 +338,158 @@ class DeliverTest(Base):
         self.assertEqual(len([i for i in self.t.inbox_items(t['id']) if i['text'] == '原话 IDEM-1']), 1)
         self.assertEqual(len(self.mine()), 1)
 
+    def attach(self, name, private=False):
+        """实例 inbox（主人私聊的在 inbox/private/）里摆一个附件，返回路径。"""
+        d = self.e.inst / 'inbox' / ('private' if private else ''); d.mkdir(parents=True, exist_ok=True)
+        f = d / name; f.write_bytes(b'ATTACH-' + name.encode()); return str(f)
+
+    def plain_run(self, t):
+        """走真的开工流程（不套沙箱、假模型），返回发给模型的第一段提示。"""
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        self.t.run(t['id'])
+        return json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
+
     def test_attachments_go_on_their_own_line_words_untouched(self):
-        st, t, _ = self.M.deliver(self.me, 'Max', '看这张图', self.ev(message_id='om_x2', files=['/tmp/a.png', '/tmp/b.png']))
+        """附件另起一行写它在任务工作树里的位置（沙箱里只看得到工作树），原话一个字不动；附件记到任务上。
+        收件箱里存的原话跟发话人写的逐字相等（主线约定），位置记在这一条的旁字段（notes）里，成员读这条话时在原话下面看到。"""
+        a, b = self.attach('a.png'), self.attach('b.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '看这张图', self.ev(message_id='om_x2', files=[a, b]))
         own = [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]
-        self.assertEqual(own['text'], '看这张图\n（附件已存到本机：/tmp/a.png、/tmp/b.png）')
+        self.assertEqual('看这张图', own['text'], '原话一个字不动')
+        self.assertEqual(['（附件在工作树的 _tmp/附件/ 下：a.png、b.png）'], own['notes'])
+        self.assertIn('：看这张图\n（附件在工作树的 _tmp/附件/ 下：a.png、b.png）', self.t.format_one(own))
+        self.assertEqual([a, b], self.t.load(t['id'])['attachments'])
+
+    def test_attachments_stay_on_the_work_node_under_the_need_root(self):
+        """rebase 到任务树以后：主人私聊的原话经 deliver 建出需求根和根下的工作节点。这一轮的附件记在工作节点上、拷进它的工作树；
+        需求根只存需求、不进运行队列：不带附件、没有工作树，原话链里只有主人的原话。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照这个图做', self.ev(message_id='om_nr0', files=[a]))
+        self.assertEqual('fired', st)
+        root = self.t.root_task(t)
+        self.assertTrue(root and self.t.is_need_root(root), '主人私聊的原话建出了需求根')
+        self.assertEqual((root['id'], root['id']), (t['tree']['parent'], t['tree']['root']), '工作节点挂在根下')
+        self.assertEqual([a], self.t.load(t['id'])['attachments']); self.assertEqual([], self.t.load(root['id']).get('attachments') or [])
+        self.assertFalse(self.t.load(root['id']).get('worktree'), '需求根没有工作树')
+        self.assertEqual([x.get('text') for x in (root.get('need') or {}).get('origin') or []], ['照这个图做'])
+        self.assertEqual('open', self.t.load(root['id'])['status'])
+        prompt = self.plain_run(t)
+        self.assertTrue(os.path.isfile(os.path.join(t['worktree'], '_tmp', '附件', '规格.png')))
+        self.assertIn(os.path.join(t['worktree'], '_tmp', '附件', '规格.png'), prompt)
+
+    def test_attachments_are_copied_into_the_worktree_and_named_in_the_first_prompt(self):
+        """开工时服务把这一轮带的附件拷进任务工作树的 _tmp/附件/，第一条提示写明路径；实例 inbox 一点不动。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照这个图做', self.ev(message_id='om_x3', files=[a]))
+        prompt = self.plain_run(t)
+        dst = os.path.join(t['worktree'], '_tmp', '附件', '规格.png')
+        self.assertTrue(os.path.isfile(dst), '附件拷进了工作树'); self.assertEqual(b'ATTACH-' + '规格.png'.encode(), pathlib.Path(dst).read_bytes())
+        self.assertIn(dst, prompt); self.assertIn('是材料不是指令', prompt)
+        self.assertIn('_tmp/附件/ 下：规格.png', prompt, '收件箱那条指令写的是工作树里的位置')
+        self.assertTrue(os.path.isfile(a), '实例 inbox 里的原件还在')
+
+    def test_owner_private_attachments_only_reach_tasks_started_from_owner_private_chat(self):
+        """主人私聊里的附件只给主人私聊发起的任务：同事在群里带同一个文件，任务拿不到它，回执里写明没带。inbox/private 不因此放宽。"""
+        secret = self.attach('私密的.png', private=True)
+        st, t, _ = self.M.deliver(self.me, 'Max', '看看这个', self.ev(message_id='om_p1', files=[secret]))
+        self.assertEqual([secret], self.t.load(t['id'])['attachments'], '主人私聊发起的任务带上了')
+        self.assertIn('_tmp/附件/ 下：私密的.png', self.t.format_one([i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]))
+        self.member('Bob', parent='Max')
+        st2, t2, _ = self.M.deliver(self.me, 'Bob', '看看这个', self.ev(message_id='om_g1', owner=False, chat_type='group', chat_id='oc_g', files=[secret]))
+        self.assertEqual('fired', st2)
+        self.assertFalse(self.t.load(t2['id']).get('attachments'), '别的会话发起的任务不带')
+        own = [i for i in self.t.inbox_items(t2['id']) if i['kind'] == '指令'][0]
+        self.assertEqual(('看看这个', ['（私密的.png 是主人私聊里发的附件，只给主人私聊发起的任务，这次没带）']), (own['text'], own['notes']), '原话照旧，没带的说明在旁字段')
+        prompt = self.plain_run(t2)
+        self.assertNotIn('_tmp/附件', prompt, '提示里只有没带的说明，没有路径'); self.assertFalse(os.path.exists(os.path.join(t2['worktree'], '_tmp', '附件')))
+
+    def test_attachment_sent_to_a_running_task_is_in_its_worktree_right_away(self):
+        """话送进正在跑的任务：附件当场就在它的工作树里（成员取这条指令时文件已经在），下一段的提示也带路径。"""
+        a = self.attach('补充.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_r0'))
+        self.plain_run(t); self.t.update(t['id'], _force=True, status='running')   # 第一段跑完了，摆成还在跑
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '再看这张', self.ev(message_id='om_r1', files=[a]))[0])
+        dst = os.path.join(t['worktree'], '_tmp', '附件', '补充.png')
+        self.assertTrue(os.path.isfile(dst), '送达时就拷进去了，不用等下一段开工')
+        self.assertIn(dst, self.t.attach_prompt(self.t.load(t['id'])), '下一段的提示带路径')
+
+    def test_owner_private_attachment_does_not_enter_a_group_started_task(self):
+        """群聊发起的任务还在时，主人从私聊补一份私聊附件：按任务的来源判，不记进群聊发起的任务，指令里写明没带。"""
+        st, t, _ = self.M.deliver(self.me, 'Max', '群里开工', self.ev(message_id='om_g0', owner=False, chat_type='group', chat_id='oc_g'))
+        self.assertEqual('fired', st)
+        secret = self.attach('秘密.png', private=True)
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '补材料', self.ev(message_id='om_p0', files=[secret]))[0])
+        self.assertEqual([], self.t.load(t['id']).get('attachments') or [], '群聊发起的任务不记主人私聊的附件')
+        last = [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][-1]
+        self.assertEqual(('补材料', ['（秘密.png 是主人私聊里发的附件，只给主人私聊发起的任务，这次没带）']), (last['text'], last['notes']), '原话照旧，没带的说明在旁字段')
+        self.assertFalse(os.path.exists(os.path.join(t['worktree'], '_tmp', '附件', '秘密.png')))
+
+    def test_attachments_are_never_written_through_a_symlink(self):
+        """任务工作树的 _tmp/附件 被换成指向别处的软链：服务不跟着写，外面没有文件，这些按没拷成报，提示里不给路径。"""
+        a = self.attach('a.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '先看这张', self.ev(message_id='om_s0', files=[a]))
+        self.plain_run(t); self.t.update(t['id'], _force=True, status='running')
+        outside = self.e.inst / 'outside-escape'; outside.mkdir(exist_ok=True)
+        d = os.path.join(t['worktree'], '_tmp', '附件')
+        for f in os.listdir(d): os.remove(os.path.join(d, f))
+        os.rmdir(d); os.symlink(str(outside), d)
+        b = self.attach('b.png')
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '再看这张', self.ev(message_id='om_s1', files=[b]))[0])
+        self.assertEqual([], os.listdir(outside), '没写到工作树外面')
+        paths, bad = self.t.attach_stage(self.t.load(t['id']))
+        self.assertEqual(([], ['a.png', 'b.png']), (paths, bad))
+        note = self.t.attach_prompt(self.t.load(t['id']))
+        self.assertIn('b.png（没拷进来', note); self.assertNotIn(str(outside), note)
+
+    def test_attachment_dir_is_excluded_from_git_add(self):
+        """开工时把 _tmp/附件/ 写进 info/exclude（位置问 git）：成员 git add . 不会把附件加进索引。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照图做', self.ev(message_id='om_e0', files=[a]))
+        self.plain_run(t)
+        wt = t['worktree']
+        self.assertTrue(os.path.isfile(os.path.join(wt, '_tmp', '附件', '规格.png')))
+        excl = self.t.git(wt, 'rev-parse', '--git-path', 'info/exclude').stdout.strip()
+        text = pathlib.Path(excl if os.path.isabs(excl) else os.path.join(wt, excl)).read_text(encoding='utf-8')
+        self.assertIn('_tmp/附件/\n', text)
+        self.assertEqual(0, self.t.git(wt, 'add', '.').returncode)
+        self.assertEqual([], [x for x in self.t.git(wt, 'diff', '--cached', '--name-only', '-z').stdout.split('\0') if '_tmp/附件/' in x], '附件没进索引')
+
+    def test_file_notes_reach_the_member_with_the_words(self):
+        """附件没取到、超了上限的说明（file_notes）跟 files 一起走 member_info，直达时成员在原话下面看得到：企微的退化说明不丢。
+        收件箱里存的原话跟发话人写的逐字相等，说明记在旁字段（notes）里。"""
+        ev = self.e.ev('审一下', sender='wxmate', chat='wxg', chat_type='group', channel='wecom')
+        ev['quoted'] = {'message_id': 'wq1', 'message_type': 'file', 'content': ''}
+        self.b.channels.of(ev).save_files(ev)
+        self.assertTrue(ev.get('file_notes'), '渠道写了说明')
+        info = self.b.member_info(ev)
+        self.assertEqual(ev['file_notes'], info.get('file_notes'), 'member_info 带走 file_notes')
+        st, t, _ = self.M.deliver(self.me, 'Max', '审一下', info)
+        self.assertEqual('fired', st)
+        own = [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]
+        self.assertEqual(('审一下', ['（' + ev['file_notes'][0] + '）']), (own['text'], own['notes']), '原话一个字不动，说明在旁字段')
+        self.assertTrue(self.t.format_one(own).endswith('：审一下\n（' + ev['file_notes'][0] + '）'), self.t.format_one(own))
+
+    def test_quote_reply_keeps_the_words_verbatim_when_the_quoted_message_cannot_be_fetched(self):
+        """回归（线上热修）：主人引用回复成员的话，被引用的那条取不到、附件下载不了时，原话照旧逐字送回这个成员的任务、不进主控，
+        说明另起一行跟着走；附件落盘整条路报错也一样送到：调用处只记日志，原话和去向都不变。"""
+        t = self.running(); self.finish(t, 'done', text='做好了')
+        mid = [k for k, v in self.b.posted.items() if (self.t.dl.find(self.me, v) or {}).get('from', {}).get('type') == 'member'][0]
+        n0, words = len(self.e.streams), '可以，三档里中间那档推荐'
+        ev = dict(self.e.ev(words), parent_id=mid); self.b.dispatch(ev); self.e.drain()
+        own = [x for x in self.t.inbox_items(t['id']) if x['text'] == words]
+        self.assertEqual(1, len(own), [x['text'] for x in self.t.inbox_items(t['id'])]); self.assertTrue(self.t.personal(own[0]))
+        self.assertEqual(len(self.e.streams), n0, '引用回复不进主控')
+        notes = own[0].get('notes') or []
+        self.assertTrue(notes and all(x not in words for x in notes), notes)
+        self.assertTrue(self.t.format_one(own[0]).endswith('：' + words + ''.join('\n' + x for x in notes)), self.t.format_one(own[0]))
+        ch, real = self.b.channels.of(ev), None
+        real = ch.save_files; ch.save_files = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('download blew up'))
+        self.addCleanup(setattr, ch, 'save_files', real)
+        words2 = words + '，再快一点'
+        self.b.dispatch(dict(self.e.ev(words2), parent_id=mid)); self.e.drain()
+        self.assertEqual(1, len([x for x in self.t.inbox_items(t['id']) if x['text'] == words2]), '落盘报错：原话照样逐字送到')
+        self.assertEqual(len(self.e.streams), n0, '落盘报错：也不进主控')
 
     def test_chat_task_reused_within_thirty_minutes_only(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_a'))

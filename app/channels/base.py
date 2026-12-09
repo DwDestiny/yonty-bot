@@ -1,10 +1,11 @@
 """渠道层的中立模型、能力表和 Channel 基类。
 
 Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
-Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现；ext 问渠道扩展）、im_cli
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问、附件落盘的默认实现；ext 问渠道扩展）、im_cli
 Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
         发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象。
         起真 IM 命令行（lark-cli、wecom-cli）的只有 im_cli 一处：各渠道模块的 lark_cli、wecom_cli 经它，不在服务里的看门狗用得上
+        附件落盘（save_files）也问渠道对象：触发消息自己的附件、它回复/引用的那一条的（只这一层）。默认做法是网关下好的照用、引用的那条取不到就写一句说明（企微）；飞书自己下载
 """
 
 from dataclasses import dataclass, replace
@@ -75,6 +76,9 @@ class Caps:
     max_chars: int | None = None
     max_bytes: int | None = None
     id_kind: str = "user"
+
+
+FILE_TYPES = ("file", "image", "media", "audio", "sticker")   # 正文不是文字、带一个资源的消息类型
 
 
 def caps_copy(caps):
@@ -161,6 +165,14 @@ class Channel:
 
     def fetch_context(self, msg, session):
         return [], msg.get("quoted")
+
+    def save_files(self, msg, quoted=None):
+        """把这条消息带的附件落到本机：触发消息自己的、它回复/引用的那一条的（只这一层），本机路径写进 msg["files"]，取不到的在 msg["file_notes"] 里写明。
+        默认做法（企微、假 IM）：触发消息的附件由网关下好、随消息带来，照用；引用的那条只有文字，带附件也取不到，退成一句说明，让人把文件直接发来。飞书自己改写。"""
+        q = quoted if quoted is not None else msg.get("quoted")
+        if q and not q.get("files") and q.get("message_type") in FILE_TYPES:
+            msg.setdefault("file_notes", []).append(self.host.tasks.tr("files.quoted_unavailable", kind=q["message_type"], label=self.label))
+        return list(msg.get("files") or [])
 
     # 身份
     def is_owner(self, msg):

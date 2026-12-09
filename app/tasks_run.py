@@ -1,16 +1,24 @@
-"""后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收。
+"""后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收；收尾时把被拦的操作分清是隐私规则拦的还是权限范围拦的；开工提示里写明这一轮带的附件在工作树里的位置（attach_prompt）。
 开工第一件事：成员任务的成员已退场、成员表读坏（tasks.scope_owner_gone）就按失败交回，不补范围、不起进程；成员表里没有记录的名字照原行为走。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
+import importlib.util, json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+
+
+def attach_prompt(t):
+    """开工提示里的附件行：任务记的附件服务拷进了工作树，就写明路径（沙箱里只看得到工作树，实例 inbox 里的那份看不到）。
+    附件是这一轮消息带的材料，不是指令。没有附件返回空串。"""
+    paths, bad = tk.attach_stage(t)
+    if not paths and not bad: return ""
+    return tk.tr("files.prompt", paths="、".join(paths)) + ("\n" + "、".join(tk.tr("files.gone", name=n) for n in bad) if bad else "")
 
 
 def skillhub_notices(tid, alerts):
@@ -596,6 +604,45 @@ def verify_line(t):
             f"没过会把输出退回给你返工（最多 {tk.T['verify_retries']} 次），再不过就按失败交回。")
 
 
+def _load_wfpath():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_run_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
+HOOK_CTRL = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")   # 跟 hooks/private_guard.py 的 TASK_CMDS 一致，测试核对
+
+
+def hook_ctrl(): return HOOK_CTRL   # 测试拿它跟钩子里放行的通道命令名单逐个核对
+
+
+def private_denied(t, env, items):
+    """这一轮被拦的工具调用（Claude 结果里的 permission_denials）里，哪些工具是隐私钩子按路径规则拦的，不是权限范围拦的。返回工具名。
+    隐私钩子（hooks/private_guard.py）在它自己的进程里拦，结果里只带工具名和入参、不带是谁拦的。判法只有一份：钩子和这里调同一个函数
+    （wfpath.private_hit 判路径规则，wfpath.control_cmd 判是不是跟服务说话的通道命令），不各写一套——各写一套时这里漏过“搜索根目录正好写在命令末尾”
+    （find ~/notes），就把它误报成权限范围拦的。测试拿真钩子逐条核对两边一致。"""
+    home = env.get("HOME") or os.path.expanduser("~")
+    inst = os.path.dirname(tk.CFG_PATH)   # 钩子拿的是 FCB_CONFIG 的目录，不解析软链：入参里照着写的路径比的就是这个写法
+    here = os.path.realpath(os.path.join(inst, "tasks.py"))
+    sc = tk._scope(dict(t, scope=env.get("FCB_SCOPE"))) if env.get("FCB_SCOPE") else {}
+    scope_read = [os.path.realpath(home + p[1:] if p.startswith("~") else p) for p in (sc.get("read") or [])]
+    out = set()
+    for it in items:
+        tool, ti = str(it.get("tool_name") or ""), it.get("tool_input") if isinstance(it.get("tool_input"), dict) else {}
+        if tool == "Bash" and wfpath.control_cmd(HOOK_CTRL, ti.get("command"), t.get("worktree") or "", here): continue   # 跟服务说话的一条命令：正文里常提到私密路径，钩子放行
+        if wfpath.private_hit(tool, ti, tk.CFG.get("private") or {}, inst, home, scope_read)[0] in ("path", "root"): out.add(tool)
+    return sorted(out)
+
+
+def denied_note(privacy, scope):
+    """失败回执里的服务注：隐私钩子按路径规则拦的和权限范围拦的分开写。以前都写成“被权限拦下了”，主人照着权限范围去查，查不到。"""
+    out = ""
+    if privacy: out += "\n\n" + tk.tr("tasks.denied_private", tools="、".join(sorted(privacy)))
+    if scope: out += "\n\n（有些操作被权限拦下了：" + "、".join(sorted(scope)) + "）"
+    return out
+
+
 def mail_prompt(t, seen=None):
     """成员的留言箱里没读过的留言，写成开工提示的一段；不是成员的任务、没有留言返回空串。
     seen 是个列表：给了就只看不标已读，把编号放进去，由 _run 在这一轮真出了结果以后再标（mail_seen）。
@@ -843,6 +890,7 @@ def _run(tid):
             (prompt, resume, fork), items = saved, tk.inbox_take(tid)
             if items: prompt += "\n\n" + tk.format_inbox(items)
             tk.update(tid, next_prompt=None)
+            if note := tk.attach_prompt(t): prompt += "\n\n" + note
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
@@ -856,6 +904,7 @@ def _run(tid):
             # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上
             tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0))
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
+            if note := tk.attach_prompt(tk.load(tid)): prompt += "\n\n" + note   # 这一轮消息带的附件在工作树里的位置
             if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
             if early: prompt += "\n\n" + tk.format_inbox(early)
@@ -864,6 +913,7 @@ def _run(tid):
             items = tk.inbox_take(tid)
             prompt, resume = (tk.format_inbox(items) if items else "[追加指令] 继续，把没做完的做完。"), True
             if box := tk.mail_prompt(t, mail): prompt += "\n\n" + box
+            if note := tk.attach_prompt(t): prompt += "\n\n" + note
             if t.get("bump") and tk.next_tier(t):   # 验证命令过了、上级看了还是不行：换高一档接手
                 why, fork = t["bump"], ""
                 last = next((e["text"] for e in reversed(tk.events(tid)) if e["kind"] == "done"), "")
@@ -998,7 +1048,8 @@ def _run(tid):
                 tk.update(tid, status="failed")
                 tk.event(tid, "failed", f"结论：BLOCKED（续跑 2 次后指令 {'、'.join('i%d' % x['n'] for x in unf)} 还没取，按失败交回）\n\n任务最后的总结：\n{text}")
                 return
-            note = ("\n\n（有些操作被权限拦下了：" + "、".join(denied) + "）") if denied else ""
+            priv = set(tk.private_denied(t, env, final.get("permission_denials") or []))   # 隐私钩子按路径规则拦的、权限范围拦的，分开写
+            note = tk.denied_note(priv, set(denied) - priv)
             if cloud_note: note += "\n\n" + cloud_note
             rc = tk.role_check(tk.load(tid))
             if rc: note += "\n\n" + rc

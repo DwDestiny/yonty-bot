@@ -5,6 +5,7 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试；私密路径原来的用例在 test_scaffold.py
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -115,6 +116,84 @@ raise Bad('x')
         self.assertNotIn('Traceback (most recent call last)', r.stderr)
         self.assertIn('没跑成', r.stderr)
 
+
+
+class DenialNoteTest(unittest.TestCase):
+    """线上热修：失败回执的服务注分清是隐私钩子按路径规则拦的、还是权限范围拦的（以前一律写“被权限拦下了”，其实是隐私钩子拦了读路径）。
+    服务把被拦的入参再判一遍（tasks_run.private_denied），判法和真钩子是同一个函数（wfpath.private_hit、wfpath.control_cmd），这里拿真钩子逐条核对；通道命令的名单也要一致。"""
+
+    def setUp(self):
+        self.e = A.Inst(self, cfg_patch=lambda c: c['private'].update(paths=c['private']['paths'] + ['~/notes/secret'],
+                                                                      search_roots=[{'root': '~/notes', 'exclude': ['**/private/**']}]))
+        self.t, self.h, self.w, self.i = self.e.t, self.e.home, self.e.work, self.e.inst
+        for d in ('notes/secret', 'notes/pub', 'notes/private'): (self.h / d).mkdir(parents=True, exist_ok=True)
+        (self.w / 'ok.txt').write_text('OK')
+        (self.w / 'tasks.py').symlink_to(self.i / 'tasks.py')
+        self.cases = [  # (工具, 入参, 隐私钩子按路径规则拦不拦)
+            ('Bash', {'command': f'cat {self.i}/state/tasks/1/task.json'}, True),   # 实例自己的运行态
+            ('Bash', {'command': f'tail -n 5 {self.i}/logs/x.log'}, True),
+            ('Read', {'file_path': f'{self.i}/state/members.json'}, True),
+            ('Bash', {'command': 'cat ~/notes/secret/a.md'}, True),   # config 的 private.paths，~ 写法
+            ('Bash', {'command': f'echo "see {self.h}/notes/secret/a.md"'}, True),   # 换成家目录以后的写法
+            ('Read', {'file_path': '~/notes/secret/a.md'}, True),
+            ('Bash', {'command': 'cd ~/notes && tree'}, True),   # 搜索根目录整个翻
+            ('Bash', {'command': 'find ~/notes -name x'}, True),
+            ('Bash', {'command': 'find ~/notes'}, True),   # 审查打回：搜索根目录正好写在命令末尾
+            ('Bash', {'command': 'cat ~/notes/private/a.md'}, False),
+            ('Grep', {'pattern': 'x', 'path': '~/notes'}, True),
+            ('Bash', {'command': f'rg -n foo {self.w}/ok.txt'}, False),
+            ('Bash', {'command': 'rg -n foo ~/notes'}, False),   # 全库搜索：钩子改写命令、放行
+            ('Grep', {'pattern': 'x', 'path': '~/notes/pub'}, False),
+            ('Read', {'file_path': '~/notes/pub/a.md'}, False),
+            ('Bash', {'command': f'cat {self.i}/tasks.py'}, False),   # 实例目录里不是运行态的文件
+            ('Bash', {'command': f'python3 {self.i}/tasks.py progress --text "cat ~/notes/secret/a.md 失败了"'}, False),   # 跟服务说话的一条命令：放行
+            ('Bash', {'command': f'cd {self.w} && python3 tasks.py send --to owner --kind progress --text "~/notes/secret"'}, False),
+            ('Bash', {'command': f'python3 {self.i}/tasks.py progress --text x; cat ~/notes/secret/a.md'}, True),   # 夹了别的命令：不算通道命令
+            ('Bash', {'command': f'python3 {self.w}/other/tasks.py progress --text "~/notes/secret"'}, True),   # 不是本实例的 tasks.py
+        ]
+
+    def env(self, **kw): return self.e.clean_env(FCB_PRIVATE='0', **kw)
+
+    def hook_blocks(self, tool, ti, **env):
+        """真钩子按路径规则拦没拦（实例目录写入那几条红线是别的话，不算）。"""
+        r = subprocess.run([sys.executable, str(self.i / 'hooks' / 'private_guard.py')], input=json.dumps({'tool_name': tool, 'tool_input': ti, 'cwd': str(self.w)}),
+                           capture_output=True, text=True, env=self.env(**env), cwd=str(self.w))
+        return r.returncode == 2 and '私密资料只在主人私聊里能碰' in r.stderr
+
+    def service_blocks(self, tool, ti, **env):
+        return bool(self.t.private_denied({'worktree': str(self.w)}, self.env(**env), [{'tool_name': tool, 'tool_input': ti}]))
+
+    def test_service_agrees_with_real_hook_case_by_case(self):
+        for tool, ti, want in self.cases:
+            with self.subTest(tool=tool, ti=ti):
+                self.assertEqual(self.hook_blocks(tool, ti), want, '真钩子的结果跟用例写的不一样')
+                self.assertEqual(self.service_blocks(tool, ti), want, '服务的判法跟钩子不一致')
+        got = self.t.private_denied({'worktree': str(self.w)}, self.env(), [{'tool_name': k, 'tool_input': ti} for k, ti, _ in self.cases])
+        self.assertEqual(got, sorted({k for k, _, want in self.cases if want}))
+
+    def test_scope_read_listed_private_dir_is_allowed_on_both_sides(self):
+        """范围-读明确列了的私密目录：钩子把它换成记号再判（放行），服务也一样；没列到的照拦。"""
+        sp = self.w / 'scope.json'; sp.write_text(json.dumps({'read': [str(self.h / 'notes' / 'secret' / 'sub')]}))
+        for tool, ti, want in (('Bash', {'command': 'cat ~/notes/secret/sub/x.md'}, False), ('Bash', {'command': 'cat ~/notes/secret/other/c.md'}, True),
+                               ('Bash', {'command': f'cat {self.i}/state/x'}, True), ('Bash', {'command': 'cat ~/notes/secret/subby/x'}, True)):
+            with self.subTest(ti=ti):
+                self.assertEqual(self.hook_blocks(tool, ti, FCB_SCOPE=str(sp)), want)
+                self.assertEqual(self.service_blocks(tool, ti, FCB_SCOPE=str(sp)), want)
+
+    def test_control_command_list_matches_hook(self):
+        src = (A.APP / 'hooks' / 'private_guard.py').read_text(encoding='utf-8')
+        m = re.search(r'^TASK_CMDS = \((.*?)\)', src, re.M)
+        self.assertEqual(tuple(self.t.hook_ctrl()), tuple(x.strip().strip('"\'') for x in m.group(1).split(',')))
+
+    def test_note_separates_privacy_from_permission_scope(self):
+        zh = self.t.denied_note({'Bash'}, set())
+        self.assertIn('有路径被隐私规则拦下（不是权限范围）', zh); self.assertIn('Bash', zh); self.assertNotIn('权限拦下', zh)
+        en = self.t.i18n.tr('en', 'tasks.denied_private', tools='Bash')
+        self.assertIn('privacy rules', en); self.assertIn('not the permission scope', en); self.assertIn('Bash', en)
+        self.assertEqual(self.t.denied_note(set(), {'Bash', 'Read'}), '\n\n（有些操作被权限拦下了：Bash、Read）')   # 权限范围拦的照旧
+        both = self.t.denied_note({'Read'}, {'Edit'})
+        self.assertIn('工具：Read', both); self.assertTrue(both.endswith('（有些操作被权限拦下了：Edit）'))
+        self.assertEqual(self.t.denied_note(set(), set()), '')
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""团队：角色模板、每件事的负责人和档案；交回、提问、进展、交接的命令；角色检查和看改动（/task diff）。
+"""团队：角色模板、每件事的负责人和档案；交回、提问、进展、交接的命令；成员的任务历史（tasks.py history）；角色检查和看改动（/task diff）。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
@@ -9,7 +9,7 @@ import json, os, re, shlex, time
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
 
 
 def roles():
@@ -444,3 +444,70 @@ def change_diff(t, path, limit=3500):
             with open(fp, encoding="utf-8", errors="replace") as f: d = "新文件（没提交）：\n" + "".join("+" + x for x in f.readlines()[:400])
         except OSError: return "", f"读不了 {path}"
     return (d if len(d) <= limit else d[:limit] + f"\n…（还有 {len(d) - limit} 字，完整的在终端看：cd {t.get('worktree') or t['repo']} && git diff）"), ""
+
+
+# ---------- 任务历史（tasks.py history） ----------
+HISTORY_LAST, HISTORY_MAX = 10, 50
+_H_FINAL = ("done", "failed", "question")
+
+
+def _h_label(tk, n):
+    return getattr(tk.agents.AGENTS.get(n), "label", None) or ("Claude" if n == "claude" else str(n))
+
+
+def _h_agent(tk, t):
+    """这件任务当时用的智能体：现在记的那家；中途换过的（tried_agents 不止一家）把先后写出来。"""
+    cur = t.get("agent") or "claude"
+    used = list(dict.fromkeys([*(t.get("tried_agents") or []), cur]))
+    return tk.tr("history.agent_switched", agent=_h_label(tk, cur), all="、".join(_h_label(tk, n) for n in used)) if len(used) > 1 else _h_label(tk, cur)
+
+
+def _h_head(tk, t):
+    return dict(ref=tk.ref(t), title=str(t.get("title") or ""), agent=_h_agent(tk, t),
+                span=tk.tr("history.span", start=tk.tzfmt("%m-%d %H:%M", t.get("started") or t.get("created")),
+                           end=tk.tzfmt("%m-%d %H:%M", t["finished"]) if t.get("finished") else tk.tr("history.unfinished")),
+                outcome=tk.LABEL.get(t.get("status") or "", t.get("status") or ""))
+
+
+def _h_notes(tk, t):
+    """这件事的交接笔记里属于这一件任务的那几段（标题带着它的编号）；别的任务的不给。"""
+    p = tk._sib_path(t, ".md")
+    if not os.path.isfile(p): return ""
+    with open(p, encoding="utf-8") as f: s = f.read()
+    return "\n".join(x.strip() for x in re.split(r"(?m)^## ", s) if x.startswith(tk.ref(t) + " ")).strip()
+
+
+def history_wire(tk, key, req):
+    """tasks.py history：成员看自己名下的任务（key 是成员的键）。只读任务记录，只认 member 是它自己的：别人的任务、实例别处的一概不给。
+    不带 --task：列最近几件，每件编号、标题、当时用的智能体、起止时间、结局；带 --task：那一件的主人原话、它交给主人的回复、交接记录、交回总结，
+    每段有界，超长截断并写明。对话记录本身不在这里（它读不到）。返回 {"ok": 文字} 或 {"err": 文字}。
+    需求根不列：它只存需求、不进运行队列，不是成员干过的活（记录上带了成员也不算）；--task 指到它照“不是你名下的任务”拒。"""
+    mine = sorted((x for x in tk.all_tasks() if x.get("member") == key and not tk.is_need_root(x)), key=lambda x: x.get("created") or 0, reverse=True)
+    ref = str(req.get("task") or "").strip()
+    if not ref:
+        last = HISTORY_LAST
+        if req.get("last") is not None:
+            v = str(req["last"]).strip()
+            if not v.isdigit() or not 1 <= int(v) <= HISTORY_MAX: return {"err": tk.tr("history.bad_last", max=HISTORY_MAX)}
+            last = int(v)
+        if not mine: return {"ok": tk.tr("history.empty")}
+        return {"ok": "\n".join([tk.tr("history.head", n=min(last, len(mine)), cmd=tk.TASKS_CMD + " history"), *(tk.tr("history.row", **_h_head(tk, x)) for x in mine[:last])])}
+    x, cands = tk.resolve(ref, mine)
+    if not x:
+        return {"err": tk.tr("history.ambiguous", cands="、".join(tk.ref(c) for c in cands)) if len(cands) > 1 else tk.tr("history.not_yours", ref=ref)}
+    at = lambda ts: tk.tzfmt("%m-%d %H:%M", ts)
+    out = [tk.tr("history.detail", **_h_head(tk, x))]
+    words = [tk.tr("history.owner_item", n=i["n"], at=at(i.get("ts")), personal=tk.tr("history.personal") if tk.personal(i) else "", text=tk.cut(str(i.get("text") or ""), 600))
+             for i in tk.inbox_items(x["id"]) if i.get("owner")]
+    out += [tk.tr("history.owner"), *(words[-21:] or [tk.tr("history.none")])]
+    evs = [e for e in tk.events(x["id"]) if e.get("kind") in _H_FINAL + ("progress",)]
+    last = next((e for e in reversed(evs) if e.get("kind") in _H_FINAL), None)   # 最后一轮的结局放交回总结，回复里只列之前的
+    replies = [tk.tr("history.reply", at=at(e.get("ts")), kind=tk.tr("history.kind." + e["kind"]), text=tk.cut(str(e.get("body") or e.get("text") or ""), 600))
+               for e in [e for e in evs if e is not last][-6:]]
+    out += [tk.tr("history.replies"), *(replies or [tk.tr("history.none")])]
+    ho = x.get("handover") or {}
+    notes = [tk.tr("history.handover", at=at(ho.get("at")), old=_h_label(tk, ho.get("from")), new=_h_label(tk, ho.get("to")), why=str(ho.get("why") or ""))] if ho.get("from") else []
+    if text := _h_notes(tk, x): notes.append(tk.cut(text, 1500))
+    out += [tk.tr("history.handovers"), *(notes or [tk.tr("history.none")])]
+    out += [tk.tr("history.handback"), tk.cut(str(last.get("text") or ""), 1500) if last else tk.tr("history.none")]
+    return {"ok": "\n".join(out)}

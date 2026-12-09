@@ -348,6 +348,114 @@ class ChannelsTest(unittest.TestCase):
             self.assertTrue((TEMPLATES / f).is_file(), f'CODE 清单里放了目录，老夹具逐个 read_text 会炸：{f}')
 
 
+class AttachmentSaveTest(unittest.TestCase):
+    """附件交给任务（线上热修）：触发消息自己的附件、它回复的那一条的附件怎么落盘问渠道对象。飞书起 lark-cli 下载（假 lark 记下调用、往 --output 里写文件），
+    企微取不到被引用消息的附件时退成一句文字说明。不连网。"""
+
+    def inst(self, patch=None):
+        e = Inst(self, cfg_patch=patch); base = e.ev
+
+        def ev(text, sender=OWNER, chat='oc_p', chat_type='p2p', channel=None, **extra):
+            return dict(base(text, sender=sender, chat=chat, chat_type=chat_type, channel=channel), **dict({'message_type': 'text'}, **extra))
+        e.ev = ev
+        return e
+
+    FILE = {'message_id': 'om_a1', 'message_type': 'file', 'content': json.dumps({'file_key': 'file_k1', 'file_name': '说明.pdf'}), 'parent_id': 'om_grand'}
+
+    def net(self, e, quoted, size=10):
+        """假 lark：取消息时回 quoted，下载资源时往 --output 目录里写一个 size 字节的文件。返回记下的调用。"""
+        calls = []
+
+        def lark(args, stdin=None, timeout=60):
+            calls.append(list(args))
+            if '+messages-mget' in args:
+                hit = [quoted] if args[args.index('--message-ids') + 1] == quoted['message_id'] else []
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'messages': hit}}), stderr='')
+            if '+messages-resources-download' in args:
+                d = args[args.index('--output') + 1]; os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, args[args.index('--file-key') + 1]), 'wb') as f: f.write(b'x' * size)
+            return types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        e.b.lark = lark
+        return calls
+
+    def downloads(self, calls): return [a for a in calls if '+messages-resources-download' in a]
+
+    def test_feishu_downloads_the_quoted_attachments_one_level_and_registers_them(self):
+        """群里有人回复一条带文件的消息并 @ 机器人：被引用那条的附件下到实例 inbox，和触发消息自己的一样进 files；只追这一层，不再往上取。"""
+        e = self.inst(); calls = self.net(e, self.FILE)
+        ev = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b1', parent_id='om_a1')
+        files = e.b.channels.of(ev).save_files(ev)
+        self.assertEqual(['om_a1-0-说明.pdf'], [os.path.basename(f) for f in files])
+        self.assertEqual([os.path.join(e.b.MEDIA_DIR, 'om_a1-0-说明.pdf')], files, '群里的附件落实例 inbox，不在私密目录')
+        self.assertEqual(files, ev['files']); self.assertEqual([], ev.get('file_notes') or [])
+        self.assertEqual([['om_a1']], [a[a.index('--message-ids') + 1:][:1] for a in calls if '+messages-mget' in a], '只取被引用的那一条')
+        d = self.downloads(calls)
+        self.assertEqual(1, len(d)); self.assertEqual(['om_a1', 'file_k1', 'file'], [d[0][d[0].index(k) + 1] for k in ('--message-id', '--file-key', '--type')])
+        self.assertEqual('bot', d[0][d[0].index('--as') + 1])
+        with open(files[0], 'rb') as f: self.assertEqual(b'x' * 10, f.read())
+
+    def test_feishu_owner_private_attachments_land_in_private_inbox(self):
+        """主人私聊里发一个文件、回复一条图片消息：两个附件都落 inbox/private/（钩子会挡住别的会话去读）；前文已经取到了就不再取。"""
+        e = self.inst()
+        quoted = {'message_id': 'om_q', 'message_type': 'image', 'content': json.dumps({'image_key': 'img_k'})}
+        calls = self.net(e, quoted)
+        ev = e.ev(json.dumps({'file_key': 'file_own', 'file_name': '我发的.pdf'}), message_type='file', message_id='om_own', reply_to='om_q')
+        files = e.b.channels.of(ev).save_files(ev, quoted)
+        self.assertEqual(['om_own-0-我发的.pdf', 'om_q-1-image_key'], [os.path.basename(f) for f in files])
+        self.assertTrue(all(os.path.dirname(f) == os.path.join(e.b.MEDIA_DIR, 'private') for f in files), files)
+        self.assertEqual([], [a for a in calls if '+messages-mget' in a], '调用处给了被引用的消息就不重复取')
+
+    def test_feishu_quoted_attachment_limits_are_written_down(self):
+        """被引用消息的附件有上限：超过个数的一个不下，太大的下完就删，都在 file_notes 里写明，不悄悄少。"""
+        e = self.inst(); calls = self.net(e, self.FILE)
+        ch = e.b.channels.get('feishu')
+        ev = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b1', parent_id='om_a1')
+        ch.QUOTED_MAX, n = 0, len(calls)
+        self.assertEqual([], ch.save_files(ev)); self.assertEqual([], self.downloads(calls[n:]), '超过个数上限：不起下载')
+        self.assertIn('超过上限 0 个', ev['file_notes'][0])
+        ev2 = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b2', parent_id='om_a1')
+        ch.QUOTED_MAX, ch.ATTACH_MB = 4, 0
+        self.assertEqual([], ch.save_files(ev2))
+        self.assertEqual(1, len(self.downloads(calls[n:])), '太大的是下完才量出大小')
+        self.assertEqual([], os.listdir(e.b.MEDIA_DIR), '太大的不留')
+        self.assertTrue(any('说明.pdf' in x and '0 MB' in x for x in ev2['file_notes']), ev2['file_notes'])
+
+    def test_feishu_failed_download_is_noted_and_retries_as_the_owner(self):
+        """机器人身份下不了就换主人的用户身份再试一次；还不行写明哪个没下到、为什么，files 不动。"""
+        e = self.inst(); seen = []
+
+        def lark(args, stdin=None, timeout=60):
+            seen.append(list(args)); return types.SimpleNamespace(returncode=1, stdout='', stderr='no permission')
+        e.b.lark = lark
+        ev = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b1', parent_id='om_a1')
+        self.assertEqual([], e.b.channels.of(ev).save_files(ev, self.FILE))
+        self.assertEqual(['bot', 'user'], [a[a.index('--as') + 1] for a in seen], '先用机器人身份，再用主人身份')
+        self.assertEqual(1, len(ev['file_notes'])); self.assertIn('说明.pdf', ev['file_notes'][0]); self.assertIn('no permission', ev['file_notes'][0])
+        self.assertNotIn('files', ev)
+
+    def test_wecom_without_the_ability_degrades_to_a_note(self):
+        """企微：触发消息自己的附件是网关下好的，照用；被引用的那条带附件取不到，写一句文字说明让人把文件直接发来。引用的是文字就不写。"""
+        e = self.inst(); b = e.b; b.WECOM = dict(b.WECOM, enabled=True, owner_userid='boss')
+        quoted = {'content': '[file]', 'message_type': 'file', 'sender': {}, 'create_time': ''}
+        ev = e.ev('看看', sender='boss', chat='boss', channel='wecom', message_id='m1', files=['/x/a.png'], quoted=quoted)
+        self.assertEqual(['/x/a.png'], b.channels.of(ev).save_files(ev))
+        self.assertEqual(1, len(ev['file_notes'])); self.assertIn('企微', ev['file_notes'][0]); self.assertIn('file', ev['file_notes'][0])
+        plain = e.ev('看看', sender='boss', chat='boss', channel='wecom', message_id='m2', files=['/x/a.png'], quoted=dict(quoted, message_type='text'))
+        self.assertEqual(['/x/a.png'], b.channels.of(plain).save_files(plain)); self.assertEqual([], plain.get('file_notes') or [])
+
+    def test_call_sites_ask_the_channel_object(self):
+        """主控那一轮取完前文就落附件，提示里带上没取到的说明；直达也落。调用处不写渠道名。"""
+        e = self.inst(); calls = self.net(e, self.FILE)
+        ev = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b1', parent_id='om_a1')
+        e.b.channels.of(ev).save_files(ev, self.FILE)
+        prompt = e.b.build_prompt(ev, '同事', (), self.FILE)
+        self.assertIn('om_a1-0-说明.pdf', prompt)
+        ev2 = e.ev('审一下', sender='ou_mate', chat='oc_g', chat_type='group', message_id='om_b2', parent_id='om_a1')
+        e.b.channels.of(ev2).save_files(ev2)   # 直达这条路没有前文：渠道对象自己取被回复的那一条
+        self.assertEqual(['om_a1-0-说明.pdf'], [os.path.basename(f) for f in ev2['files']])
+        self.assertEqual(1, len([a for a in calls if '+messages-mget' in a]), '直达：渠道对象自己取被回复的那一条，只取一次')
+
+
 class IdentityAndReceiveTest(unittest.TestCase):
     """渠道层 MR3：会话键、主人身份、收不收、读前文、闲置换新、钩子环境、消息头、@ 的写法问渠道对象，不按渠道名分支。"""
 
