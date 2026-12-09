@@ -109,8 +109,6 @@ class FakeChannel(Channel):
             if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
             return super().ask(q, to, key=key)
         if self._would_send():
-            done = {r.get("message_id") for r in self._out if r.get("op") == "resolve"}
-            self._out = [r for r in self._out if not (r.get("op") == "ask" and r.get("message_id") in done and (r.get("question") or {}).get("kind") == q.get("kind"))]
             mid = self._mid()
             self._questions[mid] = {"question": dict(q), "to": dict(to)}
             self._entry("ask", to.get("chat_id") or to.get("user_id") or "", q.get("title", ""), key,

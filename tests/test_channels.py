@@ -304,6 +304,18 @@ class ChannelsTest(unittest.TestCase):
         finally:
             e.b.card_handle = orig
 
+    def test_fake_outbox_keeps_resolved_ask_when_the_same_kind_is_sent_again(self):
+        e = self.inst(fake_on)
+        fake = e.b.channels.get('fake')
+        q = {'id': 'q1', 'kind': 'perm', 'title': 't', 'body': ['b'], 'tone': 'warn',
+             'options': [{'label': 'one', 'value': {'perm': 'p1', 'c': 'once', 'n': 'n'}, 'kind': 'primary'}], 'hint': ''}
+        first = fake.ask(q, {'chat_id': 'c1'})
+        fake.resolve(q, first['mid'], '已定')
+        second = fake.ask(dict(q, id='q2'), {'chat_id': 'c1'})
+        rows = [(r['op'], r['message_id']) for r in fake.outbox() if r['op'] in ('ask', 'resolve')]
+        self.assertEqual([('ask', first['mid']), ('resolve', first['mid']), ('ask', second['mid'])], rows,
+                         'resolved 的 ask 记录是已经发生过的发送，再发同类提问也不能删')
+
     def test_testing_transport_records_the_legacy_tuple_shapes(self):
         e = self.inst()
         mod = e.b.channels.get('fake').__class__
