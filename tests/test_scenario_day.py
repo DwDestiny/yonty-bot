@@ -225,8 +225,7 @@ class AgentSwitchHistoryDay(TB.ProductThreadsCase, Im):
     def test_after_switching_agent_the_member_can_look_up_what_the_owner_said_before(self):
         """来自：2026-12-09 线上热修 fix/member-history（#210，review-mh/repro_online_switch_history.py）：成员原来用 agy，主人跟它说过一件任务；
         主人把它换成 Claude，新会话看不到以前的对话。现在换的时候服务写一条交接，成员在自己的新任务里跑 tasks.py history 查得到主人原话和它当时交的回复。
-        主人的话都从 IM 入口进（“成员名：”开头直达）。注意：主人真按“之前我们聊了什么”这样问，会被 members._owner_intent_intercept 判成“只是问”，
-        服务自己回一句进度、不交给成员——那是设计行为；这里主人说的是一句普通吩咐。"""
+        主人的话都从 IM 入口进（“成员名：”开头直达）。主人真按“之前我们聊了什么”这样问的那一幕在第十组（OwnerAsksHistoryDay）。"""
         self.say('X负责人：OWNER-ORIGINAL：跟进当前项目进展')
         old = [t for t in self.t.all_tasks() if t.get('member') == 'X负责人'][0]
         self.assertEqual(old.get('agent'), 'agy', old)
@@ -530,6 +529,29 @@ class UpgradeOnceDay(Day):
         self.unit_says('done', commit='abc1234', reported=False)
         for _ in range(4): self.b.upgrade_tick(); self.e.drain()
         self.assertEqual(len(self.saw('升级好了：1.0.0 → 1.1.0', n1)), 1, self.owner_saw()[n1:])
+
+
+# ================= 十、主人问“之前我们聊了什么”（线上 #403） =================
+class OwnerAsksHistoryDay(Day):
+    def test_asking_about_their_past_conversation_reaches_the_lead_and_only_progress_is_answered_by_the_service(self):
+        """来自：2026-12-09 线上 #403。主人对负责人连说三句原话：“读取我和agy的沟通记录”“之前我们聊了什么”“你上次跟我说到哪了”。
+        后两句是问句，原来被 members._owner_intent_intercept 判成“只是问”，服务自己回一句“现在排队中。还没有新的进展记录”，负责人收不到、也没法答。
+        现在：三句逐字进负责人的收件箱、带主人身份，服务不替它答，负责人交的回话到主人；主人只问进度（“现在做到哪了？”）照旧由服务回，不进收件箱。"""
+        words = ('读取我和agy的沟通记录', '之前我们聊了什么', '你上次跟我说到哪了')
+        n0 = len(self.owner_saw())
+        for w in words: self.say(f'{LEAD}：{w}')
+        own = [(x['text'], self.t.personal(x)) for t in self.lead_rounds() for x in self.t.inbox_items(t['id']) if x['kind'] == '指令']
+        self.assertEqual(own, [(w, True) for w in words], self.table())
+        self.assertFalse([x for x in self.owner_saw()[n0:] if '进展记录' in x], '服务不替负责人答：' + json.dumps(self.owner_saw()[n0:], ensure_ascii=False))
+        t = self.lead_rounds()[-1]
+        self.script_reply(t['id'], '上次你说要跟进当前项目进展，我已经核对完了。')
+        self.assertEqual(self.run_task(t)['status'], 'done', self.t.events(t['id']))
+        self.beat(3)
+        self.assertTrue(any(x.startswith(f'【{LEAD}') and '上次你说要跟进当前项目进展，我已经核对完了。' in x for x in self.owner_saw()[n0:]), self.owner_saw()[n0:])
+        n1 = len(self.owner_saw())
+        self.say(f'{LEAD}：现在做到哪了？')
+        self.assertTrue(any(f'{self.t.ref(t)} 现在' in x for x in self.owner_saw()[n1:]), '只问进度：服务回一句进度：' + json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
+        self.assertFalse([x for t in self.lead_rounds() for x in self.t.inbox_items(t['id']) if x['text'] == '现在做到哪了？'], '问进度不进收件箱')
 
 
 if __name__ == '__main__':

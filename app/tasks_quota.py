@@ -13,7 +13,7 @@ INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
 INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
 INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
 
 
 def spend_add(tid, usd):
@@ -245,6 +245,16 @@ def owner_intent(text):
     if re.search(_intent_re("work"), s, re.I) or re.search(_phrase_re("work_extra"), s, re.I):
         return INTENT_NEW
     return INTENT_CONTINUE
+
+
+def owner_asks_progress(text):
+    """主人这句话是不是只问任务的进度/状态（进展、到哪了、做完没有这一类）：服务替成员答的只有这一种，三处入口（成员直达、引用回复、短名#N）都只认它。
+    “只是问”里其余的都不拦：问内容（为什么这么改）、问历史（之前我们聊了什么、你上次跟我说到哪了）、要它读记录的，一律原样送给成员。
+    问历史的句子会带进度词（上次跟我说到哪了）：先看是不是在问聊过的内容，再看有没有进度词。"""
+    s = (text or "").strip()
+    if not s or tk.owner_intent(s) != INTENT_QUESTION: return False
+    if re.search(_phrase_re("history_ask"), s, re.I): return False
+    return bool(re.search(_phrase_re("progress_ask"), s, re.I))
 
 
 def _continue_intent(text):

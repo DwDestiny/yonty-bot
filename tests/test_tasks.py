@@ -1483,6 +1483,19 @@ class TaskTest(unittest.TestCase):
         for text, want in rows:
             with self.subTest(text=text): self.assertEqual(self.t.owner_intent(text), want)
 
+    def test_owner_asks_progress_table(self):
+        """服务替成员答的只有问进度/状态的话（2026-12-09 线上 #403 之后）：问内容、问历史、要它读记录的虽是问句，也不算，要送到成员。
+        owner_intent 的判定不变（上一张表）：问历史的两句照旧是“只是问”，拦不拦另由这一层定。"""
+        yes = ('做到哪了', '做到哪了？', '现在做到哪了？', '进度怎么样？', '进展如何？', '做完了吗', '好了没？',
+               'is it done?', "what's the progress?", 'how far along?', "what's the status?")
+        no = ('读取我和agy的沟通记录', '之前我们聊了什么', '你上次跟我说到哪了', '你用了什么方案？', '为什么这么改？', '结果呢？', '上次聊到哪了？',
+              'what approach did you use?', 'what did we talk about before?', '先别动', '继续')
+        for x in yes:
+            with self.subTest(text=x): self.assertTrue(self.t.owner_asks_progress(x), x)
+        for x in no:
+            with self.subTest(text=x): self.assertFalse(self.t.owner_asks_progress(x), x)
+        self.assertEqual([self.t.owner_intent(x) for x in ('之前我们聊了什么', '你上次跟我说到哪了')], ['只是问', '只是问'])
+
     def test_done_task_progress_question_does_not_raise_or_restart(self):
         """做完的任务上只问进度：不续钱、不重跑，回的是进度。这个场景专管追加分支的 _status_inquiry。"""
         n = self.new_task(status='done', budget=10)

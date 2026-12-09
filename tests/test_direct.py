@@ -453,6 +453,65 @@ class ControlNoteTest(DirectBase):
         self.assertEqual(last['kind'], '留言'); self.assertFalse(self.t.personal(last))
 
 
+class QuestionInterceptTest(DirectBase):
+    """主人对成员问话：只有问进度/状态（进展、到哪了、做完没有）由服务替成员答一句；问内容、问历史、要它读记录的虽是问句，也原样送给成员。
+    来自 2026-12-09 线上 #403：主人对负责人说“之前我们聊了什么”“你上次跟我说到哪了”，被判成“只是问”，服务回进度，负责人收不到。"""
+
+    def running(self):
+        self.say('Max：跟进当前项目进展'); t = self.mine()[0]; self.t.update(t['id'], status='running')
+        return t
+
+    def asked(self):
+        """服务替成员答的进度（owner_progress_text：还没有进展记录时的样子）。"""
+        return [c for a, _, c in self.e.sent if a == 'reply' and '还没有新的进展记录' in c]
+
+    HISTORY = ('读取我和agy的沟通记录', '之前我们聊了什么', '你上次跟我说到哪了', '你用了什么方案？', '为什么这么改？', 'what did we talk about before?')
+    PROGRESS = ('现在做到哪了？', '进展如何？', '做完了吗', 'is it done?', "what's the progress?")
+
+    def test_direct_question_about_history_or_content_reaches_the_member(self):
+        t = self.running(); n0, a0 = len(self.t.inbox_items(t['id'])), len(self.asked())
+        for words in self.HISTORY: self.say('Max：' + words)
+        got = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([x['text'] for x in got], list(self.HISTORY), '原话逐字、按顺序进收件箱')
+        self.assertTrue(all(x['kind'] == '指令' and self.t.personal(x) for x in got), got)
+        self.assertEqual(len(self.asked()), a0, '问历史、问内容不由服务替答')
+
+    def test_direct_question_about_progress_is_answered_by_the_service(self):
+        t = self.running(); n0, a0 = len(self.t.inbox_items(t['id'])), len(self.asked())
+        for words in self.PROGRESS: self.say('Max：' + words)
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n0, '只问进度：不写进收件箱')
+        self.assertEqual(len(self.asked()), a0 + len(self.PROGRESS), '每句由服务回一次进度')
+
+    def test_quote_reply_about_history_reaches_the_member_and_about_progress_is_answered(self):
+        t = self.running()
+        self.t.update(t['id'], status='done', finished=time.time())
+        self.t.event(t['id'], 'done', '核对完了', body='核对完了')
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        rec = [r for r in self.t.dl.load(self.me) if r.get('direct')][0]
+        mid = [k for k, v in self.b.posted.items() if v == rec['id']][0]
+        n0, a0 = len(self.t.inbox_items(t['id'])), len(self.asked())
+        ev = dict(self.e.ev('现在做到哪了？'), parent_id=mid); self.b.dispatch(ev); self.e.drain()
+        self.assertEqual(len(self.asked()), a0 + 1, '引用回复问进度：服务回进度')
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n0); self.assertEqual(self.t.load(t['id'])['status'], 'done')
+        self.assertNotEqual(self.t.dl.find(self.me, rec['id'])['status'], 'answered', '只回答进度：那条成员的话保持待答')
+        ev = dict(self.e.ev('之前我们聊了什么'), parent_id=mid); self.b.dispatch(ev); self.e.drain()
+        got = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([x['text'] for x in got], ['之前我们聊了什么'], '引用回复问历史：原话进成员的收件箱')
+        self.assertTrue(self.t.personal(got[0])); self.assertEqual(self.t.load(t['id'])['status'], 'approved')
+        self.assertEqual(self.t.dl.find(self.me, rec['id'])['status'], 'answered')
+        self.assertEqual(len(self.asked()), a0 + 1, '问历史不由服务替答')
+
+    def test_task_ref_about_history_reaches_the_member_and_about_progress_is_answered(self):
+        t = self.running(); ref, n0, a0 = self.t.ref(t), len(self.t.inbox_items(t['id'])), len(self.asked())
+        self.assertIn('进展记录', self.b.task_command(self.e.ev(f'{ref} 现在做到哪了？')))
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n0, '只问进度：不写进收件箱')
+        out = self.b.task_command(self.e.ev(f'{ref} 之前我们聊了什么'))
+        got = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([x['text'] for x in got], ['之前我们聊了什么'], out)
+        self.assertTrue(self.t.personal(got[0]))
+        self.assertEqual(len(self.asked()), a0, '问历史不由服务替答')
+
+
 class DestOfTest(DirectBase):
     """perms.to 的换算（规格 2.6）：“主控”、空、“上级”按成员的上级算，“主人”“成员 名”照写；范围文件和定时运行的投递检查按它走。"""
 

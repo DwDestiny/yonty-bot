@@ -1752,6 +1752,8 @@ PROTOCOL_ALIASES = {
         "question_aux": {"zh": [], "en": ["is", "are", "am", "do", "does", "did", "can", "could", "should", "would", "have", "has"], "legacy": []},
         "continue_any": {"zh": ["继续", "接着干", "接着做", "继续做"], "en": ["continue", "go ahead", "carry on", "go on", "keep going"], "legacy": []},
         "work_extra": {"zh": ["补一下", "补充", "优化", "更新", "改成", "换成", "删掉", "删除", "实现"], "en": ["update"], "legacy": []},
+        "progress_ask": {"zh": ["进度", "进展", "状态", "到哪", "做完", "做好", "搞完", "搞定", "弄完", "完成", "好了吗", "好了没"], "en": ["progress", "status", "how far", "done", "finish", "finished", "complete", "completed"], "legacy": []},
+        "history_ask": {"zh": ["聊", "上次", "之前", "刚才", "记录", "说过", "说到", "跟我说", "讨论", "沟通", "对话"], "en": ["chat", "chatted", "talked", "talk", "said", "told", "before", "last time", "history", "record", "conversation"], "legacy": []},
     },
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []},
