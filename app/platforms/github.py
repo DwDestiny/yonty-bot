@@ -90,8 +90,9 @@ class GitHubPlatform(Platform):
     def webhook_verify(self, headers, body, secret):
         """GitHub webhook：X-Hub-Signature-256 签正文；投递号和事件名取 X-GitHub-*。"""
         h = {str(k).lower(): v for k, v in (headers or {}).items()}
-        expect = "sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(str(h.get("x-hub-signature-256", "")), expect):
+        expect = b"sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest().encode()
+        # 两边都按字节比：字符串的 compare_digest 遇到非 ASCII 字符会抛 TypeError，请求就断了连接、不进限流
+        if not hmac.compare_digest(str(h.get("x-hub-signature-256", "") or "").encode(), expect):
             return "bad", tr("zh", "webhook.bad_signature")
         did = h.get("x-github-delivery", "")
         if not did: return "bad", tr("zh", "webhook.no_delivery")

@@ -7,9 +7,11 @@ Pos:    tests/ 下的行为测试，密钥和内容全是虚构的
 import base64
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import json
 import os
+import socket
 import sys
 import subprocess
 import tempfile
@@ -147,6 +149,35 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.post(b'{"x":1}', secret="wrong")[0], 401)
         self.assertEqual(self.b.hook_handle("nope", "POST", {}, b"", {})[0], 404)
         self.assertEqual(self.t.inbox_items(t["id"]), []); self.assertEqual(self.t.load(t["id"])["status"], "done")
+
+    def test_github_signature_header_with_non_ascii_bytes_is_rejected_like_any_bad_signature(self):
+        """X-Hub-Signature-256 带非 ASCII 字节：照错签名处理，回 401、不断连接，照旧记“外部事件拒收”，拒收记录也限流。"""
+        self.b.WH["sources"]["gh"] = {"kind": "github", "secret": "g", "rate_per_min": 2}
+        body = b'{"action":"opened"}'
+        good = "sha256=" + hmac.new(b"g", body, hashlib.sha256).hexdigest()
+        raw = "sha256=\xe9\xff" + "0" * 60   # 线上是 0xE9 0xFF 两个字节；http.server 把请求头按 latin-1 解成这样的字符
+        self.assertEqual(W.verify({"kind": "github", "secret": "g"}, "POST", {"X-Hub-Signature-256": raw, "X-GitHub-Delivery": "u9"}, body, {}),
+                         ("bad", "签名不对"))
+        self.assertEqual(W.verify({"kind": "github", "secret": "g"}, "POST", {"X-Hub-Signature-256": good, "X-GitHub-Delivery": "u9"}, body, {})[0], "ok")
+        srv = W.serve({"listen": "127.0.0.1:0", "max_bytes": 1000}, self.b.hook_handle)
+        try:
+            port = srv.server_address[1]
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            try:
+                s.sendall(b"POST /hook/gh HTTP/1.1\r\nHost: x\r\nContent-Length: " + str(len(body)).encode() + b"\r\nX-GitHub-Delivery: n1"
+                          b"\r\nX-GitHub-Event: pull_request\r\nX-Hub-Signature-256: sha256=\xe9\xff" + b"0" * 60 + b"\r\nConnection: close\r\n\r\n" + body)
+                r = http.client.HTTPResponse(s, method="POST"); r.begin()
+                self.assertEqual((r.status, r.read()), (401, b"rejected"), "要有回应，不能断连接")
+            finally: s.close()
+        finally: srv.shutdown(); srv.server_close()
+        def rejections():
+            with open(self.t.DECISIONS, encoding="utf-8") as f: return [x for x in map(json.loads, f) if x["kind"] == "外部事件拒收"]
+        self.assertEqual(len(rejections()), 1, "拒收照旧记进决策日志")
+        self.assertEqual([self.b.hook_handle("gh", "POST", {"X-Hub-Signature-256": raw, "X-GitHub-Delivery": f"n{i}"}, body, {}) for i in range(5)],
+                         [(401, "rejected")] * 5)
+        self.assertEqual(len(rejections()), 2, "拒收记录照旧限流：超过 rate_per_min 的不再记")
+        self.assertEqual(self.b.hook_handle("gh", "POST", {"X-Hub-Signature-256": good, "X-GitHub-Delivery": "ok1"}, body, {}),
+                         (200, "ok"), "没过验签的请求不占正常事件的名额")
 
     def test_forged_flood_does_not_eat_real_quota(self):
         """没过验签的请求不占名额：被人灌假请求时，真事件照样收。"""
