@@ -30,7 +30,6 @@ HOST_LITERAL_BASELINE = {
 NAME_COMPARISON_BASELINE = {
     'app/bridge_routing.py': 1,
     'app/members.py': 1,
-    'app/webhook.py': 1,        # MR-C3 归零
 }
 
 

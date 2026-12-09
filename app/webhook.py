@@ -21,9 +21,46 @@ import os
 import re
 import threading
 import time
+import sys
 
 DEFAULTS = {"listen": "", "window_s": 300, "max_bytes": 256 * 1024, "rate_per_min": 60}
-KINDS = ("hmac", "github", "x")
+
+
+_PLATFORMS = None
+
+
+def _platforms():
+    """同目录的代码平台登记表。webhook 常被按路径单独加载，包也按路径装；实例里没装就是 None。"""
+    global _PLATFORMS
+    if _PLATFORMS is not None: return _PLATFORMS or None
+    root = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(root, "platforms", "__init__.py")
+    if not os.path.exists(path):
+        _PLATFORMS = False
+        return None
+    mod = "yb_platforms_webhook_" + str(abs(hash(path)))
+    spec = importlib.util.spec_from_file_location(mod, path, submodule_search_locations=[os.path.dirname(path)])
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[mod] = m
+    spec.loader.exec_module(m)
+    _PLATFORMS = m
+    return m
+
+
+def _platform_kind(name):
+    ps = _platforms()
+    if not ps: return None
+    try: p = ps.get(name)
+    except KeyError: return None
+    return p if p.caps.review_events else None
+
+
+def _platform_kind_names():
+    ps = _platforms()
+    return tuple(name for name in (ps.PLATFORMS if ps else ()) if _platform_kind(name) is not None)
+
+
+KINDS = ("hmac",) + _platform_kind_names() + ("x",)
 SEEN_MAX = 2000
 
 
@@ -147,11 +184,10 @@ def verify(src, method, headers, body, query, now=None, window=300):
         if not did: return "bad", "没有投递号"
         if not _eq(sig, "sha256=" + _hex(secret, ts.encode() + b"." + body)): return "bad", "签名不对"
         return "ok", {"delivery": did, "event": h.get("x-yonty-event", "")}
-    if kind == "github":
-        if not _eq(h.get("x-hub-signature-256", ""), "sha256=" + _hex(secret, body)): return "bad", "签名不对"
-        did = h.get("x-github-delivery", "")
-        if not did: return "bad", "没有投递号"
-        return "ok", {"delivery": did, "event": h.get("x-github-event", "")}
+    platform = _platform_kind(kind)
+    if platform is not None:
+        got = platform.webhook_verify(h, body, secret)
+        if got is not None: return got
     if not _eq(h.get("x-twitter-webhooks-signature", ""), "sha256=" + _b64(secret, body)): return "bad", "签名不对"
     return "ok", {"delivery": "x-" + hashlib.sha256(body).hexdigest()[:32], "event": next((k for k in (_json(body) or {}) if k.endswith("_events")), "")}
 

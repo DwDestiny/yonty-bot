@@ -6,10 +6,12 @@ Pos:    app/platforms/ 的平台适配器。建合并请求、查合并状态由
         这里不自己按 PATH 找 gh：命令由这里拼，进程由调用方给的执行器起
 """
 
+import hashlib
+import hmac
 import json
 import re
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent
+from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -83,6 +85,16 @@ class GitHubPlatform(Platform):
         prs = [p for p in prs if isinstance(p, dict)]
         if any(p.get("headRefOid") == tip for p in prs): return "merged"
         return "stale" if prs else "none"
+
+    def webhook_verify(self, headers, body, secret):
+        """GitHub webhook：X-Hub-Signature-256 签正文；投递号和事件名取 X-GitHub-*。"""
+        h = {str(k).lower(): v for k, v in (headers or {}).items()}
+        expect = "sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(str(h.get("x-hub-signature-256", "")), expect):
+            return "bad", tr("zh", "webhook.bad_signature")
+        did = h.get("x-github-delivery", "")
+        if not did: return "bad", tr("zh", "webhook.no_delivery")
+        return "ok", {"delivery": did, "event": h.get("x-github-event", "")}
 
     def review_event(self, kind, payload):
         if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None

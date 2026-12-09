@@ -114,6 +114,10 @@ class Platform:
     def credential_paths(self, cfg):
         return []
 
+    def webhook_verify(self, headers, body, secret):
+        """验这个平台自己的 webhook 签名。返回 ("ok", {"delivery", "event"}) 或 ("bad", 原因)；None 是平台没有 webhook 验法。"""
+        return None
+
     def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         raise NotImplementedError(self.name or self.__class__.__name__)
 

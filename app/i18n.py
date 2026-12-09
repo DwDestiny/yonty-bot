@@ -38,6 +38,8 @@ TEXT = {
         "en": "{host} cannot create merge requests automatically yet; send the branch name to the dispatcher",
     },
     "platform.same_branch": {"zh": "源分支和目标分支一样", "en": "the source and target branches are the same"},
+    "webhook.bad_signature": {"zh": "签名不对", "en": "invalid signature"},
+    "webhook.no_delivery": {"zh": "没有投递号", "en": "missing delivery id"},
     "platform.codeup.repo_not_found": {"zh": "查不到仓库", "en": "repository not found"},
     "platform.codeup.api_error": {"zh": "Codeup 接口 {code}：{detail}", "en": "Codeup API {code}: {detail}"},
     "platform.codeup.mr_created": {
