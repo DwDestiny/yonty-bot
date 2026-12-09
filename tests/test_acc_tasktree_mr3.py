@@ -7,7 +7,8 @@ Output: unittest 结果
 Pos:    tests/ 下的黑盒验收测试；先于实现写；不联网，不连 IM，不起任何智能体
 
 覆盖和不覆盖（都在各条的文件头句子后面点着）：
-- 写了：句 2–21、23、25、26 的主要部分；句 22 的 project_forward 关断；“单纯问进度”的反例按 MR3 开工前裁定 1 另放一张表。
+- 写了：句 2–5、7–21、23、25、26 的主要部分；句 22 的 project_forward 关断；“单纯问进度”的反例按 MR3 开工前裁定 1 另放一张表。
+  句 6 点到项目的进度按裁定挪到 P3b MR1 验收；句 13 的“原件包带原话”那半按裁定挪到 MR4 验收。
 - 裁定 1 收窄了“纯进度”：句 24 里带“好的 / 嗯 / 在吗”这类多余内容的例子不按旧稿当纯进度；服务替答的正例用主干封闭短句表里的说法。
   句 1 的“我看到任务里说完成了？”也不按旧稿放宽成纯进度，覆盖在混合说法反例表旁的问法边界里。
 - 没写：场景回放那一幕（“MR3 起改主人看得到的行为要在 test_scenario_day.py 加一幕”是实现侧的交付要求，本文件不替代它）。
@@ -231,10 +232,10 @@ class MixedOwnerWordsTest(Base):
 
 
 class PureProgressAnswerTest(Base):
-    """句 2、5、6：纯进度由服务照任务树答。【E12、E3、T3】"""
+    """句 2、5：纯进度由服务照任务树答。【E12、E3、T3】"""
 
     def test_task_ref_progress_answer_is_the_tree_shape_without_inbox_or_model(self):
-        """句 5：主人发 短名#N 怎么样了：主控的模型没被起；没有收件箱多东西；回答以根目标开头、一行一个节点、末尾是最近报告结论。"""
+        """句 5（按裁定）：主人发 短名#N 怎么样了：主控的模型没被起；没有收件箱多东西；回答先说问到的那一件，再列它所在的根和同根的件，末尾是最近报告结论。"""
         root, node = self.handoff_root()
         node = self.finish(node)
         before_tasks = len(self.records()); before_inbox = len(self.inbox(node['id'])); nstreams = len(self.e.streams)
@@ -244,23 +245,11 @@ class PureProgressAnswerTest(Base):
         self.assertEqual(len(self.e.streams), nstreams, '主控的模型没被起')
         lines = [l.strip() for l in out.splitlines() if l.strip()]
         self.assertTrue(lines, '主人要收到一段进度回答')
-        self.assertIn(TITLE, lines[0], f'回答以根目标开头：{lines!r}')
+        self.assertIn(self.ref(node), out, f'回答要先说问到的那一件：{lines!r}')
+        self.assertIn(TITLE, out, f'再列它所在的根：{lines!r}')
+        self.assertLess(out.index(self.ref(node)), out.index(TITLE), f'问到的那一件在根前面：{lines!r}')
         self.assertEqual(len([l for l in lines if self.ref(node) in l]), 1, f'一行一个节点：{lines!r}')
         self.assertIn('结论：验证码方案已定', lines[-1], f'末尾是最近一份报告结论：{lines!r}')
-
-    def test_project_progress_answer_has_one_line_for_each_open_root(self):
-        """句 6：同样的问句点到恰好一个项目：服务答这个项目在办的每件根各一行。"""
-        pair = self.handoff_pair()
-        for _root, node in pair: self.finish(node)
-        proj = pair[0][0].get('project') or 'proj'
-        nstreams = len(self.e.streams); before_inboxes = {t['id']: len(self.inbox(t['id'])) for t in self.records().values()}
-        out = self.ask(f'{proj} 怎么样了', mid='om_progress_project')
-        self.assertEqual(len(self.e.streams), nstreams, '主控的模型没被起')
-        lines = [l.strip() for l in out.splitlines() if l.strip()]
-        for root, _node in pair:
-            hit = [l for l in lines if self.ref(root) in l or (root.get('title') or '') in l]
-            self.assertEqual(len(hit), 1, f'{self.ref(root)} 这件根正好一行：{lines!r}')
-        for tid, n in before_inboxes.items(): self.assertEqual(len(self.inbox(tid)), n, '没有任何收件箱多东西')
 
     def test_closed_table_progress_lines_never_create_tasks_or_inbox_rows(self):
         """裁定 1：封闭纯进度短句表里的说法才算纯进度；任务数不变、收件箱不多东西、主控不起。"""
@@ -384,7 +373,7 @@ class UnassignedWordsTest(Base):
         self.assertGreater(len(self.records()), before)
 
     def test_controller_prompt_has_service_line_and_owner_receipt_names_the_root(self):
-        """句 18：H 那一轮主控提示末尾有一行以 [服务] 开头；办成以后主人回复末尾多一行“已交给 X，记到 短名#R oN”。"""
+        """句 18（按裁定）：H 那一轮主控提示末尾有一行以 [服务] 开头；办成以后主人回复末尾多一行“已交给 X”，不带“记到 短名#R oN”。"""
         root, node = self.handoff_root()
         words = '再补一个扫码登录'
         turns = self.script([('我理解你是要补扫码登录', [(['handoff', '--to', LEAD, '--need', self.ref(root)], '')])])
@@ -396,7 +385,7 @@ class UnassignedWordsTest(Base):
         service_lines = [l for l in tail.splitlines() if l.startswith('[服务]')]
         self.assertTrue(service_lines, f'主控提示末尾要有 [服务] 行：{tail!r}')
         lines = [l.strip() for l in out.splitlines() if l.strip()]
-        self.assertTrue(lines and '已交给' in lines[-1] and '记到' in lines[-1] and self.ref(root) in lines[-1], f'末尾多一行归属回执：{lines!r}')
+        self.assertTrue(lines and '已交给' in lines[-1] and '记到' not in lines[-1] and self.ref(root) not in lines[-1], f'末尾多一行归属回执，不带“记到”：{lines!r}')
 
     def test_pushback_to_owner_is_not_sent_and_the_controller_is_retried(self):
         """句 19：主控回复“请主人再发一遍/请指明是哪个任务”，这一轮带着待归属的话：回复不发出去，主控收到回执重写。"""
@@ -416,7 +405,7 @@ class MoveVoidUndoTest(Base):
     """句 13、14、15：移动、作废、撤回。【E12、E2、E3、T6、T3】"""
 
     def test_move_marks_both_sides_keeps_text_and_the_next_prompt_carries_it(self):
-        """句 13：/task move R1 o2 R2：R1 标 moved_to，R2 多一条同 idem 标 moved_from；两边文字都在，R2 下次开工的原件包里有它。"""
+        """句 13（按裁定）：/task move R1 o2 R2：R1 标 moved_to，R2 多一条同 idem 标 moved_from；两边文字都在。原件包那半挪到 MR4。"""
         (r1, n1), (r2, n2) = self.handoff_pair()
         row = self.append_origin(r1, ADD, 'om_move_source')
         self.ask(f'/task move {self.ref(r1)} o2 {self.ref(r2)}', mid='om_move_cmd')
@@ -427,8 +416,6 @@ class MoveVoidUndoTest(Base):
         self.assertEqual(len(right), 1, f'R2 多一条：{self.origins(r2)!r}')
         self.assertEqual((right[0].get('text'), right[0].get('idem')), (ADD, row.get('idem')), '文字和 idem 相同')
         self.assertTrue(right[0].get('moved_from'), f'R2 那条标 moved_from：{right[0]!r}')
-        prompt = self.t.first_prompt(self.t.load(n2['id']), 'origin/main')
-        self.assertIn(ADD, prompt, 'R2 下次开工的原件包里有它')
 
     def test_void_marks_the_entry_keeps_the_text_and_tree_view_says_void(self):
         """句 14：/task void R1 o2：o2 标 void、原文还在；全貌里列着“已作废”。"""
@@ -500,7 +487,9 @@ class CrossDayAndTalkTest(Base):
         self.assertEqual(len(self.records()), before_records, '30 分钟内不起新根、不起新任务')
         self.assertTrue(self.origin_row(root, second), '仍记到 R1')
 
-        old = time.time() - 31 * 60
+        now = time.time()
+        self.t.update(node['id'], status='done', finished=now, updated=now, _force=True, _touch=False)
+        old = now - 31 * 60
         self.t.update(node['id'], finished=old, updated=old, _force=True, _touch=False)
         third = '登录页再支持邮箱'
         self.ask(third, mid='om_talk_third')
@@ -656,19 +645,19 @@ class ExplicitSignalsTest(Base):
 
 
 class QuestionCardsTest(Base):
-    """句 16、17：提问卡片的拍板。【E12、T3】"""
+    """句 16、17：成员提问的拍板（MR3 发文字，卡片随 MR5）。【E12、T3】"""
 
     def post_question(self, task, question):
-        """让一个成员任务进入等答复，并把提问送到主人。返回 (投递记录, 提问卡片的消息号)。断言经 E12/T3。"""
+        """让一个成员任务进入等答复，并把提问送到主人。返回 (投递记录, 文字提问的消息号)。断言经 E12/T3。"""
         self.t.update(task['id'], status='waiting', _force=True)
         self.t.event(task['id'], 'question', question, body=question)
         self.e.tick(); self.b.delivery_tick(); self.e.drain()
         recs = [r for r in self.t.dl.load(self.t._me()) if r.get('direct') and (r.get('from') or {}).get('tid') == task['id'] and r.get('kind') == '问题']
         self.assertEqual(len(recs), 1, f'这个提问要登记成一条投递：{self.t.dl.load(self.t._me())!r}')
-        asks = [r for r in self.fake.outbox() if r.get('op') == 'ask' and question in json.dumps(r.get('question') or {}, ensure_ascii=False)]
-        self.assertEqual(len(asks), 1, f'主人看到的是一张提问卡片：{self.fake.outbox()!r}')
-        mid = asks[-1]['message_id']
-        self.assertEqual(self.b.posted.get(mid), recs[0]['id'], '引用这张卡片要能找回发出它的那条投递')
+        texts = [r for r in self.fake.outbox() if r.get('op') in ('send', 'send_user', 'reply') and question in str(r.get('text') or '')]
+        self.assertEqual(len(texts), 1, f'主人看到的是一条文字提问：{self.fake.outbox()!r}')
+        mid = texts[-1]['message_id']
+        self.assertEqual(self.b.posted.get(mid), recs[0]['id'], '引用这条文字提问要能找回发出它的那条投递')
         return recs[0], mid
 
     def test_quote_reply_to_a_member_question_enters_adds_requeues_and_marks_it_answered(self):
