@@ -249,6 +249,10 @@ TEXT = {
         "zh": "已批项目外权限现在跨 harness 有效：这些成员以前批的项目外读、MCP、设备、动作，换成哪家智能体都照用，不用重新批（换智能体后权限还在）。要收回哪个，改成员的权限即可。相关成员：{members}",
         "en": "Approved out-of-project permissions are now valid across harnesses: what was approved for these members (reads, MCP, devices, actions outside the project) stays in use whichever agent they switch to, with no re-approval. To take one back, change the member's permissions. Members: {members}",
     },
+    "upgrade.perms_cross_harness_unknown": {
+        "zh": "已批项目外权限现在跨 harness 有效（换智能体后权限还在）；想在这里列出相关的成员，可成员表读不出来（{why}），这次列不全。成员的权限本身不受影响。",
+        "en": "Approved out-of-project permissions are now valid across harnesses (they stay after an agent switch). The related members could not be listed here because the member table is unreadable ({why}); the permissions themselves are unaffected.",
+    },
     "upgrade.harness_lists_dropped": {
         "zh": "按智能体划的仓库、角色名单已停用，权限跟成员走；已从 config.json 删掉 {keys}，别的配置没动。",
         "en": "The per-agent repository and role lists are discontinued; permissions follow the member. Removed {keys} from config.json; nothing else in the config was touched.",
