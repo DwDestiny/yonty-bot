@@ -483,3 +483,41 @@ OWNER_ASKS_MATRIX = [
     ('现在进度咋样', '无标点口语', 'service'),
     ('现在状态', '无标点口语', 'service'),
 ]
+
+
+# Devin 复审补的 30 句（2026-12-09，_tmp/review-progress-matrix/adversarial-rows.jsonl），跟上面 70 句同一张判法、同样走三处入口：
+# 复审抓到的根因是服务把任意逗号前段当成员名前缀剥掉，“把结果发我，现在做到哪了？”被替答、原话不进收件箱。
+# 裁定：前缀只认本项目真实成员名、项目短名和称呼（负责人等），对不上就整句当正文；表里没有的整句送成员。30 句全部送成员。
+OWNER_ASKS_ADVERSARIAL = [
+    ("现在做到那了？", "错别字", "member"),
+    ("作完了吗？", "错别字", "member"),
+    ("进度怎么洋？", "错别字", "member"),
+    ("现在什么壮态？", "错别字", "member"),
+    ("现在 progress 怎么样？", "英文混写", "member"),
+    ("progress 到哪一步了？", "英文混写", "member"),
+    ("任务 done 了吗？", "英文混写", "member"),
+    ("what's the 进度？", "英文混写", "member"),
+    ("is it 做完了？", "英文混写", "member"),
+    ("现在做到哪了？😄", "带表情", "member"),
+    ("😄 现在做到哪了？", "带表情", "member"),
+    ("做完了吗🙏", "带表情", "member"),
+    ("status? 🙂", "带表情", "member"),
+    ("我想问一下现在这个任务到底进行到哪一步了，能不能简单告诉我一下目前的状态？", "很长的纯进度问", "member"),
+    ("麻烦你跟我说一下，目前这个任务整体推进到什么阶段了，现在是不是还在正常进行？", "很长的纯进度问", "member"),
+    ("如果方便的话，请用一句话说明一下目前做到哪里了、还剩哪几步、现在卡不卡？", "很长的纯进度问", "member"),
+    ("I'm just checking in — what's the current status of the task right now?", "很长的纯进度问", "member"),
+    ("hey, when you get a chance, could you share a quick status update on where things are right now?", "很长的纯进度问", "member"),
+    ("进展怎么样，另外把风险列一下", "混合句/进度在前", "member"),
+    ("进展怎么样，另外别忘了更新文档", "混合句/进度在前", "member"),
+    ("做完了吗？如果做完了就马上合并分支", "混合句/进度在前", "member"),
+    ("有没有进展？有的话把截图发我", "混合句/进度在前", "member"),
+    ("现在什么状态？先把结论整理成三点", "混合句/进度在前", "member"),
+    ("what's the status? then deploy it", "混合句/进度在前", "member"),
+    ("把结果发我，现在做到哪了？", "混合句/指令在前", "member"),
+    ("顺便把结果发我，现在做到哪了？", "混合句/指令在前", "member"),
+    ("另外把风险列一下，进展怎么样？", "混合句/指令在前", "member"),
+    ("先更新文档，做到哪了？", "混合句/指令在前", "member"),
+    ("把分支合并了，做完了吗？", "混合句/指令在前", "member"),
+    ("给我个建议，进度怎么样？", "混合句/指令在前", "member"),
+]
+OWNER_ASKS_ALL = OWNER_ASKS_MATRIX + OWNER_ASKS_ADVERSARIAL   # 三处入口和 owner_asks_progress 一起跑的两张表

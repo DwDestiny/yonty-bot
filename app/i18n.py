@@ -1752,7 +1752,7 @@ PROTOCOL_ALIASES = {
         "question_aux": {"zh": [], "en": ["is", "are", "am", "do", "does", "did", "can", "could", "should", "would", "have", "has"], "legacy": []},
         "continue_any": {"zh": ["继续", "接着干", "接着做", "继续做"], "en": ["continue", "go ahead", "carry on", "go on", "keep going"], "legacy": []},
         "work_extra": {"zh": ["补一下", "补充", "优化", "更新", "改成", "换成", "删掉", "删除", "实现"], "en": ["update"], "legacy": []},
-        # 只问进度的封闭短句表（tasks_quota.owner_asks_progress）：去掉成员名前缀、称呼、语气词和标点以后，整句是这里的一句，服务才替成员答进度；
+        # 只问进度的封闭短句表（tasks_quota.owner_asks_progress）：去掉对得上本项目成员的成员名前缀（tasks_quota._prefix_ok 另判，对不上的整句当正文）、称呼、语气词和标点以后，整句是这里的一句，服务才替成员答进度；
         # 句子里还有别的内容（问原因、问设计、问历史、追加指令、要东西）的一律整句送成员。progress_ask / progress_ask_mark 的每一条是整句的正则写法，
         # progress_head / progress_tail 是句子两头可以带的称呼和语气词。中英都只收问进度/状态的写法，宁可多送，不许吞话。
         "progress_ask": {
@@ -1790,6 +1790,8 @@ PROTOCOL_ALIASES = {
         },
         "progress_head": {"zh": ["那个", "那个啥", "嗯", "呃", "唉", "哎", "对了", "请问", "请问一下", "问下", "问一下", "想问下", "想问一下", "想问问", "问问", "老铁", "兄弟", "哥们", "亲", "大佬", "大神", "老哥", "大哥"], "en": ["hey", "hi", "hello", "so", "um", "uh", "umm", "ok", "okay", "quick question", "just wondering", "excuse me"], "legacy": []},
         "progress_tail": {"zh": ["啊", "呀", "呢", "吧", "哈", "啦", "嘛", "哦", "呗", "咧", "嘞"], "en": ["please", "pls", "plz", "thanks", "thank you", "thx", "now", "there", "buddy"], "legacy": []},
+        # 句首可以当称呼剥掉的写法（“负责人：现在做到哪了”）：成员名、项目短名不在这张表里，按被问的任务现查（tasks_quota._prefix_ok）
+        "progress_prefix": {"zh": ["负责人", "主负责人", "项目负责人", "项目主负责人"], "en": ["lead", "project lead"], "legacy": []},
     },
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []},

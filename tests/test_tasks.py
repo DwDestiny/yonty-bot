@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_MATRIX  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -1487,9 +1487,10 @@ class TaskTest(unittest.TestCase):
         """服务替成员答的只有问进度/状态的话（2026-12-09 线上 #403 之后）：问内容、问历史、要它读记录的虽是问句，也不算，要送到成员。
         owner_intent 的判定不变（上一张表）：问历史的两句照旧是“只是问”，拦不拦另由这一层定。"""
         yes = ('做到哪了', '做到哪了？', '现在做到哪了？', '进度怎么样？', '进展如何？', '做完了吗', '好了没？',
-               'is it done?', "what's the progress?", 'how far along?', "what's the status?")
+               'is it done?', "what's the progress?", 'how far along?', "what's the status?", '负责人：现在做到哪了？')
         no = ('读取我和agy的沟通记录', '之前我们聊了什么', '你上次跟我说到哪了', '你用了什么方案？', '为什么这么改？', '结果呢？', '上次聊到哪了？',
-              'what approach did you use?', 'what did we talk about before?', '先别动', '继续')
+              'what approach did you use?', 'what did we talk about before?', '先别动', '继续',
+              'Max：现在做到哪了？', '把结果发我，现在做到哪了？', '先更新文档，做到哪了？')   # 成员名前缀要对得上真实成员才剥（没给任务、实例里也没有叫 Max 的成员）：对不上整句当正文
         for x in yes:
             with self.subTest(text=x): self.assertTrue(self.t.owner_asks_progress(x), x)
         for x in no:
@@ -1499,12 +1500,13 @@ class TaskTest(unittest.TestCase):
     def test_owner_asks_progress_closed_table(self):
         """Devin 审查矩阵 70 句（2026-12-09）：主幕僚裁定服务只在整句是纯进度问法时替成员回话。
         去掉成员名前缀、称呼、语气词和标点以后整句落在封闭短句表里的算只问进度；句子里还有别的内容的（问原因、问设计、问历史、追加指令、要东西）不算，要送成员。
-        带时间指的几句和不带问号的“做完了”照“宁可多送、不许吞话”不算（表在 bases.OWNER_ASKS_MATRIX）。"""
-        self.assertEqual(len(OWNER_ASKS_MATRIX), 70)
-        for text, cat, want in OWNER_ASKS_MATRIX:
+        带时间指的几句和不带问号的“做完了”照“宁可多送、不许吞话”不算（表在 bases.OWNER_ASKS_MATRIX，复审补的 30 句在 OWNER_ASKS_ADVERSARIAL）。
+        复审补的 30 句（2026-12-09）：逗号前面对不上成员的（“把结果发我，现在做到哪了？”）是指令在前，不是成员名前缀，整句送成员。"""
+        self.assertEqual((len(OWNER_ASKS_MATRIX), len(OWNER_ASKS_ADVERSARIAL)), (70, 30))
+        for text, cat, want in OWNER_ASKS_ALL:
             with self.subTest(text=text): self.assertEqual(self.t.owner_asks_progress(text), want == 'service', (text, cat))
         # 称呼、语气词、成员名前缀、标点都不改变整句是不是只问进度；同一句带上别的内容就不算
-        for words in ('老铁，做到哪了？', '请问一下现在什么情况', 'Max：现在做到哪了？', '做完了吗啊？', 'is it done', '怎么样了？', 'hey, is it done yet?'):
+        for words in ('老铁，做到哪了？', '请问一下现在什么情况', '做完了吗啊？', 'is it done', '怎么样了？', 'hey, is it done yet?'):
             with self.subTest(text=words): self.assertTrue(self.t.owner_asks_progress(words), words)
         for words in ('做完了吗？另外补个说明', '好了吗？顺便问下为什么', '那个方案怎么样？', '状态：进行中', '做好', 'done', '怎么还没做完？'):
             with self.subTest(text=words): self.assertFalse(self.t.owner_asks_progress(words), words)

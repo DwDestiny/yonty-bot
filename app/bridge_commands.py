@@ -1177,7 +1177,7 @@ def task_follow(ev, t, text, idem=None, note=False):
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
     if not reopen and br.is_owner(ev):
         intent = tasks.owner_intent(text)
-        if tasks.owner_asks_progress(text):   # 只认问进度的；问内容、问历史的照下面送成员
+        if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
             return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
         if intent == tasks.intent_hold():
             tasks.inbox_add(tid, name, True, text, idem=idem, cls=tasks.NEED_CLS)

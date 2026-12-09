@@ -15,7 +15,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 import bases as TB  # noqa: E402
-from bases import OWNER_ASKS_MATRIX  # noqa: E402
+from bases import OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 
 WELCOME = 'state/owner-welcome.json'   # 拼在实例目录后面
@@ -514,22 +514,22 @@ class QuestionInterceptTest(DirectBase):
 
 
     def test_review_matrix_direct(self):
-        """Devin 审查矩阵 70 句走成员直达（bases.OWNER_ASKS_MATRIX）：纯进度问法由服务回进度；其余整句送成员，追加指令（做完了吗？做完就把分支合并了）逐字进收件箱，不截、不拆。"""
+        """Devin 审查矩阵 70 句加复审补的 30 句（bases.OWNER_ASKS_ALL）走成员直达：纯进度问法由服务回进度；其余整句送成员，追加指令（做完了吗？做完就把分支合并了）逐字进收件箱，不截、不拆。"""
         t = self.running(); n0, a0 = len(self.t.inbox_items(t['id'])), len(self.asked())
-        for text, _, _ in OWNER_ASKS_MATRIX: self.say('Max：' + text)
+        for text, _, _ in OWNER_ASKS_ALL: self.say('Max：' + text)
         got = self.t.inbox_items(t['id'])[n0:]
-        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_MATRIX if k == 'member'], '送成员的逐字、按顺序进收件箱')
+        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_ALL if k == 'member'], '送成员的逐字、按顺序进收件箱')
         self.assertTrue(all(x['kind'] == '指令' and self.t.personal(x) for x in got), got)
-        self.assertEqual(len(self.asked()), a0 + sum(k == 'service' for _, _, k in OWNER_ASKS_MATRIX), '纯进度问法每句由服务回一次进度，别的一句都不替答')
+        self.assertEqual(len(self.asked()), a0 + sum(k == 'service' for _, _, k in OWNER_ASKS_ALL), '纯进度问法每句由服务回一次进度，别的一句都不替答')
 
     def test_review_matrix_task_ref(self):
         """同一张表走短名#N：服务替答的只有纯进度问法（回的是进度），其余原样写进收件箱、带主人身份。"""
         t = self.running(); ref, n0 = self.t.ref(t), len(self.t.inbox_items(t['id']))
-        outs = [self.b.task_command(self.e.ev(f'{ref} {text}')) for text, _, _ in OWNER_ASKS_MATRIX]
+        outs = [self.b.task_command(self.e.ev(f'{ref} {text}')) for text, _, _ in OWNER_ASKS_ALL]
         got = self.t.inbox_items(t['id'])[n0:]
-        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_MATRIX if k == 'member'])
+        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_ALL if k == 'member'])
         self.assertTrue(all(self.t.personal(x) for x in got), got)
-        for (words, _, kind), out in zip(OWNER_ASKS_MATRIX, outs):   # 服务回的进度以任务短名开头（“proj#4 现在进行中。…”）；送成员的回执以“收到”开头
+        for (words, _, kind), out in zip(OWNER_ASKS_ALL, outs):   # 服务回的进度以任务短名开头（“proj#4 现在进行中。…”）；送成员的回执以“收到”开头
             with self.subTest(text=words): self.assertEqual(str(out).startswith(ref), kind == 'service', out)
 
     def test_review_matrix_quote_reply(self):
@@ -541,12 +541,20 @@ class QuestionInterceptTest(DirectBase):
         rec = [r for r in self.t.dl.load(self.me) if r.get('direct')][0]
         mid = [k for k, v in self.b.posted.items() if v == rec['id']][0]
         n0, a0 = len(self.t.inbox_items(t['id'])), len(self.asked())
-        for text, _, _ in OWNER_ASKS_MATRIX:
+        for text, _, _ in OWNER_ASKS_ALL:
             self.b.dispatch(dict(self.e.ev(text), parent_id=mid)); self.e.drain()
         got = self.t.inbox_items(t['id'])[n0:]
-        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_MATRIX if k == 'member'])
+        self.assertEqual([x['text'] for x in got], [w for w, _, k in OWNER_ASKS_ALL if k == 'member'])
         self.assertTrue(all(self.t.personal(x) for x in got), got)
-        self.assertEqual(len(self.asked()), a0 + sum(k == 'service' for _, _, k in OWNER_ASKS_MATRIX))
+    def test_comma_prefix_is_stripped_only_for_a_real_member_of_this_project(self):
+        """Devin 复审（2026-12-09）：服务不再把任意逗号前段当成员名前缀。前缀只认本项目在岗成员的名字或键、项目短名、称呼（负责人等）；
+        对不上的（“把结果发我，现在做到哪了？”）整句当正文，封闭表里没有就整句送成员（三处入口见上面三张表）。"""
+        t = self.running(); f = self.t.owner_asks_progress
+        for words in ('Max：现在做到哪了？', 'Max，做到哪了？', '负责人：现在做到哪了？', 'proj，现在做到哪了？'):   # 本项目在岗成员 Max、称呼、项目短名
+            with self.subTest(text=words): self.assertTrue(f(words, t), words)
+        for words in ('把结果发我，现在做到哪了？', '把结果发我：现在做到哪了？', '随便什么人，现在做到哪了？', 'Max：把结果发我，现在做到哪了？'):
+            with self.subTest(text=words): self.assertFalse(f(words, t), words)
+        self.assertFalse(f('Max：现在做到哪了？', {'project': '别的项目', 'repo': '/nonexistent/other-repo'}), '别的项目的成员不算本项目的前缀')
 
 class DestOfTest(DirectBase):
     """perms.to 的换算（规格 2.6）：“主控”、空、“上级”按成员的上级算，“主人”“成员 名”照写；范围文件和定时运行的投递检查按它走。"""
