@@ -19,7 +19,7 @@ def lark(args, stdin=None, timeout=60):
     if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     if br.FAKE_ON:
         return subprocess.CompletedProcess(args, 1, "", getattr(br, "CHANNELS_PROBLEM", ""))   # 半开的假实例失败关闭：真 lark-cli 一次不起
-    r = subprocess.run(["lark-cli", *args], input=stdin, capture_output=True, text=True, timeout=timeout)
+    r = br.channels.lark_cli(args, stdin=stdin, timeout=timeout)   # 起真 lark-cli 的只有渠道层那一处
     if r.returncode != 0:
         br.log.warning("lark-cli %s failed: %s", args[:3], (r.stdout + r.stderr)[-500:])
     return r

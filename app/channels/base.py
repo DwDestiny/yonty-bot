@@ -169,6 +169,11 @@ class Channel:
     def hook_channel(self):
         return self.name
 
+    @staticmethod
+    def tell_owner_standalone(cfg, msg):
+        """服务进程不在时（定时器起的看门狗）能不能单独提醒主人：默认不能，这个渠道只能在服务进程里发。能的渠道自己改写。"""
+        return False
+
     def ext(self, name):
         """这个渠道有没有某项扩展（只飞书有的功能：ambient 旁听、task_sync 飞书任务和看板、menu 菜单、heartbeat 心跳）。
         核心只问有没有、拿到就用，不按渠道名分支；没有的渠道返回 None。"""

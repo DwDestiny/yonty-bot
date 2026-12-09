@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/text_of/label、DEFAULT_CHANNEL
+Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -9,7 +9,7 @@ Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/chann
 import threading
 
 from .base import Channel, Caps, question_text
-from .feishu import FeishuChannel
+from .feishu import FeishuChannel, lark_cli
 from .wecom import WecomChannel
 from .fake import FakeChannel
 
@@ -137,6 +137,12 @@ def start(stopping):
     for name in CHANNELS:
         if name in on: threads += [run(fn, (stopping,) if stop else ()) for fn, stop in get(name).extras()]
     return threads
+
+
+def tell_owner_standalone(cfg, msg):
+    """服务进程之外（定时器起的看门狗）提醒主人：不绑 bridge，按登记表的顺序问哪家渠道能在服务外单独发，第一家能发的发。
+    实例配置里有主人的飞书 ID 就发得出去（和迁移前的看门狗一样，不看飞书开没开）；都发不了返回 False。"""
+    return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS)
 
 
 def text_of(q):

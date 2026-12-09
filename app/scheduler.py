@@ -822,8 +822,26 @@ def _command(tk, verb, s, owner, actor=None, why="", agent=False):
     return True, tk.tr("schedule.command.result", ref=sc["ref"], name=sc["name"], status=word(tk, sc["status"]), next=next_display(tk, sc, agent=agent))
 
 
+def _channels():
+    """这个实例的渠道登记表（app/channels/），按路径加载、不绑 bridge：看门狗是定时器单独起的进程，没有服务在。实例里没有就返回 None。"""
+    path = os.path.join(ROOT, "channels", "__init__.py")
+    if not os.path.exists(path): return None
+    name = "fcb_channels_wd_" + hashlib.sha1(path.encode()).hexdigest()[:8]
+    spec = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[os.path.dirname(path)])
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[name] = m
+    spec.loader.exec_module(m)
+    return m
+
+
+def tell_owner(cfg, msg):
+    """服务不在时提醒主人：问渠道层哪家渠道能在服务外单独发（飞书能；企微的网关随服务一起停了，发不了）。不再在这里直接起 lark-cli。"""
+    pkg = _channels()
+    return bool(pkg and pkg.tell_owner_standalone(cfg, msg))
+
+
 def watchdog():
-    """bridge 每拍写 state/heartbeat；超过 300 秒（5 分钟）没更新就用机器人身份私聊主人一次，恢复了再说一声。假 IM 实例只写日志，不起真 lark-cli。"""
+    """bridge 每拍写 state/heartbeat；超过 300 秒（5 分钟）没更新就经渠道层私聊主人一次，恢复了再说一声。假 IM 实例只写日志，不起真 lark-cli。"""
     with open(os.path.join(ROOT, "config.json")) as f: cfg = json.load(f)
     st_p = os.path.join(ROOT, "state", "watchdog.json")
     try:
@@ -840,10 +858,7 @@ def watchdog():
     fake = bool(((cfg.get("channels") or {}).get("fake") or {}).get("enabled"))
     if msg and fake:
         print(tr_cfg(cfg, "fakeim.watchdog_skip", msg=msg), flush=True)
-    elif msg and cfg.get("owner_open_id"):
-        subprocess.run(["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", cfg["owner_open_id"], "--text", msg],
-                       capture_output=True, timeout=60)
-    else:
+    elif not (msg and tell_owner(cfg, msg)):
         return
     os.makedirs(os.path.dirname(st_p), exist_ok=True)
     fsio.write_json(st_p, {"alerted": down, "at": time.time()})
