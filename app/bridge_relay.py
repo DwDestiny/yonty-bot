@@ -298,7 +298,7 @@ def note_briefed(key, tid):
 def relay_ev(t):
     """主控这一轮按派活人的身份跑：派活人、会话都按原来的。"""
     r, o = t["requester"], t["origin"]
-    return {"channel": o.get("channel", "feishu"), "chat_id": br.origin_chat(o), "chat_type": o.get("chat_type", "p2p"), "message_id": o.get("message_id", ""),
+    return {"channel": br.channels.of(o).name, "chat_id": br.origin_chat(o), "chat_type": o.get("chat_type", "p2p"), "message_id": o.get("message_id", ""),
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
 
 

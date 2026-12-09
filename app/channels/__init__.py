@@ -15,6 +15,8 @@ from .fake import FakeChannel
 
 CHANNELS = {"feishu": FeishuChannel, "wecom": WecomChannel, "fake": FakeChannel}   # 加一个 IM 就是加一行
 
+DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
+
 _HOST = None
 _CFG = {}
 _OBJECTS = {}
@@ -45,9 +47,9 @@ def get(name):
     return _OBJECTS[name]
 
 
-def of(d, default="feishu"):
+def of(d, default=None):
     """事件 / origin / requester 字典 → 渠道。没有 channel 字段时按今天的缺省取飞书。"""
-    return get((d or {}).get("channel") or default)
+    return get((d or {}).get("channel") or default or DEFAULT_CHANNEL)
 
 
 def by_key(key):
@@ -56,6 +58,12 @@ def by_key(key):
     if key.startswith("wx:"): return get("wecom")
     if key.startswith("fake:"): return get("fake")
     return get("feishu")
+
+
+def label(name):
+    """渠道名 → 给人看的名字（飞书 / 企微）；没登记的名字返回空串。"""
+    ch = known(name)
+    return ch.label if ch else ""
 
 
 def known(name):

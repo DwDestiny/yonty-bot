@@ -57,29 +57,29 @@ def watch_fire(w, name, info, body):
         mm = tasks.members; m = mm.get(tasks._me(), w["member"])
         if not m or m.get("status") != "active":
             wh.set_status(br.ROOT, w["ref"], "stopped")
-            br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.name_of(tasks._me(), w['member'])} 已经不在岗，先停了这条。"); return
+            br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.name_of(tasks._me(), w['member'])} 已经不在岗，先停了这条。"); return
         idem = f"wh:{info['delivery']}:{w['id']}"
         if any(x.get("idem") == idem for x in tasks.all_tasks()): return
         if m.get("template") == "评审":   # 9.2：GitHub 的合并请求事件交给评审模块挑（草稿、机器人、不在评的动作跳过，新推送只评增量）
-            if tasks._mod("review").fire(tasks._me(), w, m, name, info, body, idem, alert=lambda x: br.owner_dm("feishu", x)): wh.fired(br.ROOT, w["id"])
+            if tasks._mod("review").fire(tasks._me(), w, m, name, info, body, idem, alert=lambda x: br.owner_dm(br.channels.owner_default(), x)): wh.fired(br.ROOT, w["id"])
             return
         body_t = (f"每次来了要做的：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body)
         if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
         else:
-            o = w.get("origin") or {"channel": "feishu" if br.FEISHU_ON else "wecom", "chat_id": "", "chat_type": "p2p", "message_id": "", "key": ""}
+            o = w.get("origin") or {"channel": br.channels.owner_default(), "chat_id": "", "chat_type": "p2p", "message_id": "", "key": ""}
             t = mm.fire(tasks._me(), m, f"{w['ref']} {name} 事件", body_t, o, session=w.get("session") or "", extra={"idem": idem})
             if not t:   # 开不了工（项目没有主负责人、成员的智能体现在不能用、规则文件装不下……原因在 FireRefusal 里，9.4 第 4 条）：同一条盯着的工作 1 小时内只提醒主人一次
                 if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
                     br.WATCH_NOLEAD[w["ref"]] = time.time()
                     why = getattr(t, "owner_why", "") or getattr(t, "why", "") or tasks.tr("members.no_lead_owner", project=m.get("project") or "")   # 发给主人：对主人说“你”
-                    br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.display(m)} 没开工：{why}")
+                    br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.display(m)} 没开工：{why}")
                 return
             tasks.decide("外部事件交给成员", task=tasks.ref(t), member=m["name"], why=f"{w['ref']}：{name} 投递 {info['delivery']}")
         wh.fired(br.ROOT, w["id"]); return
     t = tasks.load(w["task"])
     if not t or t["status"] in ("cancelled", "rejected", "expired"):
         wh.set_status(br.ROOT, w["ref"], "stopped")
-        br.owner_dm("feishu", f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.LABEL.get(t['status'], t['status'])}，先停了这条。要接着盯，换个任务重挂。")
+        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.LABEL.get(t['status'], t['status'])}，先停了这条。要接着盯，换个任务重挂。")
         return
     idem = f"wh:{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
@@ -208,7 +208,7 @@ def member_text(ev, name):
 def member_info(ev):
     """这条消息交给 members.deliver 的来源描述。主人身份只在主人私聊里成立；群里（含绑定的群）、同事私聊都不带。"""
     own = br.is_owner(ev)
-    return {"message_id": ev.get("message_id"), "channel": ev.get("channel", "feishu"), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
+    return {"message_id": ev.get("message_id"), "channel": br.channels.of(ev).name, "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id"), "key": br.session_key(ev), "sender_id": ev.get("sender_id", ""),
             "sender_name": br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")), "owner": own and ev.get("chat_type") == "p2p",
             "files": ev.get("files") or []}
@@ -425,7 +425,7 @@ def schedule_directive(ev, result):
     """建定时任务：命令交来的可以有好几条，老写法的 [定时] 块一条回复一个。"""
     owner, out = br.is_owner(ev), []
     creator = {"owner": owner, "private": owner and ev.get("chat_type") == "p2p", "name": br.sender_name(ev.get("sender_id", "")),
-               "origin": {"channel": ev.get("channel", "feishu"), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
+               "origin": {"channel": br.channels.of(ev).name, "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
                           "message_id": ev.get("message_id", ""), "key": br.session_key(ev)}}
     for _ in range(20):
         head, f = br.sched_block(result)
@@ -500,7 +500,7 @@ def _delivery_turn(ev):
             br.deliver(ev2, key, result, br.in_topic(ev2), [1])
         else:   # 在群里答复了别的会话的请求：那个会话的话不发进群，改发主人私聊；里面的派活、指令不执行
             said = br.talk_only(result)
-            br.owner_dm(im.get("channel", "feishu"), f"【主控 对你答复的回应】\n{said}"
+            br.owner_dm(br.channels.of(im).name, f"【主控 对你答复的回应】\n{said}"
                      + ("\n（里面的派活、任务指令没执行：不是在它自己的私聊里答复的。）" if said != result.strip() else ""))
     if t and result.strip() and result.strip() != br.AMB_SILENT:
         try: result = br.handover(dict(br.relay_ev(t), idem=idem, deliver=rec, message_id="", content=""), result)   # 这一轮没有主人的消息：handoff 只送协调留言（kind=留言、署主控、不带主人身份），记录标签不外露
@@ -554,7 +554,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in br.split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
             result = "\n".join(b for s, b in br.split_taskcmds(br.directive1(result)[0]) if s is None)
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
-                br.owner_dm(t["origin"].get("channel", "feishu"), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
+                br.owner_dm(br.channels.of(t["origin"]).name, f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
                          f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result
     text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli)

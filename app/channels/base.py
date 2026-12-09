@@ -164,6 +164,11 @@ class Channel:
     def hook_channel(self):
         return self.name
 
+    def ext(self, name):
+        """这个渠道有没有某项扩展（只飞书有的功能：ambient 旁听、task_sync 飞书任务和看板、menu 菜单、heartbeat 心跳）。
+        核心只问有没有、拿到就用，不按渠道名分支；没有的渠道返回 None。"""
+        return getattr(self, "ext_" + name, None)
+
     def owns(self, identity):
         """这个身份是不是这个渠道上的：只比较登记表键，不展开成渠道名分支。"""
         return (identity or {}).get("channel") == self.name

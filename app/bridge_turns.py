@@ -457,7 +457,7 @@ def service_unfinished():
         todo = {k: v for k, v in br.load(br.SVC_FILE, {}).items() if v.get("res") is None and v.get("ts", 0) < br.BOOT and not v.get("noted")}
     if not todo: return
     rows = "\n".join(f"- {tasks.tzfmt('%m-%d %H:%M', v.get('ts', 0))} {v.get('line') or k}" for k, v in sorted(todo.items(), key=lambda x: x[1].get("ts", 0)))
-    if br.owner_post("feishu", f"服务上次停的时候，这些动作没等到结果，不知道成没成，没有重跑：\n{rows}\n先核实，确实要再跑就在私聊里重新说一次。")[1] is False: return
+    if br.owner_post(br.channels.owner_default(), f"服务上次停的时候，这些动作没等到结果，不知道成没成，没有重跑：\n{rows}\n先核实，确实要再跑就在私聊里重新说一次。")[1] is False: return
     with br.SVC_LOCK:
         st = br.load(br.SVC_FILE, {})
         for k in todo:
@@ -762,7 +762,7 @@ def handle(ev):
             br.log.exception("task command failed"); tr = br.internal_error(ev, "task_command")
         if tr is not None:
             br.reply(ev, tr, in_thread); return
-    if br.AMB["enabled"] and ev.get("channel") == "feishu" and ev.get("chat_type") != "p2p" and br.is_owner(ev):
+    if br.AMB["enabled"] and br.channels.of(ev).ext("ambient") and ev.get("chat_type") != "p2p" and br.is_owner(ev):
         cmd = re.sub(r"@\S+\s*", "", text).strip()
         c = br.AMB["command"]
         if cmd in (c, c + " on", c + " off", c + " status"):
@@ -891,7 +891,7 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     if cur_s is not None and isinstance(out_id, str): br.mark_seen(cur_s, [out_id])
     if ev.get("ftask") and br.FT:
         try: br.FT.replied(ev["ftask"], result)
-        except Exception: br.log.exception("feishu task reply not recorded")
+        except Exception: br.log.exception("task reply not recorded")
 
 
 def with_board(s, prompt, pm, show):
