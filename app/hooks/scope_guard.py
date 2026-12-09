@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""PreToolUse 钩子：定时任务和带权限的成员的一次运行只能用“范围-工具”里列的工具。
+"""PreToolUse 钩子：定时任务和带权限的成员的一次运行按中立能力判定。
 
-Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE、FCB_SCOPE（范围文件）
+Input:  Claude Code 形状的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE、FCB_SCOPE（范围文件）、YB_HARNESS
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0
-Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
-FCB_SCOPE 指的不一定是权限范围（P1b MR3，#199 的根因）：只为搭沙箱写的 BoxSpec（升级前的精确空范围，或新写法 box_only）和默认成员的
-默认范围（profile:"default"）都不是成员的工具白名单。Claude 的默认成员保持原行为；非 Claude harness 只放行映射表里的原生工具名，
-表外名字在这里拒，实例通用护栏照旧由别的钩子拦。
+Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
+        TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
-import json, os, re, sys
+import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -17,6 +15,7 @@ WRITE = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 ALWAYS = ("TodoWrite", "ToolSearch")
 data = json.load(sys.stdin)
 tool = data.get("tool_name", "")
+native_tool = str(data.get("yb_native_tool") or tool)
 
 
 def block(msg):
@@ -45,9 +44,37 @@ def _pc():
     return _PC[0]
 
 
+_I18N = []
+
+
+def _i18n():
+    """实例根目录的 i18n.py 按文件路径取一次；读不到返回 None，调用方按失败关闭处理。"""
+    if not _I18N:
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            spec = importlib.util.spec_from_file_location("fcb_i18n_scope_guard", os.path.join(root, "i18n.py"))
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N.append(m)
+        except Exception: _I18N.append(None)
+    return _I18N[0]
+
+
+def tr(key, **kw):
+    """钩子里的拦截原因。实例语言读不到时按中文；词表缺失是护栏故障，交给失败关闭外壳。"""
+    m = _i18n()
+    if m is None: raise RuntimeError("i18n catalog is unreadable")
+    lang = "zh"
+    cp = os.environ.get("FCB_CONFIG") or ""
+    if cp and os.path.isfile(cp):
+        try:
+            with open(cp, encoding="utf-8") as f: lang = json.load(f).get("language", "zh")
+        except Exception:
+            lang = "zh"
+    return m.tr(lang if lang in ("zh", "en") else "zh", key, **kw)
+
+
 def is_default_scope(sc):
-    """默认成员的范围：v2 头写全（版本 2、词表版本在册、冻结号），profile 是 default、caps 是 *，不带读边界和工具名单。
-    缺一样、多一样都不按默认范围放，下面照权限范围判（失败关闭）。"""
+    """默认成员的范围：v2 头写全（版本 2、词表版本在册、冻结号），profile 是 default、caps 是 *，不带读边界和工具名单。"""
     if not isinstance(sc, dict) or sc.get("profile") != "default" or sc.get("caps") != "*" or sc.get("read") or sc.get("tools") or sc.get("enforce_read"): return False
     pc = _pc()
     if not pc or sc.get("scope_version") != 2 or sc.get("caps_catalog") not in pc.CAPS_CATALOGS: return False
@@ -55,72 +82,641 @@ def is_default_scope(sc):
 
 
 def scope_harness(sc):
-    """这一次调用属于哪家非 Claude harness。优先认服务开工时写进环境的 YB_HARNESS；直接喂钩子的范围文件用冻结时写下的 harness。
-    没有这个标记、或是 Claude，都返回空串：Claude 默认成员的原有判定一点不变。"""
+    """这一次调用属于哪家非 Claude harness。优先认服务开工时写进环境的 YB_HARNESS；直接喂钩子的范围文件用冻结时写下的 harness。"""
     pc = _pc()
     h = str(os.environ.get("YB_HARNESS") or sc.get("harness") or "").strip().lower()
     return h if pc and h in pc.HARNESS_NAMES and h != "claude" else ""
 
 
-def default_native_allowed(sc, tool):
-    """默认范围下，非 Claude harness 的这个原生调用能不能放。只认 permcaps 映射表里的名字；agy/Devin/Pi 在进这个钩子前已翻成 Claude 名字，
-    对这种已翻译形状按它对应的原子能力核：这家映射表里有该能力的原生工具才算表内。表外名字、只有 capability 相似但名字不在表里的，都拒。"""
+def scope_caps(sc):
+    """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 精确翻译，翻译不了按空处理（失败关闭）。"""
+    pc = _pc()
+    if not pc: return []
+    if sc.get("profile") == "default" and not is_default_scope(sc): return []
+    if "caps" in sc:
+        if sc.get("caps") == "*": return []   # 形状不对的 * 不当全量能力放；默认范围在前面已经单独放行
+        return pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+    if "tools" in sc:
+        caps = pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
+        if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")   # 旧范围里已批的具体 MCP 名单不能因能力化变窄
+        return caps
+    return []
+
+
+def event_capability(harness):
+    """这次事件的中立能力。适配器已经标出的以它为准；否则先查原生名，再接受这家有原生等价物的 Claude 形状。"""
+    pc = _pc()
+    if not pc: return ""
+    marked = str(data.get("yb_capability") or "")
+    if marked: return marked
+    h = harness or "claude"
+    if tool.startswith("mcp__"): return "mcp.use"
+    return pc.event_capability(h, native_tool)
+
+
+def is_internal(cap):
+    pc = _pc()
+    return pc and cap == pc.INTERNAL_PLAN and tool in pc.INTERNAL_PLAN_TOOLS
+
+
+def internal_shape_ok():
+    """command_status 只查询既有命令：不能借参数表塞进一条新命令。"""
+    if tool != "command_status": return True
+    ti = data.get("tool_input") or {}
+    allowed = {"command_id", "id", "job_id", "pid", "run_id", "wait", "timeout"}
+    return isinstance(ti, dict) and all(k in allowed for k in ti)
+
+
+def config():
+    path = os.environ.get("FCB_CONFIG")
+    if not path: return {}
+    try:
+        with open(path, encoding="utf-8") as f: return json.load(f)
+    except Exception:
+        block(tr("scope.instance_config_unreadable"))
+
+
+def instance_root(cfg):
+    cp = os.environ.get("FCB_CONFIG")
+    if cp: return os.path.realpath(os.path.dirname(os.path.abspath(cp)))
+    return os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def realpath(p, cwd):
+    return os.path.realpath(os.path.join(cwd, os.path.expanduser(str(p or ""))))
+
+
+def under(p, root):
+    root = os.path.realpath(os.path.expanduser(str(root or "")))
+    return bool(root) and (p == root or p.startswith(root.rstrip(os.sep) + os.sep))
+
+
+def event_paths(ti, cwd):
+    """结构化文件/搜索事件涉及的路径。写类只取目标路径；搜索类凡是像路径的参数都核。
+    Glob/find_file_by_name 的 pattern/query 本身也能带目录：取通配符之前那一段按路径核；Grep 的搜索词不是路径。"""
+    out = []
+
+    def add(v):
+        x = re.split(r"[*?\[{]", str(v), 1)[0]
+        if x.startswith(("/", "~")) or ".." in x.split("/"): out.append(realpath(x, cwd))
+
+    for k in ("file_path", "path", "notebook_path"):
+        if isinstance(ti.get(k), str) and ti.get(k): out.append(realpath(ti[k], cwd))
+    if tool in ("Grep", "Glob", "LS"):
+        content_keys = {"pattern", "regex", "query"} if tool == "Grep" else set()
+        for k, v in ti.items():
+            if k in content_keys or k in ("file_path", "path", "notebook_path") or not isinstance(v, str): continue
+            add(v)
+    if not out and tool in ("Read", "Grep", "Glob", "LS", "NotebookRead"): out.append(os.path.realpath(cwd))
+    return out
+
+
+def private_shape(p, cfg, inst):
+    """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判。"""
+    base = os.path.basename(p)
+    home = os.path.realpath(os.path.expanduser("~"))
+    if base == ".env" or base.startswith(".env."): return True
+    fixed = [os.path.join(home, ".config", "gh"), os.path.join(home, ".lark-cli"), os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
+    fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
+    if any(under(p, x) for x in fixed): return True
+    if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
+    return False
+
+
+PATH_RULE_CAPS = {
+    "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
+    "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
+}
+
+
+def _newline_masked(cmd):
+    """引号外的换行先当命令分隔符；引号里的换行照旧是字符串内容。"""
+    out, quote, esc = [], "", False
+    for c in str(cmd or ""):
+        if esc:
+            out.append(c); esc = False; continue
+        if c == "\\" and quote != "'":
+            out.append(c); esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            out.append(c); continue
+        if c in ("'", '"'):
+            quote = c; out.append(c); continue
+        out.append(";" if c == "\n" else c)
+    return "".join(out)
+
+
+def _scan_dollar_sub(s, start):
+    depth, quote, esc = 1, "", False
+    for j in range(start + 2, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\" and quote != "'":
+            esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c; continue
+        if c == "(": depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0: return s[start + 2:j], j + 1
+    return None
+
+
+def _scan_backtick(s, start):
+    esc = False
+    for j in range(start + 1, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\":
+            esc = True; continue
+        if c == "`": return s[start + 1:j], j + 1
+    return None
+
+
+def _extract_substitutions(cmd):
+    """命令替换先抽出来递归判；外层原位留一个普通词。单引号里的替换不执行，双引号里的照常执行。"""
+    s, out, buf, quote, esc, n, i = str(cmd or ""), [], [], "", False, 0, 0
+    while i < len(s):
+        c = s[i]
+        if esc:
+            buf.append(c); esc = False; i += 1; continue
+        if c == "\\" and quote != "'":
+            buf.append(c); esc = True; i += 1; continue
+        if quote:
+            if c == quote:
+                quote = ""; buf.append(c); i += 1; continue
+            active = quote == '"' and ((c == "$" and i + 1 < len(s) and s[i + 1] == "(") or c == "`")
+            if not active:
+                buf.append(c); i += 1; continue
+        elif c in ("'", '"'):
+            quote = c; buf.append(c); i += 1; continue
+        elif not ((c == "$" and i + 1 < len(s) and s[i + 1] == "(") or c == "`"):
+            buf.append(c); i += 1; continue
+        r = _scan_dollar_sub(s, i) if c == "$" else _scan_backtick(s, i)
+        if not r: raise ValueError("unclosed command substitution")
+        inner, i = r
+        n += 1; out.append(inner); buf.append("YB_SUB_" + str(n))
+    return "".join(buf), out
+
+
+def _scan_quote(s, start):
+    """扫一对引号，返回 (原文, 去掉引号和转义后的文本, 结束下标, 双引号里有没有命令替换)。"""
+    q, raw, cooked, subst, j = s[start], [], [], False, start + 1
+    while j < len(s):
+        c = s[j]
+        if c == q: return "".join(raw), "".join(cooked), j + 1, subst
+        if q == '"' and c == "\\" and j + 1 < len(s) and s[j + 1] in '\\"$`\n':
+            raw.append(c); raw.append(s[j + 1])
+            if s[j + 1] != "\n": cooked.append(s[j + 1])
+            j += 2; continue
+        if q == '"' and (c == "`" or (c == "$" and j + 1 < len(s) and s[j + 1] == "(")): subst = True
+        raw.append(c); cooked.append(c); j += 1
+    return None
+
+
+def _ansi_cooked(raw):
+    """bash 的 $'...' 里常见的反斜杠转义。只用于判断命令词，不执行任何内容。"""
+    out, i = [], 0
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+              "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < len(raw):
+        if raw[i] != "\\" or i + 1 >= len(raw):
+            out.append(raw[i]); i += 1; continue
+        c = raw[i + 1]; i += 2
+        if c in simple: out.append(simple[c]); continue
+        if c in ("x", "u", "U"):
+            n = {"x": 2, "u": 4, "U": 8}[c]
+            digits = raw[i:i + n]
+            take = 0
+            while take < len(digits) and digits[take] in "0123456789abcdefABCDEF": take += 1
+            if take:
+                out.append(chr(int(digits[:take], 16))); i += take
+            continue
+        if c in "01234567":
+            digits = c + raw[i:i + 2]
+            take = 1
+            while take < 3 and take < len(digits) and digits[take] in "01234567": take += 1
+            out.append(chr(int(digits[:take], 8))); i += take - 1; continue
+        if c == "c" and i < len(raw):
+            out.append(chr(ord(raw[i].upper()) & 0x1f)); i += 1; continue
+        out.append(c)
+    return "".join(out)
+
+
+def _scan_parameter(s, start):
+    """${...} 的内容。这里只为继续往里找命令替换，不按 shell 求值。"""
+    depth, quote, esc = 1, "", False
+    for j in range(start + 2, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\" and quote != "'":
+            esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c; continue
+        if c == "{": depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0: return s[start + 2:j], j + 1
+    return None
+
+
+def _lex_shell(cmd):
+    """把一条 shell 文本拆成词。返回 (本层词, 分隔符, 引号/替换里的文本, 有没有命令替换)；只取词形，不执行。"""
+    s, words, ops, nested, cur, i = str(cmd or ""), [], [], [], [], 0
+    started, substitution = False, False
+
+    def endword():
+        nonlocal cur, started
+        if started: words.append("".join(cur))
+        cur, started = [], False
+
+    while i < len(s):
+        c = s[i]
+        if c in " \t\r": endword(); i += 1; continue
+        if c == "\n": endword(); ops.append(";"); i += 1; continue
+        if c == "#" and not started:
+            j = s.find("\n", i + 1); i = len(s) if j < 0 else j; continue
+        if c in ";&|(){}":
+            endword(); ops.append(c); i += 1; continue
+        if c in "<>":
+            endword(); ops.append(c)
+            if i + 1 < len(s) and s[i + 1] == "(":
+                r = _scan_dollar_sub(s, i)   # <(...) / >(...) 和 $(...) 的括号形状相同
+                if not r: raise ValueError("unclosed process substitution")
+                inner, i = r; nested.append(inner); substitution = True; continue
+            i += 1; continue
+        if c == "\\":
+            if i + 1 >= len(s): raise ValueError("dangling backslash")
+            if s[i + 1] == "\n": i += 2; continue
+            cur.append(s[i + 1]); started = True; i += 2; continue
+        if c in ("'", '"') or (c == "$" and i + 1 < len(s) and s[i + 1] in ("'", '"')):
+            ansi, qpos = c == "$" and s[i + 1] == "'", i + 1 if c == "$" else i
+            r = _scan_quote(s, qpos)
+            if not r: raise ValueError("unclosed quote")
+            raw, cooked, end, qsub = r
+            if ansi:
+                cooked = _ansi_cooked(raw); nested.append(cooked)
+            nested.append(raw); cur.extend(cooked); started = True; substitution = substitution or qsub; i = end; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+            r = _scan_dollar_sub(s, i)
+            if not r: raise ValueError("unclosed command substitution")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        if c == "`":
+            r = _scan_backtick(s, i)
+            if not r: raise ValueError("unclosed command substitution")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "{":
+            r = _scan_parameter(s, i)
+            if not r: raise ValueError("unclosed parameter expansion")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        cur.append(c); started = True; i += 1
+    endword()
+    return words, ops, nested, substitution
+
+
+def shell_words_recursive(cmd, depth=0):
+    """整层命令的词；引号里的内容按 shell 文本再拆一遍，替换里的命令也递归拆。"""
+    if depth > 8: raise ValueError("shell quoting is nested too deeply")
+    words, ops, nested, substitution = _lex_shell(cmd)
+    out = list(words)
+    for text in nested:
+        if text: out.extend(shell_words_recursive(text, depth + 1)[0])
+    return out, ops, substitution
+
+
+def simple_echo_or_printf(cmd):
+    """整条命令是不是只有 echo/printf 和它的重定向：没有管道、分号、子命令或替换。切不开时报错，由调用方按命中处理。"""
+    words, ops, _nested, substitution = _lex_shell(cmd)
+    if substitution or any(c not in "<>" for c in ops): return False
+    return bool(words) and words[0] in ("echo", "printf")
+
+
+def _prefix_parts(prefix):
+    try: return shlex.split(prefix)
+    except ValueError: return [x for x in prefix.split() if x]
+
+
+def _command_word_is(word, prefix):
+    return bool(prefix) and (word == prefix or word.endswith("/" + prefix))
+
+
+def strict_shell_rule_match(spec, cmd):
+    """非 Claude harness 的 shell 前缀规则：整条命令拆词后任何位置命中都算；简单 echo/printf 是唯一例外。"""
+    if not spec.endswith(":*"): return shell_rule_match(spec, cmd)
+    prefix = spec[:-2]
+    try:
+        simple = simple_echo_or_printf(cmd)
+        words, _ops, _substitution = shell_words_recursive(cmd)
+    except ValueError: return True   # 切不开时 shell 拒绝规则按命中处理：失败关闭
+    if simple: return False
+    parts = _prefix_parts(prefix)
+    if not parts: return False
+    if len(parts) == 1: return any(_command_word_is(x, parts[0]) for x in words)
+    n = len(parts)
+    return any(_command_word_is(words[i], parts[0]) and words[i + 1:i + n] == parts[1:] for i in range(0, len(words) - n + 1))
+
+
+_ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def _skip_assignments(words):
+    i = 0
+    while i < len(words) and _ASSIGN_WORD.match(words[i] or ""): i += 1
+    return i
+
+
+def _strip_control(words):
+    w = list(words)
+    while w and w[0] in ("then", "do", "else", "elif", "if", "while", "until"): w = w[1:]
+    return w
+
+
+def _launcher_inner(words):
+    """会另外起一条命令的常用外壳：time/nohup/timeout/sudo/xargs/env、sh -c、eval。返回候选下标和要递归拆的命令串。"""
+    if not words: return [], []
+    cmd, idx, nested = os.path.basename(words[0]), [], []
+
+    def add(i):
+        if 0 <= i < len(words): idx.append(i)
+
+    if cmd in ("nohup", "exec", "command", "builtin"):
+        add(1)
+    elif cmd == "time":
+        i = 1
+        while i < len(words) and words[i].startswith("-"): i += 1
+        add(i)
+    elif cmd == "timeout":
+        i, takes = 1, {"-k", "--kill-after", "-s", "--signal"}
+        while i < len(words) and words[i].startswith("-"):
+            opt = words[i]; i += 1
+            if opt in takes and i < len(words): i += 1
+        if i < len(words): i += 1
+        add(i)
+    elif cmd == "sudo":
+        i, takes = 1, {"-u", "-g", "-h", "-p", "-C", "-T", "-R", "-D", "-U", "-P"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            if _ASSIGN_WORD.match(x): i += 1; continue
+            break
+        add(i)
+    elif cmd == "xargs":
+        i, takes = 1, {"-a", "-d", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "-P", "-s", "-S",
+                       "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("--") and "=" in x: i += 1; continue
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            break
+        add(i)
+    elif cmd == "env":
+        i, takes = 1, {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("--") and "=" in x: i += 1; continue
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            if _ASSIGN_WORD.match(x): i += 1; continue
+            break
+        add(i)
+    elif cmd in ("sh", "bash", "dash", "zsh", "ksh") and "-c" in words:
+        k = words.index("-c")
+        if k + 1 < len(words): nested.append(words[k + 1])
+    elif cmd == "eval" and len(words) > 1:
+        nested.append(" ".join(words[1:])); idx.append(1)
+    return idx, nested
+
+
+def _command_variants(part):
+    """一个 shell 片段的候选命令头：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。"""
+    out, nested = [], []
+
+    def add(words):
+        text = " ".join(words).strip()
+        if text and text not in out: out.append(text)
+
+    def launchers(words):
+        idx, inner = _launcher_inner(words)
+        for k in idx: add(words[k:])
+        nested.extend(inner)
+
+    if not part: return out, nested
+    add(part)
+    w = _strip_control(part)
+    if w != part: add(w)
+    launchers(w)
+    i = _skip_assignments(w)
+    if i:
+        add(w[i:]); launchers(w[i:])
+    return out, nested
+
+
+def shell_segments(cmd, depth=0):
+    """shell 命令拆成候选命令头。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
+    if depth > 8: raise ValueError("command substitution is nested too deeply")
+    masked, substitutions = _extract_substitutions(cmd)
+    try:
+        lex = shlex.shlex(_newline_masked(masked), posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError as e:
+        raise ValueError("shell command cannot be segmented safely") from e
+    parts, cur = [], []
+    for tok in tokens:
+        if tok in ("{", "}") or (tok and all(c in ";&|()" for c in tok)):
+            if cur: parts.append(cur); cur = []
+        else:
+            cur.append(tok)
+    if cur: parts.append(cur)
+    out = []
+
+    def add(text):
+        if text and text not in out: out.append(text)
+
+    for part in parts:
+        variants, nested = _command_variants(part)
+        for text in variants: add(text)
+        for text in nested + substitutions:
+            for x in shell_segments(text, depth + 1): add(x)
+        substitutions = []
+    return out
+
+
+def shell_rule_match(spec, cmd):
+    """shell 规则逐段判：复合命令里任何一段命中都算命中；切不开按命中处理（拒绝规则失败关闭）。"""
+    import fnmatch
+    try: segments = shell_segments(cmd)
+    except ValueError: return True   # 切不开时 shell 拒绝规则按命中处理：失败关闭
+    if spec.endswith(":*"):
+        prefix = spec[:-2]
+        return any(x.startswith(prefix) for x in segments)
+    if "*" in spec: return any(fnmatch.fnmatchcase(x, spec) for x in segments)
+    return any(x == spec for x in segments)
+
+
+def rule_spec_judgable(cap, spec):
+    """这条带参数的规则能不能在中立事件上判。路径类能力的 fnmatch 和 shell 前缀能判；domain 这类没有中立目标语义的规则判不了。"""
+    if not spec: return True
+    if cap == "shell.exec": return True
+    return cap in PATH_RULE_CAPS
+
+
+def rule_match(rule, cap, ti, cwd, strict_shell=False):
+    """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; non-Claude shell prefixes apply to every shell word."""
+    pc = _pc()
+    if not pc: return False
+    rcaps, spec = pc.permission_rule_caps(rule)
+    if cap not in rcaps: return False
+    if not spec: return True
+    import fnmatch
+    if cap == "shell.exec":
+        if not strict_shell: return False   # Claude 的 Bash 规则由原生 permissions 判，钩子层保持主干行为
+        cmd = str((ti or {}).get("command") or (ti or {}).get("CommandLine") or "")
+        return strict_shell_rule_match(spec, cmd)
+    paths = event_paths(ti or {}, cwd)
+    expanded = os.path.expanduser(spec)
+    if expanded.startswith("//"): expanded = expanded[1:]
+    variants = {expanded, os.path.realpath(expanded)}
+    if expanded.endswith(os.sep + "**"):
+        variants.add(expanded[:-3].rstrip(os.sep) or os.sep)
+        variants.add(os.path.realpath(expanded[:-3].rstrip(os.sep) or os.sep))
+    return any(fnmatch.fnmatchcase(p, x) or p == x for p in paths for x in variants)
+
+
+def workflow_roots(cfg, inst):
+    """实例和各项目配置的工作流 skill 根。相对路径按实例目录解释；内置/特殊名字不产生文件根。"""
+    vals = [(cfg.get("team") or {}).get("workflow")]
+    pj = os.path.join(inst, "state", "projects.json")
+    if os.path.isfile(pj):
+        try:
+            with open(pj, encoding="utf-8") as f: projects = json.load(f)
+        except Exception as e:
+            raise ValueError("projects.json is unreadable") from e
+        if isinstance(projects, dict): vals += [(v or {}).get("workflow") for v in projects.values() if isinstance(v, dict)]
+    out = []
+    for v in vals:
+        if not isinstance(v, str) or not v.strip() or v.strip() in tr("scope.workflow_specials").split("|"): continue
+        w = os.path.expanduser(v.strip())
+        if not os.path.isabs(w): w = os.path.join(inst, w)
+        w = w.rstrip(os.sep) or os.sep
+        out.append(os.path.dirname(w) if w.endswith(".md") else w)
+    return out
+
+
+def extra_denied(cap, ti, cwd, cfg, failclosed=True, strict_shell=False):
+    """实例 deny_extra。规则和本次能力无关才跳过；非 Claude harness 有关但判不了时整个能力拒，Claude 的这类规则交给原生权限判。"""
+    pc = _pc()
+    if not pc: return True
+    for rule in cfg.get("deny_extra") or []:
+        if not isinstance(rule, str): continue
+        rcaps, spec = pc.permission_rule_caps(rule)
+        if cap not in rcaps: continue
+        if cap == "shell.exec" and not strict_shell: continue   # Claude 的 Bash deny 已由原生 permissions 判；这里不加新口径
+        if not rule_spec_judgable(cap, spec):
+            if failclosed: return True
+            continue
+        if rule_match(rule, cap, ti, cwd, strict_shell=strict_shell): return True
+    return False
+
+
+def read_boundary_ok(p, sc, cwd, cfg):
+    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
+    return any(under(p, x) for x in roots if isinstance(x, str) and x)
+
+
+def request_scope_ok(sc, cwd, cfg):
+    """Devin request_scope 是一次性边界申请：按目标路径的读/写边界现判，不留下永久放行。"""
+    ti = data.get("tool_input") or {}
+    paths = event_paths(ti, cwd)
+    if not paths: return False
+    if tool in WRITE:
+        roots = [cwd, sc.get("repo") or ""]
+    else:
+        roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
+    return all(any(under(p, x) for x in roots if isinstance(x, str) and x) for p in paths)
+
+
+def review_scope(sc):
+    caps = set(scope_caps(sc))
+    legacy = sc.get("tools")
+    if isinstance(legacy, list) and set(legacy) == {"Read", "Grep", "Glob"}: return True
+    return bool(caps) and caps == {"fs.read.file", "fs.search.content", "fs.search.path"}
+
+
+def default_native_allowed(sc):
+    """默认范围下，非 Claude harness 只放映射表内、caps * 覆盖的能力；表外名字拒。Claude 默认成员不在这里收窄。"""
     pc, harness = _pc(), scope_harness(sc)
-    if not pc or not harness: return True   # 没有非 Claude 标记：不是这条规则管的对象，调用方按 Claude 原行为放
-    cap = pc.capability_of(harness, tool)
-    if not cap and harness in ("agy", "devin", "pi"):
-        claude_cap = pc.capability_of("claude", tool)
-        if claude_cap and claude_cap != pc.INTERNAL_PLAN and pc.mapping_state(harness, claude_cap) == "tools": cap = claude_cap
-    if cap == pc.INTERNAL_PLAN: return True
+    if not pc or not harness: return True
+    cap = event_capability(harness)
+    if cap == pc.INTERNAL_PLAN: return is_internal(cap)
     if not cap: return False
-    caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))   # 只在 is_default_scope 核过 caps/catalog 后调用；词表形状坏了就抛给失败关闭外壳
+    caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
     return cap in caps and pc.mapping_state(harness, cap) == "tools"
 
 
-def allowed_tools(sc):
-    """这份权限范围放行的工具名（Claude 形状）。旧文件写 tools（null 当没写）；v2 文件只写 caps（原子能力）时按冻结的词表翻回 Claude 名，
-    词表版本没登记、能力不在词表里就让钩子兜底拦下。caps 是 * 的不在这里展开：* 只属于默认范围，上面已经放过；走到这里的 * 是形状不对的文件。"""
-    if "tools" in sc:
-        return [] if sc["tools"] is None else sc["tools"]
-    caps, catalog = sc.get("caps"), sc.get("caps_catalog")
-    pc = _pc()
-    if caps == "*" or pc is None: return []
-    return [n for cap in pc.expand_caps(caps, catalog) for n in pc.HARNESS_MAP["claude"].get(cap) or ()]
-
-
 sched, path = os.environ.get("FCB_SCHEDULE"), os.environ.get("FCB_SCOPE")
+sc = {}
+if sched or path:
+    try:
+        with open(path) as f: sc = json.load(f)
+    except Exception:
+        block("定时任务的范围文件读不了，这一轮什么工具都不放。")
+
+pc = _pc()
+harness = scope_harness(sc)
+cap = event_capability(harness)
+ti = data.get("tool_input") or {}
+cwd = data.get("cwd") or os.getcwd()
+cfg = config()
+inst = instance_root(cfg)
+paths = event_paths(ti, cwd)
+
+WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"}
+
+
+def instance_policy():
+    """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。"""
+    if not paths: return
+    if any(private_shape(p, cfg, inst) for p in paths): block(tr("scope.instance_path"))
+    if cap in WRITE_CAPS or tool in WRITE:
+        if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
+        if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
+
+
+# 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
+instance_policy()
+if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
+
 if not sched and not path:
     sys.exit(0)
-try:
-    with open(path) as f: sc = json.load(f)
-except Exception:
-    block("定时任务的范围文件读不了，这一轮什么工具都不放。")
-default_restrict = ""
 if not sched and is_box_spec(sc):
-    sys.exit(0)   # 不是权限范围：升级前已经在跑的任务不用重启，进程环境里撤不掉的 FCB_SCOPE 也不再当成空的工具白名单
-if not sched and is_default_scope(sc):
-    if default_native_allowed(sc, tool):
-        sys.exit(0)   # Claude 原行为放行；非 Claude 的映射表内原生工具也放行
-    default_restrict = scope_harness(sc)   # 表外名字继续往下走，但不能借 ALWAYS、MCP 或 Claude 白名单逃生
-allow = allowed_tools(sc)
-READS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
-if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）：不进服务的沙箱，读路径按成员的范围核（项目、工作树、获批的路径）
-    ti, cwd = data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
-    cand = [str(ti.get("file_path") or ti.get("path") or ti.get("notebook_path") or cwd)]
-    if tool in ("Grep", "Glob"):   # 搜索工具的参数名各家不一样（directory、search_path…）：凡是像路径的值都核，Glob 的模式取通配符之前那一段；Grep 的搜索词不算路径
-        skip = ("pattern", "regex", "query") if tool == "Grep" else ()
-        for k, v in ti.items():
-            if k in skip or not isinstance(v, str): continue
-            v = re.split(r"[*?\[{]", v)[0]
-            if v.startswith(("/", "~")) or ".." in v.split("/"): cand.append(v)
-    roots = [os.path.realpath(os.path.expanduser(x)) for x in [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) if x]
-    for p in (os.path.realpath(os.path.join(cwd, os.path.expanduser(c))) for c in cand):
-        if any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots): continue
-        block(f"{p} 不在这个成员的读范围里（项目、工作树和主人批过的路径）。要读，让上级用 tasks.py member --do set --read 申请。")
-if (tool in ALWAYS or tool.startswith("mcp__") or tool in allow) and not default_restrict:
-    sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦；非 Claude 默认范围的表外名字不走这个口子
+    sys.exit(0)
 
+if is_internal(cap):
+    if not internal_shape_ok(): block(tr("scope.command_status_shape"))
+    sys.exit(0)
 
+# 服务通道命令在实例策略之后、能力白名单之前放行；形状差一点都不算。
 # 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
 # 不然这一轮必然“没交回结局”判失败。只放一条单独的、本实例 tasks.py 的这几个子命令，标准输入只认引号包住结束标记的 heredoc（不展开），
 # 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
@@ -163,6 +759,47 @@ def control_cmd(cmd, cwd):
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
     sys.exit(0)
-who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"   # 箱里读不到成员表：名字由服务开工时写进范围文件
-block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(allow) or '空'}）。"
-      "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")
+
+if pc and cap == pc.SCOPE_EXPAND:
+    if not request_scope_ok(sc, cwd, cfg): block(tr("scope.request_outside"))
+    sys.exit(0)
+
+# Claude 的默认成员保持升级前行为：默认范围不做成员级工具白名单和读边界。
+if not sched and is_default_scope(sc) and not harness:
+    sys.exit(0)
+
+if not sched and is_default_scope(sc):
+    deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
+    if pc and cap and cap in pc._deny_capabilities(deny_src): block(tr("scope.role_deny", cap=cap))
+    if not default_native_allowed(sc): block(tr("scope.unmapped_default", harness=harness, tool=native_tool))
+    sys.exit(0)
+
+if harness and cap:
+    state = pc.mapping_state(harness, cap) if cap in pc.CAPS_V1 else "none"
+    if state != "tools": block(tr("scope.not_wired", harness=harness, tool=native_tool))
+
+if not cap:
+    block(tr("scope.unknown_tool", tool=native_tool))
+
+deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
+if pc and cap in pc._deny_capabilities(deny_src):
+    block(tr("scope.role_deny", cap=cap))
+
+if review_scope(sc) and cap not in ("fs.read.file", "fs.search.content", "fs.search.path", "fs.search.list"):
+    block(tr("scope.review_deny", cap=cap))
+
+caps = set(scope_caps(sc))
+if cap == "mcp.use":
+    if "mcp.use" not in caps: block(tr("scope.mcp_deny"))
+    sys.exit(0)   # 具体服务器仍由 mcp_guard 按范围名单判定
+
+if cap not in caps:
+    who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"
+    block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sorted(caps)) or '空'}）。"
+          "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")
+
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
+    for p in paths:
+        if not read_boundary_ok(p, sc, cwd, cfg): block(tr("scope.read_boundary"))
+
+sys.exit(0)
