@@ -483,7 +483,7 @@ LEGACY = {
     ('app/agents.py', 'summary', 'spawn', 'cmd'): (1, WRAP + '：智能体的命令由适配器的 command() 拼，别家是 bin() 的真实路径，Claude ' + CLAUDE),
     ('app/bridge_ambient.py', 'cc_run', 'spawn', 'cmd'): (1, WRAP + '：两处调用都是 br.base_cmd()；' + CLAUDE),
     ('app/bridge_channels.py', 'wecom_loop', 'spawn', 'node'): (1, BY_NAME),
-    ('app/channels/feishu.py', 'lark_cli', 'spawn', 'lark-cli'): (1, BY_NAME),   # 服务里的发送和不在服务里的看门狗都经这一处
+    ('app/channels/base.py', 'im_cli', 'spawn', 'exe'): (1, WRAP + '；同一个入口两种调用：feishu.lark_cli 给字面量 lark-cli（服务里的发送和不在服务里的看门狗），wecom.wecom_cli 给字面量 wecom-cli（只有不在服务里的看门狗）；' + BY_NAME),
     ('app/bridge_channels.py', 'feishu_loop', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/bridge_channels.py', 'feishu_task_loop', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/bridge_perms.py', 'event_loop', 'spawn', 'lark-cli'): (1, BY_NAME),

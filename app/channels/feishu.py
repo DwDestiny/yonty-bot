@@ -6,15 +6,14 @@ Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按�
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
         往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支。
-        起真 lark-cli 的只有本模块的 lark_cli 一处：服务里的发送和不在服务里的看门狗（tell_owner_standalone）都经它
+        按名字起 lark-cli 的只有本模块的 lark_cli 一处（实际起在 base.im_cli）：服务里的发送和不在服务里的看门狗（tell_owner_standalone）都经它
 """
 
 import json
 import secrets
-import subprocess
 import time
 
-from .base import Caps, Channel, question_text
+from .base import Caps, Channel, question_text, im_cli
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
 # 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
@@ -33,9 +32,9 @@ PERM_CARD_CHARS = 6000   # 权限卡片正文超过这个数发文字，主人�
 
 
 def lark_cli(args, stdin=None, timeout=60):
-    """起一条真 lark-cli 命令，全仓只在这里按名字起它来发消息、调接口：服务里的发送经 host 的 lark 转到这里，
+    """起一条真 lark-cli 命令，按名字起它的入口只有这里（实际起在 base.im_cli）：服务里的发送经 host 的 lark 转到这里，
     服务不在时的看门狗（单独的进程，没有 bridge）也用它。"""
-    return subprocess.run(["lark-cli", *args], input=stdin, capture_output=True, text=True, timeout=timeout)
+    return im_cli("lark-cli", args, stdin, timeout)
 
 
 class FeishuChannel(Channel):

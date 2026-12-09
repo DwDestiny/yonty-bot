@@ -1,16 +1,24 @@
-"""企业微信渠道对象：能力表，回复、往会话发、私聊主人、thinking 流的实现。
+"""企业微信渠道对象：能力表，回复、往会话发、私聊主人、thinking 流的实现，以及不在服务里的提醒。
 
-Input:  bridge 模块（host）；底层传输是 host 上的 wecom_send（往 wecom_gateway.mjs 的 stdin 写指令）；给人看的文字取 host.tasks.tr
-Output: WecomChannel
+Input:  bridge 模块（host）；底层传输是 host 上的 wecom_send（往 wecom_gateway.mjs 的 stdin 写指令）；给人看的文字取 host.tasks.tr；
+        不在服务里的看门狗只拿实例配置（channels.wecom.owner_userid），起 wecom-cli
+Output: WecomChannel、wecom_cli
 Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / reply / send）形状不变，拼在这里；
         收不收、会话键（带 wx: 前缀）、主人身份、读不了前文、钩子环境写 wecom，都从基类的能力表来；私聊的聊天 ID 就是主人 ID；
-        host 上的名字全部调用时现取，测试加载后替换仍能生效
+        host 上的名字全部调用时现取，测试加载后替换仍能生效。
+        按名字起 wecom-cli 的只有本模块的 wecom_cli 一处（实际起在 base.im_cli）：只有不在服务里的看门狗（tell_owner_standalone）用它
 """
 
 import json
 import re
 
-from .base import Caps, Channel
+from .base import Caps, Channel, im_cli
+
+
+def wecom_cli(args, stdin=None, timeout=60):
+    """起一条真 wecom-cli 命令，按名字起它的入口只有这里（实际起在 base.im_cli）：服务里的发送走网关的 stdin，
+    只有服务不在时的看门狗（单独的进程，没有 bridge）用它。"""
+    return im_cli("wecom-cli", args, stdin, timeout)
 
 
 class WecomChannel(Channel):
@@ -92,3 +100,15 @@ class WecomChannel(Channel):
         ev = {"type": "sent", "ref": ref, "ok": ok}
         if error: ev["error"] = error
         return self.host.wecom_sent(ev)
+
+    @classmethod
+    def tell_owner_standalone(cls, cfg, msg):
+        """服务进程不在时提醒主人（定时器起的看门狗）：网关随服务一起停了，改起 wecom-cli 以机器人身份往主人的单聊发一条 markdown。
+        机器人只能主动发给最近有过往来的会话（docs/wecom.md 第 3 节）：先查和主人的单聊在不在，在才发。
+        没配主人、单聊不在列表里返回 False；发出去了（wecom-cli 退出码 0）才返回 True，不然看门狗记成“提醒过”，下一拍就不重试了。"""
+        uid = (((cfg or {}).get("channels") or {}).get(cls.name) or {}).get("owner_userid")
+        if not uid: return False
+        sessions = json.loads(wecom_cli(["message", "aibot", "sessions", "list"]).stdout).get("sessions") or []
+        if not [s for s in sessions if s.get("chat_type") == "single" and s.get("chat_id") == uid]: return False
+        body = {"chat_id": uid, "markdown": {"content": msg}}
+        return wecom_cli(["message", "aibot", "send", "--json", json.dumps(body, ensure_ascii=False)]).returncode == 0

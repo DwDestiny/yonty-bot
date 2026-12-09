@@ -835,7 +835,8 @@ def _channels():
 
 
 def tell_owner(cfg, msg):
-    """服务不在时提醒主人：问渠道层哪家渠道能在服务外单独发（飞书能；企微的网关随服务一起停了，发不了）。不再在这里直接起 lark-cli。"""
+    """服务不在时提醒主人：问渠道层哪家渠道能在服务外单独发（飞书起 lark-cli；企微启用了且配了主人就起它自己的命令行；都不行返回 False）。
+    看门狗是定时器单独起的进程、没有 bridge：登记表按路径加载（_channels），各渠道对象按实例配置自己判断。不再在这里直接起 lark-cli。"""
     pkg = _channels()
     return bool(pkg and pkg.tell_owner_standalone(cfg, msg))
 

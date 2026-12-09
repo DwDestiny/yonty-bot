@@ -153,7 +153,7 @@ def start(stopping):
 
 def tell_owner_standalone(cfg, msg):
     """服务进程之外（定时器起的看门狗）提醒主人：不绑 bridge，按登记表的顺序问哪家渠道能在服务外单独发，第一家能发的发。
-    实例配置里有主人的飞书 ID 就发得出去（和迁移前的看门狗一样，不看飞书开没开）；都发不了返回 False。"""
+    飞书按主人的飞书 ID 起 lark-cli（不看飞书开没开）；企微起了、配了主人就起 wecom-cli 往主人的单聊发。都发不了返回 False。"""
     return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS)
 
 
