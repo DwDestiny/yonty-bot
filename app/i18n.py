@@ -1752,8 +1752,44 @@ PROTOCOL_ALIASES = {
         "question_aux": {"zh": [], "en": ["is", "are", "am", "do", "does", "did", "can", "could", "should", "would", "have", "has"], "legacy": []},
         "continue_any": {"zh": ["继续", "接着干", "接着做", "继续做"], "en": ["continue", "go ahead", "carry on", "go on", "keep going"], "legacy": []},
         "work_extra": {"zh": ["补一下", "补充", "优化", "更新", "改成", "换成", "删掉", "删除", "实现"], "en": ["update"], "legacy": []},
-        "progress_ask": {"zh": ["进度", "进展", "状态", "到哪", "做完", "做好", "搞完", "搞定", "弄完", "完成", "好了吗", "好了没"], "en": ["progress", "status", "how far", "done", "finish", "finished", "complete", "completed"], "legacy": []},
-        "history_ask": {"zh": ["聊", "上次", "之前", "刚才", "记录", "说过", "说到", "跟我说", "讨论", "沟通", "对话"], "en": ["chat", "chatted", "talked", "talk", "said", "told", "before", "last time", "history", "record", "conversation"], "legacy": []},
+        # 只问进度的封闭短句表（tasks_quota.owner_asks_progress）：去掉成员名前缀、称呼、语气词和标点以后，整句是这里的一句，服务才替成员答进度；
+        # 句子里还有别的内容（问原因、问设计、问历史、追加指令、要东西）的一律整句送成员。progress_ask / progress_ask_mark 的每一条是整句的正则写法，
+        # progress_head / progress_tail 是句子两头可以带的称呼和语气词。中英都只收问进度/状态的写法，宁可多送，不许吞话。
+        "progress_ask": {
+            "zh": [
+                "(?:现在|目前|当前|如今|这会儿|这会|眼下|到现在|到目前|到现在为止)(?:到底|究竟)?(?:什么|啥)?(?:进展|进度|状态|情况)(?:怎么样|咋样|如何|怎样|咋|什么样|是什么)?(?:了)?",
+                "(?:到底|究竟)?(?:什么|啥)?(?:进展|进度|状态|情况)(?:到底|究竟)?(?:怎么样|咋样|如何|怎样|咋|什么样|是什么)(?:了)?",
+                "(?:现在|目前|当前|到现在|到底|究竟)?(?:做到|到|进行到|走到|干到|推进到)(?:哪|哪里|哪儿|哪一步|哪步|什么地步|什么程度|什么阶段|什么位置)(?:了)?",
+                "(?:现在|目前|到底|究竟)?(?:任务|活|这活|那活|这个|那个|它|这事|那事|这个任务|那个任务)?(?:做|搞|弄|整|写|改|修|测|跑|处理|合并)?(?:完|好)(?:了吗|了没|了没有|没|吗|了么|么|不|了啊|了呀|了呢)",
+                "(?:现在|目前|到底|究竟)?(?:任务|活|这活|那活|这个|那个|它|这事|那事|这个任务|那个任务)?(?:完成|搞定|弄完|做完|做好|搞完|搞好|弄好|整完)(?:了吗|了没|了没有|没|吗|了么|么|不)",
+                "(?:现在|目前|当前|到底|究竟)?(?:怎么样|咋样|怎么样了|咋样了|如何了|什么情况|啥情况|个什么情况)",
+                "(?:有没有|有无)(?:新|新的|什么|什么新)?(?:进展|进度|消息|更新|突破)(?:吗|没|么|了没|没有|了没有)?",
+                "有(?:新|新的|什么)?(?:进展|进度|消息|更新|突破)(?:吗|没|么|了没|没有|了没有)",
+            ],
+            "en": [
+                "(?:is|are) (?:it|this|that|they|everything|all|the (?:task|branch|work|job|pr|mr|change|fix|patch|build|test|merge)) (?:done|finished|complete(?:d)?)(?: yet)?",
+                "(?:have|has) (?:you|they|it|we) (?:finished|completed|done)(?: (?:it|this|that|them|yet|already))?",
+                "are you (?:done|finished|there yet)(?: yet)?",
+                "what(?:'s|’s| is) (?:the |its |their )?(?:progress|status|state|update|story)",
+                "how far along(?: (?:are you|is it|are things|have you (?:gotten|got|gone)))?",
+                "status|progress|update",
+                "any (?:progress|news|update|luck|change)s?(?: yet)?",
+                "how(?:'s|’s| is) (?:it|everything|this|that|work|things|the (?:task|branch|work|fix)) going(?: so far)?",
+                "how(?:'s|’s| is) it coming(?: along)?",
+                "where (?:are you|are we|are things|do (?:you|we) stand|does it stand)",
+            ],
+            "legacy": [],
+        },
+        "progress_ask_mark": {
+            "zh": [
+                "(?:现在|目前|到底|究竟)?(?:任务|活|这活|那活|这个|那个|它|这事|那事)?(?:做|搞|弄|整|写|改|修|测|跑|处理|合并)?(?:完|好)(?:了)?",
+                "(?:任务|活|这个|那个|它)?(?:搞定|完成|弄完|做完|做好|搞完|收工)(?:了)?",
+            ],
+            "en": ["done|finished|complete(?:d)?|all done|done yet|all set"],
+            "legacy": [],
+        },
+        "progress_head": {"zh": ["那个", "那个啥", "嗯", "呃", "唉", "哎", "对了", "请问", "请问一下", "问下", "问一下", "想问下", "想问一下", "想问问", "问问", "老铁", "兄弟", "哥们", "亲", "大佬", "大神", "老哥", "大哥"], "en": ["hey", "hi", "hello", "so", "um", "uh", "umm", "ok", "okay", "quick question", "just wondering", "excuse me"], "legacy": []},
+        "progress_tail": {"zh": ["啊", "呀", "呢", "吧", "哈", "啦", "嘛", "哦", "呗", "咧", "嘞"], "en": ["please", "pls", "plz", "thanks", "thank you", "thx", "now", "there", "buddy"], "legacy": []},
     },
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []},

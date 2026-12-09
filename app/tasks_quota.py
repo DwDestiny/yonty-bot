@@ -247,14 +247,37 @@ def owner_intent(text):
     return INTENT_CONTINUE
 
 
+_ASK_PUNCT = r"[，,、。．.!！~～…\s]*"
+
+
+def _ask_re(mark=False):
+    """只问进度的封闭短句表，每一条和称呼、语气词都在 i18n 的 budget_intent 里，代码里不另写一份。
+    整句 = 可选的“名字：”前缀 + 若干开头的称呼/语气词 + 表里的一句 + 若干句尾的语气词 + 标点；问号只许出现在最后。
+    mark=True 取 progress_ask_mark 那几句（“做完了？”）：它们本身是陈述的说法，带问号才算问，由调用处看匹配到的整句里有没有问号。"""
+    on = lambda ident, lang: tk.i18n.aliases("budget_intent", ident, lang)
+    zh = lambda ident: "|".join(on(ident, "zh"))
+    en = lambda ident: "|".join(r"\b(?:" + x + r")\b" for x in on(ident, "en"))
+    heads = [re.escape(w) for w in on("progress_head", "zh")] + [r"\b" + re.escape(w) + r"\b" for w in on("progress_head", "en")]
+    tails = [re.escape(w) for w in on("progress_tail", "zh")] + [r"\b" + re.escape(w) + r"\b" for w in on("progress_tail", "en")]
+    row = "progress_ask_mark" if mark else "progress_ask"
+    sep = r"[\s，,、：:]*"
+    return re.compile(r"(?:(?:[^\s:：，,。！？!?]{1,20})\s*[：:，,]\s*)?"   # 成员名前缀（“Max：现在做到哪了”），可省略
+                      + r"(?:" + sep + r"(?:" + "|".join(heads) + r")" + sep + r")*"
+                      + r"(?:" + zh(row) + "|" + en(row) + r")"
+                      + r"(?:" + sep + r"(?:" + "|".join(tails) + r"))*"
+                      + _ASK_PUNCT + r"(?:[?？]+" + _ASK_PUNCT + r")?", re.I)   # 问号只许在最后一句的末尾：句中带问号的（做完了吗？做完就合并）整句对不上
+
+
 def owner_asks_progress(text):
-    """主人这句话是不是只问任务的进度/状态（进展、到哪了、做完没有这一类）：服务替成员答的只有这一种，三处入口（成员直达、引用回复、短名#N）都只认它。
-    “只是问”里其余的都不拦：问内容（为什么这么改）、问历史（之前我们聊了什么、你上次跟我说到哪了）、要它读记录的，一律原样送给成员。
-    问历史的句子会带进度词（上次跟我说到哪了）：先看是不是在问聊过的内容，再看有没有进度词。"""
+    """主人这句话是不是整句只问任务的进度/状态：服务替成员答的只有这一种，三处入口（成员直达、引用回复、短名#N）都只认它。
+    去掉成员名前缀、称呼、语气词和标点以后，整句落在 i18n 的封闭短句表里才算（进展怎么样、做到哪了、做完了吗/没、好了没、搞定没、现在什么情况，含无标点的写法）。
+    句子里只要还有别的内容（问原因、问设计、问历史、追加指令、要东西），一律整句送成员，不截、不拆：宁可多送，不许吞话。
+    “做完了”这种不带问号的说法是陈述，不算问；带了问号（做完了？）才算。不看 owner_intent：“好了没”“搞定没”在那边是“继续”，在这里照样只问进度。"""
     s = (text or "").strip()
-    if not s or tk.owner_intent(s) != INTENT_QUESTION: return False
-    if re.search(_phrase_re("history_ask"), s, re.I): return False
-    return bool(re.search(_phrase_re("progress_ask"), s, re.I))
+    if not s: return False
+    if _ask_re().fullmatch(s): return True
+    m = _ask_re(mark=True).fullmatch(s)
+    return bool(m and ("?" in m.group(0) or "？" in m.group(0)))
 
 
 def _continue_intent(text):
