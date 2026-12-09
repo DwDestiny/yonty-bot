@@ -2094,7 +2094,7 @@ def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
     return None
 
 
-def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None):
+def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title=""):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
     gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
@@ -2148,7 +2148,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
     origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
-    t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
+    t = fire(tk, m, " ".join((title or text).split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
     if not t:
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
         return "unusable", None, f"没叫醒 {shown}：{why}"

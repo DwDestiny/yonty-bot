@@ -403,7 +403,7 @@ def handover(ev, result, errs=None):
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta)
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, title=" ".join(memo.split())[:20])
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
