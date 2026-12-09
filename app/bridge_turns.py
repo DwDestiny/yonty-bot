@@ -844,13 +844,17 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
     为什么动这个：5.3.0 以前按类型分批（转交先于管任务），同一轮先写取消再写转交时，转交先进收件箱，取消随后把没读的指令一起埋掉；
     只按类型的首次出现排还是不够，A-B-A 交错时后面的 A 会跑到前面的 B 之前。"""
     lines, out, changed = (result or "").split("\n"), [], False
-    instruct_count = {}
+    instruct_count, saw_handoff = {}, False
+    done = ev.setdefault("ordered_done", set())   # 退回重写时模型常把同一条指令又交一遍：同内容只办一次（handoff、管任务各有自己的幂等账）
     for line in lines:
         r = team.rec_of(line)
         op = command_op(r)
         if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
             out.append(line); continue
         changed = True
+        sig = json.dumps({k: v for k, v in sorted((r or {}).items()) if k != "idem"}, ensure_ascii=False, sort_keys=True) if op == "instruct" else ""
+        if sig and sig in done: continue
+        saw_handoff = saw_handoff or op == "handoff"
         try:
             if op == "instruct": piece = br.chat_followups(ev, line, instruct_count)
             elif op == "停工": piece = br.hold_marks(ev, line)
@@ -858,9 +862,14 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
             elif op == "schedule": piece = br.schedule_directive(ev, line)
             elif op == "dispatch": piece = br.task_directive(ev, line, errs, notes)
             else: piece = br.ctl_turn(ev, line, errs) if errs is not None else br.ctl_turn(ev, line, [])
+            if sig: done.add(sig)
         except Exception:
             br.log.exception("%s failed", op); piece = br.internal_error(ev, "controller")
         if piece: out.extend(piece.split("\n"))
+    if errs is not None and not saw_handoff:
+        try: br.handover(ev, "", errs)   # 转交仍是回复处理的一段：办理函数自身抛错时要让人看到“没转成”，不能因为这一轮没有可执行记录就静默
+        except Exception:
+            br.log.exception("handoff failed"); out.append(br.internal_error(ev, "handoff")); changed = True
     return "\n".join(out).strip() if changed else result
 
 
