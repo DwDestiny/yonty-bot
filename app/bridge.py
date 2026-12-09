@@ -539,12 +539,14 @@ _bind(_part("bridge_menu"))
 
 def _load_channels():
     """加载实例里的渠道登记表。每个实例一份独立的包副本：测试同时装几个实例时，host 和配置不互相串。
-    老夹具只照 CODE 逐个拷文件、没有 channels/：没开假 IM 时加载不报错，但发消息走渠道对象，一发就失败，手工搭实例的夹具要把代码目录也拷进去；
-    开了假 IM 时装不上要明说，main 拒绝启动。"""
+    实例里没有 channels/（老夹具只照 CODE 逐个拷文件、没拷代码目录）：没开假 IM 时到导入路径上找本仓库的 app/channels（_import_path_registry），
+    会话键、收不收这些就不用等发消息才失败；找不到才当没装（br.channels 是 None，用到时报错），手工搭实例的夹具要把代码目录也拷进去；
+    开了假 IM 时装不上要明说，main 拒绝启动，不这样找。"""
     path = os.path.join(ROOT, "channels", "__init__.py")
     if not os.path.exists(path):
         if FAKE_ON: return None, tasks.tr("fakeim.registry_missing", path=os.path.dirname(path))
-        return None, ""
+        path = _import_path_registry()
+        if not path: return None, ""
     name = "fcb_channels_" + uuid.uuid4().hex[:8]
     sp = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[os.path.dirname(path)])
     m = importlib.util.module_from_spec(sp)
@@ -554,6 +556,17 @@ def _load_channels():
         if FAKE_ON: return None, tasks.tr("fakeim.registry_broken", error=str(e))
         raise
     return m, ""
+
+
+def _import_path_registry():
+    """实例里没有 channels/ 时，到导入路径上找本仓库的 app/channels（从仓库根跑的开发检出；只照 CODE 逐个拷文件的老夹具）。
+    只认本产品的登记表：所在目录的上一级有 bridge.py、tasks.py（本仓库的 app/）的才算，同名的别的包不当它。返回登记表 __init__.py 的路径，找不到返回 ""。"""
+    try: spec = importlib.util.find_spec("app.channels")
+    except Exception: return ""
+    path = (getattr(spec, "origin", None) or "") if spec else ""
+    up = os.path.dirname(os.path.dirname(path))
+    ok = os.path.isfile(path) and all(os.path.isfile(os.path.join(up, f)) for f in ("bridge.py", "tasks.py"))
+    return path if ok else ""
 
 
 channels, CHANNELS_PROBLEM = _load_channels()

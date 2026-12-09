@@ -412,6 +412,17 @@ class IdentityAndReceiveTest(unittest.TestCase):
         self.assertEqual((f'<at user_id="{OWNER}">小王</at>', '<@boss>'), (b.owner_ref('feishu'), b.owner_ref('wecom')))
         with self.assertRaises(KeyError): b.mention('telegram', 'x', 'y')
 
+    def test_instance_without_channels_dir_gets_registry_from_import_path(self):
+        def missing(e):
+            (e.inst / 'channels').unlink()
+
+        e = Inst(self, before_start=missing, lead=False)   # 只照 CODE 逐个拷文件、没拷代码目录的夹具
+        ch = e.b.channels
+        self.assertIsNotNone(ch, '实例里没有 channels/ 时到导入路径上找本仓库的登记表，会话键、收不收不用等发消息才失败')
+        self.assertEqual(('grp:oc_g', 'wx:p2p:boss'), (e.b.session_key({'chat_type': 'group', 'chat_id': 'oc_g'}), e.b.session_key({'channel': 'wecom', 'chat_type': 'p2p', 'chat_id': 'boss'})))
+        self.assertIs(ch.get('wecom'), e.b.channels.by_key('wx:grp:g1'))
+        self.assertTrue(e.b.should_handle({'channel': 'feishu', 'chat_type': 'p2p', 'sender_type': 'user', 'content': '你好'}))
+
     def test_owner_private_key_and_quote_by_id_ask_the_channel(self):
         e = self.inst(); b = self.wx(e); ch = e.b.channels
         self.assertEqual(('p2p:' + OWNER, ''), (ch.get('feishu').owner_session_key(), ch.get('feishu').owner_session_chat()))
