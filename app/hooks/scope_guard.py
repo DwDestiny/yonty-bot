@@ -5,7 +5,8 @@ Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE�
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。按环境变量拦，所有会话挂的工具一样，缓存前缀才共用
 FCB_SCOPE 指的不一定是权限范围（P1b MR3，#199 的根因）：只为搭沙箱写的 BoxSpec（升级前的精确空范围，或新写法 box_only）和默认成员的
-默认范围（profile:"default"）都不是成员的工具白名单，这里直接放行，实例通用护栏照旧由别的钩子拦。
+默认范围（profile:"default"）都不是成员的工具白名单。Claude 的默认成员保持原行为；非 Claude harness 只放行映射表里的原生工具名，
+表外名字在这里拒，实例通用护栏照旧由别的钩子拦。
 """
 import json, os, re, sys
 import hook_failclosed as _hook_failclosed
@@ -53,6 +54,30 @@ def is_default_scope(sc):
     return isinstance(sc.get("freeze_id"), str) and bool(sc["freeze_id"])
 
 
+def scope_harness(sc):
+    """这一次调用属于哪家非 Claude harness。优先认服务开工时写进环境的 YB_HARNESS；直接喂钩子的范围文件用冻结时写下的 harness。
+    没有这个标记、或是 Claude，都返回空串：Claude 默认成员的原有判定一点不变。"""
+    pc = _pc()
+    h = str(os.environ.get("YB_HARNESS") or sc.get("harness") or "").strip().lower()
+    return h if pc and h in pc.HARNESS_NAMES and h != "claude" else ""
+
+
+def default_native_allowed(sc, tool):
+    """默认范围下，非 Claude harness 的这个原生调用能不能放。只认 permcaps 映射表里的名字；agy/Devin/Pi 在进这个钩子前已翻成 Claude 名字，
+    对这种已翻译形状按它对应的原子能力核：这家映射表里有该能力的原生工具才算表内。表外名字、只有 capability 相似但名字不在表里的，都拒。"""
+    pc, harness = _pc(), scope_harness(sc)
+    if not pc or not harness: return True   # 没有非 Claude 标记：不是这条规则管的对象，调用方按 Claude 原行为放
+    cap = pc.capability_of(harness, tool)
+    if not cap and harness in ("agy", "devin", "pi"):
+        claude_cap = pc.capability_of("claude", tool)
+        if claude_cap and claude_cap != pc.INTERNAL_PLAN and pc.mapping_state(harness, claude_cap) == "tools": cap = claude_cap
+    if cap == pc.INTERNAL_PLAN: return True
+    if not cap: return False
+    try: caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+    except ValueError: return False
+    return cap in caps and pc.mapping_state(harness, cap) == "tools"
+
+
 def allowed_tools(sc):
     """这份权限范围放行的工具名（Claude 形状）。旧文件写 tools（null 当没写）；v2 文件只写 caps（原子能力）时按冻结的词表翻回 Claude 名，
     词表版本没登记、能力不在词表里就让钩子兜底拦下。caps 是 * 的不在这里展开：* 只属于默认范围，上面已经放过；走到这里的 * 是形状不对的文件。"""
@@ -71,8 +96,13 @@ try:
     with open(path) as f: sc = json.load(f)
 except Exception:
     block("定时任务的范围文件读不了，这一轮什么工具都不放。")
-if not sched and (is_box_spec(sc) or is_default_scope(sc)):
+default_restrict = ""
+if not sched and is_box_spec(sc):
     sys.exit(0)   # 不是权限范围：升级前已经在跑的任务不用重启，进程环境里撤不掉的 FCB_SCOPE 也不再当成空的工具白名单
+if not sched and is_default_scope(sc):
+    if default_native_allowed(sc, tool):
+        sys.exit(0)   # Claude 原行为放行；非 Claude 的映射表内原生工具也放行
+    default_restrict = scope_harness(sc)   # 表外名字继续往下走，但不能借 ALWAYS、MCP 或 Claude 白名单逃生
 allow = allowed_tools(sc)
 READS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
 if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）：不进服务的沙箱，读路径按成员的范围核（项目、工作树、获批的路径）
@@ -88,8 +118,8 @@ if sc.get("enforce_read") and tool in READS:   # 别家 Agent 的成员（4.0）
     for p in (os.path.realpath(os.path.join(cwd, os.path.expanduser(c))) for c in cand):
         if any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots): continue
         block(f"{p} 不在这个成员的读范围里（项目、工作树和主人批过的路径）。要读，让上级用 tasks.py member --do set --read 申请。")
-if tool in ALWAYS or tool.startswith("mcp__") or tool in allow:
-    sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦
+if (tool in ALWAYS or tool.startswith("mcp__") or tool in allow) and not default_restrict:
+    sys.exit(0)   # MCP 由 mcp_guard 按“范围-MCP”拦；非 Claude 默认范围的表外名字不走这个口子
 
 
 # 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
