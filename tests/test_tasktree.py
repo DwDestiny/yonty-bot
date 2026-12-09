@@ -7,6 +7,7 @@ Pos:    任务树的行为测试。TaskTreeTest 断言 MR1 的结构；TaskTreeM
 """
 import os
 import sys
+import json
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -330,6 +331,22 @@ class TaskTreeMR2Test(TD.DirectBase):
         self.assertEqual((new['member'], new['status'], new['tree'], new['title']), ('Max', 'approved', a['tree'], a['title']))
         self.assertEqual(self.adds_texts(new), ['顺便把文案也改了'])
         self.assertIn('开过工', self.said())
+
+    def test_unstarted_reassign_launches_as_the_new_member(self):
+        """句 12：没开工的换人记录上只改 member；真的开工那一步把档案、权限范围按新成员重算，新成员不顶旧身份、旧权限开工。"""
+        self.member('Bo')
+        root, _req, _org = self.tree()
+        a = self.node(root, '补价格表接口', status='approved', member='Max')
+        self.say(f"/task reassign {self.t.ref(a)} --to Bo")
+        self.assertEqual(self.t.load(a['id'])['profile'], a['profile'], '换人这一刻记录上只改了 member')
+        self.assertEqual(self.e.cli('run', str(a['id'])).returncode, 0)   # 真跑一遍开工（tasks.py run）
+        now = self.t.load(a['id'])
+        self.assertEqual(now['profile'], self.t.members.profile(self.t._me(), 'Bo'))
+        self.assertIn('名字：Bo', now['profile'])
+        self.assertNotIn('名字：Max', now['profile'])
+        with open(now['scope'], encoding='utf-8') as f: frozen = json.load(f)
+        self.assertEqual(frozen.get('member'), 'Bo', '冻结的权限范围是新成员的')
+        self.assertNotIn('agent_req', now, '没绑定智能体的成员：不往记录里添空的智能体字段')
 
     def test_coworker_cannot_redo_or_reassign(self):
         """句 14：不是派活人也不是主人的同事发 /task redo、/task reassign，和 /task clean 一样被拒。"""

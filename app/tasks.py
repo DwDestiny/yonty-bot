@@ -1463,7 +1463,9 @@ def member_caught_up(t):
     _agent_choice(pick)   # pick 是副本：定不下来（新成员那家装不下这个模型）就在这里抛，这时记录和冻结副本都还没动
     kv = _member_fields(t["member"])
     kv.pop("member")
-    for k in AGENT_FIELDS: kv[k] = pick.get(k, [] if k == "tried_agents" else {} if k == "agent_back" else "")
+    for k in AGENT_FIELDS:   # 选出来的结果里有的照写；旧成员带出来、新成员用不上的清成空值，记录的形状跟直接给新成员建的一样
+        if k in pick: kv[k] = pick[k]
+        elif k in t: kv[k] = [] if k == "tried_agents" else {} if k == "agent_back" else ""
     if "scope_profile" not in kv: kv["scope_profile"] = ""   # 换成了带权限范围的成员：原来记的“默认范围”要抹掉
     _freeze_scope(t["id"], kv, agent=kv.get("agent"))
     update(t["id"], _touch=False, **kv)
