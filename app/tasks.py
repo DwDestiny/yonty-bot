@@ -1329,7 +1329,7 @@ def create(**fields):
             if not owner_text:
                 owner_text = next((x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")), "")
             bad = check_title(fields.get("title"), owner_text)
-            if bad in ("tree.title.empty", "tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
+            if (bad == "tree.title.empty" and "title" not in fields) or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
                 raise ValueError(title_error(bad))
         elif "title" not in fields:
             fields["title"] = ""
@@ -1685,8 +1685,14 @@ def inbox_rescue(tid):
         target = members._chat_target(_me(), name)
         if target and target["id"] == tid: target = None
         if not target:
+            base = " ".join((t.get("title") or "").split())
+            if base:
+                suffix = tr("task.inbox_rescue_suffix")
+                keep = members.FIRE_TITLE_MAX - len(suffix)
+                title = (base[:keep].rstrip() if len(base) + len(suffix) > members.FIRE_TITLE_MAX else base) + suffix
+            else: title = tr("task.inbox_rescue_title")
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True}, untitled=True)
+            target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True}, untitled=True)
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)
