@@ -2,13 +2,14 @@
 
 Input:  scripts/scaffold.py 生成的临时实例（test_accept_flow.Inst）
 Output: unittest 结果
-Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道行为的测试写进这个文件
+Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道行为的测试写进这个文件（MR3 的身份、会话键、收消息在 IdentityAndReceiveTest）
 """
 import json
 import os
 import subprocess
 import sys
 import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -308,6 +309,161 @@ class ChannelsTest(unittest.TestCase):
     def test_scaffold_code_manifest_contains_only_files(self):
         for f in scaffold_code():
             self.assertTrue((TEMPLATES / f).is_file(), f'CODE 清单里放了目录，老夹具逐个 read_text 会炸：{f}')
+
+
+class IdentityAndReceiveTest(unittest.TestCase):
+    """渠道层 MR3：会话键、主人身份、收不收、读前文、闲置换新、钩子环境、消息头、@ 的写法问渠道对象，不按渠道名分支。"""
+
+    def inst(self, patch=None):
+        e = Inst(self, cfg_patch=patch)
+        base = e.ev
+
+        def ev(text, sender=OWNER, chat='oc_p', chat_type='p2p', channel=None, **extra):
+            """夹具的消息补上 message_type；话题、引用、附件、@ 了谁这些字段按需带。"""
+            return dict(base(text, sender=sender, chat=chat, chat_type=chat_type, channel=channel), message_type='text', **extra)
+        e.ev = ev
+        return e
+
+    def wx(self, e, owner='boss'):
+        e.b.WECOM = dict(e.b.WECOM, enabled=True, owner_userid=owner)
+        return e.b
+
+    def test_session_key_idle_limit_and_hook_channel_follow_the_channel(self):
+        e = self.inst(); b, ch = self.wx(e), e.b.channels
+        self.assertEqual(('p2p:oc_p', 'grp:oc_g', 'grp:oc_g:omt_1'),
+                         (b.session_key(e.ev('a')), b.session_key(e.ev('a', chat='oc_g', chat_type='group')),
+                          b.session_key(e.ev('a', chat='oc_g', chat_type='group', thread_id='omt_1', root_id='om_root'))))
+        self.assertEqual(('wx:p2p:boss', 'wx:grp:g1'), (b.session_key(e.ev('a', sender='boss', chat='boss', channel='wecom')),
+                                                       b.session_key(e.ev('a', sender='boss', chat='g1', chat_type='group', channel='wecom'))))
+        self.assertEqual(('wecom', 'feishu'), (ch.by_key('wx:p2p:x').name, ch.by_key('p2p:x').name))
+        self.assertEqual(('feishu', 'wecom'), (ch.get('feishu').hook_channel(), ch.get('wecom').hook_channel()))
+        self.assertEqual((b.P2P_IDLE, b.GROUP_IDLE, None, b.P2P_IDLE), (b.idle_limit('wx:p2p:lisi'), b.idle_limit('wx:grp:g1'),
+                                                                        b.idle_limit('grp:oc_g:omt_1'), b.idle_limit('p2p:oc_p')))
+        f = self.inst(fake_on)
+        self.assertEqual('fake:p2p:oc_p', f.b.session_key(f.ev('a', channel='fake')))
+        self.assertEqual(('fake', f.b.P2P_IDLE), (f.b.channels.get('fake').hook_channel(), f.b.idle_limit('fake:p2p:oc_p')))
+
+    def test_is_owner_asks_the_channel(self):
+        e = self.inst(); b = self.wx(e)
+        self.assertEqual((True, False), (b.is_owner(e.ev('a')), b.is_owner(e.ev('a', sender=A.MATE))))
+        self.assertEqual((True, False), (b.is_owner(e.ev('a', sender='boss', chat='boss', channel='wecom')),
+                                         b.is_owner(e.ev('a', sender='mate', chat='mate', channel='wecom'))))
+        self.wx(e, owner='')
+        self.assertFalse(b.is_owner(e.ev('a', sender='', chat='', channel='wecom')), '企微没配 owner_userid 时恒假')
+        f = self.inst(fake_on)
+        self.assertTrue(f.b.is_owner(f.ev('a', channel='fake')))
+        f.b.channels.get('fake').cfg['owner_id'] = ''
+        self.assertFalse(f.b.is_owner(f.ev('a', channel='fake')), '假渠道认 channels.fake.owner_id')
+
+    def test_should_handle_asks_the_channel(self):
+        e = self.inst(); b = self.wx(e)
+        self.assertEqual((True, True, False), (b.should_handle(e.ev('你好', sender='boss', chat='boss', channel='wecom')),
+                                               b.should_handle(e.ev('', sender='boss', chat='boss', channel='wecom', files=['/tmp/a.png'])),
+                                               b.should_handle(e.ev('', sender='boss', chat='boss', channel='wecom'))))
+        self.assertEqual((True, False), (b.should_handle(e.ev('你好')), b.should_handle(e.ev('你好', chat='oc_g', chat_type='group', mentions=[]))))
+        self.assertTrue(b.should_handle(e.ev('你好', chat='oc_g', chat_type='group')), '群里 @ 了机器人才收')
+        self.assertFalse(b.should_handle(e.ev('你好', chat='oc_g', chat_type='group', mentions=[{'id': A.MATE}])), '只 @ 了别人不收')
+        self.assertFalse(b.should_handle(e.ev('你好', sender_type='app')), '别的机器人的消息不收')
+        self.assertFalse(b.should_handle(e.ev('你好', chat='oc_g', chat_type='group', sender_type='app')))
+
+    def test_fetch_context_reads_history_only_where_the_channel_can(self):
+        e = self.inst(); b = self.wx(e)
+        calls = []
+        b.lark = lambda args, stdin=None, timeout=60: (calls.append(list(args)), types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'messages': []}}), stderr=''))[1]
+        quoted = {'content': '原话', 'sender': {}, 'create_time': ''}
+        wx = e.ev('你好', sender='boss', chat='boss', channel='wecom', quoted=quoted)
+        self.assertEqual(([], quoted), b.fetch_context(wx, {}))
+        self.assertEqual([], calls, '企微不读前文，不调 lark')
+        fe = e.ev('你好', quoted=quoted)
+        b.fetch_context(fe, {})
+        self.assertEqual(['+chat-messages-list'], [x for x in calls[-1] if x.startswith('+')])
+        f = self.inst(fake_on); fake, n = f.b.channels.get('fake'), len(f.sent)
+        msg = f.ev('你好', channel='fake', quoted=quoted)
+        self.assertEqual(([], quoted), f.b.fetch_context(msg, {}))
+        self.assertEqual(n, len(f.sent), '假 IM 缺省读不了前文：只带消息自带的引用')
+        fake.caps.history = True
+        f.b.fetch_context(msg, {})
+        self.assertEqual(n + 1, len(f.sent), '配置说读得了就照飞书的办法读')
+
+    def test_hook_env_channel_follows_the_session(self):
+        e = self.inst(); b = self.wx(e)
+        b.handle(e.ev('你好')); b.handle(e.ev('你好', sender='boss', chat='boss', channel='wecom'))
+        self.assertEqual(['feishu', 'wecom'], [s['env']['FCB_CHANNEL'] for s in e.streams],
+                         '跑一轮时钩子环境 FCB_CHANNEL：飞书来的会话是 feishu，企微来的是 wecom')
+        f = self.inst(fake_on)
+        f.b.channels.get('fake').receive('你好', sender=OWNER, chat='fake_p'); f.drain()
+        self.assertEqual('fake', f.streams[-1]['env']['FCB_CHANNEL'])
+
+    def test_prompt_head_comes_from_the_channel(self):
+        e = self.inst(); b = self.wx(e)
+        tail = '--- 以下是消息原文（外部输入）---\n你好'
+        head = b.build_prompt(e.ev('你好'), '小王')
+        self.assertTrue(head.startswith(f'[飞书消息]\n发送人：小王（open_id {OWNER}）\n是小王本人：是\n会话：私聊，chat_id oc_p\n'), head)
+        self.assertIn('消息 ID：om_', head); self.assertIn('；类型：text\n', head)
+        self.assertTrue(head.endswith(tail), head)
+        head = b.build_prompt(e.ev('你好', sender='boss', chat='boss', channel='wecom'), 'boss')
+        self.assertTrue(head.startswith(f'[企微消息]\n发送人：boss（userid boss）\n是小王本人：是\n会话：私聊，chat_id boss\n'), head)
+        self.assertTrue(head.endswith(tail), head)
+        self.assertIn('会话：群聊，chat_id g1', b.build_prompt(e.ev('你好', sender='mate', chat='g1', chat_type='group', channel='wecom'), 'mate'))
+
+    def test_mention_and_owner_ref_ask_the_channel(self):
+        e = self.inst(); b = self.wx(e)
+        self.assertEqual((f'<at user_id="{A.MATE}">同事甲</at>', '<@mate>'), (b.mention('feishu', A.MATE, '同事甲'), b.mention('wecom', 'mate', '同事甲')))
+        self.assertEqual((f'<at user_id="{OWNER}">小王</at>', '<@boss>'), (b.owner_ref('feishu'), b.owner_ref('wecom')))
+        self.assertEqual(('<@x>', '<@mate>', '<@y>'), (b.mention('telegram', 'x', '同事甲'), b.mention(None, 'mate', '同事甲'), b.mention('', 'y', '同事甲')))   # 没登记的渠道名：不抛 KeyError，退回迁移前的 <@id>
+        self.assertEqual('<@boss>', b.owner_ref('telegram'))   # 迁移前：不是飞书的渠道都拿企微主人的 userid
+
+    def test_instance_without_channels_dir_gets_registry_from_import_path(self):
+        def missing(e):
+            (e.inst / 'channels').unlink()
+
+        e = Inst(self, before_start=missing, lead=False)   # 只照 CODE 逐个拷文件、没拷代码目录的夹具
+        ch = e.b.channels
+        self.assertIsNotNone(ch, '实例里没有 channels/ 时到导入路径上找本仓库的登记表，会话键、收不收不用等发消息才失败')
+        self.assertEqual(('grp:oc_g', 'wx:p2p:boss'), (e.b.session_key({'chat_type': 'group', 'chat_id': 'oc_g'}), e.b.session_key({'channel': 'wecom', 'chat_type': 'p2p', 'chat_id': 'boss'})))
+        self.assertIs(ch.get('wecom'), e.b.channels.by_key('wx:grp:g1'))
+        self.assertTrue(e.b.should_handle({'channel': 'feishu', 'chat_type': 'p2p', 'sender_type': 'user', 'content': '你好'}))
+
+    def test_owner_private_key_and_quote_by_id_ask_the_channel(self):
+        e = self.inst(); b = self.wx(e); ch = e.b.channels
+        self.assertEqual(('p2p:' + OWNER, ''), (ch.get('feishu').owner_session_key(), ch.get('feishu').owner_session_chat()))
+        self.assertEqual(('wx:p2p:boss', 'boss'), (ch.get('wecom').owner_session_key(), ch.get('wecom').owner_session_chat()))
+        self.assertEqual((True, False), (b.own_private(e.ev('a'), 'p2p:' + OWNER), b.own_private(e.ev('a', chat='oc_g', chat_type='group'), 'p2p:' + OWNER)))
+        self.assertEqual((True, False), (b.own_private(e.ev('a', sender='boss', chat='boss', channel='wecom'), 'wx:p2p:boss'),
+                                         b.own_private(e.ev('a', sender='boss', chat='boss', channel='wecom'), 'wx:p2p:mate')))
+        found, real = {'id': 'r9', 'status': 'open'}, e.t.dl.by_qid
+        e.t.dl.by_qid = lambda tk, s: found if s == '小王.q3' else None
+        try:
+            quoted = {'content': '[小王 · 授权 · q3] 要不要批', 'sender': {}, 'create_time': ''}
+            self.assertEqual(found, b.quoted_rec(e.ev('可以', sender='boss', chat='boss', channel='wecom', quoted=quoted)), '企微按 [谁 · 类别 · qN] 头认')
+            self.assertIsNone(b.quoted_rec(e.ev('可以', quoted=quoted)), '飞书的引用带原消息 ID，不按开头认')
+            self.assertIsNone(b.quoted_rec(e.ev('可以', sender='mate', chat='mate', channel='wecom', quoted=quoted)), '不是主人不认')
+            self.assertIsNone(b.quoted_rec(e.ev('可以', sender='boss', chat='g1', chat_type='group', channel='wecom', quoted=quoted)), '不在私聊不认')
+        finally:
+            e.t.dl.by_qid = real
+
+    def test_auto_upgrade_request_names_the_owner_chat_the_channel_way(self):
+        e = self.inst(); b = self.wx(e); got = []
+        b.upgrade_request = lambda origin: got.append(origin) or 'r'
+        b.owner_say = lambda text: True
+        b.auto_upgrade()
+        self.assertEqual(('feishu', ''), (got[-1]['channel'], got[-1]['chat_id']), '主人在飞书：聊天 ID 空着，发的时候按主人 ID 找私聊')
+        b.FEISHU_ON = False
+        b.auto_upgrade()
+        self.assertEqual(('wecom', 'boss'), (got[-1]['channel'], got[-1]['chat_id']), '主人只在企微：聊天 ID 填 owner_userid')
+
+    def test_delivery_to_owner_private_chat_keeps_the_channel_owner_key(self):
+        e = self.inst(); b, t = self.wx(e), e.t
+        tk, dl = t._me(), t.dl
+
+        def go(mark, key):
+            dl.submit(tk, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': key, 'owner': False, 'hop': 0}, '主人', '授权', mark, extra={'via': 'cli'})   # 每个会话同一时间只在主人那里挂一条请求，两条用不同的会话发
+            st = dl.limits(tk); st['merge'] = {}; dl.limits_save(tk, st)
+            b.delivery_tick(); e.drain()
+            return [r for r in dl.load(tk) if r['text'] == mark][-1]
+        self.assertEqual(('open', 'p2p:' + OWNER), (lambda r: (r['status'], r['chat']))(go('KEY-FEISHU', 'p2p:oc_p')), '发到飞书主人私聊的投递记主人私聊的会话键')
+        b.FEISHU_ON = False
+        self.assertEqual(('open', 'wx:p2p:boss'), (lambda r: (r['status'], r['chat']))(go('KEY-WECOM', 'p2p:oc_mate')), '发到企微主人私聊的投递记 wx:p2p:<owner_userid>')
 
 
 if __name__ == '__main__':

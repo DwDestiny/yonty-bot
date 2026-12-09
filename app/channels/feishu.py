@@ -2,7 +2,8 @@
 
 Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；给人看的文字取 host.tasks.tr
 Output: FeishuChannel
-Pos:    app/channels/ 的飞书实现。host.reply 是一行转发，落到这里的 reply；host 上的名字全部调用时现取，测试加载后替换仍能生效。
+Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
+        host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
         往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口
 """
 
@@ -36,6 +37,9 @@ class FeishuChannel(Channel):
         if msg.get("thread_id") and msg.get("root_id"):
             return "grp:" + msg["chat_id"] + ":" + msg["thread_id"]
         return "grp:" + msg["chat_id"]
+
+    def is_owner(self, msg):
+        return msg.get("sender_id") == self.owner_id   # 迁移前 bridge_turns.is_owner 的飞书分支原样
 
     def fetch_context(self, msg, session):
         return self.host.fetch_context(msg, session)

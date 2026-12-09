@@ -103,7 +103,7 @@ def workflow_watch(force=False):
 
 def auto_upgrade():
     ch = br.owner_channel("feishu" if br.FEISHU_ON else "wecom")
-    r = br.upgrade_request({"channel": ch, "chat_id": br.WECOM["owner_userid"] if ch == "wecom" else "", "chat_type": "p2p", "message_id": "", "sender_id": br.OWNER_OPEN_ID})
+    r = br.upgrade_request({"channel": ch, "chat_id": br.channels.get(ch).owner_session_chat() if ch else "", "chat_type": "p2p", "message_id": "", "sender_id": br.OWNER_OPEN_ID})
     br.owner_say("自动更新 " + br.META.get("service", "") + "。" + r)
     return r
 
@@ -827,7 +827,7 @@ def delivery_tick():
                 with br.SENT_LOCK:
                     for x in rs:
                         dl.update(tk, x["id"], status="open" if x.get("need") else "sent", sent_key=key, **told,
-                                  chat=("wx:p2p:" + br.WECOM["owner_userid"] if ch == "wecom" else "p2p:" + br.OWNER_OPEN_ID) if dm else dl.origin_key(t))
+                                  chat=br.channels.get(ch).owner_session_key() if dm else dl.origin_key(t))
                     back = key in br.BOUNCED
                     if back: br.BOUNCED.discard(key); br.not_sent([dl.find(tk, x["id"]) for x in rs], now, "企微没发出去")
                 if back: continue
