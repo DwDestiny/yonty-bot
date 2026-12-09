@@ -64,7 +64,7 @@ KNOWN = {                                                 # §2.5 已核实的�
             "multi_replace_file_content": "fs.edit.file_multi", "run_command": "shell.exec",
             "update_steps": INTERNAL, "command_status": INTERNAL},
     "devin": {"read": "fs.read.file", "write": "fs.write.file", "edit": "fs.edit.file", "exec": "shell.exec",
-              "grep": "fs.search.content", "glob": "fs.search.path", "find_file_by_name": "fs.search.path",
+              "grep": "fs.search.content", "find_file_by_name": "fs.search.path",   # 主幕僚裁定：MR2 两次真机探针都没有 glob，按证据去掉
               "todo_write": INTERNAL},
     "pi": {"read": "fs.read.file", "write": "fs.write.file", "edit": "fs.edit.file", "bash": "shell.exec"},
 }
