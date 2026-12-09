@@ -430,6 +430,29 @@ class IdentityAndReceiveTest(unittest.TestCase):
         finally:
             e.t.dl.by_qid = real
 
+    def test_auto_upgrade_request_names_the_owner_chat_the_channel_way(self):
+        e = self.inst(); b = self.wx(e); got = []
+        b.upgrade_request = lambda origin: got.append(origin) or 'r'
+        b.owner_say = lambda text: True
+        b.auto_upgrade()
+        self.assertEqual(('feishu', ''), (got[-1]['channel'], got[-1]['chat_id']), '主人在飞书：聊天 ID 空着，发的时候按主人 ID 找私聊')
+        b.FEISHU_ON = False
+        b.auto_upgrade()
+        self.assertEqual(('wecom', 'boss'), (got[-1]['channel'], got[-1]['chat_id']), '主人只在企微：聊天 ID 填 owner_userid')
+
+    def test_delivery_to_owner_private_chat_keeps_the_channel_owner_key(self):
+        e = self.inst(); b, t = self.wx(e), e.t
+        tk, dl = t._me(), t.dl
+
+        def go(mark, key):
+            dl.submit(tk, {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': key, 'owner': False, 'hop': 0}, '主人', '授权', mark, extra={'via': 'cli'})   # 每个会话同一时间只在主人那里挂一条请求，两条用不同的会话发
+            st = dl.limits(tk); st['merge'] = {}; dl.limits_save(tk, st)
+            b.delivery_tick(); e.drain()
+            return [r for r in dl.load(tk) if r['text'] == mark][-1]
+        self.assertEqual(('open', 'p2p:' + OWNER), (lambda r: (r['status'], r['chat']))(go('KEY-FEISHU', 'p2p:oc_p')), '发到飞书主人私聊的投递记主人私聊的会话键')
+        b.FEISHU_ON = False
+        self.assertEqual(('open', 'wx:p2p:boss'), (lambda r: (r['status'], r['chat']))(go('KEY-WECOM', 'p2p:oc_mate')), '发到企微主人私聊的投递记 wx:p2p:<owner_userid>')
+
 
 if __name__ == '__main__':
     unittest.main()
