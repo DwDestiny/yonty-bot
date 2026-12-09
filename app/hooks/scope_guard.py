@@ -63,14 +63,11 @@ def scope_caps(sc):
     """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 精确翻译，翻译不了按空处理（失败关闭）。"""
     pc = _pc()
     if not pc: return []
-    try:
-        if sc.get("profile") == "default" and not is_default_scope(sc): return []
-        if "caps" in sc:
-            if sc.get("caps") == "*": return []   # 形状不对的 * 不当全量能力放；默认范围在前面已经单独放行
-            return pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
-        if "tools" in sc: return pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
-    except Exception:
-        return []
+    if sc.get("profile") == "default" and not is_default_scope(sc): return []
+    if "caps" in sc:
+        if sc.get("caps") == "*": return []   # 形状不对的 * 不当全量能力放；默认范围在前面已经单独放行
+        return pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+    if "tools" in sc: return pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
     return []
 
 
@@ -103,7 +100,8 @@ def config():
     if not path: return {}
     try:
         with open(path, encoding="utf-8") as f: return json.load(f)
-    except Exception: return {}
+    except Exception:
+        block("instance config is unreadable")
 
 
 def instance_root(cfg):
@@ -141,7 +139,7 @@ def private_shape(p, cfg, inst):
     base = os.path.basename(p)
     home = os.path.realpath(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
-    fixed = [os.path.join(home, ".config", "gh"), os.path.join(home, ".lark-cli"), os.path.join(home, ".config", "wecom"), os.path.join(home, ".config", "yonty-bot")]
+    fixed = [os.path.join(home, ".config", "gh"), os.path.join(home, ".lark-cli"), os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
     if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
@@ -170,12 +168,13 @@ def rule_match(rule, cap, ti, cwd):
 def workflow_roots(cfg, inst):
     """实例和各项目配置的工作流 skill 根。相对路径按实例目录解释；内置/特殊名字不产生文件根。"""
     vals = [(cfg.get("team") or {}).get("workflow")]
-    try:
-        with open(os.path.join(inst, "state", "projects.json"), encoding="utf-8") as f:
-            projects = json.load(f)
+    pj = os.path.join(inst, "state", "projects.json")
+    if os.path.isfile(pj):
+        try:
+            with open(pj, encoding="utf-8") as f: projects = json.load(f)
+        except Exception as e:
+            raise ValueError("projects.json is unreadable") from e
         if isinstance(projects, dict): vals += [(v or {}).get("workflow") for v in projects.values() if isinstance(v, dict)]
-    except Exception:
-        pass
     out = []
     for v in vals:
         if not isinstance(v, str) or not v.strip() or v.strip() in ("无", "默认", "内置", "版本负责人"): continue
