@@ -186,9 +186,8 @@ class Cmds(Harness):
         self.assertIn('已经取消', refusal); self.assertNotIn('已已取消', refusal)
 
     def test_second_handoff_same_member_with_different_memo_is_not_deduped(self):
-        """同一轮对同一成员写两次 handoff，中间夹一次取消：取消后写的那条协调留言送到新的一轮；去重只挡完全相同的重送。
-        取消前进去的那条是主控留言、没标类别，不随取消转，留在被取消的那一轮里（约定 2.11）。"""
-        x, ref = self.queued_chat('等着取消', ('更早直达的指令A',))
+        """同一轮对同一成员写两次 handoff：内容不同的两条协调留言都按书写顺序送到；去重只挡完全相同的重送。"""
+        x, ref = self.queued_chat('等着取消', (('更早直达的指令A', False, self.t.INSTRUCTION_CLS),))   # 主控指令带 cls=指令（和生产一致，MR2 审查后裁定 1）
         lead = self.t.members.lead_of(self.t._me(), 'proj')
         to = self.t.members.display(lead)
         self.turns([('好', [(['handoff', '--to', to], '第一段留言'),
@@ -198,9 +197,9 @@ class Cmds(Harness):
         self.say('重开这件事')
         target = next(t for t in self.t.all_tasks() if t['id'] != x['id'] and t.get('member') == lead['name'] and t.get('chat'))
         texts = [i['text'] for i in self.t.inbox_items(target['id'])]
-        self.assertNotIn('第一段留言', texts)
-        self.assertTrue(any(i['text'] == '第一段留言' and i.get('left') for i in self.t.inbox_items(x['id'])))
+        self.assertIn('第一段留言', texts)
         self.assertEqual(texts.count('第二段留言'), 1)
+        self.assertLess(texts.index('第一段留言'), texts.index('第二段留言'))
 
     def test_handoff_memo_is_never_parsed(self):
         """备注里写着像标记的行，也只是备注：不派活、不转交给别的项目。"""
@@ -319,7 +318,7 @@ class Cmds(Harness):
         m = self.t.members.lead_of(self.t._me(), 'proj')
         x = self.e.task(status='approved', title='旧排队任务', member=m['name'], thing='main')
         self.t.update(x['id'], chat=True)
-        self.t.inbox_add(x['id'], '主人', True, '取消前没读到的旧指令', cls=self.t.NEED_CLS)   # 主人直达的样子：标了需求的才随取消转（约定 2.11、5.10）
+        self.t.inbox_add(x['id'], '主控', False, '取消前没读到的旧指令', cls=self.t.INSTRUCTION_CLS)   # 主控指令带 cls=指令（和生产一致，MR2 审查后裁定 1）
         ref = self.t.ref(self.t.load(x['id']))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
                           (['handoff', '--project', 'proj'], '重做这件活')])])
@@ -333,8 +332,7 @@ class Cmds(Harness):
         new = moved
 
     def test_interleaved_commands_run_one_by_one_in_written_order(self):
-        """A-B-A 交错也按写下的顺序逐条执行：第一条指令先进任务；取消把它留在旧任务里（主控的 instruct 是留言、没标类别，不转，约定 2.11）；
-        取消后的第二条指令不再进旧任务。"""
+        """A-B-A 交错也按写下的顺序逐条执行：第一条指令先进任务，取消把它转走；取消后的第二条指令不再进旧任务。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
         x = self.e.task(status='approved', title='等着取消', member=m['name'], thing='main')
         self.t.update(x['id'], chat=True)
@@ -347,8 +345,7 @@ class Cmds(Harness):
         self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
         moved = [t for t in self.t.all_tasks() if t['id'] != x['id'] and t.get('member') == m['name'] and t.get('chat')]
         texts = [i['text'] for t in moved for i in self.t.inbox_items(t['id'])]
-        self.assertFalse(any(first in x for x in texts), '主控的 instruct 是留言：取消时不转（只转标了需求、指令的）')
-        self.assertTrue(any(first in i['text'] and i.get('left') for i in self.t.inbox_items(x['id'])), '取消前写进去的留言留在旧任务里，标 left')
+        self.assertTrue(any(first in x for x in texts), '取消前写进去的指令要随取消转走')
         self.assertFalse(any(second in x for x in texts), '取消后才写进去的指令不能倒回取消前执行')
         self.assertFalse(any(second in i['text'] for i in self.t.inbox_items(x['id'])), '取消后的指令也不能留在旧任务里')
 
