@@ -81,6 +81,18 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual((p.name, p.slug), ('github', 'a/b'))
             self.assertEqual(platforms.ref(td).slug, 'a/b')
 
+    def test_local_bare_mirror_path_is_github_only_as_a_whole_directory(self):
+        """远端是本地裸仓库的路径（不联网时当 GitHub 的替身）：目录 …/github.com/<owner>/<repo> 整段认，归一成 GitHub 的地址。
+        路径里只是带着 github 字样的不算；带 scheme 或 user@host: 的网络地址照旧只按 host 认，路径里有没有 github.com 都不算数。"""
+        for url in ('/srv/mirror/github.com/a/b.git', 'file:///srv/mirror/github.com/a/b.git', '../github.com/a/b'):
+            with self.subTest(url=url):
+                p = platforms.detect(url)
+                self.assertEqual((p.name, p.slug, p.web_url), ('github', 'a/b', 'https://github.com/a/b'))
+        for url in ('/srv/my-github.com/a/b.git', '/srv/github.com.example.org/a/b.git', '/srv/github.com/a', '/srv/github.com/a/b c',
+                    'https://mirror.example/github.com/a/b.git', 'https://mirror.example/a/github.com/a/b.git',
+                    'git@mirror.example:github.com/a/b.git', 'git@mirror.example:sub/github.com/a/b.git', 'ssh://git@mirror.example/sub/github.com/a/b.git'):
+            with self.subTest(url=url): self.assertIsNone(platforms.detect(url))
+
     def test_unknown_host_is_not_github_by_default(self):
         self.assertIsNone(platforms.detect('https://git.example.com/a/b.git'))
         self.assertIsNone(platforms.of_repo('https://git.example.com/a/b.git', required=False))
@@ -462,6 +474,20 @@ class MergedWhyViaPlatformTest(TasksCase):
                     self.assertEqual(self.merged(), self.NOT_MERGED); self.assertEqual(self.merged('bot/gone'), '')
         self.assertEqual(seen, [])
         self.assertEqual(self.t.platforms.caps('codeup').merge_request_status, False)
+
+    def test_local_bare_mirror_under_a_github_com_directory_asks_github(self):
+        """远端是本地裸仓库 …/github.com/<owner>/<repo>.git（不联网的 GitHub 替身，tests/test_ops_cmds_b 的老夹具就是这个形状）：
+        照旧问 gh，合并请求合进去以后分支上又有新提交的说“又有新提交”，不删；目录名只是带着 github 字样的不问。"""
+        mirror = self.root / 'mirror' / 'github.com' / 'acme' / 'origin.git'
+        mirror.parent.mkdir(parents=True); self.git('init', '-q', '--bare', str(mirror), repo=None)
+        self.git_in('remote', 'set-url', 'origin', str(mirror))
+        for branch in ('main', 'bot/x-1', 'bot/gone'): self.git_in('push', '-q', 'origin', branch)
+        self.origin(str(mirror)); calls = self.fake_run(self.answered(json.dumps([{'number': 1, 'headRefOid': 'deadbeef'}])))
+        self.assertEqual(self.merged(), self.STALE); self.assertEqual([c[0] for c in calls], [GH_LIST])
+        calls = self.fake_run(self.answered('[]'))
+        self.assertEqual(self.merged(), self.NOT_MERGED); self.assertEqual(self.merged('bot/gone'), ''); self.assertEqual(len(calls), 2)
+        self.origin(str(self.root / 'mirror' / 'my-github.com' / 'acme' / 'origin.git')); calls = self.fake_run(self.answered('[]'))
+        self.assertEqual(self.merged(), self.NOT_MERGED); self.assertEqual(calls, [])
 
 
 class RegistryInInstanceTest(TasksCase):

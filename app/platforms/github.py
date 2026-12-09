@@ -11,6 +11,17 @@ import re
 
 from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent
 
+# GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
+REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
+# 本地裸仓库的路径（可带 file://），目录是 …/github.com/<owner>/<repo>：不联网的环境拿它当 GitHub 的替身，查合并请求照旧问 gh
+# （迁移前 merged_why 写的是 "github.com" in 地址，这种远端一直在查）。github.com 要占满一整段目录名，和 host 一样不按子串认
+MIRROR = re.compile(r"^(?:file://)?(?:.*/)?github\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+
+
+def _is_local(text):
+    """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
+    return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
+
 
 class GitHubPlatform(Platform):
     name = "github"
@@ -20,7 +31,7 @@ class GitHubPlatform(Platform):
 
     def parse_remote(self, url):
         text = str(url or "").strip()
-        m = re.match(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", text, re.I)
+        m = REMOTE.match(text) or (MIRROR.match(text) if _is_local(text) else None)
         if not m: return None
         path = m.group(1).strip("/")
         if path.endswith(".git"): path = path[:-4]
