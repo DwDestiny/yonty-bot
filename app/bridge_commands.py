@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -1129,6 +1129,13 @@ def idem_key(idem, tid, count, text=""):
     return f"{idem}:{tid}:{h + ':' if h else ''}{count[k]}"
 
 
+def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, memo=False):
+    """短名#N 的话写进收件箱的那一处（约定 2.11 登记）：自己发的按是不是主人记需求；主控替人转的留言（memo，聊天轮 task_follow 和投递轮 relay_followups 都经这里）
+    署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。"""
+    return tasks.inbox_add(tid, "主控" if memo else who, False if memo else own, text, idem=idem, src=None if memo else src, budget_out=None if memo else budget_out,
+                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), **({"kind": "留言"} if memo else {}))
+
+
 def task_follow(ev, t, text, idem=None, note=False):
     if not t or not br.can_see(t, ev): return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
@@ -1164,7 +1171,7 @@ def task_follow(ev, t, text, idem=None, note=False):
     if not reopen and st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
     if not reopen and st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
     if note and not reopen:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
-        tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem, cls=tasks.INSTRUCTION_CLS)   # cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮（5.3.1 热修不回退）；kind 是留言，不进 adds
+        br.task_follow_put(tid, None, False, text, idem, memo=True)
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
@@ -1179,7 +1186,7 @@ def task_follow(ev, t, text, idem=None, note=False):
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
     own = True if reopen else br.is_owner(ev)   # 落到根下节点的照主人原话记（根的分支原来就这么记）；直达的看是不是主人自己发的
-    tasks.inbox_add(tid, name, own, text, idem=idem, src=src, budget_out=adjusted, cls=tasks.NEED_CLS if own else "")
+    br.task_follow_put(tid, name, own, text, idem, src, adjusted)
     if reopen:
         root, target, was_live = reopen
         if was_live:

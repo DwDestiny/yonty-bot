@@ -20,9 +20,9 @@ from bases import repo_files  # noqa: E402
 CLASS = (("MATERIAL_CLS", "材料"), ("RECOVERY_CLS", "恢复"), ("INSTRUCTION_CLS", "指令"), ("NEED_CLS", "需求"))
 # (文件, 所在函数, 类别) -> 处数。需求、指令两类进需求链；恢复、材料两类只留在那一个任务的收件箱里
 ALLOWED = Counter({
-    ("app/bridge_commands.py", "task_follow", "需求"): 2,
-    ("app/bridge_commands.py", "task_follow", "指令"): 1,   # 主控的 instruct（替人转的留言）写指令（主幕僚裁定，MR2 审查后 1）：取消时转给下一轮，不进 adds
-    ("app/bridge_relay.py", "relay_followups", "指令"): 1,   # 同上，投递轮里主控写的追加话
+    ("app/bridge_commands.py", "task_follow", "需求"): 1,
+    ("app/bridge_commands.py", "task_follow_put", "指令+需求"): 1,   # 写收件箱的那一处（约定 2.11 登记的是 task_follow 的第二处）：自己发的记需求；主控替人转的留言（memo）写指令（主幕僚裁定，MR2 审查后 1），
+                                                                      # 聊天轮 task_follow、投递轮 relay_followups 都经它写，不另开调用处；kind 是留言，不进 adds
     ("app/bridge_routing.py", "answer", "需求"): 2,
     ("app/members.py", "_owner_intent_intercept", "需求"): 1,
     ("app/members.py", "deliver", "指令+需求"): 3,   # 主控 handoff 附的协调留言写指令（同上；kind 是留言，不进 adds）

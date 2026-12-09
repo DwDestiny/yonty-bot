@@ -505,7 +505,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
                    f"{br.OWNER_NAME}点过头的那一轮再用 {br.TASKS_CMD} instruct --task {n} --release 发到哪一步；不是发版就去掉 --release 再交")
             return f"（{msg}。）"
         if x["status"] in ("pending", "cancelled", "rejected", "expired"): return f"（{n} {tasks.LABEL.get(x['status'])}，没转。）"
-        tasks.inbox_add(tid, "主控", False, body, kind="留言", idem=key, cls=tasks.INSTRUCTION_CLS)   # 5.0（规格 12.4）：主控写的追加话是留言，署主控、不带主人身份、不动预算、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令。cls=指令（MR2 审查后裁定 1，同 task_follow）：取消时转给下一轮，不进 adds
+        br.task_follow_put(tid, None, False, body, key, memo=True)   # 5.0（规格 12.4）：主控写的追加话是留言，署主控、不带主人身份、不动预算、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令。cls=指令（MR2 审查后裁定 1，同 task_follow）：取消时转给下一轮，不进 adds
         br.close_requests(dict(br.relay_ev(t), **({"sender_id": ""} if cli else {})), x)   # 命令行投递叫起来的那一轮不算人回了
         if hop is not None: tasks.update(tid, _touch=False, hop=max(x.get("hop") or 0, hop + 1))   # 投递轮里转的指令也是一跳
         br.log.info("task %s note from relay", n)
