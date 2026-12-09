@@ -207,6 +207,17 @@ class Cmds(Harness):
         self.assertTrue(any('没有项目 nope' in s['prompt'] for s in self.e.streams))
         self.assertEqual(len(self.handed()), 1)
 
+    def test_rewrite_after_unknown_handoff_keeps_changed_instruct(self):
+        """5.3.1 不退回：handoff 对象写错时在执行层退回重写；重写后给同一任务、内容不同的 instruct 照进收件箱。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        x = self.e.task(status='approved', title='在做的活', member=m['name'], thing='main')
+        ref = self.t.ref(self.t.load(x['id']))
+        self.turns([('好', [(['instruct', '--task', ref], '继续做'), (['handoff', '--to', '查无此人'], '')]),
+                    ('好', [(['instruct', '--task', ref], '先停一下，别继续')])])
+        self.say('补一句')
+        self.assertEqual([i['text'] for i in self.t.inbox_items(x['id'])], ['继续做', '先停一下，别继续'])
+        self.assertTrue(any('[服务回执]' in s['prompt'] and '查无此人' in s['prompt'] for s in self.e.streams))
+
     def test_instruct_fields_not_words(self):
         x = self.e.task(status='done', lead=True, title='负责人')
         ref = self.t.ref(self.t.load(x['id']))

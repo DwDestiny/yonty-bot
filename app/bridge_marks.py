@@ -143,13 +143,14 @@ def rec_check(r, owner_text=""):
         if not (r.get("to") or r.get("project")): return "handoff 要写 --to 成员名，或 --project 项目"
         what = r.get("to") or r.get("project") or ""
         need_ref, goal_title = (r.get("need") or "").strip(), (r.get("title") or "").strip()
-        if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
-        if (not need_ref or need_ref == "new") and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
-        if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
-        if not need_ref:
-            to = (r.get("to") or "").strip()
-            m0 = tasks.members.by_name(tasks._me(), to) if to else None
-            if m0 and m0.get("status") == "active":
+        to, proj = (r.get("to") or "").strip(), (r.get("project") or "").strip()
+        m0 = br.handoff_target(tasks._me(), to, proj)[0]   # 对象不存在时让命令进这一轮：执行层报“没有这个人/项目”并退回重写，标题校验不抢在前面（5.3.1 的退回重写路径不能退回去）
+        if m0:
+            new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
+            if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
+            if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
+            if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
+            if not need_ref and to:
                 roots0 = tasks.member_need_roots(m0["name"])
                 if roots0:
                     cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
