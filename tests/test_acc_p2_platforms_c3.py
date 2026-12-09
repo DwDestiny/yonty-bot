@@ -20,8 +20,8 @@ Pos:    tests/ 下的黑盒验收测试；不联网（网络远端的 git 操作
 4. 第 4 条“GitHub 仓库生成的 clone URL 与迁移前完全一致”指交给云端的两处：Claude 云端例程的 sources[].git_repository.url
    （tasks.cloud_launch 写在任务目录里的 cloud-body.json），Devin 云端任务书里的“仓库：github.com/<slug>”。主干现值见用例。
    “仍拒绝”只断言被拒且带着说得出话的原因；拒的原因文字允许变（句子只要求它来自平台能力）。
-5. 第 3 条“没有评审动作能力的平台不生成这个动作样例”：scaffold 照实例 config.json 的 platforms.<名>.enabled 决定给不给这个平台
-   出样例（§4.2 的实例配置形状）。主人只开 Codeup、关掉 GitHub 的实例没有评审动作能力，不该有 _pr-review.json。
+5. 第 3 条“没有评审动作能力的平台不生成这个动作样例”：评审动作能力按登记表问 platforms.caps(平台).review_comment（同第 2 点）；默认实例
+   生成的样例里不出现没有这项能力的平台。约定没有定实例配置 platforms.<名>.enabled 这个键，这里不按它读。
 6. 第 5 条“不放宽”按主干现行为录成表：非主人会话的 gh 放行清单和拦截清单各一张，主人那张只录边界几条。Codeup 的凭据
    （令牌文件、x-yunxiao-token 请求头）谁碰都拦，也照主干录。不带凭据的 Codeup 接口命令不归这个护栏管（它只认 git、gh），
    录下来是为了“本 MR 不给它加 Codeup 的专门条目”。
@@ -328,13 +328,9 @@ class ScaffoldReviewActionTest(unittest.TestCase):
                 for word in (name.lower(), 'aliyun', 'yunxiao'):
                     self.assertTrue(all(word not in text for text in samples.values()), f'{name} 没有评审动作能力，样例里不该有它（{word}）')
 
-    def test_instance_without_any_review_capable_platform_gets_no_pr_review_sample(self):
-        e = A.Inst(self, lambda c: c.update(platforms={'github': {'enabled': False}, 'codeup': {'enabled': True}}))
-        self.assertFalse((e.inst / 'actions' / '_pr-review.json').exists(), '主人只开了 Codeup：没有能贴评审意见的平台，不出这个样例')
-
-    def test_github_enabled_instance_keeps_the_sample_even_if_codeup_is_off(self):
-        e = A.Inst(self, lambda c: c.update(platforms={'github': {'enabled': True}, 'codeup': {'enabled': False}}))
-        self.assertIn('gh pr review', self.sample(e)['script'])
+    def test_github_instance_keeps_the_sample(self):
+        """GitHub 有评审动作能力，样例照出，脚本仍是 gh pr review。"""
+        self.assertIn('gh pr review', self.sample(A.Inst(self))['script'])
 
 
 def cloud_cfg(c):
