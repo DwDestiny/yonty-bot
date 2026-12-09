@@ -94,6 +94,8 @@ TEXT = {
     "tree.reassign.why": {"zh": "换人接手", "en": "handing over to another member"},
     "tree.superseded.by": {"zh": "已由 {ref} 顶替", "en": "superseded by {ref}"},
     "tree.redo.from": {"zh": "重做自 {ref}", "en": "redone from {ref}"},
+    "task.redo.report": {"zh": "上一份报告（摘录）：\n{text}", "en": "Previous report (excerpt):\n{text}"},
+    "task.redo.adds": {"zh": "从上一回带过来的追加（没作废、没转走的，照旧算数）：", "en": "Additions carried over from the previous attempt (not voided, not moved; still in force):"},
     "tree.prior.head": {"zh": "上一份报告（{ref}）：{head}", "en": "Last report ({ref}): {head}"},
     "tree.forward.superseded": {"zh": "{old} 已由 {new} 顶替，记到它上面了。", "en": "{old} has been superseded by {new}; recorded there."},
     "task.inbox_left_material": {"zh": "{n} 条授权材料没转，要读重新申请", "en": "{n} grant material item(s) not moved; request again to read"},

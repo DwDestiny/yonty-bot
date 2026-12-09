@@ -20,7 +20,7 @@ from bases import repo_files  # noqa: E402
 CLASS = (("MATERIAL_CLS", "材料"), ("RECOVERY_CLS", "恢复"), ("INSTRUCTION_CLS", "指令"), ("NEED_CLS", "需求"))
 # (文件, 所在函数, 类别) -> 处数。需求、指令两类进需求链；恢复、材料两类只留在那一个任务的收件箱里
 ALLOWED = Counter({
-    ("app/bridge_commands.py", "task_follow", "需求"): 4,
+    ("app/bridge_commands.py", "task_follow", "需求"): 2,
     ("app/bridge_routing.py", "answer", "需求"): 2,
     ("app/members.py", "_owner_intent_intercept", "需求"): 1,
     ("app/members.py", "deliver", "需求"): 3,

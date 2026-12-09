@@ -1037,7 +1037,7 @@ def task_command(ev):
             no = br.cancel_no(t)
             if no: return f"{n} {no}。"
             moved, target, stopped = br.cancel_task(t)
-            return f"{n} 停了。" + "".join(x + "。" for x in br.cancel_notes(t, moved, target, stopped)) + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
+            return f"{n} 停了。" + "".join(x if x.endswith(("。", "！", "？")) else x + "。" for x in br.cancel_notes(t, moved, target, stopped)) + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return f"{n} 还没结束。"
         ok, err = tasks.remove_worktree(t)
@@ -1132,44 +1132,43 @@ def idem_key(idem, tid, count, text=""):
 def task_follow(ev, t, text, idem=None, note=False):
     if not t or not br.can_see(t, ev): return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
+    name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
+    reopen, src, said = None, None, ""   # reopen：(根, 落到的节点, 原本就活着)。主人对需求根说的话落到它下面的一个节点：写收件箱那一步和直达共用下面同一处调用（约定 2.11 登记的是两处）
     if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
-        src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
-        old, t = t, (tasks.load(t["superseded_by"]) if t.get("superseded_by") and tasks.load(t["superseded_by"]) else t)   # 被重做顶替的旧根（MR2 2.13 第 4 条）：原话记进新根
-        root = tasks.append_need_origin(t, text, src, idem or ev.get("message_id") or "") or t
+        words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
+        old = t
+        t = tasks.load(t["superseded_by"]) if t.get("superseded_by") and tasks.load(t["superseded_by"]) else t   # 被重做顶替的旧根（MR2 2.13 第 4 条）：原话记进新根
+        root = tasks.append_need_origin(t, text, words_src, idem or ev.get("message_id") or "") or t
         if t is not old and root.get("id") == t["id"]: root = tasks.mark_origin_moved_from(root, tasks.ref(old), idem or ev.get("message_id") or "")
         said = "" if t is old else tasks.tr("tree.forward.superseded", old=tasks.ref(old), new=tasks.ref(t)) + "\n"
         if root.get("status") == "closed": root = tasks.update(root["id"], status="open")
         kids = [x for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
-        if live:
-            tasks.inbox_add(target["id"], name, True, text, idem=idem, cls=tasks.NEED_CLS)
-            tasks.update(target["id"], auto_follow=0, hop=0)
-            return said + tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
-        member = (target or {}).get("member")
-        m = tasks.members.get(tasks._me(), member) if member else None
-        if not m: return said + tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
-        extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
-        origin = dict(root.get("origin") or {})
-        if root.get("title"):
-            nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
-        else:
-            nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
-        if not nt: return said + tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
-        on = len((root.get("need") or {}).get("origin") or [])
-        tasks.inbox_add(nt["id"], name, True, text, idem=idem, src={"ref": f"{tasks.ref(root)} o{on}"}, cls=tasks.NEED_CLS)
-        return said + tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(nt))
+        if not live:
+            member = (target or {}).get("member")
+            m = tasks.members.get(tasks._me(), member) if member else None
+            if not m: return said + tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
+            extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
+            origin = dict(root.get("origin") or {})
+            if root.get("title"):
+                nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
+            else:
+                nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
+            if not nt: return said + tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
+            target, src = nt, {"ref": f"{tasks.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}
+        reopen = (root, target, bool(live))
+        t, tid, n = target, target["id"], tasks.ref(target)
     st = t["status"]
-    if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
-    if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
-    name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    if note:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
+    if not reopen and st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
+    if not reopen and st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
+    if note and not reopen:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
         tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
-    if br.is_owner(ev):
+    if not reopen and br.is_owner(ev):
         intent = tasks.owner_intent(text)
         if intent == tasks.intent_question():
             return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
@@ -1179,7 +1178,14 @@ def task_follow(ev, t, text, idem=None, note=False):
             tasks.update(tid, auto_follow=0)   # 记下，但不放行、不叫醒
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
-    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
+    own = True if reopen else br.is_owner(ev)   # 落到根下节点的照主人原话记（根的分支原来就这么记）；直达的看是不是主人自己发的
+    tasks.inbox_add(tid, name, own, text, idem=idem, src=src, budget_out=adjusted, cls=tasks.NEED_CLS if own else "")
+    if reopen:
+        root, target, was_live = reopen
+        if was_live:
+            tasks.update(tid, auto_follow=0, hop=0)
+            return said + tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
+        return said + tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(target))
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算

@@ -1342,7 +1342,7 @@ def _carried_adds(t):
     return [dict(x, n=i + 1, moved_from=f"{ref(t)} i{x.get('n')}") for i, x in enumerate(keep)]
 
 
-REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "redone")
+REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "thing", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "redone")   # thing 要带：create 见 member 就直接读 fields["thing"]，不带就 KeyError
 
 
 def _redo_check(t, stopping=False):
@@ -1369,7 +1369,7 @@ def redo_node(t, why="", who="", to=""):
     if is_need_root(t): return redo_root(t, why, who)
     e = _redo_check(t)
     if e: return None, e
-    fields = {k: copy.deepcopy(t[k]) for k in REDO_COPY if t.get(k) not in (None, "", [], {})}
+    fields = {k: copy.deepcopy(t[k]) for k in REDO_COPY if k in t and t[k] is not None}   # 空串照抄（verify="" 就还是空验证），只有没这个字段的才不带
     fields.update(status="approved", redo_of=t["id"], tree=dict(t.get("tree") or {}), prior=_prior_of(t), redo_why="：".join(x for x in (who, why) if x))
     if to: fields["member"] = to
     adds = _carried_adds(t)
@@ -1418,9 +1418,43 @@ def _member_fields(key):
     return kv
 
 
+SWAP_FILE = "member-swap.json"
+AGENT_FIELDS = ("agent_req", "agent", "agent_first", "agent_back", "tried_agents", "auto_model", "model", "effort")   # 建任务时按成员算好的那几样里，跟智能体走的
+
+
+def _mark_swap(t, key):
+    """没开工的任务换了人：在任务目录里记一笔，第一次开工前 member_caught_up 看它把按成员算的那几样重算（记录上只改 member，约定 4.4 第 12 句）。
+    先记这一笔再改 member：中间断了的话这一笔的 to 对不上现在的 member，等于没记。写不成就让换人这条命令报错，member 还没改。"""
+    fsio.write_json(os.path.join(tdir(t["id"]), SWAP_FILE), {"from": t.get("member") or "", "to": key, "at": time.time()}, 1)
+
+
+def member_caught_up(t):
+    """没开工就被换过人的任务，第一次开工前把建任务时按成员算的那几样按现在的成员重算：档案（profile）、权限范围（冻结副本、scope_kind、scope_profile）、
+    用哪家智能体。换人时记录上只改了 member（约定 4.4 第 12 句：别的字段不变），存着的还是旧成员的，不换的话新成员顶着旧身份、旧权限开工。
+    算完在记的那一笔上划掉，只算一次；新成员已经退场的、还没开工过的会话不算（开工前 scope_owner_gone 照旧把它交回）。返回改后的任务。"""
+    if t.get("session_started") or not t.get("member"): return t
+    try: sw = json.loads(fsio.read(os.path.join(tdir(t["id"]), SWAP_FILE)).decode("utf-8"))
+    except (OSError, ValueError, AttributeError): return t
+    if not isinstance(sw, dict) or sw.get("done") or sw.get("to") != t["member"]: return t
+    m = members.get(_me(), t["member"])
+    if not isinstance(m, dict) or m.get("status") != "active": return t
+    pick = {k: copy.deepcopy(t[k]) for k in ("role", "repo", "project", "model", "effort") if t.get(k) not in (None, "")}
+    pick["member"] = t["member"]
+    _agent_choice(pick)   # pick 是副本：定不下来（新成员那家装不下这个模型）就在这里抛，这时记录和冻结副本都还没动
+    kv = _member_fields(t["member"])
+    kv.pop("member")
+    for k in AGENT_FIELDS: kv[k] = pick.get(k, [] if k == "tried_agents" else {} if k == "agent_back" else "")
+    if "scope_profile" not in kv: kv["scope_profile"] = ""   # 换成了带权限范围的成员：原来记的“默认范围”要抹掉
+    _freeze_scope(t["id"], kv, agent=kv.get("agent"))
+    update(t["id"], _touch=False, **kv)
+    fsio.write_json(os.path.join(tdir(t["id"]), SWAP_FILE), dict(sw, done=time.time()), 1)   # 记录已经改好，这一笔划不掉的话下一次开工会按同一个成员再算一遍，结果一样
+    return load(t["id"])
+
+
 def reassign_node(t, to, who="", stopped=False):
-    """换人（MR2 2.13）。没开工（stopped=False）：只改 member，档案、范围跟着换，别的字段不变。
-    开了工（调用方已经先把旧节点停下，stopped=True）：按重做建新节点给新的人。Y 不在岗、不是这个项目的：拒。返回 (任务, 错误)。"""
+    """换人（MR2 2.13）。没开工（stopped=False）：记录上只改 member，别的字段不变（约定 4.4 第 12 句）；档案、范围、绑定的智能体是按旧成员存的，
+    在任务目录记一笔换人，第一次开工前 member_caught_up 按新成员重算。开了工（调用方已经先把旧节点停下，stopped=True）：按重做建新节点给新的人。
+    Y 不在岗、不是这个项目的：拒。返回 (任务, 错误)。"""
     key = members.locate(_me(), str(to or ""))
     if not key: return None, tr("tree.reassign.not_member", name=to)
     m = members.get(_me(), key) or {}
@@ -1428,7 +1462,8 @@ def reassign_node(t, to, who="", stopped=False):
     if not _same_project(m, t): return None, tr("tree.reassign.other_project", name=members.display(m))
     if stopped: return redo_node(t, tr("tree.reassign.why"), who, to=key)
     if t.get("member") == key: return None, tr("tree.reassign.same", ref=ref(t), name=members.display(m))
-    return update(t["id"], **_member_fields(key)), ""
+    _mark_swap(t, key)
+    return update(t["id"], member=key), ""
 
 
 def started(t):
@@ -1474,12 +1509,14 @@ def tree_command(req, task=None):
     return (True, tree_text(root)) if root else (False, err)
 
 
-def create(**fields):
+def _agent_choice(fields):
+    """这个任务用哪家智能体、哪个模型和思考档（就地改 fields）：建任务（create）和没开工就换了人的任务开工前重算（member_caught_up）共用。
+    成员绑定了哪家就用哪家；调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）。定不下来抛 ValueError。"""
     r = roles().get(fields.get("role") or "")
     if r:   # 角色模板给模型和思考档的缺省值；主控在 [派活] 里写了就以主控为准
         if not fields.get("model") and r["model"] in MODELS: fields["model"] = r["model"]
         if not fields.get("effort") and r["effort"] in EFFORTS: fields["effort"] = r["effort"]
-    if fields.get("member") and "agent_req" not in fields:   # 调用方明写 agent_req="" 是说“成员档案那家只是偏好、这次不绑”（装不下，已换别家）
+    if fields.get("member") and "agent_req" not in fields:
         mm0 = members.get(_me(), fields["member"]) or {}
         mreq0 = members.bound_agent_req(_me(), mm0)   # 成员绑定解析不出来就停下：不能把按它那一家批的权限悄悄换成不点名
         if mreq0: fields["agent_req"] = mreq0
@@ -1501,6 +1538,10 @@ def create(**fields):
         except Exception as e: decide(tr("tasks.default_resolve_error"), why=type(e).__name__)
     if fields.get("agent") and not fields.get("tried_agents"):
         fields["tried_agents"] = [fields["agent"]]
+
+
+def create(**fields):
+    _agent_choice(fields)
     if not fields.get("budget"):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
@@ -1902,7 +1943,7 @@ def _patch_add(tid, n, **kv):
 
 def inbox_rescue(tid):
     """任务取消后，把没取出的收件箱条目转走（MR2 2.11，收窄成一条硬规则）：
-    只转明确标了 cls 是需求、上级指令的条目，带着原来的 cls 和 src；授权材料、恢复类、没标 cls 的（升级前写进去的）一律不转，留在被取消那个任务的收件箱里，标 left。
+    只转明确标了 cls 是需求、上级指令的条目，带着原来的 cls 和 src；授权材料、恢复类、没标 cls 的（升级前写进去的，分不出是不是授权材料）一律不转，留在被取消那个任务的收件箱里，标 left。
     转去哪：先在同一个根的活节点里挑，没有才在原节点的父节点下新起一轮空标题的续办轮；不往这个成员别的根的在跑任务里转。
     进需求链的两类在 adds 里跟着记去向：原节点标 moved_to，目标节点添一条同 idem 的、标 moved_from。
     返回 (转走的条数, 目标任务, 没转的条数)。同一条最多转一次：第二次要转的那几条留在原地，不为了它们新起任务。换人接手的旧节点不转（新节点直接带它的 adds）。"""
@@ -1916,8 +1957,7 @@ def inbox_rescue(tid):
     def stays(x):
         cls = x.get("cls") or ""
         if x.get("moves") or 0: return True
-        if cls: return cls not in CHAIN_CLS
-        return bool(x.get("owner"))   # 没分类的主人直达不猜着跟走（升级前的条目分不出是不是授权材料）；没分类的主控留言、投递照主干原来的转移行为
+        return True if not cls else cls not in CHAIN_CLS   # 没标 cls 的一律不转（约定 4.4 第 19 句：升级前写进去的老条目分不出是不是授权材料）
     fresh = [x for x in items if not stays(x)]
     blocked = [x for x in items if stays(x)]
     if blocked: inbox_mark(tid, [x["n"] for x in blocked], "left", "-")   # 只记“没转”这个事实；类别看条目自己的 cls

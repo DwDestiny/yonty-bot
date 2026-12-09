@@ -222,7 +222,7 @@ class TaskTreeMR2Test(TD.DirectBase):
 
     def test_cancel_moves_only_the_chain_classes_and_writes_where_they_went(self):
         """句 2、19：主人的话转走了，原节点标转去了哪一件、目标节点标来路，need 短名#N 里逐字读得到；
-        授权材料留在原任务的收件箱里标 left，回执写“1 条授权材料没转”；没标 cls 的主人条目（升级前写进去的）和恢复类也不转，回执写“2 条没转”。"""
+        授权材料留在原任务的收件箱里标 left，回执写“1 条授权材料没转”；没标 cls 的条目（升级前写进去的）和恢复类也不转，回执分开写“授权材料几条、其余几条”。"""
         x, m = self.rescue_scene()
         ref = self.t.ref(x)
         mat = '[读权限 src/db/passwords.txt 的全文：hunter2]'
@@ -230,16 +230,16 @@ class TaskTreeMR2Test(TD.DirectBase):
         self.t.inbox_add(x['id'], '主人', False, mat, cls=self.t.MATERIAL_CLS)
         self.t.inbox_add(x['id'], '主人', True, '升级前写进来的老条目')
         self.t.inbox_add(x['id'], '服务', True, '复工了，接着干', upper=True, cls=self.t.RECOVERY_CLS)
-        self.t.inbox_add(x['id'], '主控', False, '主控 instruct 的一句话', kind='留言')   # 没分类的主控留言：照主干原来的行为跟着转（老用例卡着）
+        self.t.inbox_add(x['id'], '主控', False, '主控留的一句话', kind='留言')   # 没分类的留言：不转（约定 4.4 第 19 句：没标 cls 的一律不转）
         self.assertEqual([a['n'] for a in self.t.load(x['id'])['adds']], [1, 3])
         moved, target, stopped = self.b.cancel_task(x, '不要了')
-        self.assertEqual((moved, stopped), (2, 3))
-        self.assertEqual([i['text'] for i in self.t.inbox_items(target['id'])], ['顺便把文案也改了', '主控 instruct 的一句话'])
-        self.assertEqual([i['n'] for i in self.t.inbox_items(x['id']) if i.get('left')], [2, 3, 4])
-        self.assertEqual([i['n'] for i in self.t.inbox_items(x['id']) if i.get('moved')], [1, 5])
+        self.assertEqual((moved, stopped), (1, 4))
+        self.assertEqual([i['text'] for i in self.t.inbox_items(target['id'])], ['顺便把文案也改了'])
+        self.assertEqual([i['n'] for i in self.t.inbox_items(x['id']) if i.get('left')], [2, 3, 4, 5])
+        self.assertEqual([i['n'] for i in self.t.inbox_items(x['id']) if i.get('moved')], [1])
         said = "\n".join(self.b.cancel_notes(x, moved, target, stopped))
         self.assertIn('1 条授权材料没转', said)
-        self.assertIn('2 条没转', said)
+        self.assertIn('其余 3 条没转', said)
         adds = {a['n']: a for a in self.t.load(x['id'])['adds']}
         self.assertEqual((adds[1]['text'], adds[1]['moved_to']), ('顺便把文案也改了', f"{self.t.ref(target)} i1"))
         self.assertNotIn('moved_to', adds[3])   # 没转走的追加不带去向：重做时照带
@@ -247,7 +247,7 @@ class TaskTreeMR2Test(TD.DirectBase):
         view = self.t.need_view(self.t.root_task(x), node=self.t.load(x['id']))
         self.assertIn(f"{ref} i1 顺便把文案也改了（已转到 {self.t.ref(target)} i1）", view)
         self.assertIn(f"{ref} i3 升级前写进来的老条目", view)
-        self.assertNotIn('主控 instruct 的一句话', view)   # 留言不进需求链
+        self.assertNotIn('主控留的一句话', view)   # 留言不进需求链
         for gone in ('复工了，接着干', 'hunter2'):
             self.assertNotIn(gone, view)
 
@@ -295,10 +295,14 @@ class TaskTreeMR2Test(TD.DirectBase):
         self.say(f"/task reassign {self.t.ref(a)} --to Bo")
         cur = self.t.load(a['id'])
         self.assertEqual(cur['member'], 'Bo')
-        for k in ('title', 'brief', 'verify', 'role', 'tree', 'adds', 'brief'):
-            self.assertEqual(cur.get(k), before.get(k), k)
-        self.assertEqual({k: v for k, v in cur.items() if k not in ('member', 'profile', 'scope', 'scope_kind', 'updated', 'scope_member')},
-                         {k: v for k, v in before.items() if k not in ('member', 'profile', 'scope', 'scope_kind', 'updated', 'scope_member')})
+        self.assertEqual({k: v for k, v in cur.items() if k not in ('member', 'updated')}, {k: v for k, v in before.items() if k not in ('member', 'updated')}, '记录上只改 member')
+        caught = self.t.member_caught_up(cur)   # 第一次开工前：档案、权限范围按新成员重算，新成员不顶旧身份、旧权限开工
+        self.assertEqual((caught['member'], caught['profile']), ('Bo', self.t.members.profile(self.t._me(), 'Bo')))
+        self.assertNotEqual(caught['profile'], before['profile'])
+        self.assertEqual(self.t.load(a['id'])['profile'], caught['profile'])
+        self.assertEqual(self.t.member_caught_up(self.t.load(a['id'])), self.t.load(a['id']), '只算一次')
+        for k in ('title', 'brief', 'verify', 'role', 'tree', 'adds'):
+            self.assertEqual(caught.get(k), before.get(k), k)
         self.t.update(a['id'], _force=True, status='running', turn=1)
         n = len(self.t.all_tasks())
         self.say(f"/task reassign {self.t.ref(a)} --to Max")
