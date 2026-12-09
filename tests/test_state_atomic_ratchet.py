@@ -508,7 +508,7 @@ REGISTRY = (
      DEBT + '主人定的设备释放脚本（shell=True），超时只杀 shell；没改'),
     ('P', 'app/hooks/agent_hook.py', 'main', 'subprocess.run(h["command"], shell=True',
      DEBT + '实例自己的钩子命令（shell=True），超时只杀 shell；没改'),
-    ('P', 'app/review.py', 'fetch', 'f"+refs/pull/{n}/head', GIT),
+    ('P', 'app/review.py', 'fetch', 'f"+{remote_ref}:refs/remotes/origin/pr/{n}"', GIT),
     ('P', 'app/review.py', 'fetch', 'f"+refs/heads/{b}:refs/remotes/origin/{b}', GIT),
     ('P', 'app/scheduler.py', 'probe', 'subprocess.run(lim + box + ["/bin/sh", "-c", sc["probe"]]',
      DEBT + '定时任务的健康探针（沙箱里 sh -c），超时只直接杀最外面一层；没改'),
