@@ -374,6 +374,31 @@ class ReasonCodes(MR5):
             t = self.scoped_task(status="failed", exec="cloud")
             self.assert_reason(self.retier_out(t, "devin"), "CLOUD_SCOPE_UNSUPPORTED")
 
+    def test_shell_boundary_matrix_for_five_harnesses(self):
+        """句 1 的五家表驱动回归：有读边界又有 shell 时，只有 shell 真进沙箱的 Claude/Pi/ZCode 能接；
+        有读边界没有 shell、或有 shell 没有读边界时，shell 边界不额外拦。能力只写 Read/Bash，免得搜索能力缺口遮住这条。"""
+        def shell_task(name, tools, boundary=True):
+            shared = self.e.work / ("shared-" + name)
+            shared.mkdir(exist_ok=True)
+            member, _ids = self.member_cli(name=name, read=[shared] if boundary else [], tools=tools)
+            task = self.make_task(member, agent="claude", status="failed")
+            if not boundary:
+                path = Path(task["scope"])
+                sc = json.loads(path.read_text(encoding="utf-8"))
+                sc.pop("profile", None); sc.pop("enforce_read", None)   # 旧范围形状：只有工具能力，没有读边界标记
+                path.write_text(json.dumps(sc, ensure_ascii=False), encoding="utf-8")
+            return self.t.load(task["id"])
+
+        cases = (
+            ("boundary+shell", shell_task("边界壳", "Read Bash", True), {"claude": "", "agy": "SHELL_BOUNDARY_UNSUPPORTED", "devin": "SHELL_BOUNDARY_UNSUPPORTED", "pi": "", "zcode": ""}),
+            ("boundary-no-shell", shell_task("边界读", "Read", True), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
+            ("shell-no-boundary", shell_task("壳无界", "Read Bash", False), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
+        )
+        for case_name, task, wants in cases:
+            for harness, want in wants.items():
+                with self.subTest(case=case_name, harness=harness):
+                    self.assertEqual(self.t.agents.switch_unfit(self.t._me(), harness, task)[0], want)
+
 
 class UpgradeMigration(MR5):
     """MR5 句 6、7：升级迁移回执和待批申请。"""

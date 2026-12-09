@@ -781,15 +781,23 @@ class HandOverTest(Base):
             out = self.t.switch_refused(self.t.load(chat['id']), code, why, 'devin')
             self.assertIn('RESUME_UNSUPPORTED', out); self.assertEqual(self.t.load(chat['id'])['switch_refusal']['code'], 'RESUME_UNSUPPORTED')
         finally: ag.AGENTS['devin'].caps = old
-        shell = scoped('Shl', 'Read Grep Glob Bash')   # 带读边界、又要跑 shell
-        self.t.T['agents']['agy']['transport'] = 'acp'
-        for flags, want in (('--input-format --dangerously-skip-permissions --sandbox', ''), ('--output-format --model', 'SHELL_BOUNDARY_UNSUPPORTED')):
-            with self.subTest(help=flags):
-                saved = ag._cli_meta; ag._cli_meta = lambda argv, timeout=None, cap=None: (0, flags, '', False)
-                try: self.assertEqual(ag.switch_unfit(me, 'agy', shell)[0], want)
-                finally: ag._cli_meta = saved
-        self.t.T['agents']['agy'].pop('transport')
-        self.assertEqual(ag.switch_unfit(me, 'agy', shell), ('', ''), 'stream-json 接法能改写 shell：能换')
+        shell = scoped('Shl', 'Read Bash')   # 带读边界、又要跑 shell；不带搜索能力，免得先撞上 CAPABILITY_MISSING
+        for target in ('agy', 'devin'):
+            with self.subTest(boundary_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, shell)[0], 'SHELL_BOUNDARY_UNSUPPORTED', '这两家的本机进程不进服务沙箱')
+        read_only = scoped('Shn', 'Read')   # 有读边界、没有 shell：shell 边界不拦
+        for target in ('agy', 'devin'):
+            with self.subTest(boundary_no_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, read_only), ('', ''))
+        sc = json.loads(Path(shell['scope']).read_text())   # 旧范围形状：有 shell、没有读边界（没有 profile/enforce_read），不拦
+        sc.pop('profile', None); sc.pop('enforce_read', None)
+        Path(shell['scope']).write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
+        for target in ('agy', 'devin'):
+            with self.subTest(no_boundary_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, self.t.load(shell['id'])), ('', ''))
+        for name, want in (('claude', ''), ('agy', 'SHELL_BOUNDARY_UNSUPPORTED'), ('devin', 'SHELL_BOUNDARY_UNSUPPORTED'), ('pi', ''), ('zcode', '')):
+            with self.subTest(shell_boundary_harness=name):
+                self.assertEqual(bool(ag.shell_boundary_ok(ag.AGENTS[name], {})), bool(want), name)
         self.assertEqual(ag.switch_unfit(me, 'nobody', shell)[0], 'AGENT_NOT_INSTALLED', '没登记的家：没装')
 
     def test_scoped_member_that_hands_back_failed_is_swapped(self):

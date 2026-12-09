@@ -3615,20 +3615,11 @@ def unfit(tk, z, d, owner, ex):
             else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 
-STREAM_JSON_FLAGS = ("--input-format", "--dangerously-skip-permissions", "--sandbox")   # 无头 stream-json 接法要的三个参数
-
-
-def shell_boundary_ok(cls, conf):
+def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
-    整个进程在 bwrap 里的（Pi、ZCode）和 scoped 任务在沙箱里跑的 Claude：边界由沙箱给；stream-json 的 agy 和 Devin 的钩子能改写输入
-    （适配器上的 boxed 只说服务的验证、git 在沙箱里跑，不说这家自己的进程在不在沙箱里，所以按名字看）。
-    agy 的 ACP 应答只许 allow/reject，不能改写参数：先做 stream-json 硬边界预检（--help 里有没有无头接法要的参数），预检不过就不能接。"""
-    name = getattr(cls, "name", "")
-    if name in ("claude", "devin", "pi", "zcode"): return ""
-    if name == "agy" and (conf or {}).get("transport") == "acp":
-        rc, out, _tail, _tr = _cli_meta([cls(conf).bin(), "--help"], timeout=5, cap=8192)
-        if rc or any(flag not in out for flag in STREAM_JSON_FLAGS): return tr("agents.stream_json_unavailable")
-    return ""
+    只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
+    钩子能改写参数不等于 shell 已经在沙箱里（适配器上的 boxed 只说服务的验证、git 在沙箱里跑）。新接进来的 harness 没证明自己进沙箱的一律按不能接。"""
+    return "" if getattr(cls, "name", "") in ("claude", "pi", "zcode") else tr("agents.shell_boundary_unsupported", lang)
 
 
 def scope_gap(cls, sc):
@@ -3672,7 +3663,7 @@ def switch_unfit(tk, name, t):
         if not sc.get("unresolved"):   # 旧范围读不出、形状不对：不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
             if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps="、".join(gap))
             if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped"):
-                if why := shell_boundary_ok(cls, conf): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
+                if why := shell_boundary_ok(cls, conf, lang): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
     if t.get("chat") and "resume" in missing_caps(cls, ("resume",), conf):
         return "RESUME_UNSUPPORTED", tr("model.resume_unsupported", lang, label=label)
     return "", ""
