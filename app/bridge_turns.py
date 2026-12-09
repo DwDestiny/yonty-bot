@@ -13,13 +13,9 @@ __all__ = ["empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "f
 
 
 def session_key(ev):
-    if ev.get("channel") == "wecom":   # 企微没有话题：私聊一人一个会话，群一个群一个会话
-        return ("wx:p2p:" if ev.get("chat_type") == "p2p" else "wx:grp:") + ev["chat_id"]
-    if ev.get("chat_type") == "p2p":
-        return "p2p:" + ev["chat_id"]
-    if br.in_topic(ev):                 # 话题里的消息：一个话题一个会话
-        return "grp:" + ev["chat_id"] + ":" + ev["thread_id"]
-    return "grp:" + ev["chat_id"]    # 群里直接发的：整个群一个会话，闲置 group_idle_hours 后换新
+    """会话键问消息来的渠道对象（app/channels/）：飞书私聊 p2p:<聊天>、群 grp:<群>、话题里 grp:<群>:<话题>（企微没有话题）；
+    企微、假 IM 前面加各自的键前缀（wx:、fake:）。"""
+    return br.channels.of(ev).session_key(ev)
 
 
 def in_topic(ev):
@@ -36,7 +32,7 @@ def _ts(m):
 def fetch_context(ev, s):
     """取这条消息之前、本会话还没见过的前文。只补新增的，前文放在消息原文前、缓存前缀之后。"""
     if not br.CTX["enabled"]: return [], None
-    if ev.get("channel") == "wecom": return [], ev.get("quoted")   # 企微：机器人只收到 @ 它的消息，暂不补前文；引用消息随消息带来
+    if not br.channels.of(ev).caps.history: return [], ev.get("quoted")   # 读不了前文的渠道（企微：机器人只收到 @ 它的消息）：不补前文，引用消息随消息带来
     seen_ids = set(s.get("ctx_ids", []))
     cur = ev["message_id"]
     as_id = br.CTX["read_as"]
@@ -93,16 +89,15 @@ def _line(m):
 
 
 def is_owner(ev):
-    if ev.get("channel") == "wecom":
-        return bool(br.WECOM["owner_userid"]) and ev.get("sender_id") == br.WECOM["owner_userid"]
-    return ev.get("sender_id") == br.OWNER_OPEN_ID
+    """发消息的是不是主人本人，问消息来的渠道对象：飞书比 owner_open_id，企微比 owner_userid（没配恒假），假 IM 比 channels.fake.owner_id。"""
+    return br.channels.of(ev).is_owner(ev)
 
 
 def build_prompt(ev, name, ctx=(), quoted=None):
     """消息头 + 前文 + 原文。渠道差异只放在这里（缓存前缀之后），系统提示和开场白各渠道一致。"""
     chat = "私聊" if ev.get("chat_type") == "p2p" else "群聊"
-    id_kind = "userid" if ev.get("channel") == "wecom" else "open_id"
-    parts = [f"[{br.CHANNEL_LABEL.get(ev.get('channel'), '飞书')}消息]\n发送人：{name}（{id_kind} {ev.get('sender_id')}）\n"
+    ch = br.channels.of(ev)   # 消息头的渠道差异（名字、ID 的叫法）问渠道对象
+    parts = [f"[{ch.label}消息]\n发送人：{name}（{ch.id_kind} {ev.get('sender_id')}）\n"
              f"是{br.OWNER_NAME}本人：{'是' if br.is_owner(ev) else '否'}\n会话：{chat}，chat_id {ev.get('chat_id')}\n"
              f"消息 ID：{ev.get('message_id')}；类型：{ev.get('message_type')}\n"]
     if ev.get("files"):
@@ -121,7 +116,8 @@ def build_prompt(ev, name, ctx=(), quoted=None):
 
 def idle_limit(key):
     """会话闲置多久换新：私聊 P2P_IDLE，群（不在话题里）GROUP_IDLE，飞书话题和旁听会话不按闲置换。"""
-    if key.startswith("wx:"): key = key[3:]
+    prefix = br.channels.by_key(key).caps.key_prefix   # 带渠道前缀的键（wx:、fake:）去掉前缀再看是私聊还是群
+    if prefix and key.startswith(prefix): key = key[len(prefix):]
     if key.startswith("p2p:"): return br.P2P_IDLE
     if key.startswith("grp:") and key.count(":") == 1: return br.GROUP_IDLE
     return None
@@ -562,7 +558,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
         else: br.log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
     cmd = br.base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", br.AMB_SCHEMA] if key.startswith("amb:") else [])
     t0 = time.time()
-    channel = "wecom" if key.startswith("wx:") else "feishu"   # 钩子按渠道判断能不能跨 IM 读聊天记录
+    channel = br.channels.by_key(key).hook_channel()   # 钩子按渠道判断能不能跨 IM 读聊天记录
     env = br.hook_env(owner, private, chat_id, channel)
     env["FCB_SESSION_KEY"] = key   # tasks.py send 用它认出发送方是哪个会话；环境变量不进提示词，不动缓存前缀
     env["FCB_HOP"] = str(hop or 0)  # 这一轮是被第几跳的投递叫起来的：人发的消息是 0，tasks.py send 在它上面加一
@@ -667,7 +663,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
             with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
             why += f"；工作区已挪到 {os.path.relpath(bad, br.ROOT)} 留着查，下一条消息换新工作区、开新会话"
         return None if quiet else tasks.tr("ctrl.agent_refused", who=who, name=name, why=why, back=back)
-    channel = "wecom" if key.startswith("wx:") else "feishu"
+    channel = br.channels.by_key(key).hook_channel()
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
@@ -994,12 +990,9 @@ def quota_wait(key, ev):
 
 
 def should_handle(ev):
-    """私聊全收；群聊只收明确 @ 了机器人的（@所有人 不算）。其他机器人的消息不收。
+    """这条消息收不收，渠道那部分问渠道对象（app/channels/）：私聊全收；群聊只收明确 @ 了机器人的（@所有人 不算）。其他机器人的消息不收。
     企微：平台只把私聊和群里 @ 机器人的消息推给机器人，收到的都处理。"""
-    if ev.get("channel") == "wecom": return bool(ev.get("content") or ev.get("files"))
-    if ev.get("sender_type") != "user": return False
-    if ev.get("chat_type") == "p2p": return True
-    return any((m or {}).get("id") == br.BOT_OPEN_ID for m in (ev.get("mentions") or []))
+    return br.channels.of(ev).addressed_to_bot(ev)
 
 
 def dispatch(ev):
