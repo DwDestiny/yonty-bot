@@ -66,6 +66,8 @@ n = len([f for f in os.listdir(state) if f.startswith('call')])
 json.dump({'argv': sys.argv[1:], 'prompt': prompt, 'cwd': os.getcwd(),
            'env': {k: v for k, v in os.environ.items() if k.startswith('FCB')}}, open(os.path.join(state, f'call{n}.json'), 'w'))
 text = '做完了'
+own = os.path.join(state, 'reply-' + os.environ.get('FCB_TASK_ID', '') + '.txt')   # 场景测试给这一件任务排的回话（没有这个文件就是“做完了”）
+if os.path.exists(own): text = open(own, encoding='utf-8').read().rstrip('\n')
 if mode in ('late-never', 'late-fetch') and n == 0:
     sys.path.insert(0, inst)
     import tasks
@@ -78,9 +80,88 @@ if mode != 'no-handback':   # 3.23：结局用 tasks.py handback 交
     subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)
 p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
 p({'type': 'system', 'subtype': 'init'})
-p({'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)})
+res = {'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)}
+deny = os.path.join(state, 'deny-' + os.environ.get('FCB_TASK_ID', '') + '.json')   # 场景测试排的：这一轮结果里带的被拦工具调用
+if os.path.exists(deny): res['permission_denials'] = json.load(open(deny))
+p(res)
 '''
 RECORDER = '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_")], "a").write(json.dumps({"argv": sys.argv[1:], "stdin": ""}, ensure_ascii=False) + "\\n")\nprint("active" if "is-active" in sys.argv else "MemoryCurrent=0\\nMemoryPeak=0\\nCPUUsageNSec=0" if "show" in sys.argv else "{}")\n'
+
+# 假 lark-cli 的真身：npm 全局装的 @larksuite/cli 包里的那个程序（真包是 node 写的；沙箱和 CI 上不一定有 node，这里用 python 写，
+# 布局照 npm 的：~/.local/bin/lark-cli 是相对软链 → 包里的 bin 文件 → 包根的 package.json）。程序先读自己真身旁边的 package.json：
+# 沙箱只放回 PATH 目录、没放回包根时，这一步就失败，和线上的 npm 程序一样。默认的回包跟别的假命令一样是 {}；
+# 环境里有 FAKE_LARK_IDS 时，发送和表情回应给像样的 ID（引用回复靠它认发出去的那条）；
+# 有 FAKE_LARK_IDS 和 FAKE_LARK_WORLD=<目录> 时，那个目录是这个假 IM 的“世界”：<目录>/messages.json 是群里的消息（取前文、按 ID 取被引用的那条），
+# <目录>/files/<file_key> 是消息带的文件（按 --output 下到指定目录）。
+NPM_LARK = r'''#!/usr/bin/env python3
+import json, os, sys, uuid
+here = os.path.realpath(__file__)
+pkg = os.path.dirname(os.path.dirname(here))
+try: meta = json.load(open(os.path.join(pkg, "package.json")))
+except OSError:
+    sys.stderr.write("lark-cli: cannot load package.json beside the program (%s)\n" % pkg); sys.exit(127)
+a = sys.argv[1:]
+stdin = ""
+if "-" in a:
+    try: stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+    except (OSError, ValueError, AttributeError): stdin = ""
+log = os.environ.get("FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_"))
+if log:
+    with open(log, "a") as f: f.write(json.dumps({"argv": a, "stdin": stdin, "version": meta.get("version")}, ensure_ascii=False) + "\n")
+out = {}
+def arg(k): return a[a.index(k) + 1] if k in a else ""
+world = os.environ.get("FAKE_LARK_WORLD")
+if world and any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")):
+    rows = json.load(open(os.path.join(world, "messages.json")))
+    out = {"data": {"messages": [m for m in rows if "+messages-mget" not in a or m.get("message_id") in arg("--message-ids").split(",")]}}
+elif world and "+messages-resources-download" in a:
+    src = os.path.join(world, "files", arg("--file-key"))
+    if os.path.isfile(src):
+        os.makedirs(arg("--output"), exist_ok=True)
+        open(os.path.join(arg("--output"), arg("--file-key")), "wb").write(open(src, "rb").read())
+    else: sys.stderr.write("file not found: " + arg("--file-key")); sys.exit(1)
+if os.environ.get("FAKE_LARK_IDS"):
+    if any(x in a for x in ("+messages-send", "+messages-reply")): out = {"data": {"message_id": "om_" + uuid.uuid4().hex[:12]}}
+    elif "reactions" in a and "create" in a: out = {"data": {"reaction_id": "rx_" + uuid.uuid4().hex[:8]}}
+    elif not out and any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")): out = {"data": {"messages": []}}
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+# 假 wecom-cli 的真身：同样是 npm 全局装的包（@wecom/cli）里的程序，布局同上、同一个辅助函数装。行为跟别的假命令一样：记下调用、回 {}；
+# 一样先读真身旁边的 package.json。要它答别的（看门狗测试要 sessions list）就换掉包里的这个程序文件（Inst.wecom_exe）。
+NPM_WECOM = r'''#!/usr/bin/env python3
+import json, os, sys
+here = os.path.realpath(__file__)
+pkg = os.path.dirname(os.path.dirname(here))
+try: meta = json.load(open(os.path.join(pkg, "package.json")))
+except OSError:
+    sys.stderr.write("wecom-cli: cannot load package.json beside the program (%s)\n" % pkg); sys.exit(127)
+a = sys.argv[1:]
+stdin = ""
+if "-" in a:
+    try: stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+    except (OSError, ValueError, AttributeError): stdin = ""
+log = os.environ.get("FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_"))
+if log:
+    with open(log, "a") as f: f.write(json.dumps({"argv": a, "stdin": stdin, "version": meta.get("version")}, ensure_ascii=False) + "\n")
+print("{}")
+'''
+
+
+def npm_global(home, scope, name, bins, body):
+    """照 npm install -g 的布局装一个假包：<home>/.local/lib/node_modules/<scope>/<name>/ 里放 package.json（name、version、bin）和程序文件
+    （body 原样写进 bins 的各个值，可执行），<home>/.local/bin/<命令名> 是指过去的相对软链。返回放命令软链的目录。"""
+    pkg = home / '.local' / 'lib' / 'node_modules' / scope / name
+    (pkg / 'bin').mkdir(parents=True)
+    full = f'{scope}/{name}'
+    (pkg / 'package.json').write_text(json.dumps({'name': full, 'version': '0.0.0-fake', 'bin': bins}), encoding='utf-8')
+    bindir = home / '.local' / 'bin'
+    bindir.mkdir(parents=True, exist_ok=True)
+    for cmd, rel in bins.items():
+        f = pkg / rel; f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding='utf-8'); f.chmod(0o755)
+        (bindir / cmd).symlink_to(os.path.relpath(f, bindir))
+    return bindir
 
 
 
@@ -140,7 +221,7 @@ def seed_lead(t, repo, name='负责人'):
 
 
 class Inst:
-    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli 都是假的。"""
+    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli、wecom-cli 都是假的（两个命令行是 npm 安装形态）。"""
 
     def __init__(self, test, cfg_patch=None, lead=True, before_start=None, welcomed=True):
         self.test = test
@@ -172,8 +253,12 @@ class Inst:
         # 假命令
         self.bin = base / 'bin'; self.bin.mkdir()
         (self.bin / 'claude').write_text(FAKE_CLAUDE)
-        for n in ('systemd-run', 'systemctl', 'lark-cli', 'wecom-cli', 'journalctl'):
+        for n in ('systemd-run', 'systemctl', 'journalctl'):
             (self.bin / n).write_text(RECORDER)
+        # lark-cli、wecom-cli 不再是 bin 目录里的脚本：线上都是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
+        self.npm_bin = npm_global(self.home, '@larksuite', 'cli', {'lark-cli': 'bin/lark-cli.js'}, NPM_LARK)
+        self.wecom_exe = self.home / '.local' / 'lib' / 'node_modules' / '@wecom' / 'cli' / 'bin' / 'wecom-cli.js'   # 假 wecom-cli 的真身（软链指过来的那个文件）
+        npm_global(self.home, '@wecom', 'cli', {'wecom-cli': 'bin/wecom-cli.js'}, NPM_WECOM)
         import shutil as _sh
         for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
             src = _sh.which(n)
@@ -182,7 +267,7 @@ class Inst:
             if not f.is_symlink(): f.chmod(0o755)
         self.logs = {n: base / f'{n}.log' for n in ('systemd_run', 'systemctl', 'lark_cli', 'wecom_cli', 'journalctl')}
         self.fake_state = base / 'fake-state'
-        patch = {'PATH': f'{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
+        patch = {'PATH': f'{self.npm_bin}:{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
                  'FAKE_MODE': 'plain', **{f'FAKE_LOG_{k}': str(v) for k, v in self.logs.items()}}
         self.saved = {k: os.environ.get(k) for k in list(patch) + [k for k in os.environ if k.startswith('FCB')]}
         for k in [k for k in os.environ if k.startswith('FCB')]: del os.environ[k]

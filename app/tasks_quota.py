@@ -13,7 +13,7 @@ INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
 INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
 INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
 
 
 def spend_add(tid, usd):
@@ -245,6 +245,59 @@ def owner_intent(text):
     if re.search(_intent_re("work"), s, re.I) or re.search(_phrase_re("work_extra"), s, re.I):
         return INTENT_NEW
     return INTENT_CONTINUE
+
+
+_ASK_PUNCT = r"[，,、。．.!！~～…\s]*"
+
+
+def _ask_re(mark=False, named=False):
+    """只问进度的封闭短句表，每一条和称呼、语气词都在 i18n 的 budget_intent 里，代码里不另写一份。
+    整句 = 若干开头的称呼/语气词 + 表里的一句 + 若干句尾的语气词 + 标点；问号只许出现在最后。
+    named=True 在最前面多留一个“名字：”的捕获组（who，可省略）：是不是成员名前缀由 _prefix_ok 另判，这里只管截出候选。
+    mark=True 取 progress_ask_mark 那几句（“做完了？”）：它们本身是陈述的说法，带问号才算问，由调用处看匹配到的整句里有没有问号。"""
+    on = lambda ident, lang: tk.i18n.aliases("budget_intent", ident, lang)
+    zh = lambda ident: "|".join(on(ident, "zh"))
+    en = lambda ident: "|".join(r"\b(?:" + x + r")\b" for x in on(ident, "en"))
+    heads = [re.escape(w) for w in on("progress_head", "zh")] + [r"\b" + re.escape(w) + r"\b" for w in on("progress_head", "en")]
+    tails = [re.escape(w) for w in on("progress_tail", "zh")] + [r"\b" + re.escape(w) + r"\b" for w in on("progress_tail", "en")]
+    row = "progress_ask_mark" if mark else "progress_ask"
+    sep = r"[\s，,、：:]*"
+    return re.compile((r"(?P<who>(?:[^\s:：，,。！？!?]{1,20})\s*[：:，,]\s*)?" if named else "")   # 成员名前缀的候选（“Max：现在做到哪了”），对不对得上另判
+                      + r"(?:" + sep + r"(?:" + "|".join(heads) + r")" + sep + r")*"
+                      + r"(?:" + zh(row) + "|" + en(row) + r")"
+                      + r"(?:" + sep + r"(?:" + "|".join(tails) + r"))*"
+                      + _ASK_PUNCT + r"(?:[?？]+" + _ASK_PUNCT + r")?", re.I)   # 问号只许在最后一句的末尾：句中带问号的（做完了吗？做完就合并）整句对不上
+
+
+def _prefix_ok(who, t=None):
+    """逗号或冒号前面那一段能不能当成员名前缀剥掉：只认本项目在岗成员的名字或键（members.locate，只经名字入口）、项目短名、称呼（负责人等，i18n 的 progress_prefix）。
+    对不上的（“把结果发我，现在做到哪了”的“把结果发我”）不剥，整句当正文。没给任务时分不出项目，只认实例里在岗的成员。"""
+    w = (who or "").strip()
+    if not w: return True   # 没有前缀
+    word = re.sub(r"[\s:：，,]+$", "", w).strip()
+    if not word: return True
+    M = tk.members
+    if M._norm(word) in {M._norm(x) for x in tk.i18n.aliases("budget_intent", "progress_prefix")}: return True   # 称呼
+    if t and t.get("project") and word.casefold() == str(t["project"]).casefold(): return True   # 项目短名
+    k = M.locate(tk, word)
+    m = M.get(tk, k) if k else None
+    return bool(m and m.get("status") == "active" and (t is None or tk._same_project(m, t)))
+
+
+def owner_asks_progress(text, t=None):
+    """主人这句话是不是整句只问任务的进度/状态：服务替成员答的只有这一种，三处入口（成员直达、引用回复、短名#N）都只认它。t 是被问的任务：成员名前缀只认它这个项目的。
+    去掉对得上本项目成员的成员名前缀、称呼、语气词和标点以后，整句落在 i18n 的封闭短句表里才算（进展怎么样、做到哪了、做完了吗/没、好了没、搞定没、现在什么情况，含无标点的写法）。
+    句子里只要还有别的内容（问原因、问设计、问历史、追加指令、要东西），一律整句送成员，不截、不拆：宁可多送，不许吞话。
+    逗号前面对不上成员的（“把结果发我，现在做到哪了？”）是指令在前，不是成员名前缀：整句送成员。
+    “做完了”这种不带问号的说法是陈述，不算问；带了问号（做完了？）才算。不看 owner_intent：“好了没”“搞定没”在那边是“继续”，在这里照样只问进度。"""
+    s = (text or "").strip()
+    if not s: return False
+    for mark in (False, True):
+        m = _ask_re(mark).fullmatch(s)   # 先按不带前缀判：称呼、语气词后面带逗号的（“老铁，做到哪了”）不算成员名前缀
+        if not m: m = _ask_re(mark, named=True).fullmatch(s)
+        if not m or not _prefix_ok(m.groupdict().get("who"), t): continue
+        if not mark or "?" in s or "？" in s: return True
+    return False
 
 
 def _continue_intent(text):

@@ -35,7 +35,7 @@
 
 - 每条命令的回执 `messages` 里都有一条 `回消息`，`model_calls_added` 是 0（服务直接答，没调模型）
 - `/help` 的回执里有「派活」「看进度」「管成员」「定时和外部事件」「权限」「智能体和模型」「系统」七个组名，有 `/projects init <仓库路径> [成员名]`、`/tasks`、`/schedules` 这些例子；每行不超过 48 个字符（`python3 -c "import json;print(all(len(l)<=48 for m in json.load(open('_tmp/verify/evidence/help.json'))['messages'] if m.get('text') for l in m['text'].splitlines()))"` 是 True）。`/talk 成员名`、`/back` 在首屏看不到，发 `/help 管成员` 才有
-- `/model` 的回执里有「主控：claude」和换法（`/model 主控 opus xhigh`）
+- `/model` 的回执第一行以「主控：」开头（没固定模型时是「主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定」），后面有换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务
 
@@ -66,5 +66,5 @@ chmod a-x "$BIN/claude"   # 假 Claude 还在原处但不可执行：对服务�
 
 - 斜杠命令的回应只有一种 `回消息`；同一轮里可能先有飞书表情回应（`飞书表情回应`，OnIt），那是服务在说「收到了」，不算答案。
 - 刚启动的实例按第一次上手算：主人的第一句私聊（哪怕是斜杠命令）会先多一条固定欢迎（「已就位」），只此一次，不算命令的答案。要回执干净，先发一句「在吗」把它用掉。
-- 同事身份发 `/model` 换模型会被拒（「只有小王能用」）；主人但在群里发主人命令会被要求「请在私聊里发」。这两个不算 bug，是设计。
+- 同事身份发 `/model` 会被拒（「/model 只有主人能用。」）；主人但在群里发只限私聊的命令会被要求挪到私聊（`/updates`、`/decide`、`/retro` 回「请在私聊里发。」，`/status` 回「为避免发到群里，请移步私聊。」）。这两个不算 bug，是设计。
 - `/tasks` 在刚启动的实例里也可能列出主负责人的对话轮——那是成员会话不是派出去的活，看 `chat` 字段区分。

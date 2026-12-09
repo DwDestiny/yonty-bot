@@ -345,7 +345,7 @@ def answer(ev, rid):
     reply_head = "回复 " + tasks.dl.head(cur) + "："
     if br.is_owner(ev):
         intent = tasks.owner_intent(text)
-        if intent == tasks.intent_question():
+        if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
             return br.reply(ev, tasks.owner_progress_text(t), br.in_topic(ev))   # 只回答；原问题保持待答，不写字、不续钱
         if intent == tasks.intent_hold():
             try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem, cls=tasks.NEED_CLS)

@@ -78,9 +78,10 @@
 4. `CHANGELOG.md` 已加这一版，日期是今天（北京时间），分组不空着。
 5. 有人工步骤、或需要等任务跑完：`UPGRADE.json` 已改，与 `CHANGELOG.md` 的标注一致。
 6. 改了 `app/rules/` 或启动参数：重跑 `--cache-check`。
-7. 全量测试通过：`python3 -m unittest discover tests`。仓库有 CI 时，以 CI 全绿为准。
-8. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交。
-9. 通读 Release 正文，确认没有实例数据和敏感信息。
+7. 场景回放全绿：`python3 -m unittest tests.test_scenario_day`。这个文件从主人视角把真实用法和线上出过的事故一条条走一遍（`tests/test_scenario_day.py` 文件头写了来历）。哪条是红的，就是真 bug：先修实现再发，不改场景、不改断言。线上每出一次事故，先在这个文件加一条复现它的场景，再修；修好了这条场景留着，以后每次发版都跑。
+8. 全量测试通过：`python3 -m unittest discover tests`。仓库有 CI 时，以 CI 全绿为准。
+9. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交。
+10. 通读 Release 正文，确认没有实例数据和敏感信息。
 
 ## 6. 发布步骤
 

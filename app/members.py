@@ -2221,10 +2221,11 @@ def _chat_target(tk, name, prefer=None):
 
 
 def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
-    """主人直达在跑/最近完成的任务时，只问和先别动的服务侧处理。返回 None 表示照普通指令送。"""
+    """主人直达在跑/最近完成的任务时，只问进度和先别动的服务侧处理。返回 None 表示照普通指令送。
+    只问进度看 tk.owner_asks_progress：问内容、问历史、要它读记录的虽是问句，也要成员自己答，照普通指令送。"""
     if not (owner and kind == tk.INSTRUCTION_KIND): return None
     intent = tk.owner_intent(text)
-    if intent == tk.intent_question():
+    if tk.owner_asks_progress(text, t):
         tk.decide(tk.tr("member.decide.direct_question"), member=name, task=tk.ref(t), why=tk.tr("member.direct.question_why"))
         return "answered", t, tk.owner_progress_text(t)
     if intent == tk.intent_hold():
