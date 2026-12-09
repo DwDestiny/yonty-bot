@@ -69,5 +69,119 @@ class CapsCatalogTest(unittest.TestCase):
             P.expand_input_caps(['mcp'], 'v1')
 
 
+EXPECTED_MAP = {
+    'claude': {
+        'fs.read.file': ('Read',),
+        'fs.read.notebook': ('NotebookRead',),
+        'fs.search.content': ('Grep',),
+        'fs.search.path': ('Glob',),
+        'fs.search.list': ('LS',),
+        'fs.write.file': ('Write',),
+        'fs.edit.file': ('Edit',),
+        'fs.edit.file_multi': ('MultiEdit',),
+        'fs.edit.notebook': ('NotebookEdit',),
+        'shell.exec': ('Bash',),
+        'web.fetch': ('WebFetch',),
+        'web.search': ('WebSearch',),
+        'agent.spawn': ('Task',),
+        'internal.plan': ('TodoWrite', 'ToolSearch'),
+    },
+    'agy': {
+        'fs.read.file': ('read_file', 'view_file'),
+        'fs.write.file': ('write_file', 'write_to_file'),
+        'fs.edit.file': ('edit_file', 'replace_file_content'),
+        'fs.edit.file_multi': ('multi_replace_file_content',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('run_command',),
+        'agent.spawn': None,
+        'internal.plan': ('update_steps', 'command_status'),
+    },
+    'devin': {
+        'fs.read.file': ('read',),
+        'fs.search.content': ('grep',),
+        'fs.search.path': ('glob', 'find_file_by_name'),
+        'fs.write.file': ('write',),
+        'fs.edit.file': ('edit',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('exec',),
+        'internal.plan': ('todo_write',),
+    },
+    'pi': {
+        'fs.read.file': ('read',),
+        'fs.read.notebook': None,
+        'fs.search.content': None,
+        'fs.search.path': None,
+        'fs.search.list': None,
+        'fs.write.file': ('write',),
+        'fs.edit.file': ('edit',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('bash',),
+        'web.fetch': None,
+        'web.search': None,
+        'agent.spawn': None,
+        'internal.plan': None,
+    },
+    'zcode': {
+        'fs.read.file': ('Read',),
+        'fs.search.content': ('Grep',),
+        'fs.search.path': ('Glob',),
+        'fs.write.file': ('Write',),
+        'fs.edit.file': ('Edit',),
+        'shell.exec': ('Bash',),
+        'agent.spawn': None,
+    },
+}
+
+
+class HarnessMapTest(unittest.TestCase):
+    def test_map_covers_five_harnesses_and_matches_contract(self):
+        self.assertEqual(tuple(P.HARNESS_MAP), P.HARNESS_NAMES)
+        self.assertEqual(P.HARNESS_MAP, EXPECTED_MAP)
+        self.assertEqual(P.SCOPE_EXPAND_TOOLS, {'devin': ('request_scope',)})
+
+    def test_internal_plan_exact(self):
+        self.assertEqual(list(P.INTERNAL_PLAN_TOOLS), ['TodoWrite', 'ToolSearch', 'update_steps', 'command_status', 'todo_write'])
+        for harness, names in (
+                ('claude', ('TodoWrite', 'ToolSearch')),
+                ('agy', ('update_steps', 'command_status')),
+                ('devin', ('todo_write',))):
+            with self.subTest(harness=harness):
+                self.assertEqual(P.HARNESS_MAP[harness]['internal.plan'], names)
+        self.assertIsNone(P.HARNESS_MAP['pi']['internal.plan'])
+        self.assertNotIn('internal.plan', P.HARNESS_MAP['zcode'])
+
+    def test_every_native_tool_maps_to_one_capability(self):
+        for harness, row in P.HARNESS_MAP.items():
+            seen = {}
+            for cap, names in row.items():
+                if names is None: continue
+                self.assertIsInstance(names, tuple)
+                self.assertTrue(names)
+                self.assertEqual(len(set(names)), len(names))
+                for name in names:
+                    self.assertIsInstance(name, str)
+                    self.assertTrue(name)
+                    self.assertNotIn(name, seen, f'{harness}/{name} 归了两个能力')
+                    seen[name] = cap
+            self.assertEqual(P.reverse_map(harness), seen)
+
+    def test_capability_of_and_mapping_state(self):
+        self.assertEqual(P.capability_of('agy', 'read_file'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'view_file'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'multi_replace_file_content'), 'fs.edit.file_multi')
+        self.assertEqual(P.capability_of('devin', 'find_file_by_name'), 'fs.search.path')
+        self.assertEqual(P.capability_of('devin', 'todo_write'), 'internal.plan')
+        self.assertEqual(P.capability_of('pi', 'bash'), 'shell.exec')
+        self.assertEqual(P.capability_of('zcode', 'Read'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'read_file2'), '')
+        self.assertEqual(P.capability_of('devin', 'request_scope'), '')
+        with self.assertRaises(ValueError):
+            P.capability_of('unknown-harness', 'read')
+        self.assertEqual(P.mapping_state('claude', 'web.fetch'), 'tools')
+        self.assertEqual(P.mapping_state('pi', 'web.fetch'), 'none')
+        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'unknown')
+        self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'unknown')
+
+
 if __name__ == '__main__':
     unittest.main()
