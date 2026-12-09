@@ -473,6 +473,9 @@ class PackageLinkTest(Box):
         self.assertEqual(f('/x/node_modules/a/dist/i.js'), '/x/node_modules/a')   # 包根没有 package.json：最多到包的最外层，不越过 node_modules
         self.assertEqual(f('/x/node_modules/@s/a/dist/i.js'), '/x/node_modules/@s/a')
         for p in ('/usr/bin/x', '/x/a/node_modules', '/x/a/lib/i.js', ''): self.assertEqual(f(p), '')   # 不在 node_modules 里、目录本身叫 node_modules
+        self.assertEqual(f(str(self.lib)), str(self.lib))   # 软链直指包根目录（目录本身）：还是这一个包，不是整个 @范围
+        self.assertEqual(f(str(self.lib.parent)), '')   # 落点就是 @范围 那一层：那是好几个包的目录，不是包，不放
+        self.assertEqual(f('/x/node_modules/@s'), '')
 
     def test_package_root_is_put_back_and_link_works(self):
         a = self.t.sandbox(self.run_)
@@ -498,6 +501,22 @@ class PackageLinkTest(Box):
         a = self.t.probe_box(self.run_['scope'], str(self.e.repo))
         self.assertEqual(self.binds(a, self.lib), [('--ro-bind', str(self.lib), str(self.lib))])
         self.assertEqual(self.binds(a, self.other / 'scripts'), [])
+
+    def test_symlink_to_scoped_package_root_does_not_expose_the_whole_scope(self):
+        """审查打回：PATH 里的软链直指 @范围/名字 的包根目录时，放回的曾是整个 @范围，同范围的别的包箱里也读得到。只放回 名字 这一层。"""
+        sibling = self.lib.parent / 'other-tool'
+        sibling.mkdir(parents=True)
+        (sibling / 'secret.txt').write_text('SIBLING-PACKAGE-SECRET')
+        b = self.e.home / '.local' / 'bin'
+        (b / 'root-link').symlink_to(self.lib)   # 直指包根目录的软链
+        self.assertEqual(self.t._pkg_root(os.path.realpath(b / 'root-link')), str(self.lib))
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assertEqual(self.binds(a, self.lib), [('--ro-bind', str(self.lib), str(self.lib))])
+        self.assertEqual(self.binds(a, self.lib.parent), [])   # 整个 @范围 不挂
+        self.assertEqual(self.binds(a, sibling), [])
+        r = self.box(f'cat {sibling}/secret.txt 2>&1 | head -1; echo END')
+        self.assertNotIn('SIBLING-PACKAGE-SECRET', r.stdout + r.stderr); self.assertIn('END', r.stdout)
 
 
 if __name__ == '__main__':

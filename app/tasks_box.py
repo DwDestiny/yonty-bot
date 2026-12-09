@@ -30,12 +30,14 @@ def _rp(p): return os.path.realpath(tk.X(p))
 
 
 def _pkg_root(p):
-    """node_modules 下的一个文件属于哪个包：从它所在的目录往上找带 package.json 的那层，到包的最外层（node_modules 的下一层，带范围的再下一层）还没有就用这一层，不越过 node_modules。不在 node_modules 里返回空串。"""
+    """node_modules 下的一个文件或目录属于哪个包：从它所在的目录往上找带 package.json 的那层，到包的最外层（node_modules 的下一层，带范围的再下一层：
+    @范围/名字 的包最外层是 名字 这一层）还没有就用这一层，不越过 node_modules。不在 node_modules 里、落点就是 @范围 那一层（那是好几个包的目录，不是包），返回空串。"""
     ps = p.split(os.sep)
     if "node_modules" not in ps[1:-1]: return ""
     j = len(ps) - 1 - ps[1:-1][::-1].index("node_modules")   # 离文件最近的那个 node_modules 的下一层（嵌套安装时属于里面那个包）
-    if ps[j].startswith("@") and j + 1 < len(ps) - 1: j += 1
-    top, cur = os.sep.join(ps[:j + 1]), os.path.dirname(p)
+    if ps[j].startswith("@"): j += 1   # 带范围的包：范围下面那一层才是包，整个 @范围 不放（同范围的别的包也在里面）
+    if j >= len(ps): return ""
+    top, cur = os.sep.join(ps[:j + 1]), p if os.path.isdir(p) else os.path.dirname(p)   # 软链直指包根目录时 p 自己就是目录
     while len(cur) >= len(top):   # 最多到包的最外层
         if cur == top or os.path.exists(os.path.join(cur, "package.json")): return cur
         cur = os.path.dirname(cur)
