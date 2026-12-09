@@ -643,8 +643,9 @@ SEARCH_CAPS = ("fs.search.content", "fs.search.path", "fs.search.list")
 # 非 Claude 搜索类工具的排除参数：带得了的写参数名（钩子给这次调用带上锁住的目录）；None 是带不了，只能拒。
 # 依据是真机工具定义（tests/fixtures/p1b_mr2）：Devin grep 只有 case_insensitive/context_lines/glob_pattern/max_results/output_mode/path/pattern，
 # find_file_by_name 只有 path/pattern；agy 的 grep_search/find_by_name/list_dir 只有名字、没登记到输入定义，按带不了算。没登记的一律按带不了。
+# Devin grep 的 glob_pattern 是排除参数：写 !**/目录名/** 就不搜这个目录（“MR5 开工前”裁定 1：能带排除就带，不整拒）。
 SEARCH_EXCLUDE_KEY = {
-    ("devin", "grep"): None, ("devin", "find_file_by_name"): None,
+    ("devin", "grep"): "glob_pattern", ("devin", "find_file_by_name"): None,
     ("agy", "grep_search"): None, ("agy", "find_by_name"): None, ("agy", "list_dir"): None,
     ("zcode", "Grep"): None, ("zcode", "Glob"): None,
 }
@@ -678,12 +679,15 @@ def search_hits_locked(cap, ti, cwd, cfg):
 
 
 def search_exclusion(harness, native_tool, ti, locked):
-    """给这次搜索带上排除（能带就带）：这家这个工具有排除参数时返回改好的 tool_input，带不了返回 None。"""
+    """给这次搜索带上排除（能带就带）：这家这个工具有排除参数时返回改好的 tool_input，带不了返回 None。
+    调用方已经写了这个参数（自己挑了要搜哪些文件）时排除和它并不成一条：按带不了算，交给调用方拒。"""
     key = SEARCH_EXCLUDE_KEY.get((harness, native_tool))
-    if not key: return None
+    if not key or not locked: return None
     upd = dict(ti or {})
-    have = str(upd.get(key) or "").strip()
-    upd[key] = " ".join([x for x in [have] + list(locked) if x])
+    if str(upd.get(key) or "").strip(): return None
+    names = [os.path.basename(d.rstrip(os.sep) or os.sep) for d in locked]
+    if any(not n or any(c in n for c in "*?[!") for n in names): return None   # 目录名里带通配符，排除写不准：不猜
+    upd[key] = " ".join("!**/" + n + "/**" for n in dict.fromkeys(names))
     return upd
 
 

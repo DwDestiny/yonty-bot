@@ -148,7 +148,7 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
 
     def test_locked_directory_is_not_leaked_from_its_parent(self):
         """MR5 跟进项：被 deny_extra 锁住的目录，从它的上级目录搜索、列目录时也不能露出里面的文件名和内容。
-        非 Claude 的搜索类工具带不了排除：搜索根盖住了锁住的目录就拒并说明；Claude 保持主干行为；锁住的目录以外的范围照常。"""
+        非 Claude 的搜索类工具：能带排除的（Devin grep 的 glob_pattern）带上锁住的目录放行，带不了的就拒并说明；Claude 保持主干行为；锁住的目录以外的范围照常。"""
         self.set_deny("Read(" + str(self.locked) + "/**)")
         repo = str(self.repo)
         rows = [
@@ -164,7 +164,8 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
             ("agy", "grep_search", {"query": "K", "Path": repo}, 2),
             ("agy", "find_by_name", {"query": "**/*.txt", "Path": repo}, 2),
             ("agy", "list_dir", {"Path": repo}, 2),
-            ("devin", "grep", {"query": "K", "path": repo}, 2),
+            ("devin", "grep", {"query": "K", "path": repo}, 0),       # glob_pattern 带得了排除：不整拒
+            ("devin", "grep", {"query": "K", "path": repo, "glob_pattern": "**/*.py"}, 2),   # 调用方自己挑了文件：排除并不进去，拒
             ("devin", "find_file_by_name", {"query": "**/*.txt", "path": repo}, 2),
             # 对照：搜索根在锁住的目录之外（锁住的目录不是它的下级）照常；读文件不受这条影响
             ("zcode", "Grep", {"pattern": "K", "path": str(self.public)}, 0),
@@ -176,28 +177,29 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
         self.assert_rc_table(rows, "锁住的目录不能从上级目录露出来")
         rc, out = self.call("zcode", "Grep", {"pattern": "K", "path": repo})
         self.assertEqual(rc, 2); self.assertIn(str(self.locked), out); self.assertIn("锁住的目录", out)
-        rc, out = self.call("devin", "grep", {"query": "K", "path": repo}, scope="default")
+        rc, out = self.call("devin", "find_file_by_name", {"pattern": "**/*.txt", "path": repo}, scope="default")
         self.assertEqual(rc, 2, "默认范围的非 Claude 成员同样不露出：" + out[-300:])
-        rc, out = self.call("devin", "grep", {"query": "K", "path": repo}, scope=None)
+        rc, out = self.call("devin", "find_file_by_name", {"pattern": "**/*.txt", "path": repo}, scope=None)
         self.assertEqual(rc, 2, "没有范围的非成员任务也照判（deny_extra 是实例级的）：" + out[-300:])
         rc, out = self.call("claude", "Grep", {"pattern": "K", "path": repo}, scope=None)
         self.assertEqual(rc, 0, out[-300:])
 
     def test_search_carries_exclusion_when_the_tool_supports_it(self):
-        """能带排除的搜索工具：不拒，给这次调用带上锁住的目录（updatedInput），原来的参数照留。夹具临时把 Devin grep 登记成带 exclude 参数。"""
+        """能带排除的搜索工具（Devin grep 的 glob_pattern）：不拒，给这次调用带上锁住的目录（updatedInput），原来的参数照留；
+        没盖住锁住的目录不改参数。带不了排除的工具在上一条里整拒。"""
         self.set_deny("Read(" + str(self.locked) + "/**)")
-        src = self.inst / "hooks" / "scope_guard.py"
-        copy = self.inst / "hooks" / "scope_guard_excl_probe.py"
-        copy.write_text(src.read_text(encoding="utf-8").replace('("devin", "grep"): None', '("devin", "grep"): "exclude"'), encoding="utf-8")
-        self.addCleanup(copy.unlink, True)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8", "FCB_OWNER": "1",
-               "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log), "FCB_SCOPE": self.scope["exec"], "YB_HARNESS": "devin"}
+               "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log), "FCB_SCOPE": self.scope["exec"], "YB_HARNESS": "devin",
+               "XDG_CONFIG_HOME": str(self.work / "devin-xdg"), "DEVIN_PROJECT_DIR": str(self.repo)}
+        copy = self.inst / "hooks" / "scope_guard_excl_probe.py"
+        copy.write_text((self.inst / "hooks" / "scope_guard.py").read_text(encoding="utf-8"), encoding="utf-8")
+        self.addCleanup(copy.unlink, True)
         data = {"hook_event_name": "PreToolUse", "tool_name": "grep", "tool_input": {"query": "K", "path": str(self.repo)}, "cwd": str(self.repo)}
         r = subprocess.run([sys.executable, str(copy)], input=json.dumps(data), capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         o = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual((o["permissionDecision"], o["updatedInput"]["query"], o["updatedInput"]["path"]), ("allow", "K", str(self.repo)))
-        self.assertEqual(o["updatedInput"]["exclude"], str(self.locked))
+        self.assertEqual(o["updatedInput"]["glob_pattern"], "!**/locked/**", "排除按目录名写成取反的通配：搜上级时也不进锁住的目录")
         data["tool_input"] = {"query": "K", "path": str(self.public)}
         r = subprocess.run([sys.executable, str(copy)], input=json.dumps(data), capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(r.stdout.strip(), "", "没盖住锁住的目录：不改参数")

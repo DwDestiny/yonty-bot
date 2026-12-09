@@ -2328,7 +2328,8 @@ def devin_hook(stdin, env=None):
                 dec = no("不能碰 Devin 的配置和登录凭据"); return dec
             ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
             if not ok: dec = no(why); return dec
-            if upd and any(k not in args for k in upd): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
+            # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
+            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
                 import shlex
                 orig = env["YB_XDG_ORIG"]
