@@ -2043,6 +2043,66 @@ class SafeRmdirTest(Base):
         self.assertFalse(self.rmd(link, self.root), '软链接指到根目录外：拒绝'); self.assertTrue(os.path.exists(elsewhere)); self.assertTrue(os.path.islink(link))
         self.assertFalse(self.rmd(os.path.join(link, 'x'), self.root), '隔着软链接指到外面的路径：拒绝'); self.assertTrue(os.path.exists(elsewhere))
 
+    def snapshot(self, top):
+        """top 下面每个路径的样子（不跟软链接）：目录是成员名单，文件是内容，软链接是它指的地方。拿来核“原处一个文件不少”。"""
+        out = {}
+        for dp, dns, fns in os.walk(top):
+            for n in dns + fns:
+                p = os.path.join(dp, n)
+                out[os.path.relpath(p, top)] = os.readlink(p) if os.path.islink(p) else sorted(os.listdir(p)) if os.path.isdir(p) else open(p, 'rb').read()
+        return out
+
+    def test_refuses_symlinks_into_dot_git_and_a_root_that_itself_sits_in_dot_git(self):
+        """传进来的路径里没有 .git、真实路径里有：版本根下一个软链接指到 .git（下面再取一层也一样），或者根目录自己是软链接、指进 .git。都拒绝，原处一个文件不少。"""
+        git = os.path.join(self.root, 'repo', '.git'); os.makedirs(os.path.join(git, 'objects'))
+        open(os.path.join(git, 'objects', 'aa'), 'w').write('object')
+        os.symlink(git, os.path.join(self.root, 'link'))
+        before = self.snapshot(self.root)
+        for t in (os.path.join(self.root, 'link'), os.path.join(self.root, 'link', 'objects')):
+            self.assertFalse(self.rmd(t, self.root), t)
+        self.assertEqual(self.snapshot(self.root), before, '软链接指到 .git：拒绝')
+        real_root = os.path.join(git, 'versions'); os.makedirs(os.path.join(real_root, '1.0.0')); open(os.path.join(real_root, '1.0.0', 'x'), 'w').write('x')
+        link_root = os.path.join(self.dir, 'versions-link'); os.symlink(real_root, link_root)
+        before = self.snapshot(self.root)
+        self.assertFalse(self.rmd(os.path.join(link_root, '1.0.0'), link_root), '根目录自己隔着软链接在 .git 里：拒绝')
+        self.assertEqual(self.snapshot(self.root), before, '根目录隔着软链接在 .git 里：原处一个文件不少')
+
+    def test_symlink_to_outside_or_home_is_refused_and_nothing_is_touched(self):
+        home_dir = os.path.join(self.e.home, 'victim'); os.makedirs(home_dir); open(os.path.join(home_dir, 'f'), 'w').write('home')
+        outside = os.path.join(self.dir, 'elsewhere'); os.makedirs(outside); open(os.path.join(outside, 'f'), 'w').write('out')
+        for name, to in (('to-home-itself', self.e.home), ('to-home-dir', home_dir), ('to-outside', outside)):
+            link = os.path.join(self.root, name); os.symlink(to, link)
+            before = (self.snapshot(self.dir), self.snapshot(self.e.home))
+            self.assertFalse(self.rmd(link, self.root), name); self.assertFalse(self.rmd(os.path.join(link, 'victim'), self.root), name)
+            self.assertEqual((self.snapshot(self.dir), self.snapshot(self.e.home)), before, '软链接指到家目录、根目录外：拒绝，原处一个文件不少，链接也留着')
+
+    def test_symlink_target_itself_removes_only_the_link(self):
+        real = os.path.join(self.root, '1.0.0'); os.makedirs(os.path.join(real, 'bin')); open(os.path.join(real, 'bin', 'agy'), 'w').write('x')
+        link = os.path.join(self.root, 'current'); os.symlink(real, link)
+        self.assertTrue(self.rmd(link, self.root)); self.assertFalse(os.path.lexists(link)); self.assertTrue(os.path.exists(os.path.join(real, 'bin', 'agy')), '只删链接，它指的目录不动')
+        dangling = os.path.join(self.root, 'gone'); os.symlink(os.path.join(self.root, 'nope'), dangling)
+        self.assertTrue(self.rmd(dangling, self.root)); self.assertFalse(os.path.lexists(dangling))
+
+    def test_tree_with_symlinks_inside_removes_the_links_not_what_they_point_to(self):
+        """要删的目录里面有指向 .git、根目录外、家目录的软链接：核过 shutil.rmtree 不跟软链接（按打开的目录逐项删，链接只删链接本身），原处一个文件不少。"""
+        git = os.path.join(self.root, 'repo', '.git'); os.makedirs(os.path.join(git, 'objects')); open(os.path.join(git, 'objects', 'aa'), 'w').write('object')
+        outside = os.path.join(self.dir, 'outside'); os.makedirs(outside); open(os.path.join(outside, 'f'), 'w').write('out')
+        home_dir = os.path.join(self.e.home, 'victim'); os.makedirs(home_dir); open(os.path.join(home_dir, 'f'), 'w').write('home')
+        d = os.path.join(self.root, '1.0.0'); os.makedirs(os.path.join(d, 'node_modules'))
+        for name, to in (('to-git', git), ('to-outside', outside), ('to-home', home_dir)): os.symlink(to, os.path.join(d, 'node_modules', name))
+        os.symlink(os.path.join(home_dir, 'f'), os.path.join(d, 'file-link'))
+        before = [self.snapshot(x) for x in (git, outside, home_dir)]
+        self.assertTrue(self.rmd(d, self.root)); self.assertFalse(os.path.lexists(d))
+        self.assertEqual([self.snapshot(x) for x in (git, outside, home_dir)], before, '链接指到的东西一个不少')
+
+    def test_refuses_bare_repository_root(self):
+        bare = os.path.join(self.root, 'repo.git')
+        for x in ('objects', 'refs'): os.makedirs(os.path.join(bare, x))
+        open(os.path.join(bare, 'HEAD'), 'w').write('ref: refs/heads/main\n')
+        self.assertFalse(self.rmd(bare, self.root), '裸仓库的根（没有 .git，有 HEAD、objects、refs）不删'); self.assertTrue(os.path.exists(bare))
+        plain = os.path.join(self.root, '1.0.0'); os.makedirs(plain); open(os.path.join(plain, 'HEAD'), 'w').write('not a repo')
+        self.assertTrue(self.rmd(plain, self.root)); self.assertFalse(os.path.exists(plain), '只有一个叫 HEAD 的文件不算仓库')
+
     def test_product_modules_delete_directories_only_through_it(self):
         for name in ('agent_updates.py', 'updates.py', 'fsio.py'):
             src = (APP / name).read_text(encoding='utf-8')
