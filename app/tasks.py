@@ -1054,10 +1054,8 @@ def rules_snapshot(project=""):
     if shared: rows.append({"kind": "shared", "ref": ",".join(shared_titles()), "hash": _hash_text(shared), "text": shared})
     rules = _file_text(RULES)
     if rules: rows.append({"kind": "rules", "ref": os.path.basename(RULES), "hash": _hash_text(rules), "text": rules})
-    try:
-        wf = _mod("team").workflow(c=CFG, inst=ROOT, cfg=CFG)
-        if wf.get("body"): rows.append({"kind": "workflow", "ref": wf.get("name") or wf.get("path") or "", "hash": _hash_text(wf["body"]), "text": wf["body"]})
-    except Exception: pass
+    wf = _mod("team").workflow(c=CFG, inst=ROOT, cfg=CFG)
+    if wf.get("body"): rows.append({"kind": "workflow", "ref": wf.get("name") or wf.get("path") or "", "hash": _hash_text(wf["body"]), "text": wf["body"]})
     return rows
 
 
@@ -1074,6 +1072,7 @@ def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=Non
 def create_need_root(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
     """显式建一棵需求根。规矩快照写在根目录的 rules-snap.json；返回根任务。"""
     fields = _need_root_fields(repo, title, owner_words, src, idem, requester, origin, title_source)
+    if not title: fields["untitled"] = True   # 空标题需求根只在直达建根这条因果链上登记；有标题的根不写这个跳过标记
     rows = fields.pop("_rules_snap")
     t = create(**fields)
     fsio.write_json(os.path.join(tdir(t["id"]), "rules-snap.json"), rows, 1)
@@ -1096,8 +1095,8 @@ def normalize_tree_fields(fields, existing):
     tree = dict(fields.get("tree") or {}) if isinstance(fields.get("tree") or {}, dict) else {}
     parent = tree.get("parent") or (fields.get("dispatched_by") or {}).get("task")
     if parent:
-        try: parent = int(parent)
-        except (TypeError, ValueError): parent = None
+        if not isinstance(parent, int) and not (isinstance(parent, str) and parent.isdigit()): raise ValueError("tree parent missing")
+        parent = int(parent)
     root, depth = _tree_of_parent(parent, existing)
     if parent and not root: raise ValueError("tree parent missing")
     return {"root": int(root or fields.get("id") or 0), "parent": parent, "depth": depth}
@@ -1214,8 +1213,7 @@ def close_need_root(root):
     if root.get("status") == "closed": return None, tr("tree.close.already", ref=ref(root))
     for x in all_tasks():
         if x.get("id") != root["id"] and (x.get("tree") or {}).get("root") == root["id"] and x.get("status") in ACTIVE + ("pending",):
-            try: update(x["id"], status="cancelled")
-            except InvalidTransition: pass
+            update(x["id"], status="cancelled")
     need = dict(root.get("need") or empty_need(True)); need["closed"] = time.time()
     t = update(root["id"], status="closed", need=need)
     return t, ""
@@ -1408,27 +1406,25 @@ def resolve(s, pool=None):
 
 def _grant_material_texts(tid):
     """这条任务已批读权限的材料原文（授权记录逐字节对得上才算）。迁移只按这份记录补 cls，不猜。"""
-    try:
-        gr = _mod("grants")
-        rows = []
-        for x in gr._load(_me()):
-            if x.get("status") not in ("approved", "given") or str((x.get("to") or {}).get("task") or "") != str(tid): continue
-            try: rows.append(fsio.read(os.path.join(gr._dir(_me()), x["id"] + ".txt")))
-            except OSError: pass
-        return rows
-    except Exception: return []
+    gr = _mod("grants")
+    rows = []
+    for x in gr._load(_me()):
+        if x.get("status") not in ("approved", "given") or str((x.get("to") or {}).get("task") or "") != str(tid): continue
+        p = os.path.join(gr._dir(_me()), x["id"] + ".txt")
+        if os.path.isfile(p): rows.append(fsio.read(p))
+    return rows
 
 
 def _migrate_material_cls(tid):
     """迁移时给授权材料补 cls=材料。只有和批准记录存下的正文逐字节相同的收件箱条目才补，别的条目不补。"""
     p = os.path.join(tdir(tid), "inbox.jsonl")
-    try: lines = fsio.read(p).splitlines()
-    except OSError: return 0
+    if not os.path.isfile(p): return 0
+    lines = fsio.read(p).splitlines()
     rows, changed = [], 0
     materials = _grant_material_texts(tid)
     for line in lines:
         try: x = json.loads(line)
-        except ValueError: rows.append(line); continue
+        except ValueError: x = line
         if isinstance(x, dict) and not x.get("cls") and x.get("kind") == INSTRUCTION_KIND and x.get("text") in materials:
             x["cls"] = MATERIAL_CLS; changed += 1
         rows.append(json.dumps(x, ensure_ascii=False) if isinstance(x, dict) else line)
@@ -1452,8 +1448,7 @@ def _migrate_tree_locked():
         if tid in cache: return cache[tid]
         if tid in seen: return (tid, 0, None)
         parent = (t.get("dispatched_by") or {}).get("task")
-        try: parent = int(parent) if parent else None
-        except (TypeError, ValueError): parent = None
+        parent = int(parent) if parent and (isinstance(parent, int) or str(parent).isdigit()) else None
         if parent in byid and parent != tid:
             root, depth, _ = shape(byid[parent], seen + (tid,))
             tree = {"root": root, "parent": parent, "depth": depth + 1}
@@ -1577,8 +1572,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
             adds = list(root.get("adds") or [])
             if not (idem and any(x.get("idem") == idem for x in adds)):
                 adds.append(dict(row, cls=cls or row.get("cls", "")))
-                try: update(root["id"], adds=adds)
-                except Exception: pass
+                update(root["id"], adds=adds)
     return n
 
 def counts(x):

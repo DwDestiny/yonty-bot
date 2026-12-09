@@ -2283,9 +2283,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     if not work_title: extra["untitled"] = True
     t = fire(tk, m, work_title, body, origin, extra=extra)
     if not t:
-        if root and root.get("status") == "open":
-            try: tk.update(root["id"], status="closed")
-            except Exception: pass
+        if root and root.get("status") == "open": tk.update(root["id"], status="closed")
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
         return "unusable", None, f"没叫醒 {shown}：{why}"
     src = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None

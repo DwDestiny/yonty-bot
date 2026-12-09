@@ -84,7 +84,14 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
-        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
+        try:
+            if what == "close":
+                if not own: e = tasks.tr("tree.owner_only", owner=br.OWNER_NAME)
+                else:
+                    _closed, e = tasks.close_need_root(t)
+                    e = e or ""
+            else:
+                e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
         except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue

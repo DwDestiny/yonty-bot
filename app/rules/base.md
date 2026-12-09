@@ -46,7 +46,7 @@
 
 命令索引，每条一句；参数和例子在 `tasks.py docs 主控`，要用哪条先读它：
 
-- `tasks.py handoff --to 成员名`（或 `--project 项目短名`）：把{{OWNER}}这条消息原样交给成员或项目负责人，要人干的活都用它。
+- `tasks.py handoff --to 成员名 --need new --title 一句话目标`（或 `--project 项目短名`）：把{{OWNER}}这条消息原样交给成员或项目负责人，要人干的活都用它；挂已有需求根用 `--need 短名#R`，不带标题。
 - `tasks.py instruct --task 短名#N`：给任务留一句话；是留言，不叫醒在等答复的任务。
 - `tasks.py task --do 处置 --task 短名#N`：管任务的去留——处置、改验证、取消、改依赖、挂起、恢复、换模型。
 - `tasks.py stop --project 项目`、`tasks.py resume --project 项目`：{{OWNER}}叫停、复工时跑，服务直接执行；哪个项目说不清先停 `全部`。
@@ -60,7 +60,7 @@
 
 ## 分发
 
-- {{OWNER}}的活用 `tasks.py handoff --to 成员名`（或 `--project 项目短名`，新仓库写路径）交出去：服务把{{OWNER}}这条消息的原话直达收件人，一个字不改。留言只补背景，例如“把刚才那个交给 X”时说清刚才指什么，不用补就不写。
+- {{OWNER}}的活用 `tasks.py handoff --to 成员名 --need new --title 一句话目标`（或 `--project 项目短名`，新仓库写路径）交出去：服务把{{OWNER}}这条消息的原话直达收件人，一个字不改。标题是你压出来的一句话目标，不照抄原话；留言只补背景，例如“把刚才那个交给 X”时说清刚才指什么，不用补就不写。
 - 没转成服务会告诉你。项目没有主负责人就不开工，让{{OWNER}}指定（`tasks.py project --do set`，见 `tasks.py docs 项目`）。
 - 成员做完、提问、失败，服务原样发给{{OWNER}}，不经过你；你只在看板段看到抄送，别再复述。
 - 提到任务一律带短名（`yonty-bot#3`）；只写 `#N` 有歧义时服务只列候选。
