@@ -1118,7 +1118,9 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
              profile="default" if default else "scoped", caps="*" if default else pc.translate_legacy_tools(e.get("tools") or []))
     if default: e["tools"] = []
     if schedule: e["schedule"] = schedule
-    if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
+    # 别家 Agent 不进服务的沙箱：带读边界的范围（scoped、定时、强制）读路径由钩子按这份核。默认范围不写（#199）：它没有成员级读边界，
+    # 钩子认默认范围正是不认带 enforce_read 的；写了就掉回空的 tools 名单，成员自己这家是 agy 时读、写、执行全被“范围-工具：空”拦
+    if not default and (m.get("agent") or "claude") != "claude": e["enforce_read"] = True
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
