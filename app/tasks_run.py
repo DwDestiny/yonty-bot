@@ -69,7 +69,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     返回空串就是办成了，不然是没办成的原因。"""
     t = tk.load(tid)
     if not t: return "没有这个任务"
-    if t["status"] not in tk.ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{tk.LABEL.get(t['status'])}，不用换"
+    if t["status"] not in tk.ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{tk.ended_label(t['status'])}，不用换"
     kv = {}
     cur_ag = agent if agent is not None else (t.get("agent") or "claude")
     if model and cur_ag != "claude":

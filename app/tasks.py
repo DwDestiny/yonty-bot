@@ -13,6 +13,8 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
         登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
         已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
+        收件箱兜底（5.3.1）：任务取消或失败时，没取出的条目转给同一成员下一个任务；没有就新起一轮。选转移不退回：指令通常要接着办，
+        退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
@@ -80,6 +82,12 @@ LANG = i18n.language(CFG)
 platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查合并状态走它（tasks_finish）；实例里没装就是 None，那时哪个 host 都算不支持
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
+
+
+def ended_label(status):
+    """嵌进“已经……”句式里的任务状态词：状态标签本身的完成态前缀去掉，免得拼成“已已”。"""
+    x, done = LABEL.get(status, status), i18n.tr(LANG, "status.perfective")
+    return x[len(done):] if done and x.startswith(done) else x
 
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
 
@@ -1126,7 +1134,7 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 
 BUDGET_RE = re.compile(r"(?:预算\s*(?:加到|调到|改成|改为|提到|放到|到)|budget\s+(?:up\s+)?(?:to|increase\s+to|raise\s+to))\s*(\d+(?:\.\d+)?)", re.I)
 
-def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None):
+def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0):
     """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
     upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。
@@ -1141,7 +1149,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         n = 1 + len(_read(tid, "inbox.jsonl"))
         fsio.append(os.path.join(tdir(tid), "inbox.jsonl"),
                     json.dumps(dict({"n": n, "who": who, "owner": owner, "text": text, "ts": time.time(), "kind": kind,
-                                     "src": (src or {}).get("ref", "")}, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {})), ensure_ascii=False) + "\n")
+                                     "src": (src or {}).get("ref", "")}, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {}), **({"moves": moves} if moves else {})), ensure_ascii=False) + "\n")
     return n
 
 def counts(x):
@@ -1173,7 +1181,7 @@ def inbox_items(tid):
     st, out = _inbox_state(tid), []
     for i, x in enumerate(_read(tid, "inbox.jsonl")):
         x.setdefault("n", i + 1); x.setdefault("kind", "指令")
-        x["fetched"], x["ack"] = st.get("fetched", {}).get(str(x["n"])), st.get("ack", {}).get(str(x["n"]))
+        x["fetched"], x["ack"], x["moved"] = st.get("fetched", {}).get(str(x["n"])), st.get("ack", {}).get(str(x["n"])), st.get("moved", {}).get(str(x["n"]))
         out.append(x)
     return out
 
@@ -1182,7 +1190,7 @@ def inbox_seen(tid, idem):
     return bool(idem) and any(x.get("idem") == idem for x in _read(tid, "inbox.jsonl"))
 
 def inbox_unfetched(tid, kind=None):
-    return [x for x in inbox_items(tid) if not x["fetched"] and (not kind or x["kind"] == kind)]
+    return [x for x in inbox_items(tid) if not x["fetched"] and not x.get("moved") and (not kind or x["kind"] == kind)]
 
 def inbox_mark(tid, ns, field="fetched", val=None):
     with _Lock(os.path.join(tdir(tid), ".lock")):
@@ -1201,6 +1209,50 @@ def inbox_take(tid):
     items = inbox_unfetched(tid)
     if items: inbox_mark(tid, [x["n"] for x in items])
     return items
+
+
+def inbox_unread_note(t):
+    """失败回执里顺带告诉主人：这个任务还有几条没取的指令留着没办。"""
+    n = len(inbox_unfetched(t["id"], kind=INSTRUCTION_KIND)) if t else 0
+    return tr("task.inbox_unread", n=n) if n else ""
+
+
+def inbox_rescue(tid):
+    """任务取消后，把没取出的收件箱条目转给同一成员的下一个任务；没有下一个就新起一轮。
+    失败不转：失败回执里写明还有几条没办。返回 (条数, 目标任务, 停下没再转的条数)。
+    同一条最多转一次：第二次要转的那几条留在原地，不为了它们新起任务，调用方要把这个保险告诉主人。"""
+    t = load(tid) or {}
+    name = t.get("member") or ""
+    items = inbox_unfetched(tid)
+    if not name or not items or t.get("status") != "cancelled": return 0, None, 0
+    m = members.get(_me(), name)
+    if not m or m.get("status") != "active": return 0, None, 0
+    fresh = [x for x in items if not (x.get("moves") or 0)]
+    blocked = [x for x in items if (x.get("moves") or 0)]
+    moved, target = 0, None
+    if fresh:
+        target = members._chat_target(_me(), name)
+        if target and target["id"] == tid: target = None
+        if not target:
+            base = " ".join((t.get("title") or "").split())
+            if base:
+                suffix = tr("task.inbox_rescue_suffix")
+                keep = members.FIRE_TITLE_MAX - len(suffix)
+                title = (base[:keep].rstrip() if len(base) + len(suffix) > members.FIRE_TITLE_MAX else base) + suffix
+            else: title = tr("task.inbox_rescue_title")
+            brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
+            target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+            if not target:
+                decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
+                return 0, None, len(blocked)
+        for x in fresh:
+            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
+                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True, moves=(x.get("moves") or 0) + 1)
+            inbox_mark(tid, [x["n"]], "moved", target["id"])
+            moved += 1
+    if moved: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_why", n=moved, ref=ref(target)))
+    if blocked: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_move_stopped", n=len(blocked), ref=ref(t)))
+    return moved, target if moved else None, len(blocked)
 
 def inbox_hint(items, gate=False):
     ns = "、".join(f"i{x['n']}" for x in items)

@@ -4,7 +4,7 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, json, os, re, shlex, time
+import contextlib, hashlib, json, os, re, shlex, time
 
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
@@ -999,8 +999,11 @@ def task_command(ev):
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
             if no: return f"{n} {no}。"
-            br.cancel_task(t)
-            return f"{n} 停了。" + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
+            moved, target, stopped = br.cancel_task(t)
+            notes = []
+            if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) + "。")
+            if stopped: notes.append(tasks.tr("task.inbox_move_stopped", n=stopped, ref=n))
+            return f"{n} 停了。" + "".join(notes) + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return f"{n} 还没结束。"
         ok, err = tasks.remove_worktree(t)
@@ -1070,10 +1073,13 @@ def task_approve(ev, yes, s):
     return f"批了，{n} 排上了。" if yes else f"好，{n} 不做了。"
 
 
-def idem_key(idem, tid, count):
-    """一轮里给同一个任务的第几条指令：同一轮重跑时顺序一样，键就一样。"""
-    count[tid] = count.get(tid, 0) + 1
-    return f"{idem}:{tid}:{count[tid]}" if idem else None
+def idem_key(idem, tid, count, text=""):
+    """一轮里给同一个任务的指令去重键：按内容取，重写时前面插进别条也不撞；同一条写几遍，第几遍照旧区分开。"""
+    if not idem: return None
+    h = hashlib.sha256((text or "").encode()).hexdigest()[:12] if text else ""
+    k = (tid, h) if h else tid
+    count[k] = count.get(k, 0) + 1
+    return f"{idem}:{tid}:{h + ':' if h else ''}{count[k]}"
 
 
 def task_follow(ev, t, text, idem=None, note=False):
@@ -1082,13 +1088,13 @@ def task_follow(ev, t, text, idem=None, note=False):
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
     st = t["status"]
     if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
-    if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.LABEL.get(st)}了，要做就重新提。"
+    if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     if note:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
         tasks.inbox_add(tid, "主控", False, text, kind="留言", idem=idem)
         br.close_requests(ev, t)
         if st in ("running", "approved"): return f"收到，留言放进 {n} 的收件箱了，它下一步读到。"
-        return f"{n} 已经{tasks.LABEL.get(st, st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
+        return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
     if br.is_owner(ev):
         intent = tasks.owner_intent(text)
         if intent == tasks.intent_question():
@@ -1123,10 +1129,11 @@ def ctl_turn(ev, result, errs):
     return result
 
 
-def chat_followups(ev, result):
-    """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。"""
+def chat_followups(ev, result, count=None):
+    """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。
+    count：同一轮逐条执行时跨记录接着数，同一内容写几遍就分出第几遍，重写时再交同一条能按同一个幂等键认出。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {}
+    pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {} if count is None else count
     result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev))
     if bad: result += "\n\n" + br.ctl_said(bad)
     def apply(s, body):
@@ -1134,7 +1141,7 @@ def chat_followups(ev, result):
         if not t: return f"（{br.ambiguous(s, cands)}没转。）" if len(cands) > 1 else f"（{s} 不归这边管，没转。）"
         if not body: return f"（给 {tasks.ref(t)} 的指令是空的，没转。）"
         if w := team.release_unmarked(t, body): return f"（给 {tasks.ref(t)} 的指令要发版（{w}），没转：{team.RELEASE_HOW}。）"   # 重写机会用完了还没补（3.19.7）
-        key = br.idem_key(ev.get("idem"), t["id"], count)
+        key = br.idem_key(ev.get("idem") or ev.get("message_id"), t["id"], count, body)
         if tasks.inbox_seen(t["id"], key): return ""   # 这一轮是重送，上一次已经转过
         r = br.task_follow(ev, t, body, key, note=True)
         return "" if r.startswith("收到") else f"（{r}）"
@@ -1388,7 +1395,8 @@ def task_event_text(t, e):
     if k in br.OVERDUE: return f"{at}{n} 跑太久了，没停：{t['title']}\n{e['text']}\n要停就 {br.BT}/task cancel {n}{br.BT}"
     if k in ("blocked", "nudge"): return f"{at}{n} {br.RELAY_HEAD[k]}：{t['title']}\n{e['text']}"
     if k == "notice": return f"{n} 要你知道：\n{e['text']}"
-    return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
+    unread = tasks.inbox_unread_note(t) if k == "failed" else ""
+    return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}" + (f"\n{unread}" if unread else "") + "\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
 
 
 def heartbeat_text(t):

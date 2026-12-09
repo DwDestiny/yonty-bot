@@ -834,10 +834,44 @@ def run_marks(ev, result, steps):
     return result
 
 
+def command_op(r):
+    """一条命令记录归哪个执行器。task/drop-plan 都是管任务，stop/resume 都是停工复工。"""
+    return {"task": "管任务", "drop-plan": "管任务", "stop": "停工", "resume": "停工"}.get((r or {}).get("op"), (r or {}).get("op"))
+
+
+def run_ordered(ev, result, errs=None, notes=None, follow=True):
+    """一轮里交来的命令严格按写下的顺序逐条执行：每次只把当前这一条记录交给它的执行器，执行器不能再顺手吃掉后面别的命令。
+    为什么动这个：5.3.0 以前按类型分批（转交先于管任务），同一轮先写取消再写转交时，转交先进收件箱，取消随后把没读的指令一起埋掉；
+    只按类型的首次出现排还是不够，A-B-A 交错时后面的 A 会跑到前面的 B 之前。"""
+    lines, out, changed = (result or "").split("\n"), [], False
+    instruct_count, saw_handoff = {}, False
+    for line in lines:
+        r = team.rec_of(line)
+        op = command_op(r)
+        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
+            out.append(line); continue
+        changed = True
+        saw_handoff = saw_handoff or op == "handoff"
+        try:
+            if op == "instruct": piece = br.chat_followups(ev, line, instruct_count)
+            elif op == "停工": piece = br.hold_marks(ev, line)
+            elif op == "handoff": piece = br.handover(ev, line, errs)
+            elif op == "schedule": piece = br.schedule_directive(ev, line)
+            elif op == "dispatch": piece = br.task_directive(ev, line, errs, notes)
+            else: piece = br.ctl_turn(ev, line, errs) if errs is not None else br.ctl_turn(ev, line, [])
+        except Exception:
+            br.log.exception("%s failed", op); piece = br.internal_error(ev, "controller")
+        if piece: out.extend(piece.split("\n"))
+    if errs is not None and not saw_handoff:
+        try: br.handover(ev, "", errs)   # 转交仍是回复处理的一段：办理函数自身抛错时要让人看到“没转成”，不能因为这一轮没有可执行记录就静默
+        except Exception:
+            br.log.exception("handoff failed"); out.append(br.internal_error(ev, "handoff")); changed = True
+    return "\n".join(out).strip() if changed else result
+
+
 def process(ev, result):
-    """拆出回复里的标记并执行，返回要说的话。先拆 [任务指令]：再派活会在后面接说明，多行指令会把它吞进去。"""
-    return br.run_marks(ev, result, (("任务指令", lambda r: br.chat_followups(ev, r)), ("停工", lambda r: br.hold_marks(ev, r)), ("转交", lambda r: br.handover(ev, r)),
-                                  ("定时任务", lambda r: br.schedule_directive(ev, r)), ("派活", lambda r: br.task_directive(ev, r))))
+    """拆出回复里的标记并执行，返回要说的话。命令交来的记录严格按写下的顺序执行（5.3.1）。"""
+    return run_ordered(ev, result)
 
 
 def with_retry(ev, key, result, redo, follow=True):
@@ -845,9 +879,8 @@ def with_retry(ev, key, result, redo, follow=True):
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
     ev, notes = dict(ev, handed=set(), made=0, ctl_done={}, ctl_try=-1), []
     for i in range(3):
-        errs, ev["handed_before"] = [], frozenset(ev["handed"])
-        result = br.run_marks(ev, result, (("转交", lambda r: br.handover(ev, r, errs)), ("派活", lambda r: br.task_directive(ev, r, errs, notes))))
-        if follow: result = br.ctl_turn(ev, result, errs)   # #88：管任务的命令也在这里办，没办成的跟转交、派活一样退回重写
+        errs = []
+        result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
@@ -856,13 +889,12 @@ def with_retry(ev, key, result, redo, follow=True):
         if i < 2:
             try: again = redo("[服务回执] 你上一条回复没发出去。\n没成的：\n" + "\n".join("- " + x for x in errs)
                               + ("\n已经办成的（不要再写）：\n" + "\n".join("- " + x for x in done) if done else "")
-                              + "\n没成的改好后用命令重新交，再重写整条回复；任务指令、停工、复工、定时还没执行，要的也重新交。没法办就照实说没办成。")
+                              + "\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。")
             except Exception: br.log.exception("receipt redo failed")
         if again is None:
             result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in errs)).strip(); break
         result = again
-    steps = ([("任务指令", lambda r: br.chat_followups(ev, r))] if follow else []) + [("停工", lambda r: br.hold_marks(ev, r)), ("定时任务", lambda r: br.schedule_directive(ev, r))]
-    result = br.run_marks(ev, result, steps)
+    result = run_ordered(ev, result, follow=follow)   # 重写后剩下没执行过的类型（或第一轮没走到的）仍按写下的顺序收尾；已执行的记录行已被去掉，不会重复
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 
 

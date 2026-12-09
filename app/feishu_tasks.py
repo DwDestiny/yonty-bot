@@ -6,7 +6,7 @@ Input:  lark-cli 的 task.task.update_user_access_v2 事件；任务详情和评
 Output: 交给主控的消息（bridge 排进主人私聊的会话）；飞书任务的执行状态、步骤、评论；state/feishu_tasks.json
 Pos:    bridge.py 的 feishu_task_loop 和 task_loop 用。只接主人建的、没有别的人参与的任务；评论只认主人写的
 """
-import hashlib, json, threading, time
+import hashlib, importlib.util, json, os, threading, time
 
 API = "/open-apis/task/v2"
 DOING, CONFIRM, FINISHED = 2, 3, 4          # 飞书的 agent_task_status：正在执行、待确认、执行完成
@@ -14,16 +14,35 @@ ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")
 SUB_ORDER = ("完成", "进行中", "待验收", "等答复", "排队", "未派", "没做成", "停工", "已取消")
 SUB_OVER = ("完成", "已取消", "不做了")
 GRACE_S = 300                               # 主控回了话、没派出任务，等这么久再标“待确认”；全部做完后等这么久看有没有后续
+_I18N = None
+
+
+def _i18n():
+    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；生产由 bridge 显式传 tasks.tr，这里是直接加载模块时的兜底。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_i18n_feishu_" + str(abs(hash(path))), path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+    return _I18N
+
+
+def _tr(key, **kw):
+    m = _i18n()
+    try: lang = m.language()
+    except OSError: lang = "zh"
+    return m.tr(lang, key, **kw)
 
 
 class FeishuTasks:
-    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None):
+    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None):
         """post(chat_id, 富文本, 键) 发一条消息，返回消息 ID。
         notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
         synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
+        self.tr = tr or _tr
         try:
             with open(self.lists_path, encoding="utf-8") as f: self.lists = json.load(f)
         except (OSError, ValueError): self.lists = {}
@@ -392,6 +411,25 @@ class FeishuTasks:
             if rec.get("own"): texts += [f"{ref(t)} 结论：{result(t)}" for t in ts if result(t)]   # 结果主控会在私聊里汇报，评论会再提醒主人一次，所以只写进步骤
             else: self.comment(guid, "\n".join(f"{ref(t)} {label(t)}：{t['title']}\n{result(t)}".strip() for t in ts))
             told = sig
+        if ts and not live and rec.get("own"):
+            bad = next((t for t in reversed(ts) if t["status"] in ("failed", "lost")), None)
+            mark_key = "tasksync.failed" if bad else "tasksync.cancelled" if len(off) == len(ts) else ""
+            if mark_key:
+                mark = self.tr(mark_key)
+                base, already = rec["title"], rec["title"].startswith(mark)
+                for x in (self.tr("tasksync.cancelled"), self.tr("tasksync.failed")):
+                    if base.startswith(x): base = base[len(x):]
+                if not already:
+                    title = (mark + base)[:200]
+                    self.api("PATCH", f"/tasks/{guid}", {"task": {"summary": title}, "update_fields": ["summary"]})
+                    rec["title"] = title[:120]
+                end = bad or ts[-1]
+                why = (result(end) if bad else end.get("cancel_why") or result(end)) or end.get("title", "")
+                ckey = mark_key + "|" + sig
+                if rec.get("end_comment") != ckey:
+                    self.comment(guid, self.tr("tasksync.fail_why" if bad else "tasksync.cancel_why", why=why))
+                    rec["end_comment"] = ckey
+                self._save()
         self.put_in_section(guid, rec, ts[0].get("project") if ts else "", now)
         try: self.show(guid, rec, ts)
         except Exception as e: self.log.warning("task line failed: %s", str(e)[:200])

@@ -79,7 +79,7 @@ def watch_fire(w, name, info, body):
     t = tasks.load(w["task"])
     if not t or t["status"] in ("cancelled", "rejected", "expired"):
         wh.set_status(br.ROOT, w["ref"], "stopped")
-        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.LABEL.get(t['status'], t['status'])}，先停了这条。要接着盯，换个任务重挂。")
+        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.ended_label(t['status'])}，先停了这条。要接着盯，换个任务重挂。")
         return
     idem = f"wh:{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
@@ -102,7 +102,7 @@ def watch_command(do, task="", source="", match="", note=""):
     if source not in br.WH["sources"]: return False, f"没有来源 {source}：现在有 {'、'.join(br.WH['sources']) or '（还没有，用 tasks.py hook --do add 提）'}"
     t, cands = tasks.resolve(task)
     if not t: return False, br.ambiguous(task, cands) if len(cands) > 1 else f"没有 {task} 这个任务"
-    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.LABEL.get(t['status'])}"
+    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.ended_label(t['status'])}"
     w = wh.add(br.ROOT, t.get("project") or "w", source, t["id"], match, note, br.OWNER_NAME)
     return True, f"{w['ref']} 挂上了：{source} 来了事件" + (f"（含“{match}”）" if match else "") + f"就交给 {tasks.ref(t)}，照它原来的权限办。" + ("" if br.WH.get("listen") else "注意：webhook.listen 还没配，服务没在收。")
 
@@ -364,7 +364,7 @@ def answer(ev, rid):
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
     base = (f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
-            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
+            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.ended_label(st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
     note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
@@ -391,30 +391,33 @@ def handover(ev, result, errs=None):
             if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
             if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
         if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：{tasks.members.missing(tk, to)}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
-        name, idem0 = m["name"], r.get("idem") or ev.get("idem")
-        if (idem0 or "") and (idem0, name) in br.HANDED: continue   # 投递那一轮重送：转过的不再转
-        if idem0: br.HANDED.add((idem0, name))
-        if name in ev.get("handed_before", ()): continue   # 退回重写时又写了一遍，前面已经转过
-        if "handed" in ev: ev["handed"].add(name)
+        mid = ev.get("message_id")
+        name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
+        memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]
+        hand_key = (idem0, name, memo_h)
+        if (idem0 or "") and hand_key in br.HANDED: continue   # 同一轮重送同一条转交：转过的不再转；留言内容不同是另一条
         shown = tasks.members.display(m)
-        info, mid, t2 = br.member_info(ev), ev.get("message_id"), None
+        info, t2 = br.member_info(ev), None
         if mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip():   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta)
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, title=" ".join(memo.split())[:20])
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}")
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)
-        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）")
+        elif t2 is None:
+            bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
+        if idem0: br.HANDED.add(hand_key)
+        if "handed" in ev: ev["handed"].add(name)
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)

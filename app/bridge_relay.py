@@ -111,7 +111,7 @@ def settled(y): return not y or tasks.accepted(y) or y["status"] not in tasks.AC
 
 def ctl_hold(t, why, _, who, told):
     if not why: return "要写等什么（等某个任务就写 短名#N）"
-    if t["status"] not in ("waiting", "approved", "pending"): return f"已经{tasks.LABEL.get(t['status'])}，挂不了"
+    if t["status"] not in ("waiting", "approved", "pending"): return f"已经{tasks.ended_label(t['status'])}，挂不了"
     br.hold_task(t, why, who); return ""
 
 
@@ -148,7 +148,7 @@ def ctl_dispose(t, arg, why, who, told):
     t = tasks.load(t["id"])
     if t["status"] == "done" and act in ("按失败收", "没达成"): return br.judge_unmet(t, who, why)
     if act == "没达成": return f"它{tasks.LABEL.get(t['status'])}，没达成只用在记成完成的任务上"
-    if t["status"] != "running": return f"已经{tasks.LABEL.get(t['status'])}，要接着干用 tasks.py instruct"
+    if t["status"] != "running": return f"已经{tasks.ended_label(t['status'])}，要接着干用 tasks.py instruct"
     if t.get("gate") or t.get("turn_over"):
         tasks.update(t["id"], _touch=False, ctl={"act": act, "min": mins, "why": why, "who": who, "ts": time.time()}); return ""
     if not (t.get("stuck") or {}).get("asked"): return "没有在等处置的超时"
@@ -175,7 +175,7 @@ def ctl_retier(t, arg, why, who, told):
 def ctl_verify(t, cmd, why, who, told):
     if not why: return "要在下一行写 理由：…"
     if not t.get("verify"): return "这个任务没有验证命令"
-    if t["status"] not in tasks.ACTIVE + ("pending", "failed", "lost"): return f"已经{tasks.LABEL.get(t['status'])}"
+    if t["status"] not in tasks.ACTIVE + ("pending", "failed", "lost"): return f"已经{tasks.ended_label(t['status'])}"
     if not cmd or tasks.gate.NOOP_RE.match(cmd): return "换成的命令什么都不验"
     g = tasks.guard_check(cmd, t) or tasks.verify_outside(cmd, t.get("repo"))
     if g: return f"命令被护栏拦下：{g}" if not g.startswith("验证命令里的") else g
@@ -187,30 +187,36 @@ def ctl_verify(t, cmd, why, who, told):
 def cancel_no(t):
     """不能取消的原因；空串就是能。失败、中断的也能取消：不要了，不再等人定。"""
     if t["status"] in tasks.ACTIVE + ("pending", "failed", "lost"): return ""
-    return f"已经{tasks.LABEL.get(t['status'])}了" + (f"，没有可取消的；结果没达成就用 {br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"" if t["status"] == "done" else "")
+    return f"已经{tasks.ended_label(t['status'])}了" + (f"，没有可取消的；结果没达成就用 {br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"" if t["status"] == "done" else "")
 
 
-def cancel_task(t):
+def cancel_task(t, why=""):
     t = tasks.load(t["id"]) or t
     ended = t["status"] in ("failed", "lost")
-    tasks.update(t["id"], status="cancelled", **({"cancelled_from": t["status"]} if ended else {}))
+    tasks.update(t["id"], status="cancelled", **({"cancelled_from": t["status"]} if ended else {}), **({"cancel_why": why} if why else {}))
     if t["status"] == "running": tasks.stop(t)
     try:
         if ended: tasks.dl.close_all(tasks._me(), t["id"])   # 失败留下的请求，带编号的、排队的也关
         tasks.dl.close_ended(tasks._me())   # 取消了马上关，不等下一拍
     except Exception: br.log.exception("requests of task #%s not closed", t["id"])
+    return tasks.inbox_rescue(t["id"])
 
 
 def ctl_cancel(t, why, _, who, told):
     if not why: return "要写原因"
     if br.cancel_no(t): return br.cancel_no(t)
-    br.cancel_task(t)
-    if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）", f"t{t['id']}cancel")
+    moved, target, stopped = br.cancel_task(t, why)
+    notes = []
+    if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)))
+    if stopped: notes.append(tasks.tr("task.inbox_move_stopped", n=stopped, ref=tasks.ref(t)))
+    extra = "\n" + "\n".join(notes) if notes else ""
+    if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）{extra}", f"t{t['id']}cancel")
+    elif notes: br.task_say(t, "\n".join(notes), f"t{t['id']}inboxmv")
     return ""
 
 
 def ctl_deps(t, arg, _, who, told):
-    if t["status"] not in ("approved", "pending", "waiting") or t.get("checkpoint"): return f"已经{tasks.LABEL.get(t['status'])}，依赖改不了"
+    if t["status"] not in ("approved", "pending", "waiting") or t.get("checkpoint"): return f"已经{tasks.ended_label(t['status'])}，依赖改不了"
     if not t.get("plan"): return "不是方案里的任务"
     if t.get("wait_all"):   # #83：评审等的是这个版本的全部活，按任务单算，只有一个来源；换人接手用原标题重派，评审自动跟过去
         ld = (team.plan_of(t.get("project"), t["plan"]) or {}).get("lead") or "负责人"
@@ -344,6 +350,7 @@ def member_say(t, e, idx):
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
     note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (f"，分支 {t['branch']}" if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
+    if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
@@ -415,6 +422,7 @@ def relay_text(t, e, result, rev, idem=None):
     r, o = t["requester"], t["origin"]
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     text = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}：\n{text}"
+    if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"
     if e["kind"] == "done" and r.get("owner") and o["chat_type"] == "p2p" and not t.get("clone"):
         text += f"\n\n要在终端接手：{br.BT}cd {t['worktree']} && claude --resume {t['session_id']}{br.BT}"
     return text
@@ -445,7 +453,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         x, cands = tasks.resolve(s, pool)
         if not x: return f"（{br.ambiguous(s, cands)}没转。）" if len(cands) > 1 else f"（{s} 不归这边管，没转。）"
         n, tid = tasks.ref(x), x["id"]
-        key = br.idem_key(idem, tid, count)
+        key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):
             tasks.decide("指令去重", task=n, why=f"{key} 已经转过，这一轮是重送"); return ""
         if cli and (tasks.BUDGET_RE.search(body) or "放开验收" in body): return "（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）"
@@ -459,7 +467,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         if hop is not None: tasks.update(tid, _touch=False, hop=max(x.get("hop") or 0, hop + 1))   # 投递轮里转的指令也是一跳
         br.log.info("task %s note from relay", n)
         if x["status"] in ("running", "approved"): return ""   # 在跑的：下一步读到
-        return f"（{n} 已经{tasks.LABEL.get(x['status'], x['status'])}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说，或由它的上级成员下指令。）"
+        return f"（{n} 已经{tasks.ended_label(x['status'])}，留言放进收件箱了，没叫醒它；要它接着干，请{br.OWNER_NAME}直接说，或由它的上级成员下指令。）"
     return br.apply_taskcmds(text, apply)
 
 

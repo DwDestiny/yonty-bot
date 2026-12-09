@@ -387,7 +387,7 @@ def close_ended(tk):
             if r["status"] == "open" and r.get("q") and r.get("need") and r["from"].get("task") in end:
                 r["status"], r["answered_at"] = "expired", time.time(); hit.append(r)
         if hit: save(tk, recs)
-    for r in hit: tk.decide("请求关了", sender=r["from"]["ref"], category=r["kind"], why="任务已经" + tk.LABEL.get(end[r["from"]["task"]], "结束"))
+    for r in hit: tk.decide("请求关了", sender=r["from"]["ref"], category=r["kind"], why="任务已经" + tk.ended_label(end[r["from"]["task"]]))
 
 
 def _release(recs, ended=()):
