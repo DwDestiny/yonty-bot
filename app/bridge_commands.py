@@ -22,11 +22,13 @@ def plain(ev):
 
 
 def mention(channel, uid, name):
-    return f'<at user_id="{uid}">{name}</at>' if channel == "feishu" else f"<@{uid}>"
+    """@ 一个人的写法问渠道对象（app/channels/）：飞书 <at user_id>，别的渠道 <@id>。"""
+    return br.channels.get(channel).mention(uid, name)
 
 
 def owner_ref(channel):
-    return br.mention(channel, br.OWNER_OPEN_ID if channel == "feishu" else br.WECOM["owner_userid"], br.OWNER_NAME)
+    """@ 主人：飞书用 owner_open_id，企微用 owner_userid，问渠道对象。"""
+    return br.channels.get(channel).owner_ref()
 
 
 def owner_as(to_owner):

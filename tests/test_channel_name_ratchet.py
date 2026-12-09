@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import app_python_sources  # noqa: E402
 
 CHANNEL_NAMES = {'feishu', 'wecom'}
-JUDGMENT_BASELINE = 30
+JUDGMENT_BASELINE = 28
 HARD_CODED_BASELINE = 123
 
 
