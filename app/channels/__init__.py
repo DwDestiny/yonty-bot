@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/start/text_of
+Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/start/text_of/label、DEFAULT_CHANNEL
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """

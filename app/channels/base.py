@@ -1,7 +1,7 @@
 """渠道层的中立模型、能力表和 Channel 基类。
 
 Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
-Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现）
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现；ext 问渠道扩展）
 Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
         发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象
 """

@@ -682,7 +682,8 @@ def how_to_answer(r, t, channel):
 
 
 def origin_gone(r, t):
-    """主人自己派的飞书任务，发给主人、派活人的，来源消息连着 3 次回不了（撤回了、群没了）：换主人私聊。没配主人私聊就接着试来源。"""
+    """主人自己派的、来源靠原消息回的渠道（飞书）上的任务，发给主人、派活人的，来源消息连着 3 次回不了（撤回了、群没了）：换主人私聊。
+    按渠道能力问（quote_by_id），不写渠道名；没配主人私聊就接着试来源。"""
     och = br.channels.of(t["origin"]) if t else None
     return bool(t and t["requester"].get("owner") and och.caps.quote_by_id and r["to"]["to"] in ("主人", "派活人")
                 and (r.get("send_fail") or 0) >= 3 and br.owner_channel(och.name))
