@@ -13,7 +13,7 @@ Pos:    实例目录里唯一的服务进程，由 systemd 用户服务或 launc
         python3 bridge.py --cache-check 3 # 用服务同款参数开 3 个新会话，检查缓存是否跨会话命中
 """
 import contextlib, hashlib, json, os, random, re, shlex, shutil, subprocess, sys, threading, time, uuid, queue, logging, signal, socket, struct, secrets
-import importlib.util
+import importlib.machinery, importlib.util
 # 长任务层（同目录 tasks.py），同时提供聊天和任务共用的 Claude 参数、钩子环境。按文件路径加载，不走 sys.path 缓存
 _spec = importlib.util.spec_from_file_location("fcb_tasks_" + uuid.uuid4().hex[:8],
                                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks.py"))
@@ -561,8 +561,7 @@ def _load_channels():
 def _import_path_registry():
     """实例里没有 channels/ 时，到导入路径上找本仓库的 app/channels（从仓库根跑的开发检出；只照 CODE 逐个拷文件的老夹具）。
     只认本产品的登记表：所在目录的上一级有 bridge.py、tasks.py（本仓库的 app/）的才算，同名的别的包不当它。返回登记表 __init__.py 的路径，找不到返回 ""。"""
-    try: spec = importlib.util.find_spec("app.channels")
-    except Exception: return ""
+    spec = importlib.machinery.PathFinder.find_spec("channels", [os.path.join(p, "app") for p in sys.path])   # 按显式路径找：找不到是 None，不导入、不抛错
     path = (getattr(spec, "origin", None) or "") if spec else ""
     up = os.path.dirname(os.path.dirname(path))
     ok = os.path.isfile(path) and all(os.path.isfile(os.path.join(up, f)) for f in ("bridge.py", "tasks.py"))
