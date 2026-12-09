@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 5.2.0 · 2026-12-08 · MIT · 中文 | [English](README.en.md)
+> 5.3.0 · 2026-12-09 · MIT · 中文 | [English](README.en.md)
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
