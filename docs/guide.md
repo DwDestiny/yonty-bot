@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.3.1 · 2026-12-09 · 维护：Yonty Bot contributors
+> 5.3.2 · 2026-12-09 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,14 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.3.2（2026-12-09）按 CHANGELOG 5.3.2。升级不用等任务跑完：`UPGRADE.json` 的 `wait_below` 仍是 `5.3.0`。判断理由：这版改的是范围文件怎么写、钩子怎么读、开工前多问一句成员在不在岗，任务 runner 的接口和任务记录的状态格式没改（任务记录只多一个 `scope_profile`，旧任务没有这个键，读出来跟以前一样）；范围文件是开工时冻结进任务目录的快照，钩子每次工具调用现读，升级前冻结的旧文件不重写、照旧按工具名精确读；升级前在跑的任务不用重启，下一次工具调用就按新钩子走。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
+  - #199 的根因和修法：升级前，在沙箱里跑的别家智能体（agy、Devin、Pi、ZCode）的任务开工时只为搭沙箱写一份空范围 `{"read": [], "actions": [], "devices": []}`，`scope_guard` 把它当成权限范围、按空的工具名单判，读、写、跑命令全被“范围-工具：空”拦。现在 `tasks.is_box_spec` 和钩子里同一个判法认出只为搭沙箱的范围（BoxSpec）：精确的旧空范围，或者新写法（`box_only` 为真、没有 `tools` 和 `caps`、三个名单都空）；形状差一点都不算，照权限范围失败关闭。`tasks_run._run` 给没有权限范围的非成员任务写显式的 `tasks.BOX_SPEC`，不再写长得像权限范围的空范围；`tasks_run.run_env` 的 `FCB_SCOPE` 只放权限范围，任务记录带 `box_scope` 的不交给钩子。
+  - 成员任务永远有 TaskScope：`members.scope_file` 写 v2 头（`scope_version`、`caps_catalog`、`profile`、`caps`、`freeze_id`），`caps` 是原子能力，`tools` 只留给旧读者对照。默认成员（没写任何权限字段）建任务时冻结 `profile:"default"`、`caps:"*"` 的默认范围；`tasks.ensure_task_scope` 给升级前派的、交接后清空的、只写了沙箱范围的成员任务在开工时补冻结。`members.scope_caps` 新文件按词表展开 `caps`，旧 `tools` 精确翻译（只许等价或更窄）；钩子读到 v2 头缺一样的失败关闭。
+  - 默认范围不算带范围：`tasks.default_scope` 只认任务记录上服务写下的 `scope_profile:"default"`。Claude 下不套 bwrap（`tasks_box.sandbox`）、工作树照旧不是独立 clone（`make_worktree`）、收尾不拉分支，不影响 Devin 上云，也不挡换智能体（`tasks.member_perm_scope`）。成员自己这家不是 Claude 时默认范围不写 `enforce_read`（钩子认默认范围，正是不认带 `enforce_read` 的）。`mcp_guard` 对默认范围按普通任务的规则判，主人触发的例外保留；不是 MCP 的调用先放行、不读范围文件，跟升级前一样。
+  - 成员退场时范围当场作废：`members.revoke_scopes` 把成员的范围底稿（`state/members/` 下按成员键分的那一箱里的 `scope.json`、`scope-forced.json`）和它名下各任务目录里冻结的快照改成什么都不放（`read`、`tools`、`mcp` 清空，记 `retired`），只留交回、进展这类通道命令；只为搭沙箱的范围（任务记录带 `box_scope`）和定时任务的范围不动。`retire` 和临时成员自动退场（`sweep_temp`）都调它；作废不了的文件连同原因写进“成员退场”这条决策（`scopes_not_revoked`）。
+  - 开工闸门：`tasks.scope_owner_gone` 在 `tasks_run._run` 开工第一件事判。成员明确已退场，或者成员表文件在但读坏，按失败交回并写明原因（文案 `tasks.scope_member_retired`、`tasks.scope_member_unreadable`），不补范围、不起进程。补范围（`ensure_task_scope`）、建任务（`create`）也都先问它，派活、触发器开工和评审起轮都要建任务，也就都问到了。成员表文件不在、成员表里没有记录的名字返回空串，照原行为走（不补范围，不新增拒绝）。成员表的路径、读取和在不在岗只在 `members` 的名字入口段看，`tasks` 不摸成员表。
+  - 代码平台 C3：`app/webhook.py` 不再自己比 GitHub 的 `X-Hub-Signature-256` 和 `X-GitHub-*`，按登记表找声明评审事件能力（`caps.review_events`）的平台，验签交给平台对象的 `webhook_verify`；`review.pick` 只读平台归一后的 `ReviewEvent`，评审成员挂外部事件触发器时按平台能力判；`scaffold` 的评审动作样例从第一个声明 `review_comment` 能力的平台取，没有平台给动作就不生成 `_pr-review.json`；Devin 能不能上云、克隆地址问平台的 `cloud_clone` 能力和 `cloud_clone_url`。现在只有 GitHub 有这些能力，生成的内容和既有的结果不变，迁出来的拒收文案进 `app/i18n.py`。
+  - 回滚办法：没有新增配置，也没有实例状态迁移。回退到 5.3.1 要留意：5.3.2 开过工的默认成员任务带着冻结的默认范围（`tools` 是空的），旧钩子不认得，会按“范围-工具：空”拦它的工具（拿同一份默认范围文件对两版 `scope_guard` 试过：5.3.2 放行 Read、Bash，5.3.1 拦）。要回退，先让默认权限成员的任务跑完，或者回退以后把这些任务重新派。按权限范围写的 v2 文件留着 `tools`（旧工具名的等价或更窄翻译），已作废的范围文件什么都不放，旧代码都读得到。
 - 5.3.1（2026-12-09）按 CHANGELOG 5.3.1。升级不用等任务跑完：`UPGRADE.json` 的 `wait_below` 仍是 `5.3.0`。这版改的取消、收件箱转移和命令顺序都是服务重启后按任务状态文件现读现算；任务 runner 的接口和状态格式没改，新增字段（`cancel_why`、`cancelled_from`、收件箱的 `moves`、`moved`）都有缺省，旧任务记录不用迁移。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
   - 命令按书写顺序：`bridge_turns.run_ordered` 每行只把当前命令记录交给对应执行器；`command_op` 把 task/drop-plan 归“管任务”、stop/resume 归“停工”，instruct、handoff、dispatch、schedule 各自一条。执行器只收到单行，不再顺手吃掉后面的命令；`chat_followups` 用跨记录接着数的 `count` 和 `idem_key(idem, tid, count, body)` 区分同一轮重复内容，重写时同一条还能按同一个幂等键认出；`ctl_turn` 用 `ctl_try` 换管任务命令的幂等键，`ctl_done` 防退回重写重复执行。
   - 取消后的收件箱：`bridge_relay.cancel_task` 取消时写 `cancel_why`，取消已失败或已中断的任务时写 `cancelled_from`，再调 `tasks.inbox_rescue`。`inbox_rescue` 只处理 cancelled，不处理 failed/lost；未取且没转过的条目转进 `members._chat_target` 找到的同一成员在跑任务，没有就 `members.fire` 新起一轮（沿用原题加“续”，空题用固定名），原条目在 `inbox.state.json` 记 `moved`，新条目的 `moves` 加一、`keep_budget=True`、idem 是 `mv<旧任务号>-<原编号>`；同一条只转一次，第二次留在原地并记决策日志。取消回执写明转了几条、转到哪里、几条被保险拦下；失败不转，失败回执用 `inbox_unread_note` 写明还有几条指令没办。
