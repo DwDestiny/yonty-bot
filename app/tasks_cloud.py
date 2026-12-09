@@ -244,7 +244,7 @@ def dcloud_plan(t):
         or (f"云端的档 {ver} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）" if tk.agents.CLOUD_DENY.search(ver) else "") \
         or (f"云端的档 {ver} 不在配置允许的名单里（{'、'.join(allowed)}）" if ver not in allowed else "") \
         or ("显卡只有 Linux、Windows 的云端机器有" if gpu and plat == "macos" else "")
-    return dict({"platform": plat, "version": ver, "repos": [slug], "gpu": gpu, "slug": slug, "host": ref.host, "base": start[len("origin/"):]}, **({"error": bad} if bad else {})), ""
+    return dict({"platform": plat, "version": ver, "repos": [slug], "gpu": gpu, "slug": slug, "base": start[len("origin/"):]}, **({"error": bad} if bad else {})), ""
 
 
 def dcloud_start(tid):
@@ -259,14 +259,22 @@ def dcloud_start(tid):
     return tk.load(tid)
 
 
+def _dcloud_host(t):
+    """云端任务书里仓库地址的 host：不落进任务状态（老任务没有），按仓库现在的远端现认平台；测试和旧调用替换 github_slug 时照 _cloud_ref 的兼容缝补。"""
+    platform, ref = _cloud_ref(t.get("repo") or "")
+    return (ref.host or platform.host) if platform and ref else ""
+
+
 def dcloud_prompt(t, start, extra=""):
     """云端会话的任务书：云端机器上没有本机的任何东西，也没有 tasks.py，所以不用本机那份首条提示；结果是推到 GitHub 的任务分支。"""
     c, v = t["dcloud"], t.get("verify")
     check = (f"- 验证命令（必须通过才算做完，服务会在本机再跑一遍）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
     gpu = ("先申请显卡：用 request_gpu 工具，参数 {\"devices\":{\"gpus\":[{\"type\":\"T4\"}]}}，等人在网页里同意、机器重启后再往下做。\n" if c.get("gpu") else "")
     rec = tk.record_text(t, 4000)
+    host = _dcloud_host(t)
+    where = f"{host}/{c['slug']}" if host else str(c.get("slug") or "")
     return (gpu + f"[云端任务 {tk.ref(t)}] {t['title']}（在云端机器上跑，没人盯着，做完再说话）\n"
-            f"仓库：{c['host']}/{c['slug']}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
+            f"仓库：{where}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
             f"开工：git fetch origin，然后 git checkout -B {t['branch']} origin/{c['base']}。只在这个分支上干。\n"
             "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文和你的回复，按“做不下去”收尾。\n"
             "- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n" + check +
