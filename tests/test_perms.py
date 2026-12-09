@@ -1104,8 +1104,9 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
 
     def test_retired_member_task_never_gets_a_new_scope(self):
         """审查阻断（P1b MR3）：默认成员的任务真走了 hand_over，范围被清空；成员退场后下一次开工 ensure_task_scope 不看成员在不在岗，
-        重新发了 profile:"default"、caps:"*" 的范围，钩子放行 Read——退场后权限复活。现在成员已退场、档案读不到、读坏的成员任务一律失败关闭：
-        不生成新 scope（退场时作废的范围底稿也不重写），开工按失败交回、写明原因、不起进程；派活、触发器开工、评审起轮这些会按成员档案发范围的入口也一样。"""
+        重新发了 profile:"default"、caps:"*" 的范围，钩子放行 Read——退场后权限复活。现在成员明确已退场（记录还在、不在岗）、成员表文件在但读坏的成员任务失败关闭：
+        不生成新 scope（退场时作废的范围底稿也不重写），开工按失败交回、写明原因、不起进程；派活、触发器开工、评审起轮这些会按成员档案发范围的入口也一样。
+        成员表里没有记录的名字（升级前按名派的旧任务、临时成员）、成员表文件不在，都不算：不新增拒绝，照原来的行为走，只是取不到档案、不补范围。"""
         m = self.add_member('交接仔'); key = m['name']
         x = self.e.task(member=key, thing='走一次交接', agent='devin', agent_first='devin', model=AG.DEVIN_MODEL, role='开发',
                         agent_back={'model': 'sonnet', 'effort': 'high'})
@@ -1137,24 +1138,38 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
                         self.t.events(x['id']))
         self.assertEqual(len(self.rec.read_text(encoding='utf-8').splitlines()) if self.rec.exists() else 0, n0, '没起进程')
 
-        # 成员档案读坏、成员记录没了：一样失败关闭
+        # 成员表文件在但读坏（读不出、形状不对、这一条记录读坏）：一样失败关闭
         mp = self.t.members._p(self.t._me())
         def rd():
             with open(mp, encoding='utf-8') as f: return f.read()
         def wr(txt):
             with open(mp, 'w', encoding='utf-8') as f: f.write(txt)
         keep = rd()
+        table = json.loads(keep)
         try:
-            wr('{坏了')
-            self.assertTrue(self.t.scope_owner_gone(self.t.load(x['id'])), '成员表读坏了要拒绝')
-            self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员表读坏了不补范围')
+            for bad in ('{坏了', '{"members": []}', json.dumps(dict(table, members=dict(table["members"], **{key: '读坏的记录'}))),
+                        json.dumps(dict(table, members=dict(table["members"], **{key: dict(gone, perms='读坏')})))):
+                wr(bad)
+                self.assertIn('读不出来', self.t.scope_owner_gone(self.t.load(x['id'])), f'成员表文件在但读坏了要拒绝：{bad[:30]}')
+                self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员表读坏了不补范围')
+            # 成员表里没有记录的名字（升级前按名派的旧任务、临时成员）：不拒绝，照原行为走；只是取不到档案，不补范围
             wr(keep)
             self.t.update(x['id'], member='不在册的成员', _force=True)
-            self.assertTrue(self.t.scope_owner_gone(self.t.load(x['id'])), '成员记录没了要拒绝')
-            self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员记录没了不补范围')
+            self.assertEqual(self.t.scope_owner_gone(self.t.load(x['id'])), '', '成员表里没有记录的名字不拒绝')
+            self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '没有记录：取不到档案，不补范围')
             self.t.update(x['id'], member=key, _force=True)
+            os.rename(mp, mp + '.away')
+            try:
+                self.assertEqual(self.t.scope_owner_gone(self.t.load(x['id'])), '', '成员表文件不在：谈不上读坏，不拒绝')
+                self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员表不在：取不到档案，不补范围')
+            finally: os.rename(mp + '.away', mp)
         finally: wr(keep)
         self.assertIn('退场', self.t.scope_owner_gone(self.t.load(x['id'])), '夹具：记录恢复后判的是“已退场”（下面接着用）')
+
+        # 成员表里没有记录的名字（升级前按名派的旧任务）：派活不拒绝、开工照旧，只是不补范围（CI：按“读不到”拒绝误伤了没登记成员的老任务）
+        d = self.go(member='不在册的成员', thing='按名派的旧任务')
+        self.assertEqual(d['status'], 'done', self.t.events(d['id']))
+        self.assertNotEqual(d.get('scope_kind'), 'member'); self.assertNotEqual(d.get('scope_profile'), 'default')
 
         # 别的会按成员档案发范围的入口：派活、触发器开工、评审起轮
         with self.assertRaises(ValueError) as cm: self.e.task(member=key, thing='退场后派活')
