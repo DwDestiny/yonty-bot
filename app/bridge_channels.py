@@ -126,7 +126,7 @@ def wecom_event(raw):
         files = moved
     q = raw.get("quote") or {}
     quoted = {"content": q.get("text") or f"[{q.get('msgtype')}]", "sender": {}, "create_time": ""} if q else None
-    return {"channel": "wecom", "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",
+    return {"channel": br.channels.WECOM, "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",
             "chat_id": raw.get("chatid") if group else uid, "sender_id": uid,
             "sender_name": br.OWNER_NAME if br.WECOM["owner_userid"] and uid == br.WECOM["owner_userid"] else uid,
             "sender_type": "user", "content": text, "message_type": raw.get("msgtype"), "create_time": str(t),
@@ -177,7 +177,7 @@ def feishu_loop(stopping):
         for line in p.stdout:
             line = line.strip()
             if not line: continue
-            try: br.dispatch(dict(json.loads(line), channel="feishu"))
+            try: br.dispatch(dict(json.loads(line), channel=br.channels.FEISHU))
             except Exception: br.log.exception("bad event: %s", line[:300])
         rc = p.wait()
         br.log.warning("lark-cli exited rc=%s", rc)
@@ -202,7 +202,7 @@ def ftask_post(chat, body, key):
 
 
 def ftask_submit(guid, mid, chat, text):
-    ev = {"channel": "feishu", "message_id": mid, "chat_id": chat, "chat_type": "p2p", "sender_id": br.OWNER_OPEN_ID, "sender_type": "user", "sender_name": br.OWNER_NAME,
+    ev = {"channel": br.channels.FEISHU, "message_id": mid, "chat_id": chat, "chat_type": "p2p", "sender_id": br.OWNER_OPEN_ID, "sender_type": "user", "sender_name": br.OWNER_NAME,
           "content": text, "create_time": str(int(time.time() * 1000)), "ftask": guid, "no_route": True}
     br.enqueue(br.session_key(ev), ev)
 
@@ -327,7 +327,8 @@ def ftask_loop(stopping):
 
 def feishu_task_loop(stopping):
     """注册成任务智能体，收任务事件。权限没开通就每 10 分钟再试，开通了不用重启。"""
-    ft, last = br._mod("feishu_tasks").FeishuTasks(br.lark, br.OWNER_OPEN_ID, os.path.join(br.STATE, "feishu_tasks.json"), br.save, br.log, br.ftask_notify, br.ftask_submit, br.ftask_post), ""
+    ft, last = br._mod("feishu_tasks").FeishuTasks(br.lark, br.OWNER_OPEN_ID, os.path.join(br.STATE, "feishu_tasks.json"), br.save, br.log, br.ftask_notify, br.ftask_submit, br.ftask_post,
+                                                        lambda o: bool(o.get("channel")) and br.channels.of(o).ext("task_sync")), ""   # 任务的来源在同步飞书任务的渠道上（渠道扩展）才往它的会话发
     br.threading.Thread(target=br.ftask_loop, args=(stopping,), daemon=True).start()
     while not stopping.is_set():
         try: ft.register()

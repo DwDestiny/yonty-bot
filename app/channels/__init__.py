@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL
+Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -13,9 +13,10 @@ from .feishu import FeishuChannel, lark_cli
 from .wecom import WecomChannel
 from .fake import FakeChannel
 
-CHANNELS = {"feishu": FeishuChannel, "wecom": WecomChannel, "fake": FakeChannel}   # 加一个 IM 就是加一行
+FEISHU, WECOM, FAKE = "feishu", "wecom", "fake"   # 渠道名只在登记表里写字面量：别处要用名字（配置键、底层传输所在的渠道）从这里取
+CHANNELS = {FEISHU: FeishuChannel, WECOM: WecomChannel, FAKE: FakeChannel}   # 加一个 IM 就是加一行
 
-DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
+DEFAULT_CHANNEL = FEISHU   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
 
 _HOST = None
 _CFG = {}
@@ -55,9 +56,9 @@ def of(d, default=None):
 def by_key(key):
     """会话键 → 渠道：wx: 企微、fake: 假 IM；不带前缀的是飞书。"""
     key = key or ""
-    if key.startswith("wx:"): return get("wecom")
-    if key.startswith("fake:"): return get("fake")
-    return get("feishu")
+    if key.startswith("wx:"): return get(WECOM)
+    if key.startswith("fake:"): return get(FAKE)
+    return get(FEISHU)
 
 
 def label(name):

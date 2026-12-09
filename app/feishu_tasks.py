@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """飞书任务里的智能体：看板上的活同步成飞书任务，主人也能把任务指派给机器人；状态、步骤、结果由服务写，不走模型。
 
-Input:  lark-cli 的 task.task.update_user_access_v2 事件；任务详情和评论（机器人身份）；长任务状态（bridge 传进来）
+Input:  lark-cli 的 task.task.update_user_access_v2 事件；任务详情和评论（机器人身份）；长任务状态（bridge 传进来）；
+        任务的来源在不在同步飞书任务的渠道上（bridge 接上渠道扩展 task_sync，这里不按渠道名判断）
 Output: 交给主控的消息（bridge 排进主人私聊的会话）；飞书任务的执行状态、步骤、评论；state/feishu_tasks.json
 Pos:    bridge.py 的 feishu_task_loop 和 task_loop 用。只接主人建的、没有别的人参与的任务；评论只认主人写的
 """
@@ -16,10 +17,12 @@ GRACE_S = 300                               # 主控回了话、没派出任务�
 
 
 class FeishuTasks:
-    def __init__(self, lark, owner, path, save, log, notify, submit, post=None):
+    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None):
         """post(chat_id, 富文本, 键) 发一条消息，返回消息 ID。
-        notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。"""
+        notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
+        synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
+        self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
         try:
             with open(self.lists_path, encoding="utf-8") as f: self.lists = json.load(f)
@@ -118,7 +121,7 @@ class FeishuTasks:
     def show(self, guid, rec, ts):
         """私聊里发一行带标题的任务链接，只发一次：这样才进会话侧栏的“任务”（卡片进不去）。进度看侧栏里的任务，不改消息（几分钟后就不让改了）。"""
         if not self.post or not rec.get("own") or rec.get("post"): return
-        chat = next((t["origin"].get("chat_id") for t in ts if (t.get("origin") or {}).get("channel") == "feishu"), "")
+        chat = next((t["origin"].get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")
         url = chat and ((self.api("GET", f"/tasks/{guid}").get("task") or {}).get("url") or "")
         if not url: return
         mid = self.post(chat, {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": "任务　"}, {"tag": "a", "text": rec["title"], "href": url}]]}}, guid)
@@ -187,7 +190,7 @@ class FeishuTasks:
                                             "members": [{"id": self.app, "type": "app", "role": "assignee"}, {"id": self.owner, "type": "user", "role": "follower"}]}).get("task") or {}
             if not d.get("guid"): raise RuntimeError("建飞书任务没返回 guid")
             self.st[d["guid"]] = {"at": now, "title": (title + word)[:120], "mids": [], "seen": [], "steps": {}, "keys": [k], "own": True, "closed": True, "hist": ts[-1].get("project") or "", "url": d.get("url"),
-                                  "chat": next((t["origin"].get("chat_id") for t in ts if (t.get("origin") or {}).get("channel") == "feishu"), "")}; self._save()
+                                  "chat": next((t["origin"].get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")}; self._save()
             self.api("PATCH", f"/tasks/{d['guid']}", {"task": {"agent_task_status": FINISHED, "agent_task_progress": f"{done}/{len(ts)}"}, "update_fields": ["agent_task_status", "agent_task_progress"]})
             self.put_in_section(d["guid"], self.st[d["guid"]], ts[-1].get("project"), now)
         if n: return self.save(self.lists_path, self.lists)
