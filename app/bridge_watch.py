@@ -503,7 +503,7 @@ def plan_sync(now):
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
-            o = t["origin"]; groups.setdefault((br.channels.name_of(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
+            o = t["origin"]; groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
     for k, g in groups.items():
         lines = [tasks.gate.SECRET_RE.sub(r"\1***", l) for _, ls, _ in g for l in ls]
         if lines:
@@ -639,7 +639,7 @@ def task_tick():
             tasks.update(t["id"], _touch=False, sched_after=True)
             done = [e["text"] for e in tasks.events(t["id"]) if e["kind"] in ("done", "failed")]
             alert = sch.after_run(tasks._me(), tasks.load(t["id"]), done[-1] if done else "")
-            if alert: br.owner_dm(br.channels.name_of(t["origin"]), alert)
+            if alert: br.owner_dm(br.channels.name_in(t["origin"]), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
         if tasks.thing_busy(tasks.load(t["id"])) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM): continue
@@ -810,7 +810,7 @@ def delivery_tick():
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
                 dm, tries = br.owner_only(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
-                ch = br.owner_channel(br.channels.name_of(t and t["origin"]), tries) if dm else t["origin"]["channel"]
+                ch = br.owner_channel(br.channels.name_in(t and t["origin"]), tries) if dm else t["origin"]["channel"]
                 by = br.asked_by(t) if dm and t else ""   # 主人在自己私聊里看到的：写明哪个任务、谁派的
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
                 else:
@@ -820,7 +820,7 @@ def delivery_tick():
                 text += br.how_to_answer(r, t, ch)
                 key = f"dl{r['id']}-{int(r['ts'])}"   # 发出去的引用和记的 sent_key 是同一个：企微网关报没发出去时按它认
                 br.BOUNCED.discard(key)
-                if dm: out = br.owner_post(br.channels.name_of(t and t["origin"]), text, key, tries)[1]
+                if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries)[1]
                 else: out = br.task_say(t, text, key)
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
@@ -864,7 +864,7 @@ def direct_out(r, now):
     else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
-        out = br.owner_post(br.channels.name_of(t and t["origin"]), text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)
+        out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)
     except Exception: br.log.exception("direct %s failed", r["id"]); out = False
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
@@ -1026,4 +1026,4 @@ def freeze_tick():
     for act, t, why in tasks.freeze_tick():
         msg = {"冻结": f"内存紧，冻结了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。缓过来自动解冻。",
                "停掉": f"{tasks.ref(t)}（{t['title'][:30]}）{why}，按中断交回。"}.get(act, f"解冻了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。")
-        br.owner_dm(br.channels.name_of(t["origin"]), msg)
+        br.owner_dm(br.channels.name_in(t["origin"]), msg)

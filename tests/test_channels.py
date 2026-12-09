@@ -585,7 +585,7 @@ class StartupAndStandaloneTest(unittest.TestCase):
         e = Inst(self); b, ch = e.b, e.b.channels
         t = e.task(); r = {'to': {'to': '主人'}, 'send_fail': 3}
         wx = dict(t, origin=dict(t['origin'], channel='wecom')); bare = dict(t, origin={k: v for k, v in t['origin'].items() if k != 'channel'})
-        self.assertEqual(('feishu', 'telegram'), (ch.name_of({}), ch.name_of({'channel': 'telegram'})))
+        self.assertEqual(('feishu', 'telegram'), (ch.name_in({}), ch.name_in({'channel': 'telegram'})))
         self.assertEqual(('wecom', 'feishu'), (b.relay_ev(wx)['channel'], b.relay_ev(bare)['channel']))
         self.assertEqual((True, False, False), (b.origin_gone(r, t), b.origin_gone(r, wx), b.origin_gone(r, bare)), '来源靠原消息回的渠道（飞书）回不了才换主人私聊')
         self.assertEqual((False, False, True), (ch.has_ext({}, 'task_sync'), ch.has_ext({'channel': 'telegram'}, 'ambient'), ch.has_ext(t['origin'], 'task_sync')))
