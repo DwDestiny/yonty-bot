@@ -946,14 +946,15 @@ def with_retry(ev, key, result, redo, follow=True):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
-        if follow and not errs: errs.extend(br.pushback_lines(ev, result))   # 主控把待归属的话推回给主人：同样退回重写（约定 4.5 第 19 句）
+        push = br.pushback_lines(ev, result) if follow and not errs else []
+        errs.extend(push)   # 主控把待归属的话推回给主人：同样退回重写（约定 4.5 第 19 句）
         claim = br.claim_lines(ev, result) if follow and not errs else []   # 声称已经转交、派活，这一轮却没办成（约定 2.8 硬的第 1 条，主幕僚裁定 6）：退回重写
         errs.extend(claim)
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
-        shown_errs = [x for x in errs if x not in pend and x not in claim]   # 内部回执不拼进主人的回复：待归属的两次还不定由服务按新根办
+        shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
         done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None

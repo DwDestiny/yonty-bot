@@ -111,6 +111,7 @@ TEXT = {
     "tree.move.note_dst": {"zh": "服务：主人把一句原话移到了这件事（{dst} o{m}）：{text}", "en": "Service: the owner moved an original line to this need ({dst} o{m}): {text}"},
     "tree.move.note_src": {"zh": "服务：主人把 {src} o{n} 移到了 {dst}，别按它办。", "en": "Service: the owner moved {src} o{n} to {dst}; do not act on it."},
     "tree.void.done": {"zh": "{ref} o{n} 已作废，原文还留着；之后的重做、原件包都不带它。", "en": "{ref} o{n} voided; the text stays, and later redos and original-word packages leave it out."},
+    "tree.void.note": {"zh": "服务：主人作废了 {ref} o{n} 那句话（{text}），别按它办。", "en": "Service: the owner voided the line {ref} o{n} ({text}); do not act on it."},
     "tree.recorded": {"zh": "记到 {ref} o{n}", "en": "Recorded at {ref} o{n}"},
     "tree.progress.node": {"zh": "{ref} {state}：{title}", "en": "{ref} {state}: {title}"},
     "tree.progress.in_tree": {"zh": "它所在的件：", "en": "Its need:"},
@@ -744,6 +745,7 @@ TEXT = {
     "budget.why.auto_upgrade": {"zh": "服务因“{why}”自动升档，按新档重估到 {amount}", "en": "the service escalated the tier because “{why}” and re-estimated the cap at {amount}"},
     "budget.why.handover": {"zh": "服务换智能体接手，按新模型重估到 {amount}（{basis}）", "en": "the service handed the task to another agent and re-estimated the cap at {amount} from the new model ({basis})"},
     "owner.progress": {"zh": "{ref} 现在{state}。{progress}", "en": "{ref} is now {state}. {progress}"},
+    "owner.progress.pending_state": {"zh": "等批准（等你批）", "en": "waiting for approval (yours)"},
     "owner.progress.none": {"zh": "还没有新的进展记录。", "en": "There is no newer progress entry yet."},
     "owner.hold": {"zh": "好，{ref} 先不动；我记下了。要接着干再直接说。", "en": "Understood. {ref} is left alone for now; I recorded it. Tell me directly when you want it to continue."},
     "member.decide.direct_question": {"zh": "直达只问", "en": "direct question"},
@@ -1647,10 +1649,10 @@ PROTOCOL_ALIASES = {
     },    "tree_bad_start": {
         "seen": {"zh": ["你", "请你", "请您", "麻烦你", "帮我", "我看到"], "en": ["you", "please", "could you", "help me", "I see"], "legacy": []},
     },    "tree_pushback": {
-        "phrase": {"zh": ["请再说一遍", "再说一遍", "再发一遍", "重新发一遍", "重发一遍", "请指明是哪个任务", "指明是哪个任务", "说明是哪个任务", "确认是哪个任务", "是哪个任务", "请指明是哪件", "指明属于哪件", "说明属于哪件", "说明属于哪件需求", "属于哪件需求", "是哪件需求"],
-                   "en": ["please send it again", "send it again", "please resend", "resend", "please specify which task", "specify which task", "please clarify which task", "clarify which task", "please indicate which task", "indicate which task", "which task is this", "please specify which need", "specify which need", "please clarify which need", "clarify which need", "which need is this"], "legacy": []},
+        "phrase": {"zh": ["请再说一遍", "再说一遍", "再发一遍", "重新发一遍", "重发一遍", "请指明是哪个任务", "指明是哪个任务", "说明是哪个任务", "确认是哪个任务", "请指明是哪件", "指明属于哪件", "说明属于哪件", "说明属于哪件需求"],
+                   "en": ["please send it again", "send it again", "please resend", "resend", "please specify which task", "specify which task", "please clarify which task", "clarify which task", "please indicate which task", "indicate which task", "please specify which need", "specify which need", "please clarify which need", "clarify which need"], "legacy": []},
     },    "tree_claim": {
-        "phrase": {"zh": ["已经转", "已转", "转给了", "转交给", "已经交", "已交", "交给了", "交给负责人", "已经派", "已派", "派给了", "派给负责人", "已经安排", "已安排", "安排给了", "已经让", "已让", "让负责人", "已经记到", "已记到"],
+        "phrase": {"zh": ["已经转给", "已转给", "转给了", "转交给", "已经交给", "已交给", "交给了", "交给负责人", "已经派给", "已派给", "派给了", "派给负责人", "已经安排给", "已安排给", "安排给了"],
                    "en": ["handed off", "handed to", "handed it", "passed to", "passed it", "forwarded", "assigned to", "assigned it", "dispatched", "delegated", "sent it to", "i've asked", "i have asked", "already asked", "has been asked", "i've told", "i have told", "already told", "i've passed", "i have passed"], "legacy": []},
         "past": {"zh": ["上次", "之前", "以前", "昨天", "上周", "刚才", "早已", "早就", "原先", "原来", "那件", "那次", "那回"],
                  "en": ["last time", "before", "yesterday", "last week", "previously", "earlier", "that one", "back then"], "legacy": []},
