@@ -1,0 +1,46 @@
+{
+ "evidence": "Z2",
+ "harness": "zcode",
+ "kind": "static",
+ "ran": false,
+ "method": "static look at the built-in tool registrations in the runtime package (resources/glm/zcode.cjs); not an event stream",
+ "runtime": "zcode-cli 0.18.0 (runtime package dir 4.0.0)",
+ "recorded": "2026-12-09",
+ "inventory": [
+  "Agent",
+  "Bash",
+  "CreateSession",
+  "Edit",
+  "Glob",
+  "Grep",
+  "Read",
+  "TodoRead",
+  "TodoWrite",
+  "Write"
+ ],
+ "registered_count": {
+  "Agent": 1,
+  "Bash": 1,
+  "CreateSession": 1,
+  "Edit": 1,
+  "Glob": 1,
+  "Grep": 1,
+  "Read": 1,
+  "TodoRead": 1,
+  "TodoWrite": 1,
+  "Write": 1
+ },
+ "not_registered_count": {
+  "LS": 0,
+  "MultiEdit": 0,
+  "NotebookEdit": 0,
+  "NotebookRead": 0
+ },
+ "notes": [
+  "Grep and Glob are registered as read-only tools; the Z1 probe session did not expose them, so there is no event for them.",
+  "NotebookRead, LS and MultiEdit do not occur anywhere in the package.",
+  "NotebookEdit occurs once, in a list of tool names; there is no tool registration for it.",
+  "Agent and Task are the subagent tool names in the runtime; whether they are exposed is left to the subagent feature switch."
+ ],
+ "workspace_writes_outside": []
+}
