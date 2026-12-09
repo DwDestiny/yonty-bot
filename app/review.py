@@ -71,7 +71,8 @@ def _event(tk, kind, payload, event=""):
 def _mine_slug(tk, repo, platform):
     """评审成员仓库在同一个平台上的 slug。平台登记表认不出本地测试仓库时，走 github_slug 这个迁移期兼容缝（老测试和旧调用会替换它）。"""
     ps = getattr(tk, "platforms", None)
-    ref = ps.ref(repo) if ps else None
+    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip() if ps else ""
+    ref = ps.ref(url) if ps else None
     if ref is not None: return ref.slug if platform is None or ref.platform == platform.name else ""
     return tk.github_slug(repo)
 

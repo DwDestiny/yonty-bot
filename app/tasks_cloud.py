@@ -29,7 +29,8 @@ def _cloud_ref(repo):
     """能上云的仓库引用和平台对象。老测试、旧调用替换的是 github_slug：登记表现场认不出时按这个兼容缝补一份 RepoRef。"""
     ps = getattr(tk, "platforms", None)
     if not ps: return None, None
-    ref = ps.ref(repo)
+    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()   # 跟迁移前同一个来源：git 会展开 url.insteadOf；platforms.ref 只解析展开后的地址
+    ref = ps.ref(url)
     if ref is not None:
         try: platform = ps.get(ref.platform)
         except KeyError: return None, None
