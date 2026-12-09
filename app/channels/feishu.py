@@ -125,6 +125,10 @@ class FeishuChannel(Channel):
         """开了卡片（channels.feishu.cards，默认开）、飞书通着、回调的消费进程起来了。"""
         return bool(self.host.FEISHU_ON and self.host.CHANNELS.get("feishu", {}).get("cards", True) and self.host.CARD_READY["at"])
 
+    def menu_off_line(self):
+        """菜单事件没在开发者后台订阅：/status 里的一行提示，也是停止重连那条决策日志的理由。"""
+        return self.host.tasks.tr("status.menu_unsubscribed", doc="docs/feishu-menu.md")
+
     def card_btn(self, text, value, kind="default"):
         """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。"""
         return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,

@@ -275,26 +275,39 @@ def card_handle(ev):
     return br.channels.of(ev).card_handle(ev)
 
 
-def event_loop(stopping, key, handler, ready, tag):
+UNSUBSCRIBED = "failed_precondition"   # lark-cli 起不来时报的状态词：这个事件没在开发者后台订阅，重连多少次都一样
+
+
+def event_loop(stopping, key, handler, ready, tag, off=None):
     """收飞书的一类事件（lark-cli 一个事件键一个 event consume 进程）。ready 是这个进程自己的就绪标记 {"at": 时间}：起来了才写，退出清零；
-    两类事件各一份，一个退出不影响另一个。退出就隔一会儿重连。handler(事件 dict) 出错只记日志。"""
+    两类事件各一份，一个退出不影响另一个。退出就隔一会儿重连。handler(事件 dict) 出错只记日志。
+    off 是“没订阅”的标记 dict，给了才认：进程的输出（stderr、stdout）里有 UNSUBSCRIBED，就写 off["at"]、记一条决策日志，不再重连。
+    配置只在启动时读，服务重启（配置变了也一样要重启）才清。别的错照旧重连。"""
     fails = 0
     while not stopping.is_set():
         t0 = time.time()
         p = subprocess.Popen(["lark-cli", "event", "consume", key, "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
+        unsub = []   # 进程自己报的 UNSUBSCRIBED 行
         def err(p=p):
             for l in p.stderr:
                 br.log.info("[lark-%s] %s", tag, l.rstrip())
                 if "ready" in l.lower(): ready["at"] = time.time()
+                if off is not None and UNSUBSCRIBED in l.lower(): unsub.append(l.rstrip())
         th = br.threading.Thread(target=err, daemon=True); th.start()
         for line in p.stdout:
             ready["at"] = ready["at"] or time.time()
+            if off is not None and UNSUBSCRIBED in line.lower(): unsub.append(line.rstrip())
             try: handler(json.loads(line))
             except Exception: br.log.exception("bad %s event: %s", tag, line[:300])
         rc = p.wait()
         th.join(5)   # 读完 stderr 再清零：晚到的“ready”不能把已退出的进程又标成就绪
         ready["at"] = 0
+        if unsub:
+            off["at"] = time.time()
+            br.tasks.decide("menu_unsubscribed", why=br.channels.card_ui().menu_off_line(), rc=rc, detail=unsub[-1][:300])
+            br.log.warning("%s consumer gave up: event not subscribed (%s), no retry until restart; rc=%s", tag, UNSUBSCRIBED, rc)
+            return
         fails = fails + 1 if time.time() - t0 < 60 else 0   # 起来不到一分钟就退（没订阅、没权限）：隔得越来越久再试，最多 5 分钟，日志不被刷屏
         br.log.warning("%s consumer exited rc=%s", tag, rc)
         stopping.wait(min(30 * 2 ** max(fails - 1, 0), 300))
@@ -306,5 +319,6 @@ def card_loop(stopping):
 
 
 def menu_loop(stopping):
-    """收机器人自定义菜单的点击（application.bot.menu_v6）。有自己的就绪标记：没起来只影响菜单，不影响卡片按钮和斜杠命令。"""
-    br.event_loop(stopping, "application.bot.menu_v6", br.menu_handle, br.MENU_READY, "menu")
+    """收机器人自定义菜单的点击（application.bot.menu_v6）。有自己的就绪标记：没起来只影响菜单，不影响卡片按钮和斜杠命令。
+    没在开发者后台订阅这个事件：不再重连，/status 提示；文字命令照用。"""
+    br.event_loop(stopping, "application.bot.menu_v6", br.menu_handle, br.MENU_READY, "menu", br.MENU_OFF)

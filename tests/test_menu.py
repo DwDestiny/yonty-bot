@@ -393,6 +393,56 @@ class RetryTest(MenuBase):
         with mock.patch('subprocess.Popen', P): self.b.event_loop(Stop(), 'application.bot.menu_v6', lambda ev: None, {'at': 0}, 'menu')
         self.assertEqual(waits, [30, 60, 120, 240]); self.assertEqual(len(cmds), 4)
 
+    def run_dying(self, loop, err_lines, out_lines, rounds):
+        """假 lark-cli：一起来就退，stderr 是 err_lines、stdout 是 out_lines；等够 rounds 次才停。返回 (起过几次, 每次等了几秒)。"""
+        waits, cmds = [], []
+        class Stop:
+            def __init__(s): s.n = 0
+            def is_set(s): return s.n >= rounds
+            def wait(s, t): waits.append(t); s.n += 1
+        class P:
+            def __init__(s, cmd, **kw): cmds.append(cmd); s.stdin = None; s.stdout = iter(out_lines); s.stderr = iter(err_lines)
+            def wait(s): return 1
+        with mock.patch('subprocess.Popen', P): loop(Stop())
+        return len(cmds), waits
+
+    NOT_SUBSCRIBED = ['[Error] Request failed:\n', '  Status: failed_precondition\n', '  Message: event is not subscribed\n']
+
+    def decisions(self, kind):
+        with open(os.path.join(self.e.inst, 'state', 'decisions.jsonl'), encoding='utf-8') as f:
+            return [json.loads(x) for x in f if x.strip() and json.loads(x).get('kind') == kind]
+
+    def test_unsubscribed_menu_event_stops_retrying(self):
+        """没在开发者后台订阅 application.bot.menu_v6：lark-cli 一启动就报 failed_precondition。菜单的接收进程不再重连，只记一条决策日志，
+        /status 提示去订阅；不动卡片回调的标记。"""
+        self.addCleanup(self.b.MENU_OFF.update, at=0)
+        self.b.CARD_READY['at'] = 123.0; self.addCleanup(self.b.CARD_READY.update, at=0)
+        cmds, waits = self.run_dying(self.b.menu_loop, self.NOT_SUBSCRIBED, [], 6)
+        self.assertEqual((cmds, waits), (1, []), '只起了一次：没再等，也没再起')
+        self.assertGreater(self.b.MENU_OFF['at'], 0); self.assertEqual(self.b.MENU_READY['at'], 0); self.assertEqual(self.b.CARD_READY['at'], 123.0)
+        rows = self.decisions('menu_unsubscribed')
+        self.assertEqual(len(rows), 1, '决策日志只记一条'); self.assertIn('failed_precondition', rows[0]['detail'])
+        status = self.b.status_text(self.e.ev('/status'))
+        self.assertIn('飞书菜单没订阅事件，见 docs/feishu-menu.md', status)
+        self.b.MENU_OFF['at'] = 0
+        self.assertNotIn('飞书菜单没订阅事件', self.b.status_text(self.e.ev('/status')), '没停就不提示')
+
+    def test_unsubscribed_error_on_stdout_is_recognized_too(self):
+        """lark-cli 把报错打到 stdout 也认：不再重连，也不把它当事件去处理。"""
+        self.addCleanup(self.b.MENU_OFF.update, at=0)
+        self.b.menu_handle = mock.Mock()
+        cmds, waits = self.run_dying(self.b.menu_loop, [], ['Error: FAILED_PRECONDITION: event not subscribed\n'], 6)
+        self.assertEqual((cmds, waits), (1, [])); self.assertGreater(self.b.MENU_OFF['at'], 0)
+        self.b.menu_handle.assert_not_called()
+
+    def test_card_consumer_keeps_retrying_on_the_same_error(self):
+        """这次只改菜单：卡片回调的接收进程报同样的错，照旧隔一会儿重连，也不写菜单的标记。"""
+        self.addCleanup(self.b.MENU_OFF.update, at=0)
+        self.b.card_handle = lambda ev: None
+        cmds, waits = self.run_dying(self.b.card_loop, self.NOT_SUBSCRIBED, [], 4)
+        self.assertEqual((cmds, waits), (4, [30, 60, 120, 240])); self.assertEqual(self.b.MENU_OFF['at'], 0)
+        self.assertNotIn('飞书菜单没订阅事件', self.b.status_text(self.e.ev('/status')))
+
 
 class ReplyChatTest(MenuBase):
     def test_button_command_reply_goes_by_chat_id_not_fake_message_id(self):
