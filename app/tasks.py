@@ -810,10 +810,9 @@ def scope_owner_gone(t):
     不新增拒绝（按“读不到”拒绝会误伤升级前派的任务）。定时任务的范围不属于成员，不问。"""
     if not isinstance(t, dict) or not t.get("member") or t.get("schedule"): return ""
     key = (t["member"] or "").strip()   # 跟 members.get 同一个键：补范围按它取档案，这里就按它判
+    if not os.path.exists(members._p(_me())): return ""   # 成员表文件不在：谈不上读坏，照原行为走（跟 members.load 读不到当空表一个口径）
     try: d = members.strict_load(_me())
-    except ValueError:
-        if not os.path.exists(members._p(_me())): return ""   # 成员表文件不在：谈不上读坏，照原行为走；文件在才按读坏拒绝
-        return tr("tasks.scope_member_unreadable", member=key)
+    except ValueError: return tr("tasks.scope_member_unreadable", member=key)   # 文件在但读不出来：失败关闭
     if key not in d["members"]: return ""   # 成员表里没有这个记录：不拒绝，ensure_task_scope 取不到档案自然不补
     m = members.at(d, key)
     shown = members.display(m) if isinstance(m, dict) and m.get("name") else key
