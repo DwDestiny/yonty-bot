@@ -130,6 +130,12 @@ def task_line(t, who=False):
     return f"{tasks.ref(t)} {st} · {br.short(shown_title, 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
 
 
+def _tasks_row_prefix(t):
+    """需求树下的工作节点在 /tasks 里按行首编号列，方便和根区分；普通老任务保持原有点号行。"""
+    root = tasks.root_task(t)
+    return "" if root and tasks.is_need_root(root) else "· "
+
+
 def tasks_text(mine):
     """/tasks：交付任务和成员对话分两区。对话轮只在“对话中”，不混进交付、不显示分支。"""
     live_all = [t for t in mine if t["status"] in tasks.ACTIVE + ("pending",)]
@@ -151,9 +157,9 @@ def tasks_text(mine):
     for name, ts in groups:
         out.append(tasks.tr("tasks.group_head", name=name))
         for t in sorted(ts, key=lambda t: (t.get("project") or "", t.get("num") or 0)):
-            out.append("· " + br.task_line(t, who))
+            out.append(_tasks_row_prefix(t) + br.task_line(t, who))
     out.append(tasks.tr("tasks.chat_head") + (tasks.tr("tasks.chat_count", count=len(chats)) if chats else tasks.tr("tasks.chat_none")))
-    for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append("· " + br.chat_line(t))
+    for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append(_tasks_row_prefix(t) + br.chat_line(t))
     if done: out.append(tasks.tr("tasks.recent") + tasks.tr("misc.join").join(f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])} {br.short(t['title'], 14)}" for t in done))
     return "\n".join(out)
 
