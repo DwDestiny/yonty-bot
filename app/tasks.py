@@ -1221,18 +1221,16 @@ def inbox_rescue(tid):
         first = next((x for x in items if x.get("kind") == INSTRUCTION_KIND), items[0])
         title = " ".join((first.get("text") or "").split())[:20] or tr("task.inbox_rescue_title")
         brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(items))
-        try: target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
-        except Exception: target = None
-        if not target: return 0, None
+        target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+        if not target:
+            decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
+            return 0, None
     moved = 0
     for x in items:
-        try:
-            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
-                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True)
-            inbox_mark(tid, [x["n"]], "moved", target["id"])
-            moved += 1
-        except Exception:
-            pass
+        inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
+                  src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True)
+        inbox_mark(tid, [x["n"]], "moved", target["id"])
+        moved += 1
     if moved: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_why", n=moved, ref=ref(target)))
     return moved, target if moved else None
 

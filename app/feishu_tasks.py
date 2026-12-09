@@ -413,11 +413,11 @@ class FeishuTasks:
             told = sig
         if ts and not live and rec.get("own"):
             bad = next((t for t in reversed(ts) if t["status"] in ("failed", "lost")), None)
-            mark_key = "feishu.failed" if bad else "feishu.cancelled" if len(off) == len(ts) else ""
+            mark_key = "tasksync.failed" if bad else "tasksync.cancelled" if len(off) == len(ts) else ""
             if mark_key:
                 mark = self.tr(mark_key)
                 base, already = rec["title"], rec["title"].startswith(mark)
-                for x in (self.tr("feishu.cancelled"), self.tr("feishu.failed")):
+                for x in (self.tr("tasksync.cancelled"), self.tr("tasksync.failed")):
                     if base.startswith(x): base = base[len(x):]
                 if not already:
                     title = (mark + base)[:200]
@@ -427,7 +427,7 @@ class FeishuTasks:
                 why = (result(end) if bad else end.get("cancel_why") or result(end)) or end.get("title", "")
                 ckey = mark_key + "|" + sig
                 if rec.get("end_comment") != ckey:
-                    self.comment(guid, self.tr("feishu.fail_why" if bad else "feishu.cancel_why", why=why))
+                    self.comment(guid, self.tr("tasksync.fail_why" if bad else "tasksync.cancel_why", why=why))
                     rec["end_comment"] = ckey
                 self._save()
         self.put_in_section(guid, rec, ts[0].get("project") if ts else "", now)
