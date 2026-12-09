@@ -583,7 +583,7 @@ def task_cmd(me, op, req):
                 tasks.update(t["id"], _touch=False, dispatch_n=n)
             ev = br.member_ev(m, t, f"ob{t['id']}-{rid}" if rid else f"mt{t['id']}:{n}")
             cur_root = tasks.root_task(t)
-            if cur_root and tasks.is_need_root(cur_root) and not cur_root.get("title") and not d.get("need"):
+            if cur_root and tasks.is_need_root(cur_root) and not cur_root.get("title"):
                 return {"err": tasks.tr("tree.dispatch.goal_missing")}
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
