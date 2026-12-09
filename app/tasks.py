@@ -15,6 +15,9 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
         收件箱兜底（5.3.1）：任务取消或失败时，没取出的条目转给同一成员下一个任务；没有就新起一轮。选转移不退回：指令通常要接着办，
         退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
+        范围文件（P1b MR3）：任务记录的 scope 要么是权限范围（TaskScope：成员的已批范围、默认成员的默认范围、任务自带或定时的范围），要么是只为搭沙箱的
+        BoxSpec（记录带 box_scope，文件显式 box_only）。是不是权限范围、是不是默认范围只认任务记录上服务写下的标记：member_perm_scope、default_scope；
+        成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 

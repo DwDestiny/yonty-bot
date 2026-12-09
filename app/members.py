@@ -4,6 +4,8 @@
 线：一个负责人从头做到尾的一条工作。版本线有结束的一天，常驻线没有。线就是原来那件“事”的档案，多记几个字段（kind、member、open）。
 触发器：定时任务、外部事件，挂在成员身上；来了按成员的身份、权限跑一次，会话接着或新开。
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
+范围文件（TaskScope，P1b MR3）：新写的带 v2 头，caps 是工具能力（原子能力，词表在 permcaps.py），tools 只留作旧读者的对照；
+默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名精确翻译成能力（scope_caps）
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行

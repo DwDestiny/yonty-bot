@@ -4,6 +4,8 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
         已知存量（不归自动更新批）：建工作树失败时删掉建了一半的目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
+        沙箱开不开（P1b MR3）：看范围种类，不只看有没有范围文件。别家的智能体本来就在沙箱里跑（带着默认范围、沙箱范围照样搭）；
+        Claude 下只有带权限范围的任务（定时、成员的已批范围、任务自带范围）才套 bwrap，默认成员的默认范围跟没有范围时一样不套
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 

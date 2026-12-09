@@ -7,6 +7,8 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用（ma
 配置（config.json）:
   mcp_open_to:   这些服务器同事触发的会话也能用（默认空：全部只给主人）。挂哪些 MCP 跟用户级配置走（tasks.mcp_args）
 为什么用钩子而不是只给主人的会话挂：所有会话挂同一套 MCP，工具列表一样，缓存前缀才能共用；能不能用由这里按人拦。
+带权限范围的运行（FCB_SCHEDULE，或 FCB_SCOPE 指着成员的已批范围）只放“范围-MCP”里列的服务器；FCB_SCOPE 指着默认成员的默认范围
+（profile:"default"，P1b MR3）时按普通任务的规则判，主人触发的例外照旧。
 """
 import json, os, sys
 import hook_failclosed as _hook_failclosed

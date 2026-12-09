@@ -23,7 +23,7 @@
 | `tasks_quota.py` | 花费额度 |
 | `tasks_team.py` | 负责人和档案 |
 | `tasks_run.py` | 后台运行 |
-| `tasks_box.py` | 沙箱 |
+| `tasks_box.py` | 沙箱（BoxSpec；开不开按范围种类定） |
 | `tasks_finish.py` | 闸门和收尾 |
 | `tasks_cloud.py` | 云端执行 |
 
@@ -46,7 +46,7 @@
 | `grants.py` | 读权限申请 |
 | `i18n.py` | 中英双语文案、协议词别名和实例语言地基 |
 | `keyed.py` | 稳定键内容的规范化代次登记 |
-| `members.py` | 成员、线、触发器、权限审批和 token 策略 |
+| `members.py` | 成员、线、触发器、权限审批和 token 策略；成员范围文件（TaskScope：已批范围、默认范围） |
 | `ops.py` | 智能体请服务办事的操作表 |
 | `outbox.py` | 沙箱发件箱 |
 | `pack.py` | 模式包读取、校验、答案解析和启用计划 |
