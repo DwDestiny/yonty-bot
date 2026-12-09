@@ -311,7 +311,7 @@ class Cmds(Harness):
         self.t.inbox_add(x['id'], '主控', False, '取消前没读到的旧指令')
         ref = self.t.ref(self.t.load(x['id']))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
-                          (['handoff', '--project', 'proj'], '重做这件活')])])
+                          (['handoff', '--project', 'proj', '--title', '重做这件活'], '重做这件活')])])
         self.say('取消旧的，重开')
         self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
         self.assertEqual(self.t.load(x['id']).get('cancel_why'), '重开')
@@ -340,7 +340,7 @@ class Cmds(Harness):
         self.assertFalse(any(second in i['text'] for i in self.t.inbox_items(x['id'])), '取消后的指令也不能留在旧任务里')
 
     def test_batch(self):
-        recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'project': 'proj', 'text': '先停，等我说'}]
+        recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'project': 'proj', 'title': '先停再办', 'text': '先停，等我说'}]
         self.turns([('好', [(['batch'], json.dumps(recs, ensure_ascii=False))])])
         self.say('停 proj')
         self.assertTrue(self.b.team.held('proj')); self.assertEqual(len(self.handed()), 1)
