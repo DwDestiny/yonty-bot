@@ -1262,7 +1262,7 @@ class AuthorityTest(OC.Harness):
         self.assertTrue(M.effective(me, M.get(me, 'Max'))['read'])
 
 
-OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '建成员')])
+OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '建成员'], '建成员')])
 
 
 class ScopeGuardTest(Base):

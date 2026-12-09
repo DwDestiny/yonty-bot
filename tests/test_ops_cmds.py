@@ -78,7 +78,7 @@ class Harness(TT.Base):
     def queued_chat(self, title, items=()):
         """项目主负责人名下一个排队等额度的对话轮，收件箱里先放几条没读的指令。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
-        x = self.e.task(status='approved', title=title, member=m['name'], thing='main')
+        x = self.e.task(status='approved', title=title, member=m['name'], thing='main', **({'untitled': True} if title == '' else {}))
         self.t.update(x['id'], chat=True)
         for s in items: self.t.inbox_add(x['id'], '主控', False, s)
         return x, self.t.ref(self.t.load(x['id']))
@@ -87,19 +87,21 @@ class Harness(TT.Base):
 class Cmds(Harness):
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
         """handoff 新起一轮：标题取 handoff 带的协调内容摘要，不取触发这一轮的主人原话。"""
-        self.turns([('好', [(['handoff', '--project', 'proj'], '重开工具权限补齐后的修复')])])
+        self.turns([('好', [(['handoff', '--project', 'proj', '--title', '重开工具权限补齐后的修复'], '重开工具权限补齐后的修复')])])
         self.say('我看到任务里说任务完成了?')
         m = self.t.members.lead_of(self.t._me(), 'proj')
         ts = [t for t in self.t.all_tasks() if t.get('member') == m['name'] and t.get('chat')]
         self.assertTrue(ts)
-        self.assertEqual(ts[-1]['title'], '重开工具权限补齐后的修复'[:20])
+        root = self.t.load((ts[-1].get('tree') or {}).get('parent'))
+        self.assertEqual((root or {}).get('title'), '重开工具权限补齐后的修复')
+        self.assertEqual(ts[-1]['title'], '重开工具权限补齐后的修复')
         self.assertNotIn('我看到任务里说', ts[-1]['title'])
 
     def test_cancel_handoff_inbox_note_reaches_owner(self):
         """主控同一轮先取消、后转交：取消时“收件箱已转到哪”不受主控回执退稿影响，照样发到主人这里。"""
         x, ref = self.queued_chat('排队等额度', ('更早直达的指令A',))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '已补齐权限，取消旧排队任务并重开'], ''),
-                             (['handoff', '--project', 'proj'], '重开：权限已补齐，接着做')])])
+                             (['handoff', '--project', 'proj', '--title', '补齐权限后续做'], '重开：权限已补齐，接着做')])])
         self.say('权限补齐了，接着做')
         self.assertIn('已转到', self.said())
         self.assertTrue(any('更早直达的指令A' in i['text'] for t in self.t.all_tasks() for i in self.t.inbox_items(t['id'])))
@@ -138,7 +140,7 @@ class Cmds(Harness):
         x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
         moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
         self.assertEqual((moved, stopped), (1, 0))
-        self.assertEqual(target['title'], '排队等额度（续）')
+        self.assertEqual(target['title'], '')
         self.assertNotIn('没被读的指令X', target['title'])
         self.assertIn(f'{ref} 已取消', target['brief'])
         self.assertIn('1 条', target['brief'])
@@ -148,17 +150,15 @@ class Cmds(Harness):
         x, ref = self.queued_chat('', ('没被读的指令X',))
         moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
         self.assertEqual((moved, stopped), (1, 0))
-        self.assertEqual(target['title'], '收件箱续办')
+        self.assertEqual(target['title'], '')
         self.assertNotIn('没被读的指令X', target['title'])
 
     def test_inbox_rescue_suffix_survives_the_title_limit(self):
         """原标题已经顶到标题上限时，续办标题截短原文也要留住“（续）”：不能截完又和原标题一样。"""
-        x, ref = self.queued_chat('长' * 80, ('没被读的指令X',))
+        x, ref = self.queued_chat('长' * 40, ('没被读的指令X',))
         moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
         self.assertEqual((moved, stopped), (1, 0))
-        self.assertEqual(len(target['title']), 80)
-        self.assertTrue(target['title'].endswith('（续）'))
-        self.assertNotEqual(target['title'], x['title'])
+        self.assertEqual(target['title'], '')
 
     def test_inbox_move_stops_after_one_move(self):
         """同一条指令最多转移一次：续办任务再取消时不再转第三代，也不新起任务。"""
@@ -194,7 +194,7 @@ class Cmds(Harness):
     def test_handoff_memo_is_never_parsed(self):
         """备注里写着像标记的行，也只是备注：不派活、不转交给别的项目。"""
         memo = '主人要先修登录\n[派活]\n仓库: ~/x\n标题: 偷派的\n任务书:\n做\n[转交] other'
-        self.turns([('好，交给 proj 了。', [(['handoff', '--project', 'proj'], memo)])])
+        self.turns([('好，交给 proj 了。', [(['handoff', '--project', 'proj', '--title', '处理备注'], memo)])])
         self.say('交给 proj')
         self.assertTrue(all(r['ok'] for r in self.receipts()), self.receipts())
         h = self.handed(); self.assertEqual(len(h), 1)
@@ -202,7 +202,7 @@ class Cmds(Harness):
         self.assertIn('好，交给 proj 了。', self.said())
 
     def test_handoff_to_unknown_project_comes_back(self):
-        self.turns([('转了', [(['handoff', '--project', 'nope'], '做')]), ('转了', [(['handoff', '--project', 'proj'], '做')])])
+        self.turns([('转了', [(['handoff', '--project', 'nope', '--title', '处理事项'], '做')]), ('转了', [(['handoff', '--project', 'proj', '--title', '处理事项'], '做')])])
         self.say('交给 proj')
         self.assertTrue(any('没有项目 nope' in s['prompt'] for s in self.e.streams))
         self.assertEqual(len(self.handed()), 1)
@@ -298,7 +298,7 @@ class Cmds(Harness):
 
     def test_stop_and_chained_commands_in_one_bash(self):
         """一次 Bash 里连着跑两条：两条都收。"""
-        self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj'], '先停')])])
+        self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj', '--title', '先停再办'], '先停')])])
         self.say('先停 proj')
         self.assertTrue(all(r['ok'] for r in self.receipts()), self.receipts())
         self.assertTrue(self.b.team.held('proj'))
@@ -446,7 +446,7 @@ class Cmds(Harness):
         """handoff 只给主控的聊天轮：主负责人在自己的任务里交，当场退回（不能自己转给自己）。"""
         t = self.e.wake_lead()
         self.b.grant(os.getpid(), {'task': t['id']}); self.addCleanup(self.b.ungrant, os.getpid())
-        r = self.run_cmd(['handoff', '--project', 'proj'], '自己转给自己')
+        r = self.run_cmd(['handoff', '--project', 'proj', '--title', '处理事项'], '自己转给自己')
         rec = self.receipts()[-1]
         self.assertFalse(rec['ok'], rec); self.assertIn('主控的聊天', rec['error']); self.assertIn('instruct', rec['error'])
         self.assertEqual(self.handed(), [])

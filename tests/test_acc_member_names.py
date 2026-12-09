@@ -536,10 +536,10 @@ class Rename(WithMax):
     def test_handoff_follows(self):
         self.rename('Max', 'Lin')
         words = uniq('把价格表重写一遍')
-        self.turn(['handoff', '--to', 'Lin'], stdin='背景：上周说过', words=words)
+        self.turn(['handoff', '--to', 'Lin', '--title', '重写价格表'], stdin='背景：上周说过', words=words)
         self.assertEqual(len(self.landed(words)), 1, 'handoff --to 新名字：主人的原话到这个成员')
         words2 = uniq('再改一下登录页')
-        self.turn(['handoff', '--to', 'Max'], stdin='背景', words=words2)
+        self.turn(['handoff', '--to', 'Max', '--title', '处理登录页'], stdin='背景', words=words2)
         self.assertEqual(self.landed(words2), [], 'handoff --to 旧名字送不到')
 
     def test_taken_invalid_and_unknown_names_refused(self):
@@ -688,11 +688,11 @@ class UsesNames(WithMax):
     def test_handoff_to_name_delivers_owner_words_verbatim(self):
         """守卫：主控 handoff --to 名字，主人的原话到这个成员；写不存在的名字送不到。"""
         words = uniq('把首页的价格表重写一遍，\n  要有三档')
-        self.turn(['handoff', '--to', 'Max'], stdin='背景：上周说过', words=words)
+        self.turn(['handoff', '--to', 'Max', '--title', '重写价格表'], stdin='背景：上周说过', words=words)
         ts = self.landed(words); self.assertEqual(len(ts), 1)
         self.assertEqual(ts[0]['id'], self.direct('Max')['id'], '和直达进的是同一个成员的任务')
         words2 = uniq('另一件事')
-        self.turn(['handoff', '--to', '没有这个人'], stdin='背景', words=words2)
+        self.turn(['handoff', '--to', '没有这个人', '--title', '另一件事'], stdin='背景', words=words2)
         self.assertEqual(self.landed(words2), [])
 
     def test_subordinate_report_is_attributed_by_name_to_its_upper(self):

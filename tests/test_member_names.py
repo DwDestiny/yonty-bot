@@ -984,10 +984,10 @@ class OldNameRefused(AlwaysRule, AN.WithMax):
 
     def test_handoff_dispatch_send_and_revoke(self):
         words = AN.uniq("把价格表重写一遍")
-        self.turn(["handoff", "--to", "Max"], stdin="背景", words=words)
+        self.turn(["handoff", "--to", "Max", "--title", "重写价格表"], stdin="背景", words=words)
         self.assertEqual(self.landed(words), [], "handoff --to 旧名字送不到")
         words2 = AN.uniq("再改一下登录页")
-        self.turn(["handoff", "--to", "Lin"], stdin="背景", words=words2)
+        self.turn(["handoff", "--to", "Lin", "--title", "处理登录页"], stdin="背景", words=words2)
         self.assertEqual(len(self.landed(words2)), 1)
         d, err = self.M.dispatch_fields(self.me, {"member": "Max"}, self.repo)
         self.assertEqual((d, "没有在岗的成员叫 Max" in str(err)), (None, True), err)

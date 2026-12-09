@@ -23,7 +23,7 @@ def dispatch(repo, title='主', plan_='修', extra=(), brief=BRIEF):
     return (['dispatch', '--repo', str(repo), '--plan', plan_, '--title', title, '--files', 'src', '--role', '开发', '--verify', 'true', *extra], brief)
 
 
-HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '做')])
+HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '处理事项'], '做')])
 
 
 class LeadHarness(OC.Harness):
