@@ -22,13 +22,13 @@ def plain(ev):
 
 
 def mention(channel, uid, name):
-    """@ 一个人的写法问渠道对象（app/channels/）：飞书 <at user_id>，别的渠道 <@id>。"""
-    return br.channels.get(channel).mention(uid, name)
+    """@ 一个人的写法问渠道登记表（app/channels/）：飞书 <at user_id>，别的渠道 <@id>；没登记的渠道名退回 <@id>，不抛 KeyError。"""
+    return br.channels.mention(channel, uid, name)
 
 
 def owner_ref(channel):
-    """@ 主人：飞书用 owner_open_id，企微用 owner_userid，问渠道对象。"""
-    return br.channels.get(channel).owner_ref()
+    """@ 主人：飞书用 owner_open_id，企微用 owner_userid，问渠道登记表；没登记的渠道名退回迁移前的写法。"""
+    return br.channels.owner_ref(channel)
 
 
 def owner_as(to_owner):

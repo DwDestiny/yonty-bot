@@ -1,8 +1,9 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/of/by_key/owner_default/owner_channel/enabled/start/text_of
-Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字抛 KeyError，不悄悄退回飞书
+Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/start/text_of
+Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
+        只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
 
 import threading
@@ -55,6 +56,23 @@ def by_key(key):
     if key.startswith("wx:"): return get("wecom")
     if key.startswith("fake:"): return get("fake")
     return get("feishu")
+
+
+def known(name):
+    """登记表里有这个名字才给渠道对象，没有返回 None：给存量状态里可能存着手写渠道名的调用处用。get 不变，没登记的名字照旧抛 KeyError。"""
+    return get(name) if name in CHANNELS else None
+
+
+def mention(name, uid, user):
+    """@ 一个人：登记了的渠道问渠道对象（飞书 <at user_id>，别的渠道 <@id>）。没登记的渠道名不抛 KeyError，退回迁移前的 <@id>。"""
+    ch = known(name)
+    return ch.mention(uid, user) if ch else f"<@{uid}>"
+
+
+def owner_ref(name):
+    """@ 主人：登记了的渠道问渠道对象。没登记的渠道名退回迁移前：不是飞书的渠道，都拿企微主人的 userid 写 <@id>。"""
+    ch = known(name)
+    return ch.owner_ref() if ch else mention(name, get("wecom").owner_id, getattr(_host(), "OWNER_NAME", ""))
 
 
 def owner_default():

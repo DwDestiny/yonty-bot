@@ -410,7 +410,8 @@ class IdentityAndReceiveTest(unittest.TestCase):
         e = self.inst(); b = self.wx(e)
         self.assertEqual((f'<at user_id="{A.MATE}">同事甲</at>', '<@mate>'), (b.mention('feishu', A.MATE, '同事甲'), b.mention('wecom', 'mate', '同事甲')))
         self.assertEqual((f'<at user_id="{OWNER}">小王</at>', '<@boss>'), (b.owner_ref('feishu'), b.owner_ref('wecom')))
-        with self.assertRaises(KeyError): b.mention('telegram', 'x', 'y')
+        self.assertEqual(('<@x>', '<@mate>', '<@y>'), (b.mention('telegram', 'x', '同事甲'), b.mention(None, 'mate', '同事甲'), b.mention('', 'y', '同事甲')))   # 没登记的渠道名：不抛 KeyError，退回迁移前的 <@id>
+        self.assertEqual('<@boss>', b.owner_ref('telegram'))   # 迁移前：不是飞书的渠道都拿企微主人的 userid
 
     def test_instance_without_channels_dir_gets_registry_from_import_path(self):
         def missing(e):
