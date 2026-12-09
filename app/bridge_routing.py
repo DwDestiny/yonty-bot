@@ -122,7 +122,7 @@ def quoted_rec(ev):
     引用的那条以 [谁 · 类别 · qN] 开头，而且那条还在等回复，才认。"""
     tk, rid = tasks._me(), br.posted.get(ev.get("parent_id") or "")
     if rid: return tasks.dl.find(tk, rid)
-    if ev.get("channel") != "wecom" or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None
+    if br.channels.of(ev).caps.quote_by_id or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None   # 引用带原消息 ID 的渠道（飞书）不按开头认
     mh = re.match(r"^【([^\s·】]+)", (ev.get("quoted") or {}).get("content") or "")   # 5.0：成员直达的消息，头是 【名字 · 头衔】
     if mh:   # 按发出时记下的署名和内部标识找那条记录（delivery.by_head），不拿现在的名单去认这个名字：成员改过名、名字给了别人，会对不上人
         body = (ev.get("quoted") or {}).get("content") or ""
@@ -294,9 +294,9 @@ def close_requests(ev, t):
 
 
 def own_private(ev, key):
-    """这条消息是主人在自己的私聊里发的，而且会话键就是这个私聊的会话。p2p:<主人 open_id> 是服务替主人飞书私聊用的键。"""
+    """这条消息是主人在自己的私聊里发的，而且会话键就是这个私聊的会话。p2p:<主人 open_id> 是服务替主人飞书私聊用的键（问渠道对象的 owner_session_key）。"""
     if not br.is_owner(ev) or ev.get("chat_type") != "p2p": return False
-    return (key or "") in {br.session_key(ev)} | ({"p2p:" + br.OWNER_OPEN_ID} if ev.get("channel") != "wecom" else set())
+    return (key or "") in {br.session_key(ev), br.channels.of(ev).owner_session_key()}
 
 
 def answer(ev, rid):
