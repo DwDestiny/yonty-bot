@@ -1116,7 +1116,7 @@ def task_follow(ev, t, text, idem=None, note=False):
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if live:
-            tasks.inbox_add(target["id"], name, True, text, idem=idem)
+            tasks.inbox_add(target["id"], name, True, text, idem=idem, cls=tasks.NEED_CLS)
             tasks.update(target["id"], auto_follow=0, hop=0)
             return tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
         member = (target or {}).get("member")
@@ -1130,7 +1130,7 @@ def task_follow(ev, t, text, idem=None, note=False):
             nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
         if not nt: return tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
         on = len((root.get("need") or {}).get("origin") or [])
-        tasks.inbox_add(nt["id"], name, True, text, idem=idem, src={"ref": f"{tasks.ref(root)} o{on}"})
+        tasks.inbox_add(nt["id"], name, True, text, idem=idem, src={"ref": f"{tasks.ref(root)} o{on}"}, cls=tasks.NEED_CLS)
         return tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(nt))
     st = t["status"]
     if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
@@ -1146,12 +1146,12 @@ def task_follow(ev, t, text, idem=None, note=False):
         if intent == tasks.intent_question():
             return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
         if intent == tasks.intent_hold():
-            tasks.inbox_add(tid, name, True, text, idem=idem)
+            tasks.inbox_add(tid, name, True, text, idem=idem, cls=tasks.NEED_CLS)
             br.close_requests(ev, t)
             tasks.update(tid, auto_follow=0)   # 记下，但不放行、不叫醒
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
-    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted)
+    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算

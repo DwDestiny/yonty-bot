@@ -958,7 +958,7 @@ def hold_project(p, on):
         elif not on and t.get("held"):
             tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
             if t["status"] == "waiting":
-                if not chat: tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True)
+                if not chat: tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True, cls=tasks.RECOVERY_CLS)
                 tasks.update(t["id"], status="approved")
                 if chat: chats += 1
                 else: n.append(tasks.ref(t))

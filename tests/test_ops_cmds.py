@@ -80,7 +80,9 @@ class Harness(TT.Base):
         m = self.t.members.lead_of(self.t._me(), 'proj')
         x = self.e.task(status='approved', title=title, member=m['name'], thing='main', **({'untitled': True} if title == '' else {}))
         self.t.update(x['id'], chat=True)
-        for s in items: self.t.inbox_add(x['id'], '主控', False, s)
+        for s in items:
+            text, owner, cls = s if isinstance(s, tuple) else (s, False, '')
+            self.t.inbox_add(x['id'], '主人' if owner else '主控', owner, text, cls=cls)
         return x, self.t.ref(self.t.load(x['id']))
 
 
@@ -99,12 +101,20 @@ class Cmds(Harness):
 
     def test_cancel_handoff_inbox_note_reaches_owner(self):
         """主控同一轮先取消、后转交：取消时“收件箱已转到哪”不受主控回执退稿影响，照样发到主人这里。"""
-        x, ref = self.queued_chat('排队等额度', ('更早直达的指令A',))
+        x, ref = self.queued_chat('排队等额度', (('更早直达的指令A', True, '需求'),))
         self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '已补齐权限，取消旧排队任务并重开'], ''),
                              (['handoff', '--project', 'proj', '--title', '补齐权限后续做'], '重开：权限已补齐，接着做')])])
         self.say('权限补齐了，接着做')
         self.assertIn('已转到', self.said())
         self.assertTrue(any('更早直达的指令A' in i['text'] for t in self.t.all_tasks() for i in self.t.inbox_items(t['id'])))
+
+        y, ref2 = self.queued_chat('没标类别的排队轮', (('没标类别的指令', True, ''),))
+        self.e.sent.clear()
+        err = self.b.ctl_cancel(self.t.load(y['id']), '重开', '', '主人', False)
+        self.assertFalse(err, err)
+        self.assertFalse(any('没标类别的指令' in i['text'] for t in self.t.all_tasks() if t['id'] != y['id'] for i in self.t.inbox_items(t['id'])), '不带 cls 的条目不转')
+        self.flush()
+        self.assertIn('1 条没转', self.said())
 
     def test_failed_chat_task_keeps_unread_inbox_and_receipt_counts_it(self):
         """失败不做收件箱转移：不起续办任务，失败回执写明还有几条指令没办。"""

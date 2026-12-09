@@ -344,7 +344,7 @@ def answer(ev, rid):
         if intent == tasks.intent_question():
             return br.reply(ev, tasks.owner_progress_text(t), br.in_topic(ev))   # 只回答；原问题保持待答，不写字、不续钱
         if intent == tasks.intent_hold():
-            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem)
+            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem, cls=tasks.NEED_CLS)
             except Exception:
                 br.log.exception("hold answer not in inbox")
                 br.reply(ev, retry, br.in_topic(ev)); return
@@ -355,7 +355,7 @@ def answer(ev, rid):
     try:   # 先写收件箱，写成了再标已回；同一条消息再来一次不重复写
         n = next((x["n"] for x in tasks.inbox_items(t["id"]) if idem and x.get("idem") == idem), None)
         if n is None:
-            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text)
+            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
     except Exception:
         br.log.exception("answer to delivery %s not in inbox", rid)
         br.reply(ev, retry, br.in_topic(ev)); return

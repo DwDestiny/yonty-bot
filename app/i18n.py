@@ -75,7 +75,7 @@ TEXT = {
     "task.usage.clean": {"zh": "，{bt}/task clean 短名#N{bt} 删工作树", "en": ", {bt}/task clean short-name#N{bt} to remove the worktree"},
     "task.inbox_moved": {"zh": "收件箱里 {n} 条已转到 {ref}", "en": "{n} unread inbox item(s) moved to {ref}"},
     "task.inbox_unread": {"zh": "还有 {n} 条指令没办。", "en": "{n} instruction(s) are still unhandled."},
-    "task.inbox_move_stopped": {"zh": "{n} 条指令已经转移过一次，服务停下不再转，也不新起任务；它们还留在 {ref} 的收件箱里。", "en": "{n} instruction(s) had already been moved once, so the service stopped moving them and did not start another task; they remain in {ref}'s inbox."},
+    "task.inbox_move_stopped": {"zh": "{n} 条没转（已经转移过一次或没分类），仍留在 {ref} 的收件箱里。", "en": "{n} item(s) were not moved (already moved once or unclassified) and remain in {ref}'s inbox."},
     "task.inbox_rescue_title": {"zh": "收件箱续办", "en": "Inbox follow-up"},
     "task.inbox_rescue_suffix": {"zh": "（续）", "en": " (continued)"},
     "task.inbox_rescue_brief": {"zh": "{ref} {status}，它有 {n} 条收件箱条目没读到，服务转到这里。开工先逐条用 tasks.py inbox 取出，按原来的发送人和类别处理；是材料的当材料，是指令的按指令办。", "en": "{ref} is {status} and had {n} unread inbox item(s), so the service moved them here. At startup, fetch each item with tasks.py inbox and handle it by its original sender and kind: treat notes as material and instructions as instructions."},
@@ -1498,6 +1498,9 @@ PROTOCOL_ALIASES = {
         "need": {"zh": ["需求"], "en": ["Need"], "legacy": []},
         "work": {"zh": ["工作"], "en": ["Work"], "legacy": []},
     },    "tree_cls": {
+        "need": {"zh": ["需求"], "en": ["Need"], "legacy": []},
+        "instruction": {"zh": ["指令"], "en": ["Instruction"], "legacy": []},
+        "recovery": {"zh": ["恢复"], "en": ["Recovery"], "legacy": []},
         "material": {"zh": ["材料"], "en": ["Material"], "legacy": []},
     },
 

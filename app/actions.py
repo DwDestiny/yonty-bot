@@ -352,5 +352,5 @@ def approve(tk, aid, yes=True, why=""):
         raise
     tk.decide("动作审批", action=x["name"], id=aid, approved=yes, why=why)
     if x.get("task"):   # 允许了的结果照老规矩按主人的指令进收件箱（叫醒、解挂起）；超时的只留言
-        tk.inbox_add(x["task"], tk.OWNER_NAME, not why == "超时自动拒绝", msg, **({"kind": "留言"} if why == "超时自动拒绝" else {}))
+        tk.inbox_add(x["task"], tk.OWNER_NAME, not why == "超时自动拒绝", msg, cls=tk.RECOVERY_CLS, **({"kind": "留言"} if why == "超时自动拒绝" else {}))
     return tk.cut(msg, 600)

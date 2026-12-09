@@ -88,6 +88,9 @@ platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查�
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 NEED_KIND = i18n.label("tree_kind", "need", "zh")
 WORK_KIND = i18n.label("tree_kind", "work", "zh")
+NEED_CLS = i18n.label("tree_cls", "need", "zh")
+INSTRUCTION_CLS = i18n.label("tree_cls", "instruction", "zh")
+RECOVERY_CLS = i18n.label("tree_cls", "recovery", "zh")
 MATERIAL_CLS = i18n.label("tree_cls", "material", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
@@ -1697,8 +1700,14 @@ def inbox_rescue(tid):
     if not name or not items or t.get("status") != "cancelled": return 0, None, 0
     m = members.get(_me(), name)
     if not m or m.get("status") != "active": return 0, None, 0
-    fresh = [x for x in items if not (x.get("moves") or 0)]
-    blocked = [x for x in items if (x.get("moves") or 0)]
+    movable = {NEED_CLS, INSTRUCTION_CLS}   # 标成主人需求或上级指令的照转；材料、恢复类不跟任务走
+    def blocked(x):
+        cls = x.get("cls") or ""
+        if x.get("moves") or 0: return True
+        if cls: return cls not in movable
+        return bool(x.get("owner"))   # 没分类的主人直达不能再猜着跟走；没分类的老留言/主控条目在收件箱四类落地前维持原转移行为
+    fresh = [x for x in items if not blocked(x)]
+    blocked = [x for x in items if blocked(x)]
     moved, target = 0, None
     if fresh:
         target = members._chat_target(_me(), name)
@@ -1711,7 +1720,7 @@ def inbox_rescue(tid):
                 return 0, None, len(blocked)
         for x in fresh:
             inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
-                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True, moves=(x.get("moves") or 0) + 1)
+                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "")
             inbox_mark(tid, [x["n"]], "moved", target["id"])
             moved += 1
     if moved: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_why", n=moved, ref=ref(target)))

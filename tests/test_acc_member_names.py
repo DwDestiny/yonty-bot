@@ -541,6 +541,10 @@ class Rename(WithMax):
         words2 = uniq('再改一下登录页')
         self.turn(['handoff', '--to', 'Max', '--title', '处理登录页'], stdin='背景', words=words2)
         self.assertEqual(self.landed(words2), [], 'handoff --to 旧名字送不到')
+        words3 = uniq('缺标题的一件')
+        r = self.turn(['handoff', '--to', 'Lin'], stdin='背景', words=words3)[0]
+        self.assertIs(r['ok'], False, r)
+        self.assertEqual(self.landed(words3), [], '不带 --title 送不到')
 
     def test_taken_invalid_and_unknown_names_refused(self):
         self.added('Kid', title='文案')
@@ -694,6 +698,10 @@ class UsesNames(WithMax):
         words2 = uniq('另一件事')
         self.turn(['handoff', '--to', '没有这个人', '--title', '另一件事'], stdin='背景', words=words2)
         self.assertEqual(self.landed(words2), [])
+        words3 = uniq('缺标题的另一件')
+        r = self.turn(['handoff', '--to', 'Max'], stdin='背景', words=words3)[0]
+        self.assertIs(r['ok'], False, r)
+        self.assertEqual(self.landed(words3), [], '不带 --title：回执拒收，原话送不到')
 
     def test_subordinate_report_is_attributed_by_name_to_its_upper(self):
         """守卫：下级的回报交给上级成员，署下级的名字，不直接发主人。"""
