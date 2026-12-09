@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.3.2 · 2026-12-09 · 维护：Yonty Bot contributors
+> 5.4.0 · 2026-12-10 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,16 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.4.0（2026-12-10）按 CHANGELOG 5.4.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.4.0`。判断理由：任务树改了任务记录格式（任务记录新增 `kind`、`tree`、`need`、`adds`、`title_source`、`untitled`、`redo_of`、`superseded_by` 等；收件箱条目新增 `cls`），服务启动时虽会补迁移，但跑到一半的任务不能带着旧代码继续读写这套记录。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
+  - 任务树 MR1：`tasks.create_need_root` 建 `kind=需求` 的根，根只有 `open`、`closed` 两个状态，不进运行队列、不占成员串行名额、不开会话；根目录写 `rules-snap.json`（建根那一刻常驻提示词、共享守则节、实例守则、工作流的正文和哈希），`need.rules` 只留来源和哈希。工作节点带 `tree.root/parent/depth`，`adds` 存主人原话和上级指令，`need.origin` 只追加不改写。`check_title` 是一句话目标的唯一判法：一行、不超过 40 字、不是问句、不照抄主人原话或前 20 字、不带 `#数字`、不用“我看到”开头、不是占位名。`handoff --need new` 必须有标题；挂已有根不写标题；成员已有根却不写 `--need` 会被拒并列候选。直达没有根的成员会建空标题根和排队的对话轮，`/tasks` 写“还没写目标”；`need --do goal` 补题前根下不能 dispatch。根关闭用 `/task close`（`close_need_root`），再对它说话会重开并追加原话。
+  - 任务树迁移：`tasks._migrate_tree_locked` 在 `tasks.migrate` 里跑，升级前的任务按 `dispatched_by.task` 补父子边，补不上的自根；自根任务补空 `need`（`origin_missing`），收件箱里主人发的旧指令按原编号补进 `adds`，授权材料只有和批准记录存下的正文逐字相同才补 `cls=材料`。迁移幂等，状态和 `updated` 不动；父任务已经不在的旧记录按自根处理。
+  - 任务树 MR2：`redo_node`、`redo_root`、`reassign_node` 是节点操作。重做照抄形状，记 `redo_of`，旧节点只记 `superseded_by`；第一条提示带没作废、没转走的 `adds`、上一份报告结论和不超过 600 字摘录，不带恢复类、授权材料。做完的节点按 `redo_of` 链数退回次数，够两回且模型是服务选的就在建节点时升一档（`redo_tier`）。重做根继承 `need` 和 `rules-snap.json`，旧根下节点只经 `tasks.update(..., _rehang=(旧根, 新根))` 改挂。换人没开工只改 `member`，并在任务目录写 `member-swap.json`；第一次开工前 `member_caught_up` 重算档案、权限范围、智能体，旧成员绑别家时的模型和思考档不带给新成员。开过工的换人等旧节点停下后按重做建新节点。权限不放宽：任务自带范围原样保留，来自旧成员的范围按新成员重算后同旧范围取交，旧范围读不出来直接拒绝。
+  - 收件箱四类：`NEED_CLS`（主人需求）、`INSTRUCTION_CLS`（上级指令）、`RECOVERY_CLS`、`MATERIAL_CLS`。进需求链的只有前两类，`inbox_add` 双写到 `adds` 时同编号、同幂等键；恢复、材料只留在收件箱。取消时 `inbox_rescue` 只转前两类，先在同一个根下找活节点，没有才在父节点下新起空标题续办轮；条目带原幂等键和 `moves+1`，原节点标 `moved_to`、目标节点标 `moved_from`。授权材料、恢复类、没标类别的旧条目标 `left`，重做和换人不复制授权材料。取消节点会级联取消活着的子节点；上级成员只能管自己子树，同事和非派活人照 `/task clean` 的边界拒。
+  - P1b MR2：agy、Devin、ZCode 的原生工具映射由真机探针落定，证据编号写在 `permcaps.HARNESS_MAP_EVIDENCE`，脱敏夹具在 `tests/fixtures/p1b_mr2/`（A1/A2、D1/D2、Z1/Z2）。映射表一格要么是有证据的工具名，要么是有证据的 `None`（这家没有这项原生能力），不留“待核”。Devin 3000.16.16 没有名为 glob 的工具，按文件名查找是 `find_file_by_name`；ZCode 的会话类工具不进映射表。
+  - P1b MR4：`scope_guard` 先把原生工具名归一成 `permcaps` 的原子能力，再按 TaskScope、角色 deny、实例策略同一顺序判；agy、Pi、Devin 的适配器事件和 Claude/ZCode 的 Claude 形状都走这一份。默认范围下非 Claude harness 只放 `mapping_state == "tools"` 且能力在 `caps:"*"` 里的工具，表外一律拒；内部计划工具只认精确名，`command_status` 的参数只许查询既有命令。`request_scope` 单独归边界扩展，按目标路径现判，一次允许不落盘成永久放行。实例策略在范围判断之前执行：`.env`、`.env.*`、gh/lark-cli/企微/yonty-bot 凭据目录、`credential_paths`、实例 `config.json`、`state/`、`logs/` 的结构化读写同判拒绝；写实例目录和工作流根拒绝。`deny_extra` 能翻译成路径或 shell 规则时五家同判；判不了的规则在非 Claude 下失败关闭，翻译不了的 `allow_extra` 让 scaffold/升级失败并列出规则。shell 规则按命令段、外壳、命令替换递归拆词，拆不开按命中处理（拒绝规则失败关闭）。
+  - 线上热修（#210）：`tasks.py history` 从任务记录和事件里取成员自己名下的历史，范围里没有 Bash 也作为服务通道命令放行；换智能体写成员留言箱交接，交接只按锁里读到的旧家写一次。附件落盘问渠道对象 `save_files`：飞书下载触发消息和被引用那一层的附件，主人私聊的落 `inbox/private/`；任务记录 `attachments`、开工时由 `tasks_box` 拷进工作树 `_tmp/附件/`，说明写在收件箱条目的 `notes` 里，不改原话；写入逐级确认父目录不是软链接，并把 `_tmp/附件/` 写进 git exclude。沙箱对 PATH 上指向 node_modules 包的软链放回包根只读挂载，带 npm scope 的包只放回这个包。失败回执的服务注和隐私钩子共用 `wfpath` 的私密路径判法。
+  - 问进度（#213）：`tasks_quota.owner_asks_progress(text, t)` 只认整句纯进度问法。先按不带前缀的封闭短句表判；带前缀时只剥本项目在岗成员名或键、项目短名、称呼（词表在 i18n），对不上的不剥。句子里还有别的内容一律整句送成员，服务不截、不拆；成员直达、引用回复、`短名#N` 三处入口同一个判法。`tests/bases.py` 的 `OWNER_ASKS_MATRIX` 和 `OWNER_ASKS_ADVERSARIAL` 是三处入口共用表。`tests/test_scenario_day.py` 用 npm 全局安装形态的假 lark-cli/wecom-cli、假 IM、假 Claude 和真 bwrap，从主人视角回放一天的真实场景；发版前必须全绿。
+  - 回滚办法：没有新增配置，也没有人工迁移。升级前跑到一半的任务靠 `wait_below` 避免跨版本续跑；已经补上的 `tree/need/adds/cls` 字段旧代码多半只是不读，但 5.4.0 新建的需求根、重做/换人节点和已转移的收件箱条目不会自动还原。要回退，先关掉或做完 5.4.0 新建的需求根下所有活节点，再回退代码；授权材料不会随重做、换人扩散，需要时按原申请重新批。
 - 5.3.2（2026-12-09）按 CHANGELOG 5.3.2。升级不用等任务跑完：`UPGRADE.json` 的 `wait_below` 仍是 `5.3.0`。判断理由：这版改的是范围文件怎么写、钩子怎么读、开工前多问一句成员在不在岗，任务 runner 的接口和任务记录的状态格式没改（任务记录只多一个 `scope_profile`，旧任务没有这个键，读出来跟以前一样）；范围文件是开工时冻结进任务目录的快照，钩子每次工具调用现读，升级前冻结的旧文件不重写、照旧按工具名精确读；升级前在跑的任务不用重启，下一次工具调用就按新钩子走。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
   - #199 的根因和修法：升级前，在沙箱里跑的别家智能体（agy、Devin、Pi、ZCode）的任务开工时只为搭沙箱写一份空范围 `{"read": [], "actions": [], "devices": []}`，`scope_guard` 把它当成权限范围、按空的工具名单判，读、写、跑命令全被“范围-工具：空”拦。现在 `tasks.is_box_spec` 和钩子里同一个判法认出只为搭沙箱的范围（BoxSpec）：精确的旧空范围，或者新写法（`box_only` 为真、没有 `tools` 和 `caps`、三个名单都空）；形状差一点都不算，照权限范围失败关闭。`tasks_run._run` 给没有权限范围的非成员任务写显式的 `tasks.BOX_SPEC`，不再写长得像权限范围的空范围；`tasks_run.run_env` 的 `FCB_SCOPE` 只放权限范围，任务记录带 `box_scope` 的不交给钩子。
   - 成员任务永远有 TaskScope：`members.scope_file` 写 v2 头（`scope_version`、`caps_catalog`、`profile`、`caps`、`freeze_id`），`caps` 是原子能力，`tools` 只留给旧读者对照。默认成员（没写任何权限字段）建任务时冻结 `profile:"default"`、`caps:"*"` 的默认范围；`tasks.ensure_task_scope` 给升级前派的、交接后清空的、只写了沙箱范围的成员任务在开工时补冻结。`members.scope_caps` 新文件按词表展开 `caps`，旧 `tools` 精确翻译（只许等价或更窄）；钩子读到 v2 头缺一样的失败关闭。
