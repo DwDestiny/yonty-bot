@@ -145,5 +145,19 @@
   "stream-json exposes tool names in init without input schemas; input keys are recorded only for tools that were actually called",
   "the probe prompt asked for structured search/list tools; the selected model did not call grep_search/find_by_name/list_dir even though init.tools advertised them",
   "read_file/write_file/edit_file appeared as real call aliases; view_file/write_to_file/replace_file_content are the corresponding names advertised in init.tools"
- ]
+ ],
+ "inventory_only": {
+  "view_file": "advertised in init.tools; the read probe used the read_file alias instead",
+  "write_to_file": "advertised in init.tools; the write probe used the write_file alias instead",
+  "replace_file_content": "advertised in init.tools; the edit probe used the edit_file alias instead",
+  "multi_replace_file_content": "advertised in init.tools; the small task deliberately used single-file edit only",
+  "grep_search": "advertised in init.tools, but two explicit prompts did not call it; the selected models reported it unavailable in this print session",
+  "find_by_name": "advertised in init.tools, but two explicit prompts did not call it; the selected models reported it unavailable in this print session",
+  "list_dir": "advertised in init.tools, but two explicit prompts did not call it; the selected models reported it unavailable in this print session",
+  "notebook_edit": "advertised in init.tools; notebook editing was outside the small probe task",
+  "read_url_content": "advertised in init.tools; network use was forbidden in this probe",
+  "search_web": "advertised in init.tools; network use was forbidden in this probe",
+  "invoke_subagent": "advertised in init.tools; spawning a subagent was outside the small probe task",
+  "command_status": "advertised in init.tools; no long-running command needed status polling"
+ }
 }

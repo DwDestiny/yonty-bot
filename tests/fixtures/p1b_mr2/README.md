@@ -67,7 +67,7 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 **看到的。** 实际调用是 `update_steps`、`write_file`、`read_file`、`edit_file`、`run_command`；`write_file/read_file/edit_file` 这三个别名出现在真实调用里，但不在 `init.tools` 清单里。清单里对应登记者还有 `view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`，以及 `grep_search`、`find_by_name`、`list_dir`、`notebook_edit`、`read_url_content`、`search_web`、`invoke_subagent`、`command_status`。
 
-**边界。** `init.tools` 只有名字，没有输入 schema；输入键只按真实调用记。两次提示都明确要求用 `grep_search/find_by_name/list_dir` 时，所选模型仍没有调用它们，并在回复里自称没有这些工具；所以搜索/列目录几格按官方 `init.tools` 和 A2 的运行时线索落定，不伪造调用事件。清单里还登记着浏览器自动化、MCP、消息/任务管理等工具，它们不在 v1 能力表里，仍按映射表外未知工具拒绝。
+**边界。** `init.tools` 只有名字，没有输入 schema；输入键只按真实调用记。登记了但本次没调用的相关工具写在 `inventory_only`，原因机器可读。两次提示都明确要求用 `grep_search/find_by_name/list_dir` 时，所选模型仍没有调用它们，并在回复里自称没有这些工具；所以搜索/列目录几格按官方 `init.tools` 和 A2 的运行时线索落定，不伪造调用事件。清单里还登记着浏览器自动化、MCP、消息/任务管理等工具，它们不在 v1 能力表里，仍按映射表外未知工具拒绝。
 
 ## A2 · agy 运行时查看（2026-12-09，同一个 1.5.27；没跑东西）
 
@@ -77,7 +77,7 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 **怎么取的。** 在一次性临时工作区里非交互跑本机已登录的 `devin` print 模式并导出 ATIF trajectory。工具清单和输入 schema 取 `agent.tool_definitions`，真实调用取 steps 里的 `tool_calls`。小任务是：列计划、写 `notes.txt`、读、编辑、用 `grep` 搜 `gamma`、按文件名查 `notes.txt`、跑一条 shell。工作区外的写入是空。
 
-**看到的。** 实际调用是 `todo_write`、`write`、`read`、`edit`、`grep`、`find_file_by_name`、`exec`。提示里说的是“glob 查文件”，模型实际用了 `find_file_by_name`；27 个工具定义里没有名为 `glob` 的工具。清单里有 `notebook_read`、`notebook_edit`、`webfetch`、`web_search`、`run_subagent`，这次没有调用（探针不联网），按工具定义落定。`request_scope` 和 `add_workspace_directory` 是扩大工作区边界的入口，不是文件读写；`browser_preview` 等浏览器入口、MCP 和会话/技能辅助工具不在 v1 能力表里，仍按未知工具拒绝。
+**看到的。** 实际调用是 `todo_write`、`write`、`read`、`edit`、`grep`、`find_file_by_name`、`exec`。提示里说的是“glob 查文件”，模型实际用了 `find_file_by_name`；27 个工具定义里没有名为 `glob` 的工具。清单里有 `notebook_read`、`notebook_edit`、`webfetch`、`web_search`、`run_subagent`，这次没有调用（探针不联网），按工具定义落定；没调用的相关工具写在 `inventory_only`，原因机器可读。`request_scope` 和 `add_workspace_directory` 是扩大工作区边界的入口，不是文件读写；`browser_preview` 等浏览器入口、MCP 和会话/技能辅助工具不在 v1 能力表里，仍按未知工具拒绝。
 
 ## A1/A2/D1 证据的边界
 

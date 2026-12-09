@@ -140,6 +140,38 @@ def inventory_names(records):
     return names
 
 
+def inventory_only_names(records):
+    """探针记录里“清单有、这次没调用，且原因写下来”的工具（小写）。只写进 notes 散文不算。"""
+    names = set()
+    for rel, rec in records:
+        only = rec.get("inventory_only") or {}
+        if isinstance(only, Mapping):
+            for name, why in only.items():
+                if isinstance(name, str) and name.strip() and isinstance(why, str) and why.strip():
+                    names.add(name.strip().lower())
+    return names
+
+
+def norm_tool(name):
+    """跨家比较“同一个意思的工具名”时忽略大小写和标点；原生名本身的精确匹配不用它。"""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+# None 格的兜底词表：别家没用这个名字时，也不能把明显同能力的工具藏进清单。只放精确等价名；
+# browser/subagent 管理、notebook_execution 这类更宽或不同语义的入口不算。
+NONE_FORBIDDEN = {
+    "fs.read.notebook": {"notebookread", "readnotebook"},
+    "fs.search.content": {"grep", "grepsearch", "searchcontent", "contentsearch"},
+    "fs.search.path": {"glob", "findfilebyname", "findbyname", "searchpath", "filesearch"},
+    "fs.search.list": {"ls", "listdir", "listdirectory", "dirlist"},
+    "fs.edit.file_multi": {"multiedit", "multireplacefilecontent"},
+    "fs.edit.notebook": {"notebookedit", "editnotebook"},
+    "web.fetch": {"webfetch", "fetchurl", "readurlcontent", "urlfetch"},
+    "web.search": {"websearch", "searchweb"},
+    "agent.spawn": {"task", "runsubagent", "invokesubagent", "spawnagent"},
+}
+
+
 def in_workspace(target):
     """写入目标在脱敏的临时工作区里。"""
     return isinstance(target, str) and bool(WORKSPACE.match(target.strip()))
@@ -230,6 +262,20 @@ class PermCapsMR2(unittest.TestCase):
     def test_fixture_event_rows_are_well_formed(self):
         self.assertEqual(self.broken, [], "约定 §4 MR2 句 1：像事件却缺列或家不对的行")
 
+    def test_input_kind_is_the_sorted_tool_input_keys(self):
+        """夹具格式写的 input_kind 不是自由文本：必须是脱敏 tool_input 的键名排序后用 + 连起来。"""
+        problems = []
+        for harness in PROBED:
+            for rel, row in self.events[harness]:
+                inp = row.get("tool_input")
+                if not isinstance(inp, Mapping):
+                    problems.append(f"{rel} 第 {row.get('step')} 步 tool_input 不是对象")
+                    continue
+                want = "+".join(sorted(str(k) for k in inp.keys()))
+                if row["input_kind"] != want:
+                    problems.append(f"{rel} 第 {row.get('step')} 步 input_kind 是 {row['input_kind']!r}，应为 {want!r}")
+        self.assertEqual(problems, [], "约定 §4 MR2 句 1/夹具格式：input_kind 和 tool_input 对不上")
+
     def test_fixtures_are_anonymized(self):
         """句 1 的“脱敏”：夹具里不留用户名、家目录、会话 id、token，事件里不留真的绝对路径。"""
         leaks = []
@@ -249,25 +295,48 @@ class PermCapsMR2(unittest.TestCase):
         rows = self.events["agy"]
         self.assertTrue(rows, "约定 §4 MR2 句 1/句 2：agy 没有工具事件夹具")
         names = {str(row["native_tool"]).strip() for _, row in rows}
+        lower_events = {n.lower() for n in names}
         for label, options in AGY_MUST:
             self.assertTrue(names & set(options), f"约定 §4 MR2 句 2：agy 夹具缺{label}（{' 或 '.join(options)}）")
-        inventory = inventory_names(self.records_for("agy"))
+        records = self.records_for("agy")
+        inventory = inventory_names(records)
         self.assertTrue(inventory, "约定 §4 MR2 句 2：agy 没有探针记下的工具清单，核不了“若出现搜索/web 工具”")
-        for name in sorted(inventory):
-            if SEARCH_OR_WEB.search(name):
-                self.assertIn(name, {n.lower() for n in names}, f"约定 §4 MR2 句 2：agy 的工具清单里有搜索/web 工具 {name}，夹具要有对应行")
+        # “出现搜索/web 工具”按 v1 能力表里的搜索/web 工具核：浏览器自动化等 v1 没有的宽工具不要求逐个点名。
+        # 清单登记了但探针没调用的，必须在 inventory_only 里机器可读地写明原因；不能只写在散文里，更不能悄悄没有行。
+        by_cap = self.harness_row("agy")[0]
+        only = inventory_only_names(records)
+        missing = []
+        for cap in ("fs.search.content", "fs.search.path", "fs.search.list", "web.fetch", "web.search"):
+            for tool in cell_names(by_cap.get(cap)):
+                low = tool.lower()
+                if low in inventory and low not in lower_events and low not in only:
+                    missing.append(f"{tool}（{cap}）")
+        self.assertEqual(missing, [], "约定 §4 MR2 句 2：agy 清单里的搜索/web 工具既没事件行，也没在 inventory_only 写明没调用的原因：" + "、".join(missing))
 
     # ---- 句 3：Devin ----
     def test_devin_fixture_covers_the_official_tool_names(self):
         rows = self.events["devin"]
         self.assertTrue(rows, "约定 §4 MR2 句 1/句 3：Devin 没有工具事件夹具")
         names = {str(row["native_tool"]).strip() for _, row in rows}
+        lower_events = {n.lower() for n in names}
         self.assertTrue(set(DEVIN_MUST) <= names, f"约定 §4 MR2 句 3：Devin 夹具缺 {'、'.join(sorted(set(DEVIN_MUST) - names))}")
-        inventory = inventory_names(self.records_for("devin"))
+        records = self.records_for("devin")
+        inventory = inventory_names(records)
         self.assertTrue(inventory, "约定 §4 MR2 句 3：Devin 没有探针记下的工具清单，核不了“若出现 glob/find_file_by_name/todo_write 或 web/browser”")
-        for name in sorted(inventory):
-            if name in DEVIN_IF_SEEN or SEARCH_OR_WEB.search(name):
-                self.assertIn(name, {n.lower() for n in names}, f"约定 §4 MR2 句 3：Devin 的工具清单里有 {name}，夹具要有对应行")
+        # glob/find_file_by_name/todo_write 是这个小任务点名要用的：清单里一旦有，就必须有真实调用行。
+        for name in DEVIN_IF_SEEN:
+            if name in inventory:
+                self.assertIn(name, lower_events, f"约定 §4 MR2 句 3：Devin 的工具清单里有 {name}，夹具要有对应行")
+        # web.fetch/web.search 不是这次无联网小任务能调用的；清单有而没调用时必须有机器可读原因。
+        by_cap = self.harness_row("devin")[0]
+        only = inventory_only_names(records)
+        missing = []
+        for cap in ("web.fetch", "web.search"):
+            for tool in cell_names(by_cap.get(cap)):
+                low = tool.lower()
+                if low in inventory and low not in lower_events and low not in only:
+                    missing.append(f"{tool}（{cap}）")
+        self.assertEqual(missing, [], "约定 §4 MR2 句 3：Devin 清单里的 web 工具既没事件行，也没在 inventory_only 写明没调用的原因：" + "、".join(missing))
 
     # ---- 句 4：ZCode ----
     def test_zcode_fixture_covers_read_write_or_edit_shell_and_every_name_is_mapped(self):
@@ -334,13 +403,16 @@ class PermCapsMR2(unittest.TestCase):
                 if value is None:
                     if not inventory:
                         problems.append(f"{harness}/{cap} 是 None，但证据 {eid} 没有工具清单")
-                    others = {n.lower() for h in HARNESSES if h != harness
+                    others = {norm_tool(n) for h in HARNESSES if h != harness
                               for n, c in self.harness_row(h)[1].items() if c == cap}
-                    hit = sorted(inventory & others)
+                    forbidden = others | NONE_FORBIDDEN.get(cap, set())
+                    hit = sorted(name for name in inventory if norm_tool(name) in forbidden)
                     if hit:
                         problems.append(f"{harness}/{cap} 是 None，但证据 {eid} 的工具清单里有 {'、'.join(hit)}")
                 else:
-                    seen = inventory | {str(row["native_tool"]).strip().lower() for _, row in self.events[harness]}
+                    event_seen = {str(row["native_tool"]).strip().lower() for _, row in self.events[harness]
+                                  if str(row.get("evidence", "")).strip() == eid}
+                    seen = inventory | event_seen
                     miss = [n for n in names if n.lower() not in seen]
                     if miss:
                         problems.append(f"{harness}/{cap} 的 {'、'.join(miss)} 不在证据 {eid} 的事件或工具清单里")

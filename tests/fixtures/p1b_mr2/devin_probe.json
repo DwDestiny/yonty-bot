@@ -356,5 +356,12 @@
   "the prompt asked for glob, but the model used find_file_by_name; no tool named glob is present in agent.tool_definitions",
   "browser_preview/webfetch/web_search/mcp/run_subagent are advertised in the inventory but were not called; the probe did not use the network",
   "request_scope and add_workspace_directory are scope-expansion surfaces, not file read/write tools"
- ]
+ ],
+ "inventory_only": {
+  "notebook_read": "advertised in tool_definitions; notebook reading was outside the small probe task",
+  "notebook_edit": "advertised in tool_definitions; notebook editing was outside the small probe task",
+  "webfetch": "advertised in tool_definitions; network use was forbidden in this probe",
+  "web_search": "advertised in tool_definitions; network use was forbidden in this probe",
+  "run_subagent": "advertised in tool_definitions; spawning a subagent was outside the small probe task"
+ }
 }
