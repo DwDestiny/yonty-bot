@@ -138,11 +138,13 @@ class Cmds(Harness):
         x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
         moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
         self.assertEqual((moved, stopped), (1, 0)); self.assertTrue(target)
-        moved2, target2, stopped2 = self.b.cancel_task(self.t.load(target['id']), '再重开')
-        self.assertEqual((moved2, target2, stopped2), (0, None, 1))
+        self.e.sent.clear()
+        err = self.b.ctl_cancel(self.t.load(target['id']), '再重开', '', '主人', False)
+        self.assertEqual(err, '')
         chats = [t for t in self.t.all_tasks() if t.get('chat')]
         self.assertEqual(len(chats), 2)
         self.assertFalse(self.t.inbox_items(target['id'])[0].get('moved'))
+        self.assertIn('已经转移过一次', self.said())
         refusal = self.b.task_follow(self.e.ev('接着做'), self.t.load(x['id']), '接着做')
         self.assertIn('已经取消', refusal); self.assertNotIn('已已取消', refusal)
 
