@@ -2329,7 +2329,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         r0 = tk.append_need_origin(r0, text, origin, idem) or r0
         k = len((r0.get("need") or {}).get("origin") or [])
         said = tk.tr("tree.recorded", ref=tk.ref(r0), n=k)
-        if meta is not None and said and x.get("status") == "running": meta["recorded"] = said   # 进在跑的一轮才另补文字；排队中的连续几句照规格只贴表情
+        if meta is not None and said:
+            meta["record_note"] = said   # 归属记录本身是服务通知：在跑的一轮跟在回执里；排队中的连续几句不重复回“已送到”，但要把记到了哪告诉主人
+            if x.get("status") == "running": meta["recorded"] = said
         return {"ref": f"{tk.ref(r0)} o{k}"}, r0, "\n" + said
     if t:
         keep, body, notes = _with_files(t)

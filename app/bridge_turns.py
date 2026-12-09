@@ -941,7 +941,7 @@ def unassigned_lines(ev, key):
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
-    ev, notes = dict(ev, handed=set(), made=0, ctl_done={}, ctl_try=-1), []
+    ev, notes = dict(ev, handed=set(), handed_need=set(), made=0, ctl_done={}, ctl_try=-1), []
     for i in range(3):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
@@ -971,7 +971,7 @@ def with_retry(ev, key, result, redo, follow=True):
     if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed(ev.get("message_id")):
         try: result = ((result or "").strip() + "\n" + br.need_fallback(ev, miss[0])).strip()   # 同一句被拒两次还不定：服务按新根办（约定 2.8 硬的第 3 条）；只拒一次不算
         except Exception: br.log.exception("need fallback failed")
-    if follow and ev["handed"] and br.needs_attribution(ev) and not br.claim_phrase(result): result = ((result or "").strip() + "\n" + br.handed_line(ev)).strip()   # 办成以后回复末尾多一行“已交给 X”（约定 4.5 第 18 句）；主控自己已经说了交出去的不再补
+    if follow and ev.get("handed_need") and br.needs_attribution(ev) and not br.claim_phrase(result): result = ((result or "").strip() + "\n" + br.handed_line(dict(ev, handed=ev["handed_need"]))).strip()   # 办成以后回复末尾多一行“已交给 X”（约定 4.5 第 18 句）；主控自己已经说了交出去的不再补
     result = run_ordered(ev, result, follow=follow)   # 重写后剩下没执行过的类型（或第一轮没走到的）仍按写下的顺序收尾；已执行的记录行已被去掉，不会重复
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 

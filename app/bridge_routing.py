@@ -232,8 +232,8 @@ def member_turn(ev, name):
     if not text and not ev.get("files"):
         return br.reply(ev, f"要对 {shown} 说什么？写在名字后面。", br.in_topic(ev))
     if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
-    meta = {}
-    try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev), meta=meta)
+    meta, info = {}, br.member_info(ev)
+    try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, info, meta=meta)
     except Exception as e:
         br.log.exception("member deliver failed"); st, t, msg = "error", None, tasks.tr("error.internal_short")
     if st in ("answered", "held", "decide"):
@@ -243,7 +243,9 @@ def member_turn(ev, name):
         if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_touch(br.session_key(ev))   # 说一句续一次
         br.cc_note(shown, CC_OWNER_MEMBER, text)
         if st in ("inbox", "resumed") and br.delivered_mark(ev):
-            if meta.get("budget_adjusted") or meta.get("recorded"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了、记到了哪件需求也补一条文字（约定 2.8 的 G 行）
+            if meta.get("budget_adjusted") or meta.get("recorded"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了、在跑的那一轮记到了哪件需求也补一条文字（约定 2.8 的 G 行）
+            if meta.get("record_note") and info.get("owner"):
+                br.owner_post(info.get("channel"), meta["record_note"], key=f"needrec-{ev.get('message_id')}-{(t or {}).get('id')}")   # 排队中的连续几句不重复回“已送到”；归属记录作为服务通知另发，主人仍知道记到了哪
             return None
         return br.reply(ev, sentence(msg), br.in_topic(ev))
     tasks.decide("直达没送到", member=name, why=msg)
@@ -451,6 +453,7 @@ def handover(ev, result, errs=None):
             bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
         if idem0: br.HANDED.add(hand_key)
         if "handed" in ev: ev["handed"].add(name)
+        if need_ref and "handed_need" in ev: ev["handed_need"].add(name)   # 约定 4.5 第 18 句只认 --need 的待归属转交；普通首派不补归属行
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
