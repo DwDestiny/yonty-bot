@@ -1234,7 +1234,12 @@ def inbox_rescue(tid):
         target = members._chat_target(_me(), name)
         if target and target["id"] == tid: target = None
         if not target:
-            title = " ".join((t.get("title") or "").split()) or tr("task.inbox_rescue_title")
+            base = " ".join((t.get("title") or "").split())
+            if base:
+                suffix = tr("task.inbox_rescue_suffix")
+                keep = members.FIRE_TITLE_MAX - len(suffix)
+                title = (base[:keep].rstrip() if len(base) + len(suffix) > members.FIRE_TITLE_MAX else base) + suffix
+            else: title = tr("task.inbox_rescue_title")
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
             target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
             if not target:

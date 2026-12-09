@@ -40,6 +40,7 @@ TOKEN = {
 }
 TOKEN_KEYS = {"warm_min": int, "max_ctx": int, "cold_ctx": int, "compact_window": int, "cache_ttl": str, "warm_compact": bool}
 NAME = re.compile(r"[^\s#/\\:：,，、;；'\"]{1,20}")
+FIRE_TITLE_MAX = 80
 
 
 def agent_names(tk): return "、".join(tk.agents.AGENTS)
@@ -1928,7 +1929,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
         return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
     req = {"channel": (origin or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{display(m)}）", "owner": False}
-    kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
+    kw = dict(title=title[:FIRE_TITLE_MAX], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or thing_of(m), v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
     if schedule: kw["schedule"] = schedule

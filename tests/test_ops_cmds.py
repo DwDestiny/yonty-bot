@@ -133,12 +133,12 @@ class Cmds(Harness):
         self.assertEqual(len(self.t.all_tasks()), before)
         self.assertEqual(self.t.load(x['id'])['status'], 'failed')
 
-    def test_inbox_rescue_reuses_the_cancelled_task_title(self):
-        """取消后收件箱新起一轮：标题沿用被取消任务的标题，不取第一条没读指令的原文；任务书写清从哪转来、转了几条。"""
+    def test_inbox_rescue_marks_reused_title_as_continuation(self):
+        """取消后收件箱新起一轮：标题沿用被取消任务的标题并加“（续）”，不取第一条没读指令的原文；任务书写清从哪转来、转了几条。"""
         x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
         moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
         self.assertEqual((moved, stopped), (1, 0))
-        self.assertEqual(target['title'], '排队等额度')
+        self.assertEqual(target['title'], '排队等额度（续）')
         self.assertNotIn('没被读的指令X', target['title'])
         self.assertIn(f'{ref} 已取消', target['brief'])
         self.assertIn('1 条', target['brief'])
@@ -150,6 +150,15 @@ class Cmds(Harness):
         self.assertEqual((moved, stopped), (1, 0))
         self.assertEqual(target['title'], '收件箱续办')
         self.assertNotIn('没被读的指令X', target['title'])
+
+    def test_inbox_rescue_suffix_survives_the_title_limit(self):
+        """原标题已经顶到标题上限时，续办标题截短原文也要留住“（续）”：不能截完又和原标题一样。"""
+        x, ref = self.queued_chat('长' * 80, ('没被读的指令X',))
+        moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
+        self.assertEqual((moved, stopped), (1, 0))
+        self.assertEqual(len(target['title']), 80)
+        self.assertTrue(target['title'].endswith('（续）'))
+        self.assertNotEqual(target['title'], x['title'])
 
     def test_inbox_move_stops_after_one_move(self):
         """同一条指令最多转移一次：续办任务再取消时不再转第三代，也不新起任务。"""
