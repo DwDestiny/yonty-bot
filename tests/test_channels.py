@@ -5,6 +5,8 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道行为的测试写进这个文件（MR3 的身份、会话键、收消息在 IdentityAndReceiveTest；
         MR5 的启动线程声明、不在服务里的提醒、渠道扩展在 StartupAndStandaloneTest）
 """
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -569,6 +571,13 @@ class StartupAndStandaloneTest(unittest.TestCase):
                              (reg.tell_owner_standalone(wecom_only, '没心跳'), calls), '只启用企微、配了主人：经渠道层起 wecom-cli，先查和主人的单聊，再往主人的单聊发 markdown')
             calls.clear(); wx.wecom_cli = lambda args, stdin=None, timeout=60: (calls.append(list(args)), types.SimpleNamespace(stdout='{"sessions": []}', returncode=0))[1]
             self.assertEqual((False, [['message', 'aibot', 'sessions', 'list']]), (reg.tell_owner_standalone(wecom_only, '没心跳'), calls), '和主人的单聊不在列表里：不发，返回没提醒成，看门狗下一拍再试')
+            calls.clear()
+            wx.wecom_cli = lambda args, stdin=None, timeout=60: (calls.append(list(args)), types.SimpleNamespace(stdout='not json at all', returncode=1))[1]
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got = reg.tell_owner_standalone(wecom_only, '没心跳')
+            self.assertEqual((False, [['message', 'aibot', 'sessions', 'list']]), (got, calls), 'wecom-cli 列会话的输出不是 JSON：不崩、不发，当作这次发不出去')
+            self.assertIn('wecom-cli', err.getvalue(), '输出不是 JSON：记一条日志（走 i18n）')
         finally:
             wx.wecom_cli = real
 
