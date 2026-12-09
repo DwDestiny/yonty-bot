@@ -24,7 +24,6 @@ from bases import app_python_sources  # noqa: E402
 HOSTS = ('github.com', 'codeup.aliyun.com')
 NAMES = ('github', 'codeup')
 HOST_LITERAL_BASELINE = {
-    'app/tasks_cloud.py': 3,
 }
 NAME_COMPARISON_BASELINE = {
 }
