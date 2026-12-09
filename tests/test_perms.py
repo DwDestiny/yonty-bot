@@ -1047,6 +1047,13 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         r = self.guard('scope_guard.py', 'Read', {'file_path': str(self.e.work / 'outside.txt')}, FCB_SCOPE=c['scope'])
         self.assertEqual(r.returncode, 2, '项目外的路径不在读范围里')
 
+    def test_mcp_guard_does_not_read_scope_for_non_mcp_calls(self):
+        """升级前的行为不变：不是 MCP 的调用直接放行，不读范围文件（读不了也不在这个钩子里拦）；MCP 调用遇上读不了的范围文件照旧拦。"""
+        bad = str(self.e.base / 'no-such-scope.json')
+        self.assertEqual(self.guard('mcp_guard.py', 'Read', FCB_SCOPE=bad, FCB_OWNER='0').returncode, 0)
+        for who in ('0', '1'):
+            self.assertEqual(self.guard('mcp_guard.py', 'mcp__mini__run', {}, FCB_SCOPE=bad, FCB_OWNER=who).returncode, 2, 'MCP 调用：读不了就拦')
+
     def test_retired_member_scopes_fail_closed(self):
         """E2：成员退场时它名下的权限范围当场作废（当期底稿和任务目录里冻结的快照）：钩子读到什么都不放，MCP 连主人也不放；
         “发给”照留，交回这类通道命令照旧能跑。只为搭沙箱写的范围、定时任务的范围不动；临时成员自动退场一样。"""
