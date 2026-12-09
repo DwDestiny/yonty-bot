@@ -174,13 +174,17 @@ class UpdatesTest(Base):
 
     # ---------- 自动更新批 B 第 3 条：/status 里的一行 ----------
     def test_status_shows_new_version_only_for_owner_in_private(self):
+        """/status 里“有新版”那一行只在主人私聊里出现；没有新版、停在现在的版本都不提。版本号不写死：这一行跟在跑的版本比（生成记录里的 version，
+        scaffold 按仓库的 VERSION 写的），记下的最新版取它的补丁号加一，VERSION 升到哪一版都算新版。"""
+        run = self.b.META['version']; a, b, c = map(int, run.split('.')); new = f'{a}.{b}.{c + 1}'
         st = lambda **k: self.b.status_text(self.e.ev('/status', **k))
-        self.u.put(info={'yonty-bot': {'current': '5.2.0', 'latest': '5.2.0', 'manual': '', 'wait': False, 'points': []}})
+        rec = lambda latest: {'yonty-bot': {'current': run, 'latest': latest, 'manual': '', 'wait': False, 'points': []}}
+        self.u.put(info=rec(run))
         self.assertNotIn('有新版', st())   # 没有新版不显示
-        self.u.put(info={'yonty-bot': {'current': '5.1.9', 'latest': '5.2.1', 'manual': '', 'wait': False, 'points': []}})
-        self.assertIn('有新版 5.2.1，发 /upgrade 升', st())
-        self.assertNotIn('有新版 5.2.1', st(sender=A.MATE)); self.assertNotIn('有新版 5.2.1', st(chat_type='group'))
-        self.u.command('/updates pin yonty-bot', {}, None, None); self.assertNotIn('有新版 5.2.1', st())   # 停在现在的版本就不提
+        self.u.put(info=rec(new))
+        self.assertIn(f'有新版 {new}，发 /upgrade 升', st())
+        self.assertNotIn(f'有新版 {new}', st(sender=A.MATE)); self.assertNotIn(f'有新版 {new}', st(chat_type='group'))
+        self.u.command('/updates pin yonty-bot', {}, None, None); self.assertNotIn(f'有新版 {new}', st())   # 停在现在的版本就不提
 
     def test_status_compares_with_the_running_version(self):
         """记录还是升级前查的（current 5.1.9、latest 5.2.0），实例已经在跑 5.2.0：不算有新版。"""
