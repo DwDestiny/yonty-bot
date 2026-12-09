@@ -184,6 +184,12 @@ def _platform(origin):
     return tk.platforms.of_repo(origin, required=False) if tk.platforms else None
 
 
+def _remote_host(url, m):
+    """报错里写的 host。https://user:token@host/… 里用户名和令牌不是 host（create_mr 的老正则取到的是用户名），登记表按真实 host 取；
+    没装登记表时照老写法。host 和地址都不带用户名、令牌。"""
+    return (tk.platforms.remote_host(url) if tk.platforms else "") or m.group(1).split("@")[-1]
+
+
 def merged_why(t):
     """任务分支合进去了没有：先问代码平台里声明了能查合并状态的那一家（squash 合并在 git 里看不出来，要合并请求的头正好是现在的分支头；
     平台答不了就不添这一次判断），再看分支头是不是目标分支的祖先。合进去了返回空串，否则返回原因。"""
@@ -281,7 +287,7 @@ def create_mr(argv, owner=False):
     if not m: sys.exit("认不出远端地址")
     platform = _platform(url)
     if platform is None or not platform.caps.merge_request_create:   # 没登记的 host、登记了但不会建合并请求的平台
-        sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=m.group(1).split("@")[-1]))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
+        sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
     return platform.create_mr(url, branch, a.target, a.title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
 
 

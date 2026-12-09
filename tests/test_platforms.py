@@ -403,6 +403,32 @@ class CreateMrViaPlatformTest(TasksCase):
                 with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
                 self.assertEqual(c.exception.code, code); self.assertEqual(calls(), [])
 
+    def test_addresses_with_user_token_are_accepted_and_never_echo_the_token(self):
+        """带 user:token@ 的地址照建：GitHub、Codeup 都建合并请求；报错和输出里只有 host、分支和平台回的地址，
+        不带 user:token@，也不带令牌。未知 host 的报错写真实的 host，不是用户名。"""
+        token, texts = 'token-123', []
+        def gh(out='', err='', rc=0): return lambda cmd, **kw: types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+        def never(cmd, **kw): raise AssertionError('未知 host 不该起 gh：' + repr(cmd))
+        self.origin(f'https://user:{token}@github.com/a/b.git'); calls = self.fake_run(gh('https://github.com/a/b/pull/12'))
+        texts.append(self.t.create_mr(self.mr_args())); self.assertEqual(texts[-1], 'https://github.com/a/b/pull/12')
+        self.assertEqual(calls[0][0][:3], ['gh', 'pr', 'create']); self.assertEqual(calls[0][0][calls[0][0].index('--head') + 1], 'bot/x-1')
+        self.fake_run(gh('', 'gh: 没登录 (HTTP 401)', 1))
+        with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+        texts.append(c.exception.code); self.assertEqual(c.exception.code, 'gh: 没登录 (HTTP 401)')
+        self.origin(f'https://user:{token}@codeup.aliyun.com/org/path/repo.git')
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}])
+        texts.append(self.t.create_mr(self.mr_args())); self.assertEqual(texts[-1], '草稿合并请求 !7：bot/x-1 → master\nhttps://codeup.example/mr/7')
+        base = 'https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations'   # 接口地址由仓库路径拼出来，用户名和令牌不进去
+        self.assertEqual([row[1] for row in http], [base + '/org/repositories/org%2Fpath%2Frepo', base + '/org/repositories/42/changeRequests'])
+        self.fake_http([{'error': 404, 'bytes': 'not found'}])
+        with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+        texts.append(c.exception.code); self.assertEqual(c.exception.code, 'Codeup 接口 404：not found')
+        self.origin(f'https://user:{token}@git.example.com:8443/a/b.git'); calls = self.fake_run(never)
+        with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+        texts.append(c.exception.code)
+        self.assertEqual(c.exception.code, 'git.example.com 还不支持自动建合并请求，把分支名告诉派活人')
+        for text in texts: self.assertNotIn(token, text); self.assertNotIn('user:', text)
+
     def test_command_line_script_imports_the_registry_through_the_instance_link(self):
         """真的起 python3 tasks.py mr：脚本方式运行时 platforms 从实例顶层的软链导入，gh 照旧按 PATH 上的假货起。"""
         calls = self.gh_calls()
