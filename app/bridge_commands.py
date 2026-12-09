@@ -1131,7 +1131,7 @@ def ctl_turn(ev, result, errs):
 
 def chat_followups(ev, result, count=None):
     """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。
-    count：同一轮逐条执行时跨记录接着数，保证给同一个任务的第几条指令幂等键不变。"""
+    count：同一轮逐条执行时跨记录接着数，同一内容写几遍就分出第几遍，重写时再交同一条能按同一个幂等键认出。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {} if count is None else count
     result, bad = br.apply_ctl(result, pool, f"主控（替{name}）", f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev))
