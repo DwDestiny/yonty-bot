@@ -600,8 +600,8 @@ class TaskTreeMR3Test(TD.DirectBase):
         if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
         r1 = self._root_of(t); self.t.update(t['id'], status='running')
         self.say('Max：验证码改用阿里云')
-        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 new'))
-        self.assertIn('新需求', out, out)
+        ok, out = self.t.need_command({'task': self.t.ref(r1), 'do': 'move', 'n': 2, 'to': 'new'})   # 主控、上级成员走的那一条（tasks.py need --do move）
+        self.assertTrue(ok, out); self.assertIn('新需求', out, out)
         roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
         self.assertEqual(len(roots), 2)
         r1 = self.t.load(r1['id']); r2 = [x for x in roots if x['id'] != r1['id']][0]
@@ -648,5 +648,5 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(len(self.t.all_tasks()), r0, '根下有活节点：不另起一轮')
         self.assertEqual([x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令' and self.t.personal(x)][-1], '验证码改用阿里云的')
         self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'])
-        self.assertTrue(any(f"已交给 Max，记到 {self.t.ref(root)} o2" in c for a, _, c in self.e.sent), self.e.sent[-4:])
+        self.assertNotIn('记到', self.said(), '主控转交的回复不多这一行（#213 的场景回放钉着主人收到的那句）')
 

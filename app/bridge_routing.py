@@ -436,7 +436,6 @@ def handover(ev, result, errs=None):
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
-            if meta.get("recorded"): budget_notes.append(tasks.tr("tree.handed.recorded", member=shown, recorded=meta["recorded"]))   # 办成以后回复末尾由服务补一行记到了哪（约定 4.5 第 18 句）
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令

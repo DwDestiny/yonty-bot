@@ -584,7 +584,7 @@ class NeedAttributionDay(Day):
         root, t, n0 = self._two_requests()
         root = self.t.load(root['id'])
         self.assertEqual([x['text'] for x in root['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'], self.table())
-        self.assertTrue(any(x.rstrip().endswith(f"记到 {self.t.ref(root)} o2") for x in self.owner_saw()[n0:]), '回执末尾写记到了哪：' + json.dumps(self.owner_saw()[n0:], ensure_ascii=False))
+        self.assertTrue(any(f"记到 {self.t.ref(root)} o2" in x for x in self.owner_saw()[n0:]), '回执末尾写记到了哪：' + json.dumps(self.owner_saw()[n0:], ensure_ascii=False))
         own = [x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令' and self.t.personal(x)]
         self.assertEqual(own, ['把登录改成手机号', '验证码改用阿里云的'], self.table())
         tasks, inboxes, n1 = len(self.t.all_tasks()), self.inbox_texts(), len(self.owner_saw())

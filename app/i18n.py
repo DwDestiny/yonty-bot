@@ -119,7 +119,6 @@ TEXT = {
     "ops.arg.need_n": {"zh": "移动、作废的是第几条原话：数字（oN 的 N）", "en": "which original line to move or void: the number N of oN"},
     "ops.arg.need_to": {"zh": "移到哪件需求根：短名#K；写 new 是分出去成一件新需求", "en": "need root to move it to: short-name#K, or new to split it out as a new need"},
     "tree.move.root_only": {"zh": "不是需求根：移动、作废只对需求根的原话（短名#R oN）。", "en": "Not a need root: move and void only apply to a need root's original lines (short-name#R oN)."},
-    "tree.handed.recorded": {"zh": "已交给 {member}，{recorded}", "en": "Handed to {member}; {recorded}"},
     "tree.pushback.receipt": {"zh": "回复里有“{phrase}”：{owner}这句没点到成员、任务、项目，属于哪件需求由你定，不要把事推回给{owner}。用一条 tasks.py handoff --to 成员 --need 短名#R 定（新需求写 --need new --title 一句话目标）", "en": "The reply contains \"{phrase}\": this message from the {owner} names no member, task or project, so you decide which need it belongs to; do not push it back. Decide with one tasks.py handoff --to member --need short-name#R (or --need new --title one-sentence goal)"},
     "tree.note.who": {"zh": "服务", "en": "Service"},
     "tree.progress.none": {"zh": "{name} 名下还没有任务。", "en": "{name} has no tasks yet."},
