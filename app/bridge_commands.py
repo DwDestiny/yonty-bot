@@ -1358,6 +1358,7 @@ def dispatch_one(ev, d, to_owner=None):
                          budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True, exec_req=exec_req,
                          mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
                          status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
+                         **({"attachments": keep} if (keep := [f for f in ev.get("files") or [] if (owner and ev.get("chat_type") == "p2p") or not tasks.attach_private(f)]) else {}),   # 这一轮消息带的附件记到任务上，开工时拷进工作树；主人私聊里的只给主人私聊发起的
                          **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
                          **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["proj"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
                              **({"adhoc": True} if (team.plan_of(ev["proj"], d["plan"]) or {}).get("version") == team.ADHOC else {})}

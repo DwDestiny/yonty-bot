@@ -233,6 +233,20 @@ class LineTest(Base):
         d = self.t.directive_of({'title': '老写法', 'repo': self.repo, 'text': 'x', 'verify': '无', 'thing': '杂事'})
         self.assertIn('--thing 是老写法', self.b.dispatch_one(self.e.ev('x'), d))
 
+    def test_dispatch_block_carries_this_rounds_attachments(self):
+        """[派活] 块建的任务也记下这一轮消息带的附件（开工时拷进工作树）；主人私聊里的附件不给同事发起的。"""
+        self.add('Max', line='文档', model='opus', effort='high')
+        d = self.t.directive_of({'title': '补两节', 'repo': self.repo, 'text': '把安装两节补上', 'verify': '无', 'line': '文档'})
+        pub = self.e.inst / 'inbox' / '群里的.png'; pub.parent.mkdir(parents=True, exist_ok=True); pub.write_bytes(b'PUB')
+        self.b.dispatch_one(dict(self.e.ev('x'), files=[str(pub)]), d)
+        t = [x for x in self.t.all_tasks() if x['title'] == '补两节'][-1]
+        self.assertEqual([str(pub)], t.get('attachments'))
+        sec = self.e.inst / 'inbox' / 'private' / '私密的.png'; sec.parent.mkdir(parents=True, exist_ok=True); sec.write_bytes(b'SEC')
+        d2 = self.t.directive_of({'title': '补三节', 'repo': self.repo, 'text': '把安装三节补上', 'verify': '无', 'line': '文档'})
+        self.b.dispatch_one(dict(self.e.ev('x', sender='ou_mate'), owner=False, files=[str(sec)]), d2)
+        t2 = [x for x in self.t.all_tasks() if x['title'] == '补三节'][-1]
+        self.assertEqual([], t2.get('attachments') or [], '同事发起的任务不带主人私聊里的附件')
+
     def test_one_member_one_line(self):
         self.add('Max', line='A')
         ok, msg = self.cmd('line', do='open', name='B', member='Max')
