@@ -33,6 +33,8 @@ class Missing(unittest.TestCase):
         self.assertNotIn("bwrap", [r["cmd"] for r in U.missing_deps(MAN, {}, none, "darwin")])
         self.assertEqual(sorted(r["cmd"] for r in U.missing_deps(MAN, {}, none, "linux")), sorted(r["cmd"] for r in MAN if r.get("cmd") and r.get("os") != "darwin"), "没有 cmd 的项一个都不算缺")
         self.assertNotIn("lark-cli", [r["cmd"] for r in U.missing_deps(MAN, {"channels": {"feishu": {"enabled": False}}}, none, "linux")])
+        for cfg in ({"channels": {"feishu": {"cards": True}}}, {"channels": {"feishu": {}}}, {"channels": {"wecom": {"enabled": True}}}, {"channels": {}}):
+            self.assertIn("lark-cli", [r["cmd"] for r in U.missing_deps(MAN, cfg, none, "linux")], f"{cfg}：飞书的节在但没写 enabled（或整个没写），按飞书缺省开算，照旧报缺 lark-cli")
         self.assertEqual(U.missing_deps(MAN, {}, lambda c: "/usr/bin/" + c, "linux"), [])
         self.assertIn("apt install bubblewrap", U.deps_text([r for r in MAN if r.get("cmd") == "bwrap"]))
 

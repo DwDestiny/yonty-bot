@@ -122,7 +122,8 @@ def missing_deps(manifest, cfg, which=shutil.which, plat=None):
     """依赖清单里这台机器上没有的（#67）。清单每项：cmd、why、install，可选 os（linux/darwin）、if（渠道名：这个渠道开着才要，开没开按实例配置算）。"""
     plat = plat or ("darwin" if sys.platform == "darwin" else "linux")
     chans = {k: v or {} for k, v in (cfg.get("channels") or {}).items()}
-    on = {k for k, v in chans.items() if v.get("enabled")} | ({DEFAULT_ON_CHANNEL} - set(chans))   # 开着的渠道
+    default_on = (chans.get(DEFAULT_ON_CHANNEL) or {}).get("enabled", True)   # 飞书的节不在、或节在但没写 enabled：都按缺省开算（和迁移前一样）
+    on = {k for k, v in chans.items() if v.get("enabled", k == DEFAULT_ON_CHANNEL)} | ({DEFAULT_ON_CHANNEL} if default_on else set())   # 开着的渠道
     out = []
     for r in manifest if isinstance(manifest, list) else []:
         if not isinstance(r, dict) or not r.get("cmd"): continue
