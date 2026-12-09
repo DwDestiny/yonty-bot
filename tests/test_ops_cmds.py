@@ -81,7 +81,7 @@ class Harness(TT.Base):
         x = self.e.task(status='approved', title=title, member=m['name'], thing='main', **({'untitled': True} if title == '' else {}))
         self.t.update(x['id'], chat=True)
         for s in items:
-            text, owner, cls = s if isinstance(s, tuple) else (s, True, self.t.NEED_CLS)   # 只写字符串的当主人直达（标了需求才转得动，约定 5.10）
+            text, owner, cls = s if isinstance(s, tuple) else (s, False, self.t.INSTRUCTION_CLS)   # 只写字符串的照旧当主控指令，带 cls=指令（和生产一致，MR2 审查后裁定 1）
             self.t.inbox_add(x['id'], '主人' if owner else '主控', owner, text, cls=cls)
         return x, self.t.ref(self.t.load(x['id']))
 
