@@ -129,6 +129,10 @@ class Channel:
     def owner_session_key(self):
         return self.caps.key_prefix + "p2p:" + self.owner_id
 
+    def owner_session_chat(self):
+        """服务替主人私聊时记下的聊天 ID：私聊 ID 就是主人 ID 的渠道（企微）填主人 ID，别的渠道空着、发的时候按主人 ID 找私聊。"""
+        return ""
+
     def addressed_to_bot(self, msg):
         if msg.get("sender_type") != "user": return False
         if self.caps.addressed_only: return bool(msg.get("content") or msg.get("files"))

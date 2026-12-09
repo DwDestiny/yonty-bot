@@ -3,6 +3,7 @@
 Input:  bridge 模块（host）；底层传输是 host 上的 wecom_send（往 wecom_gateway.mjs 的 stdin 写指令）；给人看的文字取 host.tasks.tr
 Output: WecomChannel
 Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / reply / send）形状不变，拼在这里；
+        收不收、会话键（带 wx: 前缀）、主人身份、读不了前文、钩子环境写 wecom，都从基类的能力表来；私聊的聊天 ID 就是主人 ID；
         host 上的名字全部调用时现取，测试加载后替换仍能生效
 """
 
@@ -36,6 +37,9 @@ class WecomChannel(Channel):
     def session_key(self, msg):
         kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"
         return "wx:" + kind + ":" + msg["chat_id"]
+
+    def owner_session_chat(self):
+        return self.owner_id   # 企微私聊的聊天 ID 就是 userid
 
     def addressed_to_bot(self, msg):
         return bool(msg.get("content") or msg.get("files"))
