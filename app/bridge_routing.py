@@ -225,6 +225,8 @@ def sentence(text):
 def member_turn(ev, name):
     """消息路由到了成员（name 是键）：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
     起了新一轮（告诉任务编号）、这条送过了、没送到（成员退场、项目没负责人，叫醒主控说明）才回文字；渠道不能加表情回应时也回文字。"""
+    try: br.channels.of(ev).save_files(ev)
+    except Exception: br.log.exception("save files failed")
     text, removed = br.member_text(ev, name)
     shown = tasks.members.name_of(tasks._me(), name)
     if not text and not ev.get("files"):
@@ -308,6 +310,8 @@ def answer(ev, rid):
     retry = "这句没记下来，你再回一次。"
     idem = f"im-{ev['message_id']}" if ev.get("message_id") else None
     if fr.get("type") == "member":   # 5.0：成员发出的消息被引用回复：原话（不加“回复 xxx：”）送回那个成员，成员已退场、任务已结束也能起新一轮
+        try: br.channels.of(ev).save_files(ev)
+        except Exception: br.log.exception("save files failed")
         txt, _ = br.member_text(ev, "")
         shown = tasks.members.name_of(tk, fr["member"])   # 记录里存的是键
         meta = {}
@@ -434,7 +438,7 @@ def handover(ev, result, errs=None):
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)

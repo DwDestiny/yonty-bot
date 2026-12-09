@@ -2,14 +2,18 @@
 
 Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；菜单和按钮事件已经归一成字典；
         给人看的文字取 host.tasks.tr
-Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理
+Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理；附件下载（file_refs、_quoted、_download、save_files）
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
         往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支。
         按名字起 lark-cli 的只有本模块的 lark_cli 一处（实际起在 base.im_cli）：服务里的发送和不在服务里的看门狗（tell_owner_standalone）都经它
+        附件：消息里的文件、图片用 im +messages-resources-download 下到实例 inbox（经 host.lark，先机器人身份、下不了换主人的用户身份）；
+        调用处给了前文里的被引用消息就用它，没给（成员直达这几条路）自己 mget 一次，只追这一层。被引用的有上限（QUOTED_MAX、ATTACH_MB），超了、没下到的写进 file_notes
 """
 
 import json
+import os
+import re
 import secrets
 import time
 
@@ -87,6 +91,78 @@ class FeishuChannel(Channel):
 
     def user_name(self, user_id):
         return self.host.sender_name(user_id)
+
+    # ---------- 附件 ----------
+    FILE_KEYS = {"file": ("file_key", "file"), "image": ("image_key", "image")}   # 消息类型 →（正文里的资源键，下载时的类型）
+    QUOTED_MAX, ATTACH_MB = 4, 30     # 被引用消息的附件最多几个；其中一个最多多大（MB），超过的不留
+
+    def file_refs(self, m):
+        """一条飞书消息带的附件：文件、图片两种消息各带一个资源，键和文件名在正文（JSON）里。返回 [(资源键, 文件名, 下载类型)]，没有返回 []。"""
+        hit = self.FILE_KEYS.get(m.get("message_type") or "")
+        if not hit: return []
+        try: c = json.loads(m.get("content") or "")
+        except ValueError: return []
+        if not isinstance(c, dict) or not c.get(hit[0]): return []
+        return [(str(c[hit[0]]), str(c.get("file_name") or hit[0]), hit[1])]
+
+    def _quoted(self, msg):
+        """这条消息回复/引用的那一条：成员直达这几条路没有前文可取，这里单独取一次。没回复别人、取不到返回 None。"""
+        qid = msg.get("reply_to") or msg.get("parent_id")
+        if not qid: return None
+        try:
+            r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
+            return next(iter(json.loads(r.stdout)["data"].get("messages") or []), None)
+        except Exception: return None
+
+    def _download(self, mid, ref, private, n, tag):
+        """起 lark-cli 把一个资源下到实例 inbox（主人私聊里的下到 inbox/private/，钩子会挡住别的会话去读），文件名前带上消息 ID，3 天后随 inbox 一起清。
+        下到自己的子目录里再挪出来：同一条消息被两个人同时回复时不互相盖。机器人身份下不了换主人的用户身份再试一次。
+        返回 (落盘路径, 没下到的原因)。"""
+        host = self.host
+        d = os.path.join(host.MEDIA_DIR, "private") if private else host.MEDIA_DIR
+        try:
+            os.makedirs(d, exist_ok=True)
+            old = [x for x in os.listdir(d) if x.startswith(f"{mid}-{n}-")]   # 这个附件已经下过、还在 inbox 里：不重下
+            if old: return os.path.join(d, old[0]), ""
+            box = os.path.join(d, f".dl-{tag}-{n}"); os.makedirs(box)
+        except OSError as e: return "", str(e)
+        args = ["im", "+messages-resources-download", "--message-id", mid, "--file-key", ref[0], "--type", ref[2], "--output", box]
+        r = host.lark(args + ["--as", "bot"], timeout=180)
+        if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
+            r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
+        try: new = [p for p in os.listdir(box) if os.path.isfile(os.path.join(box, p))]
+        except OSError: new = []
+        if getattr(r, "returncode", 0) != 0 or not new:
+            return "", ((getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-200:].strip() or host.tasks.tr("files.no_file"))
+        src, name = os.path.join(box, new[0]), re.sub(r"[^\w.\u4e00-\u9fa5-]", "_", ref[1])[:80] or ref[0]   # 文件名里只留安全字符，跟企微网关一样
+        dst = os.path.join(d, f"{mid}-{n}-{name}")
+        try: os.replace(src, dst)
+        except OSError: dst = src
+        try: os.rmdir(box)
+        except OSError: pass
+        return dst, ""
+
+    def save_files(self, msg, quoted=None):
+        """触发消息自己的附件、它回复/引用的那一条的附件（只这一层）都下到实例 inbox，和触发消息自己的一样登记进 msg["files"]。
+        被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
+        tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
+        q = quoted if quoted is not None else (msg.get("quoted") or self._quoted(msg))
+        own, refs, files = self.file_refs(msg), (self.file_refs(q) if q else []), list(msg.get("files") or [])
+        if len(refs) > self.QUOTED_MAX:
+            notes.append(tr("files.quoted_over", n=len(refs), max=self.QUOTED_MAX)); refs = refs[:self.QUOTED_MAX]
+        private = msg.get("chat_type") == "p2p" and self.is_owner(msg)   # 主人私聊里的附件和触发消息落在同一个地方：都在 inbox/private/
+        limit = self.ATTACH_MB * 1024 * 1024
+        for i, (mid, ref, mine) in enumerate([(msg["message_id"], r, True) for r in own] + [(q["message_id"], r, False) for r in refs]):
+            path, why = self._download(mid, ref, private, i, msg["message_id"])
+            if not path: notes.append(tr("files.own_failed" if mine else "files.quoted_failed", name=ref[1], why=why)); continue
+            size = os.path.getsize(path)
+            if not mine and size > limit:
+                try: os.remove(path)
+                except OSError: pass
+                notes.append(tr("files.too_big", name=ref[1], mb=round(size / 1048576, 1), max=self.ATTACH_MB)); continue
+            files.append(path)
+        if files: msg["files"] = files
+        return files
 
     def mention(self, user_id, name):
         return f'<at user_id="{user_id}">{name}</at>'

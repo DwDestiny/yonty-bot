@@ -6,6 +6,7 @@ Output: WecomChannel、wecom_cli、standalone_log
 Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / reply / send）形状不变，拼在这里；
         收不收、会话键（带 wx: 前缀）、主人身份、读不了前文、钩子环境写 wecom，都从基类的能力表来；私聊的聊天 ID 就是主人 ID；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。
+        附件：网关把触发消息自己的下好随消息带来；被引用的那条只有文字，带附件也取不到，走基类的默认做法（写一句说明，让人把文件直接发来）。
         按名字起 wecom-cli 的只有本模块的 wecom_cli 一处（实际起在 base.im_cli）：只有不在服务里的看门狗（tell_owner_standalone）用它
 """
 
