@@ -849,7 +849,10 @@ def swap_plan(cur, boxed):
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
-    if no := tk.scope_owner_gone(t):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
+    blocked = ""
+    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、权限范围、用的智能体按现在的成员重算（记录上换人时只改了 member）。放在最前面：下面取智能体、起云端会话都要用重算以后的
+    except ValueError as e: blocked = str(e)   # 新成员那家装不下这个模型：不开工，走下面失败关闭那一条，原因写进失败回报
+    if no := (blocked or tk.scope_owner_gone(t)):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return
@@ -892,7 +895,6 @@ def _run(tid):
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
-        t = tk.member_caught_up(t)   # 没开工就换了人的：档案、权限范围、用的智能体按现在的成员重算（记录上换人时只改了 member）
         t = tk.ensure_task_scope(t)   # 成员任务永远有 TaskScope（P1b MR3）：缺的、只为搭沙箱的，这里补冻结
         if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里没有权限范围，写一份只为搭沙箱的 BoxSpec，只看得到仓库和工作树
             sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SPEC))

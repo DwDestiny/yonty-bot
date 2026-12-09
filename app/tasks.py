@@ -1458,7 +1458,8 @@ def member_caught_up(t):
     if not isinstance(sw, dict) or sw.get("done") or sw.get("to") != t["member"]: return t
     m = members.get(_me(), t["member"])
     if not isinstance(m, dict) or m.get("status") != "active": return t
-    pick = {k: copy.deepcopy(t[k]) for k in ("role", "repo", "project", "model", "effort") if t.get(k) not in (None, "")}
+    other = str(t.get("agent_req") or "").strip() not in ("", "claude")   # 旧成员绑的是别家：记录上的模型和思考档是那一家的，不带给新成员（按角色缺省重新定）
+    pick = {k: copy.deepcopy(t[k]) for k in ("role", "repo", "project", "model", "effort") if not (other and k in ("model", "effort")) and t.get(k) not in (None, "")}
     pick["member"] = t["member"]
     _agent_choice(pick)   # pick 是副本：定不下来（新成员那家装不下这个模型）就在这里抛，这时记录和冻结副本都还没动
     kv = _member_fields(t["member"])
