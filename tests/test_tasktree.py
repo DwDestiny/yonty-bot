@@ -715,10 +715,29 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、也没有被停')
         self.assertEqual(len([x for x in self.t.all_tasks() if x.get('kind') == '需求']), 1, '改交主控那一轮没有另建根')
 
+    def test_void_withdraws_unfetched_words_and_warns_fetched_rounds(self):
+        """void 后：没取的主人原话从收件箱公共读口撤掉；已经取到的，成员收到一条不叫醒的“别按它办”。"""
+        self.say('Max：把官网做成英文')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：先加扫码登录'); self.say('Max：再改错误提示')
+        rows = [x for x in self.t.inbox_items(t['id']) if x['text'] in ('先加扫码登录', '再改错误提示')]
+        self.assertEqual(len(rows), 2, self.t.inbox_items(t['id']))
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(root)} o2'))
+        self.assertIn('已作废', out, out)
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if x['text'] == '先加扫码登录'], '没取的撤掉')
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if '先加扫码登录' in x['text'] and '别按它办' in x['text']], '没取的不另发停用通知')
+        hit = next(x for x in self.t.inbox_items(t['id']) if x['text'] == '再改错误提示')
+        self.t.inbox_fetch(t['id'], hit['n'])
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(root)} o3'))
+        self.assertIn('已作废', out, out)
+        notes = [x for x in self.t.inbox_items(t['id']) if '再改错误提示' in x['text'] and '别按它办' in x['text'] and x['kind'] == '留言']
+        self.assertTrue(notes and not notes[-1]['owner'], self.t.inbox_items(t['id']))
+
     def test_move_and_void_refusals(self):
         t = self.mine()[0] if self.mine() else None
         if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
         r1 = self._root_of(t)
+        self.assertIn('用法', self.b.task_command(self.e.ev('/task move')))
         self.assertIn('用法', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o9')))
         self.assertNotIn('两处', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o1 {self.t.ref(r1)}')))
         self.assertIn('没有第 9 条', self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o9')))
@@ -788,6 +807,19 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.turns([('这件上次已经交给 Max 了，做完了。', [])]); runs = len(self.e.streams); self.say('之前那件首页的做完了吗')
         self.assertIn('这件上次已经交给 Max 了', self.said()); self.assertEqual(len(self.e.streams), runs + 1, '问答不退回：只跑了这一轮')
         self.assertEqual([x for x in self.t.all_tasks() if x.get('kind') == '需求'], [], '不建根')
+
+    def test_explanations_and_plain_answers_are_not_claims_or_pushback(self):
+        """收窄裁定 6：建议、解释、说明不退回；“已经交了”这种没有说交给谁的答句不算声称转交；内部退回回执不发给主人。"""
+        self.turns([('已经交了。', [])])
+        runs = len(self.e.streams); self.say('材料交了吗？')
+        self.assertIn('已经交了。', self.said()); self.assertEqual(len(self.e.streams), runs + 1, '直答不退回')
+        self.e.sent.clear()
+        self.turns([('这不是哪个任务的问题，而是整体策略。', [])])
+        runs = len(self.e.streams); self.say('为什么全都延期了？')
+        said = self.said()
+        self.assertIn('这不是哪个任务的问题，而是整体策略。', said)
+        self.assertEqual(len(self.e.streams), runs + 1, '解释说明不按推回给主人退回')
+        self.assertNotIn('tasks.py handoff', said); self.assertNotIn('[服务回执]', said)
 
     def test_service_fallback_waits_for_two_refusals_of_the_same_line(self):
         """约定 2.8 硬的第 2、3 条（主幕僚裁定，MR3 合入盲验收后 5）：转交没写 --need 被拒一次、主控改口不交了：不建根、不多任务；

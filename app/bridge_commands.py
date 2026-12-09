@@ -1120,8 +1120,8 @@ def task_move_void(arg, ev, owner):
     """/task move 短名#R oN 短名#K（或 new）、/task void 短名#R oN [原因]：记错了真的挪走、真的作废，两边的记录都留着（约定 2.8“挂错了怎么改”）。只有主人。"""
     if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
     mv = arg[0] == "move"
-    shape = (bool(tasks.parse_ref(arg[1])) and bool(re.fullmatch(r"o\d+", arg[2]))
-             and ((len(arg) == 4 and (arg[3] == "new" or bool(tasks.parse_ref(arg[3])))) if mv else len(arg) >= 3))
+    shape = (len(arg) >= 3 and bool(tasks.parse_ref(arg[1])) and bool(re.fullmatch(r"o\d+", arg[2]))
+             and ((len(arg) == 4 and (arg[3] == "new" or bool(tasks.parse_ref(arg[3])))) if mv else True))
     if not shape: return tasks.tr("tree.move.usage" if mv else "tree.void.usage")
     seen = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
     t, err = br.find_task(arg[1], seen)

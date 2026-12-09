@@ -1670,6 +1670,18 @@ def words_attributed(mid):
     return any(str(mid) in str(x.get("idem") or "") for r in all_tasks() if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []))
 
 
+def _void_inbox_origin(root, n, row, note, all_live=False):
+    """作废的原话在根下活节点的收件箱里收尾：没取的从公共读口撤掉；已经取到的发一条“别按它办”。
+    all_live=True 是 /undo：约定要求根下活着的节点都知道这条作废了。返回发过留言的节点数。"""
+    src, idem, text, told = f"{ref(root)} o{n}", row.get("idem") or "", row.get("text") or "", 0
+    for x in _nodes_under(root)[1]:
+        rows = [i for i in inbox_items(x["id"]) if i.get("src") == src or (idem and i.get("idem") == idem and i.get("text") == text)]
+        un = [i["n"] for i in rows if not i.get("fetched")]
+        if un: inbox_mark(x["id"], un, "withdrawn", "-")
+        if all_live or any(i.get("fetched") for i in rows): told += bool(_service_note(x, note))
+    return told
+
+
 def need_undo(who=""):
     """/undo（约定 4.5 第 15 句）：最近一次归属的那条主人原话标 void，根下活着的节点各收一条“别按它办”的留言（不叫醒）。
     找的是各件需求根的原话里最近的一条（按 ts）：已作废的、已经转走的（moved_to，不在这件根上了）不算，被重做顶替的旧根不算。
@@ -1686,8 +1698,9 @@ def need_undo(who=""):
     need = dict(root.get("need") or empty_need(True)); rows = list(need.get("origin") or []); row = rows[i]
     rows[i] = dict(row, void={"by": who, "at": time.time(), "why": "undo"})
     root = update(root["id"], need=dict(need, origin=rows))
-    for x in _nodes_under(root)[1]: _service_note(x, tr("tree.undo.note", ref=ref(root), n=row.get("n") or i + 1, text=(row.get("text") or "")[:200]))
-    return root, row.get("n") or i + 1, row.get("text") or "", ""
+    n0 = row.get("n") or i + 1
+    _void_inbox_origin(root, n0, row, tr("tree.undo.note", ref=ref(root), n=n0, text=(row.get("text") or "")[:200]), all_live=True)
+    return root, n0, row.get("text") or "", ""
 
 
 def need_void(root, n, who="", why=""):
@@ -1699,6 +1712,8 @@ def need_void(root, n, who="", why=""):
         need = dict(root.get("need") or empty_need(True)); rows = list(need.get("origin") or [])
         rows[i] = dict(rows[i], void={"by": who, "at": time.time(), "why": why})
         root = update(root["id"], need=dict(need, origin=rows))
+        n0 = row.get("n") or i + 1
+        _void_inbox_origin(root, n0, row, tr("tree.void.note", ref=ref(root), n=n0, text=(row.get("text") or "")[:200]))
     return tr("tree.void.done", ref=ref(root), n=n), ""
 
 
@@ -2150,6 +2165,7 @@ def inbox_items(tid):
     st, out = _inbox_state(tid), []
     for i, x in enumerate(_read(tid, "inbox.jsonl")):
         x.setdefault("n", i + 1); x.setdefault("kind", "指令")
+        if st.get("withdrawn", {}).get(str(x["n"])): continue   # 作废后撤掉的未取原话：公共读口都看不到，原文留在根的 need.origin 里
         x["fetched"], x["ack"], x["moved"] = st.get("fetched", {}).get(str(x["n"])), st.get("ack", {}).get(str(x["n"])), st.get("moved", {}).get(str(x["n"]))
         x["left"] = st.get("left", {}).get(str(x["n"]))   # 取消时没转走的条目（材料、恢复类、没标类别的）：标着类别，留在原处
         out.append(x)
