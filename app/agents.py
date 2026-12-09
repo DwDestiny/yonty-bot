@@ -3639,6 +3639,13 @@ def scope_gap(cls, sc):
     return [c for c in caps if c in permcaps.CAPS_V1 and permcaps.mapping_state(cls.name, c) == "none"]
 
 
+def frozen_scope(tk, t):
+    """任务带着的权限范围文件读出来的那一份。读不出、形状不对时是 {"unresolved": 原因}：换家的能力判断跳过范围这几项，
+    交给后面的重新冻结（tasks.refreeze_scope）把原因报出去、不开工——不在这里把失败换成空值接着换家。"""
+    try: return tk.members._read_scope(tk._me(), t["scope"])
+    except ValueError as e: return {"unresolved": str(e)}
+
+
 def switch_unfit(tk, name, t):
     """把任务 t 换给 name 这家，能力上的原因（P1b MR5）：返回 (原因码, 说给主人的话)。能换返回 ("", "")。
     原因码只取 tasks.SWITCH_REASONS 里“这家是点名的”（EXPLICIT_AGENT）以外的 7 个，那一条由 tasks.may_switch_agent 判。交接、/model、额度挪都问这里：
@@ -3653,7 +3660,7 @@ def switch_unfit(tk, name, t):
     if not cls or not conf: return tk.agent_refusal_code(tk, name), (refusal(info) if info.get("why") else tr("agents.not_configured", lang, name=name))
     if why := paused(tk, name): return "AGENT_NOT_INSTALLED", f"{cls.label} {why}"
     if not info.get("usable"): return tk.agent_refusal_code(tk, name), refusal(info)
-    no = lambda code, why: (code, tr("model.cannot_switch", lang, label=label, why=why))
+    no = lambda code, why: (code, tr("model.cannot_switch", lang, name=name, why=why))   # 照原来的写法点名是哪一家（配置里的名字）
     if why := tk.rules_fit(name, t): return no("RULES_TOO_LARGE", why)
     if t.get("member"):
         if t.get("exec") == "cloud": return no("CLOUD_SCOPE_UNSUPPORTED", tr("model.cloud_member_unsupported", lang))
@@ -3661,9 +3668,8 @@ def switch_unfit(tk, name, t):
         return no("CLOUD_SCOPE_UNSUPPORTED" if t.get("exec") == "cloud" else "CAPABILITY_MISSING", why)
     # 带着一份权限范围换家（只为搭沙箱的空范围不算）：范围跟成员走，可这家得接得住这份范围
     if tk.member_perm_scope(t) and t.get("scope"):
-        try: sc = tk.members._read_scope(tk._me(), t["scope"])
-        except ValueError: sc = None   # 旧范围读不出、形状不对：这里不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
-        if sc:
+        sc = frozen_scope(tk, t)
+        if not sc.get("unresolved"):   # 旧范围读不出、形状不对：不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
             if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps="、".join(gap))
             if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped"):
                 if why := shell_boundary_ok(cls, conf): return no("SHELL_BOUNDARY_UNSUPPORTED", why)

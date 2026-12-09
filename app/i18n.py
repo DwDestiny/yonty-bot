@@ -1434,7 +1434,7 @@ TEXT = {
     "model.rules_refuse_add": {"zh": "先不建：{label} 装不下 {name} 建成以后的规则文件，建了它第一轮也开不了工。{why}没建成，什么都没留。", "en": "Not created: {label} cannot hold the rules file {name} would have, so it could not start on its first turn. {why}Nothing was created."},
     "model.no_switch_task": {"zh": "先不换别家：这个任务的智能体是点名的 {label}，不换别家接手。{why}", "en": "Not switching: this task was given {label} by name, so it is not handed to another agent. {why}"},
     "model.switch_reason_code": {"zh": "（原因码：{code}）", "en": "(reason code: {code})"},
-    "model.cannot_switch": {"zh": "不能换给 {label}：{why}", "en": "{label} cannot take over: {why}"},
+    "model.cannot_switch": {"zh": "不能换给 {name}：{why}", "en": "{name} cannot take over: {why}"},
     "model.resume_unsupported": {"zh": "不能换给 {label}：这一轮成员对话在等人回话，接手就得续上原来的会话，可它不能续接会话。", "en": "{label} cannot take over: this conversation turn is waiting for a reply, so the next agent has to resume its session, and {label} cannot resume sessions."},
     "model.scope_capability_missing": {"zh": "不能换给 {label}：这个成员的权限范围里有 {caps}，它没有对应的工具，换了它这份范围就做不全（范围本身没有改窄）。", "en": "{label} cannot take over: the member's permission scope includes {caps}, and {label} has no matching tools, so it could not carry the whole scope (the scope itself is unchanged)."},
     "agents.stream_json_unavailable": {"zh": "权限范围带读边界、又要跑 shell，可它现在这种接法（ACP）不能改写 shell 命令，stream-json 硬边界也用不了（--help 里没有无头接法要的参数）。给它换回 stream-json 接法，或者换别家。", "en": "The permission scope has a read boundary and needs a shell, but its current transport (ACP) cannot rewrite shell commands, and the stream-json hard boundary is unavailable (the headless flags are missing from --help). Switch it back to the stream-json transport, or choose another agent."},
