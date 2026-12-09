@@ -121,12 +121,14 @@ class WecomChannel(Channel):
         列会话的输出不是 JSON（命令失败、输出坏了）：记一条日志，当作这次发不出去，返回 False，不把看门狗带崩。"""
         uid = (((cfg or {}).get("channels") or {}).get(cls.name) or {}).get("owner_userid")
         if not uid: return False
+        broken = False
         try:
             listed = json.loads(wecom_cli(["message", "aibot", "sessions", "list"]).stdout)
             sessions = listed.get("sessions") if isinstance(listed, dict) else None
         except (TypeError, ValueError):
-            standalone_log(cfg, "wecom.watchdog_bad_output")
-            return False
+            standalone_log(cfg, "standalone.bad_output", tool="wecom-cli")   # 原因写进日志；下面照常返回“没发出去”
+            broken = True
+        if broken: return False
         if not [s for s in sessions or [] if s.get("chat_type") == "single" and s.get("chat_id") == uid]: return False
         body = {"chat_id": uid, "markdown": {"content": msg}}
         return wecom_cli(["message", "aibot", "send", "--json", json.dumps(body, ensure_ascii=False)]).returncode == 0

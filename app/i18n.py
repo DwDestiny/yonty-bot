@@ -18,7 +18,7 @@ TEXT = {
     "send.too_long": {"zh": "……太长了，后面截掉了。", "en": "…Too long, so the rest was cut off."},
     "send.at_all": {"zh": "@所有人", "en": "@everyone"},
     "fakeim.watchdog_skip": {"zh": "看门狗：{msg}（假 IM 实例，不发给真 IM）", "en": "Watchdog: {msg} (fake IM instance; not sent to a real IM)"},
-    "wecom.watchdog_bad_output": {"zh": "看门狗：wecom-cli 列会话的输出不是 JSON，这次提醒没发出去，下一拍再试。", "en": "Watchdog: wecom-cli's session list output is not JSON; the alert was not sent and will be retried on the next tick."},
+    "standalone.bad_output": {"zh": "看门狗：{tool} 列会话的输出不是 JSON，这次提醒没发出去，下一拍再试。", "en": "Watchdog: {tool}'s session list output is not JSON; the alert was not sent and will be retried on the next tick."},
     "fakeim.registry_missing": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表没装上（{path} 不存在）。服务不启动，也不退回真渠道：重跑 scripts/scaffold.py 修好实例；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but the instance channels/ registry is not installed ({path} does not exist). The service does not start and does not fall back to real channels: rerun scripts/scaffold.py to repair the instance; to fall back temporarily, turn channels.fake.enabled off first."},
     "fakeim.registry_broken": {"zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表导入失败（{error}）。服务不启动，也不退回真渠道：修好 channels/ 或重跑 scripts/scaffold.py；要临时退回真渠道，先把 channels.fake.enabled 关掉。", "en": "config.json enables channels.fake, but importing the instance channels/ registry failed ({error}). The service does not start and does not fall back to real channels: fix channels/ or rerun scripts/scaffold.py; to fall back temporarily, turn channels.fake.enabled off first."},
     "platform.unsupported_host": {
