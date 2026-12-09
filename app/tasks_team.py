@@ -192,14 +192,14 @@ def thing_busy(t, pool=None):
 
 
 def member_busy(t, pool=None):
-    """这个成员手上已有一件活：对话轮同一时刻只接一件。thing_busy 只管同一仓库同一件事；成员自己的串行名额另算。
-    running/waiting 一定占着；approved 按创建先后占着，免得两件排队的互相把对方挡住。方案派出去的后台活不在这一层互相串行。"""
+    """handoff --need new 在成员忙着时另起的工作节点，等这个成员空下来。成员忙只算它名下在跑的任务；
+    等答复、排队的不算。真正新起的一轮一定晚于占着名额的那件活（别的直达会进在跑任务的收件箱，不另起一轮），
+    所以只被更早的在跑任务挡住；比它晚开工的不挡它。thing_busy 只管同一仓库同一件事；方案派出去的后台活不在这一层互相串行。"""
     if not t.get("member") or not t.get("chat"): return False
     mine = t.get("created") or t.get("id") or 0
     for x in tk.all_tasks() if pool is None else pool:
         if x["id"] == t["id"] or x.get("member") != t.get("member"): continue
-        if x.get("status") in ("running", "waiting"): return True
-        if x.get("status") == "approved" and (x.get("created") or x.get("id") or 0) < mine: return True
+        if x.get("status") == "running" and (x.get("created") or x.get("id") or 0) < mine: return True
     return False
 
 
