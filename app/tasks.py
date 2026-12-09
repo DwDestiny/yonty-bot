@@ -1207,6 +1207,19 @@ def tree_target(ref_text="", task=None):
     return None, tr("tree.usage.tree")
 
 
+def rules_update_note(t):
+    """根下新任务开工时核对项目常驻提示词：和建根快照不同，把新版全文写进任务目录并在提示里明说。"""
+    root = root_task(t)
+    if not root or not is_need_root(root) or root.get("id") == t.get("id"): return ""
+    saved = [x for x in (root.get("need") or {}).get("rules") or [] if x.get("kind") == "persona"]
+    if not saved: return ""
+    bodies = [body for _title, body in persona_parts(project=t.get("project") or "")]
+    current = {_hash_text(x) for x in bodies}
+    if all(x.get("hash") in current for x in saved): return ""
+    fsio.write(os.path.join(tdir(t["id"]), "rules-new.md"), "\n\n".join(bodies) + "\n")
+    return tr("tree.rules.updated")
+
+
 def close_need_root(root):
     """人显式关一棵需求根；服务不自动关。closed 只经 update 写。"""
     if not is_need_root(root): return None, tr("tree.close.not_root", ref=ref(root))

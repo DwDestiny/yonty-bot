@@ -654,7 +654,7 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
+{role}{team}{tk.rules_update_note(t)}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
 任务书：
 {t['brief']}{t.get('takeover', '')}"""
 
