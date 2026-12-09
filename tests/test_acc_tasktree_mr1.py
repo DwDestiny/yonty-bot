@@ -235,7 +235,7 @@ class DirectTest(Base):
         self.assertTrue(outs and outs[0].get('ok'), f'写了目标以后再派要成：{outs!r}')
         new = [t for t in self.records().values() if t.get('title') == '补登录页']
         self.assertEqual(len(new), 1, new)
-        self.assertEqual(new[0].get('tree'), {'root': root['id'], 'parent': node['id'], 'depth': 1})
+        self.assertEqual(new[0].get('tree'), {'root': root['id'], 'parent': node['id'], 'depth': (node.get('tree') or {}).get('depth', 0) + 1})
 
 
 class TitleTest(Base):
