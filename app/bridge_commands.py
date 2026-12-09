@@ -987,6 +987,7 @@ def service_command(ev):
 
 def task_command(ev):
     """/tasks、/task …、/team、/approve、/reject、#N 补充。不是这些就返回 None，照常交给 Claude。"""
+    if ev.get("no_route"): return None   # 服务改交主控的话不照编号、斜杠再截一次：整轮给主控判
     text = br.plain(ev)
     owner = br.is_owner(ev)
     usage = tasks.tr("task.usage", bt=br.BT, clean=tasks.tr("task.usage.clean", bt=br.BT) if owner else "")
@@ -1103,7 +1104,7 @@ def task_undo(ev, owner):
     if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
     root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME)
     if e or not root: return e
-    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
+    br.enqueue(br.session_key(ev), dict(ev, no_route=True, handover_text=text, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
     return tasks.tr("tree.undo.done", ref=tasks.ref(root), n=n)
 
 

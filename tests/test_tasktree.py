@@ -625,6 +625,27 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(rows[-1]['src'], f"{self.t.ref(r2)} o1", '来源指着根的原话，节点上不另抄进 adds')
         self.assertFalse([x for x in kids[0].get('adds') or [] if x.get('text') == '验证码改用阿里云'])
 
+    def test_undo_handoff_carries_only_the_owner_words(self):
+        """/undo 后改交主控：服务说明行只给主控看，handoff 建新根时 need.origin 和成员收件箱里只有主人的原话。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        runs = len(self.e.streams)
+        self.turns([('明白了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '改验证码登录'], '')])])
+        self.say('/undo')
+        self.assertEqual(len(self.e.streams), runs + 1, '作废后那一轮真的交给主控')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual(len(roots), 2, '主控把这句话建成了新根')
+        new = next(x for x in roots if x['id'] != root['id'])
+        self.assertEqual([x['text'] for x in new['need']['origin']], ['验证码改用阿里云'])
+        same = [x for x in self.t.load(root['id'])['need']['origin'] if x['text'] == '验证码改用阿里云']
+        self.assertEqual(len(same), 1, '原话不重进原来的根')
+        kids = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('parent') == new['id']]
+        self.assertEqual(len(kids), 1)
+        rows = [x['text'] for x in self.t.inbox_items(kids[0]['id']) if x['kind'] == '指令']
+        self.assertEqual(rows, ['验证码改用阿里云'], rows)
+
     def test_undo_voids_the_last_recorded_line_and_leaves_a_service_note(self):
         self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
         self.say('把登录改成手机号')

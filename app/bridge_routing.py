@@ -428,6 +428,7 @@ def handover(ev, result, errs=None):
         info, t2 = br.member_info(ev), None
         if has_owner_words:   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
+            if ev.get("handover_text"): text, removed = str(ev.get("handover_text") or ""), ""   # 服务改交主控的：need.origin 里存下的主人原话逐字带，不带服务说明行
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
             if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
@@ -468,7 +469,7 @@ def need_fallback(ev, name):
     服务按新根办——主人的原话交给这一轮转交点名的成员，建一件新根（标题空）加它下面排队的一轮，X 手上有活也一样。回主人一句怎么挪。
     写口还是 deliver 那几处，不另开。"""
     tk = tasks._me()
-    text = br.member_text(ev, name)[0]
+    text = str(ev.get("handover_text") or br.member_text(ev, name)[0])   # 服务改交主控的：兜底建新根同样只带主人原话
     shown = tasks.members.name_of(tk, name) or name
     try: st, t, msg = tasks.members.deliver(tk, name, text, br.member_info(ev), idem=f"fall-{ev.get('message_id')}-{name}", need="new")
     except Exception: br.log.exception("need fallback failed"); st, t, msg = "", None, br.internal_error(ev, "need_fallback")
