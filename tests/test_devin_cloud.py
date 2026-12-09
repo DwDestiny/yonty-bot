@@ -11,10 +11,12 @@ import sys
 import textwrap
 import threading
 import unittest
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bases as TB  # noqa: E402
+import test_accept_flow as A  # noqa: E402
 from test_agents import OtherAgentBase  # noqa: E402
 
 PII = ('zhang.wei@example.com', 'Zhang Wei')
@@ -469,6 +471,56 @@ class DevinCloudTest(CloudBase):
 
 
 assert FAKE_CLOUD.count(LOCAL_DONE) == 1, '假 devin 本机分支的收尾那一行找不到，夹具变了'
+
+
+class CloudRepoRemoteTest(unittest.TestCase):
+    """两家云端认哪些远端写法（Claude 例程能不能上、克隆地址；Devin 云端会话能不能上）：网络的几种写法都认成 GitHub；
+    本地路径的仓库云端拿不到，不认（目录叫 …/github.com/<o>/<r> 的替身、file:// 写法都一样）。"""
+
+    NETWORK = [('ssh://', 'ssh://git@github.com/acme/widgets.git'), ('大写 host', 'HTTPS://GITHUB.COM/acme/widgets.git'),
+               ('带用户名', 'https://u:tok@github.com/acme/widgets.git'), ('带端口', 'https://github.com:443/acme/widgets.git')]
+    LOCAL = [('本地替身', '{mirror}'), ('file://', 'file://{mirror}')]
+
+    def setUp(self):
+        def patch(c): c['tasks'].setdefault('agents', {})['devin'] = {'model': 'swe-2-1-max', 'repos': ['*'], 'cloud': {'on': True, 'repos': ['acme/widgets']}}
+        self.e = A.Inst(self, patch); self.t = self.e.t
+        self.t.CLOUD['environment_id'] = 'env_test'
+
+    def repo(self, url):
+        """一个本地仓库，远端写成 url，主干分支的远端引用已经在（不开网络也定得出开工基准）。"""
+        p = self.e.base / ('remote-' + uuid.uuid4().hex[:8]); p.mkdir()
+        def git(*a): return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], cwd=p, capture_output=True, text=True, check=True).stdout.strip()
+        git('init', '-q', '-b', 'main'); (p / 'a.txt').write_text('x'); git('add', '.'); git('commit', '-qm', 'init')
+        git('remote', 'add', 'origin', url); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        return p
+
+    def devin_task(self, repo): return dict(self.e.task(agent='devin', agent_first='devin', role='开发', model='swe-2-1-max', thing='判', repo=str(repo)))
+
+    def test_network_remote_forms_go_to_both_clouds(self):
+        for name, url in self.NETWORK:
+            with self.subTest(name):
+                repo = self.repo(url)
+                self.assertEqual((self.t.cloud_ok(str(repo), True), self.t.cloud_clone_url(str(repo))), (None, 'https://github.com/acme/widgets'), 'Claude 云端')
+                cfg, why = self.t.dcloud_plan(self.devin_task(repo))
+                self.assertEqual((why, cfg and cfg['slug']), ('', 'acme/widgets'), 'Devin 云端')
+
+    def test_local_path_repo_does_not_go_to_either_cloud(self):
+        mirror = self.e.base / 'mirror' / 'github.com' / 'acme' / 'widgets'
+        for name, url in self.LOCAL:
+            with self.subTest(name):
+                repo = self.repo(url.format(mirror=mirror))
+                self.assertEqual((self.t.cloud_ok(str(repo), True), self.t.cloud_clone_url(str(repo))), ('云端只能拉 GitHub 仓库', ''), 'Claude 云端')
+                self.assertEqual(self.t.dcloud_plan(self.devin_task(repo)), (None, '云端只能拉 GitHub 仓库'), 'Devin 云端')
+
+    def test_old_task_brief_keeps_the_github_host_when_the_remote_is_not_recognized(self):
+        """升级前记下的 dcloud 字典只有 slug（那时只可能是 GitHub）：仓库现在的远端认不出平台、目录已经不在，任务书照旧写 github.com/<slug>。"""
+        mirror = self.e.base / 'mirror' / 'github.com' / 'acme' / 'widgets'
+        old = {'id': 2, 'title': 'T', 'brief': 'B', 'branch': 'bot/2',
+               'dcloud': {'platform': 'linux', 'version': 'v', 'repos': ['acme/widgets'], 'gpu': False, 'slug': 'acme/widgets', 'base': 'main'}}
+        for name, repo in (('远端是本地替身', str(self.repo(str(mirror)))), ('目录已不在', str(self.e.base / '已不存在的仓库'))):
+            with self.subTest(name):
+                self.assertEqual(next(x for x in self.t.dcloud_prompt(dict(old, repo=repo), '').splitlines() if x.startswith('仓库')),
+                                 '仓库：github.com/acme/widgets（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）')
 
 
 class BoxedHostCliTest(CloudBase):

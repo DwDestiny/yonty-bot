@@ -93,6 +93,16 @@ class ReviewPickTest(ReviewBase):
         why = [d.get('why', '') for d in self.decisions('评审跳过')]
         self.assertTrue(any('草稿' in x for x in why) and any('机器人' in x for x in why) and any('不是这个评审成员的仓库' in x for x in why), why)
 
+    def test_missing_or_empty_event_name_is_not_a_merge_request_event(self):
+        """X-GitHub-Event 缺失或为空时不评（和迁移前一致）：签名对、正文是 pull_request 的形状也不评，跳过的原因照记。"""
+        for info in ({'delivery': 'e1'}, {'delivery': 'e2', 'event': ''}, {'delivery': 'e3', 'event': None}):
+            self.b.watch_fire(self.w, 'gh', info, self.payload())
+        self.assertEqual(self.tasks(), [])
+        skipped = self.decisions('评审跳过')
+        self.assertEqual(len(skipped), 3)
+        self.assertTrue(all('不是合并请求事件' in d.get('why', '') for d in skipped), skipped)
+        self.fire(self.payload()); self.assertEqual(len(self.tasks()), 1, '对照：事件名写 pull_request 照评')
+
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
         return [d for d in (json.loads(l) for l in p.read_text().splitlines() if l.strip()) if d.get('kind') == kind]
@@ -134,6 +144,41 @@ class ReviewPickTest(ReviewBase):
         self.t.update(a['id'], status='done', _force=True); self.t._mod('review').post(self.me, self.t.load(a['id']), '意见')
         ts = sorted(self.tasks(), key=lambda x: x['id']); self.assertEqual(len(ts), 2)
         self.assertEqual((ts[1]['review']['from'], ts[1]['review']['head']), (self.shas[0], self.shas[1]), '评完那轮接着评最新的增量')
+
+
+class ReviewMemberRemoteTest(ReviewBase):
+    """评审成员仓库的远端写法：网络的几种写法都认成 GitHub；本地路径（…/github.com/<o>/<r> 的替身、file://）和别的 host 不认。"""
+
+
+    NETWORK = [('ssh://', 'ssh://git@github.com/acme/widgets.git'), ('大写 host', 'HTTPS://GITHUB.COM/acme/widgets.git'),
+               ('带用户名', 'https://u:tok@github.com/acme/widgets.git'), ('带端口', 'https://github.com:443/acme/widgets.git')]
+    NOT_GITHUB = [('本地替身', None), ('file://', 'file:///srv/mirror/github.com/acme/widgets.git'),
+                  ('仿冒 host', 'https://github.com.evil.example/acme/widgets.git'), ('路径里带 github.com', 'https://evil.example/github.com/acme/widgets.git')]
+
+    def setUp(self):
+        super().setUp()
+        self.t.github_slug = self.t._part('tasks_cloud').github_slug   # 换回真的：这里测的正是仓库认不认得出
+
+    def pick(self):
+        """只问这个事件评不评（不走开工：开工要去远端拉合并请求，测试不碰网络）。"""
+        return self.t._mod('review').pick(self.t._me(), self.M.get(self.me, '评审员'), 'pull_request', json.loads(self.payload()), kind='github')
+
+    def test_network_remote_forms_are_reviewed(self):
+        for name, url in self.NETWORK:
+            with self.subTest(name):
+                git(self.e.repo, 'remote', 'set-url', 'origin', url)
+                spec, why = self.pick()
+                self.assertEqual((why, spec and spec['key']), ('', f'{SLUG}#7'))
+
+    def test_local_path_and_other_hosts_are_not_reviewed(self):
+        mirror = self.e.base / 'github.com' / 'acme' / 'widgets'; mirror.mkdir(parents=True)
+        for name, url in self.NOT_GITHUB:
+            with self.subTest(name):
+                git(self.e.repo, 'remote', 'set-url', 'origin', url or str(mirror))
+                spec, why = self.pick()
+                self.assertEqual((spec, why), (None, f'合并请求在 {SLUG}，不是这个评审成员的仓库（没有 GitHub 远端）'))
+        git(self.e.repo, 'remote', 'set-url', 'origin', str(mirror))
+        self.assertEqual(self.t.platforms.detect(str(self.e.repo)).name, 'github', '对照：建合并请求、查合并状态照旧把这个本地替身当 GitHub')
 
 
 class ReviewMemberTest(ReviewBase):

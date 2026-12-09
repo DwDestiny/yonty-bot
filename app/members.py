@@ -1813,7 +1813,10 @@ def trigger_add(tk, req, ctx, creator):
         wh = tk._mod("webhook")
         srcs = (wh.conf(tk.CFG, tk.ROOT).get("sources") or {})
         if req["source"] not in srcs: return False, f"没有来源 {req['source']}：config.json 的 webhook.sources 里有：{'、'.join(srcs) or '（还没配）'}"
-        if m.get("template") == "评审" and srcs[req["source"]].get("kind") != "github": return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
+        if m.get("template") == "评审":
+            kind = srcs[req["source"]].get("kind") or ""
+            platform = tk.platforms.get(kind) if tk.platforms and kind in tk.platforms.PLATFORMS else None
+            if not platform or not platform.caps.review_events: return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
         kw = dict(member=m["name"], session=sess, origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
         if key:
             spec = {"kind": "source", "member": m["name"], "project": m.get("project") or "w", "source": req["source"],

@@ -184,7 +184,7 @@ GitHub 那边 demo-shop 有新议题，就交给 demo-shop#12 处理：先判断
 
 用 bot 自己的“评审”成员评 GitHub 合并请求。**推荐用 Devin 的免费模型建**（成员加 `--agent devin`）：本机跑 Devin 官方的只读评审智能体（`devin acp --agent-type review`）加免费模型 `swe-2-1-max`，不占 Claude 订阅额度，也不用 Devin 自带的 Devin Review（它有 14 天试用，之后按额度计，每个合并请求默认最多 5 美元）。不写 `--agent` 的评审成员还是 Claude（模板的 opus，占订阅额度）：老实例里已有的评审成员不会被悄悄换掉，要换自己改成员。
 
-流程：GitHub 推 `pull_request` 事件 → 服务验签 → 评审成员评一轮（工作区在合并请求的最新提交上，只读，工具只有 Read、Grep、Glob）→ 评审意见由服务用登记过的动作 `pr-review`（`gh pr review --comment`）贴到合并请求上。意见不经智能体的手发，动作的危险类别、每天上限、是否每次问主人都由主人在登记里定。
+流程：GitHub 推 `pull_request` 事件 → 服务按 GitHub 平台适配器验签、把 payload 归一成中立评审事件 → 评审成员评一轮（工作区在合并请求的最新提交上，只读，工具只有 Read、Grep、Glob）→ 评审意见由服务用登记过的动作 `pr-review`（`gh pr review --comment`）贴到合并请求上。意见不经智能体的手发，动作的危险类别、每天上限、是否每次问主人都由主人在登记里定。
 
 搭起来，四步：
 

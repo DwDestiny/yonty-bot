@@ -42,6 +42,31 @@ manifest = _load_manifest()
 CODE, CODE_DIRS, HOOKS, INSTANCE_LINKS = manifest.CODE, manifest.CODE_DIRS, manifest.HOOKS, manifest.INSTANCE_LINKS
 
 
+def _load_platforms():
+    """代码平台登记表（app/platforms 是包）：动作样例按平台能力取，不在生成器里写平台自己的命令形状。"""
+    root = os.path.join(T, "platforms")
+    path = os.path.join(root, "__init__.py")
+    mod = "yb_platforms_scaffold_" + str(abs(hash(path)))
+    spec = importlib.util.spec_from_file_location(mod, path, submodule_search_locations=[root])
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[mod] = m
+    spec.loader.exec_module(m)
+    return m
+
+
+platforms = _load_platforms()
+
+
+def _review_action():
+    """登记了评审动作能力的平台给 _pr-review.json 的样例；都没有就不生成这个样例。"""
+    for name in platforms.PLATFORMS:
+        platform = platforms.get(name)
+        if not platform.caps.review_comment: continue
+        action = platform.review_action(None)
+        if action: return action
+    return None
+
+
 def _load_app(name):
     p = os.path.join(T, name + ".py")
     spec = importlib.util.spec_from_file_location("scaffold_" + name, p)
@@ -659,10 +684,11 @@ with open(_ex, "w") as f:   # 示例每次重写成当前格式（4.1 起 danger
                "undo": {"script": "echo 撤回 $ACT_REF", "danger": "对外"},
                "why": "示例：复制成 名字.json 才算登记。danger 留空是不危险的动作，主控这条链直接办；写了危险类别（花钱、对外、读私密、不可逆、改配置）要主人允许"}, f, ensure_ascii=False, indent=1)
 # 评审成员贴评论用的动作样例（9.2）：复制成 pr-review.json 才算登记。评审的结果由服务用它发，不经智能体的手；danger 留空则每次直接发，写 对外 则每次问主人（或点“总是允许”）
-with open(os.path.join(INST, "actions", "_pr-review.json"), "w") as f:
-    json.dump({"script": 'gh pr review "$ACT_PR" --repo "$ACT_REPO" --comment --body-file "$ACT_FILE"',
-               "params": {"repo": "[\\w.-]+/[\\w.-]+", "pr": "[0-9]{1,7}", "file": "/[\\w./ -]{1,300}\\.md"}, "danger": "对外", "daily": 100,
-               "why": "示例：评审成员的评审意见贴到 GitHub 合并请求上（gh pr review --comment）。复制成 pr-review.json 才算登记；gh 要在运行机上登录好"}, f, ensure_ascii=False, indent=1)
+_ra = _review_action()
+if _ra:
+    with open(os.path.join(INST, "actions", "_pr-review.json"), "w") as f:
+        json.dump({"script": _ra["script"], "params": _ra["params"], "danger": "对外", "daily": 100,
+                   "why": "示例：评审成员的评审意见贴到 GitHub 合并请求上（gh pr review --comment）。复制成 pr-review.json 才算登记；gh 要在运行机上登录好"}, f, ensure_ascii=False, indent=1)
 # 看门狗：用户级 systemd 定时器每 2 分钟看一眼 state/heartbeat，超过 300 秒（5 分钟）没更新就私聊主人（不靠 bridge 活着）。
 # 只写文件不启用（Mac 没有 systemd，不写）：systemctl --user link 这两个文件再 enable --now 定时器，见 docs/guide.md
 if not IS_MAC:

@@ -1,5 +1,5 @@
 """云端执行：活儿在 Claude 官方云端的一次性例程里跑，本机只查分支头。后半是 Devin 云端会话（dcloud_*，规格 9.1）：
-成员或 tasks.agents.devin 配了 cloud 才有，走 devin acp --cloud，任务照常在本机的 Devin 轮次里等结果，做完把云端的分支拉回本机沙箱复验。
+成员或 tasks.agents.devin 配了 cloud 才有，走 devin acp --cloud；仓库能不能上云、克隆地址问 platforms 的能力表，任务照常在本机的 Devin 轮次里等结果，做完把云端的分支拉回本机沙箱复验。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
@@ -11,20 +11,51 @@ import json, os, re, secrets, shutil, subprocess, sys, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
+__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
+    """迁移期兼容入口：远端认出的、声明 cloud_clone 能力的平台上的 owner/name。名字沿用老入口，判断已经走平台登记表。
+    只认网络地址（platforms.network_ref）：本地路径的裸仓库替身云端拿不到，不认。"""
     url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
-    m = re.match(r"(?:https://|git@)github\.com[/:](.+?)(?:\.git)?/?$", url)
-    return m.group(1) if m else ""
+    ps = getattr(tk, "platforms", None)
+    ref = ps.network_ref(url) if ps else None
+    if not ref: return ""
+    platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
+    return ref.slug if platform and platform.caps.cloud_clone else ""
+
+
+def _cloud_ref(repo):
+    """能上云的仓库引用和平台对象。老测试、旧调用替换的是 github_slug：登记表现场认不出时按这个兼容缝补一份 RepoRef。
+    和评审一样只认网络地址：云端拿不到本机的仓库。"""
+    ps = getattr(tk, "platforms", None)
+    if not ps: return None, None
+    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()   # 跟迁移前同一个来源：git 会展开 url.insteadOf；platforms.network_ref 只解析展开后的地址
+    ref = ps.network_ref(url)
+    if ref is not None:
+        platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
+        if not platform: return None, None
+        return (platform, ref) if platform.caps.cloud_clone else (None, None)
+    slug = tk.github_slug(repo)
+    if not slug: return None, None
+    for name in ps.PLATFORMS:
+        platform = ps.get(name)
+        if platform.caps.cloud_clone:
+            return platform, ps.RepoRef(platform=platform.name, host=platform.host, path=slug, slug=slug, web_url="", clone_url="")
+    return None, None
+
+
+def cloud_clone_url(repo):
+    """上云用的克隆地址，形状由平台适配器给；没有 cloud_clone 能力是空串。"""
+    platform, ref = _cloud_ref(repo)
+    return platform.cloud_clone_url(ref) if platform and ref else ""
 
 
 def cloud_ok(repo, owner):
-    """不能上云的原因；能上云返回 None。云端没有本机的护栏钩子，所以只给主人本人派的 GitHub 仓库。"""
+    """不能上云的原因；能上云返回 None。云端没有本机的护栏钩子，所以只给主人本人派的、平台声明能云端克隆的仓库。"""
     if not tk.CLOUD.get("environment_id"): return "实例没配云端环境（tasks.cloud.environment_id）"
     if not owner: return f"只有{tk.OWNER_NAME}本人派的活能上云（云端没有本机的护栏）"
-    if not tk.github_slug(repo): return "云端只能拉 GitHub 仓库"
+    if not _cloud_ref(repo)[0]: return "云端只能拉 GitHub 仓库"
     return None
 
 
@@ -55,7 +86,7 @@ def cloud_launch(t, prompt):
     body = {"name": f"{tk.SLUG} {tk.ref(t)} {t['title']}"[:80], "enabled": False,
             "job_config": {"ccr": {"environment_id": tk.CLOUD["environment_id"],
                 "session_context": {"model": tk.CLOUD_MODELS.get(t.get("model") or "sonnet", tk.CLOUD_MODELS["sonnet"]),
-                                    "sources": [{"git_repository": {"url": "https://github.com/" + tk.github_slug(t["repo"])}}],
+                                    "sources": [{"git_repository": {"url": tk.cloud_clone_url(t["repo"])}}],
                                     "allowed_tools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]},
                 "events": [{"data": {"uuid": str(uuid.uuid4()), "session_id": "", "type": "user", "parent_tool_use_id": None,
                                      "message": {"role": "user", "content": prompt}}}]}}}
@@ -196,8 +227,9 @@ def dcloud_plan(t):
     if t.get("accept"): return None, "独立验收只在本机做"
     if t.get("review"): return None, "评审合并请求的活只在本机跑（免费模型，只读）"
     repo = t.get("repo") or ""
-    slug = tk.github_slug(repo)
-    if not slug: return None, "云端只能拉 GitHub 仓库"
+    platform, ref = _cloud_ref(repo)
+    if not platform: return None, "云端只能拉 GitHub 仓库"
+    slug = ref.slug
     root = tk._real(tk.ROOT)
     if tk._real(repo) == root or tk._real(repo).startswith(root + os.sep): return None, "实例目录里的活不上云"
     if tk.named_private(repo): return None, "仓库在私密路径里（config.json 的 private.paths，含它的子目录）：云端不过本机的钩子，私密内容不能离开这台机器，名单里列了也不上云"
@@ -229,14 +261,25 @@ def dcloud_start(tid):
     return tk.load(tid)
 
 
+def _dcloud_host(t):
+    """云端任务书里仓库地址的 host：不落进任务状态（老任务没有），按仓库现在的远端现认平台；认不出时取升级前能上云的那一家
+    （platforms.legacy_cloud_host：升级前记下的字典只可能是它的）。测试和旧调用替换 github_slug 时照 _cloud_ref 的兼容缝补。"""
+    platform, ref = _cloud_ref(t.get("repo") or "")
+    if platform and ref: return ref.host or platform.host
+    ps = getattr(tk, "platforms", None)
+    return ps.legacy_cloud_host() if ps else ""
+
+
 def dcloud_prompt(t, start, extra=""):
     """云端会话的任务书：云端机器上没有本机的任何东西，也没有 tasks.py，所以不用本机那份首条提示；结果是推到 GitHub 的任务分支。"""
     c, v = t["dcloud"], t.get("verify")
     check = (f"- 验证命令（必须通过才算做完，服务会在本机再跑一遍）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
     gpu = ("先申请显卡：用 request_gpu 工具，参数 {\"devices\":{\"gpus\":[{\"type\":\"T4\"}]}}，等人在网页里同意、机器重启后再往下做。\n" if c.get("gpu") else "")
     rec = tk.record_text(t, 4000)
+    host = _dcloud_host(t)
+    where = f"{host}/{c['slug']}" if host else str(c.get("slug") or "")
     return (gpu + f"[云端任务 {tk.ref(t)}] {t['title']}（在云端机器上跑，没人盯着，做完再说话）\n"
-            f"仓库：github.com/{c['slug']}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
+            f"仓库：{where}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
             f"开工：git fetch origin，然后 git checkout -B {t['branch']} origin/{c['base']}。只在这个分支上干。\n"
             "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文和你的回复，按“做不下去”收尾。\n"
             "- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n" + check +

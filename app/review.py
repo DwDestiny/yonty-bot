@@ -1,4 +1,4 @@
-"""PR 评审（规格 9.2）：GitHub 的 pull_request 事件 → “评审”成员评一轮 → 服务用登记过的动作 gh pr review --comment 把意见发到合并请求上。
+"""PR 评审（规格 9.2）：代码平台适配器归一后的合并请求事件（现在是 GitHub 的 pull_request）→ “评审”成员评一轮 → 服务用登记过的动作 pr-review 把意见发到合并请求上。
 
 Input:  webhook 收到并验过签的 pull_request 事件（opened、synchronize、ready_for_review）；评审成员（模板“评审”：不写 --agent 是 Claude，推荐 --agent devin 跑免费模型，--agent-type review）；
         实例 actions/pr-review.json（主人登记的动作，样例见 scaffold 生成的 actions/_pr-review.json）；配置 tasks.review.skip_bots、skip_drafts（默认都跳过）
@@ -40,43 +40,94 @@ def _set(tk, key, **kv):
 def _cfg(tk): return (tk.T.get("review") if isinstance(tk.T.get("review"), dict) else {}) or {}
 
 
-def pick(tk, m, event, payload):
+def _review_platform(tk, kind):
+    """webhook 的 kind → 声明能接评审事件的平台对象；没注册、没这个能力都是 None。"""
+    ps = getattr(tk, "platforms", None)
+    if not ps: return None
+    name = str(kind or "")
+    if name not in ps.PLATFORMS: return None
+    p = ps.get(name)
+    return p if p.caps.review_events else None
+
+
+def _is_event(payload):
+    return not isinstance(payload, dict) and all(hasattr(payload, x) for x in ("platform", "action", "slug", "number", "head"))
+
+
+def _event(tk, kind, payload, event=""):
+    """payload 归一成 ReviewEvent。fire 给 kind；老的直接调 pick 不给 kind，就逐个问声明评审事件能力的平台（现在仍只有一家）。"""
+    if _is_event(payload): return _review_platform(tk, getattr(payload, "platform", "")), payload
+    if kind:
+        p = _review_platform(tk, kind)
+        return (p, p.review_event(kind, payload, event) if p else None)
+    ps = getattr(tk, "platforms", None)
+    for name in (ps.PLATFORMS if ps else ()):
+        p = _review_platform(tk, name)
+        if not p: continue
+        ev = p.review_event(name, payload, event)
+        if ev is not None: return p, ev
+    return None, None
+
+
+def _mine_slug(tk, repo, platform):
+    """评审成员仓库在同一个平台上的 slug，只认网络地址（platforms.network_ref）：本地路径的仓库（目录叫 …/github.com/<o>/<r> 的替身也一样）不认，
+    和迁移前一样。登记表认不出时走 github_slug 这个迁移期兼容缝（老测试和旧调用会替换它）。"""
+    ps = getattr(tk, "platforms", None)
+    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip() if ps else ""
+    ref = ps.network_ref(url) if ps else None
+    if ref is not None: return ref.slug if platform is None or ref.platform == platform.name else ""
+    return tk.github_slug(repo)
+
+
+def pick(tk, m, event, payload, kind=""):
     """这个事件要不要评。返回 (说明, 跳过的原因)：说明是 {slug, number, head, base_ref, title, url, author, action, from（评哪个提交之后的，空是全部）, why_full}。"""
-    if event != "pull_request" or not isinstance(payload, dict): return None, "不是合并请求事件"
-    if payload.get("action") not in ACTIONS: return None, f"动作 {payload.get('action')} 不评（只评 {'、'.join(ACTIONS)}）"
-    pr, repo = payload.get("pull_request") or {}, payload.get("repository") or {}
-    slug = str(repo.get("full_name") or "")
-    mine = tk.github_slug(m.get("repo") or "")
+    platform, ev = _event(tk, kind, payload, event)
+    if ev is None: return None, "不是合并请求事件"
+    if ev.action not in ACTIONS: return None, f"动作 {ev.action} 不评（只评 {'、'.join(ACTIONS)}）"
+    slug = str(ev.slug or "")
+    mine = _mine_slug(tk, m.get("repo") or "", platform)
     if not slug or not mine or slug.lower() != mine.lower(): return None, f"合并请求在 {slug or '?'}，不是这个评审成员的仓库（{mine or '没有 GitHub 远端'}）"
-    user = pr.get("user") or {}
     c = _cfg(tk)
-    hd = pr.get("head") or {}
-    mine_repo = str((hd.get("repo") or {}).get("full_name") or "")
-    if str(hd.get("ref") or "").startswith(BOT_BRANCH) and mine_repo.lower() == slug.lower() and c.get("skip_bots", True):   # 只认本仓库里的分支：别人 fork 里起个 bot/ 的名字躲不掉评审
-        return None, f"实例自己的任务分支（{hd.get('ref')}）开的合并请求"
-    if pr.get("draft") and c.get("skip_drafts", True): return None, "草稿合并请求（改成可评审时会收到 ready_for_review）"
-    if (user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]")) and c.get("skip_bots", True): return None, f"机器人（{user.get('login')}）发的合并请求"
-    try: n = int(payload.get("number") or pr.get("number"))
+    if str(ev.head_ref or "").startswith(BOT_BRANCH) and str(ev.head_repo or "").lower() == slug.lower() and c.get("skip_bots", True):   # 只认本仓库里的分支：别人 fork 里起个 bot/ 的名字躲不掉评审
+        return None, f"实例自己的任务分支（{ev.head_ref}）开的合并请求"
+    if ev.draft and c.get("skip_drafts", True): return None, "草稿合并请求（改成可评审时会收到 ready_for_review）"
+    if ev.bot and c.get("skip_bots", True): return None, f"机器人（{ev.author}）发的合并请求"
+    try: n = int(ev.number)
     except (TypeError, ValueError): return None, "没有合并请求编号"
-    head = str((pr.get("head") or {}).get("sha") or "")
+    head = str(ev.head or "")
     if not re.fullmatch(r"[0-9a-f]{7,64}", head): return None, "没有提交号"
-    base_ref = str((pr.get("base") or {}).get("ref") or "main")
+    base_ref = str(ev.base_ref or "main")
     if not re.fullmatch(r"[\w][\w./-]{0,99}", base_ref) or ".." in base_ref: return None, "目标分支的名字认不得"   # 进任务书和 git 参数的，只认普通分支名
     key = f"{slug}#{n}"
     seen = load(tk).get(key) or {}
     frm = seen.get("head") or ""
     if frm == head: return None, "这个提交已经评过了"
     return {"slug": slug, "number": n, "head": head, "base_ref": base_ref, "from": frm if re.fullmatch(r"[0-9a-f]{7,64}", frm) else "",
-            "title": re.sub(r"\s+", " ", str(pr.get("title") or ""))[:120], "url": f"https://github.com/{slug}/pull/{n}", "author": str(user.get("login") or "")[:60],
-            "body": str(pr.get("body") or "")[:PR_BODY_CAP],
-            "action": payload["action"], "key": key}, ""
+            "platform": platform.name if platform else "", "ref": platform.review_ref(n) if platform else "",
+            "title": re.sub(r"\s+", " ", str(ev.title or ""))[:120], "url": str(ev.url or ""), "author": str(ev.author or "")[:60],
+            "body": str(ev.body or "")[:PR_BODY_CAP],
+            "action": ev.action, "key": key}, ""
+
+
+def _spec_platform(tk, spec):
+    """spec 记的平台；升级前留下的 pending 没有这个键时，取当前唯一声明评审事件能力的平台。"""
+    p = _review_platform(tk, spec.get("platform") or "")
+    if p: return p
+    ps = getattr(tk, "platforms", None)
+    for name in (ps.PLATFORMS if ps else ()):
+        p = _review_platform(tk, name)
+        if p: return p
+    return None
 
 
 def fetch(tk, repo, spec):
     """把合并请求的最新提交拉到主仓库的 origin/pr/<号>（任务的工作区从它切出来）；增量的起点拉不到（强推过）就改成评全部。返回 (实际的提交, 出错原因)。"""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     n = spec["number"]
-    try: r = subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin", f"+refs/pull/{n}/head:refs/remotes/origin/pr/{n}"], capture_output=True, text=True, timeout=180, env=env, stdin=subprocess.DEVNULL)
+    platform = _spec_platform(tk, spec)
+    remote_ref = spec.get("ref") or (platform.review_ref(n) if platform else "")
+    if not remote_ref: return "", tk.tr("review.no_remote_ref")
+    try: r = subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin", f"+{remote_ref}:refs/remotes/origin/pr/{n}"], capture_output=True, text=True, timeout=180, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e: return "", f"拉合并请求失败（{type(e).__name__}）"
     if r.returncode: return "", "拉合并请求失败：" + r.stderr.strip()[-200:]
     b = spec["base_ref"]   # 评整个合并请求要和目标分支比：目标分支也更新一下（拉不到不碍事，用本地已有的）
@@ -174,7 +225,8 @@ def fire(tk, w, m, source, info, body, idem="", alert=None):
     成员本身开不了工时，经 alert 用现有的主人私聊提醒通道说一次；同一原因一小时内不刷屏。"""
     try: payload = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError: payload = None
-    spec, why = pick(tk, m, info.get("event") or "", payload)
+    src = (tk._mod("webhook").conf(tk.CFG, tk.ROOT).get("sources") or {}).get(source) or {}
+    spec, why = pick(tk, m, info.get("event") or "", payload, kind=src.get("kind") or "")
     if not spec: tk.decide("评审跳过", member=m["name"], source=source, why=why); return None
     r = start(tk, m, spec, w.get("origin") or {}, idem)
     why = getattr(r, "why", "")

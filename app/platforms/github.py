@@ -6,10 +6,12 @@ Pos:    app/platforms/ 的平台适配器。建合并请求、查合并状态由
         这里不自己按 PATH 找 gh：命令由这里拼，进程由调用方给的执行器起
 """
 
+import hashlib
+import hmac
 import json
 import re
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent
+from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -18,20 +20,16 @@ REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github
 MIRROR = re.compile(r"^(?:file://)?(?:.*/)?github\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 
 
-def _is_local(text):
-    """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
-    return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
-
-
 class GitHubPlatform(Platform):
     name = "github"
+    host = "github.com"
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
                 review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True)
 
     def parse_remote(self, url):
         text = str(url or "").strip()
-        m = REMOTE.match(text) or (MIRROR.match(text) if _is_local(text) else None)
+        m = REMOTE.match(text) or (MIRROR.match(text) if is_local(text) else None)
         if not m: return None
         path = m.group(1).strip("/")
         if path.endswith(".git"): path = path[:-4]
@@ -84,8 +82,20 @@ class GitHubPlatform(Platform):
         if any(p.get("headRefOid") == tip for p in prs): return "merged"
         return "stale" if prs else "none"
 
-    def review_event(self, kind, payload):
+    def webhook_verify(self, headers, body, secret):
+        """GitHub webhook：X-Hub-Signature-256 签正文；投递号和事件名取 X-GitHub-*。"""
+        h = {str(k).lower(): v for k, v in (headers or {}).items()}
+        expect = b"sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest().encode()
+        # 两边都按字节比：字符串的 compare_digest 遇到非 ASCII 字符会抛 TypeError，请求就断了连接、不进限流
+        if not hmac.compare_digest(str(h.get("x-hub-signature-256", "") or "").encode(), expect):
+            return "bad", tr("zh", "webhook.bad_signature")
+        did = h.get("x-github-delivery", "")
+        if not did: return "bad", tr("zh", "webhook.no_delivery")
+        return "ok", {"delivery": did, "event": h.get("x-github-event", "")}
+
+    def review_event(self, kind, payload, event=None):
         if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None
+        if event is not None and str(event) != "pull_request": return None   # 给了 webhook 的事件名就只认 pull_request：缺失、为空都不评
         pr = payload.get("pull_request") or {}
         repo = payload.get("repository") or {}
         slug = str(repo.get("full_name") or "")
@@ -102,8 +112,13 @@ class GitHubPlatform(Platform):
                            title=str(pr.get("title") or ""),
                            url=("https://github.com/" + slug + "/pull/" + str(number)) if slug and number else "",
                            author=login, head=str(head.get("sha") or ""), head_ref=str(head.get("ref") or ""),
-                           base_ref=str(base.get("ref") or ""), draft=bool(pr.get("draft")),
+                           head_repo=str((head.get("repo") or {}).get("full_name") or ""),
+                           base_ref=str(base.get("ref") or ""), body=str(pr.get("body") or ""),
+                           draft=bool(pr.get("draft")),
                            bot=user.get("type") == "Bot" or login.endswith("[bot]"), payload=payload)
+
+    def review_ref(self, number):
+        return f"refs/pull/{int(number)}/head"
 
     def review_action(self, event):
         """评审评论动作的模板和参数形状；登记与否由实例 actions/ 决定。"""

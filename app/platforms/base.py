@@ -1,11 +1,17 @@
 """代码平台登记表的中立模型、能力表和 Platform 基类。
 
 Input:  平台适配器解析出来的远端地址、实例配置、合并请求和评审事件参数
-Output: RepoRef / MergeRequest / ReviewEvent / Caps 数据模型，Platform 的默认接口
+Output: RepoRef / MergeRequest / ReviewEvent / Caps 数据模型，Platform 的默认接口，判一个地址是不是本地路径的 is_local
 Pos:    app/platforms/ 的地基。模型是数据，不带凭据；平台适配器各自实现真正的 API 或 CLI 细节
 """
 
 from dataclasses import dataclass
+import re
+
+
+def is_local(text):
+    """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法（file:// 也算本地）。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
+    return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
 
 
 @dataclass(frozen=True)
@@ -69,7 +75,9 @@ class ReviewEvent:
     author: str = ""
     head: str = ""
     head_ref: str = ""
+    head_repo: str = ""
     base_ref: str = ""
+    body: str = ""
     draft: bool = False
     bot: bool = False
     payload: object = None
@@ -99,6 +107,7 @@ class Platform:
     （凭据路径、接口地址）。平台用不着的参数照收不误，调用方就不用按平台分支。"""
 
     name = ""
+    host = ""
     label = ""
     caps = Caps()
 
@@ -114,6 +123,10 @@ class Platform:
     def credential_paths(self, cfg):
         return []
 
+    def webhook_verify(self, headers, body, secret):
+        """验这个平台自己的 webhook 签名。返回 ("ok", {"delivery", "event"}) 或 ("bad", 原因)；None 是平台没有 webhook 验法。"""
+        return None
+
     def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         raise NotImplementedError(self.name or self.__class__.__name__)
 
@@ -128,8 +141,14 @@ class Platform:
         answer = self.merged_answer(repo, branch, tip, run=run, cwd=cwd)
         return None if answer is None else answer == "merged"
 
-    def review_event(self, kind, payload):
+    def review_event(self, kind, payload, event=None):
+        """平台原始的事件 → 归一后的评审事件；不是这个平台的合并请求事件返回 None。
+        event 是 webhook 带的事件名：给了（哪怕是空串）就只认这个平台的合并请求事件，没给（None）不判类型、只看正文的形状。"""
         return None
+
+    def review_ref(self, number):
+        """这个平台的合并请求头在远端叫什么 ref；没有评审事件能力的平台是空串。"""
+        return ""
 
     def review_action(self, event):
         return {}
