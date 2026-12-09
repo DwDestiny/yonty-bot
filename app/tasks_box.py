@@ -243,17 +243,17 @@ def attach_inherit(parent, t):
 
 def _attach_exclude(wt, rel):
     """把工作树里的 _tmp/<附件目录>/ 写进这个工作树自己的 info/exclude：成员 git add . 时不把附件加进索引（它是材料，不进版本库）。
-    位置问 git（rev-parse --git-path info/exclude：worktree 的在 .git/worktrees/<名字>/info/ 下，不跟主仓库共用一份）；已经有这一行不重写。
-    逐级确认父目录后原子写（wfpath.write_atomic）：工作树里的 .git 是成员写得着的地方，不跟着软链写。写不进去不算附件没拷成。"""
+    位置问 git（rev-parse --git-path info/exclude）；已经有这一行不重写。逐级确认父目录后原子写（wfpath.write_atomic）：工作树里的 .git 是成员写得着的地方，不跟着软链写。
+    返回写不成的原因（写好了是空串），写的时候出的错照常抛：都由 attach_stage 记进决策日志，不悄悄算附件拷成了。"""
     line = "/".join(rel) + "/"
     r = tk.git(wt, "rev-parse", "--git-path", "info/exclude")
-    if r.returncode != 0 or not r.stdout.strip(): return
-    path = os.path.realpath(os.path.join(wt, r.stdout.strip()) if not os.path.isabs(r.stdout.strip()) else r.stdout.strip())
-    try: old = fsio.read(path)
-    except OSError: old = b""
-    if line.encode("utf-8") in old.splitlines(): return
-    try: wfpath.write_atomic(path, old + (b"" if not old or old.endswith(b"\n") else b"\n") + line.encode("utf-8") + b"\n", create_parent=True)
-    except (OSError, ValueError): pass
+    if r.returncode != 0 or not r.stdout.strip(): return "git rev-parse --git-path info/exclude failed: " + (r.stderr.strip() or "git printed no path")[-200:]
+    p = r.stdout.strip()
+    path = os.path.realpath(p if os.path.isabs(p) else os.path.join(wt, p))
+    old = fsio.read(path) if os.path.lexists(path) else b""
+    if line.encode("utf-8") in old.splitlines(): return ""
+    wfpath.write_atomic(path, old + (b"" if not old or old.endswith(b"\n") else b"\n") + line.encode("utf-8") + b"\n", create_parent=True)
+    return ""
 
 
 def attach_stage(t):
@@ -268,7 +268,9 @@ def attach_stage(t):
     try: rfd = wfpath.root_fd_of(tk._rp(t["worktree"]))   # 工作树根按真实路径开：它上面的软链是服务自己建工作树时就有的，不算；往下的一级都不跟
     except OSError: return [], [os.path.basename(s) for s in srcs]
     try:
-        _attach_exclude(t["worktree"], rel)
+        try: why = _attach_exclude(t["worktree"], rel)
+        except (OSError, ValueError) as x: why = f"{type(x).__name__}: {x}"   # 排除没写进去不算附件没拷成，但也不吞：原因记进决策日志
+        if why: tk.decide("attach_exclude", task=tk.ref(t), why=why)
         out, bad = [], []
         for s in srcs:
             name = os.path.basename(s)
