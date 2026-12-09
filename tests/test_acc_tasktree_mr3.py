@@ -602,5 +602,57 @@ class HandoffNeedMatrixTest(Base):
         self.assertEqual(self.roots(), [], '拒收了就没有根')
 
 
+class ExplicitSignalsTest(Base):
+    """句 12：明确信号各落各的，落点形状也对。【E12、T1、T2、T3】"""
+
+    def test_a_task_ref_in_the_middle_of_the_sentence_goes_to_that_node_and_its_adds(self):
+        """句子里任何位置有 短名#N：整句进 N，N 不是根时原话存 N 的 adds（cls=需求）。"""
+        root, node = self.handoff_root()
+        node = self.start(node)
+        words = f'请照这个办，{self.ref(node)} 验证码改用阿里云'
+        nstreams = len(self.e.streams)
+        self.ask(words, mid='om_signal_ref_middle')
+        rows = [x for x in self.inbox(node['id']) if x.get('text') == words]
+        self.assertEqual(len(rows), 1, f'整句逐字进 N 的收件箱：{self.inbox(node["id"])!r}')
+        adds = [x for x in (self.records()[node['id']].get('adds') or []) if x.get('text') == words]
+        self.assertEqual(len(adds), 1, f'原话存 N 的 adds：{self.records()[node["id"]].get("adds")!r}')
+        self.assertEqual(adds[0].get('cls'), '需求')
+        self.assertFalse(self.origin_row(root, words), '点到节点的原话不另存一份到根')
+        self.assertEqual(len(self.e.streams), nstreams, '明确信号不进主控')
+
+    def test_upper_instruct_goes_to_the_pointed_nodes_adds(self):
+        """上级 instruct 短名#N：进 N 的 adds，cls=指令。"""
+        root, node = self.handoff_root()
+        child = self.start(self.child(node, title='改验证码'))
+        r = self.as_task(node['id'], 'instruct', '--task', self.ref(child), input='按方案二办')
+        self.assertTrue(last_json(r).get('ok'), '上级 instruct 要办得成：' + (r.stdout + r.stderr)[-300:])
+        adds = [x for x in (self.records()[child['id']].get('adds') or []) if x.get('text') == '按方案二办']
+        self.assertEqual(len(adds), 1, f'instruct 的原话进 adds：{self.records()[child["id"]].get("adds")!r}')
+        self.assertEqual(adds[0].get('cls'), '指令')
+
+    def test_handoff_need_existing_root_records_the_words_on_that_root(self):
+        """handoff --need 短名#R1：H 话记到 R1 的 need.origin，不收 --title。"""
+        root, node = self.handoff_root()
+        words = '再补一个扫码登录'
+        self.script([('我理解你是要补扫码登录', [(['handoff', '--to', LEAD, '--need', self.ref(root)], '')])])
+        self.ask(words, mid='om_signal_handoff_need')
+        self.assertTrue(last_json(self.outs[-1]).get('ok'), '--need 短名#R 不带 --title 要办成：' + (self.outs[-1].stdout + self.outs[-1].stderr)[-300:])
+        hit = self.origin_row(root, words)
+        self.assertEqual(len(hit), 1, f'原话记到 R1：{self.origins(root)!r}')
+        self.assertEqual(hit[0].get('n'), 2)
+
+    def test_words_without_signals_are_not_attributed_by_active_nodes_or_a_recent_round(self):
+        """H 话：X 的活节点都在 R1 下、30 分钟内刚做完一轮都不是信号；主控不定就不许服务自己挑 R1。"""
+        root, node = self.handoff_root()
+        self.finish(node)
+        words = '再补一个扫码登录'
+        turns = self.script([('我理解了', [])])
+        nstreams = len(self.e.streams)
+        self.ask(words, mid='om_signal_h_not_inference')
+        self.assertGreater(len(self.e.streams), nstreams, 'H 话要进主控')
+        self.assertFalse(self.origin_row(root, words), '服务不许按活节点或最近一轮自己挑 R1')
+        self.assertFalse(any(x.get('text') == words for x in self.inbox(node['id'])), '主控没定前不进那个节点的收件箱')
+
+
 if __name__ == '__main__':
     unittest.main()
