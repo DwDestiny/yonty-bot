@@ -1378,5 +1378,44 @@ class HistoryTest(Base):
         self.assertIn('history', self.t.ops.help_text()); self.assertIn('自己名下的任务', self.t.members.docs(self.t._me(), 'history'))
 
 
+class AgentSwitchNoteTest(Base):
+    """线上热修：成员换智能体以后，新会话看不到它以前的对话。换的时候服务给这个成员的留言箱写一条交接（几点起从哪家换成哪家、
+    换之前的对话用 tasks.py history 查、最近几件任务的编号），下一次开工的提示带上，带过一次就清；没换不写。"""
+
+    def test_switch_writes_handover_note_that_next_start_carries(self):
+        m = self.add('Max', template='调研', line='X运营', kind='常驻')
+        a = self.e.task(member=m['name'], thing='旧活', title='旧活一', status='done')
+        self.t.update(a['id'], _force=True, agent='agy', tried_agents=['agy'])
+        agy, claude = (self.t.agents.AGENTS[n].label for n in ('agy', 'claude'))
+        unread = lambda: self.M.mail_unread(self.me, m['name'])
+        self.assertEqual(unread(), [])
+        ok, msg = self.cmd('member', do='set', name='Max', agent='claude')
+        self.assertTrue(ok, msg); self.assertEqual(unread(), [])   # 本来就是 Claude：没换，不写
+        ok, msg = self.cmd('member', do='set', name='Max', agent='agy')
+        self.assertTrue(ok, msg)
+        n = unread(); self.assertEqual(len(n), 1)
+        self.assertIn(f'起从 {claude} 换成 {agy}；换之前的对话用 tasks.py history 查。你最近的任务：{self.t.ref(a)}', n[0]['text'])
+        ok, msg = self.cmd('member', do='set', name='Max', model='x')   # 只改模型：不写
+        self.assertFalse(ok); self.assertEqual(len(unread()), 1)
+        ok, msg = self.M.set_model_owner(self.me, 'Max', 'claude', 'opus')   # 主人的 /model 换回 Claude：也写
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(unread()), 2); self.assertIn(f'起从 {agy} 换成 {claude}；', unread()[1]['text'])
+        self.assertIn(self.t.ref(a), unread()[1]['text'])
+        run = self.e.task(member=m['name'], thing='旧活', title='新活', status='running')
+        seen = []
+        prompt = self.t.mail_prompt(run, seen)   # 开工提示里带上，带过的编号记下
+        self.assertEqual(prompt.count('换之前的对话用 tasks.py history 查'), 2); self.assertEqual(prompt.count('[留言箱]'), 1)
+        self.assertEqual(sorted(seen), sorted(x['n'] for x in unread()))
+        self.t.mail_seen(run, seen); self.assertEqual(unread(), [])   # 这一轮出了结果：标已读，下次开工不再带
+        self.assertEqual(self.t.mail_prompt(run, []), '')
+
+    def test_member_with_no_tasks_gets_note_without_refs(self):
+        m = self.add('Bo')
+        ok, msg = self.cmd('member', do='set', name='Bo', agent='agy')
+        self.assertTrue(ok, msg)
+        self.assertTrue(unread := self.M.mail_unread(self.me, m['name']))
+        self.assertTrue(unread[0]['text'].endswith('你最近的任务：（还没有）'), unread[0]['text'])
+
+
 if __name__ == '__main__':
     unittest.main()

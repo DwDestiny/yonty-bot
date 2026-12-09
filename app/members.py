@@ -1505,6 +1505,19 @@ def bind_line(tk, m, line, kind, goal=""):
     return True, tk.tr("line.bound", kind=kind, line=line)
 
 
+def agent_switch_note(tk, m, before):
+    """成员的智能体换了（member --do set --agent、主人的 /model）：新会话看不到换之前的对话。给这个成员的留言箱写一条交接：
+    几点起从哪家换成哪家、换之前的对话用 tasks.py history 查、最近几件任务的编号。留言在下一次开工的提示里带上（tasks_run.mail_prompt），带过一次就不再带。
+    没换（前后是同一家）不写。返回留言编号，没写返回 0。"""
+    after = m.get("agent") or "claude"
+    if before == after: return 0
+    recent = sorted((x for x in tk.all_tasks() if x.get("member") == m["name"]), key=lambda x: x.get("created") or 0, reverse=True)[:5]
+    label = lambda n: getattr(tk.agents.AGENTS.get(n), "label", None) or ("Claude" if n == "claude" else str(n))
+    text = tk.tr("member.switch_note", at=tk.tzfmt("%m-%d %H:%M"), old=label(before), new=label(after),
+                 refs="、".join(tk.ref(x) for x in recent) or tk.tr("member.switch_note_none"))
+    return mail_add(tk, m["name"], tk.tr("member.switch_note_who"), text, idem=f"agent-switch:{m.get('updated')}")
+
+
 def set_model_owner(tk, name, agent, model, effort=""):
     """主人亲手发的 /model <成员名> <智能体> <模型> [思考档]：服务直接改成员档案，不经过模型。
     这里才是按模型标价的付费或价格未知模型的合法来源；模型必须在当前清单（不能自动发现的：实例配置列得出的模型）里。"""
@@ -1541,6 +1554,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
     cur = patch(tk, m["name"], **ch, updated=time.time())
     if not cur or cur.get("status") != "active": return False, missing(tk, name)
     tk.decide("主人定成员模型", member=m["name"], agent=ag, model=want, by="主人斜杠命令")
+    agent_switch_note(tk, cur, m.get("agent") or "claude")
     return True, f"成员 {display(cur)} 定下了 {label_after}。这条是主人本人发的斜杠命令，服务直接改了档案。"
 
 
@@ -1552,7 +1566,7 @@ def set_(tk, req, ctx):
     caller = (ctx.get("caller") or "").strip()
     cm = get(tk, caller) if caller else None
     if caller and not (can_lead(tk, cm) and in_scope(tk, caller, m["name"])): return False, f"{display(m)} 不是你的下级（只能改自己建的下级和它们的下级）"
-    ch, notes = {}, []
+    before, ch, notes = m.get("agent") or "claude", {}, []   # 换之前的智能体：换了要给成员写交接
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, "Agent 只能是 " + agent_names(tk)
@@ -1604,6 +1618,7 @@ def set_(tk, req, ctx):
     if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
     m = patch(tk, m["name"], **ch, updated=time.time()) or m
     tk.decide("改成员", member=m["name"], fields=",".join(ch), by=ctx.get("by", ""))
+    agent_switch_note(tk, m, before)
     if "perms" in ch:
         msg = tk.tr("members.set.done", name=display(m), fields="、".join(ch))
         live = [k for k in LIVE_SCOPE_KEYS if req.get(k)]
