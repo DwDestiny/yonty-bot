@@ -1374,6 +1374,7 @@ def redo_node(t, why="", who="", to=""):
     if e: return None, e
     fields = {k: copy.deepcopy(t[k]) for k in REDO_COPY if k in t and t[k] is not None}   # 空串照抄（verify="" 就还是空验证），只有没这个字段的才不带
     fields.update(status="approved", redo_of=t["id"], tree=dict(t.get("tree") or {}), prior=_prior_of(t), redo_why="：".join(x for x in (who, why) if x))
+    old_sc = _read_scope(t["scope"]) if to and t.get("scope") and t.get("scope_kind") == "member" else None   # 来自旧成员的那份先读出来：读不出来就在建新节点以前拒
     if to:   # 换人：任务自带的范围原样带给新成员（不属于哪一个成员，不按新成员放宽；来自旧成员的那份建好新节点以后取交，见 _narrowed_scope）
         m = members.get(_me(), to) or {"name": to}
         fields["member"] = m["name"]
@@ -1384,7 +1385,7 @@ def redo_node(t, why="", who="", to=""):
     if adds: fields["adds"] = adds
     new = create(**fields)
     update(t["id"], _touch=False, superseded_by=new["id"])
-    return redo_returns(t, _narrowed_scope(t, load(new["id"])) if to else load(new["id"])), ""
+    return redo_returns(t, _narrowed_scope(old_sc, load(new["id"])) if to else load(new["id"])), ""
 
 
 def redo_returns(t, new):
@@ -1460,11 +1461,11 @@ def task_own_scope(t):
 
 
 def _read_scope(p):
-    """读一份范围文件成对象；读不了、不是对象返回 None。"""
-    try:
-        with open(p or "", encoding="utf-8") as f: sc = json.load(f)
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError): return None
-    return sc if isinstance(sc, dict) else None
+    """读一份范围文件成对象（换人时给权限范围取交用）。读不了、坏了、不是对象就按拒绝处理（members.scope.denied，调用方失败关闭）：
+    读不出原来那份就没法取交，掉回按新成员算的那份等于放宽权限。"""
+    sc, why = members._scope_object(p)
+    if why: members._scope_refuse(_me(), why)
+    return sc
 
 
 def _scope_meet(old, new, agent=""):
@@ -1494,28 +1495,24 @@ def _swap_scope(t, kv, agent):
     任务自带的范围（scope_kind=task）不属于哪一个成员：原样保留，记录上的 scope、scope_kind、scope_profile 和冻结副本里的能力、读路径都不动，只把交集对的成员
     （scope_member）换成新成员——effective_scope 拿这份跟新成员当前已批的范围取交，只会更窄。按新成员算出来的范围字段从这里撤掉，冻结副本也就不会被它覆盖。
     范围来自旧成员的（scope_kind=member）才按新成员重算，并且跟原来那份冻结副本取交（_scope_meet），不比原来宽。
-    原来没带范围、旧副本读不出来、升级前没记 scope_kind 的照 kv 给的（按新成员算）。"""
-    if not t.get("scope"): return
+    原来没带范围、升级前没记 scope_kind 的、只为搭沙箱写的照 kv 给的（按新成员算）；旧副本读不出来就拒，不放宽。"""
+    if not t.get("scope") or not (task_own_scope(t) or t.get("scope_kind") == "member"): return
     old = _read_scope(t["scope"])
-    if not isinstance(old, dict): return
     if task_own_scope(t):
         for k in ("scope", "scope_kind", "scope_profile"): kv.pop(k, None)
         kv["scope_member"] = kv.get("member") or t.get("member") or ""
         return
-    if t.get("scope_kind") != "member" or not isinstance(_read_scope(kv.get("scope") or ""), dict): return
-    out = _scope_meet(old, _read_scope(kv.get("scope") or ""), agent)
+    out = _scope_meet(old, _read_scope(kv["scope"]), agent)
     p = os.path.join(tdir(t["id"]), os.path.basename(kv["scope"]))
     fsio.write(p, json.dumps(out, ensure_ascii=False))
     kv.update(scope=p, scope_kind="member", scope_profile="default" if out.get("profile") == "default" else "")
 
 
-def _narrowed_scope(old, new):
-    """开了工的换人按重做建好新节点以后：新节点按新成员算出来的那份跟旧节点原来那份取交（只有范围来自旧成员的才取交；任务自带的 redo_node 已经原样带给新节点）。
-    就地改新节点目录里那份冻结副本和 scope_profile，返回改后的新节点。"""
-    if old.get("scope_kind") != "member" or not new or not new.get("scope"): return new
-    a, b = _read_scope(old["scope"]), _read_scope(new["scope"])
-    if not isinstance(a, dict) or not isinstance(b, dict): return new
-    out = _scope_meet(a, b, new.get("agent"))
+def _narrowed_scope(old_sc, new):
+    """开了工的换人按重做建好新节点以后：新节点按新成员算出来的那份跟旧节点原来那份（old_sc，建新节点以前读出来的）取交。
+    只有范围来自旧成员的才取交，没带 old_sc 就是不取；任务自带的 redo_node 已经原样带给新节点。就地改新节点目录里那份冻结副本和 scope_profile，返回改后的新节点。"""
+    if not old_sc or not new or not new.get("scope"): return new
+    out = _scope_meet(old_sc, _read_scope(new["scope"]), new.get("agent"))
     fsio.write(new["scope"], json.dumps(out, ensure_ascii=False))
     return update(new["id"], _touch=False, scope_profile="default" if out.get("profile") == "default" else "")
 
