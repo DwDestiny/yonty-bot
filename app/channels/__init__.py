@@ -119,3 +119,8 @@ def start(stopping):
 def text_of(q):
     """提问的文字版（退化用）。"""
     return question_text(q)
+
+
+def card_ui():
+    """迁移期做飞书卡片界面的渠道对象；桥上的旧公开名字经它一行转发。"""
+    return get("feishu")

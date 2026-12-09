@@ -34,6 +34,7 @@ class FakeChannel(Channel):
         self._questions = {}
         self._n = 0
         self._wrapped = {}
+        self._chat_types = {}
         self.transport = Transport()
 
     @property
@@ -97,16 +98,24 @@ class FakeChannel(Channel):
         if handle:
             self._entry("thinking_off", msg.get("chat_id", ""), "", None, message_id=msg.get("message_id", ""), handle=handle)
 
+    def can_card(self, q):
+        if not super().can_card(q): return False
+        if q.get("kind") == "agents_update" and not q.get("options"): return False
+        return True
+
     def ask(self, q, to, key=None):
         to = self._question_target(to)
         if not self.caps.cards:
+            if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
             return super().ask(q, to, key=key)
-        if not self._would_send(): return {"how": "failed", "mid": None, "channel": self.name}
-        mid = self._mid()
-        self._questions[mid] = {"question": dict(q), "to": dict(to)}
-        self._entry("ask", to.get("chat_id") or to.get("user_id") or "", q.get("title", ""), key,
-                    message_id=mid, question=dict(q))
-        return {"how": "card", "mid": mid, "channel": self.name}
+        if self._would_send():
+            mid = self._mid()
+            self._questions[mid] = {"question": dict(q), "to": dict(to)}
+            self._entry("ask", to.get("chat_id") or to.get("user_id") or "", q.get("title", ""), key,
+                        message_id=mid, question=dict(q))
+            return {"how": "card", "mid": mid, "channel": self.name}
+        if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
+        return super().ask(q, to, key=key)
 
     def resolve(self, q, mid, state_line):
         if not self.caps.card_update: return False
@@ -127,6 +136,7 @@ class FakeChannel(Channel):
                "message_id": "fake_in_" + uuid.uuid4().hex[:10], "create_time": str(int(time.time() * 1000)),
                "message_type": "text", "mentions": extra.pop("mentions", [])}
         msg.update(extra)
+        self._chat_types[chat] = chat_type
         self._attach_host()
         self.host.dispatch(msg)
         return msg
@@ -162,19 +172,6 @@ class FakeChannel(Channel):
         is_owner._fake_channel_wrap = True
         self._wrap("is_owner", is_owner)
 
-        def card_handle(ev):
-            inner = getattr(card_handle, "_fake_channel_inner")
-            if ev.get("channel") == self.name:
-                ev = dict(ev)
-                who = ev.get("operator_id") or ""
-                if self.owner_id and who == self.owner_id:
-                    ev["operator_id"] = getattr(host, "OWNER_OPEN_ID", "")
-                    ev["_fake_owner_mapped"] = True
-                elif who == getattr(host, "OWNER_OPEN_ID", "") and not ev.get("_fake_owner_mapped"):
-                    ev["operator_id"] = "fake_user"
-            return inner(ev)
-        card_handle._fake_channel_wrap = True
-        self._wrap("card_handle", card_handle)
 
 
     # ---------- 整进程隔离 ----------
@@ -244,6 +241,10 @@ class FakeChannel(Channel):
         options = q.get("options") or []
         if isinstance(option, int) and 1 <= option <= len(options):
             return dict((options[option - 1] or {}).get("value") or {})
+        if q.get("kind") == "perm" and isinstance(q.get("data"), dict) and isinstance(option, int):
+            x = q["data"]
+            choices = ["once"] + (["always"] if x.get("can_always") else []) + ["deny"]
+            if 1 <= option <= len(choices): return {"perm": x["id"], "c": choices[option - 1], "n": x.get("nonce", "")}
         return {}
 
     def click(self, mid, option=1, by=None, chat=None):
@@ -258,6 +259,15 @@ class FakeChannel(Channel):
               "message_id": mid, "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True)}
         self.host.card_handle(ev)
         return ev
+
+    def chat_is_private(self, chat_id):
+        if chat_id in self._chat_types: return self._chat_types[chat_id] == "p2p"
+        if chat_id and chat_id == self.owner_id: return True
+        return any((q.get("to") or {}).get("user_id") == chat_id for q in self._questions.values())
+
+    def card_handle(self, ev):
+        """假 IM 的点击和飞书走同一份核对；实现放在卡片界面所在的渠道模块里。"""
+        return self.host.channels.card_ui().card_handle(ev)
 
     def send_result(self, ref, ok=True, error=""):
         ev = {"type": "sent", "ref": ref, "ok": ok}

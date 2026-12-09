@@ -1,13 +1,33 @@
-"""飞书渠道对象：能力表，回复、往会话发、私聊主人、表情回应的实现。
+"""飞书渠道对象：能力表，回复、往会话发、私聊主人、表情回应，以及卡片 JSON 拼装、菜单和按钮回调。
 
-Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；给人看的文字取 host.tasks.tr
-Output: FeishuChannel
+Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；菜单和按钮事件已经归一成字典；
+        给人看的文字取 host.tasks.tr
+Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
-        往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口
+        往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支
 """
 
-from .base import Caps, Channel
+import json
+import secrets
+import time
+
+from .base import Caps, Channel, question_text
+
+# “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
+# 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
+MENU_GROUPS = (("看事情", {"/todo": "待办", "/tasks": "任务", "/schedules": "定时任务", "/status": "状态"}),
+               ("看人和项目", {"/members": "成员", "/projects": "项目", "/team": "团队"}),
+               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/agents": "程序版本", "/help": "全部命令"}))
+MENU = {k: v for _, g in MENU_GROUPS for k, v in g.items()}
+MENU_OTHERS = ("/tasks", "/help")   # 不是主人看到的
+MENU_KEYS = ("members", "projects", "todo", "tasks", "more")
+BTN_MAX, BTN_PER_ROW, FLEX = 6, 3, "flow"   # 按钮名字数上限；一排最多几个；窄屏的排法
+ROSTER_MAX = 40       # 一张卡片最多放几个成员（项目）；超出改发文字
+ROSTER_FULL = 12      # 不超过这么多个时每人写全；再多就每人一行
+CARD_BYTES = 25000    # 飞书卡片整体约 30KB 上限：拼出来超过这个数也改发文字
+TEXT_MAX = 2800       # 卡片里放文字的上限
+PERM_CARD_CHARS = 6000   # 权限卡片正文超过这个数发文字，主人要看得到全部
 
 
 class FeishuChannel(Channel):
@@ -51,7 +71,10 @@ class FeishuChannel(Channel):
         return f'<at user_id="{user_id}">{name}</at>'
 
     def chat_is_private(self, chat_id):
-        return bool(self.host._p2p(chat_id))
+        """这个聊天是不是私聊（按钮在群里被点，不能当成主人私聊里的操作）。"""
+        try: info = json.loads(self.host.lark(["im", "chats", "get", "--as", "bot", "--params", json.dumps({"chat_id": chat_id})]).stdout or "{}").get("data") or {}
+        except Exception: info = {}
+        return info.get("chat_mode") == "p2p"
 
     def _text(self, text):
         """飞书回复的正文：空回复换一句提示、不许 @所有人、超长截断（提示接在截断处后面）。"""
@@ -97,28 +120,291 @@ class FeishuChannel(Channel):
     def limit(self, text):
         return self.host.no_at_all(text)
 
+    # ---------- 卡片的基础件 ----------
+    def cards_on(self):
+        """开了卡片（channels.feishu.cards，默认开）、飞书通着、回调的消费进程起来了。"""
+        return bool(self.host.FEISHU_ON and self.host.CHANNELS.get("feishu", {}).get("cards", True) and self.host.CARD_READY["at"])
+
+    def card_btn(self, text, value, kind="default"):
+        """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。"""
+        return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,
+                "behaviors": [{"type": "callback", "value": value}]}
+
+    def btn_rows(self, btns, per=None):
+        """把按钮排成行。所有带按钮的卡片都走它；flow 是窄屏一行放不下时整列换到下一行。"""
+        per = per or BTN_PER_ROW
+        return [{"tag": "column_set", "flex_mode": FLEX, "horizontal_spacing": "small",
+                 "columns": [{"tag": "column", "width": "auto", "elements": [b]} for b in btns[i:i + per]]} for i in range(0, len(btns), per)]
+
+    def _frame(self, title, els, template="blue"):
+        return {"schema": "2.0", "config": {"update_multi": True},
+                "header": {"title": {"tag": "plain_text", "content": title}, "template": template}, "body": {"elements": els}}
+
+    def _fits(self, card):
+        return card if card is not None and len(json.dumps(card, ensure_ascii=False).encode()) <= CARD_BYTES else None
+
+    def _md(self, text, small=False):
+        return dict({"tag": "markdown", "content": text}, **({"text_size": "notation"} if small else {}))
+
+    def _clip(self, text, n=TEXT_MAX):
+        return text if len(text) <= n else text[:n] + "\n……（太长了，用文字命令看全部）"
+
+    def card_send(self, card, open_id=None, chat_id=None):
+        """发一张卡片，返回消息 ID；没发出去返回空。"""
+        to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
+        r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
+        try: return json.loads(r.stdout)["data"]["message_id"]
+        except Exception:
+            self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
+
+    def card_update(self, mid, card):
+        r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
+        ok = getattr(r, "returncode", 1) == 0
+        if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
+        return ok
+
+    # ---------- 提问 ----------
+    def perm_card(self, x, state=""):
+        """权限请求的卡片。state：空是等你定；不然是定了以后的结果一行（按钮去掉；超时的留着按钮能补批）。"""
+        tmpl = {"": "orange", "expired": "grey", "allowed": "green", "denied": "red"}.get(x["status"] if state else "", "blue")
+        body = [{"tag": "markdown", "content": "\n".join(x["lines"]) or " "}]   # 不截：长的 perm_send 改发文字
+        if state: body.append({"tag": "markdown", "content": f"**{state}**"})
+        if not state or x["status"] == "expired":
+            v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
+            btns = [self.card_btn("允许一次", v("once"), "primary")] + ([self.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [self.card_btn("拒绝", v("deny"), "danger")]
+            body.extend(self.btn_rows(btns))
+            tip = f"总是允许：{self.host.tasks._mod('perms').subject_label(self.host.tasks._me(), x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
+            cmd = lambda verb: self.host.tasks.present.approval_cmd(verb, x["id"])
+            tip += f"按钮没反应就回 {cmd('allow')}" + (f"、{cmd('always')}" if x["can_always"] else "") + f" 或 {cmd('deny')}。"
+            body.append({"tag": "markdown", "content": tip, "text_size": "notation"})
+        return {"schema": "2.0", "config": {"update_multi": True},
+                "header": {"title": {"tag": "plain_text", "content": f"权限请求 {x['id']} · {x['kind']}"}, "subtitle": {"tag": "plain_text", "content": x["title"][:60]},
+                           "template": tmpl},
+                "body": {"elements": body}}
+
     def _card(self, q, state_line=""):
+        """一个提问的卡片。权限请求按迁移前的权限卡片逐字节拼；其余提问用中立字段拼。"""
+        if q.get("kind") == "perm" and isinstance(q.get("data"), dict):
+            return self.perm_card(q["data"], state_line)
+        rows = (q.get("data") or {}).get("rows")
+        if q.get("kind") == "members": return self.members_card(rows)
+        if q.get("kind") == "projects": return self.projects_card(rows)
+        if q.get("kind") == "agents_update": return self.agents_view_card(rows)
+        if q.get("kind") == "more": return self.more_card(bool((q.get("data") or {}).get("owner")))
         body = [{"tag": "markdown", "content": "\n".join(q.get("body") or []) or " "}]
         if state_line: body.append({"tag": "markdown", "content": "**" + state_line + "**"})
         if not state_line:
-            body += self.host.btn_rows([self.host.card_btn(x.get("label", ""), x.get("value") or {}, x.get("kind") or "default")
-                                        for x in q.get("options") or []])
+            body += self.btn_rows([self.card_btn(x.get("label", ""), x.get("value") or {}, x.get("kind") or "default")
+                                   for x in q.get("options") or []])
         if q.get("hint"): body.append({"tag": "markdown", "content": q["hint"], "text_size": "notation"})
         template = {"info": "blue", "warn": "orange", "ok": "green", "danger": "red", "neutral": "grey"}.get(q.get("tone"), "blue")
         return {"schema": "2.0", "config": {"update_multi": True},
                 "header": {"title": {"tag": "plain_text", "content": q.get("title", "")}, "template": template},
                 "body": {"elements": body}}
 
+    def question_card(self, q, state_line=""):
+        return self._fits(self._card(q, state_line))
+
+    def can_card(self, q):
+        """这条提问现在能不能发卡片：渠道支持、回调进程在、权限正文和整卡都不超限。"""
+        if not self.caps.cards or not self.cards_on(): return False
+        if q.get("kind") == "perm" and len("\n".join(q.get("body") or [])) > PERM_CARD_CHARS: return False
+        return self.question_card(q) is not None
+
+    def roster_card_companion(self):
+        return True
+
     def ask(self, q, to, key=None):
         to = self._question_target(to)
-        if self.caps.cards and self.host.cards_on():
-            mid = self.host.card_send(self._card(q), open_id=to.get("user_id"), chat_id=to.get("chat_id"))
+        if self.can_card(q):
+            mid = self.card_send(self._card(q), open_id=to.get("user_id"), chat_id=to.get("chat_id"))
             if mid: return {"how": "card", "mid": mid, "channel": self.name}
-        return super().ask(q, to, key=key)
+        if q.get("fallback") is False: return {"how": "failed", "mid": None, "channel": self.name}
+        mid = self._send_text(question_text(q), to, key=key)
+        return {"how": "text" if mid is not False else "failed", "mid": mid if isinstance(mid, str) else None, "channel": self.name}
 
     def resolve(self, q, mid, state_line):
         if not self.caps.card_update: return False
-        return bool(self.host.card_update(mid, self._card(q, state_line)))
+        return bool(self.card_update(mid, self._card(q, state_line)))
+
+    # ---------- 菜单和纯展示卡片 ----------
+    def question_options(self, kind, data=None):
+        """一种展示提问的中立按钮。飞书卡片仍按迁移前的 JSON 拼；fake 这类中立渠道直接把同一份按钮记进提问。"""
+        if kind == "more":
+            owner = bool((data or {}).get("owner"))
+            return [{"label": v, "kind": "default", "value": {"cmd": k}}
+                    for _, g in MENU_GROUPS for k, v in g.items() if owner or k in MENU_OTHERS]
+        rows = (data or {}).get("rows")
+        if kind == "agents_update":
+            rows = self.host.agents_card() if rows is None else rows
+            return [{"label": r["button"], "kind": "primary", "value": {"agent_update": r["name"]}}
+                    for r in rows if r["button"]]
+        if kind == "members":
+            rows = self.host.members_facts() if rows is None else rows
+            return [{"label": "对话", "kind": "primary", "value": {"talk": f["name"]}} for f in rows]
+        if kind == "projects":
+            rows = self.host.projects_facts() if rows is None else rows
+            return [{"label": "找负责人", "kind": "default", "value": {"talk": p["lead_name"]}}
+                    for p in rows if p["lead_name"]]
+        return []
+
+    def more_card(self, owner):
+        """“更多”卡片：现有的无参命令做成按钮，分组排；非主人只有 /tasks 和 /help。"""
+        els = []
+        for name, g in MENU_GROUPS:
+            btns = [self.card_btn(v, {"cmd": k}) for k, v in g.items() if owner or k in MENU_OTHERS]
+            if btns: els += [{"tag": "markdown", "content": f"**{name}**"}] + self.btn_rows(btns)
+        return {"schema": "2.0", "config": {"update_multi": True},
+                "header": {"title": {"tag": "plain_text", "content": "常用命令"}, "template": "blue"},
+                "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
+
+    def agents_view_card(self, rows=None):
+        """“Agent 程序”卡片：有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None。rows 是调用处已经取好的程序清单。"""
+        rows = self.host.agents_card() if rows is None else rows
+        if not any(r["button"] for r in rows): return None
+        opts = {o["value"]["agent_update"]: o for o in self.question_options("agents_update", {"rows": rows})}
+        els = []
+        for r in rows:
+            els.append({"tag": "markdown", "content": r["text"]})
+            if r["button"]:
+                o = opts[r["name"]]
+                els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
+        return {"schema": "2.0", "config": {"update_multi": True},
+                "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
+                "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
+
+    def members_card(self, fs=None):
+        """成员卡片：按项目分组，每人一块和一个“对话”按钮。没有成员、超过上限或卡片太大返回 None。fs 是调用处已经取好的名单。"""
+        fs = self.host.members_facts() if fs is None else fs
+        if not fs or len(fs) > ROSTER_MAX: return None
+        els, proj, full = [], None, len(fs) <= ROSTER_FULL
+        opts = {o["value"]["talk"]: o for o in self.question_options("members", {"rows": fs})}
+        for f in fs:
+            if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
+            head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
+            hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")
+            els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
+            o = opts[f["name"]]
+            els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
+        els.append(self._md(self.host.tasks.tr("menu.members_footer") + ("" if full else self.host.tasks.tr("menu.members_full")), True))
+        return self._fits(self._frame(f"成员（{len(fs)}）", els))
+
+    def projects_card(self, ps=None):
+        """项目卡片：每个项目的主负责人、成员数、在跑几个；有主负责人的带“找负责人”按钮。ps 是调用处已经取好的项目清单。"""
+        ps = self.host.projects_facts() if ps is None else ps
+        if not ps or len(ps) > ROSTER_MAX: return None
+        els = []
+        opts = {o["value"]["talk"]: o for o in self.question_options("projects", {"rows": ps})}
+        for p in ps:
+            els.append(self._md(f"**{p['name']}**\n" + (f"主负责人：{p['lead_name']}" if p["lead_name"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
+            if p["lead_name"]:
+                o = opts[p["lead_name"]]
+                els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
+        return self._fits(self._frame(f"项目（{len(ps)}）", els))
+
+    def todo_card(self):
+        """等我处理的事，带 /perms、/tasks 两个跳转按钮。"""
+        need = self.host.need_list()
+        return self._frame(f"待办（{len(need)}）" if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn("权限请求", {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
+                           "orange" if need else "green")
+
+    def menu_tasks(self, who):
+        """这个人能看的任务：主人看全部；别人只看自己在这个渠道派的。"""
+        ev = {"channel": self.name, "chat_id": "", "sender_id": who}
+        return [t for t in self.host.tasks.all_tasks() if self.host.is_owner(ev) or (self.owns(t.get("requester")) and (t.get("requester") or {}).get("id") == who)]
+
+    def tasks_card(self, who):
+        owner = who == self.owner_id
+        btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn("定时任务", {"cmd": "/schedules"})] if owner else []) + [self.card_btn("全部命令", {"cmd": "/help"})]
+        return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who))))] + self.btn_rows(btns))
+
+    def talk_card(self, name, until=None, title=""):
+        """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
+        t = f"{name}" + (f"（{title}）" if title else "")
+        tail = self.host.tasks.tr("menu.talk_until", until=self.host.tasks.present.fmt_time(until, self.host.tasks.LANG, cfg=self.host.tasks.CFG)) if until else ""
+        return self._frame("对话中", [self._md(self.host.tasks.tr("menu.talk_card", name=t, until=tail))]
+                           + self.btn_rows([self.card_btn("回到主控", {"back": 1}, "primary")]), "green")
+
+    def talk_done_card(self, line):
+        return self._frame("对话中", [self._md(line)], "grey")
+
+    def _say_chat(self, chat, text):
+        return self.host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", chat, "--markdown", "-"], text)
+
+    def menu_send(self, who, card, text):
+        """发给点菜单的人：卡片的按钮要回调进程在才有用，不在就发同内容的文字。菜单事件没有聊天 ID，按 open_id 发。"""
+        if card and self.cards_on() and self.card_send(card, open_id=who): return True
+        return bool(self.host._lark_post(["im", "+messages-send", "--as", "bot", "--user-id", who, "--markdown", "-"], self.host.no_at_all(text)))
+
+    def menu_handle(self, ev):
+        """一次菜单点击。同一个 event_id 只办一次；不认识的 event_key 记日志不回；别人只回他自己能看的任务。"""
+        key, who, eid = ev.get("event_key") or "", ev.get("operator_id") or ev.get("operator_open_id") or "", ev.get("event_id") or ""
+        if not key or not who: return
+        if eid:
+            if eid in self.host.MENU_SEEN: return
+            self.host.MENU_SEEN.append(eid); del self.host.MENU_SEEN[:-200]
+        if key not in MENU_KEYS: self.host.log.warning("menu key ignored: %r", key); return
+        owner = who == self.owner_id
+        if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who}, owner))
+        if not owner or key == "tasks":
+            return self.menu_send(who, self.tasks_card(who), self.host.tasks_text(self.menu_tasks(who)))
+        if key == "members":
+            fs = self.host.members_facts()
+            return self.menu_send(who, self.members_card(fs), self.host.members_text(fs))
+        if key == "projects":
+            ps = self.host.projects_facts()
+            return self.menu_send(who, self.projects_card(ps), self.host.projects_text(ps))
+        return self.menu_send(who, self.todo_card(), self.host.need_text(self.host.need_list()))
+
+    def talk_click(self, v, chat, ev):
+        """卡片按钮：{"talk": 成员名} 设“对话中”并回确认卡片；{"back": 1} 回主控。调用方已核过是主人在私聊里点的。"""
+        key = self.host.session_key({"channel": self.name, "chat_type": "p2p", "chat_id": chat})
+        if v.get("back"):
+            was = self.host.talk_get(key); self.host.talk_clear(key)
+            line = self.host.tasks.tr("talk.back", name=self.host.tasks.members.name_of(self.host.tasks._me(), was)) if was else self.host.tasks.tr("talk.back_none")
+            if ev.get("message_id") and self.cards_on() and self.card_update(ev["message_id"], self.talk_done_card(line)): return
+            self._say_chat(chat, line)
+            return
+        name = str(v.get("talk") or "")
+        err = self.host.talk_set(key, name)
+        if err: self._say_chat(chat, f"没设成：{err}。"); return
+        who = self.host.talk_get(key)
+        self.host.tasks.decide("对话中", member=who, why="卡片按钮")
+        m = self.host.tasks.members.get(self.host.tasks._me(), who) or {}
+        if self.cards_on() and self.card_send(self.talk_card(name, self.host.talk_until(key), m.get("title") or ""), chat_id=chat): return
+        self._say_chat(chat, self.host.tasks.tr("talk.enter", name=name))
+
+    # ---------- 按钮回调 ----------
+    def card_handle(self, ev):
+        """一次按钮点击。权限按钮只认主人本人按的、随机码对得上的；菜单按钮按点的人的身份、在卡片所在的聊天里当作他发了那条命令。"""
+        try: v = json.loads(ev.get("action_value") or "{}")
+        except ValueError: return
+        who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
+        if not isinstance(v, dict) or not who: return
+        ch = self.host.channels.of(ev) if getattr(self.host, "channels", None) is not None else self
+        owner_id = ch.owner_id
+        if v.get("perm"):
+            tk = self.host.tasks._me()
+            x = self.host.tasks._mod("perms").get(tk, str(v["perm"]))
+            if who != owner_id or not x or not x.get("nonce") or v.get("n") != x["nonce"] or v.get("c") not in self.host.tasks._mod("perms").CHOICES:
+                self.host.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:]); return
+            msg = self.host.perm_decide(x["id"], v["c"], self.host.OWNER_NAME)
+            self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            return
+        if v.get("talk") or v.get("back"):
+            if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("talk click ignored by %s", who[-6:]); return
+            return self.talk_click(v, chat, ev)
+        if v.get("agent_update"):
+            if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("agent update click ignored by %s", who[-6:]); return
+            _, msg = self.host.agents_update(str(v["agent_update"]))
+            self.host.owner_post(ch.name, msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            return
+        cmd = v.get("cmd")
+        if cmd in MENU and chat:
+            if not ch.chat_is_private(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
+            self.host.dispatch({"channel": ch.name, "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
+                                "reply_chat": chat,
+                                "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
 
     def ext_ambient(self):
         return True

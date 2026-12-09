@@ -754,7 +754,8 @@ def handle(ev):
     except Exception:
         br.log.exception("service command failed"); sr = br.internal_error(ev, "service_command")
     if sr is not None:
-        br.reply(ev, sr, in_thread); return
+        if sr is not br.CARD_ONLY: br.reply(ev, sr, in_thread)
+        return
     if br.TASKS_ON:
         try: tr = br.task_command(ev)
         except Exception:
