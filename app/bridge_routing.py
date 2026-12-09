@@ -268,6 +268,7 @@ def route(ev):
     if br.is_owner(ev):
         m = re.match(r"^\s*([\w.-]+)\s*[:：]", text)
         if m and m.group(1) == "主控": br.talk_clear(key); return None   # “主控：”跳出对话中，这句给主控
+        if br.mid_task_ref(ev, text): return None   # 句中点名的 短名#N 先按任务走：优先于成员名前缀和 /talk 的当前根（裁定 7）
         if mp := br.member_prefix(ev): return ("member", mp[0])
         if ev.get("chat_type") == "p2p" and (n := br.talk_get(key)): return ("member", n)
     if br.following.get(key): return None   # 前面还有 短名#N 没处理完，它可能就是答复：这句不抢着当答复

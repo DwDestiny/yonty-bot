@@ -625,6 +625,27 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(rows[-1]['src'], f"{self.t.ref(r2)} o1", '来源指着根的原话，节点上不另抄进 adds')
         self.assertFalse([x for x in kids[0].get('adds') or [] if x.get('text') == '验证码改用阿里云'])
 
+    def test_mid_sentence_task_ref_wins_over_member_prefix_and_talk(self):
+        """句中 短名#N 优先于成员名前缀和 /talk：三种入口都进被点名的节点；成员名前缀仍按路由记号剥掉。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
+        self.say('先做第一件事')
+        first = self.mine()[0]
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第二件事'], '')])])
+        self.say('再做第二件事')
+        second = self.mine()[-1]
+        want = self.t.ref(second)
+        for mode, prefix, body in (
+            ('plain', '', '看下 {r} 的 diff'),
+            ('member_prefix', 'Max：', '再核对 {r} 的 diff'),
+            ('talk', '', '还要看 {r} 的 diff'),
+        ):
+            if mode == 'talk': self.b.talk_set('p2p:oc_p', 'Max')
+            words = body.format(r=want)
+            self.say(prefix + words)
+            rows = [x for x in self.t.inbox_items(second['id']) if x['text'] == words]
+            self.assertTrue(rows, f'{mode} 没进被点名的节点：{self.t.inbox_items(second["id"])!r}')
+            self.assertFalse([x for x in self.t.inbox_items(first['id']) if words in x['text']], mode)
+
     def test_move_to_a_live_node_carries_the_full_owner_line(self):
         """move 到已有活节点：收件箱补的是主人原指令全文（不是截断的服务留言），带来源、主人身份并叫醒等答复的一轮。"""
         self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
