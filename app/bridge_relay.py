@@ -251,7 +251,7 @@ def ctl_reassign(t, arg, why, who, told):
     key = tasks.members.locate(tasks._me(), arg)
     if not tasks.started(t):
         return tasks.reassign_node(t, arg, who)[1]
-    e = tasks.redo_checks(t)
+    e = tasks.redo_checks(t, stopping=True)
     if e: return e
     tasks.update(t["id"], reassign_to=key or arg)   # 先记下换给谁：取消时 inbox_rescue 看见它就不把收件箱转给旧成员
     if not br.cancel_no(t): br.cancel_task(t, tasks.tr("tree.reassign.why"))

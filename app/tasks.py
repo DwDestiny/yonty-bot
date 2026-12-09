@@ -1345,19 +1345,20 @@ def _carried_adds(t):
 REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "redone")
 
 
-def _redo_check(t):
-    """重做前共同的拒绝：已经被顶替的、没有目标的、还活着的、下面还有活着的。返回错误文字，空串就是能重做。"""
+def _redo_check(t, stopping=False):
+    """重做前共同的拒绝：已经被顶替的、没有目标的、还活着的、下面还有活着的。返回错误文字，空串就是能重做。
+    stopping：换人时调用方马上要先把开过工的旧节点停下，所以“还活着”不算拒绝，其余几条照查（停下以前就问清，免得停了旧节点又建不出新的）。"""
     if t.get("superseded_by"): return tr("tree.redo.superseded", ref=ref(t), new=tref(t["superseded_by"]))
     if not title_text(t.get("title")): return tr("tree.redo.untitled", ref=ref(t))
-    if t.get("status") in ACTIVE + ("pending",): return tr("tree.redo.active", ref=ref(t))
+    if not stopping and t.get("status") in ACTIVE + ("pending",): return tr("tree.redo.active", ref=ref(t))
     live = live_under(t)
     if live: return tr("tree.redo.live_kids", ref=ref(t), nodes="、".join(ref(x) for x in live))
     return ""
 
 
-def redo_checks(t):
+def redo_checks(t, stopping=False):
     """重做、换人前的拒绝原因，给要在停下旧节点之前先问一句的调用方。空串就是能重做。"""
-    return "" if is_need_root(t) else _redo_check(t)
+    return "" if is_need_root(t) else _redo_check(t, stopping)
 
 
 def redo_node(t, why="", who="", to=""):
@@ -1931,7 +1932,7 @@ def inbox_rescue(tid):
             parent = (t.get("tree") or {}).get("parent") or tid   # 挂在被取消节点的父节点下；它自己就是根时挂在它自己下
             if not load(parent): parent = tid
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "tree": {"parent": parent}, "untitled": True})
+            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "tree": {"parent": parent}, "untitled": True}, untitled=True)
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)
