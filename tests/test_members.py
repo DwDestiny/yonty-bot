@@ -1238,7 +1238,7 @@ class AuthorityTest(OC.Harness):
         """5.0：认不出是哪一轮的进程（不是聊天一轮、也不是成员的任务）不能建成员；成员的任务能建下级见 test_member_team。"""
         r = self.run_cmd(['member', '--do', 'add', '--name', 'Self', '--repo', str(self.e.repo), '--read', '/etc'])
         rec = json.loads(r.stdout.strip().splitlines()[-1])
-        self.assertFalse(rec['ok']); self.assertIn('环境变量不算数', rec['error'])
+        self.assertFalse(rec['ok']); self.assertIn('成员的任务里用', rec['error'])
         r = self.run_cmd(['trigger', '--do', 'add', '--member', 'Self', '--when', '每 30 分钟'], 'x')
         self.assertFalse(json.loads(r.stdout.strip().splitlines()[-1])['ok'])
 

@@ -2059,10 +2059,8 @@ def op_cli(name, argv):
             return print_wire(a0.get("msg") or "")
     r = ask_bridge(dict(req, op=name))
     if r is not None:
-        unowned = "task" in o["who"] and fallback_on() and bool(r.get("unowned"))
-        if not unowned:
-            if r.get("wire") is not None: return print_wire(r.get("wire") or "")
-            return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
+        if r.get("wire") is not None: return print_wire(r.get("wire") or "")
+        return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
