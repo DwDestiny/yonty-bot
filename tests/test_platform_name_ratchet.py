@@ -27,7 +27,6 @@ HOST_LITERAL_BASELINE = {
     'app/tasks_cloud.py': 3,
 }
 NAME_COMPARISON_BASELINE = {
-    'app/bridge_routing.py': 1,
 }
 
 

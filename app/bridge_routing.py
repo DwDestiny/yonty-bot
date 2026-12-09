@@ -697,7 +697,10 @@ def hook_apply(sid, sp, pid):
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
         br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
-        example = tasks.tr("hook.apply.example_github" if sp["kind"] == "github" else "hook.apply.example_other", name=name)
+        try: platform = tasks.platforms.get(sp["kind"] or "") if tasks.platforms else None
+        except KeyError: platform = None
+        example_key = "hook.apply.example_github" if platform and platform.caps.review_events else "hook.apply.example_other"
+        example = tasks.tr(example_key, name=name)
         return (tasks.tr("hook.apply.connected", name=name, url=f"http://{br.WH['listen']}/hook/{name}")
                 + "\n" + tasks.tr("hook.apply.next", name=name, example=example))
     raise ValueError(f"不认识的配置：{sp.get('do')}")

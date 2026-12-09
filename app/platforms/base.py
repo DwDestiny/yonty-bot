@@ -101,6 +101,7 @@ class Platform:
     （凭据路径、接口地址）。平台用不着的参数照收不误，调用方就不用按平台分支。"""
 
     name = ""
+    host = ""
     label = ""
     caps = Caps()
 

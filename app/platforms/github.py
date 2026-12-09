@@ -27,6 +27,7 @@ def _is_local(text):
 
 class GitHubPlatform(Platform):
     name = "github"
+    host = "github.com"
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
                 review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True)
