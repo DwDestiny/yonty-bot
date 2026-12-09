@@ -192,9 +192,9 @@ def thing_busy(t, pool=None):
 
 
 def member_busy(t, pool=None):
-    """这个成员手上已有一件活：同一时刻只接一件。thing_busy 只管同一仓库同一件事；成员自己的串行名额另算。
-    running/waiting 一定占着；approved 按创建先后占着，免得两件排队的互相把对方挡住。"""
-    if not t.get("member"): return False
+    """这个成员手上已有一件活：对话轮同一时刻只接一件。thing_busy 只管同一仓库同一件事；成员自己的串行名额另算。
+    running/waiting 一定占着；approved 按创建先后占着，免得两件排队的互相把对方挡住。方案派出去的后台活不在这一层互相串行。"""
+    if not t.get("member") or not t.get("chat"): return False
     mine = t.get("created") or t.get("id") or 0
     for x in tk.all_tasks() if pool is None else pool:
         if x["id"] == t["id"] or x.get("member") != t.get("member"): continue
