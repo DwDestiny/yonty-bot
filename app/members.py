@@ -12,7 +12,7 @@ Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新�
         建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝；
         成员的名字（#134）：成员表的键是永久的内部标识，别的状态都记键；名字是记录里的 display 字段，改名只改它。按键取、按名字找、给人看的名字都在下面的“名字入口”一段里
 """
-import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata
+import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata, uuid
 
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
@@ -921,6 +921,30 @@ def _scope_refuse(tk, why):
 def _str_list(x): return isinstance(x, list) and all(isinstance(v, str) for v in x)
 
 
+SCOPE_VERSION = 2            # 范围文件写 v2 头（下面四个键）时的版本；升级前冻结的旧文件没有这些键，只按旧 tools 读
+SCOPE_V2_KEYS = ("scope_version", "caps_catalog", "profile", "caps", "freeze_id")
+SCOPE_PROFILES = ("default", "scoped")
+
+
+def _pc():
+    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径现取。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path。"""
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
+    spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def scope_caps(sc):
+    """一份范围文件里的工具能力（原子能力列表）。v2 文件按冻结的词表展开 caps；升级前冻结的旧文件只有 tools，按旧 Claude 名精确翻译（只许等价或更窄）。
+    形状不对抛 ValueError，调用方按拒绝处理。"""
+    bad = _scope_shape(sc)
+    if bad: raise ValueError(bad)
+    pc = _pc()
+    if "caps" in sc: return pc.expand_caps(sc["caps"], sc.get("caps_catalog"))
+    return pc.translate_legacy_tools(sc.get("tools") or [])
+
+
 def _scope_shape(sc):
     """范围文件允许的形状；错一处返回机器可读的短原因，没错返回空串。"""
     if not isinstance(sc, dict): return "scope file is not an object"
@@ -929,6 +953,17 @@ def _scope_shape(sc):
     for k in SCOPE_STR_KEYS:
         if k in sc and not isinstance(sc[k], str): return f"scope field {k} is not a string"
     if "enforce_read" in sc and not isinstance(sc["enforce_read"], bool): return "scope field enforce_read is not a boolean"
+    if any(k in sc for k in SCOPE_V2_KEYS):   # v2 头写了一半、词表没登记、能力不在词表里、默认范围却带 caps 以外的东西：都拒
+        if sc.get("scope_version") != SCOPE_VERSION: return "scope field scope_version is wrong"
+        if sc.get("profile") not in SCOPE_PROFILES: return "scope field profile is wrong"
+        if sc.get("caps_catalog") not in _pc().CAPS_CATALOGS: return "scope field caps_catalog is unknown"
+        if not isinstance(sc.get("freeze_id"), str) or not sc["freeze_id"]: return "scope field freeze_id is not a non-empty string"
+        try: caps = _pc().expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+        except ValueError: return "scope field caps is wrong"
+        if not isinstance(caps, list): return "scope field caps is wrong"
+        if sc["profile"] == "default" and (sc.get("caps") != "*" or sc.get("read") or sc.get("enforce_read")): return "scope field default profile carries a read boundary"
+        if sc["profile"] == "default" and sc.get("tools"): return "scope field default profile carries a tool whitelist"
+        if sc["profile"] == "scoped" and not isinstance(sc.get("caps"), list): return "scope field scoped profile must list capabilities"
     return ""
 
 
@@ -1072,6 +1107,13 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
             for k in LIVE_SCOPE_KEYS: e.pop(k, None)   # 成员底稿不写死动作/设备；任务自己的一份必须写死，之后只随交集收紧不放大
     e["to"] = stored_to(tk, m, to)   # 5.0：给机器读的，投递前按它核：成员存键（stored_to），不写“主控”这个字面目标，也不写名字
     e.update(member=m["name"], repo=_rp(m["repo"]), member_name=display(m))   # 箱里的钩子读不到成员表：名字由服务在箱外写好
+    # v2 头（P1b MR3）：caps 是工具权限（原子能力），tools 只是给旧读者看的对照、不再单独当权威；默认成员（没写任何权限字段，也不是强制的）是默认范围：
+    # 能力面不因成员身份再收窄，不带成员级读边界。词表版本和冻结号跟着这份快照走：词表以后加能力，旧快照里的 * 不自动获得
+    pc = _pc()
+    default = tools is None and not scoped(m) and not schedule
+    e.update(scope_version=SCOPE_VERSION, caps_catalog=pc.CATALOG_V1, freeze_id=uuid.uuid4().hex,
+             profile="default" if default else "scoped", caps="*" if default else pc.translate_legacy_tools(e.get("tools") or []))
+    if default: e["tools"] = []
     if schedule: e["schedule"] = schedule
     if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
     d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])

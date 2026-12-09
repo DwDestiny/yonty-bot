@@ -785,8 +785,28 @@ def member_perm_scope(t):
     """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）——带了就不能换智能体：权限是按成员的智能体批的。
     只为搭沙箱写的空范围（BOX_SCOPE）不算。判法和 members.effective_scope 同一个口径：只认任务记录上服务写下的标记
     （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算，
-    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。"""
-    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
+    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。
+    默认成员的默认范围（P1b MR3，任务记录带 scope_profile:"default"）不算：它没有成员级读边界，能力面也不因成员身份收窄，跟没有范围时一样许换。"""
+    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope") and t.get("scope_profile") != "default"
+
+
+def default_scope(t):
+    """这个任务带的是不是默认范围（P1b MR3）。只认任务记录上服务写下的 scope_profile:"default"，跟 scope_kind、box_scope 同一个口径：
+    服务冻结范围时当场写明，不信文件名和路径。默认成员的默认范围没有成员级读边界，能力面也不因成员身份收窄——
+    沙箱开不开、工作树是不是独立 clone、收尾拉不拉分支、上不上云，带着它的都跟没有范围时一样。"""
+    return bool(t.get("scope")) and t.get("scope_profile") == "default" and not t.get("schedule")
+
+
+def ensure_task_scope(t):
+    """成员任务永远有 TaskScope（P1b MR3）：升级前派的（没有范围）、交接后范围被清掉的、升级前开工时只写了沙箱范围的（记录带 box_scope），
+    开工时按成员现在写没写权限字段补冻结一份；其余原样返回。成员档案读不到的不补，照后面的沙箱范围走。"""
+    if not t.get("member") or t.get("schedule") or (t.get("scope") and not t.get("box_scope")): return t
+    m = members.get(_me(), t["member"])
+    if not isinstance(m, dict): return t
+    kv = {"scope": members.scope_file(_me(), m), "scope_kind": "member", "box_scope": False}
+    if not members.scoped(m): kv["scope_profile"] = "default"
+    _freeze_scope(t["id"], kv)
+    return update(t["id"], **kv)
 
 
 def hand_over(tid, why, out, text, ask=True):
@@ -996,6 +1016,7 @@ def create(**fields):
         if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
             mm = members; m = mm.get(_me(), fields["member"])
             if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+            elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
         if fields.get("scope") and not fields.get("scope_kind"):
             fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
         if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):

@@ -192,8 +192,11 @@ def sandbox(t):
     """定时运行的沙箱，验证命令也在里面跑：整机只读，家目录、/tmp、/run/user 盖掉，只放回该看的（实例目录按白名单、仓库、
     范围-读、PATH、Claude 自己），可写的只有工作树（独立的 clone）、本任务的发件箱、本任务自己的会话记录目录（加 ~/.claude.json 的副本）。
     投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
-    不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。"""
+    不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。
+    沙箱开不开看范围种类，不只看有没有范围文件（P1b MR3）：默认成员的默认范围没有成员级读边界，在 Claude 下不套 bwrap（跟没有范围时一样）；
+    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。"""
     if not t.get("scope"): return []
+    if not tk.agent_of(t).boxed and tk.default_scope(t): return []
     try: return tk._sandbox(t)
     except (RuntimeError, OSError, ValueError) as e:
         tk.BOX_WHY[t["id"]] = str(e); return None
@@ -658,7 +661,7 @@ def make_worktree(t):
     base, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
     if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
     elif err: raise RuntimeError("建工作树失败：" + err)
-    if t.get("schedule") or t.get("scope") or tk.agent_of(t).boxed:   # 带范围的（定时运行、带权限的成员、别家 Agent）用独立 clone：沙箱里主仓库的 .git 是只读的
+    if t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed:   # 带范围的（定时运行、带权限的成员、别家 Agent）用独立 clone：沙箱里主仓库的 .git 是只读的；默认范围不算
         if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
         sha = tk.git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
         r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)

@@ -827,6 +827,7 @@ def _run(tid):
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
+        t = tk.ensure_task_scope(t)   # 成员任务永远有 TaskScope（P1b MR3）：缺的、只为搭沙箱的，这里补冻结
         if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里没有权限范围，写一份只为搭沙箱的 BoxSpec，只看得到仓库和工作树
             sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SPEC))
             # 种类由服务当场写明，box_scope 记着这份只为搭沙箱：不然没有 scope_kind 的任务会被当成升级前的旧权限范围冻结
@@ -913,7 +914,7 @@ def _run(tid):
                         final = obj
                 p.wait(); p.stdout.close()
                 if timer: timer.set()
-            if t.get("scope"):
+            if t.get("scope") and (ag.boxed or not tk.default_scope(t)):   # 默认范围在 Claude 下不算带范围：工作树不是独立 clone，不用拉分支
                 end = time.time() + 20   # 收尾：没办完的 bridge 接着办
                 while time.time() < end and tk.outbox_drain(tid, budget=2): pass
                 why = tk.clone_fetch(tk.load(tid))

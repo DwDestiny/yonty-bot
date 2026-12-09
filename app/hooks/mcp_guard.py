@@ -23,13 +23,16 @@ if name.startswith("mcp__") and name.count("__") >= 2:   # 设备的 MCP：红�
     _rc, _msg = _dev.mcp_check(name.split("__")[1], data.get("tool_input") or {})
     if _rc: sys.stderr.write(_msg + "\n"); sys.exit(2)
 def _default_scope():
-    """FCB_SCOPE 指的是默认成员的范围（profile:"default"：成员没写任何权限字段）：MCP 按普通任务的规则判，主人触发的例外照旧。读不出、形状不对都按不是。"""
-    try:
-        with open(os.environ.get("FCB_SCOPE") or "") as f: sc = json.load(f)
-    except Exception:
-        return False
-    return (isinstance(sc, dict) and sc.get("profile") == "default" and sc.get("caps") == "*"
-            and isinstance(sc.get("caps_catalog"), str) and bool(sc["caps_catalog"]))
+    """FCB_SCOPE 指的是默认成员的范围：v2 头写全（版本 2、词表版本在册、冻结号），profile 是 default、caps 是 *，不带读边界和工具名单。
+    是的话 MCP 按普通任务的规则判，主人触发的例外照旧。范围文件读不了、词表读不了就让钩子兜底拦下，不换成默认值接着判。"""
+    import importlib.util
+    with open(os.environ["FCB_SCOPE"], encoding="utf-8") as f: sc = json.load(f)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，词表在它上一层
+    spec = importlib.util.spec_from_file_location("fcb_permcaps_mcp_guard", os.path.join(root, "permcaps.py"))
+    pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
+    if not isinstance(sc, dict) or sc.get("profile") != "default" or sc.get("caps") != "*" or sc.get("read") or sc.get("tools") or sc.get("enforce_read"): return False
+    if sc.get("scope_version") != 2 or sc.get("caps_catalog") not in pc.CAPS_CATALOGS: return False
+    return isinstance(sc.get("freeze_id"), str) and bool(sc["freeze_id"])
 
 
 sched = os.environ.get("FCB_SCHEDULE")

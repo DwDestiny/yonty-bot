@@ -29,25 +29,39 @@ def is_box_spec(sc):
                                                                and all(sc.get(k) == [] for k in ("read", "actions", "devices")))
 
 
+_PC = []
+
+
+def _pc():
+    """实例根目录的能力词表（permcaps.py）：按文件路径取一次。读不到返回 None，调用方按最窄处理。"""
+    if not _PC:
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，词表在它上一层
+        try:
+            spec = importlib.util.spec_from_file_location("fcb_permcaps_scope_guard", os.path.join(root, "permcaps.py"))
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _PC.append(m)
+        except Exception: _PC.append(None)
+    return _PC[0]
+
+
 def is_default_scope(sc):
-    """默认成员的范围：profile 写着 default、caps 是 *、词表版本非空。缺一样就不按默认范围放，照权限范围判（失败关闭）。"""
-    return (isinstance(sc, dict) and sc.get("profile") == "default" and sc.get("caps") == "*"
-            and isinstance(sc.get("caps_catalog"), str) and bool(sc["caps_catalog"]))
+    """默认成员的范围：v2 头写全（版本 2、词表版本在册、冻结号），profile 是 default、caps 是 *，不带读边界和工具名单。
+    缺一样、多一样都不按默认范围放，下面照权限范围判（失败关闭）。"""
+    if not isinstance(sc, dict) or sc.get("profile") != "default" or sc.get("caps") != "*" or sc.get("read") or sc.get("tools") or sc.get("enforce_read"): return False
+    pc = _pc()
+    if not pc or sc.get("scope_version") != 2 or sc.get("caps_catalog") not in pc.CAPS_CATALOGS: return False
+    return isinstance(sc.get("freeze_id"), str) and bool(sc["freeze_id"])
 
 
 def allowed_tools(sc):
-    """这份权限范围放行的工具名（Claude 形状）。旧文件写 tools；新文件只写 caps（原子能力）时按冻结的词表翻回 Claude 名，翻不出来的不放。"""
-    if "tools" in sc: return sc.get("tools") or []
+    """这份权限范围放行的工具名（Claude 形状）。旧文件写 tools（null 当没写）；v2 文件只写 caps（原子能力）时按冻结的词表翻回 Claude 名，
+    词表版本没登记、能力不在词表里就让钩子兜底拦下。caps 是 * 的不在这里展开：* 只属于默认范围，上面已经放过；走到这里的 * 是形状不对的文件。"""
+    if "tools" in sc:
+        return [] if sc["tools"] is None else sc["tools"]
     caps, catalog = sc.get("caps"), sc.get("caps_catalog")
-    if not isinstance(catalog, str) or not catalog: return []
-    import importlib.util
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，词表在它上一层
-    try:
-        spec = importlib.util.spec_from_file_location("fcb_permcaps_scope_guard", os.path.join(root, "permcaps.py"))
-        pc = importlib.util.module_from_spec(spec); spec.loader.exec_module(pc)
-        return [n for cap in pc.expand_caps(caps, catalog) for n in pc.HARNESS_MAP["claude"].get(cap) or ()]
-    except Exception:
-        return []
+    pc = _pc()
+    if caps == "*" or pc is None: return []
+    return [n for cap in pc.expand_caps(caps, catalog) for n in pc.HARNESS_MAP["claude"].get(cap) or ()]
 
 
 sched, path = os.environ.get("FCB_SCHEDULE"), os.environ.get("FCB_SCOPE")
