@@ -1408,7 +1408,6 @@ TEXT = {
     "tasks.handover_already": {"zh": "换人没成：任务已经由 {agent} 接手。{why}", "en": "handover failed: the task is already with {agent}. {why}"},
     "tasks.agent_field_mismatch": {"zh": "点名的智能体是 {req}，任务字段却写的是 {agent}", "en": "the requested agent is {req}, but the task field says {agent}"},
     "tasks.agent_model_bad": {"zh": "点名智能体的模型不可用", "en": "the requested agent's model is unavailable"},
-    "bridge.member_agent_conflict": {"zh": "（派活没成：成员 {member} 带着按智能体 {mag} 批的项目外权限，不能一边派给它一边点名 {req}。要换，先改成员的智能体并重新走权限批准。）", "en": "(Dispatch failed: member {member} has out-of-project permissions approved for agent {mag}, so it cannot be dispatched while requesting {req}. To switch, change the member's agent and repeat permission approval.)"},
     "bridge.explicit_reject": {"zh": "（派活没成：点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。）", "en": "(Dispatch failed: {label} was explicitly requested, but {why}. Available for this project: {avail}.)"},
     "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
     "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},

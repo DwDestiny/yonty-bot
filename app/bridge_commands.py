@@ -1403,11 +1403,6 @@ def dispatch_one(ev, d, to_owner=None):
             req0, req_err = tasks.agents.explicit_agent_error(tasks._me(), req0, repo or ev.get("proj"))
             if req_err: return dispatch_failed(head, req_err)
             d["agent_req"] = req0
-            if mf.get("member") and how != "temp":
-                mm = tasks.members.get(tasks._me(), mf["member"]) or {}
-                mag = mm.get("agent") or "claude"
-                if req0 != mag and tasks.members.approved(tasks._me(), mm):
-                    return (head + "\n\n" + tasks.tr("bridge.member_agent_conflict", member=tasks.members.name_of(tasks._me(), mf['member']), mag=mag, req=req0)).strip()
         redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
         exec_req = {"agent": req0, "model": d.get("model") or "", "effort": d.get("effort") or "", "exec": "cloud" if d.get("exec") == "cloud" else "",
                     **({"exec_why": cloud_why} if cloud_why else {})}
