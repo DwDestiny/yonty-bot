@@ -82,6 +82,49 @@ p({'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, '
 '''
 RECORDER = '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_")], "a").write(json.dumps({"argv": sys.argv[1:], "stdin": ""}, ensure_ascii=False) + "\\n")\nprint("active" if "is-active" in sys.argv else "MemoryCurrent=0\\nMemoryPeak=0\\nCPUUsageNSec=0" if "show" in sys.argv else "{}")\n'
 
+# 假 lark-cli 的真身：npm 全局装的 @larksuite/cli 包里的那个程序（真包是 node 写的；沙箱和 CI 上不一定有 node，这里用 python 写，
+# 布局照 npm 的：~/.local/bin/lark-cli 是相对软链 → 包里的 bin 文件 → 包根的 package.json）。程序先读自己真身旁边的 package.json：
+# 沙箱只放回 PATH 目录、没放回包根时，这一步就失败，和线上的 npm 程序一样。默认的回包跟别的假命令一样是 {}；
+# 环境里有 FAKE_LARK_IDS 时，发送和表情回应给像样的 ID（引用回复靠它认发出去的那条）。
+NPM_LARK = r'''#!/usr/bin/env python3
+import json, os, sys, uuid
+here = os.path.realpath(__file__)
+pkg = os.path.dirname(os.path.dirname(here))
+try: meta = json.load(open(os.path.join(pkg, "package.json")))
+except OSError:
+    sys.stderr.write("lark-cli: cannot load package.json beside the program (%s)\n" % pkg); sys.exit(127)
+a = sys.argv[1:]
+stdin = ""
+if "-" in a:
+    try: stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+    except (OSError, ValueError, AttributeError): stdin = ""
+log = os.environ.get("FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_"))
+if log:
+    with open(log, "a") as f: f.write(json.dumps({"argv": a, "stdin": stdin, "version": meta.get("version")}, ensure_ascii=False) + "\n")
+out = {}
+if os.environ.get("FAKE_LARK_IDS"):
+    if any(x in a for x in ("+messages-send", "+messages-reply")): out = {"data": {"message_id": "om_" + uuid.uuid4().hex[:12]}}
+    elif "reactions" in a and "create" in a: out = {"data": {"reaction_id": "rx_" + uuid.uuid4().hex[:8]}}
+    elif any(x in a for x in ("+chat-messages-list", "+threads-messages-list", "+messages-mget")): out = {"data": {"messages": []}}
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+
+def npm_global(home, scope, name, bins, body):
+    """照 npm install -g 的布局装一个假包：<home>/.local/lib/node_modules/<scope>/<name>/ 里放 package.json（name、version、bin）和程序文件
+    （body 原样写进 bins 的各个值，可执行），<home>/.local/bin/<命令名> 是指过去的相对软链。返回放命令软链的目录。"""
+    pkg = home / '.local' / 'lib' / 'node_modules' / scope / name
+    (pkg / 'bin').mkdir(parents=True)
+    full = f'{scope}/{name}'
+    (pkg / 'package.json').write_text(json.dumps({'name': full, 'version': '0.0.0-fake', 'bin': bins}), encoding='utf-8')
+    bindir = home / '.local' / 'bin'
+    bindir.mkdir(parents=True, exist_ok=True)
+    for cmd, rel in bins.items():
+        f = pkg / rel; f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding='utf-8'); f.chmod(0o755)
+        (bindir / cmd).symlink_to(os.path.relpath(f, bindir))
+    return bindir
+
 
 
 VENDOR_FAKE = r'''#!/usr/bin/env python3
@@ -172,8 +215,10 @@ class Inst:
         # 假命令
         self.bin = base / 'bin'; self.bin.mkdir()
         (self.bin / 'claude').write_text(FAKE_CLAUDE)
-        for n in ('systemd-run', 'systemctl', 'lark-cli', 'wecom-cli', 'journalctl'):
+        for n in ('systemd-run', 'systemctl', 'wecom-cli', 'journalctl'):
             (self.bin / n).write_text(RECORDER)
+        # lark-cli 不再是 bin 目录里的一个脚本：线上是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
+        self.npm_bin = npm_global(self.home, '@larksuite', 'cli', {'lark-cli': 'bin/lark-cli.js'}, NPM_LARK)
         import shutil as _sh
         for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
             src = _sh.which(n)
@@ -182,7 +227,7 @@ class Inst:
             if not f.is_symlink(): f.chmod(0o755)
         self.logs = {n: base / f'{n}.log' for n in ('systemd_run', 'systemctl', 'lark_cli', 'wecom_cli', 'journalctl')}
         self.fake_state = base / 'fake-state'
-        patch = {'PATH': f'{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
+        patch = {'PATH': f'{self.npm_bin}:{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
                  'FAKE_MODE': 'plain', **{f'FAKE_LOG_{k}': str(v) for k, v in self.logs.items()}}
         self.saved = {k: os.environ.get(k) for k in list(patch) + [k for k in os.environ if k.startswith('FCB')]}
         for k in [k for k in os.environ if k.startswith('FCB')]: del os.environ[k]
