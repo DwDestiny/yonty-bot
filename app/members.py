@@ -2053,7 +2053,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"
     if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
-    if untitled: kw["untitled"] = True
+    if untitled: kw.update({"untitled": untitled})
     ag = m.get("agent") or "claude"
     req = bound_agent_req(tk, m)
     def refuse(why):
@@ -2281,6 +2281,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     work_title = goal_title if handoff else ""
     extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text}
     if root: extra["tree"] = {"parent": root["id"]}
+    if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
     t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)
     if not t:
         if root and root.get("status") == "open": tk.update(root["id"], status="closed")

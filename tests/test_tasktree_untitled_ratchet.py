@@ -5,11 +5,15 @@ Output: unittest 结果
 Pos:    tests/ 下的静态棘轮。MR1 只允许：直达建根的需求根、根下新起的工作节点、inbox_rescue 续办轮；
         服务不得用空标题绕过 check_title，其它入口必须给一句话目标
 """
+import os
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
 PAT = re.compile(r'(?:"untitled"\s*:\s*True|untitled"\]\s*=\s*True)')
 ALLOWED = {
     ("app/tasks.py", "create_need_root"),
@@ -26,7 +30,7 @@ def func_of(text, pos):
 
 def writes():
     out = []
-    for p in sorted((ROOT / "app").glob("*.py")):
+    for p in repo_files("app/*.py"):
         rel = p.relative_to(ROOT).as_posix()
         text = p.read_text(encoding="utf-8")
         for m in PAT.finditer(text):
