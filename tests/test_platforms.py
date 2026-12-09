@@ -93,6 +93,49 @@ class RegistryTest(unittest.TestCase):
                     'git@mirror.example:github.com/a/b.git', 'git@mirror.example:sub/github.com/a/b.git', 'ssh://git@mirror.example/sub/github.com/a/b.git'):
             with self.subTest(url=url): self.assertIsNone(platforms.detect(url))
 
+    def assert_network_github(self, url, slug='a/b'):
+        """评审和云端用的入口（network_ref）把这个远端认成 GitHub，归一成 https://github.com/<slug>（不带用户名、令牌、端口）；
+        本地仓库的 origin 写成这个地址时也一样。"""
+        r = platforms.network_ref(url)
+        self.assertEqual((r.platform, r.slug, r.web_url, r.clone_url), ('github', slug, f'https://github.com/{slug}', f'https://github.com/{slug}.git'))
+        with tempfile.TemporaryDirectory() as td:
+            git = Path(td) / '.git'; git.mkdir()
+            (git / 'config').write_text(f'[remote "origin"]\n\turl = {url}\n', encoding='utf-8')
+            self.assertEqual(platforms.network_ref(td).slug, slug)
+        return r
+
+    def test_ssh_scheme_remote_is_github(self):
+        """ssh://git@github.com/<o>/<r>：和 https、git@ 的 scp 写法一样是 GitHub（评审、云端都认）。"""
+        self.assert_network_github('ssh://git@github.com/a/b.git')
+
+    def test_uppercase_github_host_is_github(self):
+        """host 和 scheme 大写（HTTPS://GITHUB.COM/<o>/<r>）照旧是 GitHub，归一成小写的 https 地址。"""
+        self.assert_network_github('HTTPS://GITHUB.COM/a/b.git')
+
+    def test_https_remote_with_username_is_github(self):
+        """https://user:token@github.com/<o>/<r>：带用户名、令牌的也是 GitHub，归一后的地址里不带它们。"""
+        r = self.assert_network_github('https://u:tok@github.com/a/b.git')
+        self.assertNotIn('tok', r.web_url + r.clone_url + r.path)
+
+    def test_https_remote_on_port_443_is_github(self):
+        """https://github.com:443/<o>/<r>：带端口的也是 GitHub，归一后的地址不带端口。"""
+        self.assert_network_github('https://github.com:443/a/b.git')
+
+    def test_network_ref_does_not_take_local_mirror_paths(self):
+        """评审和云端只认网络地址：本地路径的裸仓库替身（…/github.com/<o>/<r>、file:// 写法、本地仓库的 origin 指向它）都不认，
+        哪怕 detect 为了建合并请求、查合并状态照旧把它当 GitHub。"""
+        for url in ('/srv/mirror/github.com/a/b.git', 'file:///srv/mirror/github.com/a/b.git', '../github.com/a/b'):
+            with self.subTest(url=url):
+                self.assertEqual(platforms.detect(url).name, 'github')
+                self.assertIsNone(platforms.network_ref(url))
+        with tempfile.TemporaryDirectory() as td:
+            git = Path(td) / '.git'; git.mkdir()
+            (git / 'config').write_text('[remote "origin"]\n\turl = /srv/mirror/github.com/a/b.git\n', encoding='utf-8')
+            self.assertEqual(platforms.detect(td).name, 'github')
+            self.assertIsNone(platforms.network_ref(td))
+        for url in ('https://git.example.com/a/b.git', 'https://codeup.aliyun.com/org/path/repo.git', 'https://evil.example/github.com/a/b.git'):
+            with self.subTest(url=url): self.assertNotEqual((platforms.network_ref(url) or types.SimpleNamespace(platform=None)).platform, 'github')
+
     def test_unknown_host_is_not_github_by_default(self):
         self.assertIsNone(platforms.detect('https://git.example.com/a/b.git'))
         self.assertIsNone(platforms.of_repo('https://git.example.com/a/b.git', required=False))

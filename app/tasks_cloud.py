@@ -15,21 +15,23 @@ __all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_pr
 
 
 def github_slug(repo):
-    """迁移期兼容入口：远端认出的、声明 cloud_clone 能力的平台上的 owner/name。名字沿用老入口，判断已经走平台登记表。"""
+    """迁移期兼容入口：远端认出的、声明 cloud_clone 能力的平台上的 owner/name。名字沿用老入口，判断已经走平台登记表。
+    只认网络地址（platforms.network_ref）：本地路径的裸仓库替身云端拿不到，不认。"""
     url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
     ps = getattr(tk, "platforms", None)
-    ref = ps.ref(url) if ps else None
+    ref = ps.network_ref(url) if ps else None
     if not ref: return ""
     platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
     return ref.slug if platform and platform.caps.cloud_clone else ""
 
 
 def _cloud_ref(repo):
-    """能上云的仓库引用和平台对象。老测试、旧调用替换的是 github_slug：登记表现场认不出时按这个兼容缝补一份 RepoRef。"""
+    """能上云的仓库引用和平台对象。老测试、旧调用替换的是 github_slug：登记表现场认不出时按这个兼容缝补一份 RepoRef。
+    和评审一样只认网络地址：云端拿不到本机的仓库。"""
     ps = getattr(tk, "platforms", None)
     if not ps: return None, None
-    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()   # 跟迁移前同一个来源：git 会展开 url.insteadOf；platforms.ref 只解析展开后的地址
-    ref = ps.ref(url)
+    url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()   # 跟迁移前同一个来源：git 会展开 url.insteadOf；platforms.network_ref 只解析展开后的地址
+    ref = ps.network_ref(url)
     if ref is not None:
         platform = ps.get(ref.platform) if ref.platform in ps.PLATFORMS else None
         if not platform: return None, None

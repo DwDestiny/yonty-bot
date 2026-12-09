@@ -6,6 +6,12 @@ Pos:    app/platforms/ 的地基。模型是数据，不带凭据；平台适配
 """
 
 from dataclasses import dataclass
+import re
+
+
+def is_local(text):
+    """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法（file:// 也算本地）。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
+    return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
 
 
 @dataclass(frozen=True)

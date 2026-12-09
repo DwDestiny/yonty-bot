@@ -1,7 +1,7 @@
 """代码平台登记表：一个平台一行；对外的模块级入口。
 
 Input:  git origin 的远端地址、平台名、实例配置
-Output: get / detect / of_repo / ref / caps；平台对象和 RepoRef
+Output: get / detect / of_repo / ref / network_ref / caps；平台对象和 RepoRef
 Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 app/platforms/<名字>.py；登记表里没有的名字抛 KeyError，
         没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理。
         已知边界：本地仓库只按字面读 .git/config 里 [remote "origin"] 的 url；段头带注释的写法认不出，
@@ -11,7 +11,7 @@ Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 
 import os
 import re
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, tr
+from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 from .github import GitHubPlatform
 from .codeup import CodeupPlatform
 
@@ -127,9 +127,20 @@ def ref(repo):
     return None
 
 
+def network_ref(repo):
+    """远端地址或本地仓库路径 → RepoRef，只认网络地址（https://、ssh://、git@host:）；本地路径不认，目录叫 …/github.com/<o>/<r> 的裸仓库替身
+    和 file:// 写法也一样，返回 None。评审和云端克隆只用这一种：云端拿不到本机的仓库，评审的合并请求也只在网上有。"""
+    url = origin_url(repo)
+    if is_local(url): return None
+    for cls in PLATFORMS.values():
+        got = cls().parse_remote(url)
+        if got is not None: return got
+    return None
+
+
 def caps(name):
     return get(name).caps
 
 
 __all__ = ["PLATFORMS", "Caps", "MergeRequest", "Platform", "RepoRef", "ReviewEvent",
-           "get", "detect", "of_repo", "ref", "caps", "remote_host", "origin_url"]
+           "get", "detect", "of_repo", "ref", "network_ref", "caps", "remote_host", "origin_url"]
