@@ -1444,13 +1444,10 @@ def _migrate_material_cls(tid):
     """迁移时给授权材料补 cls=材料。只有和批准记录存下的正文逐字相同的收件箱条目才补，别的条目不补。"""
     p = os.path.join(tdir(tid), "inbox.jsonl")
     if not os.path.isfile(p): return 0
-    try: lines = fsio.read(p).decode("utf-8").splitlines()
-    except UnicodeDecodeError: return 0
+    lines = fsio.read(p).decode("utf-8", errors="replace").splitlines()
     rows, changed = [], 0
     materials = []
-    for raw in _grant_material_texts(tid):
-        try: materials.append(raw.decode("utf-8"))
-        except UnicodeDecodeError: pass   # 收件箱正文是文本；解不出来的授权文件不能拿来对
+    for raw in _grant_material_texts(tid): materials.append(raw.decode("utf-8", errors="replace"))
     for line in lines:
         try: x = json.loads(line)
         except ValueError: x = line
