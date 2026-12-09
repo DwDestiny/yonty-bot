@@ -301,6 +301,45 @@ class CardTest(Base):
         self.assertEqual(len(got), 1)
         self.assertEqual((got[0]['sender_id'], got[0]['content'], got[0]['chat_type']), (MATE, '/tasks', 'p2p'))
 
+    def hook_perm(self, channel):
+        spec = {'do': 'add', 'name': 'n', 'kind': 'hmac', 'rate': 1}
+        st, pid = self.P.ask(self.tk, '改配置', '写着企微', ['行一'], {'type': 'hook', 'ref': 'deadbeef', 'spec': spec},
+                             subject='主控', can_always=True, channel=channel)
+        self.assertEqual('pending', st)
+        return pid
+
+    def test_wecom_text_timeout_followup_goes_to_wecom(self):
+        self.b.WECOM = dict(self.b.WECOM, enabled=True, owner_userid='boss')
+        pid = self.hook_perm('wecom')
+        self.assertTrue(self.b.perm_send(self.req(pid)))
+        self.assertEqual('text', self.req(pid)['how'])
+        self.assertEqual('wecom', self.req(pid).get('notified_channel'))
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['ts'] -= x['ttl'] + 1
+            self.P.save(self.tk, d)
+        self.b.perm_tick()
+        self.assertEqual('expired', self.req(pid)['status'])
+        cmds = [json.loads(c[2]) for c in self.e.sent if c[0] == 'wecom']
+        self.assertEqual([f'perm-{pid}', f'perm-x-{pid}'], [c.get('ref') for c in cmds], '补批提示发回请求实际投递的企微')
+        self.assertTrue(all(c.get('chatid') == 'boss' for c in cmds))
+        self.assertIn('还能补批', cmds[-1].get('content', ''))
+        self.assertFalse([a for a in self.calls if any('perm-x-' + pid in str(x) for x in a)], '补批提示不再固定发飞书')
+
+    def test_wecom_request_falls_back_to_a_feishu_card_when_only_feishu_owner_is_configured(self):
+        self.b.WECOM = dict(self.b.WECOM, enabled=False, owner_userid='')
+        pid = self.hook_perm('wecom')
+        self.assertTrue(self.b.perm_send(self.req(pid)))
+        x = self.req(pid)
+        self.assertEqual(('card', 'feishu'), (x['how'], x.get('notified_channel')), '企微来源不是只能发文字：实际兜底到飞书主人时按飞书能力发卡片')
+        cards = [a for a in self.calls if '--msg-type' in a]
+        self.assertEqual(1, len(cards))
+        a = cards[0]
+        self.assertEqual(OWNER, a[a.index('--user-id') + 1])
+        self.assertEqual('interactive', a[a.index('--msg-type') + 1])
+        self.assertEqual([], [c for c in self.e.sent if c[0] == 'wecom'])
+
 
 class EntryTest(Base):
     """新命令从真的入口进（dispatch），服务当场回，不起模型的一轮。"""
