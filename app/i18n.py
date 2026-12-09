@@ -40,6 +40,7 @@ TEXT = {
     "platform.same_branch": {"zh": "源分支和目标分支一样", "en": "the source and target branches are the same"},
     "webhook.bad_signature": {"zh": "签名不对", "en": "invalid signature"},
     "webhook.no_delivery": {"zh": "没有投递号", "en": "missing delivery id"},
+    "review.no_remote_ref": {"zh": "这个平台给不出合并请求的远端 ref", "en": "this platform cannot name a remote ref for the merge request"},
     "platform.codeup.repo_not_found": {"zh": "查不到仓库", "en": "repository not found"},
     "platform.codeup.api_error": {"zh": "Codeup 接口 {code}：{detail}", "en": "Codeup API {code}: {detail}"},
     "platform.codeup.mr_created": {

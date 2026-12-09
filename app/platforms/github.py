@@ -121,6 +121,9 @@ class GitHubPlatform(Platform):
                            draft=bool(pr.get("draft")),
                            bot=user.get("type") == "Bot" or login.endswith("[bot]"), payload=payload)
 
+    def review_ref(self, number):
+        return f"refs/pull/{int(number)}/head"
+
     def review_action(self, event):
         """评审评论动作的模板和参数形状；登记与否由实例 actions/ 决定。"""
         return {"script": 'gh pr review "$ACT_PR" --repo "$ACT_REPO" --comment --body-file "$ACT_FILE"',

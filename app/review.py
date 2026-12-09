@@ -102,16 +102,31 @@ def pick(tk, m, event, payload, kind=""):
     frm = seen.get("head") or ""
     if frm == head: return None, "这个提交已经评过了"
     return {"slug": slug, "number": n, "head": head, "base_ref": base_ref, "from": frm if re.fullmatch(r"[0-9a-f]{7,64}", frm) else "",
+            "platform": platform.name if platform else "", "ref": platform.review_ref(n) if platform else "",
             "title": re.sub(r"\s+", " ", str(ev.title or ""))[:120], "url": str(ev.url or ""), "author": str(ev.author or "")[:60],
             "body": str(ev.body or "")[:PR_BODY_CAP],
             "action": ev.action, "key": key}, ""
+
+
+def _spec_platform(tk, spec):
+    """spec 记的平台；升级前留下的 pending 没有这个键时，取当前唯一声明评审事件能力的平台。"""
+    p = _review_platform(tk, spec.get("platform") or "")
+    if p: return p
+    ps = getattr(tk, "platforms", None)
+    for name in (ps.PLATFORMS if ps else ()):
+        p = _review_platform(tk, name)
+        if p: return p
+    return None
 
 
 def fetch(tk, repo, spec):
     """把合并请求的最新提交拉到主仓库的 origin/pr/<号>（任务的工作区从它切出来）；增量的起点拉不到（强推过）就改成评全部。返回 (实际的提交, 出错原因)。"""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     n = spec["number"]
-    try: r = subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin", f"+refs/pull/{n}/head:refs/remotes/origin/pr/{n}"], capture_output=True, text=True, timeout=180, env=env, stdin=subprocess.DEVNULL)
+    platform = _spec_platform(tk, spec)
+    remote_ref = spec.get("ref") or (platform.review_ref(n) if platform else "")
+    if not remote_ref: return "", tk.tr("review.no_remote_ref")
+    try: r = subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-tags", "origin", f"+{remote_ref}:refs/remotes/origin/pr/{n}"], capture_output=True, text=True, timeout=180, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e: return "", f"拉合并请求失败（{type(e).__name__}）"
     if r.returncode: return "", "拉合并请求失败：" + r.stderr.strip()[-200:]
     b = spec["base_ref"]   # 评整个合并请求要和目标分支比：目标分支也更新一下（拉不到不碍事，用本地已有的）

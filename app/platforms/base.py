@@ -138,6 +138,10 @@ class Platform:
     def review_event(self, kind, payload, event=""):
         return None
 
+    def review_ref(self, number):
+        """这个平台的合并请求头在远端叫什么 ref；没有评审事件能力的平台是空串。"""
+        return ""
+
     def review_action(self, event):
         return {}
 
