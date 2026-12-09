@@ -646,6 +646,35 @@ class TaskTreeMR3Test(TD.DirectBase):
             self.assertTrue(rows, f'{mode} 没进被点名的节点：{self.t.inbox_items(second["id"])!r}')
             self.assertFalse([x for x in self.t.inbox_items(first['id']) if words in x['text']], mode)
 
+    def test_mid_sentence_external_number_is_plain_text_and_keeps_its_route(self):
+        """句中编号只在本实例里解析得到任务或需求根时才优先（主幕僚裁定，MR3 复审后 1）：issue#12、bug#7、订单号#123 这类解析不到的
+        是普通文字，成员名前缀、/talk 照旧整句送成员，不起主控、不叫主控挂根。"""
+        self.say('Max：先做第一件事')
+        t = self.mine()[0]; root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        n0 = len(self.t.inbox_items(t['id']))
+        cases = (('prefix', '帮我看下 issue#12 为什么没触发'), ('talk', '帮我看下 bug#7 为什么没触发'), ('prefix', '订单号#123 没发货，查一下'),
+                 ('talk', '再看下 bug#8 为什么没触发'), ('prefix', '帮我看下 issue 12 为什么没触发'), ('talk', '帮我看下 bug 7 为什么没触发'))
+        for mode, words in cases:
+            self.b.talk_clear('p2p:oc_p')
+            if mode == 'talk': self.b.talk_set('p2p:oc_p', 'Max')
+            runs = len(self.e.streams)
+            self.say(('Max：' if mode == 'prefix' else '') + words)
+            self.assertEqual(len(self.e.streams), runs, f'{mode} {words!r}：解析不到的编号不是点名任务，不起主控')
+        got = [x['text'] for x in self.t.inbox_items(t['id'])[n0:] if x['kind'] == '指令' and self.t.personal(x)]
+        self.assertEqual(got, [w for _, w in cases], '整句逐字进成员在做的那一轮（成员名前缀照旧只当路由记号）')
+        self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['先做第一件事'] + [w for _, w in cases], '都记在成员这件根上')
+
+    def test_mid_sentence_ref_to_a_task_without_a_member_goes_into_that_task(self):
+        """句中编号解析到不带成员的普通任务：整句也进那件任务（收件箱、adds 各一份），不交给主控。"""
+        plain = self.e.task(title='普通任务', status='running')
+        self.assertFalse(plain.get('member'))
+        runs, words = len(self.e.streams), [f'看下 {self.t.ref(plain)} 的 diff', f'再核对 {self.t.ref(plain)} 的 diff']
+        for line in words: self.say(line)
+        self.assertEqual(len(self.e.streams), runs, '解析得到的编号不进主控')
+        self.assertEqual([x['text'] for x in self.t.inbox_items(plain['id'])], words)
+        self.assertEqual([x.get('text') for x in self.t.load(plain['id']).get('adds') or []], words)
+
     def test_move_to_a_live_node_carries_the_full_owner_line(self):
         """move 到已有活节点：收件箱补的是主人原指令全文（不是截断的服务留言），带来源、主人身份并叫醒等答复的一轮。"""
         self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])

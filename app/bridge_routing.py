@@ -257,7 +257,8 @@ def route(ev):
     if ev.get("no_route"): return None
     text, key = br.plain(ev), br.session_key(ev)
     br.owner_welcome(ev)   # 第一次私聊的固定欢迎在入口分发处发；欢迎不改写这句的去向
-    if text.startswith("/") or br.FOLLOW_RE.match(text): return None
+    if text.startswith("/"): return None
+    if br.FOLLOW_RE.match(text) and not (br.is_owner(ev) and br.member_prefix(ev)): return None   # 主人点了成员的（“成员名：订单号#123 …”这种外部编号紧贴前缀的也算）成员名前缀先认，不让开头的编号形状把它抢给主控（主幕僚裁定，MR3 复审后 1）；解析得到的句中编号由下面的 mid_task 接
     rec = br.quoted_rec(ev)
     if rec and br.can_answer(ev, rec): return ("answer", rec["id"])   # 别人引用回复审批请求：不算回答，按普通消息交给主控
     m = re.match(r"^(\S+\.q\d+)\s+\S", text)
@@ -270,7 +271,7 @@ def route(ev):
     if br.is_owner(ev):
         m = re.match(r"^\s*([\w.-]+)\s*[:：]", text)
         if m and m.group(1) == "主控": br.talk_clear(key); return None   # “主控：”跳出对话中，这句给主控
-        if br.mid_task_ref(ev, text): return None   # 句中点名的 短名#N 先按任务走：优先于成员名前缀和 /talk 的当前根（裁定 7）
+        if br.mid_task(ev, text): return None   # 句中点名的 短名#N 在本实例里解析得到才先按任务走：优先于成员名前缀和 /talk 的当前根（裁定 7、MR3 复审后 1）；解析不到的是普通文字，照旧送成员
         if mp := br.member_prefix(ev): return ("member", mp[0])
         if ev.get("chat_type") == "p2p" and (n := br.talk_get(key)): return ("member", n)
     if br.following.get(key): return None   # 前面还有 短名#N 没处理完，它可能就是答复：这句不抢着当答复

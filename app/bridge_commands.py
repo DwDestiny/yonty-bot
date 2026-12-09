@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -28,6 +28,15 @@ def mid_task_ref(ev, text):
     if len(refs) != 1 or not br.is_owner(ev) or (text or "").startswith("/") or ev.get("parent_id") or ev.get("no_route"): return ""
     at = text.find(refs[0])
     return refs[0] if at > 0 and text[:at].strip() and text[at + len(refs[0]):].strip() else ""
+
+
+def mid_task(ev, text):
+    """句中那个 短名#N 在本实例里解析得到的任务（需求根、成员的任务、不带成员的普通任务都算）；解析不到的（issue#12、bug#7 这类外部编号，
+    或者候选不止一个）返回 None：那是普通文字，照原来的去向走（主幕僚裁定，MR3 复审后 1）。"""
+    refid = br.mid_task_ref(ev, text)
+    if not refid: return None
+    t, cands = tasks.resolve(refid, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
+    return t or None
 
 
 def mention(channel, uid, name):
@@ -1066,12 +1075,9 @@ def task_command(ev):
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
         if t: return br.task_follow(ev, t, m.group(2).strip())
         if len(cands) > 1: return br.ambiguous(m.group(1), cands)
-    refid = br.mid_task_ref(ev, text)   # 句中点名的 短名#N 优先于成员名前缀和 /talk 的当前根（约定 4.5 第 12 句、裁定 7）
-    if refid:
-        t, cands = tasks.resolve(refid, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
-        if t and (tasks.is_need_root(t) or t.get("member")):
-            mp = br.member_prefix(ev)
-            return br.task_follow(ev, t, mp[1] if mp else text)   # 成员名前缀仍是路由记号，剥掉；/talk、无前缀的整句逐字进
+    if t := br.mid_task(ev, text):   # 句中点名的 短名#N 在本实例里解析得到才优先于成员名前缀和 /talk 的当前根（约定 4.5 第 12 句、裁定 7、MR3 复审后 1）；解析不到的是普通文字
+        mp = br.member_prefix(ev)
+        return br.task_follow(ev, t, mp[1] if mp else text)   # 成员名前缀仍是路由记号，剥掉；/talk、无前缀的整句逐字进
     return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
 
 
