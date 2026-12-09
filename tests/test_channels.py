@@ -554,6 +554,24 @@ class StartupAndStandaloneTest(unittest.TestCase):
         finally:
             feishu.lark_cli = real
 
+    def test_wecom_only_watchdog_alert_runs_wecom_cli(self):
+        reg, _ = registry(); calls = []
+        wx = sys.modules[reg.__name__ + '.wecom']
+        real = wx.wecom_cli
+        def cli(args, stdin=None, timeout=60):
+            calls.append(list(args))
+            return types.SimpleNamespace(stdout=json.dumps({'sessions': [{'chat_id': 'boss', 'chat_type': 'single'}]}), returncode=0)
+        wx.wecom_cli = cli
+        try:
+            wecom_only = {'channels': {'feishu': {'enabled': False}, 'wecom': {'enabled': True, 'owner_userid': 'boss'}}}
+            body = json.dumps({'chat_id': 'boss', 'markdown': {'content': '没心跳'}}, ensure_ascii=False)
+            self.assertEqual((True, [['message', 'aibot', 'sessions', 'list'], ['message', 'aibot', 'send', '--json', body]]),
+                             (reg.tell_owner_standalone(wecom_only, '没心跳'), calls), '只启用企微、配了主人：经渠道层起 wecom-cli，先查和主人的单聊，再往主人的单聊发 markdown')
+            calls.clear(); wx.wecom_cli = lambda args, stdin=None, timeout=60: (calls.append(list(args)), types.SimpleNamespace(stdout='{"sessions": []}', returncode=0))[1]
+            self.assertEqual((False, [['message', 'aibot', 'sessions', 'list']]), (reg.tell_owner_standalone(wecom_only, '没心跳'), calls), '和主人的单聊不在列表里：不发，返回没提醒成，看门狗下一拍再试')
+        finally:
+            wx.wecom_cli = real
+
     def test_extensions_and_defaults_ask_the_registry(self):
         started, _, reg = self.start()
         self.assertEqual((True, None, None), (bool(reg.get('feishu').ext('task_sync')), reg.get('wecom').ext('task_sync'), reg.get('feishu').ext('nope')), '只飞书有的功能是渠道扩展，核心问有没有')
