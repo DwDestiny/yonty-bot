@@ -152,6 +152,7 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(cu.merge_request_create)
         self.assertTrue(cu.draft_mr)
         self.assertFalse(any((cu.merge_request_status, cu.review_events, cu.review_comment, cu.ci_status, cu.cloud_clone)))
+        self.assertEqual(platforms.legacy_cloud_host(), platforms.get('github').host, '升级前能云端克隆的只有一家：老任务的仓库地址按它的 host 写')
 
 
 class GitHubAdapterTest(unittest.TestCase):

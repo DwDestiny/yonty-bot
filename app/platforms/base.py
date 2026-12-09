@@ -1,7 +1,7 @@
 """代码平台登记表的中立模型、能力表和 Platform 基类。
 
 Input:  平台适配器解析出来的远端地址、实例配置、合并请求和评审事件参数
-Output: RepoRef / MergeRequest / ReviewEvent / Caps 数据模型，Platform 的默认接口
+Output: RepoRef / MergeRequest / ReviewEvent / Caps 数据模型，Platform 的默认接口，判一个地址是不是本地路径的 is_local
 Pos:    app/platforms/ 的地基。模型是数据，不带凭据；平台适配器各自实现真正的 API 或 CLI 细节
 """
 

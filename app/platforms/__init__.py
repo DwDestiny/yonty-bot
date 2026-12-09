@@ -1,7 +1,7 @@
 """代码平台登记表：一个平台一行；对外的模块级入口。
 
 Input:  git origin 的远端地址、平台名、实例配置
-Output: get / detect / of_repo / ref / network_ref / caps；平台对象和 RepoRef
+Output: get / detect / of_repo / ref / network_ref / caps / legacy_cloud_host；平台对象和 RepoRef
 Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 app/platforms/<名字>.py；登记表里没有的名字抛 KeyError，
         没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理。
         已知边界：本地仓库只按字面读 .git/config 里 [remote "origin"] 的 url；段头带注释的写法认不出，
@@ -142,5 +142,11 @@ def caps(name):
     return get(name).caps
 
 
+def legacy_cloud_host():
+    """升级前的任务状态里，云端任务的字典只存了 slug、没存 host（那时能云端克隆的只有一家）：仓库地址的 host 取这一家的。
+    仓库现在的远端认不出平台时用它，调用处不用自己写 host 字面量。"""
+    return next((cls.host for cls in PLATFORMS.values() if cls.caps.cloud_clone), "")
+
+
 __all__ = ["PLATFORMS", "Caps", "MergeRequest", "Platform", "RepoRef", "ReviewEvent",
-           "get", "detect", "of_repo", "ref", "network_ref", "caps", "remote_host", "origin_url"]
+           "get", "detect", "of_repo", "ref", "network_ref", "caps", "legacy_cloud_host", "remote_host", "origin_url"]
