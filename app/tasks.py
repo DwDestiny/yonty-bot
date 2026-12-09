@@ -57,7 +57,7 @@ def is_chat_task(t):
 
 
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
-TITLE_SOURCES = ("command", "plan", "schedule", "review", "legacy")
+TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
 DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：和桥上 channels.DEFAULT_CHANNEL 是同一个值，不看飞书开没开
@@ -1015,6 +1015,7 @@ def check_title(title, owner_text=""):
     if not x: return "tree.title.empty"
     if "\n" in str(title) or "\r" in str(title) or any(ord(c) < 32 for c in str(title)): return "tree.title.oneline"
     if x.startswith(TITLE_BAD_PREFIX): return "tree.title.prefix"
+    if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
     if re.fullmatch(r"(?:[^\s#]{1,40})?#\d+|\d+", x): return "tree.title.number"
     if x.endswith(("?", "？")): return "tree.title.question"
     if owner_text and title_text(owner_text) == x: return "tree.title.copy"
@@ -1180,6 +1181,62 @@ def append_need_origin(root, text, src=None, idem=""):
     rows.append(need_origin(text, src, idem))
     need.update(origin=rows, origin_missing=False)
     return update(root["id"], need=need)
+
+
+def tree_target(ref_text="", task=None):
+    """tree/need 命令找根：给了编号按编号；在任务里没给编号，就取这个任务所在的根。返回 (根, 错误)。"""
+    if ref_text:
+        t, cands = resolve(ref_text, all_tasks())
+        if not t: return None, tr("tree.need.ref_bad")
+        return root_task(t) if not is_need_root(t) else t, ""
+    if task:
+        r = root_task(task)
+        if r: return r, ""
+    return None, tr("tree.usage.tree")
+
+
+def close_need_root(root):
+    """人显式关一棵需求根；服务不自动关。closed 只经 update 写。"""
+    if not is_need_root(root): return None, tr("tree.close.not_root", ref=ref(root))
+    if root.get("status") == "closed": return None, tr("tree.close.already", ref=ref(root))
+    need = dict(root.get("need") or empty_need(True)); need["closed"] = time.time()
+    t = update(root["id"], status="closed", need=need)
+    return t, ""
+
+
+def set_need_goal(root, title):
+    """给没写目标的需求根补一句话目标。照旧过 check_title；失败不改旧标题。"""
+    first = ((root.get("need") or {}).get("origin") or [{}])[0].get("text", "")
+    bad = check_title(title, first)
+    if bad: return None, title_error(bad)
+    return update(root["id"], title=title_text(title), title_source="goal", untitled=False), ""
+
+
+def need_command(req, task=None):
+    """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds。返回 (ok, 文字)。"""
+    root, err = tree_target(str(req.get("task") or ""), task)
+    if not root: return False, err
+    do = str(req.get("do") or "brief")
+    if do in ("brief", "show", ""): return True, need_view(root)
+    if do == "close":
+        t, e = close_need_root(root)
+        return (True, tr("tree.close.done", ref=ref(t))) if t else (False, e)
+    if do == "goal":
+        t, e = set_need_goal(root, str(req.get("text") or ""))
+        return (True, need_view(t)) if t else (False, e)
+    if do == "origin":
+        t = append_need_origin(root, str(req.get("text") or ""), {"ref": "need-command"}, str(req.get("idem") or ""))
+        return (True, need_view(t)) if t else (False, tr("tree.title.empty"))
+    if do == "list-adds":
+        rows = need_adds(root)
+        return True, "\n".join(f"i{x.get('n')} {x.get('text') or ''}" for x in rows) or tr("tree.view.none")
+    return False, tr("tree.usage.need")
+
+
+def tree_command(req, task=None):
+    """tasks.py tree 的服务端实现：一棵树一节点一行。"""
+    root, err = tree_target(str(req.get("task") or ""), task)
+    return (True, tree_text(root)) if root else (False, err)
 
 
 def create(**fields):
@@ -1616,7 +1673,8 @@ def inbox_hint(items, gate=False):
 def personal(x):
     """主人亲手发的：主人发的，不是服务、主控替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
     负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。"""
-    return bool(x.get("owner")) and not x.get("upper") and not x.get("src") and "（替" not in (x.get("who") or "")
+    root_src = re.fullmatch(r"[^\s#]+#\d+ o\d+", str(x.get("src") or ""))
+    return bool(x.get("owner")) and not x.get("upper") and (not x.get("src") or root_src) and "（替" not in (x.get("who") or "")
 
 def format_one(x):
     if x.get("kind") == "留言":
@@ -1921,6 +1979,7 @@ def op_cli(name, argv):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
     if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
+    if name in ("tree", "need") and argv and not argv[0].startswith("-"): argv = ["--task", argv[0]] + list(argv[1:])   # tasks.py tree/need 短名#R
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}

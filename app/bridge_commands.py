@@ -400,6 +400,8 @@ def task_detail(t, owner, full=False, private=False):
     cmd, _ = tasks.attach_command(t) if t.get("session_started") and not t.get("clone") and not tasks.is_chat_task(t) else ("", "")
     if cmd:   # 终端接手：真命令（完整路径、会话号）只在主人私聊里给；同事和群里不给命令，只说主人能在私聊里拿到
         lines.append(tasks.tr("task.attach", cmd=br.BT + cmd + br.BT) if owner and private else tasks.tr("task.attach_owner_only", owner=br.owner_as(owner)))
+    root = tasks.root_task(t)
+    if full and root and tasks.is_need_root(root): lines.append(tasks.need_view(root))
     return "\n".join(lines)
 
 
@@ -567,7 +569,7 @@ def typo_hits(token, cands):
     return [c for _, _, c in sorted(out)[:2]]
 
 
-KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/task", "/todo", "/status", "/why", "/team", "/talk", "/back",
+KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/task", "/tree", "/todo", "/status", "/why", "/team", "/talk", "/back",
                       "/bind", "/unbind", "/listen", "/schedules", "/schedule", "/webhook", "/perms", "/allow", "/always", "/deny", "/approve", "/reject",
                       "/model", "/agents", "/usage", "/quota", "/cancel", "/new", "/stop", "/resume", "/upgrade", "/updates", "/retro", "/decide", "/persona"}
 
@@ -974,20 +976,26 @@ def task_command(ev):
     """/tasks、/task …、/team、/approve、/reject、#N 补充。不是这些就返回 None，照常交给 Claude。"""
     text = br.plain(ev)
     owner = br.is_owner(ev)
-    usage = (f"用法：{br.BT}/task 短名#N{br.BT} 看详情，{br.BT}/task info 短名#N{br.BT} 看全，{br.BT}/task diff 短名#N [文件]{br.BT} 看改动，{br.BT}/task brief 短名#N{br.BT} 看任务书，{br.BT}/task cancel 短名#N{br.BT} 停掉"
-             + (f"，{br.BT}/task clean 短名#N{br.BT} 删工作树" if owner else "") + "。只有一个项目有这个号时可以只写 #N。")
+    usage = tasks.tr("task.usage", bt=br.BT, clean=tasks.tr("task.usage.clean", bt=br.BT) if owner else "")
     v2 = br.v2_command(ev, text, owner)
     if v2 is not None: return v2
     if text == "/tasks":
         mine = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
         return br.tasks_text(mine)
+    if text == "/tree" or text.startswith("/tree "):
+        arg = text[len("/tree"):].split()
+        if len(arg) != 1 or not tasks.parse_ref(arg[0]): return tasks.tr("tree.usage.slash")
+        t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
+        if not t: return err
+        root = t if tasks.is_need_root(t) else tasks.root_task(t)
+        return tasks.tree_text(root) if root else tasks.tr("tree.usage.slash")
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
             t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
             if not t: return err
             return br.diff_text(t, " ".join(arg[2:]))
-        if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "info")) or not tasks.parse_ref(arg[-1]):
+        if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "close", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
         t, err = br.find_task(arg[-1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
         if not t: return err
@@ -995,6 +1003,10 @@ def task_command(ev):
         if len(arg) == 1: return br.task_detail(t, owner)
         if arg[0] == "info": return br.task_detail(t, owner, True, private=ev.get("chat_type") == "p2p")
         if arg[0] == "brief": return f"{n} {t['title']} 的任务书：\n{t['brief']}"
+        if arg[0] == "close":
+            if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+            closed, close_err = tasks.close_need_root(t)
+            return tasks.tr("tree.close.done", ref=tasks.ref(closed)) if closed else close_err
         if arg[0] == "cancel":
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
@@ -1299,7 +1311,12 @@ def dispatch_one(ev, d, to_owner=None):
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么
         with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
             if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
-            ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm,
+            tree_kw = {}
+            if d.get("need"):
+                need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
+                if not need_root: return dispatch_failed(head, need_why)
+                tree_kw["tree"] = {"parent": need_root["id"]}
+            ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm, **tree_kw,
                          verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                          **({"agent_req": d["agent_req"]} if d.get("agent_req") else ({"agent_req": ""} if pref_note else {})),
                          **({"member": mf["member"]} if mf.get("member") else {}),

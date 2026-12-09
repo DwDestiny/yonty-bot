@@ -51,6 +51,17 @@ TEXT = {
     "tree.invalid.status": {"zh": "{ref} 不认识状态 {status}", "en": "{ref}: unknown status {status}"},
     "tree.invalid.kind": {"zh": "{ref} 的节点种类不能改", "en": "the node kind of {ref} cannot be changed"},
     "tree.invalid.tree": {"zh": "{ref} 的父边和根不能改", "en": "the parent edge and root of {ref} cannot be changed"},
+    "tree.handoff.title_bad": {"zh": "转交 {what} 没成：{why}", "en": "Handoff to {what} failed: {why}"},
+    "tree.handoff.title_with_need": {"zh": "转交 {what} 没成：--need 挂到已有需求根时不带 --title", "en": "Handoff to {what} failed: --need attaching to an existing root does not take --title"},
+    "tree.handoff.title_missing": {"zh": "转交 {what} 没成：新建需求根必须写 --title 一句话目标；挂到已有需求根写 --need 短名#R，不带 --title", "en": "Handoff to {what} failed: creating a need root requires --title; attaching to an existing root uses --need short-name#R without --title"},
+    "ops.arg.goal_title": {"zh": "一句话目标标题；新建需求根必填", "en": "one-sentence goal title; required when creating a need root"},
+    "ops.arg.need_root": {"zh": "挂到哪件需求根：短名#R；新建写 new", "en": "need root to attach to: short-name#R, or new"},
+    "ops.need.help": {"zh": "看一件需求根的原件链，或补目标、追加原话、关闭它。任务里不写编号时看自己所在这件根。", "en": "Inspect a need root's original chain, or set its goal, append original words, or close it. Inside a task, omitting the reference uses its own root."},
+    "ops.tree.help": {"zh": "看一棵任务树：一节点一行。任务里不写编号时看自己所在这棵。", "en": "Show a task tree, one node per line. Inside a task, omitting the reference uses its own tree."},
+    "tree.owner_only": {"zh": "只有{owner}能改需求根。", "en": "Only {owner} can change a need root."},
+    "tree.usage.slash": {"zh": "用法：/tree 短名#R 看一棵任务树。", "en": "Usage: /tree short-name#R shows a task tree."},
+    "task.usage": {"zh": "用法：{bt}/task 短名#N{bt} 看详情，{bt}/task info 短名#N{bt} 看全，{bt}/task diff 短名#N [文件]{bt} 看改动，{bt}/task brief 短名#N{bt} 看任务书，{bt}/task cancel 短名#N{bt} 停掉，{bt}/task close 短名#R{bt} 关需求根{clean}。只有一个项目有这个号时可以只写 #N。", "en": "Usage: {bt}/task short-name#N{bt} for details, {bt}/task info short-name#N{bt} for everything, {bt}/task diff short-name#N [file]{bt} for changes, {bt}/task brief short-name#N{bt} for the brief, {bt}/task cancel short-name#N{bt} to stop it, {bt}/task close short-name#R{bt} to close a need root{clean}. If only one project has that number, #N is enough."},
+    "task.usage.clean": {"zh": "，{bt}/task clean 短名#N{bt} 删工作树", "en": ", {bt}/task clean short-name#N{bt} to remove the worktree"},
     "task.inbox_moved": {"zh": "收件箱里 {n} 条已转到 {ref}", "en": "{n} unread inbox item(s) moved to {ref}"},
     "task.inbox_unread": {"zh": "还有 {n} 条指令没办。", "en": "{n} instruction(s) are still unhandled."},
     "task.inbox_move_stopped": {"zh": "{n} 条指令已经转移过一次，服务停下不再转，也不新起任务；它们还留在 {ref} 的收件箱里。", "en": "{n} instruction(s) had already been moved once, so the service stopped moving them and did not start another task; they remain in {ref}'s inbox."},
@@ -1482,7 +1493,10 @@ PROTOCOL_ALIASES = {
     "tree_bad_prefix": {
         "dispatch": {"zh": ["[派活]"], "en": ["[DISPATCH]"], "legacy": []},
         "instruction": {"zh": ["[任务指令]"], "en": ["[TASK INSTRUCTION]"], "legacy": []},
+    },    "tree_bad_start": {
+        "seen": {"zh": ["我看到"], "en": ["I see"], "legacy": []},
     },
+
 
     "perm": {
         "config": {"zh": ["改配置"], "en": ["config change"], "legacy": []},

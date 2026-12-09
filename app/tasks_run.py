@@ -206,7 +206,7 @@ def directive_of(r):
     bad = [v for v in (base_branch, target) if v and (not re.fullmatch(r"[\w./-]{1,100}", v) or ".." in v or v.startswith(("-", "/")))]
     verify, model, mem = (r.get("verify") or "").strip(), (r.get("model") or "").strip().lower(), res.parse_mem(r.get("mem") or "")
     agent_in = (r.get("agent") or "").lower()
-    return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
+    return {"plan": (r.get("plan") or "").strip(), "need": (r.get("need") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get(agent_in, ""), "agent_req": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",

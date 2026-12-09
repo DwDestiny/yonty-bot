@@ -76,12 +76,12 @@ def _otr(key):
         return m.tr(lang, key)
     except Exception:
         return key
-CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "恢复", "换模型")
+CTL = ("处置", "改验证", "取消任务", "改依赖", "挂起", "恢复", "换模型", "close")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
-NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub", "pack", "attach")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub", "pack", "attach", "need", "tree")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 MEMBER_ONLY = ("plan", "board", "handover")   # 聊天里不能交：方案、看板、交接是项目主负责人（和名下有线的成员）在自己的任务里用的，当场办
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、投递、任务回报这几种会话的主代理
@@ -122,7 +122,8 @@ OPS = {
     },
     "handoff": {
         "who": ("chat",), "stdin": "可选的协调留言，不超过 300 字，补背景用，不转述主人的话（服务自己带主人的原话）",
-        "args": {"to": {"help": "成员名"}, "project": {"help": "项目短名，等于交给它的主负责人；新仓库写路径"}},
+        "args": {"to": {"help": "成员名"}, "project": {"help": "项目短名，等于交给它的主负责人；新仓库写路径"},
+                 "title": {"help": _otr("ops.arg.goal_title")}, "need": {"help": _otr("ops.arg.need_root")}},
         "help": "把主人这条消息原样交给成员（--to 成员名，或 --project 项目）。",
     },
     "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": "项目短名，或 全部"}}, "help": "停工（原来的 [停]），只有主人的话能停。"},
@@ -150,6 +151,7 @@ OPS = {
                  "budget": {"help": "检查点，美元数字，后面可跟估计的理由"},
                  "line": {"help": "挂在哪条线（tasks.py line --do list 看）：交给这条线的负责成员，接着它的会话和档案干。一次就完的小活不写，服务建临时成员"},
                  "member": {"help": "交给这个成员（它的项目里的成员）：接着它的会话和档案干。不写 --line 也不写 --member 的小活，服务建一个临时成员，做完自动退场"},
+                 "need": {"help": _otr("ops.arg.need_root")},
                  "thing": {"help": "老写法（4.0 起改用 --line）：名字正好是一条线就交给那条线；不是线的照老规矩归事，回执提示改用 --line"},
                  "craft": {"help": "画面活写参照和要的效果，从 opus 起步"}, "now": {"flag": True, "help": "不等内存余量，立即放行（只守底线）"},
                  "cloud": {"flag": True, "help": "在云端执行"}, "accept": {"flag": True, "help": "独立验收：先由验收角色写测试，负责人不能改"},
@@ -313,6 +315,17 @@ OPS = {
     "attach": {
         "who": ("chat",), "now": True, "args": {"task": {"required": True, "help": _otr("ops.attach.task")}},
         "help": _otr("ops.attach.help"),
+    },
+    "need": {
+        "who": ("chat", "task"), "now": True,
+        "args": {"task": {"help": "i18n:ops.arg.need_root"}, "do": {"choices": ("brief", "close", "goal", "origin", "list-adds"), "help": "i18n:ops.need.help"},
+                 "text": {"help": "i18n:ops.need.help"}, "idem": {"help": "i18n:ops.need.help"}},
+        "help": _otr("ops.need.help"),
+    },
+    "tree": {
+        "who": ("chat", "task"), "now": True,
+        "args": {"task": {"help": "i18n:ops.arg.need_root"}},
+        "help": _otr("ops.tree.help"),
     },
     "quiet": {
         "who": ("chat",), "args": {},

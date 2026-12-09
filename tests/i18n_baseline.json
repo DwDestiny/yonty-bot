@@ -5,7 +5,7 @@
   "app/bridge.py": 79,
   "app/bridge_ambient.py": 35,
   "app/bridge_channels.py": 78,
-  "app/bridge_commands.py": 276,
+  "app/bridge_commands.py": 262,
   "app/bridge_marks.py": 216,
   "app/bridge_perms.py": 49,
   "app/bridge_relay.py": 204,

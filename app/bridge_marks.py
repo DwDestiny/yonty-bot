@@ -141,6 +141,11 @@ def rec_check(r):
     if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return "--budget 只写美元数字"
     if op == "handoff":
         if not (r.get("to") or r.get("project")): return "handoff 要写 --to 成员名，或 --project 项目"
+        what = r.get("to") or r.get("project") or ""
+        need_ref, goal_title = (r.get("need") or "").strip(), (r.get("title") or "").strip()
+        if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
+        if (not need_ref or need_ref == "new") and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
+        if goal_title and (bad_title := tasks.check_title(goal_title)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
@@ -149,6 +154,7 @@ def rec_check(r):
         m = br.PLAN_ONLY_LINE.search(r.get("text") or "")
         if m: return f"正文里单独起一行写了“{m.group(1)}:”：写成 --{br.PLAN_FIELD[m.group(1)]} 参数"
     if op == "dispatch":
+        if bad_title := tasks.check_title(r.get("title") or ""): return tasks.title_error(bad_title)
         ag = tasks.agents.ALIAS.get((r.get("agent") or "").lower(), "")
         if r.get("model") and ag in ("", "claude") and r["model"].strip().lower() not in tasks.MODELS: return f"--model 只能是 {'、'.join(tasks.MODELS)}"
         if r.get("model") and ag not in ("", "claude") and not tasks.agents.valid_model_id(r["model"].strip()): return "--model 不合规"
@@ -220,6 +226,12 @@ def box_now(pid, op, req):
         if op == "hook":   # 4.2：外部事件来源、公网入口（#112）
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
+            return {"ok": msg} if ok else {"err": msg}
+        if op in ("need", "tree"):
+            fn = tasks.need_command if op == "need" else tasks.tree_command
+            if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
+                return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+            ok, msg = fn({k: v for k, v in req.items() if k != "op"})
             return {"ok": msg} if ok else {"err": msg}
         ctl_by = "主控"
         if op == "skillhub":
@@ -429,7 +441,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub")   # 成员的任务能交的办事命令（5.0 S4）
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree")   # 成员的任务能交的办事命令（5.0 S4）
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -522,6 +534,16 @@ def task_cmd(me, op, req):
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
     rid = req.get("rid")
+    if op in ("need", "tree"):
+        if op == "need" and str(req.get("do") or "brief") in ("close",):
+            return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+        cur = tasks.root_task(t)
+        root, root_err = tasks.tree_target(str(req.get("task") or ""), t)
+        if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):
+            return {"err": tasks.tr("tree.need.not_root", ref=tasks.ref(root))}
+        fn = tasks.need_command if op == "need" else tasks.tree_command
+        ok, msg = fn(req, t)
+        return {"ok": msg} if ok else {"err": msg}
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}
