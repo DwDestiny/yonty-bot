@@ -638,3 +638,15 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.say('Max：把首页改版')   # 点到了成员：不进主控
         self.assertNotIn('请再说一遍', self.said())
 
+    def test_handoff_to_an_existing_root_goes_to_its_live_node(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        n0, k, r0 = len(self.t.inbox_items(t['id'])), len(self.mine()), len(self.t.all_tasks())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('验证码改用阿里云的')
+        self.assertEqual(len(self.t.all_tasks()), r0, '根下有活节点：不另起一轮')
+        self.assertEqual([x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令' and self.t.personal(x)][-1], '验证码改用阿里云的')
+        self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'])
+        self.assertTrue(any(f"已交给 Max，记到 {self.t.ref(root)} o2" in c for a, _, c in self.e.sent), self.e.sent[-4:])
+

@@ -2279,7 +2279,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {shown} 了"
-    hit = None if (owner and need) else _chat_target(tk, name, task)
+    prefer = None   # --need 短名#R 挂到已有根、根下有活节点：话进那个活节点
+    hit = _chat_target(tk, name, task)
     if owner and kind == tk.INSTRUCTION_KIND and tk.pure_question(text, hit):   # 单纯问进度排在归属之前（约定 2.9）：不进任何根、不建任务、不叫醒任何人，服务照任务树答
         tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
         return "answered", hit, tk.member_progress_text(name, hit)
@@ -2295,7 +2296,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             root, why = tk.need_root_ref(need, m.get("repo") or "")
             if not root: return "unusable", None, why
             tk.append_need_origin(root, text, origin, idem)
-    t = None if force_new else _chat_target(tk, name, task)
+            live = [x for x in tk.all_tasks() if x.get("member") == name and x["status"] in tk.ACTIVE and (x.get("tree") or {}).get("root") == root["id"]]
+            if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
+    t = None if force_new else _chat_target(tk, name, task or prefer)
 
     def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
         r0 = tk.root_task(x)
