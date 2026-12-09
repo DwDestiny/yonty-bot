@@ -682,3 +682,59 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'])
         self.assertNotIn('记到', self.said(), '主控转交的回复不多这一行（#213 的场景回放钉着主人收到的那句）')
 
+    def test_controller_handoff_receipt_names_the_member_without_the_root(self):
+        """约定 4.5 第 18 句（主幕僚裁定，MR3 作者第一轮后 2）：待归属的话经主控 handoff --need 办成以后，主人回复末尾多一行“已交给 Max”，不带“记到 短名#R oN”。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        root = self._root_of(self.mine()[0])
+        self.e.sent.clear()
+        self.turns([('我理解你是要验证码改用阿里云', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '')])])
+        self.say('验证码改用阿里云的')
+        lines = [x for x in self.said().splitlines() if x.strip()]
+        self.assertEqual(lines[-1], '已交给 Max', lines)
+        self.assertIn('我理解你是要验证码改用阿里云', lines)
+
+    def test_controller_reply_claiming_a_handoff_that_never_happened_is_bounced(self):
+        """约定 2.8 硬的第 1 条（主幕僚裁定，MR3 合入盲验收后 6）：主控回复说“已经交给 Max 了”，这一轮却没交：回复不发，带着回执重写；真办成的那条才发。"""
+        self.turns([('已经交给 Max 了', []), ('已经转给负责人', []), ('我理解你是要把首页改版', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '首页改版'], '')])])
+        self.say('把首页改版')
+        said = self.said()
+        self.assertNotIn('已经交给 Max 了', said); self.assertNotIn('已经转给负责人', said)
+        self.assertIn('我理解你是要把首页改版', said)
+        self.assertEqual(len(self.e.streams), 3, '退回两次')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([(x['title'], x['need']['origin'][0]['text']) for x in roots], [('首页改版', '把首页改版')])
+
+    def test_controller_direct_answer_to_small_talk_or_a_question_is_not_bounced(self):
+        """同一条裁定的另一半：主控没说交出去的（闲聊、问答的直接回答，包括提到以前交出去的那件）照发，不退回、不建根。"""
+        self.turns([('在的，你说。', [])]); self.say('在吗')
+        self.assertIn('在的，你说。', self.said()); self.assertEqual(len(self.e.streams), 1, '闲聊不退回')
+        self.e.sent.clear()
+        self.turns([('这件上次已经交给 Max 了，做完了。', [])]); runs = len(self.e.streams); self.say('之前那件首页的做完了吗')
+        self.assertIn('这件上次已经交给 Max 了', self.said()); self.assertEqual(len(self.e.streams), runs + 1, '问答不退回：只跑了这一轮')
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('kind') == '需求'], [], '不建根')
+
+    def test_service_fallback_waits_for_two_refusals_of_the_same_line(self):
+        """约定 2.8 硬的第 2、3 条（主幕僚裁定，MR3 合入盲验收后 5）：转交没写 --need 被拒一次、主控改口不交了：不建根、不多任务；
+        同一句被拒两次还不定：服务按新根办。"""
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '')]), ('好', [(['handoff', '--to', 'Max', '--title', '另一件事'], '')])])
+        self.say('把登录改成手机号')
+        n = len(self.t.all_tasks())
+        self.say('还有一件事')
+        self.assertEqual(len(self.t.all_tasks()), n, '只拒一次：不多任务')
+        self.e.sent.clear()
+        self.turns([('我理解了', [(['handoff', '--to', 'Max', '--title', '补扫码登录'], '')]), ('我理解了', [(['handoff', '--to', 'Max', '--title', '补扫码登录'], '')])])
+        self.say('再补一个扫码登录')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([x['need']['origin'][0]['text'] for x in roots], ['把登录改成手机号', '再补一个扫码登录'], self.said())
+        self.assertIn('新需求', self.said())
+
+    def test_progress_answer_mentions_the_asked_node_once(self):
+        """约定 4.5 第 5 句（主幕僚裁定，MR3 作者第一轮后 1）：问到的就是出报告的那一件时，末行“最近一份报告”不再重复它的编号——回答里它只占一行。"""
+        self.say('Max：把首页改版'); t = self.mine()[0]
+        self._done_long_ago(t)
+        out = self.b.task_command(self.e.ev(f'{self.t.ref(t)} 怎么样了'))
+        lines = [x for x in out.splitlines() if x.strip()]
+        self.assertEqual(len([x for x in lines if self.t.ref(t) in x]), 1, out)
+        self.assertIn('首页改完了', lines[-1], out)
+

@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, tim
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -908,6 +908,21 @@ def pushback_lines(ev, result):
     return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
 
 
+def claim_lines(ev, result):
+    """主控的回复说已经转交、派了活，这一轮却没办成任何转交（约定 2.8 硬的第 1 条；主幕僚裁定，MR3 合入盲验收后 6 收窄成这一种）：回复不发，
+    退回重写。主控没说交出去的（闲聊、问答的直接回答）不退回。只对带着待归属的话、这句还没记到需求上的那一轮。
+    按分句认：问句不算声称；分句里带着“上次、之前”这类说法的（在说以前交出去的那件）也不算。词表在 i18n（tree_claim）。"""
+    if ev["handed"] or ev.get("made") or not br.needs_attribution(ev) or tasks.words_attributed(ev.get("message_id")): return []
+    def table(ident): return [w.lower() for w in tasks.i18n.aliases("tree_claim", ident) + tasks.i18n.aliases("tree_claim", ident, "en") if w]
+    phrases, past = table("phrase"), table("past")
+    for m in re.finditer(r"[^，。；,;!！?？\n]+[?？]?", br.talk_only(result or "")):
+        clause = m.group(0).lower()
+        if clause.rstrip().endswith(("?", "？")) or any(w in clause for w in past): continue
+        hit = next((w for w in phrases if w in clause), None)
+        if hit: return [tasks.tr("tree.claim.receipt", phrase=hit, owner=br.OWNER_NAME)]
+    return []
+
+
 def unassigned_lines(ev, key):
     """这一轮的转交没写 --need、成员名下有根，被收件格拒了，主人的话还没记到任何一件需求根上（约定 2.8 硬的第 2 条）：回复不发，
     带着候选退回重写。只认这一轮自己被拒的那条（会话键和主人这句都对得上）。"""
@@ -926,11 +941,14 @@ def with_retry(ev, key, result, redo, follow=True):
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
         if follow and not errs: errs.extend(br.pushback_lines(ev, result))   # 主控把待归属的话推回给主人：同样退回重写（约定 4.5 第 19 句）
+        claim = br.claim_lines(ev, result) if follow and not errs else []   # 声称已经转交、派活，这一轮却没办成（约定 2.8 硬的第 1 条，主幕僚裁定 6）：退回重写
+        errs.extend(claim)
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
-        shown_errs = [x for x in errs if x not in pend]   # 待归属的内部回执不拼进主人的回复：两次还不定由服务按新根办
+        shown_errs = [x for x in errs if x not in pend and x not in claim]   # 内部回执不拼进主人的回复：待归属的两次还不定由服务按新根办
+        if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
         done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
@@ -941,10 +959,12 @@ def with_retry(ev, key, result, redo, follow=True):
         if again is None:
             result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in shown_errs)).strip() if shown_errs else result; break
         result = again
-    miss, fallback = br.NEED_MISSING.pop(key, None), i == 2 and redo is not None
+    miss = br.NEED_MISSING.pop(key, None)
+    fallback = i == 2 and redo is not None and bool(miss and len(miss) > 2 and miss[2] >= 2)   # 三次都没办成，而且这句被拒过两次（只拒一次、后面改口不交了的不算）
     if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed(ev.get("message_id")):
-        try: result = ((result or "").strip() + "\n" + br.need_fallback(ev, miss[0])).strip()   # 两次退回还不定：服务按新根办（约定 2.8 硬的第 3 条）
+        try: result = ((result or "").strip() + "\n" + br.need_fallback(ev, miss[0])).strip()   # 同一句被拒两次还不定：服务按新根办（约定 2.8 硬的第 3 条）；只拒一次不算
         except Exception: br.log.exception("need fallback failed")
+    if follow and ev["handed"] and br.needs_attribution(ev): result = ((result or "").strip() + "\n" + br.handed_line(ev)).strip()   # 办成以后回复末尾多一行“已交给 X”（约定 4.5 第 18 句）
     result = run_ordered(ev, result, follow=follow)   # 重写后剩下没执行过的类型（或第一轮没走到的）仍按写下的顺序收尾；已执行的记录行已被去掉，不会重复
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 

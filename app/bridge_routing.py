@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback"]
+__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 
 def deps_missing():
@@ -396,7 +396,7 @@ def handover(ev, result, errs=None):
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
     --to 写的名字只经名字入口找（members.by_name）：写错、写了改掉的名字都送不到，退回的话里列在岗的名字。errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
     result, recs = team.rec_take(result or "", {"handoff"})
-    bad, tk, budget_notes = [], tasks._me(), []
+    bad, tk, budget_notes, noted = [], tasks._me(), [], False
     if not recs: return result
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
@@ -417,6 +417,7 @@ def handover(ev, result, errs=None):
                 bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
             existing_roots = tasks.member_need_roots(m["name"])
             if existing_roots and not need_ref and not just_asking:
+                if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], br.member_text(ev, m["name"])[0])   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
                 cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
                 bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
@@ -454,9 +455,18 @@ def handover(ev, result, errs=None):
     return result.strip()
 
 
+def handed_line(ev):
+    """主控这一轮真把主人的话转交给了谁（约定 4.5 第 18 句）：办成以后回复末尾多的一行“已交给 X”。不带“记到 短名#R oN”
+    （主幕僚裁定，MR3 作者第一轮后 2：主人看不懂、也用不上；直达回执那行照旧）。没有转交成的返回空串。"""
+    tk = tasks._me()
+    names = [tasks.members.name_of(tk, x) or x for x in sorted(ev.get("handed") or ())]
+    return tasks.tr("tree.handoff.given", member="、".join(names)) if names else ""
+
+
 def need_fallback(ev, name):
-    """两次退回，主控还是没定这句属于哪件需求（约定 2.8 硬的第 3 条）：服务按新根办——主人的原话交给这一轮转交点名的成员，
-    建一件新根（标题空）加它下面排队的一轮，X 手上有活也一样。回主人一句怎么挪。写口还是 deliver 那几处，不另开。"""
+    """转交没写 --need 被拒两次，主控还是没定这句属于哪件需求（约定 2.8 硬的第 3 条；主幕僚裁定，MR3 合入盲验收后 5：只拒一次不算）：
+    服务按新根办——主人的原话交给这一轮转交点名的成员，建一件新根（标题空）加它下面排队的一轮，X 手上有活也一样。回主人一句怎么挪。
+    写口还是 deliver 那几处，不另开。"""
     tk = tasks._me()
     text = br.member_text(ev, name)[0]
     shown = tasks.members.name_of(tk, name) or name

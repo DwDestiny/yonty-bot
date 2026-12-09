@@ -329,7 +329,9 @@ def tree_progress_text(root, node=None):
             if e.get("kind") in ("done", "failed", "lost") and (e.get("ts") or 0) >= best: hit, best = (x, e), e.get("ts") or 0
     if hit:
         body = str(hit[1].get("body") or hit[1].get("text") or "")
-        out.append(tk.tr("tree.progress.last", ref=tk.ref(hit[0]), head=body.split("\n", 1)[0][:200]))
+        head = body.split("\n", 1)[0][:200]
+        if node is not None and hit[0]["id"] == node["id"]: out.append(tk.tr("tree.progress.last_here", head=head))   # 报告就是问到的那一件的：第一行已经说了它是谁，不再带编号（一行一个节点）
+        else: out.append(tk.tr("tree.progress.last", ref=tk.ref(hit[0]), head=head))
     else: out.append(tk.tr("tree.progress.no_report"))
     return "\n".join(out)
 

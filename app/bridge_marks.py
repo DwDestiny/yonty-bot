@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -273,6 +273,14 @@ def box_now(pid, op, req):
         return {"err": f"出错了（{type(x).__name__}）"}
 
 
+def note_need_missing(key, member, words):
+    """记一次“转交没写 --need、成员名下有根，被拒”（约定 2.8 硬的第 2、3 条）：会话键 -> (该归属给谁的成员键, 主人这句, 这句被拒了几次)。
+    同一句每被拒一次加一，换了一句从头数；一批里几条都缺、一次只算一次（调用方一批只记一次）。收尾时（bridge_turns.with_retry）看次数：
+    同一句被拒两次还不定，服务按新根办；只拒一次、主控改口不交了，不建根（主幕僚裁定，MR3 合入盲验收后 5）。"""
+    before = br.NEED_MISSING.get(key)
+    br.NEED_MISSING[key] = (member, words, before[2] + 1 if before and len(before) > 2 and before[1] == words else 1)
+
+
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
     tok = br.box_of(pid) if pid else None
@@ -287,8 +295,8 @@ def box_rec(pid, recs):
                 owner_text = b.get("owner_text") or ""
                 e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
                 if e:
-                    for r in recs:   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写；两次还不定，服务按新根办
-                        if r.get("_need_missing"): br.NEED_MISSING[b["key"]] = (r["_need_missing"], (owner_text or "").strip())
+                    miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写
+                    if miss: br.note_need_missing(b["key"], miss["_need_missing"], (owner_text or "").strip())
                     return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)

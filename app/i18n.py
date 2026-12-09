@@ -115,6 +115,8 @@ TEXT = {
     "tree.progress.node": {"zh": "{ref} {state}：{title}", "en": "{ref} {state}: {title}"},
     "tree.progress.in_tree": {"zh": "它所在的件：", "en": "Its need:"},
     "tree.progress.last": {"zh": "最近一份报告（{ref}）：{head}", "en": "Latest report ({ref}): {head}"},
+    "tree.progress.last_here": {"zh": "最近一份报告：{head}", "en": "Latest report: {head}"},
+    "tree.handoff.given": {"zh": "已交给 {member}", "en": "Handed to {member}"},
     "tree.progress.no_report": {"zh": "最近没有报告。", "en": "No report yet."},
     "ops.arg.need_n": {"zh": "移动、作废的是第几条原话：数字（oN 的 N）", "en": "which original line to move or void: the number N of oN"},
     "ops.arg.need_to": {"zh": "移到哪件需求根：短名#K；写 new 是分出去成一件新需求", "en": "need root to move it to: short-name#K, or new to split it out as a new need"},
@@ -122,6 +124,8 @@ TEXT = {
     "tree.pushback.receipt": {"zh": "回复里有“{phrase}”：{owner}这句没点到成员、任务、项目，属于哪件需求由你定，不要把事推回给{owner}。用一条 tasks.py handoff --to 成员 --need 短名#R 定（新需求写 --need new --title 一句话目标）", "en": "The reply contains \"{phrase}\": this message from the {owner} names no member, task or project, so you decide which need it belongs to; do not push it back. Decide with one tasks.py handoff --to member --need short-name#R (or --need new --title one-sentence goal)"},
     "tree.need.service_line": {"zh": "[服务] {owner}这句没点到成员、任务、项目，属于哪件需求由你定：用 tasks.py handoff --to 成员 --need 短名#R 交给负责人（另一件需求写 --need new --title 一句话目标），不要把事推回给{owner}。回复只写一句你的理解，别复述{owner}的原话，别添要求。", "en": "[Service] This message from the {owner} names no member, task or project, so you decide which need it belongs to: hand it to the lead with tasks.py handoff --to member --need short-name#R (another need: --need new --title one-sentence goal), and do not push it back to the {owner}. Reply with one sentence of your understanding only: do not repeat the {owner}'s words or add requirements."},
     "tree.decide.list": {"zh": "这句先没记进去：它名下有在等你答复的，怕记错是答哪一条。\n{rows}\n引用回复那一条，或者回 短名#N.q编号。", "en": "This message was not recorded yet: some of its tasks are waiting for your answer, and the service will not guess which one.\n{rows}\nQuote-reply to that message, or answer with short-name#N.q<number>."},
+    "tree.claim.receipt": {"zh": "回复里说已经转交、派了活（“{phrase}”），但这一轮没有办成任何转交：{owner}这句还没定属于哪件需求。要交出去就用一条 tasks.py handoff --to 成员 --need 短名#R 真办（新需求写 --need new --title 一句话目标）；只是闲聊、问答，照实直接回答，别写成已经交了", "en": "The reply says it was handed off or dispatched (\"{phrase}\"), but no handoff went through this round: this message from the {owner} is still unattributed. To hand it off, actually run one tasks.py handoff --to member --need short-name#R (a new need: --need new --title one-sentence goal); for small talk or questions, answer directly and do not say it was handed off"},
+    "tree.claim.owner_note": {"zh": "上面说的转交、派活没有办成：这句还没交给任何人。", "en": "The handoff or dispatch mentioned above did not go through: this message has not been handed to anyone yet."},
     "tree.unassigned.receipt": {"zh": "转交 {member} 没写 --need、被拒收，{owner}这句还没定属于哪件需求。候选：{candidates}。用 tasks.py handoff --to {member} --need 短名#R 挂到其中一件（不带 --title），或者 --need new --title 一句话目标 开新需求；不要把事推回给{owner}", "en": "The handoff to {member} was refused for missing --need, and this message from the {owner} is still unattributed. Candidates: {candidates}. Hand it off with tasks.py handoff --to {member} --need short-name#R (no --title), or --need new --title one-sentence goal for a new need; do not push it back to the {owner}"},
     "tree.fallback.done": {"zh": "已交给 {member}，记到 {ref} o{n}（新需求）；要并进别的发 /task move {ref} o{n} 短名#K", "en": "Handed to {member} and recorded at {ref} o{n} (new need); to merge it into another need, send /task move {ref} o{n} short-name#K"},
     "tree.fallback.failed": {"zh": "{member} 没收到这句（{why}）；这句属于哪件需求还没定", "en": "{member} did not receive this message ({why}); which need it belongs to is still undecided"},
@@ -1645,6 +1649,11 @@ PROTOCOL_ALIASES = {
     },    "tree_pushback": {
         "phrase": {"zh": ["请再说一遍", "再说一遍", "再发一遍", "重新发一遍", "重发一遍", "请指明是哪个任务", "指明是哪个任务", "说明是哪个任务", "确认是哪个任务", "是哪个任务", "请指明是哪件", "指明属于哪件", "说明属于哪件", "说明属于哪件需求", "属于哪件需求", "是哪件需求"],
                    "en": ["please send it again", "send it again", "please resend", "resend", "please specify which task", "specify which task", "please clarify which task", "clarify which task", "please indicate which task", "indicate which task", "which task is this", "please specify which need", "specify which need", "please clarify which need", "clarify which need", "which need is this"], "legacy": []},
+    },    "tree_claim": {
+        "phrase": {"zh": ["已经转", "已转", "转给了", "转交给", "已经交", "已交", "交给了", "交给负责人", "已经派", "已派", "派给了", "派给负责人", "已经安排", "已安排", "安排给了", "已经让", "已让", "让负责人", "已经记到", "已记到"],
+                   "en": ["handed off", "handed to", "handed it", "passed to", "passed it", "forwarded", "assigned to", "assigned it", "dispatched", "delegated", "sent it to", "i've asked", "i have asked", "already asked", "has been asked", "i've told", "i have told", "already told", "i've passed", "i have passed"], "legacy": []},
+        "past": {"zh": ["上次", "之前", "以前", "昨天", "上周", "刚才", "早已", "早就", "原先", "原来", "那件", "那次", "那回"],
+                 "en": ["last time", "before", "yesterday", "last week", "previously", "earlier", "that one", "back then"], "legacy": []},
     },    "tree_placeholder": {
         "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
         "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},
