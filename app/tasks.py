@@ -249,9 +249,10 @@ def rules_fit(agent, t=None):
         return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
     return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
 
-def may_switch_agent(t, new_agent=None, why="", named=False):
+def may_switch_agent(t, new_agent=None, why=""):
     """换不换家只问这里：这条任务的智能体能不能换成 new_agent。许换返回空串，不许换返回说给主人的话（为什么不许、这次要换的原因 why）。
-    new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。named：下一家是有人点的（/model）。
+    new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。
+    下一家是有人点的（/model）也不例外：这家是有人为这件任务点的就不换，和交接同口径，原因码 EXPLICIT_AGENT。
     是不是点名也只在这里判：派活时点名的、/model 换过的（任务上记着 agent_auto=False），才算定下来；成员档案里写的智能体只是偏好
     （成员偏好的那家装不下规则文件时照这里的许换分支换别家）。
     不许换（P1b MR5 起只有这一条）：系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
@@ -261,7 +262,7 @@ def may_switch_agent(t, new_agent=None, why="", named=False):
     cur = agent_of(t).name
     nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
     if nxt is not None and nxt == cur: return ""
-    if named or t.get("agent_auto") is True: return ""
+    if t.get("agent_auto") is True: return ""
     if "agent_auto" not in t and not _agent_decided(t): return ""
     label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
     return tr("model.no_switch_task", label=label, why=why)   # 它唯一会拒的理由，原因码是 EXPLICIT_AGENT（调用方用 note_switch_refusal 记）
