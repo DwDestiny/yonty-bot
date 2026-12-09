@@ -140,7 +140,7 @@ def translate(text, lead, b):
         if what == "转交":
             mm = re.match(r"^(\S+?)(?:\s+|[:：]|$)(.*)$", arg, re.S)
             memo = re.sub(r"^\s*备注\s*[:：]?\s*", "", "\n".join(x for x in ((mm.group(2) if mm else ""), _trim(body)) if x)).strip()
-            recs.append({"op": "handoff", "project": mm.group(1) if mm else arg, **({"text": memo} if memo else {})})
+            recs.append({"op": "handoff", "project": mm.group(1) if mm else arg, "title": "处理事项", **({"text": memo} if memo else {})})
         elif what == "派活": recs.append(_dispatch(b, arg, body))
         elif what == "方案": recs.append(_plan(arg, body))
         elif what == "任务指令": recs.append(_instruct(arg, body))
