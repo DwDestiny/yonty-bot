@@ -834,32 +834,34 @@ def run_marks(ev, result, steps):
     return result
 
 
-def command_order(result):
-    """这一轮命令交来的记录按写下的先后排出执行顺序。task/drop-plan 都是管任务，stop/resume 都是停工复工；同类的相对顺序本来就按行序。"""
-    order = []
-    for l in (result or "").split("\n"):
-        r = team.rec_of(l)
-        if not r: continue
-        op = {"task": "管任务", "drop-plan": "管任务", "stop": "停工", "resume": "停工"}.get(r.get("op"), r.get("op"))
-        if op in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") and op not in order: order.append(op)
-    return order
+def command_op(r):
+    """一条命令记录归哪个执行器。task/drop-plan 都是管任务，stop/resume 都是停工复工。"""
+    return {"task": "管任务", "drop-plan": "管任务", "stop": "停工", "resume": "停工"}.get((r or {}).get("op"), (r or {}).get("op"))
 
 
 def run_ordered(ev, result, errs=None, notes=None, follow=True):
-    """按命令写下的顺序执行一轮里交来的记录。执行过的记录行从 result 里去掉；没执行到的类型留原来的文字顺序。
-    为什么动这个：5.3.0 以前按类型分批（转交先于管任务），同一轮先写取消再写转交时，转交先进收件箱，取消随后把没读的指令一起埋掉。"""
-    for op in command_order(result):
+    """一轮里交来的命令严格按写下的顺序逐条执行：每次只把当前这一条记录交给它的执行器，执行器不能再顺手吃掉后面别的命令。
+    为什么动这个：5.3.0 以前按类型分批（转交先于管任务），同一轮先写取消再写转交时，转交先进收件箱，取消随后把没读的指令一起埋掉；
+    只按类型的首次出现排还是不够，A-B-A 交错时后面的 A 会跑到前面的 B 之前。"""
+    lines, out, changed = (result or "").split("\n"), [], False
+    instruct_count = {}
+    for line in lines:
+        r = team.rec_of(line)
+        op = command_op(r)
+        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
+            out.append(line); continue
+        changed = True
         try:
-            if op == "instruct" and follow: result = br.chat_followups(ev, result)
-            elif op == "停工": result = br.hold_marks(ev, result)
-            elif op == "handoff": result = br.handover(ev, result, errs)
-            elif op == "schedule": result = br.schedule_directive(ev, result)
-            elif op == "dispatch": result = br.task_directive(ev, result, errs, notes)
-            elif op == "管任务" and follow:
-                result = br.ctl_turn(ev, result, errs) if errs is not None else br.ctl_turn(ev, result, [])
+            if op == "instruct": piece = br.chat_followups(ev, line, instruct_count)
+            elif op == "停工": piece = br.hold_marks(ev, line)
+            elif op == "handoff": piece = br.handover(ev, line, errs)
+            elif op == "schedule": piece = br.schedule_directive(ev, line)
+            elif op == "dispatch": piece = br.task_directive(ev, line, errs, notes)
+            else: piece = br.ctl_turn(ev, line, errs) if errs is not None else br.ctl_turn(ev, line, [])
         except Exception:
-            br.log.exception("%s failed", op); result += "\n\n" + br.internal_error(ev, "controller")
-    return result
+            br.log.exception("%s failed", op); piece = br.internal_error(ev, "controller")
+        if piece: out.extend(piece.split("\n"))
+    return "\n".join(out).strip() if changed else result
 
 
 def process(ev, result):

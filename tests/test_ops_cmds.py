@@ -205,6 +205,24 @@ class Cmds(Harness):
         self.assertTrue(any('取消前没读到的旧指令' in i['text'] for i in self.t.inbox_items(moved[0]['id'])), '旧指令原文转过去')
         new = moved
 
+    def test_interleaved_commands_run_one_by_one_in_written_order(self):
+        """A-B-A 交错也按写下的顺序逐条执行：第一条指令先进任务，取消把它转走；取消后的第二条指令不再进旧任务。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        x = self.e.task(status='approved', title='等着取消', member=m['name'], thing='main')
+        self.t.update(x['id'], chat=True)
+        ref = self.t.ref(self.t.load(x['id']))
+        first, second = '取消前补上背景', '取消后又补一句'
+        self.turns([('好', [(['instruct', '--task', ref], first),
+                          (['task', '--do', '取消任务', '--task', ref, '--arg', '重开'], ''),
+                          (['instruct', '--task', ref], second)])])
+        self.say('先补一句，取消，再补一句')
+        self.assertEqual(self.t.load(x['id'])['status'], 'cancelled')
+        moved = [t for t in self.t.all_tasks() if t['id'] != x['id'] and t.get('member') == m['name'] and t.get('chat')]
+        texts = [i['text'] for t in moved for i in self.t.inbox_items(t['id'])]
+        self.assertTrue(any(first in x for x in texts), '取消前写进去的指令要随取消转走')
+        self.assertFalse(any(second in x for x in texts), '取消后才写进去的指令不能倒回取消前执行')
+        self.assertFalse(any(second in i['text'] for i in self.t.inbox_items(x['id'])), '取消后的指令也不能留在旧任务里')
+
     def test_batch(self):
         recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'project': 'proj', 'text': '先停，等我说'}]
         self.turns([('好', [(['batch'], json.dumps(recs, ensure_ascii=False))])])
