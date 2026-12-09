@@ -119,7 +119,7 @@ class PlatformNameRatchet(unittest.TestCase):
         rows = {'app/tasks_cloud.py': (2, 0), 'app/new.py': (0, 1)}
         problems = compare_baseline(rows)
         by_file = {rel: (now_h, base_h, now_c, base_c) for rel, now_h, base_h, now_c, base_c in problems}
-        self.assertEqual(by_file['app/tasks_cloud.py'], (2, 3, 0, 0))
+        self.assertEqual(by_file['app/tasks_cloud.py'], (2, 0, 0, 0))
         self.assertEqual(by_file['app/new.py'], (0, 0, 1, 0))
 
     def test_scanner_counts_host_literals_case_insensitively(self):
