@@ -232,7 +232,7 @@ class WatchdogTest(TB.ProductThreadsCase):
         """能回答 sessions list 的假 wecom-cli：独立看门狗要能查到和主人的单聊并发出 markdown。"""
         script = r'''#!/usr/bin/env python3
 import json, os, sys
-log = os.environ.get('FAKE_LOG_WECOM_CLI')
+log = os.environ.get('FAKE_LOG_wecom_cli')   # 夹具按程序名导出 FAKE_LOG_<名字，- 换 _>
 if log:
     open(log, 'a').write(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read() if not sys.stdin.isatty() else ''}, ensure_ascii=False) + '\n')
 a = sys.argv[1:]
