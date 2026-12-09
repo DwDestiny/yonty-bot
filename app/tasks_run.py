@@ -1,4 +1,5 @@
 """后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收。
+开工第一件事：成员任务的成员已退场、成员表读坏（tasks.scope_owner_gone）就按失败交回，不补范围、不起进程；成员表里没有记录的名字照原行为走。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
@@ -738,7 +739,7 @@ def run_env(t):
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
-    elif t.get("member") and t.get("scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）
+    elif t.get("member") and t.get("scope") and not t.get("box_scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）；只为搭沙箱写的（box_scope）不是权限范围，不交给钩子
     if tk.is_chat_task(t): env.update(FCB_CHAT="1")   # 5.0：对话的一轮不推分支、不建合并请求：钩子和 git 的推送钩子按它拦
     return env
 
@@ -788,6 +789,10 @@ def swap_plan(cur, boxed):
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
+    if no := tk.scope_owner_gone(t):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
+        tk.update(tid, status="failed")
+        tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
+        return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
     if not t.get("agent"):
         ch = agents.default_task_choice(tk._me(), t, {"model": t.get("model", ""), "effort": t.get("effort", "")})
@@ -827,8 +832,9 @@ def _run(tid):
             tk.update(tid, status="failed"); tk.event(tid, "failed", "结论：BLOCKED（这个任务的工作树和分支已经清理了，不能接着做：要改就派新任务）")
             return
         fork, mail = "", []   # mail：这一轮的提示里带了的留言编号，出了结果才标已读
-        if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里是空范围，只看得到仓库和工作树
-            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SCOPE))
+        t = tk.ensure_task_scope(t)   # 成员任务永远有 TaskScope（P1b MR3）：缺的、只为搭沙箱的，这里补冻结
+        if tk.agent_of(t).boxed and not t.get("scope"):   # 沙箱按范围文件搭：这里没有权限范围，写一份只为搭沙箱的 BoxSpec，只看得到仓库和工作树
+            sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SPEC))
             # 种类由服务当场写明，box_scope 记着这份只为搭沙箱：不然没有 scope_kind 的任务会被当成升级前的旧权限范围冻结
             t = tk.update(tid, scope=sp, scope_kind="task", scope_member=t.get("member") or "", box_scope=True)
         saved = t.get("next_prompt")
@@ -913,7 +919,7 @@ def _run(tid):
                         final = obj
                 p.wait(); p.stdout.close()
                 if timer: timer.set()
-            if t.get("scope"):
+            if t.get("scope") and (ag.boxed or not tk.default_scope(t)):   # 默认范围在 Claude 下不算带范围：工作树不是独立 clone，不用拉分支
                 end = time.time() + 20   # 收尾：没办完的 bridge 接着办
                 while time.time() < end and tk.outbox_drain(tid, budget=2): pass
                 why = tk.clone_fetch(tk.load(tid))

@@ -4,6 +4,10 @@
 线：一个负责人从头做到尾的一条工作。版本线有结束的一天，常驻线没有。线就是原来那件“事”的档案，多记几个字段（kind、member、open）。
 触发器：定时任务、外部事件，挂在成员身上；来了按成员的身份、权限跑一次，会话接着或新开。
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
+范围文件（TaskScope，P1b MR3）：新写的带 v2 头，caps 是工具能力（原子能力，词表在 permcaps.py），tools 只留作旧读者的对照；
+默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名精确翻译成能力（scope_caps）
+成员退场（retire、临时成员自动退场）时它名下的范围文件当场作废（revoke_scopes）：底稿和各任务目录里的冻结快照都清空工具、能力、MCP、读边界，钩子读到什么都不放；
+已退场的成员也不再按档案发新范围：触发器开工（fire）、评审起轮（review.start）都先看它在不在岗
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
@@ -12,7 +16,7 @@ Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新�
         建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝；
         成员的名字（#134）：成员表的键是永久的内部标识，别的状态都记键；名字是记录里的 display 字段，改名只改它。按键取、按名字找、给人看的名字都在下面的“名字入口”一段里
 """
-import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata
+import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata, uuid
 
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
@@ -123,6 +127,24 @@ def name_of(tk, key):
     """按键取给人看的名字；没有这个成员就照写键。"""
     m = get(tk, key)
     return display(m) if m else str(key)
+
+
+def scope_owner_gone(tk, key):
+    """按键问成员档案：它现在还能不能有 TaskScope（P1b MR3）。能，返回空串；不能，返回说给主人的原因。只有两种情况失败关闭：
+    成员明确已退场（成员表里有它的记录，状态不在岗），或者成员表文件在但读坏了（读不出、形状不对，或者这一条记录读坏）。
+    成员表里没有记录的名字（升级前按名派的旧任务、临时成员）、成员表文件根本不在，都不算：返回空串，调用方照原来的行为走——
+    补范围时取不到档案就不补，不新增拒绝（按“读不到”拒绝会误伤升级前派的任务）。成员表只认 strict_load：读坏了不当成没有这个成员。
+    成员表的路径、读法、记录的形状只在这一处看：tasks 那边只拿它返回的原因（补范围、建任务、开工都先问）。"""
+    key = (key or "").strip()   # 跟 get 同一个键：补范围按它取档案，这里就按它判
+    if not os.path.exists(_p(tk)): return ""   # 成员表文件不在：谈不上读坏，照原行为走（跟 load 读不到当空表一个口径）
+    try: d = strict_load(tk)
+    except ValueError: return _i18n_tr(tk, "tasks.scope_member_unreadable", member=key)   # 文件在但读不出来：失败关闭
+    if key not in d["members"]: return ""   # 成员表里没有这个记录：不拒绝，ensure_task_scope 取不到档案自然不补
+    m = at(d, key)
+    shown = display(m) if isinstance(m, dict) and m.get("name") else key
+    if not isinstance(m, dict) or _member_shape(m): return _i18n_tr(tk, "tasks.scope_member_unreadable", member=shown)
+    if m.get("status") != "active": return _i18n_tr(tk, "tasks.scope_member_retired", member=shown)
+    return ""
 
 
 def resolve(tk, name):
@@ -921,6 +943,30 @@ def _scope_refuse(tk, why):
 def _str_list(x): return isinstance(x, list) and all(isinstance(v, str) for v in x)
 
 
+SCOPE_VERSION = 2            # 范围文件写 v2 头（下面四个键）时的版本；升级前冻结的旧文件没有这些键，只按旧 tools 读
+SCOPE_V2_KEYS = ("scope_version", "caps_catalog", "profile", "caps", "freeze_id")
+SCOPE_PROFILES = ("default", "scoped")
+
+
+def _pc():
+    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径现取。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path。"""
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
+    spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def scope_caps(sc):
+    """一份范围文件里的工具能力（原子能力列表）。v2 文件按冻结的词表展开 caps；升级前冻结的旧文件只有 tools，按旧 Claude 名精确翻译（只许等价或更窄）。
+    形状不对抛 ValueError，调用方按拒绝处理。"""
+    bad = _scope_shape(sc)
+    if bad: raise ValueError(bad)
+    pc = _pc()
+    if "caps" in sc: return pc.expand_caps(sc["caps"], sc.get("caps_catalog"))
+    return pc.translate_legacy_tools(sc.get("tools") or [])
+
+
 def _scope_shape(sc):
     """范围文件允许的形状；错一处返回机器可读的短原因，没错返回空串。"""
     if not isinstance(sc, dict): return "scope file is not an object"
@@ -929,6 +975,17 @@ def _scope_shape(sc):
     for k in SCOPE_STR_KEYS:
         if k in sc and not isinstance(sc[k], str): return f"scope field {k} is not a string"
     if "enforce_read" in sc and not isinstance(sc["enforce_read"], bool): return "scope field enforce_read is not a boolean"
+    if any(k in sc for k in SCOPE_V2_KEYS):   # v2 头写了一半、词表没登记、能力不在词表里、默认范围却带 caps 以外的东西：都拒
+        if sc.get("scope_version") != SCOPE_VERSION: return "scope field scope_version is wrong"
+        if sc.get("profile") not in SCOPE_PROFILES: return "scope field profile is wrong"
+        if sc.get("caps_catalog") not in _pc().CAPS_CATALOGS: return "scope field caps_catalog is unknown"
+        if not isinstance(sc.get("freeze_id"), str) or not sc["freeze_id"]: return "scope field freeze_id is not a non-empty string"
+        try: caps = _pc().expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+        except ValueError: return "scope field caps is wrong"
+        if not isinstance(caps, list): return "scope field caps is wrong"
+        if sc["profile"] == "default" and (sc.get("caps") != "*" or sc.get("read") or sc.get("enforce_read")): return "scope field default profile carries a read boundary"
+        if sc["profile"] == "default" and sc.get("tools"): return "scope field default profile carries a tool whitelist"
+        if sc["profile"] == "scoped" and not isinstance(sc.get("caps"), list): return "scope field scoped profile must list capabilities"
     return ""
 
 
@@ -1061,7 +1118,8 @@ def cloud_on(tk, m):
 
 def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     """成员范围文件的当期底稿：开工时复制进任务目录。读、MCP、工具在这一轮启动时固定；动作和设备不写进任务快照，服务每次调用现读成员当前的有效范围。
-    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。"""
+    tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。
+    默认成员（没写任何权限字段，tools 也不是强制的，也不是定时）写的也是一份，只是默认范围（P1b MR3，见下面 v2 头那段）。"""
     e = effective(tk, m)
     if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[], scope_kind="task")
     else:
@@ -1072,13 +1130,60 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
             for k in LIVE_SCOPE_KEYS: e.pop(k, None)   # 成员底稿不写死动作/设备；任务自己的一份必须写死，之后只随交集收紧不放大
     e["to"] = stored_to(tk, m, to)   # 5.0：给机器读的，投递前按它核：成员存键（stored_to），不写“主控”这个字面目标，也不写名字
     e.update(member=m["name"], repo=_rp(m["repo"]), member_name=display(m))   # 箱里的钩子读不到成员表：名字由服务在箱外写好
+    # v2 头（P1b MR3）：caps 是工具权限（原子能力），tools 只是给旧读者看的对照、不再单独当权威；默认成员（没写任何权限字段，也不是强制的）是默认范围：
+    # 能力面不因成员身份再收窄，不带成员级读边界。词表版本和冻结号跟着这份快照走：词表以后加能力，旧快照里的 * 不自动获得
+    pc = _pc()
+    default = tools is None and not scoped(m) and not schedule
+    e.update(scope_version=SCOPE_VERSION, caps_catalog=pc.CATALOG_V1, freeze_id=uuid.uuid4().hex,
+             profile="default" if default else "scoped", caps="*" if default else pc.translate_legacy_tools(e.get("tools") or []))
+    if default: e["tools"] = []
     if schedule: e["schedule"] = schedule
-    if (m.get("agent") or "claude") != "claude": e["enforce_read"] = True   # 别家 Agent 不进服务的沙箱：读路径由钩子按这份核
-    d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
+    # 别家 Agent 不进服务的沙箱：带读边界的范围（scoped、定时、强制）读路径由钩子按这份核。默认范围不写（#199）：它没有成员级读边界，
+    # 钩子认默认范围正是不认带 enforce_read 的；写了就掉回空的 tools 名单，成员自己这家是 agy 时读、写、执行全被“范围-工具：空”拦
+    if not default and (m.get("agent") or "claude") != "claude": e["enforce_read"] = True
+    d = _scope_dir(tk, m)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
     tk.fsio.write_json(p, e, 1)
     return p
+
+
+def _scope_dir(tk, m):
+    """成员范围底稿的目录（state/members/ 下按成员键分的一箱）：scope_file 写、revoke_scopes 作废，认同一处。"""
+    return os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
+
+
+def _scope_object(p):
+    """读一份范围文件成对象，返回 (对象, "")；读不了、不是对象返回 (None, 原因)。"""
+    try:
+        with open(p, encoding="utf-8") as f: sc = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return None, f"{type(e).__name__}: {e}"
+    return (sc, "") if isinstance(sc, dict) else (None, "scope file is not an object")
+
+
+def revoke_scopes(tk, name):
+    """成员退场时作废它的权限范围（P1b MR3）：当期底稿和它名下各任务目录里冻结的快照都改成什么都不放（tools、caps、MCP、读边界清空，记 retired）。
+    钩子在箱里读不到成员表，只认范围文件：退场不写进文件，还没退干净的旧进程、以后重跑的旧任务就照冻结的工具放行。
+    “发给”、成员、仓库这些投递和核对要用的照留，交回、进展这类通道命令照旧能跑；只为搭沙箱写的范围（任务记录带 box_scope）不是权限范围，
+    定时任务的范围不属于这个成员，都不动。只动实例 state 里的文件。
+    读不了、不是对象的不动（范围文件读不了，钩子本来就什么都不放）：连同原因返回，调用方记进“成员退场”的决策日志。返回 (作废的份数, 没作废的 [(文件, 原因)])。"""
+    files = [os.path.join(_scope_dir(tk, {"name": name}), b) for b in ("scope.json", "scope-forced.json")]
+    files += [x["scope"] for x in tk.all_tasks() if x.get("member") == name and x.get("scope") and not x.get("schedule") and not x.get("box_scope")]
+    state, n, left = _rp(os.path.join(tk.ROOT, "state")), 0, []
+    for p in dict.fromkeys(files):
+        if not _under(_rp(p), [state]): continue
+        sc, why = _scope_object(p)
+        if why: left.append((p, why)); continue
+        if sc.get("retired") is True: continue
+        sc.update(read=[], tools=[], mcp=[], retired=True)
+        if "caps" in sc: sc["caps"] = []
+        tk.fsio.write_json(p, sc, 1); n += 1
+    return n, left
+
+
+def _retired_decided(tk, name, why, left):
+    """“成员退场”记进决策日志；有作废不了的范围文件（读不了、不是对象）一并写明是哪份、为什么。"""
+    tk.decide("成员退场", member=name, why=why, **({"scopes_not_revoked": [f"{p}: {w}" for p, w in left]} if left else {}))
 
 
 def never(tk, perms):
@@ -1525,8 +1630,9 @@ def retire(tk, name, ctx, why=""):
             and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
     if busy: return False, f"{display(m)} 还有没收的任务：{'、'.join(tk.ref(x) for x in busy)}。先收掉再退场"
     patch(tk, name, status="retired", retired=time.time(), retire_why=why[:200])
+    left = revoke_scopes(tk, name)[1]
     stop_triggers(tk, name)
-    tk.decide("成员退场", member=name, why=why[:200])
+    _retired_decided(tk, name, why[:200], left)
     return True, tk.tr("member.retired", name=display(m))
 
 
@@ -1928,6 +2034,8 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
+    if m.get("status") != "active":   # 成员已退场：不开工，也不按它的档案发范围（退场时作废的范围不能从这里再发一份活的，P1b MR3）
+        return fire_refused(tk, m, title, tk.tr("tasks.scope_member_retired", member=display(m)))
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
         return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
@@ -2337,7 +2445,7 @@ def sweep_temp(tk, now=None):
             for n in quitting:
                 if n in ms: ms[n].update(status="retired", retired=now, retire_why="一次活做完了"); gone.append(n)
             for n in stale: ms.pop(n, None)
-    for n in gone: tk.decide("成员退场", member=n, why="临时成员，活做完了")
+    for n in gone: _retired_decided(tk, n, "临时成员，活做完了", revoke_scopes(tk, n)[1])
     return gone
 
 

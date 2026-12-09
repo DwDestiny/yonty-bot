@@ -223,7 +223,7 @@ def dcloud_plan(t):
     m = tk.members.get(tk._me(), t["member"]) if t.get("member") else None
     mc = (m or {}).get("cloud") or {}
     if not (mc["on"] if "on" in mc else base.get("on", False)): return None, ""
-    if t.get("schedule") or t.get("scope"): return None, "带范围的任务和定时运行不上云（云端不过本机的钩子，实例的读写范围管不到它）"
+    if t.get("schedule") or (t.get("scope") and not tk.default_scope(t)): return None, "带范围的任务和定时运行不上云（云端不过本机的钩子，实例的读写范围管不到它）"   # 默认范围不算带范围（P1b MR3）
     if t.get("accept"): return None, "独立验收只在本机做"
     if t.get("review"): return None, "评审合并请求的活只在本机跑（免费模型，只读）"
     repo = t.get("repo") or ""

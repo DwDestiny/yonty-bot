@@ -178,6 +178,9 @@ def _running(tk, key):
 def start(tk, m, spec, origin, idem=""):
     """给评审成员起一轮。上一轮同一个合并请求的还没评完：记下最新的提交，评完那轮再接着评（不并行评两轮）。返回任务或 None。"""
     key = spec["key"]
+    if m.get("status") != "active":   # 成员已退场：不起评审，也不按它的档案重发强制范围（退场时作废的范围不能从这里再发一份活的）
+        tk.decide(tk.plabel("decision", "review_member_retired"), member=m["name"], pr=key, why=tk.tr("tasks.scope_member_retired", member=tk.members.display(m)))
+        return None
     if _running(tk, key):
         _set(tk, key, pending=dict(spec, origin=origin, member=m["name"]))
         tk.decide("评审排队", member=m["name"], pr=key, why="上一轮还没评完，评完接着评最新的提交")

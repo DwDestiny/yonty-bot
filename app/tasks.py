@@ -15,6 +15,10 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
         收件箱兜底（5.3.1）：任务取消或失败时，没取出的条目转给同一成员下一个任务；没有就新起一轮。选转移不退回：指令通常要接着办，
         退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
+        范围文件（P1b MR3）：任务记录的 scope 要么是权限范围（TaskScope：成员的已批范围、默认成员的默认范围、任务自带或定时的范围），要么是只为搭沙箱的
+        BoxSpec（记录带 box_scope，文件显式 box_only）。是不是权限范围、是不是默认范围只认任务记录上服务写下的标记：member_perm_scope、default_scope；
+        成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
+        成员明确已退场、成员表读坏的成员任务失败关闭（scope_owner_gone）：不补范围、不建任务、不开工；成员表里没有记录的名字照原行为走，不新增拒绝
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
@@ -785,8 +789,41 @@ def member_perm_scope(t):
     """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）——带了就不能换智能体：权限是按成员的智能体批的。
     只为搭沙箱写的空范围（BOX_SCOPE）不算。判法和 members.effective_scope 同一个口径：只认任务记录上服务写下的标记
     （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算，
-    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。"""
-    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope")
+    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。
+    默认成员的默认范围（P1b MR3，任务记录带 scope_profile:"default"）不算：它没有成员级读边界，能力面也不因成员身份收窄，跟没有范围时一样许换。"""
+    return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope") and t.get("scope_profile") != "default"
+
+
+def default_scope(t):
+    """这个任务带的是不是默认范围（P1b MR3）。只认任务记录上服务写下的 scope_profile:"default"，跟 scope_kind、box_scope 同一个口径：
+    服务冻结范围时当场写明，不信文件名和路径。默认成员的默认范围没有成员级读边界，能力面也不因成员身份收窄——
+    沙箱开不开、工作树是不是独立 clone、收尾拉不拉分支、上不上云，带着它的都跟没有范围时一样。"""
+    return bool(t.get("scope")) and t.get("scope_profile") == "default" and not t.get("schedule")
+
+
+def scope_owner_gone(t):
+    """这个成员任务现在还能不能有 TaskScope（P1b MR3）：能，返回空串；不能，返回说给主人的原因。
+    成员在不在岗、档案读不读得出来只问 members.scope_owner_gone（成员表的路径、读法、记录的形状都只在它那里看）：只有成员明确已退场、
+    成员表文件在但读坏了才失败关闭；成员表里没有记录的名字、成员表文件根本不在都不算，返回空串，照原来的行为走。
+    补范围（ensure_task_scope）、建任务（create）、开工（tasks_run._run）都先问它：退场的成员记录还在，按键取得到，不问就会按它重新发一份有效范围，
+    退场时作废的范围等于白作废（权限复活）。定时任务的范围不属于成员，不问。"""
+    if not isinstance(t, dict) or not t.get("member") or t.get("schedule"): return ""
+    return members.scope_owner_gone(_me(), t["member"])
+
+
+def ensure_task_scope(t):
+    """成员任务永远有 TaskScope（P1b MR3）：升级前派的（没有范围）、交接后范围被清掉的、升级前开工时只写了沙箱范围的（记录带 box_scope），
+    开工时按成员现在写没写权限字段补冻结一份；其余原样返回。成员已退场、成员表读坏的失败关闭（scope_owner_gone）：不补，原样返回，
+    开工由 tasks_run._run 按原因交回——不补的话它接着按沙箱范围跑，退场的成员照样能读能写。
+    成员表里没有记录的名字照原行为走：不拒绝，取不到档案就不补。"""
+    if not t.get("member") or t.get("schedule") or (t.get("scope") and not t.get("box_scope")): return t
+    if scope_owner_gone(t): return t
+    m = members.get(_me(), t["member"])
+    if not isinstance(m, dict): return t
+    kv = {"scope": members.scope_file(_me(), m), "scope_kind": "member", "box_scope": False}
+    if not members.scoped(m): kv["scope_profile"] = "default"
+    _freeze_scope(t["id"], kv)
+    return update(t["id"], **kv)
 
 
 def hand_over(tid, why, out, text, ask=True):
@@ -892,7 +929,16 @@ def _freeze_scope(n, fields):
     fields["scope"] = dst
 
 
-BOX_SCOPE = {"read": [], "actions": [], "devices": []}   # 没有权限范围的 Devin、agy 任务开工时只为搭沙箱写的空范围（tasks_run._run）：不是权限范围
+BOX_SCOPE = {"read": [], "actions": [], "devices": []}   # 升级前没有权限范围的 Devin、agy 任务开工时只为搭沙箱写的空范围：不是权限范围，只是长得像
+BOX_SPEC = {"box_only": True, "read": [], "actions": [], "devices": []}   # 现在没有权限范围的非成员任务开工时只为搭沙箱写的（tasks_run._run）：显式写明 box_only
+
+
+def is_box_spec(sc):
+    """一份范围文件是不是只为搭沙箱写的（BoxSpec，不是权限范围）：精确的旧空范围，或者新写法（box_only 为真、没有工具名单、三个名单都空）。
+    形状差一点都不算：多一个字段、名单里多一项都按权限范围判，失败关闭。"""
+    if not isinstance(sc, dict): return False
+    return sc == dict(BOX_SCOPE) or (sc.get("box_only") is True and "tools" not in sc and "caps" not in sc
+                                     and all(sc.get(k) == [] for k in ("read", "actions", "devices")))
 
 
 def _legacy_freeze_refused(t, why):
@@ -923,7 +969,7 @@ def freeze_legacy_scope(t):
             except UnicodeDecodeError: return None
             try: sc = json.loads(txt)
             except ValueError: sc = {}
-            if isinstance(sc, dict) and sc == dict(BOX_SCOPE):
+            if is_box_spec(sc):
                 kv = {"scope_kind": "task", "box_scope": True}
             else:
                 try: fsio.create(dst, raw)
@@ -975,6 +1021,7 @@ def create(**fields):
         try: fields["profile"] = members.profile(_me(), fields["member"])
         except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
     if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
+    if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、成员表读坏：不建它的任务，更不按成员档案发一份活的范围；成员表里没有记录的名字不拦
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
@@ -987,6 +1034,7 @@ def create(**fields):
         if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
             mm = members; m = mm.get(_me(), fields["member"])
             if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+            elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
         if fields.get("scope") and not fields.get("scope_kind"):
             fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
         if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
