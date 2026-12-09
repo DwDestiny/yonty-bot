@@ -433,17 +433,7 @@ class UpgradeTest(Base):
         self.restart()
         self.assertEqual({i: path(self.records()[i]).stat().st_mtime_ns for i in mtime}, mtime, '再起来一次，文件没有被重写')
 
-    def test_upgrade_waits_for_running_tasks_below_this_version(self):
-        """句 13：UPGRADE.json 的 wait_below 等于 VERSION；upgrade.must_wait(源码目录, "5.3.0") 返回真。"""
-        if json.loads((A.ROOT / 'UPGRADE.json').read_text(encoding='utf-8')).get('wait_below') != (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip():
-            self.skipTest('主幕僚裁定：约定 §3 第 13 条，wait_below 发版时由主幕僚改；发版合并请求里这条必须绿（发版时去掉这个跳过）')
-        version = (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip()
-        self.assertEqual(json.loads((A.ROOT / 'UPGRADE.json').read_text(encoding='utf-8')).get('wait_below'), version)
-        spec = importlib.util.spec_from_file_location('acc_tasktree_upgrade', A.APP / 'upgrade.py')
-        mod = importlib.util.module_from_spec(spec)
-        with mock.patch.object(sys, 'path', [str(A.APP), *sys.path]): spec.loader.exec_module(mod)
-        with mock.patch.object(mod, 'current', lambda: version):   # 实例已经是本版：只看发布说明的 wait_below（实例还没有版本记录时 must_wait 恒为真，测不到东西）
-            self.assertTrue(mod.must_wait(str(A.ROOT), '5.3.0'), '低于本版升级要等任务跑完')
+    # 句 13（wait_below 抬到本版）由主幕僚在发版合并请求里做和验：CI 不许跳过测试，这条不放在 MR1 验收里（主幕僚裁定）
 
     def test_empty_title_is_allowed_at_exactly_three_places(self):
         """句 15：直接调 tasks.create() 不带 title 抛错；全仓库传 untitled=True 的地方正好三处，其中一处在 inbox_rescue。"""
