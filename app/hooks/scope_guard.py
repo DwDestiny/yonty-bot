@@ -73,8 +73,7 @@ def default_native_allowed(sc, tool):
         if claude_cap and claude_cap != pc.INTERNAL_PLAN and pc.mapping_state(harness, claude_cap) == "tools": cap = claude_cap
     if cap == pc.INTERNAL_PLAN: return True
     if not cap: return False
-    try: caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
-    except ValueError: return False
+    caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))   # 只在 is_default_scope 核过 caps/catalog 后调用；词表形状坏了就抛给失败关闭外壳
     return cap in caps and pc.mapping_state(harness, cap) == "tools"
 
 

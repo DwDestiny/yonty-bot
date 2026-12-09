@@ -924,9 +924,7 @@ def _freeze_scope(n, fields, agent=""):
     except (OSError, UnicodeDecodeError): return
     harness = str(agent or fields.get("agent") or "").strip().lower()
     if harness and harness != "claude":
-        try:
-            sc = json.loads(txt)
-        except ValueError: sc = None
+        sc = json.loads(txt)   # 范围文件按契约就是 JSON；坏了让它在这里抛出，不拿坏范围开工
         if isinstance(sc, dict) and sc.get("harness") != harness:
             sc["harness"] = harness
             txt = json.dumps(sc, ensure_ascii=False)
