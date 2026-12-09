@@ -1216,6 +1216,7 @@ TEXT = {
     "tasks.no_handover": {"zh": "结论：BLOCKED（没有可以接手的智能体；已试过：{tried}。{why}）", "en": "Conclusion: BLOCKED (no agent can take over; tried: {tried}. {why})"},
     "tasks.no_default_agent": {"zh": "结论：BLOCKED（没有可以接手的智能体：{why}）", "en": "Conclusion: BLOCKED (no agent can take over: {why})"},
     "tasks.failed_blocked": {"zh": "结论：BLOCKED（{why}）", "en": "Conclusion: BLOCKED ({why})"},
+    "tasks.denied_private": {"zh": "（有路径被隐私规则拦下（不是权限范围），工具：{tools}）", "en": "(A path was blocked by the privacy rules (not the permission scope); tool: {tools})"},
     "tasks.scope_member_retired": {"zh": "成员 {member} 已经退场，它名下的任务不开工，也不补权限范围", "en": "Member {member} has retired, so its tasks do not start and no permission scope is reissued"},
     "tasks.scope_member_unreadable": {"zh": "成员 {member} 的档案读不出来，它名下的任务不开工，也不补权限范围", "en": "The record of member {member} cannot be read, so its tasks do not start and no permission scope is reissued"},
     "tasks.record_broken_why": {"zh": "在用的智能体版本记录读不出来（{why}）；修好 state/agents-versions.json 以后再让它接着干", "en": "the record of the Agent version in use cannot be read ({why}); fix state/agents-versions.json, then let the task continue"},
