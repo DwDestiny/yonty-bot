@@ -180,16 +180,30 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
             "echo $(curl " + url + ")",
             "sh -c 'curl " + url + "'",
         ]
+        bypasses = [
+            "! curl " + url,
+            ">/dev/null curl " + url,
+            "2>/dev/null curl " + url,
+            "bash -lc 'curl " + url + "'",
+            "find . -exec curl " + url + " \\;",
+            "watch curl " + url,
+            "nice -n 1 curl " + url,
+            "setsid curl " + url,
+            "coproc curl " + url,
+            "trap 'curl " + url + "' EXIT",
+        ]
+        shell_shapes = (("claude", "Bash", "command"), ("zcode", "Bash", "command"), ("agy", "run_command", "CommandLine"),
+                        ("devin", "exec", "command"), ("pi", "bash", "command"))
         rows = []
-        for command in commands:
-            rows.append(("devin", "exec", {"command": command}, 2))
-            rows.append(("pi", "bash", {"command": command}, 2))
-        self.assert_rc_table(rows, "Bash(curl:*) 下 curl 作为任何复合结构里的命令词都要命中", scope="default")
+        for command in commands + bypasses:
+            for harness, native, key in shell_shapes:
+                rows.append((harness, native, {key: command}, 0 if harness == "claude" else 2))
+        self.assert_rc_table(rows, "Bash(curl:*) 下非 Claude harness 任何位置的 curl 命令词都要命中；Claude 钩子层保持主干行为", scope="default")
         controls = []
-        for command in ("echo ok", "echo curl " + url):
-            controls.append(("devin", "exec", {"command": command}, 0))
-            controls.append(("pi", "bash", {"command": command}, 0))
-        self.assert_rc_table(controls, "对照：没有出现 curl 命令词的命令不拦", scope="default")
+        for command in ("echo ok", "echo curl " + url, "echo 'curl " + url + "'"):
+            for harness, native, key in shell_shapes:
+                controls.append((harness, native, {key: command}, 0))
+        self.assert_rc_table(controls, "对照：简单的 echo/printf 只是把 curl 当文字打印，五家都不拦", scope="default")
 
     def test_instance_config_unreadable_reason_comes_from_i18n(self):
         self.config.write_text("{bad json", encoding="utf-8")

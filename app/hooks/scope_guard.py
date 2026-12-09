@@ -264,6 +264,166 @@ def _extract_substitutions(cmd):
     return "".join(buf), out
 
 
+def _scan_quote(s, start):
+    """扫一对引号，返回 (原文, 去掉引号和转义后的文本, 结束下标, 双引号里有没有命令替换)。"""
+    q, raw, cooked, subst, j = s[start], [], [], False, start + 1
+    while j < len(s):
+        c = s[j]
+        if c == q: return "".join(raw), "".join(cooked), j + 1, subst
+        if q == '"' and c == "\\" and j + 1 < len(s) and s[j + 1] in '\\"$`\n':
+            raw.append(c); raw.append(s[j + 1])
+            if s[j + 1] != "\n": cooked.append(s[j + 1])
+            j += 2; continue
+        if q == '"' and (c == "`" or (c == "$" and j + 1 < len(s) and s[j + 1] == "(")): subst = True
+        raw.append(c); cooked.append(c); j += 1
+    return None
+
+
+def _ansi_cooked(raw):
+    """bash 的 $'...' 里常见的反斜杠转义。只用于判断命令词，不执行任何内容。"""
+    out, i = [], 0
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+              "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < len(raw):
+        if raw[i] != "\\" or i + 1 >= len(raw):
+            out.append(raw[i]); i += 1; continue
+        c = raw[i + 1]; i += 2
+        if c in simple: out.append(simple[c]); continue
+        if c in ("x", "u", "U"):
+            n = {"x": 2, "u": 4, "U": 8}[c]
+            digits = raw[i:i + n]
+            take = 0
+            while take < len(digits) and digits[take] in "0123456789abcdefABCDEF": take += 1
+            if take:
+                out.append(chr(int(digits[:take], 16))); i += take
+            continue
+        if c in "01234567":
+            digits = c + raw[i:i + 2]
+            take = 1
+            while take < 3 and take < len(digits) and digits[take] in "01234567": take += 1
+            out.append(chr(int(digits[:take], 8))); i += take - 1; continue
+        if c == "c" and i < len(raw):
+            out.append(chr(ord(raw[i].upper()) & 0x1f)); i += 1; continue
+        out.append(c)
+    return "".join(out)
+
+
+def _scan_parameter(s, start):
+    """${...} 的内容。这里只为继续往里找命令替换，不按 shell 求值。"""
+    depth, quote, esc = 1, "", False
+    for j in range(start + 2, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\" and quote != "'":
+            esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c; continue
+        if c == "{": depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0: return s[start + 2:j], j + 1
+    return None
+
+
+def _lex_shell(cmd):
+    """把一条 shell 文本拆成词。返回 (本层词, 分隔符, 引号/替换里的文本, 有没有命令替换)；只取词形，不执行。"""
+    s, words, ops, nested, cur, i = str(cmd or ""), [], [], [], [], 0
+    started, substitution = False, False
+
+    def endword():
+        nonlocal cur, started
+        if started: words.append("".join(cur))
+        cur, started = [], False
+
+    while i < len(s):
+        c = s[i]
+        if c in " \t\r": endword(); i += 1; continue
+        if c == "\n": endword(); ops.append(";"); i += 1; continue
+        if c == "#" and not started:
+            j = s.find("\n", i + 1); i = len(s) if j < 0 else j; continue
+        if c in ";&|(){}":
+            endword(); ops.append(c); i += 1; continue
+        if c in "<>":
+            endword(); ops.append(c)
+            if i + 1 < len(s) and s[i + 1] == "(":
+                r = _scan_dollar_sub(s, i)   # <(...) / >(...) 和 $(...) 的括号形状相同
+                if not r: raise ValueError("unclosed process substitution")
+                inner, i = r; nested.append(inner); substitution = True; continue
+            i += 1; continue
+        if c == "\\":
+            if i + 1 >= len(s): raise ValueError("dangling backslash")
+            if s[i + 1] == "\n": i += 2; continue
+            cur.append(s[i + 1]); started = True; i += 2; continue
+        if c in ("'", '"') or (c == "$" and i + 1 < len(s) and s[i + 1] in ("'", '"')):
+            ansi, qpos = c == "$" and s[i + 1] == "'", i + 1 if c == "$" else i
+            r = _scan_quote(s, qpos)
+            if not r: raise ValueError("unclosed quote")
+            raw, cooked, end, qsub = r
+            if ansi:
+                cooked = _ansi_cooked(raw); nested.append(cooked)
+            nested.append(raw); cur.extend(cooked); started = True; substitution = substitution or qsub; i = end; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+            r = _scan_dollar_sub(s, i)
+            if not r: raise ValueError("unclosed command substitution")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        if c == "`":
+            r = _scan_backtick(s, i)
+            if not r: raise ValueError("unclosed command substitution")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "{":
+            r = _scan_parameter(s, i)
+            if not r: raise ValueError("unclosed parameter expansion")
+            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+        cur.append(c); started = True; i += 1
+    endword()
+    return words, ops, nested, substitution
+
+
+def shell_words_recursive(cmd, depth=0):
+    """整层命令的词；引号里的内容按 shell 文本再拆一遍，替换里的命令也递归拆。"""
+    if depth > 8: raise ValueError("shell quoting is nested too deeply")
+    words, ops, nested, substitution = _lex_shell(cmd)
+    out = list(words)
+    for text in nested:
+        if text: out.extend(shell_words_recursive(text, depth + 1)[0])
+    return out, ops, substitution
+
+
+def simple_echo_or_printf(cmd):
+    """整条命令是不是只有 echo/printf 和它的重定向：没有管道、分号、子命令或替换。"""
+    try: words, ops, _nested, substitution = _lex_shell(cmd)
+    except ValueError: return False
+    if substitution or any(c not in "<>" for c in ops): return False
+    return bool(words) and words[0] in ("echo", "printf")
+
+
+def _prefix_parts(prefix):
+    try: return shlex.split(prefix)
+    except ValueError: return [x for x in prefix.split() if x]
+
+
+def _command_word_is(word, prefix):
+    return bool(prefix) and (word == prefix or word.endswith("/" + prefix))
+
+
+def strict_shell_rule_match(spec, cmd):
+    """非 Claude harness 的 shell 前缀规则：整条命令拆词后任何位置命中都算；简单 echo/printf 是唯一例外。"""
+    if not spec.endswith(":*"): return shell_rule_match(spec, cmd)
+    prefix = spec[:-2]
+    if simple_echo_or_printf(cmd): return False
+    try: words, _ops, _substitution = shell_words_recursive(cmd)
+    except ValueError: return True   # 切不开时 shell 拒绝规则按命中处理：失败关闭
+    parts = _prefix_parts(prefix)
+    if not parts: return False
+    if len(parts) == 1: return any(_command_word_is(x, parts[0]) for x in words)
+    n = len(parts)
+    return any(_command_word_is(words[i], parts[0]) and words[i + 1:i + n] == parts[1:] for i in range(0, len(words) - n + 1))
+
+
 _ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
@@ -420,8 +580,8 @@ def rule_spec_judgable(cap, spec):
     return cap in PATH_RULE_CAPS
 
 
-def rule_match(rule, cap, ti, cwd):
-    """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; shell prefixes apply to every compound command segment."""
+def rule_match(rule, cap, ti, cwd, strict_shell=False):
+    """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; non-Claude shell prefixes apply to every shell word."""
     pc = _pc()
     if not pc: return False
     rcaps, spec = pc.permission_rule_caps(rule)
@@ -429,8 +589,9 @@ def rule_match(rule, cap, ti, cwd):
     if not spec: return True
     import fnmatch
     if cap == "shell.exec":
+        if not strict_shell: return False   # Claude 的 Bash 规则由原生 permissions 判，钩子层保持主干行为
         cmd = str((ti or {}).get("command") or (ti or {}).get("CommandLine") or "")
-        return shell_rule_match(spec, cmd)
+        return strict_shell_rule_match(spec, cmd)
     paths = event_paths(ti or {}, cwd)
     expanded = os.path.expanduser(spec)
     if expanded.startswith("//"): expanded = expanded[1:]
@@ -461,7 +622,7 @@ def workflow_roots(cfg, inst):
     return out
 
 
-def extra_denied(cap, ti, cwd, cfg, failclosed=True):
+def extra_denied(cap, ti, cwd, cfg, failclosed=True, strict_shell=False):
     """实例 deny_extra。规则和本次能力无关才跳过；非 Claude harness 有关但判不了时整个能力拒，Claude 的这类规则交给原生权限判。"""
     pc = _pc()
     if not pc: return True
@@ -469,10 +630,11 @@ def extra_denied(cap, ti, cwd, cfg, failclosed=True):
         if not isinstance(rule, str): continue
         rcaps, spec = pc.permission_rule_caps(rule)
         if cap not in rcaps: continue
+        if cap == "shell.exec" and not strict_shell: continue   # Claude 的 Bash deny 已由原生 permissions 判；这里不加新口径
         if not rule_spec_judgable(cap, spec):
             if failclosed: return True
             continue
-        if rule_match(rule, cap, ti, cwd): return True
+        if rule_match(rule, cap, ti, cwd, strict_shell=strict_shell): return True
     return False
 
 
@@ -542,7 +704,7 @@ def instance_policy():
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()
-if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness)): block(tr("scope.deny_extra"))
+if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
 
 if not sched and not path:
     sys.exit(0)
