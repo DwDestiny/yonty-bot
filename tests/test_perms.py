@@ -1102,3 +1102,66 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertIn(tm['name'], self.t.members.sweep_temp(self.t._me()))
         self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=tp).returncode, 2, '临时成员自动退场，范围一样作废')
 
+    def test_retired_member_task_never_gets_a_new_scope(self):
+        """审查阻断（P1b MR3）：默认成员的任务真走了 hand_over，范围被清空；成员退场后下一次开工 ensure_task_scope 不看成员在不在岗，
+        重新发了 profile:"default"、caps:"*" 的范围，钩子放行 Read——退场后权限复活。现在成员已退场、档案读不到、读坏的成员任务一律失败关闭：
+        不生成新 scope（退场时作废的范围底稿也不重写），开工按失败交回、写明原因、不起进程；派活、触发器开工、评审起轮这些会按成员档案发范围的入口也一样。"""
+        m = self.add_member('交接仔'); key = m['name']
+        x = self.e.task(member=key, thing='走一次交接', agent='devin', agent_first='devin', model=AG.DEVIN_MODEL, role='开发',
+                        agent_back={'model': 'sonnet', 'effort': 'high'})
+        choice = {'ok': True, 'purpose': 'task_run', 'agent': 'devin', 'model': AG.DEVIN_MODEL, 'effort': 'high', 'source': '测试', 'skipped': []}
+        real = self.t.agents.default_for
+        self.t.agents.default_for = lambda *a, **kw: dict(choice)
+        try: self.t.hand_over(x['id'], '测试交接', '', '', False)   # 交接后范围清空，下一轮开工由 ensure_task_scope 补
+        finally: self.t.agents.default_for = real
+        self.assertEqual(self.t.load(x['id']).get('scope'), '', '夹具：真走了交接，范围被清空')
+        self.t.update(x['id'], status='failed', _force=True)   # 交接后按失败交回；成员还有没收的任务时本来不能退场
+        draft = self.t.members.scope_file(self.t._me(), m)
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'retire', 'name': '交接仔', 'why': '测'}, self.ctx)
+        self.assertTrue(ok, msg)
+        gone = self.t.members.get(self.t._me(), key)
+        self.assertEqual(gone.get('status'), 'retired')
+        frozen = self.read(draft)
+        self.assertEqual((frozen.get('retired'), frozen.get('caps')), (True, []), '夹具：退场时范围底稿已作废')
+
+        after = self.t.ensure_task_scope(self.t.load(x['id']))   # tasks_run._run 每次开工第一件事
+        self.assertFalse(after.get('scope'), '成员退场后，交接清掉的范围不补')
+        self.assertEqual(self.read(draft), frozen, '范围底稿没有重写：退场时作废的那份原样留着')
+        n0 = len(self.rec.read_text(encoding='utf-8').splitlines()) if self.rec.exists() else 0
+        self.t.update(x['id'], status='running', _force=True)
+        self.t.run(x['id'])
+        d = self.t.load(x['id'])
+        self.assertEqual(d['status'], 'failed', '成员退场后它的任务不开工，按失败交回')
+        self.assertFalse(d.get('scope'), '开工也没有补范围')
+        self.assertTrue(any(e['kind'] == 'failed' and 'BLOCKED' in e['text'] and '交接仔' in e['text'] for e in self.t.events(x['id'])),
+                        self.t.events(x['id']))
+        self.assertEqual(len(self.rec.read_text(encoding='utf-8').splitlines()) if self.rec.exists() else 0, n0, '没起进程')
+
+        # 成员档案读坏、成员记录没了：一样失败关闭
+        mp = self.t.members._p(self.t._me())
+        def rd():
+            with open(mp, encoding='utf-8') as f: return f.read()
+        def wr(txt):
+            with open(mp, 'w', encoding='utf-8') as f: f.write(txt)
+        keep = rd()
+        try:
+            wr('{坏了')
+            self.assertTrue(self.t.scope_owner_gone(self.t.load(x['id'])), '成员表读坏了要拒绝')
+            self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员表读坏了不补范围')
+            wr(keep)
+            self.t.update(x['id'], member='不在册的成员', _force=True)
+            self.assertTrue(self.t.scope_owner_gone(self.t.load(x['id'])), '成员记录没了要拒绝')
+            self.assertFalse(self.t.ensure_task_scope(self.t.load(x['id'])).get('scope'), '成员记录没了不补范围')
+            self.t.update(x['id'], member=key, _force=True)
+        finally: wr(keep)
+        self.assertIn('退场', self.t.scope_owner_gone(self.t.load(x['id'])), '夹具：记录恢复后判的是“已退场”（下面接着用）')
+
+        # 别的会按成员档案发范围的入口：派活、触发器开工、评审起轮
+        with self.assertRaises(ValueError) as cm: self.e.task(member=key, thing='退场后派活')
+        self.assertIn('退场', str(cm.exception))
+        r = self.t.members.fire(self.t._me(), gone, '触发', '简报')
+        self.assertFalse(r, '成员退场后触发器不开工')
+        self.assertIn('退场', r.why)
+        self.assertIsNone(self.t._mod('review').start(self.t._me(), gone, {'key': 'a/b#1'}, {}), '成员退场后评审不起轮')
+        self.assertEqual(self.read(draft), frozen)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(draft), 'scope-forced.json')), '评审的强制范围没有按退场成员的档案重发')

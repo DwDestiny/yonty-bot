@@ -62,7 +62,7 @@ class SplitTest(unittest.TestCase):
                             self.assertEqual(x.opname, 'LOAD_GLOBAL', f'{f}:{co.co_qualname} 直接改全局名字 {x.argval}（应写 {alias}.{x.argval} = …）')
                             if x.argval == alias:
                                 j = i + 1
-                                while ins[j].opname == 'COPY': j += 1
+                                while ins[j].opname in ('COPY', 'EXTENDED_ARG'): j += 1   # EXTENDED_ARG 只是宽度前缀（名字序号过 128 时出现），不带名字
                                 self.assertIn(ins[j].argval, g, f'{f}:{co.co_qualname} 用 {alias}.{ins[j].argval}，原模块没有')
                             else:
                                 ok = x.argval in B or (x.argval in pg and x.argval not in pg['__all__'] and x.argval != alias)

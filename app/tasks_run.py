@@ -1,4 +1,5 @@
 """后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收。
+开工第一件事：成员任务的成员已退场、档案读不了（tasks.scope_owner_gone）就按失败交回，不补范围、不起进程。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
@@ -788,6 +789,10 @@ def swap_plan(cur, boxed):
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
+    if no := tk.scope_owner_gone(t):   # 成员任务：成员已退场、档案读不了，失败关闭——不开工、不补范围（P1b MR3）
+        tk.update(tid, status="failed")
+        tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
+        return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
     if not t.get("agent"):
         ch = agents.default_task_choice(tk._me(), t, {"model": t.get("model", ""), "effort": t.get("effort", "")})

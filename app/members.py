@@ -6,7 +6,8 @@
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
 范围文件（TaskScope，P1b MR3）：新写的带 v2 头，caps 是工具能力（原子能力，词表在 permcaps.py），tools 只留作旧读者的对照；
 默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名精确翻译成能力（scope_caps）
-成员退场（retire、临时成员自动退场）时它名下的范围文件当场作废（revoke_scopes）：底稿和各任务目录里的冻结快照都清空工具、能力、MCP、读边界，钩子读到什么都不放
+成员退场（retire、临时成员自动退场）时它名下的范围文件当场作废（revoke_scopes）：底稿和各任务目录里的冻结快照都清空工具、能力、MCP、读边界，钩子读到什么都不放；
+已退场的成员也不再按档案发新范围：触发器开工（fire）、评审起轮（review.start）都先看它在不在岗
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
@@ -2015,6 +2016,8 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
+    if m.get("status") != "active":   # 成员已退场：不开工，也不按它的档案发范围（退场时作废的范围不能从这里再发一份活的，P1b MR3）
+        return fire_refused(tk, m, title, tk.tr("tasks.scope_member_retired", member=display(m)))
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
         return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]

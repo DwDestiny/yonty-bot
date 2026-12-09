@@ -17,7 +17,8 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
         范围文件（P1b MR3）：任务记录的 scope 要么是权限范围（TaskScope：成员的已批范围、默认成员的默认范围、任务自带或定时的范围），要么是只为搭沙箱的
         BoxSpec（记录带 box_scope，文件显式 box_only）。是不是权限范围、是不是默认范围只认任务记录上服务写下的标记：member_perm_scope、default_scope；
-        成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）
+        成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
+        成员已退场、档案读不到或读坏的成员任务一律失败关闭（scope_owner_gone）：不补范围、不建任务、不开工
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
@@ -800,10 +801,26 @@ def default_scope(t):
     return bool(t.get("scope")) and t.get("scope_profile") == "default" and not t.get("schedule")
 
 
+def scope_owner_gone(t):
+    """这个成员任务现在还能不能有 TaskScope（P1b MR3）：能，返回空串；不能，返回说给主人的原因。成员已退场、成员记录读不到、读坏、形状不对，一律失败关闭。
+    补范围（ensure_task_scope）、建任务（create）、开工（tasks_run._run）都先问它：退场的成员记录还在，按键取得到，不问就会按它重新发一份有效范围，
+    退场时作废的范围等于白作废（权限复活）。成员表只认 strict_load：读坏了不当成没有这个成员。定时任务的范围不属于成员，不问。"""
+    if not isinstance(t, dict) or not t.get("member") or t.get("schedule"): return ""
+    shown = t["member"]
+    try: m = members.at(members.strict_load(_me()), t["member"])
+    except ValueError: return tr("tasks.scope_member_unreadable", member=shown)
+    if isinstance(m, dict) and m.get("name"): shown = members.display(m)
+    if not isinstance(m, dict) or members._member_shape(m): return tr("tasks.scope_member_unreadable", member=shown)
+    if m.get("status") != "active": return tr("tasks.scope_member_retired", member=shown)
+    return ""
+
+
 def ensure_task_scope(t):
     """成员任务永远有 TaskScope（P1b MR3）：升级前派的（没有范围）、交接后范围被清掉的、升级前开工时只写了沙箱范围的（记录带 box_scope），
-    开工时按成员现在写没写权限字段补冻结一份；其余原样返回。成员档案读不到的不补，照后面的沙箱范围走。"""
+    开工时按成员现在写没写权限字段补冻结一份；其余原样返回。成员已退场、成员档案读不到、读坏的失败关闭（scope_owner_gone）：不补，原样返回，
+    开工由 tasks_run._run 按原因交回——不补的话它接着按沙箱范围跑，退场的成员照样能读能写。"""
     if not t.get("member") or t.get("schedule") or (t.get("scope") and not t.get("box_scope")): return t
+    if scope_owner_gone(t): return t
     m = members.get(_me(), t["member"])
     if not isinstance(m, dict): return t
     kv = {"scope": members.scope_file(_me(), m), "scope_kind": "member", "box_scope": False}
@@ -1007,6 +1024,7 @@ def create(**fields):
         try: fields["profile"] = members.profile(_me(), fields["member"])
         except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
     if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
+    if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、档案读不了：不建它的任务，更不按成员档案发一份活的范围
     os.makedirs(STORE, exist_ok=True)
     with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
         n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
