@@ -33,7 +33,7 @@ if os.environ.get("FAKE_AGY_HOOK") != "skip":
 msg = json.loads(line)["message"]["content"]
 cl = "ls"
 if "DO-HANDOFF" in msg:   # 主控这一轮真的跑 tasks.py handoff（走身份套接字）
-    cl = "python3 " + os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py") + " handoff --project proj"
+    cl = "python3 " + os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py") + " handoff --project proj --title 处理事项"
 step = lambda st: e(event="step_update", step_update={"step_index": 2, "state": st, "step_type": "tool", "tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": cl}}})
 step("ACTIVE")
 if cl != "ls":

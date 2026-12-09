@@ -126,7 +126,14 @@ def task_line(t, who=False):
     g = tasks.gate_text(t, True)
     why = "" if chat else f"：{t['wait_why']}" if t["status"] == "approved" and t.get("wait_why") else f"：{g}" if g else ""
     bn = "" if chat else f" · {br.BT}{t['branch']}{br.BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
-    return f"{tasks.ref(t)} {st} · {br.short(t['title'], 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
+    shown_title = t.get("title") or (tasks.tr("tree.goal.missing") if t.get("untitled") else "")
+    return f"{tasks.ref(t)} {st} · {br.short(shown_title, 16 if bn else 28)}" + why + bn + (f"（{t['requester']['name']}）" if who else "")   # 带分支时标题截短，一行还在 60 字以内
+
+
+def _tasks_row_prefix(t):
+    """需求树下的工作节点在 /tasks 里按行首编号列，方便和根区分；普通老任务保持原有点号行。"""
+    root = tasks.root_task(t)
+    return "" if root and tasks.is_need_root(root) else "· "
 
 
 def tasks_text(mine):
@@ -150,9 +157,9 @@ def tasks_text(mine):
     for name, ts in groups:
         out.append(tasks.tr("tasks.group_head", name=name))
         for t in sorted(ts, key=lambda t: (t.get("project") or "", t.get("num") or 0)):
-            out.append("· " + br.task_line(t, who))
+            out.append(_tasks_row_prefix(t) + br.task_line(t, who))
     out.append(tasks.tr("tasks.chat_head") + (tasks.tr("tasks.chat_count", count=len(chats)) if chats else tasks.tr("tasks.chat_none")))
-    for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append("· " + br.chat_line(t))
+    for t in sorted(chats, key=lambda t: (t.get("project") or "", t.get("num") or 0)): out.append(_tasks_row_prefix(t) + br.chat_line(t))
     if done: out.append(tasks.tr("tasks.recent") + tasks.tr("misc.join").join(f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])} {br.short(t['title'], 14)}" for t in done))
     return "\n".join(out)
 
@@ -168,8 +175,9 @@ def chat_line(t):
     who = (t.get("requester") or {}).get("name") or ""
     member = tasks.members.name_of(tasks._me(), t["member"]) if t.get("member") else ""
     if not (member and who): return br.task_line(t)
-    return tasks.tr("tasks.chat_line", ref=tasks.ref(t), member=member, who=who,
+    line = tasks.tr("tasks.chat_line", ref=tasks.ref(t), member=member, who=who,
                     ago=br.age_ago(t.get("updated") or t.get("started") or t["created"]))
+    return line + (" · " + tasks.tr("tree.goal.missing") if t.get("untitled") and not t.get("title") else "")
 
 def need_list(act=None):
     """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""
@@ -374,6 +382,8 @@ def task_detail(t, owner, full=False, private=False):
     if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or 0)))
     if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if not full:
+        root0 = tasks.root_task(t)
+        if root0 and (root0.get("need") or {}).get("origin_missing"): lines.append(tasks.tr("tree.need.selfroot"))
         more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else tasks.tr("task.more", info=br.BT + "/task info " + n + br.BT, diff=br.BT + "/task diff " + n + br.BT)
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
@@ -400,6 +410,8 @@ def task_detail(t, owner, full=False, private=False):
     cmd, _ = tasks.attach_command(t) if t.get("session_started") and not t.get("clone") and not tasks.is_chat_task(t) else ("", "")
     if cmd:   # 终端接手：真命令（完整路径、会话号）只在主人私聊里给；同事和群里不给命令，只说主人能在私聊里拿到
         lines.append(tasks.tr("task.attach", cmd=br.BT + cmd + br.BT) if owner and private else tasks.tr("task.attach_owner_only", owner=br.owner_as(owner)))
+    root = tasks.root_task(t)
+    if full and root and tasks.is_need_root(root): lines.append(tasks.need_view(root))
     return "\n".join(lines)
 
 
@@ -567,7 +579,7 @@ def typo_hits(token, cands):
     return [c for _, _, c in sorted(out)[:2]]
 
 
-KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/task", "/todo", "/status", "/why", "/team", "/talk", "/back",
+KNOWN_SLASH_TOKENS = {"/help", "/projects", "/member", "/members", "/tasks", "/task", "/tree", "/todo", "/status", "/why", "/team", "/talk", "/back",
                       "/bind", "/unbind", "/listen", "/schedules", "/schedule", "/webhook", "/perms", "/allow", "/always", "/deny", "/approve", "/reject",
                       "/model", "/agents", "/usage", "/quota", "/cancel", "/new", "/stop", "/resume", "/upgrade", "/updates", "/retro", "/decide", "/persona"}
 
@@ -974,20 +986,26 @@ def task_command(ev):
     """/tasks、/task …、/team、/approve、/reject、#N 补充。不是这些就返回 None，照常交给 Claude。"""
     text = br.plain(ev)
     owner = br.is_owner(ev)
-    usage = (f"用法：{br.BT}/task 短名#N{br.BT} 看详情，{br.BT}/task info 短名#N{br.BT} 看全，{br.BT}/task diff 短名#N [文件]{br.BT} 看改动，{br.BT}/task brief 短名#N{br.BT} 看任务书，{br.BT}/task cancel 短名#N{br.BT} 停掉"
-             + (f"，{br.BT}/task clean 短名#N{br.BT} 删工作树" if owner else "") + "。只有一个项目有这个号时可以只写 #N。")
+    usage = tasks.tr("task.usage", bt=br.BT, clean=tasks.tr("task.usage.clean", bt=br.BT) if owner else "")
     v2 = br.v2_command(ev, text, owner)
     if v2 is not None: return v2
     if text == "/tasks":
         mine = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
         return br.tasks_text(mine)
+    if text == "/tree" or text.startswith("/tree "):
+        arg = text[len("/tree"):].split()
+        if len(arg) != 1 or not tasks.parse_ref(arg[0]): return tasks.tr("tree.usage.slash")
+        t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
+        if not t: return err
+        root = t if tasks.is_need_root(t) else tasks.root_task(t)
+        return tasks.tree_text(root) if root else tasks.tr("tree.usage.slash")
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
             t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
             if not t: return err
             return br.diff_text(t, " ".join(arg[2:]))
-        if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "info")) or not tasks.parse_ref(arg[-1]):
+        if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "close", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
         t, err = br.find_task(arg[-1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
         if not t: return err
@@ -995,6 +1013,10 @@ def task_command(ev):
         if len(arg) == 1: return br.task_detail(t, owner)
         if arg[0] == "info": return br.task_detail(t, owner, True, private=ev.get("chat_type") == "p2p")
         if arg[0] == "brief": return f"{n} {t['title']} 的任务书：\n{t['brief']}"
+        if arg[0] == "close":
+            if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+            closed, close_err = tasks.close_need_root(t)
+            return tasks.close_need_text(closed) if closed else close_err
         if arg[0] == "cancel":
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
@@ -1086,6 +1108,30 @@ def task_follow(ev, t, text, idem=None, note=False):
     if not t or not br.can_see(t, ev): return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
+    if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
+        src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
+        root = tasks.append_need_origin(t, text, src, idem or ev.get("message_id") or "") or t
+        if root.get("status") == "closed": root = tasks.update(root["id"], status="open")
+        kids = [x for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
+        live = [x for x in kids if x.get("status") in tasks.ACTIVE]
+        target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
+        if live:
+            tasks.inbox_add(target["id"], name, True, text, idem=idem, cls=tasks.NEED_CLS)
+            tasks.update(target["id"], auto_follow=0, hop=0)
+            return tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
+        member = (target or {}).get("member")
+        m = tasks.members.get(tasks._me(), member) if member else None
+        if not m: return tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
+        extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
+        origin = dict(root.get("origin") or {})
+        if root.get("title"):
+            nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
+        else:
+            nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
+        if not nt: return tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
+        on = len((root.get("need") or {}).get("origin") or [])
+        tasks.inbox_add(nt["id"], name, True, text, idem=idem, src={"ref": f"{tasks.ref(root)} o{on}"}, cls=tasks.NEED_CLS)
+        return tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(nt))
     st = t["status"]
     if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
     if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"
@@ -1100,12 +1146,12 @@ def task_follow(ev, t, text, idem=None, note=False):
         if intent == tasks.intent_question():
             return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
         if intent == tasks.intent_hold():
-            tasks.inbox_add(tid, name, True, text, idem=idem)
+            tasks.inbox_add(tid, name, True, text, idem=idem, cls=tasks.NEED_CLS)
             br.close_requests(ev, t)
             tasks.update(tid, auto_follow=0)   # 记下，但不放行、不叫醒
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
-    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted)
+    tasks.inbox_add(tid, name, br.is_owner(ev), text, idem=idem, budget_out=adjusted, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
     br.close_requests(ev, t)
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算
@@ -1299,7 +1345,12 @@ def dispatch_one(ev, d, to_owner=None):
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么
         with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
             if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return (head + f"\n\n（派活没成：方案“{d['plan']}”已撤。）").strip()
-            ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm,
+            tree_kw = {}
+            if d.get("need"):
+                need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
+                if not need_root: return dispatch_failed(head, need_why)
+                tree_kw["tree"] = {"parent": need_root["id"]}
+            ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm, **tree_kw,
                          verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                          **({"agent_req": d["agent_req"]} if d.get("agent_req") else ({"agent_req": ""} if pref_note else {})),
                          **({"member": mf["member"]} if mf.get("member") else {}),

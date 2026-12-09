@@ -462,20 +462,27 @@ def _ref_hits(tree, rel, entry, exc, raw):
         what = "写名字进成员引用字段" if key in REF_FIELDS else "写名字进字典"
         out.append((rel, n.lineno, what if k == "name" else "成员引用字段的值说不准是不是键", text[:160]))
 
-    def walk(n, env):
+    def walk(n, env, tree_ref=False):
         if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): env = dict(env); _ref_own(n, env)
         if isinstance(n, ast.Dict):
+            keys = {k.value for k in n.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+            treeish = tree_ref or {"root", "depth"} <= keys   # 任务树关系里的 parent 是任务编号，不是成员引用
             for k, v in zip(n.keys, n.values):
-                if isinstance(k, ast.Constant) and isinstance(k.value, str) and (k.value in REF_FIELDS or k.value not in DISPLAY_KEYS): chk(v, n, env, k.value)
-        if isinstance(n, ast.Call) and (isinstance(n.func, ast.Name) and n.func.id == "dict" or isinstance(n.func, ast.Attribute) and n.func.attr in ("update", "setdefault")):
-            for kw in n.keywords:
-                if kw.arg and (kw.arg in REF_FIELDS or kw.arg not in DISPLAY_KEYS): chk(kw.value, n, env, kw.arg)
+                key = k.value if isinstance(k, ast.Constant) and isinstance(k.value, str) else ""
+                if key and (key in REF_FIELDS or key not in DISPLAY_KEYS) and not (key == "parent" and treeish): chk(v, n, env, key)
+                walk(v, env, key == "tree" and isinstance(v, ast.Dict))
+            return
+        tree_value = None
         if isinstance(n, ast.Assign):
             for t in n.targets:
                 if isinstance(t, ast.Subscript):
                     k = _lit(_idx(t))
+                    if k == "tree" and isinstance(n.value, ast.Dict): tree_value = n.value
                     if isinstance(k, str) and (k in REF_FIELDS or k not in DISPLAY_KEYS): chk(n.value, n, env, k)
-        for c in ast.iter_child_nodes(n): walk(c, env)
+        if isinstance(n, ast.Call) and (isinstance(n.func, ast.Name) and n.func.id == "dict" or isinstance(n.func, ast.Attribute) and n.func.attr in ("update", "setdefault")):
+            for kw in n.keywords:
+                if kw.arg and (kw.arg in REF_FIELDS or kw.arg not in DISPLAY_KEYS): chk(kw.value, n, env, kw.arg)
+        for c in ast.iter_child_nodes(n): walk(c, env, c is tree_value)
 
     walk(tree, env)
     return out
@@ -686,6 +693,8 @@ class StoredRefRatchet(unittest.TestCase):
             ("app/bridge_x.py", 'def r(rec, mm):\n    return {"subject": mm["name"], "member": rec.get("member"), "parent": M.parent_of(tk._me(), mm), "scope_member": rec["member"], "to_member": M.lead_of(tk._me(), p)["name"]}\n'),
             ("app/bridge_x.py", 's = {"member": "主控", "parent": "", "scope_member": OWNER_PARENT, "to_member": [], "subject": True}\n'),
             ("app/bridge_x.py", 't_ = {"sender_name": M.display(m), "label": M.name_of(tk._me(), m["name"]), "member_name": M.display(m), "lead_name": M.display(m)}\n'),   # 登记过的给人看的键
+            ("app/bridge_x.py", 'u = {"tree": {"parent": root["id"]}}\n'),   # 任务树关系里的 parent 是任务编号
+            ("app/bridge_x.py", 'v = {"root": root["id"], "parent": root["id"], "depth": 1}\n'),
             ("app/members.py", BEGIN + '\ndef stored_to(tk, m, to=""):\n    return {"to": f"成员 {to}", "member": M.display(m)}\n' + END + '\n'),
         ]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ref-"))
@@ -984,10 +993,10 @@ class OldNameRefused(AlwaysRule, AN.WithMax):
 
     def test_handoff_dispatch_send_and_revoke(self):
         words = AN.uniq("把价格表重写一遍")
-        self.turn(["handoff", "--to", "Max"], stdin="背景", words=words)
+        self.turn(["handoff", "--to", "Max", "--title", "重写价格表"], stdin="背景", words=words)
         self.assertEqual(self.landed(words), [], "handoff --to 旧名字送不到")
         words2 = AN.uniq("再改一下登录页")
-        self.turn(["handoff", "--to", "Lin"], stdin="背景", words=words2)
+        self.turn(["handoff", "--to", "Lin", "--title", "处理登录页"], stdin="背景", words=words2)
         self.assertEqual(len(self.landed(words2)), 1)
         d, err = self.M.dispatch_fields(self.me, {"member": "Max"}, self.repo)
         self.assertEqual((d, "没有在岗的成员叫 Max" in str(err)), (None, True), err)

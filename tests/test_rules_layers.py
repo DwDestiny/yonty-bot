@@ -465,6 +465,7 @@ AGENT_ENTRIES = {
 # 扫描器按规矩不点的：换成 Claude 的（hand_over、task_agent_unfit 里那一句）不算“用别家开工”；只查缺省智能体是谁的（agents.default_for）不开工，
 # 它的结果在 run_agent_once、agents_command、startup_check 三处开工前都会核对。
 AGENT_ENTRIES_EXEMPT = {
+    ("tasks.py", "create_need_root"): "需求根不是工作节点，没有成员、会话和智能体，也不开工；它只是建根时经 tasks.create 落库，工作节点自己的开工核对在 members.fire、tasks.create",
     ("agents.py", "default_task_choice"): "只给没指定智能体的任务按缺省链挑一家，不改已有任务的智能体；挑出来的那家装不下规则文件时系统选的许换，开工前 task_agent_unfit、交接链 hand_over 都经 may_switch_agent",
     ("members.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
     ("members.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",

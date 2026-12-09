@@ -206,7 +206,7 @@ def directive_of(r):
     bad = [v for v in (base_branch, target) if v and (not re.fullmatch(r"[\w./-]{1,100}", v) or ".." in v or v.startswith(("-", "/")))]
     verify, model, mem = (r.get("verify") or "").strip(), (r.get("model") or "").strip().lower(), res.parse_mem(r.get("mem") or "")
     agent_in = (r.get("agent") or "").lower()
-    return {"plan": (r.get("plan") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
+    return {"plan": (r.get("plan") or "").strip(), "need": (r.get("need") or "").strip(), "files": [x for v in lst(r.get("files")) for x in v.split()], "deps": lst(r.get("deps")), "deps_raw": r.get("deps") or "",
             "draft": bool(r.get("draft")), "closing": bool(r.get("closing")), "review_ok": bool(r.get("review-again")),
             "repo": (r.get("repo") or "").strip(), "title": (r.get("title") or "").strip()[:80] or "未命名任务", "brief": (r.get("text") or "").strip(),
             "agent": agents.ALIAS.get(agent_in, ""), "agent_req": agents.ALIAS.get(agent_in, ""), "agent_bad": agent_in if agent_in and agent_in not in agents.ALIAS else "",
@@ -654,7 +654,7 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
+{role}{team}{tk.rules_update_note(t)}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
 任务书：
 {t['brief']}{t.get('takeover', '')}"""
 

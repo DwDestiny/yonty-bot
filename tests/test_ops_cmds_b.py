@@ -23,7 +23,7 @@ def dispatch(repo, title='主', plan_='修', extra=(), brief=BRIEF):
     return (['dispatch', '--repo', str(repo), '--plan', plan_, '--title', title, '--files', 'src', '--role', '开发', '--verify', 'true', *extra], brief)
 
 
-HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '做')])
+HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '处理事项'], '做')])
 
 
 class LeadHarness(OC.Harness):
@@ -46,7 +46,7 @@ class LeadHarness(OC.Harness):
     def waiting_lead(self):
         """登记方案、派负责人，负责人做到一半问要不要发版。"""
         self.e.meminfo(64, 60)
-        self.turns([('转了', [(['handoff', '--project', 'proj'], '做')])], [(OC.PLAN, [plan(), dispatch(self.e.repo)])])
+        self.turns([('转了', [(['handoff', '--project', 'proj', '--title', '处理事项'], '做')])], [(OC.PLAN, [plan(), dispatch(self.e.repo)])])
         self.say('开工'); self.e.tick()
         lead = [t for t in self.new() if t['title'] == '主'][-1]
         self.t.update(lead['id'], status='waiting'); self.t.event(lead['id'], 'question', '合并好了，要我发 2.2.0 吗？')

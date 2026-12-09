@@ -4,7 +4,7 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
+import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -465,11 +465,14 @@ def service_unfinished():
         br.save(br.SVC_FILE, st)
 
 
-def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None):
+def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text=""):
     """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
     回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
     tok = None if key.startswith("amb:") else br.box_open(key, idem, bool(owner and private),   # 旁听只决定插不插话，不办事
                                                        f"{br.OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
+    if tok and owner_text:
+        with br.BOX_LOCK:
+            if tok in br.BOXES: br.BOXES[tok]["owner_text"] = owner_text
     g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
     if g: prompt = g + prompt
     olds = br.box_olds(tok) if tok else []
@@ -667,7 +670,12 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
-    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws, term_first=(name == "agy" and conf.get("transport") == "acp"))
+    stream_kw = {"feed": ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), "cwd": ws}
+    try:
+        params = inspect.signature(br.stream_claude).parameters
+        if "term_first" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
+    except (TypeError, ValueError): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
+    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, **stream_kw)
     except br.AgentTrouble as e: trouble, tail = str(e), ""
     except OSError as e:
         br.log.error("%s %s did not start: %s", name, key, e)
@@ -788,7 +796,7 @@ def handle(ev):
             if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
             prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
             result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
-                                on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"))
+                                on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
     except br.QuotaOut: result, stuck = None, True
     except br.Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:
@@ -950,7 +958,7 @@ def hold_project(p, on):
         elif not on and t.get("held"):
             tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
             if t["status"] == "waiting":
-                if not chat: tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True)
+                if not chat: tasks.inbox_add(t["id"], "服务", True, "复工了，接着干，先看工作树里做到哪。", upper=True, cls=tasks.RECOVERY_CLS)
                 tasks.update(t["id"], status="approved")
                 if chat: chats += 1
                 else: n.append(tasks.ref(t))

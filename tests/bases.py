@@ -400,3 +400,9 @@ class Box(ProductThreadsCase):
     def actions(self):
         f = self.e.inst / 'state' / 'actions.json'
         return json.loads(f.read_text()) if f.exists() else []
+
+
+def tree_pairs(tasks_mod, root_id):
+    """测试造树/查树的小工具：一棵根下 (编号, parent, depth) 按深度排好。"""
+    return [(x['id'], (x.get('tree') or {}).get('parent'), (x.get('tree') or {}).get('depth'))
+            for x in tasks_mod.tree_nodes(root_id)]

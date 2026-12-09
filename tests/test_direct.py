@@ -522,7 +522,7 @@ class MainLineTest(DirectBase):
     def test_main_line_owner_words_verbatim_reply_verbatim_quote_back(self):
         """主人私聊一句话 → 主控 handoff → 成员收到的指令与原话逐字相等且带主人身份 → 成员回话原样到主人、主控模型没被起 → 引用回复送回同一成员。"""
         words = '把首页的价格表重写一遍，\n  要有三档。别动登录页。'
-        self.turns([('已经交给 Max。', [(['handoff', '--to', 'Max'], '主人上周说过要对齐定价页')])])
+        self.turns([('已经交给 Max。', [(['handoff', '--to', 'Max', '--title', '重写价格表'], '主人上周说过要对齐定价页')])])
         self.say(words)
         t = self.mine()[0]
         ins = self.t.inbox_items(t['id'])
@@ -556,11 +556,11 @@ class MainLineTest(DirectBase):
 
     def test_main_control_words_never_carry_owner_identity(self):
         """主控写的话（协调留言）署名主控、不带主人身份；超过 300 字被拒收。"""
-        self.turns([('好', [(['handoff', '--to', 'Max'], '说' * 301)])])
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '整理说明'], '说' * 301)])])
         self.say('随便一句')
         self.assertFalse(self.receipts()[-1]['ok']); self.assertIn('300', self.receipts()[-1]['error'])
         self.assertEqual(self.mine(), [])
-        self.turns([('好', [(['handoff', '--to', 'Max'], '背景')])])
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '处理原话'], '背景')])])
         self.say('再说一句')
         t = self.mine()[0]
         for x in self.t.inbox_items(t['id']):

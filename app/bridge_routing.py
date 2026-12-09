@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
 
 
 def deps_missing():
@@ -344,7 +344,7 @@ def answer(ev, rid):
         if intent == tasks.intent_question():
             return br.reply(ev, tasks.owner_progress_text(t), br.in_topic(ev))   # 只回答；原问题保持待答，不写字、不续钱
         if intent == tasks.intent_hold():
-            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem)
+            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem, cls=tasks.NEED_CLS)
             except Exception:
                 br.log.exception("hold answer not in inbox")
                 br.reply(ev, retry, br.in_topic(ev)); return
@@ -355,7 +355,7 @@ def answer(ev, rid):
     try:   # 先写收件箱，写成了再标已回；同一条消息再来一次不重复写
         n = next((x["n"] for x in tasks.inbox_items(t["id"]) if idem and x.get("idem") == idem), None)
         if n is None:
-            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text)
+            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
     except Exception:
         br.log.exception("answer to delivery %s not in inbox", rid)
         br.reply(ev, retry, br.in_topic(ev)); return
@@ -369,6 +369,24 @@ def answer(ev, rid):
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
 
+def handoff_target(tk, to, proj):
+    """handoff 的对象解析成在岗成员。返回 (成员, 归一后的项目短名, 错误原因)；对象是成员时项目短名原样带回。
+    对象本身不存在（或项目还没有能接的主负责人）时，错误原因留给执行那一层报：命令先进这一轮，退回重写的热修路径才走得到。"""
+    if to:
+        m = tasks.members.by_name(tk, to)
+        if not m or m.get("status") != "active": return None, proj, tasks.members.missing(tk, to)
+        return m, proj, ""
+    if proj not in br.projects() and ("/" in proj or proj.startswith("~")):   # 还没有任务的仓库：写路径
+        repo, e = tasks.check_repo(proj)
+        if e: return None, proj, e
+        proj = tasks.members.proj_of(tk, repo)
+    m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
+    if not m and proj not in tasks.members.all_projects(tk): return None, proj, f"没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"   # 写错的项目名不说成“没有负责人”
+    if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): return None, proj, g
+    if not m or m.get("status") != "active": return None, proj, f"没有项目 {proj}"
+    return m, proj, ""
+
+
 def handover(ev, result, errs=None):
     """主控交的 handoff --to 成员名（或 --project 项目，等于该项目主负责人）：主人这条消息的原话直达那个成员（带主人身份，一个字不改），
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
@@ -378,39 +396,45 @@ def handover(ev, result, errs=None):
     if not recs: return result
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
+        goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
         what = to or proj or "（没写对象）"
         if not to and not proj: bad.append("转交没成：要写 --to 成员名，或 --project 项目"); continue
         if len(memo) > br.MEMO_MAX: bad.append(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
-        if to: m = tasks.members.by_name(tk, to)
-        else:
-            if proj not in br.projects() and ("/" in proj or proj.startswith("~")):   # 还没有任务的仓库：写路径
-                repo, e = tasks.check_repo(proj)
-                if e: bad.append(f"转交 {proj} 没成：{e}"); continue
-                proj = tasks.members.proj_of(tk, repo)
-            m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
-            if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
-            if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
-        if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：{tasks.members.missing(tk, to)}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
+        m, proj, target_err = br.handoff_target(tk, to, proj)
+        if target_err: bad.append(f"转交 {what} 没成：{target_err}"); continue
+        if need_ref and need_ref != "new" and goal_title:
+            bad.append(tasks.tr("tree.handoff.title_with_need", what=what)); continue
         mid = ev.get("message_id")
+        has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
+        if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
+            new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"]))
+            if new_root and not goal_title:
+                bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
+            existing_roots = tasks.member_need_roots(m["name"])
+            if existing_roots and not need_ref:
+                cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
+                bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
         memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]
         hand_key = (idem0, name, memo_h)
         if (idem0 or "") and hand_key in br.HANDED: continue   # 同一轮重送同一条转交：转过的不再转；留言内容不同是另一条
         shown = tasks.members.display(m)
         info, t2 = br.member_info(ev), None
-        if mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip():   # 有主人这一条消息：原话直达
+        if has_owner_words:   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
+            if goal_title and (bad_title := tasks.check_title(goal_title, text)):
+                bad.append(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, title=" ".join(memo.split())[:20])
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need=need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}")
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)

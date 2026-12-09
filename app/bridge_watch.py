@@ -621,7 +621,7 @@ def task_tick():
         if t["status"] == "approved" and paused and tasks.agent_of(t).name == "claude":
             if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
         elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
-        elif t["status"] == "approved" and not tasks.thing_busy(t, pool):
+        elif t["status"] == "approved" and not tasks.thing_busy(t, pool) and not tasks.member_busy(t, pool):
             why = team.waits(tasks._me(), t, br.TEAM, pool)
             if not why: cands.append(t)
             elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
@@ -642,7 +642,7 @@ def task_tick():
             if alert: br.owner_dm(br.channels.name_in(t["origin"]), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
-        if tasks.thing_busy(tasks.load(t["id"])) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM): continue
+        if tasks.thing_busy(tasks.load(t["id"])) or tasks.member_busy(tasks.load(t["id"])) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM): continue
         if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
         br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
         tasks.launch(t["id"])

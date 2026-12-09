@@ -354,7 +354,7 @@ class Commands(OC.Harness):
         self.assertNotIn('tasks.py sched', r)
 
 
-OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj'], '处理定时任务')])
+OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '处理定时任务'], '处理定时任务')])
 
 
 class Hooks(unittest.TestCase):

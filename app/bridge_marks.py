@@ -129,8 +129,8 @@ def box_put(pid, text):
     return False, f"tasks.py do 不收了（3.27）：标记块改用命令交，{how}（{br.TASKS_CMD} help 看全部）。回复只写给人的话。"
 
 
-def rec_check(r):
-    """命令交来的一条记录：字段照操作表校验，再查表里写不出来的规矩。返回错误文字，没问题返回空串。"""
+def rec_check(r, owner_text=""):
+    """命令交来的一条记录：字段照操作表校验，再查表里写不出来的规矩。返回错误文字，没问题返回空串。owner_text 是这一轮主人原话（handoff 标题不能照抄它）。"""
     op = r.get("op")
     if op not in tasks.ops.BOX: return f"{op} 不是这一轮能交的命令" if op != "batch" else "batch 里不能再套 batch"
     e = tasks.ops.check(op, r)
@@ -141,6 +141,21 @@ def rec_check(r):
     if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return "--budget 只写美元数字"
     if op == "handoff":
         if not (r.get("to") or r.get("project")): return "handoff 要写 --to 成员名，或 --project 项目"
+        what = r.get("to") or r.get("project") or ""
+        need_ref, goal_title = (r.get("need") or "").strip(), (r.get("title") or "").strip()
+        to, proj = (r.get("to") or "").strip(), (r.get("project") or "").strip()
+        m0 = br.handoff_target(tasks._me(), to, proj)[0]   # 对象不存在时让命令进这一轮：执行层报“没有这个人/项目”并退回重写，标题校验不抢在前面（5.3.1 的退回重写路径不能退回去）
+        if m0:
+            if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
+            if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
+            if owner_text:   # 只有真在转主人这条原话，handoff 才会建需求根；服务自己发起的转交只送留言，不要求标题
+                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
+                if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
+                if not need_ref and to:
+                    roots0 = tasks.member_need_roots(m0["name"])
+                    if roots0:
+                        cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
+                        return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
@@ -149,6 +164,7 @@ def rec_check(r):
         m = br.PLAN_ONLY_LINE.search(r.get("text") or "")
         if m: return f"正文里单独起一行写了“{m.group(1)}:”：写成 --{br.PLAN_FIELD[m.group(1)]} 参数"
     if op == "dispatch":
+        if bad_title := tasks.check_title(r.get("title") or ""): return tasks.title_error(bad_title)
         ag = tasks.agents.ALIAS.get((r.get("agent") or "").lower(), "")
         if r.get("model") and ag in ("", "claude") and r["model"].strip().lower() not in tasks.MODELS: return f"--model 只能是 {'、'.join(tasks.MODELS)}"
         if r.get("model") and ag not in ("", "claude") and not tasks.agents.valid_model_id(r["model"].strip()): return "--model 不合规"
@@ -177,15 +193,16 @@ def box_now(pid, op, req):
     tok = br.box_of(pid) if pid else None
     if not tok:
         if op in ("act", "mr"): return {"pass": True}
-        return {"err": {"diag": f"诊断由服务执行：只在{br.OWNER_NAME}私聊里由主控用（{br.OWNER_NAME}自己也可以发 /status）。",
-                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、投递、任务回报这几种会话里用。",
-                        "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
-                        "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
-                        "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
-                        "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
-                        "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
-                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
-                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
+        err = {"diag": f"诊断由服务执行：只在{br.OWNER_NAME}私聊里由主控用（{br.OWNER_NAME}自己也可以发 /status）。",
+               "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、投递、任务回报这几种会话里用。",
+               "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
+               "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
+               "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
+               "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
+               "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
+               "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
+               **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")
+        return {"err": err, "unowned": True}
     if op in tasks.ops.OPS:
         e = tasks.ops.check(op, {k: v for k, v in req.items() if k != "op"})
         if e: return {"err": e}
@@ -220,6 +237,12 @@ def box_now(pid, op, req):
         if op == "hook":   # 4.2：外部事件来源、公网入口（#112）
             if not svc: return {"err": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。"}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
+            return {"ok": msg} if ok else {"err": msg}
+        if op in ("need", "tree"):
+            fn = tasks.need_command if op == "need" else tasks.tree_command
+            if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
+                return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+            ok, msg = fn({k: v for k, v in req.items() if k != "op"})
             return {"ok": msg} if ok else {"err": msg}
         ctl_by = "主控"
         if op == "skillhub":
@@ -260,7 +283,8 @@ def box_rec(pid, recs):
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮不办事，只决定插不插话。"
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
-                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r) for r in recs) if x), "")
+                owner_text = b.get("owner_text") or ""
+                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
                 if e: return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)
@@ -429,7 +453,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub")   # 成员的任务能交的办事命令（5.0 S4）
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree")   # 成员的任务能交的办事命令（5.0 S4）
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -475,7 +499,7 @@ def member_instruct(m, t, req):
         bump["redone"] = (x.get("redone") or 0) + 1
         if bump["redone"] >= 2 and (x.get("auto_model") or x.get("auto_up")) and tasks.next_tier(x) and not x.get("agent"): bump["bump"] = f"上级看过结果退回 {bump['redone']} 次"
     again = team.opened_on(tk, x, tasks.all_tasks()) if x["status"] == "done" else []
-    tasks.inbox_add(tid, shown, False, body, upper=True, idem=key)
+    tasks.inbox_add(tid, shown, False, body, upper=True, idem=key, cls=tasks.INSTRUCTION_CLS)
     tasks.update(tid, auto_follow=x.get("auto_follow", 0) + tasks.counts(x), hop=max(x.get("hop") or 0, (t.get("hop") or 0) + 1), **bump, **({} if x["status"] in ("running", "approved") else {"status": "approved"}))
     for y in again: tasks.event(y["id"], "nudge", f"它依赖的 {n} 又叫回去接着干了，它已经{'在跑' if y['status'] == 'running' else '停在提问'}。停在提问的要它等，用 {br.TASKS_CMD} task --do 改依赖 或 --do 挂起；在跑的先看有没有受影响。")
     tasks.decide("成员下指令", task=n, by=m["name"], why=str(body)[:200])
@@ -522,6 +546,16 @@ def task_cmd(me, op, req):
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
     rid = req.get("rid")
+    if op in ("need", "tree"):
+        if op == "need" and str(req.get("do") or "brief") in ("close",):
+            return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+        cur = tasks.root_task(t)
+        root, root_err = tasks.tree_target(str(req.get("task") or ""), t)
+        if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):
+            return {"err": tasks.tr("tree.need.not_root", ref=tasks.ref(root))}
+        fn = tasks.need_command if op == "need" else tasks.tree_command
+        ok, msg = fn(req, t)
+        return {"ok": msg} if ok else {"err": msg}
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}
@@ -560,6 +594,9 @@ def task_cmd(me, op, req):
                 n = (tasks.load(t["id"]).get("dispatch_n") or 0) + 1
                 tasks.update(t["id"], _touch=False, dispatch_n=n)
             ev = br.member_ev(m, t, f"ob{t['id']}-{rid}" if rid else f"mt{t['id']}:{n}")
+            cur_root = tasks.root_task(t)
+            if cur_root and tasks.is_need_root(cur_root) and not cur_root.get("title"):
+                return {"err": tasks.tr("tree.dispatch.goal_missing")}
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
             txt = br.dispatch_one(ev, d, to_owner=False).strip()   # 回给主控的回执：点名让主人来定，不对主人说“你”

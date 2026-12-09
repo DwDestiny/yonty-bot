@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
         return ev
 
     def new(self):
-        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat')]   # 负责人被叫起来的对话轮（chat）不算派出去的活
+        return [t for t in self.t.all_tasks() if t['id'] != self.seed['id'] and not t.get('chat') and t.get('kind') != '需求']   # 对话轮和需求根都不是派出去的活
 
     def by(self, title): return [t for t in self.new() if t['title'] == title][-1]
     def said(self): return '\n'.join(c for a, _, c in self.e.sent if a == 'reply')
@@ -366,7 +366,7 @@ class LeadCmdTest(Base):
                                          {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}})
         self.assertTrue(ok, msg)
         ev = self.e.ev('两边都看一下')
-        res = '好\n' + '\n'.join(self.b.team.rec_line({'op': 'handoff', 'to': n, 'text': f'给{n}的背景'}) for n in (first, '乙'))
+        res = '好\n' + '\n'.join(self.b.team.rec_line({'op': 'handoff', 'to': n, 'title': '处理事项', 'text': f'给{n}的背景'}) for n in (first, '乙'))
         self.b.handover(ev, res)
         for n in (first, '乙'):
             ins = [x for t in self.t.all_tasks() if t.get('member') == n for x in self.t.inbox_items(t['id'])]
@@ -375,7 +375,7 @@ class LeadCmdTest(Base):
     def test_handoff_internal_error_is_plain_result_why_next(self):
         first = self.t.members.lead_of(self.t._me(), 'proj')['name']
         ev = self.e.ev('请接手这件事')
-        res = '好\n' + self.b.team.rec_line({'op': 'handoff', 'to': first, 'text': '背景'})
+        res = '好\n' + self.b.team.rec_line({'op': 'handoff', 'to': first, 'title': '处理事项', 'text': '背景'})
         with mock.patch.object(self.t.members, 'deliver', side_effect=KeyError('boom')):
             out = self.b.handover(ev, res)
         self.assertIn('转交没办成', out); self.assertIn('原因', out); self.assertIn('/status log', out)

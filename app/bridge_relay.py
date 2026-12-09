@@ -84,7 +84,14 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
         if done is not None and dk in done: continue   # 退回重写时把办成的又交了一遍：不再办（#88）
-        try: e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
+        try:
+            if what == "close":
+                if not own: e = tasks.tr("tree.owner_only", owner=br.OWNER_NAME)
+                else:
+                    _closed, e = tasks.close_need_root(t)
+                    e = e or ""
+            else:
+                e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
         except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
@@ -157,7 +164,7 @@ def ctl_dispose(t, arg, why, who, told):
         tasks.update(t["id"], status="failed", stuck=None); tasks.stop(t)
         tasks.event(t["id"], "failed", f"结论：BLOCKED（卡住，{who}让按失败收：{why}）"); return ""
     tasks.update(t["id"], status="waiting", stuck=None); tasks.stop(t)
-    tasks.inbox_add(t["id"], who, True, "上一轮卡住被停了，接着干：先看工作树里做到哪，别再卡在同一步。" + (f"上级的说明：{why}" if why else ""), upper=True)
+    tasks.inbox_add(t["id"], who, True, "上一轮卡住被停了，接着干：先看工作树里做到哪，别再卡在同一步。" + (f"上级的说明：{why}" if why else ""), upper=True, cls=tasks.RECOVERY_CLS)
     tasks.update(t["id"], status="approved"); return ""
 
 
@@ -235,7 +242,7 @@ def ctl_deps(t, arg, _, who, told):
         seen.add(y["id"]); todo += [z for _, z in team.dep_tasks(tasks._me(), y, pool) if z]
     if t["status"] == "waiting":   # 开工早了、停在提问的：退回排队，依赖齐了接着开工
         if all(tasks.accepted(y) for _, y in team.dep_tasks(tasks._me(), dict(t, deps=ds), pool)): return f"这些依赖都收过了，改完会马上接着跑；要它等别的就用 {br.TASKS_CMD} task --do 挂起"
-        tasks.inbox_add(t["id"], who, bool(t["requester"].get("owner")), f"你开工早了，先退回排队，等：{'、'.join(ds)}。再开工时从头核对前置，不满足就按任务书停下。", upper=True, keep_budget=True)
+        tasks.inbox_add(t["id"], who, bool(t["requester"].get("owner")), f"你开工早了，先退回排队，等：{'、'.join(ds)}。再开工时从头核对前置，不满足就按任务书停下。", upper=True, keep_budget=True, cls=tasks.RECOVERY_CLS)
         tasks.dl.close_task(tasks._me(), t["id"], lambda r: r["kind"] not in tasks.dl.OWNER_CATS)
         tasks.update(t["id"], status="approved")
     gone = [x["id"] for x in tasks.all_tasks() if t.get("closing") and x.get("cancelled_from") and x.get("plan") == t["plan"] and x.get("project") == t.get("project")]

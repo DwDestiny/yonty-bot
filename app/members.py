@@ -2030,7 +2030,7 @@ def fire_refused(tk, m, title, why, owner_why=""):
     return FireRefusal(why, owner_why)
 
 
-def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
+def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None, untitled=False):
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
@@ -2053,6 +2053,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"
     if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
+    if untitled: kw.update({"untitled": untitled})
     ag = m.get("agent") or "claude"
     req = bound_agent_req(tk, m)
     def refuse(why):
@@ -2200,13 +2201,13 @@ def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
         tk.decide(tk.tr("member.decide.direct_question"), member=name, task=tk.ref(t), why=tk.tr("member.direct.question_why"))
         return "answered", t, tk.owner_progress_text(t)
     if intent == tk.intent_hold():
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, cls=tk.NEED_CLS)
         tk.decide(tk.tr("member.decide.direct_hold"), member=name, task=tk.ref(t), why=tk.tr("member.direct.hold_why", inbox=f"i{n}"))
         return "held", tk.load(t["id"]), tk.tr("owner.hold", ref=tk.ref(t))
     return None
 
 
-def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title=""):
+def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title="", need="", goal_title="", handoff=False):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
     gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
@@ -2228,12 +2229,27 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {shown} 了"
-    t = _chat_target(tk, name, task)
+    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
+    req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
+    root = None
+    force_new = bool(owner and need)
+    if force_new:
+        if need == "new":
+            if handoff:
+                bad = tk.check_title(goal_title, text)
+                if bad: return "unusable", None, tk.title_error(bad)
+            root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy")
+        else:
+            root, why = tk.need_root_ref(need, m.get("repo") or "")
+            if not root: return "unusable", None, why
+            tk.append_need_origin(root, text, origin, idem)
+    t = None if force_new else _chat_target(tk, name, task)
     if t:
         hit = _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "")
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
@@ -2247,7 +2263,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "")
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
@@ -2257,14 +2273,22 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         n = mail_add(tk, name, who, body, idem=idem or None)
         tk.decide("直达", member=name, why=f"留言存进 {shown} 的留言箱 m{n}，没起新一轮")
         return "boxed", None, f"留言存进 {shown} 的留言箱（m{n}），它下次开工会读到，没叫醒它"
-    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
-    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
-    req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
-    t = fire(tk, m, " ".join((title or text).split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
+    if root is None and owner and kind == tk.INSTRUCTION_KIND:
+        if handoff:
+            bad = tk.check_title(goal_title, text)
+            if bad: return "unusable", None, tk.title_error(bad)
+        root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy")
+    work_title = goal_title if handoff else ""
+    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text}
+    if root: extra["tree"] = {"parent": root["id"]}
+    if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
+    t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)
     if not t:
+        if root and root.get("status") == "open": tk.update(root["id"], status="closed")
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
         return "unusable", None, f"没叫醒 {shown}：{why}"
-    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
+    src = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None
+    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "")   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide("直达", member=name, task=tk.ref(t), why="成员闲着，起了一轮")
     note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
     if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):

@@ -100,8 +100,8 @@ open(sys.argv[1], "a").write(json.dumps(prompt) + "\\n")
 say = lambda o: print(json.dumps(o), flush=True)
 if "--max-turns" in sys.argv and sys.argv[sys.argv.index("--max-turns") + 1] == "4":
     say({"type": "result", "subtype": "success", "result": "接着交代完了。", "session_id": "s-e2e", "usage": {}}); sys.exit()
-say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "cd x && python3 tasks.py handoff --project proj <<'EOF'"}}]}})
-r = subprocess.run([sys.executable, sys.argv[2], "handoff", "--project", "proj"], input="做 E2E-7", capture_output=True, text=True)
+say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "cd x && python3 tasks.py handoff --project proj --title 处理事项 <<'EOF'"}}]}})
+r = subprocess.run([sys.executable, sys.argv[2], "handoff", "--project", "proj", "--title", "处理事项"], input="做 E2E-7", capture_output=True, text=True)
 say({"type": "user", "message": {"content": [{"type": "tool_result", "content": r.stdout + r.stderr}]}})
 if sys.argv[3] == "max":
     say({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "s-e2e"})

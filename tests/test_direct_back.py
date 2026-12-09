@@ -401,7 +401,7 @@ class HandoffBranchTest(Base):
 
     def test_handoff_project_means_the_lead(self):
         """handoff --project proj 等于送给 proj 的主负责人：主人原话带身份直达。"""
-        self.turns([('好', [(['handoff', '--project', 'proj'], '')])])
+        self.turns([('好', [(['handoff', '--project', 'proj', '--title', '处理首页'], '')])])
         self.say('PROJ-WORDS 把首页改了')
         t = self.mine('Max')[0]
         own = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令']
@@ -420,7 +420,7 @@ class StrayHandoffTest(Base):
 
     def test_handoff_from_a_woken_round_never_carries_owner_identity(self):
         """非主人的任务提问叫醒主控，主控这一轮 handoff：这一轮没有主人的话，只送留言（署主控、不带主人身份）；成员的任务书和收件箱里没有主人身份，提问人的话不冒充主人的话（原 test_stray_handover_is_returned，规格 7 节 S3）。"""
-        self.stray([(['handoff', '--to', 'Max'], '同事的任务问怎么办，你看一下 STRAY-MEMO')])
+        self.stray([(['handoff', '--to', 'Max', '--title', '处理提问'], '同事的任务问怎么办，你看一下 STRAY-MEMO')])
         ts = self.mine('Max'); self.assertEqual(len(ts), 1, '主控明说要它动手：起一轮')
         its = self.t.inbox_items(ts[0]['id'])
         self.assertEqual([(x['kind'], x['who'], x['owner'], x['text']) for x in its], [('留言', '主控', False, '同事的任务问怎么办，你看一下 STRAY-MEMO')])
@@ -429,7 +429,7 @@ class StrayHandoffTest(Base):
 
     def test_handoff_without_memo_from_a_woken_round_is_refused(self):
         """同一场景下主控 handoff 没写留言：没有主人的话可转，服务退回，成员什么都没收到。"""
-        self.stray([(['handoff', '--to', 'Max'], '')])
+        self.stray([(['handoff', '--to', 'Max', '--title', '处理提问'], '')])
         self.assertEqual(self.mine('Max'), [])
         self.assertIn('没有', self.e.out()); self.assertIn('只能写协调留言', self.e.out())
 

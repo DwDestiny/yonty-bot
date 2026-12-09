@@ -9,7 +9,7 @@ import json, os, re, shlex, time
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "record_text", "things_of", "resolve_thing", "thing_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
 
 
 def roles():
@@ -191,6 +191,18 @@ def thing_busy(t, pool=None):
     return busy
 
 
+def member_busy(t, pool=None):
+    """handoff --need new 在成员忙着时另起的工作节点，等这个成员空下来。成员忙只算它名下在跑的任务；
+    等答复、排队的不算。真正新起的一轮一定晚于占着名额的那件活（别的直达会进在跑任务的收件箱，不另起一轮），
+    所以只被更早的在跑任务挡住；比它晚开工的不挡它。thing_busy 只管同一仓库同一件事；方案派出去的后台活不在这一层互相串行。"""
+    if not t.get("member") or not t.get("chat"): return False
+    mine = t.get("created") or t.get("id") or 0
+    for x in tk.all_tasks() if pool is None else pool:
+        if x["id"] == t["id"] or x.get("member") != t.get("member"): continue
+        if x.get("status") == "running" and (x.get("created") or x.get("id") or 0) < mine: return True
+    return False
+
+
 def verify_outside(cmd, repo):
     """验证命令里指向主仓目录的绝对路径（#94）。任务在自己的工作树里干活，主仓里看不到它的产出，这种命令必然判失败。
     返回说明，空串就是没问题。登记时就退回给发命令的人，服务不替它改写命令。"""
@@ -220,6 +232,20 @@ def task_op(t, name, req):
     """任务请服务办的事。t 是认出来的本任务（按任务单元或发件箱认，不看请求里的字段）。返回回执文字，不该做的抛 ValueError。"""
     err = ops.check(name, req)
     if err: raise ValueError(err)
+    if name in ("need", "tree"):
+        if not t or t.get("status") != "running": raise ValueError(tk.tr("tree.cmd.not_running"))
+        cur = tk.root_task(t)
+        if name == "tree":
+            root, why = tk.tree_target(req.get("task"), t)
+            if not root: raise ValueError(why)
+            return tk.tree_text(root)
+        if req.get("do") not in ("brief", "show", "list-adds", "", None):
+            root, why = tk.tree_target(req.get("task"), t)
+            if root and cur and root["id"] != cur["id"]: raise ValueError(tk.tr("tree.cmd.task_other"))
+            if req.get("do") == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
+        ok, msg = tk.need_command(req, task=t)
+        if not ok: raise ValueError(msg)
+        return msg
     if name in tk.MEMBER_OPS: raise ValueError(f"服务没在跑，{name} 没办：这条命令要服务按任务记录认人再办，等它起来再交")
     if name not in ("handback", "ask", "progress", "handover", "send"): raise ValueError(f"{name} 不在任务里用")
     if not t or t.get("status") != "running": raise ValueError("任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用")
