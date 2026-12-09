@@ -31,7 +31,7 @@
   "app/hooks/scope_guard.py": 10,
   "app/hooks/wecom_guard.py": 8,
   "app/hooks/wire_check.py": 4,
-  "app/members.py": 604,
+  "app/members.py": 603,
   "app/ops.py": 240,
   "app/outbox.py": 8,
   "app/perms.py": 62,
