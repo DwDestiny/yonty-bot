@@ -6,6 +6,7 @@
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
 范围文件（TaskScope，P1b MR3）：新写的带 v2 头，caps 是工具能力（原子能力，词表在 permcaps.py），tools 只留作旧读者的对照；
 默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名精确翻译成能力（scope_caps）
+成员退场（retire、临时成员自动退场）时它名下的范围文件当场作废（revoke_scopes）：底稿和各任务目录里的冻结快照都清空工具、能力、MCP、读边界，钩子读到什么都不放
 
 Input:  tasks 模块（tk，函数第一个参数）：配置 T、状态目录、任务和档案的函数；state/members.json；state/member-mail.json（成员的留言箱，12.10）；docs/agent/*.md
 Output: 成员档案的读写，成员的留言箱，线的开收，权限审批，触发器，按 Agent 的 token 策略，tasks.py docs 的文字；项目主负责人（state/projects.json）、临时成员、5.0 迁移；member、line、trigger、project 命令的执行
@@ -1121,11 +1122,36 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     # 别家 Agent 不进服务的沙箱：带读边界的范围（scoped、定时、强制）读路径由钩子按这份核。默认范围不写（#199）：它没有成员级读边界，
     # 钩子认默认范围正是不认带 enforce_read 的；写了就掉回空的 tools 名单，成员自己这家是 agy 时读、写、执行全被“范围-工具：空”拦
     if not default and (m.get("agent") or "claude") != "claude": e["enforce_read"] = True
-    d = os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
+    d = _scope_dir(tk, m)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, ("sched-" + re.sub(r"[^\w-]", "_", schedule) if schedule else "scope" + ("-" + re.sub(r"[^\w-]", "_", tag) if tag else "")) + ".json")
     tk.fsio.write_json(p, e, 1)
     return p
+
+
+def _scope_dir(tk, m):
+    """成员范围底稿的目录（state/members/ 下按成员键分的一箱）：scope_file 写、revoke_scopes 作废，认同一处。"""
+    return os.path.join(tk.ROOT, "state", "members", re.sub(r"[^\w-]", "_", m["name"]) + "-" + hashlib.sha1(m["name"].encode()).hexdigest()[:6])
+
+
+def revoke_scopes(tk, name):
+    """成员退场时作废它的权限范围（P1b MR3）：当期底稿和它名下各任务目录里冻结的快照都改成什么都不放（tools、caps、MCP、读边界清空，记 retired）。
+    钩子在箱里读不到成员表，只认范围文件：退场不写进文件，还没退干净的旧进程、以后重跑的旧任务就照冻结的工具放行。
+    “发给”、成员、仓库这些投递和核对要用的照留，交回、进展这类通道命令照旧能跑；只为搭沙箱写的范围（任务记录带 box_scope）不是权限范围，
+    定时任务的范围不属于这个成员，都不动。只动实例 state 里的文件；读不了、不是对象的跳过。返回作废的份数。"""
+    files = [os.path.join(_scope_dir(tk, {"name": name}), b) for b in ("scope.json", "scope-forced.json")]
+    files += [x["scope"] for x in tk.all_tasks() if x.get("member") == name and x.get("scope") and not x.get("schedule") and not x.get("box_scope")]
+    state, n = _rp(os.path.join(tk.ROOT, "state")), 0
+    for p in dict.fromkeys(files):
+        if not _under(_rp(p), [state]): continue
+        try:
+            with open(p, encoding="utf-8") as f: sc = json.load(f)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError): continue
+        if not isinstance(sc, dict) or sc.get("retired") is True: continue
+        sc.update(read=[], tools=[], mcp=[], retired=True)
+        if "caps" in sc: sc["caps"] = []
+        tk.fsio.write_json(p, sc, 1); n += 1
+    return n
 
 
 def never(tk, perms):
@@ -1572,6 +1598,7 @@ def retire(tk, name, ctx, why=""):
             and (x.get("member") == name or (m.get("legacy_schedule") and x.get("schedule") == m["legacy_schedule"]))]
     if busy: return False, f"{display(m)} 还有没收的任务：{'、'.join(tk.ref(x) for x in busy)}。先收掉再退场"
     patch(tk, name, status="retired", retired=time.time(), retire_why=why[:200])
+    revoke_scopes(tk, name)
     stop_triggers(tk, name)
     tk.decide("成员退场", member=name, why=why[:200])
     return True, tk.tr("member.retired", name=display(m))
@@ -2384,7 +2411,7 @@ def sweep_temp(tk, now=None):
             for n in quitting:
                 if n in ms: ms[n].update(status="retired", retired=now, retire_why="一次活做完了"); gone.append(n)
             for n in stale: ms.pop(n, None)
-    for n in gone: tk.decide("成员退场", member=n, why="临时成员，活做完了")
+    for n in gone: revoke_scopes(tk, n); tk.decide("成员退场", member=n, why="临时成员，活做完了")
     return gone
 
 

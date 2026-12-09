@@ -1027,3 +1027,61 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual(agy('read_file', {'Path': str(self.e.repo / 'README.md')})['decision'], 'allow')
         self.assertEqual(agy('run_command', {'CommandLine': 'ls'})['decision'], 'deny')
 
+    def test_agy_member_with_default_permission_gets_same_basic_tools_as_claude(self):
+        """#199 的现场：成员自己用的智能体是 agy（成员从 Claude Code 换过去），权限是默认。默认范围不带成员级读边界，
+        读、写、编辑、执行和 Claude 下一样放行；带范围的成员换成 agy 照旧核读路径。"""
+        A.vendor_fakes(self.e)   # 带范围的成员点名它这一家：假 agy 要报已登录、能列模型
+        self.add_member('默认仔')
+        a = self.e.task(member='默认仔', thing='默认成员的活')
+        self.assertIsNone(self.read(a['scope']).get('enforce_read'))
+        self.add_member('agy仔'); self.t.members.patch(self.t._me(), TB.member(self.t, 'agy仔')['name'], agent='agy')
+        self.add_member('只读agy', tools='Read Grep Glob'); self.t.members.patch(self.t._me(), TB.member(self.t, '只读agy')['name'], agent='agy')
+        b = self.e.task(member='agy仔', thing='agy 上的默认成员')
+        self.assertEqual((self.read(b['scope'])['profile'], self.read(b['scope'])['caps'], self.read(b['scope']).get('enforce_read')), ('default', '*', None),
+                         '默认范围不写 enforce_read：钩子认默认范围，正是不认带它的')
+        for tool in ('Read', 'Write', 'Edit', 'Bash'):
+            self.assertEqual(self.guard('scope_guard.py', tool, None if tool == 'Read' else {'command': 'ls'} if tool == 'Bash' else
+                                        {'file_path': str(self.e.repo / 'a.md'), 'old_string': 'a', 'new_string': 'b'}, FCB_SCOPE=b['scope']).returncode, 0)
+        c = self.e.task(member='只读agy', thing='agy 上的只读成员', agent='agy', agent_first='agy', agent_req='', model='acc-model')
+        self.assertIs(self.read(c['scope']).get('enforce_read'), True, '带范围的成员在别家智能体上读路径照旧核')
+        r = self.guard('scope_guard.py', 'Read', {'file_path': str(self.e.work / 'outside.txt')}, FCB_SCOPE=c['scope'])
+        self.assertEqual(r.returncode, 2, '项目外的路径不在读范围里')
+
+    def test_retired_member_scopes_fail_closed(self):
+        """E2：成员退场时它名下的权限范围当场作废（当期底稿和任务目录里冻结的快照）：钩子读到什么都不放，MCP 连主人也不放；
+        “发给”照留，交回这类通道命令照旧能跑。只为搭沙箱写的范围、定时任务的范围不动；临时成员自动退场一样。"""
+        m = self.add_member('只读仔', tools='Read Grep Glob'); key = m['name']
+        x = self.e.task(member=key, thing='读一遍', status='done')
+        draft, forced = self.t.members.scope_file(self.t._me(), m), self.t.members.scope_file(self.t._me(), m, tools=['Read', 'Grep', 'Glob'], tag='forced')
+        sched = self.t.members.scope_file(self.t._me(), m, 'proj#S77', task_scope=True)
+        sp = self.e.base / 'box.json'; sp.write_text(json.dumps(self.t.BOX_SPEC), encoding='utf-8')
+        bx = self.e.task(member=key, thing='升级前的沙箱范围', status='done', scope=str(sp), scope_kind='task', scope_member=key, box_scope=True)
+        own = (x['scope'], draft, forced)
+        for p in own: self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=p).returncode, 0, '退场前照冻结的工具放行')
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'retire', 'name': '只读仔', 'why': '测'}, self.ctx)
+        self.assertTrue(ok, msg)
+        for p in own:
+            for tool, ti in (('Read', None), ('Bash', {'command': 'ls'})):
+                self.assertEqual(self.guard('scope_guard.py', tool, ti, FCB_SCOPE=p).returncode, 2, f'{os.path.basename(p)}：{tool}')
+            for who in ('0', '1'):   # scope_guard 不判 MCP（交给 mcp_guard）：作废的范围里没有服务器，主人触发的也不放
+                self.assertEqual(self.guard('mcp_guard.py', 'mcp__mini__run', {}, FCB_SCOPE=p, FCB_OWNER=who).returncode, 2, f'{os.path.basename(p)}：MCP')
+        gone = self.read(x['scope'])
+        self.assertEqual((gone['retired'], gone['tools'], gone['caps'], gone['mcp'], gone['read']), (True, [], [], [], []))
+        self.assertEqual(gone['to'], self.read(draft)['to'], '投递要用的“发给”照留')
+        self.assertEqual(self.guard('scope_guard.py', 'Bash', {'command': f'python3 {self.e.inst / "tasks.py"} handback'}, FCB_SCOPE=x['scope']).returncode, 0)
+        self.assertEqual(self.read(bx['scope']), self.t.BOX_SPEC, '只为搭沙箱写的范围不是权限范围，不动')
+        self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=bx['scope']).returncode, 0)
+        before = self.read(sched)
+        self.t.members.revoke_scopes(self.t._me(), key)
+        self.assertEqual(self.read(sched), before, '定时任务的范围不属于这个成员，不动')
+        self.assertEqual(self.t.members.revoke_scopes(self.t._me(), key), 0, '作废过的不再写一遍')
+
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': '临时仔', 'repo': str(self.e.repo), 'intro': '测', 'objective': '测'}, self.ctx)
+        self.assertTrue(ok, msg)
+        tm = self.t.members.by_name(self.t._me(), '临时仔')
+        self.t.members.patch(self.t._me(), tm['name'], temp=True, created=1)
+        tp = self.t.members.scope_file(self.t._me(), tm)
+        self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=tp).returncode, 0)
+        self.assertIn(tm['name'], self.t.members.sweep_temp(self.t._me()))
+        self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=tp).returncode, 2, '临时成员自动退场，范围一样作废')
+
