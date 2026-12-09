@@ -205,9 +205,13 @@ def cancel_task(t, why=""):
 def ctl_cancel(t, why, _, who, told):
     if not why: return "要写原因"
     if br.cancel_no(t): return br.cancel_no(t)
-    moved, target = br.cancel_task(t, why)
-    extra = "\n" + tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) if moved and target else ""
+    moved, target, stopped = br.cancel_task(t, why)
+    notes = []
+    if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)))
+    if stopped: notes.append(tasks.tr("task.inbox_move_stopped", n=stopped, ref=tasks.ref(t)))
+    extra = "\n" + "\n".join(notes) if notes else ""
     if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）{extra}", f"t{t['id']}cancel")
+    elif notes: br.task_say(t, "\n".join(notes), f"t{t['id']}inboxmv")
     return ""
 
 
@@ -346,6 +350,7 @@ def member_say(t, e, idx):
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
     note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (f"，分支 {t['branch']}" if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
+    if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}：{body}"   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
@@ -417,6 +422,7 @@ def relay_text(t, e, result, rev, idem=None):
     r, o = t["requester"], t["origin"]
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     text = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}：\n{text}"
+    if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"
     if e["kind"] == "done" and r.get("owner") and o["chat_type"] == "p2p" and not t.get("clone"):
         text += f"\n\n要在终端接手：{br.BT}cd {t['worktree']} && claude --resume {t['session_id']}{br.BT}"
     return text

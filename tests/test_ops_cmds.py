@@ -75,6 +75,14 @@ class Harness(TT.Base):
         self.outs.clear(); self.e.streams.clear()
         return lead, self.t.ref(lead)
 
+    def queued_chat(self, title, items=()):
+        """项目主负责人名下一个排队等额度的对话轮，收件箱里先放几条没读的指令。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        x = self.e.task(status='approved', title=title, member=m['name'], thing='main')
+        self.t.update(x['id'], chat=True)
+        for s in items: self.t.inbox_add(x['id'], '主控', False, s)
+        return x, self.t.ref(self.t.load(x['id']))
+
 
 class Cmds(Harness):
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
@@ -86,6 +94,51 @@ class Cmds(Harness):
         self.assertTrue(ts)
         self.assertEqual(ts[-1]['title'], '重开工具权限补齐后的修复'[:20])
         self.assertNotIn('我看到任务里说', ts[-1]['title'])
+
+    def test_cancel_handoff_inbox_note_reaches_owner(self):
+        """主控同一轮先取消、后转交：取消时“收件箱已转到哪”不受主控回执退稿影响，照样发到主人这里。"""
+        x, ref = self.queued_chat('排队等额度', ('更早直达的指令A',))
+        self.turns([('好', [(['task', '--do', '取消任务', '--task', ref, '--arg', '已补齐权限，取消旧排队任务并重开'], ''),
+                             (['handoff', '--project', 'proj'], '重开：权限已补齐，接着做')])])
+        self.say('权限补齐了，接着做')
+        self.assertIn('已转到', self.said())
+        self.assertTrue(any('更早直达的指令A' in i['text'] for t in self.t.all_tasks() for i in self.t.inbox_items(t['id'])))
+
+    def test_failed_chat_task_keeps_unread_inbox_and_receipt_counts_it(self):
+        """失败不做收件箱转移：不起续办任务，失败回执写明还有几条指令没办。"""
+        x, ref = self.queued_chat('会失败的对话轮', ('没被读的指令X',))
+        before = len(self.t.all_tasks())
+        self.t.update(x['id'], status='running', turn=1)
+        self.t.update(x['id'], status='failed')
+        self.t.event(x['id'], 'failed', '结论：BLOCKED（指令还没取）')
+        self.assertEqual(len(self.t.all_tasks()), before)
+        self.assertFalse(self.t.inbox_items(x['id'])[0].get('moved'))
+        text = self.b.task_event_text(self.t.load(x['id']), {'kind': 'failed', 'text': '结论：BLOCKED'})
+        self.assertIn('还有 1 条指令没办', text)
+
+    def test_launch_failure_does_not_create_inbox_chain(self):
+        """后台单元起不来按失败收：task_tick 不一代接一代地起“收件箱续办”。"""
+        x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
+        def broken_launch(tid):
+            self.t.update(tid, status='running', turn=(self.t.load(tid).get('turn') or 0) + 1, launching=True)
+            self.t.update(tid, status='failed'); self.t.event(tid, 'failed', '后台单元没起来')
+            return False
+        old = self.t.launch; self.t.launch = broken_launch; self.addCleanup(setattr, self.t, 'launch', old)
+        before = len(self.t.all_tasks())
+        for _ in range(3): self.b.task_tick(); self.e.drain()
+        self.assertEqual(len(self.t.all_tasks()), before)
+        self.assertEqual(self.t.load(x['id'])['status'], 'failed')
+
+    def test_inbox_move_stops_after_one_move(self):
+        """同一条指令最多转移一次：续办任务再取消时不再转第三代，也不新起任务。"""
+        x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
+        moved, target, stopped = self.b.cancel_task(self.t.load(x['id']), '重开')
+        self.assertEqual((moved, stopped), (1, 0)); self.assertTrue(target)
+        moved2, target2, stopped2 = self.b.cancel_task(self.t.load(target['id']), '再重开')
+        self.assertEqual((moved2, target2, stopped2), (0, None, 1))
+        chats = [t for t in self.t.all_tasks() if t.get('chat')]
+        self.assertEqual(len(chats), 2)
+        self.assertFalse(self.t.inbox_items(target['id'])[0].get('moved'))
 
     def test_handoff_memo_is_never_parsed(self):
         """备注里写着像标记的行，也只是备注：不派活、不转交给别的项目。"""

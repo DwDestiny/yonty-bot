@@ -999,9 +999,11 @@ def task_command(ev):
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
             if no: return f"{n} {no}。"
-            moved, target = br.cancel_task(t)
-            extra = tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) + "。" if moved and target else ""
-            return f"{n} 停了。" + extra + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
+            moved, target, stopped = br.cancel_task(t)
+            notes = []
+            if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) + "。")
+            if stopped: notes.append(tasks.tr("task.inbox_move_stopped", n=stopped, ref=n))
+            return f"{n} 停了。" + "".join(notes) + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return f"{n} 还没结束。"
         ok, err = tasks.remove_worktree(t)
@@ -1390,7 +1392,8 @@ def task_event_text(t, e):
     if k in br.OVERDUE: return f"{at}{n} 跑太久了，没停：{t['title']}\n{e['text']}\n要停就 {br.BT}/task cancel {n}{br.BT}"
     if k in ("blocked", "nudge"): return f"{at}{n} {br.RELAY_HEAD[k]}：{t['title']}\n{e['text']}"
     if k == "notice": return f"{n} 要你知道：\n{e['text']}"
-    return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
+    unread = tasks.inbox_unread_note(t) if k == "failed" else ""
+    return f"{at}{n} {'挂了' if k == 'failed' else '中断了'}：{t['title']}\n{e['text']}" + (f"\n{unread}" if unread else "") + "\n" + ("" if o["chat_type"] == "p2p" else "@我 ") + f"回 {br.BT}{n} 继续{br.BT} 接着干"
 
 
 def heartbeat_text(t):

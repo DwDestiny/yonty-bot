@@ -1114,7 +1114,6 @@ def event(tid, kind, text="", **kv):
     bridge 按顺序发回原聊天或交给上级。quiet=True 的只记下来（上级自己改判的，不再回报一遍）。"""
     if stale(tid): return   # 旧轮迟到的回报不发（#80）
     _append(tid, "events.jsonl", dict({"kind": kind, "text": text, "ts": time.time()}, **kv))
-    if kind == "failed": inbox_rescue(tid)   # 失败收尾后没读到的指令不能跟着沉掉
 
 def accepted(t):
     """做完，而且上级收过：所有回报都处理完了，没叫它接着干，也没改判。依赖放行只认这个，不认任务自己说的完成。"""
@@ -1129,7 +1128,7 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 
 BUDGET_RE = re.compile(r"(?:预算\s*(?:加到|调到|改成|改为|提到|放到|到)|budget\s+(?:up\s+)?(?:to|increase\s+to|raise\s+to))\s*(\d+(?:\.\d+)?)", re.I)
 
-def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None):
+def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0):
     """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
     upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。
@@ -1144,7 +1143,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         n = 1 + len(_read(tid, "inbox.jsonl"))
         fsio.append(os.path.join(tdir(tid), "inbox.jsonl"),
                     json.dumps(dict({"n": n, "who": who, "owner": owner, "text": text, "ts": time.time(), "kind": kind,
-                                     "src": (src or {}).get("ref", "")}, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {})), ensure_ascii=False) + "\n")
+                                     "src": (src or {}).get("ref", "")}, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {}), **({"moves": moves} if moves else {})), ensure_ascii=False) + "\n")
     return n
 
 def counts(x):
@@ -1206,33 +1205,44 @@ def inbox_take(tid):
     return items
 
 
+def inbox_unread_note(t):
+    """失败回执里顺带告诉主人：这个任务还有几条没取的指令留着没办。"""
+    n = len(inbox_unfetched(t["id"], kind=INSTRUCTION_KIND)) if t else 0
+    return tr("task.inbox_unread", n=n) if n else ""
+
+
 def inbox_rescue(tid):
-    """任务取消或失败后，把没取出的收件箱条目转给同一成员的下一个任务；没有下一个就新起一轮。
-    返回 (条数, 目标任务)。转不成的返回 (0, None)：调用方要在回执或事件里说清，不能当成已经转走。"""
+    """任务取消后，把没取出的收件箱条目转给同一成员的下一个任务；没有下一个就新起一轮。
+    失败不转：失败回执里写明还有几条没办。返回 (条数, 目标任务, 停下没再转的条数)。
+    同一条最多转一次：第二次要转的那几条留在原地，不为了它们新起任务，调用方要把这个保险告诉主人。"""
     t = load(tid) or {}
     name = t.get("member") or ""
     items = inbox_unfetched(tid)
-    if not name or not items or t.get("status") not in ("failed", "cancelled"): return 0, None
+    if not name or not items or t.get("status") != "cancelled": return 0, None, 0
     m = members.get(_me(), name)
-    if not m or m.get("status") != "active": return 0, None
-    target = members._chat_target(_me(), name)
-    if target and target["id"] == tid: target = None
-    if not target:
-        first = next((x for x in items if x.get("kind") == INSTRUCTION_KIND), items[0])
-        title = " ".join((first.get("text") or "").split())[:20] or tr("task.inbox_rescue_title")
-        brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(items))
-        target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+    if not m or m.get("status") != "active": return 0, None, 0
+    fresh = [x for x in items if not (x.get("moves") or 0)]
+    blocked = [x for x in items if (x.get("moves") or 0)]
+    moved, target = 0, None
+    if fresh:
+        target = members._chat_target(_me(), name)
+        if target and target["id"] == tid: target = None
         if not target:
-            decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
-            return 0, None
-    moved = 0
-    for x in items:
-        inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
-                  src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True)
-        inbox_mark(tid, [x["n"]], "moved", target["id"])
-        moved += 1
+            first = next((x for x in fresh if x.get("kind") == INSTRUCTION_KIND), fresh[0])
+            title = " ".join((first.get("text") or "").split())[:20] or tr("task.inbox_rescue_title")
+            brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
+            target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+            if not target:
+                decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
+                return 0, None, len(blocked)
+        for x in fresh:
+            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
+                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True, moves=(x.get("moves") or 0) + 1)
+            inbox_mark(tid, [x["n"]], "moved", target["id"])
+            moved += 1
     if moved: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_why", n=moved, ref=ref(target)))
-    return moved, target if moved else None
+    if blocked: decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_move_stopped", n=len(blocked), ref=ref(t)))
+    return moved, target if moved else None, len(blocked)
 
 def inbox_hint(items, gate=False):
     ns = "、".join(f"i{x['n']}" for x in items)
