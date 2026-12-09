@@ -7,6 +7,7 @@ Pos:    tests/ 下按功能放的测试
 """
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -991,4 +992,38 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual((d.get('scope_kind'), d.get('scope_profile'), d.get('box_scope')), ('member', 'default', False))
         self.assertEqual(self.read(d['scope'])['profile'], 'default')
         self.assertEqual(self.t.run_env(d).get('FCB_SCOPE'), d['scope'])
+
+    def test_agy_hook_lets_default_member_read_and_run(self):
+        """#199 的现场，走 agy 的钩子入口：默认权限的成员在 agy 下读文件、跑命令。带着升级前的沙箱空范围（升级后还在跑的任务）
+        和现在的默认范围，agy-hook 都放行，理由里没有“范围-工具：空”。"""
+        self.add_member('默认仔')
+        a = self.e.task(member='默认仔', thing='默认成员的活')
+        legacy = self.e.base / 'legacy-box.json'; legacy.write_text(json.dumps(self.t.BOX_SCOPE), encoding='utf-8')
+        log = self.e.base / 'agy-hook.log'; log.write_text('')
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AG.AGY_MODEL, HOME=self.e.home)
+        def agy(name, args, scope):
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': args}, 'stepIdx': 1, 'modelName': AG.AGY_MODEL, 'cwd': str(self.e.repo)}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True,
+                               env=dict(env, FCB_SCOPE=scope), cwd=str(self.e.repo))
+            self.assertTrue(r.stdout.startswith('YB-HOOK-RESULT-V1 '), r.stdout + r.stderr)
+            return AG.strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        for scope in (str(legacy), a['scope']):
+            for name, args in (('read_file', {'Path': str(self.e.repo / 'README.md')}), ('run_command', {'CommandLine': 'ls'})):
+                with self.subTest(scope=os.path.basename(scope), tool=name):
+                    got = agy(name, args, scope)
+                    self.assertEqual(got['decision'], 'allow', got)
+                    self.assertNotIn('范围-工具：空', got.get('reason') or '')
+
+    def test_agy_hook_still_blocks_shell_for_read_only_member(self):
+        """对照：同一个入口，带只读范围的成员跑命令照旧被拦（修 #199 没有把带范围的成员放开）。"""
+        self.add_member('只读仔', tools='Read Grep Glob')
+        b = self.e.task(member='只读仔', thing='读一遍')
+        log = self.e.base / 'agy-hook.log'; log.write_text('')
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AG.AGY_MODEL, HOME=self.e.home, FCB_SCOPE=b['scope'])
+        def agy(name, args):
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': args}, 'stepIdx': 1, 'modelName': AG.AGY_MODEL, 'cwd': str(self.e.repo)}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo))
+            return AG.strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        self.assertEqual(agy('read_file', {'Path': str(self.e.repo / 'README.md')})['decision'], 'allow')
+        self.assertEqual(agy('run_command', {'CommandLine': 'ls'})['decision'], 'deny')
 
