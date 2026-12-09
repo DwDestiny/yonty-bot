@@ -186,9 +186,10 @@ class FeishuChannel(Channel):
         """一个提问的卡片。权限请求按迁移前的权限卡片逐字节拼；其余提问用中立字段拼。"""
         if q.get("kind") == "perm" and isinstance(q.get("data"), dict):
             return self.perm_card(q["data"], state_line)
-        if q.get("kind") == "members": return self.members_card()
-        if q.get("kind") == "projects": return self.projects_card()
-        if q.get("kind") == "agents_update": return self.agents_view_card()
+        rows = (q.get("data") or {}).get("rows")
+        if q.get("kind") == "members": return self.members_card(rows)
+        if q.get("kind") == "projects": return self.projects_card(rows)
+        if q.get("kind") == "agents_update": return self.agents_view_card(rows)
         if q.get("kind") == "more": return self.more_card(bool((q.get("data") or {}).get("owner")))
         body = [{"tag": "markdown", "content": "\n".join(q.get("body") or []) or " "}]
         if state_line: body.append({"tag": "markdown", "content": "**" + state_line + "**"})
@@ -233,14 +234,18 @@ class FeishuChannel(Channel):
             owner = bool((data or {}).get("owner"))
             return [{"label": v, "kind": "default", "value": {"cmd": k}}
                     for _, g in MENU_GROUPS for k, v in g.items() if owner or k in MENU_OTHERS]
+        rows = (data or {}).get("rows")
         if kind == "agents_update":
+            rows = self.host.agents_card() if rows is None else rows
             return [{"label": r["button"], "kind": "primary", "value": {"agent_update": r["name"]}}
-                    for r in self.host.agents_card() if r["button"]]
+                    for r in rows if r["button"]]
         if kind == "members":
-            return [{"label": "对话", "kind": "primary", "value": {"talk": f["name"]}} for f in self.host.members_facts()]
+            rows = self.host.members_facts() if rows is None else rows
+            return [{"label": "对话", "kind": "primary", "value": {"talk": f["name"]}} for f in rows]
         if kind == "projects":
+            rows = self.host.projects_facts() if rows is None else rows
             return [{"label": "找负责人", "kind": "default", "value": {"talk": p["lead_name"]}}
-                    for p in self.host.projects_facts() if p["lead_name"]]
+                    for p in rows if p["lead_name"]]
         return []
 
     def more_card(self, owner):
@@ -253,11 +258,11 @@ class FeishuChannel(Channel):
                 "header": {"title": {"tag": "plain_text", "content": "常用命令"}, "template": "blue"},
                 "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
 
-    def agents_view_card(self):
-        """“Agent 程序”卡片：有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None。"""
-        rows = self.host.agents_card()
+    def agents_view_card(self, rows=None):
+        """“Agent 程序”卡片：有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None。rows 是调用处已经取好的程序清单。"""
+        rows = self.host.agents_card() if rows is None else rows
         if not any(r["button"] for r in rows): return None
-        opts = {o["value"]["agent_update"]: o for o in self.question_options("agents_update")}
+        opts = {o["value"]["agent_update"]: o for o in self.question_options("agents_update", {"rows": rows})}
         els = []
         for r in rows:
             els.append({"tag": "markdown", "content": r["text"]})
@@ -268,12 +273,12 @@ class FeishuChannel(Channel):
                 "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
                 "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
 
-    def members_card(self):
-        """成员卡片：按项目分组，每人一块和一个“对话”按钮。没有成员、超过上限或卡片太大返回 None。"""
-        fs = self.host.members_facts()
+    def members_card(self, fs=None):
+        """成员卡片：按项目分组，每人一块和一个“对话”按钮。没有成员、超过上限或卡片太大返回 None。fs 是调用处已经取好的名单。"""
+        fs = self.host.members_facts() if fs is None else fs
         if not fs or len(fs) > ROSTER_MAX: return None
         els, proj, full = [], None, len(fs) <= ROSTER_FULL
-        opts = {o["value"]["talk"]: o for o in self.question_options("members")}
+        opts = {o["value"]["talk"]: o for o in self.question_options("members", {"rows": fs})}
         for f in fs:
             if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
             head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
@@ -284,12 +289,12 @@ class FeishuChannel(Channel):
         els.append(self._md(self.host.tasks.tr("menu.members_footer") + ("" if full else self.host.tasks.tr("menu.members_full")), True))
         return self._fits(self._frame(f"成员（{len(fs)}）", els))
 
-    def projects_card(self):
-        """项目卡片：每个项目的主负责人、成员数、在跑几个；有主负责人的带“找负责人”按钮。"""
-        ps = self.host.projects_facts()
+    def projects_card(self, ps=None):
+        """项目卡片：每个项目的主负责人、成员数、在跑几个；有主负责人的带“找负责人”按钮。ps 是调用处已经取好的项目清单。"""
+        ps = self.host.projects_facts() if ps is None else ps
         if not ps or len(ps) > ROSTER_MAX: return None
         els = []
-        opts = {o["value"]["talk"]: o for o in self.question_options("projects")}
+        opts = {o["value"]["talk"]: o for o in self.question_options("projects", {"rows": ps})}
         for p in ps:
             els.append(self._md(f"**{p['name']}**\n" + (f"主负责人：{p['lead_name']}" if p["lead_name"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
             if p["lead_name"]:
@@ -343,8 +348,12 @@ class FeishuChannel(Channel):
         if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who}, owner))
         if not owner or key == "tasks":
             return self.menu_send(who, self.tasks_card(who), self.host.tasks_text(self.menu_tasks(who)))
-        if key == "members": return self.menu_send(who, self.members_card(), self.host.members_text())
-        if key == "projects": return self.menu_send(who, self.projects_card(), self.host.projects_text())
+        if key == "members":
+            fs = self.host.members_facts()
+            return self.menu_send(who, self.members_card(fs), self.host.members_text(fs))
+        if key == "projects":
+            ps = self.host.projects_facts()
+            return self.menu_send(who, self.projects_card(ps), self.host.projects_text(ps))
         return self.menu_send(who, self.todo_card(), self.host.need_text(self.host.need_list()))
 
     def talk_click(self, v, chat, ev):

@@ -268,9 +268,9 @@ def members_facts():
     return [br.member_facts(tk, m, running) for m in sorted(tasks.members.live(tk), key=lambda m: (m.get("project") or "", tasks.members.display(m)))]
 
 
-def members_text():
-    """/members：所有在岗成员，按项目分组：名字、头衔、介绍、管什么、现在在干什么。不开卡片和企微用。"""
-    fs = br.members_facts()
+def members_text(facts=None):
+    """/members：所有在岗成员，按项目分组：名字、头衔、介绍、管什么、现在在干什么。不开卡片和企微用。facts 是调用处已经取好的名单。"""
+    fs = br.members_facts() if facts is None else facts
     if not fs: return tasks.tr("empty.members")
     out, proj = [tasks.tr("members.header")], None
     for f in fs:
@@ -290,9 +290,9 @@ def projects_facts():
              "text": M.project_text(tk, p)} for p in M.all_projects(tk)]
 
 
-def projects_text():
-    """/projects：所有项目和各自的主负责人、在跑几个。"""
-    ps = br.projects_facts()
+def projects_text(facts=None):
+    """/projects：所有项目和各自的主负责人、在跑几个。facts 是调用处已经取好的项目清单。"""
+    ps = br.projects_facts() if facts is None else facts
     if not ps: return tasks.tr("empty.projects")
     return "\n".join(["项目："] + [f"· {p['text']}；在跑 {p['running']} 个" for p in ps])
 
@@ -922,8 +922,10 @@ def service_command(ev):
         if text == "/agents":
             try:   # 有能更新的：另发一张带“更新”按钮的卡片；卡片出不来不影响后面的文字
                 ch = br.channels.of(ev)
-                q = _display_question("agents_update", out)
-                if ch.caps.cards and ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
+                if ch.caps.cards:
+                    rows = br.agents_card()
+                    q = _display_question("agents_update", out, {"rows": rows})
+                    if ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
             except Exception: br.log.exception("agents card not sent")
         return out
     if text == "/status" or text.startswith("/status "):
@@ -948,14 +950,17 @@ def service_command(ev):
         if full_list: return br.members_text()
         if text == "/todo": return br.need_text(br.need_list())
         ch = br.channels.of(ev)
+        text_out = None
         if ch.caps.cards:   # 渠道有卡片就发卡片（成员卡片上有“对话”按钮），文字版给没卡片和卡片发不出去的时候
             try:
-                text_out = br.members_text() if text == "/members" else br.projects_text()
-                q = _display_question("members" if text == "/members" else "projects", text_out)
+                facts = br.members_facts() if text == "/members" else br.projects_facts()
+                text_out = br.members_text(facts) if text == "/members" else br.projects_text(facts)
+                q = _display_question("members" if text == "/members" else "projects", text_out, {"rows": facts})
                 if ch.can_card(q) and ch.ask(q, {"chat_id": ev.get("chat_id")}).get("how") == "card":
                     if not ch.roster_card_companion(): return br.CARD_ONLY
                     return tasks.tr("menu.members_sent") if text == "/members" else "上面是名单。"
             except Exception: br.log.exception("%s card failed", text)
+            if text_out is not None: return text_out
         return br.members_text() if text == "/members" else br.projects_text()
     if text == "/upgrade" or text.startswith("/upgrade "):
         if not owner: return br.owner_refusal("/upgrade")

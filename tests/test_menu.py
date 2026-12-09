@@ -339,6 +339,34 @@ class TalkButtonTest(MenuBase):
         self.e.sent.clear(); self.say('/projects'); self.assertIn('proj：主负责人 Max', self.said()); self.assertIn('在跑', self.said())
         self.assertEqual(self.e.streams, [])
 
+    def test_display_commands_read_facts_once(self):
+        self.cards_ready()
+        for cmd, attr in (('/members', 'members_facts'), ('/projects', 'projects_facts')):
+            with self.subTest(cmd=cmd):
+                orig = getattr(self.b, attr)
+                n = [0]
+                def counted(orig=orig, n=n):
+                    n[0] += 1
+                    return orig()
+                setattr(self.b, attr, counted)
+                try: self.say(cmd)
+                finally: setattr(self.b, attr, orig)
+                self.assertEqual(1, n[0], cmd + ' 一次命令只取一遍 facts')
+
+    def test_agents_command_reads_card_rows_once(self):
+        self.cards_ready()
+        rows = [{'name': 'agy', 'label': 'agy', 'text': 'agy 1.0 → 2.0', 'button': '更新'}]
+        n = [0]
+        def counted():
+            n[0] += 1
+            return rows
+        orig = self.b.agents_card
+        self.b.agents_card = counted
+        try: self.say('/agents')
+        finally: self.b.agents_card = orig
+        self.assertEqual(1, n[0], '/agents 一次命令只算一遍 agents_card')
+        self.assertEqual([{'agent_update': 'agy'}], self.buttons(self.sent_cards('--chat-id')[-1][1]))
+
     def test_roster_limit_is_forty(self):
         mk = lambda n: [{'name': f'N{i}', 'title': '', 'intro': 'x', 'scope': 's', 'now': '闲着', 'goal_todo': False, 'project': 'proj'} for i in range(n)]
         self.b.members_facts = lambda: mk(40); self.assertIsNotNone(self.b.members_card())
