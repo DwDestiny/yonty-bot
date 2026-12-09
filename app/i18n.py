@@ -464,6 +464,7 @@ TEXT = {
     "agents.timeout": {"zh": "{cmd} 超过 {secs} 秒没回话", "en": "{cmd} did not answer within {secs} seconds"},
     "scope.workflow_specials": {"zh": "无|默认|内置|版本负责人", "en": "无|默认|内置|版本负责人"},
     "scope.instance_path": {"zh": "这个路径受实例边界保护", "en": "this path is protected by the instance boundary"},
+    "scope.instance_config_unreadable": {"zh": "实例配置读不了", "en": "the instance config is unreadable"},
     "scope.instance_write": {"zh": "实例文件不在任务写边界里", "en": "instance files are outside the task write boundary"},
     "scope.workflow_write": {"zh": "工作流文件不在任务写边界里", "en": "workflow files are outside the task write boundary"},
     "scope.deny_extra": {"zh": "命中实例 deny_extra 规则", "en": "an instance deny_extra rule matched"},

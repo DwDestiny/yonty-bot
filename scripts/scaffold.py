@@ -177,15 +177,15 @@ PROJECT_WFS = read_project_workflows()
 # 额外放行：auto 模式下命中放行规则的命令不再交给自动判断。只接受窄规则（* 前至少 8 个字符），拒绝规则仍然优先；
 # 放行对所有会话生效，按人限制靠钩子（例如 git_guard 不让同事删 Release、删远端分支）
 for r in CFG.get("deny_extra", []):
-    cap, _spec = permcaps.permission_rule(r)
-    if not cap: bad("deny_extra", f"里的 {r!r} 翻译不成中立能力，不能用")
+    caps, _spec = permcaps.permission_rule_caps(r)
+    if not caps: bad("deny_extra", f"里的 {r!r} 翻译不成中立能力，不能用")
 
 for r in CFG.get("allow_extra", []):
     m = re.match(r"^(\w+)\((.*)\)$", r)
     if not m or len(m.group(2).split("*")[0].strip()) < 8:
         bad("allow_extra", f"里的 {r!r} 太宽：括号里 * 前至少写 8 个字符，例如 Bash(gh release delete build-*)")
-    cap, _spec = permcaps.permission_rule(r)
-    if not cap: bad("allow_extra", f"里的 {r!r} 翻译不成中立能力，不能用")
+    caps, _spec = permcaps.permission_rule_caps(r)
+    if not caps: bad("allow_extra", f"里的 {r!r} 翻译不成中立能力，不能用")
 STYLE_BAD = []   # 人设、风格认不出：守则没法按模板渲染
 for k, d in (("persona", "work"), ("style", "veteran")):
     names = sorted(f[len(k) + 1:-3] for f in os.listdir(os.path.join(T, "rules")) if f.startswith(k + "-") and f.endswith(".md"))

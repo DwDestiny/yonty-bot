@@ -66,7 +66,10 @@ def tr(key, **kw):
     lang = "zh"
     cp = os.environ.get("FCB_CONFIG") or ""
     if cp and os.path.isfile(cp):
-        with open(cp, encoding="utf-8") as f: lang = json.load(f).get("language", "zh")
+        try:
+            with open(cp, encoding="utf-8") as f: lang = json.load(f).get("language", "zh")
+        except Exception:
+            lang = "zh"
     return m.tr(lang if lang in ("zh", "en") else "zh", key, **kw)
 
 
@@ -130,7 +133,7 @@ def config():
     try:
         with open(path, encoding="utf-8") as f: return json.load(f)
     except Exception:
-        block("instance config is unreadable")
+        block(tr("scope.instance_config_unreadable"))
 
 
 def instance_root(cfg):
@@ -203,30 +206,198 @@ def _newline_masked(cmd):
     return "".join(out)
 
 
-def shell_segments(cmd):
-    """shell 命令拆成逐段命令开头。&&、||、;、|、换行、子 shell 括号都算边界；sh -c 里的命令递归拆。切不开返回 None。"""
+def _scan_dollar_sub(s, start):
+    depth, quote, esc = 1, "", False
+    for j in range(start + 2, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\" and quote != "'":
+            esc = True; continue
+        if quote:
+            if c == quote: quote = ""
+            continue
+        if c in ("'", '"'):
+            quote = c; continue
+        if c == "(": depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0: return s[start + 2:j], j + 1
+    return None
+
+
+def _scan_backtick(s, start):
+    esc = False
+    for j in range(start + 1, len(s)):
+        c = s[j]
+        if esc:
+            esc = False; continue
+        if c == "\\":
+            esc = True; continue
+        if c == "`": return s[start + 1:j], j + 1
+    return None
+
+
+def _extract_substitutions(cmd):
+    """命令替换先抽出来递归判；外层原位留一个普通词。单引号里的替换不执行，双引号里的照常执行。"""
+    s, out, buf, quote, esc, n, i = str(cmd or ""), [], [], "", False, 0, 0
+    while i < len(s):
+        c = s[i]
+        if esc:
+            buf.append(c); esc = False; i += 1; continue
+        if c == "\\" and quote != "'":
+            buf.append(c); esc = True; i += 1; continue
+        if quote:
+            if c == quote:
+                quote = ""; buf.append(c); i += 1; continue
+            active = quote == '"' and ((c == "$" and i + 1 < len(s) and s[i + 1] == "(") or c == "`")
+            if not active:
+                buf.append(c); i += 1; continue
+        elif c in ("'", '"'):
+            quote = c; buf.append(c); i += 1; continue
+        elif not ((c == "$" and i + 1 < len(s) and s[i + 1] == "(") or c == "`"):
+            buf.append(c); i += 1; continue
+        r = _scan_dollar_sub(s, i) if c == "$" else _scan_backtick(s, i)
+        if not r: raise ValueError("unclosed command substitution")
+        inner, i = r
+        n += 1; out.append(inner); buf.append("YB_SUB_" + str(n))
+    return "".join(buf), out
+
+
+_ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def _skip_assignments(words):
+    i = 0
+    while i < len(words) and _ASSIGN_WORD.match(words[i] or ""): i += 1
+    return i
+
+
+def _strip_control(words):
+    w = list(words)
+    while w and w[0] in ("then", "do", "else", "elif", "if", "while", "until"): w = w[1:]
+    return w
+
+
+def _launcher_inner(words):
+    """会另外起一条命令的常用外壳：time/nohup/timeout/sudo/xargs/env、sh -c、eval。返回候选下标和要递归拆的命令串。"""
+    if not words: return [], []
+    cmd, idx, nested = os.path.basename(words[0]), [], []
+
+    def add(i):
+        if 0 <= i < len(words): idx.append(i)
+
+    if cmd in ("nohup", "exec", "command", "builtin"):
+        add(1)
+    elif cmd == "time":
+        i = 1
+        while i < len(words) and words[i].startswith("-"): i += 1
+        add(i)
+    elif cmd == "timeout":
+        i, takes = 1, {"-k", "--kill-after", "-s", "--signal"}
+        while i < len(words) and words[i].startswith("-"):
+            opt = words[i]; i += 1
+            if opt in takes and i < len(words): i += 1
+        if i < len(words): i += 1
+        add(i)
+    elif cmd == "sudo":
+        i, takes = 1, {"-u", "-g", "-h", "-p", "-C", "-T", "-R", "-D", "-U", "-P"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            if _ASSIGN_WORD.match(x): i += 1; continue
+            break
+        add(i)
+    elif cmd == "xargs":
+        i, takes = 1, {"-a", "-d", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "-P", "-s", "-S",
+                       "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("--") and "=" in x: i += 1; continue
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            break
+        add(i)
+    elif cmd == "env":
+        i, takes = 1, {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x.startswith("--") and "=" in x: i += 1; continue
+            if x.startswith("-"):
+                i += 1
+                if x in takes and i < len(words): i += 1
+                continue
+            if _ASSIGN_WORD.match(x): i += 1; continue
+            break
+        add(i)
+    elif cmd in ("sh", "bash", "dash", "zsh", "ksh") and "-c" in words:
+        k = words.index("-c")
+        if k + 1 < len(words): nested.append(words[k + 1])
+    elif cmd == "eval" and len(words) > 1:
+        nested.append(" ".join(words[1:])); idx.append(1)
+    return idx, nested
+
+
+def _command_variants(part):
+    """一个 shell 片段的候选命令头：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。"""
+    out, nested = [], []
+
+    def add(words):
+        text = " ".join(words).strip()
+        if text and text not in out: out.append(text)
+
+    def launchers(words):
+        idx, inner = _launcher_inner(words)
+        for k in idx: add(words[k:])
+        nested.extend(inner)
+
+    if not part: return out, nested
+    add(part)
+    w = _strip_control(part)
+    if w != part: add(w)
+    launchers(w)
+    i = _skip_assignments(w)
+    if i:
+        add(w[i:]); launchers(w[i:])
+    return out, nested
+
+
+def shell_segments(cmd, depth=0):
+    """shell 命令拆成候选命令头。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
+    if depth > 8: raise ValueError("command substitution is nested too deeply")
+    masked, substitutions = _extract_substitutions(cmd)
     try:
-        lex = shlex.shlex(_newline_masked(cmd), posix=True, punctuation_chars=";&|()")
+        lex = shlex.shlex(_newline_masked(masked), posix=True, punctuation_chars=";&|()")
         lex.whitespace_split = True
         tokens = list(lex)
     except ValueError as e:
         raise ValueError("shell command cannot be segmented safely") from e
     parts, cur = [], []
     for tok in tokens:
-        if tok in {"&", "&&", "||", ";", "|", "(", ")"}:
+        if tok in ("{", "}") or (tok and all(c in ";&|()" for c in tok)):
             if cur: parts.append(cur); cur = []
         else:
             cur.append(tok)
     if cur: parts.append(cur)
     out = []
+
+    def add(text):
+        if text and text not in out: out.append(text)
+
     for part in parts:
-        text = " ".join(part).strip()
-        if text: out.append(text)
-        shell = os.path.basename(part[0]) if part else ""
-        if shell in ("sh", "bash", "dash", "zsh", "ksh") and "-c" in part:
-            i = part.index("-c")
-            if i + 1 < len(part):
-                out.extend(shell_segments(part[i + 1]))
+        variants, nested = _command_variants(part)
+        for text in variants: add(text)
+        for text in nested + substitutions:
+            for x in shell_segments(text, depth + 1): add(x)
+        substitutions = []
     return out
 
 
@@ -253,8 +424,8 @@ def rule_match(rule, cap, ti, cwd):
     """Narrow Claude-settings rule matcher used for instance deny_extra: Tool or Tool(spec). Path specs use fnmatch; shell prefixes apply to every compound command segment."""
     pc = _pc()
     if not pc: return False
-    rcap, spec = pc.permission_rule(rule)
-    if not rcap or rcap != cap: return False
+    rcaps, spec = pc.permission_rule_caps(rule)
+    if cap not in rcaps: return False
     if not spec: return True
     import fnmatch
     if cap == "shell.exec":
@@ -263,7 +434,11 @@ def rule_match(rule, cap, ti, cwd):
     paths = event_paths(ti or {}, cwd)
     expanded = os.path.expanduser(spec)
     if expanded.startswith("//"): expanded = expanded[1:]
-    return any(fnmatch.fnmatchcase(p, expanded) or fnmatch.fnmatchcase(p, os.path.realpath(expanded)) for p in paths)
+    variants = {expanded, os.path.realpath(expanded)}
+    if expanded.endswith(os.sep + "**"):
+        variants.add(expanded[:-3].rstrip(os.sep) or os.sep)
+        variants.add(os.path.realpath(expanded[:-3].rstrip(os.sep) or os.sep))
+    return any(fnmatch.fnmatchcase(p, x) or p == x for p in paths for x in variants)
 
 
 def workflow_roots(cfg, inst):
@@ -286,15 +461,18 @@ def workflow_roots(cfg, inst):
     return out
 
 
-def extra_denied(cap, ti, cwd, cfg):
-    """实例 deny_extra。规则和本次能力无关才跳过；有关但这类参数在中立层判不了时，整个能力拒（失败关闭）。"""
+def extra_denied(cap, ti, cwd, cfg, failclosed=True):
+    """实例 deny_extra。规则和本次能力无关才跳过；非 Claude harness 有关但判不了时整个能力拒，Claude 的这类规则交给原生权限判。"""
     pc = _pc()
     if not pc: return True
     for rule in cfg.get("deny_extra") or []:
         if not isinstance(rule, str): continue
-        rcap, spec = pc.permission_rule(rule)
-        if not rcap or rcap != cap: continue
-        if not rule_spec_judgable(rcap, spec) or rule_match(rule, cap, ti, cwd): return True
+        rcaps, spec = pc.permission_rule_caps(rule)
+        if cap not in rcaps: continue
+        if not rule_spec_judgable(cap, spec):
+            if failclosed: return True
+            continue
+        if rule_match(rule, cap, ti, cwd): return True
     return False
 
 
@@ -364,7 +542,7 @@ def instance_policy():
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()
-if cap and extra_denied(cap, ti, cwd, cfg): block(tr("scope.deny_extra"))
+if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness)): block(tr("scope.deny_extra"))
 
 if not sched and not path:
     sys.exit(0)
