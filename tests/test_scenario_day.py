@@ -239,7 +239,7 @@ class AgentSwitchHistoryDay(TB.ProductThreadsCase, Im):
         self.assertTrue(ok, msg)
         mail = self.M.mail_unread(self.me, 'X负责人')
         self.assertEqual(len(mail), 1, [x['text'] for x in mail])
-        agy, claude = (self.t.agents.AGENTS[n].label for n in ('agy', 'claude'))
+        agy = self.t.agents.AGENTS['agy'].label
         self.assertIn(f'起从 {agy} 换成 {claude}', mail[0]['text'])
         self.assertIn(f'换之前的对话用 tasks.py history 查。你最近的任务：{self.t.ref(old)}', mail[0]['text'])
         self.say('X负责人：OWNER-SECOND：把上次核对的结果整理一份给我')
@@ -276,6 +276,83 @@ class AgentSwitchHistoryDay(TB.ProductThreadsCase, Im):
         self.assertEqual(base[0], 0, base)
         hist = guard('history')
         self.assertEqual(hist[0], 0, f'范围里没有 Bash 的成员也跑得了 history：{hist}')
+
+
+# ================= 三之二、给成员批的权限，换了智能体还在（P1b MR5） =================
+class PermsFollowMemberDay(Day):
+    """成员一开始用 Claude；agy 是假程序。"""
+
+    def setUp(self):
+        super().setUp()
+        A.vendor_fakes(self.e)
+        self.shared = self.e.work / 'shared-material'; self.shared.mkdir()
+        (self.shared / 'notes.md').write_text('对照材料\n', encoding='utf-8')
+        self.M, self.me = self.t.members, self.t._me()
+
+    def scoped_tasks(self):
+        return [x for x in self.t.all_tasks() if x.get('member') == 'X负责人' and x.get('scope') and x.get('scope_kind') == 'member']
+
+    def say_cmd(self, args, stdin=''):
+        """主控在自己的对话轮里交一条命令（tasks.py）：按主控这轮的任务认身份，命令真的跑。"""
+        lead = self.e.lead_task() or self.e.wake_lead()
+        self.b.grant(os.getpid(), {'task': lead['id']})
+        try: r = self.run_cmd(args, stdin)
+        finally: self.b.ungrant(os.getpid())
+        return r.stdout + r.stderr
+
+    def op(self, args, stdin=''):
+        """主控交上来的一条命令（tasks.py），在主控的对话轮里真的跑；返回 (最后一行的 JSON, 全部输出)。"""
+        out = self.say_cmd(args, stdin)
+        lines = [x for x in out.splitlines() if x.strip()]
+        try: return (json.loads(lines[-1]) if lines else {}), out
+        except ValueError: return {}, out
+
+    def shown_reads(self):
+        """主控替主人问“X负责人 现在能读哪些”（member --do show）时，读范围那一行里有没有这个目录。"""
+        out = self.say_cmd(['member', '--do', 'show', '--name', 'X负责人'])
+        return [ln for ln in out.splitlines() if '已获批的项目外' in ln and str(self.shared) in ln]
+
+    def test_owner_approves_a_read_once_and_it_stays_after_switching_agents(self):
+        """来自：2026-12-10 主幕僚裁定（P1b MR5 开工前第 2 条）。主人给成员批过一次项目外的读；后来把成员换成别的智能体、又换回来，
+        以前批的权限还在，不用再批一次，主人也没有再被问；升级好了的回执明说“已批项目外权限现在跨 harness 有效”，并列出这个成员。
+        主人本人说的话都从私聊入口进（批准、换智能体）；成员权限的申请、查看是主控替主人交的命令。"""
+        rec, out = self.op(['member', '--do', 'add', '--name', 'X负责人', '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
+        self.assertTrue(rec.get('ok'), out)
+        rec, out = self.op(['member', '--do', 'set', '--name', 'X负责人', '--read', str(self.shared), '--why', '要读对照材料'])
+        self.assertTrue(rec.get('ok'), out)
+        want = [os.path.realpath(str(self.shared))]
+        self.assertFalse(self.M.effective(self.me, self.M.get(self.me, 'X负责人'))['read'], '批之前成员读不到这个目录')
+        self.assertEqual(self.shown_reads(), [])
+        n0 = len(self.owner_saw())
+        self.say('/approve m1')
+        self.assertTrue([x for x in self.owner_saw()[n0:] if '批了' in x], self.owner_saw()[n0:])
+        self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'X负责人'))['read'], want)
+        self.assertTrue(self.shown_reads(), '批了以后 show 里看得到')
+
+        agy = self.t.agents.AGENTS['agy'].label
+        for agent, model in ((agy, 'gemini-4-neon-medium'), ('claude', self.t.MODELS[0])):   # 标签里有空格（Claude Code）：命令里写智能体的名字
+            n1 = len(self.owner_saw())
+            self.say(f'/model X负责人 {agent} {model}')
+            said = self.owner_saw()[n1:]
+            self.assertTrue([x for x in said if '定下了' in x], said)
+            self.assertFalse([x for x in said if '要重新批' in x], '换智能体不再让主人重新批：' + json.dumps(said, ensure_ascii=False))
+            self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'X负责人'))['read'], want, '换了智能体，已批的读路径逐项相同')
+            self.assertTrue(self.shown_reads(), 'show 里照旧看得到')
+        self.assertEqual(self.M.pending_ids(self.me), [], '没有为同一份读再发一次审批')
+        asked = [x for x in self.owner_saw() if 'p2' in x or '重新批' in x]
+        self.assertEqual(asked, [], '换了两次智能体，主人没有被再问一次：' + json.dumps(asked, ensure_ascii=False))
+
+        asked = self.say('/upgrade')
+        self.b.save(self.b.UPGRADE_FILE, {
+            "status": "done", "from": "5.3.0", "to": "5.4.0", "commit": "abc1234",
+            "origin": {"channel": "feishu", "chat_id": DM, "chat_type": "p2p", "message_id": asked['message_id'], "sender_id": OWNER},
+            "requested": time.time(), "updated": time.time(),
+        })
+        n2 = len(self.owner_saw())
+        for _ in range(4): self.b.upgrade_tick(); self.e.drain(); self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len(self.saw('升级好了：5.3.0 → 5.4.0', n2)), 1, self.owner_saw()[n2:])
+        self.assertEqual(len(self.saw('已批项目外权限现在跨 harness 有效', n2)), 1, self.owner_saw()[n2:])
+        self.assertEqual(len([x for x in self.saw('已批项目外权限现在跨 harness 有效', n2) if 'X负责人' in x]), 1, self.owner_saw()[n2:])
 
 
 # ================= 四、引用回复某成员的话 =================
