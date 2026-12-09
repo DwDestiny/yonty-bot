@@ -716,5 +716,36 @@ class QuestionCardsTest(Base):
         self.assertTrue('引用' in out or '.q' in out, '要提示照旧引用回复或按 短名.qN 答：' + out)
 
 
+class DeliveryAndReportTest(Base):
+    """句 20 的投递、回报部分：留言不认根。【T3】"""
+
+    def test_a_delivery_to_a_task_is_only_a_note_and_never_enters_need_origin_or_adds(self):
+        """投递到任务的话照现在的投递口走进收件箱，need.origin、adds 都不变。"""
+        root, node = self.handoff_root()
+        node = self.start(node)
+        words = '这个投递只是协调留言'
+        sender = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'owner': False, 'hop': 0, 'key': 'p2p:' + OWNER}
+        before_origin = json.dumps(self.origins(root), ensure_ascii=False, sort_keys=True)
+        before_adds = json.dumps(self.records()[node['id']].get('adds') or [], ensure_ascii=False, sort_keys=True)
+        receipt = self.t.dl.submit(self.t._me(), sender, self.ref(node), '留言', words, trusted=True)
+        rows = [x for x in self.inbox(node['id']) if x.get('text') == words]
+        self.assertEqual(len(rows), 1, f'投递照现在的投递口走：{receipt!r}；{self.inbox(node["id"])!r}')
+        self.assertEqual(rows[0].get('kind'), '留言')
+        self.assertEqual(json.dumps(self.origins(root), ensure_ascii=False, sort_keys=True), before_origin, 'need.origin 不变')
+        self.assertEqual(json.dumps(self.records()[node['id']].get('adds') or [], ensure_ascii=False, sort_keys=True), before_adds, 'adds 不变')
+
+    def test_a_members_report_is_delivered_but_never_enters_need_origin_or_adds(self):
+        """成员回报送到主人；它不是需求也不是指令，need.origin、adds 都不变。"""
+        root, node = self.handoff_root()
+        node = self.start(node)
+        before_origin = json.dumps(self.origins(root), ensure_ascii=False, sort_keys=True)
+        before_adds = json.dumps(self.records()[node['id']].get('adds') or [], ensure_ascii=False, sort_keys=True)
+        self.finish(node, report=REPORT)
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        self.assertIn(REPORT.splitlines()[0], '\n'.join(str(r.get('text')) for r in self.fake.outbox()), '回报要送到主人')
+        self.assertEqual(json.dumps(self.origins(root), ensure_ascii=False, sort_keys=True), before_origin, 'need.origin 不变')
+        self.assertEqual(json.dumps(self.records()[node['id']].get('adds') or [], ensure_ascii=False, sort_keys=True), before_adds, 'adds 不变')
+
+
 if __name__ == '__main__':
     unittest.main()
