@@ -654,5 +654,67 @@ class ExplicitSignalsTest(Base):
         self.assertFalse(any(x.get('text') == words for x in self.inbox(node['id'])), '主控没定前不进那个节点的收件箱')
 
 
+class QuestionCardsTest(Base):
+    """句 16、17：提问卡片的拍板。【E12、T3】"""
+
+    def post_question(self, task, question):
+        """让一个成员任务进入等答复，并把提问送到主人。返回 (投递记录, 提问卡片的消息号)。断言经 E12/T3。"""
+        self.t.update(task['id'], status='waiting', _force=True)
+        self.t.event(task['id'], 'question', question, body=question)
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        recs = [r for r in self.t.dl.load(self.t._me()) if r.get('direct') and (r.get('from') or {}).get('tid') == task['id'] and r.get('kind') == '问题']
+        self.assertEqual(len(recs), 1, f'这个提问要登记成一条投递：{self.t.dl.load(self.t._me())!r}')
+        asks = [r for r in self.fake.outbox() if r.get('op') == 'ask' and question in json.dumps(r.get('question') or {}, ensure_ascii=False)]
+        self.assertEqual(len(asks), 1, f'主人看到的是一张提问卡片：{self.fake.outbox()!r}')
+        mid = asks[-1]['message_id']
+        self.assertEqual(self.b.posted.get(mid), recs[0]['id'], '引用这张卡片要能找回发出它的那条投递')
+        return recs[0], mid
+
+    def test_quote_reply_to_a_member_question_enters_adds_requeues_and_marks_it_answered(self):
+        """句 16：主人引用回复一个成员的提问：原话进提问任务的 adds（cls=需求），任务回排队，提问标已答。"""
+        root, node = self.handoff_root()
+        node = self.start(node)
+        rec, mid = self.post_question(node, '验证码用阿里云还是腾讯云？')
+        answer = '用阿里云'
+        nstreams = len(self.e.streams)
+        out = self.ask(answer, mid='om_answer_question', parent_id=mid)
+        adds = [x for x in (self.records()[node['id']].get('adds') or []) if x.get('text') == answer]
+        self.assertEqual(len(adds), 1, f'原话进提问任务的 adds：{self.records()[node["id"]].get("adds")!r}；主人看到：{out!r}')
+        self.assertEqual(adds[0].get('cls'), '需求')
+        self.assertEqual(self.records()[node['id']].get('status'), 'approved', '任务从等答复回到排队')
+        self.assertEqual((self.t.dl.find(self.t._me(), rec['id']) or {}).get('status'), 'answered', '那个提问标成已答')
+        self.assertEqual(len(self.e.streams), nstreams, '拍板不进主控')
+
+    def test_two_waiting_questions_under_one_root_are_listed_not_guessed(self):
+        """句 17：根下有两个在等的：主人一句没引用的话不猜，收到列出两件（编号、问题开头）的答复。"""
+        root, node = self.handoff_root()
+        q1, q2 = '验证码用阿里云吗？', '登录页要不要保留账号密码？'
+        self.post_question(self.start(node), q1)
+        other = self.child(node, title='改登录页')
+        self.post_question(self.start(other), q2)
+        before = {x['id']: len(self.inbox(x['id'])) for x in (node, other)}
+        out = self.ask(f'{LEAD}：都按第一种方案做', mid='om_two_waiting')
+        for x in (node, other):
+            self.assertEqual(len(self.inbox(x['id'])), before[x['id']], '两个在等的不许猜一个送')
+            self.assertEqual(self.records()[x['id']].get('status'), 'waiting')
+        for x, q in ((node, q1), (other, q2)):
+            self.assertIn(self.ref(x), out, '列出编号：' + out)
+            self.assertIn(q[:8], out, '列出问题开头：' + out)
+
+    def test_owner_only_decisions_are_not_answered_by_attribution(self):
+        """句 17 后半：在等的是授权、花钱、方向：不按归属落；照旧引用回复或 短名.qN。"""
+        root, node = self.handoff_root()
+        node = self.start(node)
+        sender = self.t.dl.task_sender(self.t._me(), self.records()[node['id']])
+        self.t.dl.submit(self.t._me(), sender, '主人', '授权', '可以放开线上配置吗？', trusted=True)
+        rec = [r for r in self.t.dl.load(self.t._me()) if r.get('kind') == '授权' and (r.get('from') or {}).get('task') == node['id'] or (r.get('from') or {}).get('tid') == node['id']][-1]
+        self.t.dl.update(self.t._me(), rec['id'], status='open', q=1)
+        before = len(self.inbox(node['id']))
+        out = self.ask(f'{LEAD}：可以，放开吧', mid='om_owner_cat_attribution')
+        self.assertEqual(len(self.inbox(node['id'])), before, '授权不按归属落进任务')
+        self.assertEqual((self.t.dl.find(self.t._me(), rec['id']) or {}).get('status'), 'open', '没按引用或编号答就还在等')
+        self.assertTrue('引用' in out or '.q' in out, '要提示照旧引用回复或按 短名.qN 答：' + out)
+
+
 if __name__ == '__main__':
     unittest.main()
