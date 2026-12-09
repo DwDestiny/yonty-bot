@@ -9,7 +9,7 @@ import json, re, time
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "cancel_notes", "ctl_redo", "ctl_reassign", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -91,7 +91,8 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
                     _closed, e = tasks.close_need_root(t)
                     e = e or ""
             else:
-                e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier}[what](t, arg, why, who, told)
+                e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier,
+                     tasks.REDO_DO: br.ctl_redo, tasks.REASSIGN_DO: br.ctl_reassign}[what](t, arg, why, who, told)
         except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide("命令多余", task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
@@ -198,7 +199,13 @@ def cancel_no(t):
 
 
 def cancel_task(t, why=""):
+    """取消一个节点（MR2 2.13）：活着的子节点默认一起取消（它们是为这件需求派的），记在任务的 cancelled_kids 上，回执里列出来；已经结束的子节点不动。
+    然后取消它自己、关掉它的请求、把没取出的收件箱条目按 inbox_rescue 的规矩转走。"""
     t = tasks.load(t["id"]) or t
+    kids = [x for x in tasks.live_under(t) if not br.cancel_no(x)]
+    for x in kids:
+        br.cancel_task(x, why)
+    if kids: tasks.update(t["id"], _touch=False, cancelled_kids=[tasks.ref(x) for x in kids])
     ended = t["status"] in ("failed", "lost")
     tasks.update(t["id"], status="cancelled", **({"cancelled_from": t["status"]} if ended else {}), **({"cancel_why": why} if why else {}))
     if t["status"] == "running": tasks.stop(t)
@@ -213,13 +220,42 @@ def ctl_cancel(t, why, _, who, told):
     if not why: return "要写原因"
     if br.cancel_no(t): return br.cancel_no(t)
     moved, target, stopped = br.cancel_task(t, why)
-    notes = []
-    if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)))
-    if stopped: notes.append(tasks.tr("task.inbox_move_stopped", n=stopped, ref=tasks.ref(t)))
+    notes = br.cancel_notes(t, moved, target, stopped)
     extra = "\n" + "\n".join(notes) if notes else ""
     if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）{extra}", f"t{t['id']}cancel")
     elif notes: br.task_say(t, "\n".join(notes), f"t{t['id']}inboxmv")
     return ""
+
+
+def cancel_notes(t, moved, target, stopped):
+    """取消的回执：一起取消的子节点、转走了几条转到哪、没转的分两类写（授权材料要重新申请）。"""
+    cur = tasks.load(t["id"]) or t
+    notes = []
+    if cur.get("cancelled_kids"): notes.append(tasks.tr("task.cancel.kids", nodes="、".join(cur["cancelled_kids"])))
+    if moved and target: notes.append(tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)))
+    if stopped: notes.append(tasks.inbox_left_text(t["id"]) or tasks.tr("task.inbox_move_stopped", n=stopped, ref=tasks.ref(t)))
+    return notes
+
+
+def ctl_redo(t, arg, why, who, told):
+    """重做（主控、上级成员、主人）：不经过模型，照字段建一个新节点顶替它的位置。成功返回空串，回执交给调用方。"""
+    new, e = tasks.redo_node(t, why or arg, who)
+    if e: return e
+    tasks.decide(tasks.REDO_DO, task=tasks.ref(t), why=f"{who}：{new and tasks.ref(new)} {why}".strip()[:300])
+    return ""
+
+
+def ctl_reassign(t, arg, why, who, told):
+    """换人（主控用；成员的任务里不行）：没开工的直接换，开过工的旧节点停下、新节点给新的人（MR2 2.13）。成功返回空串。"""
+    if not arg: return tasks.tr("tree.reassign.to_required")
+    key = tasks.members.locate(tasks._me(), arg)
+    if not tasks.started(t):
+        return tasks.reassign_node(t, arg, who)[1]
+    e = tasks.redo_checks(t)
+    if e: return e
+    tasks.update(t["id"], reassign_to=key or arg)   # 先记下换给谁：取消时 inbox_rescue 看见它就不把收件箱转给旧成员
+    if not br.cancel_no(t): br.cancel_task(t, tasks.tr("tree.reassign.why"))
+    return tasks.reassign_node(t, arg, who, stopped=True)[1]
 
 
 def ctl_deps(t, arg, _, who, told):

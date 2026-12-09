@@ -654,7 +654,7 @@ def board(tk, project=None, limit=1800):
     """按任务状态生成，主控和项目主负责人照它汇报。"""
     st, now, by, pool = load(), time.time(), {}, tk.all_tasks()
     for t in pool:
-        if t.get("schedule") or (project and t.get("project") != project) or t.get("cancelled_from") or left_over(t): continue
+        if t.get("schedule") or (project and t.get("project") != project) or t.get("cancelled_from") or t.get("superseded_by") or left_over(t): continue   # 被顶替的旧尝试不占看板的行
         if t["status"] in tk.ACTIVE + ("pending",) or (t["status"] in ("done", "failed", "lost", "cancelled") and now - (t.get("updated") or 0) < 12 * 3600):
             by.setdefault(t.get("project") or "task", []).append(t)
     for p in st.get("held") or {}:
