@@ -1650,7 +1650,10 @@ def need_move(src, n, dst, who=""):
     out = [tr("tree.move.done_new" if fresh else "tree.move.done", src=ref(src), n=n, dst=ref(new), m=m)]
     _kids, live = _nodes_under(new)
     if live:
-        _service_note(max(live, key=lambda x: x.get("updated") or x.get("created") or 0), tr("tree.move.note_dst", dst=ref(new), m=m, text=text[:200]), wake=True)
+        target = max(live, key=lambda x: x.get("updated") or x.get("created") or 0)
+        if FOLLOW_PUT:   # 目标根下有活节点：主人的原指令逐字补进它的收件箱（经已登记的 task_follow_put 写口），等答复的叫醒
+            FOLLOW_PUT(target["id"], OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [])
+            if target.get("status") == "waiting": update(target["id"], status="approved")
     else:
         nt, e = _fire_under_root(new, text, member)   # 新分出来的根下还没有节点：成员照原来那件根的
         if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上带主人身份的这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds

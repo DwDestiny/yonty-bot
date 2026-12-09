@@ -564,6 +564,14 @@ def task_cmd(me, op, req):
     if op in ("need", "tree"):
         if op == "need" and str(req.get("do") or "brief") in ("close", "void"):   # 作废主人原话只有主人能办；移动上级也能办，但只能动自己所在的那件根（下面一句）
             return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+        if op == "need" and str(req.get("do") or "brief") == "move":
+            lead = M.lead_of(tk, m.get("project") or "", m.get("repo") or "")
+            allow = bool(lead and lead.get("name") == m.get("name"))   # 移动原话只有主人或该项目主负责人能办；成员越权挪到别人的根会扩散上下文
+            dst = str(req.get("to") or "")
+            if allow and dst != "new":
+                target, _cands = tasks.resolve(dst, tasks.all_tasks())
+                allow = bool(target and tasks.is_need_root(target) and any(x.get("member") == m.get("name") for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == target["id"]))   # 挪进已有的根：那件的执行也归它负责；否则只有主人能跨根并线
+            if not allow: return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
         cur = tasks.root_task(t)
         root, root_err = tasks.tree_target(str(req.get("task") or ""), t)
         if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):

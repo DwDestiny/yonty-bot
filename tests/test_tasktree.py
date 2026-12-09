@@ -625,6 +625,39 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(rows[-1]['src'], f"{self.t.ref(r2)} o1", '来源指着根的原话，节点上不另抄进 adds')
         self.assertFalse([x for x in kids[0].get('adds') or [] if x.get('text') == '验证码改用阿里云'])
 
+    def test_move_to_a_live_node_carries_the_full_owner_line(self):
+        """move 到已有活节点：收件箱补的是主人原指令全文（不是截断的服务留言），带来源、主人身份并叫醒等答复的一轮。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
+        self.say('先做第一件事')
+        first = self.mine()[0]; r1 = self._root_of(first)
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第二件事'], '')])])
+        self.say('再做第二件事')
+        second = self.mine()[-1]; r2 = self._root_of(second)
+        self.t.update(second['id'], status='running'); self.t.update(second['id'], status='waiting')
+        words = '把按钮改成蓝色，' + '细节不要丢。' * 60
+        self.t.append_need_origin(r1, words, {'message_id': 'om_move_live'}, 'idem_move_live')
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 {self.t.ref(r2)}'))
+        self.assertIn('两处都留着记录', out, out)
+        rows = [x for x in self.t.inbox_items(second['id']) if x.get('idem') == 'idem_move_live']
+        self.assertEqual(len(rows), 1, self.t.inbox_items(second['id']))
+        self.assertEqual(rows[0]['text'], words, '全文不截断')
+        self.assertTrue(rows[0]['owner']); self.assertEqual(rows[0]['cls'], self.t.NEED_CLS)
+        self.assertEqual(rows[0]['src'], f"{self.t.ref(r2)} o2")
+        self.assertEqual(self.t.load(second['id'])['status'], 'approved', '等答复的被叫醒')
+
+    def test_member_move_to_an_unrelated_root_is_refused(self):
+        """ops need move 的权限闸门：项目主负责人能把自己这件根分出去，不能把原话挪进不归它办的已有根。"""
+        self.say('Max：把官网做成英文')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        foreign = self.t.create_need_root(self.repo, '别的事', '别的事情原话', {'message_id': 'om_foreign'})
+        req = {'task': self.t.ref(root), 'do': 'move', 'n': '1', 'to': self.t.ref(foreign)}
+        out = self.b.task_cmd({'task': t['id'], 'type': 'task'}, 'need', dict(req))
+        self.assertIn('err', out, out)
+        self.assertEqual(len(self.t.load(foreign['id'])['need']['origin']), 1, '没挪进去')
+        ok = self.b.task_cmd({'task': t['id'], 'type': 'task'}, 'need', dict(req, to='new'))
+        self.assertIn('ok', ok, ok)
+        self.assertTrue(self.t.load(root['id'])['need']['origin'][0].get('moved_to'), '主负责人分出自己的根能办')
+
     def test_undo_handoff_carries_only_the_owner_words(self):
         """/undo 后改交主控：服务说明行只给主控看，handoff 建新根时 need.origin 和成员收件箱里只有主人的原话。"""
         self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
