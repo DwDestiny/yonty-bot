@@ -3679,12 +3679,12 @@ def switch_unfit(tk, name, t):
 
 
 def movable(tk, t, name="zcode"):
-    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条，只看边界。"""
+    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。"""
     info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
     if name != "zcode" or not info.get("configured"): return f"没配 {name}"
     if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
     if t.get("schedule"): return "定时任务不换"
-    return unfit(tk, ZCode(info.get("conf") or {}), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
+    return switch_unfit(tk, name, t)[1]
 
 def default_task_choice(tk, d, pm, skip=()):
     """没点名智能体的任务，按缺省链解析成要并进的任务字段。内置那家沿用原来的空 agent 写法，装了 Claude 的实例行为和事件不变。"""

@@ -104,10 +104,10 @@ def to_agent(tid, name="zcode"):
     """额度不够时换另一个智能体接着干（Claude → ZCode）。摘要不叫 Claude 写，用 git 记录和待办补。返回没换成的原因，空串是换好了。
     原来的工作树挪到旁边留着（没进 Git 的产物不丢），新智能体从分支上另开一份。"""
     t = tk.load(tid)
-    why = agents.movable(tk._me(), t, name)
-    if why: return why
     if block := tk.may_switch_agent(t, name):   # 不许换：原因码记在任务上，也跟着回执给主人（P1b MR5，只取 SWITCH_REASONS）
         return tk.switch_refused(t, "EXPLICIT_AGENT", block, name)
+    why = agents.movable(tk._me(), t, name)   # 能力边界和 /model、失败交接同一条判定（movable 里调 switch_unfit）
+    if why: return why
     if t["status"] != "approved": return "不在排队"
     if tk.alive(t):
         tk.stop(t)

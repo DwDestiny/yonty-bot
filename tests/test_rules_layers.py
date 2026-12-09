@@ -458,7 +458,7 @@ AGENT_ENTRIES = {
     ("tasks_run.py", "retier"): "switch_unfit",                  # /model 短名#N agy、task --do 换模型：带着范围换家，原因码在 agents.switch_unfit
     ("agents.py", "switch_unfit"): "unfit",                      # 换家的能力原因（P1b MR5 的原因码）：边界照旧问 unfit，再看范围、shell 边界、续接
     ("tasks_quota.py", "to_agent"): "movable",                   # 额度不够挪给别家
-    ("agents.py", "movable"): "unfit",
+    ("agents.py", "movable"): "switch_unfit",                  # 额度挪这条的能力边界和 /model、失败交接同一条判定（P1b MR5）
     ("agents.py", "pick"): "unfit",                              # 派活时选智能体
     ("agents.py", "unfit"): "rules_fit",
     ("agents.py", "Agy._write_ws"): "check",                     # 开工前最后一道：写真文件之前核对就是要写的那份（rules_size.check）
