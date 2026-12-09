@@ -623,6 +623,7 @@ class ExplicitSignalsTest(Base):
     def test_upper_instruct_goes_to_the_pointed_nodes_adds(self):
         """上级 instruct 短名#N：进 N 的 adds，cls=指令。"""
         root, node = self.handoff_root()
+        self.start(node)
         child = self.start(self.child(node, title='改验证码'))
         r = self.as_task(node['id'], 'instruct', '--task', self.ref(child), input='按方案二办')
         self.assertTrue(last_json(r).get('ok'), '上级 instruct 要办得成：' + (r.stdout + r.stderr)[-300:])
@@ -797,7 +798,7 @@ class ProjectForwardOffTest(Base):
 
     def test_project_forwarding_is_off_but_progress_handoff_need_move_and_void_still_work(self):
         """project_forward 关了：项目名不自动转；问进度不建任务、handoff --need、/task move、/task void 照旧。"""
-        root, node = self.handoff_root()
+        (root, node), (r2, _n2) = self.handoff_pair()
         node = self.finish(self.start(node))
         proj = root.get('project') or 'proj'
         before = len(self.records()); nstreams = len(self.e.streams)
@@ -816,8 +817,6 @@ class ProjectForwardOffTest(Base):
         self.assertTrue(self.origin_row(root, words), 'handoff --need 照旧生效')
 
         row = self.append_origin(root, ADD, 'om_pf_off_move_src')
-        r2 = self.e.task(title='另一件根', status='open', kind='需求', need={'origin': [], 'rules': [], 'origin_missing': False}, tree={'root': None, 'parent': None, 'depth': 0}, member=None)
-        self.t.update(r2['id'], tree={'root': r2['id'], 'parent': None, 'depth': 0})
         self.ask(f'/task move {self.ref(root)} o{row["n"]} {self.ref(self.records()[r2["id"]])}', mid='om_pf_off_move')
         self.assertTrue(self.origin_row(root, ADD)[0].get('moved_to'), '/task move 照旧生效')
         self.assertTrue(self.origin_row(self.records()[r2['id']], ADD), '/task move 的目标根收到原话')
