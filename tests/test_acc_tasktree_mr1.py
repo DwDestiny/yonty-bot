@@ -369,7 +369,8 @@ class TreeTest(Base):
         self.assertTrue(outs and outs[0].get('ok'), f'负责人在它的任务里派一件要办成：{outs!r}')
         parent = self.e.lead_task()
         new, = [t for t in self.records().values() if t.get('title') == '补登录页']
-        self.assertEqual(new.get('tree'), {'root': (self.records()[parent['id']].get('tree') or {}).get('root'), 'parent': parent['id'], 'depth': 1})
+        ptree = self.records()[parent['id']].get('tree') or {}   # 主幕僚裁定：约定句 1 “depth 是父的加一”，不写死 1
+        self.assertEqual(new.get('tree'), {'root': ptree.get('root'), 'parent': parent['id'], 'depth': (ptree.get('depth') or 0) + 1})
         r = self.as_task(parent['id'], 'tree', self.t.ref(parent))
         self.assertEqual(r.returncode, 0, 'tasks.py tree 要办得成：' + (r.stdout + r.stderr)[-300:])
         lines = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith('{')]
