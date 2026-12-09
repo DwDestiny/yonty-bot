@@ -999,8 +999,9 @@ def task_command(ev):
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
             if no: return f"{n} {no}。"
-            br.cancel_task(t)
-            return f"{n} 停了。" + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
+            moved, target = br.cancel_task(t)
+            extra = tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) + "。" if moved and target else ""
+            return f"{n} 停了。" + extra + (f"分支 {br.BT}{t['branch']}{br.BT} 留着。" if t.get("session_started") else "")
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return f"{n} 还没结束。"
         ok, err = tasks.remove_worktree(t)

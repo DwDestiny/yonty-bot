@@ -199,13 +199,15 @@ def cancel_task(t):
         if ended: tasks.dl.close_all(tasks._me(), t["id"])   # 失败留下的请求，带编号的、排队的也关
         tasks.dl.close_ended(tasks._me())   # 取消了马上关，不等下一拍
     except Exception: br.log.exception("requests of task #%s not closed", t["id"])
+    return tasks.inbox_rescue(t["id"])
 
 
 def ctl_cancel(t, why, _, who, told):
     if not why: return "要写原因"
     if br.cancel_no(t): return br.cancel_no(t)
-    br.cancel_task(t)
-    if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）", f"t{t['id']}cancel")
+    moved, target = br.cancel_task(t)
+    extra = "\n" + tasks.tr("task.inbox_moved", n=moved, ref=tasks.ref(target)) if moved and target else ""
+    if told: br.task_say(t, f"{tasks.ref(t)} 取消了：{t['title']}\n原因：{why}（{who}定的）{extra}", f"t{t['id']}cancel")
     return ""
 
 

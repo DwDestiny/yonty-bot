@@ -13,6 +13,8 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
         登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
         已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
+        收件箱兜底（5.3.1）：任务取消或失败时，没取出的条目转给同一成员下一个任务；没有就新起一轮。选转移不退回：指令通常要接着办，
+        退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
@@ -1112,6 +1114,7 @@ def event(tid, kind, text="", **kv):
     bridge 按顺序发回原聊天或交给上级。quiet=True 的只记下来（上级自己改判的，不再回报一遍）。"""
     if stale(tid): return   # 旧轮迟到的回报不发（#80）
     _append(tid, "events.jsonl", dict({"kind": kind, "text": text, "ts": time.time()}, **kv))
+    if kind == "failed": inbox_rescue(tid)   # 失败收尾后没读到的指令不能跟着沉掉
 
 def accepted(t):
     """做完，而且上级收过：所有回报都处理完了，没叫它接着干，也没改判。依赖放行只认这个，不认任务自己说的完成。"""
@@ -1173,7 +1176,7 @@ def inbox_items(tid):
     st, out = _inbox_state(tid), []
     for i, x in enumerate(_read(tid, "inbox.jsonl")):
         x.setdefault("n", i + 1); x.setdefault("kind", "指令")
-        x["fetched"], x["ack"] = st.get("fetched", {}).get(str(x["n"])), st.get("ack", {}).get(str(x["n"]))
+        x["fetched"], x["ack"], x["moved"] = st.get("fetched", {}).get(str(x["n"])), st.get("ack", {}).get(str(x["n"])), st.get("moved", {}).get(str(x["n"]))
         out.append(x)
     return out
 
@@ -1182,7 +1185,7 @@ def inbox_seen(tid, idem):
     return bool(idem) and any(x.get("idem") == idem for x in _read(tid, "inbox.jsonl"))
 
 def inbox_unfetched(tid, kind=None):
-    return [x for x in inbox_items(tid) if not x["fetched"] and (not kind or x["kind"] == kind)]
+    return [x for x in inbox_items(tid) if not x["fetched"] and not x.get("moved") and (not kind or x["kind"] == kind)]
 
 def inbox_mark(tid, ns, field="fetched", val=None):
     with _Lock(os.path.join(tdir(tid), ".lock")):
@@ -1201,6 +1204,38 @@ def inbox_take(tid):
     items = inbox_unfetched(tid)
     if items: inbox_mark(tid, [x["n"] for x in items])
     return items
+
+
+def inbox_rescue(tid):
+    """任务取消或失败后，把没取出的收件箱条目转给同一成员的下一个任务；没有下一个就新起一轮。
+    返回 (条数, 目标任务)。转不成的返回 (0, None)：调用方要在回执或事件里说清，不能当成已经转走。"""
+    t = load(tid) or {}
+    name = t.get("member") or ""
+    items = inbox_unfetched(tid)
+    if not name or not items or t.get("status") not in ("failed", "cancelled"): return 0, None
+    m = members.get(_me(), name)
+    if not m or m.get("status") != "active": return 0, None
+    target = members._chat_target(_me(), name)
+    if target and target["id"] == tid: target = None
+    if not target:
+        first = next((x for x in items if x.get("kind") == "指令"), items[0])
+        title = " ".join((first.get("text") or "").split())[:20] or "收件箱续办"
+        brief = (f"{ref(t)} 已{LABEL.get(t['status'], t['status'])}，它有 {len(items)} 条收件箱条目没读到，服务转到这里。"
+                 "开工先逐条用 tasks.py inbox 取出，按原来的发送人和类别处理；是材料的当材料，是指令的按指令办。")
+        try: target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+        except Exception: target = None
+        if not target: return 0, None
+    moved = 0
+    for x in items:
+        try:
+            inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or "指令",
+                      src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=f"mv{tid}-{x['n']}", keep_budget=True)
+            inbox_mark(tid, [x["n"]], "moved", target["id"])
+            moved += 1
+        except Exception:
+            pass
+    if moved: decide("收件箱转移", task=ref(t), why=f"{moved} 条转到 {ref(target)}")
+    return moved, target if moved else None
 
 def inbox_hint(items, gate=False):
     ns = "、".join(f"i{x['n']}" for x in items)
