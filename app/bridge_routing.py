@@ -417,7 +417,7 @@ def handover(ev, result, errs=None):
                 bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
             existing_roots = tasks.member_need_roots(m["name"])
             if existing_roots and not need_ref and not just_asking:
-                if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], br.member_text(ev, m["name"])[0])   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
+                if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], (ev.get("content") or "").strip())   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
                 cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
                 bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
