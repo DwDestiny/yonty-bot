@@ -1057,7 +1057,10 @@ def task_command(ev):
         if t: return br.task_follow(ev, t, m.group(2).strip())
         if len(cands) > 1: return br.ambiguous(m.group(1), cands)
     refs = list(dict.fromkeys(re.findall(r"(?<![\w#.-])([\w-]+#\d+)(?![\w#.-])", text)))   # 句子里任何位置有 短名#N（约定 2.8 的 A 行、4.5 第 12 句）：整句进 N，原话存 N 的 adds
-    if owner and len(refs) == 1 and not text.startswith("/") and not ev.get("parent_id") and not br.member_prefix(ev) and not (ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev))):
+    at = text.find(refs[0]) if refs else -1
+    before, after = (text[:at].strip(), text[at + len(refs[0]):].strip()) if at >= 0 else ("", "")   # 编号一定要在句子中间：前后都有话才算指向它的指令；只带一个词的（批 proj#22）照旧走批、停和主控
+    mid = bool(refs) and owner and len(refs) == 1 and before and after and not text.startswith("/") and not ev.get("parent_id") and not br.member_prefix(ev) and not (ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)))
+    if mid:
         t, cands = tasks.resolve(refs[0], [x for x in tasks.all_tasks() if br.can_see(x, ev)])
         if t: return br.task_follow(ev, t, text)
     return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups

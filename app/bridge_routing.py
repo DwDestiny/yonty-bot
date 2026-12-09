@@ -411,16 +411,12 @@ def handover(ev, result, errs=None):
         mid = ev.get("message_id")
         has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
         if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
-            asked = br.member_text(ev, m["name"])[0]   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：先于 --need 的检查，不建根、不建任务，进度答回给主人
-            if tasks.pure_question(asked):
-                try: st, _t2, said = tasks.members.deliver(tk, m["name"], asked, br.member_info(ev), idem=f"hand-{mid}-{m['name']}", handoff=True)
-                except Exception: br.log.exception("handoff question not answered"); st, said = "", ""
-                if st == "answered": budget_notes.append(said); continue
-            new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"]))
+            just_asking = tasks.pure_question(br.member_text(ev, m["name"])[0])   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根、不建任务，也就不查 --need 和标题；下面 deliver 照树答
+            new_root = not just_asking and (need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"])))
             if new_root and not goal_title:
                 bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
             existing_roots = tasks.member_need_roots(m["name"])
-            if existing_roots and not need_ref:
+            if existing_roots and not need_ref and not just_asking:
                 cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
                 bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
@@ -433,10 +429,10 @@ def handover(ev, result, errs=None):
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
-            if goal_title and (bad_title := tasks.check_title(goal_title, text)):
+            if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
                 bad.append(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need=need_ref, goal_title=goal_title, handoff=True)
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
