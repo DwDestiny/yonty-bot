@@ -1002,6 +1002,7 @@ def task_command(ev):
         if not t: return err
         root = t if tasks.is_need_root(t) else tasks.root_task(t)
         return tasks.tree_full_text(root) if root else tasks.tr("tree.usage.slash")   # 树加下面的原话和追加（约定 4.5 第 23 句）
+    if text == "/undo": return task_undo(ev, owner)   # /undo：撤回最近一次归属的那条原话，改交主控（约定 4.5 第 15 句）
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
         if arg and arg[0] in ("move", "void"): return task_move_void(arg, ev, owner)   # /task move 短名#R oN 短名#K|new；/task void 短名#R oN [原因]
@@ -1055,6 +1056,10 @@ def task_command(ev):
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
         if t: return br.task_follow(ev, t, m.group(2).strip())
         if len(cands) > 1: return br.ambiguous(m.group(1), cands)
+    refs = list(dict.fromkeys(re.findall(r"(?<![\w#.-])([\w-]+#\d+)(?![\w#.-])", text)))   # 句子里任何位置有 短名#N（约定 2.8 的 A 行、4.5 第 12 句）：整句进 N，原话存 N 的 adds
+    if owner and len(refs) == 1 and not text.startswith("/") and not ev.get("parent_id") and not br.member_prefix(ev) and not (ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev))):
+        t, cands = tasks.resolve(refs[0], [x for x in tasks.all_tasks() if br.can_see(x, ev)])
+        if t: return br.task_follow(ev, t, text)
     return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
 
 
@@ -1087,6 +1092,16 @@ def team_view():
         out.append(f"· {s['project'].rsplit('-', 1)[0]} · {thing}（{tasks.left_text(m * 60)}前，做过 {'、'.join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or '无'}）"
                    + (f"：{now_}" if now_ else "") + (f"；{len(s['inbound'])} 条留言没看" if s.get("inbound") else ""))
     return "\n".join(out)
+
+
+def task_undo(ev, owner):
+    """/undo：撤回最近一次归属（约定 4.5 第 15 句）。那条原话标 void，根下活着的节点收一条不叫醒的“别按它办”留言，
+    这句话改交主控定（同一条会话的队列里排在 /undo 后面，照“没送到、转主控”的写法带一行 [服务]）。只有主人。"""
+    if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME)
+    if e or not root: return e
+    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
+    return tasks.tr("tree.undo.done", ref=tasks.ref(root), n=n)
 
 
 def task_move_void(arg, ev, owner):

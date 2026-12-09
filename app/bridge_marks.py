@@ -148,13 +148,14 @@ def rec_check(r, owner_text=""):
         if m0:
             if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
             if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
-            if owner_text:   # 只有真在转主人这条原话，handoff 才会建需求根；服务自己发起的转交只送留言，不要求标题
+            if owner_text and not tasks.pure_question(owner_text):   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根，也就不查 --need 和标题
                 new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
                 if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
                 if not need_ref and to:
                     roots0 = tasks.member_need_roots(m0["name"])
                     if roots0:
                         cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
+                        r["_need_missing"] = m0["name"]   # 记在记录上：收件格拒收时据此记下这一轮该归属给谁（约定 2.8 硬的第 2、3 条）
                         return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
@@ -285,7 +286,10 @@ def box_rec(pid, recs):
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 owner_text = b.get("owner_text") or ""
                 e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
-                if e: return False, e
+                if e:
+                    for r in recs:   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写；两次还不定，服务按新根办
+                        if r.get("_need_missing"): br.NEED_MISSING[b["key"]] = (r["_need_missing"], (owner_text or "").strip())
+                    return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)
                 f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}

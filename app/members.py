@@ -2235,6 +2235,27 @@ def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
     return None
 
 
+def _owner_decisions(tk, name, hit):
+    """主人的话直接交给成员、没引用哪一条（约定 4.5 第 17 句）：它名下同一件根有两个在等主人答复的，服务不猜是答哪一件；
+    有等主人拍板的授权、花钱、方向，也不按归属落进任务。都没有返回空串（照普通指令送）。有的话回一句列出编号和问题开头，
+    照旧要主人引用回复那条，或回 短名#N.q编号。"""
+    pool = tk.all_tasks()
+    rid = (tk.root_task(hit, pool) or {}).get("id") if hit is not None else None
+    waiting = [x for x in pool if x.get("member") == name and not x.get("superseded_by") and x["status"] == "waiting" and (rid is None or (tk.root_task(x, pool) or {}).get("id") == rid)]
+    rows = []
+    if len(waiting) >= 2:
+        for x in sorted(waiting, key=lambda t: t.get("updated") or 0, reverse=True)[:5]:
+            q = [e for e in tk.events(x["id"]) if e.get("kind") == "question"]
+            rows.append(f"{tk.ref(x)} {str((q[-1].get('text') if q else '') or x.get('title') or '')[:20]}")
+    mine = {x["id"] for x in pool if x.get("member") == name}
+    for r in tk.dl.load(tk):
+        fr = r.get("from") or {}
+        if r.get("status") == "open" and r.get("kind") in tk.dl.OWNER_CATS and (fr.get("task") in mine or fr.get("tid") in mine):
+            t = tk.load(fr.get("task") or fr.get("tid"))
+            rows.append(f"{tk.ref(t)}.q{r.get('q') or 1} {str(r.get('text') or '')[:20]}") if t else None
+    return tk.tr("tree.decide.list", rows="\n".join(dict.fromkeys(rows))) if rows else ""
+
+
 def _attach(tk, tid, files):
     """这一轮带的附件记到任务上（attachments）：每一段开工服务按它拷进工作树（tasks.attach_stage），写进任务提示。"""
     if not files: return
@@ -2281,6 +2302,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {shown} 了"
     prefer = None   # --need 短名#R 挂到已有根、根下有活节点：话进那个活节点
     hit = _chat_target(tk, name, task)
+    if owner and kind == tk.INSTRUCTION_KIND and task is None and not handoff and (block := _owner_decisions(tk, name, hit)):
+        return "decide", hit, block   # 在等的先答（约定 4.5 第 17 句）：不按归属落进任务，回一句列出来
     if owner and kind == tk.INSTRUCTION_KIND and tk.pure_question(text, hit):   # 单纯问进度排在归属之前（约定 2.9）：不进任何根、不建任务、不叫醒任何人，服务照任务树答
         tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
         return "answered", hit, tk.member_progress_text(name, hit)
@@ -2324,7 +2347,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
-    if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
+    if recent and not force_new and (kind == "指令" if wake is None else wake):   # --need new 明确要新根：不接着刚做完的对话轮（不然新根建了却是空的，话记到了旧根上）   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         keep, body, notes = _with_files(x)
         hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)

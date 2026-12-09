@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged"]
+__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback"]
 
 
 def deps_missing():
@@ -236,7 +236,7 @@ def member_turn(ev, name):
     try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, br.member_info(ev), meta=meta)
     except Exception as e:
         br.log.exception("member deliver failed"); st, t, msg = "error", None, tasks.tr("error.internal_short")
-    if st in ("answered", "held"):
+    if st in ("answered", "held", "decide"):
         if st == "held": br.cc_note(name, CC_OWNER_MEMBER, text)
         return br.reply(ev, msg, br.in_topic(ev))
     if st in ("inbox", "resumed", "fired", "dup"):
@@ -411,6 +411,11 @@ def handover(ev, result, errs=None):
         mid = ev.get("message_id")
         has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
         if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
+            asked = br.member_text(ev, m["name"])[0]   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：先于 --need 的检查，不建根、不建任务，进度答回给主人
+            if tasks.pure_question(asked):
+                try: st, _t2, said = tasks.members.deliver(tk, m["name"], asked, br.member_info(ev), idem=f"hand-{mid}-{m['name']}", handoff=True)
+                except Exception: br.log.exception("handoff question not answered"); st, said = "", ""
+                if st == "answered": budget_notes.append(said); continue
             new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"]))
             if new_root and not goal_title:
                 bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
@@ -451,6 +456,19 @@ def handover(ev, result, errs=None):
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
     return result.strip()
+
+
+def need_fallback(ev, name):
+    """两次退回，主控还是没定这句属于哪件需求（约定 2.8 硬的第 3 条）：服务按新根办——主人的原话交给这一轮转交点名的成员，
+    建一件新根（标题空）加它下面排队的一轮，X 手上有活也一样。回主人一句怎么挪。写口还是 deliver 那几处，不另开。"""
+    tk = tasks._me()
+    text = br.member_text(ev, name)[0]
+    shown = tasks.members.name_of(tk, name) or name
+    try: st, t, msg = tasks.members.deliver(tk, name, text, br.member_info(ev), idem=f"fall-{ev.get('message_id')}-{name}", need="new")
+    except Exception: br.log.exception("need fallback failed"); st, t, msg = "", None, br.internal_error(ev, "need_fallback")
+    if st not in ("fired", "inbox", "resumed", "dup"): return tasks.tr("tree.fallback.failed", member=shown, why=msg)
+    root = tasks.root_task(t) if t else None
+    return tasks.tr("tree.fallback.done", member=shown, ref=tasks.ref(root), n=len((root.get("need") or {}).get("origin") or [])) if root else ""
 
 
 def schedule_directive(ev, result):

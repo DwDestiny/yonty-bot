@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, tim
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -908,6 +908,15 @@ def pushback_lines(ev, result):
     return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
 
 
+def unassigned_lines(ev, key):
+    """这一轮的转交没写 --need、成员名下有根，被收件格拒了，主人的话还没记到任何一件需求根上（约定 2.8 硬的第 2 条）：回复不发，
+    带着候选退回重写。只认这一轮自己被拒的那条（会话键和主人这句都对得上）。"""
+    miss = br.NEED_MISSING.get(key)
+    if not miss or miss[1] != (ev.get("content") or "").strip() or tasks.words_attributed(ev.get("message_id")): return []
+    cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in tasks.member_need_roots(miss[0])[:5])
+    return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.OWNER_NAME)]
+
+
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
@@ -917,8 +926,11 @@ def with_retry(ev, key, result, redo, follow=True):
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
         if follow and not errs: errs.extend(br.pushback_lines(ev, result))   # 主控把待归属的话推回给主人：同样退回重写（约定 4.5 第 19 句）
+        pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
+        errs.extend(pend)
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
+        shown_errs = [x for x in errs if x not in pend]   # 待归属的内部回执不拼进主人的回复：两次还不定由服务按新根办
         done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
@@ -927,8 +939,12 @@ def with_retry(ev, key, result, redo, follow=True):
                               + "\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。")
             except Exception: br.log.exception("receipt redo failed")
         if again is None:
-            result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in errs)).strip(); break
+            result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in shown_errs)).strip() if shown_errs else result; break
         result = again
+    miss, fallback = br.NEED_MISSING.pop(key, None), i == 2 and redo is not None
+    if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed(ev.get("message_id")):
+        try: result = ((result or "").strip() + "\n" + br.need_fallback(ev, miss[0])).strip()   # 两次退回还不定：服务按新根办（约定 2.8 硬的第 3 条）
+        except Exception: br.log.exception("need fallback failed")
     result = run_ordered(ev, result, follow=follow)   # 重写后剩下没执行过的类型（或第一轮没走到的）仍按写下的顺序收尾；已执行的记录行已被去掉，不会重复
     return "\n\n".join(x for x in [result] + notes if (x or "").strip())
 

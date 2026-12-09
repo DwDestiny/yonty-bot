@@ -1625,6 +1625,7 @@ def need_move(src, n, dst, who=""):
     row, i = _origin_row(src, n)
     if not src or not is_need_root(src) or not row: return "", tr("tree.move.missing", ref=ref(src) if src else "", n=n)
     if row.get("void"): return "", tr("tree.move.voided", ref=ref(src), n=n)
+    member = (max(_nodes_under(src)[0], key=lambda x: x.get("created") or 0, default=None) or {}).get("member")   # 原来那件根是谁在办
     text, idem = row.get("text") or "", row.get("idem") or f"move-{src['id']}-o{n}"
     fresh = dst == "new"
     if fresh:
@@ -1651,12 +1652,39 @@ def need_move(src, n, dst, who=""):
     if live:
         _service_note(max(live, key=lambda x: x.get("updated") or x.get("created") or 0), tr("tree.move.note_dst", dst=ref(new), m=m, text=text[:200]), wake=True)
     else:
-        nt, e = _fire_under_root(new, text)
+        nt, e = _fire_under_root(new, text, member)   # 新分出来的根下还没有节点：成员照原来那件根的
         if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上带主人身份的这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds
             FOLLOW_PUT(nt["id"], who or OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [])
         out.append(tr("tree.move.round", dst=ref(new)) if nt else tr(e, ref=ref(new), why=getattr(nt, "why", "")))
     for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
     return "\n".join(out), ""
+
+
+def words_attributed(mid):
+    """主人这一句（消息号）有没有已经记到某件需求根的原话上：原话的 idem 里带着消息号（转交是 hand-消息号-成员，直达是 im-消息号）。
+    没有消息号的（服务合成的）算已归属，不拦。"""
+    if not mid: return True
+    return any(str(mid) in str(x.get("idem") or "") for r in all_tasks() if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []))
+
+
+def need_undo(who=""):
+    """/undo（约定 4.5 第 15 句）：最近一次归属的那条主人原话标 void，根下活着的节点各收一条“别按它办”的留言（不叫醒）。
+    找的是各件需求根的原话里最近的一条（按 ts）：已作废的、已经转走的（moved_to，不在这件根上了）不算，被重做顶替的旧根不算。
+    改交主控由调用方做。返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
+    hit = None
+    for r in all_tasks():
+        if not is_need_root(r) or r.get("superseded_by"): continue
+        for i, x in enumerate((r.get("need") or {}).get("origin") or []):
+            if x.get("void") or x.get("moved_to"): continue
+            k = (x.get("ts") or 0, r["id"], i)
+            if hit is None or k > hit[0]: hit = (k, r, i)
+    if not hit: return None, 0, "", tr("tree.undo.none")
+    _k, root, i = hit
+    need = dict(root.get("need") or empty_need(True)); rows = list(need.get("origin") or []); row = rows[i]
+    rows[i] = dict(row, void={"by": who, "at": time.time(), "why": "undo"})
+    root = update(root["id"], need=dict(need, origin=rows))
+    for x in _nodes_under(root)[1]: _service_note(x, tr("tree.undo.note", ref=ref(root), n=row.get("n") or i + 1, text=(row.get("text") or "")[:200]))
+    return root, row.get("n") or i + 1, row.get("text") or "", ""
 
 
 def need_void(root, n, who="", why=""):
@@ -1676,15 +1704,20 @@ def tree_full_text(root, pool=None):
     只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里。"""
     if not root: return ""
     pool = all_tasks() if pool is None else pool
-    cut = lambda x: _marked(dict(x, text=(x.get("text") or "")[:200]))
-    out = [tree_text(root, pool)]
+    def cut(x):
+        y = dict(x, text=(x.get("text") or "")[:200])
+        if str(y.get("moved_to") or "").startswith(ref(root) + " "): y["moved_to"] = y["moved_to"][len(ref(root)):].strip()   # 转到同一件根的另一条：标记里不重复写这件根的编号
+        return _marked(y)
+    lines = tree_text(root, pool).split("\n")
+    adds = [(a, [f"    i{x.get('n')} {cut(x)}" for x in need_adds(a)][-40:]) for a in tree_nodes(root["id"], pool) if not a.get("superseded_by")]
+    out = []   # 追加缩进跟在它那个节点的行下面；原话和追加的行里不再写编号：一行一个当前节点
+    for l in lines:
+        out.append(l)
+        hit = next((rows for a, rows in adds if l.strip().startswith(ref(a) + " ")), [])
+        out += [" " * (len(l) - len(l.lstrip()) + 2) + r.lstrip() for r in hit]
     if (root.get("need") or {}).get("origin"):
         out.append(tr("tree.view.origin"))
-        out += [f"{ref(root)} o{x.get('n')} {cut(x)}" for x in root["need"]["origin"]]
-    rows = [(a, x) for a in tree_nodes(root["id"], pool) if not a.get("superseded_by") for x in need_adds(a)]
-    if rows:
-        out.append(tr("tree.view.adds"))
-        out += [f"{ref(a)} i{x.get('n')} {cut(x)}" for a, x in rows[-40:]]
+        out += [f"o{x.get('n')} {cut(x)}" for x in root["need"]["origin"]]
     return "\n".join(out)
 
 

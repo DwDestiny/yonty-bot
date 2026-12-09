@@ -610,6 +610,36 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertTrue(any('别按它办' in x['text'] for x in self.t.inbox_items(t['id'])), '原在跑的节点收一条“别按它办”')
         self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、没有被打断')
 
+    def test_move_new_round_carries_the_owner_line_in_its_inbox(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 new'))
+        self.assertIn('新需求', out, out)
+        r2 = [x for x in self.t.all_tasks() if x.get('kind') == '需求' and x['id'] != r1['id']][0]
+        kids = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('parent') == r2['id']]
+        self.assertEqual(len(kids), 1, '新根下起了一轮')
+        rows = [x for x in self.t.inbox_items(kids[0]['id']) if x['text'] == '验证码改用阿里云']
+        self.assertTrue(rows and rows[-1]['owner'] and rows[-1]['cls'] == self.t.NEED_CLS, f'再起的那一轮收件箱里有带主人身份的这条指令（裁定 5）：{self.t.inbox_items(kids[0]["id"])}')
+        self.assertEqual(rows[-1]['src'], f"{self.t.ref(r2)} o1", '来源指着根的原话，节点上不另抄进 adds')
+        self.assertFalse([x for x in kids[0].get('adds') or [] if x.get('text') == '验证码改用阿里云'])
+
+    def test_undo_voids_the_last_recorded_line_and_leaves_a_service_note(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云'); self.e.sent.clear()
+        self.turns([('收到', [])])
+        self.say('/undo')
+        self.assertIn('改给主控了', self.said())
+        row = self.t.load(root['id'])['need']['origin'][1]
+        self.assertEqual(row['text'], '验证码改用阿里云'); self.assertTrue(row.get('void'), row)
+        notes = [x for x in self.t.inbox_items(t['id']) if '别按它办' in x['text']]
+        self.assertTrue(notes and not notes[-1]['owner'] and '服务' in notes[-1]['who'], notes)
+        self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、也没有被停')
+        self.assertEqual(len([x for x in self.t.all_tasks() if x.get('kind') == '需求']), 1, '改交主控那一轮没有另建根')
+
     def test_move_and_void_refusals(self):
         t = self.mine()[0] if self.mine() else None
         if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
@@ -625,7 +655,9 @@ class TaskTreeMR3Test(TD.DirectBase):
         said = self.said()
         self.assertNotIn('请再说一遍', said, '推回给主人的那条回复没发出去：' + said)
         self.assertIn('明白，你是要把首页改版', said)
-        self.assertIn('已交给 Max，记到', said)
+        self.assertNotIn('记到', said, '主控转交给主人的回复不加“记到”一行（主幕僚裁定，MR3 作者第一轮后 2）')
+        tail = '\n'.join(self.e.streams[0]['prompt'].splitlines()[-6:])
+        self.assertTrue(any(l.startswith('[服务]') for l in tail.splitlines()), '待归属的那一轮提示末尾有 [服务] 一行：' + tail)
         roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
         self.assertEqual([(x['title'], x['need']['origin'][0]['text']) for x in roots], [('首页改版', '把首页改版')])
 
