@@ -1927,7 +1927,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
         return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
-    req = {"channel": (origin or {}).get("channel", "feishu"), "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{display(m)}）", "owner": False}
+    req = {"channel": (origin or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{display(m)}）", "owner": False}
     kw = dict(title=title[:80], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or thing_of(m), v2=True, budget=0,
               verify="", fresh=(session or m.get("session")) == "新开")
@@ -2146,8 +2146,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide("直达", member=name, why=f"留言存进 {shown} 的留言箱 m{n}，没起新一轮")
         return "boxed", None, f"留言存进 {shown} 的留言箱（m{n}），它下次开工会读到，没叫醒它"
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
-    origin.setdefault("channel", ev.get("channel") or "feishu")   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
-    req = {"channel": ev.get("channel", "feishu"), "id": ev.get("sender_id") or "", "name": who, "owner": owner}
+    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
+    req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
     t = fire(tk, m, " ".join(text.split())[:20] or "对话", body, origin, extra={"requester": req, "chat": True, **({"idem": idem} if idem else {})})
     if not t:
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"

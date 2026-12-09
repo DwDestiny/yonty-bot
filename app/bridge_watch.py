@@ -737,7 +737,7 @@ def tell_origin(late=False):
 def wecom_sent(raw):
     """网关报的发送结果。发到企微的投递（私聊、群、派活人）平台没发出去：退回去重发，不当成已经送到。"""
     ref = raw.get("ref")
-    br.log.info("wecom sent %s ok=%s %s", ref, raw.get("ok"), raw.get("error", ""))
+    br.log.info("gateway sent %s ok=%s %s", ref, raw.get("ok"), raw.get("error", ""))
     if raw.get("ok") or not ref: return
     with br.SENT_LOCK:   # 升级前发到任务会话的，引用只有 dl 加编号，没带时间
         rs = [r for r in tasks.dl.load(tasks._me()) if r["status"] in ("open", "sent") and (r.get("sent_key") == ref or (r.get("sent_key") or "").startswith(ref + "-"))]

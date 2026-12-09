@@ -518,7 +518,7 @@ def fire(tk, sc, extra=""):
     r = mm.ref_dest(tk, who, sc.get("to") or "", at=sc.get("created")) if who else {}
     brief = (f"{sc['brief']}\n\n这是定时任务 {sc['ref']}「{sc['name']}」的一次运行（{sc['when']}）。权限只到范围文件为止。"
              f"结果投递给：{shown_to}" + (f"（{r['note']}）" if r.get("note") else "") + "（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。" + f"{pace}{extra}")
-    req = {"channel": (sc["creator"].get("origin") or {}).get("channel", "feishu"), "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
+    req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”

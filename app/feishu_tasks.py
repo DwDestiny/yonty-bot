@@ -92,7 +92,7 @@ class FeishuTasks:
         for g, r in list(self.st.items()):
             if r.get("own") and "lists" not in r:
                 try: r["lists"] = [x.get("tasklist_guid") for x in (self.api("GET", f"/tasks/{g}").get("task") or {}).get("tasklists") or []]; self._save()
-                except Exception as e: self.log.warning("feishu task lists unknown: %s", str(e)[:200])
+                except Exception as e: self.log.warning("task lists unknown: %s", str(e)[:200])
         return {x for r in self.st.values() if r.get("own") for x in r.get("lists") or []}
 
     def section(self, lst, project):
@@ -113,7 +113,7 @@ class FeishuTasks:
             if not rec.get("lists"): return
             lst = rec["lists"][0]
             self.api("POST", f"/tasks/{guid}/add_tasklist", {"tasklist_guid": lst, "section_guid": self.section(lst, project)}); rec["sect"] = project; self._save()
-        except Exception as e: self.lists_at = now + 600; self.log.warning("feishu section not ready: %s", str(e)[:200])
+        except Exception as e: self.lists_at = now + 600; self.log.warning("section not ready: %s", str(e)[:200])
 
     def show(self, guid, rec, ts):
         """私聊里发一行带标题的任务链接，只发一次：这样才进会话侧栏的“任务”（卡片进不去）。进度看侧栏里的任务，不改消息（几分钟后就不让改了）。"""
@@ -221,7 +221,7 @@ class FeishuTasks:
             self.own_lists()
             try: self.fill(g, r, ts, True, True)
             except Exception as e:
-                r["fill_fail"] = (r.get("fill_fail") or 0) + 1; self.log.warning("feishu task %s not filled: %s", g, str(e)[:200])
+                r["fill_fail"] = (r.get("fill_fail") or 0) + 1; self.log.warning("task %s not filled: %s", g, str(e)[:200])
                 if r["fill_fail"] < 3: self._save(); continue
             r["filled"] = "1"; self._save()
 
@@ -268,11 +268,11 @@ class FeishuTasks:
             cur["due"] = "due" in task
             if lst and t.get("project") and cur.get("sect") != t["project"]:
                 try: self.api("POST", f"/tasks/{cur['g']}/add_tasklist", {"tasklist_guid": lst, "section_guid": self.section(lst, t["project"])}); cur["sect"] = t["project"]
-                except Exception as e: self.log.warning("feishu subtask section not ready: %s", str(e)[:200])
+                except Exception as e: self.log.warning("subtask section not ready: %s", str(e)[:200])
             cur["f"] = sig; cur.pop("bad", None)
         except Exception as e:
             b = cur.get("bad") or ["", 0]
-            cur["bad"] = [sig, b[1] + 1 if b[0] == sig else 1]; self.log.warning("feishu subtask %s not filled: %s", cur["g"], str(e)[:200])
+            cur["bad"] = [sig, b[1] + 1 if b[0] == sig else 1]; self.log.warning("subtask %s not filled: %s", cur["g"], str(e)[:200])
         self._save()
 
     def fill(self, guid, rec, ts, final, done=False):
@@ -283,7 +283,7 @@ class FeishuTasks:
         if final: task["completed_at"] = task["due"]["timestamp"]
         if rec.get("lists"):
             try: task["custom_fields"] = self.custom(rec["lists"][0], m["custom"])
-            except Exception as e: self.log.warning("feishu custom fields not ready: %s", str(e)[:200])
+            except Exception as e: self.log.warning("custom fields not ready: %s", str(e)[:200])
         if done and final:
             if rec.get("hist"): self.api("PATCH", f"/tasks/{guid}", {"task": {"completed_at": "0"}, "update_fields": ["completed_at"]})
             else: task.pop("completed_at")   # 主人关注着的不来回勾，免得提醒
@@ -342,15 +342,15 @@ class FeishuTasks:
                 if got: rec["keys"] = (rec.get("keys") or []) + sorted(got)
             if self.app and text and now >= getattr(self, "mirror_at", 0):
                 try: self.mirror(tasks, mine, text)
-                except Exception as e: self.mirror_at = now + 300; self.log.warning("feishu task not created: %s", str(e)[:200])
+                except Exception as e: self.mirror_at = now + 300; self.log.warning("task not created: %s", str(e)[:200])
             if self.app and text and now >= getattr(self, "hist_at", 0):
                 try: self.refill(tasks); self.history([t for t in tasks if mine(t) and not t.get("schedule")], text, label, ref, now)
-                except Exception as e: self.hist_at = now + 60; self.log.warning("feishu history not synced: %s", str(e)[:200])
+                except Exception as e: self.hist_at = now + 60; self.log.warning("history not synced: %s", str(e)[:200])
             for guid, rec in list(self.st.items()):
                 if rec.get("skipped") or rec.get("closed") or now - rec.get("at", 0) > 30 * 86400 or now < rec.get("retry", 0): continue
                 try: self._sync(guid, rec, [t for t in tasks if self.of(rec, t)], label, ref, result, unplanned, now)
                 except Exception as e:
-                    rec["retry"] = now + (60 if "99991400" in str(e) or "frequency" in str(e) else 300); self._save(); self.log.warning("feishu task %s sync failed: %s", guid, str(e)[:200])
+                    rec["retry"] = now + (60 if "99991400" in str(e) or "frequency" in str(e) else 300); self._save(); self.log.warning("task %s sync failed: %s", guid, str(e)[:200])
 
     def _sync(self, guid, rec, ts, label, ref, result, unplanned, now):
         while rec.get("out"):
@@ -382,7 +382,7 @@ class FeishuTasks:
             for _, s, *_ in rows: c[s] = c.get(s, 0) + 1
             if want[0] == DOING: want = (DOING, (f"共 {len(rows)}：" + " ".join(f"{k}{c[k]}" for k in SUB_ORDER if c.get(k)))[:40])
             try: sub_ok = self.subs(guid, rec, rows)
-            except Exception as e: self.log.warning("feishu subtasks failed: %s", str(e)[:200])   # 清单写不上不耽误整条任务的状态，下一拍再补
+            except Exception as e: self.log.warning("subtasks failed: %s", str(e)[:200])   # 清单写不上不耽误整条任务的状态，下一拍再补
         told = None
         sig = "|".join(sorted(f"{t['id']}:{t['status']}:{t.get('turn') or 0}" for t in ts))
         if ts and want[0] != DOING and not live and not any(t.get("held") for t in ts) and rec.get("told") != sig:
@@ -391,7 +391,7 @@ class FeishuTasks:
             told = sig
         self.put_in_section(guid, rec, ts[0].get("project") if ts else "", now)
         try: self.show(guid, rec, ts)
-        except Exception as e: self.log.warning("feishu task line failed: %s", str(e)[:200])
+        except Exception as e: self.log.warning("task line failed: %s", str(e)[:200])
         if want[0] == DOING and rec.get("want") != list(want):   # 先标“正在执行”，步骤写不进去也不耽误状态
             self.status(guid, *want); rec["want"] = list(want); self._save()
         for i in range(0, len(texts), 20):
@@ -451,4 +451,4 @@ class Board:
                 self.call("+record-batch-update", "--json", json.dumps({"update_records": {self.recs[i]: todo[i] for i in part}}, ensure_ascii=False))
                 for i in part: self.sent[i] = todo[i]
         except Exception as e:
-            self.recs, self.next = None, now + 300; self.log.warning("feishu board not synced: %s", str(e)[:300])
+            self.recs, self.next = None, now + 300; self.log.warning("board not synced: %s", str(e)[:300])

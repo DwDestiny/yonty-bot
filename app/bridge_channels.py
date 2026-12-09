@@ -92,11 +92,11 @@ def wecom_send(cmd):
     with br.wecom_lock:
         p = br.wecom_proc
         if not p or p.poll() is not None:
-            br.log.warning("wecom gateway not running, drop %s", cmd.get("op")); return False
+            br.log.warning("gateway not running, drop %s", cmd.get("op")); return False
         try:
             p.stdin.write(json.dumps(cmd, ensure_ascii=False) + "\n"); p.stdin.flush()
         except Exception as e:
-            br.log.warning("wecom send failed: %s", e); return False
+            br.log.warning("gateway send failed: %s", e); return False
     return True   # 交给网关了；真正发没发出去看日志 wecom sent 行
 
 
@@ -155,15 +155,15 @@ def wecom_loop(stopping):
         for line in p.stdout:
             try: raw = json.loads(line)
             except Exception: continue
-            if raw.get("type") == "ready": br.log.info("wecom ready")
+            if raw.get("type") == "ready": br.log.info("gateway ready")
             elif raw.get("type") == "sent":
                 try: br.wecom_sent(raw)
-                except Exception: br.log.exception("bad wecom sent: %s", line[:300])
+                except Exception: br.log.exception("bad gateway sent: %s", line[:300])
             elif raw.get("type") == "message":
                 try: br.dispatch(br.wecom_event(raw))
-                except Exception: br.log.exception("bad wecom event: %s", line[:300])
+                except Exception: br.log.exception("bad gateway event: %s", line[:300])
         rc = p.wait()
-        br.log.warning("wecom gateway exited rc=%s", rc)
+        br.log.warning("gateway exited rc=%s", rc)
         stopping.wait(300 if rc == 3 else 10)
 
 
@@ -322,7 +322,7 @@ def ftask_loop(stopping):
     """单独一个线程写飞书：网络慢不拖住任务调度。"""
     while not stopping.wait(5):
         try: br.ftask_tick()
-        except Exception: br.log.exception("feishu task sync failed")
+        except Exception: br.log.exception("task sync failed")
 
 
 def feishu_task_loop(stopping):
@@ -333,7 +333,7 @@ def feishu_task_loop(stopping):
         try: ft.register()
         except Exception as e:
             why = re.sub(r"\d{6,}\w*", "", str(e))
-            if why != last: br.log.warning("feishu tasks not ready: %s", str(e)[:300]); last = why
+            if why != last: br.log.warning("tasks not ready: %s", str(e)[:300]); last = why
             stopping.wait(600); continue
         br.FT = ft
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
@@ -343,5 +343,5 @@ def feishu_task_loop(stopping):
             if not line.strip(): continue
             try: ft.on_event(json.loads(line))
             except Exception: br.log.exception("bad task event: %s", line[:300])
-        br.log.warning("feishu task events exited rc=%s", p.wait())
+        br.log.warning("task events exited rc=%s", p.wait())
         stopping.wait(120)
