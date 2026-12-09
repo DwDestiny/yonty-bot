@@ -124,6 +124,7 @@ class Cmds(Harness):
 
     def test_launch_failure_does_not_create_inbox_chain(self):
         """后台单元起不来按失败收：task_tick 不一代接一代地起“收件箱续办”。"""
+        self.e.meminfo(64, 60)
         x, ref = self.queued_chat('排队等额度', ('没被读的指令X',))
         def broken_launch(tid):
             self.t.update(tid, status='running', turn=(self.t.load(tid).get('turn') or 0) + 1, launching=True)
