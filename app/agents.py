@@ -13,11 +13,38 @@ import importlib.util
 
 
 def _load_permcaps():
-    """The capability catalog beside this file, loaded by path because instances are copied file trees rather than packages."""
+    """The capability catalog beside this file, loaded by path because instances are copied file trees rather than packages.
+    A copied or incomplete tree must not crash the hook entry before its fail-closed branch runs: the empty fallback maps no tool,
+    so real calls are denied instead of being let through."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
-    spec = importlib.util.spec_from_file_location("yb_permcaps_agents_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+    try:
+        spec = importlib.util.spec_from_file_location("yb_permcaps_agents_" + str(abs(hash(path))), path)
+        if spec is None or spec.loader is None or not os.path.isfile(path): raise ImportError(path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m
+    except Exception:
+        class MissingPermcaps:
+            INTERNAL_PLAN = "internal.plan"
+            SERVICE_CONTROL = "service.control"
+            SCOPE_EXPAND = "scope.expand"
+            CAPS_V1 = ()
+            HARNESS_NAMES = ()
+            CAPS_CATALOGS = {}
+            HARNESS_MAP = {}
+            HARNESS_MAP_EVIDENCE = {}
+            SCOPE_EXPAND_TOOLS = {}
+            INTERNAL_PLAN_TOOLS = ()
+            LEGACY_TOOL_CAPS = {}
+            LEGACY_INTERNAL_TOOLS = ()
+            def native_tool_map(self, harness): return {}
+            def capability_of(self, harness, native_tool): return ""
+            def event_capability(self, harness, native_tool): return ""
+            def mapping_state(self, harness, capability): return "none"
+            def _deny_capabilities(self, values): return []
+            def permission_rule(self, rule): return "", ""
+            def expand_caps(self, caps, catalog=None): return []
+            def translate_legacy_tools(self, tools, strict=False): return []
+        return MissingPermcaps()
 
 
 permcaps = _load_permcaps()
@@ -1884,6 +1911,8 @@ def _hooked_ids(log, tag):
 # ---------- Pi（pi.dev，接便宜的第三方模型当力工） ----------
 # Pi 的内置工具 → Claude 的工具名；参数名 path → file_path。默认只给这四个（--tools），别的工具不在表里一律拦。
 PI_TOOLS = permcaps.native_tool_map("pi")
+# Pi 启动参数的顺序是它的稳定操作面：bash 在最前，旧版本、文档和测试都按 bash,read,write,edit 认。
+PI_TOOLS = {name: PI_TOOLS[name] for name in ("bash", "read", "write", "edit") if name in PI_TOOLS}
 
 
 def pi_hook(stdin, env=None):
@@ -2093,6 +2122,9 @@ class PiStream:
 # ---------- Devin（Cognition 的 Devin CLI，本机跑，走 ACP） ----------
 # Devin 的原生工具名只经 permcaps 的能力映射归一；实例护栏仍吃 Claude 形状。配置 tools 不再是权限口子。
 DEVIN_TOOLS = permcaps.native_tool_map("devin")
+# 老 Devin 会话和既有安装里出现过小写 glob；真机工具清单没有这个名字，所以不进 permcaps 的证据映射，
+# 只在适配层当 find_file_by_name 的兼容别名收下，能力判定不变。
+if "find_file_by_name" in DEVIN_TOOLS: DEVIN_TOOLS["glob"] = DEVIN_TOOLS["find_file_by_name"]
 DEVIN_THOUGHTS = ("low", "medium", "high", "xhigh", "max")
 DEVIN_IMPORTS = ("cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud")
 
@@ -2284,6 +2316,7 @@ def devin_hook(stdin, env=None):
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
             tool = DEVIN_TOOLS.get(name, "")
             if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
+            if not capability and name == "glob": capability = permcaps.capability_of("devin", "find_file_by_name")
             if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(f"这个角色不能用 {tool}"); return dec
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit"):
