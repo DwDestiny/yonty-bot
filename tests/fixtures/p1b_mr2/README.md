@@ -37,9 +37,9 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 | `fs.write.file` | `Write` | 事件行；输入 `content`、`file_path` |
 | `fs.edit.file` | `Edit` | 事件行；输入 `file_path`、`old_string`、`new_string`（schema 另有 `replace_all`） |
 | `shell.exec` | `Bash` | 事件行；输入 `command`、`description` |
-| `web.fetch` | `WebFetch` | 工具清单；输入 `prompt`、`url`。没实际调用 |
-| `web.search` | `WebSearch` | 工具清单；输入 `query`。没实际调用 |
-| `internal.plan` | `TodoWrite` | 工具清单；输入 `todos` |
+| `web.fetch` | `WebFetch` | inventory_only：工具清单登记；输入 `prompt`、`url`。离线探针没实际调用 |
+| `web.search` | `WebSearch` | inventory_only：工具清单登记；输入 `query`。离线探针没实际调用 |
+| `internal.plan` | `TodoWrite` | inventory_only：工具清单登记；输入 `todos`。探针小任务没用计划工具 |
 | `agent.spawn` | `None` | 工具清单里没有 `Task`、`Agent` |
 
 ## Z2 · ZCode 运行时包（2026-12-09，同一个 0.18.0；没跑东西）
@@ -48,8 +48,8 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 | 能力 | 原生名 | 依据 |
 | --- | --- | --- |
-| `fs.search.content` | `Grep` | 注册着，元数据是只读；Z1 的会话没把它暴露出来，没有事件 |
-| `fs.search.path` | `Glob` | 注册着，元数据是只读；Z1 的会话没把它暴露出来，没有事件 |
+| `fs.search.content` | `Grep` | inventory_only：运行时包里注册着，元数据是只读；Z1 的会话没把它暴露出来，没有事件 |
+| `fs.search.path` | `Glob` | inventory_only：运行时包里注册着，元数据是只读；Z1 的会话没把它暴露出来，没有事件 |
 | `fs.read.notebook`、`fs.search.list`、`fs.edit.file_multi` | `None` | `NotebookRead`、`LS`、`MultiEdit` 整个包里都不出现 |
 | `fs.edit.notebook` | `None` | `NotebookEdit` 只在一张工具名字表里出现一次，没有注册 |
 
@@ -59,7 +59,7 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 - **会话清单里没有，不等于运行时没有。** `Grep`、`Glob` 就是例子：Z1 的 22 个工具里没有它们，包里却注册着。所以 `None` 的格子都另看了运行时包（Z2），不只凭 Z1 的清单。
 - Z1 记录来自开发沙箱里那个会话的配置，不是 yonty-bot 启动 ZCode 时的配置（`--mode yolo` 加实例写的 `.zcode/cli/config.json`）。换版本，或换了会改动工具清单的配置，要重探一次。
-- Z1 的清单里还有会话管理一类的工具（建会话、给别的会话发消息等）和 `AskUserQuestion`、`TodoRead`、进出的计划模式；运行时包里另有子智能体工具 `Agent`、`Task`。它们都没进映射表：映射表外的工具一律按未知拒绝。`agent.spawn` 是 `None`，前提是 yonty-bot 的配置关着子智能体（契约 §2.5“关/未接入”）。
+- Z1 的清单里还有会话管理一类的工具（建会话、给别的会话发消息等）和 `AskUserQuestion`、`TodoRead`、进出的计划模式；运行时包里另有子智能体工具 `Agent`、`Task`。它们都没进映射表：按契约，非 Claude harness 的默认范围和显式范围都把表外工具按未知拒绝；Claude 默认成员保持原行为，不由这条规则收窄。`agent.spawn` 是 `None`，前提是 yonty-bot 的配置关着子智能体（契约 §2.5“关/未接入”）。
 
 ## A1 · agy 探针（2026-12-09，agy 1.5.27）
 
@@ -67,7 +67,7 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 **看到的。** 实际调用是 `update_steps`、`write_file`、`read_file`、`edit_file`、`run_command`；`write_file/read_file/edit_file` 这三个别名出现在真实调用里，但不在 `init.tools` 清单里。清单里对应登记者还有 `view_file`、`write_to_file`、`replace_file_content`、`multi_replace_file_content`，以及 `grep_search`、`find_by_name`、`list_dir`、`notebook_edit`、`read_url_content`、`search_web`、`invoke_subagent`、`command_status`。
 
-**边界。** `init.tools` 只有名字，没有输入 schema；输入键只按真实调用记。登记了但本次没调用的相关工具写在 `inventory_only`，原因机器可读。两次提示都明确要求用 `grep_search/find_by_name/list_dir` 时，所选模型仍没有调用它们，并在回复里自称没有这些工具；所以搜索/列目录几格按官方 `init.tools` 和 A2 的运行时线索落定，不伪造调用事件。清单里还登记着浏览器自动化、MCP、消息/任务管理等工具，它们不在 v1 能力表里，仍按映射表外未知工具拒绝。
+**边界。** `init.tools` 只有名字，没有输入 schema；输入键只按真实调用记。登记了但本次没调用的相关工具写在 `inventory_only`，原因机器可读。两次提示都明确要求用 `grep_search/find_by_name/list_dir` 时，所选模型仍没有调用它们，并在回复里自称没有这些工具；所以搜索/列目录几格按官方 `init.tools` 和 A2 的运行时线索落定，不伪造调用事件。清单里还登记着浏览器自动化、MCP、消息/任务管理等工具，它们不在 v1 能力表里，也没进映射表；非 Claude harness 的范围判定按表外未知工具拒绝，Claude 默认成员保持原行为。
 
 ## A2 · agy 运行时查看（2026-12-09，同一个 1.5.27；没跑东西）
 
@@ -77,7 +77,7 @@ E8（design-p1b/contract.frozen.md §4.1）要求：映射表里 agy、Devin、Z
 
 **怎么取的。** 在一次性临时工作区里非交互跑本机已登录的 `devin` print 模式并导出 ATIF trajectory。工具清单和输入 schema 取 `agent.tool_definitions`，真实调用取 steps 里的 `tool_calls`。小任务是：列计划、写 `notes.txt`、读、编辑、用 `grep` 搜 `gamma`、按文件名查 `notes.txt`、跑一条 shell。工作区外的写入是空。
 
-**看到的。** 实际调用是 `todo_write`、`write`、`read`、`edit`、`grep`、`find_file_by_name`、`exec`。提示里说的是“glob 查文件”，模型实际用了 `find_file_by_name`；27 个工具定义里没有名为 `glob` 的工具。清单里有 `notebook_read`、`notebook_edit`、`webfetch`、`web_search`、`run_subagent`，这次没有调用（探针不联网），按工具定义落定；没调用的相关工具写在 `inventory_only`，原因机器可读。`request_scope` 和 `add_workspace_directory` 是扩大工作区边界的入口，不是文件读写；`browser_preview` 等浏览器入口、MCP 和会话/技能辅助工具不在 v1 能力表里，仍按未知工具拒绝。
+**看到的。** 实际调用是 `todo_write`、`write`、`read`、`edit`、`grep`、`find_file_by_name`、`exec`。提示里说的是“glob 查文件”，模型实际用了 `find_file_by_name`；27 个工具定义里没有名为 `glob` 的工具。清单里有 `notebook_read`、`notebook_edit`、`webfetch`、`web_search`、`run_subagent`，这次没有调用（探针不联网），按工具定义落定；没调用的相关工具写在 `inventory_only`，原因机器可读。`request_scope` 和 `add_workspace_directory` 是扩大工作区边界的入口，不是文件读写；`browser_preview` 等浏览器入口、MCP 和会话/技能辅助工具不在 v1 能力表里，也没进映射表；非 Claude harness 的范围判定按表外未知工具拒绝，Claude 默认成员保持原行为。
 
 ## A1/A2/D1 证据的边界
 

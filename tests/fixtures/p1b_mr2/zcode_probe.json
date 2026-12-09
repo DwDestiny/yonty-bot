@@ -273,5 +273,10 @@
   "model-io record: request.body.tools[].name/input_schema and response.toolCalls[].name/input",
   "runtime structured events: tool.call.started context.toolName"
  ],
- "workspace_writes_outside": []
+ "workspace_writes_outside": [],
+ "inventory_only": {
+  "WebFetch": "registered in request.body.tools; the offline probe did not call it, so there is no event row",
+  "WebSearch": "registered in request.body.tools; the offline probe did not call it, so there is no event row",
+  "TodoWrite": "registered in request.body.tools; the probe task did not need plan tracking, so there is no event row"
+ }
 }

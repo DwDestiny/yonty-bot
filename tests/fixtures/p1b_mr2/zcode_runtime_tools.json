@@ -42,5 +42,9 @@
   "NotebookEdit occurs once, in a list of tool names; there is no tool registration for it.",
   "Agent and Task are the subagent tool names in the runtime; whether they are exposed is left to the subagent feature switch."
  ],
- "workspace_writes_outside": []
+ "workspace_writes_outside": [],
+ "inventory_only": {
+  "Grep": "registered in the runtime package as a read-only tool; the Z1 session did not expose it, so there is no event row",
+  "Glob": "registered in the runtime package as a read-only tool; the Z1 session did not expose it, so there is no event row"
+ }
 }

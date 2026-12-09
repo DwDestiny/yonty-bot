@@ -54,8 +54,19 @@ PLACEHOLDERS = {"", "—", "-", "待核", "待定", "TBD", "TODO"}
 AGY_MUST = [("读", ("read_file", "view_file")), ("写", ("write_file", "write_to_file")),
             ("编辑", ("edit_file", "replace_file_content")), ("shell", ("run_command",)), ("内部计划", ("update_steps",))]
 DEVIN_MUST = ("read", "write", "edit", "exec", "grep")
-DEVIN_IF_SEEN = ("glob", "find_file_by_name", "todo_write")
-SEARCH_OR_WEB = re.compile(r"search|grep|glob|find|web|fetch|browse", re.I)
+# 主幕僚裁定（2026-12-09，MR2 审查后）：官方工具清单登记的名字可以作“这个名字存在”的证据，但归类必须标 inventory_only。
+# 每家映射表里的名字精确分成两份：有真实调用行的、只有清单登记的。两份都显式列全集，不写“有事件行或写个原因都算”的两可分支。
+EVENT_MAPPED_NAMES = {
+    "agy": ("update_steps", "write_file", "read_file", "edit_file", "run_command"),
+    "devin": ("todo_write", "write", "read", "edit", "grep", "find_file_by_name", "exec"),
+    "zcode": ("Write", "Read", "Edit", "Bash"),
+}
+INVENTORY_ONLY_MAPPED_NAMES = {
+    "agy": ("view_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "grep_search", "find_by_name",
+            "list_dir", "notebook_edit", "read_url_content", "search_web", "invoke_subagent", "command_status"),
+    "devin": ("notebook_read", "notebook_edit", "webfetch", "web_search", "run_subagent"),
+    "zcode": ("WebFetch", "WebSearch", "TodoWrite", "Grep", "Glob"),
+}
 PRIVATE = re.compile(r"/home/|/Users/|/root/|ubuntu|sess_[0-9a-f]"
                      r"|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[A-Za-z0-9_\-]{40,}")
 WORKSPACE = re.compile(r"^<[^<>]+>(?:/|$)")       # 脱敏后的临时工作区：<ws>/...
@@ -248,6 +259,25 @@ class PermCapsMR2(unittest.TestCase):
         return [(rel, rec) for rel, rec in self.records if str(rec["harness"]).strip().lower() == harness
                 and (evidence is None or str(rec["evidence"]).strip() == evidence)]
 
+    def assert_mapped_names_partition(self, harness):
+        """主幕僚裁定：映射表里的原生名精确分成“有事件行”和“inventory_only”两份，两份都按显式全集逐个核。"""
+        records = self.records_for(harness)
+        event_names = {x.lower() for x in EVENT_MAPPED_NAMES[harness]}
+        only_names = {x.lower() for x in INVENTORY_ONLY_MAPPED_NAMES[harness]}
+        self.assertFalse(event_names & only_names, f"验收表自身写错：{harness} 的名字同时放在事件行和 inventory_only 全集里")
+        lower_events = {str(row["native_tool"]).strip().lower() for _, row in self.events[harness]}
+        for name in sorted(event_names):
+            self.assertIn(name, lower_events, f"主幕僚裁定：{harness} 的 {name} 归为有事件行，夹具里就要逐字有对应行")
+        only = inventory_only_names(records)
+        self.assertEqual(only, only_names,
+                         f"主幕僚裁定：{harness} 的 inventory_only 全集必须逐字是 {sorted(only_names)}，不多不少")
+        by_cap = self.harness_row(harness)[0]
+        mapped = {n.lower() for value in by_cap.values() for n in cell_names(value)}
+        for name in sorted(only_names):
+            self.assertIn(name, mapped, f"主幕僚裁定：{harness} 的 inventory_only 名字 {name} 必须在映射表里")
+        self.assertEqual(mapped, event_names | only_names,
+                         f"主幕僚裁定：{harness} 映射表里的名字全集必须精确分成有事件行和 inventory_only 两份")
+
     # ---- 句 1：每家一份脱敏事件夹具，三列齐全 ----
     def test_each_harness_left_a_tool_event_fixture_with_three_columns(self):
         for harness in PROBED:
@@ -295,48 +325,23 @@ class PermCapsMR2(unittest.TestCase):
         rows = self.events["agy"]
         self.assertTrue(rows, "约定 §4 MR2 句 1/句 2：agy 没有工具事件夹具")
         names = {str(row["native_tool"]).strip() for _, row in rows}
-        lower_events = {n.lower() for n in names}
         for label, options in AGY_MUST:
             self.assertTrue(names & set(options), f"约定 §4 MR2 句 2：agy 夹具缺{label}（{' 或 '.join(options)}）")
         records = self.records_for("agy")
-        inventory = inventory_names(records)
-        self.assertTrue(inventory, "约定 §4 MR2 句 2：agy 没有探针记下的工具清单，核不了“若出现搜索/web 工具”")
-        # “出现搜索/web 工具”按 v1 能力表里的搜索/web 工具核：浏览器自动化等 v1 没有的宽工具不要求逐个点名。
-        # 清单登记了但探针没调用的，必须在 inventory_only 里机器可读地写明原因；不能只写在散文里，更不能悄悄没有行。
-        by_cap = self.harness_row("agy")[0]
-        only = inventory_only_names(records)
-        missing = []
-        for cap in ("fs.search.content", "fs.search.path", "fs.search.list", "web.fetch", "web.search"):
-            for tool in cell_names(by_cap.get(cap)):
-                low = tool.lower()
-                if low in inventory and low not in lower_events and low not in only:
-                    missing.append(f"{tool}（{cap}）")
-        self.assertEqual(missing, [], "约定 §4 MR2 句 2：agy 清单里的搜索/web 工具既没事件行，也没在 inventory_only 写明没调用的原因：" + "、".join(missing))
+        self.assertTrue(inventory_names(records), "约定 §4 MR2 句 2：agy 没有探针记下的工具清单，核不了官方登记名")
+        self.assert_mapped_names_partition("agy")
 
     # ---- 句 3：Devin ----
     def test_devin_fixture_covers_the_official_tool_names(self):
         rows = self.events["devin"]
         self.assertTrue(rows, "约定 §4 MR2 句 1/句 3：Devin 没有工具事件夹具")
         names = {str(row["native_tool"]).strip() for _, row in rows}
-        lower_events = {n.lower() for n in names}
         self.assertTrue(set(DEVIN_MUST) <= names, f"约定 §4 MR2 句 3：Devin 夹具缺 {'、'.join(sorted(set(DEVIN_MUST) - names))}")
         records = self.records_for("devin")
         inventory = inventory_names(records)
-        self.assertTrue(inventory, "约定 §4 MR2 句 3：Devin 没有探针记下的工具清单，核不了“若出现 glob/find_file_by_name/todo_write 或 web/browser”")
-        # glob/find_file_by_name/todo_write 是这个小任务点名要用的：清单里一旦有，就必须有真实调用行。
-        for name in DEVIN_IF_SEEN:
-            if name in inventory:
-                self.assertIn(name, lower_events, f"约定 §4 MR2 句 3：Devin 的工具清单里有 {name}，夹具要有对应行")
-        # web.fetch/web.search 不是这次无联网小任务能调用的；清单有而没调用时必须有机器可读原因。
-        by_cap = self.harness_row("devin")[0]
-        only = inventory_only_names(records)
-        missing = []
-        for cap in ("web.fetch", "web.search"):
-            for tool in cell_names(by_cap.get(cap)):
-                low = tool.lower()
-                if low in inventory and low not in lower_events and low not in only:
-                    missing.append(f"{tool}（{cap}）")
-        self.assertEqual(missing, [], "约定 §4 MR2 句 3：Devin 清单里的 web 工具既没事件行，也没在 inventory_only 写明没调用的原因：" + "、".join(missing))
+        self.assertTrue(inventory, "约定 §4 MR2 句 3：Devin 没有探针记下的工具清单，核不了官方登记名")
+        self.assertNotIn("glob", inventory, "D1 的工具定义里没有名为 glob 的工具；以后探针若有了，验收表要显式重审")
+        self.assert_mapped_names_partition("devin")
 
     # ---- 句 4：ZCode ----
     def test_zcode_fixture_covers_read_write_or_edit_shell_and_every_name_is_mapped(self):
@@ -351,6 +356,7 @@ class PermCapsMR2(unittest.TestCase):
         self.assertIn("fs.read.file", caps, "约定 §4 MR2 句 4：ZCode 夹具没有一次读")
         self.assertTrue(caps & {"fs.write.file", "fs.edit.file"}, "约定 §4 MR2 句 4：ZCode 夹具没有一次写或编辑")
         self.assertIn("shell.exec", caps, "约定 §4 MR2 句 4：ZCode 夹具没有一次 shell")
+        self.assert_mapped_names_partition("zcode")
 
     # ---- 句 5：工作区外无写入 ----
     def test_probe_log_shows_no_write_outside_the_workspace(self):
