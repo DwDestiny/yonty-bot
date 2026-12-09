@@ -1,0 +1,231 @@
+"""P1b MR1 的中立能力词表、harness 工具映射和旧工具名兼容翻译。
+
+Input:  app/permcaps.py（按文件路径加载）；纯数据和纯函数，不连任何服务
+Output: unittest 结果
+Pos:    tests/ 下按功能放的测试；逐条覆盖 contract.frozen.md §4 MR1 的七条行为句子
+"""
+import importlib.util
+import unittest
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1] / 'app'
+
+
+def load(name):
+    sp = importlib.util.spec_from_file_location('t_' + name, APP / (name + '.py'))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+
+
+P = load('permcaps')
+
+CAPS_V1 = [
+    'fs.read.file',
+    'fs.read.notebook',
+    'fs.search.content',
+    'fs.search.path',
+    'fs.search.list',
+    'fs.write.file',
+    'fs.edit.file',
+    'fs.edit.file_multi',
+    'fs.edit.notebook',
+    'shell.exec',
+    'web.fetch',
+    'web.search',
+    'agent.spawn',
+    'mcp.use',
+]
+
+
+class CapsCatalogTest(unittest.TestCase):
+    def test_caps_v1_exact_and_atomic(self):
+        self.assertEqual(list(P.CAPS_V1), CAPS_V1)
+        self.assertEqual(len(P.CAPS_V1), 14)
+        self.assertEqual(len(set(P.CAPS_V1)), len(P.CAPS_V1))
+        self.assertTrue(all(isinstance(cap, str) and cap for cap in P.CAPS_V1))
+        for group in P.CAP_INPUT_ALIASES:
+            self.assertNotIn(group, P.CAPS_V1)
+
+    def test_star_expands_to_frozen_catalog(self):
+        got = P.expand_caps('*', 'v1')
+        self.assertEqual(got, CAPS_V1)
+        for cap in ('web.fetch', 'web.search', 'agent.spawn', 'mcp.use'):
+            self.assertIn(cap, got)
+        with self.assertRaises(ValueError):
+            P.expand_caps('*', 'v0')
+
+    def test_expand_caps_keeps_explicit_order_and_rejects_non_atoms(self):
+        got = P.expand_caps(['shell.exec', 'fs.read.file', 'shell.exec'], 'v1')
+        self.assertEqual(got, ['shell.exec', 'fs.read.file'])
+        for bad in ('fs.read', 'fs.unknown', '', None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    P.expand_caps([bad], 'v1')
+
+    def test_input_aliases_expand_only_for_new_input(self):
+        self.assertEqual(P.expand_input_caps(['fs.read'], 'v1'), ['fs.read.file', 'fs.read.notebook'])
+        self.assertEqual(P.expand_input_caps(['fs.search'], 'v1'), ['fs.search.content', 'fs.search.path', 'fs.search.list'])
+        self.assertEqual(P.expand_input_caps(['fs.edit'], 'v1'), ['fs.edit.file', 'fs.edit.file_multi', 'fs.edit.notebook'])
+        with self.assertRaises(ValueError):
+            P.expand_input_caps(['mcp'], 'v1')
+
+
+EXPECTED_MAP = {
+    'claude': {
+        'fs.read.file': ('Read',),
+        'fs.read.notebook': ('NotebookRead',),
+        'fs.search.content': ('Grep',),
+        'fs.search.path': ('Glob',),
+        'fs.search.list': ('LS',),
+        'fs.write.file': ('Write',),
+        'fs.edit.file': ('Edit',),
+        'fs.edit.file_multi': ('MultiEdit',),
+        'fs.edit.notebook': ('NotebookEdit',),
+        'shell.exec': ('Bash',),
+        'web.fetch': ('WebFetch',),
+        'web.search': ('WebSearch',),
+        'agent.spawn': ('Task',),
+        'internal.plan': ('TodoWrite', 'ToolSearch'),
+    },
+    'agy': {
+        'fs.read.file': ('read_file', 'view_file'),
+        'fs.write.file': ('write_file', 'write_to_file'),
+        'fs.edit.file': ('edit_file', 'replace_file_content'),
+        'fs.edit.file_multi': ('multi_replace_file_content',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('run_command',),
+        'agent.spawn': None,
+        'internal.plan': ('update_steps', 'command_status'),
+    },
+    'devin': {
+        'fs.read.file': ('read',),
+        'fs.search.content': ('grep',),
+        'fs.search.path': ('glob', 'find_file_by_name'),
+        'fs.write.file': ('write',),
+        'fs.edit.file': ('edit',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('exec',),
+        'internal.plan': ('todo_write',),
+    },
+    'pi': {
+        'fs.read.file': ('read',),
+        'fs.read.notebook': None,
+        'fs.search.content': None,
+        'fs.search.path': None,
+        'fs.search.list': None,
+        'fs.write.file': ('write',),
+        'fs.edit.file': ('edit',),
+        'fs.edit.notebook': None,
+        'shell.exec': ('bash',),
+        'web.fetch': None,
+        'web.search': None,
+        'agent.spawn': None,
+        'internal.plan': None,
+    },
+    'zcode': {
+        'fs.read.file': ('Read',),
+        'fs.search.content': ('Grep',),
+        'fs.search.path': ('Glob',),
+        'fs.write.file': ('Write',),
+        'fs.edit.file': ('Edit',),
+        'shell.exec': ('Bash',),
+        'agent.spawn': None,
+    },
+}
+
+
+class HarnessMapTest(unittest.TestCase):
+    def test_map_covers_five_harnesses_and_matches_contract(self):
+        self.assertEqual(tuple(P.HARNESS_MAP), P.HARNESS_NAMES)
+        self.assertEqual(P.HARNESS_MAP, EXPECTED_MAP)
+        self.assertEqual(P.SCOPE_EXPAND_TOOLS, {'devin': ('request_scope',)})
+
+    def test_internal_plan_exact(self):
+        self.assertEqual(list(P.INTERNAL_PLAN_TOOLS), ['TodoWrite', 'ToolSearch', 'update_steps', 'command_status', 'todo_write'])
+        for harness, names in (
+                ('claude', ('TodoWrite', 'ToolSearch')),
+                ('agy', ('update_steps', 'command_status')),
+                ('devin', ('todo_write',))):
+            with self.subTest(harness=harness):
+                self.assertEqual(P.HARNESS_MAP[harness]['internal.plan'], names)
+        self.assertIsNone(P.HARNESS_MAP['pi']['internal.plan'])
+        self.assertNotIn('internal.plan', P.HARNESS_MAP['zcode'])
+
+    def test_every_native_tool_maps_to_one_capability(self):
+        for harness, row in P.HARNESS_MAP.items():
+            seen = {}
+            for cap, names in row.items():
+                if names is None: continue
+                self.assertIsInstance(names, tuple)
+                self.assertTrue(names)
+                self.assertEqual(len(set(names)), len(names))
+                for name in names:
+                    self.assertIsInstance(name, str)
+                    self.assertTrue(name)
+                    self.assertNotIn(name, seen, f'{harness}/{name} 归了两个能力')
+                    seen[name] = cap
+            self.assertEqual(P.reverse_map(harness), seen)
+
+    def test_capability_of_and_mapping_state(self):
+        self.assertEqual(P.capability_of('agy', 'read_file'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'view_file'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'multi_replace_file_content'), 'fs.edit.file_multi')
+        self.assertEqual(P.capability_of('devin', 'find_file_by_name'), 'fs.search.path')
+        self.assertEqual(P.capability_of('devin', 'todo_write'), 'internal.plan')
+        self.assertEqual(P.capability_of('pi', 'bash'), 'shell.exec')
+        self.assertEqual(P.capability_of('zcode', 'Read'), 'fs.read.file')
+        self.assertEqual(P.capability_of('agy', 'read_file2'), '')
+        self.assertEqual(P.capability_of('devin', 'request_scope'), 'scope.expand')
+        with self.assertRaises(ValueError):
+            P.capability_of('unknown-harness', 'read')
+        self.assertEqual(P.mapping_state('claude', 'web.fetch'), 'tools')
+        self.assertEqual(P.mapping_state('pi', 'web.fetch'), 'none')
+        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'unknown')
+        self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'unknown')
+
+
+class LegacyTranslationTest(unittest.TestCase):
+    def test_readonly_translation_exact(self):
+        got = P.translate_legacy_tools(['Read', 'Grep', 'Glob'])
+        self.assertEqual(got, ['fs.read.file', 'fs.search.content', 'fs.search.path'])
+        self.assertNotIn('fs.search.list', got)
+        self.assertNotIn('fs.read.notebook', got)
+
+    def test_execute_translation_exact(self):
+        got = P.translate_legacy_tools(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'])
+        self.assertEqual(got, ['fs.read.file', 'fs.search.content', 'fs.search.path', 'fs.edit.file', 'fs.write.file', 'shell.exec'])
+        for cap in ('fs.edit.file_multi', 'fs.edit.notebook', 'fs.search.list', 'fs.read.notebook'):
+            self.assertNotIn(cap, got)
+
+    def test_fine_grained_legacy_names_translate_only_when_explicit(self):
+        pairs = {
+            'LS': 'fs.search.list',
+            'NotebookRead': 'fs.read.notebook',
+            'MultiEdit': 'fs.edit.file_multi',
+            'NotebookEdit': 'fs.edit.notebook',
+        }
+        for tool, cap in pairs.items():
+            with self.subTest(tool=tool):
+                self.assertEqual(P.legacy_tool_cap(tool), cap)
+                self.assertEqual(P.translate_legacy_tools([tool]), [cap])
+        self.assertEqual(P.translate_legacy_tools(['Read']), ['fs.read.file'])
+
+    def test_other_legacy_names_and_order_translate_exactly(self):
+        tools = ['WebFetch', 'WebSearch', 'Task', 'Write', 'Edit', 'Bash']
+        self.assertEqual(P.translate_legacy_tools(tools), ['web.fetch', 'web.search', 'agent.spawn', 'fs.write.file', 'fs.edit.file', 'shell.exec'])
+        self.assertEqual(P.translate_legacy_tools(['Read', 'Read', 'Grep']), ['fs.read.file', 'fs.search.content'])
+
+    def test_internal_and_unknown_names_never_become_caps(self):
+        detail = P.translate_legacy_tools_detail(['TodoWrite', 'ToolSearch', 'Read2', 'fs.read'])
+        self.assertEqual(detail['caps'], [])
+        self.assertEqual(detail['internal'], ['TodoWrite', 'ToolSearch'])
+        self.assertEqual(detail['unknown'], ['Read2', 'fs.read'])
+        self.assertEqual(P.legacy_tool_cap('TodoWrite'), '')
+        self.assertEqual(P.legacy_tool_cap('Read2'), '')
+        self.assertEqual(P.translate_legacy_tools(['Read2']), [])
+        self.assertEqual(P.legacy_caps(['Read', 'Read2']), ['fs.read.file'])
+        with self.assertRaisesRegex(ValueError, 'Read2'):
+            P.translate_legacy_tools(['Read', 'Read2'], strict=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

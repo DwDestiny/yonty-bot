@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""成员权限的中立能力词表、五家 harness 的工具名映射和旧 Claude tools 兼容翻译。
+
+Input:  权限范围里的 caps 和 caps_catalog；人写新配置时用的能力别名；五家 harness 的原生工具名；旧 scope["tools"]
+Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、LEGACY_TOOL_CAPS；词表展开、原生工具归一和旧 tools 翻译函数
+Pos:    P1b 权限中立化的纯数据地基。词表字符串进状态文件后只能新增不能改名；本模块不做权限判定，也不读实例状态。
+        映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝
+"""
+
+CATALOG_V1 = "v1"
+
+# v1 的 14 个原子能力。顺序就是设计契约里的顺序；存储和展示都按它，别名组名不在其中。
+CAPS_V1 = (
+    "fs.read.file",
+    "fs.read.notebook",
+    "fs.search.content",
+    "fs.search.path",
+    "fs.search.list",
+    "fs.write.file",
+    "fs.edit.file",
+    "fs.edit.file_multi",
+    "fs.edit.notebook",
+    "shell.exec",
+    "web.fetch",
+    "web.search",
+    "agent.spawn",
+    "mcp.use",
+)
+
+# 人写新配置时可用的组名。它们只是输入别名：存进权限范围前必须展开成原子能力，旧 tools 翻译不经过这里。
+CAP_INPUT_ALIASES = {
+    "fs.read": ("fs.read.file", "fs.read.notebook"),
+    "fs.search": ("fs.search.content", "fs.search.path", "fs.search.list"),
+    "fs.edit": ("fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"),
+}
+
+CAPS_CATALOGS = {CATALOG_V1: CAPS_V1}
+
+INTERNAL_PLAN = "internal.plan"
+SERVICE_CONTROL = "service.control"
+SCOPE_EXPAND = "scope.expand"
+HARNESS_NAMES = ("claude", "agy", "devin", "pi", "zcode")
+
+# 能力 → 各家原生工具名。只放设计契约里已经确认或明确“先按”的名字；待核的格子不写键，
+# None 表示契约里写了 — 或关/未接入。mcp.use 不在这张精确名表里：Claude 的 mcp__* 是动态前缀，后续走专门判定。
+HARNESS_MAP = {
+    "claude": {
+        "fs.read.file": ("Read",),
+        "fs.read.notebook": ("NotebookRead",),
+        "fs.search.content": ("Grep",),
+        "fs.search.path": ("Glob",),
+        "fs.search.list": ("LS",),
+        "fs.write.file": ("Write",),
+        "fs.edit.file": ("Edit",),
+        "fs.edit.file_multi": ("MultiEdit",),
+        "fs.edit.notebook": ("NotebookEdit",),
+        "shell.exec": ("Bash",),
+        "web.fetch": ("WebFetch",),
+        "web.search": ("WebSearch",),
+        "agent.spawn": ("Task",),
+        INTERNAL_PLAN: ("TodoWrite", "ToolSearch"),
+    },
+    "agy": {
+        "fs.read.file": ("read_file", "view_file"),
+        "fs.write.file": ("write_file", "write_to_file"),
+        "fs.edit.file": ("edit_file", "replace_file_content"),
+        "fs.edit.file_multi": ("multi_replace_file_content",),
+        "fs.edit.notebook": None,
+        "shell.exec": ("run_command",),
+        "agent.spawn": None,
+        INTERNAL_PLAN: ("update_steps", "command_status"),
+    },
+    "devin": {
+        "fs.read.file": ("read",),
+        "fs.search.content": ("grep",),
+        "fs.search.path": ("glob", "find_file_by_name"),
+        "fs.write.file": ("write",),
+        "fs.edit.file": ("edit",),
+        "fs.edit.notebook": None,
+        "shell.exec": ("exec",),
+        INTERNAL_PLAN: ("todo_write",),
+    },
+    "pi": {
+        "fs.read.file": ("read",),
+        "fs.read.notebook": None,
+        "fs.search.content": None,
+        "fs.search.path": None,
+        "fs.search.list": None,
+        "fs.write.file": ("write",),
+        "fs.edit.file": ("edit",),
+        "fs.edit.notebook": None,
+        "shell.exec": ("bash",),
+        "web.fetch": None,
+        "web.search": None,
+        "agent.spawn": None,
+        INTERNAL_PLAN: None,
+    },
+    # ZCode 的读/搜索/写/编辑/shell 名是设计契约里“先按 Claude 名”的待真机核对行；MR2 用事件夹具复核后才能当最终事实。
+    "zcode": {
+        "fs.read.file": ("Read",),
+        "fs.search.content": ("Grep",),
+        "fs.search.path": ("Glob",),
+        "fs.write.file": ("Write",),
+        "fs.edit.file": ("Edit",),
+        "shell.exec": ("Bash",),
+        "agent.spawn": None,
+    },
+}
+
+# Devin 扩大工作区边界的请求不是一次文件读写，单独归一类决策；后续判定按请求目标路径展开，不在 caps 里出现。
+SCOPE_EXPAND_TOOLS = {"devin": ("request_scope",)}
+
+# 五家合在一起的 internal.plan 精确名表。名字相近但未登记的仍不是内部工具。
+INTERNAL_PLAN_TOOLS = tuple(dict.fromkeys(name for row in HARNESS_MAP.values() for name in (row.get(INTERNAL_PLAN) or ())))
+
+# 旧 Claude tools → 原子能力。只许等价或更窄：旧列表里没有的能力不能补；TodoWrite/ToolSearch 是内部计划工具，不进 caps。
+LEGACY_TOOL_CAPS = {
+    "Read": "fs.read.file",
+    "NotebookRead": "fs.read.notebook",
+    "Grep": "fs.search.content",
+    "Glob": "fs.search.path",
+    "LS": "fs.search.list",
+    "Write": "fs.write.file",
+    "Edit": "fs.edit.file",
+    "MultiEdit": "fs.edit.file_multi",
+    "NotebookEdit": "fs.edit.notebook",
+    "Bash": "shell.exec",
+    "WebFetch": "web.fetch",
+    "WebSearch": "web.search",
+    "Task": "agent.spawn",
+}
+LEGACY_INTERNAL_TOOLS = ("TodoWrite", "ToolSearch")
+
+
+def catalog_caps(catalog=CATALOG_V1):
+    """一个冻结词表版本的原子能力，按词表顺序返回新列表；版本未登记时报错。"""
+    key = str(catalog or "")
+    if key not in CAPS_CATALOGS:
+        raise ValueError(f"unknown caps catalog: {catalog!r}")
+    return list(CAPS_CATALOGS[key])
+
+
+def _expand_atoms(values, known):
+    out = []
+    for cap in values:
+        if not isinstance(cap, str) or cap not in known:
+            raise ValueError(f"unknown capability in catalog: {cap!r}")
+        if cap not in out: out.append(cap)
+    return out
+
+
+def expand_caps(caps, catalog=CATALOG_V1):
+    """权限范围里的 caps 展开成原子能力列表。`*` 只展开到指定冻结词表；数组按原顺序去重，别名和未登记能力都报错。"""
+    known = catalog_caps(catalog)
+    if caps == "*": return list(known)
+    if isinstance(caps, str) or caps is None:
+        raise ValueError("caps must be '*' or a sequence of atomic capabilities")
+    try: values = list(caps)
+    except TypeError:
+        raise ValueError("caps must be '*' or a sequence of atomic capabilities") from None
+    return _expand_atoms(values, known)
+
+
+def expand_input_caps(values, catalog=CATALOG_V1):
+    """人写新配置的能力或组名展开成原子能力。这个入口只用于新输入；旧 Claude tools 的兼容翻译另有入口。"""
+    known = catalog_caps(catalog)
+    if isinstance(values, str) or values is None:
+        raise ValueError("capability input must be a sequence")
+    try: items = list(values)
+    except TypeError:
+        raise ValueError("capability input must be a sequence") from None
+    atoms = []
+    for item in items:
+        atoms += CAP_INPUT_ALIASES.get(item, (item,))
+    return _expand_atoms(atoms, known)
+
+
+def legacy_tool_cap(tool):
+    """一个旧 Claude 工具名对应的原子能力；内部工具和未登记名字返回空串。空串表示没有 caps 项，不按任何 fs.* 猜。"""
+    return LEGACY_TOOL_CAPS.get(tool, "") if isinstance(tool, str) else ""
+
+
+def translate_legacy_tools_detail(tools):
+    """旧 tools 数组的翻译明细：caps 按旧数组顺序去重；TodoWrite/ToolSearch 进 internal；未登记名字进 unknown，不静默猜能力。"""
+    if isinstance(tools, str) or tools is None:
+        raise ValueError("legacy tools must be a sequence")
+    try: values = list(tools)
+    except TypeError:
+        raise ValueError("legacy tools must be a sequence") from None
+    caps, internal, unknown = [], [], []
+    for tool in values:
+        cap = legacy_tool_cap(tool)
+        if cap:
+            if cap not in caps: caps.append(cap)
+        elif tool in LEGACY_INTERNAL_TOOLS:
+            if tool not in internal: internal.append(tool)
+        else:
+            if tool not in unknown: unknown.append(tool)
+    return {"caps": caps, "internal": internal, "unknown": unknown}
+
+
+def translate_legacy_tools(tools, strict=False):
+    """旧 tools 数组翻成原子能力列表。默认把未登记名字留在翻译结果外（结果更窄）；strict=True 时遇到未登记名字报错。"""
+    detail = translate_legacy_tools_detail(tools)
+    if strict and detail["unknown"]:
+        raise ValueError("unknown legacy tools: " + ",".join(repr(x) for x in detail["unknown"]))
+    return list(detail["caps"])
+
+
+def legacy_caps(tools, strict=False):
+    """translate_legacy_tools 的短名入口。"""
+    return translate_legacy_tools(tools, strict=strict)
+
+
+def reverse_map(harness):
+    """一家的原生工具名 → 能力/内部决策。重复登记当场报错；未知 harness 名也报错。"""
+    if harness not in HARNESS_MAP:
+        raise ValueError(f"unknown harness: {harness!r}")
+    out = {}
+    for cap, names in HARNESS_MAP[harness].items():
+        for name in names or ():
+            if name in out:
+                raise ValueError(f"native tool maps to more than one capability: {harness}/{name}")
+            out[name] = cap
+    return out
+
+
+def capability_of(harness, native_tool):
+    """一个原生工具名归一成哪个能力/决策；映射表外返回空串。返回空串不是放行，调用方必须按未知工具拒绝。"""
+    if not isinstance(native_tool, str) or not native_tool: return ""
+    out = reverse_map(harness)
+    if native_tool in SCOPE_EXPAND_TOOLS.get(harness, ()): return SCOPE_EXPAND
+    return out.get(native_tool, "")
+
+
+def mapping_state(harness, capability):
+    """一格映射的状态：tools 有精确名、none 已确认没有/未接入、unknown 待核。未知 harness 报错。"""
+    if harness not in HARNESS_MAP:
+        raise ValueError(f"unknown harness: {harness!r}")
+    row = HARNESS_MAP[harness]
+    if capability not in row: return "unknown"
+    return "none" if row[capability] is None else "tools"
+
+
+__all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTERNAL_PLAN", "SERVICE_CONTROL", "SCOPE_EXPAND",
+           "HARNESS_NAMES", "HARNESS_MAP", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
+           "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
+           "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
+           "reverse_map", "capability_of", "mapping_state"]
