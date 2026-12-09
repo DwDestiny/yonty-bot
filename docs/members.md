@@ -157,7 +157,7 @@ Devin 成员可以开云端会话（默认关，`tasks.py member --do set --name
 - 下指令：`bridge_marks.member_instruct`，只对自己和子树成员的任务（含自己派出去的）；`inbox_add` 署成员名、`owner` 假、`upper` 真；`--release`、`--budget`、`--unlock-accept` 一律拒（发版只按 `--release` 这个参数认，不看正文）。叫回做完的任务（没写“原因: 需求变”这类）和主控转的指令一样记返工次数，连退两次自动升档，并提醒依赖它的在跑任务；不碰聊天请求（成员的话不算人回了）。
 - 触发器：创建者记成员（`owner` 假），任务按成员已获批的范围建（不再走“同事请求”）；`--to` 只能是自己、上级或（主负责人的上级是）主人；下级的结果不能直接发给主人：成员建、改下级时 `--to` 只能不写（按默认往上交），给下级挂触发器时发给主人也被拒；成员名目标记在记录的 `to_member`，服务现在的投递认不了成员名，结果仍按成员的 `to` 走，等 S3 回程接通。
 - 派活闸门按项目开：`state/projects.json` 的 `workflow` 写了用它（`内置` 或自己的工作流路径，`project --do set --workflow`，保存前做一次安全读取并写入逐级确认过的绝对路径，拒绝任何一级软链接、硬链接、实例运行态、私密路径、凭据路径和系统目录；写 `无` 是明确不要闸门），没写、空、空白或 `默认` 都用实例 `team.workflow` 当缺省，两处都没写才不设；没设时 `dispatch` 不要求先有方案，`plan` 只登记任务单（`save_plan(loose=True)`，不查版本、负责人、个数）。升级时还有没做完方案的项目写成 `内置`：它们继续用内置检查；其余未单设的项目按 `team.workflow` 缺省。
-- 验收：`projects.json` 的 `accept_agent`（`project --do set --accept-agent`），缺省或 config `tasks.accept_agent` 缺省 claude；实际验收按 `agents --do default --purpose accept` 选同时具备 `structured_output` 和 `no_tools` 的一家，派之前再核一遍。项目点名的那家没有声明 `no_tools` 时不派它、也不换成别家，验收记“未做”；有 `no_tools`、只是还没有结构化输出入口的，才沿缺省链降级并写明，装了 Claude 时仍回退 Claude。没有任何一家具备能力时验收同样明确记为“未做”，不算通过也不算验收失败。写验收测试文件的入口只有 Claude 有；别家的验收判断只走零工具单轮，写不出测试文件，也记“未做”。换人接手（`hand_over`）沿缺省链找下一家；带已批权限的成员任务不跨智能体。
+- 验收：`projects.json` 的 `accept_agent`（`project --do set --accept-agent`），缺省或 config `tasks.accept_agent` 缺省 claude；实际验收按 `agents --do default --purpose accept` 选同时具备 `structured_output` 和 `no_tools` 的一家，派之前再核一遍。项目点名的那家没有声明 `no_tools` 时不派它、也不换成别家，验收记“未做”；有 `no_tools`、只是还没有结构化输出入口的，才沿缺省链降级并写明，装了 Claude 时仍回退 Claude。没有任何一家具备能力时验收同样明确记为“未做”，不算通过也不算验收失败。写验收测试文件的入口只有 Claude 有；别家的验收判断只走零工具单轮，写不出测试文件，也记“未做”。换人接手（`hand_over`）沿缺省链找下一家接得住的；带权限的成员任务照交接链换家，权限跟成员走。
 
 ### 直达通道（5.0）
 

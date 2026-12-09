@@ -271,13 +271,20 @@ SWITCH_REASONS = ("EXPLICIT_AGENT", "AGENT_NOT_INSTALLED", "MODEL_UNAVAILABLE", 
                   "CAPABILITY_MISSING", "SHELL_BOUNDARY_UNSUPPORTED", "CLOUD_SCOPE_UNSUPPORTED")   # 换智能体被拒的全部原因码（P1b MR5）；权限按哪家批的不再是理由
 
 
-def note_switch_refusal(t, code, why="", nxt=""):
-    """换智能体被拒时记下的机器可读一笔：任务记录的 switch_refusal（原因码、想去的那家、原因）和决策日志。原因码不在 SWITCH_REASONS 里按 CAPABILITY_MISSING 记。"""
+def note_switch_refusal(t, code, why="", nxt="", now=False):
+    """换智能体被拒时记下的机器可读一笔：任务记录的 switch_refusal（原因码、想去的那家、原因）和决策日志。原因码不在 SWITCH_REASONS 里按 CAPABILITY_MISSING 记。
+    now：调用方已经拿着这个任务的锁（hand_over 在锁里挑下一家），走锁内部分。"""
     code = code if code in SWITCH_REASONS else "CAPABILITY_MISSING"
     if t and t.get("id"):
-        update(t["id"], switch_refusal={"code": code, "why": (why or "")[:300], "to": str(nxt or ""), "at": time.time()})
+        (update if not now else _update_now)(t["id"], switch_refusal={"code": code, "why": (why or "")[:300], "to": str(nxt or ""), "at": time.time()})
     decide(plabel("decision", "switch_refused"), task=ref(t) if t else "", to=str(nxt or ""), code=code, why=(why or "")[:300])
     return code
+
+
+def switch_refused(t, code, why, nxt="", now=False):
+    """换智能体被拒时说给主人的那句（P1b MR5）：原因后面带上机器可读的原因码，原因码同时记在任务和决策日志里。交接、/model、额度挪的拒绝都从这里出。
+    now：调用方已经拿着这个任务的锁。"""
+    return (why or "") + tr("model.switch_reason_code", code=note_switch_refusal(t, code, why, nxt, now=now))
 
 
 def agent_refusal_code(tk, name):
@@ -905,8 +912,7 @@ def hand_over(tid, why, out, text, ask=True):
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
     if no := may_switch_agent(first, why=why):   # 换不换家只问它：这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
-        note_switch_refusal(first, "EXPLICIT_AGENT", no)
-        raise RuntimeError(no)
+        raise RuntimeError(switch_refused(first, "EXPLICIT_AGENT", no))
     note, started = "", first.get("session_started")
     if ask and started:
         box = sandbox(first)
@@ -925,15 +931,18 @@ def hand_over(tid, why, out, text, ask=True):
             if last_ho.get("from") == cur0 and last_ho.get("to") == cur:
                 return first_prompt(t, t.get("base", ""), False)   # 它进锁前读到的还是交接前状态：这是并发重入，无害返回
             raise RuntimeError(tr("tasks.handover_already", agent=cur, why=why))
-        choice, tried, cur = handover_choice(t)
-        if not choice.get("ok"):
-            _update_now(tid, tried_agents=tried)
-            raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
-        nxt = choice["agent"]
-        if nxt not in tried: tried.append(nxt)
-        if block := may_switch_agent(t, nxt, why):
-            note_switch_refusal(t, "EXPLICIT_AGENT", block, nxt)
-            raise RuntimeError(block)
+        tried, refused = list(t.get("tried_agents") or []), ""
+        while True:   # 沿缺省链找下一家接得住的：接不住的（没装、规则装不下、带不上范围……）记下原因码，越过它再找
+            choice, tried, cur = handover_choice(dict(t, tried_agents=tried))
+            if not choice.get("ok"):
+                _update_now(tid, tried_agents=tried)
+                raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or "") + ("\n" + refused if refused else ""))
+            nxt = choice["agent"]
+            if nxt not in tried: tried.append(nxt)
+            if block := may_switch_agent(t, nxt, why): raise RuntimeError(switch_refused(t, "EXPLICIT_AGENT", block, nxt, now=True))
+            code, why_not = agents.switch_unfit(_me(), nxt, t)   # 换家只看能力（P1b MR5 的原因码）：接不住就越过它
+            if not why_not: break
+            refused = switch_refused(t, code, why_not, nxt, now=True)
         new_scope, scope_why, fid = refreeze_scope(t, nxt)   # 先冻结、后拆建工作树：冻结不了时任务还一点没动，范围也还在
         if scope_why:
             decide(plabel("decision", "scope_refreeze_failed"), task=ref(t), to=nxt, why=scope_why[:300])

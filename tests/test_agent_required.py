@@ -1,4 +1,4 @@
-"""点名智能体、权限不跨智能体、原子交接的结构性和并发测试。
+"""点名智能体不换家、权限跟成员走、原子交接的结构性和并发测试。
 Input: test_acc_noclaude_task.NoClaudeTask 的干净 PATH 夹具；仓库源码 AST
 Output: unittest 结果
 Pos: app/agents.py、app/tasks.py、app/tasks_run.py、app/tasks_quota.py、app/members.py 的回归测试

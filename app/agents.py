@@ -3614,6 +3614,64 @@ def unfit(tk, z, d, owner, ex):
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
             else "本机没装好" if not z.ready() else "")
 
+
+STREAM_JSON_FLAGS = ("--input-format", "--dangerously-skip-permissions", "--sandbox")   # 无头 stream-json 接法要的三个参数
+
+
+def shell_boundary_ok(cls, conf):
+    """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
+    整个进程在 bwrap 里的（Pi、ZCode）和 scoped 任务在沙箱里跑的 Claude：边界由沙箱给；stream-json 的 agy 和 Devin 的钩子能改写输入
+    （适配器上的 boxed 只说服务的验证、git 在沙箱里跑，不说这家自己的进程在不在沙箱里，所以按名字看）。
+    agy 的 ACP 应答只许 allow/reject，不能改写参数：先做 stream-json 硬边界预检（--help 里有没有无头接法要的参数），预检不过就不能接。"""
+    name = getattr(cls, "name", "")
+    if name in ("claude", "devin", "pi", "zcode"): return ""
+    if name == "agy" and (conf or {}).get("transport") == "acp":
+        rc, out, _tail, _tr = _cli_meta([cls(conf).bin(), "--help"], timeout=5, cap=8192)
+        if rc or any(flag not in out for flag in STREAM_JSON_FLAGS): return tr("agents.stream_json_unavailable")
+    return ""
+
+
+def scope_gap(cls, sc):
+    """这份权限范围里，这家没有对应原生工具的能力（映射表里确认没有的格子）。默认范围（caps 是 *）不算：各家都按能力缺口处理，不当权限拒绝；
+    待核的格子（没登记）也不算。"""
+    if sc.get("profile") == "default" or sc.get("caps") == "*": return []
+    caps = permcaps.expand_caps(sc["caps"], sc.get("caps_catalog")) if "caps" in sc else permcaps.translate_legacy_tools(sc.get("tools") or [])
+    return [c for c in caps if c in permcaps.CAPS_V1 and permcaps.mapping_state(cls.name, c) == "none"]
+
+
+def switch_unfit(tk, name, t):
+    """把任务 t 换给 name 这家，能力上的原因（P1b MR5）：返回 (原因码, 说给主人的话)。能换返回 ("", "")。
+    原因码只取 tasks.SWITCH_REASONS 里“这家是点名的”（EXPLICIT_AGENT）以外的 7 个，那一条由 tasks.may_switch_agent 判。交接、/model、额度挪都问这里：
+    没装、没配、没登录、更新没过、暂停是 AGENT_NOT_INSTALLED；没选模型是 MODEL_UNAVAILABLE；规则文件装不下是 RULES_TOO_LARGE；
+    要云端执行、云端带不上范围是 CLOUD_SCOPE_UNSUPPORTED；带着一份权限范围换家时，范围里这家没有对应工具的能力是 CAPABILITY_MISSING；
+    带读边界又要跑 shell、这家保证不了 shell 边界是 SHELL_BOUNDARY_UNSUPPORTED；在等人回话的成员对话轮、这家不能续接会话是 RESUME_UNSUPPORTED。
+    派活时的边界（unfit：谁点名都不放的那几条）成员任务在这里就问完了；不是成员的任务，unfit 剩下的几条都按能力缺口记。"""
+    cls = AGENTS.get(name)
+    info = profile(tk, name, probe=False) if cls else {"usable": False, "conf": {}}
+    conf, lang = info.get("conf") or {}, getattr(tk, "LANG", "zh")
+    label = info.get("label") or getattr(cls, "label", name)
+    if not cls or not conf: return tk.agent_refusal_code(tk, name), (refusal(info) if info.get("why") else tr("agents.not_configured", lang, name=name))
+    if why := paused(tk, name): return "AGENT_NOT_INSTALLED", f"{cls.label} {why}"
+    if not info.get("usable"): return tk.agent_refusal_code(tk, name), refusal(info)
+    no = lambda code, why: (code, tr("model.cannot_switch", lang, label=label, why=why))
+    if why := tk.rules_fit(name, t): return no("RULES_TOO_LARGE", why)
+    if t.get("member"):
+        if t.get("exec") == "cloud": return no("CLOUD_SCOPE_UNSUPPORTED", tr("model.cloud_member_unsupported", lang))
+    elif why := unfit(tk, cls(conf), t, True, t.get("exec")):
+        return no("CLOUD_SCOPE_UNSUPPORTED" if t.get("exec") == "cloud" else "CAPABILITY_MISSING", why)
+    # 带着一份权限范围换家（只为搭沙箱的空范围不算）：范围跟成员走，可这家得接得住这份范围
+    if tk.member_perm_scope(t) and t.get("scope"):
+        try: sc = tk.members._read_scope(tk._me(), t["scope"])
+        except ValueError: sc = None   # 旧范围读不出、形状不对：这里不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
+        if sc:
+            if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps="、".join(gap))
+            if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped"):
+                if why := shell_boundary_ok(cls, conf): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
+    if t.get("chat") and "resume" in missing_caps(cls, ("resume",), conf):
+        return "RESUME_UNSUPPORTED", tr("model.resume_unsupported", lang, label=label)
+    return "", ""
+
+
 def movable(tk, t, name="zcode"):
     """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条，只看边界。"""
     info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}

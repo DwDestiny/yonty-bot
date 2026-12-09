@@ -106,9 +106,8 @@ def to_agent(tid, name="zcode"):
     t = tk.load(tid)
     why = agents.movable(tk._me(), t, name)
     if why: return why
-    if block := tk.may_switch_agent(t, name):   # 不许换：原因码记在任务上（P1b MR5，只取 SWITCH_REASONS）
-        tk.note_switch_refusal(t, "EXPLICIT_AGENT", block, name)
-        return block
+    if block := tk.may_switch_agent(t, name):   # 不许换：原因码记在任务上，也跟着回执给主人（P1b MR5，只取 SWITCH_REASONS）
+        return tk.switch_refused(t, "EXPLICIT_AGENT", block, name)
     if t["status"] != "approved": return "不在排队"
     if tk.alive(t):
         tk.stop(t)

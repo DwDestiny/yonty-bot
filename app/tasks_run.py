@@ -73,10 +73,6 @@ def set_runtime(layer, who, why, **kv):
     return tk.runtime(layer)
 
 
-def refused(t, new_ag, code, why):
-    """/model 换不了时：在任务上记下机器可读的原因码（只取 tasks.SWITCH_REASONS 里的），返回说给主人的原因。"""
-    tk.note_switch_refusal(t, code, why, new_ag)
-    return why
 
 
 def retier(tid, who, why, agent=None, model=None, effort=None):
@@ -99,25 +95,23 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     if new_ag is not None and new_ag != (t.get("agent") or "claude"):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
         canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
-        if req_err: return refused(t, new_ag, tk.agent_refusal_code(tk._me(), new_ag), req_err)
+        if req_err: return tk.switch_refused(t, tk.agent_refusal_code(tk._me(), new_ag), req_err, new_ag)
         new_ag = canon
-        if block := tk.may_switch_agent(t, new_ag, named=True): return refused(t, new_ag, "EXPLICIT_AGENT", block)   # /model 是有人点的下一家：只有“这家是点名的”拦它
-        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端……）
-            cls = agents.AGENTS.get(new_ag)
-            info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
-            conf = info.get("conf") or {}
-            if not cls or not conf: return refused(t, new_ag, tk.agent_refusal_code(tk._me(), new_ag), agents.refusal(info) if info.get("why") else f"没配 {new_ag}")
+        if block := tk.may_switch_agent(t, new_ag, named=True): return tk.switch_refused(t, "EXPLICIT_AGENT", block, new_ag)   # /model 是有人点的下一家：只有“这家是点名的”拦它
+        if new_ag != "claude":   # 换家只看能力（P1b MR5 的原因码：没装、没选模型、规则装不下、带不上范围、shell 边界、续接……）
+            code, why_not = agents.switch_unfit(tk._me(), new_ag, t)
+            if why_not: return tk.switch_refused(t, code, why_not, new_ag)
+            info = agents.profile(tk._me(), new_ag, probe=False)
             if model and model != (info.get("model") or ""):
-                return refused(t, new_ag, "MODEL_UNAVAILABLE", f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。")
-            why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
-            if why_not: return refused(t, new_ag, "RULES_TOO_LARGE" if tk.rules_fit(new_ag, t) else "CLOUD_SCOPE_UNSUPPORTED" if t.get("exec") == "cloud" else "CAPABILITY_MISSING", f"不能换给 {new_ag}：{why_not}")
+                return tk.switch_refused(t, "MODEL_UNAVAILABLE", f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。", new_ag)
+            conf = info.get("conf") or {}
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
         kv.update(agent="" if new_ag == "claude" else new_ag, agent_req=new_ag, agent_auto=False, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)   # 换智能体是有人点的：定下来的
         if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
         if new_ag != "claude" and effort is None and not t.get("effort") and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
         new_scope, scope_why, fid = tk.refreeze_scope(t, new_ag, "model")   # 换家不清范围：按成员重新冻结同一份，冻结不了就不换
-        if scope_why: return refused(t, new_ag, "CAPABILITY_MISSING", tk.tr("tasks.model_scope_failed", why=scope_why))
+        if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.model_scope_failed", why=scope_why), new_ag)
         if new_scope: kv.update(scope=new_scope, scope_freeze=fid)
     if not kv: return "要写换成什么"
     tk.update(tid, forced=True, **kv)

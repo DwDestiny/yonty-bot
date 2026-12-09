@@ -455,7 +455,8 @@ AGENT_ENTRIES = {
     ("members.py", "fire"): "rules_fit",                         # 触发器、定时、webhook、直达对话、PR 评审：建任务用的就是核对的那份字段，装不下就不建
     ("members.py", "agent_block"): "rules_fit",
     ("scheduler.py", "fire"): "task_agent_unfit",                # 老定时任务直接建一条任务的那条
-    ("tasks_run.py", "retier"): "unfit",                         # /model 短名#N agy、task --do 换模型
+    ("tasks_run.py", "retier"): "switch_unfit",                  # /model 短名#N agy、task --do 换模型：带着范围换家，原因码在 agents.switch_unfit
+    ("agents.py", "switch_unfit"): "unfit",                      # 换家的能力原因（P1b MR5 的原因码）：边界照旧问 unfit，再看范围、shell 边界、续接
     ("tasks_quota.py", "to_agent"): "movable",                   # 额度不够挪给别家
     ("agents.py", "movable"): "unfit",
     ("agents.py", "pick"): "unfit",                              # 派活时选智能体
@@ -563,7 +564,7 @@ class AgentEntries(unittest.TestCase):
 
     def test_registry_count_is_pinned(self):
         """登记表的条数钉住：报告、文档里写的数跟这里对得上（复审时作者报 21 条、实际 20 条）。"""
-        self.assertEqual(len(AGENT_ENTRIES), 25, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
+        self.assertEqual(len(AGENT_ENTRIES), 26, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
         self.assertEqual(len(set(AGENT_ENTRIES)), len(AGENT_ENTRIES))
 
     def test_check_and_start_read_one_launch_input(self):
