@@ -46,7 +46,20 @@ class FeishuChannel(Channel):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
     def loops(self):
-        return [getattr(self.host, "feishu_loop")] if getattr(self.host, "FEISHU_ON", False) else []
+        """飞书收事件的常驻线程：收消息；开了飞书任务（feishu_tasks）再收任务事件。"""
+        host = self.host
+        if not getattr(host, "FEISHU_ON", False): return []
+        out = [host.feishu_loop]
+        if getattr(host, "TASKS_ON", False) and ((getattr(host, "CFG", {}) or {}).get("feishu_tasks") or {}).get("enabled"): out.append(host.feishu_task_loop)
+        return out
+
+    def extras(self):
+        """只飞书有的功能的常驻线程：旁听（不带停止事件）、卡片按钮回调、菜单点击。"""
+        host = self.host
+        if not getattr(host, "FEISHU_ON", False): return []
+        out = [(host.ambient_loop, False)] if host.AMB["enabled"] else []
+        if self.cfg.get("cards", True): out += [(host.card_loop, True), (host.menu_loop, True)]
+        return out
 
     def normalize(self, raw):
         if raw is None: return None

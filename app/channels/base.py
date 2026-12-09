@@ -112,6 +112,11 @@ class Channel:
 
     # 生命周期
     def loops(self):
+        """收事件的常驻线程：main() 统一起，每个带停止事件 (stopping,)。不起的渠道返回空。"""
+        return []
+
+    def extras(self):
+        """只这个渠道有的功能的常驻线程：每项 (函数, 带不带停止事件)。核心只问有没有，不按渠道名分支。"""
         return []
 
     # 收

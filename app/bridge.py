@@ -5,7 +5,7 @@ Input:  同目录 config.json；飞书：lark-cli event consume im.message.recei
         企微：wecom_gateway.mjs（官方 SDK 长连接）的 NDJSON 事件流
 Output: 用机器人身份回复原消息；会话映射 state/sessions.json；这一轮用办事命令（tasks.py handoff/instruct/task…）和 tasks.py do 交来的记录、标记块 state/turn_marks/；日志 logs/bridge.log
 Pos:    实例目录里唯一的服务进程，由 systemd 用户服务或 launchd 常驻
-结构:   每个渠道一个收消息线程（各自断线重连，互不影响）-> dispatch（统一的事件格式）-> 按会话排队 -> run_claude
+结构:   每个渠道一个收消息线程（渠道声明、channels.start 统一起，各自断线重连，互不影响）-> dispatch（统一的事件格式）-> 按会话排队 -> run_claude
         -> 按 ev["channel"] 调对应渠道的回复函数。所有渠道共用同一套 Claude 参数、守则和开场白，缓存前缀跨渠道共享；
         渠道差异只出现在每条消息开头的消息头里。
 功能:   私聊全收；群里只收 @ 机器人的；旁听白名单群（飞书，主人在群里发 “@机器人 /listen on|off” 开关）不 @ 也读，由 Claude 决定插不插话
@@ -443,7 +443,7 @@ BOARD = None
 
 
 def main():
-    """每个渠道一个线程，各自断线重连；一个渠道挂了不影响另一个，也不打断正在跑的 Claude。"""
+    """每个渠道一个线程，各自断线重连（由渠道声明、channels.start 统一起）；一个渠道挂了不影响另一个，也不打断正在跑的 Claude。"""
     if FAKE_ON and CHANNELS_PROBLEM:
         log.error("%s", CHANNELS_PROBLEM)
         sys.exit(CHANNELS_PROBLEM)
@@ -453,11 +453,7 @@ def main():
         for p in [feishu_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
-    loops = []
-    if not FAKE_ON:
-        if FEISHU_ON: loops.append(feishu_loop)   # 飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
-        if WECOM["enabled"]: loops.append(wecom_loop)
-        if FEISHU_ON and TASKS_ON and (CFG.get("feishu_tasks") or {}).get("enabled"): loops.append(feishu_task_loop)
+    loops = [] if FAKE_ON else channels.loops()   # 各渠道收事件的线程由渠道声明（app/channels/）；飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
     if not loops and not FAKE_ON: sys.exit("config.json 里没有启用任何渠道")
     if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线；5.0：每个项目定主负责人、成员补档案字段。都在起渠道线程之前做：第一条消息进来时路由和闸门看到的就是迁移后的
         try:
@@ -469,12 +465,7 @@ def main():
             interrupted = tasks._mod("perms").recover_interrupted(tasks._me())
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
         except Exception: log.exception("interrupted permission recovery failed")
-    for f in loops: threading.Thread(target=f, args=(stopping,), daemon=True).start()
-    if not FAKE_ON and FEISHU_ON and AMB["enabled"]:
-        threading.Thread(target=ambient_loop, daemon=True).start()
-    if not FAKE_ON and FEISHU_ON and CHANNELS.get("feishu", {}).get("cards", True):   # 4.1：卡片按钮回调；收不到就照旧发文字
-        threading.Thread(target=card_loop, args=(stopping,), daemon=True).start()
-        threading.Thread(target=menu_loop, args=(stopping,), daemon=True).start()   # 5.0：菜单点击；没在开发者后台订阅就一直收不到，文字命令照用
+    channels.start(stopping)   # 各渠道的常驻线程：收事件，和只这个渠道有的功能（飞书的旁听、卡片按钮回调、菜单点击）
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()

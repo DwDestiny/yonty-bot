@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/start/text_of/label、DEFAULT_CHANNEL
+Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/text_of/label、DEFAULT_CHANNEL
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -113,14 +113,29 @@ def enabled():
     return out
 
 
+def _on():
+    """开了的渠道名。假 IM 实例整个进程只走假传输：一个真渠道的线程都不起。"""
+    return set() if getattr(_host(), "FAKE_ON", False) else {ch.name for ch in enabled()}
+
+
+def loops():
+    """开了的渠道要起的收事件循环，按登记表的顺序（不按配置里写的先后）：启动日志写渠道、“一个渠道都没开”的检查都看它。"""
+    on = _on()
+    return [fn for name in CHANNELS if name in on for fn in get(name).loops()]
+
+
 def start(stopping):
-    """起各开了的渠道声明的常驻线程。MR1 不把 main 换到这里；这个入口先给后续合并请求用。"""
-    threads = []
-    for ch in enabled():
-        for fn in ch.loops():
-            t = threading.Thread(target=fn, args=(stopping,), daemon=True)
-            t.start()
-            threads.append(t)
+    """起各开了的渠道声明的常驻线程，替换 main() 里按渠道名逐个 if 的那段：先各渠道收事件的（带停止事件），
+    再只这个渠道有的功能（旁听、卡片回调、菜单；带不带停止事件由渠道说）。返回起了的线程。"""
+    on, threads = _on(), []
+    def run(fn, args):
+        t = threading.Thread(target=fn, args=args, daemon=True)
+        t.start()
+        return t
+    for name in CHANNELS:
+        if name in on: threads += [run(fn, (stopping,)) for fn in get(name).loops()]
+    for name in CHANNELS:
+        if name in on: threads += [run(fn, (stopping,) if stop else ()) for fn, stop in get(name).extras()]
     return threads
 
 
