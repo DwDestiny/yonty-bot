@@ -322,7 +322,7 @@ class RedoTest(Base):
         self.assertEqual(comparable_old, comparable_before, '旧节点别的没变')
         self.assertEqual(len(self.e.streams), nstreams, '重做不经过模型')
 
-    def test_redo_first_prompt_carries_live_adds_and_the_previous_report_but_not_service_or_material_rows(self):
+    def test_redo_first_prompt_carries_live_adds_and_the_prior_report_but_not_service_or_material_rows(self):
         """句 7：第一条提示带旧节点没作废、没转走的 adds（逐字）、“重做自 短名#N”、上一份报告的结论行和不超过 600 字摘录；不带恢复类、材料类。"""
         root, node = self.command_order_fixture()
         keep, voided, moved = '追加：错误提示改成中文', '作废：别动按钮', '转走：这句去别的任务'
