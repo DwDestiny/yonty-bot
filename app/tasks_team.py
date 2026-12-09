@@ -9,7 +9,7 @@ import json, os, re, shlex, time
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "record_text", "things_of", "resolve_thing", "thing_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
 
 
 def roles():
@@ -189,6 +189,18 @@ def thing_busy(t, pool=None):
                 tk.event(x["id"], "question", f"（提醒）{tk.ref(x)} 等回复 {int((now - since) // 60)} 分钟了，同一件事排队的 {tk.ref(t)} 先跑了。"
                                            "还要它接着干就回答它的问题；不要了就取消。")
     return busy
+
+
+def member_busy(t, pool=None):
+    """这个成员手上已有一件活：同一时刻只接一件。thing_busy 只管同一仓库同一件事；成员自己的串行名额另算。
+    running/waiting 一定占着；approved 按创建先后占着，免得两件排队的互相把对方挡住。"""
+    if not t.get("member"): return False
+    mine = t.get("created") or t.get("id") or 0
+    for x in tk.all_tasks() if pool is None else pool:
+        if x["id"] == t["id"] or x.get("member") != t.get("member"): continue
+        if x.get("status") in ("running", "waiting"): return True
+        if x.get("status") == "approved" and (x.get("created") or x.get("id") or 0) < mine: return True
+    return False
 
 
 def verify_outside(cmd, repo):
