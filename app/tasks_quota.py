@@ -373,7 +373,7 @@ def owner_progress_text(t):
     """主人只问进度时的直接回答：任务状态加最近一条进展；没有进展就如实说。"""
     evs = tk.events(t["id"])
     prog = [e for e in evs if e["kind"] == "progress"]
-    state = tk.LABEL.get(t["status"], t["status"])
+    state = tk.tr("owner.progress.pending_state") if t["status"] == "pending" else tk.LABEL.get(t["status"], t["status"])
     if t["status"] == "approved" and t.get("wait_why"): state += f"（{t['wait_why']}）"
     detail = prog[-1]["text"][:300] if prog else tk.tr("owner.progress.none")
     return tk.tr("owner.progress", ref=tk.ref(t), state=state, progress=detail)
