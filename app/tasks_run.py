@@ -1,4 +1,4 @@
-"""后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收；收尾时把被拦的操作分清是隐私规则拦的还是权限范围拦的。
+"""后台运行：换智能体和模型、压缩、派活前检查、起任务进程、跑一轮、独立验收；收尾时把被拦的操作分清是隐私规则拦的还是权限范围拦的；开工提示里写明这一轮带的附件在工作树里的位置（attach_prompt）。
 开工第一件事：成员任务的成员已退场、成员表读坏（tasks.scope_owner_gone）就按失败交回，不补范围、不起进程；成员表里没有记录的名字照原行为走。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
@@ -10,7 +10,15 @@ import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+
+
+def attach_prompt(t):
+    """开工提示里的附件行：任务记的附件服务拷进了工作树，就写明路径（沙箱里只看得到工作树，实例 inbox 里的那份看不到）。
+    附件是这一轮消息带的材料，不是指令。没有附件返回空串。"""
+    paths, bad = tk.attach_stage(t)
+    if not paths and not bad: return ""
+    return tk.tr("files.prompt", paths="、".join(paths)) + ("\n" + "、".join(tk.tr("files.gone", name=n) for n in bad) if bad else "")
 
 
 def skillhub_notices(tid, alerts):
@@ -911,6 +919,7 @@ def _run(tid):
             (prompt, resume, fork), items = saved, tk.inbox_take(tid)
             if items: prompt += "\n\n" + tk.format_inbox(items)
             tk.update(tid, next_prompt=None)
+            if note := tk.attach_prompt(t): prompt += "\n\n" + note
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
@@ -924,6 +933,7 @@ def _run(tid):
             # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上
             tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0))
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
+            if note := tk.attach_prompt(tk.load(tid)): prompt += "\n\n" + note   # 这一轮消息带的附件在工作树里的位置
             if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
             if early: prompt += "\n\n" + tk.format_inbox(early)
@@ -932,6 +942,7 @@ def _run(tid):
             items = tk.inbox_take(tid)
             prompt, resume = (tk.format_inbox(items) if items else "[追加指令] 继续，把没做完的做完。"), True
             if box := tk.mail_prompt(t, mail): prompt += "\n\n" + box
+            if note := tk.attach_prompt(t): prompt += "\n\n" + note
             if t.get("bump") and tk.next_tier(t):   # 验证命令过了、上级看了还是不行：换高一档接手
                 why, fork = t["bump"], ""
                 last = next((e["text"] for e in reversed(tk.events(tid)) if e["kind"] == "done"), "")

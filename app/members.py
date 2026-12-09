@@ -2222,13 +2222,22 @@ def _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem):
     return None
 
 
+def _attach(tk, tid, files):
+    """这一轮带的附件记到任务上（attachments）：每一段开工服务按它拷进工作树（tasks.attach_stage），写进任务提示。"""
+    if not files: return
+    tk.update(tid, _touch=False, attachments=list(dict.fromkeys((tk.load(tid).get("attachments") or []) + files)))
+    tk.attach_stage(tk.load(tid))   # 在跑的任务工作树已经在了：现在就拷进去，成员取这条指令时文件已经在；还没开工的等开工那一步（attach_stage 自己看工作树在不在）
+
+
 def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title="", need="", goal_title="", handoff=False):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
     gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
     boxed（留言，成员闲着：存进成员自己的留言箱，下次开工带上，不叫醒、不起新一轮）。留言只有 wake=True 才会在成员闲着时起新一轮。
     kind=指令 时署名是发话的人、owner 照 ev（只有主人私聊亲口说的才带主人身份）；kind=留言 署名 who，不带主人身份（主控的协调留言走这条）。
-    对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。name 是成员的键（路由、记录里存的都是键）；回给人看的名字现取。"""
+    对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。name 是成员的键（路由、记录里存的都是键）；回给人看的名字现取。
+    这一轮带的附件记到任务上（_attach：attachments），开工时服务拷进工作树（tasks.attach_stage），原话下面一行写它在工作树里的位置；
+    主人私聊里的附件只给主人私聊发起的任务，别的会话发起的不带、写明没带。"""
     m = get(tk, name)
     shown = name_of(tk, name)
     if not m or m.get("status") != "active": return "gone", None, f"成员 {shown} 不在岗"
@@ -2239,7 +2248,10 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
-    body = text if not files else text + "\n（附件已存到本机：" + "、".join(files) + "）"   # 附件另起一行，原话一个字不动
+    keep = [f for f in files if (ev.get("owner") and ev.get("chat_type") == "p2p") or not tk.attach_private(f)]   # 主人私聊里的附件只给主人私聊发起的任务
+    held = [f for f in files if f not in keep]
+    body = text + ("\n" + tk.tr("files.task_line", dir=tk.tr("files.dir"), names="、".join(os.path.basename(f) for f in keep)) if keep else "") \
+        + ("\n" + tk.tr("files.private_withheld", names="、".join(os.path.basename(f) for f in held)) if held else "")   # 附件另起一行，原话一个字不动；路径是开工时拷进工作树的位置
     if idem:
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
@@ -2265,6 +2277,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "")
+        _attach(tk, t["id"], keep)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide("直达", member=name, task=tk.ref(t), why=f"写进收件箱 i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
@@ -2279,6 +2292,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else "")
+        _attach(tk, x["id"], keep)
         tk.update(x["id"], status="approved")
         tk.decide("直达", member=name, task=tk.ref(x), why=f"接着最近的对话任务，i{n}")
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
@@ -2294,7 +2308,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             if bad: return "unusable", None, tk.title_error(bad)
         root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy")
     work_title = goal_title if handoff else ""
-    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text}
+    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
     if root: extra["tree"] = {"parent": root["id"]}
     if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
     t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)

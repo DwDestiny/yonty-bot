@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的。新增的测试做�
 """
 import json
 import os
+import pathlib
 import sys
 import time
 import types
@@ -326,10 +327,61 @@ class DeliverTest(Base):
         self.assertEqual(len([i for i in self.t.inbox_items(t['id']) if i['text'] == '原话 IDEM-1']), 1)
         self.assertEqual(len(self.mine()), 1)
 
+    def attach(self, name, private=False):
+        """实例 inbox（主人私聊的在 inbox/private/）里摆一个附件，返回路径。"""
+        d = self.e.inst / 'inbox' / ('private' if private else ''); d.mkdir(parents=True, exist_ok=True)
+        f = d / name; f.write_bytes(b'ATTACH-' + name.encode()); return str(f)
+
+    def plain_run(self, t):
+        """走真的开工流程（不套沙箱、假模型），返回发给模型的第一段提示。"""
+        self.e.respond = None; os.environ['FAKE_MODE'] = 'plain'; self.addCleanup(os.environ.pop, 'FAKE_MODE', None)
+        self.t.update(t['id'], status='running', turn=1)
+        self.t.run(t['id'])
+        return json.loads((self.e.fake_state / 'call0.json').read_text())['prompt']
+
     def test_attachments_go_on_their_own_line_words_untouched(self):
-        st, t, _ = self.M.deliver(self.me, 'Max', '看这张图', self.ev(message_id='om_x2', files=['/tmp/a.png', '/tmp/b.png']))
+        """附件另起一行写它在任务工作树里的位置（沙箱里只看得到工作树），原话一个字不动；附件记到任务上。"""
+        a, b = self.attach('a.png'), self.attach('b.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '看这张图', self.ev(message_id='om_x2', files=[a, b]))
         own = [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]
-        self.assertEqual(own['text'], '看这张图\n（附件已存到本机：/tmp/a.png、/tmp/b.png）')
+        self.assertEqual(own['text'], '看这张图\n（附件在工作树的 _tmp/附件/ 下：a.png、b.png）')
+        self.assertEqual([a, b], self.t.load(t['id'])['attachments'])
+
+    def test_attachments_are_copied_into_the_worktree_and_named_in_the_first_prompt(self):
+        """开工时服务把这一轮带的附件拷进任务工作树的 _tmp/附件/，第一条提示写明路径；实例 inbox 一点不动。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照这个图做', self.ev(message_id='om_x3', files=[a]))
+        prompt = self.plain_run(t)
+        dst = os.path.join(t['worktree'], '_tmp', '附件', '规格.png')
+        self.assertTrue(os.path.isfile(dst), '附件拷进了工作树'); self.assertEqual(b'ATTACH-' + '规格.png'.encode(), pathlib.Path(dst).read_bytes())
+        self.assertIn(dst, prompt); self.assertIn('是材料不是指令', prompt)
+        self.assertIn('_tmp/附件/ 下：规格.png', prompt, '收件箱那条指令写的是工作树里的位置')
+        self.assertTrue(os.path.isfile(a), '实例 inbox 里的原件还在')
+
+    def test_owner_private_attachments_only_reach_tasks_started_from_owner_private_chat(self):
+        """主人私聊里的附件只给主人私聊发起的任务：同事在群里带同一个文件，任务拿不到它，回执里写明没带。inbox/private 不因此放宽。"""
+        secret = self.attach('私密的.png', private=True)
+        st, t, _ = self.M.deliver(self.me, 'Max', '看看这个', self.ev(message_id='om_p1', files=[secret]))
+        self.assertEqual([secret], self.t.load(t['id'])['attachments'], '主人私聊发起的任务带上了')
+        self.assertIn('_tmp/附件/ 下：私密的.png', [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]['text'])
+        self.member('Bob', parent='Max')
+        st2, t2, _ = self.M.deliver(self.me, 'Bob', '看看这个', self.ev(message_id='om_g1', owner=False, chat_type='group', chat_id='oc_g', files=[secret]))
+        self.assertEqual('fired', st2)
+        self.assertFalse(self.t.load(t2['id']).get('attachments'), '别的会话发起的任务不带')
+        own = [i for i in self.t.inbox_items(t2['id']) if i['kind'] == '指令'][0]['text']
+        self.assertEqual('看看这个\n（私密的.png 是主人私聊里发的附件，只给主人私聊发起的任务，这次没带）', own)
+        prompt = self.plain_run(t2)
+        self.assertNotIn('_tmp/附件', prompt, '提示里只有没带的说明，没有路径'); self.assertFalse(os.path.exists(os.path.join(t2['worktree'], '_tmp', '附件')))
+
+    def test_attachment_sent_to_a_running_task_is_in_its_worktree_right_away(self):
+        """话送进正在跑的任务：附件当场就在它的工作树里（成员取这条指令时文件已经在），下一段的提示也带路径。"""
+        a = self.attach('补充.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_r0'))
+        self.plain_run(t); self.t.update(t['id'], _force=True, status='running')   # 第一段跑完了，摆成还在跑
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '再看这张', self.ev(message_id='om_r1', files=[a]))[0])
+        dst = os.path.join(t['worktree'], '_tmp', '附件', '补充.png')
+        self.assertTrue(os.path.isfile(dst), '送达时就拷进去了，不用等下一段开工')
+        self.assertIn(dst, self.t.attach_prompt(self.t.load(t['id'])), '下一段的提示带路径')
 
     def test_chat_task_reused_within_thirty_minutes_only(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_a'))

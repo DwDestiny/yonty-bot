@@ -6,6 +6,8 @@ Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局
         已知存量（不归自动更新批）：建工作树失败时删掉建了一半的目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
         沙箱开不开（P1b MR3）：看范围种类，不只看有没有范围文件。别家的智能体本来就在沙箱里跑（带着默认范围、沙箱范围照样搭）；
         Claude 下只有带权限范围的任务（定时、成员的已批范围、任务自带范围）才套 bwrap，默认成员的默认范围跟没有范围时一样不套
+        附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
+        实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读写都走 fsio（不跟软链接、不覆盖）
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -21,7 +23,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_stage", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -214,6 +216,29 @@ def box_files(t, no_claude=False):
             fsio.write(f, txt)
         else: fsio.append(f, "")
     return fs
+
+
+def attach_private(p):
+    """这个落盘路径是不是主人私聊里收到的附件（实例 inbox/private/ 下）：只给主人私聊发起的任务，别的会话发起的任务不带。"""
+    return tk._under(os.path.realpath(tk.X(p)), [os.path.join(os.path.realpath(tk.ROOT), "inbox", "private")])
+
+
+def attach_stage(t):
+    """任务记的附件（attachments：实例 inbox 里的落盘路径）拷进工作树的 _tmp/<附件目录>/。为什么拷而不挂：沙箱里只有工作树是每家智能体都有的一块，
+    实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；工作树删了附件跟着走。
+    同名的已经在就不重拷（每一段开工都调）；原文件不在了的返回说明。返回 (工作树里的路径, 没拷成的文件名)。"""
+    srcs = t.get("attachments") or []
+    if not srcs or not t.get("worktree") or not os.path.isdir(tk._rp(t["worktree"])): return [], []
+    d = os.path.join(t["worktree"], "_tmp", tk.tr("files.dir"))
+    try: os.makedirs(d, exist_ok=True)
+    except OSError: return [], [os.path.basename(s) for s in srcs]
+    out, bad = [], []
+    for s in srcs:
+        dst = os.path.join(d, os.path.basename(s))
+        if os.path.exists(dst): out.append(dst); continue
+        try: fsio.create(dst, fsio.read(s)); out.append(dst)
+        except OSError: bad.append(os.path.basename(s))
+    return out, bad
 
 
 def sandbox(t):
