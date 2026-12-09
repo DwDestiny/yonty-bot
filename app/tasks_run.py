@@ -101,8 +101,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
         if req_err: return refused(t, new_ag, tk.agent_refusal_code(tk._me(), new_ag), req_err)
         new_ag = canon
-        block, code = tk.switch_refusal(t, new_ag, named=True)   # /model 是有人点的下一家：只有“这家是点名的”拦它
-        if block: return refused(t, new_ag, code, block)   # /model 是有人点的下一家：只有“这家是点名的”拦它
+        if block := tk.may_switch_agent(t, new_ag, named=True): return refused(t, new_ag, "EXPLICIT_AGENT", block)   # /model 是有人点的下一家：只有“这家是点名的”拦它
         if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端……）
             cls = agents.AGENTS.get(new_ag)
             info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}

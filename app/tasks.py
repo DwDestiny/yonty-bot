@@ -258,18 +258,13 @@ def may_switch_agent(t, new_agent=None, why="", named=False):
     带权限范围不再是理由：权限范围跟成员走，换 harness 不换、不清、不重批（交接时按成员重新冻结同一份范围，见 refreeze_scope）。
     许换：同一家；系统自己选的那家（agent_auto=True，或者任务上没写来源——按缺省解析出来的、成员档案带出来的、升级前的老任务）。
     派活（launch_refusal、task_agent_unfit）、交接（hand_over）、额度挪（to_agent）、/model（retier）、开工时按缺省解析（_run）都先问它。"""
-    return switch_refusal(t, new_agent, why, named)[0]
-
-
-def switch_refusal(t, new_agent=None, why="", named=False):
-    """may_switch_agent 的机器可读版（P1b MR5）：返回 (说给主人的话, 原因码)。许换 ("", "")；不许换时原因码只取 SWITCH_REASONS 里的一个。"""
     cur = agent_of(t).name
     nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
-    if nxt is not None and nxt == cur: return "", ""
-    if named or t.get("agent_auto") is True: return "", ""
-    if "agent_auto" not in t and not _agent_decided(t): return "", ""
+    if nxt is not None and nxt == cur: return ""
+    if named or t.get("agent_auto") is True: return ""
+    if "agent_auto" not in t and not _agent_decided(t): return ""
     label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
-    return tr("model.no_switch_task", label=label, why=why), "EXPLICIT_AGENT"
+    return tr("model.no_switch_task", label=label, why=why)   # 它唯一会拒的理由，原因码是 EXPLICIT_AGENT（调用方用 note_switch_refusal 记）
 
 
 SWITCH_REASONS = ("EXPLICIT_AGENT", "AGENT_NOT_INSTALLED", "MODEL_UNAVAILABLE", "RULES_TOO_LARGE", "RESUME_UNSUPPORTED",
@@ -909,9 +904,8 @@ def hand_over(tid, why, out, text, ask=True):
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
-    no, code = switch_refusal(first, why=why)
-    if no:   # 换不换家只问它：这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
-        note_switch_refusal(first, code, no)
+    if no := may_switch_agent(first, why=why):   # 换不换家只问它：这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
+        note_switch_refusal(first, "EXPLICIT_AGENT", no)
         raise RuntimeError(no)
     note, started = "", first.get("session_started")
     if ask and started:
@@ -937,9 +931,8 @@ def hand_over(tid, why, out, text, ask=True):
             raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
         nxt = choice["agent"]
         if nxt not in tried: tried.append(nxt)
-        block, code = switch_refusal(t, nxt, why)
-        if block:
-            note_switch_refusal(t, code, block, nxt)
+        if block := may_switch_agent(t, nxt, why):
+            note_switch_refusal(t, "EXPLICIT_AGENT", block, nxt)
             raise RuntimeError(block)
         new_scope, scope_why, fid = refreeze_scope(t, nxt)   # 先冻结、后拆建工作树：冻结不了时任务还一点没动，范围也还在
         if scope_why:
