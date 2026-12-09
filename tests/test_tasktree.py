@@ -850,6 +850,37 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(len(self.e.streams), runs + 1, '解释说明不按推回给主人退回')
         self.assertNotIn('tasks.py handoff', said); self.assertNotIn('[服务回执]', said)
 
+    def test_claim_needs_a_completed_phrase_and_a_real_member_name(self):
+        """“主控声称转交”只认完成态说法加本实例真实成员名（主幕僚裁定，MR3 复审后 2）。带着待归属的话：表里认的退回两次，回复照发并如实告诉主人没交成；
+        建议、可以、应该、should、could 这类建议，点了不是成员名的（法务、平台组）或者没点名的，都是直接回答：只跑一轮、照发。两种都不把内部回执发给主人。"""
+        claims = ('已经交给 Max 了', '已转给 Max。', '已派给Max', '已经转交给 Max', '交给 Max 了', '已经转给负责人了。',
+                  "I've assigned it to Max.", 'It was handed to Max.', 'I handed it to Max.', 'Forwarded to Max.', 'It has been assigned to Max.')
+        answers = ('建议转交给法务确认一下。', '可以交给 Max 处理。', '可以转交给 Max。', '应该交给 Max 才对。', '这事上次已经交给 Max 了。', '已经交给法务了。',
+                   '已经转给法务了。', '交给法务确认一下。', '已经交给 Max 了吗？', '已经交了。',
+                   'This should be assigned to the platform team.', 'This should be assigned to Max.', 'I recommend that this be assigned to Max.',
+                   'It could have been assigned to Max.', 'This needs to be handed to Max.', 'This was assigned to the platform team last week.',
+                   'Who should own this? Ask Max.', "Let's hand it to Max.")
+        for i, (line, rounds) in enumerate([(x, 3) for x in claims] + [(x, 1) for x in answers]):
+            self.e.sent.clear()
+            self.turns([(line, [])] * 3)
+            runs = len(self.e.streams)
+            self.say(f'把官网第{i}页改一下')
+            said = self.said()
+            self.assertEqual(len(self.e.streams), runs + rounds, f'{line!r}：声称却没交的退回两次，直接回答只跑一轮')
+            self.assertIn(line, said, f'{line!r}：真声称的第三次照发，直接回答照发')
+            self.assertEqual('没交给任何人' in said, rounds == 3, f'{line!r}：只有真声称没交成的才告诉主人没交成')
+            self.assertNotIn('tasks.py handoff', said); self.assertNotIn('[服务回执]', said); self.assertNotIn('没成的', said)
+            self.assertNotIn('。。', said, f'{line!r}：句末不多一个句号')
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('kind') == '需求'], [], '这些轮都没真交，不建根')
+
+    def test_first_dispatch_without_need_adds_no_handed_line(self):
+        """句 18 的“已交给 X”一行不另加（主幕僚裁定，MR3 复审后 3）：成员名下没有根、首派不写 --need，主控的回复本身写了交给谁，服务不再补这一行。"""
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '官网全换成英文版'], '')])])
+        self.say('把官网做成英文')
+        self.assertEqual(self.said().strip(), '好')
+        self.assertEqual(len(self.mine()), 1)
+        self.assertEqual([x['text'] for x in self.t.load(self._root_of(self.mine()[0])['id'])['need']['origin']], ['把官网做成英文'])
+
     def test_service_fallback_waits_for_two_refusals_of_the_same_line(self):
         """约定 2.8 硬的第 2、3 条（主幕僚裁定，MR3 合入盲验收后 5）：转交没写 --need 被拒一次、主控改口不交了：不建根、不多任务；
         同一句被拒两次还不定：服务按新根办。"""

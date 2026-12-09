@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, tim
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -908,16 +908,34 @@ def pushback_lines(ev, result):
     return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
 
 
+def member_names():
+    """本实例在岗成员的名字（内部名和给人看的名字，去重）。认“声称转交”时只认这些真实成员名（主幕僚裁定，MR3 复审后 2）。"""
+    tk = tasks._me()
+    return [w for w in dict.fromkeys(x.strip() for m in tasks.members.live(tk) for x in (m.get("name"), tasks.members.display(m)) if x and x.strip())]
+
+
 def claim_phrase(result):
-    """回复里声称已经转交、派活的那个词；没有返回 None。按分句认（词表在 i18n，tree_claim）：问句不算声称；分句里带着“上次、之前”这类说法的
-    （在说以前交出去的那件）也不算。"""
-    def table(ident): return [w.lower() for w in tasks.i18n.aliases("tree_claim", ident) + tasks.i18n.aliases("tree_claim", ident, "en") if w]
-    phrases, past = table("phrase"), table("past")
+    """回复里声称已经交给、转给、派给本实例哪个成员的那个词；没有返回 None。只认完成态说法（词表在 i18n，tree_claim）后面、同一分句里跟着在岗成员的名字
+    （主幕僚裁定，MR3 复审后 2）。按分句认：问句不算；说法前面带着“上次、之前”这类词的（在说以前交出去的那件）不算；
+    前面带着“建议、可以、应该、should、could”这类建议说法的（建议交给谁）一律不算。"""
+    def table(ident, lang=""): return [w.lower() for w in tasks.i18n.aliases("tree_claim", ident, lang) if w]
+    phrases, past, advice = table("phrase"), table("past"), table("advice", "zh")
+    markers = [re.compile(r"(?<![\w-])(?:" + re.escape(w) + r")(?![\w-])") for w in table("advice", "en")]   # 英文按整词认
+    names = [(n.lower(), n.isascii()) for n in br.member_names()]
+    def named(after): return any((re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", after) if ascii_ else n in after) for n, ascii_ in names)
+    end = "".join(re.escape(w) for w in table("end"))
+    done = [(v, re.escape(v) + r"\s*" + re.escape(n) + r"\s*" + end) for v in table("verb") for n, _ in names if n]   # 动词、成员名、句尾词连着写
     for m in re.finditer(r"[^，。；,;!！?？\n]+[?？]?", br.talk_only(result or "")):
         clause = m.group(0).lower()
-        if clause.rstrip().endswith(("?", "？")) or any(w in clause for w in past): continue
+        if clause.rstrip().endswith(("?", "？")): continue
         hit = next((w for w in phrases if w in clause), None)
-        if hit: return hit
+        if not hit:
+            hit = next((v for v, pat in done if re.search(pat, clause)), None)
+        if not hit: continue
+        at = clause.index(hit)
+        if any(w in clause[:at] for w in past + advice) or any(r.search(clause[:at]) for r in markers): continue
+        after = clause[at + len(hit):]
+        if named(after): return hit
     return None
 
 
