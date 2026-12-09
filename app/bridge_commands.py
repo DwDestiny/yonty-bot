@@ -225,8 +225,8 @@ def status_text(ev):
             out.append(tasks.tr("status.decide_key_bad", backend=missing["backend"]))
         else:
             out.append(tasks.tr("status.decide_key_missing", backend=missing["backend"], path=missing["path"]))
-    if line := br.agent_updates.status_line(tasks.T.get("agents")): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     if ev.get("chat_type") == "p2p" and br.is_owner(ev) and (line := updates.status_line(br.META)): out.append(line)   # Yonty Bot 自己有新版：只在主人私聊的 /status 里
+    if line := br.agent_updates.status_line(tasks.T.get("agents"), lang=tasks.LANG): out.append(line)   # 底层 Agent 程序的版本（只读已存的记录，不跑程序）
     out += tasks.agents.config_warnings(tasks._me())
     try: out += tasks.members.agent_warnings(tasks._me())
     except Exception: br.log.exception("member agent warnings failed")

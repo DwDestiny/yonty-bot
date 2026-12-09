@@ -32,7 +32,7 @@
 | 文件 | 管什么 |
 |---|---|
 | `actions.py` | 动作 |
-| `agent_updates.py` | Agent 版本检测、一键更新和自检 |
+| `agent_updates.py` | Agent 版本检测、更新闭环（独立目录装新版、自测过了才换）和自检 |
 | `agents.py` | 智能体适配层；不可用原因的来源 |
 | `acp.py` | ACP v1 stdio JSON-RPC 客户端内核 |
 | `config.example.json` | 实例配置样例 |
@@ -41,7 +41,7 @@
 | `deps.json` | 系统依赖和 Agent 装法清单 |
 | `devices.py` | 设备租约 |
 | `feishu_tasks.py` | 飞书任务同步 |
-| `fsio.py` | 实例状态原子写入口 |
+| `fsio.py` | 实例状态原子写入口；删目录的安全入口 rmdir_under |
 | `gate.py` | 验证闸门 |
 | `grants.py` | 读权限申请 |
 | `i18n.py` | 中英双语文案、协议词别名和实例语言地基 |

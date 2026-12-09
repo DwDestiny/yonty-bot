@@ -19,6 +19,12 @@ def load_up(inst):
 class Base(unittest.TestCase):
     def setUp(self):
         self.e = A.Inst(self); self.b, self.t, self.inst = self.e.b, self.e.t, self.e.inst
+        self.addCleanup(self.join_bg)
+
+    def join_bg(self):
+        """收尾先等升级起的后台线程结束，再删临时实例：升到 done 以后 bridge_watch 起一个线程对各家 Agent 程序跑适配自测，
+        它晚一步才 import 模块、往正在删的版本目录里写字节码，临时实例就删不掉（Directory not empty）。"""
+        self.assertEqual(self.b.tasks.agents.join_background(30), [], '升级后的后台线程没结束')
 
     def scaffold(self):
         r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'], capture_output=True, text=True, env=self.e.env)

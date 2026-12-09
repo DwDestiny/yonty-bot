@@ -139,7 +139,7 @@
 
 完整步骤、非交互 `--answers` 模式和手工排障见 [docs/quickstart.md](docs/quickstart.md)。先装好并登录要用的智能体；换了 CLI 安装位置要重新生成实例。也可以让 Claude Code 照 [docs/guide.md](docs/guide.md) 帮你装。
 
-**补丁版默认自动装**：`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的更新和非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。Yonty Bot 自己有新版只私聊提醒你，发 `/upgrade` 升；想让它自己升补丁版，开 `updates.auto_patch`。
+**补丁版默认自动装**：`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的新版在它名下没有任务在跑时自动换（装进独立目录、自测过了才换）；其余非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。Yonty Bot 自己有新版只私聊提醒你，发 `/upgrade` 升；想让它自己升补丁版，开 `updates.auto_patch`。
 
 ## 它怎么干活
 
@@ -187,7 +187,7 @@
 ## 更多能力
 
 - **飞书菜单和卡片**：在飞书开发者后台配好自定义菜单后，点一下就能看成员名单、项目、等你处理的事和任务，也能从成员卡片上直接开始跟某个成员对话（`/talk 成员名`，`/back` 回主控）。卡片的按钮在手机上会自动换行。菜单要你自己在后台配，见 [docs/feishu-menu.md](docs/feishu-menu.md)。
-- **多家 Agent**：成员和任务可以用 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，服务对每一家都用同一套护栏拦。`/agents` 看各家程序的已装版本和有没有新版，主人点一下更新，更新后自检不过就暂停这家派活。见 [docs/config.md](docs/config.md)。
+- **多家 Agent**：成员和任务可以用 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，服务对每一家都用同一套护栏拦。`/agents` 看各家程序的已装版本和有没有新版：Claude Code、agy、Devin、Pi 没任务在跑时自动换，装进独立目录、自测过了才换，没过不换并给 `skip`、`issue` 两个选项；在跑的任务一直用它开工时那一份程序。别的家主人点一下原地更新，更新后自检不过就暂停这家派活。见 [docs/config.md](docs/config.md)。
 - **Devin 云端会话（可选，默认关）**：需要 macOS、Windows 或显卡的活可以放到 Devin 的云端机器上做。只有你列进名单的 GitHub 仓库能上云，云端不过本机的钩子，按 Devin 套餐额度计。见 [docs/config.md](docs/config.md)。
 - **自动评审合并请求**：GitHub 的合并请求打开或有新推送时，由一个只读的评审成员评审，意见发到合并请求上。要自己配 webhook，见 [docs/webhook.md](docs/webhook.md)。
 - **固定负责人和记录**：一块长期的工作（例如登录、支付对账）有固定负责人。它能接着上次的会话就接着干，换了新会话就先读记录：现状、待办、上次定了什么。见 [docs/tasks.md](docs/tasks.md)。

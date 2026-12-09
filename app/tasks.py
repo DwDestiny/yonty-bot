@@ -12,6 +12,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         换不换家只问 may_switch_agent；派活、建任务、老定时任务（scheduler.py 的 fire）建任务前先问 launch_refusal。
         新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
         登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
+        已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
 """
 import errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
 
@@ -976,9 +977,20 @@ def create(**fields):
         _freeze_scope(n, fields)
         return update(n, **fields)
 
-def all_tasks():
+class UnreadableTask(RuntimeError):
+    """一份任务记录在、读不出来（all_tasks(strict=True) 抛）。查“哪些目录被没结束的任务钉住”的时候它不是“没有这个任务”：那个任务可能正钉着一版，只是查不到。"""
+
+
+def all_tasks(strict=False):
+    """全部任务，按编号。strict：有一份任务记录在（task.json 在）却读不出来就抛 UnreadableTask，不当成没有这个任务——
+    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。"""
     if not os.path.isdir(STORE): return []
-    return [t for t in (load(int(d)) for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int)) if t]
+    out = []
+    for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
+        t = load(int(d))
+        if t: out.append(t)
+        elif strict and os.path.lexists(os.path.join(STORE, d, "task.json")): raise UnreadableTask(f"task record #{d} is unreadable"[:200])
+    return out
 
 # ---------- 任务编号：一个仓库是一个项目，短名取仓库目录名小写（tasks.project_alias 可改），项目内从 1 编 ----------
 ALIASES = {os.path.realpath(X(k)): v for k, v in (T.get("project_alias") or {}).items() if k and v}

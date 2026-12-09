@@ -41,13 +41,20 @@ i18n = _i18n()
 def inst_cfg():
     with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f: return json.load(f)
 
+def claude_how():
+    """提醒里 Claude Code 有新版时那句怎么办：跟 agent_updates 给写了独立目录装法的家同一句（没任务在跑时自动换，自测过了才换），不另写一套。"""
+    return i18n.tr(i18n.language(inst_cfg()), "agents.tick.auto")
+
 REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
 TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": {"npm": "@wecom/cli", "bin": "wecom-cli"},
          "mcporter": {"npm": "mcporter", "bin": "mcporter"}, "claude": {"pkg": "@anthropic-ai/claude-code", "bin": "claude"},
          "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": "随 yonty-bot 的版本走"}, "gh": {"bin": "gh", "note": "在终端按官方说明装"}}
 KEEP = 2   # Claude Code 独立目录留几个版本
-BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")
+BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")   # Claude Code 的各版装进 <这里>/<版本>/：跟 agent_updates.ISO_BASE 同一个共享目录，同一个系统用户下的实例共用一份
+shared_hold = None   # bridge 加载后放进来（agent_updates.shared_hold）：共用这个版本目录的实例不止一个就返回 True——清理旧版本一个都不删；没接上（不在服务里）就是查不了，同样不删
+pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
+live_note = None   # bridge 加载后放进来（agent_updates.claude_live）：换上的这一版记进 state/agents-versions.json 的 live——在用的版本记在盘上，任务 runner 读盘取，不靠服务起它时的 PATH
 
 def run(cmd, timeout=300, env=None, cwd=None):
     try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
@@ -207,56 +214,96 @@ def fetch_claude(v):
     if not os.path.exists(exe):
         tmp = f"{d}.{secrets.token_hex(8)}.tmp"; os.makedirs(tmp)   # 随机名：谁同时在装都不会写进同一个暂存目录
         rc, out = run(["npm", "install", "--no-audit", "--no-fund", "--registry", REG, "--prefix", tmp, f"{TOOLS['claude']['pkg']}@{v}"], 900)
-        if rc: shutil.rmtree(tmp, ignore_errors=True); return False, out.strip()[-300:]
-        shutil.rmtree(d, ignore_errors=True); os.replace(tmp, d)
+        if rc: fsio.rmdir_under(tmp, BASE, "staging directory"); return False, out.strip()[-300:]
+        fsio.rmdir_under(d, BASE, "replaced version directory"); os.replace(tmp, d)
     rc, out = run([exe, "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1"))
     return (not rc and ver(out) == v), out.strip()[-300:]
 
-def use_claude(v):
-    """把机器人用的 Claude Code 换成独立目录里的这一版：新起的会话和任务用它，在跑的不受影响，终端里的不动。"""
-    d, old = claude_exe(v), state().get("claude_bin") or ""
-    put(claude_bin=d, claude_prev=old if old != d else state().get("claude_prev", ""))
+def ver_dir(exe_dir):
+    """记下的程序目录（…/<版本>/node_modules/.bin）说的版本目录（上两级）。"""
+    return os.path.dirname(os.path.dirname(exe_dir))
+
+def path_ver(exe_dir):
+    """记录里的程序目录（…/<版本>/node_modules/.bin）说的是哪一版：尾巴对不上这个样子返回空串。只用来给记下的路径补版本号，不反过来拼路径。"""
+    v = os.path.basename(os.path.dirname(os.path.dirname(exe_dir or "")))
+    return v if re.fullmatch(r"\d+\.\d+\.\d+", v) else ""
+
+def exe_ver(exe_dir):
+    """这一版程序自己报的版本号（claude --version）；起不来、读不出来返回空串。"""
+    rc, out = run([os.path.join(exe_dir, "claude"), "--version"], 60, env=dict(os.environ, DISABLE_AUTOUPDATER="1"))
+    return "" if rc else ver(out)
+
+def use_claude(v, exe_dir=None):
+    """把机器人用的 Claude Code 换成独立目录里的这一版：新起的会话和任务用它，在跑的不受影响，终端里的不动。
+    exe_dir 是这一版程序所在的目录（缺省是约定位置 BASE/<版本>/node_modules/.bin）。换了哪一版、上一版是哪一版，路径和版本号都记下来
+    （claude_bin、claude_v、claude_prev、claude_prev_v）：回滚（rollback）、任务 runner、清理旧版都用记下的路径，不按版本号重拼。"""
+    exe = exe_dir or claude_exe(v)
+    s = state(); old = s.get("claude_bin") or ""
+    if old != exe: put(claude_bin=exe, claude_v=v, claude_prev=old, claude_prev_v=s.get("claude_v") or path_ver(old))   # 上一版的版本号：老记录没记，就从记下的路径尾巴取
+    else: put(claude_bin=exe, claude_v=v)
+    if live_note:
+        try: live_note(v, exe)   # 跟别的家同一规矩：在用的这一版记进 agents-versions.json（任务 runner 是另一个进程，从盘上读）。记不上不影响这次换：登记表照旧按 PATH 找
+        except Exception: log.exception("claude live version not noted")
     path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not p.startswith(BASE + os.sep)]
-    os.environ["PATH"] = os.pathsep.join([d] + path)
-    keep = {claude_dir(v), os.path.dirname(os.path.dirname(old)) if old.startswith(BASE) else ""}
+    os.environ["PATH"] = os.pathsep.join([exe] + path)
+    if not os.path.isdir(BASE): return   # 约定位置下还没有装过任何一版：没什么可清
+    if shared_hold is None or shared_hold(): return   # 共用这个版本目录的实例不止一个：别的实例在用哪一版这里查不到，一个都不删；没接上查的函数（不在服务里）就是查不了，同样不删
+    s = state()
+    keep = {ver_dir(x) for x in (s.get("claude_bin"), s.get("claude_prev")) if x}   # 在用的、上一版的版本目录：按记下的路径
     vs = sorted((x for x in os.listdir(BASE) if re.fullmatch(r"\d+\.\d+\.\d+", x)), key=tup)
-    for x in vs[:-KEEP]:
-        if claude_dir(x) not in keep: shutil.rmtree(claude_dir(x), ignore_errors=True)
+    old_dirs = [claude_dir(x) for x in vs[:-KEEP]]
+    pinned = pinned_dirs(old_dirs) if pinned_dirs else None   # 跟别的家同一规矩：还没结束的任务钉住的目录这一轮不删；没接上查钉住的函数（不在服务里）就是查不了，一个都不删
+    for d in old_dirs:
+        if pinned is not None and d not in keep and d not in pinned: fsio.rmdir_under(d, BASE, "old version directory")
 
 def rollback():
-    """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，返回退回的版本号；没有上一版返回空串。"""
-    prev = state().get("claude_prev") or ""
-    v = os.path.basename(os.path.dirname(os.path.dirname(prev))) if prev else ""
-    if not re.fullmatch(r"\d+\.\d+\.\d+", v) or not os.path.isdir(prev): return ""
-    use_claude(v)
+    """新版 Claude Code 换上后自检没过（agent_updates.py）：换回上一版，用记下的上一版路径（claude_prev），不按版本号重拼；返回退回的版本号。
+    没有上一版（没记过、那一版的程序已经不在了、读不出它是哪一版）返回空串。"""
+    s = state(); prev = s.get("claude_prev") or ""
+    if not prev or not os.path.exists(os.path.join(prev, "claude")): return ""
+    v = s.get("claude_prev_v") or path_ver(prev) or exe_ver(prev)   # 版本号先看记录；老记录没记：从路径尾巴取，再不行问程序
+    if not re.fullmatch(r"\d+\.\d+\.\d+", v): return ""
+    use_claude(v, exe_dir=prev)
     return v
 
-def up_claude(v, meta):
-    ok, why = fetch_claude(v)
-    if not ok: return False, "Claude Code 没下好：" + why
-    env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
-    env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
-    src = meta.get("source") or ROOT
-    tmp = scratch_dir()
-    try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
-    finally: shutil.rmtree(tmp, ignore_errors=True)
-    if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
-    rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
-    if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
+class Hold(Exception):
+    """调用方说这一刻不能换（agent_updates：切换之前发现这家有任务在跑）：不算装失败，apply 不把它记进 failed。"""
+
+
+def up_claude(v, meta, pre=None, tested=False):
+    """tested：这一版上次已经装好、完整测试和缓存检查都过了（agent_updates 记着“已装好待切换”，只是那一刻有任务在跑），
+    这次只核对独立目录里的程序还在就换，不重装、不重跑那两样。"""
+    if tested:
+        if not os.path.exists(os.path.join(claude_exe(v), "claude")): return False, i18n.tr("zh", "updates.claude.gone")
+    else:
+        ok, why = fetch_claude(v)
+        if not ok: return False, "Claude Code 没下好：" + why
+        env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
+        env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
+        src = meta.get("source") or ROOT
+        tmp = scratch_dir()
+        try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
+        finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
+        if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
+        rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
+        if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
+    if pre and (why := pre([os.path.join(claude_exe(v), "claude")])): return False, why   # 装好了、还没换：调用方的适配自测没过就不换，原因也由调用方给
     old = current("claude"); use_claude(v)
     return True, f"Claude Code {old} → {v}（测试和缓存检查都过了）"
 
-def apply(tool, v, meta):
-    """装一个；同一时间只装一个。失败的版本记下来，不自动重试。"""
+def apply(tool, v, meta, pre=None, tested=False):
+    """装一个；同一时间只装一个。失败的版本记下来，不自动重试；调用方说“这一刻不能换”（pre 抛 Hold）的不算失败。"""
     if not busy.acquire(blocking=False): return False, "已经有一个在装，等它装完。"
     try:
-        ok, text = up_claude(v, meta) if tool == "claude" else up_npm(tool, v)
+        ok, text = up_claude(v, meta, pre, tested) if tool == "claude" else up_npm(tool, v)
         if ok:
             with lock:
                 i = state().get("info") or {}
                 if tool in i: i[tool]["current"] = v; put(info=i)
         else: note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
         return ok, text
+    except Hold as e:
+        return False, str(e)
     except Exception as e:
         log.exception("update %s failed", tool); note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
         return False, f"{tool} {v} 没装成：{e or tr('upgrade.error_unknown')}"
@@ -296,7 +343,7 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         lines = ["有新版："]
         for name, k, x in asks:
             if name == "yonty-bot": lines += bot_lines(x, lang()); continue
-            how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else f"发 /updates up {name} 装"
+            how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else claude_how() if name == "claude" and s.get("auto", True) else f"发 /updates up {name} 装"   # Claude Code 也走自动换（agent_updates.roll）；/updates off 之后才要主人自己发
             lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (f"。要人工做：{x['manual']}" if x.get("manual") else ""))
             if x.get("changes") and name == "yonty-bot": lines += ["  " + l for l in x["changes"].splitlines()[:5]]
         if tell("\n".join(lines)):
@@ -431,9 +478,12 @@ def tree_dirty(src):
     rc, out = run(["git", "--no-optional-locks", "-C", src, "status", "--porcelain"], 60)
     return (out.strip(), "") if not rc else ("", tr("upd.pack_tree_unknown", detail=out.strip()[-300:]))
 
+def scratch_root(): return os.path.join(ROOT, "state")
+
+
 def scratch_dir():
-    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方删。"""
-    return tempfile.mkdtemp(prefix="selfcheck-", dir=os.path.join(ROOT, "state"))
+    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方经 fsio.rmdir_under 删。"""
+    return tempfile.mkdtemp(prefix="selfcheck-", dir=scratch_root())
 
 def run_env(tmp, base=None):
     """在源码仓库里跑测试用的环境变量：从 base（缺省是服务自己的，不带 FCB*）取，加上两项不许被盖掉的：不写 .pyc、临时文件不放系统临时目录，放 tmp。"""
@@ -458,7 +508,7 @@ def pack_selfcheck(src, facts=None):
     except OSError as e: facts.update(why="scratch_failed"); return False, tr("upd.pack_scratch_failed", err=str(e))
     try:
         rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", PACK_TESTS, "-q"], 900, run_env(tmp), src)
-    finally: shutil.rmtree(tmp, ignore_errors=True)
+    finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
     ran, failed = re.search(r"^Ran (\d+) tests? in ", out, re.M), re.search(r"^FAILED \((.*)\)", out, re.M)   # 只取数字：unittest 最后那两行里的
     facts.update(why="tests_failed", rc=rc, ran=int(ran.group(1)) if ran else 0, failed=sum(int(x) for x in re.findall(r"(?:failures|errors)=(\d+)", failed.group(1))) if failed else 0)
     text = "" if not rc else out.strip()[-600:]

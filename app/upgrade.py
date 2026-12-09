@@ -8,6 +8,7 @@ Output: 进度和结果写进 state/upgrade.json（status 依次是 running、an
 Pos:    实例目录的 upgrade.py，由 scaffold.py 从 app/upgrade.py 复制
 步骤：源码仓库干净、在 main → 只做快进 → 跑测试（第一遍没过的文件单独重跑一次） → 备份实例（不等任务：代码按版本放，只换一个链接；发布说明写了要等的、3.1 之前升上来的才等） → 先让服务回一句再重启 → 重新生成（守则只合并模板改动）
       → 重启服务 → 新服务写出 state/started.json 且版本对上就算好，否则用备份回滚。
+        已知存量（不归自动更新批）：5.0 之前的备份还原完、删备份目录那一步还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
 """
 from concurrent.futures import ThreadPoolExecutor
 import fcntl, importlib.util, json, os, shutil, subprocess, sys, tarfile, tempfile, time, uuid

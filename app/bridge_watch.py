@@ -9,7 +9,7 @@ import hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "quiet_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "quiet_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_pins", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
 def upgrade_request(ev):
@@ -114,7 +114,7 @@ def updates_kick():
     def go():
         try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade, decide=tasks.decide, quiet=br.quiet_now)
         except Exception: br.log.exception("updates tick failed")
-        try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide)   # 底层 Agent 程序每天查一次（S8）
+        try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide, running=br.agents_running, meta=br.META, lang=tasks.LANG)   # 底层 Agent 程序每天查一次、有新版自己换（S8）
         except Exception: br.log.exception("agent versions tick failed")
         finally: br.upd_run.release()
     return tasks.agents.bg_start("yb-bg-bridge-updates-tick", go)
@@ -123,6 +123,16 @@ def updates_kick():
 def agents_running(name):
     """这家 Agent 名下在跑的任务编号：更新它之前要等这些跑完（S8）。"""
     return [tasks.ref(t) for t in tasks.all_tasks() if t["status"] == "running" and (t.get("agent") or "claude") == name] if br.TASKS_ON else []
+
+
+def agents_pins():
+    """还没结束的任务（等批、排队、在跑、等待）开工时记下的程序路径（任务记录的 prog）：这些任务后面每一轮还用那一份，
+    清理旧版目录时跳过它们钉住的那一版（agent_updates.pinned_dirs），等任务结束了下一次清理再删。"""
+    out = []
+    for t in (tasks.all_tasks(strict=True) if br.TASKS_ON else []):   # strict：有一份任务记录读不出来就抛（task_pins 当“查不了”，一个目录都不删）
+        pin = t.get("prog")
+        if t.get("status") in tasks.ACTIVE + ("pending",) and isinstance(pin, dict) and isinstance(pin.get("path"), str) and pin["path"]: out.append(pin["path"])
+    return out
 
 
 def agents_command(text, owner):
@@ -253,6 +263,9 @@ def upgrade_tick():
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, text, "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
     up["reported"] = True; up.pop("token", None); br.save(br.UPGRADE_FILE, up)
+    if st == "done" and not up.get("agents_probed"):   # 升完、新服务起来了：对在用的各家 Agent 程序跑一遍适配自测（只报告，不换、不暂停）
+        up["agents_probed"] = True; br.save(br.UPGRADE_FILE, up)
+        tasks.agents.bg_start("yb-bg-agents-after-upgrade", lambda: br.agent_updates.after_upgrade(tasks.T.get("agents"), up.get("to") or br.META.get("version") or "", br.owner_say, tasks.decide, lang=tasks.LANG))
 
 
 def last_activity(t):

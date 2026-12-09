@@ -14,6 +14,7 @@ Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实�
         服务单元的 ExecStartPre 调 scripts/recover_install.py（起 bridge 之前）；bridge 启动后读到残留日志调 leftover_lines()
         回滚只用 rename 把备份换回去，不复制（备份和实例在同一个文件系统）：磁盘满的时候也还原得回去。
         回滚自己被打断也认得出来：备份已经被上一次回滚用掉（rename 过去就没 bak 了）而实例里的内容和 sha 一样，就是已经还原过
+        已知存量（不归自动更新批）：还原时删换下来的目录（drop、拿备份换回文件那一步）还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
 """
 import hashlib, importlib.util, json, os, re, shutil, stat
 

@@ -23,6 +23,7 @@ print("created https://github.com/DwDestiny/yonty-bot/issues/7")
 class Base(unittest.TestCase):
     def setUp(self):
         self.e = A.Inst(self, self.cfg); self.b, self.u, self.d = self.e.b, self.e.b.updates, self.e.b.dm
+        self.u.BASE = str(self.e.base / 'cc')   # Claude Code 的版本根目录测试里指到临时目录，不落缺省值
         self.told = []
         (self.e.inst / 'state').mkdir(exist_ok=True)
 
@@ -64,6 +65,16 @@ class UpdatesTest(Base):
         for n in ('mcporter', 'claude', 'gh'): self.assertIn(n, self.told[0])
         self.assertNotIn('/updates up gh', self.told[0])
         self.new['mcporter'] = '0.4.0'; self.tick(); self.assertEqual(len(self.told), 2)
+
+    def test_claude_reminder_matches_the_automatic_roll(self):
+        """Claude Code 也走自动换（agent_updates.roll）：提醒里那句怎么办跟别家写独立目录装法的家是同一句；/updates off 之后才要主人自己发命令。"""
+        self.new['claude'] = '2.1.2'; self.tick()
+        line = next(x for x in self.told[0].splitlines() if x.startswith('· claude '))
+        self.assertIn('2.1.1 → 2.1.2', line); self.assertIn(self.b.agent_updates.tr('agents.tick.auto'), line); self.assertNotIn('/updates up claude', line)
+        self.told.clear(); self.new['claude'] = '2.1.3'; self.u.command('/updates off', {}, lambda t: None, lambda: None)
+        self.tick(); self.assertEqual(len(self.told), 1)
+        line = next(x for x in self.told[0].splitlines() if x.startswith('· claude '))
+        self.assertIn('发 /updates up claude 装', line); self.assertNotIn('自动更新', line)
 
     def test_check_failure_only_logged(self):
         def bad(t): raise OSError('断网')
@@ -635,7 +646,7 @@ class PackUpstreamTest(Base):
             '| 有变化的文件 | 变了：kit/***.md, <路径>; 取不到：*** |', '| 复现用的命令 | /packs check |', f'| Yonty Bot 的版本 | 5.2.0 <实例目录> |']))
         for private in (secret, 'prod-credential.txt', '/srv', 'private', 'ghp_', str(self.e.inst)): self.assertNotIn(private, body)
         local = {"id": "sf", "upstream": dict(self.UP, repo="file://" + str(self.e.base / 'up'))}
-        self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', self.u.pack_issue_text(local, fail, {}))
+        self.assertIn('上游仓库 file://<家目录> 的 pstack/ 目录', self.u.pack_issue_text(local, fail, {}))   # 临时目录下的本地仓库：以 /tmp/ 开头的整段换成家目录的记号（不留后半段）
 
     def test_scrub_masks_standalone_tokens_and_eats_whole_paths(self):
         """脱敏兜底集中成 app/scrub.py（批 A 合并后两批共用）：单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-…、Google 的、JWT）和私钥块打码，
@@ -648,19 +659,25 @@ class PackUpstreamTest(Base):
         self.assertEqual(sc('-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\nafter'), '***\nafter')
         self.assertEqual(sc('{"api_key": "abc", "n": 1}\nX-Token: q w'), '{"api_key": ***\nX-Token: ***')
         self.assertEqual(sc('task-free desk-based risk-taker sk-ab ghp_short AKza0123456789ABCDEF'), 'task-free desk-based risk-taker sk-ab ghp_short AKza0123456789ABCDEF')
-        for p in ('/srv/private dir/prod-credential.txt', '/srv/colon:dir/prod-credential.txt', '/srv/paren(dir)/prod-credential.txt', f'/srv/x {self.e.base}/w/y z/w.md'):
+        for p in ('/srv/private dir/prod-credential.txt', '/srv/colon:dir/prod-credential.txt', '/srv/paren(dir)/prod-credential.txt'):
             self.assertEqual(sc('FAILED ' + p + '\nnext line'), 'FAILED <路径>\nnext line', p)
+        self.assertEqual(sc(f'FAILED /srv/x {self.e.base}/w/y z/w.md\nnext line'), 'FAILED <路径> <家目录>\nnext line')   # 临时目录下的那一截整段换成家目录的记号，不留后半段
         self.assertEqual(sc('a /srv/x b/c.py:12 d\n/srv/e/f'), 'a <路径>:12 d\n<路径>')
         for same in ('变了：workflow/plan.md, pstack/a.md', 'ou_x oc_y @x on_ab om_abc key value'):   # 写死的复现命令那一行不过脱敏
             self.assertEqual(sc(same), same)
-        self.assertEqual(sc(f'see {self.src}/tests/test_pack.py {self.e.inst}/state/x {self.e.home}/w ~/proj/a/b.ts', str(self.src)), 'see <源码目录>/tests/test_pack.py <实例目录>/state/x <家目录>/w <家目录>/proj/a/b.ts')
+        for text, want in ((f'see {self.src}/tests/test_pack.py', 'see <源码目录>'), (f'see {self.e.inst}/state/x', 'see <实例目录>'), (f'see {self.e.home}/w', 'see <家目录>'), ('see ~/proj/a/b.ts', 'see <家目录>')):
+            self.assertEqual(sc(text, str(self.src)), want, text)   # 整段换成记号，不留后半段：实例目录、源码目录换成自己的记号，家目录、临时目录、~ 开头的换成家目录的记号
         self.assertEqual(sc('file:///srv/up 的 pstack/ 目录 by ou_abc123 @bob from https://x.invalid/a?u=1'), 'file://<路径> 的 pstack/ 目录 by <ID> <用户名> from <链接>')
-        self.assertEqual(self.u.scrubber.scrub('see /srv/private dir/x.py in ~/a by ou_abc123 @bob from https://x.invalid', 'en'), 'see <path> in <home>/a by <ID> <username> from <URL>')
+        self.assertEqual(self.u.scrubber.scrub('see /srv/private dir/x.py in ~/a by ou_abc123 @bob from https://x.invalid', 'en'), 'see <path> in <home> by <ID> <username> from <URL>')
         m = {"id": "sf", "upstream": {"name": "pstack", "repo": "file:///srv/private dir/up", "dir": "pstack"}}
         fail = {"v": "0.15.52", "from": "0.15.51", "step": "files", "changed": ["kit/ghp_" + 'a1b2c3d4e5' * 3 + ".md", "/srv/private dir/prod-credential.txt"], "unrecorded": [], "missing": []}
         body = self.u.pack_issue_text(m, fail, {})
         self.assertIn('上游仓库 file://<路径> 的 pstack/ 目录', body); self.assertIn('| 有变化的文件 | 变了：kit/***.md, <路径> |', body)
         for private in ('ghp_', 'a1b2c3d4e5', 'prod-credential.txt', '/srv', 'private'): self.assertNotIn(private, body)
+        home = os.path.expanduser('~')   # 第四轮审查复现 repro_issue_scrub_home_suffix：上游仓库在家目录下的私人目录里，以前只换前缀、private-upstream/repo 照留
+        body = self.u.pack_issue_text({"id": "sf", "upstream": {"name": "pstack", "repo": "file://" + home + "/private-upstream/repo", "dir": "pstack"}}, fail, {})
+        self.assertIn('上游仓库 file://<家目录> 的 pstack/ 目录', body)
+        for private in ('private-upstream', home): self.assertNotIn(private, body)
 
     def test_issue_send_needs_a_draft_a_repo_and_gh(self):
         self.net[self.UP["version_url"]] = b'{"version": "0.15.52"}'; self.net[self.UP["raw_url"] + "workflow/plan.md"] = b"plan v2"; self.tick()

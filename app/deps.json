@@ -39,6 +39,9 @@
   "update": {
    "via": "updates"
   },
+  "isolated": {
+   "via": "updates"
+  },
   "probe": {
    "help": [
     "--output-format",
@@ -63,6 +66,13 @@
     "update"
    ]
   },
+  "isolated": {
+   "script": "https://antigravity.google/cli/install.sh",
+   "dir_arg": "-d",
+   "bin": [
+    "agy"
+   ]
+  },
   "probe": {
    "help": [
     "--input-format",
@@ -72,6 +82,15 @@
     "--effort",
     "--dangerously-skip-permissions",
     "--sandbox"
+   ],
+   "acp": [
+    "model",
+    [
+     "thinking_level",
+     "thought_level",
+     "thinking",
+     "effort"
+    ]
    ],
    "guard": [
     "--input-format",
@@ -98,12 +117,27 @@
     "update"
    ]
   },
+  "isolated": {
+   "script": "https://cli.devin.ai/install.sh",
+   "xdg": true,
+   "bin": [
+    ".local",
+    "share",
+    "devin",
+    "cli",
+    "_versions",
+    "current",
+    "bin",
+    "devin"
+   ]
+  },
   "probe": {
    "acp": [
     "model",
     "thought_level",
     "speed"
-   ]
+   ],
+   "guard": []
   }
  },
  {
@@ -121,6 +155,14 @@
     "--self"
    ]
   },
+  "isolated": {
+   "npm": "@earendil-works/pi-coding-agent",
+   "bin": [
+    "node_modules",
+    ".bin",
+    "pi"
+   ]
+  },
   "probe": {
    "help": [
     "--agent-dir",
@@ -128,7 +170,8 @@
     "--no-approve",
     "--tools",
     "--append-system-prompt"
-   ]
+   ],
+   "guard": []
   }
  },
  {

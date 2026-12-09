@@ -338,6 +338,9 @@ dm.agents = tasks.agents   # 决策点的 haiku 后端按名字找程序只走 a
 dm.tr = tasks.tr           # 退回标记、/decide 统计里的文案按实例语言取
 updates.bg_start = tasks.agents.bg_start   # /updates 的有限后台线程也进同一个实例级登记
 agent_updates = _mod("agent_updates"); agent_updates.updates = updates; agent_updates.adapters = tasks.agents   # 底层 Agent 程序的版本检测和一键更新（5.0 S8）；Claude Code 的装法走 updates
+agent_updates.service_running = lambda name: agents_running(name)   # 换版本前没拿到 running：用服务自己查在跑任务的那个（现取，测试和别处改 bridge 的名字这里也看得到）
+agent_updates.service_pins = lambda: agents_pins(); updates.pinned_dirs = agent_updates.pinned_dirs; updates.shared_hold = agent_updates.shared_hold   # 清理旧版目录：跳过还没结束的任务钉住的那一版（Claude Code 和别的家同一规矩；agents_pins 跟 agents_running 一样现取）
+updates.live_note = agent_updates.claude_live   # Claude Code 换上的那一版记进 agents-versions.json 的 live：任务 runner 是另一个进程，读盘取在用的版本，不靠服务起它时的 PATH
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM, inst=ROOT, cfg=CFG)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
 ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))

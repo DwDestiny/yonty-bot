@@ -115,7 +115,8 @@
   },
   "updates": {
     "enabled": true,
-    "auto_patch": false
+    "auto_patch": false,
+    "issue_repo": "DwDestiny/yonty-bot"
   },
   "team": {
     "max_parallel": 4,
