@@ -11,6 +11,17 @@ Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个
 import codecs, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+
+def _load_permcaps():
+    """The capability catalog beside this file, loaded by path because instances are copied file trees rather than packages."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
+    spec = importlib.util.spec_from_file_location("yb_permcaps_agents_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+permcaps = _load_permcaps()
+
 HOOK_RESULT_MARK = "YB-HOOK-RESULT-V1"   # 入口 → 监管 → 外壳的显式成功信号；空输出永远不代表放行
 log = logging.getLogger(__name__)
 
@@ -463,7 +474,9 @@ class ZCode:
     def env(self, tk, t):
         g = lambda k, d: tk.git(t["repo"], "config", k).stdout.strip() or d
         n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
-        e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40"}
+        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
+             "YB_ROLE_DENY": ",".join(deny)}
         return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
 
     def command(self, tk, t, prompt, resume, fork, box):
@@ -527,9 +540,8 @@ class ZStream:
 
 
 # ---------- Antigravity CLI（agy） ----------
-# agy 的工具名、参数名 → Claude Code 的（实例的护栏按 Claude 的名字写）。不在表里的一律拦：浏览器、联网、MCP、子智能体、定时、发消息都不给。
-AGY_TOOLS = {"run_command": "Bash", "command_status": "command_status", "read_file": "Read", "view_file": "Read", "write_file": "Write", "write_to_file": "Write",
-             "edit_file": "Edit", "replace_file_content": "Edit", "multi_replace_file_content": "Edit", "update_steps": "update_steps"}   # update_steps 是 agy 自己记计划（像 TodoWrite），实测每个任务一开头就用
+# agy 的原生工具名只经 permcaps 的能力映射归一；实例护栏仍吃 Claude 形状。映射表外的名字一律拦，配置不再能把私有名字塞进来。
+AGY_TOOLS = permcaps.native_tool_map("agy")
 AGY_KEYS = {"Bash": {"CommandLine": "command"}, "Write": {"Content": "content"}, "Edit": {"Target": "old_string", "Replacement": "new_string"}}
 AGY_PATH = ("Path", "AbsolutePath", "TargetFile", "FilePath", "File")
 AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录往上到仓库根找这些目录里的配置：另一份同名钩子写 enabled false 就能关掉我们的（实测）
@@ -1204,13 +1216,14 @@ def _agy_decide(name, args, cwd, model, sid, env):
     if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
         return out(no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {model}"))
     if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
-    mapped = AGY_TOOLS.get(name) or (name if name and name in (env.get("YB_AGY_TOOLS") or "").split(",") else "")
+    mapped = AGY_TOOLS.get(name, "")
     if not mapped: return out(no(f"{name} 不在放行的工具里"))
     tool = mapped
+    capability = permcaps.capability_of("agy", name)
     cl, conflict = _merge_aliases(args, _agy_keymap(tool))
     if conflict: return out(no("参数有两种写法且内容不一致：" + "、".join(conflict)))
     target = _hook_target_text(tool, cl)
-    if tool in (env.get("YB_AGY_DENY") or "").split(","): return out(no(f"这个角色不能用 {tool}"))
+    if capability and capability in permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(f"这个角色不能用 {tool}"))
     if tool in ("Read", "Write", "Edit"):
         if not cl.get("file_path"): return out(no("认不出要读写的路径，按拦下处理"))
         fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
@@ -1219,7 +1232,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
         if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
     if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
     if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
-    ok, why, upd = _guard(tool, cl, cwd, sid or "", env)
+    ok, why, upd = _guard(tool, cl, cwd, sid or "", env, capability, name)
     if not ok: return out(no(why))
     if not upd: return out({"decision": "allow"})
     back = _agy_backmap(tool, args)
@@ -1414,7 +1427,7 @@ def agy_acp(argv, stdin, stdout):
         if workspace_config_changed(ws): return "", ""
         fp = _agy_workspace_read_path(note[0], note[1], ws)
         if not fp: return "", ""
-        mapped = AGY_TOOLS.get(note[0]) or (note[0] if note[0] and note[0] in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+        mapped = AGY_TOOLS.get(note[0], "")
         full_fp = _agy_fingerprint(mapped, note[1]) if mapped else ""
         if not mapped or decisions.denied(tid, full_fp): return "", ""
         dec, _tool, _target, _raw_final = _agy_decide(note[0], note[1], ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
@@ -1430,7 +1443,7 @@ def agy_acp(argv, stdin, stdout):
             note = tool_calls.get(tid)
             ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
             changed = workspace_config_changed(ws)
-            mapped = AGY_TOOLS.get(req_name) or (req_name if req_name and req_name in (os.environ.get("YB_AGY_TOOLS") or "").split(",") else "")
+            mapped = AGY_TOOLS.get(req_name, "")
             fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
             shape_ok = bool(not changed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
                             and isinstance(raw, dict) and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
@@ -1661,7 +1674,7 @@ class Agy:
         n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
-             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TRANSPORT": self.transport()}
         out = dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
         out["YB_AGY_WORKSPACE"] = os.path.realpath(t["worktree"])   # 护栏核对工作区的基准只能由服务定，配置里额外带的 env 不能盖掉
         out.pop("YB_AGY_CONFIG_SHA256", None)
@@ -1717,7 +1730,7 @@ class Agy:
         return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True), self.stdin(prompt), ""
 
     def chat_env(self, model, hook_log):
-        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TOOLS": ",".join(self.conf.get("tools") or []), "YB_AGY_TRANSPORT": self.transport()}
+        e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TRANSPORT": self.transport()}
         if self.workspace: e["YB_AGY_WORKSPACE"] = self.workspace
         if self.config_digest: e["YB_AGY_CONFIG_SHA256"] = self.config_digest
         return e
@@ -1843,9 +1856,11 @@ class AgyStream:
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def _guard(tool, args, cwd, sid, env):
+def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
     """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。"""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
+    if capability: data["yb_capability"] = capability
+    if native_tool: data["yb_native_tool"] = native_tool
     r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env))
     if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
@@ -1868,7 +1883,7 @@ def _hooked_ids(log, tag):
 
 # ---------- Pi（pi.dev，接便宜的第三方模型当力工） ----------
 # Pi 的内置工具 → Claude 的工具名；参数名 path → file_path。默认只给这四个（--tools），别的工具不在表里一律拦。
-PI_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit"}
+PI_TOOLS = permcaps.native_tool_map("pi")
 
 
 def pi_hook(stdin, env=None):
@@ -1882,7 +1897,8 @@ def pi_hook(stdin, env=None):
         try:
             tool = PI_TOOLS.get(name, "")
             if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
-            if tool in (env.get("YB_PI_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            capability = permcaps.capability_of("pi", name)
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(f"这个角色不能用 {tool}"); return dec
             if tool == "Bash": cl = {"command": str(args.get("command") or "")}
             else:
                 if not args.get("path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
@@ -1895,7 +1911,7 @@ def pi_hook(stdin, env=None):
                     eds = args.get("edits") if isinstance(args.get("edits"), list) else [args]
                     cl.update(old_string="\n".join(str(e.get("oldText") or "") for e in eds if isinstance(e, dict)),
                               new_string="\n".join(str(e.get("newText") or "") for e in eds if isinstance(e, dict)))
-            ok, why, upd = _guard(tool, cl, cwd, env.get("PI_SESSION_ID") or "", env)
+            ok, why, upd = _guard(tool, cl, cwd, env.get("PI_SESSION_ID") or "", env, capability, name)
             if not ok: dec = no(why); return dec
             if not upd: dec = {"block": False}; return dec
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
@@ -2075,11 +2091,8 @@ class PiStream:
 
 
 # ---------- Devin（Cognition 的 Devin CLI，本机跑，走 ACP） ----------
-# Devin 钩子里的工具名 → Claude 的（参数名一样，只有 exec 是 Bash）。不在表里的一律拦，配置 tools 可以另外放行。
-DEVIN_TOOLS = {"exec": "Bash", "read": "Read", "edit": "Edit", "write": "Write",
-               "glob": "Glob", "find_file_by_name": "Glob", "grep": "Grep"}   # 真机（2026-12-06）：Devin 找文件用 glob、find_file_by_name，没翻成 Glob 时一律被当成没见过的工具拦下
-# Devin 自己的计划工具：只改它自己的待办，不碰文件、不跑命令（2026-12-05 真机上被当成没见过的工具拦了）。不过文件护栏，但照样按调用号记账，别的没见过的工具照旧拦
-DEVIN_FREE = ("todo_write",)
+# Devin 的原生工具名只经 permcaps 的能力映射归一；实例护栏仍吃 Claude 形状。配置 tools 不再是权限口子。
+DEVIN_TOOLS = permcaps.native_tool_map("devin")
 DEVIN_THOUGHTS = ("low", "medium", "high", "xhigh", "max")
 DEVIN_IMPORTS = ("cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud")
 
@@ -2265,12 +2278,13 @@ def devin_hook(stdin, env=None):
         dec = no("没跑完")
         try:
             if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
-            if name in DEVIN_FREE: dec = (0, ""); return dec   # Devin 自己的计划工具：不碰文件、不跑命令，不过护栏；finally 里照样按调用号记一行，工具跑完时的核对才对得上
+            capability = permcaps.capability_of("devin", name)
+            original_name = name   # Devin 自己的计划工具：不碰文件、不跑命令，不过护栏；finally 里照样按调用号记一行，工具跑完时的核对才对得上
             if name == "request_scope":   # Devin 要读写工作区外的目录前先申请范围：按读、写那个路径过护栏
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
-            tool = DEVIN_TOOLS.get(name) or (name if name and name in (env.get("YB_DEVIN_TOOLS") or "").split(",") else "")
+            tool = DEVIN_TOOLS.get(name, "")
             if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
-            if tool in (env.get("YB_DEVIN_DENY") or "").split(","): dec = no(f"这个角色不能用 {tool}"); return dec
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(f"这个角色不能用 {tool}"); return dec
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit"):
                 if not args.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
@@ -2279,7 +2293,7 @@ def devin_hook(stdin, env=None):
                 args["file_path"] = fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
                 dec = no("不能碰 Devin 的配置和登录凭据"); return dec
-            ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env)
+            ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
             if not ok: dec = no(why); return dec
             if upd and any(k not in args for k in upd): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
@@ -2539,7 +2553,7 @@ class Devin:
 
     def _env(self, hook_log, cfg, deny):
         e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_DEVIN_DENY": ",".join(deny),
-             "YB_DEVIN_TOOLS": ",".join(self.conf.get("tools") or []), "DEVIN_PERMISSION_MODE": "accept-edits"}
+             "DEVIN_PERMISSION_MODE": "accept-edits"}
         return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
 
     def env(self, tk, t):

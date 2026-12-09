@@ -296,8 +296,82 @@ def mapping_state(harness, capability):
     return "none" if row[capability] is None else "tools"
 
 
+def event_capability(harness, native_tool):
+    """Hook-facing capability normalization. Exact native names win; adapters that already canonicalized an event to the Claude
+    representative are accepted only when this harness has a native spelling for that same capability. Anything else is unknown."""
+    cap = capability_of(harness, native_tool)
+    if cap: return cap
+    if harness != "claude":
+        ccap = capability_of("claude", native_tool)
+        if ccap and ccap != INTERNAL_PLAN and mapping_state(harness, ccap) == "tools": return ccap
+    return ""
+
+
+def claude_tool_for(capability, internal_name=""):
+    """The Claude-shaped representative used by the instance guard chain. internal.plan keeps the exact native internal name."""
+    if capability == INTERNAL_PLAN: return str(internal_name or "")
+    names = HARNESS_MAP["claude"].get(capability) or ()
+    return names[0] if names else ""
+
+
+def native_tool_map(harness):
+    """native tool -> Claude-shaped representative, derived only from HARNESS_MAP. Unknown names are deliberately absent."""
+    if harness not in HARNESS_MAP: raise ValueError(f"unknown harness: {harness!r}")
+    out = {}
+    for cap, names in HARNESS_MAP[harness].items():
+        for native in names or ():
+            tool = claude_tool_for(cap, native)
+            if tool: out[native] = tool
+    return out
+
+
+def _capability_name(name):
+    """One user/config spelling -> one or more atomic capabilities. Accepts atomic names, input aliases and legacy Claude names."""
+    if not isinstance(name, str) or not name.strip(): return []
+    x = name.strip()
+    if x in CAPS_V1: return [x]
+    if x in CAP_INPUT_ALIASES: return list(CAP_INPUT_ALIASES[x])
+    cap = legacy_tool_cap(x)
+    return [cap] if cap else []
+
+
+def _deny_capabilities(values):
+    """Role deny entries -> atomic capabilities. Input may be a comma-separated environment value or a sequence."""
+    if values is None: return []
+    items = [x for x in re_split_commas(values)] if isinstance(values, str) else list(values or [])
+    out = []
+    for item in items:
+        for cap in _capability_name(str(item)):
+            if cap not in out: out.append(cap)
+    return out
+
+
+def re_split_commas(value):
+    return [x.strip() for x in str(value or "").split(",") if x.strip()]
+
+
+def permission_rule(rule):
+    """Parse the narrow Claude-settings permission-rule shape used by this instance: Tool or Tool(spec).
+    Returns (capability, spec). Unknown tools and internal tools are not permission capabilities and produce an empty capability."""
+    if not isinstance(rule, str) or not rule.strip(): return "", ""
+    text = rule.strip()
+    m = re_match_rule(text)
+    if not m: return "", ""
+    tool, spec = m
+    caps = _capability_name(tool)
+    return (caps[0] if len(caps) == 1 else ""), spec
+
+
+def re_match_rule(text):
+    import re
+    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9_.]*)(?:\((.*)\))?", text)
+    if not m: return None
+    return m.group(1), (m.group(2) if m.group(2) is not None else "")
+
+
 __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTERNAL_PLAN", "SERVICE_CONTROL", "SCOPE_EXPAND",
            "HARNESS_NAMES", "HARNESS_MAP", "HARNESS_MAP_EVIDENCE", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
-           "reverse_map", "capability_of", "mapping_state"]
+           "reverse_map", "capability_of", "mapping_state", "event_capability", "claude_tool_for", "native_tool_map",
+           "permission_rule"]

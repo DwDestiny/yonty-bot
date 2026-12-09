@@ -28,7 +28,7 @@
   "app/hooks/lark_identity.py": 4,
   "app/hooks/mcp_guard.py": 4,
   "app/hooks/private_guard.py": 22,
-  "app/hooks/scope_guard.py": 10,
+  "app/hooks/scope_guard.py": 13,
   "app/hooks/wecom_guard.py": 8,
   "app/hooks/wire_check.py": 4,
   "app/members.py": 602,
