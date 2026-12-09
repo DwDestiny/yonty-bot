@@ -112,7 +112,7 @@
 | `tasks.resources.default_small_gb` | `2` | 方案里的任务没有同类历史时，开工估算按多少 G |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
-`team.workflow` 的版本差异：缺省工作流在 5.0.2 里还不开闸门；本未发布节对应的版本起生效，项目没单独设时用它开闸门。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
+`team.workflow` 的版本差异：缺省工作流在 5.0.2 里还不开闸门；5.1.0 起生效，项目没单独设时用它开闸门。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
 
