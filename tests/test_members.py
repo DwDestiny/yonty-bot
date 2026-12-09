@@ -247,6 +247,24 @@ class LineTest(Base):
         t2 = [x for x in self.t.all_tasks() if x['title'] == '补三节'][-1]
         self.assertEqual([], t2.get('attachments') or [], '同事发起的任务不带主人私聊里的附件')
 
+    def test_member_dispatch_inherits_the_parents_attachments(self):
+        """负责人再 [派活]：子任务沿用上级任务记的附件（开工时拷进自己的工作树、写进提示）；上级不是主人私聊发起的，主人私聊里的附件不沿下去。"""
+        self.add('Max', line='文档', model='opus', effort='high')
+        pub = self.e.inst / 'inbox' / '群里的.png'; pub.parent.mkdir(parents=True, exist_ok=True); pub.write_bytes(b'PUB')
+        d = self.t.directive_of({'title': '总活', 'repo': self.repo, 'text': '把安装两节补上', 'verify': '无', 'line': '文档'})
+        self.b.dispatch_one(dict(self.e.ev('x'), files=[str(pub)]), d)
+        parent = [x for x in self.t.all_tasks() if x['title'] == '总活'][-1]
+        self.assertEqual([str(pub)], parent.get('attachments'))
+        d2 = self.t.directive_of({'title': '子活', 'repo': self.repo, 'text': '写第一节', 'verify': '无', 'line': '文档'})
+        out = self.b.dispatch_one(self.b.member_ev(self.M.get(self.me, 'Max'), parent), d2)   # 成员派活：服务合成的消息，by_task 指向它自己做着的任务
+        child = next((x for x in self.t.all_tasks() if x['title'] == '子活'), None)
+        self.assertIsNotNone(child, out)
+        self.assertEqual([str(pub)], child.get('attachments'), '子任务带上上级记的附件')
+        o = parent['origin']; sec = str(self.e.inst / 'inbox' / 'private' / '私密的.png')
+        self.assertEqual([str(pub), sec], self.t.attach_inherit(dict(parent, attachments=[str(pub), sec]), dict(parent, attachments=[])) if parent['requester'].get('owner') else [str(pub)])
+        self.assertEqual([], self.t.attach_inherit({'attachments': [sec], 'requester': {'owner': False}, 'origin': o}, {'origin': o}), '上级不是主人私聊发起的：私聊附件不沿下去')
+        self.assertEqual([], self.t.attach_inherit(dict(parent), {'origin': dict(o, chat_id='oc_other')}), '下级任务的来源会话跟上级不是同一个：不沿')
+
     def test_one_member_one_line(self):
         self.add('Max', line='A')
         ok, msg = self.cmd('line', do='open', name='B', member='Max')

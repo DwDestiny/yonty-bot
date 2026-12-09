@@ -383,6 +383,58 @@ class DeliverTest(Base):
         self.assertTrue(os.path.isfile(dst), '送达时就拷进去了，不用等下一段开工')
         self.assertIn(dst, self.t.attach_prompt(self.t.load(t['id'])), '下一段的提示带路径')
 
+    def test_owner_private_attachment_does_not_enter_a_group_started_task(self):
+        """群聊发起的任务还在时，主人从私聊补一份私聊附件：按任务的来源判，不记进群聊发起的任务，指令里写明没带。"""
+        st, t, _ = self.M.deliver(self.me, 'Max', '群里开工', self.ev(message_id='om_g0', owner=False, chat_type='group', chat_id='oc_g'))
+        self.assertEqual('fired', st)
+        secret = self.attach('秘密.png', private=True)
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '补材料', self.ev(message_id='om_p0', files=[secret]))[0])
+        self.assertEqual([], self.t.load(t['id']).get('attachments') or [], '群聊发起的任务不记主人私聊的附件')
+        self.assertEqual('补材料\n（秘密.png 是主人私聊里发的附件，只给主人私聊发起的任务，这次没带）', [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][-1]['text'])
+        self.assertFalse(os.path.exists(os.path.join(t['worktree'], '_tmp', '附件', '秘密.png')))
+
+    def test_attachments_are_never_written_through_a_symlink(self):
+        """任务工作树的 _tmp/附件 被换成指向别处的软链：服务不跟着写，外面没有文件，这些按没拷成报，提示里不给路径。"""
+        a = self.attach('a.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '先看这张', self.ev(message_id='om_s0', files=[a]))
+        self.plain_run(t); self.t.update(t['id'], _force=True, status='running')
+        outside = self.e.inst / 'outside-escape'; outside.mkdir(exist_ok=True)
+        d = os.path.join(t['worktree'], '_tmp', '附件')
+        for f in os.listdir(d): os.remove(os.path.join(d, f))
+        os.rmdir(d); os.symlink(str(outside), d)
+        b = self.attach('b.png')
+        self.assertEqual('inbox', self.M.deliver(self.me, 'Max', '再看这张', self.ev(message_id='om_s1', files=[b]))[0])
+        self.assertEqual([], os.listdir(outside), '没写到工作树外面')
+        paths, bad = self.t.attach_stage(self.t.load(t['id']))
+        self.assertEqual(([], ['a.png', 'b.png']), (paths, bad))
+        note = self.t.attach_prompt(self.t.load(t['id']))
+        self.assertIn('b.png（没拷进来', note); self.assertNotIn(str(outside), note)
+
+    def test_attachment_dir_is_excluded_from_git_add(self):
+        """开工时把 _tmp/附件/ 写进 info/exclude（位置问 git）：成员 git add . 不会把附件加进索引。"""
+        a = self.attach('规格.png')
+        st, t, _ = self.M.deliver(self.me, 'Max', '照图做', self.ev(message_id='om_e0', files=[a]))
+        self.plain_run(t)
+        wt = t['worktree']
+        self.assertTrue(os.path.isfile(os.path.join(wt, '_tmp', '附件', '规格.png')))
+        excl = self.t.git(wt, 'rev-parse', '--git-path', 'info/exclude').stdout.strip()
+        text = pathlib.Path(excl if os.path.isabs(excl) else os.path.join(wt, excl)).read_text(encoding='utf-8')
+        self.assertIn('_tmp/附件/\n', text)
+        self.assertEqual(0, self.t.git(wt, 'add', '.').returncode)
+        self.assertEqual([], [x for x in self.t.git(wt, 'diff', '--cached', '--name-only', '-z').stdout.split('\0') if '_tmp/附件/' in x], '附件没进索引')
+
+    def test_file_notes_reach_the_member_with_the_words(self):
+        """附件没取到、超了上限的说明（file_notes）跟 files 一起走 member_info，直达时写进原话下面：企微的退化说明成员看得到。"""
+        ev = self.e.ev('审一下', sender='wxmate', chat='wxg', chat_type='group', channel='wecom')
+        ev['quoted'] = {'message_id': 'wq1', 'message_type': 'file', 'content': ''}
+        self.b.channels.of(ev).save_files(ev)
+        self.assertTrue(ev.get('file_notes'), '渠道写了说明')
+        info = self.b.member_info(ev)
+        self.assertEqual(ev['file_notes'], info.get('file_notes'), 'member_info 带走 file_notes')
+        st, t, _ = self.M.deliver(self.me, 'Max', '审一下', info)
+        self.assertEqual('fired', st)
+        self.assertEqual('审一下\n（' + ev['file_notes'][0] + '）', [i for i in self.t.inbox_items(t['id']) if i['kind'] == '指令'][0]['text'])
+
     def test_chat_task_reused_within_thirty_minutes_only(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '第一句', self.ev(message_id='om_a'))
         self.t.update(t['id'], status='running'); self.t.update(t['id'], status='done', finished=time.time())

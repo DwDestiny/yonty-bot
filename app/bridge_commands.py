@@ -1358,7 +1358,6 @@ def dispatch_one(ev, d, to_owner=None):
                          budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True, exec_req=exec_req,
                          mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
                          status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
-                         **({"attachments": keep} if (keep := [f for f in ev.get("files") or [] if (owner and ev.get("chat_type") == "p2p") or not tasks.attach_private(f)]) else {}),   # 这一轮消息带的附件记到任务上，开工时拷进工作树；主人私聊里的只给主人私聊发起的
                          **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
                          **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["proj"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
                              **({"adhoc": True} if (team.plan_of(ev["proj"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
@@ -1367,6 +1366,9 @@ def dispatch_one(ev, d, to_owner=None):
                          origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
                                  "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev),
                                  "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
+            inherited = tasks.attach_inherit(tasks.load(ev["by_task"]) or {}, ckw) if bym and ev.get("by_task") else []   # 负责人再派活：子任务沿用上级任务记的附件（私聊附件在上级那边已经按来源判过），开工时拷进自己的工作树、写进提示
+            if keep := list(dict.fromkeys([f for f in ev.get("files") or [] if f and tasks.attach_allowed(ckw, f)] + inherited)):
+                ckw["attachments"] = keep   # 这一轮消息带的附件记到任务上，开工时拷进工作树；带不带按这件任务自己的来源判，主人私聊里的只给主人私聊发起的
             if no := tasks.launch_refusal(ckw): return dispatch_failed(head, no)   # 定下来的智能体装不下开工要用的规则文件，又不许换别家：不建任务
             t = tasks.create(**ckw)
             fresh.keep = True   # 任务建成了：临时成员留下

@@ -1523,7 +1523,7 @@ def agent_switch_note(tk, m, before):
     label = lambda n: getattr(tk.agents.AGENTS.get(n), "label", None) or ("Claude" if n == "claude" else str(n))
     text = tk.tr("member.switch_note", at=tk.tzfmt("%m-%d %H:%M"), old=label(before), new=label(after),
                  refs="、".join(tk.ref(x) for x in recent) or tk.tr("member.switch_note_none"))
-    return mail_add(tk, m["name"], tk.tr("member.switch_note_who"), text, idem=f"agent-switch:{m['name']}:{before}>{after}:{m.get('updated') or time.time()}")
+    return mail_add(tk, m["name"], tk.tr("member.switch_note_who"), text, idem=f"agent-switch:{before}>{after}:{m.get('updated') or time.time()}")   # 留言箱以成员的键为键，同一个 idem 只在这个成员的箱里比：不用再把键拼进去
 
 
 def set_model_owner(tk, name, agent, model, effort=""):
@@ -2246,7 +2246,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     kind=指令 时署名是发话的人、owner 照 ev（只有主人私聊亲口说的才带主人身份）；kind=留言 署名 who，不带主人身份（主控的协调留言走这条）。
     对话的一轮没有提交就不推分支、不建合并请求（任务上 chat=True）。name 是成员的键（路由、记录里存的都是键）；回给人看的名字现取。
     这一轮带的附件记到任务上（_attach：attachments），开工时服务拷进工作树（tasks.attach_stage），原话下面一行写它在工作树里的位置；
-    主人私聊里的附件只给主人私聊发起的任务，别的会话发起的不带、写明没带。"""
+    主人私聊里的附件只给主人私聊发起的任务，别的会话发起的不带、写明没带；带不带按要记进去的那件任务自己的来源判（tasks.attach_allowed），不看这条消息从哪个会话来。"""
     m = get(tk, name)
     shown = name_of(tk, name)
     if not m or m.get("status") != "active": return "gone", None, f"成员 {shown} 不在岗"
@@ -2257,11 +2257,17 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
-    keep = [f for f in files if (ev.get("owner") and ev.get("chat_type") == "p2p") or not tk.attach_private(f)]   # 主人私聊里的附件只给主人私聊发起的任务
-    held = [f for f in files if f not in keep]
-    body = text + ("\n" + tk.tr("files.task_line", dir=tk.tr("files.dir"), names="、".join(os.path.basename(f) for f in keep)) if keep else "") \
-        + ("\n" + tk.tr("files.private_withheld", names="、".join(os.path.basename(f) for f in held)) if held else "")   # 附件另起一行，原话一个字不动；路径是开工时拷进工作树的位置
-    for note in ev.get("file_notes") or []: body += "\n（" + note + "）"   # 直达这条路没有主控提示：附件没取到、超了上限的说明跟着原话走，成员看得到
+    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
+    req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
+
+    def _with_files(x):   # x：附件要记进去的那件任务（在跑的、接着的）；新起的按这一条消息的来源。附件按任务的来源登记，带不带由那件任务自己定，不看这条消息从哪个会话来
+        keep = [f for f in files if tk.attach_allowed(x, f)]
+        held = [f for f in files if f not in keep]
+        body = text + ("\n" + tk.tr("files.task_line", dir=tk.tr("files.dir"), names="、".join(os.path.basename(f) for f in keep)) if keep else "") \
+            + ("\n" + tk.tr("files.private_withheld", names="、".join(os.path.basename(f) for f in held)) if held else "")   # 附件另起一行，原话一个字不动；路径是开工时拷进工作树的位置
+        for note in ev.get("file_notes") or []: body += "\n（" + note + "）"   # 直达这条路没有主控提示：附件没取到、超了上限的说明跟着原话走，成员看得到
+        return keep, body
     if idem:
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
@@ -2283,6 +2289,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             tk.append_need_origin(root, text, origin, idem)
     t = None if force_new else _chat_target(tk, name, task)
     if t:
+        keep, body = _with_files(t)
         hit = _owner_intent_intercept(tk, t, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
@@ -2298,6 +2305,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
               and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
     if recent and (kind == "指令" if wake is None else wake):   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
+        keep, body = _with_files(x)
         hit = _owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
         if hit: return hit
         adjusted = []
@@ -2312,6 +2320,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         n = mail_add(tk, name, who, body, idem=idem or None)
         tk.decide("直达", member=name, why=f"留言存进 {shown} 的留言箱 m{n}，没起新一轮")
         return "boxed", None, f"留言存进 {shown} 的留言箱（m{n}），它下次开工会读到，没叫醒它"
+    keep, body = _with_files({"requester": req, "origin": origin})
     if root is None and owner and kind == tk.INSTRUCTION_KIND:
         if handoff:
             bad = tk.check_title(goal_title, text)

@@ -211,7 +211,7 @@ def member_info(ev):
     return {"message_id": ev.get("message_id"), "channel": br.channels.name_in(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id"), "key": br.session_key(ev), "sender_id": ev.get("sender_id", ""),
             "sender_name": br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")), "owner": own and ev.get("chat_type") == "p2p",
-            "files": ev.get("files") or []}
+            "files": ev.get("files") or [], "file_notes": list(ev.get("file_notes") or [])}   # 附件没取到、超了上限的说明：跟 files 一起走，deliver 写进原话下面
 
 
 CC_OWNER_MEMBER = "主人→成员"

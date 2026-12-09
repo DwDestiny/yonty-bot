@@ -7,7 +7,8 @@ Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局
         沙箱开不开（P1b MR3）：看范围种类，不只看有没有范围文件。别家的智能体本来就在沙箱里跑（带着默认范围、沙箱范围照样搭）；
         Claude 下只有带权限范围的任务（定时、成员的已批范围、任务自带范围）才套 bwrap，默认成员的默认范围跟没有范围时一样不套
         附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
-        实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读写都走 fsio（不跟软链接、不覆盖）
+        实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读走 fsio，写从工作树根的句柄逐级确认父目录后原子落位（wfpath，_tmp 下有软链就不拷），
+        开工时把 _tmp/<附件目录>/ 写进 info/exclude；私聊附件给不给按要记进去的那件任务自己的来源判（attach_allowed），成员派活的子任务沿用上级记的（attach_inherit）
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -23,7 +24,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_stage", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -225,22 +226,62 @@ def attach_private(p):
     return tk._under(os.path.realpath(tk.X(p)), [os.path.join(os.path.realpath(tk.ROOT), "inbox", "private")])
 
 
+def attach_allowed(t, f):
+    """这份附件能不能记到这件任务上（t 是任务记录，或是建任务时那一份字段）。主人私聊里的附件只给主人私聊发起的任务：按任务自己的记录判——
+    发起人是主人本人（requester.owner）、来源是私聊（origin.chat_type），不看这一条消息是从哪个会话来的。主人事后从私聊补的私聊附件，进不了群聊发起的任务。
+    别的附件不限。附件按来源会话登记，就是这一条：登记进哪件任务，由那件任务的来源定。"""
+    return not tk.attach_private(f) or bool((t.get("requester") or {}).get("owner") and (t.get("origin") or {}).get("chat_type") == "p2p")
+
+
+def attach_inherit(parent, t):
+    """上级任务（parent）记的附件里，下级任务（t）沿用的：负责人再派活时子任务带上父任务的附件登记，开工时照常拷进自己的工作树、写进提示。
+    成员派活的合成消息不带主人身份，私聊附件按上级自己的来源判；下级任务的来源会话要跟上级是同一个（成员派活时来源照上级的抄）。"""
+    po, o = parent.get("origin") or {}, t.get("origin") or {}
+    if (po.get("channel"), po.get("chat_id")) != (o.get("channel"), o.get("chat_id")): return []
+    return [f for f in dict.fromkeys(parent.get("attachments") or []) if f and tk.attach_allowed(parent, f)]
+
+
+def _attach_exclude(wt, rel):
+    """把工作树里的 _tmp/<附件目录>/ 写进这个工作树自己的 info/exclude：成员 git add . 时不把附件加进索引（它是材料，不进版本库）。
+    位置问 git（rev-parse --git-path info/exclude：worktree 的在 .git/worktrees/<名字>/info/ 下，不跟主仓库共用一份）；已经有这一行不重写。
+    逐级确认父目录后原子写（wfpath.write_atomic）：工作树里的 .git 是成员写得着的地方，不跟着软链写。写不进去不算附件没拷成。"""
+    line = "/".join(rel) + "/"
+    r = tk.git(wt, "rev-parse", "--git-path", "info/exclude")
+    if r.returncode != 0 or not r.stdout.strip(): return
+    path = os.path.realpath(os.path.join(wt, r.stdout.strip()) if not os.path.isabs(r.stdout.strip()) else r.stdout.strip())
+    try: old = fsio.read(path)
+    except OSError: old = b""
+    if line.encode("utf-8") in old.splitlines(): return
+    try: wfpath.write_atomic(path, old + (b"" if not old or old.endswith(b"\n") else b"\n") + line.encode("utf-8") + b"\n", create_parent=True)
+    except (OSError, ValueError): pass
+
+
 def attach_stage(t):
     """任务记的附件（attachments：实例 inbox 里的落盘路径）拷进工作树的 _tmp/<附件目录>/。为什么拷而不挂：沙箱里只有工作树是每家智能体都有的一块，
     实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；工作树删了附件跟着走。
-    同名的已经在就不重拷（每一段开工都调）；原文件不在了的返回说明。返回 (工作树里的路径, 没拷成的文件名)。"""
+    落盘只从工作树根的句柄往下逐级打开（wfpath）：_tmp、_tmp/<附件目录> 哪一级被换成软链、不是目录，就不拷，不跟着写出去；
+    工作树里同名的那份不是普通文件（软链、硬链接）也不当它已经在。同名的已经在就不重拷（每一段开工都调）；原文件不在了的返回说明。
+    返回 (工作树里的路径, 没拷成的文件名)。"""
     srcs = t.get("attachments") or []
     if not srcs or not t.get("worktree") or not os.path.isdir(tk._rp(t["worktree"])): return [], []
-    d = os.path.join(t["worktree"], "_tmp", tk.tr("files.dir"))
-    try: os.makedirs(d, exist_ok=True)
+    rel = ("_tmp", tk.tr("files.dir"))
+    try: rfd = wfpath.root_fd_of(tk._rp(t["worktree"]))   # 工作树根按真实路径开：它上面的软链是服务自己建工作树时就有的，不算；往下的一级都不跟
     except OSError: return [], [os.path.basename(s) for s in srcs]
-    out, bad = [], []
-    for s in srcs:
-        dst = os.path.join(d, os.path.basename(s))
-        if os.path.exists(dst): out.append(dst); continue
-        try: fsio.create(dst, fsio.read(s)); out.append(dst)
-        except OSError: bad.append(os.path.basename(s))
-    return out, bad
+    try:
+        _attach_exclude(t["worktree"], rel)
+        out, bad = [], []
+        for s in srcs:
+            name = os.path.basename(s)
+            try:
+                wfpath.mkdir_at(rfd, "/".join(rel))   # 逐级确认 _tmp、_tmp/<附件目录> 是真目录（缺的建出来）：哪一级是软链、不是目录就拒
+                pfd, _, shown = wfpath.parent_rel(rfd, "/".join(rel) + "/" + name)
+                try: have = wfpath.check_target(pfd, name, shown) is not None   # 已经有的那份是普通文件、不是链接才算在
+                finally: os.close(pfd)
+                if not have: wfpath.write_atomic_at(rfd, "/".join(rel) + "/" + name, fsio.read(s), create_parent=True)
+                out.append(os.path.join(t["worktree"], *rel, name))
+            except (OSError, ValueError): bad.append(name)
+        return out, bad
+    finally: os.close(rfd)
 
 
 def sandbox(t):
