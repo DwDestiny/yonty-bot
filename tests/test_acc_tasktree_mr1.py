@@ -131,7 +131,9 @@ class Base(NC.Base):
 
     def as_task(self, tid, *args):
         """成员在自己的任务里交一条命令（T1、T3、T4）。返回 CompletedProcess。"""
-        return self.e.cli(*args, FCB_TASK_ID=tid)
+        self.b.grant(os.getpid(), {'task': tid})   # 服务在线时按来访进程的父进程登记认任务；环境变量只是任务环境的一部分，不算身份
+        try: return self.e.cli(*args, FCB_TASK_ID=tid)
+        finally: self.b.ungrant(os.getpid())
 
     def handoff_root(self, mid='om_need1', text=S1, title=TITLE, extra=()):
         """主控交 handoff --to 负责人（T2），主人那句从假 IM 进。返回 (根, 根下的第一件工作节点)。"""
