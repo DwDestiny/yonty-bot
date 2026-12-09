@@ -453,7 +453,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         x, cands = tasks.resolve(s, pool)
         if not x: return f"（{br.ambiguous(s, cands)}没转。）" if len(cands) > 1 else f"（{s} 不归这边管，没转。）"
         n, tid = tasks.ref(x), x["id"]
-        key = br.idem_key(idem, tid, count)
+        key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):
             tasks.decide("指令去重", task=n, why=f"{key} 已经转过，这一轮是重送"); return ""
         if cli and (tasks.BUDGET_RE.search(body) or "放开验收" in body): return "（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）"

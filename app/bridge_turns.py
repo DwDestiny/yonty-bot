@@ -844,15 +844,19 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
     为什么动这个：5.3.0 以前按类型分批（转交先于管任务），同一轮先写取消再写转交时，转交先进收件箱，取消随后把没读的指令一起埋掉；
     只按类型的首次出现排还是不够，A-B-A 交错时后面的 A 会跑到前面的 B 之前。"""
     lines, out, changed = (result or "").split("\n"), [], False
-    instruct_count, saw_handoff = {}, False
-    done = ev.setdefault("ordered_done", set())   # 退回重写时模型常把同一条指令又交一遍：同内容只办一次（handoff、管任务各有自己的幂等账）
+    instruct_count, saw_handoff, repeat = {}, False, {}
+    done = ev.setdefault("ordered_done", set())   # 退回重写时模型常把同一条指令又交一遍：同内容同第几遍只办一次（handoff、管任务各有自己的幂等账）
     for line in lines:
         r = team.rec_of(line)
         op = command_op(r)
         if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
             out.append(line); continue
         changed = True
-        sig = json.dumps({k: v for k, v in sorted((r or {}).items()) if k != "idem"}, ensure_ascii=False, sort_keys=True) if op == "instruct" else ""
+        sig = ""
+        if op == "instruct":
+            base = json.dumps({k: v for k, v in sorted((r or {}).items()) if k != "idem"}, ensure_ascii=False, sort_keys=True)
+            repeat[base] = repeat.get(base, 0) + 1
+            sig = base + f"#{repeat[base]}"
         if sig and sig in done: continue
         saw_handoff = saw_handoff or op == "handoff"
         try:

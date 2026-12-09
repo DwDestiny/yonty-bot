@@ -4,7 +4,7 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, json, os, re, shlex, time
+import contextlib, hashlib, json, os, re, shlex, time
 
 br: object   # bridge.py 加载本模块前放进来
 acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.sch, br.tasks, br.team, br.updates, br.upg   # bridge 里一次绑好、不再换的模块
@@ -1073,10 +1073,13 @@ def task_approve(ev, yes, s):
     return f"批了，{n} 排上了。" if yes else f"好，{n} 不做了。"
 
 
-def idem_key(idem, tid, count):
-    """一轮里给同一个任务的第几条指令：同一轮重跑时顺序一样，键就一样。"""
-    count[tid] = count.get(tid, 0) + 1
-    return f"{idem}:{tid}:{count[tid]}" if idem else None
+def idem_key(idem, tid, count, text=""):
+    """一轮里给同一个任务的指令去重键：按内容取，重写时前面插进别条也不撞；同一条写几遍，第几遍照旧区分开。"""
+    if not idem: return None
+    h = hashlib.sha256((text or "").encode()).hexdigest()[:12] if text else ""
+    k = (tid, h) if h else tid
+    count[k] = count.get(k, 0) + 1
+    return f"{idem}:{tid}:{h + ':' if h else ''}{count[k]}"
 
 
 def task_follow(ev, t, text, idem=None, note=False):
@@ -1138,7 +1141,7 @@ def chat_followups(ev, result, count=None):
         if not t: return f"（{br.ambiguous(s, cands)}没转。）" if len(cands) > 1 else f"（{s} 不归这边管，没转。）"
         if not body: return f"（给 {tasks.ref(t)} 的指令是空的，没转。）"
         if w := team.release_unmarked(t, body): return f"（给 {tasks.ref(t)} 的指令要发版（{w}），没转：{team.RELEASE_HOW}。）"   # 重写机会用完了还没补（3.19.7）
-        key = br.idem_key(ev.get("idem"), t["id"], count)
+        key = br.idem_key(ev.get("idem") or ev.get("message_id"), t["id"], count, body)
         if tasks.inbox_seen(t["id"], key): return ""   # 这一轮是重送，上一次已经转过
         r = br.task_follow(ev, t, body, key, note=True)
         return "" if r.startswith("收到") else f"（{r}）"

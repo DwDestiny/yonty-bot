@@ -115,6 +115,10 @@ class Cmds(Harness):
         self.assertFalse(self.t.inbox_items(x['id'])[0].get('moved'))
         text = self.b.task_event_text(self.t.load(x['id']), {'kind': 'failed', 'text': '结论：BLOCKED'})
         self.assertIn('还有 1 条指令没办', text)
+        ev = {'kind': 'failed', 'text': '结论：BLOCKED', 'body': '没做成'}
+        self.assertTrue(self.b.member_say(self.t.load(x['id']), ev, 0))
+        rec = [r for r in self.t.dl.load(self.t) if r.get('direct') and r['from'].get('tid') == x['id']][-1]
+        self.assertIn('还有 1 条指令没办', rec.get('note') or '')
 
     def test_launch_failure_does_not_create_inbox_chain(self):
         """后台单元起不来按失败收：task_tick 不一代接一代地起“收件箱续办”。"""
