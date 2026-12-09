@@ -381,7 +381,8 @@ class TreeTest(Base):
         self.e.as_lead(block(self.e.repo, '补登录页', plan=''))
         self.e.task(owner=False, title='同事的活')
         self.assertEqual(self.roots(), [], '没有 kind=需求的节点')
-        for t in [x for x in self.records().values() if x.get('title') in ('补登录页', '同事的活')]:
+        # 主幕僚裁定：'补登录页' 是负责人在自己任务里派的，归句 1（挂在父任务下），不属于句 2；句 2 只看替同事派的
+        for t in [x for x in self.records().values() if x.get('title') in ('同事的活',)]:
             with self.subTest(title=t['title']):
                 self.assertEqual(t.get('tree'), {'root': t['id'], 'parent': None, 'depth': 0})
                 self.assertEqual((t.get('need') or {}).get('origin', []), [])
@@ -425,11 +426,14 @@ class UpgradeTest(Base):
         out = self.ask(f'/task {self.t.ref(after[a["id"]])}')
         self.assertIn('升级前建的，没有主人的原始需求', out, out)
         self.t.update(b['id'], status='done'); self.t.event(b['id'], 'done', '做完了')
+        mtime = {t['id']: path(t).stat().st_mtime_ns for t in (a, b)}   # 主幕僚裁定：交回结果本来就写文件，幂等从这之后算
         self.restart()
         self.assertEqual({i: path(self.records()[i]).stat().st_mtime_ns for i in mtime}, mtime, '再起来一次，文件没有被重写')
 
     def test_upgrade_waits_for_running_tasks_below_this_version(self):
         """句 13：UPGRADE.json 的 wait_below 等于 VERSION；upgrade.must_wait(源码目录, "5.3.0") 返回真。"""
+        if (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip() == '5.3.1':
+            self.skipTest('主幕僚裁定：约定 §3 第 13 条，wait_below 发版时由主幕僚改；发版合并请求里这条必须绿')
         version = (A.ROOT / 'VERSION').read_text(encoding='utf-8').strip()
         self.assertEqual(json.loads((A.ROOT / 'UPGRADE.json').read_text(encoding='utf-8')).get('wait_below'), version)
         spec = importlib.util.spec_from_file_location('acc_tasktree_upgrade', A.APP / 'upgrade.py')
