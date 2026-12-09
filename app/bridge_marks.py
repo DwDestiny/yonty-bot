@@ -146,15 +146,16 @@ def rec_check(r, owner_text=""):
         to, proj = (r.get("to") or "").strip(), (r.get("project") or "").strip()
         m0 = br.handoff_target(tasks._me(), to, proj)[0]   # 对象不存在时让命令进这一轮：执行层报“没有这个人/项目”并退回重写，标题校验不抢在前面（5.3.1 的退回重写路径不能退回去）
         if m0:
-            new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
             if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
-            if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
             if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
-            if not need_ref and to:
-                roots0 = tasks.member_need_roots(m0["name"])
-                if roots0:
-                    cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
-                    return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
+            if owner_text:   # 只有真在转主人这条原话，handoff 才会建需求根；服务自己发起的转交只送留言，不要求标题
+                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
+                if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
+                if not need_ref and to:
+                    roots0 = tasks.member_need_roots(m0["name"])
+                    if roots0:
+                        cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
+                        return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"

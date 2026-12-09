@@ -1016,14 +1016,13 @@ def check_title(title, owner_text=""):
     if "\n" in str(title) or "\r" in str(title) or any(ord(c) < 32 for c in str(title)): return "tree.title.oneline"
     if x.startswith(TITLE_BAD_PREFIX): return "tree.title.prefix"
     if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
-    if re.search(r"#\d+", x) or re.fullmatch(r"\d+", x): return "tree.title.number"
     if x.endswith(("?", "？")): return "tree.title.question"
     if owner_text and (title_text(owner_text) == x or x == title_text(owner_text)[:20]): return "tree.title.copy"
     for ph in i18n.aliases("tree_placeholder", "need") + i18n.aliases("tree_placeholder", "chat"):
         pat = re.sub(r"[^\s\\]+\\#N", lambda _m: r"\S+#\d+", re.escape(ph)).replace(re.escape("X"), r"\S+")
         if re.fullmatch(pat, x): return "tree.title.copy"
+    if re.search(r"#\d+", x) or re.fullmatch(r"\d+", x): return "tree.title.number"
     if x == tr("task.inbox_rescue_title"): return "tree.title.copy"
-    if len(x) < TITLE_LEN_MIN: return "tree.title.short"
     if len(x) > TITLE_LEN_MAX: return "tree.title.long"
     return ""
 
@@ -1103,10 +1102,6 @@ def normalize_tree_fields(fields, existing):
     if parent and not root:
         if explicit: raise ValueError("tree parent missing")
         parent, depth = None, 0
-    if parent and root:
-        pt, rt = load(parent), load(root)
-        if rt and is_need_root(rt) and (pt.get("tree") or {}).get("parent") == root:
-            depth = int((pt.get("tree") or {}).get("depth") or 0)   # 根下的对话轮本身就是根这一层的工作节点；它派出的活跟它同层
     return {"root": int(root or fields.get("id") or 0), "parent": parent, "depth": depth}
 
 
@@ -1248,7 +1243,7 @@ def close_need_text(t):
 def set_need_goal(root, title):
     """给没写目标的需求根补一句话目标。照旧过 check_title；失败不改旧标题。"""
     first = ((root.get("need") or {}).get("origin") or [{}])[0].get("text", "")
-    bad = check_title(title, first)
+    bad = "tree.title.short" if len(title_text(title)) < TITLE_LEN_MIN else check_title(title, first)
     if bad: return None, title_error(bad)
     return update(root["id"], title=title_text(title), title_source="goal", untitled=False), ""
 
@@ -1324,15 +1319,17 @@ def create(**fields):
         proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
         num = next_num(proj, existing)
         fields["id"] = n
-        if not fields.get("untitled"):
-            owner_text = fields.get("owner_text") or ""
-            if not owner_text:
-                owner_text = next((x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")), "")
-            bad = check_title(fields.get("title"), owner_text)
-            if (bad == "tree.title.empty" and "title" not in fields) or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
-                raise ValueError(title_error(bad))
-        elif "title" not in fields:
-            fields["title"] = ""
+        owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
+        if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
+        bad = check_title(fields.get("title"), owner_texts[0] if owner_texts else "")
+        for words in owner_texts[1:]:
+            if bad: break
+            bad = check_title(fields.get("title"), words)
+        if fields.get("untitled"):
+            if "title" not in fields: fields["title"] = ""
+            elif fields.get("title") and bad: raise ValueError(title_error(bad))
+        elif bad == "tree.title.empty" or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
+            raise ValueError(title_error(bad))
         fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
         if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
         tree = normalize_tree_fields(fields, existing)
@@ -1433,7 +1430,7 @@ def resolve(s, pool=None):
     return (hit[0] if len(hit) == 1 else None), hit
 
 def _grant_material_texts(tid):
-    """这条任务已批读权限的材料原文（授权记录逐字节对得上才算）。迁移只按这份记录补 cls，不猜。"""
+    """这条任务已批读权限的材料原文（授权记录逐字对得上才算）。迁移只按这份记录补 cls，不猜。"""
     gr = _mod("grants")
     rows = []
     for x in gr._load(_me()):
@@ -1444,12 +1441,16 @@ def _grant_material_texts(tid):
 
 
 def _migrate_material_cls(tid):
-    """迁移时给授权材料补 cls=材料。只有和批准记录存下的正文逐字节相同的收件箱条目才补，别的条目不补。"""
+    """迁移时给授权材料补 cls=材料。只有和批准记录存下的正文逐字相同的收件箱条目才补，别的条目不补。"""
     p = os.path.join(tdir(tid), "inbox.jsonl")
     if not os.path.isfile(p): return 0
-    lines = fsio.read(p).splitlines()
+    try: lines = fsio.read(p).decode("utf-8").splitlines()
+    except UnicodeDecodeError: return 0
     rows, changed = [], 0
-    materials = _grant_material_texts(tid)
+    materials = []
+    for raw in _grant_material_texts(tid):
+        try: materials.append(raw.decode("utf-8"))
+        except UnicodeDecodeError: pass   # 收件箱正文是文本；解不出来的授权文件不能拿来对
     for line in lines:
         try: x = json.loads(line)
         except ValueError: x = line
@@ -1461,12 +1462,28 @@ def _migrate_material_cls(tid):
 
 
 def _legacy_adds(tid):
-    """升级前收件箱里主人发的指令，按原顺序补进自根的 adds。"""
-    return [dict(x, cls=x.get("cls", "")) for x in inbox_items(tid) if x.get("kind") == INSTRUCTION_KIND and x.get("owner")]
+    """升级前收件箱里主人发的指令，按原顺序补进这个节点的 adds。编号不变；已写成根原件 oN 的不重抄。"""
+    rows = []
+    for i, x in enumerate(_read(tid, "inbox.jsonl"), 1):
+        if x.get("kind") != INSTRUCTION_KIND or not x.get("owner"): continue
+        if re.fullmatch(r"[^\s#]+#\d+ o\d+", str(x.get("src") or "")): continue
+        y = dict(x); y.setdefault("n", i); y["cls"] = x.get("cls", "")
+        rows.append(y)
+    return rows
+
+
+def _merge_legacy_adds(cur, rows):
+    """把迁移认出来的追加补进现有 adds：按 n 和 idem 查过没有，幂等。"""
+    out = list(cur or [])
+    for x in rows:
+        if any(y.get("n") == x.get("n") for y in out): continue
+        if x.get("idem") and any(y.get("idem") == x.get("idem") for y in out): continue
+        out.append(x)
+    return out
 
 
 def _migrate_tree_locked():
-    """给升级前的任务补 tree/adds/need。dispatched_by.task 是父边；其余任务自根。幂等。"""
+    """给升级前的任务逐字段补 tree/adds/need。dispatched_by.task 是父边；其余任务自根。迁移过的也继续补缺字段和后来写进收件箱的主人指令，幂等。"""
     ts = all_tasks()
     byid = {x["id"]: x for x in ts}
     cache, changed = {}, 0
@@ -1486,23 +1503,27 @@ def _migrate_tree_locked():
         return cache[tid]
 
     for old in ts:
-        if isinstance(old.get("tree"), dict) and old["tree"].get("root"): continue   # 新入口建好的不动
         cur = load(old["id"]) or old
-        if isinstance(cur.get("tree"), dict) and cur["tree"].get("root"): continue
-        _, _, tree = shape(cur)
-        kv = {"tree": tree, "tree_legacy": True}
-        if tree["parent"] is None:
-            kv["need"] = cur.get("need") if isinstance(cur.get("need"), dict) else empty_need(True)
-            kv["adds"] = cur.get("adds") if isinstance(cur.get("adds"), list) else _legacy_adds(cur["id"])
-        if not cur.get("kind") and tree["parent"] is None and cur.get("need"): kv["kind"] = NEED_KIND
-        _migrate_material_cls(cur["id"])
-        if tree["parent"] is None and "adds" in kv: kv["adds"] = _legacy_adds(cur["id"])
-        update(cur["id"], _force=True, _touch=False, **kv)
-        cache[cur["id"]] = (tree["root"], tree["depth"], tree)
-        byid[cur["id"]] = dict(cur, **kv)
-        changed += 1
+        have = cur.get("tree") if isinstance(cur.get("tree"), dict) else None
+        legacy = bool(cur.get("tree_legacy")) or not (have and have.get("root"))
+        if not legacy: continue   # MR1 后新建的节点结构完整，也不当升级前任务补
+        _, _, calc = shape(cur)
+        kv = {}
+        if not have or not have.get("root"):
+            tree = calc
+            kv.update(tree=tree, tree_legacy=True)
+        else:
+            tree = dict(have)
+            if "parent" not in tree: tree["parent"] = calc.get("parent")
+            if tree.get("depth") is None: tree["depth"] = calc.get("depth") or 0
+            if tree != have: kv["tree"] = tree
+        if tree.get("parent") is None and not isinstance(cur.get("need"), dict): kv["need"] = empty_need(True)
+        adds = _merge_legacy_adds(cur.get("adds") if isinstance(cur.get("adds"), list) else None, _legacy_adds(cur["id"]))
+        if cur.get("adds") != adds: kv["adds"] = adds
+        material = _migrate_material_cls(cur["id"])
+        if kv: update(cur["id"], _force=True, _touch=False, **kv)
+        if kv or material: changed += 1
     return changed
-
 
 def migrate_tree():
     """只跑任务树迁移（bridge 启动时由 migrate 一并跑；测试和排障也可单独跑）。返回补了几份。"""
@@ -1596,11 +1617,12 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         row = dict(row, n=n)
     if owner and kind == INSTRUCTION_KIND:
         root = root_task(t)
-        if root:
-            adds = list(root.get("adds") or [])
-            if not (idem and any(x.get("idem") == idem for x in adds)):
+        root_src = bool(root) and re.match(re.escape(ref(root)) + r"\s+o\d+$", row.get("src") or "")   # 需求原件只在根的 need.origin，不在工作节点再抄一份
+        if t and not root_src:
+            adds = list(t.get("adds") or [])
+            if not (idem and any(x.get("idem") == idem for x in adds)) and not any(x.get("n") == row.get("n") for x in adds):
                 adds.append(dict(row, cls=cls or row.get("cls", "")))
-                update(root["id"], adds=adds)
+                update(t["id"], adds=adds)
     return n
 
 def counts(x):
@@ -1685,14 +1707,8 @@ def inbox_rescue(tid):
         target = members._chat_target(_me(), name)
         if target and target["id"] == tid: target = None
         if not target:
-            base = " ".join((t.get("title") or "").split())
-            if base:
-                suffix = tr("task.inbox_rescue_suffix")
-                keep = members.FIRE_TITLE_MAX - len(suffix)
-                title = (base[:keep].rstrip() if len(base) + len(suffix) > members.FIRE_TITLE_MAX else base) + suffix
-            else: title = tr("task.inbox_rescue_title")
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "untitled": True}, untitled=True)
+            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "untitled": True}, untitled=True)
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)
@@ -1949,9 +1965,7 @@ def whoami():
     都认不出：在本实例的服务单元里、或者 Linux 上有 systemd，一律不认；只有 tasks.identity_fallback 开着（macOS、测试）才按环境变量兜底，
     只认在跑的任务。"""
     r = ask_bridge({"op": "whoami"})
-    if r is not None:
-        if r.get("sender") is not None: return r.get("sender")
-        if not fallback_on(): return None   # bridge 在跑时环境变量不算数；只有 macOS/测试开的兜底继续往下认
+    if r is not None: return r.get("sender")
     t = box_task()
     if t: return dict(dl.task_sender(_me(), t), owner=False)
     hit, s = unit_sender(os.getpid())

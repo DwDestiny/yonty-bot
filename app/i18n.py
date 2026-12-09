@@ -1505,7 +1505,7 @@ PROTOCOL_ALIASES = {
         "dispatch": {"zh": ["[派活]"], "en": ["[DISPATCH]"], "legacy": []},
         "instruction": {"zh": ["[任务指令]"], "en": ["[TASK INSTRUCTION]"], "legacy": []},
     },    "tree_bad_start": {
-        "seen": {"zh": ["我看到"], "en": ["I see"], "legacy": []},
+        "seen": {"zh": ["你", "请你", "请您", "麻烦你", "帮我", "我看到"], "en": ["you", "please", "could you", "help me", "I see"], "legacy": []},
     },    "tree_placeholder": {
         "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
         "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},

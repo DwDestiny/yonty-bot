@@ -357,6 +357,8 @@ class FeishuTasks:
         now = time.time()
         if now < self.next: return
         self.next = now + 20
+        need_kinds = set(_i18n().aliases("tree_kind", "need"))
+        tasks = [t for t in tasks if t.get("kind") not in need_kinds]   # need roots only store the need: no mirror, not an unfinished piece of work
         self.progress, self.meta, self.plan, self.dropped = progress, meta, plan, dropped
         with self.lock:
             for rec in self.st.values():   # 从指派的飞书任务里派出来的方案，后面补的活也归它，不另建

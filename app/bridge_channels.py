@@ -283,6 +283,7 @@ def board_rows():
     """仪表盘每个任务一行；已结束又没变的用缓存，不反复读事件。"""
     out, br.BOARD.labels = {}, br.load(br.RETRO_LABELS, {})
     for t in tasks.all_tasks():
+        if tasks.is_need_root(t): continue   # 需求根只存需求，不是一件活
         key = (len([k for k in br.BOARD.labels if k.startswith(f"{t['id']}:")]), t["status"], t.get("updated"), t.get("cost"), t.get("held"))
         live = t["status"] not in ("done", "failed", "lost", "cancelled", "rejected", "expired")
         hit = br.BOARD.cache.get(t["id"])

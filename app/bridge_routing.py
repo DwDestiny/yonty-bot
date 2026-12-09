@@ -404,21 +404,23 @@ def handover(ev, result, errs=None):
         if target_err: bad.append(f"转交 {what} 没成：{target_err}"); continue
         if need_ref and need_ref != "new" and goal_title:
             bad.append(tasks.tr("tree.handoff.title_with_need", what=what)); continue
-        new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"]))
-        if new_root and not goal_title:
-            bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
-        existing_roots = tasks.member_need_roots(m["name"])
-        if existing_roots and not need_ref:
-            cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
-            bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         mid = ev.get("message_id")
+        has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
+        if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
+            new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"]))
+            if new_root and not goal_title:
+                bad.append(tasks.tr("tree.handoff.title_missing", what=what)); continue
+            existing_roots = tasks.member_need_roots(m["name"])
+            if existing_roots and not need_ref:
+                cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
+                bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
         memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]
         hand_key = (idem0, name, memo_h)
         if (idem0 or "") and hand_key in br.HANDED: continue   # 同一轮重送同一条转交：转过的不再转；留言内容不同是另一条
         shown = tasks.members.display(m)
         info, t2 = br.member_info(ev), None
-        if mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip():   # 有主人这一条消息：原话直达
+        if has_owner_words:   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
             if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
