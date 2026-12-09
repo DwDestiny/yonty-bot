@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 5.3.0 · 2026-12-09 · 维护：Yonty Bot contributors
+> 5.3.1 · 2026-12-09 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -163,6 +163,15 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.3.1（2026-12-09）按 CHANGELOG 5.3.1。升级不用等任务跑完：`UPGRADE.json` 的 `wait_below` 仍是 `5.3.0`。这版改的取消、收件箱转移和命令顺序都是服务重启后按任务状态文件现读现算；任务 runner 的接口和状态格式没改，新增字段（`cancel_why`、`cancelled_from`、收件箱的 `moves`、`moved`）都有缺省，旧任务记录不用迁移。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
+  - 命令按书写顺序：`bridge_turns.run_ordered` 每行只把当前命令记录交给对应执行器；`command_op` 把 task/drop-plan 归“管任务”、stop/resume 归“停工”，instruct、handoff、dispatch、schedule 各自一条。执行器只收到单行，不再顺手吃掉后面的命令；`chat_followups` 用跨记录接着数的 `count` 和 `idem_key(idem, tid, count, body)` 区分同一轮重复内容，重写时同一条还能按同一个幂等键认出；`ctl_turn` 用 `ctl_try` 换管任务命令的幂等键，`ctl_done` 防退回重写重复执行。
+  - 取消后的收件箱：`bridge_relay.cancel_task` 取消时写 `cancel_why`，取消已失败或已中断的任务时写 `cancelled_from`，再调 `tasks.inbox_rescue`。`inbox_rescue` 只处理 cancelled，不处理 failed/lost；未取且没转过的条目转进 `members._chat_target` 找到的同一成员在跑任务，没有就 `members.fire` 新起一轮（沿用原题加“续”，空题用固定名），原条目在 `inbox.state.json` 记 `moved`，新条目的 `moves` 加一、`keep_budget=True`、idem 是 `mv<旧任务号>-<原编号>`；同一条只转一次，第二次留在原地并记决策日志。取消回执写明转了几条、转到哪里、几条被保险拦下；失败不转，失败回执用 `inbox_unread_note` 写明还有几条指令没办。
+  - 转交：`bridge_routing.handover` 的 handoff 去重键是 `(idem, 成员名, 协调留言哈希)`，同一轮同一成员两条内容不同的留言都送；handoff 带协调留言时，新起任务的标题取协调留言前 20 字，不再取主人原话。没有主人原话的一轮只送协调留言；留言按材料（kind=留言、署名主控）送，不当指令。
+  - 飞书任务同步：`feishu_tasks` 对服务自己建的任务，全部取消时在飞书标题前加取消标注，有失败或中断加失败标注，并写一条原因评论；原因优先 `cancel_why` 或结论，评论按键 `<标记>|<状态签名>` 只写一次。服务自己建的任务完成仍自动勾掉；取消和失败也走同一条收尾，所以不再只像普通完成。`tasks.ended_label` 去掉状态词的完成态前缀，修“已已取消”。
+  - 飞书菜单未订阅：`bridge_perms.event_loop` 收菜单事件时认出 lark-cli 的 `failed_precondition`（事件没订阅）后记一条日志和决策就停，不再重连；`/status` 显示去 `docs/feishu-menu.md` 订阅。配置只在启动时读，订阅并发布后重启服务才清。
+  - 渠道层 MR4/MR5：权限请求改成中立提问，经渠道对象的 `ask/resolve` 发卡或退文字；`/help`、`/members`、`/projects`、`/agents` 的展示卡片也走中立提问，命令入口只取一遍 facts。按钮主人身份只认点击所在渠道自己的 `owner_id`；卡片发送失败不再擅自补发文字。服务主动告诉主人的话改问 `channels.owner_default()`；启动线程由 `channels.start()` 按渠道声明起，飞书旁听、卡片回调、菜单由飞书的 `extras()` 声明，任务同步另用 `task_sync` 扩展判断，只开企微时这些飞书线程一个都不起。看门狗经渠道层逐个问 `tell_owner_standalone`；企微渠道用 wecom-cli 先 `sessions list` 再 `send --json` 发 markdown，输出不是 JSON 或发不出去不记已提醒，下一拍重试。`channels.name_in` 取记录里的渠道名，`channels.has_ext` 查扩展，没写或没登记的都按迁移前缺省处理，不抛 KeyError。
+  - 权限能力词表：`app/permcaps.py` 登记成员权限的中立能力、harness 工具映射和旧工具名兼容翻译；`request_scope` 归边界扩展决策。这一版只加模块和测试，不改现有审批行为。
+  - 回滚办法：没有新增配置和实例状态迁移；回退代码即恢复。已经转移到下一个任务的收件箱条目留在目标任务里，原任务里的 `moved` 标记不自动撤回。
 - 5.3.0（2026-12-09）按 CHANGELOG 5.3.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.3.0`（自动更新批 A 改了任务 runner 找智能体程序的办法、新加版本记录，跑到一半的任务不能带着旧代码继续）。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
   - 决策点缺省和退回：`decide.backend` 没写时看 jev 钥匙文件（`key_file` 指的，或缺省 `~/.config/yonty-bot/jev-api-key`）：在、是普通文件、读得出非空密钥就照旧 `jev`，保住老实例；钥匙不在才用本机 `rules`。新实例模板明写 `rules`。jev/openai 的钥匙不可用、`key_file` 形状不对、haiku 找不到 Claude Code 时，本次判断退回 `rules`，影子记录带 `fallback` 标记；`/status` 写原因，`/decide` 首屏单列“退回本机规则 N 次”，不计入正常判断。钥匙信息进日志和 `/status` 前统一过 `decide.clean`。
   - 模型策略进配置：`tasks.model_policy` 的缺省只在 `app/tasks.py` 的 `MODEL_POLICY` 一份；`tiers`、`auto_roles`、`cap`、`opus_start`、`craft`、`craft_skip_roles`、`auto_up_skip_roles`、`escalation_budget` 盖缺省。`_policy_problems` 校验形状，模型名统一小写，数值不收 NaN 或无穷大；一处错整段按缺省，`/status` 和启动报键名。`tasks.auto_assign` 只校验形状，自动选仍按内置规矩。回滚办法：删掉这两段或改回缺省，重启服务。
