@@ -129,8 +129,8 @@ def box_put(pid, text):
     return False, f"tasks.py do 不收了（3.27）：标记块改用命令交，{how}（{br.TASKS_CMD} help 看全部）。回复只写给人的话。"
 
 
-def rec_check(r):
-    """命令交来的一条记录：字段照操作表校验，再查表里写不出来的规矩。返回错误文字，没问题返回空串。"""
+def rec_check(r, owner_text=""):
+    """命令交来的一条记录：字段照操作表校验，再查表里写不出来的规矩。返回错误文字，没问题返回空串。owner_text 是这一轮主人原话（handoff 标题不能照抄它）。"""
     op = r.get("op")
     if op not in tasks.ops.BOX: return f"{op} 不是这一轮能交的命令" if op != "batch" else "batch 里不能再套 batch"
     e = tasks.ops.check(op, r)
@@ -145,7 +145,15 @@ def rec_check(r):
         need_ref, goal_title = (r.get("need") or "").strip(), (r.get("title") or "").strip()
         if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
         if (not need_ref or need_ref == "new") and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
-        if goal_title and (bad_title := tasks.check_title(goal_title)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
+        if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
+        if not need_ref:
+            to = (r.get("to") or "").strip()
+            m0 = tasks.members.by_name(tasks._me(), to) if to else None
+            if m0 and m0.get("status") == "active":
+                roots0 = tasks.member_need_roots(m0["name"])
+                if roots0:
+                    cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
+                    return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
         return {"dispatch": "任务书是空的", "schedule": "任务书是空的", "handover": "交接是空的", "send": "要说的话是空的"}[op] + "：从标准输入交"
@@ -183,15 +191,16 @@ def box_now(pid, op, req):
     tok = br.box_of(pid) if pid else None
     if not tok:
         if op in ("act", "mr"): return {"pass": True}
-        return {"err": {"diag": f"诊断由服务执行：只在{br.OWNER_NAME}私聊里由主控用（{br.OWNER_NAME}自己也可以发 /status）。",
-                        "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、投递、任务回报这几种会话里用。",
-                        "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
-                        "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
-                        "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
-                        "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
-                        "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
-                        "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
-                        **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")}
+        err = {"diag": f"诊断由服务执行：只在{br.OWNER_NAME}私聊里由主控用（{br.OWNER_NAME}自己也可以发 /status）。",
+               "cleanup": "认不出是哪一轮：tasks.py cleanup 只在聊天、投递、任务回报这几种会话里用。",
+               "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
+               "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
+               "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
+               "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
+               "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
+               "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
+               **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")
+        return {"err": err, "unowned": True}
     if op in tasks.ops.OPS:
         e = tasks.ops.check(op, {k: v for k, v in req.items() if k != "op"})
         if e: return {"err": e}
@@ -272,7 +281,8 @@ def box_rec(pid, recs):
             if not b: return False, "这一轮已经收尾了，没收下。"
             if b["key"].startswith("amb:"): return False, "旁听这一轮不办事，只决定插不插话。"
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
-                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r) for r in recs) if x), "")
+                owner_text = b.get("owner_text") or ""
+                e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
                 if e: return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)

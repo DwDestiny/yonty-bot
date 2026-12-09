@@ -220,6 +220,20 @@ def task_op(t, name, req):
     """任务请服务办的事。t 是认出来的本任务（按任务单元或发件箱认，不看请求里的字段）。返回回执文字，不该做的抛 ValueError。"""
     err = ops.check(name, req)
     if err: raise ValueError(err)
+    if name in ("need", "tree"):
+        if not t or t.get("status") != "running": raise ValueError(tk.tr("tree.cmd.not_running"))
+        cur = tk.root_task(t)
+        if name == "tree":
+            root, why = tk.tree_target(req.get("task"), t)
+            if not root: raise ValueError(why)
+            return tk.tree_text(root)
+        if req.get("do") not in ("brief", "show", "list-adds", "", None):
+            root, why = tk.tree_target(req.get("task"), t)
+            if root and cur and root["id"] != cur["id"]: raise ValueError(tk.tr("tree.cmd.task_other"))
+            if req.get("do") == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
+        ok, msg = tk.need_command(req, task=t)
+        if not ok: raise ValueError(msg)
+        return msg
     if name in tk.MEMBER_OPS: raise ValueError(f"服务没在跑，{name} 没办：这条命令要服务按任务记录认人再办，等它起来再交")
     if name not in ("handback", "ask", "progress", "handover", "send"): raise ValueError(f"{name} 不在任务里用")
     if not t or t.get("status") != "running": raise ValueError("任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用")

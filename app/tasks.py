@@ -1016,7 +1016,7 @@ def check_title(title, owner_text=""):
     if "\n" in str(title) or "\r" in str(title) or any(ord(c) < 32 for c in str(title)): return "tree.title.oneline"
     if x.startswith(TITLE_BAD_PREFIX): return "tree.title.prefix"
     if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
-    if re.fullmatch(r"(?:[^\s#]{1,40})?#\d+|\d+", x): return "tree.title.number"
+    if re.search(r"#\d+", x) or re.fullmatch(r"\d+", x): return "tree.title.number"
     if x.endswith(("?", "？")): return "tree.title.question"
     if owner_text and (title_text(owner_text) == x or x == title_text(owner_text)[:20]): return "tree.title.copy"
     for ph in i18n.aliases("tree_placeholder", "need") + i18n.aliases("tree_placeholder", "chat"):
@@ -1062,7 +1062,7 @@ def rules_snapshot(project=""):
 def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
     rows = rules_snapshot(project_of(repo or "", members.registered(_me()) + all_tasks()))
     need = empty_need(origin_missing=not bool(owner_words))
-    if owner_words: need["origin"] = [need_origin(owner_words, src, idem)]
+    if owner_words: need["origin"] = [dict(need_origin(owner_words, src, idem), n=1)]
     need["rules"] = [{"kind": x["kind"], "ref": x["ref"], "hash": x["hash"]} for x in rows]
     return {"kind": NEED_KIND, "title": title or "", "title_source": title_source if title else "legacy", "brief": "", "repo": repo or "",
             "status": "open", "requester": dict(requester or {"name": OWNER_NAME, "type": "owner"}), "origin": dict(origin or {}),
@@ -1092,13 +1092,17 @@ def _tree_of_parent(parent_id, existing):
 
 def normalize_tree_fields(fields, existing):
     """建任务时补 tree：有 dispatched_by.task 或 tree.parent 的就是子节点，根和层深只从父节点推；否则自己是根。"""
+    # dispatched_by.task 指向已经不在的父任务（升级前的旧记录、测试夹具）时按自根处理；显式写的 tree.parent 不在仍报错
     tree = dict(fields.get("tree") or {}) if isinstance(fields.get("tree") or {}, dict) else {}
+    explicit = bool(tree.get("parent"))
     parent = tree.get("parent") or (fields.get("dispatched_by") or {}).get("task")
     if parent:
         if not isinstance(parent, int) and not (isinstance(parent, str) and parent.isdigit()): raise ValueError("tree parent missing")
         parent = int(parent)
     root, depth = _tree_of_parent(parent, existing)
-    if parent and not root: raise ValueError("tree parent missing")
+    if parent and not root:
+        if explicit: raise ValueError("tree parent missing")
+        parent, depth = None, 0
     return {"root": int(root or fields.get("id") or 0), "parent": parent, "depth": depth}
 
 
@@ -1190,7 +1194,7 @@ def append_need_origin(root, text, src=None, idem=""):
     need = dict(root.get("need") or empty_need(True))
     rows = list(need.get("origin") or [])
     if idem and any(x.get("idem") == idem for x in rows): return root
-    rows.append(need_origin(text, src, idem))
+    rows.append(dict(need_origin(text, src, idem), n=len(rows) + 1))
     need.update(origin=rows, origin_missing=False)
     return update(root["id"], need=need)
 
@@ -1322,13 +1326,12 @@ def create(**fields):
         tree = normalize_tree_fields(fields, existing)
         if not tree["root"]: tree["root"] = n
         fields["tree"] = tree
-        if fields.get("kind") != NEED_KIND:
-            fields.setdefault("kind", WORK_KIND)
         if tree["parent"] is None and fields.get("kind") == NEED_KIND:
             fields.setdefault("need", empty_need(True))
         fields.pop("owner_text", None); fields.pop("strict_title", None)
-        fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0, session_id=str(uuid.uuid4()),
-                      branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
+        fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
+        if fields.get("kind") != NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
+            fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
         if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
             mm = members; m = mm.get(_me(), fields["member"])
             if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
@@ -1479,7 +1482,7 @@ def _migrate_tree_locked():
         if tree["parent"] is None:
             kv["need"] = cur.get("need") if isinstance(cur.get("need"), dict) else empty_need(True)
             kv["adds"] = cur.get("adds") if isinstance(cur.get("adds"), list) else _legacy_adds(cur["id"])
-        if not cur.get("kind"): kv["kind"] = NEED_KIND if tree["parent"] is None and cur.get("need") else WORK_KIND
+        if not cur.get("kind") and tree["parent"] is None and cur.get("need"): kv["kind"] = NEED_KIND
         _migrate_material_cls(cur["id"])
         if tree["parent"] is None and "adds" in kv: kv["adds"] = _legacy_adds(cur["id"])
         update(cur["id"], _force=True, _touch=False, **kv)
@@ -1928,7 +1931,9 @@ def whoami():
     都认不出：在本实例的服务单元里、或者 Linux 上有 systemd，一律不认；只有 tasks.identity_fallback 开着（macOS、测试）才按环境变量兜底，
     只认在跑的任务。"""
     r = ask_bridge({"op": "whoami"})
-    if r is not None: return r.get("sender")
+    if r is not None:
+        if r.get("sender") is not None: return r.get("sender")
+        if not fallback_on(): return None   # bridge 在跑时环境变量不算数；只有 macOS/测试开的兜底继续往下认
     t = box_task()
     if t: return dict(dl.task_sender(_me(), t), owner=False)
     hit, s = unit_sender(os.getpid())
@@ -1993,6 +1998,7 @@ def op_cli(name, argv):
     if o.get("stdin"): ap.add_argument("--text", help=o["stdin"])
     def out(ok, msg, hint="", **kw):
         kw = {k: v for k, v in kw.items() if k in (o.get("out") or {})}
+        if ok and name == "tree" and msg: print(msg, flush=True)   # tree 的一节点一行是给任务自己看的；JSON 回执仍在最后一行
         print(ops.receipt(ok, name, msg, hint, **kw), flush=True); return 0 if ok else 1
     def extra(r):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
@@ -2024,8 +2030,10 @@ def op_cli(name, argv):
             return print_wire(a0.get("msg") or "")
     r = ask_bridge(dict(req, op=name))
     if r is not None:
-        if r.get("wire") is not None: return print_wire(r.get("wire") or "")
-        return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
+        unowned = "task" in o["who"] and fallback_on() and bool(r.get("unowned"))
+        if not unowned:
+            if r.get("wire") is not None: return print_wire(r.get("wire") or "")
+            return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办

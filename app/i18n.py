@@ -59,6 +59,8 @@ TEXT = {
     "ops.need.help": {"zh": "看一件需求根的原件链，或补目标、追加原话、关闭它。任务里不写编号时看自己所在这件根。", "en": "Inspect a need root's original chain, or set its goal, append original words, or close it. Inside a task, omitting the reference uses its own root."},
     "ops.tree.help": {"zh": "看一棵任务树：一节点一行。任务里不写编号时看自己所在这棵。", "en": "Show a task tree, one node per line. Inside a task, omitting the reference uses its own tree."},
     "tree.owner_only": {"zh": "只有{owner}能改需求根。", "en": "Only {owner} can change a need root."},
+    "tree.cmd.task_other": {"zh": "任务里只能改自己所在的需求根。", "en": "A task can only change the need root it belongs to."},
+    "tree.cmd.not_running": {"zh": "任务不在跑：看树、看需求、写目标只在任务自己的这一轮里用", "en": "The task is not running: tree, need inspection, and goal setting only work during its own turn."},
     "tree.handoff.need_required": {"zh": "转交 {what} 没成：{member}名下已有需求根。写明 --need new --title 一句话目标 开新需求，或 --need 短名#R 挂到已有根（不带 --title）。候选：{candidates}", "en": "Handoff to {what} failed: {member} already has need roots. Use --need new --title goal for a new need, or --need short-name#R without --title to attach. Candidates: {candidates}"},
     "tree.goal.missing": {"zh": "还没写目标", "en": "No goal yet"},
     "tree.dispatch.goal_missing": {"zh": "这件需求还没写目标：先跑 tasks.py need --do goal --text 一句话目标，再派活。", "en": "This need has no goal yet: run tasks.py need --do goal --text one-sentence-goal before dispatching."},
