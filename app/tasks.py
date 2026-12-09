@@ -1375,9 +1375,10 @@ def redo_node(t, why="", who="", to=""):
     fields = {k: copy.deepcopy(t[k]) for k in REDO_COPY if k in t and t[k] is not None}   # 空串照抄（verify="" 就还是空验证），只有没这个字段的才不带
     fields.update(status="approved", redo_of=t["id"], tree=dict(t.get("tree") or {}), prior=_prior_of(t), redo_why="：".join(x for x in (who, why) if x))
     if to:   # 换人：任务自带的范围原样带给新成员（不属于哪一个成员，不按新成员放宽；来自旧成员的那份建好新节点以后取交，见 _narrowed_scope）
-        fields["member"] = to
+        m = members.get(_me(), to) or {"name": to}
+        fields["member"] = m["name"]
         if task_own_scope(t):
-            fields.update(scope=t["scope"], scope_kind="task", scope_member=to)
+            fields.update(scope=t["scope"], scope_kind="task", scope_member=m["name"])
             if "scope_profile" in t: fields["scope_profile"] = t["scope_profile"]
     adds = _carried_adds(t)
     if adds: fields["adds"] = adds
@@ -1422,7 +1423,8 @@ def redo_root(old, why="", who=""):
     for x in all_tasks():
         tr_ = x.get("tree") or {}
         if x["id"] == new["id"] or tr_.get("root") != old["id"]: continue
-        update(x["id"], _touch=False, _rehang=pair, tree=dict(tr_, root=new["id"], **({"parent": new["id"]} if tr_.get("parent") == old["id"] else {})))
+        tree = {"root": new["id"], "parent": new["id"], "depth": tr_.get("depth")} if tr_.get("parent") == old["id"] else dict(tr_, root=new["id"])
+        update(x["id"], _touch=False, _rehang=pair, tree=tree)
     update(old["id"], _touch=False, superseded_by=new["id"])
     return load(new["id"]), ""
 
@@ -1436,7 +1438,7 @@ def _same_project(m, t):
 def _member_fields(key):
     """换成这个成员以后任务上跟着变的字段：档案和权限范围，照 create 的算法。"""
     mm = members; m = mm.get(_me(), key) or {}
-    kv = {"member": key, "profile": mm.profile(_me(), key)}
+    kv = {"member": m["name"], "profile": mm.profile(_me(), key)}
     if mm.scoped(m): kv.update(scope=mm.scope_file(_me(), m), scope_kind="member")
     elif isinstance(m, dict): kv.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")
     return kv
@@ -1446,10 +1448,10 @@ SWAP_FILE = "member-swap.json"
 AGENT_FIELDS = ("agent_req", "agent", "agent_first", "agent_back", "tried_agents", "auto_model", "model", "effort")   # 建任务时按成员算好的那几样里，跟智能体走的
 
 
-def _mark_swap(t, key):
+def _mark_swap(t, m):
     """没开工的任务换了人：在任务目录里记一笔，第一次开工前 member_caught_up 看它把按成员算的那几样重算（记录上只改 member，约定 4.4 第 12 句）。
-    先记这一笔再改 member：中间断了的话这一笔的 to 对不上现在的 member，等于没记。写不成就让换人这条命令报错，member 还没改。"""
-    fsio.write_json(os.path.join(tdir(t["id"]), SWAP_FILE), {"from": t.get("member") or "", "to": key, "at": time.time()}, 1)
+    m 是换到的成员的记录（存它的键）。先记这一笔再改 member：中间断了的话这一笔的 to 对不上现在的 member，等于没记。写不成就让换人这条命令报错，member 还没改。"""
+    fsio.write_json(os.path.join(tdir(t["id"]), SWAP_FILE), {"from": t.get("member") or "", "to": m["name"], "at": time.time()}, 1)
 
 
 def task_own_scope(t):
@@ -1557,8 +1559,8 @@ def reassign_node(t, to, who="", stopped=False):
     if not _same_project(m, t): return None, tr("tree.reassign.other_project", name=members.display(m))
     if stopped: return redo_node(t, tr("tree.reassign.why"), who, to=key)
     if t.get("member") == key: return None, tr("tree.reassign.same", ref=ref(t), name=members.display(m))
-    _mark_swap(t, key)
-    return update(t["id"], member=key), ""
+    _mark_swap(t, m)
+    return update(t["id"], member=m["name"]), ""
 
 
 def started(t):

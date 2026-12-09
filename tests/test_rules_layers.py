@@ -447,6 +447,7 @@ AGENT_ENTRIES = {
     ("agents.py", "zero_turn"): "rules_fit",                       # 零工具单轮开工前核对（同一份主控聊天的规则文件）
     ("tasks.py", "create"): "launch_refusal",                      # 建任务：定下来的智能体装不下规则文件就不建（别的入口的兜底；派活、触发器进来之前已经问过）
     ("tasks.py", "launch_refusal"): "rules_fit",                   # 建任务之前的核对：读的就是交给 create 的那份字段
+    ("tasks.py", "redo_node"): "create",                           # 重做、开了工的换人：按重做建新节点，用的智能体是 create 定的，核对也在 create
     ("members.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
     ("members.py", "add"): "_rules_refusal",                     # member add --agent
     ("members.py", "set_"): "_rules_refusal",                    # member set --agent
@@ -466,6 +467,8 @@ AGENT_ENTRIES = {
 # 它的结果在 run_agent_once、agents_command、startup_check 三处开工前都会核对。
 AGENT_ENTRIES_EXEMPT = {
     ("tasks.py", "create_need_root"): "需求根不是工作节点，没有成员、会话和智能体，也不开工；它只是建根时经 tasks.create 落库，工作节点自己的开工核对在 members.fire、tasks.create",
+    ("tasks.py", "redo_root"): "重做的也是需求根，同 create_need_root：没有成员、会话和智能体，不开工，只是经 tasks.create 落库",
+    ("tasks.py", "_agent_choice"): "只给要建的任务定用哪家（成员绑定的那家、点名的那家、按缺省链挑的一家），自己不开工；建任务的核对在 tasks.create（launch_refusal），没开工就换了人的任务开工前经 tasks_run._run、适配器开工那一道照常核对",
     ("agents.py", "default_task_choice"): "只给没指定智能体的任务按缺省链挑一家，不改已有任务的智能体；挑出来的那家装不下规则文件时系统选的许换，开工前 task_agent_unfit、交接链 hand_over 都经 may_switch_agent",
     ("members.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
     ("members.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
@@ -560,7 +563,7 @@ class AgentEntries(unittest.TestCase):
 
     def test_registry_count_is_pinned(self):
         """登记表的条数钉住：报告、文档里写的数跟这里对得上（复审时作者报 21 条、实际 20 条）。"""
-        self.assertEqual(len(AGENT_ENTRIES), 24, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
+        self.assertEqual(len(AGENT_ENTRIES), 25, '入口登记表的条数变了：改了这里就同步改报告和文档里写的数')
         self.assertEqual(len(set(AGENT_ENTRIES)), len(AGENT_ENTRIES))
 
     def test_check_and_start_read_one_launch_input(self):
