@@ -108,7 +108,6 @@ TEXT = {
     "tree.move.done": {"zh": "{src} o{n} 移到了 {dst} o{m}，两处都留着记录。", "en": "{src} o{n} moved to {dst} o{m}; both sides keep a record."},
     "tree.move.done_new": {"zh": "{src} o{n} 分出去成了新需求 {dst}，记到 o{m}，两处都留着记录。", "en": "{src} o{n} split out as the new need {dst}, recorded as o{m}; both sides keep a record."},
     "tree.move.round": {"zh": "{dst} 下起了一轮接着办。", "en": "A new round was started under {dst} to take it on."},
-    "tree.move.no_member": {"zh": "{ref} 下没有活着的节点，原来负责的成员也不在岗，还没起新一轮。", "en": "{ref} has no live node and the member who handled it is inactive, so no new round was started."},
     "tree.move.note_dst": {"zh": "服务：主人把一句原话移到了这件事（{dst} o{m}）：{text}", "en": "Service: the owner moved an original line to this need ({dst} o{m}): {text}"},
     "tree.move.note_src": {"zh": "服务：主人把 {src} o{n} 移到了 {dst}，别按它办。", "en": "Service: the owner moved {src} o{n} to {dst}; do not act on it."},
     "tree.void.done": {"zh": "{ref} o{n} 已作废，原文还留着；之后的重做、原件包都不带它。", "en": "{ref} o{n} voided; the text stays, and later redos and original-word packages leave it out."},
@@ -121,6 +120,7 @@ TEXT = {
     "ops.arg.need_to": {"zh": "移到哪件需求根：短名#K；写 new 是分出去成一件新需求", "en": "need root to move it to: short-name#K, or new to split it out as a new need"},
     "tree.move.root_only": {"zh": "不是需求根：移动、作废只对需求根的原话（短名#R oN）。", "en": "Not a need root: move and void only apply to a need root's original lines (short-name#R oN)."},
     "tree.handed.recorded": {"zh": "已交给 {member}，{recorded}", "en": "Handed to {member}; {recorded}"},
+    "tree.pushback.receipt": {"zh": "回复里有“{phrase}”：{owner}这句没点到成员、任务、项目，属于哪件需求由你定，不要把事推回给{owner}。用一条 tasks.py handoff --to 成员 --need 短名#R 定（新需求写 --need new --title 一句话目标）", "en": "The reply contains \"{phrase}\": this message from the {owner} names no member, task or project, so you decide which need it belongs to; do not push it back. Decide with one tasks.py handoff --to member --need short-name#R (or --need new --title one-sentence goal)"},
     "tree.note.who": {"zh": "服务", "en": "Service"},
     "tree.progress.none": {"zh": "{name} 名下还没有任务。", "en": "{name} has no tasks yet."},
     "tree.progress.roots": {"zh": "{name} 名下在办 {n} 件需求，各一件：", "en": "{name} has {n} needs in progress, one line each:"},
@@ -1634,6 +1634,9 @@ PROTOCOL_ALIASES = {
         "instruction": {"zh": ["[任务指令]"], "en": ["[TASK INSTRUCTION]"], "legacy": []},
     },    "tree_bad_start": {
         "seen": {"zh": ["你", "请你", "请您", "麻烦你", "帮我", "我看到"], "en": ["you", "please", "could you", "help me", "I see"], "legacy": []},
+    },    "tree_pushback": {
+        "phrase": {"zh": ["请再说一遍", "请再发一遍", "请指明是哪个任务", "请说明是哪个任务", "请确认是哪个任务", "请指明是哪件", "请说明属于哪件", "请说明属于哪个任务", "请指明属于哪件需求"],
+                   "en": ["please send it again", "please resend", "please specify which task", "please clarify which task", "please indicate which task", "which task is this", "please specify which need", "please clarify which need"], "legacy": []},
     },    "tree_placeholder": {
         "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
         "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},

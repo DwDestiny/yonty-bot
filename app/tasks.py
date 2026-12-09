@@ -1602,16 +1602,18 @@ def _service_note(x, text, wake=False):
     return st[0] == "inbox"
 
 
-def _fire_under_root(root, text):
-    """根下没有活节点时在根下再起一轮（对话轮，任务书就是这句原话）：挂错的原话挪过来、根下都结束了以后又有话，都走这里。成员不在岗返回 None。"""
-    kids, _live = _nodes_under(root)
-    member = (max(kids, key=lambda x: x.get("created") or 0, default=None) or {}).get("member")
+def _fire_under_root(root, text, member=None):
+    """根下没有活节点时在根下再起一轮（对话轮，任务书就是这句原话）：主人对需求根再说话、挂错的原话挪过来，全仓库只有这一处。
+    member 不传就取根下最近建的那个节点的。返回 (新节点, 错误键)：成员不在岗、开不了工时新节点是空的。"""
+    if not member:
+        kids = [x for x in all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
+        member = (max(kids, key=lambda x: x.get("created") or 0, default=None) or {}).get("member")
     m = members.get(_me(), member) if member else None
-    if not m or m.get("status") != "active": return None
+    if not m or m.get("status") != "active": return None, "tree.reopen.no_member"
     extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
     origin = dict(root.get("origin") or {})
-    if root.get("title"): return members.fire(_me(), m, root["title"], text, origin, extra=extra)
-    return members.fire(_me(), m, "", text, origin, extra=extra, untitled=True)
+    nt = members.fire(_me(), m, root["title"], text, origin, extra=extra) if root.get("title") else members.fire(_me(), m, "", text, origin, extra=extra, untitled=True)
+    return (nt, "") if nt else (nt, "tree.reopen.fire_failed")
 
 
 def need_move(src, n, dst, who=""):
@@ -1648,8 +1650,9 @@ def need_move(src, n, dst, who=""):
     _kids, live = _nodes_under(new)
     if live:
         _service_note(max(live, key=lambda x: x.get("updated") or x.get("created") or 0), tr("tree.move.note_dst", dst=ref(new), m=m, text=text[:200]), wake=True)
-    elif not _fire_under_root(new, text): out.append(tr("tree.move.no_member", ref=ref(new)))
-    else: out.append(tr("tree.move.round", dst=ref(new)))
+    else:
+        nt, e = _fire_under_root(new, text)
+        out.append(tr("tree.move.round", dst=ref(new)) if nt else tr(e, ref=ref(new), why=getattr(nt, "why", "")))
     for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
     return "\n".join(out), ""
 

@@ -618,3 +618,23 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertNotIn('两处', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o1 {self.t.ref(r1)}')))
         self.assertIn('没有第 9 条', self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o9')))
         self.assertIn('不是需求根', self.b.task_command(self.e.ev(f'/task void {self.t.ref(t)} o1')))
+
+    def test_controller_pushing_an_unattributed_message_back_to_the_owner_is_bounced(self):
+        self.turns([('请再说一遍，是指哪件事？', []), ('明白，你是要把首页改版。', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '首页改版'], '背景')])])
+        self.say('把首页改版')
+        said = self.said()
+        self.assertNotIn('请再说一遍', said, '推回给主人的那条回复没发出去：' + said)
+        self.assertIn('明白，你是要把首页改版', said)
+        self.assertIn('已交给 Max，记到', said)
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([(x['title'], x['need']['origin'][0]['text']) for x in roots], [('首页改版', '把首页改版')])
+
+    def test_pushback_check_does_not_touch_rounds_without_unattributed_words(self):
+        self.turns([('请再说一遍，是指哪件事？', [])])
+        self.say('主控：请再说一遍，是指哪件事？')
+        self.assertIn('请再说一遍', self.said(), '“主控：”开头的一轮不退回')
+        self.e.sent.clear()
+        self.turns([('请再说一遍，是指哪件事？', [])])
+        self.say('Max：把首页改版')   # 点到了成员：不进主控
+        self.assertNotIn('请再说一遍', self.said())
+

@@ -567,5 +567,54 @@ class OwnerAsksHistoryDay(Day):
         self.assertTrue(any(f'{self.t.ref(t)} 现在' in x for x in self.owner_saw()[n1:]), '只问进度：服务回一句进度：' + json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
         self.assertFalse([x for x in self.t.inbox_items(t['id']) if x['text'] == '现在做到哪了？'], '问进度不进收件箱')
 
+# ================= 十一、主人接着对负责人说、问进度、记错了要挪（任务树 MR3） =================
+class NeedAttributionDay(Day):
+    def _two_requests(self):
+        """主人对负责人连说两句：第一句成一件需求和它下面的一轮，第二句记到同一件需求上。返回 (需求根, 负责人的那一轮)。"""
+        self.say(f'{LEAD}：把登录改成手机号')
+        t = self.lead_rounds()[-1]; root = self.t.root_task(t)
+        n0 = len(self.owner_saw())
+        self.say(f'{LEAD}：验证码改用阿里云的')
+        return root, t, n0
+
+    def test_a_second_request_to_the_lead_is_recorded_on_the_need_and_progress_is_answered_from_the_tree(self):
+        """来自：任务树约定 2.8 的 G 行、2.9（MR3）。主人先说“负责人：把登录改成手机号”，接着说“负责人：验证码改用阿里云的”：
+        话直接交给负责人，就是记到它当前所在的那件需求：原话进这件需求、回执末尾写“记到 短名#R o2”，主控没被起。
+        再问“负责人：现在做到哪了？”：服务照任务树答（根目标开头、一行一个节点、末尾是最近一份报告的结论），不建任务、不进收件箱。"""
+        root, t, n0 = self._two_requests()
+        root = self.t.load(root['id'])
+        self.assertEqual([x['text'] for x in root['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'], self.table())
+        self.assertTrue(any(x.rstrip().endswith(f"记到 {self.t.ref(root)} o2") for x in self.owner_saw()[n0:]), '回执末尾写记到了哪：' + json.dumps(self.owner_saw()[n0:], ensure_ascii=False))
+        own = [x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令' and self.t.personal(x)]
+        self.assertEqual(own, ['把登录改成手机号', '验证码改用阿里云的'], self.table())
+        tasks, inboxes, n1 = len(self.t.all_tasks()), self.inbox_texts(), len(self.owner_saw())
+        self.say(f'{LEAD}：现在做到哪了？')
+        got = self.owner_saw()[n1:]
+        self.assertTrue(any(x.startswith(f'{self.t.ref(root)} ') and self.t.ref(t) in x and '最近' in x for x in got), '照任务树答：' + json.dumps(got, ensure_ascii=False))
+        self.assertEqual(len(self.t.all_tasks()), tasks, '问进度不建任务')
+        self.assertEqual(self.inbox_texts(), inboxes, '问进度不进收件箱')
+        self.assertEqual(self.t.load(t['id'])['status'], t['status'], '没有叫醒它')
+
+    def test_a_line_recorded_on_the_wrong_need_is_moved_and_both_sides_keep_the_record(self):
+        """来自：任务树约定 2.8“挂错了怎么改”（MR3）。主人说的第二句其实是另一件事：`/task move 短名#R o2 new` 把它分出去成一件新需求——
+        原处标“已转到”、新需求里标“移自”，文字两边都在；原来在办的那一轮收一条署名服务的“别按它办”，没有被打断。
+        再 `/task void 新需求 o1`：那条标“已作废”，原文还留着，`/tree` 里看得到。"""
+        root, t, n0 = self._two_requests()
+        out = self.say(f'/task move {self.t.ref(root)} o2 new')
+        self.assertTrue(any('新需求' in x for x in self.owner_saw()[n0:]), self.owner_saw()[n0:])
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual(len(roots), 2, self.table())
+        old, new = self.t.load(root['id']), [x for x in roots if x['id'] != root['id']][0]
+        self.assertEqual(old['need']['origin'][1]['text'], '验证码改用阿里云的'); self.assertEqual(old['need']['origin'][1]['moved_to'], f"{self.t.ref(new)} o1")
+        self.assertEqual(new['need']['origin'][0]['text'], '验证码改用阿里云的'); self.assertEqual(new['need']['origin'][0]['moved_from'], f"{self.t.ref(old)} o2")
+        self.assertTrue(any(x['kind'] == '留言' and '别按它办' in x['text'] for x in self.t.inbox_items(t['id'])), self.table())
+        self.assertEqual(self.t.load(t['id'])['status'], t['status'], '原来那一轮没有被叫醒、没有被打断')
+        n1 = len(self.owner_saw())
+        self.say(f'/task void {self.t.ref(new)} o1')
+        self.assertTrue(any('已作废' in x for x in self.owner_saw()[n1:]), self.owner_saw()[n1:])
+        self.say(f'/tree {self.t.ref(new)}')
+        shown = [x for x in self.owner_saw()[n1:] if '主人原话' in x]
+        self.assertTrue(shown and '验证码改用阿里云的（已作废' in shown[-1] and '移自' in shown[-1], json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
+
 if __name__ == '__main__':
     unittest.main()

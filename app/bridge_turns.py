@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, tim
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -886,6 +886,27 @@ def process(ev, result):
     return run_ordered(ev, result)
 
 
+def needs_attribution(ev):
+    """这一轮是不是带着“待归属”的话（约定 2.8 的 H 行）：主人在自己私聊里说的，没点到成员（名字前缀）、任务（短名#N）、项目（项目短名出现在句子里），
+    不是“主控：”开头、不是引用回复、不是服务合成的（no_route、投递叫醒）。只在主控这一轮判：服务不替主人挑根，交主控用一条命令定。"""
+    text = (ev.get("content") or "").strip()
+    if not text or not br.is_owner(ev) or ev.get("chat_type") != "p2p" or ev.get("no_route") or ev.get("deliver") or ev.get("parent_id"): return False
+    if text.startswith("/") or br.FOLLOW_RE.match(br.plain(ev)) or br.member_prefix(ev): return False
+    m = re.match(r"^\s*([\w.-]+)\s*[:：]", br.plain(ev))
+    if m and m.group(1) in {w for w in tasks.i18n.aliases("layer", "ctrl", "zh") + tasks.i18n.aliases("layer", "ctrl", "en") if w}: return False
+    plain = br.plain(ev)
+    return not any(p and p in plain for p in br.projects())
+
+
+def pushback_lines(ev, result):
+    """主控把待归属的话推回给主人（“请再说一遍”“请指明是哪个任务”）：回复不发，退回重写（约定 2.8 硬的第 4 条、4.5 第 19 句）。词表在 i18n（tree_pushback）。
+    只对带着待归属的话的那一轮；返回要退回的原因，空表就是照发。"""
+    if not br.needs_attribution(ev): return []
+    said = br.talk_only(result or "")
+    hit = next((w for w in tasks.i18n.aliases("tree_pushback", "phrase") + tasks.i18n.aliases("tree_pushback", "phrase", "en") if w and w.lower() in said.lower()), None)
+    return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
+
+
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
@@ -894,6 +915,7 @@ def with_retry(ev, key, result, redo, follow=True):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
+        if follow and not errs: errs.extend(br.pushback_lines(ev, result))   # 主控把待归属的话推回给主人：同样退回重写（约定 4.5 第 19 句）
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
         done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())

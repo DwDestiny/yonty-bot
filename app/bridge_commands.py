@@ -1176,16 +1176,8 @@ def task_follow(ev, t, text, idem=None, note=False):
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if not live:
-            member = (target or {}).get("member")
-            m = tasks.members.get(tasks._me(), member) if member else None
-            if not m: return said + tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
-            extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
-            origin = dict(root.get("origin") or {})
-            if root.get("title"):
-                nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
-            else:
-                nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
-            if not nt: return said + tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
+            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
+            if not nt: return said + tasks.tr(e, ref=tasks.ref(root), why=getattr(nt, "why", ""))
             target, src = nt, {"ref": f"{tasks.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}
         reopen = (root, target, bool(live))
         t, tid, n = target, target["id"], tasks.ref(target)
