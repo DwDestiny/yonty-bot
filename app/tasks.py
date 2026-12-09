@@ -64,9 +64,19 @@ def _mod(name):
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块
 
+def _pkg(name):
+    """按路径加载同目录的包（登记表一类的代码目录）。和 _mod 同理：测试里一个进程会加载好几个实例，各加载各的副本，模块名带实例标记、
+    不占这个名字本身；包里的相对导入要先能在 sys.modules 里找到父包，所以先登记再执行。目录不在（老夹具只拷了代码文件）返回 None。"""
+    path = os.path.join(ROOT, name, "__init__.py")
+    if not os.path.exists(path): return None
+    mod = f"{SLUG}_{name}_{id(CFG)}"
+    sp = importlib.util.spec_from_file_location(mod, path, submodule_search_locations=[os.path.dirname(path)])
+    m = importlib.util.module_from_spec(sp); sys.modules[mod] = m; sp.loader.exec_module(m); return m
+
 fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present, tz = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present"), _mod("tz")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
 LANG = i18n.language(CFG)
+platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查合并状态走它（tasks_finish）；实例里没装就是 None，那时哪个 host 都算不支持
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
@@ -1297,7 +1307,7 @@ WALK_MAX = int(T.get("walk_max") or 1000000)
 BOX_WHY = {}   # 任务号 -> 沙箱为什么没搭成
 
 
-INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json", "docs-agent")
+INST_KEEP = ("hooks", "roles", "actions", "config.json", "claude-settings.json", "yonty-bot.json", "docs-agent", "platforms")
 
 
 ACTING, ACT_LOCK, ACT_MAX = {}, threading.Lock(), 4   # 任务号 -> 正在后台跑的动作数；到上限就先不往后读，下一拍再来
@@ -1344,7 +1354,8 @@ CLOUD_MARK = re.compile(r"(?m)^Cloud-Run: (done|stopped)(?: turn=(\d+) nonce=(\w
 # ---------- 清理已合并任务的工作树和 bot/ 分支（tasks.py cleanup，#68）：服务按任务记录删，会话的 git 权限不放开 ----------
 
 
-# ---------- 建草稿合并请求：GitHub 走 gh，Codeup 走 OpenAPI。凭据只在本进程里读，不打印；只建草稿，不合并 ----------
+# ---------- 建草稿合并请求：发请求、起 gh 都由平台对象做（app/platforms，tasks_finish.create_mr）。这里留的是迁移前的两个旧名字：
+# 凭据路径还给 grants 当凭据目录；平台对象没读到新键 platforms.codeup.* 时沿用它俩。凭据只在本进程里读，不打印；只建草稿，不合并 ----------
 CODEUP_TOKEN = T.get("codeup_token", "~/.config/codeup/token")
 CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 

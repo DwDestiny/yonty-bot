@@ -1,8 +1,8 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI 和云端克隆能力按现状为无
-Pos:    app/platforms/ 的平台适配器。MR-C1 只登记能力，不改现有调用处
+Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI、合并状态和云端克隆能力按现状为无
+Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
 import json
@@ -59,7 +59,8 @@ class CodeupPlatform(Platform):
             detail = e.read().decode(errors="replace")[:300]
             raise SystemExit(tr("zh", "platform.codeup.api_error", code=e.code, detail=detail))
 
-    def create_mr(self, repo, source, target, title, body, draft=True, cfg=None, api=None):
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None, api=None):
+        """建草稿合并请求：先 GET repository（拿仓库编号和默认分支），再 POST changeRequests。run、cwd 是调用方给所有平台的，这里用不着。"""
         ref = self.ensure_ref(repo)
         org = ref.path.split("/", 1)[0]
         call = api or self.api
@@ -75,8 +76,7 @@ class CodeupPlatform(Platform):
                       {"title": title, "description": body or title, "sourceBranch": source, "targetBranch": target,
                        "sourceProjectId": rid, "targetProjectId": rid, "workInProgress": bool(draft)},
                       token_path=token_path)
-        number = str(result.get("localId") or "")
-        url = str(result.get("detailUrl") or "")
-        text = tr("zh", "platform.codeup.mr_created", number=number, source=source, target=target, url=url)
+        local, url = result.get("localId"), result.get("detailUrl") or ""   # 回执照命令行原来的印法：缺号印 None、缺地址印空行
+        text = tr("zh", "platform.codeup.mr_created", number=local, source=source, target=target, url=url)
         return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
-                            body=body, draft=draft, number=number, url=url, text=text, raw=result)
+                            body=body, draft=draft, number=str(local or ""), url=str(url), text=text, raw=result)

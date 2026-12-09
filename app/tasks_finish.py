@@ -9,7 +9,7 @@ import hashlib, json, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "_api", "create_mr", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -173,22 +173,37 @@ def gate_text(t, full=False):
     return f"第 {g['n']} 次验证" + ("超时等处置" if g.get("asked") else "中") + (f"，{m} 分钟" + (f"，跑到 {seg[0]}" if seg[0] else "") if full else "")
 
 
+def _gh(cmd, **kw):
+    """平台对象查合并状态时的进程执行器：gh 的一条只读查询。60 秒没回按答不了交回（非零退出码），调用方照旧退回提交记录和内容比较。"""
+    try: return subprocess.run(cmd, timeout=60, **kw)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124)
+
+
+def _platform(origin):
+    """远端地址 → 平台对象；没登记的 host、实例里没装登记表（老实例、只拷了代码文件的测试夹具）都算没有平台，返回 None。"""
+    return tk.platforms.of_repo(origin, required=False) if tk.platforms else None
+
+
+def _remote_host(url, m):
+    """报错里写的 host。https://user:token@host/… 里用户名和令牌不是 host（create_mr 的老正则取到的是用户名），登记表按真实 host 取；
+    没装登记表时照老写法。host 和地址都不带用户名、令牌。"""
+    return (tk.platforms.remote_host(url) if tk.platforms else "") or m.group(1).split("@")[-1]
+
+
 def merged_why(t):
-    """任务分支合进去了没有：先问代码平台（squash 合并在 git 里看不出来，要合并请求的头正好是现在的分支头），再看分支头是不是目标分支的祖先。
-    合进去了返回空串，否则返回原因。"""
+    """任务分支合进去了没有：先问代码平台里声明了能查合并状态的那一家（squash 合并在 git 里看不出来，要合并请求的头正好是现在的分支头；
+    平台答不了就不添这一次判断），再看分支头是不是目标分支的祖先。合进去了返回空串，否则返回原因。"""
     repo, b = t["repo"], t["branch"]
     tk.git(repo, "fetch", "--quiet", "origin")
     tip = (tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + b + "^{commit}").stdout.strip()
            or tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + b + "^{commit}").stdout.strip())
     if not tip: return ""   # 分支本地、远端都没了：只剩工作树要删
-    if "github.com" in tk.git(repo, "remote", "get-url", "origin").stdout:   # 跟 create_mr 一样认 GitHub
-        try:
-            r = subprocess.run(["gh", "pr", "list", "--head", b, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"],
-                               cwd=repo, capture_output=True, text=True, timeout=60)
-            prs = json.loads(r.stdout or "[]") if r.returncode == 0 else []
-        except (OSError, ValueError, subprocess.TimeoutExpired): prs = []
-        if any(p.get("headRefOid") == tip for p in prs): return ""
-        if prs: return "的合并请求合进去以后，分支上又有新提交"
+    origin = tk.git(repo, "remote", "get-url", "origin").stdout
+    platform = _platform(origin)
+    if platform is not None and platform.caps.merge_request_status:
+        answer = platform.merged_answer(origin, b, tip, run=_gh, cwd=repo)
+        if answer == "merged": return ""
+        if answer == "stale": return "的合并请求合进去以后，分支上又有新提交"
     tg = tk.default_branch(repo, t.get("target"))
     ref_ = tk.branch_ref(repo, tg)
     if tk.git(repo, "merge-base", "--is-ancestor", tip, ref_).returncode == 0: return ""
@@ -239,21 +254,17 @@ def mr_cmd(t, base="", relay=False):
     return (f"cd {t['repo']} && git push -u origin {t['branch']} && " if relay and t.get("clone") else "") + f"python3 {os.path.abspath(tk.__file__)} mr --title '<标题>' --body-file <说明文件>" + (f" --target {tg}" if tg else "") + (f" --branch {t['branch']}" if relay and t.get("clone") else "")
 
 
-def _api(method, url, body=None):
-    import urllib.request
-    tok = open(tk.X(tk.CODEUP_TOKEN)).read().strip()
-    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"x-yunxiao-token": tok, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r: return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        raise SystemExit(f"Codeup 接口 {e.code}：{e.read().decode(errors='replace')[:300]}")
+def _plat_cfg():
+    """平台对象读的实例配置。platforms.<平台>.token / api 是新键；没写新键时沿用迁移前的两个名字的现值：
+    tasks.CODEUP_TOKEN（配置里的 tasks.codeup_token，没写是默认的 ~/.config/codeup/token）和 tasks.CODEUP_API。"""
+    own = dict(((tk.CFG.get("platforms") or {}).get("codeup") or {}))
+    return dict(tk.CFG, platforms=dict(tk.CFG.get("platforms") or {}, codeup=dict(own, token=own.get("token") or tk.CODEUP_TOKEN, api=own.get("api") or tk.CODEUP_API)))
 
 
 def create_mr(argv, owner=False):
     """建草稿合并请求，返回给人看的文字，建不成抛 SystemExit。owner：主人私聊触发、服务自己执行（[服务命令] mr），不限 bot/ 分支；
-    命令行来的一律 False。"""
-    import argparse, urllib.parse
+    命令行来的一律 False。发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。"""
+    import argparse
     ap = argparse.ArgumentParser(prog="tasks.py mr", description="在当前 git 工作树里，为当前分支建草稿合并请求")
     ap.add_argument("--title", required=True); ap.add_argument("--body-file"); ap.add_argument("--body", default="")
     ap.add_argument("--target", help="目标分支，默认仓库的默认分支")
@@ -274,25 +285,10 @@ def create_mr(argv, owner=False):
     url = tk.git(cwd, "remote", "get-url", "origin").stdout.strip()
     m = re.match(r"(?:https://|git@)([^/:]+)[/:](.+?)(?:\.git)?/?$", url)
     if not m: sys.exit("认不出远端地址")
-    host, path = m.group(1).split("@")[-1], m.group(2)
-    if host == "github.com":
-        cmd = ["gh", "pr", "create", "--draft", "--head", branch, "--title", a.title, "--body", body or a.title]
-        if a.target: cmd += ["--base", a.target]
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
-        out = (r.stdout + r.stderr).strip()
-        if r.returncode: raise SystemExit(out or r.returncode)
-        return out
-    if host != "codeup.aliyun.com": sys.exit(f"{host} 还不支持自动建合并请求，把分支名告诉派活人")
-    org = path.split("/")[0]
-    repo = tk._api("GET", f"{tk.CODEUP_API}/{org}/repositories/{urllib.parse.quote(path, safe='')}")
-    rid = repo.get("id")
-    if not rid: sys.exit("查不到仓库")
-    target = a.target or repo.get("defaultBranch") or "main"
-    if target == branch: sys.exit("源分支和目标分支一样")
-    r = tk._api("POST", f"{tk.CODEUP_API}/{org}/repositories/{rid}/changeRequests",
-             {"title": a.title, "description": body or a.title, "sourceBranch": branch, "targetBranch": target,
-              "sourceProjectId": rid, "targetProjectId": rid, "workInProgress": True})
-    return f"草稿合并请求 !{r.get('localId')}：{branch} → {target}\n{r.get('detailUrl') or ''}"
+    platform = _platform(url)
+    if platform is None or not platform.caps.merge_request_create:   # 没登记的 host、登记了但不会建合并请求的平台
+        sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
+    return platform.create_mr(url, branch, a.target, a.title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
 
 
 def svc_turn(name, argv):

@@ -4,7 +4,7 @@ Input:  app/ 下 Python 源码的语法树（git 文件清单）
 Output: unittest 结果
 Pos:    P2 代码平台迁移期的静态棘轮，不是行为测试。基线分文件、分两类：host 字面量（含正则里的转义写法）
         和 kind 比较里出现的 "github" / "codeup" 各算一次；docstring 不算。
-        MR-C2 的目标是把 app/tasks_finish.py 的 host 字面量降到 0；MR-C3 的目标是把 app/webhook.py 的 kind 比较降到 0。
+        MR-C2 已把 app/tasks_finish.py 的 host 字面量降到 0（基线里不再列它，再出现就是变多）；MR-C3 的目标是把 app/webhook.py 的 kind 比较降到 0。
         其余文件的存量也只能减：少了就把对应文件的基线改成新实数，多了不许合入。
 
 用法：
@@ -26,7 +26,6 @@ NAMES = ('github', 'codeup')
 HOST_LITERAL_BASELINE = {
     'app/review.py': 1,
     'app/tasks_cloud.py': 3,
-    'app/tasks_finish.py': 3,   # MR-C2 归零
 }
 NAME_COMPARISON_BASELINE = {
     'app/bridge_routing.py': 1,
@@ -111,7 +110,7 @@ def baseline_failure(problems):
     lines += ['', '怎么办：',
               '  1. 变多不许合入：新代码问 platforms/Caps，不按平台名分支。',
               '  2. 变少是好事：把本文件对应文件、对应类别的基线改成新实数并一起提交。',
-              '  3. 迁移目标：MR-C2 把 app/tasks_finish.py 的 host 字面量降到 0；MR-C3 把 app/webhook.py 的 kind 比较降到 0。']
+              '  3. 迁移目标：MR-C2 已把 app/tasks_finish.py 的 host 字面量降到 0；MR-C3 把 app/webhook.py 的 kind 比较降到 0。']
     return '\n'.join(lines)
 
 
@@ -122,10 +121,10 @@ class PlatformNameRatchet(unittest.TestCase):
         if problems: self.fail(baseline_failure(problems))
 
     def test_baseline_comparison_is_per_file_and_per_kind(self):
-        rows = {'app/tasks_finish.py': (2, 0), 'app/new.py': (0, 1)}
+        rows = {'app/tasks_cloud.py': (2, 0), 'app/new.py': (0, 1)}
         problems = compare_baseline(rows)
         by_file = {rel: (now_h, base_h, now_c, base_c) for rel, now_h, base_h, now_c, base_c in problems}
-        self.assertEqual(by_file['app/tasks_finish.py'], (2, 3, 0, 0))
+        self.assertEqual(by_file['app/tasks_cloud.py'], (2, 3, 0, 0))
         self.assertEqual(by_file['app/new.py'], (0, 0, 1, 0))
 
     def test_scanner_counts_host_literals_case_insensitively(self):

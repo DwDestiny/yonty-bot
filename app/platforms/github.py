@@ -2,13 +2,25 @@
 
 Input:  GitHub 远端 URL、合并请求参数、webhook 的 pull_request payload；进程执行器由调用方注入
 Output: RepoRef、MergeRequest、ReviewEvent、动作模板和只读 CI 命令能力
-Pos:    app/platforms/ 的平台适配器。MR-C1 只登记能力，不改现有调用处；这里不自己按 PATH 找 gh
+Pos:    app/platforms/ 的平台适配器。建合并请求、查合并状态由 tasks_finish 走这里（MR-C2）；评审、云端克隆的调用处还没换。
+        这里不自己按 PATH 找 gh：命令由这里拼，进程由调用方给的执行器起
 """
 
 import json
 import re
 
 from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent
+
+# GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
+REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
+# 本地裸仓库的路径（可带 file://），目录是 …/github.com/<owner>/<repo>：不联网的环境拿它当 GitHub 的替身，查合并请求照旧问 gh
+# （迁移前 merged_why 写的是 "github.com" in 地址，这种远端一直在查）。github.com 要占满一整段目录名，和 host 一样不按子串认
+MIRROR = re.compile(r"^(?:file://)?(?:.*/)?github\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+
+
+def _is_local(text):
+    """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
+    return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
 
 
 class GitHubPlatform(Platform):
@@ -19,7 +31,7 @@ class GitHubPlatform(Platform):
 
     def parse_remote(self, url):
         text = str(url or "").strip()
-        m = re.match(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", text, re.I)
+        m = REMOTE.match(text) or (MIRROR.match(text) if _is_local(text) else None)
         if not m: return None
         path = m.group(1).strip("/")
         if path.endswith(".git"): path = path[:-4]
@@ -39,7 +51,7 @@ class GitHubPlatform(Platform):
         if target: cmd += ["--base", target]
         return cmd
 
-    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd=""):
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None):
         ref = self.ensure_ref(repo)
         if run is None: raise RuntimeError("GitHub merge-request creation needs an injected process runner")
         cmd = self.mr_command(source, target, title, body, draft)
@@ -52,21 +64,25 @@ class GitHubPlatform(Platform):
         return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
                             body=body, draft=draft, url=url, text=out, raw=out)
 
-    def merged_by_mr(self, repo, branch, tip, run=None, cwd=""):
-        """True=平台确认这个 tip 已被合并请求合入；False=平台答得上但没有；None=平台答不了。"""
+    def merged_list_command(self, branch):
+        """问 gh 这个分支有哪些已合并的合并请求（一条只读查询）。"""
+        return ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
+
+    def merged_answer(self, repo, branch, tip, run=None, cwd=""):
         self.ensure_ref(repo)
         if run is None: return None
-        cmd = ["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "10"]
         kw = {"capture_output": True, "text": True}
         if cwd: kw["cwd"] = cwd
         error = None
         try:
-            r = run(cmd, **kw)
+            r = run(self.merged_list_command(branch), **kw)
             prs = json.loads(getattr(r, "stdout", "") or "[]") if getattr(r, "returncode", 1) == 0 else []
         except (OSError, ValueError) as e:
             error = e
         if error is not None or not isinstance(prs, list): return None
-        return any(p.get("headRefOid") == tip for p in prs if isinstance(p, dict))
+        prs = [p for p in prs if isinstance(p, dict)]
+        if any(p.get("headRefOid") == tip for p in prs): return "merged"
+        return "stale" if prs else "none"
 
     def review_event(self, kind, payload):
         if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None
