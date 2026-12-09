@@ -54,12 +54,13 @@ class FeishuChannel(Channel):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
     def loops(self):
-        """飞书收事件的常驻线程：收消息；开了飞书任务（feishu_tasks）再收任务事件。"""
+        return [self.host.feishu_loop] if getattr(self.host, "FEISHU_ON", False) else []
+
+    def more_loops(self):
+        """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
         host = self.host
-        if not getattr(host, "FEISHU_ON", False): return []
-        out = [host.feishu_loop]
-        if getattr(host, "TASKS_ON", False) and ((getattr(host, "CFG", {}) or {}).get("feishu_tasks") or {}).get("enabled"): out.append(host.feishu_task_loop)
-        return out
+        if not getattr(host, "FEISHU_ON", False) or not getattr(host, "TASKS_ON", False): return []
+        return [host.feishu_task_loop] if ((getattr(host, "CFG", {}) or {}).get("feishu_tasks") or {}).get("enabled") else []
 
     def extras(self):
         """只飞书有的功能的常驻线程：旁听（不带停止事件）、卡片按钮回调、菜单点击。"""

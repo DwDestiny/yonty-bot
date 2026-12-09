@@ -120,23 +120,22 @@ def _on():
 
 
 def loops():
-    """开了的渠道要起的收事件循环，按登记表的顺序（不按配置里写的先后）：启动日志写渠道、“一个渠道都没开”的检查都看它。"""
-    on = _on()
-    return [fn for name in CHANNELS if name in on for fn in get(name).loops()]
+    """开了的渠道要起的收事件循环：先各渠道收消息的，再第二类的（飞书任务事件），都按登记表的顺序（不按配置里写的先后）。
+    启动日志写渠道、“一个渠道都没开”的检查都看它。"""
+    live = [get(name) for name in CHANNELS if name in _on()]
+    return [fn for ch in live for fn in ch.loops()] + [fn for ch in live for fn in ch.more_loops()]
 
 
 def start(stopping):
     """起各开了的渠道声明的常驻线程，替换 main() 里按渠道名逐个 if 的那段：先各渠道收事件的（带停止事件），
     再只这个渠道有的功能（旁听、卡片回调、菜单；带不带停止事件由渠道说）。返回起了的线程。"""
-    on, threads = _on(), []
+    threads = []
     def run(fn, args):
         t = threading.Thread(target=fn, args=args, daemon=True)
         t.start()
         return t
-    for name in CHANNELS:
-        if name in on: threads += [run(fn, (stopping,)) for fn in get(name).loops()]
-    for name in CHANNELS:
-        if name in on: threads += [run(fn, (stopping,) if stop else ()) for fn, stop in get(name).extras()]
+    threads += [run(fn, (stopping,)) for fn in loops()]
+    threads += [run(fn, (stopping,) if stop else ()) for ch in [get(name) for name in CHANNELS if name in _on()] for fn, stop in ch.extras()]
     return threads
 
 

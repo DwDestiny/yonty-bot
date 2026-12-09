@@ -2,15 +2,19 @@
 
 Input:  scripts/scaffold.py 生成的临时实例（test_accept_flow.Inst）
 Output: unittest 结果
-Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道行为的测试写进这个文件（MR3 的身份、会话键、收消息在 IdentityAndReceiveTest）
+Pos:    tests/ 下按功能放的测试；P3 后续合并请求继续把渠道行为的测试写进这个文件（MR3 的身份、会话键、收消息在 IdentityAndReceiveTest；
+        MR5 的启动线程声明、不在服务里的提醒、渠道扩展在 StartupAndStandaloneTest）
 """
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 import unittest
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
@@ -495,6 +499,68 @@ class IdentityAndReceiveTest(unittest.TestCase):
         self.assertEqual(('open', 'p2p:' + OWNER), (lambda r: (r['status'], r['chat']))(go('KEY-FEISHU', 'p2p:oc_p')), '发到飞书主人私聊的投递记主人私聊的会话键')
         b.FEISHU_ON = False
         self.assertEqual(('open', 'wx:p2p:boss'), (lambda r: (r['status'], r['chat']))(go('KEY-WECOM', 'p2p:oc_mate')), '发到企微主人私聊的投递记 wx:p2p:<owner_userid>')
+
+
+def registry():
+    """本仓库的渠道登记表单独加载一份，不生成实例；host 由调用方给一个替身。返回 (登记表, 它的飞书模块)。"""
+    path = TEMPLATES / 'channels' / '__init__.py'
+    name = 'fcb_ch_unit_' + uuid.uuid4().hex[:8]
+    spec = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[str(path.parent)])
+    m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m)
+    return m, sys.modules[name + '.feishu']
+
+
+class StartupAndStandaloneTest(unittest.TestCase):
+    """MR5：启动起哪些线程由渠道声明；不在服务里的提醒（看门狗）和渠道扩展问登记表，核心不按渠道名判断。"""
+
+    @staticmethod
+    def host(feishu=True, wecom=False, tasks=False, fake=False):
+        def loop(n):
+            def f(stopping=None): pass
+            f.__name__ = n
+            return f
+        chans = {'feishu': {'enabled': feishu}, 'wecom': {'enabled': wecom, 'owner_userid': 'boss'}}
+        if fake: chans['fake'] = {'enabled': True}
+        h = types.SimpleNamespace(FAKE_ON=fake, FEISHU_ON=feishu, TASKS_ON=True, WECOM={'enabled': wecom, 'owner_userid': 'boss'}, AMB={'enabled': True},
+                                  CHANNELS=chans, CFG={'channels': chans, 'feishu_tasks': {'enabled': tasks}})
+        for n in ('feishu_loop', 'feishu_task_loop', 'wecom_loop', 'ambient_loop', 'card_loop', 'menu_loop'): setattr(h, n, loop(n))
+        return h
+
+    def start(self, **cfg):
+        """按这份配置调 channels.start：线程只记 (函数名, 参数个数)，不起。返回 (记录, 登记表)。"""
+        reg, h = registry()[0], self.host(**cfg)
+        reg.bind(h, h.CFG)
+        started, real = [], threading.Thread.start
+        threading.Thread.start = lambda self: started.append((self._target.__name__, len(self._args)))
+        try: threads = reg.start(threading.Event())
+        finally: threading.Thread.start = real
+        return started, [t._target.__name__ for t in threads], reg
+
+    def test_startup_threads_are_declared_by_the_channels(self):
+        self.assertEqual([('feishu_loop', 1), ('ambient_loop', 0), ('card_loop', 1), ('menu_loop', 1)], self.start()[0], '飞书：收消息、旁听、卡片回调、菜单')
+        self.assertEqual([('wecom_loop', 1)], self.start(feishu=False, wecom=True)[0], '只启用企微：只有企微一个渠道的线程，飞书的旁听、菜单、任务同步都不起')
+        self.assertEqual([('feishu_loop', 1), ('wecom_loop', 1), ('feishu_task_loop', 1), ('ambient_loop', 0), ('card_loop', 1), ('menu_loop', 1)],
+                         self.start(wecom=True, tasks=True)[0], '两个都开、开了飞书任务：先各渠道收消息，再飞书任务事件，最后只飞书有的')
+        self.assertEqual([], self.start(fake=True)[0], '假 IM 实例不起真渠道的线程')
+        self.assertEqual([], self.start(feishu=False)[2].loops(), '一个渠道都没开：loops() 是空的，main 据此拒启')
+
+    def test_watchdog_alert_goes_through_the_channel_layer(self):
+        reg, feishu = registry(); calls = []
+        real = feishu.lark_cli; feishu.lark_cli = lambda args, stdin=None, timeout=60: calls.append(list(args))
+        try:
+            self.assertEqual((True, [['im', '+messages-send', '--as', 'bot', '--user-id', 'ou_o', '--text', '没心跳']]),
+                             (reg.tell_owner_standalone({'owner_open_id': 'ou_o'}, '没心跳'), calls), '配置里有主人的飞书 ID：经渠道层起 lark-cli，命令行和迁移前相同')
+            self.assertEqual((False, 1), (reg.tell_owner_standalone({'channels': {'feishu': {'enabled': True}}}, '没心跳'), len(calls)), '没配主人的飞书 ID（只启用企微的实例）：发不了，也不起 lark-cli')
+        finally:
+            feishu.lark_cli = real
+
+    def test_extensions_and_defaults_ask_the_registry(self):
+        started, _, reg = self.start()
+        self.assertEqual((True, None, None), (bool(reg.get('feishu').ext('task_sync')), reg.get('wecom').ext('task_sync'), reg.get('feishu').ext('nope')), '只飞书有的功能是渠道扩展，核心问有没有')
+        self.assertEqual(('feishu', 'wecom', 'feishu'), (reg.of({}).name, reg.of({'channel': 'wecom'}).name, reg.DEFAULT_CHANNEL), '没写渠道的 origin / requester 缺省仍是飞书')
+        self.assertEqual(('feishu', 'wecom', '', 'feishu'), (reg.FEISHU, reg.WECOM, reg.label('telegram'), reg.label('feishu')))
+        e = Inst(self, lead=False)
+        self.assertEqual((e.b.channels.DEFAULT_CHANNEL, 'feishu'), (e.t.DEFAULT_CHANNEL, e.t.hook_env(True, True, 'c')['FCB_CHANNEL']), 'tasks 一族的缺省渠道和登记表是同一个值')
 
 
 if __name__ == '__main__':
