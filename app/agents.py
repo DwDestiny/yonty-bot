@@ -3610,9 +3610,9 @@ def unfit(tk, z, d, owner, ex):
     if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
         return "不上云端" if ex == "cloud" else ""
-    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope")
+    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
-            else "本机没装好" if not z.ready() else "")
+            else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 
 STREAM_JSON_FLAGS = ("--input-format", "--dangerously-skip-permissions", "--sandbox")   # 无头 stream-json 接法要的三个参数
@@ -3657,7 +3657,7 @@ def switch_unfit(tk, name, t):
     info = profile(tk, name, probe=False) if cls else {"usable": False, "conf": {}}
     conf, lang = info.get("conf") or {}, getattr(tk, "LANG", "zh")
     label = info.get("label") or getattr(cls, "label", name)
-    if not cls or not conf: return tk.agent_refusal_code(tk, name), (refusal(info) if info.get("why") else tr("agents.not_configured", lang, name=name))
+    if not cls or (not conf and not getattr(cls, "builtin", False)): return tk.agent_refusal_code(tk, name), (refusal(info) if info.get("why") else tr("agents.not_configured", lang, name=name))
     if why := paused(tk, name): return "AGENT_NOT_INSTALLED", f"{cls.label} {why}"
     if not info.get("usable"): return tk.agent_refusal_code(tk, name), refusal(info)
     no = lambda code, why: (code, tr("model.cannot_switch", lang, name=name, why=why))   # 照原来的写法点名是哪一家（配置里的名字）

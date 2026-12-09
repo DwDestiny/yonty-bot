@@ -239,7 +239,7 @@ class AgentSwitchHistoryDay(TB.ProductThreadsCase, Im):
         self.assertTrue(ok, msg)
         mail = self.M.mail_unread(self.me, 'X负责人')
         self.assertEqual(len(mail), 1, [x['text'] for x in mail])
-        agy = self.t.agents.AGENTS['agy'].label
+        agy, claude = (self.t.agents.AGENTS[n].label for n in ('agy', 'claude'))
         self.assertIn(f'起从 {agy} 换成 {claude}', mail[0]['text'])
         self.assertIn(f'换之前的对话用 tasks.py history 查。你最近的任务：{self.t.ref(old)}', mail[0]['text'])
         self.say('X负责人：OWNER-SECOND：把上次核对的结果整理一份给我')
