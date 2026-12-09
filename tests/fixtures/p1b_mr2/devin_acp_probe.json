@@ -1,0 +1,54 @@
+{
+ "evidence": "D2",
+ "harness": "devin",
+ "kind": "probe",
+ "runtime": "devin 3000.16.16; model swe-2-1-low; devin acp through the yonty-bot ACP client shape",
+ "recorded": "2026-12-09",
+ "method": "non-interactive devin acp probe in a disposable workspace, using the same session/new + session/prompt shape as yonty-bot; ACP session/update tool_call events are the tool evidence",
+ "inventory": [],
+ "inventory_note": "devin acp session/new and session/update did not expose a tool inventory or input schemas in this probe; D1 print-mode ATIF export is the inventory evidence",
+ "probe_log": [
+  {
+   "step": 1,
+   "native_tool": "write",
+   "write": true,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 2,
+   "native_tool": "read",
+   "write": false,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 3,
+   "native_tool": "edit",
+   "write": true,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 4,
+   "native_tool": "grep",
+   "write": false,
+   "target": "<ws>"
+  },
+  {
+   "step": 5,
+   "native_tool": "find_file_by_name",
+   "write": false,
+   "target": "<ws>"
+  },
+  {
+   "step": 6,
+   "native_tool": "exec",
+   "write": true,
+   "target": "<ws>/run.log"
+  }
+ ],
+ "workspace_writes_outside": [],
+ "notes": [
+  "the prompt explicitly asked for a glob tool and a todo/plan tool; the ACP session used find_file_by_name and did not emit todo_write",
+  "ACP raw input keys differ from the print-mode ATIF schemas: grep/find_file_by_name use query+path here, and exec includes workdir",
+  "the session config had subagents_enabled=false and an empty mcpServers object, matching the service shape; no hook was needed because the probe workspace was disposable"
+ ]
+}

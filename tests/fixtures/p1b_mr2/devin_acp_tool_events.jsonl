@@ -1,0 +1,6 @@
+{"evidence": "D2", "harness": "devin", "native_tool": "write", "input_kind": "content+file_path", "step": 1, "tool_input": {"file_path": "<ws>/notes.txt", "content": "alpha\nbeta\n"}}
+{"evidence": "D2", "harness": "devin", "native_tool": "read", "input_kind": "file_path", "step": 2, "tool_input": {"file_path": "<ws>/notes.txt"}}
+{"evidence": "D2", "harness": "devin", "native_tool": "edit", "input_kind": "file_path+new_string+old_string", "step": 3, "tool_input": {"file_path": "<ws>/notes.txt", "old_string": "beta", "new_string": "gamma"}}
+{"evidence": "D2", "harness": "devin", "native_tool": "grep", "input_kind": "path+query", "step": 4, "tool_input": {"query": "gamma", "path": "<ws>"}}
+{"evidence": "D2", "harness": "devin", "native_tool": "find_file_by_name", "input_kind": "path+query", "step": 5, "tool_input": {"query": "notes.txt", "path": "<ws>"}}
+{"evidence": "D2", "harness": "devin", "native_tool": "exec", "input_kind": "command+workdir", "step": 6, "tool_input": {"command": "printf 'done\\n' >> run.log && grep gamma notes.txt && ls -la", "workdir": "<ws>"}}

@@ -138,7 +138,7 @@ HARNESS_MAP = {
 }
 
 # MR2 真机探针的证据编号：agy/Devin/ZCode 的一格映射由哪次探针的事件、工具清单或运行时包的注册落定。
-# A1/D1/Z1 是跑过小任务的探针（事件加会话工具清单），A2/Z2 是静态查看运行时、没有跑东西。
+# A1/D1/D2/Z1 是跑过小任务的探针（事件加会话工具清单；D2 是 Devin ACP 事件），A2/Z2 是静态查看运行时、没有跑东西。
 # Claude 和 Pi 不在这张表里。
 HARNESS_MAP_EVIDENCE = {
     "agy": {
@@ -148,9 +148,9 @@ HARNESS_MAP_EVIDENCE = {
         INTERNAL_PLAN: "A1",
     },
     "devin": {
-        "fs.read.file": "D1", "fs.read.notebook": "D1", "fs.search.content": "D1", "fs.search.path": "D1",
-        "fs.search.list": "D1", "fs.write.file": "D1", "fs.edit.file": "D1", "fs.edit.file_multi": "D1",
-        "fs.edit.notebook": "D1", "shell.exec": "D1", "web.fetch": "D1", "web.search": "D1", "agent.spawn": "D1",
+        "fs.read.file": "D2", "fs.read.notebook": "D1", "fs.search.content": "D2", "fs.search.path": "D2",
+        "fs.search.list": "D1", "fs.write.file": "D2", "fs.edit.file": "D2", "fs.edit.file_multi": "D1",
+        "fs.edit.notebook": "D1", "shell.exec": "D2", "web.fetch": "D1", "web.search": "D1", "agent.spawn": "D1",
         INTERNAL_PLAN: "D1",
     },
     "zcode": {
