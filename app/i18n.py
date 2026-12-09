@@ -1652,7 +1652,7 @@ PROTOCOL_ALIASES = {
         "phrase": {"zh": ["请再说一遍", "再说一遍", "再发一遍", "重新发一遍", "重发一遍", "请指明是哪个任务", "指明是哪个任务", "说明是哪个任务", "确认是哪个任务", "请指明是哪件", "指明属于哪件", "说明属于哪件", "说明属于哪件需求"],
                    "en": ["please send it again", "send it again", "please resend", "resend", "please specify which task", "specify which task", "please clarify which task", "clarify which task", "please indicate which task", "indicate which task", "please specify which need", "specify which need", "please clarify which need", "clarify which need"], "legacy": []},
     },    "tree_claim": {
-        "phrase": {"zh": ["已经转给", "已转给", "转给了", "转交给", "已经交给", "已交给", "交给了", "交给负责人", "已经派给", "已派给", "派给了", "派给负责人", "已经安排给", "已安排给", "安排给了"],
+        "phrase": {"zh": ["已经转给", "已转给", "转给了", "转交给", "已经交给", "已交给", "交给了", "已经派给", "已派给", "派给了", "已经安排给", "已安排给", "安排给了"],
                    "en": ["handed off", "handed to", "handed it", "passed to", "passed it", "forwarded", "assigned to", "assigned it", "dispatched", "delegated", "sent it to", "i've asked", "i have asked", "already asked", "has been asked", "i've told", "i have told", "already told", "i've passed", "i have passed"], "legacy": []},
         "past": {"zh": ["上次", "之前", "以前", "昨天", "上周", "刚才", "早已", "早就", "原先", "原来", "那件", "那次", "那回"],
                  "en": ["last time", "before", "yesterday", "last week", "previously", "earlier", "that one", "back then"], "legacy": []},
