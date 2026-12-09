@@ -396,6 +396,10 @@ def handover(ev, result, errs=None):
             if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
             if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
         if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：{tasks.members.missing(tk, to)}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
+        existing_roots = tasks.member_need_roots(m["name"])
+        if existing_roots and not need_ref:
+            cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
+            bad.append(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         mid = ev.get("message_id")
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
         memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]

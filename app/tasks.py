@@ -1163,6 +1163,15 @@ def need_view(root, pool=None):
     return "\n".join(lines)
 
 
+def member_need_roots(member):
+    """一个成员名下的需求根：根下任何一个工作节点记了这个成员就算。主控 handoff 不写 --need 时用它列候选。"""
+    ts = all_tasks()
+    out = []
+    for r in ts:
+        if is_need_root(r) and any((x.get("tree") or {}).get("root") == r["id"] and x.get("member") == member for x in ts): out.append(r)
+    return sorted(out, key=lambda x: -(x.get("updated") or x.get("created") or 0))
+
+
 def need_root_ref(v, repo=""):
     """按短名#R 找一棵开着的本仓库需求根；返回 (根, 拒绝原因)。"""
     t, cands = resolve(v, all_tasks())
@@ -1293,7 +1302,7 @@ def create(**fields):
         tree = normalize_tree_fields(fields, existing)
         if not tree["root"]: tree["root"] = n
         fields["tree"] = tree
-        if fields.get("kind") != NEED_KIND and not is_chat_task(fields):
+        if fields.get("kind") != NEED_KIND:
             fields.setdefault("kind", WORK_KIND)
         if tree["parent"] is None and fields.get("kind") == NEED_KIND:
             fields.setdefault("need", empty_need(True))
@@ -1645,14 +1654,8 @@ def inbox_rescue(tid):
         target = members._chat_target(_me(), name)
         if target and target["id"] == tid: target = None
         if not target:
-            base = " ".join((t.get("title") or "").split())
-            if base:
-                suffix = tr("task.inbox_rescue_suffix")
-                keep = members.FIRE_TITLE_MAX - len(suffix)
-                title = (base[:keep].rstrip() if len(base) + len(suffix) > members.FIRE_TITLE_MAX else base) + suffix
-            else: title = tr("task.inbox_rescue_title")
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
+            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "untitled": True})
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)

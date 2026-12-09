@@ -582,6 +582,9 @@ def task_cmd(me, op, req):
                 n = (tasks.load(t["id"]).get("dispatch_n") or 0) + 1
                 tasks.update(t["id"], _touch=False, dispatch_n=n)
             ev = br.member_ev(m, t, f"ob{t['id']}-{rid}" if rid else f"mt{t['id']}:{n}")
+            cur_root = tasks.root_task(t)
+            if cur_root and tasks.is_need_root(cur_root) and not cur_root.get("title") and not d.get("need"):
+                return {"err": tasks.tr("tree.dispatch.goal_missing")}
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
             txt = br.dispatch_one(ev, d, to_owner=False).strip()   # 回给主控的回执：点名让主人来定，不对主人说“你”

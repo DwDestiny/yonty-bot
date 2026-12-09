@@ -59,5 +59,29 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(self.mine(), [])
 
 
+    def test_migrate_tree_marks_legacy_self_roots_and_parent_edges(self):
+        req = {'channel': 'feishu', 'id': 'ou_x', 'name': '小王', 'owner': True}
+        org = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_legacy'}
+        parent = self.t.create(title='父任务', repo=self.repo, brief='b', status='done', requester=req, origin=org)
+        child = self.t.create(title='子任务', repo=self.repo, brief='b', status='done', requester=req, origin=org,
+                              dispatched_by={'member': 'Max', 'task': parent['id']})
+        for x in (parent, child):
+            self.t.update(x['id'], _force=True, _touch=False, tree=None, need=None, adds=None, kind=None)
+        self.t.inbox_add(parent['id'], '小王', True, '原话补充一句')
+        before = self.t.load(parent['id'])['updated']
+        self.assertEqual(self.t.migrate_tree(), 2)
+        p2, c2 = self.t.load(parent['id']), self.t.load(child['id'])
+        self.assertEqual(p2['tree'], {'root': p2['id'], 'parent': None, 'depth': 0})
+        self.assertEqual(c2['tree'], {'root': p2['id'], 'parent': p2['id'], 'depth': 1})
+        self.assertTrue(p2['need']['origin_missing'])
+        self.assertEqual(p2['need']['origin'], [])
+        self.assertEqual(p2['adds'][-1]['text'], '原话补充一句')
+        self.assertEqual(p2['updated'], before)
+        path = os.path.join(self.t.tdir(parent['id']), 'task.json')
+        mt = os.stat(path).st_mtime_ns
+        self.assertEqual(self.t.migrate_tree(), 0)
+        self.assertEqual(os.stat(path).st_mtime_ns, mt)
+
+
 if __name__ == '__main__':
     unittest.main()
