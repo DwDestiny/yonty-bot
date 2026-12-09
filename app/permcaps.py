@@ -2,9 +2,10 @@
 """成员权限的中立能力词表、五家 harness 的工具名映射和旧 Claude tools 兼容翻译。
 
 Input:  权限范围里的 caps 和 caps_catalog；人写新配置时用的能力别名；五家 harness 的原生工具名；旧 scope["tools"]
-Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、LEGACY_TOOL_CAPS；词表展开、原生工具归一和旧 tools 翻译函数
+Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一和旧 tools 翻译函数
 Pos:    P1b 权限中立化的纯数据地基。词表字符串进状态文件后只能新增不能改名；本模块不做权限判定，也不读实例状态。
-        映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝
+        映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝。
+        agy、Devin、ZCode 的一格映射由真机探针落定，证据编号在 HARNESS_MAP_EVIDENCE，夹具在 tests/fixtures/p1b_mr2/
 """
 
 CATALOG_V1 = "v1"
@@ -42,7 +43,8 @@ SCOPE_EXPAND = "scope.expand"
 HARNESS_NAMES = ("claude", "agy", "devin", "pi", "zcode")
 
 # 能力 → 各家原生工具名。只放设计契约里已经确认或明确“先按”的名字；待核的格子不写键，
-# None 表示契约里写了 — 或关/未接入。mcp.use 不在这张精确名表里：Claude 的 mcp__* 是动态前缀，后续走专门判定。
+# None 表示契约里写了 — 或关/未接入，或探针确认这家没有这项原生工具。mcp.use 不在这张精确名表里：Claude 的 mcp__*
+# 是动态前缀，后续走专门判定。
 HARNESS_MAP = {
     "claude": {
         "fs.read.file": ("Read",),
@@ -60,24 +62,41 @@ HARNESS_MAP = {
         "agent.spawn": ("Task",),
         INTERNAL_PLAN: ("TodoWrite", "ToolSearch"),
     },
+    # agy 行由 MR2 真机探针落定（A1 事件流和 init.tools；A2 本机二进制只读查看旁证）。
+    # write_file/read_file/edit_file 是真实调用里的别名；view_file/write_to_file/replace_file_content 是 init.tools 登记名。
+    # notebook_read 在 init.tools 和二进制里都没有；notebook_edit 有。invoke_subagent 是原生子智能体调用，define/manage/browser_subagent 不直接等价于 spawn，未进表。
     "agy": {
         "fs.read.file": ("read_file", "view_file"),
+        "fs.read.notebook": None,
+        "fs.search.content": ("grep_search",),
+        "fs.search.path": ("find_by_name",),
+        "fs.search.list": ("list_dir",),
         "fs.write.file": ("write_file", "write_to_file"),
         "fs.edit.file": ("edit_file", "replace_file_content"),
         "fs.edit.file_multi": ("multi_replace_file_content",),
-        "fs.edit.notebook": None,
+        "fs.edit.notebook": ("notebook_edit",),
         "shell.exec": ("run_command",),
-        "agent.spawn": None,
+        "web.fetch": ("read_url_content",),
+        "web.search": ("search_web",),
+        "agent.spawn": ("invoke_subagent",),
         INTERNAL_PLAN: ("update_steps", "command_status"),
     },
+    # Devin 行由 MR2 真机探针落定（D1 的 ATIF tool_definitions 和真实调用）。3000.16.16 的工具定义里没有名为 glob 的工具；
+    # 按文件名查找是 find_file_by_name。没有结构化列目录和一次多处编辑工具；notebook/web/run_subagent 在工具定义里登记。
     "devin": {
         "fs.read.file": ("read",),
+        "fs.read.notebook": ("notebook_read",),
         "fs.search.content": ("grep",),
-        "fs.search.path": ("glob", "find_file_by_name"),
+        "fs.search.path": ("find_file_by_name",),
+        "fs.search.list": None,
         "fs.write.file": ("write",),
         "fs.edit.file": ("edit",),
-        "fs.edit.notebook": None,
+        "fs.edit.file_multi": None,
+        "fs.edit.notebook": ("notebook_edit",),
         "shell.exec": ("exec",),
+        "web.fetch": ("webfetch",),
+        "web.search": ("web_search",),
+        "agent.spawn": ("run_subagent",),
         INTERNAL_PLAN: ("todo_write",),
     },
     "pi": {
@@ -95,15 +114,50 @@ HARNESS_MAP = {
         "agent.spawn": None,
         INTERNAL_PLAN: None,
     },
-    # ZCode 的读/搜索/写/编辑/shell 名是设计契约里“先按 Claude 名”的待真机核对行；MR2 用事件夹具复核后才能当最终事实。
+    # ZCode 行全部由 MR2 真机探针落定，证据编号见 HARNESS_MAP_EVIDENCE，夹具在 tests/fixtures/p1b_mr2/（zcode-cli 0.18.0）。
+    # 读/写/编辑/shell/web/内部计划的原生名就是 Claude 名，有事件或会话工具清单为证（Z1）。搜索两格仍按 Grep/Glob：
+    # 运行时包里注册着这两个只读工具（Z2），但探针会话的配置没把它们暴露出来，没有事件。
+    # NotebookRead/LS/MultiEdit 整个运行时包里没有，NotebookEdit 只在一张名字表里出现、没有注册：这几格是 None，
+    # 是这家没有这项原生能力，不是权限拒绝。
     "zcode": {
         "fs.read.file": ("Read",),
+        "fs.read.notebook": None,
         "fs.search.content": ("Grep",),
         "fs.search.path": ("Glob",),
+        "fs.search.list": None,
         "fs.write.file": ("Write",),
         "fs.edit.file": ("Edit",),
+        "fs.edit.file_multi": None,
+        "fs.edit.notebook": None,
         "shell.exec": ("Bash",),
+        "web.fetch": ("WebFetch",),
+        "web.search": ("WebSearch",),
         "agent.spawn": None,
+        INTERNAL_PLAN: ("TodoWrite",),
+    },
+}
+
+# MR2 真机探针的证据编号：agy/Devin/ZCode 的一格映射由哪次探针的事件、工具清单或运行时包的注册落定。
+# A1/D1/D2/Z1 是跑过小任务的探针（事件加会话工具清单；D2 是 Devin ACP 事件），A2/Z2 是静态查看运行时、没有跑东西。
+# Claude 和 Pi 不在这张表里。
+HARNESS_MAP_EVIDENCE = {
+    "agy": {
+        "fs.read.file": "A1", "fs.read.notebook": "A2", "fs.search.content": "A1", "fs.search.path": "A1",
+        "fs.search.list": "A1", "fs.write.file": "A1", "fs.edit.file": "A1", "fs.edit.file_multi": "A1",
+        "fs.edit.notebook": "A1", "shell.exec": "A1", "web.fetch": "A1", "web.search": "A1", "agent.spawn": "A1",
+        INTERNAL_PLAN: "A1",
+    },
+    "devin": {
+        "fs.read.file": "D2", "fs.read.notebook": "D1", "fs.search.content": "D2", "fs.search.path": "D2",
+        "fs.search.list": "D1", "fs.write.file": "D2", "fs.edit.file": "D2", "fs.edit.file_multi": "D1",
+        "fs.edit.notebook": "D1", "shell.exec": "D2", "web.fetch": "D1", "web.search": "D1", "agent.spawn": "D1",
+        INTERNAL_PLAN: "D1",
+    },
+    "zcode": {
+        "fs.read.file": "Z1", "fs.read.notebook": "Z2", "fs.search.content": "Z2", "fs.search.path": "Z2",
+        "fs.search.list": "Z2", "fs.write.file": "Z1", "fs.edit.file": "Z1", "fs.edit.file_multi": "Z2",
+        "fs.edit.notebook": "Z2", "shell.exec": "Z1", "web.fetch": "Z1", "web.search": "Z1", "agent.spawn": "Z1",
+        INTERNAL_PLAN: "Z1",
     },
 }
 
@@ -243,7 +297,7 @@ def mapping_state(harness, capability):
 
 
 __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTERNAL_PLAN", "SERVICE_CONTROL", "SCOPE_EXPAND",
-           "HARNESS_NAMES", "HARNESS_MAP", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
+           "HARNESS_NAMES", "HARNESS_MAP", "HARNESS_MAP_EVIDENCE", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
            "reverse_map", "capability_of", "mapping_state"]

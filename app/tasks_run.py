@@ -738,6 +738,7 @@ def run_env(t):
     o = t["origin"]
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
+    if tk.agent_of(t).name != "claude": env["YB_HARNESS"] = tk.agent_of(t).name   # 钩子按这家的原生工具映射表判；Claude 不写，保持默认成员原行为
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
     elif t.get("member") and t.get("scope") and not t.get("box_scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）；只为搭沙箱写的（box_scope）不是权限范围，不交给钩子
     if tk.is_chat_task(t): env.update(FCB_CHAT="1")   # 5.0：对话的一轮不推分支、不建合并请求：钩子和 git 的推送钩子按它拦

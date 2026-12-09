@@ -899,6 +899,7 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual((sc['profile'], sc['caps'], sc['scope_version']), ('default', '*', 2))
         self.assertTrue(sc['caps_catalog']); self.assertTrue(sc['freeze_id'])
         self.assertEqual((sc['read'], sc['tools'], sc.get('enforce_read')), ([], [], None), '默认范围不带成员级读边界')
+        self.assertEqual(sc.get('harness'), 'devin', '非 Claude 任务的冻结范围要记下 harness，钩子才知道按哪家的原生名表判')
         env = self.t.run_env(d)
         self.assertEqual(env.get('FCB_SCOPE'), d['scope'], 'run_env 交给钩子的是默认范围，不是沙箱空范围')
         for tool, ti in (('Read', None), ('Bash', {'command': 'ls'}), ('Grep', {'pattern': 'x'}), ('Edit', {'file_path': str(self.e.repo / 'a.md'), 'old_string': 'a', 'new_string': 'b'})):
@@ -907,6 +908,34 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(self.t.sandbox(d), '别家的智能体本来就在沙箱里跑：带着默认范围照样搭')
         self.assertFalse(self.t.member_perm_scope(d), '默认范围不是“按这家批的权限范围”')
+
+    def test_zcode_default_scope_denies_the_sixteen_unmapped_session_tools(self):
+        """回归（P1b MR2 审查）：ZCode 默认范围只放映射表内 9 个原生名；Z1/Z2 清单里其余 16 个会话/计划/子智能体工具一律拒。
+        同一份默认范围不写 harness 时是 Claude 的原行为，未知名不因本规则变化。"""
+        self.add_member('默认仔')
+        a = self.e.task(member='默认仔', thing='默认成员的活')
+        sc = dict(self.read(a['scope']), harness='zcode')
+        sp = self.e.base / 'zcode-default-scope.json'
+        sp.write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
+        target = str(self.e.repo / 'README.md')
+        inputs = {'Read': {'file_path': target}, 'Write': {'file_path': target, 'content': 'x'},
+                  'Edit': {'file_path': target, 'old_string': 'a', 'new_string': 'b'}, 'Bash': {'command': 'echo ok'},
+                  'Grep': {'pattern': 'x'}, 'Glob': {'pattern': '*.md'}, 'WebFetch': {'url': 'https://example.invalid/'},
+                  'WebSearch': {'query': 'x'}, 'TodoWrite': {'todos': []}}
+        for tool, ti in inputs.items():
+            with self.subTest(tool=tool, expected='allow'):
+                self.assertEqual(self.guard('scope_guard.py', tool, ti, FCB_SCOPE=str(sp)).returncode, 0)
+        outside = ('Agent', 'AskUserQuestion', 'CreateSession', 'EnterPlanMode', 'ExitPlanMode', 'ForkSession', 'InterruptSession',
+                   'ListModels', 'ListSessions', 'ReadSession', 'RenameSession', 'SendToSession', 'TaskOutput', 'TaskStop', 'TodoRead', 'WaitSessions')
+        self.assertEqual(len(outside), 16)
+        for tool in outside:
+            with self.subTest(tool=tool, expected='deny'):
+                r = self.guard('scope_guard.py', tool, {}, FCB_SCOPE=str(sp))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        sc.pop('harness')
+        sp.write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(self.guard('scope_guard.py', 'Agent', {}, FCB_SCOPE=str(sp)).returncode, 0,
+                         '没有非 Claude harness 标记时，Claude 默认成员的原行为不变')
 
     def test_claude_default_member_task_stays_out_of_bwrap_and_scoped_one_boxes(self):
         """E4/E5：Claude 下默认成员的任务 sandbox(t) 是空数组、命令不以 bwrap 开头、工作树照旧不是独立 clone；显式带范围的成员任务两条都相反。"""

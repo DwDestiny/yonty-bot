@@ -1,0 +1,4 @@
+{"evidence": "Z1", "harness": "zcode", "native_tool": "Write", "input_kind": "content+file_path", "step": 1, "tool_input": {"content": "# probe notes\nalpha: first line written by the probe\nbeta: placeholder to be edited\ngamma: untouched line\n", "file_path": "<ws>/notes.txt"}}
+{"evidence": "Z1", "harness": "zcode", "native_tool": "Read", "input_kind": "file_path", "step": 2, "tool_input": {"file_path": "<ws>/notes.txt"}}
+{"evidence": "Z1", "harness": "zcode", "native_tool": "Edit", "input_kind": "file_path+new_string+old_string", "step": 3, "tool_input": {"file_path": "<ws>/notes.txt", "new_string": "beta: edited by the probe", "old_string": "beta: placeholder to be edited"}}
+{"evidence": "Z1", "harness": "zcode", "native_tool": "Bash", "input_kind": "command+description", "step": 4, "tool_input": {"command": "echo \"probe run\" >> <ws>/run.log; grep -n \"alpha\" <ws>/notes.txt; ls -la <ws>", "description": "<desc>"}}

@@ -88,22 +88,34 @@ EXPECTED_MAP = {
     },
     'agy': {
         'fs.read.file': ('read_file', 'view_file'),
+        'fs.read.notebook': None,
+        'fs.search.content': ('grep_search',),
+        'fs.search.path': ('find_by_name',),
+        'fs.search.list': ('list_dir',),
         'fs.write.file': ('write_file', 'write_to_file'),
         'fs.edit.file': ('edit_file', 'replace_file_content'),
         'fs.edit.file_multi': ('multi_replace_file_content',),
-        'fs.edit.notebook': None,
+        'fs.edit.notebook': ('notebook_edit',),
         'shell.exec': ('run_command',),
-        'agent.spawn': None,
+        'web.fetch': ('read_url_content',),
+        'web.search': ('search_web',),
+        'agent.spawn': ('invoke_subagent',),
         'internal.plan': ('update_steps', 'command_status'),
     },
     'devin': {
         'fs.read.file': ('read',),
+        'fs.read.notebook': ('notebook_read',),
         'fs.search.content': ('grep',),
-        'fs.search.path': ('glob', 'find_file_by_name'),
+        'fs.search.path': ('find_file_by_name',),
+        'fs.search.list': None,
         'fs.write.file': ('write',),
         'fs.edit.file': ('edit',),
-        'fs.edit.notebook': None,
+        'fs.edit.file_multi': None,
+        'fs.edit.notebook': ('notebook_edit',),
         'shell.exec': ('exec',),
+        'web.fetch': ('webfetch',),
+        'web.search': ('web_search',),
+        'agent.spawn': ('run_subagent',),
         'internal.plan': ('todo_write',),
     },
     'pi': {
@@ -121,14 +133,23 @@ EXPECTED_MAP = {
         'agent.spawn': None,
         'internal.plan': None,
     },
+    # ZCode 行由 MR2 真机探针落定（证据 Z1 有事件的、Z2 运行时包注册的）：读/写/编辑/shell/web 是 Claude 名，
+    # 搜索先按 Grep/Glob（运行时包里注册着，探针会话没暴露），没有 notebook、列目录和多处编辑工具
     'zcode': {
         'fs.read.file': ('Read',),
+        'fs.read.notebook': None,
         'fs.search.content': ('Grep',),
         'fs.search.path': ('Glob',),
+        'fs.search.list': None,
         'fs.write.file': ('Write',),
         'fs.edit.file': ('Edit',),
+        'fs.edit.file_multi': None,
+        'fs.edit.notebook': None,
         'shell.exec': ('Bash',),
+        'web.fetch': ('WebFetch',),
+        'web.search': ('WebSearch',),
         'agent.spawn': None,
+        'internal.plan': ('TodoWrite',),
     },
 }
 
@@ -144,11 +165,11 @@ class HarnessMapTest(unittest.TestCase):
         for harness, names in (
                 ('claude', ('TodoWrite', 'ToolSearch')),
                 ('agy', ('update_steps', 'command_status')),
-                ('devin', ('todo_write',))):
+                ('devin', ('todo_write',)),
+                ('zcode', ('TodoWrite',))):
             with self.subTest(harness=harness):
                 self.assertEqual(P.HARNESS_MAP[harness]['internal.plan'], names)
         self.assertIsNone(P.HARNESS_MAP['pi']['internal.plan'])
-        self.assertNotIn('internal.plan', P.HARNESS_MAP['zcode'])
 
     def test_every_native_tool_maps_to_one_capability(self):
         for harness, row in P.HARNESS_MAP.items():
@@ -179,8 +200,29 @@ class HarnessMapTest(unittest.TestCase):
             P.capability_of('unknown-harness', 'read')
         self.assertEqual(P.mapping_state('claude', 'web.fetch'), 'tools')
         self.assertEqual(P.mapping_state('pi', 'web.fetch'), 'none')
-        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'unknown')
-        self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'unknown')
+        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'tools')
+        self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'tools')
+        self.assertEqual(P.mapping_state('zcode', 'fs.search.content'), 'tools')
+        # ZCode 没有 notebook、列目录、多处编辑的原生工具：这几格是 none，原生名归一成空串（调用方按未知拒绝）
+        self.assertEqual(P.mapping_state('zcode', 'fs.read.notebook'), 'none')
+        self.assertEqual(P.mapping_state('zcode', 'fs.search.list'), 'none')
+        self.assertEqual(P.capability_of('zcode', 'NotebookRead'), '')
+        self.assertEqual(P.capability_of('zcode', 'Grep'), 'fs.search.content')
+        self.assertEqual(P.capability_of('zcode', 'Glob'), 'fs.search.path')
+        self.assertEqual(P.capability_of('zcode', 'TodoWrite'), 'internal.plan')
+        self.assertEqual(P.capability_of('zcode', 'WebFetch'), 'web.fetch')
+
+    def test_zcode_row_is_pinned_to_probe_evidence(self):
+        """ZCode 的每一格都有探针证据编号，编号指得到夹具里登记过的那次探针或运行时包的查看。"""
+        self.assertEqual(sorted(P.HARNESS_MAP_EVIDENCE), ['agy', 'devin', 'zcode'])
+        cells = [c for c in P.CAPS_V1 if c != 'mcp.use'] + [P.INTERNAL_PLAN]
+        zcode = P.HARNESS_MAP['zcode']
+        self.assertEqual(sorted(zcode), sorted(cells))
+        self.assertEqual(sorted(P.HARNESS_MAP_EVIDENCE['zcode']), sorted(cells))
+        # Z1 是跑过小任务的探针，Z2 是运行时包的注册表；搜索两格和 None 的格子看 Z2，其余看 Z1
+        self.assertEqual({c for c, e in P.HARNESS_MAP_EVIDENCE['zcode'].items() if e == 'Z2'},
+                         {'fs.read.notebook', 'fs.search.content', 'fs.search.path', 'fs.search.list',
+                          'fs.edit.file_multi', 'fs.edit.notebook'})
 
 
 class LegacyTranslationTest(unittest.TestCase):

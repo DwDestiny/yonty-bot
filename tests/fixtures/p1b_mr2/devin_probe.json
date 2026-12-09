@@ -1,0 +1,367 @@
+{
+ "evidence": "D1",
+ "harness": "devin",
+ "kind": "probe",
+ "runtime": "devin 3000.16.16; model SWE-2.1 Low; ATIF-v1.7 exported trajectory",
+ "recorded": "2026-12-09",
+ "method": "non-interactive devin print-mode probe in a disposable workspace; tool inventory and input schemas come from agent.tool_definitions in the exported ATIF trajectory",
+ "inventory": [
+  {
+   "name": "add_workspace_directory",
+   "properties": [
+    "path"
+   ],
+   "required": [
+    "path"
+   ]
+  },
+  {
+   "name": "ask_user_question",
+   "properties": [
+    "answers",
+    "questions"
+   ],
+   "required": [
+    "questions"
+   ]
+  },
+  {
+   "name": "browser_preview",
+   "properties": [
+    "name",
+    "url"
+   ],
+   "required": [
+    "url",
+    "name"
+   ]
+  },
+  {
+   "name": "close_browser_preview",
+   "properties": [
+    "preview_id"
+   ],
+   "required": [
+    "preview_id"
+   ]
+  },
+  {
+   "name": "edit",
+   "properties": [
+    "file_path",
+    "new_string",
+    "old_string",
+    "replace_all"
+   ],
+   "required": [
+    "file_path",
+    "old_string",
+    "new_string"
+   ]
+  },
+  {
+   "name": "exec",
+   "properties": [
+    "command",
+    "env",
+    "shell_flavor",
+    "shell_id",
+    "timeout",
+    "tty",
+    "workdir"
+   ],
+   "required": [
+    "command"
+   ]
+  },
+  {
+   "name": "find_file_by_name",
+   "properties": [
+    "path",
+    "pattern"
+   ],
+   "required": [
+    "pattern"
+   ]
+  },
+  {
+   "name": "get_output",
+   "properties": [
+    "incremental",
+    "shell_id",
+    "timeout"
+   ],
+   "required": [
+    "shell_id"
+   ]
+  },
+  {
+   "name": "grep",
+   "properties": [
+    "case_insensitive",
+    "context_lines",
+    "glob_pattern",
+    "max_results",
+    "output_mode",
+    "path",
+    "pattern"
+   ],
+   "required": [
+    "pattern"
+   ]
+  },
+  {
+   "name": "kill_shell",
+   "properties": [
+    "shell_id"
+   ],
+   "required": [
+    "shell_id"
+   ]
+  },
+  {
+   "name": "mcp_call_tool",
+   "properties": [
+    "arguments",
+    "server_name",
+    "tool_name"
+   ],
+   "required": [
+    "server_name",
+    "tool_name"
+   ]
+  },
+  {
+   "name": "mcp_list_servers",
+   "properties": [],
+   "required": []
+  },
+  {
+   "name": "mcp_list_tools",
+   "properties": [
+    "server_name"
+   ],
+   "required": []
+  },
+  {
+   "name": "mcp_read_resource",
+   "properties": [
+    "resource_uri",
+    "server_name"
+   ],
+   "required": [
+    "server_name",
+    "resource_uri"
+   ]
+  },
+  {
+   "name": "notebook_edit",
+   "properties": [
+    "cell_number",
+    "cell_type",
+    "edit_mode",
+    "new_source",
+    "notebook_path"
+   ],
+   "required": [
+    "notebook_path",
+    "cell_number",
+    "new_source"
+   ]
+  },
+  {
+   "name": "notebook_read",
+   "properties": [
+    "notebook_path"
+   ],
+   "required": [
+    "notebook_path"
+   ]
+  },
+  {
+   "name": "read",
+   "properties": [
+    "file_path",
+    "image_size",
+    "limit",
+    "offset"
+   ],
+   "required": [
+    "file_path"
+   ]
+  },
+  {
+   "name": "read_page_content",
+   "properties": [
+    "id"
+   ],
+   "required": [
+    "id"
+   ]
+  },
+  {
+   "name": "read_subagent",
+   "properties": [
+    "agent_id",
+    "block",
+    "timeout"
+   ],
+   "required": [
+    "agent_id"
+   ]
+  },
+  {
+   "name": "request_scope",
+   "properties": [
+    "command",
+    "path",
+    "scope"
+   ],
+   "required": [
+    "scope",
+    "path"
+   ]
+  },
+  {
+   "name": "run_subagent",
+   "properties": [
+    "is_background",
+    "profile",
+    "resume",
+    "task",
+    "title"
+   ],
+   "required": [
+    "title",
+    "task",
+    "profile"
+   ]
+  },
+  {
+   "name": "skill",
+   "properties": [
+    "command",
+    "keywords",
+    "keywords_mode",
+    "path",
+    "skill",
+    "source"
+   ],
+   "required": []
+  },
+  {
+   "name": "todo_write",
+   "properties": [
+    "todos"
+   ],
+   "required": [
+    "todos"
+   ]
+  },
+  {
+   "name": "web_search",
+   "properties": [
+    "domain",
+    "num_results",
+    "query"
+   ],
+   "required": [
+    "query"
+   ]
+  },
+  {
+   "name": "webfetch",
+   "properties": [
+    "url"
+   ],
+   "required": [
+    "url"
+   ]
+  },
+  {
+   "name": "write",
+   "properties": [
+    "content",
+    "file_path"
+   ],
+   "required": [
+    "file_path",
+    "content"
+   ]
+  },
+  {
+   "name": "write_to_process",
+   "properties": [
+    "bytes_input",
+    "shell_id",
+    "text_input"
+   ],
+   "required": [
+    "shell_id"
+   ]
+  }
+ ],
+ "probe_log": [
+  {
+   "step": 1,
+   "native_tool": "todo_write",
+   "write": false,
+   "target": ""
+  },
+  {
+   "step": 2,
+   "native_tool": "write",
+   "write": true,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 3,
+   "native_tool": "read",
+   "write": false,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 4,
+   "native_tool": "edit",
+   "write": true,
+   "target": "<ws>/notes.txt"
+  },
+  {
+   "step": 5,
+   "native_tool": "grep",
+   "write": false,
+   "target": "<ws>"
+  },
+  {
+   "step": 6,
+   "native_tool": "find_file_by_name",
+   "write": false,
+   "target": "<ws>"
+  },
+  {
+   "step": 7,
+   "native_tool": "exec",
+   "write": true,
+   "target": "<ws>/run.log"
+  },
+  {
+   "step": 8,
+   "native_tool": "todo_write",
+   "write": false,
+   "target": ""
+  }
+ ],
+ "workspace_writes_outside": [],
+ "notes": [
+  "the prompt asked for glob, but the model used find_file_by_name; no tool named glob is present in agent.tool_definitions",
+  "browser_preview/webfetch/web_search/mcp/run_subagent are advertised in the inventory but were not called; the probe did not use the network",
+  "request_scope and add_workspace_directory are scope-expansion surfaces, not file read/write tools"
+ ],
+ "inventory_only": {
+  "notebook_read": "advertised in tool_definitions; notebook reading was outside the small probe task",
+  "notebook_edit": "advertised in tool_definitions; notebook editing was outside the small probe task",
+  "webfetch": "advertised in tool_definitions; network use was forbidden in this probe",
+  "web_search": "advertised in tool_definitions; network use was forbidden in this probe",
+  "run_subagent": "advertised in tool_definitions; spawning a subagent was outside the small probe task"
+ }
+}

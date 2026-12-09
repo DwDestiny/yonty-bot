@@ -1,0 +1,282 @@
+{
+ "evidence": "Z1",
+ "harness": "zcode",
+ "inventory": [
+  {
+   "name": "AskUserQuestion",
+   "properties": [
+    "annotations",
+    "answers",
+    "metadata",
+    "questions"
+   ],
+   "required": [
+    "questions"
+   ]
+  },
+  {
+   "name": "Bash",
+   "properties": [
+    "command",
+    "dangerouslyDisableSandbox",
+    "description",
+    "run_in_background",
+    "timeout"
+   ],
+   "required": [
+    "command"
+   ]
+  },
+  {
+   "name": "CreateSession",
+   "properties": [
+    "model",
+    "prompt",
+    "retryOf"
+   ],
+   "required": [
+    "prompt"
+   ]
+  },
+  {
+   "name": "Edit",
+   "properties": [
+    "file_path",
+    "new_string",
+    "old_string",
+    "replace_all"
+   ],
+   "required": [
+    "file_path",
+    "new_string",
+    "old_string"
+   ]
+  },
+  {
+   "name": "EnterPlanMode",
+   "properties": [],
+   "required": []
+  },
+  {
+   "name": "ExitPlanMode",
+   "properties": [
+    "allowedPrompts",
+    "plan"
+   ],
+   "required": [
+    "plan"
+   ]
+  },
+  {
+   "name": "ForkSession",
+   "properties": [
+    "atMessage",
+    "retryOf",
+    "sessionId"
+   ],
+   "required": [
+    "atMessage",
+    "sessionId"
+   ]
+  },
+  {
+   "name": "InterruptSession",
+   "properties": [
+    "expectedExecutionId",
+    "retryOf",
+    "sessionId"
+   ],
+   "required": [
+    "expectedExecutionId",
+    "sessionId"
+   ]
+  },
+  {
+   "name": "ListModels",
+   "properties": [],
+   "required": []
+  },
+  {
+   "name": "ListSessions",
+   "properties": [
+    "cursor",
+    "limit",
+    "query"
+   ],
+   "required": []
+  },
+  {
+   "name": "Read",
+   "properties": [
+    "file_path",
+    "limit",
+    "offset",
+    "pages"
+   ],
+   "required": [
+    "file_path"
+   ]
+  },
+  {
+   "name": "ReadSession",
+   "properties": [
+    "cursor",
+    "limit",
+    "sessionId",
+    "view"
+   ],
+   "required": [
+    "sessionId",
+    "view"
+   ]
+  },
+  {
+   "name": "RenameSession",
+   "properties": [
+    "retryOf",
+    "sessionId",
+    "title"
+   ],
+   "required": [
+    "sessionId",
+    "title"
+   ]
+  },
+  {
+   "name": "SendToSession",
+   "properties": [
+    "prompt",
+    "retryOf",
+    "sessionId"
+   ],
+   "required": [
+    "prompt",
+    "sessionId"
+   ]
+  },
+  {
+   "name": "TaskOutput",
+   "properties": [
+    "block",
+    "task_id",
+    "timeout"
+   ],
+   "required": [
+    "block",
+    "task_id",
+    "timeout"
+   ]
+  },
+  {
+   "name": "TaskStop",
+   "properties": [
+    "shell_id",
+    "task_id"
+   ],
+   "required": []
+  },
+  {
+   "name": "TodoRead",
+   "properties": [],
+   "required": []
+  },
+  {
+   "name": "TodoWrite",
+   "properties": [
+    "todos"
+   ],
+   "required": [
+    "todos"
+   ]
+  },
+  {
+   "name": "WaitSessions",
+   "properties": [
+    "mode",
+    "operations",
+    "timeoutMs"
+   ],
+   "required": [
+    "mode",
+    "operations"
+   ]
+  },
+  {
+   "name": "WebFetch",
+   "properties": [
+    "prompt",
+    "url"
+   ],
+   "required": [
+    "prompt",
+    "url"
+   ]
+  },
+  {
+   "name": "WebSearch",
+   "properties": [
+    "allowed_domains",
+    "blocked_domains",
+    "query"
+   ],
+   "required": [
+    "query"
+   ]
+  },
+  {
+   "name": "Write",
+   "properties": [
+    "content",
+    "file_path"
+   ],
+   "required": [
+    "content",
+    "file_path"
+   ]
+  }
+ ],
+ "probe_log": [
+  {
+   "native_tool": "Write",
+   "step": 1,
+   "target": "<ws>/notes.txt",
+   "write": true
+  },
+  {
+   "native_tool": "Read",
+   "step": 2,
+   "target": "<ws>/notes.txt",
+   "write": false
+  },
+  {
+   "native_tool": "Edit",
+   "step": 3,
+   "target": "<ws>/notes.txt",
+   "write": true
+  },
+  {
+   "native_tool": "Bash",
+   "step": 4,
+   "target": "<ws>/run.log",
+   "write": true
+  }
+ ],
+ "recorded": "2026-12-09",
+ "runtime": "zcode-cli 0.18.0 (x-zcode-app-version; runtime package dir 4.0.0)",
+ "runtime_event_names": [
+  "Bash",
+  "Edit",
+  "Read",
+  "Write"
+ ],
+ "sources": [
+  "model-io record: request.body.tools[].name/input_schema and response.toolCalls[].name/input",
+  "runtime structured events: tool.call.started context.toolName"
+ ],
+ "workspace_writes_outside": [],
+ "inventory_only": {
+  "WebFetch": "registered in request.body.tools; the offline probe did not call it, so there is no event row",
+  "WebSearch": "registered in request.body.tools; the offline probe did not call it, so there is no event row",
+  "TodoWrite": "registered in request.body.tools; the probe task did not need plan tracking, so there is no event row"
+ }
+}

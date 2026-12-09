@@ -822,7 +822,7 @@ def ensure_task_scope(t):
     if not isinstance(m, dict): return t
     kv = {"scope": members.scope_file(_me(), m), "scope_kind": "member", "box_scope": False}
     if not members.scoped(m): kv["scope_profile"] = "default"
-    _freeze_scope(t["id"], kv)
+    _freeze_scope(t["id"], kv, agent=t.get("agent"))
     return update(t["id"], **kv)
 
 
@@ -914,13 +914,20 @@ def agent_publish(t, text):
         return "服务已推送分支并建草稿合并请求：" + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else [])).strip()
     except (SystemExit, Exception) as e: return f"服务已推送分支 {b}，合并请求没建成：{str(e)[:200]}"
 
-def _freeze_scope(n, fields):
-    """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。"""
+def _freeze_scope(n, fields, agent=""):
+    """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。
+    非 Claude 任务在冻结副本里记下 harness：钩子在沙箱里读不到任务记录，也要知道该按哪家的原生工具映射表判。"""
     src = fields.get("scope")
     if not src: return
     try:
         with open(src, encoding="utf-8") as f: txt = f.read()
     except (OSError, UnicodeDecodeError): return
+    harness = str(agent or fields.get("agent") or "").strip().lower()
+    if harness and harness != "claude":
+        sc = json.loads(txt)   # 范围文件按契约就是 JSON；坏了让它在这里抛出，不拿坏范围开工
+        if isinstance(sc, dict) and sc.get("harness") != harness:
+            sc["harness"] = harness
+            txt = json.dumps(sc, ensure_ascii=False)
     base = os.path.basename(src)
     if not base: return
     dst = os.path.join(tdir(n), base)
