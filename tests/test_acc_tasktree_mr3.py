@@ -544,5 +544,63 @@ class NotesAndTreeViewTest(Base):
         self.assertNotIn('很长' * 101, out, '每条原话只列 200 字')
 
 
+class HandoffNeedMatrixTest(Base):
+    """句 10：handoff 的 --need/--title 参数矩阵。【E3、T2】"""
+
+    def test_missing_need_with_member_roots_is_refused_with_candidates_and_the_turn_is_retried(self):
+        """X 名下有根，handoff 不写 --need：回执拒收并列候选；第一版回复不发，重写后用 --need 办成。"""
+        root, node = self.handoff_root()
+        words = '再补一个扫码登录'
+        first = '第一版回复不能发给主人'
+        turns = self.script([(first, [(['handoff', '--to', LEAD, '--title', '补扫码登录'], '')]),
+                             ('我理解你是要补扫码登录', [(['handoff', '--to', LEAD, '--need', self.ref(root)], '')])])
+        before = len(self.records()); nstreams = len(self.e.streams)
+        out = self.ask(words, mid='om_need_matrix_missing')
+        self.assertGreaterEqual(len(self.e.streams), nstreams + 2, '拒收后这一轮要退回主控重写')
+        rc = last_json(self.outs[-2]) if len(self.outs) >= 2 else last_json(self.outs[-1])
+        self.assertIs(rc.get('ok'), False, f'不写 --need 要拒收：{rc!r}')
+        self.assertIn(self.ref(root), json.dumps(rc, ensure_ascii=False), f'回执列出候选：{rc!r}')
+        self.assertNotIn(first, out)
+        self.assertTrue(self.origin_row(root, words), f'重写办成后原话记到那件根：{self.origins(root)!r}')
+        self.assertEqual(len(self.records()), before, '先拒后办不多建任务')
+
+    def test_no_root_member_may_omit_need_and_a_new_root_is_created_with_title(self):
+        """X 名下没有根：不写 --need 不拦；--title 必填，办成一个新根。"""
+        self.script([('好', [(['handoff', '--to', LEAD, '--title', TITLE], '')])])
+        self.receive(S1, mid='om_need_matrix_no_root')
+        root = self.one_root()
+        self.assertEqual((root.get('title'), root.get('status')), (TITLE, 'open'))
+        self.assertEqual((self.origins(root)[0] or {}).get('text'), S1)
+        self.assertTrue(last_json(self.outs[-1]).get('ok'), '不写 --need 这一次要办成：' + (self.outs[-1].stdout + self.outs[-1].stderr)[-300:])
+
+    def test_need_new_with_title_is_the_explicit_new_root_form(self):
+        """--need new 带 --title：显式建新根，办成。"""
+        self.script([('好', [(['handoff', '--to', LEAD, '--need', 'new', '--title', TITLE], '')])])
+        self.receive(S1, mid='om_need_matrix_new')
+        root = self.one_root()
+        self.assertEqual((root.get('title'), root.get('status')), (TITLE, 'open'))
+        self.assertTrue(last_json(self.outs[-1]).get('ok'), '--need new 带 --title 要办成')
+
+    def test_existing_need_with_title_is_refused(self):
+        """--need 短名#R 又带 --title：拒收；不多任务，原话不进那根。"""
+        root, node = self.handoff_root()
+        words = '再补一个扫码登录'
+        self.script([('好', [(['handoff', '--to', LEAD, '--need', self.ref(root), '--title', '另起一个标题'], '')])])
+        before = len(self.records())
+        self.receive(words, mid='om_need_matrix_title_with_ref')
+        rc = last_json(self.outs[-1])
+        self.assertIs(rc.get('ok'), False, f'--need 短名#R 带 --title 要拒收：{rc!r}')
+        self.assertEqual(len(self.records()), before, '拒收不多任务')
+        self.assertFalse(self.origin_row(root, words), '拒收的原话不进那根')
+
+    def test_need_new_without_title_is_refused(self):
+        """--need new 不带 --title：拒收；没有建成根。"""
+        self.script([('好', [(['handoff', '--to', LEAD, '--need', 'new'], '')])])
+        self.receive(S1, mid='om_need_matrix_new_untitled')
+        rc = last_json(self.outs[-1])
+        self.assertIs(rc.get('ok'), False, f'--need new 不带 --title 要拒收：{rc!r}')
+        self.assertEqual(self.roots(), [], '拒收了就没有根')
+
+
 if __name__ == '__main__':
     unittest.main()
