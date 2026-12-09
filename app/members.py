@@ -2272,9 +2272,6 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, f"这条已经送到 {shown} 了"
-    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
-    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
-    req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
     root = None
     force_new = bool(owner and need)
     if force_new:
@@ -2317,6 +2314,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
         return "resumed", tk.load(x["id"]), f"已送到 {shown}（接着 {tk.ref(x)}，i{n}）" + (("\n" + note) if note else "")
     if kind != "指令" and wake is not True:   # 留言叫不醒任务（规格 12.4），闲着的成员也不为一条留言起一轮：存进成员自己的留言箱（规格 12.10），下次开工第一段提示带上
+        keep, body = _with_files({"requester": req, "origin": origin})   # 留言不挂任务：正文照这一条消息的来源算，附件没取到、超了上限的说明跟着原话进留言箱
         n = mail_add(tk, name, who, body, idem=idem or None)
         tk.decide("直达", member=name, why=f"留言存进 {shown} 的留言箱 m{n}，没起新一轮")
         return "boxed", None, f"留言存进 {shown} 的留言箱（m{n}），它下次开工会读到，没叫醒它"

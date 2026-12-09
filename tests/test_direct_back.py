@@ -320,6 +320,14 @@ class DeliverTest(Base):
         self.assertEqual((a[0], b[0]), ('boxed', 'dup'))
         self.assertEqual(len(self.M.mail_unread(self.me, 'Newbie')), 1)
 
+    def test_file_notes_reach_an_idle_members_mailbox(self):
+        """成员闲着时的留言进留言箱：附件没取到、超了上限的说明跟着原话进留言箱，不报错（留言不挂任务，附件本身没有任务可记）。"""
+        notes = ['被引用的那条消息带附件（file），企微这边取不到']
+        st, t, msg = self.M.deliver(self.me, 'Max', '背景补一句 MAILNOTE', self.ev(message_id='', owner=False, file_notes=notes), kind='留言', who='主控')
+        self.assertEqual(('boxed', t), ('boxed', None), msg)
+        self.assertEqual(['背景补一句 MAILNOTE\n（' + notes[0] + '）'], [x['text'] for x in self.M.mail_unread(self.me, 'Max')])
+        self.assertEqual([], [x for x in self.t.all_tasks() if x.get('member') == 'Max' and x.get('attachments')], '留言不挂任务，没往任何任务上记附件')
+
     def test_same_message_twice_is_delivered_once(self):
         st, t, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
         st2, t2, _ = self.M.deliver(self.me, 'Max', '原话 IDEM-1', self.ev())
