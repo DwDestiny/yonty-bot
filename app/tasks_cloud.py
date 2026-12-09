@@ -1,5 +1,5 @@
 """云端执行：活儿在 Claude 官方云端的一次性例程里跑，本机只查分支头。后半是 Devin 云端会话（dcloud_*，规格 9.1）：
-成员或 tasks.agents.devin 配了 cloud 才有，走 devin acp --cloud，任务照常在本机的 Devin 轮次里等结果，做完把云端的分支拉回本机沙箱复验。
+成员或 tasks.agents.devin 配了 cloud 才有，走 devin acp --cloud；仓库能不能上云、克隆地址问 platforms 的能力表，任务照常在本机的 Devin 轮次里等结果，做完把云端的分支拉回本机沙箱复验。
 
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字

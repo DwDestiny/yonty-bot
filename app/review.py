@@ -1,4 +1,4 @@
-"""PR 评审（规格 9.2）：GitHub 的 pull_request 事件 → “评审”成员评一轮 → 服务用登记过的动作 gh pr review --comment 把意见发到合并请求上。
+"""PR 评审（规格 9.2）：代码平台适配器归一后的合并请求事件（现在是 GitHub 的 pull_request）→ “评审”成员评一轮 → 服务用登记过的动作 pr-review 把意见发到合并请求上。
 
 Input:  webhook 收到并验过签的 pull_request 事件（opened、synchronize、ready_for_review）；评审成员（模板“评审”：不写 --agent 是 Claude，推荐 --agent devin 跑免费模型，--agent-type review）；
         实例 actions/pr-review.json（主人登记的动作，样例见 scaffold 生成的 actions/_pr-review.json）；配置 tasks.review.skip_bots、skip_drafts（默认都跳过）
@@ -53,17 +53,17 @@ def _is_event(payload):
     return not isinstance(payload, dict) and all(hasattr(payload, x) for x in ("platform", "action", "slug", "number", "head"))
 
 
-def _event(tk, kind, payload):
+def _event(tk, kind, payload, event=""):
     """payload 归一成 ReviewEvent。fire 给 kind；老的直接调 pick 不给 kind，就逐个问声明评审事件能力的平台（现在仍只有一家）。"""
     if _is_event(payload): return _review_platform(tk, getattr(payload, "platform", "")), payload
     if kind:
         p = _review_platform(tk, kind)
-        return (p, p.review_event(kind, payload) if p else None)
+        return (p, p.review_event(kind, payload, event) if p else None)
     ps = getattr(tk, "platforms", None)
     for name in (ps.PLATFORMS if ps else ()):
         p = _review_platform(tk, name)
         if not p: continue
-        ev = p.review_event(name, payload)
+        ev = p.review_event(name, payload, event)
         if ev is not None: return p, ev
     return None, None
 
@@ -78,8 +78,8 @@ def _mine_slug(tk, repo, platform):
 
 def pick(tk, m, event, payload, kind=""):
     """这个事件要不要评。返回 (说明, 跳过的原因)：说明是 {slug, number, head, base_ref, title, url, author, action, from（评哪个提交之后的，空是全部）, why_full}。"""
-    platform, ev = _event(tk, kind, payload)
-    if event != "pull_request" or ev is None: return None, "不是合并请求事件"
+    platform, ev = _event(tk, kind, payload, event)
+    if ev is None: return None, "不是合并请求事件"
     if ev.action not in ACTIONS: return None, f"动作 {ev.action} 不评（只评 {'、'.join(ACTIONS)}）"
     slug = str(ev.slug or "")
     mine = _mine_slug(tk, m.get("repo") or "", platform)

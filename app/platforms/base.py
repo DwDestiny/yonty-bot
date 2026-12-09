@@ -135,7 +135,7 @@ class Platform:
         answer = self.merged_answer(repo, branch, tip, run=run, cwd=cwd)
         return None if answer is None else answer == "merged"
 
-    def review_event(self, kind, payload):
+    def review_event(self, kind, payload, event=""):
         return None
 
     def review_action(self, event):
