@@ -62,24 +62,41 @@ HARNESS_MAP = {
         "agent.spawn": ("Task",),
         INTERNAL_PLAN: ("TodoWrite", "ToolSearch"),
     },
+    # agy 行由 MR2 真机探针落定（A1 事件流和 init.tools；A2 本机二进制只读查看旁证）。
+    # write_file/read_file/edit_file 是真实调用里的别名；view_file/write_to_file/replace_file_content 是 init.tools 登记名。
+    # notebook_read 在 init.tools 和二进制里都没有；notebook_edit 有。invoke_subagent 是原生子智能体调用，define/manage/browser_subagent 不直接等价于 spawn，未进表。
     "agy": {
         "fs.read.file": ("read_file", "view_file"),
+        "fs.read.notebook": None,
+        "fs.search.content": ("grep_search",),
+        "fs.search.path": ("find_by_name",),
+        "fs.search.list": ("list_dir",),
         "fs.write.file": ("write_file", "write_to_file"),
         "fs.edit.file": ("edit_file", "replace_file_content"),
         "fs.edit.file_multi": ("multi_replace_file_content",),
-        "fs.edit.notebook": None,
+        "fs.edit.notebook": ("notebook_edit",),
         "shell.exec": ("run_command",),
-        "agent.spawn": None,
+        "web.fetch": ("read_url_content",),
+        "web.search": ("search_web",),
+        "agent.spawn": ("invoke_subagent",),
         INTERNAL_PLAN: ("update_steps", "command_status"),
     },
+    # Devin 行由 MR2 真机探针落定（D1 的 ATIF tool_definitions 和真实调用）。3000.16.16 的工具定义里没有名为 glob 的工具；
+    # 按文件名查找是 find_file_by_name。没有结构化列目录和一次多处编辑工具；notebook/web/run_subagent 在工具定义里登记。
     "devin": {
         "fs.read.file": ("read",),
+        "fs.read.notebook": ("notebook_read",),
         "fs.search.content": ("grep",),
-        "fs.search.path": ("glob", "find_file_by_name"),
+        "fs.search.path": ("find_file_by_name",),
+        "fs.search.list": None,
         "fs.write.file": ("write",),
         "fs.edit.file": ("edit",),
-        "fs.edit.notebook": None,
+        "fs.edit.file_multi": None,
+        "fs.edit.notebook": ("notebook_edit",),
         "shell.exec": ("exec",),
+        "web.fetch": ("webfetch",),
+        "web.search": ("web_search",),
+        "agent.spawn": ("run_subagent",),
         INTERNAL_PLAN: ("todo_write",),
     },
     "pi": {
@@ -121,9 +138,21 @@ HARNESS_MAP = {
 }
 
 # MR2 真机探针的证据编号：agy/Devin/ZCode 的一格映射由哪次探针的事件、工具清单或运行时包的注册落定。
-# Z1 是跑过小任务的探针（事件加会话工具清单），Z2 是静态查看运行时包里的内建工具注册、没有跑东西。
-# 没有编号的格子仍是待核（agy、Devin 的探针还没跑，Claude 和 Pi 不在这张表里）。
+# A1/D1/Z1 是跑过小任务的探针（事件加会话工具清单），A2/Z2 是静态查看运行时、没有跑东西。
+# Claude 和 Pi 不在这张表里。
 HARNESS_MAP_EVIDENCE = {
+    "agy": {
+        "fs.read.file": "A1", "fs.read.notebook": "A2", "fs.search.content": "A1", "fs.search.path": "A1",
+        "fs.search.list": "A1", "fs.write.file": "A1", "fs.edit.file": "A1", "fs.edit.file_multi": "A1",
+        "fs.edit.notebook": "A1", "shell.exec": "A1", "web.fetch": "A1", "web.search": "A1", "agent.spawn": "A1",
+        INTERNAL_PLAN: "A1",
+    },
+    "devin": {
+        "fs.read.file": "D1", "fs.read.notebook": "D1", "fs.search.content": "D1", "fs.search.path": "D1",
+        "fs.search.list": "D1", "fs.write.file": "D1", "fs.edit.file": "D1", "fs.edit.file_multi": "D1",
+        "fs.edit.notebook": "D1", "shell.exec": "D1", "web.fetch": "D1", "web.search": "D1", "agent.spawn": "D1",
+        INTERNAL_PLAN: "D1",
+    },
     "zcode": {
         "fs.read.file": "Z1", "fs.read.notebook": "Z2", "fs.search.content": "Z2", "fs.search.path": "Z2",
         "fs.search.list": "Z2", "fs.write.file": "Z1", "fs.edit.file": "Z1", "fs.edit.file_multi": "Z2",

@@ -88,22 +88,34 @@ EXPECTED_MAP = {
     },
     'agy': {
         'fs.read.file': ('read_file', 'view_file'),
+        'fs.read.notebook': None,
+        'fs.search.content': ('grep_search',),
+        'fs.search.path': ('find_by_name',),
+        'fs.search.list': ('list_dir',),
         'fs.write.file': ('write_file', 'write_to_file'),
         'fs.edit.file': ('edit_file', 'replace_file_content'),
         'fs.edit.file_multi': ('multi_replace_file_content',),
-        'fs.edit.notebook': None,
+        'fs.edit.notebook': ('notebook_edit',),
         'shell.exec': ('run_command',),
-        'agent.spawn': None,
+        'web.fetch': ('read_url_content',),
+        'web.search': ('search_web',),
+        'agent.spawn': ('invoke_subagent',),
         'internal.plan': ('update_steps', 'command_status'),
     },
     'devin': {
         'fs.read.file': ('read',),
+        'fs.read.notebook': ('notebook_read',),
         'fs.search.content': ('grep',),
-        'fs.search.path': ('glob', 'find_file_by_name'),
+        'fs.search.path': ('find_file_by_name',),
+        'fs.search.list': None,
         'fs.write.file': ('write',),
         'fs.edit.file': ('edit',),
-        'fs.edit.notebook': None,
+        'fs.edit.file_multi': None,
+        'fs.edit.notebook': ('notebook_edit',),
         'shell.exec': ('exec',),
+        'web.fetch': ('webfetch',),
+        'web.search': ('web_search',),
+        'agent.spawn': ('run_subagent',),
         'internal.plan': ('todo_write',),
     },
     'pi': {
@@ -188,7 +200,7 @@ class HarnessMapTest(unittest.TestCase):
             P.capability_of('unknown-harness', 'read')
         self.assertEqual(P.mapping_state('claude', 'web.fetch'), 'tools')
         self.assertEqual(P.mapping_state('pi', 'web.fetch'), 'none')
-        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'unknown')
+        self.assertEqual(P.mapping_state('agy', 'web.fetch'), 'tools')
         self.assertEqual(P.mapping_state('zcode', 'internal.plan'), 'tools')
         self.assertEqual(P.mapping_state('zcode', 'fs.search.content'), 'tools')
         # ZCode 没有 notebook、列目录、多处编辑的原生工具：这几格是 none，原生名归一成空串（调用方按未知拒绝）
@@ -201,8 +213,8 @@ class HarnessMapTest(unittest.TestCase):
         self.assertEqual(P.capability_of('zcode', 'WebFetch'), 'web.fetch')
 
     def test_zcode_row_is_pinned_to_probe_evidence(self):
-        """ZCode 的每一格都有探针证据编号，编号指得到夹具里登记过的那次探针或运行时包的查看；还没探过的家没有编号。"""
-        self.assertEqual(sorted(P.HARNESS_MAP_EVIDENCE), ['zcode'])
+        """ZCode 的每一格都有探针证据编号，编号指得到夹具里登记过的那次探针或运行时包的查看。"""
+        self.assertEqual(sorted(P.HARNESS_MAP_EVIDENCE), ['agy', 'devin', 'zcode'])
         cells = [c for c in P.CAPS_V1 if c != 'mcp.use'] + [P.INTERNAL_PLAN]
         zcode = P.HARNESS_MAP['zcode']
         self.assertEqual(sorted(zcode), sorted(cells))
@@ -211,8 +223,6 @@ class HarnessMapTest(unittest.TestCase):
         self.assertEqual({c for c, e in P.HARNESS_MAP_EVIDENCE['zcode'].items() if e == 'Z2'},
                          {'fs.read.notebook', 'fs.search.content', 'fs.search.path', 'fs.search.list',
                           'fs.edit.file_multi', 'fs.edit.notebook'})
-        for harness in ('agy', 'devin'):
-            self.assertNotIn(harness, P.HARNESS_MAP_EVIDENCE)
 
 
 class LegacyTranslationTest(unittest.TestCase):
