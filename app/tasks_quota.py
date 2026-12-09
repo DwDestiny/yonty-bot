@@ -308,14 +308,19 @@ def pure_question(text, t=None):
 
 def tree_progress_text(root, node=None):
     """照任务树答进度（约定 2.14 短版）：根目标一行，下面一行一个当前节点（被顶替的旧尝试不列），末尾是最近一份报告的结论。
-    node：问到的就是根下这个节点时，它那一行照旧是 owner_progress_text（状态加最近一条进展）；升级前的自根工作节点只有它自己这一行。"""
+    node：问到的就是根下这个节点时，先说它自己（照旧是 owner_progress_text：状态加最近一条进展，回答以它的编号开头——#213 的矩阵用例钉着这个），
+    再列它所在的件；升级前的自根工作节点只有它自己这一行。"""
     if not root: return tk.tr("owner.progress.none")
     pool = tk.all_tasks()
     nodes = [x for x in tk.tree_nodes(root["id"], pool) if not x.get("superseded_by")]
     out = []
+    if node is not None and node["id"] != root["id"]:
+        out.append(tk.owner_progress_text(node)); out.append(tk.tr("tree.progress.in_tree"))
     for x in nodes:
         depth = max(int((x.get("tree") or {}).get("depth") or 0) - 1, 0) if x["id"] != root["id"] else 0
-        if node is not None and x["id"] == node["id"]: out.append(tk.owner_progress_text(x)); continue
+        if node is not None and x["id"] == node["id"]:
+            if x["id"] == root["id"]: out.append(tk.owner_progress_text(x))
+            continue
         st = tk.LABEL.get(x.get("status"), x.get("status") or "")
         out.append("  " * depth + f"{tk.ref(x)} {st} · {tk.node_title(x)}")
     hit, best = None, -1

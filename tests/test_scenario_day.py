@@ -580,7 +580,7 @@ class NeedAttributionDay(Day):
     def test_a_second_request_to_the_lead_is_recorded_on_the_need_and_progress_is_answered_from_the_tree(self):
         """来自：任务树约定 2.8 的 G 行、2.9（MR3）。主人先说“负责人：把登录改成手机号”，接着说“负责人：验证码改用阿里云的”：
         话直接交给负责人，就是记到它当前所在的那件需求：原话进这件需求、回执末尾写“记到 短名#R o2”，主控没被起。
-        再问“负责人：现在做到哪了？”：服务照任务树答（根目标开头、一行一个节点、末尾是最近一份报告的结论），不建任务、不进收件箱。"""
+        再问“负责人：现在做到哪了？”：服务照任务树答（先说这一件的状态，再列它所在的需求和树，末尾是最近一份报告的结论），不建任务、不进收件箱。"""
         root, t, n0 = self._two_requests()
         root = self.t.load(root['id'])
         self.assertEqual([x['text'] for x in root['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'], self.table())
@@ -590,7 +590,7 @@ class NeedAttributionDay(Day):
         tasks, inboxes, n1 = len(self.t.all_tasks()), self.inbox_texts(), len(self.owner_saw())
         self.say(f'{LEAD}：现在做到哪了？')
         got = self.owner_saw()[n1:]
-        self.assertTrue(any(x.startswith(f'{self.t.ref(root)} ') and self.t.ref(t) in x and '最近' in x for x in got), '照任务树答：' + json.dumps(got, ensure_ascii=False))
+        self.assertTrue(any(x.startswith(f'{self.t.ref(t)} 现在') and self.t.ref(root) in x and '最近' in x for x in got), '照任务树答：' + json.dumps(got, ensure_ascii=False))
         self.assertEqual(len(self.t.all_tasks()), tasks, '问进度不建任务')
         self.assertEqual(self.inbox_texts(), inboxes, '问进度不进收件箱')
         self.assertEqual(self.t.load(t['id'])['status'], t['status'], '没有叫醒它')

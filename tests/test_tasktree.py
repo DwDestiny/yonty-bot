@@ -553,8 +553,8 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.t.update(t['id'], status='running')
         n0, runs = len(self.t.inbox_items(t['id'])), len(self.e.streams)
         out = self.b.task_command(self.e.ev(f'{self.t.ref(t)} 怎么样了'))
-        self.assertIn(self.t.ref(root), out.split('\n', 1)[0], '以根目标开头')
-        self.assertIn(self.t.ref(t), out)
+        self.assertTrue(out.startswith(f'{self.t.ref(t)} 现在'), '先说问到的那一件（#213 的矩阵用例钉着回答以它的编号开头）：' + out)
+        self.assertIn(self.t.ref(root), out, '再列它所在的件')
         self.assertTrue(out.rstrip().endswith('。') and ('最近一份报告' in out or '最近没有报告' in out), out)
         self.assertEqual(len(self.t.inbox_items(t['id'])), n0); self.assertEqual(len(self.e.streams), runs)
 
