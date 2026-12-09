@@ -367,6 +367,19 @@ class Hooks(unittest.TestCase):
 
     def rc(self, cmd): return self.e.bash('scope_guard.py', cmd, **self.env).returncode
 
+    def test_history_passes_for_member_without_bash(self):
+        """审查打回：换智能体后的交接提示让成员用 tasks.py history，但成员的范围里没有 Bash 时 scope_guard 把它拦了。
+        跟交回一样放行（只读、只带任务编号）；夹着别的命令、不是本实例的 tasks.py 照拦。"""
+        sp = self.e.work / 'member-scope.json'
+        sp.write_text(json.dumps({'read': [], 'tools': ['Read'], 'repo': str(self.e.repo), 'member': 'X', 'member_name': 'X负责人'}))
+        env = dict(self.env, FCB_SCOPE=str(sp)); env.pop('FCB_SCHEDULE')   # 成员的范围，不是定时任务的
+        tp = str(self.e.inst / 'tasks.py')
+        ok = [f'python3 {tp} history', f"python3 {tp} history --task 'proj#1'", f'python3 {tp} history --last 5', f"python3 {tp} history --task 'proj#1'\npython3 {tp} handback"]
+        for c in ok: self.assertEqual(self.e.bash('scope_guard.py', c, **env).returncode, 0, c)
+        for c in (f"python3 {tp} history --task 'proj#1'; cat /etc/passwd", f"python3 {tp} history && ls ~", 'python3 /tmp/tasks.py history', f"python3 {tp} history --task $(cat secret)"):
+            self.assertEqual(self.e.bash('scope_guard.py', c, **env).returncode, 2, c)
+        self.assertEqual(self.e.bash('scope_guard.py', 'ls', **env).returncode, 2)   # 别的 Bash 照拦
+
     def test_control_commands_pass_without_bash(self):
         """#98：范围里没有 Bash，交回、进展照样能交；别的 Bash 照拦。"""
         ok = [f"python3 {self.tp} handback --verdict blocked --evidence '没有新事件' <<'EOF'\n读不到事件，没起草\nEOF",

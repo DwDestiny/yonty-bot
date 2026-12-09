@@ -124,7 +124,8 @@ if (tool in ALWAYS or tool.startswith("mcp__") or tool in allow) and not default
 # 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
 # 不然这一轮必然“没交回结局”判失败。只放一条单独的、本实例 tasks.py 的这几个子命令，标准输入只认引号包住结束标记的 heredoc（不展开），
 # 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
-CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "help")
+# history（看自己名下任务的历史）同样放行：只读，由服务从任务记录里取，命令里只带任务编号；换智能体后的交接提示让成员用它，范围里没有 Bash 也要能跑。
+CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "history", "help")
 WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
 HEAD = re.compile(r"\s*(?:cd\s+(" + WORD + r")\s*&&\s*)?python3\s+(" + WORD + r")\s+(" + "|".join(CTRL_OPS) + r")((?:\s+" + WORD + r")*)"
                   r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
