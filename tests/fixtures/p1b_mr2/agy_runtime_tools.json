@@ -1,0 +1,56 @@
+{
+ "evidence": "A2",
+ "harness": "agy",
+ "kind": "static",
+ "ran": false,
+ "method": "read-only byte/string inspection of the installed agy 1.5.27 binary; not an event stream",
+ "runtime": "agy 1.5.27 (single-file Go binary)",
+ "recorded": "2026-12-09",
+ "inventory": [
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+  "notebook_edit",
+  "read_url_content",
+  "search_web",
+  "invoke_subagent",
+  "command_status",
+  "update_steps",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "view_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "run_command"
+ ],
+ "observed_count": {
+  "grep_search": 140,
+  "find_by_name": 6,
+  "list_dir": 29,
+  "notebook_edit": 4,
+  "read_url_content": 25,
+  "search_web": 29,
+  "invoke_subagent": 112,
+  "command_status": 7,
+  "update_steps": 3,
+  "read_file": 73,
+  "write_file": 33,
+  "edit_file": 16,
+  "view_file": 162,
+  "write_to_file": 45,
+  "replace_file_content": 19,
+  "multi_replace_file_content": 4,
+  "run_command": 138
+ },
+ "not_registered_count": {
+  "notebook_read": 0
+ },
+ "notes": [
+  "the binary embeds cortex handler source file names for grep, find, list_dir, read_url_content and search_web",
+  "notebook_read does not occur anywhere in the binary; notebook_edit does occur",
+  "counts are byte-string occurrence counts in a compiled binary, used only as corroboration; A1 remains the event-stream evidence"
+ ],
+ "workspace_writes_outside": []
+}
