@@ -373,7 +373,7 @@ class FeishuChannel(Channel):
         who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
         if not isinstance(v, dict) or not who: return
         ch = self.host.channels.of(ev) if getattr(self.host, "channels", None) is not None else self
-        owner_id = ch.owner_id or self.owner_id
+        owner_id = ch.owner_id
         if v.get("perm"):
             tk = self.host.tasks._me()
             x = self.host.tasks._mod("perms").get(tk, str(v["perm"]))

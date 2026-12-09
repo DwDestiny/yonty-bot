@@ -261,6 +261,25 @@ class ChannelsTest(unittest.TestCase):
         fake.click('om_card', button, by='fake_owner')
         self.assertEqual('allowed', P.get(tk, pid)['status'], '配置进来的 fake owner_id 才是主人')
 
+    def test_fake_click_without_fake_owner_never_uses_feishu_owner(self):
+        e = self.inst(lambda cfg: cfg['channels'].__setitem__('fake', {'enabled': True}))
+        fake = e.b.channels.get('fake')
+        tk, P = e.t._me(), e.t._mod('perms')
+        st, pid = P.ask(tk, '改配置', '假 IM', ['行'], {'type': 'hook', 'ref': 'deadbeef', 'spec': {'do': 'add', 'name': 'n', 'kind': 'hmac', 'rate': 1}},
+                        subject='主控', can_always=True)
+        self.assertEqual('pending', st)
+        with P._lock(tk):
+            d = P.load(tk)
+            for x in d['reqs']:
+                if x['id'] == pid: x['nonce'] = 'nonce123'
+            P.save(tk, d)
+        fake.click('om_card', {'perm': pid, 'c': 'deny', 'n': 'nonce123'}, by=OWNER, chat='fake_p')
+        self.assertEqual('pending', P.get(tk, pid)['status'], 'fake 没配 owner_id 时，飞书主人 ID 也不能点权限按钮')
+        seen = []
+        e.b.agents_update = lambda n: (seen.append(n), (True, '开始更新'))[1]
+        fake.click('om_card', {'agent_update': 'agy'}, by=OWNER, chat='fake_p')
+        self.assertEqual([], seen, 'fake 没配 owner_id 时，飞书主人 ID 也不能点更新按钮')
+
     def test_fake_failure_injection_and_native_outbox(self):
         e = self.inst(fake_on)
         fake = e.b.channels.get('fake')
