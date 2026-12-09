@@ -97,22 +97,28 @@ class FeishuChannel(Channel):
     QUOTED_MAX, ATTACH_MB = 4, 30     # 被引用消息的附件最多几个；其中一个最多多大（MB），超过的不留
 
     def file_refs(self, m):
-        """一条飞书消息带的附件：文件、图片两种消息各带一个资源，键和文件名在正文（JSON）里。返回 [(资源键, 文件名, 下载类型)]，没有返回 []。"""
+        """一条飞书消息带的附件：文件、图片两种消息各带一个资源，键和文件名在正文（JSON）里。返回 ([(资源键, 文件名, 下载类型)], 正文读不出来的原因)；没有附件是 ([], "")。"""
         hit = self.FILE_KEYS.get(m.get("message_type") or "")
-        if not hit: return []
+        if not hit: return [], ""
         try: c = json.loads(m.get("content") or "")
-        except ValueError: return []
-        if not isinstance(c, dict) or not c.get(hit[0]): return []
-        return [(str(c[hit[0]]), str(c.get("file_name") or hit[0]), hit[1])]
+        except ValueError as e: return [], f"content is not JSON ({e})"
+        if not isinstance(c, dict) or not c.get(hit[0]): return [], "content has no " + hit[0]
+        return [(str(c[hit[0]]), str(c.get("file_name") or hit[0]), hit[1])], ""
 
     def _quoted(self, msg):
-        """这条消息回复/引用的那一条：成员直达这几条路没有前文可取，这里单独取一次。没回复别人、取不到返回 None。"""
+        """这条消息回复/引用的那一条：成员直达这几条路没有前文可取，这里单独取一次。返回 (被引用的消息或 None, 取不到的原因)；没回复别人是 (None, "")。"""
         qid = msg.get("reply_to") or msg.get("parent_id")
-        if not qid: return None
+        if not qid: return None, ""
         try:
             r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
-            return next(iter(json.loads(r.stdout)["data"].get("messages") or []), None)
-        except Exception: return None
+            got = json.loads(r.stdout)["data"].get("messages") or []
+            return (got[0] if got else None), ("" if got else "message not found: " + str(qid))
+        except Exception as e: return None, str(e)[:200]
+
+    def _drop(self, path, rmdir=False):
+        """删掉不该留下的东西（超过上限的附件、下载用的子目录），返回删不掉的原因，删掉了返回空串。"""
+        try: (os.rmdir if rmdir else os.remove)(path); return ""
+        except OSError as e: return str(e)
 
     def _download(self, mid, ref, private, n, tag):
         """起 lark-cli 把一个资源下到实例 inbox（主人私聊里的下到 inbox/private/，钩子会挡住别的会话去读），文件名前带上消息 ID，3 天后随 inbox 一起清。
@@ -131,23 +137,27 @@ class FeishuChannel(Channel):
         if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
             r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
         try: new = [p for p in os.listdir(box) if os.path.isfile(os.path.join(box, p))]
-        except OSError: new = []
+        except OSError as e: return "", str(e)
         if getattr(r, "returncode", 0) != 0 or not new:
             return "", ((getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-200:].strip() or host.tasks.tr("files.no_file"))
         src, name = os.path.join(box, new[0]), re.sub(r"[^\w.\u4e00-\u9fa5-]", "_", ref[1])[:80] or ref[0]   # 文件名里只留安全字符，跟企微网关一样
         dst = os.path.join(d, f"{mid}-{n}-{name}")
         try: os.replace(src, dst)
         except OSError: dst = src
-        try: os.rmdir(box)
-        except OSError: pass
+        if left := self._drop(box, rmdir=True): self.host.log.warning("attachment download dir left in inbox: %s", left)
         return dst, ""
 
     def save_files(self, msg, quoted=None):
         """触发消息自己的附件、它回复/引用的那一条的附件（只这一层）都下到实例 inbox，和触发消息自己的一样登记进 msg["files"]。
         被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
         tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
-        q = quoted if quoted is not None else (msg.get("quoted") or self._quoted(msg))
-        own, refs, files = self.file_refs(msg), (self.file_refs(q) if q else []), list(msg.get("files") or [])
+        q, why = (quoted, "") if quoted is not None else (msg["quoted"], "") if msg.get("quoted") else self._quoted(msg)
+        own, why_own = self.file_refs(msg)
+        refs, why_q = self.file_refs(q) if q else ([], "")
+        files = list(msg.get("files") or [])
+        for note in ([tr("files.quoted_unread", why=why)] if why else []) + ([tr("files.bad_content", why=why_own)] if why_own else []) \
+                + ([tr("files.bad_content", why=why_q)] if why_q else []):
+            notes.append(note)
         if len(refs) > self.QUOTED_MAX:
             notes.append(tr("files.quoted_over", n=len(refs), max=self.QUOTED_MAX)); refs = refs[:self.QUOTED_MAX]
         private = msg.get("chat_type") == "p2p" and self.is_owner(msg)   # 主人私聊里的附件和触发消息落在同一个地方：都在 inbox/private/
@@ -157,9 +167,8 @@ class FeishuChannel(Channel):
             if not path: notes.append(tr("files.own_failed" if mine else "files.quoted_failed", name=ref[1], why=why)); continue
             size = os.path.getsize(path)
             if not mine and size > limit:
-                try: os.remove(path)
-                except OSError: pass
-                notes.append(tr("files.too_big", name=ref[1], mb=round(size / 1048576, 1), max=self.ATTACH_MB)); continue
+                notes.append(tr("files.too_big", name=ref[1], mb=round(size / 1048576, 1), max=self.ATTACH_MB)
+                             + (tr("files.not_removed", why=left) if (left := self._drop(path)) else "")); continue
             files.append(path)
         if files: msg["files"] = files
         return files

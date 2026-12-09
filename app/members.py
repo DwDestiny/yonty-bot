@@ -2252,6 +2252,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     held = [f for f in files if f not in keep]
     body = text + ("\n" + tk.tr("files.task_line", dir=tk.tr("files.dir"), names="、".join(os.path.basename(f) for f in keep)) if keep else "") \
         + ("\n" + tk.tr("files.private_withheld", names="、".join(os.path.basename(f) for f in held)) if held else "")   # 附件另起一行，原话一个字不动；路径是开工时拷进工作树的位置
+    for note in ev.get("file_notes") or []: body += "\n（" + note + "）"   # 直达这条路没有主控提示：附件没取到、超了上限的说明跟着原话走，成员看得到
     if idem:
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, f"这条已经送到 {shown} 了"
