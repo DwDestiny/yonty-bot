@@ -1451,7 +1451,7 @@ def _mark_swap(t, key):
 def member_caught_up(t):
     """没开工就被换过人的任务，第一次开工前把建任务时按成员算的那几样按现在的成员重算：档案（profile）、权限范围（冻结副本、scope_kind、scope_profile）、
     用哪家智能体。换人时记录上只改了 member（约定 4.4 第 12 句：别的字段不变），存着的还是旧成员的，不换的话新成员顶着旧身份、旧权限开工。
-    算完在记的那一笔上划掉，只算一次；新成员已经退场的、还没开工过的会话不算（开工前 scope_owner_gone 照旧把它交回）。返回改后的任务。"""
+    算完在记的那一笔上划掉，只算一次；新成员已经退场的不动（开工前 scope_owner_gone 照旧把它交回）。返回改后的任务。"""
     if t.get("session_started") or not t.get("member"): return t
     try: sw = json.loads(fsio.read(os.path.join(tdir(t["id"]), SWAP_FILE)).decode("utf-8"))
     except (OSError, ValueError, AttributeError): return t
