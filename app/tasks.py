@@ -1325,7 +1325,10 @@ def create(**fields):
         num = next_num(proj, existing)
         fields["id"] = n
         if not fields.get("untitled"):
-            bad = check_title(fields.get("title"), fields.get("owner_text") or "")
+            owner_text = fields.get("owner_text") or ""
+            if not owner_text:
+                owner_text = next((x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")), "")
+            bad = check_title(fields.get("title"), owner_text)
             if bad in ("tree.title.empty", "tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
                 raise ValueError(title_error(bad))
         elif "title" not in fields:

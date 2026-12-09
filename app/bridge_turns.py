@@ -4,7 +4,7 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
-import contextlib, hashlib, json, os, queue, re, shlex, subprocess, time, uuid
+import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -670,7 +670,12 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
-    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, feed=ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), cwd=ws, term_first=(name == "agy" and conf.get("transport") == "acp"))
+    stream_kw = {"feed": ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), "cwd": ws}
+    try:
+        params = inspect.signature(br.stream_claude).parameters
+        if "term_first" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
+    except (TypeError, ValueError): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
+    try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, **stream_kw)
     except br.AgentTrouble as e: trouble, tail = str(e), ""
     except OSError as e:
         br.log.error("%s %s did not start: %s", name, key, e)
