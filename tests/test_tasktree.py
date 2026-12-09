@@ -348,6 +348,68 @@ class TaskTreeMR2Test(TD.DirectBase):
         self.assertEqual(frozen.get('member'), 'Bo', '冻结的权限范围是新成员的')
         self.assertNotIn('agent_req', now, '没绑定智能体的成员：不往记录里添空的智能体字段')
 
+    def scope_of(self, t):
+        with open(t['scope'], encoding='utf-8') as f: return json.load(f)
+
+    def scope_member(self, name, tools):
+        """给成员一份带工具名单的权限范围（perms 不是 None 就是带范围的成员），照 test_perms 的写法直接改成员表。"""
+        p = self.e.inst / 'state' / 'members.json'
+        d = json.loads(p.read_text(encoding='utf-8'))
+        d['members'][name].update(perms={'read': [], 'tools': list(tools), 'mcp': [], 'devices': [], 'actions': [], 'to': '主控'})
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+
+    def test_unstarted_reassign_keeps_the_tasks_own_scope(self):
+        """审查裁定（换人不放宽权限）：任务自带的范围（强制的、被批的）不属于哪一个成员，换了人原样保留——能力、工具名单、冻结副本都不动，
+        只把交集对的成员换成新成员；换到默认成员也不换成它的默认范围。"""
+        self.member('Bo')
+        root, _req, _org = self.tree()
+        lead = self.t.members.get(self.t._me(), 'Max')
+        a = self.node(root, '只看一个文件', status='approved', member='Max', scope=self.t.members.scope_file(self.t._me(), lead, tools=['Read']))
+        before = self.scope_of(a)
+        self.assertEqual((a['scope_kind'], before['caps'], before['tools']), ('task', ['fs.read.file'], ['Read']))
+        self.say(f"/task reassign {self.t.ref(a)} --to Bo")
+        caught = self.t.member_caught_up(self.t.load(a['id']))
+        after = self.scope_of(caught)
+        self.assertEqual((caught['scope_kind'], caught['scope'], caught.get('scope_profile')), ('task', a['scope'], a.get('scope_profile')))
+        self.assertEqual({k: after.get(k) for k in ('caps', 'tools', 'profile', 'read', 'mcp')}, {k: before.get(k) for k in ('caps', 'tools', 'profile', 'read', 'mcp')}, '冻结的范围一字不动')
+        self.assertEqual(caught.get('scope_member'), 'Bo', '拿这份跟新成员当前已批的范围取交')
+        self.assertEqual(self.t.members.effective_scope(self.t._me(), caught)['member'], 'Bo')
+
+    def test_unstarted_reassign_narrows_a_member_scope_to_what_both_allow(self):
+        """审查裁定：只有范围来自旧成员的才按新成员重算，并且跟原来取交，不比原来宽——带范围的换到默认成员还是原来那几项，默认的换到带范围的收成新成员那几项。"""
+        for n, tools in (('Al', ['Read', 'Bash']), ('Cy', ['Read', 'Grep'])): self.member(n); self.scope_member(n, tools)
+        self.member('Bo')
+        root, _req, _org = self.tree()
+        red = self.node(root, '改一处', status='approved', member='Al')
+        wide = self.node(root, '改另一处', status='approved', member='Al')
+        plain = self.node(root, '看一眼', status='approved', member='Bo')
+        self.assertEqual((self.scope_of(red)['caps'], self.scope_of(plain)['caps']), (['fs.read.file', 'shell.exec'], '*'))
+        for node, to in ((red, 'Cy'), (wide, 'Bo'), (plain, 'Cy')):
+            self.say(f"/task reassign {self.t.ref(node)} --to {to}")
+            self.t.member_caught_up(self.t.load(node['id']))
+        now = {x['title']: (self.scope_of(x)['caps'], x['scope_kind'], x.get('scope_profile'), self.scope_of(x)['member']) for x in map(self.t.load, (red['id'], wide['id'], plain['id']))}
+        self.assertEqual(now['改一处'], (['fs.read.file'], 'member', '', 'Cy'), '两家都有的才留：Bash 不在 Cy 的范围里')
+        self.assertEqual(now['改另一处'], (['fs.read.file', 'shell.exec'], 'member', '', 'Bo'), '换到默认成员：还是 Al 那几项，不放宽成 *，也不算默认范围')
+        self.assertEqual(now['看一眼'], (['fs.read.file', 'fs.search.content'], 'member', '', 'Cy'), '默认范围换到带范围的成员：收成 Cy 那几项')
+
+    def test_started_reassign_keeps_the_tasks_own_scope_and_narrows_a_member_scope(self):
+        """开了工的换人按重做建新节点，范围照同一道规矩：任务自带的原样带给新节点；来自旧成员的跟原来取交。"""
+        self.member('Al'); self.scope_member('Al', ['Read', 'Bash']); self.member('Bo')
+        root, _req, _org = self.tree()
+        lead = self.t.members.get(self.t._me(), 'Max')
+        own = self.node(root, '只看一个文件', status='running', member='Max', scope=self.t.members.scope_file(self.t._me(), lead, tools=['Read']), turn=1)
+        red = self.node(root, '改一处', status='running', member='Al', turn=1)
+        for node in (own, red):
+            self.say(f"/task reassign {self.t.ref(node)} --to Bo")
+        new = {x.get('redo_of'): x for x in self.t.all_tasks() if x.get('redo_of') in (own['id'], red['id'])}
+        self.assertEqual(set(new), {own['id'], red['id']})
+        a, b = new[own['id']], new[red['id']]
+        self.assertEqual((a['member'], b['member'], b['status']), ('Bo', 'Bo', 'approved'))
+        self.assertEqual((a['scope_kind'], a.get('scope_member'), self.scope_of(a)['caps'], self.scope_of(a)['tools']), ('task', 'Bo', ['fs.read.file'], ['Read']))
+        self.assertNotEqual(a['scope'], own['scope'], '新节点带自己的一份副本')
+        self.assertEqual(self.scope_of(own)['caps'], ['fs.read.file'], '旧节点的不动')
+        self.assertEqual((b['scope_kind'], b.get('scope_profile'), self.scope_of(b)['caps'], self.scope_of(b)['member']), ('member', '', ['fs.read.file', 'shell.exec'], 'Bo'), '换到默认成员也不放宽')
+
     def test_coworker_cannot_redo_or_reassign(self):
         """句 14：不是派活人也不是主人的同事发 /task redo、/task reassign，和 /task clean 一样被拒。"""
         root, _req, _org = self.tree()
