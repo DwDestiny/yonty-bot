@@ -145,13 +145,11 @@ def watch_turn(tid, p, st, limit, over):
             else: continue
             tk.update(tid, _touch=False, turn_over={"asked": asked, "level": level}, ctl=None)
             x = tk.load(tid) or {}
-            if tk.member_perm_scope(x): tail = tk.tr("tasks.timeout_perm_scope")   # 带已批权限范围的成员任务不换智能体：别说“重跑会换谁”
-            else:
-                choice, _, _ = tk.handover_choice(x)
-                if choice.get("ok"):
-                    cls = tk.agents.AGENTS.get(choice["agent"])
-                    tail = tk.tr("tasks.timeout_builtin") if getattr(cls, "builtin", False) else tk.tr("tasks.timeout_next", agent=getattr(cls, "label", choice["agent"]))
-                else: tail = tk.tr("tasks.timeout_none")
+            choice, _, _ = tk.handover_choice(x)   # 带权限范围的成员任务也照交接链换人（P1b MR5：权限跟成员走，交接时按成员重新冻结范围）
+            if choice.get("ok"):
+                cls = tk.agents.AGENTS.get(choice["agent"])
+                tail = tk.tr("tasks.timeout_builtin") if getattr(cls, "builtin", False) else tk.tr("tasks.timeout_next", agent=getattr(cls, "label", choice["agent"]))
+            else: tail = tk.tr("tasks.timeout_none")
             tk.event(tid, "overdue" if level == 1 else "overdue2", f"{tk.agent_of(x).label} 这一轮超过 {tk.present.fmt_duration(limit, tk.LANG)}，没停，等你处置。已调工具 {x.get('tools', 0)} 次，"
                   f"最近一次 {x.get('last_tool') or '没有'}（{tk.present.fmt_time(x.get('last_tool_at'), tk.LANG, now=now)}）。" + tail)
     finally:

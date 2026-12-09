@@ -906,10 +906,10 @@ def _empty(x): return not any(x.get(k) for k in ("read", "mcp", "devices", "acti
 
 
 def approved(tk, m):
-    """成员已获批的项目外权限（主人批的，加上级下放的）。换了 Agent（批的时候写着发给哪家厂商）就不算。"""
+    """成员已获批的项目外权限（主人批的，加上级下放的）。权限跟成员走（P1b MR5）：换 harness 不清、不缩小、不重批；
+    记录里的 agent 只是批准当时写下的审计（批的时候成员用的是哪家），不参与判定。形状不对（不是对象）的按没有算，判定处失败关闭。"""
     a = m.get("approved") or {}
-    if a and a.get("agent", "claude") != (m.get("agent") or "claude") and (m.get("agent") or "claude") in VENDOR: return {}
-    return a
+    return a if isinstance(a, dict) else {}
 
 
 def effective(tk, m):
@@ -1102,11 +1102,10 @@ def effective_scope(tk, task, sc=None):
 def bound_agent_req(tk, m):
     """成员档案里点名的智能体（agent_req：建成员、改成员时有人写下的那家）。档案里的 agent 本身只是偏好，不在这里合成点名：
     没有已批权限范围的成员，它偏好的那家接不了这件活时，派活和触发器照 tasks.may_switch_agent 换别家，回执写明换了谁、为什么；
-    只有派活时点名的、/model 换过的、带已批范围的才拒绝。
-    带范围的成员（perms 不是 None，范围是按它这一家批的）它这一家也就是点名，即使它是 Claude：
-    派活、触发器、定时任务都不沿缺省链改派别家，这一家不可用就按点名不可用拒绝（#160 起范围按已批的现判，换了家就换了一批权限）。"""
-    ag = (m or {}).get("agent") or "claude"
-    return (m or {}).get("agent_req") or (ag if scoped(m) else "")
+    只有派活时点名的、/model 换过的才拒绝。
+    带范围的成员不再因为它带范围就算点名（P1b MR5）：权限范围跟成员走，换 harness 不换权限，所以它偏好的那家接不了时照许换分支换别家，
+    交接时按成员重新冻结同一份范围（tasks.refreeze_scope）。"""
+    return (m or {}).get("agent_req") or ""
 
 
 def cloud_on(tk, m):
@@ -1276,9 +1275,8 @@ def approve(tk, aid, yes=True, late=False, why=""):
         if x["status"] != "pending": return f"{aid} 已经{'批过了' if x['status'] == 'approved' else '处理过了'}。"
         m = at(d, x["member"])
         if not m or m.get("status") != "active": x["status"] = "void"; save(tk, d); return f"{aid} 的成员 {name_of(tk, x['member'])} 已经不在了，作废。"
-        if (m.get("agent") or "claude") != x.get("agent", "claude"):
-            x["status"] = "void"; save(tk, d)
-            return f"{aid} 申请时成员用的是 {x.get('agent')}，现在换成了 {m.get('agent')}，作废，要重新申请。"
+        # 申请以后成员换了 harness（P1b MR5）：申请不作废、不用重新申请。批的是成员的项目外权限，不写 harness 条件；
+        # 申请和批准记录里的 agent 只是当时用哪家的审计，不参与以后的判定。
         x["status"] = "approved" if yes else "expired" if why == "超时自动拒绝" else "rejected"; x["done"] = time.time()
         if yes: m["approved"] = _merge(approved(tk, m), x["want"], agent=m.get("agent") or "claude", by=f"主人批 {aid}")
         save(tk, d)
@@ -1587,7 +1585,7 @@ def set_(tk, req, ctx):
             if not ai["usable"]: return False, tk.agents.refusal(ai)
         ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
-        if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(f"换成 {ag} 后，以前批的项目外权限要重新批（内容会发给 {VENDOR[ag]}）")
+        if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(tk.tr("members.agent_switch.perms_kept", vendor=VENDOR[ag]))
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
     ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
     if not ok: return False, msg
@@ -1638,9 +1636,9 @@ def set_(tk, req, ctx):
         if fixed: msg += fixed_next_note(tk, m["name"], fixed)
     else:
         msg = tk.tr("members.set.done_next", name=display(m), fields="、".join(ch))
-    if "perms" in ch or "agent" in ch:
+    if "perms" in ch:   # 只换智能体不重新申请（P1b MR5）：已批的、待批的权限都跟成员走，换 harness 不作废也不重发
         st, pm = request(tk, m, m.get("perms") or {}, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
-        if st != "ok" or "perms" in ch: msg += f"权限：{pm}。"
+        msg += f"权限：{pm}。"
     return True, msg + "".join(f"（{x}。）" for x in notes)
 
 
@@ -2094,7 +2092,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
         kw.update(agent=ag, agent_first=ag, model=r["model"], effort=r["effort"] or "high", auto_model=False,
                   **({"agent_model_owner": True} if m.get("model_owner") else {}))
         if why := tk.rules_fit(ag, kw):   # 建任务用的就是这份字段：开工读的规则文件这家装不下（项目的常驻提示词太长……）
-            # 是不是点名只看 may_switch_agent：带已批范围的才拒。按成员现生成的任务范围这会儿还没落到记录上、分不分得出“只为搭沙箱”，所以只按成员档案判；
+            # 是不是点名只看 may_switch_agent（P1b MR5：带范围不再拒，只有点名的才拒）。按成员现生成的任务范围这会儿还没落到记录上、分不分得出“只为搭沙箱”，所以只按成员档案判；
             # 调用方给的、已批的任务范围（given_scope）照算带着权限范围
             probe = {k: v for k, v in kw.items() if k not in ("scope", "scope_kind", "scope_member")}
             if given_scope or tk.may_switch_agent(probe, why=why): return fire_refused(tk, m, title, tk.may_switch_agent(kw, why=why) or why)

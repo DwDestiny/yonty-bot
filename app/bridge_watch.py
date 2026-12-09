@@ -220,6 +220,16 @@ def clean_upgrade_detail(text):
     s = re.sub(r"\b" + cls + r"\b", tasks.tr("upgrade.error_internal"), s)
     return re.sub(r"[ \t]{2,}", " ", s).strip()
 
+def perms_cross_harness(limit=50):
+    """已批项目外权限的成员（项目外读、MCP、设备、动作任一项批过）的展示名，按名字排。批准记录里的 agent 从此只是审计：这些权限换智能体后照用。"""
+    try:
+        ms = (tasks.members.strict_load(tasks._me()) or {}).get("members") or {}
+    except Exception:
+        br.log.exception("perms_cross_harness: members unreadable"); return []
+    out = [tasks.members.display(m) for m in ms.values() if isinstance(m, dict) and not tasks.members._empty(m.get("approved") or {})]
+    return sorted(out)[:limit]
+
+
 def upgrade_tick():
     try: br.migrate_late()
     except Exception: br.log.exception("migrate_late failed")
@@ -249,6 +259,8 @@ def upgrade_tick():
         # 同理，第一次带这条的升级跑的是旧 upgrade.py，记录里没有 harness_lists_dropped：新服务起来后看生成记录（scaffold 删了键就记在那儿）
         dropped = up["harness_lists_dropped"] if "harness_lists_dropped" in up else (br.META.get("harness_lists_dropped") or [])
         if dropped: text += "\n" + tasks.tr("upgrade.harness_lists_dropped", keys=("、" if tasks.LANG == "zh" else ", ").join(dropped))
+        cross = perms_cross_harness()   # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回
+        if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
     elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
     elif st == "rolled_back":
         recovered = up.get("recovered")

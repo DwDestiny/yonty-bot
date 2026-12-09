@@ -1431,7 +1431,7 @@ def dispatch_one(ev, d, to_owner=None):
             avail = "、".join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
             return (head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip()
         pref_note = None
-        if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（带已批范围的成员在这里拒）
+        if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（点名的任务在这里拒；带范围的成员 P1b MR5 起照样许换）
             if no := tasks.may_switch_agent(dict(pm, agent=d["agent"], member=mf.get("member")), why=ag_why): return dispatch_failed(head, no)
             d = dict(d, agent_req="")   # 档案里点过的那家这次也只是偏好：建任务时 agent_req 明写成空，create 不再按成员档案把它绑回点名
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么

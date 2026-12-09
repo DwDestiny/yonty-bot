@@ -252,32 +252,47 @@ def rules_fit(agent, t=None):
 def may_switch_agent(t, new_agent=None, why="", named=False):
     """换不换家只问这里：这条任务的智能体能不能换成 new_agent。许换返回空串，不许换返回说给主人的话（为什么不许、这次要换的原因 why）。
     new_agent 不给就是“换人接手”：系统沿缺省链挑下一家，这时换成谁都不行的任务先判，不去要摘要、不拆工作树。named：下一家是有人点的（/model）。
-    是不是点名也只在这里判：派活时点名的、/model 换过的（任务上记着 agent_auto=False）、带已批范围的，才算定下来；成员档案里写的智能体只是偏好
-    （没有已批权限范围的成员，它偏好的那家装不下规则文件时照这里的许换分支换别家）。
-    不许换：
-    - 任务带着权限范围（member_perm_scope：成员已批的，或任务自己被批、强制的；只为搭沙箱写的 box_scope 不算），或者任务属于带已批项目外权限的成员：
-      权限是按它现在这家批的，不跨智能体。换成同一家不算换家（只换模型、换会话）。
-    - 系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
+    是不是点名也只在这里判：派活时点名的、/model 换过的（任务上记着 agent_auto=False），才算定下来；成员档案里写的智能体只是偏好
+    （成员偏好的那家装不下规则文件时照这里的许换分支换别家）。
+    不许换（P1b MR5 起只有这一条）：系统要换，可这家是有人为这件任务点的（任务上记着 agent_auto=False：派活时点名的、/model 换的；升级前的老任务主人给这家定过模型）。
+    带权限范围不再是理由：权限范围跟成员走，换 harness 不换、不清、不重批（交接时按成员重新冻结同一份范围，见 refreeze_scope）。
     许换：同一家；系统自己选的那家（agent_auto=True，或者任务上没写来源——按缺省解析出来的、成员档案带出来的、升级前的老任务）。
     派活（launch_refusal、task_agent_unfit）、交接（hand_over）、额度挪（to_agent）、/model（retier）、开工时按缺省解析（_run）都先问它。"""
+    return switch_refusal(t, new_agent, why, named)[0]
+
+
+def switch_refusal(t, new_agent=None, why="", named=False):
+    """may_switch_agent 的机器可读版（P1b MR5）：返回 (说给主人的话, 原因码)。许换 ("", "")；不许换时原因码只取 SWITCH_REASONS 里的一个。"""
     cur = agent_of(t).name
     nxt = (agents.ALIAS.get(str(new_agent).lower()) or str(new_agent).strip()) if new_agent is not None else None
-    m = t.get("member") and getattr(members, "get", None) and members.get(_me(), t["member"])
-    if member_perm_scope(t) or (m and members.approved(_me(), m)):   # 建任务之前任务记录上还没有范围文件：带已批项目外权限的成员按成员档案判
-        if nxt is not None and nxt == cur: return ""
-        shown = t.get("member") or t.get("scope_member") or ""   # 提示里写成员现在的名字（任务记录里存的是键）
-        if isinstance(m, dict) and m.get("name") and callable(getattr(members, "name_of", None)): shown = members.name_of(_me(), m["name"])
-        return tr("tasks.agent_change_block" if nxt is not None else "tasks.agent_change_block_any",
-                  member=shown, cur=cur, nxt=nxt or "claude") + why
-    if nxt is not None and nxt == cur: return ""
-    if named or t.get("agent_auto") is True: return ""
-    if "agent_auto" not in t and not _agent_decided(t): return ""
+    if nxt is not None and nxt == cur: return "", ""
+    if named or t.get("agent_auto") is True: return "", ""
+    if "agent_auto" not in t and not _agent_decided(t): return "", ""
     label = agents.AGENTS[cur].label if cur in agents.AGENTS else cur
-    return tr("model.no_switch_task", label=label, why=why)
+    return tr("model.no_switch_task", label=label, why=why), "EXPLICIT_AGENT"
+
+
+SWITCH_REASONS = ("EXPLICIT_AGENT", "AGENT_NOT_INSTALLED", "MODEL_UNAVAILABLE", "RULES_TOO_LARGE", "RESUME_UNSUPPORTED",
+                  "CAPABILITY_MISSING", "SHELL_BOUNDARY_UNSUPPORTED", "CLOUD_SCOPE_UNSUPPORTED")   # 换智能体被拒的全部原因码（P1b MR5）；权限按哪家批的不再是理由
+
+
+def note_switch_refusal(t, code, why="", nxt=""):
+    """换智能体被拒时记下的机器可读一笔：任务记录的 switch_refusal（原因码、想去的那家、原因）和决策日志。原因码不在 SWITCH_REASONS 里按 CAPABILITY_MISSING 记。"""
+    code = code if code in SWITCH_REASONS else "CAPABILITY_MISSING"
+    if t and t.get("id"):
+        update(t["id"], switch_refusal={"code": code, "why": (why or "")[:300], "to": str(nxt or ""), "at": time.time()})
+    decide(plabel("decision", "switch_refused"), task=ref(t) if t else "", to=str(nxt or ""), code=code, why=(why or "")[:300])
+    return code
+
+
+def agent_refusal_code(tk, name):
+    """这家智能体现在不能用的原因码：没选/选不了模型是 MODEL_UNAVAILABLE；没装、没配、没登录、更新没过、暂停是 AGENT_NOT_INSTALLED。"""
+    info = agents.profile(tk._me(), name, probe=False) if name in agents.AGENTS else {}
+    return "MODEL_UNAVAILABLE" if info.get("status") == "no_model" else "AGENT_NOT_INSTALLED"
 
 def _agent_decided(t):
     """没写来源的老任务，智能体是不是有人为这件任务点下来的：主人给这家定过模型。成员档案带出来的不算（#163：成员没有已批的项目外权限，
-    它的任务照交接链走；有权限范围的在 may_switch_agent 里先拦）。"""
+    它的任务照交接链走）。"""
     return bool(t.get("agent_model_owner") or t.get("agent_model_req"))
 
 def task_agent_unfit(t):
@@ -815,10 +830,9 @@ def handover_choice(t):
     return agents.default_for(_me(), "task_run", t.get("repo") or t.get("project"), skip=tried), tried, cur
 
 def member_perm_scope(t):
-    """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）——带了就不能换智能体：权限是按成员的智能体批的。
+    """这个任务带的范围是不是权限范围（成员已批的，或任务自己被批/强制的）。P1b MR5 起它不再是换智能体的理由：权限跟成员走，交接时按成员重新冻结同一份范围。
     只为搭沙箱写的空范围（BOX_SCOPE）不算。判法和 members.effective_scope 同一个口径：只认任务记录上服务写下的标记
-    （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算，
-    升级前建的旧任务在冻结前也一样：宁可按失败交回，不跨智能体。
+    （#160 起成员的范围快照也放在任务目录里，按文件名、路径分不出来）。box_scope 记着“只为搭沙箱”；有范围、没有这个标记的都按权限范围算。
     默认成员的默认范围（P1b MR3，任务记录带 scope_profile:"default"）不算：它没有成员级读边界，能力面也不因成员身份收窄，跟没有范围时一样许换。"""
     return bool(t.get("scope") and (t.get("member") or t.get("scope_member"))) and not t.get("box_scope") and t.get("scope_profile") != "default"
 
@@ -855,14 +869,50 @@ def ensure_task_scope(t):
     return update(t["id"], **kv)
 
 
+def refreeze_scope(t, new_agent="", tag="ho"):
+    """换智能体时按成员重新冻结 TaskScope（P1b MR5，在任务锁里调）：返回 (新文件路径, "", 新冻结号)；不用冻结返回 ("", "", "")，冻结不了返回 ("", 原因, "")。
+    fixed 的（profile、词表、caps、read、mcp）照交接前已冻结的那份逐项抄过来，不借交接扩大或重评；live 的动作/设备按成员当前有效范围重算
+    （members.effective_scope：成员已退场、档案读坏、形状不对都在那里失败关闭）。冻结号每次重新生成，写进新文件（v2 文件）和任务记录的 scope_freeze；
+    harness 记下换过去的那家（非 Claude 才记，钩子在箱里按它查原生工具映射表）。新文件另起名字，不覆盖、不复用旧路径。
+    没有范围、或者只为搭沙箱的范围（box_scope，开工时现搭）不用冻结。写不出文件、旧范围读不出或形状不对、成员不在岗：冻结失败，调用方不许无范围开工。"""
+    if not isinstance(t, dict) or not t.get("scope") or t.get("box_scope"): return "", "", ""
+    try:
+        if t.get("member") and not t.get("schedule"):
+            gone = scope_owner_gone(t)
+            if gone: return "", gone, ""
+        old = t["scope"]
+        sc = members._read_scope(_me(), old)
+        live = members.effective_scope(_me(), dict(t))
+    except ValueError as e: return "", str(e), ""
+    new, fid = dict(sc), uuid.uuid4().hex
+    harness = str(new_agent or "").strip().lower()
+    if harness and harness != "claude": new["harness"] = harness
+    else: new.pop("harness", None)
+    if live.get("scope_kind") == "task" or "actions" in sc or "devices" in sc:
+        new.update(actions=list(live.get("actions") or []), devices=list(live.get("devices") or []))
+    if any(k in sc for k in members.SCOPE_V2_KEYS): new["freeze_id"] = fid   # 升级前冻结的旧文件不补 v2 头：照旧形状抄一份，冻结号只记在任务记录上
+    dst = os.path.join(tdir(t["id"]), "scope-" + re.sub(r"[^\w-]", "_", str(tag)) + "-" + fid[:12] + ".json")
+    try:
+        if os.path.realpath(dst) == os.path.realpath(old): return "", "scope file path is reused", ""
+        fsio.write_json(dst, new, 1)
+        check = members._read_scope(_me(), dst)   # 写完读回来核形状：写坏了就不拿它开工
+    except (OSError, ValueError, TypeError) as e: return "", f"{type(e).__name__}: {e}", ""
+    if check.get("harness") != new.get("harness"): return "", "scope file harness was not kept", ""
+    return dst, "", fid
+
+
 def hand_over(tid, why, out, text, ask=True):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
     并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
-    带已批权限范围的成员任务不换（权限是按成员的智能体批的）：换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家。"""
+    权限范围跟成员走（P1b MR5）：带范围的成员任务照样换家，不清范围；在同一个任务锁里按成员重新冻结同一份 TaskScope（refreeze_scope），
+    冻结不了就交接失败，任务不改、范围不动，不许无范围开工。这家是有人为这件任务点的、系统不许换的，先判，不去要摘要、不拆工作树。"""
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
-    if no := may_switch_agent(first, why=why): raise RuntimeError(no)   # 换不换家只问它：带权限范围的、这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
+    no, code = switch_refusal(first, why=why)
+    if no:   # 换不换家只问它：这家是有人为这件任务点的，换成谁都不行，先判，不去要摘要、不拆工作树，也不去挑下一家
+        note_switch_refusal(first, code, no)
+        raise RuntimeError(no)
     note, started = "", first.get("session_started")
     if ask and started:
         box = sandbox(first)
@@ -887,7 +937,14 @@ def hand_over(tid, why, out, text, ask=True):
             raise RuntimeError(tr("tasks.no_handover", tried="、".join(tried), why=choice.get("error") or ""))
         nxt = choice["agent"]
         if nxt not in tried: tried.append(nxt)
-        if block := may_switch_agent(t, nxt, why): raise RuntimeError(block)
+        block, code = switch_refusal(t, nxt, why)
+        if block:
+            note_switch_refusal(t, code, block, nxt)
+            raise RuntimeError(block)
+        new_scope, scope_why, fid = refreeze_scope(t, nxt)   # 先冻结、后拆建工作树：冻结不了时任务还一点没动，范围也还在
+        if scope_why:
+            decide(plabel("decision", "scope_refreeze_failed"), task=ref(t), to=nxt, why=scope_why[:300])
+            raise RuntimeError(tr("tasks.handover_scope_failed", why=scope_why) + why)
         err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
         if err: raise RuntimeError(f"换人没成：{err}。{why}")
         cls, old = agents.AGENTS.get(nxt), agent_of(t).label
@@ -903,7 +960,7 @@ def hand_over(tid, why, out, text, ask=True):
             nb, basis = budget_basis(t.get("role"), back["model"])
             kw = {"budget": nb, "budget_why": tr("budget.why.handover", amount=nb, basis=basis)}
         t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
-                   auto_model=builtin, scope="", clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
+                   auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
     _note_takeover(t, why)
