@@ -51,6 +51,7 @@
 | `outbox.py` | 沙箱发件箱 |
 | `pack.py` | 模式包读取、校验、答案解析和启用计划 |
 | `perms.py` | 权限请求和超时拒绝 |
+| `permcaps.py` | 成员权限的中立能力词表 |
 | `present.py` | 回执展示地基 |
 | `resources.py` | 按资源放行 |
 | `retro.py` | 复盘数据 |
