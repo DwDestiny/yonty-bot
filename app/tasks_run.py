@@ -5,7 +5,7 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
+import importlib.util, json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
@@ -604,63 +604,34 @@ def verify_line(t):
             f"没过会把输出退回给你返工（最多 {tk.T['verify_retries']} 次），再不过就按失败交回。")
 
 
+def _load_wfpath():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("wfpath_run_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+wfpath = _load_wfpath()
 HOOK_CTRL = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")   # 跟 hooks/private_guard.py 的 TASK_CMDS 一致，测试核对
-_HOOK_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
-_HOOK_TASK_CMD = re.compile(r"(?:cd[ \t]+(" + _HOOK_WORD + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + _HOOK_WORD + r")[ \t]+(?:" + "|".join(HOOK_CTRL) + r")(?:[ \t]+" + _HOOK_WORD + r")*")
-
-
-def _hook_unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
 
 
 def hook_ctrl(): return HOOK_CTRL   # 测试拿它跟钩子里放行的通道命令名单逐个核对
 
 
-def _hook_text(ti, home, scope_read):
-    """隐私钩子拿来比对的那段文字：入参里的字，加上文件类参数的真实路径；~、$HOME 换成家目录，范围-读明确列的私密目录换成记号。"""
-    X = lambda p: home + p[1:] if p.startswith("~") else p
-    text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
-    for k in ("file_path", "path", "notebook_path"):
-        if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
-    text = text.replace("${HOME}", home).replace("$HOME", home)
-    text = re.sub(r"(?<![\w/])~(?=/|\s|$)", home, text)
-    for r in scope_read: text = re.sub(re.escape(r) + r"(?=/|\s|$|['\"])", "<in-scope>", text)
-    return text
-
-
-def _hook_rx(p, text):
-    try: return bool(re.search(p, text))
-    except re.error: return True   # 配置里的正则写错了：钩子这时候见什么都拦，照隐私规则拦的算
-
-
 def private_denied(t, env, items):
     """这一轮被拦的工具调用（Claude 结果里的 permission_denials）里，哪些工具是隐私钩子按路径规则拦的，不是权限范围拦的。返回工具名。
-    隐私钩子（hooks/private_guard.py）在它自己的进程里拦，结果里只带工具名和入参、不带是谁拦的：服务照钩子的判法把入参再判一遍。
-    入参里写到实例的私密路径（config 的 private.paths、实例自己的运行态目录），或者对搜索根目录整个翻、整个搜，就是隐私规则拦的；
-    单条本实例 tasks.py 的通道命令钩子放行，不算。判法要改，两边一起改，测试拿真钩子逐条核对。"""
+    隐私钩子（hooks/private_guard.py）在它自己的进程里拦，结果里只带工具名和入参、不带是谁拦的。判法只有一份：钩子和这里调同一个函数
+    （wfpath.private_hit 判路径规则，wfpath.control_cmd 判是不是跟服务说话的通道命令），不各写一套——各写一套时这里漏过“搜索根目录正好写在命令末尾”
+    （find ~/notes），就把它误报成权限范围拦的。测试拿真钩子逐条核对两边一致。"""
     home = env.get("HOME") or os.path.expanduser("~")
-    cfg, X = (tk.CFG.get("private") or {}), (lambda p: home + p[1:] if p.startswith("~") else p)
     inst = os.path.dirname(tk.CFG_PATH)   # 钩子拿的是 FCB_CONFIG 的目录，不解析软链：入参里照着写的路径比的就是这个写法
     here = os.path.realpath(os.path.join(inst, "tasks.py"))
     sc = tk._scope(dict(t, scope=env.get("FCB_SCOPE"))) if env.get("FCB_SCOPE") else {}
-    scope_read = [os.path.realpath(X(p)) for p in (sc.get("read") or [])]
-    paths = list(cfg.get("paths") or []) + [os.path.join(inst, d) for d in ("state", "logs", "inbox/private")]
-    roots = [(X(sr["root"]).rstrip("/"), sr["root"].rstrip("/")) for sr in (cfg.get("search_roots") or []) if isinstance(sr, dict) and sr.get("root")]
+    scope_read = [os.path.realpath(home + p[1:] if p.startswith("~") else p) for p in (sc.get("read") or [])]
     out = set()
     for it in items:
         tool, ti = str(it.get("tool_name") or ""), it.get("tool_input") if isinstance(it.get("tool_input"), dict) else {}
-        cmd = str(ti.get("command") or "") if tool == "Bash" else ""
-        m = _HOOK_TASK_CMD.fullmatch(cmd.strip()) if tool == "Bash" else None
-        if m:   # 跟服务说话的一条命令（交回、申请读……）：正文里常提到私密路径，钩子放行
-            base = os.path.join(t.get("worktree") or "", os.path.expanduser(_hook_unq(m.group(1)))) if m.group(1) else t.get("worktree") or ""
-            if os.path.realpath(os.path.join(base, os.path.expanduser(_hook_unq(m.group(2))))) == here: continue
-        text = _hook_text(ti, home, scope_read)
-        if any(X(p) in text or _hook_rx(p, text) for p in paths): out.add(tool); continue
-        for r, written in roots:
-            if tool == "Bash":
-                whole = r"(" + re.escape(r) + r"|" + re.escape(written) + r")/?(?=[\s'\";&|)])"
-                cd_root = re.search(r"\bcd\s+(" + re.escape(r) + r"|" + re.escape(written) + r")/?(\s|&|;|$)", cmd)
-                if (re.search(whole, text) or cd_root) and re.search(r"\b(ag|ack|find|fd|tree|ls\s+-\w*R|cat\s+\*|xargs)\b", cmd): out.add(tool)
-            elif tool in ("Grep", "Glob") and X(str(ti.get("path", ""))).rstrip("/") == r: out.add(tool)
+        if tool == "Bash" and wfpath.control_cmd(HOOK_CTRL, ti.get("command"), t.get("worktree") or "", here): continue   # 跟服务说话的一条命令：正文里常提到私密路径，钩子放行
+        if wfpath.private_hit(tool, ti, tk.CFG.get("private") or {}, inst, home, scope_read)[0] in ("path", "root"): out.add(tool)
     return sorted(out)
 
 

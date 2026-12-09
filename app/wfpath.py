@@ -2,7 +2,7 @@
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、正则驱动的护栏配置、工作流设置里写的原始值
 Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
-Pos:    members.py、team.py、tasks_box.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
+Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
@@ -913,3 +913,56 @@ def validate(v, inst, cfg):
     try: return read_secure(v, inst, cfg).setting_path, ""
     except ShapeError as e: return "", str(e)
     except (WorkflowError, ValueError) as e: return os.path.normpath(_absolute(v, inst)), str(e)
+
+
+def control_cmd(ops, cmd, base, tasks_py):
+    """cmd 是不是单独一条本实例 tasks.py 的通道命令（ops 是放行的子命令）：可以带前面的 cd … &&，cd 之后的相对路径按 base 算；
+    参数都是普通单词或不含 $ ` \\ 的引号串，词之间只有空格和制表符（引号外的换行会接上第二条命令），不许接别的命令、管道、替换。
+    hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
+    W = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
+    m = re.fullmatch(r"(?:cd[ \t]+(" + W + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + W + r")[ \t]+(?:" + "|".join(ops) + r")(?:[ \t]+" + W + r")*", (cmd or "").strip())
+    if not m: return False
+    unq = lambda w: w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
+    if m.group(1): base = os.path.join(base, os.path.expanduser(unq(m.group(1))))
+    p = os.path.expanduser(unq(m.group(2)))
+    return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(tasks_py)
+
+
+def _rx_hit(p, text):
+    try: return bool(re.search(p, text))
+    except re.error: return True   # 配置里的正则写错了：钩子见什么都拦，照拦下的算
+
+
+def private_hit(tool, ti, cfg, inst, home, scope_read=()):
+    """隐私钩子按路径规则的判定：hooks/private_guard.py 拦工具调用、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份判法
+    （各写一套时服务这边漏过“搜索根目录正好写在命令末尾”，就把它误报成权限范围拦的）。返回：
+    ("path", "") 入参里写到私密路径；("root", 那条搜索根目录) 对搜索根目录整个翻、整个搜；("rewrite", 改写后的命令) rg/grep 搜根目录，改成跳过私密目录后放行；
+    ("", "") 不拦。cfg 是 config 的 private 段；inst 是实例目录（钩子取 FCB_CONFIG 的目录，不解析软链）；scope_read 是范围-读明确列的路径（真实路径，换成记号再比）。"""
+    X = lambda p: home + p[1:] if p.startswith("~") else p
+    text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
+    for k in ("file_path", "path", "notebook_path"):   # 名字看不出来的软链接，落点也要看
+        if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
+    text = text.replace("${HOME}", home).replace("$HOME", home)
+    text = re.sub(r"(?<![\w/])~(?=/|\s|$)", home, text)
+    for r in scope_read: text = re.sub(re.escape(r) + r"(?=/|\s|$|['\"])", "<in-scope>", text)
+    for pat in list(cfg.get("paths") or []) + ([os.path.join(inst, d) for d in ("state", "logs", "inbox/private")] if inst else []):
+        p = X(pat)
+        if p in text or _rx_hit(p, text): return "path", ""
+    roots = cfg.get("search_roots") or []
+    if tool == "Bash":
+        cmd, new = ti.get("command", ""), ti.get("command", "")
+        for sr in roots:
+            root = X(sr["root"]).rstrip("/")
+            whole = r"(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(?=[\s'\";&|)]|$)"
+            cd_root = re.search(r"\bcd\s+(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(\s|&|;|$)", cmd)
+            if not (re.search(whole, text) or cd_root): continue
+            if re.search(r"\b(ag|ack|find|fd|tree|ls\s+-\w*R|cat\s+\*|xargs)\b", cmd): return "root", sr
+            rg_ex = " ".join("--glob '!" + g + "'" for g in sr.get("exclude", []))
+            new = re.sub(r"\brg(\s)", lambda m: "rg " + rg_ex + m.group(1), new)
+            new = re.sub(r"\b(e?grep)(\s)", lambda m: m.group(1) + " " + " ".join(("--exclude-dir=" + g[:-3].split("/")[-1]) if g.endswith("/**") else ("--exclude='" + g.split("/")[-1] + "'") for g in sr.get("exclude", [])) + m.group(2), new)
+        return ("rewrite", new) if new != cmd else ("", "")
+    if tool in ("Grep", "Glob"):
+        path = X(str(ti.get("path", ""))).rstrip("/")
+        for sr in roots:
+            if path and path == X(sr["root"]).rstrip("/"): return "root", sr
+    return "", ""

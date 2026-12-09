@@ -120,7 +120,7 @@ raise Bad('x')
 
 class DenialNoteTest(unittest.TestCase):
     """线上热修：失败回执的服务注分清是隐私钩子按路径规则拦的、还是权限范围拦的（以前一律写“被权限拦下了”，其实是隐私钩子拦了读路径）。
-    服务照钩子的判法把被拦的入参再判一遍（tasks_run.private_denied）：这里拿真钩子逐条核对，两边必须一致；通道命令的名单也要一致。"""
+    服务把被拦的入参再判一遍（tasks_run.private_denied），判法和真钩子是同一个函数（wfpath.private_hit、wfpath.control_cmd），这里拿真钩子逐条核对；通道命令的名单也要一致。"""
 
     def setUp(self):
         self.e = A.Inst(self, cfg_patch=lambda c: c['private'].update(paths=c['private']['paths'] + ['~/notes/secret'],
@@ -138,6 +138,8 @@ class DenialNoteTest(unittest.TestCase):
             ('Read', {'file_path': '~/notes/secret/a.md'}, True),
             ('Bash', {'command': 'cd ~/notes && tree'}, True),   # 搜索根目录整个翻
             ('Bash', {'command': 'find ~/notes -name x'}, True),
+            ('Bash', {'command': 'find ~/notes'}, True),   # 审查打回：搜索根目录正好写在命令末尾
+            ('Bash', {'command': 'cat ~/notes/private/a.md'}, False),
             ('Grep', {'pattern': 'x', 'path': '~/notes'}, True),
             ('Bash', {'command': f'rg -n foo {self.w}/ok.txt'}, False),
             ('Bash', {'command': 'rg -n foo ~/notes'}, False),   # 全库搜索：钩子改写命令、放行
