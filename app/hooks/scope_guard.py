@@ -126,7 +126,8 @@ if (tool in ALWAYS or tool.startswith("mcp__") or tool in allow) and not default
 # 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
 # history（看自己名下任务的历史）同样放行：只读，由服务从任务记录里取，命令里只带任务编号；换智能体后的交接提示让成员用它，范围里没有 Bash 也要能跑。
 CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "history", "help")
-WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
+# 不加引号的词：第一个字符不能是 #，后面可以带（任务编号写成 短名#N；bash 里词中间的 # 不是注释，词首的才是，所以词首的照旧不认）
+WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
 HEAD = re.compile(r"\s*(?:cd\s+(" + WORD + r")\s*&&\s*)?python3\s+(" + WORD + r")\s+(" + "|".join(CTRL_OPS) + r")((?:\s+" + WORD + r")*)"
                   r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
 

@@ -374,9 +374,11 @@ class Hooks(unittest.TestCase):
         sp.write_text(json.dumps({'read': [], 'tools': ['Read'], 'repo': str(self.e.repo), 'member': 'X', 'member_name': 'X负责人'}))
         env = dict(self.env, FCB_SCOPE=str(sp)); env.pop('FCB_SCHEDULE')   # 成员的范围，不是定时任务的
         tp = str(self.e.inst / 'tasks.py')
-        ok = [f'python3 {tp} history', f"python3 {tp} history --task 'proj#1'", f'python3 {tp} history --last 5', f"python3 {tp} history --task 'proj#1'\npython3 {tp} handback"]
+        ok = [f'python3 {tp} history', f'python3 {tp} history --task proj#1', f"python3 {tp} history --task 'proj#1'", f'python3 {tp} history --last 5',
+              f'python3 {tp} history --task proj#1\npython3 {tp} handback']   # 任务编号不加引号也认：bash 里词中间的 # 不是注释
         for c in ok: self.assertEqual(self.e.bash('scope_guard.py', c, **env).returncode, 0, c)
-        for c in (f"python3 {tp} history --task 'proj#1'; cat /etc/passwd", f"python3 {tp} history && ls ~", 'python3 /tmp/tasks.py history', f"python3 {tp} history --task $(cat secret)"):
+        for c in (f"python3 {tp} history --task 'proj#1'; cat /etc/passwd", f"python3 {tp} history && ls ~", 'python3 /tmp/tasks.py history', f"python3 {tp} history --task $(cat secret)",
+                  f"python3 {tp} history #注释\ncat /etc/passwd", f"python3 {tp} history --task proj#1 x#y; ls"):   # 词首的 # 是注释的开头，后面接的命令不认
             self.assertEqual(self.e.bash('scope_guard.py', c, **env).returncode, 2, c)
         self.assertEqual(self.e.bash('scope_guard.py', 'ls', **env).returncode, 2)   # 别的 Bash 照拦
 
