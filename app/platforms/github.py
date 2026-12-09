@@ -114,7 +114,9 @@ class GitHubPlatform(Platform):
                            title=str(pr.get("title") or ""),
                            url=("https://github.com/" + slug + "/pull/" + str(number)) if slug and number else "",
                            author=login, head=str(head.get("sha") or ""), head_ref=str(head.get("ref") or ""),
-                           base_ref=str(base.get("ref") or ""), draft=bool(pr.get("draft")),
+                           head_repo=str((head.get("repo") or {}).get("full_name") or ""),
+                           base_ref=str(base.get("ref") or ""), body=str(pr.get("body") or ""),
+                           draft=bool(pr.get("draft")),
                            bot=user.get("type") == "Bot" or login.endswith("[bot]"), payload=payload)
 
     def review_action(self, event):

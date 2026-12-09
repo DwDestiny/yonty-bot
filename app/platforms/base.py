@@ -69,7 +69,9 @@ class ReviewEvent:
     author: str = ""
     head: str = ""
     head_ref: str = ""
+    head_repo: str = ""
     base_ref: str = ""
+    body: str = ""
     draft: bool = False
     bot: bool = False
     payload: object = None
