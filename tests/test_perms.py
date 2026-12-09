@@ -1132,8 +1132,8 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=tp).returncode, 2, '临时成员自动退场，范围一样作废')
 
     def test_retired_member_task_never_gets_a_new_scope(self):
-        """审查阻断（P1b MR3）：默认成员的任务真走了 hand_over，范围被清空；成员退场后下一次开工 ensure_task_scope 不看成员在不在岗，
-        重新发了 profile:"default"、caps:"*" 的范围，钩子放行 Read——退场后权限复活。现在成员明确已退场（记录还在、不在岗）、成员表文件在但读坏的成员任务失败关闭：
+        """审查阻断（P1b MR3）：默认成员的任务真走了 hand_over，范围被清空（P1b MR5 起交接按成员重新冻结、不再清；这里造升级前清掉范围的老任务）；
+        成员退场后下一次开工 ensure_task_scope 不看成员在不在岗，重新发了 profile:"default"、caps:"*" 的范围，钩子放行 Read——退场后权限复活。现在成员明确已退场（记录还在、不在岗）、成员表文件在但读坏的成员任务失败关闭：
         不生成新 scope（退场时作废的范围底稿也不重写），开工按失败交回、写明原因、不起进程；派活、触发器开工、评审起轮这些会按成员档案发范围的入口也一样。
         成员表里没有记录的名字（升级前按名派的旧任务、临时成员）、成员表文件不在，都不算：不新增拒绝，照原来的行为走，只是取不到档案、不补范围。"""
         m = self.add_member('交接仔'); key = m['name']
@@ -1142,9 +1142,10 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         choice = {'ok': True, 'purpose': 'task_run', 'agent': 'devin', 'model': AG.DEVIN_MODEL, 'effort': 'high', 'source': '测试', 'skipped': []}
         real = self.t.agents.default_for
         self.t.agents.default_for = lambda *a, **kw: dict(choice)
-        try: self.t.hand_over(x['id'], '测试交接', '', '', False)   # 交接后范围清空，下一轮开工由 ensure_task_scope 补
+        try: self.t.hand_over(x['id'], '测试交接', '', '', False)
         finally: self.t.agents.default_for = real
-        self.assertEqual(self.t.load(x['id']).get('scope'), '', '夹具：真走了交接，范围被清空')
+        self.assertNotEqual(self.t.load(x['id']).get('scope'), '', 'P1b MR5：交接不再清范围，按成员重新冻结一份')
+        self.t.update(x['id'], scope='', _force=True)   # 造升级前的形状：交接时清掉了范围的老任务，下一轮开工由 ensure_task_scope 补
         self.t.update(x['id'], status='failed', _force=True)   # 交接后按失败交回；成员还有没收的任务时本来不能退场
         draft = self.t.members.scope_file(self.t._me(), m)
         ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'retire', 'name': '交接仔', 'why': '测'}, self.ctx)

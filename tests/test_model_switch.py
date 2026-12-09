@@ -691,8 +691,8 @@ class ExactInput(TT.Base):
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '换智能体接手', '/why 看得到为什么换家')
 
     def test_schedule_with_an_approved_scope_is_refused_and_webhook_falls_back(self):
-        """定时任务带着主人批过的工具范围：成员偏好的那家装不下规则文件也不开工（带已批范围的才拒），提醒主人时带真实原因，不再一律说成“没有主负责人”。
-        外部事件没有范围：换了别家照常开工，不用提醒。"""
+        """定时任务带着主人批过的工具范围：成员偏好的那家装不下规则文件就不开工，提醒主人时带真实原因（规则文件太大），
+        不再一律说成“没有主负责人”，也不再带“权限按哪家批”的说法（P1b MR5：带范围不再是拒的理由，拒是因为规则装不下）。外部事件没有范围：换了别家照常开工，不用提醒。"""
         self.ready_agy(); tk = self.t._me()
         ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
         self.long_project_prompt()
@@ -703,7 +703,7 @@ class ExactInput(TT.Base):
         sc = made[-1]; sc['member'] = '定时员'; sch.save(sc); sc['next'] = time.time() - 1; sch.save(sc)
         alerts = sch.tick(tk, now=time.time() + 5)
         self.assertEqual(len(alerts), 1, alerts)
-        self.assertIn('定时任务 proj#S1 到点了，但不能开工：', alerts[0]); self.assertIn('已批的项目外权限', alerts[0]); self.assertIn('超过 agy 的', alerts[0]); self.assertNotIn('主负责人', alerts[0])
+        self.assertIn('定时任务 proj#S1 到点了，但不能开工：', alerts[0]); self.assertNotIn('已批的项目外权限', alerts[0]); self.assertIn('超过 agy 的', alerts[0]); self.assertNotIn('主负责人', alerts[0])
         self.assertEqual([x for x in self.t.all_tasks() if x.get('schedule') == 'proj#S1'], [], '没建任务')
         self.b.WATCH_NOLEAD.clear()
         self.b.watch_fire({'member': '定时员', 'ref': 'proj#W1', 'id': 424242, 'origin': {'channel': 'feishu', 'chat_type': 'p2p'}}, 'gh', {'delivery': 'd-1'}, b'{"text": "hi"}')
