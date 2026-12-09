@@ -179,7 +179,9 @@ def thing_busy(t, pool=None):
     过了让排队的先跑，并给主控补一条提醒（每次进等回复只提醒一次）。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
     k, now, busy = tk.sibling_key(t), time.time(), False
     for x in tk.all_tasks() if pool is None else pool:
-        if x.get("status") not in ("running", "waiting") or x["id"] == t["id"] or tk.sibling_key(x) != k: continue   # 先按状态筛：算 sibling_key 要解析路径，做完的几百个不用算
+        if x.get("status") not in ("running", "waiting") or x["id"] == t["id"]: continue   # 先按状态筛：算 sibling_key 要解析路径，做完的几百个不用算
+        if t.get("member") and x.get("member") == t.get("member"): busy = True; continue   # 一个成员同一时刻只接一件活；需求根不在工作状态，不占这个名额
+        if tk.sibling_key(x) != k: continue
         if x.get("status") == "running": busy = True
         elif x.get("status") == "waiting":
             since = x.get("waiting_since") or x.get("updated") or now

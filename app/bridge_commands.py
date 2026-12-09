@@ -376,6 +376,8 @@ def task_detail(t, owner, full=False, private=False):
     if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or 0)))
     if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if not full:
+        root0 = tasks.root_task(t)
+        if root0 and (root0.get("need") or {}).get("origin_missing"): lines.append(tasks.tr("tree.need.selfroot"))
         more = tasks.tr("task.more_chat", bt=br.BT, n=n) if tasks.is_chat_task(t) else tasks.tr("task.more", info=br.BT + "/task info " + n + br.BT, diff=br.BT + "/task diff " + n + br.BT)
         return "\n".join(lines + [more])
     wt = t.get("worktree") or ""
@@ -1008,7 +1010,7 @@ def task_command(ev):
         if arg[0] == "close":
             if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
             closed, close_err = tasks.close_need_root(t)
-            return tasks.tr("tree.close.done", ref=tasks.ref(closed)) if closed else close_err
+            return tasks.close_need_text(closed) if closed else close_err
         if arg[0] == "cancel":
             if not br.can_steer(t, ev): return f"{n} 不是你派的，取消找{t['requester']['name']}或{br.owner_as(False)}。"
             no = br.cancel_no(t)
@@ -1100,6 +1102,30 @@ def task_follow(ev, t, text, idem=None, note=False):
     if not t or not br.can_see(t, ev): return "没有这个任务。"
     n, tid = tasks.ref(t), t["id"]
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
+    if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
+        src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
+        root = tasks.append_need_origin(t, text, src, idem or ev.get("message_id") or "") or t
+        if root.get("status") == "closed": root = tasks.update(root["id"], status="open")
+        kids = [x for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
+        live = [x for x in kids if x.get("status") in tasks.ACTIVE]
+        target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
+        if live:
+            tasks.inbox_add(target["id"], name, True, text, idem=idem)
+            tasks.update(target["id"], auto_follow=0, hop=0)
+            return tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
+        member = (target or {}).get("member")
+        m = tasks.members.get(tasks._me(), member) if member else None
+        if not m: return tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
+        extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
+        origin = dict(root.get("origin") or {})
+        if root.get("title"):
+            nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
+        else:
+            nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
+        if not nt: return tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
+        on = len((root.get("need") or {}).get("origin") or [])
+        tasks.inbox_add(nt["id"], name, True, text, idem=idem, src={"ref": f"{tasks.ref(root)} o{on}"})
+        return tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(nt))
     st = t["status"]
     if st == "pending": return f"{n} 还在等{br.owner_as(br.is_owner(ev))}批。"
     if st in ("cancelled", "rejected", "expired"): return f"{n} 已经{tasks.ended_label(st)}了，要做就重新提。"

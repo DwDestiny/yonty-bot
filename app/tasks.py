@@ -1103,6 +1103,10 @@ def normalize_tree_fields(fields, existing):
     if parent and not root:
         if explicit: raise ValueError("tree parent missing")
         parent, depth = None, 0
+    if parent and root:
+        pt, rt = load(parent), load(root)
+        if rt and is_need_root(rt) and (pt.get("tree") or {}).get("parent") == root:
+            depth = int((pt.get("tree") or {}).get("depth") or 0)   # 根下的对话轮本身就是根这一层的工作节点；它派出的活跟它同层
     return {"root": int(root or fields.get("id") or 0), "parent": parent, "depth": depth}
 
 
@@ -1225,15 +1229,20 @@ def rules_update_note(t):
 
 
 def close_need_root(root):
-    """人显式关一棵需求根；服务不自动关。closed 只经 update 写。"""
+    """人显式关一棵需求根；服务不自动关。closed 只经 update 写。返回根的副本上带 closed_nodes（这次取消的活节点编号，不落盘）。"""
     if not is_need_root(root): return None, tr("tree.close.not_root", ref=ref(root))
     if root.get("status") == "closed": return None, tr("tree.close.already", ref=ref(root))
+    cancelled = []
     for x in all_tasks():
         if x.get("id") != root["id"] and (x.get("tree") or {}).get("root") == root["id"] and x.get("status") in ACTIVE + ("pending",):
-            update(x["id"], status="cancelled")
+            update(x["id"], status="cancelled"); cancelled.append(ref(x))
     need = dict(root.get("need") or empty_need(True)); need["closed"] = time.time()
-    t = update(root["id"], status="closed", need=need)
+    t = dict(update(root["id"], status="closed", need=need)); t["closed_nodes"] = cancelled
     return t, ""
+
+
+def close_need_text(t):
+    return tr("tree.close.done_with", ref=ref(t), nodes="、".join(t.get("closed_nodes") or [])) if t.get("closed_nodes") else tr("tree.close.done", ref=ref(t))
 
 
 def set_need_goal(root, title):
@@ -1252,7 +1261,7 @@ def need_command(req, task=None):
     if do in ("brief", "show", ""): return True, need_view(root)
     if do == "close":
         t, e = close_need_root(root)
-        return (True, tr("tree.close.done", ref=ref(t))) if t else (False, e)
+        return (True, close_need_text(t)) if t else (False, e)
     if do == "goal":
         t, e = set_need_goal(root, str(req.get("text") or ""))
         return (True, need_view(t)) if t else (False, e)
@@ -1674,7 +1683,7 @@ def inbox_rescue(tid):
         if target and target["id"] == tid: target = None
         if not target:
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "untitled": True})
+            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True}, untitled=True)
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)

@@ -2030,7 +2030,7 @@ def fire_refused(tk, m, title, why, owner_why=""):
     return FireRefusal(why, owner_why)
 
 
-def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None):
+def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra=None, tools=None, untitled=False):
     """触发器来了：按成员的身份建一次运行。老“协调”成员不建任务，交给调用方投给项目主负责人。返回任务。
     开不了工返回 FireRefusal（布尔值 False，why 是真实原因）：记一条决策，调用方按原因提醒；项目没有主负责人不开工（不变量 6，跟派活一样的闸门）。
     tools：只放这几个工具（评审合并请求传 Read、Grep、Glob），范围文件强制带上，成员自己的权限和模板改不动它。"""
@@ -2053,6 +2053,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"
     if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
+    if untitled: kw["untitled"] = True
     ag = m.get("agent") or "claude"
     req = bound_agent_req(tk, m)
     def refuse(why):
@@ -2280,8 +2281,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     work_title = goal_title if handoff else ""
     extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text}
     if root: extra["tree"] = {"parent": root["id"]}
-    if not work_title: extra["untitled"] = True
-    t = fire(tk, m, work_title, body, origin, extra=extra)
+    t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)
     if not t:
         if root and root.get("status") == "open": tk.update(root["id"], status="closed")
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or "项目现在不能开工"
