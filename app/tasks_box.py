@@ -21,10 +21,36 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
+
+
+def _pkg_root(p):
+    """node_modules 下的一个文件属于哪个包：从它所在的目录往上找带 package.json 的那层，到包的最外层（node_modules 的下一层，带范围的再下一层）还没有就用这一层，不越过 node_modules。不在 node_modules 里返回空串。"""
+    ps = p.split(os.sep)
+    if "node_modules" not in ps[1:-1]: return ""
+    j = len(ps) - 1 - ps[1:-1][::-1].index("node_modules")   # 离文件最近的那个 node_modules 的下一层（嵌套安装时属于里面那个包）
+    if ps[j].startswith("@") and j + 1 < len(ps) - 1: j += 1
+    top, cur = os.sep.join(ps[:j + 1]), os.path.dirname(p)
+    while len(cur) >= len(top):   # 最多到包的最外层
+        if cur == top or os.path.exists(os.path.join(cur, "package.json")): return cur
+        cur = os.path.dirname(cur)
+    return top
+
+
+def _pkg_roots(dirs):
+    """放回 PATH 里的目录时，里面的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令多是这样）：只放回那个目录软链是断的，
+    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。"""
+    out = []
+    for d in dirs:
+        if not os.path.isdir(d): continue
+        for n in sorted(os.listdir(d)):
+            if not os.path.islink(os.path.join(d, n)): continue
+            r = tk._pkg_root(os.path.realpath(os.path.join(d, n)))
+            if r: out.append(r)
+    return out
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
@@ -222,6 +248,7 @@ def _sandbox(t):
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
     ro = [repo, *(ag.reads() if ag.boxed else [cdir]), tk._rp("~/.gitconfig"), tk._rp("~/.config/git")] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
          [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
+    ro += tk._pkg_roots(path)   # PATH 里是软链、落点在 node_modules 下某个包里的程序：整个包根目录放回，软链才走得通
     ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and tk._under(p, hidden)]
     covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
@@ -271,7 +298,7 @@ def probe_box(scope_path, repo=None, files=()):
     hidden = [d for d in (tk._rp("~"), tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
     path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
-    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path)
+    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path))
             if os.path.exists(p) and tk._under(p, hidden)]
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:

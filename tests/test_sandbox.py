@@ -438,5 +438,70 @@ class DotDotLinkTest(LinkBase):
         self.reads(); self.assertEqual(self.see(self.r), ['ok', 'x/b/ok2'])
 
 
+class PackageLinkTest(Box):
+    """线上热修：PATH 里的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令）：只放回 PATH 目录时软链是断的，
+    程序要的 ../package.json、bin/ 都读不到。包根目录整个只读放回；包里的私密路径照盖；不是软链、落点不在 node_modules 里的不多放。"""
+
+    def setUp(self):
+        super().setUp()
+        h = self.e.home
+        self.lib = h / '.local' / 'lib' / 'node_modules' / '@acme' / 'cli-tool'
+        self.other = h / '.local' / 'lib' / 'tool'
+        for d in (self.lib / 'scripts', self.lib / 'bin', self.lib / 'zz-private', self.other / 'scripts', h / '.local' / 'bin'):
+            d.mkdir(parents=True, exist_ok=True)
+        (self.lib / 'package.json').write_text('{"name": "@acme/cli-tool"}')
+        (self.lib / 'scripts' / 'run.js').write_text('require("../package.json")')
+        (self.lib / 'bin' / 'x.js').write_text('BIN')
+        (self.lib / 'zz-private' / 'k').write_text('LEAK-PKG')
+        (self.other / 'scripts' / 'run.js').write_text('OTHER')
+        b = h / '.local' / 'bin'
+        (b / 'cli-tool').symlink_to(self.lib / 'scripts' / 'run.js')   # 绝对路径的软链
+        (b / 'other').symlink_to(Path('..') / 'lib' / 'tool' / 'scripts' / 'run.js')   # 落点不在 node_modules 里：照旧不多放
+        (b / 'plain').write_text('PLAIN')
+        old = os.environ.get('PATH'); os.environ['PATH'] = str(b) + os.pathsep + (old or '')
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old) if old else os.environ.pop('PATH', None))
+        self.t.CFG['private']['paths'].append(RX)
+
+    def binds(self, args, p):
+        return [(args[i], args[i + 1], args[i + 2]) for i, x in enumerate(args) if x in ('--ro-bind', '--bind') and args[i + 1] == str(p)]
+
+    def test_pkg_root_walks_up_to_package_json_inside_node_modules(self):
+        f = self.t._pkg_root
+        self.assertEqual(f(str(self.lib / 'scripts' / 'run.js')), str(self.lib))   # 带范围的包：@范围/名字
+        self.assertEqual(f(str(self.lib / 'bin')), str(self.lib))   # 指向目录的软链：往上找到包根
+        self.assertEqual(f('/x/node_modules/a/node_modules/b/lib/i.js'), '/x/node_modules/a/node_modules/b')   # 嵌套安装：属于里面那个包
+        self.assertEqual(f('/x/node_modules/a/dist/i.js'), '/x/node_modules/a')   # 包根没有 package.json：最多到包的最外层，不越过 node_modules
+        self.assertEqual(f('/x/node_modules/@s/a/dist/i.js'), '/x/node_modules/@s/a')
+        for p in ('/usr/bin/x', '/x/a/node_modules', '/x/a/lib/i.js', ''): self.assertEqual(f(p), '')   # 不在 node_modules 里、目录本身叫 node_modules
+
+    def test_package_root_is_put_back_and_link_works(self):
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        b = self.e.home / '.local' / 'bin'
+        self.assertEqual(self.binds(a, self.lib), [('--ro-bind', str(self.lib), str(self.lib))])
+        self.assertEqual(self.binds(a, b), [('--ro-bind', str(b), str(b))])
+        self.assertEqual(self.binds(a, self.lib / 'scripts'), [])   # 只放回包根，不再单独放回 scripts/
+        self.assertEqual(self.binds(a, self.other / 'scripts'), [])   # 落点不在 node_modules 里：跟以前一样不多放
+        r = self.box(f'cat ~/.local/bin/cli-tool; cat {self.lib}/package.json; cat {self.lib}/bin/x.js; cat ~/.local/bin/other 2>&1 | head -1; echo END')
+        self.assertIn('require("../package.json")', r.stdout); self.assertIn('@acme/cli-tool', r.stdout); self.assertIn('BIN', r.stdout)
+        self.assertNotIn('OTHER', r.stdout); self.assertIn('END', r.stdout)
+
+    def test_package_is_read_only_and_private_covered(self):
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        r = self.box(f"sh -c 'echo X > {self.lib}/bin/new' 2>&1 | head -1; cat {self.lib}/zz-private/k 2>&1 | head -1; echo END")
+        self.assertIn('Read-only file system', r.stdout); self.assertIn('No such file or directory', r.stdout); self.assertIn('END', r.stdout)
+        self.assertNotIn('LEAK-PKG', r.stdout + r.stderr)
+        self.assertFalse((self.lib / 'bin' / 'new').exists())
+
+    def test_probe_box_too(self):
+        a = self.t.probe_box(self.run_['scope'], str(self.e.repo))
+        self.assertEqual(self.binds(a, self.lib), [('--ro-bind', str(self.lib), str(self.lib))])
+        self.assertEqual(self.binds(a, self.other / 'scripts'), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
+
 if __name__ == '__main__':
     unittest.main()
