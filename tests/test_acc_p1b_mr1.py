@@ -322,10 +322,14 @@ class PermCapsMR1(unittest.TestCase):
         """internal.plan 表精确含 TodoWrite、ToolSearch、update_steps、command_status、todo_write：不少不多。"""
         mod = self.caps_module()
         rows = self.table_rows(self.mapping_table())
-        for name, value in vars(mod).items():      # 内部工具表可能单独放一张
-            if "INTERNAL" in name.upper() and isinstance(value, (Mapping, list, tuple)):
+        flat = set()
+        for name, value in vars(mod).items():      # 内部工具表可能单独放一张；也可能只是一串原生名
+            if "INTERNAL" in name.upper() and isinstance(value, (list, tuple)) and value and all(isinstance(v, str) for v in value):
+                flat |= set(value)
+            elif "INTERNAL" in name.upper() and isinstance(value, (Mapping, list, tuple)):
                 rows += self.table_rows(value)
         got = {native for _, native, value in rows if any(is_internal(c) for c in self.cap_values(value))}
+        got |= flat   # 一串原生名也算进来：多了少了都会被下面的相等断言抓到
         self.assertEqual(got, INTERNAL_NAMES, "约定 §4 MR1 句 3：internal.plan 表要精确包含约定的五个名字")
 
     def test_known_native_names_map_to_their_capability(self):
