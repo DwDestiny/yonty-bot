@@ -135,7 +135,9 @@ class Platform:
         answer = self.merged_answer(repo, branch, tip, run=run, cwd=cwd)
         return None if answer is None else answer == "merged"
 
-    def review_event(self, kind, payload, event=""):
+    def review_event(self, kind, payload, event=None):
+        """平台原始的事件 → 归一后的评审事件；不是这个平台的合并请求事件返回 None。
+        event 是 webhook 带的事件名：给了（哪怕是空串）就只认这个平台的合并请求事件，没给（None）不判类型、只看正文的形状。"""
         return None
 
     def review_ref(self, number):

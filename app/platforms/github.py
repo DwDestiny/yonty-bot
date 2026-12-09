@@ -98,9 +98,9 @@ class GitHubPlatform(Platform):
         if not did: return "bad", tr("zh", "webhook.no_delivery")
         return "ok", {"delivery": did, "event": h.get("x-github-event", "")}
 
-    def review_event(self, kind, payload, event=""):
+    def review_event(self, kind, payload, event=None):
         if str(kind or "").lower() != self.name or not isinstance(payload, dict): return None
-        if event and str(event) != "pull_request": return None
+        if event is not None and str(event) != "pull_request": return None   # 给了 webhook 的事件名就只认 pull_request：缺失、为空都不评
         pr = payload.get("pull_request") or {}
         repo = payload.get("repository") or {}
         slug = str(repo.get("full_name") or "")

@@ -93,6 +93,16 @@ class ReviewPickTest(ReviewBase):
         why = [d.get('why', '') for d in self.decisions('评审跳过')]
         self.assertTrue(any('草稿' in x for x in why) and any('机器人' in x for x in why) and any('不是这个评审成员的仓库' in x for x in why), why)
 
+    def test_missing_or_empty_event_name_is_not_a_merge_request_event(self):
+        """X-GitHub-Event 缺失或为空时不评（和迁移前一致）：签名对、正文是 pull_request 的形状也不评，跳过的原因照记。"""
+        for info in ({'delivery': 'e1'}, {'delivery': 'e2', 'event': ''}, {'delivery': 'e3', 'event': None}):
+            self.b.watch_fire(self.w, 'gh', info, self.payload())
+        self.assertEqual(self.tasks(), [])
+        skipped = self.decisions('评审跳过')
+        self.assertEqual(len(skipped), 3)
+        self.assertTrue(all('不是合并请求事件' in d.get('why', '') for d in skipped), skipped)
+        self.fire(self.payload()); self.assertEqual(len(self.tasks()), 1, '对照：事件名写 pull_request 照评')
+
     def decisions(self, kind):
         p = Path(self.e.inst) / 'state' / 'decisions.jsonl'
         return [d for d in (json.loads(l) for l in p.read_text().splitlines() if l.strip()) if d.get('kind') == kind]

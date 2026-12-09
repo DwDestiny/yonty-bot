@@ -142,6 +142,15 @@ class GitHubAdapterTest(unittest.TestCase):
         self.assertEqual(ev.url, 'https://github.com/a/b/pull/3')
         self.assertEqual(platforms.get('github').cloud_clone_url(platforms.ref('git@github.com:a/b.git')), 'https://github.com/a/b')
 
+    def test_review_event_takes_the_webhook_event_name_only_when_it_is_given(self):
+        """给了 webhook 的事件名就只认 pull_request（缺失、为空、别的名字都不是合并请求事件）；不给事件名只看正文的形状。"""
+        payload = {'action': 'opened', 'number': 3, 'repository': {'full_name': 'a/b'}, 'pull_request': {'number': 3, 'head': {'sha': 'abc'}}}
+        gh = platforms.get('github')
+        self.assertEqual((gh.review_event('github', payload).slug, gh.review_event('github', payload, 'pull_request').number), ('a/b', 3))
+        for event in ('', 'push', 'PING', 'pull_request '):
+            with self.subTest(event=event): self.assertIsNone(gh.review_event('github', payload, event))
+        self.assertIsNone(gh.review_event('codeup', payload, 'pull_request'))
+
 
 class CodeupAdapterTest(unittest.TestCase):
     def test_credential_path_config_priority(self):
