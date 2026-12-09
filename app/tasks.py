@@ -1234,8 +1234,7 @@ def inbox_rescue(tid):
         target = members._chat_target(_me(), name)
         if target and target["id"] == tid: target = None
         if not target:
-            first = next((x for x in fresh if x.get("kind") == INSTRUCTION_KIND), fresh[0])
-            title = " ".join((first.get("text") or "").split())[:20] or tr("task.inbox_rescue_title")
+            title = " ".join((t.get("title") or "").split()) or tr("task.inbox_rescue_title")
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
             target = members.fire(_me(), m, title, brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True})
             if not target:
