@@ -522,7 +522,7 @@ def member_task_ctl(m, t, req):
     if e: return {"err": f"{tasks.ref(x)}：{e}，没办"}
     if what == tasks.REDO_DO:   # 重做不经过模型：新节点已经排上，把它的编号告诉成员
         new = tasks.load(tasks.load(x["id"]).get("superseded_by") or 0) or {}
-        return {"ok": tasks.tr("tree.redo.done", ref=tasks.ref(x), new=tasks.ref(new))} if new else {"err": tasks.tr("tree.redo.active", ref=tasks.ref(x))}
+        return {"ok": tasks.tr("tree.redo.done", ref=tasks.ref(x), new=tasks.ref(new)) + tasks.redo_tier_note(new)} if new else {"err": tasks.tr("tree.redo.active", ref=tasks.ref(x))}
     tasks.decide(what, task=tasks.ref(x), why=f"{shown}：{arg} {why}".strip()[:300])
     return {"ok": f"{tasks.ref(x)} {what}办好了（{shown} 定的）。"}
 

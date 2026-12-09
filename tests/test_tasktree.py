@@ -144,6 +144,24 @@ class TaskTreeMR2Test(TD.DirectBase):
         self.assertTrue(new['prior']['head'].startswith('结论：BLOCKED'))
         self.assertLessEqual(len(new['prior']['text']), 600)
 
+    def test_two_returns_along_the_redo_chain_raise_the_tier_of_the_new_node(self):
+        """约定 2.13 末条：做完的任务连着退回两回自动升档，按 redo_of 的链数：做完的节点被重做算一回，够两回新节点一建就在高一档上；
+        失败之后重做的不算；换过档以后从头数。"""
+        root, _req, _org = self.tree()
+        lost = self.node(root, '没做成的', status='failed', auto_model=True)
+        self.assertEqual(self.t.redo_node(lost)[0].get('redone'), 0, '失败之后重做不算退回')
+        a = self.node(root, '做完了的', status='done', auto_model=True, member='Max')
+        first = self.t.redo_node(a)[0]
+        self.assertEqual((first['redone'], first.get('redo_tier'), first.get('model')), (1, None, a.get('model')))
+        self.t.update(first['id'], status='done', finished=1, _force=True)
+        second, err = self.t.redo_node(first, '还是不行', '主人')
+        self.assertEqual(err, '')
+        up = self.t.next_tier(first)
+        self.assertEqual((second['redo_of'], second['model'], second['effort'], second.get('escalated'), second.get('tier_ups'), second.get('redone')), (first['id'], up['model'], up['effort'], True, 1, 0))
+        self.assertIn('2 回', second['redo_tier'])
+        self.assertIn('高一档', self.t.redo_tier_note(second))
+        self.assertEqual(self.t.redo_tier_note(first), '')
+
     def test_redo_is_refused_under_live_children_and_for_a_superseded_node(self):
         """句 10：旧节点下还有活着的子任务，重做被拒并说先收掉；收掉以后能重做；已经顶替过的再重做被拒。"""
         root, _req, _org = self.tree()

@@ -712,6 +712,7 @@ def redo_note(t):
     if not t.get("redo_of"): return ""
     rows = [tk.tr("tree.redo.from", ref=tk.tref(t["redo_of"]))]
     if (t.get("prior") or {}).get("text"): rows.append(tk.tr("task.redo.report", text=t["prior"]["text"]))
+    if t.get("redo_tier"): rows.append(tk.tr("task.redo.tier", model=t.get("model"), effort=t.get("effort")))
     live = [x for x in tk.need_adds(t) if x.get("text") and not x.get("void") and not x.get("moved_to")]
     if live: rows.append(tk.tr("task.redo.adds") + "\n" + "\n".join(f"- {x.get('moved_from') or ''}：{x['text']}" for x in live))
     return "\n\n" + "\n".join(rows) + "\n"

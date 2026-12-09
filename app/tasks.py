@@ -782,6 +782,13 @@ def sibling_drop(t, model):
         if s.get("head") == h["head"]: s["head"] = ""
         fsio.write_json(p, s, 1)
 
+def _escalation_budget(t, up, why, cost=0):
+    """换高一档时的预算：主控估过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
+    if (t.get("budget_why") or "").startswith("主控估"): return {}
+    nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
+    return {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
+
+
 def escalate(tid, why, out, text):
     """返工后还是没过：换高一档（sonnet → opus medium → opus xhigh）开新会话，在同一个工作树、同一个分支上接着做。返回新会话的首条提示。"""
     t = load(tid)
@@ -791,11 +798,7 @@ def escalate(tid, why, out, text):
             f"方向不对就改掉重来。\n" + (f"之前的负责人收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
             + f"验证命令：{t.get('verify')}\n最近一次输出末尾：\n{out[-1500:]}\n之前的负责人最后写的：\n{text[-1500:]}\n")
     cost, up = t.get("cost") or 0, next_tier(t)
-    if (t.get("budget_why") or "").startswith("主控估"):
-        kw = {}
-    else:
-        nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
-        kw = {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
+    kw = _escalation_budget(t, up, why, cost)
     t = update(tid, **up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, verify_round=0, session_id=str(uuid.uuid4()), session_started=False,
                forked_from="", cost_base=-cost, takeover=note, **kw)
     decide("换模型接手", task=ref(t), why=why)
@@ -1342,7 +1345,7 @@ def _carried_adds(t):
     return [dict(x, n=i + 1, moved_from=f"{ref(t)} i{x.get('n')}") for i, x in enumerate(keep)]
 
 
-REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "thing", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "redone")   # thing 要带：create 见 member 就直接读 fields["thing"]，不带就 KeyError
+REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "thing", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "auto_up", "redone")   # thing 要带：create 见 member 就直接读 fields["thing"]，不带就 KeyError
 
 
 def _redo_check(t, stopping=False):
@@ -1376,7 +1379,24 @@ def redo_node(t, why="", who="", to=""):
     if adds: fields["adds"] = adds
     new = create(**fields)
     update(t["id"], _touch=False, superseded_by=new["id"])
-    return load(new["id"]), ""
+    return redo_returns(t, load(new["id"])), ""
+
+
+def redo_returns(t, new):
+    """重做以后新节点记几回退回（MR2 2.13 末条：做完的任务被叫回去重做、连着两回自动升档的规矩照旧，按 redo_of 的链数）。
+    做完的节点被重做算退回一回，接着旧节点原来的数往下记（redone 是跟着链抄过来的）；失败、中断、取消之后重做的不算，升档是给“做完了还是不行”的。
+    够两回、模型是自动选的、还有高一档：新节点一建就在高一档上（重做的节点走首次开工，开工那里看不到 bump），redo_tier 记着为什么，回执和第一条提示都带一句。返回改后的新节点。"""
+    n = (t.get("redone") or 0) + (1 if t.get("status") == "done" else 0)
+    kv = {"redone": n}
+    if n >= 2 and (new.get("auto_model") or new.get("auto_up")) and not new.get("agent") and (up := next_tier(new)):
+        why = tr("tree.redo.escalate", n=n)
+        kv.update(up, escalated=True, tier_ups=(t.get("tier_ups") or 0) + 1, redone=0, redo_tier=why, **_escalation_budget(new, up, why))   # 预算和 escalate 一样抬到这一档的底
+    return update(new["id"], **kv)
+
+
+def redo_tier_note(t):
+    """重做的回执里多的一句：新节点因为连着退回换到了高一档。没换就是空串。"""
+    return tr("tree.redo.escalated", why=t["redo_tier"], model=t.get("model"), effort=t.get("effort")) if t.get("redo_tier") else ""
 
 
 def redo_root(old, why="", who=""):

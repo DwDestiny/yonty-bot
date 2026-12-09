@@ -1019,7 +1019,7 @@ def task_command(ev):
             new, e = tasks.redo_node(t, " ".join(arg[2:]), who)
             if e: return f"{tasks.ref(t)} {e}"
             done = "tree.redo.root_done" if tasks.is_need_root(t) else "tree.redo.done"
-            return tasks.tr(done, ref=tasks.ref(t), new=tasks.ref(new))
+            return tasks.tr(done, ref=tasks.ref(t), new=tasks.ref(new)) + tasks.redo_tier_note(new)
         if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "close", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
         t, err = br.find_task(arg[-1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])

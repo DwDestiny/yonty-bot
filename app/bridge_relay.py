@@ -241,7 +241,7 @@ def ctl_redo(t, arg, why, who, told):
     """重做（主控、上级成员、主人）：不经过模型，照字段建一个新节点顶替它的位置。成功返回空串，回执交给调用方。"""
     new, e = tasks.redo_node(t, why or arg, who)
     if e: return e
-    tasks.decide(tasks.REDO_DO, task=tasks.ref(t), why=f"{who}：{new and tasks.ref(new)} {why}".strip()[:300])
+    tasks.decide(tasks.REDO_DO, task=tasks.ref(t), why=f"{who}：{tasks.ref(new)} {why} {tasks.redo_tier_note(new)}".strip()[:300])
     return ""
 
 
