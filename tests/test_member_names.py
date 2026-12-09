@@ -402,6 +402,11 @@ REF_EXCEPTIONS = (
     ("app/members.py", 'perms=_perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m', "只是把命令里的 --to 交给 _perms_of，存下去的是 ref_key 换好的键"),
     ("app/pack.py", '"to": perm.get("to") or L.owner,', "模式包里成员权限的收件人：从包里的权限原样读，默认是包词表里的“主人”"),
     ("app/pack.py", '"to": tg.get("to") or member_to.get(tg.get("member"), L.owner),', "模式包里触发器的收件人：从包里的触发器原样读，默认按键查表或包词表里的“主人”"),
+    ("app/bridge_commands.py", '"tree": {"parent": root["id"]}', "任务树关系里的 parent 是任务编号，不是成员引用"),
+    ("app/bridge_commands.py", 'tree_kw["tree"] = {"parent": need_root["id"]}', "任务树关系里的 parent 是任务编号，不是成员引用"),
+    ("app/members.py", 'extra["tree"] = {"parent": root["id"]}', "任务树关系里的 parent 是任务编号，不是成员引用"),
+    ("app/tasks.py", 'return {"root": int(root or fields.get("id") or 0), "parent": parent, "depth": depth}', "任务树关系里的 parent 是任务编号，不是成员引用"),
+    ("app/tasks.py", 'tree = {"root": root, "parent": parent, "depth": depth + 1}', "任务树关系里的 parent 是任务编号，不是成员引用"),
 )
 
 
