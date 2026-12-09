@@ -113,18 +113,17 @@ def owner_channel(preferred, tries=0):
     return cs[tries % len(cs)] if cs else None
 
 
+def _is_on(chans, name):
+    """实例配置里这个渠道开没开：飞书缺省开，其余缺省关（bridge 的 FEISHU_ON、WECOM.enabled 和依赖检查是同一个算法）。"""
+    return bool(((chans or {}).get(name) or {}).get("enabled", name == DEFAULT_CHANNEL))
+
+
 def enabled():
-    """实例配置里开了的渠道，顺序照配置；登记表里有而配置没写的排在后面。飞书缺省开，其余缺省关。"""
-    host = _host()
-    cfg = getattr(host, "CHANNELS", {}) or {}
+    """实例配置里开了的渠道，顺序照配置；登记表里有而配置没写的排在后面。开没开问 _is_on。"""
+    cfg = getattr(_host(), "CHANNELS", {}) or {}
     names = list(cfg)
     names += [n for n in CHANNELS if n not in names]
-    out = []
-    for name in names:
-        if name not in CHANNELS: continue
-        if (cfg.get(name) or {}).get("enabled", name == "feishu"):
-            out.append(get(name))
-    return out
+    return [get(name) for name in names if name in CHANNELS and _is_on(cfg, name)]
 
 
 def _on():
@@ -153,9 +152,11 @@ def start(stopping):
 
 
 def tell_owner_standalone(cfg, msg):
-    """服务进程之外（定时器起的看门狗）提醒主人：不绑 bridge，按登记表的顺序问哪家渠道能在服务外单独发，第一家能发的发。
-    飞书按主人的飞书 ID 起 lark-cli（不看飞书开没开）；企微起了、配了主人就起 wecom-cli 往主人的单聊发。都发不了返回 False。"""
-    return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS)
+    """服务进程之外（定时器起的看门狗）提醒主人：不绑 bridge。按实例实际启用的渠道选（开没开问 _is_on，和 owner_default 同一规则：
+    飞书开着先飞书），不看配置里残留的 owner_open_id；照登记表的顺序问哪家启用的渠道能在服务外单独发，发成了（命令行退出码 0）才返回 True。
+    这家发不成（没配主人、退出码不是 0、输出坏）就试下一家启用的，都不成返回 False：看门狗不记“提醒过”，下一拍再试。"""
+    chans = (cfg or {}).get("channels") or {}
+    return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS if _is_on(chans, name))
 
 
 def text_of(q):

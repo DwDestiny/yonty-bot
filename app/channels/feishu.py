@@ -442,8 +442,8 @@ class FeishuChannel(Channel):
 
     @staticmethod
     def tell_owner_standalone(cfg, msg):
-        """服务进程不在时提醒主人（定时器起的看门狗）：飞书能在服务外单独发，按主人的 open_id 发一条文字。没配主人返回 False。"""
+        """服务进程不在时提醒主人（定时器起的看门狗）：飞书能在服务外单独发，按主人的 open_id 发一条文字。没配主人返回 False；
+        发出去了（lark-cli 退出码 0）才返回 True：发不成返回 False，看门狗不记“提醒过”，去试另一个启用的渠道，都不成下一拍再试。"""
         uid = (cfg or {}).get("owner_open_id")
         if not uid: return False
-        lark_cli(["im", "+messages-send", "--as", "bot", "--user-id", uid, "--text", msg])
-        return True
+        return lark_cli(["im", "+messages-send", "--as", "bot", "--user-id", uid, "--text", msg]).returncode == 0

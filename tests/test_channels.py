@@ -548,13 +548,55 @@ class StartupAndStandaloneTest(unittest.TestCase):
 
     def test_watchdog_alert_goes_through_the_channel_layer(self):
         reg, feishu = registry(); calls = []
-        real = feishu.lark_cli; feishu.lark_cli = lambda args, stdin=None, timeout=60: calls.append(list(args))
+        real = feishu.lark_cli
+        def cli(args, stdin=None, timeout=60):
+            calls.append(list(args)); return types.SimpleNamespace(returncode=0)
+        feishu.lark_cli = cli
         try:
             self.assertEqual((True, [['im', '+messages-send', '--as', 'bot', '--user-id', 'ou_o', '--text', '没心跳']]),
                              (reg.tell_owner_standalone({'owner_open_id': 'ou_o'}, '没心跳'), calls), '配置里有主人的飞书 ID：经渠道层起 lark-cli，命令行和迁移前相同')
             self.assertEqual((False, 1), (reg.tell_owner_standalone({'channels': {'feishu': {'enabled': True}}}, '没心跳'), len(calls)), '没配主人的飞书 ID（只启用企微的实例）：发不了，也不起 lark-cli')
+            feishu.lark_cli = lambda args, stdin=None, timeout=60: (calls.append(list(args)), types.SimpleNamespace(returncode=1))[1]
+            self.assertEqual((False, 2), (reg.tell_owner_standalone({'owner_open_id': 'ou_o'}, '没心跳'), len(calls)), 'lark-cli 退出码不是 0：不算提醒过，返回 False，看门狗下一拍再试')
+            self.assertEqual((False, 2), (reg.tell_owner_standalone({'owner_open_id': 'ou_o', 'channels': {'feishu': {'enabled': False}}}, '没心跳'), len(calls)), '飞书没开：配置里残留的主人飞书 ID 不看，不起 lark-cli')
         finally:
             feishu.lark_cli = real
+
+    def test_watchdog_tries_the_other_enabled_channel_when_the_first_fails(self):
+        """两个渠道都开着：先飞书（和 owner_default 同一规则）；飞书发不成（退出码不是 0）就试企微，都不成才返回 False。"""
+        reg, feishu = registry(); lark, wx_calls = [], []
+        lark_rc = [0]
+        wx = sys.modules[reg.__name__ + '.wecom']
+        real_lark, real_wx = feishu.lark_cli, wx.wecom_cli
+        def wecom_cli(args, stdin=None, timeout=60):
+            wx_calls.append(list(args))
+            if args[:4] == ['message', 'aibot', 'sessions', 'list']: return types.SimpleNamespace(stdout=json.dumps({'sessions': [{'chat_id': 'boss', 'chat_type': 'single'}]}), returncode=0)
+            return types.SimpleNamespace(stdout='{}', returncode=wx_rc[0])
+        wx_rc = [0]
+        feishu.lark_cli = lambda args, stdin=None, timeout=60: (lark.append(list(args)), types.SimpleNamespace(returncode=lark_rc[0]))[1]
+        wx.wecom_cli = wecom_cli
+        both = {'owner_open_id': 'ou_o', 'channels': {'feishu': {'enabled': True}, 'wecom': {'enabled': True, 'owner_userid': 'boss'}}}
+        try:
+            lark_rc[0] = 1
+            self.assertEqual((True, 1, 2), (reg.tell_owner_standalone(both, '没心跳'), len(lark), len(wx_calls)), '飞书发不成：企微也开着，接着经企微发出去了')
+            lark.clear(); wx_calls.clear(); wx_rc[0] = 1
+            self.assertEqual((False, 1, 2), (reg.tell_owner_standalone(both, '没心跳'), len(lark), len(wx_calls)), '两家都发不成：返回 False，看门狗不记“提醒过”')
+            lark.clear(); wx_calls.clear(); lark_rc[0] = 0
+            self.assertEqual((True, 1, 0), (reg.tell_owner_standalone(both, '没心跳'), len(lark), len(wx_calls)), '飞书发成了：不再起企微')
+        finally:
+            feishu.lark_cli, wx.wecom_cli = real_lark, real_wx
+
+    def test_wecom_only_watchdog_alert_ignores_a_leftover_feishu_owner_id(self):
+        """只启用企微、配置里还留着主人的飞书 ID：按实际启用的渠道走企微，不起 lark-cli（迁移前看这个残留的 ID 先起 lark-cli）。"""
+        reg, feishu = registry(); lark = []
+        wx = sys.modules[reg.__name__ + '.wecom']
+        real_lark, real_wx = feishu.lark_cli, wx.wecom_cli
+        feishu.lark_cli = lambda args, stdin=None, timeout=60: (lark.append(list(args)), types.SimpleNamespace(returncode=0))[1]
+        wx.wecom_cli = lambda args, stdin=None, timeout=60: types.SimpleNamespace(stdout=json.dumps({'sessions': [{'chat_id': 'boss', 'chat_type': 'single'}]}), returncode=0)
+        try:
+            self.assertEqual((True, []), (reg.tell_owner_standalone({'owner_open_id': 'ou_o', 'channels': {'feishu': {'enabled': False}, 'wecom': {'enabled': True, 'owner_userid': 'boss'}}}, '没心跳'), lark))
+        finally:
+            feishu.lark_cli, wx.wecom_cli = real_lark, real_wx
 
     def test_wecom_only_watchdog_alert_runs_wecom_cli(self):
         reg, _ = registry(); calls = []
