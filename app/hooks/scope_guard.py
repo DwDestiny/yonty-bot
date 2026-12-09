@@ -394,9 +394,8 @@ def shell_words_recursive(cmd, depth=0):
 
 
 def simple_echo_or_printf(cmd):
-    """整条命令是不是只有 echo/printf 和它的重定向：没有管道、分号、子命令或替换。"""
-    try: words, ops, _nested, substitution = _lex_shell(cmd)
-    except ValueError: return False
+    """整条命令是不是只有 echo/printf 和它的重定向：没有管道、分号、子命令或替换。切不开时报错，由调用方按命中处理。"""
+    words, ops, _nested, substitution = _lex_shell(cmd)
     if substitution or any(c not in "<>" for c in ops): return False
     return bool(words) and words[0] in ("echo", "printf")
 
@@ -414,9 +413,11 @@ def strict_shell_rule_match(spec, cmd):
     """非 Claude harness 的 shell 前缀规则：整条命令拆词后任何位置命中都算；简单 echo/printf 是唯一例外。"""
     if not spec.endswith(":*"): return shell_rule_match(spec, cmd)
     prefix = spec[:-2]
-    if simple_echo_or_printf(cmd): return False
-    try: words, _ops, _substitution = shell_words_recursive(cmd)
+    try:
+        simple = simple_echo_or_printf(cmd)
+        words, _ops, _substitution = shell_words_recursive(cmd)
     except ValueError: return True   # 切不开时 shell 拒绝规则按命中处理：失败关闭
+    if simple: return False
     parts = _prefix_parts(prefix)
     if not parts: return False
     if len(parts) == 1: return any(_command_word_is(x, parts[0]) for x in words)
