@@ -229,7 +229,7 @@ def box_now(pid, op, req):
             if not br.owner_chain_write(key, svc, aud): return {"err": tasks.tr("pack.owner_only", owner=br.OWNER_NAME)}
             return {"wire": tasks._mod("pack").command(tasks._me(), {k: v for k, v in req.items() if k != "op"})}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
-            ch = "feishu" if br.FEISHU_ON else "wecom"
+            ch = br.channels.owner_default()
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
@@ -436,7 +436,7 @@ READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger"
 def member_ev(m, t, idem=""):
     """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带，dispatch_one 凭它免批。"""
     o = t.get("origin") or {}
-    return {"channel": o.get("channel") or ("feishu" if br.FEISHU_ON else "wecom"), "chat_id": o.get("chat_id", ""), "chat_type": o.get("chat_type") or "p2p",
+    return {"channel": o.get("channel") or br.channels.owner_default(), "chat_id": o.get("chat_id", ""), "chat_type": o.get("chat_type") or "p2p",
             "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": tasks.members.display(m), "proj": m.get("project") or "",
             "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0}
 

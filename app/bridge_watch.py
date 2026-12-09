@@ -72,7 +72,7 @@ def quiet_now():
 
 def owner_say(text):
     """给主人发一条；False 是没发出去（没配渠道或发送失败），True/消息 ID/None 都算交给渠道了。"""
-    c, r = br.owner_post("feishu" if br.FEISHU_ON else "wecom", text)
+    c, r = br.owner_post(br.channels.owner_default(), text)
     return bool(c) and r is not False
 
 
@@ -102,7 +102,7 @@ def workflow_watch(force=False):
 
 
 def auto_upgrade():
-    ch = br.owner_channel("feishu" if br.FEISHU_ON else "wecom")
+    ch = br.owner_channel(br.channels.owner_default())
     r = br.upgrade_request({"channel": ch, "chat_id": br.channels.get(ch).owner_session_chat() if ch else "", "chat_type": "p2p", "message_id": "", "sender_id": br.OWNER_OPEN_ID})
     br.owner_say("自动更新 " + br.META.get("service", "") + "。" + r)
     return r
@@ -294,7 +294,7 @@ def quota_check(now):
         lines = [f"额度提醒：{why}，{tasks.left_text(max(0, reset - now))}后刷新。"]
         if run: lines += [f"活先照常干，剩 {round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)}% 时自动暂停。在跑的：" if tasks.T.get("quota_pause", 0.95) else "活照常干。在跑的："] + [f"· {tasks.ref(t)} {br.short(t['title'])}（已用 {t.get('cost') or 0}）" for t in run] + [f"要省着用：{br.BT}/stop{br.BT} 停工，或 {br.BT}/task cancel 短名#N{br.BT} 取消一个"]
         if k != "seven_day" and (top := br.quota_top(reset - tasks.WINDOW_S["five_hour"])): lines.insert(1, top)
-        br.owner_dm("feishu" if br.FEISHU_ON else "wecom", "\n".join(lines))
+        br.owner_dm(br.channels.owner_default(), "\n".join(lines))
         sent[key] = now
         br.save(br.QUOTA_SENT, dict(list(sent.items())[-50:]))
 
@@ -325,7 +325,7 @@ def plan_watch(now):
         if step <= (sent.get(key) or 0): continue
         if not first:
             top = "、".join(f"{tasks.ref(t)} {t.get('cost') or 0:.1f}" for t in sorted(ts, key=lambda t: -(t.get("cost") or 0))[:3])
-            br.owner_dm("feishu" if br.FEISHU_ON else "wecom", f"花费提醒：{proj} 的方案“{name}”已花 {cost:.1f}（美元当量，只算任务），超过{'估的' if said == line else '预警线'} {line:g}" + (f" 的 {step:g} 倍" if step > 1 else "")
+            br.owner_dm(br.channels.owner_default(), f"花费提醒：{proj} 的方案“{name}”已花 {cost:.1f}（美元当量，只算任务），超过{'估的' if said == line else '预警线'} {line:g}" + (f" 的 {step:g} 倍" if step > 1 else "")
                      + f"。花得最多：{top}。还有 {len(live)} 个没完：{'、'.join(tasks.ref(t) for t in live[:8])}。\n只提醒，不会停；要停发 {br.BT}/stop {proj}{br.BT}。")
         new[key] = step
     if first or new != sent: br.save(br.PLAN_SENT, dict(list(new.items())[-200:]))
@@ -480,7 +480,7 @@ def blocked_watch(t, pool):
 
 def in_feishu_task(t):
     """这个任务的开工、进展已经在飞书任务里（会话侧栏看得到）：不再另发消息。同步没开、没权限、出错时照旧发。"""
-    return bool(br.FT and br.FT.covers() and not t.get("schedule") and t["origin"].get("channel") == "feishu" and br.owner_dm_task(t))
+    return bool(br.FT and br.FT.covers() and not t.get("schedule") and br.channels.has_ext(t["origin"], "task_sync") and br.owner_dm_task(t))
 
 
 def plan_sync(now):
@@ -503,7 +503,7 @@ def plan_sync(now):
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
-            o = t["origin"]; groups.setdefault((o.get("channel", "feishu"), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
+            o = t["origin"]; groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
     for k, g in groups.items():
         lines = [tasks.gate.SECRET_RE.sub(r"\1***", l) for _, ls, _ in g for l in ls]
         if lines:
@@ -547,7 +547,7 @@ def task_tick():
                     br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": e})
                 break                                     # 后面的事件等这条处理完
             if e["kind"] == "notice" and e.get("owner"):   # 要主人亲自办的事（云端会话申请显卡要点同意、用到按需额度）：不管任务的上级是谁，直接私聊主人
-                try: ch, res = br.owner_post("feishu", br.task_event_text(t, e), f"t{n}e{idx}")
+                try: ch, res = br.owner_post(br.channels.owner_default(), br.task_event_text(t, e), f"t{n}e{idx}")
                 except Exception: br.log.exception("task #%s owner notice failed", n); ch, res = "x", False
                 if ch is not None and res is False and t.get("post_fail", 0) < 20: tasks.update(n, post_fail=t.get("post_fail", 0) + 1); break
                 sa = e.get("skillhub_alert") if isinstance(e.get("skillhub_alert"), dict) else None
@@ -591,7 +591,7 @@ def task_tick():
         elif st == "running" and br.STUCK_S and t.get("exec") != "cloud" and not t.get("frozen") and not t.get("gate") and not t.get("turn_over") and now - br.last_activity(t) > br.STUCK_S:
             if tasks.load(n)["status"] == "running": br.stuck_step(tasks.load(n), now)
         elif st == "running" and t.get("stuck"): tasks.update(n, _touch=False, stuck=None)   # 又动起来了
-        elif (st == "running" and not t.get("plan") and not br.in_feishu_task(t) and t["origin"]["channel"] == "feishu" and br.HEARTBEAT_S
+        elif (st == "running" and not t.get("plan") and not br.in_feishu_task(t) and br.channels.has_ext(t["origin"], "heartbeat") and br.HEARTBEAT_S
               and now - max(t.get("last_post") or 0, t.get("launched") or 0) > br.HEARTBEAT_S):
             br.task_say(t, br.heartbeat_text(t), f"t{n}h{int(now)}"); tasks.update(n, last_post=now)
     try: br.plan_sync(now)
@@ -639,7 +639,7 @@ def task_tick():
             tasks.update(t["id"], _touch=False, sched_after=True)
             done = [e["text"] for e in tasks.events(t["id"]) if e["kind"] in ("done", "failed")]
             alert = sch.after_run(tasks._me(), tasks.load(t["id"]), done[-1] if done else "")
-            if alert: br.owner_dm(t["origin"].get("channel", "feishu"), alert)
+            if alert: br.owner_dm(br.channels.name_in(t["origin"]), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
         if tasks.thing_busy(tasks.load(t["id"])) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM): continue
@@ -682,9 +682,11 @@ def how_to_answer(r, t, channel):
 
 
 def origin_gone(r, t):
-    """主人自己派的飞书任务，发给主人、派活人的，来源消息连着 3 次回不了（撤回了、群没了）：换主人私聊。没配主人私聊就接着试来源。"""
-    return bool(t and t["requester"].get("owner") and t["origin"]["channel"] == "feishu" and r["to"]["to"] in ("主人", "派活人")
-                and (r.get("send_fail") or 0) >= 3 and br.owner_channel("feishu"))
+    """主人自己派的、来源靠原消息回的渠道（飞书）上的任务，发给主人、派活人的，来源消息连着 3 次回不了（撤回了、群没了）：换主人私聊。
+    按渠道能力问（quote_by_id），不写渠道名；没配主人私聊就接着试来源。"""
+    och = br.channels.known(t["origin"].get("channel")) if t else None
+    return bool(t and t["requester"].get("owner") and och and och.caps.quote_by_id and r["to"]["to"] in ("主人", "派活人")
+                and (r.get("send_fail") or 0) >= 3 and br.owner_channel(och.name))
 
 
 def owner_only(r, t):
@@ -694,7 +696,7 @@ def owner_only(r, t):
 
 def asked_by(t):
     o = t["origin"]
-    where = br.CHANNEL_LABEL.get(o.get("channel"), "") + ("私聊" if o.get("chat_type") == "p2p" else "群里")
+    where = br.channels.label(o.get("channel")) + ("私聊" if o.get("chat_type") == "p2p" else "群里")
     return " ".join(f"{t['requester']['name']} 在{where}派的任务 {tasks.ref(t)}《{t['title']}》".split()) + "：\n"
 
 
@@ -736,7 +738,7 @@ def tell_origin(late=False):
 def wecom_sent(raw):
     """网关报的发送结果。发到企微的投递（私聊、群、派活人）平台没发出去：退回去重发，不当成已经送到。"""
     ref = raw.get("ref")
-    br.log.info("wecom sent %s ok=%s %s", ref, raw.get("ok"), raw.get("error", ""))
+    br.log.info("gateway sent %s ok=%s %s", ref, raw.get("ok"), raw.get("error", ""))
     if raw.get("ok") or not ref: return
     with br.SENT_LOCK:   # 升级前发到任务会话的，引用只有 dl 加编号，没带时间
         rs = [r for r in tasks.dl.load(tasks._me()) if r["status"] in ("open", "sent") and (r.get("sent_key") == ref or (r.get("sent_key") or "").startswith(ref + "-"))]
@@ -808,17 +810,17 @@ def delivery_tick():
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
                 dm, tries = br.owner_only(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
-                ch = br.owner_channel(t["origin"]["channel"] if t else "feishu", tries) if dm else t["origin"]["channel"]
+                ch = br.owner_channel(br.channels.name_in(t and t["origin"]), tries) if dm else t["origin"]["channel"]
                 by = br.asked_by(t) if dm and t else ""   # 主人在自己私聊里看到的：写明哪个任务、谁派的
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
                 else:
                     text = "\n".join(f"{dl.head(x)} {by}{x['text']}" for x in rs)
                     tasks.decide("合并", sender=fr["ref"], why=f"{len(rs)} 条不用回复的合成一条")
-                if r["to"]["to"] == "主人" and not t: text = br.owner_ref(ch or "feishu") + " " + text
+                if r["to"]["to"] == "主人" and not t: text = br.owner_ref(ch or br.channels.DEFAULT_CHANNEL) + " " + text
                 text += br.how_to_answer(r, t, ch)
                 key = f"dl{r['id']}-{int(r['ts'])}"   # 发出去的引用和记的 sent_key 是同一个：企微网关报没发出去时按它认
                 br.BOUNCED.discard(key)
-                if dm: out = br.owner_post(t["origin"]["channel"] if t else "feishu", text, key, tries)[1]
+                if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries)[1]
                 else: out = br.task_say(t, text, key)
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
@@ -840,7 +842,7 @@ def delivery_tick():
     dg = dl.limits(tk).get("digest")
     if dg and dl.owner_room(tk, now):   # 攒着的不用回复的，合成一条摘要发给主人
         dg = dl.digest_take(tk)
-        if br.owner_post("feishu", f"攒了 {len(dg)} 条不用回复的消息：\n" + "\n".join(f"{x['head']} {x['text']}" for x in dg))[1] is False:
+        if br.owner_post(br.channels.owner_default(), f"攒了 {len(dg)} 条不用回复的消息：\n" + "\n".join(f"{x['head']} {x['text']}" for x in dg))[1] is False:
             dl.digest_back(tk, dg)   # 没发出去：放回去，下一拍再发
         else: dl.owner_sent(tk, now)
 
@@ -862,7 +864,7 @@ def direct_out(r, now):
     else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
-        out = br.owner_post(t["origin"]["channel"] if t else "feishu", text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)
+        out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)
     except Exception: br.log.exception("direct %s failed", r["id"]); out = False
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
@@ -914,7 +916,7 @@ def stall_tick():
         if (not left or not mine or team.held(p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
                 or any(t["status"] in ("pending", "approved", "running", "waiting") for t in ts) or told.get(p) == sig): br.stall_seen.pop(p, None); continue
         if br.stall_seen.setdefault(p, (sig, now))[0] != sig or now - br.stall_seen[p][1] < 120: continue   # 连着看到两分钟才算，错开刚收尾那一下
-        if br.owner_post("feishu", f"{p}：方案“{name}”还有 {len(left)} 条没派（{'、'.join(left[:6])}），已经 {int(idle / 60)} 分钟没有任务在跑。要接着就回“继续 {p}”。", f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
+        if br.owner_post(br.channels.owner_default(), f"{p}：方案“{name}”还有 {len(left)} 条没派（{'、'.join(left[:6])}），已经 {int(idle / 60)} 分钟没有任务在跑。要接着就回“继续 {p}”。", f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
             told[p] = sig; br.save(br.STALL_FILE, told); tasks.decide("停滞提醒", to=p, why=sig[:200])
 
 
@@ -989,7 +991,7 @@ def retro_run(days):
 def retro_go(days, key):
     if not br.RETRO_BUSY.acquire(blocking=False): return False
     def go():
-        try: br.owner_post("feishu", tasks.gate.SECRET_RE.sub(r"\1***", br.retro_run(days)), key)
+        try: br.owner_post(br.channels.owner_default(), tasks.gate.SECRET_RE.sub(r"\1***", br.retro_run(days)), key)
         except Exception: br.log.exception("retro failed")
         finally: br.RETRO_BUSY.release()
     br.threading.Thread(target=go, daemon=True).start()
@@ -1013,7 +1015,7 @@ def schedules_tick():
     上一拍还没做完就跳过这一拍。"""
     if tasks.quota_paused() or not br.SCH_BUSY.acquire(blocking=False): return
     def go():
-        try: [br.owner_dm("feishu", a) for a in sch.tick(tasks._me(), upgrading=br.upgrading())]
+        try: [br.owner_dm(br.channels.owner_default(), a) for a in sch.tick(tasks._me(), upgrading=br.upgrading())]
         except Exception: br.log.exception("schedules tick failed")
         finally: br.SCH_BUSY.release()
     br.start_locked(go, br.SCH_BUSY).join(float((br.CFG.get("schedules") or {}).get("tick_wait_s", 3)))
@@ -1024,4 +1026,4 @@ def freeze_tick():
     for act, t, why in tasks.freeze_tick():
         msg = {"冻结": f"内存紧，冻结了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。缓过来自动解冻。",
                "停掉": f"{tasks.ref(t)}（{t['title'][:30]}）{why}，按中断交回。"}.get(act, f"解冻了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。")
-        br.owner_dm(t["origin"].get("channel", "feishu"), msg)
+        br.owner_dm(br.channels.name_in(t["origin"]), msg)

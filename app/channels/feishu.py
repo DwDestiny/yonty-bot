@@ -5,14 +5,15 @@ Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post�
 Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
-        往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支
+        往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支。
+        按名字起 lark-cli 的只有本模块的 lark_cli 一处（实际起在 base.im_cli）：服务里的发送和不在服务里的看门狗（tell_owner_standalone）都经它
 """
 
 import json
 import secrets
 import time
 
-from .base import Caps, Channel, question_text
+from .base import Caps, Channel, question_text, im_cli
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
 # 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
@@ -28,6 +29,12 @@ ROSTER_FULL = 12      # 不超过这么多个时每人写全；再多就每人�
 CARD_BYTES = 25000    # 飞书卡片整体约 30KB 上限：拼出来超过这个数也改发文字
 TEXT_MAX = 2800       # 卡片里放文字的上限
 PERM_CARD_CHARS = 6000   # 权限卡片正文超过这个数发文字，主人要看得到全部
+
+
+def lark_cli(args, stdin=None, timeout=60):
+    """起一条真 lark-cli 命令，按名字起它的入口只有这里（实际起在 base.im_cli）：服务里的发送经 host 的 lark 转到这里，
+    服务不在时的看门狗（单独的进程，没有 bridge）也用它。"""
+    return im_cli("lark-cli", args, stdin, timeout)
 
 
 class FeishuChannel(Channel):
@@ -46,7 +53,21 @@ class FeishuChannel(Channel):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
     def loops(self):
-        return [getattr(self.host, "feishu_loop")] if getattr(self.host, "FEISHU_ON", False) else []
+        return [self.host.feishu_loop] if getattr(self.host, "FEISHU_ON", False) else []
+
+    def more_loops(self):
+        """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
+        host = self.host
+        if not getattr(host, "FEISHU_ON", False) or not getattr(host, "TASKS_ON", False): return []
+        return [host.feishu_task_loop] if ((getattr(host, "CFG", {}) or {}).get("feishu_tasks") or {}).get("enabled") else []
+
+    def extras(self):
+        """只飞书有的功能的常驻线程：旁听（不带停止事件）、卡片按钮回调、菜单点击。"""
+        host = self.host
+        if not getattr(host, "FEISHU_ON", False): return []
+        out = [(host.ambient_loop, False)] if host.AMB["enabled"] else []
+        if self.cfg.get("cards", True): out += [(host.card_loop, True), (host.menu_loop, True)]
+        return out
 
     def normalize(self, raw):
         if raw is None: return None
@@ -419,5 +440,10 @@ class FeishuChannel(Channel):
     def ext_menu(self):
         return True
 
-    def ext_heartbeat(self):
-        return True
+    @staticmethod
+    def tell_owner_standalone(cfg, msg):
+        """服务进程不在时提醒主人（定时器起的看门狗）：飞书能在服务外单独发，按主人的 open_id 发一条文字。没配主人返回 False；
+        发出去了（lark-cli 退出码 0）才返回 True：发不成返回 False，看门狗不记“提醒过”，去试另一个启用的渠道，都不成下一拍再试。"""
+        uid = (cfg or {}).get("owner_open_id")
+        if not uid: return False
+        return lark_cli(["im", "+messages-send", "--as", "bot", "--user-id", uid, "--text", msg]).returncode == 0

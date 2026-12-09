@@ -488,8 +488,8 @@ REGISTRY = (
      DEBT + '交接前让智能体写摘要，带它自己的全套工具（可能在沙箱里），没改'),
     ('P', 'app/bridge_ambient.py', 'cc_run', 'subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=br.WORKDIR',
      DEBT + '缓存检查的 Claude 单轮，带工具，它起的 Bash 留下；没改'),
-    ('P', 'app/bridge_channels.py', 'lark', 'subprocess.run(["lark-cli", *args]',
-     CLEAN + 'lark-cli 的一条客户端命令（发消息、调接口）'),
+    ('P', 'app/channels/base.py', 'im_cli', 'subprocess.run([exe, *args]',
+     CLEAN + 'IM 命令行的一条客户端命令（lark-cli、wecom-cli：发消息、调接口）；不在服务里的看门狗也经它'),
     ('P', 'app/bridge_turns.py', 'prime', 'subprocess.run(br.base_cmd() + br.chat_tier() + ["--session-id", sid]',
      DEBT + '新会话的固定开场白，Claude 带工具，它起的 Bash 留下；没改'),
     ('P', 'app/bridge_turns.py', 'compact_chat', 'subprocess.run(br.base_cmd() + br.chat_tier() + ["--resume", sid]',
@@ -512,8 +512,6 @@ REGISTRY = (
     ('P', 'app/review.py', 'fetch', 'f"+refs/heads/{b}:refs/remotes/origin/{b}', GIT),
     ('P', 'app/scheduler.py', 'probe', 'subprocess.run(lim + box + ["/bin/sh", "-c", sc["probe"]]',
      DEBT + '定时任务的健康探针（沙箱里 sh -c），超时只直接杀最外面一层；没改'),
-    ('P', 'app/scheduler.py', 'watchdog', 'subprocess.run(["lark-cli", "im", "+messages-send"',
-     CLEAN + 'lark-cli 发一条提醒'),
     ('P', 'app/skillhub.py', 'write_exclude_result', '"rev-parse", "--git-path", "info/exclude"', GIT),
     ('P', 'app/skillhub.py', 'git_link_clean', '"status", "--porcelain", "--", line', GIT),
     ('P', 'app/tasks.py', 'unit_show', 'subprocess.run(["systemctl", "--user", "show", unit',
@@ -535,7 +533,7 @@ REGISTRY = (
     ('P', 'app/upgrade.py', 'run_file', 'subprocess.run([sys.executable, "-m", "unittest", "discover"',
      DEBT + '升级前跑一个测试文件，测试进程还会起子进程，超时只杀 unittest 这一层；没改'),
 )
-BASELINE = {'W': 14, 'T': 5, 'L': 25, 'P': 32}
+BASELINE = {'W': 14, 'T': 5, 'L': 25, 'P': 31}
 DEBT_BASELINE = 15   # P 里明知会留后代、还没改的条数：修掉一条就调小
 DEBT_LOCK_BASELINE = 1   # L 里明知跨进程没锁、还没改的条数：修掉一条就调小
 

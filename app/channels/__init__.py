@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/by_key/owner_default/owner_channel/mention/owner_ref/enabled/start/text_of
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -9,11 +9,14 @@ Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/chann
 import threading
 
 from .base import Channel, Caps, question_text
-from .feishu import FeishuChannel
+from .feishu import FeishuChannel, lark_cli
 from .wecom import WecomChannel
 from .fake import FakeChannel
 
-CHANNELS = {"feishu": FeishuChannel, "wecom": WecomChannel, "fake": FakeChannel}   # 加一个 IM 就是加一行
+FEISHU, WECOM, FAKE = "feishu", "wecom", "fake"   # 渠道名只在登记表里写字面量：别处要用名字（配置键、底层传输所在的渠道）从这里取
+CHANNELS = {FEISHU: FeishuChannel, WECOM: WecomChannel, FAKE: FakeChannel}   # 加一个 IM 就是加一行
+
+DEFAULT_CHANNEL = FEISHU   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
 
 _HOST = None
 _CFG = {}
@@ -45,17 +48,36 @@ def get(name):
     return _OBJECTS[name]
 
 
-def of(d, default="feishu"):
+def of(d, default=None):
     """事件 / origin / requester 字典 → 渠道。没有 channel 字段时按今天的缺省取飞书。"""
-    return get((d or {}).get("channel") or default)
+    return get((d or {}).get("channel") or default or DEFAULT_CHANNEL)
+
+
+def name_in(d):
+    """一条记录（事件的 origin / requester、成员的身份）点名的渠道名：没写就是缺省渠道。只取名字、不查登记表，
+    存量记录里手写的、没登记的渠道名原样给回（和迁移前的 .get("channel", "feishu") 一样）。
+    不叫 name_of：那个名字留给成员的名字入口，写进字典会被成员引用的棘轮当成“存了名字”抓。"""
+    return (d or {}).get("channel") or DEFAULT_CHANNEL
+
+
+def has_ext(d, name):
+    """一条记录点名的渠道有没有某项扩展（只飞书有的功能）。没写渠道名的不算，没登记的渠道名也不算，都不抛错：和迁移前的“== 飞书”一样。"""
+    ch = known((d or {}).get("channel"))
+    return bool(ch and ch.ext(name))
 
 
 def by_key(key):
     """会话键 → 渠道：wx: 企微、fake: 假 IM；不带前缀的是飞书。"""
     key = key or ""
-    if key.startswith("wx:"): return get("wecom")
-    if key.startswith("fake:"): return get("fake")
-    return get("feishu")
+    if key.startswith("wx:"): return get(WECOM)
+    if key.startswith("fake:"): return get(FAKE)
+    return get(FEISHU)
+
+
+def label(name):
+    """渠道名 → 给人看的名字（飞书 / 企微）；没登记的名字返回空串。"""
+    ch = known(name)
+    return ch.label if ch else ""
 
 
 def known(name):
@@ -91,29 +113,50 @@ def owner_channel(preferred, tries=0):
     return cs[tries % len(cs)] if cs else None
 
 
+def _is_on(chans, name):
+    """实例配置里这个渠道开没开：飞书缺省开，其余缺省关（bridge 的 FEISHU_ON、WECOM.enabled 和依赖检查是同一个算法）。"""
+    return bool(((chans or {}).get(name) or {}).get("enabled", name == DEFAULT_CHANNEL))
+
+
 def enabled():
-    """实例配置里开了的渠道，顺序照配置；登记表里有而配置没写的排在后面。飞书缺省开，其余缺省关。"""
-    host = _host()
-    cfg = getattr(host, "CHANNELS", {}) or {}
+    """实例配置里开了的渠道，顺序照配置；登记表里有而配置没写的排在后面。开没开问 _is_on。"""
+    cfg = getattr(_host(), "CHANNELS", {}) or {}
     names = list(cfg)
     names += [n for n in CHANNELS if n not in names]
-    out = []
-    for name in names:
-        if name not in CHANNELS: continue
-        if (cfg.get(name) or {}).get("enabled", name == "feishu"):
-            out.append(get(name))
-    return out
+    return [get(name) for name in names if name in CHANNELS and _is_on(cfg, name)]
+
+
+def _on():
+    """开了的渠道名。假 IM 实例整个进程只走假传输：一个真渠道的线程都不起。"""
+    return set() if getattr(_host(), "FAKE_ON", False) else {ch.name for ch in enabled()}
+
+
+def loops():
+    """开了的渠道要起的收事件循环：先各渠道收消息的，再第二类的（飞书任务事件），都按登记表的顺序（不按配置里写的先后）。
+    启动日志写渠道、“一个渠道都没开”的检查都看它。"""
+    live = [get(name) for name in CHANNELS if name in _on()]
+    return [fn for ch in live for fn in ch.loops()] + [fn for ch in live for fn in ch.more_loops()]
 
 
 def start(stopping):
-    """起各开了的渠道声明的常驻线程。MR1 不把 main 换到这里；这个入口先给后续合并请求用。"""
+    """起各开了的渠道声明的常驻线程，替换 main() 里按渠道名逐个 if 的那段：先各渠道收事件的（带停止事件），
+    再只这个渠道有的功能（旁听、卡片回调、菜单；带不带停止事件由渠道说）。返回起了的线程。"""
     threads = []
-    for ch in enabled():
-        for fn in ch.loops():
-            t = threading.Thread(target=fn, args=(stopping,), daemon=True)
-            t.start()
-            threads.append(t)
+    def run(fn, args):
+        t = threading.Thread(target=fn, args=args, daemon=True)
+        t.start()
+        return t
+    threads += [run(fn, (stopping,)) for fn in loops()]
+    threads += [run(fn, (stopping,) if stop else ()) for ch in [get(name) for name in CHANNELS if name in _on()] for fn, stop in ch.extras()]
     return threads
+
+
+def tell_owner_standalone(cfg, msg):
+    """服务进程之外（定时器起的看门狗）提醒主人：不绑 bridge。按实例实际启用的渠道选（开没开问 _is_on，和 owner_default 同一规则：
+    飞书开着先飞书），不看配置里残留的 owner_open_id；照登记表的顺序问哪家启用的渠道能在服务外单独发，发成了（命令行退出码 0）才返回 True。
+    这家发不成（没配主人、退出码不是 0、输出坏）就试下一家启用的，都不成返回 False：看门狗不记“提醒过”，下一拍再试。"""
+    chans = (cfg or {}).get("channels") or {}
+    return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS if _is_on(chans, name))
 
 
 def text_of(q):

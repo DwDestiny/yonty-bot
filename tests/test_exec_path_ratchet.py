@@ -482,8 +482,8 @@ LEGACY = {
     ('app/agents.py', 'Devin.usage', 'spawn', 'self.bin()'): (1, BIN),
     ('app/agents.py', 'summary', 'spawn', 'cmd'): (1, WRAP + '：智能体的命令由适配器的 command() 拼，别家是 bin() 的真实路径，Claude ' + CLAUDE),
     ('app/bridge_ambient.py', 'cc_run', 'spawn', 'cmd'): (1, WRAP + '：两处调用都是 br.base_cmd()；' + CLAUDE),
-    ('app/bridge_channels.py', 'lark', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/bridge_channels.py', 'wecom_loop', 'spawn', 'node'): (1, BY_NAME),
+    ('app/channels/base.py', 'im_cli', 'spawn', 'exe'): (1, WRAP + '；同一个入口两种调用：feishu.lark_cli 给字面量 lark-cli（服务里的发送和不在服务里的看门狗），wecom.wecom_cli 给字面量 wecom-cli（只有不在服务里的看门狗）；' + BY_NAME),
     ('app/bridge_channels.py', 'feishu_loop', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/bridge_channels.py', 'feishu_task_loop', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/bridge_perms.py', 'event_loop', 'spawn', 'lark-cli'): (1, BY_NAME),
@@ -507,7 +507,6 @@ LEGACY = {
     ('app/review.py', 'fetch', 'spawn', 'git'): (2, BY_NAME),
     ('app/scheduler.py', 'probe', 'which', 'shutil.which("prlimit")'): (2, '同一行两处：查到就拿来当 prlimit 的路径起（下一处）；PATH 带相对项时会认工作区里的假程序。存量，没改'),
     ('app/scheduler.py', 'probe', 'spawn', 'lim'): (1, 'lim 的头是上一处查到的 prlimit；没有 prlimit 时 lim 是空列表，头是 box 的（' + BWRAP + '），box 也是空列表时是 /bin/sh'),
-    ('app/scheduler.py', 'watchdog', 'spawn', 'lark-cli'): (1, BY_NAME),
     ('app/skillhub.py', 'write_exclude_result', 'spawn', 'git'): (1, BY_NAME),
     ('app/skillhub.py', 'git_link_clean', 'spawn', 'git'): (1, BY_NAME),
     ('app/tasks.py', '<module>', 'path', 'os.environ.get("PATH", "")'): (2, '不是查程序：看机器人用的 Claude 目录在不在 PATH 里，好把它排到最前'),
@@ -549,7 +548,7 @@ LEGACY = {
     ('app/upgrade.py', 'sh', 'spawn', 'cmd'): (1, WRAP + '：调用方按名字起 git，另有两处是 sys.executable'),
     ('app/upgrade.py', 'missing_deps', 'which', 'shutil.which'): (1, '依赖检查只问装没装，不起程序'),
 }
-COUNT = 87   # 登记的总处数，等于 LEGACY 里处数的和。只许减
+COUNT = 86   # 登记的总处数，等于 LEGACY 里处数的和。只许减
 
 
 class ScannerRulesTest(unittest.TestCase):

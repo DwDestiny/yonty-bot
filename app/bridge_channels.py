@@ -19,7 +19,7 @@ def lark(args, stdin=None, timeout=60):
     if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     if br.FAKE_ON:
         return subprocess.CompletedProcess(args, 1, "", getattr(br, "CHANNELS_PROBLEM", ""))   # 半开的假实例失败关闭：真 lark-cli 一次不起
-    r = subprocess.run(["lark-cli", *args], input=stdin, capture_output=True, text=True, timeout=timeout)
+    r = br.channels.lark_cli(args, stdin=stdin, timeout=timeout)   # 起真 lark-cli 的只有渠道层那一处
     if r.returncode != 0:
         br.log.warning("lark-cli %s failed: %s", args[:3], (r.stdout + r.stderr)[-500:])
     return r
@@ -92,11 +92,11 @@ def wecom_send(cmd):
     with br.wecom_lock:
         p = br.wecom_proc
         if not p or p.poll() is not None:
-            br.log.warning("wecom gateway not running, drop %s", cmd.get("op")); return False
+            br.log.warning("gateway not running, drop %s", cmd.get("op")); return False
         try:
             p.stdin.write(json.dumps(cmd, ensure_ascii=False) + "\n"); p.stdin.flush()
         except Exception as e:
-            br.log.warning("wecom send failed: %s", e); return False
+            br.log.warning("gateway send failed: %s", e); return False
     return True   # 交给网关了；真正发没发出去看日志 wecom sent 行
 
 
@@ -126,7 +126,7 @@ def wecom_event(raw):
         files = moved
     q = raw.get("quote") or {}
     quoted = {"content": q.get("text") or f"[{q.get('msgtype')}]", "sender": {}, "create_time": ""} if q else None
-    return {"channel": "wecom", "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",
+    return {"channel": br.channels.WECOM, "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",
             "chat_id": raw.get("chatid") if group else uid, "sender_id": uid,
             "sender_name": br.OWNER_NAME if br.WECOM["owner_userid"] and uid == br.WECOM["owner_userid"] else uid,
             "sender_type": "user", "content": text, "message_type": raw.get("msgtype"), "create_time": str(t),
@@ -155,15 +155,15 @@ def wecom_loop(stopping):
         for line in p.stdout:
             try: raw = json.loads(line)
             except Exception: continue
-            if raw.get("type") == "ready": br.log.info("wecom ready")
+            if raw.get("type") == "ready": br.log.info("gateway ready")
             elif raw.get("type") == "sent":
                 try: br.wecom_sent(raw)
-                except Exception: br.log.exception("bad wecom sent: %s", line[:300])
+                except Exception: br.log.exception("bad gateway sent: %s", line[:300])
             elif raw.get("type") == "message":
                 try: br.dispatch(br.wecom_event(raw))
-                except Exception: br.log.exception("bad wecom event: %s", line[:300])
+                except Exception: br.log.exception("bad gateway event: %s", line[:300])
         rc = p.wait()
-        br.log.warning("wecom gateway exited rc=%s", rc)
+        br.log.warning("gateway exited rc=%s", rc)
         stopping.wait(300 if rc == 3 else 10)
 
 
@@ -177,7 +177,7 @@ def feishu_loop(stopping):
         for line in p.stdout:
             line = line.strip()
             if not line: continue
-            try: br.dispatch(dict(json.loads(line), channel="feishu"))
+            try: br.dispatch(dict(json.loads(line), channel=br.channels.FEISHU))
             except Exception: br.log.exception("bad event: %s", line[:300])
         rc = p.wait()
         br.log.warning("lark-cli exited rc=%s", rc)
@@ -202,7 +202,7 @@ def ftask_post(chat, body, key):
 
 
 def ftask_submit(guid, mid, chat, text):
-    ev = {"channel": "feishu", "message_id": mid, "chat_id": chat, "chat_type": "p2p", "sender_id": br.OWNER_OPEN_ID, "sender_type": "user", "sender_name": br.OWNER_NAME,
+    ev = {"channel": br.channels.FEISHU, "message_id": mid, "chat_id": chat, "chat_type": "p2p", "sender_id": br.OWNER_OPEN_ID, "sender_type": "user", "sender_name": br.OWNER_NAME,
           "content": text, "create_time": str(int(time.time() * 1000)), "ftask": guid, "no_route": True}
     br.enqueue(br.session_key(ev), ev)
 
@@ -322,18 +322,19 @@ def ftask_loop(stopping):
     """单独一个线程写飞书：网络慢不拖住任务调度。"""
     while not stopping.wait(5):
         try: br.ftask_tick()
-        except Exception: br.log.exception("feishu task sync failed")
+        except Exception: br.log.exception("task sync failed")
 
 
 def feishu_task_loop(stopping):
     """注册成任务智能体，收任务事件。权限没开通就每 10 分钟再试，开通了不用重启。"""
-    ft, last = br._mod("feishu_tasks").FeishuTasks(br.lark, br.OWNER_OPEN_ID, os.path.join(br.STATE, "feishu_tasks.json"), br.save, br.log, br.ftask_notify, br.ftask_submit, br.ftask_post), ""
+    ft, last = br._mod("feishu_tasks").FeishuTasks(br.lark, br.OWNER_OPEN_ID, os.path.join(br.STATE, "feishu_tasks.json"), br.save, br.log, br.ftask_notify, br.ftask_submit, br.ftask_post,
+                                                        lambda o: br.channels.has_ext(o, "task_sync")), ""   # 任务的来源在同步飞书任务的渠道上（渠道扩展）才往它的会话发
     br.threading.Thread(target=br.ftask_loop, args=(stopping,), daemon=True).start()
     while not stopping.is_set():
         try: ft.register()
         except Exception as e:
             why = re.sub(r"\d{6,}\w*", "", str(e))
-            if why != last: br.log.warning("feishu tasks not ready: %s", str(e)[:300]); last = why
+            if why != last: br.log.warning("tasks not ready: %s", str(e)[:300]); last = why
             stopping.wait(600); continue
         br.FT = ft
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
@@ -343,5 +344,5 @@ def feishu_task_loop(stopping):
             if not line.strip(): continue
             try: ft.on_event(json.loads(line))
             except Exception: br.log.exception("bad task event: %s", line[:300])
-        br.log.warning("feishu task events exited rc=%s", p.wait())
+        br.log.warning("task events exited rc=%s", p.wait())
         stopping.wait(120)

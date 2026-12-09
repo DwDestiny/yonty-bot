@@ -53,6 +53,7 @@ def is_chat_task(t):
 TASK_STATUSES = ("pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
+DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：和桥上 channels.DEFAULT_CHANNEL 是同一个值，不看飞书开没开
 # 派活时主控按活儿挑模型和思考档；不在名单里的值忽略，走全局默认
 MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -419,7 +420,7 @@ def mcp_status(init):
     """init 事件里的 MCP 服务器状态：{名字: connected/pending/failed...}。"""
     return {s.get("name"): s.get("status") for s in (init.get("mcp_servers") or [])}
 
-def hook_env(owner, private, chat_id, channel="feishu", task_id=None):
+def hook_env(owner, private, chat_id, channel=DEFAULT_CHANNEL, task_id=None):
     env = dict(os.environ, FCB="1", FCB_CONFIG=CFG_PATH, FCB_OWNER="1" if owner else "0",
                FCB_PRIVATE="1" if private else "0", FCB_CHAT_ID=chat_id, FCB_CHANNEL=channel)
     if not private:   # 非主人私聊：不读不写自动记忆

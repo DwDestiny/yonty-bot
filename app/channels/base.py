@@ -1,13 +1,15 @@
 """渠道层的中立模型、能力表和 Channel 基类。
 
 Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
-Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现）
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问的默认实现；ext 问渠道扩展）、im_cli
 Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
-        发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象
+        发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象。
+        起真 IM 命令行（lark-cli、wecom-cli）的只有 im_cli 一处：各渠道模块的 lark_cli、wecom_cli 经它，不在服务里的看门狗用得上
 """
 
 from dataclasses import dataclass, replace
 import json
+import subprocess
 
 # 三个模型都是字典。这里只登记字段，不把字典包成类。
 MESSAGE_REQUIRED = (
@@ -47,6 +49,12 @@ def identity_missing(who):
 
 def question_missing(q):
     return missing_fields(q, QUESTION_REQUIRED)
+
+
+def im_cli(exe, args, stdin=None, timeout=60):
+    """起一条真 IM 命令行的命令，全仓只在这里按名字起它们来发消息、调接口。程序由渠道模块的入口给
+    （feishu.lark_cli 给 lark-cli，wecom.wecom_cli 给 wecom-cli）；服务不在时的看门狗（单独的进程，没有 bridge）也经它。"""
+    return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
 @dataclass
@@ -112,6 +120,15 @@ class Channel:
 
     # 生命周期
     def loops(self):
+        """收事件的常驻线程：main() 统一起，每个带停止事件 (stopping,)。不起的渠道返回空。"""
+        return []
+
+    def more_loops(self):
+        """这个渠道第二类收事件的常驻线程（开了才有），各渠道的收消息线程都起了以后再起。默认没有。"""
+        return []
+
+    def extras(self):
+        """只这个渠道有的功能的常驻线程：每项 (函数, 带不带停止事件)。核心只问有没有，不按渠道名分支。"""
         return []
 
     # 收
@@ -163,6 +180,16 @@ class Channel:
 
     def hook_channel(self):
         return self.name
+
+    @staticmethod
+    def tell_owner_standalone(cfg, msg):
+        """服务进程不在时（定时器起的看门狗）能不能单独提醒主人：默认不能，这个渠道只能在服务进程里发。能的渠道自己改写。"""
+        return False
+
+    def ext(self, name):
+        """这个渠道有没有某项扩展（只飞书有的功能：ambient 旁听、task_sync 飞书任务和看板、menu 菜单、heartbeat 心跳）。
+        核心只问有没有、拿到就用，不按渠道名分支；没有的渠道返回 None。"""
+        return getattr(self, "ext_" + name, None)
 
     def owns(self, identity):
         """这个身份是不是这个渠道上的：只比较登记表键，不展开成渠道名分支。"""

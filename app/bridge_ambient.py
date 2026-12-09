@@ -181,7 +181,7 @@ def ambient_judge(chat_id, msgs):
         with open(tasks.RULES, encoding="utf-8") as f: m_ = re.search(r"^#+[^\n]*群聊旁听.*?(?=^#+ |\Z)", f.read(), re.S | re.M)
         if m_: dc["rule"] = m_.group(0)[:3000]
     except OSError: pass
-    def go(): box["r"] = dm.decide("ambient", facts, ["叫醒", "不用"], dc, lambda x: br.owner_dm("feishu", x))
+    def go(): box["r"] = dm.decide("ambient", facts, ["叫醒", "不用"], dc, lambda x: br.owner_dm(br.channels.owner_default(), x))
     box["th"] = br.threading.Thread(target=go, daemon=True); box["th"].start()
     return box, dc
 

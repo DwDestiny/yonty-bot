@@ -152,7 +152,7 @@ def compact_task(tid, head=False):
         o = t["origin"]
         box = tk.sandbox(t)   # 定时运行的会话压缩也在沙箱里：Claude 一启动就会在工作树里跑 git、读项目设置
         if box is None: tk.decide("没压缩", task=tk.ref(t), why=f"沙箱没搭成：{tk.box_why(t)}"); return
-        env = tk.run_env(t) if t.get("schedule") else tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel", "feishu"), tid)
+        env = tk.run_env(t) if t.get("schedule") else tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, tid)
         r = subprocess.run(box + cmd, input=tk.COMPACT_KEEP, capture_output=True, text=True, timeout=900, cwd=t["worktree"],
                            env=dict(env, **tk.advisor_env(t)))
         out = json.loads(r.stdout or "{}")
@@ -511,7 +511,7 @@ def run_accept(tid):
               + f"\n你的角色：{r['name']}。\n{r['body']}\n\n任务书：\n{t['brief']}")
     cmd = ag.accept_command(tk._me(), a, sid, max(0.5, (t.get("budget") or tk.T["budget_default"]) * 0.3))
     o = t["origin"]
-    env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel", "feishu"), tid)
+    env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, tid)
     final = None
     with fsio.opened(os.path.join(tk.tdir(tid), "stream.log")) as raw:
         p = subprocess.Popen(cmd, cwd=wt, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=raw)
@@ -735,7 +735,7 @@ def _mod_team():
 def run_env(t):
     """任务这一轮的环境：钩子按它判断。定时任务的一次运行按同事权限跑，范围文件交给钩子和沙箱（方案 6.6）。"""
     o = t["origin"]
-    env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel", "feishu"), t["id"])
+    env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
     elif t.get("member") and t.get("scope"): env.update(FCB_SCOPE=t["scope"])   # 带权限的成员：聊天派的活也按成员的范围拦工具（4.0）
