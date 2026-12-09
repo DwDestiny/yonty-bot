@@ -879,7 +879,7 @@ def with_retry(ev, key, result, redo, follow=True):
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
     ev, notes = dict(ev, handed=set(), made=0, ctl_done={}, ctl_try=-1), []
     for i in range(3):
-        errs, ev["handed_before"] = [], frozenset(ev["handed"])
+        errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
         if follow: errs.extend(br.unmarked_release(ev, result))
         if not errs: break

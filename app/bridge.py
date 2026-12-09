@@ -357,7 +357,7 @@ if {"max_running", "memory_max"} & set(CFG.get("tasks", {})):
 HEAD_RE = re.compile(r"^\s*(?:<@[^>]*>\s*)?\[(\S+) · \S+ · q(\d+)\]")
 
 
-HANDED = set()   # 已经转交过的（这一轮的幂等键, 项目）
+HANDED = set()   # 已经转交过的（这一轮的幂等键, 成员, 协调留言摘要）
 
 
 DL_INFLIGHT = set()   # 这个进程交给会话、还没处理完的投递；重启后不在这里的 handing 记录重新送

@@ -391,13 +391,13 @@ def handover(ev, result, errs=None):
             if not m and proj not in tasks.members.all_projects(tk): bad.append(f"转交 {what} 没成：没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"); continue   # 写错的项目名不说成“没有负责人”
             if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): bad.append(f"转交 {what} 没成：{g}"); continue
         if not m or m.get("status") != "active": bad.append(f"转交 {what} 没成：{tasks.members.missing(tk, to)}" if to else f"转交 {what} 没成：没有项目 {proj}"); continue
-        name, idem0 = m["name"], r.get("idem") or ev.get("idem")
-        if (idem0 or "") and (idem0, name) in br.HANDED: continue   # 投递那一轮重送：转过的不再转
-        if idem0: br.HANDED.add((idem0, name))
-        if name in ev.get("handed_before", ()): continue   # 退回重写时又写了一遍，前面已经转过
-        if "handed" in ev: ev["handed"].add(name)
+        mid = ev.get("message_id")
+        name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
+        memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]
+        hand_key = (idem0, name, memo_h)
+        if (idem0 or "") and hand_key in br.HANDED: continue   # 同一轮重送同一条转交：转过的不再转；留言内容不同是另一条
         shown = tasks.members.display(m)
-        info, mid, t2 = br.member_info(ev), ev.get("message_id"), None
+        info, t2 = br.member_info(ev), None
         if mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip():   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
@@ -410,11 +410,14 @@ def handover(ev, result, errs=None):
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
             br.cc_note(shown, "主控转交", text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
-            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or time.time()}-{name}")
+            try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id=""), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}")
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)
-        elif t2 is None: bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）")
+        elif t2 is None:
+            bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
+        if idem0: br.HANDED.add(hand_key)
+        if "handed" in ev: ev["handed"].add(name)
     if budget_notes: result += "\n" + "\n".join(dict.fromkeys(budget_notes))
     if errs is not None: errs.extend(bad)
     elif bad: result += "\n\n" + "\n".join(f"（{x}。）" for x in bad)
