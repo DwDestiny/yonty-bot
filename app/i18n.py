@@ -909,6 +909,7 @@ TEXT = {
     "fold.more_cmd": {"zh": "…还有 {n} 行，{cmd} 看全部", "en": "… {n} more line; see all with {cmd}"},
     "fold.mores_cmd": {"zh": "…还有 {n} 行，{cmd} 看全部", "en": "… {n} more lines; see all with {cmd}"},
     "status.unknown": {"zh": "状态未知", "en": "unknown state"},
+    "status.perfective": {"zh": "已", "en": ""},
     "path.instance": {"zh": "实例", "en": "instance"},
     "path.worktree": {"zh": "任务工作树", "en": "task worktree"},
     "path.workdir": {"zh": "工作目录", "en": "work directory"},

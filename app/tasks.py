@@ -83,6 +83,12 @@ platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查�
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
+
+def ended_label(status):
+    """嵌进“已经……”句式里的任务状态词：状态标签本身的完成态前缀去掉，免得拼成“已已”。"""
+    x, done = LABEL.get(status, status), i18n.tr(LANG, "status.perfective")
+    return x[len(done):] if done and x.startswith(done) else x
+
 def tr(key, **kw): return i18n.tr(LANG, key, **kw)
 
 def hook_matcher_hit(matcher, tool="Bash"):

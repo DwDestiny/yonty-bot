@@ -139,6 +139,8 @@ class Cmds(Harness):
         chats = [t for t in self.t.all_tasks() if t.get('chat')]
         self.assertEqual(len(chats), 2)
         self.assertFalse(self.t.inbox_items(target['id'])[0].get('moved'))
+        refusal = self.b.task_follow(self.e.ev('接着做'), self.t.load(x['id']), '接着做')
+        self.assertIn('已经取消', refusal); self.assertNotIn('已已取消', refusal)
 
     def test_handoff_memo_is_never_parsed(self):
         """备注里写着像标记的行，也只是备注：不派活、不转交给别的项目。"""

@@ -79,7 +79,7 @@ def watch_fire(w, name, info, body):
     t = tasks.load(w["task"])
     if not t or t["status"] in ("cancelled", "rejected", "expired"):
         wh.set_status(br.ROOT, w["ref"], "stopped")
-        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.LABEL.get(t['status'], t['status'])}，先停了这条。要接着盯，换个任务重挂。")
+        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.ended_label(t['status'])}，先停了这条。要接着盯，换个任务重挂。")
         return
     idem = f"wh:{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
@@ -102,7 +102,7 @@ def watch_command(do, task="", source="", match="", note=""):
     if source not in br.WH["sources"]: return False, f"没有来源 {source}：现在有 {'、'.join(br.WH['sources']) or '（还没有，用 tasks.py hook --do add 提）'}"
     t, cands = tasks.resolve(task)
     if not t: return False, br.ambiguous(task, cands) if len(cands) > 1 else f"没有 {task} 这个任务"
-    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.LABEL.get(t['status'])}"
+    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.ended_label(t['status'])}"
     w = wh.add(br.ROOT, t.get("project") or "w", source, t["id"], match, note, br.OWNER_NAME)
     return True, f"{w['ref']} 挂上了：{source} 来了事件" + (f"（含“{match}”）" if match else "") + f"就交给 {tasks.ref(t)}，照它原来的权限办。" + ("" if br.WH.get("listen") else "注意：webhook.listen 还没配，服务没在收。")
 
@@ -364,7 +364,7 @@ def answer(ev, rid):
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
     base = (f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
-            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.LABEL.get(st, st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
+            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.ended_label(st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
     note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
