@@ -302,7 +302,7 @@ class InboxClassesTest(Base):
 class RedoTest(Base):
     """句 6、7、10、15：重做工作节点。【E3、E12、T6、T8】"""
 
-    def test_redo_copies_the_node_shape_supersedes_the_old_one_and_uses_no_model(self):
+    def test_redo_copies_the_node_shape_supersedes_the_replaced_one_and_uses_no_model(self):
         """句 6、15：重做出来的新节点树位置、标题、任务书、验证、角色、成员都和旧的一样；旧节点只多 superseded_by；从命令到排上没有多起模型。"""
         root, node = self.command_order_fixture()
         node = self.finish(node)
@@ -450,7 +450,7 @@ class ReassignTest(Base):
         for k in before:
             if k not in ('member', 'updated'): self.assertEqual(after.get(k), before.get(k), k)
 
-    def test_started_task_reassign_stops_the_old_node_and_starts_a_new_one_for_the_new_member(self):
+    def test_started_task_reassign_stops_the_replaced_node_and_starts_a_new_one_for_the_new_member(self):
         """句 12 后半：开了工的：旧节点停下，新节点给 Y，带的和重做一样。Y 不在岗、不是这个项目的：拒。"""
         self.add_member(SUB)
         root, node = self.command_order_fixture()
