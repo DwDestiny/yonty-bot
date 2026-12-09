@@ -509,12 +509,20 @@ def create(tk, rec, name, auto=False, key=""):
 
 def patch(tk, key, **fields):
     """在状态锁里改一个成员的几个字段。没有这个成员返回 None，否则返回改后的记录。"""
+    return patch_agent(tk, key, **fields)[0]
+
+
+def patch_agent(tk, key, **fields):
+    """跟 patch 一样在状态锁里改，另外返回锁里改之前那一刻的智能体（成员不在返回 (None, "")）。
+    换智能体要不要写交接按它判，不按调用方在锁外读到的：两个请求同时把同一家智能体写给同一个成员、都先读到了旧的那家时，
+    只有真改掉的那一个前后不同，交接不会写重。"""
     with _lock(tk):
         d = load(tk); m = at(d, key)
-        if m is None: return None
+        if m is None: return None, ""
+        before = m.get("agent") or "claude"
         if fields.get("perms"): fields = dict(fields, perms_at=time.time())
         m.update(fields); save(tk, d)
-    return m
+    return m, before
 
 
 @contextlib.contextmanager
@@ -1508,14 +1516,14 @@ def bind_line(tk, m, line, kind, goal=""):
 def agent_switch_note(tk, m, before):
     """成员的智能体换了（member --do set --agent、主人的 /model）：新会话看不到换之前的对话。给这个成员的留言箱写一条交接：
     几点起从哪家换成哪家、换之前的对话用 tasks.py history 查、最近几件任务的编号。留言在下一次开工的提示里带上（tasks_run.mail_prompt），带过一次就不再带。
-    没换（前后是同一家）不写。返回留言编号，没写返回 0。"""
+    没换（前后是同一家）不写。同一次换（这个成员、这两家、这一刻）只放一条：几个请求并发改同一个成员时不会写重。返回留言编号，没写返回 0。"""
     after = m.get("agent") or "claude"
     if before == after: return 0
     recent = sorted((x for x in tk.all_tasks() if x.get("member") == m["name"]), key=lambda x: x.get("created") or 0, reverse=True)[:5]
     label = lambda n: getattr(tk.agents.AGENTS.get(n), "label", None) or ("Claude" if n == "claude" else str(n))
     text = tk.tr("member.switch_note", at=tk.tzfmt("%m-%d %H:%M"), old=label(before), new=label(after),
                  refs="、".join(tk.ref(x) for x in recent) or tk.tr("member.switch_note_none"))
-    return mail_add(tk, m["name"], tk.tr("member.switch_note_who"), text, idem=f"agent-switch:{m.get('updated')}")
+    return mail_add(tk, m["name"], tk.tr("member.switch_note_who"), text, idem=f"agent-switch:{m['name']}:{before}>{after}:{m.get('updated') or time.time()}")
 
 
 def set_model_owner(tk, name, agent, model, effort=""):
@@ -1551,10 +1559,10 @@ def set_model_owner(tk, name, agent, model, effort=""):
         ch = {"agent": ag, "agent_req": ag, "model": want, "effort": eff, "model_owner": True}
         if why := _rules_refusal(tk, ag, dict(m, **ch)): return False, why   # 按改完后的那份档案核对：装不下就不换，回了“定下了”它下一轮也开不了工
         label_after = f"{info['label']} · {want}" + (f" · {eff}" if eff else "")
-    cur = patch(tk, m["name"], **ch, updated=time.time())
+    cur, was = patch_agent(tk, m["name"], **ch, updated=time.time())
     if not cur or cur.get("status") != "active": return False, missing(tk, name)
     tk.decide("主人定成员模型", member=m["name"], agent=ag, model=want, by="主人斜杠命令")
-    agent_switch_note(tk, cur, m.get("agent") or "claude")
+    agent_switch_note(tk, cur, was)
     return True, f"成员 {display(cur)} 定下了 {label_after}。这条是主人本人发的斜杠命令，服务直接改了档案。"
 
 
@@ -1566,7 +1574,7 @@ def set_(tk, req, ctx):
     caller = (ctx.get("caller") or "").strip()
     cm = get(tk, caller) if caller else None
     if caller and not (can_lead(tk, cm) and in_scope(tk, caller, m["name"])): return False, f"{display(m)} 不是你的下级（只能改自己建的下级和它们的下级）"
-    before, ch, notes = m.get("agent") or "claude", {}, []   # 换之前的智能体：换了要给成员写交接
+    ch, notes = {}, []
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, "Agent 只能是 " + agent_names(tk)
@@ -1616,9 +1624,10 @@ def set_(tk, req, ctx):
     if not ch: return False, "没写要改什么"
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
     if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
-    m = patch(tk, m["name"], **ch, updated=time.time()) or m
+    cur, was = patch_agent(tk, m["name"], **ch, updated=time.time())   # 换之前是哪家以锁里读到的为准（并发时调用方读到的可能是旧的）
+    m = cur or m
     tk.decide("改成员", member=m["name"], fields=",".join(ch), by=ctx.get("by", ""))
-    agent_switch_note(tk, m, before)
+    agent_switch_note(tk, m, was)
     if "perms" in ch:
         msg = tk.tr("members.set.done", name=display(m), fields="、".join(ch))
         live = [k for k in LIVE_SCOPE_KEYS if req.get(k)]

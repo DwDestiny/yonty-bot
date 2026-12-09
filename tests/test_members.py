@@ -1430,6 +1430,33 @@ class AgentSwitchNoteTest(Base):
         self.assertTrue(unread := self.M.mail_unread(self.me, m['name']))
         self.assertTrue(unread[0]['text'].endswith('你最近的任务：（还没有）'), unread[0]['text'])
 
+    def test_racing_switches_write_one_note(self):
+        """审查打回：两个 member set --agent 同时到，都先读到旧智能体再先后落盘，同一次换写过两条交接。
+        换之前是哪家以锁里读到的为准：只有真改掉的那一个写，另一个人家已经是这家了，不写。"""
+        m = self.add('Max', template='调研', line='X运营', kind='常驻')
+        orig, gate, hits = self.M.patch_agent, threading.Barrier(2), []
+        def synced(tk, key, **fields):
+            if fields.get('agent') == 'agy': gate.wait(10)   # 只同步时序：两个请求都读完了档案才落盘
+            return orig(tk, key, **fields)
+        self.M.patch_agent = synced
+        try:
+            out = []
+            def worker():
+                try: out.append(self.cmd('member', do='set', name='Max', agent='agy'))
+                except Exception as x: out.append(('exception', type(x).__name__))
+            ts = [threading.Thread(target=worker) for _ in range(2)]
+            for x in ts: x.start()
+            for x in ts: x.join(30)
+        finally:
+            self.M.patch_agent = orig
+        self.assertEqual([x[0] for x in out], [True, True], out)
+        self.assertEqual(self.M.get(self.me, 'Max').get('agent'), 'agy')
+        unread = self.M.mail_unread(self.me, m['name'])
+        self.assertEqual(len(unread), 1, [x['text'] for x in unread])
+        self.assertIn('换成 ' + self.t.agents.AGENTS['agy'].label, unread[0]['text'])
+        ok, msg = self.cmd('member', do='set', name='Max', agent='claude'); self.assertTrue(ok, msg)
+        self.assertEqual(len(self.M.mail_unread(self.me, m['name'])), 2, '真再换一次：另写一条')
+
 
 if __name__ == '__main__':
     unittest.main()
