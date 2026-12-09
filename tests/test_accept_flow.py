@@ -127,6 +127,26 @@ if os.environ.get("FAKE_LARK_IDS"):
 print(json.dumps(out, ensure_ascii=False))
 '''
 
+# 假 wecom-cli 的真身：同样是 npm 全局装的包（@wecom/cli）里的程序，布局同上、同一个辅助函数装。行为跟别的假命令一样：记下调用、回 {}；
+# 一样先读真身旁边的 package.json。要它答别的（看门狗测试要 sessions list）就换掉包里的这个程序文件（Inst.wecom_exe）。
+NPM_WECOM = r'''#!/usr/bin/env python3
+import json, os, sys
+here = os.path.realpath(__file__)
+pkg = os.path.dirname(os.path.dirname(here))
+try: meta = json.load(open(os.path.join(pkg, "package.json")))
+except OSError:
+    sys.stderr.write("wecom-cli: cannot load package.json beside the program (%s)\n" % pkg); sys.exit(127)
+a = sys.argv[1:]
+stdin = ""
+if "-" in a:
+    try: stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+    except (OSError, ValueError, AttributeError): stdin = ""
+log = os.environ.get("FAKE_LOG_" + os.path.basename(sys.argv[0]).replace("-", "_"))
+if log:
+    with open(log, "a") as f: f.write(json.dumps({"argv": a, "stdin": stdin, "version": meta.get("version")}, ensure_ascii=False) + "\n")
+print("{}")
+'''
+
 
 def npm_global(home, scope, name, bins, body):
     """照 npm install -g 的布局装一个假包：<home>/.local/lib/node_modules/<scope>/<name>/ 里放 package.json（name、version、bin）和程序文件
@@ -201,7 +221,7 @@ def seed_lead(t, repo, name='负责人'):
 
 
 class Inst:
-    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli 都是假的。"""
+    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli、wecom-cli 都是假的（两个命令行是 npm 安装形态）。"""
 
     def __init__(self, test, cfg_patch=None, lead=True, before_start=None, welcomed=True):
         self.test = test
@@ -233,10 +253,12 @@ class Inst:
         # 假命令
         self.bin = base / 'bin'; self.bin.mkdir()
         (self.bin / 'claude').write_text(FAKE_CLAUDE)
-        for n in ('systemd-run', 'systemctl', 'wecom-cli', 'journalctl'):
+        for n in ('systemd-run', 'systemctl', 'journalctl'):
             (self.bin / n).write_text(RECORDER)
-        # lark-cli 不再是 bin 目录里的一个脚本：线上是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
+        # lark-cli、wecom-cli 不再是 bin 目录里的脚本：线上都是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
         self.npm_bin = npm_global(self.home, '@larksuite', 'cli', {'lark-cli': 'bin/lark-cli.js'}, NPM_LARK)
+        self.wecom_exe = self.home / '.local' / 'lib' / 'node_modules' / '@wecom' / 'cli' / 'bin' / 'wecom-cli.js'   # 假 wecom-cli 的真身（软链指过来的那个文件）
+        npm_global(self.home, '@wecom', 'cli', {'wecom-cli': 'bin/wecom-cli.js'}, NPM_WECOM)
         import shutil as _sh
         for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
             src = _sh.which(n)

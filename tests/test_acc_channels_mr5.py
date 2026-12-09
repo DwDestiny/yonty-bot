@@ -245,7 +245,7 @@ elif a[:2] == ['identity', 'whoami']:
 else:
     print('{}')
 '''
-        f = e.bin / 'wecom-cli'
+        f = e.wecom_exe   # npm 安装形态：PATH 里的 wecom-cli 是软链，换掉它指过去的那个程序
         f.write_text(script, encoding='utf-8'); f.chmod(0o755)
 
     def wecom_cli_calls(self, e):

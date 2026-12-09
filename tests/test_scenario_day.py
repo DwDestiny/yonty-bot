@@ -1,7 +1,7 @@
 """场景回放测试（“自动党的一天”）：从主人视角把真实用法一条条走一遍。每条是一段完整对话 + 后台节拍 + 任务真跑，断言主人在 IM 里看到的内容。
 
 Input: test_ops_cmds.Harness 的临时实例（scaffold 生成；主控的台词经套接字交命令、命令在这一轮里真的跑）；智能体是假 Claude（任务真跑：开工、交回）；
-        IM 边界是 npm 安装形态的假 lark-cli（test_accept_flow.NPM_LARK）：服务真的按 PATH 去起它，主人看到什么从它的调用记录里读；沙箱是真 bwrap
+        IM 边界是 npm 安装形态的假 lark-cli、假 wecom-cli（test_accept_flow.NPM_LARK、NPM_WECOM）：服务真的按 PATH 去起它，主人看到什么从它的调用记录里读；沙箱是真 bwrap
 Output: unittest 结果
 Pos: tests/ 下的行为测试，发版门槛。近 4 天 8 次发版、测试全绿、上线接连出事，根因是验收只对约定、夹具形状和线上不一样（假 lark-cli 是固定目录脚本，
         真的是 npm 软链进 node_modules）、没有端到端场景。这里的每条开头写它来自哪次线上事故或哪个真实用法；只走公开入口（主人的消息、后台节拍、
@@ -124,6 +124,7 @@ class Day(Im, OC.Harness):   # Im 排在前面：老底座自己的 say 不盖�
         # 约束自检：PATH 里能找到的 claude 只有夹具的假程序；lark-cli 是软链
         self.assertEqual(os.path.realpath(shutil.which('claude')), os.path.realpath(self.e.bin / 'claude'))
         self.assertTrue(os.path.islink(shutil.which('lark-cli')), '假 lark-cli 要是 npm 形态的软链')
+        self.assertTrue(os.path.islink(shutil.which('wecom-cli')), '假 wecom-cli 也要是 npm 形态的软链')
 
     def reply_to_bot(self, mid, text):
         """主人引用机器人发的某条消息回一句。"""
