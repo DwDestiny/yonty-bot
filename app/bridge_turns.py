@@ -972,7 +972,7 @@ def with_retry(ev, key, result, redo, follow=True):
         errs.extend(pend)
         if not errs: break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
-        shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办
+        shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
         done = notes + [f"转交 {p}" for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None

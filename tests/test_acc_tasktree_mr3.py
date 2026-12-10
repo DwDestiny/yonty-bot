@@ -35,6 +35,7 @@ S2 = '重写价格表'
 TITLE = '补 PRD 第 1、2 节'
 TITLE2 = '整理英文官网'
 ADD = '验证码改用阿里云'
+INTERNAL_WORDS = ('--need', '--title', 'tasks.py handoff', '[服务回执]', '没成的')   # 写给主控的拒收、用法、候选：主人收到的回复里不许出现
 REPORT = '结论：验证码方案已定\n\n正文第一段'
 
 # MR3 开工前裁定 1 的反例：句子里还有追加指令、要东西、问历史、问原因，哪怕前半句是在问进度，也整句送成员。
@@ -372,6 +373,19 @@ class UnassignedWordsTest(Base):
         self.assertNotIn('请指明', out); self.assertNotIn('请再发一遍', out)
         self.assertGreater(len(self.records()), before)
 
+    def test_owner_reply_never_carries_controller_only_refusals(self):
+        """续做（内部提示不许漏给主人）：H 话，主控三次都交 handoff 不写 --need。拒收、用法、候选只进主控的重写提示；
+        主人收到的只有主控最后说的话和服务兜底那句，不出现 --need、--title、“转交…没成”这类内部用语。"""
+        root, node = self.handoff_root()
+        words = '再补一个扫码登录'
+        self.script([('我理解了', [(['handoff', '--to', LEAD, '--title', '补扫码登录'], '')])] * 3)
+        n0 = len(self.e.streams)
+        out = self.ask(words, mid='om_owner_no_internal')
+        self.assertEqual(len(self.e.streams) - n0, 3, '三次都没写 --need：退回两次')
+        self.assertIn('我理解了', out); self.assertIn('新需求', out); self.assertIn('/task move', out)
+        for word in INTERNAL_WORDS + ('转交', '没成', '候选'): self.assertNotIn(word, out, word)
+        self.assertTrue(any('--need' in s['prompt'] and '候选' in s['prompt'] for s in self.e.streams[n0:]), '拒收和候选要进主控的重写提示')
+
     def test_controller_prompt_has_service_line_and_owner_receipt_names_the_root(self):
         """句 18（按裁定）：H 那一轮主控提示末尾有一行以 [服务] 开头；办成以后主人回复末尾多一行“已交给 X”，不带“记到 短名#R oN”。"""
         root, node = self.handoff_root()
@@ -443,6 +457,21 @@ class MoveVoidUndoTest(Base):
         self.assertIn('服务', notes[-1].get('who', ''), '署名服务')
         self.assertIn('改给主控了', out)
 
+
+    def test_undo_owner_reply_never_carries_controller_only_refusals(self):
+        """/undo 改交主控以后，主控三次都交 handoff 不写 --need：主人收到的只有“已作废，改给主控了”、主控最后说的话和服务兜底那句；
+        拒收、用法、候选（--need、--title）只进主控的重写提示。"""
+        hand = (['handoff', '--to', LEAD, '--title', '补 PRD 第 3 节'], '')
+        self.script([('好', [hand])] * 4)
+        self.receive(S1, mid='om_undo_leak_1')
+        self.ask(f'{LEAD}：{ADD}', mid='om_undo_leak_2')
+        n0 = len(self.e.streams)
+        out = self.ask('/undo', mid='om_undo_leak_3')
+        self.assertEqual(len(self.e.streams) - n0, 3, '主控这一轮被退回两次')
+        self.assertIn('改给主控了', out); self.assertIn('好', out); self.assertIn('新需求', out)
+        for word in INTERNAL_WORDS + ('转交', '没成', '候选'): self.assertNotIn(word, out, word)
+        self.assertNotIn('。。', out)
+        self.assertTrue(any('--need' in s['prompt'] for s in self.e.streams[n0:]), '拒收和候选要进主控的重写提示')
 
 class CrossDayAndTalkTest(Base):
     """句 11、26：跨天补一句；/talk 对话中的归属。【E12、E3、T3】"""
