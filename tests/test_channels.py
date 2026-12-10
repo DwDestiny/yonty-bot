@@ -599,21 +599,12 @@ class FeishuGatewayTest(unittest.TestCase):
             b.CHANNELS['feishu'].pop('gateway_fallback', None)
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 
-    def fill_gateway_deps(self, root):
-        """按 package-lock 造出完整依赖的形状：只核安装完整性，不跑包代码。"""
-        d = root / 'channels' / 'feishu_gateway'
-        lock = json.loads((d / 'package-lock.json').read_text())
-        for key in [k for k in lock.get('packages', {}) if k.startswith('node_modules/')]:
-            pkg = d / key
-            pkg.mkdir(parents=True, exist_ok=True)
-            (pkg / 'package.json').write_text('{}')
-
     def test_gateway_availability_checks_node_major_version_and_complete_locked_dependencies(self):
         """可用性核 node >= 18 和 package-lock 里的依赖完整；少一个包、node 17 都不用网关，node 18 可以用。"""
         e = Inst(self); b = e.b
         state = e.inst / 'state'; state.mkdir(exist_ok=True)
         (state / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
-        self.fill_gateway_deps(e.inst)
+        A.fill_gateway_deps(e.inst)
         self.assertTrue(b.feishu_gateway_available(), 'node 和锁文件登记的依赖都齐时可用')
 
         d = e.inst / 'channels' / 'feishu_gateway'

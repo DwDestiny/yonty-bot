@@ -308,6 +308,8 @@ def startup_check():
     cur = (eff.get("runtime") or {}).get("agent") or "" if eff.get("ok") else ""
     if why := tasks.rules_fit(cur):
         lines.append(tasks.tr("rules.startup_ctrl", label=A.AGENTS[cur].label, why=why) + br.switch_hint(cur, to_owner=True))
+    if gw_missing := br.feishu_gateway_missing():
+        lines.append(tasks.tr("rules.startup_gateway_missing", missing=br.upg.deps_text(gw_missing)))
     for _, m in tasks.members.rows(tk, sort=True):
         agent = m.get("agent") or ""
         if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它

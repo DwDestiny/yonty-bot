@@ -9,24 +9,29 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
-    飞书共享网关的 npm 依赖不是系统命令，按同一处补报；缺了服务退回 lark-cli 传输，不挡启动。"""
+    飞书共享网关是可选增强，缺了会退回 lark-cli 传输；它的缺失不进“要你处理”的系统依赖清单。"""
     try:
         with open(os.path.join(br.ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
-    out = upg.missing_deps(man, br.CFG)
+    return upg.missing_deps(man, br.CFG)
+
+
+def feishu_gateway_missing():
+    """共享飞书网关本身缺什么。只给体检用：这些是可选增强的依赖，不是让主人马上处理的系统依赖。"""
     fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    if not br.FEISHU_ON or br.FAKE_ON or (fs.get("transport") or "gateway") != "gateway": return []
+    out = []
     gw = os.path.join(br.ROOT, "channels", br.channels.FEISHU + "_gateway")
-    if br.FEISHU_ON and (fs.get("transport") or "gateway") == "gateway":
-        if not br.tasks.agents._exe("node"):
-            out.append({"cmd": "node", "why": tasks.tr("deps.node.why"), "install": tasks.tr("deps.node.install")})
-        if not br.feishu_gateway_deps_complete(gw):
-            path = os.path.join(br.ROOT, "channels", br.channels.FEISHU + "_gateway")
-            out.append({"cmd": br.channels.FEISHU + "-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
+    if not br.feishu_gateway_node():
+        out.append({"cmd": "node", "why": tasks.tr("deps.node.why"), "install": tasks.tr("deps.node.install")})
+    if not br.feishu_gateway_deps_complete(gw):
+        path = os.path.join(br.ROOT, "channels", br.channels.FEISHU + "_gateway")
+        out.append({"cmd": br.channels.FEISHU + "-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
     return out
 
 

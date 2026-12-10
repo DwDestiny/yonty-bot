@@ -46,5 +46,42 @@ class Status(unittest.TestCase):
         self.assertIn("缺系统依赖：bwrap", e.b.status_text(e.ev("/status")))
 
 
+class GatewayDeps(unittest.TestCase):
+    def break_one_gateway_dep(self, e):
+        d = e.inst / 'channels' / 'feishu_gateway'
+        lock = json.loads((d / 'package-lock.json').read_text(encoding='utf-8'))
+        victim = next(k for k in lock.get('packages', {}) if k.startswith('node_modules/'))
+        (d / victim / 'package.json').unlink()
+
+    def test_missing_gateway_deps_are_healthcheck_notes_not_todo_items(self):
+        """共享网关缺依赖会退回 lark-cli，消息收发仍可用：不进 /todo；启动体检提示补哪里。"""
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        missing = b.feishu_gateway_missing()
+        self.assertIn('feishu-gateway-deps', [r['cmd'] for r in missing])
+        self.assertFalse(any('feishu-gateway-deps' in x for x in b.need_list()), '可选增强退得回去，不算要主人处理的系统依赖')
+        self.assertNotIn('feishu-gateway-deps', b.status_text(e.ev('/status')))
+        said = []
+        old_say = b.owner_say
+        b.owner_say = lambda text, *a, **kw: said.append(text) or True
+        try:
+            b.startup_check()
+            self.assertEqual(1, len([x for x in said if '飞书共享网关的依赖没齐' in x]))
+            self.assertIn('feishu-gateway-deps', said[-1]); self.assertIn('退回 lark-cli', said[-1])
+            b.startup_check()
+            self.assertEqual(1, len([x for x in said if '飞书共享网关的依赖没齐' in x]), '同一条体检提示不重复私聊')
+        finally:
+            b.owner_say = old_say
+
+    def test_gateway_deps_are_not_reported_when_gateway_transport_is_not_selected(self):
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        b.CHANNELS['feishu']['transport'] = 'lark-cli'
+        try:
+            self.assertEqual([], b.feishu_gateway_missing(), '明确选旧传输时，网关依赖跟这个实例无关')
+        finally:
+            b.CHANNELS['feishu'].pop('transport', None)
+
+
 if __name__ == "__main__":
     unittest.main()
