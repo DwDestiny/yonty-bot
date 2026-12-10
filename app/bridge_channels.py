@@ -417,6 +417,18 @@ def _gateway_json_line(line):
 GATEWAY_WS_READY_TIMEOUT = 60   # ready 后主应用还没 ws_ready：网关其实没连上，按一次急退杀掉重试
 
 
+def gateway_error_log(raw):
+    """网关 stdout 的 error 行进服务日志：带应用名；同一副应用连续失败到第 3 次、以后每 10 次升 ERROR，/status 的最近报错数能看见。"""
+    app = str(raw.get("app") or "")
+    failures = int(raw.get("failures") or 0)
+    where = f" app={app}" if app else ""
+    msg = str(raw.get("error"))[:300]
+    if failures == 3 or (failures >= 10 and failures % 10 == 0):
+        br.log.error("%s gateway error%s x%s: %s", br.channels.FEISHU, where, failures, msg)
+    else:
+        br.log.warning("%s gateway error%s: %s", br.channels.FEISHU, where, msg)
+
+
 def feishu_gateway_loop(stopping):
     """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
     stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
@@ -490,7 +502,7 @@ def feishu_gateway_loop(stopping):
                 if raw.get("app") == main_app:
                     ws_ready["main"] = True
                     br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()   # ready 只是进程起了；卡片和菜单能走网关，要等主应用的长连接真接上
-            elif typ == "error": br.log.warning("%s gateway error: %s", br.channels.FEISHU, str(raw.get("error"))[:300])
+            elif typ == "error": gateway_error_log(raw)
             elif typ == "event": events.put(raw)
         rc = p.wait()
         with br.feishu_gw_cond:

@@ -182,6 +182,29 @@ function immediateCard(card) {
   return { type: 'raw', data: card };
 }
 
+function scheduleSecondaryWsRetry(app) {
+  if (app.wsRetryTimer) return;
+  const delay = Math.min(30000, 1000 * (2 ** Math.min((app.wsFailures || 1) - 1, 5)));
+  app.wsRetryTimer = setTimeout(() => {
+    app.wsRetryTimer = null;
+    app.ws.start({ eventDispatcher: app.eventDispatcher });
+  }, delay);
+}
+
+function secondaryWsError(app, err) {
+  app.wsFailures = (app.wsFailures || 0) + 1;
+  writeError(err, { op: 'ws', app: app.name, failures: app.wsFailures });
+  scheduleSecondaryWsRetry(app);   // SDK 把非 5xx 的端点错误当终止错误；副应用不能因为一次暂时故障静默躺到下次整网关重启
+}
+
+function clearWsFailure(app) {
+  app.wsFailures = 0;
+  if (app.wsRetryTimer) {
+    clearTimeout(app.wsRetryTimer);
+    app.wsRetryTimer = null;
+  }
+}
+
 function makeEventDispatcher(app) {
   const handles = {};
   for (const eventType of EVENT_TYPES) {
@@ -244,13 +267,15 @@ async function startGateway(config) {
       ...common,
       autoReconnect: true,
       handshakeTimeoutMs: 5000,
-      onReady: () => writeLine({ type: 'ws_ready', app: app.name }),
-      onError: (err) => (app.name === mainApp ? fatalError(err, { op: 'ws', app: app.name }) : writeError(err, { op: 'ws', app: app.name })),   // 副应用坏了不拖死主应用；错误行进日志，主人能按应用名查
+      onReady: () => { clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
+      onReconnected: () => { clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
+      onError: (err) => (app.name === mainApp ? fatalError(err, { op: 'ws', app: app.name }) : secondaryWsError(app, err)),   // 副应用坏了不拖死主应用；错误行带应用名和连续失败次数
     });
+    app.eventDispatcher = makeEventDispatcher(app);
     apps.set(raw.name, app);
   }
   if (config.card_response) cardRule = { ...cardRule, ...config.card_response };
-  await Promise.all([...apps.values()].map((app) => app.ws.start({ eventDispatcher: makeEventDispatcher(app) })));
+  await Promise.all([...apps.values()].map((app) => app.ws.start({ eventDispatcher: app.eventDispatcher })));
   writeLine({ type: 'ready', apps: [...apps.keys()] });
 }
 

@@ -378,6 +378,26 @@ test('副应用长连接失败只写错误，主应用照常接上网关', { tim
   assert.equal(gw.child.exitCode, null, '副应用连不上不该让整个网关退出');
 });
 
+
+test('副应用端点恢复后按退避重连并接上', { timeout: 8000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '7'.repeat(16)), app_secret: 'sec_alpha_retry_不要外泄' };
+  const beta = { name: 'beta', app_id: ('cli_' + '8'.repeat(16)), app_secret: 'sec_beta_retry_不要外泄' };
+  fake.endpointErrors.set(beta.app_id, { code: 10003, msg: 'invalid param' });
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha, beta] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  const firstError = await gw.waitLine((x) => x.type === 'error' && x.op === 'ws' && x.app === 'beta', 3000, '副应用第一次 ws 错误');
+  assert.equal(firstError.failures, 1);
+  const ready = gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'beta', 6000, '副应用恢复后的 ws_ready');
+  setTimeout(() => fake.endpointErrors.delete(beta.app_id), 400);
+  await ready;
+  assert.equal(gw.child.exitCode, null);
+});
+
 test('长连接端点拒绝时网关报错退出，不留在假 ready 状态', { timeout: 5000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();

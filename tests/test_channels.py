@@ -867,6 +867,24 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertEqual([('tok_stale', original)], updates)
         self.assertEqual([(OWNER, '这张审批卡已经失效，请用最新的审批卡。')], notices)
 
+    def test_gateway_error_log_names_the_app_and_continuous_failures_reach_error_level(self):
+        """副应用错误行进服务日志要带 app；连续失败到第 3 次升 ERROR，/status 的最近报错数才能看见。"""
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__['gateway_error_log']
+        rows = []
+        old_warning, old_error = b.log.warning, b.log.error
+        b.log.warning = lambda *args: rows.append(('warning', args))
+        b.log.error = lambda *args: rows.append(('error', args))
+        try:
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 1})
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 3})
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 4})
+        finally:
+            b.log.warning, b.log.error = old_warning, old_error
+        self.assertEqual('warning', rows[0][0]); self.assertEqual('error', rows[1][0]); self.assertEqual('warning', rows[2][0])
+        rendered = [args[0] % args[1:] for _level, args in rows]
+        self.assertIn('app=beta', rendered[0]); self.assertIn('x3', rendered[1])
+
     def test_gateway_lark_data_json_must_be_an_object(self):
         """--data 是合法 JSON 但不是对象时，按命令形状错误退出 1 并给双语入口里的说明，不抛 AttributeError。"""
         e = Inst(self); b = e.b
