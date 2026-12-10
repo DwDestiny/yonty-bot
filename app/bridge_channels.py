@@ -828,7 +828,7 @@ def board_rows():
                "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and st == "完成" else "",
                "花费（美元当量）": round(t.get("cost") or 0, 2), "用时（分钟）": int((e - s) / 60) if e and s else None, "合并请求": " ".join(mrs[:5])}
         if ((br.CFG.get("feishu_tasks") or {}).get("board") or {}).get("retro"):
-            f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
+            f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), "" if live else os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
             row.update({"思考": t.get("effort") or "默认", "轮数": f["rounds"], "返工轮数": f["redo"], "验证没过": f["verify_fails"], "提问次数": f["questions"], "执行分钟": f["run_min"],
                         "返工原因": "、".join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
         br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = out[t["id"]] = row
