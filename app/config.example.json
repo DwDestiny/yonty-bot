@@ -10,6 +10,7 @@
       "cards": true,
       "transport": "gateway",
       "gateway_fallback": true,
+      "stream_reply": true,
       "apps": [
         {"name": "main", "credentials": "state/feishu-credentials.json"}
       ]
