@@ -811,6 +811,7 @@ def _task_tick():
                 if br.RELAY_ON and not paused:   # 服务自己写下的中断回报同一拍进 relay：不靠下一轮再扫到这件终态任务
                     evs = tasks.events(n); idx = len(evs) - 1
                     if idx >= 0 and evs[idx].get("kind") == "lost" and (n, idx) not in br.relaying:
+                        tasks.update(n, _touch=False, relay_wait=True)   # 同拍进后台也记账：撞额度从 relaying 摘掉后，终态任务仍留在巡检里
                         br.relaying.add((n, idx)); br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": evs[idx]})
         elif st == "running" and t.get("exec") == "cloud" and t.get("cloud"):
             if now - br.cloud_polled.get(n, 0) > br.CLOUD_POLL_S:   # 查分支头，不花 token
