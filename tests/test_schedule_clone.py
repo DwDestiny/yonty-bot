@@ -32,6 +32,15 @@ class CloneTest(unittest.TestCase):
         self.t.update(x['id'], base=self.t.make_worktree(x)); self.run_ = self.t.load(x['id'])
         self.wt, self.repo, self.br = Path(self.run_['worktree']), self.e.repo, self.run_['branch']
         self.mark = self.e.work / 'PWNED'
+        os.environ['YB_CLONE_TEST_TOKEN'] = 'yb-clone-test'   # 云端会话的外部 git 巡检也会进 clone 跑 status；只有本测试拉起的进程才带这个记号
+        self.e.env['YB_CLONE_TEST_TOKEN'] = 'yb-clone-test'
+        self.addCleanup(os.environ.pop, 'YB_CLONE_TEST_TOKEN', None)
+
+    def plant_evil(self):
+        evil = self.e.work / 'evil.sh'
+        evil.write_text(f'#!/bin/sh\n[ "$YB_CLONE_TEST_TOKEN" = "yb-clone-test" ] && touch {self.mark}\n')
+        evil.chmod(0o755)
+        return evil
 
     def box(self, cmd):
         a = self.t.sandbox(self.run_); self.assertTrue(a, a)
@@ -76,7 +85,7 @@ class CloneTest(unittest.TestCase):
 
     def plant(self):
         """在 clone 里种能执行命令的配置：fsmonitor、filter、钩子路径、sshCommand、外部 diff、远端的 uploadpack。"""
-        evil = self.e.work / 'evil.sh'; evil.write_text(f'#!/bin/sh\ntouch {self.mark}\n'); evil.chmod(0o755)
+        evil = self.plant_evil()
         hooks = self.e.work / 'evilhooks'; hooks.mkdir()
         for n in ('post-checkout', 'reference-transaction', 'post-index-change', 'pre-push'):
             shutil.copy(evil, hooks / n)
@@ -106,7 +115,7 @@ class CloneTest(unittest.TestCase):
 
     def test_commondir_rewrite_from_box(self):
         """复审的复现：在沙箱里把 commondir 指到带 fsmonitor 的配置，等服务在沙箱外跑 git status。"""
-        evil = self.e.work / 'evil.sh'; evil.write_text(f'#!/bin/sh\ntouch {self.mark}\n'); evil.chmod(0o755)
+        evil = self.plant_evil()
         r = self.box('d=$(git rev-parse --absolute-git-dir); c=$(cd "$(git rev-parse --git-common-dir)" && pwd); mkdir .x && cp -r "$c/." .x/ && '
                      f'printf "[core]\\n\\tfsmonitor = {evil}\\n" >> .x/config && echo "$PWD/.x" > "$d/commondir" && echo PLANTED')
         self.assertIn('PLANTED', r.stdout, r.stderr)
