@@ -946,6 +946,8 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertIn('不自己跑 lark-cli event consume', r.stderr)
         r = e.bash('lark_identity.py', 'lark-cli event consume --help', FCB_OWNER='1')
         self.assertEqual(0, r.returncode, '看帮助不是起接收进程，不拦')
+        r = e.bash('lark_identity.py', "echo 'unclosed", FCB_OWNER='1')
+        self.assertEqual(0, r.returncode, '不含 lark-cli 的别的坏 shell 仍按原文提前退出，钩子不多拦')
 
     def test_hook_shell_parsing_recurses_continuations_and_skips_heredocs(self):
         e = Inst(self)
@@ -983,6 +985,19 @@ class FeishuGatewayTest(unittest.TestCase):
             "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) << 2 ))",
             "bash<<<$'lark-cli event consume im.message.receive_v1 --as bot'",
             "bash <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | bash -s",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | sh",
+            "printf 'lark-cli event consume im.message.receive_v1 --as bot' | dash",
+            "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot' | bash",
+            "bash < <(echo 'lark-cli event consume im.message.receive_v1 --as bot')",
+            "bash <<< $'lark-cli\tevent\tconsume\tim.message.receive_v1\t--as\tbot'",
+            "bash -c $'lark-cli\tevent\tconsume\tim.message.receive_v1'",
+            "bash <<< 'lar''k-cli event consume im.message.receive_v1 --as bot'",
+            'lark""-cli event consume im.message.receive_v1 --as bot',
+            "lar\
+k-cli event consume im.message.receive_v1 --as bot",
+            "$'\x6cark-cli' event consume im.message.receive_v1 --as bot",
         )
         for cmd in blocked:
             for env in ({'FCB_OWNER': '1'}, {}):

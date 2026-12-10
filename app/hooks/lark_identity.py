@@ -17,10 +17,23 @@ _hook_failclosed.install()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import i18n
 
+def _probe_shell_text(text):
+    """提前退出用的粗还原：引号拼接、反斜杠续行和 ANSI-C 字符转义先化开；化出来像 lark-cli 才走完整 shell 扫描。"""
+    text = str(text or "").replace("\\\n", "")
+    text = re.sub(r"\$(?=')", "", text).replace("'", "").replace('"', "")
+    simple = {"t": "\t", "n": "\n", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
+    text = re.sub(r"\\([tnrabfvEe])", lambda m: simple[m.group(1)], text)
+    text = re.sub(r"\\x([0-9a-fA-F]{1,2})", lambda m: chr(int(m.group(1), 16)), text)
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    text = re.sub(r"\\U([0-9a-fA-F]{8})", lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) <= 0x10ffff else m.group(0), text)
+    text = re.sub(r"\\([0-7]{1,3})", lambda m: chr(int(m.group(1), 8)), text)
+    return text
+
+
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")
-if "lark-cli" not in cmd:
-    sys.exit(0)
+if "lark-cli" not in _probe_shell_text(cmd):
+    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫
 try:
     with open(os.environ["FCB_CONFIG"]) as f: cfg = json.load(f)
 except Exception:
@@ -51,6 +64,32 @@ def no_event_consume():
 
 _ARITH_MARK = "\x00"   # shell 词里本来不能有 NUL；用它记住哪段 $((…)) 是真会展开的，单引号字面量不算
 
+def _ansi_c_escape(text, pos):
+    """ANSI-C 引号里一个反斜杠转义；返回还原后的字符和下一个位置。没写全的序列保留反斜杠，不误当别的字符。"""
+    c = text[pos]
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    if c in simple: return simple[c], pos + 1
+    if c == "x":
+        j = pos + 1
+        while j < len(text) and j < pos + 3 and text[j] in "0123456789abcdefABCDEF": j += 1
+        if j > pos + 1: return chr(int(text[pos + 1:j], 16)), j
+        return "\\x", pos + 1
+    if c in "01234567":
+        j = pos
+        while j < len(text) and j < pos + 3 and text[j] in "01234567": j += 1
+        return chr(int(text[pos:j], 8)), j
+    if c in ("u", "U"):
+        width = 4 if c == "u" else 8
+        digits = text[pos + 1:pos + 1 + width]
+        if len(digits) == width and all(x in "0123456789abcdefABCDEF" for x in digits):
+            num = int(digits, 16)
+            if num <= 0x10ffff and not 0xd800 <= num <= 0xdfff: return chr(num), pos + 1 + width
+        return "\\" + c, pos + 1
+    if c == "c" and pos + 1 < len(text):
+        x = ord(text[pos + 1].upper())
+        return (chr(127) if text[pos + 1] == "?" else chr(x & 31)), pos + 2
+    return "\\" + c, pos + 1
+
 def _lex_shell(text):
     """shell 文本切成词和运算符：引号里的 |、;、空白不当分隔符；反斜杠换行先接起来。只取词形，不求值。"""
     toks, buf, quote, started, i = [], [], "", False, 0
@@ -72,6 +111,12 @@ def _lex_shell(text):
 
     while i < len(text):
         c = text[i]
+        if quote == "ansi":
+            if c == "'": quote = ""; i += 1; continue
+            if c == "\\" and i + 1 < len(text):
+                esc, i = _ansi_c_escape(text, i + 1)
+                buf.append(esc); continue
+            buf.append(c); i += 1; continue
         if quote == "'":
             if c == "'": quote = ""
             else: buf.append(c)
@@ -90,7 +135,7 @@ def _lex_shell(text):
             if text[i + 1] == "\n": i += 2; continue   # 续行：两个字符合起来，不产生空白
             buf.append(text[i + 1]); started = True; i += 2; continue
         if c == "$" and i + 1 < len(text) and text[i + 1] == "'":
-            quote, started = "'", True; i += 2; continue   # ANSI-C 引号求值后没有前导 $；至少简单的 $'event' 不能绕过词形核对
+            quote, started = "ansi", True; i += 2; continue   # ANSI-C 引号求值后没有前导 $；\t、\x.. 这类转义也还原后再比词形
         if c == "$" and text.startswith("((", i + 1):
             j = arith_end(i)
             buf.append(_ARITH_MARK + text[i:j]); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
@@ -170,6 +215,75 @@ def _shell_segments(toks):
     return out
 
 
+def _pipelines(toks):
+    """按管道分开的相近命令段；重定向符号忽略，here-string 的词仍留在源命令段里。"""
+    pipes, pipe, cur = [], [], []
+
+    def flush_seg():
+        nonlocal cur
+        if cur: pipe.append(cur)
+        cur = []
+
+    def flush_pipe():
+        flush_seg()
+        if pipe: pipes.append(pipe.copy())
+        pipe.clear()
+
+    for kind, text in toks:
+        if kind == "o" and text in ("|", "|&"):
+            flush_seg(); continue
+        if kind == "o" and text in (";", "\n", "&", "&&", "||", "(", ")", "{", "}"):
+            flush_pipe(); continue
+        if kind == "w": cur.append(text)
+    flush_pipe()
+    return pipes
+
+
+def _producer_payloads(words):
+    """echo/printf/cat 这类生产者写进 stdout 的候选文本：空格和换行两种拼法都看，覆盖多个参数拼出一条命令。"""
+    if len(words) < 2: return []
+    parts = [x for x in words[1:] if x]
+    return [x for x in (" ".join(parts), "\n".join(parts)) if x]
+
+
+def _pipe_consumer(toks, depth):
+    """stdout 喂给 bash/sh/dash 时，左边生产者的参数不是普通文字，是会执行的 shell 文本。"""
+    if depth >= 8: return True
+    shells = ("bash", "sh", "dash")
+    for pipe in _pipelines(toks):
+        for idx, seg in enumerate(pipe):
+            if not seg or idx == 0 or os.path.basename(seg[0]) not in shells: continue
+            for src in pipe[:idx]:
+                for text in _producer_payloads(src):
+                    if scans_event_consumer(text, depth + 1): return True
+    return False
+
+
+def _process_substitution_consumer(toks, depth):
+    """bash < <(echo '…') 把生产者输出当 bash 的标准输入；目标真是 shell 时扫生产者参数。"""
+    if depth >= 8: return True
+    shells = ("bash", "sh", "dash")
+    for i in range(len(toks) - 2):
+        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "<") or toks[i + 2] != ("o", "("): continue
+        before = []
+        for kind, text in reversed(toks[:i]):
+            if kind == "o" and text in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
+            if kind == "w": before.append(text)
+        if not any(os.path.basename(x) in shells for x in before): continue
+        depth_par, inner, j = 1, [], i + 3
+        while j < len(toks) and depth_par:
+            kind, text = toks[j]
+            if kind == "o" and text == "(": depth_par += 1
+            elif kind == "o" and text == ")":
+                depth_par -= 1
+                if not depth_par: break
+            inner.append((kind, text)); j += 1
+        words = [text for kind, text in inner if kind == "w"]
+        for text in _producer_payloads(words):
+            if scans_event_consumer(text, depth + 1): return True
+    return False
+
+
 def _event_consumer(words):
     raw_low = [x.lower() for x in words]
     low = [x.replace(_ARITH_MARK, "") for x in raw_low]
@@ -212,7 +326,7 @@ def scans_event_consumer(cmd, depth=0):
     """整串 Bash 里有没有真的会起 lark-cli event consume/_bus 的命令。heredoc 正文先拿掉；分段按引号切。"""
     try:
         toks = _strip_heredocs(_lex_shell(str(cmd or "")))
-        if _herestring_consumer(toks, depth): return True
+        if _herestring_consumer(toks, depth) or _pipe_consumer(toks, depth) or _process_substitution_consumer(toks, depth): return True
     except ValueError:
         return bool(re.search(r"\blark-cli\b[^;&\n]*\bevent\s+(consume|_bus)\b", str(cmd or ""), re.I))
     for words in _shell_segments(toks):
