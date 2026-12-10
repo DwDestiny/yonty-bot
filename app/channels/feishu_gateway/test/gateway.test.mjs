@@ -95,8 +95,8 @@ function eventV2(eventType, event, appId, eventId) {
 test('一个进程收发多个应用：事件、命令、卡片应答、流式、历史和打码', { timeout: 20000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();
-  const alpha = { name: 'alpha', app_id: 'cli_aaaaaaaaaaaaaaaa', app_secret: 'sec_alpha_不要外泄' };
-  const beta = { name: 'beta', app_id: 'cli_bbbbbbbbbbbbbbbb', app_secret: 'sec_beta_不要外泄' };
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha_不要外泄' };
+  const beta = { name: 'beta', app_id: ('cli_' + 'b'.repeat(16)), app_secret: 'sec_beta_不要外泄' };
   const gw = new GatewayProcess({
     domain: fake.domain,
     apps: [alpha, beta],
