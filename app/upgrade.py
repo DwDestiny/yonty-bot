@@ -231,7 +231,7 @@ def main():
         except OSError: time.sleep(5)
     smoke = ci.get("state") == "green"
     test_key, test_files = ("smoke_tests", list(SMOKE_TESTS)) if smoke else ("full_tests", None)
-    put_stage(test_key, to=ver, commit=new[:10], progress="0/0", ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full")
+    put_stage(test_key, to=ver, commit=new[:10], progress="", ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full")
     r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}"))
     put(test_files=r.test_files)
     hf.close()
