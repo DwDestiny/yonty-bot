@@ -2882,12 +2882,11 @@ def _file_json(path, load):
     key = _file_key(path)
     if key is None: _FILE_MEMO.pop(path, None); return load()
     hit = _FILE_MEMO.get(path)
-    if hit is None or hit[0] != key:
-        obj = load()
-        if obj is None: _FILE_MEMO.pop(path, None)
-        else: _FILE_MEMO[path] = (key, obj)
-        return obj
-    return hit[1]
+    if hit is not None and hit[0] == key: return hit[1]
+    obj = load()
+    if obj is None or time.time() - key[1] / 1e9 <= 2: _FILE_MEMO.pop(path, None)   # 刚写过的文件不缓存（和 tasks.load 同一口径）：inode 复用、同一时刻同大小连写也不会吃旧内容
+    else: _FILE_MEMO[path] = (key, obj)
+    return obj
 
 
 class _Entries(dict):
