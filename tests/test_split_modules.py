@@ -57,16 +57,17 @@ class SplitTest(unittest.TestCase):
                 for fn in fns:
                     for co in codes(fn.__code__):
                         ins = list(dis.get_instructions(co))
+                        qn = getattr(co, 'co_qualname', co.co_name)   # 3.10 还没有 qualified name，报错定位退回函数名
                         for i, x in enumerate(ins):
                             if x.opname not in ('LOAD_GLOBAL', 'STORE_GLOBAL', 'DELETE_GLOBAL'): continue
-                            self.assertEqual(x.opname, 'LOAD_GLOBAL', f'{f}:{co.co_qualname} 直接改全局名字 {x.argval}（应写 {alias}.{x.argval} = …）')
+                            self.assertEqual(x.opname, 'LOAD_GLOBAL', f'{f}:{qn} 直接改全局名字 {x.argval}（应写 {alias}.{x.argval} = …）')
                             if x.argval == alias:
                                 j = i + 1
-                                while ins[j].opname in ('COPY', 'EXTENDED_ARG'): j += 1   # EXTENDED_ARG 只是宽度前缀（名字序号过 128 时出现），不带名字
-                                self.assertIn(ins[j].argval, g, f'{f}:{co.co_qualname} 用 {alias}.{ins[j].argval}，原模块没有')
+                                while ins[j].opname in ('COPY', 'DUP_TOP', 'EXTENDED_ARG'): j += 1   # COPY/DUP_TOP、EXTENDED_ARG 只是栈复制或宽度前缀，不带名字
+                                self.assertIn(ins[j].argval, g, f'{f}:{qn} 用 {alias}.{ins[j].argval}，原模块没有')
                             else:
                                 ok = x.argval in B or (x.argval in pg and x.argval not in pg['__all__'] and x.argval != alias)
-                                self.assertTrue(ok, f'{f}:{co.co_qualname} 直接用了 {x.argval}：原模块的名字（含本文件里的函数）要写 {alias}.{x.argval}，测试替换原模块的名字才管用')
+                                self.assertTrue(ok, f'{f}:{qn} 直接用了 {x.argval}：原模块的名字（含本文件里的函数）要写 {alias}.{x.argval}，测试替换原模块的名字才管用')
 
     def test_bridge_parts(self):
         self.check(self.b, 'br', ['bridge_ambient.py', 'bridge_channels.py', 'bridge_commands.py', 'bridge_marks.py', 'bridge_menu.py', 'bridge_perms.py', 'bridge_relay.py',
