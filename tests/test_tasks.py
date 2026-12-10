@@ -300,8 +300,9 @@ class IdleLoopReadTest(unittest.TestCase):
     def aged(self, p, s=10):
         st = os.stat(p); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns - s * 10**9))
 
-    def world(self, n, catalog_kb=300):
-        """一个空闲的实例：n 件已结束的活（每十件有一件在方案里），每件三条回报、一份 stream.log；飞书任务同步注册过、看板开着复盘。"""
+    def world(self, n, catalog_kb=300, running=0):
+        """一个空闲的实例：n 件已结束的活（每十件有一件在方案里），每件三条回报、一份 stream.log；飞书任务同步注册过、看板开着复盘。
+        running 非零时再造几件“在跑”的活：pid 指到测试进程自己，只看不动，空闲轮该看的就是这种活。"""
         e = Inst(self); b, t = e.b, e.t
         x = e.task(title='样板'); tpl = dict(t.load(x['id']), status='done', posted=3, turn=1, cost=1.5, finished=time.time() - 86400, updated=time.time() - 86400,
                                              created=time.time() - 90000, started=time.time() - 87000, launched=time.time() - 87000, last_post=time.time() - 86400)
@@ -316,6 +317,15 @@ class IdleLoopReadTest(unittest.TestCase):
             Path(d, 'stream.log').write_text(''.join(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 300}}) + '\n' for _ in range(6))
                                              + json.dumps({'type': 'result', 'duration_ms': 60000, 'total_cost_usd': 1.5}) + '\n', encoding='utf-8')
             for f in ('task.json', 'events.jsonl', 'stream.log'): self.aged(str(d / f))
+        now = time.time()
+        for i in range(1, running + 1):
+            tid = n + i; d = e.inst / 'state' / 'tasks' / str(tid); d.mkdir(parents=True, exist_ok=True)
+            r = dict(tpl, id=tid, num=tid, title=f'在跑 {i}', status='running', created=now - 300, updated=now, started=now - 240,
+                     launched=now - 240, last_post=now - 240, pid=os.getpid(), turn=1, posted=0)
+            r.pop('finished', None)
+            Path(d, 'task.json').write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding='utf-8')
+            Path(d, 'events.jsonl').write_text('', encoding='utf-8')
+            Path(d, 'stream.log').write_text('', encoding='utf-8')
         models = [{'id': f'vendor/model-{k:05d}', 'name': f'模型 {k}', 'detail': '上下文 200K，适合写代码和长任务' * 2} for k in range(catalog_kb * 1024 // 110)]
         cat = e.inst / 'state' / 'agents-models.json'
         cat.write_text(json.dumps({'agents': {'claude': {'checked': time.time(), 'supported': True, 'login': None, 'ok': True, 'models': models, 'efforts': ['low', 'high']}},
@@ -371,6 +381,22 @@ class IdleLoopReadTest(unittest.TestCase):
             for n, out in ((200, small), (2000, big)):
                 loads = sorted(out[3])
                 self.assertLessEqual(loads[len(loads) // 2], n * 1.2, f'{loop} 一轮里 load 的次数没有降到一件一次（{n} 件）')
+
+
+    def test_cpu_does_not_grow_with_ended_tasks(self):
+        """200 / 2000 / 4000 件已结束 + 10 件在跑：两个循环稳态每轮 CPU 不随已结束数量增长（允许 20% 抖动），200 件时合计不超过 15 毫秒。"""
+        got = {}
+        for n in (200, 2000, 4000):
+            self.world(n, running=10)
+            for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}+10跑')
+        cpu = lambda out: sorted(out[2])[len(out[2]) // 2]
+        small_total = cpu(got[200, 'task_loop']) + cpu(got[200, 'ftask_loop'])
+        self.assertLessEqual(small_total, 0.015, f'200 件时两个循环合计每轮 CPU {small_total * 1000:.1f} 毫秒，超过 15 毫秒')
+        for loop in ('task_loop', 'ftask_loop'):
+            base = cpu(got[200, loop])
+            for n in (2000, 4000):
+                cur = cpu(got[n, loop])
+                self.assertLessEqual(cur, base * 1.2 + 0.0005, f'{loop} 每轮 CPU 随已结束的活增长：200 件 {base * 1000:.1f} 毫秒，{n} 件 {cur * 1000:.1f} 毫秒')
 
 
 class TaskTest(unittest.TestCase):
