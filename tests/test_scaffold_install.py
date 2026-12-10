@@ -24,7 +24,7 @@ class Base(unittest.TestCase):
         self.home = self.d / 'home'; self.bin = self.d / 'bin'; self.inst = self.home / 'bots' / 'demo'; self.work = self.home / 'work'
         for p in (self.bin, self.inst, self.work): p.mkdir(parents=True)
         os.symlink(shutil.which('git'), self.bin / 'git')   # PATH 里只放这几样，跟本机装了什么无关
-        for n in ('claude', 'lark-cli', 'node'): self.fake(n)
+        for n in ('claude', 'lark-cli', 'node', 'npm'): self.fake(n)
         self.rules = self.inst / 'rules.md'
         self.config()
 
@@ -187,7 +187,7 @@ class CheckTest(Base):
 class NpmTest(Base):
     def test_no_npm_stops_before_writing(self):
         """缺陷 2：没有 npm 不留半成品。"""
-        self.config(wecom=True); e = self.fails(); self.assertIn('npm', e); self.assertIn('--no-npm', e)
+        self.config(wecom=True); (self.bin / 'npm').unlink(); e = self.fails(); self.assertIn('npm', e); self.assertIn('--no-npm', e)
         self.assertEqual([p.name for p in self.inst.iterdir()], ['config.json'])
         self.assertNotIn('还差', self.ok('--no-npm')); self.assertTrue((self.inst / 'wecom_gateway.mjs').exists())
 
