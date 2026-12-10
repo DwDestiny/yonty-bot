@@ -604,8 +604,9 @@ def sender_name(open_id):
 
 
 def react(message_id, emoji=None, app=None):
-    r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
-              "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})], **({"app": app} if app else {}))
+    with br.use_feishu_app(app):
+        r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
+                  "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})])
     try: return json.loads(r.stdout)["data"]["reaction_id"]
     except Exception: return None
 
@@ -613,12 +614,13 @@ def react(message_id, emoji=None, app=None):
 def delivered_mark(ev):
     """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。渠道不支持表情回应、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
     if not br.channels.of(ev).caps.reactions or not ev.get("message_id") or not br.FEISHU_ON: return False
-    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI, **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {})))
+    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI, app=ev.get("feishu_app")))
 
 
 def unreact(message_id, reaction_id, app=None):
     if reaction_id:
-        br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"], **({"app": app} if app else {}))
+        with br.use_feishu_app(app):
+            br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"])
 
 
 def no_at_all(text):
@@ -636,10 +638,12 @@ def reply(ev, text, in_thread, key=None):
 
 def _lark_post(args, text, app=None):
     """发一条飞书消息，返回消息 ID；发出去了但拿不到 ID 返回 None，没发出去返回 False。"""
-    r = br.lark(args, stdin=text, **({"app": app} if app else {}))
+    with br.use_feishu_app(app):
+        r = br.lark(args, stdin=text)
     if getattr(r, "returncode", 0) != 0:   # markdown 失败时退回纯文本
         args = ["--text" if a == "--markdown" else a for a in args]
-        r = br.lark(args, stdin=text, **({"app": app} if app else {}))
+        with br.use_feishu_app(app):
+            r = br.lark(args, stdin=text)
     where = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--message-id", "--chat-id", "--user-id")), "?")
     if getattr(r, "returncode", 0) != 0:   # 发没发出去要在日志里一眼看到（2026-11-28：两次“没回”只能翻会话记录才分清）
         br.log.warning("send to %s failed (%d chars): %s", where, len(text), ((r.stdout or "") + (r.stderr or ""))[-300:]); return False

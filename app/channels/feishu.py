@@ -228,7 +228,8 @@ class FeishuChannel(Channel):
         qid = msg.get("reply_to") or msg.get("parent_id")
         if not qid: return None, ""
         try:
-            r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
+            with self.host.use_feishu_app(msg.get("feishu_app")):
+                r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
             got = json.loads(r.stdout)["data"].get("messages") or []
             return (got[0] if got else None), ("" if got else "message not found: " + str(qid))
         except Exception as e: return None, str(e)[:200]
@@ -251,9 +252,10 @@ class FeishuChannel(Channel):
             box = os.path.join(d, f".dl-{tag}-{n}"); os.makedirs(box)
         except OSError as e: return "", str(e)
         args = ["im", "+messages-resources-download", "--message-id", mid, "--file-key", ref[0], "--type", ref[2], "--output", box]
-        r = host.lark(args + ["--as", "bot"], timeout=180, **({"app": getattr(self, "_files_app", "")} if getattr(self, "_files_app", "") else {}))
-        if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
-            r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180, **({"app": getattr(self, "_files_app", "")} if getattr(self, "_files_app", "") else {}))
+        with host.use_feishu_app(getattr(self, "_files_app", "")):
+            r = host.lark(args + ["--as", "bot"], timeout=180)
+            if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
+                r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
         try: new = [p for p in os.listdir(box) if os.path.isfile(os.path.join(box, p))]
         except OSError as e: return "", str(e)
         if getattr(r, "returncode", 0) != 0 or not new:
@@ -443,7 +445,8 @@ class FeishuChannel(Channel):
         if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card, **({"app": app} if app else {})):
             ok = True
         else:
-            r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)], **({"app": app} if app else {}))
+            with self.host.use_feishu_app(app):
+                r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
             ok = getattr(r, "returncode", 1) == 0
             if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
         if ok and getattr(self.host, "FEISHU_CARDS", None) is not None: self.host.FEISHU_CARDS[mid] = copy.deepcopy(card)   # “原样”跟着最近一次成功更新走：定完以后再被误点，恢复的是结果卡，不退回待批卡
