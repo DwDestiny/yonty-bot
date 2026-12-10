@@ -218,7 +218,8 @@ CC_OWNER_MEMBER = "主人→成员"
 
 
 class ControllerNote(str):
-    """写给主控的拒收、用法、候选（命令怎么改：--to、--need、--title、挂哪件根）：只进主控的重写提示，不拼进给人的回复。
+    """写给主控的命令写法类拒收（命令怎么改：--to、--need、--title 怎么写、挂哪件根的候选）：只进主控的重写提示，不拼进给人的回复。
+    说得出转交给谁没成、为什么的说明不进这一类（照旧拼进回复）：主人看得到是哪件没办成、怎么回事。
     是 str：照旧当文字拼回执、记决策日志；收尾的地方（with_retry、handover 没有 errs 可写时）按 internal 认出来不外露。"""
     internal = True
 
@@ -407,16 +408,16 @@ def handover(ev, result, errs=None):
     --to 写的名字只经名字入口找（members.by_name）：写错、写了改掉的名字都送不到，退回的话里列在岗的名字。errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
     result, recs = team.rec_take(result or "", {"handoff"})
     bad, tk, budget_notes, noted = [], tasks._me(), [], False
-    def refuse(text): bad.append(ControllerNote(text))   # 拒收、用法、候选只写给主控
+    def refuse(text): bad.append(ControllerNote(text))   # 只有命令写法类的拒收（--to、--need、--title 怎么写、挂哪件根的候选）只写给主控；说得出“转交给谁没成、原因”的照旧是给人的，走 bad.append
     if not recs: return result
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
         what = to or proj or "（没写对象）"
         if not to and not proj: refuse("转交没成：要写 --to 成员名，或 --project 项目"); continue
-        if len(memo) > br.MEMO_MAX: refuse(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
+        if len(memo) > br.MEMO_MAX: bad.append(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
         m, proj, target_err = br.handoff_target(tk, to, proj)
-        if target_err: refuse(f"转交 {what} 没成：{target_err}"); continue
+        if target_err: bad.append(f"转交 {what} 没成：{target_err}"); continue
         if need_ref and need_ref != "new" and goal_title:
             refuse(tasks.tr("tree.handoff.title_with_need", what=what)); continue
         mid = ev.get("message_id")
@@ -441,13 +442,13 @@ def handover(ev, result, errs=None):
             text, removed = br.member_text(ev, name)
             if ev.get("handover_text"): text, removed = str(ev.get("handover_text") or ""), ""   # 服务改交主控的：need.origin 里存下的主人原话逐字带，不带服务说明行
             if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
-            if not text.strip(): refuse(f"转交 {what} 没成：这条消息没有内容可转"); continue
+            if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
             if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
                 refuse(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
             meta = {}
             try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
-            if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): refuse(f"转交 {what} 没成：{msg}"); continue
+            if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
@@ -455,10 +456,10 @@ def handover(ev, result, errs=None):
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
-            if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): refuse(f"转交 {what} 没成：{msg2}"); continue
+            if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
             br.cc_note(shown, "主控留言", memo)
         elif t2 is None:
-            refuse(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
+            bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
         if idem0: br.HANDED.add(hand_key)
         if "handed" in ev: ev["handed"].add(name)
         if need_ref and "handed_need" in ev: ev["handed_need"].add(name)   # 约定 4.5 第 18 句只认 --need 的待归属转交；普通首派不补归属行
