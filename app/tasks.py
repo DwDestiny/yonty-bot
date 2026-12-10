@@ -78,7 +78,9 @@ def origin_place(o, task=None):
     miss = [k for k in ("channel", "chat_type") if not o.get(k)]
     if not miss: return o
     home = owner_home()
-    filled = dict(o, **home) if len(miss) == 2 and not (o.get("chat_id") or o.get("key")) else dict(o, channel=o.get("channel") or DEFAULT_CHANNEL, chat_type=o.get("chat_type") or "p2p")
+    if o.get("chat_type"): filled = dict(o, channel=home["channel"])   # 只缺渠道
+    elif o.get("chat_id") or o.get("key"): filled = dict(o, channel=home["channel"], chat_type="p2p")   # 记了聊天、没记私聊还是群
+    else: filled = dict(o, **home)   # 没记私聊还是群、也没记聊天（线上那种只有渠道的）：整个按主人私聊
     mark = ((task or {}).get("id"), tuple(miss))
     if mark not in _ORIGIN_TOLD:
         _ORIGIN_TOLD.add(mark)

@@ -81,14 +81,14 @@ def _next_id(tk, recs):
     return tk.fsio.bump(_seq(tk), "id", [r["id"] for r in recs] + old)
 
 
-def origin_key(t):
-    o = t["origin"]
+def origin_key(t, tk):
+    o = tk.origin_place(t["origin"], t)
     return o.get("key") or (("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", ""))
 
 
 def task_sender(tk, t):
     return {"type": "schedule" if t.get("schedule") else "task", "task": t["id"], "ref": tk.ref(t), "hop": t.get("hop") or 0,
-            "project": t.get("project"), "key": origin_key(t), "owner": bool(t["requester"].get("owner")),
+            "project": t.get("project"), "key": origin_key(t, tk), "owner": bool(t["requester"].get("owner")),
             "label": f"{tk.ref(t)}（{t['title'][:24]}）"}
 
 
@@ -141,7 +141,7 @@ def direct(tk, t, kind, text, note="", idem="", svc=False):
     没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
     if not KEY: return None
     name, r = t["member"], t["requester"]   # name 是成员的键：from.member、ref 记键（引用回复、按编号找都按键），label 写名字
-    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "key": origin_key(t), "project": t.get("project")}
+    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "key": origin_key(t, tk), "project": t.get("project")}
     with lock(tk):
         recs = load(tk)
         if idem and any(x.get("idem") == idem for x in recs): return "这条已经送过，不再送。"

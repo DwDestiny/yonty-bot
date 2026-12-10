@@ -281,7 +281,7 @@ def attach_allowed(t, f):
     """这份附件能不能记到这件任务上（t 是任务记录，或是建任务时那一份字段）。主人私聊里的附件只给主人私聊发起的任务：按任务自己的记录判——
     发起人是主人本人（requester.owner）、来源是私聊（origin.chat_type），不看这一条消息是从哪个会话来的。主人事后从私聊补的私聊附件，进不了群聊发起的任务。
     别的附件不限。附件按来源会话登记，就是这一条：登记进哪件任务，由那件任务的来源定。"""
-    return not tk.attach_private(f) or bool((t.get("requester") or {}).get("owner") and (t.get("origin") or {}).get("chat_type") == "p2p")
+    return not tk.attach_private(f) or bool((t.get("requester") or {}).get("owner") and tk.origin_place(t.get("origin"), t)["chat_type"] == "p2p")
 
 
 def attach_inherit(parent, t):
