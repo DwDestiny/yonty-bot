@@ -251,6 +251,7 @@ def _message_shape(m, history=False):
             if isinstance(mid, dict): mid = mid.get("open_id")
             mentions.append({"id": mid or x.get("open_id"), "name": x.get("name") or ""})
         out["mentions"] = mentions
+    for k in ("direction", "at", "event_id", "stream_id"): out.pop(k, None)   # 网关内存的记账字段不进旧 lark-cli 形状
     return out
 
 
