@@ -238,7 +238,7 @@ def _message_shape(m, history=False):
     content = m.get("content", body.get("content"))
     ts = str(m.get("create_time") or "")
     if history and ts.isdigit():
-        ts = tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, int(ts) / 1000)
+        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts) / 1000))   # 这里是在仿 lark-cli 的机器输入；_ts 也按系统本地时间解析，不能用实例展示时区
     out = dict(m)
     out.update(message_id=m.get("message_id"), chat_id=m.get("chat_id"), chat_type=m.get("chat_type"),
                message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,
@@ -290,7 +290,6 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if br.feishu_transport() != "gateway": return None
     args = list(args or [])
     as_who = _after(args, "--as") or next((a.split("=", 1)[1] for a in args if a.startswith("--as=")), "")
-    if as_who and as_who != "bot": return None   # 网关只用机器人身份；--as user（读前文、下载）照旧走 lark-cli
     cmd = None
     if "+messages-send" in args or "+messages-reply" in args:
         reply = "+messages-reply" in args
@@ -336,6 +335,9 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
         if not isinstance(content, str): return _cp(args, 1, "", tasks.tr("gateway.bad_content_string"))
         cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
     if cmd is None: return None
+    if as_who and as_who != "bot":
+        if cmd["op"] not in ("history", "messages_get"): return None   # 网关只用机器人身份；--as user 的发送、下载等照旧走 lark-cli
+        cmd["memory_only"] = True   # 用户身份读前文：只吃网关已经看到的内存，不完整就退回 lark-cli 的用户身份 API
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
     if err == "not-running":
         if (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback", True): return None
@@ -343,6 +345,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if not ok:
         br.log.warning("%s gateway %s failed: %s", br.channels.FEISHU, cmd.get("op"), err[:300])
         return _cp(args, 1, "", br.channels.FEISHU + " gateway: " + err[:500])
+    if cmd.get("memory_only") and not (data or {}).get("complete"): return None
     if cmd["op"] == "history": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     if cmd["op"] == "messages_get": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     return _cp(args, 0, json.dumps(data or {}, ensure_ascii=False), "")

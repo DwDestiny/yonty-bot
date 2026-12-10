@@ -87,6 +87,85 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(('fake', 'reply', 'fake_p', '收到'), (row['channel'], row['op'], row['to'], row['text']))
         self.assertEqual(msg['message_id'], row['in_reply_to'])
 
+    def test_processing_reaction_goes_out_before_context_and_agent(self):
+        e = self.inst()
+        b, order, reacted = e.b, [], threading.Event()
+        b.react = lambda mid: (order.append('react'), reacted.set(), 'rx1')[-1]
+        def fetch(ev, s):
+            order.append('context'); return [], None
+        b.fetch_context = fetch
+        real_stream = b.stream_claude
+        def stream(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+            order.append('agent')
+            return real_stream(cmd, prompt, env, on_extra, feed=feed, cwd=cwd)
+        b.stream_claude = stream
+        start = time.monotonic()
+        b.dispatch(e.ev('你好'))
+        self.assertTrue(reacted.wait(2), '处理表情没有在进智能体前发出')
+        e.drain()
+        self.assertEqual(['react', 'context', 'agent'], order[:3], '表情先于取上下文和起智能体')
+        self.assertLess(time.monotonic() - start, 0.3, '假传输下从收消息到表情请求在 0.3 秒内')
+
+    def test_gateway_memory_and_api_context_build_the_same_prompt(self):
+        e = self.inst()
+        b = e.b
+        now = int(time.time() * 1000)
+        def raw(mid, text, ts, sender=OWNER):
+            return {'message_id': mid, 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text', 'create_time': str(ts),
+                    'sender': {'sender_id': {'open_id': sender}, 'sender_type': 'user', 'name': '小王'},
+                    'content': json.dumps({'text': text}, ensure_ascii=False)}
+        cur = raw('om_cur', '接着上面说', now)
+        older2 = raw('om_old2', '第二条前文', now - 2000)
+        older1 = raw('om_old1', '第一条前文', now - 3000)
+        quote = raw('om_quote', '被引用的原话', now - 4000)
+        ev = dict(cur, sender_id=OWNER, sender_type='user', content='接着上面说', parent_id='om_quote', mentions=[])
+        b.CTX['read_as'] = 'bot'   # 这一条只核网关内存和 API 消息的归一形状；用户身份只命中内存的行为在下一条核
+        calls, prompts = [], []
+        def lark(args, stdin=None, timeout=60):
+            return b.feishu_gateway_lark(args, stdin=stdin, timeout=timeout)
+        b.lark = lark
+        for source in ('memory', 'api'):
+            def gw(cmd, timeout=15, source=source):
+                calls.append((source, cmd['op']))
+                if cmd['op'] == 'history': return True, {'source': source, 'items': [cur, older2, older1]}, ''
+                if cmd['op'] == 'messages_get': return True, {'source': source, 'items': [quote]}, ''
+                return False, None, 'unexpected'
+            b.feishu_gateway_call = gw
+            ctx, quoted = b.fetch_context(ev, {'ctx_ids': []})
+            prompts.append(b.build_prompt(ev, '小王', ctx, quoted))
+        self.assertEqual(prompts[0], prompts[1], '缓存命中和接口取回给智能体的上下文逐字相同')
+        self.assertIn('第一条前文', prompts[0]); self.assertIn('被引用的原话', prompts[0])
+        self.assertEqual([('memory', 'history'), ('memory', 'messages_get'), ('api', 'history'), ('api', 'messages_get')], calls)
+
+    def test_gateway_user_context_uses_only_complete_memory(self):
+        e = self.inst()
+        b = e.b
+        row = {'message_id': 'om_mem', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text',
+               'create_time': str(int(time.time() * 1000)), 'content': json.dumps({'text': '内存里的前文'}, ensure_ascii=False),
+               'sender': {'sender_id': {'open_id': OWNER}, 'sender_type': 'user', 'name': '小王'}}
+        calls, state = [], {'complete': True}
+        def gw(cmd, timeout=15):
+            calls.append(dict(cmd))
+            items = [row] if cmd['op'] in ('history', 'messages_get') else []
+            return True, {'source': 'memory', 'items': items, 'complete': state['complete']}, ''
+        b.feishu_gateway_call = gw
+        hist_args = ['im', '+chat-messages-list', '--chat-id', 'oc_p', '--order', 'desc', '--page-size', '30', '--as', 'user', '--no-reactions']
+        r = b.feishu_gateway_lark(hist_args)
+        self.assertEqual(0, r.returncode)
+        self.assertEqual('内存里的前文', json.loads(r.stdout)['data']['messages'][0]['content'])
+        self.assertEqual(True, calls[-1].get('memory_only'), '用户身份读历史只问网关内存')
+        state['complete'] = False
+        self.assertIsNone(b.feishu_gateway_lark(hist_args), '内存不完整时退回 lark-cli 的用户身份 API')
+        state['complete'] = True
+        mget_args = ['im', '+messages-mget', '--message-ids', 'om_mem', '--as', 'user', '--no-reactions']
+        self.assertEqual(0, b.feishu_gateway_lark(mget_args).returncode)
+        state['complete'] = False
+        self.assertIsNone(b.feishu_gateway_lark(mget_args), '引用消息只有一部分在内存里时也退回用户身份 API')
+        before = len(calls)
+        send_args = ['im', '+messages-send', '--as', 'user', '--chat-id', 'oc_p', '--text', 'hi']
+        self.assertIsNone(b.feishu_gateway_lark(send_args), '用户身份发送不借机器人网关')
+        self.assertEqual(before, len(calls))
+
     def test_fake_receive_and_click_require_the_channel_to_be_enabled(self):
         e = self.inst()
         fake = e.b.channels.get('fake')
@@ -529,8 +608,9 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual('omt_1', calls[-1]['thread_id'])
             self.assertEqual([], spawned, '网关能用时发送、回复、表情和取历史一次都不起 lark-cli')
             real_lark(['im', '+messages-mget', '--message-ids', 'om_src', '--as', 'user', '--no-reactions'])
-            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls], '--as user 不折算进机器人身份的网关')
-            self.assertEqual(1, len(spawned), '--as user 照旧走 lark-cli')
+            self.assertEqual(['send', 'reply', 'react', 'history', 'messages_get'], [x['op'] for x in calls], '--as user 只先问网关内存，不折算机器人接口')
+            self.assertEqual(True, calls[-1].get('memory_only'))
+            self.assertEqual(1, len(spawned), '--as user 的内存命中不完整时照旧走 lark-cli')
         finally:
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 

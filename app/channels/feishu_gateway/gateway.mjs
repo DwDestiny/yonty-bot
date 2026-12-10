@@ -19,7 +19,7 @@ const silentLogger = {
 };
 
 const apps = new Map();
-const histories = new Map();   // `${app}:${chat_id}` -> 最近 50 条收发
+const histories = new Map();   // `${app}:${chat_id 或 thread_id}` -> 最近 50 条收发
 const streams = new Map();     // stream_id -> 流式卡片状态
 const secrets = [];
 let cardRule = { toast: '已收到，正在处理' };
@@ -127,6 +127,20 @@ function memoryHistory(appName, chatId) {
   return histories.get(historyKey(appName, chatId)) || [];
 }
 
+function memoryMessage(appName, messageId) {
+  for (const [key, list] of histories.entries()) {
+    if (!key.startsWith(`${appName}:`)) continue;
+    const hit = [...list].reverse().find((x) => x.message_id === messageId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function memoryContainerFor(appName, messageId) {
+  const hit = memoryMessage(appName, messageId);
+  return hit?.thread_id || hit?.chat_id || '';
+}
+
 function ensureOk(res, what) {
   if (res && res.code !== undefined && Number(res.code) !== 0) {
     throw new Error(`${what}失败：code=${res.code} ${res.msg || ''}`.trim());
@@ -149,11 +163,10 @@ function eventChatId(eventType, data) {
 function rememberIncoming(appName, eventType, data) {
   if (eventType !== 'im.message.receive_v1') return;
   const m = data?.message || {};
-  remember(appName, m.chat_id, {
+  remember(appName, m.thread_id || m.chat_id, {
+    ...m,
     direction: 'in',
-    message_id: m.message_id,
     msg_type: m.message_type,
-    content: m.content,
     sender: data?.sender,
     event_id: data?.event_id,
   });
@@ -295,6 +308,8 @@ async function sendMessage(app, cmd) {
   remember(app.name, m.chat_id || receiveId, {
     direction: 'out',
     message_id: m.message_id,
+    chat_id: m.chat_id || receiveId,
+    create_time: String(Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
   });
@@ -313,9 +328,12 @@ async function replyMessage(app, cmd) {
     },
   }), '回复消息');
   const m = res?.data || {};
-  remember(app.name, cmd.chat_id || m.chat_id, {
+  const container = memoryContainerFor(app.name, cmd.message_id) || cmd.chat_id || m.chat_id;
+  remember(app.name, container, {
     direction: 'out',
     message_id: m.message_id,
+    chat_id: m.chat_id || cmd.chat_id,
+    create_time: String(Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
     reply_to: cmd.message_id,
@@ -419,7 +437,8 @@ async function streamEnd(cmd) {
 
 async function history(app, cmd) {
   const n = Math.min(Math.max(Number(cmd.n || 50), 1), 50);
-  const local = memoryHistory(app.name, cmd.chat_id);
+  const local = memoryHistory(app.name, cmd.thread_id || cmd.chat_id);
+  if (cmd.memory_only) return { source: 'memory', items: local.slice(-n).reverse(), complete: local.length >= n };
   if (local.length >= n) return { source: 'memory', items: local.slice(-n) };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
@@ -481,12 +500,21 @@ async function handleCommand(cmd) {
     if (!cmd.message_ids) throw new Error('messages_get 要 message_ids');
     const ids = Array.isArray(cmd.message_ids) ? cmd.message_ids : String(cmd.message_ids).split(',').filter(Boolean);
     const items = [];
+    let source = 'memory';
     for (const messageId of ids) {
+      const hit = memoryMessage(app.name, messageId);
+      if (hit) {
+        items.push(hit);
+        continue;
+      }
+      if (cmd.memory_only) continue;
+      source = 'api';
       const res = ensureOk(await app.client.im.v1.message.get({ path: { message_id: messageId } }), '按编号取消息');
       const got = res?.data?.items || res?.data?.messages || [];
       if (got[0]) items.push(got[0]);
     }
-    return { items };
+    if (cmd.memory_only) return { source, items, complete: items.length === ids.length };
+    return { source, items };
   }
   if (op === 'stream_start') return streamStart(app, cmd);
   if (op === 'stream_push') return streamPush(cmd);

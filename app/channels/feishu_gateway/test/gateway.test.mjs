@@ -287,6 +287,31 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_1'), false);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_55'), true);
 
+  gw.send({ id: 'mget-mem', op: 'messages_get', app: 'alpha', message_ids: 'om_cap_55' });
+  const mgetMem = await gw.result('mget-mem');
+  assert.equal(mgetMem.ok, true);
+  assert.equal(mgetMem.data.source, 'memory');
+  assert.equal(mgetMem.data.items[0].message_id, 'om_cap_55');
+  assert.equal(fake.apiLog.some((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_cap_55'), false, '引用消息在内存里时不调单条接口');
+
+  gw.send({ id: 'hist-mem-only', op: 'history', app: 'alpha', chat_id: 'oc_cap', n: 50, memory_only: true });
+  const histMemOnly = await gw.result('hist-mem-only');
+  assert.equal(histMemOnly.data.source, 'memory');
+  assert.equal(histMemOnly.data.complete, true);
+  assert.equal(histMemOnly.data.items[0].message_id, 'om_cap_55');
+  const apiListsBefore = fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages').length;
+  gw.send({ id: 'hist-mem-only-short', op: 'history', app: 'alpha', chat_id: 'oc_missing', n: 2, memory_only: true });
+  const histMemOnlyShort = await gw.result('hist-mem-only-short');
+  assert.equal(histMemOnlyShort.data.source, 'memory');
+  assert.equal(histMemOnlyShort.data.complete, false);
+  assert.equal(fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages').length, apiListsBefore, 'memory_only 不完整时不回落机器人接口');
+  const missingGetsBefore = fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_missing').length;
+  gw.send({ id: 'mget-mem-only-missing', op: 'messages_get', app: 'alpha', message_ids: 'om_missing', memory_only: true });
+  const mgetMissing = await gw.result('mget-mem-only-missing');
+  assert.equal(mgetMissing.data.complete, false);
+  assert.equal(mgetMissing.data.items.length, 0);
+  assert.equal(fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_missing').length, missingGetsBefore, 'messages_get memory_only 缺消息时不调单条接口');
+
   const tenantToken = `t-${alpha.app_id}`;
   fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
     sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
