@@ -1752,8 +1752,9 @@ class I18nFallback(unittest.TestCase):
     回退到上次加载好的那一份，落盘核对不崩；一次都没加载过时照原样抛。"""
 
     def load_members(self, d):
-        for f in os.listdir(ROOT / 'app'):
-            if f.endswith('.py'): shutil.copy(ROOT / 'app' / f, os.path.join(d, f))   # members 按目录现取兄弟模块，整套抄过来
+        from bases import repo_files
+        for p in repo_files('app/*.py'):
+            if p.parent == ROOT / 'app': shutil.copy(p, os.path.join(d, p.name))   # members 按目录现取兄弟模块，整套抄过来
         spec = importlib.util.spec_from_file_location('yb_mem_fb_' + uuid.uuid4().hex[:8], os.path.join(d, 'members.py'))
         m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         return m
