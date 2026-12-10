@@ -480,7 +480,7 @@ class IdleLoopReadTest(ProductThreadsCase):
 
 
     def test_cpu_does_not_grow_with_ended_tasks(self):
-        """200 / 2000 / 4000 件已结束 + 10 件在跑：两个循环稳态每轮 CPU 不随已结束数量增长（允许 20% 抖动），200 件时合计不超过 15 毫秒。"""
+        """200 / 2000 / 4000 件已结束 + 10 件在跑：两个循环稳态每轮 CPU 不随已结束数量增长（20% 抖动外再留 1.5 毫秒环境噪声余量），200 件时合计不超过 15 毫秒。"""
         got = {}
         for n in (200, 2000, 4000):
             self.world(n, running=10)
@@ -492,7 +492,9 @@ class IdleLoopReadTest(ProductThreadsCase):
             base = cpu(got[200, loop])
             for n in (2000, 4000):
                 cur = cpu(got[n, loop])
-                self.assertLessEqual(cur, base * 1.2 + 0.0005, f'{loop} 每轮 CPU 随已结束的活增长：200 件 {base * 1000:.1f} 毫秒，{n} 件 {cur * 1000:.1f} 毫秒')
+                # 绝对余量 1.5 毫秒：共享主机上堆状态给每轮加的是亚毫秒级固定噪声（200 件先测、堆最干净，基线偏低）；
+                # 真退回扫终态任务一轮是几十毫秒级（改前 2000 件一轮 24000 次 load），1.2 倍 + 1.5 毫秒照样立刻红。
+                self.assertLessEqual(cur, base * 1.2 + 0.0015, f'{loop} 每轮 CPU 随已结束的活增长：200 件 {base * 1000:.1f} 毫秒，{n} 件 {cur * 1000:.1f} 毫秒')
 
 
 class TaskTest(unittest.TestCase):
