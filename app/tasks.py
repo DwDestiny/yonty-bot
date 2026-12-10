@@ -731,15 +731,54 @@ def stream_finalize(tid):
         return True
 
 
+def _stream_archive_expected(rounds):
+    """按摘要里的逐轮 gzip 字节数算现在压缩包里应该剩多少：压过的总量减掉已剪掉的前轮。"""
+    total = dropped = 0
+    for x in rounds:
+        if not _stream_archived(x): continue
+        n = int(x.get("gz_bytes") or 0)
+        total += n
+        if x.get("gz_dropped"): dropped += n
+    return total - dropped
+
+
 def stream_clean(tid, now=None):
-    """tasks.stream_keep_days 过期删 stream.log.gz；stream.summary.json 永久留。"""
-    gzpath = stream_paths(tid)[1]
+    """tasks.stream_keep_days 过期删原始日志。多轮压缩包按轮从前面剪掉过期的 gzip 成员；stream.summary.json 和里面的复盘数字永久留。"""
+    gzpath, spath = stream_paths(tid)[1:]
     if not os.path.exists(gzpath): return False
-    rounds = stream_summary_read(tid).get("rounds") or []
-    mt = (rounds[-1].get("mtime") if rounds else 0) or os.path.getmtime(gzpath)   # 保留期按原文最后写入算；补压缩老任务不能多留 30 天
-    keep = float(T.get("stream_keep_days", 30) or 0)
-    if (now or time.time()) - mt <= keep * 86400: return False
-    return fsio.remove_under(gzpath, STORE, "expired task stream log archive")
+    stream_tmp_clean(tid)   # 裁剪和压缩用同一个原子写入口：上次被杀留下的半截临时文件先清掉
+    now, keep = now or time.time(), float(T.get("stream_keep_days", 30) or 0)
+    summary = stream_summary_read(tid)
+    rounds = [x for x in (summary.get("rounds") or []) if isinstance(x, dict)]
+    archived = [x for x in rounds if _stream_archived(x)]
+    if not archived:   # 没有逐轮字节数的旧摘要不能安全拆开，退回整包过期判断
+        mt = (rounds[-1].get("mtime") if rounds else 0) or os.path.getmtime(gzpath)   # 保留期按原文最后写入算；补压缩老任务不能多留 30 天
+        if now - mt <= keep * 86400: return False
+        return fsio.remove_under(gzpath, STORE, "expired task stream log archive")
+
+    changed = False
+    for x in rounds:   # gzip 成员只能按接续顺序从前面剪；一轮没过期，后面的就不动（正常也只会更晚过期）
+        if not _stream_archived(x) or x.get("gz_dropped"): continue
+        mt = x.get("mtime") or 0
+        if not mt or now - mt <= keep * 86400: break
+        x["gz_dropped"] = True
+        changed = True
+    expected = _stream_archive_expected(rounds)
+    actual = os.path.getsize(gzpath)
+    if actual < expected: return False   # 压缩包已经短得对不上摘要：不继续动它，免得把仅剩的也剪坏
+    if not changed and actual == expected: return False
+
+    summary["gz_total"] = expected   # 先落“要剪到哪”的摘要再动大文件；中途断了下一拍按实际大小补齐同一份裁剪，不会重复剪
+    summary["updated"] = time.time()
+    fsio.write_json(spath, summary, 1)
+    if expected == 0:
+        return fsio.remove_under(gzpath, STORE, "expired task stream log archive")
+    if actual > expected:
+        skip = actual - expected   # 多成员 gzip 是按轮接起来的；实际长度比应有长度多出来的部分就是还没剪掉的最前面几轮
+        with open(gzpath, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
+            src.seek(skip)
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+    return True
 
 
 def stream_display_path(tid):

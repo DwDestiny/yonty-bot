@@ -236,6 +236,23 @@ class TaskStreamArchiveTest(unittest.TestCase):
         self.assertEqual(e.t.stream_sweep(), 1)
         self.assertTrue(os.path.exists(os.path.join(e.t.ROOT, hint)))
 
+    def test_recurring_task_expires_old_rounds_without_losing_recent_round(self):
+        """反复运行的任务按轮过期：老的 gzip 成员从前面剪掉，新一轮原文和全部摘要数字都留下。"""
+        e = Inst(self)
+        tid, first, second = self.two_rounds(e, [result(90000, 0.3), usage("newtail")])
+        self.assertTrue(e.t.stream_finalize(tid))
+        sp = e.t.stream_paths(tid)[2]
+        s = e.t.stream_summary_read(tid)
+        s["rounds"][0]["mtime"] = time.time() - 400 * 86400
+        Path(sp).write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+
+        self.assertTrue(e.t.stream_clean(tid, now=time.time()))
+        self.assertEqual(self.gz_text(e, tid), second, "过期只剪掉第一轮，最近一轮原文还在压缩包里")
+        out = e.t.stream_summary_read(tid)
+        self.assertEqual(out["results"], [[60000, 0.2], [90000, 0.3]], "原文过期不清复盘和花费要用的摘要数字")
+        self.assertTrue(out["rounds"][0].get("gz_dropped"))
+        self.assertNotIn("gz_dropped", out["rounds"][1])
+
     def test_expired_gzip_is_removed_but_summary_stays(self):
         e = Inst(self)
         x = e.task(title="过期清理")

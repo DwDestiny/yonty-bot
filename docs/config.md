@@ -25,7 +25,7 @@
 | `tasks.default_agent` | 没有 | 缺省智能体的正式名字（`claude`、`agy`、`devin`、`pi`、`zcode`）。写了就由配置定，主人不能用 `/agents use` 改；不认识的名字在 `/status` 报配置错，解析时忽略 |
 | `tasks.agents_order` | `["claude","agy","devin","pi","zcode"]` | 没配缺省智能体时按这个顺序找第一家可用的。写了但漏掉几家，漏掉的按这个缺省顺序接在后面；不认识的名字在 `/status` 报配置错，解析时忽略 |
 | `tasks.root` | `~/work/.bot-tasks` | 任务工作树放哪（按服务名分子目录）。不能在实例目录里 |
-| `tasks.stream_keep_days` | `30` | 终态任务的原始运行日志压缩包 `stream.log.gz` 保留多少天；过期只删压缩包，`stream.summary.json` 里的复盘和花费摘要永久留。`0` 是压缩后不保留原始日志 |
+| `tasks.stream_keep_days` | `30` | 终态任务的原始运行日志在压缩包 `stream.log.gz` 里按轮保留多少天；过期的前轮从压缩包前面剪掉，全部过期才删压缩包，`stream.summary.json` 里的复盘和花费摘要永久留。`0` 是压缩后不保留原始日志 |
 | `tasks.resources` | 见说明 | 按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节 |
 | `tasks.approval_hours` | `24` | 权限请求多久没人定就自动拒绝并挂起（读权限申请按它自己的有效期） |
 | `channels.feishu.cards` | `true` | 权限请求、`/help`、成员和项目名单发成飞书卡片，并收自定义菜单的点击。要在开发者后台订阅 `card.action.trigger`（按钮）和 `application.bot.menu_v6`（菜单），见 [feishu-menu.md](feishu-menu.md)。没订阅按钮事件或接收进程没起来时，卡片内容发文字；没订阅菜单事件时，菜单点不出东西。gateway 传输时由共享网关一并接收；lark-cli 传输时两个接收进程各自独立 |
