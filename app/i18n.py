@@ -126,6 +126,8 @@ TEXT = {
     "tree.entry.owner_line": {"zh": "o{n}（主人，{time}）：{text}", "en": "o{n} (owner, {time}): {text}"},
     "tree.entry.add_line": {"zh": "{ref} i{n}（{who}，{time}）：{text}", "en": "{ref} i{n} ({who}, {time}): {text}"},
     "tree.entry.index_line": {"zh": "o{n} {time} 主人 {head}", "en": "o{n} {time} owner {head}"},
+    "tree.entry.index_one": {"zh": "o{n} 索引：{head}", "en": "o{n} index: {head}"},
+    "tree.entry.index_range": {"zh": "o{a}–o{b} 索引：{heads}", "en": "o{a}–o{b} index: {heads}"},
     "tree.ctx.adds_more": {"zh": "其余 {n} 条追加在 tasks.py need 的全文里", "en": "the other {n} addition(s) are in the full text of tasks.py need"},
     "tree.redo.from": {"zh": "重做自 {ref}", "en": "redone from {ref}"},
     "tree.redo.escalate": {"zh": "做完的任务连着退回 {n} 回", "en": "the finished task has been sent back {n} times in a row"},

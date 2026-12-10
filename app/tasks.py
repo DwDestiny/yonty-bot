@@ -1516,6 +1516,24 @@ def _context_header(t, root):
     return tr("tree.ctx.self", root=ref(root), title=node_title(root))
 
 
+def _compressed_index_entries(rows):
+    """小预算下的索引行：连续的 o 编号合并成一段，段头给编号范围，后面按顺序给每条头 40 字。返回 (条目, 行)；同一段只有第一行有字。"""
+    rows = sorted(rows, key=lambda x: x.get("n") or 0)
+    out, group = [], []
+    def flush():
+        if not group: return
+        heads = "；".join(str(x.get("text") or "")[:40] for x in group)
+        if len(group) == 1: line = tr("tree.entry.index_one", n=group[0].get("n") or 0, head=heads)
+        else: line = tr("tree.entry.index_range", a=group[0].get("n") or 0, b=group[-1].get("n") or 0, heads=heads)
+        out.extend((x, line if i == 0 else "") for i, x in enumerate(group))
+        group.clear()
+    for row in rows:
+        if group and (row.get("n") or 0) != (group[-1].get("n") or 0) + 1: flush()
+        group.append(row)
+    flush()
+    return out
+
+
 def need_context_block(t, cloud=False):
     """第一条提示或云端提示里的 [来龙去脉] 块。本地按 head_chars，云端原话部分按 cloud_chars；云端规矩节选另有 cloud_rules_chars，不互相挤占。
     装法照约定 2.7：第一条全文优先，其余从最近的往前装（每条 200），装不下的折成索引行，末行写共几条、全文几条、截断几条、只列索引几条。
@@ -1588,6 +1606,9 @@ def need_context_block(t, cloud=False):
             line = tr("tree.entry.index_line", n=row.get("n") or 0, time=_fmt_entry_time(row.get("ts")), head=head)
             if used + len(line) + 1 <= room * 0.9:
                 indexed.append((row, line)); used += len(line) + 1
+    if rows and len(rows) > 1 and all(rows[-1] is not x[0] for x in full + cut):   # 最近的至少接上一条；预算紧时下面用压缩索引腾地方
+        text, truncated = _cut_chars(rows[-1].get("text") or "", item_chars)
+        (cut if truncated else full).append((rows[-1], _owner_line(rows[-1], text)))
     full_ids = {id(x[0]) for x in full}
     shown = sorted(full + cut, key=lambda z: z[0].get("n") or 0)
     idx = sorted(indexed, key=lambda z: z[0].get("n") or 0)
@@ -1596,12 +1617,23 @@ def need_context_block(t, cloud=False):
 
     def assemble(shown, idx, final=False):
         nf = sum(1 for x in shown if id(x[0]) in full_ids)
-        lines = [x[1] for x in shown] + [x[1] for x in idx]
+        lines = [x[1] for x in shown] + [x[1] for x in idx if x[1]]
         summary = tr("tree.ctx.summary", n=len(rows), full=nf, cut=len(shown) - nf, indexed=len(idx))
         tl = tail_full if final else tail_counted
         return pre_text + ("\n".join(lines) + "\n" if lines else "") + ((summary + "\n") if rows else "") + (tl if tl else "")
 
+    def compressed_idx():
+        ids = {id(x[0]) for x in shown}
+        return _compressed_index_entries([x for x in rows if id(x) not in ids])
+
     measured = assemble(shown, idx)   # 预算只量原话、追加、报告这些算数的部分；云端规矩节选独立预算，不进来
+    if rows and len(shown) + len(idx) < len(rows):   # 原样索引行装不下时合并成编号范围；范围也装不下再少给几条近的全文
+        idx = compressed_idx()
+        measured = assemble(shown, idx)
+        while len(measured) > budget and len(shown) > 2:
+            shown.pop(1)
+            idx = compressed_idx()
+            measured = assemble(shown, idx)
     while len(measured) > budget and idx:   # 尾巴特别大时先丢索引行
         idx.pop()
         measured = assemble(shown, idx)
