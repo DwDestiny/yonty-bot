@@ -1061,7 +1061,7 @@ class TaskTest(unittest.TestCase):
         第一次带这条的升级跑的是升级前装好的旧 upgrade.py，记录里没有这个键：新服务起来后看生成记录（yonty-bot.json）。没删就不提。"""
         f = Path(self.b.UPGRADE_FILE)
         o = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
-        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc'}
+        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc', 'agents_probed': True}   # 本条只验回报文案：升级后自测线程不进 sent 顺序
         old = dict(self.b.META)
         try:
             f.write_text(json.dumps(dict(base, harness_lists_dropped=['tasks.agents.agy.repos', 'tasks.agents.pi.roles'])))
@@ -1088,7 +1088,7 @@ class TaskTest(unittest.TestCase):
             self.b.upgrade_tick(); self.b.upgrade_tick()
             self.assertEqual([s[1] for s in self.sent if s[0] == 'om_up'].__len__(), 1)
             self.assertIn('马上重启', self.sent[-1][1])
-            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py']); f.write_text(json.dumps(st))
+            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py'], agents_probed=True); f.write_text(json.dumps(st))   # 本条只验升级回报：不让升级后自测线程夹进 sent 顺序
             self.b.upgrade_tick(); self.b.upgrade_tick()
             done = [s[1] for s in self.sent if s[0] == 'om_up']
             self.assertEqual(len(done), 2); self.assertIn('1.2.1 → 1.3.0', done[-1]); self.assertIn('守则模板有改动', done[-1])
