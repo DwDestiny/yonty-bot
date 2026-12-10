@@ -20,7 +20,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
         成员明确已退场、成员表读坏的成员任务失败关闭（scope_owner_gone）：不补范围、不建任务、不开工；成员表里没有记录的名字照原行为走，不新增拒绝
 """
-import copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import bisect, copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +74,7 @@ def explicit_budget(t):
 
 
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
+ENDED = tuple(x for x in TASK_STATUSES if x not in ("open", "pending") + ACTIVE)   # 终态：closed、done、failed、lost、cancelled、rejected、expired
 TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
@@ -604,7 +605,13 @@ def note_agent_model(name, model):
         pass
 
 
-def tdir(tid): return os.path.join(STORE, str(tid))
+_DIRS = {}   # (STORE, 任务号) -> 任务目录。每轮巡检里 tdir 被调上万次（每件活的锁、事件、发件箱、日志都要拼路径），拼好的留着复用；STORE 被测试换掉时按新目录重拼
+
+def tdir(tid):
+    k = (STORE, tid)
+    d = _DIRS.get(k)
+    if d is None: d = _DIRS[k] = os.path.join(STORE, str(tid))
+    return d
 
 _LOADED = {}   # task.json 路径 -> ((inode, 修改时间, 大小), 解析好的任务)。#119：一轮巡检、一次飞书同步要把全部任务读好几遍，每遍都解析几 MB 的 JSON
 _LOAD_CHECK = os.environ.get("FCB_LOAD_CHECK") == "1"   # 测试用：缓存所有读过的，命中时核对缓存没被调用方原地改过
@@ -616,6 +623,7 @@ def load(tid):
     try: st = os.stat(p)
     except OSError: _LOADED.pop(p, None); return None
     key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _LOADED.get(p)
+    if hit is not None and hit[0] == key and not _LOAD_CHECK: return dict(hit[1])   # 没变：最快的一条路（每轮巡检走的就是它）
     if hit and hit[0] == key:
         if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
             with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
@@ -680,6 +688,9 @@ def _update_now(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
     if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
     if _touch or not t.get("updated"): t["updated"] = time.time()
     fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
+    _index_put(tid, t)
+    _mark_dirty(tid)
+    _snap_put(tid, t)
     return t
 
 
@@ -2373,69 +2384,366 @@ def _agent_choice(fields):
 
 
 def create(**fields):
-    _agent_choice(fields)
-    if team_lead_task(fields):
-        fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
-    elif not fields.get("budget"):
-        fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
-    if fields.get("repo") and fields.get("origin") and fields.get("requester"):
-        fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
-    if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
-        try: fields["profile"] = members.profile(_me(), fields["member"])
-        except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
-    if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
-    if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、成员表读坏：不建它的任务，更不按成员档案发一份活的范围；成员表里没有记录的名字不拦
-    os.makedirs(STORE, exist_ok=True)
-    with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
-        n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
-        os.makedirs(tdir(n))
-        existing = all_tasks()
-        proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
-        num = next_num(proj, existing)
-        fields["id"] = n
-        owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
-        if fields.get("redo_of"): owner_texts = []   # 重做、换人的标题是从被顶替的节点逐字抄来的，不再当新标题查“照抄原话”
-        if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
-        bad = check_title(fields.get("title"), owner_texts[0] if owner_texts else "")
-        for words in owner_texts[1:]:
-            if bad: break
-            bad = check_title(fields.get("title"), words)
-        if fields.get("untitled"):
-            if "title" not in fields: fields["title"] = ""
-            elif fields.get("title") and bad: raise ValueError(title_error(bad))
-        elif bad == "tree.title.empty" or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
-            raise ValueError(title_error(bad))
-        fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
-        if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
-        tree = normalize_tree_fields(fields, existing)
-        if not tree["root"]: tree["root"] = n
-        fields["tree"] = tree
-        if tree["parent"] is None and fields.get("kind") == NEED_KIND:
-            fields.setdefault("need", empty_need(True))
-        fields.pop("owner_text", None); fields.pop("strict_title", None)
-        fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
-        if fields.get("kind") != NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
-            fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
-        if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
-            mm = members; m = mm.get(_me(), fields["member"])
-            if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
-            elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
-        if fields.get("scope") and not fields.get("scope_kind"):
-            fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
-        if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
-            raise ValueError("task scope_kind must be member or task")
-        if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
-            fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
-        _freeze_scope(n, fields)
-        return update(n, **fields)
+    with _no_round():   # 建任务按盘上现在的任务定编号、认“同一件事”：这一轮的快照里没有别的进程刚建的任务，建任务不用它
+        _agent_choice(fields)
+        if team_lead_task(fields):
+            fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
+        elif not fields.get("budget"):
+            fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
+        if fields.get("repo") and fields.get("origin") and fields.get("requester"):
+            fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
+        if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
+            try: fields["profile"] = members.profile(_me(), fields["member"])
+            except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
+        if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
+        if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、成员表读坏：不建它的任务，更不按成员档案发一份活的范围；成员表里没有记录的名字不拦
+        os.makedirs(STORE, exist_ok=True)
+        with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
+            n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
+            os.makedirs(tdir(n))
+            existing = all_tasks()
+            proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
+            num = next_num(proj, existing)
+            fields["id"] = n
+            owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
+            if fields.get("redo_of"): owner_texts = []   # 重做、换人的标题是从被顶替的节点逐字抄来的，不再当新标题查“照抄原话”
+            if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
+            bad = check_title(fields.get("title"), owner_texts[0] if owner_texts else "")
+            for words in owner_texts[1:]:
+                if bad: break
+                bad = check_title(fields.get("title"), words)
+            if fields.get("untitled"):
+                if "title" not in fields: fields["title"] = ""
+                elif fields.get("title") and bad: raise ValueError(title_error(bad))
+            elif bad == "tree.title.empty" or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
+                raise ValueError(title_error(bad))
+            fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
+            if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
+            tree = normalize_tree_fields(fields, existing)
+            if not tree["root"]: tree["root"] = n
+            fields["tree"] = tree
+            if tree["parent"] is None and fields.get("kind") == NEED_KIND:
+                fields.setdefault("need", empty_need(True))
+            fields.pop("owner_text", None); fields.pop("strict_title", None)
+            fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
+            if fields.get("kind") != NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
+                fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
+            if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
+                mm = members; m = mm.get(_me(), fields["member"])
+                if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+                elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
+            if fields.get("scope") and not fields.get("scope_kind"):
+                fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
+            if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
+                raise ValueError("task scope_kind must be member or task")
+            if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
+                fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
+            _freeze_scope(n, fields)
+            return update(n, **fields)
 
 class UnreadableTask(RuntimeError):
     """一份任务记录在、读不出来（all_tasks(strict=True) 抛）。查“哪些目录被没结束的任务钉住”的时候它不是“没有这个任务”：那个任务可能正钉着一版，只是查不到。"""
 
 
+_SNAP = contextvars.ContextVar("tasks_round", default=None)   # 本线程正在跑的那一轮的任务快照：只有 task_loop、ftask_loop 的一轮里有
+_SNAPS = {}   # 本进程正在跑的各轮快照 {id(快照): 快照}。update 写完一份任务记录就写进每一份：别的线程里正在跑的那一轮也当轮看得到
+_IDX_LOCK = threading.RLock()   # 只守本进程内存里的任务索引；任务记录本身的并发写照旧走各任务目录的跨进程 _Lock
+_IDX = None
+
+
+def _dirty_path():
+    """跨进程任务改动清单：tasks.update 每写一份任务记录就追加一个任务号。服务一轮只 stat/读这一份，不逐件 stat。"""
+    return os.path.join(STORE, ".dirty")
+
+
+def _task_file_key(tid):
+    try: return os.stat(os.path.join(tdir(tid), "task.json")).st_mtime_ns
+    except OSError: return 0
+
+
+def _mark_dirty(tid):
+    """追加“哪件任务改到了哪个版本”。版本号用 task.json 的 mtime：本进程 update 已经并进索引的，服务下轮对账时不再重复 load。"""
+    fsio.append(_dirty_path(), f"{int(tid)} {_task_file_key(tid)}\n")
+
+
+class _TaskIndex:
+    """本进程的任务索引：启动（第一次用）建一次，之后 update 当场更新；外部 tasks.py 命令行的改动经 .dirty 清单在下轮并入。
+    rows 是索引私有的 canonical 记录，永远只给拷贝；live 是未结束任务号，watching 是终态但回报还没交完、必须留在巡检里的任务号，
+    gens 是每件任务最后变化的代次，byplan/byproject/bymember 是给热点判断取子集用。"""
+
+    def __init__(self):
+        self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
+        self.watching = set()
+        self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
+        self.byprojnum, self.bynum = {}, {}   # resolve 用的编号索引：不按任务总数逐个扫
+        self.mempeaks = {}   # (仓库, 角色, 方案小任务) -> 前两个 (峰值, 任务号)；查的时候能排除任务自己
+        self.generation, self.cursors, self.changes, self.built = 0, {}, [], False   # changes 是 (代次, 任务号) 只追加的账：查“上一轮以来变过谁”用二分，不逐件扫 gens
+        self.store_key, self.dirty_key, self.dirty_off = None, None, 0
+
+    def _unindex(self, t):
+        tid = t.get("id")
+        for root, key in ((self.byplan, (t.get("project") or "", t.get("plan") or "")), (self.byproject, t.get("project") or ""), (self.bymember, t.get("member") or "")):
+            xs = root.get(key)
+            if xs: xs.discard(tid)
+        for n in {t.get("num"), t.get("legacy")} - {None}:
+            xs = self.bynum.get(int(n))
+            if xs and tid in xs: xs.remove(tid)
+        if t.get("num") is not None:
+            xs = self.byprojnum.get((t.get("project") or "", int(t["num"])))
+            if xs and tid in xs: xs.remove(tid)
+
+    @staticmethod
+    def _mem_key(t):
+        small = bool(t.get("plan")) and not t.get("closing") and not t.get("lead")
+        return (t.get("repo") or "", t.get("role") or "", small)
+
+    def _index_parts(self, t):
+        tid = t["id"]
+        if t.get("plan"): self.byplan.setdefault((t.get("project") or "", t["plan"]), set()).add(tid)
+        self.byproject.setdefault(t.get("project") or "", set()).add(tid)
+        if t.get("member"): self.bymember.setdefault(t["member"], set()).add(tid)
+        for n in {t.get("num"), t.get("legacy")} - {None}:
+            xs = self.bynum.setdefault(int(n), [])
+            if tid not in xs: xs.append(tid)
+        if t.get("num") is not None:
+            xs = self.byprojnum.setdefault((t.get("project") or "", int(t["num"])), [])
+            if tid not in xs: xs.append(tid)
+        if t.get("mem_peak"):
+            key, pair = self._mem_key(t), (t.get("mem_peak") or 0, tid)
+            rows = [x for x in self.mempeaks.get(key, []) if x[1] != tid] + [pair]
+            self.mempeaks[key] = sorted(rows, reverse=True)[:2]
+
+    def put(self, t, mark=True, file_key=None):
+        if not isinstance(t, dict) or "id" not in t: return
+        tid = int(t["id"])
+        if file_key: self.file_keys[tid] = file_key
+        old = self.rows.get(tid)
+        if old: self._unindex(old)
+        self.rows[tid] = dict(t)
+        self._index_parts(self.rows[tid])
+        if self.rows[tid].get("status") in ENDED:
+            self.live.discard(tid)
+            if self.rows[tid].get("relay_wait"): self.watching.add(tid)   # 回报交给后台或等额度：终态也留在巡检里，交完才出去
+            else: self.watching.discard(tid)
+        else:
+            self.live.add(tid); self.watching.discard(tid)
+        if tid in self.unreadable: self.unreadable.remove(tid)
+        if mark:
+            self.generation += 1
+            self.gens[tid] = self.generation
+            self.changes.append((self.generation, tid))
+
+    def remove(self, tid, mark=True):
+        old = self.rows.pop(tid, None)
+        if old: self._unindex(old)
+        self.live.discard(tid); self.watching.discard(tid)
+        self.gens.pop(tid, None)
+        if tid not in self.unreadable and mark:
+            self.generation += 1
+            self.changes.append((self.generation, tid))
+
+    def build(self):
+        self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.watching.clear(); self.gens.clear()
+        self.byplan.clear(); self.byproject.clear(); self.bymember.clear(); self.byprojnum.clear(); self.bynum.clear(); self.mempeaks.clear()
+        if os.path.isdir(STORE):
+            for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
+                t = load(int(d))
+                if isinstance(t, dict): self.put(t, mark=False)
+                else: self.unreadable.append(int(d))
+            try: self.store_key = os.stat(STORE).st_mtime_ns
+            except OSError: self.store_key = None
+        self.generation = 1
+        for tid in self.rows: self.gens[tid] = 1
+        self.changes = [(1, tid) for tid in sorted(self.rows)]   # 第一条循环的第一轮把已有终态同步一次；之后靠游标 prune 掉
+        try:
+            st = os.stat(_dirty_path())
+            self.dirty_key, self.dirty_off = (st.st_ino, st.st_mtime_ns, st.st_size), st.st_size   # 建索引已经看到盘上现状：旧账不再重放
+        except OSError: self.dirty_key, self.dirty_off = None, 0
+        self.built = True
+
+    def refresh(self):
+        """把外部改动并进来。未结束任务每轮 load 对账（没变只是一次 stat，升级前旧代码进程收尾不写 .dirty 也能看到）；终态任务的改动只看 STORE 目录本身（建/删任务目录）和 .dirty 这份清单。"""
+        with _IDX_LOCK:
+            if not self.built: self.build(); return
+            for tid in sorted(self.live | self.watching):   # 升级前还在跑、内存里是旧代码的任务进程收尾不写 .dirty：未结束和回报未交完的每件每轮对账；load 没变只是一次 stat
+                cur = load(tid)
+                if isinstance(cur, dict) and cur != self.rows.get(tid): self.put(cur, file_key=_task_file_key(tid))
+            try: key = os.stat(STORE).st_mtime_ns
+            except OSError: key = None
+            if key != self.store_key:
+                names = {int(d) for d in os.listdir(STORE) if d.isdigit()} if os.path.isdir(STORE) else set()
+                for tid in sorted(names - set(self.rows) - set(self.unreadable)):
+                    t = load(tid)
+                    if isinstance(t, dict): self.put(t)
+                    elif tid not in self.unreadable: self.unreadable.append(tid)
+                for tid in sorted(set(self.rows) - names): self.remove(tid)
+                self.store_key = key
+            try: st = os.stat(_dirty_path())
+            except OSError:
+                self.dirty_key, self.dirty_off = None, 0
+                return
+            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if key == self.dirty_key: return
+            off = self.dirty_off if self.dirty_key and self.dirty_key[0] == st.st_ino and self.dirty_off <= st.st_size else 0
+            try:
+                with open(_dirty_path(), "rb") as f:
+                    f.seek(off); data = f.read()
+                self.dirty_off = off + len(data)
+            except OSError: data = b""
+            self.dirty_key = key
+            for line in data.splitlines():
+                try:
+                    part = line.split()
+                    tid, key = int(part[0]), int(part[1]) if len(part) > 1 else 0
+                except (ValueError, IndexError): continue
+                if key and self.file_keys.get(tid) == key: continue   # 本进程 update 已经把这一版并进索引：dirty 只是给别的进程看的账
+                t = load(tid)
+                if isinstance(t, dict): self.put(t, file_key=key or _task_file_key(tid))
+                elif os.path.lexists(os.path.join(tdir(tid), "task.json")):
+                    if tid not in self.unreadable: self.unreadable.append(tid)
+                    self.rows.pop(tid, None); self.live.discard(tid); self.watching.discard(tid)
+                    self.generation += 1; self.gens[tid] = self.generation
+                else: self.remove(tid)
+
+
+def _task_index():
+    global _IDX
+    if _IDX is None or _IDX.store != STORE: _IDX = _TaskIndex()
+    return _IDX
+
+
+def _index_put(tid, t):
+    idx = _task_index()
+    with _IDX_LOCK:
+        if idx.built: idx.put(t, file_key=_task_file_key(tid))
+
+
+class _Round:
+    """一轮的任务视图：开头从内存索引取未结束任务和上一轮以来看见变过的任务。all_tasks 仍能给逻辑上的全部任务（调用方真要看历史时才付这份拷贝），
+    热点循环用 watched()，不随早已结束的活数量增长。rows 只放这一轮开始以后本进程新写/新加进来的覆盖记录。
+    任务事件只有 task_tick 处理；投递等辅助节拍直接调用时用各自的游标，不能替它把变化吃掉。"""
+    __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch")
+
+    def __init__(self, name=None):
+        idx = _task_index(); idx.refresh()
+        with _IDX_LOCK:
+            prev = 0 if name is None else idx.cursors.get(name, 0)
+            if name is not None: idx.cursors[name] = idx.generation
+            at = bisect.bisect_right(idx.changes, (prev, 10**18))
+            self.watch = set(idx.live) | set(idx.watching) | {tid for gen, tid in idx.changes[at:]}
+            if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
+                cutoff = min(idx.cursors.values())
+                idx.changes = [x for x in idx.changes if x[0] > cutoff]
+            self.unreadable = list(idx.unreadable)
+        self.store, self.rows, self.order, self.on, self.index = STORE, {}, None, True, idx
+
+    def put(self, tid, t):
+        if isinstance(tid, str) and tid.isdigit(): tid = int(tid)   # 任务号按目录名传来的，和快照里的编号对上
+        self.rows[tid] = dict(t)
+        if tid in self.unreadable: self.unreadable.remove(tid)
+
+    def all(self, strict):
+        if strict:
+            for i in self.unreadable:
+                if os.path.lexists(os.path.join(self.store, str(i), "task.json")): raise UnreadableTask(f"task record #{i} is unreadable"[:200])
+        ids = set(self.index.rows) | set(self.rows)
+        if self.order is None: self.order = sorted(ids)
+        else: self.order = sorted(ids)   # 本进程轮里新建的任务也按编号排进去
+        out = []
+        for i in self.order:
+            t = self.rows.get(i) or self.index.rows.get(i)
+            if t is not None: out.append(dict(t))
+        return out
+
+    def watched(self):
+        ids = self.watch | set(self.rows)
+        return [dict(self.rows.get(i) or self.index.rows[i]) for i in sorted(ids) if i in self.rows or i in self.index.rows]
+
+
+@contextlib.contextmanager
+def snapshot(name=None):
+    """一轮一份任务视图：task_loop、ftask_loop 每轮开头进、轮末出。name 是这条循环自己的游标（同名相邻两轮之间变过的终态任务会进 watched）；
+    别的进程经 tasks.update 写的改动由 .dirty 在下轮并入。load 不走它：读单件任务照旧每次核对文件状态。检查模式下不开，照旧一路核对缓存。"""
+    if _LOAD_CHECK: yield; return
+    s = _Round(name)
+    _SNAPS[id(s)] = s
+    tok = _SNAP.set(s)
+    try: yield
+    finally: _SNAP.reset(tok); _SNAPS.pop(id(s), None); s.on = False
+
+
+@contextlib.contextmanager
+def _no_round():
+    """这一段里不用这一轮的任务快照，all_tasks 照旧现读（建任务定编号、认“同一件事”用）。"""
+    tok = _SNAP.set(None)
+    try: yield
+    finally: _SNAP.reset(tok)
+
+
+def carry(fn):
+    """把这一轮的任务快照带进另起的线程（上下文变量不跟线程走）：在一轮里调，返回给 Thread 的目标函数；不在一轮里就是 fn 自己。"""
+    if _SNAP.get() is None: return fn
+    ctx = contextvars.copy_context()
+    return lambda: ctx.run(fn)
+
+
+def _snap_put(tid, t):
+    """update 写完一份任务记录：写进本进程正在跑的各轮快照。"""
+    for s in list(_SNAPS.values()): s.put(tid, t)
+
+
+def in_round():
+    s = _SNAP.get()
+    return s is not None and s.on and s.store == STORE
+
+
+def round_tasks():
+    """这一轮要看的任务：未结束的，加上这条循环上一轮以来看见变过的终态任务。不在一轮里时退回全部（命令行和低频调用保持原语义）。"""
+    s = _SNAP.get()
+    if s is not None and s.on and s.store == STORE: return s.watched()
+    return all_tasks()
+
+
+def indexed_tasks():
+    """索引里的全部任务（含早已结束的）。只给低频全量兜底用；每拍热点用 round_tasks/live_tasks。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK: return [dict(idx.rows[i]) for i in sorted(idx.rows)]
+
+def live_tasks():
+    """未结束的任务（open/pending/approved/running/waiting），从内存索引取；一轮里沿用这一轮的视图。"""
+    if in_round(): return [t for t in round_tasks() if t.get("status") not in ENDED]
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.live) if i in idx.rows]
+
+
+def member_pool(name):
+    """某个成员名下的任务，从内存索引按副索引取。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.bymember.get(name or "", set())) if i in idx.rows]
+
+
+def plan_pool(project, plan):
+    """同一项目同一方案的任务，从内存索引按副索引取，不扫全部。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.byplan.get((project or "", plan or ""), set())) if i in idx.rows]
+
+
+def project_pool(project):
+    """同一项目的任务，从内存索引按副索引取。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.byproject.get(project or "", set())) if i in idx.rows]
+
+
 def all_tasks(strict=False):
     """全部任务，按编号。strict：有一份任务记录在（task.json 在）却读不出来就抛 UnreadableTask，不当成没有这个任务——
-    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。"""
+    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。
+    在 task_loop、ftask_loop 的一轮里读的是这一轮的视图（见 snapshot）；热点循环应改用 round_tasks。"""
+    s = _SNAP.get()
+    if s is not None and s.on and s.store == STORE: return s.all(strict)
     if not os.path.isdir(STORE): return []
     out = []
     for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
@@ -2486,6 +2794,27 @@ def parse_ref(s):
     m = REF_RE.match((s or "").strip())
     if not m: return None
     return (short_name(m.group(1)) if m.group(1) else None), int(m.group(2) or m.group(3))
+
+def mem_peak_like(t):
+    """同仓库、同角色、同一类（方案小任务/整仓任务）别的任务见过的内存峰值；索引进来就是聚合值，不逐件扫历史。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return next((v for v, i in idx.mempeaks.get(_TaskIndex._mem_key(t), []) if i != t.get("id")), 0)
+
+def resolve_index(s):
+    """按编号在任务索引里找，含早已结束的；候选筛选口径和 resolve 一样。派活依赖不能只按本轮热集合猜。"""
+    p = parse_ref(s) if isinstance(s, str) else s
+    if not p: return None, []
+    proj, n = p
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        ids = list(idx.byprojnum.get((proj, n), [])) if proj else list(idx.bynum.get(n, []))
+        hit = [dict(idx.rows[i]) for i in ids if i in idx.rows]
+    if not proj and len(hit) > 1:
+        now = time.time()
+        live = [t for t in hit if t.get("status") in ACTIVE + ("pending",) or now - (t.get("updated") or 0) < LIVE_S]
+        hit = live or hit
+    return (hit[0] if len(hit) == 1 else None), hit
 
 def resolve(s, pool=None):
     """按编号找任务，返回 (任务或 None, 候选)。带短名的精确匹配；只写 #N 时，新编号和升级前的旧全局号（legacy）一起算，

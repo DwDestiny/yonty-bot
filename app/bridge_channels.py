@@ -736,7 +736,7 @@ def ftask_unplanned(t, pool=None):
     """方案里还有没派出去的活。pool 是这一轮已经读好的全部任务（#119：原来每条活重读一遍全部任务）。"""
     p = team.plan_of(t.get("project"), t["plan"]) if t.get("plan") else None
     if not p or p.get("dropped"): return False
-    have = {x["title"] for x in (tasks.all_tasks() if pool is None else pool) if x.get("plan") == t["plan"]}
+    have = {x["title"] for x in (tasks.plan_pool(t.get("project"), t["plan"]) if pool is None else pool) if x.get("plan") == t["plan"]}
     return any(i not in have for i in p["items"])
 
 
@@ -786,7 +786,7 @@ def ftask_plan(ts):
     t0 = ts[0]
     if not t0.get("plan"): return []
     items = list((team.plan_of(t0.get("project"), t0["plan"]) or {}).get("items") or [])
-    by = {t["title"]: t for t in sorted((x for x in tasks.all_tasks() if x.get("plan") == t0["plan"] and x.get("project") == t0.get("project")), key=lambda x: x["id"])}
+    by = {t["title"]: t for t in sorted((x for x in tasks.plan_pool(t0.get("project"), t0["plan"]) if x.get("plan") == t0["plan"]), key=lambda x: x["id"])}
     cut = team.dropped(t0.get("project"), t0["plan"])
     if cut: items = [i for i in items if i in by]
     def state(t):
@@ -800,14 +800,25 @@ def ftask_plan(ts):
 
 
 def board_rows():
-    """仪表盘每个任务一行；已结束又没变的用缓存，不反复读事件。"""
-    out, br.BOARD.labels = {}, br.load(br.RETRO_LABELS, {})
-    for t in tasks.all_tasks():
+    """仪表盘每个任务一行。行缓存跟着任务索引走：第一次同步看全部终态，稳态只重算未结束和这轮变过的；返工原因标签变了才全量重算一次。"""
+    rows = br.BOARD_ROWS
+    if rows is None: rows = br.BOARD_ROWS = {}
+    br.BOARD.labels = labels = br.load(br.RETRO_LABELS, {})
+    lsig = len(labels)
+    if br.BOARD_LABEL_N != lsig:
+        br.BOARD_LABEL_N = lsig
+        br.BOARD.cache = {}
+        rows.clear()
+        pool = tasks.indexed_tasks()   # 返工原因标注变了：行里的复盘字段全变，低频全量重算一次
+    else: pool = tasks.round_tasks()
+    out = {}
+    for t in pool:
         if tasks.is_need_root(t): continue   # 需求根只存需求，不是一件活
         key = (len([k for k in br.BOARD.labels if k.startswith(f"{t['id']}:")]), t["status"], t.get("updated"), t.get("cost"), t.get("held"))
         live = t["status"] not in ("done", "failed", "lost", "cancelled", "rejected", "expired")
         hit = br.BOARD.cache.get(t["id"])
-        if hit and hit[0] == key and not live: out[t["id"]] = hit[1]; continue
+        if hit and hit[0] == key and not live:
+            rows[t["id"]] = out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
         st = "停工" if t.get("held") and live else {"done": "完成", "running": "进行中", "waiting": "等你答复", "cancelled": "已取消", "rejected": "已取消", "expired": "已取消", "failed": "没做成", "lost": "没做成"}.get(t["status"], "排队")
         stamp = lambda x: tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, x) if x else None
@@ -817,11 +828,11 @@ def board_rows():
                "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and st == "完成" else "",
                "花费（美元当量）": round(t.get("cost") or 0, 2), "用时（分钟）": int((e - s) / 60) if e and s else None, "合并请求": " ".join(mrs[:5])}
         if ((br.CFG.get("feishu_tasks") or {}).get("board") or {}).get("retro"):
-            f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
+            f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), "" if live else os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
             row.update({"思考": t.get("effort") or "默认", "轮数": f["rounds"], "返工轮数": f["redo"], "验证没过": f["verify_fails"], "提问次数": f["questions"], "执行分钟": f["run_min"],
                         "返工原因": "、".join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
-        br.BOARD.cache[t["id"]] = (key, row); out[t["id"]] = row
-    return out
+        br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = out[t["id"]] = row
+    return out   # Board.tick 只核这一拍给的行；终态行没变时不参与每轮 diff
 
 
 def board_tick():
@@ -832,9 +843,15 @@ def board_tick():
 
 
 def ftask_tick():
+    """飞书任务/看板同步一拍。生产循环已经带快照；直接调用时自己补同一张。"""
+    if tasks.in_round(): return _ftask_tick()
+    with tasks.snapshot("ftask"): return _ftask_tick()
+
+
+def _ftask_tick():
     br.board_tick()
     if not br.FT: return
-    pool = tasks.all_tasks()
+    pool = tasks.round_tasks()
     br.FT.tick(pool, lambda t: tasks.gate_text(t) or tasks.LABEL.get(t["status"], t["status"]), tasks.ref, br.ftask_result, lambda t: br.ftask_unplanned(t, pool),
                    br.owner_dm_task, br.ftask_text, lambda t: [e["text"] for e in tasks.events(t["id"]) if e["kind"] == "progress"], br.ftask_meta, br.ftask_plan, team.left_over)
 
@@ -842,8 +859,10 @@ def ftask_tick():
 def ftask_loop(stopping):
     """单独一个线程写飞书：网络慢不拖住任务调度。"""
     while not stopping.wait(5):
-        try: br.ftask_tick()
-        except Exception: br.log.exception("task sync failed")
+        try:
+            with tasks.snapshot("ftask"):   # 一轮一份任务视图：看板第一次同步看全部终态，之后只看未结束和变过的
+                br.ftask_tick()
+        except Exception: br.log.exception("task sync failed")   # 取不了快照也是同步失败：记下，下一轮再试
 
 
 def feishu_task_loop(stopping):

@@ -16,7 +16,9 @@ Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新�
         建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝；
         成员的名字（#134）：成员表的键是永久的内部标识，别的状态都记键；名字是记录里的 display 字段，改名只改它。按键取、按名字找、给人看的名字都在下面的“名字入口”一段里
 """
-import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata, uuid
+import contextlib, difflib, hashlib, importlib.util, json, logging, os, re, time, unicodedata, uuid
+
+log = logging.getLogger("bridge")
 
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
@@ -933,13 +935,54 @@ SCOPE_LIST_KEYS = FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS + ("live",)
 SCOPE_STR_KEYS = ("member", "repo", "schedule", "to", "scope_kind", "scope_member")
 
 
+_I18N = []   # [(路径, i18n.py 的 inode、修改时间、大小), 按路径加载的那一份]。落盘核对（fsio.check_state）每回都要翻译文案：原来每回重新加载、重新校验整份 i18n.py，文件没变就用上次那一份
+_I18N_WARNED = set()   # 已经记过日志的坏文件键：回退期间不每写一次状态刷一遍；文件好过来（缓存键命中或新模块装上）后清掉，下次再坏再记
+
+
+def _i18n_fallback(p, key, why):
+    """这次加载不成时上次加载好的那一份；回退本身记一条日志，坏文件一直不好也不刷屏。没有可回退的返回 None。"""
+    if len(_I18N) <= 1: return None
+    mark = (p, key, why)
+    if mark not in _I18N_WARNED:
+        log.warning("members i18n catalog unavailable, using last loaded copy: %s: %s", p, why)
+        _I18N_WARNED.add(mark)
+    return _I18N[1]
+
+
+def _i18n_mod(p):
+    """同目录的 i18n.py，按文件状态留着复用（换了版本、改了文件就重新加载）。
+    文件 stat 不到、读到一半或读出来缺 tr/language（升级换发布目录、共享代码目录换版本、旧发布目录被清的窗口）：回退到上次加载好的那一份，
+    写状态不能因为文案文件暂时的空窗崩掉；一次都还没加载过才照原样抛。"""
+    try:
+        st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError as e:
+        cached = _i18n_fallback(p, None, f"{type(e).__name__}: {e}")
+        if cached is not None: return cached
+        raise
+    if _I18N and _I18N[0] == key:
+        _I18N_WARNED.clear()
+        return _I18N[1]
+    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
+    try:
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    except (OSError, SyntaxError, ValueError) as e:
+        cached = _i18n_fallback(p, key, f"{type(e).__name__}: {e}")
+        if cached is not None: return cached
+        raise
+    if not callable(getattr(m, "tr", None)) or not callable(getattr(m, "language", None)):
+        cached = _i18n_fallback(p, key, "module has no callable tr/language")
+        if cached is not None: return cached
+        raise ValueError(f"{p}: i18n module has no callable tr/language")
+    _I18N_WARNED.clear()
+    _I18N[:] = [key, m]
+    return _I18N[1]
+
+
 def _i18n_tr(tk, key, **kw):
-    """effective_scope 也给设备钩子这种独立进程用：没有 tasks 注入的 tr 时，按同目录的 i18n.py 现取。"""
+    """effective_scope 也给设备钩子这种独立进程用：没有 tasks 注入的 tr 时，按同目录的 i18n.py 现取（按文件状态缓存，见 _i18n_mod）。"""
     fn = getattr(tk, "tr", None)
     if callable(fn): return fn(key, **kw)
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    m = _i18n_mod(os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py"))
     try: lang = m.language()
     except Exception: lang = "zh"
     return m.tr(lang, key, **kw)
@@ -2421,7 +2464,7 @@ def heads_due(tk, now=None):
     """成员线上该趁热压缩的会话头（Claude）：空闲快到缓存过期（warm_min 前 6 分钟内）、上下文超过 cold_ctx、
     这个头的任务做完了、这条线没有在跑的活、这段空闲还没压过。返回任务号列表。"""
     now, out = now or time.time(), []
-    busy = {(x.get("member")) for x in tk.all_tasks() if x.get("member") and x["status"] in ("approved", "running", "waiting")}
+    busy = {(x.get("member")) for x in tk.live_tasks() if x.get("member") and x["status"] in ("approved", "running", "waiting")}
     for m in live(tk):
         if (m.get("agent") or "claude") != "claude" or m.get("session") == "新开" or not m.get("line") or m["name"] in busy: continue
         p = policy(tk, "claude", m)
@@ -2553,13 +2596,13 @@ def temp_member(tk, repo, proj, lead, d, perms=None):
 def sweep_temp(tk, now=None):
     """临时成员退场：名下没有在跑或待跑的任务，且最后一件任务动过之后满 10 分钟（给返工留余地）；退场满 30 天的档案清掉。返回退场的名字。"""
     now, gone = now or time.time(), []
-    busy, last = set(), {}
-    for t in tk.all_tasks():
-        n = t.get("member")
-        if not n: continue
-        if t["status"] in tk.ACTIVE + ("pending",): busy.add(n)
-        last[n] = max(last.get(n, 0), t.get("updated") or t.get("created") or 0)
     temps = [(n, m) for n, m in load(tk)["members"].items() if m.get("temp")]
+    busy, last = set(), {}
+    for n, m in temps:
+        if m.get("status") != "active": continue
+        pool = tk.member_pool(n)   # 后台一拍只看这个成员名下的索引子集，不扫全部终态任务
+        if any(t["status"] in tk.ACTIVE + ("pending",) for t in pool): busy.add(n)
+        last[n] = max([t.get("updated") or t.get("created") or 0 for t in pool] + [0])
     quitting = [n for n, m in temps if m.get("status") == "active" and n not in busy and now - max(last.get(n, 0), m.get("created") or 0) >= TEMP_GRACE_S]
     stale = [n for n, m in temps if m.get("status") == "retired" and now - (m.get("retired") or now) >= TEMP_KEEP_S]
     if quitting or stale:   # 没有要动的就不写文件（这一拍每几秒跑一次）

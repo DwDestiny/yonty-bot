@@ -462,6 +462,8 @@ REGISTRY = (
      '守进程内的完整性缓存 _INTEGRITY_CACHE；改 Hub 另有跨进程锁'),
     ('L', 'app/tasks.py', '<module>', 'ACTING, ACT_LOCK, ACT_MAX = {}, threading.Lock()',
      '守进程内的 ACTING 表（每个任务正在跑的动作数）；没有文件'),
+    ('L', 'app/tasks.py', '<module>', '_IDX_LOCK = threading.RLock()',
+     '守进程内的任务索引 _IDX（live、代次和副索引）；任务记录本身的新旧照旧按 task.json 的跨进程锁和文件版本认，别的进程不靠这把锁'),
     ('L', 'app/team.py', '<module>', 'LK = threading.RLock()',
      '方案、看板、停工（state/team3.json）的读-改-写：只有服务进程改它，tasks 命令行没有改它的入口；派活闸门和撤方案共用这把'),
     ('L', 'app/updates.py', '<module>', 'threading.RLock()',
@@ -533,7 +535,7 @@ REGISTRY = (
     ('P', 'app/upgrade.py', 'run_file', 'subprocess.run([sys.executable, "-m", "unittest", "discover"',
      DEBT + '升级前跑一个测试文件，测试进程还会起子进程，超时只杀 unittest 这一层；没改'),
 )
-BASELINE = {'W': 14, 'T': 5, 'L': 25, 'P': 31}
+BASELINE = {'W': 14, 'T': 5, 'L': 26, 'P': 31}
 DEBT_BASELINE = 15   # P 里明知会留后代、还没改的条数：修掉一条就调小
 DEBT_LOCK_BASELINE = 1   # L 里明知跨进程没锁、还没改的条数：修掉一条就调小
 

@@ -621,9 +621,10 @@ def _outbox_ack(tid, r, ok, msg):
                                              "ok": ok, "msg": msg, "ts": time.time(), **(r.get("_receipt") or {})}, ensure_ascii=False) + "\n")
 
 
-def marks_drain(tid):
-    """runner 从输出里解析出的 [投递]：按任务记录的身份投（bridge 进程里调，记录带签名）。返回投了几条。"""
-    t = tk.load(tid)
+def marks_drain(tid, t=None):
+    """runner 从输出里解析出的 [投递]：按任务记录的身份投（bridge 进程里调，记录带签名）。返回投了几条。
+    t 是调用方手里这份任务记录（巡检一轮里已经读好的），没给才现读。"""
+    t = t if t is not None else tk.load(tid)
     try:
         if not t or os.lstat(os.path.join(tk.tdir(tid), "marks.jsonl")).st_size == (t.get("marks_off") or 0): return 0
     except OSError: return 0
@@ -635,6 +636,10 @@ def marks_drain(tid):
             dl.submit(tk._me(), dl.task_sender(tk._me(), tk.load(tid)), to or r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, r.get("reply"),
                       {"idem": f"mk{tid}-{pos}"})
         except ValueError as e: tk.event(tid, "progress", f"投递没送出：{e}")
+        except Exception:
+            cur = tk.load(tid)
+            if isinstance(cur, dict): tk._index_put(tid, cur)   # 终态任务下一轮本来不再进遍历集合：投失败重新记账，下一拍接着重试；记账本身也失败就把这个错误交出去，不悄悄丢
+            raise
         tk.update(tid, _touch=False, marks_off=pos)
     return len(rows)
 
@@ -651,7 +656,7 @@ def freeze_tick(now=None):
     """紧急冻结（方案 5.4）：可用内存低于冻结线或内存压力过冻结线，冻结优先级最低的单元（先定时运行，再最晚开的任务）；
     回到底线以上、压力回到压力线以下，按后冻先解解冻。一拍最多动一个，冻结和解冻都记理由。返回 [(冻结|解冻, 任务, 理由)]。"""
     now, rc, snap = now or time.time(), res.conf(tk.T), res.snapshot()
-    ts = tk.all_tasks()
+    ts = tk.live_tasks()   # 冻结只看在跑/未结束的任务；终态任务不参与内存决策
     for x in ts:   # 冻着的时候被取消、结束了，不再算冻着
         if x.get("frozen") and x["status"] != "running": tk.update(x["id"], _touch=False, frozen=None, frozen_why="")
     run_ = [x for x in ts if x["status"] == "running" and x.get("exec") != "cloud" and (x.get("unit") or x.get("pid"))]

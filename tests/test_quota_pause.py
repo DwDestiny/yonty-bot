@@ -74,6 +74,20 @@ class QuotaPause(unittest.TestCase):
         self.b.stream_claude = orig; self.refresh(); self.tick(2); self.e.drain()
         self.assertEqual(self.t.load(a).get('posted'), 1); self.assertTrue(self.e.streams)
 
+    def test_lost_relay_hit_midway_kept(self):
+        """任务中断的回报同一拍进 relay 时撞限额：终态也留在巡检里，恢复后照常回报。"""
+        a = self.e.task(project='proj', v2=True)['id']
+        self.t.update(a, launched=time.time() - 30)
+        self.t.alive = lambda t: False
+        orig = self.b.stream_claude
+        def limit(cmd, prompt, env, on_extra=None): self.use(1, 3600, 'rejected'); return HIT, LIMIT, 1, ''
+        real = lambda: [s for s in self.e.sent if '额度提醒' not in str(s[2])]
+        self.b.stream_claude = limit; n = len(real()); self.tick()
+        self.assertEqual(self.t.load(a)['status'], 'lost'); self.assertEqual(self.t.load(a).get('posted', 0), 0)
+        self.assertTrue(self.t.load(a).get('relay_wait')); self.assertEqual(len(real()), n)
+        self.b.stream_claude = orig; self.refresh(); self.tick(); self.e.drain()
+        self.assertEqual(self.t.load(a).get('posted'), 1); self.assertTrue(self.e.streams)
+
     def test_owner_stop_survives(self):
         a = self.e.task(project='proj')['id']; self.use(0.96); self.tick()
         self.b.hold_project('proj', True); self.refresh(); self.tick(2)

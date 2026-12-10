@@ -119,7 +119,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/bridge_turns.py', 'stream_claude', 'continue', 'continue'): 1,
  ('app/bridge_turns.py', 'stream_claude', 'pass', 'pass'): 1,
  ('app/bridge_watch.py', 'plan_sync', 'continue', 'continue'): 1,
- ('app/bridge_watch.py', 'v2_tick', 'pass', 'pass'): 1,
+ ('app/bridge_watch.py', '_v2_tick', 'pass', 'pass'): 1,
  ('app/decide.py', '_jev_key_usable', 'return-default', 'return False'): 1,   # 读不出钥匙就返回“不沿用 jev”是这条函数本身的定义（rules 是没写 backend 时的缺省后端，不是失败的替代品）；配置成外部后端后钥匙读不出走 KeyMissing，日志、/status、fallback 标记都写明
  ('app/decide.py', 'rows', 'return-default', 'return []'): 1,
  ('app/delivery.py', 'load', 'return-default', 'return []'): 1,
@@ -188,6 +188,14 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/skillhub.py', 'register', 'pass', 'pass'): 2,
  ('app/skillhub.py', 'release_alert_pending', 'return-default', 'return False'): 1,
  ('app/skillhub.py', 'summary_of', 'return-default', 'return ""'): 1,
+ ('app/tasks.py', '_task_file_key', 'return-default', 'return 0'): 1,   # task.json 刚好没了时版本按未知算，dirty 对账会按文件现状重建索引
+ ('app/tasks.py', 'build', 'assign-default', 'self.store_key = None'): 1,   # 任务目录还没建就是空索引；下一次目录出现时 store_key 不同会重建
+ ('app/tasks.py', 'build', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # 还没有任何跨进程改动时 dirty 文件不存在是正常空账
+ ('app/tasks.py', 'refresh', 'assign-default', 'key = None'): 1,   # 任务目录不存在就是空店；下一次出现后目录键变化会重建
+ ('app/tasks.py', 'refresh', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # dirty 文件被整个清掉时从空账重新接，不拿旧偏移硬读
+ ('app/tasks.py', 'refresh', 'return-default', 'return'): 1,   # dirty 文件不存在就是没有外部改动；这本身是正常空账
+ ('app/tasks.py', 'refresh', 'assign-default', 'data = b""'): 1,   # stat 后文件刚好被清掉：按这一轮没有新账处理，下一轮按新文件状态再读
+ ('app/tasks.py', 'refresh', 'continue', 'continue'): 1,   # 单行坏账不挡住后面的任务号；坏行没有可核对的任务号，不能猜
  ('app/tasks.py', '_cgroup', 'return-default', 'return ""'): 1,
  ('app/tasks.py', '_file_text', 'return-default', 'return ""'): 1,
  ('app/tasks.py', '_freeze_scope', 'return-default', 'return'): 1,
@@ -258,7 +266,9 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'resolved_path', 'return-default', 'return ""'): 1,
  ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 1,
  ('app/agents.py', '_agent_dir', 'assign-default', 'rules = ""'): 1,
- ('app/agents.py', '_cat_load', 'assign-default', 'd = {}'): 1,
+ ('app/agents.py', 'load', 'assign-default', 'd = {}'): 1,   # 清单读坏按没查过重查；形状错误不写回、不覆盖原文件
+ ('app/agents.py', 'load', 'return-default', 'return None'): 1,   # deps.json 读坏时调用方显式报错，不把失败写成“没有登记装法”
+ ('app/agents.py', '_file_key', 'return-default', 'return None'): 1,   # 文件不存在本身就是缓存键不存在；调用方会重新走读取和错误路径
  ('app/agents.py', '_devin_internal_payload', 'assign-default', 'reason = ""'): 1,
  ('app/agents.py', '_git_marker', 'pass', 'pass'): 1,
  ('app/agents.py', '_write_ws', 'assign-default', 'mine = {}'): 1,
@@ -285,8 +295,8 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/bridge_turns.py', 'stream_claude', 'assign-default', 'line = ""'): 1,
  ('app/bridge_watch.py', 'direct_out', 'assign-default', 'out = False'): 1,
  ('app/bridge_watch.py', 'last_activity', 'assign-default', 'mt = 0'): 1,
- ('app/bridge_watch.py', 'task_tick', 'assign-default', 'ok = False'): 1,
- ('app/bridge_watch.py', 'task_tick', 'assign-default', 'said = False'): 1,
+ ('app/bridge_watch.py', '_task_tick', 'assign-default', 'ok = False'): 1,
+ ('app/bridge_watch.py', '_task_tick', 'assign-default', 'said = False'): 1,
  ('app/bridge_watch.py', 'tell_origin', 'assign-default', 'ok = False'): 1,
  ('app/delivery.py', '_next_id', 'assign-default', 'old = []'): 1,
  ('app/fsio.py', 'bump', 'assign-default', 'n = 0'): 1,

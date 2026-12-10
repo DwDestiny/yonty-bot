@@ -4,6 +4,8 @@ Input:  scripts/scaffold.py 生成的临时实例
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
+import builtins
+import gc
 import json
 import os
 import re
@@ -12,13 +14,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, ProductThreadsCase, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, wait_product_threads, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -105,6 +109,394 @@ class TaskLoadCacheTest(unittest.TestCase):
         self.assertIsNone(e.t.load(x['id'])); self.assertEqual(e.t.events(x['id']), [])
 
 
+    def test_versions_and_deps_cached_by_file_state(self):
+        """资源 R1 续：agents-versions.json（agents.paused）、deps.json（agent_updates.entries）按文件状态缓存。没变不再读；换了、改了就重读；
+        读不到、读坏了不缓存，照旧重试；entries 每次给一份拷贝。"""
+        e = Inst(self); ag, au, tk = e.t.agents, e.b.agent_updates, e.t._me()
+
+        def swap(path, text):   # 换文件（不顺着软链写到别处）
+            Path(path + '.x').write_text(text, encoding='utf-8'); os.replace(path + '.x', path)
+        p = os.path.join(e.inst, 'state', 'agents-versions.json')
+        self.assertEqual(ag.paused(tk, 'claude'), '')   # 还没有这份文件
+        swap(p, json.dumps({'agents': {'claude': {'paused': '自检没过'}}})); self.assertEqual(ag.paused(tk, 'claude'), '暂停派活：自检没过')
+        swap(p, json.dumps({'agents': {'claude': {'updating': time.time()}}})); self.assertEqual(ag.paused(tk, 'claude'), '正在更新，先不派活')   # 换了文件就重读
+        swap(p, '坏的'); self.assertEqual(ag.paused(tk, 'claude'), '')   # 读坏了不崩，也不缓存
+        swap(p, json.dumps({'agents': {'claude': {'paused': '又没过'}}})); self.assertEqual(ag.paused(tk, 'claude'), '暂停派活：又没过')
+        orig = Path(au.MAN).read_text(encoding='utf-8'); ent = au.entries(); n, k = len(ent), next(iter(ent))
+        self.assertTrue(n); label = ent[k].get('label'); ent[k]['label'] = '改了'; ent.clear()   # 调用方改了返回值
+        self.assertEqual((len(au.entries()), au.entries()[k].get('label')), (n, label))   # 带不进缓存
+        swap(au.MAN, orig); self.assertEqual(len(au.entries()), n)   # 换了文件照样读得对
+        swap(au.MAN, '坏的'); self.assertEqual(au.entries(), {})
+        swap(au.MAN, orig); self.assertEqual(len(au.entries()), n)
+        mm = e.t.members; i18n = os.path.join(os.path.dirname(os.path.realpath(mm.__file__)), 'i18n.py')
+        self.assertIs(mm._i18n_mod(i18n), mm._i18n_mod(i18n))   # 落盘核对用的 i18n.py 加载一次留着用
+
+
+class RoundSnapshotTest(unittest.TestCase):
+    """资源 R1 续：一轮一份任务快照（task_loop、ftask_loop 每轮开头取一次）。一轮里 all_tasks 读同一份、不再逐件读；本进程 update 写的立刻进快照；
+    别的进程写的下一轮才看到；load 不走快照，照旧现读。"""
+
+    def test_round_reads_one_snapshot(self):
+        e = Inst(self); a, b = e.task(title='甲'), e.task(title='乙')
+        Path(e.t.tdir(98), 'task.json').parent.mkdir(parents=True); Path(e.t.tdir(98), 'task.json').write_text('读不出来的')   # 目录在、记录读不出来
+        dirs = sorted(int(d) for d in os.listdir(e.t.STORE) if d.isdigit()); real, loads = e.t.load, []
+
+        def counted(tid, *x, **k):
+            loads.append(tid); return real(tid, *x, **k)
+        e.t.load = counted
+        titles = lambda: [t['title'] for t in e.t.all_tasks() if t['id'] in (a['id'], b['id'])]
+        self.assertIs(e.t.carry(titles), titles)   # 不在一轮里：原样交回
+        with e.t.snapshot():
+            first = e.t.all_tasks()
+            self.assertEqual((sorted(loads), titles()), (dirs, ['甲', '乙']))   # 进这一轮时每个目录读一次（读不出来的那件也试过）
+            loads.clear(); e.t.all_tasks(); self.assertEqual(loads, [])   # 一轮里再读不逐件读
+            first[0]['title'] = '改了'; self.assertEqual(titles(), ['甲', '乙'])   # 拿到的记录是拷贝：调用方改了不带坏快照
+            e.t.update(a['id'], _force=True, title='甲改')
+            self.assertEqual((titles(), e.t.load(a['id'])['title']), (['甲改', '乙'], '甲改'))   # 本进程写的：快照和现读都当轮看得到
+            th = threading.Thread(target=lambda: e.t.update(b['id'], _force=True, title='乙改')); th.start(); th.join()
+            self.assertEqual(titles(), ['甲改', '乙改'])   # 别的线程里写的也一样
+            loads.clear(); box = []
+            th = threading.Thread(target=e.t.carry(lambda: box.append(titles()))); th.start(); th.join()
+            self.assertEqual((box, loads), ([['甲改', '乙改']], []))   # 带着快照另起的线程读的还是这一份
+            p = os.path.join(e.t.tdir(b['id']), 'task.json'); mt = os.stat(p).st_mtime_ns
+            tmp = p + '.x'; Path(tmp).write_text(Path(p).read_text().replace('乙改', '乙外')); os.utime(tmp, ns=(mt, mt)); os.replace(tmp, p)   # 别的进程写的
+            self.assertEqual((e.t.load(b['id'])['title'], titles()), ('乙外', ['甲改', '乙改']))   # load 现读看得到；all_tasks 这一轮还是旧的
+            e.t._snap_put(a['id'] + 100, {'id': a['id'] + 100, 'title': '丁', 'status': 'open'})
+            self.assertEqual([t['id'] for t in e.t.all_tasks()], sorted([i for i in dirs if i != 98] + [a['id'] + 100]))   # 这一轮里新建的任务排进去
+            real_all, seen = e.t.all_tasks, []
+
+            def spy(strict=False):
+                seen.append(e.t._SNAP.get() is None); return real_all(strict)
+            e.t.all_tasks = spy
+            c = e.task(title='丙', status='pending'); e.t.all_tasks = real_all
+            self.assertTrue(seen and all(seen), seen)   # 一轮里建任务：定编号、认“同一件事”不用快照，照旧现读
+            self.assertEqual([t['title'] for t in e.t.all_tasks() if t['id'] == c['id']], ['丙'])   # 建好的这一轮就看得到
+            with self.assertRaises(e.t.UnreadableTask): e.t.all_tasks(strict=True)   # 读不出来的照旧报，不当成没有这个任务
+        self.assertIsNone(e.t._SNAP.get()); self.assertEqual(e.t._SNAPS, {})
+        loads.clear()
+        dirs.append(c['id']); loads.clear()   # 刚建的那件也在盘上了
+        self.assertEqual((titles(), sorted(loads)), (['甲改', '乙外'], dirs))   # 出了这一轮：别的进程写的看到了，又逐件读
+        self.assertEqual([t['id'] for t in e.t.all_tasks()], [i for i in dirs if i != 98])   # 只写进快照的那件没有落盘，下一轮没有
+        e.t.load = real
+
+    def test_task_round_lands_its_own_writes(self):
+        """一轮里巡检自己改的任务（等批超时作废）当轮就进了快照，轮末在盘上：快照照 task_loop 的包法包着 task_tick，里面有一件在等的活。
+        （整轮 task_loop 由空闲基准 IdleLoopReadTest 真跑；这儿不跑 updates_kick，它带起来的版本巡检线程会在测试收尾时还在写实例目录。）"""
+        e = Inst(self); x = e.task(status='pending'); e.t.update(x['id'], _force=True, created=time.time() - 30 * 3600)   # 等批早超时了
+        with e.t.snapshot():
+            e.b.task_tick()
+            for q in list(e.b.workers.values()): q.join()   # 这一轮排出去的发送（作废通知）发完再往下
+            self.assertEqual([t['status'] for t in e.t.all_tasks() if t['id'] == x['id']], ['expired'])   # 同一轮里读快照就看得到
+            self.assertEqual(e.t.load(x['id'])['status'], 'expired')
+        self.assertEqual(e.t._SNAPS, {})   # 轮末快照收干净
+
+    def test_index_rounds_terminal_once_and_dirty_update_next_round(self):
+        """任务索引：稳态轮不带早已结束的活；别的进程经 tasks.update 写出的 dirty 账，下一轮只把那件变过的终态带进来。"""
+        e = Inst(self); old = e.task(title='旧终态', status='done'); live = e.task(title='还在跑', status='running')
+        with e.t.snapshot('task'): pass   # 第一条循环第一轮：已有终态同步过一次
+        with e.t.snapshot('task'):
+            ids = {x['id'] for x in e.t.round_tasks()}
+            self.assertIn(live['id'], ids); self.assertNotIn(old['id'], ids)   # 没变过的终态不再跟着每轮走
+        p = os.path.join(e.t.tdir(old['id']), 'task.json')
+        d = json.loads(Path(p).read_text()); d['title'] = '外部重做'; d['status'] = 'approved'
+        tmp = p + '.x'; Path(tmp).write_text(json.dumps(d, ensure_ascii=False)); os.replace(tmp, p)
+        e.t._mark_dirty(old['id'])   # 另一进程 tasks.update 写完后会追加同一本账；这里直接造账，不让本进程索引先吃进这版
+        idx = e.t._task_index()
+        with e.t._IDX_LOCK: idx.file_keys.pop(old['id'], None)
+        with e.t.snapshot('task'):
+            got = {x['id']: x for x in e.t.round_tasks()}
+            self.assertEqual(got[old['id']]['title'], '外部重做')   # 下一轮只 stat/read 账上这一件，不逐件扫全部
+            self.assertIn(live['id'], got)
+
+    def test_index_reconciles_live_task_written_without_dirty(self):
+        """升级时还在跑的旧代码任务进程收尾不写 .dirty：索引每轮对未结束任务 load 对账，下轮照样看到 done。"""
+        e = Inst(self); x = e.task(title='旧进程还在跑', status='running')
+        with e.t.snapshot('task'): self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()})
+        script = """import os, sys, time
+sys.path.insert(0, %r)
+import tasks as tk
+tid = int(sys.argv[1])
+with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
+    t = tk.load(tid) or {}
+    t.update(status='done', finished=time.time(), updated=time.time())
+    tk.fsio.write_json(os.path.join(tk.tdir(tid), 'task.json'), t, 1)
+""" % str(e.inst)
+        r = subprocess.run([sys.executable, '-c', script, str(x['id'])], capture_output=True, text=True, env=e.clean_env())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((e.t.load(x['id']) or {}).get('status'), 'done', '盘上确实已经收尾')
+        with e.t.snapshot('task'):
+            got = {t['id']: t for t in e.t.round_tasks()}
+            self.assertEqual(got[x['id']]['status'], 'done', '没记 dirty 的未结束任务也对账进来')
+            self.assertNotIn(x['id'], {t['id'] for t in e.t.live_tasks()})
+        with e.t.snapshot('task'):
+            self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '终态同步完下一轮不再跟着每轮走')
+
+    def test_auxiliary_tick_uses_its_own_cursor_not_task_events_cursor(self):
+        """投递等辅助节拍直接调用时用 task.aux 游标：自己能少扫，又不替 task_tick 吃掉终态任务的新变化。"""
+        e = Inst(self); x = e.task(title='终态有回报', status='done')
+        with e.t.snapshot('task'): e.t.round_tasks()   # 第一轮把已有终态同步掉
+        e.t.update(x['id'], _touch=False, wait_why='变了')
+        idx = e.t._task_index(); before = idx.cursors.get('task')
+        e.b.delivery_tick()
+        self.assertEqual(idx.cursors.get('task'), before, '辅助节拍不能吃掉 task 游标')
+        self.assertIn('task.aux', idx.cursors)
+        with e.t.snapshot('task'):
+            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()}, 'task_tick 那一拍仍看得到这件终态任务的变化')
+
+    def test_index_changes_prune_with_the_cursors_that_exist(self):
+        """没开飞书任务同步的实例只有 task 游标：改动账按已有游标裁剪，不空等 ftask，轮次多了不一直涨。"""
+        e = Inst(self); x = e.task(status='running')
+        idx = e.t._task_index()
+        with e.t.snapshot('task'): e.t.round_tasks()
+        for i in range(5):
+            e.t.update(x['id'], _touch=False, wait_why=f'w{i}')
+            with e.t.snapshot('task'): e.t.round_tasks()
+            self.assertLessEqual(len(idx.changes), 1, f'第 {i + 1} 轮后旧账没裁掉')
+        self.assertEqual(list(idx.cursors), ['task'])
+        self.assertEqual(len(idx.changes), 0)
+
+    def test_terminal_marks_retry_after_submit_failure(self):
+        """终态任务的投递标记投失败：重新记进索引改动账，下一轮还在 round_tasks 里，恢复后 marks_off 接着走完。"""
+        e = Inst(self); x = e.task(status='running')
+        line = json.dumps({'to': 'owner', 'kind': 'text', 'text': 'hi'}, ensure_ascii=False, separators=(',', ':')) + '\n'
+        mp = Path(e.t.tdir(x['id']), 'marks.jsonl'); mp.write_text(line, encoding='utf-8')
+        with e.t.snapshot('task'): e.t.round_tasks()
+        e.t.update(x['id'], status='done')
+        old_submit = e.t.dl.submit
+        e.t.dl.submit = lambda *a, **k: (_ for _ in ()).throw(OSError('disk full'))
+        try:
+            with e.t.snapshot('task'): e.b.delivery_tick()   # 终态下一轮本来只来这一次；这次投递写盘失败
+        finally:
+            e.t.dl.submit = old_submit
+        self.assertEqual((e.t.load(x['id']) or {}).get('marks_off') or 0, 0)
+        with e.t.snapshot('task'):
+            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '失败后重新记账，终态任务下一拍还在遍历集合里')
+            e.b.delivery_tick()
+        self.assertEqual((e.t.load(x['id']) or {}).get('marks_off'), len(line.encode()))
+
+
+
+class _R:
+    """读模式的文件对象包一层：read、readline、逐行读到的字节数给计数器，别的都交给原来的。"""
+    def __init__(self, m, f, path): self._m, self._f, self._p = m, f, path
+    def _n(self, data):
+        if data: self._m.add(len(data), self._p)
+        return data
+    def read(self, *a): return self._n(self._f.read(*a))
+    def readline(self, *a): return self._n(self._f.readline(*a))
+    def readlines(self, *a): return [self._n(x) for x in self._f.readlines(*a)]
+    def __iter__(self): return (self._n(x) for x in self._f)
+    def __enter__(self): return self
+    def __exit__(self, *a): self._f.close()
+    def close(self): self._f.close()
+    def __getattr__(self, k): return getattr(self._f, k)
+
+
+class ReadMeter:
+    """数一段时间里本进程读盘的字节：包装 open、os.open + os.fdopen（fsio.read 那一路）和 os.read，按实际读到的字节累加。
+    环境变量 YB_READ_TOP 是路径关键字时，把读得最多的几条写到标准错误（看是哪一路在读）。"""
+    def __init__(self): self.bytes, self.opens, self.by = 0, 0, {}
+
+    def add(self, n, path):
+        self.bytes += n; self.by[path] = self.by.get(path, 0) + n
+
+    def __enter__(self):
+        m, real = self, (builtins.open, os.open, os.fdopen, os.read, os.close)
+        self._real, self._fds = real, {}
+
+        def wrap(f, path):
+            try:
+                if 'r' not in f.mode or 'b' not in f.mode and f.mode.endswith('-'): return f
+            except Exception: return f
+            m.opens += 1; return _R(m, f, str(path))
+
+        def openc(file, mode='r', *a, **kw):
+            f = real[0](file, mode, *a, **kw)
+            return wrap(f, file) if any(c in mode for c in 'r+') and not f.closed else f
+
+        def osopen(path, flags, *a, **kw):
+            fd = real[1](path, flags, *a, **kw)
+            if flags & os.O_ACCMODE != os.O_WRONLY and fd >= 0: m._fds[fd] = str(path)
+            return fd
+
+        def fdopen(fd, mode='r', *a, **kw):
+            f = real[2](fd, mode, *a, **kw)
+            return wrap(f, m._fds.get(fd, fd)) if any(c in mode for c in 'r+') and not f.closed else f
+
+        def read(fd, n):
+            data = real[3](fd, n)
+            if data and fd in m._fds: m.add(len(data), m._fds[fd])
+            return data
+
+        def close(fd):
+            m._fds.pop(fd, None); return real[4](fd)
+
+        builtins.open, os.open, os.fdopen, os.read, os.close = openc, osopen, fdopen, read, close
+        return self
+
+    def __exit__(self, *a):
+        builtins.open, os.open, os.fdopen, os.read, os.close = self._real
+
+    def top_write(self, tag, n=25):
+        sys.stderr.write(f'\n[{tag}] 读 {self.bytes / 1024:.0f} KB，打开 {self.opens} 次\n' + ''.join(f'    {v / 1024:9.1f} KB  {p}\n' for p, v in self.top(n)))
+
+    def top(self, n=20):
+        """读得最多的几条路径（任务号换成 N，按类合计）。"""
+        c = __import__('collections').Counter()
+        for p, v in self.by.items(): c[re.sub(r'/tasks/\d+/', '/tasks/N/', p)] += v
+        return c.most_common(n)
+
+class _Lark:
+    """假 lark-cli：任务接口建得出来，多维表格的读、建、改都记在一个字典里。"""
+    def __init__(self): self.calls, self.recs, self.n = [], {}, 0
+    def __call__(self, args, stdin=None, timeout=60):
+        self.calls.append(args[1:3]); out = {}
+        if args[1] == 'base':
+            if args[2] == '+record-list': out = {'record_id_list': list(self.recs), 'data': [[r['任务ID']] for r in self.recs.values()], 'has_more': False}
+            elif args[2] == '+record-batch-create':
+                ids = []
+                for r in json.loads(args[-1])['create_records']: self.n += 1; ids.append(f'rec{self.n}'); self.recs[ids[-1]] = r
+                out = {'record_id_list': ids}
+            else:
+                for k, r in json.loads(args[-1])['update_records'].items(): self.recs[k] = r
+        elif 'register_agent' in args[2]: out = {'agent': {'app_id': 'cli_me'}}
+        elif args[1] == 'api' and args[2] == 'GET': out = {'items': []}
+        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/tasks'): self.n += 1; out = {'task': {'guid': f'g{self.n}', 'url': f'https://applink/{self.n}'}}
+        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/custom_fields'): out = {'custom_field': {'guid': 'F-x'}}
+        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/sections'): out = {'section': {'guid': 'S-x'}}
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': out}), stderr='')
+
+
+class _Stop:
+    """假的服务停止开关：wait() 立刻返回，够 rounds 轮后 is_set() 为真。"""
+    def __init__(self, rounds): self.left = rounds
+    def wait(self, s=None): self.left -= 1; return self.is_set()
+    def is_set(self): return self.left < 0
+
+
+IDLE_ROUNDS = 20
+IDLE_ROUND_BYTES_MAX = 64 * 1024   # 改前 task_loop 一轮 6.8MB（n=2000）的百分之一不到；现在的实测见报告
+
+
+class IdleLoopReadTest(ProductThreadsCase):
+    """资源 R1：空闲时两个 5 秒循环（task_loop、ftask_loop）读盘不随结束的活数量增长。
+    合成 n 件已结束的活和一份 300KB 的模型清单，各跑 20 轮，数第 2 轮起每轮读盘的字节和耗时（ReadMeter）。
+    第 1 轮会把“同步过没有”这类标记写回任务，写过的文件两秒内不进读缓存（和 git 判索引一样），所以等它过了再数。"""
+
+    def aged(self, p, s=10):
+        st = os.stat(p); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns - s * 10**9))
+
+    def world(self, n, catalog_kb=300, running=0):
+        """一个空闲的实例：n 件已结束的活（每十件有一件在方案里），每件三条回报、一份 stream.log；飞书任务同步注册过、看板开着复盘。
+        running 非零时再造几件“在跑”的活：pid 指到测试进程自己，只看不动，空闲轮该看的就是这种活。"""
+        e = Inst(self); b, t = e.b, e.t
+        x = e.task(title='样板'); tpl = dict(t.load(x['id']), status='done', posted=3, turn=1, cost=1.5, finished=time.time() - 86400, updated=time.time() - 86400,
+                                             created=time.time() - 90000, started=time.time() - 87000, launched=time.time() - 87000, last_post=time.time() - 86400)
+        evs = [{'kind': 'start', 'text': '', 'ts': time.time() - 87000}, {'kind': 'progress', 'text': '改了一半', 'ts': time.time() - 86600},
+               {'kind': 'done', 'text': '做完了', 'ts': time.time() - 86400}]
+        for i in range(1, n + 1):
+            d = e.inst / 'state' / 'tasks' / str(i); d.mkdir(parents=True, exist_ok=True)
+            r = dict(tpl, id=i, num=i, title=f'活 {i}', tree={'root': i, 'parent': None, 'depth': 0}, worktree=f'/nope/{i}')
+            if i % 10 == 0: r.update(plan='方案甲')
+            Path(d, 'task.json').write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding='utf-8')
+            Path(d, 'events.jsonl').write_text(''.join(json.dumps(v, ensure_ascii=False) + '\n' for v in evs), encoding='utf-8')
+            Path(d, 'stream.log').write_text(''.join(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 300}}) + '\n' for _ in range(6))
+                                             + json.dumps({'type': 'result', 'duration_ms': 60000, 'total_cost_usd': 1.5}) + '\n', encoding='utf-8')
+            for f in ('task.json', 'events.jsonl', 'stream.log'): self.aged(str(d / f))
+        now = time.time()
+        for i in range(1, running + 1):
+            tid = n + i; d = e.inst / 'state' / 'tasks' / str(tid); d.mkdir(parents=True, exist_ok=True)
+            r = dict(tpl, id=tid, num=tid, title=f'在跑 {i}', status='running', created=now - 300, updated=now, started=now - 240,
+                     launched=now - 240, last_post=now - 240, pid=os.getpid(), turn=1, posted=0)
+            r.pop('finished', None)
+            Path(d, 'task.json').write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding='utf-8')
+            Path(d, 'events.jsonl').write_text('', encoding='utf-8')
+            Path(d, 'stream.log').write_text('', encoding='utf-8')
+        models = [{'id': f'vendor/model-{k:05d}', 'name': f'模型 {k}', 'detail': '上下文 200K，适合写代码和长任务' * 2} for k in range(catalog_kb * 1024 // 110)]
+        cat = e.inst / 'state' / 'agents-models.json'
+        cat.write_text(json.dumps({'agents': {'claude': {'checked': time.time(), 'supported': True, 'login': None, 'ok': True, 'models': models, 'efforts': ['low', 'high']}},
+                                   'defaults': {}}, ensure_ascii=False, indent=1), encoding='utf-8'); self.aged(str(cat))
+        lark = _Lark(); b.lark = lark; self.b = b
+        b.CFG['feishu_tasks'] = {'board': {'base': 'baz', 'table': 'tbl', 'retro': True}}
+        mod = b._mod('feishu_tasks'); ft = mod.FeishuTasks(lark, b.OWNER_OPEN_ID, str(e.inst / 'state' / 'feishu_tasks.json'), b.save, b.log, b.ftask_notify, b.ftask_submit, b.ftask_post,
+                                                           lambda o: b.channels.has_ext(o, 'task_sync'), t.tr)
+        ft.register(); ft.lists = {'_history_done': True}
+        ft.st['gplan'] = {'at': time.time(), 'title': '方案甲', 'mids': [], 'seen': [], 'steps': {}, 'keys': ['proj/方案甲'], 'own': True}
+        b.FT = ft
+        return e
+
+    def rounds(self, loop, tag, n=None):
+        """跑 20 轮，每轮都把看板和飞书任务同步的间隔拨到点（最坏情况：每轮都同步）。第 1 轮不计，等它写过的文件出了两秒窗口再数。
+        返回 (每轮读盘字节, 每轮秒数, 每轮 CPU 秒, 每轮 tasks.load 次数)；环境变量 YB_IDLE_TOP 写出读得最多的路径。"""
+        b, out = self.b, [[], [], [], []]
+        tk, real, loads = b.tasks, b.tasks.load, [0]
+
+        def counted(*a, **k):
+            loads[0] += 1; return real(*a, **k)
+        gc.collect()
+        gc.disable()   # 计量时不让自动垃圾回收进来：前面测试和旧实例留下的对象图不是这条循环的工作
+        try:
+            for k in range(IDLE_ROUNDS):
+                if b.BOARD is not None: b.BOARD.next = 0
+                if b.FT is not None: b.FT.next = 0
+                loads[0] = 0; tk.load = counted
+                try:
+                    cpu, t0 = time.thread_time(), time.perf_counter()   # 只算这条循环线程：别的后台线程收尾不占它的稳态基准
+                    with ReadMeter() as m: getattr(b, loop)(_Stop(1))
+                finally: tk.load = real
+                if k == 0:
+                    left = wait_product_threads()
+                    self.assertEqual(left, [], '第 1 轮带起的本产品后台线程没结束')
+                    gc.collect()   # 首轮建索引和同步产生的一次性垃圾在计时外收掉；稳态测量不含这次回收
+                    time.sleep(2.2); continue
+                out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.thread_time() - cpu); out[3].append(loads[0])
+                if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
+        finally:
+            gc.enable()
+            gc.collect()
+        if os.environ.get('YB_IDLE_REPORT'):
+            mid = sorted(out[3])[len(out[3]) // 2]
+            sys.stderr.write(f'\n[{tag}] {len(out[0])} 轮：每轮 load 中位数 {mid}（最多 {max(out[3])}），读盘 {sum(out[0]) / len(out[0]) / 1024:.0f} KB（最大 {max(out[0]) / 1024:.0f} KB），'
+                             f'每轮 {1000 * sum(out[1]) / len(out[1]):.1f} 毫秒，CPU {1000 * sum(out[2]) / len(out[2]):.1f} 毫秒\n')
+        return out
+
+
+    def test_ended_tasks_do_not_add_reads(self):
+        """200 件和 2000 件已结束的活各跑两个循环 20 轮：第 2 轮起每轮读盘不随活数量长，每个循环每轮都不到改前的百分之一
+        （改前 task_loop 一轮 6.8MB：模型清单一轮整读 23 遍、deps.json 77 遍）；一轮里 tasks.load 的次数（第 2 轮起各轮的中位数）不超过活数的 1.2 倍
+        （改前 2000 件一轮 24000 次：all_tasks 一轮调 11 次、marks_drain 再逐件读；现在只有每轮开头建快照时一件一次）。
+        头几轮可能有第 1 轮带起来的后台线程（智能体版本巡检）跨过来，所以取中位数。"""
+        got = {}
+        for n in (200, 2000):
+            self.world(n)
+            for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}')
+        for loop in ('task_loop', 'ftask_loop'):
+            small, big = got[200, loop], got[2000, loop]
+            self.assertLess(sum(big[0]) / len(big[0]), IDLE_ROUND_BYTES_MAX, f'{loop} 每轮读盘没有比改前少 100 倍')
+            self.assertLess(sum(big[0]) / len(big[0]), 1.5 * sum(small[0]) / len(small[0]) + 64 * 1024, f'{loop} 每轮读盘随已结束的活数量长了')
+            for n, out in ((200, small), (2000, big)):
+                loads = sorted(out[3])
+                self.assertLessEqual(loads[len(loads) // 2], n * 1.2, f'{loop} 一轮里 load 的次数没有降到一件一次（{n} 件）')
+
+
+    def test_cpu_does_not_grow_with_ended_tasks(self):
+        """200 / 2000 / 4000 件已结束 + 10 件在跑：两个循环稳态每轮 CPU 不随已结束数量增长（20% 抖动外再留 1.5 毫秒环境噪声余量），200 件时合计不超过 15 毫秒。"""
+        got = {}
+        for n in (200, 2000, 4000):
+            self.world(n, running=10)
+            for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}+10跑')
+        cpu = lambda out: min(out[2])   # CPU 噪声只会加高单轮；稳态基准取最好一轮，循环真扫终态任务时它照样放大
+        small_total = cpu(got[200, 'task_loop']) + cpu(got[200, 'ftask_loop'])
+        self.assertLessEqual(small_total, 0.015, f'200 件时两个循环合计每轮 CPU {small_total * 1000:.1f} 毫秒，超过 15 毫秒')
+        for loop in ('task_loop', 'ftask_loop'):
+            base = cpu(got[200, loop])
+            for n in (2000, 4000):
+                cur = cpu(got[n, loop])
+                # 绝对余量 1.5 毫秒：共享主机上堆状态给每轮加的是亚毫秒级固定噪声（200 件先测、堆最干净，基线偏低）；
+                # 真退回扫终态任务一轮是几十毫秒级（改前 2000 件一轮 24000 次 load），1.2 倍 + 1.5 毫秒照样立刻红。
+                self.assertLessEqual(cur, base * 1.2 + 0.0015, f'{loop} 每轮 CPU 随已结束的活增长：200 件 {base * 1000:.1f} 毫秒，{n} 件 {cur * 1000:.1f} 毫秒')
+
+
 class TaskTest(unittest.TestCase):
     """长任务：派活、审批、补充指令、事件回报、后台运行（假 Claude）、git 护栏。不连 IM、不调真 Claude。"""
 
@@ -113,6 +505,11 @@ class TaskTest(unittest.TestCase):
         import importlib.util
         cls.tmp = tempfile.TemporaryDirectory()
         base = Path(cls.tmp.name)
+        cls.fakebin = base / 'fakebin'; cls.fakebin.mkdir()
+        (cls.fakebin / 'claude').write_text('#!/bin/sh\necho claude-code-test 1.0.0\n', encoding='utf-8')
+        os.chmod(cls.fakebin / 'claude', 0o755)
+        cls.old_path = os.environ.get('PATH', '')
+        os.environ['PATH'] = str(cls.fakebin) + os.pathsep + cls.old_path   # 这个类手工搭实例，没有 Inst 的假程序夹具；可用性判断只要求找到假的 claude，不运行它
         cls.inst, cls.work = base / 'inst', base / 'work'
         cls.inst.mkdir(); cls.work.mkdir(); (cls.work / 'secret').mkdir()
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
@@ -170,6 +567,8 @@ class TaskTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        if cls.old_path: os.environ['PATH'] = cls.old_path
+        else: os.environ.pop('PATH', None)
         cls.tmp.cleanup()
 
     def setUp(self):
@@ -664,7 +1063,7 @@ class TaskTest(unittest.TestCase):
         第一次带这条的升级跑的是升级前装好的旧 upgrade.py，记录里没有这个键：新服务起来后看生成记录（yonty-bot.json）。没删就不提。"""
         f = Path(self.b.UPGRADE_FILE)
         o = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
-        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc'}
+        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc', 'agents_probed': True}   # 本条只验回报文案：升级后自测线程不进 sent 顺序
         old = dict(self.b.META)
         try:
             f.write_text(json.dumps(dict(base, harness_lists_dropped=['tasks.agents.agy.repos', 'tasks.agents.pi.roles'])))
@@ -691,7 +1090,7 @@ class TaskTest(unittest.TestCase):
             self.b.upgrade_tick(); self.b.upgrade_tick()
             self.assertEqual([s[1] for s in self.sent if s[0] == 'om_up'].__len__(), 1)
             self.assertIn('马上重启', self.sent[-1][1])
-            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py']); f.write_text(json.dumps(st))
+            st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py'], agents_probed=True); f.write_text(json.dumps(st))   # 本条只验升级回报：不让升级后自测线程夹进 sent 顺序
             self.b.upgrade_tick(); self.b.upgrade_tick()
             done = [s[1] for s in self.sent if s[0] == 'om_up']
             self.assertEqual(len(done), 2); self.assertIn('1.2.1 → 1.3.0', done[-1]); self.assertIn('守则模板有改动', done[-1])
