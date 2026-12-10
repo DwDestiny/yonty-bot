@@ -28,9 +28,12 @@ def shell_has_bad_control(cmd):
 
 
 def tasks_upgrade_command(cmd):
-    """命令里有没有直接调 tasks.py upgrade。钩子按文字拦正常用法；绕法仍由服务通道按任务身份拒绝。"""
-    for part in re.split(r"[;&|\n]+", str(cmd or "")):
-        words = shlex.split(part)
+    """命令里有没有直接调 tasks.py upgrade。钩子按文字拦正常用法；绕法仍由服务通道按任务身份拒绝。
+    拆分走下面同一份 shell 词法：引号里的分号是命令参数，不是分隔符；切不开按可能藏着升级命令失败关闭。"""
+    try: segments = shell_segments(cmd)
+    except ValueError: return True
+    for part in segments:
+        words = part.split()
         for i, w in enumerate(words[:-1]):
             if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return True
     return False
