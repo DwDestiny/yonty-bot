@@ -427,8 +427,17 @@ wecom_proc = None
 wecom_lock = threading.Lock()
 
 
-# ---------- 飞书：lark-cli event consume ----------
+# ---------- 飞书：共享网关，或旧的 lark-cli event consume ----------
 feishu_proc = None
+feishu_gw_proc = None
+feishu_gw_cond = threading.Condition()
+feishu_gw_pending = {}
+feishu_gw_results = {}
+feishu_gw_seq = 0
+feishu_gw_node_cache = {}   # node 真实路径 -> 主版本是否够 18；同一路径在本次运行里只探一次
+feishu_gw_fallback = False   # 共享网关连续急退后，本次运行固定退回 lark-cli 接收
+FEISHU_CARD_TOKENS = {}   # 卡片消息 ID -> 回调 token；延时更新必须在同步应答之后
+FEISHU_CARDS = {}   # 卡片消息 ID -> 发出去的原件；核对不过的点击延时更新回原样
 
 
 # ---------- 飞书任务：主人把任务指派给机器人 ----------
@@ -451,7 +460,7 @@ def main():
     stopping = threading.Event()
     def stop(*_):
         stopping.set(); STOPPING.set()
-        for p in [feishu_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
+        for p in [feishu_proc, feishu_gw_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     loops = [] if FAKE_ON else channels.loops()   # 各渠道收事件的线程由渠道声明（app/channels/）；飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”

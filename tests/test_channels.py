@@ -10,6 +10,7 @@ import io
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -473,6 +474,588 @@ class AttachmentSaveTest(unittest.TestCase):
         e.b.channels.of(ev2).save_files(ev2)   # 直达这条路没有前文：渠道对象自己取被回复的那一条
         self.assertEqual(['om_a1-0-说明.pdf'], [os.path.basename(f) for f in ev2['files']])
         self.assertEqual(1, len([a for a in calls if '+messages-mget' in a]), '直达：渠道对象自己取被回复的那一条，只取一次')
+
+
+class FeishuGatewayTest(unittest.TestCase):
+    """共享飞书网关：事件归一、命令折算、传输选择和钩子硬拦。开放平台协议本身由 app/channels/feishu_gateway 的 npm 测试用假服务测。"""
+
+    def test_gateway_event_normalization_covers_the_four_event_types(self):
+        e = Inst(self); b = e.b
+        raw_msg = {'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
+            'sender': {'sender_id': {'open_id': A.MATE}, 'sender_type': 'user'},
+            'message': {'message_id': 'om_g1', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_type': 'text',
+                        'content': json.dumps({'text': '你好'}), 'create_time': '1790000000000', 'thread_id': 'omt_1', 'root_id': 'omr_1'}}}
+        kind, ev = b.feishu_gateway_event(raw_msg)
+        self.assertEqual(('message', 'om_g1', 'oc_g', A.MATE, '你好', 'omt_1'), (kind, ev['message_id'], ev['chat_id'], ev['sender_id'], ev['content'], ev['thread_id']))
+
+        raw_card = {'app': 'main', 'event_type': 'card.action.trigger', 'event': {
+            'event_id': 'evt_c1', 'operator': {'open_id': OWNER}, 'token': 'tok_c1',
+            'action': {'value': {'perm': 'p1', 'c': 'once', 'n': 'nonce-1'}},
+            'context': {'open_message_id': 'om_card1', 'open_chat_id': 'oc_p'}}}
+        kind, click = b.feishu_gateway_event(raw_card)
+        self.assertEqual('card', kind)
+        self.assertEqual(('evt_c1', OWNER, 'oc_p', 'om_card1'), (click['event_id'], click['operator_id'], click['chat_id'], click['message_id']))
+        self.assertEqual({'perm': 'p1', 'c': 'once', 'n': 'nonce-1'}, json.loads(click['action_value']))
+        self.assertEqual('tok_c1', b.FEISHU_CARD_TOKENS['om_card1'], '回调 token 按卡片消息存下，处理完延时更新才不用再 PATCH')
+
+        official_operator = {'operator_name': '小王', 'operator_id': {'union_id': 'on_x', 'user_id': 'u_x', 'open_id': OWNER}}
+        kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': official_operator}})
+        self.assertEqual(('menu', 'members', 'lead', OWNER), (kind, menu['event_key'], menu['feishu_app'], menu['operator_id']), '官方事件体：operator.operator_id.open_id')
+        for op in ({'open_id': OWNER}, OWNER):
+            kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': op}})
+            self.assertEqual(OWNER, menu['operator_id'], '兼容旧抄写和字符串形状')
+        kind, task = b.feishu_gateway_event({'app': 'lead', 'event_type': 'task.task.update_user_access_v2', 'event': {'task_guid': 'tg1', 'event_types': ['task_updated']}})
+        self.assertEqual(('task', 'tg1'), (kind, task['event']['task_guid']))
+
+    def test_send_reply_react_and_history_go_to_the_gateway_without_spawning_lark_cli(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__; real_lark = g['lark']
+        calls = []
+        def gw(cmd, timeout=15):
+            calls.append(dict(cmd))
+            if cmd['op'] == 'history': return True, {'items': []}, ''
+            return True, {'data': {'message_id': 'om_gw'}}, ''
+        old_call, old_cli = b.feishu_gateway_call, b.channels.lark_cli
+        spawned = []
+        b.feishu_gateway_call = gw
+        b.channels.lark_cli = lambda args, stdin=None, timeout=60: spawned.append(list(args)) or types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        try:
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--markdown', '-'], stdin='正文')
+            self.assertEqual((0, 'om_gw'), (r.returncode, json.loads(r.stdout)['data']['message_id']))
+            real_lark(['im', '+messages-reply', '--as', 'bot', '--message-id', 'om_src', '--markdown', '-'], stdin='回复')
+            real_lark(['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_src', '--data', json.dumps({'reaction_type': {'emoji_type': 'OnIt'}})])
+            real_lark(['im', '+threads-messages-list', '--thread', 'omt_1', '--order', 'desc', '--page-size', '50'])
+            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls])
+            self.assertEqual('omt_1', calls[-1]['thread_id'])
+            self.assertEqual([], spawned, '网关能用时发送、回复、表情和取历史一次都不起 lark-cli')
+            real_lark(['im', '+messages-mget', '--message-ids', 'om_src', '--as', 'user', '--no-reactions'])
+            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls], '--as user 不折算进机器人身份的网关')
+            self.assertEqual(1, len(spawned), '--as user 照旧走 lark-cli')
+        finally:
+            b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
+
+    def test_gateway_events_keep_arrival_order_under_600_pair_pressure(self):
+        """审查压测：同一私聊先 A 后 B 一口气送 600 对；事件泵只有一个，dispatch 的调用顺序必须等于 stdout 到达顺序。"""
+        e = Inst(self); b = e.b
+        lines = []
+        for i in range(600):
+            for part in ('a', 'b'):
+                lines.append(json.dumps({'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
+                    'sender': {'sender_id': {'open_id': OWNER}, 'sender_type': 'user'},
+                    'message': {'message_id': f'om_{i}_{part}', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text',
+                                'content': json.dumps({'text': f'{part}{i}'}), 'create_time': '1790000000000'}}}) + '\n')
+
+        class FakeProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = list(lines)
+                self.stderr = []
+            def wait(self): return 1
+            def poll(self): return 1
+
+        g = b._lark_post.__globals__
+        stopping = threading.Event()
+        order = []
+        old_dispatch, old_apps, old_avail, old_stale, old_subprocess = b.dispatch, b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, g['subprocess']
+
+        def dispatch(ev):
+            if ev['message_id'].endswith('_a'): time.sleep(0.001)   # 旧写法每条一个线程时，B 会稳定排到还在睡的 A 前面
+            order.append(ev['message_id'])
+            if len(order) == 1200: stopping.set()
+
+        b.dispatch = dispatch
+        b.feishu_gateway_apps = lambda: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: True
+        b.stop_stale_feishu_transport = lambda selected: []
+        g['subprocess'] = types.SimpleNamespace(Popen=lambda *a, **kw: FakeProc(), PIPE=subprocess.PIPE)
+        t = threading.Thread(target=b.feishu_gateway_loop, args=(stopping,), daemon=True)
+        try:
+            t.start(); t.join(8)
+        finally:
+            stopping.set()
+            b.dispatch = old_dispatch
+            b.feishu_gateway_apps = old_apps
+            b.feishu_gateway_available = old_avail
+            b.stop_stale_feishu_transport = old_stale
+            g['subprocess'] = old_subprocess
+        self.assertFalse(t.is_alive(), '网关循环没收尾')
+        expected = [f'om_{i}_{part}' for i in range(600) for part in ('a', 'b')]
+        self.assertEqual(expected, order)
+
+    def test_gateway_absent_falls_back_to_lark_cli_only_when_configured(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__; real_lark = g['lark']
+        old_call, old_cli = b.feishu_gateway_call, b.channels.lark_cli
+        b.feishu_gateway_call = lambda cmd, timeout=15: (False, None, 'not-running')
+        used = []
+        b.channels.lark_cli = lambda args, stdin=None, timeout=60: used.append(list(args)) or types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_old'}}), stderr='')
+        try:
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--text', '退回'])
+            self.assertEqual(('om_old', 1), (json.loads(r.stdout)['data']['message_id'], len(used)), '网关进程不在：默认退回旧传输')
+            b.CHANNELS['feishu']['gateway_fallback'] = False
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--text', '不退回'])
+            self.assertEqual((1, 1), (r.returncode, len(used)), '显式关掉退回：不起 lark-cli，错误回给调用方')
+        finally:
+            b.CHANNELS['feishu'].pop('gateway_fallback', None)
+            b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
+
+    def test_gateway_availability_checks_node_major_version_and_complete_locked_dependencies(self):
+        """可用性核 node >= 18 和 package-lock 里的依赖完整；少一个包、node 17 都不用网关，node 18 可以用。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        (state / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        A.fill_gateway_deps(e.inst)
+        self.assertTrue(b.feishu_gateway_available(), 'node 和锁文件登记的依赖都齐时可用')
+
+        d = e.inst / 'channels' / 'feishu_gateway'
+        lock = json.loads((d / 'package-lock.json').read_text())
+        victim = next(k for k in lock.get('packages', {}) if k.startswith('node_modules/') and k != 'node_modules/@larksuiteoapi/node-sdk')
+        missing = d / victim / 'package.json'
+        saved = missing.read_bytes(); missing.unlink()
+        self.assertFalse(b.feishu_gateway_available(), '锁文件里少一个依赖包（不止 SDK 目录）就不可用')
+        missing.write_bytes(saved)
+        self.assertTrue(b.feishu_gateway_available())
+
+        real_exe = b.tasks.agents._exe
+        def write_node(name, version):
+            x = e.bin / name
+            x.write_text('#!/bin/sh\necho v%s\n' % version)
+            x.chmod(0o755)
+            return str(x)
+        try:
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: write_node('node17', '17.19.0') if n == 'node' else real(n)
+            self.assertFalse(b.feishu_gateway_available(), 'node 17 不可用')
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: write_node('node18', '18.20.0') if n == 'node' else real(n)
+            self.assertTrue(b.feishu_gateway_available(), 'node 18 可用')
+        finally:
+            b.tasks.agents._exe = real_exe
+
+    def test_three_quick_gateway_exits_fall_back_to_lark_cli_and_tell_owner_once(self):
+        """一分钟内连续 3 次急退：网关不再重起，换回旧的消息/卡片/菜单接收，主人只收一条说明。"""
+        e = Inst(self); b = e.b
+
+        class FastStop:
+            flag = False
+            def is_set(self): return self.flag
+            def wait(self, seconds): return self.flag
+
+        class DeadProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = []
+                self.stderr = []
+            def wait(self): return 1
+            def poll(self): return 1
+
+        stop = FastStop()
+        starts, notices, old_loops = [], [], []
+        g = b._lark_post.__globals__
+        old = (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+               b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'])
+        b.feishu_gateway_apps = lambda: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: not getattr(b, 'feishu_gw_fallback', False)
+        b.stop_stale_feishu_transport = lambda selected: []
+        b.owner_post = lambda channel, text, *a, **kw: notices.append(text) or ('fake', 'om_notice')
+        b.card_loop = lambda stopping: old_loops.append('card')
+        b.menu_loop = lambda stopping: old_loops.append('menu')
+        def old_receive(stopping):
+            old_loops.append('message')
+            stopping.flag = True
+        b.feishu_loop = old_receive
+        def popen(*a, **kw):
+            starts.append(list(a[0]))
+            return DeadProc()
+        g['subprocess'] = types.SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE)
+        try:
+            b.feishu_gateway_loop(stop)
+            end = time.time() + 1
+            while len([x for x in old_loops if x in ('card', 'menu')]) < 2 and time.time() < end: time.sleep(0.01)
+        finally:
+            stop.flag = True
+            (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+             b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess']) = old
+        self.assertEqual(3, len(starts), '第三次急退后不再起第四次')
+        self.assertEqual(['card', 'menu', 'message'], sorted(old_loops), '消息、卡片、菜单都换回旧接收循环')
+        self.assertEqual(1, len(notices), '主人只被告知一次')
+        self.assertIn('已退回 lark-cli', notices[0])
+        self.assertTrue(b.feishu_gw_fallback)
+
+    def test_ready_without_main_ws_ready_counts_as_quick_exit_and_falls_back(self):
+        """ready 只能说明进程起了，不说明长连接连上：主应用一直没有 ws_ready 时 watchdog 杀掉重试，连续三次退回旧传输。"""
+        e = Inst(self); b = e.b
+
+        class FastStop:
+            flag = False
+            def is_set(self): return self.flag
+            def wait(self, seconds): return self.flag
+
+        class HangingProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stderr = []
+                self.ended = None
+                self.stdout = self.lines()
+            def lines(self):
+                yield json.dumps({'type': 'ready', 'apps': ['main']}) + '\n'
+                while self.poll() is None: time.sleep(0.002)
+            def terminate(self):
+                ready_marks.append((b.CARD_READY['at'], b.MENU_READY['at']))
+                self.ended = -15
+            def poll(self): return self.ended
+            def wait(self): return self.ended
+
+        stop = FastStop()
+        starts, old_loops, ready_marks = [], [], []
+        g = b._lark_post.__globals__
+        old = (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+               b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT'])
+        b.feishu_gateway_apps = lambda log_errors=True: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: not getattr(b, 'feishu_gw_fallback', False)
+        b.stop_stale_feishu_transport = lambda selected: []
+        b.owner_post = lambda channel, text, *a, **kw: ('fake', 'om_notice')
+        b.card_loop = lambda stopping: old_loops.append('card')
+        b.menu_loop = lambda stopping: old_loops.append('menu')
+        def old_receive(stopping):
+            old_loops.append('message')
+            stopping.flag = True
+        b.feishu_loop = old_receive
+        def popen(*a, **kw):
+            starts.append(list(a[0]))
+            return HangingProc()
+        g['subprocess'] = types.SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE)
+        g['GATEWAY_WS_READY_TIMEOUT'] = 0.05
+        try:
+            b.feishu_gateway_loop(stop)
+        finally:
+            stop.flag = True
+            (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+             b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT']) = old
+            b.feishu_gw_fallback = False
+        self.assertEqual(3, len(starts), '主应用一直不报 ws_ready：每次都按急退杀掉重试，第三次退回')
+        self.assertEqual([(0, 0)] * 3, ready_marks, '没连上时只报进程 ready，不把卡片和菜单标成网关就绪')
+        self.assertEqual(['card', 'menu', 'message'], sorted(old_loops))
+
+    def test_gateway_and_lark_cli_consumers_are_never_declared_together(self):
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        old = b.feishu_gateway_available
+        try:
+            b.feishu_gateway_available = lambda: True
+            self.assertEqual(['feishu_gateway_loop'], [f.__name__ for f in fe.loops()])
+            self.assertNotIn('card_loop', [f.__name__ for f, _ in fe.extras()], '网关收卡片时，旧的卡片 consume 不再声明')
+            self.assertNotIn('menu_loop', [f.__name__ for f, _ in fe.extras()])
+            b.feishu_gateway_available = lambda: False
+            self.assertEqual(['feishu_loop'], [f.__name__ for f in fe.loops()])
+            self.assertIn('card_loop', [f.__name__ for f, _ in fe.extras()], '退回旧传输时才起独立卡片 consume')
+            b.CHANNELS['feishu']['transport'] = 'lark-cli'
+            self.assertFalse(b.feishu_gateway_available(), 'transport=lark-cli 明确选旧方式')
+            b.CHANNELS['feishu']['transport'] = 'gateway'
+            self.assertEqual('gateway', b.feishu_transport())
+        finally:
+            b.feishu_gateway_available = old
+            b.CHANNELS['feishu'].pop('transport', None)
+
+    def test_card_rules_are_registered_by_message_id_and_button_values_stay_clean(self):
+        """按钮值只有业务字段；发出卡片拿到 message_id 后，规则按这个 ID 另存。同步 toast 中性；只有权限卡带“处理中”卡片，其他卡不禁用按钮。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        calls, sent = [], []
+        old_run, old_call, old_lark = b.feishu_gateway_running, b.feishu_gateway_call, b.lark
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {}, '')
+        b.lark = lambda args, stdin=None, timeout=60: sent.append(list(args)) or types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_card1'}}), stderr='')
+        try:
+            value = {'perm': 'p1', 'c': 'once', 'n': 'nonce'}
+            card = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', value, 'primary')]}}
+            self.assertEqual('om_card1', fe.card_send(card, open_id=OWNER))
+            behavior = card['body']['elements'][0]['behaviors'][0]['value']
+            self.assertEqual(value, behavior, '按钮值不夹带 _fcb_toast 或规则键')
+            self.assertNotIn('_fcb', json.dumps(card))
+            self.assertEqual('card_rule', calls[0]['op'])
+            self.assertEqual('om_card1', calls[0]['key'], '规则按消息 ID 另存，点击时不再从按钮值里取')
+            self.assertEqual('已收到，正在处理', calls[0]['toast'])
+            btn = calls[0]['card']['body']['elements'][0]
+            self.assertEqual((True, '已收到，正在处理'), (btn['disabled'], btn['disabled_tips']), '同步卡片只把按钮置为处理中')
+            self.assertEqual('允许一次', btn['text']['content'], '不预先写成批准或拒绝')
+            self.assertEqual(card, b.FEISHU_CARDS['om_card1'], '原件留下，核对不过的点击能延时更新回原样')
+
+            samples = (
+                ('om_menu1', {'cmd': '/tasks'}, '更多和菜单命令'),
+                ('om_talk1', {'talk': '负责人'}, '成员对话'),
+                ('om_agent1', {'agent_update': 'agy'}, 'Agent 更新'),
+            )
+            for mid, value, label in samples:
+                with self.subTest(label=label):
+                    other = {'schema': '2.0', 'body': {'elements': fe.btn_rows([fe.card_btn('按钮', value)])}}
+                    fe._gateway_card_rules(mid, other)
+                    self.assertEqual(('card_rule', mid), (calls[-1]['op'], calls[-1]['key']))
+                    self.assertEqual('已收到，正在处理', calls[-1]['toast'])
+                    self.assertNotIn('card', calls[-1], '非权限卡没有后续延时更新，同步应答不能把按钮永久禁用')
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call, b.lark = old_run, old_call, old_lark
+
+    def test_valid_permission_click_updates_the_result_card_with_the_callback_token(self):
+        """主人和随机码都核对过后，perm_decide 的结果卡片优先用这次回调 token 延时更新，不走普通 PATCH，也不预先在同步应答里写结果。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        t = e.task(status='pending', title='办证书')
+        tk, P = b.tasks._me(), b.tasks._mod('perms')
+        st, pid = P.ask(tk, '改配置', '同事想改配置', ['要不要批'], {'type': 'task', 'ref': str(t['id'])}, subject='主控', can_always=True)
+        self.assertEqual('pending', st)
+        rules, updates = [], []
+        old = (b.lark, b.feishu_gateway_running, b.feishu_gateway_call, b.feishu_gateway_card_update, b.CARD_READY['at'])
+        b.lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_card1', 'chat_mode': 'p2p'}}), stderr='')
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: rules.append(dict(cmd)) or (True, {}, '')
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        b.CARD_READY['at'] = time.time()
+        try:
+            self.assertTrue(b.perm_send(P.get(tk, pid)))
+            x = P.get(tk, pid)
+            self.assertEqual(('card', 'om_card1'), (x['how'], x['mid']))
+            self.assertEqual(('card_rule', 'om_card1', '已收到，正在处理'), (rules[0]['op'], rules[0]['key'], rules[0]['toast']))
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_ok', 'operator_id': OWNER, 'chat_id': 'oc_p', 'message_id': x['mid'],
+                           'callback_token': 'tok_click', 'action_value': json.dumps({'perm': pid, 'c': 'once', 'n': x['nonce']})})
+            self.assertEqual('allowed', P.get(tk, pid)['status'])
+        finally:
+            (b.lark, b.feishu_gateway_running, b.feishu_gateway_call, b.feishu_gateway_card_update, b.CARD_READY['at']) = old
+        self.assertEqual(1, len(updates), '结果卡片用回调 token 延时更新一次')
+        token, card = updates[0]
+        self.assertEqual('tok_click', token)
+        text = json.dumps(card, ensure_ascii=False)
+        self.assertIn('允许一次', text)
+        self.assertNotIn('"tag": "button"', text, '结果卡片去掉按钮')
+        self.assertNotIn('已批准', json.dumps(rules[0]['card'], ensure_ascii=False), '同步处理中卡片不能预先写结果')
+
+    def test_invalid_permission_click_restores_the_original_card_and_tells_the_clicker(self):
+        """非主人点权限卡：不办；用这次回调 token 延时更新回原样。官方延时更新接口没有 toast 字段，改用私聊文字说明。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        original = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', {'perm': 'p1', 'c': 'once', 'n': 'nonce'}, 'primary')]}}
+        b.FEISHU_CARDS['om_card1'] = original
+        updates, notices = [], []
+        old_run, old_update, old_send = b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        fe.send_user = lambda user, text, key=None: notices.append((user, text)) or 'om_notice'
+        try:
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_bad', 'operator_id': A.MATE, 'chat_id': 'oc_p', 'message_id': 'om_card1',
+                           'callback_token': 'tok_bad', 'action_value': json.dumps({'perm': 'p1', 'c': 'once', 'n': 'nonce'})})
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user = old_run, old_update, old_send
+        self.assertEqual([('tok_bad', original)], updates, '核对不过的点击把卡片延时更新回原样')
+        self.assertEqual([(A.MATE, '只有主人本人能批。')], notices)
+
+    def test_owner_clicking_a_stale_permission_card_is_told_it_is_stale_not_owner_only(self):
+        """主人点随机码已经换过的旧卡/已处理卡：不能再收到“只有主人本人能批”，要说明卡片失效。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        original = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', {'perm': 'p1', 'c': 'once', 'n': 'old-nonce'}, 'primary')]}}
+        b.FEISHU_CARDS['om_card1'] = original
+        updates, notices = [], []
+        old_run, old_update, old_send = b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        fe.send_user = lambda user, text, key=None: notices.append((user, text)) or 'om_notice'
+        try:
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_stale', 'operator_id': OWNER, 'chat_id': 'oc_p', 'message_id': 'om_card1',
+                           'callback_token': 'tok_stale', 'action_value': json.dumps({'perm': 'p1', 'c': 'once', 'n': 'old-nonce'})})
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user = old_run, old_update, old_send
+        self.assertEqual([('tok_stale', original)], updates)
+        self.assertEqual([(OWNER, '这张审批卡已经失效，请用最新的审批卡。')], notices)
+
+    def test_gateway_error_log_names_the_app_and_continuous_failures_reach_error_level(self):
+        """副应用错误行进服务日志要带 app；连续失败到第 3 次升 ERROR，/status 的最近报错数才能看见。"""
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__['gateway_error_log']
+        rows = []
+        old_warning, old_error = b.log.warning, b.log.error
+        b.log.warning = lambda *args: rows.append(('warning', args))
+        b.log.error = lambda *args: rows.append(('error', args))
+        try:
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 1})
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 3})
+            g({'error': 'pullConnectConfig failed', 'app': 'beta', 'failures': 4})
+        finally:
+            b.log.warning, b.log.error = old_warning, old_error
+        self.assertEqual('warning', rows[0][0]); self.assertEqual('error', rows[1][0]); self.assertEqual('warning', rows[2][0])
+        rendered = [args[0] % args[1:] for _level, args in rows]
+        self.assertIn('app=beta', rendered[0]); self.assertIn('x3', rendered[1])
+
+    def test_gateway_lark_data_json_must_be_an_object(self):
+        """--data 是合法 JSON 但不是对象时，按命令形状错误退出 1 并给双语入口里的说明，不抛 AttributeError。"""
+        e = Inst(self); b = e.b
+        for payload in ('[]', '"x"', '123'):
+            with self.subTest(payload=payload):
+                for args in (
+                    ['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_x', '--data', payload],
+                    ['api', 'PATCH', '/open-apis/im/v1/messages/om_x', '--as', 'bot', '--data', payload],
+                ):
+                    r = b.feishu_gateway_lark(args)
+                    self.assertEqual(1, r.returncode)
+                    self.assertIn('JSON 参数要是对象', r.stderr)
+
+    def test_gateway_lark_data_nested_shapes_are_validated_before_forwarding(self):
+        """reaction_type 要是对象、emoji_type 要是非空字符串、消息更新 content 要是字符串；坏形状退出 1，不抛异常也不原样发给网关。"""
+        e = Inst(self); b = e.b
+        for payload in (
+            {'reaction_type': 'SMILE'}, {'reaction_type': ['SMILE']}, {'reaction_type': 123}, {},
+            {'reaction_type': {'emoji_type': ['SMILE']}}, {'reaction_type': {'emoji_type': {'x': 1}}},
+            {'reaction_type': {'emoji_type': 123}}, {'reaction_type': {}},
+        ):
+            with self.subTest(payload=payload):
+                r = b.feishu_gateway_lark(['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_x', '--data', json.dumps(payload)])
+                self.assertEqual(1, r.returncode)
+                self.assertIn('reaction_type' if not isinstance(payload.get('reaction_type'), dict) else 'emoji_type', r.stderr)
+        for payload in ({'content': {'text': 'hi'}}, {'content': 123}, {'content': ['x']}, {}):
+            with self.subTest(payload=payload):
+                r = b.feishu_gateway_lark(['api', 'PATCH', '/open-apis/im/v1/messages/om_x', '--as', 'bot', '--data', json.dumps(payload)])
+                self.assertEqual(1, r.returncode)
+                self.assertIn('content 要是字符串', r.stderr)
+
+    def test_proc_reaper_race_is_a_missing_process_not_a_receiver_thread_crash(self):
+        """扫 /proc 时 open 和 read/readlink 之间进程被收尸会抛 ProcessLookupError：按读不到/已退出处理，不把异常送进接收循环。"""
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__
+        real_os = g['os']
+        fake_os = types.SimpleNamespace(name='posix', path=real_os.path, listdir=lambda path: ['123'], readlink=lambda path: (_ for _ in ()).throw(ProcessLookupError(3, 'No such process')))
+        def bad_open(*args, **kwargs): raise ProcessLookupError(3, 'No such process')
+        had_open = 'open' in g
+        old_open = g.get('open')
+        g['os'] = fake_os; g['open'] = bad_open
+        try:
+            self.assertEqual([], g['_proc_entries']())
+            self.assertFalse(g['_pid_running'](123))
+        finally:
+            g['os'] = real_os
+            if had_open: g['open'] = old_open
+            else: g.pop('open', None)
+
+    def test_switch_clears_only_the_opposite_receiver_of_this_instance(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__
+        root = str(e.inst)
+        gw_script = os.path.join(root, 'channels', 'feishu_gateway', 'gateway.mjs')
+        rows = [
+            {'pid': 4101, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': root},
+            {'pid': 4102, 'argv': ['/usr/bin/node', gw_script], 'cwd': root},
+            {'pid': 4103, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': '/tmp/other-instance'},
+            {'pid': 4104, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'im', '+messages-send'], 'cwd': root},
+        ]
+        old_entries, old_kill = g['_proc_entries'], g['os'].kill
+        kills = []
+        g['_proc_entries'] = lambda: rows
+        g['os'].kill = lambda pid, sig: kills.append((pid, sig))
+        try:
+            self.assertEqual([4101], b.stop_stale_feishu_transport('gateway'), '起网关前只清本实例的 lark-cli event consume，不清普通发送命令和别的实例')
+            self.assertEqual([4102], b.stop_stale_feishu_transport('lark-cli'), '起旧 consume 前只清本实例的共享网关')
+        finally:
+            g['_proc_entries'], g['os'].kill = old_entries, old_kill
+        self.assertTrue(kills and all(sig == signal.SIGTERM for _, sig in kills), '先 SIGTERM；/proc 里已经不活的测试 PID 不再补 SIGKILL')
+
+    def test_hook_hard_blocks_lark_cli_event_consumers(self):
+        e = Inst(self)
+        for cmd in ('lark-cli event consume im.message.receive_v1 --as bot', 'lark-cli event _bus --as bot', "lark-cli event 'consume' --as bot"):
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(2, r.returncode, cmd)
+            self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        r = e.bash('lark_identity.py', 'lark-cli event consume --help', FCB_OWNER='1')
+        self.assertEqual(0, r.returncode, '看帮助不是起接收进程，不拦')
+        r = e.bash('lark_identity.py', "echo 'unclosed", FCB_OWNER='1')
+        self.assertEqual(0, r.returncode, '不含 lark-cli 的别的坏 shell 仍按原文提前退出，钩子不多拦')
+
+    def test_hook_shell_parsing_recurses_continuations_and_skips_heredocs(self):
+        e = Inst(self)
+        blocked = (
+            "bash -c 'lark-cli event consume im.message.receive_v1 --as bot'",
+            'sh -c "lark-cli event _bus"',
+            "eval 'lark-cli event consume'",
+            "bash -c 'echo x; eval \"lark-cli event consume\"'",
+            "lark-cli event \\\nconsume im.message.receive_v1 --as bot",
+            "bash -c 'cat <<EOF\necho hi\nEOF\nlark-cli event consume x'",
+        )
+        for cmd in blocked:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(2, r.returncode, cmd)
+            self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        allowed = (
+            "cat <<'EOF'\nlark-cli event consume im.message.receive_v1\nEOF\nlark-cli im +messages-send --as bot --text hi",
+            "bash -c 'cat <<EOF\nlark-cli event consume x\nEOF\n'",
+        )
+        for cmd in allowed:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(0, r.returncode, 'heredoc 正文不是命令，不该误拦：' + cmd)
+
+    def test_hook_scans_shell_heredoc_body_and_arithmetic_shift_is_not_heredoc(self):
+        """bash/sh 直接把 heredoc 当 shell 输入时正文照扫；$(( 1 << 2 )) 的左移不是 heredoc 起点。"""
+        e = Inst(self)
+        blocked = (
+            "bash <<'EOF'\nlark-cli event consume im.message.receive_v1 --as bot\nEOF",
+            "sh <<-EOF\n\tlark-cli event _bus\nEOF",
+            "x=$(( 1 << 2 ))\nlark-cli event consume im.message.receive_v1 --as bot",
+            "lark-cli $'event' $'consume' im.message.receive_v1 --as bot",
+            "bash -c -- 'lark-cli event consume im.message.receive_v1'",
+            "dash -c 'lark-cli event consume im.message.receive_v1'",
+            "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
+            "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) << 2 ))",
+            "bash<<<$'lark-cli event consume im.message.receive_v1 --as bot'",
+            "bash <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | bash -s",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | sh",
+            "printf 'lark-cli event consume im.message.receive_v1 --as bot' | dash",
+            "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot' | bash",
+            "bash < <(echo 'lark-cli event consume im.message.receive_v1 --as bot')",
+            r"bash <<< $'lark-cli\tevent\tconsume\tim.message.receive_v1\t--as\tbot'",
+            r"bash -c $'lark-cli\tevent\tconsume\tim.message.receive_v1'",
+            "bash <<< 'lar''k-cli event consume im.message.receive_v1 --as bot'",
+            'lark""-cli event consume im.message.receive_v1 --as bot',
+            "lar\\\nk-cli event consume im.message.receive_v1 --as bot",
+            r"$'\x6cark-cli' event consume im.message.receive_v1 --as bot",
+            r"printf 'lark-cli\tevent\tconsume im.message.receive_v1 --as bot\n' | bash",
+            r"printf '%s\n' 'lark-cli event consume im.message.receive_v1 --as bot' | bash",
+            r"echo -e 'lark-cli\tevent\tconsume im.message.receive_v1 --as bot\n' | bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | timeout 5 bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | env bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | nice -n 5 bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | nohup bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | setsid bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | command bash",
+            "echo 'lark-cli event consume im.message.receive_v1 --as bot' | exec bash",
+            "bash <(echo 'lark-cli event consume im.message.receive_v1 --as bot')",
+            "source <(echo 'lark-cli event consume im.message.receive_v1 --as bot')",
+            ". <(echo 'lark-cli event consume im.message.receive_v1 --as bot')",
+            'awk \'BEGIN{print "lark-cli event consume im.message.receive_v1 --as bot"}\' | bash',
+            'python3 -c "print(\'lark-cli event consume im.message.receive_v1 --as bot\')" | bash',
+            'perl -e \'print "lark-cli event consume im.message.receive_v1 --as bot"\' | sh',
+            "x=$(( $(lark\"\"-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
+            "x=$(( $(lark''-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
+            "x=$(( $(lar\\\nk-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
+        )
+        for cmd in blocked:
+            for env in ({'FCB_OWNER': '1'}, {}):
+                r = e.bash('lark_identity.py', cmd, **env)
+                self.assertEqual(2, r.returncode, (env, cmd))
+                self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        allowed = (
+            'lark-cli im +messages-send --as bot --text "lark-cli 跑了 $((2+3)) 秒"',
+            "echo '$(( lark-cli event consume im.message.receive_v1 --as bot ))'",
+            r"echo 'lark-cli\tevent\tconsume im.message.receive_v1 --as bot\n' | bash",
+            r"printf 'echo %s\n' 'lark-cli event consume' | bash",
+            r"printf 'echo %s %s\n' lark-cli 'event consume' | bash",
+            r"printf '%s\n' 'lark-cli' 'event consume im.message.receive_v1 --as bot' | bash",
+            'lark-cli im +messages-send --as bot --text "别跑 lark-cli event consume，等了 $((2+3)) 秒"',
+            "x=$(( (1 << 2) + 1 ))\nlark-cli im +messages-send --as bot --text hi",
+            "bash <<'EOF'\necho hi\nEOF\nlark-cli im +messages-send --as bot --text hi",
+            "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
+            "cat <<'EOF'\nbash<<<$'lark-cli event consume im.message.receive_v1 --as bot'\nEOF",
+        )
+        for cmd in allowed:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(0, r.returncode, cmd)
 
 
 class IdentityAndReceiveTest(unittest.TestCase):

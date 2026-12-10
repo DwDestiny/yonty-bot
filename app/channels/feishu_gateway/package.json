@@ -1,0 +1,18 @@
+{
+  "name": "feishu-gateway",
+  "version": "1.0.0",
+  "main": "gateway.mjs",
+  "scripts": {
+    "test": "node --test",
+    "measure": "node measure-pss.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.77.0",
+    "protobufjs": "7.6.6",
+    "ws": "8.23.2"
+  }
+}

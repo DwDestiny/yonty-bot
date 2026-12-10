@@ -107,6 +107,7 @@ def cmd_start(a):
             r = call(run, 'ping')
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'],
                    'repo': r['repo'], 'port': ready['port'], 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
+                   'fake_claude_dir': r['fake_claude_dir'],
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
@@ -384,12 +385,24 @@ def serve(run):
                     ver = f.read().strip()
             except OSError:
                 pass
-            fake_bin = os.environ.get('PATH', '').split(os.pathsep)[0]
-            root = os.path.realpath(str(e.base)) + os.sep
-            claude = shutil.which('claude') or ''
-            fake_ok = os.path.realpath(fake_bin).startswith(root) and os.path.realpath(claude).startswith(root)
+            base = os.path.realpath(str(e.base)) + os.sep
+            owned = []
+            for d in os.environ.get('PATH', '').split(os.pathsep):
+                real = os.path.realpath(d)
+                if not real.startswith(base): break
+                owned.append(d)
+            names = ('claude', 'lark-cli', 'wecom-cli', 'systemd-run', 'systemctl', 'journalctl')
+            fake_bin = os.pathsep.join(owned)
+            found, resolved = {}, {}
+            for n in names:
+                w = shutil.which(n, path=fake_bin) if fake_bin else None
+                real = os.path.realpath(w) if w else ''
+                found[n] = bool(real and real.startswith(base))
+                if real: resolved[n] = real
+            fake_ok = bool(owned) and all(found.values())
             return {'pid': os.getpid(), 'instance': str(e.inst), 'home': str(e.home), 'repo': str(e.repo),
-                    'fake_bin': fake_bin, 'fake_ok': fake_ok, 'version': ver,
+                    'fake_bin': fake_bin, 'fake_claude_dir': str(e.bin), 'fake_ok': fake_ok,
+                    'fake_commands': found, 'fake_command_paths': resolved, 'version': ver,
                     'config_off': cfg_off, 'sent': len(e.sent)}
         if cmd == 'say':
             before, st_before = len(e.sent), len(e.streams)

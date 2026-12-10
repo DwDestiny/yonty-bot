@@ -360,6 +360,16 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'link_hops', 'break', 'break'): 1,
 }
 
+# 共享飞书网关清场的正常竞态和轮询阴性：进程先退出、别的用户进程读不了、队列超时都不是失败；
+# 权限以外的真错误已经上抛或写进日志，登记只覆盖这几条做不到别的结果的扫描/轮询分支。
+REGISTRY.update({
+    ('app/bridge_channels.py', '_pid_running', 'return-default', 'return False'): 1,   # stat 刚好消失就是进程已退出；清场目标已经达到
+    ('app/bridge_channels.py', '_proc_entries', 'continue', 'continue'): 1,   # 扫 /proc 时进程先退出，或别的用户进程 cwd/cmdline 读不了：认不出就不当本实例进程，失败关闭
+    ('app/bridge_channels.py', 'pump', 'continue', 'continue'): 1,   # queue.get(timeout) 超时是轮询阴性，不是错误；下一轮再取
+    ('app/bridge_channels.py', 'stop_stale_feishu_transport', 'continue', 'continue'): 1,   # SIGTERM 前进程刚好退出：清场目标已经达到
+    ('app/bridge_channels.py', 'stop_stale_feishu_transport', 'pass', 'pass'): 1,   # SIGKILL 前进程刚好退出：清场目标已经达到；权限等其它 OSError 已写 warning
+})
+
 # #163 零工具单轮的正常收尾抢尾：对方已经退出、非阻塞管道 select 后偶发未就绪、收尾时 fd 已关上。
 # 这些不是把失败换成空结果接着跑；每一条只登记它自己的场景，别把新兜底塞进这一段。
 REGISTRY.update({

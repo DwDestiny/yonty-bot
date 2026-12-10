@@ -3,7 +3,7 @@
 
 Input:  实例目录（里面要有 config.json，样例见 app/config.example.json）
 Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务，起 bridge 之前先用 ExecStartPre 调 scripts/recover_install.py 按换入日志回滚；macOS: launchd plist）；
-        启用企微时另写 wecom_gateway.mjs、package.json 并安装 @wecom/aibot-node-sdk
+        启用企微时另写 wecom_gateway.mjs、package.json 并安装 @wecom/aibot-node-sdk；启用飞书共享网关时在实例 channels/feishu_gateway 里 npm ci 装官方 SDK
 Pos:    Yonty Bot 的生成器
 用法:   python3 scaffold.py <实例目录> [--rules | --rules-done] [--no-npm] [--confirm-cross-im]
         已有 rules.md 时，把模板的改动逐处合进去，实例改过的那一处不动并列出来；加 --rules 按模板整份重写；手工合完后加 --rules-done 记下已合。
@@ -253,11 +253,20 @@ if not shutil.which("claude"): NOTES.append("没找到 claude（Claude Code）�
 if FEISHU_ON and not shutil.which("lark-cli"): NOTES.append("没找到 lark-cli：装好并登录，" + _again)
 NPM = ["npm", "install", "--omit=dev", "--no-audit", "--no-fund"]
 NPM_HINT = f"cd {shlex.quote(INST)} && {' '.join(NPM)}"
+FEISHU_GW = FEISHU_ON and (_fs.get("transport") or "gateway") == "gateway"
+FEISHU_GW_DIR = os.path.join(INST, "channels", "feishu_gateway")
+FEISHU_NPM = ["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"]
+FEISHU_NPM_HINT = f"cd {shlex.quote(FEISHU_GW_DIR)} && {' '.join(FEISHU_NPM)}"
 DO_NPM = WECOM_ON and "--no-npm" not in sys.argv
-if DO_NPM and not shutil.which("npm"):
-    if INSTALLED and os.path.isdir(os.path.join(INST, "node_modules", "@wecom", "aibot-node-sdk")):   # 以前装好过，升级不因此失败
-        DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
-    else: ERRORS.append("启用了企微，但没找到 npm：装好 Node 18+ 再跑；或加 --no-npm 先生成，之后自己装依赖")
+DO_FEISHU_NPM = FEISHU_GW and "--no-npm" not in sys.argv
+if (DO_NPM or DO_FEISHU_NPM) and not shutil.which("npm"):
+    if DO_NPM:
+        if INSTALLED and os.path.isdir(os.path.join(INST, "node_modules", "@wecom", "aibot-node-sdk")):   # 以前装好过，升级不因此失败
+            DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
+        else: ERRORS.append("启用了企微，但没找到 npm：装好 Node 18+ 再跑；或加 --no-npm 先生成，之后自己装依赖")
+    if DO_FEISHU_NPM:
+        DO_FEISHU_NPM = False
+        NOTES.append(f"没找到 npm，飞书共享网关的依赖没装；这次退回 lark-cli 传输。装好 Node 18+ 后补：{FEISHU_NPM_HINT}")
 if not os.access(INST, os.W_OK | os.X_OK): ERRORS.append(f"实例目录 {INST} 没有写权限")
 WF_SPECIAL = ("", "无", "默认", "内置", "版本负责人")
 SECURE_WFS = {}   # 原始写法 -> 逐级打开确认过的设置路径；scaffold 不读正文二次使用，校验本身就是一次完整的安全读取
@@ -432,7 +441,7 @@ def build_release():
     name = f"{n:04d}-{head}"; d = os.path.join(rel, f".{name}.{os.getpid()}")
     os.makedirs(os.path.join(d, "hooks", "git"))
     for f in CODE: shutil.copy(os.path.join(T, f), os.path.join(d, f))
-    for f in CODE_DIRS: shutil.copytree(os.path.join(T, f), os.path.join(d, f), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for f in CODE_DIRS: shutil.copytree(os.path.join(T, f), os.path.join(d, f), ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
     for f in HOOKS: shutil.copy(os.path.join(T, "hooks", f), os.path.join(d, "hooks", f))
     shutil.copytree(os.path.join(T, "workflows"), os.path.join(d, "workflows"))   # 内置工作流跟代码一起按版本放，回滚时一起回去
     shutil.copytree(os.path.join(T, "docs-agent"), os.path.join(d, "docs-agent"))   # 给智能体的产品说明（4.0），随版本走
@@ -713,6 +722,13 @@ if DO_NPM:   # 放最后：装不上也不留半成品
     except OSError as e: err = str(e)
     print("npm install:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"企微的依赖没装上，连不了企微。补：{NPM_HINT}")
+if DO_FEISHU_NPM:   # 官方 SDK 装在新 release 的 channels/feishu_gateway 里；失败不挡生成，运行时退回 lark-cli 传输
+    try:
+        r = subprocess.run(FEISHU_NPM, cwd=FEISHU_GW_DIR, capture_output=True, text=True)
+        err = "" if r.returncode == 0 else (r.stdout[-800:] + r.stderr[-800:] or f"退出码 {r.returncode}")
+    except OSError as e: err = str(e)
+    print("feishu gateway npm ci:", "失败\n" + err if err else "成功")
+    if err: NOTES.append(f"飞书共享网关的依赖没装上，这次退回 lark-cli 传输（发消息仍可用，卡片没有同步应答）。补：{FEISHU_NPM_HINT}")
 if HARNESS_LISTS_DROPPED:   # /upgrade 的回执另由服务从生成记录里取这一条（bridge_watch.upgrade_tick）
     print("智能体配置：" + _jt("upgrade.harness_lists_dropped", keys="、".join(HARNESS_LISTS_DROPPED)))
 if TZ_WRITE:

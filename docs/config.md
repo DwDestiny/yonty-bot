@@ -14,6 +14,9 @@
 | `bot_open_id` | 启用飞书时必填 | 群里判断是不是 @ 了机器人。`scripts/ids.sh` 查 |
 | `language` | `zh` | 实例语言，只许 `zh` / `en`。双语地基已启用（文案表、协议词别名、配置校验），智能体自动发现和模型清单的回执先迁入；界面和提示词文案还没迁完，写成 `en` 也不会把现有文案全换成英文 |
 | `channels.feishu.enabled` | `true` | 收飞书消息 |
+| `channels.feishu.transport` | `gateway` | 飞书传输。`gateway`：一个共享 Node 长连接进程收所有配置的飞书应用，发消息、回复、表情、历史和卡片回调也走它；`lark-cli`：旧方式，每个事件键一个 `lark-cli event consume`。同一应用任一时刻只有一种在收：服务换传输前会停掉本实例另一种接收进程 |
+| `channels.feishu.gateway_fallback` | `true` | 共享网关不在或依赖没装好时，发消息等命令退回 `lark-cli`。写 `false` 时网关不可用就直接失败，方便暴露问题 |
+| `channels.feishu.apps` | 主应用 | 交给共享网关的应用清单。每项写 `name`，再给 `app_id`/`app_secret` 或 `credentials`（相对路径按实例目录）；没写时默认 `[{"name":"main","credentials":"state/feishu-credentials.json"}]`。凭据只经标准输入给网关，不写日志；同一应用不要超过 50 条长连接 |
 | `channels.wecom.enabled` | `false` | 收企业微信消息，见 [wecom.md](wecom.md) |
 | `channels.wecom.owner_userid` | 启用企微时必填 | 主人的企微 userid，从日志 `recv` 行看 |
 | `channels.wecom.credentials` | `wecom-cli` | 机器人凭证来源：`wecom-cli`（读 `wecom-cli auth init` 存的）或 JSON 文件路径 |
@@ -24,7 +27,7 @@
 | `tasks.root` | `~/work/.bot-tasks` | 任务工作树放哪（按服务名分子目录）。不能在实例目录里 |
 | `tasks.resources` | 见说明 | 按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节 |
 | `tasks.approval_hours` | `24` | 权限请求多久没人定就自动拒绝并挂起（读权限申请按它自己的有效期） |
-| `channels.feishu.cards` | `true` | 权限请求、`/help`、成员和项目名单发成飞书卡片，并收自定义菜单的点击。要在开发者后台订阅 `card.action.trigger`（按钮）和 `application.bot.menu_v6`（菜单），见 [feishu-menu.md](feishu-menu.md)。没订阅按钮事件或接收进程没起来时，卡片内容发文字；没订阅菜单事件时，菜单点不出东西。两个接收进程各自独立 |
+| `channels.feishu.cards` | `true` | 权限请求、`/help`、成员和项目名单发成飞书卡片，并收自定义菜单的点击。要在开发者后台订阅 `card.action.trigger`（按钮）和 `application.bot.menu_v6`（菜单），见 [feishu-menu.md](feishu-menu.md)。没订阅按钮事件或接收进程没起来时，卡片内容发文字；没订阅菜单事件时，菜单点不出东西。gateway 传输时由共享网关一并接收；lark-cli 传输时两个接收进程各自独立 |
 | `tasks.wait_block_min` | `60` | 等回复的任务最多挡同一件事的排队多少分钟；过了让排队的先跑，提醒主控一次 |
 | `tasks.identity_fallback` | `"auto"` | 命令行认不出调用方时按环境变量兜底（兜底的不带主人身份）。`auto`：没有 systemd 的机器才开。测试实例写 `true`。见 boundary.md |
 | `tasks.walk_max` | `1000000` | 沙箱放回的每个目录最多看多少个文件和目录找私密路径，看不全就不放回或按失败交回。见 boundary.md |

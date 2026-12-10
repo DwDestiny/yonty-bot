@@ -226,6 +226,16 @@ def seed_lead(t, repo, name='负责人'):
     return name
 
 
+def fill_gateway_deps(root):
+    """按 package-lock 给测试实例造出完整依赖的形状：只核安装完整性，不跑包代码。"""
+    d = Path(root) / 'channels' / 'feishu_gateway'
+    lock = json.loads((d / 'package-lock.json').read_text(encoding='utf-8'))
+    for key in [k for k in lock.get('packages', {}) if k.startswith('node_modules/')]:
+        pkg = d / key
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / 'package.json').write_text('{}', encoding='utf-8')
+
+
 class Inst:
     """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli、wecom-cli 都是假的（两个命令行是 npm 安装形态）。"""
 
@@ -256,6 +266,7 @@ class Inst:
         r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
                            capture_output=True, text=True, env=self.env)
         test.assertEqual(r.returncode, 0, r.stderr)
+        fill_gateway_deps(self.inst)
         # 假命令
         self.bin = base / 'bin'; self.bin.mkdir()
         (self.bin / 'claude').write_text(FAKE_CLAUDE)

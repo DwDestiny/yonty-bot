@@ -46,5 +46,86 @@ class Status(unittest.TestCase):
         self.assertIn("缺系统依赖：bwrap", e.b.status_text(e.ev("/status")))
 
 
+class GatewayDeps(unittest.TestCase):
+    def break_one_gateway_dep(self, e):
+        d = e.inst / 'channels' / 'feishu_gateway'
+        lock = json.loads((d / 'package-lock.json').read_text(encoding='utf-8'))
+        victim = next(k for k in lock.get('packages', {}) if k.startswith('node_modules/'))
+        (d / victim / 'package.json').unlink()
+
+    def test_missing_gateway_deps_are_healthcheck_notes_not_todo_items(self):
+        """共享网关缺依赖会退回 lark-cli，消息收发仍可用：不进 /todo；启动体检提示补哪里。"""
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        missing = b.feishu_gateway_missing()
+        self.assertIn('feishu-gateway-deps', [r['cmd'] for r in missing])
+        self.assertFalse(any('feishu-gateway-deps' in x for x in b.need_list()), '可选增强退得回去，不算要主人处理的系统依赖')
+        self.assertNotIn('feishu-gateway-deps', b.status_text(e.ev('/status')))
+        said = []
+        old_say = b.owner_say
+        b.owner_say = lambda text, *a, **kw: said.append(text) or True
+        try:
+            b.startup_check()
+            self.assertEqual(1, len([x for x in said if '飞书共享网关的依赖没齐' in x]))
+            self.assertIn('feishu-gateway-deps', said[-1]); self.assertIn('退回 lark-cli', said[-1])
+            b.startup_check()
+            self.assertEqual(1, len([x for x in said if '飞书共享网关的依赖没齐' in x]), '同一条体检提示不重复私聊')
+        finally:
+            b.owner_say = old_say
+
+    def test_node_17_is_reported_as_missing_gateway_node(self):
+        """依赖核的是 feishu_gateway_node()：node 17 不是“有 node”，体检/禁用退回后的待办都要说出 node。"""
+        e = A.Inst(self); b = e.b
+        node17 = e.bin / 'node17'
+        node17.write_text('#!/bin/sh\necho v17.19.0\n', encoding='utf-8')
+        node17.chmod(0o755)
+        real_exe = b.tasks.agents._exe
+        try:
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: str(node17) if n == 'node' else real(n)
+            self.assertIn('node', [r['cmd'] for r in b.feishu_gateway_missing()])
+            self.assertFalse(any('node' in x for x in b.need_list()), '能退回 lark-cli 时仍不进 /todo')
+            status = b.status_text(e.ev('/status'))
+            self.assertNotIn('缺系统依赖：node', status)
+            self.assertIn('飞书共享网关没启用', status); self.assertIn('node', status)
+            said = []
+            old_say = b.owner_say
+            b.owner_say = lambda text, *a, **kw: said.append(text) or True
+            try:
+                b.startup_check()
+                hits = [x for x in said if '飞书共享网关的依赖没齐' in x]
+                self.assertEqual(1, len(hits)); self.assertIn('node', hits[0])
+            finally:
+                b.owner_say = old_say
+            b.CHANNELS['feishu']['gateway_fallback'] = False
+            try:
+                self.assertIn('node', [r['cmd'] for r in b.deps_missing()])
+                self.assertIn('缺系统依赖：node', b.status_text(e.ev('/status')))
+            finally:
+                b.CHANNELS['feishu'].pop('gateway_fallback', None)
+        finally:
+            b.tasks.agents._exe = real_exe
+
+    def test_gateway_deps_are_not_reported_when_gateway_transport_is_not_selected(self):
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        b.CHANNELS['feishu']['transport'] = 'lark-cli'
+        try:
+            self.assertEqual([], b.feishu_gateway_missing(), '明确选旧传输时，网关依赖跟这个实例无关')
+        finally:
+            b.CHANNELS['feishu'].pop('transport', None)
+
+
+    def test_gateway_deps_are_todo_when_fallback_is_explicitly_disabled(self):
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        b.CHANNELS['feishu']['gateway_fallback'] = False
+        try:
+            self.assertIn('feishu-gateway-deps', [r['cmd'] for r in b.deps_missing()], '关掉退回后，缺网关依赖会让命令失败')
+            self.assertTrue(any('feishu-gateway-deps' in x for x in b.need_list()))
+        finally:
+            b.CHANNELS['feishu'].pop('gateway_fallback', None)
+
+
 if __name__ == "__main__":
     unittest.main()

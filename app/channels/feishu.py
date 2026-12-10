@@ -11,6 +11,7 @@ Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、sh
         调用处给了前文里的被引用消息就用它，没给（成员直达这几条路）自己 mget 一次，只追这一层。被引用的有上限（QUOTED_MAX、ATTACH_MB），超了、没下到的写进 file_notes
 """
 
+import copy
 import json
 import os
 import re
@@ -57,7 +58,13 @@ class FeishuChannel(Channel):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
     def loops(self):
-        return [self.host.feishu_loop] if getattr(self.host, "FEISHU_ON", False) else []
+        if not getattr(self.host, "FEISHU_ON", False): return []
+        return [self.host.feishu_gateway_loop] if self.using_gateway() else [self.host.feishu_loop]
+
+    def using_gateway(self):
+        """本实例这次启动用不用共享网关。依赖或凭据不齐时退回旧的 lark-cli consume。"""
+        fn = getattr(self.host, "feishu_gateway_available", None)
+        return bool(fn and fn())
 
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
@@ -70,7 +77,7 @@ class FeishuChannel(Channel):
         host = self.host
         if not getattr(host, "FEISHU_ON", False): return []
         out = [(host.ambient_loop, False)] if host.AMB["enabled"] else []
-        if self.cfg.get("cards", True): out += [(host.card_loop, True), (host.menu_loop, True)]
+        if self.cfg.get("cards", True) and not self.using_gateway(): out += [(host.card_loop, True), (host.menu_loop, True)]
         return out
 
     def normalize(self, raw):
@@ -236,9 +243,9 @@ class FeishuChannel(Channel):
         return self.host.tasks.tr("status.menu_unsubscribed", doc="docs/feishu-menu.md")
 
     def card_btn(self, text, value, kind="default"):
-        """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。"""
+        """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。按钮值就是业务值，不夹带同步应答文案或规则键。"""
         return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,
-                "behaviors": [{"type": "callback", "value": value}]}
+                "behaviors": [{"type": "callback", "value": dict(value or {})}]}
 
     def btn_rows(self, btns, per=None):
         """把按钮排成行。所有带按钮的卡片都走它；flow 是窄屏一行放不下时整列换到下一行。"""
@@ -259,18 +266,62 @@ class FeishuChannel(Channel):
     def _clip(self, text, n=TEXT_MAX):
         return text if len(text) <= n else text[:n] + "\n……（太长了，用文字命令看全部）"
 
+    def _processing_card(self, card):
+        """同步应答里的“处理中”卡片：内容和原件一样，只把所有按钮禁用并标明处理中；不预先写成批准或拒绝。"""
+        tip = self.host.tasks.tr("cardtoast.processing")
+        def repl(x):
+            if isinstance(x, list): return [repl(y) for y in x]
+            if isinstance(x, dict):
+                if x.get("tag") == "button":
+                    y = copy.deepcopy(x)
+                    y["disabled"] = True
+                    y["disabled_tips"] = tip
+                    return y
+                return {k: repl(v) for k, v in x.items()}
+            return x
+        return repl(copy.deepcopy(card))
+
+    def _has_perm_button(self, x):
+        """这张卡片里有没有权限按钮。只有权限卡的同步应答把按钮置成处理中：菜单、对话和 Agent 更新卡没有后续延时更新，禁用了就恢复不回来。"""
+        if isinstance(x, list): return any(self._has_perm_button(y) for y in x)
+        if isinstance(x, dict):
+            v = x.get("value")
+            if isinstance(v, dict) and v.get("perm"): return True
+            return any(self._has_perm_button(y) for y in x.values())
+        return False
+
+    def _gateway_card_rules(self, mid, card):
+        """这张卡片在网关里的同步应答，按消息 ID 另存：中性 toast；权限卡再把按钮置成处理中。按钮值里不夹带规则键。"""
+        if not mid or not self.host.feishu_gateway_running(): return
+        toast = self.host.tasks.tr("cardtoast.processing")
+        cmd = {"op": "card_rule", "key": mid, "toast": toast}
+        if self._has_perm_button(card): cmd["card"] = self._processing_card(card)
+        self.host.feishu_gateway_call(cmd, timeout=5)
+
     def card_send(self, card, open_id=None, chat_id=None):
-        """发一张卡片，返回消息 ID；没发出去返回空。"""
+        """发一张卡片，返回消息 ID；没发出去返回空。拿到消息 ID 后把原件留在内存里，并给网关登记这张卡片的同步应答。"""
         to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
         r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
-        try: return json.loads(r.stdout)["data"]["message_id"]
+        try: mid = json.loads(r.stdout)["data"]["message_id"]
         except Exception:
             self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
+        if mid:
+            cards = getattr(self.host, "FEISHU_CARDS", None)
+            if cards is not None:
+                cards[mid] = copy.deepcopy(card)
+                while len(cards) > 500: cards.pop(next(iter(cards)))
+            self._gateway_card_rules(mid, card)
+        return mid
 
     def card_update(self, mid, card):
-        r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
-        ok = getattr(r, "returncode", 1) == 0
-        if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
+        token = (self.host.FEISHU_CARD_TOKENS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None else ""
+        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card):
+            ok = True
+        else:
+            r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
+            ok = getattr(r, "returncode", 1) == 0
+            if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
+        if ok and getattr(self.host, "FEISHU_CARDS", None) is not None: self.host.FEISHU_CARDS[mid] = copy.deepcopy(card)   # “原样”跟着最近一次成功更新走：定完以后再被误点，恢复的是结果卡，不退回待批卡
         return ok
 
     # ---------- 提问 ----------
@@ -485,19 +536,35 @@ class FeishuChannel(Channel):
         self._say_chat(chat, self.host.tasks.tr("talk.enter", name=name))
 
     # ---------- 按钮回调 ----------
+    def _restore_perm_click(self, ev, x, who, stale=False):
+        """没通过主人/随机码核对的权限点击：有回调 token 就把卡片延时更新回原样。延时更新接口不能带 toast，改用私聊文字告诉点的人。"""
+        if ev.get("channel") != self.name or not ev.get("callback_token"): return
+        mid = ev.get("message_id") or ""
+        original = ((getattr(self.host, "FEISHU_CARDS", None) or {}).get(mid))
+        if original is None and x: original = self.perm_card(x)
+        if original is not None and self.host.feishu_gateway_running():
+            self.host.feishu_gateway_card_update(ev["callback_token"], copy.deepcopy(original))
+        try: self.send_user(who, self.host.tasks.tr("cardtoast.perm_stale" if stale else "cardtoast.owner_only"))
+        except Exception: self.host.log.exception("permission click notice failed")
+
     def card_handle(self, ev):
         """一次按钮点击。权限按钮只认主人本人按的、随机码对得上的；菜单按钮按点的人的身份、在卡片所在的聊天里当作他发了那条命令。"""
         try: v = json.loads(ev.get("action_value") or "{}")
         except ValueError: return
         who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
         if not isinstance(v, dict) or not who: return
+        if ev.get("message_id") and ev.get("callback_token") and getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None:
+            self.host.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
+            while len(self.host.FEISHU_CARD_TOKENS) > 500: self.host.FEISHU_CARD_TOKENS.pop(next(iter(self.host.FEISHU_CARD_TOKENS)))
         ch = self.host.channels.of(ev) if getattr(self.host, "channels", None) is not None else self
         owner_id = ch.owner_id
         if v.get("perm"):
             tk = self.host.tasks._me()
             x = self.host.tasks._mod("perms").get(tk, str(v["perm"]))
             if who != owner_id or not x or not x.get("nonce") or v.get("n") != x["nonce"] or v.get("c") not in self.host.tasks._mod("perms").CHOICES:
-                self.host.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:]); return
+                self.host.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:])
+                self._restore_perm_click(ev, x, who, stale=who == owner_id)
+                return
             msg = self.host.perm_decide(x["id"], v["c"], self.host.OWNER_NAME)
             self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
             return

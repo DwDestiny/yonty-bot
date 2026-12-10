@@ -48,10 +48,10 @@ START=$(./.agents/skills/verify-yonty-bot/ctl start --name decide-missing \
   --cfg '{"decide":{"enabled":true,"backend":"haiku","points":{"ambient":"shadow"}}}' \
   --out _tmp/verify/evidence/decide-missing-start.json)
 R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
-BIN=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['fake_bin'])")
+CLAUDE_DIR=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['fake_claude_dir'])")
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/decide-missing-doctor.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/decide-missing-welcome.json
-chmod a-x "$BIN/claude"   # 假 Claude 还在原处但不可执行：对服务来说就是 PATH 里找不到能用的 Claude Code
+chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对服务来说就是 PATH 里找不到能用的 Claude Code
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/status' --out _tmp/verify/evidence/decide-missing-status.json
 ./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/decide-missing-stop.json
 ```
