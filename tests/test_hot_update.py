@@ -386,6 +386,8 @@ class LocalUpgradeCommandTest(Base):
         block = [
             'python3 tasks.py upgrade',
             "bash -c 'python3 tasks.py upgrade'",
+            "bash -lc 'python3 tasks.py upgrade'",
+            "bash -o pipefail -lc 'python3 tasks.py upgrade'",
             'echo $(python3 tasks.py upgrade)',
             'sh -c "cd x && python3 tasks.py upgrade"',
         ]

@@ -472,6 +472,28 @@ def _strip_control(words):
     return w
 
 
+def _shell_c_command_index(words):
+    """sh/bash 词列里由 -c 指出的命令串下标。短选项可以连写（-lc、-xc）；
+    -o/-O 后面是它的参数，那个参数里的 c 不是命令开关。遇到第一个非选项或 -- 就不是 shell 自己的选项区了。"""
+    i, long_takes = 1, {"--init-file", "--rcfile"}
+    while i < len(words):
+        x = words[i]
+        if x == "--" or not x.startswith("-") or x == "-": return None
+        if x in long_takes: i += 2; continue
+        if x.startswith("--"): i += 1; continue
+        cluster = x[1:]
+        j = 0
+        while j < len(cluster):
+            ch = cluster[j]
+            if ch == "c": return i + 1
+            if ch in ("o", "O"):
+                if j + 1 == len(cluster): i += 1   # 参数在下一个词
+                break   # 余下的是 -o/-O 的参数，不是选项
+            j += 1
+        i += 1
+    return None
+
+
 def _launcher_inner(words):
     """会另外起一条命令的常用外壳：time/nohup/timeout/sudo/xargs/env、sh -c、eval。返回候选下标和要递归拆的命令串。"""
     if not words: return [], []
@@ -531,9 +553,9 @@ def _launcher_inner(words):
             if _ASSIGN_WORD.match(x): i += 1; continue
             break
         add(i)
-    elif cmd in ("sh", "bash", "dash", "zsh", "ksh") and "-c" in words:
-        k = words.index("-c")
-        if k + 1 < len(words): nested.append(words[k + 1])
+    elif cmd in ("sh", "bash", "dash", "zsh", "ksh"):
+        k = _shell_c_command_index(words)
+        if k is not None and k < len(words): nested.append(words[k])
     elif cmd == "eval" and len(words) > 1:
         nested.append(" ".join(words[1:])); idx.append(1)
     return idx, nested
