@@ -118,7 +118,10 @@ function remember(appName, chatId, item) {
   if (!chatId) return;
   const key = historyKey(appName, chatId);
   const list = histories.get(key) || [];
-  list.push({ at: Date.now(), ...item });
+  const row = { at: Date.now(), ...item };
+  const old = row.message_id ? list.findIndex((x) => x.message_id === row.message_id) : -1;
+  if (old >= 0) list[old] = row;
+  else list.push(row);
   while (list.length > 50) list.shift();
   histories.set(key, list);
 }
