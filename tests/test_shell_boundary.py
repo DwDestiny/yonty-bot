@@ -454,8 +454,33 @@ class PathMatrix(Base):
         self.assertEqual(x.returncode, 0, "服务通道在箱里要读它，副本要读得到：" + x.stderr[-300:])
         for s in ("ou_OWNER-SENTINEL", "ou_BOT-SENTINEL", "PROVIDER-KEY-SENTINEL"):
             self.assertNotIn(s, x.stdout, s + " 进了箱")
-        self.assertEqual(json.loads(x.stdout).get("private"), c["private"], "钩子判定用的策略字段要在副本里")
+        self.assertNotIn("paths", json.loads(x.stdout).get("private") or {}, "private.paths 的真实路径不进箱")
         self.assertIn("ou_OWNER-SENTINEL", f.read_text(encoding="utf-8"), "真文件不动")
+
+        # MR6 审查后裁定 3 的表驱动回归：devices 整项、private.paths 和 credential_paths 的真实路径都不能进箱；箱里认不出设备命令时按失败关闭。
+        c = json.loads(f.read_text(encoding="utf-8"))
+        c["credential_paths"] = [str(self.e.work / "controlled-credential")]
+        c.setdefault("private", {})["paths"] = [str(self.e.work / "controlled-private")]
+        c["devices"] = [{"name": "DEVICE-NAME-SENTINEL", "match": "DEVICE-MATCH-SENTINEL", "mcp": "DEVICE-MCP-SENTINEL", "idle_max_min": 3,
+                         "reset": "RESET-SENTINEL", "release": "RELEASE-SENTINEL"}]
+        f.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+        box = self.t.sandbox(task); self.assertTrue(box, self.t.box_why(task))
+        x = subprocess.run(box + ["--", "/bin/sh", "-c", "cat " + shlex.quote(str(f))], capture_output=True, text=True, env=env,
+                           cwd=task["worktree"], stdin=subprocess.DEVNULL, timeout=90)
+        self.assertEqual(x.returncode, 0, x.stderr[-300:])
+        copy = json.loads(x.stdout)
+        rows = [
+            ("devices 整项不复制", "devices", "DEVICE-NAME-SENTINEL"),
+            ("credential_paths 不复制", "credential_paths", str(self.e.work / "controlled-credential")),
+            ("private.paths 不复制", "private.paths", str(self.e.work / "controlled-private")),
+            ("设备命令文本不复制", "devices.reset", "RESET-SENTINEL"),
+        ]
+        text = json.dumps(copy, ensure_ascii=False)
+        for label, key, sentinel in rows:
+            with self.subTest(config_copy=label):
+                self.assertNotIn(sentinel, text, label)
+                if key != "private.paths": self.assertNotIn(key.split(".")[0], copy, label)
+        self.assertNotIn("paths", copy.get("private") or {}, "private 下的真实路径名单不复制")
         data = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": task["worktree"]}
         r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "agent_hook.py")], input=json.dumps(data), capture_output=True, text=True,
                            env=env, cwd=task["worktree"], timeout=60)

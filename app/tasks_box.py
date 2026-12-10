@@ -9,7 +9,7 @@ Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局
         附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
         实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读走 fsio，写从工作树根的句柄逐级确认父目录后原子落位（wfpath，_tmp 下有软链就不拷），
         开工时把 _tmp/<附件目录>/ 写进 info/exclude；私聊附件给不给按要记进去的那件任务自己的来源判（attach_allowed），成员派活的子任务沿用上级记的（attach_inherit）
-        箱里的 config.json 是副本（P1b MR6 止血，box_config）：只留钩子和箱内服务通道真读的策略字段（BOX_KEYS），主人和机器人的 ID、webhook 密钥、providers 的 apiKey 等不进箱
+        箱里的 config.json 是副本（P1b MR6 止血，box_config）：只留钩子和箱内服务通道真读的策略字段（BOX_KEYS），主人和机器人的 ID、webhook 密钥、providers 的 apiKey、devices、private.paths 和 credential_paths 的真实路径等不进箱
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -230,11 +230,12 @@ def _inst_files():
 
 
 # 箱里的 config.json 副本只留这些键（P1b MR6 止血）：实例钩子和箱内的服务通道（tasks.py handback、send 这类）在箱里真读的策略字段，逐个读代码、在真 bwrap 里对过。
-# 新加的键默认不进箱，钩子或箱内命令要读新的配置先在这里登记；没登记的（主人和机器人的 ID、webhook 密钥、providers 的 apiKey、云端环境 ID、渠道配置……）一律不进箱
-BOX_KEYS = ("language", "service_name", "private", "credential_paths", "deny_extra", "add_dirs", "team", "command_guard", "irreversible",
-            "identity", "cross_im_read", "mcp_open_to", "devices", "delivery", "tasks")
+# 新加的键默认不进箱，钩子或箱内命令要读新的配置先在这里登记；没登记的（主人和机器人的 ID、webhook 密钥、providers 的 apiKey、云端环境 ID、渠道配置……）一律不进箱。
+# devices、credential_paths 整个不进箱，private.paths 的真实路径也不进箱（MR6 审查后裁定 3）：白名单箱里这些路径本来不挂，钩子不需要明文；
+# 箱里认不出设备命令时按失败关闭，租约和动作仍由箱外服务拿真配置校验。
+BOX_KEYS = ("language", "service_name", "private", "deny_extra", "add_dirs", "team", "command_guard", "irreversible",
+            "identity", "cross_im_read", "mcp_open_to", "delivery", "tasks")
 BOX_SUB = {"team": ("workflow",), "tasks": ("identity_fallback", "outbox_wait_s")}   # 这两个再往下只留点名的：tasks.agents（providers 的 apiKey）、tasks.cloud 不进箱
-BOX_DEVICE = ("name", "match", "mcp", "idle_max_min")   # 设备钩子判定用的：命令正则、名字、MCP 服务器、闲置时限；reset、release 的命令文本不进箱
 
 
 def box_policy(c):
@@ -243,7 +244,7 @@ def box_policy(c):
     out = {k: c[k] for k in BOX_KEYS if k in c}
     for k, names in BOX_SUB.items():
         if isinstance(out.get(k), dict): out[k] = {n: out[k][n] for n in names if n in out[k]}
-    if isinstance(out.get("devices"), list): out["devices"] = [{n: d[n] for n in BOX_DEVICE if n in d} for d in out["devices"] if isinstance(d, dict)]
+    if isinstance(out.get("private"), dict): out["private"] = {k: v for k, v in out["private"].items() if k != "paths"}
     return out
 
 
