@@ -377,7 +377,7 @@ class ReasonCodes(MR5):
             self.assert_reason(self.retier_out(self.t.load(t["id"]), "claude"), "CLOUD_SCOPE_UNSUPPORTED")
 
     def test_shell_boundary_matrix_for_five_harnesses(self):
-        """句 1 的五家表驱动回归：有读边界又有 shell 时，只有 shell 真进沙箱的 Claude/Pi/ZCode 能接；
+        """句 1 的五家表驱动回归：有读边界又有 shell 时，shell 真进沙箱的才能接（MR6 起 agy stream-json、Devin 的 shell 改写进 bwrap，五家都能接；主幕僚裁定 2026-12-10）；
         有读边界没有 shell、或有 shell 没有读边界时，shell 边界不额外拦。能力只写 Read/Bash，免得搜索能力缺口遮住这条。"""
         def shell_task(name, tools, boundary=True):
             shared = self.e.work / ("shared-" + name)
@@ -398,8 +398,8 @@ class ReasonCodes(MR5):
         path.write_text(json.dumps(sc, ensure_ascii=False), encoding="utf-8")
         legacy = self.t.load(legacy["id"])
         cases = (
-            ("boundary+shell", shell_task("边界壳", "Read Bash", True), {"claude": "", "agy": "SHELL_BOUNDARY_UNSUPPORTED", "devin": "SHELL_BOUNDARY_UNSUPPORTED", "pi": "", "zcode": ""}),
-            ("legacy-boundary+shell", legacy, {"claude": "", "agy": "SHELL_BOUNDARY_UNSUPPORTED", "devin": "SHELL_BOUNDARY_UNSUPPORTED", "pi": "", "zcode": ""}),
+            ("boundary+shell", shell_task("边界壳", "Read Bash", True), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
+            ("legacy-boundary+shell", legacy, {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
             ("boundary-no-shell", shell_task("边界读", "Read", True), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
             ("shell-no-boundary", shell_task("壳无界", "Read Bash", False), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
         )
