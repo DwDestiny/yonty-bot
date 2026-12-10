@@ -207,182 +207,28 @@ class RoundSnapshotTest(unittest.TestCase):
             self.assertEqual(got[old['id']]['title'], '外部重做')   # 下一轮只 stat/read 账上这一件，不逐件扫全部
             self.assertIn(live['id'], got)
 
-
-
-class _R:
-    """读模式的文件对象包一层：read、readline、逐行读到的字节数给计数器，别的都交给原来的。"""
-    def __init__(self, m, f, path): self._m, self._f, self._p = m, f, path
-    def _n(self, data):
-        if data: self._m.add(len(data), self._p)
-        return data
-    def read(self, *a): return self._n(self._f.read(*a))
-    def readline(self, *a): return self._n(self._f.readline(*a))
-    def readlines(self, *a): return [self._n(x) for x in self._f.readlines(*a)]
-    def __iter__(self): return (self._n(x) for x in self._f)
-    def __enter__(self): return self
-    def __exit__(self, *a): self._f.close()
-    def close(self): self._f.close()
-    def __getattr__(self, k): return getattr(self._f, k)
-
-
-class ReadMeter:
-    """数一段时间里本进程读盘的字节：包装 open、os.open + os.fdopen（fsio.read 那一路）和 os.read，按实际读到的字节累加。
-    环境变量 YB_READ_TOP 是路径关键字时，把读得最多的几条写到标准错误（看是哪一路在读）。"""
-    def __init__(self): self.bytes, self.opens, self.by = 0, 0, {}
-
-    def add(self, n, path):
-        self.bytes += n; self.by[path] = self.by.get(path, 0) + n
-
-    def __enter__(self):
-        m, real = self, (builtins.open, os.open, os.fdopen, os.read, os.close)
-        self._real, self._fds = real, {}
-
-        def wrap(f, path):
-            try:
-                if 'r' not in f.mode or 'b' not in f.mode and f.mode.endswith('-'): return f
-            except Exception: return f
-            m.opens += 1; return _R(m, f, str(path))
-
-        def openc(file, mode='r', *a, **kw):
-            f = real[0](file, mode, *a, **kw)
-            return wrap(f, file) if any(c in mode for c in 'r+') and not f.closed else f
-
-        def osopen(path, flags, *a, **kw):
-            fd = real[1](path, flags, *a, **kw)
-            if flags & os.O_ACCMODE != os.O_WRONLY and fd >= 0: m._fds[fd] = str(path)
-            return fd
-
-        def fdopen(fd, mode='r', *a, **kw):
-            f = real[2](fd, mode, *a, **kw)
-            return wrap(f, m._fds.get(fd, fd)) if any(c in mode for c in 'r+') and not f.closed else f
-
-        def read(fd, n):
-            data = real[3](fd, n)
-            if data and fd in m._fds: m.add(len(data), m._fds[fd])
-            return data
-
-        def close(fd):
-            m._fds.pop(fd, None); return real[4](fd)
-
-        builtins.open, os.open, os.fdopen, os.read, os.close = openc, osopen, fdopen, read, close
-        return self
-
-    def __exit__(self, *a):
-        builtins.open, os.open, os.fdopen, os.read, os.close = self._real
-
-    def top_write(self, tag, n=25):
-        sys.stderr.write(f'\n[{tag}] 读 {self.bytes / 1024:.0f} KB，打开 {self.opens} 次\n' + ''.join(f'    {v / 1024:9.1f} KB  {p}\n' for p, v in self.top(n)))
-
-    def top(self, n=20):
-        """读得最多的几条路径（任务号换成 N，按类合计）。"""
-        c = __import__('collections').Counter()
-        for p, v in self.by.items(): c[re.sub(r'/tasks/\d+/', '/tasks/N/', p)] += v
-        return c.most_common(n)
-
-class _Lark:
-    """假 lark-cli：任务接口建得出来，多维表格的读、建、改都记在一个字典里。"""
-    def __init__(self): self.calls, self.recs, self.n = [], {}, 0
-    def __call__(self, args, stdin=None, timeout=60):
-        self.calls.append(args[1:3]); out = {}
-        if args[1] == 'base':
-            if args[2] == '+record-list': out = {'record_id_list': list(self.recs), 'data': [[r['任务ID']] for r in self.recs.values()], 'has_more': False}
-            elif args[2] == '+record-batch-create':
-                ids = []
-                for r in json.loads(args[-1])['create_records']: self.n += 1; ids.append(f'rec{self.n}'); self.recs[ids[-1]] = r
-                out = {'record_id_list': ids}
-            else:
-                for k, r in json.loads(args[-1])['update_records'].items(): self.recs[k] = r
-        elif 'register_agent' in args[2]: out = {'agent': {'app_id': 'cli_me'}}
-        elif args[1] == 'api' and args[2] == 'GET': out = {'items': []}
-        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/tasks'): self.n += 1; out = {'task': {'guid': f'g{self.n}', 'url': f'https://applink/{self.n}'}}
-        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/custom_fields'): out = {'custom_field': {'guid': 'F-x'}}
-        elif args[1] == 'api' and args[2] == 'POST' and args[3].endswith('/sections'): out = {'section': {'guid': 'S-x'}}
-        return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': out}), stderr='')
-
-
-class _Stop:
-    """假的服务停止开关：wait() 立刻返回，够 rounds 轮后 is_set() 为真。"""
-    def __init__(self, rounds): self.left = rounds
-    def wait(self, s=None): self.left -= 1; return self.is_set()
-    def is_set(self): return self.left < 0
-
-
-IDLE_ROUNDS = 20
-IDLE_ROUND_BYTES_MAX = 64 * 1024   # 改前 task_loop 一轮 6.8MB（n=2000）的百分之一不到；现在的实测见报告
-
-
-class IdleLoopReadTest(unittest.TestCase):
-    """资源 R1：空闲时两个 5 秒循环（task_loop、ftask_loop）读盘不随结束的活数量增长。
-    合成 n 件已结束的活和一份 300KB 的模型清单，各跑 20 轮，数第 2 轮起每轮读盘的字节和耗时（ReadMeter）。
-    第 1 轮会把“同步过没有”这类标记写回任务，写过的文件两秒内不进读缓存（和 git 判索引一样），所以等它过了再数。"""
-
-    def aged(self, p, s=10):
-        st = os.stat(p); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns - s * 10**9))
-
-    def world(self, n, catalog_kb=300, running=0):
-        """一个空闲的实例：n 件已结束的活（每十件有一件在方案里），每件三条回报、一份 stream.log；飞书任务同步注册过、看板开着复盘。
-        running 非零时再造几件“在跑”的活：pid 指到测试进程自己，只看不动，空闲轮该看的就是这种活。"""
-        e = Inst(self); b, t = e.b, e.t
-        x = e.task(title='样板'); tpl = dict(t.load(x['id']), status='done', posted=3, turn=1, cost=1.5, finished=time.time() - 86400, updated=time.time() - 86400,
-                                             created=time.time() - 90000, started=time.time() - 87000, launched=time.time() - 87000, last_post=time.time() - 86400)
-        evs = [{'kind': 'start', 'text': '', 'ts': time.time() - 87000}, {'kind': 'progress', 'text': '改了一半', 'ts': time.time() - 86600},
-               {'kind': 'done', 'text': '做完了', 'ts': time.time() - 86400}]
-        for i in range(1, n + 1):
-            d = e.inst / 'state' / 'tasks' / str(i); d.mkdir(parents=True, exist_ok=True)
-            r = dict(tpl, id=i, num=i, title=f'活 {i}', tree={'root': i, 'parent': None, 'depth': 0}, worktree=f'/nope/{i}')
-            if i % 10 == 0: r.update(plan='方案甲')
-            Path(d, 'task.json').write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding='utf-8')
-            Path(d, 'events.jsonl').write_text(''.join(json.dumps(v, ensure_ascii=False) + '\n' for v in evs), encoding='utf-8')
-            Path(d, 'stream.log').write_text(''.join(json.dumps({'type': 'assistant', 'message': {'content': 'x' * 300}}) + '\n' for _ in range(6))
-                                             + json.dumps({'type': 'result', 'duration_ms': 60000, 'total_cost_usd': 1.5}) + '\n', encoding='utf-8')
-            for f in ('task.json', 'events.jsonl', 'stream.log'): self.aged(str(d / f))
-        now = time.time()
-        for i in range(1, running + 1):
-            tid = n + i; d = e.inst / 'state' / 'tasks' / str(tid); d.mkdir(parents=True, exist_ok=True)
-            r = dict(tpl, id=tid, num=tid, title=f'在跑 {i}', status='running', created=now - 300, updated=now, started=now - 240,
-                     launched=now - 240, last_post=now - 240, pid=os.getpid(), turn=1, posted=0)
-            r.pop('finished', None)
-            Path(d, 'task.json').write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding='utf-8')
-            Path(d, 'events.jsonl').write_text('', encoding='utf-8')
-            Path(d, 'stream.log').write_text('', encoding='utf-8')
-        models = [{'id': f'vendor/model-{k:05d}', 'name': f'模型 {k}', 'detail': '上下文 200K，适合写代码和长任务' * 2} for k in range(catalog_kb * 1024 // 110)]
-        cat = e.inst / 'state' / 'agents-models.json'
-        cat.write_text(json.dumps({'agents': {'claude': {'checked': time.time(), 'supported': True, 'login': None, 'ok': True, 'models': models, 'efforts': ['low', 'high']}},
-                                   'defaults': {}}, ensure_ascii=False, indent=1), encoding='utf-8'); self.aged(str(cat))
-        lark = _Lark(); b.lark = lark; self.b = b
-        b.CFG['feishu_tasks'] = {'board': {'base': 'baz', 'table': 'tbl', 'retro': True}}
-        mod = b._mod('feishu_tasks'); ft = mod.FeishuTasks(lark, b.OWNER_OPEN_ID, str(e.inst / 'state' / 'feishu_tasks.json'), b.save, b.log, b.ftask_notify, b.ftask_submit, b.ftask_post,
-                                                           lambda o: b.channels.has_ext(o, 'task_sync'), t.tr)
-        ft.register(); ft.lists = {'_history_done': True}
-        ft.st['gplan'] = {'at': time.time(), 'title': '方案甲', 'mids': [], 'seen': [], 'steps': {}, 'keys': ['proj/方案甲'], 'own': True}
-        b.FT = ft
-        return e
-
-    def rounds(self, loop, tag, n=None):
-        """跑 20 轮，每轮都把看板和飞书任务同步的间隔拨到点（最坏情况：每轮都同步）。第 1 轮不计，等它写过的文件出了两秒窗口再数。
-        返回 (每轮读盘字节, 每轮秒数, 每轮 CPU 秒, 每轮 tasks.load 次数)；环境变量 YB_IDLE_TOP 写出读得最多的路径。"""
-        b, out = self.b, [[], [], [], []]
-        tk, real, loads = b.tasks, b.tasks.load, [0]
-
-        def counted(*a, **k):
-            loads[0] += 1; return real(*a, **k)
-        for k in range(IDLE_ROUNDS):
-            if b.BOARD is not None: b.BOARD.next = 0
-            if b.FT is not None: b.FT.next = 0
-            loads[0] = 0; tk.load = counted
-            try:
-                cpu, t0 = time.process_time(), time.perf_counter()
-                with ReadMeter() as m: getattr(b, loop)(_Stop(1))
-            finally: tk.load = real
-            if k == 0: time.sleep(2.2); continue
-            out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.process_time() - cpu); out[3].append(loads[0])
-            if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
-        if os.environ.get('YB_IDLE_REPORT'):
-            mid = sorted(out[3])[len(out[3]) // 2]
-            sys.stderr.write(f'\n[{tag}] {len(out[0])} 轮：每轮 load 中位数 {mid}（最多 {max(out[3])}），读盘 {sum(out[0]) / len(out[0]) / 1024:.0f} KB（最大 {max(out[0]) / 1024:.0f} KB），'
-                             f'每轮 {1000 * sum(out[1]) / len(out[1]):.1f} 毫秒，CPU {1000 * sum(out[2]) / len(out[2]):.1f} 毫秒\n')
-        return out
-
+    def test_index_reconciles_live_task_written_without_dirty(self):
+        """升级时还在跑的旧代码任务进程收尾不写 .dirty：索引每轮对未结束任务 load 对账，下轮照样看到 done。"""
+        e = Inst(self); x = e.task(title='旧进程还在跑', status='running')
+        with e.t.snapshot('task'): self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()})
+        script = """import os, sys, time
+sys.path.insert(0, %r)
+import tasks as tk
+tid = int(sys.argv[1])
+with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
+    t = tk.load(tid) or {}
+    t.update(status='done', finished=time.time(), updated=time.time())
+    tk.fsio.write_json(os.path.join(tk.tdir(tid), 'task.json'), t, 1)
+""" % str(e.inst)
+        r = subprocess.run([sys.executable, '-c', script, str(x['id'])], capture_output=True, text=True, env=e.clean_env())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((e.t.load(x['id']) or {}).get('status'), 'done', '盘上确实已经收尾')
+        with e.t.snapshot('task'):
+            got = {t['id']: t for t in e.t.round_tasks()}
+            self.assertEqual(got[x['id']]['status'], 'done', '没记 dirty 的未结束任务也对账进来')
+            self.assertNotIn(x['id'], {t['id'] for t in e.t.live_tasks()})
+        with e.t.snapshot('task'):
+            self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '终态同步完下一轮不再跟着每轮走')
 
     def test_ended_tasks_do_not_add_reads(self):
         """200 件和 2000 件已结束的活各跑两个循环 20 轮：第 2 轮起每轮读盘不随活数量长，每个循环每轮都不到改前的百分之一

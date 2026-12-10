@@ -2556,9 +2556,12 @@ class _TaskIndex:
         self.built = True
 
     def refresh(self):
-        """把外部改动并进来。只看 STORE 目录本身（建/删任务目录）和 .dirty 这份清单；没有变化时一轮只有两次 stat。"""
+        """把外部改动并进来。未结束任务每轮 load 对账（没变只是一次 stat，升级前旧代码进程收尾不写 .dirty 也能看到）；终态任务的改动只看 STORE 目录本身（建/删任务目录）和 .dirty 这份清单。"""
         with _IDX_LOCK:
             if not self.built: self.build(); return
+            for tid in sorted(list(self.live)):   # 升级前还在跑、内存里是旧代码的任务进程收尾不写 .dirty：未结束的每件每轮对账；load 没变只是一次 stat
+                cur = load(tid)
+                if isinstance(cur, dict) and cur != self.rows.get(tid): self.put(cur, file_key=_task_file_key(tid))
             try: key = os.stat(STORE).st_mtime_ns
             except OSError: key = None
             if key != self.store_key:
