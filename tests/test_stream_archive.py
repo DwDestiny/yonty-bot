@@ -5,13 +5,17 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的测试
 """
 import copy
+import errno
 import gzip
 import json
 import os
+import shutil
+import signal
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
@@ -31,6 +35,25 @@ class TaskStreamArchiveTest(unittest.TestCase):
         data = "".join(json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n" for o in objs).encode("utf-8")
         Path(e.t.tdir(tid), "stream.log").write_bytes(data)
         return data
+
+    def two_rounds(self, e, second_objs):
+        """第一轮已经压好；重开后第二轮原文落地并进终态，但还没压。返回 (任务号, 第一轮字节, 第二轮字节)。"""
+        x = e.task(title="压缩重试")
+        tid = x["id"]
+        first = self.write_stream(e, tid, [result(60000, 0.2), usage("oldtail")])
+        e.t.update(tid, status="done")
+        self.assertTrue(e.t.stream_finalize(tid))
+        e.t.update(tid, status="approved")
+        e.t.update(tid, status="running")
+        second = self.write_stream(e, tid, second_objs)
+        e.t.update(tid, status="done")
+        return tid, first, second
+
+    def gz_text(self, e, tid):
+        return gzip.decompress(Path(e.t.stream_paths(tid)[1]).read_bytes())
+
+    def tmp_names(self, e, tid):
+        return [p for p in os.listdir(e.t.tdir(tid)) if p.startswith("stream.log.gz.") and p.endswith(".tmp")]
 
     def board_row(self, e, tid):
         class Board: pass
@@ -116,6 +139,102 @@ class TaskStreamArchiveTest(unittest.TestCase):
         s = e.t.stream_summary_read(tid)
         self.assertEqual(len(s["rounds"]), 2)
         self.assertEqual(s["results"], [[1000, 0.1], [1000, 0.1]])
+
+    def test_service_killed_mid_compression_retry_preserves_round2_raw(self):
+        """第二轮压缩中途服务被杀：已落的是“未进压缩包”的半截摘要。重试要重压第二轮，不能照半截摘要删原文；留下的压缩临时文件也要清掉。"""
+        e = Inst(self)
+        tid, first, second = self.two_rounds(e, [result(90000, 0.3), usage("newtail")])
+        real_copy = shutil.copyfileobj
+        pid = os.fork()
+        if pid == 0:   # 子进程扮服务：落完摘要，复制完旧压缩包、正要压第二轮时被 SIGKILL
+            try:
+                calls = []
+                def copying(src, dst, n=-1):
+                    calls.append(1)
+                    if len(calls) == 2: os.kill(os.getpid(), signal.SIGKILL)
+                    return real_copy(src, dst, n)
+                shutil.copyfileobj = copying
+                e.t.stream_finalize(tid)
+                os._exit(1)
+            except BaseException:
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status), f"子进程没有被杀，退出状态 {status}")
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        pre = e.t.stream_summary_read(tid)
+        self.assertEqual(len(pre.get("rounds") or []), 2, "断掉之前摘要已经记了第二轮")
+        self.assertNotIn("gz_bytes", pre["rounds"][-1], "这轮还没进压缩包，摘要不能有归档记号")
+        self.assertTrue(self.tmp_names(e, tid), "被杀时应该留下一个没写完的压缩临时文件")
+
+        self.assertTrue(e.t.stream_finalize(tid))
+        self.assertEqual(self.gz_text(e, tid), first + second, "重试后两轮原文都要在压缩包里")
+        self.assertEqual(self.tmp_names(e, tid), [], "重试前清掉上次被杀留下的压缩临时文件")
+        self.assertEqual(e.t.stream_summary_read(tid)["results"], [[60000, 0.2], [90000, 0.3]])
+
+    def test_enospc_once_then_retry_preserves_round2_raw(self):
+        """压缩时磁盘满报一次错：下一拍重试同样不能把没进压缩包的第二轮原文删掉。"""
+        e = Inst(self)
+        tid, first, second = self.two_rounds(e, [result(90000, 0.3), usage("newtail")])
+        with mock.patch.object(e.t.fsio, "atomic_writer", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(OSError): e.t.stream_finalize(tid)
+        self.assertTrue(os.path.exists(e.t.stream_paths(tid)[0]))
+
+        self.assertTrue(e.t.stream_finalize(tid))
+        self.assertEqual(self.gz_text(e, tid), first + second)
+        self.assertEqual(e.t.stream_summary_read(tid)["results"], [[60000, 0.2], [90000, 0.3]])
+
+    def test_failed_attempt_then_appended_round_does_not_double_count_results(self):
+        """第一次压缩落完摘要就断，之后新的一轮接写在同一份原文上：半截摘要要丢掉，不能把前半段 result 再算一遍。"""
+        e = Inst(self)
+        x = e.task(title="断后续写")
+        tid = x["id"]
+        first = self.write_stream(e, tid, [result(60000, 0.2)])
+        e.t.update(tid, status="done")
+        with mock.patch.object(e.t.fsio, "atomic_writer", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(OSError): e.t.stream_finalize(tid)
+        e.t.update(tid, status="approved")
+        e.t.update(tid, status="running")
+        second = json.dumps(result(30000, 0.3), ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        with open(os.path.join(e.t.tdir(tid), "stream.log"), "ab") as f: f.write(second)
+        e.t.update(tid, status="done")
+
+        self.assertTrue(e.t.stream_finalize(tid))
+        self.assertEqual(e.t.stream_summary_read(tid)["results"], [[60000, 0.2], [30000, 0.3]])
+        self.assertEqual(self.gz_text(e, tid), first + second)
+
+    def test_failed_status_while_writer_alive_does_not_compress_or_delete(self):
+        """按失败收是先置 failed 再停进程：进程还活着时不压不删，等它退出后再压。"""
+        e = Inst(self)
+        x = e.task(title="失败时还在写")
+        tid = x["id"]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        logp = e.t.stream_paths(tid)[0]
+        with mock.patch.object(e.t, "alive", return_value=True):
+            e.t.update(tid, status="failed")
+            self.assertFalse(e.t.stream_finalize(tid), "执行进程还活着：不能压缩，更不能删原文")
+            self.assertTrue(os.path.exists(logp))
+        self.assertTrue(e.t.stream_finalize(tid), "进程停了以后照常压缩")
+
+    def test_cancelled_cloud_task_has_no_local_writer_and_compresses(self):
+        """云端例程不写本机 stream.log：取消后没有本地写端要等，已有的原文照常归档。"""
+        e = Inst(self)
+        x = e.task(title="云端取消")
+        tid = x["id"]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="cancelled", exec="cloud", cloud={"id": "c1"}, unit=None, pid=None)
+        self.assertTrue(e.t.stream_finalize(tid))
+
+    def test_troubleshooting_hint_points_at_archive_that_survives_compression(self):
+        """异常退出回报里的排障路径要指压缩包：任务进终态后原文会被删掉，写原文路径几秒后就失效。"""
+        e = Inst(self)
+        x = e.task(title="排障路径")
+        tid = x["id"]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        hint = e.t.stream_display_path(tid)
+        self.assertEqual(hint, f"state/tasks/{tid}/stream.log.gz")
+        e.t.update(tid, status="failed")
+        self.assertEqual(e.t.stream_sweep(), 1)
+        self.assertTrue(os.path.exists(os.path.join(e.t.ROOT, hint)))
 
     def test_expired_gzip_is_removed_but_summary_stays(self):
         e = Inst(self)
