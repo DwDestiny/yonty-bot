@@ -457,7 +457,7 @@ async function history(app, cmd) {
   const n = Math.min(Math.max(Number(cmd.n || 50), 1), 50);
   const local = memoryHistory(app.name, cmd.thread_id || cmd.chat_id);
   if (cmd.memory_only) return { source: 'memory', items: local.slice(-n).reverse(), complete: local.length >= n };
-  if (local.length >= n) return { source: 'memory', items: local.slice(-n) };
+  if (local.length >= n) return { source: 'memory', items: local.slice(-n).reverse() };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
   const res = ensureOk(await app.client.im.v1.message.list({

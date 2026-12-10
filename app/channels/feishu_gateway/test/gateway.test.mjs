@@ -293,6 +293,7 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(capHist.data.items.length, 50);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_1'), false);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_55'), true);
+  assert.equal(capHist.data.items[0].message_id, 'om_cap_55', '内存历史按接口同样的新到旧顺序返回');
 
   gw.send({ id: 'mget-mem', op: 'messages_get', app: 'alpha', message_ids: 'om_cap_55' });
   const mgetMem = await gw.result('mget-mem');
