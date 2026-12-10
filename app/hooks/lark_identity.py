@@ -49,9 +49,20 @@ def no_event_consume():
     """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
     return i18n.tr(cfg.get("language", "zh"), "hook.no_event_consume")
 
+_ARITH_MARK = "\x00"   # shell 词里本来不能有 NUL；用它记住哪段 $((…)) 是真会展开的，单引号字面量不算
+
 def _lex_shell(text):
     """shell 文本切成词和运算符：引号里的 |、;、空白不当分隔符；反斜杠换行先接起来。只取词形，不求值。"""
     toks, buf, quote, started, i = [], [], "", False, 0
+
+    def arith_end(pos):
+        depth, j = 2, pos + 3
+        while j < len(text) and depth:
+            if text[j] == "(": depth += 1
+            elif text[j] == ")": depth -= 1
+            j += 1
+        if depth: raise ValueError("unclosed arithmetic expansion")
+        return j
 
     def flush():
         nonlocal buf, started
@@ -70,6 +81,9 @@ def _lex_shell(text):
             if c == "\\" and i + 1 < len(text) and text[i + 1] in '\\"$`\n':
                 if text[i + 1] != "\n": buf.append(text[i + 1])
                 i += 2; continue
+            if c == "$" and text.startswith("((", i + 1):
+                j = arith_end(i)
+                buf.append(_ARITH_MARK + text[i:j]); i = j; continue   # 双引号里的算术展开仍会求值；标出来和单引号字面量分开
             buf.append(c); i += 1; continue
         if c == "\\":
             if i + 1 >= len(text): raise ValueError("dangling backslash")
@@ -78,13 +92,8 @@ def _lex_shell(text):
         if c == "$" and i + 1 < len(text) and text[i + 1] == "'":
             quote, started = "'", True; i += 2; continue   # ANSI-C 引号求值后没有前导 $；至少简单的 $'event' 不能绕过词形核对
         if c == "$" and text.startswith("((", i + 1):
-            depth, j = 2, i + 3
-            while j < len(text) and depth:
-                if text[j] == "(": depth += 1
-                elif text[j] == ")": depth -= 1
-                j += 1
-            if depth: raise ValueError("unclosed arithmetic expansion")
-            buf.append(text[i:j]); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
+            j = arith_end(i)
+            buf.append(_ARITH_MARK + text[i:j]); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
         if c in ("'", '"'):
             quote, started = c, True; i += 1; continue
         if c in " \t\r": flush(); i += 1; continue
@@ -162,10 +171,12 @@ def _shell_segments(toks):
 
 
 def _event_consumer(words):
-    low = [x.lower() for x in words]
+    raw_low = [x.lower() for x in words]
+    low = [x.replace(_ARITH_MARK, "") for x in raw_low]
     has_lark = any(os.path.basename(x) == "lark-cli" for x in low)
     if has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low))): return True
-    return any("$((" in x and "lark-cli" in x for x in low)   # 算术展开不求值；里面出现 lark-cli 只可能藏在命令替换/反引号里，按消费进程失败关闭
+    return any(_ARITH_MARK + "$((" in raw and "lark-cli" in clean and re.search(r"\bevent\s+(consume|_bus)\b", clean)
+               for raw, clean in zip(raw_low, low))   # 算术展开里的命令替换才危险；还要真像 event consume，普通说明文字不拦
 
 
 def _herestring_consumer(toks, depth):
@@ -219,6 +230,7 @@ except ValueError as e:
 if not segments:
     segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", cmd)]
 for words in segments:
+    words = [x.replace(_ARITH_MARK, "") for x in words]
     seg = " ".join(words)
     if "lark-cli" not in seg:
         continue

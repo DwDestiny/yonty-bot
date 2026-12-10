@@ -990,6 +990,8 @@ class FeishuGatewayTest(unittest.TestCase):
                 self.assertEqual(2, r.returncode, (env, cmd))
                 self.assertIn('不自己跑 lark-cli event consume', r.stderr)
         allowed = (
+            'lark-cli im +messages-send --as bot --text "lark-cli 跑了 $((2+3)) 秒"',
+            "echo '$(( lark-cli event consume im.message.receive_v1 --as bot ))'",
             "x=$(( (1 << 2) + 1 ))\nlark-cli im +messages-send --as bot --text hi",
             "bash <<'EOF'\necho hi\nEOF\nlark-cli im +messages-send --as bot --text hi",
             "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
