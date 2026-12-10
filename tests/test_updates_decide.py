@@ -54,6 +54,15 @@ class UpdatesTest(Base):
     def test_no_update(self):
         self.tick(); self.assertEqual((self.told, self.installs), ([], []))
 
+    def test_fixture_seeds_updates_state_so_first_tick_does_not_check_sources(self):
+        """夹具把 updates.json 也种成刚查过：服务的第一拍更新节拍不查官方源（要查的测试自己把 last 拨回 0）。"""
+        calls = []
+        def latest(tool): calls.append(tool); return (self.new[tool], '')
+        self.u.latest = latest
+        self.b.agent_updates.tick = lambda *a, **k: None
+        th = self.b.updates_kick(); self.assertIsNotNone(th); th.join(20); self.assertFalse(th.is_alive())
+        self.assertEqual(calls, [])
+
     def test_patch_is_installed_and_reported(self):
         self.new['lark-cli'] = '1.0.5'; self.tick()
         self.assertEqual(self.installs, [('lark-cli', '1.0.5')]); self.assertEqual(len(self.told), 1); self.assertIn('1.0.1 → 1.0.5', self.told[0])

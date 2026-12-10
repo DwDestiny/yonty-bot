@@ -1765,7 +1765,8 @@ class I18nFallback(unittest.TestCase):
             text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
             self.assertTrue(text)
             os.unlink(p)   # 发布目录被清的窗口：stat 不到，用上次加载好的那一份
-            self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+            with self.assertLogs('bridge', level='WARNING'):
+                self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
 
     def test_halfwritten_file_falls_back_to_loaded_module(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1773,7 +1774,38 @@ class I18nFallback(unittest.TestCase):
             p = os.path.join(d, 'i18n.py')
             text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
             with open(p, 'w', encoding='utf-8') as f: f.write('def broken(:')   # 换版本换到一半：语法都还不全
+            with self.assertLogs('bridge', level='WARNING'):
+                self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+
+    def test_empty_file_falls_back_without_replacing_cache(self):
+        """原地覆盖的第一步把 i18n.py 截成 0 字节：这也是读到一半，不能当成加载成功顶掉上次那份；文件恢复后照常重载。"""
+        with tempfile.TemporaryDirectory() as d:
+            m = self.load_members(d)
+            p = os.path.join(d, 'i18n.py')
+            original = pathlib.Path(p).read_text(encoding='utf-8')
+            text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
+            good = m._I18N[1]
+            open(p, 'w').close()
+            with self.assertLogs('bridge', level='WARNING') as logs:
+                self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+            self.assertIn('using last loaded copy', '\n'.join(logs.output), '回退要留日志，不能无痕迹地用旧文案')
+            self.assertIs(good, m._I18N[1], '残缺文件不能顶掉缓存里好的那份')
+            with open(p, 'w', encoding='utf-8') as f: f.write(original + '\n# restored\n')
             self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+            self.assertIsNot(good, m._I18N[1], '文件恢复、stat 键变了以后重新加载，不停在旧版本')
+
+    def test_statement_boundary_truncation_falls_back_to_loaded_module(self):
+        """截在顶层语句边界（截掉的残文件仍是合法 Python，只是还没有 tr/language）：同样按加载失败回退，不顶掉缓存。"""
+        with tempfile.TemporaryDirectory() as d:
+            m = self.load_members(d)
+            p = os.path.join(d, 'i18n.py')
+            original = pathlib.Path(p).read_text(encoding='utf-8')
+            text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
+            good = m._I18N[1]
+            with open(p, 'w', encoding='utf-8') as f: f.write(original[:original.index('\ndef tr(')])
+            with self.assertLogs('bridge', level='WARNING'):
+                self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+            self.assertIs(good, m._I18N[1], '合法但残缺的模块不能顶掉缓存里好的那份')
 
     def test_never_loaded_still_raises(self):
         with tempfile.TemporaryDirectory() as d:

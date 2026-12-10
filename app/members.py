@@ -16,7 +16,9 @@ Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新�
         建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝；
         成员的名字（#134）：成员表的键是永久的内部标识，别的状态都记键；名字是记录里的 display 字段，改名只改它。按键取、按名字找、给人看的名字都在下面的“名字入口”一段里
 """
-import contextlib, difflib, hashlib, importlib.util, json, os, re, time, unicodedata, uuid
+import contextlib, difflib, hashlib, importlib.util, json, logging, os, re, time, unicodedata, uuid
+
+log = logging.getLogger("bridge")
 
 VENDOR = {"agy": "Google", "pi": "Pi 配的模型厂商", "devin": "Cognition", "zcode": "智谱"}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")
@@ -934,25 +936,45 @@ SCOPE_STR_KEYS = ("member", "repo", "schedule", "to", "scope_kind", "scope_membe
 
 
 _I18N = []   # [(路径, i18n.py 的 inode、修改时间、大小), 按路径加载的那一份]。落盘核对（fsio.check_state）每回都要翻译文案：原来每回重新加载、重新校验整份 i18n.py，文件没变就用上次那一份
+_I18N_WARNED = set()   # 已经记过日志的坏文件键：回退期间不每写一次状态刷一遍；文件好过来（缓存键命中或新模块装上）后清掉，下次再坏再记
+
+
+def _i18n_fallback(p, key, why):
+    """这次加载不成时上次加载好的那一份；回退本身记一条日志，坏文件一直不好也不刷屏。没有可回退的返回 None。"""
+    if len(_I18N) <= 1: return None
+    mark = (p, key, why)
+    if mark not in _I18N_WARNED:
+        log.warning("members i18n catalog unavailable, using last loaded copy: %s: %s", p, why)
+        _I18N_WARNED.add(mark)
+    return _I18N[1]
 
 
 def _i18n_mod(p):
     """同目录的 i18n.py，按文件状态留着复用（换了版本、改了文件就重新加载）。
-    文件 stat 不到或读到一半（升级换发布目录、共享代码目录换版本、旧发布目录被清的窗口）：回退到上次加载好的那一份，
+    文件 stat 不到、读到一半或读出来缺 tr/language（升级换发布目录、共享代码目录换版本、旧发布目录被清的窗口）：回退到上次加载好的那一份，
     写状态不能因为文案文件暂时的空窗崩掉；一次都还没加载过才照原样抛。"""
     try:
         st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
-    except OSError:
-        if len(_I18N) > 1: return _I18N[1]
+    except OSError as e:
+        cached = _i18n_fallback(p, None, f"{type(e).__name__}: {e}")
+        if cached is not None: return cached
         raise
-    if not _I18N or _I18N[0] != key:
-        spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
-        try:
-            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-        except (OSError, SyntaxError, ValueError):
-            if len(_I18N) > 1: return _I18N[1]
-            raise
-        _I18N[:] = [key, m]
+    if _I18N and _I18N[0] == key:
+        _I18N_WARNED.clear()
+        return _I18N[1]
+    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
+    try:
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    except (OSError, SyntaxError, ValueError) as e:
+        cached = _i18n_fallback(p, key, f"{type(e).__name__}: {e}")
+        if cached is not None: return cached
+        raise
+    if not callable(getattr(m, "tr", None)) or not callable(getattr(m, "language", None)):
+        cached = _i18n_fallback(p, key, "module has no callable tr/language")
+        if cached is not None: return cached
+        raise ValueError(f"{p}: i18n module has no callable tr/language")
+    _I18N_WARNED.clear()
+    _I18N[:] = [key, m]
     return _I18N[1]
 
 
