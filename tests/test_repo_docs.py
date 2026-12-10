@@ -198,6 +198,18 @@ class RepoDocsTest(unittest.TestCase):
         line = next(x for x in guide.splitlines() if x.startswith(f'- {wait}'))
         self.assertIn(f'wait_below` 是 `{wait}', line)
 
+    def test_gateway_notes_and_retired_cardtoast_keys_stay_current(self):
+        """R3 说明回归：不再写“所有卡即时换成已处理卡/网关停了就会退回”；第二轮后废弃的同步 toast 键不再回来。"""
+        ch = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+        unreleased = ch.split('## [未发布]', 1)[1].split('\n## [', 1)[0]
+        self.assertNotIn('即时换成已处理的卡片', unreleased)
+        self.assertNotIn('网关停了会退回', unreleased)
+        self.assertIn('权限审批卡的按钮同步置为“处理中”', unreleased)
+        self.assertIn('`ready` 后一分钟没连上', unreleased)
+        i18n = (ROOT / 'app' / 'i18n.py').read_text(encoding='utf-8')
+        for key in ('perm_once', 'perm_always', 'perm_deny', 'back', 'talk'):
+            self.assertNotIn(f'"cardtoast.{key}"', i18n)
+
     def test_every_style_has_label(self):
         styles = [p for p in git_repo_files('app/rules') if p.parent == TEMPLATES / 'rules' and p.name.startswith('style-') and p.suffix == '.md']
         self.assertGreaterEqual(len(styles), 4)

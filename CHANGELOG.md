@@ -16,6 +16,7 @@
 - 实例属主 Unix 用户在实例所在机器可以运行 `python3 <实例目录>/tasks.py upgrade` 发起升级：它和 `/upgrade` 写同一个升级令牌、起同一个升级单元，进度和结果发到主人私聊并标明来自本机命令行；已经在升级时会拒绝。成员和任务的沙箱在钩子和服务通道两层都拒绝这条入口。
 
 ### 变更
+- 飞书传输默认改成共享网关：一个 Node 进程用官方 SDK 长连接收主应用和配置的其它应用，消息、卡片、菜单和任务事件按应用分回原处理；发消息、回复、表情、取历史和卡片更新不再每次起 `lark-cli`。卡片按钮在回调里同步得到 toast；权限审批卡的按钮同步置为“处理中”，主人核过后再用回调 token 换成结果卡，其他卡不预先禁用按钮。生成或升级实例时在 `channels/feishu_gateway` 里 `npm ci --omit=dev` 装锁版本依赖；离线、没装 Node 18+ 或网关进程连续急退（含 `ready` 后一分钟没连上）会退回旧 `lark-cli` 传输（可用 `channels.feishu.gateway_fallback=false` 关掉退回）。要继续用旧方式，在 `channels.feishu.transport` 写 `lark-cli`。同一应用任一时刻只允许一种接收进程，成员和任务里自己跑 `lark-cli event consume` / `event _bus` 会被钩子硬拦。
 - 飞书传输默认改成共享网关：一个 Node 进程用官方 SDK 长连接收主应用和配置的其它应用，消息、卡片、菜单和任务事件按应用分回原处理；发消息、回复、表情、取历史和卡片更新不再每次起 `lark-cli`。卡片按钮在回调里同步得到 toast，并即时换成已处理的卡片。生成或升级实例时在 `channels/feishu_gateway` 里 `npm ci --omit=dev` 装锁版本依赖；离线、没装 Node 18+ 或网关停了会退回旧 `lark-cli` 传输（可用 `channels.feishu.gateway_fallback=false` 关掉退回）。要继续用旧方式，在 `channels.feishu.transport` 写 `lark-cli`。同一应用任一时刻只允许一种接收进程，成员和任务里自己跑 `lark-cli event consume` / `event _bus` 会被钩子硬拦。
 - `/upgrade` 先核目标提交在代码平台上的 CI 结论：所有 check run 都完成且成功、其中名为 `updates.ci_check`（默认 `ci-ok`）的汇总检查也是 success，或 `v<版本>` 标签指向目标提交且这条标签对应非草稿、非预发布的正式 Release 时，不再在本机重跑全量测试，只跑一分钟内的固定冒烟组；固定冒烟文件在目标版缺任何一个，也退回本机全量并在进度里说明。CI 红会拒绝升级，查不到 CI 时退回本机全量。升级阶段和按文件进度写入 `state/upgrade.json`，服务回报的节流键单独写在 `state/upgrade-progress.json`，不会盖掉升级单元的状态；服务在同一回话里最多每分钟汇报一次，同一步 5 分钟没进展会说明还在等。
 - 负责人（项目主负责人，或名下有线、能带下级的成员）的任务不设单任务检查点：启动智能体时不传 `--max-budget-usd` 或同类参数，服务端也不因累计花费截停；花费照常记录，由账号级额度提醒和暂停管。升级前已带检查点的负责人任务，下一次开工会清掉。
