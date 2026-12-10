@@ -522,22 +522,24 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
 
 def task_loop(stopping):
     while not stopping.wait(5):
-        with tasks.snapshot():   # 一轮一份任务快照：这一轮里的 all_tasks 都读它（别的进程写的改动下一轮看到，最多晚 5 秒）
-            try:
-                if not br.TASKS_ON: br.service_unfinished()   # 任务开着的由 v2_tick 调
-            except Exception: br.log.exception("service acts check failed")
-            try:
-                if br.TASKS_ON: br.task_tick()
-            except Exception: br.log.exception("task tick failed")
-            try:
-                if br.TASKS_ON: tasks.members.sweep_temp(tasks._me())   # 5.0：临时成员的活做完 10 分钟后退场
-            except Exception: br.log.exception("temp member sweep failed")
-            try: br.compact_sweep(time.time())
-            except Exception: br.log.exception("compact sweep failed")
-            try: br.upgrade_tick()
-            except Exception: br.log.exception("upgrade tick failed")
-            try: br.perm_tick()
-            except Exception: br.log.exception("perm tick failed")
-            try: br.workflow_watch()
-            except Exception: br.log.exception("workflow watch failed")
-            br.updates_kick()
+        try:
+            with tasks.snapshot():   # 一轮一份任务快照：这一轮里的 all_tasks 都读它（别的进程写的改动下一轮看到，最多晚 5 秒）
+                try:
+                    if not br.TASKS_ON: br.service_unfinished()   # 任务开着的由 v2_tick 调
+                except Exception: br.log.exception("service acts check failed")
+                try:
+                    if br.TASKS_ON: br.task_tick()
+                except Exception: br.log.exception("task tick failed")
+                try:
+                    if br.TASKS_ON: tasks.members.sweep_temp(tasks._me())   # 5.0：临时成员的活做完 10 分钟后退场
+                except Exception: br.log.exception("temp member sweep failed")
+                try: br.compact_sweep(time.time())
+                except Exception: br.log.exception("compact sweep failed")
+                try: br.upgrade_tick()
+                except Exception: br.log.exception("upgrade tick failed")
+                try: br.perm_tick()
+                except Exception: br.log.exception("perm tick failed")
+                try: br.workflow_watch()
+                except Exception: br.log.exception("workflow watch failed")
+                br.updates_kick()
+        except Exception: br.log.exception("task round failed")   # 取不了快照（任务目录读不了）：记下，下一轮再试，循环不停

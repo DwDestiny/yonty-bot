@@ -2458,6 +2458,7 @@ class _Round:
                 else: self.unreadable.append(int(d))   # 目录在、记录读不出来：strict 的查法照旧报，不当成没有这个任务
 
     def put(self, tid, t):
+        if isinstance(tid, str) and tid.isdigit(): tid = int(tid)   # 任务号按目录名传来的，和快照里的编号对上
         if tid not in self.rows: self.order = None   # 新建的任务排到下一次读之前重排
         self.rows[tid] = dict(t)
         if tid in self.unreadable: self.unreadable.remove(tid)

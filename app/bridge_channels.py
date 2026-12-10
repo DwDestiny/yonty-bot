@@ -843,9 +843,10 @@ def ftask_tick():
 def ftask_loop(stopping):
     """单独一个线程写飞书：网络慢不拖住任务调度。"""
     while not stopping.wait(5):
-        with tasks.snapshot():   # 一轮一份任务快照：这一轮里的 all_tasks 都读它（别的进程写的改动下一轮看到，最多晚 5 秒）
-            try: br.ftask_tick()
-            except Exception: br.log.exception("task sync failed")
+        try:
+            with tasks.snapshot():   # 一轮一份任务快照：这一轮里的 all_tasks 都读它（别的进程写的改动下一轮看到，最多晚 5 秒）
+                br.ftask_tick()
+        except Exception: br.log.exception("task sync failed")   # 取不了快照也是同步失败：记下，下一轮再试
 
 
 def feishu_task_loop(stopping):
