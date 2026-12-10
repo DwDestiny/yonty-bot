@@ -58,6 +58,8 @@ class FeishuCardStream:
 
     def _call(self, cmd, timeout=15):
         try:
+            cmd = dict(cmd)
+            cmd.setdefault("app", self.msg.get("feishu_app") or self.host.feishu_app_current())
             ok, data, err = self.host.feishu_gateway_call(cmd, timeout=timeout)
         except Exception as e:
             ok, data, err = False, None, str(e)
@@ -226,7 +228,7 @@ class FeishuChannel(Channel):
         qid = msg.get("reply_to") or msg.get("parent_id")
         if not qid: return None, ""
         try:
-            r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
+            r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
             got = json.loads(r.stdout)["data"].get("messages") or []
             return (got[0] if got else None), ("" if got else "message not found: " + str(qid))
         except Exception as e: return None, str(e)[:200]
@@ -249,9 +251,9 @@ class FeishuChannel(Channel):
             box = os.path.join(d, f".dl-{tag}-{n}"); os.makedirs(box)
         except OSError as e: return "", str(e)
         args = ["im", "+messages-resources-download", "--message-id", mid, "--file-key", ref[0], "--type", ref[2], "--output", box]
-        r = host.lark(args + ["--as", "bot"], timeout=180)
+        r = host.lark(args + ["--as", "bot"], timeout=180, **({"app": getattr(self, "_files_app", "")} if getattr(self, "_files_app", "") else {}))
         if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
-            r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
+            r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180, **({"app": getattr(self, "_files_app", "")} if getattr(self, "_files_app", "") else {}))
         try: new = [p for p in os.listdir(box) if os.path.isfile(os.path.join(box, p))]
         except OSError as e: return "", str(e)
         if getattr(r, "returncode", 0) != 0 or not new:
@@ -267,6 +269,8 @@ class FeishuChannel(Channel):
         """触发消息自己的附件、它回复/引用的那一条的附件（只这一层）都下到实例 inbox，和触发消息自己的一样登记进 msg["files"]。
         被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
         tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
+        old_app = getattr(self, "_files_app", "")
+        self._files_app = msg.get("feishu_app") or ""
         q, why = (quoted, "") if quoted is not None else (msg["quoted"], "") if msg.get("quoted") else self._quoted(msg)
         own, why_own = self.file_refs(msg)
         refs, why_q = self.file_refs(q) if q else ([], "")
@@ -287,6 +291,7 @@ class FeishuChannel(Channel):
                              + (tr("files.not_removed", why=left) if (left := self._drop(path)) else "")); continue
             files.append(path)
         if files: msg["files"] = files
+        self._files_app = old_app
         return files
 
     def mention(self, user_id, name):
@@ -318,34 +323,34 @@ class FeishuChannel(Channel):
         host, text = self.host, self._text(text)
         if msg.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
             return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
-                                    "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
+                                    "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
         args = ["im", "+messages-reply", "--as", "bot", "--message-id", msg["message_id"], "--markdown", "-",
                 "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]]
         if in_thread: args.append("--reply-in-thread")
-        return host._lark_post(args, text)
+        return host._lark_post(args, text, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
 
     def to_origin(self, o, chat, text, key):
         """任务来源会话：有原消息引用回复它（原消息在话题里就回在话题里）；没有原消息按聊天发，连聊天都没有就私聊主人。"""
         if o.get("message_id"):
-            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, o.get("thread", False), key=key)
         if not chat: return self.host.owner_post(self.name, text, key)[1]
-        return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat}, text, False, key=key)
+        return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, False, key=key)
 
-    def send(self, chat_id, text, key=None):
+    def send(self, chat_id, text, key=None, app=None):
         args = ["im", "+messages-send", "--as", "bot", "--chat-id", chat_id, "--markdown", "-"]
         if key: args += ["--idempotency-key", ("fcb-" + key)[:50]]
-        return self.host._lark_post(args, text)
+        return self.host._lark_post(args, text, **({"app": app} if app else {}))
 
-    def send_user(self, user_id, text, key=None):
+    def send_user(self, user_id, text, key=None, app=None):
         """私聊一个人（主人）：--user-id 发；key 是重发不重复的幂等键。返回值约定同 host.owner_post 的第二个值。"""
         args = ["im", "+messages-send", "--as", "bot", "--user-id", user_id, "--markdown", "-"] + (["--idempotency-key", ("fcb-" + key)[:50]] if key else [])
-        return self.host._lark_post(args, text)
+        return self.host._lark_post(args, text, **({"app": app} if app else {}))
 
     def thinking_on(self, msg):
-        return self.host.react(msg["message_id"])
+        return self.host.react(msg["message_id"], **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
 
     def thinking_off(self, msg, handle):
-        return self.host.unreact(msg["message_id"], handle)
+        return self.host.unreact(msg["message_id"], handle, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
 
     def limit(self, text):
         return self.host.no_at_all(text)
@@ -415,10 +420,10 @@ class FeishuChannel(Channel):
         if self._has_perm_button(card): cmd["card"] = self._processing_card(card)
         self.host.feishu_gateway_call(cmd, timeout=5)
 
-    def card_send(self, card, open_id=None, chat_id=None):
+    def card_send(self, card, open_id=None, chat_id=None, app=None):
         """发一张卡片，返回消息 ID；没发出去返回空。拿到消息 ID 后把原件留在内存里，并给网关登记这张卡片的同步应答。"""
         to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
-        r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
+        r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)], **({"app": app} if app else {}))
         try: mid = json.loads(r.stdout)["data"]["message_id"]
         except Exception:
             self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
@@ -432,10 +437,11 @@ class FeishuChannel(Channel):
 
     def card_update(self, mid, card):
         token = (self.host.FEISHU_CARD_TOKENS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None else ""
-        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card):
+        app = ((self.host.FEISHU_CARD_TOKEN_APPS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKEN_APPS", None) is not None else "")
+        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card, **({"app": app} if app else {})):
             ok = True
         else:
-            r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
+            r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)], **({"app": app} if app else {}))
             ok = getattr(r, "returncode", 1) == 0
             if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
         if ok and getattr(self.host, "FEISHU_CARDS", None) is not None: self.host.FEISHU_CARDS[mid] = copy.deepcopy(card)   # “原样”跟着最近一次成功更新走：定完以后再被误点，恢复的是结果卡，不退回待批卡
@@ -617,6 +623,7 @@ class FeishuChannel(Channel):
 
     def menu_handle(self, ev):
         """一次菜单点击。同一个 event_id 只办一次；不认识的 event_key 记日志不回；别人只回他自己能看的任务。"""
+        self.host.TL.feishu_app = ev.get("feishu_app") or ""
         key, who, eid = ev.get("event_key") or "", ev.get("operator_id") or ev.get("operator_open_id") or "", ev.get("event_id") or ""
         if not key or not who: return
         if eid:
@@ -667,6 +674,7 @@ class FeishuChannel(Channel):
 
     def card_handle(self, ev):
         """一次按钮点击。权限按钮只认主人本人按的、随机码对得上的；菜单按钮按点的人的身份、在卡片所在的聊天里当作他发了那条命令。"""
+        self.host.TL.feishu_app = ev.get("feishu_app") or ""
         try: v = json.loads(ev.get("action_value") or "{}")
         except ValueError: return
         who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
@@ -684,7 +692,7 @@ class FeishuChannel(Channel):
                 self._restore_perm_click(ev, x, who, stale=who == owner_id)
                 return
             msg = self.host.perm_decide(x["id"], v["c"], self.host.OWNER_NAME)
-            self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:], **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {}))
             return
         if v.get("talk") or v.get("back"):
             if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("talk click ignored by %s", who[-6:]); return
@@ -692,7 +700,7 @@ class FeishuChannel(Channel):
         if v.get("agent_update"):
             if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("agent update click ignored by %s", who[-6:]); return
             _, msg = self.host.agents_update(str(v["agent_update"]))
-            self.host.owner_post(ch.name, msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            self.host.owner_post(ch.name, msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:], **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {}))
             return
         cmd = v.get("cmd")
         if cmd in MENU and chat:

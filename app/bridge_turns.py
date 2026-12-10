@@ -1208,6 +1208,9 @@ def dispatch(ev):
     if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
         br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
     if not br.should_handle(ev): return
+    want_app = br.feishu_mentioned_app(ev)
+    if want_app and want_app != (ev.get("feishu_app") or br.feishu_gateway_default_app()):
+        br.log.info("skip %s on %s: mention belongs to %s", ev.get("message_id"), ev.get("feishu_app") or "main", want_app); return   # 同一条会由被 @ 的那个应用再送一次；不让主应用抢先收又由成员应用回
     mid = ev.get("message_id")
     if not mid: return
     if mid in br.RECALLED: return   # 撤回事件比消息先到

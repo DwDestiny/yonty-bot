@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -251,6 +251,7 @@ def sentence(text):
 def member_turn(ev, name):
     """消息路由到了成员（name 是键）：服务直接送，不进主控队列。送进在跑的任务、接着对话任务这两种只给那条消息加表情回应（连着说话不刷屏）；
     起了新一轮（告诉任务编号）、这条送过了、没送到（成员退场、项目没负责人，叫醒主控说明）才回文字；渠道不能加表情回应时也回文字。"""
+    br.TL.feishu_app = ev.get("feishu_app") or ""
     try: br.channels.of(ev).save_files(ev)
     except Exception: br.log.exception("save files failed")
     text, removed = br.member_text(ev, name)
@@ -284,6 +285,22 @@ def feishu_bound_member(ev):
     app = str(ev.get("feishu_app") or "")
     if not app or app == br.feishu_gateway_default_app(): return ""
     return tasks.members.feishu_app_member(tasks._me(), app)
+
+
+def feishu_mentioned_app(ev):
+    """群消息第一个 @ 到的是本实例哪个飞书机器人，返回应用名；没 @ 到本实例机器人返回空串。次要应用要在 config 的 apps 里写 bot_open_id 才能分清。"""
+    if br.channels.name_in(ev) != br.channels.FEISHU or ev.get("chat_type") == "p2p": return ""
+    ids = [(m or {}).get("id") for m in (ev.get("mentions") or []) if isinstance(m, dict)]
+    if not ids: return ""
+    entries = ((br.CHANNELS.get("feishu") or {}).get("apps") or [])
+    if isinstance(entries, dict): entries = [entries]
+    pairs = [(str(x.get("name") or ""), str(x.get("bot_open_id") or "")) for x in entries if isinstance(x, dict)]
+    main = br.feishu_gateway_default_app()
+    pairs.append((main, br.BOT_OPEN_ID))
+    for mid in ids:
+        for name, bot in pairs:
+            if name and bot and mid == bot: return name
+    return ""
 
 
 def route(ev):

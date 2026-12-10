@@ -1070,7 +1070,8 @@ def _delivery_tick():
                 text += br.how_to_answer(r, t, ch)
                 key = f"dl{r['id']}-{int(r['ts'])}"   # 发出去的引用和记的 sent_key 是同一个：企微网关报没发出去时按它认
                 br.BOUNCED.discard(key)
-                if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries)[1]
+                app = tasks.members.feishu_app_of(tasks._me(), fr.get("member") or "") if fr.get("type") == "member" else ""
+                if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries, app=app)[1]
                 else: out = br.task_say(t, text, key)
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
@@ -1114,7 +1115,8 @@ def direct_out(r, now):
     else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
-        out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, r.get("send_fail") or 0)[1] if dm else br.task_say(t, text, key)
+        app = tasks.members.feishu_app_of(tasks._me(), name)
+        out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, r.get("send_fail") or 0, app=app)[1] if dm else br.task_say(t, text, key)
     except Exception: br.log.exception("direct %s failed", r["id"]); out = False
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])

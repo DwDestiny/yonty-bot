@@ -6,12 +6,12 @@ Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全�
         回复、往会话发、私聊主人的做法在 app/channels/ 的渠道对象里；这里的 reply、wecom_reply 只是一行转发，
         lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
-import json, os, queue, re, signal, subprocess, time
+import contextlib, json, os, queue, re, signal, subprocess, time
 
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -174,6 +174,26 @@ def feishu_gateway_default_app():
 
 
 
+def feishu_app_current():
+    """当前这一线程该用哪个飞书应用外发。处理事件时写成事件来源应用；成员主动回报由调用处临时写成它绑定的应用；都没写用主应用。"""
+    return str(getattr(br.TL, "feishu_app", "") or "") or br.feishu_gateway_default_app()
+
+
+class use_feishu_app:
+    """在这一段里把飞书外发切到 app；空串不切。线程本地，事情办完恢复。"""
+    def __init__(self, app):
+        self.app, self.old, self.active = str(app or ""), "", False
+    def __enter__(self):
+        if not self.app: return self
+        self.old = getattr(br.TL, "feishu_app", "")
+        br.TL.feishu_app = self.app
+        self.active = True
+        return self
+    def __exit__(self, exc, val, tb):
+        if self.active: br.TL.feishu_app = self.old
+        return False
+
+
 def feishu_app_bot_id(app):
     """这个飞书应用的机器人 open_id。主应用用实例顶层 bot_open_id；别的应用可在 apps 里写 bot_open_id（没写时调用方只能按“有 @”宽判）。"""
     app = str(app or "")
@@ -194,7 +214,7 @@ def feishu_gateway_call(cmd, timeout=15):
         gid = "py-" + str(seq)
         br.feishu_gw_pending[gid] = time.time()
     cmd = dict(cmd, id=gid)
-    cmd.setdefault("app", br.feishu_gateway_default_app())
+    cmd.setdefault("app", br.feishu_app_current())
     try:
         with br.feishu_gw_cond:
             p = br.feishu_gw_proc
@@ -297,7 +317,7 @@ def _data_object(args):
     return data, ""
 
 
-def feishu_gateway_lark(args, stdin=None, timeout=60):
+def feishu_gateway_lark(args, stdin=None, timeout=60, app=None):
     """把旧 lark-cli 的发送、回复、表情、取历史折算成共享网关命令。不支持的和网关不在返回 None，由调用处退回 lark-cli。"""
     if br.feishu_transport() != "gateway": return None
     args = list(args or [])
@@ -350,6 +370,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if as_who and as_who != "bot":
         if cmd["op"] not in ("history", "messages_get"): return None   # 网关只用机器人身份；--as user 的发送、下载等照旧走 lark-cli
         cmd["memory_only"] = True   # 用户身份读前文：只吃网关已经看到的内存，不完整就退回 lark-cli 的用户身份 API
+    cmd.setdefault("app", str(app or "") or br.feishu_app_current())
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
     if err == "not-running":
         if (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback", True): return None
@@ -394,7 +415,10 @@ def feishu_gateway_event(raw):
               "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True), "callback_token": data.get("token") or ""}
         if ev["message_id"] and ev["callback_token"]:
             br.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
-            while len(br.FEISHU_CARD_TOKENS) > 500: br.FEISHU_CARD_TOKENS.pop(next(iter(br.FEISHU_CARD_TOKENS)))
+            br.FEISHU_CARD_TOKEN_APPS[ev["message_id"]] = app
+            while len(br.FEISHU_CARD_TOKENS) > 500:
+                old = next(iter(br.FEISHU_CARD_TOKENS))
+                br.FEISHU_CARD_TOKENS.pop(old); br.FEISHU_CARD_TOKEN_APPS.pop(old, None)
         return "card", ev
     if typ == "application.bot.menu_v6":
         return "menu", {"channel": br.channels.FEISHU, "feishu_app": app, "event_key": data.get("event_key"), "event_id": data.get("event_id") or "",
@@ -546,19 +570,19 @@ def feishu_gateway_loop(stopping):
         stopping.wait(10)
 
 
-def feishu_gateway_card_update(token, card):
+def feishu_gateway_card_update(token, card, app=None):
     """卡片回调后的延时更新：必须走回调 token；调用方拿不到 token 才退回普通消息更新。"""
-    ok, data, err = br.feishu_gateway_call({"op": "card_update", "token": token, "card": card}, timeout=10)
+    ok, data, err = br.feishu_gateway_call({"op": "card_update", "token": token, "card": card, "app": str(app or "") or br.feishu_app_current()}, timeout=10)
     if not ok and err != "not-running": br.log.warning("callback card update failed: %s", err[:300])
     return ok
 
 
-def lark(args, stdin=None, timeout=60):
+def lark(args, stdin=None, timeout=60, app=None):
     fake = br.fake_im() if hasattr(br, "fake_im") else None
     if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     if br.FAKE_ON:
         return subprocess.CompletedProcess(args, 1, "", getattr(br, "CHANNELS_PROBLEM", ""))   # 半开的假实例失败关闭：真 lark-cli 一次不起
-    gw = br.feishu_gateway_lark(args, stdin=stdin, timeout=timeout)
+    gw = br.feishu_gateway_lark(args, stdin=stdin, timeout=timeout, app=app)
     if gw is not None: return gw
     r = br.channels.lark_cli(args, stdin=stdin, timeout=timeout)   # 起真 lark-cli 的只有渠道层那一处
     if r.returncode != 0:
@@ -579,9 +603,9 @@ def sender_name(open_id):
     return name
 
 
-def react(message_id, emoji=None):
+def react(message_id, emoji=None, app=None):
     r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
-              "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})])
+              "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})], **({"app": app} if app else {}))
     try: return json.loads(r.stdout)["data"]["reaction_id"]
     except Exception: return None
 
@@ -589,12 +613,12 @@ def react(message_id, emoji=None):
 def delivered_mark(ev):
     """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。渠道不支持表情回应、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
     if not br.channels.of(ev).caps.reactions or not ev.get("message_id") or not br.FEISHU_ON: return False
-    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI))
+    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI, **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {})))
 
 
-def unreact(message_id, reaction_id):
+def unreact(message_id, reaction_id, app=None):
     if reaction_id:
-        br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"])
+        br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"], **({"app": app} if app else {}))
 
 
 def no_at_all(text):
@@ -610,12 +634,12 @@ def reply(ev, text, in_thread, key=None):
     return br.channels.of(ev).reply(ev, text, in_thread, key=key)
 
 
-def _lark_post(args, text):
+def _lark_post(args, text, app=None):
     """发一条飞书消息，返回消息 ID；发出去了但拿不到 ID 返回 None，没发出去返回 False。"""
-    r = br.lark(args, stdin=text)
+    r = br.lark(args, stdin=text, **({"app": app} if app else {}))
     if getattr(r, "returncode", 0) != 0:   # markdown 失败时退回纯文本
         args = ["--text" if a == "--markdown" else a for a in args]
-        r = br.lark(args, stdin=text)
+        r = br.lark(args, stdin=text, **({"app": app} if app else {}))
     where = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--message-id", "--chat-id", "--user-id")), "?")
     if getattr(r, "returncode", 0) != 0:   # 发没发出去要在日志里一眼看到（2026-11-28：两次“没回”只能翻会话记录才分清）
         br.log.warning("send to %s failed (%d chars): %s", where, len(text), ((r.stdout or "") + (r.stderr or ""))[-300:]); return False

@@ -87,7 +87,9 @@ def task_say(t, text, key):
     """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
     o = tasks.origin_place(t.get("origin"), t)
-    return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
+    app = tasks.members.feishu_app_of(tasks._me(), t.get("member") or "") or o.get("feishu_app") or ""
+    with br.use_feishu_app(app):
+        return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
 
 
 def owner_origin():
@@ -125,12 +127,13 @@ def owner_channel(channel, tries=0):
     return br.channels.owner_channel(channel, tries)
 
 
-def owner_post(channel, text, key=None, tries=0):
+def owner_post(channel, text, key=None, tries=0, app=None):
     """私聊主人，返回 (渠道, 结果)：结果是消息 ID；True、None 是发出去了但没有 ID；False 是没发出去。key：重发不重复的幂等键。"""
     c = br.owner_channel(channel, tries)
     if c is None: return None, False
     ch = br.channels.get(c)   # 发到这个渠道主人的私聊：飞书 --user-id，企微往 owner_userid 发
-    return c, ch.send_user(ch.owner_id, text, key=key)
+    with br.use_feishu_app(app):
+        return c, ch.send_user(ch.owner_id, text, key=key, **({"app": app} if c == br.channels.FEISHU else {}))
 
 
 def same_chat(t, ev):
