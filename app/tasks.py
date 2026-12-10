@@ -694,12 +694,13 @@ def stream_finalize(tid):
     """终态任务的 stream.log 取摘要、压进 stream.log.gz（多轮按 gzip 多成员接续），再删原文。返回有没有真压缩一份新原文。"""
     t = load(tid) or {}
     if t.get("status") not in STREAM_ENDED: return False
+    path, gzpath, spath = stream_paths(tid)
+    if not os.path.exists(path): return False   # 已经压过的老任务不占进程查询，也不取任务锁
     if _stream_writer_alive(t): return False   # 取消、按失败收都是先置状态后停进程：等写端停了再压
     with _Lock(os.path.join(tdir(tid), ".lock")):   # 和 tasks.update 同一把锁：重做改回运行要么发生在压缩前（这里看出不是终态），要么等压缩完再开新原文
         t = load(tid) or {}
         if t.get("status") not in STREAM_ENDED: return False
         if _stream_writer_alive(t): return False
-        path, gzpath, spath = stream_paths(tid)
         if not os.path.exists(path): return False
         stream_tmp_clean(tid)
         old = stream_summary_read(tid)
@@ -742,10 +743,9 @@ def stream_clean(tid, now=None):
 
 
 def stream_display_path(tid):
-    """排障提示里的日志路径：原文还在给原文，已经压缩给 .gz；实例目录里的按原提示写相对路径。"""
-    path, gzpath, _ = stream_paths(tid)
-    p = path if os.path.exists(path) else gzpath if os.path.exists(gzpath) else path
-    return os.path.relpath(p, ROOT) if os.path.abspath(p).startswith(os.path.abspath(ROOT) + os.sep) else p
+    """异常退出回报里的日志路径。任务一进终态原文就会压成 stream.log.gz 并删除，回报会被稍后读到，所以固定给压缩包路径；实例目录里的按原提示写相对路径。"""
+    _, gzpath, _ = stream_paths(tid)
+    return os.path.relpath(gzpath, ROOT) if os.path.abspath(gzpath).startswith(os.path.abspath(ROOT) + os.sep) else gzpath
 
 
 def stream_mtime(tid):
