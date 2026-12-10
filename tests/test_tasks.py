@@ -2643,7 +2643,7 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         x = e.task(title='检查点说明')
         text = e.t.budget_snapshot_text(e.t.load(x['id']))
         self.assertIn('检查点：20 美元当量', text)
-        self.assertIn('没人明确写预算，用默认检查点', text)
+        self.assertIn('没有同类任务的历史记录，先用默认检查点', text)
         self.assertIn('累计花费到这个数时停下', text)
         self.assertIn(f"{e.t.ref(x)} 预算加到 30", text)
         info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
