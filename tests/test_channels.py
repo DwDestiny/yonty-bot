@@ -1437,6 +1437,19 @@ class FeishuGatewayTest(unittest.TestCase):
         ev = dict(e.ev('在吗'), feishu_app='ops')
         self.assertEqual(('member', 'B'), b.route(ev))
         self.assertIsNone(b.route(dict(e.ev('在吗'), feishu_app='main')), '主应用收到的照旧给主控')
+        got, replies = [], []
+        old_deliver, old_reply0 = b.tasks.members.deliver, b.reply
+        b.tasks.members.deliver = lambda tk, name, text, info, meta=None: got.append((name, text, info.get('feishu_app'))) or ('held', None, '我收到了')
+        def capture_reply(ev0, text, in_thread, key=None):
+            replies.append((text, getattr(b.TL, 'feishu_app', '')))
+            return old_reply0(ev0, text, in_thread, key=key)
+        b.reply = capture_reply
+        try:
+            b.dispatch(ev)
+            self.assertEqual([('B', '在吗', 'ops')], got)
+            self.assertEqual([('我收到了', 'ops')], replies)
+        finally:
+            b.tasks.members.deliver, b.reply = old_deliver, old_reply0
         calls = []
         g = b._lark_post.__globals__
         old, old_lark, old_react = b.feishu_gateway_call, b.lark, b.react
