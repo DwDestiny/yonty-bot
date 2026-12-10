@@ -29,14 +29,17 @@ def shell_has_bad_control(cmd):
 
 def tasks_upgrade_command(cmd):
     """命令里有没有直接调 tasks.py upgrade。按词判断：只有命令位置是 python/python3、参数里连着 tasks.py upgrade 才拦；
-    引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开按可能藏着升级命令失败关闭。"""
+    引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开、命令名由变量或命令替换拼出，都按可能藏着升级命令失败关闭。
+    返回 direct/unknown/空串，调用方按原因给提示。"""
     try: segments = shell_word_segments(cmd)
-    except ValueError: return True
+    except ValueError: return "unknown"
     for words in segments:
-        if not words or os.path.basename(words[0]) not in ("python", "python3"): continue
+        if not words: continue
+        if "\0" in words[0] or "$" in words[0]: return "unknown"
+        if os.path.basename(words[0]) not in ("python", "python3"): continue
         for i, w in enumerate(words[1:-1], 1):
-            if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return True
-    return False
+            if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return "direct"
+    return ""
 
 
 def is_box_spec(sc):
@@ -292,7 +295,8 @@ def _extract_substitutions(cmd):
         r = _scan_dollar_sub(s, i) if c == "$" else _scan_backtick(s, i)
         if not r: raise ValueError("unclosed command substitution")
         inner, i = r
-        n += 1; out.append(inner); buf.append("YB_SUB_" + str(n))
+        if c == "`": inner = inner.replace("\\`", "`")
+        n += 1; out.append(inner); buf.append("\0YB_SUB_" + str(n) + "\0")
     return "".join(buf), out
 
 
@@ -494,87 +498,131 @@ def _shell_c_command_index(words):
     return None
 
 
+def _option_end(words, takes=(), assignments=False, dash_option=False):
+    """外壳程序选项区的结束下标。takes 是带一个值的选项；短选项的值连写时只占当前词。认不全的选项按不占下一个词处理。"""
+    i = 1
+    while i < len(words):
+        x = words[i]
+        if x == "--": return i + 1
+        if x == "-" and dash_option: i += 1; continue
+        if x.startswith("--"):
+            if "=" in x: i += 1; continue
+            i += 2 if x in takes else 1
+            continue
+        if x.startswith("-") and x != "-":
+            if x in takes: i += 2; continue
+            if len(x) > 2:
+                hit = next((j for j, ch in enumerate(x[1:]) if "-" + ch in takes), None)
+                if hit is not None:
+                    i += 2 if hit + 1 == len(x) - 1 else 1
+                    continue
+            i += 1; continue
+        if assignments and _ASSIGN_WORD.match(x): i += 1; continue
+        break
+    return i
+
+
 def _launcher_inner(words):
-    """会另外起一条命令的常用外壳：time/nohup/timeout/sudo/xargs/env、sh -c、eval。返回候选下标和要递归拆的命令串。"""
+    """会另外起一条命令的常用外壳和前置程序。返回候选下标和要递归拆的命令串；调用方递归剥到剥不动为止。"""
     if not words: return [], []
     cmd, idx, nested = os.path.basename(words[0]), [], []
 
     def add(i):
-        if 0 <= i < len(words): idx.append(i)
+        if 0 <= i < len(words) and i not in idx: idx.append(i)
 
-    if cmd in ("nohup", "exec", "command", "builtin"):
-        add(1)
+    if cmd in ("nohup", "command", "builtin", "setsid"):
+        add(_option_end(words))
+    elif cmd == "exec":
+        add(_option_end(words, takes=("-a",)))
     elif cmd == "time":
-        i = 1
-        while i < len(words) and words[i].startswith("-"): i += 1
-        add(i)
+        add(_option_end(words, takes=("-o", "-f", "--output", "--format")))
+    elif cmd == "nice":
+        add(_option_end(words, takes=("-n", "--adjustment")))
+    elif cmd == "ionice":
+        add(_option_end(words, takes=("-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid")))
+    elif cmd == "stdbuf":
+        add(_option_end(words, takes=("-i", "-o", "-e", "--input", "--output", "--error")))
     elif cmd == "timeout":
-        i, takes = 1, {"-k", "--kill-after", "-s", "--signal"}
-        while i < len(words) and words[i].startswith("-"):
-            opt = words[i]; i += 1
-            if opt in takes and i < len(words): i += 1
+        i = _option_end(words, takes=("-k", "--kill-after", "-s", "--signal"))
         if i < len(words): i += 1
         add(i)
+    elif cmd == "chrt":
+        i = _option_end(words, takes=("-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"))
+        if i < len(words): i += 1
+        add(i)
+    elif cmd == "taskset":
+        i, cpu_list = 1, False
+        while i < len(words):
+            x = words[i]
+            if x == "--": i += 1; break
+            if x in ("-c", "--cpu-list"):
+                cpu_list = True; i += 2; continue
+            if (x.startswith("-c") and len(x) > 2) or x.startswith("--cpu-list="):
+                cpu_list = True; i += 1; continue
+            if x.startswith("-") and x != "-": i += 1; continue
+            break
+        if i < len(words) and not cpu_list: i += 1
+        add(i)
     elif cmd == "sudo":
-        i, takes = 1, {"-u", "-g", "-h", "-p", "-C", "-T", "-R", "-D", "-U", "-P"}
-        while i < len(words):
-            x = words[i]
-            if x == "--": i += 1; break
-            if x.startswith("-"):
-                i += 1
-                if x in takes and i < len(words): i += 1
-                continue
-            if _ASSIGN_WORD.match(x): i += 1; continue
-            break
-        add(i)
+        takes = ("-u", "-g", "-h", "-p", "-C", "-T", "-R", "-D", "-U", "-c", "-r", "-t",
+                 "--user", "--group", "--host", "--prompt", "--close-from", "--login-timeout", "--command-timeout",
+                 "--chdir", "--chroot", "--login-class", "--role", "--type")
+        add(_option_end(words, takes=takes, assignments=True))
     elif cmd == "xargs":
-        i, takes = 1, {"-a", "-d", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "-P", "-s", "-S",
-                       "--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
-        while i < len(words):
-            x = words[i]
-            if x == "--": i += 1; break
-            if x.startswith("--") and "=" in x: i += 1; continue
-            if x.startswith("-"):
-                i += 1
-                if x in takes and i < len(words): i += 1
-                continue
-            break
-        add(i)
+        takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+                 "--arg-file", "--delimiter", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+        add(_option_end(words, takes=takes))
     elif cmd == "env":
-        i, takes = 1, {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
-        while i < len(words):
-            x = words[i]
-            if x == "--": i += 1; break
-            if x.startswith("--") and "=" in x: i += 1; continue
-            if x.startswith("-"):
-                i += 1
-                if x in takes and i < len(words): i += 1
-                continue
-            if _ASSIGN_WORD.match(x): i += 1; continue
-            break
-        add(i)
+        takes = ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0")
+        add(_option_end(words, takes=takes, assignments=True, dash_option=True))
+        for i, x in enumerate(words[1:], 1):
+            if x in ("-S", "--split-string") and i + 1 < len(words): nested.append(words[i + 1])
+            elif x.startswith("-S") and len(x) > 2: nested.append(x[2:])
+            elif x.startswith("--split-string="): nested.append(x.split("=", 1)[1])
+    elif cmd == "systemd-run":
+        takes = ("-H", "-M", "-u", "-p", "-E", "--host", "--machine", "--unit", "--property", "--description", "--slice", "--service-type",
+                 "--uid", "--gid", "--nice", "--working-directory", "--setenv", "--path-property", "--socket-property", "--expand-environment",
+                 "--timer-property", "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar", "--watchdog")
+        add(_option_end(words, takes=takes))
+    elif cmd == "find":
+        for i, x in enumerate(words[1:], 1):
+            if x in ("-exec", "-execdir"): add(i + 1)
+    elif cmd == "ssh":
+        takes = ("-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-R", "-S", "-W", "-w")
+        i = _option_end(words, takes=takes)
+        if i < len(words):
+            add(i + 1)
+            if i + 1 < len(words): nested.append(" ".join(words[i + 1:]))
     elif cmd in ("sh", "bash", "dash", "zsh", "ksh"):
         k = _shell_c_command_index(words)
         if k is not None and k < len(words): nested.append(words[k])
     elif cmd == "eval" and len(words) > 1:
-        nested.append(" ".join(words[1:])); idx.append(1)
+        raw = " ".join(words[1:])
+        nested.append(raw)
+        grouped = " ".join(shlex.quote(x) if any(c.isspace() for c in x) else x for x in words[1:])
+        if grouped != raw: nested.append(grouped)
+        idx.append(1)
     return idx, nested
 
 
 def _command_word_variants(part):
-    """一个 shell 片段的候选命令词列：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。
+    """一个 shell 片段的候选命令词列：原样、去掉复合命令保留字、去掉赋值前缀、递归去掉会再起命令的外壳。
     词列不再拼回去：引号包住的一个参数仍是一个词，句子里提到命令文字不会变成命令位置。"""
     out, nested, seen = [], [], set()
 
     def add(words):
         key = tuple(words)
         if words and key not in seen:
-            seen.add(key); out.append(list(words))
+            seen.add(key); out.append(list(words)); return True
+        return False
 
-    def launchers(words):
+    def launchers(words, depth=0):
+        if depth > 12: raise ValueError("command launchers are nested too deeply")
         idx, inner = _launcher_inner(words)
-        for k in idx: add(words[k:])
         nested.extend(inner)
+        for k in idx:
+            rest = words[k:]
+            if add(rest): launchers(rest, depth + 1)
 
     if not part: return out, nested
     add(part)
@@ -865,8 +913,9 @@ def instance_policy():
 if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
     block(tr("scope.shell_control_chars"))
 
-if tool == "Bash" and tasks_upgrade_command((data.get("tool_input") or {}).get("command", "")):
-    block(tr("upgrade.cli_sandbox"))
+upgrade_command_shape = tasks_upgrade_command((data.get("tool_input") or {}).get("command", "")) if tool == "Bash" else ""
+if upgrade_command_shape:
+    block(tr("upgrade.cli_sandbox" if upgrade_command_shape == "direct" else "upgrade.cli_shape_unknown"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()
