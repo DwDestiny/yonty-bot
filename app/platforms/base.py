@@ -159,6 +159,10 @@ class Platform:
     def ci_commands(self):
         return {}
 
+    def commit_ci(self, repo, sha, version="", fetch=None):
+        """目标提交的 CI 结论：green / red / unknown。平台答不了时必须是 unknown，调用方退回本机全量。"""
+        return {"state": "unknown", "detail": "platform has no commit CI lookup", "source": "none"}
+
     def ensure_ref(self, repo):
         """repo 已是 RepoRef 就直接用；是远端地址就按本平台的解析器归一。"""
         if isinstance(repo, RepoRef): return repo
