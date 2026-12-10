@@ -178,6 +178,14 @@ class RoundSnapshotTest(unittest.TestCase):
         self.assertEqual([t['id'] for t in e.t.all_tasks()], [i for i in dirs if i != 98])   # 只写进快照的那件没有落盘，下一轮没有
         e.t.load = real
 
+    def test_task_loop_round_lands_its_own_writes(self):
+        """真跑一轮 task_loop：这一轮里巡检自己改的任务（等批超时作废）当轮改得了，轮末在盘上。"""
+        e = Inst(self); x = e.task(status='pending'); e.t.update(x['id'], _force=True, created=time.time() - 30 * 3600)   # 等批早超时了
+        e.b.task_loop(_Stop(1))
+        self.assertEqual(e.t.load(x['id'])['status'], 'expired')
+        self.assertEqual([t['status'] for t in e.t.all_tasks() if t['id'] == x['id']], ['expired'])
+        self.assertEqual(e.t._SNAPS, {})   # 轮末快照收干净
+
 
 class _R:
     """读模式的文件对象包一层：read、readline、逐行读到的字节数给计数器，别的都交给原来的。"""
