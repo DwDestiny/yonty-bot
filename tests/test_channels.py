@@ -898,6 +898,30 @@ class FeishuGatewayTest(unittest.TestCase):
             r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
             self.assertEqual(0, r.returncode, 'heredoc 正文不是命令，不该误拦：' + cmd)
 
+    def test_hook_scans_shell_heredoc_body_and_arithmetic_shift_is_not_heredoc(self):
+        """bash/sh 直接把 heredoc 当 shell 输入时正文照扫；$(( 1 << 2 )) 的左移不是 heredoc 起点。"""
+        e = Inst(self)
+        blocked = (
+            "bash <<'EOF'\nlark-cli event consume im.message.receive_v1 --as bot\nEOF",
+            "sh <<-EOF\n\tlark-cli event _bus\nEOF",
+            "x=$(( 1 << 2 ))\nlark-cli event consume im.message.receive_v1 --as bot",
+            "lark-cli $'event' $'consume' im.message.receive_v1 --as bot",
+            "bash -c -- 'lark-cli event consume im.message.receive_v1'",
+            "dash -c 'lark-cli event consume im.message.receive_v1'",
+        )
+        for cmd in blocked:
+            for env in ({'FCB_OWNER': '1'}, {}):
+                r = e.bash('lark_identity.py', cmd, **env)
+                self.assertEqual(2, r.returncode, (env, cmd))
+                self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        allowed = (
+            "x=$(( (1 << 2) + 1 ))\nlark-cli im +messages-send --as bot --text hi",
+            "bash <<'EOF'\necho hi\nEOF\nlark-cli im +messages-send --as bot --text hi",
+        )
+        for cmd in allowed:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(0, r.returncode, cmd)
+
 
 class IdentityAndReceiveTest(unittest.TestCase):
     """渠道层 MR3：会话键、主人身份、收不收、读前文、闲置换新、钩子环境、消息头、@ 的写法问渠道对象，不按渠道名分支。"""

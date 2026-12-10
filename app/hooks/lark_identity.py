@@ -75,6 +75,16 @@ def _lex_shell(text):
             if i + 1 >= len(text): raise ValueError("dangling backslash")
             if text[i + 1] == "\n": i += 2; continue   # 续行：两个字符合起来，不产生空白
             buf.append(text[i + 1]); started = True; i += 2; continue
+        if c == "$" and i + 1 < len(text) and text[i + 1] == "'":
+            quote, started = "'", True; i += 2; continue   # ANSI-C 引号求值后没有前导 $；至少简单的 $'event' 不能绕过词形核对
+        if c == "$" and text.startswith("((", i + 1):
+            depth, j = 2, i + 3
+            while j < len(text) and depth:
+                if text[j] == "(": depth += 1
+                elif text[j] == ")": depth -= 1
+                j += 1
+            if depth: raise ValueError("unclosed arithmetic expansion")
+            buf.append(text[i:j]); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
         if c in ("'", '"'):
             quote, started = c, True; i += 1; continue
         if c in " \t\r": flush(); i += 1; continue
@@ -100,8 +110,17 @@ def _lex_shell(text):
 
 
 def _strip_heredocs(toks):
-    """heredoc 的正文不是命令：按 <<EOF / <<-EOF / <<'EOF' 记下结束词，正文整段从命令扫描里拿掉。"""
+    """heredoc 的正文不是命令：按 <<EOF / <<-EOF / <<'EOF' 记下结束词，正文整段从命令扫描里拿掉。
+    例外：正文直接喂给 bash/sh/eval/source 时，它本身就是 shell 代码，不能拿掉。"""
     out, pending, active, at_line_start, i = [], [], None, True, 0
+
+    def current_command_words():
+        words = []
+        for kind, text in reversed(out[:-1]):
+            if kind == "o" and text in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
+            if kind == "w": words.append(text)
+        return list(reversed(words))
+
     while i < len(toks):
         kind, text = toks[i]
         if active is not None:
@@ -113,7 +132,9 @@ def _strip_heredocs(toks):
             i += 1; continue
         out.append((kind, text))
         if kind == "o" and text in ("<<", "<<-") and i + 1 < len(toks) and toks[i + 1][0] == "w":
-            pending.append(toks[i + 1][1])
+            words = current_command_words()
+            shell_target = any(os.path.basename(w) in ("bash", "sh", "eval", "source") for w in words)
+            if not shell_target: pending.append(toks[i + 1][1])
         if kind == "o" and text == "\n" and pending:
             active = pending.pop(0)
             at_line_start = True
@@ -149,9 +170,11 @@ def _recursive_consumer(words, depth):
     if depth >= 8: return True   # 包得太深切不清，按有消费进程处理（失败关闭）
     for i, w in enumerate(words):
         base = os.path.basename(w)
-        if base in ("bash", "sh"):
+        if base in ("bash", "sh", "dash"):
             for j in range(i + 1, len(words) - 1):
-                if re.fullmatch(r"-[A-Za-z]*c", words[j]) and scans_event_consumer(words[j + 1], depth + 1): return True
+                if re.fullmatch(r"-[A-Za-z]*c", words[j]):
+                    k = j + 1 + (1 if j + 1 < len(words) and words[j + 1] == "--" else 0)
+                    if k < len(words) and scans_event_consumer(words[k], depth + 1): return True
         if base == "eval" and i + 1 < len(words) and scans_event_consumer(" ".join(words[i + 1:]), depth + 1): return True
     return False
 
