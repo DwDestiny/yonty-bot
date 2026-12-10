@@ -277,6 +277,14 @@ def _after(args, flag):
     return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else ""
 
 
+def _data_object(args):
+    """lark-cli --data 的 JSON 对象；合法 JSON 但是数组、字符串或数字也按调用错误返回说明，不抛 AttributeError。"""
+    try: data = json.loads(_after(args, "--data") or "{}")
+    except ValueError as e: return None, tasks.tr("gateway.bad_json", error=str(e))
+    if not isinstance(data, dict): return None, tasks.tr("gateway.bad_json_object")
+    return data, ""
+
+
 def feishu_gateway_lark(args, stdin=None, timeout=60):
     """把旧 lark-cli 的发送、回复、表情、取历史折算成共享网关命令。不支持的和网关不在返回 None，由调用处退回 lark-cli。"""
     if br.feishu_transport() != "gateway": return None
@@ -303,8 +311,9 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
                 cmd["receive_id"], cmd["receive_id_type"] = _after(args, "--chat-id"), "chat_id"
         if _after(args, "--idempotency-key"): cmd["uuid"] = _after(args, "--idempotency-key")
     elif args[:3] == ["im", "reactions", "create"] or ("reactions" in args and "create" in args):
-        try: emoji = (json.loads(_after(args, "--data") or "{}").get("reaction_type") or {}).get("emoji_type") or ""
-        except ValueError as e: return _cp(args, 1, "", tasks.tr("gateway.bad_json", error=str(e)))
+        data, why = _data_object(args)
+        if why: return _cp(args, 1, "", why)
+        emoji = (data.get("reaction_type") or {}).get("emoji_type") or ""
         cmd = {"op": "react", "message_id": _after(args, "--message-id"), "emoji_type": emoji}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "DELETE" and "/reactions/" in args[2]:
         mid, rid = "", ""
@@ -318,8 +327,9 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     elif "+messages-mget" in args:
         cmd = {"op": "messages_get", "message_ids": _after(args, "--message-ids")}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "PATCH" and re.fullmatch(r"/open-apis/im/v1/messages/[^/]+", args[2]):
-        try: content = (json.loads(_after(args, "--data") or "{}").get("content") or "")
-        except ValueError as e: return _cp(args, 1, "", tasks.tr("gateway.bad_json", error=str(e)))
+        data, why = _data_object(args)
+        if why: return _cp(args, 1, "", why)
+        content = data.get("content") or ""
         cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
     if cmd is None: return None
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))

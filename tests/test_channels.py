@@ -867,6 +867,19 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertEqual([('tok_stale', original)], updates)
         self.assertEqual([(OWNER, '这张审批卡已经失效，请用最新的审批卡。')], notices)
 
+    def test_gateway_lark_data_json_must_be_an_object(self):
+        """--data 是合法 JSON 但不是对象时，按命令形状错误退出 1 并给双语入口里的说明，不抛 AttributeError。"""
+        e = Inst(self); b = e.b
+        for payload in ('[]', '"x"', '123'):
+            with self.subTest(payload=payload):
+                for args in (
+                    ['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_x', '--data', payload],
+                    ['api', 'PATCH', '/open-apis/im/v1/messages/om_x', '--as', 'bot', '--data', payload],
+                ):
+                    r = b.feishu_gateway_lark(args)
+                    self.assertEqual(1, r.returncode)
+                    self.assertIn('JSON 参数要是对象', r.stderr)
+
     def test_proc_reaper_race_is_a_missing_process_not_a_receiver_thread_crash(self):
         """扫 /proc 时 open 和 read/readlink 之间进程被收尸会抛 ProcessLookupError：按读不到/已退出处理，不把异常送进接收循环。"""
         e = Inst(self); b = e.b
