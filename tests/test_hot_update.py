@@ -181,6 +181,30 @@ class LocalUpgradeCommandTest(Base):
         self.assertTrue(dm, rows)
         self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：1.0.0 → 1.0.1', dm[-1][1])
 
+    def test_chat_turn_leftover_process_in_instance_cgroup_is_refused(self):
+        """复现 A：聊天一轮留下的后台进程即使已经 ungrant、box_of 认不出，cgroup 还在本实例服务单元里，照样拒。"""
+        cg = '0::/user.slice/user-1000.slice/user@1000.service/' + self.t.SLUG + '.service'
+        with mock.patch.object(self.t, '_cgroup', return_value=cg):
+            out = self.b.upgrade_local(os.getpid(), None)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_task_unit_process_that_fails_mainpid_check_is_refused(self):
+        """复现 B：进程在本实例任务单元的 cgroup 里，但 MainPID 不在祖先链上导致认不出是谁；认不出也拒。"""
+        t = self.e.task(turn=7, invocation='inv-7')
+        unit = f'{self.t.SLUG}-task-{t["id"]}-7.service'
+        path = '/user.slice/user-1000.slice/user@1000.service/' + unit
+        cg = '0::' + path
+        shown = {'MainPID': '999999', 'InvocationID': 'inv-7', 'ControlGroup': path}
+        with mock.patch.object(self.t, '_cgroup', return_value=cg), mock.patch.object(self.t, 'unit_show', return_value=shown):
+            hit, sender = self.t.unit_sender(os.getpid())
+            self.assertEqual((hit, sender), (True, None))
+            out = self.b.upgrade_local(os.getpid(), sender)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_recognized_bot_session_is_refused_even_without_task_identity(self):
+        out = self.b.upgrade_local(os.getpid(), {'type': 'ctrl', 'key': 'grp:oc_g'})
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
     def test_second_upgrade_while_running_is_refused(self):
         self.start_ident()
         first = self.e.cli('upgrade')

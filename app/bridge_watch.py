@@ -48,12 +48,22 @@ def upgrade_request(ev):
     return br.upgrade_launch(ev)[1]
 
 
+def upgrade_in_instance_unit(pid):
+    """来访进程的 cgroup 是不是落在本实例的服务、任务、定时或升级单元里。属主终端在登录会话或别的主机进程里，不在这棵 cgroup 下。"""
+    pat = re.compile(r"(?:^|/)" + re.escape(tasks.SLUG) + r"(?:-[^\n/]*)?\.service(?:/|$)")
+    for line in tasks._cgroup(pid).splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and pat.search(parts[2]): return True
+    return False
+
+
 def upgrade_local(pid, me):
-    """本机命令行的服务通道入口：只收实例属主 Unix 用户从本机直接连过来的请求；成员、任务和沙箱里的会话一律拒。"""
+    """本机命令行的服务通道入口：认得出是实例属主的本机终端才放行。任务单元校验不过、bot 会话、实例自己的 cgroup，一律按沙箱拒。"""
     try: owner_uid = os.stat(br.ROOT).st_uid
     except OSError: return {"err": tasks.tr("upgrade.cli_owner_only")}
     if not pid or os.getuid() != owner_uid: return {"err": tasks.tr("upgrade.cli_owner_only")}
-    if (me and me.get("type") in ("task", "schedule")) or br.box_of(pid): return {"err": tasks.tr("upgrade.cli_sandbox")}
+    hit, _sender = tasks.unit_sender(pid)
+    if hit or me or br.box_of(pid) or upgrade_in_instance_unit(pid): return {"err": tasks.tr("upgrade.cli_sandbox")}
     ev = dict(br.owner_origin(), sender_id=br.OWNER_OPEN_ID)
     ok, msg = br.upgrade_launch(ev, "cli")
     return {"ok": msg} if ok else {"err": msg}
