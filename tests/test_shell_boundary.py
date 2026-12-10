@@ -373,6 +373,30 @@ class WhitelistAndCleanEnv(Base):
         self.assertEqual(upd["env"].get("HOME"), box_home)
 
 
+class ShellControlChars(Base):
+    """MR6 审查后裁定 5 的表驱动回归：NUL 和拆不开的控制字符一律拒；shell 本身的换行、制表符不受影响。"""
+
+    def test_control_chars_are_denied_before_rewrite(self):
+        rows = [
+            ("NUL", "echo ok\x00cat /etc/passwd", False),
+            ("C0 控制字符", "echo ok\x01cat /etc/passwd", False),
+            ("ESC", "echo ok\x1bcat /etc/passwd", False),
+            ("DEL", "echo ok\x7fcat /etc/passwd", False),
+            ("换行", "echo ok\necho inside", True),
+            ("制表符", "echo\tok", True),
+        ]
+        for harness in ("agy", "devin"):
+            task, _shared = self.shell_task("控制字符" + harness, agent=harness)
+            env = self.hook_env(task, self.t.shell_box(task))
+            for label, cmd, want in rows:
+                with self.subTest(harness=harness, control=label):
+                    if harness == "agy": allowed, rewritten, out = self.agy_shell(task, cmd, env)
+                    else: allowed, rewritten, out = self.devin_shell(cmd, env)
+                    self.assertEqual(allowed, want, out[-400:])
+                    if not want: self.assertNotIn("\x00", rewritten)
+                    else: self.assertTrue(rewritten.startswith(env["YB_SHELL_BOX"]), rewritten)
+
+
 class PathMatrix(Base):
     """句 6、7：六类路径在结构化读和 shell 里同判；没登记的 /tmp 路径两边都读不到。"""
 

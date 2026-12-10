@@ -6,7 +6,7 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
-import json, os, re, shlex, sys
+import json, os, re, shlex, sys, unicodedata
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -20,6 +20,11 @@ native_tool = str(data.get("yb_native_tool") or tool)
 
 def block(msg):
     sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
+
+
+def shell_has_bad_control(cmd):
+    """shell 命令里有没有 NUL 或别的控制字符：换行和制表符是 shell 本身的空白，其余 Cc 一律不当成能安全表达的输入。"""
+    return any(unicodedata.category(ch) == "Cc" and ch not in ("\n", "\t") for ch in str(cmd or ""))
 
 
 def is_box_spec(sc):
@@ -798,6 +803,10 @@ def instance_policy():
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
         if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
 
+
+# NUL 和控制字符先拒：钩子里的 shell 词法用 NUL 当内部哨兵，别的控制字符也不能保证拆开后和执行器看到的是同一条命令。
+if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
+    block(tr("scope.shell_control_chars"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()

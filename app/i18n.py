@@ -559,6 +559,7 @@ TEXT = {
     "scope.search_locked": {"zh": "搜索或列目录的范围里有被实例 deny_extra 锁住的目录（{dirs}），这家智能体的这个工具带不了排除，拒绝：锁住的目录里不能露出文件名和内容。把搜索范围缩到锁住的目录以外再试。", "en": "This search or listing would cover a directory locked by an instance deny_extra rule ({dirs}), and this agent's tool cannot carry an exclusion, so it is refused: nothing inside a locked directory may be revealed. Narrow the search to roots outside the locked directory."},
     "scope.search_excluded": {"zh": "已带上排除：锁住的目录 {dirs} 不搜、不列。", "en": "Exclusions added: locked directories {dirs} are not searched or listed."},
     "scope.deny_extra": {"zh": "命中实例 deny_extra 规则", "en": "an instance deny_extra rule matched"},
+    "scope.shell_control_chars": {"zh": "shell 命令里有 NUL 或控制字符，不能安全拆开执行", "en": "the shell command contains NUL or control characters and cannot be parsed safely"},
     "scope.command_status_shape": {"zh": "command_status 不能携带新命令参数", "en": "command_status must not carry a new command"},
     "scope.request_outside": {"zh": "申请的路径不在已批边界里", "en": "the requested path is outside the approved boundary"},
     "scope.role_deny": {"zh": "角色禁用能力 {cap}", "en": "role deny covers capability {cap}"},
