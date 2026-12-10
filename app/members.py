@@ -937,11 +937,21 @@ _I18N = []   # [(路径, i18n.py 的 inode、修改时间、大小), 按路径�
 
 
 def _i18n_mod(p):
-    """同目录的 i18n.py，按文件状态留着复用（换了版本、改了文件就重新加载）。"""
-    st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+    """同目录的 i18n.py，按文件状态留着复用（换了版本、改了文件就重新加载）。
+    文件 stat 不到或读到一半（升级换发布目录、共享代码目录换版本、旧发布目录被清的窗口）：回退到上次加载好的那一份，
+    写状态不能因为文案文件暂时的空窗崩掉；一次都还没加载过才照原样抛。"""
+    try:
+        st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        if len(_I18N) > 1: return _I18N[1]
+        raise
     if not _I18N or _I18N[0] != key:
         spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        try:
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        except (OSError, SyntaxError, ValueError):
+            if len(_I18N) > 1: return _I18N[1]
+            raise
         _I18N[:] = [key, m]
     return _I18N[1]
 

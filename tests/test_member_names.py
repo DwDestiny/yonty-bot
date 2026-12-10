@@ -1747,5 +1747,41 @@ class RollbackReads(AlwaysRule, AN.WithMax):
         self.assertEqual(got, ["Max"], "都送到原来那个人（它在旧版里叫 Max）")
 
 
+class I18nFallback(unittest.TestCase):
+    """members._i18n_mod 的可靠回退：发布目录的 i18n.py stat 不到（目录被清/换走的窗口）或读到一半（共享代码目录换版本中途）时，
+    回退到上次加载好的那一份，落盘核对不崩；一次都没加载过时照原样抛。"""
+
+    def load_members(self, d):
+        for f in os.listdir(ROOT / 'app'):
+            if f.endswith('.py'): shutil.copy(ROOT / 'app' / f, os.path.join(d, f))   # members 按目录现取兄弟模块，整套抄过来
+        spec = importlib.util.spec_from_file_location('yb_mem_fb_' + uuid.uuid4().hex[:8], os.path.join(d, 'members.py'))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m
+
+    def test_missing_file_falls_back_to_loaded_module(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = self.load_members(d)
+            p = os.path.join(d, 'i18n.py')
+            text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
+            self.assertTrue(text)
+            os.unlink(p)   # 发布目录被清的窗口：stat 不到，用上次加载好的那一份
+            self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+
+    def test_halfwritten_file_falls_back_to_loaded_module(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = self.load_members(d)
+            p = os.path.join(d, 'i18n.py')
+            text = m._i18n_tr(object(), 'member.where_state', file='state/x.json')
+            with open(p, 'w', encoding='utf-8') as f: f.write('def broken(:')   # 换版本换到一半：语法都还不全
+            self.assertEqual(text, m._i18n_tr(object(), 'member.where_state', file='state/x.json'))
+
+    def test_never_loaded_still_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = self.load_members(d)
+            os.unlink(os.path.join(d, 'i18n.py'))
+            m._I18N[:] = []   # 一次都还没加载过：没有可回退的，照原样抛
+            with self.assertRaises(OSError): m._i18n_tr(object(), 'member.where_state', file='state/x.json')
+
+
 if __name__ == "__main__":
     unittest.main()
