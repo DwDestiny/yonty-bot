@@ -166,6 +166,102 @@ class ChannelsTest(unittest.TestCase):
         self.assertIsNone(b.feishu_gateway_lark(send_args), '用户身份发送不借机器人网关')
         self.assertEqual(before, len(calls))
 
+    def stream_claude_script(self, final, chunks):
+        """一个假 Claude：按 Claude stream-json 的形状先出 text_delta 流式事件，最后出同一个 result。"""
+        lines = ['#!/usr/bin/env python3', 'import json, sys', 'sys.stdin.read()',
+                 'print(json.dumps({"type":"system","subtype":"init"}, ensure_ascii=False), flush=True)',
+                 'print(json.dumps({"type":"stream_event","event":{"type":"message_start"}}, ensure_ascii=False), flush=True)']
+        for x in chunks:
+            ev = {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": x}}}
+            lines.append('print(' + repr(json.dumps(ev, ensure_ascii=False)) + ', flush=True)')
+        res = {"type": "result", "result": final, "is_error": False, "total_cost_usd": 0, "session_id": "sess-stream"}
+        lines.append('print(' + repr(json.dumps(res, ensure_ascii=False)) + ', flush=True)')
+        return '\n'.join(lines) + '\n'
+
+    def use_stream_gateway(self, e):
+        b, ops = e.b, []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream'}, ''
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        return ops
+
+    def test_feishu_card_stream_pushes_throttled_and_finishes_exact_text(self):
+        e = self.inst()
+        b = e.b
+        chunks = ['<at user_id="all">所有人</at> 流式结果，', '@同事 看 ', 'https://example.com/' + 'x' * 90]
+        final = ''.join(chunks)
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        kinds = [x['op'] for x in ops]
+        self.assertEqual('stream_start', kinds[0]); self.assertEqual('stream_end', kinds[-1])
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        self.assertGreaterEqual(len(pushes), 2)
+        self.assertTrue(all(a != b and b.startswith(a) for a, b in zip(pushes, pushes[1:])), '流式推的是递增累积文本')
+        self.assertLess(len(pushes), len(chunks) + 1, '小增量被节流，不是每个增量一推')
+        ch = b.channels.get('feishu')
+        self.assertEqual(ch._text(final), pushes[-1], '最后一次写进卡片的全文和非流式回复逐字相同')
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '开了流式卡片后不再另发一条整条文字回复')
+        end = ops[-1]
+        self.assertEqual('st1', end['stream_id'])
+
+    def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
+        e = self.inst()
+        b = e.b
+        final = '没有网关时的一次性回复'
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, [final]), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        calls = []
+        b.feishu_gateway_call = lambda cmd, timeout=15: (calls.append(cmd), (False, None, 'not-running'))[1]
+        b.feishu_gateway_running = lambda: False
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        self.assertEqual([], calls, '网关不在时不发流式命令')
+        rows = [x for x in e.sent if x[0] == 'reply']
+        self.assertEqual(final, rows[-1][2], '退回到原来的一次性文字回复')
+
+    def test_agent_without_text_deltas_uses_normal_reply_even_with_gateway(self):
+        e = self.inst()
+        b = e.b
+        final = '这家智能体不给增量，照旧整条发'
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, []), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        self.assertEqual([], ops, '智能体没有文本增量时不创建流式卡片')
+        rows = [x for x in e.sent if x[0] == 'reply']
+        self.assertEqual(final, rows[-1][2])
+
+    def test_stream_card_overflow_continues_without_changing_text(self):
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        self.assertIsNotNone(rs)
+        final = '汉' * 8000   # 24KB UTF-8，超过一张卡片的保守上限
+        self.assertTrue(rs.push('汉' * 100))
+        out = rs.finish(final)
+        self.assertTrue(out)
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        replies = [x[2] for x in e.sent if x[0] == 'reply']
+        self.assertGreater(len(replies), 0, '超过单张卡片的部分按原回复路径续发')
+        self.assertEqual(ch._text(final), pushes[-1] + ''.join(replies), '首张卡片加续发拼回去逐字不变')
+        self.assertEqual('stream_end', ops[-1]['op'])
+
     def test_fake_receive_and_click_require_the_channel_to_be_enabled(self):
         e = self.inst()
         fake = e.b.channels.get('fake')

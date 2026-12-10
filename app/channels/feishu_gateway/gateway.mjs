@@ -356,7 +356,7 @@ function streamCard(elementId, text, title) {
 
 async function streamStart(app, cmd) {
   const receiveId = cmd.receive_id || cmd.chat_id;
-  if (!receiveId) throw new Error('stream_start 要 receive_id 或 chat_id');
+  if (!receiveId && !cmd.message_id) throw new Error('stream_start 要 receive_id、chat_id 或 message_id');
   const elementId = cmd.element_id || 'stream_text';
   const initial = cmd.text || cmd.content || '';
   const created = ensureOk(await app.client.cardkit.v1.card.create({
@@ -364,14 +364,26 @@ async function streamStart(app, cmd) {
   }), '创建卡片实体');
   const cardId = created?.data?.card_id;
   if (!cardId) throw new Error('创建卡片实体没回 card_id');
-  const sent = ensureOk(await app.client.im.v1.message.create({
-    params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
-    data: {
-      receive_id: receiveId,
-      msg_type: 'interactive',
-      content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
-    },
-  }), '发送流式卡片');
+  const cardContent = JSON.stringify({ type: 'card', data: { card_id: cardId } });
+  const sent = cmd.message_id
+    ? ensureOk(await app.client.im.v1.message.reply({
+      path: { message_id: cmd.message_id },
+      data: {
+        msg_type: 'interactive',
+        content: cardContent,
+        ...(cmd.reply_in_thread ? { reply_in_thread: true } : {}),
+        ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+      },
+    }), '回复流式卡片')
+    : ensureOk(await app.client.im.v1.message.create({
+      params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
+      data: {
+        receive_id: receiveId,
+        msg_type: 'interactive',
+        content: cardContent,
+        ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+      },
+    }), '发送流式卡片');
   const messageId = sent?.data?.message_id;
   const streamId = cmd.stream_id || messageId || randomUUID();
   streams.set(streamId, {
@@ -383,12 +395,15 @@ async function streamStart(app, cmd) {
     text: initial,
     sequence: 0,
   });
-  remember(app.name, sent?.data?.chat_id || receiveId, {
+  remember(app.name, memoryContainerFor(app.name, cmd.message_id || '') || sent?.data?.chat_id || receiveId, {
     direction: 'out',
     message_id: messageId,
+    chat_id: sent?.data?.chat_id || receiveId,
+    create_time: String(Date.now()),
     msg_type: 'interactive',
-    content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
+    content: cardContent,
     stream_id: streamId,
+    ...(cmd.message_id ? { reply_to: cmd.message_id } : {}),
   });
   return { stream_id: streamId, card_id: cardId, message_id: messageId, raw: sent };
 }

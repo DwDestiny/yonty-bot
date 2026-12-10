@@ -254,6 +254,13 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(settings[0].body.sequence, 3);
   assert.deepEqual(JSON.parse(settings[0].body.settings), { config: { streaming_mode: false, summary: { content: '你好，世界' } } });
 
+  gw.send({ id: 'stream-reply', op: 'stream_start', app: 'alpha', message_id: sentId, reply_in_thread: true, text: '' });
+  const replyStream = await gw.result('stream-reply');
+  assert.equal(replyStream.ok, true);
+  assert.ok(fake.apiLog.some((x) => x.method === 'POST' && x.path === `/open-apis/im/v1/messages/${sentId}/reply` && x.body.msg_type === 'interactive' && x.body.reply_in_thread === true), '流式卡片可以按原消息引用回复并进话题');
+  gw.send({ id: 'stream-reply-end', op: 'stream_end', app: 'alpha', stream_id: replyStream.data.stream_id });
+  await gw.result('stream-reply-end');
+
   gw.send({ id: 'hist-1', op: 'history', app: 'alpha', chat_id: 'oc_chat_1', n: 3 });
   const hist = await gw.result('hist-1');
   assert.equal(hist.data.source, 'memory');

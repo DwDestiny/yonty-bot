@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -149,7 +149,7 @@ def base_cmd(stream=False):
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
     # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（准则 + 总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
     rules = tasks.rules_for()
-    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
+    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose", "--include-partial-messages"] if stream else ["--output-format", "json"])
 
 
 def _builtin_agent_name():
@@ -262,7 +262,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
         try: p.stdin.write(prompt)
         finally: p.stdin.close()
     except OSError: pass
-    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None}
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": ""}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -293,6 +293,15 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
+                if o.get("type") == "stream_event":
+                    se = o.get("event") or {}
+                    if se.get("type") == "message_start": st["partial"] = ""
+                    elif se.get("type") == "content_block_delta":
+                        delta = se.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            st["partial"] += delta["text"]
+                            br.stream_progress(st["partial"])
+                    continue
                 if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
                     tasks.note_agent_model("claude", o.get("model"))
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
@@ -784,6 +793,8 @@ def handle(ev):
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
     br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
+    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
+    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
     rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
     if not stream: br.turn_clock("react_at")
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
@@ -808,9 +819,11 @@ def handle(ev):
     except br.QuotaOut: result, stuck = None, True
     except br.Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
         result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
     except Exception as e:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
         br.log.exception("handle failed")
         result = br.internal_error(ev, "controller")
     if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
@@ -829,11 +842,13 @@ def handle(ev):
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
     if not stream: br.unreact(ev["message_id"], rid)
+    br.TL.reply_stream = None
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
 
 
 def turn_cancelled_end(ev, rid, why, said=False):
     """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
+    if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
         if not said: br.channels.of(ev).reply(ev, "（这一轮已中止，没有回复。）")
@@ -918,6 +933,12 @@ def turn_timing_line():
     if not rows: return ""
     med = lambda k: round(statistics.median(x[k] for x in rows))
     return tasks.tr("status.turn_times", n=len(rows), react=med("react"), first=med("first"), send=med("send"))
+
+
+def stream_progress(text):
+    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
+    rs = getattr(br.TL, "reply_stream", None)
+    if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
 
 
 def needs_attribution(ev):
@@ -1044,7 +1065,12 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
         if not sent and not ev.get("idem") and not ev.get("no_route") and br.channels.of(ev).caps.typing == "stream": result = "收到。"   # 流式的“在想”（企微）要有收尾
         else: return
     n = len(sent); sent.append(1)
-    if n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
+    rs = getattr(br.TL, "reply_stream", None) if n == 0 else None
+    if rs is not None: br.TL.reply_stream = None
+    if rs is not None and getattr(rs, "started", False):
+        out_id = rs.finish(result)
+        if out_id is False: out_id = br.reply(ev, result, in_thread, key=None)
+    elif n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
         out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
     else:
         out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
