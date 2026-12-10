@@ -1623,7 +1623,7 @@ class Agy:
     shell_rewrite = True   # 本机进程不进 bwrap：带读边界的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（P1b MR6）
 
     def transport(self, t=None):
-        """这一轮走哪种传输：开工预检定下走 stream-json 的（任务记录的 agy_transport）以它为准，其余按配置。"""
+        """这一轮走哪种传输：旧任务记录里留下的 agy_transport 以它为准，其余按配置。"""
         forced = str((t or {}).get("agy_transport") or "")
         if forced in ("stream-json", "acp"): return forced
         return "acp" if self.conf.get("transport") == "acp" else "stream-json"

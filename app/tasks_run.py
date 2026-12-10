@@ -833,7 +833,7 @@ def shell_box_env(t, sbox, env=None):
 def shell_boundary_gate(t):
     """开工前的 shell 边界闸门（P1b MR6）。返回 (说给主人的原因, 现在的任务记录, 交给钩子的改写箱)，原因是空串就通过。
     带读边界又给了 shell 的权限范围、这家靠钩子改写 shell（agy、Devin）：先过 agents.shell_boundary_precheck——真 bwrap 按这份范围在箱里跑一条命令，
-    改写箱（shell_box：同一份范围派生、不放实例目录）也要搭得出来；agy 这一轮是 ACP 时再核 stream-json 的启动面，过了这件任务从这一轮起走 stream-json（任务记录的 agy_transport）。
+    改写箱（shell_box：同一份范围派生、不放实例目录）也要搭得出来；agy 这一轮是 ACP 时失败关闭：MR6 审查后裁定不再信 --help 预检，没有显式配成 stream-json 就不接。
     预检不过：不开工、不起智能体进程，原因码 SHELL_BOUNDARY_UNSUPPORTED。默认范围、没有读边界的范围、进程本来就在沙箱里的家不过这道闸门。"""
     ag = tk.agent_of(t)
     if not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return "", t, None
@@ -998,7 +998,7 @@ def _run(tid):
                 tk.update(tid, status="failed")
                 tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=gate))
                 return
-            if t.get("agy_transport"):   # 预检把这一件任务改走 stream-json：环境按改后的传输重取
+            if t.get("agy_transport"):   # 旧任务记录里已有强制传输：环境按改后的传输重取
                 ag = tk.agent_of(t); env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             env.update(tk.shell_box_env(t, sbox, env))
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
