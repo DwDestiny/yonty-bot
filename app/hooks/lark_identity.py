@@ -128,7 +128,7 @@ def _lex_shell(text):
                 i += 2; continue
             if c == "$" and text.startswith("((", i + 1):
                 j = arith_end(i)
-                buf.append(_ARITH_MARK + text[i:j]); i = j; continue   # 双引号里的算术展开仍会求值；标出来和单引号字面量分开
+                buf.append(_ARITH_MARK + text[i:j] + _ARITH_MARK); i = j; continue   # 双引号里的算术展开仍会求值；标出来和单引号字面量分开
             buf.append(c); i += 1; continue
         if c == "\\":
             if i + 1 >= len(text): raise ValueError("dangling backslash")
@@ -138,7 +138,7 @@ def _lex_shell(text):
             quote, started = "ansi", True; i += 2; continue   # ANSI-C 引号求值后没有前导 $；\t、\x.. 这类转义也还原后再比词形
         if c == "$" and text.startswith("((", i + 1):
             j = arith_end(i)
-            buf.append(_ARITH_MARK + text[i:j]); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
+            buf.append(_ARITH_MARK + text[i:j] + _ARITH_MARK); started = True; i = j; continue   # $(( 1 << 2 )) 里的 << 是左移，不是 heredoc
         if c in ("'", '"'):
             quote, started = c, True; i += 1; continue
         if c in " \t\r": flush(); i += 1; continue
@@ -292,6 +292,43 @@ def _shell_receiver(words):
     return bool(w) and os.path.basename(w[0]) in ("bash", "sh", "dash")
 
 
+def _printf_output(parts):
+    """静态展开 printf 的格式串：覆盖 %s/%b 和重复用格式串吃剩余参数；够判断喂给 shell 的文本，不求数值宽度。"""
+    if not parts: return ""
+    fmt, args = _decode_backslash_escapes(parts[0]), parts[1:]
+    out, pos = [], 0
+
+    def one_pass():
+        nonlocal pos
+        piece, conversions, i = [], 0, 0
+        while i < len(fmt):
+            if fmt[i] != "%":
+                piece.append(fmt[i]); i += 1; continue
+            if i + 1 < len(fmt) and fmt[i + 1] == "%":
+                piece.append("%"); i += 2; continue
+            j = i + 1
+            while j < len(fmt) and fmt[j] in "-+ #0": j += 1
+            while j < len(fmt) and fmt[j].isdigit(): j += 1
+            if j < len(fmt) and fmt[j] == ".":
+                j += 1
+                while j < len(fmt) and fmt[j].isdigit(): j += 1
+            if j >= len(fmt) or fmt[j] not in "bcdiouxXsq":
+                piece.append(fmt[i]); i += 1; continue
+            conv = fmt[j]; i = j + 1; conversions += 1
+            val = args[pos] if pos < len(args) else ""
+            if pos < len(args): pos += 1
+            if conv == "b": val = _decode_backslash_escapes(val)
+            elif conv == "q": val = shlex.quote(val)
+            piece.append(val)
+        return "".join(piece), conversions
+
+    while True:
+        piece, conversions = one_pass()
+        out.append(piece)
+        if not conversions or pos >= len(args): break
+    return "".join(out)
+
+
 def _producer_payloads(words):
     """生产者写进 stdout 的候选文本。echo/printf 先按它们自己解释的转义还原；cat/here-string 保留两种拼法。"""
     if len(words) < 2: return []
@@ -305,7 +342,7 @@ def _producer_payloads(words):
         text = " ".join(args) + "\n"
         return [_decode_backslash_escapes(text) if decode else text]
     if cmd == "printf":
-        return [_decode_backslash_escapes(" ".join(parts))]
+        return [_printf_output(parts)]
     return [x for x in (" ".join(parts), "\n".join(parts)) if x]
 
 
@@ -352,11 +389,17 @@ def _process_substitution_consumer(toks, depth):
 
 def _event_consumer(words):
     raw_low = [x.lower() for x in words]
-    low = [_probe_shell_text(x.replace(_ARITH_MARK, "")).lower() for x in words]
+    low = [x.replace(_ARITH_MARK, "").lower() for x in words]   # 词本身已经由 lexer 去掉引号/续行并还原 ANSI-C；粗 probe 只给算术展开原文用
+    unwrapped = [x.replace(_ARITH_MARK, "").lower() for x in _unwrap_command(words)]
+    producer_only = bool(unwrapped) and os.path.basename(unwrapped[0]) in ("echo", "printf")
     has_lark = any(os.path.basename(x) == "lark-cli" for x in low)
-    if has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low))): return True
-    return any(_ARITH_MARK + "$((" in raw and "lark-cli" in clean and re.search(r"\bevent\s+(consume|_bus)\b", clean)
-               for raw, clean in zip(raw_low, low))   # 算术展开里的命令替换才危险；还要真像 event consume，普通说明文字不拦
+    if not producer_only and has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low))): return True   # echo/printf 的参数只是要打印的字，不是这条 shell 里执行的命令；它们经管道喂 shell 时由生产者展开后的文本再判
+    def active_arith(word):
+        bits = word.split(_ARITH_MARK)
+        return bits[1::2]   # 记号成对包住真会展开的 $((…))；词里其他说明文字不算进算术展开
+
+    return any("lark-cli" in (probe := _probe_shell_text(part).lower()) and re.search(r"\bevent\s+(consume|_bus)\b", probe)
+               for raw in raw_low for part in active_arith(raw))   # 算术展开里的命令替换才危险；还要真像 event consume，普通说明文字不拦
 
 
 def _herestring_consumer(toks, depth):
