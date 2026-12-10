@@ -256,12 +256,17 @@ def auto_upgrade():
 
 
 def _updates_files_key():
-    """更新两份状态文件的键。每轮只 stat：外部把 last 拨回、/updates 或自动检查改了状态，下一拍立刻补；没变才按一分钟降频。"""
+    """更新两份状态文件的键。没变的旧文件每轮只 stat；刚写过的两秒内带上内容指纹——小状态文件同尺寸快写正好复用 inode、时间落在同一格时，光靠 stat 会认不出来。"""
     out = []
     for mod in (updates, br.agent_updates):
         try: st = os.stat(mod.F)
-        except OSError: out.append(None)
-        else: out.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError: out.append(None); continue
+        key = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        if time.time() - st.st_mtime <= 2:
+            try:
+                with open(mod.F, "rb") as f: key += (hashlib.sha256(f.read()).hexdigest(),)
+            except OSError: out.append(None); continue
+        out.append(key)
     return tuple(out)
 
 
@@ -278,9 +283,7 @@ def updates_kick():
         except Exception: br.log.exception("updates tick failed")
         try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide, running=br.agents_running, meta=br.META, lang=tasks.LANG)   # 底层 Agent 程序每天查一次、有新版自己换（S8）
         except Exception: br.log.exception("agent versions tick failed")
-        finally:
-            br.UPD_FILES_KEY = _updates_files_key()   # tick 自己记账造成的变化吃掉；别因为上一拍写了状态立刻白补一拍
-            br.upd_run.release()
+        finally: br.upd_run.release()   # tick 自己记账造成的状态变化不在这里吃掉：下一拍多补一次空检查，代价很小；外部在 tick 期间拨回时间也不会被盖掉
     return tasks.agents.bg_start("yb-bg-bridge-updates-tick", go)
 
 
