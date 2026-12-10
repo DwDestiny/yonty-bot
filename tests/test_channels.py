@@ -262,6 +262,13 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(ch._text(final), pushes[-1] + ''.join(replies), '首张卡片加续发拼回去逐字不变')
         self.assertEqual('stream_end', ops[-1]['op'])
 
+    def test_status_shows_recent_turn_timing_medians(self):
+        e = self.inst()
+        b = e.b
+        b.TURN_TIMES[:] = [{'react': 100, 'first': 1000, 'send': 50}, {'react': 200, 'first': 2000, 'send': 100}]
+        out = b.status_text(e.ev('/status'))
+        self.assertIn('回复速度（最近 2 轮中位数）：收到→表情 150ms，收到→首字 1500ms，智能体结束→发出 75ms。', out)
+
     def test_fake_receive_and_click_require_the_channel_to_be_enabled(self):
         e = self.inst()
         fake = e.b.channels.get('fake')
