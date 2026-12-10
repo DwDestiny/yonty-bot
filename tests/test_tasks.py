@@ -182,6 +182,7 @@ class RoundSnapshotTest(unittest.TestCase):
         """真跑一轮 task_loop：这一轮里巡检自己改的任务（等批超时作废）当轮改得了，轮末在盘上。"""
         e = Inst(self); x = e.task(status='pending'); e.t.update(x['id'], _force=True, created=time.time() - 30 * 3600)   # 等批早超时了
         e.b.task_loop(_Stop(1))
+        for q in list(e.b.workers.values()): q.join()   # 这一轮排出去的发送（作废通知）发完再收，别在夹具删实例时还在写
         self.assertEqual(e.t.load(x['id'])['status'], 'expired')
         self.assertEqual([t['status'] for t in e.t.all_tasks() if t['id'] == x['id']], ['expired'])
         self.assertEqual(e.t._SNAPS, {})   # 轮末快照收干净
