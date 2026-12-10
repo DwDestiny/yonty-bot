@@ -1059,6 +1059,15 @@ class TaskTreePackTest(TD.DirectBase):
         self.assertIn('证据在 <本机路径> 和 <本机路径>。', cloud)
         self.assertIn(home + '/work/private-inst/prompts/x.md', self.t.need_context_block(rec), '本地的块不遮')
 
+    def test_cloud_block_keeps_the_redo_report_before_the_rules_section(self):
+        """复审第二轮：云端块里重做报告那一行以前排在规矩节选后面，从“项目规矩”那一行切开以后它被算进规矩部分（验收句 13 在原话部分找不到“重做自”）。
+        上一份报告算原话那一份预算（约定 2.7）：云端排在规矩节选之前；本地照旧垫底，末行写明全文在哪。"""
+        rec = self.pack(['把登录改成手机号'], prior={'ref': 'proj#1', 'kind': 'done', 'head': '结论', 'text': '结论：上一份报告\n\n' + '长' * 300})
+        cloud = self.t.need_context_block(rec, cloud=True)
+        self.assertIn('重做自 proj#1', cloud.split('\n项目规矩')[0], '重做报告在规矩节选之前，算原话那部分：' + cloud[-400:])
+        self.assertNotIn('tasks.py need', cloud)
+        self.assertTrue(self.t.need_context_block(rec).rstrip().endswith('全文在 tasks.py need 的末尾'), '本地的重做那一行照旧垫底')
+
     def test_cloud_block_with_more_additions_than_it_lists_never_names_the_local_need_command(self):
         """云端机器上没有 tasks.py need：沿途追加超过列出的条数时，云端块里写“没带进来”，不写本机命令；本地照旧指向全文。"""
         rec = self.pack(['把登录改成手机号'], adds=12)
