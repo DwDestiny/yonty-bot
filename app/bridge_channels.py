@@ -475,10 +475,11 @@ def feishu_gateway_loop(stopping):
             typ = raw.get("type")
             if typ in ("result", "error") and feishu_gateway_complete(raw): continue
             if typ == "ready":
-                br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()
                 br.log.info("%s gateway ready: %s", br.channels.FEISHU, ",".join(raw.get("apps") or []))
             elif typ == "ws_ready":
-                if raw.get("app") == main_app: ws_ready["main"] = True
+                if raw.get("app") == main_app:
+                    ws_ready["main"] = True
+                    br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()   # ready 只是进程起了；卡片和菜单能走网关，要等主应用的长连接真接上
             elif typ == "error": br.log.warning("%s gateway error: %s", br.channels.FEISHU, str(raw.get("error"))[:300])
             elif typ == "event": events.put(raw)
         rc = p.wait()

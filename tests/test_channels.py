@@ -700,12 +700,14 @@ class FeishuGatewayTest(unittest.TestCase):
             def lines(self):
                 yield json.dumps({'type': 'ready', 'apps': ['main']}) + '\n'
                 while self.poll() is None: time.sleep(0.002)
-            def terminate(self): self.ended = -15
+            def terminate(self):
+                ready_marks.append((b.CARD_READY['at'], b.MENU_READY['at']))
+                self.ended = -15
             def poll(self): return self.ended
             def wait(self): return self.ended
 
         stop = FastStop()
-        starts, old_loops = [], []
+        starts, old_loops, ready_marks = [], [], []
         g = b._lark_post.__globals__
         old = (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
                b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT'])
@@ -732,6 +734,7 @@ class FeishuGatewayTest(unittest.TestCase):
              b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT']) = old
             b.feishu_gw_fallback = False
         self.assertEqual(3, len(starts), '主应用一直不报 ws_ready：每次都按急退杀掉重试，第三次退回')
+        self.assertEqual([(0, 0)] * 3, ready_marks, '没连上时只报进程 ready，不把卡片和菜单标成网关就绪')
         self.assertEqual(['card', 'menu', 'message'], sorted(old_loops))
 
     def test_gateway_and_lark_cli_consumers_are_never_declared_together(self):

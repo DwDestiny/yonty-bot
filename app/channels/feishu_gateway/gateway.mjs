@@ -72,7 +72,7 @@ function fatalError(error, extra = {}) {
   if (exiting) return;
   exiting = true;
   const line = JSON.stringify(scrub({ type: 'error', error: error?.message || String(error), ...extra })) + '\n';
-  process.stdout.write(line, () => process.exit(1));
+  outputQueue = outputQueue.then(() => new Promise((resolve) => process.stdout.write(line, resolve))).then(() => process.exit(1));   // 致命错误也排在已收到的事件后写出
   setTimeout(() => process.exit(1), 200);
 }
 
