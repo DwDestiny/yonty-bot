@@ -325,6 +325,24 @@ class UpgradeRetryTest(Base):
         self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'full', 'unknown'), s)
         self.assertIn('test_flaky.py', s['test_files']); self.assertEqual(marker.read_text(), '1'); self.assertEqual(restarts, ['svc'])
 
+    def test_ci_check_name_comes_from_instance_config(self):
+        """升级单元把 updates.ci_check 传给平台适配器；没写时平台用默认 ci-ok。"""
+        up = load_up(self.inst)
+        cfg = json.loads((self.inst / 'config.json').read_text())
+        cfg.setdefault('updates', {})['ci_check'] = 'main-green'
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False))
+        seen = {}
+        class P:
+            def commit_ci(self, ref, sha, version='', fetch=None, required_check='ci-ok'):
+                seen['required_check'] = required_check
+                return {'state': 'unknown', 'detail': 'test', 'source': 'none'}
+        class Registry:
+            def network_ref(self, src): return type('Ref', (), {'platform': 'fake'})()
+            def get(self, name): return P()
+        up._platforms = lambda: Registry()
+        got = up.ci_state(str(self.e.base), 'a' * 40, '1.2.0')
+        self.assertEqual(got['state'], 'unknown'); self.assertEqual(seen.get('required_check'), 'main-green')
+
     def test_run_tests_reports_progress_per_file(self):
         up = load_up(self.inst); base = self.e.base / 'progress-case'; (base / 'tests').mkdir(parents=True)
         for name in ('test_a.py', 'test_b.py'): (base / 'tests' / name).write_text('import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')

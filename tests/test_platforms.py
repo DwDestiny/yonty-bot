@@ -123,7 +123,7 @@ class RegistryTest(unittest.TestCase):
                 if url.endswith('/status'): return rows.get('status', {})
                 raise AssertionError(url)
             return fetch
-        green = {'checks': {'total_count': 1, 'check_runs': [{'name': 'ci', 'status': 'completed', 'conclusion': 'success'}]}, 'status': {'state': 'success'}}
+        green = {'checks': {'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': 'success'}]}, 'status': {'state': 'success'}}
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(green))['state'], 'green')
         red = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci', 'status': 'completed', 'conclusion': 'failure'}]})
         got = p.commit_ci(ref, sha, '1.2.0', fetcher(red)); self.assertEqual((got['state'], got['source']), ('red', 'ci'))
@@ -131,8 +131,21 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(pending))['state'], 'unknown')
         legacy_pending = dict(green, status={'state': 'pending', 'statuses': [{'state': 'pending'}]})
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(legacy_pending))['state'], 'unknown')
-        rel = {'tags': [{'name': 'v1.2.0', 'commit': {'sha': sha}}], 'release': {'tag_name': 'v1.2.0'}, 'checks': {'total_count': 0, 'check_runs': []}, 'status': {}}
+        rel = {'tags': [{'name': 'v1.2.0', 'commit': {'sha': sha}}], 'release': {'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False}, 'checks': {'total_count': 0, 'check_runs': []}, 'status': {}}
         got = p.commit_ci(ref, sha, '1.2.0', fetcher(rel)); self.assertEqual((got['state'], got['source']), ('green', 'release'))
+        pre = dict(rel, release={'tag_name': 'v1.2.0', 'draft': False, 'prerelease': True}, checks={'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': 'failure'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(pre))['state'], 'red', '预发布 Release 不能当正式发版证明')
+        draft = dict(pre, release={'tag_name': 'v1.2.0', 'draft': True, 'prerelease': False})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(draft))['state'], 'red', '草稿 Release 不能当发版证明')
+        legacy_only = {'checks': {'total_count': 0, 'check_runs': []}, 'status': {'state': 'success', 'statuses': [{'state': 'success', 'context': 'outside'}]}}
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(legacy_only))['state'], 'unknown', '没有 check run 时，任意外部 status success 不算绿')
+        for conclusion in ('skipped', 'neutral'):
+            rows = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': conclusion}]})
+            self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(rows))['state'], 'unknown', conclusion + ' 不算绿')
+        unrelated = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'lint', 'status': 'completed', 'conclusion': 'success'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(unrelated))['state'], 'unknown', '无关检查 success 不算 ci-ok 绿')
+        custom = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'main-green', 'status': 'completed', 'conclusion': 'success'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(custom), required_check='main-green')['state'], 'green')
         def broken(url): raise OSError('offline')
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', broken)['state'], 'unknown')
 

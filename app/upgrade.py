@@ -115,7 +115,10 @@ def ci_state(src, sha, version):
     if ref is None: return {"state": "unknown", "detail": "no network platform remote", "source": "none"}
     try: platform = platforms.get(ref.platform)
     except KeyError: return {"state": "unknown", "detail": "unsupported platform " + ref.platform, "source": "none"}
-    try: return platform.commit_ci(ref, sha, version, fetch=fetch_json)
+    cfg = load(os.path.join(INST, "config.json"), {}) or {}
+    required = str((cfg.get("updates") or {}).get("ci_check") or "")
+    kw = {"required_check": required} if required else {}
+    try: return platform.commit_ci(ref, sha, version, fetch=fetch_json, **kw)
     except Exception as e: return {"state": "unknown", "detail": type(e).__name__ + ": " + str(e)[:200], "source": "none"}
 
 

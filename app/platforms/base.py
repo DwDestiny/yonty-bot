@@ -9,6 +9,9 @@ from dataclasses import dataclass
 import re
 
 
+DEFAULT_CI_CHECK = "ci-ok"   # 升级只认这个汇总检查 success；项目可以在实例配置 updates.ci_check 改名
+
+
 def is_local(text):
     """是本地路径：没带 scheme，也不是 user@host: 的 scp 写法（file:// 也算本地）。网络地址只按 host 认，路径里带不带 github.com 都不算数。"""
     return text[:7].lower() == "file://" or not ("://" in text or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
@@ -159,7 +162,7 @@ class Platform:
     def ci_commands(self):
         return {}
 
-    def commit_ci(self, repo, sha, version="", fetch=None):
+    def commit_ci(self, repo, sha, version="", fetch=None, required_check=DEFAULT_CI_CHECK):
         """目标提交的 CI 结论：green / red / unknown。平台答不了时必须是 unknown，调用方退回本机全量。"""
         return {"state": "unknown", "detail": "platform has no commit CI lookup", "source": "none"}
 

@@ -12,7 +12,7 @@ import json
 import re
 import urllib.parse
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -135,7 +135,7 @@ class GitHubPlatform(Platform):
         return {"pr_checks": ["gh", "pr", "checks"], "run_view": ["gh", "run", "view"],
                 "run_list": ["gh", "run", "list"], "run_watch": ["gh", "run", "watch"]}
 
-    def commit_ci(self, repo, sha, version="", fetch=None):
+    def commit_ci(self, repo, sha, version="", fetch=None, required_check=DEFAULT_CI_CHECK):
         """GitHub 公开 API 查提交 CI：先看 v 标签对应 Release（已发版的提交不再重复证明），再看 check runs 和 legacy commit status。
         fetch 由调用方注入；接口出错、私有仓库没令牌、分页看不全或还在跑都回 unknown，不猜。"""
         ref = self.ensure_ref(repo)
@@ -150,7 +150,7 @@ class GitHubPlatform(Platform):
             if tag:
                 try:
                     rel = api("/releases/tags/" + urllib.parse.quote(tag["name"], safe=""))
-                    if isinstance(rel, dict) and not rel.get("draft"): return {"state": "green", "detail": "release " + tag["name"], "source": "release"}
+                    if isinstance(rel, dict) and rel.get("tag_name") == tag["name"] and not rel.get("draft") and not rel.get("prerelease"): return {"state": "green", "detail": "release " + tag["name"], "source": "release"}
                 except Exception as e: errors.append("release: " + type(e).__name__)
         try: checks = api("/commits/" + sha + "/check-runs?per_page=100")
         except Exception as e: checks, errors = None, errors + ["check-runs: " + type(e).__name__]
@@ -165,8 +165,10 @@ class GitHubPlatform(Platform):
         total = (checks or {}).get("total_count", len(runs)) if isinstance(checks, dict) else 0
         statuses = (combined or {}).get("statuses") if isinstance(combined, dict) else []
         legacy_done = not statuses or state == "success"
-        if runs and total == len(runs) and legacy_done and all(x.get("status") == "completed" and x.get("conclusion") in ("success", "neutral", "skipped") for x in runs):
-            return {"state": "green", "detail": str(len(runs)) + " check runs", "source": "ci"}
-        if state == "success" and not runs: return {"state": "green", "detail": "commit status success", "source": "ci"}
-        why = "; ".join(errors) or ("checks incomplete" if runs else "no successful CI or release proof")
+        required = str(required_check or DEFAULT_CI_CHECK)
+        required_ok = any(x.get("name") == required and x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
+        all_success = bool(runs) and all(x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
+        if runs and total == len(runs) and legacy_done and all_success and required_ok:
+            return {"state": "green", "detail": required + " success", "source": "ci"}
+        why = "; ".join(errors) or (required + " not successful" if runs else required + " check run missing")
         return {"state": "unknown", "detail": why, "source": "none"}
