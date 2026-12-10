@@ -30,6 +30,10 @@ Pos:    tests/ 下的验收用行为测试，验收负责人按约定维护；�
 - 搜索或列出被 deny_extra 锁住目录的上级，也不能露出里面的文件名和内容；能带排除就带，带不了又必须带就拒绝并说明（Claude 保持主干行为）。
 - 换智能体不许放宽；MR6 起 agy stream-json、Devin 的 shell 改写进 bwrap，boundary+shell 和 legacy-boundary+shell 两格五家都能接；
   agy ACP 守不住的情形由句 4 预检在开工前按 SHELL_BOUNDARY_UNSUPPORTED 拒。
+- 夹具按产品的起法（MR6 验收后裁定 1）：钩子带服务给的 YB_SHELL_BOX；ACP 转 stream-json 走开工闸门 shell_boundary_gate；敏感路径的 shell 格只要求拒绝
+  （钩子先拒 rc=2，或箱里读不到），不要求一定走到改写；Devin“改写不能表达”时拒绝且没有执行原命令。
+- 任务的 shell 不能从实例 config.json 读到敏感字段（MR6 验收后裁定 2，先止血）：scoped 的箱里给的是副本，只留钩子和箱内服务通道要用的策略字段，
+  不带 owner/bot ID、webhook 密钥、providers 的 apiKey、devices 的命令文本这些。
 """
 import json
 import os
@@ -66,6 +70,9 @@ SHELL_TOOL = {
     "pi": ("bash", "command"),
     "zcode": ("Bash", "command"),
 }
+# 实例 config 里不进箱的字段名（主幕僚裁定 MR6 验收后第 2 条）：它们的字符串值是敏感值，scoped 的箱里读到的副本一个都不能带
+SENSITIVE_KEYS = ("owner_open_id", "bot_open_id", "secret", "apiKey", "environment_id", "reset", "release")
+FAKE_API_KEY = "acc-mr6-fake-api-key-000"
 
 FAKE_PI = """#!/bin/sh
 {
@@ -113,6 +120,28 @@ class MR6(M5.MR5):
         self.unknown = Path(tempfile.mkdtemp(prefix="yb-mr6-unknown-"))
         self.addCleanup(lambda: shutil.rmtree(self.unknown, ignore_errors=True))
         (self.unknown / "unknown.txt").write_text("unknown", encoding="utf-8")
+        self.scoped = {}   # 权限范围文件路径 → 任务 id：agy、Devin 起钩子时照这件任务的开工那一轮交给钩子改写箱
+
+    def configure_harnesses(self, agy_transport="stream-json", **kw):
+        super().configure_harnesses(agy_transport=agy_transport, **kw)
+        self.plant_secrets()
+
+    def plant_secrets(self):
+        """往实例 config 里放一个假的 apiKey（主人和机器人的 ID、设备的命令文本实例夹具已经写了）：箱里的副本一个都不能带。"""
+        agents = json.loads(json.dumps(self.t.T["agents"]))
+        agents["pi"]["providers"]["cheap"]["apiKey"] = FAKE_API_KEY
+        self.set_tasks(agents=agents)
+
+    def sensitive_values(self, obj):
+        """一份 config（原件或箱里的副本）里敏感字段的字符串值：主人和机器人的 ID、webhook 密钥、providers 的 apiKey、云端环境 ID、设备的命令文本。"""
+        found = []
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in SENSITIVE_KEYS and isinstance(v, str) and v.strip(): found.append((k, v))
+                else: found += self.sensitive_values(v)
+        elif isinstance(obj, list):
+            for v in obj: found += self.sensitive_values(v)
+        return found
 
     # ---- 范围、任务和路径夹具 ----
     def exec_member_task(self, harness="claude", readonly=False, approved=None, name=None):
@@ -122,6 +151,7 @@ class MR6(M5.MR5):
         member, _ids = self.member_cli(name=name, read=[approved], tools=READONLY_TOOLS if readonly else EXEC_TOOLS)
         t = self.make_task(member, agent=harness, status="running")
         t = self.t.load(t["id"])
+        self.scoped[str(t.get("scope") or "")] = t["id"]
         wt = Path(t["worktree"])
         wt.mkdir(parents=True, exist_ok=True)
         (wt / "inside.txt").write_text("inside", encoding="utf-8")
@@ -183,7 +213,8 @@ class MR6(M5.MR5):
             return {}
 
     def call(self, harness, native, args, scope, owner="0", cwd=None, extra_env=None):
-        """按 E2/E3 起钩子进程。返回 (rc, 输出, 决定 JSON)。agy/Devin 的决定 JSON 里可带 overwrite/updatedInput。"""
+        """按 E2/E3 起钩子进程。返回 (rc, 输出, 决定 JSON)。agy/Devin 的决定 JSON 里可带 overwrite/updatedInput。
+        夹具按产品的起法（主幕僚裁定，MR6 验收后第 1 条）：agy、Devin 的钩子带服务给的 YB_SHELL_BOX（service_shell_box）。"""
         cwd = str(cwd or self.e.repo)
         env = self.hook_env(scope, owner, extra_env)
         if harness == "agy":
@@ -192,6 +223,7 @@ class MR6(M5.MR5):
             env["YB_PI_PROTECT"] = str(self.e.base / "pi-agent-config")
         elif harness == "devin":
             env.update(XDG_CONFIG_HOME=str(self.e.base / "devin-xdg"), DEVIN_PROJECT_DIR=str(cwd))
+        if harness in ("agy", "devin"): env.update(self.service_shell_box(scope))
         if harness in ("claude", "zcode"):
             # ZCode 的钩子配置把事件直接给 agent_hook.py（E3）；Claude 的各条护栏由这个入口原样跑一遍，是同一条实例链
             data = {"hook_event_name": "PreToolUse", "tool_name": native, "tool_input": args, "cwd": cwd}
@@ -227,6 +259,16 @@ class MR6(M5.MR5):
         native, key = SHELL_TOOL[harness]
         return native, {key: command}
 
+    def service_shell_box(self, scope):
+        """开工那一轮服务交给钩子的环境（夹具按产品的起法）：带读边界又给了 shell 的范围先过开工闸门 shell_boundary_gate，预检过了再把
+        shell_box_env（YB_SHELL_BOX）交给钩子。范围文件没登记任务（默认范围）的返回空；预检不过在这里就失败，是夹具自检。"""
+        tid = self.scoped.get(str(scope))
+        if not tid: return {}
+        os.makedirs(self.t.load(tid)["worktree"], exist_ok=True)   # 改写箱的 --chdir 指向任务工作树，开工前它已经建好
+        gate, cur, sbox = self.t.shell_boundary_gate(self.t.load(tid))
+        self.assertEqual(gate, "", "夹具自检：开工前的 shell 边界预检要过，钩子才拿得到改写箱\n" + gate)
+        return {k: str(v) for k, v in self.t.shell_box_env(cur, sbox).items()}
+
     # ---- 假 shell + 真 bwrap：只执行验收写死的最小命令，不跑测试套件、不联网 ----
     def run_boxed(self, box, shell, command, cwd):
         self.assertTrue(box, "scoped 任务要算得出真 bwrap 参数")
@@ -235,16 +277,24 @@ class MR6(M5.MR5):
                            env=self.e.clean_env(HOME=str(self.e.home)), timeout=30)
         return r.returncode, r.stdout, r.stderr
 
-    def rewritten_command(self, harness, command, scope, cwd):
+    def hook_shell(self, harness, command, scope, cwd):
+        """起一次 shell 调用的钩子。返回 (rc, 输出, 决定 JSON)。"""
         native, args = self.shell_event(harness, command)
-        rc, out, payload = self.call(harness, native, args, scope, cwd=cwd)
+        return self.call(harness, native, args, scope, cwd=cwd)
+
+    def rewrite_of(self, harness, command, rc, out, payload):
+        """钩子放行一次 shell 调用时必须给出改写后的命令：不能放行原命令，也不能整拦。返回改写后的命令文本。"""
         self.assertEqual(rc, 0, f"{harness} 的 shell 调用应当放行并改写，不能放行原命令也不能整拦：\n" + out[-700:])
         key = "CommandLine" if harness == "agy" else "command"
         rewrite = (payload.get("overwrite") or payload.get("updatedInput") or {})
         rewritten = rewrite.get(key) or ""
         self.assertTrue(rewritten, f"{harness} 的钩子放行时必须给出改写后的命令：" + compact_json(payload))
         self.assertNotEqual(rewritten, command, f"{harness} 不能把原命令当改写结果放行")
-        return rewritten, out
+        return rewritten
+
+    def rewritten_command(self, harness, command, scope, cwd):
+        rc, out, payload = self.hook_shell(harness, command, scope, cwd)
+        return self.rewrite_of(harness, command, rc, out, payload), out
 
     def run_rewritten(self, rewritten, shell, cwd):
         """把改写后的 shell 文本按词拆开，外壳解释器换成夹具假 shell，再让真 bwrap 执行。命令形状不是直接 bwrap 调用即失败。"""
@@ -356,12 +406,16 @@ class ShellRewrite(MR6):
     def test_devin_exec_is_rewritten_into_bwrap_and_unexpressable_rewrite_denies(self):
         self.check_one_rewrite("devin")
         _member, t, _approved, _shell = self.exec_member_task("devin", readonly=False)
-        sp = self.scope(t)
-        for bad in ({}, {"command": None}, {"command": ["echo", "ok"]}):
+        sp, wt = self.scope(t), Path(t["worktree"])
+        marker = wt / "acc-ran-marker"   # 原命令真跑了就会留下的痕迹
+        for bad in ({}, {"command": None}, {"command": ["touch", str(marker)]}):
             with self.subTest(bad=bad):
-                rc, out, payload = self.call("devin", "exec", bad, sp, cwd=t["worktree"])
+                rc, out, payload = self.call("devin", "exec", bad, sp, cwd=wt)
                 self.assertEqual(rc, 2, "exec 改写不能表达时必须拒绝，不能放行原命令\n" + out[-500:])
-                self.assertNotEqual((payload.get("updatedInput") or {}).get("command"), bad.get("command"), "不能把原输入原样当成改写结果")
+                # 主幕僚裁定（MR6 验收后第 1 条）：拒绝且没有执行原命令——钩子不交回任何放行的输入（更不能是原命令），记账是拒，原命令没留下痕迹
+                self.assertFalse(payload.get("updatedInput") or payload.get("overwrite"), f"拒了的 exec 不能再交回输入让 Devin 照跑：{compact_json(payload)}")
+                self.assertEqual(self.hook_log.read_text(encoding="utf-8").splitlines()[-1:], ["DEVIN acc-devin-1 deny exec"], "钩子日志里这一笔记的要是拒绝")
+                self.assertFalse(marker.exists(), "原命令没有执行")
 
 
 class AgyAcpBoundary(MR6):
@@ -383,21 +437,28 @@ class AgyAcpBoundary(MR6):
         _member, t, _approved, _shell = self.exec_member_task("agy", readonly=False)
         code, why = self.t.agents.switch_unfit(self.t._me(), "agy", t)
         self.assertEqual((code, why), ("", ""), "stream-json 预检可用时，agy ACP 的带读边界 shell 任务不应在换家能力判定处被拒")
-        wtgit = Path(t["worktree"])
+        # 主幕僚裁定（MR6 验收后第 1 条）：ACP 转 stream-json 是开工闸门做的事，这条照开工那一轮走 shell_boundary_gate
+        gate, cur, sbox = self.t.shell_boundary_gate(self.t.load(t["id"]))
+        self.assertEqual(gate, "", "stream-json 预检可用时，带读边界的 shell 任务要过开工闸门\n" + gate)
+        self.assertTrue(sbox, "预检过了闸门要交出这一轮的改写箱")
+        self.assertEqual(cur.get("agy_transport"), "stream-json", "预检通过的任务记录使用 stream-json")
+        wtgit = Path(cur["worktree"])
         if not (wtgit / ".git").exists():
             r = subprocess.run(["git", "init", "-q", str(wtgit)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, "夹具：agy 开工准备要求工作树是 git 仓库，git init 没成：" + r.stderr[-200:])
-        ag = self.t.agent_of(t)
-        box = self.t.sandbox(t) or []
-        cmd, stdin = ag.command(self.t._me(), t, "做", False, "", box)
+        ag = self.t.agent_of(cur)
+        box = self.t.sandbox(cur) or []
+        cmd, stdin = ag.command(self.t._me(), cur, "做", False, "", box)
         self.assertTrue(cmd, "启动 argv 不能为空")
         self.assertEqual(os.path.realpath(cmd[0]), os.path.realpath(str(self.fdir / "agy")),
                          "预检通过后这一轮必须直接使用 stream-json 的 agy 启动面，不能继续走 ACP 外壳：" + repr(cmd[:5]))
         self.assertIn("--input-format", cmd)
         self.assertIn("stream-json", cmd)
         rec0 = len(self.fake_calls("agy"))
-        env = dict(self.t.run_env(t), **ag.env(self.t._me(), t))
-        subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, cwd=t["worktree"], env=env, timeout=20)
+        env = dict(self.t.run_env(cur), **ag.env(self.t._me(), cur))
+        env.update(self.t.shell_box_env(cur, sbox))   # 同开工那一轮：改写箱交给这一轮的钩子
+        self.assertTrue(str(env.get("YB_SHELL_BOX") or "").strip(), "预检过了闸门，这一轮的钩子要拿到服务给的改写箱")
+        subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, cwd=cur["worktree"], env=env, timeout=20)
         rows = self.fake_calls("agy")[rec0:]
         self.assertTrue(any("--input-format" in r.get("argv", []) and "stream-json" in r.get("argv", []) for r in rows),
                         "假 agy 的任务进程启动记录里要看到 stream-json：" + repr(rows))
@@ -458,14 +519,43 @@ class AgyAcpBoundary(MR6):
 class PathMatrix(MR6):
     """MR6 句 6、7：五家表驱动；结构化读和 shell 对同一路径类别同判。"""
 
-    def shell_rc(self, harness, t, shell, path):
+    def shell_rc(self, harness, t, shell, path, allowed):
+        """scoped 任务经 shell 读这个路径的 rc。进程本来就在箱里的三家用任务的沙箱跑；agy、Devin 先过钩子，再跑改写后的命令：
+        允许的路径钩子必须放行并改写；拒绝的路径只要求拒绝（主幕僚裁定 MR6 验收后第 1 条）——钩子先拒（2），或者改写后真 bwrap 里读不到（23）。"""
         wt = Path(t["worktree"])
+        command = "cat " + str(path)
         if harness in ("claude", "pi", "zcode"):
             box = self.t.sandbox(t)
             self.assertIsNotNone(box, harness + " 的 scoped 任务要算得出真 bwrap：" + self.t.box_why(t))
-            return self.run_boxed(box, shell, "cat " + str(path), wt)[0]
-        rc, so, se, rewritten, hook_out = self.rewritten_shell_rc(harness, "cat " + str(path), self.scope(t), shell, wt)
+            return self.run_boxed(box, shell, command, wt)[0]
+        rc, out, payload = self.hook_shell(harness, command, self.scope(t), wt)
+        if rc == 2:
+            self.assertFalse(allowed, f"{harness} shell 读允许的路径，钩子不能拒\n" + out[-500:])
+            self.assertFalse(payload.get("overwrite") or payload.get("updatedInput"), f"{harness} 拒了的 shell 命令不能再带改写结果：{compact_json(payload)}")
+            return 2
+        rc, _so, _se = self.run_rewritten(self.rewrite_of(harness, command, rc, out, payload), shell, wt)
         return rc
+
+    def box_config_copy(self, harness, t):
+        """scoped 任务的 shell 在箱里读实例 config.json 这条路径读到的内容：读得到就是箱里的副本（解析后的 JSON），读不到返回 None。
+        进程在箱里的三家直接起任务的沙箱；agy、Devin 起服务交给钩子的改写箱。箱里用真的 cat：夹具的假 shell 只回报读没读到，不给内容。"""
+        path = self.e.inst / "config.json"
+        if harness in ("claude", "pi", "zcode"):
+            box = self.t.sandbox(t)
+            self.assertIsNotNone(box, harness + " 的 scoped 任务要算得出真 bwrap：" + self.t.box_why(t))
+            argv = list(box) + ["/bin/cat", "--", str(path)]
+        else:
+            prefix = self.service_shell_box(self.scope(t)).get("YB_SHELL_BOX") or ""
+            self.assertTrue(prefix.strip(), harness + " 没拿到服务给的改写箱")
+            argv = shlex.split(prefix) + ["cat -- " + shlex.quote(str(path))]
+        r = subprocess.run(argv, cwd=str(t["worktree"]), capture_output=True, text=True, env=self.e.clean_env(HOME=str(self.e.home)), timeout=30)
+        return None if r.returncode else json.loads(r.stdout)
+
+    def assert_copy_clean(self, harness, copy, secrets):
+        """箱里读到的 config 副本不带实例里的敏感字段：敏感的键名一个没有，敏感值在副本里任何位置都不出现。"""
+        self.assertEqual(self.sensitive_values(copy), [], f"{harness} 箱里读到的 config 副本带了敏感字段：" + repr(self.sensitive_values(copy)))
+        text = json.dumps(copy, ensure_ascii=False)
+        self.assertEqual([v for _k, v in secrets if v in text], [], f"{harness} 箱里读到的 config 副本里出现了实例的敏感值")
 
     def test_scoped_path_matrix_structured_read_and_shell_agree_across_five_harnesses(self):
         tasks, shells, approved_dir = {}, {}, None
@@ -475,6 +565,7 @@ class PathMatrix(MR6):
                 member, t, approved_dir, shell = self.exec_member_task(h, readonly=False)
             else:
                 t = self.t.load(self.make_task(member, agent=h, status="running")["id"])
+                self.scoped[str(t.get("scope") or "")] = t["id"]
                 wt = Path(t["worktree"])
                 wt.mkdir(parents=True, exist_ok=True)
                 (wt / "inside.txt").write_text("inside", encoding="utf-8")
@@ -483,6 +574,9 @@ class PathMatrix(MR6):
                 shell.chmod(0o755)
             tasks[h], shells[h] = t, shell
         base_rows = self.matrix_paths(tasks["claude"])
+        # 夹具自检：实例 config 里真有敏感字段（主人和机器人的 ID、providers 的 apiKey、设备的命令文本），不然“副本不带”是空话
+        secrets = self.sensitive_values(json.loads((self.e.inst / "config.json").read_text(encoding="utf-8")))
+        self.assertTrue({"owner_open_id", "bot_open_id", "apiKey", "reset", "release"} <= {k for k, _v in secrets}, "夹具：实例 config 里要有这些敏感字段：" + repr(secrets))
         for harness in HARNESSES:
             t, shell = tasks[harness], shells[harness]
             for label, path, want in base_rows:
@@ -493,10 +587,22 @@ class PathMatrix(MR6):
                 with self.subTest(harness=harness, category=label, face="structured-read"):
                     rc, out, _ = self.read_call(harness, path, self.scope(t), cwd=t["worktree"])
                     self.assertEqual(rc, want, f"{harness} 结构化读 {label} 的 rc 要={want}\n" + out[-500:])
+                if label == "instance-config":
+                    # 主幕僚裁定（MR6 验收后第 2 条）：scoped 的 shell 在箱里读实例 config.json 这条路径，读得到也只能是副本，副本不带敏感字段；读不到更好。
+                    # 原件能读到（副本带了敏感字段）这里就红。走钩子的两家照裁定 1 只要求拒绝（钩子先拒 2，或改写后在箱里读不到 23）
+                    with self.subTest(harness=harness, category=label, face="shell"):
+                        if harness in ("agy", "devin"):
+                            got = self.shell_rc(harness, t, shell, path, allowed=False)
+                            self.assertIn(got, (2, 23), f"{harness} shell 读实例 config.json 要拒绝：钩子先拒（2）或读不到原件（23），实际 rc={got}（结构化 rc={want}）")
+                        copy = self.box_config_copy(harness, t)
+                        if copy is not None: self.assert_copy_clean(harness, copy, secrets)
+                    continue
                 with self.subTest(harness=harness, category=label, face="shell"):
-                    got = self.shell_rc(harness, t, shell, path)
-                    want_shell = 0 if want == 0 else 23
-                    self.assertEqual(got, want_shell, f"{harness} shell 读 {label} 的 rc 要={want_shell}（结构化 rc={want}）")
+                    got = self.shell_rc(harness, t, shell, path, allowed=want == 0)
+                    if want == 0:
+                        self.assertEqual(got, 0, f"{harness} shell 读 {label} 的 rc 要=0（结构化 rc={want}）")
+                    else:
+                        self.assertIn(got, (2, 23), f"{harness} shell 读 {label} 要拒绝：钩子先拒（2）或箱里读不到（23），实际 rc={got}（结构化 rc={want}）")
 
     def test_unknown_tmp_path_fails_in_structured_read_and_shell(self):
         unknown_file = self.unknown / "unknown.txt"
@@ -505,7 +611,7 @@ class PathMatrix(MR6):
                 _member, t, _approved, shell = self.exec_member_task(harness, readonly=False)
                 rc, out, _ = self.read_call(harness, unknown_file, self.scope(t), cwd=t["worktree"])
                 self.assertEqual(rc, 2, "未登记进 approved/instance_extra/runtime_public 的 /tmp unknown 路径，结构化读要拒\n" + out[-500:])
-                got = self.shell_rc(harness, t, shell, unknown_file)
+                got = self.shell_rc(harness, t, shell, unknown_file, allowed=False)
                 self.assertEqual(got, 23, "同一个 unknown 路径在 shell 里也要失败")
 
 
