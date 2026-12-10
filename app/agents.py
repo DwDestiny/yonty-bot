@@ -1909,11 +1909,12 @@ def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
     if capability: data["yb_capability"] = capability
     if native_tool: data["yb_native_tool"] = native_tool
     r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
-                       timeout=55, cwd=cwd or None, env=dict(env))
+                       timeout=55, cwd=cwd or None, env=dict(env, YB_GUARD_CALL="1"))   # YB_GUARD_CALL：护栏链据此把服务通道命令的标记带回来
     GUARD_REASON[:] = [""]
     if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
-    o = (_loads_strict(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
-    GUARD_REASON[:] = [str(o.get("permissionDecisionReason") or "")]
+    whole = _loads_strict(r.stdout) if r.stdout.strip() else {}
+    o = whole.get("hookSpecificOutput") or {}
+    GUARD_REASON[:] = [SERVICE_MARK if whole.get("yb_service_control") else str(o.get("permissionDecisionReason") or "")]
     return True, "", o.get("updatedInput")
 
 
