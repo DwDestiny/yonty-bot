@@ -217,6 +217,7 @@ function makeEventDispatcher(app) {
 
 async function startGateway(config) {
   if (!config || !Array.isArray(config.apps) || !config.apps.length) throw new Error('第一行配置要有 apps 数组');
+  const mainApp = config.main_app || (config.apps.some((x) => x?.name === 'main') ? 'main' : config.apps[0]?.name);
   for (const raw of config.apps) {
     if (!raw?.name || !raw?.app_id || !raw?.app_secret) throw new Error('每个应用要有 name、app_id、app_secret');
     if (apps.has(raw.name)) throw new Error(`应用名重复：${raw.name}`);
@@ -244,7 +245,7 @@ async function startGateway(config) {
       autoReconnect: true,
       handshakeTimeoutMs: 5000,
       onReady: () => writeLine({ type: 'ws_ready', app: app.name }),
-      onError: (err) => fatalError(err, { op: 'ws', app: app.name }),
+      onError: (err) => (app.name === mainApp ? fatalError(err, { op: 'ws', app: app.name }) : writeError(err, { op: 'ws', app: app.name })),   // 副应用坏了不拖死主应用；错误行进日志，主人能按应用名查
     });
     apps.set(raw.name, app);
   }

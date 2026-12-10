@@ -441,16 +441,16 @@ def feishu_gateway_loop(stopping):
             stopping.wait(60); continue
         br.stop_stale_feishu_transport("gateway")
         started_at = time.time()
+        app_names = [x.get("name") for x in apps]
+        main_app = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app")
+                    or ("main" if "main" in app_names else (app_names[0] if app_names else "")))
         p = subprocess.Popen([node, script], cwd=br.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            p.stdin.write(json.dumps({"apps": apps}, ensure_ascii=False) + "\n"); p.stdin.flush()
+            p.stdin.write(json.dumps({"apps": apps, "main_app": main_app}, ensure_ascii=False) + "\n"); p.stdin.flush()
         except Exception as e:
             br.log.warning("%s gateway config write failed: %s", br.channels.FEISHU, e)
         with br.feishu_gw_cond: br.feishu_gw_proc = p
         br.threading.Thread(target=lambda p=p: [br.log.info("[%s-gw] %s", br.channels.FEISHU, l.rstrip()) for l in p.stderr], daemon=True).start()
-        app_names = [x.get("name") for x in apps]
-        main_app = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app")
-                    or ("main" if "main" in app_names else (app_names[0] if app_names else "")))
         ws_ready = {"main": False, "timeout": False}
 
         def ws_ready_watchdog(p=p, main_app=main_app, ws_ready=ws_ready):

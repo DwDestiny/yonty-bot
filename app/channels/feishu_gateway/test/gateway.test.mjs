@@ -360,6 +360,24 @@ test('卡片点击和后到消息按事件到达顺序写出', { timeout: 10000 
   }
 });
 
+
+test('副应用长连接失败只写错误，主应用照常接上网关', { timeout: 6000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'f'.repeat(16)), app_secret: 'sec_alpha_ws_不要外泄' };
+  const beta = { name: 'beta', app_id: ('cli_' + '9'.repeat(16)), app_secret: 'sec_beta_ws_不要外泄' };
+  fake.endpointErrors.set(beta.app_id, { code: 10003, msg: 'invalid param' });
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha, beta] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'error' && x.op === 'ws' && x.app === 'beta', 3000, '副应用 ws 错误');
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 3000, '主应用 ws_ready');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(gw.child.exitCode, null, '副应用连不上不该让整个网关退出');
+});
+
 test('长连接端点拒绝时网关报错退出，不留在假 ready 状态', { timeout: 5000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();
