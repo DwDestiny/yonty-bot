@@ -162,6 +162,19 @@ class UpdatesTest(Base):
         th = self.b.updates_kick(); self.assertIsNotNone(th, '状态变了不能等下一分钟'); th.join(20); self.assertFalse(th.is_alive())
         self.assertEqual(calls, ['u', 'u'])
 
+    def test_updates_kick_does_not_hide_a_state_write_during_the_tick(self):
+        """更新线程自己记账也不把状态差异吃掉：下一拍多补一次；这样 tick 期间外部拨回时间同样不会被盖掉。补过没再写就回到一分钟降频。"""
+        calls = []
+        def tick(*a, **k):
+            calls.append('u')
+            if len(calls) == 1: self.u.put(last=123)
+        self.u.tick = tick
+        self.b.agent_updates.tick = lambda *a, **k: None
+        th = self.b.updates_kick(); self.assertIsNotNone(th); th.join(20); self.assertFalse(th.is_alive())
+        th = self.b.updates_kick(); self.assertIsNotNone(th, 'tick 写下的状态变化不能吃掉'); th.join(20); self.assertFalse(th.is_alive())
+        self.assertEqual(calls, ['u', 'u'])
+        self.assertIsNone(self.b.updates_kick(), '补过以后状态没再变，不一直白起线程')
+
     def test_auto_patch_only_reminds_minor_manual_or_after_updates_off(self):
         self.bot('3.3.0'); self.tick(cfg=self.ON)                                        # 不是补丁版
         self.u.put(failed={}); self.bot('3.2.2', manual='先改配置'); self.tick(cfg=self.ON)   # 有人工步骤
