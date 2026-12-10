@@ -597,6 +597,98 @@ class FeishuGatewayTest(unittest.TestCase):
             b.CHANNELS['feishu'].pop('gateway_fallback', None)
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 
+    def fill_gateway_deps(self, root):
+        """按 package-lock 造出完整依赖的形状：只核安装完整性，不跑包代码。"""
+        d = root / 'channels' / 'feishu_gateway'
+        lock = json.loads((d / 'package-lock.json').read_text())
+        for key in [k for k in lock.get('packages', {}) if k.startswith('node_modules/')]:
+            pkg = d / key
+            pkg.mkdir(parents=True, exist_ok=True)
+            (pkg / 'package.json').write_text('{}')
+
+    def test_gateway_availability_checks_node_major_version_and_complete_locked_dependencies(self):
+        """可用性核 node >= 18 和 package-lock 里的依赖完整；少一个包、node 17 都不用网关，node 18 可以用。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        (state / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        self.fill_gateway_deps(e.inst)
+        self.assertTrue(b.feishu_gateway_available(), 'node 和锁文件登记的依赖都齐时可用')
+
+        d = e.inst / 'channels' / 'feishu_gateway'
+        lock = json.loads((d / 'package-lock.json').read_text())
+        victim = next(k for k in lock.get('packages', {}) if k.startswith('node_modules/') and k != 'node_modules/@larksuiteoapi/node-sdk')
+        missing = d / victim / 'package.json'
+        saved = missing.read_bytes(); missing.unlink()
+        self.assertFalse(b.feishu_gateway_available(), '锁文件里少一个依赖包（不止 SDK 目录）就不可用')
+        missing.write_bytes(saved)
+        self.assertTrue(b.feishu_gateway_available())
+
+        real_exe = b.tasks.agents._exe
+        def write_node(name, version):
+            x = e.bin / name
+            x.write_text('#!/bin/sh\necho v%s\n' % version)
+            x.chmod(0o755)
+            return str(x)
+        try:
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: write_node('node17', '17.19.0') if n == 'node' else real(n)
+            self.assertFalse(b.feishu_gateway_available(), 'node 17 不可用')
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: write_node('node18', '18.20.0') if n == 'node' else real(n)
+            self.assertTrue(b.feishu_gateway_available(), 'node 18 可用')
+        finally:
+            b.tasks.agents._exe = real_exe
+
+    def test_three_quick_gateway_exits_fall_back_to_lark_cli_and_tell_owner_once(self):
+        """一分钟内连续 3 次急退：网关不再重起，换回旧的消息/卡片/菜单接收，主人只收一条说明。"""
+        e = Inst(self); b = e.b
+
+        class FastStop:
+            flag = False
+            def is_set(self): return self.flag
+            def wait(self, seconds): return self.flag
+
+        class DeadProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = []
+                self.stderr = []
+            def wait(self): return 1
+            def poll(self): return 1
+
+        stop = FastStop()
+        starts, notices, old_loops = [], [], []
+        g = b._lark_post.__globals__
+        old = (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+               b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'])
+        b.feishu_gateway_apps = lambda: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: not getattr(b, 'feishu_gw_fallback', False)
+        b.stop_stale_feishu_transport = lambda selected: []
+        b.owner_post = lambda channel, text, *a, **kw: notices.append(text) or ('fake', 'om_notice')
+        b.card_loop = lambda stopping: old_loops.append('card')
+        b.menu_loop = lambda stopping: old_loops.append('menu')
+        def old_receive(stopping):
+            old_loops.append('message')
+            stopping.flag = True
+        b.feishu_loop = old_receive
+        def popen(*a, **kw):
+            starts.append(list(a[0]))
+            return DeadProc()
+        g['subprocess'] = types.SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE)
+        try:
+            b.feishu_gateway_loop(stop)
+            end = time.time() + 1
+            while len([x for x in old_loops if x in ('card', 'menu')]) < 2 and time.time() < end: time.sleep(0.01)
+        finally:
+            stop.flag = True
+            (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+             b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess']) = old
+        self.assertEqual(3, len(starts), '第三次急退后不再起第四次')
+        self.assertEqual(['card', 'menu', 'message'], sorted(old_loops), '消息、卡片、菜单都换回旧接收循环')
+        self.assertEqual(1, len(notices), '主人只被告知一次')
+        self.assertIn('已退回 lark-cli', notices[0])
+        self.assertTrue(b.feishu_gw_fallback)
+
     def test_gateway_and_lark_cli_consumers_are_never_declared_together(self):
         e = Inst(self); b = e.b
         fe = b.channels.get('feishu')

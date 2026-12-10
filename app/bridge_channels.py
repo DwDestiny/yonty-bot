@@ -11,7 +11,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 
 def feishu_transport():
@@ -118,15 +118,36 @@ def feishu_gateway_apps(log_errors=True):
 
 
 def feishu_gateway_node():
-    return br.tasks.agents._exe("node")
+    """能跑网关的 node：找得到，而且主版本至少 18。版本输出读不出来按不能用算。"""
+    exe = br.tasks.agents._exe("node")
+    if not exe: return ""
+    cache = getattr(br, "feishu_gw_node_cache", None)
+    if cache is None: cache = br.feishu_gw_node_cache = {}
+    if exe in cache: return exe if cache[exe] else ""
+    try: r = subprocess.run([exe, "--version"], capture_output=True, text=True)
+    except Exception: return ""
+    m = re.match(r"v(\d+)(?:\.|$)", (r.stdout or "").strip()) if r.returncode == 0 else None
+    ok = bool(m and int(m.group(1)) >= 18)
+    cache.update({exe: ok})
+    return exe if ok else ""
+
+
+def feishu_gateway_deps_complete(d):
+    """node_modules 依 package-lock 核完整：包里登记的每个生产依赖目录都有 package.json。只看 SDK 目录会把半装的依赖当成可用。"""
+    try:
+        with open(os.path.join(d, "package-lock.json"), encoding="utf-8") as f: lock = json.load(f)
+    except Exception: return False
+    keys = [k for k in (lock.get("packages") or {}) if k.startswith("node_modules/")]
+    return bool(keys) and all(os.path.isfile(os.path.join(d, k, "package.json")) for k in keys)
 
 
 def feishu_gateway_available():
-    """这个实例启动时能不能用共享网关。依赖没装上、凭据没配齐都退回旧的 lark-cli 传输。"""
+    """这个实例现在能不能用共享网关。依赖没装上、node 太旧、凭据没配齐，或连续急退已经降级，都退回旧的 lark-cli 传输。"""
+    if getattr(br, "feishu_gw_fallback", False): return False
     if not br.FEISHU_ON or br.FAKE_ON or br.feishu_transport() != "gateway": return False
     d = feishu_gateway_dir()
     return bool(feishu_gateway_node() and os.path.isfile(os.path.join(d, "gateway.mjs"))
-                and os.path.isdir(os.path.join(d, "node_modules", "@larksuiteoapi", "node-sdk"))
+                and br.feishu_gateway_deps_complete(d)
                 and br.feishu_gateway_apps(log_errors=False))
 
 
@@ -350,6 +371,21 @@ def feishu_gateway_complete(raw):
     return False
 
 
+def _gateway_fallback_to_lark_cli(stopping):
+    """共享网关连续急退：这次服务运行内退回旧接收循环，卡片、菜单和任务事件也换回各自的 consume。只给主人报一次。"""
+    if getattr(br, "feishu_gw_fallback", False): return
+    br.feishu_gw_fallback = True
+    br.log.warning("%s gateway fell back to lark-cli after repeated quick exits", br.channels.FEISHU)
+    try: br.owner_post(br.channels.owner_default(), tasks.tr("gateway.fallback"))
+    except Exception: br.log.exception("gateway fallback notice failed")
+    try: use_cards = br.channels.known(br.channels.FEISHU).cfg.get("cards", True)
+    except Exception: use_cards = True
+    if use_cards:
+        br.threading.Thread(target=br.card_loop, args=(stopping,), daemon=True).start()
+        br.threading.Thread(target=br.menu_loop, args=(stopping,), daemon=True).start()
+    br.feishu_loop(stopping)
+
+
 def feishu_gateway_loop(stopping):
     """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
     stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
@@ -374,14 +410,16 @@ def feishu_gateway_loop(stopping):
             finally: events.task_done()
 
     br.threading.Thread(target=pump, daemon=True).start()
+    quick_exits = 0
     while not stopping.is_set():
         apps = br.feishu_gateway_apps()
         node = br.tasks.agents._exe("node")
         script = os.path.join(feishu_gateway_dir(), "gateway.mjs")
-        if not apps or not node or not os.path.isfile(script):
-            br.log.warning("%s gateway not runnable (apps=%s node=%s script=%s)", br.channels.FEISHU, bool(apps), bool(node), os.path.isfile(script))
+        if not apps or not br.feishu_gateway_available():
+            br.log.warning("%s gateway not runnable (apps=%s node=%s script=%s deps=%s)", br.channels.FEISHU, bool(apps), bool(node), os.path.isfile(script), br.feishu_gateway_deps_complete(feishu_gateway_dir()))
             stopping.wait(60); continue
         br.stop_stale_feishu_transport("gateway")
+        started_at = time.time()
         p = subprocess.Popen([node, script], cwd=br.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             p.stdin.write(json.dumps({"apps": apps}, ensure_ascii=False) + "\n"); p.stdin.flush()
@@ -410,6 +448,10 @@ def feishu_gateway_loop(stopping):
         if br.feishu_gw_proc is p: br.feishu_gw_proc = None
         br.CARD_READY["at"] = 0; br.MENU_READY["at"] = 0
         br.log.warning("%s gateway exited rc=%s", br.channels.FEISHU, rc)
+        quick_exits = quick_exits + 1 if time.time() - started_at < 60 else 0   # 一次活过一分钟就重新数：连续三次都是起来没多久就退才降级
+        if quick_exits >= 3:
+            _gateway_fallback_to_lark_cli(stopping)
+            return
         stopping.wait(10)
 
 
@@ -748,8 +790,8 @@ def feishu_task_loop(stopping):
             stopping.wait(600); continue
         br.FT = ft
         if br.feishu_gateway_available():
-            while not stopping.wait(120): pass   # 注册和写回照常；任务事件由共享网关分发给 br.FT
-            continue
+            while br.feishu_gateway_available() and not stopping.wait(5): pass   # 注册和写回照常；任务事件由共享网关分发给 br.FT。网关中途降级时马上换回旧 consume
+            if br.feishu_gateway_available(): continue
         br.stop_stale_feishu_transport("lark-cli")
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

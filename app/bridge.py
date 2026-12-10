@@ -434,6 +434,7 @@ feishu_gw_cond = threading.Condition()
 feishu_gw_pending = {}
 feishu_gw_results = {}
 feishu_gw_seq = 0
+feishu_gw_fallback = False   # 共享网关连续急退后，本次运行固定退回 lark-cli 接收
 FEISHU_CARD_TOKENS = {}   # 卡片消息 ID -> 回调 token；延时更新必须在同步应答之后
 
 

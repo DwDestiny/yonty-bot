@@ -27,6 +27,7 @@ TEXT = {
     "deps.node.install": {"zh": "装 Node 18+（见 docs/setup.md），再重跑 scaffold 让服务 PATH 带上 node", "en": "Install Node 18+ (see docs/setup.md), then rerun scaffold so the service PATH includes node"},
     "deps.feishu_gateway.why": {"zh": "飞书共享网关（缺了退回 lark-cli 传输，长连接和卡片同步应答不可用）", "en": "Shared Lark gateway; when missing, the bot falls back to lark-cli transport and long connections plus synchronous card replies are unavailable"},
     "deps.feishu_gateway.install": {"zh": "cd {path} && npm ci --omit=dev --no-audit --no-fund", "en": "cd {path} && npm ci --omit=dev --no-audit --no-fund"},
+    "gateway.fallback": {"zh": "飞书共享网关连续几次刚启动就退出，这次运行已退回 lark-cli 接收；消息会继续收发，卡片同步应答暂时不可用。重启服务后会再试共享网关。", "en": "The shared Lark gateway exited repeatedly right after startup, so this run has fallen back to lark-cli receiving. Messages will continue, but synchronous card replies are unavailable for now. The gateway will be tried again after the service restarts."},
     "send.too_long": {"zh": "……太长了，后面截掉了。", "en": "…Too long, so the rest was cut off."},
     "send.at_all": {"zh": "@所有人", "en": "@everyone"},
     "cloud.no_environment": {"zh": "实例没配云端环境（tasks.cloud.environment_id）", "en": "the instance does not have a cloud environment configured (tasks.cloud.environment_id)"},
